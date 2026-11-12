@@ -163,3 +163,8 @@ Each question, and each online lookup that gave no answer, is written to the [de
 ## Cost
 
 With the check off, nothing is loaded. In offline mode a command that is not an install costs one match against its text, and an install costs well under a millisecond (measured at about 30 microseconds for two names that are not on the list). Online mode can add up to 2 seconds to a command that needs a lookup, once per name and day.
+
+## Next steps
+
+- [Package install check walkthrough](examples/package-install-check-walkthrough.md): follow one look-alike install from the question to the allow list and the decision log.
+- [Architecture](architecture.md): see where the hooks and the decision log sit between your agent and the rest of your computer.
