@@ -173,3 +173,8 @@ Some limits are in the code and cannot be changed:
 - Each agent sets the time limit for its hooks when the hooks are installed:
   15 seconds for Claude Code, Gemini, Copilot and Antigravity, 20 seconds for
   OpenCode, and 30 seconds for Codex CLI, Cursor and ZCode.
+
+## Next steps
+
+- [Agent compatibility](compat.md): which agents were tested in the last release and the limits of each one.
+- [FAQ](faq.md): short answers on updating, running and removing zn-gate, including whether it slows your agent down.
