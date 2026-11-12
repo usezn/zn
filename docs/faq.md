@@ -102,13 +102,18 @@ first with `npx -y zn-gate env unshadow .env --backup <name>`. See
 
 ### 10. Can I remove only one part?
 
-Yes. Go in this order, with the wrapped MCP servers first and the program last.
-Put back wrapped MCP servers with `npx -y zn-gate init --revert` (a saved copy
-put back after the hooks are removed could bring back zn's `secrets` server),
-then remove the hooks of one agent with `npx -y zn-gate hooks uninstall <agent>`,
-then the Claude Code plugin with `claude plugin uninstall zn-gate@usezn`. Remove the program (`npm uninstall -g zn-gate`,
-then `pip uninstall zn-gate`) only when everything else is gone. Afterwards, run
-`npx -y zn-gate check` to see what is left. See
+Yes. Go in this order, with the wrapped MCP servers first and the program last:
+
+1. Put back wrapped MCP servers with `npx -y zn-gate init --revert`.
+2. Remove the hooks of one agent with `npx -y zn-gate hooks uninstall <agent>`.
+3. Remove the Claude Code plugin with `claude plugin uninstall zn-gate@usezn`.
+4. Remove the program (`npm uninstall -g zn-gate`, then `pip uninstall zn-gate`)
+   only when everything else is gone.
+
+The MCP servers come first for a reason. A saved copy put back after the hooks
+are removed could bring back zn's `secrets` server.
+
+Afterwards, run `npx -y zn-gate check` to see what is left. See
 [Piece by piece](uninstall.md#piece-by-piece).
 
 ### 11. In which order should I remove zn-gate?
@@ -143,7 +148,18 @@ own machine. `npx -y zn-gate check` also shows the decision time on your machine
 
 ### 14. Where is my data?
 
-The check runs locally on your machine unless you turn on the optional cloud check. With it on, the text of `analyze_prompt` and `zn-gate analyze` calls is sent, after zn-gate removed the secrets it detects. Tool output is sent only if you ran `zn-gate connect` and also set `hooks.cloudCheckToolOutput: true` in your own `~/.zn/config.json`. That setting is off by default, also for users who already connected; otherwise nothing from tool output is sent. See [What leaves your machine](../README.md#what-leaves-your-machine) for the full list, and [Turn on the optional cloud check](connect.md) to turn it on or off.
+The check runs locally on your machine unless you turn on the optional cloud check.
+
+With the cloud check on, the text of `analyze_prompt` and `zn-gate analyze` calls is sent. zn-gate first removes the secrets it detects.
+
+Tool output is sent only if both of these are true:
+
+- you ran `zn-gate connect`, and
+- you also set `hooks.cloudCheckToolOutput: true` in your own `~/.zn/config.json`.
+
+That setting is off by default, also for users who already connected. Otherwise nothing from tool output is sent.
+
+See [What leaves your machine](../README.md#what-leaves-your-machine) for the full list, and [Turn on the optional cloud check](connect.md) to turn it on or off.
 
 ## Commands that never need the network
 
