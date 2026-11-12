@@ -152,6 +152,7 @@ The code examples that run with zn-gate, with the command to run each one, are i
 
 - [ci-secret-scan-gate.md](ci-secret-scan-gate.md): a GitHub Actions job that fails when `zn-gate scan` finds a secret, with the Action and with `npx`.
 - [ci-step-example.md](ci-step-example.md): a fake CI job that runs the audit and reads its exit code.
+- [exit-codes-in-scripts.md](exit-codes-in-scripts.md): one short shell example for each exit code of `check`, `status`, `test` and `evidence --verify`.
 - [node-api.md](node-api.md): a short tour of the Node.js API, with one small example per call.
 - [pre-commit-scan.md](pre-commit-scan.md): run `zn-gate scan` on the files of each commit with a git pre-commit hook.
 - [python-api.md](python-api.md): five short examples of the Python package.
