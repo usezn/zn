@@ -8,7 +8,7 @@ details. Run every command in your own terminal, not through your agent.
 
 ## How to read this table
 
-Each row is one way to install zn, or one operating system. The "Command" column is what you run; the
+Each row is one way to install zn, or one operating system. The "Command" column is what you run (the `zn-gate` and `zn` commands are described in [cli.md](cli.md)); the
 "Verify with" column is the command that shows the install worked. Run each command in your own terminal, not
 through your agent. The Windows row only summarizes what [compat.md](compat.md) says per agent, so read that page
 before you rely on it.
