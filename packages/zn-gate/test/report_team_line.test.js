@@ -71,3 +71,22 @@ test('the line comes back after leaving the team', () => {
   fs.rmSync(path.join(home, 'team.json'));
   assert.equal(count(run([]).out), 1);
 });
+
+test('with counting off (ZN_STATS=off), the line follows the same rules, with and without data', () => {
+  reset();
+  process.env.ZN_STATS = 'off';
+  try {
+    assert.equal(count(run([]).out), 1);
+    assert.equal(count(run(['--no-team-line']).out), 0);
+    delete process.env.ZN_STATS; seed(); process.env.ZN_STATS = 'off';
+    const { out } = run([]);
+    assert.match(out, /Counting is off/);
+    assert.equal(count(out), 1);
+    assert.ok(out.endsWith(report.TEAM_LINE + '\n'));
+    assert.equal(count(run(['--no-team-line']).out), 0);
+    joinTeam();
+    assert.equal(count(run([]).out), 0);
+  } finally {
+    delete process.env.ZN_STATS;
+  }
+});
