@@ -12,6 +12,9 @@ On this page:
 
 - [What it does](#what-it-does)
 - [What you will see](#what-you-will-see)
+- [Machine-readable output](#machine-readable-output)
+- [Agent versions](#agent-versions)
+- [List every installed hook](#list-every-installed-hook)
 - [What each NOT protected line means](#what-each-not-protected-line-means)
 - [Reading the Active Engine line](#reading-the-active-engine-line)
 - [If something fails](#if-something-fails)
