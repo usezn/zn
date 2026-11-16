@@ -94,7 +94,7 @@ curl -H "Authorization: Bearer $API_TOKEN" https://api.example.com/items
 Instead, store the secret in the [vault](secrets.md) and let zn hand it over without it ever being written in a command:
 
 - **A web request:** the agent calls the `secrets_http_request` tool with the marker in a header (`Bearer __ZN_API_TOKEN__`). zn makes the request and masks the response.
-- **A program:** `zn run --secrets API_TOKEN -- <command>` gives the program the value as an environment variable, and the program reads that variable itself. Where the program can take the secret from standard input or a file, prefer that to an argument. Do not copy the variable into the arguments of another program, for example with `sh -c`.
+- **A program:** `zn run --secrets API_TOKEN -- <command>` gives the program the value as an environment variable, and the program reads that variable itself. Where the program can take the secret from standard input or a file, prefer that to an argument. Do not copy the variable into the arguments of another program, for example with `sh -c`. For the full list of flags, see [`run` in the command line reference](cli.md#run).
 
 ## Limits
 
