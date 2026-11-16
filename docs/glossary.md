@@ -118,6 +118,12 @@ Short meanings of words used in the zn-gate docs.
 
 **Evidence** (`evidence`): the local hash-chained log of what zn-gate decided. `--verify` checks the chain. See the [command list](cli.md).
 
+**Egress**: data that leaves your computer, such as a network request an agent writes. zn-gate reads these requests before they run and asks you first when one carries personal data or a literal secret. See [Network requests that carry personal data](egress-check.md).
+
+**Evidence log**: another name for the decision log, the local hash-chained log of what zn-gate decided. `zn-gate evidence` shows its counts and last records, and `--verify` checks the SHA-256 chain. See [`evidence`](cli.md#evidence).
+
+**Reach** (`reach`): a read-only report of what the coding agents on your machine can reach, such as the secrets in your `.env` files, credential files and MCP servers, with the command that fixes each finding. It changes no file and sends nothing anywhere. See [zn-gate reach](reach.md).
+
 **Stats**: local counts of what zn-gate did on your machine (`stats`). They are not sent unless you turn on `stats share`.
 
 ## Worked examples
