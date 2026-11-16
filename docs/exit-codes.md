@@ -30,6 +30,22 @@ In a script, these three codes are the ones you will check most. The [full table
 | `1` | Stop and look: the command ran and found a problem. |
 | `2` | Fix the call: the command was used wrongly, or `analyze` blocked the text. |
 
+This shell example runs `zn-gate scan` on the current folder, saves its exit code in `$?` right after the command, and acts on it:
+
+```bash
+zn-gate scan .
+code=$?
+case $code in
+  0) echo "scan: clean" ;;
+  1) echo "scan: findings, or the path does not exist" ;;
+  2) echo "scan: wrong usage, check the options" ;;
+  3) echo "scan: not everything was read" ;;
+esac
+exit $code
+```
+
+Read `$?` on the line right after the command: the next command replaces it. The codes are the ones in the [Scan and review](#scan-and-review) table.
+
 ## For CI authors
 
 In a pipeline, branch on the exit code and not on the text a command prints. The codes are listed on this page; the wording of a message is not a promise. For the Action itself, see [GitHub Action](github-action.md).
