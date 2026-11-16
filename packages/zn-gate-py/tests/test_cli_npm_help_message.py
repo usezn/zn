@@ -25,3 +25,16 @@ def test_cli_prints_the_message_for_help_with_exit_code_2(monkeypatch, capsys):
     out = capsys.readouterr()
     assert out.out == ""
     assert out.err == cli.npm_help_message()
+
+
+def test_cli_prints_the_same_message_when_words_follow_help(monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", ["zn-gate", "help", "scan"])
+    assert cli.main() == 2
+    out = capsys.readouterr()
+    assert out.out == ""
+    assert out.err == cli.npm_help_message()
+
+
+def test_message_names_the_cmd_shim_on_windows(monkeypatch):
+    monkeypatch.setattr("zn_gate.shell_names.os.name", "nt")
+    assert "  npx.cmd -y zn-gate --help\n" in cli.npm_help_message()
