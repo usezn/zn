@@ -1,6 +1,6 @@
 # Recipes
 
-Eleven short recipes for the common jobs. Each one lists the steps and links to the full page. Run every command in your own terminal, not through an AI agent: several of them refuse to run under an agent. Every command is described in the [command line reference](cli.md).
+Twelve short recipes for the common jobs. Each one lists the steps and links to the full page. Run every command in your own terminal, not through an AI agent: several of them refuse to run under an agent. Every command is described in the [command line reference](cli.md).
 
 | Recipe | Main command | Own terminal needed | A file changes |
 | --- | --- | --- | --- |
@@ -15,6 +15,7 @@ Eleven short recipes for the common jobs. Each one lists the steps and links to 
 | [9. Upgrade](#9-upgrade) | `npm install -g zn-gate` | see the recipe | see the recipe |
 | [10. Uninstall](#10-uninstall) | `zn-gate uninstall` | Yes; confirm in your terminal | Yes; `--dry-run` changes nothing |
 | [11. Pin an MCP server](#11-pin-an-mcp-server) | `zn-gate pins approve` | Yes; it refuses to run without a terminal | Yes, only zn-gate's record of approved servers |
+| [12. Choose what to share with zn](#12-choose-what-to-share-with-zn) | `zn-gate stats share` | Yes, to turn sharing on | see the recipe |
 
 ## 1. Try zn-gate without installing it
 
@@ -111,3 +112,16 @@ Full page: [Remove zn-gate](uninstall.md).
 4. Type the server key again when it asks (type `all` for `--all`). The command refuses to run under an AI agent or without a terminal, and exits `2` if the approval is not confirmed.
 
 Full page: [Protect MCP servers](shield.md#tool-pinning), and [`pins`](cli.md#pins) in the reference.
+
+## 12. Choose what to share with zn
+
+Sharing of pseudonymous daily counts is optional and off by default. Only you can turn it on, in your own terminal.
+
+1. Run `zn-gate stats share status` to see whether sharing is on.
+2. Run `zn-gate stats share show` to see exactly what would be sent, and where.
+3. Run `zn-gate stats share on` to turn sharing on. It explains what would be shared and asks you to confirm. It exits `1` if you do not confirm.
+4. Run `zn-gate stats share off` to turn sharing off again.
+
+When sharing is on, `zn-gate stats` sends each complete day that has not been sent yet.
+
+Full page: [`stats share`](cli.md#stats-share) in the reference.
