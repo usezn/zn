@@ -72,3 +72,49 @@ test('the project hook texts are safe for every agent, so the unsafe text error 
     assert.doesNotThrow(() => launcher.projectWindowsScript(id, 'PreToolUse'), id);
   }
 });
+
+test('the Windows launcher script refuses a bad agent id with the same text', (t) => {
+  const runner = tempRunner(t);
+  for (const id of BAD_IDS) {
+    assert.throws(() => launcher.windowsScript(id, 'PreToolUse', process.execPath, runner, { runnerDigest: 'ab'.repeat(32) }), { message: 'zn: bad agent id ' + id }, JSON.stringify(id));
+  }
+  assert.doesNotThrow(() => launcher.windowsScript('codex', 'PreToolUse', process.execPath, runner, { runnerDigest: 'ab'.repeat(32) }));
+});
+
+test('the bad agent id check comes before the event name check in the project hooks', () => {
+  assert.throws(() => launcher.projectShCommand('Bad', 'Pre Tool'), { message: 'zn: bad agent id Bad' });
+  assert.throws(() => launcher.projectWindowsScript('Bad', 'Pre Tool'), { message: 'zn: bad agent id Bad' });
+});
+
+test('a bad event name with a good agent id throws only the bad event name text', () => {
+  for (const event of ['Pre Tool', 'Pre-Tool', 'Tool1', '']) {
+    assert.throws(() => launcher.projectShCommand('codex', event), { message: 'zn: bad event name' }, JSON.stringify(event));
+    assert.throws(() => launcher.projectWindowsScript('codex', event), { message: 'zn: bad event name' }, JSON.stringify(event));
+  }
+});
+
+test('a good digest with a bad manifest throws the manifest text, not the digest text', (t) => {
+  const runner = tempRunner(t);
+  assert.throws(() => launcher.unixScript('codex', process.execPath, runner, { runnerDigest: 'ab'.repeat(32), manifest: 'lib/a.js=short' }), { message: 'zn: bad manifest' });
+});
+
+test('the bad runner digest check comes before the manifest check', (t) => {
+  const runner = tempRunner(t);
+  assert.throws(() => launcher.unixScript('codex', process.execPath, runner, { runnerDigest: 'XYZ', manifest: 'lib/a.js=short' }), { message: 'zn: bad runner digest' });
+});
+
+test('a runner file that cannot be read gives an empty digest, which is not refused as a bad runner digest', (t) => {
+  const runner = tempRunner(t);
+  const gone = path.join(path.dirname(runner), 'missing-runner.js');
+  assert.equal(launcher.runnerSha(gone), '');
+  assert.doesNotThrow(() => launcher.unixScript('codex', process.execPath, gone));
+});
+
+test('writeLauncher passes the bad agent id and bad runner digest texts through and leaves no launcher file', (t) => {
+  const runner = tempRunner(t);
+  const home = path.dirname(runner);
+  const env = { ZN_HOME: path.join(home, '.zn'), PATH: process.env.PATH };
+  assert.throws(() => launcher.writeLauncher('Codex', process.execPath, runner, { env, home, runnerDigest: 'ab'.repeat(32) }), { message: 'zn: bad agent id Codex' });
+  assert.throws(() => launcher.writeLauncher('codex', process.execPath, runner, { env, home, runnerDigest: 'not hex' }), { message: 'zn: bad runner digest' });
+  for (const id of ['Codex', 'codex']) assert.equal(fs.existsSync(launcher.launcherFile(id, { env, home })), false, id);
+});
