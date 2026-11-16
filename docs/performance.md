@@ -150,6 +150,19 @@ block a merge. Its per-case margin is 35 % instead of 20 %: Windows runners come
 their timings vary about twice as much as on Linux, and with 20 % runs failed often with no code change.
 The whole-run check (10 %) is the same on both. The summary of each run has one table with the Linux and Windows numbers side by side.
 
+## The compile cache
+
+Each agent call starts the hook as a new process, so most of the hook's own time goes to compiling the same
+JavaScript again. The compile cache of Node.js keeps the compiled code on disk and reuses it, so the second
+and later calls start faster. The [Results](#results) above were measured with it on.
+
+- **Where it lives:** `~/.zn/cache/compile/`, a folder that only your user owns and can write. It is never
+  shared with other users. If the folder belongs to someone else, is a link, or other users can write to it,
+  zn skips the cache and the hook runs as before, only without the speed-up.
+- **It is never required:** if the cache cannot be used, the hook works the same. The folder is safe to
+  delete; it is filled again on the next hook call. See [files-and-folders.md](files-and-folders.md).
+- **Turn it off:** set `ZN_NO_COMPILE_CACHE=1`. Each call then compiles zn's code again and starts more slowly.
+
 ## Which settings change what
 
 Most of the time goes to starting Node.js, so few settings change speed. This
