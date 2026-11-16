@@ -1,5 +1,13 @@
 # Rust gateway (legacy, not released)
 
+On this page:
+
+- [Hardening (October 2026)](#hardening-october-2026)
+- [AWS KMS data key](#aws-kms-data-key)
+- [Management API](#management-api-authentication)
+- [Vector memory limits](#vector-memory-limits)
+- [Building from source](#build-it-yourself)
+
 ## In one minute
 
 The Rust gateway in the root `src/` directory is an older, experimental program that is not released: `npx zn-gate`, `npm install zn-gate`, `pip install zn-gate` and the agent plugin do not contain or start it. You only run it if you build `src/` yourself. It serves a management API and an MCP proxy on `localhost:9090`, checks tool calls with its rules, and keeps an audit log in SQLite that stores only metadata unless you turn payloads on (`audit.store_payloads`, off by default). Nothing in its source names `api.usezn.com`. Its restricted-command rule matches a short list of whole words in the arguments (`rm`, `dd`, `format`, `mkfs`, `chmod`, `chown`, `shutdown`, `reboot`; a tool name also matches a few joined forms such as `rmrf` or `rimraf`), so it misses many destructive shell commands, such as a download piped into a shell. To protect an agent, use `zn-gate`.
