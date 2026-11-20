@@ -172,3 +172,18 @@ To check the whole chain, run `zn-gate evidence --verify`. It ends with exit cod
 - [zn-gate reach](reach.md): see on one screen what your coding agents can reach.
 - [See what zn-gate did this week](report.md): read the weekly `zn-gate report`.
 - [Remove zn-gate](uninstall.md): uninstall in one step or piece by piece.
+
+## Where each piece is described
+
+Each piece on this page, what it does, and the page that goes deeper:
+
+| Piece | What it does | Read more |
+|---|---|---|
+| Rules engine | Checks prompts, tool arguments, tool output and MCP tool descriptions. | [`analyze`](cli.md#analyze), [Threat model](threat-model.md) |
+| Scrubber | Replaces the secrets it recognises and detects personal data. | [Network requests that carry personal data](egress-check.md), [Secrets](secrets.md) |
+| Encrypted vault | Keeps the real values of your secrets on your machine. | [Secrets and the vault](cli.md#secrets-and-the-vault), [`run`](cli.md#run) |
+| Hash-chained decision log | Records each assessment in `~/.zn/evidence.jsonl`. | [`evidence`](cli.md#evidence) |
+| Local hooks | Registers zn-gate's hooks, so it also sees the agent's built-in tools. | [`hooks`](cli.md#hooks), [Check that it works](check.md), [zn-gate reach](reach.md) |
+| MCP server and `shield` | Offers its checks as MCP tools and can wrap your other MCP servers. | [`shield`](cli.md#shield), [Editors and coding agents](editors/README.md) |
+| Library | Runs the same checks inside your own code. | [API reference](api-reference.md) |
+| Optional cloud second opinion | Sends prompts with detected secrets removed to the cloud classifier, only when you turn it on. | [What runs locally and what goes to the API](local-checks-and-api-data.md) |
