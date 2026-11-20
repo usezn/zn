@@ -20,6 +20,24 @@ zn-gate keeps the vault and its settings in a `.zn` folder in your home folder (
 
 More: [uninstall](uninstall.md#4-your-env-files-and-the-vault), [`hooks uninstall`](cli.md#hooks-uninstall).
 
+### Example: a `.zn` folder after setup
+
+This is an example only. The user name `example-user` is made up, and your folder can hold fewer or more files, depending on the steps you ran (for example, `vault/` appears once you store a secret, and `hooks/` once you install the hooks of an agent). Each line names a file from this page and what it is.
+
+```text
+/home/example-user/.zn/
+  config.json        your settings, with a marker for the cloud key, never the key
+  evidence.jsonl     the decision log: what zn-gate allowed or blocked
+  audit.jsonl        the vault audit log, with no secret values
+  stats.json         counts of checks per day, with no values
+  hooks/             launcher scripts that your agents run
+  vault/
+    secrets.age      your stored secrets, encrypted
+    keychain.json    the vault settings
+```
+
+To see which of these files `zn-gate uninstall` removes and which stay, read [Remove zn-gate](uninstall.md#what-stays-after-uninstall).
+
 ## `reach`
 
 `zn-gate reach` is read only.
