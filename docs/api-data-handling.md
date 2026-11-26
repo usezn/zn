@@ -109,3 +109,9 @@ If the local rules had blocked the text, or if `ZN_LOCAL_ONLY=true` were set, no
 Accounts with an active subscription, or that own an organization, are held and not deleted until that is resolved, so cancel your subscription first. Organization audit records belong to the organization and are kept. Billing records at our payment provider are handled separately; ask us about them by email.
 
 **Anything else, by email.** Write to [hello@usezn.com](mailto:hello@usezn.com) for a copy of your data, for the deletion of specific evidence records (include their evidence IDs), or for questions about this page. There is no self-service button for single evidence records.
+
+## See also
+
+- [Turn on the optional cloud check](connect.md): how to turn the cloud check on in zn-gate
+- [What runs locally and what goes to the API](local-checks-and-api-data.md): which commands send anything to the API
+- [API quickstart](api-quickstart.md): how to call the analysis API
