@@ -1,6 +1,6 @@
 # Recipes
 
-Eleven short recipes for the common jobs. Each one lists the steps and links to the full page. Run every command in your own terminal, not through an AI agent: several of them refuse to run under an agent. Every command is described in the [command line reference](cli.md).
+Twelve short recipes for the common jobs. Each one lists the steps and links to the full page. Run every command in your own terminal, not through an AI agent: several of them refuse to run under an agent. Every command is described in the [command line reference](cli.md).
 
 | Recipe | Main command | Own terminal needed | A file changes |
 | --- | --- | --- | --- |
@@ -15,6 +15,7 @@ Eleven short recipes for the common jobs. Each one lists the steps and links to 
 | [9. Upgrade](#9-upgrade) | `npm install -g zn-gate` | see the recipe | see the recipe |
 | [10. Uninstall](#10-uninstall) | `zn-gate uninstall` | Yes; confirm in your terminal | Yes; `--dry-run` changes nothing |
 | [11. Pin an MCP server](#11-pin-an-mcp-server) | `zn-gate pins approve` | Yes; it refuses to run without a terminal | Yes, only zn-gate's record of approved servers |
+| [12. Find out why something was blocked](#12-find-out-why-something-was-blocked) | `zn-gate why` | No, but run the command it suggests there | No, it only reads the log |
 
 ## 1. Try zn-gate without installing it
 
@@ -131,3 +132,13 @@ Next: [11. Pin an MCP server](#11-pin-an-mcp-server).
 4. Type the server key again when it asks (type `all` for `--all`). The command refuses to run under an AI agent or without a terminal, and exits `2` if the approval is not confirmed.
 
 Full page: [Protect MCP servers](shield.md#tool-pinning), and [`pins`](cli.md#pins) in the reference.
+
+## 12. Find out why something was blocked
+
+1. In your own terminal, run `zn-gate why`. It explains the last block: what was stopped, which rule fired and why that matters.
+2. To explain an older block, run `zn-gate evidence --export`, copy the `id` field of the record you want, and run `zn-gate why <id>` with that id.
+3. If the output names a command to go on, run it in your own terminal, not through your agent. A rule that cannot be bypassed says so and who decides.
+
+The command only reads the local decision log. It changes nothing and sends nothing.
+
+Full page: [Why was this blocked?](why-was-this-blocked.md), and [`why`](cli.md#why) in the reference.
