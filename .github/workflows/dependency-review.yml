@@ -1,12 +1,16 @@
-# Dependency and license review on pushes and pull requests that change a manifest, a lockfile or a license list; some checks are informational.
+# Dependency and license review on every pull request and merge queue group, and on pushes that change a manifest, a lockfile or a license list.
 name: Dependency and license review
 
-# Informational for now: every job except the cargo deny bans and sources step
-# only reports (job summary and warnings). That step fails on a banned crate or
-# an unknown registry or git source. None of them are meant to be required checks.
-# Known vulnerabilities in the Rust tree stay with `cargo audit` in cargo-audit.yml;
-# this workflow adds the review of new dependencies in a pull request and the
-# license checks.
+# The "dependency review" job is meant to be a required check. It runs on every pull request and every merge
+# queue group, with no paths filter (a required check skipped by a filter stays pending), and it is never skipped
+# at job level. On a pull request it reviews the new dependencies against the base: a new dependency with a known
+# vulnerability of high or critical severity fails it, licenses only report. A pull request that changes no
+# manifest passes it at once (the action finds no dependency change). The merge queue and the other events have
+# no pull request to compare with: there the job reports success with a "not applicable" step, because the pull
+# request run already reviewed the same dependency changes.
+# The other jobs run only when a manifest, a lockfile or a license setting changes, and only the cargo deny bans
+# and sources step blocks; they are not required checks. Known vulnerabilities in the Rust tree stay with
+# `cargo audit` in cargo-audit.yml.
 
 on:
   push:
@@ -24,24 +28,12 @@ on:
       - ".github/scripts/license-check*"
       - ".github/scripts/check-license-allowlist.py"
       - ".github/workflows/dependency-review.yml"
+  # No paths filter on pull requests and merge queue groups: the scope job below decides which license jobs run,
+  # and the dependency review job always reports.
   pull_request:
     types: [ opened, synchronize, reopened, ready_for_review ]
-    # Dependency and license checks only matter when a manifest, a lockfile or a license
-    # setting changes.
-    paths:
-      # Every dependency manifest anywhere in the repository (packages, plugins, examples,
-      # workflow tools, fuzz targets), so a new dependency never skips the review.
-      - "**/Cargo.toml"
-      - "**/Cargo.lock"
-      - "deny.toml"
-      - "**/package.json"
-      - "**/package-lock.json"
-      - "**/pyproject.toml"
-      - "**/*requirements*.txt"
-      - ".github/license-allowlist.txt"
-      - ".github/scripts/license-check*"
-      - ".github/scripts/check-license-allowlist.py"
-      - ".github/workflows/dependency-review.yml"
+  merge_group:
+    types: [ checks_requested ]
   schedule:
     - cron: "17 7 * * 1" # weekly license check
   workflow_dispatch:
@@ -64,9 +56,52 @@ env:
   PIP_TIMEOUT: "60"
 
 jobs:
+  # Whether this change touches a manifest, a lockfile or a license setting (the former paths filter). Pull requests
+  # compare with their base; merge queue groups skip the license jobs (the pull request ran them); pushes keep their
+  # paths filter, and the schedule and manual runs check everything. When the files cannot be listed, the jobs run.
+  scope:
+    name: decide which license jobs run
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      deps: ${{ steps.scope.outputs.deps }}
+    steps:
+      - name: Harden the runner (egress audit)
+        uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name == 'pull_request'
+        with:
+          persist-credentials: false
+          # Two commits: on a pull request HEAD is the merge commit and HEAD^1 is the base branch tip.
+          fetch-depth: 2
+      - name: Decide whether a manifest, a lockfile or a license setting changed
+        id: scope
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          DRAFT: ${{ github.event.pull_request.draft }}
+        run: |
+          set -uo pipefail
+          out() { echo "deps=$1"; echo "deps=$1" >> "$GITHUB_OUTPUT"; exit 0; }
+          case "$EVENT_NAME" in
+            merge_group) out false ;;
+            pull_request) [ "$DRAFT" = "true" ] && out false ;;
+            *) out true ;;
+          esac
+          files="$(git diff --no-renames --name-only HEAD^1 HEAD 2>/dev/null)" || out true
+          [ -n "$files" ] || out true
+          if grep -qE '(^|/)Cargo\.(toml|lock)$|^deny\.toml$|(^|/)package(-lock)?\.json$|(^|/)pyproject\.toml$|(^|/)[^/]*requirements[^/]*\.txt$|^\.github/license-allowlist\.txt$|^\.github/scripts/license-check|^\.github/scripts/check-license-allowlist\.py$|^\.github/workflows/dependency-review\.yml$' <<< "$files"; then
+            out true
+          fi
+          echo "No manifest, lockfile or license setting changed: the license jobs do not run."
+          out false
+
   license-lists:
     name: license lists agree (allowlist, deny.toml, dependency review)
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    needs: [scope]
+    if: needs.scope.outputs.deps == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -81,28 +116,45 @@ jobs:
       - name: Compare the license lists
         run: python3 -I .github/scripts/check-license-allowlist.py
 
+  # Required check: no job-level if (a skipped job would count as passing, and a job that never starts leaves the
+  # check pending in the merge queue), and a literal name.
   dependency-review:
-    name: dependency review (new dependencies, informational)
-    # Only pull requests have a base to compare with. Draft pull requests skip
-    # this job; marking the pull request ready for review runs it.
-    if: github.event_name == 'pull_request' && github.event.pull_request.draft == false
+    name: dependency review
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    continue-on-error: true
     steps:
       - name: Harden the runner (egress audit)
         if: runner.os == 'Linux'
         uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
         with:
           egress-policy: audit
+      # Only a pull request has a base to compare with. The merge queue group holds the same dependency changes,
+      # already reviewed on the pull request; pushes, the schedule and manual runs have no review to do.
+      - name: Dependency review - not applicable outside pull requests
+        if: github.event_name != 'pull_request'
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: echo "Not applicable on ${EVENT_NAME}; the pull request run reviewed the new dependencies."
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name == 'pull_request'
         with:
           persist-credentials: false
-      - uses: actions/dependency-review-action@a1d282b36b6f3519aa1f3fc636f609c47dddb294 # v5.0.0
+      # Blocking: a new dependency with a known vulnerability of high or critical severity fails the check.
+      - name: Dependency review - known vulnerabilities in new dependencies (blocking)
+        if: github.event_name == 'pull_request'
+        uses: actions/dependency-review-action@a1d282b36b6f3519aa1f3fc636f609c47dddb294 # v5.0.0
         with:
-          # Report only: findings become warnings, the check does not fail.
-          warn-only: true
           fail-on-severity: high
+          vulnerability-check: true
+          license-check: false
+          comment-summary-in-pr: never
+      # Informational: licenses outside the allowlist become warnings, the check does not fail.
+      - name: Dependency review - licenses of new dependencies (informational)
+        if: github.event_name == 'pull_request'
+        uses: actions/dependency-review-action@a1d282b36b6f3519aa1f3fc636f609c47dddb294 # v5.0.0
+        with:
+          warn-only: true
+          vulnerability-check: false
           license-check: true
           # Same ids as .github/license-allowlist.txt (the license-lists job fails when they differ).
           allow-licenses: MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, Unicode-3.0, Zlib
@@ -110,7 +162,8 @@ jobs:
 
   cargo-deny:
     name: cargo deny (bans and sources block, licenses informational)
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    needs: [scope]
+    if: needs.scope.outputs.deps == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -153,7 +206,8 @@ jobs:
 
   npm-licenses:
     name: npm licenses (zn-gate, informational)
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    needs: [scope]
+    if: needs.scope.outputs.deps == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     continue-on-error: true
@@ -177,7 +231,8 @@ jobs:
 
   pip-licenses:
     name: PyPI licenses (zn-gate-py, informational)
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    needs: [scope]
+    if: needs.scope.outputs.deps == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     continue-on-error: true

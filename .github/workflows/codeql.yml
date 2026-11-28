@@ -1,4 +1,4 @@
-# CodeQL code scanning of the repository on pull requests, on pushes to main and release branches, nightly, weekly and on demand.
+# CodeQL code scanning of the repository on pull requests, merge queue groups, pushes to main and release branches, nightly, weekly and on demand.
 name: CodeQL
 
 # Code scanning with CodeQL (advanced setup), replacing the repository's default setup, which ran on every pull
@@ -9,14 +9,23 @@ name: CodeQL
 #   - on pull requests into main, next and release branches, so a finding in new code shows on the pull request before
 #     the merge. The analysis reads the code (build-mode none) and never builds or runs it, so the job's
 #     security-events: write token is not exposed to code from the pull request. A pull request from a fork gets a
-#     read-only token from GitHub and its upload fails; the maintainers' runs on next still cover that code.
-# Not a required check. Each run completes: a newer push does not cancel it. The default setup must be turned off in the repository settings (Code security) before this
-# workflow takes over; until then GitHub refuses advanced uploads for the same languages.
+#     read-only token from GitHub and its upload fails; the maintainers' runs on next still cover that code;
+#   - on merge queue groups, for the languages whose files the group changes against its base branch. A language
+#     the group does not touch reports success with a "not applicable" step, so the queue does not wait for an
+#     analysis of unchanged code.
+# The four "Analyze (<language>)" jobs are meant to be required checks: no paths filter, no job-level if (a skipped
+# matrix job reports under its unexpanded name and leaves the check pending), and the matrix always has the four
+# languages. A required Analyze job proves that the analysis ran and uploaded; whether its alerts block a merge is
+# the job of a code scanning rule in the branch rules. Each run completes: a newer push does not cancel it. The
+# default setup must be turned off in the repository settings (Code security) before this workflow takes over;
+# until then GitHub refuses advanced uploads for the same languages.
 on:
   push:
     branches: [ main, 'release/**' ]
   pull_request:
     branches: [ main, next, 'release/**' ]
+  merge_group:
+    types: [ checks_requested ]
   schedule:
     - cron: '37 4 * * 1'
   workflow_dispatch:
@@ -50,7 +59,35 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Every event but the merge queue analyses every language. A merge queue group analyses a language when the
+      # group changes one of its files against the base branch; when the files cannot be listed, it analyses.
+      - name: Decide whether this language is analysed
+        id: scope
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          LANGUAGE: ${{ matrix.language }}
+          BASE_SHA: ${{ github.event.merge_group.base_sha }}
+        run: |
+          set -uo pipefail
+          out() { echo "analyze=$1"; echo "analyze=$1" >> "$GITHUB_OUTPUT"; exit 0; }
+          [ "$EVENT_NAME" = "merge_group" ] || out true
+          [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]] || out true
+          git fetch --no-tags --depth=1 origin "$BASE_SHA" >/dev/null 2>&1 || out true
+          files="$(git diff --no-renames --name-only "$BASE_SHA" HEAD 2>/dev/null)" || out true
+          [ -n "$files" ] || out true
+          case "$LANGUAGE" in
+            actions) pattern='^\.github/(workflows|actions)/|(^|/)action\.ya?ml$' ;;
+            javascript-typescript) pattern='\.(js|mjs|cjs|jsx|ts|mts|cts|tsx|vue|html?)$' ;;
+            python) pattern='\.pyi?$' ;;
+            rust) pattern='\.rs$|(^|/)Cargo\.(toml|lock)$' ;;
+            *) out true ;;
+          esac
+          if grep -qE "$pattern" <<< "$files"; then out true; fi
+          echo "This merge queue group changes no ${LANGUAGE} file: not applicable."
+          out false
       - name: Initialize CodeQL
+        if: steps.scope.outputs.analyze == 'true'
         uses: github/codeql-action/init@6f2ac81f5cd81fe351a197ba0b00d91d03cd2aee # v4.39.0
         with:
           languages: ${{ matrix.language }}
@@ -59,6 +96,7 @@ jobs:
           # gate requires zero open CodeQL alerts. The category below matches the default setup's, so existing alerts
           # carry over instead of reopening.
       - name: Analyze
+        if: steps.scope.outputs.analyze == 'true'
         uses: github/codeql-action/analyze@6f2ac81f5cd81fe351a197ba0b00d91d03cd2aee # v4.39.0
         with:
           category: /language:${{ matrix.language }}

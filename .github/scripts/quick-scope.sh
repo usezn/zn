@@ -25,9 +25,12 @@
 # A change to the workflow or to this script runs every check. Manual runs run every check, the schedule
 # runs only the doc snippets, the changelog check runs only for a pull request (it compares the pull
 # request with its base, which no other event has), and a pull request into a branch other than main, next or release/* runs only
-# the changelog check. Any error while listing the files means true: when in doubt, run the check.
+# the changelog check. A merge queue group is compared with its base branch and follows the rules of a push to
+# next (no changelog, spelling, links or doc snippets: the pull request run covered them). Any error while
+# listing the files means true: when in doubt, run the check.
 #
-# Environment: EVENT_NAME, REF (github.ref), BASE_REF (pull requests), BEFORE (pushes: the previous tip).
+# Environment: EVENT_NAME, REF (github.ref), BASE_REF (pull requests), BEFORE (pushes: the previous tip),
+# MERGE_BASE_SHA (merge queue groups: the base branch tip).
 set -uo pipefail
 
 CHECKS="changelog markdownlint typos links shellcheck wfheader timeouts wfformat actioninputs packagelint hooks snippets doclinks fragmentnames scopetest"
@@ -64,6 +67,8 @@ case "$event" in
       *) finish ;;
     esac
     ;;
+  # The merge queue: the group against its base branch, with the rules of a push to next (below).
+  merge_group) ;;
   schedule) run[snippets]=true; finish ;;
   *) all; finish ;;
 esac
@@ -74,6 +79,10 @@ esac
 files=""
 if [ "$event" = "pull_request" ]; then
   files="$(git diff --no-renames --name-only HEAD^1 HEAD 2>/dev/null)" || { all; finish; }
+elif [ "$event" = "merge_group" ]; then
+  # The whole group (every pull request queued ahead of this one too), not only its last commit.
+  [[ "${MERGE_BASE_SHA:-}" =~ ^[0-9a-f]{40}$ ]] || { all; finish; }
+  files="$(git diff --no-renames --name-only "$MERGE_BASE_SHA" HEAD 2>/dev/null)" || { all; finish; }
 else
   [[ "${BEFORE:-}" =~ ^[0-9a-f]{40}$ ]] && [[ "$BEFORE" != 0000000000000000000000000000000000000000 ]] || { all; finish; }
   files="$(git diff --no-renames --name-only "$BEFORE" HEAD 2>/dev/null)" || { all; finish; }
@@ -132,8 +141,9 @@ while IFS= read -r f; do
   esac
 done <<< "$files"
 
-# Doc snippets run for pull requests and pushes to main only (not for a push to next).
+# Doc snippets run for pull requests and pushes to main only (not for a push to next nor in the merge queue).
 if [ "$event" = "push" ] && [ "${REF:-}" != "refs/heads/main" ]; then run[snippets]=false; fi
+if [ "$event" = "merge_group" ]; then run[snippets]=false; fi
 # Spelling and links are checked on pull requests only.
-if [ "$event" = "push" ]; then run[typos]=false; run[links]=false; fi
+if [ "$event" = "push" ] || [ "$event" = "merge_group" ]; then run[typos]=false; run[links]=false; fi
 finish

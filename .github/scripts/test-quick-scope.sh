@@ -25,6 +25,8 @@ check() {
   git -C "$work" commit -q -m change
   if [ "$event" = "pull_request" ]; then
     out="$(cd "$work" && EVENT_NAME=pull_request BASE_REF="$ref" bash "$script")"
+  elif [ "$event" = "merge_group" ]; then
+    out="$(cd "$work" && EVENT_NAME=merge_group MERGE_BASE_SHA="$before" bash "$script")"
   else
     out="$(cd "$work" && EVENT_NAME=push REF="$ref" BEFORE="$before" bash "$script")"
   fi
@@ -105,6 +107,23 @@ check push refs/heads/next docs/cli.md "markdownlint doclinks"
 check push refs/heads/next scripts/run.sh "shellcheck"
 check push refs/heads/main packages/zn-gate/package.json "packagelint snippets hooks"
 check push refs/heads/release/1.0 docs/cli.md ""
+# The merge queue: the rules of a push to next, against the base branch tip.
+check merge_group - docs/cli.md "markdownlint doclinks"
+check merge_group - .github/workflows/other.yml "wfheader timeouts wfformat"
+check merge_group - scripts/run.sh "shellcheck"
+check merge_group - packages/zn-gate/package.json "packagelint hooks"
+check merge_group - src/main.rs ""
+check merge_group - .github/workflows/quick-checks.yml "markdownlint typos links shellcheck wfheader timeouts wfformat actioninputs packagelint hooks snippets scopetest doclinks fragmentnames"
+
+# A merge queue group whose base cannot be read runs everything but the changelog check.
+out="$(cd "$work" && EVENT_NAME=merge_group MERGE_BASE_SHA=not-a-sha bash "$script")"
+{ [ "$(printf '%s\n' "$out" | grep -c '=true$')" = 15 ] && printf '%s\n' "$out" | grep -qx 'changelog=false'; } || { echo "FAIL merge_group without a base"; fail=1; }
+# The whole group counts, not only its last commit.
+base="$(git -C "$work" rev-parse HEAD)"
+echo "$RANDOM" > "$work/first.sh"; git -C "$work" add -A; git -C "$work" commit -q -m first
+echo "$RANDOM" > "$work/second.txt"; git -C "$work" add -A; git -C "$work" commit -q -m second
+out="$(cd "$work" && EVENT_NAME=merge_group MERGE_BASE_SHA="$base" bash "$script")"
+printf '%s\n' "$out" | grep -qx 'shellcheck=true' || { echo "FAIL merge_group with two commits"; fail=1; }
 
 # Manual runs run everything but the changelog check (pull requests only), the schedule runs only the doc snippets.
 out="$(cd "$work" && EVENT_NAME=workflow_dispatch bash "$script")"
