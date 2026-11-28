@@ -156,6 +156,8 @@ their advisory.
 
 How to verify a release: [docs/verify-release.md](docs/verify-release.md).
 
+When a release stops halfway (one registry published, a wrong tag, a failed job after a draft was created), follow [docs/release-recovery.md](docs/release-recovery.md).
+
 ## Adding maintainers
 
 The project wants more maintainers. A contributor can be invited to become a
