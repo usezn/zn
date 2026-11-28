@@ -135,9 +135,7 @@ function readConfig() {
 function writeConfig(cfg) {
   const file = configFile();
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(cfg, null, 2) + '\n', { mode: 0o600 });
-  fs.renameSync(tmp, file);
+  require('./atomic-file').writeFileAtomic(file, JSON.stringify(cfg, null, 2) + '\n', 0o600);
 }
 
 /** {store, connectedAt, last4} when `connect` stored a key, else null. Never the key. */

@@ -127,13 +127,8 @@ function keepDamagedCopy(file) {
 
 function save(data, file = statsFile()) {
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
-  try {
-    fs.writeFileSync(tmp, JSON.stringify(data), { mode: 0o600 });
-    fs.renameSync(tmp, file);
-  } finally {
-    try { fs.unlinkSync(tmp); } catch { /* renamed: nothing left */ }
-  }
+  // Stats are rewritten on every hook call: the file is flushed before the rename, the folder is not.
+  require('./atomic-file').writeFileAtomic(file, JSON.stringify(data), 0o600, { dirSync: false });
 }
 
 const DAY_MS = 86400000;

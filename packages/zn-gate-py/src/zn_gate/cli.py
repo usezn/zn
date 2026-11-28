@@ -755,6 +755,69 @@ def _fs_error_text(err: OSError, path: object) -> str:
     return f"{p} could not be written ({err.strerror or err}). Choose another path, then try again."
 
 
+_EXPORT_TMP_STALE_S = 60
+
+
+def _sweep_stale_export_temps(directory: str, base: str) -> None:
+    """Removes temp files an earlier killed export left next to OUTPUT: regular files of this user with this
+    writer's own temp name, older than 60 s. Never raises."""
+    prefix = "." + base + "."
+    try:
+        names = os.listdir(directory)
+    except OSError:
+        return
+    uid = os.getuid() if hasattr(os, "getuid") else None
+    now = time.time()
+    for name in names:
+        if not (name.startswith(prefix) and name.endswith(".zn-tmp")):
+            continue
+        middle = name[len(prefix):-len(".zn-tmp")].split(".")
+        if len(middle) != 2 or not middle[0].isdigit() or not re.fullmatch(r"[0-9a-f]+", middle[1]):
+            continue
+        full = os.path.join(directory, name)
+        try:
+            st = os.lstat(full)
+            if not stat.S_ISREG(st.st_mode) or (uid is not None and st.st_uid != uid):
+                continue
+            if now - st.st_mtime < _EXPORT_TMP_STALE_S:
+                continue
+            os.unlink(full)
+        except OSError:
+            pass
+
+
+def _write_text_atomic(path: str, text: str) -> None:
+    """Writes text (UTF-8, \\n kept as is) to path through a temp file in the same folder and a rename, so a kill or a
+    full disk leaves the previous file or the new one, never a cut one. The temp file is flushed before the rename."""
+    directory = os.path.dirname(os.path.abspath(path))
+    base = os.path.basename(path)
+    _sweep_stale_export_temps(directory, base)
+    tmp = os.path.join(directory, f".{base}.{os.getpid()}.{os.urandom(8).hex()}.zn-tmp")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+    fd = os.open(tmp, flags, 0o666)
+    try:
+        with os.fdopen(fd, "wb") as out_file:
+            out_file.write(text.encode("utf-8"))
+            out_file.flush()
+            os.fsync(out_file.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    if os.name != "nt":
+        try:
+            dir_fd = os.open(directory, os.O_RDONLY)
+            try:
+                os.fsync(dir_fd)
+            finally:
+                os.close(dir_fd)
+        except OSError:
+            pass
+
+
 def _write_manifest(output: str, fmt: str, check: Dict[str, Any]) -> int:
     """Writes OUTPUT.manifest.json for the export just written. check is the result of the export's own
     chain check, so the manifest describes the log as the export saw it. Returns an exit code (0 = written)."""
@@ -871,8 +934,7 @@ def cmd_evidence(args: argparse.Namespace) -> int:
         if getattr(args, "output", None):
             try:
                 # newline="" keeps \n on Windows too, as the Node package writes it.
-                with open(args.output, "w", encoding="utf-8", newline="") as out_file:
-                    out_file.write(out_content)
+                _write_text_atomic(args.output, out_content)
             except OSError as err:
                 print(f"Error: the export was not saved. {_fs_error_text(err, args.output)}", file=sys.stderr)
                 return 1

@@ -1,0 +1,4 @@
+### Fixed
+- Files that zn-gate rewrites (`config.json`, MCP pins, stats, the agent settings and launchers that `init` and `hooks install` write, and the vault session key) are now flushed to disk before the rename, so a power cut cannot leave an empty file. Temporary files that an interrupted write left behind (they can hold a copy of a config with tokens) are removed on the next write, and the backups made before `hooks install` are written to a temporary file and renamed, so a cut backup can no longer be mistaken for a good one.
+- The vault prune marker `.last-prune` is written atomically, and an empty or unreadable marker is treated as no marker: the next unlock no longer prints a false "system clock looks wrong" message or delays pruning for 7 days.
+- Python: `evidence --export --output` writes to a temporary file and renames it, so an interrupted export no longer leaves a cut or empty file in place of the previous one.

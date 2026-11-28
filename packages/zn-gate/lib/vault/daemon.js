@@ -1273,6 +1273,7 @@ async function serve(opts) {
   // If any of these cannot be set or checked, the daemon does not stay up.
   try {
     if (ep.unix) assertPrivateEndpoint(ep);
+    require('../atomic-file').sweepStaleTemps(path.dirname(ep.keyFile), path.basename(ep.keyFile));
     store.writePrivateFile(ep.keyFile, sessionKey.toString('hex'));
     if (!ep.unix) {
       const acl = o.winacl || winacl;

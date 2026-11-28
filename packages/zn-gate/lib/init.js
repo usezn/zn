@@ -5,6 +5,7 @@ const path = require('path');
 const os = require('os');
 const { fsErrorText } = require('./errors');
 const { configParseError } = require('./config-parse');
+const atomicFile = require('./atomic-file');
 
 // What to tell the user to do by hand when a config cannot be parsed (the file is never rewritten then).
 const WRAP_BY_HAND = 'wrap the MCP servers by hand with zn-gate shield (see docs/shield.md)';
@@ -490,6 +491,9 @@ function writeTempThen(tmpFile, data, mode, commit) {
       if (!(n > 0)) throw Object.assign(new Error('write made no progress'), { code: 'EIO' });
       off += n;
     }
+    try {
+      fs.fsyncSync(fd);
+    } catch {}
     const toClose = fd;
     fd = undefined;
     fs.closeSync(toClose);
@@ -522,7 +526,9 @@ function atomicWrite(target, content) {
     mode = fs.statSync(target).mode & 0o777;
   } catch {}
   const tmpFile = path.join(path.dirname(target), `.${path.basename(target)}.zn-tmp.${process.pid}.${Date.now()}`);
+  atomicFile.sweepStaleTemps(path.dirname(target), path.basename(target));
   writeTempThen(tmpFile, Buffer.from(content, 'utf8'), mode, (tmp) => renameWithRetry(tmp, target));
+  atomicFile.fsyncDir(path.dirname(target));
 }
 
 /**
@@ -549,10 +555,12 @@ function createBackup(src, backup) {
   } catch {}
   const data = fs.readFileSync(src);
   const tmpFile = path.join(path.dirname(backup), `.${path.basename(backup)}.zn-tmp.${process.pid}.${Date.now()}`);
+  atomicFile.sweepStaleTemps(path.dirname(backup), path.basename(backup));
   writeTempThen(tmpFile, data, mode, (tmp) => {
     if (!lstatMissing()) throw exists();
     renameWithRetry(tmp, backup);
   });
+  atomicFile.fsyncDir(path.dirname(backup));
 }
 
 /** Renames over target; on Windows-style sharing errors waits briefly and retries. */

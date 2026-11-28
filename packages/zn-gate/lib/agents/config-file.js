@@ -9,6 +9,7 @@
 const fs = require('fs');
 const path = require('path');
 const { writeFileAtomic } = require('../broker/files');
+const { copyFileAtomic } = require('../atomic-file');
 const { shQuote, portablePath, windowsCommand, windowsCommandScript } = require('../shell-quote');
 const { configParseError } = require('../config-parse');
 
@@ -90,7 +91,7 @@ function backup(file) {
   if (!fs.existsSync(file)) return null;
   const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\..+/, '');
   const dest = file + '.bak-zn-' + stamp;
-  fs.copyFileSync(file, dest);
+  copyFileAtomic(file, dest);
   return dest;
 }
 

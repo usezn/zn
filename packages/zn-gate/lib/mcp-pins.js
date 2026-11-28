@@ -196,22 +196,7 @@ function saveServer(key, s) {
   const dir = pinsDir();
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const file = fileOf(key);
-  const tmp = file + '.' + process.pid + '.' + crypto.randomBytes(4).toString('hex') + '.tmp';
-  try {
-    fs.writeFileSync(tmp, JSON.stringify(s, null, 2) + '\n', { mode: 0o600, flag: 'wx' });
-    for (let attempt = 0; ; attempt++) {
-      try {
-        fs.renameSync(tmp, file);
-        break;
-      } catch (err) {
-        // Windows refuses to replace a file another process is reading; retry briefly.
-        if (attempt >= 4 || !['EPERM', 'EBUSY', 'EACCES'].includes(err.code)) throw err;
-        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20 * (attempt + 1));
-      }
-    }
-  } finally {
-    try { fs.unlinkSync(tmp); } catch (_) { /* renamed */ }
-  }
+  require('./atomic-file').writeFileAtomic(file, JSON.stringify(s, null, 2) + '\n', 0o600);
 }
 
 /**

@@ -70,6 +70,7 @@ function spawnSync(...args) {
   return spawnSyncLazy(...args);
 }
 const { writeFileAtomic, modeOrDefault } = require('../broker/files');
+const { copyFileAtomic } = require('../atomic-file');
 const { whichSync } = require('../broker/markers');
 const { shQuote, portablePath } = require('../shell-quote');
 const { claudeCodePolicyWarnings, managedDir } = require('./managed-policy');
@@ -382,7 +383,7 @@ function backup(file) {
   if (!fs.existsSync(file)) return null;
   const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\..+/, '');
   const dest = file + '.bak-zn-' + stamp;
-  fs.copyFileSync(file, dest);
+  copyFileAtomic(file, dest);
   return dest;
 }
 

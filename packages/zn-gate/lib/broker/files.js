@@ -143,7 +143,8 @@ function sweepStaleTemps(file, now = Date.now()) {
  *
  * The temporary file is always created owner-only (0600, whatever the umask and the mode asked for), so a copy left behind
  * by a killed process is never readable by others; the final mode is set on it just before the rename. Temporary files that
- * earlier cut-off writes of the same target left behind are removed first (see sweepStaleTemps).
+ * earlier cut-off writes of the same target left behind are removed first (see sweepStaleTemps). The temporary file is
+ * flushed to disk before the rename and the folder after it, so a power cut leaves the old file or the new one, not an empty one.
  */
 function writeFileAtomic(file, data, mode = 0o600) {
   sweepStaleTemps(file);
@@ -153,11 +154,25 @@ function writeFileAtomic(file, data, mode = 0o600) {
     try {
       fs.writeFileSync(fd, data);
       if (mode !== 0o600 && process.platform !== 'win32') fs.fchmodSync(fd, mode);
+      fs.fsyncSync(fd);
     } finally { fs.closeSync(fd); }
     fs.renameSync(tmp, file);
   } catch (e) {
     try { fs.unlinkSync(tmp); } catch (_) { /* best effort */ }
     throw e;
+  }
+  syncDir(path.dirname(file));
+}
+
+/** Flush a folder so a rename in it survives a power cut. POSIX only, best effort (some file systems refuse it). */
+function syncDir(dir) {
+  if (process.platform === 'win32') return;
+  let fd;
+  try {
+    fd = fs.openSync(dir, 'r');
+    fs.fsyncSync(fd);
+  } catch (_) { /* best effort */ } finally {
+    if (fd !== undefined) { try { fs.closeSync(fd); } catch (_) { /* ignore */ } }
   }
 }
 

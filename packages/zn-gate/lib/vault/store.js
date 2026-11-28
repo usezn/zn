@@ -234,6 +234,17 @@ async function writeEncrypted(file, data, recipient) {
 const MAX_PLAUSIBLE_GAP_DAYS = 400;
 const PRUNE_MARK = '.last-prune';
 const PRUNE_SKIPPED = '.prune-skipped-since';
+// Loaded when a marker is written: the hooks load this file on every call and most never prune.
+const atomicFile = { writeFileAtomic: (...args) => require('../atomic-file').writeFileAtomic(...args) };
+
+/** A time marker: NaN when the file is missing, empty or not a positive number (an empty marker means "no marker"). */
+function readMark(file) {
+  let text;
+  try { text = fs.readFileSync(file, 'utf8').trim(); } catch (err) { return NaN; }
+  if (!/^\d+$/.test(text)) return NaN;
+  const n = Number(text);
+  return n > 0 ? n : NaN;
+}
 
 /** Delete project token maps unused for `days` (default 30). Returns count. */
 function pruneStale(opts) {
@@ -272,12 +283,12 @@ function pruneStale(opts) {
   const skipFile = path.join(run, PRUNE_SKIPPED);
   let last = NaN;
   let since = NaN;
-  try { last = Number(fs.readFileSync(marker, 'utf8').trim()); } catch (err) { /* no record yet */ }
-  try { since = Number(fs.readFileSync(skipFile, 'utf8').trim()); } catch (err) { /* not skipping */ }
+  last = readMark(marker);
+  since = readMark(skipFile);
   if (maps.length && Number.isFinite(last) && now - last > days * 86400000) {
     if (!(Number.isFinite(since) && now - since >= 7 * 86400000)) {
       if (!Number.isFinite(since)) {
-        try { fs.mkdirSync(run, { recursive: true, mode: 0o700 }); fs.writeFileSync(skipFile, String(now), { mode: 0o600 }); } catch (err) { /* ignore */ }
+        try { fs.mkdirSync(run, { recursive: true, mode: 0o700 }); atomicFile.writeFileAtomic(skipFile, String(now), 0o600); } catch (err) { /* ignore */ }
       }
       process.stderr.write('zn-gate: vault prune skipped, the system clock looks wrong; it resumes after 7 days unless the clock is fixed\n');
       return 0;
@@ -288,7 +299,7 @@ function pruneStale(opts) {
       if (m < limit) { fs.unlinkSync(f); removed++; }
     } catch (err) { /* ignore */ }
   }
-  try { fs.mkdirSync(run, { recursive: true, mode: 0o700 }); fs.writeFileSync(marker, String(now), { mode: 0o600 }); } catch (err) { /* ignore */ }
+  try { fs.mkdirSync(run, { recursive: true, mode: 0o700 }); atomicFile.writeFileAtomic(marker, String(now), 0o600); } catch (err) { /* ignore */ }
   try { fs.unlinkSync(skipFile); } catch (err) { /* none */ }
   return removed;
 }
