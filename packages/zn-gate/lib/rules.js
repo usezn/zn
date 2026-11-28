@@ -8,10 +8,10 @@ const { envFlag } = require('./env-flag');
 
 /**
  * zn deterministic rules engine - SINGLE SOURCE OF TRUTH.
- * RULES_VERSION: 2026-11-28.11
+ * RULES_VERSION: 2026-11-28.12
  */
 
-const RULES_VERSION = '2026-11-28.11';
+const RULES_VERSION = '2026-11-28.12';
 
 // Word boundaries are written as explicit ASCII lookarounds, not \b: JavaScript's
 // \b is ASCII-only without the u flag, while Python's is Unicode. A letter such
@@ -831,6 +831,35 @@ function cleanValue(str) {
   return s.includes('\n') ? s.replace(WRAP_BREAK_RE, '') : s;
 }
 
+const LINE_BREAK_G_RE = /[\r\n]/g;
+// The characters \s matches.
+function isJsSpace(c) {
+  return c === 32 || (c >= 9 && c <= 13) || c === 0xa0 || c === 0x1680 || (c >= 0x2000 && c <= 0x200a) || c === 0x2028 || c === 0x2029 || c === 0x202f || c === 0x205f || c === 0x3000 || c === 0xfeff;
+}
+// Removes every run of whitespace that holds a line break and has a joining character on each side. Same result as
+// replacing /\s+/g with a callback, but it only looks at the runs that hold a line break.
+function joinSplitWords(text) {
+  LINE_BREAK_G_RE.lastIndex = 0;
+  const n = text.length;
+  let out = '';
+  let pos = 0;
+  let m;
+  while ((m = LINE_BREAK_G_RE.exec(text)) !== null) {
+    let start = m.index;
+    while (start > 0 && isJsSpace(text.charCodeAt(start - 1))) start--;
+    let end = m.index + 1;
+    while (end < n && isJsSpace(text.charCodeAt(end))) end++;
+    const left = start > 0 ? text[start - 1] : '';
+    const right = text[end] || '';
+    if (left && right && JOIN_LEFT_RE.test(left) && JOIN_RIGHT_RE.test(right)) {
+      out += text.slice(pos, start);
+      pos = end;
+    }
+    LINE_BREAK_G_RE.lastIndex = end;
+  }
+  return pos === 0 ? text : out + text.slice(pos);
+}
+
 function normalizeInput(str) {
   if (typeof str !== 'string') return { normalized: '', stripped: '' };
   // 1. Strip invisible evasion characters (zero-width, variation selectors, tag characters)
@@ -844,14 +873,7 @@ function normalizeInput(str) {
   if (NON_ASCII_RE.test(stripped)) stripped = stripped.replace(COMPAT_FOLD_RE, foldCompatMatch);
   // 5. Rejoin words and tokens split across newlines (e.g. sys\ntem -> system, /l\neak -> /leak, Cyrillic & Chinese).
   //    Linear: only the character on each side of a newline run is inspected.
-  if (LINE_BREAK_RE.test(stripped)) {
-    stripped = stripped.replace(WHITESPACE_RUN_RE, (run, offset, whole) => {
-      if (!LINE_BREAK_RE.test(run)) return run;
-      const left = offset > 0 ? whole[offset - 1] : '';
-      const right = whole[offset + run.length] || '';
-      return left && right && JOIN_LEFT_RE.test(left) && JOIN_RIGHT_RE.test(right) ? '' : run;
-    });
-  }
+  stripped = joinSplitWords(stripped);
   // 5. Normalize homoglyphs (Cyrillic to Latin for English hijack detection)
   let normalized = stripped.replace(/[\u0130\u0131\u0410-\u0456]/g, (m) => HOMOGLYPH_MAP[m] || m);
   return { normalized, stripped };
