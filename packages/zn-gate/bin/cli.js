@@ -1557,7 +1557,7 @@ ${ruleLine(process.env, 60)}\n`);
       } else if (verification.truncated_tail) {
         integrity = sym(process.env, '✖', col.red) + col.red('LAST RECORD INCOMPLETE: CUT OFF OR REMOVED (NOT VERIFIED)');
       } else {
-        integrity = sym(process.env, '✖', col.red) + col.red('TAMPER DETECTED AT RECORD ' + verification.broken_index);
+        integrity = sym(process.env, '✖', col.red) + col.red('TAMPER DETECTED AT LINE ' + (verification.broken_index + 1));
       }
       process.stdout.write(`
 ${sym(process.env, '🔒')}Cryptographic Evidence Ledger Verification:

@@ -27,7 +27,7 @@ After the cut, the same command ends with exit code `1`:
 🔒 Cryptographic Evidence Ledger Verification:
   Ledger Path   : ~/.zn/evidence.jsonl
   Total Records : 8
-  Integrity     : ✖ TAMPER DETECTED AT RECORD 7
+  Integrity     : ✖ TAMPER DETECTED AT LINE 8
 
   Details: Malformed JSON at line 8: Unterminated string in JSON at position 537 (line 1 column 538)
   To start a new log and keep the old file for review, move it aside (mv "<home>/.zn/evidence.jsonl" "<home>/.zn/evidence.damaged.jsonl"); the next event starts a new chain.
@@ -36,7 +36,7 @@ After the cut, the same command ends with exit code `1`:
 How to read it:
 
 - `Total Records` counts the lines in the file, including the one that is cut short.
-- `Integrity` names the first record that does not fit, counting from 0. Here that is record 7, which is line 8 of the file. The heading says "tamper" for every kind of break, but the `Details` line tells you which kind it is.
+- `Integrity` names the first line of the file that does not fit, counting from 1. Here that is line 8. The heading says "tamper" for every kind of break, but the `Details` line tells you which kind it is.
 - `Malformed JSON at line 8` is what a cut-off line looks like: the record starts and never ends. It is not proof that someone changed the file. A record that was edited reads `Tamper detected at line ...` or `Broken chain link at line ...` instead.
 - The records before the break are still verified. The check stops at the first problem and does not say anything about the lines after it.
 - The last line of the output is the fix. It is the same message zn-gate prints on its own when it meets the damage (see [Troubleshooting](../troubleshooting.md#10-the-evidence-log--is-damaged)).

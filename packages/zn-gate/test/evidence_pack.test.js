@@ -331,10 +331,10 @@ test('README.txt names the records file the pack writes, for each format', (t) =
   const jsonlReadme = fs.readFileSync(path.join(jsonlOut, 'README.txt'), 'utf8');
   const ocsfReadme = fs.readFileSync(path.join(ocsfOut, 'README.txt'), 'utf8');
   assert.match(jsonlReadme, /sha256sum records\.jsonl chain\.json/);
-  assert.match(jsonlReadme, /Get-FileHash -Algorithm SHA256 records\.jsonl\n/);
+  assert.match(jsonlReadme, /Get-FileHash -Algorithm SHA256 records\.jsonl, chain\.json, summary\.json, controls\.md, README\.txt\n/);
   assert.equal(jsonlReadme.includes('records.ocsf.jsonl'), false);
   assert.match(ocsfReadme, /sha256sum records\.ocsf\.jsonl chain\.json/);
-  assert.match(ocsfReadme, /Get-FileHash -Algorithm SHA256 records\.ocsf\.jsonl\n/);
+  assert.match(ocsfReadme, /Get-FileHash -Algorithm SHA256 records\.ocsf\.jsonl, chain\.json, summary\.json, controls\.md, README\.txt\n/);
   assert.equal(/records\.jsonl/.test(ocsfReadme), false);
 });
 

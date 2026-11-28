@@ -33,7 +33,7 @@ If a line was cut off during the copy, or a record was edited, the fingerprints 
 🔒 Cryptographic Evidence Ledger Verification:
   Ledger Path   : /tmp/demo-home/.zn/evidence.jsonl
   Total Records : 8
-  Integrity     : ✖ TAMPER DETECTED AT RECORD 5
+  Integrity     : ✖ TAMPER DETECTED AT LINE 6
 
   Details: Tamper detected at line 6 (record ev_example_0a1b2c3d): hash mismatch. The content of this log was altered!
   To start a new log and keep the old file for review, move it aside (mv "/tmp/demo-home/.zn/evidence.jsonl" "/tmp/demo-home/.zn/evidence.damaged.jsonl"); the next event starts a new chain.
@@ -41,7 +41,7 @@ If a line was cut off during the copy, or a record was edited, the fingerprints 
 
 How to read it:
 
-- `Integrity` names the first record that does not fit the chain, counting from 0. `Details` names the same place as a line in the file (line 6) and what is wrong with it.
+- `Integrity` names the first line of the file that does not fit the chain, counting from 1 (line 6 here). `Details` names the same line, with its record id, and what is wrong with it.
 - The `Details` text tells you which of the three breaks it found. `Malformed JSON at line ...` means the file was cut short or a line is half written. `Broken chain link at line ...` means a record was edited or removed. `Tamper detected at line ...` means the content of a record was changed after it was written.
 - The last line is the fix, and it is the same message zn-gate prints when it finds the damage while writing: keep the old file for review, move it aside with the command shown, and the next decision starts a new log. On Windows the message shows a `move` command instead of `mv`.
 - zn does not repair a log, and your protection keeps working: only the record is in doubt. These steps are the ones in [Troubleshooting](../troubleshooting.md#10-the-evidence-log--is-damaged).

@@ -328,10 +328,10 @@ def test_readme_names_the_records_file_the_pack_writes(ledger, run):
     jsonl_readme = Path(ledger.out, "README.txt").read_text(encoding="utf-8")
     ocsf_readme = Path(ledger.out + "-ocsf", "README.txt").read_text(encoding="utf-8")
     assert "sha256sum records.jsonl chain.json" in jsonl_readme
-    assert "Get-FileHash -Algorithm SHA256 records.jsonl\n" in jsonl_readme
+    assert "Get-FileHash -Algorithm SHA256 records.jsonl, chain.json, summary.json, controls.md, README.txt\n" in jsonl_readme
     assert "records.ocsf.jsonl" not in jsonl_readme
     assert "sha256sum records.ocsf.jsonl chain.json" in ocsf_readme
-    assert "Get-FileHash -Algorithm SHA256 records.ocsf.jsonl\n" in ocsf_readme
+    assert "Get-FileHash -Algorithm SHA256 records.ocsf.jsonl, chain.json, summary.json, controls.md, README.txt\n" in ocsf_readme
     assert "records.jsonl" not in ocsf_readme
 
 

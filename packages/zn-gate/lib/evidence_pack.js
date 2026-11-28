@@ -111,7 +111,7 @@ Files
 How to check the pack
 1. Compute the sha256 of each file and compare it with manifest.json.
    Linux or macOS:  sha256sum ${recordsFile} chain.json summary.json controls.md README.txt
-   Windows:         Get-FileHash -Algorithm SHA256 ${recordsFile}
+   Windows:         Get-FileHash -Algorithm SHA256 ${recordsFile}, chain.json, summary.json, controls.md, README.txt
 2. Run "zn-gate evidence --verify" on the original log. This checks the hash chain again. The check covers the whole log, not only the period in this folder.
 3. Open chain.json. "verified": true means the whole log checked out when the pack was made.
 

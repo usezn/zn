@@ -65,8 +65,8 @@ test('verify on a log with one changed byte exits 1', () => {
   fs.writeFileSync(file, changed);
   const r = run(home, ['--verify']);
   assert.equal(r.status, 1);
-  assert.match(r.stdout, /TAMPER DETECTED AT RECORD 0/);
-  assert.match(r.stdout, /Details:/);
+  assert.match(r.stdout, /TAMPER DETECTED AT LINE 1\b/);
+  assert.match(r.stdout, /Details: Tamper detected at line 1 \(record /);
 });
 
 test('export in jsonl writes both records to the output file', () => {

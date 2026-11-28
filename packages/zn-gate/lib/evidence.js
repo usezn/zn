@@ -1058,7 +1058,7 @@ function startEvidenceUi(port = 3100, filePath = EVIDENCE_FILE) {
           badge.textContent = '● SHA-256 Chain Verified (Tamper-Free)';
         } else {
           badge.className = 'status-badge badge-invalid';
-          badge.textContent = v.truncated_tail ? '✖ LAST RECORD INCOMPLETE: cut off or removed (not verified)' : '✖ TAMPER DETECTED at record ' + v.broken_index;
+          badge.textContent = v.truncated_tail ? '✖ LAST RECORD INCOMPLETE: cut off or removed (not verified)' : '✖ TAMPER DETECTED at line ' + (v.broken_index + 1);
         }
 
         const tbody = document.getElementById('audit-table');
