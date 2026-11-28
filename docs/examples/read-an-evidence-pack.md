@@ -302,7 +302,7 @@ Output:
 exit=1
 ```
 
-Exit code `1` means the chain does not verify. The message says the record that failed, and the command to move the file aside. Do not continue with that log as if it were clean. Ask the holder for the original log, or for a pack made from a log that verifies.
+Exit code `1` means the chain does not verify. The first line says `RECORD 1`. That number counts from 0, so it is the second record. The next line names it: line 2, record `ev_demo_002`. Use the record id when you ask the holder about it. The message also gives the command to move the file aside. Do not continue with that log as if it were clean. Ask the holder for the original log, or for a pack made from a log that verifies.
 
 A pack made from the same changed copy is still written, but it says so:
 
