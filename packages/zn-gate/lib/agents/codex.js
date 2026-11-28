@@ -77,7 +77,7 @@ const path = require('path');
 const cfg = require('./config-file');
 const { askAsDeny, isPlainAsk } = require('./ask-deny');
 const { whichSync } = require('../broker/markers');
-const launcher = require('./launcher');
+const launcher = require('./launcher-lazy');   // the launcher is needed to install and remove hooks, not to run one
 
 const id = 'codex';
 // MCP calls are checked before they run: their arguments go through the same

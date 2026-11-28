@@ -76,7 +76,7 @@ const { claudeCodePolicyWarnings, managedDir } = require('./managed-policy');
 const cfg = require('./config-file');
 const { configParseError } = require('../config-parse');
 const { hooksOf } = cfg;
-const launcher = require('./launcher');
+const launcher = require('./launcher-lazy');   // the launcher is needed to install and remove hooks, not to run one
 const { isSecretsToolName } = require('../broker/secrets-tools');
 
 const id = 'claude-code';

@@ -46,7 +46,7 @@ const { MAX_NEST_DEPTH, MAX_NEST_NODES } = require('../nest-limits');
 const os = require('os');
 const path = require('path');
 const cfg = require('./config-file');
-const launcher = require('./launcher');
+const launcher = require('./launcher-lazy');   // the launcher is needed to install and remove hooks, not to run one
 const policy = require('../hooks/policy');
 const { winCommandText } = require('../zn-command');
 
