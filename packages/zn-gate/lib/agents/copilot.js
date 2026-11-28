@@ -730,8 +730,15 @@ function uninstall(opts = {}) {
   return report;
 }
 
+/* Copilot CLI makes ~/.copilot only when it first runs, so a freshly installed one has no such folder yet: the
+   program on PATH counts too (the shared lookup of lib/exe.js, never a program inside the project). */
 function detect(opts = {}) {
-  return fs.existsSync(copilotHome(opts));
+  if (fs.existsSync(copilotHome(opts))) return true;
+  try {
+    return Boolean(require('../exe').findProgram('copilot', opts.env || process.env, opts.cwd || process.cwd()));
+  } catch (_) {
+    return false;
+  }
 }
 
 module.exports = {

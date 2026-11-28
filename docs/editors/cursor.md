@@ -36,7 +36,7 @@ To undo it: `zn hooks uninstall cursor`.
 | Blocks a secret pasted into the chat | Yes |
 | Removes secrets from shell output and file contents | **No.** Cursor does not let hooks change them |
 | Checks your other MCP servers for prompt injection | Yes, if you wrap them (below) |
-| Cursor CLI (`cursor-agent`) | Not covered: its hook support is not documented |
+| Cursor CLI (`cursor-agent`) | Not supported yet: its hook support is not documented. `zn-gate check` says so when it finds `cursor-agent` |
 
 **Not covered:** a secret printed by a shell command, or written in a file the agent reads that is not blocked, reaches the model. Keep secrets in zn-gate's vault (`zn unlock`, then `zn env shadow .env`) so your files hold markers instead of real values: see [Scrubber](https://usezn.com/docs/zn-gate/scrubber/). Hooks are a guardrail, not a sandbox.
 
@@ -52,7 +52,7 @@ These limits are stated on this page and in [compat.md](../compat.md):
 - Only `beforeReadFile` and `beforeSubmitPrompt` fail closed. If the hook for an MCP call, a shell command or `preToolUse` crashes or times out, the call runs unchecked.
 - `preToolUse` and the MCP hook do not enforce `ask`: a call zn would ask about is blocked there, with the reason and how to approve it.
 - MCP arguments over 1 MB are denied, because zn cannot check them.
-- The Cursor CLI (`cursor-agent`) is not covered: its hook support is not documented.
+- The Cursor CLI (`cursor-agent`) is not supported yet: its hook support is not documented. zn-gate detects the `~/.cursor` folder that both share, so `init` and `check` list Cursor when only the CLI is installed, and `check` adds a note that the CLI is not covered.
 - There is no end-to-end run in Cursor, because Cursor has no command-line mode with hooks to drive. The Cursor app is not tested end to end. On Windows, the install steps ran end to end (see Status above); the Cursor app itself was not run there.
 
 ## Technical reference

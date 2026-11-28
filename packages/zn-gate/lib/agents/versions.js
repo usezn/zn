@@ -2,7 +2,7 @@
 
 /**
  * The agent version found on this machine, next to the version zn was last tested with (tested-versions.json).
- * Read only: it starts nothing but `<agent> --version`, with a 2 second timeout, in an empty folder, with a bare
+ * Read only: it starts nothing but `<agent> --version`, with a 10 second timeout (Gemini CLI takes about 6 seconds the first time), in an empty folder, with a bare
  * environment (no tokens, no proxy settings) and updates and notices turned off. A program that is not found, fails,
  * times out or prints no version number gives no version, never an error.
  *
@@ -19,6 +19,8 @@ const TESTED = require('./tested-versions.json').agents;
 
 const VERSION_RE = /\b(\d{1,6})\.(\d{1,6})\.(\d{1,6})\b/;
 const WIN_EXTS = '.COM;.EXE;.BAT;.CMD';
+// Some agents (Gemini CLI) need about 6 seconds to print their version on a cold start; a program that hangs still ends here.
+const PROBE_TIMEOUT_MS = 10000;
 
 function parts(v) {
   const m = VERSION_RE.exec(String(v));
@@ -77,7 +79,7 @@ function probeVersion(loc, opts = {}) {
     for (const k of ['SystemRoot', 'ComSpec', 'PATHEXT', 'APPDATA', 'LOCALAPPDATA']) if (env[k]) bare[k] = env[k];
   }
   try {
-    const r = spawnSync(loc.file, ['--version'], { env: bare, cwd: os.tmpdir(), timeout: opts.timeoutMs || 2000, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 65536, windowsHide: true });
+    const r = spawnSync(loc.file, ['--version'], { env: bare, cwd: os.tmpdir(), timeout: opts.timeoutMs || PROBE_TIMEOUT_MS, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 65536, windowsHide: true });
     if (r.error || r.status !== 0) return null;
     const m = VERSION_RE.exec(String(r.stdout || '').slice(0, 4096));
     return m ? m[0] : null;

@@ -1292,6 +1292,10 @@ async function checkAgent(spec, ctx) {
     // Cursor's enterprise hooks.json (read-only): zn's hook there without failClosed, or enterprise hooks without zn's.
     try { res.notes.push(...require('./agents/managed-policy').cursorPolicyWarnings({ ...(ctx.cursorPolicy || {}), env: ctx.env }).map((w) => oneLine(w, 400))); } catch (_) { /* never fails the check */ }
   }
+  if (spec.id === 'cursor' && installed && require('./exe').findProgram('cursor-agent', ctx.env || process.env, ctx.cwd)) {
+    // zn's Cursor hooks are written for the Cursor app; Cursor does not document its CLI's hooks, so zn does not claim them.
+    res.notes.push('Cursor CLI (cursor-agent) is not supported yet: this check covers the Cursor app, and zn does not know whether cursor-agent runs these hooks');
+  }
   if (spec.id === 'gemini' && installed && !res.problem) {
     // hooksConfig.enabled false, or zn's hook named in hooksConfig.disabled, in the user, project or system settings.
     let p = [];

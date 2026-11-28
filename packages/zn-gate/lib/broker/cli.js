@@ -522,7 +522,7 @@ async function auditChain() {
 /* ------------------------------ hooks ------------------------------ */
 
 function hooksUsage() {
-  return 'usage: zn hooks install|uninstall ' + require('../agents').listAdapters().join('|') + ' [--project] [--no-mcp]';
+  return 'usage: zn hooks install|uninstall ' + require('../agents').listAdapters().join('|') + ' [--project] [--no-mcp]\n       to see the hook state of every agent, run: zn check --hooks';
 }
 
 const HOOKS_OPTIONS = ['--project', '--no-mcp'];
