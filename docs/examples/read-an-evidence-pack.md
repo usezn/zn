@@ -400,7 +400,7 @@ Run `wc -l < ./evidence-pack-all/records.jsonl` to count the lines. Here the ans
 5. Each block you rely on is in `records.jsonl`, with its rule and reason.
 6. You noted what the pack does not prove, and asked for more evidence where you need it.
 
-## Related pages
+## See also
 
 - [Command line reference: evidence pack](../cli.md#evidence-pack-for-auditors)
 - [Example: the decision log](evidence-example.md)
