@@ -3,10 +3,12 @@
 /**
  * Optional policy for destructive shell commands.
  *
- * Off by default. The agent hooks apply it only when the user turns it on
- * (`{"hooks": {"blockDestructiveCommands": true}}` in ~/.zn/config.json, or
- * ZN_BLOCK_DESTRUCTIVE=1); the SDK function checkCommand() always applies it,
- * because calling it is the opt-in.
+ * On by default for two rules in the agent hooks: rm_root_home and disk_overwrite.
+ * The other four (pipe_to_shell, perm_root, fork_bomb, rc_download) are opt-in.
+ * To change the set, set hooks.blockDestructiveCommands in ~/.zn/config.json: true
+ * (or ZN_BLOCK_DESTRUCTIVE=1) turns on all six, false turns all off, and a list
+ * names the rules to apply instead of the default two. The SDK function
+ * checkCommand() always applies all six, because calling it is the opt-in.
  *
  * Narrow on purpose: a command is blocked only when its shape is one of the
  * few below. It is a guardrail against a model's mistake or a bad suggestion,
