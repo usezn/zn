@@ -50,13 +50,13 @@ The code examples that run with zn-gate, with the command to run each one, are i
 - [doctor-before-asking-for-help.md](doctor-before-asking-for-help.md): the commands to run in your own terminal, and paste, before you ask for help.
 - [egress-check.md](egress-check.md): a short walk-through of the egress check with fake hosts.
 - [evidence-example.md](evidence-example.md): the local evidence log, and what `zn-gate evidence` prints.
-- [read-an-evidence-pack.md](read-an-evidence-pack.md): how an auditor reads an evidence pack, step by step, with a fake pack and real output.
 - [evidence-verify-after-restore.md](evidence-verify-after-restore.md): check that a decision log you brought to a new computer arrived whole and unchanged.
 - [first-block-vs-allow-decision.md](first-block-vs-allow-decision.md): what to do the first time zn-gate blocks a command of your agent, and when to change the settings instead.
 - [mcp-pin-review-checklist.md](mcp-pin-review-checklist.md): what to compare in a changed MCP tool before you approve it with `pins approve`.
 - [mcp-server-with-zn-gate.md](mcp-server-with-zn-gate.md): the two MCP servers of zn-gate (`mcp` and `secrets-mcp`): what each does and what the agent sees.
 - [offline-and-local-only.md](offline-and-local-only.md): running zn-gate with no network and the cloud check off.
 - [package-install-check-walkthrough.md](package-install-check-walkthrough.md): turn on the optional package install check, answer one question about a look-alike name, then allow a name.
+- [read-an-evidence-pack.md](read-an-evidence-pack.md): how an auditor reads an evidence pack, step by step, with a fake pack and real output.
 - [reading-a-reach-history-report.md](reading-a-reach-history-report.md): how to read the output of zn-gate reach --history.
 - [reading-a-sarif-rule-id.md](reading-a-sarif-rule-id.md): follow one rule ID of a SARIF file written by `zn-gate audit` to its file, its line and its fix.
 - [reading-a-scan-finding.md](reading-a-scan-finding.md): what each field of a scan finding means in `--format json` and `--format github`.
