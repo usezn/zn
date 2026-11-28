@@ -106,6 +106,41 @@ test('editing [Unreleased] directly is refused, except on a release branch; a ba
   assert.match(checkPullRequest(dir, 'next').errors.join(), /only "### <Section>" headings/);
 });
 
+function removeStray(dir, g) {
+  fs.writeFileSync(path.join(dir, 'CHANGELOG.md'), CHANGELOG.replace('- An old fix still under Unreleased.\n', ''));
+}
+
+test('removing a stray [Unreleased] entry is allowed when the pull request adds a fragment', (t) => {
+  const { dir, g } = repo(t);
+  removeStray(dir, g);
+  fs.mkdirSync(path.join(dir, 'changelog.d'));
+  fs.writeFileSync(path.join(dir, 'changelog.d', 'moved.md'), '### Fixed\n- An old fix still under Unreleased.\n');
+  g('add', '-A'); g('commit', '-qm', 'move');
+  assert.deepEqual(checkPullRequest(dir, 'next').errors, []);
+});
+
+test('removing an [Unreleased] entry without adding a fragment fails', (t) => {
+  const { dir, g } = repo(t);
+  removeStray(dir, g);
+  g('commit', '-qam', 'drop');
+  assert.match(checkPullRequest(dir, 'next').errors.join(), /adds no changelog\.d\/ fragment/);
+});
+
+test('adding or rewriting an [Unreleased] line fails even with a fragment', (t) => {
+  const { dir, g } = repo(t);
+  fs.mkdirSync(path.join(dir, 'changelog.d'));
+  fs.writeFileSync(path.join(dir, 'changelog.d', 'x.md'), '### Fixed\n- Something.\n');
+  fs.writeFileSync(path.join(dir, 'CHANGELOG.md'), CHANGELOG.replace('under Unreleased.', 'under Unreleased.\n- Added by hand.'));
+  g('add', '-A'); g('commit', '-qm', 'add');
+  assert.match(checkPullRequest(dir, 'next').errors.join(), /\[Unreleased\] was edited/);
+  g('checkout', '-q', 'next'); g('checkout', '-q', '-b', 'rewrite');
+  fs.mkdirSync(path.join(dir, 'changelog.d'));
+  fs.writeFileSync(path.join(dir, 'changelog.d', 'x.md'), '### Fixed\n- Something.\n');
+  fs.writeFileSync(path.join(dir, 'CHANGELOG.md'), CHANGELOG.replace('An old fix', 'A reworded fix'));
+  g('add', '-A'); g('commit', '-qm', 'rewrite');
+  assert.match(checkPullRequest(dir, 'next').errors.join(), /\[Unreleased\] was edited/);
+});
+
 test('assemble moves the compare links to the new version', (t) => {
   const { dir } = repo(t);
   fs.writeFileSync(path.join(dir, 'CHANGELOG.md'), CHANGELOG + '\n[Unreleased]: https://github.com/example/repo/compare/v1.0.0...next\n[1.0.0]: https://github.com/example/repo/releases/tag/v1.0.0\n');

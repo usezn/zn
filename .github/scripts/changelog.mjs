@@ -221,8 +221,18 @@ export function checkPullRequest(root, base, { skip = false, release = false } =
   if (!release && changed.some((c) => c.file === 'CHANGELOG.md')) {
     let before = '';
     try { before = unreleasedText(git(root, ['show', `${base}:CHANGELOG.md`])); } catch (_) { /* no file on the base */ }
-    if (before !== unreleasedText(fs.readFileSync(path.join(root, 'CHANGELOG.md'), 'utf8'))) {
-      errors.push('CHANGELOG.md [Unreleased] was edited: add a file in changelog.d/ instead (see changelog.d/README.md)');
+    const after = unreleasedText(fs.readFileSync(path.join(root, 'CHANGELOG.md'), 'utf8'));
+    if (before !== after) {
+      // Removing lines is allowed when the same pull request adds a fragment (moving a stray entry); anything else is an edit.
+      const lines = (x) => x.split(/\r?\n/).filter((l) => l.trim());
+      const baseLines = lines(before);
+      let at = 0;
+      const onlyRemoves = lines(after).every((l) => { const i = baseLines.indexOf(l, at); if (i < 0) return false; at = i + 1; return true; });
+      if (!onlyRemoves) {
+        errors.push('CHANGELOG.md [Unreleased] was edited: add a file in changelog.d/ instead (see changelog.d/README.md)');
+      } else if (!fragments.length) {
+        errors.push('CHANGELOG.md [Unreleased] lost entries but this pull request adds no changelog.d/ fragment: move the entry into a fragment instead of deleting it');
+      }
     }
   }
   const code = changed.filter((c) => needsFragment(c.file)).map((c) => c.file);
