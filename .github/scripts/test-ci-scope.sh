@@ -85,7 +85,8 @@ scope rust-scope.sh true  "Rust rules change runs the Rust job, which holds the 
 scope rust-scope.sh false "docs-only change skips the Rust job" docs/cli.md
 scope rust-scope.sh false "package-only change skips the Rust job" packages/zn-gate/lib/x.js
 SCOPE_EVENT=merge_group scope rust-scope.sh true  "merge queue group with a Rust change runs the Rust job" src/main.rs
-SCOPE_EVENT=merge_group scope rust-scope.sh true  "merge queue group without a Rust change still runs the Rust job in full" docs/cli.md
+SCOPE_EVENT=merge_group scope rust-scope.sh false "merge queue group without a Rust change skips the Rust job" docs/cli.md
+SCOPE_EVENT=merge_group scope rust-scope.sh true  "merge queue group with only rules.py runs the Rust job" packages/zn-gate-py/src/zn_gate/rules.py
 scope rust-scope.sh false "other Python package change skips the Rust job" packages/zn-gate-py/src/zn_gate/cli.py
 scope rust-scope.sh false "other Node.js fixture change skips the Rust job" packages/zn-gate/test/fixtures/other_cases.json
 
