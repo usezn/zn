@@ -114,7 +114,16 @@ wait that is Node.js starting, not zn. See [How it is measured](#how-it-is-measu
 
 ## The budget in CI
 
-The `Hook latency` workflow runs this benchmark on every pull request that changes the hook code. Each case
+The `Hook latency` workflow runs this benchmark on every pull request that changes the hook code. A pull request
+is compared with its base commit, measured in the same job on the same runner (`bench/hook_latency_ab.js`): four
+rounds, each timing the base and the change one after the other, with the order flipped every round so a runner
+that speeds up or slows down treats both alike. A case fails when its p50 is more than 15 % and more than 5 ms
+slower than the base. Runner CPUs differ so much (the same code takes 48 ms on one model and 78 ms on another)
+that a stored baseline cannot decide a pull request, so on those runs it is only printed, as information. The
+report keeps both commits and the runner CPU. The nightly and manual runs have no base commit, so the stored
+baseline decides them, as described next.
+
+Without a base commit, each case
 is compared with `bench/hook_latency_baseline.json` (the median of many runs) as its p95 divided by Node's start-up
 in the same run. The run fails in two ways: one case more than 20 % above its baseline, or the whole run
 slower, with the median of all cases more than 10 % above the baseline. The second check catches a change that

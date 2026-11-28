@@ -13,6 +13,11 @@
  * of ratio / baseline over all cases must stay under `maxMedianIncrease` (0.1), which catches a slowdown
  * that every case shares even when no single case crosses its own limit.
  *
+ * A pull request is judged another way (compareSameJob, used by bench/hook_latency_ab.js): the base commit is
+ * measured in the same job, on the same runner, interleaved with the head, so the CPU model of the runner
+ * cancels out. A case fails when its p50 is more than `pct` (0.15) AND more than `ms` (5 ms) slower than the
+ * base. The committed baseline is then only printed, as information.
+ *
  *   node bench/hook_latency_gate.js report.json [--baseline bench/hook_latency_baseline.json] [--max-increase 0.2]
  *   node bench/hook_latency_gate.js report.json [more.json ...] --update-baseline   write the median ratio of the reports as the baseline
  */
@@ -60,6 +65,32 @@ function overLimit(report, baseline, maxIncrease) {
   return report.results.filter((r) => base.has(key(r)) && r.ratio > base.get(key(r)).ratio * (1 + maxIncrease)).map(key);
 }
 
+/**
+ * Head against base, both measured in the same job. A case fails only when the head p50 is above the base p50
+ * by more than `pct` (relative) and by more than `ms` (absolute): the relative limit alone is noise on a fast
+ * case, the absolute one alone is noise on a slow case. A case that exists in only one side is reported and
+ * does not fail (a new case has nothing to compare with; the stored baseline already flags a case that is
+ * missing). Returns 0 or 1.
+ */
+function compareSameJob(head, base, log = () => {}, pct = 0.15, ms = 5) {
+  const b = new Map((base.results || []).map((r) => [key(r), r]));
+  const seen = new Set();
+  let fail = 0;
+  for (const r of head.results) {
+    seen.add(key(r));
+    const o = b.get(key(r));
+    if (!o) { log('note ' + key(r) + ': not in the base, nothing to compare with'); continue; }
+    const valid = [r.p50, o.p50].every((x) => Number.isFinite(x) && x > 0);
+    const delta = r.p50 - o.p50;
+    const rel = valid ? delta / o.p50 : NaN;
+    const bad = !valid || (rel > pct && delta > ms);
+    log((bad ? 'FAIL ' : 'ok   ') + key(r) + ': p50 ' + r.p50 + ' ms, base ' + o.p50 + ' ms (' + (rel >= 0 ? '+' : '') + (rel * 100).toFixed(1) + ' %, ' + (delta >= 0 ? '+' : '') + delta.toFixed(1) + ' ms; limit +' + (pct * 100) + ' % and +' + ms + ' ms)');
+    if (bad) fail = 1;
+  }
+  for (const k of b.keys()) if (!seen.has(k)) log('note ' + k + ': in the base but not in the head');
+  return fail;
+}
+
 function main() {
   const args = process.argv.slice(2);
   const files = [];
@@ -85,4 +116,4 @@ function main() {
 }
 
 if (require.main === module) main();
-module.exports = { compare, overLimit };
+module.exports = { compare, compareSameJob, overLimit, median };

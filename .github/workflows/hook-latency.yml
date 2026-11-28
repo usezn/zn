@@ -2,10 +2,14 @@
 name: Hook latency
 
 # How long an agent waits for zn's hook on each tool call, by agent, event and output size
-# (bench/hook_latency_matrix.js), with a budget against bench/hook_latency_baseline.json: a case whose p95,
-# relative to Node's own start-up in the same run, is more than 20 % above its baseline fails, and so does a
-# run whose median over all cases is more than 10 % above it. The Windows job has its own baseline and a 35 %
-# per-case margin, and does not block a merge. Runs when the hook code or the benchmark changes. The report
+# (bench/hook_latency_matrix.js). On Linux a pull request or a push is compared with its base commit, measured
+# in the same job on the same runner (bench/hook_latency_ab.js: four interleaved rounds, head and base): a case
+# fails when its p50 is more than 15 % and more than 5 ms slower than the base. Runner CPUs differ by up to 60 %
+# for the same code, so the stored bench/hook_latency_baseline.json is only printed there, as information; it
+# decides the nightly and manual runs, which have no base: a case whose p95, relative to Node's own start-up in
+# the same run, is more than 20 % above its baseline fails, and so does a run whose median over all cases is
+# more than 10 % above it. The Windows job has its own baseline and a 35 % per-case margin, and does not block
+# a merge. Runs when the hook code or the benchmark changes. The report, with both commits and the runner CPU,
 # is kept as an artifact for 30 days.
 on:
   push:
@@ -57,7 +61,7 @@ jobs:
     name: Hook latency budget
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - name: Harden the runner (egress audit)
         uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
@@ -79,13 +83,27 @@ jobs:
       - name: Measure and check the budget
         env:
           HOOK_LATENCY_REF: ${{ github.event.schedule == '25 3 * * *' && 'next' || github.ref_name }}
+          # The commit the change is compared with: the tip of the base branch for a pull request, the previous
+          # tip for a push. Empty (nightly, manual run) means the stored baseline decides.
+          BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || (github.event_name == 'push' && github.event.before) || '' }}
         run: |
           set -euo pipefail
-          args=(--runs 40 --json "$RUNNER_TEMP/hook_latency.json")
           # Without the baseline there is no budget to check, so the run fails instead of only reporting.
           if [ ! -f bench/hook_latency_baseline.json ]; then echo "::error::bench/hook_latency_baseline.json is missing; restore it or create it with --update-baseline"; exit 1; fi
-          args+=(--baseline bench/hook_latency_baseline.json)
-          node bench/hook_latency_matrix.js "${args[@]}" | tee "$RUNNER_TEMP/hook_latency.md"
+          base_dir="$RUNNER_TEMP/hook-base"
+          have_base=false
+          if [ -n "$BASE_SHA" ] && [ "$BASE_SHA" != "0000000000000000000000000000000000000000" ] && [ "$BASE_SHA" != "$(git rev-parse HEAD)" ]; then
+            if git fetch --no-tags --depth=1 origin "$BASE_SHA" && git worktree add --detach "$base_dir" "$BASE_SHA" && (cd "$base_dir/packages/zn-gate" && npm ci --ignore-scripts); then
+              have_base=true
+            else
+              echo "::warning::The base commit could not be set up; the stored baseline decides this run."
+            fi
+          fi
+          if [ "$have_base" = true ]; then
+            node bench/hook_latency_ab.js --base-root "$base_dir" --rounds 4 --runs 10 --baseline bench/hook_latency_baseline.json --json "$RUNNER_TEMP/hook_latency.json" | tee "$RUNNER_TEMP/hook_latency.md"
+          else
+            node bench/hook_latency_matrix.js --runs 40 --json "$RUNNER_TEMP/hook_latency.json" --baseline bench/hook_latency_baseline.json | tee "$RUNNER_TEMP/hook_latency.md"
+          fi
       - name: Summary
         if: always()
         run: 'if [ -f "$RUNNER_TEMP/hook_latency.md" ]; then cat "$RUNNER_TEMP/hook_latency.md" >> "$GITHUB_STEP_SUMMARY" || true; fi'
