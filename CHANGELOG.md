@@ -10,7 +10,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
-- The Dockerfile in the repository did not build: the build copied only Cargo.toml and the sources, but the manifest patches the paste crate with a local folder. The image also ran as root and downloaded protoc without checking it. It now builds, runs as the unprivileged user 65532 with a writable /data, and checks the protoc archive against its SHA-256 before use (the image is still not published).
 - On Windows, the Python evidence log was written with CRLF line endings, so its exports differed from the ones made on Linux and macOS and from the npm package. The log is now written with LF only on every system, and an export keeps the line endings of the log it reads.
 
 ## [1.18.0] - 2026-11-26

@@ -1,0 +1,2 @@
+### Fixed
+- Experimental Rust gateway (not distributed): the Dockerfile in the repository did not build: the build copied only Cargo.toml and the sources, but the manifest patches the paste crate with a local folder. The image also ran as root and downloaded protoc without checking it. It now builds, runs as the unprivileged user 65532 with a writable /data, and checks the protoc archive against its SHA-256 before use (the image is still not published).
