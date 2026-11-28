@@ -747,7 +747,9 @@ function samePath(a, b) {
 function codexHookSwitchedOff(codexHome, files) {
   let state;
   try {
-    const data = require('./audit/parse').parseToml(fs.readFileSync(path.join(codexHome, 'config.toml'), 'utf8')).data;
+    const text = fs.readFileSync(path.join(codexHome, 'config.toml'), 'utf8');
+    if (require('./config-parse').unreadableEncoding(text)) return { unreadable: true, file: path.join(codexHome, 'config.toml') };
+    const data = require('./audit/parse').parseToml(text).data;
     state = data && data.hooks && data.hooks.state;
   } catch (_) { return null; /* no config.toml, or one zn cannot read: nothing to say here */ }
   if (!state || typeof state !== 'object') return null;
@@ -1212,6 +1214,12 @@ async function checkAgent(spec, ctx) {
     try { src = fs.readFileSync(userFile, 'utf8'); } catch (err) { src = ''; }
     installed = /\/zn-gate\/lib\/hooks\/runner\.js"|"hook", "opencode"/.test(src);
     res.where = userFile;
+    if (require('./config-parse').unreadableEncoding(src)) {
+      // UTF-16 or a NUL byte: OpenCode likely cannot load the plugin, so it is not OK.
+      installed = true;
+      res.problem = userFile + ' is saved as UTF-16 (or contains a NUL byte), so OpenCode likely cannot load it and zn cannot read it';
+      res.fix = 'save it as UTF-8 in your editor, or delete it and run `zn hooks install opencode` in your own terminal, then run `zn-gate check` again';
+    }
     // The plugin is zn's own hook for OpenCode: `uninstall` reads this to find and remove it.
     if (installed) res.via = 'hooks';
   } else if (!installed) {
@@ -1283,7 +1291,10 @@ async function checkAgent(spec, ctx) {
   if (spec.id === 'codex' && installed && !res.problem && res.where === userFile) {
     // [hooks.state] in the user's config.toml can switch one hook off: Codex then skips it without a word.
     const off = codexHookSwitchedOff(path.dirname(userFile), [userFile, path.join(path.dirname(userFile), 'config.toml')]);
-    if (off) {
+    if (off && off.unreadable) {
+      res.problem = off.file + ' is saved as UTF-16 (or contains a NUL byte), so zn cannot read it and cannot tell whether Codex switched zn\'s hooks off';
+      res.fix = 'save it as UTF-8 in your editor, then run `zn-gate check` again';
+    } else if (off) {
       res.problem = 'zn\'s ' + off.event + ' hook is switched off in ' + off.file + ' ([hooks.state] enabled = false), so Codex skips it and zn does not protect Codex';
       res.fix = 'delete that [hooks.state] entry, or turn zn\'s hook back on in `/hooks` in Codex, then run `zn-gate check` again';
     }

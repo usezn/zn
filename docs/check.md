@@ -536,6 +536,24 @@ For these reasons, zn is installed correctly, but a setting stops your agent fro
 
   An `enabled = false` entry under `[hooks.state]` in `config.toml` makes Codex skip the hook without a message.
 
+- **Codex's `config.toml` cannot be read.**
+
+  ```text
+  <file> is saved as UTF-16 (or contains a NUL byte), so zn cannot read it and cannot tell whether Codex switched zn's hooks off
+  save it as UTF-8 in your editor, then run `zn-gate check` again
+  ```
+
+  A text editor on Windows can save `config.toml` as UTF-16, or leave a NUL byte in it. zn cannot read such a file, so it cannot see a `[hooks.state]` entry that switches a hook off. zn does not change the file.
+
+- **The OpenCode plugin file cannot be read.**
+
+  ```text
+  <file> is saved as UTF-16 (or contains a NUL byte), so OpenCode likely cannot load it and zn cannot read it
+  save it as UTF-8 in your editor, or delete it and run `zn hooks install opencode` in your own terminal, then run `zn-gate check` again
+  ```
+
+  The plugin is a JavaScript file; OpenCode expects UTF-8. `zn hooks uninstall opencode` stops with the same explanation instead of removing a file it cannot read.
+
 - **Another hook runs next to zn's.**
 
   ```text

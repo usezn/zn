@@ -9,6 +9,20 @@
 
 const DEFAULT_FIX = 'add the zn-gate hooks by hand (see docs/by-agent.md)';
 
+/**
+ * True when text (a file read as UTF-8) is really a UTF-16 file or holds a NUL byte: a UTF-16 file read as UTF-8 has a NUL
+ * between its letters (or, with a byte order mark, starts with two replacement characters), and zn cannot read either.
+ */
+function unreadableEncoding(text) {
+  if (typeof text !== 'string') return false;
+  return text.includes('\u0000') || text.startsWith('\uFFFD\uFFFD');
+}
+
+/** The plain sentence for such a file; `then` is what to do once it is saved as UTF-8. */
+function encodingText(file, then) {
+  return file + ' is saved as UTF-16 (or contains a NUL byte); zn cannot read it. Save it as UTF-8 in your editor, then ' + then;
+}
+
 function isValidJson(text) {
   try {
     JSON.parse(text);
@@ -50,6 +64,7 @@ function errorLine(text, err) {
  * `fix` the "what to do" phrase after "or". Always ends with "(left unchanged)".
  */
 function configParseError(file, text, err, fix = DEFAULT_FIX) {
+  if (unreadableEncoding(text)) return encodingText(file, 'run the same command again, or ' + fix) + '. (left unchanged)';
   const body = text.charCodeAt(0) === 0xFEFF ? text.slice(1) : text;
   const head = 'cannot parse ' + file + ': ';
   if (text.charCodeAt(0) === 0xFEFF && isValidJson(body)) {
@@ -63,4 +78,4 @@ function configParseError(file, text, err, fix = DEFAULT_FIX) {
   return head + 'the file is not valid JSON' + where + '. Fix the syntax there (a missing or extra comma, quote or bracket), or ' + fix + '. (left unchanged)';
 }
 
-module.exports = { configParseError, hasComments, errorLine, DEFAULT_FIX };
+module.exports = { unreadableEncoding, encodingText, configParseError, hasComments, errorLine, DEFAULT_FIX };

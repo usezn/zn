@@ -135,6 +135,7 @@ function listHooks(opts = {}) {
         if (!read) continue;
         let rows;
         if (read.tooBig || read.unreadable) rows = [{ event: '-', command: '', status: 'BROKEN', reason: 'the file cannot be read (too large or no access)', scope }];
+        else if (require('./config-parse').unreadableEncoding(read.text)) rows = [{ event: '-', command: '', status: 'BROKEN', reason: file + ' is saved as UTF-16 (or contains a NUL byte), so zn cannot read or add hooks there. zn has not changed it', scope, repair: true, encoding: true }];
         else if (spec.id === 'opencode') rows = opencodeRows(file, scope, read.text);
         else rows = jsonFileRows(spec, ctx, file, scope, read.text);
         if (!rows.length) continue;
@@ -175,7 +176,10 @@ function report({ agents, counts }, write) {
       // One explanation per distinct problem, not one per event.
       for (const r of why.values()) {
         w('  ' + r.status + ': ' + r.reason + '.\n');
-        if (r.repair) {
+        if (r.encoding) {
+          w('    Fix: save the file as UTF-8 in your text editor. Then run `' + r.fix + '` in your own terminal.\n');
+          w('    `' + r.fix + '` stops without changing a file it cannot read. Once the file is saved as UTF-8, it saves a backup copy next to it (.bak-zn-<time>) and keeps your other settings.\n');
+        } else if (r.repair) {
           w('    Fix: open the file in a text editor and repair it. Then run `' + r.fix + '` in your own terminal.\n');
           w('    `' + r.fix + '` stops without changing a file it cannot read. Once the file is valid, it saves a backup copy next to it (.bak-zn-<time>) and keeps your other settings.\n');
         } else w('    Fix: run `' + r.fix + '` in your own terminal.\n');

@@ -4,7 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const { fsErrorText } = require('./errors');
-const { configParseError } = require('./config-parse');
+const { configParseError, unreadableEncoding, encodingText } = require('./config-parse');
 
 // What to tell the user to do by hand when a config cannot be parsed (the file is never rewritten then).
 const WRAP_BY_HAND = 'wrap the MCP servers by hand with zn-gate shield (see docs/shield.md)';
@@ -91,6 +91,12 @@ function shieldArgv(originalArgv, options) {
 // ---------------------------------------------------------------------------
 // Adapter: { mcpServers: { name: { command, args } } }  (and custom `key`)
 // ---------------------------------------------------------------------------
+// JSON text in zn's usual layout, with the line endings the file already had (CRLF stays CRLF).
+function jsonText(json, raw) {
+  const cf = require('./agents/config-file');
+  return cf.formatJson(json, { ...cf.DEFAULT_STYLE, eol: cf.detectStyle(raw).eol });
+}
+
 const mcpServersJson = {
   list(raw, env) {
     const json = parseConfigJson(raw, env.filePath);
@@ -113,7 +119,7 @@ const mcpServersJson = {
       cfg.command = 'npx';
       modified = true;
     }
-    return { modified, content: JSON.stringify(json, null, 2) + '\n', manual: [] };
+    return { modified, content: jsonText(json, raw), manual: [] };
   },
 };
 
@@ -144,7 +150,7 @@ const opencodeJson = {
       cfg.command = ['npx', ...shieldArgv(cfg.command, options)];
       modified = true;
     }
-    return { modified, content: JSON.stringify(json, null, 2) + '\n', manual: [] };
+    return { modified, content: jsonText(json, raw), manual: [] };
   },
 };
 
@@ -323,6 +329,11 @@ function scanEnvironments(customEnvList = null) {
       try {
         // A leading byte order mark is not part of the JSON: it is dropped here and put back when the file is written.
         const raw = fs.readFileSync(env.filePath, 'utf8').replace(/^﻿/, '');
+        if (unreadableEncoding(raw)) {
+          const err = new Error(encodingText(env.filePath, 'run `init --wrap-mcp` again. zn did not change it'));
+          err.manual = true;
+          throw err;
+        }
         servers = adapterFor(env).list(raw, env);
       } catch (e) {
         servers = [{ name: 'error', error: e.message }];

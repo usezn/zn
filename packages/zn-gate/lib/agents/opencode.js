@@ -491,9 +491,20 @@ function isOurs(file) {
   } catch (_) { return false; }
 }
 
+/** Throws when the plugin file is UTF-16 or holds a NUL byte: OpenCode likely cannot load it and zn cannot tell whether it wrote it. */
+function refuseUnreadable(file, action) {
+  let text;
+  try { text = fs.readFileSync(file, 'utf8'); } catch (_) { return; }
+  const cp = require('../config-parse');
+  if (cp.unreadableEncoding(text)) {
+    throw new Error(cp.encodingText(file, 'run `zn hooks ' + action + ' opencode` again (or delete the file yourself). zn did not ' + (action === 'uninstall' ? 'remove' : 'change') + ' it'));
+  }
+}
+
 function install(opts = {}) {
   const file = pluginPath(opts);
   const report = { settings: file, backup: null, warnings: [] };
+  refuseUnreadable(file, 'install');
   if (fs.existsSync(file) && !fs.readFileSync(file, 'utf8').startsWith(PLUGIN_MARK)) {
     throw new Error(file + ' exists and was not written by zn; left unchanged');
   }
@@ -516,6 +527,7 @@ function install(opts = {}) {
 function uninstall(opts = {}) {
   const file = pluginPath(opts);
   const report = { settings: file, backup: null, removed: 0, warnings: [] };
+  refuseUnreadable(file, 'uninstall');
   if (fs.existsSync(file) && fs.readFileSync(file, 'utf8').startsWith(PLUGIN_MARK)) {
     fs.unlinkSync(file);
     report.removed = 1;
