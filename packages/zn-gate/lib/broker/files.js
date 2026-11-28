@@ -109,16 +109,51 @@ function targetsOf(file, opts = {}) {
   return (opts.platform || process.platform) === 'win32' ? [real, nativeTargetOf(file, opts)] : [real];
 }
 
+const TMP_SUFFIX = '.zn-tmp';
+const STALE_TMP_MS = 5 * 60 * 1000;
+const TMP_REST = /^\d+\.[0-9a-f]{16}\.zn-tmp$/;
+
 /**
- * Write a file atomically with mode 0600 (best effort on Windows). The temporary file has an unpredictable name and is created
- * with O_EXCL, so a file that somebody else planted under any name is never opened (it would keep its owner and access list
- * through the rename); the rename then replaces the target in one step.
+ * Remove the temporary files that earlier writes to the same target left behind when the process was killed between
+ * creating the temporary file and renaming it. Only names in this helper's own pattern (`.<name>.<pid>.<16 hex>.zn-tmp`)
+ * are considered, only regular files of the current user, and only when they are older than a few minutes, so the
+ * temporary file of a write that is running right now is never taken. Best effort.
+ */
+function sweepStaleTemps(file, now = Date.now()) {
+  const dir = path.dirname(file);
+  const prefix = '.' + path.basename(file) + '.';
+  const uid = typeof process.getuid === 'function' ? process.getuid() : null;
+  let names;
+  try { names = fs.readdirSync(dir); } catch (_) { return; }
+  for (const name of names) {
+    if (!name.startsWith(prefix) || !TMP_REST.test(name.slice(prefix.length))) continue;
+    const full = path.join(dir, name);
+    try {
+      const st = fs.lstatSync(full);
+      if (!st.isFile() || (uid !== null && st.uid !== uid) || now - st.mtimeMs < STALE_TMP_MS) continue;
+      fs.unlinkSync(full);
+    } catch (_) { /* best effort */ }
+  }
+}
+
+/**
+ * Write a file atomically with mode 0600 by default (best effort on Windows). The temporary file has an unpredictable name and
+ * is created with O_EXCL, so a file that somebody else planted under any name is never opened (it would keep its owner and
+ * access list through the rename); the rename then replaces the target in one step.
+ *
+ * The temporary file is always created owner-only (0600, whatever the umask and the mode asked for), so a copy left behind
+ * by a killed process is never readable by others; the final mode is set on it just before the rename. Temporary files that
+ * earlier cut-off writes of the same target left behind are removed first (see sweepStaleTemps).
  */
 function writeFileAtomic(file, data, mode = 0o600) {
-  const tmp = path.join(path.dirname(file), '.' + path.basename(file) + '.' + process.pid + '.' + crypto.randomBytes(8).toString('hex') + '.zn-tmp');
-  const fd = fs.openSync(tmp, 'wx', mode);
+  sweepStaleTemps(file);
+  const tmp = path.join(path.dirname(file), '.' + path.basename(file) + '.' + process.pid + '.' + crypto.randomBytes(8).toString('hex') + TMP_SUFFIX);
+  const fd = fs.openSync(tmp, 'wx', 0o600);
   try {
-    try { fs.writeFileSync(fd, data); } finally { fs.closeSync(fd); }
+    try {
+      fs.writeFileSync(fd, data);
+      if (mode !== 0o600 && process.platform !== 'win32') fs.fchmodSync(fd, mode);
+    } finally { fs.closeSync(fd); }
     fs.renameSync(tmp, file);
   } catch (e) {
     try { fs.unlinkSync(tmp); } catch (_) { /* best effort */ }
@@ -126,4 +161,9 @@ function writeFileAtomic(file, data, mode = 0o600) {
   }
 }
 
-module.exports = { gitStatusOf, realTargetOf, nativeTargetOf, targetsOf, writeFileAtomic };
+/** The permission bits of an existing file, or `fallback` when there is none: a rewrite keeps the mode, it never widens it. */
+function modeOrDefault(file, fallback) {
+  try { return fs.statSync(file).mode & 0o777; } catch (_) { return fallback; }
+}
+
+module.exports = { gitStatusOf, realTargetOf, nativeTargetOf, targetsOf, writeFileAtomic, modeOrDefault, sweepStaleTemps };

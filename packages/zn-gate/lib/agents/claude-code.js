@@ -69,7 +69,7 @@ function spawnSync(...args) {
   if (!spawnSyncLazy) spawnSyncLazy = require('child_process').spawnSync;
   return spawnSyncLazy(...args);
 }
-const { writeFileAtomic } = require('../broker/files');
+const { writeFileAtomic, modeOrDefault } = require('../broker/files');
 const { whichSync } = require('../broker/markers');
 const { shQuote, portablePath } = require('../shell-quote');
 const { claudeCodePolicyWarnings, managedDir } = require('./managed-policy');
@@ -466,7 +466,7 @@ function removeProjectMcp(opts, report) {
     if (isBareZnSecrets(servers[MCP_SERVER_NAME])) {
       report.mcpBackup = backup(file);
       delete servers[MCP_SERVER_NAME];
-      writeFileAtomic(file, cfg.stringifyJson(data), 0o644);
+      writeFileAtomic(file, cfg.stringifyJson(data), modeOrDefault(file, 0o644));
       report.warnings.push('removed the MCP server "' + MCP_SERVER_NAME + '" that an earlier zn-gate wrote to ' + file + ' (it started `zn` by name); ' + PROJECT_MCP_NOTE);
       return;
     }
@@ -517,6 +517,9 @@ function znOnPath(opts = {}) {
   return process.platform === 'win32' && !!(whichSync('zn.cmd', envPath) || whichSync('zn.exe', envPath));
 }
 
+/** A settings file that does not exist yet: the user's own file (it can hold `env` tokens) is owner-only, a project file is shared with the repository. */
+function newFileMode(opts) { return (opts.scope || 'user') === 'project' ? 0o644 : 0o600; }
+
 /**
  * Write the hook configuration (and register the "secrets" MCP server).
  * opts: {scope: 'user'|'project', projectDir, home, env, nodePath, cliPath, command, mcp: false, claudeBin, znBin}
@@ -534,7 +537,7 @@ function install(opts = {}) {
     data.hooks[event].push(group);
   }
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  writeFileAtomic(file, cfg.stringifyJson(data), 0o644);
+  writeFileAtomic(file, cfg.stringifyJson(data), modeOrDefault(file, newFileMode(opts)));
   if (opts.mcp !== false) installMcp(opts, report);
   if (!opts.command && (opts.scope || 'user') === 'project' && !znOnPath(opts)) {
     report.warnings.push('`zn` is not on your PATH, and this project install runs `zn hook claude-code`' +
@@ -569,7 +572,7 @@ function uninstall(opts = {}) {
     if (JSON.stringify(hooks) !== before) {
       report.backup = backup(file);
       report.removed = 1;
-      writeFileAtomic(file, cfg.stringifyJson(data), 0o644);
+      writeFileAtomic(file, cfg.stringifyJson(data), modeOrDefault(file, 0o644));
       // The launcher (see commandFor) is shared by every Claude Code profile of this machine (every CLAUDE_CONFIG_DIR),
       // so uninstalling one profile leaves it in place: deleting it would make the other profiles' hooks exit 127,
       // which Claude Code runs through as a non-blocking error. Only the machine-wide uninstall removes it.
@@ -587,7 +590,7 @@ function uninstall(opts = {}) {
         if (s && isZnSecretsServer(s)) {
           backup(mcpFile);
           delete data.mcpServers[MCP_SERVER_NAME];
-          writeFileAtomic(mcpFile, cfg.stringifyJson(data), 0o644);
+          writeFileAtomic(mcpFile, cfg.stringifyJson(data), modeOrDefault(mcpFile, 0o644));
         }
       }
     } else {
