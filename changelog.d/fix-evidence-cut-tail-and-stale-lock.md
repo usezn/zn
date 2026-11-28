@@ -1,0 +1,3 @@
+### Fixed
+- A record cut off in the middle of the evidence log (a crash or a full disk) no longer stops recording until you move the file aside. The next write moves the incomplete bytes to `evidence.jsonl.truncated-<timestamp>`, prints one warning, and continues from the last complete record, so the chain still verifies. Other damage is still reported and not written over. The same in the Python package.
+- A write lock left by a process that was killed is now broken at once when that process no longer exists, instead of making the next hook calls wait 2 seconds and drop their records for up to 10 seconds. The same in the Python package.

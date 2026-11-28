@@ -133,7 +133,8 @@ def test_get_last_hash_fails_closed(tmp_path, make):
         get_last_hash(p)
 
 
-@pytest.mark.parametrize("make", TAIL_CORRUPT)
+# A cut-off last record is not refused any more: log_evidence sets it aside (see test_evidence_cut_tail_and_dead_lock.py).
+@pytest.mark.parametrize("make", [_corrupt_end])
 def test_log_evidence_refuses_to_append_and_warns_once(tmp_path, make, capsys):
     p, _ = make(tmp_path)
     before = _read_bytes(p)

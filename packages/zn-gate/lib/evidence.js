@@ -74,6 +74,30 @@ const LOCK_STALE_MS = 10000;
 
 class EvidenceLockError extends Error {}
 
+// A token written by this package looks like `<pid>:<16 hex>`. Anything else (an empty lock, a lock
+// from a tool that writes another format) is unreadable and only the age rule applies to it.
+const TOKEN_RE = /^(\d+):[0-9a-f]{16}$/;
+
+// True when the lock's token names a process on this machine that is gone (kill 0 answers ESRCH).
+// EPERM means the process exists. The token has no host, so a lock on a shared network folder is
+// judged by its age and by this check alike.
+function lockOwnerIsDead(lockPath) {
+  const m = TOKEN_RE.exec(readLockToken(lockPath) || '');
+  if (!m) return false;
+  const pid = Number(m[1]);
+  if (!Number.isSafeInteger(pid) || pid <= 0 || pid === process.pid) return false;
+  try { process.kill(pid, 0); return false; } catch (e) { return e.code === 'ESRCH'; }
+}
+
+// A lock is stale when it is older than LOCK_STALE_MS (abs(): dated in the future, the clock moved
+// back) or when the process that took it is dead, so a killed writer does not block the next ones.
+function lockIsStale(lockPath) {
+  try {
+    if (Math.abs(Date.now() - fs.statSync(lockPath).mtimeMs) > LOCK_STALE_MS) return true;
+  } catch { return false; }
+  return lockOwnerIsDead(lockPath);
+}
+
 function sleepMs(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
@@ -146,9 +170,7 @@ function breakStaleLock(lockPath, token) {
     if (testHooks.afterMutexCreate) testHooks.afterMutexCreate(mutex);
     // Inside the mutex only breakers touch a stale lock, and a fresh one cannot appear while
     // the stale file still exists, so what is judged stale here is still the stale file.
-    let stale = false;
-    try { stale = Math.abs(Date.now() - fs.statSync(lockPath).mtimeMs) > LOCK_STALE_MS; } catch { /* gone */ }
-    if (!stale) return true;
+    if (!lockIsStale(lockPath)) return true;
     // Break it by renaming it away, then delete the renamed file. Never delete by the shared path.
     const aside = `${lockPath}.stale-${token.replace(':', '-')}`;
     let moved = false;
@@ -157,7 +179,7 @@ function breakStaleLock(lockPath, token) {
       // Defense in depth: if what we moved is not stale after all, put it back with link()
       // (atomic, fails if a lock exists again) before deleting our copy.
       let fresh = false;
-      try { fresh = Math.abs(Date.now() - fs.statSync(aside).mtimeMs) <= LOCK_STALE_MS; } catch { /* gone */ }
+      try { fresh = fs.existsSync(aside) && !lockIsStale(aside); } catch { /* gone */ }
       if (fresh) {
         try { fs.linkSync(aside, lockPath); } catch { /* a new lock exists: its owner checks its token */ }
       }
@@ -209,12 +231,7 @@ function acquireLock(lockPath, waitMs = LOCK_WAIT_MS) {
       missing = 0;
     }
     if (Date.now() >= deadline) throw new EvidenceLockError('another process is writing to the log');
-    let stale = false;
-    try {
-      // abs(): a lock dated in the future (clock moved back) is stale too.
-      stale = Math.abs(Date.now() - fs.statSync(lockPath).mtimeMs) > LOCK_STALE_MS;
-    } catch { /* gone or unreadable: wait a moment and try again */ }
-    if (stale && breakStaleLock(lockPath, token)) continue;
+    if (lockIsStale(lockPath) && breakStaleLock(lockPath, token)) continue;
     sleepMs(delay + Math.floor(Math.random() * delay));
     delay = Math.min(delay * 2, 50);
   }
@@ -451,6 +468,53 @@ function getLastHash(filePath = EVIDENCE_FILE) {
 }
 
 /**
+ * A write cut off in the middle of a record leaves a last line that is not JSON and has no
+ * newline. Instead of stopping the log for good, move those bytes aside to
+ * `<log>.truncated-<timestamp>` and cut the ledger back to its last complete record, so the chain
+ * stays valid and the next event chains onto that record. Anything else (an edited record, text
+ * with its newline) is not repaired: it is still reported as damage. The caller holds the lock.
+ * Returns the path of the file the bytes went to, or null when there was nothing to repair.
+ */
+function repairCutTail(filePath) {
+  let fd;
+  try {
+    fd = fs.openSync(filePath, 'r+');
+    const size = fs.fstatSync(fd).size;
+    if (size === 0) return null;
+    const data = Buffer.alloc(size);
+    let got = 0;
+    while (got < size) {
+      const n = fs.readSync(fd, data, got, size - got, got);
+      if (n === 0) break;
+      got += n;
+    }
+    if (got !== size || data[size - 1] === 0x0a) return null;
+    const nl = data.lastIndexOf(0x0a);
+    const tail = data.subarray(nl + 1);
+    if (!tail.toString('utf8').startsWith(RECORD_START)) return null;
+    let isJson = true;
+    try { JSON.parse(STRICT.decode(tail)); } catch { isJson = false; }
+    if (isJson) return null;
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    let aside = `${filePath}.truncated-${stamp}`;
+    if (fs.existsSync(aside)) aside += `-${process.pid}`;
+    fs.writeFileSync(aside, tail, { flag: 'wx', mode: LEDGER_FILE_MODE });
+    fs.ftruncateSync(fd, nl + 1);
+    fs.fsyncSync(fd);
+    process.stderr.write(
+      `zn-gate: the last record of the evidence log ${filePath} was cut off (a crash or a full disk). ` +
+      `The ${tail.length} incomplete bytes were moved to ${aside} and recording continues from the last ` +
+      'complete record; the chain still verifies.\n'
+    );
+    return aside;
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) try { fs.closeSync(fd); } catch { /* ignore */ }
+  }
+}
+
+/**
  * Records a security event with cryptographic hash-chaining.
  *
  * @param {object} event - Event details (agent, phase, tool_name, payload, verdict, rule, reason, latency_us, engine)
@@ -477,7 +541,13 @@ function logEvidence(event, filePath = EVIDENCE_FILE, opts = {}) {
     token = acquireLock(lockPath, opts.lockWaitMs);
     let prevHash;
     try {
-      prevHash = getLastHash(filePath);
+      try {
+        prevHash = getLastHash(filePath);
+      } catch (e) {
+        // A write cut off in its last record is repaired and logging goes on; other damage is not.
+        if (!(e instanceof EvidenceLedgerError) || !repairCutTail(filePath)) throw e;
+        prevHash = getLastHash(filePath);
+      }
     } catch (e) {
       if (!(e instanceof EvidenceLedgerError)) throw e;
       const now = Date.now();

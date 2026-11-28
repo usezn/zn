@@ -180,6 +180,60 @@ def _read_lock_token(lock_path: str) -> Optional[str]:
         return None
 
 
+# A token written by this package looks like `<pid>:<16 hex>`. Anything else (an empty lock, a lock
+# from a tool that writes another format) is unreadable and only the age rule applies to it.
+_TOKEN_RE = re.compile(r"(\d+):[0-9a-f]{16}")
+
+
+def _pid_is_dead(pid: int) -> bool:
+    """True when no process with this pid exists on this machine. A pid we cannot signal (EPERM)
+    exists. On Windows os.kill would terminate the process, so ask the OS for its state instead."""
+    if os.name == "nt":
+        try:
+            import ctypes
+            k32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+            h = k32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+            if not h:
+                return ctypes.GetLastError() == 87  # ERROR_INVALID_PARAMETER: no such process
+            try:
+                code = ctypes.c_ulong()
+                return bool(k32.GetExitCodeProcess(h, ctypes.byref(code))) and code.value != 259  # STILL_ACTIVE
+            finally:
+                k32.CloseHandle(h)
+        except Exception:
+            return False
+    try:
+        os.kill(pid, 0)
+        return False
+    except ProcessLookupError:
+        return True
+    except OSError:
+        return False
+
+
+def _lock_owner_is_dead(lock_path: str) -> bool:
+    """True when the lock's token names a process that is gone. The token has no host, so a lock
+    on a shared network folder is judged by its age and by this check alike."""
+    m = _TOKEN_RE.fullmatch(_read_lock_token(lock_path) or "")
+    if not m:
+        return False
+    pid = int(m.group(1))
+    if pid <= 0 or pid == os.getpid():
+        return False
+    return _pid_is_dead(pid)
+
+
+def _lock_is_stale(lock_path: str) -> bool:
+    """Stale: older than LOCK_STALE (abs(): dated in the future, the clock moved back) or taken by
+    a process that is dead, so a killed writer does not block the next ones."""
+    try:
+        if abs(time.time() - os.stat(lock_path).st_mtime) > LOCK_STALE:
+            return True
+    except OSError:
+        return False
+    return _lock_owner_is_dead(lock_path)
+
+
 def _acquire_lock(lock_path: str, wait: float = LOCK_WAIT) -> str:
     """Takes the lock and returns this writer's token (pid + random bytes), which is written into
     the lock file. The token lets a writer tell its own lock from one taken over after it was
@@ -226,13 +280,7 @@ def _acquire_lock(lock_path: str, wait: float = LOCK_WAIT) -> str:
             missing = 0
         if time.monotonic() >= deadline:
             raise EvidenceLockError("another process is writing to the log")
-        stale = False
-        try:
-            # abs(): a lock dated in the future (clock moved back) is stale too.
-            stale = abs(time.time() - os.stat(lock_path).st_mtime) > LOCK_STALE
-        except OSError:
-            pass  # gone or unreadable: wait a moment and try again
-        if stale and _break_stale_lock(lock_path, token):
+        if _lock_is_stale(lock_path) and _break_stale_lock(lock_path, token):
             continue
         time.sleep(delay + random.random() * delay)
         delay = min(delay * 2, 0.05)
@@ -312,12 +360,7 @@ def _break_stale_lock(lock_path: str, token: str) -> bool:
             _test_hooks["after_mutex_create"](mutex)
         # Inside the mutex only breakers touch a stale lock, and a fresh one cannot appear while
         # the stale file still exists, so what is judged stale here is still the stale file.
-        stale = False
-        try:
-            stale = abs(time.time() - os.stat(lock_path).st_mtime) > LOCK_STALE
-        except OSError:
-            pass  # gone
-        if not stale:
+        if not _lock_is_stale(lock_path):
             return True
         # Break it by renaming it away, then delete the renamed file. Never delete by the shared path.
         aside = f"{lock_path}.stale-{token.replace(':', '-')}"
@@ -327,10 +370,7 @@ def _break_stale_lock(lock_path: str, token: str) -> bool:
             return False  # already gone, or busy on Windows: retry
         # Defense in depth: if what we moved is not stale after all, put it back with link()
         # (atomic, fails if a lock exists again) before deleting our copy.
-        try:
-            fresh = abs(time.time() - os.stat(aside).st_mtime) <= LOCK_STALE
-        except OSError:
-            fresh = False
+        fresh = not _lock_is_stale(aside)
         if fresh:
             try:
                 os.link(aside, lock_path)
@@ -501,7 +541,13 @@ def log_evidence(event: Dict[str, Any], file_path: str = EVIDENCE_FILE,
         _ensure_dir(file_path)
         token = _acquire_lock(lock_path, lock_wait)
         try:
-            prev_hash = get_last_hash(file_path)
+            try:
+                prev_hash = get_last_hash(file_path)
+            except EvidenceLedgerError:
+                # A write cut off in its last record is repaired and logging goes on; other damage is not.
+                if not _repair_cut_tail(file_path):
+                    raise
+                prev_hash = get_last_hash(file_path)
         except EvidenceLedgerError as e:
             now = time.monotonic()
             if _last_warn is None or now - _last_warn >= WARN_INTERVAL:
@@ -534,6 +580,50 @@ def log_evidence(event: Dict[str, Any], file_path: str = EVIDENCE_FILE,
     finally:
         if token is not None:
             _release_lock(lock_path, token)
+
+
+def _repair_cut_tail(file_path: str) -> Optional[str]:
+    """A write cut off in the middle of a record leaves a last line that is not JSON and has no
+    newline. Instead of stopping the log for good, move those bytes aside to
+    `<log>.truncated-<timestamp>` and cut the ledger back to its last complete record, so the chain
+    stays valid and the next event chains onto that record. Anything else (an edited record, text
+    with its newline) is not repaired: it is still reported as damage. The caller holds the lock.
+    Returns the path of the file the bytes went to, or None when there was nothing to repair."""
+    try:
+        with open(file_path, "r+b") as f:
+            data = f.read()
+            if not data or data.endswith(b"\n"):
+                return None
+            nl = data.rfind(b"\n")
+            tail = data[nl + 1:]
+            if not tail.startswith(_RECORD_START.encode("ascii")):
+                return None
+            try:
+                json.loads(tail.decode("utf-8"))
+                return None
+            except ValueError:
+                pass  # not JSON (or not UTF-8): a cut record
+            now = time.time()
+            stamp = time.strftime("%Y-%m-%dT%H-%M-%S", time.gmtime(now)) + f"-{int(now * 1000) % 1000:03d}Z"
+            aside = f"{file_path}.truncated-{stamp}"
+            if os.path.exists(aside):
+                aside += f"-{os.getpid()}"
+            fd = os.open(aside, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
+            try:
+                os.write(fd, tail)
+            finally:
+                os.close(fd)
+            f.truncate(nl + 1)
+            f.flush()
+            os.fsync(f.fileno())
+        sys.stderr.write(
+            f"zn-gate: the last record of the evidence log {file_path} was cut off (a crash or a full disk). "
+            f"The {len(tail)} incomplete bytes were moved to {aside} and recording continues from the last "
+            "complete record; the chain still verifies.\n"
+        )
+        return aside
+    except OSError:
+        return None
 
 
 def _build_record(event: Dict[str, Any], prev_hash: str) -> Dict[str, Any]:

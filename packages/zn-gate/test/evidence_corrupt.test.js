@@ -90,7 +90,8 @@ for (const [name, make] of Object.entries(makers)) {
 
 // logEvidence reads only the end of the file: it refuses on damage to the last line.
 // Damage earlier in the file is found by verify (see the middle-of-file test below).
-for (const name of TAIL_ONLY) {
+// (A cut-off last record is set aside instead: see evidence_cut_tail_and_dead_lock.test.js.)
+for (const name of ['invalid bytes at the end']) {
   const make = makers[name];
   test(`corrupt ledger (${name}): logEvidence refuses to append and warns once`, () => {
     const { dir, file } = tmpLedger();
