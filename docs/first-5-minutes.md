@@ -159,10 +159,20 @@ zn-gate protects an agent that is already installed; it does not install the age
 
 - Codex CLI: run `npm install -g @openai/codex`, then run `codex` and sign in with your OpenAI account. OpenAI's own steps are in the [Codex CLI docs](https://learn.chatgpt.com/docs/codex/cli).
 - Gemini CLI: run `npm install -g @google/gemini-cli` (it needs Node.js 20 or later), then run `gemini` and sign in with your Google account. Google's own steps are in the [Gemini CLI repository](https://github.com/google-gemini/gemini-cli).
+- OpenCode: run `curl -fsSL https://opencode.ai/v2/install | bash` on macOS or Linux, then run `opencode`. OpenCode's own steps are in the [OpenCode docs](https://opencode.ai/docs/).
+- GitHub Copilot CLI: run `npm install -g @github/copilot` (it needs Node.js 22 or later), then run `copilot` and sign in with your GitHub account (it needs a Copilot subscription). GitHub's own steps, including an install script for macOS and Linux, are in [Installing GitHub Copilot CLI](https://docs.github.com/en/copilot/how-tos/set-up/install-copilot-cli).
+- Cursor: zn-gate protects the Cursor editor (install it from [cursor.com](https://cursor.com/)). The separate Cursor CLI (`cursor-agent`, from [Cursor's CLI docs](https://cursor.com/docs/cli/overview)) is not covered, because its hook support is not documented: see [Agent compatibility](compat.md).
+- Claude Code: on macOS, Linux or WSL run `curl -fsSL https://claude.ai/install.sh | bash` (Windows has its own command on the [official setup page](https://code.claude.com/docs/en/setup)), then run `claude` and sign in with your Claude account. zn-gate protects it with a plugin, and Claude Code downloads that plugin with **Git**. A new computer often has none (a clean Windows PC never does). Run `git --version`; if it says the command is not found, install Git first: Windows: run `winget install --id Git.Git -e` in PowerShell, or download the installer from [git-scm.com](https://git-scm.com/download/win); macOS: run `xcode-select --install`; Linux: on Debian or Ubuntu run `sudo apt install git` (some Debian images have no Git at all), on other systems use your package manager. Then open a new terminal. Without Git, `zn hooks install claude-code` protects Claude Code in another way. If a step says **Plugin not found in marketplace**, the step before it failed: see [Troubleshooting](troubleshooting.md#claude-code-plugin-steps-fail-git-not-found-or-plugin-not-found-in-marketplace).
+**After any install, open a new terminal.** The installers above change your `PATH` (and, on Linux, `~/.bashrc`), and only a new terminal sees that.
 
-- Claude Code: install it from the [official setup page](https://code.claude.com/docs/en/setup), and sign in with your Claude account. zn-gate protects it with a plugin, and Claude Code downloads that plugin with **Git**. A new computer often has none (a clean Windows PC never does). Run `git --version`; if it says the command is not found, install Git first: Windows: run `winget install --id Git.Git -e` in PowerShell, or download the installer from [git-scm.com](https://git-scm.com/download/win); macOS: run `xcode-select --install`; Linux: install `git` with your package manager, for example `sudo apt install git`. Then open a new terminal. Without Git, `zn hooks install claude-code` protects Claude Code in another way. If a step says **Plugin not found in marketplace**, the step before it failed: see [Troubleshooting](troubleshooting.md#claude-code-plugin-steps-fail-git-not-found-or-plugin-not-found-in-marketplace).
+**On Linux, `npm install -g` fails with `EACCES` after you install Node.js from NodeSource** (the steps above), because npm's global folder is then `/usr`, which a normal user cannot write to. Do not use `sudo`. Give npm a folder in your home directory, once, in your own terminal:
 
-If `npm install -g` fails with `EACCES`, use the fix in Troubleshooting, then run the same `npm install -g` command again.
+```bash
+mkdir -p ~/.npm-global && npm config set prefix ~/.npm-global
+echo 'export PATH="$HOME/.npm-global/bin:$PATH"' >> ~/.bashrc
+```
+
+Use `~/.zshrc` instead of `~/.bashrc` if you use zsh. Then open a new terminal and run the same `npm install -g` command again: an install that failed with `EACCES` did nothing. The same fix works on macOS with Node.js from nodejs.org. More in [Troubleshooting](troubleshooting.md#npm-says-eacces-when-init-installs-zn-gate).
 
 ## Windows PowerShell: the .cmd forms
 
