@@ -1,0 +1,39 @@
+# Files whose change needs the Rust gateway checks (fmt, clippy, build, test). rust-scope.sh reads this list.
+# One shell pattern per line, matched against the repository-relative path; * also matches "/".
+# Blank lines and lines starting with # are ignored.
+#
+# test-ci-scope.sh fails when a file that the Rust code reads (include_str!, include_bytes!, or a path built
+# from CARGO_MANIFEST_DIR) is not matched here, so add new fixtures here when a Rust test starts reading them.
+
+# What cargo reads.
+src/*
+tests/*
+benches/*
+build.rs
+Cargo.toml
+Cargo.lock
+.cargo/*
+rust-toolchain
+rust-toolchain.toml
+
+# The Rust job itself.
+.github/workflows/rust.yml
+.github/scripts/rust-scope.sh
+.github/scripts/rust-scope-paths.txt
+.github/actions/setup-protoc/*
+
+# Files from the Node.js and Python packages that Rust tests read at compile or test time.
+packages/zn-gate/lib/rules.js
+packages/zn-gate-py/src/zn_gate/rules.py
+packages/zn-gate/test/fixtures/benign_phrases.json
+packages/zn-gate/test/fixtures/forget_instruction_cases.json
+packages/zn-gate/test/fixtures/invisible_chars.json
+packages/zn-gate/test/fixtures/override_langs_cases.json
+packages/zn-gate/test/fixtures/prompt_guard_tables.json
+packages/zn-gate/test/fixtures/scrub_validator_cases.json
+
+# Node.js sources that Rust code must match by hand (no test reads them, but a change to one usually
+# needs the matching Rust change): the invisible-character table (src/engine/rules.rs) and the card,
+# SSN and phone checks (src/scrubber/mod.rs).
+packages/zn-gate/lib/invisible.js
+packages/zn-gate/lib/scrub/patterns.js

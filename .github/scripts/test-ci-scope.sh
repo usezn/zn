@@ -76,11 +76,18 @@ scope rust-scope.sh true  "scrub/patterns.js (card, SSN, phone checks; must matc
 scope rust-scope.sh true  "prompt guard fixture (read by a Rust test) runs the Rust job" packages/zn-gate/test/fixtures/prompt_guard_tables.json
 scope rust-scope.sh true  "scrub validator fixture (read by a Rust test) runs the Rust job" packages/zn-gate/test/fixtures/scrub_validator_cases.json
 scope rust-scope.sh true  "benign phrase fixture (read by a Rust test) runs the Rust job" packages/zn-gate/test/fixtures/benign_phrases.json
+scope rust-scope.sh true  "forget-instruction fixture (read by a Rust test) runs the Rust job" packages/zn-gate/test/fixtures/forget_instruction_cases.json
+scope rust-scope.sh true  "override language fixture (read by a Rust test) runs the Rust job" packages/zn-gate/test/fixtures/override_langs_cases.json
+scope rust-scope.sh true  "Python rules.py (read by the Rust parity test) runs the Rust job" packages/zn-gate-py/src/zn_gate/rules.py
+scope rust-scope.sh true  "the scope list itself runs the Rust job" .github/scripts/rust-scope-paths.txt
+scope rust-scope.sh true  "a fixture plus a docs file runs the Rust job" docs/cli.md packages/zn-gate/test/fixtures/override_langs_cases.json
 scope rust-scope.sh true  "Rust rules change runs the Rust job, which holds the parity test" src/engine/rules.rs
 scope rust-scope.sh false "docs-only change skips the Rust job" docs/cli.md
 scope rust-scope.sh false "package-only change skips the Rust job" packages/zn-gate/lib/x.js
 SCOPE_EVENT=merge_group scope rust-scope.sh true  "merge queue group with a Rust change runs the Rust job" src/main.rs
-SCOPE_EVENT=merge_group scope rust-scope.sh false "merge queue group without a Rust change skips the Rust job" docs/cli.md
+SCOPE_EVENT=merge_group scope rust-scope.sh true  "merge queue group without a Rust change still runs the Rust job in full" docs/cli.md
+scope rust-scope.sh false "other Python package change skips the Rust job" packages/zn-gate-py/src/zn_gate/cli.py
+scope rust-scope.sh false "other Node.js fixture change skips the Rust job" packages/zn-gate/test/fixtures/other_cases.json
 
 # Outside pull requests both scripts always run.
 n=$((n + 1))
@@ -106,6 +113,33 @@ while IFS= read -r p; do
     && EVENT_NAME=pull_request BASE_SHA="$base" FULL=false bash "$scripts/ci-scope.sh" | grep -E '^run=')"
   if [ "$got" = "run=true" ]; then echo "ok   $p is code (a test mentions it)"; else echo "FAIL $p is mentioned by a test but ci-scope.sh skips it: add it to ci-scope.sh (or to allow_unread if no test reads it)"; fails=$((fails + 1)); fi
 done < <(grep -rhoE 'docs/[A-Za-z0-9_-]+\.md' packages/*/test packages/zn-gate-py/tests 2>/dev/null | sort -u)
+
+# Completeness for the Rust job: every file inside the repository that the Rust code reads (include_str!,
+# include_bytes!, or a path built from CARGO_MANIFEST_DIR) must make rust-scope.sh answer true, so a pull
+# request that changes only that file still runs the Rust tests. Add a missing one to rust-scope-paths.txt.
+# Paths outside the repository (local model and eval folders that those tests skip without) are ignored.
+cd "$root"
+rust_inputs="$(
+  git ls-files -- 'src/*.rs' 'tests/*.rs' 'benches/*.rs' build.rs | while IFS= read -r rs; do
+    flat="$(tr '\n' ' ' < "$rs")"
+    dir="$(dirname "$rs")"
+    { grep -oE 'include_(str|bytes)!\( *"[^"]+"' <<< "$flat" || true; } | sed -E 's/.*"([^"]+)"$/\1/' \
+      | while IFS= read -r p; do realpath -m --relative-to="$root" "$root/$dir/$p"; done
+    { grep -oE 'env!\( *"CARGO_MANIFEST_DIR" *\)\)? *(, *|\. *join\( *)"[^"]+"' <<< "$flat" || true; } | sed -E 's/.*"([^"]+)"$/\1/' \
+      | while IFS= read -r p; do realpath -m --relative-to="$root" "$root/${p#/}"; done
+  done | { grep -v '^\.\./' || true; } | sort -u
+)"
+# The search must find the files known to be read today; if it finds fewer, the search itself is broken.
+for known in packages/zn-gate-py/src/zn_gate/rules.py packages/zn-gate/test/fixtures/forget_instruction_cases.json \
+  packages/zn-gate/test/fixtures/override_langs_cases.json packages/zn-gate/test/fixtures/invisible_chars.json; do
+  n=$((n + 1))
+  if grep -qxF "$known" <<< "$rust_inputs"; then echo "ok   the Rust input search finds $known"
+  else echo "FAIL the Rust input search no longer finds $known: fix the search in test-ci-scope.sh"; fails=$((fails + 1)); fi
+done
+while IFS= read -r p; do
+  [ -n "$p" ] || continue
+  scope rust-scope.sh true "$p (read by Rust code, so listed in rust-scope-paths.txt) runs the Rust job" "$p"
+done <<< "$rust_inputs"
 
 # The cache-cleanup selection logic has its own tests.
 bash "$scripts/test-cache-superseded.sh" || fails=$((fails + 1))

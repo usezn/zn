@@ -12,8 +12,8 @@ on:
     types: [ opened, synchronize, reopened, labeled, unlabeled, ready_for_review ]
     # No paths filter here: "build, test, clippy, fmt" is a required check, and a workflow skipped by a
     # paths filter leaves it pending. rust-scope.sh skips the steps when no Rust file changed instead.
-  # The merge queue on next runs the required checks again on the queued commit; rust-scope.sh compares
-  # it with the group's base commit, so a group with no Rust change skips the steps like a pull request.
+  # The merge queue on next runs the required checks again on the queued commit; rust-scope.sh always answers
+  # true there, so every group runs "build, test, clippy, fmt" in full, whatever files it changed.
   merge_group:
     types: [ checks_requested ]
   schedule:
