@@ -303,6 +303,53 @@ mod tests {
     }
 
     #[test]
+    fn file_spellings_in_json_are_blocked() {
+        // Each spelling names a protected file; the arguments are JSON, as in a tools/call.
+        for p in [
+            "/home/demo/%2essh/id_rsa",
+            "%2e%2e%2f%2e%2e%2fetc%2fpasswd",
+            "/home/demo/.ssh%2fid_rsa",
+            "/home/demo//.ssh//id_rsa",
+            "/home/demo/./.aws/./credentials",
+            "/etc/./passwd",
+            "C:\\Users\\demo\\.ssh\\id_rsa",
+            "C:\\Users\\demo\\.git\\config",
+            "C:\\\\Windows\\System32",
+            "C:\\Windows.\\System32",
+            "\\Windows\\System32",
+            "%SystemRoot%\\System32",
+            "C:\\Users\\demo\\SSH~1\\ID_RSA",
+            "C:\\WINDOW~1\\System32",
+        ] {
+            let args = serde_json::json!({ "path": p }).to_string();
+            assert!(
+                ManagedRuleset::evaluate(&cfg(), "read_file", &args).is_err(),
+                "{args}"
+            );
+        }
+    }
+
+    #[test]
+    fn plain_and_percent_paths_in_json_are_allowed() {
+        for p in [
+            "src/main.rs",
+            "src/./lib.rs",
+            "src//lib.rs",
+            "docs/100%25.md",
+            "docs/100%.md",
+            "https://example.com/a%20b",
+            "C:\\Users\\demo\\proj\\build",
+            "C:\\PROGRA~1\\tool",
+        ] {
+            let args = serde_json::json!({ "path": p }).to_string();
+            assert!(
+                ManagedRuleset::evaluate(&cfg(), "read_file", &args).is_ok(),
+                "{args}"
+            );
+        }
+    }
+
+    #[test]
     fn windows_path_in_json_is_blocked() {
         let args = r#"{"path":"C:\\Windows\\System32\\x"}"#;
         assert!(ManagedRuleset::evaluate(&cfg(), "read_file", args).is_err());
