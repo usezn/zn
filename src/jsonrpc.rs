@@ -284,7 +284,16 @@ pub fn validate_jsonrpc(json_str: &str) -> JsonRpcValidation {
         };
 
         // Use robust policy resolution from A2A module
-        let virt_tool_name = crate::a2a::resolve_policy_context(&request.method, &params);
+        let virt_tool_name = match crate::a2a::resolve_policy_context(&request.method, &params) {
+            Ok(name) => name,
+            Err(reason) => {
+                return JsonRpcValidation::Error {
+                    id: request.id,
+                    code: jsonrpc_error::POLICY_DENIED,
+                    message: format!("Invalid A2A recipient: {reason}"),
+                };
+            }
+        };
 
         // For A2A, the "arguments" for inspection are the full task payload
         let arguments = params.to_string();
@@ -660,6 +669,39 @@ mod tests {
             let frame = format!(r#"{{"jsonrpc":"2.0","id":1,"method":"tasks/get","params":{p}}}"#);
             let (_, name, _, _, _) = call(validate_jsonrpc(&frame));
             assert_eq!(name, "a2a:get", "{p}");
+        }
+    }
+
+    #[test]
+    fn a2a_spellings_of_one_recipient_share_one_policy_name() {
+        for r in [
+            "Finance-Agent",
+            " finance-agent. ",
+            "finance%2Dagent",
+            "\u{FF26}inance-agent",
+        ] {
+            let frame = json!({
+                "jsonrpc": "2.0", "id": 1, "method": "tasks/send",
+                "params": {"recipient": r, "task": {}}
+            })
+            .to_string();
+            let (_, name, _, _, _) = call(validate_jsonrpc(&frame));
+            assert_eq!(name, "a2a:send:finance-agent", "{r:?}");
+        }
+    }
+
+    #[test]
+    fn a2a_recipient_with_control_character_is_denied() {
+        for r in ["fin\u{0}ance", "finance%0A", "  ", "%2E"] {
+            let frame = json!({
+                "jsonrpc": "2.0", "id": 9, "method": "tasks/send",
+                "params": {"recipient": r, "task": {}}
+            })
+            .to_string();
+            let (id, code, msg) = err(validate_jsonrpc(&frame));
+            assert_eq!(id, Some(json!(9)));
+            assert_eq!(code, jsonrpc_error::POLICY_DENIED, "{r:?}");
+            assert!(msg.contains("recipient"), "{msg}");
         }
     }
 

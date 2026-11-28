@@ -58,6 +58,8 @@ clap = { version = "4.4", features = ["derive"] }
 async-stream = "0.3"
 tower_governor = { version = "0.8", default-features = false, features = ["axum"] }
 aho-corasick = "1.1"
+# NFKC for the A2A recipient (see a2a::normalise_recipient).
+unicode-normalization = "0.1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-native-roots", "charset", "http2", "system-proxy"] }
 # Named only to install one process-wide TLS provider (see zn::tls). The tree enables both aws-lc-rs and ring.
 rustls = { version = "0.23", default-features = false, features = ["std", "aws_lc_rs"] }

@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use unicode_normalization::UnicodeNormalization;
 
 /// Protocol Constants
 pub const METHOD_SEND: &str = "tasks/send";
@@ -28,13 +29,83 @@ pub fn is_a2a_method(method: &str) -> bool {
     )
 }
 
+/// Characters that are invisible but not control characters (zero-width, bidi marks, soft hyphen, BOM).
+fn is_invisible_format(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{FEFF}'
+    )
+}
+
+/// Decodes `%XX` escapes once. A `%` that is not followed by two hex digits stays as it is. Bytes that
+/// do not form valid UTF-8 are refused.
+fn percent_decode_once(s: &str) -> Result<String, String> {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            let hex = std::str::from_utf8(&b[i + 1..i + 3]).ok();
+            if let Some(v) = hex.and_then(|h| u8::from_str_radix(h, 16).ok()) {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8(out)
+        .map_err(|_| "recipient is not valid UTF-8 after percent-decoding".to_string())
+}
+
+/// Canonical spelling of an A2A recipient, the one a policy is written against: percent-decoded once,
+/// NFKC, blanks trimmed and collapsed to one space, ASCII lowercase, no trailing dots.
+/// Err (with the reason) if the recipient holds a control or invisible format character, or is empty
+/// once normalised.
+pub fn normalise_recipient(raw: &str) -> Result<String, String> {
+    let decoded = percent_decode_once(raw)?;
+    let folded: String = decoded.nfkc().collect();
+    if folded
+        .chars()
+        .any(|c| c.is_control() || is_invisible_format(c))
+    {
+        return Err("recipient contains a control or invisible character".to_string());
+    }
+    let mut out = folded
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase();
+    loop {
+        let t = out.trim_end_matches('.').trim_end().len();
+        if t == out.len() {
+            break;
+        }
+        out.truncate(t);
+    }
+    if out.is_empty() {
+        return Err("recipient is empty after normalisation".to_string());
+    }
+    Ok(out)
+}
+
 /// Resolves the "virtual tool name" for policy checking
 ///
 /// Strategies:
 /// - Exact Route: a2a:send:finance-agent
 /// - Action Only: a2a:send
 /// - Wildcard Recipient: a2a:send:*
-pub fn resolve_policy_context(method: &str, params: &Value) -> String {
+///
+/// The recipient is normalised (see `normalise_recipient`) so every spelling of one recipient gets the
+/// same name; write policies with the canonical (lowercase) name. A recipient that cannot be normalised
+/// is refused with Err(reason).
+pub fn resolve_policy_context(method: &str, params: &Value) -> Result<String, String> {
     let action = method.trim_start_matches("tasks/");
 
     // Extract recipient safely
@@ -44,8 +115,8 @@ pub fn resolve_policy_context(method: &str, params: &Value) -> String {
         .filter(|s| !s.is_empty());
 
     match recipient {
-        Some(target) => format!("a2a:{}:{}", action, target),
-        None => format!("a2a:{}", action),
+        Some(target) => Ok(format!("a2a:{}:{}", action, normalise_recipient(target)?)),
+        None => Ok(format!("a2a:{}", action)),
     }
 }
 
@@ -78,36 +149,135 @@ mod tests {
     #[test]
     fn policy_context_with_recipient() {
         let ctx = resolve_policy_context(METHOD_SEND, &json!({"recipient": "finance-agent"}));
-        assert_eq!(ctx, "a2a:send:finance-agent");
+        assert_eq!(ctx.as_deref(), Ok("a2a:send:finance-agent"));
     }
 
     #[test]
     fn policy_context_without_recipient() {
-        assert_eq!(resolve_policy_context(METHOD_GET, &json!({})), "a2a:get");
         assert_eq!(
-            resolve_policy_context(METHOD_LIST, &Value::Null),
-            "a2a:list"
+            resolve_policy_context(METHOD_GET, &json!({})).as_deref(),
+            Ok("a2a:get")
+        );
+        assert_eq!(
+            resolve_policy_context(METHOD_LIST, &Value::Null).as_deref(),
+            Ok("a2a:list")
         );
     }
 
     #[test]
     fn policy_context_ignores_empty_or_non_string_recipient() {
         assert_eq!(
-            resolve_policy_context(METHOD_CANCEL, &json!({"recipient": ""})),
-            "a2a:cancel"
+            resolve_policy_context(METHOD_CANCEL, &json!({"recipient": ""})).as_deref(),
+            Ok("a2a:cancel")
         );
         assert_eq!(
-            resolve_policy_context(METHOD_SEND, &json!({"recipient": 42})),
-            "a2a:send"
+            resolve_policy_context(METHOD_SEND, &json!({"recipient": 42})).as_deref(),
+            Ok("a2a:send")
         );
     }
 
     #[test]
     fn policy_context_handles_method_without_prefix() {
         assert_eq!(
-            resolve_policy_context("send", &json!({"recipient": "bot"})),
-            "a2a:send:bot"
+            resolve_policy_context("send", &json!({"recipient": "bot"})).as_deref(),
+            Ok("a2a:send:bot")
         );
+    }
+
+    fn name(recipient: &str) -> Result<String, String> {
+        resolve_policy_context(METHOD_SEND, &json!({ "recipient": recipient }))
+    }
+
+    #[test]
+    fn denied_recipient_keeps_one_name_in_every_spelling() {
+        let canonical = "a2a:send:finance-agent";
+        for spelling in [
+            "finance-agent",
+            "Finance-Agent",
+            "FINANCE-AGENT",
+            "  finance-agent  ",
+            "finance-agent.",
+            "finance-agent...",
+            "finance-agent. .",
+            "\u{FF26}\u{FF29}\u{FF2E}ANCE-agent",
+            "finance\u{FF0D}agent",
+            "finance-agent\u{3000}",
+            "\u{00A0}finance-agent\u{2003}",
+            "finance-agent\u{FF0E}",
+            "finance%2Dagent",
+            "Finance%2dAgent%2E",
+            "%46inance-agent",
+            "%20finance-agent%20",
+            "%EF%BC%A6inance-agent",
+        ] {
+            assert_eq!(name(spelling).as_deref(), Ok(canonical), "{spelling:?}");
+        }
+    }
+
+    #[test]
+    fn blanks_inside_a_recipient_collapse_to_one_space() {
+        for spelling in ["team  a", "team \u{00A0} a", "Team%20%20A", "team\u{3000}a"] {
+            assert_eq!(
+                name(spelling).as_deref(),
+                Ok("a2a:send:team a"),
+                "{spelling:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn percent_is_decoded_only_once() {
+        // %2541 -> %41 (not A): the second layer is left alone.
+        assert_eq!(name("x%2541").as_deref(), Ok("a2a:send:x%41"));
+        // A lone or malformed % stays as it is.
+        assert_eq!(name("100%").as_deref(), Ok("a2a:send:100%"));
+        assert_eq!(name("a%zzb").as_deref(), Ok("a2a:send:a%zzb"));
+    }
+
+    #[test]
+    fn benign_recipient_stays_distinct_and_allowed() {
+        assert_eq!(
+            name("Support-Agent").as_deref(),
+            Ok("a2a:send:support-agent")
+        );
+        assert_ne!(name("support-agent"), name("finance-agent"));
+    }
+
+    #[test]
+    fn control_and_invisible_characters_are_refused() {
+        for bad in [
+            "fin\u{0}ance",
+            "finance\n",
+            "fin\tance",
+            "fin%00ance",
+            "finance%0A",
+            "fin%09ance",
+            "fin\u{7F}ance",
+            "fin\u{85}ance",
+            "fin\u{200B}ance",
+            "\u{FEFF}finance",
+            "fin\u{202E}ance",
+            "fin\u{00AD}ance",
+        ] {
+            let e = name(bad).expect_err(bad);
+            assert!(e.contains("control or invisible"), "{bad:?}: {e}");
+        }
+    }
+
+    #[test]
+    fn recipient_empty_after_normalisation_is_refused() {
+        for bad in [
+            " ", "   ", ".", "...", " . ", "%20", "%2E", "\u{3000}", "\u{FF0E}",
+        ] {
+            let e = name(bad).expect_err(bad);
+            assert!(e.contains("empty after normalisation"), "{bad:?}: {e}");
+        }
+    }
+
+    #[test]
+    fn invalid_utf8_after_percent_decoding_is_refused() {
+        assert!(name("a%FFb").is_err());
+        assert!(name("%C3").is_err());
     }
 
     #[test]
