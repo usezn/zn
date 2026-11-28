@@ -262,14 +262,73 @@ test('a package whose tool description asks the model to read a secret file fail
   });
 });
 
+// A local port nothing listens on (fetch refuses a few fixed ports such as 9, so one is taken and released).
+async function closedPort() {
+  const srv = http.createServer();
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const port = srv.address().port;
+  await new Promise((r) => srv.close(r));
+  return port;
+}
+
 test('an unreachable registry exits 2, not 1 (findings), and says nothing was scanned', async () => {
   await withRegistry(async ({ box }) => {
-    const r = await runCli(['scan', '--package', 'zn-fixture-clean'], envFor('http://127.0.0.1:9', box));
+    const r = await runCli(['scan', '--package', 'zn-fixture-clean'], envFor('http://127.0.0.1:' + await closedPort(), box));
     assert.strictEqual(r.status, 2, r.stdout + r.stderr);
-    assert.match(r.stderr, /could not reach the registry/);
+    assert.match(r.stderr, /no network connection to the registry/);
     assert.match(r.stderr, /Nothing was scanned/);
+    assert.ok(!/ECONNREFUSED/.test(r.stderr), 'raw code shown without ZN_VERBOSE');
     assert.strictEqual(r.stdout, '');
   });
+});
+
+test('registry down: a plain sentence per cause, the raw code only with ZN_VERBOSE=1', async () => {
+  await withRegistry(async ({ box }) => {
+    const refused = await runCli(['scan', '--package', 'zn-fixture-clean'], { ...envFor('http://127.0.0.1:' + await closedPort(), box), ZN_VERBOSE: '1' });
+    assert.strictEqual(refused.status, 2);
+    assert.match(refused.stderr, /Detail: ECONNREFUSED\./);
+    const nx = await runCli(['scan', '--package', 'zn-fixture-clean'], envFor('https://nx.invalid', box));
+    assert.strictEqual(nx.status, 2, nx.stdout + nx.stderr);
+    assert.match(nx.stderr, /the registry name was not found/);
+    assert.ok(!/ENOTFOUND|EAI_AGAIN/.test(nx.stderr), nx.stderr);
+    const nxv = await runCli(['scan', '--package', 'zn-fixture-clean'], { ...envFor('https://nx.invalid', box), ZN_VERBOSE: '1' });
+    assert.match(nxv.stderr, /Detail: (ENOTFOUND|EAI_AGAIN)\./);
+  });
+});
+
+test('a slow registry that was reached says it did not answer within N seconds, not "could not reach"', async () => {
+  await withRegistry(async ({ box }) => {
+    const slow = http.createServer(() => { /* accepts the request and never answers */ });
+    await new Promise((r) => slow.listen(0, '127.0.0.1', r));
+    try {
+      const { fetchPackageForScan } = require('../lib/scan-package');
+      const t0 = Date.now();
+      await assert.rejects(
+        fetchPackageForScan('zn-fixture-clean', { registry: 'http://127.0.0.1:' + slow.address().port, timeoutMs: 1000 }),
+        (e) => e instanceof PackageError && /the registry did not answer within 1 seconds/.test(e.message) && !/could not reach/.test(e.message) && !/TimeoutError/.test(e.message));
+      assert.ok(Date.now() - t0 < 5000);
+    } finally {
+      slow.closeAllConnections && slow.closeAllConnections();
+      await new Promise((r) => slow.close(r));
+    }
+  });
+});
+
+test('registryFailure maps each error to one plain sentence', () => {
+  const { registryFailure } = require('../lib/scan-package');
+  const mk = (name, code) => Object.assign(new Error('fetch failed'), { name, cause: code ? { code } : undefined });
+  const calm = {};
+  assert.match(registryFailure(mk('TimeoutError'), 'x@1', null, 20000, calm), /did not answer within 20 seconds/);
+  assert.match(registryFailure(mk('TypeError', 'UND_ERR_CONNECT_TIMEOUT'), 'x@1', null, 20000, calm), /did not answer within 10 seconds for x@1 \(no connection/);
+  assert.match(registryFailure(mk('TypeError', 'ENOTFOUND'), 'x@1', 'https://r.example.invalid', 20000, calm), /registry name was not found .*r\.example\.invalid/);
+  assert.match(registryFailure(mk('TypeError', 'ECONNREFUSED'), 'x@1', null, 20000, calm), /no network connection to the registry/);
+  assert.match(registryFailure(mk('TypeError', 'ENETUNREACH'), 'x@1', null, 20000, calm), /no network connection to the registry/);
+  assert.match(registryFailure(mk('TypeError'), 'x@1', null, 20000, calm), /could not reach the registry for x@1\./);
+  for (const c of [['TimeoutError'], ['TypeError', 'UND_ERR_CONNECT_TIMEOUT'], ['TypeError', 'ENOTFOUND']]) {
+    const plain = registryFailure(mk(...c), 'x@1', null, 20000, calm);
+    assert.ok(!/UND_ERR|ENOTFOUND|TimeoutError/.test(plain), plain);
+    assert.match(registryFailure(mk(...c), 'x@1', null, 20000, { ZN_VERBOSE: '1' }), /Detail: /);
+  }
 });
 
 test('an unknown package exits 2 with a clear message', async () => {

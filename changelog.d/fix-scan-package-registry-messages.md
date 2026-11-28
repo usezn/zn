@@ -1,0 +1,2 @@
+### Fixed
+- `zn-gate scan --package` with the registry down now says in plain words what happened (name not found, no network connection, or the registry did not answer within 10 or 20 seconds) instead of a raw error code; the code is shown only with `ZN_VERBOSE=1`. A slow registry that was reached no longer reads "could not reach". The time limits and exit code `2` are documented in the CLI reference.

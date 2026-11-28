@@ -28,6 +28,8 @@ const zlib = require('zlib');
 
 const DEFAULT_REGISTRY = 'https://registry.npmjs.org';
 const TIMEOUT_MS = 20000;
+// undici's own limit for opening the connection; the 20 s above covers the whole request.
+const CONNECT_TIMEOUT_S = 10;
 const MAX_METADATA_BYTES = 5 * 1024 * 1024;
 const MAX_TARBALL_BYTES = 50 * 1024 * 1024;
 const MAX_UNPACKED_BYTES = 200 * 1024 * 1024;
@@ -43,6 +45,31 @@ const VERSION_RE = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$/;
 const HASH_ORDER = ['sha512', 'sha384', 'sha256', 'sha1'];
 
 class PackageError extends Error {}
+
+/**
+ * A plain sentence for a failed request to the registry. The raw code (ENOTFOUND, UND_ERR_CONNECT_TIMEOUT...)
+ * is added only with ZN_VERBOSE=1 or DEBUG=zn, like the other commands.
+ */
+function registryFailure(err, what, origin, totalMs = TIMEOUT_MS, env = process.env) {
+  const cause = (err && err.cause) || err || {};
+  const code = String(cause.code || '');
+  const name = String((err && err.name) || '');
+  let text;
+  if (name === 'TimeoutError' || name === 'AbortError' || code === 'UND_ERR_HEADERS_TIMEOUT' || code === 'UND_ERR_BODY_TIMEOUT') {
+    text = 'the registry did not answer within ' + Math.round(totalMs / 1000) + ' seconds for ' + what + '. It may be slow or overloaded; try again in a few minutes.';
+  } else if (code === 'UND_ERR_CONNECT_TIMEOUT') {
+    text = 'the registry did not answer within ' + CONNECT_TIMEOUT_S + ' seconds for ' + what + ' (no connection could be opened). Check your network, proxy or VPN, then try again.';
+  } else if (code === 'ENOTFOUND' || code === 'EAI_AGAIN' || code === 'EAI_NODATA') {
+    text = 'the registry name was not found for ' + what + (origin ? ' (' + String(origin).replace(/^https?:\/\//, '') + ')' : '') + '. Check ZN_NPM_REGISTRY, your DNS and your network.';
+  } else if (['ECONNREFUSED', 'ENETUNREACH', 'EHOSTUNREACH', 'ECONNRESET', 'ENETDOWN', 'EPIPE'].includes(code)) {
+    text = 'no network connection to the registry for ' + what + ': it refused or dropped the connection. Check that you are online and that ZN_NPM_REGISTRY is right.';
+  } else {
+    text = 'could not reach the registry for ' + what + '. Check your network, then try again.';
+  }
+  const raw = code || name || (cause && cause.message) || '';
+  const detail = raw && require('./verbose').isVerbose(env) ? ' Detail: ' + String(raw).slice(0, 80) + '.' : '';
+  return text + detail + ' Nothing was scanned.';
+}
 
 function parsePackageSpec(spec) {
   const s = String(spec || '').trim();
@@ -123,12 +150,12 @@ function checkRedirect(from, location, origin) {
 }
 
 // GET with the answer capped. Redirects are followed by hand, at most MAX_REDIRECTS, each one to the same origin.
-async function get(url, what, max, origin) {
+async function get(url, what, max, origin, totalMs = TIMEOUT_MS) {
   let res;
   let current = url;
   try {
     for (let hop = 0; ; hop++) {
-      res = await fetch(current, { headers: { accept: 'application/json' }, redirect: 'manual', signal: AbortSignal.timeout(TIMEOUT_MS) });
+      res = await fetch(current, { headers: { accept: 'application/json' }, redirect: 'manual', signal: AbortSignal.timeout(totalMs) });
       if (res.status < 300 || res.status > 399 || !res.headers.get('location')) break;
       if (hop >= MAX_REDIRECTS) throw new PackageError('the registry sent too many redirects for ' + what + '. Nothing was scanned.');
       await (res.body ? res.body.cancel().catch(() => {}) : Promise.resolve());
@@ -136,8 +163,7 @@ async function get(url, what, max, origin) {
     }
   } catch (err) {
     if (err instanceof PackageError) throw err;
-    const cause = (err && err.cause && (err.cause.code || err.cause.message)) || (err && err.name) || 'unknown error';
-    throw new PackageError('could not reach the registry for ' + what + ' (' + String(cause).slice(0, 80) + '). Nothing was scanned; try again when you are online.');
+    throw new PackageError(registryFailure(err, what, origin, totalMs));
   }
   if (res.status === 404) throw new PackageError(what + ' was not found on the registry. Nothing was scanned.');
   if (!res.ok) throw new PackageError('the registry answered HTTP ' + res.status + ' for ' + what + '. Nothing was scanned.');
@@ -328,7 +354,7 @@ async function fetchPackageForScan(spec, opts = {}) {
   const label = name + '@' + version;
 
   const origin = new URL(base).origin;
-  const body = await get(base + '/' + encoded + '/' + encodeURIComponent(version), label, MAX_METADATA_BYTES, origin);
+  const body = await get(base + '/' + encoded + '/' + encodeURIComponent(version), label, MAX_METADATA_BYTES, origin, opts.timeoutMs);
   let doc;
   try {
     doc = JSON.parse(body.toString('utf8'));
@@ -346,7 +372,7 @@ async function fetchPackageForScan(spec, opts = {}) {
     throw new PackageError('the registry gave a tarball address that is not on the registry\'s own address (' + new URL(tarballUrl).origin + '). Nothing was downloaded or scanned.');
   }
 
-  const gz = await get(tarballUrl, doc.name + '@' + doc.version + ' (tarball)', MAX_TARBALL_BYTES, origin);
+  const gz = await get(tarballUrl, doc.name + '@' + doc.version + ' (tarball)', MAX_TARBALL_BYTES, origin, opts.timeoutMs);
   verifyChecksum(gz, expected);
 
   const dir = fs.mkdtempSync(path.join(opts.tmpBase || os.tmpdir(), 'zn-scan-pkg-'));
@@ -417,4 +443,4 @@ function auditCoverageGaps(result) {
   return gaps;
 }
 
-module.exports = { auditCoverageGaps, PackageError, parsePackageSpec, fetchPackageForScan, extractTarball, registryBase, checkTarballUrl, checkRedirect, unsafeOnWindows, describePackage };
+module.exports = { registryFailure, auditCoverageGaps, PackageError, parsePackageSpec, fetchPackageForScan, extractTarball, registryBase, checkTarballUrl, checkRedirect, unsafeOnWindows, describePackage };
