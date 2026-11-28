@@ -73,7 +73,7 @@ Files
 How to check the pack
 1. Compute the sha256 of each file and compare it with manifest.json.
    Linux or macOS:  sha256sum records.jsonl chain.json summary.json controls.md README.txt
-   Windows:         Get-FileHash -Algorithm SHA256 records.jsonl
+   Windows:         Get-FileHash -Algorithm SHA256 records.jsonl, chain.json, summary.json, controls.md, README.txt
 2. Run "zn-gate evidence --verify" on the original log. This checks the hash chain again. The check covers the whole log, not only the period in this folder.
 3. Open chain.json. "verified": true means the whole log checked out when the pack was made.
 
@@ -119,7 +119,7 @@ f5082daade3abe74284f187735a8c155a26cdbbcf35d06eb28508e57a97ac0c6  README.txt
 
 Compare each line with the `sha256` value for that file in the manifest. For example, `records.jsonl` should show `3596641db5fa25fc59e3de2fda4a72e9734e27fbe252ae1d8db5d6250a09e261` in both places. In the example pack, all five files match.
 
-On Windows, use PowerShell and run `Get-FileHash -Algorithm SHA256` once for each file, for example `Get-FileHash -Algorithm SHA256 .\evidence-pack\records.jsonl`.
+On Windows, open PowerShell in the pack folder and run `Get-FileHash -Algorithm SHA256 records.jsonl, chain.json, summary.json, controls.md, README.txt`. It prints one hash per file.
 
 What this proves: the files you hold are the files the pack was made with. It does not prove the records were true when they were written. Step 3 covers the log.
 
@@ -294,7 +294,7 @@ Output:
 [ok] Cryptographic Evidence Ledger Verification:
   Ledger Path   : ./changed-copy/evidence.jsonl
   Total Records : 9
-  Integrity     : [x] TAMPER DETECTED AT RECORD 1
+  Integrity     : [x] TAMPER DETECTED AT LINE 2
 
   Details: Tamper detected at line 2 (record ev_demo_002): hash mismatch. The content of this log was altered!
   To start a new log and keep the old file for review, move it aside (mv "./changed-copy/evidence.jsonl" "./changed-copy/evidence.damaged.jsonl"); the next event starts a new chain.
@@ -302,7 +302,7 @@ Output:
 exit=1
 ```
 
-Exit code `1` means the chain does not verify. The first line says `RECORD 1`. That number counts from 0, so it is the second record. The next line names it: line 2, record `ev_demo_002`. Use the record id when you ask the holder about it. The message also gives the command to move the file aside. Do not continue with that log as if it were clean. Ask the holder for the original log, or for a pack made from a log that verifies.
+Exit code `1` means the chain does not verify. Both lines point at line 2 of the log, and the second one names the record: `ev_demo_002`. Use the record id when you ask the holder about it. The message also gives the command to move the file aside. Do not continue with that log as if it were clean. Ask the holder for the original log, or for a pack made from a log that verifies.
 
 A pack made from the same changed copy is still written, but it says so:
 
