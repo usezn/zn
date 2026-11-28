@@ -1187,6 +1187,32 @@ const GLOBAL_OPTIONS = ['-h', '--help', '-V', '--version'];
 const STATUS_OPTIONS = ['--key', '--stage', '--url', '--local-only', '--verbose'];
 const EVIDENCE_VALUE_OPTIONS = ['--format', '--output', '--port', '--tail', '--out', '--since', '--until'];
 // True when the path exists as anything, a dangling link included (existsSync follows links).
+// --output never writes through a link: a symlink, a Windows junction or another reparse point is refused.
+function linkRefusal(p) {
+  return `zn-gate: ${p} is a link to another file. zn-gate does not write through links, so nothing was written. Remove the link or choose another --output.\n`;
+}
+
+function isLinkPath(p) {
+  try {
+    return fs.lstatSync(p).isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+// Opens the --output file for writing: a regular file is truncated, as before; a link is refused and never followed.
+// O_NOFOLLOW stops the open on POSIX; Windows has no O_NOFOLLOW, so the lstat check is the guard there.
+function openExportOutput(p) {
+  const linkError = () => Object.assign(new Error('output is a link'), { code: 'LINK_REFUSED' });
+  if (isLinkPath(p)) throw linkError();
+  try {
+    return fs.openSync(p, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | (fs.constants.O_NOFOLLOW || 0), 0o666);
+  } catch (err) {
+    if (err.code === 'ELOOP') throw linkError();
+    throw err;
+  }
+}
+
 function lstatExists(p) {
   try { fs.lstatSync(p); return true; } catch { return false; }
 }
@@ -1481,6 +1507,11 @@ ${ruleLine(process.env, 60)}\n`);
           process.exitCode = 2;
           return;
         }
+        if (isLinkPath(options.output)) {
+          process.stderr.write(linkRefusal(options.output));
+          process.exitCode = 2;
+          return;
+        }
         if (options.manifest && lstatExists(`${options.output}.manifest.json`)) {
           process.stderr.write(`zn-gate: ${options.output}.manifest.json already exists or is a link; --manifest does not overwrite it. Remove it or choose another --output.
 `);
@@ -1488,8 +1519,13 @@ ${ruleLine(process.env, 60)}\n`);
           return;
         }
         try {
-          out = fs.createWriteStream(options.output, { fd: fs.openSync(options.output, 'w') });
+          out = fs.createWriteStream(options.output, { fd: openExportOutput(options.output) });
         } catch (err) {
+          if (err.code === 'LINK_REFUSED') {
+            process.stderr.write(linkRefusal(options.output));
+            process.exitCode = 2;
+            return;
+          }
           process.stderr.write((fsErrorText(err, options.output) || humanError(err)) + '\n');
           process.exit(1);
         }

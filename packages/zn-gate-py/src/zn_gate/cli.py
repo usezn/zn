@@ -772,6 +772,40 @@ def _write_manifest(output: str, fmt: str, check: Dict[str, Any]) -> int:
     return 0
 
 
+_LINK_REFUSAL = ("zn-gate: {p} is a link to another file. zn-gate does not write through links, so nothing was written. "
+                 "Remove the link or choose another --output.")
+_WINDOWS_REPARSE_POINT = 0x400  # FILE_ATTRIBUTE_REPARSE_POINT: junctions and other links on Windows
+
+
+class _LinkRefused(Exception):
+    """The output path is a link. Raised instead of following it."""
+
+
+def _is_link(path: str) -> bool:
+    """True when path is a symbolic link, a junction or another Windows reparse point. The link is never followed."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISLNK(st.st_mode) or bool(getattr(st, "st_file_attributes", 0) & _WINDOWS_REPARSE_POINT)
+
+
+def _open_export_output(path: str):
+    """Opens the --output file for writing. A regular file is truncated, as before. A link is refused, never
+    followed: O_NOFOLLOW stops the open where the system has it (POSIX), and _is_link is checked first everywhere
+    (Windows has no O_NOFOLLOW). Raises _LinkRefused for a link; other problems raise OSError."""
+    if _is_link(path):
+        raise _LinkRefused(path)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    try:
+        fd = os.open(path, flags, 0o666)
+    except OSError as err:
+        if err.errno == errno.ELOOP:
+            raise _LinkRefused(path) from err
+        raise
+    return os.fdopen(fd, "w", encoding="utf-8", newline="")
+
+
 def _is_evidence_log(output: str, ledger: str) -> bool:
     """True when output is the evidence log itself, or a link or hard link to it. Checked before anything is opened."""
     if os.path.normcase(os.path.realpath(output)) == os.path.normcase(os.path.realpath(ledger)):
@@ -851,6 +885,9 @@ def cmd_evidence(args: argparse.Namespace) -> int:
         if getattr(args, "output", None) and _is_evidence_log(args.output, EVIDENCE_FILE):
             print("Error: the output file is the evidence log itself; choose another path.", file=sys.stderr)
             return 2
+        if getattr(args, "output", None) and _is_link(args.output):
+            print(_LINK_REFUSAL.format(p=args.output), file=sys.stderr)
+            return 2
         if manifest and (os.path.lexists(args.output + ".manifest.json")):
             print(f"zn-gate: {args.output}.manifest.json already exists or is a link; --manifest does not overwrite it. Remove it or choose another --output.", file=sys.stderr)
             return 2
@@ -871,8 +908,11 @@ def cmd_evidence(args: argparse.Namespace) -> int:
         if getattr(args, "output", None):
             try:
                 # newline="" keeps \n on Windows too, as the Node package writes it.
-                with open(args.output, "w", encoding="utf-8", newline="") as out_file:
+                with _open_export_output(args.output) as out_file:
                     out_file.write(out_content)
+            except _LinkRefused:
+                print(_LINK_REFUSAL.format(p=args.output), file=sys.stderr)
+                return 2
             except OSError as err:
                 print(f"Error: the export was not saved. {_fs_error_text(err, args.output)}", file=sys.stderr)
                 return 1

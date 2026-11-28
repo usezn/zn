@@ -94,3 +94,40 @@ test('export to a normal different path still works and leaves the log alone', (
   for (const l of lines) JSON.parse(l);
   assert.ok(fs.readFileSync(file).equals(before), 'the evidence log is unchanged');
 });
+
+test('export onto a symlink to another file is refused and that file is kept', (t) => {
+  const { home, file } = setup(t);
+  const decoy = path.join(home, 'decoy.txt');
+  fs.writeFileSync(decoy, 'keep me');
+  const link = path.join(home, 'export.jsonl');
+  if (!tryCreateLink(t, () => fs.symlinkSync(decoy, link), 'symbolic links need privileges on Windows')) return;
+  const before = fs.readFileSync(file);
+  const r = run(home, ['--export', '--format', 'jsonl', '--output', link]);
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /is a link to another file\. zn-gate does not write through links/);
+  assert.equal(fs.readFileSync(decoy, 'utf8'), 'keep me');
+  assert.ok(fs.lstatSync(link).isSymbolicLink(), 'the link is still a link');
+  assert.ok(fs.readFileSync(file).equals(before), 'the evidence log is unchanged');
+});
+
+test('export onto a dangling symlink is refused and creates nothing at its target', (t) => {
+  const { home } = setup(t);
+  const target = path.join(home, 'not-there.txt');
+  const link = path.join(home, 'export.jsonl');
+  if (!tryCreateLink(t, () => fs.symlinkSync(target, link), 'symbolic links need privileges on Windows')) return;
+  const r = run(home, ['--export', '--format', 'jsonl', '--output', link]);
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /is a link to another file/);
+  assert.equal(fs.existsSync(target), false);
+});
+
+test('export onto an existing regular file replaces its content', (t) => {
+  const { home } = setup(t);
+  const out = path.join(home, 'export.out');
+  fs.writeFileSync(out, 'x'.repeat(5000));
+  const r = run(home, ['--export', '--format', 'jsonl', '--output', out]);
+  assert.equal(r.status, 0);
+  const lines = fs.readFileSync(out, 'utf8').split('\n').filter(Boolean);
+  assert.equal(lines.length, 2);
+  assert.ok(!fs.readFileSync(out, 'utf8').includes('xxxx'));
+});
