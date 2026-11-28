@@ -1139,6 +1139,7 @@ impl ZnConfig {
 
         self.validate_loop_breaker()?;
         self.validate_consensus()?;
+        self.validate_ws_limits()?;
 
         Ok(())
     }
@@ -1165,6 +1166,27 @@ impl ZnConfig {
                 u32::MAX,
                 self.consensus.required_signatures
             ));
+        }
+        Ok(())
+    }
+
+    /// The WebSocket limits go to the library as `Some(n)`. With the pinned tungstenite, 0 is an exact
+    /// limit of 0 bytes, not "no limit": every non-empty message or frame is refused, so the MCP socket
+    /// would accept nothing. 0 is refused at start instead of breaking the socket at run time.
+    fn validate_ws_limits(&self) -> Result<()> {
+        for (key, value) in [
+            (
+                "server.ws_max_message_bytes",
+                self.server.ws_max_message_bytes,
+            ),
+            ("server.ws_max_frame_bytes", self.server.ws_max_frame_bytes),
+        ] {
+            if value < 1 {
+                return Err(anyhow!(
+                    "{key} must be at least 1 (allowed range: 1 to {}), but it is {value}. A limit of 0 would refuse every non-empty WebSocket message or frame. Set a size in bytes (the default is 1048576).",
+                    usize::MAX
+                ));
+            }
         }
         Ok(())
     }
@@ -2256,5 +2278,33 @@ mod loop_breaker_and_consensus_validation_tests {
         config.consensus.enabled = false;
         config.consensus.required_signatures = 0;
         assert!(config.validate().is_ok());
+    }
+}
+
+#[cfg(test)]
+mod ws_limit_validation_tests {
+    use super::*;
+
+    #[test]
+    fn zero_websocket_limits_are_refused_naming_key_value_and_range() {
+        for key in ["server.ws_max_message_bytes", "server.ws_max_frame_bytes"] {
+            let mut config = ZnConfig::default();
+            if key.ends_with("message_bytes") {
+                config.server.ws_max_message_bytes = 0;
+            } else {
+                config.server.ws_max_frame_bytes = 0;
+            }
+            let err = config
+                .validate()
+                .expect_err("0 must be refused")
+                .to_string();
+            assert!(err.contains(key), "{err}");
+            assert!(err.contains("1 to"), "{err}");
+            assert!(err.contains("is 0"), "{err}");
+        }
+        let mut ok = ZnConfig::default();
+        ok.server.ws_max_message_bytes = 1;
+        ok.server.ws_max_frame_bytes = 1;
+        assert!(ok.validate().is_ok());
     }
 }

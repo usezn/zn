@@ -111,3 +111,12 @@ async fn default_limits_pass_100_kib_and_reject_2_mib() {
     assert!(echoed(addr, 100 * 1024).await);
     assert!(!echoed(addr, 2 * 1024 * 1024).await);
 }
+
+// Pins what the pinned tungstenite does with 0 (axum passes Some(0), an exact limit of 0 bytes, not
+// "no limit"). Config validation refuses 0 for this reason.
+#[tokio::test]
+async fn zero_limit_refuses_every_non_empty_message_it_is_not_unlimited() {
+    let addr = spawn_server(small_limits(0, 0)).await;
+    assert!(!echoed(addr, 1).await);
+    assert!(!echoed(addr, 100).await);
+}
