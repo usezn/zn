@@ -84,4 +84,5 @@ This writes the records to `evidence.csv`. Leave out `--format` to get JSON line
 ## See also
 
 - [Command line reference](../cli.md#evidence): all options and exit codes.
+- [Read an evidence pack as an auditor](read-an-evidence-pack.md): a fake pack, walked through step by step with real output.
 - [Glossary](../glossary.md): what a hash chain is.
