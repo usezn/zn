@@ -59,6 +59,13 @@ impl Embedder {
         let config_text = std::fs::read_to_string(dir.join("config.json"))?;
         let config: Config = serde_json::from_str(&config_text)?;
         let tokenizer = Tokenizer::from_file(dir.join("tokenizer.json")).map_err(E::msg)?;
+        // SAFETY: from_mmaped_safetensors memory-maps the file, which is sound only
+        // while nobody truncates or rewrites it in place during the mapping. The
+        // file is `model.safetensors` in the model folder, which ensure_model fills
+        // by writing a temp file, checking its hash and renaming it over the target
+        // (never in place), and this process does not write to it. The tensors are
+        // copied into the model by BertModel::load below. A file that is not a valid
+        // safetensors file is rejected as an Err when the header is parsed.
         let vb = unsafe {
             VarBuilder::from_mmaped_safetensors(
                 &[dir.join("model.safetensors")],
@@ -318,6 +325,39 @@ mod tests {
                 .unwrap_or_else(|_| std::env::temp_dir().join("zn-embedder-test-cache"));
             embedder_or_fail(&dir, None)
         })
+    }
+
+    // The mmap in from_dir must turn a file that is not a valid safetensors file
+    // into an Err, never a crash. The config and tokenizer are minimal valid ones, so
+    // the failure comes from the memory-mapped weights.
+    #[test]
+    fn from_dir_rejects_a_corrupt_safetensors_file() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("config.json"),
+            r#"{"vocab_size":8,"hidden_size":4,"num_hidden_layers":1,"num_attention_heads":1,
+            "intermediate_size":8,"hidden_act":"gelu","hidden_dropout_prob":0.0,
+            "max_position_embeddings":8,"type_vocab_size":2,"initializer_range":0.02,
+            "layer_norm_eps":1e-12}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("tokenizer.json"),
+            r#"{"version":"1.0","model":{"type":"WordLevel","vocab":{"[UNK]":0},"unk_token":"[UNK]"}}"#,
+        )
+        .unwrap();
+        for bytes in [
+            &b""[..],
+            &b"not a safetensors file"[..],
+            // header length claims far more bytes than the file has
+            &b"\xff\xff\xff\xff\xff\xff\xff\x7f{}"[..],
+        ] {
+            std::fs::write(dir.path().join("model.safetensors"), bytes).unwrap();
+            assert!(
+                Embedder::from_dir(dir.path(), None).is_err(),
+                "a corrupt weights file must be an error: {bytes:?}"
+            );
+        }
     }
 
     // Vectors are L2-normalized, so dot == cosine.
