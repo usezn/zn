@@ -77,6 +77,8 @@ jobs:
       - name: Budget check tests
         run: node --test bench/hook_latency_gate.test.js
       - name: Measure and check the budget
+        env:
+          HOOK_LATENCY_REF: ${{ github.event.schedule == '25 3 * * *' && 'next' || github.ref_name }}
         run: |
           set -euo pipefail
           args=(--runs 40 --json "$RUNNER_TEMP/hook_latency.json")
@@ -123,6 +125,8 @@ jobs:
         working-directory: packages/zn-gate
         run: npm ci --ignore-scripts
       - name: Measure and check the Windows budget
+        env:
+          HOOK_LATENCY_REF: ${{ github.event.schedule == '25 3 * * *' && 'next' || github.ref_name }}
         run: |
           set -euo pipefail
           if [ ! -f bench/hook_latency_baseline_windows.json ]; then echo "::error::bench/hook_latency_baseline_windows.json is missing"; exit 1; fi

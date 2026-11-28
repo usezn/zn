@@ -19,7 +19,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { spawn } = require('child_process');
+const { spawn, execFileSync } = require('child_process');
 
 const PKG = path.resolve(__dirname, '..', 'packages', 'zn-gate');
 const RUNNER = path.join(PKG, 'lib', 'hooks', 'runner.js');
@@ -134,7 +134,11 @@ async function main() {
   const allBare = results.flatMap((r) => r.bare).sort((a, b) => a - b);
   const nodeP50 = +pct(allBare, 50).toFixed(1);
   for (const r of results) { r.ratio = +(r.p95 / nodeP50).toFixed(3); delete r.bare; }
+  // The commit the code under test is at (not the commit a scheduled run starts from), and the ref it was
+  // checked out from (HOOK_LATENCY_REF, set by the workflow; otherwise the checked-out branch name).
+  const git = (args) => { try { return execFileSync('git', args, { cwd: path.join(__dirname, '..'), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return null; } };
   const meta = {
+    tested_sha: git(['rev-parse', 'HEAD']), tested_ref: process.env.HOOK_LATENCY_REF || git(['rev-parse', '--abbrev-ref', 'HEAD']),
     date: new Date().toISOString().slice(0, 10), node: process.version, platform: process.platform + ' ' + os.release(),
     cpu: (os.cpus()[0] || {}).model + ' x' + os.cpus().length, runs: RUNS, bareNodeP50: nodeP50,
   };

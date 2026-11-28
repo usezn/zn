@@ -28,7 +28,7 @@ function table(linux, windows) {
   }
   const out = ['### Hook latency, Linux and Windows', ''];
   for (const [name, rep] of [['Linux', linux], ['Windows', windows]]) {
-    out.push('- ' + name + ': ' + (rep ? rep.meta.platform + ', ' + rep.meta.cpu + ', Node ' + rep.meta.node + ', bare node p50 ' + rep.meta.bareNodeP50 + ' ms' : 'no report'));
+    out.push('- ' + name + ': ' + (rep ? rep.meta.platform + ', ' + rep.meta.cpu + ', Node ' + rep.meta.node + ', bare node p50 ' + rep.meta.bareNodeP50 + ' ms' + (rep.meta.tested_sha ? ', tested ' + rep.meta.tested_sha.slice(0, 12) + (rep.meta.tested_ref ? ' (' + rep.meta.tested_ref + ')' : '') : '') : 'no report'));
   }
   out.push('', '| agent | case | Linux p95 (ms) | Linux ratio | Windows p95 (ms) | Windows ratio |', '|---|---|---|---|---|---|');
   for (const r of rows.values()) {
