@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- The local rules took about two to three times longer than needed on large texts (a 64 KB tool result): the check for protected file names now skips the slow reading of the text when it holds no such name. Verdicts are unchanged
 - On Windows, the Python evidence log was written with CRLF line endings, so its exports differed from the ones made on Linux and macOS and from the npm package. The log is now written with LF only on every system, and an export keeps the line endings of the log it reads.
 
 ## [1.18.0] - 2026-11-26

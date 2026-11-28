@@ -8,10 +8,10 @@ const { envFlag } = require('./env-flag');
 
 /**
  * zn deterministic rules engine - SINGLE SOURCE OF TRUTH.
- * RULES_VERSION: 2026-11-28.2
+ * RULES_VERSION: 2026-11-28.3
  */
 
-const RULES_VERSION = '2026-11-28.2';
+const RULES_VERSION = '2026-11-28.3';
 
 // Word boundaries are written as explicit ASCII lookarounds, not \b: JavaScript's
 // \b is ASCII-only without the u flag, while Python's is Unicode. A letter such
@@ -481,8 +481,17 @@ function cmdReadings(text) {
   return out;
 }
 
+// The path view only drops, joins and re-cases characters of the text (quotes, backslashes, dot and empty segments, a ~user
+// name, $HOME and $PWD spellings), so it can hold a sensitive name only when the text, with its quotes and backslashes taken
+// out, holds one of these words. Texts without one skip the view, which costs most of an evaluate() call on a large input.
+// Keep this list in step with SENSITIVE_PATH_RE.
+const PATH_VIEW_NEEDS_RE = /env|id_|authorized_keys|credentials|shadow|passwd/i;
+const PATH_QUOTE_OR_BACKSLASH_RE = /["'\\]/g;
+function mayHoldSensitivePath(text) {
+  return PATH_VIEW_NEEDS_RE.test(text) || (/["'\\]/.test(text) && PATH_VIEW_NEEDS_RE.test(text.replace(PATH_QUOTE_OR_BACKSLASH_RE, '')));
+}
 function testSensitivePathAs(text) {
-  return SENSITIVE_PATH_TEXT_RE.test(text) || SENSITIVE_PATH_RE.test(text) || SENSITIVE_PATH_RE.test(sensitivePathView(text));
+  return SENSITIVE_PATH_TEXT_RE.test(text) || SENSITIVE_PATH_RE.test(text) || (mayHoldSensitivePath(text) && SENSITIVE_PATH_RE.test(sensitivePathView(text)));
 }
 function testSensitivePath(text) {
   return testSensitivePathAs(text) || cmdReadings(text).some(testSensitivePathAs);
