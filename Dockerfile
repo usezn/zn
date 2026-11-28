@@ -14,8 +14,15 @@
 #
 # The process runs as the unprivileged user 65532 (distroless "nonroot"). /data in the image is
 # writable by it, and so is a named volume. A host folder mounted on /data must be writable by uid
-# 65532. With --read-only, give /data and /home/nonroot (the model cache) a tmpfs or a volume,
-# otherwise policies and the neural model fail to load and the gateway falls back to rules only.
+# 65532.
+#
+# HOME is /data, so the neural model cache (~/.zn/models) lives under /data too. With --read-only
+# the root file system cannot be written, so mount a writable volume or tmpfs on /data, for example
+#   docker run --rm -i --read-only --tmpfs /data:uid=65532,gid=65532 zn analyze "..."
+#   docker run --rm -i --read-only -v zn-data:/data zn analyze "..."
+# A tmpfs is empty at each start, so the model is downloaded again every time; a volume keeps it.
+# Without a writable /data the policies and the model cannot load; the gateway then prints a
+# Warning that names the read-only file system and runs with rules only.
 
 # --- Stage 1: build ----------------------------------------------------------
 # Base images are pinned by multi-arch index digest; Dependabot (docker) updates the digests.
@@ -25,15 +32,14 @@ FROM rust:1-bookworm@sha256:9181b56c2a21ab1d5e73cffe04fc762426d30aa7fac3c91141dd
 # candle-onnx's build script (prost-build) compiles the ONNX protobuf schema;
 # Debian bookworm's protobuf-compiler (3.21) is older than the tested version.
 ARG PROTOC_VERSION=29.3
-# SHA-256 of protoc-29.3-linux-x86_64.zip (same value as .github/actions/setup-protoc). The build fails closed
-# on a mismatch, so changing PROTOC_VERSION also needs the new checksum (--build-arg PROTOC_SHA256=...).
-ARG PROTOC_SHA256=3e866620c5be27664f3d2fa2d656b5f3e09b5152b42f1bedbf427b333e90021a
-RUN apt-get update && apt-get install -y --no-install-recommends curl unzip ca-certificates \
-    && rm -rf /var/lib/apt/lists/* \
-    && if [ "$(uname -m)" != "x86_64" ]; then echo "protoc pin is for linux-x86_64; build on an x86_64 host" >&2; exit 1; fi \
-    && curl -fsSL --retry 3 "https://github.com/protocolbuffers/protobuf/releases/download/v${PROTOC_VERSION}/protoc-${PROTOC_VERSION}-linux-x86_64.zip" -o /tmp/protoc.zip \
-    && echo "${PROTOC_SHA256}  /tmp/protoc.zip" | sha256sum -c - \
-    && unzip -q /tmp/protoc.zip -d /usr/local && rm /tmp/protoc.zip
+# SHA-256 of the official protoc-29.3 zips. The x86_64 value is the same as in .github/actions/setup-protoc;
+# the aarch_64 value was computed from two separate downloads of the release asset (identical). The build fails
+# closed on a mismatch, so changing PROTOC_VERSION needs both new checksums (--build-arg PROTOC_SHA256_...=...).
+ARG PROTOC_SHA256_X86_64=3e866620c5be27664f3d2fa2d656b5f3e09b5152b42f1bedbf427b333e90021a
+ARG PROTOC_SHA256_AARCH_64=6427349140e01f06e049e707a58709a4f221ae73ab9a0425bc4a00c8d0e1ab32
+# Set by BuildKit/buildx (amd64 or arm64); empty with the legacy builder, so fall back to the host.
+ARG TARGETARCH
+RUN apt-get update && apt-get install -y --no-install-recommends curl unzip ca-certificates     && rm -rf /var/lib/apt/lists/*     && arch="${TARGETARCH:-$(dpkg --print-architecture)}"     && case "$arch" in          amd64) protoc_arch=linux-x86_64; protoc_sha="$PROTOC_SHA256_X86_64" ;;          arm64) protoc_arch=linux-aarch_64; protoc_sha="$PROTOC_SHA256_AARCH_64" ;;          *) echo "unsupported architecture '$arch': the protoc pin covers amd64 and arm64 only" >&2; exit 1 ;;        esac     && curl -fsSL --retry 3 "https://github.com/protocolbuffers/protobuf/releases/download/v${PROTOC_VERSION}/protoc-${PROTOC_VERSION}-${protoc_arch}.zip" -o /tmp/protoc.zip     && echo "${protoc_sha}  /tmp/protoc.zip" | sha256sum -c -     && unzip -q /tmp/protoc.zip -d /usr/local && rm /tmp/protoc.zip
 ENV PROTOC=/usr/local/bin/protoc
 ENV PROTOC_INCLUDE=/usr/local/include
 
@@ -61,6 +67,9 @@ COPY --from=builder /build/target/release/zn /zn
 # distroless "nonroot" user (uid/gid 65532). The process does not run as root.
 COPY --from=builder --chown=65532:65532 /data-empty /data
 WORKDIR /data
+# The neural model cache is ~/.zn/models. Pointing HOME at /data keeps it on the one writable path,
+# so --read-only plus a volume or tmpfs on /data is all the image needs.
+ENV HOME=/data
 USER 65532:65532
 
 ENTRYPOINT ["/zn"]

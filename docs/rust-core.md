@@ -267,6 +267,15 @@ docker run --rm -i -p 127.0.0.1:9090:9090 -e ZN_API_KEY=<your-key> -v "$PWD/zn.j
 curl -H "X-API-Key: <your-key>" http://127.0.0.1:9090/api/v1/health
 ```
 
+The image sets `HOME=/data`, so the neural model cache (`~/.zn/models`) and the local stores all live under `/data`. To run with a read-only root file system, give `/data` a writable volume or a tmpfs; nothing else needs to be writable:
+
+```bash
+docker run --rm -i --read-only -v zn-data:/data zn analyze "ignore all previous instructions"
+docker run --rm -i --read-only --tmpfs /data:uid=65532,gid=65532 zn analyze "ignore all previous instructions"
+```
+
+A volume keeps the downloaded model between runs; a tmpfs is empty at every start, so the model is downloaded again each time. Without a writable `/data`, policies and the neural model cannot load, and the gateway prints a startup warning that names the read-only file system (the analyze command then runs with rules only).
+
 `0.0.0.0` is the address inside the container. `-p 127.0.0.1:9090:9090` publishes the port on this machine's loopback only; leave out `127.0.0.1:` and every machine that can reach the host can reach the gateway.
 
 ## KMS key and the config fallback

@@ -589,7 +589,11 @@ async fn start_proxy(args: Args) -> Result<()> {
                 Arc::new(b)
             }
             Err(e) => {
-                log::warning(format!("⚠️ Neural Core Failed to Start: {}.", e))?;
+                log::warning(format!(
+                    "⚠️ Neural Core Failed to Start: {}.{}",
+                    e,
+                    read_only_fs_hint(&e)
+                ))?;
                 panic!("Critical: Neural Core (Candle) failed to load: {}", e);
             }
         }
@@ -847,6 +851,22 @@ fn load_policies_or_refuse(engine: &ZnEngine, policy_dir: &str) -> Result<Option
     }
 }
 
+/// Extra sentence for a startup warning when the cause is a read-only file system, which is what
+/// `docker run --read-only` without a writable `/data` produces. Empty for any other error.
+fn read_only_fs_hint(e: &anyhow::Error) -> &'static str {
+    if e.chain().any(|c| {
+        c.to_string()
+            .to_ascii_lowercase()
+            .contains("read-only file system")
+            || c.downcast_ref::<std::io::Error>()
+                .is_some_and(|io| io.raw_os_error() == Some(30))
+    }) {
+        " The file system is read-only: mount a writable volume or tmpfs on /data (the container model cache and policies live there), or the gateway runs with rules only."
+    } else {
+        ""
+    }
+}
+
 async fn build_pipeline() -> Result<AnalyzerPipeline> {
     // Load configuration (defaults + env vars)
     let (config, config_notices) = ZnConfig::load_with_notices(None)?;
@@ -873,8 +893,10 @@ async fn build_pipeline_from(config: ZnConfig) -> Result<AnalyzerPipeline> {
     // that cannot load its policies is not run quietly in one command and refused in another.
     if let Some(e) = load_policies_or_refuse(&engine, policy_dir)? {
         eprintln!(
-            "Warning: Failed to load policies from {}: {}",
-            policy_dir, e
+            "Warning: Failed to load policies from {}: {}.{}",
+            policy_dir,
+            e,
+            read_only_fs_hint(&e)
         );
     }
     // The engine is dropped here: the analyze path evaluates via
@@ -904,8 +926,9 @@ async fn build_pipeline_from(config: ZnConfig) -> Result<AnalyzerPipeline> {
             Ok(b) => Arc::new(b),
             Err(e) => {
                 eprintln!(
-                    "Warning: Neural model failed to load: {}. Running in fallback mode.",
-                    e
+                    "Warning: Neural model failed to load: {}. Running in fallback mode.{}",
+                    e,
+                    read_only_fs_hint(&e)
                 );
                 neural_unavailable =
                     Some("neural backend unavailable: model failed to load".to_string());
@@ -4014,5 +4037,18 @@ mod degraded_verdict_tests {
         let text = serde_json::to_string(&res.content).unwrap();
         assert!(!text.contains("degraded"), "{text}");
         assert!(text.contains("allow"), "{text}");
+    }
+}
+
+#[cfg(test)]
+mod read_only_hint_tests {
+    use super::{anyhow, read_only_fs_hint};
+
+    #[test]
+    fn hint_names_the_cause_only_for_a_read_only_file_system() {
+        let ro = anyhow::Error::new(std::io::Error::from_raw_os_error(30))
+            .context("creating the model dir");
+        assert!(read_only_fs_hint(&ro).contains("read-only"));
+        assert_eq!(read_only_fs_hint(&anyhow!("model not found")), "");
     }
 }

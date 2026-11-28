@@ -1,0 +1,2 @@
+### Fixed
+- Experimental Rust gateway (not distributed): the container image keeps the neural model cache under `/data` (`HOME=/data`), so `--read-only` with a writable `/data` volume or tmpfs works, and a startup warning now names the read-only file system when the policies or model cannot load. The Dockerfile also pins the official protoc checksum for `linux-aarch_64`, so the image builds on arm64, and stops with a clear message on other architectures.
