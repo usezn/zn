@@ -1,0 +1,2 @@
+### Fixed
+- Experimental Rust gateway (not distributed):  now shuts down gracefully on SIGTERM and SIGINT (Ctrl+C on Windows). It stops accepting new work, finishes the request it is answering, refuses the requests still queued with a JSON-RPC error that says the gateway is shutting down (code -32005), closes HTTP connections, event streams and WebSocket sessions, flushes the audit database and exits with code 0. The drain takes at most 10 seconds; a second signal exits at once. Before, the process died at once and queued requests got no answer.

@@ -694,6 +694,15 @@ impl AuditVault {
     pub fn get_connection(&self) -> Arc<Mutex<Connection>> {
         Arc::clone(&self.conn)
     }
+
+    /// Write out everything the database still holds in memory or in a write-ahead log, for a clean exit.
+    /// Every record is committed when `log` returns, so this loses nothing if it fails; it takes the
+    /// connection lock, so a record being written finishes first. Returns the error text on failure.
+    pub fn flush(&self) -> std::result::Result<(), String> {
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+            .map_err(|e| e.to_string())
+    }
 }
 
 /// Length in bytes of an AES-GCM nonce.

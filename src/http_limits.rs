@@ -383,6 +383,29 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for LimitedIo<S> {
 
 /// Serve `app` on `listener` until the task is dropped. Handlers still see `ConnectInfo<SocketAddr>`.
 pub async fn serve_limited(listener: TcpListener, app: Router, limits: ServeLimits) {
+    serve_limited_until(
+        listener,
+        app,
+        limits,
+        std::future::pending::<()>(),
+        crate::shutdown::DRAIN_TIMEOUT,
+    )
+    .await;
+}
+
+/// Like `serve_limited`, until `shutdown` resolves. Then it stops accepting connections, lets every
+/// connection finish the request it is answering and closes it (an idle keep-alive connection closes at
+/// once), and waits for them for at most `drain` before it returns. An upgraded connection (a WebSocket
+/// session) is ended by its own handler, which watches the same shutdown.
+pub async fn serve_limited_until(
+    listener: TcpListener,
+    app: Router,
+    limits: ServeLimits,
+    shutdown: impl Future<Output = ()>,
+    drain: Duration,
+) {
+    tokio::pin!(shutdown);
+    let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
     let app = app
         .layer(middleware::from_fn_with_state(
             limits.body_idle_timeout,
@@ -392,7 +415,11 @@ pub async fn serve_limited(listener: TcpListener, app: Router, limits: ServeLimi
     let slots = Arc::new(Semaphore::new(limits.max_connections.max(1)));
     let registry: SharedRegistry = Arc::new(Mutex::new(Registry::default()));
     loop {
-        let (stream, remote) = match listener.accept().await {
+        let accepted = tokio::select! {
+            a = listener.accept() => a,
+            _ = &mut shutdown => break,
+        };
+        let (stream, remote) = match accepted {
             Ok(accepted) => accepted,
             Err(e) => {
                 // Usually out of file descriptors: back off instead of spinning.
@@ -421,6 +448,7 @@ pub async fn serve_limited(listener: TcpListener, app: Router, limits: ServeLimi
                 .layer(Extension(ConnectInfo::<SocketAddr>(remote)))
                 .layer(Extension(tag)),
         );
+        let mut stop = stop_rx.clone();
         tokio::spawn(async move {
             // The slot is held until the connection ends, a WebSocket session included.
             let _permit = permit;
@@ -432,18 +460,32 @@ pub async fn serve_limited(listener: TcpListener, app: Router, limits: ServeLimi
                 .serve_connection(TokioIo::new(io), service)
                 .with_upgrades();
             tokio::pin!(conn);
-            tokio::select! {
-                r = &mut conn => {
-                    if let Err(e) = r {
-                        tracing::debug!("Management API connection ended: {}", e);
+            let mut draining = false;
+            loop {
+                tokio::select! {
+                    r = &mut conn => {
+                        if let Err(e) = r {
+                            tracing::debug!("Management API connection ended: {}", e);
+                        }
+                        break;
                     }
-                }
-                _ = evicted.notified() => {
-                    tracing::debug!("Management API connection closed to make room");
+                    _ = evicted.notified() => {
+                        tracing::debug!("Management API connection closed to make room");
+                        break;
+                    }
+                    _ = stop.changed(), if !draining => {
+                        // Finish the request in flight, then close the connection.
+                        draining = true;
+                        conn.as_mut().graceful_shutdown();
+                    }
                 }
             }
         });
     }
+    // Stop the connections and wait until every slot is back, or the drain time is over.
+    stop_tx.send_replace(true);
+    let all = u32::try_from(limits.max_connections.max(1)).unwrap_or(u32::MAX);
+    let _ = tokio::time::timeout(drain, slots.acquire_many(all)).await;
 }
 
 #[cfg(test)]
@@ -674,6 +716,65 @@ mod tests {
         assert!(text.contains("slow-done"), "the response was cut: {text}");
         // Once the slow request ended, the newcomer takes the slot.
         assert_eq!(second.await.unwrap(), "HTTP/1.1 200 OK");
+    }
+
+    #[tokio::test]
+    async fn shutdown_finishes_the_request_in_flight_and_stops_accepting() {
+        let probes = Probes::default();
+        let slow_started = Arc::clone(&probes.slow_started);
+        let app = Router::new().route(
+            "/slow",
+            get(move || async move {
+                slow_started.store(true, Ordering::SeqCst);
+                // The handler's own work, not a test wait: the request must stay in flight a while.
+                tokio::time::sleep(Duration::from_millis(600)).await;
+                "slow-done"
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+        let server = tokio::spawn(async move {
+            serve_limited_until(
+                listener,
+                app,
+                ServeLimits::DEFAULT,
+                async move {
+                    let _ = stop_rx.await;
+                },
+                Duration::from_secs(2),
+            )
+            .await
+        });
+        let mut busy = TcpStream::connect(addr).await.unwrap();
+        busy.write_all(GET_SLOW).await.unwrap();
+        wait_until("the slow request to be in flight", || {
+            probes.slow_started.load(Ordering::SeqCst)
+        })
+        .await;
+        stop_tx.send(()).unwrap();
+        // The request in flight is answered in full, and the connection is closed after it.
+        let mut text = String::new();
+        let mut buf = [0u8; 1024];
+        loop {
+            let n = tokio::time::timeout(BOUND, busy.read(&mut buf))
+                .await
+                .expect("the in-flight request was cut")
+                .unwrap_or(0);
+            if n == 0 {
+                break;
+            }
+            text.push_str(&String::from_utf8_lossy(&buf[..n]));
+        }
+        assert!(text.starts_with("HTTP/1.1 200 OK"), "got: {text}");
+        assert!(text.contains("slow-done"), "the response was cut: {text}");
+        // The server returns once the connection ended, well inside the drain time.
+        tokio::time::timeout(BOUND, server)
+            .await
+            .expect("the server did not stop")
+            .unwrap();
+        // Nothing accepts any more.
+        assert!(TcpStream::connect(addr).await.is_err());
     }
 
     /// Note: a WebSocket session counts as served once its upgrade ends in a 101 and has no request in

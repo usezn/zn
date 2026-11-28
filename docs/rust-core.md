@@ -47,6 +47,18 @@ Only then does it write the file. It writes to a temporary file in the policy di
 
 Known limits that remain, because the gateway is not distributed: bans and the loop breaker follow the agent id that the message gives, inside its namespace, so a client that changes its agent id on every call starts each time with a clean record (the fixed rules and policies still check every call; give each client its own namespace to keep it apart); the OCR check of images uses a fixed list of phrases and recognises only `data:image/...;base64,` images; the audit vault and the loop breaker have no size or age limit; and the management API has no TLS of its own (it listens on `127.0.0.1`; outside loopback, put it behind a TLS proxy).
 
+## Shutting down
+
+`zn start` shuts down in order on SIGTERM and SIGINT (Ctrl+C or Ctrl+Break on Windows). On the first signal it:
+
+- stops reading new requests from standard input and stops accepting new management API connections;
+- finishes the request it is answering. If that takes longer than the drain time, the request is refused instead;
+- answers each request that is still queued on standard input with a JSON-RPC error, code `-32005`, "The gateway is shutting down and is not accepting new requests." The error carries the request's `id`. A message without an `id` (a notification) gets no answer. It stops reading once standard input has been silent for 300 ms;
+- lets management API requests in flight finish and closes the connections. Event streams end, and WebSocket sessions get a close frame (code 1001, "gateway is shutting down"); a WebSocket request in flight is answered or refused like the stdin one;
+- writes out and closes the audit database, and exits with code 0.
+
+The drain lasts at most 10 seconds (a fixed value, not a setting). A second signal during the drain exits at once with code 1. When standard input is closed, the gateway stops the management API the same way and exits with code 0. A kill that cannot be caught (SIGKILL, power loss) gives no answers; the audit database stays consistent because every record is committed before the call is answered.
+
 ## Audit vault
 
 The audit log is a SQLite database. Its path is `audit.db_path` (default `zn.db`, relative to the working directory) and its records are in the `audit_logs` table. It is not the encrypted `age` vault of the Node.js package and the gateway does not write an `audit.jsonl` file.

@@ -712,7 +712,9 @@ async fn start_proxy(args: Args) -> Result<()> {
         .await
         .map_err(|e| bind_error(&addr, port, &e))?;
 
-    tokio::spawn(async move {
+    // The signal handler is armed before the first request is read; the API stops on the same shutdown.
+    zn::shutdown::install()?;
+    let api_task = tokio::spawn(async move {
         let allowed_origins = api_state.config.security.allowed_origins.clone();
         let cors = build_cors_layer(&allowed_origins);
         let serve_limits = zn::http_limits::ServeLimits::from_server(&api_state.config.server);
@@ -767,7 +769,15 @@ async fn start_proxy(args: Args) -> Result<()> {
         // Header and body timeouts, a connection cap that keeps room for served clients, and a
         // write timeout and idle time for streams (axum::serve has none of these). The listener was
         // bound before this task started, so a port in use is a startup error (bind_error).
-        zn::http_limits::serve_limited(listener, app, serve_limits).await;
+        let mut stop = zn::shutdown::subscribe();
+        zn::http_limits::serve_limited_until(
+            listener,
+            app,
+            serve_limits,
+            async move { zn::shutdown::initiated(&mut stop).await },
+            zn::shutdown::DRAIN_TIMEOUT,
+        )
+        .await;
     });
 
     log::success("zn Core active. Zero Trust Layer Engaged.")?;
@@ -782,20 +792,49 @@ async fn start_proxy(args: Args) -> Result<()> {
     let mut reader = BufReader::new(stdin);
 
     // A line is read with a size limit: one without a newline cannot make the gateway buffer forever.
+    // On SIGTERM or SIGINT the gateway finishes the request it is answering (at most the drain time), then
+    // reads what is already queued and answers each request with a "shutting down" error, until stdin has
+    // been silent for a moment or the drain time is over.
+    let mut shutdown = zn::shutdown::subscribe();
     loop {
-        let response = match zn::bounded_line::read_line_bounded(
+        let draining = zn::shutdown::is_initiated();
+        let read = zn::bounded_line::read_line_bounded(
             &mut reader,
             zn::bounded_line::MAX_STDIN_LINE_BYTES,
-        )
-        .await?
-        {
+        );
+        let item = if draining {
+            let left = zn::shutdown::deadline()
+                .map(|d| d.saturating_duration_since(std::time::Instant::now()))
+                .unwrap_or_default()
+                .min(zn::shutdown::STDIN_IDLE);
+            match tokio::time::timeout(left, read).await {
+                Ok(item) => item?,
+                Err(_) => break,
+            }
+        } else {
+            tokio::select! {
+                item = read => item?,
+                // A partly read line is dropped: it never became a request.
+                _ = zn::shutdown::initiated(&mut shutdown) => continue,
+            }
+        };
+        let response = match item {
             zn::bounded_line::BoundedLine::Eof => break,
             zn::bounded_line::BoundedLine::TooLong => Some(
                 r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Request too large"}}"#
                     .to_string(),
             ),
+            zn::bounded_line::BoundedLine::Line(line) if draining => {
+                zn::shutdown::refusal_for(&line)
+            }
             zn::bounded_line::BoundedLine::Line(line) => {
-                process_mcp_message(&line, &state, None).await.ok().flatten()
+                // The request in flight gets the drain time after a signal, then the shutdown error.
+                let work = process_mcp_message(&line, &state, None);
+                tokio::pin!(work);
+                tokio::select! {
+                    done = &mut work => done.ok().flatten(),
+                    _ = zn::shutdown::drain_expired(&mut shutdown) => zn::shutdown::refusal_for(&line),
+                }
             }
         };
         if let Some(response) = response {
@@ -805,6 +844,20 @@ async fn start_proxy(args: Args) -> Result<()> {
         }
     }
 
+    // Stop the management API (it drains its connections), then flush the audit database.
+    let by_signal = zn::shutdown::is_initiated();
+    zn::shutdown::trigger();
+    let wait = zn::shutdown::DRAIN_TIMEOUT + std::time::Duration::from_secs(1);
+    if tokio::time::timeout(wait, api_task).await.is_err() {
+        log::warning("Shutdown: the management API did not finish in time").ok();
+    }
+    if let Err(e) = state.vault.flush() {
+        eprintln!("Warning: the audit database could not be flushed at exit: {e}");
+    }
+    if by_signal {
+        // A read of stdin that is still blocked would keep the runtime from stopping.
+        std::process::exit(0);
+    }
     Ok(())
 }
 
@@ -1844,10 +1897,33 @@ async fn handle_ws_socket(
     use futures::{SinkExt, StreamExt};
 
     let (mut sender, mut receiver) = socket.split();
+    let mut shutdown = zn::shutdown::subscribe();
 
-    while let Some(Ok(msg)) = receiver.next().await {
+    loop {
+        // A shutdown closes the session with a close frame; a request in flight gets the drain time.
+        let msg = tokio::select! {
+            m = receiver.next() => match m {
+                Some(Ok(msg)) => msg,
+                _ => break,
+            },
+            _ = zn::shutdown::initiated(&mut shutdown) => {
+                let _ = sender
+                    .send(Message::Close(Some(axum::extract::ws::CloseFrame {
+                        code: 1001,
+                        reason: "gateway is shutting down".into(),
+                    })))
+                    .await;
+                break;
+            }
+        };
         if let Message::Text(text) = msg {
-            match process_mcp_message(&text, &state, Some(namespace.clone())).await {
+            let work = process_mcp_message(&text, &state, Some(namespace.clone()));
+            tokio::pin!(work);
+            let done = tokio::select! {
+                done = &mut work => done,
+                _ = zn::shutdown::drain_expired(&mut shutdown) => Ok(zn::shutdown::refusal_for(&text)),
+            };
+            match done {
                 Ok(Some(response)) => {
                     if let Err(e) = sender.send(Message::Text(response.into())).await {
                         tracing::error!("WS send error: {}", e);
@@ -1868,9 +1944,14 @@ async fn sse_handler(
     Extension(tenant): Extension<TenantContext>,
 ) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
     let mut rx = state.tx.subscribe();
+    let mut shutdown = zn::shutdown::subscribe();
 
     let stream = async_stream::stream! {
-        while let Ok(msg) = rx.recv().await {
+        // The stream ends when the gateway shuts down, so the connection can close.
+        while let Some(Ok(msg)) = tokio::select! {
+            m = rx.recv() => Some(m),
+            _ = zn::shutdown::initiated(&mut shutdown) => None,
+        } {
             // Filter by namespace if not SuperAdmin
             if tenant.role != TenantRole::SuperAdmin
                 && msg.namespace.as_deref() != Some(&tenant.namespace)
