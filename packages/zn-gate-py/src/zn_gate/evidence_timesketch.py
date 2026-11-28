@@ -58,7 +58,7 @@ TIMESKETCH_CSV_HEADERS = (
 TIMESKETCH_CSV_HEADER_LINE = ",".join(TIMESKETCH_CSV_HEADERS)
 
 _UTC_ISO_RE = re.compile(
-    r"([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(?:\.([0-9]{1,6}))?Z"
+    r"([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(?:\.([0-9]{1,6}))?(?:Z|\+00:00)"
 )
 _MONTH_DAYS = (31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31)
 _MAX_SAFE_INTEGER = 2 ** 53
@@ -180,7 +180,7 @@ def _days_from_civil(year: int, month: int, day: int) -> int:
 
 
 def timesketch_micros(ts: Any) -> str:
-    """A UTC ISO 8601 time (the form the hook writes) as integer microseconds since the epoch, else ''.
+    """A UTC ISO 8601 time (the form the hook writes: Z, or the older +00:00 that Python wrote) as integer microseconds since the epoch, else ''.
     The date must exist (no 30 February, no hour 24, no leap second); years 0000-0099 stay as written."""
     m = _UTC_ISO_RE.fullmatch(ts) if isinstance(ts, str) else None
     if m is None:

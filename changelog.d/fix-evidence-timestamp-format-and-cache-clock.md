@@ -1,0 +1,3 @@
+### Fixed
+- Evidence records written by the Python package now carry the same timestamp form as the Node package (`...Z` with milliseconds, no longer `+00:00` with microseconds), and the evidence pack (`--since`/`--until`) and the Timesketch, CSV and OCSF exports accept both forms, so records written earlier by Python are no longer counted as undated or exported with time 0. Existing logs still verify.
+- The secret scrubber's 2-second caches (local `.env` and other sources, vault info) now expire on a monotonic clock, so a clock set back no longer keeps an old list of secrets alive in long-running processes such as the shield and the MCP server.

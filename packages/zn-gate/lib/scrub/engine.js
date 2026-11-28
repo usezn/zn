@@ -68,6 +68,8 @@ const NAME_RE = /^[A-Z][A-Z0-9_]{0,63}$/;
 const DESTINATIONS = Object.freeze(['assistant', 'write_ignored', 'write_tracked', 'bash_local', 'bash_network', 'mcp_input']);
 const PRIORITY = { exact: 0, pattern: 1, pii: 2 };
 const CACHE_TTL_MS = 2000;
+// The caches expire on a monotonic clock: a wall clock set back (or an NTP step) must not keep a stale entry alive.
+const monotonicMs = () => Number(process.hrtime.bigint() / 1000000n);
 const EMPTY = Object.freeze([]);
 
 /* ------------------------------------------------------------------ */
@@ -322,7 +324,7 @@ function projectDir(ctx) {
 function localEntries(ctx) {
   const cwd = projectDir(ctx);
   const key = [cwd || '', ctx.home || '', ctx.exactFiles === false ? 'env' : 'all', ctx.env ? 'custom' : 'process'].join('\0');
-  const now = Date.now();
+  const now = monotonicMs();
   const hit = localCache.get(key);
   if (hit && hit.env === (ctx.env || process.env) && now - hit.at < CACHE_TTL_MS) return hit.entries;
   const entries = collectSources({ env: ctx.env, cwd, home: ctx.home, files: ctx.exactFiles !== false });
@@ -352,7 +354,7 @@ async function vaultEntries(ctx) {
   let perVault = vaultCache.get(vault);
   if (!perVault) { perVault = new Map(); vaultCache.set(vault, perVault); }
   const project = String(ctx.project || '');
-  const now = Date.now();
+  const now = monotonicMs();
   const hit = perVault.get(project);
   if (hit && now - hit.at < CACHE_TTL_MS) return hit;
   const legacy = async () => {

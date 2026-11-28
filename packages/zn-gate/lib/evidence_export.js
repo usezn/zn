@@ -80,7 +80,7 @@ const TIMESKETCH_CSV_HEADERS = [
 const timesketchCsvHeaders = (includePreview) => (includePreview
   ? [...TIMESKETCH_CSV_HEADERS.slice(0, -2), 'zn_payload_preview', ...TIMESKETCH_CSV_HEADERS.slice(-2)]
   : TIMESKETCH_CSV_HEADERS);
-const UTC_ISO_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,6}))?Z$/;
+const UTC_ISO_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,6}))?(?:Z|\+00:00)$/;
 
 const isLeapYear = (y) => (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
 const MONTH_DAYS = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
@@ -96,7 +96,7 @@ function daysFromCivil(y, mo, d) {
 }
 
 /**
- * A UTC ISO 8601 time (the form the hook writes) as integer microseconds since the epoch, else ''.
+ * A UTC ISO 8601 time (the form the hook writes: Z, or the older +00:00 that Python wrote) as integer microseconds since the epoch, else ''.
  * The date must exist (no 30 February, no hour 24, no leap second); years 0000-0099 stay as written.
  */
 function timesketchMicros(ts) {
