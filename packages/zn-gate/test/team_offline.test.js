@@ -96,6 +96,7 @@ function postEvent(text) {
 /* The hook module keeps the compiled detectors for the life of the process: a fresh copy per case. */
 async function hookInProcess() {
   delete require.cache[require.resolve('../lib/hooks/runner')];
+  delete require.cache[require.resolve('../lib/hooks/runner-main')];
   const runner = require('../lib/hooks/runner');
   const t0 = realNow();
   const res = await runner.handle(adapter, postEvent('export INTERNAL=' + ACME + '\n'), { vault, failMode: 'open' });

@@ -66,6 +66,7 @@ const post = () => ({
 
 async function run(vault) {
   delete require.cache[require.resolve('../lib/hooks/runner')];
+  delete require.cache[require.resolve('../lib/hooks/runner-main')];
   const runner = require('../lib/hooks/runner');
   const res = await runner.handle(adapter, post(), { vault, failMode: 'open' });
   const out = res.output && res.output.hookSpecificOutput;

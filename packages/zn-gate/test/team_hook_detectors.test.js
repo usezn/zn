@@ -53,6 +53,7 @@ function writeTeam() {
 /* The hook module keeps the compiled detectors for the life of the process: a fresh copy per case. */
 function freshRunner() {
   delete require.cache[require.resolve('../lib/hooks/runner')];
+  delete require.cache[require.resolve('../lib/hooks/runner-main')];
   return require('../lib/hooks/runner');
 }
 
