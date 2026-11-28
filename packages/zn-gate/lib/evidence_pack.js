@@ -329,7 +329,7 @@ function writePackFromSnapshot(filePath, outDir, opts, deps, state) {
 
   // Pass 1: the chain check of the whole snapshot.
   const check = {};
-  for (const piece of exporter.exportChunks(filePath, 'none', check)) void piece;
+  for (const piece of exporter.exportChunks(filePath, 'none', check, { start: opts.start })) void piece;
   const res = check.result;
   const size = res.bytes;
 

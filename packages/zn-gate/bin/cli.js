@@ -43,6 +43,46 @@ const { startMcpShield } = require('../lib/shield');
 const { configureEnvironments } = require('../lib/init');
 const { verifyEvidenceLedger, getEvidenceStats, writeEvidenceExport, writeEvidencePack, startEvidenceUi, recoveryHint, EVIDENCE_FILE } = require('../lib/evidence');
 
+// `--include-archive`: a private copy of the whole chain (archived segments, then the live log). The copy is
+// removed when the process ends. Returns the path to read, or null (after printing why) when it cannot be built.
+function fullLogForArchive(logPath) {
+  try {
+    const full = require('../lib/evidence_archive').buildFullLog(logPath);
+    process.on('exit', full.cleanup);
+    return full.path;
+  } catch (err) {
+    process.stderr.write(`zn-gate: --include-archive stopped. ${err.message}
+`);
+    return null;
+  }
+}
+
+// `evidence archive`: close the live log in a linked segment (see lib/evidence_archive.js).
+function runEvidenceArchive() {
+  const archive = require('../lib/evidence_archive');
+  let res;
+  try {
+    res = archive.archiveEvidence(EVIDENCE_FILE);
+  } catch (err) {
+    process.stderr.write(`zn-gate: ${err.message}
+`);
+    process.exitCode = 1;
+    return;
+  }
+  if (!res.archived) {
+    process.stdout.write('Nothing to archive: the evidence log is empty or does not exist.\n');
+    return;
+  }
+  process.stdout.write(`Archived ${res.count} records to ${res.file}
+`
+    + `Manifest: ${res.manifest}
+`
+    + `Tip hash: ${res.tip_hash}
+`
+    + 'The new evidence log starts with a segment-open record that continues this chain. Nothing was deleted.\n'
+    + 'Check the whole chain with: zn-gate evidence --verify --all\n');
+}
+
 // `evidence pack --out DIR`: an evidence pack for auditors (see lib/evidence_pack.js). Exit 2 for a
 // refused request, 1 when the chain does not verify (the pack is still written) or the log cannot be read.
 function runEvidencePack(options) {
@@ -66,12 +106,17 @@ function runEvidencePack(options) {
     process.exitCode = 2;
     return;
   }
+  let logPath = EVIDENCE_FILE;
+  if (options.includeArchive) {
+    logPath = fullLogForArchive(EVIDENCE_FILE);
+    if (logPath === null) { process.exitCode = 1; return; }
+  }
   let res;
   try {
     res = writeEvidencePack(options.packOut, {
       since: req.since, until: req.until, format: req.format, includePreview: options.includePreview,
       generator: `zn-gate ${VERSION}`,
-    });
+    }, logPath);
   } catch (err) {
     process.stderr.write(pack.packStoppedMessage(err, options.packOut) + '\n');
     process.exitCode = 1;
@@ -298,7 +343,7 @@ COMMANDS:
                       endpoint overrides, permissions, instructions, planted executables
                       [--format text|json|sarif] [--output FILE] [--fail-on high]
                       [--agents claude,codex,cursor,opencode,amazonq,copilot,gemini,all] [--include-home]
-  evidence            Query the local hash-chained decision log, run the UI dashboard, or write an evidence pack for auditors (evidence pack --out DIR)
+  evidence            Query the local hash-chained decision log, run the UI dashboard, write an evidence pack for auditors (evidence pack --out DIR), or close the log in a linked archive segment (evidence archive)
   logs                Tail or inspect security event logs
   why [<id>]          Explain, in plain words, the last block in the evidence log (or the record with that id)
   mcp                 Run as standalone bidirectional MCP server for AI agents
@@ -411,7 +456,9 @@ INIT --wrap-mcp OPTIONS (each one also selects --wrap-mcp):
                       plugin: use zn-gate uninstall for that)
 
 EVIDENCE OPTIONS:
-  --verify            Verify the SHA-256 hash chain across all records
+  --verify            Verify the SHA-256 hash chain across all records of the live log
+  --all               With --verify: also check every archived segment (file hash against its manifest, chain, and the links between segments)
+  --include-archive   With --export or pack: include the archived segments before the live log
   --ui                Launch local zero-dependency audit dashboard in browser
   --export            Export audit records to JSONL or CSV
   --format <jsonl|csv|timesketch|timesketch-csv|ocsf> Export format (default: jsonl)
@@ -1191,7 +1238,7 @@ function lstatExists(p) {
   try { fs.lstatSync(p); return true; } catch { return false; }
 }
 
-const EVIDENCE_OPTIONS = ['--verify', '--ui', '--export', '--manifest', '--include-preview', ...EVIDENCE_VALUE_OPTIONS];
+const EVIDENCE_OPTIONS = ['--verify', '--ui', '--export', '--manifest', '--include-preview', '--all', '--include-archive', ...EVIDENCE_VALUE_OPTIONS];
 
 function fixedOptionProblem(label, args, accepted, valueOptions = [], start = 1) {
   for (let i = start; i < args.length; i++) {
@@ -1310,9 +1357,11 @@ async function main() {
     shadow: args.includes('--shadow'),
     revert: args.includes('--revert'),
     verify: args.includes('--verify'),
+    all: args.includes('--all'),
     export: args.includes('--export'),
     manifest: args.includes('--manifest'),
     includePreview: args.includes('--include-preview'),
+    includeArchive: args.includes('--include-archive'),
     format: 'jsonl',
     output: null,
     ui: args.includes('--ui'),
@@ -1451,6 +1500,11 @@ ${ruleLine(process.env, 60)}\n`);
     return;
   }
 
+  if (command === 'evidence' && args[1] === 'archive') {
+    runEvidenceArchive();
+    return;
+  }
+
   if (command === 'evidence' || command === 'logs' || command === 'export') {
     if (command === 'export' || options.export) {
       const format = (options.format || 'jsonl').toLowerCase();
@@ -1494,9 +1548,18 @@ ${ruleLine(process.env, 60)}\n`);
           process.exit(1);
         }
       }
+      let exportSource = EVIDENCE_FILE;
+      if (options.includeArchive) {
+        exportSource = fullLogForArchive(EVIDENCE_FILE);
+        if (exportSource === null) {
+          if (out !== process.stdout) out.destroy();
+          process.exitCode = 1;
+          return;
+        }
+      }
       let res;
       try {
-        res = await writeEvidenceExport(EVIDENCE_FILE, format, out, { includePreview: options.includePreview });
+        res = await writeEvidenceExport(exportSource, format, out, { includePreview: options.includePreview });
         if (out !== process.stdout) {
           await new Promise((resolve, reject) => {
             const fail = (e) => { if (e) e.writeError = true; reject(e); };
@@ -1550,7 +1613,7 @@ ${ruleLine(process.env, 60)}\n`);
     }
 
     if (options.verify) {
-      const verification = verifyEvidenceLedger();
+      const verification = options.all ? require('../lib/evidence').verifyEvidenceAll() : verifyEvidenceLedger();
       let integrity;
       if (verification.valid) {
         integrity = sym(process.env, '✔', col.green) + col.green('ALL SHA-256 HASHES VERIFIED (IMMUTABLE)');
@@ -1562,9 +1625,15 @@ ${ruleLine(process.env, 60)}\n`);
       process.stdout.write(`
 ${sym(process.env, '🔒')}Cryptographic Evidence Ledger Verification:
   Ledger Path   : ${EVIDENCE_FILE}
-  Total Records : ${verification.total}
+  Total Records : ${verification.total}${options.all ? `
+  Segments      : ${verification.segments} archived + the live log` : ''}
   Integrity     : ${integrity}
-\n`);
+
+`);
+      const verifyNotice = require('../lib/evidence').archiveNotice();
+      if (verifyNotice) process.stdout.write(`${verifyNotice}
+
+`);
       if (!verification.valid) {
         const next = verification.truncated_tail
           ? `The first ${verification.verified} records verified; the last line is incomplete (cut off by a crash, or removed by someone). ${recoveryHint()}`
@@ -1584,7 +1653,8 @@ ${ruleLine(process.env, 51)}
   Allowed Passes: ${stats.allows}
   Shadow Alerts : ${stats.shadows || 0}
   Integrity     : ${stats.valid ? col.green('VALID') : col.red('CORRUPTED')}${stats.valid ? '' : '\n  Details       : ' + stats.error + '\n  Recovery      : ' + recoveryHint()}
-${ruleLine(process.env, 51)}
+${ruleLine(process.env, 51)}${(() => { const n = require('../lib/evidence').archiveNotice(); return n ? `
+${n}` : ''; })()}
 Recent Events (last ${Math.min(options.tail, stats.total)}):
 `);
     if (!stats.recent || stats.recent.length === 0) {

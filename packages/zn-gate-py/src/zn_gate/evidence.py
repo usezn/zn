@@ -625,9 +625,10 @@ def _truncated_tail_result(total: int, index: int) -> Dict[str, Any]:
     }
 
 
-def verify_evidence_ledger(file_path: str = EVIDENCE_FILE) -> Dict[str, Any]:
+def verify_evidence_ledger(file_path: str = EVIDENCE_FILE, start: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """
-    Verifies the cryptographic integrity of the entire ledger chain from genesis.
+    Verifies the cryptographic integrity of the entire ledger chain from genesis, or from the tip of the archived
+    segment that a log starting with a segment-open record continues (its manifest must exist; see evidence_archive).
     Returns { "valid": bool, "total": int, "verified": int, "broken_index": Optional[int], "error": Optional[str] }
     """
     if not os.path.exists(file_path):
@@ -638,7 +639,10 @@ def verify_evidence_ledger(file_path: str = EVIDENCE_FILE) -> Dict[str, Any]:
     except EvidenceLedgerError as e:
         return _corrupt_result(0, 0, str(e))
 
-    expected_prev = GENESIS_HASH
+    if start is None:
+        from .evidence_archive import segment_start  # local import: that module imports this one
+        start = segment_start(file_path)
+    expected_prev = start["hash"]
 
     for i, line in enumerate(lines):
         if i in bad:
@@ -665,7 +669,7 @@ def verify_evidence_ledger(file_path: str = EVIDENCE_FILE) -> Dict[str, Any]:
                 "total": len(lines),
                 "verified": i,
                 "broken_index": i,
-                "error": f"Broken chain link at line {i+1} (record {rec.get('id')}): expected {expected_prev[:8]}... found {str(rec_prev)[:8]}...",
+                "error": start["error"] if (i == 0 and start.get("error")) else f"Broken chain link at line {i+1} (record {rec.get('id')}): expected {expected_prev[:8]}... found {str(rec_prev)[:8]}...",
             }
 
         recorded_hash = rec.get("record_hash")
@@ -762,7 +766,7 @@ def get_evidence_stats(file_path: str = EVIDENCE_FILE, limit: int = 50) -> Dict[
 
 
 def export_evidence_ledger(file_path: Optional[str] = None, format: str = "jsonl",
-                           include_preview: bool = False) -> Dict[str, Any]:
+                           include_preview: bool = False, include_archive: bool = False) -> Dict[str, Any]:
     """
     Exports the evidence ledger into JSONL or CSV with cryptographic verification.
     Suitable for enterprise compliance audits (SOC 2, ISO 27001, EU AI Act Art. 12).
@@ -772,8 +776,8 @@ def export_evidence_ledger(file_path: Optional[str] = None, format: str = "jsonl
     asked = (format or "jsonl").lower()
     if asked in ("timesketch", "timesketch-csv", "ocsf"):
         from .evidence_timesketch import export_timesketch  # local import: that module imports this one
-        return export_timesketch(target_path, asked, include_preview)
+        return export_timesketch(target_path, asked, include_preview, include_archive)
     norm_format = "csv" if asked == "csv" else "jsonl"
     # Same rendering and chain check as the npm package (lib/evidence_export.js).
     from .evidence_timesketch import export_plain  # local import: that module imports this one
-    return export_plain(target_path, norm_format)
+    return export_plain(target_path, norm_format, include_archive)

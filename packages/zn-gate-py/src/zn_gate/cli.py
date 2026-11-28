@@ -25,6 +25,7 @@ from .shell_names import npx_name, zn_gate_name
 from .node_tools import node_available
 from .evidence import verify_evidence_ledger, get_evidence_stats, export_evidence_ledger, recovery_hint, EVIDENCE_FILE
 from .evidence_timesketch import manifest_text, sha256_file
+from .evidence_archive import ArchiveError, archive_evidence, archive_notice, verify_all_segments
 from .evidence_pack import PackReadError, pack_target_problem, validate_pack_options, write_evidence_pack
 
 
@@ -801,7 +802,8 @@ def _run_evidence_pack(args: argparse.Namespace) -> int:
     try:
         res = write_evidence_pack(EVIDENCE_FILE, out, since=options["since"], until=options["until"],
                                   fmt=options["format"], include_preview=bool(getattr(args, "include_preview", False)),
-                                  generator=f"zn-gate {__version__}")
+                                  generator=f"zn-gate {__version__}",
+                                  include_archive=bool(getattr(args, "include_archive", False)))
     except PackReadError as err:
         # The log is read before anything is written, so the folder is not created.
         print(f"zn-gate: the pack stopped. {err}. {out} was not written.", file=sys.stderr)
@@ -819,13 +821,38 @@ def _run_evidence_pack(args: argparse.Namespace) -> int:
     return 0
 
 
+def _run_evidence_archive() -> int:
+    """`evidence archive`: close the live log in a linked segment (see evidence_archive.py)."""
+    try:
+        res = archive_evidence(EVIDENCE_FILE)
+    except ArchiveError as err:
+        print(f"zn-gate: {err}", file=sys.stderr)
+        return 1
+    if not res["archived"]:
+        print("Nothing to archive: the evidence log is empty or does not exist.")
+        return 0
+    print(f"Archived {res['count']} records to {res['file']}")
+    print(f"Manifest: {res['manifest']}")
+    print(f"Tip hash: {res['tip_hash']}")
+    print("The new evidence log starts with a segment-open record that continues this chain. Nothing was deleted.")
+    print("Check the whole chain with: zn-gate evidence --verify --all")
+    return 0
+
+
 def cmd_evidence(args: argparse.Namespace) -> int:
     if getattr(args, "pack_action", None) == "pack":
         return _run_evidence_pack(args)
+    if getattr(args, "pack_action", None) == "archive":
+        return _run_evidence_archive()
     if getattr(args, "verify", False):
-        res = verify_evidence_ledger()
+        every = bool(getattr(args, "all_segments", False))
+        res = verify_all_segments(EVIDENCE_FILE) if every else verify_evidence_ledger()
         if res.get("valid"):
-            print(f"\n{_lead(LOCK)}Cryptographic Evidence Ledger: ALL {res.get('total', 0)} RECORDS VERIFIED (IMMUTABLE)\n")
+            segments = f" ({res.get('segments', 0)} archived segments and the live log)" if every else ""
+            print(f"\n{_lead(LOCK)}Cryptographic Evidence Ledger: ALL {res.get('total', 0)} RECORDS VERIFIED (IMMUTABLE){segments}\n")
+            notice = archive_notice(EVIDENCE_FILE)
+            if notice:
+                print(f"{notice}\n")
             return 0
         else:
             if res.get("truncated_tail"):
@@ -854,10 +881,11 @@ def cmd_evidence(args: argparse.Namespace) -> int:
         if manifest and (os.path.lexists(args.output + ".manifest.json")):
             print(f"zn-gate: {args.output}.manifest.json already exists or is a link; --manifest does not overwrite it. Remove it or choose another --output.", file=sys.stderr)
             return 2
+        extra = {"include_archive": True} if getattr(args, "include_archive", False) else {}
         if include_preview:
-            res = export_evidence_ledger(format=fmt, include_preview=True)
+            res = export_evidence_ledger(format=fmt, include_preview=True, **extra)
         else:
-            res = export_evidence_ledger(format=fmt)
+            res = export_evidence_ledger(format=fmt, **extra)
         out_content = res.get("content", "")
         if res.get("read_error"):
             # Nothing is written (the npm package may leave a partial file, so it says "incomplete"; here the output is never half a log).
@@ -905,6 +933,9 @@ def cmd_evidence(args: argparse.Namespace) -> int:
     print(f"  Blocked Drops  : {stats.get('blocks', 0)}")
     print(f"  Allowed Passes : {stats.get('allows', 0)}")
     print(f"  Integrity      : {'VALID' if stats.get('valid') else 'CORRUPTED'}")
+    notice = archive_notice(EVIDENCE_FILE)
+    if notice:
+        print(f"  {notice}")
     if not stats.get("valid") and stats.get("error"):
         print(f"  Details        : {stats.get('error')}")
         print(f"  Recovery       : {recovery_hint()}")
@@ -1166,8 +1197,12 @@ def build_parser() -> argparse.ArgumentParser:
                            help="With --output: also write FILE.manifest.json (what was exported, and whether the chain verified)")
     ev_parser.add_argument("--include-preview", action="store_true",
                            help="With --format timesketch, timesketch-csv or ocsf: add the payload preview as zn_payload_preview (with pack: keep payload_preview in the records)")
-    ev_parser.add_argument("pack_action", nargs="?", choices=["pack"],
-                           help="pack: write an evidence pack for auditors into --out DIR (a new or empty folder)")
+    ev_parser.add_argument("pack_action", nargs="?", choices=["pack", "archive"],
+                           help="pack: write an evidence pack for auditors into --out DIR (a new or empty folder); archive: close the log in a linked archive segment")
+    ev_parser.add_argument("--all", dest="all_segments", action="store_true",
+                           help="With --verify: also check every archived segment (file hash against its manifest, chain, links between segments)")
+    ev_parser.add_argument("--include-archive", action="store_true",
+                           help="With --export or pack: include the archived segments before the live log")
     ev_parser.add_argument("--out", help="With pack: the folder to write (must be new or empty)")
     ev_parser.add_argument("--since", help="With pack: first UTC day to include, YYYY-MM-DD (inclusive)")
     ev_parser.add_argument("--until", help="With pack: last UTC day to include, YYYY-MM-DD (inclusive)")

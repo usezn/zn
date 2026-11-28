@@ -199,7 +199,8 @@ def timesketch_micros(ts: Any) -> str:
 # --------------------------------------------------------------------------- chain check and events
 
 def _check_line(i: int, rec: Any, parse_error: Optional[Exception], expected_prev: str,
-                total: int, is_cut_tail: bool, bad_reason: Optional[str]) -> Optional[Dict[str, Any]]:
+                total: int, is_cut_tail: bool, bad_reason: Optional[str],
+                start_error: Optional[str] = None) -> Optional[Dict[str, Any]]:
     """The failure of line i, or None. Same checks, in the same order, as verify_evidence_ledger."""
     if bad_reason is not None:
         return _corrupt_result(total, i, f"Invalid UTF-8 bytes at line {i + 1}: the log was corrupted or modified.")
@@ -213,6 +214,8 @@ def _check_line(i: int, rec: Any, parse_error: Optional[Exception], expected_pre
     rec_prev = rec.get("prev_hash")
     if rec_prev != expected_prev:
         found = rec_prev[:8] if isinstance(rec_prev, str) else "undefined"
+        if i == 0 and start_error:
+            return {"valid": False, "total": total, "verified": i, "broken_index": i, "error": start_error}
         return {"valid": False, "total": total, "verified": i, "broken_index": i,
                 "error": f"Broken chain link at line {i + 1} (record {_template_text(rec, 'id')}): "
                          f"expected prev_hash {expected_prev[:8]}... but found {found}..."}
@@ -342,6 +345,14 @@ def _event_line(fmt: str, rec: Dict[str, Any], index: int, verified: bool, inclu
     return ",".join(cells)
 
 
+def _segment_start(file_path: str) -> Optional[Dict[str, Any]]:
+    """Where the chain of the live log starts, or None when it starts at genesis (the usual case). Otherwise the
+    archived tip its segment-open record continues, or an error when no manifest matches."""
+    from .evidence_archive import segment_start  # local import: that module imports evidence
+    start = segment_start(file_path)
+    return None if start["hash"] == GENESIS_HASH and not start.get("error") else start
+
+
 def _read_error_check(message: str) -> Dict[str, Any]:
     """The check result for a log that could not be read to the end: not valid, read_error set."""
     return {"valid": False, "error": message, "broken_index": None, "truncated_tail": False, "total": 0,
@@ -362,17 +373,21 @@ def _same_file(src_fd: int, file_path: str) -> bool:
 
 
 @contextmanager
-def ledger_snapshot(file_path: str) -> Iterator[str]:
+def ledger_snapshot(file_path: str, include_archive: bool = False) -> Iterator[str]:
     """Yields the path of a private copy of the log (up to its size when it was opened), so that the
     chain check and everything built from it read the same bytes even if the log changes meanwhile.
     A log that does not exist is yielded as it is: the check then reports it as empty. Any other
     failure (cannot open or copy, the log got shorter while it was copied, the log was replaced)
-    raises EvidenceLedgerError: the live file is never read instead, as in the npm package."""
+    raises EvidenceLedgerError: the live file is never read instead, as in the npm package.
+    With include_archive the copy starts with the archived segments (each checked against its manifest), so the
+    chain in the copy runs from genesis."""
     try:
         src = open(file_path, "rb")
     except FileNotFoundError:
-        yield file_path
-        return
+        if not include_archive:
+            yield file_path
+            return
+        src = open(os.devnull, "rb")
     except OSError as e:
         raise EvidenceLedgerError(f"Cannot read the evidence log: {e.strerror or e}") from e
     with src:
@@ -382,6 +397,9 @@ def ledger_snapshot(file_path: str) -> Iterator[str]:
             try:
                 size = os.fstat(src.fileno()).st_size
                 with open(copy, "xb") as dst:
+                    if include_archive:
+                        from .evidence_archive import write_archive_prefix  # local import: that module imports this one
+                        write_archive_prefix(file_path, dst)
                     left = size
                     while left > 0:
                         data = src.read(min(256 * 1024, left))
@@ -395,7 +413,7 @@ def ledger_snapshot(file_path: str) -> Iterator[str]:
                         "Cannot read the evidence log: the log got shorter while it was read")
             except OSError as e:
                 raise EvidenceLedgerError(f"Cannot read the evidence log: {e.strerror or e}") from e
-            if not _same_file(src.fileno(), file_path):
+            if os.path.exists(file_path) and not _same_file(src.fileno(), file_path):
                 raise EvidenceLedgerError(
                     "Cannot read the evidence log: the log was replaced while it was read")
             yield copy
@@ -403,7 +421,7 @@ def ledger_snapshot(file_path: str) -> Iterator[str]:
             shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
-def inspect_ledger(file_path: str) -> Dict[str, Any]:
+def inspect_ledger(file_path: str, start: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Checks the chain line by line, once, for the exports and the manifest. Returns valid, error,
     broken_index, truncated_tail, total (non-empty lines), tip_hash (the file's last record_hash),
     tip_record_hash (the last record that verified, or None), first_timestamp and last_timestamp
@@ -421,7 +439,8 @@ def inspect_ledger(file_path: str) -> Dict[str, Any]:
 
     ends_with_newline = _ends_with_newline(file_path)
     total = len(lines)
-    expected_prev = GENESIS_HASH
+    start = start or {"hash": GENESIS_HASH}
+    expected_prev = start["hash"]
     failure: Optional[Dict[str, Any]] = None
     rows: List[Tuple[int, Dict[str, Any], bool]] = []
     parsed: List[Tuple[Any, bool]] = []
@@ -432,7 +451,7 @@ def inspect_ledger(file_path: str) -> Dict[str, Any]:
         parsed.append((rec, parse_error is None))
         is_cut_tail = i == total - 1 and text.startswith(_RECORD_START) and not ends_with_newline
         if failure is None:
-            failure = _check_line(i, rec, parse_error, expected_prev, total, is_cut_tail, bad.get(i))
+            failure = _check_line(i, rec, parse_error, expected_prev, total, is_cut_tail, bad.get(i), start.get("error"))
             if failure is None:
                 expected_prev = rec["record_hash"]
         if parse_error is None and isinstance(rec, dict):
@@ -454,7 +473,7 @@ def inspect_ledger(file_path: str) -> Dict[str, Any]:
         "truncated_tail": bool(failure and failure.get("truncated_tail")),
         "total": total,
         "tip_hash": tip_hash,
-        "tip_record_hash": None if expected_prev == GENESIS_HASH else expected_prev,
+        "tip_record_hash": None if expected_prev == start["hash"] else expected_prev,
         "first_timestamp": first_ts,
         "last_timestamp": last_ts,
         "read_error": False,
@@ -469,13 +488,14 @@ def _manifest_fields(check: Dict[str, Any]) -> Dict[str, Any]:
             "first_timestamp": check["first_timestamp"], "last_timestamp": check["last_timestamp"]}
 
 
-def export_timesketch(file_path: str, fmt: str, include_preview: bool = False) -> Dict[str, Any]:
+def export_timesketch(file_path: str, fmt: str, include_preview: bool = False, include_archive: bool = False) -> Dict[str, Any]:
     """The whole Timesketch export as one string, with the chain check result (same fields as
     export_evidence_ledger). Lines that are not JSON objects give no event; a record after a
     break is written with zn_chain_verified false."""
     try:
-        with ledger_snapshot(file_path) as snapshot:
-            check = inspect_ledger(snapshot)
+        start = None if include_archive else _segment_start(file_path)
+        with (ledger_snapshot(file_path, True) if include_archive else ledger_snapshot(file_path)) as snapshot:
+            check = inspect_ledger(snapshot) if start is None else inspect_ledger(snapshot, start)
     except EvidenceLedgerError as e:
         check = _read_error_check(str(e))
     out: List[str] = []
@@ -532,13 +552,14 @@ def _raw_jsonl(file_path: str, check: Dict[str, Any]) -> str:
     return text if raw.endswith(b"\n") else text + "\n"
 
 
-def export_plain(file_path: str, fmt: str) -> Dict[str, Any]:
+def export_plain(file_path: str, fmt: str, include_archive: bool = False) -> Dict[str, Any]:
     """The jsonl or csv export, byte for byte what the Node package writes for the same log, with
     the chain check result. csv gives one row for every line that is a JSON value other than null."""
     # One copy of the log: the chain check and the raw text read the same bytes.
     try:
-        with ledger_snapshot(file_path) as snapshot:
-            check = inspect_ledger(snapshot)
+        start = None if include_archive else _segment_start(file_path)
+        with (ledger_snapshot(file_path, True) if include_archive else ledger_snapshot(file_path)) as snapshot:
+            check = inspect_ledger(snapshot) if start is None else inspect_ledger(snapshot, start)
             if fmt == "csv":
                 out = [",".join(PLAIN_CSV_HEADERS) + "\n"]
                 for rec, ok in check["parsed"]:

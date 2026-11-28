@@ -609,9 +609,11 @@ function truncatedTailResult(total, index) {
  * Verifies the cryptographic integrity of the entire evidence chain.
  *
  * @param {string} [filePath] - Optional ledger path
+ * @param {{start?: {hash: string, error?: string}}} [opts] - Where the chain starts. By default genesis, or the tip of
+ *   the archived segment that a log starting with a segment-open record continues (its manifest must exist).
  * @returns {object} { valid: boolean, total: number, verified: number, broken_index: number|null, error: string|null }
  */
-function verifyEvidenceLedger(filePath = EVIDENCE_FILE) {
+function verifyEvidenceLedger(filePath = EVIDENCE_FILE, opts = {}) {
   if (!fs.existsSync(filePath)) {
     return { valid: true, total: 0, verified: 0, broken_index: null, error: null };
   }
@@ -623,7 +625,8 @@ function verifyEvidenceLedger(filePath = EVIDENCE_FILE) {
   } catch (e) {
     return { valid: false, total: 0, verified: 0, broken_index: 0, error: e.message };
   }
-  let expectedPrevHash = GENESIS_HASH;
+  const start = opts.start || require('./evidence_archive').segmentStart(filePath);
+  let expectedPrevHash = start.hash;
 
   for (let i = 0; i < lines.length; i++) {
     if (bad.has(i)) {
@@ -646,7 +649,7 @@ function verifyEvidenceLedger(filePath = EVIDENCE_FILE) {
         total: lines.length,
         verified: i,
         broken_index: i,
-        error: `Broken chain link at line ${i + 1} (record ${rec.id}): expected prev_hash ${expectedPrevHash.slice(0, 8)}... but found ${rec.prev_hash?.slice(0, 8)}...`
+        error: (i === 0 && start.error) ? start.error : `Broken chain link at line ${i + 1} (record ${rec.id}): expected prev_hash ${expectedPrevHash.slice(0, 8)}... but found ${rec.prev_hash?.slice(0, 8)}...`
       };
     }
 
@@ -1094,6 +1097,7 @@ Press Ctrl+C to stop dashboard.
 // Streaming export, built from the helpers above.
 const exporter = require('./evidence_export').createExporter({
   trimBytes, canonicalForms, genesisHash: GENESIS_HASH, recordStart: RECORD_START, truncatedTailResult,
+  segmentStart: (file) => require('./evidence_archive').segmentStart(file),
   EvidenceLedgerError, testHooks,
 });
 
@@ -1103,7 +1107,8 @@ const exporter = require('./evidence_export').createExporter({
  * See evidence_pack.js. Resolves nothing: it returns the result of the write.
  */
 function writeEvidencePack(outDir, opts = {}, filePath = EVIDENCE_FILE) {
-  return require('./evidence_pack').writeEvidencePack(filePath, outDir, opts, {
+  const start = opts.start || require('./evidence_archive').segmentStart(filePath);
+  return require('./evidence_pack').writeEvidencePack(filePath, outDir, { ...opts, start }, {
     exporter, EvidenceLedgerError, trimBytes,
   });
 }
@@ -1123,5 +1128,13 @@ module.exports = {
   renderAuditRow,
   EVIDENCE_FILE,
   GENESIS_HASH,
+  acquireLock,
+  releaseLock,
+  ownsLock,
+  buildRecord,
+  appendLedgerLine,
+  archiveEvidence: (filePath = EVIDENCE_FILE, opts = {}) => require('./evidence_archive').archiveEvidence(filePath, opts),
+  verifyEvidenceAll: (filePath = EVIDENCE_FILE) => require('./evidence_archive').verifyAllSegments(filePath),
+  archiveNotice: (filePath = EVIDENCE_FILE, opts = {}) => require('./evidence_archive').archiveNotice(filePath, opts),
   _testHooks: testHooks,
 };

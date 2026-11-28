@@ -204,8 +204,8 @@ function createExporter(deps) {
 
   // The chain check, one line at a time. A line is checked once the next non-empty line (or the
   // end of the file) is known, because a malformed last line can be a cut-off write.
-  function createChecker(endsWithNewline) {
-    let expectedPrevHash = genesisHash;
+  function createChecker(endsWithNewline, start) {
+    let expectedPrevHash = start.hash;
     let failure = null;
     let index = 0;
     function check(text, rec, parseError, badUtf8, isLast) {
@@ -231,7 +231,7 @@ function createExporter(deps) {
         failure = {
           verified: i,
           broken_index: i,
-          error: `Broken chain link at line ${i + 1} (record ${rec.id}): expected prev_hash ${expectedPrevHash.slice(0, 8)}... but found ${rec.prev_hash?.slice(0, 8)}...`,
+          error: (i === 0 && start.error) ? start.error : `Broken chain link at line ${i + 1} (record ${rec.id}): expected prev_hash ${expectedPrevHash.slice(0, 8)}... but found ${rec.prev_hash?.slice(0, 8)}...`,
         };
         return;
       }
@@ -269,6 +269,8 @@ function createExporter(deps) {
   function* exportChunks(filePath, format, state, opts = {}) {
     const chunkSize = Math.max(1, (testHooks && testHooks.exportChunkSize) || DEFAULT_CHUNK);
     const includePreview = !!opts.includePreview && EVENT_FORMATS.has(format);
+    // Where the chain starts: genesis, or the archived tip a segment-open first record continues.
+    const start = opts.start || (deps.segmentStart ? deps.segmentStart(filePath) : { hash: genesisHash });
     if (!fs.existsSync(filePath)) {
       if (format === 'csv') yield CSV_HEADER_LINE + '\n';
       if (format === 'timesketch-csv') yield timesketchCsvHeaders(includePreview).join(',') + '\n';
@@ -293,7 +295,7 @@ function createExporter(deps) {
     }
 
     let lastByte = 0x0a;
-    const checker = createChecker(() => size === 0 || lastByte === 0x0a);
+    const checker = createChecker(() => size === 0 || lastByte === 0x0a, start);
     const text = new TextDecoder('utf-8', { ignoreBOM: true });
     const strict = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
     let total = 0;

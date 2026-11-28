@@ -207,7 +207,7 @@ def _write_new(path: str, data: bytes) -> Dict[str, Any]:
 
 def write_evidence_pack(file_path: str, out_dir: str, *, since: Optional[str] = None, until: Optional[str] = None,
                         fmt: str = "jsonl", include_preview: bool = False, generator: str = "",
-                        now: Optional[datetime] = None) -> Dict[str, Any]:
+                        now: Optional[datetime] = None, include_archive: bool = False) -> Dict[str, Any]:
     """Writes the pack into out_dir (missing or empty; see pack_target_problem). Returns
     {valid, total, records, undated, files, error}. Raises PackReadError when the log cannot be read.
     A chain that does not verify is reported, not raised: the pack is still written."""
@@ -223,8 +223,12 @@ def write_evidence_pack(file_path: str, out_dir: str, *, since: Optional[str] = 
     # The same snapshot as the exports (ledger_snapshot): one private copy, and the pack fails closed when the
     # log is replaced or gets shorter while it is copied. Both passes below read the copy.
     try:
-        with ledger_snapshot(file_path) as snapshot:
-            check = inspect_ledger(snapshot)
+        from .evidence_archive import segment_start  # local import: that module imports evidence
+        start = None if include_archive else segment_start(file_path)
+        if start is not None and start["hash"] == "0" * 64 and not start.get("error"):
+            start = None
+        with (ledger_snapshot(file_path, True) if include_archive else ledger_snapshot(file_path)) as snapshot:
+            check = inspect_ledger(snapshot) if start is None else inspect_ledger(snapshot, start)
             if check["read_error"]:
                 raise PackReadError(check["error"])
             raw = b""
