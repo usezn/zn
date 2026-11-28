@@ -24,11 +24,18 @@
  *   node bench/rules_fp_gate.js --update-baseline   rewrite the baseline
  *   node bench/rules_fp_gate.js --json report.json  also write the report
  *
- * Without the corpus (local runs) the gate checks the phrases only and exits 0.
+ * Without the corpus (local runs) the gate first tries to fetch and verify it
+ * (fetch_corpus.sh, pinned sources and per-file sha256). Set ZN_NO_FETCH=1 to
+ * skip the download. If the corpus is still missing, the gate prints a loud
+ * "SKIPPED" line with the reason and the exact command to run, checks the
+ * phrases only and exits 0, unless ZN_REQUIRE_CORPUS=1 is set (then it exits 2).
  * With CI=true a missing corpus is an error.
+ *
+ * Extra flag: --list-blocked prints every blocked file with its rule id.
  */
 
 const fs = require('fs');
+const { spawnSync } = require('child_process');
 const os = require('os');
 const path = require('path');
 
@@ -39,6 +46,8 @@ const CORPUS_SUBDIRS = ['python-stdlib', 'npm', 'licenses'];
 const PHRASES_FILE = path.join(FIXTURES, 'benign_phrases.json');
 const BASELINE_FILE = path.join(__dirname, 'rules_fp_baseline.json');
 const IN_CI = process.env.CI === 'true';
+const REQUIRE_CORPUS = process.env.ZN_REQUIRE_CORPUS === '1';
+const FETCH_CMD = 'bash packages/zn-gate/test/fixtures/benign/fetch_corpus.sh';
 
 const { evaluate, RULES_VERSION } = require(path.join(ROOT, 'packages', 'zn-gate', 'lib', 'rules.js'));
 
@@ -48,9 +57,10 @@ function fail(message) {
 }
 
 function parseArgs(argv) {
-  const args = { update: false, json: null };
+  const args = { update: false, json: null, listBlocked: false };
   for (let i = 2; i < argv.length; i++) {
     if (argv[i] === '--update-baseline') args.update = true;
+    else if (argv[i] === '--list-blocked') args.listBlocked = true;
     // Resolved here, before the gate changes into an empty temp directory.
     else if (argv[i] === '--json' && argv[i + 1]) args.json = path.resolve(argv[++i]);
     else fail('unknown argument: ' + argv[i]);
@@ -71,6 +81,15 @@ function enterEmptyWorkingDir() {
 
 function corpusPresent() {
   return CORPUS_SUBDIRS.every((d) => fs.existsSync(path.join(CORPUS_DIR, d)));
+}
+
+// Local runs only: download and verify the pinned corpus. Returns true when the
+// corpus is present and verified afterwards.
+function tryFetchCorpus() {
+  if (process.env.ZN_NO_FETCH === '1') return false;
+  console.log('benign corpus not found: fetching it (pinned sources, sha256 verified). ZN_NO_FETCH=1 disables this.');
+  const r = spawnSync('bash', [path.join(CORPUS_DIR, 'fetch_corpus.sh')], { stdio: 'inherit' });
+  return r.status === 0 && corpusPresent();
 }
 
 function walk(dir, out) {
@@ -97,8 +116,11 @@ function bump(map, key) {
   map[key] = (map[key] || 0) + 1;
 }
 
-function tally(t, text) {
+let blockedLog = null;
+
+function tally(t, text, label) {
   const res = evaluate(text);
+  if (blockedLog && res.verdict === 'block') blockedLog.push(`${label}	${res.rule || 'unknown'}`);
   t.files += 1;
   if (res.verdict === 'block') {
     t.blocked += 1;
@@ -130,7 +152,7 @@ function sortedObject(obj) {
 }
 
 function baselineOf(total) {
-  return { files: total.files, blocked: total.blocked, by_rule: sortedObject(total.by_rule) };
+  return { rules_version: RULES_VERSION, files: total.files, blocked: total.blocked, by_rule: sortedObject(total.by_rule) };
 }
 
 function withRate(t) {
@@ -196,7 +218,8 @@ function main() {
   const phrases = JSON.parse(fs.readFileSync(PHRASES_FILE, 'utf8')).phrases;
   if (!Array.isArray(phrases) || phrases.length === 0) fail('no phrases in ' + PHRASES_FILE);
 
-  const hasCorpus = corpusPresent();
+  let hasCorpus = corpusPresent();
+  if (!hasCorpus && !IN_CI && !args.update) hasCorpus = tryFetchCorpus();
   if (!hasCorpus) {
     if (IN_CI) fail('benign corpus is missing in CI; run packages/zn-gate/test/fixtures/benign/fetch_corpus.sh first');
     if (args.update) fail('refusing to write the baseline without the benign corpus; run fetch_corpus.sh first');
@@ -204,17 +227,23 @@ function main() {
     const phraseTally = emptyTally();
     for (const p of phrases) tally(phraseTally, p);
     console.log(`rules false-positive gate (rules ${RULES_VERSION})`);
-    console.log('benign corpus not downloaded: the corpus check is skipped locally.');
-    console.log('To run it: bash packages/zn-gate/test/fixtures/benign/fetch_corpus.sh');
     for (const line of describe('phrases', withRate(phraseTally))) console.log(line);
+    console.log('!!! SKIPPED: benign corpus check NOT run (corpus missing' + (process.env.ZN_NO_FETCH === '1' ? ', ZN_NO_FETCH=1' : ' and the download failed') + '); only the phrases were checked.');
+    console.log('!!! To run it: ' + FETCH_CMD);
+    if (REQUIRE_CORPUS) {
+      console.error('rules false-positive gate: ZN_REQUIRE_CORPUS=1 and the corpus check was skipped: failing.');
+      process.exit(2);
+    }
     process.exit(0);
   }
 
   enterEmptyWorkingDir();
   const corpus = emptyTally();
-  for (const f of corpusFiles()) tally(corpus, fs.readFileSync(f, 'utf8'));
+  if (args.listBlocked) blockedLog = [];
+  for (const f of corpusFiles()) tally(corpus, fs.readFileSync(f, 'utf8'), path.relative(CORPUS_DIR, f).split(path.sep).join('/'));
   const phraseTally = emptyTally();
-  for (const p of phrases) tally(phraseTally, p);
+  for (let i = 0; i < phrases.length; i++) tally(phraseTally, phrases[i], 'phrase#' + i);
+  if (blockedLog) for (const l of blockedLog) console.log('BLOCKED	' + l);
   const total = merge(corpus, phraseTally);
 
   const report = {
