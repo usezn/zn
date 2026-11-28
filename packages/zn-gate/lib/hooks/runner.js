@@ -215,7 +215,7 @@ async function cloudOutputNote(tool, strings, opts, agentId, deadlineAt) {
     if (!OUTPUT_CHECK_AGENTS.has(agentId) || !OUTPUT_CHECK_TOOLS.has(tool) || !cloudOutputCheckOn(opts)) return null;
     const sample = cloudOutputSample(strings);
     if (sample.length < 16) return null;
-    const left = deadlineAt - Date.now();
+    const left = deadlineAt - performance.now();
     if (left < 1500) return null;
     // ./cloud_output is the only hook file that reaches the cloud; it returns null when the cloud check is off.
     const res = await raceDeadline(require('./cloud_output').ask(sample, left - 500), deadlineAt);
@@ -1593,9 +1593,9 @@ function postDeadlineMs(agentId) {
 
 const DEADLINE = Symbol('deadline');
 
-/** The result of a promise, or DEADLINE when `at` (a Date.now() value) comes first. The promise is left to finish on its own. */
+/** The result of a promise, or DEADLINE when `at` (a performance.now() value) comes first. The promise is left to finish on its own. */
 function raceDeadline(promise, at) {
-  const ms = at - Date.now();
+  const ms = at - performance.now();
   promise.catch(() => {});
   if (ms <= 0) return Promise.resolve(DEADLINE);
   let timer;
@@ -1616,7 +1616,7 @@ async function decidePost(ev, d, agentId, opts = {}) {
   }
   if (ev.output === undefined || ev.output === null) return { decision: 'allow' };
   const posInt = (v, dflt) => (Number.isInteger(v) && v > 0 ? v : dflt);
-  const deadlineAt = Date.now() + posInt(opts.postDeadlineMs, postDeadlineMs(agentId));
+  const deadlineAt = performance.now() + posInt(opts.postDeadlineMs, postDeadlineMs(agentId));
   let room = posInt(opts.postScanCap, POST_SCAN_CAP);
   const tokenCap = posInt(opts.postTokenCap, POST_TOKEN_CAP);
   const engine = d.engine();
@@ -1652,11 +1652,11 @@ async function decidePost(ev, d, agentId, opts = {}) {
   };
   const check = async (s) => {
     if (s === POST_WITHHELD || s.length === 0) return s;
-    if (s.length >= 8 && (stopped || Date.now() >= deadlineAt)) return withhold(s, true);
+    if (s.length >= 8 && (stopped || performance.now() >= deadlineAt)) return withhold(s, true);
     if (s.length >= 8 && s.length > room) return withhold(s, false);
     // Scanning counts the values this string would add to the vault.
     if (scanCtx === null) {
-      if (s.length < 8 && (stopped || Date.now() >= deadlineAt)) return s;
+      if (s.length < 8 && (stopped || performance.now() >= deadlineAt)) return s;
       scanCtx = typeof engine.prepare === 'function' ? await raceDeadline(engine.prepare(ctx), deadlineAt) : ctx;
       if (scanCtx === DEADLINE) { abandoned = true; return s.length < 8 ? s : withhold(s, true); }
       hasShort = shortIn(scanCtx);
@@ -3007,7 +3007,7 @@ async function handleEvent(args, state, readText) {
   }
 }
 
-module.exports = { readConfig, handle, main, failDecision, mapStrings, decidePre, decidePost, INVISIBLE_CHARS_RE, postDeadlineMs, POST_STDIN_CAP, POST_TOKEN_CAP, POST_SCAN_CAP, topLevelKeys, decidePrompt, decideExpansion, decideStop, hasPrivateKey, VAULT_CLIENT_FILES, applyHunks };
+module.exports = { raceDeadline, DEADLINE, readConfig, handle, main, failDecision, mapStrings, decidePre, decidePost, INVISIBLE_CHARS_RE, postDeadlineMs, POST_STDIN_CAP, POST_TOKEN_CAP, POST_SCAN_CAP, topLevelKeys, decidePrompt, decideExpansion, decideStop, hasPrivateKey, VAULT_CLIENT_FILES, applyHunks };
 
 // Direct entry (`node lib/hooks/runner.js <agent>`): what installed hooks call,
 // so a hook does not pay for loading the rest of the CLI.

@@ -60,7 +60,7 @@ function deadlineLookup(budgetMs, deps = {}) {
     if (typeof options === 'function') { callback = options; options = {}; }
     options = typeof options === 'number' ? { family: options } : (options || {});
     const family = options.family === 'IPv4' ? 4 : options.family === 'IPv6' ? 6 : (options.family || 0);
-    const started = Date.now();
+    const started = performance.now();
     let settled = false;
     let timer = null;
     let resolver = null;
@@ -72,7 +72,7 @@ function deadlineLookup(budgetMs, deps = {}) {
       if (options.all) return callback(null, list);
       return callback(null, list[0].address, list[0].family);
     };
-    const left = () => Math.max(0, budgetMs - (Date.now() - started));
+    const left = () => Math.max(0, budgetMs - (performance.now() - started));
     const fail = () => {
       if (resolver) { try { resolver.cancel(); } catch (_) { /* nothing left to cancel */ } }
       finish(timeoutError(hostname));

@@ -297,7 +297,8 @@ class _TimeUp(Exception):
 
 
 def _now_ms() -> float:
-    return time.time() * 1000
+    # Monotonic: a clock set back during the scan must not stretch the time limit.
+    return time.monotonic() * 1000
 
 
 _REPEAT_RE = re.compile(r"(?<!\\)\{(\d+)(?:,(\d*))?\}")
@@ -558,7 +559,7 @@ def history(home: Optional[str] = None, env: Optional[Dict[str, str]] = None, ma
         },
         "time_limit_hit": time_limit_hit,
         "max_seconds": max_s,
-        "elapsed_ms": int(time.time() * 1000 - started),
+        "elapsed_ms": int(_now_ms() - started),
         "notes": [
             "A key listed here may already be rotated. Check before you rotate.",
             "zn-gate cannot see what was already sent to your model provider.",

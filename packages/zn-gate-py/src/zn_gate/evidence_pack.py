@@ -252,6 +252,12 @@ def write_evidence_pack(file_path: str, out_dir: str, *, since: Optional[str] = 
     range_last: Optional[Dict[str, Any]] = None
     first_ts: Optional[str] = None
     last_ts: Optional[str] = None
+    min_ts: Optional[str] = None
+    max_ts: Optional[str] = None
+    min_us: Optional[int] = None
+    max_us: Optional[int] = None
+    prev_us: Optional[int] = None
+    time_regressions = 0
     verdicts: Dict[str, int] = {}
     agents: Dict[str, int] = {}
     rules: Dict[str, int] = {}
@@ -289,6 +295,14 @@ def write_evidence_pack(file_path: str, out_dir: str, *, since: Optional[str] = 
             if first_ts is None:
                 first_ts = ts
             last_ts = ts
+            us = int(timesketch_micros(ts))
+            if prev_us is not None and us < prev_us:
+                time_regressions += 1
+            prev_us = us
+            if min_us is None or us < min_us:
+                min_us, min_ts = us, ts
+            if max_us is None or us > max_us:
+                max_us, max_ts = us, ts
         if is_obj:
             if isinstance(obj.get("verdict"), str):
                 _bump(verdicts, obj["verdict"])
@@ -326,6 +340,9 @@ def write_evidence_pack(file_path: str, out_dir: str, *, since: Optional[str] = 
         "undated_included": not has_range,
         "first_timestamp": first_ts,
         "last_timestamp": last_ts,
+        "min_timestamp": min_ts,
+        "max_timestamp": max_ts,
+        "time_regressions": time_regressions,
         "verdicts": _sorted_counts(verdicts),
         "agents": _sorted_counts(agents),
         "rules": _sorted_counts(rules),

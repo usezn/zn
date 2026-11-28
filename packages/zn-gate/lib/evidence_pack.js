@@ -353,6 +353,12 @@ function writePackFromSnapshot(filePath, outDir, opts, deps, state) {
   let rangeLast = null;
   let firstTs = null;
   let lastTs = null;
+  let minTs = null;
+  let maxTs = null;
+  let minMicros = null;
+  let maxMicros = null;
+  let prevMicros = null;
+  let timeRegressions = 0;
   const verdicts = {};
   const agents = {};
   const rules = {};
@@ -392,6 +398,11 @@ function writePackFromSnapshot(filePath, outDir, opts, deps, state) {
         if (ts !== null) {
           if (firstTs === null) firstTs = ts;
           lastTs = ts;
+          const micros = BigInt(timesketchMicros(ts));
+          if (prevMicros !== null && micros < prevMicros) timeRegressions++;
+          prevMicros = micros;
+          if (minMicros === null || micros < minMicros) { minMicros = micros; minTs = ts; }
+          if (maxMicros === null || micros > maxMicros) { maxMicros = micros; maxTs = ts; }
         }
         if (isObj) {
           if (typeof rec.verdict === 'string') bump(verdicts, rec.verdict);
@@ -429,6 +440,9 @@ function writePackFromSnapshot(filePath, outDir, opts, deps, state) {
     undated_included: !hasRange,
     first_timestamp: firstTs,
     last_timestamp: lastTs,
+    min_timestamp: minTs,
+    max_timestamp: maxTs,
+    time_regressions: timeRegressions,
     verdicts: sortedCounts(verdicts),
     agents: sortedCounts(agents),
     rules: sortedCounts(rules),

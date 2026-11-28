@@ -53,13 +53,15 @@ def _num(v: Any) -> int:
 def summary(days: int = 30, now: Optional[datetime.date] = None, path: Optional[str] = None) -> Dict[str, Any]:
     today = now or datetime.datetime.now(datetime.timezone.utc).date()
     cutoff = (today - datetime.timedelta(days=days - 1)).isoformat()
+    # Same rule as lib/stats.js isFutureDay: a day after tomorrow is a wrong clock, not history.
+    latest = (today + datetime.timedelta(days=1)).isoformat()
     data = load(path)
     total = {"checked": 0, "blocked": 0, "warned": 0, "redacted": 0}
     by_key: Dict[str, Dict[str, int]] = {}
     detections: Dict[str, int] = {}
     first = None
     for day, entries in data.get("days", {}).items():
-        if day < cutoff or not isinstance(entries, dict):
+        if day < cutoff or day > latest or not isinstance(entries, dict):
             continue
         if first is None or day < first:
             first = day

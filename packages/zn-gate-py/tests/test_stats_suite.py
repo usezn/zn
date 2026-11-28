@@ -101,9 +101,9 @@ def test_window_includes_cutoff_day_and_excludes_older(home):
     assert s["total"]["checked"] == 10 and s["since"] == "2026-10-08"
 
 
-def test_future_days_are_still_counted(home):
+def test_days_after_tomorrow_are_not_counted(home):
     write_home(home, {"2026-10-20": {"hook:a": entry(checked=3)}})
-    assert stats.summary(days=1, now=TODAY)["total"]["checked"] == 3
+    assert stats.summary(days=1, now=TODAY)["total"]["checked"] == 0
 
 
 def test_numbers_are_truncated_to_whole_counts(home):
