@@ -36,6 +36,13 @@ what happens depends on how you installed zn-gate:
 
 If you installed or updated with `sudo`, run `zn hooks install <agent>` again as yourself (without `sudo`) after the update.
 
+The install step only rewrites launchers that its user can write and that really are out of date. When it finds
+out-of-date launchers it cannot write (the hooks belong to another user, as after a `sudo` or root install, or the
+folder is read-only for the user running the install), it changes nothing and prints one line that names the exact
+command to run, such as `zn hooks install claude-code`. Launchers that already match say nothing. npm 7 and later hide
+the output of install scripts unless you add `--foreground-scripts`; with `--ignore-scripts` the step does not run at all.
+In both cases the agent's block message tells you the same thing: run `zn hooks install <agent>` again in your own terminal.
+
 If `zn-gate check` says an agent is not protected, it also prints the command
 that fixes it.
 

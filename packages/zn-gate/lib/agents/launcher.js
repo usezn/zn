@@ -81,11 +81,11 @@ function reasonText(agentId, short) {
 }
 
 function changedText(agentId) {
-  return 'zn: its hook was blocked because zn-gate changed since the hooks were installed (or its files could not be checked), so zn will not run them. Ask the user to run `zn hooks install ' + agentId + '` again in their terminal.';
+  return 'zn: its hook was blocked because zn-gate changed since the hooks were installed (or its files could not be checked), so zn will not run them. This is what an update made with --ignore-scripts, bun, pnpm, sudo or another user leaves behind. Ask the user to run `zn hooks install ' + agentId + '` again in their terminal.';
 }
 
 function changedWarnText(agentId) {
-  return 'zn is NOT protecting this session: zn-gate changed since the hooks were installed (or its files could not be checked). Please run `zn hooks install ' + agentId + '` again in your own terminal.';
+  return 'zn is NOT protecting this session: zn-gate changed since the hooks were installed (or its files could not be checked), as after an update made with --ignore-scripts, bun, pnpm, sudo or another user. Please run `zn hooks install ' + agentId + '` again in your own terminal.';
 }
 
 /** SHA-256 (hex) of the runner file, or '' when it cannot be read. */

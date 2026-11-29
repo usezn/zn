@@ -16,7 +16,9 @@
  * The launcher keeps the options it was written with (the deadline of the agents that fail open on a timeout), and
  * Windows is refreshed too: Claude Code runs this sh launcher there (Git Bash); the other agents' Windows hooks are
  * inline PowerShell, with no launcher file. A launcher folder that belongs to another user (`sudo npm i -g` with the
- * user's HOME) is left alone.
+ * user's HOME) is left alone (see the notice below).
+ * When the launchers cannot be written (another user's folder, or one this user cannot write) and they are out of date, nothing
+ * is written and one stderr line names the exact `zn hooks install <agent>` to run; launchers that already match say nothing.
  * Under `sudo` the user's launchers are not refreshed; one line on stderr says to run `zn hooks install <agent>`
  * again as that user. npm 7 and later hide the output of install scripts unless the install runs with
  * `--foreground-scripts`, so that line is seen only then.
@@ -63,7 +65,14 @@ function refreshLaunchers(opts = {}) {
   let names;
   try { names = fs.readdirSync(dir); } catch (_) { return []; }
   const uid = typeof process.getuid === 'function' ? process.getuid() : null;
-  try { if (uid !== null && fs.lstatSync(dir).uid !== uid) return []; } catch (_) { return []; }
+  // A launcher folder that belongs to another user, or that this user cannot write (root installing the package, or an
+  // install by someone else while the hooks are the user's), is never written: its stale launchers are only listed in
+  // opts.stale, so the caller can say which `zn hooks install <agent>` to run.
+  let canWrite = true;
+  try {
+    if (uid !== null && fs.lstatSync(dir).uid !== uid) canWrite = false;
+    if (canWrite) fs.accessSync(dir, fs.constants.W_OK);
+  } catch (_) { canWrite = false; }
   const done = [];
   for (const name of names.sort()) {
     try {
@@ -86,11 +95,13 @@ function refreshLaunchers(opts = {}) {
       const kept = launcherOptions(text);
       const next = launcher.unixScript(id, portablePath(useNode, platform), portablePath(runner, platform), { ...kept, platform });
       if (next === text) continue;
+      if (!canWrite) { if (Array.isArray(opts.stale) && !opts.stale.includes(id)) opts.stale.push(id); continue; }
       launcher.writeLauncher(id, useNode, runner, { env, home: opts.home, platform, ...kept });
       done.push(id);
     } catch (_) { /* one bad file never stops the others or the install */ }
   }
   // The static launcher (static-launcher.js), when the hooks use it: replaced by this package's copy when that one differs.
+  if (!canWrite) return done;
   try {
     const sl = require('./static-launcher');
     const file = path.join(dir, sl.NAME);
@@ -108,6 +119,10 @@ function refreshLaunchers(opts = {}) {
 
 const SUDO_NOTICE = 'zn-gate: installed with sudo, so your hook launchers were not refreshed. Run `zn hooks install <agent>` again as yourself (without sudo), or your agent\'s hooks will block tool calls.\n';
 
+const staleNotice = (ids) => 'zn-gate: updated, but the hook launchers for ' + ids.join(', ') + ' could not be refreshed from this install (they belong to another user, or this user cannot write them), so ' +
+  (ids.length === 1 ? 'that agent' : 'those agents') + ' will block tool calls until the hooks are installed again. Run ' +
+  ids.map((id) => '`zn hooks install ' + id + '`').join(' and ') + ' in your own terminal, as the user who owns the hooks (without sudo).\n';
+
 // Root through sudo: the launchers of the person who ran sudo are not ours to write, so say what to run.
 function ranWithSudo(opts) {
   const env = opts.env || process.env;
@@ -118,9 +133,12 @@ function ranWithSudo(opts) {
 /** The postinstall entry: quiet (one line on stderr after a sudo install, shown only with `--foreground-scripts`), and never throws. */
 function main(opts = {}) {
   try {
-    const done = refreshLaunchers(opts);
+    const stale = [];
+    const done = refreshLaunchers({ ...opts, stale });
+    const err = opts.err || ((s) => process.stderr.write(s));
     if (done.length) (opts.out || ((s) => process.stdout.write(s)))('zn-gate: refreshed hook launchers for ' + done.join(', ') + '\n');
-    else if (ranWithSudo(opts)) (opts.err || ((s) => process.stderr.write(s)))(SUDO_NOTICE);
+    if (stale.length) err(staleNotice(stale));
+    else if (!done.length && ranWithSudo(opts)) err(SUDO_NOTICE);
   } catch (_) { /* never fail the install */ }
 }
 

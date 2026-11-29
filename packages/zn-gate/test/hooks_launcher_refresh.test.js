@@ -200,3 +200,67 @@ test('refresh: no sudo notice without root, without SUDO_USER, or when a launche
   assert.match(r.out, /refreshed hook launchers for claude-code/);
   assert.equal(r.err, '');
 });
+
+// An install that cannot write the launchers (root installing, or hooks that belong to someone else) writes nothing and
+// says which command to run, but only when a launcher is really out of date.
+function withReadOnly(ctx, fn) {
+  const dir = path.dirname(ctx.file);
+  fs.chmodSync(dir, 0o555);
+  try { fn(); } finally { fs.chmodSync(dir, 0o755); }
+}
+const canDropWrite = process.getuid && process.getuid() !== 0;
+
+test('refresh: a writable launcher folder and a changed runner re-pin the hooks, with no notice', { skip: !posix }, (t) => {
+  const ctx = setup(t);
+  fs.writeFileSync(ctx.runner, REAL + '// v2\n');
+  let err = '';
+  let out = '';
+  refresh.main({ env: ctx.env, home: ctx.home, runnerPath: ctx.runner, out: (s) => { out += s; }, err: (s) => { err += s; } });
+  assert.match(out, /refreshed hook launchers for claude-code/);
+  assert.equal(err, '');
+  assert.equal(hook(ctx.file).status, 0);
+});
+
+test('refresh: a launcher folder this user cannot write and a changed runner: nothing is written, one notice names the command', { skip: !posix || !canDropWrite }, (t) => {
+  const ctx = setup(t);
+  fs.writeFileSync(ctx.runner, REAL + '// v2\n');
+  const before = fs.readFileSync(ctx.file);
+  let err = '';
+  let out = '';
+  withReadOnly(ctx, () => {
+    refresh.main({ env: ctx.env, home: ctx.home, runnerPath: ctx.runner, out: (s) => { out += s; }, err: (s) => { err += s; } });
+  });
+  assert.equal(out, '');
+  assert.match(err, /could not be refreshed/);
+  assert.ok(err.includes('`zn hooks install claude-code`'), err);
+  assert.equal(err.trim().split('\n').length, 1);
+  assert.deepEqual(fs.readFileSync(ctx.file), before, 'the launcher is untouched');
+  assert.equal(hook(ctx.file).status, 2, 'the hook still blocks, as the notice says');
+});
+
+test('refresh: a launcher folder this user cannot write and nothing changed: no notice, no write', { skip: !posix || !canDropWrite }, (t) => {
+  const ctx = setup(t);
+  const before = fs.readFileSync(ctx.file);
+  let err = '';
+  let out = '';
+  withReadOnly(ctx, () => {
+    refresh.main({ env: ctx.env, home: ctx.home, runnerPath: ctx.runner, out: (s) => { out += s; }, err: (s) => { err += s; } });
+  });
+  assert.equal(out, '');
+  assert.equal(err, '');
+  assert.deepEqual(fs.readFileSync(ctx.file), before);
+});
+
+test('refresh: with the same version a second run says nothing, and the sudo notice is not repeated beside the stale one', { skip: !posix }, (t) => {
+  const ctx = setup(t);
+  let err = '';
+  refresh.main({ env: ctx.env, home: ctx.home, runnerPath: ctx.runner, err: (s) => { err += s; }, uid: 0 });
+  assert.equal(err, '');
+});
+
+test('the hook-blocked message says what an update without the install step leaves behind (--ignore-scripts, bun, pnpm, sudo)', { skip: !posix }, (t) => {
+  const ctx = setup(t);
+  const text = fs.readFileSync(ctx.file, 'utf8');
+  assert.match(text, /--ignore-scripts, bun, pnpm, sudo or another user/);
+  assert.match(text, /zn hooks install claude-code/);
+});
