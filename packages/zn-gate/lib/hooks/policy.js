@@ -30,7 +30,8 @@ const { znCommand, cliName } = require('../zn-command');
 // Version of the policy rules (credential paths, zn home, secret commands,
 // command wrapping). Bump it when a rule changes; see CONTRIBUTING.md.
 const shellVars = require('../shell-vars');
-const POLICY_RULES_VERSION = '2026-11-27.9';
+const { normalizeWin32Spelling } = require('../win-path');
+const POLICY_RULES_VERSION = '2026-11-29.2';
 
 /* ------------------------------ paths ------------------------------ */
 
@@ -497,11 +498,19 @@ function classifyResolved(abs, ctx) {
   return null;
 }
 
+// Windows spellings (/c/..., \\?\C:\..., \\localhost\c$\...) mapped to the drive form, so each one is classified like the
+// drive path it names. A device path that names no drive comes back unresolved and is refused. Only on win32.
+function winSpelled(text) {
+  return process.platform === 'win32' ? normalizeWin32Spelling(text) : { text, unresolved: false };
+}
+const UNRESOLVED_MESSAGE = 'zn blocked this: the path is a Windows device or volume path that does not name a drive, so zn cannot tell whether it is ~/.zn or a protected file. ' +
+  'Next step: use the drive path (C:\\...) instead, or ask the user to run it in their own terminal.';
+
 /** The absolute path a typed path names, after ~ and variables are expanded. */
 function resolvedOf(p, opts = {}) {
   const home = opts.home || os.homedir();
   const cwd = opts.cwd || process.cwd();
-  return path.resolve(cwd, stripStreams(expandEnv(expandHome(p, home), opts.env || process.env).text));
+  return path.resolve(cwd, stripStreams(winSpelled(expandEnv(expandHome(p, home), opts.env || process.env).text).text));
 }
 
 /**
@@ -543,7 +552,9 @@ function classifyPath(p, opts = {}) {
   if (expanded.agentVar) {
     return { kind: 'agent_config', reason: 'the path comes from $' + expanded.agentVar + ', the agent configuration location' };
   }
-  expanded.text = stripStreams(expanded.text);
+  const spelled = winSpelled(expanded.text);
+  if (spelled.unresolved) return { kind: 'unresolved', reason: 'a Windows device path that does not name a drive' };
+  expanded.text = stripStreams(spelled.text);
   // %D%.env, !D!.env, $D.env: a variable zn cannot expand right before the .env name (dotenvElsewhereOf refuses it).
   const lastName = expanded.text.split(/[\\/]/).pop();
   if (VAR_BEFORE_DOTENV_RE.test(lastName) && !ci(DOTENV_SAFE_RE).test(lastName)) return { kind: 'dotenv', reason: '.env file' };
@@ -885,6 +896,7 @@ function readDenial(p, opts = {}) {
       (plain.length ? ' A value that is too short for that stays in the file: store it with `' + znCommand('secret set <NAME>') + '` and write __ZN_<NAME>__ in its place.' : '');
   }
   if (c.kind === 'zn_state') return vaultMessage(opts);
+  if (c.kind === 'unresolved') return UNRESOLVED_MESSAGE;
   if (c.kind === 'keyfile') return keyFileDenial(p, c, opts);
   return credentialDenial(p, c);
 }
@@ -1075,6 +1087,7 @@ function writeDenial(p, opts = {}) {
   const c = classifyPath(p, opts);
   if (c && c.kind === 'zn_state') return vaultMessage(opts);
   if (c && c.kind === 'agent_config') return agentConfigDenial(p, c);
+  if (c && c.kind === 'unresolved') return UNRESOLVED_MESSAGE;
   return null;
 }
 
