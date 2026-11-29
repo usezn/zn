@@ -1,5 +1,6 @@
 """Public API shape: docstrings and type annotations on every exported name."""
 import inspect
+import sys
 
 import pytest
 
@@ -42,6 +43,7 @@ def test_all_names_exist():
 
 
 @pytest.mark.parametrize("name", [n for n in zn_gate.__all__ if n not in DATA_CONSTANTS])
+@pytest.mark.skipif(sys.flags.optimize >= 2, reason="docstrings are stripped under -OO")
 def test_docstring_first_line(name):
     doc = inspect.getdoc(getattr(zn_gate, name))
     if name in NO_DOCSTRING:

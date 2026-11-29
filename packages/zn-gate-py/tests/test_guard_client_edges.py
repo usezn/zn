@@ -10,6 +10,7 @@ import importlib
 import inspect
 import json
 import os
+import sys
 import socket
 import unittest
 import urllib.error
@@ -441,6 +442,7 @@ class TestGuardModes(_EnvCase):
 
         self.assertEqual(tool(), {"a": "nothing secret here"})
 
+    @unittest.skipIf(sys.flags.optimize >= 2, reason="docstrings are stripped under -OO")
     def test_sync_wraps_metadata(self):
         @guard()
         def my_tool(x):
@@ -536,6 +538,7 @@ class TestGuardAsync(_EnvCase):
 
         self.assertEqual(self.run_async(tool()), "clean")
 
+    @unittest.skipIf(sys.flags.optimize >= 2, reason="docstrings are stripped under -OO")
     def test_async_mask_secrets_clean_value_and_metadata(self):
         @guard(mask_secrets=True)
         async def tool():
