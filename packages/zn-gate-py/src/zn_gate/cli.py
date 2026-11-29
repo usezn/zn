@@ -24,6 +24,7 @@ from .rules import SECRET_PATTERNS as _DLP_PATTERNS, redact_secrets as _dlp_reda
 from . import mcp_secrets as _mcp
 from .shell_names import npx_name, zn_gate_name
 from .node_tools import node_available
+from .terminal_text import neutralise as _safe_text
 from .evidence import verify_evidence_ledger, get_evidence_stats, export_evidence_ledger, recovery_hint, EVIDENCE_FILE
 from .evidence_timesketch import manifest_text, sha256_file
 from .evidence_pack import PackReadError, pack_target_problem, validate_pack_options, write_evidence_pack
@@ -238,7 +239,8 @@ def cmd_test(args: argparse.Namespace) -> int:
                   f"({assessment.advisory['rule']}).")
         if findings:
             noun = "secret" if len(findings) == 1 else "secrets"
-            print(f"DLP Alert:  {len(findings)} {noun} detected (verdict unchanged). Redacted: {clean_text}")
+            print(f"DLP Alert:  {len(findings)} {noun} detected (verdict unchanged). "
+                  f"Redacted: {_safe_text(clean_text)}")
         print(f"Confidence: {assessment.confidence * 100:.1f}%")
         print(f"Engine:     {assessment.engine} (rules: {assessment.rules_version})\n")
 
@@ -467,19 +469,6 @@ def _home_mcp_files() -> List[Path]:
         except OSError:
             continue
     return out
-
-
-# Control characters (C0, DEL, C1) and bidirectional controls in a path from a
-# repository must not reach the terminal: an ESC sequence could rewrite the
-# lines above it. They are shown as \xNN or \u{NNNN}, like the Node.js package.
-_UNSAFE_CHARS = re.compile("[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069\u200e\u200f\u061c]")
-
-
-def _safe_text(value: Any) -> str:
-    def esc(m: "re.Match[str]") -> str:
-        cp = ord(m.group(0))
-        return "\\x%02x" % cp if cp <= 0xFF else "\\u{%x}" % cp
-    return _UNSAFE_CHARS.sub(esc, "" if value is None else str(value))
 
 
 def _home_display(file_path: Path) -> str:
