@@ -116,7 +116,7 @@ impl MessageRate {
 
 /// Serve one WebSocket connection under the limits. Each text message goes to `process`
 /// while it holds a processing slot; a reply, when there is one, is sent back. A client over
-/// its message rate, or a message that gets no slot in time, ends the connection with a close
+/// its message rate (binary and ping frames count too), or a message that gets no slot in time, ends the connection with a close
 /// frame carrying one of the codes above.
 pub async fn serve<F, Fut>(socket: axum::extract::ws::WebSocket, limits: WsLimits, mut process: F)
 where
@@ -130,12 +130,23 @@ where
     let rate = limits.connection_rate();
 
     while let Some(Ok(msg)) = receiver.next().await {
-        let Message::Text(text) = msg else { continue };
-        let close = if !rate.allow() {
+        // Pong and close frames are not charged. Every other message (text, binary and ping)
+        // takes a token before anything else, so frames the gateway discards still count.
+        let charged = !matches!(msg, Message::Pong(_) | Message::Close(_));
+        let over_rate = charged && !rate.allow();
+        let text = match msg {
+            Message::Text(text) => Some(text),
+            _ => None,
+        };
+        let close = if over_rate {
             Some((CLOSE_RATE_LIMITED, RATE_LIMITED_REASON))
         } else {
             None
         };
+        // Only text messages are processed; other frames end here once the rate check passed.
+        if close.is_none() && text.is_none() {
+            continue;
+        }
         let permit = if close.is_none() {
             limits.acquire().await
         } else {
@@ -152,6 +163,7 @@ where
                 .await;
             break;
         }
+        let Some(text) = text else { break };
         let reply = process(text.to_string()).await;
         drop(permit);
         if let Some(response) = reply {
@@ -277,6 +289,73 @@ mod tests {
         .await;
         assert_eq!(replies, 3, "only the burst is answered");
         assert_eq!(code, Some((1008, RATE_LIMITED_REASON.to_string())));
+    }
+
+    #[tokio::test]
+    async fn binary_frames_count_against_the_rate() {
+        let (now, peak) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let url = spawn(WsLimits::new(8, 3), now, peak).await;
+        let (mut ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+        for _ in 0..10 {
+            if ws.send(ClientMessage::binary(vec![0u8; 16])).await.is_err() {
+                break;
+            }
+        }
+        let mut code = None;
+        let mut replies = 0;
+        let _ = tokio::time::timeout(Duration::from_secs(5), async {
+            while let Some(Ok(m)) = ws.next().await {
+                match m {
+                    ClientMessage::Text(_) => replies += 1,
+                    ClientMessage::Close(Some(f)) => {
+                        code = Some((u16::from(f.code), f.reason.to_string()));
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        })
+        .await;
+        assert_eq!(replies, 0, "binary frames are never processed");
+        assert_eq!(code, Some((1008, RATE_LIMITED_REASON.to_string())));
+    }
+
+    #[tokio::test]
+    async fn a_ping_flood_is_closed_but_normal_keep_alive_is_not() {
+        let (now, peak) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let url = spawn(WsLimits::new(8, 3), now, peak).await;
+        let (mut ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+        // A couple of pings within the burst keep the connection open and still get text through.
+        ws.send(ClientMessage::Ping(vec![1].into())).await.unwrap();
+        ws.send(ClientMessage::text("hi")).await.unwrap();
+        let reply = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                match ws.next().await {
+                    Some(Ok(ClientMessage::Text(t))) => break Some(t.to_string()),
+                    Some(Ok(_)) => {}
+                    _ => break None,
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(reply.as_deref(), Some("hi"));
+        for _ in 0..10 {
+            if ws.send(ClientMessage::Ping(vec![0].into())).await.is_err() {
+                break;
+            }
+        }
+        let mut code = None;
+        let _ = tokio::time::timeout(Duration::from_secs(5), async {
+            while let Some(Ok(m)) = ws.next().await {
+                if let ClientMessage::Close(Some(f)) = m {
+                    code = Some(u16::from(f.code));
+                    break;
+                }
+            }
+        })
+        .await;
+        assert_eq!(code, Some(1008));
     }
 
     #[tokio::test]
