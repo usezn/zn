@@ -136,6 +136,18 @@ pub struct ServerConfig {
     /// before the connection is closed (default 30; 0 means the default).
     #[serde(default = "default_write_timeout_secs")]
     pub write_timeout_secs: u64,
+
+    /// Seconds a client may take to send a whole request body, counted from the first byte of the
+    /// request body to the last (default 60; 0 means the default). The body idle limit restarts on every
+    /// chunk, so this is the bound for a client that sends one byte at a time.
+    #[serde(default = "default_request_body_timeout_secs")]
+    pub request_body_timeout_secs: u64,
+
+    /// Most connections one client IP address may hold open at once on the management API
+    /// (default 32; 0 means the default). A client at its limit replaces its own oldest idle connection
+    /// or, if all of them are busy, is refused, so it cannot take every slot.
+    #[serde(default = "default_max_connections_per_ip")]
+    pub max_connections_per_ip: usize,
 }
 
 impl Default for ServerConfig {
@@ -148,6 +160,8 @@ impl Default for ServerConfig {
             ws_max_frame_bytes: default_ws_max_frame_bytes(),
             session_idle_timeout_secs: default_session_idle_timeout_secs(),
             write_timeout_secs: default_write_timeout_secs(),
+            request_body_timeout_secs: default_request_body_timeout_secs(),
+            max_connections_per_ip: default_max_connections_per_ip(),
         }
     }
 }
@@ -166,6 +180,12 @@ fn default_session_idle_timeout_secs() -> u64 {
 }
 fn default_write_timeout_secs() -> u64 {
     30
+}
+fn default_request_body_timeout_secs() -> u64 {
+    60
+}
+fn default_max_connections_per_ip() -> usize {
+    32
 }
 fn default_bind_address() -> String {
     "127.0.0.1".to_string()
