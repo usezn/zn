@@ -1200,17 +1200,40 @@ function isLinkPath(p) {
   }
 }
 
-// Opens the --output file for writing: a regular file is truncated, as before; a link is refused and never followed.
-// O_NOFOLLOW stops the open on POSIX; Windows has no O_NOFOLLOW, so the lstat check is the guard there.
+// Opens a new temporary file next to the --output path, for the export to be written to. The requested path itself
+// is never opened for writing: the temporary file is created exclusively (O_EXCL, owner-only) and replaced onto the
+// path by finishExportOutput once the export is complete. Replacing swaps the directory entry, so a link planted at
+// the path after any check is replaced, never followed. A link already at the path is refused first.
+// Returns { fd, tmp }.
 function openExportOutput(p) {
-  const linkError = () => Object.assign(new Error('output is a link'), { code: 'LINK_REFUSED' });
-  if (isLinkPath(p)) throw linkError();
+  if (isLinkPath(p)) throw Object.assign(new Error('output is a link'), { code: 'LINK_REFUSED' });
+  const dir = path.dirname(path.resolve(p));
+  for (let attempt = 0; ; attempt++) {
+    const tmp = path.join(dir, `.zn-export-${process.pid}-${require('crypto').randomBytes(6).toString('hex')}.tmp`);
+    try {
+      return { fd: fs.openSync(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, 0o600), tmp };
+    } catch (err) {
+      if (err.code !== 'EEXIST' || attempt >= 5) {
+        err.path = p; // name the requested output, not the temporary file
+        throw err;
+      }
+    }
+  }
+}
+
+// Replaces the --output path with the finished temporary file, in one atomic step.
+function finishExportOutput(tmp, p) {
   try {
-    return fs.openSync(p, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | (fs.constants.O_NOFOLLOW || 0), 0o666);
+    fs.renameSync(tmp, p);
   } catch (err) {
-    if (err.code === 'ELOOP') throw linkError();
+    err.writeError = true;
+    err.path = p;
     throw err;
   }
+}
+
+function discardExportOutput(tmp) {
+  try { fs.unlinkSync(tmp); } catch { /* already gone */ }
 }
 
 function lstatExists(p) {
@@ -1500,6 +1523,7 @@ ${ruleLine(process.env, 60)}\n`);
       // in bounded memory. The output file is opened first, so a path that cannot be written fails
       // before anything is read.
       let out = process.stdout;
+      let outTmp = null;
       if (options.output) {
         // Checked before the output is opened, so neither file is touched when the output is the log.
         if (isEvidenceLogFile(options.output, EVIDENCE_FILE)) {
@@ -1519,7 +1543,9 @@ ${ruleLine(process.env, 60)}\n`);
           return;
         }
         try {
-          out = fs.createWriteStream(options.output, { fd: openExportOutput(options.output) });
+          const opened = openExportOutput(options.output);
+          outTmp = opened.tmp;
+          out = fs.createWriteStream(options.output, { fd: opened.fd });
         } catch (err) {
           if (err.code === 'LINK_REFUSED') {
             process.stderr.write(linkRefusal(options.output));
@@ -1539,10 +1565,13 @@ ${ruleLine(process.env, 60)}\n`);
             out.once('error', fail);
             out.end((e) => (e ? fail(e) : resolve()));
           });
+          finishExportOutput(outTmp, options.output);
+          outTmp = null;
         }
       } catch (err) {
         if (out !== process.stdout) out.destroy();
-        const incomplete = options.output ? ` ${options.output} is incomplete: do not use it.` : '';
+        if (outTmp) discardExportOutput(outTmp);
+        const incomplete = options.output ? ` ${options.output} was not written.` : '';
         if (err && err.writeError) {
           process.stderr.write((fsErrorText(err, options.output) || humanError(err)) + incomplete + '\n');
         } else {

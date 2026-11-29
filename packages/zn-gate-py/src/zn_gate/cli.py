@@ -13,6 +13,7 @@ import os
 import stat
 import re
 import sys
+import tempfile
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set
@@ -790,20 +791,29 @@ def _is_link(path: str) -> bool:
     return stat.S_ISLNK(st.st_mode) or bool(getattr(st, "st_file_attributes", 0) & _WINDOWS_REPARSE_POINT)
 
 
-def _open_export_output(path: str):
-    """Opens the --output file for writing. A regular file is truncated, as before. A link is refused, never
-    followed: O_NOFOLLOW stops the open where the system has it (POSIX), and _is_link is checked first everywhere
-    (Windows has no O_NOFOLLOW). Raises _LinkRefused for a link; other problems raise OSError."""
+def _write_export_output(path: str, content: str) -> None:
+    """Writes content to the --output file without ever opening that path for writing. The export goes to a new
+    temporary file in the same folder (created exclusively, owner-only), and the path is then replaced in one atomic
+    step. Replacing swaps the directory entry itself: a link planted at the path after any check is replaced, never
+    followed, so the file it points to is not touched. A link already at the path is refused first. On any error the
+    temporary file is removed and the path is left as it was. Raises _LinkRefused for a link; other problems raise OSError."""
     if _is_link(path):
         raise _LinkRefused(path)
-    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    folder = os.path.dirname(os.path.abspath(path))
+    fd, tmp = tempfile.mkstemp(prefix=".zn-export-", suffix=".tmp", dir=folder)
     try:
-        fd = os.open(path, flags, 0o666)
-    except OSError as err:
-        if err.errno == errno.ELOOP:
-            raise _LinkRefused(path) from err
+        # newline="" keeps \n on Windows too, as the Node package writes it.
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as out_file:
+            out_file.write(content)
+            out_file.flush()
+            os.fsync(out_file.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
         raise
-    return os.fdopen(fd, "w", encoding="utf-8", newline="")
 
 
 def _is_evidence_log(output: str, ledger: str) -> bool:
@@ -907,9 +917,7 @@ def cmd_evidence(args: argparse.Namespace) -> int:
             print(recovery_hint(), file=sys.stderr)
         if getattr(args, "output", None):
             try:
-                # newline="" keeps \n on Windows too, as the Node package writes it.
-                with _open_export_output(args.output) as out_file:
-                    out_file.write(out_content)
+                _write_export_output(args.output, out_content)
             except _LinkRefused:
                 print(_LINK_REFUSAL.format(p=args.output), file=sys.stderr)
                 return 2
