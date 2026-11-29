@@ -1,6 +1,6 @@
-# cargo-deny configuration: licenses, bans and sources only.
-# Known vulnerabilities are already checked by `cargo audit` in cargo-audit.yml,
-# so the advisories section is left out on purpose.
+# cargo-deny configuration: advisories, licenses, bans and sources.
+# Vulnerabilities are also checked by `cargo audit` in cargo-audit.yml; the two
+# tools share the same accepted-advisory list.
 #
 # The allowed licenses are the permissive ones the project accepts. They are
 # the same as .github/license-allowlist.txt (derived from
@@ -11,6 +11,14 @@
 
 [graph]
 all-features = false
+
+[advisories]
+# Same policy as .cargo/audit.toml so cargo-deny and cargo-audit agree.
+# Only chrono is accepted, until the gateway moves to the time crate (tracked
+# in the pull request that replaces it). Remove this entry then.
+ignore = [
+    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained; no vulnerability. Accepted until the gateway moves to the time crate. Reviewed 2026-11-29, revisit by 2026-12-20." },
+]
 
 [licenses]
 confidence-threshold = 0.9
