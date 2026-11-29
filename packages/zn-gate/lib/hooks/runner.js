@@ -79,6 +79,7 @@ const STRICT_HOOKS = Object.freeze({
 });
 
 let unreadableWarned = false;
+const strictResults = new WeakSet();
 
 function pauseMs(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
@@ -91,11 +92,55 @@ function unreadableConfig(file, why) {
       process.stderr.write('zn: ' + file + ' cannot be used (' + why + '), so the strict hook settings apply (every rule on) until it is valid JSON again.\n');
     } catch (_) { /* best effort */ }
   }
-  return { hooks: Object.assign({}, STRICT_HOOKS) };
+  const strict = { hooks: Object.assign({}, STRICT_HOOKS) };
+  strictResults.add(strict);
+  return strict;
+}
+
+/*
+ * A config.json that parsed is remembered for this process, keyed by its path and a signature of the file (inode, size and
+ * both change times, in nanoseconds), so the three or four lookups of one hook call read and parse it once. A changed file
+ * is read again at the next call. Only a file whose last change is at least two seconds old is remembered: a
+ * rewrite that keeps the size inside the clock tick of the first read is then never missed. A missing, unreadable or
+ * unusable file is never remembered, so the strict reading above is worked out again every time.
+ */
+const CONFIG_CACHE_DEFAULT_AGE_MS = 2000;
+let configCacheMinAgeMs = CONFIG_CACHE_DEFAULT_AGE_MS;
+const CONFIG_CACHE_MAX = 16;
+const configCache = new Map();
+
+/* For tests: forget what is remembered; minAgeMs (default two seconds) is how old a file must be to be remembered. */
+function resetConfigCache(minAgeMs) {
+  configCache.clear();
+  configCacheMinAgeMs = typeof minAgeMs === 'number' ? minAgeMs : CONFIG_CACHE_DEFAULT_AGE_MS;
+}
+
+function configSignature(st) {
+  return st.ino + ':' + st.size + ':' + st.mtimeNs + ':' + st.ctimeNs;
 }
 
 function readConfigIn(dir) {
   const file = path.join(dir, 'config.json');
+  let sig = null;
+  try {
+    const st = fs.statSync(file, { bigint: true });
+    sig = configSignature(st);
+    const hit = configCache.get(file);
+    if (hit && hit.sig === sig) return hit.value;
+    if (Date.now() - Number(st.ctimeNs > st.mtimeNs ? st.ctimeNs : st.mtimeNs) / 1e6 < configCacheMinAgeMs) sig = null;
+  } catch (_) {
+    sig = null;
+    configCache.delete(file);
+  }
+  const value = readConfigFile(file);
+  if (sig !== null && value && !strictResults.has(value)) {
+    if (configCache.size >= CONFIG_CACHE_MAX) configCache.clear();
+    configCache.set(file, { sig, value });
+  }
+  return value;
+}
+
+function readConfigFile(file) {
   let why = 'not valid JSON';
   for (let attempt = 0; attempt < 2; attempt++) {
     if (attempt > 0) pauseMs(20);
@@ -3057,7 +3102,7 @@ async function handleEvent(args, state, readText) {
   }
 }
 
-module.exports = { readConfig, handle, main, failDecision, mapStrings, decidePre, decidePost, INVISIBLE_CHARS_RE, postDeadlineMs, POST_STDIN_CAP, POST_TOKEN_CAP, POST_SCAN_CAP, topLevelKeys, decidePrompt, decideExpansion, decideStop, hasPrivateKey, VAULT_CLIENT_FILES, applyHunks };
+module.exports = { readConfig, resetConfigCache, handle, main, failDecision, mapStrings, decidePre, decidePost, INVISIBLE_CHARS_RE, postDeadlineMs, POST_STDIN_CAP, POST_TOKEN_CAP, POST_SCAN_CAP, topLevelKeys, decidePrompt, decideExpansion, decideStop, hasPrivateKey, VAULT_CLIENT_FILES, applyHunks };
 
 // Direct entry (`node lib/hooks/runner.js <agent>`): what installed hooks call,
 // so a hook does not pay for loading the rest of the CLI.
