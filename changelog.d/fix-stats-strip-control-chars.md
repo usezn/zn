@@ -1,0 +1,2 @@
+### Security
+- `zn-gate stats` (Node.js) now shows the agent, layer and secret type names it reads from `stats.json` with escape sequences and control characters replaced by spaces, as the Python version already did. A `stats.json` edited by another program could put colour, cursor, carriage-return or clipboard (OSC 52) codes in a name and have the terminal act on them when the text was printed. `zn-gate stats --json` was not affected: JSON escaping already neutralizes them. The date shown after "counting since" is cleaned the same way in both packages.

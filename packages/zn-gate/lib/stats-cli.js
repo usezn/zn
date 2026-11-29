@@ -14,6 +14,22 @@ const share = require('./stats-share');
 
 const LAYER_NAMES = { hook: 'agent hooks', shield: 'shield (wrapped MCP servers)', mcp: 'MCP tools', broker: 'secrets broker', cli: 'command line' };
 
+// Labels come from stats.json, which anything running as the user can edit. Escape sequences (a CSI colour or cursor
+// code, or an OSC clipboard write) and control characters (ESC, BEL, CR, DEL, the C1 range) become spaces so the text
+// printed here cannot move the cursor, overwrite a line or reach the clipboard. The same as Python's _label.
+const CONTROL_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g;
+const ESCAPE_RE = /\x1b\[[0-9;?]*[ -/]*[@-~]/g;
+
+function label(v) {
+  return Array.from(String(v)).slice(0, 4096).join('').replace(ESCAPE_RE, ' ').replace(CONTROL_RE, ' ');
+}
+
+// JSON.stringify escapes the C0 range but leaves DEL and the C1 range (U+0080-U+009F, where U+009B is a CSI for some
+// terminals) as they are. Escape them too: the text still parses to the same value.
+function jsonSafe(text) {
+  return text.replace(/[\x7f-\x9f]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
+}
+
 function fmt(n) {
   return Number(n || 0).toLocaleString('en-US');
 }
@@ -54,7 +70,7 @@ function printTopRules(rules, days, out) {
 function printSummary(s, out, top) {
   const topRules = top && Array.isArray(top.rules) ? top.rules : [];
   const t = s.total;
-  out(`zn-gate on this machine, last ${s.days} day${s.days === 1 ? '' : 's'}` + (s.since ? ` (counting since ${s.since})` : '') + ':\n\n');
+  out(`zn-gate on this machine, last ${s.days} day${s.days === 1 ? '' : 's'}` + (s.since ? ` (counting since ${label(s.since)})` : '') + ':\n\n');
   if (!t.checked && !t.blocked && !t.redacted && !t.warned) {
     out('  Nothing recorded yet. Counts start once zn-gate checks something (hooks, MCP tools or wrapped servers).\n');
   } else {
@@ -63,14 +79,16 @@ function printSummary(s, out, top) {
     out(`  ${fmt(t.redacted)} secret values replaced before the model saw them\n`);
     if (t.warned) out(`  ${fmt(t.warned)} warnings\n`);
     const types = Object.entries(s.detections).sort((a, b) => b[1] - a[1]).slice(0, 8);
-    if (types.length) out('\n  Secret types found: ' + types.map(([k, n]) => `${k} ${fmt(n)}`).join(', ') + '\n');
+    if (types.length) out('\n  Secret types found: ' + types.map(([k, n]) => `${label(k)} ${fmt(n)}`).join(', ') + '\n');
     const keys = Object.entries(s.byKey).sort((a, b) => b[1].checked - a[1].checked);
     printTopRules(topRules, top && top.days, out);
     if (keys.length) {
       out('\n  By agent:\n');
       for (const [key, c] of keys) {
-        const [layer, agent] = key.split(':');
-        out(`    ${agent} (${LAYER_NAMES[layer] || layer}): ${fmt(c.checked)} events, ${fmt(c.blocked)} blocked, ${fmt(c.redacted)} replaced\n`);
+        const i = key.indexOf(':');
+        const layer = i < 0 ? key : key.slice(0, i);
+        const agent = i < 0 ? '' : key.slice(i + 1);
+        out(`    ${label(agent)} (${label(LAYER_NAMES[layer] || layer)}): ${fmt(c.checked)} events, ${fmt(c.blocked)} blocked, ${fmt(c.redacted)} replaced\n`);
       }
     }
   }
@@ -134,7 +152,7 @@ async function run(args, out = (s) => process.stdout.write(s), { confirm = confi
   if (share.status().share) res = await share.sendPending();
   const sentDays = res.sentDays;
   if (o.json) {
-    out(JSON.stringify({ ...s, top_rules_days: top.days, top_rules: top.rules, sharing: share.status().share, sent_days: sentDays, send_failed: res.failed }, null, 2) + '\n');
+    out(jsonSafe(JSON.stringify({ ...s, top_rules_days: top.days, top_rules: top.rules, sharing: share.status().share, sent_days: sentDays, send_failed: res.failed }, null, 2)) + '\n');
   } else {
     printSummary(s, out, top);
     for (const d of sentDays) out(`  Shared pseudonymous counts for ${d}.\n`);

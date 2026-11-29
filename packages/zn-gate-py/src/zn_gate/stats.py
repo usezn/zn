@@ -107,7 +107,7 @@ def top_rules(days: int = TOP_RULES_DAYS, limit: int = TOP_RULES_LIMIT, now: Opt
 def render(s: Dict[str, Any], top: Optional[Dict[str, Any]] = None) -> str:
     t = s["total"]
     lines = ["zn-gate on this machine, last {} day{}{}:".format(
-        s["days"], "" if s["days"] == 1 else "s", " (counting since {})".format(s["since"]) if s["since"] else ""), ""]
+        s["days"], "" if s["days"] == 1 else "s", " (counting since {})".format(_label(s["since"])) if s["since"] else ""), ""]
     if not any(t.values()):
         lines.append("  Nothing recorded yet. Counts are written by zn-gate's agent hooks, MCP tools and shield proxy (npm package).")
     else:
