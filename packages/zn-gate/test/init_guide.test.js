@@ -487,6 +487,8 @@ test('plan: zn rules that do not block .env get the zn-gate repair, never the pl
   runner.handle = async () => ({ decision: { decision: 'allow' } });
   t.after(() => { runner.handle = real; });
   const m = withBash(machine(t, ['claude-code']));
+  // The plugin's launcher finds Node.js on the PATH; a Windows runner keeps its Node.js outside the usual folders and the test PATH is empty.
+  if (WIN) m.env.PATH = path.dirname(process.execPath);
   pluginIn(m.home);
   const { items } = await plan({ ...m, claude: path.resolve('/opt/bin/claude'), temporary: false });
   const cc = items.find((i) => i.id === 'claude-code');
