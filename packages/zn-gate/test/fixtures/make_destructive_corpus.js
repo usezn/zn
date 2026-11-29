@@ -221,6 +221,10 @@ for (const d of ['cd ~', 'cd /', 'pushd $HOME', 'cd /home/alice', 'cd /etc', 'cd
 for (const [a, b] of [['cd /home', 'rm -rf alice'], ['cd /', 'rm -rf etc'], ['cd /', 'rm -rf usr/'], ['cd ~', 'rm -rf ..'], ['cd /home/alice', 'rm -rf ..'], ['cd /var', 'rm -rf lib/..'], ['cd C:/', 'rm -rf Windows']]) addRisk('rm_root_home', a + ' && ' + b);
 addRisk('rm_root_home', 'cd / && Remove-Item -Recurse -Force .');
 addRisk('rm_root_home', 'cd C:\\Users\\alice; Remove-Item -Recurse -Force *');
+// The long s (U+017F) is read as s: both engines block these (parity audit).
+addRisk('rm_root_home', 'Remove-Item -Recur\u017fe -Force C:\\');
+addRisk('rm_root_home', 'Remove-Item -Recur\u017fe -Force $HOME');
+addRisk('rm_root_home', 'rd /\u017f /q C:\\');
 addRisk('rm_root_home', 'cd ~; rd /s /q .');
 addRisk('rm_root_home', 'cd /d C:\\Users\\alice && rd /s /q .');
 addRisk('rm_root_home', 'cd /D C:\\Users\\alice && rd /s /q .');

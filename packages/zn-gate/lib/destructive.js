@@ -28,7 +28,7 @@
  * so quotes and escapes read the same as in the rest of the policy.
  */
 
-const COMMAND_RULES_VERSION = '2026-11-27.2';
+const COMMAND_RULES_VERSION = '2026-11-29.1';
 
 const REASONS = {
   rm_root_home: 'it deletes the home folder, the filesystem root or a system folder, recursively',
@@ -1059,8 +1059,13 @@ function checkSegments(segs, depth, cwd0 = null, rc = 0) {
   return pipe.length ? checkPipelineReadings(pipe, known, rc) : null;
 }
 
+// The long s (U+017F) and the Kelvin sign (U+212A) are read as s and k in command names, flags and folder names,
+// as the Python engine's case-insensitive matching does.
+const LONG_S_KELVIN_RE = /[ſK]/g;
+function foldLongS(c) { return c === 'ſ' ? 's' : 'k'; }
+
 function analyze(cmd, depth = 0, known = null, requoted = false, rc = 0) {
-  const text = String(cmd);
+  const text = String(cmd).replace(LONG_S_KELVIN_RE, foldLongS);
   if (text.length > MAX_CHARS) return ENABLED === null || ENABLED.size > 0 ? OVERFLOW : null;
   // The same command with the quotes of its substitutions escaped (see requoteSubstitutions), read at the same depth.
   if (!requoted && text.includes('$(') && text.includes('"')) {
