@@ -227,7 +227,8 @@ function startFailureMessage(command, err) {
  * @param {object} [options] - Options (apiKey, stage, verbose, localOnly, shadow, agent)
  */
 function startMcpShield(command, args, options = {}) {
-  const verbose = options.verbose || false;
+  // --verbose (options.verbose), ZN_VERBOSE=1 or DEBUG=zn*: the lines go to stderr only; stdout carries the MCP protocol.
+  const verbose = Boolean(options.verbose) || require('./verbose').isVerbose();
   const log = (...msg) => {
     if (verbose) {
       process.stderr.write(`[zn-shield] ${msg.join(' ')}\n`);

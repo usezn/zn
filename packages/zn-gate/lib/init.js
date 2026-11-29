@@ -81,6 +81,20 @@ function isShieldedCommand(cmd, args) {
   return /\bzn-gate\b|\bzn-mcp\b/.test(joined) || (args || []).includes('shield');
 }
 
+/**
+ * For a server already wrapped with `shield --shadow`: the same argv without that flag, when this run enforces.
+ * Returns null when nothing changes (not a shield wrapper, no --shadow before the `--`, or this run is --shadow).
+ */
+function enforceArgv(argv, options) {
+  if (options.shadow) return null;
+  const dd = argv.indexOf('--');
+  const end = dd === -1 ? argv.length : dd;
+  const shieldAt = argv.indexOf('shield');
+  if (shieldAt === -1 || shieldAt >= end) return null;
+  const out = argv.filter((a, i) => !(i > shieldAt && i < end && a === '--shadow'));
+  return out.length === argv.length ? null : out;
+}
+
 function shieldArgv(originalArgv, options) {
   const argv = ['-y', 'zn-gate', 'shield'];
   if (options.shadow) argv.push('--shadow');
@@ -105,15 +119,22 @@ const mcpServersJson = {
     const json = parseConfigJson(raw, env.filePath);
     const srvs = json[env.key || 'mcpServers'] || {};
     let modified = false;
+    let switched = 0;
+    let wrapped = 0;
     for (const cfg of Object.values(srvs)) {
       if (!cfg || !cfg.command) continue; // remote/url servers: nothing to wrap
       const args = cfg.args || [];
-      if (isShieldedCommand(cfg.command, args)) continue;
+      if (isShieldedCommand(cfg.command, args)) {
+        const enforce = Array.isArray(cfg.args) ? enforceArgv(cfg.args, options) : null;
+        if (enforce) { cfg.args = enforce; modified = true; switched++; }
+        continue;
+      }
       cfg.args = shieldArgv([cfg.command, ...args], options);
       cfg.command = 'npx';
       modified = true;
+      wrapped++;
     }
-    return { modified, content: JSON.stringify(json, null, 2) + '\n', manual: [] };
+    return { modified, content: JSON.stringify(json, null, 2) + '\n', manual: [], switched, wrapped };
   },
 };
 
@@ -138,13 +159,20 @@ const opencodeJson = {
     const json = parseStrictJson(raw, env.filePath);
     const srvs = json.mcp || {};
     let modified = false;
+    let switched = 0;
+    let wrapped = 0;
     for (const cfg of Object.values(srvs)) {
       if (!cfg || cfg.type !== 'local' || !Array.isArray(cfg.command) || cfg.command.length === 0) continue;
-      if (isShieldedCommand(cfg.command[0], cfg.command.slice(1))) continue;
+      if (isShieldedCommand(cfg.command[0], cfg.command.slice(1))) {
+        const enforce = enforceArgv(cfg.command, options);
+        if (enforce) { cfg.command = enforce; modified = true; switched++; }
+        continue;
+      }
       cfg.command = ['npx', ...shieldArgv(cfg.command, options)];
       modified = true;
+      wrapped++;
     }
-    return { modified, content: JSON.stringify(json, null, 2) + '\n', manual: [] };
+    return { modified, content: JSON.stringify(json, null, 2) + '\n', manual: [], switched, wrapped };
   },
 };
 
@@ -271,6 +299,8 @@ const codexToml = {
     const { lines, servers } = scanCodexToml(raw);
     const manual = [];
     let modified = false;
+    let switched = 0;
+    let wrapped = 0;
     // Process bottom-up so inserted lines don't shift later indices.
     for (const s of [...servers].sort((a, b) => b.headerLine - a.headerLine)) {
       if (!s.command) continue; // streamable-HTTP (url) servers: nothing to wrap
@@ -279,15 +309,24 @@ const codexToml = {
         continue;
       }
       const args = s.args || [];
-      if (isShieldedCommand(s.command, args)) continue;
+      if (isShieldedCommand(s.command, args)) {
+        const enforce = s.argsLine >= 0 ? enforceArgv(args, options) : null;
+        if (enforce) {
+          lines[s.argsLine] = `args = [${enforce.map(tomlStr).join(', ')}]`;
+          modified = true;
+          switched++;
+        }
+        continue;
+      }
       const newArgs = shieldArgv([s.command, ...args], options);
       lines[s.commandLine] = `command = ${tomlStr('npx')}`;
       const argsLine = `args = [${newArgs.map(tomlStr).join(', ')}]`;
       if (s.argsLine >= 0) lines[s.argsLine] = argsLine;
       else lines.splice(s.commandLine + 1, 0, argsLine);
       modified = true;
+      wrapped++;
     }
-    return { modified, content: lines.join(eol), manual };
+    return { modified, content: lines.join(eol), manual, switched, wrapped };
   },
 };
 
@@ -665,12 +704,16 @@ function configureEnvironments(options = {}) {
     try {
       const text = fs.readFileSync(env.filePath, 'utf8');
       const bom = text.charCodeAt(0) === 0xFEFF; // kept: the file is written back with the same first bytes
-      const { modified, content, manual } = adapterFor(env).shield(bom ? text.slice(1) : text, env, options);
+      const { modified, content, manual, switched = 0, wrapped = 0 } = adapterFor(env).shield(bom ? text.slice(1) : text, env, options);
 
       let backup;
-      if (modified && !options.dryRun) {
+      // Only switching shadow wrappers to enforce: no new backup, so `init --revert` still restores the file as it was
+      // before zn-gate wrapped it (the backup made by the first wrap).
+      if (modified && !options.dryRun && !(switched > 0 && wrapped === 0 && latestBackup(path.join(resolved.dir, path.basename(env.filePath)), env.scope))) {
         backup = path.join(resolved.dir, `${path.basename(env.filePath)}.bak.${Date.now()}`);
         createBackup(resolved.target, backup);
+      }
+      if (modified && !options.dryRun) {
         atomicWrite(resolved.target, (bom ? '﻿' : '') + content);
       }
 
@@ -680,6 +723,7 @@ function configureEnvironments(options = {}) {
           status: options.dryRun ? 'would_shield' : 'shielded',
           serversCount: env.serverCount,
           shadow: Boolean(options.shadow),
+          ...(switched ? { switchedToEnforce: switched } : {}),
           ...(backup ? { backup } : {}),
           ...(manual.length ? { manual } : {}),
         });

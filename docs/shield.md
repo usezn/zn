@@ -82,7 +82,7 @@ Review what the shield found with:
 npx -y zn-gate evidence --tail 20
 ```
 
-When the log looks right, run `init --wrap-mcp` (or remove `--shadow` from the command) to enforce.
+When the log looks right, run `init --wrap-mcp`: it removes `--shadow` from the servers already wrapped in shadow mode and reports how many it switched to enforce (the backup made by the first wrap is kept, so `init --revert` still restores your original files). For a server you wrapped by hand, remove `--shadow` from the command.
 
 ## Tool pinning
 

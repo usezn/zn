@@ -1413,7 +1413,12 @@ async function main() {
     } else if (args[i] === '--local-only') {
       options.localOnly = true;
     } else if (args[i] === '--verbose') {
-      process.env.ZN_VERBOSE = '1';
+      // After the `--` of a shield command the word belongs to the wrapped server.
+      const dd = args.indexOf('--');
+      if (!(['shield', 'mcp-shield', 'wrap'].includes(args[0]) && dd !== -1 && i > dd)) {
+        options.verbose = true;
+        process.env.ZN_VERBOSE = '1';
+      }
     }
   }
 
@@ -1451,7 +1456,7 @@ ${ruleLine(process.env, 60)}\n`);
 
     for (const act of actions) {
       const mark = act.status === 'error' ? sym(process.env, '✖', col.red) : act.status === 'manual_required' || act.status === 'skipped_unsafe' ? sym(process.env, '!', col.yellow) : sym(process.env, '✔', col.green);
-      process.stdout.write(`  ${mark}${act.env.padEnd(20)} [${act.status}] ${act.serversCount ? act.serversCount + ' servers' : ''}${act.shadow ? ' (shadow mode)' : ''}\n`);
+      process.stdout.write(`  ${mark}${act.env.padEnd(20)} [${act.status}] ${act.serversCount ? act.serversCount + ' servers' : ''}${act.shadow ? ' (shadow mode)' : ''}${act.switchedToEnforce ? ` (${act.switchedToEnforce} switched from shadow to enforce)` : ''}\n`);
       if (act.backup) {
         process.stdout.write(`    ${sym(process.env, '↳', col.gray)}${col.gray('backup: ' + act.backup)}\n`);
       }
