@@ -228,6 +228,8 @@ impl Default for SecurityConfig {
                 "http://localhost:9090".to_string(),
                 "http://127.0.0.1:5173".to_string(),
                 "http://127.0.0.1:9090".to_string(),
+                "http://[::1]:5173".to_string(),
+                "http://[::1]:9090".to_string(),
             ],
             rate_limit_enabled: true,
             rate_limit_per_minute: default_rate_limit(),

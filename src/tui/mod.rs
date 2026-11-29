@@ -119,6 +119,13 @@ fn first_reply_problem(status: u16, api_url: &str) -> Option<String> {
     }
 }
 
+/// Address of the gateway. It is the IPv4 loopback literal, the gateway's
+/// default bind address, so the API key is never sent to whatever else listens
+/// on the same port of `localhost` (which can resolve to `::1`).
+fn gateway_url(port: u16) -> String {
+    format!("http://127.0.0.1:{port}")
+}
+
 /// What to tell the user when nothing answers at the address.
 fn unreachable_problem(api_url: &str) -> String {
     format!(
@@ -146,7 +153,7 @@ impl TuiApp {
             "X-API-Key",
             api_key_header(&resolved_key).map_err(|m| anyhow::anyhow!(m))?,
         );
-        let api_url = format!("http://localhost:{}", port.unwrap_or(DEFAULT_PORT));
+        let api_url = gateway_url(port.unwrap_or(DEFAULT_PORT));
 
         let client = Client::builder()
             .default_headers(headers)
@@ -487,6 +494,12 @@ fn ui(f: &mut ratatui::Frame, app: &TuiApp) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dashboard_talks_to_the_loopback_literal_not_localhost() {
+        assert_eq!(gateway_url(9090), "http://127.0.0.1:9090");
+        assert!(!gateway_url(1234).contains("localhost"));
+    }
 
     fn log(status: &str, ts: &str, score: Option<f32>) -> ApiLogEntry {
         ApiLogEntry {

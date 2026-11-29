@@ -234,17 +234,19 @@ async fn main() -> Result<()> {
             ShieldAction::Scan => {
                 let results = shield::McpShield::scan_local_exposure();
                 if results.is_empty() {
-                    log::success("No exposed MCP services detected on 0.0.0.0. Secure!")?;
+                    log::success("Nothing is listening on the common MCP ports on this machine.")?;
                 } else {
                     for res in results {
                         log::warning(format!(
-                            "EXPOSED SERVICE: Port {} ({}) - Potential Vulnerability!",
-                            res.port, res.service
+                            "LISTENING: Port {} ({}) on {}",
+                            res.port,
+                            res.service,
+                            res.addresses.join(", ")
                         ))?;
                     }
                     note(
                         "Shield",
-                        "Recommendation: Bind services to 127.0.0.1 instead of 0.0.0.0",
+                        "This scan only sees that something listens on the loopback address. It cannot tell whether the service is also reachable from other machines. Check that each one binds to 127.0.0.1 or ::1 and not to 0.0.0.0 or ::.",
                     )?;
                 }
                 return Ok(());
@@ -2200,11 +2202,22 @@ fn build_cors_layer(allowed_origins: &[String]) -> CorsLayer {
             "http://localhost:9090".parse().unwrap(),
             "http://127.0.0.1:5173".parse().unwrap(),
             "http://127.0.0.1:9090".parse().unwrap(),
+            "http://[::1]:5173".parse().unwrap(),
+            "http://[::1]:9090".parse().unwrap(),
         ]
     } else {
         allowed_origins
             .iter()
-            .filter_map(|o| o.parse().ok())
+            .filter_map(|o| match o.parse() {
+                Ok(value) => Some(value),
+                Err(_) => {
+                    tracing::warn!(
+                        "Ignoring CORS origin {:?}: it is not a valid header value",
+                        o
+                    );
+                    None
+                }
+            })
             .collect()
     };
 

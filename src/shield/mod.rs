@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::net::{SocketAddr, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
 use std::time::Duration;
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -7,34 +7,55 @@ pub struct ScanResult {
     pub port: u16,
     pub is_open: bool,
     pub service: String,
-    pub vulnerable: bool,
+    /// Loopback addresses (`127.0.0.1`, `[::1]`) that accepted a connection.
+    pub addresses: Vec<String>,
 }
 
 pub struct McpShield;
 
-impl McpShield {
-    /// Scan for common MCP ports exposed on 0.0.0.0
-    pub fn scan_local_exposure() -> Vec<ScanResult> {
-        let common_ports = [3000, 8000, 8080, 9090, 50051];
-        let mut results = Vec::new();
+/// Ports commonly used by MCP and web services.
+const COMMON_PORTS: [u16; 5] = [3000, 8000, 8080, 9090, 50051];
 
-        for port in common_ports {
-            let addr = format!("0.0.0.0:{}", port);
-            let socket_addr: SocketAddr = addr.parse().unwrap();
+/// Loopback addresses probed for each port, IPv4 and IPv6.
+const LOOPBACK_HOSTS: [IpAddr; 2] = [
+    IpAddr::V4(Ipv4Addr::LOCALHOST),
+    IpAddr::V6(Ipv6Addr::LOCALHOST),
+];
 
-            let is_open =
-                TcpStream::connect_timeout(&socket_addr, Duration::from_millis(50)).is_ok();
+fn probe(ip: IpAddr, port: u16) -> bool {
+    TcpStream::connect_timeout(&SocketAddr::new(ip, port), Duration::from_millis(50)).is_ok()
+}
 
-            if is_open {
-                results.push(ScanResult {
-                    port,
-                    is_open: true,
-                    service: "Potential MCP/Web".to_string(),
-                    vulnerable: true,
-                });
-            }
+fn scan_ports(ports: &[u16]) -> Vec<ScanResult> {
+    let mut results = Vec::new();
+    for &port in ports {
+        let addresses: Vec<String> = LOOPBACK_HOSTS
+            .iter()
+            .filter(|ip| probe(**ip, port))
+            .map(|ip| match ip {
+                IpAddr::V4(v4) => v4.to_string(),
+                IpAddr::V6(v6) => format!("[{v6}]"),
+            })
+            .collect();
+        if !addresses.is_empty() {
+            results.push(ScanResult {
+                port,
+                is_open: true,
+                service: "Potential MCP/Web".to_string(),
+                addresses,
+            });
         }
-        results
+    }
+    results
+}
+
+impl McpShield {
+    /// Find common MCP ports with a listener, probing `127.0.0.1` and `::1`.
+    /// A listener on a wildcard address answers on loopback too, but a probe
+    /// from the same machine cannot tell it from a loopback-only one, so the
+    /// result says "listening", not "exposed".
+    pub fn scan_local_exposure() -> Vec<ScanResult> {
+        scan_ports(&COMMON_PORTS)
     }
 
     /// Check if a WebSocket origin is allowed
@@ -205,6 +226,38 @@ mod origin_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::net::TcpListener;
+
+    #[test]
+    fn scan_finds_ipv4_loopback_listener() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let r = scan_ports(&[port]);
+        assert_eq!(r.len(), 1);
+        assert_eq!(r[0].port, port);
+        assert!(r[0].addresses.contains(&"127.0.0.1".to_string()));
+    }
+
+    #[test]
+    fn scan_finds_ipv6_only_listener() {
+        // Skip on hosts without an IPv6 loopback.
+        let Ok(l) = TcpListener::bind("[::1]:0") else {
+            return;
+        };
+        let port = l.local_addr().unwrap().port();
+        let r = scan_ports(&[port]);
+        assert_eq!(r.len(), 1);
+        assert_eq!(r[0].addresses, vec!["[::1]".to_string()]);
+    }
+
+    #[test]
+    fn scan_ignores_closed_port() {
+        let port = {
+            let l = TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap().port()
+        };
+        assert!(scan_ports(&[port]).is_empty());
+    }
 
     #[test]
     fn default_origins_allow_only_localhost() {
@@ -247,7 +300,7 @@ mod tests {
         let known = [3000u16, 8000, 8080, 9090, 50051];
         for r in McpShield::scan_local_exposure() {
             assert!(known.contains(&r.port));
-            assert!(r.is_open && r.vulnerable);
+            assert!(r.is_open && !r.addresses.is_empty());
             assert!(!r.service.is_empty());
         }
     }
@@ -258,7 +311,7 @@ mod tests {
             port: 8080,
             is_open: true,
             service: "Potential MCP/Web".to_string(),
-            vulnerable: true,
+            addresses: vec!["127.0.0.1".to_string()],
         };
         let v: serde_json::Value = serde_json::to_value(&r).unwrap();
         assert_eq!(v["port"], 8080);
