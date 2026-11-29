@@ -1,0 +1,47 @@
+'use strict';
+
+// Windows spellings of a drive path, mapped to the drive form before a policy classifies it.
+// Git Bash (/c/...), Cygwin (/cygdrive/c/...), WSL (/mnt/c/...), a doubled slash (//c/...), the
+// extended-length and device prefixes (\\?\C:\..., \\.\C:\...), the UNC administrative share (\\localhost\c$\...)
+// all name the same place as C:\... . Python's zn_gate/win_path.py applies the same mapping (keep them in step).
+
+// Maps one spelling to `X:` plus the rest. unresolved is true for a device or volume path that does not name a drive
+// (\\?\Volume{...}\, \\.\PhysicalDrive0): what it names cannot be read from the text, so a caller must refuse it.
+// One or two separators: a shell that unquotes the word first (cat \\?\C:\..., rm \\localhost\c$\...) may leave one.
+const DEVICE_RE = /^[\\/]{1,2}[?.][\\/]/;
+const DEVICE_DRIVE_RE = /^[\\/]{1,2}[?.][\\/](?:UNC[\\/](?:localhost|127\.0\.0\.1)[\\/]([A-Za-z])\$|([A-Za-z]:))(?=[\\/]|$)/i;
+const ADMIN_SHARE_RE = /^[\\/]{1,2}(?:localhost|127\.0\.0\.1)[\\/]([A-Za-z])\$(?=[\\/]|$)/i;
+const DOUBLE_LETTER_RE = /^[\\/]{2}([A-Za-z])(?=[\\/]|$)/;
+const MOUNT_RE = /^[\\/](?:cygdrive|mnt)[\\/]([A-Za-z])(?=[\\/]|$)/i;
+const MSYS_RE = /^[\\/]([A-Za-z])(?=[\\/]|$)/;
+
+function normalizeWin32Spelling(text) {
+  if (typeof text !== 'string' || !text) return { text, unresolved: false };
+  if (DEVICE_RE.test(text)) {
+    const m = DEVICE_DRIVE_RE.exec(text);
+    if (!m) return { text, unresolved: true };
+    const letter = m[1] ? m[1] + ':' : m[2];
+    return { text: letter + text.slice(m[0].length), unresolved: false };
+  }
+  for (const re of [ADMIN_SHARE_RE, DOUBLE_LETTER_RE, MOUNT_RE, MSYS_RE]) {
+    const m = re.exec(text);
+    if (m) return { text: m[1] + ':' + text.slice(m[0].length), unresolved: false };
+  }
+  return { text, unresolved: false };
+}
+
+// The segments after the drive lose their stream suffix (`dir::$INDEX_ALLOCATION`, `file:stream`) and the trailing
+// dots and spaces Windows drops from a name. A name made only of dots is kept.
+function dropStreamsAndDots(text) {
+  const parts = String(text).split(/([\\/]+)/);
+  return parts.map((seg, i) => {
+    if (i % 2 === 1 || /^[A-Za-z]:$/.test(seg)) return seg;
+    let s = seg;
+    if (i === 0 && /^[A-Za-z]:/.test(s)) s = s.slice(0, 2) + s.slice(2).replace(/:.*$/, '');
+    else s = s.replace(/:.*$/, '');
+    if (/^\.*$/.test(s)) return s;
+    return s.replace(/[. ]+$/, '');
+  }).join('');
+}
+
+module.exports = { normalizeWin32Spelling, dropStreamsAndDots };

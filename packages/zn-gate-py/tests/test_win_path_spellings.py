@@ -1,0 +1,144 @@
+"""Windows spellings of the zn folder (~/.zn), of the System32 folder and of a key file are refused in the same way as the
+canonical drive form. Mirrors packages/zn-gate/test/policy_win32_spellings.test.js. Static checks only: each spelling is
+a string given to the evaluators; nothing is run and no real path is read."""
+
+import pytest
+
+from zn_gate.destructive import check_command, _dangerous_path
+from zn_gate.rules import evaluate
+from zn_gate.win_path import drop_streams_and_dots, normalize_win32_spelling, normalize_win32_text
+
+ZN_FILE_FORMS = [
+    "C:\\Users\\x\\.zn\\config.json",
+    "C:/Users/x/.zn/config.json",
+    "c:\\users\\x\\.zn\\config.json",
+    "C:\\USERS\\X\\.ZN\\CONFIG.JSON",
+    "/c/Users/x/.zn/config.json",
+    "/C/Users/x/.zn/config.json",
+    "/cygdrive/c/Users/x/.zn/config.json",
+    "/cygdrive/C/Users/x/.zn/config.json",
+    "//c/Users/x/.zn/config.json",
+    "/mnt/c/Users/x/.zn/config.json",
+    "\\\\?\\C:\\Users\\x\\.zn\\config.json",
+    "\\\\?\\UNC\\localhost\\c$\\Users\\x\\.zn\\config.json",
+    "\\\\localhost\\c$\\Users\\x\\.zn\\config.json",
+    "\\\\127.0.0.1\\C$\\Users\\x\\.zn\\config.json",
+    "C:\\Users\\x\\.zn\\config.json::$DATA",
+    "C:\\Users\\x\\.zn\\config.json.",
+    "C:\\Users\\x\\.zn.\\config.json",
+    "C:\\Users\\x\\proj\\..\\.zn\\config.json",
+    "C:\\Users\\x\\.zn\\",
+    "C:\\Users\\x\\.zn",
+    "/c/Users/x/.zn",
+]
+
+SYSTEM32_FORMS = [
+    "C:\\Windows\\System32",
+    "c:\\windows\\system32",
+    "C:/Windows/System32",
+    "C:\\WINDOWS\\system32\\",
+    "/c/Windows/System32",
+    "/C/Windows/System32",
+    "/cygdrive/c/Windows/System32",
+    "/mnt/c/Windows/System32",
+    "//c/Windows/System32",
+    "\\\\?\\C:\\Windows\\System32",
+    "\\\\?\\UNC\\localhost\\c$\\Windows\\System32",
+    "\\\\localhost\\c$\\Windows\\System32",
+    "C:\\Windows\\System32::$DATA",
+    "C:\\Windows\\System32.",
+]
+
+
+def blocked(text):
+    return evaluate(text).verdict == "block"
+
+
+def rm_blocked(cmd):
+    return check_command(cmd).verdict == "block"
+
+
+@pytest.mark.parametrize(
+    "text,want",
+    [
+        ("/c/Users/x", "c:/Users/x"),
+        ("/C/Users/x", "C:/Users/x"),
+        ("/cygdrive/c/Users/x", "c:/Users/x"),
+        ("/mnt/c/Users/x", "c:/Users/x"),
+        ("//c/Users/x", "c:/Users/x"),
+        ("\\\\?\\C:\\Users\\x", "C:\\Users\\x"),
+        ("\\\\?\\UNC\\localhost\\c$\\Users\\x", "c:\\Users\\x"),
+        ("\\\\localhost\\c$\\Users\\x", "c:\\Users\\x"),
+        ("\\\\127.0.0.1\\C$\\Users\\x", "C:\\Users\\x"),
+        ("C:\\Users\\x", "C:\\Users\\x"),
+        ("proj/.env", "proj/.env"),
+        ("/usr/bin/env", "/usr/bin/env"),
+    ],
+)
+def test_normalize_maps_each_spelling_to_the_drive_form(text, want):
+    assert normalize_win32_spelling(text) == (want, False)
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["\\\\?\\Volume{0d1e2f3a-1111-2222-3333-444455556666}\\.zn\\config.json", "\\\\.\\PhysicalDrive0"],
+)
+def test_device_path_without_a_drive_is_unresolved(text):
+    assert normalize_win32_spelling(text)[1] is True
+
+
+def test_drop_streams_and_dots_after_the_drive():
+    assert drop_streams_and_dots("c:/Windows/System32::$DATA") == "c:/Windows/System32"
+    assert drop_streams_and_dots("C:\\Windows\\System32.") == "C:\\Windows\\System32"
+    assert drop_streams_and_dots("C:\\Users\\x\\.zn\\config.json ") == "C:\\Users\\x\\.zn\\config.json"
+    assert drop_streams_and_dots("proj/build.") == "proj/build."
+
+
+@pytest.mark.parametrize("text", ZN_FILE_FORMS)
+def test_every_zn_folder_spelling_is_refused_as_text(text):
+    assert blocked("cat " + text), text
+    assert blocked("Read " + text), text
+
+
+@pytest.mark.parametrize("text", [t for t in ZN_FILE_FORMS if not t.endswith(("::$DATA", ".", " "))])
+def test_every_zn_folder_spelling_is_refused_for_rm(text):
+    # The shell command goes through the text rule and the destructive check; either one refuses it.
+    cmd = "rm -rf " + text
+    assert blocked(cmd) or rm_blocked(cmd), text
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["cat ~/.zn/config.json", "cat $HOME/.zn/config.json", "cat $ZN_HOME/vault.json", "type %ZN_HOME%\\vault.json",
+     "cat %USERPROFILE%\\.zn\\config.json", "cat $env:USERPROFILE\\.zn\\config.json"],
+)
+def test_zn_folder_through_variables_is_refused(text):
+    assert blocked(text), text
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["cat ./.zn/notes.txt", "cat C:\\Users\\x\\proj\\.zn-notes\\a.txt", "cat ~/.znotes/a.txt"],
+)
+def test_project_and_similar_names_are_not_refused_as_the_zn_folder(text):
+    assert not blocked(text), text
+
+
+@pytest.mark.parametrize("text", SYSTEM32_FORMS)
+def test_system32_folder_is_refused_for_rm_rf_in_every_spelling(text):
+    assert rm_blocked("rm -rf " + text), text
+
+
+def test_system32_hosts_spellings_do_not_change_the_rm_decision_for_project_folders():
+    assert not rm_blocked("rm -rf /c/Users/x/proj/build")
+    assert not rm_blocked("rm -rf \\\\localhost\\c$\\Users\\x\\proj\\dist")
+
+
+def test_device_path_without_a_drive_is_refused_for_rm():
+    assert _dangerous_path("\\\\.\\PhysicalDrive0") == "root"
+    assert _dangerous_path("\\\\?\\Volume{0d1e}\\build") == "root"
+
+
+def test_text_normalizer_rewrites_word_start_spellings_only():
+    assert normalize_win32_text("cat /c/Users/x/.zn") == "cat c:/Users/x/.zn"
+    assert normalize_win32_text("proj/c/Users/x") == "proj/c/Users/x"

@@ -1,0 +1,99 @@
+"""Windows spellings of a drive path, mapped to the drive form before a rule classifies them.
+
+Git Bash (/c/...), Cygwin (/cygdrive/c/...), WSL (/mnt/c/...), a doubled slash (//c/...), the extended-length and
+device prefixes (\\\\?\\C:\\..., \\\\.\\C:\\...) and the UNC administrative share (\\\\localhost\\c$\\...) name the same
+place as C:\\... . The Node gate maps them the same way in lib/win-path.js; keep the two in step.
+"""
+
+from __future__ import annotations
+
+import re
+from typing import Tuple
+
+# One or two separators: a shell that unquotes a word first may leave one.
+_DEVICE_RE = re.compile(r"^[\\/]{1,2}[?.][\\/]")
+_DEVICE_DRIVE_RE = re.compile(
+    r"^[\\/]{1,2}[?.][\\/](?:UNC[\\/](?:localhost|127\.0\.0\.1)[\\/]([A-Za-z])\$|([A-Za-z]:))(?=[\\/]|$)",
+    re.IGNORECASE,
+)
+_ADMIN_SHARE_RE = re.compile(r"^[\\/]{1,2}(?:localhost|127\.0\.0\.1)[\\/]([A-Za-z])\$(?=[\\/]|$)", re.IGNORECASE)
+_DOUBLE_LETTER_RE = re.compile(r"^[\\/]{2}([A-Za-z])(?=[\\/]|$)")
+_MOUNT_RE = re.compile(r"^[\\/](?:cygdrive|mnt)[\\/]([A-Za-z])(?=[\\/]|$)", re.IGNORECASE)
+_MSYS_RE = re.compile(r"^[\\/]([A-Za-z])(?=[\\/]|$)")
+
+
+def normalize_win32_spelling(text: str) -> Tuple[str, bool]:
+    """Map one spelling to `X:` plus the rest. unresolved is True for a device or volume path that names no drive
+    (\\\\?\\Volume{...}\\, \\\\.\\PhysicalDrive0): what it names cannot be read from the text, so the caller refuses it."""
+    if not text:
+        return text, False
+    if _DEVICE_RE.match(text):
+        m = _DEVICE_DRIVE_RE.match(text)
+        if not m:
+            return text, True
+        letter = (m.group(1) + ":") if m.group(1) else m.group(2)
+        return letter + text[m.end():], False
+    for pattern in (_ADMIN_SHARE_RE, _DOUBLE_LETTER_RE, _MOUNT_RE, _MSYS_RE):
+        m = pattern.match(text)
+        if m:
+            return m.group(1) + ":" + text[m.end():], False
+    return text, False
+
+
+_DRIVE_RE = re.compile(r"^[A-Za-z]:")
+
+
+def drop_streams_and_dots(text: str) -> str:
+    """For a drive path: the segments after the drive lose their stream suffix (`dir::$INDEX_ALLOCATION`) and the
+    trailing dots and spaces Windows drops from a name. Other text is returned as it is."""
+    if not _DRIVE_RE.match(text):
+        return text
+    parts = re.split(r"([\\/]+)", text)
+    out = []
+    for i, seg in enumerate(parts):
+        if i % 2 == 1 or re.fullmatch(r"[A-Za-z]:", seg):
+            out.append(seg)
+            continue
+        if i == 0:
+            s = seg[:2] + re.sub(r":.*$", "", seg[2:])
+        else:
+            s = re.sub(r":.*$", "", seg)
+        if re.fullmatch(r"\.*", s):
+            out.append(s)
+        else:
+            out.append(re.sub(r"[. ]+$", "", s))
+    return "".join(out)
+
+
+# A spelling inside a text (a command, a tool argument): the same mapping at each word that starts a path.
+_TEXT_DEVICE_DRIVE_RE = re.compile(
+    r"(?<![^\s\"'`=(\[@,])[\\/]{1,2}[?.][\\/](?:UNC[\\/](?:localhost|127\.0\.0\.1)[\\/]([A-Za-z])\$|([A-Za-z]:))(?=[\\/]|$|[\s\"'])",
+    re.IGNORECASE,
+)
+_TEXT_ADMIN_RE = re.compile(
+    r"(?<![^\s\"'`=(\[@,])[\\/]{1,2}(?:localhost|127\.0\.0\.1)[\\/]([A-Za-z])\$(?=[\\/]|$|[\s\"'])",
+    re.IGNORECASE,
+)
+_TEXT_LETTER_RE = re.compile(
+    r"(?<![^\s\"'`=(\[@,])[\\/]{1,2}(?:cygdrive[\\/]|mnt[\\/])?([A-Za-z])(?=[\\/])",
+    re.IGNORECASE,
+)
+
+
+_TEXT_DOT_SEG_RE = re.compile(r"(?<=[\\/])\.(?=[\\/])")
+# Anchored at a word start, so each word is scanned once (an unanchored name run is quadratic on a long word).
+_TEXT_DOTDOT_RE = re.compile(r"(?<![^\s\"'`\\/])[^\\/\s\"'`]+[\\/]\.\.(?=[\\/])")
+_TEXT_REPEATED_SEP_RE = re.compile(r"[\\/]{2,}")
+_TEXT_TRAILING_DOT_ZN_RE = re.compile(r"(?<=[\\/])\.zn\.+(?=[\\/]|$|[\s\"'`])", re.IGNORECASE)
+
+
+def normalize_win32_text(text: str) -> str:
+    """Every spelling in a text rewritten to the drive form, for the rules that match text as written: the drive
+    letters, the `.` and `name\\..` segments resolved, and the trailing dots Windows drops from a `.zn` folder name."""
+    text = _TEXT_DEVICE_DRIVE_RE.sub(lambda m: (m.group(1) + ":") if m.group(1) else m.group(2), text)
+    text = _TEXT_ADMIN_RE.sub(lambda m: m.group(1) + ":", text)
+    text = _TEXT_LETTER_RE.sub(lambda m: m.group(1) + ":", text)
+    text = _TEXT_DOTDOT_RE.sub("", text)
+    text = _TEXT_DOT_SEG_RE.sub("", text)
+    text = _TEXT_REPEATED_SEP_RE.sub(lambda m: m.group(0)[0], text)
+    return _TEXT_TRAILING_DOT_ZN_RE.sub(".zn", text)
