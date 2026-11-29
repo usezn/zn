@@ -1,0 +1,108 @@
+'use strict';
+
+process.env.ZN_STATS = 'off';
+
+// A tool output nested thousands of levels deep used to overflow the stack when the hook printed its answer
+// (exit 2, the output already in the conversation). Now what is nested deeper than MAX_OUTPUT_NEST_DEPTH is
+// replaced by a fixed notice, and an answer that still cannot be printed becomes the same notice.
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+
+const { getAdapter } = require('../lib/agents');
+const runner = require('../lib/hooks/runner');
+const { MAX_OUTPUT_NEST_DEPTH } = require('../lib/nest-limits');
+const fakeEngine = require('./helpers/fake_engine');
+const { createFakeVault } = require('./helpers/fake_vault');
+
+const KEY = 'AKIAZZZZEXAMPLE00000'; // fictitious
+const NOTICE = /nested too deeply/;
+
+// Built as text, never as an object: a value this deep cannot be handed to JSON.stringify.
+function nestedText(depth, leaf) {
+  return '{"a":'.repeat(depth) + JSON.stringify(leaf) + '}'.repeat(depth);
+}
+function postEventText(depth) {
+  return '{"session_id":"s","cwd":"/","hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":"cat f"},"tool_response":' +
+    nestedText(depth, 'export AWS_ACCESS_KEY_ID=' + KEY) + '}';
+}
+
+async function viaMain(text) {
+  const out = [];
+  const err = [];
+  const w = process.stdout.write;
+  const we = process.stderr.write;
+  const code = process.exitCode;
+  process.stdout.write = (chunk) => { out.push(String(chunk)); return true; };
+  process.stderr.write = (chunk) => { err.push(String(chunk)); return true; };
+  let exit;
+  try {
+    process.exitCode = 0;
+    await runner.main(['claude-code'], async () => text);
+    exit = process.exitCode;
+  } finally {
+    process.stdout.write = w;
+    process.stderr.write = we;
+    process.exitCode = code;
+  }
+  return { out: out.join(''), err: err.join(''), exit };
+}
+
+test('a result nested 5,000 levels with a key at the leaf: exit 0, the notice in place of it, no key on stdout', async () => {
+  const r = await viaMain(postEventText(5000));
+  assert.equal(r.exit, 0, r.err);
+  assert.ok(!r.out.includes(KEY));
+  assert.match(r.out, NOTICE);
+  assert.ok(!/Maximum call stack/.test(r.err));
+  const parsed = JSON.parse(r.out.length < 100000 ? r.out : '{}');
+  assert.equal(parsed.hookSpecificOutput.hookEventName, 'PostToolUse');
+});
+
+test('a result nested 200 levels with a key at the leaf is redacted as before', async () => {
+  const r = await viaMain(postEventText(200));
+  assert.equal(r.exit, 0, r.err);
+  assert.ok(!r.out.includes(KEY));
+  assert.match(r.out, /__ZN_/);
+  assert.doesNotMatch(r.out, NOTICE);
+});
+
+test('the limit is exact: MAX_OUTPUT_NEST_DEPTH levels pass whole, one more is cut', () => {
+  const make = (n) => JSON.parse(nestedText(n, 'x')); // n levels of containers
+  const ok = runner.capNesting(make(MAX_OUTPUT_NEST_DEPTH));
+  assert.equal(ok.cut, 0);
+  const over = runner.capNesting(make(MAX_OUTPUT_NEST_DEPTH + 1));
+  assert.equal(over.cut, 1);
+  assert.equal(JSON.stringify(over.value).includes('nested too deeply'), true);
+});
+
+test('capNesting copes with arrays, __proto__ keys and a value a million levels deep', () => {
+  const arr = runner.capNesting([[['x']]], 2);
+  assert.deepEqual(arr.value[0][0], '[zn: output withheld because it is nested too deeply to check for secrets]');
+  const proto = runner.capNesting(JSON.parse('{"__proto__":{"b":{"c":1}}}'), 2);
+  assert.equal(proto.cut, 1);
+  assert.equal(Object.getPrototypeOf(proto.value), Object.prototype);
+  const root = [];
+  let cur = root;
+  for (let i = 0; i < 1000000; i += 1) { const n = []; cur.push(n); cur = n; }
+  cur.push('leaf');
+  const r = runner.capNesting(root);
+  assert.ok(r.cut >= 1);
+});
+
+test('the answer for a deep result is withheld even when the engine fails (fail closed shape is capped too)', async () => {
+  const broken = { ...fakeEngine, tokenize: async () => { throw new Error('boom'); }, tokenizeWith: async () => { throw new Error('boom'); } };
+  const deep = JSON.parse(postEventText(5000));
+  const r = await runner.handle(getAdapter('claude-code'), deep, { engine: broken, vault: createFakeVault(), failMode: 'closed' });
+  assert.equal(r.decision.decision, 'allow');
+  let leaks = false;
+  try { leaks = JSON.stringify(r.output).includes(KEY); } catch (e) { assert.fail('the answer cannot be printed: ' + e.message); }
+  assert.equal(leaks, false);
+});
+
+test('a tool call whose arguments nest 5,000 levels is still refused as nested too deeply', async () => {
+  const text = '{"session_id":"s","cwd":"/","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"ls","extra":' + nestedText(5000, 'x') + '}}';
+  const r = await viaMain(text);
+  assert.ok(!/Maximum call stack/.test(r.err + r.out));
+  assert.match(r.out + r.err, /nested too deeply/);
+  assert.ok(/"deny"/.test(r.out) || r.exit === 2);
+});

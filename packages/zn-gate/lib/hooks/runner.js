@@ -53,7 +53,7 @@ const { envFlag } = require('../env-flag');
 const { shQuote, SH_QUOTE_ESCAPE, portablePath } = require('../shell-quote');
 const { znCommand, winCommandText } = require('../zn-command');
 const { unsafeKind } = require('../safe-text');
-const { MAX_NEST_DEPTH } = require('../nest-limits');
+const { MAX_NEST_DEPTH, MAX_OUTPUT_NEST_DEPTH } = require('../nest-limits');
 
 const SECRET_SOURCES = new Set(['exact', 'pattern']);
 const POST_TOOLS = new Set(['read', 'bash', 'powershell', 'monitor', 'grep', 'lsp', 'webfetch', 'mcp', 'mcpresource']);
@@ -1580,6 +1580,54 @@ const POST_WITHHELD = '[zn: output withheld because it is too large to check for
 const POST_CAP_NOTE = 'zn: part of this output was withheld because it is too large to check for secrets in time. ' +
   'Next step: ask for a smaller output (a line range, grep, head or tail) instead of reading it all again.';
 
+// A tool output nested deeper than MAX_OUTPUT_NEST_DEPTH levels: what is below that level is replaced by this notice.
+// Walking (and printing) a JSON value thousands of levels deep overflows the stack, and a hook that crashes after the
+// tool ran cannot withhold anything, so the depth is cut before any recursive step touches the output.
+const POST_DEEP_WITHHELD = '[zn: output withheld because it is nested too deeply to check for secrets]';
+const POST_DEEP_NOTE = 'zn: part of this output was withheld because it is nested too deeply to check for secrets. ' +
+  'Next step: ask for a flatter output (a field, a line range, grep, head or tail) instead of reading it all again.';
+
+/**
+ * Copy of a JSON value whose containers are at most `max` levels deep: a value below that level is replaced by
+ * POST_DEEP_WITHHELD. Iterative, so a value nested a million levels deep cannot overflow the stack here. Returns
+ * {value, cut}: `cut` is how many values were replaced (0 means `value` is the input itself).
+ */
+function capNesting(value, max = MAX_OUTPUT_NEST_DEPTH) {
+  if (!value || typeof value !== 'object') return { value, cut: 0 };
+  // First pass, no copying: is anything deeper than `max`?
+  let deep = false;
+  const todo = [[value, 1]];
+  while (todo.length > 0 && !deep) {
+    const [v, depth] = todo.pop();
+    const kids = Array.isArray(v) ? v : Object.values(v);
+    for (const k of kids) {
+      if (!k || typeof k !== 'object') continue;
+      if (depth + 1 > max) { deep = true; break; }
+      todo.push([k, depth + 1]);
+    }
+  }
+  if (!deep) return { value, cut: 0 };
+  let cut = 0;
+  const root = Array.isArray(value) ? [] : {};
+  const work = [[value, root, 1]];
+  while (work.length > 0) {
+    const [src, dst, depth] = work.pop();
+    const put = (key, v) => {
+      let x = v;
+      if (v && typeof v === 'object') {
+        if (depth + 1 > max) { cut += 1; x = POST_DEEP_WITHHELD; } else {
+          x = Array.isArray(v) ? [] : {};
+          work.push([v, x, depth + 1]);
+        }
+      }
+      // defineProperty, so a key such as __proto__ stays an ordinary property
+      Object.defineProperty(dst, key, { value: x, enumerable: true, writable: true, configurable: true });
+    };
+    if (Array.isArray(src)) src.forEach((v, i) => put(i, v)); else for (const [k, v] of Object.entries(src)) put(k, v);
+  }
+  return { value: root, cut };
+}
+
 /** Milliseconds the post-tool check may take for this agent: its hook timeout minus POST_MARGIN_S (at least one second). */
 function postDeadlineMs(agentId) {
   let seconds = POST_DEFAULT_TIMEOUT_S;
@@ -1626,11 +1674,13 @@ async function decidePost(ev, d, agentId, opts = {}) {
   // invisible characters are removed in one linear pass, and what is left goes through the same
   // redaction as any other output.
   const rules = require('../rules');
+  // Nesting past MAX_OUTPUT_NEST_DEPTH is cut first: nothing below recurses on a value deeper than that.
+  const capped = capNesting(ev.output);
   const outputStrings = [];
-  await mapStrings(ev.output, async (s) => { outputStrings.push(s); return s; });
+  await mapStrings(capped.value, async (s) => { outputStrings.push(s); return s; });
   const invisible = rules.tooInvisible(outputStrings);
-  let output = ev.output;
-  if (invisible) output = await mapStrings(ev.output, async (s) => s.replace(INVISIBLE_CHARS_RE, ''));
+  let output = capped.value;
+  if (invisible) output = await mapStrings(capped.value, async (s) => s.replace(INVISIBLE_CHARS_RE, ''));
   let flagged = outputInstructionNote(ev.tool, outputStrings, opts, agentId);
 
   const ctx = await ctxFor(ev, d, agentId, 'assistant');
@@ -1638,7 +1688,7 @@ async function decidePost(ev, d, agentId, opts = {}) {
   const secretKinds = new Set();
   const seen = new Set(); // the different secret values met so far
   let locked = false;
-  let withheld = 0; // characters replaced by POST_WITHHELD
+  let withheld = capped.cut; // characters replaced by POST_WITHHELD, plus the values cut for nesting (one each)
   let stopped = false; // a limit was reached: the strings that follow are withheld too
   let abandoned = false; // the deadline passed while the engine or the vault was still working
   let scanCtx = null;
@@ -1714,6 +1764,9 @@ async function decidePost(ev, d, agentId, opts = {}) {
     return flagged ? { decision: 'allow', message: flagged.note, stats: { instructions: flagged.rule } } : { decision: 'allow' };
   }
   const total = [...types.values()].reduce((a, b) => a + b, 0);
+  // Only cut for nesting: the notice says so; anything withheld for size has the size notice (and then both apply).
+  const capNote = capped.cut > 0 && withheld === capped.cut ? POST_DEEP_NOTE
+    : capped.cut > 0 ? POST_CAP_NOTE + ' ' + POST_DEEP_NOTE : POST_CAP_NOTE;
   const summary = [...types.entries()].map(([t, n]) => t + (n > 1 ? ' x' + n : '')).join(', ');
   const redactedNote = 'zn: ' + total + ' secret value(s) in this output were replaced with __ZN_ tokens (' + summary + '). ' +
     (locked ? '__ZN_REDACTED_ markers cannot be restored, so do not retry to get the values. ' : 'Real values stay on this machine; use the tokens as they are.');
@@ -1721,7 +1774,7 @@ async function decidePost(ev, d, agentId, opts = {}) {
     decision: 'allow',
     stats: { redacted: total, detections: Object.fromEntries(types) },
     updatedOutput: updated,
-    message: total > 0 ? redactedNote + (withheld > 0 ? ' ' + POST_CAP_NOTE : '') : POST_CAP_NOTE,
+    message: total > 0 ? redactedNote + (withheld > 0 ? ' ' + capNote : '') : capNote,
     userMessage: locked ? lockedNotice() : undefined,
   };
   if (withheld > 0) out.stats.withheld = withheld;
@@ -1734,7 +1787,7 @@ async function decidePost(ev, d, agentId, opts = {}) {
     // The verdict stays a deny for the record; the replacement above is what the agent receives.
     out.decision = 'deny';
     out.message = 'zn: this output is mostly invisible characters, so zn removed them and did not pass the original on. ' +
-      (withheld > 0 ? 'Part of the text is too large to check for secrets, so zn withheld it. ' : '') +
+      (withheld > 0 ? 'Part of the text is too large (or nested too deeply) to check for secrets, so zn withheld it. ' : '') +
       (total > 0 ? redactedNote + ' ' : '') +
       'Next step: tell the user; do not try to read it again.' +
       (flagged ? ' ' + flagged.note : '');
@@ -2272,10 +2325,11 @@ function failDecision(ev, err, mode, agentId) {
 function failClosed(ev, err, msg) {
   if (ev && ev.event === 'post_tool' && ev.output !== undefined) {
     const withheld = '[zn: this output was hidden because zn could not check it for secrets (' + (err.code || 'error') + ')]';
+    // Cut the nesting first: this shape is recursive, and the output may be nested far deeper than a stack allows.
     const shape = (v) => (typeof v === 'string' ? withheld
       : Array.isArray(v) ? v.map(shape)
         : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, shape(x)])) : v);
-    return { decision: 'allow', updatedOutput: shape(ev.output), message: msg };
+    return { decision: 'allow', updatedOutput: shape(capNesting(ev.output).value), message: msg };
   }
   if (ev && ev.event === 'pre_tool') return { decision: 'deny', failClosed: true, message: msg };
   return { decision: 'deny', failClosed: true, message: msg, userMessage: msg };
@@ -2994,8 +3048,14 @@ async function handleEvent(args, state, readText) {
     closeVaultClient();
     if (res.output !== null && res.output !== undefined) {
       // After the deadline the engine or the vault may still be working: leave as soon as the answer is written.
-      if (res.decision && res.decision.abandoned) process.stdout.write(JSON.stringify(res.output), (err) => { if (err) state.stdoutFailed = true; else ackDone(state); process.exit(state.stdoutFailed ? failedWriteCode(state) : (process.exitCode || 0)); });
-      else process.stdout.write(JSON.stringify(res.output));
+      // Last resort: an answer too deep to print (RangeError) is replaced by the fixed notice, never passed on or left to crash.
+      let json;
+      try { json = JSON.stringify(res.output); } catch (err) {
+        if (!(err instanceof RangeError)) throw err;
+        return oversizeEvent(agentId, adapter, text, 'the answer is nested too deeply to print');
+      }
+      if (res.decision && res.decision.abandoned) process.stdout.write(json, (err) => { if (err) state.stdoutFailed = true; else ackDone(state); process.exit(state.stdoutFailed ? failedWriteCode(state) : (process.exitCode || 0)); });
+      else process.stdout.write(json);
     }
     // zn itself failed: Codex and ZCode also get their documented block code (2), with the reason on stderr.
     if (disarm && (agentId === 'codex' || agentId === 'zcode') && res.decision && res.decision.failClosed) {
@@ -3007,7 +3067,7 @@ async function handleEvent(args, state, readText) {
   }
 }
 
-module.exports = { readConfig, handle, main, failDecision, mapStrings, decidePre, decidePost, INVISIBLE_CHARS_RE, postDeadlineMs, POST_STDIN_CAP, POST_TOKEN_CAP, POST_SCAN_CAP, topLevelKeys, decidePrompt, decideExpansion, decideStop, hasPrivateKey, VAULT_CLIENT_FILES, applyHunks };
+module.exports = { readConfig, handle, main, failDecision, mapStrings, capNesting, decidePre, decidePost, INVISIBLE_CHARS_RE, postDeadlineMs, POST_STDIN_CAP, POST_TOKEN_CAP, POST_SCAN_CAP, topLevelKeys, decidePrompt, decideExpansion, decideStop, hasPrivateKey, VAULT_CLIENT_FILES, applyHunks };
 
 // Direct entry (`node lib/hooks/runner.js <agent>`): what installed hooks call,
 // so a hook does not pay for loading the rest of the CLI.

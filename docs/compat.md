@@ -78,7 +78,9 @@ Tool output is checked within fixed limits so that the check always finishes bef
 timeout: 8 MiB of text and 1,000 different secret values per output, and 32 MiB of the event read from
 stdin, with a deadline of the agent's hook timeout minus 5 seconds. What zn cannot check in time is replaced
 by a short notice ("output withheld because it is too large to check for secrets in time") and the agent is
-told to ask for a smaller output (a line range, grep, head or tail). Output that is mostly invisible characters
+told to ask for a smaller output (a line range, grep, head or tail). A structured result is checked down to 256
+levels of nesting; whatever is nested deeper is replaced by a notice ("output withheld because it is nested too
+deeply to check for secrets") and never passed on. Output that is mostly invisible characters
 is shown without them, with its secrets redacted. See
 [Failure behaviour](threat-model.md#failure-behaviour) for the details and the one known limit.
 
