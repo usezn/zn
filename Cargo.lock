@@ -7004,6 +7004,7 @@ dependencies = [
  "dashmap",
  "ed25519-dalek",
  "futures",
+ "governor",
  "hex",
  "hyper",
  "hyper-util",
