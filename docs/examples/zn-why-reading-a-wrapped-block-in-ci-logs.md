@@ -14,9 +14,9 @@ The job log below is made up. The agent tried two commands and was stopped twice
 2026-11-11T09:14:00.0000000Z Run npm test
 2026-11-11T09:14:00.0000000Z agent: running tool Bash
 2026-11-11T09:14:00.0000000Z zn blocked this: it deletes the home folder, the filesystem root or a
-2026-11-11T09:14:00.0000000Z system folder, recursively (rule: destructive:rm_root_home). Ask the
-2026-11-11T09:14:00.0000000Z user to confirm before running this command. If they want it, they can
-2026-11-11T09:14:00.0000000Z run it in their own terminal; do not run it yourself.
+2026-11-11T09:14:00.0000000Z system folder, recursively. Ask the user to confirm before running this
+2026-11-11T09:14:00.0000000Z command. If they want it, they can run it in their own terminal; do not
+2026-11-11T09:14:00.0000000Z run it yourself.
 2026-11-11T09:14:00.0000000Z agent: the command was refused, trying another way
 2026-11-11T09:14:00.0000000Z agent: running tool Bash
 2026-11-11T09:14:00.0000000Z zn: .env holds plain-text secrets, and secret values never go to the
@@ -47,22 +47,21 @@ grep -n -A4 'zn blocked this' ci.log
 
 ```text
 3:2026-11-11T09:14:00.0000000Z zn blocked this: it deletes the home folder, the filesystem root or a
-4-2026-11-11T09:14:00.0000000Z system folder, recursively (rule: destructive:rm_root_home). Ask the
-5-2026-11-11T09:14:00.0000000Z user to confirm before running this command. If they want it, they can
-6-2026-11-11T09:14:00.0000000Z run it in their own terminal; do not run it yourself.
+4-2026-11-11T09:14:00.0000000Z system folder, recursively. Ask the user to confirm before running this
+5-2026-11-11T09:14:00.0000000Z command. If they want it, they can run it in their own terminal; do not
+6-2026-11-11T09:14:00.0000000Z run it yourself.
 7-2026-11-11T09:14:00.0000000Z agent: the command was refused, trying another way
 ```
 
 ## Find the rule name
 
-The part you want is the rule in brackets: `(rule: destructive:rm_root_home)`. A search for `rule:` finds the lines that hold it:
+Not every block names its rule. The destructive block above does not; a secret block does, in brackets, such as `(rule: secret-file:dotenv)`. A search for `rule: ` finds the lines that hold a rule name:
 
 ```bash
 grep -n 'rule: ' ci.log
 ```
 
 ```text
-4:2026-11-11T09:14:00.0000000Z system folder, recursively (rule: destructive:rm_root_home). Ask the
 10:2026-11-11T09:14:00.0000000Z model (rule: secret-file:dotenv). Ask the user to run `zn env shadow
 ```
 
@@ -73,15 +72,14 @@ sed 's/^[^ ]* //' ci.log | tr '\n' ' ' | grep -o '(rule: [^)]*)'
 ```
 
 ```text
-(rule: destructive:rm_root_home)
 (rule: secret-file:dotenv)
 ```
 
-Look the rule name up on the [troubleshooting page](../troubleshooting.md#block-and-warn-reasons-by-family), which lists the blocks by family, or in [destructive commands](../destructive-commands.md) for a `destructive:` rule. The step for a person is in the message itself, for example `zn env shadow .env`. Run it in your own terminal, not in the job.
+Look the rule name up on the [troubleshooting page](../troubleshooting.md#block-and-warn-reasons-by-family), which lists the blocks by family, or in [destructive commands](../destructive-commands.md) for a `destructive:` rule. For a destructive block, the rule is not in the message: use `zn why` on the machine that kept the evidence log (see below). The step for a person is in the message itself, for example `zn env shadow .env`. Run it in your own terminal, not in the job.
 
 ## Why `zn why` says less than the log
 
-The message in the log names the rule. The record in the evidence log, which `zn why` reads, keeps only the group of checks. If you have the evidence log of the job (see the next section), `zn why` shows this for the last block (the time and the id come from a separate test run, so they do not match the log above):
+The message in the log names the rule for a secret block. The record in the evidence log, which `zn why` reads, keeps the rule id of a destructive command (for example `destructive:rm_root_home`) and, for other hook blocks, only the group of checks. If you have the evidence log of the job (see the next section), `zn why` shows this for the last block (the time and the id come from a separate test run, so they do not match the log above):
 
 ```text
 zn blocked this at 2026-11-11T11:50:30.613Z (UTC).
@@ -91,7 +89,7 @@ zn blocked this at 2026-11-11T11:50:30.613Z (UTC).
   Rule:    hook-pre_tool-policy - One of the checks of the zn hooks (before the agent ran a tool)
 ```
 
-The rest of the output says that the log does not keep which check fired, and points to the message the agent received. So for a block of the hook, the job log is where the specific reason is. Keep it.
+The rest of the output says that the log does not keep which check fired, and points to the message the agent received. So for a hook block without a rule id, the job log is where the specific reason is. Keep it.
 
 ## Read the evidence log of a job
 
