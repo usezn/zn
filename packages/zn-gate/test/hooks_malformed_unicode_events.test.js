@@ -48,7 +48,7 @@ test('post-tool, prompt and expansion events with malformed paths fail closed wi
         const d = res.decision;
         assert.deepEqual(calls, [], label + ' / ' + name + ': file calls ' + calls.join(', '));
         assert.equal(d.failClosed !== undefined || d.updatedOutput !== undefined, true, label + ' / ' + name + ': ' + JSON.stringify(d));
-        assert.match(d.message, /not valid Unicode/, label + ' / ' + name);
+        assert.match(d.message, /text zn cannot read/, label + ' / ' + name);
         if (kind === 'post_tool') {
           assert.doesNotMatch(JSON.stringify(d.updatedOutput), /ok output|file text/, 'the output is withheld');
           assert.match(JSON.stringify(d.updatedOutput), /hidden/);
@@ -66,9 +66,9 @@ test('malformed text in a tool output or a prompt body is content, not a path, a
   const adapter = getAdapter('claude-code');
   const bad = BAD['lone surrogate'];
   const post = await runner.handle(adapter, { hook_event_name: 'PostToolUse', tool_name: 'Bash', tool_input: { command: 'ls' }, tool_response: { stdout: 'output ' + bad }, cwd }, { home: cwd });
-  assert.ok(!/not valid Unicode/.test(post.decision.message || ''), JSON.stringify(post.decision));
+  assert.ok(!/text zn cannot read/.test(post.decision.message || ''), JSON.stringify(post.decision));
   const prompt = await runner.handle(adapter, { hook_event_name: 'UserPromptSubmit', prompt: 'hello ' + bad + ' there', cwd }, { home: cwd });
-  assert.ok(!/not valid Unicode/.test(prompt.decision.message || ''), JSON.stringify(prompt.decision));
+  assert.ok(!/text zn cannot read/.test(prompt.decision.message || ''), JSON.stringify(prompt.decision));
 });
 
 // A top-level `metadata` field is not content: no agent documents what it holds, so it could carry a path.
@@ -85,7 +85,7 @@ test('malformed text in a top-level metadata field is still refused before any f
         const res = await runner.handle(adapter, event, { home: cwd });
         const d = res.decision;
         assert.deepEqual(calls, [], kind + ' / ' + name + ': file calls ' + calls.join(', '));
-        assert.match(d.message, /not valid Unicode/, kind + ' / ' + name);
+        assert.match(d.message, /text zn cannot read/, kind + ' / ' + name);
         if (kind === 'post_tool') assert.doesNotMatch(JSON.stringify(d.updatedOutput), /ok output/, 'the output is withheld');
         else assert.equal(d.decision, 'deny', kind + ' / ' + name);
       });
@@ -103,12 +103,12 @@ test('OpenCode metadata taken into the tool output is content: not refused, and 
   await noFsCalls(bad, async (calls) => {
     const res = await runner.handle(adapter, event, { home: cwd });
     assert.deepEqual(calls, [], 'file calls ' + calls.join(', '));
-    assert.ok(!/not valid Unicode/.test(res.decision.message || ''), JSON.stringify(res.decision));
+    assert.ok(!/text zn cannot read/.test(res.decision.message || ''), JSON.stringify(res.decision));
   });
   // The same field on an event whose adapter did not take it into the output is checked.
   const plain = { hook: 'tool.execute.after', tool: 'bash', cwd, sessionID: 's1', args: {}, output: 'ok output text', metadata: 'preview ' + bad };
   const res = await runner.handle(adapter, plain, { home: cwd });
-  assert.match(res.decision.message || '', /not valid Unicode/, JSON.stringify(res.decision));
+  assert.match(res.decision.message || '', /text zn cannot read/, JSON.stringify(res.decision));
 });
 
 // Only metadata is left out: an OpenCode content array, which the adapter also takes into the output, is checked.
@@ -122,7 +122,7 @@ test('malformed text in an OpenCode content array taken into the tool output is 
     await noFsCalls(bad, async (calls) => {
       const res = await runner.handle(adapter, event, { home: cwd });
       assert.deepEqual(calls, [], name + ': file calls ' + calls.join(', '));
-      assert.match(res.decision.message || '', /not valid Unicode/, name + ': ' + JSON.stringify(res.decision));
+      assert.match(res.decision.message || '', /text zn cannot read/, name + ': ' + JSON.stringify(res.decision));
     });
   }
 });

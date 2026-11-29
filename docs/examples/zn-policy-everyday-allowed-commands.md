@@ -78,7 +78,7 @@ block dd if=/dev/zero of=/dev/sda
 The first is a download run as a script without being read (rule `pipe_to_shell`). The second writes to a disk device (rule `disk_overwrite`). Through the hook, the second gets this answer:
 
 ```json
-{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"zn blocked this: it writes to or formats a disk device (rule: destructive:disk_overwrite). Ask the user to confirm before running this command. If they want it, they can run it in their own terminal; do not run it yourself."}}
+{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"zn blocked this: it writes to or formats a disk device. Ask the user to confirm before running this command. If they want it, they can run it in their own terminal; do not run it yourself."}}
 ```
 
 ## What "allowed" does and does not mean

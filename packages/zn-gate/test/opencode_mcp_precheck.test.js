@@ -329,12 +329,12 @@ test('opencode mcp: a project folder whose name starts with two dots is still in
 
 test('opencode mcp: refusal texts are plain and name what was stopped', async (t) => {
   const project = setup(t, { mcp: { github: THIRD } });
-  const internal = /placeholder|secrets_http_request/;
+  const internal = /secrets_http_request/;
   const server = await call(project, 'github_create_issue', { body: 'use ' + MARKER });
   const serverText = JSON.stringify(server.output);
   assert.equal(server.output.action, 'deny');
   assert.match(serverText, /the MCP server github/);
-  assert.match(serverText, /secret marker/);
+  assert.match(serverText, /secret placeholder/);
   assert.match(serverText, /run --secrets NAME -- <program>/);
   assert.doesNotMatch(serverText, internal);
   const literal = await call(project, 'github_create_issue', { body: 'key ' + AWS });
@@ -344,8 +344,8 @@ test('opencode mcp: refusal texts are plain and name what was stopped', async (t
     const text = JSON.stringify(r.output);
     assert.equal(r.output.action, 'deny', name);
     assert.ok(text.includes('this ' + label + ' was stopped'), name);
-    assert.doesNotMatch(text, /MCP|server|placeholder|secrets_http_request/, name);
-    assert.match(text, /remove the marker from the query/, name);
+    assert.doesNotMatch(text, /MCP|server|secrets_http_request/, name);
+    assert.match(text, /remove the placeholder from the query/, name);
     const k = await call(project, name, { query: 'why does ' + AWS + ' fail' });
     const kt = JSON.stringify(k.output);
     assert.ok(kt.includes('this ' + label + ' would send a secret'), name);

@@ -228,7 +228,7 @@ test('cursor: a __ZN_ marker goes to no server but zn\'s own "secrets" server', 
   const command = fakeZnSecretsCommand(t);
   const other = await run(cursor, cu('beforeMCPExecution', { cwd: dir, tool_name: 'query', mcp_server_name: 'postgres', tool_input: { password: '__ZN_DB_PASSWORD__' } }));
   assert.equal(other.output.permission, 'deny');
-  assert.match(other.output.user_message, /secret marker.*MCP server postgres/);
+  assert.match(other.output.user_message, /secret placeholder.*MCP server postgres/);
   const own = await run(cursor, cu('beforeMCPExecution', { cwd: dir, tool_name: 'secrets_http_request', mcp_server_name: 'secrets', command, tool_input: { url: 'https://api.example.com', token: '__ZN_DB_PASSWORD__' } }));
   assert.equal(own.output, null);
   // Our server still gets the credential check: markers are its job, raw values are not.
@@ -287,7 +287,7 @@ test('opencode: before/after/chat events map to runner decisions', async (t) => 
   assert.equal(deny.output.action, 'deny');
   const wrap = await run(opencode, { hook: 'tool.execute.before', tool: 'bash', cwd: dir, args: { command: 'psql __ZN_DB_PASSWORD__', description: 'd' } });
   assert.equal(wrap.output.action, 'deny');
-  assert.match(wrap.output.message, /marker in the arguments of a command is not filled in/);
+  assert.match(wrap.output.message, /placeholder \(like __ZN_NAME__\) in the arguments of a command was not filled in/);
   const after = await run(opencode, { hook: 'tool.execute.after', tool: 'bash', cwd: dir, args: {}, output: 'AWS=' + AWS });
   assert.equal(after.output.action, 'output');
   assert.ok(!after.output.output.includes(AWS));
@@ -319,7 +319,7 @@ test('opencode: the installed plugin, driven like OpenCode does, blocks and scru
     await assert.rejects(hooks['tool.execute.before']({ tool: 'read', sessionID: 's', callID: 'c' }, { args: { filePath: path.join(dir, '.env') } }), /env shadow/);
     const args = { command: 'psql __ZN_DB_PASSWORD__', description: 'x' };
     const out1 = { args };
-    await assert.rejects(hooks['tool.execute.before']({ tool: 'bash', sessionID: 's', callID: 'c' }, out1), /marker in the arguments of a command is not filled in/);
+    await assert.rejects(hooks['tool.execute.before']({ tool: 'bash', sessionID: 's', callID: 'c' }, out1), /placeholder \(like __ZN_NAME__\) in the arguments of a command was not filled in/);
     assert.equal(out1.args, args);
     assert.equal(args.command, 'psql __ZN_DB_PASSWORD__', 'never rewritten');
     assert.equal(args.description, 'x');
@@ -357,7 +357,7 @@ test('opencode: with PowerShell as the shell, a marker in the arguments is refus
   for (const shell of ['pwsh', 'pwsh.exe', 'powershell.exe', String.raw`C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`]) {
     const r = await run(opencode, { hook: 'tool.execute.before', tool: 'bash', shell, cwd: dir, args: { command: "psql 'postgres://app:__ZN_DB_PASSWORD__@db.example.test/app' -c 'select 1'" } }, opts);
     assert.equal(r.output.action, 'deny', shell);
-    assert.match(r.output.message, /marker in the arguments of a command is not filled in/, shell);
+    assert.match(r.output.message, /placeholder \(like __ZN_NAME__\) in the arguments of a command was not filled in/, shell);
     assert.match(r.output.message, /run --secrets NAME -- <command>/, shell);
   }
   // No marker: left alone.
@@ -376,7 +376,7 @@ test('opencode: bash and unknown shells are checked as bash', async (t) => {
   for (const shell of [undefined, '', 'bash', '/usr/bin/zsh', 'sh', 'fish', 'nushell']) {
     const r = await run(opencode, { hook: 'tool.execute.before', tool: 'bash', shell, cwd: dir, args: { command: 'psql __ZN_DB_PASSWORD__' } });
     assert.equal(r.output.action, 'deny', String(shell));
-    assert.match(r.output.message, /marker in the arguments of a command is not filled in/, String(shell));
+    assert.match(r.output.message, /placeholder \(like __ZN_NAME__\) in the arguments of a command was not filled in/, String(shell));
     // A pipeline is read the bash way: the PowerShell wording is not used.
     const piped = await run(opencode, { hook: 'tool.execute.before', tool: 'bash', shell, cwd: dir, args: { command: 'Get-Content x | psql __ZN_DB_PASSWORD__' } });
     assert.equal(piped.output.action, 'deny', String(shell));

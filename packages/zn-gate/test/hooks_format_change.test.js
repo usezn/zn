@@ -95,7 +95,7 @@ test('truncated or garbage input keeps its own message and does not claim a form
     for (const bad of ['{"hook_event_name": "PreTool', 'not json at all']) {
       const r = run(agent, bad);
       assert.equal(r.status === 2 || r.stdout.includes('deny'), true, agent + ' still blocks: ' + r.stdout + r.stderr);
-      assert.match(r.stderr, /not valid JSON/);
+      assert.match(r.stderr, /the data the agent sent is garbled/);
       assert.doesNotMatch(r.stderr + r.stdout, /changed the format/);
     }
   }
@@ -118,7 +118,7 @@ for (const [agent, hook, postHook, make] of BLOCKING) {
     test(agent + ': ' + what + ' on the ' + hook + ' hook is blocked and names the update', () => {
       const r = run(agent, payload, hook);
       assert.equal(r.status, 2, r.stdout + r.stderr);
-      assert.ok(r.stderr.includes('sent an event zn does not know, so zn cannot check it and blocked it'), r.stderr);
+      assert.ok(r.stderr.includes('sent a message zn does not recognize, so zn cannot check it and blocked it'), r.stderr);
       assert.ok(r.stderr.includes(LABEL[agent]), r.stderr);
       assert.ok(r.stderr.includes('npm install -g zn-gate@latest'), r.stderr);
       assert.ok(r.stderr.includes('hooks install ' + agent), r.stderr);

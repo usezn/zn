@@ -192,7 +192,7 @@ test('PowerShell refusals: the reason in plain words and one next step', () => {
   const policy = require('../lib/hooks/policy');
   const opts = { nodePath: 'C:/n/node.exe', runJs: 'C:/z/run.js', agent: 'claude-code' };
   const cases = [
-    ['Get-Content a.txt | Out-File __ZN_GH__', /uses a pipeline, a variable or a script block/],
+    ['Get-Content a.txt | Out-File __ZN_GH__', /too complex for zn to put a secret into it safely/],
     ['Get-Content __ZN_GH__', /"Get-Content" is a PowerShell command, not a program/],
     ['./deploy.ps1 __ZN_GH__', /runs a PowerShell script \(\.ps1\)/],
     ['tool+x __ZN_GH__', /does not start with a plain program name/],
@@ -292,5 +292,5 @@ test('a secret after a shell keyword says why it cannot be filled in', () => {
   const policy = require('../lib/hooks/policy');
   const r = policy.wrapWithZnRun('if __ZN_DB_PASSWORD__; then echo; fi', 'zn run --');
   assert.equal(r.ok, false);
-  assert.match(r.reason, /shell keyword, not a program/);
+  assert.match(r.reason, /part of the shell language, not a program/);
 });

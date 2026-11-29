@@ -61,7 +61,7 @@ test('a secret in the final answer warns by default and never blocks', async (t)
   const r = await run(stop({ last_assistant_message: 'The key is ' + AWS + ', use it carefully.' }), homeWith(t));
   assert.equal(r.output.decision, undefined, 'no block field');
   assert.match(r.output.systemMessage, /^zn: the last answer contains a secret value/);
-  assert.match(r.output.systemMessage, /stopReview/, 'says how to turn blocking on');
+  assert.match(r.output.systemMessage, /turn on stop review/, 'says how to turn blocking on');
   assert.ok(!JSON.stringify(r.output).includes(AWS), 'the value is never shown');
 });
 
@@ -128,7 +128,7 @@ test('an engine failure never blocks the answer; it warns', async (t) => {
   const home = homeWith(t, { hooks: { stopReview: 'block' } });
   const r = await run(stop({ last_assistant_message: 'A long enough answer text.' }), home, { engine: broken });
   assert.equal(r.output.decision, undefined);
-  assert.match(r.output.systemMessage, /could not check the last answer for secrets \(ZN_ENGINE\)/);
+  assert.match(r.output.systemMessage, /could not check the last answer for secrets, so read it before you share it/);
 });
 
 test('an unreadable Stop event on stdin is passed, not blocked (exit 0, no output)', () => {
@@ -181,7 +181,7 @@ test('an internal error on a Stop event exits 0 with a warning, never 2', async 
     await runner.main(['codex'], async () => JSON.stringify(stop({ last_assistant_message: 'ok' })));
     assert.notEqual(process.exitCode, 2, 'exit 2 would make Codex continue the answer');
     const warn = JSON.parse(outBuf.join(''));
-    assert.match(warn.systemMessage, /could not check the last answer for secrets \(EBOOM\)/);
+    assert.match(warn.systemMessage, /could not check the last answer for secrets, so read it before you share it/);
     assert.equal(warn.decision, undefined, 'a warning only, never a block');
     assert.match(errBuf.join(''), /could not check the last answer \(EBOOM\)/);
   } finally {

@@ -43,7 +43,7 @@ function hook(agent, input, home) {
 test('an empty event is refused with exit code 2 and the reason on stderr', () => {
   const res = hook('codex', '', tmpHome());
   assert.equal(res.status, 2);
-  assert.match(res.stderr, /stdin was empty/);
+  assert.match(res.stderr, /the agent sent nothing to check/);
   assert.match(res.stderr, /was blocked/);
   assert.equal(res.stdout, '');
 });
@@ -51,7 +51,7 @@ test('an empty event is refused with exit code 2 and the reason on stderr', () =
 test('an event that is not JSON is refused with exit code 2 (Claude Code)', () => {
   const res = hook('claude-code', '{"hook_event_name": "PreToolUse", "tool_name":', tmpHome());
   assert.equal(res.status, 2);
-  assert.match(res.stderr, /not valid JSON/);
+  assert.match(res.stderr, /the data the agent sent is garbled/);
 });
 
 test('Cursor gets its deny answer on stdout as well', () => {
@@ -83,7 +83,7 @@ test('valid JSON that is not an object is refused too', () => {
   for (const input of ['"text"', '42', '[1, 2]', 'null']) {
     const res = hook('claude-code', input, tmpHome());
     assert.equal(res.status, 2, input);
-    assert.match(res.stderr, /not a JSON object/, input);
+    assert.match(res.stderr, /the data the agent sent has an unexpected shape/, input);
   }
 });
 

@@ -13,7 +13,7 @@ test('a refused secret marker is explained and the next step is a command for th
     policy.wrapPowerShell('psql __ZN_DB_PASSWORD__', { agent: 'cursor' }).reason,
   ];
   for (const t of texts) {
-    assert.match(t, /secret marker is a stand-in \(like __ZN_NAME__\) for a secret stored in zn/);
+    assert.match(t, /secret placeholder \(like __ZN_NAME__\) in the arguments of a command was not filled in/);
     assert.match(t, /ask the user to run `[^`]*run --secrets NAME -- <command>` in their own terminal/);
     // The only version that may appear is the installed one (the npx form, when zn is not on PATH).
     for (const m of t.matchAll(/zn-gate@([^\s`]+)/g)) assert.equal(m[1], PACKAGE_VERSION);

@@ -298,7 +298,8 @@ test('the dotenvx get refusal names the file the command gave', async (t) => {
     ['dotenvx get KEY --env-file=.env', '.env']]) {
     const res = await runner.handle(claude, cc(dir, 'Bash', { command }), { engine: fakeEngine, vault: createFakeVault(), failMode: 'closed', znRunPrefix: 'ZN_AGENT=x "node" "run.js" --' });
     const text = JSON.stringify(res.output || {});
-    assert.match(text, /secret-file:dotenv/, command);
+    assert.match(text, /dotenvx get prints the values in/, command);
+    assert.doesNotMatch(text, /\(rule: /, command);
     assert.ok(text.includes('env shadow ' + file), command + ': ' + text.slice(0, 300));
     assert.ok(text.includes('dotenvx run -f ' + file + ' --'), command);
     assert.ok(!text.includes('shadow dotenvx'), command);
@@ -337,7 +338,8 @@ test('a refused dotenvx get gives the read refusal, not the write one', async (t
     for (const command of ['dotenvx get KEY -f .env', 'dotenvx get -f .env', 'npx dotenvx get --env-file=.env']) {
       const reason = await reasonOf(dir, command);
       assert.ok(reason, command);
-      assert.match(reason, /secret-file:dotenv/, command);
+      assert.match(reason, /dotenvx get prints the values in|holds plain-text secrets/, command);
+      assert.doesNotMatch(reason, /\(rule: /, command);
       assert.doesNotMatch(reason, /cannot tell whether this command writes/, command);
     }
   }

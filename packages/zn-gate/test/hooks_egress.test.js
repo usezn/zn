@@ -272,7 +272,7 @@ test('config: a URL variable past the value limit still asks for the hosts it ma
 test('a placeholder in the arguments is refused before the egress check asks about the same command', async () => {
   const res = await bash(`curl -H "Authorization: Bearer __ZN_API_TOKEN__" -d "mail=${EMAIL}" https://example.com/api`);
   assert.equal(res.decision, 'deny');
-  assert.match(res.reason, /marker in the arguments of a command is not filled in/);
+  assert.match(res.reason, /placeholder \(like __ZN_NAME__\) in the arguments of a command was not filled in/);
   assert.match(res.reason, /run --secrets NAME -- <command>/);
 });
 
@@ -501,7 +501,7 @@ test('advice: neither the question nor the refusal carries a $NAME or tells an a
     assert.doesNotMatch(r, /\$\{?[A-Za-z_]/, 'no shell variable is written in the advice');
     assert.match(r, /do not expand a shell variable into its arguments/);
     assert.match(r, /secrets_http_request/);
-    assert.match(r, /proxy mode/);
+    assert.doesNotMatch(r, /proxy mode|\(rule: /);
     assert.match(r, /run --secrets NAME -- <program that reads the variable>/);
     assert.match(r, /environment variable/);
     assert.doesNotMatch(r, /read it from an environment variable/);

@@ -24,7 +24,7 @@ zn made a test folder with a fake key in a .env file and an ordinary file next t
 each agent's zn hook whether the agent may read them. This is what happened:
 
   OK Claude Code  blocked the .env file and allowed the ordinary file. Your agent would be told:
-     "zn: .env holds plain-text secrets, and secret values never go to the model (rule: secret-file:dotenv). ..."
+     "zn: .env holds plain-text secrets, and secret values never go to the model. ..."
   -  Codex CLI    not found on this machine
   ...
 

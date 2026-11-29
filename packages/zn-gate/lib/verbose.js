@@ -8,4 +8,9 @@ function isVerbose(env = process.env) {
   return debug.split(/[\s,]+/).some((entry) => /^(zn|zn-gate)(\*|:.*)?$/.test(entry));
 }
 
-module.exports = { isVerbose };
+/* The id of the rule that fired stays out of the sentence a person reads; ZN_VERBOSE=1 adds it for bug reports. */
+function ruleTag(id, env = process.env) {
+  return isVerbose(env) ? ' (rule: ' + id + ')' : '';
+}
+
+module.exports = { isVerbose, ruleTag };

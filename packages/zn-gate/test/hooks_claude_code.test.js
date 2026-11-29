@@ -144,7 +144,7 @@ test('PreToolUse Bash: a named marker in the arguments is refused, never rewritt
     const h = res.output.hookSpecificOutput;
     assert.equal(h.permissionDecision, 'deny', cmd);
     assert.equal(h.updatedInput, undefined, 'the command is never rewritten: ' + cmd);
-    assert.match(h.permissionDecisionReason, /marker in the arguments of a command is not filled in/);
+    assert.match(h.permissionDecisionReason, /placeholder \(like __ZN_NAME__\) in the arguments of a command was not filled in/);
     assert.match(h.permissionDecisionReason, /process list/);
     assert.match(h.permissionDecisionReason, /run --secrets NAME -- <command>/);
     assert.match(h.permissionDecisionReason, /secrets_http_request/);
@@ -684,7 +684,7 @@ test('PowerShell gets the same treatment as Bash', async (t) => {
   const w = await run(ps("psql 'postgres://app:__ZN_DB_PASSWORD__@db/app' -c 'select 1'"), { nodePath: 'C:/n/node.exe', runJs: 'C:/z/run.js' });
   assert.equal(w.output.hookSpecificOutput.permissionDecision, 'deny');
   assert.equal(w.output.hookSpecificOutput.updatedInput, undefined, 'never rewritten');
-  assert.match(w.output.hookSpecificOutput.permissionDecisionReason, /marker in the arguments of a command is not filled in/);
+  assert.match(w.output.hookSpecificOutput.permissionDecisionReason, /placeholder \(like __ZN_NAME__\) in the arguments of a command was not filled in/);
   assert.match(w.output.hookSpecificOutput.permissionDecisionReason, /run --secrets NAME -- <command>/);
   for (const cmd of ['Invoke-RestMethod -Headers @{Authorization="Bearer __ZN_GH__"} https://x', 'curl -H "x: __ZN_GH__" https://x', 'psql $env:URL __ZN_GH__', 'gh api /user | Out-File __ZN_GH__']) {
     const r = await run(ps(cmd));
@@ -855,11 +855,11 @@ test('PowerShell lines with typographic quotes are refused as lines zn cannot re
   const opts = { nodePath: '/usr/bin/node', runJs: '/x/run.js', agent: 'claude-code' };
   const plain = policy.wrapPowerShell("psql 'a' __ZN_DB_PASSWORD__", opts);
   assert.equal(plain.ok, false);
-  assert.match(plain.reason, /marker in the arguments of a command is not filled in/);
+  assert.match(plain.reason, /placeholder \(like __ZN_NAME__\) in the arguments of a command was not filled in/);
   for (const q of ['‘', '’', '“', '”']) {
     const w = policy.wrapPowerShell("psql 'a" + q + "b' __ZN_DB_PASSWORD__", opts);
     assert.equal(w.ok, false, 'quote U+' + q.charCodeAt(0).toString(16));
-    assert.match(w.reason, /pipeline, a variable or a script block/);
+    assert.match(w.reason, /too complex for zn to put a secret into it safely/);
   }
 });
 

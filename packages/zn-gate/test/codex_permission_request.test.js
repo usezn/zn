@@ -171,7 +171,7 @@ test('codex PermissionRequest: an engine that throws gets deny in its own shape,
     assert.equal(r.output.hookSpecificOutput.hookEventName, 'PermissionRequest', failMode);
     assert.equal(r.output.hookSpecificOutput.decision.behavior, 'deny', failMode);
     assert.match(r.output.hookSpecificOutput.decision.message, /something went wrong inside the zn hook/, failMode);
-    assert.match(r.output.hookSpecificOutput.decision.message, /ZN_BOOM/, failMode);
+    assert.doesNotMatch(r.output.hookSpecificOutput.decision.message, /ZN_BOOM/, failMode);
     assertDenyOnly(r.output);
   }
 });

@@ -11,14 +11,14 @@ const NEXT = /Next step: ask the agent to send/;
 test('the unreadable-file-address text gives the cause and one next step, without the format-change advice', () => {
   assert.match(messages.UNREADABLE_FILE_ADDRESS, /^zn: could not read a file address in this call/);
   assert.match(messages.UNREADABLE_FILE_ADDRESS, NEXT);
-  assert.match(messages.UNREADABLE_FILE_ADDRESS, /nested deeper than 6 levels/);
+  assert.match(messages.UNREADABLE_FILE_ADDRESS, /more than 6 layers inside layers/);
 });
 
 test('an MCP call with arguments nested too deep is blocked with a flatter-call next step', async () => {
   const ev = { hook_event_name: 'PreToolUse', tool_name: 'mcp__files__write', tool_input: { a: nested(8), path: 'x.txt' }, cwd: '/' };
   const res = await runner.handle(getAdapter('claude-code'), ev, {});
   assert.equal(res.decision.decision, 'deny');
-  assert.match(res.decision.message, /nested deeper than 6 levels/);
+  assert.match(res.decision.message, /more than 6 layers inside layers/);
   assert.match(res.decision.message, NEXT);
 });
 
@@ -35,6 +35,6 @@ test('an event nested too deeply to read says what to ask the agent', async () =
   const ev = { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'ls', extra: nested(10000) }, cwd: '/' };
   const res = await runner.handle(getAdapter('claude-code'), ev, {});
   assert.equal(res.decision.decision, 'deny');
-  assert.match(res.decision.message, /nested too deeply/);
+  assert.match(res.decision.message, /too many layers inside layers/);
   assert.match(res.decision.message, NEXT);
 });

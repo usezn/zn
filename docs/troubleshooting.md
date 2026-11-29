@@ -188,7 +188,7 @@ If your computer is part of a zn Team organization, `zn vault reset` refuses, be
 ## 6. Your agent was blocked: `.env holds plain-text secrets`
 
 ```text
-zn: .env holds plain-text secrets, and secret values never go to the model (rule: secret-file:dotenv). Ask the user to run `zn env shadow .env` in their terminal: it moves the values to the local vault and leaves __ZN_<NAME>__ markers you can read and use.
+zn: .env holds plain-text secrets, and secret values never go to the model. Ask the user to run `zn env shadow .env` in their terminal: it moves the values to the local vault and leaves placeholders like __ZN_<NAME>__ that you can read and use.
 ```
 
 **What it means:** your agent tried to read a file with secrets in plain text. zn stopped it, so the secrets did not reach the agent. This is zn working, not an error.
@@ -482,7 +482,7 @@ Pick the family that fits your message:
 
 **Is it safe?** Yes. The file was not read, so its contents never reached the agent.
 
-The message ends with `(rule: secret-file:credential)` and says that agents may not read the file itself.
+The message says that agents may not read the file itself. Run the agent with `ZN_VERBOSE=1` to see the rule id (`secret-file:credential`) for a bug report.
 
 **What to do:** if a command needs a value from that file, store it with `zn secret set NAME` in your own terminal. Your agent then runs the command with `zn run --secrets NAME -- <command>`, and the program gets the value as an environment variable on your computer. If you did not expect the read, ask your agent why it wanted that file. See [secrets](secrets.md). A `.env` file has its own message: see [section 6](#6-your-agent-was-blocked-env-holds-plain-text-secrets).
 
@@ -584,7 +584,7 @@ zn blocked this: `zn-gate init` turns zn's protection on for coding agents, whic
 
 #### "zn blocked this: `<reason>`. Ask the user to confirm before running this command."
 
-The message gives the rule in brackets, for example `(rule: destructive:rm_root_home)`, then tells the agent to ask you before it runs the command. The reason is one of these:
+The message says what the command would do, then tells the agent to ask you before it runs the command. With `ZN_VERBOSE=1` it also gives the rule id in brackets, for example `(rule: destructive:rm_root_home)`. The reason is one of these:
 
 | The message says | What it means |
 |---|---|
@@ -622,22 +622,22 @@ The stored value of a secret goes only into the first command of a command line,
 
 **What to do:** use `zn run --secrets NAME -- <command>`. It runs the command with the real value in the environment variable `NAME`, only if you allowed that command for that secret (`zn secret allow NAME --command <command>`).
 
-#### "zn: a secret cannot be used with `<word>`, because it is a shell keyword"
+#### "zn: a secret cannot be used with `<word>`, because it is part of the shell language"
 
 **What happened:** the command starts with a shell word such as `if`, `for`, `while`, `eval` or `sudo`. These are part of the shell language, not programs zn can hand the value to.
 
 **What to do:** ask the agent to run the real program on its own line, through `zn run --secrets NAME -- <command>`.
 
-#### "zn: a secret marker in the arguments of a command is not filled in"
+#### "zn: a secret placeholder (like __ZN_NAME__) in the arguments of a command was not filled in"
 
-**What happened:** the command has a `__ZN_NAME__` marker in its arguments. zn does not fill it in there, because the value would show in the process list and in command-line logs. A secret marker is a stand-in for a secret stored in zn.
+**What happened:** the command has a `__ZN_NAME__` placeholder (a stand-in for a secret stored in zn) in its arguments. zn does not fill it in there, because the value would show in the process list and in command logs.
 
 **What to do:** ask the user to run `zn run --secrets NAME -- <command>` in their own terminal, so the program gets the secret as an environment variable, and have the program read it from there (for example `psql` reads `PGPASSWORD`). For web requests, the agent should use the `secrets_http_request` tool of zn's `secrets` MCP server (zn's own tool that sends the request itself, with the stored value).
 
 #### PowerShell commands that carry a secret
 
 ```text
-zn: this PowerShell command uses a pipeline, a variable or a script block, so zn cannot safely put a secret into it.
+zn: this PowerShell command is too complex for zn to put a secret into it safely (it chains commands with |, uses a variable, or runs a { } block).
 zn: "<name>" is a PowerShell command, not a program, so zn cannot pass a secret to it.
 zn: this runs a PowerShell script (.ps1), and zn cannot pass secrets into scripts.
 zn: this command does not start with a plain program name, so zn cannot tell which program to run.
@@ -681,15 +681,15 @@ zn: this command does not start with a plain program name, so zn cannot tell whi
 
 **Is it safe?** It is safe if you decline. If you approve, that data reaches that server.
 
-In `"deny"` mode the message names the rule `(rule: egress-check)`, says that personal data cannot be taken back, and says that only you can allow the request, by running it yourself in your own terminal.
+In `"deny"` mode the message says that personal data cannot be taken back, and says that only you can allow the request, by running it yourself in your own terminal.
 
 **What to do:** approve only if that server should get the data. Otherwise decline and ask the agent to send the request without it. Never write the value of a secret in the request. How to change the setting and list trusted hosts: [Network requests that carry personal data](egress-check.md).
 
-#### "zn: this call was stopped because it contains a secret marker" / "zn: this call would send a secret (`<kinds>`) to `<server>`, so zn blocked it" / "zn: this call would send personal data (`<kinds>`) to `<server>`" / "zn: this web search was stopped because its query contains a secret marker"
+#### "zn: this call was stopped because it contains a secret placeholder" / "zn: this call would send a secret (`<kinds>`) to `<server>`, so zn blocked it" / "zn: this call would send personal data (`<kinds>`) to `<server>`" / "zn: this web search was stopped because its query contains a secret placeholder"
 
-**What happened:** an MCP call carries a literal secret or a `__ZN_NAME__` marker (a stand-in for a secret stored in zn), and zn blocked it. A stored secret is never passed to another MCP server. The same applies to the query of a web search or code search in OpenCode: the message says "web search" or "code search", not an MCP server.
+**What happened:** an MCP call carries a literal secret or a `__ZN_NAME__` placeholder (a stand-in for a secret stored in zn), and zn blocked it. A stored secret is never passed to another MCP server. The same applies to the query of a web search or code search in OpenCode: the message says "web search" or "code search", not an MCP server.
 
-**What to do:** remove the secret or the marker from the call or the query. To let a program use a stored secret, run `zn run --secrets NAME -- <program>` in your own terminal; the program reads the secret from its environment. For a call that carries personal data (zn asks you), approve only if that server should receive it.
+**What to do:** remove the secret or the placeholder from the call or the query. To let a program use a stored secret, run `zn run --secrets NAME -- <program>` in your own terminal; the program reads the secret from its environment. For a call that carries personal data (zn asks you), approve only if that server should receive it.
 
 #### "zn: `<agent>` asks for secret `<NAME>`. Add it with: zn secret set `<NAME>`"
 
@@ -703,7 +703,7 @@ zn checks every command and patch before it runs. When one is too large or too d
 
 #### "zn: this command is too long for zn to check (over 100 KB)" / "zn: this patch is too long for zn to check" / "zn: this MCP call is too large for zn to check"
 
-The command message names the rule `(rule: size:command-too-long)`, says that unchecked it could read a secret or a protected file, and says that only you can run it, in your own terminal.
+The command message says that unchecked it could read a secret or a protected file, and says that only you can run it, in your own terminal.
 
 **What to do:** ask the agent to split the work into smaller steps. Do not send the same content in pieces to get around the limit. MCP means a tool server your agent talks to; the limit there is 1 MB of arguments.
 
@@ -814,7 +814,7 @@ zn: something went wrong inside the zn hook, so this action was blocked to keep 
 
 **What happened:** the check needs your vault and the vault was not running or could not be used.
 
-The message gives the rule `(rule: vault:unavailable)`, says that an agent cannot unlock the vault, and names `zn unlock` once: that is the step for you to take in your own terminal.
+The message says that an agent cannot unlock the vault, and names `zn unlock` once: that is the step for you to take in your own terminal.
 
 **What to do:** run `zn unlock` in your own terminal and try again. See [section 5](#5-your-secret-vault-is-locked).
 
@@ -828,7 +828,7 @@ The message gives the rule `(rule: vault:unavailable)`, says that an agent canno
 
 ```text
 zn: could not read the tool name of this call, so zn cannot check it and blocked it. This usually means <agent> changed the format of the data it sends to zn, and this version of zn-gate does not know it yet. Ask the user to update zn-gate with `npm install -g zn-gate@latest` and then run `zn hooks install <agent>`.
-zn: <agent> sent an event zn does not know, so zn cannot check it and blocked it. This usually means <agent> changed the format of the data it sends to zn, and this version of zn-gate does not know it yet. Ask the user to update zn-gate with `npm install -g zn-gate@latest` and then run `zn hooks install <agent>`.
+zn: <agent> sent a message zn does not recognize, so zn cannot check it and blocked it. This usually means <agent> changed the format of the data it sends to zn, and this version of zn-gate does not know it yet. Ask the user to update zn-gate with `npm install -g zn-gate@latest` and then run `zn hooks install <agent>`.
 ```
 
 **What happened:** your agent was updated and now sends zn information in a new shape (a renamed field, a new event name, a different tool name). The installed zn-gate is older than the agent, so it cannot read it. A call whose tool or command zn cannot read is blocked. So is an event zn does not know, or one wrapped in a shape zn does not know, when it reaches a hook that can block (a tool call before it runs, or a prompt) in Claude Code, Codex CLI, ZCode and Cursor; the second message shows it. In Gemini CLI and Antigravity, zn's only hook runs before a tool call: a call there whose tool or command zn cannot read was already blocked, and an event with another name is let through with a note. On hooks that cannot block (for example a tool result), and in GitHub Copilot CLI and OpenCode, such an event is still let through unchecked with a note on the hook's error output (some agents show it only in verbose mode). Hooks installed by an older zn-gate keep that behavior until you run `zn hooks install <agent>` again.
@@ -837,7 +837,7 @@ zn: <agent> sent an event zn does not know, so zn cannot check it and blocked it
 
 **What to do:** run `npm install -g zn-gate@latest`, then `zn hooks install <agent>`, then `npx -y zn-gate check`. If you use the Claude Code plugin, run `claude plugin update zn-gate@usezn` instead. If it still happens after the update, your agent may be newer than the latest zn-gate: please report it as an issue.
 
-#### "zn: this action names a file or text that is not valid Unicode text, so it was blocked"
+#### "zn: this action holds text zn cannot read (broken characters in a file name or in the text), so it was blocked"
 
 **What happened:** a file name or text in the request has broken characters (a damaged text encoding), so zn cannot read it safely.
 
@@ -849,9 +849,9 @@ zn: <agent> sent an event zn does not know, so zn cannot check it and blocked it
 
 **What to do:** ask the agent to send the call again with flatter arguments and the file named as a plain path. If it keeps happening on simple calls, run `zn hooks install <agent>` again.
 
-#### "zn: this MCP call was blocked because zn could not read every file name in its arguments" / "zn: this action is nested too deeply for zn to check"
+#### "zn: this MCP call was blocked because zn could not read every file name in its arguments" / "zn: this action has too many layers inside layers for zn to check"
 
-**What happened:** the arguments of the call are nested deeper than zn reads (6 levels), hold more than 500 values, or contain a `file:` address zn cannot turn into a path. A file name could hide in the part zn cannot read, so it blocked the call.
+**What happened:** the arguments of the call have more layers inside layers than zn reads (6), hold more than 500 values, or contain a `file:` address zn cannot turn into a path. A file name could hide in the part zn cannot read, so it blocked the call.
 
 **What to do:** ask the agent to send the same call again with flatter arguments and each file named as a plain path.
 

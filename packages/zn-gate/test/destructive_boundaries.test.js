@@ -34,6 +34,12 @@ function quotedForkBombOfLength(len) {
   return head + 'a'.repeat(len - head.length);
 }
 
+const verbose = (fn) => {
+  const old = process.env.ZN_VERBOSE;
+  process.env.ZN_VERBOSE = '1'; // the rule id is added only to the verbose text
+  try { return fn(); } finally { if (old === undefined) delete process.env.ZN_VERBOSE; else process.env.ZN_VERBOSE = old; }
+};
+
 test('a download piped into a shell with an option that is not -c or -n is blocked', () => {
   for (const flags of ['--norc', '-e', '-s foo']) {
     const r = checkCommand(DL + ' | bash ' + flags);
@@ -115,14 +121,14 @@ test('each rule in a denial rule set is enforced only when it is listed', () => 
   };
   const all = Object.keys(fixtures);
   for (const rule of all) {
-    const msg = denial(fixtures[rule], [rule]);
+    const msg = verbose(() => denial(fixtures[rule], [rule]));
     assert.ok(msg && msg.includes('(rule: destructive:' + rule + ')'), rule);
     assert.equal(denial(fixtures[rule], all.filter((x) => x !== rule)), null, rule);
   }
 });
 
 test('a PowerShell disk command is a disk_overwrite block only when that rule is listed', () => {
-  assert.ok(denial('Clear-Disk -Number 1', ['disk_overwrite']).includes('(rule: destructive:disk_overwrite)'));
+  assert.ok(verbose(() => denial('Clear-Disk -Number 1', ['disk_overwrite'])).includes('(rule: destructive:disk_overwrite)'));
   assert.equal(denial('Clear-Disk -Number 1', ['rm_root_home']), null);
 });
 
@@ -135,7 +141,8 @@ test('a command past the segment limit is refused only when a rule is enabled', 
 test('the deny message names the rule and asks for confirmation', () => {
   const msg = denial(RM_HOME + '/', ['rm_root_home']);
   assert.ok(msg.startsWith('zn blocked this: '));
-  assert.ok(msg.includes('(rule: destructive:rm_root_home)'));
+  assert.ok(!msg.includes('(rule:'), 'the rule id is for ZN_VERBOSE=1');
+  assert.ok(verbose(() => denial(RM_HOME + '/', ['rm_root_home'])).includes('(rule: destructive:rm_root_home)'));
   assert.ok(msg.includes('Ask the user to confirm before running this command.'));
 });
 

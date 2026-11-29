@@ -20,8 +20,8 @@ const fakeEngine = require('./helpers/fake_engine');
 const { tempDir } = require('./helpers/tmp');
 const { assertLinear } = require('./helpers/time_ratio');
 
-const PRELOAD = (name) => new RegExp('would set ' + name + ' for the agent\\. That makes the dynamic loader load a library');
-const ANY_PRELOAD = /would set [A-Z0-9_]+ for the agent\. That makes the dynamic loader load a library/;
+const PRELOAD = (name) => new RegExp('would set ' + name + ' for the agent\\. That would load a library chosen by the project');
+const ANY_PRELOAD = /would set [A-Z0-9_]+ for the agent\. That would load a library chosen by the project/;
 const OPAQUE = /Edit \.env with the file editor tool; shell writes to \.env files are blocked\. zn cannot see what the shell actually writes\./;
 const OPAQUE_OR_NAMED = /shell writes to \.env files are blocked|would set [A-Z0-9_]+ for the agent/;
 const isEnv = (t) => /(^|[\\/])\.env$/.test(t);

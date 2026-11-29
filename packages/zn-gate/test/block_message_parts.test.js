@@ -3,6 +3,7 @@
 // can allow it). Six messages are pinned here; the wording prefix of each stays what the docs quote.
 
 process.env.ZN_STATS = 'off';
+process.env.ZN_VERBOSE = '1'; // the rule id is added only to the verbose text (see hook_deny_plain_words.test.js for the plain one)
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -100,7 +101,9 @@ for (const [label, message] of [
   ['an error that says unlock without the command', 'failed to unlock keychain'],
   ['an error that names the command', 'vault is locked; run `zn unlock` first'],
 ]) {
-  test('vault not available, ' + label + ': the unlock command appears once', () => {
+  test('vault not available, ' + label + ': the unlock command appears once', (t) => {
+    delete process.env.ZN_VERBOSE; // the engine's own error text is shown only with ZN_VERBOSE=1
+    t.after(() => { process.env.ZN_VERBOSE = '1'; });
     const err = Object.assign(new Error(message), { code: 'ZN_LOCKED', vaultFailed: true });
     const r = runner.failDecision({ event: 'pre_tool' }, err, 'closed', 'claude-code');
     const cmd = /npx(?:\.cmd)? -y zn-gate@\S+ unlock/.test(r.message) ? /npx(?:\.cmd)? -y zn-gate@[^ `]+ unlock/g : /\bzn(?:\.cmd)? unlock\b/g;
@@ -113,10 +116,12 @@ for (const [label, message] of [
   ['the error does not name the unlock command', 'socket closed'],
   ['the error names the unlock command', 'vault is locked; run `zn unlock` first'],
 ]) {
-  test('vault not available, ' + label + ': unlock command named once', () => {
+  test('vault not available, ' + label + ': unlock command named once', (t) => {
     const err = Object.assign(new Error(message), { code: 'ZN_LOCKED', vaultFailed: true });
+    assert.equal(rule(runner.failDecision({ event: 'pre_tool' }, err, 'closed', 'claude-code').message), 'vault:unavailable');
+    delete process.env.ZN_VERBOSE; // the engine's own error text is shown only with ZN_VERBOSE=1
+    t.after(() => { process.env.ZN_VERBOSE = '1'; });
     const r = runner.failDecision({ event: 'pre_tool' }, err, 'closed', 'claude-code');
-    assert.equal(rule(r.message), 'vault:unavailable');
     assert.equal(unlockMentions(r.message), 1, r.message);
     assert.match(r.message, /an agent cannot unlock it/i);
   });

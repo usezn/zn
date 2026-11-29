@@ -74,8 +74,8 @@ test('a pre-tool event nested 10,000 levels deep is blocked and the reason says 
   const ev = { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'ls', extra: nested(10000) }, cwd: '/' };
   const res = await runner.handle(getAdapter('claude-code'), ev, {});
   assert.equal(res.decision.decision, 'deny');
-  assert.match(res.decision.message, /nested too deeply/);
-  assert.doesNotMatch(res.decision.message, /not valid Unicode/);
+  assert.match(res.decision.message, /too many layers inside layers/);
+  assert.doesNotMatch(res.decision.message, /text zn cannot read/);
 });
 
 test('the same for the other agents that read pre-tool events', async () => {
@@ -86,18 +86,18 @@ test('the same for the other agents that read pre-tool events', async () => {
   for (const [agent, ev] of Object.entries(events)) {
     const res = await runner.handle(getAdapter(agent), ev, {});
     assert.equal(res.decision.decision, 'deny', agent);
-    assert.match(res.decision.message, /nested too deeply/, agent);
+    assert.match(res.decision.message, /too many layers inside layers/, agent);
   }
 });
 
 test('a modestly nested pre-tool event and malformed text keep their own behaviour', async () => {
   const ok = { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'ls', extra: nested(10) }, cwd: '/' };
   const res = await runner.handle(getAdapter('claude-code'), ok, {});
-  assert.doesNotMatch(String(res.decision.message || ''), /nested too deeply|not valid Unicode/);
+  assert.doesNotMatch(String(res.decision.message || ''), /too many layers inside layers|text zn cannot read/);
   const bad = { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'ls', extra: 'a\u0000b' }, cwd: '/' };
   const r2 = await runner.handle(getAdapter('claude-code'), bad, {});
   assert.equal(r2.decision.decision, 'deny');
-  assert.match(r2.decision.message, /not valid Unicode/);
+  assert.match(r2.decision.message, /text zn cannot read/);
 });
 
 /* ---------- Copilot camelCase event name when the event is too large ---------- */

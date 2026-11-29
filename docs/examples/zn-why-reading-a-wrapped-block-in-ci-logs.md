@@ -22,7 +22,7 @@ The job log below is made up. The agent tried two commands and was stopped twice
 2026-11-11T09:14:00.0000000Z zn: .env holds plain-text secrets, and secret values never go to the
 2026-11-11T09:14:00.0000000Z model (rule: secret-file:dotenv). Ask the user to run `zn env shadow
 2026-11-11T09:14:00.0000000Z .env` in their terminal: it moves the values to the local vault and
-2026-11-11T09:14:00.0000000Z leaves __ZN_<NAME>__ markers you can read and use.
+2026-11-11T09:14:00.0000000Z leaves placeholders like __ZN_<NAME>__ that you can read and use.
 2026-11-11T09:14:00.0000000Z Run completed
 ```
 
@@ -55,7 +55,7 @@ grep -n -A4 'zn blocked this' ci.log
 
 ## Find the rule name
 
-The part you want is the rule in brackets: `(rule: destructive:rm_root_home)`. A search for `rule:` finds the lines that hold it:
+The part you want is the rule in brackets: `(rule: destructive:rm_root_home)`. The hook adds it to the message when the job runs with `ZN_VERBOSE=1`; without it the message holds the plain sentence only. A search for `rule:` finds the lines that hold it:
 
 ```bash
 grep -n 'rule: ' ci.log

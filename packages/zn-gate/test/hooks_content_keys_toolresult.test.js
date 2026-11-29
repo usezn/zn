@@ -43,7 +43,7 @@ test('malformed text in the Copilot tool output (toolResult text) is content: no
       await noFsCalls(bad, async (calls) => {
         const res = await runner.handle(adapter, event, { home: cwd });
         assert.deepEqual(calls, [], key + ' / ' + name + ': file calls ' + calls.join(', '));
-        assert.ok(!/not valid Unicode/.test(res.decision.message || ''), key + ' / ' + name + ': ' + JSON.stringify(res.decision));
+        assert.ok(!/text zn cannot read/.test(res.decision.message || ''), key + ' / ' + name + ': ' + JSON.stringify(res.decision));
         assert.ok(!JSON.stringify(res.decision).includes(secret), key + ' / ' + name + ': the output is scanned and the token is not passed on');
       });
     }
@@ -59,7 +59,7 @@ test('the same field from an agent that does not use it as the output is checked
       await noFsCalls(bad, async (calls) => {
         const res = await runner.handle(adapter, event, { home: cwd });
         assert.deepEqual(calls, [], key + ' / ' + name + ': file calls ' + calls.join(', '));
-        assert.match(res.decision.message || '', /not valid Unicode/, key + ' / ' + name + ': ' + JSON.stringify(res.decision));
+        assert.match(res.decision.message || '', /text zn cannot read/, key + ' / ' + name + ': ' + JSON.stringify(res.decision));
       });
     }
   }
@@ -72,7 +72,7 @@ test('malformed text in another part of the Copilot toolResult is checked', asyn
     const event = { toolName: 'bash', toolArgs: JSON.stringify({ command: 'ls' }), cwd,
       toolResult: { resultType: 'success', textResultForLlm: 'clean output', extra: 'x' + bad } };
     const res = await runner.handle(adapter, event, { home: cwd });
-    assert.match(res.decision.message || '', /not valid Unicode/, name + ': ' + JSON.stringify(res.decision));
+    assert.match(res.decision.message || '', /text zn cannot read/, name + ': ' + JSON.stringify(res.decision));
   }
 });
 
@@ -85,7 +85,7 @@ test('the exemption is narrow: a bad path on the same event still fails closed b
     await noFsCalls(bad, async (calls) => {
       const res = await runner.handle(adapter, event, { home: cwd });
       assert.deepEqual(calls, [], name + ': file calls ' + calls.join(', '));
-      assert.match(res.decision.message || '', /not valid Unicode/, name + ': ' + JSON.stringify(res.decision));
+      assert.match(res.decision.message || '', /text zn cannot read/, name + ': ' + JSON.stringify(res.decision));
       assert.doesNotMatch(JSON.stringify(res.decision.updatedOutput), /ok output/, 'the output is withheld');
     });
   }

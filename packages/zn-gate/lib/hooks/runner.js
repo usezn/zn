@@ -710,14 +710,14 @@ async function egressCheck(ev, d, agentId, mode, requests, what) {
     return {
       decision: 'deny',
       message: 'zn blocked this ' + what + ': it ' + sentence + '. Next step: send the request without the personal data. Do not write the value of a secret in it, and do not expand a shell variable into its arguments (the value would show in the process list and in command-line logs). ' +
-        'For a web request use the secrets_http_request tool of the zn "secrets" MCP server (the secret in proxy mode); for a program, run it with ' + '`' + znCommand('run --secrets NAME -- <program that reads the variable>') + '`' + ', which gives it the secret as an environment variable that the program reads itself (or from standard input or a file, where it supports that). If the data must be sent, tell the user (rule: egress-check). Personal data or a secret that leaves this computer cannot be taken back. ' +
+        'For a web request use the secrets_http_request tool of the zn "secrets" MCP server ; for a program, run it with ' + '`' + znCommand('run --secrets NAME -- <program that reads the variable>') + '`' + ', which gives it the secret as an environment variable that the program reads itself (or from standard input or a file, where it supports that). If the data must be sent, tell the user.' + require('../verbose').ruleTag('egress-check') + ' Personal data or a secret that leaves this computer cannot be taken back. ' +
         'Only the user can allow it, by running the request in their own terminal.',
     };
   }
   return {
     decision: 'ask',
     message: 'zn: this ' + what + ' ' + sentence + '. Approve it only if that data should leave this computer. ' +
-      'To use a secret, do not write its value in the ' + what + ' and do not expand a shell variable into its arguments: use the secrets_http_request tool for a web request (the secret in proxy mode), or ' +
+      'To use a secret, do not write its value in the ' + what + ' and do not expand a shell variable into its arguments: use the secrets_http_request tool for a web request, or ' +
       '`' + znCommand('run --secrets NAME -- <program that reads the variable>') + '` so the program reads the secret from its own environment variable.',
   };
 }
@@ -1163,7 +1163,7 @@ async function decidePre(ev, d, agentId, opts) {
     if (input.tooLong) {
       return { decision: 'deny', message: 'zn: this patch is too long for zn to check (over 100 KB), so it was blocked. Next step: tell the user; do not resend it in parts.' };
     }
-    if (input.unparsed) return { decision: 'deny', message: 'zn: could not read the file names in this patch, so zn cannot check it.' };
+    if (input.unparsed) return { decision: 'deny', message: 'zn: could not read the file names in this patch, so zn cannot check it and blocked it. Next step: make the change as a normal edit of one file at a time, or ask the user to make it.' };
     const instructionMode = instructionWritesOf(opts);
     let instruction = null;
     for (const p of Array.isArray(input.paths) ? input.paths : [input.path]) {
@@ -1510,10 +1510,10 @@ async function decideMcp(ev, d, agentId) {
     return {
       decision: 'deny',
       message: search
-        ? 'zn: this ' + search + ' was stopped because its query contains a secret marker (a stand-in for a secret stored in zn), and a search never carries a secret. ' +
-          'Next step: remove the marker from the query and search again.'
-        : 'zn: this call was stopped because it contains a secret marker (a stand-in for a secret stored in zn), and ' + mcpServerLabel(server) + ' is not allowed to receive one. ' +
-          'Next step: remove the marker from the call. To let a program use that secret, the user runs `' + znCommand('run --secrets NAME -- <program>') + '` in their own terminal.',
+        ? 'zn: this ' + search + ' was stopped because its query contains a secret placeholder (like __ZN_NAME__, a stand-in for a secret stored in zn), and a search never carries a secret. ' +
+          'Next step: remove the placeholder from the query and search again.'
+        : 'zn: this call was stopped because it contains a secret placeholder (like __ZN_NAME__, a stand-in for a secret stored in zn), and ' + mcpServerLabel(server) + ' is not allowed to receive one. ' +
+          'Next step: remove the placeholder from the call. To let a program use that secret, the user runs `' + znCommand('run --secrets NAME -- <program>') + '` in their own terminal.',
     };
   }
 
@@ -2231,7 +2231,7 @@ async function decideStop(ev, d, agentId, opts) {
   const notice = stopHookActive
     ? 'zn: the last answer still contains ' + found + '. zn does not block a second time, so check it before you share it.'
     : 'zn: the last answer contains ' + found + '. zn did not stop it. To have zn ask the agent to rewrite such answers, ' +
-      'set "stopReview" to "block" under "hooks" in ~/.zn/config.json.';
+      'turn on stop review (steps: ' + require('../messages').TROUBLESHOOTING_URL + ').';
   return { decision: 'ask', notice };
 }
 
@@ -2240,26 +2240,27 @@ async function decideStop(ev, d, agentId, opts) {
 function failDecision(ev, err, mode, agentId) {
   // A Stop check never blocks because zn failed: that could keep the agent going.
   if (ev && ev.event === 'stop') {
-    return { decision: 'ask', failOpen: true, notice: 'zn: could not check the last answer for secrets' + (err && err.code ? ' (' + err.code + ')' : '') + '.' };
+    return { decision: 'ask', failOpen: true, notice: 'zn: could not check the last answer for secrets, so read it before you share it.' + require('../messages').verboseDetail(err && err.code) };
   }
   if (err.code === 'ZN_MALFORMED_TEXT') {
-    return failClosed(ev, err, 'zn: this action names a file or text that is not valid Unicode text, so it was blocked. ' +
-      'Ask the user to check the file names in the request.');
+    return failClosed(ev, err, 'zn: this action holds text zn cannot read (broken characters in a file name or in the text), so it was blocked. ' +
+      'Next step: ask the agent to send it again with plain text, or ask the user to check the file names in the request.');
   }
   if (err.code === 'ZN_TOO_DEEP') {
     return failClosed(ev, err, require('../messages').TOO_DEEP_ACTION);
   }
   const missing = err.code === 'ZN_UNAVAILABLE';
-  const detail = missing ? '' : ' (' + (err.code ? err.code + ': ' : '') + String(err.message || 'unknown error') + ')';
   const vaultDown = err.vaultFailed === true;
-  // The vault errors of the engine may already say how to fix it (zn unlock): say it once.
+  // The raw error code is for ZN_VERBOSE=1. The text of a vault error is already plain words (it says how to fix it); any other engine error is shown only with ZN_VERBOSE=1.
+  const rawText = String(err.message || 'unknown error');
+  const detail = missing ? '' : vaultDown ? ' (' + rawText + ')' : require('../messages').verboseDetail((err.code ? err.code + ': ' : '') + rawText);
   // The unlock command is named exactly once: by the engine's own error text when it names it (it is in the detail), by us otherwise.
-  const namesUnlock = String(err.message || '').includes(znCommand('unlock')) || /\bzn(?:\.cmd)? unlock\b/.test(String(err.message || ''));
+  const namesUnlock = rawText.includes(znCommand('unlock')) || /\bzn(?:\.cmd)? unlock\b/.test(rawText);
   const unlockStep = namesUnlock
     ? ' An agent cannot unlock it.'
     : ' Check that the vault is running and unlocked. Ask the user to run `' + znCommand('unlock') + '` in their own terminal; an agent cannot unlock it.';
   const msg = vaultDown
-    ? 'zn: could not check this action against your secret vault, so it was blocked to keep your secrets safe (rule: vault:unavailable).' + unlockStep + detail
+    ? 'zn: could not check this action against your secret vault, so it was blocked to keep your secrets safe.' + require('../verbose').ruleTag('vault:unavailable') + unlockStep + detail
     : 'zn: ' + (missing ? REINSTALL : HOOK_FAILED + fixHint(agentId)) + detail;
   // Fail open only when the engine itself is missing and the user chose so.
   if (mode === 'open' && missing) return { decision: 'allow', failOpen: true, warning: 'zn: ' + REINSTALL_USER };
@@ -2271,7 +2272,7 @@ function failDecision(ev, err, mode, agentId) {
 
 function failClosed(ev, err, msg) {
   if (ev && ev.event === 'post_tool' && ev.output !== undefined) {
-    const withheld = '[zn: this output was hidden because zn could not check it for secrets (' + (err.code || 'error') + ')]';
+    const withheld = '[zn: this output was hidden because zn could not check it for secrets.]';
     const shape = (v) => (typeof v === 'string' ? withheld
       : Array.isArray(v) ? v.map(shape)
         : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, shape(x)])) : v);
@@ -2321,9 +2322,9 @@ function configuredHookBlocks(agentId) {
 function unknownEventDecision(agentId) {
   const label = AGENT_LABELS[agentId];
   if (configuredHookBlocks(agentId)) {
-    return { decision: 'deny', refuseText: 'zn: ' + label + ' sent an event zn does not know, so zn cannot check it and blocked it. ' + formatChangeStep(agentId) };
+    return { decision: 'deny', refuseText: 'zn: ' + label + ' sent a message zn does not recognize, so zn cannot check it and blocked it. ' + formatChangeStep(agentId) };
   }
-  return { decision: 'allow', formatNote: 'zn: ' + label + ' sent an event zn does not know, so it was not checked. ' + formatChangeStep(agentId) };
+  return { decision: 'allow', formatNote: 'zn: ' + label + ' sent a message zn does not recognize, so it was not checked. ' + formatChangeStep(agentId) };
 }
 
 /**
@@ -2928,7 +2929,7 @@ async function main(args, readText = readStdin) {
   } catch (err) {
     if (state.stopEvent) stopFailSafe(err);
     // Anything unexpected fails closed: the call is refused, not passed through.
-    else refuseInput(args[0], 'the hook failed (' + ((err && err.message) || String(err)) + ')');
+    else refuseInput(args[0], 'something went wrong inside the zn hook');
   } finally {
     disarmSupervisor();
   }
@@ -2947,7 +2948,7 @@ async function main(args, readText = readStdin) {
 function stopFailSafe(err) {
   const code = (err && err.code) || 'internal error';
   process.stderr.write('zn hook: could not check the last answer (' + code + ')\n');
-  process.stdout.write(JSON.stringify({ systemMessage: 'zn: could not check the last answer for secrets (' + code + ').' }));
+  process.stdout.write(JSON.stringify({ systemMessage: 'zn: could not check the last answer for secrets, so read it before you share it.' + require('../messages').verboseDetail(code) }));
 }
 
 async function handleEvent(args, state, readText) {
@@ -2966,7 +2967,7 @@ async function handleEvent(args, state, readText) {
   // native command, which JSON.parse rejects.
   const text = (await readText()).replace(/^﻿/, '');
   if (text.length > POST_STDIN_CAP) return oversizeEvent(agentId, adapter, text);
-  if (!text.trim()) return refuseInput(agentId, 'stdin was empty');
+  if (!text.trim()) return refuseInput(agentId, 'the agent sent nothing to check');
   let raw;
   try {
     raw = JSON.parse(text);
@@ -2977,18 +2978,18 @@ async function handleEvent(args, state, readText) {
       return;
     }
     // Node's parse error quotes part of the input, which can be tool output: never pass it on.
-    return refuseInput(agentId, 'the event on stdin is not valid JSON');
+    return refuseInput(agentId, 'the data the agent sent is garbled');
   }
   // Valid JSON that is not an object (a number, a string, an array) is not an event.
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
-    return refuseInput(agentId, 'the event on stdin is not a JSON object');
+    return refuseInput(agentId, 'the data the agent sent has an unexpected shape');
   }
   state.stopEvent = raw.hook_event_name === 'Stop';
   state.event = raw.hook_event_name;
   const disarm = armCodexFailClosed(agentId, raw.hook_event_name) || armAntigravityFailClosed(agentId, raw);
   try {
     const res = await handle(adapter, raw);
-    if (res.decision && res.decision.refuseText) { refuseInput(agentId, 'unknown event', res.decision.refuseText); return; }
+    if (res.decision && res.decision.refuseText) { refuseInput(agentId, 'unrecognized message', res.decision.refuseText); return; }
     if (res.stderr) process.stderr.write(res.stderr + ' (fail-open: event passed through)\n');
     if (res.formatNote) process.stderr.write('zn hook: ' + res.formatNote + '\n');
     closeVaultClient();

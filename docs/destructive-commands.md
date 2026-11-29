@@ -4,7 +4,7 @@ zn-gate can refuse a small set of shell commands that wipe a machine or run a do
 
 It is a guardrail against a model's mistake or a bad suggestion, not a sandbox. It reads the text of one command and blocks it only when the command has one of the shapes below.
 
-When a command is blocked, it does not run, and the agent is told why, which rule blocked it (for example `rule: destructive:rm_root_home`) and to ask you to confirm before it runs the command. If you do want it, run it yourself in a terminal.
+When a command is blocked, it does not run, and the agent is told why, what the command would do and to ask you to confirm before it runs the command. If you do want it, run it yourself in a terminal.
 
 ## Change the settings
 
@@ -88,7 +88,7 @@ Cost: about 5 microseconds per command for the check itself, and a few microseco
 
 ## How to read a blocked-command message
 
-A block tells you two things: the command did not run, and which rule matched. Use the rule name to find the matching row in [What it blocks](#what-it-blocks). The rule name appears with a `destructive:` prefix, for example `destructive:rm_root_home`.
+A block tells you two things: the command did not run, and what it would have done. Use that sentence to find the matching row in [What it blocks](#what-it-blocks). The rule name (with a `destructive:` prefix, for example `destructive:rm_root_home`) is added when you run the agent with `ZN_VERBOSE=1`, and it is always in the result of `checkCommand` and in the evidence log.
 
 - `destructive:rm_root_home` for `rm -rf ~`: a recursive delete of the home folder. It is on by default.
 - `destructive:disk_overwrite` for `dd if=/dev/zero of=/dev/sda`: a write to a disk device. It is on by default.
