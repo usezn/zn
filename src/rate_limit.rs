@@ -4,9 +4,12 @@
 //! coarse guard against a single noisy address, not a per-user quota: clients that share an
 //! address (local processes on 127.0.0.1, users behind one proxy) share a bucket.
 //! `security.rate_limit_per_minute` sets both the bucket size (the burst) and the refill rate:
-//! one request slot comes back every `60000 / rate_limit_per_minute` milliseconds, so a client
-//! that keeps sending is held to that many requests per minute on average.
+//! one request slot comes back every `60 s / rate_limit_per_minute` (rounded up to the next
+//! nanosecond, never below 1 ms), so a client that keeps sending is held to at most that many
+//! requests per minute on average.
 //! `security.rate_limit_enabled = false` turns the limiter off.
+
+use std::time::Duration;
 
 use anyhow::{anyhow, Result};
 use tower_governor::governor::{GovernorConfig, GovernorConfigBuilder};
@@ -16,10 +19,13 @@ use governor::middleware::NoOpMiddleware;
 
 pub type ApiRateLimitConfig = GovernorConfig<PeerIpKeyExtractor, NoOpMiddleware>;
 
-/// Milliseconds between two refilled request slots for a limit per minute (at least 1 ms, so
-/// limits above 60000 per minute are capped at 1000 requests per second).
-pub fn refill_period_ms(per_minute: u32) -> u64 {
-    (60_000u64 / u64::from(per_minute.max(1))).max(1)
+/// Time between two refilled request slots for a limit per minute. The period is computed in
+/// nanoseconds and rounded up, so the effective rate never exceeds the configured limit. It is
+/// never below 1 ms, so limits above 60000 per minute are capped at 1000 requests per second.
+pub fn refill_period(per_minute: u32) -> Duration {
+    let per_minute = u64::from(per_minute.max(1));
+    let nanos = 60_000_000_000u64.div_ceil(per_minute);
+    Duration::from_nanos(nanos).max(Duration::from_millis(1))
 }
 
 /// Builds the limiter from the security settings; `None` when rate limiting is disabled.
@@ -28,7 +34,7 @@ pub fn build(enabled: bool, per_minute: u32) -> Result<Option<ApiRateLimitConfig
         return Ok(None);
     }
     GovernorConfigBuilder::default()
-        .per_millisecond(refill_period_ms(per_minute))
+        .const_period(refill_period(per_minute))
         .burst_size(per_minute)
         .finish()
         .map(Some)
@@ -45,11 +51,34 @@ mod tests {
 
     #[test]
     fn refill_period_follows_the_configured_limit() {
-        assert_eq!(refill_period_ms(60), 1000);
-        assert_eq!(refill_period_ms(1), 60_000);
-        assert_eq!(refill_period_ms(120), 500);
-        assert_eq!(refill_period_ms(600), 100);
-        assert_eq!(refill_period_ms(u32::MAX), 1);
+        assert_eq!(refill_period(60), Duration::from_secs(1));
+        assert_eq!(refill_period(1), Duration::from_secs(60));
+        assert_eq!(refill_period(120), Duration::from_millis(500));
+        assert_eq!(refill_period(600), Duration::from_millis(100));
+        assert_eq!(refill_period(u32::MAX), Duration::from_millis(1));
+    }
+
+    #[test]
+    fn refill_never_exceeds_the_configured_rate() {
+        for per_minute in [1u32, 7, 60, 70, 999, 40_000, 59_999, 60_000] {
+            let period = refill_period(per_minute);
+            let effective = 60_000_000_000f64 / period.as_nanos() as f64;
+            assert!(
+                effective <= f64::from(per_minute),
+                "{per_minute}: {effective}"
+            );
+            // Close to the limit: one nanosecond of rounding at most.
+            assert!(
+                effective > f64::from(per_minute) * 0.999_999,
+                "{per_minute}: {effective}"
+            );
+        }
+        // 40000 per minute is 1.5 ms per slot, not the floored 1 ms (60000 per minute).
+        assert_eq!(refill_period(40_000), Duration::from_micros(1500));
+        // 70 per minute is 857142857.14 ns, rounded up.
+        assert_eq!(refill_period(70), Duration::from_nanos(857_142_858));
+        // Above 60000 per minute the 1 ms floor still holds the rate at or below the limit.
+        assert!(60_000_000_000f64 / refill_period(100_000).as_nanos() as f64 <= 100_000.0);
     }
 
     #[test]
