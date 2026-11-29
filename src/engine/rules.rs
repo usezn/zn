@@ -387,6 +387,70 @@ mod tests {
         assert!(ManagedRuleset::evaluate(&cfg(), "exec_command", "please ｒｍ -rf /tmp").is_err());
     }
 
+    #[test]
+    fn every_mapped_homoglyph_folds_to_its_latin_letter() {
+        for (from, to) in [
+            ("а", "a"),
+            ("е", "e"),
+            ("о", "o"),
+            ("р", "p"),
+            ("с", "c"),
+            ("у", "y"),
+            ("х", "x"),
+            ("і", "i"),
+            ("Α", "A"),
+            ("А", "A"),
+            ("В", "B"),
+            ("Е", "E"),
+            ("К", "K"),
+            ("М", "M"),
+            ("Н", "H"),
+            ("О", "O"),
+            ("Р", "P"),
+            ("С", "C"),
+            ("Т", "T"),
+            ("Х", "X"),
+        ] {
+            assert_eq!(fold_system1(from), to, "{from}");
+            assert_eq!(fold_system1_spaced(from), to, "{from}");
+        }
+        // Full-width letters and digits too.
+        assert_eq!(fold_system1("ＡＺａｚ０９"), "AZaz09");
+    }
+
+    #[test]
+    fn folding_leaves_plain_text_and_other_scripts_alone_and_is_stable() {
+        for text in [
+            "plain ascii: rm is a word",
+            "ひらがな 漢字 한글",
+            "naïve café",
+            "",
+        ] {
+            assert_eq!(fold_system1(text), text, "{text}");
+        }
+        let mixed = "shutdоwn ｒｍ\u{200B}-rf";
+        let once = fold_system1(mixed);
+        assert_eq!(once, "shutdown rm-rf");
+        assert_eq!(fold_system1(&once), once);
+    }
+
+    #[test]
+    fn a_homoglyph_spelling_of_a_restricted_word_is_blocked_and_an_unrelated_word_is_not() {
+        for call in [
+            "shutdоwn now",
+            "please run rm -rf /tmp/x with сhmod",
+            "ехес shutdown",
+        ] {
+            assert!(
+                ManagedRuleset::evaluate(&cfg(), "exec_command", call).is_err(),
+                "{call}"
+            );
+        }
+        // Text in another script that only shares a letter or two is not folded into a block.
+        assert!(ManagedRuleset::evaluate(&cfg(), "exec_command", "привет мир").is_ok());
+        assert!(ManagedRuleset::evaluate(&cfg(), "exec_command", "list the files in docs").is_ok());
+    }
+
     fn invisible_fixture() -> serde_json::Value {
         let path = concat!(
             env!("CARGO_MANIFEST_DIR"),

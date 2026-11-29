@@ -1217,6 +1217,79 @@ mod retry_and_discovery_tests {
         assert!(msg.contains("shelly") && msg.contains("bash"), "{msg}");
     }
 
+    #[test]
+    fn dangerous_env_names_are_refused_in_any_case_and_others_are_kept() {
+        for n in [
+            "LD_PRELOAD",
+            "ld_preload",
+            "Ld_Library_Path",
+            "DYLD_INSERT_LIBRARIES",
+            "dyld_library_path",
+            "PATH",
+            "Path",
+            "HOME",
+            "USERPROFILE",
+            "SHELL",
+            "COMSPEC",
+            "comspec",
+        ] {
+            assert!(!McpConnection::is_safe_env_var(n), "{n}");
+        }
+        for n in [
+            "API_TOKEN",
+            "ZN_TEST_OK",
+            "HOMEPAGE",
+            "MYPATH",
+            "LD",
+            "SHELLY",
+        ] {
+            assert!(McpConnection::is_safe_env_var(n), "{n}");
+        }
+    }
+
+    /// The server is a real child process (python3, which is on the allowed list) that reports what it received.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn spawned_server_gets_the_safe_env_vars_and_not_the_blocked_ones() {
+        let script = "import os,sys,json\nsys.stdin.readline()\nkeys=['LD_PRELOAD','Ld_Library_Path','DYLD_INSERT_LIBRARIES','PATH','HOME','SHELL','ZN_TEST_OK','ZN_TEST_TWO']\nprint(json.dumps({k:os.environ.get(k) for k in keys}))\n";
+        let blocked = [
+            ("LD_PRELOAD", "/example/x.so"),
+            ("Ld_Library_Path", "/example/lib"),
+            ("DYLD_INSERT_LIBRARIES", "/example/x.dylib"),
+            ("PATH", "/example/bin"),
+            ("HOME", "/example/home"),
+            ("SHELL", "/example/shell"),
+        ];
+        let mut env = HashMap::new();
+        for (k, v) in blocked.iter().chain(
+            [
+                ("ZN_TEST_OK", "fake-value-1"),
+                ("ZN_TEST_TWO", "fake-value-2"),
+            ]
+            .iter(),
+        ) {
+            env.insert(k.to_string(), v.to_string());
+        }
+        let config = McpServerConfig {
+            command: Some("python3".to_string()),
+            args: vec!["-c".to_string(), script.to_string()],
+            env,
+            url: None,
+        };
+        let mut conn = McpConnection::connect("env-probe", &config)
+            .await
+            .expect("python3 starts");
+        let reply = conn.send_request("{}").await.expect("reply");
+        let seen: serde_json::Value = serde_json::from_str(&reply).expect("json");
+        assert_eq!(seen["ZN_TEST_OK"], "fake-value-1");
+        assert_eq!(seen["ZN_TEST_TWO"], "fake-value-2");
+        // The refused ones never carry the configured value to the server.
+        for (k, v) in blocked {
+            assert_ne!(seen[k], v, "{k} reached the server");
+        }
+        let _ = conn.shutdown().await;
+    }
+
     fn write_servers(home: &Path, rel: &str, body: &str) {
         let file = home.join(rel);
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();

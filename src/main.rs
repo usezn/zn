@@ -4042,3 +4042,34 @@ mod degraded_verdict_tests {
         assert!(text.contains("allow"), "{text}");
     }
 }
+
+#[cfg(test)]
+mod bind_error_tests {
+    use super::bind_error;
+    use std::io::{Error, ErrorKind};
+
+    #[test]
+    fn a_port_in_use_says_how_to_pick_another() {
+        let msg =
+            bind_error("127.0.0.1:7777", 7777, &Error::from(ErrorKind::AddrInUse)).to_string();
+        assert!(msg.contains("Port 7777 is already in use"), "{msg}");
+        assert!(
+            msg.contains("127.0.0.1:7777") && msg.contains("--port") && msg.contains("ZN_PORT"),
+            "{msg}"
+        );
+    }
+
+    #[test]
+    fn any_other_bind_failure_names_the_address_and_the_cause() {
+        for kind in [ErrorKind::PermissionDenied, ErrorKind::AddrNotAvailable] {
+            let e = Error::new(kind, "cause-marker");
+            let msg = bind_error("192.0.2.1:80", 80, &e).to_string();
+            assert!(
+                msg.contains("Cannot start the Management API on 192.0.2.1:80"),
+                "{msg}"
+            );
+            assert!(msg.contains("cause-marker"), "{msg}");
+            assert!(!msg.contains("already in use"), "{msg}");
+        }
+    }
+}

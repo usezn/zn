@@ -615,3 +615,240 @@ fn logs_and_audit_rows_never_hold_secrets_and_stdout_has_no_logs() {
     );
     assert!(stray.is_empty(), "log text on stdout: {stray}");
 }
+
+/// `method path` with an optional JSON body and the API key when given: (status, body).
+fn http_call(
+    port: u16,
+    method: &str,
+    path: &str,
+    key: Option<&str>,
+    body: Option<&Value>,
+) -> std::io::Result<(u16, String)> {
+    let mut stream = TcpStream::connect(("127.0.0.1", port))?;
+    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+    let key_header = key
+        .map(|k| format!("X-API-Key: {k}\r\n"))
+        .unwrap_or_default();
+    let payload = body.map(|b| b.to_string()).unwrap_or_default();
+    write!(
+        stream,
+        "{method} {path} HTTP/1.1\r\nHost: localhost\r\n{key_header}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+        payload.len()
+    )?;
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw)?;
+    let text = String::from_utf8_lossy(&raw).to_string();
+    let status = text
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .ok_or_else(|| std::io::Error::other(format!("no status line in {text:?}")))?;
+    let body = text.split("\r\n\r\n").nth(1).unwrap_or("").to_string();
+    Ok((status, body))
+}
+
+fn api_json(
+    gw: &Gateway,
+    method: &str,
+    path: &str,
+    key: Option<&str>,
+    body: Option<&Value>,
+) -> (u16, Value) {
+    let (status, text) =
+        http_call(gw.port, method, path, key, body).expect("management API answers");
+    (status, serde_json::from_str(&text).unwrap_or(Value::Null))
+}
+
+/// The management routes for tenants and consensus: no key or a wrong key is a 401, a tenant key (not a
+/// SuperAdmin) is refused with the Forbidden answer, and only the SuperAdmin key can list, sign or deny.
+#[test]
+fn consensus_and_tenant_routes_refuse_anyone_but_the_super_admin() {
+    let mut gw = Gateway::start_with(
+        "consensus-auth",
+        |c| {
+            c["consensus"]["enabled"] = json!(true);
+            c["consensus"]["critical_tools"] = json!(["drop_table"]);
+            c["consensus"]["required_signatures"] = json!(1);
+        },
+        &[],
+    );
+    let sign = |id: &str| json!({"action_id": id});
+    let deny = |id: &str| json!({"action_id": id, "reason": "fake reason for a test"});
+
+    // A tenant with its own (fake) key, created through the API by the SuperAdmin.
+    let tenant_key = "tenant-example-key-not-real-0002";
+    let (status, created) = api_json(
+        &gw,
+        "POST",
+        "/api/v1/tenants",
+        Some(API_KEY),
+        Some(&json!({"name": "org-e2e", "namespace": "e2e", "api_key": tenant_key})),
+    );
+    assert_eq!(status, 200, "{created}");
+    assert_eq!(created["status"], "ok", "{created}");
+
+    // A critical call proposes an action and waits for signatures.
+    gw.send(&json!({
+        "jsonrpc": "2.0", "id": 11, "method": "tools/call",
+        "params": {"name": "drop_table", "arguments": {"table": "example_orders"}}
+    }));
+    let error = gw.next_client_error();
+    assert_eq!(error["error"]["code"], json!(-32004), "{error}");
+    let (_, pending) = api_json(&gw, "GET", "/api/v1/consensus/pending", Some(API_KEY), None);
+    assert_eq!(pending["status"], "ok", "{pending}");
+    assert_eq!(pending["count"], 1, "{pending}");
+    let action_id = pending["entries"][0]["id"]
+        .as_str()
+        .expect("action id")
+        .to_string();
+
+    let routes: Vec<(&str, &str, Option<Value>)> = vec![
+        ("GET", "/api/v1/tenants", None),
+        ("GET", "/api/v1/consensus/pending", None),
+        ("POST", "/api/v1/consensus/sign", Some(sign(&action_id))),
+        ("POST", "/api/v1/consensus/deny", Some(deny(&action_id))),
+    ];
+    for (method, path, body) in &routes {
+        // No key, a wrong key and a blank key never get in.
+        for key in [None, Some("not-the-key"), Some("  ")] {
+            let (status, _) = api_json(&gw, method, path, key, body.as_ref());
+            assert_eq!(status, 401, "{method} {path} with {key:?}");
+        }
+        // A tenant key gets in, and is told it is not allowed.
+        let (status, answer) = api_json(&gw, method, path, Some(tenant_key), body.as_ref());
+        assert_eq!(status, 200, "{method} {path}");
+        assert_eq!(answer["status"], "error", "{method} {path}: {answer}");
+        assert_eq!(
+            answer["error"], "Forbidden: SuperAdmin role required",
+            "{method} {path}"
+        );
+    }
+
+    // None of the refused calls changed the action.
+    let (_, pending) = api_json(&gw, "GET", "/api/v1/consensus/pending", Some(API_KEY), None);
+    assert_eq!(pending["count"], 1, "{pending}");
+
+    // The SuperAdmin lists tenants, signs (one signature is enough here) and a second action is denied.
+    let (_, tenants) = api_json(&gw, "GET", "/api/v1/tenants", Some(API_KEY), None);
+    assert_eq!(tenants["status"], "ok", "{tenants}");
+    assert!(
+        tenants["tenants"].to_string().contains("org-e2e"),
+        "{tenants}"
+    );
+    let (_, signed) = api_json(
+        &gw,
+        "POST",
+        "/api/v1/consensus/sign",
+        Some(API_KEY),
+        Some(&sign(&action_id)),
+    );
+    assert_eq!(signed["status"], "ok", "{signed}");
+    assert_eq!(signed["action_status"], "Approved", "{signed}");
+    // An approved action is no longer pending, and cannot be denied afterwards.
+    let (_, denied_late) = api_json(
+        &gw,
+        "POST",
+        "/api/v1/consensus/deny",
+        Some(API_KEY),
+        Some(&deny(&action_id)),
+    );
+    assert_eq!(denied_late["status"], "error", "{denied_late}");
+
+    gw.send(&json!({
+        "jsonrpc": "2.0", "id": 12, "method": "tools/call",
+        "params": {"name": "drop_table", "arguments": {"table": "example_users"}}
+    }));
+    let _ = gw.next_client_error();
+    let (_, pending) = api_json(&gw, "GET", "/api/v1/consensus/pending", Some(API_KEY), None);
+    let second = pending["entries"][0]["id"]
+        .as_str()
+        .expect("second id")
+        .to_string();
+    assert_ne!(second, action_id);
+    let (_, denied) = api_json(
+        &gw,
+        "POST",
+        "/api/v1/consensus/deny",
+        Some(API_KEY),
+        Some(&deny(&second)),
+    );
+    assert_eq!(denied["status"], "ok", "{denied}");
+    // A denied action is gone: it cannot be signed any more, and an unknown id is an error, not a panic.
+    for id in [second.as_str(), "no-such-action"] {
+        let (status, answer) = api_json(
+            &gw,
+            "POST",
+            "/api/v1/consensus/sign",
+            Some(API_KEY),
+            Some(&sign(id)),
+        );
+        assert_eq!(status, 200);
+        assert_eq!(answer["status"], "error", "{answer}");
+    }
+    let (_, answer) = api_json(
+        &gw,
+        "POST",
+        "/api/v1/consensus/deny",
+        Some(API_KEY),
+        Some(&deny("no-such-action")),
+    );
+    assert_eq!(answer["status"], "error", "{answer}");
+    let (_, pending) = api_json(&gw, "GET", "/api/v1/consensus/pending", Some(API_KEY), None);
+    assert_eq!(pending["count"], 0, "{pending}");
+}
+
+/// A work folder after `zn init`, with the generated `zn.json` changed by `tweak` and the port set.
+fn initialised_dir(name: &str, port: u16, tweak: fn(&mut Value)) -> PathBuf {
+    let dir = workdir(name);
+    let status = zn_command(&dir)
+        .arg("init")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .expect("run zn init");
+    assert!(status.success(), "zn init failed: {status:?}");
+    let path = dir.join("zn.json");
+    let mut config: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    config["server"]["port"] = json!(port);
+    config["server"]["bind_address"] = json!("127.0.0.1");
+    tweak(&mut config);
+    std::fs::write(&path, config.to_string()).unwrap();
+    dir
+}
+
+#[test]
+fn start_refuses_a_port_that_is_taken_with_a_plain_message() {
+    // This test holds the port itself, so nothing else can take it in between.
+    let held = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = held.local_addr().unwrap().port();
+    let dir = initialised_dir("port-taken", port, |_| {});
+    let (code, text) = run_start_expecting_exit(&dir, &[("ZN_API_KEY", API_KEY)]);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(
+        text.contains(&format!("Port {port} is already in use")),
+        "{text}"
+    );
+    assert!(
+        text.contains("--port"),
+        "the message should say how to pick another port: {text}"
+    );
+    assert!(!text.contains("panicked"), "{text}");
+    drop(held);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn start_refuses_to_run_without_policies_when_policy_enforcement_is_configured() {
+    let port = free_port();
+    let dir = initialised_dir("policy-enforced", port, |c| {
+        c["engine"]["allowed_policy_hashes"] = json!(["00".repeat(32)]);
+    });
+    let (code, text) = run_start_expecting_exit(&dir, &[("ZN_API_KEY", API_KEY)]);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains("zn did not start"), "{text}");
+    assert!(!text.contains("panicked"), "{text}");
+    // It never got as far as answering on its port.
+    assert!(http_get(port, "/api/v1/health", Some(API_KEY)).is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+}

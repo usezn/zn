@@ -797,6 +797,39 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn a_failed_policy_write_leaves_no_temporary_file_and_keeps_what_was_there() {
+        let root = temp_dir("write-fails");
+        let dir = root.join("policies");
+        // A folder where the policy file should go: the rename cannot replace it.
+        let blocker = dir.join("pii.wasm");
+        std::fs::create_dir_all(&blocker).unwrap();
+        std::fs::write(blocker.join("keep.txt"), b"keep").unwrap();
+        let err = write_policy_file(&blocker, b"new policy").expect_err("the rename must fail");
+        assert!(
+            err.to_string().contains("Failed to save policy file"),
+            "{err}"
+        );
+        let names: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            names,
+            vec!["pii.wasm".to_string()],
+            "a temporary file was left behind"
+        );
+        assert_eq!(std::fs::read(blocker.join("keep.txt")).unwrap(), b"keep");
+
+        // No folder at all: the temporary file cannot be created, and nothing is created in its place.
+        let missing = root.join("no-such-dir").join("pii.wasm");
+        let err = write_policy_file(&missing, b"x").expect_err("no directory");
+        assert!(err.to_string().contains("temporary policy file"), "{err}");
+        assert!(!root.join("no-such-dir").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn write_policy_file_refuses_symlinks_even_dangling_ones() {
         let root = temp_dir("write-symlink");
         let dir = root.join("policies");
