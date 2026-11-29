@@ -31,7 +31,7 @@ const { znCommand, cliName } = require('../zn-command');
 // command wrapping). Bump it when a rule changes; see CONTRIBUTING.md.
 const shellVars = require('../shell-vars');
 const { normalizeWin32Spelling } = require('../win-path');
-const POLICY_RULES_VERSION = '2026-11-29.2';
+const POLICY_RULES_VERSION = '2026-11-29.3';
 
 /* ------------------------------ paths ------------------------------ */
 
@@ -3054,6 +3054,12 @@ function shellAssignments(cmd, opts) {
   return { env: Object.keys(out).length ? out : null, unknown };
 }
 
+const NON_ASCII_RE = /[^\x00-\x7f]/;
+const UNICODE_SPACE_RE = /[\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]/g;
+function foldedForWords(text) {
+  return require('../rules').normalizeInput(text).stripped.replace(UNICODE_SPACE_RE, ' ');
+}
+
 function bashDenialOf(cmd, opts = {}) {
   if (String(cmd || '').length > SHELL_SCAN_CAP) return TOO_LONG_MESSAGE;
   const admin = adminCommand(cmd);
@@ -3119,6 +3125,9 @@ function bashDenialOf(cmd, opts = {}) {
     const delayed = text.indexOf('!') >= 0 && DELAYED_EXPANSION_RE.test(text) && cmdContext(text);
     if (delayed) for (const v of [...variants]) add(v.replace(/!/g, ''));
     if (/[$`]/.test(text) && /\$\(|`/.test(text)) add(substitutionOutputs(text));
+    // Unicode spaces (NBSP, U+3000, U+2028) and fullwidth or compatibility letters and separators in a path word are read
+    // as the ASCII text they fold to, with the folding the rules engine already uses (no second normaliser).
+    if (NON_ASCII_RE.test(text)) add(foldedForWords(text));
     for (const v of [...variants]) if (v !== text) readings.push(allWords(v, false), allWords(v, true));
     if (/[$`%!]/.test(text)) {
       // Every expansion read as any text: refused when a path segment could be a protected name.

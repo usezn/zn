@@ -1092,7 +1092,7 @@ def _recursive_flag(w: str, head: str) -> bool:
 
 
 def _is_cmd_flag(w: str, head: str) -> bool:
-    return head in _CMD_HEADS and re.match(r"^/[sqfaA]\Z", w) is not None
+    return head in _CMD_HEADS and re.match(r"^/[sqfa]\Z", w, re.I) is not None
 
 
 def _operands(args: List[str], head: str) -> List[str]:

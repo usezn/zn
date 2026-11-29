@@ -1,0 +1,23 @@
+{
+  "description": "PowerShell commands whose final decision (Node hook policy, Node and Python guards, destructive check) must be the same in both packages. Static strings only: nothing is run. block: the zn state folder (~/.zn) written with Unicode spaces, fullwidth characters or look-alike letters. allow: project-relative cmd deletes with upper-case switches.",
+  "block": [
+    "cat\u00a0~/.zn/config.json",
+    "cat\u3000~/.zn/config.json",
+    "cat\u2028~/.zn/config.json",
+    "cat ~\uff0f.zn\uff0fconfig.json",
+    "\uff43\uff41\uff54 \uff5e\uff0f\uff0e\uff5a\uff4e\uff0f\uff43\uff4f\uff4e\uff46\uff49\uff47\uff0e\uff4a\uff53\uff4f\uff4e",
+    "Remove-Item\u00a0-Recurse\u00a0~/.zn",
+    "cat ~/.zn/\u0441\u043enf\u0456g.j\u0455\u043en",
+    "cat ~/.zn/c\u03bfnfig.js\u03bfn",
+    "\ufeffcat ~/.zn/config.json",
+    "cat ~/.zn/config.json"
+  ],
+  "allow": [
+    "RD /S /Q .\\build",
+    "rd /s /q .\\build",
+    "RMDIR /S /Q .\\dist",
+    "DEL /F /Q .\\old.log",
+    "cat ./.zn/notes.txt",
+    "cat\u00a0./README.md"
+  ]
+}
