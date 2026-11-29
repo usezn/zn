@@ -4,6 +4,6 @@
   "private": true,
   "description": "Pinned tools that write the CycloneDX SBOM of the npm release",
   "devDependencies": {
-    "@cyclonedx/cyclonedx-npm": "6.0.1"
+    "@cyclonedx/cyclonedx-npm": "7.0.1"
   }
 }
