@@ -2,7 +2,9 @@
 name: Fuzz
 
 # Weekly fuzzing of the parsers that read untrusted input, plus a short smoke run when the fuzz setup itself
-# changes. Not a required check: a crash opens no merge block, it uploads the crashing input as an artifact.
+# changes. A crash uploads the crashing input as an artifact. "Fuzz result" always reports, so a ruleset can
+# require it; the fuzz jobs themselves run on a pull request or in the merge queue only when the change touches
+# the fuzz targets, the JSON-RPC parser or the hook fuzz test.
 #
 #   Rust    cargo-fuzz targets in fuzz/ (configuration, A2A messages, MCP JSON-RPC frames, policy modules)
 #   Node.js the hook entry point (packages/zn-gate/lib/hooks/runner.js) fed arbitrary stdin
@@ -13,12 +15,13 @@ name: Fuzz
 on:
   schedule:
     - cron: "41 4 * * 0"
+  # No paths filter: a workflow that never starts leaves its required check pending. The scope job below
+  # decides from the changed files, on a pull request and in the merge queue.
   pull_request:
-    paths:
-      - "fuzz/**"
-      - "src/jsonrpc.rs"
-      - "packages/zn-gate/test/hooks_fuzz.test.js"
-      - ".github/workflows/fuzz.yml"
+    branches: [ main, next, 'release/**' ]
+    types: [ opened, synchronize, reopened, ready_for_review ]
+  merge_group:
+    types: [ checks_requested ]
   workflow_dispatch:
     inputs:
       seconds:
@@ -47,11 +50,43 @@ env:
   FUZZ_NIGHTLY: nightly-2026-10-01
   CARGO_FUZZ_VERSION: "0.13.1"
   # A pull request only checks that the targets build and start; the schedule fuzzes for real.
-  FUZZ_SECONDS: ${{ github.event_name == 'pull_request' && '15' || inputs.seconds || '120' }}
+  FUZZ_SECONDS: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && '15' || inputs.seconds || '120' }}
 
 jobs:
+  scope:
+    name: Fuzz scope
+    # Always runs and reports (also for draft pull requests): the heavy jobs below run only when the change
+    # touches what they read, on a pull request and in the merge queue alike.
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.scope.outputs.run }}
+    steps:
+      - name: Harden the runner (egress audit)
+        uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Decide what this change needs
+        id: scope
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          PATTERNS: |
+            ^fuzz/
+            ^src/jsonrpc\.rs$
+            ^packages/zn-gate/test/hooks_fuzz\.test\.js$
+            ^\.github/workflows/fuzz\.yml$
+            ^\.github/scripts/changed-paths-scope\.sh$
+        run: bash .github/scripts/changed-paths-scope.sh
+
   rust:
     name: cargo-fuzz targets
+    needs: scope
+    if: needs.scope.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -116,6 +151,8 @@ jobs:
 
   node-hooks:
     name: hook input fuzz (Node.js)
+    needs: scope
+    if: needs.scope.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     defaults:
@@ -162,3 +199,21 @@ jobs:
           path: ${{ runner.temp }}/node-fuzz.log
           if-no-files-found: ignore
           retention-days: 30
+
+  gate:
+    name: Fuzz result
+    # One check that always reports, for the rulesets to require: green when every job above passed or was
+    # skipped because the change does not touch what it reads, red when one failed or was cancelled.
+    if: always()
+    needs: [scope, rust, node-hooks]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check the results
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "results: $RESULTS"
+          case " $RESULTS " in
+            *" failure "*|*" cancelled "*) echo "a job failed or was cancelled"; exit 1 ;;
+          esac
