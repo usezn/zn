@@ -373,6 +373,19 @@ fn resolve_api_key_sources(
 }
 
 /// The startup error for a Management API address that cannot be bound.
+/// `host:port` for the listener. An IPv6 literal (`::1`, `::`) has to be
+/// bracketed, or `::1:9090` is read as a bad address and the gateway does not
+/// start. A host that is already bracketed, or is a name or an IPv4 address,
+/// is used as it is.
+fn listen_addr(host: &str, port: u16) -> String {
+    let host = host.trim();
+    if host.parse::<std::net::Ipv6Addr>().is_ok() {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    }
+}
+
 fn bind_error(addr: &str, port: u16, e: &std::io::Error) -> anyhow::Error {
     if e.kind() == std::io::ErrorKind::AddrInUse {
         anyhow!(
@@ -707,7 +720,7 @@ async fn start_proxy(args: Args) -> Result<()> {
 
     // Bound before the task starts, so a port that is taken stops the gateway
     // with a clear message instead of leaving it running without an API.
-    let addr = format!("{}:{}", bind_address, port);
+    let addr = listen_addr(&bind_address, port);
     let listener = tokio::net::TcpListener::bind(&addr)
         .await
         .map_err(|e| bind_error(&addr, port, &e))?;
@@ -2784,6 +2797,27 @@ mod audit_isolation_tests {
             .unwrap()
             .unwrap();
         assert!(!ok.contains("\"error\""), "{ok}");
+    }
+
+    #[test]
+    fn listen_addr_brackets_ipv6_literals_only() {
+        assert_eq!(listen_addr("127.0.0.1", 9090), "127.0.0.1:9090");
+        assert_eq!(listen_addr("localhost", 9090), "localhost:9090");
+        assert_eq!(listen_addr("::1", 9090), "[::1]:9090");
+        assert_eq!(listen_addr("::", 9090), "[::]:9090");
+        assert_eq!(listen_addr("2001:db8::1", 9090), "[2001:db8::1]:9090");
+        assert_eq!(
+            listen_addr("::ffff:192.0.2.1", 9090),
+            "[::ffff:192.0.2.1]:9090"
+        );
+        assert_eq!(listen_addr("[::1]", 9090), "[::1]:9090");
+        assert_eq!(listen_addr(" ::1 ", 9090), "[::1]:9090");
+        for h in ["::1", "::", "[::1]", "127.0.0.1"] {
+            assert!(
+                listen_addr(h, 9090).parse::<std::net::SocketAddr>().is_ok(),
+                "{h}"
+            );
+        }
     }
 
     #[tokio::test]
