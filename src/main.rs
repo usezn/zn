@@ -2223,35 +2223,46 @@ fn build_cors_layer(allowed_origins: &[String]) -> CorsLayer {
 }
 
 /// Flushes and shuts down the OTLP tracer provider when dropped, so the last
-/// batch of spans is exported before the process exits.
-struct TracingGuard(SdkTracerProvider);
+/// batch of spans is exported before the process exits. Holds nothing when
+/// OTLP export is off.
+struct TracingGuard(Option<SdkTracerProvider>);
 
 impl Drop for TracingGuard {
     fn drop(&mut self) {
-        let _ = self.0.shutdown();
+        if let Some(provider) = self.0.take() {
+            let _ = provider.shutdown();
+        }
     }
 }
 
-/// Initialize OTLP Tracing and Registry
-fn init_tracing() -> Result<TracingGuard> {
-    let env_filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
+/// Name of the switch that turns OTLP trace export on.
+const OTLP_ENDPOINT_VAR: &str = "ZN_OTLP_ENDPOINT";
 
-    // Logs go to stderr, through the redactor: stdout carries the JSON-RPC
-    // replies of `zn start` and nothing else may be written there.
-    let stdout_layer = tracing_subscriber::fmt::layer()
-        .with_writer(zn::scrubber::RedactingStderr)
-        .with_thread_ids(true)
-        .with_target(false);
-
-    // OTLP exporter. ZN_OTLP_ENDPOINT (base URL) wins when set; otherwise the
-    // standard OTEL_EXPORTER_OTLP_TRACES_ENDPOINT / OTEL_EXPORTER_OTLP_ENDPOINT
-    // variables apply, falling back to http://localhost:4318/v1/traces.
-    let mut exporter = opentelemetry_otlp::SpanExporter::builder().with_http();
-    if let Ok(base) = std::env::var("ZN_OTLP_ENDPOINT") {
-        exporter = exporter.with_endpoint(format!("{}/v1/traces", base.trim_end_matches('/')));
+/// Full traces URL of the collector, or `None` when export is off.
+///
+/// Export is opt-in: only a non-blank `ZN_OTLP_ENDPOINT` (the collector's base URL) turns it on.
+/// The standard `OTEL_EXPORTER_OTLP_*` variables are not a switch: they are often set in a shell or
+/// a container for other programs, and must not make the gateway send traces on its own.
+fn otlp_traces_endpoint(get: &dyn Fn(&str) -> Option<String>) -> Option<String> {
+    let base = get(OTLP_ENDPOINT_VAR)?;
+    let base = base.trim().trim_end_matches('/');
+    if base.is_empty() {
+        return None;
     }
-    let exporter = exporter
+    Some(format!("{}/v1/traces", base))
+}
+
+/// Builds the OTLP tracer provider, or returns `None` (no exporter, no background thread) when
+/// export is not switched on.
+fn build_otlp_provider(
+    get: &dyn Fn(&str) -> Option<String>,
+) -> Result<Option<SdkTracerProvider>> {
+    let Some(endpoint) = otlp_traces_endpoint(get) else {
+        return Ok(None);
+    };
+    let exporter = opentelemetry_otlp::SpanExporter::builder()
+        .with_http()
+        .with_endpoint(endpoint)
         .build()
         .map_err(|e| anyhow!("Failed to initialize OTLP exporter: {}", e))?;
     let provider = SdkTracerProvider::builder()
@@ -2263,10 +2274,26 @@ fn init_tracing() -> Result<TracingGuard> {
                 .build(),
         )
         .build();
-    let tracer = provider.tracer("zn-proxy");
-    opentelemetry::global::set_tracer_provider(provider.clone());
+    Ok(Some(provider))
+}
 
-    let otlp_layer = tracing_opentelemetry::layer().with_tracer(tracer);
+/// Initialize tracing, with OTLP export only when `ZN_OTLP_ENDPOINT` is set
+fn init_tracing() -> Result<TracingGuard> {
+    let env_filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
+
+    // Logs go to stderr, through the redactor: stdout carries the JSON-RPC
+    // replies of `zn start` and nothing else may be written there.
+    let stdout_layer = tracing_subscriber::fmt::layer()
+        .with_writer(zn::scrubber::RedactingStderr)
+        .with_thread_ids(true)
+        .with_target(false);
+
+    let provider = build_otlp_provider(&|k| std::env::var(k).ok())?;
+    let otlp_layer = provider.as_ref().map(|p| {
+        opentelemetry::global::set_tracer_provider(p.clone());
+        tracing_opentelemetry::layer().with_tracer(p.tracer("zn-proxy"))
+    });
 
     Registry::default()
         .with(env_filter)
@@ -4040,5 +4067,71 @@ mod degraded_verdict_tests {
         let text = serde_json::to_string(&res.content).unwrap();
         assert!(!text.contains("degraded"), "{text}");
         assert!(text.contains("allow"), "{text}");
+    }
+}
+
+#[cfg(test)]
+mod otlp_opt_in_tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    fn env(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
+        let map: HashMap<String, String> = pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        move |k| map.get(k).cloned()
+    }
+
+    #[test]
+    fn no_endpoint_means_no_exporter() {
+        let get = env(&[]);
+        assert_eq!(otlp_traces_endpoint(&get), None);
+        assert!(build_otlp_provider(&get).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_blank_endpoint_means_no_exporter() {
+        let get = env(&[("ZN_OTLP_ENDPOINT", "  ")]);
+        assert_eq!(otlp_traces_endpoint(&get), None);
+        assert!(build_otlp_provider(&get).unwrap().is_none());
+    }
+
+    #[test]
+    fn standard_otel_variables_alone_do_not_start_an_exporter() {
+        let get = env(&[
+            ("OTEL_EXPORTER_OTLP_ENDPOINT", "http://collector.example.com:4318"),
+            (
+                "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
+                "http://collector.example.com:4318/v1/traces",
+            ),
+        ]);
+        assert_eq!(otlp_traces_endpoint(&get), None);
+        assert!(build_otlp_provider(&get).unwrap().is_none());
+    }
+
+    #[test]
+    fn the_gateway_variable_turns_the_exporter_on() {
+        let get = env(&[("ZN_OTLP_ENDPOINT", "http://collector.example.com:4318/")]);
+        assert_eq!(
+            otlp_traces_endpoint(&get).as_deref(),
+            Some("http://collector.example.com:4318/v1/traces")
+        );
+        let provider = build_otlp_provider(&get)
+            .unwrap()
+            .expect("an explicit endpoint builds the exporter");
+        let _ = provider.shutdown();
+    }
+
+    #[test]
+    fn the_gateway_variable_wins_over_the_standard_ones() {
+        let get = env(&[
+            ("ZN_OTLP_ENDPOINT", "http://own.example.com:4318"),
+            ("OTEL_EXPORTER_OTLP_ENDPOINT", "http://other.example.com:4318"),
+        ]);
+        assert_eq!(
+            otlp_traces_endpoint(&get).as_deref(),
+            Some("http://own.example.com:4318/v1/traces")
+        );
     }
 }

@@ -196,6 +196,18 @@ The first time a new version opens a file written by an earlier one, it upgrades
 
 A search runs on the request path, so it is tried once and gives up after one second; the request then goes on without a nearest neighbour. Failures are logged as a warning at most once every ten minutes, and at debug level in between.
 
+## What the gateway inspects
+
+Only two kinds of message get the full set of checks (rules, policies and, when it is on, the neural check): `tools/call` requests, and the A2A task methods `tasks/send`, `tasks/get`, `tasks/list` and `tasks/cancel`. A call that fails a check is answered with a JSON-RPC error and is not forwarded.
+
+Every other message, such as `resources/read`, `prompts/get` or a sampling request, is passed through after one step: the secret scrubber redacts known secret shapes in the text. The gateway does not apply rules, policies or the neural check to these messages, so do not rely on it to judge what a server returns for `resources/read` or `prompts/get`, or what a client asks in a sampling request.
+
+The neural check is in shadow mode by default: an anomaly or a failed check is only logged as a warning (`Shadow Mode`), and the call goes on to the rules and policies. It blocks only when you turn on both `neural.active_blocking` (`ZN_NEURAL_BLOCKING`) and set `guardrails.alert_only` to `false` (`ZN_GUARDRAILS_ALERT_ONLY`); `guardrails.alert_only` is `true` by default.
+
+## Trace export (OpenTelemetry)
+
+The gateway sends no traces unless you ask for it. Set `ZN_OTLP_ENDPOINT` to the base URL of your collector (for example `https://otel.example.com:4318`) and the gateway sends its traces over HTTP to `<base>/v1/traces`. With the variable unset or blank, no exporter is created. The standard `OTEL_EXPORTER_OTLP_ENDPOINT` and `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` variables do not turn it on, so a collector address that is set in your shell or container for another program is not used by the gateway.
+
 ## Model download on first start
 
 `zn start` loads a sentence embedding model for its neural check. If the folder `~/.zn/models/all-MiniLM-L6-v2` does not hold it yet, the gateway downloads `sentence-transformers/all-MiniLM-L6-v2` (about 90 MB) from `https://huggingface.co` into that folder on the first start. `zn analyze` and `zn mcp` load the same model. The download is pinned to one commit of the model repository (`1110a243fdf4706b3f48f1d95db1a4f5529b4d41`, set in `src/ai/embedder.rs`). The files `config.json`, `tokenizer.json` and `model.safetensors` must match their SHA-256 hashes; a file that does not match is deleted and downloaded again. If the download fails, the gateway stops at start-up.
@@ -293,7 +305,7 @@ These variables have no section of their own above. Each one overrides the match
 | `ZN_MIN_SAMPLES` | `50` | How many samples the canary check needs before the automatic rollback can act. A few early results cannot trigger a rollback. | A whole number. |
 | `ZN_NEAREST_NEIGHBOR_AUDIT` | `true` | When on, each audit record includes a reference to the most similar earlier text and the distance to it. The text itself is never stored in that reference. | `true` or `false`. Any other value keeps it on. |
 | `ZN_NEURAL_THRESHOLD` | `1.2` | The score above which the neural check flags a text. The paranoia level scales it: level 1 multiplies it by 1.5 and level 5 by 0.6, so a higher level flags more text. | A decimal number. |
-| `ZN_OTLP_ENDPOINT` | Not set | Base URL of an OpenTelemetry collector that receives the gateway's traces over HTTP. The gateway adds `/v1/traces`. When unset, the standard `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` and `OTEL_EXPORTER_OTLP_ENDPOINT` variables apply, and if those are unset too, traces go to `http://localhost:4318/v1/traces`. | A URL, such as `https://otel.example.com:4318`. |
+| `ZN_OTLP_ENDPOINT` | Not set | Turns on trace export. Base URL of an OpenTelemetry collector that receives the gateway's traces over HTTP; the gateway adds `/v1/traces`. When unset or blank, the gateway starts no exporter and sends no traces. The standard `OTEL_EXPORTER_OTLP_ENDPOINT` and `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` variables do not turn it on and do not choose the collector. | A URL, such as `https://otel.example.com:4318`. |
 | `ZN_PARANOIA_LEVEL` | `1` | How strict the checks are, from 1 (relaxed) to 5 (paranoid). It scales the neural threshold (see `ZN_NEURAL_THRESHOLD`) and how quickly the canary rolls back. | `1` to `5`. Numbers outside the range are set to the nearest end of it. |
 | `ZN_POLICY_HASHES` | Not set | Comma-separated list of allowed policy hashes. Only policy files whose SHA-256 hash is on the list load. Setting it turns on policy enforcement: the gateway refuses to start if a policy fails to load or if none loads. | SHA-256 hashes in hex, separated by commas. Blank entries are ignored. |
 | `ZN_SIEM_ENDPOINT` | Not set | URL of a SIEM collector that receives audit events in batches. When unset, nothing is exported. While the endpoint fails, the gateway retries with longer waits and keeps the newest events up to a cap, dropping the oldest beyond it. Log lines show only the scheme, host and port of the URL. | An `http://` or `https://` URL. |
