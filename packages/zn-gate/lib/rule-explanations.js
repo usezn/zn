@@ -175,6 +175,8 @@ const FAMILIES = [
   ['secret:', { name: 'A secret value, such as a key, a token or a password', matters: 'A secret that reaches the model can end up in logs, in files or in someone else\'s hands.', allow: SECRET_ALLOW }],
   ['size:', { name: 'Text too big or too complicated to check', matters: 'What zn could not check could hold an attack.' }],
   ['custom:', { name: 'A rule of your own project', matters: 'You or your team added the rule on purpose.' }],
+  // The blocked-command text no longer names this id (B-8985); the evidence log keeps it for zn why.
+  ['destructive:', { name: 'A shell command that deletes or overwrites a protected place', matters: 'Deleted or overwritten data usually cannot be taken back.', allow: { command: null, note: 'Nothing to approve here: only you can run the command, in your own terminal.', who: 'You decide whether to run it yourself.' } }],
 ];
 
 /**

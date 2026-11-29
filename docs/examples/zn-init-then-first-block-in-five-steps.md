@@ -39,7 +39,7 @@ printf '%s' '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"c
 The hook answers on standard output. This is the answer from a real run:
 
 ```json
-{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"zn blocked this: it writes to or formats a disk device (rule: destructive:disk_overwrite). Ask the user to confirm before running this command. If they want it, they can run it in their own terminal; do not run it yourself."}}
+{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"zn blocked this: it writes to or formats a disk device. Ask the user to confirm before running this command. If they want it, they can run it in their own terminal; do not run it yourself."}}
 ```
 
 `deny` is the block. The words after `rule:` name the check that fired, and the rest says what to do next. This is what your agent is told when it tries the same command. An allowed command gets no answer at all. [The message, part by part](block-message-anatomy.md).

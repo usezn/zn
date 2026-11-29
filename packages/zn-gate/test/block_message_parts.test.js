@@ -28,13 +28,15 @@ const unlockMentions = (msg) => (msg.replace(/[Aa]n agent cannot unlock it/g, ''
 test('destructive command: rule, why and who decides', () => {
   const msg = destructive.denial('rm -rf ~', ['rm_root_home']);
   assert.match(msg, /^zn blocked this: it deletes the home folder/);
-  assert.equal(rule(msg), 'destructive:rm_root_home');
+  assert.equal(rule(msg), null, 'the text has no rule id');
+  assert.equal(destructive.denialOf('rm -rf ~', ['rm_root_home']).rule, 'destructive:rm_root_home');
   assert.match(msg, /Ask the user to confirm before running this command\./);
   assert.match(msg, /they can run it in their own terminal; do not run it yourself/);
   assert.ok(!/blockDestructiveCommands|config\.json/.test(msg), 'the model is not told how to switch the rule off');
   const many = destructive.denial('true;'.repeat(50000), ['rm_root_home']);
   assert.notEqual(many, null, 'a very long command is denied');
-  assert.equal(rule(many), 'destructive:too_many_commands');
+  assert.equal(rule(many), null, 'the text has no rule id');
+  assert.equal(destructive.denialOf('true;'.repeat(50000), ['rm_root_home']).rule, 'destructive:too_many_commands');
   for (const m of [msg, many]) assert.equal(m, m.trimEnd(), 'no trailing whitespace in a destructive block reason');
 });
 

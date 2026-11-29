@@ -1139,19 +1139,30 @@ function checkCommand(command) {
   };
 }
 
-/** The deny message for the agent hooks, or null. */
-function denial(command, rules) {
+/*
+ * The deny message for the agent hooks, or null. The text is for the person and the agent, so it has no rule id;
+ * denialOf() returns the rule too ({ rule, message }), for the evidence log and the machine fields.
+ */
+function denialOf(command, rules) {
   if (typeof command !== 'string') return null;
   const saved = ENABLED;
   ENABLED = rules ? new Set(rules) : null;
   let hit;
   try { hit = analyze(command, 0); } finally { ENABLED = saved; }
   if (!hit) return null;
-  return 'zn blocked this: ' + (REASONS[hit] || OVERFLOW_REASON) + ' (rule: destructive:' + hit + '). ' +
-    'Ask the user to confirm before running this command. If they want it, they can run it in their own terminal; do not run it yourself.';
+  return {
+    rule: 'destructive:' + hit,
+    message: 'zn blocked this: ' + (REASONS[hit] || OVERFLOW_REASON) + '. ' +
+      'Ask the user to confirm before running this command. If they want it, they can run it in their own terminal; do not run it yourself.',
+  };
+}
+
+function denial(command, rules) {
+  const d = denialOf(command, rules);
+  return d ? d.message : null;
 }
 
 /** The rules the agent hooks apply when the user has not changed anything. The other four are opt-in. */
 const DEFAULT_RULES = ['rm_root_home', 'disk_overwrite'];
 
-module.exports = { checkCommand, denial, DEFAULT_RULES, COMMAND_RULES_VERSION, RULES: Object.keys(REASONS).map((k) => 'destructive:' + k) };
+module.exports = { checkCommand, denial, denialOf, DEFAULT_RULES, COMMAND_RULES_VERSION, RULES: Object.keys(REASONS).map((k) => 'destructive:' + k) };

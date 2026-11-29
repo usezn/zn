@@ -52,7 +52,7 @@ Find the command you ran, then the symptom that matches.
   - [Hooks are installed but your agent shows no zn-gate activity](#hooks-are-installed-but-your-agent-shows-no-zn-gate-activity)
 - `scan` and `audit`
   - ["Exposed credential detected by DLP filter"](#exposed-credential-detected-by-dlp-filter)
-  - ["Unknown command" / "unknown argument" / "Target path does not exist"](#unknown-command--unknown-argument--target-path-does-not-exist----format-for-scan-must-be-text-json-or-github--please-provide-text-to-analyze)
+  - ["Unknown command" / "unknown argument" / "target path not found"](#unknown-command--unknown-argument--target-path-not-found----format-for-scan-must-be-text-json-or-github--please-provide-text-to-analyze)
 - `secret`, `unlock`, `lock` and `vault`
   - ["Your secret vault is locked"](#5-your-secret-vault-is-locked)
   - [Your agent was blocked: ".env holds plain-text secrets"](#6-your-agent-was-blocked-env-holds-plain-text-secrets)
@@ -584,7 +584,7 @@ zn blocked this: `zn-gate init` turns zn's protection on for coding agents, whic
 
 #### "zn blocked this: `<reason>`. Ask the user to confirm before running this command."
 
-The message gives the rule in brackets, for example `(rule: destructive:rm_root_home)`, then tells the agent to ask you before it runs the command. The reason is one of these:
+The message gives the reason in plain words and tells the agent to ask you before it runs the command. It does not name a rule: `zn why` shows the rule behind the last block (for example `destructive:rm_root_home`). The reason is one of these:
 
 | The message says | What it means |
 |---|---|
@@ -967,7 +967,7 @@ To see where these rules apply, and what happens when the file is not valid, rea
 
 **What to do:** follow that line. For a `.env` file it is `npx -y zn-gate env shadow <file>`. For other files it is `npx -y zn-gate secret set NAME` and a `__ZN_NAME__` marker in the file's place. For a private key, move it out of the file. Rotate any value that was ever committed or shared.
 
-#### "Unknown command" / "unknown argument" / "Target path does not exist" / "--format for scan must be text, json or github" / "Please provide text to analyze"
+#### "Unknown command" / "unknown argument" / "target path not found" / "--format for scan must be text, json or github" / "Please provide text to analyze"
 
 **What happened:** zn-gate did not understand what you typed, such as a typo, a missing folder or a missing text.
 
@@ -1336,7 +1336,7 @@ The `zn-gate` command of the Python package protects agents you build yourself. 
 
 #### "Error: target path not found"
 
-**What happened:** `zn-gate scan` could not find the path you gave. The Node form of this message is "Target path does not exist".
+**What happened:** `zn-gate scan` could not find the path you gave. The Node and the Python forms print the same message.
 
 **What to do:** check the spelling and the folder you run `zn-gate` from, then run it again.
 

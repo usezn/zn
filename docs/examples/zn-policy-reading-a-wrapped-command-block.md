@@ -98,7 +98,7 @@ The answer on standard output, from a real run (the command itself exits with
 `0`; the deny is in the JSON):
 
 ```json
-{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"zn blocked this: it deletes the home folder, the filesystem root or a system folder, recursively (rule: destructive:rm_root_home). Ask the user to confirm before running this command. If they want it, they can run it in their own terminal; do not run it yourself."}}
+{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"zn blocked this: it deletes the home folder, the filesystem root or a system folder, recursively. Ask the user to confirm before running this command. If they want it, they can run it in their own terminal; do not run it yourself."}}
 ```
 
 `env DEBUG=1 sh -c "rm -rf ~"` gets the same answer. An allowed command, such as
@@ -120,8 +120,7 @@ does not name the rule. This is the real output after the block above:
 The log does not say which check it was, so no single command can be given. The message your agent received names it; see docs/troubleshooting.md, "Block and warn reasons, by family".
 ```
 
-So the rule name to read is the one in the message the agent showed you:
-`(rule: destructive:rm_root_home)`.
+The message does not name the rule. To see it, run `zn why`: for this block it names `destructive:rm_root_home`.
 
 There is no `zn why` command that lets one blocked command through. Your two
 choices:

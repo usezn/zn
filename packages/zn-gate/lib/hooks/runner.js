@@ -1253,8 +1253,9 @@ async function decidePre(ev, d, agentId, opts) {
     const original = String(input.command || '');
     const instructionMode = instructionWritesOf(opts);
     const instructionNotice = instructionMode === 'off' ? undefined : {};
-    const deny = policy.bashDenial(original, { ...pathOpts, powershell: tool === 'powershell', destructiveRules: destructiveRulesOf(opts), instructionNotice });
-    if (deny) return { decision: 'deny', message: deny };
+    const denialSink = {};
+    const deny = policy.bashDenial(original, { ...pathOpts, powershell: tool === 'powershell', destructiveRules: destructiveRulesOf(opts), instructionNotice, denialSink });
+    if (deny) return { decision: 'deny', message: deny, rule: denialSink.rule };
     if (input.scanAsk) {
       return { decision: 'ask', message: input.scanAsk === 'long'
         ? 'zn: this command changes folders too many times before a recursive search, so zn cannot tell which folders it covers, and matching lines are not hidden in this agent. Approve only if the search is safe, or split the command.'
@@ -2467,7 +2468,8 @@ function recordEvidence(agentId, ev, decision, opts = {}) {
       // Only the shape of the event is hashed and previewed, never its content.
       payload: JSON.stringify({ event: ev.event, tool: ev.tool || null, kinds }),
       verdict: redacted ? 'allow' : 'block',
-      rule: redacted ? 'hook-redacted-output' : (decision.noBlock ? 'hook-' + ev.event + '-notice' : 'hook-' + ev.event + (kinds.length ? '-secret' : '-policy')),
+      rule: redacted ? 'hook-redacted-output' : (decision.noBlock ? 'hook-' + ev.event + '-notice'
+        : (/^destructive:[a-z_]+$/.test(decision.rule || '') ? decision.rule : 'hook-' + ev.event + (kinds.length ? '-secret' : '-policy'))),
       reason: redacted
         ? stats.redacted + ' secret value(s) in the tool output replaced with tokens' + (kinds.length ? ' (' + kinds.join(', ') + ')' : '')
         : (decision.noBlock ? 'an instruction file holds text that tries to instruct the agent (recorded only: Claude Code cannot be told to hold it back)'

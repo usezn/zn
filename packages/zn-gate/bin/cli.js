@@ -660,7 +660,7 @@ function scanDirectory(targetPath, includeCode = false, options = {}) {
 async function handleScan(targetPath, options) {
   const resolved = path.resolve(targetPath || '.');
   if (!fs.existsSync(resolved)) {
-    process.stderr.write(`Error: Target path does not exist: ${resolved}\n`);
+    process.stderr.write(`Error: target path not found: ${safeText(resolved)}. Check the spelling and the folder you run zn-gate from, then try again.\n`);
     process.exit(1);
   }
 

@@ -3072,8 +3072,11 @@ function bashDenialOf(cmd, opts = {}) {
     const rules = Array.isArray(opts.destructiveRules) ? opts.destructiveRules : require('./../destructive').DEFAULT_RULES;
     if (rules.length) {
       // Loaded only now, so a hook with the check off does not pay for it.
-      const destructiveDeny = require('../destructive').denial(text, rules);
-      if (destructiveDeny) return destructiveDeny;
+      const destructiveDeny = require('../destructive').denialOf(text, rules);
+      if (destructiveDeny) {
+        if (opts.denialSink) opts.denialSink.rule = destructiveDeny.rule;
+        return destructiveDeny.message;
+      }
     }
   }
   // The command is read three times: a backslash before a letter is a Windows
