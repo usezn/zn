@@ -19,7 +19,7 @@ const { createSecretsServer } = require('../lib/broker/mcp');
 const { createFakeVault } = require('./helpers/fake_vault');
 const fakeEngine = require('./helpers/fake_engine');
 const { generateAll } = require('./fixtures/fake_secrets');
-const { budget, budgetWin } = require('./helpers/time_budget');
+const { budget, budgetWin, scale } = require('./helpers/time_budget');
 
 const FAKE = generateAll(7171, { perType: 1, piiPerType: 1 });
 const NPM = FAKE.secrets.find((s) => s.type === 'npm_access_token').value;
@@ -312,7 +312,14 @@ test('a shell command over 100 KB is refused at once; one just under the limit g
 });
 
 test('a long command that repeats its words is checked in linear time, and still blocks', () => {
-  assert.equal(policy.bashDenial('echo ' + 'a '.repeat(40000)), null);
+  // The check refuses (fail closed) when it runs past its own 3 s wall-clock budget. On an idle or normal host this input is
+  // answered null; on a host measurably more than 3x slower than the reference (a shared machine under heavy load) the refusal
+  // is the correct answer, so only that case accepts it, and says why.
+  const longWords = policy.bashDenial('echo ' + 'a '.repeat(40000));
+  if (longWords !== null) {
+    assert.match(longWords, /too many paths for zn to check in time/);
+    assert.ok(scale() > 3, 'refused on a host that is not slow (speed scale ' + scale().toFixed(1) + ')');
+  }
   assertLinear((text) => policy.bashDenial(text), (n) => 'echo ' + 'a '.repeat(n), 40000);
   assert.ok(policy.bashDenial('cat ' + 'README.md '.repeat(5000) + '~/.aws/credentials'));
 });

@@ -72,6 +72,20 @@ function load() {
   return steps;
 }
 
+// Packages the tests load that `npm ci` installs (dependencies and devDependencies of package.json). A checkout without
+// node_modules fails about a hundred tests one by one (vault, property tests) with ERR_MODULE_NOT_FOUND; naming the
+// missing packages once, before any step, is the fix for that. Returns the names that do not resolve from root.
+function missingDependencies(rootDir) {
+  const pkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
+  const names = Object.keys({ ...pkg.dependencies, ...pkg.devDependencies });
+  return names.filter((n) => {
+    try { require.resolve(n + '/package.json', { paths: [rootDir] }); return false; } catch (e) {
+      // A package without an exports entry for package.json still resolves by its main file.
+      try { require.resolve(n, { paths: [rootDir] }); return false; } catch { return true; }
+    }
+  });
+}
+
 function main() {
   const steps = load();
   if (process.argv.includes('--list')) {
@@ -80,6 +94,11 @@ function main() {
       else console.log(s.args.join(' '));
     }
     return 0;
+  }
+  const missing = missingDependencies(root);
+  if (missing.length) {
+    console.error('run-all: packages the tests need are not installed: ' + missing.join(', ') + '. Next step: run `npm ci` in ' + root + ' and run this again.');
+    return 1;
   }
   let n = 0;
   for (const s of steps) {
@@ -95,7 +114,7 @@ function main() {
   return 0;
 }
 
-module.exports = { uncovered };
+module.exports = { uncovered, missingDependencies };
 
 if (require.main === module) {
   try {

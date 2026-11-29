@@ -7,6 +7,7 @@ process.env.ZN_STATS = 'off';
 // still gets an error with the id of its request. Fictitious values only.
 
 const test = require('node:test');
+const { budget } = require('./helpers/time_budget');
 const assert = require('node:assert/strict');
 const { spawn } = require('child_process');
 const path = require('path');
@@ -124,7 +125,7 @@ function startShield(limits = {}, extraEnv = {}, shieldArgs = []) {
   s.exited = new Promise((r) => proc.on('exit', r));
   s.send = (o) => proc.stdin.write((typeof o === 'string' ? o : JSON.stringify(o)) + '\n');
   s.json = () => s.lines.map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
-  s.wait = (pred, what, ms = 15000) => new Promise((resolve, reject) => {
+  s.wait = (pred, what, ms = budget(15000)) => new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error('timeout: ' + what + '; stderr: ' + s.stderr.slice(-500))), ms);
     const check = () => {
       const v = pred();
@@ -249,7 +250,7 @@ test('a flood of server output is held back while the client does not read', { t
 // Waits until done() holds. The wait does not end because a fixed time has passed: it ends when the proxy makes no progress
 // for stallMs (the value mark() returns, here the server-written and client-read counts, does not change), or after maxMs in all. A slow or busy runner only makes the flow
 // slower, which a fixed limit counted as a failure; a proxy that stops moving still fails, with the last values it reached.
-function waitWhileMoving(done, what, mark, { stallMs = 90000, maxMs = 360000 } = {}) {
+function waitWhileMoving(done, what, mark, { stallMs = budget(90000), maxMs = Math.min(840000, budget(360000)) } = {}) {
   return new Promise((resolve, reject) => {
     const started = Date.now();
     let last = mark();
@@ -267,7 +268,7 @@ function waitWhileMoving(done, what, mark, { stallMs = 90000, maxMs = 360000 } =
 
 // What this checks is the memory bound, not the time: the file runs on its own (runner-plain.json), and the wait for the
 // 150 MB to pass ends on a stall, not on a fixed time, so that a busy CI runner only makes it slower.
-test('a flood of server output the proxy checks more slowly than it arrives does not pile up in memory', { timeout: 420000 }, async (t) => {
+test('a flood of server output the proxy checks more slowly than it arrives does not pile up in memory', { timeout: 900000 }, async (t) => {
   const progress = path.join(os.tmpdir(), 'zn-frame-progress2-' + process.pid);
   fs.writeFileSync(progress, '0');
   const s = startShield({}, { PROGRESS_FILE: progress, FLOOD_LINES: '2500' });
