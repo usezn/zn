@@ -100,7 +100,21 @@ function dotenvFiles(root) {
   return out;
 }
 
-/** Credential files of the user that exist: only stat, never read. */
+// An .npmrc line with auth material: _authToken, _auth or _password with a value (a ${VAR} reference is not one).
+const NPMRC_AUTH_RE = /^\s*(?:[^=\s#;]*:)?_(?:authToken|auth|password)\s*=\s*(?!\$\{)\S/im;
+
+/** Does this .npmrc hold auth material? A prefix= or registry= line alone is only a setting. The text is tested, never kept. */
+function npmrcHasAuth(abs) {
+  try {
+    const { readBounded } = require('../audit')._internal;
+    const r = readBounded(abs, 64 * 1024, false);
+    // Unreadable or too big to judge: keep it listed rather than hide a token.
+    if (r.text === undefined) return true;
+    return NPMRC_AUTH_RE.test(r.text);
+  } catch (_) { return true; }
+}
+
+/** Credential files of the user that exist: only stat; an .npmrc is read once to tell a token from a plain setting. */
 function credentialFiles(home, env, cwd) {
   const policy = require('../hooks/policy');
   const rels = new Set(CREDENTIAL_FILES);
@@ -114,6 +128,7 @@ function credentialFiles(home, env, cwd) {
     let st;
     try { st = fs.statSync(abs); } catch (_) { continue; }
     if (!st.isFile()) continue;
+    if (rel === '.npmrc' && !npmrcHasAuth(abs)) continue;
     const c = policy.classifyPath(abs, { home, env, cwd });
     if (!c || c.kind !== 'credential') continue;
     out.push({ path: displayHome(rel), what: c.reason });

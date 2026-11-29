@@ -468,3 +468,40 @@ test('--remember never waits on a pipe or a device standing in for the memory fi
     assert.equal(JSON.parse(res.stdout).previous, null, kind + ' is treated as absent');
   }
 });
+
+test('reach lists an .npmrc only when it holds auth material', async (t) => {
+  const m = machine(t, { secrets: false });
+  const npmrc = path.join(m.home, '.npmrc');
+  const listed = async () => {
+    const r = await reach({ root: m.root, home: m.home, env: m.env });
+    const f = r.findings.find((x) => x.kind === 'credential-files');
+    return f ? f.files.map((c) => c.path) : [];
+  };
+  for (const text of ['prefix=/home/example/.npm-global\n', 'registry=https://registry.example.com/\nfund=false\n',
+    '; _authToken=FAKE_npm_token_123\n', '//registry.example.com/:_authToken=${NPM_TOKEN}\n']) {
+    fs.writeFileSync(npmrc, text);
+    assert.deepEqual(await listed(), [], text);
+  }
+  for (const text of ['//registry.example.com/:_authToken=FAKE_npm_token_123\n', 'prefix=/x\n_auth=RkFLRV9leGFtcGxl\n',
+    '//registry.example.com/:_password=RkFLRV9leGFtcGxl\n']) {
+    fs.writeFileSync(npmrc, text);
+    assert.deepEqual(await listed(), ['~/.npmrc'], text);
+  }
+});
+
+test('reach counts a password inside a connection URL in .env, not a URL without one', async (t) => {
+  const m = machine(t, { secrets: false });
+  fs.writeFileSync(path.join(m.root, '.env'), [
+    'DATABASE_URL=postgres://app:FAKE_example_pw_123@db.example.com/app',
+    'REDIS_URL="redis://:FAKE_example_pw_123@cache.example.com:6379/0"',
+    'SQLALCHEMY_DATABASE_URL=postgresql+psycopg2://app:FAKE_example_pw_123@db.example.com/app',
+    'READ_REPLICA_URL=postgres://app@db.example.com/app',
+    'API_URL=https://api.example.com',
+    'SHADOW_DATABASE_URL=postgres://app:__ZN_SHADOW_DATABASE_URL__@db.example.com/app',
+    'SHORT_DATABASE_URL=postgres://app:pw@db.example.com/app',
+  ].join('\n') + '\n');
+  const r = await reach({ root: m.root, home: m.home, env: m.env });
+  const d = r.findings.find((f) => f.kind === 'dotenv' && f.file === '.env');
+  assert.deepEqual(d.names, ['DATABASE_URL', 'REDIS_URL', 'SQLALCHEMY_DATABASE_URL']);
+  assert.ok(!JSON.stringify(r).includes('FAKE_example_pw_123'));
+});
