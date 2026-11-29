@@ -83,11 +83,13 @@ jobs:
       - name: Install cargo-fuzz
         run: cargo +stable install cargo-fuzz --version "$CARGO_FUZZ_VERSION" --locked
       - name: Build the fuzz targets
-        # Same dependency versions as the gateway: start from its lock file.
+        # fuzz/Cargo.lock is committed and starts from the gateway lock file. cargo fuzz has no --locked
+        # flag, so check the lock first: a stale lock fails here instead of being re-resolved.
         run: |
-          cp Cargo.lock fuzz/Cargo.lock
           cd fuzz
+          cargo metadata --locked --format-version 1 > /dev/null
           cargo fuzz build
+          git diff --exit-code -- Cargo.lock
       - name: Fuzz
         run: |
           set -u
