@@ -142,15 +142,13 @@ impl hyper::body::Body for TotalDeadlineBody {
         cx: &mut Context<'_>,
     ) -> Poll<Option<Result<hyper::body::Frame<Self::Data>, Self::Error>>> {
         let this = self.get_mut();
-        if let Poll::Ready(frame) = Pin::new(&mut this.inner).poll_frame(cx) {
-            return Poll::Ready(frame);
-        }
+        // The deadline goes first: a client that keeps frames queued must not be able to skip it.
         if this.deadline.as_mut().poll(cx).is_ready() {
             return Poll::Ready(Some(Err(axum::Error::new(timed_out(
                 "request body took too long to arrive",
             )))));
         }
-        Poll::Pending
+        Pin::new(&mut this.inner).poll_frame(cx)
     }
 
     fn is_end_stream(&self) -> bool {
@@ -994,5 +992,25 @@ mod tests {
         }
         let line = status_line(&mut c).await;
         assert_eq!(line, "HTTP/1.1 200 OK");
+    }
+
+    #[tokio::test]
+    async fn the_total_deadline_applies_even_when_frames_are_always_ready() {
+        use hyper::body::Body as _;
+        let inner = Body::from_stream(futures::stream::repeat_with(|| {
+            Ok::<_, std::io::Error>(Bytes::from_static(b"x"))
+        }));
+        let mut body = Box::pin(TotalDeadlineBody {
+            inner,
+            deadline: Box::pin(sleep(Duration::from_millis(50))),
+        });
+        let first = std::future::poll_fn(|cx| body.as_mut().poll_frame(cx)).await;
+        assert!(matches!(first, Some(Ok(_))));
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        let late = std::future::poll_fn(|cx| body.as_mut().poll_frame(cx)).await;
+        assert!(
+            matches!(late, Some(Err(_))),
+            "an expired deadline must win over a ready frame"
+        );
     }
 }
