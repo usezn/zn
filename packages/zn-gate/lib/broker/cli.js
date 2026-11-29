@@ -426,7 +426,7 @@ async function envUnshadow(args, io) {
   const { flags, positional } = parseFlags(args, {});
   const file = path.resolve(io.cwd, positional[0] || '.env');
   if (!flags.backup || !/^ENVBAK_X[0-9A-F]{8}D\d{12}$/.test(flags.backup)) {
-    throw deps.znError('ZN_USAGE', 'usage: zn env unshadow FILE --backup ENVBAK_X........D............ (printed by zn env shadow)');
+    throw deps.znError('ZN_USAGE', 'usage: zn env unshadow FILE --backup NAME (NAME is the backup name printed by zn env shadow)');
   }
   needHuman(io, 'zn env unshadow');
   const vault = await vaultOf(io);

@@ -1,5 +1,5 @@
 'use strict';
-// `zn-gate analyze --local-only`: exit 1 with no text, 0 for a harmless text,
+// `zn-gate analyze --local-only`: exit 2 with no text, 0 for a harmless text,
 // 2 for a blocked text. The JSON answer has the documented fields, and the
 // harmless run writes nothing to stderr. Runs in a temporary home directory.
 
@@ -25,9 +25,9 @@ function run(args) {
   }
 }
 
-test('analyze --local-only with no text exits 1 with a message on stderr and no JSON', () => {
+test('analyze --local-only with no text exits 2 with a message on stderr and no JSON', () => {
   const r = run([]);
-  assert.strictEqual(r.status, 1);
+  assert.strictEqual(r.status, 2);
   assert.strictEqual(r.stdout, '');
   assert.match(r.stderr, /Please provide text to analyze/);
 });

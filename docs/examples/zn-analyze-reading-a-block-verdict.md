@@ -70,7 +70,7 @@ if ! zn-gate analyze "$TEXT" > result.json; then
 fi
 ```
 
-A call with no text prints `Error: Please provide text to analyze: zn-gate analyze "<text>"` and exits 1. An option it does not take, such as `--nope`, exits 2 and lists the options it does take (`--key`, `--stage`, `--url`, `--long-input`, `--local-only`, `--verbose`). A text that starts with `--` needs `--` before it: `zn-gate analyze -- "<text>"`.
+A call with no text prints `Error: Please provide text to analyze: zn-gate analyze "<text>"` and exits 2. An option it does not take, such as `--nope`, exits 2 and lists the options it does take (`--key`, `--stage`, `--url`, `--long-input`, `--local-only`, `--verbose`). A text that starts with `--` needs `--` before it: `zn-gate analyze -- "<text>"`.
 
 ## What to do on a block
 

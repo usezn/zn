@@ -228,8 +228,15 @@ def cmd_test(args: argparse.Namespace) -> int:
         # The icon follows the injection verdict only. A secret found by the
         # DLP filter is reported on its own line and does not turn an ALLOW
         # into a BLOCK.
-        status_icon = f"{_lead(SHIELD)}ALLOW" if assessment.allowed else f"{_lead(ALERT)}BLOCK"
-        print(f"\n{status_icon} | Verdict: {assessment.verdict.upper()} (latency: {latency_us:.1f} us)")
+        # A secret makes the exit code 1 even when the injection verdict is
+        # ALLOW, so the printed verdict says FLAGGED instead of ALLOW.
+        verdict_word = assessment.verdict.upper()
+        icon_word = f"{_lead(SHIELD)}ALLOW" if assessment.allowed else f"{_lead(ALERT)}BLOCK"
+        if findings and assessment.allowed:
+            verdict_word = "FLAGGED"
+            icon_word = f"{_lead(ALERT)}FLAGGED"
+        status_icon = icon_word
+        print(f"\n{status_icon} | Verdict: {verdict_word} (latency: {latency_us:.1f} us)")
         print(f"Rule:       {assessment.rule}")
         if assessment.reason:
             print(f"Reason:     {assessment.reason}")
@@ -249,6 +256,12 @@ def cmd_test(args: argparse.Namespace) -> int:
 
 def cmd_analyze(args: argparse.Namespace) -> int:
     text = args.text
+    if not text:
+        print('Error: Please provide text to analyze: zn-gate analyze "<text>"', file=sys.stderr)
+        return 2
+    if getattr(args, "long_input", None) not in (None, "windows", "off"):
+        print("Error: --long-input needs windows or off", file=sys.stderr)
+        return 2
     options: Dict[str, Any] = {
         "api_key": getattr(args, "key", None) or os.environ.get("ZN_API_KEY"),
         "stage": getattr(args, "stage", None) or os.environ.get("ZN_STAGE") or "v30",
@@ -539,6 +552,9 @@ def _prune_info(name: str, parent: str) -> Optional[Dict[str, Any]]:
 
 
 def cmd_scan(args: argparse.Namespace) -> int:
+    if getattr(args, "format", "text") not in ("text", "json", "github"):
+        print("Error: --format for scan must be text, json or github", file=sys.stderr)
+        return 2
     target_path = Path(args.path)
     if not target_path.exists():
         print(f"Error: target path not found: {target_path}. Check the spelling and the folder you run zn-gate from, then try again.", file=sys.stderr)
@@ -1085,10 +1101,13 @@ def cmd_check(args: argparse.Namespace) -> int:
 def cmd_stats(args) -> int:
     from . import stats as _stats
     given = bool(getattr(args, "days_given", False))
-    if not (isinstance(args.days, int) and 1 <= args.days <= _stats.KEEP_DAYS):
-        sys.stderr.write("zn-gate stats: --days must be between 1 and {}\n".format(_stats.KEEP_DAYS))
+    try:
+        days = int(args.days)
+    except (TypeError, ValueError):
+        days = 0
+    if not 1 <= days <= _stats.KEEP_DAYS:
+        sys.stderr.write("Error: --days must be between 1 and {}\n".format(_stats.KEEP_DAYS))
         return 2
-    days = args.days
     s = _stats.summary(days=days)
     top_days = days if given else _stats.TOP_RULES_DAYS
     top = {"days": top_days, "rules": _stats.top_rules(days=top_days)}
@@ -1184,18 +1203,18 @@ def build_parser() -> argparse.ArgumentParser:
 
     # analyze command
     analyze_parser = subparsers.add_parser("analyze", allow_abbrev=False, help="Inspect a prompt (local; cloud only with ZN_CLOUD=1 + key, redacted)")
-    analyze_parser.add_argument("text", help="Prompt or message to analyze")
+    analyze_parser.add_argument("text", nargs="?", default=None, help="Prompt or message to analyze")
     analyze_parser.add_argument("--key", help="API key for zn Cloud Gate")
     analyze_parser.add_argument("--stage", default="v30", help="Cloud gate stage (default: v30)")
     analyze_parser.add_argument("--url", help="Custom API endpoint URL")
     analyze_parser.add_argument("--local-only", action="store_true", help="Force local deterministic rules only")
-    analyze_parser.add_argument("--long-input", choices=["windows", "off"], help="Long texts sent to the cloud: overlapping 512-token windows (default) or the first 512 tokens only")
+    analyze_parser.add_argument("--long-input", metavar="MODE", help="Long texts sent to the cloud: overlapping 512-token windows (default) or the first 512 tokens only")
     analyze_parser.add_argument("--json", action="store_true", help="Output as JSON (the only output format; accepted so existing scripts keep working)")
 
     # scan command
     scan_parser = subparsers.add_parser("scan", allow_abbrev=False, help="Scan directory or files for injection traps & secret leaks")
     scan_parser.add_argument("path", default=".", nargs="?", help="File or directory path to scan (default: current directory)")
-    scan_parser.add_argument("--format", choices=["text", "json", "github"], default="text", help="Output format")
+    scan_parser.add_argument("--format", default="text", help="Output format: text, json or github")
     scan_parser.add_argument("--no-fail", action="store_true", help="Do not exit with error code even if threats are found or files were not read")
     scan_parser.add_argument("--include", help="Comma-separated custom extensions to include (e.g. .custom,.xml)")
     scan_parser.add_argument("--exclude", help="Comma-separated directory names to exclude")
@@ -1225,7 +1244,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     # stats command
     st_parser = subparsers.add_parser("stats", allow_abbrev=False, help="What zn-gate did on this machine (local counts only)")
-    st_parser.add_argument("--days", type=int, default=30, action=_DaysGiven, help="Days to count (1-90, default 30)")
+    st_parser.add_argument("--days", type=str, default=30, action=_DaysGiven, help="Days to count (1-90, default 30)")
     st_parser.add_argument("--json", action="store_true", help="Output as JSON")
 
     # check command
@@ -1276,8 +1295,6 @@ def main() -> int:
     if args.command == "test":
         return cmd_test(args)
     elif args.command == "analyze":
-        if not args.text:
-            parser.error("analyze needs the text to inspect: zn-gate analyze \"<text>\"")
         return cmd_analyze(args)
     elif args.command == "scan":
         return cmd_scan(args)

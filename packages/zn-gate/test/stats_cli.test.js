@@ -28,13 +28,16 @@ test('an unknown flag prints the usage text and exits with 2', async () => {
   assert.match(r.out, /stats share on\|off\|status\|show/);
 });
 
-test('bad --days values and stray words are rejected with the usage text', async () => {
+test('bad --days values exit 2 with the days message on stderr, stray words with the usage text', async () => {
   reset();
-  for (const args of [['--days', '0'], ['--days', '91'], ['--days', 'abc'], ['--days'], ['--days', '1.5'], ['hello']]) {
+  for (const args of [['--days', '0'], ['--days', '91'], ['--days', 'abc'], ['--days'], ['--days', '1.5']]) {
     const r = await run(args);
     assert.equal(r.code, 2, args.join(' '));
-    assert.ok(r.out.startsWith(USAGE_START), args.join(' '));
+    assert.equal(r.out, '', args.join(' '));
   }
+  const r = await run(['hello']);
+  assert.equal(r.code, 2, 'hello');
+  assert.ok(r.out.startsWith(USAGE_START), 'hello');
 });
 
 test('--days accepts the whole range 1 to the retention limit', async () => {

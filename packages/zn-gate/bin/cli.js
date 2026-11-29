@@ -1767,7 +1767,7 @@ Recent Events (last ${Math.min(options.tail, stats.total)}):
     const textToAnalyze = textArgs.join(' ');
     if (!textToAnalyze) {
       process.stderr.write('Error: Please provide text to analyze: zn-gate analyze "<text>"\n');
-      process.exit(1);
+      process.exit(2);
     }
 
     const result = await analyze(textToAnalyze, options);

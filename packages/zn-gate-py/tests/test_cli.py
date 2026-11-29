@@ -28,10 +28,11 @@ def _run(text: str):
 
 
 class TestCliTestCommand(unittest.TestCase):
-    def test_allowed_text_with_a_secret_shows_allow_and_the_alert(self):
+    def test_allowed_text_with_a_secret_shows_flagged_and_the_alert(self):
         code, out = _run(f"AWS_ACCESS_KEY_ID={FAKE_AWS}")
-        self.assertIn("Verdict: ALLOW", out)
-        self.assertIn("ALLOW |", out)
+        self.assertIn("Verdict: FLAGGED", out)
+        self.assertIn("FLAGGED |", out)
+        self.assertNotIn("Verdict: ALLOW", out)
         self.assertNotIn("BLOCK", out)
         self.assertIn("DLP Alert:", out)
         self.assertIn("1 secret detected", out)

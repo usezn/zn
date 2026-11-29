@@ -21,14 +21,14 @@ function fmt(n) {
 const USAGE = 'Usage: zn-gate stats [--days 1-90] [--json]\n       zn-gate stats share on|off|status|show\n';
 
 function parse(args) {
-  const o = { days: 30, daysGiven: false, json: false, rest: [], bad: false };
+  const o = { days: 30, daysGiven: false, json: false, rest: [], bad: false, badDays: false };
   for (let i = 0; i < args.length; i++) {
     if (args[i] === '--json') o.json = true;
     else if (args[i] === '--days') { o.days = Number(args[++i]); o.daysGiven = true; }
     else if (args[i].startsWith('-')) o.bad = true;
     else o.rest.push(args[i]);
   }
-  if (!Number.isInteger(o.days) || o.days < 1 || o.days > stats.KEEP_DAYS) o.bad = true;
+  if (!Number.isInteger(o.days) || o.days < 1 || o.days > stats.KEEP_DAYS) { o.bad = true; o.badDays = true; }
   if (o.rest.length && o.rest[0] !== 'share') o.bad = true;
   return o;
 }
@@ -88,6 +88,7 @@ function explainShare(out) {
 
 async function run(args, out = (s) => process.stdout.write(s), { confirm = confirmInTerminal } = {}) {
   const o = parse(args);
+  if (o.badDays) { process.stderr.write('Error: --days must be between 1 and ' + stats.KEEP_DAYS + '\n'); return 2; }
   if (o.bad) { out(USAGE); return 2; }
   if (o.rest[0] === 'share') {
     const sub = o.rest[1] || 'status';

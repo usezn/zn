@@ -26,7 +26,7 @@ def _home(tmp_path, monkeypatch):
 def test_out_of_range_days_exit_2_with_message(days, extra, capsys):
     assert _main(["stats", "--days", str(days), *extra]) == 2
     captured = capsys.readouterr()
-    assert captured.err == "zn-gate stats: --days must be between 1 and {}\n".format(KEEP)
+    assert captured.err == "Error: --days must be between 1 and {}\n".format(KEEP)
     assert captured.out == ""
 
 

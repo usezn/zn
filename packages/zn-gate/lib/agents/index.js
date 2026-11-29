@@ -29,7 +29,7 @@ function getAdapter(id) {
   const lower = String(id || '').toLowerCase();
   const key = has(ALIASES, lower) ? ALIASES[lower] : lower;
   if (!has(ADAPTERS, key)) {
-    throw new Error('unknown agent "' + cleanId(id) + '" (supported: ' + Object.keys(ADAPTERS).join(', ') + ')');
+    throw new Error((cleanId(id) ? 'unknown agent "' + cleanId(id) + '"' : 'no agent name given') + ' (supported: ' + Object.keys(ADAPTERS).join(', ') + ')');
   }
   return ADAPTERS[key]();
 }
