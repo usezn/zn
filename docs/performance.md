@@ -114,7 +114,28 @@ wait that is Node.js starting, not zn. See [How it is measured](#how-it-is-measu
 
 ## The budget in CI
 
-The `Hook latency` workflow runs this benchmark on every pull request that changes the hook code. Each case
+The `Hook latency` workflow runs this benchmark on every pull request that changes the hook code. A pull request
+is compared with its base commit, measured in the same job on the same runner (`bench/hook_latency_ab.js`): four
+rounds, each timing the base and the change one after the other, with the order flipped every round so a runner
+that speeds up or slows down treats both alike. A case fails when its p50 is more than 15 % and more than 5 ms
+slower than the base, or when its p95 is more than 40 % and more than 25 ms slower, or when the whole run is
+slower (the median over all cases of head p50 divided by base p50 is above 1.07, checked with 5 cases or more). Runner CPUs differ so much (the same code takes 48 ms on one model and 78 ms on another)
+that a stored baseline cannot decide a pull request, so on those runs it is only printed, as information. The
+report keeps both commits and the runner CPU.
+
+The limits come from running the same commit against itself (four interleaved rounds of 10 runs, the setup of
+the pull request job), where nothing should differ. The p50 of a case moved between -4 % and +4 %, so 15 % and
+5 ms are far outside that noise. The p95 is the 38th of 40 samples, so it moves much more: between -20 % and
++15 %, up to 15 ms, and a shorter two-round run had one case far off. A p95 limit of 40 % and 25 ms is well
+above the largest noise seen, and it still fails a change that keeps the p50 at 60 ms but takes the p95 from
+70 ms to 500 ms. The median over all cases of head p50 divided by base p50 was 1.006 (cases between 0.96 and
+1.04); the limit of 1.07 is well above that, and under the 1.10 of the stored baseline's whole-run check because
+head and base share the runner. A change that makes every case about 8 % slower fails it, even when no case is
+over its own limit. The tests in `bench/hook_latency_gate.test.js` pin these numbers: a slower p95, a small
+slowdown everywhere and noise-like input. The nightly and manual runs have no base commit, so the stored
+baseline decides them, as described next.
+
+Without a base commit, each case
 is compared with `bench/hook_latency_baseline.json` (the median of many runs) as its p95 divided by Node's start-up
 in the same run. The run fails in two ways: one case more than 20 % above its baseline, or the whole run
 slower, with the median of all cases more than 10 % above the baseline. The second check catches a change that
