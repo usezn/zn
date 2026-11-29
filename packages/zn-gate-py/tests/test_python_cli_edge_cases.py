@@ -50,7 +50,7 @@ def test_removed_record_in_three_record_ledger_fails_verify_cli(tmp_path, monkey
     monkeypatch.setattr(cli, "verify_evidence_ledger", lambda: verify_evidence_ledger(p))
     code = cli.cmd_evidence(type("A", (), {"verify": True})())
     assert code != 0
-    assert "Broken chain link at line 2" in capsys.readouterr().err
+    assert "changed or damaged at line 2" in capsys.readouterr().err
 
 
 def _scan_json(path):

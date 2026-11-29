@@ -49,16 +49,18 @@ class TestStderrSymbols(unittest.TestCase):
                 mock.patch("zn_gate.cli.verify_evidence_ledger", return_value={"valid": False, "error": "bad link"}):
             code = cmd_evidence(_verify_args())
         self.assertEqual(code, 1)
-        self.assertIn("[!] Tamper detected: bad link", err.getvalue())
+        self.assertIn("The evidence log was changed or damaged", err.getvalue())
         self.assertNotIn(ALERT, err.getvalue())
         self.assertTrue(all(ord(c) < 0x80 or c in "\n\t" for c in err.getvalue()), err.getvalue())
 
-    def test_both_terminals_keep_the_emoji_on_the_stderr_line(self):
+    def test_both_terminals_print_the_same_plain_sentence_on_stderr(self):
         out, err = _Tty(), _Tty()
         with _env(), mock.patch("sys.stdout", out), mock.patch("sys.stderr", err), \
                 mock.patch("zn_gate.cli.verify_evidence_ledger", return_value={"valid": False, "error": "bad link"}):
             cmd_evidence(_verify_args())
-        self.assertIn(f"{ALERT} Tamper detected: bad link", err.getvalue())
+        # evidence --verify prints one plain sentence, with no symbol, on any terminal.
+        self.assertIn("The evidence log was changed or damaged", err.getvalue())
+        self.assertNotIn(ALERT, err.getvalue())
 
     def test_lead_follows_the_stream_it_is_given(self):
         with _env(), mock.patch("sys.stdout", _Tty()):
