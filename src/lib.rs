@@ -16,6 +16,7 @@ pub mod http_limits;
 pub mod jsonrpc;
 pub mod lfi_guard;
 pub mod metrics;
+pub mod outbound_guard;
 pub mod private_file;
 pub mod prompt_guard;
 pub mod proxy;

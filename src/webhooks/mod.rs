@@ -3,6 +3,7 @@
 //! Sends real-time alerts to external services when security events occur.
 //! Supports Slack, Discord, and generic webhook endpoints.
 
+use crate::outbound_guard::{check_url, guarded_client_builder, Policy};
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 use tracing::{error, info, warn};
@@ -172,6 +173,11 @@ pub struct WebhookConfig {
     /// Whether this webhook is enabled
     #[serde(default = "default_true")]
     pub enabled: bool,
+    /// Allow this webhook to reach loopback, private-network (RFC 1918, 100.64.0.0/10)
+    /// and unique-local addresses. Off by default: alert endpoints are normally public
+    /// services. Link-local, metadata and other special addresses are refused either way.
+    #[serde(default)]
+    pub allow_private_destinations: bool,
 }
 
 /// Debug output keeps the scheme and host of the URL and hides the rest, so a
@@ -184,6 +190,10 @@ impl std::fmt::Debug for WebhookConfig {
             .field("event_filter", &self.event_filter)
             .field("status_filter", &self.status_filter)
             .field("enabled", &self.enabled)
+            .field(
+                "allow_private_destinations",
+                &self.allow_private_destinations,
+            )
             .finish()
     }
 }
@@ -219,18 +229,27 @@ pub struct AlertPayload {
 /// Webhook manager for sending alerts
 pub struct WebhookManager {
     configs: Vec<WebhookConfig>,
+    /// Client for webhooks that may not reach the local network (the default).
     client: reqwest::Client,
+    /// Client for webhooks with `allow_private_destinations` on.
+    client_private: reqwest::Client,
     tx: mpsc::Sender<AlertPayload>,
+}
+
+/// An HTTP client whose lookups and redirects follow the destination policy.
+fn build_client(policy: Policy) -> reqwest::Client {
+    guarded_client_builder(policy)
+        .timeout(std::time::Duration::from_secs(10))
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new())
 }
 
 impl WebhookManager {
     /// Create a new webhook manager
     pub fn new(configs: Vec<WebhookConfig>) -> (Self, mpsc::Receiver<AlertPayload>) {
         let (tx, rx) = mpsc::channel(100);
-        let client = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(10))
-            .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
+        let client = build_client(Policy::STRICT);
+        let client_private = build_client(Policy::ALLOW_PRIVATE);
 
         let enabled_count = configs.iter().filter(|c| c.enabled).count();
         info!(
@@ -242,6 +261,7 @@ impl WebhookManager {
             Self {
                 configs,
                 client,
+                client_private,
                 tx,
             },
             rx,
@@ -293,8 +313,15 @@ impl WebhookManager {
             WebhookType::Generic => serde_json::to_value(alert)?,
         };
 
-        let response = self
-            .client
+        let policy = Policy::new(config.allow_private_destinations);
+        check_url(&config.url, policy).map_err(|e| anyhow::anyhow!("{e}"))?;
+        let client = if config.allow_private_destinations {
+            &self.client_private
+        } else {
+            &self.client
+        };
+
+        let response = client
             .post(&config.url)
             .json(&body)
             .send()
@@ -530,6 +557,7 @@ mod tests {
             event_filter: vec![],
             status_filter: vec![],
             enabled: true,
+            allow_private_destinations: true,
         }
     }
 
@@ -869,5 +897,126 @@ mod tests {
         let out = format_body_for_log(&body, 0, false, url);
         assert!(!out.contains("fake-webhook-token"), "{out}");
         assert!(out.ends_with("... (100 more bytes)"), "{out}");
+    }
+}
+
+#[cfg(test)]
+mod outbound_guard_tests {
+    use super::*;
+
+    fn hook(url: &str, allow_private: bool) -> WebhookConfig {
+        WebhookConfig {
+            url: url.to_string(),
+            webhook_type: WebhookType::Generic,
+            event_filter: vec![],
+            status_filter: vec![],
+            enabled: true,
+            allow_private_destinations: allow_private,
+        }
+    }
+
+    fn alert() -> AlertPayload {
+        AlertPayload {
+            event: "tool_call".to_string(),
+            tool_name: "fake_tool".to_string(),
+            status: "DENIED".to_string(),
+            timestamp: "2024-01-15T10:00:00Z".to_string(),
+            policy_match: None,
+            details: None,
+        }
+    }
+
+    #[test]
+    fn private_destinations_are_off_unless_configured() {
+        let c: WebhookConfig =
+            serde_json::from_str(r#"{"url":"https://hooks.example.com/x"}"#).unwrap();
+        assert!(!c.allow_private_destinations);
+        let c: WebhookConfig = serde_json::from_str(
+            r#"{"url":"http://10.0.0.5/x","allow_private_destinations":true}"#,
+        )
+        .unwrap();
+        assert!(c.allow_private_destinations);
+    }
+
+    #[tokio::test]
+    async fn default_webhooks_refuse_every_local_address_form() {
+        let (mgr, _rx) = WebhookManager::new(vec![]);
+        for url in [
+            "http://127.0.0.1:1/x",
+            "http://2130706433/x",
+            "http://0x7f.1/x",
+            "http://[::1]:1/x",
+            "http://[::ffff:127.0.0.1]:1/x",
+            "http://[::ffff:7f00:1]:1/x",
+            "http://[64:ff9b::7f00:1]:1/x",
+            "http://10.0.0.5/x",
+            "http://172.16.4.4/x",
+            "http://192.168.1.1/x",
+            "http://100.64.0.9/x",
+            "http://[fd12::1]/x",
+            "http://localhost:1/x",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://[fe80::1]/x",
+            "http://0.0.0.0/x",
+        ] {
+            let err = mgr
+                .send_webhook(&hook(url, false), &alert())
+                .await
+                .expect_err(url);
+            assert!(err.to_string().contains("destination"), "{url}: {err}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_opt_in_never_reaches_link_local_or_metadata_addresses() {
+        let (mgr, _rx) = WebhookManager::new(vec![]);
+        for url in [
+            "http://169.254.169.254/x",
+            "http://[::ffff:169.254.169.254]/x",
+            "http://[fe80::1]/x",
+            "http://0.0.0.0/x",
+            "http://100.100.100.200/x",
+        ] {
+            let err = mgr
+                .send_webhook(&hook(url, true), &alert())
+                .await
+                .expect_err(url);
+            assert!(err.to_string().contains("destination"), "{url}: {err}");
+        }
+    }
+
+    #[tokio::test]
+    async fn refusal_does_not_print_the_webhook_secret() {
+        let (mgr, _rx) = WebhookManager::new(vec![]);
+        let cfg = hook("http://10.0.0.5/services/SECRETTOKEN?k=SECRETQUERY", false);
+        let err = mgr.send_webhook(&cfg, &alert()).await.unwrap_err();
+        let line = send_failure_message(&cfg.url, &err);
+        assert!(!line.contains("SECRET"), "{line}");
+    }
+
+    #[tokio::test]
+    async fn a_redirect_is_not_followed() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = hits.clone();
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = listener.accept().await {
+                seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let mut buf = [0u8; 2048];
+                let _ = s.read(&mut buf).await;
+                let _ = s
+                    .write_all(
+                        b"HTTP/1.1 302 Found\r\nLocation: http://169.254.169.254/x\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    )
+                    .await;
+            }
+        });
+        let (mgr, _rx) = WebhookManager::new(vec![]);
+        let cfg = hook(&format!("http://{addr}/hook"), true);
+        // The 302 is a non-success reply: logged, not followed, not an error.
+        mgr.send_webhook(&cfg, &alert()).await.unwrap();
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 }

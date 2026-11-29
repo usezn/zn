@@ -232,6 +232,37 @@ To turn the neural layer off:
 - Or set `ZN_NEURAL_ENABLED=false`. Only the values `true` and `false` are read; any other value (for example `0`) leaves the layer on.
 - `ZN_FAST_BOOT=1` also turns the layer off, but it is for tests only (see above).
 
+## Outbound destinations
+
+The gateway calls three kinds of address on its own: webhook alerts, the SIEM endpoint and WebSocket MCP upstreams (`url` in an MCP server entry). All three come from your configuration, so this check is a safety net against a mistyped or copied address, not a defence against a remote caller. Before it connects, the gateway looks at where the address leads. Host names are resolved once, every address is checked, and the connection goes to the address that was checked, so a DNS record that changes in between cannot redirect the call. Webhook and SIEM requests never follow redirects.
+
+Addresses are judged by the IPv4 address they carry: `::ffff:10.0.0.1`, `::10.0.0.1`, `64:ff9b::10.0.0.1` and `2002:0a00:0001::` count as `10.0.0.1`, and decimal, hex and octal spellings such as `http://2130706433/` count as `127.0.0.1`.
+
+Two groups of addresses:
+
+- **Never allowed**: the unspecified address (`0.0.0.0/8`, `::`), link-local addresses (`169.254.0.0/16`, `fe80::/10`, which include the cloud metadata service at `169.254.169.254`), multicast, broadcast and reserved addresses (`240.0.0.0/4`), and the other metadata addresses `100.100.100.200`, `192.0.0.192` and `fd00:ec2::254`. No setting allows them.
+- **Local network**: loopback (`127.0.0.0/8`, `::1`, `localhost`), private ranges (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`), shared address space (`100.64.0.0/10`) and unique-local addresses (`fc00::/7`). Whether they are allowed depends on the feature:
+
+| Feature | Setting | Default |
+|---|---|---|
+| Webhooks (`webhooks[].allow_private_destinations`) | per webhook | `false`: refused |
+| SIEM export (`siem.allow_private_destinations`) | one value | `false`: refused |
+| WebSocket MCP upstream (`allow_private_destinations` in the server entry) | per server | `true`: allowed |
+
+Alert and SIEM endpoints are normally public services, so a local address there is refused unless you opt in. A WebSocket upstream on `localhost` or the local network is the normal case for a local tool, so it stays allowed; set it to `false` for a server that must only be reached over the internet.
+
+A webhook that is refused is logged as a failed send and the others keep working. A SIEM endpoint that is refused stops the exporter at start, with an error that names the host and the setting. An MCP server that is refused fails at once, without retries.
+
+Example, a SIEM collector on the local network (`zn.json`):
+
+```json
+{ "siem": {
+    "endpoint": "http://192.168.1.20:8088/ingest",
+    "allow_private_destinations": true } }
+```
+
+If you send traffic through a proxy (`HTTP_PROXY`), the proxy resolves host names, so only addresses written in the URL are checked.
+
 ## Build it yourself
 
 1. Install the prerequisites:

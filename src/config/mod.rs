@@ -395,6 +395,11 @@ pub struct SiemConfig {
     /// Export batch size
     #[serde(default = "default_batch_size")]
     pub batch_size: usize,
+    /// Allow the endpoint to be on loopback, a private network (RFC 1918,
+    /// 100.64.0.0/10) or a unique-local address. Off by default. Link-local,
+    /// metadata and other special addresses are refused either way.
+    #[serde(default)]
+    pub allow_private_destinations: bool,
 }
 
 /// Debug output hides the token and everything after the host of the endpoint.
@@ -407,6 +412,10 @@ impl std::fmt::Debug for SiemConfig {
             )
             .field("token", &self.token.as_ref().map(|_| "<redacted>"))
             .field("batch_size", &self.batch_size)
+            .field(
+                "allow_private_destinations",
+                &self.allow_private_destinations,
+            )
             .finish()
     }
 }
@@ -1640,6 +1649,7 @@ mod credential_tests {
             event_filter: vec![],
             status_filter: vec![],
             enabled: true,
+            allow_private_destinations: false,
         }];
         let out = format!("{:?} {:#?}", c, c);
         for secret in [
@@ -1671,6 +1681,7 @@ mod credential_tests {
             endpoint: None,
             token: Some("fake-siem-token-1111".to_string()),
             batch_size: 1,
+            allow_private_destinations: false,
         };
         let out = format!("{:?} {:?}", audit, siem);
         assert!(!out.contains("fake-db-key-1111"), "{out}");

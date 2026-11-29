@@ -5,6 +5,7 @@
 
 use crate::audit::AuditEntry;
 use crate::config::SiemConfig;
+use crate::outbound_guard::{check_url, guarded_client_builder, Policy};
 use reqwest::Client;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -312,7 +313,7 @@ impl SiemExporter {
     }
 
     fn with_timeouts(config: SiemConfig, connect: Duration, request: Duration) -> Self {
-        let client = Client::builder()
+        let client = guarded_client_builder(Policy::new(config.allow_private_destinations))
             .connect_timeout(connect)
             .timeout(request)
             .build()
@@ -334,6 +335,18 @@ impl SiemExporter {
                 return;
             }
         };
+
+        // The resolver checks host names; an address in the URL is checked here.
+        if let Err(e) = check_url(
+            &endpoint,
+            Policy::new(self.config.allow_private_destinations),
+        ) {
+            error!(
+                "SIEM exporter disabled: {e} (endpoint {})",
+                endpoint_for_log(&endpoint)
+            );
+            return;
+        }
 
         info!(
             "SIEM exporter active, sending to {}",
@@ -492,6 +505,7 @@ mod tests {
             endpoint: endpoint.map(str::to_string),
             token: None,
             batch_size,
+            allow_private_destinations: true,
         }
     }
 
@@ -1163,6 +1177,7 @@ mod tests {
                 endpoint: Some(endpoint.clone()),
                 token: Some("example-token".to_string()),
                 batch_size: 100,
+                allow_private_destinations: true,
             },
             Duration::from_millis(500),
             Duration::from_secs(10),
@@ -1199,5 +1214,49 @@ mod tests {
         assert_eq!(exporter.backoff.failures, 0);
         assert!(exporter.backoff.ready(Instant::now()));
         assert!(batch.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod outbound_guard_tests {
+    use super::*;
+
+    fn cfg(endpoint: &str, allow_private: bool) -> SiemConfig {
+        SiemConfig {
+            endpoint: Some(endpoint.to_string()),
+            token: None,
+            batch_size: 10,
+            allow_private_destinations: allow_private,
+        }
+    }
+
+    #[test]
+    fn private_destinations_are_off_by_default() {
+        let c: SiemConfig =
+            serde_json::from_str(r#"{"endpoint":"https://siem.example.com/x"}"#).unwrap();
+        assert!(!c.allow_private_destinations);
+        assert!(!SiemConfig::default().allow_private_destinations);
+    }
+
+    #[tokio::test]
+    async fn exporter_stops_at_start_for_a_refused_address() {
+        for (url, allow) in [
+            ("http://127.0.0.1:9/ingest", false),
+            ("http://10.1.2.3/ingest", false),
+            ("http://[::ffff:10.1.2.3]/ingest", false),
+            ("http://[fd00::1]/ingest", false),
+            ("http://localhost/ingest", false),
+            ("http://169.254.169.254/ingest", true),
+            ("http://[::ffff:169.254.169.254]/ingest", true),
+            ("http://[fe80::1]/ingest", true),
+        ] {
+            let (_tx, rx) = broadcast::channel::<AuditEntry>(4);
+            tokio::time::timeout(
+                Duration::from_secs(2),
+                SiemExporter::new(cfg(url, allow)).run(rx),
+            )
+            .await
+            .unwrap_or_else(|_| panic!("{url}: exporter should have returned at once"));
+        }
     }
 }

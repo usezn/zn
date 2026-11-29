@@ -8,6 +8,7 @@
 //! - Race-condition-free connection management
 
 use crate::bounded_line::{read_line_bounded, BoundedLine, MAX_STDIN_LINE_BYTES};
+use crate::outbound_guard::{check_url, resolve_checked, Policy};
 use anyhow::{anyhow, Result};
 use futures::{future::join_all, SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
@@ -17,7 +18,7 @@ use std::sync::Arc;
 use tokio::io::{AsyncBufRead, AsyncWriteExt, BufReader, BufWriter};
 use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
-use tokio_tungstenite::{connect_async, tungstenite::protocol::Message};
+use tokio_tungstenite::tungstenite::protocol::Message;
 use tracing::{error, info, warn};
 
 /// Maximum time to wait for a pong when checking a WebSocket connection.
@@ -40,6 +41,40 @@ pub struct McpServerConfig {
     pub env: HashMap<String, String>,
     /// URL for WebSocket transport
     pub url: Option<String>,
+    /// Allow the WebSocket upstream on loopback, a private network or a
+    /// unique-local address. On by default, because local upstreams are the
+    /// normal case; set it to false to refuse them. Link-local, metadata and
+    /// other special addresses are refused either way.
+    #[serde(default = "default_allow_private")]
+    pub allow_private_destinations: bool,
+}
+
+fn default_allow_private() -> bool {
+    true
+}
+
+type UpstreamSocket =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+/// Open the WebSocket to an upstream. The host is resolved once, every address
+/// is checked, and the connection goes to the address that was checked.
+async fn connect_ws_checked(url: &str, policy: Policy) -> Result<UpstreamSocket> {
+    let parsed = reqwest::Url::parse(url.trim()).map_err(|_| anyhow!("not a valid URL"))?;
+    let default_port = match parsed.scheme() {
+        "ws" => 80,
+        "wss" => 443,
+        other => return Err(anyhow!("unsupported scheme {other}: use ws or wss")),
+    };
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| anyhow!("URL has no host"))?;
+    let port = parsed.port().unwrap_or(default_port);
+    let addrs = resolve_checked(host, port, policy)
+        .await
+        .map_err(|e| anyhow!("{e}"))?;
+    let stream = tokio::net::TcpStream::connect(&addrs[..]).await?;
+    let (ws, _) = tokio_tungstenite::client_async_tls(url.trim(), stream).await?;
+    Ok(ws)
 }
 
 /// Whitelist of allowed commands for MCP servers (security measure)
@@ -95,6 +130,11 @@ impl McpConnection {
     /// Connect to an MCP server based on config
     pub async fn connect(name: &str, config: &McpServerConfig) -> Result<Self> {
         if let Some(url) = &config.url {
+            let policy = Policy::new(config.allow_private_destinations);
+            // An address that is refused will not become allowed on a retry.
+            if let Err(e) = check_url(url, policy) {
+                return Err(anyhow!("MCP server '{name}' was not contacted: {e}"));
+            }
             let mut attempts = 0;
             let max_attempts = 5;
             let mut delay = std::time::Duration::from_millis(500);
@@ -103,8 +143,9 @@ impl McpConnection {
                 attempts += 1;
                 info!(mcp = %name, url = %url, attempt = attempts, "Connecting to MCP via WebSocket");
 
-                match connect_async(url).await {
-                    Ok((ws_stream, _)) => {
+                match connect_ws_checked(url, Policy::new(config.allow_private_destinations)).await
+                {
+                    Ok(ws_stream) => {
                         return Ok(Self::WebSocket {
                             name: name.to_string(),
                             url: url.clone(),
@@ -517,6 +558,11 @@ impl McpPool {
                     })
                     .unwrap_or_default();
 
+                let allow_private_destinations = server
+                    .get("allow_private_destinations")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(true);
+
                 configs.insert(
                     name.clone(),
                     McpServerConfig {
@@ -524,6 +570,7 @@ impl McpPool {
                         args,
                         env,
                         url,
+                        allow_private_destinations,
                     },
                 );
                 info!("Loaded MCP server config: {}", name);
@@ -657,6 +704,7 @@ impl McpPool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio_tungstenite::connect_async;
 
     #[test]
     fn test_validate_command_allowed() {
@@ -861,6 +909,7 @@ Content-Length: 0
                         args: vec![],
                         env: HashMap::new(),
                         url: Some(format!("ws://{}", addr)),
+                        allow_private_destinations: true,
                     },
                 )
             })
@@ -1090,6 +1139,7 @@ mod retry_and_discovery_tests {
             args: vec![],
             env: HashMap::new(),
             url: Some(url),
+            allow_private_destinations: true,
         }
     }
 
@@ -1193,6 +1243,7 @@ mod retry_and_discovery_tests {
             args: vec![],
             env: HashMap::new(),
             url: None,
+            allow_private_destinations: true,
         };
         let err = McpConnection::connect("empty-one", &config)
             .await
@@ -1208,6 +1259,7 @@ mod retry_and_discovery_tests {
             args: vec!["-c".to_string(), "true".to_string()],
             env: HashMap::new(),
             url: None,
+            allow_private_destinations: true,
         };
         let err = McpConnection::connect("shelly", &config)
             .await
@@ -1316,5 +1368,107 @@ mod retry_and_discovery_tests {
     fn auto_discover_fails_when_no_home_directory_is_known() {
         let _home = HomeGuard::set(None);
         assert!(McpPool::auto_discover().is_err());
+    }
+}
+
+#[cfg(test)]
+mod outbound_guard_tests {
+    use super::*;
+    use tokio::net::TcpListener;
+
+    fn config_for(url: &str, allow_private: bool) -> McpServerConfig {
+        McpServerConfig {
+            command: None,
+            args: vec![],
+            env: HashMap::new(),
+            url: Some(url.to_string()),
+            allow_private_destinations: allow_private,
+        }
+    }
+
+    #[test]
+    fn local_upstreams_are_allowed_by_default() {
+        let c: McpServerConfig = serde_json::from_str(r#"{"url":"ws://127.0.0.1:9000"}"#).unwrap();
+        assert!(c.allow_private_destinations);
+        let c: McpServerConfig = serde_json::from_str(
+            r#"{"url":"ws://127.0.0.1:9000","allow_private_destinations":false}"#,
+        )
+        .unwrap();
+        assert!(!c.allow_private_destinations);
+    }
+
+    #[test]
+    fn mcp_json_file_reads_the_opt_out() {
+        let dir = std::env::temp_dir().join(format!("zn-outbound-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("mcp.json");
+        std::fs::write(
+            &path,
+            r#"{"mcpServers":{"a":{"url":"ws://192.0.2.1:9"},"b":{"url":"ws://192.0.2.1:9","allow_private_destinations":false}}}"#,
+        )
+        .unwrap();
+        let pool = McpPool::from_config_file(path.to_str().unwrap()).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(pool.configs["a"].allow_private_destinations);
+        assert!(!pool.configs["b"].allow_private_destinations);
+    }
+
+    #[tokio::test]
+    async fn refused_addresses_fail_at_once_without_retries() {
+        let started = std::time::Instant::now();
+        for (url, allow) in [
+            ("ws://127.0.0.1:1", false),
+            ("ws://[::1]:1", false),
+            ("ws://[::ffff:10.0.0.1]:1", false),
+            ("ws://localhost:1", false),
+            ("ws://169.254.169.254/", true),
+            ("ws://[fe80::1]/", true),
+            ("ws://[::ffff:169.254.169.254]/", true),
+            ("ws://0.0.0.0:1", true),
+        ] {
+            let err = McpConnection::connect("srv", &config_for(url, allow))
+                .await
+                .err()
+                .unwrap_or_else(|| panic!("{url} should be refused"));
+            assert!(
+                err.to_string().contains("was not contacted"),
+                "{url}: {err}"
+            );
+        }
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    }
+
+    #[tokio::test]
+    async fn checked_connect_reaches_a_local_server_only_when_allowed() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((s, _)) = listener.accept().await {
+                if let Ok(mut ws) = tokio_tungstenite::accept_async(s).await {
+                    let _ = ws.close(None).await;
+                }
+            }
+        });
+        let url = format!("ws://{addr}");
+        assert!(connect_ws_checked(&url, Policy::ALLOW_PRIVATE)
+            .await
+            .is_ok());
+        let err = connect_ws_checked(&url, Policy::STRICT)
+            .await
+            .err()
+            .unwrap();
+        assert!(
+            err.to_string().contains("allow_private_destinations"),
+            "{err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn checked_connect_refuses_other_schemes() {
+        let err = connect_ws_checked("http://192.0.2.1/", Policy::STRICT)
+            .await
+            .err()
+            .unwrap();
+        assert!(err.to_string().contains("unsupported scheme"), "{err}");
     }
 }
