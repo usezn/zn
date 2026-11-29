@@ -10,7 +10,7 @@ const { tempDir } = require('./helpers/tmp');
 const { znCommand, cliName, PACKAGE_VERSION } = require('../lib/zn-command');
 
 const WIN = process.platform === 'win32';
-const NPX = cliName('npx') + ' -y zn-gate@' + PACKAGE_VERSION; // npx.cmd on Windows
+const NPX = cliName('npx') + ' -y zn-gate'; // npx.cmd on Windows
 const ZN = cliName('zn'); // zn.cmd on Windows
 
 function envWithZn(dir) {
@@ -42,12 +42,11 @@ test('znCommand: odd arguments with zn on PATH', (t) => {
   }
 });
 
-test('znCommand: odd arguments without zn on PATH carry the package version', (t) => {
+test('znCommand: odd arguments without zn on PATH use the npx form', (t) => {
   const env = envWithoutZn(tempDir(t, 'zn-blank-no-'));
   for (const [name, arg, tail] of CASES) {
     const got = znCommand(arg, { env });
     assert.equal(got, tail ? NPX + ' ' + tail : NPX, name);
-    assert.ok(got.includes('@' + PACKAGE_VERSION), name);
     assert.equal(got, got.trim(), name);
   }
 });

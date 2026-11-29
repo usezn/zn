@@ -3,7 +3,7 @@
  * The command a person should type to run zn.
  *
  * Users who only installed the plugin may not have `zn` on PATH, so the
- * suggestion falls back to `npx -y zn-gate@<version>`. Every bin of the
+ * suggestion falls back to `npx -y zn-gate` (the form the docs use). Every bin of the
  * package points to bin/cli.js, so both forms run the same program.
  *
  * On Windows the suggestions use the `.cmd` shims (`zn.cmd`, `npx.cmd`):
@@ -63,13 +63,9 @@ function globalNamed(opts = {}) {
   return opts.global !== undefined ? Boolean(opts.global) : runsFromGlobalInstall();
 }
 
-/** `znCommand('env shadow .env')` -> `zn env shadow .env` or the npx form. */
+/** `znCommand('env shadow .env')` -> `zn env shadow .env`, or `npx -y zn-gate env shadow .env` when zn is not installed. */
 function znCommand(args, opts = {}) {
-  const platform = opts.platform || process.platform;
-  const tail = String(args || '').trim();
-  if (globalNamed(opts) || znOnPath(opts.env)) return tail ? cliName('zn', platform) + ' ' + tail : cliName('zn', platform);
-  const npx = cliName('npx', platform) + ' -y zn-gate@' + version;
-  return tail ? npx + ' ' + tail : npx;
+  return znOrNpx(args, opts);
 }
 
 // The zn subcommands that messages tell a person to type after `zn` or `zn-gate`.

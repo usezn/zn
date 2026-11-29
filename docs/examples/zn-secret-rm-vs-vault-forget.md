@@ -2,7 +2,7 @@
 
 Two zn-gate commands that both "remove something from the vault", and they remove different things. This page shows what each one deletes, what it leaves alone, and which one to pick. All values are made up. For every option, read the [command line reference](../cli.md#secret-rm) and the [secrets page](../secrets.md).
 
-The output below comes from real runs of the commands against a throwaway vault. Two things were changed for reading: messages print the command in the form that works on your machine (for example `npx -y zn-gate@<version> lock`), and here it is shortened to `zn-gate`; and folder names are shown under `~/projects`.
+The output below comes from real runs of the commands against a throwaway vault. Two things were changed for reading: messages print the command in the form that works on your machine (for example `npx -y zn-gate lock`), and here it is shortened to `zn-gate`; and folder names are shown under `~/projects`.
 
 ## The short answer
 

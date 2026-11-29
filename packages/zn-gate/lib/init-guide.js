@@ -178,7 +178,7 @@ async function plan(opts = {}) {
       } else if (!hooksVerb) {
         const claude = opts.claude !== undefined ? opts.claude : findProgram('claude', env);
         if (claude) {
-          item.steps.push({ label: 'add the usezn plugin marketplace', run: [claude, ['plugin', 'marketplace', 'add', MARKETPLACE_REF]], manual: 'claude plugin marketplace add ' + MARKETPLACE_REF });
+          item.steps.push({ label: 'add the usezn plugin marketplace', run: [claude, ['plugin', 'marketplace', 'add', MARKETPLACE_REF]], manual: 'claude plugin marketplace add ' + MARKETPLACE_REF, needsGit: true });
           item.steps.push({ label: 'install the zn-gate plugin', run: [claude, ['plugin', 'install', 'zn-gate@usezn']], manual: 'claude plugin install zn-gate@usezn' });
         } else {
           item.steps.push({ label: 'do this yourself', run: null, manual: 'in Claude Code, type /plugin marketplace add ' + MARKETPLACE_REF + ' and then /plugin install zn-gate@usezn' });
@@ -267,6 +267,16 @@ function timeoutAdvice(manual, ms) {
     '    npm ls -g zn-gate',
     '  Then run it again:',
     '    ' + manual,
+    ''
+  ].join(String.fromCharCode(10)) + String.fromCharCode(10);
+}
+
+/* The plugin marketplace is fetched with Git, so a computer without Git cannot add it. */
+function gitAdvice(manual) {
+  return [
+    '  that did not finish. Git is needed to add the plugin marketplace, and it was not found on this computer.',
+    '  Install Git (https://git-scm.com/downloads), open a new terminal and run `' + require('./zn-command').znOrNpx('init') + '` again.',
+    '  Or run it yourself once Git is installed: ' + manual,
     ''
   ].join(String.fromCharCode(10)) + String.fromCharCode(10);
 }
@@ -387,7 +397,14 @@ async function guide(opts = {}) {
       }
       if (!step.run) { w(`  ${s.label}: ${s.manual}\n`); skipped++; break; }
       if (!(await ask(`  ${s.label}: run \`${s.manual}\`?`))) { w(`  skipped. You can run it later: ${s.manual}\n`); skipped++; break; }
-      if (!run(step, env)) { w(`  that did not finish. Run it yourself: ${s.manual}\n`); skipped++; break; }
+      const res = run(step, env);
+      if (!(res === true || (res && res.ok))) {
+        // The marketplace is a Git repository: without Git on the PATH the add fails, and the install step after it
+        // would only say that the plugin is not in the marketplace. Say what is missing and stop here.
+        if (s.needsGit && !findProgram('git', env)) w(gitAdvice(s.manual));
+        else w(`  that did not finish. Run it yourself: ${s.manual}\n`);
+        skipped++; break;
+      }
       if (step.done) w(`  ${step.done}\n`);
     }
   }

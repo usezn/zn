@@ -21,6 +21,7 @@ const fs = require('fs');
 const path = require('path');
 
 const USAGE = 'usage: zn-gate uninstall [--dry-run]';
+const { znCommand } = require('./zn-command');
 const PLUGIN_ID = 'zn-gate@usezn';
 
 function out(io, line) { io.stdout.write(line + '\n'); }
@@ -171,7 +172,7 @@ function printPlan(p, io) {
   }
   if (p.shadowed.length) {
     out(io, 'Left alone:');
-    for (const f of p.shadowed) out(io, '  - ' + f + ' holds zn markers instead of values. The values are in the vault; run `zn env unshadow` first if you want them back in the file.');
+    for (const f of p.shadowed) out(io, '  - ' + f + ' holds zn markers instead of values. The values are in the vault; run `' + znCommand('env unshadow') + '` first if you want them back in the file.');
   }
 }
 
@@ -192,7 +193,7 @@ async function removeVault(p, io) {
     return 'failed';
   }
   if (await daemon.isRunning(o)) {
-    out(io, 'The vault was kept: it is unlocked. Run `zn lock`, then `zn-gate uninstall` again.');
+    out(io, 'The vault was kept: it is unlocked. Run `' + znCommand('lock') + '`, then `' + znCommand('uninstall') + '` again.');
     return 'failed';
   }
   // Files first, the key last: if a file cannot be removed, the key stays and what is left still opens.
@@ -202,7 +203,7 @@ async function removeVault(p, io) {
   if (r.left.length) {
     out(io, 'The vault was not fully deleted. These files could not be removed:');
     for (const f of r.left) out(io, '  - ' + f);
-    out(io, 'The vault key in your system keychain was kept, so what is left of the vault can still be opened. Delete those files by hand (or fix their permissions) and run `zn-gate uninstall` again.');
+    out(io, 'The vault key in your system keychain was kept, so what is left of the vault can still be opened. Delete those files by hand (or fix their permissions) and run `' + znCommand('uninstall') + '` again.');
     return 'failed';
   }
   const problem = purge.keyProblem(r);

@@ -6,7 +6,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { znCommand, cliName, winCommandText, PACKAGE_VERSION } = require('../lib/zn-command');
 
-const NPX = 'npx -y zn-gate@' + PACKAGE_VERSION;
+const NPX = 'npx -y zn-gate';
 
 function asPlatform(value, fn) {
   const real = Object.getOwnPropertyDescriptor(process, 'platform');
@@ -34,8 +34,8 @@ test('cliName: .cmd shims on win32, plain names elsewhere', () => {
 
 test('znCommand on win32: the npx form uses npx.cmd', () => {
   asPlatform('win32', () => {
-    assert.equal(znCommand('env shadow .env', { env: noPath }), 'npx.cmd -y zn-gate@' + PACKAGE_VERSION + ' env shadow .env');
-    assert.equal(znCommand('', { env: noPath }), 'npx.cmd -y zn-gate@' + PACKAGE_VERSION);
+    assert.equal(znCommand('env shadow .env', { env: noPath }), 'npx.cmd -y zn-gate' + ' env shadow .env');
+    assert.equal(znCommand('', { env: noPath }), 'npx.cmd -y zn-gate');
   });
 });
 

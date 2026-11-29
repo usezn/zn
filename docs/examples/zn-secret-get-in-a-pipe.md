@@ -2,7 +2,7 @@
 
 You may want to write `zn-gate secret get NAME | some-tool`. This page shows what happens when you try, and what to do instead. For the full reference, read the [CLI page](../cli.md#secret-get) and the [secrets page](../secrets.md).
 
-The output below comes from real runs against a throwaway vault with a made-up secret called `DEMO_TOKEN`. Messages print the command in the form that works on your machine (for example `npx -y zn-gate@<version> run`), and here it is shortened to `zn-gate`.
+The output below comes from real runs against a throwaway vault with a made-up secret called `DEMO_TOKEN`. Messages print the command in the form that works on your machine (for example `npx -y zn-gate run`), and here it is shortened to `zn-gate`.
 
 ## What `secret get` does
 

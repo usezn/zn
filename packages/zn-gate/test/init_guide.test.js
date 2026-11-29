@@ -746,3 +746,30 @@ test('every user-facing command adds the plugin marketplace at the plugin tag, i
   assert.ok(seen >= 15, 'only ' + seen + ' marketplace commands found: this test would check nothing');
   assert.deepEqual(bad, [], 'a plugin marketplace command without the plugin tag plugin-v' + pin + ' (Claude Code: usezn/zn#plugin-v' + pin + ', Codex: usezn/zn --ref plugin-v' + pin + ')');
 });
+
+test('init: when the marketplace add fails and Git is missing, it says Git is needed and does not run the install', async (t) => {
+  const m = machine(t, ['claude-code']);
+  const out = capture();
+  const ran = [];
+  const run = (step) => { ran.push(step.manual); return { ok: false, stderr: '' }; };
+  await guide({ ...m, claude: path.resolve('/opt/bin/claude'), temporary: false, stdin: tty, write: out.write, run, confirm: async () => true });
+  assert.equal(ran.length, 1, ran.join(' | '));
+  assert.match(ran[0], /plugin marketplace add/);
+  assert.match(out.text(), /Git is needed to add the plugin marketplace/);
+  assert.match(out.text(), /https:\/\/git-scm\.com\/downloads/);
+  assert.match(out.text(), /(?:zn|npx -y zn-gate)(?:\.cmd)? init/);
+});
+
+test('init: when the marketplace add fails and Git is installed, the message does not blame Git', async (t) => {
+  const m = machine(t, ['claude-code']);
+  const bin = tempDir(t, 'zn-init-gitbin-');
+  const gitName = process.platform === 'win32' ? 'git.cmd' : 'git';
+  fs.writeFileSync(path.join(bin, gitName), process.platform === 'win32' ? '@echo off\r\n' : '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  const out = capture();
+  const ran = [];
+  const run = (step) => { ran.push(step.manual); return { ok: false, stderr: '' }; };
+  await guide({ ...m, env: { ...m.env, PATH: bin, PATHEXT: '.COM;.EXE;.BAT;.CMD' }, claude: path.resolve('/opt/bin/claude'), temporary: false, stdin: tty, write: out.write, run, confirm: async () => true });
+  assert.equal(ran.length, 1);
+  assert.doesNotMatch(out.text(), /Git is needed/);
+  assert.match(out.text(), /that did not finish\. Run it yourself: claude plugin marketplace add/);
+});

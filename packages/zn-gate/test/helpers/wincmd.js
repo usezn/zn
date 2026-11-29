@@ -9,10 +9,10 @@ const ZN = cliName('zn');
 const NPXN = cliName('npx');
 const GATE = cliName('zn-gate');
 
-// `(zn|npx -y zn-gate@<version>)` in a pattern: the names the platform prints.
+// `(zn|npx -y zn-gate)` in a pattern: the names the platform prints.
 function winRe(re) {
   if (process.platform !== 'win32') return re;
-  const src = re.source.replace(/\((\?:)?zn\|npx -y zn-gate@/g, (m, nc) => '(' + (nc || '') + escRe(ZN) + '|' + escRe(NPXN) + ' -y zn-gate@');
+  const src = re.source.replace(/\((\?:)?zn\|npx -y zn-gate(?=\))/g, (m, nc) => '(' + (nc || '') + escRe(ZN) + '|' + escRe(NPXN) + ' -y zn-gate');
   return new RegExp(src, re.flags);
 }
 

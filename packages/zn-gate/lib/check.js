@@ -1549,7 +1549,7 @@ async function check(opts = {}) {
 
 /** Plain-language report; returns the exit code (0 when every agent set up is protected). */
 function report({ results, removed, warnings }, write) {
-  const { winCommandText, hintText } = require('./zn-command');
+  const { winCommandText, hintText, znOrNpx } = require('./zn-command');
   const out = write || ((s) => process.stdout.write(s));
   const w = (s) => out(hintText(s));
   w('\nzn-gate check: does zn stop your coding agent from reading a secret?\n\n');
@@ -1601,7 +1601,7 @@ function report({ results, removed, warnings }, write) {
   } else if (!bad) {
     w('Your agent cannot read secret files such as .env through these tools. Nothing was sent anywhere.\n');
     if (missing.length) w('Not set up yet: ' + missing.join(', ') + '. To add ' + (missing.length > 1 ? 'them' : 'it') + ', ' + init);
-    w('If your agent needs a value from .env, keep it in zn\'s vault instead: `zn env shadow .env`.\n');
+    w('If your agent needs a value from .env, keep it in zn\'s vault instead: `' + znOrNpx('env shadow .env') + '`.\n');
     w('More: https://usezn.com/docs/check\n\n');
   } else {
     w('Some agents are not protected (see above). More: https://usezn.com/docs/check\n\n');

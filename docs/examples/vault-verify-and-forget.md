@@ -2,7 +2,7 @@
 
 A short walk-through of three [vault commands](../cli.md#vault-verify) that check or remove what the vault keeps on your machine: `zn-gate vault verify`, `zn-gate vault forget` and `zn-gate vault purge`. For the full reference of every vault command, read the [CLI page](../cli.md) and the [secrets page](../secrets.md).
 
-The output below comes from real runs of the commands against a throwaway vault. Two things were changed for reading: messages print the command in the form that works on your machine (for example `npx -y zn-gate@<version> unlock`), and here it is shortened to `zn-gate`; and file paths are shown under `~/.zn`, where the vault lives by default.
+The output below comes from real runs of the commands against a throwaway vault. Two things were changed for reading: messages print the command in the form that works on your machine (for example `npx -y zn-gate unlock`), and here it is shortened to `zn-gate`; and file paths are shown under `~/.zn`, where the vault lives by default.
 
 All commands run in your own terminal. An AI agent cannot run `vault purge` or `vault verify --acknowledge`.
 

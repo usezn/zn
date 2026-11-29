@@ -23,7 +23,7 @@ folder. Expect `OK` next to the agent you will demo:
 
 ```text
   OK Claude Code  blocked the .env file and allowed the ordinary file. Your agent would be told:
-     "zn: .env holds plain-text secrets, and secret values never go to the model (rule: secret-file:dotenv). Ask the user to run `npx -y zn-gate@1.18.0 env shadow .env` in their terminal: it moves the values to the local vault and leaves __ZN_<NAME>__ markers you can read and use."
+     "zn: .env holds plain-text secrets, and secret values never go to the model (rule: secret-file:dotenv). Ask the user to run `npx -y zn-gate env shadow .env` in their terminal: it moves the values to the local vault and leaves __ZN_<NAME>__ markers you can read and use."
 ```
 
 The summary ends with `Your agent cannot read secret files such as .env through

@@ -14,8 +14,8 @@ const { dispatch } = require('../lib/broker/cli');
 const { createClient } = require('../lib/vault/client');
 const { ZN, NPXN, ZN_RE, NPX_RE } = require('./helpers/wincmd');
 
-const NPX = NPXN + ' -y zn-gate@' + PACKAGE_VERSION;
-const UNLOCK_RE = new RegExp('(' + ZN_RE + '|' + NPX_RE + ' -y zn-gate@\\S+) unlock');
+const NPX = NPXN + ' -y zn-gate';
+const UNLOCK_RE = new RegExp('(' + ZN_RE + '|' + NPX_RE + ' -y zn-gate) unlock');
 
 function writeFile(dir, name, mode) {
   const p = path.join(dir, name);
@@ -59,7 +59,7 @@ async function promptFor(spans) {
   return decidePrompt({ event: 'user_prompt', input: { prompt: AWS_PROMPT } }, deps(spans), 'claude-code');
 }
 
-test('znCommand: plain zn when zn is an executable on PATH, npx with this version when not', (t) => {
+test('znCommand: plain zn when zn is an executable on PATH, npx when not', (t) => {
   const withZn = tempDir(t, 'zn-path-yes-');
   writeZn(withZn);
   const without = tempDir(t, 'zn-path-no-');
@@ -270,7 +270,7 @@ test('admin commands: each kind says what it does and the exact command for the 
     assert.doesNotMatch(m, /manages secret values/, cmd);
   }
   // The command for the user keeps a safe argument, and never a value.
-  assert.match(policy.bashDenial('zn hooks uninstall codex'), new RegExp('run `(' + ZN_RE + '|' + NPX_RE + ' -y zn-gate@\\S+) hooks uninstall codex`'));
+  assert.match(policy.bashDenial('zn hooks uninstall codex'), new RegExp('run `(' + ZN_RE + '|' + NPX_RE + ' -y zn-gate) hooks uninstall codex`'));
   assert.match(policy.bashDenial('zn hooks install'), /hooks install <agent>`/);
   assert.match(policy.bashDenial('zn secret set DB_PASSWORD'), /secret set DB_PASSWORD`/);
   assert.match(policy.bashDenial('zn secret set "hunter2-value"'), /secret set NAME`/);

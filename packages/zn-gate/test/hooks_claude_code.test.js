@@ -823,7 +823,7 @@ test('vault unavailable: the real engine redacts irreversibly and the user is to
   const out = JSON.stringify(res.output.hookSpecificOutput.updatedToolOutput);
   assert.ok(!out.includes(AWS));
   assert.match(out, /__ZN_REDACTED_AWS_KEY__/);
-  assert.match(res.output.systemMessage, /(zn|zn-gate@\S+) unlock/);
+  assert.match(res.output.systemMessage, /(zn|zn-gate) unlock/);
   assert.match(res.output.systemMessage, /cannot be put back afterwards/);
   assert.doesNotMatch(JSON.stringify(res.output), /irreversib|ZN_LOCKED/);
   assert.match(JSON.stringify(res.output), /do not retry/);

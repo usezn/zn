@@ -2,7 +2,7 @@
 
 A decision list for the moment you want something gone from the vault. There are three commands that remove vault data, and they differ in how much they remove and whether anything is kept aside. All values are made up. For every option, read the [command line reference](../cli.md#vault) and the [secrets page](../secrets.md).
 
-The output below comes from real runs against a throwaway vault. Three things were changed for reading: messages print the command in the form that works on your machine (for example `npx -y zn-gate@<version> unlock`), and here it is shortened to `zn-gate`; paths are shown under `~/.zn`; and the time stamp in a backup folder name is shown as `<date>-<time>`.
+The output below comes from real runs against a throwaway vault. Three things were changed for reading: messages print the command in the form that works on your machine (for example `npx -y zn-gate unlock`), and here it is shortened to `zn-gate`; paths are shown under `~/.zn`; and the time stamp in a backup folder name is shown as `<date>-<time>`.
 
 All three need the vault to be **locked** first (`zn-gate lock`). `reset` needs a person at a terminal, and so does `purge` unless a script passes `--yes` (an AI agent can never run it). Both refuse on a computer that belongs to a zn Team organization.
 

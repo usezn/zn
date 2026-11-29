@@ -8,7 +8,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { tempDir } = require('./helpers/tmp');
-const { znCommand, znOrNpx, hintText, runsFromGlobalInstall, PACKAGE_VERSION } = require('../lib/zn-command');
+const { znCommand, znOrNpx, hintText, runsFromGlobalInstall } = require('../lib/zn-command');
 
 const NO_PATH = { PATH: '', PATHEXT: '.COM;.EXE;.BAT;.CMD' };
 
@@ -46,9 +46,9 @@ test('a folder that is not a node_modules install is not global', (t) => {
 test('znCommand names zn for a global copy, npx for a copy that is not', () => {
   assert.equal(znCommand('init', { global: true, platform: 'linux', env: NO_PATH }), 'zn init');
   assert.equal(znCommand('', { global: true, platform: 'linux', env: NO_PATH }), 'zn');
-  assert.equal(znCommand('init', { global: false, platform: 'linux', env: NO_PATH }), 'npx -y zn-gate@' + PACKAGE_VERSION + ' init');
+  assert.equal(znCommand('init', { global: false, platform: 'linux', env: NO_PATH }), 'npx -y zn-gate' + ' init');
   assert.equal(znCommand('init', { global: true, platform: 'win32', env: NO_PATH }), 'zn.cmd init');
-  assert.equal(znCommand('init', { global: false, platform: 'win32', env: NO_PATH }), 'npx.cmd -y zn-gate@' + PACKAGE_VERSION + ' init');
+  assert.equal(znCommand('init', { global: false, platform: 'win32', env: NO_PATH }), 'npx.cmd -y zn-gate' + ' init');
 });
 
 test('znOrNpx keeps the unversioned npx form when zn is not global', () => {
@@ -73,4 +73,15 @@ test('hintText leaves an npx copy with the npx form (Windows shim only)', () => 
 test('hintText does not touch words that only end in npx or zn-gate', () => {
   const text = 'the xnpx -y zn-gate-plugin name stays';
   assert.equal(hintText(text, 'linux', { global: true }), text);
+});
+
+test('znOrNpx for the commands check, hooks and uninstall name: npx form without a global install, zn with one', () => {
+  for (const args of ['env shadow .env', 'unlock', 'lock', 'init', 'uninstall']) {
+    assert.equal(znCommand(args, { global: false, platform: 'linux', env: NO_PATH }), 'npx -y zn-gate ' + args);
+    assert.equal(znCommand(args, { global: true, platform: 'linux', env: NO_PATH }), 'zn ' + args);
+  }
+});
+
+test('znCommand never prints a pinned version in the npx form', () => {
+  assert.doesNotMatch(znCommand('unlock', { global: false, platform: 'linux', env: NO_PATH }), /@/);
 });

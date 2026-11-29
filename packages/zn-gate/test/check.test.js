@@ -79,7 +79,7 @@ test('check: every agent installed for the user blocks .env and allows an ordina
   assert.equal(code, 0);
   assert.match(s, /OK Claude Code\s+blocked the \.env file and allowed the ordinary file/);
   assert.match(s, /its plugin runs inside OpenCode, so it was not started here/);
-  assert.match(s, winCmdRe(/zn env shadow \.env/));
+  assert.match(s, winCmdRe(/(?:zn|npx -y zn-gate) env shadow \.env/));
 });
 
 /* A PATH with only a stand-in `zn` (or nothing), so what is found does not depend on the machine running the tests. */

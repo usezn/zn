@@ -2,7 +2,7 @@
 
 The vault does not stay open for ever. `zn-gate unlock` opens it for a session of up to 24 hours, and `zn-gate vault status` tells you where you are. This page shows the status before and after the time ran out, what the vault says to other commands, and how to continue. For the full reference, read the [CLI page](../cli.md#unlock) and the [secrets page](../secrets.md).
 
-The output below comes from a real run against a throwaway vault. To make the wait short, the session was set to the shortest value, one minute. Messages print the command in the form that works on your machine (for example `npx -y zn-gate@<version> unlock`), and here it is shortened to `zn-gate`. The home folder is shown as `~`, and the time and version are from that run. The test machine had no desktop, so `unlock` also printed a note about system dialogs; it is left out here.
+The output below comes from a real run against a throwaway vault. To make the wait short, the session was set to the shortest value, one minute. Messages print the command in the form that works on your machine (for example `npx -y zn-gate unlock`), and here it is shortened to `zn-gate`. The home folder is shown as `~`, and the time and version are from that run. The test machine had no desktop, so `unlock` also printed a note about system dialogs; it is left out here.
 
 ## 1. Unlock with a short session
 

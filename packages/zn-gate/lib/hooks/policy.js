@@ -4647,7 +4647,7 @@ function adminDenial(admin, opts = {}, cmd = '') {
   }
   if (/^init$/i.test(admin)) {
     return 'zn blocked this: `' + cliName('zn-gate') + ' init` turns zn\'s protection on for coding agents, which is the user\'s decision. ' +
-      'Next step: ask the user to run it in their own terminal (`' + cliName('npx') + ' -y zn-gate init`).';
+      'Next step: ask the user to run it in their own terminal (`' + znCommand('init', opts) + '`).';
   }
   if (/^hooks/i.test(admin)) {
     return 'zn blocked this: `' + znCommand(admin, opts) + '` turns zn\'s protection on or off for a coding agent, which is the user\'s decision. ' + run(full);

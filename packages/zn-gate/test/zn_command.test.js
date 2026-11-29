@@ -8,7 +8,7 @@ const { znCommand, znOnPath, cliName, PACKAGE_VERSION } = require('../lib/zn-com
 
 const isWin = process.platform === 'win32';
 const zn = cliName('zn');
-const npx = cliName('npx') + ' -y zn-gate@' + PACKAGE_VERSION;
+const npx = cliName('npx') + ' -y zn-gate';
 
 function tempDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'zn-command-'));
@@ -39,7 +39,7 @@ test('uses the short form when zn is on PATH', () => {
   }
 });
 
-test('falls back to npx with the package version when zn is missing', () => {
+test('falls back to npx (no version) when zn is missing', () => {
   const dir = tempDir();
   try {
     const env = envFor([dir]);

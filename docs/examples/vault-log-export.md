@@ -2,7 +2,7 @@
 
 A short walk-through of `zn-gate vault log export --otlp`. It writes the local audit log of secret use as OpenTelemetry logs, so you can send it to a collector or keep it as a file. It needs no account and sends nothing anywhere. For the Team context and a collector setup, see the [team page](../team.md#export-the-audit-log-to-opentelemetry); for the other vault commands, see the [CLI page](../cli.md).
 
-The output below comes from real runs against a throwaway vault that had just been unlocked, so its log holds one record. Messages print the command in the form that works on your machine (for example `npx -y zn-gate@<version> unlock`); here it is shortened to `zn-gate`.
+The output below comes from real runs against a throwaway vault that had just been unlocked, so its log holds one record. Messages print the command in the form that works on your machine (for example `npx -y zn-gate unlock`); here it is shortened to `zn-gate`.
 
 ## Export with the vault unlocked
 

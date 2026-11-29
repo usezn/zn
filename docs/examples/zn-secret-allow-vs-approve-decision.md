@@ -2,7 +2,7 @@
 
 Two vault commands sound alike and are often mixed up: `zn-gate secret allow` and `zn-gate secret approve`. Both exist and both change what a command may do with a secret, but they answer different questions. This page is a short decision list, with the output of real runs against a throwaway vault. For the reference, read the [CLI page](../cli.md#secret-allow) and the [secrets page](../secrets.md).
 
-The secret is a made-up `DEMO_TOKEN` and the program is `printenv`. Messages print the command in the form that works on your machine (for example `npx -y zn-gate@<version> unlock`), and here it is shortened to `zn-gate`. The vault ran in a terminal of its own, started with `zn-gate unlock --foreground`, which is where its prompts appeared. In the prompts, the project is shown as `~/proj` and the full path of the program is replaced by `<full path of printenv>`. Run both commands yourself, in your own terminal: they need a terminal, and an agent cannot answer the prompts.
+The secret is a made-up `DEMO_TOKEN` and the program is `printenv`. Messages print the command in the form that works on your machine (for example `npx -y zn-gate unlock`), and here it is shortened to `zn-gate`. The vault ran in a terminal of its own, started with `zn-gate unlock --foreground`, which is where its prompts appeared. In the prompts, the project is shown as `~/proj` and the full path of the program is replaced by `<full path of printenv>`. Run both commands yourself, in your own terminal: they need a terminal, and an agent cannot answer the prompts.
 
 ## The short answer
 

@@ -290,8 +290,8 @@ async function unlockCmd(args, deps) {
   out('Vault unlocked: ' + lockWhenText(opts.idleMs, res.expiresAt) + '. Run `' + znCommand('lock') + '` to lock now.');
   if (res.confirm === 'gui') out('Confirmations (first use of a secret by a command, policy changes) appear as a system dialog.');
   else {
-    out('Note: no system dialog is available here, so first-use approvals and policy changes will be refused.');
-    out('      To approve them, run the vault in a terminal of its own instead: ' + znCommand('lock') + ' && ' + znCommand('unlock --foreground'));
+    out('Note: zn cannot open a pop-up window here (no desktop session), so the first time a command uses a secret, and any policy change, will be refused.');
+    out('      To be asked in a terminal instead, lock the vault and start it again so it asks there: ' + znCommand('lock') + ' && ' + znCommand('unlock --foreground'));
   }
   return 0;
 }

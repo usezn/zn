@@ -53,12 +53,19 @@ test('a newer, equal and older agent each get their own plain sentence', POSIX, 
   assert.match(V.versionLine(older), /older than 0\.64\.0/);
 });
 
-test('no program, a failing one, a silent one and a slow one all give "not found"', POSIX, (t) => {
+test('no program gives "not found"; a program that prints no version gives "could not be read"', POSIX, (t) => {
   const m = machine(t, { codex: 'exit 3', opencode: 'echo hello', gemini: 'sleep 5; echo 9.9.9' });
   const o = { env: m.env, cwd: m.cwd, timeoutMs: 300 };
-  for (const id of ['codex', 'opencode', 'gemini', 'copilot', 'cursor', 'zcode']) {
+  for (const id of ['codex', 'opencode', 'gemini']) {
     const i = V.versionInfo(id, o);
     assert.equal(i.found, null, id);
+    assert.equal(i.relation, 'unreadable', id);
+    assert.match(V.versionLine(i), /^version: could not be read/);
+  }
+  for (const id of ['copilot', 'cursor', 'zcode']) {
+    const i = V.versionInfo(id, o);
+    assert.equal(i.found, null, id);
+    assert.equal(i.relation, 'not-found', id);
     assert.match(V.versionLine(i), /^version: not found/);
   }
 });

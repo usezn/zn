@@ -32,19 +32,28 @@ function testedVersion(id) {
   return e && e.tested ? e.tested : null;
 }
 
-/** The version `<agent> --version` prints, or null. opts: env, cwd, timeoutMs. */
-function foundVersion(id, opts = {}) {
+/** The program that runs the agent (its absolute path), or null when it is not on the PATH. */
+function programOf(id, opts = {}) {
   const e = Object.hasOwn(TESTED, id) ? TESTED[id] : null;
   if (!e || !e.command) return null;
+  return require('./../exe').findProgram(e.command, opts.env || process.env, opts.cwd || process.cwd());
+}
+
+/** The version `<agent> --version` prints, or null. opts: env, cwd, timeoutMs. */
+function foundVersion(id, opts = {}) {
   const env = opts.env || process.env;
-  const file = require('./../exe').findProgram(e.command, env, opts.cwd || process.cwd());
+  const file = programOf(id, opts);
   if (!file) return null;
   const bare = { PATH: require('./../exe').programEnv(env, process.platform, opts.cwd || process.cwd()).PATH, HOME: env.HOME || os.homedir(), USERPROFILE: env.USERPROFILE || os.homedir(), NO_UPDATE_NOTIFIER: '1', DISABLE_AUTOUPDATER: '1', CI: '1' };
   if (process.platform === 'win32') {
     for (const k of ['SystemRoot', 'ComSpec', 'PATHEXT', 'APPDATA', 'LOCALAPPDATA']) if (env[k]) bare[k] = env[k];
   }
   try {
-    const r = spawnSync(file, ['--version'], { env: bare, cwd: os.tmpdir(), timeout: opts.timeoutMs || 2000, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 65536, windowsHide: true });
+    const run = { env: bare, cwd: os.tmpdir(), timeout: opts.timeoutMs || 2000, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 65536, windowsHide: true };
+    // A .cmd shim (an agent installed with npm on Windows) only starts through cmd.exe; its path is absolute and quoted.
+    const r = process.platform === 'win32' && /\.cmd$/i.test(file)
+      ? spawnSync('"' + file + '"', ['--version'], { ...run, shell: true })
+      : spawnSync(file, ['--version'], run);
     if (r.error || r.status !== 0) return null;
     const m = VERSION_RE.exec(String(r.stdout || '').slice(0, 4096));
     return m ? m[0] : null;
@@ -53,11 +62,12 @@ function foundVersion(id, opts = {}) {
   }
 }
 
-/** {found, tested, relation: 'same' | 'newer' | 'older' | 'unknown' | 'not-found'} for one agent. */
+/** {found, tested, relation: 'same' | 'newer' | 'older' | 'unknown' | 'unreadable' | 'not-found'} for one agent. */
 function versionInfo(id, opts = {}) {
   const found = foundVersion(id, opts);
   const tested = testedVersion(id);
-  if (!found) return { found: null, tested, relation: 'not-found' };
+  // The program is there but printed no version (a shim that cannot start, a slow start): not the same as a missing program.
+  if (!found) return { found: null, tested, relation: programOf(id, opts) ? 'unreadable' : 'not-found' };
   const c = tested ? compareVersions(found, tested) : null;
   return { found, tested, relation: c === null ? 'unknown' : c > 0 ? 'newer' : c < 0 ? 'older' : 'same' };
 }
@@ -66,6 +76,7 @@ function versionInfo(id, opts = {}) {
 function versionLine(info) {
   const tested = info.tested ? ` (tested with ${info.tested})` : '';
   if (info.relation === 'not-found') return `version: not found${tested}`;
+  if (info.relation === 'unreadable') return `version: could not be read (the program is there, but it printed no version)${tested}`;
   if (info.relation === 'same') return `version ${info.found}, the version zn was last tested with`;
   if (info.relation === 'newer') return `version ${info.found}, newer than ${info.tested}, the last version zn was tested with. It may still work. If a hook does not run, report it at https://github.com/usezn/zn/issues`;
   if (info.relation === 'older') return `version ${info.found}, older than ${info.tested}, the last version zn was tested with. If a hook does not run, update the agent first, then report it at https://github.com/usezn/zn/issues`;

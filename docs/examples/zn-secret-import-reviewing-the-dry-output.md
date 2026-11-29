@@ -90,7 +90,7 @@ npx -y zn-gate secret import .env
 It prints one line with the names it stored, one line for each skipped value, and a reminder: the file is unchanged. For a name that is already in the vault with a different value, it prints `skip NAME: a different value is already stored (use --force to replace)` and does not replace it, unless you pass `--force`. Without an unlocked vault it stops first:
 
 ```text
-zn secret: Your secret vault is locked. Unlock it in this terminal with: npx -y zn-gate@<version> unlock. Then run this command again.
+zn secret: Your secret vault is locked. Unlock it in this terminal with: npx -y zn-gate unlock. Then run this command again.
 ```
 
 ## 5. Check the result

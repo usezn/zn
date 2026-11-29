@@ -1,6 +1,6 @@
 # Example: unlock the vault once and use it in every tmux pane
 
-A worked example of how long an unlock lasts and where it applies when you work in several terminals at once: tmux panes and windows, or separate terminal tabs. The short answer is that the vault is unlocked for your user and your `~/.zn` folder, not for one terminal. The output below comes from real runs in tmux panes on a test computer with a throwaway home folder and a made-up passphrase. Two things were changed for reading: messages print the command in the form that works on your machine (for example `npx -y zn-gate@<version> lock`), and here it is shortened to `zn-gate`; and file paths are shown under `~/.zn`. The times are only examples. For the command options, see the [command line reference](../cli.md#unlock).
+A worked example of how long an unlock lasts and where it applies when you work in several terminals at once: tmux panes and windows, or separate terminal tabs. The short answer is that the vault is unlocked for your user and your `~/.zn` folder, not for one terminal. The output below comes from real runs in tmux panes on a test computer with a throwaway home folder and a made-up passphrase. Two things were changed for reading: messages print the command in the form that works on your machine (for example `npx -y zn-gate lock`), and here it is shortened to `zn-gate`; and file paths are shown under `~/.zn`. The times are only examples. For the command options, see the [command line reference](../cli.md#unlock).
 
 ## Goal
 
@@ -22,11 +22,11 @@ zn-gate unlock
 
 ```text
 Vault unlocked: locks after 30 min idle, or at 22:17 (in 8 h) at the latest. Run `zn-gate lock` to lock now.
-Note: no system dialog is available here, so first-use approvals and policy changes will be refused.
-      To approve them, run the vault in a terminal of its own instead: zn-gate lock && zn-gate unlock --foreground
+Note: zn cannot open a pop-up window here (no desktop session), so the first time a command uses a secret, and any policy change, will be refused.
+      To be asked in a terminal instead, lock the vault and start it again so it asks there: zn lock && zn unlock --foreground
 ```
 
-The first run asks for a passphrase (twice) when the computer has no system keychain. The note about the system dialog appears only on a computer without a desktop, such as a server you reach over SSH. A desktop shows a dialog instead.
+The first run asks for a passphrase (twice) when the computer has no system keychain. The note about the pop-up window appears only on a computer without a desktop, such as a server you reach over SSH. A desktop shows a dialog instead.
 
 ## Use it in another pane
 
