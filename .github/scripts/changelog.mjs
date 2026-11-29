@@ -223,15 +223,31 @@ export function checkPullRequest(root, base, { skip = false, release = false } =
     try { before = unreleasedText(git(root, ['show', `${base}:CHANGELOG.md`])); } catch (_) { /* no file on the base */ }
     const after = unreleasedText(fs.readFileSync(path.join(root, 'CHANGELOG.md'), 'utf8'));
     if (before !== after) {
-      // Removing lines is allowed when the same pull request adds a fragment (moving a stray entry); anything else is an edit.
+      // Removing lines is allowed when the same pull request moves them into a fragment (moving a stray entry); anything else is an edit.
+      const norm = (l) => l.replace(/\s+/g, ' ').trim();
       const lines = (x) => x.split(/\r?\n/).filter((l) => l.trim());
       const baseLines = lines(before);
+      const keep = new Set();
       let at = 0;
-      const onlyRemoves = lines(after).every((l) => { const i = baseLines.indexOf(l, at); if (i < 0) return false; at = i + 1; return true; });
+      const onlyRemoves = lines(after).every((l) => { const i = baseLines.indexOf(l, at); if (i < 0) return false; keep.add(i); at = i + 1; return true; });
       if (!onlyRemoves) {
         errors.push('CHANGELOG.md [Unreleased] was edited: add a file in changelog.d/ instead (see changelog.d/README.md)');
       } else if (!fragments.length) {
         errors.push('CHANGELOG.md [Unreleased] lost entries but this pull request adds no changelog.d/ fragment: move the entry into a fragment instead of deleting it');
+      } else {
+        // Every removed bullet must reappear, in the same section, in a fragment this pull request adds.
+        const moved = new Set();
+        for (const f of fragments) {
+          const sec = parseFragment(fs.readFileSync(path.join(root, f), 'utf8'), f).sections;
+          for (const [name, bullets] of Object.entries(sec)) for (const b of bullets) moved.add(name + '\0' + norm(b.split('\n')[0]));
+        }
+        let section = '';
+        baseLines.forEach((l, i) => {
+          const h = /^### (\w+)\s*$/.exec(l.trim());
+          if (h) { section = h[1]; return; }
+          if (keep.has(i) || !/^\s*- /.test(l) || moved.has(section + '\0' + norm(l))) return;
+          errors.push(`CHANGELOG.md [Unreleased] lost an entry that is not in a changelog.d/ fragment of this pull request (section ${section || 'none'}): ${norm(l).slice(0, 100)}. Move it into a fragment under the same section instead of deleting it`);
+        });
       }
     }
   }

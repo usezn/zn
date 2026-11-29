@@ -119,6 +119,30 @@ test('removing a stray [Unreleased] entry is allowed when the pull request adds 
   assert.deepEqual(checkPullRequest(dir, 'next').errors, []);
 });
 
+test('removing an [Unreleased] entry while adding an unrelated fragment fails', (t) => {
+  const { dir, g } = repo(t);
+  removeStray(dir, g);
+  fs.mkdirSync(path.join(dir, 'changelog.d'));
+  fs.writeFileSync(path.join(dir, 'changelog.d', 'other.md'), '### Fixed\n- Something else entirely.\n');
+  g('add', '-A'); g('commit', '-qm', 'erase');
+  assert.match(checkPullRequest(dir, 'next').errors.join(), /lost an entry that is not in a changelog\.d\/ fragment/);
+  g('checkout', '-q', 'next'); g('checkout', '-q', '-b', 'wrongsection');
+  removeStray(dir, g);
+  fs.mkdirSync(path.join(dir, 'changelog.d'));
+  fs.writeFileSync(path.join(dir, 'changelog.d', 'moved.md'), '### Added\n- An old fix still under Unreleased.\n');
+  g('add', '-A'); g('commit', '-qm', 'wrong section');
+  assert.match(checkPullRequest(dir, 'next').errors.join(), /lost an entry/);
+});
+
+test('a removed entry matches its fragment despite line endings and spacing', (t) => {
+  const { dir, g } = repo(t);
+  removeStray(dir, g);
+  fs.mkdirSync(path.join(dir, 'changelog.d'));
+  fs.writeFileSync(path.join(dir, 'changelog.d', 'moved.md'), '### Fixed\r\n-  An old fix   still under Unreleased.  \r\n');
+  g('add', '-A'); g('commit', '-qm', 'crlf move');
+  assert.deepEqual(checkPullRequest(dir, 'next').errors, []);
+});
+
 test('removing an [Unreleased] entry without adding a fragment fails', (t) => {
   const { dir, g } = repo(t);
   removeStray(dir, g);
