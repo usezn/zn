@@ -13,6 +13,7 @@ import os
 import stat
 import re
 import sys
+import tempfile
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set
@@ -772,6 +773,49 @@ def _write_manifest(output: str, fmt: str, check: Dict[str, Any]) -> int:
     return 0
 
 
+_LINK_REFUSAL = ("zn-gate: {p} is a link to another file. zn-gate does not write through links, so nothing was written. "
+                 "Remove the link or choose another --output.")
+_WINDOWS_REPARSE_POINT = 0x400  # FILE_ATTRIBUTE_REPARSE_POINT: junctions and other links on Windows
+
+
+class _LinkRefused(Exception):
+    """The output path is a link. Raised instead of following it."""
+
+
+def _is_link(path: str) -> bool:
+    """True when path is a symbolic link, a junction or another Windows reparse point. The link is never followed."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISLNK(st.st_mode) or bool(getattr(st, "st_file_attributes", 0) & _WINDOWS_REPARSE_POINT)
+
+
+def _write_export_output(path: str, content: str) -> None:
+    """Writes content to the --output file without ever opening that path for writing. The export goes to a new
+    temporary file in the same folder (created exclusively, owner-only), and the path is then replaced in one atomic
+    step. Replacing swaps the directory entry itself: a link planted at the path after any check is replaced, never
+    followed, so the file it points to is not touched. A link already at the path is refused first. On any error the
+    temporary file is removed and the path is left as it was. Raises _LinkRefused for a link; other problems raise OSError."""
+    if _is_link(path):
+        raise _LinkRefused(path)
+    folder = os.path.dirname(os.path.abspath(path))
+    fd, tmp = tempfile.mkstemp(prefix=".zn-export-", suffix=".tmp", dir=folder)
+    try:
+        # newline="" keeps \n on Windows too, as the Node package writes it.
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as out_file:
+            out_file.write(content)
+            out_file.flush()
+            os.fsync(out_file.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
 def _is_evidence_log(output: str, ledger: str) -> bool:
     """True when output is the evidence log itself, or a link or hard link to it. Checked before anything is opened."""
     if os.path.normcase(os.path.realpath(output)) == os.path.normcase(os.path.realpath(ledger)):
@@ -851,6 +895,9 @@ def cmd_evidence(args: argparse.Namespace) -> int:
         if getattr(args, "output", None) and _is_evidence_log(args.output, EVIDENCE_FILE):
             print("Error: the output file is the evidence log itself; choose another path.", file=sys.stderr)
             return 2
+        if getattr(args, "output", None) and _is_link(args.output):
+            print(_LINK_REFUSAL.format(p=args.output), file=sys.stderr)
+            return 2
         if manifest and (os.path.lexists(args.output + ".manifest.json")):
             print(f"zn-gate: {args.output}.manifest.json already exists or is a link; --manifest does not overwrite it. Remove it or choose another --output.", file=sys.stderr)
             return 2
@@ -870,9 +917,10 @@ def cmd_evidence(args: argparse.Namespace) -> int:
             print(recovery_hint(), file=sys.stderr)
         if getattr(args, "output", None):
             try:
-                # newline="" keeps \n on Windows too, as the Node package writes it.
-                with open(args.output, "w", encoding="utf-8", newline="") as out_file:
-                    out_file.write(out_content)
+                _write_export_output(args.output, out_content)
+            except _LinkRefused:
+                print(_LINK_REFUSAL.format(p=args.output), file=sys.stderr)
+                return 2
             except OSError as err:
                 print(f"Error: the export was not saved. {_fs_error_text(err, args.output)}", file=sys.stderr)
                 return 1

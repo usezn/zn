@@ -1187,6 +1187,55 @@ const GLOBAL_OPTIONS = ['-h', '--help', '-V', '--version'];
 const STATUS_OPTIONS = ['--key', '--stage', '--url', '--local-only', '--verbose'];
 const EVIDENCE_VALUE_OPTIONS = ['--format', '--output', '--port', '--tail', '--out', '--since', '--until'];
 // True when the path exists as anything, a dangling link included (existsSync follows links).
+// --output never writes through a link: a symlink, a Windows junction or another reparse point is refused.
+function linkRefusal(p) {
+  return `zn-gate: ${p} is a link to another file. zn-gate does not write through links, so nothing was written. Remove the link or choose another --output.\n`;
+}
+
+function isLinkPath(p) {
+  try {
+    return fs.lstatSync(p).isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+// Opens a new temporary file next to the --output path, for the export to be written to. The requested path itself
+// is never opened for writing: the temporary file is created exclusively (O_EXCL, owner-only) and replaced onto the
+// path by finishExportOutput once the export is complete. Replacing swaps the directory entry, so a link planted at
+// the path after any check is replaced, never followed. A link already at the path is refused first.
+// Returns { fd, tmp }.
+function openExportOutput(p) {
+  if (isLinkPath(p)) throw Object.assign(new Error('output is a link'), { code: 'LINK_REFUSED' });
+  const dir = path.dirname(path.resolve(p));
+  for (let attempt = 0; ; attempt++) {
+    const tmp = path.join(dir, `.zn-export-${process.pid}-${require('crypto').randomBytes(6).toString('hex')}.tmp`);
+    try {
+      return { fd: fs.openSync(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, 0o600), tmp };
+    } catch (err) {
+      if (err.code !== 'EEXIST' || attempt >= 5) {
+        err.path = p; // name the requested output, not the temporary file
+        throw err;
+      }
+    }
+  }
+}
+
+// Replaces the --output path with the finished temporary file, in one atomic step.
+function finishExportOutput(tmp, p) {
+  try {
+    fs.renameSync(tmp, p);
+  } catch (err) {
+    err.writeError = true;
+    err.path = p;
+    throw err;
+  }
+}
+
+function discardExportOutput(tmp) {
+  try { fs.unlinkSync(tmp); } catch { /* already gone */ }
+}
+
 function lstatExists(p) {
   try { fs.lstatSync(p); return true; } catch { return false; }
 }
@@ -1474,10 +1523,16 @@ ${ruleLine(process.env, 60)}\n`);
       // in bounded memory. The output file is opened first, so a path that cannot be written fails
       // before anything is read.
       let out = process.stdout;
+      let outTmp = null;
       if (options.output) {
         // Checked before the output is opened, so neither file is touched when the output is the log.
         if (isEvidenceLogFile(options.output, EVIDENCE_FILE)) {
           process.stderr.write('zn-gate: the output file is the evidence log itself; choose another path.\n');
+          process.exitCode = 2;
+          return;
+        }
+        if (isLinkPath(options.output)) {
+          process.stderr.write(linkRefusal(options.output));
           process.exitCode = 2;
           return;
         }
@@ -1488,8 +1543,15 @@ ${ruleLine(process.env, 60)}\n`);
           return;
         }
         try {
-          out = fs.createWriteStream(options.output, { fd: fs.openSync(options.output, 'w') });
+          const opened = openExportOutput(options.output);
+          outTmp = opened.tmp;
+          out = fs.createWriteStream(options.output, { fd: opened.fd });
         } catch (err) {
+          if (err.code === 'LINK_REFUSED') {
+            process.stderr.write(linkRefusal(options.output));
+            process.exitCode = 2;
+            return;
+          }
           process.stderr.write((fsErrorText(err, options.output) || humanError(err)) + '\n');
           process.exit(1);
         }
@@ -1503,10 +1565,13 @@ ${ruleLine(process.env, 60)}\n`);
             out.once('error', fail);
             out.end((e) => (e ? fail(e) : resolve()));
           });
+          finishExportOutput(outTmp, options.output);
+          outTmp = null;
         }
       } catch (err) {
         if (out !== process.stdout) out.destroy();
-        const incomplete = options.output ? ` ${options.output} is incomplete: do not use it.` : '';
+        if (outTmp) discardExportOutput(outTmp);
+        const incomplete = options.output ? ` ${options.output} was not written.` : '';
         if (err && err.writeError) {
           process.stderr.write((fsErrorText(err, options.output) || humanError(err)) + incomplete + '\n');
         } else {
