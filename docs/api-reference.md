@@ -6,6 +6,7 @@ A live check of the API and any published incident notes are on the [status page
 
 ## Table of contents
 
+- [Stability and versioning](#stability-and-versioning)
 - [Node.js (`zn-gate`)](#nodejs-zn-gate)
   - [`evaluate(text, options)`](#evaluatetext-options)
   - [`analyze(text, options)`](#analyzetext-options)
@@ -43,7 +44,7 @@ A live check of the API and any published incident notes are on the [status page
   - [`log_evidence(event: dict, file_path: str = EVIDENCE_FILE, lock_wait: float = 2.0) -> dict | None`](#log_evidenceevent-dict-file_path-str--evidence_file-lock_wait-float--20---dict--none)
   - [`verify_evidence_ledger(file_path: str = EVIDENCE_FILE) -> dict`](#verify_evidence_ledgerfile_path-str--evidence_file---dict)
   - [`get_evidence_stats(file_path: str = EVIDENCE_FILE, limit: int = 50) -> dict`](#get_evidence_statsfile_path-str--evidence_file-limit-int--50---dict)
-  - [`export_evidence_ledger(file_path: str | None = None, format: str = 'jsonl') -> dict`](#export_evidence_ledgerfile_path-str--none--none-format-str--jsonl---dict)
+  - [`export_evidence_ledger(file_path: str | None = None, format: str = 'jsonl', include_preview: bool = False) -> dict`](#export_evidence_ledgerfile_path-str--none--none-format-str--jsonl-include_preview-bool--false---dict)
   - [Constants (Python)](#constants-python)
   - [Warnings the Python package logs](#warnings-the-python-package-logs)
   - [Framework integrations (`zn_gate.integrations`)](#framework-integrations-zn_gateintegrations)
@@ -56,6 +57,15 @@ A live check of the API and any published incident notes are on the [status page
   - [`ZnLlamaGuard(on_block='raise', mask_secrets=True, raise_on_violation=None, fallback=None)`](#znllamaguardon_blockraise-mask_secretstrue-raise_on_violationnone-fallbacknone)
   - [`call_api(prompt, options=None, context=None) -> dict`](#call_apiprompt-optionsnone-contextnone---dict)
   - [Typing](#typing)
+
+## Stability and versioning
+
+Releases follow [Semantic Versioning](https://semver.org/) (see the release policy in `GOVERNANCE.md`). This is what that covers today.
+
+- **Public:** the functions, classes and constants on this page, with their options and the fields of what they return. In Node.js, the import paths used on this page (`zn-gate`, `zn-gate/lib/client`, `zn-gate/lib/rules`, `zn-gate/lib/evidence`) and the type definitions next to them. In Python, the names in `zn_gate.__all__` and in `zn_gate.integrations`. The commands, options and exit codes of the [command line reference](cli.md) and the [exit codes](exit-codes.md) page, and the JSON fields those pages list.
+- **Not public:** any name that starts with an underscore (the Node module `zn-gate/lib/client` also exports `_checkEndpoint` and `_cloudVerdict` for the package's own tests), the other files under `lib/` and the other Python submodules, the wording of messages, the order of keys in JSON output, and fields that are not listed on these pages. A release can add fields to a JSON output.
+- **Changes in behaviour:** when a call starts to refuse input that it used to allow, or returns a different value for the same input, the changelog says so under Security or Changed, and marks it **Behaviour change** where code written against an older version can be affected. Read the changelog before you move to a new minor version if you call these functions in your own code.
+- **Two packages:** the Node.js and Python packages are versioned together (the same number is published to npm and PyPI), but their APIs are not identical. This page lists the differences, and the [command line reference](cli.md) lists the commands and options each package has.
 
 ## Node.js (`zn-gate`)
 
@@ -296,6 +306,7 @@ except GuardBlockError as e:
 
 - Sends one request to the cloud check, with secrets redacted first, and returns the parsed response with `engine` added. It skips the local rules and the opt-in check, so call it only for a user who opted in. Unlike `analyze`, it raises on any failure (`urllib.error.URLError`, `HTTPError`, a timeout).
 - `endpoint_url` defaults to `https://api.usezn.com/v30/analyze`. `timeout` is in seconds. `long_input='windows'` asks for windowed reading of long text.
+- The endpoint must be an `https://` URL (plain `http://` only for `localhost`, `127.0.0.0/8` and `::1`), the key must be 16 to 256 letters, digits, `.`, `_` or `-`, and a redirect is never followed, so the key is never sent to another URL. `analyze` treats a refusal like any other cloud error and returns the local result.
 
 ### `is_cloud_enabled(api_key: str | None = None, local_only: bool = False) -> bool`
 
@@ -318,9 +329,9 @@ except GuardBlockError as e:
 - Counts the records of the decision log. Returns `{ total, blocks, allows, shadows, valid, error, top_rules, top_tools, recent }`: `top_rules` counts blocked records per rule, `top_tools` counts records per tool, and `recent` holds up to `limit` records, newest first. A missing file gives zero counts and `valid: True`; a log that cannot be read gives `valid: False` and the reason in `error`.
 - The Node module `zn-gate/lib/evidence` also exports `getEvidenceStats`, but it is not typed and not part of the documented Node API.
 
-### `export_evidence_ledger(file_path: str | None = None, format: str = 'jsonl') -> dict`
+### `export_evidence_ledger(file_path: str | None = None, format: str = 'jsonl', include_preview: bool = False) -> dict`
 
-- Exports the decision log as JSON lines or CSV, together with the result of the chain check. `file_path` defaults to `~/.zn/evidence.jsonl`; `format` is `'jsonl'` (default) or `'csv'` (any other value gives `'jsonl'`).
+- Exports the decision log together with the result of the chain check. `file_path` defaults to `~/.zn/evidence.jsonl`; `format` is `'jsonl'` (default), `'csv'`, `'timesketch'` (JSON Lines), `'timesketch-csv'` or `'ocsf'` (any other value gives `'jsonl'`). `include_preview=True` adds the payload preview (text the agent wrote) to the `timesketch`, `timesketch-csv` and `ocsf` exports; it is off by default and has no effect on `jsonl` and `csv`. The formats are the same as in `zn-gate evidence --export` (see the [command line reference](cli.md#evidence)).
 - Returns `{ content, format, valid, tip_hash, total }`, plus `error` when the log is damaged. `tip_hash` is the `record_hash` of the last record, or `GENESIS_HASH` for an empty log.
 - The Node module `zn-gate/lib/evidence` also exports `exportEvidenceLedger`, but it is not typed and not part of the documented Node API.
 
