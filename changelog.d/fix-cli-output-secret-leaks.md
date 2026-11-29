@@ -1,0 +1,5 @@
+### Security
+- `zn scan` (text and JSON) no longer prints the signature or the credential of a presigned URL. Query parameters named `X-Amz-Signature`, `X-Amz-Credential`, `X-Amz-Security-Token`, `X-Goog-Signature`, `Signature`, `sig`, `access_token`, `token` and similar now show `[REDACTED_SECRET]`; the host and the path stay readable. `zn-gate scan` and `zn-gate test` (Python) apply the same rule, and their redacted preview masks a presigned signature and a Bearer token too.
+- The PostToolUse hook masks a bare `Bearer <token>` in tool output, not only one after an `Authorization:` header, so the token no longer goes back to the agent. The Python redactor has the same Bearer rule as the Node one.
+- The hook's unknown-agent error no longer echoes the argument. A plain short name is still shown, so a typo can be corrected; anything else is shown as a label with its length.
+- Missing-path errors in `zn scan`, `zn reach` and `zn-gate scan` run the path through the same redactor before printing, so a key id in a file name is masked. Evidence ledger messages show the path under the home folder as `~`.

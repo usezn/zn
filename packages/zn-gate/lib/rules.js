@@ -8,10 +8,10 @@ const { envFlag } = require('./env-flag');
 
 /**
  * zn deterministic rules engine - SINGLE SOURCE OF TRUTH.
- * RULES_VERSION: 2026-11-28.2
+ * RULES_VERSION: 2026-11-29.1
  */
 
-const RULES_VERSION = '2026-11-28.2';
+const RULES_VERSION = '2026-11-29.1';
 
 // Word boundaries are written as explicit ASCII lookarounds, not \b: JavaScript's
 // \b is ASCII-only without the u flag, while Python's is Unicode. A letter such
@@ -1097,6 +1097,12 @@ const SECRET_PATTERNS = [
   // The default of a shell or Compose reference, ${DB_PASSWORD:-<value>}: only
   // redacted when it looks machine-generated (most defaults are for development).
   { id: 'secret:credential_default', pattern: /(\$\{(?:[A-Z0-9]+_)*(?:API_KEY|APIKEY|SECRET_ACCESS_KEY|ACCESS_KEY|SECRET_KEY|PRIVATE_KEY|CREDENTIALS|SECRET|TOKEN|PASSWORD|PASSWD|PASS|PWD):?[-=])([^\s'"{}$]{12,})(\})/gu, replacement: '$1[REDACTED_SECRET]$3', valueFilter: isNonSecretDefault, requires: '${' },
+  // Presigned URL signatures and signed-link parameters (S3 SigV4, GCS, Azure SAS sig) and the usual secret
+  // parameter names in a query string: the value is masked; the host, path and parameter name stay readable.
+  { id: 'secret:url_query_credential', pattern: /([?&](?:X-Amz-(?:Signature|Credential|Security-Token)|X-Goog-Signature|Signature|sig|access_token|id_token|token|api[_-]?key|apikey|secret|password|passwd|pwd)=)(?![$%<{]|__ZN_|(?:your|example|placeholder|changeme|redacted|dummy)(?![A-Za-z]))([^&#\s"'`\\]{8,})/gi, replacement: '$1[REDACTED_SECRET]' },
+  // Bearer token in a header or command (Authorization: Bearer, curl -H 'Bearer ...'), 20 or more token
+  // characters, as the Python package. Shorter words after "bearer" are prose.
+  { id: 'secret:bearer_token', pattern: /((?<![A-Za-z0-9_])bearer[ \t]+)(?!__ZN_)([A-Za-z0-9._~+/=-]{20,})/gi, replacement: '$1[REDACTED_BEARER_TOKEN]' },
 ];
 
 // Extra credential forms that only `zn-gate scan` reports (files at rest, not

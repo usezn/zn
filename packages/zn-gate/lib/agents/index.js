@@ -25,11 +25,20 @@ function cleanId(id) {
   return String(id === undefined || id === null ? '' : id).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}]/gu, '');
 }
 
+// The argument as shown in an error. A short name without a secret is echoed, so a typo can be corrected; a value
+// that holds a secret (a Bearer token, an AWS key) or is long is shown as a label with its length.
+function shownAgentName(id) {
+  const s = cleanId(id);
+  if (s.length <= 64 && require('../rules').redactSecrets(s).sanitized === s
+    && require('../scrub/engine').scan(s, { exact: false, pii: false }).length === 0) return s;
+  return '(argument of ' + s.length + ' characters)';
+}
+
 function getAdapter(id) {
   const lower = String(id || '').toLowerCase();
   const key = has(ALIASES, lower) ? ALIASES[lower] : lower;
   if (!has(ADAPTERS, key)) {
-    throw new Error('unknown agent "' + cleanId(id) + '" (supported: ' + Object.keys(ADAPTERS).join(', ') + ')');
+    throw new Error('unknown agent "' + shownAgentName(id) + '" (supported: ' + Object.keys(ADAPTERS).join(', ') + ')');
   }
   return ADAPTERS[key]();
 }
@@ -62,7 +71,7 @@ function unsupportedAgentMessage(id) {
     const d = distance(key, name);
     if (d < bestD) { best = name; bestD = d; }
   }
-  return 'unknown agent "' + cleanId(id) + '".' + (best ? ' Did you mean "' + best + '"?' : '') + ' ' + supported;
+  return 'unknown agent "' + shownAgentName(id) + '".' + (best ? ' Did you mean "' + best + '"?' : '') + ' ' + supported;
 }
 
 function listAdapters() {

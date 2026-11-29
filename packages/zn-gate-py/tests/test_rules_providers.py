@@ -234,7 +234,8 @@ class TestProviderFormatsParity(unittest.TestCase):
                 self.assertNotIn(node_type, types)
 
     def test_every_provider_rule_has_a_case(self):
-        covered = {rule_id for rule_id, _, _, _ in CASES}
+        # The bearer rule lives in the shared table (SECRET_PATTERNS): its case is checked by the redaction tests.
+        covered = {rule_id for rule_id, _, _, _ in CASES} - {rule_id for rule_id, _, _ in R.SECRET_PATTERNS}
         self.assertEqual(covered, {rule_id for rule_id, _, _ in R.PROVIDER_SECRET_PATTERNS})
 
 

@@ -1,6 +1,6 @@
 """
 zn deterministic rules engine - Python stdlib implementation.
-RULES_VERSION: 2026-11-28.2
+RULES_VERSION: 2026-11-29.1
 Zero external dependencies. Pure Python stdlib.
 
 The pattern constants in this module compile on first use: they are lazy proxies with the re.Pattern
@@ -52,7 +52,7 @@ from ._result_screen import (
 
 _BYTES_TYPES = (bytes, bytearray, memoryview)
 
-RULES_VERSION = "2026-11-28.2"
+RULES_VERSION = "2026-11-29.1"
 
 # Word boundaries are written as explicit ASCII lookarounds, not \b: Python's \b
 # is Unicode, JavaScript's is ASCII-only. Same patterns as rules.js.
@@ -1205,6 +1205,12 @@ SECRET_PATTERNS: List[Tuple[str, re.Pattern[str], str]] = [
     # The default of a shell or Compose reference, ${DB_PASSWORD:-<value>}: only
     # redacted when it looks machine-generated (most defaults are for development).
     ("secret:credential_default", _rc(r"""(\$\{(?:[A-Z0-9]+_)*(?:API_KEY|APIKEY|SECRET_ACCESS_KEY|ACCESS_KEY|SECRET_KEY|PRIVATE_KEY|CREDENTIALS|SECRET|TOKEN|PASSWORD|PASSWD|PASS|PWD):?[-=])([^\s'"{}$]{12,})(\})"""), r'\1[REDACTED_SECRET]\3'),
+    # Presigned URL signatures and signed-link parameters, and the usual secret names in a query string (same as
+    # secret:url_query_credential in rules.js): the value is masked, the name, host and path stay readable.
+    ("secret:url_query_credential", _rc(r"""([?&](?:X-Amz-(?:Signature|Credential|Security-Token)|X-Goog-Signature|Signature|sig|access_token|id_token|token|api[_-]?key|apikey|secret|password|passwd|pwd)=)(?![$%<{]|__ZN_|(?:your|example|placeholder|changeme|redacted|dummy)(?![A-Za-z]))([^&#\s"'`\\]{8,})""", re.IGNORECASE | re.ASCII), r'\1[REDACTED_SECRET]'),
+    # Bearer token in a header or command, 20 or more token characters (same as rules.js). zn's own __ZN_ markers
+    # are not secrets.
+    ("secret:bearer_token", _rc(r'((?<![A-Za-z0-9_])bearer[ \t]+)(?!__ZN_)([A-Za-z0-9._~+/=-]{20,})', re.IGNORECASE | re.ASCII), r'\1[REDACTED_BEARER_TOKEN]'),
 ]
 
 # Substrings a text must contain before the pattern is run at all.
@@ -1598,9 +1604,6 @@ PROVIDER_SECRET_PATTERNS: List[Tuple[str, re.Pattern[str], str]] = [
     # Password segment of scheme://user:password@host (any scheme, as DB_PASSWORD in patterns.js).
     # ASCII word boundary like the scrubber: a scheme after CJK or accented letters is still a URL.
     ("secret:url_password", _rc(r"((?<![A-Za-z0-9_])[a-zA-Z][a-zA-Z0-9+._-]{1,40}://[^\s:@/?#'\"`<>]{0,128}:)([^\s@/?#'\"`<>]{1,256})(@(?:[A-Za-z0-9.-]+|\[[0-9a-fA-F:]+\]))"), r'\1[REDACTED_URL_PASSWORD]\3'),
-    # Authorization header with a bearer token (BEARER_TOKEN in patterns.js). zn's
-    # own __ZN_<NAME>__ markers are not secrets (_pv_bearer_not_secret).
-    ("secret:bearer_token", _rc(r'(Authorization[ \t]*:[ \t]*Bearer[ \t]+)([A-Za-z0-9._~+/=-]{20,})', re.IGNORECASE | re.ASCII), r'\1[REDACTED_BEARER_TOKEN]'),
 ]
 
 # Whole-match checks (patterns.js `check`), keyed by rule id.

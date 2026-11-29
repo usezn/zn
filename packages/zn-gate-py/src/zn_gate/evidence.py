@@ -25,6 +25,7 @@ def _redact(text: str) -> str:
     return mask_token_runs(redact_secrets(text)[0])
 
 from .stats import zn_home  # noqa: E402  (one rule for the state folder: ~/.zn or ZN_HOME)
+from .terminal_text import shown_path  # noqa: E402
 
 ZN_DIR = zn_home()
 EVIDENCE_FILE = os.path.join(ZN_DIR, "evidence.jsonl")
@@ -74,10 +75,12 @@ _WS = b" \t\r"  # the only whitespace trimmed around a line (the Node package do
 def recovery_hint(file_path: str = EVIDENCE_FILE) -> str:
     """Tells the user how to get logging going again after damage."""
     damaged = os.path.join(os.path.dirname(file_path), "evidence.damaged.jsonl")
+    shown_file, shown_damaged = shown_path(file_path), shown_path(damaged)
+    q = (lambda p: '"' + p + '"' if (os.name == "nt" or any(c.isspace() for c in p)) else p)
     if os.name == "nt":
-        cmd = f'move "{file_path}" "{damaged}"'
+        cmd = f"move {q(shown_file)} {q(shown_damaged)}"
     else:
-        cmd = f'mv "{file_path}" "{damaged}"'
+        cmd = f"mv {q(shown_file)} {q(shown_damaged)}"
     return (f"To start a new log and keep the old file for review, move it aside ({cmd}); "
             "the next event starts a new chain.")
 

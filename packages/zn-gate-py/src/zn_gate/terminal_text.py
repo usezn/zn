@@ -6,6 +6,7 @@ and the LRM, RLM and ALM marks. Each one is shown as a visible escape, so an ESC
 an OSC 52 clipboard write or a right-to-left override cannot rewrite what a user sees.
 """
 
+import os
 import re
 from typing import Any
 
@@ -18,3 +19,19 @@ def neutralise(value: Any) -> str:
         cp = ord(m.group(0))
         return "\\x%02x" % cp if cp <= 0xFF else "\\u{%x}" % cp
     return _UNSAFE_CHARS.sub(esc, "" if value is None else str(value))
+
+
+def safe_path(path: Any) -> str:
+    """A path for an error message: a secret inside it masked, unsafe characters escaped (the path is not shortened)."""
+    from .rules import redact_secrets  # local import: rules is the larger module
+    return neutralise(redact_secrets("" if path is None else str(path))[0])
+
+
+def shown_path(path: Any) -> str:
+    """A path for the user: the home folder as ~, a secret inside it masked, unsafe characters escaped."""
+    from .rules import redact_secrets  # local import: rules is the larger module
+    text = "" if path is None else str(path)
+    home = os.path.expanduser("~")
+    if home and home != "~" and (text == home or text.startswith(home + os.sep) or text.startswith(home + "/")):
+        text = "~" + text[len(home):]
+    return neutralise(redact_secrets(text)[0])

@@ -24,7 +24,7 @@ test('recoveryHint names the file and a damaged sibling in the same folder', () 
 test('recoveryHint suggests mv on a POSIX platform', (t) => {
   setPlatform(t, 'linux');
   const text = recoveryHint(file);
-  assert.ok(text.includes(`mv "${file}" "${sibling}"`));
+  assert.ok(text.includes(`mv ${file} ${sibling}`));
   assert.ok(!text.includes('move "'));
 });
 
@@ -36,6 +36,7 @@ test('recoveryHint suggests move with quoted paths on win32', (t) => {
 
 test('recoveryHint without an argument uses the default log path', () => {
   const text = recoveryHint();
-  assert.ok(text.includes(EVIDENCE_FILE));
-  assert.ok(text.includes(path.join(path.dirname(EVIDENCE_FILE), 'evidence.damaged.jsonl')));
+  const { shownPath } = require('../lib/safe-output');
+  assert.ok(text.includes(shownPath(EVIDENCE_FILE)));
+  assert.ok(text.includes(shownPath(path.join(path.dirname(EVIDENCE_FILE), 'evidence.damaged.jsonl'))));
 });

@@ -38,4 +38,21 @@ function safeJsonValue(v, depth = 0) {
   return out;
 }
 
-module.exports = { safeText, safeJsonValue };
+/**
+ * A path shown to the user: the home folder as ~, a secret inside it masked (the same redactor as the scan
+ * lines), then the safe-text rules. Missing-path errors and ledger messages go through it.
+ */
+function safePathText(p) {
+  return safeText(require('./rules').redactSecrets(String(p == null ? '' : p)).sanitized);
+}
+
+function shownPath(p) {
+  const os = require('os');
+  const path = require('path');
+  let s = String(p == null ? '' : p);
+  const home = os.homedir();
+  if (home && home !== '~' && (s === home || s.startsWith(home + path.sep) || s.startsWith(home + '/'))) s = '~' + s.slice(home.length);
+  return safePathText(s);
+}
+
+module.exports = { safeText, safeJsonValue, safePathText, shownPath };

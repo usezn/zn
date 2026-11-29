@@ -25,6 +25,7 @@ from . import mcp_secrets as _mcp
 from .shell_names import npx_name, zn_gate_name
 from .node_tools import node_available
 from .terminal_text import neutralise as _safe_text
+from .terminal_text import safe_path as _safe_path
 from .evidence import verify_evidence_ledger, get_evidence_stats, export_evidence_ledger, recovery_hint, EVIDENCE_FILE
 from .evidence_timesketch import manifest_text, sha256_file
 from .evidence_pack import PackReadError, pack_target_problem, validate_pack_options, write_evidence_pack
@@ -530,7 +531,7 @@ def _prune_info(name: str, parent: str) -> Optional[Dict[str, Any]]:
 def cmd_scan(args: argparse.Namespace) -> int:
     target_path = Path(args.path)
     if not target_path.exists():
-        print(f"Error: target path not found: {target_path}. Check the spelling and the folder you run zn-gate from, then try again.", file=sys.stderr)
+        print(f"Error: target path not found: {_safe_path(target_path)}. Check the spelling and the folder you run zn-gate from, then try again.", file=sys.stderr)
         return 1
 
     files_to_scan: List[Path] = []

@@ -123,6 +123,7 @@ function isEvidenceLogFile(output, ledger) {
 }
 const { pruneInfo, SCAN_DIRS } = require('../lib/prune');
 const { safeText, safeJsonValue } = require('../lib/audit/report');
+const { shownPath, safePathText } = require('../lib/safe-output');
 const { cliName } = require('../lib/zn-command');
 // Colors are decided once per run: NO_COLOR, TERM=dumb or a stdout that is not a terminal turn them off.
 const col = styles(process.stdout, process.env);
@@ -660,7 +661,7 @@ function scanDirectory(targetPath, includeCode = false, options = {}) {
 async function handleScan(targetPath, options) {
   const resolved = path.resolve(targetPath || '.');
   if (!fs.existsSync(resolved)) {
-    process.stderr.write(`Error: target path not found: ${safeText(resolved)}. Check the spelling and the folder you run zn-gate from, then try again.\n`);
+    process.stderr.write(`Error: target path not found: ${safePathText(resolved)}. Check the spelling and the folder you run zn-gate from, then try again.\n`);
     process.exit(1);
   }
 
@@ -1079,7 +1080,7 @@ async function runReachCommand(rest) {
   const root = path.resolve(target || '.');
   let st = null;
   try { st = fs.statSync(root); } catch (_) { st = null; }
-  if (!st || !st.isDirectory()) { process.stderr.write('zn-gate reach: ' + root + ' is not a folder\n'); return 2; }
+  if (!st || !st.isDirectory()) { process.stderr.write('zn-gate reach: ' + safePathText(root) + ' is not a folder\n'); return 2; }
   process.env.ZN_STATS = 'off';
   // A failure exits 2, never 1, so CI can tell it from findings that meet --fail-on.
   let r;
@@ -1626,7 +1627,7 @@ ${ruleLine(process.env, 60)}\n`);
       }
       process.stdout.write(`
 ${sym(process.env, '🔒')}Cryptographic Evidence Ledger Verification:
-  Ledger Path   : ${EVIDENCE_FILE}
+  Ledger Path   : ${shownPath(EVIDENCE_FILE)}
   Total Records : ${verification.total}
   Integrity     : ${integrity}
 \n`);

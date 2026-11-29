@@ -143,5 +143,5 @@ test('damaged file: verify, stats and export say so, and the hint names the file
   assert.equal(v.verified, 1);
   assert.equal(getEvidenceStats(file).valid, false);
   assert.equal(exportEvidenceLedger(file).valid, false);
-  assert.ok(recoveryHint(file).includes(file));
+  assert.ok(recoveryHint(file).includes(require('../lib/safe-output').shownPath(file)));
 });

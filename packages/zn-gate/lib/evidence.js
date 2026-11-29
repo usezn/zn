@@ -8,6 +8,7 @@ const crypto = require('crypto');
 
 // The same folder as stats, pins, the vault and the config: ~/.zn, or ZN_HOME when it is set.
 const ZN_DIR = require('./stats').znHome();
+const { shownPath } = require('./safe-output');
 const EVIDENCE_FILE = path.join(ZN_DIR, 'evidence.jsonl');
 const GENESIS_HASH = '0000000000000000000000000000000000000000000000000000000000000000';
 
@@ -331,7 +332,10 @@ let lastWriteWarnAt = null;
 /** Tells the user how to get logging going again after damage. */
 function recoveryHint(filePath = EVIDENCE_FILE) {
   const damaged = path.join(path.dirname(filePath), 'evidence.damaged.jsonl');
-  const cmd = process.platform === 'win32' ? `move "${filePath}" "${damaged}"` : `mv "${filePath}" "${damaged}"`;
+  // A path with a space, and every path on Windows, is quoted; on POSIX ~ must stay unquoted to expand.
+  const q = (p) => (/\s/.test(p) || process.platform === 'win32' ? '"' + p + '"' : p);
+  const cmd = process.platform === 'win32' ? `move ${q(shownPath(filePath))} ${q(shownPath(damaged))}`
+    : `mv ${q(shownPath(filePath))} ${q(shownPath(damaged))}`;
   return `To start a new log and keep the old file for review, move it aside (${cmd}); the next event starts a new chain.`;
 }
 
@@ -483,7 +487,7 @@ function logEvidence(event, filePath = EVIDENCE_FILE, opts = {}) {
       const now = Date.now();
       if (lastWarnAt === null || now - lastWarnAt >= WARN_INTERVAL_MS) {
         lastWarnAt = now;
-        process.stderr.write(`zn-gate: the evidence log ${filePath} is damaged (${e.message}) Events are not being recorded. Run 'zn-gate evidence --verify' for details. ${recoveryHint(filePath)}\n`);
+        process.stderr.write(`zn-gate: the evidence log ${shownPath(filePath)} is damaged (${e.message}) Events are not being recorded. Run 'zn-gate evidence --verify' for details. ${recoveryHint(filePath)}\n`);
       }
       return null;
     }
