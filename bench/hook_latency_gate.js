@@ -15,8 +15,9 @@
  *
  * A pull request is judged another way (compareSameJob, used by bench/hook_latency_ab.js): the base commit is
  * measured in the same job, on the same runner, interleaved with the head, so the CPU model of the runner
- * cancels out. A case fails when its p50 is more than `pct` (0.15) AND more than `ms` (5 ms) slower than the
- * base. The committed baseline is then only printed, as information.
+ * cancels out. A case fails when its p50 is more than 15 % AND more than 5 ms slower than the base, or its p95
+ * is more than 40 % AND more than 25 ms slower, or the median p50 ratio over all cases is above 1.07. The
+ * committed baseline is then only printed, as information.
  *
  *   node bench/hook_latency_gate.js report.json [--baseline bench/hook_latency_baseline.json] [--max-increase 0.2]
  *   node bench/hook_latency_gate.js report.json [more.json ...] --update-baseline   write the median ratio of the reports as the baseline
@@ -66,16 +67,25 @@ function overLimit(report, baseline, maxIncrease) {
 }
 
 /**
- * Head against base, both measured in the same job. A case fails only when the head p50 is above the base p50
- * by more than `pct` (relative) and by more than `ms` (absolute): the relative limit alone is noise on a fast
- * case, the absolute one alone is noise on a slow case. A case that exists in only one side is reported and
- * does not fail (a new case has nothing to compare with; the stored baseline already flags a case that is
- * missing). Returns 0 or 1.
+ * Head against base, both measured in the same job. Three rules, each with a limit that run-to-run noise of
+ * the same code does not reach (the numbers and the data behind them are in docs/performance.md):
+ *   1. p50 of a case: fails when it is above the base by more than `pct` (relative) AND more than `ms`
+ *      (absolute); the relative limit alone is noise on a fast case, the absolute one alone on a slow case.
+ *   2. p95 of a case: the same, with wider limits (`p95Pct`, `p95Ms`), because the p95 of 40 samples is the
+ *      38th of them and moves much more than the median. It catches a change that keeps the usual wait and
+ *      makes the slow runs slow. Skipped when neither side has a p95.
+ *   3. the whole run: the median over the cases of head p50 / base p50 must stay under 1 + `medianPct`, so a
+ *      slowdown shared by every case still fails when no case crosses its own limit (only with 5 cases or
+ *      more: fewer cases have no meaningful median).
+ * A case that exists in only one side is reported and does not fail (a new case has nothing to compare with;
+ * the stored baseline already flags a case that is missing). Returns 0 or 1.
  */
-function compareSameJob(head, base, log = () => {}, pct = 0.15, ms = 5) {
+function compareSameJob(head, base, log = () => {}, pct = 0.15, ms = 5, p95Pct = 0.4, p95Ms = 25, medianPct = 0.07) {
   const b = new Map((base.results || []).map((r) => [key(r), r]));
   const seen = new Set();
+  const ratios = [];
   let fail = 0;
+  const sign = (x) => (x >= 0 ? '+' : '');
   for (const r of head.results) {
     seen.add(key(r));
     const o = b.get(key(r));
@@ -83,11 +93,26 @@ function compareSameJob(head, base, log = () => {}, pct = 0.15, ms = 5) {
     const valid = [r.p50, o.p50].every((x) => Number.isFinite(x) && x > 0);
     const delta = r.p50 - o.p50;
     const rel = valid ? delta / o.p50 : NaN;
+    if (valid) ratios.push(r.p50 / o.p50);
     const bad = !valid || (rel > pct && delta > ms);
-    log((bad ? 'FAIL ' : 'ok   ') + key(r) + ': p50 ' + r.p50 + ' ms, base ' + o.p50 + ' ms (' + (rel >= 0 ? '+' : '') + (rel * 100).toFixed(1) + ' %, ' + (delta >= 0 ? '+' : '') + delta.toFixed(1) + ' ms; limit +' + (pct * 100) + ' % and +' + ms + ' ms)');
+    log((bad ? 'FAIL ' : 'ok   ') + key(r) + ': p50 ' + r.p50 + ' ms, base ' + o.p50 + ' ms (' + sign(rel) + (rel * 100).toFixed(1) + ' %, ' + sign(delta) + delta.toFixed(1) + ' ms; limit +' + (pct * 100) + ' % and +' + ms + ' ms)');
     if (bad) fail = 1;
+    if (r.p95 === undefined && o.p95 === undefined) continue;
+    const valid95 = [r.p95, o.p95].every((x) => Number.isFinite(x) && x > 0);
+    const d95 = r.p95 - o.p95;
+    const rel95 = valid95 ? d95 / o.p95 : NaN;
+    const bad95 = !valid95 || (rel95 > p95Pct && d95 > p95Ms);
+    if (bad95) log('FAIL ' + key(r) + ': p95 ' + r.p95 + ' ms, base ' + o.p95 + ' ms' + (valid95 ? ' (' + sign(rel95) + (rel95 * 100).toFixed(1) + ' %, ' + sign(d95) + d95.toFixed(1) + ' ms; limit +' + (p95Pct * 100) + ' % and +' + p95Ms + ' ms)' : ' (not a positive number)'));
+    if (bad95) fail = 1;
   }
   for (const k of b.keys()) if (!seen.has(k)) log('note ' + k + ': in the base but not in the head');
+  // With a handful of cases the median is one of them and the per-case limit already decides.
+  if (ratios.length >= 5) {
+    const m = median(ratios);
+    const bad = m > 1 + medianPct;
+    log((bad ? 'FAIL' : 'ok  ') + ' all cases: median p50 ' + m.toFixed(3) + 'x the base (limit ' + (1 + medianPct).toFixed(2) + 'x)');
+    if (bad) fail = 1;
+  }
   return fail;
 }
 

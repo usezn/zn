@@ -5,13 +5,15 @@
  *
  *   node bench/hook_latency_ab.js --base-root DIR --json out.json [--rounds 4] [--runs 10]
  *                                 [--baseline bench/hook_latency_baseline.json] [--pct 0.15] [--ms 5]
+ *                                 [--p95-pct 0.4] [--p95-ms 25] [--median-pct 0.07]
  *
  * DIR is a checkout of the base commit (a git worktree). Each round measures the hook of this checkout and
  * the hook of DIR with bench/hook_latency_matrix.js (the same benchmark and script for both), one after the
  * other, and the order flips every round (head/base, base/head, ...), so a runner that slows down or speeds
  * up during the job treats both sides alike. The samples of all the rounds are pooled per case.
  *
- * The run fails when a case is slower than the base by more than --pct and --ms at the p50
+ * The run fails when a case is slower than the base by more than --pct and --ms at the p50, or by more than
+ * --p95-pct and --p95-ms at the p95, or when the median p50 ratio over all cases is above 1 + --median-pct
  * (hook_latency_gate.js compareSameJob). The committed baseline only adds an informational block: runner CPUs
  * differ so much (48 to 78 ms for the same code) that it cannot decide a pull request. If the base cannot be
  * measured (for instance a base without the hook runner), the stored baseline decides, as it did before.
@@ -32,6 +34,9 @@ const JSON_OUT = arg('--json', null);
 const BASELINE = arg('--baseline', path.join(__dirname, 'hook_latency_baseline.json'));
 const PCT = Number(arg('--pct', 0.15));
 const MS = Number(arg('--ms', 5));
+const P95_PCT = Number(arg('--p95-pct', 0.4));
+const P95_MS = Number(arg('--p95-ms', 25));
+const MEDIAN_PCT = Number(arg('--median-pct', 0.07));
 const ROOT = path.resolve(__dirname, '..');
 const MATRIX = path.join(__dirname, 'hook_latency_matrix.js');
 
@@ -97,7 +102,7 @@ function main() {
   head.meta.base_cpu = base ? base.meta.cpu : null;
   head.meta.rounds = ROUNDS;
   head.meta.runs_per_round = RUNS;
-  head.meta.limit = '+' + PCT * 100 + ' % and +' + MS + ' ms at the p50';
+  head.meta.limit = '+' + PCT * 100 + ' % and +' + MS + ' ms at the p50, +' + P95_PCT * 100 + ' % and +' + P95_MS + ' ms at the p95, +' + MEDIAN_PCT * 100 + ' % for the median of all cases';
   if (base) {
     head.meta.base_bareNodeP50 = base.meta.bareNodeP50;
     const b = new Map(base.results.map((r) => [r.agent + ' | ' + r.case, r]));
@@ -118,7 +123,7 @@ function main() {
   let code;
   if (base) {
     console.log('Decision: head against base (limit ' + m.limit + ')');
-    code = gate.compareSameJob(head, base, console.log, PCT, MS);
+    code = gate.compareSameJob(head, base, console.log, PCT, MS, P95_PCT, P95_MS, MEDIAN_PCT);
   } else {
     console.log('::warning::The base commit could not be measured (' + (baseError && baseError.message ? baseError.message.split('\n')[0] : 'unknown') + '); the stored baseline decides this run.');
   }
