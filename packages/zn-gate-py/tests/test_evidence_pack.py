@@ -24,6 +24,13 @@ DISCLAIMER = "zn-gate does not make a system compliant, and this pack is not an 
 FIXED_NOW = datetime(2026, 11, 27, 10, 0, 0, tzinfo=timezone.utc)
 
 
+def _write_lf(path, text):
+    """Write text with LF only, whatever the system: text mode gives CRLF on Windows, and the pack keeps the
+    bytes of the log lines it copies."""
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        f.write(text)
+
+
 def _build_ledger(path, specs):
     """A ledger with the given record fields and timestamps; the chain is built here."""
     prev = GENESIS
@@ -34,7 +41,7 @@ def _build_ledger(path, specs):
         line = py_ev._canonical({**base, "record_hash": record_hash})
         lines.append(line)
         prev = record_hash
-    Path(path).write_text("".join(line + "\n" for line in lines), encoding="utf-8")
+    _write_lf(path, "".join(line + "\n" for line in lines))
     return lines
 
 
@@ -146,7 +153,7 @@ def test_refused_bad_dates_and_inverted_range_and_csv(ledger, run):
 def test_tampered_log_exit_1_and_chain_says_so(ledger, run):
     lines = Path(ledger.log).read_text(encoding="utf-8").split("\n")
     lines[1] = lines[1].replace("R-SHELL-1", "R-EDITED")
-    Path(ledger.log).write_text("\n".join(lines), encoding="utf-8")
+    _write_lf(ledger.log, "\n".join(lines))
     code, _ = run(ledger.out)
     assert code == 1
     chain = json.loads(_read_pack(ledger.out)["chain.json"])
@@ -175,6 +182,21 @@ def test_payload_preview_left_out_by_default_and_kept_with_flag(ledger, run):
     kept_dir = ledger.out + "-preview"
     assert run(kept_dir, include_preview=True)[0] == 0
     assert Path(kept_dir, "records.jsonl").read_bytes() == ("\n".join(ledger.lines) + "\n").encode("utf-8")
+
+
+@pytest.mark.parametrize("kwargs", [{}, {"include_preview": True}, {"fmt": "ocsf"}])
+def test_no_pack_file_has_crlf_on_any_system(ledger, kwargs):
+    """Every file of the pack is LF only, so a pack is byte-identical on Windows, Linux and macOS."""
+    res = write_evidence_pack(ledger.log, ledger.out, generator="test", now=FIXED_NOW, **kwargs)
+    names = sorted(os.listdir(ledger.out))
+    assert "manifest.json" in names and len(names) == 6
+    for name in names:
+        assert b"\r" not in Path(ledger.out, name).read_bytes(), name
+    manifest = json.loads(Path(ledger.out, "manifest.json").read_bytes())
+    for name, info in res["files"].items():  # the manifest covers the bytes on disk
+        data = Path(ledger.out, name).read_bytes()
+        assert info["sha256"] == hashlib.sha256(data).hexdigest() and info["bytes"] == len(data), name
+        assert manifest["files"][name] == info, name
 
 
 def test_controls_have_the_disclaimer_and_no_other_compliance_wording(ledger, run):
@@ -301,8 +323,7 @@ def test_snapshot_a_log_changed_after_the_chain_check_does_not_change_the_pack(l
         calls.append(path)
         forged = list(ledger.lines)
         forged[1] = forged[1].replace('"verdict":"block"', '"verdict":"allow"')
-        Path(ledger.log).write_text("\n".join(forged) + "\n" + json.dumps({"id": "late", "timestamp": "2026-11-02T01:00:00.000Z"}) + "\n",
-                                    encoding="utf-8")
+        _write_lf(ledger.log, "\n".join(forged) + "\n" + json.dumps({"id": "late", "timestamp": "2026-11-02T01:00:00.000Z"}) + "\n")
         return result
 
     monkeypatch.setattr(mod, "inspect_ledger", mutate_after)

@@ -18,6 +18,7 @@ on:
     paths:
       - '.github/workflows/agent-compat.yml'
       - 'bench/e2e/harness/weekly_check.js'
+      - 'bench/e2e/harness/summarize_*.js'
   workflow_dispatch:
     inputs:
       agents:

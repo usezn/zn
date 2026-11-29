@@ -205,6 +205,47 @@ export function parseNameStatus(z) {
   return out;
 }
 
+/* Compare [Unreleased] on the base and on the head as whole entries (section plus the full bullet, continuation lines
+ * included). The head may only drop entries, and each dropped entry must reappear in full, in the same section, in a
+ * fragment this pull request adds. What is left must still parse the way the assembler reads it. */
+function unreleasedChangeErrors(root, before, after, fragments) {
+  const norm = (l) => l.replace(/\s+/g, ' ').trim();
+  const real = (r) => r.errors.filter((e) => !/no bullets|is empty/.test(e));
+  const b = parseFragment(before, 'base [Unreleased]');
+  const a = parseFragment(after, 'CHANGELOG.md [Unreleased]');
+  const edited = 'CHANGELOG.md [Unreleased] was edited: add a file in changelog.d/ instead (see changelog.d/README.md)';
+  if (real(b).length) return [edited];
+  if (real(a).length) return [`CHANGELOG.md [Unreleased] is not valid after this change: ${real(a).join('; ')}`];
+  const removed = [];
+  for (const s of new Set([...Object.keys(a.sections), ...Object.keys(b.sections)])) {
+    const old = (b.sections[s] || []).map(norm);
+    let at = 0;
+    for (const bullet of (a.sections[s] || []).map(norm)) {
+      const i = old.indexOf(bullet, at);
+      if (i < 0) return [edited];
+      for (let k = at; k < i; k++) removed.push([s, (b.sections[s])[k]]);
+      at = i + 1;
+    }
+    for (let k = at; k < old.length; k++) removed.push([s, b.sections[s][k]]);
+  }
+  if (!removed.length) return [];
+  if (!fragments.length) {
+    return ['CHANGELOG.md [Unreleased] lost entries but this pull request adds no changelog.d/ fragment: move the entry into a fragment instead of deleting it'];
+  }
+  const moved = new Map();
+  for (const f of fragments) {
+    const sec = parseFragment(fs.readFileSync(path.join(root, f), 'utf8'), f).sections;
+    for (const [name, bullets] of Object.entries(sec)) for (const x of bullets) moved.set(name + '\0' + norm(x), (moved.get(name + '\0' + norm(x)) || 0) + 1);
+  }
+  const errors = [];
+  for (const [s, bullet] of removed) {
+    const key = s + '\0' + norm(bullet);
+    if (moved.get(key) > 0) { moved.set(key, moved.get(key) - 1); continue; }
+    errors.push(`CHANGELOG.md [Unreleased] lost an entry that is not in a changelog.d/ fragment of this pull request (section ${s}): ${norm(bullet).slice(0, 100)}. Move the whole entry, continuation lines included, into a fragment under the same section instead of deleting it`);
+  }
+  return errors;
+}
+
 /* Pull request rules: a valid fragment when shipped files change, and no edits to [Unreleased] in CHANGELOG.md
  * (which is what made sibling pull requests conflict). Release work (release, back-merge and plugin-pin branches,
  * and pull requests into a release branch) may edit CHANGELOG.md and needs no fragment. */
@@ -221,9 +262,8 @@ export function checkPullRequest(root, base, { skip = false, release = false } =
   if (!release && changed.some((c) => c.file === 'CHANGELOG.md')) {
     let before = '';
     try { before = unreleasedText(git(root, ['show', `${base}:CHANGELOG.md`])); } catch (_) { /* no file on the base */ }
-    if (before !== unreleasedText(fs.readFileSync(path.join(root, 'CHANGELOG.md'), 'utf8'))) {
-      errors.push('CHANGELOG.md [Unreleased] was edited: add a file in changelog.d/ instead (see changelog.d/README.md)');
-    }
+    const after = unreleasedText(fs.readFileSync(path.join(root, 'CHANGELOG.md'), 'utf8'));
+    if (before !== after) errors.push(...unreleasedChangeErrors(root, before, after, fragments));
   }
   const code = changed.filter((c) => needsFragment(c.file)).map((c) => c.file);
   if (code.length && !fragments.length && !skip && !release) {
