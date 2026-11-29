@@ -84,6 +84,15 @@ deeply to check for secrets") and never passed on. Output that is mostly invisib
 is shown without them, with its secrets redacted. See
 [Failure behaviour](threat-model.md#failure-behaviour) for the details and the one known limit.
 
+Nesting limits, by what is checked (all of them refuse or withhold, never pass the part they did not read):
+
+| What | Limit | Beyond it |
+|---|---|---|
+| Tool call or event before the tool runs (Node.js hooks) | 64 levels of JSON | The call is blocked ("nested too deeply") |
+| Arguments of a tool zn does not know, such as an MCP tool (Node.js hooks) | 6 levels | The call is blocked |
+| Tool output after the tool ran (Node.js hooks) | 256 levels | What is deeper is replaced by a notice |
+| Tool arguments and results in the Python package (`zn_gate.guard`) | 10 levels (32 inside objects that are not plain dicts, lists or data models, for results) | The call or result is blocked (rule `size:nesting`) |
+
 zn's two MCP servers (`zn mcp` and the `secrets` server) support MCP protocol versions `2025-11-25`,
 `2025-06-18`, `2025-03-26` and `2024-11-05`. They answer initialize with the version the client asks for, or with
 `2025-11-25` if the client asks for one they do not know (the client then decides). Tool annotations are sent from

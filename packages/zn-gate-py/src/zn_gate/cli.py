@@ -69,6 +69,9 @@ _KEY_FILE_NAMES = {"id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "id_ecdsa_sk", 
 # Files of this size or larger are not scanned, and neither are .key files
 # with a NUL byte near the start (a Keynote document, not a key).
 _MAX_SCAN_BYTES = 2 * 1024 * 1024
+# The line pass of one file stops after this many seconds: a file of a million short lines would otherwise take
+# minutes. What was not read is reported as a finding (type "limit"), never skipped silently.
+_SCAN_FILE_SECONDS = 10.0
 _BINARY_SNIFF = 8192
 # A home MCP config this large (~/.claude.json grows with history) gets only the MCP credential check, not the other rules.
 _MAX_HOME_MCP_BYTES = 64 * 1024 * 1024
@@ -380,9 +383,14 @@ def _scan_file(file_path: Path, shown: Optional[str] = None, mcp_only: bool = Fa
                 break
         key_lines.update(range(i, last + 1))
         blocks.append(("secret:private_key", i, last, h.group(0)[:100], _TRUNCATED_KEY_REASON))
+    scan_deadline = time.monotonic() + _SCAN_FILE_SECONDS
+    stopped_at = 0
     for i, line in enumerate(lines, 1):
         if not line.strip():
             continue
+        if i % 256 == 0 and time.monotonic() > scan_deadline:
+            stopped_at = i
+            break
         # Snippets are printed to the terminal and, with --format github, to CI
         # logs: always show the line with any detected secret redacted.
         redacted, findings = _scan_redact(line)
@@ -408,6 +416,16 @@ def _scan_file(file_path: Path, shown: Optional[str] = None, mcp_only: bool = Fa
                 "content": snippet,
                 "next_step": _leak_next_step(shown, finding["rule"]),
             })
+    if stopped_at:
+        violations.append({
+            "file": shown,
+            "line": stopped_at,
+            "rule": "scan:time_limit",
+            "reason": "Not fully checked: reading this file took longer than %d seconds, so line %d and the lines after it were not checked"
+                      % (int(_SCAN_FILE_SECONDS), stopped_at),
+            "type": "limit",
+            "content": "",
+        })
     seen = {(v["line"], v["rule"]) for v in violations}
     for name, first, _last, header, reason in blocks:
         if (first, name) in seen:
@@ -720,7 +738,7 @@ def _print_report(fmt: str, scanned: int, skipped: List[Dict[str, str]], all_vio
             return
         print(f"{_lead(ALERT)}Found {leak_count} secrets and {other_count} threat vectors:\n")
         for v in all_violations:
-            label = "Secret found" if v.get("type") == "secret_leak" else "Threat"
+            label = "Secret found" if v.get("type") == "secret_leak" else "Not fully checked" if v.get("type") == "limit" else "Threat"
             print(f"  {_safe_text(v['file'])}:{v['line']} {label} [{v['rule']}] {_safe_text(v['reason'])}")
             print(f"    Snippet: {_safe_text(v['content'])}")
             if v.get("next_step"):

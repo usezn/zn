@@ -1576,6 +1576,9 @@ const POST_TOKEN_CAP = 1000;
 const POST_MARGIN_S = 5;
 const POST_STDIN_CAP = 32 * 1024 * 1024;
 const POST_DEFAULT_TIMEOUT_S = 15;
+// Why an event over POST_STDIN_CAP is refused, and the step that goes with it (a smaller event, not a reinstall).
+const OVERSIZE_REASON = 'the event on stdin is larger than the ' + POST_STDIN_CAP / (1024 * 1024) + ' MiB zn can check';
+const OVERSIZE_STEP = 'Ask for less at once (a smaller file, a line range, grep, head or tail); reinstalling zn does not change this limit.';
 const POST_WITHHELD = '[zn: output withheld because it is too large to check for secrets in time]';
 const POST_CAP_NOTE = 'zn: part of this output was withheld because it is too large to check for secrets in time. ' +
   'Next step: ask for a smaller output (a line range, grep, head or tail) instead of reading it all again.';
@@ -2663,7 +2666,7 @@ const OVERSIZE_POST = {
 // An event over POST_STDIN_CAP characters cannot be parsed in time. A post-tool event is answered with the
 // fixed notice in place of the output; anything else is refused like any event zn cannot read. A Stop event
 // is never refused (exit 2 would make the agent go on with its answer): it passes with a warning.
-function oversizeEvent(agentId, adapter, text, why = 'the event on stdin is too large to check') {
+function oversizeEvent(agentId, adapter, text, why = OVERSIZE_REASON) {
   const spec = OVERSIZE_POST[agentId];
   const keys = topLevelKeys(text);
   if (keys && keys.hook_event_name === 'Stop' && (agentId === 'claude-code' || agentId === 'codex')) {
@@ -2700,7 +2703,7 @@ function refuseInput(agentId, why, fullMessage) {
   // Claude Code and Codex show this stderr to the model, so it never says how to
   // let actions pass unchecked (docs/compat.md documents that for the user).
   // A check that ran out of time gets the same step as every other timeout; an event zn cannot read, the reinstall step.
-  const msg = fullMessage || ('zn: could not read this action (' + why + '), so it was blocked. ' + (why === SUPERVISOR_REASON ? TIMEOUT_STEP : fixHint(agentId)));
+  const msg = fullMessage || ('zn: could not read this action (' + why + '), so it was blocked. ' + (why === SUPERVISOR_REASON ? TIMEOUT_STEP : why === OVERSIZE_REASON ? OVERSIZE_STEP : fixHint(agentId)));
   process.stderr.write('zn hook: ' + msg + '\n');
   if (agentId === 'cursor') process.stdout.write(JSON.stringify({ permission: 'deny', continue: false, user_message: msg, agent_message: msg }));
   // Antigravity does not document its exit codes, so its deny answer is printed as well.
