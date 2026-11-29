@@ -482,6 +482,7 @@ async fn start_proxy(args: Args) -> Result<()> {
                 AwsKmsVault::new(
                     zn::crypto::kms_vault::data_key_file_for(&zn_config.audit.db_path),
                     zn::crypto::kms_vault::recover_flag_from_env(),
+                    zn_config.kms.region.as_deref(),
                 )
                 .await,
             ))

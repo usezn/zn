@@ -78,8 +78,14 @@ pub struct AwsKmsApi {
 }
 
 impl AwsKmsApi {
-    pub async fn new() -> Self {
-        let config = aws_config::load_defaults(BehaviorVersion::latest()).await;
+    /// `region` is the KMS region from `ZN_KMS_REGION` (`kms.region`). When it
+    /// is not set, the region comes from the usual AWS settings.
+    pub async fn new(region: Option<&str>) -> Self {
+        let mut loader = aws_config::defaults(BehaviorVersion::latest());
+        if let Some(region) = region {
+            loader = loader.region(kms::config::Region::new(region.to_string()));
+        }
+        let config = loader.load().await;
         Self {
             client: kms::Client::new(&config),
         }
@@ -173,9 +179,10 @@ pub struct AwsKmsVault {
 impl AwsKmsVault {
     /// Real KMS client. `state_path` is the data key file (see
     /// [`data_key_file_for`]); `recover_new_key` is the explicit recovery flag.
-    pub async fn new(state_path: PathBuf, recover_new_key: bool) -> Self {
+    /// `region` is the KMS region (`kms.region`); see [`AwsKmsApi::new`].
+    pub async fn new(state_path: PathBuf, recover_new_key: bool, region: Option<&str>) -> Self {
         Self::with_api(
-            Box::new(AwsKmsApi::new().await),
+            Box::new(AwsKmsApi::new(region).await),
             state_path,
             recover_new_key,
         )
@@ -671,5 +678,15 @@ mod tests {
             .get_encryption_key("key-a")
             .await
             .is_err());
+    }
+
+    #[tokio::test]
+    async fn configured_region_reaches_the_kms_client() {
+        // Only the built client config is inspected: no request is sent.
+        let api = AwsKmsApi::new(Some("eu-west-1")).await;
+        assert_eq!(
+            api.client.config().region().map(|r| r.to_string()),
+            Some("eu-west-1".to_string())
+        );
     }
 }

@@ -26,7 +26,7 @@ use aes_gcm::{
 use anyhow::{anyhow, Result};
 use base64::{engine::general_purpose, Engine as _};
 use chrono::Utc;
-use rusqlite::{params, Connection, Row};
+use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex};
 use tracing::{debug, error, info, warn};
@@ -191,6 +191,53 @@ fn audit_open_problem(db_path: &str, raw: &str) -> String {
     crate::user_errors::audit_db_problem(db_path, raw, probe)
 }
 
+/// True when SQLite refused `ALTER TABLE ... ADD COLUMN` because the column
+/// is already there. Any other error is a real failure.
+fn is_duplicate_column(err: &rusqlite::Error) -> bool {
+    matches!(
+        err,
+        rusqlite::Error::SqliteFailure(_, Some(msg)) if msg.starts_with("duplicate column name")
+    )
+}
+
+/// Adds `column` to `audit_logs` when it is missing. The check and the
+/// ALTER run in order; a failure of either one is returned to the caller.
+fn add_audit_column_if_missing(conn: &Connection, column: &str, sql_type: &str) -> Result<()> {
+    let present: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('audit_logs') WHERE name = ?1",
+            [column],
+            |r| r.get(0),
+        )
+        .map_err(|e| anyhow!("Failed to read the audit_logs columns: {}", e))?;
+    if present > 0 {
+        return Ok(());
+    }
+    info!("Adding {} column via migration", column);
+    add_audit_column(conn, column, sql_type)
+}
+
+/// Runs the ALTER. A "duplicate column" answer means another process added
+/// the column after the check, which is the state the migration wants, so it
+/// is accepted. Every other error stops the open.
+fn add_audit_column(conn: &Connection, column: &str, sql_type: &str) -> Result<()> {
+    match conn.execute(
+        &format!("ALTER TABLE audit_logs ADD COLUMN {column} {sql_type}"),
+        [],
+    ) {
+        Ok(_) => Ok(()),
+        Err(e) if is_duplicate_column(&e) => {
+            info!("Column {} was added by another process", column);
+            Ok(())
+        }
+        Err(e) => Err(anyhow!(
+            "Failed to add column {} to audit_logs: {}",
+            column,
+            e
+        )),
+    }
+}
+
 impl AuditVault {
     /// Enable or disable persisting payloads. When disabled, any payload on an
     /// entry is dropped before it is written.
@@ -274,9 +321,17 @@ impl AuditVault {
         // Derive key if provided
         let derived_key = if let Some(key_str) = encryption_key {
             // Get or create random salt
-            let mut stmt =
-                conn.prepare("SELECT value FROM metadata WHERE key = 'derivation_salt'")?;
-            let salt_hex: Option<String> = stmt.query_row([], |row| row.get(0)).ok();
+            // A missing row means no salt yet (first start with a key). Any
+            // other failure to read it stops the open: a new salt written over
+            // an unreadable one would make the existing records undecryptable.
+            let salt_hex: Option<String> = conn
+                .query_row(
+                    "SELECT value FROM metadata WHERE key = 'derivation_salt'",
+                    [],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(|e| anyhow!("Failed to read the audit key salt: {}", e))?;
 
             let salt = if let Some(hex_str) = salt_hex {
                 hex::decode(hex_str).map_err(|e| anyhow!("Failed to decode salt: {}", e))?
@@ -319,39 +374,10 @@ impl AuditVault {
         )
         .map_err(|e| anyhow!("Failed to create audit_logs table: {}", e))?;
 
-        // Migration: add nearest_neighbor column if missing (E-2)
-        // Check if column exists first
-        let has_column: bool = conn
-            .query_row(
-                "SELECT COUNT(*) FROM pragma_table_info('audit_logs') WHERE name = 'nearest_neighbor'",
-                [],
-                |r| r.get::<_, i64>(0),
-            )
-            .map(|c| c > 0)
-            .unwrap_or(false);
-        if !has_column {
-            info!("Adding nearest_neighbor column via migration");
-            conn.execute(
-                "ALTER TABLE audit_logs ADD COLUMN nearest_neighbor TEXT",
-                [],
-            )
-            .ok();
-        }
-
-        // Migration: add fusion column if missing
-        let has_fusion: bool = conn
-            .query_row(
-                "SELECT COUNT(*) FROM pragma_table_info('audit_logs') WHERE name = 'fusion'",
-                [],
-                |r| r.get::<_, i64>(0),
-            )
-            .map(|c| c > 0)
-            .unwrap_or(false);
-        if !has_fusion {
-            info!("Adding fusion evidence column via migration");
-            conn.execute("ALTER TABLE audit_logs ADD COLUMN fusion TEXT", [])
-                .ok();
-        }
+        // Migrations: add the columns that older databases lack (E-2 added
+        // nearest_neighbor, then fusion). Any failure stops the open.
+        add_audit_column_if_missing(&conn, "nearest_neighbor", "TEXT")?;
+        add_audit_column_if_missing(&conn, "fusion", "TEXT")?;
 
         // Upgrade records written in the old format the first time the vault
         // opens with its key. A key that fails the stored key check is refused
@@ -2555,5 +2581,93 @@ mod tests {
             .err()
             .expect("the folder does not exist");
         assert!(!err.to_string().is_empty());
+    }
+
+    #[test]
+    fn open_fails_when_the_salt_cannot_be_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("audit.db");
+        {
+            // A metadata table without the `value` column: the salt query fails.
+            let conn = Connection::open(&path).unwrap();
+            conn.execute(
+                "CREATE TABLE metadata (key TEXT PRIMARY KEY, other TEXT)",
+                [],
+            )
+            .unwrap();
+        }
+        let err = AuditVault::new(path.to_str().unwrap(), Some("passphrase"))
+            .err()
+            .expect("an unreadable salt must stop the open");
+        assert!(err.to_string().contains("audit key salt"), "{err}");
+    }
+
+    #[test]
+    fn open_fails_when_the_stored_salt_is_not_hex() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("audit.db");
+        drop(AuditVault::new(path.to_str().unwrap(), Some("passphrase")).unwrap());
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute(
+                "UPDATE metadata SET value = 'zz' WHERE key = 'derivation_salt'",
+                [],
+            )
+            .unwrap();
+        }
+        let err = AuditVault::new(path.to_str().unwrap(), Some("passphrase"))
+            .err()
+            .expect("a salt that is not hex must stop the open");
+        assert!(err.to_string().contains("Failed to decode salt"), "{err}");
+    }
+
+    #[test]
+    fn open_fails_when_a_column_migration_cannot_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("audit.db");
+        {
+            // A view named audit_logs lacks the columns, and an ALTER on it fails.
+            let conn = Connection::open(&path).unwrap();
+            conn.execute("CREATE VIEW audit_logs AS SELECT 'x' AS id", [])
+                .unwrap();
+        }
+        let err = AuditVault::new(path.to_str().unwrap(), None)
+            .err()
+            .expect("a failed ALTER must stop the open");
+        assert!(err.to_string().contains("nearest_neighbor"), "{err}");
+    }
+
+    #[test]
+    fn adding_a_column_that_is_already_there_is_accepted() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute("CREATE TABLE audit_logs (id TEXT, fusion TEXT)", [])
+            .unwrap();
+        add_audit_column(&conn, "fusion", "TEXT").expect("duplicate column is benign");
+    }
+
+    #[test]
+    fn missing_column_is_added_by_the_migration_helper() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute("CREATE TABLE audit_logs (id TEXT)", [])
+            .unwrap();
+        add_audit_column_if_missing(&conn, "fusion", "TEXT").unwrap();
+        let present: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('audit_logs') WHERE name = 'fusion'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(present, 1);
+    }
+
+    #[test]
+    fn alter_failure_other_than_duplicate_is_returned() {
+        let conn = Connection::open_in_memory().unwrap();
+        // No audit_logs table at all: the ALTER fails and the error is kept.
+        let err = add_audit_column(&conn, "fusion", "TEXT")
+            .err()
+            .expect("ALTER on a missing table must fail");
+        assert!(err.to_string().contains("fusion"), "{err}");
     }
 }
