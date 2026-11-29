@@ -8,10 +8,10 @@ const { envFlag } = require('./env-flag');
 
 /**
  * zn deterministic rules engine - SINGLE SOURCE OF TRUTH.
- * RULES_VERSION: 2026-11-29.1
+ * RULES_VERSION: 2026-11-29.2
  */
 
-const RULES_VERSION = '2026-11-29.1';
+const RULES_VERSION = '2026-11-29.2';
 
 // Word boundaries are written as explicit ASCII lookarounds, not \b: JavaScript's
 // \b is ASCII-only without the u flag, while Python's is Unicode. A letter such
@@ -1100,9 +1100,14 @@ const SECRET_PATTERNS = [
   // Presigned URL signatures and signed-link parameters (S3 SigV4, GCS, Azure SAS sig) and the usual secret
   // parameter names in a query string: the value is masked; the host, path and parameter name stay readable.
   { id: 'secret:url_query_credential', pattern: /([?&](?:X-Amz-(?:Signature|Credential|Security-Token)|X-Goog-Signature|Signature|sig|access_token|id_token|token|api[_-]?key|apikey|secret|password|passwd|pwd)=)(?![$%<{]|__ZN_|(?:your|example|placeholder|changeme|redacted|dummy)(?![A-Za-z]))([^&#\s"'`\\]{8,})/gi, replacement: '$1[REDACTED_SECRET]' },
-  // Bearer token in a header or command (Authorization: Bearer, curl -H 'Bearer ...'), 20 or more token
-  // characters, as the Python package. Shorter words after "bearer" are prose.
-  { id: 'secret:bearer_token', pattern: /((?<![A-Za-z0-9_])bearer[ \t]+)(?!__ZN_)([A-Za-z0-9._~+/=-]{20,})/gi, replacement: '$1[REDACTED_BEARER_TOKEN]' },
+  // Bearer token in a header or command (Authorization: Bearer, curl -H 'Bearer ...'), as the Python package:
+  // 20 or more token characters, or 8 to 19 when it holds a digit (a word of letters only after "bearer" is
+  // prose, as in "Bearer authentication").
+  { id: 'secret:bearer_token', pattern: /((?<![A-Za-z0-9_])bearer[ \t]+)(?!__ZN_)([A-Za-z0-9._~+/=-]{8,})/gi, replacement: '$1[REDACTED_BEARER_TOKEN]', valueFilter: isNonSecretBearer },
+  // A bare `key=value`, `token=value` or `secret=value` with no quotes (a shell argument, a
+  // form body, a log line): the value is masked from 8 characters, with no spaces, when it holds a letter and a
+  // digit and is not a placeholder or reference. `key=value` in prose or docs stays readable.
+  { id: 'secret:bare_key_assignment', pattern: /(?<![A-Za-z0-9_$.])((?:key|token|secret)=)(?![$%<{\[(]|__ZN_)([^\s'"`&#;,)\]}]{8,512})/gi, replacement: '$1[REDACTED_SECRET]', valueFilter: isNonSecretBareValue },
 ];
 
 // Extra credential forms that only `zn-gate scan` reports (files at rest, not
@@ -1334,6 +1339,19 @@ function credentialValueKind(value, prefix) {
 
 function isNonSecretValue(value, prefix = '') {
   return credentialValueKind(value, prefix) === NOT_SECRET;
+}
+
+// Bearer token of 8 to 19 characters: only when it holds a digit and is not a placeholder; 20 or more as before
+// (a placeholder is still left alone).
+function isNonSecretBearer(value) {
+  if (/^__ZN_[A-Z0-9_]+__$/.test(value)) return true;
+  if (value.length >= 20) return false;
+  return !/[0-9]/.test(value) || !/[A-Za-z]/.test(value) || /\.{3}/.test(value) || isNonSecretValue(value);
+}
+
+// Bare key=value (8 or more characters): a secret only with a letter and a digit and no placeholder shape.
+function isNonSecretBareValue(value) {
+  return !/[0-9]/.test(value) || !/[A-Za-z]/.test(value) || isNonSecretValue(value);
 }
 
 // Defaults are only redacted when they look machine-generated.

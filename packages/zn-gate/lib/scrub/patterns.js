@@ -28,7 +28,7 @@
 
 // Version of the type catalogue (secret and PII patterns, validators). Bump it
 // when a pattern, validator or type name changes; see CONTRIBUTING.md.
-const SCRUB_RULES_VERSION = '2026-11-29.1';
+const SCRUB_RULES_VERSION = '2026-11-29.2';
 
 /* ------------------------------------------------------------------ */
 /* Helpers                                                             */
@@ -711,12 +711,12 @@ const PATTERNS = [
     typeOf: (m) => (/^(?:https?|ftps?|wss?|sftp|ssh|git)$/i.test(m[1]) ? 'URL_PASSWORD' : 'DB_PASSWORD') },
   /* Opaque token after the word Bearer, in an `Authorization: Bearer` header or a bare one (curl -H, HTTP logs,
    * .http files). Same form as secret:bearer_token in the Python package:
-   * 20 or more token characters; references ($TOKEN, ${TOKEN}) and
+   * 20 or more token characters, or 8 to 19 with a digit (a word of letters after Bearer is prose); references ($TOKEN, ${TOKEN}) and
    * placeholders are left alone, and so are zn's own __ZN_<NAME>__ markers.
    * A JWT is also a JWT span. */
   { type: 'BEARER_TOKEN', hints: null, prefilter: /bearer/i,
-    re: re('((?<![A-Za-z0-9_])bearer[ \\t]+)(?!__ZN_)([A-Za-z0-9._~+/=-]{20,})', 'i'),
-    group: 2, check: (v) => !isPlaceholder(v) && !/^__ZN_[A-Z0-9_]+__$/.test(v) &&
+    re: re('((?<![A-Za-z0-9_])bearer[ \\t]+)(?!__ZN_)([A-Za-z0-9._~+/=-]{8,})', 'i'),
+    group: 2, check: (v) => (v.length >= 20 || (/[0-9]/.test(v) && /[A-Za-z]/.test(v) && !/\.{3}/.test(v) && looksRandom(v, 2, 2.5))) && !isPlaceholder(v) && !/^__ZN_[A-Z0-9_]+__$/.test(v) &&
       !maskedBody(v.replace(/^(?:sk-ant-[a-z]+\d{2}-|xox[a-z]-|gh[a-z]_|sk-)/, '')) && !/^(.)\1+$/.test(v.replace(/-/g, '')) },
   /* Generic assignment: sensitive key = quoted high-entropy value. The key and
    * the value quotes may carry a backslash (`export api_key=\"value\"` inside a
@@ -726,6 +726,12 @@ const PATTERNS = [
     group: 1,
     check: (v) => !isPlaceholder(v) && looksRandom(v, 3, 3.7) && !/^[a-z]+(?:[_.-][a-z]+)+$/i.test(v) &&
       !/^(?:process\.env|os\.environ|\$|\{|%|<|https?:)/.test(v) && !/[()\[\]{};,]/.test(v) },
+  /* A bare key=value, token=value or secret=value without quotes (a shell argument, a form body,
+   * a log line): 8 or more characters, no spaces, a letter and a digit, not a placeholder or reference. */
+  { type: 'SECRET', hints: null, prefilter: /(?:key|token|secret|pass|pwd)=/i,
+    re: re('(?<![A-Za-z0-9_$.])((?:key|token|secret)=)(?![$%<{\\[(]|__ZN_)([^\\s\'"`&#;,)\\]}]{8,512})', 'i'),
+    group: 2, check: (v) => /[0-9]/.test(v) && /[A-Za-z]/.test(v) && !isPlaceholder(v) && looksRandom(v, 2, 2.8) &&
+      !/^(?:process\.env|os\.environ|\$|\{|%|<|https?:)/.test(v) && !/^[a-z]+(?:[_.-][a-z]+)+$/i.test(v) },
   /* Presigned URL signatures and signed-link parameters (X-Amz-Signature, X-Amz-Credential, Signature, sig,
    * X-Goog-Signature) and the usual secret names in a query string. Not entropy-gated: a value of 8 or more
    * characters is masked, and the name, host and path stay readable. References and zn markers stay. */

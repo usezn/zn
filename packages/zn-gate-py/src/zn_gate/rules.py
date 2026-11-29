@@ -1,6 +1,6 @@
 """
 zn deterministic rules engine - Python stdlib implementation.
-RULES_VERSION: 2026-11-29.1
+RULES_VERSION: 2026-11-29.2
 Zero external dependencies. Pure Python stdlib.
 
 The pattern constants in this module compile on first use: they are lazy proxies with the re.Pattern
@@ -52,7 +52,7 @@ from ._result_screen import (
 
 _BYTES_TYPES = (bytes, bytearray, memoryview)
 
-RULES_VERSION = "2026-11-29.1"
+RULES_VERSION = "2026-11-29.2"
 
 # Word boundaries are written as explicit ASCII lookarounds, not \b: Python's \b
 # is Unicode, JavaScript's is ASCII-only. Same patterns as rules.js.
@@ -1208,9 +1208,12 @@ SECRET_PATTERNS: List[Tuple[str, re.Pattern[str], str]] = [
     # Presigned URL signatures and signed-link parameters, and the usual secret names in a query string (same as
     # secret:url_query_credential in rules.js): the value is masked, the name, host and path stay readable.
     ("secret:url_query_credential", _rc(r"""([?&](?:X-Amz-(?:Signature|Credential|Security-Token)|X-Goog-Signature|Signature|sig|access_token|id_token|token|api[_-]?key|apikey|secret|password|passwd|pwd)=)(?![$%<{]|__ZN_|(?:your|example|placeholder|changeme|redacted|dummy)(?![A-Za-z]))([^&#\s"'`\\]{8,})""", re.IGNORECASE | re.ASCII), r'\1[REDACTED_SECRET]'),
-    # Bearer token in a header or command, 20 or more token characters (same as rules.js). zn's own __ZN_ markers
-    # are not secrets.
-    ("secret:bearer_token", _rc(r'((?<![A-Za-z0-9_])bearer[ \t]+)(?!__ZN_)([A-Za-z0-9._~+/=-]{20,})', re.IGNORECASE | re.ASCII), r'\1[REDACTED_BEARER_TOKEN]'),
+    # Bearer token in a header or command (same as rules.js): 20 or more token characters, or 8 to 19 when it holds
+    # a digit (a word of letters only after "bearer" is prose). zn's own __ZN_ markers are not secrets.
+    ("secret:bearer_token", _rc(r'((?<![A-Za-z0-9_])bearer[ \t]+)(?!__ZN_)([A-Za-z0-9._~+/=-]{8,})', re.IGNORECASE | re.ASCII), r'\1[REDACTED_BEARER_TOKEN]'),
+    # A bare key=value, token=value or secret=value with no quotes (same as rules.js): masked from 8
+    # characters, no spaces, with a letter and a digit and no placeholder shape.
+    ("secret:bare_key_assignment", _rc(r"""(?<![A-Za-z0-9_$.])((?:key|token|secret)=)(?![$%<{\[(]|__ZN_)([^\s'"`&#;,)\]}]{8,512})""", re.IGNORECASE | re.ASCII), r'\1[REDACTED_SECRET]'),
 ]
 
 # Substrings a text must contain before the pattern is run at all.
@@ -1441,6 +1444,7 @@ def _is_non_secret_default(value: str, prefix: str = '') -> bool:
 SECRET_VALUE_FILTERS = {
     "secret:env_credential": _is_non_secret_value,
     "secret:prefixed_credential": _is_non_secret_value,
+    "secret:bare_key_assignment": lambda v, prefix='': _pv_bare_key_not_secret(v, prefix),
     "secret:credential_default": _is_non_secret_default,
 }
 
@@ -1535,7 +1539,18 @@ def _pv_url_password_not_secret(pw: str, prefix: str) -> bool:
 
 def _pv_bearer_not_secret(token: str, prefix: str) -> bool:
     # zn's own __ZN_<NAME>__ markers are not secrets.
-    return _pv_placeholder(token) or re.fullmatch(r'__ZN_[A-Z0-9_]+__', token) is not None
+    if re.fullmatch(r'__ZN_[A-Z0-9_]+__', token) is not None:
+        return True
+    if len(token) >= 20:
+        return _pv_placeholder(token)
+    # 8 to 19 characters: only with a letter and a digit (a word of letters is prose) and no placeholder shape.
+    return (not re.search(r'[0-9]', token) or not re.search(r'[A-Za-z]', token) or '...' in token
+            or _is_non_secret_value(token, prefix))
+
+
+def _pv_bare_key_not_secret(value: str, prefix: str) -> bool:
+    return (not re.search(r'[0-9]', value) or not re.search(r'[A-Za-z]', value)
+            or _is_non_secret_value(value))
 
 
 PROVIDER_SECRET_PATTERNS: List[Tuple[str, re.Pattern[str], str]] = [
