@@ -276,3 +276,26 @@ When `kms.key_id` (or `ZN_KMS_KEY_ID`) is set, the gateway takes the audit datab
 To keep the old behaviour on purpose, set `kms.allow_config_fallback = true` (or `ZN_KMS_ALLOW_CONFIG_FALLBACK=true`). The gateway then starts with the config key and logs a warning on every start. The option is off by default. Without `kms.key_id`, nothing changes: the key from the config is used.
 
 The gateway reads at most 16 MiB per line, from its own input and from each upstream MCP server over stdio; a longer line is dropped and answered with a JSON-RPC error.
+
+## Other environment variables
+
+These variables have no section of their own above. Each one overrides the matching setting in `zn.json`. An unset variable keeps the value from the file, or the default. A value the gateway cannot read is ignored in most cases, and the file value or the default stays.
+
+| Variable | Default | What it does | Valid values |
+|---|---|---|---|
+| `ZN_ALLOWED_ORIGINS` | `http://localhost:5173`, `http://localhost:9090`, `http://127.0.0.1:5173`, `http://127.0.0.1:9090` | Browser origins that may call the management API (CORS). The list replaces the default list; it does not add to it. | Comma-separated origins, such as `https://dashboard.example.com`. Spaces around each entry are ignored. |
+| `ZN_ENV` | `development` | Name of the environment. `production` turns on stricter start-up checks: the gateway refuses to start without an audit database key (`ZN_DB_KEY`) and logs a warning when no API key is set. | Any text. Only `production` changes behaviour. |
+| `ZN_FPR_MARGIN` | `0.02` | How far the false-positive rate of the neural check may rise above the control before the gateway rolls the check back automatically. | A decimal number. `0.02` means 2 points. |
+| `ZN_GAS_LIMIT` | `10000000` | Compute budget for one policy check, in WebAssembly fuel units. A check that uses it all is stopped. | A whole number. |
+| `ZN_KMS_REGION` | Not set | The AWS region for the KMS key. The current build does not read this variable: the AWS client takes its region from the standard AWS settings, so set `AWS_REGION` to choose the region. | An AWS region name, such as `eu-west-1`. |
+| `ZN_MEMORY_LIMIT` | `128` | Memory one policy check may use, in megabytes. | A whole number of megabytes. |
+| `ZN_MIN_SAMPLES` | `50` | How many samples the canary check needs before the automatic rollback can act. A few early results cannot trigger a rollback. | A whole number. |
+| `ZN_NEAREST_NEIGHBOR_AUDIT` | `true` | When on, each audit record includes a reference to the most similar earlier text and the distance to it. The text itself is never stored in that reference. | `true` or `false`. Any other value keeps it on. |
+| `ZN_NEURAL_THRESHOLD` | `1.2` | The score above which the neural check flags a text. The paranoia level scales it: level 1 multiplies it by 1.5 and level 5 by 0.6, so a higher level flags more text. | A decimal number. |
+| `ZN_OTLP_ENDPOINT` | Not set | Base URL of an OpenTelemetry collector that receives the gateway's traces over HTTP. The gateway adds `/v1/traces`. When unset, the standard `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` and `OTEL_EXPORTER_OTLP_ENDPOINT` variables apply, and if those are unset too, traces go to `http://localhost:4318/v1/traces`. | A URL, such as `https://otel.example.com:4318`. |
+| `ZN_PARANOIA_LEVEL` | `1` | How strict the checks are, from 1 (relaxed) to 5 (paranoid). It scales the neural threshold (see `ZN_NEURAL_THRESHOLD`) and how quickly the canary rolls back. | `1` to `5`. Numbers outside the range are set to the nearest end of it. |
+| `ZN_POLICY_HASHES` | Not set | Comma-separated list of allowed policy hashes. Only policy files whose SHA-256 hash is on the list load. Setting it turns on policy enforcement: the gateway refuses to start if a policy fails to load or if none loads. | SHA-256 hashes in hex, separated by commas. Blank entries are ignored. |
+| `ZN_SIEM_ENDPOINT` | Not set | URL of a SIEM collector that receives audit events in batches. When unset, nothing is exported. While the endpoint fails, the gateway retries with longer waits and keeps the newest events up to a cap, dropping the oldest beyond it. Log lines show only the scheme, host and port of the URL. | An `http://` or `https://` URL. |
+| `ZN_SIEM_TOKEN` | Not set | Token sent as `Authorization: Bearer <token>` with each request to `ZN_SIEM_ENDPOINT`. Not sent when unset. | Any text. Treat it as a secret. |
+| `ZN_SIGNING_PUBLIC_KEY` | Not set | Ed25519 public key that policy signatures are checked against. Setting it turns on policy enforcement, as `ZN_POLICY_HASHES` does: a policy must carry a valid signature from this key, and the gateway refuses to start if no policy loads. | 64 hex characters (32 bytes). |
+| `ZN_TIMEOUT` | `1000` | Time limit for one policy check, in milliseconds. The limit is counted in steps of 100 ms, so it is rounded down to a multiple of 100, with a minimum of 100. | A whole number of milliseconds. |
