@@ -82,6 +82,30 @@ def recovery_hint(file_path: str = EVIDENCE_FILE) -> str:
             "the next event starts a new chain.")
 
 
+def verify_summary(res: Dict[str, Any], file_path: str = EVIDENCE_FILE) -> str:
+    """The words `evidence --verify` prints, from the result of verify_evidence_ledger. One plain text
+    for both outcomes, with no field of the result inside it that can be missing (the "error" field
+    stays as it is for exports and the API)."""
+    damaged = os.path.join(os.path.dirname(file_path), "evidence.damaged.jsonl")
+    cmd = f'move "{file_path}" "{damaged}"' if os.name == "nt" else f'mv "{file_path}" "{damaged}"'
+
+    def plural(n: int) -> str:
+        return f"{n} record{'' if n == 1 else 's'}"
+
+    if res.get("valid"):
+        return f"Evidence log verified: {plural(res.get('total') or 0)}, chain intact."
+    keep = f"To keep the old log and start a new one, move it aside: {cmd}."
+    if res.get("truncated_tail"):
+        return (f"The last line of the evidence log is incomplete (cut off by a crash, or removed by someone). "
+                f"The first {plural(res.get('verified') or 0)} verified. {keep}")
+    if str(res.get("error") or "").startswith("Cannot read"):
+        return f"The evidence log could not be read: {str(res['error'])[:200]}"
+    idx = res.get("broken_index")
+    where = f" at line {idx + 1}" if isinstance(idx, int) and not isinstance(idx, bool) else ""
+    return (f"The evidence log was changed or damaged{where}: it does not match the line before it. "
+            f"This can be a broken file, not only tampering. {keep}")
+
+
 def _read_ledger(file_path: str) -> Tuple[List[str], Dict[int, str]]:
     """Reads the ledger as raw bytes and decodes it line by line.
     Returns (lines, bad) where lines are the non-empty lines (undecodable bytes replaced) and

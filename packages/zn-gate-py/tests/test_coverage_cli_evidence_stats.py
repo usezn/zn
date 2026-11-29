@@ -443,10 +443,10 @@ def test_cmd_status_local_and_cloud(capsys, monkeypatch):
 def test_cmd_evidence_verify(capsys):
     with mock.patch.object(cli, "verify_evidence_ledger", return_value={"valid": True, "total": 3}):
         assert cli.cmd_evidence(argparse.Namespace(verify=True)) == 0
-    assert "ALL 3 RECORDS VERIFIED" in capsys.readouterr().out
+    assert "Evidence log verified: 3 records, chain intact." in capsys.readouterr().out
     with mock.patch.object(cli, "verify_evidence_ledger", return_value={"valid": False, "error": "bad link"}):
         assert cli.cmd_evidence(argparse.Namespace(verify=True)) == 1
-    assert "Tamper detected: bad link" in capsys.readouterr().err
+    assert "The evidence log was changed or damaged" in capsys.readouterr().err
 
 
 def test_cmd_evidence_export_to_stdout_and_file(tmp_path, capsys):

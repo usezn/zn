@@ -24,7 +24,7 @@ from .rules import SECRET_PATTERNS as _DLP_PATTERNS, redact_secrets as _dlp_reda
 from . import mcp_secrets as _mcp
 from .shell_names import npx_name, zn_gate_name
 from .node_tools import node_available
-from .evidence import verify_evidence_ledger, get_evidence_stats, export_evidence_ledger, recovery_hint, EVIDENCE_FILE
+from .evidence import verify_evidence_ledger, get_evidence_stats, export_evidence_ledger, recovery_hint, verify_summary, EVIDENCE_FILE
 from .evidence_timesketch import manifest_text, sha256_file
 from .evidence_pack import PackReadError, pack_target_problem, validate_pack_options, write_evidence_pack
 
@@ -869,17 +869,10 @@ def cmd_evidence(args: argparse.Namespace) -> int:
     if getattr(args, "verify", False):
         res = verify_evidence_ledger()
         if res.get("valid"):
-            print(f"\n{_lead(LOCK)}Cryptographic Evidence Ledger: ALL {res.get('total', 0)} RECORDS VERIFIED (IMMUTABLE)\n")
+            print(verify_summary(res))
             return 0
-        else:
-            if res.get("truncated_tail"):
-                print(f"\n{_lead(ALERT, sys.stderr)}Integrity: LAST RECORD INCOMPLETE: CUT OFF OR REMOVED (NOT VERIFIED)", file=sys.stderr)
-                print(f"Details: {res.get('error')}", file=sys.stderr)
-                print(f"The first {res.get('verified', 0)} records verified; the last line is incomplete (cut off by a crash, or removed by someone). {recovery_hint()}\n", file=sys.stderr)
-                return 1
-            print(f"\n{_lead(ALERT, sys.stderr)}Tamper detected: {res.get('error')}", file=sys.stderr)
-            print(f"{recovery_hint()}\n", file=sys.stderr)
-            return 1
+        print(verify_summary(res), file=sys.stderr)
+        return 1
 
     if getattr(args, "export", False):
         fmt = getattr(args, "format", "jsonl")

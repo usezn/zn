@@ -59,16 +59,13 @@ zn-gate evidence --verify
 ```
 
 ```text
-🔒 Cryptographic Evidence Ledger Verification:
-  Ledger Path   : /tmp/tmp.zLpJGchVnH/.zn/evidence.jsonl
-  Total Records : 8
-  Integrity     : ✔ ALL SHA-256 HASHES VERIFIED (IMMUTABLE)
+Evidence log verified: 8 records, chain intact.
 ```
 
 How to read it:
 
 - Every record holds a fingerprint (a SHA-256 hash) of the record before it. If someone edits or removes a record, the fingerprints no longer match.
-- `ALL SHA-256 HASHES VERIFIED` means every record matched. The command ends with exit code `0`. If the log was changed, it ends with exit code `1`.
+- `Evidence log verified` means every record matched and the chain is intact. The command ends with exit code `0`. If the log was changed or damaged, it prints one sentence that names the line and ends with exit code `1`.
 - This finds accidental or partial edits. It does not stop someone who can write to the file and recalculates the whole chain.
 
 If the log is damaged, see [Troubleshooting](../troubleshooting.md#10-the-evidence-log--is-damaged).

@@ -15,31 +15,21 @@ zn-gate evidence --verify
 On a whole log it prints:
 
 ```text
-🔒 Cryptographic Evidence Ledger Verification:
-  Ledger Path   : ~/.zn/evidence.jsonl
-  Total Records : 8
-  Integrity     : ✔ ALL SHA-256 HASHES VERIFIED (IMMUTABLE)
+Evidence log verified: 8 records, chain intact.
 ```
 
 After the cut, the same command ends with exit code `1`:
 
 ```text
-🔒 Cryptographic Evidence Ledger Verification:
-  Ledger Path   : ~/.zn/evidence.jsonl
-  Total Records : 8
-  Integrity     : ✖ TAMPER DETECTED AT RECORD 7
-
-  Details: Malformed JSON at line 8: Unterminated string in JSON at position 537 (line 1 column 538)
-  To start a new log and keep the old file for review, move it aside (mv "<home>/.zn/evidence.jsonl" "<home>/.zn/evidence.damaged.jsonl"); the next event starts a new chain.
+The evidence log was changed or damaged at line 8: it does not match the line before it. This can be a broken file, not only tampering. To keep the old log and start a new one, move it aside: mv "<home>/.zn/evidence.jsonl" "<home>/.zn/evidence.damaged.jsonl".
 ```
 
 How to read it:
 
-- `Total Records` counts the lines in the file, including the one that is cut short.
-- `Integrity` names the first record that does not fit, counting from 0. Here that is record 7, which is line 8 of the file. The heading says "tamper" for every kind of break, but the `Details` line tells you which kind it is.
-- `Malformed JSON at line 8` is what a cut-off line looks like: the record starts and never ends. It is not proof that someone changed the file. A record that was edited reads `Tamper detected at line ...` or `Broken chain link at line ...` instead.
+- The sentence names the first line that does not fit. Here that is line 8 of the file, the one that is cut short.
+- A cut-off line is not proof that someone changed the file: a full disk or a crash leaves the same result. That is why the sentence says it can be a broken file.
 - The records before the break are still verified. The check stops at the first problem and does not say anything about the lines after it.
-- The last line of the output is the fix. It is the same message zn-gate prints on its own when it meets the damage (see [Troubleshooting](../troubleshooting.md#10-the-evidence-log--is-damaged)).
+- The last part is the fix. It is the same move-aside step zn-gate prints on its own when it meets the damage (see [Troubleshooting](../troubleshooting.md#10-the-evidence-log--is-damaged)).
 
 ## 2. See that new decisions are not being recorded
 
@@ -68,10 +58,7 @@ zn-gate evidence --verify
 ```
 
 ```text
-🔒 Cryptographic Evidence Ledger Verification:
-  Ledger Path   : ~/.zn/evidence.jsonl
-  Total Records : 0
-  Integrity     : ✔ ALL SHA-256 HASHES VERIFIED (IMMUTABLE)
+Evidence log verified: 0 records, chain intact.
 ```
 
 There is no log yet, so there are 0 records. The next decision starts a new chain. The old file stays as `evidence.damaged.jsonl`, and you can open it in a text editor: every line before the cut is a complete record.
@@ -81,10 +68,7 @@ There is no log yet, so there are 0 records. The next decision starts a new chai
 If the whole last line is missing (and not a part of it), the log still verifies. This is the same log with its eighth line removed:
 
 ```text
-🔒 Cryptographic Evidence Ledger Verification:
-  Ledger Path   : ~/.zn/evidence.jsonl
-  Total Records : 7
-  Integrity     : ✔ ALL SHA-256 HASHES VERIFIED (IMMUTABLE)
+Evidence log verified: 7 records, chain intact.
 ```
 
 Each record holds a fingerprint of the one before it, so a log that loses records from its end is still a valid chain, only shorter. The check cannot tell you that something used to be there. If you know the log should hold more records than `Total Records` says, compare it with a copy.

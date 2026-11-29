@@ -291,7 +291,7 @@ Reviews the agent configs of a folder before you open it: hooks, MCP servers, en
 - `--include-home`: also review your own agent configs in your home folder.
 - `--approve`: record the executable configuration of the project (MCP servers, hooks, permissions, helper commands and similar) as approved, then exit. Later audits report an entry that changed, was added or was removed since. It runs only at a terminal, not when an agent started it. Only entry names and hashes are stored, never a value. [Details](audit.md).
 
-Exit codes: `0` nothing at or above `--fail-on`, `1` findings at or above it, `2` wrong usage or a path that is not a folder.
+Exit codes: `0` nothing at or above `--fail-on`, `1` findings at or above it, `2` wrong usage, or a path that does not exist, is not a folder or cannot be read.
 
 ### `reach`
 
@@ -303,6 +303,7 @@ zn-gate reach --history [--json] [--max-seconds N]
 Shows what your coding agents can reach from a folder: secrets (names only), credential files and MCP servers. Read only, nothing is sent. [What it shows](reach.md). With `--history` it instead scans the local session histories of Claude Code and Codex for secrets they kept, and prints agent, file, secret type, count and the action to take, never a value. [History](reach.md#history-did-your-agents-keep-a-secret-of-yours).
 
 - `--fail-on`: default `none`, so it is a report.
+- A path that does not exist, is not a folder or cannot be read exits `2` and the message says which. It never reads as a clean result.
 - `--remember`: keep this run's counts for the next run.
 
 Exit codes: `0` done, `1` findings meet `--fail-on`, `2` wrong usage or a failure (so CI can tell it from findings).

@@ -16,7 +16,7 @@ An export is only as good as the log it comes from. Check the chain of fingerpri
 zn-gate evidence --verify
 ```
 
-Look for `ALL SHA-256 HASHES VERIFIED` and exit code `0`. The export does not stop when the log was changed. It still writes the file, exits with `0`, and says so only in its messages: a line that starts with `Tamper detected:` on the error output and `(Integrity: TAMPERED)` at the end of the summary line. A script or a person who only looks at the exit code will miss it.
+Look for `Evidence log verified` and exit code `0`. The export does not stop when the log was changed. It still writes the file, exits with `0`, and says so only in its messages: a line that starts with `Tamper detected:` on the error output and `(Integrity: TAMPERED)` at the end of the summary line. A script or a person who only looks at the exit code will miss it.
 
 ## Export as CSV
 

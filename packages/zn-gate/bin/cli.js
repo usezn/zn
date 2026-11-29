@@ -41,7 +41,7 @@ const path = require('path');
 const { startMcpServer } = require('../lib/mcp');
 const { startMcpShield } = require('../lib/shield');
 const { configureEnvironments } = require('../lib/init');
-const { verifyEvidenceLedger, getEvidenceStats, writeEvidenceExport, writeEvidencePack, startEvidenceUi, recoveryHint, EVIDENCE_FILE } = require('../lib/evidence');
+const { verifyEvidenceLedger, getEvidenceStats, writeEvidenceExport, writeEvidencePack, startEvidenceUi, recoveryHint, verifySummary, EVIDENCE_FILE } = require('../lib/evidence');
 
 // `evidence pack --out DIR`: an evidence pack for auditors (see lib/evidence_pack.js). Exit 2 for a
 // refused request, 1 when the chain does not verify (the pack is still written) or the log cannot be read.
@@ -660,7 +660,7 @@ function scanDirectory(targetPath, includeCode = false, options = {}) {
 async function handleScan(targetPath, options) {
   const resolved = path.resolve(targetPath || '.');
   if (!fs.existsSync(resolved)) {
-    process.stderr.write(`Error: Target path does not exist: ${resolved}\n`);
+    process.stderr.write(`Error: Target path does not exist: ${resolved}. Nothing was scanned. Check the spelling and the folder you run zn-gate from, then try again.\n`);
     process.exit(1);
   }
 
@@ -919,6 +919,9 @@ ${ruleLine(process.env, 77)}\n
     if (files.skippedDirs.length > 20) process.stdout.write(`  ... and ${files.skippedDirs.length - 20} more\n`);
     process.stdout.write('\n');
   }
+  if (files.skipped.some((s) => s.reason === 'cannot be read') || files.skippedDirs.some((s) => s.reason === 'cannot be read')) {
+    process.stdout.write(`Next step: give your account read access to the items marked 'cannot be read' (or leave them out of the scan), then scan again.\n\n`);
+  }
 
   // exitCode, not process.exit(): a large report written to a pipe must be
   // flushed completely before the process ends.
@@ -1079,7 +1082,12 @@ async function runReachCommand(rest) {
   const root = path.resolve(target || '.');
   let st = null;
   try { st = fs.statSync(root); } catch (_) { st = null; }
-  if (!st || !st.isDirectory()) { process.stderr.write('zn-gate reach: ' + root + ' is not a folder\n'); return 2; }
+  if (!st) { process.stderr.write('zn-gate reach: ' + root + ' does not exist. Check the spelling and the folder you run zn-gate from.\n'); return 2; }
+  if (!st.isDirectory()) { process.stderr.write('zn-gate reach: ' + root + ' is not a folder. Give the folder of the project to look at.\n'); return 2; }
+  try { fs.readdirSync(root); } catch (_) {
+    process.stderr.write('zn-gate reach: ' + root + ' cannot be read. Check that your account may open it, then run the command again.\n');
+    return 2;
+  }
   process.env.ZN_STATS = 'off';
   // A failure exits 2, never 1, so CI can tell it from findings that meet --fail-on.
   let r;
@@ -1616,28 +1624,13 @@ ${ruleLine(process.env, 60)}\n`);
 
     if (options.verify) {
       const verification = verifyEvidenceLedger();
-      let integrity;
+      // One plain sentence for each outcome. A failure goes to stderr and exits 1.
       if (verification.valid) {
-        integrity = sym(process.env, '✔', col.green) + col.green('ALL SHA-256 HASHES VERIFIED (IMMUTABLE)');
-      } else if (verification.truncated_tail) {
-        integrity = sym(process.env, '✖', col.red) + col.red('LAST RECORD INCOMPLETE: CUT OFF OR REMOVED (NOT VERIFIED)');
-      } else {
-        integrity = sym(process.env, '✖', col.red) + col.red('TAMPER DETECTED AT RECORD ' + verification.broken_index);
+        process.stdout.write(verifySummary(verification) + '\n');
+        return;
       }
-      process.stdout.write(`
-${sym(process.env, '🔒')}Cryptographic Evidence Ledger Verification:
-  Ledger Path   : ${EVIDENCE_FILE}
-  Total Records : ${verification.total}
-  Integrity     : ${integrity}
-\n`);
-      if (!verification.valid) {
-        const next = verification.truncated_tail
-          ? `The first ${verification.verified} records verified; the last line is incomplete (cut off by a crash, or removed by someone). ${recoveryHint()}`
-          : recoveryHint();
-        process.stdout.write(`  Details: ${verification.error}\n  ${next}\n\n`);
-        process.exit(1);
-      }
-      return;
+      process.stderr.write(verifySummary(verification) + '\n');
+      process.exit(1);
     }
 
     const stats = getEvidenceStats();

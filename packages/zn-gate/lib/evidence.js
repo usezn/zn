@@ -335,6 +335,26 @@ function recoveryHint(filePath = EVIDENCE_FILE) {
   return `To start a new log and keep the old file for review, move it aside (${cmd}); the next event starts a new chain.`;
 }
 
+/**
+ * The words `evidence --verify` prints, from the result of verifyEvidenceLedger. One plain text for both
+ * outcomes, with no field of the result inside it that can be missing (the `error` field stays as it is
+ * for --json, exports and the dashboard).
+ */
+function verifySummary(res, filePath = EVIDENCE_FILE) {
+  const damaged = path.join(path.dirname(filePath), 'evidence.damaged.jsonl');
+  const cmd = process.platform === 'win32' ? `move "${filePath}" "${damaged}"` : `mv "${filePath}" "${damaged}"`;
+  const plural = (n) => `${n} record${n === 1 ? '' : 's'}`;
+  if (res && res.valid) return `Evidence log verified: ${plural(res.total || 0)}, chain intact.`;
+  const keep = `To keep the old log and start a new one, move it aside: ${cmd}.`;
+  if (res && res.truncated_tail) {
+    return `The last line of the evidence log is incomplete (cut off by a crash, or removed by someone). The first ${plural(res.verified || 0)} verified. ${keep}`;
+  }
+  if (res && /^Cannot read/.test(String(res.error || ''))) return `The evidence log could not be read: ${String(res.error).slice(0, 200)}`;
+  const line = res && Number.isInteger(res.broken_index) ? res.broken_index + 1 : null;
+  const where = line === null ? '' : ` at line ${line}`;
+  return `The evidence log was changed or damaged${where}: it does not match the line before it. This can be a broken file, not only tampering. ${keep}`;
+}
+
 // Only space, tab and CR are trimmed around a line (the Python package does the same).
 const isWs = (b) => b === 0x20 || b === 0x09 || b === 0x0d;
 function trimBytes(buf) {
@@ -1113,6 +1133,7 @@ module.exports = {
   EvidenceLedgerError,
   writeEvidencePack,
   recoveryHint,
+  verifySummary,
   getLastHash,
   verifyEvidenceLedger,
   getEvidenceStats,

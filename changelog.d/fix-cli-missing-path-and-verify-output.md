@@ -1,0 +1,3 @@
+### Fixed
+- `zn-gate audit` and `zn-gate reach` now exit `2` with a clear message when the folder does not exist, is not a folder or cannot be read, instead of reporting nothing found. `zn-gate scan` on a missing folder says nothing was scanned and what to check, and on a folder it cannot read it adds the next step (exit codes unchanged).
+- `zn-gate evidence --verify` (npm and Python) prints one plain sentence: `Evidence log verified: N records, chain intact.`, or the line where the log was changed or damaged, a note that a broken file looks the same as tampering, and the command to move the log aside. It no longer prints `undefined` or `None`.

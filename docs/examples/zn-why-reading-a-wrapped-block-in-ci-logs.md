@@ -103,10 +103,7 @@ ZN_HOME=./zn-evidence zn evidence --verify
 ```
 
 ```text
-[ok] Cryptographic Evidence Ledger Verification:
-  Ledger Path   : <path>/zn-evidence/evidence.jsonl
-  Total Records : 1
-  Integrity     : [ok] ALL SHA-256 HASHES VERIFIED (IMMUTABLE)
+Evidence log verified: 1 record, chain intact.
 ```
 
 Without `ZN_HOME`, the same `zn why` on your computer reads your own log and says: `zn why: there is no evidence log yet, so no block has been recorded on this computer.` It exits with code `1`.

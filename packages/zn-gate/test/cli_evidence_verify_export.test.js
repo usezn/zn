@@ -35,8 +35,8 @@ test('verify on a missing log passes with zero records', () => {
   const { home } = setup();
   const r = run(home, ['--verify']);
   assert.equal(r.status, 0);
-  assert.match(r.stdout, /Total Records : 0/);
-  assert.match(r.stdout, /ALL SHA-256 HASHES VERIFIED/);
+  assert.match(r.stdout, /^Evidence log verified: 0 records, chain intact\.$/m);
+  assert.doesNotMatch(r.stdout + r.stderr, /undefined|None/);
 });
 
 test('verify on an empty log passes with zero records', () => {
@@ -44,7 +44,7 @@ test('verify on an empty log passes with zero records', () => {
   fs.writeFileSync(file, '');
   const r = run(home, ['--verify']);
   assert.equal(r.status, 0);
-  assert.match(r.stdout, /Total Records : 0/);
+  assert.match(r.stdout, /Evidence log verified: 0 records, chain intact\./);
 });
 
 test('verify on a good log of two records passes', () => {
@@ -52,8 +52,8 @@ test('verify on a good log of two records passes', () => {
   writeTwo(file);
   const r = run(home, ['--verify']);
   assert.equal(r.status, 0);
-  assert.match(r.stdout, /Total Records : 2/);
-  assert.match(r.stdout, /ALL SHA-256 HASHES VERIFIED/);
+  assert.match(r.stdout, /^Evidence log verified: 2 records, chain intact\.$/m);
+  assert.doesNotMatch(r.stdout, /Verification|\[ok\]/);
 });
 
 test('verify on a log with one changed byte exits 1', () => {
@@ -65,8 +65,20 @@ test('verify on a log with one changed byte exits 1', () => {
   fs.writeFileSync(file, changed);
   const r = run(home, ['--verify']);
   assert.equal(r.status, 1);
-  assert.match(r.stdout, /TAMPER DETECTED AT RECORD 0/);
-  assert.match(r.stdout, /Details:/);
+  // One plain sentence on stderr, with the line and what to do; no success header, no undefined.
+  assert.match(r.stderr, /^The evidence log was changed or damaged at line 1: it does not match the line before it\. This can be a broken file, not only tampering\. To keep the old log and start a new one, move it aside: .*evidence\.damaged\.jsonl.*\.$/m);
+  assert.doesNotMatch(r.stdout + r.stderr, /undefined|None|Verification|VERIFIED/);
+  assert.equal(r.stdout, '');
+});
+
+test('verify on a record without an id never prints undefined', () => {
+  const { home, file } = setup();
+  const rec = { prev_hash: 'f'.repeat(64), record_hash: 'e'.repeat(64) };
+  fs.writeFileSync(file, JSON.stringify(rec) + '\n');
+  const r = run(home, ['--verify']);
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /changed or damaged at line 1/);
+  assert.doesNotMatch(r.stdout + r.stderr, /undefined|None/);
 });
 
 test('export in jsonl writes both records to the output file', () => {

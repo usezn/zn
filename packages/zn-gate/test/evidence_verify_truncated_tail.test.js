@@ -94,10 +94,9 @@ test('evidence --verify prints the incomplete-record explanation and exits 1', (
       env: Object.assign({}, process.env, { HOME: home, USERPROFILE: home, NO_COLOR: '1', ZN_STATS: 'off', ZN_LOCAL_ONLY: 'true' }),
     });
     assert.equal(r.status, 1);
-    assert.match(r.stdout, /LAST RECORD INCOMPLETE: CUT OFF OR REMOVED \(NOT VERIFIED\)/);
-    assert.doesNotMatch(r.stdout, /TAMPER DETECTED/);
-    assert.match(r.stdout, /The first 2 records verified; the last line is incomplete \(cut off by a crash, or removed by someone\)\./);
-    assert.match(r.stdout, /move it aside/);
+    assert.match(r.stderr, /The last line of the evidence log is incomplete \(cut off by a crash, or removed by someone\)\. The first 2 records verified\./);
+    assert.doesNotMatch(r.stdout + r.stderr, /TAMPER|changed or damaged/);
+    assert.match(r.stderr, /move it aside/);
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
   }

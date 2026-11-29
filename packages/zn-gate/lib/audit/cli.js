@@ -20,6 +20,8 @@ const FORMATS = ['text', 'json', 'sarif'];
 const FAIL_ON = ['low', 'medium', 'high', 'critical', 'none'];
 
 class UsageError extends Error {}
+// The folder to audit is missing, is a file or cannot be read: the message already names the command.
+class PathProblem extends Error {}
 
 // `zn audit` showed the secret-use log in 1.5.
 const LOG_MOVED = '`zn audit` reviews agent configs; the secret-use log is `zn vault log` (alias `zn secret log`)';
@@ -79,9 +81,14 @@ async function main(args, ioIn) {
     const root = path.resolve(io.cwd, opts.path || '.');
     let st;
     try { st = fs.statSync(root); } catch (_) {
-      throw new Error(opts.path === 'log' ? LOG_MOVED : 'path not found: ' + (opts.path || '.'));
+      if (opts.path === 'log') throw new Error(LOG_MOVED);
+      throw new PathProblem('zn-gate audit: ' + (opts.path || '.') + ' does not exist. Check the spelling and the folder you run zn-gate from.');
     }
-    if (!st.isDirectory()) throw new Error('not a directory: ' + (opts.path || '.'));
+    if (!st.isDirectory()) throw new PathProblem('zn-gate audit: ' + (opts.path || '.') + ' is not a folder. Give the folder that holds your agent settings.');
+    // A folder that cannot be listed would give "Nothing was checked" and exit 0: a clean-looking result for a folder nobody read.
+    try { fs.readdirSync(root); } catch (_) {
+      throw new PathProblem('zn-gate audit: ' + (opts.path || '.') + ' cannot be read. Check that your account may open it, then run the command again.');
+    }
     const home = io.home || os.homedir();
     if (opts.approve) {
       // Approving is the person's decision: it runs only at their own terminal, which an agent does not have (and not when an agent started it).
@@ -120,7 +127,7 @@ async function main(args, ioIn) {
     }
     return report.summarize(result, opts.failOn).failed ? 1 : 0;
   } catch (err) {
-    io.stderr.write('zn audit: ' + err.message + '\n');
+    io.stderr.write((err instanceof PathProblem ? '' : 'zn audit: ') + err.message + '\n');
     return 2;
   }
 }
