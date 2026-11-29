@@ -106,6 +106,8 @@ function noteNoStoredKey() {
  */
 const LONG_INPUT_MIN_CHARS = 1000;
 const WINDOWS_TIMEOUT_MS = 12000;
+// Default wait for the analyze call: the server path takes ~3.5 s normally and longer on a cold model.
+const ANALYZE_TIMEOUT_MS = 6000;
 
 function longInputMode(options = {}) {
   const v = String(options.longInput ?? process.env.ZN_LONG_INPUT ?? 'windows').trim().toLowerCase();
@@ -166,7 +168,7 @@ function checkEndpoint(endpointUrl) {
   throw refusal();
 }
 
-function analyzeCloud(input, apiKey, endpointUrl, timeoutMs = 4000, extra = {}) {
+function analyzeCloud(input, apiKey, endpointUrl, timeoutMs = ANALYZE_TIMEOUT_MS, extra = {}) {
   return new Promise((resolve, reject) => {
     let url;
     try { url = checkEndpoint(endpointUrl); } catch (err) { reject(err); return; }
@@ -213,8 +215,10 @@ function analyzeCloud(input, apiKey, endpointUrl, timeoutMs = 4000, extra = {}) 
 
     req.on('timeout', () => {
       req.destroy();
-      const err = new Error('Gateway request timed out');
+      // The request was sent and the client gave up: the service may still have processed and counted it.
+      const err = new Error('Gateway request timed out after ' + timeoutMs + ' ms; the request may still have been processed and counted');
       err.code = 'ETIMEDOUT';
+      err.maybeProcessed = true;
       reject(err);
     });
 
@@ -287,7 +291,7 @@ async function analyze(input, options = {}) {
   const windows = longInputMode(options) === 'windows' && sanitized.length > LONG_INPUT_MIN_CHARS;
   try {
     const cloudRes = await analyzeCloud(sanitized, apiKey, endpoint,
-      options.timeout || (windows ? WINDOWS_TIMEOUT_MS : 4000), windows ? { long_input: 'windows' } : {});
+      options.timeout || (windows ? WINDOWS_TIMEOUT_MS : ANALYZE_TIMEOUT_MS), windows ? { long_input: 'windows' } : {});
     const out = {
       ...cloudRes,
       mode: 'hybrid-cloud',
@@ -351,6 +355,7 @@ function logEvidence(...args) {
 }
 
 module.exports = {
+  ANALYZE_TIMEOUT_MS,
   _cloudVerdict: cloudVerdict,
   usableApiKey,
   analyze,

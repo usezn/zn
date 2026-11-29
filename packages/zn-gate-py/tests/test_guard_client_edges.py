@@ -202,7 +202,7 @@ class TestAnalyzeFallbacks(_EnvCase):
         self._run(opener, "x " * 800)
         self._run(opener, "x " * 800, long_input="off")
         self._run(opener, "short text", timeout=9.0)
-        self.assertEqual(seen, [4.0, client.WINDOWS_TIMEOUT, 4.0, 9.0])
+        self.assertEqual(seen, [client.ANALYZE_TIMEOUT, client.WINDOWS_TIMEOUT, client.ANALYZE_TIMEOUT, 9.0])
 
     def test_long_text_asks_for_windows(self):
         bodies = []

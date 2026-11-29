@@ -175,6 +175,14 @@ def is_cloud_enabled(api_key: Optional[str] = None, local_only: bool = False) ->
 # "off". Each window is one more inference, so the default timeout is longer.
 LONG_INPUT_MIN_CHARS = 1000
 WINDOWS_TIMEOUT = 12.0
+# Default wait for the analyze call: the server path takes ~3.5 s normally and longer on a cold model.
+ANALYZE_TIMEOUT = 6.0
+
+
+class CloudTimeoutError(TimeoutError):
+    """The client gave up waiting. The request may still have been processed and counted by the service."""
+
+    may_have_been_processed = True
 
 
 def long_input_mode(value: Optional[str] = None) -> str:
@@ -210,7 +218,7 @@ def analyze_cloud(
     input_text: str,
     api_key: str,
     endpoint_url: Optional[str] = None,
-    timeout: float = 4.0,
+    timeout: float = ANALYZE_TIMEOUT,
     long_input: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Sends a payload to the zn cloud gate (stdlib urllib). Secrets are always redacted first.
@@ -231,11 +239,21 @@ def analyze_cloud(
         "User-Agent": f"zn-gate/{__version__} (python-stdlib-client)",
     }
     req = urllib.request.Request(endpoint, data=payload, headers=headers, method="POST")
-    with _open(req, timeout=timeout) as resp:
-        raw = resp.read().decode("utf-8")
-        parsed: Dict[str, Any] = _cloud_verdict(json.loads(raw))
-        parsed["engine"] = "cloud-v30" if "/v30" in endpoint else "cloud-prod"
-        return parsed
+    try:
+        with _open(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8")
+            parsed: Dict[str, Any] = _cloud_verdict(json.loads(raw))
+            parsed["engine"] = "cloud-v30" if "/v30" in endpoint else "cloud-prod"
+            return parsed
+    except urllib.error.HTTPError:
+        raise
+    except (TimeoutError, urllib.error.URLError) as exc:
+        reason = getattr(exc, "reason", exc)
+        if isinstance(exc, TimeoutError) or isinstance(reason, TimeoutError):
+            raise CloudTimeoutError(
+                "Gateway request timed out after %s s; the request may still have been processed and counted" % timeout
+            ) from exc
+        raise
 
 
 def cloud_error_hint(exc: BaseException) -> str:
@@ -314,7 +332,7 @@ def analyze(
         # Length in UTF-16 units, as the Node.js client counts it.
         windows = long_input_mode(long_input) == "windows" and len(sanitized.encode("utf-16-le")) // 2 > LONG_INPUT_MIN_CHARS
         cloud_res = analyze_cloud(input_text, key or "", target_url,
-                                  timeout=timeout if timeout is not None else (WINDOWS_TIMEOUT if windows else 4.0),
+                                  timeout=timeout if timeout is not None else (WINDOWS_TIMEOUT if windows else ANALYZE_TIMEOUT),
                                   long_input="windows" if windows else None)
         cloud_res["mode"] = "hybrid-cloud"
         cloud_res["secrets_redacted_before_upload"] = len(detections)

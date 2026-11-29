@@ -148,7 +148,7 @@ class TestWindowThreshold(_Case):
     def test_boundary_is_strictly_greater_than_the_limit(self):
         at_limit = self._ask("a" * LIMIT)
         self.assertEqual(list(at_limit["body"]), ["input"])
-        self.assertEqual(at_limit["timeout"], 4.0)
+        self.assertEqual(at_limit["timeout"], client.ANALYZE_TIMEOUT)
         over = self._ask("a" * (LIMIT + 1))
         self.assertEqual(over["body"]["long_input"], "windows")
         self.assertEqual(over["timeout"], client.WINDOWS_TIMEOUT)
@@ -164,7 +164,7 @@ class TestWindowThreshold(_Case):
         os.environ["ZN_LONG_INPUT"] = "off"
         call = self._ask("a" * (LIMIT + 500))
         self.assertNotIn("long_input", call["body"])
-        self.assertEqual(call["timeout"], 4.0)
+        self.assertEqual(call["timeout"], client.ANALYZE_TIMEOUT)
         call = self._ask("a" * (LIMIT + 500), long_input="windows")
         self.assertEqual(call["body"]["long_input"], "windows")
 

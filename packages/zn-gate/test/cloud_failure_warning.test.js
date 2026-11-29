@@ -7,7 +7,7 @@ const assert = require('node:assert');
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
-const { analyze } = require('../lib/client');
+const { analyze, ANALYZE_TIMEOUT_MS } = require('../lib/client');
 
 const KEY = 'zn_test_' + 'a1b2c3d4e5f6a7b8c9d0e1f2';
 // Neutral text: no local rule fires on it.
@@ -77,7 +77,7 @@ test('a slow answer says the service took too long and to check the network', as
   const { warnings } = await run(t, g.url, { timeout: 50 });
   assert.strictEqual(warnings.length, 1);
   assert.strictEqual(warnings[0],
-    '[zn-gate] Warning: Cloud gate error (Gateway request timed out). ' +
+    '[zn-gate] Warning: Cloud gate error (Gateway request timed out after 50 ms; the request may still have been processed and counted). ' +
     'The cloud service took too long to answer: check your network connection.' + TAIL);
 });
 
@@ -104,4 +104,26 @@ test('the warning wording matches the Python package', (t) => {
     'The local rules were used instead, so the text was checked on this machine only.',
   ];
   for (const p of phrases) assert.ok(text.includes(p), 'missing in Python: ' + p);
+});
+
+test('the default wait is 6 s: an answer after 4.3 s still counts', async (t) => {
+  assert.strictEqual(ANALYZE_TIMEOUT_MS, 6000);
+  const g = await server((req, res) => {
+    req.resume();
+    req.on('end', () => setTimeout(() => {
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify({ verdict: 'allow' }));
+    }, 4300));
+  });
+  t.after(() => closeServer(g.srv));
+  const { r, warnings } = await run(t, g.url);
+  assert.strictEqual(warnings.length, 0);
+  assert.strictEqual(r.mode, 'hybrid-cloud');
+});
+
+test('an aborted call says the request may still have been processed and counted', async (t) => {
+  const g = await server(() => { /* never answers */ });
+  t.after(() => closeServer(g.srv));
+  const { warnings } = await run(t, g.url, { timeout: 50 });
+  assert.match(warnings[0], /may still have been processed and counted/);
 });

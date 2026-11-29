@@ -37,7 +37,7 @@ A live check of the API and any published incident notes are on the [status page
   - [`redact_secrets(text: str) -> tuple[str, list[dict]]`](#redact_secretstext-str---tuplestr-listdict)
   - [`sanitize_tool_result(tool_or_result, content=None, mask_secrets=True, block_truncated=False, strict=None, allow_truncated=False)`](#sanitize_tool_resulttool_or_result-contentnone-mask_secretstrue-block_truncatedfalse-strictnone-allow_truncatedfalse)
   - [`analyze(input_text, api_key=None, endpoint=None, timeout=None, local_only=False, long_input=None, **kwargs) -> dict`](#analyzeinput_text-api_keynone-endpointnone-timeoutnone-local_onlyfalse-long_inputnone-kwargs---dict)
-  - [`analyze_cloud(input_text, api_key, endpoint_url=None, timeout=4.0, long_input=None) -> dict`](#analyze_cloudinput_text-api_key-endpoint_urlnone-timeout40-long_inputnone---dict)
+  - [`analyze_cloud(input_text, api_key, endpoint_url=None, timeout=6.0, long_input=None) -> dict`](#analyze_cloudinput_text-api_key-endpoint_urlnone-timeout60-long_inputnone---dict)
   - [`is_cloud_enabled(api_key: str | None = None, local_only: bool = False) -> bool`](#is_cloud_enabledapi_key-str--none--none-local_only-bool--false---bool)
   - [`resolve_endpoint(options: dict | None = None) -> str`](#resolve_endpointoptions-dict--none--none---str)
   - [`log_evidence(event: dict, file_path: str = EVIDENCE_FILE, lock_wait: float = 2.0) -> dict | None`](#log_evidenceevent-dict-file_path-str--evidence_file-lock_wait-float--20---dict--none)
@@ -80,7 +80,7 @@ The package ships TypeScript type definitions (`lib/client.d.ts`, `lib/rules.d.t
 ### `analyze(text, options)`
 
 - Prompt evaluation: runs local rules first. Queries the cloud check only when the user opted in, with both an API key (`apiKey` or `ZN_API_KEY`) and `ZN_CLOUD=1` or with `zn-gate connect`, and `ZN_LOCAL_ONLY` is not `true`. The text is secret-redacted locally before it is sent.
-- Options: `apiKey`, `apiUrl`, `stage` (`'v30'` or `'prod'`), `timeout` (**milliseconds**; default 4000, or 12000 for text over 1,000 characters), `localOnly`, `longInput` (`'windows'` or `'off'`), `strict`.
+- Options: `apiKey`, `apiUrl`, `stage` (`'v30'` or `'prod'`), `timeout` (**milliseconds**; default 6000, or 12000 for text over 1,000 characters), `localOnly`, `longInput` (`'windows'` or `'off'`), `strict`.
 - Returns: `Promise<{ verdict, confidence, rule, reason, engine, rules_version, mode, ... }>`. `mode` is `'hybrid-local-fastpath'` (a local rule blocked, no network), `'oss-local'` (cloud not enabled), or `'hybrid-cloud'` (the cloud answered; `secrets_redacted_before_upload` counts the redactions).
 - If the cloud call fails or no key can be read, it resolves with the local result, `mode: 'oss-local'`, `fallback: true` and `cloud_error` (a message). It does not throw.
 - If the service answers with a verdict other than allow or block, the result is a block with `rule: 'cloud:unknown-verdict'` (not a fallback).
@@ -285,14 +285,15 @@ except GuardBlockError as e:
 ### `analyze(input_text, api_key=None, endpoint=None, timeout=None, local_only=False, long_input=None, **kwargs) -> dict`
 
 - Synchronous (the Node function returns a Promise). Same data flow as Node: local rules first, and the cloud only when the user opted in with `ZN_API_KEY` and `ZN_CLOUD=1`, with `ZN_LOCAL_ONLY` not `true`. Text is secret-redacted before it is sent.
-- `timeout` is in **seconds** (default 4.0, or 12.0 for text over 1,000 characters); the Node option is in milliseconds.
+- `timeout` is in **seconds** (default 6.0, or 12.0 for text over 1,000 characters); the Node option is in milliseconds.
+- When the wait ends, `analyze_cloud` raises `CloudTimeoutError` (a `TimeoutError`, `may_have_been_processed = True`): the service may still have processed and counted the request. The Node.js client rejects with `err.code = 'ETIMEDOUT'` and `err.maybeProcessed = true`.
 - Returns a dict with `verdict`, `confidence`, `rule`, `reason`, `engine`, `rules_version` and `mode`: `'hybrid-local-fastpath'`, `'oss-local'` or `'hybrid-cloud'`, as in Node.
 - If the cloud call fails it returns the local result with `mode: 'oss-local-fallback'`, `fallback: True` and `cloud_error`. Node reports the same case as `mode: 'oss-local'` with `fallback: true`.
 - If the cloud answers but its model was unavailable, so the verdict comes from the rules alone (`decided_by` starts with `ml-error`), the result keeps `mode: 'hybrid-cloud'` and adds `degraded: True` with `degraded_reason: 'model unavailable, rules only'`. Node reports the same as `degraded: true`. Treat such a result as a rules-only check if you need the model's opinion. `zn-gate analyze` also prints one warning line on stderr.
 - `api_url` and `stage` (`'v30'` or `'prod'`) can be passed as keyword arguments, like `apiUrl` and `stage` in Node; they pick the endpoint as `resolve_endpoint` does. The `endpoint` argument wins over both.
 - Unlike Node, it does not use a key saved by `zn-gate connect`: pass `api_key` or set `ZN_API_KEY` together with `ZN_CLOUD=1`.
 
-### `analyze_cloud(input_text, api_key, endpoint_url=None, timeout=4.0, long_input=None) -> dict`
+### `analyze_cloud(input_text, api_key, endpoint_url=None, timeout=6.0, long_input=None) -> dict`
 
 - Sends one request to the cloud check, with secrets redacted first, and returns the parsed response with `engine` added. It skips the local rules and the opt-in check, so call it only for a user who opted in. Unlike `analyze`, it raises on any failure (`urllib.error.URLError`, `HTTPError`, a timeout).
 - `endpoint_url` defaults to `https://api.usezn.com/v30/analyze`. `timeout` is in seconds. `long_input='windows'` asks for windowed reading of long text.
