@@ -42,5 +42,21 @@ scope false "ASCII path outside the watched directories" '^plugins/' docs/a.md
 scope false "non-ASCII path outside the watched directories" '^plugins/' 'docs/é.md'
 scope false "newline in a name outside the watched directories" '^plugins/' "$(printf 'docs/a\nplugins/b.md')"
 
+# PATTERNS exactly as a workflow passes it from a YAML literal block: with the trailing newline kept
+# (command substitution would strip it).
+IFS= read -r -d '' block <<'EOF' || true
+^plugins/
+^fuzz/
+EOF
+scope false "trailing newline in PATTERNS, unwatched file" "$block" docs/a.md
+scope true  "trailing newline in PATTERNS, watched file" "$block" fuzz/a.rs
+IFS= read -r -d '' blank <<'EOF' || true
+
+
+EOF
+scope true  "all-blank PATTERNS runs the checks" "$blank" docs/a.md
+scope true  "blank line between patterns still matches" "$(printf '^plugins/\n\n^fuzz/\n')" fuzz/a.rs
+scope false "blank line between patterns, unwatched file" "$(printf '^plugins/\n \n^fuzz/\n')" docs/a.md
+
 if [ "$fails" -ne 0 ]; then echo "$fails test(s) failed"; exit 1; fi
 echo "all changed-paths-scope tests passed"

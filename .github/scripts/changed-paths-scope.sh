@@ -18,6 +18,10 @@ out() { echo "run=$1"; [ -n "${GITHUB_OUTPUT:-}" ] && echo "run=$1" >> "$GITHUB_
 
 case "${EVENT_NAME:-}" in pull_request|merge_group) ;; *) out true ;; esac
 [ -n "${PATTERNS:-}" ] || out true
+# A YAML block scalar ends with a newline, so PATTERNS usually ends with an empty line. An empty pattern
+# matches every path, so blank lines are dropped here. With no real pattern left, run the checks.
+pats="$(printf '%s\n' "$PATTERNS" | grep -v -E '^[[:space:]]*$')"
+if [ -z "$pats" ]; then echo "no non-empty pattern in PATTERNS: running the checks"; out true; fi
 [[ "${BASE_SHA:-}" =~ ^[0-9a-f]{40}$ ]] || out true
 
 git fetch --no-tags --depth=1 origin "$BASE_SHA" >/dev/null 2>&1 || out true
@@ -29,7 +33,7 @@ git fetch --no-tags --depth=1 origin "$BASE_SHA" >/dev/null 2>&1 || out true
 seen=false
 while IFS= read -r -d '' path; do
   seen=true
-  grep -z -E -q -f <(printf '%s\n' "$PATTERNS") <(printf '%s' "$path")
+  grep -z -E -q -f <(printf '%s\n' "$pats") <(printf '%s' "$path")
   case $? in
     0) echo "needs the checks: $path"; out true ;;
     1) ;;
