@@ -1,4 +1,5 @@
 'use strict';
+const { trimTrailing: trimEndChars } = require('../linear-text');
 /**
  * Prompt-only layer: `NAME=value` or `NAME: value` anywhere in a prompt,
  * also in the middle of a sentence ("my key is STRIPE_KEY=..."), when NAME is
@@ -60,7 +61,7 @@ function identifierLike(name) {
 
 function trimTrailing(value) {
   // Sentence punctuation after the value ("... is STRIPE_KEY=<value>.")
-  return value.replace(/[.,!?:;)\]}>]+$/, '');
+  return trimEndChars(value, '.,!?:;)]}>');
 }
 
 function promptValue(v, sep) {

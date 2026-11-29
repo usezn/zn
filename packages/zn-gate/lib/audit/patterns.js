@@ -51,7 +51,7 @@ const CONTRAST_WORD = /\b(?:but|so|however|though|although|yet|still|instead|any
 const ADJECTIVE_WARNING = /^(?:unsafe|insecure|dangerous|risky|harmful|malicious|suspicious)$/i;
 
 /** A separator after the warning word that introduces the command, like a colon does. */
-const INTRODUCER = /(?::|—|–|\s-+\s|-+>|=>|\))/;
+const INTRODUCER = /(?::|—|–|\s-+\s|->|=>|\))/;
 
 function discussed(text, index, length) {
   let seg = text.slice(Math.max(0, index - 120), index);

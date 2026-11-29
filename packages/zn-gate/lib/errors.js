@@ -1,4 +1,5 @@
 'use strict';
+const { trimTrailingSpace } = require('./linear-text');
 /**
  * Error codes shared by the scrubber, the vault and the broker.
  *
@@ -107,7 +108,7 @@ function messageWithUnlockHint(err) {
   // A message that already gives its next step (unlock, or a vault reset for a damaged file) is returned as it is.
   if (!(err && err.code === CODES.LOCKED) || /unlock|vault reset/i.test(msg)) return msg;
   const { znCommand } = require('./zn-command');
-  return msg.replace(/[.\s]+$/, '') + '; run `' + znCommand('unlock') + '`';
+  return trimTrailingSpace(msg, '.') + '; run `' + znCommand('unlock') + '`';
 }
 
 module.exports = { CODES, znError, notImplemented, humanError, messageWithUnlockHint, fsErrorText };

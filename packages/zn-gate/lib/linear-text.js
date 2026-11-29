@@ -87,4 +87,55 @@ function znrulesValue(raw) {
   return null;
 }
 
-module.exports = { LINE_BREAKS, trimTrailing, stripInlineComment, lines, npmAuth, znrulesValue };
+/** s without the characters of `chars` at both ends (was s.replace(/^[<chars>]+|[<chars>]+$/g, '')). */
+function trimBoth(s, chars) {
+  let start = 0;
+  let end = s.length;
+  while (start < end && chars.includes(s[start])) start++;
+  while (end > start && chars.includes(s[end - 1])) end--;
+  return s.slice(start, end);
+}
+
+/** s without the run of whitespace and characters from `extra` at its end (was s.replace(/[<extra>\s]+$/, '')). */
+function trimTrailingSpace(s, extra = '') {
+  let end = s.length;
+  while (end > 0 && (extra.includes(s[end - 1]) || /\s/.test(s[end - 1]))) end--;
+  return s.slice(0, end);
+}
+
+/** w without the brackets and quotes a shell word keeps around it (was w.replace(/^(?:\$\(|[("'`])+|["'`)]+$/g, '')). */
+function trimWordBrackets(w) {
+  let start = 0;
+  for (;;) {
+    if (w.startsWith('$(', start)) start += 2;
+    else if (start < w.length && '("\'`'.includes(w[start])) start++;
+    else break;
+  }
+  let end = w.length;
+  while (end > start && '"\'`)'.includes(w[end - 1])) end--;
+  return w.slice(start, end);
+}
+
+/** s without its trailing run of \n, \r or \t escapes written as two characters (was s.replace(/(?:\\[nrt])+$/, '')). */
+function trimTrailingEscapes(s) {
+  let end = s.length;
+  while (end >= 2 && 'nrt'.includes(s[end - 1]) && s[end - 2] === '\\') end -= 2;
+  return s.slice(0, end);
+}
+
+/** s with every [...] group (no ] inside) replaced by w (was s.replace(/\[[^\]]*\]/g, w)). */
+function replaceBrackets(s, w) {
+  let out = '';
+  let from = 0;
+  for (;;) {
+    const open = s.indexOf('[', from);
+    if (open < 0) break;
+    const close = s.indexOf(']', open + 1);
+    if (close < 0) break;
+    out += s.slice(from, open) + w;
+    from = close + 1;
+  }
+  return out + s.slice(from);
+}
+
+module.exports = { LINE_BREAKS, trimTrailing, trimBoth, trimTrailingSpace, trimWordBrackets, trimTrailingEscapes, replaceBrackets, stripInlineComment, lines, npmAuth, znrulesValue };

@@ -165,7 +165,7 @@ function plainInstallNames(command) {
 
 /* Simple commands of a command line, as arrays of words. Same reading as the destructive-command check. */
 function segmentsOf(cmd) {
-  let rest = String(cmd).replace(/(\d*[<>]+)&(\d+|-)/g, '$1_$2').replace(/&>>?/g, '>').replace(/(^|[\s"'])([A-Za-z]:)\\(?=\s|$)/g, '$1$2/');
+  let rest = String(cmd).replace(/([<>])&(\d+|-)/g, '$1_$2').replace(/&>>?/g, '>').replace(/(^|[\s"'])([A-Za-z]:)\\(?=\s|$)/g, '$1$2/');
   const out = [];
   for (let guard = 0; rest.length && guard < MAX_SEGMENTS; guard++) {
     const scan = scanFirstCommand(rest, false);

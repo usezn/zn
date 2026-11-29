@@ -1,4 +1,5 @@
 'use strict';
+const { trimBoth, trimTrailing, trimWordBrackets, replaceBrackets } = require('../linear-text');
 
 /**
  * Agent-independent policy used by the hook runner.
@@ -30,7 +31,7 @@ const { znCommand, cliName } = require('../zn-command');
 // Version of the policy rules (credential paths, zn home, secret commands,
 // command wrapping). Bump it when a rule changes; see CONTRIBUTING.md.
 const shellVars = require('../shell-vars');
-const POLICY_RULES_VERSION = '2026-11-27.10';
+const POLICY_RULES_VERSION = '2026-11-29.1';
 
 /* ------------------------------ paths ------------------------------ */
 
@@ -407,7 +408,7 @@ function contextOf(opts = {}) {
  */
 /* The protected class of a path relative to a home folder (.zn, the plugin folders and the plugin state), or null. */
 function homeRelClass(rel) {
-  const r = String(rel).replace(/^(?:\.\/)+/, '').replace(/\/+$/, '');
+  const r = trimTrailing(String(rel).replace(/^(?:\.\/)+/, ''), '/');
   if (ci(/^\.zn(\/|$)/).test(r)) return { kind: 'zn_state', reason: 'zn keeps its vault and audit log in ~/.zn' };
   for (const [re, reason] of HOME_PLUGIN_RES) if (ci(re).test(r)) return { kind: 'agent_config', reason };
   return null;
@@ -461,10 +462,10 @@ function classifyResolved(abs, ctx) {
   // A ZN_HOME that moves zn's folder elsewhere. A value that is a home folder or a drive root is not taken: it would
   // protect the whole home folder.
   if (ctx.znHome) {
-    const zh = keyOf(slash(ctx.znHome)).replace(/\/+$/, '');
+    const zh = trimTrailing(keyOf(slash(ctx.znHome)), '/');
     // Only the root of a file system (/, a drive such as C:/, a network share) is refused, so a short folder such as /zn is protected.
-    const fsRoot = keyOf(slash(path.parse(ctx.znHome).root)).replace(/\/+$/, '');
-    const wide = zh === '' || zh === fsRoot || homes.some((x) => x.replace(/\/+$/, '') === zh);
+    const fsRoot = trimTrailing(keyOf(slash(path.parse(ctx.znHome).root)), '/');
+    const wide = zh === '' || zh === fsRoot || homes.some((x) => trimTrailing(x, '/') === zh);
     if (!wide && (s === zh || s.startsWith(zh + '/'))) return { kind: 'zn_state', reason: 'zn keeps its vault and audit log in ZN_HOME' };
   }
   for (const [re, reason] of AGENT_CONFIG_RES) if (ci(re).test(s)) return { kind: 'agent_config', reason };
@@ -1304,10 +1305,10 @@ function intoDirectory(dest, sources, forced, opts) {
     } catch (_) { isDir = false; }
   }
   if (!isDir) return [];
-  const base = dest.replace(/[\\/]+$/, '');
+  const base = trimTrailing(dest, '\\/');
   const landed = [];
   for (const src of sources) {
-    const name = src.replace(/[\\/]+$/, '').split(/[\\/]/).pop();
+    const name = trimTrailing(src, '\\/').split(/[\\/]/).pop();
     if (name && name !== '.' && name !== '..') landed.push(base + '/' + name);
   }
   return landed;
@@ -2175,7 +2176,7 @@ const CMD_WRAPPERS = new Set(['sudo', 'doas', 'env', 'command', 'builtin', 'exec
 const ZN_PKG_RE = /(?:^|[=:\/\\@])zn-gate(?:@[^\s\/\\]*|-\d[^\s\/\\]*\.tgz)?[\/\\]*$/i;
 // An installed zn-gate folder named anywhere in the command (a cd into it, --prefix, -C).
 const ZN_INSTALLED_DIR_RE = /node_modules[\/\\]+zn-gate(?=$|[\/\\\s"'\x60;&|)])/i;
-const bareWord = (w) => w.replace(/^(?:\$\(|[("'\x60])+|["'\x60)]+$/g, '');
+const bareWord = (w) => trimWordBrackets(w);
 
 /* The words of each simple command of the (dequoted) text. */
 function simpleCommands(text) {
@@ -2291,7 +2292,7 @@ function vaultFolder(opts) {
   if (!env.ZN_HOME) return '~/.zn';
   const home = opts.home || os.homedir();
   const zh = path.resolve(env.ZN_HOME);
-  const same = (a, b) => keyOf(slash(a)).replace(/\/+$/, '') === keyOf(slash(b)).replace(/\/+$/, '');
+  const same = (a, b) => trimTrailing(keyOf(slash(a)), '/') === trimTrailing(keyOf(slash(b)), '/');
   if (same(zh, path.parse(zh).root) || same(zh, home)) return '~/.zn';
   const rel = path.relative(home, zh);
   const shown = rel && !rel.startsWith('..') && !path.isAbsolute(rel) ? '~/' + rel.split(path.sep).join('/') : slash(zh);
@@ -2806,7 +2807,7 @@ function heredocConsumer(segment) {
 function writtenFiles(text) {
   const files = new Set();
   const words = text.split(/\s+/).filter(Boolean);
-  const unquote = (w) => w.replace(/^["']+|["']+$/g, '');
+  const unquote = (w) => trimBoth(w, '"\'');
   for (let k = 0; k < words.length; k++) {
     const w = words[k];
     if (w === '>' || w === '>>' || w === '>|') { if (words[k + 1]) { files.add(unquote(words[k + 1])); k++; } continue; }
@@ -2854,7 +2855,7 @@ function runsCodeAfter(text, targets) {
       if (!Object.prototype.hasOwnProperty.call(GIT_WRAPPERS, name)) break;
       k = skipWrapper(words, k, name);
     }
-    if (k < words.length && targets.has(words[k].text.replace(/^["']+|["']+$/g, ''))) return true;
+    if (k < words.length && targets.has(trimBoth(words[k].text, '"\''))) return true;
   }
   return false;
 }
@@ -2934,7 +2935,7 @@ const KEYCHAIN_LIB_USE_RE = /(?:loadStoredKey|resolveApiKey|\b_native\b|CLOUD_SL
 const TEXT_ONLY_GIT = new Set(['commit', 'grep', 'log', 'show']);
 function textOnlyCommand(text) {
   if (/[;&|\n\r`]|\$\(|<\(|>\(/.test(text)) return false;
-  const toks = text.trim().split(/\s+/).map((x) => x.replace(/^['"]+|['"]+$/g, ''));
+  const toks = text.trim().split(/\s+/).map((x) => trimBoth(x, '"\''));
   let i = 0;
   while (i < toks.length && (/^[A-Za-z_][A-Za-z0-9_]*\+?=/.test(toks[i]) || ['env', 'command', 'nohup', 'time'].includes(programBase(toks[i])))) i++;
   const prog = programBase(toks[i]);
@@ -3910,7 +3911,7 @@ function wildSegmentMatches(seg, t) {
 const WILD_GLOB_NAMES = ['.env', '.env.local', '.env.example', '.env.sample', '.env.template', ...['rsa', 'dsa', 'ecdsa', 'ed25519', 'xmss'].flatMap((k) => ['id_' + k, 'id_' + k + '_sk', 'id_' + k + '.pub'])];
 function wildPieceGlobMatches(piece) {
   if (!/[*?[]/.test(piece)) return false;
-  const lits = piece.replace(/\[[^\]]*\]/g, 'x').replace(/[*?]/g, '').length;
+  const lits = replaceBrackets(piece, 'x').replace(/[*?]/g, '').length;
   if (lits < 2) return false;
   let re;
   try { re = globRegExp(piece.replace(/[]/g, '*')); } catch (e) { return true; }
@@ -3946,13 +3947,13 @@ function wildWordProtected(text) {
       if (!WILD_ANY_RE.test(raw)) {
         // A glob in a later segment of a word that carries an expansion still reaches the file: `$PWD/.e*`, `${DIR}/.e*`.
         if (afterMark && /[*?[]/.test(raw)) {
-          const later = raw.toLowerCase().replace(/^["']+|["']+$/g, '');
+          const later = trimBoth(raw.toLowerCase(), '"\'');
           if (!WILD_SAFE_END_RE.test(later) && wildPieceGlobMatches(later)) return true;
         }
         continue;
       }
       afterMark = true;
-      const seg = raw.toLowerCase().replace(/^["']+|["']+$/g, '');
+      const seg = trimBoth(raw.toLowerCase(), '"\'');
       if (seg.length > WILD_SEGMENT_MAX) return true;   // too long to follow: refused, not checked in part
       if (wildSegmentProtected(seg)) return true;
     }
@@ -4123,17 +4124,17 @@ function substitutionPrints(body, echoEscapes = false) {
   } else if (prog === 'basename' || prog === 'dirname') {
     const a = args[0] === '--' ? args.slice(1) : args;
     if (!a.length || a.length > (prog === 'basename' ? 2 : 1) || a.some((x) => x[0] === '-' && x !== '-')) return null;
-    const p = a[0].replace(/\/+$/, '');
+    const p = trimTrailing(a[0], '/');
     if (prog === 'basename') {
       out = p === '' ? (a[0] === '' ? '' : '/') : p.slice(p.lastIndexOf('/') + 1);
       if (a[1] && out.length > a[1].length && out.endsWith(a[1])) out = out.slice(0, -a[1].length);
     } else {
       const cut = p.lastIndexOf('/');
-      out = cut < 0 ? (a[0] === '' ? '' : '.') : cut === 0 ? '/' : p.slice(0, cut).replace(/\/+$/, '') || '/';
+      out = cut < 0 ? (a[0] === '' ? '' : '.') : cut === 0 ? '/' : trimTrailing(p.slice(0, cut), '/') || '/';
     }
   }
   if (out === null || out.length > SUBST_OUT_MAX) return null;
-  return out.replace(/\n+$/, '');
+  return trimTrailing(out, '\n');
 }
 // Calls fn(body) for each $( ) and backtick substitution outside single quotes (at most SUBST_WORK_MAX); a string it returns replaces the
 // whole substitution, null keeps it. Nested substitutions stay inside their outer one. When one more substitution follows the last one

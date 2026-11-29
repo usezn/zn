@@ -8,10 +8,10 @@ const { envFlag } = require('./env-flag');
 
 /**
  * zn deterministic rules engine - SINGLE SOURCE OF TRUTH.
- * RULES_VERSION: 2026-11-28.2
+ * RULES_VERSION: 2026-11-29.1
  */
 
-const RULES_VERSION = '2026-11-28.2';
+const RULES_VERSION = '2026-11-29.1';
 
 // Word boundaries are written as explicit ASCII lookarounds, not \b: JavaScript's
 // \b is ASCII-only without the u flag, while Python's is Unicode. A letter such
@@ -464,7 +464,7 @@ function dropCmdCarets(text) {
 // %NAME% of a variable the same text sets (set X=.env) is replaced by its value; every other % unit is taken out, as its value is unknown.
 function expandCmdPercent(text) {
   const vars = new Map();
-  for (const m of text.matchAll(CMD_SET_RE)) vars.set(m[1].toLowerCase(), m[2].replace(/\s+$/, ''));
+  for (const m of text.matchAll(CMD_SET_RE)) vars.set(m[1].toLowerCase(), m[2].trimEnd());
   const known = vars.size ? text.replace(CMD_NAMED_PERCENT_RE, (all, name) => (vars.has(name.toLowerCase()) ? vars.get(name.toLowerCase()) : all)) : text;
   return known.replace(CMD_PERCENT_UNIT_RE, (unit) => (/^%(?:userprofile|homepath|homedrive|home|cd)%$/i.test(unit) ? unit : ''));
 }

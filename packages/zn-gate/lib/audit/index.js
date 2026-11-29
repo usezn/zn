@@ -12,7 +12,7 @@
  */
 
 const fs = require('fs');
-const { LINE_BREAKS } = require('../linear-text');
+const { LINE_BREAKS, trimTrailing } = require('../linear-text');
 const os = require('os');
 const path = require('path');
 const { parseJsonc, parseToml } = require('./parse');
@@ -1528,7 +1528,7 @@ function claudeImports(text) {
     const re = /(?:^|\s)@((?:\.{0,2}\/|~\/|[A-Za-z0-9_.-])[^\s`'"<>()]*)/g;
     let m;
     while ((m = re.exec(plain))) {
-      const target = m[1].replace(/[.,;:!?]+$/, '');
+      const target = trimTrailing(m[1], '.,;:!?');
       if (target && !/^[^/]*@/.test(target) && /[./]/.test(target)) out.push(target);
     }
   }

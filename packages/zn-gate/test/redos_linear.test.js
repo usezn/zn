@@ -178,3 +178,83 @@ test('the Codex hook denies a patch over 100 KB with a clear message', async () 
   assert.match(decision.message, /too long for zn to check/);
   assert.ok(Date.now() - t0 < budget(2000));
 });
+
+const { assertLinear } = require('./helpers/time_ratio');
+
+// ---- Worst-case sweep (every regex measured on long repetitive input): the fixes it led to ----
+
+const linearText = require('../lib/linear-text');
+
+test('the quote, bracket and escape trimmers match the regexes they replaced', () => {
+  const pieces = ['"', "'", '`', '(', ')', '$(', '$', ' ', 'a', '[', ']', '\\', 'n', 'r', 't', '\n', '/', '.', ' '];
+  for (const s of randomStrings(pieces, 20000, 12)) {
+    assert.equal(linearText.trimBoth(s, '"\''), s.replace(/^["']+|["']+$/g, ''), JSON.stringify(s));
+    assert.equal(linearText.trimBoth(s, '_'), s.replace(/^_+|_+$/g, ''), JSON.stringify(s));
+    assert.equal(linearText.trimWordBrackets(s), s.replace(/^(?:\$\(|[("'\x60])+|["'\x60)]+$/g, ''), JSON.stringify(s));
+    assert.equal(linearText.trimTrailingEscapes(s), s.replace(/(?:\\[nrt])+$/, ''), JSON.stringify(s));
+    assert.equal(linearText.trimTrailingSpace(s, '.'), s.replace(/[.\s]+$/, ''), JSON.stringify(s));
+    assert.equal(linearText.trimTrailingSpace(s), s.replace(/\s+$/, ''), JSON.stringify(s));
+    assert.equal(s.trimEnd(), s.replace(/\s+$/, ''), JSON.stringify(s));
+    assert.equal(linearText.replaceBrackets(s, 'x'), s.replace(/\[[^\]]*\]/g, 'x'), JSON.stringify(s));
+    assert.equal(linearText.trimTrailing(s, '/'), s.replace(/\/+$/, ''), JSON.stringify(s));
+    assert.equal(linearText.trimTrailing(s, '.,;:!?'), s.replace(/[.,;:!?]+$/, ''), JSON.stringify(s));
+    assert.equal(linearText.trimTrailing(s, '\n'), s.replace(/\n+$/, ''), JSON.stringify(s));
+  }
+});
+
+test('the stderr-redirect rewrite and the Windows argument quoting match the regexes they replaced', () => {
+  const { cmdQuote } = require('../lib/broker/run');
+  const pieces = ['<', '>', '&', '0', '1', '2', '-', ' ', 'a', '"', '\\', '>>'];
+  for (const s of randomStrings(pieces, 20000, 12)) {
+    assert.equal(s.replace(/([<>])&(\d+|-)/g, '$1_$2'), s.replace(/(\d*[<>]+)&(\d+|-)/g, '$1_$2'), JSON.stringify(s));
+    const old = '"' + s.replace(/(\\*)"/g, '$1$1""').replace(/(\\*)$/, '$1$1') + '"';
+    assert.equal(cmdQuote(s), old, JSON.stringify(s));
+  }
+});
+
+test('the registry readers see the same lines as before with the line-start whitespace narrowed', () => {
+  const neu = /^[^\S\n\r\u2028\u2029]*(?:@[\w.-]+:)?registry\s*=\s*["']?([^\s"']+)/gim;
+  const old = /^\s*(?:@[\w.-]+:)?registry\s*=\s*["']?([^\s"']+)/gim;
+  const pieces = ['registry', '@s:', '=', ' ', '\t', '\n', '\r', '\u2028', ' ', 'https://x.example/', 'a', '"', '#'];
+  for (const s of randomStrings(pieces, 20000, 12)) {
+    assert.deepEqual([...s.matchAll(neu)].map((m) => m[1]), [...s.matchAll(old)].map((m) => m[1]), JSON.stringify(s));
+  }
+});
+
+test('worst-case inputs: the trimmers, the redirect rewrite and the hook entry points stay linear', () => {
+  const { cmdQuote } = require('../lib/broker/run');
+  const destructive = require('../lib/destructive');
+  const policy = require('../lib/hooks/policy');
+  const cases = {
+    'trimBoth on quotes': (n) => linearText.trimBoth('"'.repeat(n) + 'x', '"\''),
+    'trimWordBrackets on quotes': (n) => linearText.trimWordBrackets('x' + '"'.repeat(n) + '!'),
+    'trimTrailingSpace on spaces': (n) => linearText.trimTrailingSpace('x' + ' '.repeat(n) + 'y'),
+    'trimTrailingEscapes on backslashes': (n) => linearText.trimTrailingEscapes('\\'.repeat(n) + 'x'),
+    'replaceBrackets on opening brackets': (n) => linearText.replaceBrackets('['.repeat(n)),
+    'cmdQuote on backslashes': (n) => cmdQuote('\\'.repeat(n) + 'x'),
+    'checkCommand on zeros': (n) => destructive.checkCommand('0'.repeat(n)),
+    'checkCommand on angle brackets': (n) => destructive.checkCommand('<'.repeat(n)),
+    'bashDenial on zeros': (n) => policy.bashDenial('0'.repeat(n), {}),
+    'bashDenial on quotes': (n) => policy.bashDenial('"'.repeat(n), {}),
+    'bashDenial on slashes': (n) => policy.bashDenial('/'.repeat(n), {}),
+    'bashDenial on backslashes': (n) => policy.bashDenial('\\'.repeat(n), {}),
+  };
+  for (const [label, fn] of Object.entries(cases)) assertLinear(fn, (k) => k, 90 * 1024, label);
+});
+
+test('a project .npmrc of blank lines is read in linear time', (t) => {
+  const fs = require('fs');
+  const path = require('path');
+  const { tempDir } = require('./helpers/tmp');
+  const { privateRegistry } = require('../lib/package-registry');
+  const dir = tempDir(t, 'zn-npmrc-');
+  const read = (text) => {
+    fs.writeFileSync(path.join(dir, '.npmrc'), text);
+    return privateRegistry('npm', { env: {}, cwd: dir, home: dir });
+  };
+  const blanks = (n) => '\n'.repeat(n);
+  assertLinear((text) => read(text), (k) => blanks(k), 1024 * 1024, 'blank lines');
+  assertLinear((text) => read(text), (k) => ' \n'.repeat(k / 2) + 'x', 1024 * 1024, 'space lines');
+  assert.equal(read(blanks(1000) + '  registry=https://registry.example.invalid/\n'), true, 'a private registry after blank lines is still found');
+  assert.equal(read(blanks(1000) + 'save-exact=true\n'), false);
+});

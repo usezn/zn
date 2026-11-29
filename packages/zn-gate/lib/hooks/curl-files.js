@@ -1,4 +1,5 @@
 'use strict';
+const { trimBoth, trimTrailing, trimTrailingEscapes } = require('../linear-text');
 /*
  * The curl checks of the pre-tool hook: which files a curl command sends (@file values, -T uploads, -K configuration
  * files, ~/.curlrc) and which files or folders a word may name through an @file reference or a curl option. policy.js
@@ -39,7 +40,7 @@ function programOfGroup(group) {
    substitution, or a value built at run time. Its options (upload-file, data @file) could send any file, so the
    command is refused whatever the configuration holds (fail closed by structure, not by listing spellings). */
 function curlConfigUnreadable(v) {
-  const t = String(v).replace(/^["']+|["']+$/g, '');
+  const t = trimBoth(String(v), '"\'');
   return t === '' || t === '-' || /^\/dev\/(?:stdin|fd\/)|^\/proc\/(?:self|\d+)\/fd\//.test(t) || t.startsWith('<(') ||
     t.startsWith('>(') || /[$`]/.test(t);
 }
@@ -65,7 +66,7 @@ function curlBaseDirs(opts) {
 }
 
 function curlConfigFile(v, opts, depth = 0) {
-  const t = String(v).replace(/^["']+|["']+$/g, '');
+  const t = trimBoth(String(v), '"\'');
   if (curlConfigUnreadable(t) || /^~[+-]?[1-9]/.test(t)) return { refuse: true };
   const home = opts.home || os.homedir();
   const exp = expandHome(t, home);
@@ -530,7 +531,7 @@ function pathsNamedElsewhere(readings, paths, opts) {
       if (w.curlCfgValue) continue;
       if (CD_CMDS.has(bareHead(w.head).toLowerCase())) continue;
       if (receivers.has(w)) return NAMED_THROUGH_EXPANSION;
-      const t = String(w.text).replace(/^["']+|["']+$/g, '');
+      const t = trimBoth(String(w.text), '"\'');
       if (!t || /^[a-z][a-z0-9+.-]*:\/\//i.test(t)) continue;
       // A bare / is what a destination built from an expansion becomes in the readings that drop the expansion; that
       // destination was judged above (receivers), and the root folder itself holds no project configuration.
@@ -631,7 +632,7 @@ function curlDefaultConfigPlaces(opts, curlProgram) {
 /* The folder of the curl program a command runs: the folder of a path, or the first PATH folder holding curl or
    curl.exe. null when it cannot be found. */
 function curlExecutableDir(env, cwd, program) {
-  const word = program ? String(program).replace(/^["']+|["']+$/g, '') : '';
+  const word = program ? trimBoth(String(program), '"\'') : '';
   if (/[\/]/.test(word) && !/[$`]/.test(word)) return path.dirname(path.resolve(cwd, word));
   const sepRe = process.platform === 'win32' ? /;/ : /:/;
   for (const d of String(env.PATH || env.Path || '').split(sepRe)) {
@@ -645,7 +646,7 @@ function curlExecutableDir(env, cwd, program) {
 
 /* A small file read for a curl --variable name@file: its content, or null when zn cannot read it. */
 function curlVariableFile(f, opts) {
-  const t = String(f).replace(/^["']+|["']+$/g, '');
+  const t = trimBoth(String(f), '"\'');
   if (!t || t === '-' || /[$`]/.test(t) || /^~[+-]?[1-9]/.test(t)) return null;
   const exp = expandHome(t, opts.home || os.homedir());
   if (!path.isAbsolute(exp) && opts.cdBases && opts.cdBases.moved) return null;
@@ -862,7 +863,7 @@ function atFilesOf(text) {
       const semi = v.indexOf(';');
       if (semi >= 0) v = v.slice(0, semi);
     }
-    v = v.replace(/(?:\\[nrt])+$/, '').replace(/["']+$/, '');
+    v = trimTrailing(trimTrailingEscapes(v), '"\'');
     if (v && v !== '-') out.push(v);
   };
   const list = (raw) => { for (const part of String(raw).split(',')) push(part); };
@@ -926,7 +927,7 @@ function decodeEscapes(text) {
 function uploadNamesOf(text) {
   const pieces = String(text).trim().split(/\s+/);
   const out = [];
-  const clean = (v) => String(v).replace(/^["']+/, '').replace(/(?:\\[nrt])+$/, '').replace(/["']+$/, '');
+  const clean = (v) => trimTrailing(trimTrailingEscapes(String(v).replace(/^["']+/, '')), '"\'');
   for (let i = 0; i < pieces.length; i++) {
     const m = /^["']?(?:--upload-file|upload-file|-[A-Za-z0-9#:]*?T)(?:[=:])?(.*)$/.exec(pieces[i]);
     if (!m) continue;

@@ -392,5 +392,25 @@ class TestInterpreterOptionWord(unittest.TestCase):
                 self.assertEqual(check_command(cmd).rule, 'destructive:pipe_to_shell', f'{interp} {n}')
 
 
+class TestSweepFixes(unittest.TestCase):
+    """Found by measuring every regex on long repetitive input: the redirect rewrite and the trailing-space trim."""
+
+    def test_redirect_rewrite_and_trailing_space_trim_match_the_old_regexes(self):
+        import random
+        import re
+        rnd = random.Random(7)
+        pieces = ['<', '>', '&', '0', '1', '2', '-', ' ', 'a', '"', '\\', '>>', '\n', '\t', ' ', ' ']
+        for _ in range(20000):
+            s = ''.join(rnd.choice(pieces) for _ in range(rnd.randint(0, 12)))
+            self.assertEqual(re.sub(r'([<>])&(\d+|-)', r'\1_\2', s, flags=re.ASCII),
+                             re.sub(r'(\d*[<>]+)&(\d+|-)', r'\1_\2', s, flags=re.ASCII), repr(s))
+            self.assertEqual(s.rstrip(), re.sub(r'\s+$', '', s), repr(s))
+
+    def test_check_command_stays_linear_on_digits_and_angle_brackets(self):
+        from zn_gate.destructive import check_command
+        for unit in ('0', '<', '>'):
+            assert_linear(check_command, lambda k, unit=unit: unit * k, 90 * 1024, f'check_command on {unit!r}')
+
+
 if __name__ == '__main__':
     unittest.main()

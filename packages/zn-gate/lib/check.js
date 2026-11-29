@@ -1,4 +1,5 @@
 'use strict';
+const { trimTrailingSpace } = require('./linear-text');
 
 /**
  * zn-gate check: shows, safely, that the zn hooks installed for each agent
@@ -774,7 +775,7 @@ function oneLine(s, n) {
 
 /* A sentence without its final full stop, to quote it inside another one. */
 function bare(s) {
-  return String(s || '').replace(/[\s.]+$/, '');
+  return trimTrailingSpace(String(s || ''), '.');
 }
 
 const RULES_FIX = 'install zn-gate again: run `npm install -g zn-gate` in your own terminal, then run `zn-gate check` again';

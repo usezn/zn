@@ -1,4 +1,5 @@
 'use strict';
+const { trimTrailingSpace } = require('./linear-text');
 /**
  * The error and refusal messages people read at the terminal, in one place.
  *
@@ -252,7 +253,7 @@ const DISCONNECT_UNLOCK_FIRST = (cmd) => 'Could not read the saved key from the 
 
 /* The vault could not be removed from: say it once, with the unlock step only when the detail does not already give it. */
 function disconnectVaultNotRemoved(detail, unlockCmd, retryCmd) {
-  const d = String(detail || 'unknown error').replace(/[.\s]+$/, '');
+  const d = trimTrailingSpace(String(detail || 'unknown error'), '.');
   return 'Could not remove the saved key from the zn vault: ' + d + '. ' +
     (/unlock/i.test(d) ? '' : 'Unlock the vault with `' + unlockCmd + '`. ') + 'Then run `' + retryCmd + '` again.';
 }

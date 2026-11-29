@@ -309,7 +309,7 @@ function uvConfigPrivate(text, isPyproject) {
     if (!line || line[0] === '#') continue;
     const head = /^\[\[?\s*([^\]]*?)\s*\]\]?/.exec(line);
     if (head) {
-      section = head[1].replace(/\s*\.\s*/g, '.').replace(/["']/g, '');
+      section = head[1].split('.').map((x) => x.trim()).join('.').replace(/["']/g, '');
       continue;
     }
     if (section === null) continue;
@@ -357,14 +357,14 @@ function privateRegistry(eco, opts = {}) {
       const text = extra + '\n' + readSmall(path.join(dir, '.pnpmrc')) + '\n' + readSmall(path.join(dir, 'pnpm-workspace.yaml')) + '\n' + readSmall(path.join(dir, '.npmrc')) + '\n' + readSmall(path.join(dir, '.yarnrc.yml')) + '\n' + readSmall(path.join(dir, '.yarnrc')) + '\n'
         + readSmall(path.join(dir, 'bunfig.toml')) + '\n' + readSmall(path.join(dir, '.bunfig.toml')) + '\n'
         + (env.NPM_CONFIG_USERCONFIG || env.npm_config_userconfig ? readSmall(env.NPM_CONFIG_USERCONFIG || env.npm_config_userconfig) : '');
-      for (const m of text.matchAll(/^\s*(?:@[\w.-]+:)?registry\s*=\s*["']?([^\s"']+)/gim)) if (!NPM_HOST_OK.test(m[1])) return true;
+      for (const m of text.matchAll(/^[^\S\n\r\u2028\u2029]*(?:@[\w.-]+:)?registry\s*=\s*["']?([^\s"']+)/gim)) if (!NPM_HOST_OK.test(m[1])) return true;
       // yarn v1: registry "https://..."
-      for (const m of text.matchAll(/^\s*"?(?:@[\w.-]+:)?registry"?\s+"?(https?:[^\s"]+)/gim)) if (!NPM_HOST_OK.test(m[1])) return true;
+      for (const m of text.matchAll(/^[^\S\n\r\u2028\u2029]*"?(?:@[\w.-]+:)?registry"?\s+"?(https?:[^\s"]+)/gim)) if (!NPM_HOST_OK.test(m[1])) return true;
       // pnpm-workspace.yaml: registry: https://... or a registries: map
-      for (const m of text.matchAll(/^\s*["']?(?:@[\w.-]+:)?registry["']?\s*:\s*["']?(https?:[^\s"']+)/gim)) if (!NPM_HOST_OK.test(m[1])) return true;
-      if (/^\s*registries\s*:/m.test(text)) return true;
-      for (const m of text.matchAll(/^\s*npmRegistryServer\s*:\s*(\S+)/gim)) if (!NPM_HOST_OK.test(m[1].replace(/['"]/g, ''))) return true;
-      if (/^\s*(?:npmScopes|npmRegistries)\s*:/m.test(text)) return true;
+      for (const m of text.matchAll(/^[^\S\n\r\u2028\u2029]*["']?(?:@[\w.-]+:)?registry["']?\s*:\s*["']?(https?:[^\s"']+)/gim)) if (!NPM_HOST_OK.test(m[1])) return true;
+      if (/^[^\S\n\r\u2028\u2029]*registries\s*:/m.test(text)) return true;
+      for (const m of text.matchAll(/^[^\S\n\r\u2028\u2029]*npmRegistryServer\s*:\s*(\S+)/gim)) if (!NPM_HOST_OK.test(m[1].replace(/['"]/g, ''))) return true;
+      if (/^[^\S\n\r\u2028\u2029]*(?:npmScopes|npmRegistries)\s*:/m.test(text)) return true;
     }
     return false;
   }
@@ -389,13 +389,13 @@ function privateRegistry(eco, opts = {}) {
   if (programData) files.push(path.join(programData, 'pip', 'pip.ini'), path.join(programData, 'uv', 'uv.toml'));
   for (const f of files) {
     const text = readSmall(f);
-    if (/^\s*(?:index-url|extra-index-url|find-links|default-index|index)\b/im.test(text)) return true;
+    if (/^[^\S\n\r\u2028\u2029]*(?:index-url|extra-index-url|find-links|default-index|index)\b/im.test(text)) return true;
     if ((path.basename(f).toLowerCase() === 'uv.toml' || f === env.UV_CONFIG_FILE) && uvConfigPrivate(text, false)) return true;
   }
   for (const dir of projectDirList) {
     const pyproject = readSmall(path.join(dir, 'pyproject.toml'));
     // Union of the table reader (uv, poetry and pdm sources) and the bare keys anywhere in the file: fail closed.
-    if (uvConfigPrivate(pyproject, true) || /^\s*(?:index-url|extra-index-url|find-links)\s*=/m.test(pyproject)) return true;
+    if (uvConfigPrivate(pyproject, true) || /^[^\S\n\r\u2028\u2029]*(?:index-url|extra-index-url|find-links)\s*=/m.test(pyproject)) return true;
   }
   return false;
 }

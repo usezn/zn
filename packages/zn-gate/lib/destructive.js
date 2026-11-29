@@ -28,7 +28,7 @@
  * so quotes and escapes read the same as in the rest of the policy.
  */
 
-const COMMAND_RULES_VERSION = '2026-11-27.2';
+const COMMAND_RULES_VERSION = '2026-11-29.1';
 
 const REASONS = {
   rm_root_home: 'it deletes the home folder, the filesystem root or a system folder, recursively',
@@ -131,7 +131,7 @@ function segmentsOf(cmd, posix = false) {
   const { scanFirstCommand } = policyModule();
   // 2>&1 and &> are redirections, not the control operator &.
   // A drive root C:\ before a space is a path, not an escaped space.
-  let rest = String(cmd).replace(/(\d*[<>]+)&(\d+|-)/g, '$1_$2').replace(/&>>?/g, '>').replace(/(^|[\s"'])([A-Za-z]:)\\(?=\s|$)/g, '$1$2/');
+  let rest = String(cmd).replace(/([<>])&(\d+|-)/g, '$1_$2').replace(/&>>?/g, '>').replace(/(^|[\s"'])([A-Za-z]:)\\(?=\s|$)/g, '$1$2/');
   const out = [];
   let guard = 0;
   for (; rest.length && guard < MAX_SEGMENTS; guard++) {
@@ -212,7 +212,7 @@ function folderWalk(f, path) {
 
 /* The folder an anchored word names (absolute, drive, home or variable). */
 function folderOf(word) {
-  const t = String(word).replace(/\s+$/, '').replace(/\\/g, '/').replace(/\/{2,}/g, '/');
+  const t = String(word).trimEnd().replace(/\\/g, '/').replace(/\/{2,}/g, '/');
   const drive = /^[A-Za-z]:(?:\/|$)/.exec(t);
   if (t.startsWith('/')) return folderWalk(folderRoot('root', '/'), t.slice(1));
   if (drive) return folderWalk(folderRoot('drive', t.slice(0, 2) + '/'), t.slice(drive[0].length));
@@ -253,7 +253,7 @@ function cdTarget(args, cwd) {
 /* A relative folder word followed from the folder `cwd` (null = unknown). */
 function folderRel(cwd, w) {
   if (cwd === null || cwd === undefined) return null;
-  return folderWalk(cwd, String(w).replace(/\s+$/, '').replace(/\\/g, '/'));
+  return folderWalk(cwd, String(w).trimEnd().replace(/\\/g, '/'));
 }
 
 /* A word read from the folder `cwd`: relative words are joined to it, anchored words are kept. Only as many trailing

@@ -169,8 +169,19 @@ function systemCmdExe() {
 
 // Double a run of backslashes that comes right before a double quote or the closing quote, so a program that
 // reads its command line with the MSVCRT rules (nearly all of them) does not take `\"` for an escaped quote.
+function doubleBackslashes(s) {
+  let out = '';
+  let run = 0;
+  for (const ch of s) {
+    if (ch === '\\') { run++; continue; }
+    out += ch === '"' ? '\\'.repeat(run * 2) + '""' : '\\'.repeat(run) + ch;
+    run = 0;
+  }
+  return out + '\\'.repeat(run * 2);
+}
+
 function cmdQuote(arg) {
-  return '"' + String(arg).replace(/(\\*)"/g, '$1$1""').replace(/(\\*)$/, '$1$1') + '"';
+  return '"' + doubleBackslashes(String(arg)) + '"';
 }
 
 /*
