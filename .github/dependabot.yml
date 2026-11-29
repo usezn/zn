@@ -143,3 +143,55 @@ updates:
     groups:
       lint-tooling:
         patterns: ["*"]
+
+  - package-ecosystem: npm
+    directory: "/.github/npm-cli"
+    target-branch: next
+    schedule:
+      interval: weekly
+    # Security updates only. release.yml installs this pinned npm CLI to publish
+    # with trusted publishing; an npm bump is taken on purpose, with a release.
+    open-pull-requests-limit: 0
+
+  - package-ecosystem: npm
+    directories:
+      - "/examples/langchain-js"
+      - "/examples/mastra-agent"
+      - "/examples/openai-agents-js"
+      - "/examples/vercel-ai-sdk"
+    target-branch: next
+    schedule:
+      interval: weekly
+    # Security updates only. The examples pin exact versions, including the
+    # released zn-gate, so version bumps stay deliberate.
+    open-pull-requests-limit: 0
+
+  - package-ecosystem: pip
+    directories:
+      - "/examples/ag2-agent"
+      - "/examples/crewai-agent"
+      - "/examples/dspy-agent"
+      - "/examples/google-adk-agent"
+      - "/examples/haystack-agent"
+      - "/examples/llamaindex-agent"
+      - "/examples/openai-agents-sdk"
+      - "/examples/pydantic-ai-agent"
+      - "/examples/semantic-kernel-agent"
+      - "/examples/smolagents-agent"
+    target-branch: next
+    schedule:
+      interval: weekly
+    # Security updates only, same reason as the npm examples above.
+    open-pull-requests-limit: 0
+
+  - package-ecosystem: cargo
+    directory: "/tools/hook-launcher"
+    target-branch: next
+    schedule:
+      interval: weekly
+    # Security updates only; the launcher has its own Cargo.lock and changes
+    # with the hook release.
+    open-pull-requests-limit: 0
+
+  # Deliberately not listed: go/go.mod (no dependencies, standard library only)
+  # and tools/paste-shim/Cargo.toml (local stand-in crate, not published).
