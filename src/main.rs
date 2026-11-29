@@ -22,7 +22,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::io::{self, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::broadcast;
-use tower_governor::governor::GovernorConfigBuilder;
 use tower_governor::GovernorLayer;
 use tower_http::cors::{AllowOrigin, CorsLayer};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, Registry};
@@ -707,16 +706,10 @@ async fn start_proxy(args: Args) -> Result<()> {
     let api_state = state.clone();
 
     // Built before the task starts so a bad value is a normal startup error.
-    let rate_limit = api_state.config.security.rate_limit_per_minute;
-    let governor_conf = GovernorConfigBuilder::default()
-        .per_second(1)
-        .burst_size(rate_limit)
-        .finish()
-        .ok_or_else(|| {
-            anyhow::anyhow!(
-                "security.rate_limit_per_minute is {rate_limit}, but the rate limiter needs a value of at least 1"
-            )
-        })?;
+    let governor_conf = zn::rate_limit::build(
+        api_state.config.security.rate_limit_enabled,
+        api_state.config.security.rate_limit_per_minute,
+    )?;
 
     // Bound before the task starts, so a port that is taken stops the gateway
     // with a clear message instead of leaving it running without an API.
@@ -729,8 +722,6 @@ async fn start_proxy(args: Args) -> Result<()> {
         let allowed_origins = api_state.config.security.allowed_origins.clone();
         let cors = build_cors_layer(&allowed_origins);
         let serve_limits = zn::http_limits::ServeLimits::from_server(&api_state.config.server);
-
-        let governor_layer = GovernorLayer::new(std::sync::Arc::new(governor_conf));
 
         let auth_config = Arc::new(
             AuthConfig::new(
@@ -771,10 +762,13 @@ async fn start_proxy(args: Args) -> Result<()> {
             .route("/mcp/ws", get(mcp_ws_handler))
             .route("/metrics", get(metrics_handler))
             .layer(middleware::from_fn(api_key_auth))
-            .layer(Extension(auth_config))
-            .layer(governor_layer)
-            .layer(cors)
-            .with_state(api_state);
+            .layer(Extension(auth_config));
+        // Per-IP limiter, before authentication; skipped when security.rate_limit_enabled is false.
+        let app = match governor_conf {
+            Some(conf) => app.layer(GovernorLayer::new(std::sync::Arc::new(conf))),
+            None => app,
+        };
+        let app = app.layer(cors).with_state(api_state);
 
         log::info(format!("🛰️ Management API listening on {}", addr)).ok();
         // Header and body timeouts, a connection cap that keeps room for served clients, and a
