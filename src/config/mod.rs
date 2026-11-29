@@ -184,11 +184,11 @@ pub struct SecurityConfig {
     #[serde(default)]
     pub allowed_origins: Vec<String>,
 
-    /// Enable rate limiting
+    /// Enable the per-IP request rate limiter of the management API
     #[serde(default = "default_true")]
     pub rate_limit_enabled: bool,
 
-    /// Maximum requests per minute per client
+    /// Requests per minute per client IP address: sets the burst and the refill rate
     #[serde(default = "default_rate_limit")]
     pub rate_limit_per_minute: u32,
 

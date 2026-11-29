@@ -22,7 +22,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::io::{self, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::broadcast;
-use tower_governor::governor::GovernorConfigBuilder;
 use tower_governor::GovernorLayer;
 use tower_http::cors::{AllowOrigin, CorsLayer};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, Registry};
@@ -373,6 +372,19 @@ fn resolve_api_key_sources(
 }
 
 /// The startup error for a Management API address that cannot be bound.
+/// `host:port` for the listener. An IPv6 literal (`::1`, `::`) has to be
+/// bracketed, or `::1:9090` is read as a bad address and the gateway does not
+/// start. A host that is already bracketed, or is a name or an IPv4 address,
+/// is used as it is.
+fn listen_addr(host: &str, port: u16) -> String {
+    let host = host.trim();
+    if host.parse::<std::net::Ipv6Addr>().is_ok() {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    }
+}
+
 fn bind_error(addr: &str, port: u16, e: &std::io::Error) -> anyhow::Error {
     if e.kind() == std::io::ErrorKind::AddrInUse {
         anyhow!(
@@ -435,15 +447,9 @@ async fn start_proxy(args: Args) -> Result<()> {
 
     // Initial load of all policies from configured directory
     let policy_dir = &zn_config.engine.policy_dir;
-    let mut policy_load_error: Option<anyhow::Error> = None;
-    if let Err(e) = engine.load_all_policies(policy_dir) {
-        if engine.policy_enforcement_configured() {
-            // A signing key or allowed hashes were set: running without those policies would allow
-            // everything they were meant to check, so zn does not start.
-            return Err(anyhow!("zn did not start. {e}. Fix or remove the policy files, or remove engine.signing_public_key and engine.allowed_policy_hashes (ZN_SIGNING_PUBLIC_KEY, ZN_POLICY_HASHES) if you do not use signed policies."));
-        }
-        log::warning(zn::user_errors::policy_folder_problem(policy_dir, &e))?;
-        policy_load_error = Some(e);
+    let policy_load_error = load_policies_or_refuse(&engine, policy_dir)?;
+    if let Some(e) = &policy_load_error {
+        log::warning(zn::user_errors::policy_folder_problem(policy_dir, e))?;
     } else {
         log::success(format!(
             "Loaded {} initial security policies",
@@ -700,20 +706,14 @@ async fn start_proxy(args: Args) -> Result<()> {
     let api_state = state.clone();
 
     // Built before the task starts so a bad value is a normal startup error.
-    let rate_limit = api_state.config.security.rate_limit_per_minute;
-    let governor_conf = GovernorConfigBuilder::default()
-        .per_second(1)
-        .burst_size(rate_limit)
-        .finish()
-        .ok_or_else(|| {
-            anyhow::anyhow!(
-                "security.rate_limit_per_minute is {rate_limit}, but the rate limiter needs a value of at least 1"
-            )
-        })?;
+    let governor_conf = zn::rate_limit::build(
+        api_state.config.security.rate_limit_enabled,
+        api_state.config.security.rate_limit_per_minute,
+    )?;
 
     // Bound before the task starts, so a port that is taken stops the gateway
     // with a clear message instead of leaving it running without an API.
-    let addr = format!("{}:{}", bind_address, port);
+    let addr = listen_addr(&bind_address, port);
     let listener = tokio::net::TcpListener::bind(&addr)
         .await
         .map_err(|e| bind_error(&addr, port, &e))?;
@@ -722,8 +722,6 @@ async fn start_proxy(args: Args) -> Result<()> {
         let allowed_origins = api_state.config.security.allowed_origins.clone();
         let cors = build_cors_layer(&allowed_origins);
         let serve_limits = zn::http_limits::ServeLimits::from_server(&api_state.config.server);
-
-        let governor_layer = GovernorLayer::new(std::sync::Arc::new(governor_conf));
 
         let auth_config = Arc::new(
             AuthConfig::new(
@@ -764,10 +762,13 @@ async fn start_proxy(args: Args) -> Result<()> {
             .route("/mcp/ws", get(mcp_ws_handler))
             .route("/metrics", get(metrics_handler))
             .layer(middleware::from_fn(api_key_auth))
-            .layer(Extension(auth_config))
-            .layer(governor_layer)
-            .layer(cors)
-            .with_state(api_state);
+            .layer(Extension(auth_config));
+        // Per-IP limiter, before authentication; skipped when security.rate_limit_enabled is false.
+        let app = match governor_conf {
+            Some(conf) => app.layer(GovernorLayer::new(std::sync::Arc::new(conf))),
+            None => app,
+        };
+        let app = app.layer(cors).with_state(api_state);
 
         log::info(format!("🛰️ Management API listening on {}", addr)).ok();
         // Header and body timeouts, a connection cap that keeps room for served clients, and a
@@ -841,13 +842,28 @@ fn failed_closed(verdict: &serde_json::Value) -> bool {
         && verdict.get("degraded").is_some()
 }
 
+/// Load the policies from `policy_dir`. When policy enforcement is configured (a signing key or allowed
+/// hashes) and they do not load, this is an error: running without them would allow everything they were
+/// meant to check, so every command that loads policies refuses to start. Without enforcement a problem
+/// is returned for the caller to report, and `Ok(None)` means they loaded.
+fn load_policies_or_refuse(engine: &ZnEngine, policy_dir: &str) -> Result<Option<anyhow::Error>> {
+    match engine.load_all_policies(policy_dir) {
+        Ok(()) => Ok(None),
+        Err(e) if engine.policy_enforcement_configured() => Err(anyhow!("zn did not start. {e}. Fix or remove the policy files, or remove engine.signing_public_key and engine.allowed_policy_hashes (ZN_SIGNING_PUBLIC_KEY, ZN_POLICY_HASHES) if you do not use signed policies.")),
+        Err(e) => Ok(Some(e)),
+    }
+}
+
 async fn build_pipeline() -> Result<AnalyzerPipeline> {
     // Load configuration (defaults + env vars)
     let (config, config_notices) = ZnConfig::load_with_notices(None)?;
     for notice in &config_notices {
         eprintln!("Warning: {notice}");
     }
+    build_pipeline_from(config).await
+}
 
+async fn build_pipeline_from(config: ZnConfig) -> Result<AnalyzerPipeline> {
     // Initialize engine with defaults
     let engine_config = ZnEngineConfig {
         gas_limit: config.engine.gas_limit,
@@ -860,7 +876,9 @@ async fn build_pipeline() -> Result<AnalyzerPipeline> {
 
     // Load policies from configured directory
     let policy_dir = &config.engine.policy_dir;
-    if let Err(e) = engine.load_all_policies(policy_dir) {
+    // Same refusal as `zn start`. This engine is dropped below and never evaluates, but a configuration
+    // that cannot load its policies is not run quietly in one command and refused in another.
+    if let Some(e) = load_policies_or_refuse(&engine, policy_dir)? {
         eprintln!(
             "Warning: Failed to load policies from {}: {}",
             policy_dir, e
@@ -2056,15 +2074,27 @@ async fn policies_delete_handler(
     // file to delete is the matching entry of a listing of the policy
     // directory, never a path built from the name. A missing file is not an
     // error, so deleting twice succeeds.
-    if let Err(e) = zn::engine::remove_policy_file(&state.config.engine.policy_dir, &payload.name) {
-        return axum::response::Json(serde_json::json!({
-            "status": "error",
-            "error": e.to_string()
-        }));
+    // The last policy cannot be deleted while enforcement is configured. The check, the file
+    // removal and the unregister run under one lock shared with the folder watcher, so two
+    // concurrent deletes cannot both pass the check.
+    match state
+        .engine
+        .delete_policy_guarded(&state.config.engine.policy_dir, &payload.name)
+    {
+        Ok(Some(_)) => {}
+        Ok(None) => {
+            return axum::response::Json(serde_json::json!({
+                "status": "error",
+                "error": format!("Policy '{}' is the last loaded policy and policy enforcement is configured (a signing key or allowed policy hashes): it was not deleted. Upload another policy first.", payload.name)
+            }));
+        }
+        Err(e) => {
+            return axum::response::Json(serde_json::json!({
+                "status": "error",
+                "error": e.to_string()
+            }));
+        }
     }
-
-    // Unregister from engine
-    state.engine.unregister_policy(&payload.name);
 
     axum::response::Json(serde_json::json!({
         "status": "ok",
@@ -2763,6 +2793,27 @@ mod audit_isolation_tests {
         assert!(!ok.contains("\"error\""), "{ok}");
     }
 
+    #[test]
+    fn listen_addr_brackets_ipv6_literals_only() {
+        assert_eq!(listen_addr("127.0.0.1", 9090), "127.0.0.1:9090");
+        assert_eq!(listen_addr("localhost", 9090), "localhost:9090");
+        assert_eq!(listen_addr("::1", 9090), "[::1]:9090");
+        assert_eq!(listen_addr("::", 9090), "[::]:9090");
+        assert_eq!(listen_addr("2001:db8::1", 9090), "[2001:db8::1]:9090");
+        assert_eq!(
+            listen_addr("::ffff:192.0.2.1", 9090),
+            "[::ffff:192.0.2.1]:9090"
+        );
+        assert_eq!(listen_addr("[::1]", 9090), "[::1]:9090");
+        assert_eq!(listen_addr(" ::1 ", 9090), "[::1]:9090");
+        for h in ["::1", "::", "[::1]", "127.0.0.1"] {
+            assert!(
+                listen_addr(h, 9090).parse::<std::net::SocketAddr>().is_ok(),
+                "{h}"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn a_port_that_is_in_use_gives_a_plain_startup_error() {
         let taken = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -2775,6 +2826,72 @@ mod audit_isolation_tests {
             "{msg}"
         );
         assert!(msg.contains("--port") && msg.contains("ZN_PORT"), "{msg}");
+    }
+
+    #[tokio::test]
+    async fn build_pipeline_refuses_without_policies_when_enforcement_is_configured() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut config = zn::config::ZnConfig::default();
+        config.engine.policy_dir = dir.path().to_string_lossy().into_owned();
+        config.engine.allowed_policy_hashes = vec!["00".repeat(32)];
+        let err = build_pipeline_from(config)
+            .await
+            .err()
+            .expect("must refuse without policies");
+        assert!(err.to_string().contains("zn did not start"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn deleting_the_last_policy_is_refused_and_keeps_the_file() {
+        let (mut state, dir) = test_state(None);
+        let policies = dir.path().join("policies");
+        std::fs::create_dir_all(&policies).unwrap();
+        let wasm: &[u8] = b"\0asm\x01\0\0\0";
+        for n in ["one", "two"] {
+            std::fs::write(policies.join(format!("{n}.wasm")), wasm).unwrap();
+        }
+        let mut cfg = (*state.config).clone();
+        cfg.engine.policy_dir = policies.to_string_lossy().into_owned();
+        state.config = Arc::new(cfg);
+        let hash = {
+            use sha2::{Digest, Sha256};
+            hex::encode(Sha256::digest(wasm))
+        };
+        state.engine = Arc::new(
+            ZnEngine::new(zn::engine::ZnEngineConfig {
+                gas_limit: 10_000_000,
+                memory_limit: 10 * 1024 * 1024,
+                timeout_ms: 50,
+                allowed_hashes: vec![hash],
+                signing_public_key: None,
+            })
+            .expect("engine"),
+        );
+        state.engine.load_all_policies(&policies).expect("load");
+        assert_eq!(state.engine.policy_count(), 2);
+        let call = |name: &str| {
+            policies_delete_handler(
+                axum::extract::State(state.clone()),
+                axum::Extension(tenant("t", TenantRole::SuperAdmin)),
+                axum::Json(DeletePolicyRequest {
+                    name: name.to_string(),
+                }),
+            )
+        };
+
+        let ok = call("one").await.0;
+        assert_eq!(ok["status"], "ok", "{ok}");
+        assert!(!policies.join("one.wasm").exists());
+        assert!(!state.engine._has_policy("one"));
+
+        let refused = call("two").await.0;
+        assert_eq!(refused["status"], "error", "{refused}");
+        assert!(
+            refused["error"].as_str().unwrap().contains("last"),
+            "{refused}"
+        );
+        assert!(policies.join("two.wasm").exists(), "the file stays");
+        assert!(state.engine._has_policy("two"));
     }
 
     fn tenant(namespace: &str, role: TenantRole) -> TenantContext {
@@ -3635,6 +3752,41 @@ mod fail_closed_tests {
         assert!(a.get("error").is_some(), "{a}");
         let b = reply(&state, Some("tenant-b"), &frame("read_notes")).await;
         assert!(b.get("error").is_none(), "{b}");
+    }
+}
+
+#[cfg(test)]
+mod policy_load_refusal_tests {
+    use super::load_policies_or_refuse;
+    use zn::engine::{ZnEngine, ZnEngineConfig};
+
+    fn engine(hashes: Vec<String>) -> ZnEngine {
+        ZnEngine::new(ZnEngineConfig {
+            gas_limit: 1_000_000,
+            memory_limit: 16 * 1024 * 1024,
+            timeout_ms: 1000,
+            allowed_hashes: hashes,
+            signing_public_key: None,
+        })
+        .expect("engine")
+    }
+
+    #[test]
+    fn an_empty_policy_folder_is_refused_when_enforcement_is_configured() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let e = engine(vec!["00".repeat(32)]);
+        let err = load_policies_or_refuse(&e, dir.path().to_str().unwrap())
+            .expect_err("must refuse without policies");
+        assert!(err.to_string().contains("zn did not start"), "{err}");
+    }
+
+    #[test]
+    fn an_empty_policy_folder_is_only_reported_without_enforcement() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let e = engine(vec![]);
+        let loaded = load_policies_or_refuse(&e, dir.path().to_str().unwrap())
+            .expect("no refusal without enforcement");
+        assert!(loaded.is_none(), "an empty folder is a valid setup");
     }
 }
 
