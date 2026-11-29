@@ -34,7 +34,7 @@ def _build_ledger(path, specs):
         line = py_ev._canonical({**base, "record_hash": record_hash})
         lines.append(line)
         prev = record_hash
-    Path(path).write_text("".join(line + "\n" for line in lines), encoding="utf-8")
+    Path(path).write_bytes("".join(line + "\n" for line in lines).encode("utf-8"))
     return lines
 
 
