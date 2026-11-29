@@ -61,18 +61,23 @@ test('backup works on every platform and returns null without a file', () => {
   fs.rmSync(d, { recursive: true, force: true });
 });
 
-test('claude-code uninstall leaves no world-readable backup', { skip: !posix }, () => {
-  const d = tmp();
-  const home = path.join(d, 'home');
+test('install then uninstall of the Claude Code adapter leaves only private backups', () => {
+  const home = tmp();
+  const cwd = tmp();
   fs.mkdirSync(path.join(home, '.claude'), { recursive: true });
   const f = path.join(home, '.claude', 'settings.json');
-  fs.writeFileSync(f, '{"env":{"T":"x"}}');
-  fs.chmodSync(f, 0o644);
-  const exported = Object.keys(claude);
-  assert.ok(exported.includes('uninstall') || exported.includes('install'));
-  const run = claude.uninstall || claude.install;
-  try { run({ home, env: { HOME: home, USERPROFILE: home }, mcp: false }); } catch (_) { /* only the files matter */ }
-  const baks = fs.readdirSync(path.join(home, '.claude')).filter((n) => n.includes('.bak-zn-'));
-  for (const n of baks) assert.equal(fs.statSync(path.join(home, '.claude', n)).mode & 0o777, 0o600);
-  fs.rmSync(d, { recursive: true, force: true });
+  fs.writeFileSync(f, '{"env":{"TOKEN":"x"}}\n', { mode: 0o644 });
+  if (posix) fs.chmodSync(f, 0o644);
+  const opts = {
+    scope: 'user', projectDir: cwd, home, env: { HOME: home, USERPROFILE: home, PATH: '' },
+    nodePath: process.execPath, runnerPath: path.join(__dirname, '..', 'lib', 'hooks', 'runner.js'), mcp: false,
+  };
+  claude.install(opts);
+  claude.uninstall(opts);
+  const dir = path.join(home, '.claude');
+  const baks = fs.readdirSync(dir).filter((n) => n.includes('.bak-zn-'));
+  assert.ok(baks.length >= 1, 'a backup exists after uninstall');
+  if (posix) for (const n of baks) assert.equal(fs.statSync(path.join(dir, n)).mode & 0o777, 0o600, n);
+  fs.rmSync(home, { recursive: true, force: true });
+  fs.rmSync(cwd, { recursive: true, force: true });
 });
