@@ -143,34 +143,82 @@ function lastRecord(file) {
   }
 }
 
+const LOCK_STALE_MS = 5 * 60 * 1000;
+
+function pidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try { process.kill(pid, 0); return true; } catch (err) { return err.code === 'EPERM'; }
+}
+
+/*
+ * One writer at a time: <file>.lock is created with O_EXCL and holds the writer's pid. A second writer fails with a clear
+ * error instead of forking the chain. A lock whose pid is gone (or that is older than LOCK_STALE_MS, a reused pid) is
+ * stale and is taken over. The lock is held only while one record is read, built and written.
+ */
+function acquireLock(file) {
+  const lock = file + '.lock';
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const fd = fs.openSync(lock, 'wx', 0o600);
+      try { fs.writeSync(fd, String(process.pid) + '\n'); } finally { fs.closeSync(fd); }
+      return lock;
+    } catch (err) {
+      if (err.code !== 'EEXIST') throw err;
+    }
+    let pid = NaN;
+    let ageMs = 0;
+    try {
+      pid = parseInt(fs.readFileSync(lock, 'utf8').trim(), 10);
+      ageMs = Date.now() - fs.statSync(lock).mtimeMs;
+    } catch (err) { continue; } // released between the open and the read: try again
+    const unreadable = !Number.isInteger(pid);
+    // A lock with no pid yet is a writer between create and write: give it a moment before calling it stale.
+    const stale = ageMs > LOCK_STALE_MS || (unreadable ? ageMs > 2000 : !pidAlive(pid));
+    if (!stale) {
+      throw new Error('audit log is locked by another writer' + (unreadable ? '' : ' (pid ' + pid + ')') + ': only one daemon may append to it');
+    }
+    try { fs.unlinkSync(lock); } catch (err) { /* taken over by someone else: try again */ }
+  }
+  throw new Error('audit log is locked by another writer: could not take over a stale lock');
+}
+
+function releaseLock(lock) {
+  try { fs.unlinkSync(lock); } catch (err) { /* already gone */ }
+}
+
 /**
  * append(event, {file, key, knownValues}) -> record
- * key: Buffer or hex string (32 bytes). Single writer (the daemon).
+ * key: Buffer or hex string (32 bytes). Single writer (the daemon); a second concurrent writer throws.
  */
 function append(event, opts) {
   const o = opts || {};
   const key = Buffer.isBuffer(o.key) ? o.key : Buffer.from(String(o.key || ''), 'hex');
   if (key.length < 32) throw new Error('audit key missing');
   const file = o.file;
-  const last = lastRecord(file);
-  const record = Object.assign(
-    { v: 1, seq: last ? last.seq + 1 : 1, ts: new Date().toISOString() },
-    sanitize(event, o.knownValues),
-    { prev: last ? last.mac : GENESIS },
-  );
-  record.mac = macOf(key, record);
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  // Flushed to disk before the vault saves its checkpoint of this record: after a
-  // power loss the checkpoint then never points past the end of the log.
-  const fd = fs.openSync(file, 'a', 0o600);
+  const lock = acquireLock(file);
   try {
-    fs.writeSync(fd, JSON.stringify(record) + '\n');
-    try { fs.fsyncSync(fd); } catch (err) { /* a file system without fsync: keep going */ }
+    const last = lastRecord(file);
+    const record = Object.assign(
+      { v: 1, seq: last ? last.seq + 1 : 1, ts: new Date().toISOString() },
+      sanitize(event, o.knownValues),
+      { prev: last ? last.mac : GENESIS },
+    );
+    record.mac = macOf(key, record);
+    // Flushed to disk before the vault saves its checkpoint of this record: after a
+    // power loss the checkpoint then never points past the end of the log.
+    const fd = fs.openSync(file, 'a', 0o600);
+    try {
+      fs.writeSync(fd, JSON.stringify(record) + '\n');
+      try { fs.fsyncSync(fd); } catch (err) { /* a file system without fsync: keep going */ }
+    } finally {
+      fs.closeSync(fd);
+    }
+    if (process.platform !== 'win32') { try { fs.chmodSync(file, 0o600); } catch (err) { /* ignore */ } }
+    return record;
   } finally {
-    fs.closeSync(fd);
+    releaseLock(lock);
   }
-  if (process.platform !== 'win32') { try { fs.chmodSync(file, 0o600); } catch (err) { /* ignore */ } }
-  return record;
 }
 
 /**

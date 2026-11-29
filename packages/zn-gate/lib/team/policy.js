@@ -26,6 +26,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const store = require('../vault/store');
+const { writeFileAtomic } = require('../atomic-file');
 const { ASTRAL_CLASS } = require('../invisible');
 
 // A reason is refused when it holds a control character or an astral invisible one (Unicode tag characters
@@ -234,13 +235,10 @@ function readJson(file) {
   try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch (err) { return null; }
 }
 
-/* Atomic write, private file. */
+/* Atomic write, private file. Stale temp files of an interrupted write are swept on the way (lib/atomic-file.js). */
 function writeJson(file, data) {
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  const tmp = file + '.' + process.pid + '.' + crypto.randomBytes(4).toString('hex') + '.tmp';
-  fs.writeFileSync(tmp, JSON.stringify(data, null, 2) + '\n', { mode: 0o600 });
-  fs.renameSync(tmp, file);
-  if (process.platform !== 'win32') { try { fs.chmodSync(file, 0o600); } catch (err) { /* ignore */ } }
+  writeFileAtomic(file, JSON.stringify(data, null, 2) + '\n', 0o600);
 }
 
 /**
