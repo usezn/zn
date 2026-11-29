@@ -60,12 +60,62 @@ const POST_TOOLS = new Set(['read', 'bash', 'powershell', 'monitor', 'grep', 'ls
 const SHELL_TOOLS = new Set(['bash', 'powershell']);
 const STREAM_JS = path.resolve(__dirname, '..', 'scrub', 'stream.js');
 
-function readConfigIn(dir) {
-  try {
-    return JSON.parse(fs.readFileSync(path.join(dir, 'config.json'), 'utf8')) || {};
-  } catch (_) {
-    return {};
+/*
+ * The hook settings a config.json that is present but cannot be used falls back to: the strict reading, every protective
+ * setting on (the same values tightenHooks lets a ZN_HOME config add). A config.json that is missing means the normal
+ * defaults. The file is read twice, 20 ms apart, so a rewrite in progress does not count as a broken config.
+ * The first time it happens in a process, one line says so on stderr. Only values that protect more are in here: the
+ * cloud lookup of tool output stays off, because it sends tool output out.
+ */
+const STRICT_HOOKS = Object.freeze({
+  blockDestructiveCommands: true,
+  agentInstructionWrites: 'deny',
+  egressCheck: 'deny',
+  strict: true,
+  checkToolOutputInstructions: true,
+  packageInstallCheck: 'offline',
+  stopReview: 'block',
+  replaceToolOutputOnSecret: true,
+});
+
+let unreadableWarned = false;
+
+function pauseMs(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+function unreadableConfig(file, why) {
+  if (!unreadableWarned) {
+    unreadableWarned = true;
+    try {
+      process.stderr.write('zn: ' + file + ' cannot be used (' + why + '), so the strict hook settings apply (every rule on) until it is valid JSON again.\n');
+    } catch (_) { /* best effort */ }
   }
+  return { hooks: Object.assign({}, STRICT_HOOKS) };
+}
+
+function readConfigIn(dir) {
+  const file = path.join(dir, 'config.json');
+  let why = 'not valid JSON';
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (attempt > 0) pauseMs(20);
+    let text;
+    try {
+      text = fs.readFileSync(file, 'utf8');
+    } catch (e) {
+      if (e && e.code === 'ENOENT') return {};
+      why = 'unreadable: ' + ((e && e.code) || 'error');
+      continue;
+    }
+    try {
+      const v = JSON.parse(text);
+      if (v && typeof v === 'object' && !Array.isArray(v)) return v;
+      why = 'not a JSON object';
+    } catch (_) {
+      why = 'not valid JSON';
+    }
+  }
+  return unreadableConfig(file, why);
 }
 
 /*

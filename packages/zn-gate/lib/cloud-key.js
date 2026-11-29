@@ -132,12 +132,20 @@ function readConfig() {
   return readConfigAt(configFile());
 }
 
+/* Refuses to rewrite a config.json that exists but does not parse: the rewrite would drop the hook settings in it. */
+function refuseUnparseable(file) {
+  let text;
+  try { text = fs.readFileSync(file, 'utf8'); } catch (e) { if (e && e.code === 'ENOENT') return; throw e; }
+  try { JSON.parse(text); } catch (_) {
+    throw new Error('refusing to rewrite ' + file + ': it is not valid JSON, so the hook settings in it would be lost. Fix or remove the file first.');
+  }
+}
+
 function writeConfig(cfg) {
   const file = configFile();
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(cfg, null, 2) + '\n', { mode: 0o600 });
-  fs.renameSync(tmp, file);
+  refuseUnparseable(file);
+  require('./broker/files').writeFileAtomic(file, JSON.stringify(cfg, null, 2) + '\n', 0o600);
 }
 
 /** {store, connectedAt, last4} when `connect` stored a key, else null. Never the key. */

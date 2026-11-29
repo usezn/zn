@@ -102,8 +102,9 @@ test('malformed file: treated as no marker and replaced on the next save', async
     }
     fs.writeFileSync(file, '{not json');
     cloudKey._use(fakeKeychain());
-    await cloudKey.saveKey(FAKE_KEY);
-    assert.equal(cloudKey.readMarker().store, 'keychain');
+    await assert.rejects(cloudKey.saveKey(FAKE_KEY), /refusing to rewrite/);
+    assert.equal(fs.readFileSync(file, 'utf8'), '{not json', 'the unreadable file is left as it is');
+    assert.equal(cloudKey.readMarker(), null);
   });
 });
 
