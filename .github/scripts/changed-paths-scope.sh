@@ -21,13 +21,20 @@ case "${EVENT_NAME:-}" in pull_request|merge_group) ;; *) out true ;; esac
 [[ "${BASE_SHA:-}" =~ ^[0-9a-f]{40}$ ]] || out true
 
 git fetch --no-tags --depth=1 origin "$BASE_SHA" >/dev/null 2>&1 || out true
-# --no-renames: a file moved out of a watched path counts for both paths.
-files="$(git diff --no-renames --name-only "$BASE_SHA" HEAD 2>/dev/null)" || out true
-[ -n "$files" ] || out true
 
-hit="$(printf '%s\n' "$files" | grep -E -m1 -f <(printf '%s\n' "$PATTERNS") 2>/dev/null)"
-case $? in
-  0) echo "needs the checks: $hit"; out true ;;
-  1) out false ;;
-  *) out true ;;
-esac
+# -z: git prints every path as it is, NUL-terminated. Without it, git quotes paths with non-ASCII bytes,
+# tabs or newlines (plugins/é.md comes out as "plugins/\303\251.md") and the patterns would miss them.
+# Each path is matched on its own, as one record, so a newline in a name cannot split it.
+# --no-renames: a file moved out of a watched path counts for both paths.
+seen=false
+while IFS= read -r -d '' path; do
+  seen=true
+  grep -z -E -q -f <(printf '%s\n' "$PATTERNS") <(printf '%s' "$path")
+  case $? in
+    0) echo "needs the checks: $path"; out true ;;
+    1) ;;
+    *) out true ;;
+  esac
+done < <(git diff --no-renames -z --name-only "$BASE_SHA" HEAD 2>/dev/null)
+$seen || out true
+out false
