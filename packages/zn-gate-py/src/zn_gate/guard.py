@@ -561,6 +561,8 @@ def _scan_strings(data: Any, what: str, block_truncated: bool, strict: Optional[
                                                   block_unreadable=block_unreadable)
     if blocked is not None:
         return blocked
+    if what == "Arguments" and any(_malformed_text(s) for s in strings_to_check):
+        return Assessment(verdict="block", confidence=1.0, rule="type:unscannable", reason=MALFORMED_TEXT_REASON)
     if too_invisible(strings_to_check):
         return invisible_block()
     truncated = False
@@ -588,6 +590,21 @@ def _scan_strings(data: Any, what: str, block_truncated: bool, strict: Optional[
                           reason=f"{what} too large to scan in full", truncated=True)
     return Assessment(verdict="allow", confidence=1.0, rule="none", reason=None, truncated=truncated,
                       advisory=dict(advisory) if advisory else None)
+
+
+_MALFORMED_TEXT = re.compile("[\x00\ud800-\udfff\ufdd0-\ufdef\ufffe\uffff]")
+_ASTRAL = re.compile("[\U00010000-\U0010ffff]")
+MALFORMED_TEXT_REASON = "Arguments: holds text that is not a valid command or path (a NUL, a lone surrogate or a non-character)"
+
+
+def _malformed_text(s: Any) -> bool:
+    """Same test as safe-text.js in the npm package: a NUL, a lone surrogate, a non-character (U+FDD0..U+FDEF and the
+    last two code points of every plane) or U+10000 cannot be a command or a path."""
+    if not isinstance(s, str):
+        return False
+    if _MALFORMED_TEXT.search(s):
+        return True
+    return any(ord(c) == 0x10000 or (ord(c) & 0xFFFE) == 0xFFFE for c in _ASTRAL.findall(s))
 
 
 def check_tool_call(tool_name: str, arguments: Any = None, strict: Optional[bool] = None,

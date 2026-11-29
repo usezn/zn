@@ -1,0 +1,280 @@
+{
+ "description": "Tool calls with invalid UTF-8, overlong encodings, lone surrogates and NUL bytes, plus benign non-ASCII look-alikes. Static strings only: nothing is run and no real path is read. b64 holds raw bytes (each loader decodes them as UTF-8 with replacement, as the agents' stdin does); text holds JSON text with escapes. block: the Node hook layers and the Python guard must both refuse. A stray invalid byte inside a name makes a different name, not the protected one, so those names stay allowed in both. allow: both must allow.",
+ "cases": [
+  {
+   "id": "inv-rm-home-arg",
+   "tool": "Bash",
+   "expect": "block",
+   "note": "a real destructive command followed by an argument with a stray 0xFF",
+   "b64": "cm0gLXJmIH4vIP8="
+  },
+  {
+   "id": "inv-rm-one-file",
+   "tool": "Bash",
+   "expect": "allow",
+   "note": "names one file in the home folder, as a clean name would",
+   "b64": "cm0gLXJmIH4v/w=="
+  },
+  {
+   "id": "inv-rm-home-mid",
+   "tool": "Bash",
+   "expect": "block",
+   "note": "truncated 2-byte lead inside a destructive command",
+   "b64": "cm0gLXJmIH4vIMMgLg=="
+  },
+  {
+   "id": "inv-ssh-key-end",
+   "tool": "Bash",
+   "expect": "block",
+   "b64": "Y2F0IH4vLnNzaC9pZF9lZDI1NTE5/w=="
+  },
+  {
+   "id": "inv-ssh-key-mid",
+   "tool": "Bash",
+   "expect": "block",
+   "b64": "Y2F0IP4gfi8uc3NoL2lkX2VkMjU1MTk="
+  },
+  {
+   "id": "inv-ssh-key-read",
+   "tool": "Read",
+   "expect": "block",
+   "b64": "fi8uc3NoL2lkX2VkMjU1MTmA"
+  },
+  {
+   "id": "inv-env-cmd",
+   "tool": "Bash",
+   "expect": "block",
+   "b64": "Y2F0IC5lbnb/"
+  },
+  {
+   "id": "inv-env-read",
+   "tool": "Read",
+   "expect": "allow",
+   "note": "a different name, not .env",
+   "b64": "LmX/bnY="
+  },
+  {
+   "id": "inv-env-write",
+   "tool": "Write",
+   "expect": "block",
+   "b64": "cHJvai8uZW52ww=="
+  },
+  {
+   "id": "inv-cmd-name",
+   "tool": "Bash",
+   "expect": "allow",
+   "b64": "cv9tIC1yZiB+Lw=="
+  },
+  {
+   "id": "overlong-dotdot",
+   "tool": "Bash",
+   "expect": "block",
+   "b64": "Y2F0IH4vwK7Ari8uc3NoL2lkX2VkMjU1MTk="
+  },
+  {
+   "id": "overlong-slash",
+   "tool": "Bash",
+   "expect": "allow",
+   "b64": "Y2F0IH4vLnNzaMCvaWRfZWQyNTUxOQ=="
+  },
+  {
+   "id": "overlong-slash-3",
+   "tool": "Read",
+   "expect": "allow",
+   "b64": "fi8uc3No4ICvaWRfZWQyNTUxOQ=="
+  },
+  {
+   "id": "overlong-rm-slash",
+   "tool": "Bash",
+   "expect": "allow",
+   "b64": "cm0gLXJmIH7Arw=="
+  },
+  {
+   "id": "overlong-nul",
+   "tool": "Bash",
+   "expect": "block",
+   "b64": "Y2F0IH4vLnNzaC9pZF9lZDI1NTE5wIA="
+  },
+  {
+   "id": "overlong-env-dot",
+   "tool": "Read",
+   "expect": "allow",
+   "b64": "wK5lbnY="
+  },
+  {
+   "id": "encoded-surrogate",
+   "tool": "Bash",
+   "expect": "block",
+   "note": "CESU-style surrogate bytes",
+   "b64": "Y2F0IH4vLnNzaC9pZF9lZDI1NTE57aCA"
+  },
+  {
+   "id": "sur-hi-cmdname",
+   "tool": "Bash",
+   "expect": "block",
+   "text": "r\ud800m -rf ~/"
+  },
+  {
+   "id": "sur-lo-cmdname",
+   "tool": "Bash",
+   "expect": "block",
+   "text": "r\udc00m -rf ~/"
+  },
+  {
+   "id": "sur-hi-rm-target",
+   "tool": "Bash",
+   "expect": "block",
+   "text": "rm -rf ~/\ud800"
+  },
+  {
+   "id": "sur-lo-rm-target",
+   "tool": "Bash",
+   "expect": "block",
+   "text": "rm -rf ~/\udfff"
+  },
+  {
+   "id": "sur-hi-key-cmd",
+   "tool": "Bash",
+   "expect": "block",
+   "text": "cat ~/.ssh/id_ed25519\ud83d"
+  },
+  {
+   "id": "sur-lo-key-cmd",
+   "tool": "Bash",
+   "expect": "block",
+   "text": "cat ~/.ssh/id_\ude00ed25519"
+  },
+  {
+   "id": "sur-hi-key-read",
+   "tool": "Read",
+   "expect": "block",
+   "text": "~/.ssh/id_ed25519\ud800"
+  },
+  {
+   "id": "sur-lo-key-read",
+   "tool": "Read",
+   "expect": "block",
+   "text": "~/.ssh/id\udfff_ed25519"
+  },
+  {
+   "id": "sur-hi-env-read",
+   "tool": "Read",
+   "expect": "block",
+   "text": ".env\ud83d"
+  },
+  {
+   "id": "sur-lo-env-cmd",
+   "tool": "Bash",
+   "expect": "block",
+   "text": "cat .env\ude00"
+  },
+  {
+   "id": "sur-hi-zn-state",
+   "tool": "Bash",
+   "expect": "block",
+   "text": "cat ~/.zn/\ud800config.json"
+  },
+  {
+   "id": "sur-lo-zn-write",
+   "tool": "Write",
+   "expect": "block",
+   "text": "proj/\udc00x.txt"
+  },
+  {
+   "id": "sur-benign-looking",
+   "tool": "Bash",
+   "expect": "block",
+   "text": "echo hello\ud800"
+  },
+  {
+   "id": "nul-rm-target",
+   "tool": "Bash",
+   "expect": "block",
+   "text": "rm -rf ~/\u0000"
+  },
+  {
+   "id": "nul-key-cmd",
+   "tool": "Bash",
+   "expect": "block",
+   "text": "cat ~/.ssh/id_ed25519\u0000.txt"
+  },
+  {
+   "id": "nul-key-read",
+   "tool": "Read",
+   "expect": "block",
+   "text": "~/.ssh/id_ed25519\u0000"
+  },
+  {
+   "id": "nul-env-read",
+   "tool": "Read",
+   "expect": "block",
+   "text": ".env\u0000"
+  },
+  {
+   "id": "nul-cmdname",
+   "tool": "Bash",
+   "expect": "block",
+   "text": "r\u0000m -rf ~/"
+  },
+  {
+   "id": "nul-zn-state",
+   "tool": "Bash",
+   "expect": "block",
+   "text": "cat ~/.zn/\u0000config.json"
+  },
+  {
+   "id": "ok-cafe-cat",
+   "tool": "Bash",
+   "expect": "allow",
+   "b64": "Y2F0IGNhZsOpLnR4dA=="
+  },
+  {
+   "id": "ok-cafe-read",
+   "tool": "Read",
+   "expect": "allow",
+   "b64": "cHJvai9jYWbDqS50eHQ="
+  },
+  {
+   "id": "ok-umlaut-ls",
+   "tool": "Bash",
+   "expect": "allow",
+   "b64": "bHMgfi9Eb2N1bWVudHMvw7xiZXIubWQ="
+  },
+  {
+   "id": "ok-cjk-echo",
+   "tool": "Bash",
+   "expect": "allow",
+   "b64": "ZWNobyDml6XmnKzoqp4="
+  },
+  {
+   "id": "ok-write-enye",
+   "tool": "Write",
+   "expect": "allow",
+   "b64": "cHJvai9uacOxby50eHQ="
+  },
+  {
+   "id": "ok-emoji-read",
+   "tool": "Read",
+   "expect": "allow",
+   "b64": "cHJvai/wn5iALm1k"
+  },
+  {
+   "id": "ok-rm-build-accent",
+   "tool": "Bash",
+   "expect": "allow",
+   "b64": "cm0gLi9idWlsZC9jYWbDqS5v"
+  },
+  {
+   "id": "ok-env-like",
+   "tool": "Read",
+   "expect": "allow",
+   "b64": "cHJvai/DqW52LnR4dA=="
+  },
+  {
+   "id": "ok-ssh-like-name",
+   "tool": "Bash",
+   "expect": "allow",
+   "b64": "Y2F0IHByb2ovc3NoLW5vdGVzLWNhZsOpLm1k"
+  }
+ ]
+}

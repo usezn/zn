@@ -9,6 +9,7 @@
 const util = require('node:util');
 const { types } = util;
 const { evaluate, scanWindows, sanitizeToolResult, tooInvisible, invisibleBlock, truncatedBlocks } = require('./rules');
+const { isUnsafeText } = require('./safe-text');
 
 const MAX_DEPTH = 10;
 const ON_BLOCK_VALUES = ['throw', 'return'];
@@ -771,6 +772,8 @@ function stringsOrBlock(data, what, args) {
   }
 }
 
+const MALFORMED_TEXT_REASON = 'holds text that is not a valid command or path (a NUL, a lone surrogate or a non-character)';
+
 function unscannableBlock(what, why) {
   return { allowed: false, verdict: 'block', confidence: 1.0, rule: 'type:unscannable', reason: `${what}: ${why}` };
 }
@@ -802,6 +805,11 @@ function checkArgsSnapshot(args, opts) {
   let advisory = null;
   const { strings, block, snapshot } = stringsOrBlock(args, 'Arguments', true);
   if (block) return { assessment: block };
+  // A NUL, a lone surrogate or a non-character cannot be a command or a path, and a byte-oriented reader (the Python
+  // guard, a shell) and this one may read it differently: refuse it, as the hook runner does (see safe-text.js).
+  for (let i = 0; i < strings.length; i++) {
+    if (isUnsafeText(strings[i])) return { assessment: unscannableBlock('Arguments', MALFORMED_TEXT_REASON) };
+  }
   for (let i = 0; i < strings.length; i++) {
     const res = evaluate(strings[i], opts);
     if (res.verdict === 'block') return { assessment: { allowed: false, ...res } };
