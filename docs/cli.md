@@ -259,6 +259,7 @@ zn-gate scan --package <name>[@version]
 Looks through prompt templates, markdown, skills and configs for injection traps and secrets. `path` defaults to the current folder. Matched values are never printed.
 
 - `--format`: `text` (default), `json`, or `github` (workflow annotations for CI). The Node and Python versions take the same values. `scan` has no SARIF output; in the npm package, `zn-gate audit --format sarif` covers agent configs and `zn-gate reach --sarif` covers what an agent can reach. Any other value exits `2`.
+- Control characters, escape sequences and bidirectional overrides in a finding (its sample, rule and reason) are shown as visible escapes (`\x1b`, `\u{202e}`) in the text and JSON output, so a file cannot change the terminal. Line breaks and tabs are escaped too.
 - `--all` (or `--code`): include source code files.
 - `--include`: more file extensions to scan.
 - `--exclude`: more folders to skip.

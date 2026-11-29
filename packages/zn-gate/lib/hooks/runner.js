@@ -53,6 +53,7 @@ const { envFlag } = require('../env-flag');
 const { shQuote, SH_QUOTE_ESCAPE, portablePath } = require('../shell-quote');
 const { znCommand, winCommandText } = require('../zn-command');
 const { unsafeKind } = require('../safe-text');
+const { safeText } = require('../safe-output');
 const { MAX_NEST_DEPTH } = require('../nest-limits');
 
 const SECRET_SOURCES = new Set(['exact', 'pattern']);
@@ -2340,6 +2341,23 @@ function unreadablePre(ev, agentId) {
   return null;
 }
 
+// Reason text an agent reads (deny reasons, warnings and notices). Only these keys are neutralised: the tool input and
+// output an adapter returns (updatedInput, updatedOutput, ...) are data the agent acts on and are passed through.
+const REASON_KEYS = new Set(['permissionDecisionReason', 'reason', 'message', 'user_message', 'agent_message', 'systemMessage']);
+const DATA_KEYS = new Set(['updatedInput', 'updatedOutput', 'updatedMCPToolOutput']);
+function neutraliseReasons(v, depth = 0) {
+  if (!v || typeof v !== 'object' || depth > 16) return v;
+  if (Array.isArray(v)) return v.map((x) => neutraliseReasons(x, depth + 1));
+  const out = {};
+  for (const k of Object.keys(v)) {
+    const x = v[k];
+    if (DATA_KEYS.has(k)) out[k] = x;
+    else if (REASON_KEYS.has(k) && typeof x === 'string') out[k] = safeText(x);
+    else out[k] = neutraliseReasons(x, depth + 1);
+  }
+  return out;
+}
+
 /**
  * Handle one raw event. Returns {output, stderr} where output is the JSON
  * value to print (or null for "no opinion").
@@ -2380,10 +2398,10 @@ async function handle(adapter, rawEvent, opts = {}) {
   const teamLines = takeTeamNotes();
   if (teamLines.length && decision && !decision.userMessage) decision.userMessage = teamLines.join(' ');
   // An event zn cannot read on a hook that can block is refused by the caller (exit code and answer of the agent).
-  const output = decision.refuseText ? null : adapter.respond({ ...decision, event: ev });
+  const output = decision.refuseText ? null : neutraliseReasons(adapter.respond({ ...decision, event: ev }));
   countHook(adapter.id, ev, decision, opts, latencyMs);
   recordEvidence(adapter.id, ev, decision, opts);
-  return { output, stderr: decision.warning || null, decision, formatNote: decision.formatNote || null };
+  return { output, stderr: decision.warning ? safeText(decision.warning) : null, decision, formatNote: decision.formatNote || null };
 }
 
 /**
@@ -2646,7 +2664,7 @@ function refuseInput(agentId, why, fullMessage) {
   // Claude Code and Codex show this stderr to the model, so it never says how to
   // let actions pass unchecked (docs/compat.md documents that for the user).
   // A check that ran out of time gets the same step as every other timeout; an event zn cannot read, the reinstall step.
-  const msg = fullMessage || ('zn: could not read this action (' + why + '), so it was blocked. ' + (why === SUPERVISOR_REASON ? TIMEOUT_STEP : fixHint(agentId)));
+  const msg = safeText(fullMessage || ('zn: could not read this action (' + why + '), so it was blocked. ' + (why === SUPERVISOR_REASON ? TIMEOUT_STEP : fixHint(agentId))));
   process.stderr.write('zn hook: ' + msg + '\n');
   if (agentId === 'cursor') process.stdout.write(JSON.stringify({ permission: 'deny', continue: false, user_message: msg, agent_message: msg }));
   // Antigravity does not document its exit codes, so its deny answer is printed as well.

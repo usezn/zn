@@ -1,0 +1,4 @@
+### Security
+- Hook deny reasons no longer carry raw control characters. A command or path that held an ESC, a BEL, a carriage return, a C1 control (U+0080 to U+009F) or a bidirectional override (U+202A to U+202E, U+2066 to U+2069) reached the agent once the JSON was decoded. The reason text, in the JSON answer and in the stderr line, now shows those characters as visible escapes (`\x1b`, `\u{202e}`).
+- `zn scan` text output shows the matched line, the rule and the reason with control and bidirectional characters escaped. A repository could previously write an OSC 52 clipboard sequence or an OSC 8 link into the terminal of the person who ran the scan.
+- `zn audit --format json|sarif` and `zn scan --format json` escape the same characters in every string value (C0, DEL, C1 and bidirectional controls). Ordinary text and the JSON structure are unchanged, and secret redaction is unchanged.

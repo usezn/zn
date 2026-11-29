@@ -122,7 +122,7 @@ function isEvidenceLogFile(output, ledger) {
   }
 }
 const { pruneInfo, SCAN_DIRS } = require('../lib/prune');
-const { safeText } = require('../lib/audit/report');
+const { safeText, safeJsonValue } = require('../lib/audit/report');
 const { cliName } = require('../lib/zn-command');
 // Colors are decided once per run: NO_COLOR, TERM=dumb or a stdout that is not a terminal turn them off.
 const col = styles(process.stdout, process.env);
@@ -857,7 +857,7 @@ Files   : ${files.length} file(s) queued for audit\n
     return;
   }
   if (format === 'json') {
-    process.stdout.write(JSON.stringify({
+    process.stdout.write(JSON.stringify(safeJsonValue({
       total_files: files.length - notRead,
       total_skipped: files.skipped.length,
       total_skipped_dirs: files.skippedDirs.length,
@@ -874,7 +874,7 @@ Files   : ${files.length} file(s) queued for audit\n
       skipped: files.skipped.map((s) => ({ file: displayPath(s.file, homeFiles), reason: s.reason })),
       skipped_dirs: files.skippedDirs.map((s) => ({ dir: displayPath(s.dir, homeFiles), reason: s.reason })),
       ...(files.length - notRead === 0 ? { warning: nothingScanned } : {}),
-    }, null, 2) + '\n');
+    }), null, 2) + '\n');
     process.exitCode = coverageExit();
     return;
   }
@@ -885,9 +885,9 @@ Files   : ${files.length} file(s) queued for audit\n
     for (const f of findings) {
       const label = f.type === 'secret_leak' ? 'Secret found' : 'Threat';
       process.stdout.write(`  ${sym(process.env, '✖', col.red)}${safeText(f.file)}:${f.line} ${label}\n`);
-      process.stdout.write(`    ${col.gray('Rule:')} ${f.rule} (${f.reason || 'Security threat detected'})\n`);
-      process.stdout.write(`    ${col.gray('Line:')} ${f.sample}\n`);
-      if (f.next_step) process.stdout.write(`    ${f.next_step}\n`);
+      process.stdout.write(`    ${col.gray('Rule:')} ${safeText(f.rule)} (${safeText(f.reason || 'Security threat detected')})\n`);
+      process.stdout.write(`    ${col.gray('Line:')} ${safeText(f.sample)}\n`);
+      if (f.next_step) process.stdout.write(`    ${safeText(f.next_step)}\n`);
       process.stdout.write('\n');
     }
   }

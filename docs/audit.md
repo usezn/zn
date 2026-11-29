@@ -155,6 +155,8 @@ Rule ids are stable: a rule may get better, but its id never changes meaning.
 
 ## Output
 
+Text is printed as it is, except for control characters. Escape sequences (ESC, OSC 8 links, OSC 52 clipboard writes), C0 and C1 controls, carriage returns and bidirectional overrides from a repository are shown as visible escapes (`\x1b`, `\u{202e}`), in the text report and in the JSON and SARIF reports alike, so a value reads the same in every format and cannot change the terminal or the report. Line breaks and tabs are escaped too, so each value stays on one line.
+
 ### Text
 
 ```text

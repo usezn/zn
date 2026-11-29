@@ -28,7 +28,7 @@ function summarize(result, failOn) {
 }
 
 function toJson(result, meta) {
-  return JSON.stringify({
+  return JSON.stringify(safeJsonValue({
     version: 1,
     tool: 'zn-gate',
     toolVersion: meta.toolVersion,
@@ -47,20 +47,11 @@ function toJson(result, meta) {
     })),
     skippedDirs: (result.skippedDirs || []).map((d) => ({ dir: d.dir, reason: d.reason })),
     summary: summarize(result, meta.failOn),
-  }, null, 2) + '\n';
+  }), null, 2) + '\n';
 }
 
-// Control characters (C0, DEL, C1) and bidirectional controls from a
-// repository must never reach the terminal: an ESC or OSC sequence could
-// erase or rewrite the lines above it. They are shown as \xNN / \u{NNNN}.
-const UNSAFE_CHARS = /[\u{0}-\u{1f}\u{7f}-\u{9f}\u{202a}-\u{202e}\u{2066}-\u{2069}\u{200e}\u{200f}\u{61c}]/gu;
-
-function safeText(s) {
-  return String(s == null ? '' : s).replace(UNSAFE_CHARS, (c) => {
-    const cp = c.codePointAt(0);
-    return cp <= 0xff ? '\\x' + cp.toString(16).padStart(2, '0') : '\\u{' + cp.toString(16) + '}';
-  });
-}
+// Text and machine output share one neutraliser (lib/safe-output.js).
+const { safeText, safeJsonValue } = require('../safe-output');
 
 function toText(result, meta) {
   const color = Boolean(meta.color);
@@ -157,7 +148,7 @@ function toSarif(result, meta) {
       properties: { severity: f.severity, agent: f.agent, evidence: f.evidence, fix: f.fix, references: f.references },
     };
   });
-  return JSON.stringify({
+  return JSON.stringify(safeJsonValue({
     $schema: 'https://json.schemastore.org/sarif-2.1.0.json',
     version: '2.1.0',
     runs: [{
@@ -177,7 +168,7 @@ function toSarif(result, meta) {
       columnKind: 'utf16CodeUnits',
       results,
     }],
-  }, null, 2) + '\n';
+  }), null, 2) + '\n';
 }
 
-module.exports = { toJson, toText, toSarif, summarize, safeText, BY_ID };
+module.exports = { toJson, toText, toSarif, summarize, safeText, safeJsonValue, BY_ID };
