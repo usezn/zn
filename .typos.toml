@@ -17,3 +17,5 @@ ignora = "ignora"
 deine = "deine"
 # Misspelled secret name used as an example of a typo in a secret name (docs/secrets.md).
 EXMPLE = "EXMPLE"
+# "FPR" is the false-positive rate, part of the gateway variable name ZN_FPR_MARGIN (docs/rust-core.md).
+FPR = "FPR"
