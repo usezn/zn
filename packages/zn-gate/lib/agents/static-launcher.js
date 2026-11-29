@@ -145,4 +145,38 @@ function execText(parts) {
   return parts.map((w, i) => (i === 0 || /[^A-Za-z0-9._-]/.test(String(w)) ? shQuote(String(w)) : String(w))).join(' ');
 }
 
-module.exports = { NAME, STATIC_AGENTS, STATIC_ENABLED, platformKey, staticFile, bundled, installStatic, useStatic, execParts, execText, isStaticLauncher };
+// A text that only zn's launcher program carries (it is the answer the install test run checks for).
+const OWN_MARK = 'its hook failed, so this was blocked';
+const MAX_BYTES = 16 * 1024 * 1024;
+
+/** True when the file in zn's hooks folder is the static launcher zn copied there: a regular file, an ELF program, with zn's own text in it. */
+function isOurStatic(file) {
+  try {
+    const st = fs.lstatSync(file);
+    if (!st.isFile() || st.size > MAX_BYTES) return false;
+    const b = fs.readFileSync(file);
+    return b.length > 4 && b[0] === 0x7f && b[1] === 0x45 && b[2] === 0x4c && b[3] === 0x46 && b.includes(OWN_MARK);
+  } catch (_) { return false; }
+}
+
+/** The static launcher of the hooks folder when zn put it there and it is still on disk, else null. */
+function leftoverStatic(opts = {}) {
+  const file = staticFile(opts);
+  return isOurStatic(file) ? file : null;
+}
+
+/**
+ * Removes the static launcher (only the file with that exact name, and only if it is zn's), then the hooks folder if
+ * nothing else is in it. Returns the removed path or null. Never touches other files.
+ */
+function removeStatic(opts = {}) {
+  const file = staticFile(opts);
+  let removed = null;
+  if (isOurStatic(file)) {
+    try { fs.unlinkSync(file); removed = file; } catch (_) { /* in use or not allowed: left */ }
+  }
+  try { fs.rmdirSync(path.dirname(file)); } catch (_) { /* not empty, or not there */ }
+  return removed;
+}
+
+module.exports = { leftoverStatic, removeStatic, isOurStatic, NAME, STATIC_AGENTS, STATIC_ENABLED, platformKey, staticFile, bundled, installStatic, useStatic, execParts, execText, isStaticLauncher };

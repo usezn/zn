@@ -707,6 +707,7 @@ Two cases keep the engine local even though a key exists:
 ## If something fails
 
 - **`npx: command not found`**: install the LTS version of [Node.js](https://nodejs.org/), open a new terminal and run the command again.
+- **`~/.zn/hooks/zn-hook-launcher` exits with code 2 when you run it by hand**: that is by design. It is the first program of the hook, started by the agent with the hook event on its standard input (`zn-hook-launcher <agent> <Event> <program>`), and it answers with exit code 2, the code agents read as "block", when it is started without that event and the hook program it is meant to run. Running it from a shell is not a test of the hook. To test your setup, run `zn check`, which sends a sample event through each hook and prints what happened.
 - **A line starts with `-`**: zn is not set up for that agent. Run `npx -y zn-gate init`. It shows each step and asks before it runs one. If the line says *not found on this machine*, that agent is not installed and `init` does nothing for it.
 - **A line says NOT protected**: read the line. It says what to run. If the Node.js your hook used was removed, run `npm install -g zn-gate`, then `zn hooks install <agent>`.
 - **Still not sure**: re-run `npx -y zn-gate check`, then ask in [Discussions](https://github.com/usezn/zn/discussions).

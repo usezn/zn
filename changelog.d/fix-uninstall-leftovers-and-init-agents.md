@@ -1,0 +1,4 @@
+### Fixed
+- `zn uninstall` now also removes what zn itself wrote for its hooks: the launcher program `~/.zn/hooks/zn-hook-launcher` on Linux (once no hooks file still names it), the `config-change-*` and `instructions-loaded-*` session files in `~/.zn/state`, the hooks folder when it ends up empty, OpenCode's empty `plugins` folder (and the project's `.opencode` folder when empty), and a project settings file that was left as an empty `{}`. Folders with other files, and files zn did not write, are never touched.
+- The message shown when no coding agent is found, in `zn init` and `zn check`, now also names the experimental Gemini CLI and Copilot CLI.
+- `docs/check.md` explains that running `zn-hook-launcher` by hand exits with code 2 by design, and that `zn check` is the way to test the hooks.

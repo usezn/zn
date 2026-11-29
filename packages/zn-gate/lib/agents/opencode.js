@@ -519,6 +519,11 @@ function uninstall(opts = {}) {
   if (fs.existsSync(file) && fs.readFileSync(file, 'utf8').startsWith(PLUGIN_MARK)) {
     fs.unlinkSync(file);
     report.removed = 1;
+    // The folders that held only zn's plugin go too, but only when they are empty (rmdir never removes content).
+    // `plugins` is always tried; `.opencode` only for a project, since ~/.config/opencode is the user's own.
+    const dirs = [path.dirname(file)];
+    if ((opts.scope || 'user') === 'project') dirs.push(path.dirname(dirs[0]));
+    for (const d of dirs) { try { fs.rmdirSync(d); } catch (_) { break; } }
   }
   return report;
 }

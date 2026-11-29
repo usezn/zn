@@ -22,6 +22,32 @@ const path = require('path');
 
 const USAGE = 'usage: zn-gate uninstall [--dry-run]';
 const PLUGIN_ID = 'zn-gate@usezn';
+// Session memory that the hooks keep in ~/.zn/state (runner.js: config-change-<16 hex>.json, instructions-loaded-<16 hex>.json).
+const STATE_FILE = /^(?:config-change|instructions-loaded)-[0-9a-f]{16}\.json$/;
+
+/* The state folder of zn and the session files in it that zn wrote (by name, regular files only). */
+function stateLeftovers(opts) {
+  const base = opts.env && opts.env.ZN_HOME ? path.resolve(opts.env.ZN_HOME) : path.join(opts.home || require('os').homedir(), '.zn');
+  const dir = path.join(base, 'state');
+  const files = [];
+  let names = [];
+  try { names = fs.readdirSync(dir); } catch (_) { return { dir, files }; }
+  for (const n of names) {
+    if (!STATE_FILE.test(n)) continue;
+    const f = path.join(dir, n);
+    try { if (fs.lstatSync(f).isFile()) files.push(f); } catch (_) { /* gone */ }
+  }
+  return { dir, files };
+}
+
+/* One file of a project that zn emptied: true when it holds exactly an empty JSON object. */
+function isEmptyObjectFile(file) {
+  try {
+    if (!fs.lstatSync(file).isFile()) return false;
+    const j = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^﻿/, ''));
+    return j !== null && typeof j === 'object' && !Array.isArray(j) && Object.keys(j).length === 0;
+  } catch (_) { return false; }
+}
 
 function out(io, line) { io.stdout.write(line + '\n'); }
 
@@ -124,11 +150,16 @@ async function plan(opts = {}) {
     vault: { exists: found.files.length > 0, home: store.paths(vaultOpts).home, lines: purge.describe(found, vaultOpts) },
     vaultOpts,
     launchers,
+    staticLauncher: require('./agents/static-launcher').leftoverStatic({ home, env }),
+    state: stateLeftovers({ home, env }),
   };
 }
 
+/* Plans made by older callers and tests may have no state entry. */
+function stateFiles(p) { return (p.state && p.state.files) || []; }
+
 function isEmpty(p) {
-  return !p.agents.length && !p.wrapped.length && !p.launchers.length && !p.vault.exists && !p.shadowed.length;
+  return !p.agents.length && !p.wrapped.length && !p.launchers.length && !p.staticLauncher && !stateFiles(p).length && !p.vault.exists && !p.shadowed.length;
 }
 
 function printPlan(p, io) {
@@ -139,7 +170,7 @@ function printPlan(p, io) {
     out(io, 'Nothing from zn-gate was found for your user or this folder.');
     return;
   }
-  if (p.agents.length || p.wrapped.length || p.launchers.length) out(io, 'Will be removed:');
+  if (p.agents.length || p.wrapped.length || p.launchers.length || p.staticLauncher || stateFiles(p).length) out(io, 'Will be removed:');
   for (const a of p.agents) {
     out(io, '  ' + a.name);
     if (a.plugin) out(io, '    - the zn-gate plugin (' + a.plugin + ')');
@@ -154,6 +185,13 @@ function printPlan(p, io) {
   if (p.launchers.length) {
     out(io, '  zn\'s hook launcher scripts (and their folder, if it ends up empty)');
     for (const l of p.launchers) out(io, '    - ' + l.file);
+  }
+  if (p.staticLauncher) {
+    out(io, '  zn\'s static hook launcher program (kept if a hooks file still names it)');
+    out(io, '    - ' + p.staticLauncher);
+  }
+  if (stateFiles(p).length) {
+    out(io, '  the session memory of zn\'s hooks (' + stateFiles(p).length + ' file' + (stateFiles(p).length === 1 ? '' : 's') + ' in ' + p.state.dir + ')');
   }
   if (p.wrapped.length) {
     out(io, '  MCP servers wrapped by zn-gate init --wrap-mcp');
@@ -237,9 +275,11 @@ async function run(args, io) {
   const tty = require('./broker/tty');
   if (!io.human) tty.requireHuman('zn-gate uninstall', io);
   let failed = 0;
+  let confirmed = false;
   const ask = io.confirm || ((q) => tty.confirm(q, { stdin: io.stdin, stderr: io.stderr }));
-  if (p.agents.length || p.wrapped.length || p.launchers.length) {
+  if (p.agents.length || p.wrapped.length || p.launchers.length || p.staticLauncher || stateFiles(p).length) {
     if (!(await ask('Remove what is listed above?'))) { out(io, 'Nothing was changed.'); return 1; }
+    confirmed = true;
     // Wrapped MCP first: putting a saved copy back must not undo the hook removal that follows.
     const withBackup = p.wrapped.filter((w) => w.backup);
     if (withBackup.length) {
@@ -259,6 +299,15 @@ async function run(args, io) {
         try {
           const rep = adapter.uninstall({ scope, projectDir: io.cwd, home: io.home, env: io.env, mcp: true, removeLauncher: false });
           out(io, '  ' + a.name + ': removed zn\'s hooks (' + scope + ') in ' + rep.settings + (rep.backup ? ' (copy saved: ' + rep.backup + ')' : ''));
+          // A project settings file that zn's removal left as an empty `{}` is zn's leftover: it goes, and so does its
+          // folder when that is empty now. Only in a project (user files are the user's), never a file with content.
+          if (scope === 'project' && a.id !== 'opencode' && rep.removed && isEmptyObjectFile(rep.settings)) {
+            try {
+              fs.unlinkSync(rep.settings);
+              out(io, '  ' + a.name + ': removed the empty settings file ' + rep.settings);
+              try { fs.rmdirSync(path.dirname(rep.settings)); } catch (_) { /* has other files */ }
+            } catch (_) { /* left as it is */ }
+          }
         } catch (err) {
           out(io, '  ' + a.name + ': could not remove the ' + scope + ' hooks: ' + (err && err.message ? err.message : err));
           failed++;
@@ -277,6 +326,7 @@ async function run(args, io) {
     // this machine; the hooks zn writes into a project call `zn` from the PATH, not this script.
     const launcher = require('./agents/launcher');
     const { AGENTS } = require('./check');
+    let anyKept = false;
     for (const l of p.launchers) {
       const spec = AGENTS.find((x) => x.id === l.id);
       const base = path.basename(l.file);
@@ -323,12 +373,51 @@ async function run(args, io) {
         why = 'other Claude Code profiles may still use it';
       }
       if (keep) {
+        anyKept = true;
         out(io, '  launcher script kept (' + why + '): ' + l.file + '. Once nothing uses it, delete that file yourself.');
         continue;
       }
       launcher.removeLauncher(l.id, { home: io.home, env: io.env });
       if (fs.existsSync(l.file)) { out(io, '  launcher script not removed: ' + l.file); failed++; }
       else out(io, '  launcher script removed: ' + l.file);
+    }
+    // The static launcher program is shared by every agent of the machine. It goes only when nothing could still call it:
+    // no hooks removal failed, no launcher script was kept, and no hooks file (user, this folder, Claude Code profiles) names it.
+    if (p.staticLauncher) {
+      const sl = require('./agents/static-launcher');
+      let keep = anyKept || failedHooks.size > 0;
+      let why = 'a hooks file may still use it';
+      if (!keep) {
+        const files = [];
+        let unreadable = false;
+        for (const spec of AGENTS) {
+          try { files.push(spec.file(getAdapter(spec.id), { home: io.home, env: io.env }), spec.project(io.cwd)); } catch (_) { unreadable = true; }
+        }
+        const profiles = claudeProfileSettings(io.home);
+        files.push(...profiles.files);
+        if (unreadable || profiles.unknown) { keep = true; why = 'a hooks file could not be checked'; }
+        else if (io.env && io.env.CLAUDE_CONFIG_DIR) { keep = true; why = 'other Claude Code profiles may still use it'; }
+        else {
+          for (const f of new Set(files)) {
+            let text = '';
+            try { text = fs.readFileSync(f, 'utf8'); } catch (e) {
+              if (e && (e.code === 'ENOENT' || e.code === 'ENOTDIR')) continue;
+              keep = true; why = 'a hooks file could not be read'; break;
+            }
+            if (text.includes(sl.NAME)) { keep = true; break; }
+          }
+        }
+      }
+      if (keep) {
+        out(io, '  static launcher kept (' + why + '): ' + p.staticLauncher + '. Once nothing uses it, delete that file yourself.');
+      } else {
+        sl.removeStatic({ home: io.home, env: io.env });
+        if (fs.existsSync(p.staticLauncher)) { out(io, '  static launcher not removed: ' + p.staticLauncher); failed++; }
+        else out(io, '  static launcher removed: ' + p.staticLauncher);
+      }
+    } else if (p.launchers.length) {
+      // The scripts are gone: take the hooks folder too when nothing else is in it (rmdir only removes an empty folder).
+      try { fs.rmdirSync(require('./agents/launcher').launcherDir({ home: io.home, env: io.env })); } catch (_) { /* not empty, or not there */ }
     }
     // Look again: a config wrapped twice, or one with no saved copy, is still wrapped.
     const still = wrappedConfigs(io.envList);
@@ -350,6 +439,18 @@ async function run(args, io) {
   out(io, '');
   const zc = require('./check');
   zc.report(await zc.check({ home: io.home, env: io.env, cwd: io.cwd }), (s) => io.stdout.write(s));
+  // The session memory of the hooks goes last: the check above runs the hooks once more and leaves one such file itself.
+  // Only zn's own file names; the folder goes only when it is empty afterwards.
+  if (confirmed) {
+    const st = stateLeftovers({ home: io.home, env: io.env });
+    if (st.files.length) {
+      let left = 0;
+      for (const f of st.files) { try { fs.unlinkSync(f); } catch (_) { left++; } }
+      try { fs.rmdirSync(st.dir); } catch (_) { /* other files, or gone */ }
+      if (left) { out(io, 'The session memory of zn\'s hooks: ' + left + ' file(s) in ' + st.dir + ' could not be removed.'); failed++; }
+      else out(io, 'Removed the session memory of zn\'s hooks (' + st.dir + ').');
+    }
+  }
   out(io, '');
   if (failed) out(io, 'Not everything was removed: ' + failed + (failed === 1 ? ' step' : ' steps') + ' did not finish (see above). Exit code 1.');
   out(io, 'Last step, to remove the program itself: npm uninstall -g zn-gate');
