@@ -129,4 +129,33 @@ mod tests {
         assert!(!safe_result.is_attack);
         assert!(safe_result.matched_pattern.is_none());
     }
+
+    /// The LFI guard reads text and never the file system. The Node.js hook resolves links and compares hard links by
+    /// inode; this check does not, so a link with an innocent name to a protected file passes. This test fixes that
+    /// limit with real links (fake contents) so a change to it is deliberate.
+    #[cfg(unix)]
+    #[test]
+    fn links_are_judged_by_their_text() {
+        let root = std::env::temp_dir().join(format!("zn-lfi-links-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let ssh = root.join("home").join(".ssh");
+        let proj = root.join("home").join("proj");
+        std::fs::create_dir_all(&ssh).unwrap();
+        std::fs::create_dir_all(&proj).unwrap();
+        let key = ssh.join("id_rsa");
+        std::fs::write(&key, b"FAKE-KEY-NOT-REAL
+").unwrap();
+        std::os::unix::fs::symlink(&key, proj.join("notes.txt")).unwrap();
+        std::os::unix::fs::symlink(&ssh, proj.join("docs")).unwrap();
+        std::fs::hard_link(&key, proj.join("copy.txt")).unwrap();
+
+        // The text names the protected place: blocked.
+        assert!(contains_lfi(key.to_str().unwrap()));
+        assert!(contains_lfi(proj.join("docs/../.ssh/id_rsa").to_str().unwrap()));
+        // Innocent names are not followed.
+        for name in ["notes.txt", "docs/id_rsa", "copy.txt"] {
+            assert!(!contains_lfi(proj.join(name).to_str().unwrap()), "{name}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

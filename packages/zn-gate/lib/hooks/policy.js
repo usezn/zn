@@ -31,7 +31,7 @@ const { znCommand, cliName } = require('../zn-command');
 // command wrapping). Bump it when a rule changes; see CONTRIBUTING.md.
 const shellVars = require('../shell-vars');
 const { normalizeWin32Spelling } = require('../win-path');
-const POLICY_RULES_VERSION = '2026-11-29.3';
+const POLICY_RULES_VERSION = '2026-11-29.4';
 
 /* ------------------------------ paths ------------------------------ */
 
@@ -506,6 +506,55 @@ function winSpelled(text) {
 const UNRESOLVED_MESSAGE = 'zn blocked this: the path is a Windows device or volume path that does not name a drive, so zn cannot tell whether it is ~/.zn or a protected file. ' +
   'Next step: use the drive path (C:\\...) instead, or ask the user to run it in their own terminal.';
 
+/*
+ * A hard link is a second name for the same file, so realpath cannot lead back to the protected name. When the file
+ * has more than one name, its device and inode are compared with the files in the places zn protects (the credential
+ * folders in a home folder, zn's own folder, and the folders the path is in and the command runs in). The walk does
+ * not follow links and is bounded. Limit: a hard link to a protected file is found only when the protected file is in
+ * one of those places.
+ */
+const HARDLINK_ROOTS = ['.ssh', '.aws', '.gnupg', '.zn'];
+const HARDLINK_MAX_ENTRIES = 2000;
+const HARDLINK_MAX_DEPTH = 4;
+
+function hardLinkClass(abs, ctx) {
+  let st;
+  try { st = fs.statSync(abs, { bigint: true }); } catch (_) { return null; }
+  if (!st.isFile() || st.nlink < 2n) return null;
+  const places = [[path.dirname(abs), 0], [ctx.cwd, 0]];
+  for (const h of ctx.agent.homes || [ctx.home]) for (const d of HARDLINK_ROOTS) places.push([path.join(h, d), HARDLINK_MAX_DEPTH]);
+  if (ctx.znHome) places.push([ctx.znHome, HARDLINK_MAX_DEPTH]);
+  let left = HARDLINK_MAX_ENTRIES;
+  const seen = new Set();
+  const walk = (dir, depth) => {
+    if (seen.has(dir)) return null;
+    seen.add(dir);
+    let entries;
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (_) { return null; }
+    for (const e of entries) {
+      if (--left < 0) return null;
+      const full = path.join(dir, e.name);
+      if (e.isSymbolicLink()) continue;
+      if (e.isDirectory()) {
+        const c = depth > 0 ? walk(full, depth - 1) : null;
+        if (c) return c;
+        continue;
+      }
+      let t;
+      try { t = fs.statSync(full, { bigint: true }); } catch (_) { continue; }
+      if (!t.isFile() || t.ino !== st.ino || t.dev !== st.dev) continue;
+      const c = classifyResolved(full, ctx);
+      if (c) return c;
+    }
+    return null;
+  };
+  for (const [dir, depth] of places) {
+    const c = walk(dir, depth);
+    if (c) return c;
+  }
+  return null;
+}
+
 /** The absolute path a typed path names, after ~ and variables are expanded. */
 function resolvedOf(p, opts = {}) {
   const home = opts.home || os.homedir();
@@ -565,6 +614,11 @@ function classifyPath(p, opts = {}) {
   if (physical) { candidates.add(physical); for (const t of targetsOf(physical)) candidates.add(t); }
   for (const candidate of candidates) {
     const c = classifyResolved(candidate, ctx);
+    if (c) return c;
+  }
+  // A hard link has no path to follow: a file with several names is compared by device and inode with the protected files.
+  for (const candidate of candidates) {
+    const c = hardLinkClass(candidate, ctx);
     if (c) return c;
   }
   // A short name hides the long one: it counts as protected when it could stand for a protected file or folder.

@@ -1,0 +1,2 @@
+### Security
+- The hooks now refuse a protected file reached through a hard link. A second name for `~/.ssh` keys, the `~/.zn` folder or a `.env` file used to pass because a hard link has no path that leads back to the protected name; the hook now compares the device and inode of a file that has several names with the files in those places. Symbolic links, links to a parent folder and `..` through a linked folder were already refused. The Python package and the Rust gateway judge the text of a path only and do not follow links of either kind.

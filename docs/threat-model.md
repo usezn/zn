@@ -81,6 +81,10 @@ command (a path built inside a script, in inline code such as
 not seen. For these files and folders, paths are checked after `~`, variables and symlinks are resolved,
 and globs and brace lists are checked against the files that exist now and
 against the names they could match.
+A hard link is a second name for the same file, so a file with several names is also compared by device and
+inode with the files in the credential folders of the home folder (`.ssh`, `.aws`, `.gnupg`), in zn's own
+folder, and in the folders the path and the command are in. A hard link to a protected file kept anywhere else
+is not found. The Python package and the Rust gateway judge the text of a path and do not follow links.
 
 The hooks also ask before the agent writes to the files where it keeps memory and
 standing instructions: `MEMORY.md`, `SOUL.md`, `AGENTS.md`, `CLAUDE.md`,
