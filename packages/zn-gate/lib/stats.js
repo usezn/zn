@@ -125,6 +125,25 @@ function keepDamagedCopy(file) {
   } catch { /* a copy is already there, or the folder is not writable */ }
 }
 
+const SUPPORTED_VERSION = 1;
+
+/**
+ * 'missing' when there is no stats file; 'unreadable' when the file exists but is not a format this version
+ * understands (cannot be read, not JSON, not an object, or a newer version); 'ok' otherwise.
+ * Same rules as zn_gate.stats.readable in the Python package.
+ */
+function readable(file = statsFile()) {
+  let data;
+  try {
+    data = JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch (e) {
+    return e && (e.code === 'ENOENT' || e.code === 'ENOTDIR') ? 'missing' : 'unreadable';
+  }
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return 'unreadable';
+  if (typeof data.version === 'number' && data.version > SUPPORTED_VERSION) return 'unreadable';
+  return 'ok';
+}
+
 function save(data, file = statsFile()) {
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
@@ -289,5 +308,5 @@ function topRules({ days = TOP_RULES_DAYS, limit = TOP_RULES_LIMIT, now = new Da
     .map(([id, count]) => ({ id, name: TOP_RULE_NAME, count }));
 }
 
-module.exports = { topRules, TOP_RULES_DAYS, znHome, userHome, _useRealHome, record, recordEvent, summary, load, statsFile, enabled, normType, normName, today, KEEP_DAYS, known,
+module.exports = { readable, topRules, TOP_RULES_DAYS, znHome, userHome, _useRealHome, record, recordEvent, summary, load, statsFile, enabled, normType, normName, today, KEEP_DAYS, known,
   percentile, latencySummary, latencyReport, LATENCY_KEEP };

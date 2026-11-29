@@ -16,7 +16,7 @@ const cli = require('../lib/stats-cli');
 
 test.after(() => fs.rmSync(home, { recursive: true, force: true }));
 const reset = () => { for (const f of fs.readdirSync(home)) fs.rmSync(path.join(home, f), { recursive: true, force: true }); };
-const run = async (args) => { let out = ''; const code = await cli.run(args, (s) => { out += s; }, { confirm: async () => false }); return { code, out }; };
+const run = async (args) => { let out = ''; let err = ''; const code = await cli.run(args, (s) => { out += s; }, { confirm: async () => false, err: (s) => { err += s; } }); return { code, out, err }; };
 
 const USAGE_START = 'Usage: zn-gate stats [--days 1-90] [--json]';
 
@@ -63,14 +63,60 @@ test('with no stats file the summary says nothing is recorded yet', async () => 
   assert.doesNotMatch(r.out, /events checked/);
 });
 
-test('an empty or damaged stats file is treated like no data', async () => {
-  for (const content of ['', '{}', 'not json', '[]']) {
+const UNREADABLE = /^zn-gate: could not read \S*stats\.json \(unsupported or damaged format\); nothing to show\n$/;
+const todayUtc = () => new Date().toISOString().slice(0, 10);
+
+test('a missing stats file says nothing is recorded, with no error line', async () => {
+  reset();
+  const r = await run([]);
+  assert.equal(r.code, 0);
+  assert.match(r.out, /Nothing recorded yet/);
+  assert.equal(r.err, '');
+});
+
+test('an empty object in the stats file is treated like no data', async () => {
+  reset();
+  fs.writeFileSync(stats.statsFile(), '{}');
+  const r = await run([]);
+  assert.equal(r.code, 0);
+  assert.match(r.out, /Nothing recorded yet/);
+  assert.equal(r.err, '');
+});
+
+test('a damaged stats file says it could not be read, never that nothing is recorded', async () => {
+  for (const content of ['', 'not json', '[]', '"text"']) {
     reset();
     fs.writeFileSync(stats.statsFile(), content);
     const r = await run([]);
     assert.equal(r.code, 0, JSON.stringify(content));
-    assert.match(r.out, /Nothing recorded yet/);
+    assert.equal(r.out, '', JSON.stringify(content));
+    assert.match(r.err, UNREADABLE, JSON.stringify(content));
+    assert.ok(!r.err.includes(content.trim()) || content.trim() === '', 'the file content must not be printed');
   }
+});
+
+test('a newer stats version says it could not be read; --json keeps the empty shape', async () => {
+  reset();
+  fs.writeFileSync(stats.statsFile(), JSON.stringify({ version: 99, days: { [todayUtc()]: { 'agent:claude': { checked: 9, blocked: 0, warned: 0, redacted: 0 } } }, events: {} }));
+  const r = await run([]);
+  assert.equal(r.code, 0);
+  assert.equal(r.out, '');
+  assert.match(r.err, UNREADABLE);
+  const j = await run(['--json']);
+  assert.equal(j.code, 0);
+  assert.match(j.err, UNREADABLE);
+  assert.equal(JSON.parse(j.out).days, 30);
+  assert.equal(JSON.parse(j.out).total.checked, 0);
+});
+
+test('a valid stats file shows its counts and no error line', async () => {
+  reset();
+  fs.writeFileSync(stats.statsFile(), JSON.stringify({ version: 1, days: { [todayUtc()]: { 'agent:claude': { checked: 4, blocked: 1, warned: 0, redacted: 0 } } }, events: {} }));
+  const r = await run([]);
+  assert.equal(r.code, 0);
+  assert.equal(r.err, '');
+  assert.match(r.out, /4 events checked/);
+  assert.doesNotMatch(r.out, /Nothing recorded yet/);
 });
 
 test('--days 1 uses the singular "day" in the heading', async () => {

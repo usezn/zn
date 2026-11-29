@@ -1089,12 +1089,17 @@ def cmd_stats(args) -> int:
         sys.stderr.write("zn-gate stats: --days must be between 1 and {}\n".format(_stats.KEEP_DAYS))
         return 2
     days = args.days
-    s = _stats.summary(days=days)
+    state = _stats.readable()
+    if state == "unreadable":
+        sys.stderr.write(_stats.unreadable_line())
+    # An unreadable file counts as empty: its numbers are not trusted, so they are not shown.
+    src = os.devnull if state == "unreadable" else None
+    s = _stats.summary(days=days, path=src)
     top_days = days if given else _stats.TOP_RULES_DAYS
-    top = {"days": top_days, "rules": _stats.top_rules(days=top_days)}
+    top = {"days": top_days, "rules": _stats.top_rules(days=top_days, path=src)}
     if args.json:
         print(json.dumps({**s, "top_rules_days": top["days"], "top_rules": top["rules"]}, indent=2))
-    else:
+    elif state != "unreadable":
         sys.stdout.write(_stats.render(s, top))
     return 0
 

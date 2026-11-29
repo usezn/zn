@@ -42,6 +42,43 @@ def load(path: Optional[str] = None) -> Dict[str, Any]:
     return {"version": 1, "days": {}, "events": {}}
 
 
+SUPPORTED_VERSION = 1
+
+
+def _reject_constant(name: str) -> None:
+    raise ValueError(name)
+
+
+def readable(path: Optional[str] = None) -> str:
+    """'missing' when there is no stats file; 'unreadable' when the file exists but is not a format this version
+    understands (cannot be read, not JSON, not an object, or a newer version); 'ok' otherwise."""
+    try:
+        with open(path or stats_file(), "r", encoding="utf-8") as f:
+            data = json.load(f, parse_constant=_reject_constant)
+    except (FileNotFoundError, NotADirectoryError):
+        return "missing"
+    except (OSError, ValueError):
+        return "unreadable"
+    if not isinstance(data, dict):
+        return "unreadable"
+    v = data.get("version")
+    if isinstance(v, (int, float)) and not isinstance(v, bool) and v > SUPPORTED_VERSION:
+        return "unreadable"
+    return "ok"
+
+
+def _display_path(path: str) -> str:
+    home = os.path.expanduser("~")
+    if path == home or path.startswith(home + os.sep):
+        return "~" + path[len(home):]
+    return path
+
+
+def unreadable_line(path: Optional[str] = None) -> str:
+    return "zn-gate: could not read {} (unsupported or damaged format); nothing to show\n".format(
+        _display_path(path or stats_file()))
+
+
 def _num(v: Any) -> int:
     try:
         n = int(v or 0)

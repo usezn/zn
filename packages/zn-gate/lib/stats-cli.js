@@ -44,6 +44,14 @@ function confirmInTerminal(question) {
 
 const WHY_HINT = 'To understand your last block, run: zn why';
 
+/** The same line as zn_gate.stats.unreadable_line in the Python package. Never prints the file's content. */
+function unreadableLine(file) {
+  const path = require('path');
+  const home = require('os').homedir();
+  const shown = file === home || file.startsWith(home + path.sep) ? '~' + file.slice(home.length) : file;
+  return `zn-gate: could not read ${shown} (unsupported or damaged format); nothing to show\n`;
+}
+
 function printTopRules(rules, days, out) {
   if (!rules.length) return;
   out(`\n  Top rules, last ${days} day${days === 1 ? '' : 's'}:\n`);
@@ -86,7 +94,7 @@ function explainShare(out) {
   out(`Where: ${share.ENDPOINT}.\n`);
 }
 
-async function run(args, out = (s) => process.stdout.write(s), { confirm = confirmInTerminal } = {}) {
+async function run(args, out = (s) => process.stdout.write(s), { confirm = confirmInTerminal, err = (s) => process.stderr.write(s) } = {}) {
   const o = parse(args);
   if (o.bad) { out(USAGE); return 2; }
   if (o.rest[0] === 'share') {
@@ -127,16 +135,20 @@ async function run(args, out = (s) => process.stdout.write(s), { confirm = confi
     out('Usage: zn-gate stats share on|off|status|show\n');
     return 2;
   }
-  const s = stats.summary({ days: o.days });
+  const state = stats.readable();
+  if (state === 'unreadable') err(unreadableLine(stats.statsFile()));
+  // An unreadable file counts as empty: its numbers are not trusted, so they are not shown.
+  const file = state === 'unreadable' ? (process.platform === 'win32' ? 'NUL' : '/dev/null') : undefined;
+  const s = stats.summary({ days: o.days, file });
   const topDays = o.daysGiven ? o.days : stats.TOP_RULES_DAYS;
-  const top = { days: topDays, rules: stats.topRules({ days: topDays }) };
+  const top = { days: topDays, rules: stats.topRules({ days: topDays, file }) };
   let res = { sent: 0, failed: 0, sentDays: [], failedDays: [] };
   if (share.status().share) res = await share.sendPending();
   const sentDays = res.sentDays;
   if (o.json) {
     out(JSON.stringify({ ...s, top_rules_days: top.days, top_rules: top.rules, sharing: share.status().share, sent_days: sentDays, send_failed: res.failed }, null, 2) + '\n');
   } else {
-    printSummary(s, out, top);
+    if (state !== 'unreadable') printSummary(s, out, top);
     for (const d of sentDays) out(`  Shared pseudonymous counts for ${d}.\n`);
     if (res.failed) out(`  ${res.failed} day(s) could not be shared; they will be tried next time.\n`);
   }
