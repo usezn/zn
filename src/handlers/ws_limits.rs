@@ -116,7 +116,7 @@ impl MessageRate {
 
 /// Serve one WebSocket connection under the limits. Each text message goes to `process`
 /// while it holds a processing slot; a reply, when there is one, is sent back. A client over
-/// its message rate (binary and ping frames count too), or a message that gets no slot in time, ends the connection with a close
+/// its message rate (every frame but close counts), or a message that gets no slot in time, ends the connection with a close
 /// frame carrying one of the codes above.
 pub async fn serve<F, Fut>(socket: axum::extract::ws::WebSocket, limits: WsLimits, mut process: F)
 where
@@ -130,9 +130,9 @@ where
     let rate = limits.connection_rate();
 
     while let Some(Ok(msg)) = receiver.next().await {
-        // Pong and close frames are not charged. Every other message (text, binary and ping)
+        // Only close frames are not charged. Every other message (text, binary, ping and pong)
         // takes a token before anything else, so frames the gateway discards still count.
-        let charged = !matches!(msg, Message::Pong(_) | Message::Close(_));
+        let charged = !matches!(msg, Message::Close(_));
         let over_rate = charged && !rate.allow();
         let text = match msg {
             Message::Text(text) => Some(text),
@@ -342,6 +342,29 @@ mod tests {
         assert_eq!(reply.as_deref(), Some("hi"));
         for _ in 0..10 {
             if ws.send(ClientMessage::Ping(vec![0].into())).await.is_err() {
+                break;
+            }
+        }
+        let mut code = None;
+        let _ = tokio::time::timeout(Duration::from_secs(5), async {
+            while let Some(Ok(m)) = ws.next().await {
+                if let ClientMessage::Close(Some(f)) = m {
+                    code = Some(u16::from(f.code));
+                    break;
+                }
+            }
+        })
+        .await;
+        assert_eq!(code, Some(1008));
+    }
+
+    #[tokio::test]
+    async fn an_unsolicited_pong_flood_is_closed_with_1008() {
+        let (now, peak) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let url = spawn(WsLimits::new(8, 3), now, peak).await;
+        let (mut ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+        for _ in 0..10 {
+            if ws.send(ClientMessage::Pong(vec![0].into())).await.is_err() {
                 break;
             }
         }
