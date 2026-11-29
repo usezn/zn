@@ -138,8 +138,9 @@ project). It adds a hook that runs before each tool call.
   `~/.gemini/config/mcp_config.json`), and the other files in a project's
   `.agents` folder (rules and workflows). Only the folder itself, its
   `hooks.json` and changes to the folder's path are treated as protected.
-  The directories `~/.gemini` and `~/.gemini/antigravity-cli` are not
-  protected either, only the files named above.
+  A write to any other file in `~/.gemini` or `~/.gemini/antigravity-cli` is
+  not refused. A command that moves, removes or enters those two directories is
+  refused, and so is a write inside `~/.gemini/antigravity-cli/plugins`.
 
 ## GitHub Copilot (VS Code and Copilot CLI)
 

@@ -16,7 +16,7 @@ Make the vault key, or a key that wraps it, usable only with help from hardware 
 - **TPM on Windows and Linux.** On Windows, the Microsoft Platform Crypto Provider creates TPM-protected keys whose private material is non-removable and unique to that TPM. On Linux, systemd can encrypt credentials with a key derived from the local TPM2 chip, a key on disk, or both.
 - **A FIDO2 security key, through the `hmac-secret` extension.** The platform asks the authenticator for a secret that is specific to one credential. The authenticator computes it from a salt the platform supplies and a random value it never reveals. This is part of the CTAP 2.2 specification and the W3C WebAuthn Level 3 specification.
 
-**What exists today.** There is a prototype of a related but different feature, on a branch that has not been merged: an opt-in check that holds a few protected shell actions (publishing a package, pushing to a protected branch, deleting many files, changing zn's settings) until the person taps a FIDO2 security key on a local page. It verifies a WebAuthn signature for one exact action, once. It is off by default and has its own tests. It does **not** use `hmac-secret` and does **not** touch the vault key. It would be a starting point for the enrollment and tap flow, not a head start on the key derivation.
+**What exists today.** Nothing. zn-gate has no FIDO2, WebAuthn, `hmac-secret`, Secure Enclave or TPM code, and the vault key is only ever held by the system keychain or behind a passphrase.
 
 ## What it would cover, and what it would not
 
@@ -39,7 +39,7 @@ Make the vault key, or a key that wraps it, usable only with help from hardware 
 ## Plan in phases
 
 1. **Phase 0: decide and verify.** Answer the open questions below against the vendors' official documentation. *Done when* every question has a written answer and a decision to go on or stop.
-2. **Phase 1: a FIDO2 key as an optional second factor.** A security key with `hmac-secret` would be needed, next to the passphrase or keychain, to unlock the vault. This is the phase that reuses the existing prototype's enrollment and tap flow. *Done when* a vault can be created, unlocked and reset with the key, tested on real keys, and it is documented as optional.
+2. **Phase 1: a FIDO2 key as an optional second factor.** A security key with `hmac-secret` would be needed, next to the passphrase or keychain, to unlock the vault. *Done when* a vault can be created, unlocked and reset with the key, tested on real keys, and it is documented as optional.
 3. **Phase 2: platform keystores, all optional.** Secure Enclave on macOS first, then the TPM on Windows, then a systemd-style TPM credential on Linux. *Done when* each platform unlocks the vault with its keystore and falls back cleanly when it is missing.
 4. **Phase 3: recovery and migration.** Move an existing vault to a hardware-backed key and back, and recover when the hardware is lost. *Done when* both directions are tested and nobody can end up locked out by following the documented steps.
 
