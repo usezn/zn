@@ -1721,7 +1721,7 @@ async fn process_mcp_message(
                     -32001,
                     &format!(
                         "Tool call '{}' denied: the audit record could not be written (audit.require_write is on)",
-                        tool_name
+                        zn::log_safe::log_safe(&tool_name)
                     ),
                 )));
             }
@@ -1774,10 +1774,13 @@ async fn process_mcp_message(
                 let message = if entry.policy_match.as_deref() == Some(NEURAL_ERROR_MATCH) {
                     format!(
                         "Tool call '{}' denied: the neural check could not run and neural.active_blocking is on",
-                        tool_name
+                        zn::log_safe::log_safe(&tool_name)
                     )
                 } else {
-                    format!("Tool call '{}' denied by security policy", tool_name)
+                    format!(
+                        "Tool call '{}' denied by security policy",
+                        zn::log_safe::log_safe(&tool_name)
+                    )
                 };
                 Ok(Some(jsonrpc_error_response(
                     id,

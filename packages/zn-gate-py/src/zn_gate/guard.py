@@ -23,6 +23,7 @@ from typing import Any, Callable, Dict, FrozenSet, List, Optional, Set, Tuple, T
 
 from .rules import Assessment, env_flag, invisible_block, scan_windows, too_invisible
 from .rules import MAX_SCAN_CHARS, MAX_TOOL_RESULT_SCAN_CHARS, _check_base64_pipes, truncated_blocks
+from .terminal_text import neutralise
 from .rules import OVERRIDDEN_READING_REASON, UNREAD_ACCESSORS_REASON, overrides_builtin_reading, unread_accessors
 from .rules import CUSTOM_TEXT_REASON, custom_text_form
 from .rules import _TYPE_DICT, _TYPE_MODULE, _TYPE_MRO, _TYPE_QUALNAME, _class_bound, _type_is
@@ -58,7 +59,7 @@ def block_message(assessment: Assessment, target: str) -> str:
                     "through without a full check (or pass allow_truncated=True to check_tool_result).")
         else:
             step = "Next step: shorten or split the input into smaller parts and try again."
-        return f"zn-gate blocked '{target}'. {what} {why} {step}"
+        return f"zn-gate blocked '{neutralise(target)}'. {what} {why} {step}"
     reason = (assessment.reason or "").rstrip(".")
     if reason:
         why = f"Reason: {reason} (rule: {assessment.rule})."
@@ -70,7 +71,7 @@ def block_message(assessment: Assessment, target: str) -> str:
     else:
         step = ("Next step: check the input. If this is a false positive, "
                 "report it at https://github.com/usezn/zn/issues.")
-    return f"zn-gate blocked '{target}'. {what} {why} {step}"
+    return f"zn-gate blocked '{neutralise(target)}'. {what} {why} {step}"
 
 
 class GuardBlockError(PermissionError):
