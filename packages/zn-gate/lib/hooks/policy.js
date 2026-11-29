@@ -959,7 +959,10 @@ function keyFileGlobDenial(p, c, opts) {
   if (alts.length * p.length > GLOB_WORK_MAX) return credentialDenial(p, broad);
   for (const alt of alts) {
     if (overBudget(opts.budget, 1)) return TOO_SLOW_MESSAGE;
-    const abs = slash(path.resolve(opts.cwd || ctx.cwd, expandEnv(expandHome(alt, ctx.home), opts.env || ctx.env).text));
+    // A Windows spelling (/c/x/*.pem, //c/x/*.pem) is mapped to the drive form before the folder is listed.
+    const spelledAlt = winSpelled(expandEnv(expandHome(alt, ctx.home), opts.env || ctx.env).text);
+    if (spelledAlt.unresolved) return credentialDenial(p, broad);
+    const abs = slash(path.resolve(opts.cwd || ctx.cwd, spelledAlt.text));
     const hits = globOnDisk(abs, opts.budget);
     if (hits === 'too-slow') return TOO_SLOW_MESSAGE;
     if (hits === 'too-broad') return credentialDenial(p, broad);
@@ -4545,8 +4548,12 @@ function cdBasesOf(readings, opts) {
         t = x;
         break;
       }
-      const target = t === '-' ? '-' : expandEnv(expandHome(t, home), env).text;
-      if (target === '-' || /[$`*?[{]/.test(target)) { unknown = true; continue; }
+      const expandedTarget = t === '-' ? '-' : expandEnv(expandHome(t, home), env).text;
+      if (expandedTarget === '-' || /[$`*?[{]/.test(expandedTarget)) { unknown = true; continue; }
+      // A Windows spelling (/c/x, //c/x) is mapped to the drive form first. One that names no drive is a folder zn cannot follow.
+      const spelledTarget = winSpelled(expandedTarget);
+      if (spelledTarget.unresolved) { unknown = true; continue; }
+      const target = spelledTarget.text;
       const next = new Set(bases);
       for (const b of bases) {
         const lex = path.resolve(b, target);
