@@ -1,0 +1,2 @@
+### Security
+- The `*.bak-zn-<time>` copies of agent settings files that `hooks install` and `uninstall` write are now private to your account (mode 0600 on macOS and Linux) instead of taking the mode of the settings file, which let other accounts on the same machine read tokens or environment values in them. A copy is created exclusively, so a file or link already at that name is never followed or overwritten. Copies made by earlier versions keep their old mode: run `chmod 600 ~/.claude/settings.json.bak-zn-*` (and the same for other agents' folders) or delete them.

@@ -86,12 +86,33 @@ function hooksOf(data, file) {
   return data.hooks;
 }
 
+/**
+ * A copy of the file next to it, kept as a recovery copy. It is created private (0600, so another account on the
+ * machine cannot read tokens or env values in it), exclusively (an existing file or link at the name is never
+ * opened or followed; a name taken in the same second gets a counter), and independent of the umask.
+ */
 function backup(file) {
   if (!fs.existsSync(file)) return null;
+  const data = fs.readFileSync(file);
   const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\..+/, '');
-  const dest = file + '.bak-zn-' + stamp;
-  fs.copyFileSync(file, dest);
-  return dest;
+  for (let n = 0; n < 100; n++) {
+    const dest = file + '.bak-zn-' + stamp + (n ? '-' + n : '');
+    let fd;
+    try {
+      fd = fs.openSync(dest, 'wx', 0o600);
+    } catch (err) {
+      if (err && err.code === 'EEXIST') continue;
+      throw err;
+    }
+    try {
+      fs.writeFileSync(fd, data);
+      if (process.platform !== 'win32') fs.fchmodSync(fd, 0o600);
+    } finally {
+      fs.closeSync(fd);
+    }
+    return dest;
+  }
+  throw new Error('cannot create a backup of ' + file + ': too many copies with the same time stamp');
 }
 
 /** Where the config really lives: an existing symlink is followed, so the link itself stays as it is. */
