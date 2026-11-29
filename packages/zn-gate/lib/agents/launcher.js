@@ -463,6 +463,16 @@ function removeLauncher(agentId, opts = {}) {
   return removed;
 }
 
+/**
+ * The launcher file of one agent when zn wrote it and it is still on disk, else null. An uninstall keeps it (other
+ * Claude Code profiles may still call it), so the hooks uninstall names it and the next step that removes it.
+ */
+function leftoverLauncher(agentId, opts = {}) {
+  if (!LAUNCHER_AGENTS.includes(agentId)) return null;
+  const file = launcherFile(agentId, opts);
+  return isOurLauncher(file) ? file : null;
+}
+
 /** The hook command for one event: the launcher, then the event name. */
 function launcherCommand(file, event, platform = process.platform, opts = {}) {
   // `plain`: no quotes, for an agent that splits the command on spaces and runs it with no shell (Antigravity).
@@ -1285,4 +1295,4 @@ function windowsScriptCommand(script, opts = {}) {
   return (opts.cmd ? q.CMD_POWERSHELL : q.powershellExe()) + ' -NoProfile -NonInteractive -EncodedCommand ' + Buffer.from(script, 'utf16le').toString('base64');
 }
 
-module.exports = { loaderText, loaderWarnText, crashText, crashWarnText, LAUNCHER_AGENTS, isOurLauncher, removeLauncher, runnerSha, CHANGED_RC, launcherDeadlineS, parseWinAcls, WIN_ACL_SCRIPT, WIN_PRIVATE_SCRIPT, projectShCommand, projectWindowsScript, isProjectGuard, isProjectWindowsScript, isProjectGuardExact, isProjectWindowsScriptExact, blockExit, blockJson, windowsScriptCommand, launcherDir, launcherFile, unixScript, writeLauncher, launcherCommand, plainPathOk, spaceMessage, unsafeDirMessage, hookDirSuggestions, describeFsError, writableFix, ensureSafeHookDir, readWinAcls, setWinPrivate, winProblem, windowsScript, BLOCK_EXIT, BLOCK_JSON, treeManifest, parseManifest };
+module.exports = { leftoverLauncher, loaderText, loaderWarnText, crashText, crashWarnText, LAUNCHER_AGENTS, isOurLauncher, removeLauncher, runnerSha, CHANGED_RC, launcherDeadlineS, parseWinAcls, WIN_ACL_SCRIPT, WIN_PRIVATE_SCRIPT, projectShCommand, projectWindowsScript, isProjectGuard, isProjectWindowsScript, isProjectGuardExact, isProjectWindowsScriptExact, blockExit, blockJson, windowsScriptCommand, launcherDir, launcherFile, unixScript, writeLauncher, launcherCommand, plainPathOk, spaceMessage, unsafeDirMessage, hookDirSuggestions, describeFsError, writableFix, ensureSafeHookDir, readWinAcls, setWinPrivate, winProblem, windowsScript, BLOCK_EXIT, BLOCK_JSON, treeManifest, parseManifest };

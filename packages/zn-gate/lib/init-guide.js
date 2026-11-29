@@ -306,9 +306,9 @@ function permissionAdvice({ prefix, env, todo, shell }) {
  */
 async function guide(opts = {}) {
   const env = opts.env || process.env;
-  const { winCommandText, winManualText } = require('./zn-command');
+  const { winCommandText, winManualText, hintText } = require('./zn-command');
   const out = opts.write || ((s) => process.stdout.write(s));
-  const w = (s) => out(winCommandText(s));
+  const w = (s) => out(hintText(s));
   const tty = require('./broker/tty');
   const stdin = opts.stdin || process.stdin;
   const agent = tty.agentDetected(env, opts);

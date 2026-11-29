@@ -100,7 +100,7 @@ Find your agent in this table and run the command in your own terminal. Add `--p
 | JetBrains AI Assistant | None. zn installs no hooks for this agent. | No | Delete the `zn-gate` entry from the MCP settings file you edited, and any `zn-gate shield` wrapper you added. Restart the agent. See [the JetBrains page](editors/jetbrains.md#uninstall). |
 | Continue | None. zn installs no hooks for this agent. | No | Delete the `zn-gate` entry from the MCP settings file you edited, and any `zn-gate shield` wrapper you added. Restart the agent. See [the Continue page](editors/continue.md#uninstall). |
 
-For Claude Code, Codex CLI, Cursor, Google Antigravity, Gemini CLI and ZCode, `hooks uninstall` leaves the launcher script `~/.zn/hooks/zn-hook-<agent>.sh` in place, if it exists, because other settings on the machine may use it. `npx -y zn-gate uninstall` removes it for your user hooks. Otherwise delete the file by hand. OpenCode and GitHub Copilot have no launcher script.
+For Claude Code, Codex CLI, Cursor, Google Antigravity, Gemini CLI and ZCode, `hooks uninstall` leaves the launcher script `~/.zn/hooks/zn-hook-<agent>.sh` in place, if it exists, because other settings on the machine may use it. `npx -y zn-gate uninstall` removes it for your user hooks. Otherwise delete the file by hand. Right after `hooks uninstall`, zn prints the path of the launcher it kept and the command that removes it, and the path of the settings backup it wrote. That backup is a copy of your settings file from before the uninstall, so keep it or delete it yourself. OpenCode and GitHub Copilot have no launcher script.
 
 ## Piece by piece
 

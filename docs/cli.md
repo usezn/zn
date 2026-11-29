@@ -211,7 +211,7 @@ Shows the version, the rules version, whether the optional cloud check is on and
 zn-gate test
 ```
 
-Runs the local self-test on built-in examples (attacks and ordinary developer text). It never uses the network. Exit codes: `0` all passed, `1` at least one example failed.
+Runs the local self-test on built-in examples (attacks and ordinary developer text). It never uses the network. Exit codes: `0` all passed, `1` at least one example failed. The Python package runs the same examples with `zn-gate test` and no text.
 
 ### `version`
 

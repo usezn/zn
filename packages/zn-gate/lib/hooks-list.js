@@ -155,9 +155,9 @@ function listHooks(opts = {}) {
 
 /** Plain-language report; returns the exit code (0 when every hook is OK or none is installed). */
 function report({ agents, counts }, write) {
-  const { winCommandText } = require('./zn-command');
+  const { winCommandText, hintText } = require('./zn-command');
   const out = write || ((s) => process.stdout.write(s));
-  const w = (s) => out(winCommandText(s));
+  const w = (s) => out(hintText(s));
   w('\nzn hooks installed on this machine (nothing was run or changed):\n');
   if (!agents.length) {
     w('\n  None found. To set zn up, run `npx -y zn-gate init` in your own terminal.\n\n');

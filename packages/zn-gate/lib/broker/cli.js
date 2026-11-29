@@ -558,6 +558,15 @@ async function hooks(args, io) {
   const report = action === 'install' ? adapter.install(opts) : adapter.uninstall(opts);
   out(io, (action === 'install' ? 'Installed' : 'Removed') + ' zn hooks for ' + adapter.id + ' in ' + report.settings);
   if (report.backup) out(io, '  backup: ' + report.backup);
+  if (action === 'uninstall') {
+    // The launcher is shared by every Claude Code profile on this computer, so the uninstall keeps it: say so and give the next step.
+    const left = require('../agents/launcher').leftoverLauncher(agentId, { home: io.home, env: io.env });
+    if (left) {
+      out(io, '  left: ' + left + ' (zn\'s hook launcher, shared by the other profiles on this computer)');
+      out(io, '  next: to remove it with the rest of zn, run `' + require('../zn-command').znCommand('uninstall') + '`. It lists every file first and asks before it removes one.');
+    }
+    if (report.backup) out(io, '  note: the backup above is a copy of your settings file from before this uninstall. Keep it, or delete it when you no longer need it.');
+  }
   if (report.mcp) out(io, '  MCP server "secrets": ' + report.mcp);
   for (const w of report.warnings || []) out(io, '  note: ' + w);
   if (action === 'install' && /_npx[\\/]/.test(__dirname)) {

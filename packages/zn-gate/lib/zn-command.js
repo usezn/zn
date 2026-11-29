@@ -12,6 +12,7 @@
  * with "running scripts is disabled on this system".
  */
 
+const fs = require('fs');
 const path = require('path');
 const exe = require('./exe');
 const { version } = require('../package.json');
@@ -41,11 +42,32 @@ function cliName(name, platform = process.platform) {
   return platform === 'win32' ? name + '.cmd' : name;
 }
 
+// A copy that npx, pnpm dlx, yarn dlx or bunx unpacked into a cache, not an install that stays.
+const TEMPORARY_COPY = /[\\/](?:_npx|dlx(?:-[^\\/]*)?|xfs-[^\\/]*|\.bun[\\/]install[\\/]cache|bunx-[^\\/]*)[\\/]/;
+
+/**
+ * True when this copy of zn-gate is an install that stays (npm install -g, or any install whose node_modules sits in a
+ * folder with no package.json, such as a global prefix). A temporary copy (npx) and a project install (its node_modules
+ * sits in a project folder with a package.json) are not global: their hints keep the npx form.
+ */
+function runsFromGlobalInstall(dir = __dirname) {
+  const d = path.resolve(dir) + path.sep;
+  if (TEMPORARY_COPY.test(d)) return false;
+  const m = /^(.*[\\/]node_modules)[\\/]zn-gate[\\/]/.exec(d);
+  if (!m) return false;
+  return !fs.existsSync(path.join(path.dirname(m[1]), 'package.json'));
+}
+
+// An explicit `global` option wins; otherwise the running copy decides.
+function globalNamed(opts = {}) {
+  return opts.global !== undefined ? Boolean(opts.global) : runsFromGlobalInstall();
+}
+
 /** `znCommand('env shadow .env')` -> `zn env shadow .env` or the npx form. */
 function znCommand(args, opts = {}) {
   const platform = opts.platform || process.platform;
   const tail = String(args || '').trim();
-  if (znOnPath(opts.env)) return tail ? cliName('zn', platform) + ' ' + tail : cliName('zn', platform);
+  if (globalNamed(opts) || znOnPath(opts.env)) return tail ? cliName('zn', platform) + ' ' + tail : cliName('zn', platform);
   const npx = cliName('npx', platform) + ' -y zn-gate@' + version;
   return tail ? npx + ' ' + tail : npx;
 }
@@ -76,4 +98,29 @@ function winCommandText(text, platform = process.platform) {
   return text.replace(CODE_SPAN, (span) => winManualText(span, platform));
 }
 
-module.exports = { znCommand, znOnPath, cliName, winCommandText, winManualText, PACKAGE_VERSION: version };
+/**
+ * `znOrNpx('secret set NAME')`: `zn secret set NAME` when this copy is global (or zn is on PATH), else
+ * `npx -y zn-gate secret set NAME` (unversioned: the form the messages have always used).
+ */
+function znOrNpx(args, opts = {}) {
+  const platform = opts.platform || process.platform;
+  const tail = String(args || '').trim();
+  const zn = globalNamed(opts) || znOnPath(opts.env);
+  const head = zn ? cliName('zn', platform) : cliName('npx', platform) + ' -y zn-gate';
+  return tail ? head + ' ' + tail : head;
+}
+
+// `npx -y zn-gate <command>` written in a message: an optional version, and the Windows .cmd shim.
+const NPX_ZN_GATE = /(^|[^\w./-])npx(?:\.cmd)? -y zn-gate(?:@[\w.+-]+)?(?=$|[\s`.,;:)'"])/g;
+
+/**
+ * A message written with the npx form, changed to the installed zn when this copy is global. The Windows shim rewrite
+ * of winCommandText still applies. A copy that is not global gets the message back with only that rewrite.
+ */
+function hintText(text, platform = process.platform, opts = {}) {
+  if (typeof text !== 'string') return text;
+  const named = globalNamed(opts) ? text.replace(NPX_ZN_GATE, (m, pre) => pre + cliName('zn', platform)) : text;
+  return winCommandText(named, platform);
+}
+
+module.exports = { znCommand, znOrNpx, hintText, runsFromGlobalInstall, znOnPath, cliName, winCommandText, winManualText, PACKAGE_VERSION: version };

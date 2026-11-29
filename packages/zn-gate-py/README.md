@@ -306,6 +306,7 @@ Records go to `~/.zn/evidence.jsonl`, hash-chained with SHA-256, with a secret-r
 ```bash
 zn-gate scan ./prompts          # audit prompts, skills and configs (exit 1 on findings)
 zn-gate analyze "some prompt"   # local check; cloud only with ZN_CLOUD=1 + key
+zn-gate test                    # built-in self-test, the same examples as npm `zn test` (exit 1 if one fails)
 zn-gate test "some text"        # check one text against the rules (exit 1 if flagged)
 zn-gate evidence --verify       # check the local evidence log (also --export, --format jsonl|csv, --output FILE)
 zn-gate stats --days 7          # local counts of what zn-gate did (also --json)

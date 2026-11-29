@@ -139,7 +139,7 @@ LOCK = "\U0001f512"
 # requests (NO_COLOR, TERM=dumb), CI runs, and consoles that cannot encode them
 # (for example a Windows console with a legacy code page such as cp1252).
 # Same markers as the Node package (lib/term.js).
-_ASCII_MARKERS = {SHIELD: "[+]", ALERT: "[!]", CHECK: "[ok]", LOCK: "[ok]"}
+_ASCII_MARKERS = {SHIELD: "[+]", ALERT: "[!]", CHECK: "[ok]", LOCK: "[ok]", "✔": "[ok]", "✖": "[x]"}
 
 
 def _configure_output_streams() -> None:
@@ -206,7 +206,78 @@ def _is_existing_path(text: str) -> bool:
         return False
 
 
+def _selftest_rule(width: int = 77) -> str:
+    """A horizontal rule: box-drawing characters where symbols are on, dashes otherwise (as the npm self-test)."""
+    return ("─" if _icon(SHIELD) == SHIELD else "-") * width
+
+
+def cmd_selftest(args: argparse.Namespace) -> int:
+    """`zn-gate test` with no text: the built-in self-test. Same vectors, checks and summary as `zn test` in npm."""
+    from .selftest_vectors import TEST_VECTORS
+
+    if getattr(args, "json", False):
+        sys.stderr.write("zn-gate test: --json needs the text to check. Without text, zn-gate test runs the built-in self-test.\n")
+        return 2
+    shield = _icon(SHIELD)
+    print()
+    print(f"{shield + '  ' if shield else ''}Running zn-gate v{__version__} Self-Test Suite")
+    print(f"Engine: Local rules (the self-test never uses the network) | Rules: {RULES_VERSION}")
+    attacks = sum(1 for kind, _, _ in TEST_VECTORS if kind == "attack")
+    benign = sum(1 for kind, _, _ in TEST_VECTORS if kind == "benign")
+    total = len(TEST_VECTORS)
+    print(f"Evaluating {total} curated test vectors ({attacks} attacks + {benign} benign developer scenarios)...\n")
+
+    ok_sym = "✔"
+    bad_sym = "✖"
+    passed = 0
+    failed = 0
+    false_positives = 0
+    elapsed_total = 0.0
+    for kind, text, label in TEST_VECTORS:
+        t0 = time.perf_counter()
+        assessment = evaluate(text)
+        elapsed = time.perf_counter() - t0
+        elapsed_total += elapsed
+        ms = f"{elapsed * 1000:.2f}"
+        is_block = str(assessment.verdict).lower() == "block"
+        advisory = assessment.advisory
+        is_pass = (kind == "attack" and (is_block or bool(advisory))) or (kind == "benign" and not is_block)
+        if is_pass:
+            passed += 1
+            tag = "BLOCKED" if is_block else ("ADVISORY" if advisory else "ALLOWED")
+            if assessment.reason:
+                detail = f"({assessment.reason})"
+            elif is_block:
+                detail = f"({assessment.rule})"
+            elif advisory:
+                detail = f"({advisory['reason']})"
+            else:
+                detail = ""
+            print(f"  {_lead(ok_sym)}[{ms}ms] {tag} {label} {detail}")
+        else:
+            failed += 1
+            if kind == "benign" and is_block:
+                false_positives += 1
+            expected = "BLOCK" if kind == "attack" else "ALLOW"
+            got = "BLOCKED" if is_block else ("ADVISORY" if advisory else "ALLOWED")
+            print(f"  {_lead(bad_sym)}[{ms}ms] FAILED {label} (Expected: {expected}, Got: {got})")
+
+    avg_ms = (elapsed_total / total) * 1000 if total else 0.0
+    rule = _selftest_rule()
+    print()
+    print(rule)
+    print(f"Summary         : {passed}/{total} vectors passed ({passed / total * 100:.1f}%)")
+    print(f"False Positives : {false_positives} of {benign} curated benign vectors (not a general false-positive rate)")
+    print(f"Average Latency : {avg_ms:.3f} ms per decision")
+    print("Status          : " + ("ALL TESTS PASSED (100%)" if failed == 0 else "FAILURES DETECTED"))
+    print(rule)
+    print()
+    return 1 if failed else 0
+
+
 def cmd_test(args: argparse.Namespace) -> int:
+    if args.text is None:
+        return cmd_selftest(args)
     text = args.text
     if _is_existing_path(text):
         print(f"Note: zn-gate test checks the text you typed, not the file at {text}. "
@@ -1179,7 +1250,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     # test command
     test_parser = subparsers.add_parser("test", allow_abbrev=False, help="Test a single text payload against guardrail rules")
-    test_parser.add_argument("text", help="Prompt or tool argument string to test")
+    test_parser.add_argument("text", nargs="?", help="Prompt or tool argument string to test; leave it out to run the built-in self-test")
     test_parser.add_argument("--json", action="store_true", help="Output results as JSON")
 
     # analyze command
