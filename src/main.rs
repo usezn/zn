@@ -201,6 +201,7 @@ struct AppState {
     loop_breaker: Arc<zn::engine::loop_breaker::LoopBreaker>,
     cache: Arc<zn::engine::cache::ResultCache>,
     consensus: Arc<zn::engine::consensus::ConsensusManager>,
+    ws_limits: zn::handlers::ws_limits::WsLimits,
 }
 
 #[tokio::main]
@@ -691,6 +692,7 @@ async fn start_proxy(args: Args) -> Result<()> {
         consensus: Arc::new(zn::engine::consensus::ConsensusManager::new(
             zn_config.consensus.clone(),
         )),
+        ws_limits: zn::handlers::ws_limits::WsLimits::from_server(&zn_config.server),
     };
 
     // Spawn SIEM Exporter
@@ -1847,27 +1849,21 @@ async fn handle_ws_socket(
     state: AppState,
     namespace: String,
 ) {
-    use axum::extract::ws::Message;
-    use futures::{SinkExt, StreamExt};
-
-    let (mut sender, mut receiver) = socket.split();
-
-    while let Some(Ok(msg)) = receiver.next().await {
-        if let Message::Text(text) = msg {
-            match process_mcp_message(&text, &state, Some(namespace.clone())).await {
-                Ok(Some(response)) => {
-                    if let Err(e) = sender.send(Message::Text(response.into())).await {
-                        tracing::error!("WS send error: {}", e);
-                        break;
-                    }
-                }
-                Ok(None) => {}
+    let limits = state.ws_limits.clone();
+    zn::handlers::ws_limits::serve(socket, limits, |text| {
+        let state = state.clone();
+        let namespace = namespace.clone();
+        async move {
+            match process_mcp_message(&text, &state, Some(namespace)).await {
+                Ok(response) => response,
                 Err(e) => {
                     tracing::error!("WS processing error: {}", e);
+                    None
                 }
             }
         }
-    }
+    })
+    .await;
 }
 
 async fn sse_handler(
@@ -2754,6 +2750,7 @@ mod audit_isolation_tests {
             consensus: Arc::new(zn::engine::consensus::ConsensusManager::new(
                 config.consensus.clone(),
             )),
+            ws_limits: zn::handlers::ws_limits::WsLimits::from_server(&config.server),
             config: Arc::new(config),
         };
         (state, dir)
@@ -3139,6 +3136,7 @@ mod audit_metadata_tests {
             consensus: Arc::new(zn::engine::consensus::ConsensusManager::new(
                 cfg.consensus.clone(),
             )),
+            ws_limits: zn::handlers::ws_limits::WsLimits::from_server(&cfg.server),
             config: Arc::new(cfg),
         }
     }

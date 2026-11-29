@@ -126,6 +126,16 @@ pub struct ServerConfig {
     #[serde(default = "default_ws_max_frame_bytes")]
     pub ws_max_frame_bytes: usize,
 
+    /// Most WebSocket messages the gateway processes at the same time, across all connections
+    /// (default 16; 0 means the default). The others wait for a free slot.
+    #[serde(default = "default_ws_max_inflight_messages")]
+    pub ws_max_inflight_messages: usize,
+
+    /// Most messages one WebSocket connection may send per second (default 50; 0 means the
+    /// default). A connection over the rate is closed with code 1008.
+    #[serde(default = "default_ws_max_messages_per_second")]
+    pub ws_max_messages_per_second: u32,
+
     /// Seconds a management API connection may go without receiving a byte before it is closed
     /// (default 900, 15 minutes; 0 means the default). It ends an SSE stream or WebSocket session
     /// that nobody uses.
@@ -158,6 +168,8 @@ impl Default for ServerConfig {
             channel_capacity: default_channel_capacity(),
             ws_max_message_bytes: default_ws_max_message_bytes(),
             ws_max_frame_bytes: default_ws_max_frame_bytes(),
+            ws_max_inflight_messages: default_ws_max_inflight_messages(),
+            ws_max_messages_per_second: default_ws_max_messages_per_second(),
             session_idle_timeout_secs: default_session_idle_timeout_secs(),
             write_timeout_secs: default_write_timeout_secs(),
             request_body_timeout_secs: default_request_body_timeout_secs(),
@@ -174,6 +186,16 @@ fn default_ws_max_message_bytes() -> usize {
 }
 fn default_ws_max_frame_bytes() -> usize {
     1024 * 1024
+}
+/// Default for `server.ws_max_inflight_messages`.
+pub const DEFAULT_WS_MAX_INFLIGHT_MESSAGES: usize = 16;
+/// Default for `server.ws_max_messages_per_second`.
+pub const DEFAULT_WS_MAX_MESSAGES_PER_SECOND: u32 = 50;
+fn default_ws_max_inflight_messages() -> usize {
+    DEFAULT_WS_MAX_INFLIGHT_MESSAGES
+}
+fn default_ws_max_messages_per_second() -> u32 {
+    DEFAULT_WS_MAX_MESSAGES_PER_SECOND
 }
 fn default_session_idle_timeout_secs() -> u64 {
     900
