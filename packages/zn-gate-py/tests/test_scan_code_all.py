@@ -1,10 +1,9 @@
 """`zn-gate scan --code` and `--all` in the Python package.
 
-A normal scan reads prompts, docs and configs, and also .py, .ts and .js (as
-it always has; the npm package reads those only with --code). `--code` (or
-`--all`, the same option) adds .sh .html .go .rs, so with it both packages
-read the same files. A file named on the command line is read whatever its
-extension.
+A normal scan reads prompts, docs and configs only, as the npm package does.
+`--code` (or `--all`, the same option) adds source code (.js .ts .py .sh
+.html .go .rs), so with it both packages read the same files. A file named on
+the command line is read whatever its extension.
 """
 
 import json
@@ -42,9 +41,9 @@ def _scanned(capsys, tree, *flags):
     return code, json.loads(out)["total_files"]
 
 
-def test_default_scan_keeps_py_ts_js_and_skips_other_source(tmp_path, capsys):
+def test_default_scan_skips_all_source_code(tmp_path, capsys):
     code, n = _scanned(capsys, _tree(tmp_path))
-    assert (code, n) == (0, len(BASE) + len(DEFAULT_CODE))
+    assert (code, n) == (0, len(BASE))
 
 
 @pytest.mark.parametrize("flag", ["--code", "--all"])
@@ -53,9 +52,12 @@ def test_code_and_all_add_source_files(tmp_path, capsys, flag):
     assert (code, n) == (0, len(BASE) + len(CODE))
 
 
-def test_secret_in_python_file_is_found_by_default(tmp_path, capsys):
+def test_secret_in_python_file_needs_code(tmp_path, capsys):
+    (tmp_path / "notes.md").write_text("nothing here\n")
     (tmp_path / "app.py").write_text('KEY = "AKIAIOSFODNN7EXAMPLE"\n')
     code, out = _run(capsys, str(tmp_path), "--format", "json")
+    assert code == 0 and json.loads(out)["total_secrets"] == 0
+    code, out = _run(capsys, str(tmp_path), "--format", "json", "--code")
     assert code == 1 and json.loads(out)["total_secrets"] == 1
 
 

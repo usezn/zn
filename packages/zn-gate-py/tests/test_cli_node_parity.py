@@ -78,3 +78,16 @@ def test_scan_no_fail_keeps_exit_1_for_a_missing_path(tmp_path):
     missing = str(tmp_path / "nope")
     assert _node("scan", missing, "--no-fail").returncode == 1
     assert _py("scan", missing, "--no-fail").returncode == 1
+
+
+def test_scan_default_does_not_read_source_code_in_either(tmp_path):
+    (tmp_path / "notes.md").write_text("hello world\n", encoding="utf-8")
+    (tmp_path / "app.py").write_text("AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE\n", encoding="utf-8")
+    assert _node("scan", str(tmp_path)).returncode == 0
+    assert _py("scan", str(tmp_path)).returncode == 0
+
+
+def test_scan_code_flag_reads_source_code_in_both(tmp_path):
+    (tmp_path / "app.py").write_text("AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE\n", encoding="utf-8")
+    assert _node("scan", str(tmp_path), "--code").returncode == 1
+    assert _py("scan", str(tmp_path), "--code").returncode == 1

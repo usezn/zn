@@ -555,10 +555,9 @@ def cmd_scan(args: argparse.Namespace) -> int:
             if ed:
                 user_excluded.add(ed)
 
-    # Prompts, docs and configs, plus .py, .ts and .js, which the Python scan has always read (the npm package reads
-    # them only with --code). --code (or --all) adds the rest of the npm source set, so both read the same files then.
-    valid_exts = {".md", ".txt", ".prompt", ".json", ".yaml", ".yml", ".toml", ".env", ".pem", ".key",
-                  ".py", ".ts", ".js"}
+    # Prompts, docs and configs by default. Source code (.js, .ts, .py, .sh, .html, .go, .rs) is read only with
+    # --code or --all, as in the npm package, so both packages read the same files.
+    valid_exts = {".md", ".txt", ".prompt", ".json", ".yaml", ".yml", ".toml", ".env", ".pem", ".key"}
     if getattr(args, "code", False):
         valid_exts |= {".js", ".ts", ".py", ".sh", ".html", ".go", ".rs"}
     if getattr(args, "include", None):
