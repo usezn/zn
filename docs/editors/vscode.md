@@ -85,6 +85,10 @@ Run `zn hooks uninstall copilot` for the hooks. For the MCP server, delete the `
 
 User: **MCP: Open User Configuration**. One project: `.mcp.json` at the project root (top-level key `mcpServers`), which VS Code now recommends; `.vscode/mcp.json` (top-level key `servers`) still works.
 
+### Tasks the agent starts
+
+When the agent starts a VS Code task with `create_and_run_task`, zn-gate checks the base task and its Linux, macOS and Windows versions, and applies the strictest result. If the task sets its own shell, that shell is checked too: only the usual shells (bash, sh, zsh, dash, fish, pwsh, powershell, cmd and nu) are accepted, found by name on your PATH or in a system folder. Any other shell is blocked. Copilot's tool output is scanned as text, like the output of any other tool.
+
 ### Check the output of your other MCP servers
 
 To check the output of the other MCP servers you use in VS Code, start each local server through zn-gate: replace its command with `npx` and put `-y zn-gate shield --` in front of its original command and arguments. For example, a server started with `uvx mcp-server-fetch` becomes:

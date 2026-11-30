@@ -175,6 +175,8 @@ provider: 0 secret values sent.
   call through, because Copilot fails open there, so zn sets a 15-second
   timeout on its hooks and blocks the call itself at 11 seconds. Machine policy hooks in
   `/etc/github-copilot/policy.d` run in addition and are not seen by zn.
+- **Tool output.** zn scans the output of a Copilot tool (`toolResult.textResultForLlm` or `tool_result.text_result_for_llm`) for secrets and injection, as it does for any other tool output. The output is read as text and never as a file path, so odd text there cannot make zn refuse the whole call.
+- **Tasks the agent starts.** A task started with `create_and_run_task` (VS Code and Copilot) is checked in the base task and in every platform version (Linux, macOS and Windows), and the strictest verdict wins. A task that sets its own shell is checked as the shell it runs. Only bash, sh, zsh, dash, fish, pwsh, powershell, cmd and nu are accepted, found by name on your PATH or by a path in a system folder that an ordinary user cannot write to. Any other shell is blocked.
 - **Other limits:** it has not been tested on Windows. Copilot's own session
   log (`events.jsonl`) keeps the original tool output on your machine.
   `disableAllHooks` in zn's file or in `.github/copilot/settings(.local).json`
