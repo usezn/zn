@@ -283,15 +283,23 @@ function permissionFailure(stderr, prefix) {
 function permissionAdvice({ prefix, env, todo, shell }) {
   const sh = shell || String((env && env.SHELL) || '');
   const profile = /zsh/.test(sh) || process.platform === 'darwin' ? '~/.zshrc' : '~/.bashrc';
+  const win = process.platform === 'win32';
   const left = (todo || []).filter((i) => i.steps.some((x) => x.needsGlobal)).map((i) => i.name);
   const lines = [
     '  that did not finish: npm is not allowed to write to its global folder' + (prefix ? ' (' + prefix + ')' : '') + '.',
     left.length
       ? '  Until zn-gate is installed for your user, ' + left.join(', ') + ' stay' + (left.length === 1 ? 's' : '') + ' unprotected.'
       : '  Until zn-gate is installed for your user, the agents above that need it stay unprotected.',
-    '  Fix it without administrator rights, in your own terminal:',
-    '    mkdir -p ~/.npm-global && npm config set prefix ~/.npm-global',
-    '    echo \'export PATH="$HOME/.npm-global/bin:$PATH"\' >> ' + profile,
+    '  Fix it without administrator rights, in your own terminal' + (win ? ' (PowerShell):' : ':'),
+    ...(win
+      ? [
+        '    New-Item -ItemType Directory -Force "$env:USERPROFILE\\npm-global" | Out-Null; npm config set prefix "$env:USERPROFILE\\npm-global"',
+        '    [Environment]::SetEnvironmentVariable(\'Path\', "$env:USERPROFILE\\npm-global;" + [Environment]::GetEnvironmentVariable(\'Path\', \'User\'), \'User\')',
+      ]
+      : [
+        '    mkdir -p ~/.npm-global && npm config set prefix ~/.npm-global',
+        '    echo \'export PATH="$HOME/.npm-global/bin:$PATH"\' >> ' + profile,
+      ]),
     '  Then open a new terminal and run: ' + require('./zn-command').cliName('npx') + ' -y zn-gate init',
     '  Or install Node.js with a version manager such as nvm (https://github.com/nvm-sh/nvm), which needs no special permissions.',
     '  More: https://docs.npmjs.com/resolving-eacces-permissions-errors-when-installing-packages-globally',

@@ -878,7 +878,7 @@ function cliHooks(spec, ctx, userFile, given) {
     const abs = path.isAbsolute(first) && !(() => { try { return fs.statSync(first).isFile(); } catch (err) { return false; } })();
     if (/['"]/.test(read.command) || abs) {
       out.problem = 'its hook cannot start: Antigravity runs the command without a shell, split on spaces, so this one (' + String(read.command).trim() + ') is cut in the wrong place and never runs';
-      out.fix = 'if the path of your home folder has a space, choose a folder with no spaces and run `ZN_HOOK_DIR=<that folder> zn hooks install antigravity` in your own terminal; otherwise ' + REINSTALL(spec.id);
+      out.fix = 'if the path of your home folder has a space, choose a folder with no spaces and run `' + require('./agents/launcher').hookDirInstallCommand() + '` in your own terminal; otherwise ' + REINSTALL(spec.id);
       return out;
     }
   }

@@ -1174,12 +1174,22 @@ function isLink(p) {
   try { return fs.lstatSync(p).isSymbolicLink(); } catch (_) { return false; }
 }
 
+/**
+ * The command that installs the Antigravity hook with the launcher in a folder of the person's choice, written for the
+ * shell of this system: an environment prefix in POSIX shells, setting the variable first in PowerShell (a prefix there
+ * is a syntax error). `platform` is for tests.
+ */
+function hookDirInstallCommand(platform = process.platform) {
+  if (platform === 'win32') return '$env:ZN_HOOK_DIR = "<that folder>"; zn.cmd hooks install antigravity';
+  return 'ZN_HOOK_DIR=<that folder> zn hooks install antigravity';
+}
+
 /** Why zn will not install the Antigravity hook at this launcher path, and the way out. `opts` (tests only): env, user, fs. */
 function spaceMessage(file, opts) {
   return 'zn cannot install the Antigravity hook: the launcher would be at ' + file + ', and Antigravity starts a hook by splitting the command on spaces, ' +
     'without a shell or quotes, so a path with a space or another special character never starts, so the hook would protect nothing. ' +
     'Choose a folder outside the home folder whose path has only letters, digits and - _ . / (nothing else). ' + suggestionText(opts) +
-    ' Then run `ZN_HOOK_DIR=<that folder> zn hooks install antigravity`, and nothing else changes. ' +
+    ' Then run `' + hookDirInstallCommand(opts && opts.platform) + '`, and nothing else changes. ' +
     'The folder must be one you own, with no link in its path, and every folder above it must belong to you or to root and not be writable by others: zn-gate refuses anything else, because the launcher in it runs on every tool call.';
 }
 
@@ -1285,4 +1295,4 @@ function windowsScriptCommand(script, opts = {}) {
   return (opts.cmd ? q.CMD_POWERSHELL : q.powershellExe()) + ' -NoProfile -NonInteractive -EncodedCommand ' + Buffer.from(script, 'utf16le').toString('base64');
 }
 
-module.exports = { loaderText, loaderWarnText, crashText, crashWarnText, LAUNCHER_AGENTS, isOurLauncher, removeLauncher, runnerSha, CHANGED_RC, launcherDeadlineS, parseWinAcls, WIN_ACL_SCRIPT, WIN_PRIVATE_SCRIPT, projectShCommand, projectWindowsScript, isProjectGuard, isProjectWindowsScript, isProjectGuardExact, isProjectWindowsScriptExact, blockExit, blockJson, windowsScriptCommand, launcherDir, launcherFile, unixScript, writeLauncher, launcherCommand, plainPathOk, spaceMessage, unsafeDirMessage, hookDirSuggestions, describeFsError, writableFix, ensureSafeHookDir, readWinAcls, setWinPrivate, winProblem, windowsScript, BLOCK_EXIT, BLOCK_JSON, treeManifest, parseManifest };
+module.exports = { hookDirInstallCommand, loaderText, loaderWarnText, crashText, crashWarnText, LAUNCHER_AGENTS, isOurLauncher, removeLauncher, runnerSha, CHANGED_RC, launcherDeadlineS, parseWinAcls, WIN_ACL_SCRIPT, WIN_PRIVATE_SCRIPT, projectShCommand, projectWindowsScript, isProjectGuard, isProjectWindowsScript, isProjectGuardExact, isProjectWindowsScriptExact, blockExit, blockJson, windowsScriptCommand, launcherDir, launcherFile, unixScript, writeLauncher, launcherCommand, plainPathOk, spaceMessage, unsafeDirMessage, hookDirSuggestions, describeFsError, writableFix, ensureSafeHookDir, readWinAcls, setWinPrivate, winProblem, windowsScript, BLOCK_EXIT, BLOCK_JSON, treeManifest, parseManifest };
