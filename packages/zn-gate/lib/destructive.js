@@ -28,7 +28,7 @@
  * so quotes and escapes read the same as in the rest of the policy.
  */
 
-const COMMAND_RULES_VERSION = '2026-11-30.2';
+const COMMAND_RULES_VERSION = '2026-11-30.3';
 
 const REASONS = {
   rm_root_home: 'it deletes the home folder, the filesystem root or a system folder, recursively',
@@ -53,6 +53,10 @@ const ASSIGN_RE = /^[A-Za-z_][A-Za-z0-9_]*=/;
 const shellVars = require('./shell-vars');
 const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'ash', 'mksh', 'rbash']);
 const POWERSHELLS = new Set(['pwsh', 'powershell']);
+// A program name with a glob stands for any program that matches it; these are the ones the rules read.
+const GLOB_HEAD_RE = /[*?]|\[[^\]]+\]/;
+const GLOB_CANDIDATES = ['rm', 'rmdir', 'shred', 'dd', 'chmod', 'chown', 'chgrp', 'find', 'sh', 'bash', 'zsh', 'dash', 'ksh', 'ash', 'mksh', 'rbash',
+  'su', 'curl', 'wget', 'python', 'python3', 'perl', 'ruby', 'node', 'mkfs', 'mkfs.ext4', 'mke2fs', 'mkswap', 'wipefs', 'blkdiscard', 'watch', 'parallel', 'script', 'trap'];
 const DOWNLOADERS = new Set(['curl', 'wget', 'iwr', 'irm', 'invoke-webrequest', 'invoke-restmethod', 'aria2c', 'fetch']);
 const RM_HEADS = new Set(['rm', 'remove-item', 'ri', 'del', 'erase', 'rd', 'rmdir']);
 const CMD_HEADS = new Set(['rd', 'rmdir', 'del', 'erase']);
@@ -524,6 +528,8 @@ function envOption(f, args, i, dirs, splits) {
 function unwrapDir(args) {
   let i = 0;
   const dirs = [];
+  // VAR=value words in front of the program (also those env takes): the command runs with them in its environment.
+  const assigns = [];
   const splits = [];
   // Where the words after the last -S value start: the string is read in place of the option, so what follows it
   // (options env had taken, such as the -rf of env -S "-S rm" -rf DIR) belongs to the command the string names.
@@ -539,7 +545,8 @@ function unwrapDir(args) {
     // called or not) and coproc [NAME] { ...; } / coproc CMD (the command runs as a background job).
     while (i < args.length) {
       const w = args[i];
-      if (ASSIGN_RE.test(w) || SHELL_KEYWORDS.has(w)) i++;
+      if (ASSIGN_RE.test(w)) { assigns.push(w); i++; }
+      else if (SHELL_KEYWORDS.has(w)) i++;
       else if (w === 'function' && i + 1 < args.length) i += 2;
       else if (w === 'coproc') i += i + 2 < args.length && SHELL_KEYWORDS.has(args[i + 2]) ? 2 : 1;
       else break;
@@ -567,7 +574,7 @@ function unwrapDir(args) {
       i++;
       while (i < args.length && (args[i].startsWith('-') || ASSIGN_RE.test(args[i]))) {
         const f = args[i++];
-        if (!f.startsWith('-')) continue;
+        if (!f.startsWith('-')) { assigns.push(f); continue; }
         const before = splits.length;
         i = envOption(f, args, i, dirs, splits);
         if (splits.length > before) splitEnd = i;
@@ -582,7 +589,7 @@ function unwrapDir(args) {
     }
     break;
   }
-  return { args: args.slice(i), dir: dirs.length ? dirs : null, splits, splitTail: splitEnd >= 0 ? args.slice(splitEnd) : [], overflow, unsure: chain.unsure, all: first >= 0 ? args.slice(first) : args };
+  return { args: args.slice(i), assigns, dir: dirs.length ? dirs : null, splits, splitTail: splitEnd >= 0 ? args.slice(splitEnd) : [], overflow, unsure: chain.unsure, all: first >= 0 ? args.slice(first) : args };
 }
 
 /* The words of a command after wrappers and shell keywords. */
@@ -779,7 +786,7 @@ function checkSimple(words, depth, known, rc = 0) {
     if (hit) return hit;
   }
   if (!args.length) return null;
-  const hit = checkHead(args, depth, known, rc);
+  const hit = checkHead(args, depth, known, rc, un.assigns);
   if (hit || !un.unsure) return hit;
   // From the first wrapper on, so a word skipped as an option's value is read as a possible command as well.
   return checkLaterHeads(un.all, depth, known, rc);
@@ -804,16 +811,138 @@ function checkLaterHeads(args, depth, known, rc = 0) {
   return null;
 }
 
+/* The names that a program name with a glob (/usr/bin/cur?) may stand for, besides the name itself. */
+function globNames(names) {
+  const out = [];
+  for (const n of names) {
+    out.push(n);
+    if (!GLOB_HEAD_RE.test(n)) continue;
+    const re = new RegExp('^' + shellVars.globSource(n, false) + '$');
+    for (const c of GLOB_CANDIDATES) if (re.test(c)) out.push(c);
+  }
+  return out;
+}
+
+const quoteWord = (w) => "'" + String(w).replace(/'/g, "'\\''") + "'";
+const quoteAssign = (a) => { const i = a.indexOf('='); return a.slice(0, i + 1) + quoteWord(a.slice(i + 1)); };
+
+/* The code of sh -c 'rm -rf "$1"' _ ~ with the positional arguments in place: args[0] is $0, args[1] is $1. */
+function fillPositional(code, args) {
+  // "$@" is one word for each argument; the other forms are the arguments written out in place.
+  const each = code.replace(/"\$(?:@|\{@\})"/g, () => args.slice(1).map(quoteWord).join(' '));
+  return each.replace(/\$(?:\{(\d{1,3})\}|(\d)|([@*])|\{([@*])\})/g, (all, braced, digit, all1, all2) => {
+    if (all1 || all2) return args.slice(1).join(' ');
+    const n = Number(braced !== undefined ? braced : digit);
+    return n < args.length ? args[n] : '';
+  });
+}
+
+const WATCH_VALUE = new Set(['-n', '--interval', '-w', '--width']);
+const PARALLEL_VALUE = new Set(['-j', '-n', '-N', '-S', '-a', '-I', '-L', '-P', '-d', '-E', '--jobs', '--max-args', '--max-lines', '--sshlogin', '--arg-file', '--delimiter', '--eof', '--replace']);
+const PARALLEL_SOURCE = new Set([':::', '::::', ':::+', '::::+']);
+const MAX_PARALLEL_ARGS = 64;
+
+/* The shell text a program runs that these rules do not otherwise read: watch CMD, parallel CMD ::: ARGS, script -c CMD,
+   trap 'CMD' SIGNAL, at / batch with the job on a here-string. */
+function indirectCode(head, rest) {
+  if (head === 'watch') {
+    let i = 0;
+    for (; i < rest.length; i++) {
+      const w = rest[i];
+      if (w === '--') { i++; break; }
+      if (!w.startsWith('-')) break;
+      if (WATCH_VALUE.has(w)) i++;
+    }
+    return i < rest.length ? [rest.slice(i).join(' ')] : [];
+  }
+  if (head === 'parallel') {
+    let i = 0;
+    for (; i < rest.length; i++) {
+      const w = rest[i];
+      if (w === '--') { i++; break; }
+      if (!w.startsWith('-') || PARALLEL_SOURCE.has(w)) break;
+      if (PARALLEL_VALUE.has(w)) i++;
+    }
+    let j = i;
+    while (j < rest.length && !PARALLEL_SOURCE.has(rest[j])) j++;
+    const tmpl = rest.slice(i, j);
+    if (!tmpl.length || j >= rest.length) return [];
+    const values = rest.slice(j).filter((w) => !PARALLEL_SOURCE.has(w)).slice(0, MAX_PARALLEL_ARGS);
+    const slot = /\{(?:[./#]|\/\/|\/\.|\.\/)?\}/g;
+    const placed = tmpl.some((w) => slot.test(w));
+    return values.map((v) => (placed ? tmpl.map((w) => w.replace(slot, () => v)) : tmpl.concat([v])).join(' '));
+  }
+  if (head === 'script') {
+    const k = rest.findIndex((w) => /^-[A-Za-z]*c$/.test(w) || w === '--command' || w.startsWith('--command='));
+    if (k < 0) return [];
+    if (rest[k].startsWith('--command=')) return [rest[k].slice(10)];
+    return k + 1 < rest.length ? [rest[k + 1]] : [];
+  }
+  if (head === 'trap') {
+    let i = 0;
+    while (i < rest.length && /^-[A-Za-z]*$/.test(rest[i]) && rest[i] !== '-') i++;
+    if (i < rest.length && rest[i] === '--') i++;
+    return i < rest.length && rest[i] !== '-' && rest[i] !== '' ? [rest[i]] : [];
+  }
+  if (head === 'at' || head === 'batch') {
+    const k = rest.findIndex((w) => w === '<<<' || w.startsWith('<<<'));
+    if (k < 0) return [];
+    return rest[k] === '<<<' ? (k + 1 < rest.length ? [rest[k + 1]] : []) : [rest[k].slice(3)];
+  }
+  return [];
+}
+
+// A call that runs a shell command from interpreter code: os.system("..."), subprocess.run("..." or ["rm", "-rf", ...]),
+// child_process.execSync("..."), perl system("rm", "-rf", "~"), ruby `...`. The strings are read as the command they spell.
+const EXEC_CALL_RE = /\b(?:os\s{0,20}\.\s{0,20}(?:system|popen)|subprocess\s{0,20}\.\s{0,20}(?:run|call|check_call|check_output|Popen|getoutput|getstatusoutput)|(?:execFileSync|execFile|execSync|exec|spawnSync|spawn)|system|popen)\s{0,20}\(?\s{0,20}/g;
+const EXEC_LITERAL_RE = /\s{0,20}\[?\s{0,20}[rRbBuUfF]{0,2}(['"`])((?:[^'"`\\\r\n]|\\.){0,500}?)\1/y;
+const EXEC_LIST_SEP_RE = /\s{0,20},\s{0,20}\[?/y;
+const MAX_EXEC_COMMANDS = 32;
+
+function interpreterCommands(code) {
+  const out = [];
+  if (code.indexOf('(') < 0 && code.indexOf('`') < 0 && !/\b(?:system|exec|spawn|popen)\b/.test(code)) return out;
+  for (const m of code.matchAll(EXEC_CALL_RE)) {
+    if (out.length >= MAX_EXEC_COMMANDS) break;
+    let at = m.index + m[0].length;
+    const words = [];
+    for (let n = 0; n < 64; n++) {
+      EXEC_LITERAL_RE.lastIndex = at;
+      const lit = EXEC_LITERAL_RE.exec(code);
+      if (!lit) break;
+      words.push(lit[2]);
+      at = EXEC_LITERAL_RE.lastIndex;
+      EXEC_LIST_SEP_RE.lastIndex = at;
+      if (!EXEC_LIST_SEP_RE.exec(code)) break;
+      at = EXEC_LIST_SEP_RE.lastIndex;
+    }
+    if (words.length) out.push(words.length === 1 ? words[0] : words[0] + ' ' + words.slice(1).map(quoteWord).join(' '));
+  }
+  for (const m of code.matchAll(/`([^`\r\n]{1,500})`/g)) { if (out.length < MAX_EXEC_COMMANDS) out.push(m[1]); }
+  return out;
+}
+
 /* The rules for one simple command whose head is args[0]. */
-function checkHead(args, depth, known, rc = 0) {
+function checkHead(args, depth, known, rc = 0, envs = []) {
   const head = programName(args[0]);
   const rest = args.slice(1);
 
+  // A program name with a glob (/bin/r* -rf ~) may be any program that matches it: each one these rules read is checked.
+  if (GLOB_HEAD_RE.test(head)) {
+    const re = new RegExp('^' + shellVars.globSource(head, false) + '$');
+    for (const c of GLOB_CANDIDATES) {
+      if (!re.test(c)) continue;
+      const globHit = checkHead([c].concat(rest), depth, known, rc, envs);
+      if (globHit) return globHit;
+    }
+  }
+
   // Shell code inside the command: sh -c "...", eval "...", pwsh -Command "...", cmd /c "...", su -c "..."
   let code = null;
+  let positional = [];
   if (SHELLS.has(head) || head === 'su') {
     const k = rest.findIndex((w) => /^-[A-Za-z]*c[A-Za-z]*$/.test(w));
-    if (k >= 0 && k + 1 < rest.length) code = rest[k + 1];
+    if (k >= 0 && k + 1 < rest.length) { code = rest[k + 1]; if (SHELLS.has(head)) positional = rest.slice(k + 2); }
   } else if (head === 'eval') {
     code = rest.join(' ');
   } else if (POWERSHELLS.has(head)) {
@@ -836,6 +965,21 @@ function checkHead(args, depth, known, rc = 0) {
   const kind = interpreterKind(head);
   if (kind && on('fork_bomb') && interpreterCode(kind, rest).some(forkCode)) return 'fork_bomb';
   if (kind && on('rm_root_home') && interpreterCode(kind, rest).some((c) => codeDeletesProtected(c))) return 'rm_root_home';
+
+  // More shell text the command runs: the code of sh -c with its positional arguments and the VAR=x words in front of it
+  // filled in, what watch, parallel, script, trap and at run, and the commands an interpreter's system() call is given.
+  const more = [];
+  if (code !== null && SHELLS.has(head) && positional.length && /\$[\d@*{]/.test(code)) more.push(fillPositional(code, positional));
+  if (code !== null && envs.length) more.push(envs.map(quoteAssign).join('; ') + '; ' + code);
+  for (const c of indirectCode(head, rest)) more.push(c);
+  if (kind) for (const c of interpreterCode(kind, rest)) for (const x of interpreterCommands(c)) more.push(x);
+  if (more.length) {
+    if (depth >= MAX_DEPTH) return ENABLED === null || ENABLED.size > 0 ? OVERFLOW : null;
+    for (const text of more) {
+      const moreHit = analyze(text, depth + 1, known, false, rc);
+      if (moreHit) return moreHit;
+    }
+  }
 
   if (RM_HEADS.has(head)) {
     if ((rest.some((w) => recursiveFlag(w, head)) && operands(rest, head).some((w) => dangerousPath(fromCwd(known, w)))) && on('rm_root_home')) return 'rm_root_home';
@@ -1014,7 +1158,7 @@ function checkPipeline(pipe, known = null, rc = 0) {
     const un = unwrapDir(stripRedirects(s.words));
     const a = pipeArgs(un);
     const alts = a.length ? braceAlts(a[0]) : [''];
-    const names = (alts || [String(a[0])]).map(programName);
+    const names = globNames((alts || [String(a[0])]).map(programName));
     return { args: a, head: names[0], names, overflow: alts === null, dir: segmentDir(known, un.dir) };
   });
   if (heads.some((h) => h.dir === CWD_OVERFLOW)) return OVERFLOW;
@@ -1091,6 +1235,24 @@ function checkPipelineReadings(pipe, known, rc = 0) {
   return null;
 }
 
+/* at and batch read the job from their input: echo "CMD" | at now. The text echo or printf writes is read as the job. */
+function pipedJobs(pipe, depth, known, rc) {
+  for (let j = 1; j < pipe.length; j++) {
+    const queued = pipe[j].some((s) => /^(?:at|batch)$/.test(programName(unwrapDir(stripRedirects(s.words)).args[0] || '')));
+    if (!queued) continue;
+    for (const prev of pipe[j - 1]) {
+      const words = unwrapDir(stripRedirects(prev.words)).args;
+      if (!/^(?:echo|printf)$/.test(programName(words[0] || ''))) continue;
+      const text = words.slice(1).filter((w) => !/^-[neE]+$/.test(w) && !/^%[sb]\\?n?$/.test(w)).join(' ');
+      if (!text.trim()) continue;
+      if (depth >= MAX_DEPTH) return ENABLED === null || ENABLED.size > 0 ? OVERFLOW : null;
+      const hit = analyze(text, depth + 1, known, false, rc);
+      if (hit) return hit;
+    }
+  }
+  return null;
+}
+
 /* `cwd0` is the folder a cd or pushd earlier in the same command line moved to (null = unknown). A cd inside a pipeline or a background command runs in a subshell and does not count. */
 function checkSegments(segs, depth, cwd0 = null, rc = 0) {
   let pipe = []; // the commands of the current pipeline: for each, its readings (one per value its variables may hold)
@@ -1144,6 +1306,8 @@ function checkSegments(segs, depth, cwd0 = null, rc = 0) {
     if (!isPipe(seg.sep)) {
       const hit2 = checkPipelineReadings(pipe, known, rc);
       if (hit2) return hit2;
+      const hit3 = pipedJobs(pipe, depth, known, rc);
+      if (hit3) return hit3;
       pipe = [];
     }
     // A ( dropped after a pipe (curl URL | (sh)) opens a group of its own: save the folder so its ) pops that entry, not the enclosing one.

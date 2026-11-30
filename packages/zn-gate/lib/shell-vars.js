@@ -272,4 +272,4 @@ function applyVariants(scope, words, sep, opens = 0) {
   }
 }
 
-module.exports = { newScope, applyVariants, substitute, MAX_ASSIGNMENTS, MAX_VALUE, MAX_EXPANDED, MAX_ALTERNATIVES, MAX_READINGS };
+module.exports = { newScope, applyVariants, substitute, globSource, MAX_ASSIGNMENTS, MAX_VALUE, MAX_EXPANDED, MAX_ALTERNATIVES, MAX_READINGS };

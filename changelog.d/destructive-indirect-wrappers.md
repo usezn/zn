@@ -1,0 +1,2 @@
+### Security
+- The destructive-command check reads the command that `watch`, `parallel`, `script -c`, `trap`, `at` and `batch` run, the positional arguments and `VAR=value` words given to `sh -c`, the commands an interpreter's `system()`-style call is given, program names written with a glob, and `$(which x)`, `$SHELL` and `${S:-sh}` in the place of a program name. A command that still cannot be read stays outside the check, as the docs say. Node.js and Python give the same answer.

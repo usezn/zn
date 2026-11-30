@@ -28,7 +28,7 @@ from typing import Any, Dict, FrozenSet, List, NamedTuple, Optional, Pattern, Tu
 
 from .rules import Assessment
 
-COMMAND_RULES_VERSION = "2026-11-30.2"
+COMMAND_RULES_VERSION = "2026-11-30.3"
 
 _REASONS = {
     "rm_root_home": "it deletes the home folder, the filesystem root or a system folder, recursively",
@@ -54,6 +54,11 @@ _AI = re.ASCII | re.IGNORECASE
 _ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 _SHELLS = {"sh", "bash", "zsh", "dash", "ksh", "ash", "mksh", "rbash"}
 _POWERSHELLS = {"pwsh", "powershell"}
+# A program name with a glob stands for any program that matches it; these are the ones the rules read.
+_GLOB_HEAD_RE = re.compile(r"[*?]|\[[^\]]+\]")
+_GLOB_CANDIDATES = ("rm", "rmdir", "shred", "dd", "chmod", "chown", "chgrp", "find", "sh", "bash", "zsh", "dash", "ksh", "ash", "mksh",
+                    "rbash", "su", "curl", "wget", "python", "python3", "perl", "ruby", "node", "mkfs", "mkfs.ext4", "mke2fs",
+                    "mkswap", "wipefs", "blkdiscard", "watch", "parallel", "script", "trap")
 _DOWNLOADERS = {"curl", "wget", "iwr", "irm", "invoke-webrequest", "invoke-restmethod", "aria2c", "fetch"}
 _RM_HEADS = {"rm", "remove-item", "ri", "del", "erase", "rd", "rmdir"}
 _CMD_HEADS = {"rd", "rmdir", "del", "erase"}
@@ -1078,6 +1083,8 @@ def _unwrap_dir(args: List[str]) -> Tuple[List[str], List[str], bool, List[str],
     guard = 0
     chdir: List[str] = []
     splits: List[str] = []
+    # VAR=value words in front of the program (also those env takes): the command runs with them in its environment.
+    assigns: List[str] = []
     # Where the words after the last -S value start: the string is read in place of the option, so what follows it
     # (options env had taken, such as the -rf of env -S "-S rm" -rf DIR) belongs to the command the string names.
     split_end = -1
@@ -1092,7 +1099,10 @@ def _unwrap_dir(args: List[str]) -> Tuple[List[str], List[str], bool, List[str],
         # commands, called or not) and coproc [NAME] { ...; } / coproc CMD (the command runs as a background job).
         while i < len(args):
             w = args[i]
-            if _ASSIGN_RE.match(w) or w in _SHELL_KEYWORDS:
+            if _ASSIGN_RE.match(w):
+                assigns.append(w)
+                i += 1
+            elif w in _SHELL_KEYWORDS:
                 i += 1
             elif w == "function" and i + 1 < len(args):
                 i += 2
@@ -1138,6 +1148,7 @@ def _unwrap_dir(args: List[str]) -> Tuple[List[str], List[str], bool, List[str],
                 f = args[i]
                 i += 1
                 if not f.startswith("-"):
+                    assigns.append(f)
                     continue
                 before = len(splits)
                 i = _env_option(f, args, i, chdir, splits)
@@ -1149,7 +1160,7 @@ def _unwrap_dir(args: List[str]) -> Tuple[List[str], List[str], bool, List[str],
             i = _skip_wrapper(args, i, name, chain)
             continue
         break
-    return args[i:], chdir, overflow, splits, chain["unsure"], (args[first:] if first >= 0 else args), (args[split_end:] if split_end >= 0 else [])
+    return args[i:], chdir, overflow, splits, chain["unsure"], (args[first:] if first >= 0 else args), (args[split_end:] if split_end >= 0 else []), assigns
 
 
 _ENV_LONG = ("ignore-environment", "null", "unset", "chdir", "split-string", "argv0", "debug", "default-signal",
@@ -1541,7 +1552,7 @@ def _rc_from_cwd(cwd: Any, word: str) -> str:
 
 
 def _check_simple(words: List[str], depth: int, known: Any = None, rc: int = 0) -> Optional[str]:
-    args, chdir, overflow, splits, unsure, chain_words, split_tail = _unwrap_dir(words)
+    args, chdir, overflow, splits, unsure, chain_words, split_tail, assigns = _unwrap_dir(words)
     if overflow:
         return _OVERFLOW
     if chdir:
@@ -1563,7 +1574,7 @@ def _check_simple(words: List[str], depth: int, known: Any = None, rc: int = 0) 
             return hit
     if not args:
         return None
-    hit = _check_head(args, depth, known, rc)
+    hit = _check_head(args, depth, known, rc, assigns)
     if hit or not unsure:
         return hit
     # From the first wrapper on, so a word skipped as an option's value is read as a possible command as well.
@@ -1593,16 +1604,195 @@ def _check_later_heads(args: List[str], depth: int, known: Any, rc: int = 0) -> 
     return None
 
 
-def _check_head(args: List[str], depth: int, known: Any, rc: int = 0) -> Optional[str]:
+def _glob_names(names: List[str]) -> List[str]:
+    """The names that a program name with a glob (/usr/bin/cur?) may stand for, besides the name itself."""
+    out: List[str] = []
+    for n in names:
+        out.append(n)
+        if not _GLOB_HEAD_RE.search(n):
+            continue
+        rx = re.compile("^" + _glob_source(n, False) + "\\Z")
+        out.extend(c for c in _GLOB_CANDIDATES if rx.match(c))
+    return out
+
+
+def _quote_word(w: str) -> str:
+    return "'" + str(w).replace("'", "'\\''") + "'"
+
+
+def _quote_assign(a: str) -> str:
+    i = a.index("=")
+    return a[:i + 1] + _quote_word(a[i + 1:])
+
+
+def _fill_positional(code: str, args: List[str]) -> str:
+    """The code of sh -c 'rm -rf "$1"' _ ~ with the positional arguments in place: args[0] is $0, args[1] is $1."""
+    # "$@" is one word for each argument; the other forms are the arguments written out in place.
+    each = re.sub(r'"\$(?:@|\{@\})"', lambda _m: " ".join(_quote_word(a) for a in args[1:]), code)
+
+    def fill(m: "re.Match[str]") -> str:
+        if m.group(3) or m.group(4):
+            return " ".join(args[1:])
+        n = int(m.group(1) if m.group(1) is not None else m.group(2))
+        return args[n] if n < len(args) else ""
+
+    return re.sub(r"\$(?:\{(\d{1,3})\}|(\d)|([@*])|\{([@*])\})", fill, each, flags=_A)
+
+
+_WATCH_VALUE = frozenset(("-n", "--interval", "-w", "--width"))
+_PARALLEL_VALUE = frozenset(("-j", "-n", "-N", "-S", "-a", "-I", "-L", "-P", "-d", "-E", "--jobs", "--max-args", "--max-lines",
+                             "--sshlogin", "--arg-file", "--delimiter", "--eof", "--replace"))
+_PARALLEL_SOURCE = frozenset((":::", "::::", ":::+", "::::+"))
+_MAX_PARALLEL_ARGS = 64
+_PARALLEL_SLOT_RE = re.compile(r"\{(?:[./#]|//|/\.|\./)?\}")
+
+
+def _indirect_code(head: str, rest: List[str]) -> List[str]:
+    """The shell text a program runs that these rules do not otherwise read: watch CMD, parallel CMD ::: ARGS, script -c CMD,
+    trap 'CMD' SIGNAL, at / batch with the job on a here-string."""
+    if head == "watch":
+        i = 0
+        while i < len(rest):
+            w = rest[i]
+            if w == "--":
+                i += 1
+                break
+            if not w.startswith("-"):
+                break
+            if w in _WATCH_VALUE:
+                i += 1
+            i += 1
+        return [" ".join(rest[i:])] if i < len(rest) else []
+    if head == "parallel":
+        i = 0
+        while i < len(rest):
+            w = rest[i]
+            if w == "--":
+                i += 1
+                break
+            if not w.startswith("-") or w in _PARALLEL_SOURCE:
+                break
+            if w in _PARALLEL_VALUE:
+                i += 1
+            i += 1
+        j = i
+        while j < len(rest) and rest[j] not in _PARALLEL_SOURCE:
+            j += 1
+        tmpl = rest[i:j]
+        if not tmpl or j >= len(rest):
+            return []
+        values = [w for w in rest[j:] if w not in _PARALLEL_SOURCE][:_MAX_PARALLEL_ARGS]
+        placed = any(_PARALLEL_SLOT_RE.search(w) for w in tmpl)
+        return [" ".join([_PARALLEL_SLOT_RE.sub(lambda _m, v=v: v, w) for w in tmpl] if placed else tmpl + [v]) for v in values]
+    if head == "script":
+        k = next((j for j, w in enumerate(rest) if re.match(r"^-[A-Za-z]*c\Z", w) or w == "--command" or w.startswith("--command=")), -1)
+        if k < 0:
+            return []
+        if rest[k].startswith("--command="):
+            return [rest[k][10:]]
+        return [rest[k + 1]] if k + 1 < len(rest) else []
+    if head == "trap":
+        i = 0
+        while i < len(rest) and re.match(r"^-[A-Za-z]*\Z", rest[i]) and rest[i] != "-":
+            i += 1
+        if i < len(rest) and rest[i] == "--":
+            i += 1
+        return [rest[i]] if i < len(rest) and rest[i] not in ("-", "") else []
+    if head in ("at", "batch"):
+        k = next((j for j, w in enumerate(rest) if w.startswith("<<<")), -1)
+        if k < 0:
+            return []
+        if rest[k] == "<<<":
+            return [rest[k + 1]] if k + 1 < len(rest) else []
+        return [rest[k][3:]]
+    return []
+
+
+# A call that runs a shell command from interpreter code: os.system("..."), subprocess.run("..." or ["rm", "-rf", ...]),
+# child_process.execSync("..."), perl system("rm", "-rf", "~"), ruby `...`. The strings are read as the command they spell.
+_EXEC_CALL_RE = re.compile(
+    r"\b(?:os\s{0,20}\.\s{0,20}(?:system|popen)|subprocess\s{0,20}\.\s{0,20}(?:run|call|check_call|check_output|Popen|getoutput|getstatusoutput)"
+    r"|(?:execFileSync|execFile|execSync|exec|spawnSync|spawn)|system|popen)\s{0,20}\(?\s{0,20}", _A)
+_EXEC_LITERAL_RE = re.compile(r"""\s{0,20}\[?\s{0,20}[rRbBuUfF]{0,2}(['"`])((?:[^'"`\\\r\n]|\\.){0,500}?)\1""", _A)
+_EXEC_LIST_SEP_RE = re.compile(r"\s{0,20},\s{0,20}\[?", _A)
+_EXEC_BACKTICK_RE = re.compile(r"`([^`\r\n]{1,500})`")
+_EXEC_WORD_RE = re.compile(r"\b(?:system|exec|spawn|popen)\b", _A)
+_MAX_EXEC_COMMANDS = 32
+
+
+def _interpreter_commands(code: str) -> List[str]:
+    out: List[str] = []
+    if "(" not in code and "`" not in code and not _EXEC_WORD_RE.search(code):
+        return out
+    for m in _EXEC_CALL_RE.finditer(code):
+        if len(out) >= _MAX_EXEC_COMMANDS:
+            break
+        at = m.end()
+        words: List[str] = []
+        for _ in range(64):
+            lit = _EXEC_LITERAL_RE.match(code, at)
+            if not lit:
+                break
+            words.append(lit.group(2))
+            at = lit.end()
+            sep = _EXEC_LIST_SEP_RE.match(code, at)
+            if not sep:
+                break
+            at = sep.end()
+        if words:
+            out.append(words[0] if len(words) == 1 else words[0] + " " + " ".join(_quote_word(w) for w in words[1:]))
+    for m in _EXEC_BACKTICK_RE.finditer(code):
+        if len(out) < _MAX_EXEC_COMMANDS:
+            out.append(m.group(1))
+    return out
+
+
+def _piped_jobs(pipe: List[List[Tuple[List[str], Optional[str]]]], depth: int, known: Any, rc: int) -> Optional[str]:
+    """at and batch read the job from their input: echo "CMD" | at now. The text echo or printf writes is read as the job."""
+    for j in range(1, len(pipe)):
+        queued = any(
+            re.match(r"^(?:at|batch)\Z", _program_name((_unwrap_dir(_strip_redirects(words))[0] or [""])[0]))
+            for words, _sep in pipe[j]
+        )
+        if not queued:
+            continue
+        for words, _sep in pipe[j - 1]:
+            w2 = _unwrap_dir(_strip_redirects(words))[0]
+            if not re.match(r"^(?:echo|printf)\Z", _program_name(w2[0] if w2 else "")):
+                continue
+            text = " ".join(w for w in w2[1:] if not re.match(r"^-[neE]+\Z", w) and not re.match(r"^%[sb]\\?n?\Z", w))
+            if not text.strip():
+                continue
+            if depth >= _MAX_DEPTH:
+                return _OVERFLOW
+            hit = _analyze(text, depth + 1, known, rc=rc)
+            if hit:
+                return hit
+    return None
+
+
+def _check_head(args: List[str], depth: int, known: Any, rc: int = 0, envs: Optional[List[str]] = None) -> Optional[str]:
     """The rules for one simple command whose head is args[0]."""
     head = _program_name(args[0])
     rest = args[1:]
+    envs = envs or []
+    # A program name with a glob (/bin/r* -rf ~) may be any program that matches it: each one these rules read is checked.
+    if _GLOB_HEAD_RE.search(head):
+        rx = re.compile("^" + _glob_source(head, False) + "\\Z")
+        for c in _GLOB_CANDIDATES:
+            if rx.match(c):
+                glob_hit = _check_head([c] + rest, depth, known, rc, envs)
+                if glob_hit:
+                    return glob_hit
 
     code: Optional[str] = None
+    positional: List[str] = []
     if head in _SHELLS or head == "su":
         k = next((j for j, w in enumerate(rest) if re.match(r"^-[A-Za-z]*c[A-Za-z]*\Z", w)), -1)
         if k >= 0 and k + 1 < len(rest):
             code = rest[k + 1]
+            if head in _SHELLS:
+                positional = rest[k + 2:]
     elif head == "eval":
         code = " ".join(rest)
     elif head in _POWERSHELLS:
@@ -1635,6 +1825,25 @@ def _check_head(args: List[str], depth: int, known: Any, rc: int = 0) -> Optiona
         return "fork_bomb"
     if kind and any(_code_deletes_protected(c) for c in _interpreter_code(kind, rest)):
         return "rm_root_home"
+
+    # More shell text the command runs: the code of sh -c with its positional arguments and the VAR=x words in front of it
+    # filled in, what watch, parallel, script, trap and at run, and the commands an interpreter's system() call is given.
+    more: List[str] = []
+    if code is not None and head in _SHELLS and positional and re.search(r"\$[\d@*{]", code):
+        more.append(_fill_positional(code, positional))
+    if code is not None and envs:
+        more.append("; ".join(_quote_assign(a) for a in envs) + "; " + code)
+    more.extend(_indirect_code(head, rest))
+    if kind:
+        for c in _interpreter_code(kind, rest):
+            more.extend(_interpreter_commands(c))
+    if more:
+        if depth >= _MAX_DEPTH:
+            return _OVERFLOW
+        for text in more:
+            more_hit = _analyze(text, depth + 1, known, rc=rc)
+            if more_hit:
+                return more_hit
 
     if head in _RM_HEADS:
         if any(_recursive_flag(w, head) for w in rest) and any(_dangerous_path(_from_cwd(known, w)) for w in _operands(rest, head)):
@@ -1876,10 +2085,10 @@ def _check_pipeline(
 ) -> Optional[str]:
     heads = []
     for words, _sep in pipe:
-        a, d, _ovf, _spl, unsure, _all, _tail = _unwrap_dir(_strip_redirects(words))
+        a, d, _ovf, _spl, unsure, _all, _tail, _asg = _unwrap_dir(_strip_redirects(words))
         a = _pipe_args(a, unsure)
         alts = _brace_alts(a[0]) if a else [""]
-        names = [_program_name(x) for x in (alts if alts is not None else [str(a[0])])]
+        names = _glob_names([_program_name(x) for x in (alts if alts is not None else [str(a[0])])])
         heads.append((a, names[0], names, alts is None, _segment_dir(known, d)))
     if any(h[4] is _CWD_OVERFLOW for h in heads):
         return _OVERFLOW
@@ -2027,6 +2236,9 @@ def _check_segments(
             hit2 = _check_pipeline_readings(pipe, known, rc)
             if hit2:
                 return hit2
+            hit3 = _piped_jobs(pipe, depth, known, rc)
+            if hit3:
+                return hit3
             pipe = []
         # A ( dropped after a pipe (curl URL | (sh)) opens a group of its own: save the folder so its ) pops that entry, not the enclosing one.
         if opens:
