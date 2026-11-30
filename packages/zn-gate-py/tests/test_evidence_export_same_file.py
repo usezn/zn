@@ -7,6 +7,7 @@ Only temporary folders and invented values.
 import errno
 import os
 import sys
+import tempfile
 
 import pytest
 
@@ -143,7 +144,7 @@ def test_a_link_planted_after_the_checks_is_replaced_not_followed(tmp_path, run,
     decoy.write_text("keep me", encoding="utf-8")
     out = tmp_path / "export.jsonl"
     out.write_text("old", encoding="utf-8")
-    real_mkstemp = cli.tempfile.mkstemp
+    real_mkstemp = tempfile.mkstemp
 
     def swap_after_checks(*args, **kwargs):
         # Runs after every check and before the replace: the path becomes a symlink to the decoy.
@@ -155,7 +156,7 @@ def test_a_link_planted_after_the_checks_is_replaced_not_followed(tmp_path, run,
             pytest.skip(f"symlinks cannot be created here ({err})")
         return made
 
-    monkeypatch.setattr(cli.tempfile, "mkstemp", swap_after_checks)
+    monkeypatch.setattr(tempfile, "mkstemp", swap_after_checks)
     code, _cap = run(ledger, out)
     assert code == 0
     assert decoy.read_text(encoding="utf-8") == "keep me"

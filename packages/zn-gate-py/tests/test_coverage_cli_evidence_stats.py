@@ -82,7 +82,7 @@ def test_scan_file_of_two_mib_is_skipped(tmp_path, capsys):
     (tmp_path / "big.txt").write_bytes(b"a" * cli._MAX_SCAN_BYTES)
     assert _scan(tmp_path, "json") == 3
     data = json.loads(capsys.readouterr().out)
-    assert data["skipped"] == [{"file": str(tmp_path / "big.txt"), "reason": "2 MiB or larger"}]
+    assert data["skipped"] == [{"file": cli._report_path(str(tmp_path / "big.txt")), "reason": "2 MiB or larger"}]
     assert cli._scan_file(tmp_path / "big.txt") == []
 
 

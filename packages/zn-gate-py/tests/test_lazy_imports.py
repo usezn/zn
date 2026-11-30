@@ -209,3 +209,21 @@ def test_prefilter_ignores_a_str_subclass_that_overrides_translate():
     finally:
         rules._evaluating -= 1
         rules._folded_cache = ("", "")
+
+
+def test_unknown_command_path_skips_the_evidence_modules():
+    """`zn-gate hook` is not a Python command: that error path (the one an agent hook hits on every
+    event when it is pointed at the Python CLI) must not load the evidence export and pack modules or tempfile."""
+    code = (
+        "import sys\n"
+        "from zn_gate.cli import main\n"
+        "sys.argv = ['zn-gate', 'hook']\n"
+        "try:\n"
+        "    main()\n"
+        "except SystemExit:\n"
+        "    pass\n"
+        "print(','.join(m for m in ('zn_gate.evidence_pack', 'zn_gate.evidence_timesketch', 'tempfile', 'zn_gate.client') if m in sys.modules))"
+    )
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                         env=dict(os.environ, PYTHONPATH=os.pathsep.join(p for p in sys.path if p)))
+    assert out.stdout.strip() == ""

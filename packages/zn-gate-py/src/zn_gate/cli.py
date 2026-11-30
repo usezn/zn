@@ -13,7 +13,6 @@ import os
 import stat
 import re
 import sys
-import tempfile
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set
@@ -25,8 +24,8 @@ from . import mcp_secrets as _mcp
 from .shell_names import npx_name, zn_gate_name
 from .node_tools import node_available
 from .evidence import verify_evidence_ledger, get_evidence_stats, export_evidence_ledger, recovery_hint, EVIDENCE_FILE
-from .evidence_timesketch import manifest_text, sha256_file
-from .evidence_pack import PackReadError, pack_target_problem, validate_pack_options, write_evidence_pack
+# The evidence export and pack modules (and tempfile) are imported where they are used: most commands, and the
+# hook error path, never need them.
 
 
 # The cloud client loads urllib, http.client and ssl. These wrappers import it
@@ -110,6 +109,17 @@ def _relative_to_cwd(file: str) -> str:
     except OSError:
         resolved = absolute
     return os.path.relpath(resolved, cwd)
+
+
+def _report_path(file: str) -> str:
+    """A file as shown in a scan report: relative to the current directory with
+    forward slashes, like the Node.js package (a Windows path on another drive
+    stays as it is)."""
+    try:
+        rel = _relative_to_cwd(file)
+    except ValueError:
+        rel = file
+    return rel.replace(os.sep, "/") if os.sep != "/" else rel
 
 
 def _leak_next_step(file: str, rule: str) -> str:
@@ -582,7 +592,7 @@ def cmd_scan(args: argparse.Namespace) -> int:
     else:
         # A folder that cannot be listed is reported, not skipped in silence: its files were not scanned.
         def _unreadable(err: OSError) -> None:
-            skipped_dirs.append({"dir": str(err.filename), "reason": "cannot be read"})
+            skipped_dirs.append({"dir": _report_path(str(err.filename)), "reason": "cannot be read"})
 
         for root, dirs, files in os.walk(target_path, onerror=_unreadable):
             kept = []
@@ -593,7 +603,7 @@ def cmd_scan(args: argparse.Namespace) -> int:
                     pruned = _prune_info(d, root)
                     if pruned:
                         if not pruned["silent"]:
-                            skipped_dirs.append({"dir": str(Path(root) / d), "reason": pruned["reason"]})
+                            skipped_dirs.append({"dir": _report_path(str(Path(root) / d)), "reason": pruned["reason"]})
                         continue
                 kept.append(d)
             dirs[:] = kept
@@ -624,7 +634,7 @@ def cmd_scan(args: argparse.Namespace) -> int:
     skipped: List[Dict[str, str]] = []
     scanned = 0
     for fp in files_to_scan:
-        shown = _home_display(fp) if str(fp) in home_files else str(fp)
+        shown = _home_display(fp) if str(fp) in home_files else _report_path(str(fp))
         reason = _skip_reason(fp, str(fp) in mcp_only_files, str(fp) in home_files or str(fp) == root_file)
         if reason:
             skipped.append({"file": shown, "reason": reason})
@@ -764,6 +774,8 @@ def _fs_error_text(err: OSError, path: object) -> str:
 def _write_manifest(output: str, fmt: str, check: Dict[str, Any]) -> int:
     """Writes OUTPUT.manifest.json for the export just written. check is the result of the export's own
     chain check, so the manifest describes the log as the export saw it. Returns an exit code (0 = written)."""
+    from .evidence_timesketch import manifest_text, sha256_file
+
     try:
         text = manifest_text(fmt=fmt, source=os.path.basename(EVIDENCE_FILE), check=check,
                              export_sha256=sha256_file(output), generator=f"zn-gate {__version__}")
@@ -802,6 +814,8 @@ def _write_export_output(path: str, content: str) -> None:
     step. Replacing swaps the directory entry itself: a link planted at the path after any check is replaced, never
     followed, so the file it points to is not touched. A link already at the path is refused first. On any error the
     temporary file is removed and the path is left as it was. Raises _LinkRefused for a link; other problems raise OSError."""
+    import tempfile
+
     if _is_link(path):
         raise _LinkRefused(path)
     folder = os.path.dirname(os.path.abspath(path))
@@ -834,6 +848,8 @@ def _is_evidence_log(output: str, ledger: str) -> bool:
 def _run_evidence_pack(args: argparse.Namespace) -> int:
     """`evidence pack --out DIR`: an evidence pack for auditors (see evidence_pack.py). Exit 2 for a
     refused request, 1 when the chain does not verify (the pack is still written) or the log cannot be read."""
+    from .evidence_pack import PackReadError, pack_target_problem, validate_pack_options, write_evidence_pack
+
     options, problem = validate_pack_options(getattr(args, "since", None), getattr(args, "until", None), args.format)
     if problem is not None:
         print(problem, file=sys.stderr)
