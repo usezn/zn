@@ -45,16 +45,20 @@ env:
   # it is not needed, so it is turned off instead of being allowed.
   GH_TELEMETRY: "false"
 
-concurrency:
-  group: plugin-repository
-  cancel-in-progress: false
-
 jobs:
   release-pr:
     name: Open the plugin repository release pull request
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    # Per job, not per workflow: a run waiting for the plugin-repo approval must not hold the
+    # group for the whole workflow. Only the newest run of this job waits; an older waiting run
+    # is cancelled. A run already approved and running can also be cancelled by a newer push to
+    # main; that run only opens a pull request in the plugin repository (nothing is published),
+    # and a rerun needs the release branch removed only if it was cancelled after its push.
+    concurrency:
+      group: plugin-repository-release-pr
+      cancel-in-progress: true
     environment:
       name: plugin-repo
     permissions:
@@ -343,6 +347,10 @@ jobs:
     if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.zcode_publish
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    # Manual runs only: queue them, never cancel one that was already approved.
+    concurrency:
+      group: plugin-repository-zcode-release-pr
+      cancel-in-progress: false
     environment:
       name: plugin-repo
     permissions:
