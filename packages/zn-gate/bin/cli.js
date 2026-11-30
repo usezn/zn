@@ -1096,6 +1096,12 @@ async function runReachCommand(rest) {
   return zr.failed(r, failOn) ? 1 : 0;
 }
 
+// True when the option at args[i] has no value after it: nothing is left, or the next argument is an option or a bare "--".
+function missingValue(args, i) {
+  const next = args[i + 1];
+  return next === undefined || next.startsWith('-');
+}
+
 // Options of scan and analyze. Any other option that starts with "--" is refused with exit 2: it is named and
 // the options the command takes are listed. Everything after a bare "--" is positional text, and so is anything
 // that does not start with "--" (analyze text may start with "-").
@@ -1129,6 +1135,7 @@ function optionProblem(command, args) {
       if (command === 'analyze') msg += ' To analyze text that starts with "--", put "--" before it: zn-gate analyze -- "<text>".';
       return msg;
     }
+    if (takesValue && tok === name && name !== '--long-input' && missingValue(args, i)) return name + ' needs a value: give it as ' + name + ' VALUE.';
     if (tok !== name) {
       return takesValue ? '"' + shown + '": give the value as the next argument, as ' + name + ' VALUE.' : name + ' takes no value.';
     }
@@ -1145,6 +1152,20 @@ function scanTargetOf(args) {
     if (COMMAND_OPTIONS.scan.value.includes(args[i])) i++;
   }
   return '.';
+}
+
+// scan audits one folder. A second positional argument would be skipped in silence, so it is refused with exit 2.
+function scanExtraPathProblem(args) {
+  const paths = [];
+  for (let i = 1; i < args.length; i++) {
+    const tok = args[i];
+    if (tok === '--') { paths.push(...args.slice(i + 1)); break; }
+    if (!tok.startsWith('--')) { paths.push(tok); continue; }
+    if (COMMAND_OPTIONS.scan.value.includes(tok)) i++;
+  }
+  if (paths.length < 2) return null;
+  const shown = paths.map((p) => p.replace(/[^\x20-\x7e]/g, '?').slice(0, 60));
+  return 'scan audits one folder, but ' + paths.length + ' were given (' + shown.join(' ') + '). Run scan once for each folder.';
 }
 
 // The arguments of scan or analyze with every --name=value of a value option split into --name and value.
@@ -1248,7 +1269,10 @@ function fixedOptionProblem(label, args, accepted, valueOptions = [], start = 1)
     const tok = args[i];
     if (!tok.startsWith('-') || GLOBAL_OPTIONS.includes(tok)) continue;
     if (accepted.includes(tok)) {
-      if (valueOptions.includes(tok)) i++;
+      if (valueOptions.includes(tok)) {
+        if (missingValue(args, i)) return tok + ' needs a value: give it as ' + tok + ' VALUE.';
+        i++;
+      }
       continue;
     }
     const shown = tok.replace(/[^\x20-\x7e]/g, '?').slice(0, 40);
@@ -1339,6 +1363,15 @@ async function main() {
     const problem = optionProblem(args[0], args);
     if (problem) {
       process.stderr.write('zn-gate: ' + problem + '\n');
+      process.exitCode = 2;
+      return;
+    }
+  }
+
+  if (args[0] === 'scan') {
+    const extra = scanExtraPathProblem(args);
+    if (extra) {
+      process.stderr.write('zn-gate: ' + extra + '\n');
       process.exitCode = 2;
       return;
     }

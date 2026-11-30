@@ -208,6 +208,14 @@ A line that starts with `X` and says **NOT protected** gives one reason and one 
 
   zn's hooks are installed for that agent, but the one that runs before a file is read is not among them. Run `zn hooks install <agent>` again.
 
+- **The hook could not be run here.**
+
+  ```text
+  the hook could not be run here: Git Bash was not found, and the hooks of this agent run through it on Windows
+  the hook could not be run here: the program that runs it was not found
+  ```
+
+  zn could not start the hook to test it, so zn does not count the agent as protected and does not show the test result. On Windows, install Git for Windows (or set `CLAUDE_CODE_GIT_BASH_PATH` to its `bash.exe`) and run `zn-gate check` again. Elsewhere, run `npm install -g zn-gate`, then `zn hooks install <agent>`, in your own terminal.
 - **The Node.js or the zn-gate files the hook uses are gone.**
 
   ```text

@@ -822,6 +822,16 @@ function olderRunnerVersion(runner) {
   } catch (err) { return ''; }
 }
 
+// The problem when an installed hook cannot be started for the check: zn does not count a hook it did not run as protection.
+function hookNotRunFault(id, platform) {
+  if (platform === 'win32') {
+    return {
+      problem: 'the hook could not be run here: Git Bash was not found, and the hooks of this agent run through it on Windows',
+      fix: 'install Git for Windows (or set CLAUDE_CODE_GIT_BASH_PATH to its bash.exe), then run `zn-gate check` again',
+    };
+  }
+  return { problem: 'the hook could not be run here: the program that runs it was not found', fix: REINSTALL(id) };
+}
 const REINSTALL = (id) => 'install zn-gate again for the Node.js you use now: run `npm install -g zn-gate`, then `zn hooks install ' + id + '`, in your own terminal';
 
 /* Absolute path of `name`, searched only in absolute PATH entries; null when there is none. */
@@ -929,7 +939,7 @@ function cliHooks(spec, ctx, userFile, given) {
             : cmd.staticLauncher ? { file: cmd.staticLauncher, args: [spec.id, cmd.event, cmd.launcher, cmd.event] } : { file: cmd.launcher, args: [cmd.event] };
       // The system PowerShell, and sh (Git Bash) from the absolute PATH entries only; without one the live test is skipped.
       if (run.file) out.live = { ...run, env: ctx.env && ctx.env.PATH ? { PATH: ctx.env.PATH } : {} };
-      else out.notes.push('the program that runs the hook was not found, so the hook was not run here; zn\'s rules were checked directly');
+      else Object.assign(out, hookNotRunFault(spec.id, process.platform));
     }
   } else if (cmd.missing) {
     out.problem = 'its hook cannot start: ' + (fs.existsSync(cmd.node) ? 'its zn-gate files (' + cmd.runner + ')' : 'its Node.js (' + cmd.node + ')') + ' is no longer there';
@@ -1668,4 +1678,4 @@ function toJson({ results, removed, warnings }, opts = {}) {
   };
 }
 
-module.exports = { check, report, toJson, exitCodeOf, FAKE_LINE, AGENTS, _internal: { removeTestFolder, cliHooks, loaderWarnings, PLUGIN_UPDATE_NOTE, olderVersion, pluginManifest, zcodeRelevant, spawnHook, runLive, gitBash, PLUGIN_NODE_MIN, pluginNodeOk, pluginNodeMessage, pluginNodeStatus, pluginNodeProblem, resolveHookNode, hookEntries, matcherCovers, parseCommand, decisionOf, claudePlugin, claudePluginRootProblem, claudePreToolProblem, claudePreHook, claudePluginRun, cursorZnPlugin, CLAUDE_PRE_COMMAND, CLAUDE_CHECK_COMMAND, ZCODE_PRE_WORDS, pluginVersionNote } };
+module.exports = { check, report, toJson, exitCodeOf, FAKE_LINE, AGENTS, _internal: { removeTestFolder, hookNotRunFault, cliHooks, loaderWarnings, PLUGIN_UPDATE_NOTE, olderVersion, pluginManifest, zcodeRelevant, spawnHook, runLive, gitBash, PLUGIN_NODE_MIN, pluginNodeOk, pluginNodeMessage, pluginNodeStatus, pluginNodeProblem, resolveHookNode, hookEntries, matcherCovers, parseCommand, decisionOf, claudePlugin, claudePluginRootProblem, claudePreToolProblem, claudePreHook, claudePluginRun, cursorZnPlugin, CLAUDE_PRE_COMMAND, CLAUDE_CHECK_COMMAND, ZCODE_PRE_WORDS, pluginVersionNote } };
