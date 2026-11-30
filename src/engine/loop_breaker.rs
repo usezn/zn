@@ -7,7 +7,8 @@ use std::hash::BuildHasher;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-/// Most agents tracked at once. A new agent beyond this evicts the one that has been idle the longest.
+/// Most agents tracked at once. Only agents whose window has expired are dropped to make room;
+/// when every slot is live, a new agent is refused rather than forgetting a protected history.
 const MAX_TRACKED_AGENTS: usize = 4096;
 /// Most calls kept per agent inside the window. Never below `max_repeats + 1`.
 /// When an agent would exceed it, the call is refused rather than forgetting a call still in the window.
@@ -84,8 +85,17 @@ impl LoopBreaker {
         if self.calls.fetch_add(1, Ordering::Relaxed) % SWEEP_EVERY_CALLS == SWEEP_EVERY_CALLS - 1 {
             self.sweep_idle(now, window);
         }
-        if self.history.len() >= MAX_TRACKED_AGENTS && !self.history.contains_key(&key) {
-            self.make_room(now, window);
+        if self.history.len() >= MAX_TRACKED_AGENTS
+            && !self.history.contains_key(&key)
+            && !self.make_room(now, window)
+        {
+            tracing::warn!(
+                "loop breaker: {MAX_TRACKED_AGENTS} agents are active within the window, refusing a new agent"
+            );
+            return Err(format!(
+                "Recursive loop protection: more than {MAX_TRACKED_AGENTS} agents active in {}s",
+                self.config.window_seconds
+            ));
         }
 
         let max_entries = MAX_ACTIONS_PER_AGENT.max(self.config.max_repeats.saturating_add(1));
@@ -133,21 +143,11 @@ impl LoopBreaker {
             .retain(|_, h| h.last_seen.is_some_and(|t| now.duration_since(t) <= window));
     }
 
-    /// Free a slot for a new agent: idle agents first, then the one idle the longest.
-    fn make_room(&self, now: Instant, window: Duration) {
+    /// Free a slot for a new agent by dropping agents whose window has expired.
+    /// Returns false when every slot is still live: nothing live is ever dropped.
+    fn make_room(&self, now: Instant, window: Duration) -> bool {
         self.sweep_idle(now, window);
-        if self.history.len() < MAX_TRACKED_AGENTS {
-            return;
-        }
-        let oldest = self
-            .history
-            .iter()
-            .filter_map(|r| r.value().last_seen.map(|t| (t, *r.key())))
-            .min()
-            .map(|(_, k)| k);
-        if let Some(k) = oldest {
-            self.history.remove(&k);
-        }
+        self.history.len() < MAX_TRACKED_AGENTS
     }
 
     fn compute_hash(&self, text: &str) -> u64 {
@@ -353,17 +353,35 @@ mod tests {
     }
 
     #[test]
-    fn the_number_of_tracked_agents_is_capped_and_the_oldest_idle_is_evicted() {
+    fn live_agents_are_never_evicted_and_a_new_agent_is_refused_when_full() {
         let lb = breaker(true, 3);
-        for i in 0..(MAX_TRACKED_AGENTS + 500) {
+        for _ in 0..3 {
+            assert!(lb.check_and_record("original", "shell", "{}").is_ok());
+        }
+        assert!(lb.check_and_record("original", "shell", "{}").is_err());
+        for i in 0..(MAX_TRACKED_AGENTS - 1) {
             assert!(lb
                 .check_and_record(&format!("agent-{i}"), "shell", "{}")
                 .is_ok());
         }
+        assert_eq!(lb.history.len(), MAX_TRACKED_AGENTS);
+        // A new ID is refused and nothing live is dropped.
+        assert!(lb.check_and_record("extra", "shell", "{}").is_err());
+        assert_eq!(lb.history.len(), MAX_TRACKED_AGENTS);
+        assert!(!lb.history.contains_key(&agent_key("extra")));
+        assert!(lb.history.contains_key(&agent_key("agent-0")));
+        // The original loop is still blocked.
+        assert!(lb.check_and_record("original", "shell", "{}").is_err());
+        // Once the windows expire, new agents are accepted again.
+        let old = Instant::now()
+            .checked_sub(Duration::from_secs(120))
+            .expect("instant should support a 120 s offset");
+        age_agent(&lb, "original", old);
+        for i in 0..(MAX_TRACKED_AGENTS - 1) {
+            age_agent(&lb, &format!("agent-{i}"), old);
+        }
+        assert!(lb.check_and_record("extra", "shell", "{}").is_ok());
         assert!(lb.history.len() <= MAX_TRACKED_AGENTS);
-        assert!(!lb.history.contains_key(&agent_key("agent-0")));
-        let last = format!("agent-{}", MAX_TRACKED_AGENTS + 499);
-        assert!(lb.history.contains_key(&agent_key(&last)));
     }
 
     #[test]
