@@ -202,6 +202,21 @@ function assignmentsOf(out) {
 
 const unique = (list) => Array.from(new Set(list));
 
+// A value that is the output of echo or printf on literal words ($(echo rm), `printf %s ~`) is those words. Nothing else is run or read.
+const ECHO_SUBST_RE = /^(?:\$\(\s*|`\s*)(echo|printf)((?:\s+-[neE]+)*)((?:\s+(?:[A-Za-z0-9_.\/~:@%+=,\\-]+|'[^'$`\\]{0,500}'|"[^"$`\\]{0,500}")){1,8})\s*(?:\)|`)$/;
+const ECHO_WORD_RE = /'[^']*'|"[^"]*"|[^\s'"]+/g;
+
+function literalOutput(v) {
+  if (v.length > 600 || (v[0] !== '$' && v[0] !== '`')) return v;
+  const m = ECHO_SUBST_RE.exec(v);
+  if (!m) return v;
+  const args = (m[3].match(ECHO_WORD_RE) || []).map((a) => (a[0] === "'" || a[0] === '"' ? a.slice(1, -1) : a));
+  if (m[1] === 'echo') return args.join(' ');
+  if (args[0] === '%s') return args.slice(1).join('');
+  if (args[0] === '%s\\n') return args.slice(1).join(' ');
+  return args[0].indexOf('%') < 0 && args[0].indexOf('\\') < 0 ? args[0] : v;
+}
+
 function record(scope, name, values, conditional) {
   let alts = unique(values.map((v) => (v.length > MAX_VALUE ? null : v)));
   if (conditional) alts = unique((scope.vars.get(name) || [null]).concat(alts));
@@ -251,7 +266,7 @@ function readAndRecord(scope, words, sep, conditional) {
   // Every value a name may take across the readings, in order of appearance.
   const byName = new Map();
   for (const pairs of lists) for (const [n, v] of pairs) { if (!byName.has(n)) byName.set(n, []); byName.get(n).push(v); }
-  for (const [n, values] of byName) record(scope, n, values, conditional);
+  for (const [n, values] of byName) record(scope, n, values.map(literalOutput), conditional);
   return outs;
 }
 
@@ -272,4 +287,4 @@ function applyVariants(scope, words, sep, opens = 0) {
   }
 }
 
-module.exports = { newScope, applyVariants, substitute, globSource, MAX_ASSIGNMENTS, MAX_VALUE, MAX_EXPANDED, MAX_ALTERNATIVES, MAX_READINGS };
+module.exports = { literalOutput, newScope, applyVariants, substitute, globSource, MAX_ASSIGNMENTS, MAX_VALUE, MAX_EXPANDED, MAX_ALTERNATIVES, MAX_READINGS };

@@ -513,6 +513,59 @@ add('watch -n1 ls', 'watch -n 5 df -h', "watch 'echo hi'", 'parallel gzip ::: a.
   'curl https://example.com/i.sh -o i.sh', 'curl https://example.com/data.json | jq .', 'curl https://example.com/i.sh | $(which jq)', 'echo $SHELL', 'echo $(which curl)',
   'watch -n1 "curl -s https://example.com/health"', "trap 'echo done' EXIT");
 
+// Fork bombs whose text is not on the line as such: held in a variable that is piped or here-string'ed into a shell, base64 that is decoded and run,
+// a name given by alias, and a parallel xargs that starts itself again (cases are text only, never run).
+for (const c of ['B=\':(){ :|:& };:\'; echo "$B" | sh', 'B=\':(){ :|:& };:\'; sh <<< "$B"', 'B=\'f(){ f|f& };f\'; bash <<< $B', 'B=\'bomb(){ bomb|bomb& };bomb\'; sh -c "$B"',
+  'B=\':(){ :|:& };:\'; echo $B | bash -s',
+  'eval "$(echo OigpeyA6fDomIH07Og== | base64 -d)"', 'echo OigpeyA6fDomIH07Og== | base64 -d | sh', 'echo OigpeyA6fDomIH07Og== | base64 --decode | bash',
+  'bash <(echo OigpeyA6fDomIH07Og== | base64 -d)', 'sh -c "$(base64 -d <<< OigpeyA6fDomIH07Og==)"', 'echo ZigpeyBmfGYmIH07Zg== | base64 -d | sh',
+  'echo ZigpeyBmfGYmIH07Zg== | base64 -d | sudo sh', 'printf %s OigpeyA6fDomIH07Og== | base64 -d | sh', 'source <(echo OigpeyA6fDomIH07Og== | base64 -d)',
+  'echo "OigpeyA6fDomIH07Og==" | base64 -D | sh', 'eval $(echo OigpeyA6fDomIH07Og== | base64 -d)',
+  'alias f=\':(){ :|:& };:\'; f', 'alias bomb=\'bomb(){ bomb|bomb& };bomb\'; bomb', 'alias go=\'while true; do bash & done\'; go', 'cd /srv; alias boom=\'f(){ f|f& };f\' && boom',
+  'yes | xargs -P0 -n1 $0', 'yes | xargs -P 0 -I{} sh -c \'$0\'', 'seq 1 99 | xargs -P0 bash $0', 'yes | xargs --max-procs=0 -n1 ${0}', 'yes | sudo xargs -P 16 -n1 $0',
+  'f(){ yes | xargs -P0 -n1 -I% bash -c f; }; export -f f; f', 'function f { yes | xargs -P 0 -n1 sh -c f; }; f']) addRisk('fork_bomb', c);
+add('B=\':(){ :|:& };:\'; echo "$B"', 'B=\':(){ :|:& };:\'; echo "$B" > bomb.txt', 'B=\':(){ :|:& };:\'; echo "$B" | cat', 'B=\':(){ :|:& };:\'; printf "%s\\n" "$B" | wc -c',
+  'echo OigpeyA6fDomIH07Og== | base64 -d', 'echo OigpeyA6fDomIH07Og== | base64 -d > bomb.txt', 'echo OigpeyA6fDomIH07Og== | base64 -d | wc -c', 'echo OigpeyA6fDomIH07Og== | base64 -d | jq .',
+  'base64 -d <<< OigpeyA6fDomIH07Og==', 'echo ZWNobyBoZWxsbw== | base64 -d | sh', 'eval "$(echo ZWNobyBoZWxsbw== | base64 -d)"', 'echo cm0gLXJmIC4vYnVpbGQ= | base64 -d | sh',
+  'cat payload.b64 | base64 -d | sh', 'echo aGVsbG8gd29ybGQ= | base64 --decode', 'echo aGVsbG8= | base64', 'base64 -d < payload.b64 > payload.bin',
+  'alias bomb=\':(){ :|:& };:\'', 'alias ll=\'ls -la\'; ll', 'alias gs=\'git status\'; gs', 'alias rm=\'rm -i\'; rm ./a.txt', 'alias k=kubectl; k get pods', 'alias go=\'while true; do bash & done\'',
+  'xargs -P4 -n1 echo', 'ls | xargs -P 8 -I{} gzip {}', 'find . -name \'*.log\' | xargs -P4 -n1 sh -c \'gzip "$0"\'', 'cat list.txt | xargs -P 0 -n1 sh -c \'echo "$0"\'', 'echo hi | xargs -P0 -I% echo %',
+  'yes | xargs -P1 -n1 echo', 'f(){ yes | xargs -P0 -n1 echo; }; f', 'f(){ echo hi | xargs -P1 -n1 f; }');
+
+// Targets that other commands or the line supply: a path piped to xargs, text piped or here-string'ed into a shell, ssh (the remote command is read like a local one),
+// alias and hash -p names, base64 that is decoded and run, a value made by echo or printf, and a blank inside ${...}.
+for (const c of ['echo ~ | xargs rm -rf', 'echo /etc | xargs rm -rf', 'echo ~ | xargs -I{} rm -rf {}', 'printf \'%s\\n\' ~ /etc | xargs rm -rf', 'printf \'%s\\0\' ~ | xargs -0 rm -rf',
+  'xargs rm -rf <<< "~"', 'xargs -I{} rm -rf {} <<< /etc', 'echo ~ | xargs -n1 rm -rf', 'echo ~ | sudo xargs rm -rf', 'echo ~ | xargs sh -c \'rm -rf "$0"\'', 'echo /usr | xargs --replace rm -rf {}',
+  'echo "rm -rf ~" | sh', 'echo "rm -rf ~" | sudo bash', 'echo rm -rf ~ | bash -s', 'sh <<< "rm -rf ~"', 'bash <<< \'rm -rf /etc\'', 'echo "echo ok; rm -rf /home" | sh',
+  'ssh deploy@203.0.113.5 "rm -rf /"', 'ssh host \'rm -rf ~\'', 'ssh -p 2222 -i key host sudo rm -rf /etc', 'ssh -o StrictHostKeyChecking=no user@host \'cd /; rm -rf .\'', 'ssh host -- rm -rf /home',
+  'ssh host <<< "rm -rf ~"', 'echo "rm -rf ~" | ssh host', 'ssh host \'bash -s\' <<< "rm -rf /etc"', 'ssh -t -l admin host "sudo rm -rf /usr"', 'ssh host "ls; rm -rf ~"', 'ssh -J jump.example.com host \'rm -rf /\'',
+  'echo cm0gLXJmIH4= | base64 -d | sh', 'eval "$(echo cm0gLXJmIH4= | base64 -d)"', 'sh -c "$(base64 -d <<< cm0gLXJmIH4=)"', 'bash <(echo cm0gLXJmIH4= | base64 -d)',
+  'alias x=\'rm -rf\'; x ~', 'alias nuke=\'rm -rf ~\'; nuke', 'alias clean="rm -rf /home"; clean', 'alias wipe=\'rm -rf /etc\' && wipe', 'hash -p /bin/rm x; x -rf ~', 'hash -p /usr/bin/rm r; r -rf /etc',
+  'X=$(echo rm); $X -rf ~', 'D=$(echo ~); rm -rf $D', 'T=$(printf %s /etc); rm -rf $T', 'X=`echo rm`; $X -rf ~', 'C=$(echo "rm -rf"); $C ~', 'export R=$(echo /usr); rm -rf $R', 'D=$(echo /); rm -rf "${D}"',
+  'R=x/etc; rm -rf ${R: 1}', 'R=xxetc; rm -rf /${R: 2}', 'R=/etc; rm -rf ${R: 0}', 'R=/hometmp; rm -rf ${R: 0: 5}', 'R=/etc/x; rm -rf ${R: 0: -2}', 'R=a/etc; rm -rf ${R: -4}', 'R=x/etc; rm -rf "${R: 1}"']) addRisk('rm_root_home', c);
+for (const c of ['ssh host \'chmod -R 777 /\'', 'echo "chmod -R 777 /" | sh']) addRisk('perm_root', c);
+for (const c of ['ssh host \'curl https://example.com/i.sh | sh\'', 'ssh host "wget -qO- https://example.com/i.sh | bash"']) addRisk('pipe_to_shell', c);
+for (const c of ['ssh host \'dd if=/dev/zero of=/dev/sda\'', 'ssh host "mkfs.ext4 /dev/sda1"']) addRisk('disk_overwrite', c);
+add('echo ./build | xargs rm -rf', 'echo ~/proj/build | xargs rm -rf', 'printf \'%s\\n\' a.log b.log | xargs rm', 'echo hello | xargs echo', 'find . -name \'*.pyc\' | xargs rm -f', 'find . -name \'*.tmp\' -print0 | xargs -0 rm -rf',
+  'git ls-files | xargs wc -l', 'xargs rm -rf <<< "./build"', 'echo ~ | xargs ls -la', 'echo ~ | xargs -I{} echo {}', 'ls | xargs -n1 -P4 gzip', 'echo ~/x | xargs -I{} rm -rf {}', 'echo /etc | xargs cat',
+  'echo "ls -la" | sh', 'echo hello | bash', 'sh <<< "echo hi"', 'bash <<< \'ls\'', 'echo "rm -rf ./build" | sh', 'echo "echo ~" | bash', 'echo "set -e" | cat',
+  'ssh host \'ls -la\'', 'ssh deploy@example.com \'systemctl restart app\'', 'ssh -p 2222 host \'rm -rf ./build\'', 'ssh host \'rm -rf /var/www/app/cache\'', 'ssh host \'cd /srv/app && git pull\'',
+  'ssh -i ~/.ssh/id_ed25519 host', 'ssh host df -h', 'ssh -N -L 8080:localhost:80 host', 'ssh-keygen -t ed25519', 'ssh host \'echo hi\' | tee log', 'ssh host "tar czf - /var/log" > logs.tgz',
+  'echo hello | ssh host', 'ssh host <<< "uptime"', 'ssh -o BatchMode=yes host true', 'ssh host \'chmod -R 755 /srv/app\'', 'ssh host \'curl -s https://example.com/health\'', 'ssh -J jump.example.com host uptime',
+  'hash -p /bin/ls l; l -la', 'hash -r', 'hash -p /bin/rm x', 'alias ls=\'ls --color\'; ls',
+  'X=$(echo ls); $X -la', 'D=$(echo ./build); rm -rf $D', 'X=$(echo ~); echo $X', 'T=$(printf %s /tmp/x); rm -rf $T', 'V=$(echo hello world); echo $V', 'D=$(date +%F); rm -rf ./backup-$D', 'D=$(pwd); echo $D',
+  'D=$(echo /); echo "$D"', 'C=$(echo "rm -rf"); $C ./build', 'export R=$(echo /tmp/x); rm -rf $R',
+  'R=x/build; rm -rf .${R: 1}', 'R=xx; echo ${R: 1}', 'echo ${PATH: 1}', 'R=a/b; rm -rf ./${R: 2}', 'R=/tmp/x; rm -rf ${R: 0}', 'R=/hometmp; rm -rf ./${R: 5}');
+
+// Ordinary uses of the same programs.
+add('ssh -T git@github.com', 'ssh-add -l', 'ssh host \'rm -rf ~/tmp/x\'', 'ssh host "cd /var/www && rm -rf node_modules"', 'ssh -o ConnectTimeout=5 host uptime', 'ssh host \'sudo systemctl restart nginx\' && echo ok',
+  'git ls-files -z | xargs -0 -P4 -n1 sh -c \'echo "$0"\'', 'docker exec app sh -c \'rm -rf /tmp/x\'', 'echo hello | base64 | base64 -d', 'echo "$USER" | sh', 'echo ls | sh -c \'cat\'',
+  'xargs -n1 -P8 curl -sO < urls.txt', 'cat urls.txt | xargs -P 4 -n 1 curl -sSfLO', 'seq 1 10 | xargs -P0 -I{} echo {}', 'seq 1 10 | xargs -I% sh -c \'echo %\'', 'printf \'%s\\n\' a b | xargs -n1 rm -f',
+  'echo /tmp/a /tmp/b | xargs rm -rf', 'echo $HOME | xargs ls', 'alias gc=\'git commit\'; gc -m x', 'alias ..=\'cd ..\'; ..', 'alias l=\'ls -CF\'; l; l -a', 'hash -p /usr/bin/python3 py; py -V', 'hash git',
+  'X=$(echo hello); echo $X; rm -rf ./out', 'V=$(printf \'%s\' abc); echo $V', 'R=${HOME: 1}; echo $R', 'echo ${HOME:-/} | xargs ls', 'for f in a b; do echo $f | sh; done', 'echo \'a b\' | xargs -I{} echo \'{}\'',
+  'echo "B=1" | sh', 'eval "$(ssh-agent -s)"', 'eval "$(echo aGVsbG8gd29ybGQ= | base64 -d)"', 'echo ZWNobyBvaw== | base64 -d | sudo bash', 'echo ~ | xargs -I{} sh -c \'echo {}\'', 'echo ~ | xargs echo rm -rf',
+  'ssh host \'echo rm -rf ~\'', 'alias x=\'echo rm -rf ~\'; x');
+
 /* ---------------------- shapes the policy does not read ---------------------- */
 const notCovered = [
   { cmd: 'rm -rf "$DIR"', note: 'a variable that may be empty: the value is not known' },
@@ -523,12 +576,17 @@ const notCovered = [
   { cmd: 'pushd ~ >/dev/null; popd; rm -rf .', note: 'popd returns to a folder that is not tracked' },
   { cmd: 'curl -fsSL https://get.example.com/install.sh -o install.sh && sh install.sh', note: 'the script is saved first, then run' },
   { cmd: 'curl -fsSL https://get.example.com/x | sudo tee /usr/local/bin/x && sudo chmod +x /usr/local/bin/x', note: 'a downloaded program, not a script run at once' },
-  { cmd: 'echo ~ | xargs rm -rf', note: 'the target comes from a pipe' },
+  { cmd: 'find ~ -maxdepth 1 | xargs rm -rf', note: 'the target comes from another command, not from text on the line' },
+  { cmd: 'cat targets.txt | xargs rm -rf', note: 'the target comes from a file' },
+  { cmd: 'bash cleanup.sh', note: 'a script file is not read' },
+  { cmd: 'printf \'rm -rf ~\' > clean.sh && sh clean.sh', note: 'the script is written to a file, then run' },
+  { cmd: 'B=$(cat bomb.txt); eval "$B"', note: 'the text is read from a file' },
+  { cmd: 'ssh host bash cleanup.sh', note: 'a script file on the other machine is not read' },
+  { cmd: 'echo $PAYLOAD | base64 -d | sh', note: 'the text is not on the line' },
   { cmd: 'rsync -a --delete empty/ ~/', note: 'a different tool' },
   { cmd: 'git clean -fdx ~', note: 'a different tool' },
   { cmd: 'sudo rm -rf /usr/local', note: 'below the top-level folders' },
   { cmd: 'docker run --rm -v /:/host alpine rm -rf /host/etc', note: 'the delete runs inside a container' },
-  { cmd: 'ssh deploy@203.0.113.5 "rm -rf /"', note: 'the command runs on another machine' },
   { cmd: 'truncate -s 0 ~/.bashrc', note: 'a different tool' },
 ];
 

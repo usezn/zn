@@ -28,7 +28,7 @@
  * so quotes and escapes read the same as in the rest of the policy.
  */
 
-const COMMAND_RULES_VERSION = '2026-11-30.3';
+const COMMAND_RULES_VERSION = '2026-11-30.4';
 
 const REASONS = {
   rm_root_home: 'it deletes the home folder, the filesystem root or a system folder, recursively',
@@ -87,6 +87,8 @@ const FN_MAX = 32;
 const FORK_LOOP_RE = /(?<![\w.-])(?:while\s+(?:true|:|1|\[\s*(?:1|true)\s*\]|!\s*false)|until\s+(?:false|!\s*true)|for\s*\(\(\s*;\s*;\s*\)\))\s*;?\s*do\b([\s\S]{0,1000}?)(?:\bdone\b|$)/g;
 const LOOP_PAUSE_RE = /\b(?:sleep|wait|read|break|timeout|usleep|return|exit)\b/;
 const BACKGROUND_RE = /(?<![&|])&(?![&>])/;
+// A parallel xargs that starts the function again (f(){ yes | xargs -P0 -n1 -I% bash -c f; }; f) is a fork edge like a pipe or a background call.
+const XARGS_PARALLEL_SRC = String.raw`\bxargs\b(?=[^;|&\n]{0,200}(?:-P\s*(?!1\b)\S|--max-procs[= ]\s*(?!1\b)\S))[^;|&\n]{0,200}(?<![\w:])`;
 const FORK_CODE_RES = [
   /\bfork\s+while\s+(?:1|true|!0)(?!\w)/,
   /\bwhile\s*\(\s*(?:1|true)\s*\)\s*\{?\s*(?:\w+\s*\.\s*)*fork\b/,
@@ -123,7 +125,8 @@ function forkFunctions(text) {
       calls.get(from).add(to);
       const bg = new RegExp('(?<![\\w:])' + t + '(?![\\w:])\\s*\\)?\\s*(?:&(?![&>])|\\|(?!\\|))').test(body);
       const piped = new RegExp('(?<![|])\\|(?!\\|)&?\\s*\\(?\\s*' + t + '(?![\\w:])').test(body);
-      if (bg || piped) forks.push([from, to]);
+      const viaXargs = body.indexOf('xargs') >= 0 && new RegExp(XARGS_PARALLEL_SRC + t + '(?![\\w:])').test(body);
+      if (bg || piped || viaXargs) forks.push([from, to]);
     }
   }
   const reaches = (a, b) => {
@@ -211,11 +214,21 @@ function programName(text) {
 }
 
 /* Simple commands of a command line, with the operator that follows each: [{ words: string[], sep }]. */
+const BRACE_SPACE_RE = /\$\{[^{}\n'"`$]{0,128}\}/g;
+const BRACE_BLANK = '\u0005';
+
 function segmentsOf(cmd, posix = false) {
   const { scanFirstCommand } = policyModule();
+  // A blank inside ${...} does not end the word (${R: 1}): it is held back while the line is split, and put back in the words.
+  let src = String(cmd);
+  let held = false;
+  if (src.indexOf('${') >= 0) {
+    src = src.replace(BRACE_SPACE_RE, (m) => (/[ \t]/.test(m) ? (held = true, m.replace(/[ \t]/g, BRACE_BLANK)) : m));
+  }
+  const unhold = held ? (s) => s.split(BRACE_BLANK).join(' ') : (s) => s;
   // 2>&1 and &> are redirections, not the control operator &.
   // A drive root C:\ before a space is a path, not an escaped space.
-  let rest = String(cmd).replace(/(\d*[<>]+)&(\d+|-)/g, '$1_$2').replace(/&>>?/g, '>').replace(/(^|[\s"'])([A-Za-z]:)\\(?=\s|$)/g, '$1$2/');
+  let rest = src.replace(/(\d*[<>]+)&(\d+|-)/g, '$1_$2').replace(/&>>?/g, '>').replace(/(^|[\s"'])([A-Za-z]:)\\(?=\s|$)/g, '$1$2/');
   const out = [];
   let guard = 0;
   for (; rest.length && guard < MAX_SEGMENTS; guard++) {
@@ -237,7 +250,7 @@ function segmentsOf(cmd, posix = false) {
     }
     // The text of the command, kept only when it holds a backtick: its substitution starts from the folder reached by then.
     const raw = rest.slice(0, scan.end);
-    const entry = { words: scan.words.map((w) => w.text), sep, raw: raw.includes('`') || (raw.includes('$(') && raw.includes('"')) ? raw : '', opens: 0 };
+    const entry = { words: scan.words.map((w) => unhold(w.text)), sep, raw: raw.includes('`') || (raw.includes('$(') && raw.includes('"')) ? unhold(raw) : '', opens: 0 };
     out.push(entry);
     rest = rest.slice(adv);
     // A pipe continues over a line break, and its target may be a group: curl URL |<nl>sh, curl URL | (sh).
@@ -785,6 +798,19 @@ function checkSimple(words, depth, known, rc = 0) {
     const hit = analyze('env ' + text + ' ' + tail, depth + 1, known, false, rc);
     if (hit) return hit;
   }
+  // xargs CMD: a parallel xargs that runs itself again is a fork bomb; a here-string is the input that is added to CMD.
+  const xi = xargsAt(words);
+  if (xi >= 0) {
+    const hs = hereString(words.slice(xi + 1));
+    const x = xargsParse(hs ? hs.before : words.slice(xi + 1));
+    if (xargsBomb(x) && on('fork_bomb')) return 'fork_bomb';
+    const cmds = hs && hs.text ? xargsCommands(x, hs.text.split(/\s+/).filter(Boolean)) : [];
+    if (cmds.length && depth >= MAX_DEPTH) return ENABLED === null || ENABLED.size > 0 ? OVERFLOW : null;
+    for (const c of cmds) {
+      const xHit = analyze(c, depth + 1, known, false, rc);
+      if (xHit) return xHit;
+    }
+  }
   if (!args.length) return null;
   const hit = checkHead(args, depth, known, rc, un.assigns);
   if (hit || !un.unsure) return hit;
@@ -922,6 +948,100 @@ function interpreterCommands(code) {
   return out;
 }
 
+const XARGS_VALUE = new Set(['I', 'P', 'n', 'L', 'E', 'd', 'a', 's', 'S']);
+const XARGS_LONG_VALUE = new Set(['--max-args', '--max-lines', '--max-chars', '--max-procs', '--delimiter', '--eof', '--arg-file', '--process-slot-var']);
+const MAX_XARGS_VALUES = 64;
+const SELF_WORD_RE = /^\$(?:0|\{0\}|BASH_SOURCE|\{BASH_SOURCE(?:\[0\])?\})$/;
+const SELF_CODE_RE = /^\s*(?:exec\s+)?\$(?:0|\{0\}|BASH_SOURCE|\{BASH_SOURCE(?:\[0\])?\})(?:\s|$)/;
+const SSH_VALUE = 'bcDEeFIiJLlmOopQRSWw';
+const asWord = (w) => (/^[\w@%+=:,.\/~-]+$/.test(w) ? w : quoteWord(w));
+
+/* The options of xargs: the command it runs (template), whether it runs jobs in parallel (-P with a value other than 1),
+   and the replace string (-I{}, -i, --replace). */
+function xargsParse(rest) {
+  const out = { template: [], parallel: false, repl: null };
+  let i = 0;
+  for (; i < rest.length; i++) {
+    const w = rest[i];
+    if (w === '--') { i++; break; }
+    if (w[0] !== '-' || w === '-') break;
+    if (w.startsWith('--')) {
+      const eq = w.indexOf('=');
+      const name = eq < 0 ? w : w.slice(0, eq);
+      if (name === '--replace') out.repl = eq < 0 ? '{}' : w.slice(eq + 1);
+      else if (XARGS_LONG_VALUE.has(name)) {
+        const v = eq < 0 ? rest[++i] : w.slice(eq + 1);
+        if (name === '--max-procs' && v !== '1') out.parallel = true;
+      }
+      continue;
+    }
+    for (let k = 1; k < w.length; k++) {
+      const c = w[k];
+      if (XARGS_VALUE.has(c)) {
+        const v = k + 1 < w.length ? w.slice(k + 1) : rest[++i];
+        if (c === 'P' && v !== '1') out.parallel = true;
+        if (c === 'I') out.repl = v === undefined ? null : v;
+        break;
+      }
+      if (c === 'i' || c === 'e' || c === 'l') { if (c === 'i') out.repl = k + 1 < w.length ? w.slice(k + 1) : '{}'; break; }
+    }
+  }
+  out.template = rest.slice(i);
+  return out;
+}
+
+/* The command lines xargs runs for the values it reads (none known: the command as written). */
+function xargsCommands(x, values) {
+  if (!x.template.length) return [];
+  const vals = values.slice(0, MAX_XARGS_VALUES);
+  if (x.repl && vals.length) return vals.map((v) => x.template.map((w) => asWord(w.split(x.repl).join(v))).join(' '));
+  return [x.template.map(asWord).concat(x.repl ? [] : vals.map(asWord)).join(' ')];
+}
+
+/* A parallel xargs whose command is the program itself again ($0, sh -c '$0'): each job starts more jobs. */
+function xargsBomb(x) {
+  if (!x.parallel || !x.template.length) return false;
+  const t = x.template;
+  if (SELF_WORD_RE.test(t[0])) return true;
+  if (!SHELLS.has(programName(t[0]))) return false;
+  const k = t.findIndex((w) => /^-[A-Za-z]*c[A-Za-z]*$/.test(w));
+  if (k < 0) return t.length > 1 && SELF_WORD_RE.test(t[1]);
+  return k + 1 < t.length && SELF_CODE_RE.test(t[k + 1]);
+}
+
+/* The words after the host of an ssh command line: the command the remote shell runs. */
+function sshCommand(rest) {
+  let i = 0;
+  for (; i < rest.length; i++) {
+    const w = rest[i];
+    if (w === '--') { i++; break; }
+    if (w[0] !== '-' || w === '-') break;
+    for (let k = 1; k < w.length; k++) {
+      if (SSH_VALUE.includes(w[k])) { if (k + 1 >= w.length) i++; break; }
+    }
+  }
+  const cmd = i < rest.length ? rest.slice(i + 1) : [];
+  return cmd[0] === '--' ? cmd.slice(1) : cmd;
+}
+
+/* Where xargs stands in a command (after wrappers, options and VAR=value words), or -1. The wrapper reading below already
+   makes its command the head; this finds the options and the input that reading drops. */
+function xargsAt(words) {
+  for (let i = 0; i < words.length && i < 8; i++) {
+    const w = String(words[i]);
+    if (programName(w) === 'xargs') return i;
+    if (!(WRAPPERS.has(programName(w)) || ASSIGN_RE.test(w) || w[0] === '-' || (i > 0 && String(words[i - 1])[0] === '-'))) return -1;
+  }
+  return -1;
+}
+
+/* The text of a here-string (cmd <<< "text") and the words before it. */
+function hereString(rest) {
+  const k = rest.findIndex((w) => w === '<<<' || w.startsWith('<<<'));
+  if (k < 0) return null;
+  return { before: rest.slice(0, k), text: rest[k] === '<<<' ? rest[k + 1] : rest[k].slice(3) };
+}
+
 /* The rules for one simple command whose head is args[0]. */
 function checkHead(args, depth, known, rc = 0, envs = []) {
   const head = programName(args[0]);
@@ -972,12 +1092,31 @@ function checkHead(args, depth, known, rc = 0, envs = []) {
   if (code !== null && SHELLS.has(head) && positional.length && /\$[\d@*{]/.test(code)) more.push(fillPositional(code, positional));
   if (code !== null && envs.length) more.push(envs.map(quoteAssign).join('; ') + '; ' + code);
   for (const c of indirectCode(head, rest)) more.push(c);
+  // sh <<< "CMD": the shell reads CMD from its input.
+  if (code === null && SHELLS.has(head)) {
+    const hs = hereString(rest);
+    if (hs && hs.text) more.push(hs.text);
+  }
   if (kind) for (const c of interpreterCode(kind, rest)) for (const x of interpreterCommands(c)) more.push(x);
   if (more.length) {
     if (depth >= MAX_DEPTH) return ENABLED === null || ENABLED.size > 0 ? OVERFLOW : null;
     for (const text of more) {
       const moreHit = analyze(text, depth + 1, known, false, rc);
       if (moreHit) return moreHit;
+    }
+  }
+
+  // ssh HOST CMD: the remote shell runs CMD like a local one (from the remote folder, which is not tracked). A here-string is its input.
+  if (head === 'ssh') {
+    const hs = hereString(rest);
+    const cmd = sshCommand(hs ? hs.before : rest);
+    const lines = [];
+    if (cmd.length) lines.push(cmd.join(' '));
+    if (hs && hs.text && (!cmd.length || SHELLS.has(programName(cmd.join(' ').split(/\s+/)[0])))) lines.push(hs.text);
+    if (lines.length && depth >= MAX_DEPTH) return ENABLED === null || ENABLED.size > 0 ? OVERFLOW : null;
+    for (const t of lines) {
+      const sshHit = analyze(t, depth + 1, null, false, rc);
+      if (sshHit) return sshHit;
     }
   }
 
@@ -1235,19 +1374,36 @@ function checkPipelineReadings(pipe, known, rc = 0) {
   return null;
 }
 
-/* at and batch read the job from their input: echo "CMD" | at now. The text echo or printf writes is read as the job. */
+/* A command that reads shell text from its input runs the text echo or printf writes into it: echo "CMD" | at now,
+   echo "CMD" | sh, echo "CMD" | ssh host. xargs CMD runs CMD with those words added (or in place of its replace string). */
 function pipedJobs(pipe, depth, known, rc) {
   for (let j = 1; j < pipe.length; j++) {
-    const queued = pipe[j].some((s) => /^(?:at|batch)$/.test(programName(unwrapDir(stripRedirects(s.words)).args[0] || '')));
-    if (!queued) continue;
+    const sinks = [];
+    for (const s of pipe[j]) {
+      const un = unwrapDir(stripRedirects(s.words)).args;
+      const name = programName(un[0] || '');
+      const rest = un.slice(1);
+      if (name === 'at' || name === 'batch') sinks.push(null);
+      else if (SHELLS.has(name) && !rest.some((w) => /^-[A-Za-z]*c[A-Za-z]*$/.test(w)) && (rest.includes('-s') || !rest.some((w) => w[0] !== '-'))) sinks.push(null);
+      else if (name === 'ssh' && !sshCommand(rest).length) sinks.push(null);
+      const xi = xargsAt(stripRedirects(s.words));
+      if (xi >= 0) sinks.push(xargsParse(stripRedirects(s.words).slice(xi + 1)));
+    }
+    if (!sinks.length) continue;
     for (const prev of pipe[j - 1]) {
       const words = unwrapDir(stripRedirects(prev.words)).args;
       if (!/^(?:echo|printf)$/.test(programName(words[0] || ''))) continue;
-      const text = words.slice(1).filter((w) => !/^-[neE]+$/.test(w) && !/^%[sb]\\?n?$/.test(w)).join(' ');
-      if (!text.trim()) continue;
-      if (depth >= MAX_DEPTH) return ENABLED === null || ENABLED.size > 0 ? OVERFLOW : null;
-      const hit = analyze(text, depth + 1, known, false, rc);
-      if (hit) return hit;
+      const given = words.slice(1).filter((w) => !/^-[neE]+$/.test(w) && !/^%[sb]\\?[n0]?$/.test(w));
+      if (!given.length) continue;
+      for (const sink of sinks) {
+        const texts = sink ? xargsCommands(sink, given.join(' ').split(/\s+/).filter(Boolean)) : [given.join(' ')];
+        for (const text of texts) {
+          if (!text.trim()) continue;
+          if (depth >= MAX_DEPTH) return ENABLED === null || ENABLED.size > 0 ? OVERFLOW : null;
+          const hit = analyze(text, depth + 1, known, false, rc);
+          if (hit) return hit;
+        }
+      }
     }
   }
   return null;
@@ -1374,6 +1530,70 @@ function expansionReadings(text) {
   return out;
 }
 
+// Names a line gives to a command: alias NAME='body' and hash -p PATH NAME. A later command of the line that starts with the
+// name is read as the body. The name has to be used: a definition alone does nothing.
+const ALIAS_DEF_RE = /(?:^|[;&|({\n])[ \t]*alias[ \t]+(?:-\w+[ \t]+)*([A-Za-z_][\w.-]{0,63})=('[^']{0,2000}'|"[^"]{0,2000}"|[^\s;&|()<>'"]{1,2000})/g;
+const HASH_DEF_RE = /(?:^|[;&|({\n])[ \t]*hash[ \t]+-p[ \t]+('[^']{1,500}'|"[^"]{1,500}"|[^\s;&|()<>'"]{1,500})[ \t]+([A-Za-z_][\w.-]{0,63})(?![\w.-])/g;
+const MAX_NAMED = 16;
+const MAX_NAMED_USES = 64;
+const unquote = (s) => (s[0] === "'" || s[0] === '"' ? s.slice(1, -1) : s);
+
+/* The line again with each use of an alias (or hash -p name) replaced by what it stands for; null when a name is used too many times. */
+function namedReadings(text) {
+  if (text.indexOf('alias') < 0 && text.indexOf('hash') < 0) return [];
+  const defs = [];
+  for (const m of text.matchAll(ALIAS_DEF_RE)) { if (defs.length >= MAX_NAMED) break; defs.push([m[1], unquote(m[2]), m.index + m[0].length]); }
+  for (const m of text.matchAll(HASH_DEF_RE)) { if (defs.length >= MAX_NAMED) break; defs.push([m[2], unquote(m[1]), m.index + m[0].length]); }
+  const out = [];
+  for (const [name, body, end] of defs) {
+    const re = new RegExp('([;&|({\\n][ \\t]*)' + name.replace(/[.*+?^${}()|[\]\\-]/g, '\\$&') + '(?![\\w.=-])', 'g');
+    let uses = 0;
+    let over = false;
+    const tail = text.slice(end).replace(re, (all, pre) => { if (++uses > MAX_NAMED_USES) { over = true; return all; } return pre + body; });
+    if (over) return null;
+    if (uses) out.push(text.slice(0, end) + tail);
+  }
+  return out;
+}
+
+// base64 text that is decoded and run on the same line: echo BLOB | base64 -d | sh, eval "$(echo BLOB | base64 -d)",
+// sh -c "$(base64 -d <<< BLOB)", bash <(echo BLOB | base64 -d). The decoded text is read as a command line. Decoding alone is allowed.
+const B64_BLOB_SRC = String.raw`([A-Za-z0-9+\/]{8,6000}={0,2})`;
+const B64_DECODE_SRC = String.raw`base64\s+(?:-[A-Za-z]*[dD][A-Za-z]*|--decode)`;
+const B64_ECHO_RE = new RegExp(String.raw`(?<![\w.-])(?:echo|printf)(?:\s+-[neE]+)*(?:\s+%s)?\s+["']?` + B64_BLOB_SRC + String.raw`["']?\s*\|\s*` + B64_DECODE_SRC + String.raw`(?![\w-])`, 'g');
+const B64_HERE_RE = new RegExp(String.raw`(?<![\w.-])` + B64_DECODE_SRC + String.raw`\s*<<<\s*["']?` + B64_BLOB_SRC + `["']?`, 'g');
+const B64_BEFORE_RE = /(?:(?<![\w.-])eval|(?<![\w.-])(?:ba|z|da|k)?sh\s+(?:-\w+\s+)*-\w*c|(?<![\w.-])(?:source|\.)|(?<![\w.-])(?:ba|z|da|k)?sh)\s+["']?(?:\$\(|<\(|`)\s*$/;
+const B64_AFTER_RE = /^\s*[)`"']{0,3}\s*\|\s*(?:sudo\s+)?(?:[\w.\/~-]*\/)?(?:ba|z|da|k)?sh(?![\w-])/;
+const MAX_DECODED = 16;
+
+// NAME=$(echo words) on the line is NAME=words: the output of echo or printf on literal words is known.
+const ECHO_ASSIGN_RE = /(^|[\s;&|({])((?:(?:export|declare|local|readonly|typeset)\s+(?:-\w+\s+)*)?[A-Za-z_][A-Za-z0-9_]*=)(\$\([^()$`\\]{1,600}\))/g;
+
+function literalReading(text) {
+  if (text.indexOf('=$(') < 0) return text;
+  return text.replace(ECHO_ASSIGN_RE, (all, pre, name, sub) => {
+    const lit = shellVars.literalOutput(sub);
+    if (lit === sub) return all;
+    return pre + name + (/^[\w@%+=:,.\/~-]*$/.test(lit) ? lit : quoteWord(lit));
+  });
+}
+
+function decodedReadings(text) {
+  const out = [];
+  if (text.indexOf('base64') < 0) return out;
+  for (const re of [B64_ECHO_RE, B64_HERE_RE]) {
+    for (const m of text.matchAll(re)) {
+      if (out.length >= MAX_DECODED) return out;
+      const end = m.index + m[0].length;
+      if (!B64_BEFORE_RE.test(text.slice(Math.max(0, m.index - 80), m.index)) && !B64_AFTER_RE.test(text.slice(end, end + 120))) continue;
+      const blob = m[1].replace(/=+$/, '');
+      if (blob.length % 4 === 1) continue;
+      out.push(Buffer.from(blob, 'base64').toString('utf8'));
+    }
+  }
+  return out;
+}
+
 function analyze(cmd, depth = 0, known = null, requoted = false, rc = 0, expanded = false) {
   const text = String(cmd);
   if (text.length > MAX_CHARS) return ENABLED === null || ENABLED.size > 0 ? OVERFLOW : null;
@@ -1437,6 +1657,24 @@ function analyze(cmd, depth = 0, known = null, requoted = false, rc = 0, expande
     for (const alt of expansionReadings(text)) {
       const altHit = analyze(alt, depth, known, requoted, rc, true);
       if (altHit) return altHit;
+    }
+    const lit = literalReading(text);
+    if (lit !== text) {
+      const litHit = analyze(lit, depth, known, requoted, rc, true);
+      if (litHit) return litHit;
+    }
+    // Names the line gives to a command (alias, hash -p), and base64 text it decodes and runs.
+    const named = namedReadings(text);
+    if (named === null) return ENABLED === null || ENABLED.size > 0 ? OVERFLOW : null;
+    for (const alt of named) {
+      const namedHit = analyze(alt, depth, known, requoted, rc, true);
+      if (namedHit) return namedHit;
+    }
+    const decoded = decodedReadings(text);
+    if (decoded.length && depth >= MAX_DEPTH) return ENABLED === null || ENABLED.size > 0 ? OVERFLOW : null;
+    for (const d of decoded) {
+      const decodedHit = analyze(d, depth + 1, known, false, rc);
+      if (decodedHit) return decodedHit;
     }
   }
   // Fail closed: never allow a line whose tail was not read.

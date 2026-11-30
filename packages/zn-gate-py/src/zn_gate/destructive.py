@@ -23,12 +23,13 @@ The Node.js and Python versions give the same answer on the shared test corpus
 
 from __future__ import annotations
 
+import base64
 import re
 from typing import Any, Dict, FrozenSet, List, NamedTuple, Optional, Pattern, Tuple
 
 from .rules import Assessment
 
-COMMAND_RULES_VERSION = "2026-11-30.3"
+COMMAND_RULES_VERSION = "2026-11-30.4"
 
 _REASONS = {
     "rm_root_home": "it deletes the home folder, the filesystem root or a system folder, recursively",
@@ -104,6 +105,8 @@ _FORK_LOOP_RE = re.compile(
     r"\s*;?\s*do\b([\s\S]{0,1000}?)(?:\bdone\b|\Z)", _A)
 _LOOP_PAUSE_RE = re.compile(r"\b(?:sleep|wait|read|break|timeout|usleep|return|exit)\b", _A)
 _BACKGROUND_RE = re.compile(r"(?<![&|])&(?![&>])")
+# A parallel xargs that starts the function again (f(){ yes | xargs -P0 -n1 -I% bash -c f; }; f) is a fork edge like a pipe or a background call.
+_XARGS_PARALLEL = r"\bxargs\b(?=[^;|&\n]{0,200}(?:-P\s*(?!1\b)\S|--max-procs[= ]\s*(?!1\b)\S))[^;|&\n]{0,200}(?<![\w:])"
 _FORK_CODE_RES = [re.compile(p, _A) for p in (
     r"\bfork\s+while\s+(?:1|true|!0)(?!\w)",
     r"\bwhile\s*\(\s*(?:1|true)\s*\)\s*\{?\s*(?:\w+\s*\.\s*)*fork\b",
@@ -147,7 +150,8 @@ def _fork_functions(text: str) -> bool:
             calls[src].add(dst)
             bg = re.search(r"(?<![\w:])" + t + r"(?![\w:])\s*\)?\s*(?:&(?![&>])|\|(?!\|))", body, _A)
             piped = re.search(r"(?<![|])\|(?!\|)&?\s*\(?\s*" + t + r"(?![\w:])", body, _A)
-            if bg or piped:
+            via_xargs = "xargs" in body and re.search(_XARGS_PARALLEL + t + r"(?![\w:])", body, _A)
+            if bg or piped or via_xargs:
                 forks.append((src, dst))
 
     def reaches(a: str, b: str) -> bool:
@@ -426,8 +430,25 @@ class _Segs(List[Any]):
     opens: List[int]
 
 
+_BRACE_SPACE_RE = re.compile(r"\$\{[^{}\n'\"`$]{0,128}\}", _A)
+_BRACE_BLANK = "\x05"
+
+
 def _segments_of(cmd: str, posix: bool = False) -> Tuple[List[Tuple[List[str], Optional[str]]], bool]:
-    rest = re.sub(r"(\d*[<>]+)&(\d+|-)", r"\1_\2", str(cmd), flags=_A)
+    # A blank inside ${...} does not end the word (${R: 1}): it is held back while the line is split, and put back in the words.
+    src = str(cmd)
+    held = False
+    if "${" in src:
+        def hold(m: "re.Match[str]") -> str:
+            nonlocal held
+            t = m.group(0)
+            if " " in t or "\t" in t:
+                held = True
+                return t.replace(" ", _BRACE_BLANK).replace("\t", _BRACE_BLANK)
+            return t
+
+        src = _BRACE_SPACE_RE.sub(hold, src)
+    rest = re.sub(r"(\d*[<>]+)&(\d+|-)", r"\1_\2", src, flags=_A)
     rest = re.sub(r"&>>?", ">", rest)
     # A drive root C:\ before a space is a path, not an escaped space.
     rest = re.sub(r"(^|[\s\"'])([A-Za-z]:)\\(?=\s|\Z)", r"\1\2/", rest)
@@ -447,8 +468,11 @@ def _segments_of(cmd: str, posix: bool = False) -> Tuple[List[Tuple[List[str], O
             elif sep == "|" and nxt == "&":
                 sep = "|&"
                 adv += 1
-        out.append((words, sep))
         raw = rest[:end]
+        if held:
+            words = [w.replace(_BRACE_BLANK, " ") for w in words]
+            raw = raw.replace(_BRACE_BLANK, " ")
+        out.append((words, sep))
         out.raws.append(raw if "`" in raw or ("$(" in raw and '"' in raw) else "")
         out.opens.append(0)
         rest = rest[adv:]
@@ -513,6 +537,28 @@ def _glob_source(pat: str, lazy: bool) -> str:
     return "".join(out)
 _VAR_SOLE_REF_RE = re.compile(r"^\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))\Z")
 _DECLARERS = frozenset(("export", "declare", "typeset", "readonly", "local"))
+
+
+# A value that is the output of echo or printf on literal words ($(echo rm), `printf %s ~`) is those words. Nothing else is run or read.
+_ECHO_SUBST_RE = re.compile(
+    r"""^(?:\$\(\s*|`\s*)(echo|printf)((?:\s+-[neE]+)*)((?:\s+(?:[A-Za-z0-9_./~:@%+=,\\-]+|'[^'$`\\]{0,500}'|"[^"$`\\]{0,500}")){1,8})\s*(?:\)|`)\Z""", _A)
+_ECHO_WORD_RE = re.compile(r"""'[^']*'|"[^"]*"|[^\s'"]+""", _A)
+
+
+def _literal_output(v: str) -> str:
+    if len(v) > 600 or v[:1] not in ("$", "`"):
+        return v
+    m = _ECHO_SUBST_RE.match(v)
+    if not m:
+        return v
+    args = [a[1:-1] if a[:1] in ("'", '"') else a for a in _ECHO_WORD_RE.findall(m.group(3))]
+    if m.group(1) == "echo":
+        return " ".join(args)
+    if args[0] == "%s":
+        return "".join(args[1:])
+    if args[0] == "%s\\n":
+        return " ".join(args[1:])
+    return args[0] if "%" not in args[0] and "\\" not in args[0] else v
 
 
 def _join_backticks(words: List[str]) -> List[str]:
@@ -778,7 +824,7 @@ class _Vars:
             for n, v in pairs:
                 by_name.setdefault(n, []).append(v)
         for n, values in by_name.items():
-            self._record(n, values, conditional)
+            self._record(n, [_literal_output(v) for v in values], conditional)
         return outs
 
     def apply(self, words: List[str], sep: Optional[str], opens: int = 0) -> List[List[str]]:
@@ -1572,6 +1618,20 @@ def _check_simple(words: List[str], depth: int, known: Any = None, rc: int = 0) 
         hit = _analyze("env " + text + " " + tail, depth + 1, known, rc=rc)
         if hit:
             return hit
+    # xargs CMD: a parallel xargs that runs itself again is a fork bomb; a here-string is the input that is added to CMD.
+    xi = _xargs_at(words)
+    if xi >= 0:
+        hs = _here_string(words[xi + 1:])
+        x = _xargs_parse(hs[0] if hs else words[xi + 1:])
+        if _xargs_bomb(x):
+            return "fork_bomb"
+        cmds = _xargs_commands(x, hs[1].split()) if hs and hs[1] else []
+        if cmds and depth >= _MAX_DEPTH:
+            return _OVERFLOW
+        for c in cmds:
+            x_hit = _analyze(c, depth + 1, known, rc=rc)
+            if x_hit:
+                return x_hit
     if not args:
         return None
     hit = _check_head(args, depth, known, rc, assigns)
@@ -1748,27 +1808,184 @@ def _interpreter_commands(code: str) -> List[str]:
 
 
 def _piped_jobs(pipe: List[List[Tuple[List[str], Optional[str]]]], depth: int, known: Any, rc: int) -> Optional[str]:
-    """at and batch read the job from their input: echo "CMD" | at now. The text echo or printf writes is read as the job."""
+    """A command that reads shell text from its input runs the text echo or printf writes into it: echo "CMD" | at now,
+    echo "CMD" | sh, echo "CMD" | ssh host. xargs CMD runs CMD with those words added (or in place of its replace string)."""
     for j in range(1, len(pipe)):
-        queued = any(
-            re.match(r"^(?:at|batch)\Z", _program_name((_unwrap_dir(_strip_redirects(words))[0] or [""])[0]))
-            for words, _sep in pipe[j]
-        )
-        if not queued:
+        sinks: List[Optional[Dict[str, Any]]] = []
+        for words, _sep in pipe[j]:
+            un = _unwrap_dir(_strip_redirects(words))[0]
+            name = _program_name(un[0] if un else "")
+            rest = un[1:]
+            if name in ("at", "batch"):
+                sinks.append(None)
+            elif (
+                name in _SHELLS
+                and not any(re.match(r"^-[A-Za-z]*c[A-Za-z]*\Z", w, _A) for w in rest)
+                and ("-s" in rest or not any(w[:1] != "-" for w in rest))
+            ):
+                sinks.append(None)
+            elif name == "ssh" and not _ssh_command(rest):
+                sinks.append(None)
+            raw = _strip_redirects(words)
+            xi = _xargs_at(raw)
+            if xi >= 0:
+                sinks.append(_xargs_parse(raw[xi + 1:]))
+        if not sinks:
             continue
         for words, _sep in pipe[j - 1]:
             w2 = _unwrap_dir(_strip_redirects(words))[0]
             if not re.match(r"^(?:echo|printf)\Z", _program_name(w2[0] if w2 else "")):
                 continue
-            text = " ".join(w for w in w2[1:] if not re.match(r"^-[neE]+\Z", w) and not re.match(r"^%[sb]\\?n?\Z", w))
-            if not text.strip():
+            given = [w for w in w2[1:] if not re.match(r"^-[neE]+\Z", w) and not re.match(r"^%[sb]\\?[n0]?\Z", w)]
+            if not given:
                 continue
-            if depth >= _MAX_DEPTH:
-                return _OVERFLOW
-            hit = _analyze(text, depth + 1, known, rc=rc)
-            if hit:
-                return hit
+            for sink in sinks:
+                texts = _xargs_commands(sink, " ".join(given).split()) if sink is not None else [" ".join(given)]
+                for text in texts:
+                    if not text.strip():
+                        continue
+                    if depth >= _MAX_DEPTH:
+                        return _OVERFLOW
+                    hit = _analyze(text, depth + 1, known, rc=rc)
+                    if hit:
+                        return hit
     return None
+
+
+_XARGS_VALUE = "IPnLEdasS"
+_XARGS_LONG_VALUE = frozenset(("--max-args", "--max-lines", "--max-chars", "--max-procs", "--delimiter", "--eof", "--arg-file", "--process-slot-var"))
+_MAX_XARGS_VALUES = 64
+_SELF_WORD_RE = re.compile(r"^\$(?:0|\{0\}|BASH_SOURCE|\{BASH_SOURCE(?:\[0\])?\})\Z", _A)
+_SELF_CODE_RE = re.compile(r"^\s*(?:exec\s+)?\$(?:0|\{0\}|BASH_SOURCE|\{BASH_SOURCE(?:\[0\])?\})(?:\s|\Z)", _A)
+_SSH_VALUE = "bcDEeFIiJLlmOopQRSWw"
+_AS_WORD_RE = re.compile(r"^[\w@%+=:,./~-]+\Z", _A)
+
+
+def _as_word(w: str) -> str:
+    return w if _AS_WORD_RE.match(w) else _quote_word(w)
+
+
+def _xargs_parse(rest: List[str]) -> Dict[str, Any]:
+    """The options of xargs: the command it runs (template), whether it runs jobs in parallel (-P with a value other than 1),
+    and the replace string (-I{}, -i, --replace)."""
+    out: Dict[str, Any] = {"template": [], "parallel": False, "repl": None}
+    n = len(rest)
+    i = 0
+    while i < n:
+        w = rest[i]
+        if w == "--":
+            i += 1
+            break
+        if w[:1] != "-" or w == "-":
+            break
+        if w.startswith("--"):
+            eq = w.find("=")
+            name = w if eq < 0 else w[:eq]
+            if name == "--replace":
+                out["repl"] = "{}" if eq < 0 else w[eq + 1:]
+            elif name in _XARGS_LONG_VALUE:
+                if eq < 0:
+                    i += 1
+                    v = rest[i] if i < n else None
+                else:
+                    v = w[eq + 1:]
+                if name == "--max-procs" and v != "1":
+                    out["parallel"] = True
+            i += 1
+            continue
+        k = 1
+        while k < len(w):
+            c = w[k]
+            if c in _XARGS_VALUE:
+                if k + 1 < len(w):
+                    v = w[k + 1:]
+                else:
+                    i += 1
+                    v = rest[i] if i < n else None
+                if c == "P" and v != "1":
+                    out["parallel"] = True
+                if c == "I":
+                    out["repl"] = v
+                break
+            if c in "iel":
+                if c == "i":
+                    out["repl"] = w[k + 1:] if k + 1 < len(w) else "{}"
+                break
+            k += 1
+        i += 1
+    out["template"] = rest[i:]
+    return out
+
+
+def _xargs_commands(x: Dict[str, Any], values: List[str]) -> List[str]:
+    """The command lines xargs runs for the values it reads (none known: the command as written)."""
+    template = x["template"]
+    if not template:
+        return []
+    vals = values[:_MAX_XARGS_VALUES]
+    repl = x["repl"]
+    if repl and vals:
+        return [" ".join(_as_word(w.replace(repl, v)) for w in template) for v in vals]
+    words = [_as_word(w) for w in template] + ([] if repl else [_as_word(v) for v in vals])
+    return [" ".join(words)]
+
+
+def _xargs_bomb(x: Dict[str, Any]) -> bool:
+    """A parallel xargs whose command is the program itself again ($0, sh -c '$0'): each job starts more jobs."""
+    t = x["template"]
+    if not x["parallel"] or not t:
+        return False
+    if _SELF_WORD_RE.match(t[0]):
+        return True
+    if _program_name(t[0]) not in _SHELLS:
+        return False
+    k = next((j for j, w in enumerate(t) if re.match(r"^-[A-Za-z]*c[A-Za-z]*\Z", w, _A)), -1)
+    if k < 0:
+        return len(t) > 1 and bool(_SELF_WORD_RE.match(t[1]))
+    return k + 1 < len(t) and bool(_SELF_CODE_RE.match(t[k + 1]))
+
+
+def _ssh_command(rest: List[str]) -> List[str]:
+    """The words after the host of an ssh command line: the command the remote shell runs."""
+    n = len(rest)
+    i = 0
+    while i < n:
+        w = rest[i]
+        if w == "--":
+            i += 1
+            break
+        if w[:1] != "-" or w == "-":
+            break
+        for k in range(1, len(w)):
+            if w[k] in _SSH_VALUE:
+                if k + 1 >= len(w):
+                    i += 1
+                break
+        i += 1
+    cmd = rest[i + 1:] if i < n else []
+    return cmd[1:] if cmd[:1] == ["--"] else cmd
+
+
+def _xargs_at(words: List[str]) -> int:
+    """Where xargs stands in a command (after wrappers, options and VAR=value words), or -1. The wrapper reading already makes
+    its command the head; this finds the options and the input that reading drops."""
+    for i in range(min(len(words), 8)):
+        w = str(words[i])
+        if _program_name(w) == "xargs":
+            return i
+        if not (_program_name(w) in _WRAPPER_CAP_NAMES or _ASSIGN_RE.match(w) or w[:1] == "-" or (i > 0 and str(words[i - 1])[:1] == "-")):
+            return -1
+    return -1
+
+
+def _here_string(rest: List[str]) -> Optional[Tuple[List[str], Optional[str]]]:
+    """The text of a here-string (cmd <<< "text") and the words before it."""
+    k = next((j for j, w in enumerate(rest) if w == "<<<" or w.startswith("<<<")), -1)
+    if k < 0:
+        return None
+    if rest[k] == "<<<":
+        return rest[:k], (rest[k + 1] if k + 1 < len(rest) else None)
+    return rest[:k], rest[k][3:]
 
 
 def _check_head(args: List[str], depth: int, known: Any, rc: int = 0, envs: Optional[List[str]] = None) -> Optional[str]:
@@ -1834,6 +2051,11 @@ def _check_head(args: List[str], depth: int, known: Any, rc: int = 0, envs: Opti
     if code is not None and envs:
         more.append("; ".join(_quote_assign(a) for a in envs) + "; " + code)
     more.extend(_indirect_code(head, rest))
+    # sh <<< "CMD": the shell reads CMD from its input.
+    if code is None and head in _SHELLS:
+        hs = _here_string(rest)
+        if hs and hs[1]:
+            more.append(hs[1])
     if kind:
         for c in _interpreter_code(kind, rest):
             more.extend(_interpreter_commands(c))
@@ -1844,6 +2066,22 @@ def _check_head(args: List[str], depth: int, known: Any, rc: int = 0, envs: Opti
             more_hit = _analyze(text, depth + 1, known, rc=rc)
             if more_hit:
                 return more_hit
+
+    # ssh HOST CMD: the remote shell runs CMD like a local one (from the remote folder, which is not tracked). A here-string is its input.
+    if head == "ssh":
+        hs = _here_string(rest)
+        cmd = _ssh_command(hs[0] if hs else rest)
+        lines: List[str] = []
+        if cmd:
+            lines.append(" ".join(cmd))
+        if hs and hs[1] and (not cmd or _program_name((" ".join(cmd).split() or [""])[0]) in _SHELLS):
+            lines.append(hs[1])
+        if lines and depth >= _MAX_DEPTH:
+            return _OVERFLOW
+        for t in lines:
+            ssh_hit = _analyze(t, depth + 1, None, rc=rc)
+            if ssh_hit:
+                return ssh_hit
 
     if head in _RM_HEADS:
         if any(_recursive_flag(w, head) for w in rest) and any(_dangerous_path(_from_cwd(known, w)) for w in _operands(rest, head)):
@@ -2339,6 +2577,103 @@ def _expand_pwd(words: List[str], known: Any) -> List[str]:
     return [re.sub(r"\$PWD(?![A-Za-z0-9_])|\$\{PWD\}|^~\+(?=/|\Z)", lambda _m: here, w) for w in words]
 
 
+# Names a line gives to a command: alias NAME='body' and hash -p PATH NAME. A later command of the line that starts with the
+# name is read as the body. The name has to be used: a definition alone does nothing.
+_ALIAS_DEF_RE = re.compile(
+    r"""(?:^|[;&|({\n])[ \t]*alias[ \t]+(?:-\w+[ \t]+)*([A-Za-z_][\w.-]{0,63})=('[^']{0,2000}'|"[^"]{0,2000}"|[^\s;&|()<>'"]{1,2000})""", _A)
+_HASH_DEF_RE = re.compile(
+    r"""(?:^|[;&|({\n])[ \t]*hash[ \t]+-p[ \t]+('[^']{1,500}'|"[^"]{1,500}"|[^\s;&|()<>'"]{1,500})[ \t]+([A-Za-z_][\w.-]{0,63})(?![\w.-])""", _A)
+_MAX_NAMED = 16
+_MAX_NAMED_USES = 64
+
+
+def _unquote(s: str) -> str:
+    return s[1:-1] if s[:1] in ("'", '"') else s
+
+
+def _named_readings(text: str) -> Optional[List[str]]:
+    """The line again with each use of an alias (or hash -p name) replaced by what it stands for; None when a name is used too many times."""
+    if "alias" not in text and "hash" not in text:
+        return []
+    defs: List[Tuple[str, str, int]] = []
+    for m in _ALIAS_DEF_RE.finditer(text):
+        if len(defs) >= _MAX_NAMED:
+            break
+        defs.append((m.group(1), _unquote(m.group(2)), m.end()))
+    for m in _HASH_DEF_RE.finditer(text):
+        if len(defs) >= _MAX_NAMED:
+            break
+        defs.append((m.group(2), _unquote(m.group(1)), m.end()))
+    out: List[str] = []
+    for name, body, end in defs:
+        rx = re.compile("([;&|({\\n][ \\t]*)" + re.escape(name) + "(?![\\w.=-])", _A)
+        uses = [0]
+        over = [False]
+
+        def sub(m: "re.Match[str]") -> str:
+            uses[0] += 1
+            if uses[0] > _MAX_NAMED_USES:
+                over[0] = True
+                return m.group(0)
+            return m.group(1) + body
+
+        tail = rx.sub(sub, text[end:])
+        if over[0]:
+            return None
+        if uses[0]:
+            out.append(text[:end] + tail)
+    return out
+
+
+# base64 text that is decoded and run on the same line: echo BLOB | base64 -d | sh, eval "$(echo BLOB | base64 -d)",
+# sh -c "$(base64 -d <<< BLOB)", bash <(echo BLOB | base64 -d). The decoded text is read as a command line. Decoding alone is allowed.
+_B64_BLOB = r"([A-Za-z0-9+/]{8,6000}={0,2})"
+_B64_DECODE = r"base64\s+(?:-[A-Za-z]*[dD][A-Za-z]*|--decode)"
+_B64_ECHO_RE = re.compile(r"""(?<![\w.-])(?:echo|printf)(?:\s+-[neE]+)*(?:\s+%s)?\s+["']?""" + _B64_BLOB + r"""["']?\s*\|\s*""" + _B64_DECODE + r"(?![\w-])", _A)
+_B64_HERE_RE = re.compile(r"(?<![\w.-])" + _B64_DECODE + r"""\s*<<<\s*["']?""" + _B64_BLOB + r"""["']?""", _A)
+_B64_BEFORE_RE = re.compile(
+    r"""(?:(?<![\w.-])eval|(?<![\w.-])(?:ba|z|da|k)?sh\s+(?:-\w+\s+)*-\w*c|(?<![\w.-])(?:source|\.)|(?<![\w.-])(?:ba|z|da|k)?sh)\s+["']?(?:\$\(|<\(|`)\s*\Z""", _A)
+_B64_AFTER_RE = re.compile(r"""^\s*[)`"']{0,3}\s*\|\s*(?:sudo\s+)?(?:[\w./~-]*/)?(?:ba|z|da|k)?sh(?![\w-])""", _A)
+_MAX_DECODED = 16
+
+# NAME=$(echo words) on the line is NAME=words: the output of echo or printf on literal words is known.
+_ECHO_ASSIGN_RE = re.compile(
+    r"(^|[\s;&|({])((?:(?:export|declare|local|readonly|typeset)\s+(?:-\w+\s+)*)?[A-Za-z_][A-Za-z0-9_]*=)(\$\([^()$`\\]{1,600}\))", _A)
+
+
+def _literal_reading(text: str) -> str:
+    if "=$(" not in text:
+        return text
+
+    def sub(m: "re.Match[str]") -> str:
+        lit = _literal_output(m.group(3))
+        if lit == m.group(3):
+            return m.group(0)
+        return m.group(1) + m.group(2) + (lit if re.match(r"^[\w@%+=:,./~-]*\Z", lit, _A) else _quote_word(lit))
+
+    return _ECHO_ASSIGN_RE.sub(sub, text)
+
+
+def _decoded_readings(text: str) -> List[str]:
+    out: List[str] = []
+    if "base64" not in text:
+        return out
+    for rx in (_B64_ECHO_RE, _B64_HERE_RE):
+        for m in rx.finditer(text):
+            if len(out) >= _MAX_DECODED:
+                return out
+            if not _B64_BEFORE_RE.search(text[max(0, m.start() - 80):m.start()]) and not _B64_AFTER_RE.match(text[m.end():m.end() + 120]):
+                continue
+            blob = m.group(1).rstrip("=")
+            if len(blob) % 4 == 1:
+                continue
+            try:
+                out.append(base64.b64decode(blob + "=" * (-len(blob) % 4)).decode("utf-8", "replace"))
+            except Exception:
+                continue
+    return out
+
+
 def _analyze(cmd: str, depth: int = 0, known: Any = None, requoted: bool = False, rc: int = 0, expanded: bool = False) -> Optional[str]:
     text = str(cmd)
     if len(text) > _MAX_CHARS:
@@ -2413,6 +2748,26 @@ def _analyze(cmd: str, depth: int = 0, known: Any = None, requoted: bool = False
             alt_hit = _analyze(alt, depth, known, requoted, rc, True)
             if alt_hit:
                 return alt_hit
+        lit = _literal_reading(text)
+        if lit != text:
+            lit_hit = _analyze(lit, depth, known, requoted, rc, True)
+            if lit_hit:
+                return lit_hit
+        # Names the line gives to a command (alias, hash -p), and base64 text it decodes and runs.
+        named = _named_readings(text)
+        if named is None:
+            return _OVERFLOW
+        for alt in named:
+            named_hit = _analyze(alt, depth, known, requoted, rc, True)
+            if named_hit:
+                return named_hit
+        decoded = _decoded_readings(text)
+        if decoded and depth >= _MAX_DEPTH:
+            return _OVERFLOW
+        for d in decoded:
+            decoded_hit = _analyze(d, depth + 1, known, rc=rc)
+            if decoded_hit:
+                return decoded_hit
     # Fail closed: never allow a line whose tail was not read.
     return _OVERFLOW if truncated else None
 
