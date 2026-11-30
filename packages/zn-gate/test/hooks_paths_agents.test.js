@@ -20,7 +20,6 @@ const { tempDir } = require('./helpers/tmp');
 
 const FAKE = generateAll(6161, { perType: 1, piiPerType: 1 });
 const AWS = FAKE.secrets.find((s) => s.type === 'aws_access_key_id').value;
-const CASE_INSENSITIVE = process.platform === 'win32' || process.platform === 'darwin';
 const WIN = process.platform === 'win32';
 
 function tmpHome(t) {
@@ -94,7 +93,7 @@ test('a cd that returns to an earlier folder (cd -, popd) or cannot be followed 
     'cd ~/.kube; cd $(echo /tmp); cat config', 'cd "$X"; cat config', 'cd ~/.aws; cd /tmp; cd -; cat credentials']) {
     assert.ok(policy.bashDenial(cmd, opts), cmd);
   }
-  for (const cmd of ['cd "$(dirname \"$AWS_SHARED_CREDENTIALS_FILE\")"; cat token', 'cd "$(dirname "$AWS_SHARED_CREDENTIALS_FILE")" && cat token',
+  for (const cmd of ['cd "$(dirname "$AWS_SHARED_CREDENTIALS_FILE")"; cat token', 'cd "$(dirname "$AWS_SHARED_CREDENTIALS_FILE")" && cat token',
     'cd ~/fake-creds; cd /tmp; cd -; cat token', 'cd "$X"; cat token']) {
     assert.ok(policy.bashDenial(cmd, envOpts), cmd);
   }
