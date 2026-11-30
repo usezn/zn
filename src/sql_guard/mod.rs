@@ -30,7 +30,6 @@ const SQL_PATTERNS: &[&str] = &[
     // Comment-based attacks
     "--",
     "/*",
-    "*/",
     "#",
     // Union-based attacks
     "union select",

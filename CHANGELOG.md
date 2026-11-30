@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- The gateway's managed rules now also read the decoded text of the tool arguments (newlines, tabs and Windows paths as the client wrote them), strip shell quoting before matching restricted commands (`r''m`, `r\m`, `$'\x72\x6d'`), normalise `//`, `/./`, trailing `/..` and percent-encoded paths before the file-access rule, and add the restricted commands `rmdir`, `rmtree`, `rimraf`, `unlink`, `shred`, `poweroff`, `halt`, `Remove-Item`, `Stop-Computer`, `find -delete` and `git clean -f`, plus more sensitive paths (`/proc/<pid>`, `id_ed25519`, `~/.ssh/config`, `~/.aws/credentials`, `/etc/sudoers`). `.environment` and `.github` no longer count as `.env` and `.git`, and a bare `*/` no longer counts as SQL.
+
 ## [1.18.0] - 2026-11-26
 
 ### Added
