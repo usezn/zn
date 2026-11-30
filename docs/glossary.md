@@ -34,6 +34,8 @@ Short meanings of words used in the zn-gate docs.
 
 **Cloud check**: an optional second check, by the Galvanize 3.1 classifier at usezn.com, of the text sent to zn-gate's `analyze_prompt` tool. It is off until you turn it on. Its figures (recall, false positives) describe that classifier, not zn-gate's local rules.
 
+**Galvanize**: zn's classifier for prompt injection, which is an attempt to make an agent ignore your instructions. Galvanize 3.1 is the version used by the cloud check at usezn.com. The checks on your computer do not use it.
+
 **Classifier**: a model that sorts text into groups, such as safe or an injection attempt.
 
 **Self-test**: `zn-gate test`. It runs zn-gate's built-in examples.
@@ -49,6 +51,8 @@ Short meanings of words used in the zn-gate docs.
 **Scrubber**: the part of zn-gate that finds secret values in text, such as a tool's output, and redacts them. See [Secrets](secrets.md).
 
 **Broker**: the part of zn-gate that uses a secret for a command on your behalf, so the agent never sees the value. `zn-gate run` is the broker's command.
+
+**Gateway**: zn's online entry point at `api.usezn.com`. Requests for the cloud check, the MCP endpoint and usage statistics pass through it. Its access logs keep the source IP address for a limited time; see [API data handling](api-data-handling.md).
 
 **Placeholder**: another word for a marker, as in `__ZN_` placeholders.
 

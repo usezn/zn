@@ -10,7 +10,7 @@ This page says what the zn analysis API keeps for each request, how long it is k
 | Evidence records (one per analyzed request) | 90 days | Automatically after 90 days, with your account, or on email request |
 | Usage counts (dashboard) | Until your account is deleted | With your account |
 | Application logs | 14 to 90 days | Automatically |
-| Gateway access logs (include IP address) | 14 to 30 days (30 days for the analysis endpoint) | Automatically |
+| [Gateway](glossary.md) access logs (include IP address) | 14 to 30 days (30 days for the analysis endpoint) | Automatically |
 | API keys | Until you delete the key or your account | Delete the key in the dashboard |
 | Anonymous statistics (only if you turn them on) | 400 days | Not linked to an account (the upload request is still in the gateway access log) |
 

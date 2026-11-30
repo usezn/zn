@@ -102,7 +102,7 @@ More short walk-throughs in [examples/](examples/), all with fake values:
 | Guide | What it covers | For whom |
 |---|---|---|
 | [Architecture](architecture.md) | The three checks, the local engine and how zn-gate attaches to an agent | Developers, security reviewers |
-| [Threat model](threat-model.md) | What the scrubber and broker protect against, and what they do not | Security reviewers |
+| [Threat model](threat-model.md) | What the scrubber and [broker](glossary.md) protect against, and what they do not | Security reviewers |
 | [What runs locally and what goes to the API](local-checks-and-api-data.md) | Which checks run on your computer, when the optional cloud check is called, the exact request it sends, and how to keep everything local | Everyone |
 | [Hardware-backed vault key (proposal)](hardware-backed-vault-key.md) | An idea for tying the vault key to a security key, TPM or Secure Enclave; not built | Security reviewers |
 | [OWASP mapping](owasp-mapping.md) | Which zn-gate rules and features touch each category of the OWASP LLM and MCP Top 10, what is not covered, and the agent CVEs that `zn audit` reports | Security reviewers |

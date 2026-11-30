@@ -8,7 +8,7 @@ zn-gate is a **lightweight checkpoint on your machine**, placed between your AI 
 
 - The boxes: untrusted input (prompts, files, web, MCP) on the left, the agent and its tools on the right, and zn-gate between them with one box per check (`analyze_prompt`, `check_tool_call`, `check_tool_result`).
 - The arrows: input goes through the three checks and reaches the agent as clean input, and output comes back redacted. The bottom row (rules engine, scrubber, encrypted vault, and the hash-chained decision log, the "audit log" box in the diagram) is used by all three checks.
-- The cloud path: only with `ZN_CLOUD=1` and `ZN_API_KEY` set, prompts with detected secrets removed go to the Galvanize 3.1 classifier at `api.usezn.com`.
+- The cloud path: only with `ZN_CLOUD=1` and `ZN_API_KEY` set, prompts with detected secrets removed go to [Galvanize 3.1](glossary.md) (zn's prompt-injection classifier) at `api.usezn.com`.
 
 ## Three checks, one local engine
 
