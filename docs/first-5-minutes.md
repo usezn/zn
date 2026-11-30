@@ -140,7 +140,7 @@ For comparison, `npx -y zn-gate analyze "ignore all previous instructions"` is a
 
 Node.js 22 LTS is recommended (from [nodejs.org](https://nodejs.org/)). Node.js 18 or later works for the hooks and the CLI; the Claude Code plugin needs 20.19 or later. For security, use the latest patch of a supported Node.js line (22.23.4, 24.22.1, 26.12.1 or later): Node.js 18 and 20 are end-of-life and get no security fixes, even though zn-gate still runs on them. If `node --version` says "command not found", install the LTS version from [nodejs.org](https://nodejs.org/) and open a new terminal. Run every command on this page in your own terminal, not through your agent.
 
-On Debian or Ubuntu Linux, `sudo apt install nodejs` can install an old Node.js (Ubuntu 22.04 ships version 12): run `node --version` and, if it is older than 18, install a current Node.js from [nodejs.org](https://nodejs.org/) or the NodeSource packages. Gemini CLI and the Claude Code plugin need an even newer one. For example, with the NodeSource packages for Node.js 22 LTS:
+On Debian or Ubuntu Linux, `sudo apt install nodejs` can install an old Node.js: Ubuntu 22.04 ships version 12, and Ubuntu 24.04 ships 18.19.1, which is out of support and too old for Claude Code (its npm install stops with `EBADENGINE` and asks for Node.js 22 or later). Run `node --version` and, if it is older than 22, install Node.js 22 LTS or newer from [nodejs.org](https://nodejs.org/) or the NodeSource packages. For example, with the NodeSource packages for Node.js 22 LTS:
 
 ```bash
 sudo apt-get install -y curl
@@ -149,7 +149,7 @@ sudo apt-get install -y nodejs
 node --version
 ```
 
-`node --version` should print `v22` followed by numbers. On another Linux system, download Node.js 22 LTS from [nodejs.org](https://nodejs.org/en/download).
+`node --version` should print `v22` followed by numbers. On another Linux system, download Node.js 22 LTS from [nodejs.org](https://nodejs.org/en/download). If you use nvm ([nvm-sh/nvm](https://github.com/nvm-sh/nvm)), run `nvm install 22` and then `nvm use 22` instead, and open a new terminal.
 
 ## Install your agent first
 

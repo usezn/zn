@@ -4,6 +4,19 @@ One page with the exit code of every `zn-gate` command, and of the GitHub Action
 
 A command that succeeds exits with `0`. A command that is not listed here with a code does not use it.
 
+## Unknown commands and options
+
+This is the exit code when you type a command name or an option that zn-gate does not know. The two packages differ for some of them, so check the column of the package you run.
+
+| What you typed | npm package (`zn-gate`) | Python package (`zn-gate`) |
+|---|---|---|
+| An unknown command, such as `zn-gate bogus` | `1` (`Unknown command`) | `1` |
+| An unknown option at the top level, such as `zn-gate --bogus` | `1` (`Unknown command: --bogus`) | `2` |
+| An unknown option of a command, such as `zn-gate scan --bogus`, `zn-gate check --bogus` or `zn-gate status --bogus` | `2` (the message lists the options the command takes) | `2` |
+| An option after `version`, such as `zn-gate version --bogus` | `2` | `0` (extra words are ignored) |
+
+So an unknown option of a command is `2` in both packages. The Python package ignores extra words after `version` and exits `0`; the npm package refuses them with `2`. The per-command tables below list the codes of each command that takes options.
+
 ## Quick reference
 
 One row per exit code. The source column names the function in the code that returns the code, so you can check each row there (line numbers move with every release). The per-command tables below list the codes each command uses.
