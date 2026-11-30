@@ -40,7 +40,7 @@ test('all hooks OK: the line says 0 stale, 0 broken', SKIP, (t) => {
   const line = summaryLine(listHooks({ home: s.home, env: s.env, cwd: s.cwd }));
   assert.match(line, /^Hooks: \d+ OK, 0 stale, 0 broken\. Run zn-gate check --hooks for details\.$/);
   const out = lines(runCheck(s, 'check').stdout);
-  assert.deepEqual(out, [line]);
+  assert.deepEqual(out, ['Hooks: 1 OK, 0 stale, 0 broken. Run zn-gate check --hooks for details.']);
 });
 
 test('one stale hook: the line says 1 stale, both for check and doctor, and uses the --hooks counts', SKIP, (t) => {

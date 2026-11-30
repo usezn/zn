@@ -224,6 +224,21 @@ async function hooksWorkNextToPlugin(opts, id) {
   return r.problem || 'zn-gate check did not find them working';
 }
 
+/* True when a step failed because Git is not installed (the plugin marketplace is cloned with git). */
+function gitMissing(stderr) {
+  return /command 'git' not found|git: command not found|'git' is not recognized|spawn git ENOENT/i.test(String(stderr || ''));
+}
+
+function gitAdvice(id) {
+  const nl = String.fromCharCode(10);
+  return [
+    '  Git is not installed (or is not on your PATH): Claude Code needs it to download the zn-gate plugin, so the plugin step was not asked.',
+    '  Install Git for Windows from https://git-scm.com/download/win, open a new terminal, then run `npx -y zn-gate init` again.',
+    '  Or skip the plugin: `zn hooks install ' + id + '` sets up zn\'s own hooks (on Windows they also run through Git Bash, so Git is needed there too).',
+    ''
+  ].join(nl) + nl;
+}
+
 /* Run one step in the user's terminal (inherits stdio). Absolute program path and fixed arguments only. */
 function runStep(step, env) {
   const [file, args] = step.run;
@@ -368,6 +383,7 @@ async function guide(opts = {}) {
     globalReady = true;
   }
   let glob = null;
+  let gitHint = false;
   for (const i of todo) {
     w(`${i.name}:\n`);
     for (const s of i.steps) {
@@ -387,14 +403,21 @@ async function guide(opts = {}) {
       }
       if (!step.run) { w(`  ${s.label}: ${s.manual}\n`); skipped++; break; }
       if (!(await ask(`  ${s.label}: run \`${s.manual}\`?`))) { w(`  skipped. You can run it later: ${s.manual}\n`); skipped++; break; }
-      if (!run(step, env)) { w(`  that did not finish. Run it yourself: ${s.manual}\n`); skipped++; break; }
+      const res = run(step, env);
+      if (!(res === true || (res && res.ok))) {
+        w(`  that did not finish. Run it yourself: ${s.manual}\n`);
+        // The later steps need this one (the plugin cannot be installed from a marketplace that was not added): stop here.
+        if (gitMissing(res && res.stderr)) { w(gitAdvice(i.id)); gitHint = true; }
+        skipped++; break;
+      }
       if (step.done) w(`  ${step.done}\n`);
     }
   }
   w('\n');
+  if (skipped) w('Setup did not finish' + (gitHint ? ': Git is missing, so the plugin could not be downloaded' : ' (see above)') + '. What is below is what the check found now.\n');
   const { check, report } = require('./check');
   const code = report(await check({ home: opts.home, env, cwd: opts.cwd, nodeVersion: opts.nodeVersion, hookNode: opts.hookNode }), w);
   return skipped ? 1 : code;
 }
 
-module.exports = { guide, plan, fromTemporaryCopy, _internal: { networkFailure, timeoutAdvice, NPM_NETWORK_FLAGS, permissionFailure, permissionAdvice, findProgram, globalInstall, cmp, runStep, spawnProgram, npmCli } };
+module.exports = { guide, plan, fromTemporaryCopy, _internal: { gitMissing, networkFailure, timeoutAdvice, NPM_NETWORK_FLAGS, permissionFailure, permissionAdvice, findProgram, globalInstall, cmp, runStep, spawnProgram, npmCli } };

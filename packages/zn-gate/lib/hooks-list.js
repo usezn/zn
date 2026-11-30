@@ -214,4 +214,25 @@ function summaryLine({ agents, counts }) {
   return 'Hooks: ' + counts.ok + ' OK, ' + counts.stale + ' stale, ' + counts.broken + ' broken. Run zn-gate check --hooks for details.';
 }
 
-module.exports = { listHooks, report, staleWarning, summaryLine };
+/**
+ * The same one line, from the per-agent results that `zn-gate check` has just printed, so the two never disagree.
+ * Each agent that is set up counts once: broken when the check says it is not protected; otherwise stale or broken
+ * when its installed hook rows (`list`, from listHooks) say it needs a refresh; otherwise OK.
+ * Returns '' when no agent is set up.
+ */
+function summaryFromResults(results, list) {
+  const counts = { ok: 0, stale: 0, broken: 0 };
+  const rowsOf = new Map(((list && list.agents) || []).map((a) => [a.id, a.files.flatMap((f) => f.rows)]));
+  for (const r of results || []) {
+    if (r.state === 'not-protected') { counts.broken++; continue; }
+    if (r.state !== 'protected') continue;
+    const rows = rowsOf.get(r.id) || [];
+    if (rows.some((x) => x.status === 'BROKEN')) counts.broken++;
+    else if (rows.some((x) => x.status === 'STALE')) counts.stale++;
+    else counts.ok++;
+  }
+  if (!counts.ok && !counts.stale && !counts.broken) return '';
+  return 'Hooks: ' + counts.ok + ' OK, ' + counts.stale + ' stale, ' + counts.broken + ' broken. Run zn-gate check --hooks for details.';
+}
+
+module.exports = { listHooks, report, staleWarning, summaryLine, summaryFromResults };

@@ -1,0 +1,4 @@
+### Fixed
+- The "Hooks: N OK, M stale, K broken" line at the end of `zn-gate check` now counts the same agents the check printed above it, so it can no longer say "0 OK, 6 stale" next to a different per-agent result (for example on Windows without Git Bash).
+- `zn-gate check` now reports a hook left in the form written by zn-gate 1.16 and earlier (Node.js on the runner directly, no launcher) as stale and tells you to run `zn hooks install <agent>`. An npm upgrade does not change installed hooks, so before this the check said everything was fine.
+- `zn-gate init` stops after a failed step instead of going on to the next one. When Git is missing (Windows without Git for Windows), it no longer offers to install the plugin after the marketplace failed: it names Git for Windows, suggests `zn hooks install`, and ends with a short summary.

@@ -1749,7 +1749,8 @@ Recent Events (last ${Math.min(options.tail, stats.total)}):
       process.exitCode = out.exit_code;
       return;
     }
-    process.exitCode = zc.report(await zc.check({}));
+    const checked = await zc.check({});
+    process.exitCode = zc.report(checked);
     process.stdout.write('\n' + require('../lib/stats').latencyReport({ off: !statsWereOn }) + '\n');
     try {
       const cfg = require('../lib/rules').loadCustomConfig(true);
@@ -1762,8 +1763,7 @@ Recent Events (last ${Math.min(options.tail, stats.total)}):
     } catch (_) { /* the check never fails on the rules file */ }
     try {
       // One line on hook health from the same helper as `check --hooks`; it never changes the exit code.
-      const hl = require('../lib/hooks-list');
-      const line = hl.summaryLine(hl.listHooks({}));
+      const line = require('../lib/hooks-list').summaryFromResults(checked.results, require('../lib/hooks-list').listHooks({}));
       if (line) process.stdout.write(line + '\n\n');
     } catch (_) { /* the summary is only a hint */ }
     return;

@@ -951,6 +951,8 @@ function cliHooks(spec, ctx, userFile, given) {
     else if (process.platform !== 'win32') out.live = { file: zn, args: ['hook', spec.id], env: {} };
     else out.notes.push('the installed hook runs `zn` from your PATH; zn\'s rules were checked directly');
   } else {
+    // The form of zn-gate 1.16 and earlier: the agent starts Node.js on the runner directly, with no launcher that verifies it.
+    out.notes.push('the hook is in the old form written by zn-gate 1.16 or earlier, with no launcher that checks the files it runs: run `zn hooks install ' + spec.id + '` to refresh it (an npm upgrade does not change installed hooks)');
     out.live = { file: cmd.node, args: [cmd.runner, spec.id], env: {} };
   }
   return out;
