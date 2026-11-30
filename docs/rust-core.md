@@ -237,7 +237,8 @@ To turn the neural layer off:
 
 1. Install the prerequisites:
    - Rust 1.95 or later (`cargo`); CI uses 1.99.0 and the Dockerfile builds with `rust:1-bookworm`
-   - `protoc` 29 or later
+   - A C compiler and linker: `build-essential` on Debian and Ubuntu (`sudo apt install build-essential`), the Xcode Command Line Tools on macOS (`xcode-select --install`), or the Visual Studio Build Tools with the "Desktop development with C++" workload (MSVC) on Windows. Without one, `cargo build` stops with the error "linker cc not found".
+   - `protoc` (the Protocol Buffers compiler), version 3.21 or later. The 3.21.12 package that ships with Ubuntu 24.04 (`sudo apt install protobuf-compiler`) builds the gateway; CI uses 29.3. Check yours with `protoc --version`.
    - OpenSSL / libssl-dev
 2. Build the gateway from the repository root:
 
@@ -250,6 +251,14 @@ To turn the neural layer off:
    ```bash
    ./target/release/zn --help
    ```
+
+4. Start the gateway:
+
+   ```bash
+   ./target/release/zn start
+   ```
+
+   It prints a start-up banner and a Ready box, then waits for JSON-RPC requests on standard input and serves the management API on `127.0.0.1:9090`. Stop it with Ctrl+C. Without an API key in `ZN_API_KEY`, the gateway generates one on the first start and saves it in `zn-superadmin-key.txt`; send it as `Authorization: Bearer <key>` or `X-API-Key: <key>`. If port 9090 is busy, the gateway stops with a message: pick another port with `--port <number>`.
 
 ## Running in Docker
 
