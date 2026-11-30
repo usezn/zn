@@ -5,6 +5,7 @@ use std::collections::hash_map::RandomState;
 use std::collections::HashMap;
 use std::hash::BuildHasher;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 /// Most agents tracked at once. Only agents whose window has expired are dropped to make room;
@@ -52,6 +53,8 @@ pub struct LoopBreaker {
     /// Random per-instance keys, so a caller cannot craft two tool calls that share a hash.
     hasher: RandomState,
     calls: AtomicU64,
+    /// Serialises admission of new agents (capacity check + insert).
+    admission: Mutex<()>,
 }
 
 impl LoopBreaker {
@@ -61,6 +64,7 @@ impl LoopBreaker {
             config,
             hasher: RandomState::new(),
             calls: AtomicU64::new(0),
+            admission: Mutex::new(()),
         }
     }
 
@@ -85,17 +89,23 @@ impl LoopBreaker {
         if self.calls.fetch_add(1, Ordering::Relaxed) % SWEEP_EVERY_CALLS == SWEEP_EVERY_CALLS - 1 {
             self.sweep_idle(now, window);
         }
-        if self.history.len() >= MAX_TRACKED_AGENTS
-            && !self.history.contains_key(&key)
-            && !self.make_room(now, window)
-        {
-            tracing::warn!(
-                "loop breaker: {MAX_TRACKED_AGENTS} agents are active within the window, refusing a new agent"
-            );
-            return Err(format!(
-                "Recursive loop protection: more than {MAX_TRACKED_AGENTS} agents active in {}s",
-                self.config.window_seconds
-            ));
+        // Existing agents keep the lock-free path. A new agent is admitted under a mutex that covers
+        // both the capacity check and the insert, so concurrent new IDs can never exceed the cap.
+        if !self.history.contains_key(&key) {
+            let _admit = self.admission.lock().unwrap_or_else(|e| e.into_inner());
+            if !self.history.contains_key(&key) {
+                if self.history.len() >= MAX_TRACKED_AGENTS && !self.make_room(now, window) {
+                    tracing::warn!(
+                        "loop breaker: {MAX_TRACKED_AGENTS} agents are active within the window, refusing a new agent"
+                    );
+                    return Err(format!(
+                        "Recursive loop protection: more than {MAX_TRACKED_AGENTS} agents active in {}s",
+                        self.config.window_seconds
+                    ));
+                }
+                // Reserve the slot now; `last_seen` keeps a concurrent sweep from dropping it.
+                self.history.entry(key).or_default().last_seen = Some(now);
+            }
         }
 
         let max_entries = MAX_ACTIONS_PER_AGENT.max(self.config.max_repeats.saturating_add(1));
@@ -197,6 +207,38 @@ mod tests {
                 }
             }
             history.last_seen = Some(old);
+        }
+    }
+
+    #[test]
+    fn concurrent_new_agents_never_exceed_the_cap() {
+        use std::sync::{Arc, Barrier};
+        const THREADS: usize = 64;
+        for round in 0..200 {
+            let lb = Arc::new(breaker(true, 3));
+            for i in 0..(MAX_TRACKED_AGENTS - 1) {
+                lb.check_and_record(&format!("seed-{i}"), "shell", "{}")
+                    .unwrap();
+            }
+            let barrier = Arc::new(Barrier::new(THREADS));
+            let handles: Vec<_> = (0..THREADS)
+                .map(|t| {
+                    let lb = Arc::clone(&lb);
+                    let barrier = Arc::clone(&barrier);
+                    std::thread::spawn(move || {
+                        barrier.wait();
+                        lb.check_and_record(&format!("new-{round}-{t}"), "shell", "{}")
+                            .is_ok()
+                    })
+                })
+                .collect();
+            let admitted = handles
+                .into_iter()
+                .map(|h| h.join().unwrap())
+                .filter(|ok| *ok)
+                .count();
+            assert_eq!(admitted, 1, "round {round}: exactly one slot was free");
+            assert_eq!(lb.history.len(), MAX_TRACKED_AGENTS, "round {round}");
         }
     }
 
