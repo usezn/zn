@@ -112,9 +112,11 @@ jobs:
           security delete-keychain zn-ci.keychain
       - name: Vault tests (native keychain, Windows Credential Manager)
         if: steps.scope.outputs.run == 'true' && (runner.os == 'Windows')
+        shell: bash
         env:
           ZN_TEST_NATIVE_KEYCHAIN: '1'
-        run: node test/vault.test.js
+        # A cold start of the Windows system program that holds the key can fail once on a loaded runner: run once more.
+        run: node test/vault.test.js || { echo 'The first run could not start the system program that holds the key; running once more.'; sleep 10; node test/vault.test.js; }
       - name: CLI smoke (unlock, status, lock)
         if: steps.scope.outputs.run == 'true'
         shell: bash

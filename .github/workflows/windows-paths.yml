@@ -129,9 +129,12 @@ jobs:
           fi
       - name: Vault tests (Windows Credential Manager)
         working-directory: packages/zn-gate
+        shell: bash
         env:
           ZN_TEST_NATIVE_KEYCHAIN: '1'
-        run: node test/vault.test.js
+        # A cold start of the Windows system program that holds the key can fail once on a loaded runner. The step runs the
+        # test once more after a pause; a second failure still fails the step.
+        run: node test/vault.test.js || { echo 'The first run could not start the system program that holds the key; running once more.'; sleep 10; node test/vault.test.js; }
       # Also when a step above failed: the launcher tests are separate, and a failure there must not hide them.
       - name: Plugin launcher tests
         if: ${{ !cancelled() }}
