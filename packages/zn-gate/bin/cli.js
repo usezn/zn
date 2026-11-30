@@ -439,7 +439,7 @@ INIT --wrap-mcp OPTIONS (each one also selects --wrap-mcp):
 EVIDENCE OPTIONS:
   --verify            Check the SHA-256 hash chain across all records and print the tip hash (intact: no record changed or removed in the middle; not proof against truncation or a full rewrite)
   --ui                Launch local zero-dependency audit dashboard in browser
-  --export            Export audit records to JSONL or CSV
+  --export            Export audit records (jsonl, csv, timesketch, timesketch-csv or ocsf; see --format)
   --format <jsonl|csv|timesketch|timesketch-csv|ocsf> Export format (default: jsonl)
   --output <file>     Write exported audit records to target file
   --manifest          With --output: also write <file>.manifest.json (what was exported, and whether the chain verified)
@@ -1287,6 +1287,71 @@ function fixedOptionProblem(label, args, accepted, valueOptions = [], start = 1)
 }
 
 // The problem with an option of one of those commands, or null. Other commands are checked where they are dispatched.
+// Options that apply to each evidence mode. An option of another mode is refused with exit 2, not ignored:
+// --since with --export would otherwise export every record.
+const EVIDENCE_MODE_OPTIONS = {
+  pack: ['--out', '--since', '--until', '--format', '--include-preview', '--check'],
+  export: ['--format', '--output', '--manifest', '--include-preview'],
+  ui: ['--port'],
+  verify: [],
+  stats: ['--tail'],
+};
+const EVIDENCE_MODE_LABELS = {
+  pack: 'evidence pack', export: 'evidence --export', ui: 'evidence --ui', verify: 'evidence --verify', stats: 'evidence',
+};
+const EVIDENCE_MODE_FLAGS = ['--export', '--ui', '--verify'];
+const EVIDENCE_NUMBER_RULES = {
+  '--port': { pattern: /^\d+$/, valid: (n) => n >= 1 && n <= 65535, text: 'a whole number from 1 to 65535' },
+  '--tail': { pattern: /^\d+$/, valid: (n) => n >= 1, text: 'a whole number of 1 or more' },
+};
+
+// The problem with the options of an evidence command, or null: the mode is picked by the flags as the dispatch does.
+function evidenceModeProblem(command, args) {
+  const has = (o) => args.includes(o);
+  if (command === 'evidence' && args[1] && !args[1].startsWith('-') && args[1] !== 'pack') {
+    const shown = args[1].replace(/[^\x20-\x7e]/g, '?').slice(0, 40);
+    return 'unknown word "' + shown + '". Use zn-gate evidence, zn-gate evidence pack --out DIR, or zn-gate evidence --help.';
+  }
+  let mode;
+  if (command === 'evidence' && args[1] === 'pack') {
+    mode = 'pack';
+  } else {
+    const chosen = [];
+    if (command === 'export' || has('--export')) chosen.push('--export');
+    if (has('--ui')) chosen.push('--ui');
+    if (has('--verify')) chosen.push('--verify');
+    if (chosen.length > 1) return chosen.join(' and ') + ' cannot be used together. Choose one of them.';
+    mode = chosen.length === 0 ? 'stats' : { '--export': 'export', '--ui': 'ui', '--verify': 'verify' }[chosen[0]];
+  }
+  const allowed = EVIDENCE_MODE_OPTIONS[mode];
+  const label = EVIDENCE_MODE_LABELS[mode];
+  const used = [];
+  for (let i = 1; i < args.length; i++) {
+    const tok = args[i];
+    if (!tok.startsWith('-') || GLOBAL_OPTIONS.includes(tok) || !EVIDENCE_OPTIONS.includes(tok)) continue;
+    const isModeFlag = EVIDENCE_MODE_FLAGS.includes(tok);
+    if (mode === 'pack' ? !allowed.includes(tok) : !(isModeFlag || allowed.includes(tok))) {
+      const takes = allowed.length ? 'Its options are ' + allowed.join(', ') + '.' : label + ' takes no options.';
+      return tok + ' does not apply to zn-gate ' + label + '. ' + takes;
+    }
+    if (EVIDENCE_VALUE_OPTIONS.includes(tok)) {
+      if (i + 1 >= args.length) return tok + ' needs a value.';
+      const value = args[i + 1];
+      const rule = EVIDENCE_NUMBER_RULES[tok];
+      if (rule && !(rule.pattern.test(value) && rule.valid(Number(value)))) {
+        const shown = String(value).replace(/[^\x20-\x7e]/g, '?').slice(0, 40);
+        return tok + ' needs ' + rule.text + ' (got "' + shown + '").';
+      }
+      i++;
+    }
+    used.push(tok);
+  }
+  if (mode === 'pack' && used.includes('--check') && used.length > 1) {
+    return '--check checks an existing pack and takes no other option.';
+  }
+  return null;
+}
+
 function fixedOptionsProblem(args) {
   const command = args[0];
   if (command === 'check' || command === 'doctor') {
@@ -1301,7 +1366,7 @@ function fixedOptionsProblem(args) {
   if (command === 'version' || command === '-v') return fixedOptionProblem('version', args, []);
   if (command === 'test') return fixedOptionProblem(command, args, []);
   if (command === 'evidence' || command === 'logs' || command === 'export') {
-    return fixedOptionProblem(command, args, EVIDENCE_OPTIONS, EVIDENCE_VALUE_OPTIONS);
+    return fixedOptionProblem(command, args, EVIDENCE_OPTIONS, EVIDENCE_VALUE_OPTIONS) || evidenceModeProblem(command, args);
   }
   if (command === 'team' && args[1] === 'status') return fixedOptionProblem('team status', args, ['--json', '--rules'], [], 2);
   return null;
