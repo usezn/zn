@@ -1,0 +1,67 @@
+'use strict';
+
+// The hook policy reads ${IFS} and $IFS as the spaces they stand for, and a glob in the directory part of a path that
+// names zn's own folder (~/.z*/config.json) as that folder. Fictitious strings only: nothing here is run.
+
+process.env.ZN_STATS = 'off';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const policy = require('../lib/hooks/policy');
+const destructive = require('../lib/destructive');
+
+const opts = () => ({ home: '/home/u', cwd: '/home/u/proj', env: { HOME: '/home/u' }, destructiveRules: destructive.DEFAULT_RULES });
+const denied = (cmd) => Boolean(policy.bashDenial(cmd, opts()));
+
+test('${IFS} and $IFS between words do not hide a write to the vault folder', () => {
+  const blocked = [
+    'tee${IFS}~/.zn/config.json',
+    'tee$IFS~/.zn/config.json',
+    'tee${IFS:0:1}~/.zn/config.json',
+    'echo x | tee${IFS}~/.zn/config.json',
+    'echo${IFS}x${IFS}>${IFS}~/.zn/config.json',
+    'rm${IFS}~/.zn/config.json',
+    'cp${IFS}x${IFS}~/.zn/config.json',
+    'sh -c "tee${IFS}~/.zn/config.json"',
+  ];
+  for (const c of blocked) assert.equal(denied(c), true, c);
+});
+
+test('${IFS} between words of an ordinary command stays allowed', () => {
+  const allowed = [
+    'ls${IFS}-la',
+    'echo${IFS}hi > out.txt',
+    'tee${IFS}out.txt',
+    'cp${IFS}a${IFS}b',
+    'cat${IFS}README.md',
+    'echo ${IFS}',
+    'echo "$IFS"',
+    'IFS=, read -r a b',
+  ];
+  for (const c of allowed) assert.equal(denied(c), false, c);
+});
+
+test('a glob in the directory part of a vault path is read as that folder', () => {
+  const blocked = [
+    'echo x > ~/.z*/config.json',
+    'echo x > ~/.z?/config.json',
+    'echo x > ~/.[z]n/config.json',
+    'echo x > ~/.z[a-z]/config.json',
+    'echo x > ~/.?n/config.json',
+    'echo x > ~/.zn*/config.json',
+    'tee ~/.z*/config.json',
+    'rm ~/.z*/config.json',
+  ];
+  for (const c of blocked) assert.equal(denied(c), true, c);
+});
+
+test('a glob that cannot name the vault folder stays allowed', () => {
+  const allowed = [
+    'echo x > ~/proj/*/config.json',
+    'echo x > ~/.local*/a.txt',
+    'echo x > ./z*/config.json',
+    'echo x > ~/work/.z*/config.json',
+    'cat ~/.zshrc',
+    'ls ~/proj/*/src',
+  ];
+  for (const c of allowed) assert.equal(denied(c), false, c);
+});

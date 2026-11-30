@@ -28,7 +28,7 @@
  * so quotes and escapes read the same as in the rest of the policy.
  */
 
-const COMMAND_RULES_VERSION = '2026-11-27.2';
+const COMMAND_RULES_VERSION = '2026-11-30.4';
 
 const REASONS = {
   rm_root_home: 'it deletes the home folder, the filesystem root or a system folder, recursively',
@@ -67,6 +67,7 @@ const LATER_HEADS_MAX = 64;
 
 const SYSTEM_DIRS = new Set(['/bin', '/boot', '/dev', '/etc', '/home', '/lib', '/lib32', '/lib64', '/opt', '/proc', '/root',
   '/sbin', '/srv', '/sys', '/usr', '/var', '/Users', '/System', '/Library', '/Applications', '/private', '/Volumes']);
+const SYSTEM_SAMPLES = [...SYSTEM_DIRS];
 const HOME_WORDS = new Set(['~', '$home', '${home}', '$userprofile', '${userprofile}', '%userprofile%', '$env:userprofile', '$env:home', '$env:homepath']);
 const BLOCK_DEVICE_RE = /^\/dev\/(?:sd[a-z]+\d*|hd[a-z]+\d*|vd[a-z]+\d*|xvd[a-z]+\d*|nvme\d+n\d+(?:p\d+)?|mmcblk\d+(?:p\d+)?|disk\d+(?:s\d+)?|rdisk\d+(?:s\d+)?|md\d+|dm-\d+|mapper\/[A-Za-z0-9._-]+)$/;
 const RC_UNIX_RE = /\/\.(?:bashrc|bash_profile|bash_login|bash_aliases|profile|zshrc|zprofile|zshenv|zlogin|kshrc|cshrc|tcshrc)$|\/\.ssh\/authorized_keys2?$|\/fish\/config\.fish$|^\/etc\/(?:profile|bash\.bashrc|zshrc|zsh\/zshrc|environment)$|^\/etc\/profile\.d\//;
@@ -89,7 +90,25 @@ const PS_CALL_RE = /(?:^|[\s;&|(])(?:iex|invoke-expression)\b[\s($]*(?:\(\s*)*(?
 // POSIX shells a backtick starts a command substitution, so the text is never stripped for the other patterns.
 const PS_NEXT_PIPE_RE = /\r?\n[ \t]*\|/g;
 const PS_TICK_RE = /(?:(?<=[\s|;&(A-Za-z0-9_.-])|^)`(?=[A-Za-z-])/g;
+const PS_WRITERS = new Set(['add-content', 'set-content', 'out-file', 'ac', 'sc']);
 const PS_DISK_RE = /(?:^|[\s;&|(])(?:format-volume|clear-disk)\b/i;
+// A download, then more stages, then iex somewhere in a later stage: iwr URL | % { iex $_ }, irm URL | Out-String | iex.
+// The iex must start a command (after a pipe, brace, parenthesis, & or ;), so a word such as `grep iex` does not count.
+const PS_MULTI_PIPE_RE = /\b(?:iwr|irm|invoke-webrequest|invoke-restmethod|curl|wget)\b[^|;\n]{0,300}\|[^;\n]{0,200}?[|{(&]\s*(?:&\s*)?(?:iex|invoke-expression)\b/i;
+// A PowerShell download in the same command as the Add-Content / Set-Content / Out-File that writes it.
+const PS_DL_WORD_RE = /(?:^|[\s(|;{])(?:iwr|irm|invoke-webrequest|invoke-restmethod|curl|wget)\b|\bdownloadstring\s*\(|\bnew-object\s+(?:system\.)?net\.webclient\b/i;
+const PS_WRITER_RE = /(?:^|[\s|;(&{])(?:add-content|set-content|out-file|ac|sc|tee-object)\b/i;
+const PS_PROFILE_RE = /\$profile(?:\.\w+)?(?![\w.])|(?:^|[\s\\/"'])(?:microsoft\.powershell_)?profile\.ps1\b/i;
+// A download in a command substitution or process substitution: echo "$(curl URL)", echo `wget -qO- URL`, cat <(curl URL).
+const DOWNLOAD_SUBST_RE = new RegExp(String.raw`(?:\$\(|` + '`' + String.raw`|<\()\s*` + SUBST_DL_SRC);
+// A shell that reads its program from stdin and nothing else: | sh, | sudo bash -s, | env zsh.
+const PIPE_TO_STDIN_SHELL_RE = /\|&?\s*(?:(?:sudo|doas|env|nohup|exec|command)\s+(?:-\S+\s+)*)*(?:[\w.~-]*\/)*(?:ba|z|da|k|a|mk|rb)?sh(?:\s+-s)?\s*(?:$|[;&|)])/;
+// A here-document with an unquoted delimiter whose first line is a download substitution: sh <<EOF, then $(curl URL).
+const SHELL_HEREDOC_DOWNLOAD_RE = new RegExp(String.raw`(?:^|[\s;&|(])` + SUBST_SHELL_SRC + String.raw`\s+(?:-\S*\s+)*<<-?\s*[A-Za-z_]\w*[ \t]*\r?\n\s*(?:\$\(|` + '`' + String.raw`)\s*` + SUBST_DL_SRC);
+const RC_REDIRECT_RE = />>?\|?\s*["']?([^\s"';&|()<>]+)/g;
+const RC_TEE_RE = /\btee\s+(?:-\S+\s+)*["']?([^\s"';&|()<>]+)/g;
+// ${IFS}, $IFS, ${IFS:0:1}, ${IFS%?}: the shell's own word separator, written as a variable.
+const IFS_REF_RE = /\$\{IFS(?:[:%#/^,][^}\n]{0,32})?\}|\$IFS(?![A-Za-z0-9_])/g;
 
 // Code an interpreter runs from its command line (python -c, node -e, perl -e, ruby -e) and a download piped into one.
 // The option patterns are linear: an option word that may say "no program from stdin" has at most 32 letters on
@@ -120,6 +139,56 @@ let policyCached = null;
 function policyModule() {
   if (policyCached === null) policyCached = require('./hooks/policy');
   return policyCached;
+}
+
+/* A shell glob as a regular expression (* and ? stay inside one path segment, [..] is a class), or null when it is too long. */
+const GLOB_CHARS_RE = /[*?[]/;
+function globRegex(pattern) {
+  if (pattern.length > 200) return null;
+  let src = '';
+  for (let i = 0; i < pattern.length; i++) {
+    const c = pattern[i];
+    if (c === '*') { if (!src.endsWith('[^/]*')) src += '[^/]*'; }
+    else if (c === '?') src += '[^/]';
+    else if (c === '[') {
+      let j = i + 1;
+      if (pattern[j] === '!' || pattern[j] === '^') j++;
+      if (pattern[j] === ']') j++;
+      while (j < pattern.length && pattern[j] !== ']') j++;
+      if (j >= pattern.length) { src += '\\['; continue; }
+      let body = pattern.slice(i + 1, j).replace(/\\/g, '\\\\').replace(/\[/g, '\\[');
+      if (body[0] === '!') body = '^' + body.slice(1);
+      src += '[' + body + ']';
+      i = j;
+    } else src += c.replace(/[.+^${}()|\\\]/]/g, '\\$&');
+  }
+  try { return new RegExp('^' + src + '$'); } catch (_) { return null; }
+}
+
+/* True when the glob `pattern` could name one of `samples` (the shell expands it to every match, so any of them may be hit). */
+function globCouldMatch(pattern, samples) {
+  if (!GLOB_CHARS_RE.test(pattern)) return false;
+  const re = globRegex(pattern);
+  return re !== null && samples.some((s) => re.test(s));
+}
+
+const BLOCK_SAMPLES = ['sda', 'sdb', 'sdz', 'sda1', 'hda', 'hda1', 'vda', 'vda1', 'xvda', 'xvda1', 'nvme0n1', 'nvme0n1p1', 'mmcblk0',
+  'mmcblk0p1', 'disk0', 'disk0s1', 'rdisk0', 'md0', 'dm-0', 'mapper/root'].map((n) => '/dev/' + n);
+/* A block device, or a glob that can match one (/dev/sd?, /dev/sd[ab], /dev/nvme*). */
+function isBlockDevice(w) {
+  return BLOCK_DEVICE_RE.test(w) || (w.startsWith('/dev/') && globCouldMatch(w, BLOCK_SAMPLES));
+}
+
+/* The text with ${IFS}, $IFS and ${IFS:0:1} read as the space they stand for (a command whose words are joined by ${IFS}). */
+function foldIfs(text) { return String(text).replace(IFS_REF_RE, ' '); }
+
+/* Other readings of a command line that are checked as well as the line itself (they only add blocks). */
+function foldedReadings(text) {
+  const out = [];
+  if (text.includes('IFS')) { const f = foldIfs(text); if (f !== text) out.push(f); }
+  // cmd.exe's escape character: a caret before a letter is dropped (r^d runs rd). Read with each caret removed.
+  if (text.includes('^')) { const f = text.replace(/\^([^\r\n])/g, '$1'); if (f !== text) out.push(f); }
+  return out;
 }
 
 function programName(text) {
@@ -546,6 +615,7 @@ function dangerousPathAt(word, depth) {
   let t = String(word).replace(/\\/g, '/').replace(/\/{2,}/g, '/');
   if (!t) return '';
   t = resolveDots(t, depth);
+  const written = t;
   // Trailing "/", "/*", "/.*", "/." and a bare "*" (a PowerShell "~\*" reaches the tokenizer as "~*") name the same folder.
   for (let n = 0; n < 4; n++) {
     let s = t.replace(/\/(?:\*|\.\*|\.|\{\*,\.\*\})?$/, '');
@@ -562,6 +632,8 @@ function dangerousPathAt(word, depth) {
   if (/^[A-Za-z]:$/.test(t)) return 'root';
   if (/^[A-Za-z]:\/(?:windows|windows\/system32|users|program files|program files \(x86\)|programdata)$/i.test(t)) return 'system';
   if (/^[A-Za-z]:\/users\/[^/*]+$/i.test(t)) return 'home';
+  // A glob that can name a top-level system folder (/us*, /ho?e, /[eu]*): the shell expands it to every match.
+  if (written.startsWith('/') && globCouldMatch(written, SYSTEM_SAMPLES)) return 'system';
   return '';
 }
 
@@ -665,7 +737,68 @@ function readsScriptFromStdin(kind, rest) {
   return true;
 }
 
+// Most word lists one brace-expanded command is read as; more is refused when a word of it is a program these rules read.
+const MAX_BRACE_LISTS = 64;
+const MAX_BRACE_WORDS = 256;
+
+/* Whether some word of the command, in any of its brace alternatives, is a program these rules read (the head word may itself be a brace list). */
+function braceWordsRead(words) {
+  return words.some((w) => {
+    const alts = braceAltsWide(w);
+    return alts !== null && alts.some((a) => headIsRead(programName(a)));
+  });
+}
+
+/* The alternatives of a word with brace lists. A word with more alternatives than the usual limit is expanded again with a
+   wider one, because most of them are the same word (sh{,,,,,,} is sh); null when it still cannot be listed (the pipeline
+   rules read such a word as a match). */
+function braceAltsWide(w) {
+  if (!w.includes('{')) return [w];
+  return braceAlts(w) || policyModule().expandBraces(expandSequences(String(w)), 4096);
+}
+
+/* A command with brace lists in its head or its targets is read once for every word list the shell expands it to, as well as written. */
+/* The words of a command with every brace list put in place as separate words, or null when it has none or too many. */
+function flatBraceWords(words) {
+  if (!words.some((w) => w.includes('{'))) return null;
+  const alts = words.map(braceAltsWide);
+  if (alts.some((a) => a === null)) return null;
+  const flat = alts.flat();
+  return flat.length > words.length && flat.length <= MAX_BRACE_WORDS ? flat : null;
+}
+
 function checkSimple(words, depth, known, rc = 0) {
+  if (words.some((w) => w.includes('{'))) {
+    const alts = words.map(braceAltsWide);
+    let total = 1;
+    let over = false;
+    for (const a of alts) {
+      if (a === null) continue;
+      total *= a.length;
+      if (total > MAX_BRACE_LISTS) { over = true; break; }
+    }
+    if (over) {
+      if (braceWordsRead(words) && (ENABLED === null || ENABLED.size > 0)) return OVERFLOW;
+    } else if (total > 1 && !alts.includes(null)) {
+      // The shell puts every alternative of a word in its place as a word of its own: {a,b,c} is three words. Read that
+      // list first, then each alternative of each word on its own (the reading the pipeline rules use for a head).
+      const flat = alts.flat();
+      if (flat.length <= MAX_BRACE_WORDS) {
+        const hitFlat = checkSimpleWords(flat, depth, known, rc);
+        if (hitFlat) return hitFlat;
+      } else if (braceWordsRead(words) && (ENABLED === null || ENABLED.size > 0)) return OVERFLOW;
+      const idx = alts.map(() => 0);
+      for (let n = 0; n < total; n++) {
+        const hit = checkSimpleWords(alts.map((a, i) => a[idx[i]]), depth, known, rc);
+        if (hit) return hit;
+        for (let i = idx.length - 1; i >= 0; i--) { if (++idx[i] < alts[i].length) break; idx[i] = 0; }
+      }
+    }
+  }
+  return checkSimpleWords(words, depth, known, rc);
+}
+
+function checkSimpleWords(words, depth, known, rc = 0) {
   const un = unwrapDir(words);
   const args = un.args;
   if (un.overflow) return OVERFLOW;
@@ -690,6 +823,20 @@ function checkSimple(words, depth, known, rc = 0) {
   if (hit || !un.unsure) return hit;
   // From the first wrapper on, so a word skipped as an option's value is read as a possible command as well.
   return checkLaterHeads(un.all, depth, known, rc);
+}
+
+/* The text of a here-string (sh <<< 'CMD'), or null when the shell has none or reads a script file instead. */
+function hereStringText(rest) {
+  const k = rest.findIndex((w) => w.startsWith('<<<'));
+  if (k < 0 || rest.slice(0, k).some((w) => !w.startsWith('-'))) return null;
+  if (rest[k] === '<<<') return k + 1 < rest.length ? rest[k + 1] : null;
+  return rest[k].slice(3);
+}
+
+/* The PowerShell text of an -EncodedCommand value (base64 of UTF-16LE), or null when it is not base64. */
+function decodeEncodedCommand(b64) {
+  if (!/^[A-Za-z0-9+/]{4,}={0,2}$/.test(b64) || b64.length > 100000) return null;
+  return Buffer.from(b64, 'base64').toString('utf16le');
 }
 
 /* Whether the rules below read a command with this program name as its head. */
@@ -721,11 +868,21 @@ function checkHead(args, depth, known, rc = 0) {
   if (SHELLS.has(head) || head === 'su') {
     const k = rest.findIndex((w) => /^-[A-Za-z]*c[A-Za-z]*$/.test(w));
     if (k >= 0 && k + 1 < rest.length) code = rest[k + 1];
+    // sh <<< 'CMD': a here-string is the program the shell reads from stdin, like a here-document.
+    else if (k < 0 && SHELLS.has(head)) code = hereStringText(rest);
   } else if (head === 'eval') {
     code = rest.join(' ');
+  } else if (head === 'iex' || head === 'invoke-expression') {
+    // iex "CMD": the string is PowerShell code.
+    code = rest.filter((w) => !/^-command$/i.test(w)).join(' ');
   } else if (POWERSHELLS.has(head)) {
     const k = rest.findIndex((w) => /^-c(?:ommand)?$/i.test(w));
     if (k >= 0) code = rest.slice(k + 1).join(' ');
+    else {
+      // -EncodedCommand (-enc, -e, -ec): the program is base64 of UTF-16LE text.
+      const e = rest.findIndex((w) => /^-e(?:c|nc[a-z]*)?$/i.test(w));
+      if (e >= 0 && e + 1 < rest.length) code = decodeEncodedCommand(rest[e + 1]);
+    }
   } else if (head === 'cmd') {
     const k = rest.findIndex((w) => /^\/[ck]$/i.test(w));
     if (k >= 0) code = rest.slice(k + 1).join(' ');
@@ -741,6 +898,8 @@ function checkHead(args, depth, known, rc = 0) {
 
   // Code an interpreter runs from its command line: python -c, node -e, perl -e, ruby -e.
   const kind = interpreterKind(head);
+  // The code is a download in a substitution: python3 -c "$(curl URL)" runs what was downloaded.
+  if (kind && on('pipe_to_shell') && interpreterCode(kind, rest).some((c) => /^\s*(?:\$\(|`)/.test(c) && DOWNLOAD_SUBST_RE.test(c))) return 'pipe_to_shell';
   if (kind && on('rm_root_home') && interpreterCode(kind, rest).some((c) => codeDeletesProtected(c))) return 'rm_root_home';
 
   if (RM_HEADS.has(head)) {
@@ -792,9 +951,9 @@ function checkHead(args, depth, known, rc = 0) {
     }
   }
   if (head === 'dd') {
-    if ((rest.some((w) => w.startsWith('of=') && BLOCK_DEVICE_RE.test(w.slice(3)))) && on('disk_overwrite')) return 'disk_overwrite';
+    if ((rest.some((w) => w.startsWith('of=') && isBlockDevice(w.slice(3)))) && on('disk_overwrite')) return 'disk_overwrite';
   }
-  if ((DISK_TOOLS.test(head) && rest.some((w) => BLOCK_DEVICE_RE.test(w))) && on('disk_overwrite')) return 'disk_overwrite';
+  if ((DISK_TOOLS.test(head) && rest.some((w) => isBlockDevice(w))) && on('disk_overwrite')) return 'disk_overwrite';
   return null;
 }
 
@@ -881,9 +1040,23 @@ function braceAlts(w) {
 const RC_NAME_RE = /^(?:\.(?:bashrc|bash_profile|bash_login|bash_aliases|profile|zshrc|zprofile|zshenv|zlogin|kshrc|cshrc|tcshrc)|authorized_keys2?|config\.fish)$/;
 // rc mode, passed down the calls as rc: 0 normal; 1: protected names count in any folder; 2: also any relative target that names a folder
 
+const RC_GLOB_NAMES = ['.bashrc', '.bash_profile', '.bash_login', '.bash_aliases', '.profile', '.zshrc', '.zprofile', '.zshenv', '.zlogin',
+  '.kshrc', '.cshrc', '.tcshrc'];
+/* A glob in the last name of a path that can stand for a startup file (~/.bash*, ~/.bash?c, ~/.z[s]hrc). A name that
+   starts with a dot is matched only by a pattern that starts with a dot, as the shell does. */
+function rcGlobMatches(w) {
+  const last = String(w).replace(/\\/g, '/').split('/').pop();
+  if (!GLOB_CHARS_RE.test(last) || last.replace(/[*?[\]]/g, '').length < 1) return false;
+  const re = globRegex(last);
+  if (re === null) return false;
+  if (RC_GLOB_NAMES.some((n) => re.test(n) && last[0] === '.')) return true;
+  // The key file of ssh is a startup file only in a .ssh folder.
+  return /(?:^|\/)\.ssh\/[^/]*$/.test(String(w).replace(/\\/g, '/')) && (re.test('authorized_keys') || re.test('authorized_keys2'));
+}
+
 function isRcTarget(w, rc = 0) {
   const alts = braceAlts(w);
-  return alts === null || alts.some(isRcPath) || (rc === 2 && alts.some((a) => !ANCHORED_RE.test(a) && /[\\/]/.test(a))) || (rc > 0 && alts.some((a) => RC_NAME_RE.test(String(a).replace(/\\/g, '/').split('/').pop())));
+  return alts === null || alts.some((a) => isRcPath(a) || rcGlobMatches(a)) || (rc === 2 && alts.some((a) => !ANCHORED_RE.test(a) && /[\\/]/.test(a))) || (rc > 0 && alts.some((a) => RC_NAME_RE.test(String(a).replace(/\\/g, '/').split('/').pop())));
 }
 
 /* The words of a command without its redirections and their targets (>> ~/.bashrc curl URL is curl URL). */
@@ -956,6 +1129,8 @@ function checkPipeline(pipe, known = null, rc = 0) {
         else if (/^-[A-Za-z]*?[oO][^\s]/.test(w)) target = w.replace(/^-[A-Za-z]*?[oO]/, ''); // curl -o$HOME/.bashrc
         else if (heads[j].head === 'tee' && !w.startsWith('-') && i > 0) target = w;
         else if (heads[j].head === 'dd' && w.startsWith('of=')) target = w.slice(3);
+        // PowerShell writers: Add-Content $PROFILE, Set-Content -Path $PROFILE, Out-File -Append $PROFILE.
+        else if (PS_WRITERS.has(heads[j].head) && !w.startsWith('-') && i > 0) target = w;
         // A relative file is read from the folder an earlier cd, pushd or env -C moved to.
         if ((target !== null && isRcTarget(rcFromCwd(heads[j].dir, target), rc)) && on('rc_download')) return 'rc_download';
         // find -execdir runs the command at an unknown depth below its starting path, so a relative target that climbs with ..
@@ -966,7 +1141,7 @@ function checkPipeline(pipe, known = null, rc = 0) {
   }
   // A redirect to a block device, with or without a download.
   for (const s of pipe) {
-    for (const t of redirectTargets(s.words)) if ((BLOCK_DEVICE_RE.test(t)) && on('disk_overwrite')) return 'disk_overwrite';
+    for (const t of redirectTargets(s.words)) if ((isBlockDevice(t)) && on('disk_overwrite')) return 'disk_overwrite';
   }
   return null;
 }
@@ -974,6 +1149,79 @@ function checkPipeline(pipe, known = null, rc = 0) {
 // The rules the current call looks for (null = all six). Set by checkCommand and denial; the check is synchronous.
 let ENABLED = null;
 function on(rule) { return ENABLED === null || ENABLED.has(rule); }
+
+/* The text an echo or printf prints, or null when the words are not one of them. */
+function printedText(words) {
+  const a = unwrapDir(stripRedirects(words)).args;
+  if (!a.length) return null;
+  const name = programName(a[0]);
+  let rest = a.slice(1);
+  const unescape = (s) => s.replace(/\\n/g, '\n').replace(/\\t/g, ' ').replace(/\\r/g, '');
+  if (name === 'echo') {
+    while (rest.length && /^-[neE]+$/.test(rest[0])) rest = rest.slice(1);
+    return unescape(rest.join(' '));
+  }
+  if (name !== 'printf') return null;
+  if (rest[0] === '--') rest = rest.slice(1);
+  if (!rest.length) return null;
+  const fmt = rest[0];
+  const args = rest.slice(1);
+  if (!fmt.includes('%')) return unescape(fmt);
+  // The format is used again until the arguments are used up, as printf does.
+  let out = '';
+  let n = 0;
+  for (let guard = 0; guard < 32; guard++) {
+    out += fmt.replace(/%[-+ #0-9.]*[sbqdi]/g, () => (n < args.length ? args[n++] : '')).replace(/%%/g, '%');
+    if (n >= args.length) break;
+  }
+  return unescape(out);
+}
+
+/* A shell that reads its program from stdin (no -c, -n or script file; -s or - given, or no operand). */
+function readsProgramFromStdin(words) {
+  const a = unwrapDir(stripRedirects(words)).args;
+  if (!a.length || !SHELLS.has(programName(a[0]))) return false;
+  const rest = a.slice(1);
+  if (rest.some((w) => /^-[A-Za-z]*[cn][A-Za-z]*$/.test(w))) return false;
+  const files = rest.filter((w) => !w.startsWith('-'));
+  return !files.length || rest.includes('-s') || rest.includes('-');
+}
+
+/* echo 'CMD' | sh, printf '...' | bash -s: the text printed is the program the shell reads, so it is read like a sh -c string. */
+function checkPrintedToShell(pipe, depth, known, rc) {
+  for (let j = 1; j < pipe.length; j++) {
+    if (!readsProgramFromStdin(pipe[j][0].words)) continue;
+    const text = printedText(pipe[j - 1][0].words);
+    if (text === null || text.trim() === '') continue;
+    if (DOWNLOAD_SUBST_RE.test(text) && on('pipe_to_shell')) return 'pipe_to_shell';
+    if (depth >= MAX_DEPTH) return ENABLED === null || ENABLED.size > 0 ? OVERFLOW : null;
+    const hit = analyze(text, depth + 1, known, false, rc);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+/* A download used as the content of a command: echo "$(curl URL)" >> ~/.bashrc, echo "$(curl URL)" | tee -a ~/.zshrc,
+   echo "$(curl URL)" | sh, cat <(curl URL) >> ~/.bashrc, Add-Content $PROFILE (iwr URL).Content. Read one command at a time
+   (the line is cut at ; && || and line breaks). */
+function checkDownloadContent(text) {
+  const hasSubst = DOWNLOAD_SUBST_RE.test(text);
+  const hasPsWriter = PS_WRITER_RE.test(text) && PS_PROFILE_RE.test(text);
+  if (!hasSubst && !hasPsWriter) return null;
+  for (const piece of text.split(/;|\r?\n|&&|\|\|/)) {
+    if (hasSubst && DOWNLOAD_SUBST_RE.test(piece)) {
+      if (on('pipe_to_shell') && PIPE_TO_STDIN_SHELL_RE.test(piece)) return 'pipe_to_shell';
+      if (on('rc_download')) {
+        for (const re of [RC_REDIRECT_RE, RC_TEE_RE]) {
+          re.lastIndex = 0;
+          for (let m = re.exec(piece); m !== null; m = re.exec(piece)) if (isRcTarget(m[1])) return 'rc_download';
+        }
+      }
+    }
+    if (hasPsWriter && on('rc_download') && PS_WRITER_RE.test(piece) && PS_PROFILE_RE.test(piece) && PS_DL_WORD_RE.test(piece)) return 'rc_download';
+  }
+  return null;
+}
 
 // Most backtick substitutions read from a changed folder in one command line; past it the line is refused.
 const MAX_TICK_READS = 200;
@@ -1012,6 +1260,11 @@ function checkSegments(segs, depth, cwd0 = null, rc = 0) {
     if (vars.overflow) return OVERFLOW;
     if (seg.sep === '(' && groups.length < MAX_SEGMENTS) groups.push(known);
     const segs1 = readings.map((words) => (words === seg.words ? seg : { ...seg, words }));
+    // A brace list in a word is also read the way the shell expands it: each alternative a word of its own ({curl,-o,F,URL}).
+    for (const words of readings) {
+      const flat = flatBraceWords(words);
+      if (flat !== null) segs1.push({ ...seg, words: flat });
+    }
     for (const s1 of segs1) {
       const hit = checkSimple(s1.words, depth, known, rc);
       if (hit) return hit;
@@ -1048,6 +1301,8 @@ function checkSegments(segs, depth, cwd0 = null, rc = 0) {
     }
     pipe.push(segs1);
     if (!isPipe(seg.sep)) {
+      const hitText = pipe.length > 1 ? checkPrintedToShell(pipe, depth, known, rc) : null;
+      if (hitText) return hitText;
       const hit2 = checkPipelineReadings(pipe, known, rc);
       if (hit2) return hit2;
       pipe = [];
@@ -1059,7 +1314,20 @@ function checkSegments(segs, depth, cwd0 = null, rc = 0) {
   return pipe.length ? checkPipelineReadings(pipe, known, rc) : null;
 }
 
+/* The line, then each other reading of it (${IFS} as a space, cmd carets removed): a reading only adds blocks. */
 function analyze(cmd, depth = 0, known = null, requoted = false, rc = 0) {
+  const hit = analyzeText(cmd, depth, known, requoted, rc);
+  if (hit || requoted) return hit;
+  const text = String(cmd);
+  if (text.length > MAX_CHARS) return hit;
+  for (const reading of foldedReadings(text)) {
+    const h = analyzeText(reading, depth, known, false, rc);
+    if (h && h !== OVERFLOW) return h;
+  }
+  return hit;
+}
+
+function analyzeText(cmd, depth = 0, known = null, requoted = false, rc = 0) {
   const text = String(cmd);
   if (text.length > MAX_CHARS) return ENABLED === null || ENABLED.size > 0 ? OVERFLOW : null;
   // The same command with the quotes of its substitutions escaped (see requoteSubstitutions), read at the same depth.
@@ -1083,7 +1351,9 @@ function analyze(cmd, depth = 0, known = null, requoted = false, rc = 0) {
   const psBare = bare.includes('`') || bare.includes('\n')
     ? bare.replace(/`\r?\n/g, ' ').replace(PS_TICK_RE, '').replace(PS_NEXT_PIPE_RE, ' |')
     : bare;
-  if ((SHELL_RUNS_DOWNLOAD_RE.test(text) || SOURCE_DOWNLOAD_RE.test(bare) || SHELL_STDIN_DOWNLOAD_RE.test(text) || PS_PIPE_RE.test(psBare) || PS_CALL_RE.test(psBare)) && on('pipe_to_shell')) return 'pipe_to_shell';
+  if ((SHELL_RUNS_DOWNLOAD_RE.test(text) || SOURCE_DOWNLOAD_RE.test(bare) || SHELL_STDIN_DOWNLOAD_RE.test(text) || SHELL_HEREDOC_DOWNLOAD_RE.test(text) || PS_PIPE_RE.test(psBare) || PS_MULTI_PIPE_RE.test(psBare) || PS_CALL_RE.test(psBare)) && on('pipe_to_shell')) return 'pipe_to_shell';
+  const contentHit = checkDownloadContent(text);
+  if (contentHit) return contentHit;
   if ((PS_DISK_RE.test(bare)) && on('disk_overwrite')) return 'disk_overwrite';
   const segs = segmentsOf(text);
   const hit = checkSegments(segs, depth, known, rc);
@@ -1154,4 +1424,4 @@ function denial(command, rules) {
 /** The rules the agent hooks apply when the user has not changed anything. The other four are opt-in. */
 const DEFAULT_RULES = ['rm_root_home', 'disk_overwrite'];
 
-module.exports = { checkCommand, denial, DEFAULT_RULES, COMMAND_RULES_VERSION, RULES: Object.keys(REASONS).map((k) => 'destructive:' + k) };
+module.exports = { checkCommand, denial, foldIfs, DEFAULT_RULES, COMMAND_RULES_VERSION, RULES: Object.keys(REASONS).map((k) => 'destructive:' + k) };
