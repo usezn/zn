@@ -14,6 +14,11 @@
 //!   that only connected, or whose requests were all refused). A connection that is answering a request is
 //!   never evicted; a served connection that is merely idle (keep-alive) can be, so idle sockets cannot
 //!   keep the dashboard out, however they got their first 200.
+//! - **Streams do not pin slots**: a response stream (SSE) counts as in flight for as long as it is open, up to
+//!   `session_idle_timeout`. Each API key (or, without a key, each address) may hold `max_streams_per_key`
+//!   streams; one more closes that key's oldest stream. And when every slot is taken and the only busy
+//!   connections are streams, the oldest stream is closed to make room, so a few clients cannot hold the
+//!   whole server with open streams. The client reconnects on its own.
 //! - **Write timeout and idle time**: a peer that stops reading is cut after `write_timeout`, and a
 //!   connection that has sent nothing for `session_idle_timeout` is closed. The second one is what ends an
 //!   SSE stream or a WebSocket session nobody uses; the browser reconnects on its own.
@@ -65,6 +70,8 @@ pub const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long a connection may go without receiving a byte from the client before it is closed. It ends an
 /// unused SSE stream or WebSocket session (15 minutes).
 pub const SESSION_IDLE_TIMEOUT: Duration = Duration::from_secs(900);
+/// How many response streams (SSE) one API key may hold open at once; one more closes its oldest.
+pub const MAX_STREAMS_PER_KEY: usize = 8;
 
 /// The limits. `Default` is what the gateway runs with; tests pass short values.
 #[derive(Debug, Clone, Copy)]
@@ -76,6 +83,7 @@ pub struct ServeLimits {
     pub max_connections_per_ip: usize,
     pub write_timeout: Duration,
     pub session_idle_timeout: Duration,
+    pub max_streams_per_key: usize,
 }
 
 impl ServeLimits {
@@ -87,6 +95,7 @@ impl ServeLimits {
         max_connections_per_ip: MAX_CONNECTIONS_PER_IP,
         write_timeout: WRITE_TIMEOUT,
         session_idle_timeout: SESSION_IDLE_TIMEOUT,
+        max_streams_per_key: MAX_STREAMS_PER_KEY,
     };
 
     /// The defaults, with the write timeout and idle time from the `server` settings (0 keeps the default).
@@ -179,6 +188,15 @@ struct Entry {
     in_flight: u32,
     /// A request of this connection has ended in a success.
     served: bool,
+    /// Set while the connection is answering with a response stream: its start order and its owner (a
+    /// hash of the API key, or of the address when no key was sent).
+    stream: Option<StreamInfo>,
+}
+
+#[derive(Clone, Copy)]
+struct StreamInfo {
+    seq: u64,
+    owner: u64,
 }
 
 /// The open connections, oldest first. When the cap is reached, a new connection takes the place of one
@@ -186,6 +204,7 @@ struct Entry {
 #[derive(Default)]
 struct Registry {
     next_id: u64,
+    next_stream: u64,
     conns: BTreeMap<u64, Entry>,
 }
 
@@ -196,7 +215,8 @@ fn lock(reg: &SharedRegistry) -> std::sync::MutexGuard<'_, Registry> {
 }
 
 /// Tell the oldest idle connection to close: the oldest one never served if there is one, else the oldest
-/// served one. A connection with a request in flight is never picked. Returns false when none is idle.
+/// served one, else (so streams cannot hold every slot) the connection with the oldest open response
+/// stream. A connection with any other request in flight is never picked. Returns false when none can go.
 fn evict_oldest(reg: &SharedRegistry) -> bool {
     evict_oldest_matching(reg, None)
 }
@@ -210,7 +230,15 @@ fn evict_oldest_matching(reg: &SharedRegistry, ip: Option<IpAddr>) -> bool {
             .find(|(_, e)| e.in_flight == 0 && e.served == served && ip.is_none_or(|ip| e.ip == ip))
             .map(|(id, _)| *id)
     };
-    let Some(id) = pick(false).or_else(|| pick(true)) else {
+    let oldest_stream = || {
+        g.conns
+            .iter()
+            .filter(|(_, e)| e.in_flight == 1 && ip.is_none_or(|ip| e.ip == ip))
+            .filter_map(|(id, e)| e.stream.map(|st| (st.seq, *id)))
+            .min()
+            .map(|(_, id)| id)
+    };
+    let Some(id) = pick(false).or_else(|| pick(true)).or_else(oldest_stream) else {
         return false;
     };
     if let Some(e) = g.conns.remove(&id) {
@@ -250,6 +278,7 @@ fn register(reg: &SharedRegistry, ip: IpAddr) -> (ConnTag, Arc<Notify>, Unregist
             notify: Arc::clone(&notify),
             in_flight: 0,
             served: false,
+            stream: None,
         },
     );
     let tag = ConnTag {
@@ -275,6 +304,70 @@ impl Drop for InFlight {
     fn drop(&mut self) {
         if let Some(e) = lock(&self.0.registry).conns.get_mut(&self.0.id) {
             e.in_flight = e.in_flight.saturating_sub(1);
+            e.stream = None;
+        }
+    }
+}
+
+/// Who owns a stream: a hash of the credential the client sent (`X-API-Key`, `Authorization`, or the
+/// `api_key` / `token` query parameter, the same places the authentication reads), or of the address when
+/// there is none. The credential itself is not kept.
+fn stream_owner(req: &Request, ip: Option<IpAddr>) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let headers = req.headers();
+    let credential = headers
+        .get("x-api-key")
+        .or_else(|| headers.get(axum::http::header::AUTHORIZATION))
+        .and_then(|v| v.to_str().ok())
+        .map(|v| v.trim().trim_start_matches("Bearer ").trim().to_string())
+        .filter(|v| !v.is_empty())
+        .or_else(|| {
+            req.uri().query().and_then(|q| {
+                q.split('&').find_map(|kv| {
+                    let (k, v) = kv.split_once('=')?;
+                    (k == "api_key" || k == "token").then(|| v.to_string())
+                })
+            })
+        });
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    match credential {
+        Some(c) => ("key", c).hash(&mut h),
+        None => ("ip", ip).hash(&mut h),
+    }
+    h.finish()
+}
+
+/// A response stream has started on this connection. Records it, and closes the owner's oldest streams
+/// while the owner holds more than `max` (this one stays).
+fn begin_stream(tag: &ConnTag, owner: u64, max: usize) {
+    let mut g = lock(&tag.registry);
+    let seq = g.next_stream;
+    g.next_stream += 1;
+    match g.conns.get_mut(&tag.id) {
+        Some(e) => e.stream = Some(StreamInfo { seq, owner }),
+        None => return,
+    }
+    let max = max.max(1);
+    loop {
+        let mine: Vec<(u64, u64)> = g
+            .conns
+            .iter()
+            .filter_map(|(id, e)| match e.stream {
+                Some(st) if st.owner == owner => Some((st.seq, *id)),
+                _ => None,
+            })
+            .collect();
+        if mine.len() <= max {
+            return;
+        }
+        let Some(&(_, oldest)) = mine.iter().min() else {
+            return;
+        };
+        if oldest == tag.id {
+            return;
+        }
+        if let Some(e) = g.conns.remove(&oldest) {
+            e.notify.notify_one();
         }
     }
 }
@@ -283,12 +376,28 @@ impl Drop for InFlight {
 /// request ends in a 2xx, 3xx or 101 (a served connection is evicted only after the ones never served).
 /// Authentication runs inside this layer, so a refused (401, 403), rate-limited (429) or malformed
 /// request does not count as served.
-async fn mark_served(tag: Option<Extension<ConnTag>>, req: Request, next: Next) -> Response {
+async fn mark_served(
+    State(max_streams): State<usize>,
+    tag: Option<Extension<ConnTag>>,
+    req: Request,
+    next: Next,
+) -> Response {
     let Some(Extension(tag)) = tag else {
         return next.run(req).await;
     };
     let guard = InFlight::start(&tag);
+    let ip = lock(&tag.registry).conns.get(&tag.id).map(|e| e.ip);
+    let owner = stream_owner(&req, ip);
     let response = next.run(req).await;
+    let is_stream = response.status().is_success()
+        && response
+            .headers()
+            .get(axum::http::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.starts_with("text/event-stream"));
+    if is_stream {
+        begin_stream(&tag, owner, max_streams);
+    }
     let s = response.status();
     if s.is_success() || s.is_redirection() || s == StatusCode::SWITCHING_PROTOCOLS {
         if let Some(e) = lock(&tag.registry).conns.get_mut(&tag.id) {
@@ -465,7 +574,10 @@ pub async fn serve_limited(listener: TcpListener, app: Router, limits: ServeLimi
             limits.body_total_timeout,
             body_total_timeout,
         ))
-        .layer(middleware::from_fn(mark_served));
+        .layer(middleware::from_fn_with_state(
+            limits.max_streams_per_key,
+            mark_served,
+        ));
     let slots = Arc::new(Semaphore::new(limits.max_connections.max(1)));
     let registry: SharedRegistry = Arc::new(Mutex::new(Registry::default()));
     loop {
@@ -567,6 +679,20 @@ mod tests {
         }))
     }
 
+    /// An event stream that sends one event and then stays open, like the audit stream of the dashboard.
+    async fn sse_stream() -> impl IntoResponse {
+        let body = Body::from_stream(
+            futures::stream::once(async {
+                Ok::<_, std::convert::Infallible>(Bytes::from_static(b"data: hi\n\n"))
+            })
+            .chain(futures::stream::pending()),
+        );
+        (
+            [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+            body,
+        )
+    }
+
     /// Probes the handlers set, so a test can wait for a state instead of sleeping.
     #[derive(Clone, Default)]
     struct Probes {
@@ -625,6 +751,7 @@ mod tests {
                 axum::routing::post(|body: Bytes| async move { format!("got {}", body.len()) }),
             )
             .route("/ws", get(ws_echo))
+            .route("/sse", get(sse_stream))
             .route(
                 "/flood",
                 get(move || async move { flood(flood_chunks).await }),
@@ -1012,5 +1139,83 @@ mod tests {
             matches!(late, Some(Err(_))),
             "an expired deadline must win over a ready frame"
         );
+    }
+
+    /// Open an event stream with `key` and read until its first event has arrived.
+    async fn open_stream(addr: SocketAddr, key: &str) -> TcpStream {
+        let mut c = TcpStream::connect(addr).await.unwrap();
+        let raw = format!("GET /sse HTTP/1.1\r\nHost: localhost\r\nX-API-Key: {key}\r\n\r\n");
+        c.write_all(raw.as_bytes()).await.unwrap();
+        let mut seen = Vec::new();
+        let mut buf = [0u8; 512];
+        while !String::from_utf8_lossy(&seen).contains("data: hi") {
+            let n = tokio::time::timeout(BOUND, c.read(&mut buf))
+                .await
+                .expect("the stream did not start")
+                .unwrap();
+            assert!(n > 0, "the stream was closed at once");
+            seen.extend_from_slice(&buf[..n]);
+        }
+        c
+    }
+
+    /// True when `c` is still open: nothing arrives and it is not closed within a short time.
+    async fn still_open(c: &mut TcpStream) -> bool {
+        let mut buf = [0u8; 64];
+        tokio::time::timeout(Duration::from_millis(300), c.read(&mut buf))
+            .await
+            .is_err()
+    }
+
+    #[tokio::test]
+    async fn one_key_cannot_hold_more_streams_than_its_cap() {
+        let addr = spawn(ServeLimits {
+            max_connections: 16,
+            max_streams_per_key: 2,
+            ..ServeLimits::DEFAULT
+        })
+        .await;
+        let mut first = open_stream(addr, "example-key-a").await;
+        let mut second = open_stream(addr, "example-key-a").await;
+        let mut other = open_stream(addr, "example-key-b").await;
+        let mut third = open_stream(addr, "example-key-a").await;
+        // The third stream of the key closed the key's oldest one; nobody else was touched.
+        assert!(closed_by_server(&mut first).await);
+        assert!(still_open(&mut second).await);
+        assert!(still_open(&mut third).await);
+        assert!(still_open(&mut other).await);
+    }
+
+    #[tokio::test]
+    async fn streams_cannot_hold_every_connection_slot() {
+        let addr = spawn(ServeLimits {
+            max_connections: 2,
+            max_streams_per_key: 8,
+            ..ServeLimits::DEFAULT
+        })
+        .await;
+        let mut a = open_stream(addr, "example-key-a").await;
+        let mut b = open_stream(addr, "example-key-b").await;
+        // Every slot is an open stream. A new request still gets served; the oldest stream makes room.
+        let mut real = TcpStream::connect(addr).await.unwrap();
+        assert_eq!(request(&mut real, GET_HEALTH).await, "HTTP/1.1 200 OK");
+        assert!(closed_by_server(&mut a).await);
+        assert!(still_open(&mut b).await);
+    }
+
+    #[tokio::test]
+    async fn a_closed_stream_no_longer_counts_against_its_key() {
+        let addr = spawn(ServeLimits {
+            max_connections: 16,
+            max_streams_per_key: 1,
+            ..ServeLimits::DEFAULT
+        })
+        .await;
+        let first = open_stream(addr, "example-key-a").await;
+        drop(first);
+        let mut second = open_stream(addr, "example-key-a").await;
+        let mut third = open_stream(addr, "example-key-b").await;
+        assert!(still_open(&mut second).await);
+        assert!(still_open(&mut third).await);
     }
 }
