@@ -56,7 +56,6 @@ function unknownBackend(name, known) {
   return 'Unknown vault backend "' + name + '". Use one of: ' + known.join(', ') + '.';
 }
 
-/* The command a person types, in the form that works on their machine (`zn`, or the npx form when zn is not on PATH). */
 /* A call whose file addresses zn cannot read is blocked; the cause is the call (too nested, too many values, a file: address),
    not a new agent format, so the step is about the call. The limits are the ones the path scan really uses. */
 const { MAX_NEST_DEPTH, MAX_NEST_NODES } = require('./nest-limits');
@@ -69,6 +68,7 @@ const UNREADABLE_MCP_ARGUMENTS = 'zn: this MCP call was blocked because zn could
 const TOO_DEEP_ACTION = 'zn: this action is nested too deeply for zn to check, so it was blocked. ' +
   'Next step: ask the agent to send the same action with flatter arguments.';
 
+/* The command a person types, in the form that works on their machine (`zn`, or the npx form when zn is not on PATH). */
 function zn(args) {
   return require('./zn-command').znCommand(args);
 }
