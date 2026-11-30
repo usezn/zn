@@ -3,3 +3,6 @@
 prune tests
 prune typing_check
 global-exclude *.py[cod] __pycache__
+# Build residue: setuptools adds the egg-info folder to the sdist on its own,
+# so prune it explicitly. The wheel does not contain it either way.
+prune src/zn_gate.egg-info
