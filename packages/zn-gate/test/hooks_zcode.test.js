@@ -969,14 +969,17 @@ test('launcher deadline: a hook that ignores TERM is killed (KILL) one second af
 test('launcher deadline: a TERM sent to the launcher removes its private temporary files', { skip: !posix }, async (t) => {
   const home = tempDir(t, 'zn-zc-term-');
   const tmp = tempDir(t, 'zn-zc-term-tmp-');
-  const hook = fakeNode(t, 'cat >/dev/null; sleep 30');
+  // The hook touches this marker when it starts; the launcher sets its TERM handler before it starts the hook.
+  const started = path.join(home, 'hook-started');
+  const hook = fakeNode(t, 'touch ' + started + '; cat >/dev/null; sleep 30');
   const file = launcher.writeLauncher('zcode', hook, RUNNER, { home, env: process.env, deadlineS: 3 });
   const { spawn } = require('child_process');
   const child = spawn(file, ['PreToolUse'], { env: { PATH: process.env.PATH, HOME: home, TMPDIR: tmp }, stdio: ['pipe', 'ignore', 'ignore'] });
   const closed = new Promise((resolve) => child.on('close', (code, sig) => resolve({ code, sig })));
   child.stdin.end('{}');
   const files = () => fs.readdirSync(tmp).filter((f) => /^zn-(out|err)\./.test(f));
-  for (let i = 0; i < 100 && files().length < 2; i++) await new Promise((r) => setTimeout(r, 50));
+  for (let i = 0; i < 400 && !fs.existsSync(started); i++) await new Promise((r) => setTimeout(r, 50));
+  assert.ok(fs.existsSync(started), 'the hook started, so the launcher is ready for TERM');
   assert.equal(files().length, 2, 'the launcher made its two private files');
   child.kill('SIGTERM');
   const r = await closed;

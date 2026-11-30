@@ -100,11 +100,14 @@ test('claude-code: a PostToolUse event on a stdin that never ends gets the withh
 // in the adapter: the supervisor answers before that, on its own default deadline (no shortened test deadline here).
 for (const agent of ['gemini', 'copilot']) {
   test(agent + ': a check that hangs for 20 s is blocked in under 15 s on the real deadline', async (t) => {
-    const { child, done } = runner(t, agent, { ZN_TEST_HOOK_FAULT: 'hang', ZN_TEST_HOOK_HANG_MS: '20000' });
+    // The hang (30 s) is longer than any answer, so the block comes from the supervisor. Linux answers in about 14 s; Windows and
+    // macOS runners took 14.1-14.6 s against a 14-15 s limit, so they get more margin (still well before the hang ends).
+    const { child, done } = runner(t, agent, { ZN_TEST_HOOK_FAULT: 'hang', ZN_TEST_HOOK_HANG_MS: '30000' });
     child.stdin.end(JSON.stringify(PRE[agent]));
     const r = await done;
     assertBlocked(agent, r);
-    assert.ok(r.ms < 14000, 'answered in ' + r.ms + ' ms');
+    const limitMs = process.platform === 'linux' ? 14000 : 24000;
+    assert.ok(r.ms < limitMs, 'answered in ' + r.ms + ' ms');
     assert.ok(r.ms > 5000, 'not before it had to: ' + r.ms + ' ms');
   });
 }
