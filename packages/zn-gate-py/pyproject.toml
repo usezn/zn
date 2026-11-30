@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "zn-gate"
 version = "1.18.0"
-description = "The local security layer for Python AI agents (LangChain, CrewAI, LlamaIndex, plain tool calling): prompt-injection checks and secret redaction, zero dependencies. No account, and nothing is sent by default."
+description = "The local security layer for coding agents. zn-gate guards secrets, data and systems in Claude Code, Codex CLI, Cursor, OpenCode, Antigravity and ZCode desktop app, plus Gemini CLI and Copilot CLI (both experimental). No account, nothing sent by default."
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
