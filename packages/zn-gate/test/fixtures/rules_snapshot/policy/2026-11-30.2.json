@@ -1,6 +1,6 @@
 {
   "version_const": "POLICY_RULES_VERSION",
-  "version": "2026-11-30.1",
+  "version": "2026-11-30.2",
   "ids": [
     "INSTRUCTION_FILE_NAMES",
     "SHELL_SCAN_CAP",
@@ -36,7 +36,7 @@
     "writeDenial"
   ],
   "sha256": {
-    "lib/hooks/policy.js": "a096912ee15aa0decc702b3a5977b593e1217dfac3f7c5a58cbe2c9c1638501d",
+    "lib/hooks/policy.js": "7f55e4f89f22f5a7495b15b3b7c65379a304e5145e937518b8551647c67ebbc6",
     "lib/hooks/curl-files.js": "c1c87057eabf0f7cf1eccacf1822ec92e6242b328455b0756d269a168945a6c8",
     "lib/broker/files.js": "f74250b2509bc7451865279da3daff9b1be5e0697cb7d275f0b0871b35b0893d",
     "lib/broker/markers.js": "ebcbd57f02c687cb049f13791b2da44cdf2d7e13e2e4765d1ce5624a986dc79c",
