@@ -18,7 +18,7 @@ const MAX_BYTES = 1024 * 1024;
 function readText(file) {
   let st;
   try { st = fs.statSync(file); } catch (err) { return null; }
-  if (!st.isFile()) return null;
+  if (!st.isFile()) return { unreadable: true, text: '' }; // a directory where the settings file should be
   if (st.size > MAX_BYTES) return { tooBig: true, text: '' };
   try { return { text: fs.readFileSync(file, 'utf8').replace(/^﻿/, '') }; } catch (err) { return { unreadable: true, text: '' }; }
 }
@@ -56,6 +56,11 @@ function jsonFileRows(spec, ctx, file, scope, text) {
   try { tree = JSON.parse(text); } catch (err) { tree = undefined; }
   if (tree === undefined || tree === null || typeof tree !== 'object') {
     return [{ event: '-', command: '', status: 'BROKEN', reason: 'the file is not valid JSON, so ' + spec.name + ' cannot read its hooks and zn cannot add its own', scope }];
+  }
+  // "hooks" must be an object for zn to read it. Antigravity keeps its hooks at the top level, so it is not checked here.
+  if (spec.id !== 'antigravity' && tree.hooks !== undefined && tree.hooks !== null
+      && (typeof tree.hooks !== 'object' || Array.isArray(tree.hooks))) {
+    return [{ event: '-', command: '', status: 'BROKEN', reason: '"hooks" in the file must be an object, not ' + (Array.isArray(tree.hooks) ? 'an array' : typeof tree.hooks) + ', so zn cannot read its hooks', scope }];
   }
   const ours = [];
   for (const e of hookEntries(tree, spec.id, { withDisabled: true })) {
@@ -134,7 +139,7 @@ function listHooks(opts = {}) {
         const read = readText(file);
         if (!read) continue;
         let rows;
-        if (read.tooBig || read.unreadable) rows = [{ event: '-', command: '', status: 'BROKEN', reason: 'the file cannot be read (too large or no access)', scope }];
+        if (read.tooBig || read.unreadable) rows = [{ event: '-', command: '', status: 'BROKEN', reason: 'the file cannot be read (too large, not a regular file, or no access)', scope }];
         else if (spec.id === 'opencode') rows = opencodeRows(file, scope, read.text);
         else rows = jsonFileRows(spec, ctx, file, scope, read.text);
         if (!rows.length) continue;

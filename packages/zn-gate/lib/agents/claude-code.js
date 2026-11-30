@@ -524,7 +524,7 @@ function znOnPath(opts = {}) {
 function install(opts = {}) {
   const file = settingsFile(opts);
   const data = readJson(file);
-  const report = { settings: file, backup: backup(file), warnings: [] };
+  const report = { settings: file, backup: null, warnings: [] };
   data.hooks = hooksOf(data, file);
   const notes = [];
   const ours = ourHooks(commandFor(opts, notes));
@@ -533,6 +533,7 @@ function install(opts = {}) {
     data.hooks[event] = stripOurs(data.hooks[event]);
     data.hooks[event].push(group);
   }
+  report.backup = backup(file);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   writeFileAtomic(file, cfg.stringifyJson(data), 0o644);
   if (opts.mcp !== false) installMcp(opts, report);

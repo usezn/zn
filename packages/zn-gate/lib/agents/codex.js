@@ -390,13 +390,14 @@ function handlerFor(opts = {}) {
 function install(opts = {}) {
   const file = hooksFile(opts);
   const data = cfg.readJson(file);
-  const report = { settings: file, backup: cfg.backup(file), warnings: [] };
+  const report = { settings: file, backup: null, warnings: [] };
   data.hooks = cfg.hooksOf(data, file);
   const ours = hookGroups(handlerFor(opts));
   for (const [event, group] of Object.entries(ours)) {
     data.hooks[event] = strip(data.hooks[event]);
     data.hooks[event].push(group);
   }
+  report.backup = cfg.backup(file);
   cfg.writeJson(file, data);
   report.warnings.push('Codex runs new or changed hooks only after you trust them: open Codex and review them with /hooks.');
   if (opts.mcp !== false) {

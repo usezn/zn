@@ -222,7 +222,7 @@ function commandFor(opts = {}) {
 function install(opts = {}) {
   const file = hooksFile(opts);
   const data = cfg.readJson(file);
-  const report = { settings: file, backup: cfg.backup(file), warnings: [] };
+  const report = { settings: file, backup: null, warnings: [] };
   data.version = data.version || 1;
   data.hooks = cfg.hooksOf(data, file);
   // On Windows Cursor wraps hook commands in PowerShell, which cannot run a
@@ -233,6 +233,7 @@ function install(opts = {}) {
     data.hooks[event] = strip(data.hooks[event]);
     data.hooks[event].push(entries[event]);
   }
+  report.backup = cfg.backup(file);
   cfg.writeJson(file, data);
   report.warnings.push('Cursor cannot rewrite the output of shell commands or file reads: zn blocks reads of secret files and redacts MCP output only (see docs/compat.md).');
   if (opts.mcp !== false) {
