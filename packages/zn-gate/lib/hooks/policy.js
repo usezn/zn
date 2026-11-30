@@ -30,7 +30,7 @@ const { znCommand, cliName } = require('../zn-command');
 // Version of the policy rules (credential paths, zn home, secret commands,
 // command wrapping). Bump it when a rule changes; see CONTRIBUTING.md.
 const shellVars = require('../shell-vars');
-const POLICY_RULES_VERSION = '2026-11-27.10';
+const POLICY_RULES_VERSION = '2026-11-30.2';
 
 /* ------------------------------ paths ------------------------------ */
 
@@ -1186,7 +1186,7 @@ function instructionWriteNotice(p, opts = {}) {
   if (!isInstructionPath(p, opts)) return null;
   // The name comes from the agent: no control characters, and short, in a message the user reads.
   const shown = String(p).replace(/[\u0000-\u001f\u007f-\u009f]/g, '?');
-  const file = shown.length > 80 ? shown.slice(0, 79) + '…' : shown;
+  const file = shown.length > 80 ? shown.slice(0, 77) + '...' : shown;
   return {
     file,
     ask: 'zn: this writes to ' + file + ', which your agent reads as standing instructions in later sessions. Approve only if you asked for this change.',
