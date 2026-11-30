@@ -2,7 +2,7 @@
 
 **Quick answers**
 
-- **Join:** run `zn-gate team join -` and give it the join token (`znj_...`) from your admin on one line of standard input. Unlock the vault first with `zn-gate unlock`. See [Commands](#commands).
+- **Join:** run `zn-gate team join -` and give it the join token (`znj_...`) from your admin on one line of standard input. Unlock the [vault](glossary.md) (the encrypted store of your secrets on this computer) first with `zn-gate unlock`. See [Commands](#commands).
 - **Status:** run `zn-gate team status` (add `--rules` to see the rules in force). See [Commands](#commands).
 - **Sync:** run `zn-gate team sync` to download the policy and upload the audit log now. See [Commands](#commands).
 - **Leave:** run `zn-gate team leave`. The machine leaves at once, even if the server cannot be reached. See [Leaving](#leaving).
@@ -14,7 +14,7 @@
 | `zn-gate team sync` | Downloads the policy and uploads the vault audit log now. |
 | `zn-gate team status-report` | `accept` or `stop` the short status report (see [What is sent](#what-is-sent)). |
 | `zn-gate team leave` | Disconnects this machine from the organization. |
-| `zn-gate team managed-config` | For administrators. Prints the managed configuration files to deploy so that the zn hooks run for every developer. |
+| `zn-gate team managed-config` | For administrators. Prints the managed configuration files to deploy so that the zn [hooks](glossary.md) (the small checks your agent runs before it reads a file or runs a command) run for every developer. |
 
 Options and exit codes are in the [command line reference](cli.md#team).
 
