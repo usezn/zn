@@ -1245,8 +1245,15 @@ fn resolve_namespace(authenticated: Option<String>, configured: Option<&str>) ->
 /// Write one audit record. A failure is logged (event name and error, never the
 /// payload) and counted in `zn_audit_write_failures_total`; the caller decides
 /// whether it denies the call (`audit.require_write`).
-fn audit_write(state: &AppState, event: &str, entry: AuditEntry) -> bool {
-    match state.vault.log(entry) {
+///
+/// The database write is blocking (it waits up to the busy timeout when another process holds the file), so it
+/// runs on the blocking pool and a locked database cannot stall the async workers.
+async fn audit_write(state: &AppState, event: &str, entry: AuditEntry) -> bool {
+    let vault = Arc::clone(&state.vault);
+    let written = tokio::task::spawn_blocking(move || vault.log(entry))
+        .await
+        .unwrap_or_else(|e| Err(anyhow::anyhow!("audit write task failed: {e}")));
+    match written {
         Ok(()) => true,
         Err(e) => {
             metrics::record_audit_write_failure();
@@ -1711,10 +1718,10 @@ async fn process_mcp_message(
                     .with_nearest_neighbor(nn.clone())
                     .with_namespace(&memory_namespace)
                     .with_agent_id(&agent_id_str);
-                audit_written = audit_write(state, "NEAREST_NEIGHBOR", nn_entry);
+                audit_written = audit_write(state, "NEAREST_NEIGHBOR", nn_entry).await;
             }
             if audit_written || !state.config.audit.require_write {
-                audit_written &= audit_write(state, &entry.event, entry.clone());
+                audit_written &= audit_write(state, &entry.event, entry.clone()).await;
             }
 
             if !audit_written && state.config.audit.require_write {
@@ -3287,6 +3294,45 @@ mod audit_metadata_tests {
         assert!(!events.is_empty());
         assert!(events.iter().all(|e| e.payload.is_none()));
         assert!(!serde_json::to_string(&events).unwrap().contains(MARKER));
+    }
+
+    #[tokio::test]
+    async fn a_locked_audit_database_does_not_stall_other_tasks() {
+        let dir = tempfile::tempdir().unwrap();
+        let st = test_state(&dir.path().join("a"), false);
+        // Another thread holds the database connection for a while.
+        let conn = st.vault.get_connection();
+        let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+        let holder = std::thread::spawn(move || {
+            let _guard = conn.lock().unwrap();
+            locked_tx.send(()).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(600));
+        });
+        locked_rx.recv().unwrap();
+
+        // On a single-threaded runtime, a blocking write would freeze the ticker below.
+        let ticks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let t = Arc::clone(&ticks);
+        let ticker = tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                t.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+        });
+        let entry = AuditEntry::new("TOOL_CALL", "plain note", "ALLOWED");
+        let write = audit_write(&st, "TOOL_CALL", entry);
+        tokio::pin!(write);
+        tokio::select! {
+            _ = &mut write => panic!("the write finished while the database was locked"),
+            _ = tokio::time::sleep(std::time::Duration::from_millis(300)) => {}
+        }
+        assert!(
+            ticks.load(std::sync::atomic::Ordering::Relaxed) >= 5,
+            "other tasks did not run while the database was locked"
+        );
+        assert!(write.await);
+        ticker.abort();
+        holder.join().unwrap();
     }
 
     #[tokio::test]

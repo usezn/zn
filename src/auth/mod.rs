@@ -231,7 +231,13 @@ pub async fn api_key_auth(mut request: Request, next: Next) -> Result<Response, 
 
             // 2. Check against Tenant Store (Multi-Tenancy)
             if let Some(store) = &config.tenant_store {
-                if let Ok(Some(tenant_ctx)) = store.find_by_api_key(&token) {
+                // The lookup reads SQLite (blocking): run it off the async workers.
+                let lookup = {
+                    let store = Arc::clone(store);
+                    let key = token.to_string();
+                    tokio::task::spawn_blocking(move || store.find_by_api_key(&key)).await
+                };
+                if let Ok(Ok(Some(tenant_ctx))) = lookup {
                     if tenant_ctx.role == TenantRole::Blocked {
                         tracing::warn!("Blocked tenant attempted access: {}", tenant_ctx.name);
                         return Err(StatusCode::FORBIDDEN);
