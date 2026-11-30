@@ -189,7 +189,10 @@ test('image data is not text: a large image stays fast and the result unchanged'
   assert.equal(res.isError, undefined);
   assert.equal(res.content.length, 3);
   assert.equal(res.content[1].type, 'image');
-  assert.ok(lines.ms < budget(15000), 'took ' + lines.ms + ' ms');
+  // The wall time includes starting the shield and its child on each platform: Windows and macOS runners took
+  // 14.0-14.6 s against a 15 s limit, so they get three times the margin. A quadratic scan still takes minutes.
+  const limitMs = process.platform === 'linux' ? 15000 : 45000;
+  assert.ok(lines.ms < budget(limitMs), 'took ' + lines.ms + ' ms');
 });
 
 test('a harmless multi-item result passes unchanged', async () => {
