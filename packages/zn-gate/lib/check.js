@@ -28,6 +28,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { readRegularText } = require('./read-regular');
 const { spawnSync } = require('child_process');
 const { nodeAdvice } = require('./node-support');
 const VERSION = require('../package.json').version;
@@ -155,7 +156,7 @@ const AGENTS = [
 
 function readJson(file) {
   try {
-    return JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
+    return JSON.parse(readRegularText(file).replace(/^\uFEFF/, ''));
   } catch (err) {
     return null;
   }
@@ -259,7 +260,7 @@ function parseCommand(command, agentId, platform = process.platform) {
     lm.raw = c;
     let text = '';
     const extra = agentId === 'antigravity' ? { quoted: lm.quoted, raw: lm.raw } : {};
-    try { text = fs.readFileSync(lm[1], 'utf8'); } catch (err) { return { launcher: lm[1], event: lm[2], unreadable: true, ...extra }; }
+    try { text = readRegularText(lm[1]); } catch (err) { return { launcher: lm[1], event: lm[2], unreadable: true, ...extra }; }
     const n = new RegExp("^ZN_NODE='(" + audit.SAFE_ABS + ")'$", 'm').exec(text);
     const r = new RegExp("^ZN_RUNNER='(" + audit.SAFE_ABS + ")'$", 'm').exec(text);
     if (!n || !r) return { launcher: lm[1], event: lm[2], unreadable: true, ...extra };
@@ -726,7 +727,7 @@ function isBackground(e) {
 function codexBackgroundFile(codexHome, hooksFile) {
   const trees = [[hooksFile, readJson(hooksFile)]];
   try {
-    trees.push([path.join(codexHome, 'config.toml'), require('./audit/parse').parseToml(fs.readFileSync(path.join(codexHome, 'config.toml'), 'utf8')).data]);
+    trees.push([path.join(codexHome, 'config.toml'), require('./audit/parse').parseToml(readRegularText(path.join(codexHome, 'config.toml'))).data]);
   } catch (_) { /* no config.toml, or one zn cannot read: nothing to say here */ }
   for (const [file, tree] of trees) {
     const hit = hookEntries(tree, 'codex').find((e) => isBackground(e) && parseCommand(e.command, 'codex'));
@@ -747,7 +748,7 @@ function samePath(a, b) {
 function codexHookSwitchedOff(codexHome, files) {
   let state;
   try {
-    const data = require('./audit/parse').parseToml(fs.readFileSync(path.join(codexHome, 'config.toml'), 'utf8')).data;
+    const data = require('./audit/parse').parseToml(readRegularText(path.join(codexHome, 'config.toml'))).data;
     state = data && data.hooks && data.hooks.state;
   } catch (_) { return null; /* no config.toml, or one zn cannot read: nothing to say here */ }
   if (!state || typeof state !== 'object') return null;
@@ -758,7 +759,7 @@ function codexHookSwitchedOff(codexHome, files) {
     if (!m) continue;
     const src = files.find((f) => samePath(f, m[1]));
     if (!src) continue;
-    const tree = src.endsWith('.toml') ? (() => { try { return require('./audit/parse').parseToml(fs.readFileSync(src, 'utf8')).data; } catch (_) { return null; } })() : readJson(src);
+    const tree = src.endsWith('.toml') ? (() => { try { return require('./audit/parse').parseToml(readRegularText(src)).data; } catch (_) { return null; } })() : readJson(src);
     const hooks = tree && typeof tree.hooks === 'object' && tree.hooks ? tree.hooks : {};
     const event = Object.keys(hooks).find((e) => e.replace(/([a-z])([A-Z])/g, '$1_$2').toLowerCase() === m[2]);
     const group = event && Array.isArray(hooks[event]) ? hooks[event][Number(m[3])] : null;
@@ -813,7 +814,7 @@ function olderRunnerVersion(runner) {
     let version = '';
     for (let dir = path.dirname(real(runner)), i = 0; i < 6; i++, dir = path.dirname(dir)) {
       let pkg = null;
-      try { pkg = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')); } catch (err) { /* not here */ }
+      try { pkg = JSON.parse(readRegularText(path.join(dir, 'package.json'))); } catch (err) { /* not here */ }
       if (pkg && pkg.name === 'zn-gate') { version = typeof pkg.version === 'string' ? pkg.version : ''; break; }
     }
     if (!/^\d+\.\d+\.\d+/.test(version)) return '';
@@ -1197,7 +1198,7 @@ async function checkAgent(spec, ctx) {
   }
   if (!installed && spec.id === 'opencode') {
     let src = '';
-    try { src = fs.readFileSync(userFile, 'utf8'); } catch (err) { src = ''; }
+    try { src = readRegularText(userFile); } catch (err) { src = ''; }
     installed = /\/zn-gate\/lib\/hooks\/runner\.js"|"hook", "opencode"/.test(src);
     res.where = userFile;
     // The plugin is zn's own hook for OpenCode: `uninstall` reads this to find and remove it.
