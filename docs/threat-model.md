@@ -49,6 +49,15 @@ reads, command output, search results, MCP results and pasted prompts.
 | The vault file is forged with the public key, edited, or deleted | **Fails closed** | Integrity tag keyed by the identity; a missing vault with existing history is refused |
 | The vault audit log is cut or replaced while the vault is locked or running | **Detected** | The vault keeps the last record (sequence number and MAC) and compares the log with it before every write, and checks the whole chain (every signature) before it writes, shows, exports or uploads the log. A mismatch, including one changed record in the middle, leaves a warning inside the vault and the log is not shown, exported or uploaded; `zn vault verify` fails until you accept the log |
 
+These refusals cover the project `.env` file itself and the public addresses that the optional masking hides:
+
+- **Shell writes to a project `.env`.** A shell command that writes a project `.env` or `.gemini/.env` is refused: redirections (`>`, `>>`, `<>`), `tee`, `sed -i`, `cp`, `Set-Content`, and any program that names the file (an interpreter, `awk`, `curl -o`), unless it only reads or touches the file. zn cannot know what a shell command really writes, so use the agent's own file tools instead; zn checks what they would write.
+- **Running a `.env` as shell code.** `source .env` and `. .env` are refused, because they run the file as shell code, which can rewrite the file itself. Use `--env-file` or `dotenv -e` instead. `python3 -m venv .env` is refused too: give the virtual environment another name.
+- **Git commands that replace a `.env`.** `git checkout`, `git restore`, `git reset` and `git stash` in a shell command that names a project `.env` are refused.
+- **MCP tool calls.** A call to any MCP tool that names a project `.env` or `.gemini/.env` is refused, whatever the server or the tool is called. The same applies to a file name longer than 4096 characters, or a percent-encoded `file:` address, that names one, and to a write through a tool zn does not know.
+- **Commands that load a `.env` without running it** pass: `--env-file` for node, bun, deno, docker and podman, and `-e` or `-f` for the dotenv, dotenv-cli and dotenvx runners. A command that zn cannot prove is read-only is still refused, and the message says how to load the file instead.
+- **Public IPv4 addresses (opt-in masking).** When the public IPv4 masking is on, addresses in 192.0.x.x, 198.51.x.x and 203.0.x.x are masked as public addresses when they are outside the reserved blocks (192.0.0.0/24, 192.0.2.0/24, 198.51.100.0/24 and 203.0.113.0/24). 192.0.0.9 and 192.0.0.10 are masked too.
+
 ## What zn does not protect against
 
 | Scenario | Why |
