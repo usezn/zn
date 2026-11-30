@@ -29,7 +29,7 @@ bash zn/scripts/verify-release.sh 1.14.1
 Download the script from the tag you are checking and read it before you run it. Do not pipe it to a shell: a verification tool you run without reading it proves nothing.
 
 - It needs `gh`, `npm`, `sha256sum` (or `shasum`), `cosign` (or sigstore-python) and `pypi-attestations`, the tools the steps below name. It installs nothing on your system: step 4 downloads the npm package into a temporary folder, without running its scripts, and the script deletes that folder when it ends.
-- The exit status is 0 only if all five checks pass. A check that cannot run because a tool is missing is reported as `CANNOT CHECK ... NOT VERIFIED` and the exit status is not 0: there is no option to skip a check.
+- The exit status is 0 only if all five checks pass. A check that cannot run because a tool is missing is reported as `CANNOT CHECK ... NOT VERIFIED` and the exit status is not 0: there is no option to skip a check. If `gh` is missing or not logged in (`gh auth login`), the checks that need the release files are reported as `CANNOT CHECK` with that reason, and the script downloads nothing.
 - `--print` prints the commands it would run and runs none of them. `--keep DIR` keeps the downloaded files in `DIR`; otherwise they go to a temporary directory that is deleted when the script ends.
 - The version is checked before it is used: it must look like `1.14.1` or `1.15.0-rc.1`, and it must be 1.5.0-beta.2 or later (earlier versions have nothing to verify, see below).
 

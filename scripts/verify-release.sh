@@ -200,13 +200,21 @@ attempt() {
 echo "zn-gate ${VERSION} (PyPI ${PY_VERSION}), tag ${TAG}, signer workflow ${SIGNER}"
 
 # --- Download ---------------------------------------------------------------
+GH_CANNOT=""
+if [ "$PRINT" -eq 0 ]; then
+  if ! have gh; then
+    GH_CANNOT="gh missing"
+  elif ! gh auth status > /dev/null 2>&1; then
+    GH_CANNOT="no gh session: run 'gh auth login' and run this script again"
+  fi
+fi
 DOWNLOADED=0
 DL_REASON=""
 if [ "$PRINT" -eq 1 ]; then
   echo "[download] GitHub Release files"
   show gh release download "$TAG" --repo "$REPO" --dir "$WORK"
-elif ! have gh; then
-  DL_REASON="gh missing"
+elif [ -n "$GH_CANNOT" ]; then
+  DL_REASON="$GH_CANNOT"
 elif attempt download gh release download "$TAG" --repo "$REPO" --dir "$WORK"; then
   DOWNLOADED=1
 else
@@ -221,7 +229,7 @@ if [ "$PRINT" -eq 1 ]; then
   show sha256sum --strict -c SHA256SUMS
   echo "  (macOS: shasum -a 256 -c SHA256SUMS; SHA256SUMS must list each of: $TGZ $SDIST $WHEEL)"
 elif [ "$DOWNLOADED" -ne 1 ]; then
-  if [ "$DL_REASON" = "gh missing" ]; then cannot "$S1" "$N1" "gh missing"; else fail "$S1" "$N1" "$DL_REASON"; fi
+  if [ -n "$GH_CANNOT" ]; then cannot "$S1" "$N1" "$GH_CANNOT"; else fail "$S1" "$N1" "$DL_REASON"; fi
 elif ! have sha256sum && ! have shasum; then
   cannot "$S1" "$N1" "sha256sum or shasum missing"
 else
@@ -251,7 +259,7 @@ if [ "$PRINT" -eq 1 ]; then
   echo "[$S2] $N2 (each of: $TGZ $SDIST $WHEEL SHA256SUMS, and the SBOMs if the release has them)"
   show gh attestation verify "$WORK/$TGZ" --repo "$REPO" --signer-workflow "$SIGNER_WORKFLOW" --source-ref "refs/tags/${TAG}"
 elif [ "$DOWNLOADED" -ne 1 ]; then
-  if [ "$DL_REASON" = "gh missing" ]; then cannot "$S2" "$N2" "gh missing"; else fail "$S2" "$N2" "$DL_REASON"; fi
+  if [ -n "$GH_CANNOT" ]; then cannot "$S2" "$N2" "$GH_CANNOT"; else fail "$S2" "$N2" "$DL_REASON"; fi
 else
   att_files=("$TGZ" "$SDIST" "$WHEEL" "SHA256SUMS")
   for f in "$SBOM_NPM" "$SBOM_PY"; do
@@ -278,7 +286,7 @@ if [ "$PRINT" -eq 1 ]; then
     --certificate-identity "$IDENTITY" --certificate-oidc-issuer "$ISSUER"
   echo "  (without cosign: python3 -m sigstore verify identity, as in docs/verify-release.md step 3)"
 elif [ "$DOWNLOADED" -ne 1 ]; then
-  if [ "$DL_REASON" = "gh missing" ]; then cannot "$S3" "$N3" "gh missing"; else fail "$S3" "$N3" "$DL_REASON"; fi
+  if [ -n "$GH_CANNOT" ]; then cannot "$S3" "$N3" "$GH_CANNOT"; else fail "$S3" "$N3" "$DL_REASON"; fi
 elif [ ! -f "$WORK/SHA256SUMS" ] || [ ! -f "$WORK/SHA256SUMS.sigstore.json" ]; then
   fail "$S3" "$N3" "SHA256SUMS or SHA256SUMS.sigstore.json is missing from the release"
 elif have cosign; then
@@ -309,6 +317,8 @@ if [ "$PRINT" -eq 1 ]; then
   show npm view "zn-gate@${VERSION}" dist.attestations --registry=https://registry.npmjs.org/
   show npm view "zn-gate@${VERSION}" dist.integrity --registry=https://registry.npmjs.org/
   echo "  (then: the SHA-512 of $TGZ, as 'sha512-' plus its base64 form, must equal that integrity value; openssl dgst -sha512 -binary $TGZ | openssl base64 -A)"
+elif [ -n "$GH_CANNOT" ]; then
+  cannot "$S4" "$N4" "$GH_CANNOT"
 elif ! have npm; then
   cannot "$S4" "$N4" "npm missing"
 else
@@ -327,8 +337,8 @@ else
     npm_reason="npm shows no attestations for zn-gate@${VERSION}"
   elif [ "$DOWNLOADED" -ne 1 ]; then
     # The signed release tarball is what the registry tarball is compared with.
-    if [ "$DL_REASON" = "gh missing" ]; then
-      npm_cannot="gh missing"
+    if [ -n "$GH_CANNOT" ]; then
+      npm_cannot="$GH_CANNOT"
     else
       npm_reason="the release tarball was not downloaded, so the npm package cannot be compared with it"
     fi
@@ -365,6 +375,25 @@ else
   fi
 fi
 
+# Prints a hint line only when pip refuses to install into this Python (PEP 668): the fix is then a
+# virtual environment. The dry run installs nothing and does not use the network (--no-index).
+pip_venv_hint() {
+  local pip_bin="" out=""
+  if have pip3; then
+    pip_bin="pip3"
+  elif have pip; then
+    pip_bin="pip"
+  fi
+  [ -n "$pip_bin" ] || return 0
+  out="$("$pip_bin" install --dry-run --no-index pypi-attestations 2>&1 || true)"
+  case "$out" in
+    *externally-managed-environment*)
+      echo "      | pip refuses to install into this Python (externally-managed-environment): python3 -m venv .venv && . .venv/bin/activate && pip install pypi-attestations"
+      ;;
+  esac
+  return 0
+}
+
 # --- 5. PyPI attestations ---------------------------------------------------
 S5="5/5"
 N5="PyPI attestations"
@@ -380,6 +409,7 @@ if [ "$PRINT" -eq 1 ]; then
   show pypi-attestations verify pypi --repository "https://github.com/${REPO}" "pypi:${SDIST}"
 elif [ "${#PYPI_CMD[@]}" -eq 0 ]; then
   cannot "$S5" "$N5" "pypi-attestations missing"
+  pip_venv_hint
 else
   py_bad=""
   for f in "$WHEEL" "$SDIST"; do
