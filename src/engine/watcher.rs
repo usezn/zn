@@ -5,11 +5,25 @@
 
 use crate::engine::ZnEngine;
 use notify::{Config, Event, RecursiveMode, Watcher};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
+use tokio::time::{timeout_at, Duration, Instant};
 use tracing::{error, info, warn};
+
+/// How long the policy folder must be quiet before the changes seen so far are applied. A file copied in
+/// small chunks fires one event per write; they are coalesced into one reload of the final state.
+#[cfg(not(test))]
+const DEBOUNCE: Duration = Duration::from_millis(200);
+#[cfg(test)]
+const DEBOUNCE: Duration = Duration::from_millis(100);
+/// The longest a change waits for quiet, so a folder that never stops changing is still applied.
+#[cfg(not(test))]
+const MAX_WAIT: Duration = Duration::from_secs(2);
+#[cfg(test)]
+const MAX_WAIT: Duration = Duration::from_millis(600);
 
 /// What the OS watcher reports to the handler loop.
 enum WatchMsg {
@@ -24,6 +38,69 @@ pub struct PolicyWatcher {
     policy_dir: PathBuf,
     errors: Arc<AtomicU64>,
     rearms: Arc<AtomicU64>,
+    reloads: Arc<AtomicU64>,
+}
+
+/// Changes seen since the last apply, coalesced: one entry per policy file however many events it had.
+#[derive(Default)]
+struct Pending {
+    /// Policy path -> (a policy event was seen, a signature event was seen).
+    files: BTreeMap<PathBuf, (bool, bool)>,
+    /// The folder itself changed: the watch must be armed again.
+    rearm: bool,
+    first: Option<Instant>,
+    last: Option<Instant>,
+}
+
+impl Pending {
+    fn is_empty(&self) -> bool {
+        self.files.is_empty() && !self.rearm
+    }
+
+    fn touch(&mut self) {
+        let now = Instant::now();
+        self.first.get_or_insert(now);
+        self.last = Some(now);
+    }
+
+    /// When the pending changes are applied: after `DEBOUNCE` of quiet, or `MAX_WAIT` after the first one.
+    fn deadline(&self) -> Instant {
+        let first = self.first.unwrap_or_else(Instant::now);
+        let last = self.last.unwrap_or(first);
+        (last + DEBOUNCE).min(first + MAX_WAIT)
+    }
+
+    /// Record the effect of one event on the policy folder.
+    fn note(&mut self, event: Event, policy_dir: &Path) {
+        if !(event.kind.is_modify() || event.kind.is_create() || event.kind.is_remove()) {
+            return;
+        }
+        // The folder itself was removed, created or renamed (seen on the folder watch or on the parent
+        // watch): the old watch is stale, arm it again.
+        if event.paths.iter().any(|p| p == policy_dir) {
+            self.rearm = true;
+            self.touch();
+            return;
+        }
+        for path in event.paths {
+            // The parent watch also reports its other children: only files directly inside the policy
+            // folder are policies.
+            if parent_of(&path).as_deref() != Some(policy_dir) {
+                continue;
+            }
+            match classify(&path) {
+                PolicyFile::Policy => {
+                    self.files.entry(path).or_default().0 = true;
+                    self.touch();
+                }
+                PolicyFile::Signature(policy) => {
+                    self.files.entry(policy).or_default().1 = true;
+                    self.touch();
+                }
+                PolicyFile::Other => {}
+            }
+        }
+    }
 }
 
 impl PolicyWatcher {
@@ -63,6 +140,7 @@ impl PolicyWatcher {
             policy_dir,
             errors: Arc::new(AtomicU64::new(0)),
             rearms: Arc::new(AtomicU64::new(0)),
+            reloads: Arc::new(AtomicU64::new(0)),
         };
 
         // Spawn the event handler loop
@@ -83,12 +161,19 @@ impl PolicyWatcher {
         self.rearms.load(Ordering::SeqCst)
     }
 
+    /// How many policy files were loaded again after a change (a burst of writes counts once).
+    #[allow(dead_code)]
+    pub fn reload_count(&self) -> u64 {
+        self.reloads.load(Ordering::SeqCst)
+    }
+
     fn spawn_handler(&self, rx: UnboundedReceiver<WatchMsg>) {
         let engine = Arc::clone(&self.engine);
         let watcher = Arc::clone(&self.watcher);
         let policy_dir = self.policy_dir.clone();
         let errors = Arc::clone(&self.errors);
         let rearms = Arc::clone(&self.rearms);
+        let reloads = Arc::clone(&self.reloads);
 
         tokio::spawn(async move {
             // The channel is async: a blocking `recv()` here would hold a runtime worker for the life
@@ -96,61 +181,91 @@ impl PolicyWatcher {
             let mut rx = rx;
             info!("Policy watcher started. Monitoring for changes...");
 
-            while let Some(msg) = rx.recv().await {
-                let event = match msg {
-                    WatchMsg::Event(event) => event,
+            let mut pending = Pending::default();
+            loop {
+                let msg = if pending.is_empty() {
+                    match rx.recv().await {
+                        Some(m) => m,
+                        None => break,
+                    }
+                } else {
+                    // Changes are waiting: take more events until the folder is quiet, then apply.
+                    match timeout_at(pending.deadline(), rx.recv()).await {
+                        Ok(Some(m)) => m,
+                        Ok(None) => {
+                            apply(
+                                &engine,
+                                &watcher,
+                                &policy_dir,
+                                &rearms,
+                                &reloads,
+                                &mut pending,
+                            )
+                            .await;
+                            break;
+                        }
+                        Err(_) => {
+                            apply(
+                                &engine,
+                                &watcher,
+                                &policy_dir,
+                                &rearms,
+                                &reloads,
+                                &mut pending,
+                            )
+                            .await;
+                            continue;
+                        }
+                    }
+                };
+                match msg {
+                    WatchMsg::Event(event) => pending.note(event, &policy_dir),
                     WatchMsg::Error(e) => {
                         errors.fetch_add(1, Ordering::SeqCst);
                         error!("Policy watcher error: {}", e);
-                        rearm(&watcher, &engine, &policy_dir, &rearms);
-                        continue;
-                    }
-                };
-                if !(event.kind.is_modify() || event.kind.is_create() || event.kind.is_remove()) {
-                    continue;
-                }
-                // The folder itself was removed, created or renamed (seen on the folder watch or on
-                // the parent watch): the old watch is stale, arm it again.
-                if event.paths.iter().any(|p| p == &policy_dir) {
-                    rearm(&watcher, &engine, &policy_dir, &rearms);
-                    continue;
-                }
-                for path in event.paths {
-                    // The parent watch also reports its other children: only files directly inside
-                    // the policy folder are policies.
-                    if parent_of(&path).as_deref() != Some(policy_dir.as_path()) {
-                        continue;
-                    }
-                    match classify(&path) {
-                        // A directory that happens to be named x.wasm is not a policy.
-                        PolicyFile::Policy if path.is_dir() => {}
-                        // Created or changed, or the target of a rename: load it.
-                        PolicyFile::Policy if path.exists() => {
-                            reload(&engine, &path, false).await;
-                        }
-                        // Deleted, or renamed away (the old path is gone): unload it unless it is
-                        // the last policy and enforcement is configured.
-                        PolicyFile::Policy => {
-                            if let Some(name) = path.file_stem().and_then(|s| s.to_str()) {
-                                engine.unregister_policy_unless_last(name);
-                            }
-                        }
-                        // A signature file is not the policy. The policy is verified again against
-                        // the signature as it is now. The loaded policy stays while the pair does
-                        // not verify; if it still does not verify after a grace period (the other
-                        // half of a signed update may be on its way) and enforcement is configured,
-                        // it is unloaded (fail closed), unless it is the last one: then it stays
-                        // loaded and the error names the reason.
-                        PolicyFile::Signature(policy) => {
-                            if policy.is_file() {
-                                reload(&engine, &policy, true).await;
-                            }
-                        }
-                        PolicyFile::Other => {}
+                        pending.rearm = true;
+                        pending.touch();
                     }
                 }
             }
         });
+    }
+}
+
+/// Apply the coalesced changes against the folder as it is now. Removals go first, so a revoked policy
+/// is unloaded before any (possibly slow) reload of another file.
+async fn apply(
+    engine: &Arc<ZnEngine>,
+    watcher: &Mutex<notify::RecommendedWatcher>,
+    policy_dir: &Path,
+    rearms: &AtomicU64,
+    reloads: &AtomicU64,
+    pending: &mut Pending,
+) {
+    let batch = std::mem::take(pending);
+    if batch.rearm {
+        rearm(watcher, engine, policy_dir, rearms);
+    }
+    let mut to_load = Vec::new();
+    for (path, (policy_event, signature_event)) in batch.files {
+        if path.is_dir() {
+            // A directory that happens to be named x.wasm is not a policy.
+        } else if path.exists() {
+            to_load.push((path, signature_event && !policy_event));
+        } else if policy_event {
+            // Deleted, or renamed away (the old path is gone): unload it unless it is the last policy
+            // and enforcement is configured.
+            if let Some(name) = path.file_stem().and_then(|s| s.to_str()) {
+                engine.unregister_policy_unless_last(name);
+            }
+        }
+    }
+    // Created or changed, or the target of a rename: load it. A signature event re-verifies the policy
+    // against the signature as it is now; the loaded policy stays while the pair does not verify and,
+    // after a grace period, it is unloaded when enforcement is configured (see `reload`).
+    for (path, signature_event) in to_load {
+        reloads.fetch_add(1, Ordering::SeqCst);
+        reload(engine, &path, signature_event).await;
     }
 }
 
@@ -257,9 +372,6 @@ const SIGNATURE_GRACE: std::time::Duration = std::time::Duration::from_millis(15
 
 async fn reload(engine: &Arc<ZnEngine>, path: &std::path::Path, signature_event: bool) {
     info!("Policy change detected: {:?}", path);
-    // Give some time for the file to be fully written
-    tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
-
     if let Err(e) = engine.register_policy_from_file(path) {
         // The previously verified policy stays loaded: a new module replaces it only when it verifies.
         error!(
@@ -858,5 +970,70 @@ mod tests {
         wait_until("a revoked", || !engine._has_policy("a"));
         std::fs::write(two.join("c.wasm"), EMPTY_WASM).unwrap();
         wait_until("c loaded", || engine._has_policy("c"));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_burst_of_writes_to_one_policy_causes_one_reload() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let engine = test_engine();
+        let watcher = PolicyWatcher::new(Arc::clone(&engine), dir.path()).expect("watcher");
+        let path = dir.path().join("burst.wasm");
+
+        // A file copied in many small flushed writes, then completed.
+        let mut f = std::fs::File::create(&path).unwrap();
+        for _ in 0..300 {
+            f.write_all(&[0]).unwrap();
+            f.flush().unwrap();
+        }
+        drop(f);
+        std::fs::write(&path, EMPTY_WASM).unwrap();
+
+        wait_until("burst registered", || engine._has_policy("burst"));
+        // Settle: nothing more is queued behind it.
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let reloads = watcher.reload_count();
+        assert!(
+            (1..=3).contains(&reloads),
+            "300 writes must coalesce into a few reloads, got {reloads}"
+        );
+        assert!(engine._has_policy("burst"));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_deletion_is_applied_while_another_file_is_still_being_written() {
+        use std::io::Write;
+        use std::sync::atomic::AtomicBool;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let engine = test_engine();
+        let _watcher = PolicyWatcher::new(Arc::clone(&engine), dir.path()).expect("watcher");
+        std::fs::write(dir.path().join("keep.wasm"), EMPTY_WASM).unwrap();
+        std::fs::write(dir.path().join("gone.wasm"), EMPTY_WASM).unwrap();
+        wait_until("both loaded", || {
+            engine._has_policy("keep") && engine._has_policy("gone")
+        });
+
+        // A slow writer that keeps the folder busy for well over the longest wait.
+        let writing = Arc::new(AtomicBool::new(true));
+        let flag = Arc::clone(&writing);
+        let big = dir.path().join("big.wasm");
+        let writer = std::thread::spawn(move || {
+            let mut f = std::fs::File::create(&big).unwrap();
+            for _ in 0..400 {
+                f.write_all(&[0]).unwrap();
+                f.flush().unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            flag.store(false, Ordering::SeqCst);
+        });
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        std::fs::remove_file(dir.path().join("gone.wasm")).unwrap();
+        wait_until("gone unloaded", || !engine._has_policy("gone"));
+        assert!(
+            writing.load(Ordering::SeqCst),
+            "the deletion waited for the writer to finish"
+        );
+        assert!(engine._has_policy("keep"));
+        writer.join().unwrap();
     }
 }
