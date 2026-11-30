@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 'use strict';
-// Runs every test of the package, in order, and stops at the first failure.
+// Runs every test of the package, in order. A step that fails or ends early is
+// reported and the remaining steps still run; the exit code is non-zero if any failed.
 //
 //   1. the files named in test/runner-plain.json, each with plain `node <file>`
 //   2. every other test/*.test.js, together under `node --test`
@@ -81,17 +82,22 @@ function main() {
     }
     return 0;
   }
-  let n = 0;
+  const failed = [];
   for (const s of steps) {
     console.log('\n=== ' + s.label + ' ===');
     const r = spawnSync(process.execPath, s.args, { cwd: root, stdio: 'inherit', shell: false });
     if (r.error || r.status !== 0) {
-      console.error('\nFAILED: ' + s.label + (r.error ? ' (' + r.error.message + ')' : ' (exit ' + (r.status === null ? 'signal ' + r.signal : r.status) + ')'));
-      return r.status || 1;
+      const why = r.error ? r.error.message : r.status === null ? 'signal ' + r.signal : 'exit ' + r.status;
+      console.error('\nFAILED: ' + s.label + ' (' + why + ')');
+      failed.push(s.label + ' (' + why + ')');
     }
-    n++;
   }
-  console.log('\nOK: ' + n + ' steps passed');
+  if (failed.length) {
+    console.error('\n' + failed.length + ' of ' + steps.length + ' steps failed:');
+    for (const f of failed) console.error('  - ' + f);
+    return 1;
+  }
+  console.log('\nOK: ' + steps.length + ' steps passed');
   return 0;
 }
 
