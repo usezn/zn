@@ -2,6 +2,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { outsideRel } = require('./path-outside');
 const os = require('os');
 const { fsErrorText } = require('./errors');
 const { configParseError } = require('./config-parse');
@@ -367,7 +368,7 @@ function realOrNull(p) {
 
 function isInside(child, parent) {
   const rel = path.relative(parent, child);
-  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+  return rel === '' || (!outsideRel(rel));
 }
 
 function sameRealDir(a, b) {
