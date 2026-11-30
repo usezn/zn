@@ -173,7 +173,7 @@ It is not a sandbox:
 Nothing. The hooks and the scrubber run locally and make no network
 requests. zn-gate also has an optional cloud prompt analysis (`zn analyze`,
 enabled only with `ZN_CLOUD=1` and an API key, sending prompt text with
-secrets redacted first); the plugin's hooks never use it. Before version
+secrets redacted first); the plugin's hooks send nothing unless you also set `hooks.cloudCheckToolOutput` to `true` in your own `~/.zn/config.json` after `zn-gate connect` (off by default). Before version
 1.14.0 the plugin also started a `zn-gate` MCP server, which used an optional
 API key setting for that analysis; that server and the setting are gone, and
 Claude Code may keep a key you entered with its own credentials: remove it

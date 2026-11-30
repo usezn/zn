@@ -161,7 +161,9 @@ async function connect(args, io) {
     + 'Right now zn-gate runs entirely on your computer and sends nothing.\n'
     + 'Connecting turns on an extra check: when you or your agent use the\n'
     + 'analyze_prompt tool, the text (with secrets hidden first) is also checked by\n'
-    + 'usezn.com. Hooks and file/secret protection stay local and never use it.\n'
+    + 'usezn.com. Hooks and file/secret protection stay local. They send nothing\n'
+    + 'unless you also turn on hooks.cloudCheckToolOutput in ~/.zn/config.json\n'
+    + '(off by default; Claude Code only).\n'
     + 'The key is kept in ' + STORE_WORDS[store] + ', never in a plain file.\n\n');
   if (!(await c.tty.confirm('Continue?', c.ttyIo))) {
     c.out('Nothing changed. zn-gate stays fully local.\n');

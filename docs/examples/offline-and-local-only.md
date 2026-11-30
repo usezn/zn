@@ -4,7 +4,7 @@ A short walk-through of how to use zn-gate with no network and with the optional
 
 ## The default: nothing leaves your machine
 
-zn-gate works fully on your computer, needs no account and sends nothing. The cloud check is optional and is off unless you turn it on with `ZN_CLOUD=1` or `zn-gate connect`. Hooks, file and secret protection, the shield and every other command stay local and never use it. Only `analyze` and `analyze_prompt` can use it.
+zn-gate works fully on your computer, needs no account and sends nothing. The cloud check is optional and is off unless you turn it on with `ZN_CLOUD=1` or `zn-gate connect`. Hooks, file and secret protection, the shield and every other command stay local. One exception is off by default: after `zn-gate connect`, with `hooks.cloudCheckToolOutput: true` in your own `~/.zn/config.json`, the Claude Code hook sends a capped sample of tool output. Only `analyze` and `analyze_prompt` can use it.
 
 The self-test never uses the network:
 
