@@ -12,11 +12,11 @@ Install the Node.js dependencies once with `cd packages/zn-gate` and `npm ci --i
 
 1. **Add a detection rule with a benign counter-test.** Files: `packages/zn-gate/lib/rules.js`, its Python twin `packages/zn-gate-py/src/zn_gate/rules.py`, and a rule test file such as `packages/zn-gate/test/rules_ignore.test.js`. Test: `cd packages/zn-gate` and `node --test test/rules_ignore.test.js`. Good PR: a rule ID that follows [Adding New Rules](#adding-new-rules), an ordinary sentence that must stay allowed next to the attack that must be blocked, and the version bump and snapshot update described in [Changing a rule](#changing-a-rule).
 
-2. **Add an editor or agent setup page.** Files: a new `docs/editors/<name>.md` (copy the layout of `docs/editors/zed.md`) and a row in the table in `docs/editors/README.md`. Test: `.github/markdownlint/node_modules/.bin/markdownlint-cli2` (install it once with `npm ci --prefix .github/markdownlint --ignore-scripts`). Good PR: setup steps a beginner can follow, and a "Tested by us" entry that says exactly what you ran. Write "Not yet verified" if you did not run it.
+2. **Add an editor or agent setup page.** Files: a new `docs/editors/<name>.md` (copy the layout of `docs/editors/zed.md`) and a row in the table in `docs/editors/README.md`. Test: `tools/ci/markdownlint/node_modules/.bin/markdownlint-cli2` (install it once with `npm ci --prefix tools/ci/markdownlint --ignore-scripts`). Good PR: setup steps a beginner can follow, and a "Tested by us" entry that says exactly what you ran. Write "Not yet verified" if you did not run it.
 
 3. **Add an example for another agent framework.** Files: a new `examples/<framework>-agent/` folder with `agent_guard.py`, a `requirements.txt` that pins one `zn-gate==` release, and a `README.md`. Start from `examples/haystack-agent/`. Test: `python3 .github/scripts/examples-smoke.py run --only <framework>-agent`. Good PR: the example's README shows the output it really prints, and the smoke run passes.
 
-4. **Fix a docs page.** Files: any page under `docs/` (for example `docs/first-5-minutes.md`) or a package README. Test: `.github/markdownlint/node_modules/.bin/markdownlint-cli2`. Good PR: one fix per change, with a short note on what was wrong. Any command you change has been run by you.
+4. **Fix a docs page.** Files: any page under `docs/` (for example `docs/first-5-minutes.md`) or a package README. Test: `tools/ci/markdownlint/node_modules/.bin/markdownlint-cli2`. Good PR: one fix per change, with a short note on what was wrong. Any command you change has been run by you.
 
 5. **Add a Windows check.** Files: `packages/zn-gate/test/hook_dir_windows.test.js`, whose Windows-only cases are skipped on other systems. Test, in Windows PowerShell: `cd packages/zn-gate` and `node --test test/hook_dir_windows.test.js`. On other systems the same command passes and the Windows cases are skipped. Good PR: a case that fails before your fix and passes after it on Windows, with the output of that run in the pull request.
 
@@ -123,10 +123,10 @@ CI skips the Node.js, Python, leak bench, scrubber and package checks (they repo
 ### Lint commands
 
 ```bash
-cd .github/eslint
+cd tools/ci/eslint
 npm ci --ignore-scripts
-cd ../../packages/zn-gate
-../../.github/eslint/node_modules/.bin/eslint -c ../../.github/eslint/eslint.config.mjs --max-warnings 0 .
+cd ../../../packages/zn-gate
+../../tools/ci/eslint/node_modules/.bin/eslint -c ../../tools/ci/eslint/eslint.config.mjs --max-warnings 0 .
 cd ../zn-gate-py
 python -m pip install --require-hashes -r ../../.github/ci-test-requirements.txt
 python -m ruff check .
@@ -156,8 +156,8 @@ If your pull request changes a page under `docs/`, a README or `changelog.d/READ
 2. Markdown lint, with the settings in `.markdownlint.jsonc` and `.markdownlint-cli2.jsonc`. From the repository root, install the pinned tool once, then run it:
 
    ```bash
-   npm ci --prefix .github/markdownlint --ignore-scripts
-   .github/markdownlint/node_modules/.bin/markdownlint-cli2
+   npm ci --prefix tools/ci/markdownlint --ignore-scripts
+   tools/ci/markdownlint/node_modules/.bin/markdownlint-cli2
    ```
 
 3. Link check with [lychee](https://github.com/lycheeverse/lychee) (the workflow pins `lychee-v0.24.2`; install it yourself). The offline run checks relative links and anchors, and fails when one is broken:
@@ -220,7 +220,7 @@ A short list for a pull request that changes only documentation: a page under `d
 
 - [ ] Every command you wrote or changed ran on your machine, and every link and anchor points to something that exists.
 - [ ] The docs tests pass: `node --test packages/zn-gate/test/docs_*.test.js packages/zn-gate/test/docs-env-vars.test.js packages/zn-gate/test/install_docs_match.test.js`. They need no install.
-- [ ] Markdown lint passes: `.github/markdownlint/node_modules/.bin/markdownlint-cli2`, after `npm ci --prefix .github/markdownlint --ignore-scripts` the first time.
+- [ ] Markdown lint passes: `tools/ci/markdownlint/node_modules/.bin/markdownlint-cli2`, after `npm ci --prefix tools/ci/markdownlint --ignore-scripts` the first time.
 - [ ] No two pages under `docs/` share a first-level title: `node .github/scripts/check-docs-titles.mjs`.
 - [ ] Every command in `docs/examples/` is one that `docs/cli.md` documents: `node .github/scripts/check-docs-examples-commands.mjs`.
 - [ ] If you touched a version number, a count, the list of agents, the license or the install command, the facts still agree everywhere: `node .github/scripts/check-public-facts.mjs`.

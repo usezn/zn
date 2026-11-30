@@ -412,7 +412,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-  # One job for the linters: eslint on zn-gate (rules in .github/eslint), ruff and mypy on the Python
+  # One job for the linters: eslint on zn-gate (rules in tools/ci/eslint), ruff and mypy on the Python
   # package (rules in packages/zn-gate-py/pyproject.toml). Each one blocks the run, and each runs even
   # when an earlier one failed, so one run reports all of them.
   lint:
@@ -445,12 +445,12 @@ jobs:
       - name: Install the eslint tooling
         id: eslint-tools
         if: steps.scope.outputs.run == 'true'
-        working-directory: .github/eslint
+        working-directory: tools/ci/eslint
         run: npm ci --ignore-scripts
       - name: eslint
         if: ${{ !cancelled() && steps.scope.outputs.run == 'true' && steps.eslint-tools.outcome == 'success' }}
         working-directory: packages/zn-gate
-        run: ../../.github/eslint/node_modules/.bin/eslint -c ../../.github/eslint/eslint.config.mjs --max-warnings 0 .
+        run: ../../tools/ci/eslint/node_modules/.bin/eslint -c ../../tools/ci/eslint/eslint.config.mjs --max-warnings 0 .
       - name: Set up Python
         id: python
         if: ${{ !cancelled() && steps.scope.outputs.run == 'true' }}

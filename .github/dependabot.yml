@@ -22,7 +22,7 @@ updates:
 
 
   - package-ecosystem: npm
-    directory: "/.github/markdownlint"
+    directory: "/tools/ci/markdownlint"
     target-branch: next
     schedule:
       interval: weekly
@@ -60,7 +60,7 @@ updates:
         update-types: [minor, patch]
 
   - package-ecosystem: npm
-    directory: "/.github/sbom-tools"
+    directory: "/tools/ci/sbom-tools"
     target-branch: next
     schedule:
       interval: weekly
@@ -128,7 +128,7 @@ updates:
     open-pull-requests-limit: 2
 
   - package-ecosystem: npm
-    directory: "/.github/eslint"
+    directory: "/tools/ci/eslint"
     target-branch: next
     schedule:
       interval: weekly

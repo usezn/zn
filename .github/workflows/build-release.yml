@@ -222,7 +222,9 @@ jobs:
         with:
           ref: ${{ github.sha }}
           path: .release-tools
-          sparse-checkout: .github
+          sparse-checkout: |
+            .github
+            tools/ci/sbom-tools
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -341,7 +343,7 @@ jobs:
             --require-hashes -r .release-tools/.github/sbom-requirements.txt
           # The npm tool comes from a committed lockfile with integrity hashes, and runs no install scripts.
           mkdir -p "$RUNNER_TEMP/sbom-npm"
-          cp .release-tools/.github/sbom-tools/package.json .release-tools/.github/sbom-tools/package-lock.json "$RUNNER_TEMP/sbom-npm/"
+          cp .release-tools/tools/ci/sbom-tools/package.json .release-tools/tools/ci/sbom-tools/package-lock.json "$RUNNER_TEMP/sbom-npm/"
           npm ci --ignore-scripts --prefix "$RUNNER_TEMP/sbom-npm"
       - name: Write the CycloneDX SBOMs
         env:

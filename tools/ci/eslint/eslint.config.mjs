@@ -2,7 +2,7 @@ import js from '@eslint/js';
 import globals from 'globals';
 
 // Lint config for packages/zn-gate (CommonJS, Node.js 18 or later).
-// Run from .github/eslint: npx eslint --no-warn-ignored -c eslint.config.mjs ../../packages/zn-gate
+// Run from tools/ci/eslint: npx eslint --no-warn-ignored -c eslint.config.mjs ../../../packages/zn-gate
 export default [
   { ignores: ['**/node_modules/**'] },
   js.configs.recommended,
