@@ -420,8 +420,20 @@ impl Default for AuditConfig {
     }
 }
 
-fn settings_marker_path() -> Option<PathBuf> {
-    ZnConfig::settings_marker_dir().map(|d| d.join("last-settings-file"))
+/// Folder that holds one marker per project, inside the user's `.zn` folder.
+fn settings_marker_root() -> Option<PathBuf> {
+    ZnConfig::settings_marker_dir().map(|d| d.join("last-settings"))
+}
+
+/// The marker for one project: a file named by a hash of the project folder, so two
+/// projects with different settings never read each other's marker.
+fn settings_marker_for(root: &Path, project_dir: &Path) -> PathBuf {
+    use sha2::{Digest, Sha256};
+    let canonical = project_dir
+        .canonicalize()
+        .unwrap_or_else(|_| project_dir.to_path_buf());
+    let digest = Sha256::digest(canonical.to_string_lossy().as_bytes());
+    root.join(hex::encode(&digest[..16]))
 }
 
 fn default_db_path() -> String {
@@ -923,11 +935,12 @@ impl ZnConfig {
     }
 
     /// Settings loading for `zn start`. Like `load_with_notices`, and it also
-    /// remembers which settings file was used. When no file is found this time
-    /// but an earlier run used one, it refuses to start on built-in defaults
-    /// (they are weaker than the lost file) unless `ZN_ALLOW_DEFAULT_SETTINGS=1`.
+    /// remembers, per project folder, which settings file was used. When no file is
+    /// found this time but an earlier run in the same folder used one, it refuses to
+    /// start on built-in defaults (they are weaker than the lost file) unless
+    /// `ZN_ALLOW_DEFAULT_SETTINGS=1`.
     pub fn load_for_start(path: Option<&Path>) -> Result<(Self, Vec<String>)> {
-        let marker = settings_marker_path();
+        let marker = settings_marker_root();
         let allow = std::env::var("ZN_ALLOW_DEFAULT_SETTINGS")
             .map(|v| v.trim() == "1")
             .unwrap_or(false);
@@ -937,10 +950,12 @@ impl ZnConfig {
     fn load_for_start_with(
         path: Option<&Path>,
         search_dir: &Path,
-        marker: Option<&Path>,
+        marker_root: Option<&Path>,
         allow_defaults: bool,
     ) -> Result<(Self, Vec<String>)> {
         let (config, mut notices, used) = Self::load_inner(path, search_dir)?;
+        let marker = marker_root.map(|root| settings_marker_for(root, search_dir));
+        let marker = marker.as_deref();
         match used {
             Some(file) => {
                 if let Some(marker) = marker {
@@ -961,11 +976,11 @@ impl ZnConfig {
                     let previous = crate::user_errors::plain_text(&previous);
                     if !allow_defaults {
                         return Err(anyhow!(
-                            "zn did not start: no settings file was found, but an earlier run used {previous}. Starting on built-in defaults could drop your security settings. Start zn from the folder that holds the file, pass it with --config, or set ZN_ALLOW_DEFAULT_SETTINGS=1 to start on defaults on purpose."
+                            "zn did not start: the settings file {previous} used by the last run in this folder is missing, and no other settings file was found here. Starting on built-in defaults could drop your security settings. Start zn from the folder that holds the file, pass it with --config, or set ZN_ALLOW_DEFAULT_SETTINGS=1 to start on defaults on purpose."
                         ));
                     }
                     notices.push(format!(
-                        "ZN_ALLOW_DEFAULT_SETTINGS=1 is set: starting on built-in defaults although an earlier run used {previous}."
+                        "ZN_ALLOW_DEFAULT_SETTINGS=1 is set: starting on built-in defaults although the last run in this folder used {previous}."
                     ));
                 }
             }
@@ -2317,7 +2332,7 @@ mod kms_type_tests {
         let _env = crate::test_support::env_lock();
         let dir = tempfile::tempdir().expect("temp dir");
         let state = tempfile::tempdir().expect("state dir");
-        let marker = state.path().join(".zn").join("last-settings-file");
+        let marker = state.path().join(".zn").join("last-settings");
         let (_, notices) =
             ZnConfig::load_for_start_with(None, dir.path(), Some(&marker), false).expect("starts");
         assert!(
@@ -2333,10 +2348,13 @@ mod kms_type_tests {
         let _env = crate::test_support::env_lock();
         let dir = tempfile::tempdir().expect("temp dir");
         let state = tempfile::tempdir().expect("state dir");
-        let marker = state.path().join(".zn").join("last-settings-file");
+        let marker = state.path().join(".zn").join("last-settings");
         std::fs::write(dir.path().join("zn.json"), "{}").expect("write settings");
         ZnConfig::load_for_start_with(None, dir.path(), Some(&marker), false).expect("first run");
-        assert!(marker.exists(), "the run must leave a marker");
+        assert!(
+            settings_marker_for(&marker, dir.path()).exists(),
+            "the run must leave a marker"
+        );
 
         std::fs::remove_file(dir.path().join("zn.json")).expect("delete settings");
         let err = ZnConfig::load_for_start_with(None, dir.path(), Some(&marker), false)
@@ -2356,13 +2374,51 @@ mod kms_type_tests {
     }
 
     #[test]
+    fn settings_markers_are_kept_per_project() {
+        let _env = crate::test_support::env_lock();
+        let one = tempfile::tempdir().expect("project one");
+        let two = tempfile::tempdir().expect("project two");
+        let state = tempfile::tempdir().expect("state dir");
+        let marker = state.path().join(".zn").join("last-settings");
+        std::fs::write(one.path().join("zn.json"), "{}").expect("settings one");
+        std::fs::write(two.path().join("zn.json"), "{}").expect("settings two");
+        ZnConfig::load_for_start_with(None, one.path(), Some(&marker), false).expect("one starts");
+        ZnConfig::load_for_start_with(None, two.path(), Some(&marker), false).expect("two starts");
+        assert_ne!(
+            settings_marker_for(&marker, one.path()),
+            settings_marker_for(&marker, two.path())
+        );
+
+        // Losing the file of project one refuses only project one.
+        std::fs::remove_file(one.path().join("zn.json")).expect("delete one");
+        let msg = ZnConfig::load_for_start_with(None, one.path(), Some(&marker), false)
+            .expect_err("one must refuse")
+            .to_string();
+        assert!(
+            msg.contains("zn.json") && msg.contains("ZN_ALLOW_DEFAULT_SETTINGS=1"),
+            "{msg}"
+        );
+        ZnConfig::load_for_start_with(None, two.path(), Some(&marker), false)
+            .expect("two is unaffected");
+
+        // A project that never had a settings file is not blocked by the others.
+        let three = tempfile::tempdir().expect("project three");
+        ZnConfig::load_for_start_with(None, three.path(), Some(&marker), false)
+            .expect("three starts on defaults");
+
+        // The override works for the refused project only when asked for.
+        ZnConfig::load_for_start_with(None, one.path(), Some(&marker), true)
+            .expect("one allowed on defaults");
+    }
+
+    #[test]
     fn an_unwritable_marker_does_not_stop_the_start() {
         let _env = crate::test_support::env_lock();
         let dir = tempfile::tempdir().expect("temp dir");
         std::fs::write(dir.path().join("zn.json"), "{}").expect("write settings");
         let blocker = dir.path().join("file");
         std::fs::write(&blocker, "x").expect("blocker");
-        let marker = blocker.join("sub").join("m");
+        let marker = blocker.join("sub");
         ZnConfig::load_for_start_with(None, dir.path(), Some(&marker), false).expect("starts");
     }
 }
