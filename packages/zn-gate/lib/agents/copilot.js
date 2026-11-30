@@ -67,6 +67,7 @@ const fs = require('fs');
 const { fileURLToPath } = require('url');
 const os = require('os');
 const path = require('path');
+const { outsideRel } = require('../path-outside');
 const cfg = require('./config-file');
 const launcher = require('./launcher');
 const { shQuote } = require('../shell-quote');
@@ -286,7 +287,7 @@ function insideFolder(dir, workspace) {
     }
   };
   const rel = path.relative(real(workspace), real(dir));
-  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+  return rel === '' || (!outsideRel(rel));
 }
 
 /** Every line of a task variant: the built lines, run in the task's folder (cd) and, for a custom shell, as launched. */

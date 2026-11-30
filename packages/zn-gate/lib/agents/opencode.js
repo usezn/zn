@@ -40,6 +40,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { outsideRel } = require('../path-outside');
 const { whichSync } = require('../broker/markers');
 const { askAsDeny, isPlainAsk } = require('./ask-deny');
 const { writeFileAtomic } = require('../broker/files');
@@ -98,7 +99,7 @@ function mcpSafeName(s) { return String(s).replace(/[^A-Za-z0-9_-]/g, '_'); }
 function insideProject(root, file) {
   const start = path.resolve(root);
   // Outside means the parent segment itself (".." or "../..."): a folder named "..secrets" is inside.
-  const within = (d, f) => { const rel = path.relative(d, f); return rel === '' || (rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel)); };
+  const within = (d, f) => { const rel = path.relative(d, f); return rel === '' || !outsideRel(rel); };
   const real = (p) => { try { return fs.realpathSync(p); } catch (_) { return path.resolve(p); } };
   let top = start;
   for (let dir = start; ; dir = path.dirname(dir)) {

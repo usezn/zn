@@ -38,6 +38,7 @@ require('../lib/warnings').installX25519WarningFilter();
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { outsideRel } = require('../lib/path-outside');
 const { startMcpServer } = require('../lib/mcp');
 const { startMcpShield } = require('../lib/shield');
 const { configureEnvironments } = require('../lib/init');
@@ -533,7 +534,7 @@ function homeMcpFiles() {
   return candidates.filter((f) => {
     try {
       const rel = path.relative(realHome, fs.realpathSync(f));
-      if (rel.startsWith('..') || path.isAbsolute(rel)) return false;
+      if (outsideRel(rel)) return false;
       return fs.statSync(f).isFile();
     } catch (e) { return false; }
   });
@@ -546,7 +547,7 @@ function displayPathOf(filePath, homeFiles) {
     let realHome = os.homedir();
     try { realHome = fs.realpathSync(realHome); } catch (e) { /* keep it */ }
     const fromHome = path.relative(realHome, realFolderOf(filePath));
-    if (!fromHome.startsWith('..') && !path.isAbsolute(fromHome)) return '~/' + fromHome.split(path.sep).join('/');
+    if (!outsideRel(fromHome)) return '~/' + fromHome.split(path.sep).join('/');
   }
   return relativeToCwd(filePath);
 }
