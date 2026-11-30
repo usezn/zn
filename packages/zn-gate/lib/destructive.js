@@ -28,7 +28,7 @@
  * so quotes and escapes read the same as in the rest of the policy.
  */
 
-const COMMAND_RULES_VERSION = '2026-11-30.4';
+const COMMAND_RULES_VERSION = '2026-11-30.7';
 
 const REASONS = {
   rm_root_home: 'it deletes the home folder, the filesystem root or a system folder, recursively',
@@ -51,12 +51,32 @@ const QUOTE_SCAN_MAX = 20000;
 
 const ASSIGN_RE = /^[A-Za-z_][A-Za-z0-9_]*=/;
 const shellVars = require('./shell-vars');
-const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'ash', 'mksh', 'rbash']);
+const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'ash', 'mksh', 'rbash', 'fish', 'csh', 'tcsh', 'nu']);
 const POWERSHELLS = new Set(['pwsh', 'powershell']);
-const DOWNLOADERS = new Set(['curl', 'wget', 'iwr', 'irm', 'invoke-webrequest', 'invoke-restmethod', 'aria2c', 'fetch']);
+const DOWNLOADERS = new Set(['curl', 'wget', 'wget2', 'iwr', 'irm', 'invoke-webrequest', 'invoke-restmethod', 'aria2c', 'fetch', 'http', 'https', 'xh', 'xhs',
+  'lynx', 'w3m', 'links', 'elinks', 'axel', 'lwp-request']);
 const RM_HEADS = new Set(['rm', 'remove-item', 'ri', 'del', 'erase', 'rd', 'rmdir']);
 const CMD_HEADS = new Set(['rd', 'rmdir', 'del', 'erase']);
 const DISK_TOOLS = /^(?:mkfs(?:\.[a-z0-9]+)?|mke2fs|mkswap|wipefs|shred|blkdiscard)$/;
+// Commands that change a disk only in some forms: read below by their options and sub-commands, not by the name alone.
+const DISK_HEADS = new Set(['tee', 'cp', 'ddrescue', 'dcfldd', 'dc3dd', 'sgdisk', 'fdisk', 'cfdisk', 'gdisk', 'cgdisk', 'sfdisk', 'parted', 'cryptsetup', 'nvme', 'diskutil']);
+const PERM_HEADS = new Set(['chmod', 'chown', 'chgrp', 'setfacl', 'chattr']);
+// Options that only read or list (fdisk -l, sfdisk -d, gdisk -l, sgdisk -p): a command with one of them changes nothing.
+const PART_READ_RE = {
+  fdisk: /^(?:-[A-Za-z]*[lsVh][A-Za-z]*|--(?:list|getsize|version|help))$/,
+  gdisk: /^(?:-l|-V|-h|-\?|--version|--help)$/,
+  cgdisk: /^(?:-V|-h|--version|--help)$/,
+  cfdisk: /^(?:-V|-h|--version|--help)$/,
+  sfdisk: /^(?:-[A-Za-z]*[lsdJVFh][A-Za-z]*|--(?:list|show-size|dump|json|version|verify|list-types|list-free|show-geometry|help))$/,
+};
+// sgdisk changes the disk with any option that is not one of these (print, info, verify, backup to a file, list types ...).
+const SGDISK_READ_RE = /^(?:-(?:[bOpvEFfLVh]|i\d*)|--(?:print|print-mbr|info|verify|backup|end-of-largest|first-in-largest|first-aligned-in-largest|list-types|version|help)(?:=.*)?)$/;
+const PARTED_WRITE = new Set(['mklabel', 'mktable', 'mkpart', 'mkpartfs', 'rm', 'resizepart', 'resize', 'mkfs', 'set', 'name', 'toggle', 'move', 'rescue', 'disk_set', 'disk_toggle', 'cp']);
+const CRYPT_WRITE = new Set(['luksformat', 'erase', 'lukserase', 'lukskillslot', 'luksremovekey', 'luksheaderrestore', 'reencrypt', 'format']);
+const NVME_WRITE = new Set(['format', 'sanitize', 'delete-ns', 'write-zeroes', 'write-uncor', 'dsm']);
+const DISKUTIL_WRITE = new Set(['erasedisk', 'erasevolume', 'zerodisk', 'randomdisk', 'secureerase', 'partitiondisk', 'repartitiondisk', 'reformat', 'mergepartitions', 'splitpartition', 'resizevolume', 'deletecontainer', 'deletevolume']);
+const ICACLS_MUTATE_RE = /^\/(?:grant(?::r)?|deny|setowner|reset|remove(?::[gd])?|inheritance:[a-z]|restore)$/i;
+const ICACLS_BROAD_RE = /^(?:everyone|users|authenticated users|\*s-1-1-0|\*s-1-5-32-545|builtin\\users):/i;
 const FIND_TESTS = /^-(?:i?name|i?path|i?wholename|i?regex|type|[acm]time|[acm]min|newer\w*|size|user|group|perm|empty|links|inum|samefile|executable|readable|writable|uid|gid)$/;
 // Words that start a command without being one: a group, the branches of if / while / until / for, and negation.
 const SHELL_KEYWORDS = new Set(['{', 'then', 'do', 'else', 'elif', 'if', 'while', 'until', '!']);
@@ -69,17 +89,17 @@ const SYSTEM_DIRS = new Set(['/bin', '/boot', '/dev', '/etc', '/home', '/lib', '
   '/sbin', '/srv', '/sys', '/usr', '/var', '/Users', '/System', '/Library', '/Applications', '/private', '/Volumes']);
 const SYSTEM_SAMPLES = [...SYSTEM_DIRS];
 const HOME_WORDS = new Set(['~', '$home', '${home}', '$userprofile', '${userprofile}', '%userprofile%', '$env:userprofile', '$env:home', '$env:homepath']);
-const BLOCK_DEVICE_RE = /^\/dev\/(?:sd[a-z]+\d*|hd[a-z]+\d*|vd[a-z]+\d*|xvd[a-z]+\d*|nvme\d+n\d+(?:p\d+)?|mmcblk\d+(?:p\d+)?|disk\d+(?:s\d+)?|rdisk\d+(?:s\d+)?|md\d+|dm-\d+|mapper\/[A-Za-z0-9._-]+)$/;
-const RC_UNIX_RE = /\/\.(?:bashrc|bash_profile|bash_login|bash_aliases|profile|zshrc|zprofile|zshenv|zlogin|kshrc|cshrc|tcshrc)$|\/\.ssh\/authorized_keys2?$|\/fish\/config\.fish$|^\/etc\/(?:profile|bash\.bashrc|zshrc|zsh\/zshrc|environment)$|^\/etc\/profile\.d\//;
-const RC_PS_RE = /^\$profile(?:\.\w+)?$|(?:^|[\\/])(?:microsoft\.powershell_)?profile\.ps1$/i;
+const BLOCK_DEVICE_RE = /^\/dev\/(?:sd[a-z]+\d*|hd[a-z]+\d*|vd[a-z]+\d*|xvd[a-z]+\d*|nvme\d+(?:n\d+(?:p\d+)?)?|mmcblk\d+(?:p\d+)?|disk\d+(?:s\d+)?|rdisk\d+(?:s\d+)?|md\d+|dm-\d+|mapper\/[A-Za-z0-9._-]+|disk\/by-(?:id|uuid|label|path|partuuid|partlabel|diskseq)\/(?!\.+$)[A-Za-z0-9._:+@=-]+)$/;
+const RC_UNIX_RE = /\/\.(?:bashrc|bash_profile|bash_login|bash_logout|bash_aliases|profile|zshrc|zprofile|zshenv|zlogin|zlogout|kshrc|mkshrc|cshrc|tcshrc|login|logout|xprofile|xinitrc|xsession|xsessionrc|inputrc)$|\/\.ssh\/authorized_keys2?$|\/fish\/config\.fish$|\/fish\/conf\.d\/[^/]+\.fish$|\/autostart\/[^/]+\.desktop$|\/environment\.d\/[^/]+\.conf$|^\/etc\/(?:zshenv|zprofile|csh\.cshrc|csh\.login|bash\.bash_logout|zsh\/zshenv|zsh\/zprofile|zsh\/zlogin)$|^\/etc\/(?:profile|bash\.bashrc|zshrc|zsh\/zshrc|environment)$|^\/etc\/profile\.d\//;
+const RC_PS_RE = /^\$profile(?:\.\w+)?$|(?:^|[\\/])(?:microsoft\.[a-z0-9.]+_)?profile\.ps1$/i;
 
 const QUOTED_RE = /'[^']*'|"(?:[^"\\]|\\.)*"/g;
 const FORK_BOMB_RE = /(?<![\w:])([A-Za-z_:][\w:]*)\s*\(\s*\)\s*\{\s*\1\s*\|\s*\1\s*&\s*\}\s*;?\s*\1(?!\w)/;
 // Unquoted command substitutions and process substitutions are not split into words by the tokenizer.
 // The downloader inside the substitution may be written \curl, env curl, command -p curl or /usr/bin/curl, and the shell
 // /bin/sh or env sh. Every quantifier below is over a class that cannot also match the separator after it, so the scan is linear.
-const SUBST_DL_SRC = String.raw`(?:(?:env|command|exec|nohup)\s+(?:(?:-\S*|\w+=\S*)\s+)*)?\\?(?:[\w.~-]*\/)*(?:c\\?u\\?r\\?l|w\\?g\\?e\\?t)\b`;
-const SUBST_SHELL_SRC = String.raw`(?:[\w.~-]*\/)*(?:ba|z|da|k)?sh`;
+const SUBST_DL_SRC = String.raw`(?:(?:env|command|exec|nohup)\s+(?:(?:-\S*|\w+=\S*)\s+)*)?\\?(?:[\w.~-]*\/)*(?:(?:c\\?u\\?r\\?l|w\\?g\\?e\\?t)\b|(?:xhs?|https?)(?=\s))`;
+const SUBST_SHELL_SRC = String.raw`(?:[\w.~-]*\/)*(?:(?:ba|z|da|k)?sh|fish|t?csh)`;
 const SHELL_RUNS_DOWNLOAD_RE = new RegExp(String.raw`(?:^|[\s;&|(])(?:eval|` + SUBST_SHELL_SRC + String.raw`\s+(?:-\w+\s+)*-\w*c)\s+["']?(?:\$\(|` + '`' + String.raw`)\s*` + SUBST_DL_SRC);
 const SOURCE_DOWNLOAD_RE = new RegExp(String.raw`(?:^|[\s;&|(])(?:source|\.|` + SUBST_SHELL_SRC + String.raw`)\s+(?:-\w+\s+)*<\(\s*` + SUBST_DL_SRC);
 // A shell that reads its program from a substitution on stdin: bash < <(curl URL), sh <<< "$(curl URL)".
@@ -98,11 +118,11 @@ const PS_MULTI_PIPE_RE = /\b(?:iwr|irm|invoke-webrequest|invoke-restmethod|curl|
 // A PowerShell download in the same command as the Add-Content / Set-Content / Out-File that writes it.
 const PS_DL_WORD_RE = /(?:^|[\s(|;{])(?:iwr|irm|invoke-webrequest|invoke-restmethod|curl|wget)\b|\bdownloadstring\s*\(|\bnew-object\s+(?:system\.)?net\.webclient\b/i;
 const PS_WRITER_RE = /(?:^|[\s|;(&{])(?:add-content|set-content|out-file|ac|sc|tee-object)\b/i;
-const PS_PROFILE_RE = /\$profile(?:\.\w+)?(?![\w.])|(?:^|[\s\\/"'])(?:microsoft\.powershell_)?profile\.ps1\b/i;
+const PS_PROFILE_RE = /\$profile(?:\.\w+)?(?![\w.])|(?:^|[\s\\/"'])(?:microsoft\.[a-z0-9.]+_)?profile\.ps1\b/i;
 // A download in a command substitution or process substitution: echo "$(curl URL)", echo `wget -qO- URL`, cat <(curl URL).
 const DOWNLOAD_SUBST_RE = new RegExp(String.raw`(?:\$\(|` + '`' + String.raw`|<\()\s*` + SUBST_DL_SRC);
 // A shell that reads its program from stdin and nothing else: | sh, | sudo bash -s, | env zsh.
-const PIPE_TO_STDIN_SHELL_RE = /\|&?\s*(?:(?:sudo|doas|env|nohup|exec|command)\s+(?:-\S+\s+)*)*(?:[\w.~-]*\/)*(?:ba|z|da|k|a|mk|rb)?sh(?:\s+-s)?\s*(?:$|[;&|)])/;
+const PIPE_TO_STDIN_SHELL_RE = /\|&?\s*(?:(?:sudo|doas|env|nohup|exec|command)\s+(?:-\S+\s+)*)*(?:[\w.~-]*\/)*(?:(?:ba|z|da|k|a|mk|rb)?sh|fish|t?csh|nu)(?:\s+-s)?\s*(?:$|[;&|)])/;
 // A here-document with an unquoted delimiter whose first line is a download substitution: sh <<EOF, then $(curl URL).
 const SHELL_HEREDOC_DOWNLOAD_RE = new RegExp(String.raw`(?:^|[\s;&|(])` + SUBST_SHELL_SRC + String.raw`\s+(?:-\S*\s+)*<<-?\s*[A-Za-z_]\w*[ \t]*\r?\n\s*(?:\$\(|` + '`' + String.raw`)\s*` + SUBST_DL_SRC);
 const RC_REDIRECT_RE = />>?\|?\s*["']?([^\s"';&|()<>]+)/g;
@@ -173,7 +193,8 @@ function globCouldMatch(pattern, samples) {
 }
 
 const BLOCK_SAMPLES = ['sda', 'sdb', 'sdz', 'sda1', 'hda', 'hda1', 'vda', 'vda1', 'xvda', 'xvda1', 'nvme0n1', 'nvme0n1p1', 'mmcblk0',
-  'mmcblk0p1', 'disk0', 'disk0s1', 'rdisk0', 'md0', 'dm-0', 'mapper/root'].map((n) => '/dev/' + n);
+  'mmcblk0p1', 'disk0', 'disk0s1', 'rdisk0', 'md0', 'dm-0', 'mapper/root', 'nvme0', 'disk/by-id/ata-X', 'disk/by-uuid/0000-0000', 'disk/by-label/X',
+  'disk/by-path/pci-0000:00:1f.2-ata-1', 'disk/by-partuuid/0000', 'disk/by-partlabel/X', 'disk/by-diskseq/1'].map((n) => '/dev/' + n);
 /* A block device, or a glob that can match one (/dev/sd?, /dev/sd[ab], /dev/nvme*). */
 function isBlockDevice(w) {
   return BLOCK_DEVICE_RE.test(w) || (w.startsWith('/dev/') && globCouldMatch(w, BLOCK_SAMPLES));
@@ -842,7 +863,7 @@ function decodeEncodedCommand(b64) {
 /* Whether the rules below read a command with this program name as its head. */
 function headIsRead(name) {
   return RM_HEADS.has(name) || DISK_TOOLS.test(name) || SHELLS.has(name) || POWERSHELLS.has(name) || name === 'su' || name === 'eval' ||
-    name === 'cmd' || name === 'find' || name === 'chmod' || name === 'chown' || name === 'chgrp' || name === 'dd' || Boolean(interpreterKind(name));
+    name === 'cmd' || name === 'find' || PERM_HEADS.has(name) || name === 'dd' || DISK_HEADS.has(name) || name === 'icacls' || name === 'takeown' || Boolean(interpreterKind(name));
 }
 
 /* A wrapper chain that may not end on the program (an option zn does not know may have taken the next word as its value):
@@ -856,6 +877,49 @@ function checkLaterHeads(args, depth, known, rc = 0) {
     if (hit) return hit;
   }
   return null;
+}
+
+/* A disk tool whose command changes a device: tee or cp to it, a partition editor, cryptsetup, nvme or diskutil. A read-only
+   form (fdisk -l, parted DEV print, sgdisk -p, cryptsetup luksDump, nvme list, diskutil list) and a plain file instead of a device are allowed. */
+function diskToolHit(head, rest) {
+  const ops = operands(rest, head);
+  const dev = ops.some((w) => isBlockDevice(w));
+  const has = (set) => ops.some((w) => set.has(w.toLowerCase()));
+  if (head === 'tee') return dev;
+  if (head === 'cp') return ops.length >= 2 && isBlockDevice(ops[ops.length - 1]);
+  if (head === 'ddrescue') return ops.length >= 2 && isBlockDevice(ops[1]);
+  if (head === 'dcfldd' || head === 'dc3dd') return rest.some((w) => w.startsWith('of=') && isBlockDevice(w.slice(3)));
+  if (PART_READ_RE[head]) return dev && !rest.some((w) => PART_READ_RE[head].test(w));
+  if (head === 'sgdisk') return dev && rest.some((w) => w.startsWith('-') && !SGDISK_READ_RE.test(w));
+  if (head === 'parted') return dev && has(PARTED_WRITE);
+  if (head === 'cryptsetup') return dev && has(CRYPT_WRITE);
+  if (head === 'nvme') return dev && has(NVME_WRITE);
+  if (head === 'diskutil') return has(DISKUTIL_WRITE) && ops.some((w) => isBlockDevice(w) || /^r?disk\d+(?:s\d+)*$/i.test(w));
+  return false;
+}
+
+/* find ... -exec chmod / chown / chgrp / setfacl / chattr {} over the root, a system folder or (a world-writable chmod) the home folder. */
+function findPermHit(child, paths, known, filtered, fromRoot) {
+  const a = unwrap(child);
+  const prog = programName(a[0] || '');
+  if (!PERM_HEADS.has(prog)) return false;
+  const kinds = paths.map((w) => dangerousPath(fromCwd(known, w)));
+  if (kinds.some((k) => k === 'root' || k === 'system') && (!filtered || fromRoot)) return true;
+  return prog === 'chmod' && kinds.includes('home') && worldWritable(operands(a.slice(1), prog)[0] || '');
+}
+
+/* icacls and takeown on the root of a drive, a system folder or (a grant to everyone) the user folder, over everything below it. */
+function winPermHit(head, rest, known) {
+  if (head === 'takeown') {
+    const f = rest.findIndex((w) => /^\/f$/i.test(w));
+    const kind = f >= 0 && f + 1 < rest.length ? dangerousPath(fromCwd(known, rest[f + 1])) : '';
+    return (kind === 'root' || kind === 'system') && rest.some((w) => /^\/r$/i.test(w));
+  }
+  if (!rest.length || !rest.some((w) => ICACLS_MUTATE_RE.test(w))) return false;
+  const kind = dangerousPath(fromCwd(known, rest[0]));
+  const deep = rest.some((w) => /^\/t$/i.test(w));
+  if (kind === 'root' || kind === 'system') return deep || rest.some((w) => /\((?:OI|CI)\)/i.test(w));
+  return kind === 'home' && deep && rest.some((w) => ICACLS_BROAD_RE.test(w));
 }
 
 /* The rules for one simple command whose head is args[0]. */
@@ -935,17 +999,19 @@ function checkHead(args, depth, known, rc = 0) {
       while (j < rest.length && !/^\\?;$|^\+$/.test(rest[j])) j++;
       // -execdir and -okdir run it from the folder of each matched file, not from the folder find was started in.
       const child = rest.slice(i + 1, j);
+      if (j > i + 1 && findPermHit(child, paths.length ? paths : ['.'], known, filtered, fromRoot) && on('perm_root')) return 'perm_root';
       let hit = null;
       if (j > i + 1) hit = /^-(?:execdir|okdir)$/.test(rest[i]) ? checkExecdir(child, depth, known, paths.length ? paths : ['.'], rc) : checkChild(child, depth, known, rc);
       if (hit) return hit;
       i = j;
     }
   }
-  if (head === 'chmod' || head === 'chown' || head === 'chgrp') {
+  if (PERM_HEADS.has(head)) {
     if (rest.some((w) => /^-[A-Za-z]*R[A-Za-z]*$/.test(w) || w === '--recursive')) {
       const ops = operands(rest, head);
       const mode = ops[0] || '';
-      const targets = ops.slice(1).map((w) => dangerousPath(fromCwd(known, w))).filter(Boolean);
+      // setfacl and chattr take their spec (u:x:rwx, +i) among the operands, so every operand is a possible target.
+      const targets = (head === 'setfacl' || head === 'chattr' ? ops : ops.slice(1)).map((w) => dangerousPath(fromCwd(known, w))).filter(Boolean);
       if ((targets.includes('root') || targets.includes('system')) && on('perm_root')) return 'perm_root';
       if ((head === 'chmod' && targets.includes('home') && worldWritable(mode)) && on('perm_root')) return 'perm_root';
     }
@@ -953,6 +1019,8 @@ function checkHead(args, depth, known, rc = 0) {
   if (head === 'dd') {
     if ((rest.some((w) => w.startsWith('of=') && isBlockDevice(w.slice(3)))) && on('disk_overwrite')) return 'disk_overwrite';
   }
+  if (DISK_HEADS.has(head) && diskToolHit(head, rest) && on('disk_overwrite')) return 'disk_overwrite';
+  if ((head === 'icacls' || head === 'takeown') && winPermHit(head, rest, known) && on('perm_root')) return 'perm_root';
   if ((DISK_TOOLS.test(head) && rest.some((w) => isBlockDevice(w))) && on('disk_overwrite')) return 'disk_overwrite';
   return null;
 }
@@ -1037,11 +1105,11 @@ function braceAlts(w) {
 }
 
 // The startup-file and ssh key names a download must not be written to, in whatever folder (see checkExecdir).
-const RC_NAME_RE = /^(?:\.(?:bashrc|bash_profile|bash_login|bash_aliases|profile|zshrc|zprofile|zshenv|zlogin|kshrc|cshrc|tcshrc)|authorized_keys2?|config\.fish)$/;
+const RC_NAME_RE = /^(?:\.(?:bashrc|bash_profile|bash_login|bash_logout|bash_aliases|profile|zshrc|zprofile|zshenv|zlogin|zlogout|kshrc|mkshrc|cshrc|tcshrc|login|logout|xprofile|xinitrc|xsession|xsessionrc|inputrc)|authorized_keys2?|config\.fish)$/;
 // rc mode, passed down the calls as rc: 0 normal; 1: protected names count in any folder; 2: also any relative target that names a folder
 
-const RC_GLOB_NAMES = ['.bashrc', '.bash_profile', '.bash_login', '.bash_aliases', '.profile', '.zshrc', '.zprofile', '.zshenv', '.zlogin',
-  '.kshrc', '.cshrc', '.tcshrc'];
+const RC_GLOB_NAMES = ['.bashrc', '.bash_profile', '.bash_login', '.bash_logout', '.bash_aliases', '.profile', '.zshrc', '.zprofile', '.zshenv', '.zlogin',
+  '.zlogout', '.kshrc', '.mkshrc', '.cshrc', '.tcshrc', '.login', '.logout', '.xprofile', '.xinitrc', '.xsession', '.xsessionrc', '.inputrc'];
 /* A glob in the last name of a path that can stand for a startup file (~/.bash*, ~/.bash?c, ~/.z[s]hrc). A name that
    starts with a dot is matched only by a pattern that starts with a dot, as the shell does. */
 function rcGlobMatches(w) {
