@@ -117,6 +117,17 @@ class LocalOnlyTruthyValuesTest(unittest.TestCase):
         self.assertEqual(len(cm.output), 1)
         self.assertIn("ZN_LOCAL_ONLY", cm.output[0])
 
+    def test_warning_never_echoes_the_raw_value(self):
+        from zn_gate import client
+        client._LOCAL_ONLY_WARNED.clear()
+        secret = "sk-test-" + "example-0000"
+        with self._env(secret):
+            with self.assertLogs("zn_gate", level="WARNING") as cm:
+                self.assertFalse(is_cloud_enabled())
+        self.assertNotIn("sk-test", cm.output[0])
+        self.assertNotIn("example-0000", cm.output[0])
+        self.assertIn("ZN_LOCAL_ONLY", cm.output[0])
+
 
 if __name__ == "__main__":
     unittest.main()

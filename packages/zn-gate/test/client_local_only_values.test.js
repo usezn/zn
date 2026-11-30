@@ -42,3 +42,16 @@ test('ZN_LOCAL_ONLY: an unrecognised value is said once on stderr and treated as
   assert.equal(writes.length, 1);
   assert.match(writes[0], /ZN_LOCAL_ONLY/);
 });
+
+test('ZN_LOCAL_ONLY: the warning never echoes the raw value', (t) => {
+  const writes = [];
+  t.mock.method(process.stderr, 'write', (s) => { writes.push(String(s)); return true; });
+  _warned.clear();
+  const secret = 'sk-test-' + 'example-0000\n\u001b[31m';
+  withEnv(secret, () => assert.equal(localOnlyEnv(), true));
+  assert.equal(writes.length, 1);
+  assert.ok(!writes[0].includes('sk-test'));
+  assert.ok(!writes[0].includes('example-0000'));
+  assert.ok(!writes[0].includes('\u001b'));
+  assert.match(writes[0], /ZN_LOCAL_ONLY/);
+});

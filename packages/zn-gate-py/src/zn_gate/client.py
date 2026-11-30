@@ -159,7 +159,7 @@ def resolve_endpoint(options: Optional[Dict[str, Any]] = None) -> str:
     return DEFAULT_ENDPOINT
 
 
-_LOCAL_ONLY_WARNED: set = set()
+_LOCAL_ONLY_WARNED: "set[str]" = set()
 
 
 def local_only_env() -> bool:
@@ -178,8 +178,8 @@ def local_only_env() -> bool:
         _LOCAL_ONLY_WARNED.add(raw)
         import logging
         logging.getLogger("zn_gate").warning(
-            "zn_gate: ZN_LOCAL_ONLY is set to %r, which is not understood (use 1, true, yes or on), "
-            "so it is treated as on: nothing leaves this machine", raw[:20])
+            "zn_gate: ZN_LOCAL_ONLY is set to a value that is not understood (use 1, true, yes or on), "
+            "so it is treated as on: nothing leaves this machine")
     return True
 
 
