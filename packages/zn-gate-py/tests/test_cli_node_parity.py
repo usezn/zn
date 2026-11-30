@@ -59,3 +59,17 @@ def test_analyze_without_text_exits_1_in_both(tmp_path):
     node, py = _node("analyze"), _py("analyze")
     assert node.returncode == py.returncode == 1
     assert "Error" in py.stderr
+
+
+def test_scan_no_fail_exits_0_in_both(tmp_path):
+    (tmp_path / "notes.md").write_text("AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE\n", encoding="utf-8")
+    plain_node, plain_py = _node("scan", str(tmp_path)), _py("scan", str(tmp_path))
+    assert plain_node.returncode == plain_py.returncode == 1
+    node, py = _node("scan", str(tmp_path), "--no-fail"), _py("scan", str(tmp_path), "--no-fail")
+    assert node.returncode == py.returncode == 0
+
+
+def test_scan_no_fail_keeps_exit_1_for_a_missing_path(tmp_path):
+    missing = str(tmp_path / "nope")
+    assert _node("scan", missing, "--no-fail").returncode == 1
+    assert _py("scan", missing, "--no-fail").returncode == 1

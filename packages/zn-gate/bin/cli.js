@@ -369,6 +369,7 @@ OPTIONS:
   --all, --code       Include source code files in security scan
   --include <exts>    Custom extensions to scan (e.g. .rst,.xml)
   --allow-partial     scan: exit 0 even when some files or folders were not read
+  --no-fail           scan: exit 0 even when findings were reported or files were not read
                       (they are still listed). Reading no file at all stays an error (exit 3)
   --exclude <dirs>    Additional directories to exclude (e.g. fixtures,legacy)
   --include-home      Also check your own MCP configs (Claude Desktop, Claude Code, Cursor, Codex,
@@ -828,6 +829,8 @@ Files   : ${files.length} file(s) queued for audit\n
   const incomplete = files.skipped.length + unreadDirs > 0;
   const incompleteNote = `${files.skipped.length} file(s) and ${unreadDirs} folder(s) were not read`;
   const coverageExit = () => {
+    // --no-fail reports everything above but always exits 0, as in the Python package.
+    if (options.noFail) return 0;
     if (totalFindings > 0) return 1;
     if (files.length - notRead === 0) return 3;
     if (incomplete && !options.allowPartial) return 3;
@@ -1103,8 +1106,8 @@ const CLOUD_FLAG_OPTIONS = ['--local-only', '--verbose'];
 const COMMAND_OPTIONS = {
   scan: {
     value: ['--format', '--include', '--exclude', '--package', ...CLOUD_VALUE_OPTIONS],
-    flag: ['--code', '--all', '--allow-partial', '--include-home', ...CLOUD_FLAG_OPTIONS],
-    listed: ['--format', '--include', '--exclude', '--code', '--all', '--allow-partial', '--include-home', '--package'],
+    flag: ['--code', '--all', '--allow-partial', '--no-fail', '--include-home', ...CLOUD_FLAG_OPTIONS],
+    listed: ['--format', '--include', '--exclude', '--code', '--all', '--allow-partial', '--no-fail', '--include-home', '--package'],
   },
   analyze: {
     value: CLOUD_VALUE_OPTIONS,
@@ -1370,6 +1373,7 @@ async function main() {
     includeCode: args.includes('--code') || args.includes('--all'),
     includeHome: args.includes('--include-home'),
     allowPartial: args.includes('--allow-partial'),
+    noFail: args.includes('--no-fail'),
     include: null,
     exclude: null,
   };
@@ -1487,6 +1491,7 @@ ${ruleLine(process.env, 60)}\n`);
 
   if (command === 'scan' && args.some((a) => a === '--package' || a.startsWith('--package='))) {
     process.exitCode = await runScanPackage(args, options);
+    if (options.noFail && (process.exitCode === 1 || process.exitCode === 3)) process.exitCode = 0;
     return;
   }
   if (command === 'scan') {
