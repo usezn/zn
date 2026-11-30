@@ -44,12 +44,64 @@ pub fn redact_url(url: &str) -> String {
     }
 }
 
+/// Every spelling of `url` that a reply can echo and that must not reach the
+/// log: the URL itself, JSON-escaped (`\"`, `\\`, `\/`, `/`), and
+/// percent-encoded (all bytes, or all but the URL delimiters; upper and lower
+/// case hex; a second round of encoding). Longest first, so a longer spelling
+/// is never cut by a shorter one. Empty for an empty URL.
+fn url_spellings(url: &str) -> Vec<String> {
+    if url.is_empty() {
+        return Vec::new();
+    }
+    fn pct(text: &str, keep: &str, lower: bool) -> String {
+        let mut out = String::with_capacity(text.len() * 3);
+        for b in text.bytes() {
+            if b.is_ascii_alphanumeric() || b"-._~".contains(&b) || keep.as_bytes().contains(&b) {
+                out.push(b as char);
+            } else if lower {
+                out.push_str(&format!("%{b:02x}"));
+            } else {
+                out.push_str(&format!("%{b:02X}"));
+            }
+        }
+        out
+    }
+    const DELIMS: &str = ":/?#[]@!$&'()*+,;=";
+    let base_json = url.replace('\\', "\\\\").replace('"', "\\\"");
+    let mut all = vec![
+        url.to_string(),
+        base_json.clone(),
+        base_json.replace('/', "\\/"),
+        base_json.replace('/', "\\u002f"),
+        base_json.replace('/', "\\u002F"),
+    ];
+    for lower in [false, true] {
+        let once = pct(url, "", lower);
+        all.push(pct(url, DELIMS, lower));
+        all.push(pct(&once, "", lower));
+        all.push(once);
+    }
+    all.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+    all.dedup();
+    all
+}
+
+/// `text` with every spelling of the configured URL replaced by its redacted form.
+fn mask_url(text: &str, url: &str) -> String {
+    let redacted = redact_url(url);
+    let mut out = text.to_string();
+    for spelling in url_spellings(url) {
+        out = out.replace(&spelling, &redacted);
+    }
+    out
+}
+
 /// Text of a log line about a failed send. The error text has any copy of the
 /// request URL removed (see `reqwest::Error::without_url`) and, as a second
 /// guard, any remaining occurrence of the configured URL replaced by its
 /// redacted form.
 fn send_failure_message(url: &str, err: &dyn std::fmt::Display) -> String {
-    let text = err.to_string().replace(url, &redact_url(url));
+    let text = mask_url(&err.to_string(), url);
     format!("Failed to send webhook to {}: {}", redact_url(url), text)
 }
 
@@ -64,7 +116,7 @@ fn non_success_message(url: &str, status: impl std::fmt::Display, body: &str) ->
         "Webhook to {} returned status {}: {}",
         redact_url(url),
         status,
-        body.replace(url, &redact_url(url))
+        mask_url(body, url)
     )
 }
 
@@ -92,8 +144,10 @@ fn format_body_for_log(head: &[u8], extra: usize, extra_is_lower_bound: bool, ur
             back += 1;
         }
     }
-    if !url.is_empty() && !head.is_empty() {
-        let needle = url.as_bytes();
+    // A spelling of the URL that straddles the cap is kept whole, so the mask
+    // below sees all of it (the omitted count still comes from the original bytes).
+    for spelling in url_spellings(url) {
+        let needle = spelling.as_bytes();
         let mut i = 0;
         while i + needle.len() <= head.len() {
             if &head[i..i + needle.len()] == needle {
@@ -109,11 +163,7 @@ fn format_body_for_log(head: &[u8], extra: usize, extra_is_lower_bound: bool, ur
     }
     let dropped = extra + (head.len() - cut);
     let text = String::from_utf8_lossy(&head[..cut]);
-    let text = if url.is_empty() {
-        text.into_owned()
-    } else {
-        text.replace(url, &redact_url(url))
-    };
+    let text = mask_url(&text, url);
     let end = text.len();
     let mut out = String::with_capacity(end + 24);
     for c in text.chars() {
@@ -135,11 +185,12 @@ fn format_body_for_log(head: &[u8], extra: usize, extra_is_lower_bound: bool, ur
 }
 
 /// Reads at most `LOG_BODY_READ_LIMIT` bytes of the body and keeps only the
-/// first `LOG_BODY_CAP + url_len + 4` of them (room for a URL copy that the log
-/// text masks, and for a character cut in two). Returns the kept bytes, how many
+/// first `LOG_BODY_CAP + longest URL spelling + 4` of them (room for a URL copy
+/// that the log text masks, and for a character cut in two). Returns the kept bytes, how many
 /// more were read, and whether the read stopped at the limit.
-async fn read_body_head(mut response: reqwest::Response, url_len: usize) -> (Vec<u8>, usize, bool) {
-    let keep = LOG_BODY_CAP + url_len + 4;
+async fn read_body_head(mut response: reqwest::Response, url: &str) -> (Vec<u8>, usize, bool) {
+    let longest = url_spellings(url).first().map_or(0, String::len);
+    let keep = LOG_BODY_CAP + longest + 4;
     let mut head: Vec<u8> = Vec::new();
     let mut extra = 0usize;
     let mut total = 0usize;
@@ -305,7 +356,7 @@ impl WebhookManager {
             info!("{}", send_success_message(&config.url));
         } else {
             let status = response.status();
-            let (head, extra, lower_bound) = read_body_head(response, config.url.len()).await;
+            let (head, extra, lower_bound) = read_body_head(response, &config.url).await;
             let body = format_body_for_log(&head, extra, lower_bound, &config.url);
             warn!("{}", non_success_message(&config.url, status, &body));
         }
@@ -830,11 +881,122 @@ mod tests {
         assert!(mgr.send_webhook(&cfg, &alert("DENIED")).await.is_ok());
     }
 
+    #[derive(Clone, Default)]
+    struct LogBuf(Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for LogBuf {
+        fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(data);
+            Ok(data.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// The log line of a failing webhook whose reply is 300 000 bytes and echoes
+    /// the URL percent-encoded: one capped line, the read stops near 64 KiB, and
+    /// no part of the URL reaches the log.
+    #[tokio::test]
+    async fn non_success_log_line_is_capped_bounded_and_masked() {
+        let buf = LogBuf::default();
+        let writer = buf.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::WARN)
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!(
+            "http://{}/services/fake-webhook-token",
+            listener.local_addr().unwrap()
+        );
+        let encoded = url.replace(':', "%3A").replace('/', "%2F");
+        let mut reply = format!("{{\"error\":\"bad {encoded}\"}}").into_bytes();
+        reply.resize(300_000, b'z');
+        tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut req = [0u8; 4096];
+            let _ = sock.read(&mut req).await;
+            let head = format!(
+                "HTTP/1.1 500 Internal Server Error\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                reply.len()
+            );
+            let _ = sock.write_all(head.as_bytes()).await;
+            let _ = sock.write_all(&reply).await;
+        });
+        let (mgr, _rx) = WebhookManager::new(vec![]);
+        let cfg = cfg(&url, WebhookType::Generic);
+        assert!(mgr.send_webhook(&cfg, &alert("DENIED")).await.is_ok());
+
+        let logs = String::from_utf8_lossy(&buf.0.lock().unwrap()).to_string();
+        assert_eq!(logs.lines().count(), 1, "{logs}");
+        assert!(logs.contains("returned status 500"), "{logs}");
+        assert!(!logs.contains("fake-webhook-token"), "{logs}");
+        assert!(!logs.contains("services"), "{logs}");
+        // The line is the capped body plus a short prefix and marker, never the reply.
+        assert!(logs.len() < 1200, "log line too long: {}", logs.len());
+        // The read stopped at the 64 KiB bound: at least that much was left out,
+        // but far less than the 300 000 bytes sent.
+        let n: usize = logs
+            .split("(at least ")
+            .nth(1)
+            .and_then(|t| t.split(" more bytes").next())
+            .and_then(|t| t.parse().ok())
+            .unwrap_or_else(|| panic!("no read-bound marker: {logs}"));
+        assert!(
+            n > LOG_BODY_READ_LIMIT - 1024 && n < 299_000,
+            "omitted count {n}"
+        );
+    }
+
     #[test]
     fn log_body_masks_the_url_even_near_the_cap() {
         let url = "https://hooks.example.com/services/fake-webhook-token";
         let mut body = "a".repeat(500).into_bytes();
         body.extend_from_slice(url.as_bytes());
+        let out = format_body_for_log(&body, 0, false, url);
+        assert!(!out.contains("fake-webhook-token"), "{out}");
+        assert!(!out.contains("services"), "{out}");
+    }
+
+    #[test]
+    fn log_body_masks_encoded_and_escaped_spellings_of_the_url() {
+        let url = "https://hooks.example.com/services/fake-webhook-token?key=fake-query-secret";
+        let json_slash = url.replace('/', "\\/");
+        let pct_all = "https%3A%2F%2Fhooks.example.com%2Fservices%2Ffake-webhook-token%3Fkey%3Dfake-query-secret";
+        let pct_lower = pct_all.to_lowercase();
+        let pct_twice = pct_all.replace('%', "%25");
+        for echo in [
+            json_slash,
+            pct_all.to_string(),
+            pct_lower,
+            pct_twice,
+            url.replace('/', "\\u002f"),
+        ] {
+            let body = format!("{{\"error\":\"bad hook {echo}\"}}");
+            let out = format_body_for_log(body.as_bytes(), 0, false, url);
+            assert!(!out.contains("fake-webhook-token"), "{out}");
+            assert!(!out.contains("fake-query-secret"), "{out}");
+            assert!(!out.contains("services"), "{out}");
+            assert!(
+                out.contains("https://hooks.example.com/<redacted>"),
+                "{out}"
+            );
+            let msg = non_success_message(url, 400, &body);
+            assert!(!msg.contains("fake-webhook-token"), "{msg}");
+        }
+        // A quote or a backslash inside the URL is masked in its JSON-escaped form.
+        let odd = "https://hooks.example.com/services/fake\"q\\token";
+        let body = r#"{"u":"https://hooks.example.com/services/fake\"q\\token"}"#;
+        let out = format_body_for_log(body.as_bytes(), 0, false, odd);
+        assert!(!out.contains("services"), "{out}");
+        // An encoded copy that straddles the cap is shown redacted, not cut.
+        let mut body = "a".repeat(500).into_bytes();
+        body.extend_from_slice(pct_all.as_bytes());
         let out = format_body_for_log(&body, 0, false, url);
         assert!(!out.contains("fake-webhook-token"), "{out}");
         assert!(!out.contains("services"), "{out}");
