@@ -61,7 +61,7 @@ A command that succeeds exits with `0`. The other codes depend on the command an
 | `77` | zn refused on purpose, for example to print a secret value, or to run a command you have not allowed. |
 | `127` | `run` could not find the program you asked it to start. |
 
-The commands that start a long-running server (`mcp`, `shield`, `secrets-mcp`) exit when the server stops. A hook (`hook`) exits `2` to block an action, as the agent expects.
+The commands that start a long-running server (`mcp`, `shield`, `secrets-mcp`) exit when the server stops. A hook (`hook`) blocks an action with a deny answer on stdout and exit `0`, as the agent expects. It exits `2` only when it cannot read or check the event ([details by agent](exit-codes.md#hook-exit-codes-by-agent)).
 
 ## Settings
 
@@ -595,7 +595,7 @@ Removes them again. The small launcher script under `~/.zn/hooks` is shared by e
 zn-gate hook <agent>
 ```
 
-The entry point the agents call. It reads one event as JSON on standard input and answers on standard output. You do not run it yourself. Exit codes: `0` allowed, `2` blocked (or an event it cannot read), `1` unknown agent.
+The entry point the agents call. It reads one event as JSON on standard input and answers on standard output. You do not run it yourself. Exit codes: `0` allowed, or blocked with a deny answer on stdout (the agent reads that answer, and it is how every agent gets a block), `2` the event cannot be read or checked, `1` unknown agent. Details per agent: [hook exit codes by agent](exit-codes.md#hook-exit-codes-by-agent).
 
 ### `secrets-mcp`
 

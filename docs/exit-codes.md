@@ -12,7 +12,7 @@ One row per exit code. The source column names the function in the code that ret
 |---|---|---|---|---|
 | `0` | Done, or nothing to report. | `scan` with no findings; `check` and `doctor` when every agent that is set up is protected; `check --hooks` when every hook is OK; `hook` when the action is allowed; `analyze` when the text is allowed. | Nothing to fix. | `coverageExit` in `bin/cli.js`, `exitCodeOf` in `lib/check.js`, `report` in `lib/hooks-list.js` |
 | `1` | The command ran and found a problem, or it failed. | `scan` with findings, or with a path that does not exist; `check` and `doctor` when an agent is not protected or the project rules have errors; `check --hooks` when a hook is stale or broken; `evidence --verify` when the log chain is broken; npm `evidence --export` when the log cannot be read to the end or its chain does not verify; `analyze` with no text; `hook` when the agent name is unknown; `uninstall` when you answer no or a step fails. | Read the message. Run `zn-gate check` in your own terminal to see which agent or rule needs a fix. | `handleScan` and `coverageExit` in `bin/cli.js`, `exitCodeOf` in `lib/check.js`, `report` in `lib/hooks-list.js`, `main` in `bin/cli.js` (`evidence`, `analyze`), `run` in `lib/uninstall.js`, `main` in `lib/hooks/runner.js` |
-| `2` | The command was used wrongly, or the action was blocked. | `scan` with an unknown `--format`; `reach` with a wrong option or a path that is not a folder; `analyze` when the text is blocked; `hook` when the action is blocked; `evidence --export --output` when the output is the evidence log itself. | For a usage error, check the options in the [command line reference](cli.md) and run the command again. For a block, read the message and follow its next step in your own terminal. Do not look for a way around the block. | `handleScan` and `runReachCommand` in `bin/cli.js`, `main` in `bin/cli.js` (`analyze`), `main` in `lib/hooks/runner.js` |
+| `2` | The command was used wrongly, the text was blocked, or a hook could not read or check its event. | `scan` with an unknown `--format`; `reach` with a wrong option or a path that is not a folder; `analyze` when the text is blocked; `hook` when the event cannot be read or checked (a blocked action is a deny answer with exit `0`, see [hook exit codes by agent](#hook-exit-codes-by-agent)); `evidence --export --output` when the output is the evidence log itself. | For a usage error, check the options in the [command line reference](cli.md) and run the command again. For a block, read the message and follow its next step in your own terminal. Do not look for a way around the block. | `handleScan` and `runReachCommand` in `bin/cli.js`, `main` in `bin/cli.js` (`analyze`), `main` in `lib/hooks/runner.js` |
 | `3` | A scan read no file, or skipped a file or folder it should have read. | `scan` | Fix the access problem, or check the path. Use `--allow-partial` only when you accept the skipped items. | `coverageExit` in `bin/cli.js` |
 | `64` | Wrong usage for the run and secrets commands. | `run`, `secret`, `env`, `hooks`, `vault log` (see [secrets and the vault](#secrets-and-the-vault)). | Check the command name and options in the [command line reference](cli.md), then run it again. | `runBroker` in `lib/broker/run.js`, `dispatch` in `lib/broker/cli.js` |
 | `77` | zn refused on purpose: a value was not shown, or the action was not allowed or not approved. | `run`, `secret`, `env`, `hooks`, `vault log` (see [secrets and the vault](#secrets-and-the-vault)). | If the action is needed, the user runs it in their own terminal. | `runBroker` in `lib/broker/run.js`, `dispatch` in `lib/broker/cli.js` |
@@ -36,7 +36,9 @@ In a pipeline, branch on the exit code and not on the text a command prints. The
 
 | What you want to know | Exit code | Where |
 |---|---|---|
-| The action or the text was blocked | `2` | `hook` and `analyze` |
+| The text was blocked | `2` | `analyze` |
+| A hook blocked an action | `0`, with a deny answer on stdout | `hook` (see [hook exit codes by agent](#hook-exit-codes-by-agent)) |
+| A hook could not read or check an event | `2` | `hook` |
 | zn refused on purpose, or the action was not allowed or not approved | `77` | `run`, `secret`, `env`, `hooks`, `vault log` (`secret get` always exits `77`) |
 | The command was used wrongly | `2`, or `64` for `run`, `secret`, `env`, `hooks` and `vault log` | most commands |
 | The command needs a person at a terminal | `77` for `uninstall`, `hooks install` and `hooks uninstall`, `2` for `pins` | a pipeline has no interactive terminal, so do not run these there |
@@ -98,9 +100,31 @@ When the program that `zn run` started ends normally, `zn run` exits with that p
 
 | Command | Codes | Meaning |
 |---|---|---|
-| `hook` | `0`, `1`, `2` | `0` the action is allowed; `2` it is blocked, or the event cannot be read; `1` unknown agent. |
+| `hook` | `0`, `1`, `2` | `0` the action is allowed, or blocked with a deny answer on stdout; `2` the event cannot be read or checked; `1` unknown agent. See [hook exit codes by agent](#hook-exit-codes-by-agent). |
 | `shield` | `1` | `1` when no command is given or the program cannot be started; otherwise it ends when the wrapped server ends. |
 | `mcp`, `secrets-mcp` | server | They exit when the server stops. |
+
+### Hook exit codes by agent
+
+`hook` is the command an agent runs before or after a tool call. Most agents do not see a block as exit code `2`: zn answers a blocked action with a deny in that agent's own format on standard output, and exits `0`. A script that only checks for `2` never sees a block.
+
+- **Blocked action**: a deny answer on stdout, exit `0`.
+- **Event that cannot be read** (empty input, not valid JSON, not an event): exit `2`, with the reason on stderr. The action is blocked.
+- **zn itself fails or runs out of time**: the agent gets a deny answer, exit `0`. Codex and ZCode also get exit `2` on the events that can block.
+- **Node.js gone**: the launcher that the hooks run exits `2` on the events that can block, and only warns on the others.
+
+| Agent | Blocked action | Exit `2` |
+|---|---|---|
+| Claude Code | JSON on stdout: `permissionDecision: "deny"` before a tool call, or `decision: "block"` on a prompt; exit `0` | Event cannot be read; launcher when Node.js is gone (before a tool call, a prompt or a prompt expansion) |
+| Codex | JSON on stdout (`permissionDecision: "deny"` or `decision: "block"`); exit `0` | Event cannot be read; zn fails or runs out of time on a blocking event (Codex has no fail-closed setting, so zn exits `2` itself); launcher when Node.js is gone |
+| Cursor | JSON on stdout: `permission: "deny"`; exit `0` | Event cannot be read (the deny JSON is printed too); launcher when Node.js is gone |
+| Copilot CLI | JSON on stdout: `permissionDecision: "deny"`; exit `0` | Event cannot be read (the deny JSON is printed too) |
+| Gemini CLI | JSON on stdout: `decision: "deny"`; exit `0` | Event cannot be read (the deny JSON is printed too); launcher when Node.js is gone |
+| Antigravity | JSON on stdout: `decision: "deny"`; exit `0` | Event cannot be read (the deny JSON is printed too) |
+| ZCode | JSON on stdout (`permissionDecision: "deny"` before a tool call, `continue: false` on a prompt); exit `0` | Event cannot be read; zn fails on a blocking event; launcher when Node.js is gone |
+| OpenCode | The plugin reads `{"action": "deny"}` from stdout; the exit code is not used | Not used: a missing or unreadable answer also blocks, because the plugin fails closed |
+
+In scripts and CI, do not use the exit code of `hook` to detect a block. Read the deny answer, or treat `2` as "the hook could not check the event".
 
 ## Logs and reports
 
