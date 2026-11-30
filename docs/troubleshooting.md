@@ -13,7 +13,7 @@ Start here if you are not sure the message you met is in this page.
 | What one error message means and what to do | [Symptoms by command](#symptoms-by-command) below, then [Block and warn reasons, by family](#block-and-warn-reasons-by-family) |
 | Why your agent was blocked, in plain words | [Why was this blocked?](why-was-this-blocked.md) |
 | What an exit code means, in a script or in CI | [Exit codes](exit-codes.md) |
-| Whether zn-gate works and your hooks are installed | [Check that it works](check.md) |
+| Whether zn-gate works and your [hooks](glossary.md) (the small checks your agent runs before it reads a file or runs a command) are installed | [Check that it works](check.md) |
 | How to update or remove zn-gate | [Upgrading zn-gate](upgrading.md) and [Remove zn-gate](uninstall.md) |
 | Which files and folders zn-gate reads or writes | [Files and folders](files-and-folders.md) |
 | Which command to use for a task | [Command cheat sheet](commands-cheatsheet.md) |
