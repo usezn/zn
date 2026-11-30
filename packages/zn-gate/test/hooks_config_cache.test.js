@@ -44,9 +44,9 @@ test('an unchanged config.json is read and parsed once for several lookups', (t)
 });
 
 test('a config.json rewritten between two lookups is read again (same size, and a fresh file)', (t) => {
-  const { home, file } = setup(t, '{"hooks":{"egressCheck":"off"}}', true);
+  const { home, file } = setup(t, '{"hooks":{"egressCheck":"off"}}', false);
   assert.equal(runner.readConfig(home).hooks.egressCheck, 'off');
-  write(file, '{"hooks":{"egressCheck":"ask"}}', true);
+  write(file, '{"hooks":{"egressCheck":"ask"}}', false);
   assert.equal(runner.readConfig(home).hooks.egressCheck, 'ask');
   runner.resetConfigCache();
   // a file that was just written is never remembered, so a same-size rewrite in the same clock tick is seen
@@ -57,14 +57,14 @@ test('a config.json rewritten between two lookups is read again (same size, and 
 });
 
 test('a config.json that becomes torn after a good read is strict, and a repair is read again', (t) => {
-  const { home, file } = setup(t, '{"hooks":{"blockDestructiveCommands":false}}', true);
+  const { home, file } = setup(t, '{"hooks":{"blockDestructiveCommands":false}}', false);
   assert.equal(runner.readConfig(home).hooks.blockDestructiveCommands, false);
-  write(file, '{"hooks":{"blockDestructiveCommands":false', true);
+  write(file, '{"hooks":{"blockDestructiveCommands":false', false);
   const strict = runner.readConfig(home);
   assert.equal(strict.hooks.blockDestructiveCommands, true);
   assert.equal(strict.hooks.egressCheck, 'deny');
   assert.equal(runner.readConfig(home).hooks.blockDestructiveCommands, true, 'a torn file is not remembered as good');
-  write(file, '{"hooks":{"blockDestructiveCommands":false}}', true);
+  write(file, '{"hooks":{"blockDestructiveCommands":false}}', false);
   assert.equal(runner.readConfig(home).hooks.blockDestructiveCommands, false);
 });
 
