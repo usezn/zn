@@ -1,6 +1,5 @@
 """A named pipe inside the home folder is skipped by the history scan, never opened for reading."""
 
-import os
 import subprocess
 import sys
 import time
