@@ -15,6 +15,7 @@ import io
 import itertools
 import logging
 import os
+import pickle
 import re
 from pathlib import PurePath
 import types
@@ -80,6 +81,16 @@ class GuardBlockError(PermissionError):
         self.assessment = assessment
         self.target = target
         self.payload = payload
+
+    def __reduce__(self):
+        # The default reduce would call GuardBlockError(message), which does not match the
+        # constructor, so a blocked call could not cross a process boundary.
+        payload = self.payload
+        try:
+            pickle.dumps(payload)
+        except Exception:
+            payload = None
+        return (type(self), (self.assessment, self.target, payload))
 
 
 class _NestingTooDeep(Exception):
@@ -1346,7 +1357,36 @@ def guard(
                                block_truncated, on_block, fallback, callback,
                                default=lambda assessment, _target: assessment)
 
-        if _is_async_callable(func):
+        if inspect.isgeneratorfunction(func):
+            # Stay a generator function, so inspect (and frameworks that look at it) see one.
+            @functools.wraps(func)
+            def gen_wrapper(*args: Any, **kwargs: Any) -> Any:
+                if check_args:
+                    blocked, value = _on_args(args, kwargs)
+                    if blocked:
+                        return value
+                return (yield from policy.call(func, args, kwargs))
+            return cast(_F, gen_wrapper)
+        elif inspect.isasyncgenfunction(func):
+            @functools.wraps(func)
+            async def agen_wrapper(*args: Any, **kwargs: Any) -> Any:
+                if check_args:
+                    blocked, _value = _on_args(args, kwargs)
+                    if blocked:
+                        return
+                stream = policy.call(func, args, kwargs)
+                sent = None
+                try:
+                    while True:
+                        try:
+                            chunk = await stream.asend(sent)
+                        except StopAsyncIteration:
+                            return
+                        sent = yield chunk
+                finally:
+                    await stream.aclose()
+            return cast(_F, agen_wrapper)
+        elif _is_async_callable(func):
             @functools.wraps(func)
             async def async_wrapper(*args: Any, **kwargs: Any) -> Any:
                 if check_args:

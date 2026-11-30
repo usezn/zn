@@ -100,6 +100,17 @@ _folded_cache: Tuple[str, str] = ('', '')
 _evaluating = 0
 
 
+def _reset_evaluation_state() -> None:
+    """In a forked child no evaluation is running, whatever the parent was doing at the fork."""
+    global _folded_cache, _evaluating
+    _evaluating = 0
+    _folded_cache = ('', '')
+
+
+if hasattr(os, 'register_at_fork'):
+    os.register_at_fork(after_in_child=_reset_evaluation_state)
+
+
 def _fold_for_needles(text: str) -> str:
     """The text with ASCII letters lower-cased (and the four folded characters mapped).
 
