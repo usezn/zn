@@ -1,0 +1,2 @@
+### Security
+- The `fork_bomb` rule of the destructive-command check reads more than the one classic function: the `function` keyword, functions that call each other, endless loops that start background jobs without waiting, and loops that fork in `perl`, `python`, `ruby` or `node`. A recursive function that can stop, and a loop that waits or sleeps, stay allowed. Node.js and Python give the same answer.

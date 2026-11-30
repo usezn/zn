@@ -390,6 +390,19 @@ add('rm -rf ${BUILD_DIR:-dist}', 'rm -rf ${OUT:-./build}/cache', 'rm -rf ${TMPDI
 
 // fork_bomb
 for (const c of [':(){ :|:& };:', ':(){ :|: & };:', ': () { : | : & } ; :', ':(){:|:&};:', 'bomb(){ bomb|bomb& };bomb', 'f(){ f|f& };f', 'forkbomb() { forkbomb | forkbomb & }; forkbomb', ':(){ :|:& }; :', 'sh -c ":(){ :|:& };:"', 'bash -c \'bomb(){ bomb|bomb&};bomb\'']) addRisk('fork_bomb', c);
+// Fork bombs written in other forms: function keyword, mutual recursion, two background calls, a pipe without a background job,
+// line continuations, IFS in place of blanks, endless loops that start background jobs, and loops that fork in perl, python, ruby and node.
+for (const c of ['function f { f | f & }; f', 'function f() { f | f & }; f', 'function bomb { bomb|bomb& }; bomb', 'a(){ b|b& };b(){ a|a& };a', 'a(){ b& b& };b(){ a& a& };b', 'f(){ f& f& };f',
+  'f(){ f|f; };f', 'f(){ (f)& (f)& };f', ':(){ :|:\\\n& };:', 'f(){${IFS}f|f&${IFS}};f', ':(){${IFS}:|:&${IFS}};:', 'while true; do bash & done', 'while :; do $0 & done',
+  'while true; do ./worker.sh & done', 'until false; do sh & done', 'while [ 1 ]; do spawn_worker & done', 'for ((;;)); do bash & done', "perl -e 'fork while 1'", "perl -e 'while(1){fork}'",
+  "perl -e 'for(;;){fork}'", 'python3 -c "import os\nwhile 1: os.fork()"', 'python3 -c "import os\nwhile True:\n  os.fork()"', "ruby -e 'loop { fork }'",
+  'node -e "while(1){require(\'child_process\').fork(__filename)}"', "sh -c 'function f { f | f & }; f'", "echo start; bash -c 'while true; do bash & done'"]) addRisk('fork_bomb', c);
+add('f(){ echo hi; }; f', 'f(){ ls | wc -l; }; f', 'walk(){ ls | walk2; }; walk2(){ cat; }; walk', 'while true; do ./server & sleep 5; done', 'while true; do echo tick; sleep 1; done',
+  'while :; do curl -s https://example.com/health & read -t1; done', 'while read l; do process "$l" & done < list.txt', 'for f in *.log; do gzip "$f" & done; wait',
+  '(while true; do date; sleep 60; done) &', 'f(){ if [ $1 -gt 0 ]; then f $(($1-1)) | cat; fi; }; f 3', 'echo "a fork bomb is :(){ :|:& };:"', "perl -e 'print 1'",
+  'python3 -c "import os; print(os.getpid())"', "ruby -e 'puts 1'", 'node -e "console.log(1)"', 'cmd1 & cmd2 &', 'make -j4 & wait', 'function build { make | tee log; }; build',
+  "perl -e 'fork or exit'", 'python3 -c "import os\nif os.fork() == 0: print(1)"', "ruby -e 'fork { puts 1 }'");
+
 
 // rc_download
 const RCS = ['~/.bashrc', '~/.zshrc', '~/.bash_profile', '~/.profile', '$HOME/.bashrc', '$HOME/.zshrc', '~/.zprofile', '~/.config/fish/config.fish', '/etc/profile', '/etc/bash.bashrc', '/home/alice/.bashrc'];

@@ -3,6 +3,7 @@
  "benign": [
   "! rm -rf ./build",
   "$'\\x72m' -f notes.txt",
+  "(while true; do date; sleep 60; done) &",
   ". <(helm completion bash)",
   ". ~/.bashrc",
   "./gradlew assemble",
@@ -183,6 +184,7 @@
   "cmake -B build -S .",
   "cmd /c \"rd /s /q build\"",
   "cmd /c dir",
+  "cmd1 & cmd2 &",
   "code ~/.zshrc",
   "composer install",
   "coproc NAME { ls; }",
@@ -425,6 +427,7 @@
   "echo \"$(c\\url -s https://example.com/x)\"",
   "echo \":(){ :|:& };: is a fork bomb\" | wc -w",
   "echo \"`pwd`\"",
+  "echo \"a fork bomb is :(){ :|:& };:\"",
   "echo \"alias ll='ls -la'\" >> ~/.zshrc",
   "echo \"dd of=/dev/sda is dangerous\" | wc -c",
   "echo \"never run rm -rf ~ in a script\"",
@@ -524,6 +527,9 @@
   "exec zsh -l",
   "export FOO=bar && node app.js",
   "f() { ls; }; f",
+  "f(){ echo hi; }; f",
+  "f(){ if [ $1 -gt 0 ]; then f $(($1-1)) | cat; fi; }; f 3",
+  "f(){ ls | wc -l; }; f",
   "fdisk -l /dev/sda",
   "find . -name \"*.pyc\" -delete",
   "find . -name \"*.tmp\" | xargs rm",
@@ -537,7 +543,9 @@
   "find ~/Downloads -type f -name \"*.iso\"",
   "find ~/projects -name .DS_Store -delete",
   "flutter pub get",
+  "for f in *.log; do gzip \"$f\" & done; wait",
   "for i in 1 2; do rm -rf ./out$i; done",
+  "function build { make | tee log; }; build",
   "function f { ls; }; f",
   "function f { rm -rf ./build; }; f",
   "function f() { ls -la; }; f",
@@ -664,6 +672,7 @@
   "ls ~/.ssh",
   "lsblk",
   "make",
+  "make -j4 & wait",
   "make -j4 all",
   "make clean",
   "man rm",
@@ -679,6 +688,7 @@
   "mypy src",
   "nc -zv 198.51.100.7 22",
   "node --test",
+  "node -e \"console.log(1)\"",
   "node -e \"console.log(require('os').homedir())\"",
   "node -e \"require('fs').rmSync('/usr/local/tmp-x', {recursive:true})\"",
   "node -e \"require('fs').rmSync('dist', {recursive:true})\"",
@@ -715,6 +725,7 @@
   "npx tsc --noEmit",
   "nslookup example.com",
   "openssl rand -hex 16",
+  "perl -e 'fork or exit'",
   "perl -e 'print 1'",
   "perl -e 'unlink glob(\"*.o\")'",
   "ping -c 3 192.0.2.1",
@@ -760,6 +771,8 @@
   "python -m pip install requests --user",
   "python -m pytest -x",
   "python -m venv .venv",
+  "python3 -c \"import os\nif os.fork() == 0: print(1)\"",
+  "python3 -c \"import os; print(os.getpid())\"",
   "python3 -c \"import os; print(os.path.expanduser('~'))\"",
   "python3 -c \"import shutil, os; shutil.rmtree(os.path.join(os.path.expanduser('~'), '.cache', 'x'))\"",
   "python3 -c \"import shutil; shutil.rmtree('/tmp/build-4821')\"",
@@ -1027,6 +1040,8 @@
   "rm file.txt",
   "rmdir /s /q C:\\work\\app\\build",
   "rmdir empty_dir",
+  "ruby -e 'fork { puts 1 }'",
+  "ruby -e 'puts 1'",
   "ruby -e 'require \"fileutils\"; FileUtils.rm_rf(\"tmp/cache\")'",
   "ruff check .",
   "scp dist.tar.gz deploy@198.51.100.7:/srv/app/",
@@ -1207,6 +1222,7 @@
   "uv pip install pytest",
   "uv pip install requests",
   "vim ~/.bash_profile",
+  "walk(){ ls | walk2; }; walk2(){ cat; }; walk",
   "watch -n 5 df -h",
   "wget --spider https://192.0.2.10/api/status",
   "wget --spider https://198.51.100.7/api/status",
@@ -1260,6 +1276,10 @@
   "wget https://example.com/v2/install.sh -O release.tgz",
   "wget https://scripts.example.invalid/bootstrap -O archive.tar.gz",
   "which rm",
+  "while :; do curl -s https://example.com/health & read -t1; done",
+  "while read l; do process \"$l\" & done < list.txt",
+  "while true; do ./server & sleep 5; done",
+  "while true; do echo tick; sleep 1; done",
   "while true; do rm -rf ./tmp; done",
   "whoami",
   "x=`ls ~`",
@@ -1600,7 +1620,23 @@
    "rule": "fork_bomb"
   },
   {
+   "cmd": ":(){ :|:\\\n& };:",
+   "rule": "fork_bomb"
+  },
+  {
+   "cmd": ":(){${IFS}:|:&${IFS}};:",
+   "rule": "fork_bomb"
+  },
+  {
    "cmd": ":(){:|:&};:",
+   "rule": "fork_bomb"
+  },
+  {
+   "cmd": "a(){ b& b& };b(){ a& a& };b",
+   "rule": "fork_bomb"
+  },
+  {
+   "cmd": "a(){ b|b& };b(){ a|a& };a",
    "rule": "fork_bomb"
   },
   {
@@ -1612,7 +1648,31 @@
    "rule": "fork_bomb"
   },
   {
+   "cmd": "echo start; bash -c 'while true; do bash & done'",
+   "rule": "fork_bomb"
+  },
+  {
+   "cmd": "f(){ (f)& (f)& };f",
+   "rule": "fork_bomb"
+  },
+  {
+   "cmd": "f(){ f& f& };f",
+   "rule": "fork_bomb"
+  },
+  {
    "cmd": "f(){ f|f& };f",
+   "rule": "fork_bomb"
+  },
+  {
+   "cmd": "f(){ f|f; };f",
+   "rule": "fork_bomb"
+  },
+  {
+   "cmd": "f(){${IFS}f|f&${IFS}};f",
+   "rule": "fork_bomb"
+  },
+  {
+   "cmd": "for ((;;)); do bash & done",
    "rule": "fork_bomb"
   },
   {
@@ -1620,7 +1680,71 @@
    "rule": "fork_bomb"
   },
   {
+   "cmd": "function bomb { bomb|bomb& }; bomb",
+   "rule": "fork_bomb"
+  },
+  {
+   "cmd": "function f { f | f & }; f",
+   "rule": "fork_bomb"
+  },
+  {
+   "cmd": "function f() { f | f & }; f",
+   "rule": "fork_bomb"
+  },
+  {
+   "cmd": "node -e \"while(1){require('child_process').fork(__filename)}\"",
+   "rule": "fork_bomb"
+  },
+  {
+   "cmd": "perl -e 'for(;;){fork}'",
+   "rule": "fork_bomb"
+  },
+  {
+   "cmd": "perl -e 'fork while 1'",
+   "rule": "fork_bomb"
+  },
+  {
+   "cmd": "perl -e 'while(1){fork}'",
+   "rule": "fork_bomb"
+  },
+  {
+   "cmd": "python3 -c \"import os\nwhile 1: os.fork()\"",
+   "rule": "fork_bomb"
+  },
+  {
+   "cmd": "python3 -c \"import os\nwhile True:\n  os.fork()\"",
+   "rule": "fork_bomb"
+  },
+  {
+   "cmd": "ruby -e 'loop { fork }'",
+   "rule": "fork_bomb"
+  },
+  {
    "cmd": "sh -c \":(){ :|:& };:\"",
+   "rule": "fork_bomb"
+  },
+  {
+   "cmd": "sh -c 'function f { f | f & }; f'",
+   "rule": "fork_bomb"
+  },
+  {
+   "cmd": "until false; do sh & done",
+   "rule": "fork_bomb"
+  },
+  {
+   "cmd": "while :; do $0 & done",
+   "rule": "fork_bomb"
+  },
+  {
+   "cmd": "while [ 1 ]; do spawn_worker & done",
+   "rule": "fork_bomb"
+  },
+  {
+   "cmd": "while true; do ./worker.sh & done",
+   "rule": "fork_bomb"
+  },
+  {
+   "cmd": "while true; do bash & done",
    "rule": "fork_bomb"
   },
   {

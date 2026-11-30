@@ -28,7 +28,7 @@
  * so quotes and escapes read the same as in the rest of the policy.
  */
 
-const COMMAND_RULES_VERSION = '2026-11-30.1';
+const COMMAND_RULES_VERSION = '2026-11-30.2';
 
 const REASONS = {
   rm_root_home: 'it deletes the home folder, the filesystem root or a system folder, recursively',
@@ -74,6 +74,86 @@ const RC_PS_RE = /^\$profile(?:\.\w+)?$|(?:^|[\\/])(?:microsoft\.powershell_)?pr
 
 const QUOTED_RE = /'[^']*'|"(?:[^"\\]|\\.)*"/g;
 const FORK_BOMB_RE = /(?<![\w:])([A-Za-z_:][\w:]*)\s*\(\s*\)\s*\{\s*\1\s*\|\s*\1\s*&\s*\}\s*;?\s*\1(?!\w)/;
+// Other fork bombs: a function that calls itself (or another function that calls it back) through a pipe or in the
+// background, however it is spelled; an endless loop that starts background jobs without ever waiting; and a loop that
+// forks in perl, python, ruby or node. Every pattern is bounded, so the scan stays linear.
+const FN_DEF_RE = /(?:(?<![\w:])function\s+([A-Za-z_:][\w:]*)(?:\s*\(\s*\))?|(?<![\w:])([A-Za-z_:][\w:]*)\s*\(\s*\))\s*\{([^{}]{0,4000})\}/g;
+const FN_GUARD_RE = /\b(?:if|case|return|exit|while|until|for|test|sleep|read|wait|break)\b|&&|\|\||\[/;
+const FN_MAX = 32;
+const FORK_LOOP_RE = /(?<![\w.-])(?:while\s+(?:true|:|1|\[\s*(?:1|true)\s*\]|!\s*false)|until\s+(?:false|!\s*true)|for\s*\(\(\s*;\s*;\s*\)\))\s*;?\s*do\b([\s\S]{0,1000}?)(?:\bdone\b|$)/g;
+const LOOP_PAUSE_RE = /\b(?:sleep|wait|read|break|timeout|usleep|return|exit)\b/;
+const BACKGROUND_RE = /(?<![&|])&(?![&>])/;
+const FORK_CODE_RES = [
+  /\bfork\s+while\s+(?:1|true|!0)(?!\w)/,
+  /\bwhile\s*\(\s*(?:1|true)\s*\)\s*\{?\s*(?:\w+\s*\.\s*)*fork\b/,
+  /\bfor\s*\(\s*;\s*;\s*\)\s*\{?\s*(?:\w+\s*\.\s*)*fork\b/,
+  /\bwhile\s+(?:True|1)\s*:\s*(?:\w+\s*\.\s*)?fork\s*\(/,
+  /\bloop\s*(?:\{|do)\s*(?:\w+\s*\.\s*)?fork\b/,
+  /\bwhile\s+(?:true|1)\s*(?:do)?\s*;?\s*(?:Process\s*\.\s*)?fork\b/,
+  /\bwhile\s*\(\s*(?:true|1)\s*\)\s*\{[^}]{0,200}?\b(?:fork|spawn|exec)\w*\s*\(/,
+];
+
+function forkCode(code) { return FORK_CODE_RES.some((re) => re.test(code)); }
+
+/* True when the text defines functions that call each other in a cycle with a pipe or a background job on one step of it,
+   and calls one of them: f(){ f|f& };f, function f { f | f & }; f, a(){ b|b& };b(){ a|a& };a, f(){ f& f& };f. A function
+   whose body can stop (an if, a test, a return, a sleep ...) is not read as a bomb. */
+function forkFunctions(text) {
+  if (text.indexOf('{') < 0) return false;
+  const defs = new Map();
+  let n = 0;
+  for (const m of text.matchAll(FN_DEF_RE)) {
+    if (++n > FN_MAX) break;
+    if (!FN_GUARD_RE.test(m[3])) defs.set(m[1] || m[2], m[3]);
+  }
+  if (!defs.size) return false;
+  const names = Array.from(defs.keys());
+  const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const calls = new Map();
+  const forks = [];
+  for (const [from, body] of defs) {
+    calls.set(from, new Set());
+    for (const to of names) {
+      const t = esc(to);
+      if (!new RegExp('(?<![\\w:])' + t + '(?![\\w:])').test(body)) continue;
+      calls.get(from).add(to);
+      const bg = new RegExp('(?<![\\w:])' + t + '(?![\\w:])\\s*\\)?\\s*(?:&(?![&>])|\\|(?!\\|))').test(body);
+      const piped = new RegExp('(?<![|])\\|(?!\\|)&?\\s*\\(?\\s*' + t + '(?![\\w:])').test(body);
+      if (bg || piped) forks.push([from, to]);
+    }
+  }
+  const reaches = (a, b) => {
+    const seen = new Set([a]);
+    const todo = [a];
+    while (todo.length) {
+      const x = todo.pop();
+      if (x === b) return true;
+      for (const y of calls.get(x)) if (!seen.has(y)) { seen.add(y); todo.push(y); }
+    }
+    return false;
+  };
+  const loops = forks.filter(([u, v]) => reaches(v, u));
+  if (!loops.length) return false;
+  // The bomb has to be started: one of the functions that lead into the cycle is called outside the definitions.
+  const outside = text.replace(FN_DEF_RE, ';');
+  return names.some((x) => loops.some(([u]) => reaches(x, u)) && new RegExp('(?<![\\w:])' + esc(x) + '(?![\\w:])').test(outside));
+}
+
+/* True for an endless loop that starts background jobs and never waits or pauses: while true; do bash & done. */
+function forkLoop(text) {
+  if (text.indexOf('do') < 0) return false;
+  for (const m of text.matchAll(FORK_LOOP_RE)) {
+    const body = m[1].replace(/\d*>&\d*-?|&>>?/g, ' ');
+    if (BACKGROUND_RE.test(body) && !LOOP_PAUSE_RE.test(body)) return true;
+  }
+  return false;
+}
+
+function forkForms(text) {
+  const t = text.replace(/\\\r?\n/g, '').replace(/\$\{IFS\}|\$IFS(?![\w])/g, ' ');
+  return forkFunctions(t) || forkLoop(t);
+}
+
 // Unquoted command substitutions and process substitutions are not split into words by the tokenizer.
 // The downloader inside the substitution may be written \curl, env curl, command -p curl or /usr/bin/curl, and the shell
 // /bin/sh or env sh. Every quantifier below is over a class that cannot also match the separator after it, so the scan is linear.
@@ -754,6 +834,7 @@ function checkHead(args, depth, known, rc = 0) {
 
   // Code an interpreter runs from its command line: python -c, node -e, perl -e, ruby -e.
   const kind = interpreterKind(head);
+  if (kind && on('fork_bomb') && interpreterCode(kind, rest).some(forkCode)) return 'fork_bomb';
   if (kind && on('rm_root_home') && interpreterCode(kind, rest).some((c) => codeDeletesProtected(c))) return 'rm_root_home';
 
   if (RM_HEADS.has(head)) {
@@ -1147,7 +1228,7 @@ function analyze(cmd, depth = 0, known = null, requoted = false, rc = 0, expande
   // again on its own below, so the patterns that do not need the quotes read the text without them.
   // (Past QUOTE_SCAN_MAX the quotes are left in: finding every pair is the one step that is not linear.)
   const bare = text.length > QUOTE_SCAN_MAX ? text : text.replace(QUOTED_RE, "''");
-  if ((FORK_BOMB_RE.test(bare)) && on('fork_bomb')) return 'fork_bomb';
+  if ((FORK_BOMB_RE.test(bare) || forkForms(bare)) && on('fork_bomb')) return 'fork_bomb';
   // PowerShell reading: a backtick and a line break continue the line, and so does a next line that starts with a pipe
   // (PowerShell 7), so `iwr URL` + newline + `| iex` is `iwr URL | iex`.
   const psBare = bare.includes('`') || bare.includes('\n')

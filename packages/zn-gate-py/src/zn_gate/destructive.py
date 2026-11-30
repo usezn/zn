@@ -28,7 +28,7 @@ from typing import Any, Dict, FrozenSet, List, NamedTuple, Optional, Pattern, Tu
 
 from .rules import Assessment
 
-COMMAND_RULES_VERSION = "2026-11-30.1"
+COMMAND_RULES_VERSION = "2026-11-30.2"
 
 _REASONS = {
     "rm_root_home": "it deletes the home folder, the filesystem root or a system folder, recursively",
@@ -87,6 +87,103 @@ _RC_PS_RE = re.compile(r"^\$profile(?:\.\w+)?\Z|(?:^|[\\/])(?:microsoft\.powersh
 
 _QUOTED_RE = re.compile(r"'[^']*'|\"(?:[^\"\\]|\\.)*\"")
 _FORK_BOMB_RE = re.compile(r"(?<![\w:])([A-Za-z_:][\w:]*)\s*\(\s*\)\s*\{\s*\1\s*\|\s*\1\s*&\s*\}\s*;?\s*\1(?!\w)", _A)
+# Other fork bombs: a function that calls itself (or another function that calls it back) through a pipe or in the
+# background, however it is spelled; an endless loop that starts background jobs without ever waiting; and a loop that
+# forks in perl, python, ruby or node. Every pattern is bounded, so the scan stays linear.
+_FN_DEF_RE = re.compile(
+    r"(?:(?<![\w:])function\s+([A-Za-z_:][\w:]*)(?:\s*\(\s*\))?|(?<![\w:])([A-Za-z_:][\w:]*)\s*\(\s*\))\s*\{([^{}]{0,4000})\}", _A)
+_FN_GUARD_RE = re.compile(r"\b(?:if|case|return|exit|while|until|for|test|sleep|read|wait|break)\b|&&|\|\||\[", _A)
+_FN_MAX = 32
+_FORK_LOOP_RE = re.compile(
+    r"(?<![\w.-])(?:while\s+(?:true|:|1|\[\s*(?:1|true)\s*\]|!\s*false)|until\s+(?:false|!\s*true)|for\s*\(\(\s*;\s*;\s*\)\))"
+    r"\s*;?\s*do\b([\s\S]{0,1000}?)(?:\bdone\b|\Z)", _A)
+_LOOP_PAUSE_RE = re.compile(r"\b(?:sleep|wait|read|break|timeout|usleep|return|exit)\b", _A)
+_BACKGROUND_RE = re.compile(r"(?<![&|])&(?![&>])")
+_FORK_CODE_RES = [re.compile(p, _A) for p in (
+    r"\bfork\s+while\s+(?:1|true|!0)(?!\w)",
+    r"\bwhile\s*\(\s*(?:1|true)\s*\)\s*\{?\s*(?:\w+\s*\.\s*)*fork\b",
+    r"\bfor\s*\(\s*;\s*;\s*\)\s*\{?\s*(?:\w+\s*\.\s*)*fork\b",
+    r"\bwhile\s+(?:True|1)\s*:\s*(?:\w+\s*\.\s*)?fork\s*\(",
+    r"\bloop\s*(?:\{|do)\s*(?:\w+\s*\.\s*)?fork\b",
+    r"\bwhile\s+(?:true|1)\s*(?:do)?\s*;?\s*(?:Process\s*\.\s*)?fork\b",
+    r"\bwhile\s*\(\s*(?:true|1)\s*\)\s*\{[^}]{0,200}?\b(?:fork|spawn|exec)\w*\s*\(",
+)]
+
+
+def _fork_code(code: str) -> bool:
+    return any(r.search(code) for r in _FORK_CODE_RES)
+
+
+def _fork_functions(text: str) -> bool:
+    """True when the text defines functions that call each other in a cycle with a pipe or a background job on one step of
+    it, and calls one of them: f(){ f|f& };f, function f { f | f & }; f, a(){ b|b& };b(){ a|a& };a, f(){ f& f& };f. A
+    function whose body can stop (an if, a test, a return, a sleep ...) is not read as a bomb."""
+    if "{" not in text:
+        return False
+    defs: Dict[str, str] = {}
+    n = 0
+    for m in _FN_DEF_RE.finditer(text):
+        n += 1
+        if n > _FN_MAX:
+            break
+        if not _FN_GUARD_RE.search(m.group(3)):
+            defs[m.group(1) or m.group(2)] = m.group(3)
+    if not defs:
+        return False
+    names = list(defs)
+    calls: Dict[str, set] = {}
+    forks: List[Tuple[str, str]] = []
+    for src, body in defs.items():
+        calls[src] = set()
+        for dst in names:
+            t = re.escape(dst)
+            if not re.search(r"(?<![\w:])" + t + r"(?![\w:])", body, _A):
+                continue
+            calls[src].add(dst)
+            bg = re.search(r"(?<![\w:])" + t + r"(?![\w:])\s*\)?\s*(?:&(?![&>])|\|(?!\|))", body, _A)
+            piped = re.search(r"(?<![|])\|(?!\|)&?\s*\(?\s*" + t + r"(?![\w:])", body, _A)
+            if bg or piped:
+                forks.append((src, dst))
+
+    def reaches(a: str, b: str) -> bool:
+        seen = {a}
+        todo = [a]
+        while todo:
+            x = todo.pop()
+            if x == b:
+                return True
+            for y in calls[x]:
+                if y not in seen:
+                    seen.add(y)
+                    todo.append(y)
+        return False
+
+    loops = [(u, v) for u, v in forks if reaches(v, u)]
+    if not loops:
+        return False
+    # The bomb has to be started: one of the functions that lead into the cycle is called outside the definitions.
+    outside = _FN_DEF_RE.sub(";", text)
+    return any(
+        any(reaches(x, u) for u, _v in loops) and re.search(r"(?<![\w:])" + re.escape(x) + r"(?![\w:])", outside, _A)
+        for x in names
+    )
+
+
+def _fork_loop(text: str) -> bool:
+    """True for an endless loop that starts background jobs and never waits or pauses: while true; do bash & done."""
+    if "do" not in text:
+        return False
+    for m in _FORK_LOOP_RE.finditer(text):
+        body = re.sub(r"\d*>&\d*-?|&>>?", " ", m.group(1), flags=_A)
+        if _BACKGROUND_RE.search(body) and not _LOOP_PAUSE_RE.search(body):
+            return True
+    return False
+
+
+def _fork_forms(text: str) -> bool:
+    t = re.sub(r"\\\r?\n", "", text)
+    t = re.sub(r"\$\{IFS\}|\$IFS(?![\w])", " ", t, flags=_A)
+    return _fork_functions(t) or _fork_loop(t)
 # The downloader inside the substitution may be written \curl, env curl, command -p curl or /usr/bin/curl, and the shell
 # /bin/sh or env sh. Every quantifier below is over a class that cannot also match the separator after it, so the scan is linear.
 _SUBST_DL = r"(?:(?:env|command|exec|nohup)\s+(?:(?:-\S*|\w+=\S*)\s+)*)?\\?(?:[\w.~-]*/)*(?:c\\?u\\?r\\?l|w\\?g\\?e\\?t)\b"
@@ -1534,6 +1631,8 @@ def _check_head(args: List[str], depth: int, known: Any, rc: int = 0) -> Optiona
 
     # Code an interpreter runs from its command line: python -c, node -e, perl -e, ruby -e.
     kind = _interpreter_kind(head)
+    if kind and any(_fork_code(c) for c in _interpreter_code(kind, rest)):
+        return "fork_bomb"
     if kind and any(_code_deletes_protected(c) for c in _interpreter_code(kind, rest)):
         return "rm_root_home"
 
@@ -2042,7 +2141,7 @@ def _analyze(cmd: str, depth: int = 0, known: Any = None, requoted: bool = False
             if fixed_hit:
                 return fixed_hit
     bare = text if len(text) > _QUOTE_SCAN_MAX else _QUOTED_RE.sub("''", text)
-    if _FORK_BOMB_RE.search(bare):
+    if _FORK_BOMB_RE.search(bare) or _fork_forms(bare):
         return "fork_bomb"
     # PowerShell reading: a backtick and a line break continue the line, and so does a next line that starts with a pipe
     # (PowerShell 7), so `iwr URL` + newline + `| iex` is `iwr URL | iex`.
