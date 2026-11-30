@@ -159,7 +159,7 @@ table lists the ones that do, with their real names and defaults.
 |---|---|---|
 | `ZN_NO_COMPILE_CACHE=1` (environment variable) | Cache on | Turns off the compile cache of the agent hooks. Each call then compiles zn's code again, so it starts more slowly. Set it only when you debug. |
 | Cloud check: `ZN_CLOUD=1` with an API key, or `zn-gate connect` | Off | Off, every check runs on this computer and nothing is sent. On, the `analyze` command and the `analyze_prompt` tool also ask the zn cloud, with a 4-second limit (12 seconds for long text). If the cloud does not answer in time, the local result is used. The agent hooks never use the cloud. |
-| `ZN_LOCAL_ONLY=true` or `--local-only` | Not set | Never uses the cloud, even when `ZN_CLOUD=1` is set. Use it when you do not want to wait for the network. |
+| `ZN_LOCAL_ONLY=true` or `--local-only` | Not set | Never uses the cloud, even when `ZN_CLOUD=1` is set. `ZN_LOCAL_ONLY` also accepts `1`, `yes` and `on`. Use it when you do not want to wait for the network. |
 | `ZN_LONG_INPUT=off` or `--long-input off` | `windows` | For text over 1000 characters, the cloud check looks at windows of 512 tokens (up to 20). `off` looks only at the first 512 tokens: faster, but the rest of a long text is not judged. |
 
 Some limits are in the code and cannot be changed:

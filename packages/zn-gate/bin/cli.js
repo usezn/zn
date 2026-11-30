@@ -1354,7 +1354,7 @@ async function main() {
     apiKey: process.env.ZN_API_KEY,
     stage: process.env.ZN_STAGE || 'v30',
     apiUrl: process.env.ZN_API_URL,
-    localOnly: process.env.ZN_LOCAL_ONLY === 'true',
+    localOnly: require('../lib/env-flag').localOnlyEnv(),
     dryRun: args.includes('--dry-run'),
     shadow: args.includes('--shadow'),
     revert: args.includes('--revert'),
