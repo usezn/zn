@@ -34,7 +34,7 @@ function windowsPlan() {
       { name: 'Éditeur Exemple', file: HOME + '\\AppData\\Roaming\\Éditeur Exemple\\mcp config.json', servers: 2, backup: HOME + '\\AppData\\Roaming\\Éditeur Exemple\\mcp config.json.zn-backup', unsafe: null },
       { name: 'Otro Editor', file: PROJECT + '\\.vscode\\mcp.json', servers: 1, backup: null, unsafe: null },
     ],
-    shadowed: [PROJECT + '\\.env', PROJECT + '\\.env.local'],
+    launchers: [], shadowed: [PROJECT + '\\.env', PROJECT + '\\.env.local'],
     vault: { exists: true, home: HOME + '\\.zn', lines: [HOME + '\\.zn\\vault.db', HOME + '\\.zn\\audit log.txt'] },
   };
 }
@@ -90,7 +90,7 @@ test('printPlan: an unsafe Windows config with spaces names the reason and the f
   printPlan({
     agents: [],
     wrapped: [{ name: 'Éditeur Exemple', file: HOME + '\\Mes Documents\\mcp.json', servers: 3, backup: null, unsafe: 'a link to another place' }],
-    shadowed: [],
+    launchers: [], shadowed: [],
     vault: { exists: false, home: HOME + '\\.zn', lines: [] },
   }, f.io);
   assert.deepEqual(f.lines(), [
@@ -104,7 +104,7 @@ test('printPlan: an unsafe Windows config with spaces names the reason and the f
 
 test('printPlan: only shadowed .env files under a Windows path with spaces print just the Left alone section', () => {
   const f = fakeIo();
-  printPlan({ agents: [], wrapped: [], shadowed: [PROJECT + '\\.env.production'], vault: { exists: false, home: HOME + '\\.zn', lines: [] } }, f.io);
+  printPlan({ agents: [], wrapped: [], launchers: [], shadowed: [PROJECT + '\\.env.production'], vault: { exists: false, home: HOME + '\\.zn', lines: [] } }, f.io);
   assert.deepEqual(f.lines(), [
     ...HEADER,
     'Left alone:',

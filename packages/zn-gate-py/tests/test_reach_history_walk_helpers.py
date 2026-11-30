@@ -27,7 +27,7 @@ def touch(path, text="{}\n"):
 
 def walk(root, home, ext=".jsonl", depth=0):
     out, skipped = [], []
-    _walk(root, ext, depth, out, skipped, AGENT, home)
+    _walk(root, ext, depth, out, skipped, AGENT, home, rh.MAX_FILES)
     return out, skipped
 
 

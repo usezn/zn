@@ -32,7 +32,7 @@ function untouchedDeps() {
 const CASES = [
   ['undefined', undefined],
   ['null', null],
-  ['a number', 1234567890123456789],
+  ['a number', 1234567890123],
   ['an empty string', ''],
   ['only spaces', '                    '],
   ['a string shorter than 16 characters', 'zn_example_shrt'],
