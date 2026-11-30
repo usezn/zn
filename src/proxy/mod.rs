@@ -154,6 +154,13 @@ impl McpConnection {
                 .stderr(std::process::Stdio::inherit())
                 .kill_on_drop(true);
 
+            // The child gets a small allowlist of the parent's environment, never the
+            // rest: it must not see ZN_API_KEY, ZN_DB_KEY or other secrets of the gateway.
+            cmd.env_clear();
+            for (key, value) in child_base_env(std::env::vars_os()) {
+                cmd.env(key, value);
+            }
+
             // Validate and apply environment variables
             for (key, value) in &config.env {
                 if Self::is_safe_env_var(key) {
@@ -312,6 +319,32 @@ impl McpConnection {
             .iter()
             .any(|&blocked| blocked == name_upper)
     }
+}
+
+/// Variables of the gateway's own environment that an MCP server child may inherit.
+/// Everything else (for example `ZN_API_KEY` and `ZN_DB_KEY`) is left out; variables the
+/// server needs go in the `env` of its configuration.
+fn child_base_env<I>(vars: I) -> Vec<(std::ffi::OsString, std::ffi::OsString)>
+where
+    I: IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
+{
+    const ALLOWED: &[&str] = &[
+        "PATH",
+        "HOME",
+        "LANG",
+        "TMPDIR",
+        "TMP",
+        "TEMP",
+        "SYSTEMROOT",
+        "COMSPEC",
+        "PATHEXT",
+    ];
+    vars.into_iter()
+        .filter(|(key, _)| {
+            let upper = key.to_string_lossy().to_uppercase();
+            ALLOWED.contains(&upper.as_str()) || upper.starts_with("LC_")
+        })
+        .collect()
 }
 
 /// The id of a JSON-RPC request, when it has one.
@@ -732,6 +765,82 @@ impl McpPool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn child_env_keeps_only_the_allowlist() {
+        let vars = [
+            ("PATH", "/usr/bin"),
+            ("HOME", "/home/x"),
+            ("LANG", "C"),
+            ("LC_ALL", "C"),
+            ("TMPDIR", "/tmp"),
+            ("SystemRoot", "C:/Windows"),
+            ("ZN_API_KEY", "fake-api-key"),
+            ("ZN_DB_KEY", "fake-db-key"),
+            ("AWS_SECRET_ACCESS_KEY", "fake"),
+        ]
+        .map(|(k, v)| (k.into(), v.into()));
+        let kept: Vec<String> = child_base_env(vars)
+            .into_iter()
+            .map(|(k, _)| k.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            kept,
+            ["PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "SystemRoot"]
+        );
+    }
+
+    /// A fictitious child writes its environment to a file: the gateway's secrets are not in it,
+    /// the variable from the server configuration is.
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn pool_child_does_not_inherit_gateway_secrets() {
+        let dir = std::env::temp_dir().join(format!("zn-pool-env-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let out = dir.join("env.txt");
+        let _env = crate::test_support::env_lock();
+        let _k1 = crate::test_support::EnvRestore::set("ZN_API_KEY", Some("fake-api-key-value"));
+        let _k2 = crate::test_support::EnvRestore::set("ZN_DB_KEY", Some("fake-db-key-value"));
+        let script = "import os,sys
+open(sys.argv[1],'w').write(repr(sorted(os.environ.items())))";
+        let mut env = HashMap::new();
+        env.insert("ZN_TEST_EXPLICIT".to_string(), "given".to_string());
+        let config = McpServerConfig {
+            command: Some("python3".to_string()),
+            args: vec![
+                "-c".into(),
+                script.into(),
+                out.to_string_lossy().into_owned(),
+            ],
+            env,
+            url: None,
+        };
+        let conn = match McpConnection::connect("fake", &config).await {
+            Ok(c) => c,
+            Err(_) => {
+                // No python3 on this machine: the filter itself is covered above.
+                let _ = std::fs::remove_dir_all(&dir);
+                return;
+            }
+        };
+        let mut seen = String::new();
+        for _ in 0..100 {
+            if let Ok(t) = std::fs::read_to_string(&out) {
+                if !t.is_empty() {
+                    seen = t;
+                    break;
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(!seen.is_empty(), "the child did not write its environment");
+        assert!(!seen.contains("ZN_API_KEY"), "{seen}");
+        assert!(!seen.contains("ZN_DB_KEY"), "{seen}");
+        assert!(!seen.contains("fake-api-key-value"), "{seen}");
+        assert!(seen.contains("ZN_TEST_EXPLICIT"), "{seen}");
+    }
 
     #[test]
     fn test_validate_command_allowed() {
