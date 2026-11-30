@@ -83,9 +83,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          # The runs started at 02:40 UTC: manual runs on next created in the last five hours. The newest one of each
+          # The runs started at 02:40 UTC: manual runs on next created in the last twelve hours. The newest one of each
+          # (GitHub starts scheduled runs late: the 02:40 UTC start was seen at about 10:30 UTC and this check at
+          # about 16:00 UTC, so the window must cover more than five hours.)
           # workflow counts, so a manual re-run that passed clears an earlier failure.
-          since="$(date -u -d '5 hours ago' +%Y-%m-%dT%H:%M:%SZ)"
+          since="$(date -u -d '12 hours ago' +%Y-%m-%dT%H:%M:%SZ)"
           problems=""
           for wf in ci.yml rust.yml scrubber.yml leak-bench.yml public-facts.yml quick-checks.yml codeql.yml windows-paths.yml node-macos.yml; do
             line="$(gh run list --workflow "$wf" --branch next --event workflow_dispatch --created ">=$since" --limit 1 \
