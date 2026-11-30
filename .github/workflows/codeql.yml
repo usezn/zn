@@ -29,8 +29,33 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Decides the languages of this run. On a pull request that changes no Rust file (see codeql-rust-scope.sh) the
+  # rust leg is left out of the matrix; pushes, schedules and manual runs always analyse all four languages.
+  scope:
+    name: CodeQL language scope
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      languages: ${{ steps.scope.outputs.languages }}
+    steps:
+      - name: Harden the runner (egress audit)
+        uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Decide which languages to analyse
+        id: scope
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: bash .github/scripts/codeql-rust-scope.sh
+
   analyze:
     name: Analyze (${{ matrix.language }})
+    needs: scope
     runs-on: ubuntu-latest
     timeout-minutes: 35
     permissions:
@@ -40,8 +65,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The languages the default setup scans today (actions, javascript-typescript, python, rust).
-        language: [ actions, javascript-typescript, python, rust ]
+        # The languages the default setup scans today (actions, javascript-typescript, python, rust); the scope job
+        # leaves rust out of a pull request that changes no Rust file.
+        language: ${{ fromJSON(needs.scope.outputs.languages) }}
     steps:
       - name: Harden the runner (egress audit)
         uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
