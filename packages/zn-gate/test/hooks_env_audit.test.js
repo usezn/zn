@@ -120,7 +120,7 @@ test('Windows launcher (PowerShell, static: not run on Windows here): the loader
     assert.ok(at > 0, agent + ': the scrub is in the script');
     // No cmdlet (Remove-Item, Get-ChildItem ...): each name is set to $null, which removes it.
     assert.doesNotMatch(scrub, /Remove-Item|Get-ChildItem|Env:\\|-Path/);
-    assert.equal(scrub, "$env:NODE_OPTIONS=$null; $env:NODE_PATH=$null; $env:OPENSSL_CONF=$null; ");
+    assert.equal(scrub, "$env:NODE_OPTIONS=$null; $env:NODE_PATH=$null; $env:OPENSSL_CONF=$null; $env:NODE_COMPILE_CACHE=$null; ");
     for (const start of ["& 'C:", '$rc = zr ', "& (zf 'zn.cmd')"]) {
       const i = s.indexOf(start);
       if (i >= 0) assert.ok(i > at, agent + ': ' + start + ' comes after the scrub');

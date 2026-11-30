@@ -10,7 +10,8 @@
 //! This program is linked statically (musl), so no loader reads those variables before it runs. It then:
 //!  1. refuses, with the deny of the agent and its blocking exit code, when one of the variables that stop or load
 //!     code into a dynamic program is set (the hook is not started);
-//!  2. otherwise removes every loader variable from the environment and replaces itself (exec) with the hook
+//!  2. otherwise removes every loader variable, and the shell start, git and Node.js data variables the hook does not need
+//!     (HOOK_PREFIXES, HOOK_NAMES), from the environment and replaces itself (exec) with the hook
 //!     program, with the same arguments and stdin, so the hook runs as before;
 //!  3. fails closed: an error before the hook starts (bad arguments, a program that cannot be started) is a deny.
 //!
@@ -33,6 +34,17 @@ const LOADER_NAMES: &[&str] = &[
     "NODE_OPTIONS", "NODE_PATH", "NODE_REPL_EXTERNAL_MODULE", "NODE_V8_COVERAGE",
     "PYTHONPATH", "PYTHONHOME", "PYTHONSTARTUP", "PYTHONINSPECT", "PYTHONUSERBASE", "PERL5OPT", "PERL5LIB", "PERLLIB",
     "RUBYOPT", "RUBYLIB", "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS", "BASH_ENV", "ENV",
+    "NODE_COMPILE_CACHE", "NODE_COMPILE_CACHE_PORTABLE", "OPENSSL_MODULES",
+];
+
+/// Names that start a variable removed for the hook only (loader-env.js HOOK_PREFIXES), in any case: BASH_FUNC_<name>%% is a function
+/// that a bash started as sh imports in place of a command, GIT_* chooses the repository, configuration and programs of git.
+const HOOK_PREFIXES: &[&str] = &["BASH_FUNC_", "GIT_"];
+
+/// Other variables removed for the hook only (loader-env.js HOOK_NAMES), in any case. SHELLOPTS=xtrace with a PS4 holding $(...)
+/// runs a command when a bash started as sh begins, before the first line of the sh launcher: only this program can remove it in time.
+const HOOK_NAMES: &[&str] = &[
+    "SHELLOPTS", "BASHOPTS", "PS4", "BASH_XTRACEFD", "NODE_ICU_DATA", "NODE_REDIRECT_WARNINGS", "NODE_PRESERVE_SYMLINKS", "NODE_PRESERVE_SYMLINKS_MAIN",
 ];
 
 /// The variables that load a library into a program or end it before its first line (loader-env.js LOADER_PRELOAD).
@@ -94,6 +106,11 @@ fn is_loader_var(name: &[u8]) -> bool {
     LOADER_PREFIXES.iter().any(|p| starts_with_ignore_case(name, p)) || LOADER_NAMES.iter().any(|n| name.eq_ignore_ascii_case(n.as_bytes()))
 }
 
+/// True for a variable removed for the hook only: the names of HOOK_PREFIXES and HOOK_NAMES, in any case.
+fn is_hook_var(name: &[u8]) -> bool {
+    HOOK_PREFIXES.iter().any(|p| starts_with_ignore_case(name, p)) || HOOK_NAMES.iter().any(|n| name.eq_ignore_ascii_case(n.as_bytes()))
+}
+
 /// True when the environment holds a variable that stops a dynamic program before its first line or loads code into it.
 /// The loader reads the names in this exact case only.
 fn stops_hook(env: &[(OsString, OsString)]) -> bool {
@@ -103,9 +120,9 @@ fn stops_hook(env: &[(OsString, OsString)]) -> bool {
     })
 }
 
-/// The environment the hook gets: everything but the loader variables, in the same order.
+/// The environment the hook gets: everything but the loader variables and the variables removed for the hook, in the same order.
 fn clean_env(env: &[(OsString, OsString)]) -> Vec<(OsString, OsString)> {
-    env.iter().filter(|(k, _)| !is_loader_var(k.as_bytes())).cloned().collect()
+    env.iter().filter(|(k, _)| !is_loader_var(k.as_bytes()) && !is_hook_var(k.as_bytes())).cloned().collect()
 }
 
 fn json_string(s: &str) -> String {
@@ -266,6 +283,38 @@ mod tests {
         let e = env(&[("PATH", "/usr/bin"), ("LD_LIBRARY_PATH", "/x"), ("HOME", "/h"), ("ld_show_auxv", "1"), ("NODE_OPTIONS", "--require x"), ("NODE_EXTRA_CA_CERTS", "/c"), ("DYLD_X", "1")]);
         let kept: Vec<String> = clean_env(&e).into_iter().map(|(k, _)| k.into_string().unwrap()).collect();
         assert_eq!(kept, ["PATH", "HOME", "NODE_EXTRA_CA_CERTS"]);
+    }
+
+    #[test]
+    fn clean_env_drops_the_compile_cache_shell_start_and_git_variables() {
+        let e = env(&[
+            ("PATH", "/usr/bin"),
+            ("NODE_COMPILE_CACHE", "/example/cache"),
+            ("node_compile_cache_portable", "1"),
+            ("NODE_DISABLE_COMPILE_CACHE", "1"),
+            ("SHELLOPTS", "xtrace"),
+            ("BASHOPTS", "extdebug"),
+            ("PS4", "$(true)"),
+            ("BASH_XTRACEFD", "3"),
+            ("BASH_FUNC_kill%%", "() { true; }"),
+            ("bash_func_umask%%", "() { true; }"),
+            ("GIT_EXEC_PATH", "/example/git"),
+            ("GIT_CONFIG_COUNT", "1"),
+            ("git_dir", "/example/.git"),
+            ("NODE_ICU_DATA", "/example/icu"),
+            ("NODE_REDIRECT_WARNINGS", "/example/w"),
+            ("NODE_PRESERVE_SYMLINKS", "1"),
+            ("OPENSSL_MODULES", "/example/ossl"),
+            ("HOME", "/h"),
+            ("PS1", "$ "),
+            ("BASH_VERSION", "5"),
+            ("SSL_CERT_FILE", "/c"),
+        ]);
+        let kept: Vec<String> = clean_env(&e).into_iter().map(|(k, _)| k.into_string().unwrap()).collect();
+        assert_eq!(kept, ["PATH", "NODE_DISABLE_COMPILE_CACHE", "HOME", "PS1", "BASH_VERSION", "SSL_CERT_FILE"]);
+        for n in ["GITHUB_TOKEN", "BASH", "BASH_FUNC", "SHELL", "PS44", "NODE_ICU_DATAX"] {
+            assert!(!is_hook_var(n.as_bytes()), "{n}");
+        }
     }
 
     #[test]

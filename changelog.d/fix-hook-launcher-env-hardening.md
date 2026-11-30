@@ -1,0 +1,13 @@
+### Security
+- The Node.js compile cache of the hooks is used only from `~/.zn/cache/compile` in the account's own home, and only when that folder is
+  yours with mode 0700 and every entry in it is yours. `ZN_HOME`, `HOME` and `NODE_COMPILE_CACHE` no longer choose it, and the hook
+  launchers remove `NODE_COMPILE_CACHE`: a cache planted in a folder the project controls could run code inside the hook that the
+  launcher's SHA-256 check of the package never saw.
+- The hook launchers remove `SHELLOPTS`, `BASHOPTS`, `PS4`, `BASH_XTRACEFD` and exported bash functions (`BASH_FUNC_*`), which run
+  code in the launcher shell where `/bin/sh` is bash (Amazon Linux, the RHEL family, Arch, Git Bash). The sh launcher removes those
+  functions before its first command and blocks when a shell trace was on from the start.
+- On Windows, the PowerShell hook launcher checks the SHA-256 of the hook file recorded at install time and no longer falls back to a
+  `zn.cmd` found on the PATH: when the recorded Node.js or hook file is gone or changed, the call is blocked until
+  `zn hooks install` runs again.
+- The hook and the git commands it runs no longer receive `GIT_*`, `NODE_ICU_DATA`, `NODE_REDIRECT_WARNINGS`,
+  `NODE_PRESERVE_SYMLINKS` or `OPENSSL_MODULES` from the environment of the agent.

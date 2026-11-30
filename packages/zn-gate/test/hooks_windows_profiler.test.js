@@ -19,15 +19,16 @@ test('the PowerShell condition reads COR_ENABLE_PROFILING=1 only (powershell.exe
   assert.equal(loaderEnv.psProfilerOn(), "($env:COR_ENABLE_PROFILING -eq '1')");
 });
 
-test('hook launcher: a .NET profiler skips the hook and answers with the profiler text, before node or zn.cmd can run', () => {
+test('hook launcher: a .NET profiler skips the hook and answers with the profiler text, before node can run', () => {
   for (const [agent, event, opts] of CASES) {
     const s = launcher.windowsScript(agent, event, N, R, opts);
     assert.ok(s, agent);
     const at = s.indexOf(COND);
     assert.ok(at > 0, agent + ': the profiler check is in the script');
     assert.match(s.slice(at + COND.length), /^zn(?: is NOT protecting this session)?: (?:blocked, )?COR_ENABLE_PROFILING loads a DLL into the hook\./, agent);
-    // Both ways to run the hook come after it, and both need $zt to be 0, which the profiler check sets to 9.
-    for (const run of ['if (!$zt -and [System.IO.File]::Exists($zn)', "if (($zt -eq 0) -and (zf 'zn.cmd')"]) {
+    // The one way to run the hook comes after it and needs $zt to be 0, which the profiler check sets to 9 (nothing runs from the PATH).
+    assert.ok(!s.includes("zf 'zn.cmd'"), agent + ': no zn.cmd from the PATH');
+    for (const run of ['if (!$zt -and [System.IO.File]::Exists($zn)']) {
       const i = s.indexOf(run);
       assert.ok(i > at, agent + ': ' + run);
     }
