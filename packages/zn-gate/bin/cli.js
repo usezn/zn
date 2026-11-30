@@ -1700,10 +1700,19 @@ Recent Events (last ${Math.min(options.tail, stats.total)}):
     const zc = require('../lib/check');
     if (args.includes('--json')) {
       // One JSON object on stdout and nothing else; same exit codes as the text form.
-      const data = await zc.check({});
+      let data = null;
+      let failure = '';
+      try { data = await zc.check({}); } catch (err) {
+        // A file error (for example the folder the command runs from was deleted) is one JSON object too: exit 1, with the sentence in "error".
+        failure = fsErrorText(err, null);
+        if (!failure) throw err;
+      }
       let rulesErrors = [];
       try { rulesErrors = require('../lib/rules').loadCustomConfig(true).errors.map(String); } catch (_) { /* never fails on the rules file */ }
-      const out = zc.toJson(data, { version: require('../package.json').version, rulesErrors });
+      const version = require('../package.json').version;
+      const out = failure
+        ? { ...zc.toJson({ results: [], removed: null, warnings: [] }, { version, rulesErrors }), exit_code: 1, protected: false, error: failure }
+        : zc.toJson(data, { version, rulesErrors });
       process.stdout.write(JSON.stringify(out, null, 2) + '\n');
       process.exitCode = out.exit_code;
       return;

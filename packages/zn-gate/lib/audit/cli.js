@@ -65,7 +65,11 @@ function parseArgs(args) {
 }
 
 async function main(args, ioIn) {
-  const io = Object.assign({ stdout: process.stdout, stderr: process.stderr, stdin: process.stdin, cwd: process.cwd(), env: process.env, home: undefined }, ioIn || {});
+  // A folder deleted under the process has no cwd: that is a missing path (exit 2), reported inside the try below.
+  let cwdErr = null;
+  let cwdNow = '';
+  try { cwdNow = process.cwd(); } catch (err) { cwdErr = err; }
+  const io = Object.assign({ stdout: process.stdout, stderr: process.stderr, stdin: process.stdin, cwd: cwdNow, env: process.env, home: undefined }, ioIn || {});
   let opts;
   try {
     opts = parseArgs(args || []);
@@ -78,6 +82,9 @@ async function main(args, ioIn) {
     return 0;
   }
   try {
+    if (cwdErr && !ioIn?.cwd && !path.isAbsolute(opts.path || '.')) {
+      throw new PathProblem('zn-gate audit: ' + require('../errors').fsErrorText(cwdErr, null, io.env));
+    }
     const root = path.resolve(io.cwd, opts.path || '.');
     let st;
     try { st = fs.statSync(root); } catch (_) {

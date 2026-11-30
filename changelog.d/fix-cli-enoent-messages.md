@@ -1,0 +1,2 @@
+### Fixed
+- When the folder a command runs from has been deleted, `zn-gate` now says so in one line that names the folder and what to do, instead of `a file does not exist, or a folder on its path is missing.` `check`, `check --hooks`, `secret list`, `run`, `init --dry-run`, `uninstall --dry-run` and `analyze` exit as before (`1`); `audit` exits `2` like any missing path. `check --json` prints one JSON object with the sentence in `error` and exit `1`.

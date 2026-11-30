@@ -62,6 +62,12 @@ function fsCodeOf(err, platform) {
  * path when the error does not carry one. The code is added only with ZN_VERBOSE=1 or DEBUG=zn. */
 function fsErrorText(err, file, env = process.env, platform = process.platform) {
   let code = fsCodeOf(err, platform);
+  // Node reports a folder that was deleted under the process (process.cwd() fails) without a path: name it by PWD when the shell has it.
+  if (code === 'ENOENT' && err && err.syscall === 'uv_cwd') {
+    const pwd = env && env.PWD;
+    const text = (pwd || 'The folder you run zn-gate from') + ' does not exist any more. Go to a folder that exists, then run the command again.';
+    return require('./verbose').isVerbose(env) ? '[ENOENT] ' + text : text;
+  }
   const shown = shownPath((err && err.path) || file || 'a file');
   // Windows answers a path of 260 characters or more with "not found" or "invalid argument", not with ENAMETOOLONG.
   if (platform === 'win32' && shown.length >= 260 && ['ENOENT', 'EINVAL'].includes(code)) code = 'ENAMETOOLONG';
