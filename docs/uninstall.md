@@ -9,7 +9,7 @@ None of this changes your code.
 Check these four things first. Each is explained further down this page.
 
 1. **Run the commands yourself.** Use your own terminal, not your agent: zn-gate refuses to uninstall when an AI agent or a script runs it.
-2. **Put back your `.env` values.** If you ran `env shadow`, run `npx -y zn-gate env unshadow .env --backup <name>` before you delete the vault. See [Your `.env` files and the vault](#4-your-env-files-and-the-vault).
+2. **Put back your `.env` values.** If you ran `env shadow`, run `npx -y zn-gate env unshadow .env --backup <name>` before you delete the [vault](glossary.md) (the encrypted store of your secrets on this computer). See [Your `.env` files and the vault](#4-your-env-files-and-the-vault).
 3. **Lock the vault.** An unlocked vault is kept, not deleted. Run `zn-gate lock`, then run uninstall again.
 4. **Preview the list.** Run `npx -y zn-gate uninstall --dry-run` to see what would be removed without changing anything. If you used `--project` in several projects, plan to run uninstall from each project folder.
 
@@ -18,7 +18,7 @@ Check these four things first. Each is explained further down this page.
 Whichever way you remove zn-gate, follow this order:
 
 1. Wrapped MCP servers (`init --revert`). Do this first: a saved copy put back after the hooks are removed could bring back zn's `secrets` server.
-2. The hooks, and for Claude Code the plugin.
+2. The [hooks](glossary.md) (the small checks your agent runs before it reads a file or runs a command), and for Claude Code the plugin.
 3. Your `.env` values (`env unshadow`), then the vault if you want it deleted.
 4. The program itself, last: `npm uninstall -g zn-gate`, then `pip uninstall zn-gate` if you also installed the Python package.
 
