@@ -28,13 +28,21 @@ CASES = [
 ]
 
 
+def _close(exc):
+    # CASES builds HTTPError objects that wrap an open response; close them after use.
+    if isinstance(exc, urllib.error.HTTPError):
+        exc.close()
+
+
 @pytest.mark.parametrize("exc,expected", CASES)
-def test_hint_text(exc, expected):
+def test_hint_text(exc, expected, request):
+    request.addfinalizer(lambda: _close(exc))
     assert expected in cloud_error_hint(exc)
 
 
 @pytest.mark.parametrize("exc,expected", CASES)
-def test_hint_is_one_plain_sentence(exc, expected):
+def test_hint_is_one_plain_sentence(exc, expected, request):
+    request.addfinalizer(lambda: _close(exc))
     hint = cloud_error_hint(exc)
     assert "\n" not in hint
     assert "Traceback" not in hint

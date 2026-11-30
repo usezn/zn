@@ -164,6 +164,9 @@ class TestAnalyzeFallbacks(_EnvCase):
             ConnectionResetError("reset"),
         )
         for err in errors:
+            if isinstance(err, urllib.error.HTTPError):
+                self.addCleanup(err.close)
+
             def opener(req, timeout=None, err=err):
                 raise err
             self._assert_fallback(self._run(opener))

@@ -53,6 +53,9 @@ class TestCloudErrors(unittest.TestCase):
             return client.analyze("hello there", endpoint=ENDPOINT)
 
     def _raising(self, err):
+        if isinstance(err, urllib.error.HTTPError):
+            self.addCleanup(err.close)
+
         def opener(req, timeout=None):
             raise err
         return opener
