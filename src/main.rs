@@ -317,12 +317,22 @@ fn reject_unused_key_flags(args: &Args) -> Result<()> {
 /// Open the dashboard on the port given with --port, or else the port from the
 /// settings file or ZN_PORT, or else the default one.
 async fn run_dashboard(args: &Args) -> Result<()> {
-    let port = args.port.or_else(|| {
-        ZnConfig::load(args.config.as_ref().map(std::path::Path::new))
-            .ok()
-            .map(|c| c.server.port)
+    let loaded = ZnConfig::load(args.config.as_ref().map(std::path::Path::new)).ok();
+    let port = args.port.or_else(|| loaded.as_ref().map(|c| c.server.port));
+    let key_file = loaded.map(|mut c| {
+        if let Some(db) = &args.db_path {
+            c.audit.db_path = db.clone();
+        }
+        let project = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        zn::state_dir::resolve(&mut c, &project, zn::state_dir::gateway_root().as_deref());
+        let file = zn::tenants::seed_key_file_for(&c.audit.db_path);
+        if file.is_relative() {
+            project.join(file)
+        } else {
+            file
+        }
     });
-    tui::TuiApp::run(resolve_cli_api_key(args)?, port).await
+    tui::TuiApp::run(resolve_cli_api_key(args)?, port, key_file.as_deref()).await
 }
 
 /// The API key given on the command line, if any: from --api-key-file (a file only its owner
@@ -405,6 +415,10 @@ async fn start_proxy(args: Args) -> Result<()> {
     for notice in &config_notices {
         log::warning(notice)?;
     }
+    // Said once here; the engine does not repeat it for every command.
+    if zn_config.engine.allowed_policy_hashes.is_empty() {
+        log::warning("No allowed policy hashes configured - all policies will be accepted")?;
+    }
 
     // Apply CLI overrides
     if let Some(port) = args.port {
@@ -424,6 +438,38 @@ async fn start_proxy(args: Args) -> Result<()> {
     // Note: model_path is still used by registry/canary bookkeeping.
     if std::env::var("ZN_FAST_BOOT").is_ok() {
         log::warning(apply_fast_boot(&mut zn_config)?)?;
+    }
+
+    // Generated files go to a folder of their own under the user's home, unless the
+    // project folder already holds them or a path was set on purpose.
+    let project_dir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let locations = zn::state_dir::resolve(
+        &mut zn_config,
+        &project_dir,
+        zn::state_dir::gateway_root().as_deref(),
+    );
+    let seed_key_file = zn::tenants::seed_key_file_for(&zn_config.audit.db_path);
+    let ws_token_path = zn::tenants::ws_token_file_for(&zn_config.audit.db_path);
+    let db_file = PathBuf::from(&zn_config.audit.db_path);
+    // A start that fails after this point removes what it created (a new key file above
+    // all), so the next try starts clean and the key matches the database.
+    let mut fresh_state = zn::state_dir::FreshStateGuard::new(&[
+        locations.state_dir.clone().unwrap_or_default(),
+        db_file.clone(),
+        PathBuf::from(format!("{}-wal", db_file.display())),
+        PathBuf::from(format!("{}-shm", db_file.display())),
+        seed_key_file.clone(),
+        ws_token_path,
+        locations.data_dir.clone(),
+        PathBuf::from(&zn_config.engine.policy_dir),
+    ]);
+    if let Some(state_dir) = &locations.state_dir {
+        zn::state_dir::create_private_dir(state_dir).map_err(|e| {
+            anyhow!(
+                "Cannot create the folder {} for zn's files: {e}",
+                state_dir.display()
+            )
+        })?;
     }
 
     // Validate configuration
@@ -528,9 +574,9 @@ async fn start_proxy(args: Args) -> Result<()> {
 
     // Key for the content references kept in the audit log and the vector
     // memory; it never leaves this machine.
-    zn::ai::init_ref_key(std::path::Path::new("data")).map_err(|e| {
+    zn::ai::init_ref_key(&locations.data_dir).map_err(|e| {
         anyhow!(zn::user_errors::data_folder_problem(
-            std::path::Path::new("data"),
+            &locations.data_dir,
             &e
         ))
     })?;
@@ -547,7 +593,6 @@ async fn start_proxy(args: Args) -> Result<()> {
     // Initialize Tenant Store
     // A generated SuperAdmin key is written next to the audit database,
     // never printed.
-    let seed_key_file = zn::tenants::seed_key_file_for(&zn_config.audit.db_path);
     let tenants = Arc::new(TenantStore::open(
         vault.get_connection(),
         Some(&seed_key_file),
@@ -616,7 +661,8 @@ async fn start_proxy(args: Args) -> Result<()> {
     }
 
     // Model registry (SQLite) + canary deployer (hot-swap ready)
-    let registry = zn::ai::ModelRegistry::new("data/models.db")?;
+    let registry =
+        zn::ai::ModelRegistry::new(&locations.data_dir.join("models.db").to_string_lossy())?;
     let entry = registry.register(&zn::ai::ModelEntry {
         id: String::new(),
         model_id: zn_config.neural.model_id.clone(),
@@ -634,11 +680,12 @@ async fn start_proxy(args: Args) -> Result<()> {
     let canary = Arc::new(zn::ai::CanaryDeployer::new(backend));
 
     // Initialize Neural Memory (SQLite)
-    let vector_db_path = "data/vectors";
-    std::fs::create_dir_all(vector_db_path).ok();
+    let vector_db_path = locations.data_dir.join("vectors");
+    let vector_db_path = vector_db_path.to_string_lossy();
+    std::fs::create_dir_all(&*vector_db_path).ok();
     let memory = Arc::new(
         zn::ai::VectorMemory::new(
-            vector_db_path,
+            &vector_db_path,
             zn_config.neural.dim as i32,
             &zn_config.neural.model_id,
         )
@@ -703,6 +750,7 @@ async fn start_proxy(args: Args) -> Result<()> {
     });
 
     // Spawn Management API
+    let api_key_env_set = state.config.security.api_key.is_some();
     let port = state.config.server.port;
     let bind_address = state.config.server.bind_address.clone();
     let api_state = state.clone();
@@ -716,9 +764,13 @@ async fn start_proxy(args: Args) -> Result<()> {
     // Bound before the task starts, so a port that is taken stops the gateway
     // with a clear message instead of leaving it running without an API.
     let addr = listen_addr(&bind_address, port);
+    let addr_shown = addr.clone();
     let listener = tokio::net::TcpListener::bind(&addr)
         .await
         .map_err(|e| bind_error(&addr, port, &e))?;
+
+    // The gateway is listening: what this start created is kept.
+    fresh_state.disarm();
 
     tokio::spawn(async move {
         let allowed_origins = api_state.config.security.allowed_origins.clone();
@@ -784,7 +836,14 @@ async fn start_proxy(args: Args) -> Result<()> {
         "Security",
         shield::McpShield::ws_token_notice(ws_token_file.as_deref()),
     )?;
-    note("Ready", "Listening for JSON-RPC on stdin...")?;
+    let ready = match (&api_key_env_set, seed_key_file.exists()) {
+        (false, true) => format!(
+            "Management API on {addr_shown}. Your API key is in {}\nListening for JSON-RPC on stdin...",
+            seed_key_file.display()
+        ),
+        _ => format!("Management API on {addr_shown}.\nListening for JSON-RPC on stdin..."),
+    };
+    note("Ready", ready)?;
 
     let stdin = io::stdin();
     let mut stdout = io::stdout();
@@ -929,11 +988,12 @@ async fn build_pipeline_from(config: ZnConfig) -> Result<AnalyzerPipeline> {
     };
 
     // Initialize vector memory
-    let vector_db_path = "data/vectors";
-    std::fs::create_dir_all(vector_db_path).ok();
+    let vector_db_path = zn::state_dir::current_data_dir().join("vectors");
+    let vector_db_path = vector_db_path.to_string_lossy();
+    std::fs::create_dir_all(&*vector_db_path).ok();
     let memory = Arc::new(
         zn::ai::VectorMemory::new(
-            vector_db_path,
+            &vector_db_path,
             config.neural.dim as i32,
             &config.neural.model_id,
         )

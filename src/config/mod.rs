@@ -428,12 +428,7 @@ fn settings_marker_root() -> Option<PathBuf> {
 /// The marker for one project: a file named by a hash of the project folder, so two
 /// projects with different settings never read each other's marker.
 fn settings_marker_for(root: &Path, project_dir: &Path) -> PathBuf {
-    use sha2::{Digest, Sha256};
-    let canonical = project_dir
-        .canonicalize()
-        .unwrap_or_else(|_| project_dir.to_path_buf());
-    let digest = Sha256::digest(canonical.to_string_lossy().as_bytes());
-    root.join(hex::encode(&digest[..16]))
+    root.join(crate::state_dir::project_hash(project_dir))
 }
 
 fn default_db_path() -> String {

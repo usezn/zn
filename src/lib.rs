@@ -23,6 +23,7 @@ pub mod rate_limit;
 pub mod scrubber;
 pub mod shield;
 pub mod sql_guard;
+pub mod state_dir;
 pub mod tenants;
 pub mod tls;
 pub mod tui;

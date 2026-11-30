@@ -12,7 +12,9 @@ The Rust gateway reads `ZN_API_KEY` as the key for its own management API. It ne
 
 On first start, with an empty database, the gateway seeds a default organisation with a super-admin key. The key is `ZN_API_KEY` if it is set, otherwise a random key.
 
-A random key is written to `zn-superadmin-key.txt` next to the audit database (`zn.db` by default). The file is readable only by your user (mode 0600 on Unix; on Windows the file inherits the permissions of its directory). Copy the key somewhere safe, then delete the file.
+A random key is written to `zn-superadmin-key.txt` next to the audit database (see "Where the gateway keeps its files" below for where that is by default). The file is readable only by your user (mode 0600 on Unix; on Windows the file inherits the permissions of its directory). Copy the key somewhere safe, then delete the file.
+
+The Ready box that `zn start` prints at the end of a start names the key file. `zn dashboard` names it too when no API key was given. If a start fails (for example because the port is taken), the key file, the database and the folders that this start created are removed, so the next try starts clean and the key always matches the database.
 
 The key is never printed, so it does not end up in terminal scrollback or container logs. Earlier versions printed a generated key to stdout. If the file cannot be written, the gateway does not start and seeds nothing.
 
@@ -50,7 +52,7 @@ Known limits that remain, because the gateway is not distributed: bans and the l
 
 ## Audit vault
 
-The audit log is a SQLite database. Its path is `audit.db_path` (default `zn.db`, relative to the working directory) and its records are in the `audit_logs` table. It is not the encrypted `age` vault of the Node.js package and the gateway does not write an `audit.jsonl` file.
+The audit log is a SQLite database. Its path is `audit.db_path` (by default `zn.db` in the gateway's own folder, see below) and its records are in the `audit_logs` table. It is not the encrypted `age` vault of the Node.js package and the gateway does not write an `audit.jsonl` file.
 
 The database file is not encrypted as a whole. Only the `payload` column is encrypted, and only when an encryption key is set (`ZN_DB_KEY`, or a KMS key from the section below) and `audit.store_payloads` is on. Then:
 
@@ -152,12 +154,12 @@ Blank keys are now refused, so that tenant can no longer authenticate. Since the
 To fix it, choose one of these:
 
 - Set a non-blank `ZN_API_KEY`. It works as the legacy super-admin key.
-- Give the tenant a new key in the audit database (`ZN_DB_PATH`, `zn.db` by default) while the gateway is stopped:
+- Give the tenant a new key in the audit database (`ZN_DB_PATH`, or `zn.db` in the gateway's own folder by default) while the gateway is stopped:
 
 ```bash
 NEW_KEY=$(openssl rand -hex 32)
 HASH=$(printf %s "$NEW_KEY" | sha256sum | cut -d' ' -f1)
-sqlite3 zn.db "UPDATE tenants SET api_key_hash = '$HASH' WHERE id = '<tenant id from the warning>';"
+sqlite3 <path of the audit database> "UPDATE tenants SET api_key_hash = '$HASH' WHERE id = '<tenant id from the warning>';"
 ```
 
 ### MCP WebSocket token
@@ -166,9 +168,29 @@ sqlite3 zn.db "UPDATE tenants SET api_key_hash = '$HASH' WHERE id = '<tenant id 
 
 Without `--config`, `zn start` looks for `zn.json`, `zn.config.json` and `.zn.json` in the current folder. When none is there it prints a notice that names the folder and starts on built-in defaults. After a run in that folder that used a settings file, it refuses to start on defaults (they are weaker than the lost file) and names the file that is missing; start zn from the folder that holds the file, pass it with `--config`, or set `ZN_ALLOW_DEFAULT_SETTINGS=1` to start on defaults on purpose. This check is per project folder: each folder keeps its own record under `.zn/last-settings/` in your home folder, so losing the file of one project never blocks another.
 
+## Where the gateway keeps its files
+
+`zn start` no longer writes its generated files into the folder you start it from. By default they go to a folder of their own, one per project folder:
+
+```text
+~/.zn/gateway/<hash of the project folder>/
+  zn.db                   audit database (and the tenants)
+  zn-superadmin-key.txt   the generated API key
+  zn-mcp-ws-token.txt     the generated MCP WebSocket token
+  data/                   reference key, model registry, vector memory
+  policies_bin/           policies uploaded or loaded by the gateway
+```
+
+On Windows `~` is your user profile folder. The folder is readable only by your user on Unix.
+
+- Nothing is moved and nothing is lost. If the project folder already holds `zn.db`, `policies_bin` or a `data` folder that the gateway wrote (one with `ref.key`, `models.db` or `vectors` in it), that file or folder keeps being used where it is. A `data` folder without those belongs to your project and is left alone.
+- A path you set yourself is always used as given: `--db-path`, `ZN_DB_PATH`, `audit.db_path` and `engine.policy_dir`. The generated key and token files stay next to the database you chose. A path counts as set when it differs from the built-in default text (`zn.db`, `./policies_bin`); to keep the database in the project folder on purpose, write `./zn.db`.
+- If the home folder cannot be found (no `HOME` or `USERPROFILE`), the files stay in the project folder, as before.
+- The notice "No allowed policy hashes configured - all policies will be accepted" is shown once, when `zn start` begins, and not again by other commands.
+
 ## Policy endpoints
 
-`POST /api/v1/policies/upload` and `POST /api/v1/policies/delete` (super-admin only) work on `engine.policy_dir` (default `./policies_bin`), the directory the gateway loads and watches. A policy name, and an uploaded file name without its `.wasm` extension, must be 1-64 ASCII letters, digits, `.`, `-` or `_`, starting with a letter or digit. Other names are refused, and so is a policy file that resolves outside the directory through a symlink. Earlier versions wrote uploads to `./policies` and joined the name from the request to that path as given, so a name such as `../x` could write or delete a `.wasm` file outside it.
+`POST /api/v1/policies/upload` and `POST /api/v1/policies/delete` (super-admin only) work on `engine.policy_dir` (by default `policies_bin` in the gateway's own folder, see below), the directory the gateway loads and watches. A policy name, and an uploaded file name without its `.wasm` extension, must be 1-64 ASCII letters, digits, `.`, `-` or `_`, starting with a letter or digit. Other names are refused, and so is a policy file that resolves outside the directory through a symlink. Earlier versions wrote uploads to `./policies` and joined the name from the request to that path as given, so a name such as `../x` could write or delete a `.wasm` file outside it.
 
 Uploads are written to a temporary file and renamed into place, so the watcher never loads a half-written policy, and a symlink at the target name is refused.
 
@@ -182,7 +204,7 @@ Each variable takes an integer from 1 to 100,000,000; other values are ignored w
 
 ## Upgrading the vector memory
 
-The per-agent vector memory is now stored in SQLite (`data/vectors/<model>_d<dim>.sqlite3`). The older Lance directories (`data/vectors/<model>_d<dim>/`) are not migrated or read and can be deleted.
+The per-agent vector memory is now stored in SQLite (`vectors/<model>_d<dim>.sqlite3` in the data folder). The older Lance directories (`vectors/<model>_d<dim>/`) are not migrated or read and can be deleted.
 
 Memory is scoped to a namespace: the tenant namespace of an authenticated MCP WebSocket connection, or `ZN_NAMESPACE` (default `global`) for the local stdio proxy and `zn analyze`. The agent id sent in MCP messages is not authenticated, so it only selects a memory inside the namespace. Limits:
 

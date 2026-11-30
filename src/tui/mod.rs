@@ -119,6 +119,19 @@ fn first_reply_problem(status: u16, api_url: &str) -> Option<String> {
     }
 }
 
+/// What to tell the user when no API key was given. `key_file` is where a key
+/// that zn generated on its first start is saved.
+pub fn missing_key_message(key_file: Option<&std::path::Path>) -> String {
+    let base = "No API key was given. Set the ZN_API_KEY environment variable, or pass --api-key-file <path>.";
+    match key_file {
+        Some(file) => format!(
+            "{base} If zn generated the key on its first start, it is in {}: pass that file with --api-key-file.",
+            file.display()
+        ),
+        None => base.to_string(),
+    }
+}
+
 /// What to tell the user when nothing answers at the address.
 fn unreachable_problem(api_url: &str) -> String {
     format!(
@@ -130,15 +143,16 @@ impl TuiApp {
     /// Open the dashboard. The key and the gateway are checked before the screen
     /// is taken over, so a mistake ends with a clear message in the normal
     /// terminal instead of a screen stuck on CONNECTING.
-    pub async fn run(api_key: Option<String>, port: Option<u16>) -> Result<()> {
+    pub async fn run(
+        api_key: Option<String>,
+        port: Option<u16>,
+        key_file: Option<&std::path::Path>,
+    ) -> Result<()> {
         // Resolve API Key (CLI > Env > Error)
         let resolved_key = match api_key {
             Some(key) => key,
-            None => std::env::var("ZN_API_KEY").map_err(|_| {
-                anyhow::anyhow!(
-                    "No API key was given. Set the ZN_API_KEY environment variable, or pass --api-key-file <path>."
-                )
-            })?,
+            None => std::env::var("ZN_API_KEY")
+                .map_err(|_| anyhow::anyhow!(missing_key_message(key_file)))?,
         };
 
         let mut headers = reqwest::header::HeaderMap::new();
@@ -630,9 +644,24 @@ mod startup_check_tests {
     #[tokio::test]
     async fn a_closed_port_ends_with_a_message_before_the_screen_is_taken() {
         // Port 1 is not served; the check must fail with text, never hang or panic.
-        let err = TuiApp::run(Some("some-key".to_string()), Some(1))
+        let err = TuiApp::run(Some("some-key".to_string()), Some(1), None)
             .await
             .expect_err("nothing listens on port 1");
         assert!(err.to_string().contains("could not reach"), "{err}");
+    }
+}
+
+#[cfg(test)]
+mod missing_key_tests {
+    use super::missing_key_message;
+    use std::path::Path;
+
+    #[test]
+    fn the_missing_key_message_names_the_key_file() {
+        let file = "/home/example/.zn/gateway/ab12/zn-superadmin-key.txt";
+        let msg = missing_key_message(Some(Path::new(file)));
+        assert!(msg.contains(file), "{msg}");
+        assert!(msg.contains("ZN_API_KEY"), "{msg}");
+        assert!(!missing_key_message(None).contains("zn-superadmin-key"));
     }
 }

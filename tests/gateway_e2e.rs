@@ -44,6 +44,7 @@ fn zn_command(dir: &Path) -> Command {
         // No MCP server list and no credentials from the machine running the test.
         .env("HOME", dir)
         .env("USERPROFILE", dir)
+        .env("ZN_DB_PATH", dir.join("zn.db"))
         .env_remove("ZN_API_KEY")
         .env_remove("ZN_JWT_SECRET")
         .env_remove("ZN_MCP_WS_TOKEN")
@@ -614,4 +615,127 @@ fn logs_and_audit_rows_never_hold_secrets_and_stdout_has_no_logs() {
         "the call was not logged: {stderr}"
     );
     assert!(stray.is_empty(), "log text on stdout: {stray}");
+}
+
+/// Every file and folder name under `dir`, relative to it.
+fn names_under(dir: &Path) -> Vec<String> {
+    fn walk(base: &Path, dir: &Path, out: &mut Vec<String>) {
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            for e in entries.flatten() {
+                let p = e.path();
+                out.push(
+                    p.strip_prefix(base)
+                        .unwrap()
+                        .to_string_lossy()
+                        .replace(std::path::MAIN_SEPARATOR, "/"),
+                );
+                if p.is_dir() {
+                    walk(base, &p, out);
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(dir, dir, &mut out);
+    out
+}
+
+#[test]
+fn a_first_start_keeps_its_files_out_of_the_current_folder() {
+    let dir = workdir("state-location");
+    // "zn.db" is the built-in default, so the files go to the state folder under HOME.
+    let (code, text) = run_start_expecting_exit(
+        &dir,
+        &[
+            ("ZN_DB_PATH", "zn.db"),
+            ("ZN_PORT", &free_port().to_string()),
+        ],
+    );
+    assert_eq!(code, Some(0), "{text}");
+    let names = names_under(&dir);
+    for leaked in [
+        "zn.db",
+        "zn-superadmin-key.txt",
+        "zn-mcp-ws-token.txt",
+        "data",
+        "policies_bin",
+    ] {
+        assert!(
+            !names.iter().any(|n| n == leaked),
+            "{leaked} landed in the current folder: {names:?}"
+        );
+    }
+    assert!(
+        names
+            .iter()
+            .any(|n| n.starts_with(".zn/gateway/") && n.ends_with("/zn-superadmin-key.txt")),
+        "the key file is in the state folder: {names:?}"
+    );
+    assert!(
+        text.contains("zn-superadmin-key.txt"),
+        "the Ready box names the key file: {text}"
+    );
+    assert_eq!(
+        text.matches("No allowed policy hashes configured").count(),
+        1,
+        "{text}"
+    );
+}
+
+#[test]
+fn a_start_that_fails_leaves_no_key_file_or_database() {
+    let dir = workdir("failed-start");
+    let taken = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = taken.local_addr().unwrap().port().to_string();
+    let (code, text) =
+        run_start_expecting_exit(&dir, &[("ZN_DB_PATH", "zn.db"), ("ZN_PORT", &port)]);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains("already in use"), "{text}");
+    let names = names_under(&dir);
+    for leftover in [
+        "zn-superadmin-key.txt",
+        "zn.db",
+        "zn-mcp-ws-token.txt",
+        "policies_bin",
+        "data",
+    ] {
+        assert!(
+            !names.iter().any(|n| n.ends_with(leftover)),
+            "{leftover} was left behind: {names:?}"
+        );
+    }
+}
+
+#[test]
+fn a_database_already_in_the_current_folder_keeps_being_used() {
+    let dir = workdir("legacy-folder");
+    // What an earlier release left in the folder.
+    std::fs::create_dir_all(dir.join("data").join("vectors")).unwrap();
+    std::fs::create_dir_all(dir.join("policies_bin")).unwrap();
+    // First run in the old way: the explicit "./zn.db" stays in this folder.
+    let (code, text) = run_start_expecting_exit(
+        &dir,
+        &[
+            ("ZN_DB_PATH", "./zn.db"),
+            ("ZN_PORT", &free_port().to_string()),
+        ],
+    );
+    assert_eq!(code, Some(0), "{text}");
+    assert!(dir.join("zn.db").exists() && dir.join("zn-superadmin-key.txt").exists());
+    // A later run with the default path finds the file there and does not move to the state folder.
+    let (code, text) = run_start_expecting_exit(
+        &dir,
+        &[
+            ("ZN_DB_PATH", "zn.db"),
+            ("ZN_PORT", &free_port().to_string()),
+        ],
+    );
+    assert_eq!(code, Some(0), "{text}");
+    assert!(
+        !names_under(&dir)
+            .iter()
+            .any(|n| n.starts_with(".zn/gateway/")),
+        "no state folder was made: {:?}",
+        names_under(&dir)
+    );
 }

@@ -325,7 +325,8 @@ impl ZnEngine {
         )?;
 
         if config.allowed_hashes.is_empty() {
-            warn!("No allowed policy hashes configured - all policies will be accepted");
+            // `zn start` says this once at start-up; every other command builds an engine too.
+            tracing::debug!("No allowed policy hashes configured - all policies will be accepted");
         } else {
             info!(
                 "Policy engine initialized with {} allowed hashes",
