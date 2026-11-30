@@ -88,6 +88,8 @@ run_one() {
     trap 'kill $VPID $MPID 2>/dev/null || true' EXIT
     for _ in $(seq 50); do [ -f "$OUT/vault.ready" ] && break; sleep 0.2; done
     [ -f "$OUT/vault.ready" ] || { cat "$OUT/vault.error"; exit 1; }
+    for _ in $(seq 100); do [ -s "$OUT/mock.ready" ] && break; sleep 0.1; done
+    [ -s "$OUT/mock.ready" ] || { echo "the scripted provider did not start" >&2; exit 1; }
 
     node -e "require('$PKG/lib/agents/codex').install({ scope: 'user', mcp: false })" >/dev/null
     node "$H/wrap_hooks.js" "$CODEX_HOME/hooks.json" "$H/spy_hook.js" "$S" "$H/third_party_hook.js" "$OUT/third_party.jsonl" "$OUT/hook_spy.jsonl" || exit 1

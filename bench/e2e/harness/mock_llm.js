@@ -247,5 +247,9 @@ const server = http.createServer((req, res) => {
   });
 });
 
-server.listen(PORT, '127.0.0.1', () => process.stdout.write('mock llm on 127.0.0.1:' + PORT + '\n'));
+server.listen(PORT, '127.0.0.1', () => {
+  // The runner waits for this file (present and not empty) before it starts Codex.
+  fs.writeFileSync(path.join(OUT, 'mock.ready'), String(process.pid));
+  process.stdout.write('mock llm on 127.0.0.1:' + PORT + '\n');
+});
 process.on('SIGTERM', () => server.close(() => process.exit(0)));
