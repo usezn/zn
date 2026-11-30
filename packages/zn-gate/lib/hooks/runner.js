@@ -101,7 +101,7 @@ function levelOf(v, strict) {
 /*
  * The account's hook settings with what `extra` (a config.json the environment points at) adds: only values that protect
  * more are taken from it. The scrubber engine missing denies (whenUnavailable deny or a failMode other than open);
- * blockDestructiveCommands true or a list adds rules; agentInstructionWrites, egressCheck and strict raise the level;
+ * blockDestructiveCommands true or a list adds rules, askDestructiveCommands adds rules that ask; agentInstructionWrites, egressCheck and strict raise the level;
  * checkToolOutputInstructions true, packageInstallCheck offline (never online: that sends package names out),
  * stopReview block and replaceToolOutputOnSecret true. Everything else in it, and every value that relaxes, is ignored.
  */
@@ -118,6 +118,10 @@ function tightenHooks(base, extra) {
     const cur = h.blockDestructiveCommands;
     const from = Array.isArray(cur) ? cur : (cur === false ? [] : require('../destructive').DEFAULT_RULES);
     h.blockDestructiveCommands = Array.from(new Set(from.concat(z.filter((r) => typeof r === 'string'))));
+  }
+  const ask = extra.askDestructiveCommands;
+  if (Array.isArray(ask)) {
+    h.askDestructiveCommands = Array.from(new Set((Array.isArray(h.askDestructiveCommands) ? h.askDestructiveCommands : []).concat(ask.filter((x) => typeof x === 'string'))));
   }
   if (extra.strict === true) h.strict = true;
   const writes = levelOf(extra.agentInstructionWrites, extra.strict);
@@ -276,28 +280,47 @@ function outputInstructionNote(tool, strings, opts, agentId) {
 }
 
 /*
- * Destructive shell commands (see lib/destructive.js). Two rules are on by default: a recursive delete of the home
- * folder or the filesystem root (rm_root_home) and a write to a disk device (disk_overwrite). The other four
- * (pipe_to_shell, rc_download, perm_root, fork_bomb) are opt-in. Returns the list of rules to apply; an empty list
- * turns the check off.
+ * Destructive shell commands (see lib/destructive.js). Five rules block by default (rm_root_home, disk_overwrite,
+ * rc_download, perm_root, fork_bomb). The sixth, pipe_to_shell (a download run as a script), is opt-in: it blocks
+ * when listed or in strict mode, and it asks the user when it is listed under askDestructiveCommands. Returns the
+ * list of rules that block; an empty list turns the check off.
  *
  * ~/.zn/config.json, {"hooks": {"blockDestructiveCommands": ...}}:
- *   true = all six rules, false = off, an array of rule names = exactly those; absent = the default two.
+ *   true = all six rules, false = off, an array of rule names = exactly those; absent = the five default rules.
+ * Strict mode ({"hooks": {"strict": true}} or ZN_STRICT=1) adds pipe_to_shell to whatever is on, unless the check is off.
  * ZN_BLOCK_DESTRUCTIVE=1 turns on all six rules. The environment can only add protection, like ZN_HOOK_FAIL_MODE:
  * 0 or any other value is ignored, because the environment of an agent can be influenced by the project it works in.
  * Turning rules off is only possible from the config file.
  */
 function destructiveRulesOf(opts) {
-  const { DEFAULT_RULES, RULES } = require('../destructive');
-  const all = RULES.map((r) => r.replace(/^destructive:/, ''));
-  if (opts.blockDestructive === true) return all;
+  const { DEFAULT_RULES, STRICT_RULES, ALL_RULES } = require('../destructive');
+  if (opts.blockDestructive === true) return ALL_RULES;
   const env = process.env.ZN_BLOCK_DESTRUCTIVE;
-  if (env === '1') return all;
-  const v = (readConfig(opts.home).hooks || {}).blockDestructiveCommands;
-  if (v === true) return all;
+  if (env === '1') return ALL_RULES;
+  const hooks = readConfig(opts.home).hooks || {};
+  const v = hooks.blockDestructiveCommands;
+  if (v === true) return ALL_RULES;
   if (v === false) return [];
-  if (Array.isArray(v)) return v.filter((r) => all.includes(r));
-  return DEFAULT_RULES;
+  const strict = hooks.strict === true || envFlag('ZN_STRICT');
+  if (Array.isArray(v)) return require('../destructive').ruleNames(v).concat(strict && !v.includes('pipe_to_shell') ? ['pipe_to_shell'] : []);
+  return strict ? STRICT_RULES : DEFAULT_RULES;
+}
+
+/*
+ * Rules that ask the user instead of blocking ("ask" mode). ~/.zn/config.json, {"hooks": {"askDestructiveCommands":
+ * ["pipe_to_shell"]}} (true = every rule that does not already block). ZN_ASK_DESTRUCTIVE=1 adds pipe_to_shell from the
+ * environment (it can only add protection). Agents whose hooks cannot show a question (Codex CLI, Cursor's
+ * preToolUse, OpenCode, Gemini CLI) block the command with the reason, as for every other question zn asks.
+ */
+function destructiveAskRulesOf(opts) {
+  const d = require('../destructive');
+  const blocking = destructiveRulesOf(opts);
+  const v = (readConfig(opts.home).hooks || {}).askDestructiveCommands;
+  let list = [];
+  if (v === true) list = d.ALL_RULES;
+  else if (Array.isArray(v)) list = d.ruleNames(v);
+  if (envFlag('ZN_ASK_DESTRUCTIVE') && !list.includes('pipe_to_shell')) list = list.concat(['pipe_to_shell']);
+  return list.filter((rule) => !blocking.includes(rule));
 }
 
 /*
@@ -1252,8 +1275,10 @@ async function decidePre(ev, d, agentId, opts) {
     const original = String(input.command || '');
     const instructionMode = instructionWritesOf(opts);
     const instructionNotice = instructionMode === 'off' ? undefined : {};
+    const askRules = destructiveAskRulesOf(opts);
     const deny = policy.bashDenial(original, { ...pathOpts, powershell: tool === 'powershell', destructiveRules: destructiveRulesOf(opts), instructionNotice });
     if (deny) return { decision: 'deny', message: deny };
+    const destructiveAsk = policy.bashDestructiveAsk(original, { destructiveAskRules: askRules });
     if (input.scanAsk) {
       return { decision: 'ask', message: input.scanAsk === 'long'
         ? 'zn: this command changes folders too many times before a recursive search, so zn cannot tell which folders it covers, and matching lines are not hidden in this agent. Approve only if the search is safe, or split the command.'
@@ -1271,9 +1296,10 @@ async function decidePre(ev, d, agentId, opts) {
     // The command writes a file the agent reads as standing instructions: ask (a deny in strict mode).
     const instruction = instructionNotice && instructionNotice.hit;
     if (instruction && instructionMode === 'deny') return { decision: 'deny', message: instruction.deny };
+    const questions = [instruction && instruction.ask, destructiveAsk].filter(Boolean).join(' ');
     const withInstruction = (r) => {
-      if (!instruction) return r;
-      return r.decision === 'ask' ? { ...r, soft: false, confirm: true, message: (r.message ? r.message + ' ' : '') + instruction.ask } : { decision: 'ask', message: instruction.ask };
+      if (!questions) return r;
+      return r.decision === 'ask' ? { ...r, soft: false, confirm: true, message: (r.message ? r.message + ' ' : '') + questions } : { decision: 'ask', confirm: true, message: questions };
     };
 
     let command = original;
@@ -1426,6 +1452,8 @@ function decideMonitor(ev, pathOpts, opts) {
   if (!original.trim()) return { decision: 'allow' };
   const deny = policy.bashDenial(original, { ...pathOpts, destructiveRules: destructiveRulesOf(opts) });
   if (deny) return { decision: 'deny', message: deny };
+  const destructiveAsk = policy.bashDestructiveAsk(original, { destructiveAskRules: destructiveAskRulesOf(opts) });
+  if (destructiveAsk) return { decision: 'ask', confirm: true, message: destructiveAsk };
   if (markers.findMarkers(original).length) {
     return { decision: 'deny', message: 'zn: a monitor cannot use secret placeholders (such as __ZN_NAME__). Next step: give the program the secret as an environment variable with `' + znCommand('run --secrets NAME -- <command>') + '` instead.' };
   }

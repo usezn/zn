@@ -30,7 +30,7 @@ const { znCommand, cliName } = require('../zn-command');
 // Version of the policy rules (credential paths, zn home, secret commands,
 // command wrapping). Bump it when a rule changes; see CONTRIBUTING.md.
 const shellVars = require('../shell-vars');
-const POLICY_RULES_VERSION = '2026-11-27.10';
+const POLICY_RULES_VERSION = '2026-11-30.1';
 
 /* ------------------------------ paths ------------------------------ */
 
@@ -3087,7 +3087,7 @@ function bashDenialOf(cmd, opts = {}) {
   // The bodies of the here-documents read as data are data, not command-line words, and are dropped first.
   const text = stripHeredocs(cmd, opts.budget);
   // Destructive shell commands (see lib/destructive.js). The runner passes the rules from the user's settings; with no
-  // list, the two default rules apply. The bodies of data here-documents are not shell code and are not read.
+  // list, the default rules apply (all but pipe_to_shell). The bodies of data here-documents are not shell code and are not read.
   {
     const rules = Array.isArray(opts.destructiveRules) ? opts.destructiveRules : require('./../destructive').DEFAULT_RULES;
     if (rules.length) {
@@ -5126,8 +5126,20 @@ function egressLabel(part, start) {
   return part.where === 'query' ? 'query string' : part.where;
 }
 
+/*
+ * The question for the user when a command matches one of `opts.destructiveAskRules` (rules the user set to ask, not
+ * block), or null. The caller runs it after bashDenial found nothing to refuse: a block always wins over a question.
+ */
+function bashDestructiveAsk(cmd, opts) {
+  const rules = opts && Array.isArray(opts.destructiveAskRules) ? opts.destructiveAskRules : [];
+  if (!rules.length || typeof cmd !== 'string' || cmd.length > SHELL_SCAN_CAP) return null;
+  const text = stripHeredocs(cmd, { until: Date.now() + CHECK_BUDGET_MS, disk: CHECK_BUDGET_DISK });
+  return require('../destructive').askMessage(text, rules);
+}
+
 module.exports = {
   POLICY_RULES_VERSION,
+  bashDestructiveAsk,
   WRAPPER_NAMES: new Set(Object.keys(GIT_WRAPPERS)),
   skipWrapper,
   gitStart,

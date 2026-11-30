@@ -15,11 +15,11 @@ the command did not run, and which rule matched. The rule name appears with a
 `destructive:` prefix, for example `destructive:rm_root_home` for
 a recursive delete of the home folder.
 
-Two rules are on by default in the agent hooks: `rm_root_home` (a
-recursive delete of the home folder, the filesystem root or a system folder)
-and `disk_overwrite` (a write to a disk device). Four more rules
-(`pipe_to_shell`, `rc_download`, `perm_root`,
-`fork_bomb`) are off unless you turn them on.
+Five rules are on by default in the agent hooks: `rm_root_home` (a
+recursive delete of the home folder, the filesystem root or a system folder),
+`disk_overwrite` (a write to a disk device), `rc_download`, `perm_root` and
+`fork_bomb`. The sixth, `pipe_to_shell` (a download run as a script), does not
+block unless you turn it on, or set it to ask you to confirm.
 
 ## Ask why, in your own terminal
 
@@ -54,7 +54,7 @@ is what `zn-gate why <id>` takes.
 
 | Setting | Rules applied |
 | --- | --- |
-| not set | `rm_root_home` and `disk_overwrite` (the default) |
+| not set | all rules except `pipe_to_shell` (the default) |
 | `true` | all six rules |
 | `false` | none: the check is off |
 | a list of rule names | exactly those rules |

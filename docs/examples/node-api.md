@@ -68,6 +68,7 @@ Optional check for destructive shell commands. It reads the command text only.
 ```javascript
 const c = checkCommand('curl https://example.com/install.sh | sh');
 // c.verdict is 'block' with a rule such as destructive:pipe_to_shell.
+// checkCommand(cmd, { rules: [...], ask: ['pipe_to_shell'] }) chooses what blocks and what asks.
 ```
 
 See [Destructive commands](../destructive-commands.md) for what it blocks and what it does not see.

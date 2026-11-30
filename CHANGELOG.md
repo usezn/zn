@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- The agent hooks now refuse five of the six destructive-command rules by default, not two. Besides a recursive delete of the home folder or the root and a write to a disk device, they now also refuse a download written into a shell startup file, `chmod -R` or `chown -R` on the root or a system folder, and a fork bomb. A download piped into a shell (`curl ... | sh`) is still not blocked by default, because many tools document that install line: it is opt-in, it blocks in strict mode (`hooks.strict`), and it can now ask you instead. To restore the old defaults, set `hooks.blockDestructiveCommands` to `["rm_root_home", "disk_overwrite"]`.
+- New `hooks.askDestructiveCommands` setting (a list of rule names, or `true`; `ZN_ASK_DESTRUCTIVE=1` turns it on for `pipe_to_shell`): a command that matches one of these rules is not refused, the agent asks you to confirm it. Claude Code, Cursor shell commands, GitHub Copilot CLI, Antigravity and ZCode show the question; Codex CLI, OpenCode, Gemini CLI and Cursor tool calls cannot, so there the command is blocked with the reason. A rule that is also set to block, or another match that blocks, wins.
+- `checkCommand` (Node.js) and `check_command` (Python) take optional `rules` and `ask` lists, so code can use the same defaults as the hooks (`DEFAULT_RULES`). With no list they still apply all six rules, and they can now return the verdict `ask`. The two packages answer the same for every list.
+- The docs no longer say that `curl ... | sh` is blocked without saying when: it is blocked by `checkCommand` and `check_command`, and by the agent hooks only when you turn the rule on. The policy rules version is `2026-11-30.1` and the command rules version is `2026-11-30.1`.
+
 ## [1.18.0] - 2026-11-26
 
 ### Added

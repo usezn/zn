@@ -85,6 +85,14 @@ test('a ZN_HOME list of destructive rules adds to the defaults, never narrows th
   assert.ok(v.includes('pipe_to_shell'));
 });
 
+test('a ZN_HOME list of ask rules adds to the account rules and cannot remove them', (t) => {
+  const { accountZn, znHome } = homes(t);
+  writeConfig(accountZn, { hooks: { askDestructiveCommands: ['fork_bomb'] } });
+  writeConfig(znHome, { hooks: { askDestructiveCommands: ['pipe_to_shell'] } });
+  const v = runner.readConfig().hooks.askDestructiveCommands;
+  assert.deepEqual([...v].sort(), ['fork_bomb', 'pipe_to_shell']);
+});
+
 test('a lower setting in ZN_HOME does not lower a stricter one in the account home', (t) => {
   const { accountZn, znHome } = homes(t);
   writeConfig(accountZn, { hooks: { egressCheck: 'deny', strict: true } });

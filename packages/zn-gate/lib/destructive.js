@@ -3,10 +3,10 @@
 /**
  * Optional policy for destructive shell commands.
  *
- * Off by default. The agent hooks apply it only when the user turns it on
- * (`{"hooks": {"blockDestructiveCommands": true}}` in ~/.zn/config.json, or
- * ZN_BLOCK_DESTRUCTIVE=1); the SDK function checkCommand() always applies it,
- * because calling it is the opt-in.
+ * The agent hooks block five of the six rules by default (everything except pipe_to_shell). pipe_to_shell is opt-in:
+ * it blocks with `{"hooks": {"blockDestructiveCommands": [...]}}` or in strict mode, and it asks the user to confirm
+ * with `{"hooks": {"askDestructiveCommands": ["pipe_to_shell"]}}` in ~/.zn/config.json. The SDK function
+ * checkCommand() applies all six rules unless it is given `rules` and `ask` lists.
  *
  * Narrow on purpose: a command is blocked only when its shape is one of the
  * few below. It is a guardrail against a model's mistake or a bad suggestion,
@@ -28,7 +28,7 @@
  * so quotes and escapes read the same as in the rest of the policy.
  */
 
-const COMMAND_RULES_VERSION = '2026-11-27.2';
+const COMMAND_RULES_VERSION = '2026-11-30.1';
 
 const REASONS = {
   rm_root_home: 'it deletes the home folder, the filesystem root or a system folder, recursively',
@@ -1121,22 +1121,56 @@ function analyze(cmd, depth = 0, known = null, requoted = false, rc = 0) {
   return segs.truncated && (ENABLED === null || ENABLED.size > 0) ? OVERFLOW : null;
 }
 
-/**
- * Check one shell command (Bash, sh, zsh or PowerShell text).
- * Returns the same shape as evaluate(): { verdict: 'allow' | 'block', confidence, rule, reason, engine, rules_version }.
- */
-function checkCommand(command) {
-  // A command that is not text (null, a Buffer, a number, an array...) was never read, so it is refused, not allowed.
-  const hit = typeof command === 'string' ? analyze(command, 0) : NOT_A_STRING;
-  if (!hit) return { verdict: 'allow', confidence: 1.0, rule: 'none', reason: null, engine: 'oss-local', rules_version: COMMAND_RULES_VERSION };
+/** The rules the agent hooks apply when the user has not changed anything. */
+const DEFAULT_RULES = ['rm_root_home', 'disk_overwrite', 'rc_download', 'perm_root', 'fork_bomb'];
+/** Strict mode adds the rule that is opt-in by default. */
+const STRICT_RULES = DEFAULT_RULES.concat(['pipe_to_shell']);
+const ALL_RULES = Object.keys(REASONS);
+
+/** Rule names from a caller's list: bare or with the destructive: prefix, known ones only, no repeats. */
+function ruleNames(list) {
+  const out = [];
+  for (const r of list) {
+    const name = typeof r === 'string' ? r.replace(/^destructive:/, '') : '';
+    if (ALL_RULES.includes(name) && !out.includes(name)) out.push(name);
+  }
+  return out;
+}
+
+function analyzeWith(command, rules) {
+  const saved = ENABLED;
+  ENABLED = new Set(rules);
+  try { return analyze(command, 0); } finally { ENABLED = saved; }
+}
+
+function assessment(verdict, hit) {
   return {
-    verdict: 'block',
+    verdict,
     confidence: 0.95,
     rule: 'destructive:' + hit,
     reason: 'Destructive command: ' + (hit === NOT_A_STRING ? NOT_A_STRING_REASON : REASONS[hit] || OVERFLOW_REASON),
     engine: 'oss-local',
     rules_version: COMMAND_RULES_VERSION,
   };
+}
+
+/**
+ * Check one shell command (Bash, sh, zsh or PowerShell text).
+ * Returns the same shape as evaluate(): { verdict: 'allow' | 'ask' | 'block', confidence, rule, reason, engine, rules_version }.
+ * options.rules is the list of rule names that block (default: ALL_RULES, because calling the function is the opt-in;
+ * pass DEFAULT_RULES for the agent hooks' default);
+ * options.ask lists rules that give the verdict 'ask' instead (a rule that is also in options.rules blocks).
+ */
+function checkCommand(command, options) {
+  const o = options && typeof options === 'object' ? options : {};
+  const rules = Array.isArray(o.rules) ? ruleNames(o.rules) : ALL_RULES;
+  const askRules = Array.isArray(o.ask) ? ruleNames(o.ask).filter((r) => !rules.includes(r)) : [];
+  // A command that is not text (null, a Buffer, a number, an array...) was never read, so it is refused, not allowed.
+  const hit = typeof command === 'string' ? analyzeWith(command, rules) : NOT_A_STRING;
+  if (hit) return assessment('block', hit);
+  const askHit = askRules.length && typeof command === 'string' ? analyzeWith(command, askRules) : null;
+  if (askHit) return assessment('ask', askHit);
+  return { verdict: 'allow', confidence: 1.0, rule: 'none', reason: null, engine: 'oss-local', rules_version: COMMAND_RULES_VERSION };
 }
 
 /** The deny message for the agent hooks, or null. */
@@ -1151,7 +1185,12 @@ function denial(command, rules) {
     'Ask the user to confirm before running this command. If they want it, they can run it in their own terminal; do not run it yourself.';
 }
 
-/** The rules the agent hooks apply when the user has not changed anything. The other four are opt-in. */
-const DEFAULT_RULES = ['rm_root_home', 'disk_overwrite'];
+/** The question for the user when one of these rules matches (the command is not refused), or null. */
+function askMessage(command, rules) {
+  if (typeof command !== 'string' || !rules || !rules.length) return null;
+  const hit = analyzeWith(command, rules);
+  if (!hit) return null;
+  return 'zn: this command needs your confirmation: ' + (REASONS[hit] || OVERFLOW_REASON) + ' (rule: destructive:' + hit + ').';
+}
 
-module.exports = { checkCommand, denial, DEFAULT_RULES, COMMAND_RULES_VERSION, RULES: Object.keys(REASONS).map((k) => 'destructive:' + k) };
+module.exports = { checkCommand, denial, askMessage, ruleNames, DEFAULT_RULES, STRICT_RULES, ALL_RULES, COMMAND_RULES_VERSION, RULES: Object.keys(REASONS).map((k) => 'destructive:' + k) };

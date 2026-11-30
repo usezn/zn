@@ -235,7 +235,7 @@ Changes in behavior that you may notice:
   personal data or a literal secret ([egress check](egress-check.md),
   `hooks.egressCheck`), and refuse a recursive delete of the home folder, the
   filesystem root or a system folder, and a write to a disk device
-  (`hooks.blockDestructiveCommands`). Each can be changed in `~/.zn/config.json`.
+  (`hooks.blockDestructiveCommands`; newer versions also refuse a download written into a shell startup file, `chmod -R` on the root and a fork bomb, and can ask before a download piped into a shell with `hooks.askDestructiveCommands`). Each can be changed in `~/.zn/config.json`.
 - [ ] **Agents can no longer run `zn-gate uninstall`.** Run it yourself in your
   own terminal.
 - [ ] **A tool result larger than 4 MB is blocked** by the SDK functions and the

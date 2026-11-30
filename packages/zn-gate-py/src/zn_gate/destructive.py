@@ -24,11 +24,12 @@ The Node.js and Python versions give the same answer on the shared test corpus
 from __future__ import annotations
 
 import re
+from contextvars import ContextVar
 from typing import Any, Dict, FrozenSet, List, NamedTuple, Optional, Pattern, Tuple
 
 from .rules import Assessment
 
-COMMAND_RULES_VERSION = "2026-11-27.2"
+COMMAND_RULES_VERSION = "2026-11-30.1"
 
 _REASONS = {
     "rm_root_home": "it deletes the home folder, the filesystem root or a system folder, recursively",
@@ -38,6 +39,26 @@ _REASONS = {
     "fork_bomb": "it is a fork bomb, which freezes the machine",
     "rc_download": "it writes downloaded content into a shell startup file or the SSH authorized_keys file, which run on every login or let a key log in",
 }
+
+# DEFAULT_RULES is what the agent hooks block by default (pipe_to_shell is opt-in there); check_command applies ALL_RULES.
+ALL_RULES = tuple(_REASONS)
+DEFAULT_RULES = ("rm_root_home", "disk_overwrite", "rc_download", "perm_root", "fork_bomb")
+_ENABLED: "ContextVar[Optional[FrozenSet[str]]]" = ContextVar("zn_destructive_rules", default=None)
+
+
+def _on(rule: str) -> bool:
+    enabled = _ENABLED.get()
+    return enabled is None or rule in enabled
+
+
+def _rule_names(rules: Any) -> Tuple[str, ...]:
+    out: List[str] = []
+    for r in rules:
+        name = r[len("destructive:"):] if isinstance(r, str) and r.startswith("destructive:") else r
+        if isinstance(name, str) and name in _REASONS and name not in out:
+            out.append(name)
+    return tuple(out)
+
 
 _MAX_DEPTH = 3
 # Same limit as the policy's own tokenizer: enough simple commands for any text under the shell scan cap.
@@ -1426,7 +1447,8 @@ def _check_head(args: List[str], depth: int, known: Any, rc: int = 0) -> Optiona
         and re.match(r"^\s*(?:\$\(|`)", code)
         and _SHELL_RUNS_DOWNLOAD_RE.search('sh -c "' + code + '"')
     ):
-        return "pipe_to_shell"
+        if _on("pipe_to_shell"):
+            return "pipe_to_shell"
     # Past the nesting limit a shell string is refused, not skipped: its commands would not be checked.
     if code is not None and depth >= _MAX_DEPTH and code.strip() != "":
         return _OVERFLOW
@@ -1438,11 +1460,13 @@ def _check_head(args: List[str], depth: int, known: Any, rc: int = 0) -> Optiona
     # Code an interpreter runs from its command line: python -c, node -e, perl -e, ruby -e.
     kind = _interpreter_kind(head)
     if kind and any(_code_deletes_protected(c) for c in _interpreter_code(kind, rest)):
-        return "rm_root_home"
+        if _on("rm_root_home"):
+            return "rm_root_home"
 
     if head in _RM_HEADS:
         if any(_recursive_flag(w, head) for w in rest) and any(_dangerous_path(_from_cwd(known, w)) for w in _operands(rest, head)):
-            return "rm_root_home"
+            if _on("rm_root_home"):
+                return "rm_root_home"
     if head == "find":
         paths: List[str] = []
         # GNU find takes -P, -L, -H, -O<level> and -D <options> before the starting paths; they do not end the list of paths.
@@ -1471,11 +1495,13 @@ def _check_head(args: List[str], depth: int, known: Any, rc: int = 0) -> Optiona
         filtered = any(_FIND_TESTS.match(w) for w in rest)
         from_root = any(_dangerous_path(_from_cwd(known, w)) == "root" for w in paths)
         if delete and (not filtered or from_root) and any(_dangerous_path(_from_cwd(known, w)) for w in paths):
-            return "rm_root_home"
+            if _on("rm_root_home"):
+                return "rm_root_home"
         # -files0-from FILE (or - for stdin) loads the starting paths from a file the command text does not show, so a delete
         # over them cannot be checked: refuse it (fail closed). It is never read. Non-deleting uses (-print) stay allowed.
         if delete and "-files0-from" in rest:
-            return "rm_root_home"
+            if _on("rm_root_home"):
+                return "rm_root_home"
         # The command an -exec, -execdir, -ok or -okdir runs (up to its ; or +) is read like any other command, at the same
         # depth: a shell -c inside it counts toward the nesting limit the way a shell -c inside a shell -c does.
         i = first
@@ -1501,14 +1527,18 @@ def _check_head(args: List[str], depth: int, known: Any, rc: int = 0) -> Optiona
             mode = ops[0] if ops else ""
             targets = [d for d in (_dangerous_path(_from_cwd(known, w)) for w in ops[1:]) if d]
             if "root" in targets or "system" in targets:
-                return "perm_root"
+                if _on("perm_root"):
+                    return "perm_root"
             if head == "chmod" and "home" in targets and _world_writable(mode):
-                return "perm_root"
+                if _on("perm_root"):
+                    return "perm_root"
     if head == "dd":
         if any(w.startswith("of=") and _BLOCK_DEVICE_RE.match(w[3:]) for w in rest):
-            return "disk_overwrite"
+            if _on("disk_overwrite"):
+                return "disk_overwrite"
     if _DISK_TOOLS.match(head) and any(_BLOCK_DEVICE_RE.match(w) for w in rest):
-        return "disk_overwrite"
+        if _on("disk_overwrite"):
+            return "disk_overwrite"
     return None
 
 
@@ -1695,7 +1725,8 @@ def _check_pipeline(
             interp = "" if overflow or any(n in _SHELLS for n in names) else next((k for k in map(_interpreter_kind, names) if k), "")
             if interp:
                 if _reads_script_from_stdin(interp, args[1:]):
-                    return "pipe_to_shell"
+                    if _on("pipe_to_shell"):
+                        return "pipe_to_shell"
                 continue
             if not overflow and not any(n in _SHELLS for n in names):
                 continue
@@ -1704,7 +1735,8 @@ def _check_pipeline(
                 continue
             files = [w for w in rest if not w.startswith("-")]
             if not files or "-s" in rest or "-" in rest:
-                return "pipe_to_shell"
+                if _on("pipe_to_shell"):
+                    return "pipe_to_shell"
         for j, (words, _sep) in enumerate(pipe):
             for i, w in enumerate(words):
                 prev = words[i - 1] if i > 0 else ""
@@ -1727,19 +1759,24 @@ def _check_pipeline(
                     # A relative file is read from the folder an earlier cd, pushd or env -C moved to.
                     alts = _brace_alts(_rc_from_cwd(heads[j][4], target))
                     if alts is None or any(_is_rc_path(t) for t in alts):
-                        return "rc_download"
+                        if _on("rc_download"):
+                            return "rc_download"
                     if rc == 2 and any(not _ANCHORED_RE.match(t) and re.search(r"[\\/]", t) for t in alts):
-                        return "rc_download"
+                        if _on("rc_download"):
+                            return "rc_download"
                     # find -execdir runs the command at an unknown depth below its starting path, so a relative target that
                     # climbs with .. can land anywhere above it (../etc/profile from /srv is /etc/profile): refused.
                     if rc and not _ANCHORED_RE.match(target) and re.search(r"(?:^|[\\/])\.\.(?:[\\/]|\Z)", target):
-                        return "rc_download"
+                        if _on("rc_download"):
+                            return "rc_download"
                     if rc and any(_RC_NAME_RE.match(re.split(r"[\\/]", t)[-1]) for t in alts):
-                        return "rc_download"
+                        if _on("rc_download"):
+                            return "rc_download"
     for words, _sep in pipe:
         for t in _redirect_targets(words):
             if _BLOCK_DEVICE_RE.match(t):
-                return "disk_overwrite"
+                if _on("disk_overwrite"):
+                    return "disk_overwrite"
     return None
 
 
@@ -1857,7 +1894,8 @@ def _analyze(cmd: str, depth: int = 0, known: Any = None, requoted: bool = False
                 return fixed_hit
     bare = text if len(text) > _QUOTE_SCAN_MAX else _QUOTED_RE.sub("''", text)
     if _FORK_BOMB_RE.search(bare):
-        return "fork_bomb"
+        if _on("fork_bomb"):
+            return "fork_bomb"
     # PowerShell reading: a backtick and a line break continue the line, and so does a next line that starts with a pipe
     # (PowerShell 7), so `iwr URL` + newline + `| iex` is `iwr URL | iex`.
     if "`" in bare or "\n" in bare:
@@ -1871,9 +1909,11 @@ def _analyze(cmd: str, depth: int = 0, known: Any = None, requoted: bool = False
         or _PS_PIPE_RE.search(ps_bare)
         or _PS_CALL_RE.search(ps_bare)
     ):
-        return "pipe_to_shell"
+        if _on("pipe_to_shell"):
+            return "pipe_to_shell"
     if _PS_DISK_RE.search(bare):
-        return "disk_overwrite"
+        if _on("disk_overwrite"):
+            return "disk_overwrite"
     # Past the nesting limit a backtick substitution is refused, not skipped: its commands would not be checked.
     if depth >= _MAX_DEPTH and "`" in text and _backtick_code(text):
         return _OVERFLOW
@@ -1914,27 +1954,47 @@ def _analyze(cmd: str, depth: int = 0, known: Any = None, requoted: bool = False
     return _OVERFLOW if truncated else None
 
 
-def check_command(command: str) -> Assessment:
-    """
-    Check one shell command (Bash, sh, zsh or PowerShell text) against the destructive-command policy.
-    Returns an Assessment: verdict 'block' with rule 'destructive:<name>' for one of the narrow shapes
-    listed in this module's docstring, else 'allow'.
-    """
-    # A command that is not text (None, bytes, a number, a list...) was never read, so it is refused, not allowed.
-    # The real type decides, never isinstance(), which asks the object for __class__ (a spoofed one passes as str).
-    # A subclass of str is read through its built-in storage, so no code of its own runs.
-    if type(command) is str:
-        hit = _analyze(command, 0)
-    elif issubclass(type(command), str):
-        hit = _analyze(str.__str__(command), 0)
-    else:
-        hit = _NOT_A_STRING
-    if not hit:
-        return Assessment(verdict="allow", confidence=1.0, rule="none", reason=None, rules_version=COMMAND_RULES_VERSION)
+def _run(command: Any, rules: Any) -> Optional[str]:
+    token = _ENABLED.set(frozenset(rules))
+    try:
+        # A command that is not text (None, bytes, a number, a list...) was never read, so it is refused, not allowed.
+        # The real type decides, never isinstance(), which asks the object for __class__ (a spoofed one passes as str).
+        # A subclass of str is read through its built-in storage, so no code of its own runs.
+        if type(command) is str:
+            return _analyze(command, 0)
+        if issubclass(type(command), str):
+            return _analyze(str.__str__(command), 0)
+        return _NOT_A_STRING
+    finally:
+        _ENABLED.reset(token)
+
+
+def _assessment(verdict: str, hit: str) -> Assessment:
     return Assessment(
-        verdict="block",
+        verdict=verdict,
         confidence=0.95,
         rule="destructive:" + hit,
         reason="Destructive command: " + (_NOT_A_STRING_REASON if hit == _NOT_A_STRING else _REASONS.get(hit) or _OVERFLOW_REASON),
         rules_version=COMMAND_RULES_VERSION,
     )
+
+
+def check_command(command: str, rules: Any = None, ask: Any = None) -> Assessment:
+    """
+    Check one shell command (Bash, sh, zsh or PowerShell text) against the destructive-command policy.
+    Returns an Assessment: verdict 'block' with rule 'destructive:<name>' for one of the narrow shapes
+    listed in this module's docstring, verdict 'ask' for a rule listed in `ask`, else 'allow'.
+
+    `rules` is the list of rule names that block (default ALL_RULES, because calling the function is the opt-in; pass
+    DEFAULT_RULES for the default of the agent hooks). `ask` lists rules that give the verdict 'ask' instead of 'block'; a rule that is in
+    both lists blocks.
+    """
+    block_rules = ALL_RULES if rules is None else _rule_names(rules)
+    ask_rules = tuple(r for r in (_rule_names(ask) if ask is not None else ()) if r not in block_rules)
+    hit = _run(command, block_rules)
+    if hit:
+        return _assessment("block", hit)
+    ask_hit = _run(command, ask_rules) if ask_rules else None
+    if ask_hit:
+        return _assessment("ask", ask_hit)
+    return Assessment(verdict="allow", confidence=1.0, rule="none", reason=None, rules_version=COMMAND_RULES_VERSION)

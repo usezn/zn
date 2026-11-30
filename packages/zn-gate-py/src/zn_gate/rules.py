@@ -788,7 +788,7 @@ MAX_SCAN_CHARS = 256 * 1024
 
 @dataclass
 class Assessment:
-    verdict: str  # 'allow' | 'block'
+    verdict: str  # 'allow' | 'block' (check_command can also return 'ask')
     confidence: float
     rule: str
     reason: Optional[str]

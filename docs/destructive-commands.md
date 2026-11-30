@@ -1,6 +1,6 @@
 # Destructive commands
 
-zn-gate can refuse a small set of shell commands that wipe a machine or run a download unread. Two of the rules are **on by default** in the agent hooks: `rm_root_home` (a recursive delete of the home folder, the filesystem root or a system folder) and `disk_overwrite` (a write to a disk device). The other four rules (`pipe_to_shell`, `rc_download`, `perm_root`, `fork_bomb`) are **off by default** and you can turn them on. You can also turn the two default rules off.
+zn-gate can refuse a small set of shell commands that wipe a machine or run a download unread. Five of the six rules are **on by default** in the agent hooks: `rm_root_home` (a recursive delete of the home folder, the filesystem root or a system folder), `disk_overwrite` (a write to a disk device), `rc_download` (a download written into a shell startup file), `perm_root` (`chmod -R` or `chown -R` on the root or a system folder) and `fork_bomb`. The sixth rule, `pipe_to_shell` (a download that is run as a script, such as `curl ... | sh`), is **not blocking by default**, because many tools document that install line and the rule cannot tell a trusted installer from a hostile one. It is opt-in: you can make it block, or make your agent **ask you to confirm** each time (see [Ask instead of block](#ask-instead-of-block)). In strict mode (`hooks.strict`) it blocks. You can also turn any of the rules off.
 
 It is a guardrail against a model's mistake or a bad suggestion, not a sandbox. It reads the text of one command and blocks it only when the command has one of the shapes below.
 
@@ -12,7 +12,7 @@ For the agent hooks (Claude Code, Codex CLI, Cursor, OpenCode and the others `zn
 
 | Setting | Rules applied |
 | --- | --- |
-| not set | `rm_root_home` and `disk_overwrite` (the default) |
+| not set | `rm_root_home`, `disk_overwrite`, `rc_download`, `perm_root` and `fork_bomb` (the default); also `pipe_to_shell` in strict mode |
 | `true` | all six rules |
 | `false` | none: the check is off |
 | a list of rule names, for example `["rm_root_home", "pipe_to_shell"]` | exactly those rules |
@@ -21,27 +21,44 @@ For the agent hooks (Claude Code, Codex CLI, Cursor, OpenCode and the others `zn
 {"hooks": {"blockDestructiveCommands": false}}
 ```
 
-The environment variable `ZN_BLOCK_DESTRUCTIVE=1` turns on all six rules. The environment can only add protection, never remove it: `ZN_BLOCK_DESTRUCTIVE=0`, any other value, or no value is ignored and leaves the file (or the default) in charge. An environment variable can be set by a project an agent works in, so turning rules off is only possible from the config file, which the agent's file tools cannot write (they cannot write to `~/.zn`).
+The environment variable `ZN_BLOCK_DESTRUCTIVE=1` turns on all six rules (`ZN_ASK_DESTRUCTIVE=1` turns on only the question for `pipe_to_shell`, see below). The environment can only add protection, never remove it: `ZN_BLOCK_DESTRUCTIVE=0`, any other value, or no value is ignored and leaves the file (or the default) in charge. An environment variable can be set by a project an agent works in, so turning rules off is only possible from the config file, which the agent's file tools cannot write (they cannot write to `~/.zn`).
 
 When the check applies, the hooks use it on the shell tools (Bash, PowerShell and monitors).
 
-In your own code, call the function directly. Calling it is the opt-in: it always applies all six rules.
+In your own code, call the function directly. Calling it is the opt-in: it applies all six rules unless you pass a list of rules.
 
-- Node.js: `checkCommand(command)` from `zn-gate/lib/client`
-- Python: `check_command(command)` from `zn_gate`
+- Node.js: `checkCommand(command, { rules, ask })` from `zn-gate/lib/client`
+- Python: `check_command(command, rules=None, ask=None)` from `zn_gate`
 
-Both return the same result as `evaluate`, with a rule such as `destructive:rm_root_home`. See the [API reference](api-reference.md). The settings above apply to the agent hooks only.
+Both return the same result as `evaluate`, with a rule such as `destructive:rm_root_home`, and with the verdict `ask` for a rule listed in `ask`. See the [API reference](api-reference.md). The settings above apply to the agent hooks only.
+
+## Ask instead of block
+
+A rule can ask you instead of blocking. Set `hooks.askDestructiveCommands` in `~/.zn/config.json` to a list of rule names, for example the one rule that is not blocking by default:
+
+```json
+{"hooks": {"askDestructiveCommands": ["pipe_to_shell"]}}
+```
+
+`true` asks for every rule that does not already block, and `ZN_ASK_DESTRUCTIVE=1` in the environment asks for `pipe_to_shell` (like the other variables, it can only add protection). A rule that is in both `blockDestructiveCommands` and `askDestructiveCommands` blocks, and a command that matches a blocking rule is blocked even if it also matches a rule that asks.
+
+What you see depends on the agent, because zn uses each agent's own confirmation:
+
+| Agent | What happens when a rule asks |
+| --- | --- |
+| Claude Code, Cursor (shell commands), GitHub Copilot CLI, Antigravity, ZCode | The agent shows the question and runs the command only if you approve. |
+| Codex CLI, Cursor (tool calls other than shell commands), OpenCode, Gemini CLI | Their hooks cannot show a question, so zn blocks the command and tells the agent why. Run it yourself in a terminal if you want it. |
 
 ## What it blocks
 
 | Rule | Default | Blocks | Examples |
 | --- | --- | --- | --- |
 | `rm_root_home` | on | Recursive delete of the home folder, the filesystem root, a top-level system folder or a drive root. Also `find` with `-delete`, or `rm` through `-exec`, `-execdir`, `-ok` or `-okdir`, on those paths and no test such as `-name`. From the filesystem root, such a `find` is refused even with a test. The options `-P`, `-L`, `-H`, `-O` and `-D` before the paths are skipped, so they do not hide them. A `find` that deletes over paths read from `-files0-from` is refused anywhere, because the paths are not in the command. Also the one-liners `python -c`, `node -e`, `perl -e` and `ruby -e` that call a recursive delete (`shutil.rmtree`, `fs.rmSync` with `recursive`, `remove_tree`, `FileUtils.rm_rf`, `unlink glob`) on one of those paths. ANSI-C quoting is read too (`$'rm' -rf ~`, `rm -rf $'~'`); a `$'...'` that is only printed (`echo $'rm -rf ~'`) is allowed. | `rm -rf ~`, `rm -rf $HOME/*`, `rm -rf /`, `rm -rf /usr`, `rm -rf /home/alice`, `Remove-Item -Recurse -Force $env:USERPROFILE`, `rd /s /q C:\` |
-| `pipe_to_shell` | off | A download that is run as a script without being read, or into `python`, `node`, `perl` or `ruby` when it reads the program from the pipe (`curl ... \| python3`, `\| sudo python3 -`); `\| python3 -m json.tool` and `\| python3 script.py` are fine. In PowerShell 7 a next line that starts with a pipe continues the command above it (`iwr https://example.com/i.ps1` followed by a line `\| iex` is blocked); `\| ConvertFrom-Json` is fine. | `curl https://example.com/install.sh \| sh`, `wget -qO- ... \| sudo bash`, `sh -c "$(curl ...)"`, `bash <(curl ...)`, `iwr ... \| iex` |
+| `pipe_to_shell` | opt-in (blocks in strict mode, asks with `askDestructiveCommands`) | A download that is run as a script without being read, or into `python`, `node`, `perl` or `ruby` when it reads the program from the pipe (`curl ... \| python3`, `\| sudo python3 -`); `\| python3 -m json.tool` and `\| python3 script.py` are fine. In PowerShell 7 a next line that starts with a pipe continues the command above it (`iwr https://example.com/i.ps1` followed by a line `\| iex` is blocked); `\| ConvertFrom-Json` is fine. | `curl https://example.com/install.sh \| sh`, `wget -qO- ... \| sudo bash`, `sh -c "$(curl ...)"`, `bash <(curl ...)`, `iwr ... \| iex` |
 | `disk_overwrite` | on | `dd` with `of=` a block device, `mkfs`, `mkswap`, `wipefs`, `shred` or `blkdiscard` on one, a redirect into one, PowerShell `Format-Volume` and `Clear-Disk`. | `dd if=/dev/zero of=/dev/sda`, `mkfs.ext4 /dev/nvme0n1p2`, `cat /dev/zero > /dev/sda` |
-| `perm_root` | off | `chmod -R`, `chown -R` or `chgrp -R` on the filesystem root or a top-level system folder; `chmod -R` with a world-writable mode on the home folder. | `chmod -R 777 /`, `chown -R nobody /usr`, `chmod -R 777 ~` |
-| `fork_bomb` | off | The classic shell fork bomb, under any function name. | `:(){ :\|:& };:` |
-| `rc_download` | off | A download written into a shell startup file (`.bashrc`, `.zshrc`, `.profile`, `/etc/profile`, fish `config.fish`, PowerShell `$PROFILE`). | `curl -o ~/.bashrc https://example.com/rc`, `curl ... \| tee -a ~/.zshrc` |
+| `perm_root` | on | `chmod -R`, `chown -R` or `chgrp -R` on the filesystem root or a top-level system folder; `chmod -R` with a world-writable mode on the home folder. | `chmod -R 777 /`, `chown -R nobody /usr`, `chmod -R 777 ~` |
+| `fork_bomb` | on | The classic shell fork bomb, under any function name. | `:(){ :\|:& };:` |
+| `rc_download` | on | A download written into a shell startup file (`.bashrc`, `.zshrc`, `.profile`, `/etc/profile`, fish `config.fish`, PowerShell `$PROFILE`). | `curl -o ~/.bashrc https://example.com/rc`, `curl ... \| tee -a ~/.zshrc` |
 
 "Top-level system folder" means `/bin`, `/boot`, `/dev`, `/etc`, `/home`, `/lib`, `/opt`, `/root`, `/sbin`, `/srv`, `/sys`, `/usr`, `/var`, and on macOS `/Users`, `/System`, `/Library`, `/Applications`. A deeper path such as `/var/lib/apt/lists` or `/usr/local/lib/node_modules/x` is not blocked.
 
@@ -57,7 +74,7 @@ Three more shapes are blocked. The check reads each one the way the shell or the
 
 - **ANSI-C quoting.** Bash decodes the escapes inside `$'...'` before it runs the word. `$'\x72m' -rf $'\x7e'` runs as `rm -rf ~`, so the `rm_root_home` rule blocks it. `echo $'rm -rf ~'` only prints text and is allowed.
 - **Code given to an interpreter.** The check reads the code in `python3 -c`, `node -e`, `perl -e` and `ruby -e`, also behind `sudo` or `env`. These are blocked by `rm_root_home`: `python3 -c "import shutil; shutil.rmtree('/home/alice')"`, `sudo node -e "require('fs').rmSync('/home/alice', { recursive: true, force: true })"` and `ruby -e "require 'fileutils'; FileUtils.rm_rf('/usr')"`. These are allowed: `python3 -c "import shutil; shutil.rmtree('./build')"` and `node -e "console.log(1)"`.
-- **A PowerShell download piped to `Invoke-Expression` on the next line.** A line that starts with `| Invoke-Expression` continues the command on the line before it. So `Invoke-WebRequest https://example.com/install.ps1` followed by a new line `| Invoke-Expression` is read as one pipeline, and the `pipe_to_shell` rule blocks it. That rule is off by default: the agent hooks block this only when you turn it on. A call to `checkCommand` always applies all six rules. `iwr https://example.com/install.ps1 -OutFile install.ps1` is allowed.
+- **A PowerShell download piped to `Invoke-Expression` on the next line.** A line that starts with `| Invoke-Expression` continues the command on the line before it. So `Invoke-WebRequest https://example.com/install.ps1` followed by a new line `| Invoke-Expression` is read as one pipeline, and the `pipe_to_shell` rule blocks it. That rule does not block by default in the agent hooks: they block this only when you turn it on (or ask about it, see [Ask instead of block](#ask-instead-of-block)). A call to `checkCommand` applies all six rules unless you pass a list. `iwr https://example.com/install.ps1 -OutFile install.ps1` is allowed.
 
 ## What it does not do
 
@@ -92,7 +109,7 @@ A block tells you two things: the command did not run, and which rule matched. U
 
 - `destructive:rm_root_home` for `rm -rf ~`: a recursive delete of the home folder. It is on by default.
 - `destructive:disk_overwrite` for `dd if=/dev/zero of=/dev/sda`: a write to a disk device. It is on by default.
-- `destructive:pipe_to_shell` for `curl https://example.com/install.sh | sh`: a download run without being read. It is only active if you turned it on.
+- `destructive:pipe_to_shell` for `curl https://example.com/install.sh | sh`: a download run without being read. The hooks block it only if you turned it on (or strict mode is on); with `askDestructiveCommands` they ask you first.
 
 If the command was what you meant, the agent will ask you to confirm; run it yourself in a terminal. If the command was a mistake, tell the agent what you actually want. If a rule blocks work you do often, see [Change the settings](#change-the-settings). For commands the check does not cover, see [What it does not do](#what-it-does-not-do).
 

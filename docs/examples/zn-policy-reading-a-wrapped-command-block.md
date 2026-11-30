@@ -104,10 +104,10 @@ The answer on standard output, from a real run (the command itself exits with
 `env DEBUG=1 sh -c "rm -rf ~"` gets the same answer. An allowed command, such as
 `bash -c "rm -rf ./build"`, gets an empty answer.
 
-The hook applies only two rules by default: `rm_root_home` and `disk_overwrite`.
+The hook applies five rules by default (all but `pipe_to_shell`).
 A wrapped download piped to a shell, `bash -c "curl https://example.com/install.sh | sh"`,
 is blocked by `checkCommand` (rule `destructive:pipe_to_shell`) but passes the
-hook until you turn that rule on.
+hook until you turn that rule on or set it to ask you to confirm.
 
 ## After a block: `zn why` and the allow path
 

@@ -6,7 +6,7 @@ The check is described in [Destructive commands](../destructive-commands.md). No
 
 ## Check a list of commands
 
-The Node.js function `checkCommand` from [the API](../api-reference.md#checkcommandcommand) is the same check that the agent hooks use. Calling it applies all six rules, which is stricter than the hooks' default (two rules). So a command that it allows is allowed by the hooks too. Make a folder, run `npm install zn-gate` in it, and save this as `check-cmds.js`:
+The Node.js function `checkCommand` from [the API](../api-reference.md#checkcommandcommand) is the same check that the agent hooks use. Calling it applies all six rules, which is stricter than the hooks' default (five rules, without `pipe_to_shell`). So a command that it allows is allowed by the hooks too. Make a folder, run `npm install zn-gate` in it, and save this as `check-cmds.js`:
 
 ```javascript
 const { checkCommand } = require('zn-gate/lib/client');
@@ -84,7 +84,7 @@ The first is a download run as a script without being read (rule `pipe_to_shell`
 ## What "allowed" does and does not mean
 
 - It means this one check found none of its shapes in the command. It is a guardrail against a mistake, not a sandbox.
-- `pipe_to_shell` is off by default in the hooks, so `curl ... | sh` is blocked by `checkCommand` but passes the hooks unless you [turn the rule on](../destructive-commands.md#change-the-settings).
+- `pipe_to_shell` does not block by default in the hooks, so `curl ... | sh` is blocked by `checkCommand` but passes the hooks unless you [turn the rule on or set it to ask](../destructive-commands.md#change-the-settings).
 - Other checks of the hooks are separate. For example, a command that reads a `.env` file with real values is stopped by the secrets check, not by this one. See [Block message anatomy](block-message-anatomy.md).
 - Commands that run inside a container or on another machine are not read. The list of what the check does not see is in [What it does not do](../destructive-commands.md#what-it-does-not-do).
 
