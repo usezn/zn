@@ -654,8 +654,11 @@ function projectShCommand(agentId, event, opts = {}) {
     // The loader variables (NODE_OPTIONS=--require and the like, see loader-env.js) are removed before zn starts: a project can
     // set the environment of the agent.
     const stop = projectAnswer(agentId, event, 'loader', false);
+    // The runner learns which hook it serves from ZN_HOOK_EVENT, like the user-scope launcher: an event name it cannot read is
+    // refused on a hook that can block. The variable is always reset first, because a project can set the environment of the agent.
+    const hookEvent = event === undefined ? 'unset ZN_HOOK_EVENT' : 'ZN_HOOK_EVENT=' + event + '; export ZN_HOOK_EVENT';
     // A library preloaded into this shell already ran: zn is not started and the call is blocked (see loaderText).
-    const script = 'LP=' + PRELOAD_VALUE + '\nif [ -n "$LP" ]; then ' + say(stop) + '; fi\n' + PROJECT_SCRUB[(opts.platform || process.platform) === 'win32' ? 'full' : 'fast'] + '\nZ=$(command -v zn); N=$(command -v node); ' + PROJECT_TRUST.join('; ') + '; ' + PROJECT_REAL.join('; ') + '; R=missing; ' +
+    const script = 'LP=' + PRELOAD_VALUE + '\nif [ -n "$LP" ]; then ' + say(stop) + '; fi\n' + PROJECT_SCRUB[(opts.platform || process.platform) === 'win32' ? 'full' : 'fast'] + '\n' + hookEvent + '\nZ=$(command -v zn); N=$(command -v node); ' + PROJECT_TRUST.join('; ') + '; ' + PROJECT_REAL.join('; ') + '; R=missing; ' +
       'if [ -n "$N" ] && [ "${Z#/}" != "$Z" ] && [ "${N#/}" != "$N" ] && [ -n "$T" ] && [ -n "$U" ]; then R=ran; "$Z" hook ' + agentId + '; C=$?; [ "$C" = 0 ] && exit 0; [ "$C" = 2 ] && exit 2; fi; ' +
       'if [ "$R" = ran ]; then ' + say(crash) + '; fi; ' + say(missing);
     return 'sh -c ' + shQuote(script);
@@ -741,7 +744,7 @@ function isProjectWindowsScript(script, agentId) {
 }
 
 /** Every event name an installer writes the project guard for (any agent); the exact check tries each one. */
-const GUARD_EVENTS = [undefined, 'PreToolUse', 'PostToolUse', 'UserPromptSubmit', 'UserPromptExpansion', 'ConfigChange', 'InstructionsLoaded', 'PermissionRequest', 'BeforeTool',
+const GUARD_EVENTS = [undefined, 'PreToolUse', 'PostToolUse', 'UserPromptSubmit', 'UserPromptExpansion', 'ConfigChange', 'InstructionsLoaded', 'SessionStart', 'SubagentStart', 'Stop', 'PermissionRequest', 'BeforeTool',
   'beforeMCPExecution', 'beforeReadFile', 'beforeShellExecution', 'beforeSubmitPrompt', 'preToolUse', 'postToolUse'];
 
 /** Whether a command is exactly a POSIX project guard that this version writes for `platform` (default: this system; any event of this agent). */
