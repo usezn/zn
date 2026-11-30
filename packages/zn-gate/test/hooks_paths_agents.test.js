@@ -104,6 +104,17 @@ test('a cd that returns to an earlier folder (cd -, popd) or cannot be followed 
   }
 });
 
+test('a bare config read after a cd zn cannot follow says why it was refused and how to go on', (t) => {
+  const { home, proj } = tmpHome(t);
+  const opts = { home, cwd: proj, env: { HOME: home } };
+  for (const cmd of ['cd "$X"; cat config', 'cd $D && cat config.json']) {
+    const msg = policy.bashDenial(cmd, opts);
+    assert.match(msg, /^zn: config(?:\.json)? was not read because this command changes to a folder zn cannot follow, and zn could not tell which folder the cd leads to\. /, cmd);
+    assert.match(msg, /such as ~\/\.aws\/config or ~\/\.docker\/config\.json, and secret values never go to the model\./, cmd);
+    assert.match(msg, /Give the absolute path of the file, for example `cat \/absolute\/path\/to\/config`, or use a cd that zn can follow, for example `cd app && cat config`\.$/, cmd);
+  }
+});
+
 test('credential environment variables name credential paths, set or not', (t) => {
   const { home, proj } = tmpHome(t);
   const kube = path.join(home, 'kube', 'cluster.yaml');
