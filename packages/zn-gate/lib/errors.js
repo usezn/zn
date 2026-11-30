@@ -36,7 +36,7 @@ const FS_ERRORS = {
   EISDIR: (p) => p + ' is a folder where a file should be.',
   ENOSPC: (p) => 'The disk that holds ' + p + ' is full. Free some space, then try again.',
   EDQUOT: (p) => 'Your disk quota is used up, so ' + p + ' cannot be written. Free some space, then try again.',
-  EROFS: (p) => p + ' is on a read-only disk.',
+  EROFS: (p) => p + ' is on a read-only disk, so zn cannot create or change it. Make that disk writable, or use a folder on a writable disk, then try again.',
   ENAMETOOLONG: (p, platform) => 'The folder path ' + p + ' is too long' + (platform === 'win32' ? ' (Windows stops at about 260 characters)' : '') + '. Move the folder to a shorter path, then try again.',
   ELOOP: (p) => 'The links in the path ' + p + ' lead in a circle.',
 };
@@ -58,6 +58,33 @@ function fsCodeOf(err, platform) {
   return code;
 }
 
+/* True when `p` is `dir` or a path inside it (compared without case on Windows). */
+function isInside(p, dir, platform) {
+  const path = require('path');
+  if (!p || !dir) return false;
+  const norm = (x) => {
+    const r = path.resolve(String(x));
+    return platform === 'win32' ? r.toLowerCase() : r;
+  };
+  const a = norm(p);
+  const b = norm(dir);
+  return a === b || a.startsWith(b.endsWith(path.sep) ? b : b + path.sep);
+}
+
+/* The folder zn keeps its own files in: ZN_HOME, else ~/.zn. */
+function znHomeFolder(env) {
+  const path = require('path');
+  if (env && env.ZN_HOME) return path.resolve(env.ZN_HOME);
+  const home = (env && (env.HOME || env.USERPROFILE)) || require('os').homedir();
+  return path.join(home, '.zn');
+}
+
+/* The temporary folder the system uses: TMPDIR (TEMP or TMP on Windows), else the default. */
+function tempFolder(env, platform) {
+  const fromEnv = env && (env.TMPDIR || (platform === 'win32' ? env.TEMP || env.TMP : ''));
+  return String(fromEnv || require('os').tmpdir());
+}
+
 /* The plain text of a file system error (EACCES, ENOENT, ENOSPC...), or null for any other error. `file` names the
  * path when the error does not carry one. The code is added only with ZN_VERBOSE=1 or DEBUG=zn. */
 function fsErrorText(err, file, env = process.env, platform = process.platform) {
@@ -73,7 +100,16 @@ function fsErrorText(err, file, env = process.env, platform = process.platform) 
   if (platform === 'win32' && shown.length >= 260 && ['ENOENT', 'EINVAL'].includes(code)) code = 'ENAMETOOLONG';
   const make = FS_ERRORS[code];
   if (!make) return null;
-  const text = make(shown, platform);
+  let text;
+  if (code === 'EROFS' && isInside(shown, znHomeFolder(env), platform)) {
+    // A read-only home: the fix is a zn folder on a disk that can be written.
+    text = shown + ' is on a read-only disk, so zn cannot create or change its own folder there. Set ZN_HOME to a folder on a writable disk, then run the command again.';
+  } else if (code === 'ENOSPC' && isInside(shown, tempFolder(env, platform), platform)) {
+    // A full temporary folder: name it and the variable that moves it.
+    text = 'The temporary folder ' + tempFolder(env, platform) + ' is full, so zn cannot write ' + shown + '. Free some space in that folder, or point TMPDIR (TEMP on Windows) at a folder on a disk with room, then try again.';
+  } else {
+    text = make(shown, platform);
+  }
   return require('./verbose').isVerbose(env) ? '[' + code + '] ' + text : text;
 }
 

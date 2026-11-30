@@ -79,7 +79,8 @@ test('zn-gate init --wrap-mcp on a full disk: exit 1, plain message with the pat
   const r = run(home, ['init', '--wrap-mcp'], { fullDisk: true, preload });
 
   assert.equal(r.status, 1, r.out);
-  assert.match(r.out, /The disk that holds .*\.claude\.json\.bak\.\d+ is full\. Free some space, then try again\./);
+  // The test home sits in the temporary folder, so the file is named as the temporary folder that is full.
+  assert.match(r.out, /(?:The disk that holds|The temporary folder .* is full, so zn cannot write) .*\.claude\.json\.bak\.\d+/);
   assert.doesNotMatch(r.out, /ENOSPC|no space left/);
   assert.equal(fs.readFileSync(path.join(home, '.claude.json'), 'utf8'), ORIGINAL);
   assert.deepEqual(listFiles(home), before, 'nothing new may be created');
@@ -98,7 +99,7 @@ test('zn-gate init --revert on a full disk: exit 1, plain message with the path,
   const r = run(home, ['init', '--revert'], { fullDisk: true, preload });
 
   assert.equal(r.status, 1, r.out);
-  assert.match(r.out, /The disk that holds .*\.claude\.json is full\. Free some space, then try again\./);
+  assert.match(r.out, /(?:The disk that holds|The temporary folder .* is full, so zn cannot write) .*\.claude\.json/);
   assert.doesNotMatch(r.out, /ENOSPC|no space left/);
   assert.equal(fs.readFileSync(path.join(home, '.claude.json'), 'utf8'), wrappedText);
   assert.deepEqual(listFiles(home), before, 'nothing new may be created');
