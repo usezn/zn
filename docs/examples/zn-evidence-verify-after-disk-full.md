@@ -18,7 +18,9 @@ On a whole log it prints:
 🔒 Cryptographic Evidence Ledger Verification:
   Ledger Path   : ~/.zn/evidence.jsonl
   Total Records : 8
-  Integrity     : ✔ ALL SHA-256 HASHES VERIFIED (IMMUTABLE)
+  Integrity     : ✔ CHAIN INTACT (no record was changed or removed in the middle)
+  Tip Hash      : 3b1f5c7a9d2e4f6081a3c5e7092b4d6f8a1c3e5b7d9f0a2c4e6b8d0f1a3c5e7b
+  Note          : This does not prove the log was not cut short or rewritten as a whole. Keep the record count and the tip hash somewhere else and compare them later.
 ```
 
 After the cut, the same command ends with exit code `1`:
@@ -71,7 +73,9 @@ zn-gate evidence --verify
 🔒 Cryptographic Evidence Ledger Verification:
   Ledger Path   : ~/.zn/evidence.jsonl
   Total Records : 0
-  Integrity     : ✔ ALL SHA-256 HASHES VERIFIED (IMMUTABLE)
+  Integrity     : ✔ CHAIN INTACT (no record was changed or removed in the middle)
+  Tip Hash      : 3b1f5c7a9d2e4f6081a3c5e7092b4d6f8a1c3e5b7d9f0a2c4e6b8d0f1a3c5e7b
+  Note          : This does not prove the log was not cut short or rewritten as a whole. Keep the record count and the tip hash somewhere else and compare them later.
 ```
 
 There is no log yet, so there are 0 records. The next decision starts a new chain. The old file stays as `evidence.damaged.jsonl`, and you can open it in a text editor: every line before the cut is a complete record.
@@ -84,7 +88,9 @@ If the whole last line is missing (and not a part of it), the log still verifies
 🔒 Cryptographic Evidence Ledger Verification:
   Ledger Path   : ~/.zn/evidence.jsonl
   Total Records : 7
-  Integrity     : ✔ ALL SHA-256 HASHES VERIFIED (IMMUTABLE)
+  Integrity     : ✔ CHAIN INTACT (no record was changed or removed in the middle)
+  Tip Hash      : 3b1f5c7a9d2e4f6081a3c5e7092b4d6f8a1c3e5b7d9f0a2c4e6b8d0f1a3c5e7b
+  Note          : This does not prove the log was not cut short or rewritten as a whole. Keep the record count and the tip hash somewhere else and compare them later.
 ```
 
 Each record holds a fingerprint of the one before it, so a log that loses records from its end is still a valid chain, only shorter. The check cannot tell you that something used to be there. If you know the log should hold more records than `Total Records` says, compare it with a copy.

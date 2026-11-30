@@ -106,7 +106,9 @@ ZN_HOME=./zn-evidence zn evidence --verify
 [ok] Cryptographic Evidence Ledger Verification:
   Ledger Path   : <path>/zn-evidence/evidence.jsonl
   Total Records : 1
-  Integrity     : [ok] ALL SHA-256 HASHES VERIFIED (IMMUTABLE)
+  Integrity     : [ok] CHAIN INTACT (no record was changed or removed in the middle)
+  Tip Hash      : 3b1f5c7a9d2e4f6081a3c5e7092b4d6f8a1c3e5b7d9f0a2c4e6b8d0f1a3c5e7b
+  Note          : This does not prove the log was not cut short or rewritten as a whole. Keep the record count and the tip hash somewhere else and compare them later.
 ```
 
 Without `ZN_HOME`, the same `zn why` on your computer reads your own log and says: `zn why: there is no evidence log yet, so no block has been recorded on this computer.` It exits with code `1`.

@@ -362,12 +362,14 @@ def _same_file(src_fd: int, file_path: str) -> bool:
 
 
 @contextmanager
-def ledger_snapshot(file_path: str) -> Iterator[str]:
+def ledger_snapshot(file_path: str, tmp_dir: Optional[str] = None, prefix: str = "zn-export-") -> Iterator[str]:
     """Yields the path of a private copy of the log (up to its size when it was opened), so that the
     chain check and everything built from it read the same bytes even if the log changes meanwhile.
     A log that does not exist is yielded as it is: the check then reports it as empty. Any other
     failure (cannot open or copy, the log got shorter while it was copied, the log was replaced)
-    raises EvidenceLedgerError: the live file is never read instead, as in the npm package."""
+    raises EvidenceLedgerError: the live file is never read instead, as in the npm package.
+    The copy goes in a new private folder (0700) inside tmp_dir, or in the system temporary folder when
+    tmp_dir is None."""
     try:
         src = open(file_path, "rb")
     except FileNotFoundError:
@@ -376,9 +378,12 @@ def ledger_snapshot(file_path: str) -> Iterator[str]:
     except OSError as e:
         raise EvidenceLedgerError(f"Cannot read the evidence log: {e.strerror or e}") from e
     with src:
-        tmp_dir = tempfile.mkdtemp(prefix="zn-export-")
         try:
-            copy = os.path.join(tmp_dir, "evidence.jsonl")
+            work_dir = tempfile.mkdtemp(prefix=prefix, dir=tmp_dir) if tmp_dir else tempfile.mkdtemp(prefix=prefix)
+        except OSError as e:
+            raise EvidenceLedgerError(f"Cannot read the evidence log: {e.strerror or e}") from e
+        try:
+            copy = os.path.join(work_dir, "evidence.jsonl")
             try:
                 size = os.fstat(src.fileno()).st_size
                 with open(copy, "xb") as dst:
@@ -400,7 +405,7 @@ def ledger_snapshot(file_path: str) -> Iterator[str]:
                     "Cannot read the evidence log: the log was replaced while it was read")
             yield copy
         finally:
-            shutil.rmtree(tmp_dir, ignore_errors=True)
+            shutil.rmtree(work_dir, ignore_errors=True)
 
 
 def inspect_ledger(file_path: str) -> Dict[str, Any]:

@@ -16,14 +16,16 @@ The output below was printed on a test computer with a temporary home folder, so
 🔒 Cryptographic Evidence Ledger Verification:
   Ledger Path   : /tmp/demo-home/.zn/evidence.jsonl
   Total Records : 8
-  Integrity     : ✔ ALL SHA-256 HASHES VERIFIED (IMMUTABLE)
+  Integrity     : ✔ CHAIN INTACT (no record was changed or removed in the middle)
+  Tip Hash      : 3b1f5c7a9d2e4f6081a3c5e7092b4d6f8a1c3e5b7d9f0a2c4e6b8d0f1a3c5e7b
+  Note          : This does not prove the log was not cut short or rewritten as a whole. Keep the record count and the tip hash somewhere else and compare them later.
 ```
 
 How to read it:
 
 - `Ledger Path` is the file that was checked.
 - `Total Records` is how many decisions the copied log holds.
-- `ALL SHA-256 HASHES VERIFIED` means every record's fingerprint matched the one before it, so the copy is complete and nothing in it was changed. The command ends with exit code `0`.
+- `CHAIN INTACT` means every record's fingerprint matched the one before it, so nothing in the middle of the copy was changed or removed. To know the copy is complete, compare `Total Records` and `Tip Hash` with the values you noted from the original: a copy that stopped cleanly after a whole record still passes the check. The command ends with exit code `0`.
 
 ## When the check finds a break
 

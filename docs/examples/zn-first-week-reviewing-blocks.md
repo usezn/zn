@@ -146,7 +146,9 @@ zn evidence --verify
 [ok] Cryptographic Evidence Ledger Verification:
   Ledger Path   : <home>/.zn/evidence.jsonl
   Total Records : 4
-  Integrity     : [ok] ALL SHA-256 HASHES VERIFIED (IMMUTABLE)
+  Integrity     : [ok] CHAIN INTACT (no record was changed or removed in the middle)
+  Tip Hash      : 3b1f5c7a9d2e4f6081a3c5e7092b4d6f8a1c3e5b7d9f0a2c4e6b8d0f1a3c5e7b
+  Note          : This does not prove the log was not cut short or rewritten as a whole. Keep the record count and the tip hash somewhere else and compare them later.
 ```
 
 Then decide what to do with what you saw:

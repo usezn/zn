@@ -629,9 +629,12 @@ def verify_evidence_ledger(file_path: str = EVIDENCE_FILE) -> Dict[str, Any]:
     """
     Verifies the cryptographic integrity of the entire ledger chain from genesis.
     Returns { "valid": bool, "total": int, "verified": int, "broken_index": Optional[int], "error": Optional[str] }
+    and, when the chain is intact, "tip_record_hash" (the last record's hash, None for an empty log). The chain
+    has no key: intact means no record was changed or removed in the middle, not that the log was not cut
+    short or rewritten as a whole.
     """
     if not os.path.exists(file_path):
-        return {"valid": True, "total": 0, "verified": 0, "broken_index": None, "error": None}
+        return {"valid": True, "total": 0, "verified": 0, "broken_index": None, "error": None, "tip_record_hash": None}
 
     try:
         lines, bad = _read_ledger(file_path)
@@ -691,7 +694,8 @@ def verify_evidence_ledger(file_path: str = EVIDENCE_FILE) -> Dict[str, Any]:
 
         expected_prev = recorded_hash
 
-    return {"valid": True, "total": len(lines), "verified": len(lines), "broken_index": None, "error": None}
+    return {"valid": True, "total": len(lines), "verified": len(lines), "broken_index": None, "error": None,
+            "tip_record_hash": expected_prev if lines else None}
 
 
 def get_evidence_stats(file_path: str = EVIDENCE_FILE, limit: int = 50) -> Dict[str, Any]:

@@ -62,14 +62,17 @@ zn-gate evidence --verify
 🔒 Cryptographic Evidence Ledger Verification:
   Ledger Path   : /tmp/tmp.zLpJGchVnH/.zn/evidence.jsonl
   Total Records : 8
-  Integrity     : ✔ ALL SHA-256 HASHES VERIFIED (IMMUTABLE)
+  Integrity     : ✔ CHAIN INTACT (no record was changed or removed in the middle)
+  Tip Hash      : 3b1f5c7a9d2e4f6081a3c5e7092b4d6f8a1c3e5b7d9f0a2c4e6b8d0f1a3c5e7b
+  Note          : This does not prove the log was not cut short or rewritten as a whole. Keep the record count and the tip hash somewhere else and compare them later.
 ```
 
 How to read it:
 
 - Every record holds a fingerprint (a SHA-256 hash) of the record before it. If someone edits or removes a record, the fingerprints no longer match.
-- `ALL SHA-256 HASHES VERIFIED` means every record matched. The command ends with exit code `0`. If the log was changed, it ends with exit code `1`.
-- This finds accidental or partial edits. It does not stop someone who can write to the file and recalculates the whole chain.
+- `CHAIN INTACT` means every record matched the one before it: no record was changed or removed in the middle. The command ends with exit code `0`. If the log was changed, it ends with exit code `1`.
+- `Tip Hash` is the fingerprint of the last record. Write it down with `Total Records`, somewhere other than this machine. Later, the same two values show whether the log was cut short or replaced.
+- This finds accidental or partial edits. It does not prove the log was not cut at a record boundary or rewritten as a whole: someone who can write to the file can do both and the check still passes. Only a copy of the tip hash kept elsewhere shows it.
 
 If the log is damaged, see [Troubleshooting](../troubleshooting.md#10-the-evidence-log--is-damaged).
 
