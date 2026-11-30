@@ -43,7 +43,7 @@ keychain. The vault stays unlocked for 8 hours, or until 30 minutes without
 use, or until `zn lock`.
 
 After you update zn-gate, a vault that is still running from the older
-version keeps secrets as markers in the agent hooks until it is restarted.
+version keeps secrets as markers in the agent [hooks](glossary.md) (the small checks your agent runs before it reads a file or runs a command) until it is restarted.
 `zn vault status` shows the version of the running vault and flags an
 outdated one, and `zn unlock` restarts it for you.
 
@@ -111,7 +111,7 @@ zn hooks install claude-code     # or: codex, cursor, opencode
 ```
 
 From now on, every file read, command output and pasted prompt goes through the
-scrubber before it reaches the model. Known values, more than 60 secret formats
+[scrubber](glossary.md) (the part that finds secret values in text and hides them) before it reaches the model. Known values, more than 60 secret formats
 (cloud keys, tokens, private keys, connection strings) and checksummed PII are
 replaced with tokens. Reads of `.env` files with real values, credential files
 (`~/.aws/credentials`, `~/.ssh/id_*`, `~/.gnupg`, `~/.npmrc`…) and zn's own `~/.zn` are
