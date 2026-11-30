@@ -8,12 +8,18 @@
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 
 const MAX_SCORE: i32 = 100;
 const INITIAL_SCORE: i32 = 50;
 const BAN_THRESHOLD: i32 = 0; // A score at or below 0 bans the agent
 const BAN_DURATION_MINUTES: i64 = 10;
+/// Most agents tracked at once. A new agent beyond this evicts the least recently updated one
+/// (an agent with no active ban goes first).
+const MAX_TRACKED_AGENTS: usize = 10_000;
+/// Longest key kept as is; a longer one is cut at a character boundary.
+const MAX_KEY_BYTES: usize = 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub enum AgentStatus {
@@ -33,6 +39,9 @@ pub struct ReputationScore {
     pub last_violation: Option<DateTime<Utc>>,
     pub banned_until: Option<DateTime<Utc>>,
     pub violations: Vec<String>, // Log of last 5 violations
+    /// Order of the last update, for eviction. Not part of the API.
+    #[serde(skip)]
+    last_touch: u64,
 }
 
 impl Default for ReputationScore {
@@ -46,6 +55,7 @@ impl Default for ReputationScore {
             last_violation: None,
             banned_until: None,
             violations: Vec::new(),
+            last_touch: 0,
         }
     }
 }
@@ -53,12 +63,14 @@ impl Default for ReputationScore {
 pub struct ReputationSystem {
     // Map of AgentID -> Score
     scores: Arc<RwLock<HashMap<String, ReputationScore>>>,
+    touch: AtomicU64,
 }
 
 impl ReputationSystem {
     pub fn new() -> Self {
         Self {
             scores: Arc::new(RwLock::new(HashMap::new())),
+            touch: AtomicU64::new(0),
         }
     }
 }
@@ -70,10 +82,41 @@ impl Default for ReputationSystem {
 }
 
 impl ReputationSystem {
+    /// The entry of an agent, created when new (evicting one when the map is full) and marked as just used.
+    fn entry_for<'a>(
+        &self,
+        scores: &'a mut HashMap<String, ReputationScore>,
+        agent_id: &str,
+    ) -> &'a mut ReputationScore {
+        let key = bounded_key(agent_id);
+        if scores.len() >= MAX_TRACKED_AGENTS && !scores.contains_key(key) {
+            let now = Utc::now();
+            let victim = scores
+                .iter()
+                .min_by_key(|(_, v)| {
+                    let banned = v.status == AgentStatus::Banned
+                        && matches!(v.banned_until, Some(end) if now < end);
+                    (banned, v.last_touch)
+                })
+                .map(|(k, _)| k.clone());
+            if let Some(k) = victim {
+                scores.remove(&k);
+            }
+        }
+        let entry = scores
+            .entry(key.to_string())
+            .or_insert_with(|| ReputationScore {
+                agent_id: key.to_string(),
+                ..Default::default()
+            });
+        entry.last_touch = self.touch.fetch_add(1, Ordering::Relaxed);
+        entry
+    }
+
     /// Get current status of an agent (Auth Check)
     pub fn check_agent_status(&self, agent_id: &str) -> Result<(), String> {
         let scores = self.scores.read().unwrap();
-        if let Some(entry) = scores.get(agent_id) {
+        if let Some(entry) = scores.get(bounded_key(agent_id)) {
             if entry.status == AgentStatus::Banned {
                 if let Some(ban_end) = entry.banned_until {
                     if Utc::now() < ban_end {
@@ -91,12 +134,7 @@ impl ReputationSystem {
     /// Record a clean, allowed call
     pub fn record_success(&self, agent_id: &str) {
         let mut scores = self.scores.write().unwrap();
-        let entry = scores
-            .entry(agent_id.to_string())
-            .or_insert(ReputationScore {
-                agent_id: agent_id.to_string(),
-                ..Default::default()
-            });
+        let entry = self.entry_for(&mut scores, agent_id);
 
         // Auto-unban check
         if entry.status == AgentStatus::Banned {
@@ -117,12 +155,7 @@ impl ReputationSystem {
     /// Record a security violation (Block)
     pub fn record_violation(&self, agent_id: &str, reason: &str, severity: i32) {
         let mut scores = self.scores.write().unwrap();
-        let entry = scores
-            .entry(agent_id.to_string())
-            .or_insert(ReputationScore {
-                agent_id: agent_id.to_string(),
-                ..Default::default()
-            });
+        let entry = self.entry_for(&mut scores, agent_id);
 
         entry.total_calls += 1;
         entry.blocked_calls += 1;
@@ -166,6 +199,18 @@ impl ReputationScore {
             self.status = AgentStatus::Neutral;
         }
     }
+}
+
+/// The key cut at a character boundary to at most `MAX_KEY_BYTES`.
+fn bounded_key(key: &str) -> &str {
+    if key.len() <= MAX_KEY_BYTES {
+        return key;
+    }
+    let mut end = MAX_KEY_BYTES;
+    while !key.is_char_boundary(end) {
+        end -= 1;
+    }
+    &key[..end]
 }
 
 #[cfg(test)]
@@ -361,5 +406,40 @@ mod tests {
         snapshot.get_mut("agent-1").unwrap().score = 999;
         assert_eq!(score_of(&sys, "agent-1").score, 51);
         assert!(sys.all_scores().contains_key("agent-1"));
+    }
+
+    #[test]
+    fn tracked_agents_are_capped_and_the_least_recent_goes_first() {
+        let sys = ReputationSystem::default();
+        for i in 0..(MAX_TRACKED_AGENTS + 100) {
+            sys.record_success(&format!("ns\u{1f}agent-{i}"));
+        }
+        let scores = sys.all_scores();
+        assert_eq!(scores.len(), MAX_TRACKED_AGENTS);
+        assert!(!scores.contains_key("ns\u{1f}agent-0"));
+        assert!(scores.contains_key(&format!("ns\u{1f}agent-{}", MAX_TRACKED_AGENTS + 99)));
+    }
+
+    #[test]
+    fn an_active_ban_outlives_neutral_agents_when_the_map_is_full() {
+        let sys = ReputationSystem::default();
+        sys.record_violation("bad", "x", 100);
+        assert!(sys.check_agent_status("bad").is_err());
+        for i in 0..(MAX_TRACKED_AGENTS * 2) {
+            sys.record_success(&format!("agent-{i}"));
+        }
+        assert!(sys.check_agent_status("bad").is_err());
+        assert_eq!(sys.all_scores().len(), MAX_TRACKED_AGENTS);
+    }
+
+    #[test]
+    fn an_overlong_key_is_cut_at_a_character_boundary() {
+        let sys = ReputationSystem::default();
+        let key = "é".repeat(5_000);
+        sys.record_success(&key);
+        let scores = sys.all_scores();
+        assert!(scores.keys().all(|k| k.len() <= MAX_KEY_BYTES));
+        sys.record_violation(&key, "x", 100);
+        assert!(sys.check_agent_status(&key).is_err());
     }
 }

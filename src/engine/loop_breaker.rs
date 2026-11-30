@@ -1,11 +1,25 @@
 use crate::config::LoopBreakerConfig;
 use dashmap::DashMap;
+use std::collections::hash_map::RandomState;
 use std::collections::VecDeque;
+use std::hash::BuildHasher;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-/// Entry in the action history
+/// Most agents tracked at once. A new agent beyond this evicts the one that has been idle the longest.
+const MAX_TRACKED_AGENTS: usize = 4096;
+/// Most actions kept per agent (a ring buffer: the oldest is dropped first). Never below `max_repeats + 1`.
+const MIN_HISTORY_PER_AGENT: usize = 256;
+/// Longest agent key kept as is; a longer one is cut at a character boundary.
+const MAX_AGENT_KEY_BYTES: usize = 256;
+/// Longest tool name shown in an error message.
+const MAX_TOOL_NAME_SHOWN: usize = 128;
+/// Idle agents are swept out of the map once every this many calls.
+const SWEEP_EVERY_CALLS: u64 = 1024;
+
+/// Entry in the action history. The tool name is kept as a keyed hash, so its length never costs memory.
 struct ActionEntry {
-    tool_name: String,
+    tool_hash: u64,
     arguments_hash: u64,
     timestamp: Instant,
 }
@@ -15,6 +29,9 @@ pub struct LoopBreaker {
     /// History per agent: agent_id -> VecDeque of recent actions
     history: DashMap<String, VecDeque<ActionEntry>>,
     config: LoopBreakerConfig,
+    /// Random per-instance keys, so a caller cannot craft two tool calls that share a hash.
+    hasher: RandomState,
+    calls: AtomicU64,
 }
 
 impl LoopBreaker {
@@ -22,6 +39,8 @@ impl LoopBreaker {
         Self {
             history: DashMap::new(),
             config,
+            hasher: RandomState::new(),
+            calls: AtomicU64::new(0),
         }
     }
 
@@ -38,10 +57,20 @@ impl LoopBreaker {
 
         let normalized_args = self.normalize_arguments(arguments);
         let hash = self.compute_hash(&normalized_args);
+        let tool_hash = self.compute_hash(tool_name);
         let now = Instant::now();
         let window = Duration::from_secs(self.config.window_seconds);
+        let key = bounded_key(agent_id);
 
-        let mut agent_history = self.history.entry(agent_id.to_string()).or_default();
+        if self.calls.fetch_add(1, Ordering::Relaxed) % SWEEP_EVERY_CALLS == SWEEP_EVERY_CALLS - 1 {
+            self.sweep_idle(now, window);
+        }
+        if self.history.len() >= MAX_TRACKED_AGENTS && !self.history.contains_key(key) {
+            self.make_room(now, window);
+        }
+
+        let max_len = MIN_HISTORY_PER_AGENT.max(self.config.max_repeats.saturating_add(1));
+        let mut agent_history = self.history.entry(key.to_string()).or_default();
 
         // Cleanup old entries
         while agent_history
@@ -54,19 +83,24 @@ impl LoopBreaker {
         // Count repeats
         let repeats = agent_history
             .iter()
-            .filter(|e| e.tool_name == tool_name && e.arguments_hash == hash)
+            .filter(|e| e.tool_hash == tool_hash && e.arguments_hash == hash)
             .count();
 
         if repeats >= self.config.max_repeats {
             return Err(format!(
                 "Recursive loop detected: Tool '{}' called {} times with identical arguments in {}s",
-                tool_name, repeats + 1, self.config.window_seconds
+                shown_tool_name(tool_name),
+                repeats + 1,
+                self.config.window_seconds
             ));
         }
 
-        // Record current action
+        // Record current action, keeping the history bounded
+        while agent_history.len() >= max_len {
+            agent_history.pop_front();
+        }
         agent_history.push_back(ActionEntry {
-            tool_name: tool_name.to_string(),
+            tool_hash,
             arguments_hash: hash,
             timestamp: now,
         });
@@ -74,12 +108,33 @@ impl LoopBreaker {
         Ok(())
     }
 
-    fn compute_hash(&self, arguments: &str) -> u64 {
-        use std::collections::hash_map::DefaultHasher;
-        use std::hash::{Hash, Hasher};
-        let mut hasher = DefaultHasher::new();
-        arguments.hash(&mut hasher);
-        hasher.finish()
+    /// Drop every agent whose last action is outside the window.
+    fn sweep_idle(&self, now: Instant, window: Duration) {
+        self.history.retain(|_, h| {
+            h.back()
+                .is_some_and(|e| now.duration_since(e.timestamp) <= window)
+        });
+    }
+
+    /// Free a slot for a new agent: idle agents first, then the one idle the longest.
+    fn make_room(&self, now: Instant, window: Duration) {
+        self.sweep_idle(now, window);
+        if self.history.len() < MAX_TRACKED_AGENTS {
+            return;
+        }
+        let oldest = self
+            .history
+            .iter()
+            .filter_map(|r| r.value().back().map(|e| (e.timestamp, r.key().clone())))
+            .min()
+            .map(|(_, k)| k);
+        if let Some(k) = oldest {
+            self.history.remove(&k);
+        }
+    }
+
+    fn compute_hash(&self, text: &str) -> u64 {
+        self.hasher.hash_one(text)
     }
 
     /// Normalize JSON strings to a canonical representation to prevent bypasses
@@ -89,6 +144,27 @@ impl LoopBreaker {
             Err(_) => arguments.to_string(), // Fallback for non-JSON content
         }
     }
+}
+
+/// The agent key cut at a character boundary to at most `MAX_AGENT_KEY_BYTES`.
+fn bounded_key(agent_id: &str) -> &str {
+    if agent_id.len() <= MAX_AGENT_KEY_BYTES {
+        return agent_id;
+    }
+    let mut end = MAX_AGENT_KEY_BYTES;
+    while !agent_id.is_char_boundary(end) {
+        end -= 1;
+    }
+    &agent_id[..end]
+}
+
+/// The tool name as shown in an error: whole when short, cut with an ellipsis when long.
+fn shown_tool_name(tool_name: &str) -> String {
+    if tool_name.chars().count() <= MAX_TOOL_NAME_SHOWN {
+        return tool_name.to_string();
+    }
+    let cut: String = tool_name.chars().take(MAX_TOOL_NAME_SHOWN).collect();
+    format!("{cut}...")
 }
 
 #[cfg(test)]
@@ -209,5 +285,89 @@ mod tests {
             }
         }
         assert!(lb.check_and_record("agent-1", "shell", "{}").is_ok());
+    }
+
+    #[test]
+    fn a_huge_tool_name_is_not_stored_and_is_cut_in_the_error() {
+        let lb = breaker(true, 1);
+        let name = "t".repeat(1_000_000);
+        assert!(lb.check_and_record("agent-1", &name, "{}").is_ok());
+        let err = lb.check_and_record("agent-1", &name, "{}").unwrap_err();
+        assert!(err.len() < 400, "error was {} bytes", err.len());
+        assert!(err.contains("..."));
+        assert_eq!(
+            std::mem::size_of::<ActionEntry>(),
+            std::mem::size_of::<(u64, u64, Instant)>()
+        );
+    }
+
+    #[test]
+    fn history_per_agent_is_a_ring_buffer() {
+        let lb = breaker(true, 3);
+        for i in 0..(MIN_HISTORY_PER_AGENT * 3) {
+            let args = format!("{{\"n\":{i}}}");
+            assert!(lb.check_and_record("agent-1", "shell", &args).is_ok());
+        }
+        assert_eq!(
+            lb.history.get("agent-1").map(|h| h.len()),
+            Some(MIN_HISTORY_PER_AGENT)
+        );
+    }
+
+    #[test]
+    fn the_number_of_tracked_agents_is_capped_and_the_oldest_idle_is_evicted() {
+        let lb = breaker(true, 3);
+        for i in 0..(MAX_TRACKED_AGENTS + 500) {
+            assert!(lb
+                .check_and_record(&format!("agent-{i}"), "shell", "{}")
+                .is_ok());
+        }
+        assert!(lb.history.len() <= MAX_TRACKED_AGENTS);
+        assert!(!lb.history.contains_key("agent-0"));
+        let last = format!("agent-{}", MAX_TRACKED_AGENTS + 499);
+        assert!(lb.history.contains_key(last.as_str()));
+    }
+
+    #[test]
+    fn idle_agents_are_swept_out() {
+        let lb = breaker(true, 3);
+        assert!(lb.check_and_record("idle", "shell", "{}").is_ok());
+        let old = Instant::now()
+            .checked_sub(Duration::from_secs(120))
+            .expect("instant should support a 120 s offset");
+        if let Some(mut history) = lb.history.get_mut("idle") {
+            for entry in history.iter_mut() {
+                entry.timestamp = old;
+            }
+        }
+        for i in 0..SWEEP_EVERY_CALLS {
+            let _ = lb.check_and_record("busy", "shell", &format!("{{\"n\":{i}}}"));
+        }
+        assert!(!lb.history.contains_key("idle"));
+        assert!(lb.history.contains_key("busy"));
+    }
+
+    #[test]
+    fn an_overlong_agent_id_is_cut_and_still_detects_loops() {
+        let lb = breaker(true, 1);
+        let id = "é".repeat(10_000);
+        assert!(lb.check_and_record(&id, "shell", "{}").is_ok());
+        assert!(lb.check_and_record(&id, "shell", "{}").is_err());
+        assert!(lb
+            .history
+            .iter()
+            .all(|r| r.key().len() <= MAX_AGENT_KEY_BYTES));
+    }
+
+    #[test]
+    fn loop_detection_survives_interleaved_other_calls() {
+        let lb = breaker(true, 3);
+        for i in 0..3 {
+            assert!(lb.check_and_record("a", "shell", "{}").is_ok());
+            assert!(lb
+                .check_and_record("a", "read", &format!("{{\"n\":{i}}}"))
+                .is_ok());
+        }
+        assert!(lb.check_and_record("a", "shell", "{}").is_err());
     }
 }
