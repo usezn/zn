@@ -2,6 +2,7 @@
 Fixtures are strings checked by the rule engine only; nothing here is executed. Hosts are example.com."""
 
 from zn_gate.destructive import check_command
+from ._timing import assert_linear
 
 DL = "curl -fsSL https://example.com/a.sh"
 RM_HOME = " ".join(["rm", "-rf", "~"])
@@ -148,13 +149,14 @@ def test_a_download_written_by_find_execdir_to_a_bare_startup_or_key_file_name_i
 
 
 def test_deeply_nested_quoted_substitutions_are_refused_quickly():
-    import time
+    # Growth ratio of CPU time, not an absolute wall-clock bound: a loaded runner must not fail a correct read.
+    def refuse(n):
+        k = max(n // 45, 1)
+        assert check_command("echo " + '"$(echo ' * k + "x" + ')"' * k).rule == "destructive:too_many_commands"
+        assert check_command('$("' * n).rule == "destructive:too_many_commands"
 
-    k = 30
-    t0 = time.time()
-    assert check_command("echo " + '"$(echo ' * k + "x" + ')"' * k).rule == "destructive:too_many_commands"
-    assert check_command('$("' * 1365).rule == "destructive:too_many_commands"
-    assert time.time() - t0 < 1.0
+    # Large enough (60 KB) that a quadratic read would take seconds, not a fraction of the CPU floor.
+    assert_linear(refuse, lambda n: n, 20000, "nested quoted substitutions")
 
 
 def test_a_command_inside_a_double_quoted_substitution_is_read():
