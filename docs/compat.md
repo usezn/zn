@@ -4,7 +4,7 @@ Last reviewed: 2026-11-26
 
 ## Tested in the last release
 
-The table lists each agent zn-gate supports and what was checked for it in the latest release, 1.17.0 (published 2026-11-19): for example "Hook command only (no agent started)", or "not tested in this release". An agent version appears only when a run with the real agent is recorded. Gemini CLI is experimental.
+The table lists each agent zn-gate supports and what was checked for it in release 1.17.0 (published 2026-11-19), the latest release with a recorded agent check; release 1.18.0 (published 2026-11-26) has none yet: for example "Hook command only (no agent started)", or "not tested in this release". An agent version appears only when a run with the real agent is recorded. Gemini CLI is experimental.
 
 Each row shows what was checked for zn's [hooks](glossary.md) (the small checks your agent runs before it reads a file or runs a command), its [scrubber](glossary.md) (the part that hides secret values in text) and its [vault](glossary.md) (the encrypted store of your secrets).
 
