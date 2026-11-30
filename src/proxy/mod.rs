@@ -27,6 +27,13 @@ const WS_HEALTH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3)
 /// in-flight request before reporting it as down.
 const HEALTH_SLOT_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
+/// Longest a single request may take, from waiting for the server's slot to the reply. When it runs out the
+/// connection is dropped, so a hung upstream cannot block every later request to that server.
+const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// Most stale replies (answers to requests that were cancelled) skipped while waiting for one reply.
+const MAX_STALE_REPLIES: usize = 64;
+
 /// Configuration for an MCP server
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct McpServerConfig {
@@ -195,16 +202,41 @@ impl McpConnection {
                 stdin.write_all(b"\n").await?;
                 stdin.flush().await?;
 
-                read_upstream_line(stdout, MAX_STDIN_LINE_BYTES, request).await
+                let want = request_id(request);
+                let mut stale = 0;
+                loop {
+                    let line = read_upstream_line(stdout, MAX_STDIN_LINE_BYTES, request).await?;
+                    if line.is_empty() || reply_matches(&want, &line) {
+                        return Ok(line);
+                    }
+                    stale += 1;
+                    if stale > MAX_STALE_REPLIES {
+                        return Err(anyhow!(
+                            "MCP server sent too many replies for other requests"
+                        ));
+                    }
+                }
             }
             Self::WebSocket { ws_stream, .. } => {
                 ws_stream
                     .send(Message::Text(request.to_string().into()))
                     .await?;
 
+                let want = request_id(request);
+                let mut stale = 0;
                 while let Some(msg) = ws_stream.next().await {
                     match msg? {
-                        Message::Text(text) => return Ok(text.to_string()),
+                        Message::Text(text) => {
+                            if reply_matches(&want, &text) {
+                                return Ok(text.to_string());
+                            }
+                            stale += 1;
+                            if stale > MAX_STALE_REPLIES {
+                                return Err(anyhow!(
+                                    "MCP server sent too many replies for other requests"
+                                ));
+                            }
+                        }
                         _ => continue,
                     }
                 }
@@ -282,6 +314,24 @@ impl McpConnection {
     }
 }
 
+/// The id of a JSON-RPC request, when it has one.
+fn request_id(request: &str) -> Option<serde_json::Value> {
+    serde_json::from_str::<serde_json::Value>(request)
+        .ok()
+        .and_then(|v| v.get("id").cloned())
+        .filter(|id| !id.is_null())
+}
+
+/// Whether a reply answers the request with id `want`. A request without an id takes the next reply, and so does
+/// a reply that is not JSON; a reply with another id is the late answer of a cancelled request and is dropped.
+fn reply_matches(want: &Option<serde_json::Value>, reply: &str) -> bool {
+    let Some(want) = want else { return true };
+    match serde_json::from_str::<serde_json::Value>(reply) {
+        Ok(v) => v.get("id") == Some(want),
+        Err(_) => true,
+    }
+}
+
 /// Read one reply line from an upstream stdio server, holding at most `max` bytes of it.
 ///
 /// A longer line is dropped as it streams past, so a server that never sends a newline cannot make the
@@ -334,6 +384,8 @@ pub struct McpPool {
     /// neither a command nor a url), with the reason. A tool call for one of
     /// them is refused instead of being passed on as allowed.
     skipped: HashMap<String, String>,
+    /// Longest one request may take (see `REQUEST_TIMEOUT`).
+    request_timeout: std::time::Duration,
 }
 
 impl McpPool {
@@ -345,7 +397,14 @@ impl McpPool {
             cache: None,
             notices: Vec::new(),
             skipped: HashMap::new(),
+            request_timeout: REQUEST_TIMEOUT,
         }
+    }
+
+    /// The same pool, with another limit for one request (tests use a short one).
+    pub fn with_request_timeout(mut self, timeout: std::time::Duration) -> Self {
+        self.request_timeout = timeout;
+        self
     }
 
     /// Warnings found while loading the servers file, for the user to see.
@@ -554,8 +613,12 @@ impl McpPool {
             connections.entry(name.to_string()).or_default().clone()
         };
 
-        // Connection work (ping, connect, request) holds only this slot's lock.
-        let mut guard = slot.lock().await;
+        // Connection work (ping, connect, request) holds only this slot's lock. The wait for it counts against the
+        // request's time too, so a request stuck behind a hung one gives up instead of queueing for ever.
+        let deadline = tokio::time::Instant::now() + self.request_timeout;
+        let mut guard = tokio::time::timeout_at(deadline, slot.lock())
+            .await
+            .map_err(|_| anyhow!("MCP server '{}' did not answer in time", name))?;
         match guard.as_mut() {
             Some(conn) => {
                 if !conn.is_alive().await {
@@ -572,7 +635,19 @@ impl McpPool {
             .as_mut()
             .expect("connection slot was filled just above");
 
-        let response = conn.send_request(request).await?;
+        let response = match tokio::time::timeout_at(deadline, conn.send_request(request)).await {
+            Ok(Ok(response)) => response,
+            Ok(Err(e)) => return Err(e),
+            Err(_) => {
+                // The reply may still arrive later: drop the connection so no one reads it as their own.
+                warn!(
+                    "MCP '{}' did not answer in time, closing the connection",
+                    name
+                );
+                *guard = None;
+                return Err(anyhow!("MCP server '{}' did not answer in time", name));
+            }
+        };
         drop(guard);
 
         // 2. Store in cache if successful and it looks like a tool call
@@ -866,6 +941,77 @@ Content-Length: 0
             })
             .collect();
         Arc::new(McpPool::new(configs))
+    }
+
+    #[test]
+    fn replies_are_matched_to_the_request_id() {
+        let want = request_id(r#"{"jsonrpc":"2.0","id":7,"method":"x"}"#);
+        assert_eq!(want, Some(serde_json::json!(7)));
+        assert!(reply_matches(&want, r#"{"id":7,"result":1}"#));
+        assert!(!reply_matches(&want, r#"{"id":6,"result":1}"#));
+        assert!(!reply_matches(&want, r#"{"method":"notifications/x"}"#));
+        assert!(reply_matches(&want, "not json"));
+        assert!(reply_matches(
+            &request_id(r#"{"method":"x"}"#),
+            r#"{"id":1}"#
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_late_reply_to_an_earlier_request_is_dropped() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+            while let Some(Ok(msg)) = ws.next().await {
+                if let Message::Text(text) = msg {
+                    let _ = ws
+                        .send(Message::Text("{\"id\":999,\"result\":\"late\"}".into()))
+                        .await;
+                    let _ = ws.send(Message::Text(text)).await;
+                }
+            }
+        });
+        let mut conn = ws_conn(addr).await;
+        let reply = conn.send_request("{\"id\":1}").await.unwrap();
+        assert_eq!(reply, "{\"id\":1}");
+    }
+
+    #[tokio::test]
+    async fn a_hung_server_times_out_and_the_next_request_gets_its_own_reply() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut first = true;
+            while let Ok((tcp, _)) = listener.accept().await {
+                let hang = first;
+                first = false;
+                tokio::spawn(async move {
+                    let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+                    while let Some(Ok(msg)) = ws.next().await {
+                        if let Message::Text(text) = msg {
+                            if hang {
+                                // Never answers this connection.
+                                tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                            } else {
+                                let _ = ws.send(Message::Text(text)).await;
+                            }
+                        }
+                    }
+                });
+            }
+        });
+        let pool = Arc::try_unwrap(ws_pool(&[("hung", addr)]))
+            .ok()
+            .unwrap()
+            .with_request_timeout(std::time::Duration::from_millis(400));
+        let start = std::time::Instant::now();
+        let err = pool.send("hung", "{\"id\":1}", None).await.unwrap_err();
+        assert!(err.to_string().contains("did not answer in time"));
+        assert!(start.elapsed() < std::time::Duration::from_secs(3));
+        let reply = pool.send("hung", "{\"id\":2}", None).await.unwrap();
+        assert_eq!(reply, "{\"id\":2}");
     }
 
     #[tokio::test]
