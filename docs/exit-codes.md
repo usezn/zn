@@ -63,7 +63,7 @@ When the program that `zn run` started ends normally, `zn run` exits with that p
 |---|---|---|
 | `init` | `0`, `1`, `2` | `0` done or already protected; `1` no supported agent found, or the steps were only printed, or (with `--wrap-mcp`) a config could not be changed, or (with `--revert`) a config could not be restored, for example because the disk is full; `2` an unknown argument. |
 | `uninstall` | `0`, `1`, `64`, `77` | `0` removed or nothing to remove; `1` you answered no or a step failed; `64` an unknown option; `77` no interactive terminal or an agent ran it, so nothing changed. |
-| `check` (`doctor`) | `0`, `1` | `0` every agent that is set up is protected; `1` an agent is not protected, or none is set up. |
+| `check` (`doctor`) | `0`, `1`, `2` | `0` every agent that is set up is protected; `1` an agent is not protected, or none is set up; `2` an option or a word it does not know. |
 | `status` | `0` | Always `0`. |
 | `test` | `0`, `1` | `0` all built-in examples passed; `1` at least one failed. |
 | `version` | `0` | Always `0`. |
@@ -128,6 +128,7 @@ The Python package (`pip install zn-gate`) has a smaller command line than the n
 |---|---|---|
 | `test "<text>"` | `0`, `1` | `0` nothing was flagged; `1` the text was blocked or contains a secret. It does not run the self-test that `test` runs in the npm package. |
 | `analyze "<text>"` | `0`, `1`, `2` | `0` the text is allowed; `1` no text given, as in the npm package; `2` the text is blocked. |
+| `check` | `0`, `1`, `2` | A self-test of the Python guard, not the npm agent check: `0` the fake secret is blocked or redacted and the harmless text passes; `1` otherwise; `2` an option or word it does not know (`--json` and `--hooks` are npm only). The npm `check` exits `1` when no agent is set up; the Python one does not look at agents, so it can exit `0` where npm exits `1`. |
 | `scan [path]` | `0`, `1`, `3` | `0` nothing found; `--no-fail` exits `0` in both packages except for a path that does not exist (`1`); `1` something was found or the path does not exist; `1` something was found or the path does not exist; `3` no file was read, or a file or folder could not be read (`--allow-partial` accepts the files it could not read; reading no file at all stays `3`). `--no-fail` always exits `0`. |
 | `evidence` | `0`, `1`, `2` | `0` done; `1` `--verify` found a changed SHA-256 chain or a cut-off last record, an export or a `pack` whose chain does not verify (the file or folder is still written and says so: `Integrity: TAMPERED` for an export, `chain.json` for a pack, the same as the npm package), or the export, the manifest or the pack was not saved (when the log cannot be read, the export and the pack write nothing and say so; when a file cannot be written, a partial pack folder can remain and the message says not to use it); `2` `--output` is the evidence log itself, or a link or hard link to it, or `--format` is not one of the formats listed, or `--manifest` without `--output`, or `--include-preview` with `jsonl` or `csv`, or `FILE.manifest.json` already exists or is a link; for `evidence pack`: `--out` missing, a folder that exists and is not empty (or is not a folder, or is a link, or cannot be read), a bad `--since` or `--until` date, `--since` after `--until`, or a `--format` other than `jsonl` or `ocsf`. |
 | `status` | `0` | Always `0`. |

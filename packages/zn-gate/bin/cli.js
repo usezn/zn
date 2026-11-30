@@ -1271,6 +1271,11 @@ function fixedOptionsProblem(args) {
       return '--hooks and --json cannot be used together. Run zn-gate ' + command + ' --json for the agent check as JSON, '
         + 'or zn-gate ' + command + ' --hooks for the list of hooks.';
     }
+    // check takes no arguments: a stray word is a usage error (exit 2), as in the Python package.
+    const extra = args.slice(1).find((a) => !a.startsWith('-'));
+    if (extra !== undefined) {
+      return 'unexpected argument "' + extra.replace(/[^\x20-\x7e]/g, '?').slice(0, 40) + '". zn-gate ' + command + ' takes no arguments.';
+    }
     return fixedOptionProblem(command, args, ['--hooks', '--json']);
   }
   if (command === 'status') return fixedOptionProblem(command, args, STATUS_OPTIONS, ['--key', '--stage', '--url']);

@@ -46,6 +46,15 @@ def test_scan_missing_path_exits_1(monkeypatch, tmp_path, capsys):
 def test_analyze_without_text_exits_1(monkeypatch, capsys):
     assert _run(monkeypatch, "analyze") == 1
     assert "Please provide text to analyze" in capsys.readouterr().err
+
+
+def test_check_rejects_npm_only_options_with_exit_2(monkeypatch):
+    for argv in (["check", "--json"], ["check", "--hooks"], ["check", "bogus"]):
+        with pytest.raises(SystemExit) as exc:
+            _run(monkeypatch, *argv)
+        assert exc.value.code == 2
+
+
 @pytest.mark.parametrize("flag", ["-v", "-V"])
 def test_short_version_flags_match_npm(monkeypatch, capsys, flag):
     with pytest.raises(SystemExit) as exc:

@@ -61,6 +61,11 @@ def test_analyze_without_text_exits_1_in_both(tmp_path):
     assert "Error" in py.stderr
 
 
+def test_check_with_a_stray_word_exits_2_in_both():
+    node, py = _node("check", "bogus"), _py("check", "bogus")
+    assert node.returncode == py.returncode == 2
+
+
 def test_scan_no_fail_exits_0_in_both(tmp_path):
     (tmp_path / "notes.md").write_text("AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE\n", encoding="utf-8")
     plain_node, plain_py = _node("scan", str(tmp_path)), _py("scan", str(tmp_path))
