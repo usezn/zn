@@ -6,6 +6,8 @@ The output below comes from a real run on Linux with zn-gate 1.18.0 and Codex CL
 
 Use this on a computer where you are happy to install and remove zn-gate for a test. Everything else is in the temporary folder.
 
+**Which system:** every command on this page is written for **bash**, the shell on macOS, Linux and WSL (Windows Subsystem for Linux). It uses `mktemp`, `find`, `rm -rf` and `$HOME`, so it does not run as written in Windows PowerShell. On Windows, open WSL first and follow the page there. The steps for setting up zn-gate in PowerShell are in [First 5 minutes](../first-5-minutes.md).
+
 ## 1. Make the throwaway home
 
 ```bash
