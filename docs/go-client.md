@@ -69,11 +69,13 @@ The API answers with an error as `*zn.APIError`, which has `Status`, `Code`, `Me
 
 Other helpers are `zn.IsAccountBanned`, `zn.IsInvalidThreshold` and `zn.IsInvalidMode`. The client does not retry a 400, 401, 402 or 403 answer or a quota answer. It retries a network error, a 429 or a 5xx answer up to 2 times, and honours `Retry-After`. Every retry counts against your plan.
 
+A `Retry-After` is waited for only up to `zn.WithMaxRetryWait`, which is 30 seconds by default. If the API asks for a longer wait, for example until the monthly reset, the error is returned at once, without waiting. A `Retry-After` that is neither a number of seconds nor a date is ignored, and the client uses its own short backoff instead. Set the limits with `zn.WithMaxRetries(n)` and `zn.WithMaxRetryWait(d)`. `zn.WithMaxRetries(0)` turns retries off.
+
 ```go
 res, err := client.Analyze(ctx, text)
 switch {
 case err == nil:
-    // use res
+    fmt.Println(res.Verdict)
 case zn.IsUnauthorized(err):
     // check ZN_API_KEY
 case zn.IsQuotaExceeded(err):
@@ -94,7 +96,9 @@ Decide in advance what your code does when zn cannot answer. For tools with a hi
 ```go
 for _, piece := range zn.SplitForAnalyze(longText, 0) {
     res, err := client.Analyze(ctx, piece)
-    // handle err and check res.Allowed() for every piece
+    if err != nil || !res.Allowed() {
+        return false // fail closed: one piece that is not allowed stops the text
+    }
 }
 ```
 
