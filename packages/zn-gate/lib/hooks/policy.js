@@ -462,8 +462,14 @@ function credentialAfterCd(text, opts) {
   const cwd = path.resolve(opts.cwd || process.cwd());
   const home = opts.home || os.homedir();
   const places = bases.dirs.filter((b) => b !== cwd);
-  // A bare config or config.json is far more often a project file than ~/.kube/config: it is judged only where the cd is known.
-  if (bases.unknown && !/^(?:\.\/)?config(?:\.json)?$/i.test(t)) for (const d of CRED_HOME_DIRS) places.push(path.join(home, d));
+  // A cd zn cannot follow (cd $DIR, cd "$(dirname ...)") may lead into any credential folder of the home folder or the folder of a
+  // file a credential environment variable names, so the name is judged there too, a bare config or config.json included.
+  if (bases.unknown) {
+    for (const d of CRED_HOME_DIRS) places.push(path.join(home, d));
+    const creds = contextOf(opts).creds;
+    for (const f of creds.files) places.push(path.dirname(f));
+    for (const d of creds.dirs) places.push(d);
+  }
   for (const b of places) {
     const c = classifyPath(path.join(b, text), opts);
     if (c && c.kind === 'credential') return c;
@@ -4535,6 +4541,7 @@ function bareHead(h) {
 /* The directories a relative path in the command may be read from: the working directory and every place a cd in it
    may lead to (a cd that fails leaves the command where it was, so earlier places stay). `unknown` is set when a cd goes
    somewhere zn cannot follow (cd -, cd $DIR, cd $(...)); `moved` when the command has any cd at all. */
+function chdirOnly() { return false; }
 function cdBasesOf(readings, opts) {
   const home = opts.home || os.homedir();
   const env = opts.env || process.env;
@@ -4546,11 +4553,23 @@ function cdBasesOf(readings, opts) {
   for (const words of readings) {
     if (unknown) break;
     let bases = [cwd];
+    // The places before the last cd: cd - and popd lead back there (every place visited stays in `all`).
+    let before = null;
     for (let k = 0; k < words.length && !unknown; k++) {
       // Found by its text, not by the command's head, so { cd x; ... } and if cd x; then ... count too.
       // env -C DIR, env --chdir=DIR and git -C DIR run the rest of the command in DIR, like a cd.
       let chdir = null;
-      if (!CD_CMDS.has(words[k].text.replace(/^[({]+/, '').toLowerCase())) {
+      const word = words[k].text.replace(/^[({]+/, '').toLowerCase();
+      // popd returns to the place before the last cd or pushd of this command; without one it leads where zn cannot see.
+      if (word === 'popd') {
+        moved = true;
+        if (!before) { unknown = true; continue; }
+        const back = before;
+        before = bases;
+        bases = [...new Set([...bases, ...back])];
+        continue;
+      }
+      if (!CD_CMDS.has(word)) {
         const opt = words[k].text;
         if (!/^(?:env|git)$/i.test(bareHead(words[k].head)) || !/^(?:-C|--chdir(?:=.*)?)$/.test(opt)) continue;
         if (opt.startsWith('--chdir=')) chdir = opt.slice(8);
@@ -4567,6 +4586,13 @@ function cdBasesOf(readings, opts) {
         if (!x || (x.startsWith('-') && x !== '-')) continue;
         t = x;
         break;
+      }
+      // cd - returns to the place before the last cd of this command (the one before the command is not known).
+      if (t === '-' && chdir === null && before) {
+        const back = before;
+        before = bases;
+        bases = [...new Set([...bases, ...back])];
+        continue;
       }
       const target = t === '-' ? '-' : expandEnv(expandHome(t, home), env).text;
       if (target === '-' || /[$`*?[{]/.test(target)) { unknown = true; continue; }
@@ -4586,6 +4612,7 @@ function cdBasesOf(readings, opts) {
         }
       }
       if (next.size > CD_BASES_MAX) { unknown = true; continue; }
+      before = bases;
       bases = [...next];
       for (const d of bases) all.add(d);
     }

@@ -85,6 +85,25 @@ test('a relative credential name after a cd is the file in the folder the cd lea
   }
 });
 
+test('a cd that returns to an earlier folder (cd -, popd) or cannot be followed still reaches the credential file', (t) => {
+  const { home, proj } = tmpHome(t);
+  const opts = { home, cwd: proj, env: { HOME: home } };
+  const envOpts = { home, cwd: proj, env: { HOME: home, AWS_SHARED_CREDENTIALS_FILE: path.join(home, 'fake-creds', 'token') } };
+  for (const cmd of ['cd ~/.kube; cd /tmp; cd -; cat config', 'cd ~/.kube && cd /tmp && cd - && cat config',
+    'pushd ~/.kube; pushd /tmp; popd; cat config', 'cd ~/.docker; cd /tmp; cd -; cat config.json',
+    'cd ~/.kube; cd $(echo /tmp); cat config', 'cd "$X"; cat config', 'cd ~/.aws; cd /tmp; cd -; cat credentials']) {
+    assert.ok(policy.bashDenial(cmd, opts), cmd);
+  }
+  for (const cmd of ['cd "$(dirname \"$AWS_SHARED_CREDENTIALS_FILE\")"; cat token', 'cd "$(dirname "$AWS_SHARED_CREDENTIALS_FILE")" && cat token',
+    'cd ~/fake-creds; cd /tmp; cd -; cat token', 'cd "$X"; cat token']) {
+    assert.ok(policy.bashDenial(cmd, envOpts), cmd);
+  }
+  for (const cmd of ['cd ./app && cat config.json', 'cd ./app; cd /tmp; cd -; cat config.json', 'cd src; cd ..; cd -; cat README.md',
+    'pushd src; popd; cat config.json', 'cd ~/.kube; cd /tmp; cd -; ls', 'cd - && cat notes.txt']) {
+    assert.equal(policy.bashDenial(cmd, envOpts), null, cmd);
+  }
+});
+
 test('credential environment variables name credential paths, set or not', (t) => {
   const { home, proj } = tmpHome(t);
   const kube = path.join(home, 'kube', 'cluster.yaml');
