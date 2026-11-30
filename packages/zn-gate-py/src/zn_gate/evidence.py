@@ -768,7 +768,7 @@ def get_evidence_stats(file_path: str = EVIDENCE_FILE, limit: int = 50) -> Dict[
 def export_evidence_ledger(file_path: Optional[str] = None, format: str = "jsonl",
                            include_preview: bool = False) -> Dict[str, Any]:
     """
-    Exports the evidence ledger into JSONL or CSV with cryptographic verification.
+    Exports the evidence ledger (JSON Lines, CSV, Timesketch or OCSF) with cryptographic verification.
     Suitable for enterprise compliance audits (SOC 2, ISO 27001, EU AI Act Art. 12).
     format 'timesketch' (JSON Lines) and 'timesketch-csv' give Timesketch events, see evidence_timesketch.
     """

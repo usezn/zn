@@ -738,7 +738,7 @@ function getEvidenceStats(filePathOrLimit = EVIDENCE_FILE, maybeLimit = 50) {
 }
 
 /**
- * Exports the evidence ledger into JSONL or CSV with cryptographic verification.
+ * Exports the evidence ledger (JSON Lines, CSV, Timesketch or OCSF) with cryptographic verification.
  * Suitable for enterprise compliance audits (SOC 2, ISO 27001, EU AI Act Art. 12).
  *
  * @param {string} [filePath]

@@ -635,7 +635,7 @@ Aliases: `mcp-shield`, `wrap`.
 zn-gate evidence [--verify] [--ui [--port 3100]] [--export [--format jsonl|csv|timesketch|timesketch-csv|ocsf] [--output file [--manifest]] [--include-preview]] [--tail 20]
 ```
 
-Shows the local hash-chained log of what zn-gate decided. With no option it prints the counts and the last records (`--tail N`, default 20).
+Shows the local hash-chained log of what zn-gate decided. With no option it prints the counts and the last records (`--tail N`, default 20). `zn-gate evidence --help` prints the general help of zn-gate, not a page about `evidence`, so read this section instead. Each mode takes only its own options: an option of another mode (for example `--since` with `--export`) exits `2` with a message and is not ignored. `--tail` must be a whole number of 1 or more, and `--port` a whole number from 1 to 65535.
 
 - `--verify`: check the SHA-256 chain. Exit `1` if it was changed. It prints `CHAIN INTACT`, the record count and the tip hash (the hash of the last record). Intact means no record was changed or removed in the middle. The chain has no key, so it does not show that the log was not cut short at a record boundary or rewritten as a whole: keep the record count and the tip hash somewhere else (a ticket, another machine) and compare them later.
 - `--ui`: open a local dashboard in your browser (default port 3100).
