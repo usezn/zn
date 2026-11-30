@@ -114,6 +114,30 @@ jobs:
           node-version: 22.x
           full: ${{ (github.event_name != 'pull_request' && github.event_name != 'merge_group') || github.base_ref == 'main' || startsWith(github.base_ref, 'release/') || github.event.merge_group.base_ref == 'refs/heads/main' || startsWith(github.event.merge_group.base_ref, 'refs/heads/release/') || contains(github.event.pull_request.labels.*.name, 'full-ci') }}
 
+  test-node-18-scope:
+    name: Node.js 18.x scope (pull requests into next)
+    # Runs on pull requests into next only. The Node.js 18.x job below also starts when this change touches
+    # packages/zn-gate/ (node18-scope.sh); a pull request into next that does not touch it skips that job, as before.
+    if: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft == false && github.base_ref == 'next' && !contains(github.event.pull_request.labels.*.name, 'full-ci') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.scope.outputs.run }}
+    steps:
+      - name: Harden the runner (egress audit)
+        uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Decide whether the Node.js 18.x tests run
+        id: scope
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: bash .github/scripts/node18-scope.sh
+
   test-node-18:
     name: Node.js 18.x tests & benchmarks
     # A required check, outside the matrix so that its name is literal: a job skipped by its if reports under
@@ -124,7 +148,10 @@ jobs:
     # It runs in the merge queue, on pull requests into main and release branches, on pushes to main and release
     # branches, on the daily schedule, on manual runs (including the nightly run on next) and on pull requests
     # labelled full-ci.
-    if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/next') && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (github.base_ref != 'next' || contains(github.event.pull_request.labels.*.name, 'full-ci')))) }}
+    # Also runs on a pull request into next that touches packages/zn-gate/ (test-node-18-scope). If that scope job
+    # fails, the tests run too: when in doubt, run them.
+    if: ${{ always() && !cancelled() && ((!(github.event_name == 'push' && github.ref == 'refs/heads/next') && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (github.base_ref != 'next' || contains(github.event.pull_request.labels.*.name, 'full-ci'))))) || needs.test-node-18-scope.outputs.run == 'true' || needs.test-node-18-scope.result == 'failure') }}
+    needs: test-node-18-scope
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
