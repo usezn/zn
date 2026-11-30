@@ -55,6 +55,7 @@ const USAGE = 'usage: zn run [--secrets NAME[,NAME...]] [--agent ID] [--egress-a
 // (NODE_OPTIONS=--require, PYTHONPATH, PERL5OPT, JAVA_TOOL_OPTIONS, BASH_ENV ...).
 // The same list the hook launchers use (lib/loader-env.js).
 const { LOADER_VAR } = require('../loader-env');
+// Exit code when the child dies from a signal: 128 plus the signal number.const SIGNAL_EXIT = { SIGHUP: 129, SIGINT: 130, SIGQUIT: 131, SIGTERM: 143 };
 
 function splitList(v) {
   return String(v || '').split(',').map((s) => s.trim()).filter(Boolean);
@@ -437,13 +438,16 @@ function spawnChecked(prep, opts) {
     const se = masker.stream();
     child.stdout.on('data', (d) => stdout.write(so.write(d)));
     child.stderr.on('data', (d) => stderr.write(se.write(d)));
-    const onInt = () => { try { child.kill('SIGINT'); } catch (_) { /* gone */ } };
-    const onTerm = () => { try { child.kill('SIGTERM'); } catch (_) { /* gone */ } };
-    process.on('SIGINT', onInt);
-    process.on('SIGTERM', onTerm);
+    // Every signal that would end zn run is passed on to the child, so closing the terminal (SIGHUP) or Ctrl+\
+    // (SIGQUIT) does not leave the program running with its environment. SIGQUIT does not exist on Windows.
+    const FORWARDED = ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGQUIT'];
+    const handlers = [];
+    for (const name of FORWARDED) {
+      const handler = () => { try { child.kill(name); } catch (_) { /* gone */ } };
+      try { process.on(name, handler); handlers.push([name, handler]); } catch (_) { /* not available here */ }
+    }
     const cleanup = () => {
-      process.removeListener('SIGINT', onInt);
-      process.removeListener('SIGTERM', onTerm);
+      for (const [name, handler] of handlers) process.removeListener(name, handler);
     };
     child.on('error', (err) => {
       cleanup();
@@ -453,7 +457,7 @@ function spawnChecked(prep, opts) {
       cleanup();
       stdout.write(so.end());
       stderr.write(se.end());
-      resolve(code == null ? (signal === 'SIGINT' ? 130 : 143) : code);
+      resolve(code == null ? SIGNAL_EXIT[signal] || 143 : code);
     });
   });
 }

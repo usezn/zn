@@ -1,7 +1,7 @@
 'use strict';
 
-// SIGINT and SIGTERM sent to `zn run` are forwarded to the child program, and the exit code is the child's
-// (or 130 / 143 when the child dies from the signal). The parent is a small driver script that calls
+// SIGINT, SIGTERM, SIGHUP and SIGQUIT sent to `zn run` are forwarded to the child program, and the exit code is the child's
+// (or 130 / 143 / 129 / 131 when the child dies from the signal). The parent is a small driver script that calls
 // main() from lib/broker/run.js, so the signals reach a real process and not the test runner.
 // POSIX only: Windows has no SIGINT/SIGTERM delivery to a child process.
 
@@ -30,6 +30,8 @@ const TRAPPING_CHILD = [
   'const trap = (name) => () => { fs.writeFileSync(marker, name); process.exit(5); };',
   "process.on('SIGTERM', trap('SIGTERM'));",
   "process.on('SIGINT', trap('SIGINT'));",
+  "process.on('SIGHUP', trap('SIGHUP'));",
+  "process.on('SIGQUIT', trap('SIGQUIT'));",
   "fs.writeFileSync(ready, 'ready');",
   'setInterval(() => {}, 1000);',
 ].join('\n');
@@ -101,4 +103,28 @@ test('a child without a handler killed by SIGINT gives exit 130', skipOnWin, asy
   const r = await runDriver(t, PLAIN_CHILD, 'SIGINT');
   assert.equal(r.marker, null);
   assert.equal(r.code, 130);
+});
+
+test('SIGHUP to zn run reaches the child, and zn run exits with the child code', skipOnWin, async (t) => {
+  const r = await runDriver(t, TRAPPING_CHILD, 'SIGHUP');
+  assert.equal(r.marker, 'SIGHUP');
+  assert.equal(r.code, 5);
+});
+
+test('SIGQUIT to zn run reaches the child, and zn run exits with the child code', skipOnWin, async (t) => {
+  const r = await runDriver(t, TRAPPING_CHILD, 'SIGQUIT');
+  assert.equal(r.marker, 'SIGQUIT');
+  assert.equal(r.code, 5);
+});
+
+test('a child without a handler killed by SIGHUP gives exit 129', skipOnWin, async (t) => {
+  const r = await runDriver(t, PLAIN_CHILD, 'SIGHUP');
+  assert.equal(r.marker, null);
+  assert.equal(r.code, 129);
+});
+
+test('a child without a handler killed by SIGQUIT gives exit 131', skipOnWin, async (t) => {
+  const r = await runDriver(t, PLAIN_CHILD, 'SIGQUIT');
+  assert.equal(r.marker, null);
+  assert.equal(r.code, 131);
 });
