@@ -38,6 +38,25 @@ MAX_REMNANT_PYTHON = 68
 MAX_MISMATCH = 3
 
 
+def _mismatch_report(diffs, total):
+    """Diagnostic for a mismatch failure: runtime versions and the first differing cases (synthetic keys only)."""
+    import platform
+    import subprocess
+    import sys
+    try:
+        node_version = subprocess.run(["node", "--version"], capture_output=True, text=True, timeout=30).stdout.strip()
+    except Exception as e:  # noqa: BLE001 - diagnostics must not hide the real failure
+        node_version = "unknown (%s)" % type(e).__name__
+    lines = ["", "platform=%s (%s) python=%s node=%s mismatches=%d" % (
+        sys.platform, platform.platform(), platform.python_version(), node_version, total)]
+    for c, py, nd in diffs[:5]:
+        text = c["text"]
+        lines.append("seed=%s len=%d has_cr=%s non_ascii=%s" % (c["seed"], len(text), "\r" in text, not text.isascii()))
+        lines.append("  python: %r" % py[:200])
+        lines.append("  node:   %r" % nd[:200])
+    return "\n".join(lines)
+
+
 def _node(texts):
     from .fuzz_scrubber_at_scale import node_batch
     return node_batch(texts)
@@ -71,15 +90,18 @@ class FuzzSlice(unittest.TestCase):
         cases = list(G.cases(SLICE_SEED, SLICE_PER_PROVIDER))
         node = _node([c["text"] for c in cases])
         rn = rp = mm = 0
+        diffs = []
         for c, n in zip(cases, node, strict=True):
             self.assertIn("out", n, "node crashed on seed " + c["seed"])
             py = redact_secrets(c["text"])[0]
             rn += bool(G.remnant(c, n["out"]))
             rp += bool(G.remnant(c, py))
-            mm += py != n["out"]
+            if py != n["out"]:
+                mm += 1
+                diffs.append((c, py, n["out"]))
         self.assertLessEqual(rn, MAX_REMNANT_NODE, "more node remnants than recorded")
         self.assertLessEqual(rp, MAX_REMNANT_PYTHON, "more python remnants than recorded")
-        self.assertLessEqual(mm, MAX_MISMATCH, "more node/python mismatches than recorded")
+        self.assertLessEqual(mm, MAX_MISMATCH, "more node/python mismatches than recorded" + _mismatch_report(diffs, mm))
         print("fuzz slice: cases=%d remnant_node=%d remnant_python=%d mismatch=%d" % (len(cases), rn, rp, mm))
 
 
