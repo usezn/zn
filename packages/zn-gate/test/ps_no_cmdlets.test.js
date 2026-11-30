@@ -214,7 +214,17 @@ test('real Windows: a module planted in the user Documents folder does not chang
   fs.writeFileSync(quick, "process.stdin.resume(); process.stdin.on('end', () => process.exit(2)); process.stdin.on('error', () => process.exit(2));\n");
   const slow = path.join(dir, 'slow.js');
   fs.writeFileSync(slow, 'setTimeout(() => process.exit(0), 60000);\n');
-  const run = (script, env, input) => spawnSync(ps, ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], { input: input || '{}', encoding: 'utf8', cwd: dir, env, timeout: 40000 });
+  // A cold PowerShell start on a loaded Windows runner can pass 40 s and be killed with ETIMEDOUT before it runs the
+  // script. Only that start is retried, once, and the wait is longer; the assertions on the output are unchanged.
+  const run = (script, env, input) => {
+    const args = ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')];
+    let r;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      r = spawnSync(ps, args, { input: input || '{}', encoding: 'utf8', cwd: dir, env, timeout: 120000 });
+      if (!(r.error && r.error.code === 'ETIMEDOUT')) break;
+    }
+    return r;
+  };
   // plain hook script: the runner's exit code 2 (a block) comes out, nothing planted ran
   let r = run(launcher.windowsScript('codex', 'PreToolUse', process.execPath, quick), undefined);
   assert.equal(r.status, 2, r.stdout + r.stderr);
