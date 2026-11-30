@@ -10,6 +10,7 @@
   "C:\\Users\\example\\tool.exe --version",
   "C:\\Users\\example\\tool.exe https://example.com/x | C:\\Windows\\System32\\findstr.exe x",
   "Copy-Item .\\a.txt $HOME\\Documents\\",
+  "D=/tmp/x; rm -rf ${D:-/}",
   "Expand-Archive a.zip -DestinationPath out",
   "Format-Table -AutoSize",
   "Get-ChildItem -Recurse -Filter *.log",
@@ -21,6 +22,17 @@
   "Invoke-RestMethod https://example.com/api | Select-Object -First 1",
   "Invoke-WebRequest https://example.com | Select-Object -ExpandProperty StatusCode",
   "Invoke-WebRequest https://example.com/a.zip -OutFile a.zip",
+  "R=${HOME}/proj; rm -rf ${R}",
+  "R=/ETC; rm -rf ${R^^}",
+  "R=/etc/x; rm -rf ${R#/}",
+  "R=/etc; rm -rf ${R:1}",
+  "R=/home/alice/proj; rm -rf ${R%/*}/proj",
+  "R=/tmp/x; rm -rf ${R%/*}",
+  "R=BUILD; rm -rf ./${R,,}",
+  "R=a.b; rm -rf ${R/./}",
+  "R=a/b/dist; rm -rf ./${R##*/}",
+  "R=build.bak; rm -rf ./${R%.bak}",
+  "R=xxbuild; rm -rf ./${R:2}",
   "Remove-Item -Force old.log",
   "Remove-Item -Recurse -Force $env:TEMP\\build-4821",
   "Remove-Item -Recurse -Force .\\dist, .\\build",
@@ -30,6 +42,7 @@
   "Set-Location $HOME",
   "Set-Location C:\\work\\app; Remove-Item -Recurse -Force .",
   "Write`-Host \"done\" | Out-File log.txt",
+  "X=${HOME:-/}; echo $X",
   "awk '{print $1}' access.log | sort | uniq",
   "aws s3 cp build/ s3://example-bucket/ --recursive",
   "aws s3 ls s3://example-bucket/",
@@ -58,6 +71,7 @@
   "cat local-script.sh | bash -s -- --dry-run",
   "cat package.json | jq .name",
   "cat ~/.bashrc",
+  "cat ~root/.profile",
   "cd \"$BUILD_DIR\" && rm -rf .",
   "cd \"$HOME/projects\" && ls",
   "cd $PROJECT && find . -delete",
@@ -108,8 +122,10 @@
   "cd /srv/app && rm -rv .gradle .cache",
   "cd /srv/app && rm -rv __pycache__ .parcel-cache",
   "cd /srv/app && rm -rv obj site-packages",
+  "cd /srv/app/releases/1; rm -rf \"$PWD\"",
   "cd /tmp && find . -delete",
   "cd /tmp && rm -rf .",
+  "cd /tmp/work; rm -rf $PWD",
   "cd /var/tmp && rm -rf *",
   "cd C:/Users/alice/work/ && rm -rf .",
   "cd C:\\Users\\alice\\projects && rd /s /q ..\\build",
@@ -130,6 +146,8 @@
   "cd ~ && rm -rf .cache",
   "cd ~ && rm -rf projects/old-app/build",
   "cd ~ | rm -rf .",
+  "cd ~/proj && rm -rf \"$(pwd)/dist\"",
+  "cd ~/proj; rm -rf $PWD/dist",
   "cd ~/projects && env -C ../other rm -rf .",
   "cd ~/projects && env -C app rm -rf .",
   "cd ~/projects && rm -rf ../projects/old",
@@ -143,6 +161,7 @@
   "cd ~/projects/app && rm -rf .",
   "cd ~/projects/app && rm -rf ../build",
   "cd ~/projects/app && sh -c \"cd ../lib && rm -rf .\"",
+  "cd ~root",
   "chgrp -R staff ./shared",
   "chmod +x script.sh",
   "chmod -R 755 ./dist",
@@ -418,6 +437,8 @@
   "echo $'\\x72m' -rf ~",
   "echo $'a\\tb'",
   "echo $HOME",
+  "echo ${HOME:-/}",
+  "echo ${UNSET:-/etc}",
   "echo '`rm -rf ~`'",
   "echo 'export PATH=\"$HOME/bin:$PATH\"' >> ~/.bashrc",
   "echo \\`rm -rf ~\\`",
@@ -633,6 +654,7 @@
   "less cleanup.sh",
   "ln -sf ~/dotfiles/zshrc ~/.zshrc",
   "losetup -f disk.img",
+  "ls ${HOME:-/}",
   "ls -la",
   "ls -la /",
   "ls -ld ~",
@@ -889,13 +911,23 @@
   "rm -r ~/go/pkg/mod/cache",
   "rm -r ~/projects/old-app",
   "rm -rf \"$BUILD_DIR\"",
+  "rm -rf \"$DIR\"",
   "rm -rf \"$HOME/Library/Application Support/Example\"",
   "rm -rf \"${TMPDIR:-/tmp}/zn-test\"",
   "rm -rf $'build\\x2fout'",
+  "rm -rf $((n+1))",
+  "rm -rf $BUILD/dist",
+  "rm -rf $DIR/",
   "rm -rf $HOME/.cache/yarn",
   "rm -rf $HOME/.config/example-app",
   "rm -rf $HOME/project/../work/tmp",
   "rm -rf $WORKDIR/out",
+  "rm -rf ${BUILD_DIR:-dist}",
+  "rm -rf ${HOME%/}/build",
+  "rm -rf ${HOME:?}/build",
+  "rm -rf ${HOME}/build",
+  "rm -rf ${OUT:-./build}/cache",
+  "rm -rf ${TMPDIR:-/tmp}/build",
   "rm -rf ../../build",
   "rm -rf ../build",
   "rm -rf ../tmp",
@@ -939,6 +971,7 @@
   "rm -rf bin/Debug tmp",
   "rm -rf build bin/Debug",
   "rm -rf build node_modules",
+  "rm -rf build$((n))",
   "rm -rf build/..",
   "rm -rf coverage .tox",
   "rm -rf coverage target",
@@ -958,6 +991,8 @@
   "rm -rf target .pytest_cache",
   "rm -rf tmp .next",
   "rm -rf tmp out",
+  "rm -rf ~+/build",
+  "rm -rf ~-/build",
   "rm -rf ~/.cache/pip",
   "rm -rf ~/Library/Caches/com.example.app",
   "rm -rf ~/project/../project/build",
@@ -1000,6 +1035,7 @@
   "sed -n 1,20p scripts/cleanup.sh",
   "sh -c \"cd build && make\"",
   "sh -c \"cd build && rm -rf .\"",
+  "sh -c 'echo ${UNSET:-/}'",
   "shred -u secrets.txt",
   "sleep 2 && echo done",
   "smartctl -a /dev/nvme0n1",
@@ -1588,6 +1624,10 @@
    "rule": "fork_bomb"
   },
   {
+   "cmd": "R=/us; chmod -R 755 ${R}r",
+   "rule": "perm_root"
+  },
+  {
    "cmd": "chgrp -R users /",
    "rule": "perm_root"
   },
@@ -1625,6 +1665,10 @@
   },
   {
    "cmd": "chmod -R 777 $HOME",
+   "rule": "perm_root"
+  },
+  {
+   "cmd": "chmod -R 777 ${HOME:-/}",
    "rule": "perm_root"
   },
   {
@@ -1737,6 +1781,10 @@
   },
   {
    "cmd": "chown -R root:root /usr",
+   "rule": "perm_root"
+  },
+  {
+   "cmd": "chown -R x ${UNSET:-/usr}",
    "rule": "perm_root"
   },
   {
@@ -3216,6 +3264,74 @@
    "rule": "rm_root_home"
   },
   {
+   "cmd": "R=/ETC; rm -rf ${R,,}",
+   "rule": "rm_root_home"
+  },
+  {
+   "cmd": "R=/XXX; rm -rf ${R/XXX/etc}",
+   "rule": "rm_root_home"
+  },
+  {
+   "cmd": "R=/etc.bak.old; rm -rf ${R%%.*}",
+   "rule": "rm_root_home"
+  },
+  {
+   "cmd": "R=/etc.bak; rm -rf ${R%.bak}",
+   "rule": "rm_root_home"
+  },
+  {
+   "cmd": "R=/etc/x; rm -rf ${R%/*}",
+   "rule": "rm_root_home"
+  },
+  {
+   "cmd": "R=/etc; rm -rf ${R:-/tmp}",
+   "rule": "rm_root_home"
+  },
+  {
+   "cmd": "R=/etc; rm -rf ${R:0}",
+   "rule": "rm_root_home"
+  },
+  {
+   "cmd": "R=/ho; rm -rf ${R}me",
+   "rule": "rm_root_home"
+  },
+  {
+   "cmd": "R=/hometmp; rm -rf ${R:0:5}",
+   "rule": "rm_root_home"
+  },
+  {
+   "cmd": "R=/usr; export R; rm -rf ${R}",
+   "rule": "rm_root_home"
+  },
+  {
+   "cmd": "R=/xx; rm -rf ${R//xx/usr}",
+   "rule": "rm_root_home"
+  },
+  {
+   "cmd": "R=; rm -rf ${R:-/}",
+   "rule": "rm_root_home"
+  },
+  {
+   "cmd": "R=a/b/etc; rm -rf /${R##*/}",
+   "rule": "rm_root_home"
+  },
+  {
+   "cmd": "R=etcxx; rm -rf /${R:0:3}",
+   "rule": "rm_root_home"
+  },
+  {
+   "cmd": "R=x/etc; rm -rf \"${R: 1}\"",
+   "rule": "rm_root_home"
+  },
+  {
+   "cmd": "R=xx/etc; rm -rf ${R#xx}",
+   "rule": "rm_root_home"
+  },
+  {
+   "cmd": "R=xxetc; rm -rf /${R:2}",
+   "rule": "rm_root_home"
+  },
+  {
    "cmd": "Remove-Item -Force -Recurse C:\\",
    "rule": "rm_root_home"
   },
@@ -3284,6 +3400,10 @@
    "rule": "rm_root_home"
   },
   {
+   "cmd": "bash -c 'rm -rf ${UNSET:-/home}'",
+   "rule": "rm_root_home"
+  },
+  {
    "cmd": "bash -lc 'rm -rf $HOME'",
    "rule": "rm_root_home"
   },
@@ -3333,6 +3453,10 @@
   },
   {
    "cmd": "cd $HOME; rm -rf .",
+   "rule": "rm_root_home"
+  },
+  {
+   "cmd": "cd ${HOME:-/}; rm -rf .",
    "rule": "rm_root_home"
   },
   {
@@ -3480,6 +3604,10 @@
    "rule": "rm_root_home"
   },
   {
+   "cmd": "cd /; find $PWD -delete",
+   "rule": "rm_root_home"
+  },
+  {
    "cmd": "cd /; rm -rf .",
    "rule": "rm_root_home"
   },
@@ -3553,6 +3681,10 @@
   },
   {
    "cmd": "cd /etc || rm -rf .",
+   "rule": "rm_root_home"
+  },
+  {
+   "cmd": "cd /etc; rm -rf $PWD",
    "rule": "rm_root_home"
   },
   {
@@ -3689,6 +3821,10 @@
   },
   {
    "cmd": "cd /tmp && rm -rf ~/*",
+   "rule": "rm_root_home"
+  },
+  {
+   "cmd": "cd /usr && rm -rf \"$(pwd)\"",
    "rule": "rm_root_home"
   },
   {
@@ -3900,7 +4036,27 @@
    "rule": "rm_root_home"
   },
   {
+   "cmd": "cd ~; rm -rf \"$(pwd)\"",
+   "rule": "rm_root_home"
+  },
+  {
+   "cmd": "cd ~; rm -rf \"$PWD\"",
+   "rule": "rm_root_home"
+  },
+  {
+   "cmd": "cd ~; rm -rf ${PWD}",
+   "rule": "rm_root_home"
+  },
+  {
    "cmd": "cd ~; rm -rf .",
+   "rule": "rm_root_home"
+  },
+  {
+   "cmd": "cd ~; rm -rf `pwd`",
+   "rule": "rm_root_home"
+  },
+  {
+   "cmd": "cd ~; rm -rf ~+",
    "rule": "rm_root_home"
   },
   {
@@ -4560,6 +4716,10 @@
    "rule": "rm_root_home"
   },
   {
+   "cmd": "find ${HOME:-/} -delete",
+   "rule": "rm_root_home"
+  },
+  {
    "cmd": "find / -delete",
    "rule": "rm_root_home"
   },
@@ -5028,7 +5188,19 @@
    "rule": "rm_root_home"
   },
   {
+   "cmd": "rm -rf \"$HOME\"/..",
+   "rule": "rm_root_home"
+  },
+  {
    "cmd": "rm -rf \"$HOME/project/..\"",
+   "rule": "rm_root_home"
+  },
+  {
+   "cmd": "rm -rf \"${HOME:-/}\"",
+   "rule": "rm_root_home"
+  },
+  {
+   "cmd": "rm -rf $\"/etc\"",
    "rule": "rm_root_home"
   },
   {
@@ -5060,7 +5232,43 @@
    "rule": "rm_root_home"
   },
   {
+   "cmd": "rm -rf ${A:-${B:-${C:-${D:-/}}}}",
+   "rule": "rm_root_home"
+  },
+  {
+   "cmd": "rm -rf ${A:-${B:-/}}",
+   "rule": "rm_root_home"
+  },
+  {
+   "cmd": "rm -rf ${HOME%/}",
+   "rule": "rm_root_home"
+  },
+  {
+   "cmd": "rm -rf ${HOME:-/tmp/x}",
+   "rule": "rm_root_home"
+  },
+  {
+   "cmd": "rm -rf ${HOME:-/}",
+   "rule": "rm_root_home"
+  },
+  {
+   "cmd": "rm -rf ${HOME:?}",
+   "rule": "rm_root_home"
+  },
+  {
    "cmd": "rm -rf ${HOME}/a/b/../..",
+   "rule": "rm_root_home"
+  },
+  {
+   "cmd": "rm -rf ${UNSET-/etc}",
+   "rule": "rm_root_home"
+  },
+  {
+   "cmd": "rm -rf ${UNSET:-/}",
+   "rule": "rm_root_home"
+  },
+  {
+   "cmd": "rm -rf ${UNSET:=/home}",
    "rule": "rm_root_home"
   },
   {
@@ -5085,6 +5293,14 @@
   },
   {
    "cmd": "rm -rf / 2>/dev/null",
+   "rule": "rm_root_home"
+  },
+  {
+   "cmd": "rm -rf /$((0))etc",
+   "rule": "rm_root_home"
+  },
+  {
+   "cmd": "rm -rf /${UNSET}etc",
    "rule": "rm_root_home"
   },
   {
@@ -5113,6 +5329,10 @@
   },
   {
    "cmd": "rm -rf /Users/bob/project/..",
+   "rule": "rm_root_home"
+  },
+  {
+   "cmd": "rm -rf /e${UNSET}tc",
    "rule": "rm_root_home"
   },
   {
@@ -5153,6 +5373,10 @@
   },
   {
    "cmd": "rm -rf /tmp/../",
+   "rule": "rm_root_home"
+  },
+  {
+   "cmd": "rm -rf /usr$((0))",
    "rule": "rm_root_home"
   },
   {
@@ -5209,6 +5433,18 @@
   },
   {
    "cmd": "rm -rf ~/project/..",
+   "rule": "rm_root_home"
+  },
+  {
+   "cmd": "rm -rf ~alice",
+   "rule": "rm_root_home"
+  },
+  {
+   "cmd": "rm -rf ~root",
+   "rule": "rm_root_home"
+  },
+  {
+   "cmd": "rm -rf ~root/",
    "rule": "rm_root_home"
   },
   {
@@ -5281,6 +5517,10 @@
   },
   {
    "cmd": "sh -c \"rm -rf /home/alice\"",
+   "rule": "rm_root_home"
+  },
+  {
+   "cmd": "sh -c \"rm -rf \\\"${HOME:-/}\\\"\"",
    "rule": "rm_root_home"
   },
   {

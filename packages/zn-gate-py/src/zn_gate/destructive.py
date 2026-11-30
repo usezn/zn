@@ -28,7 +28,7 @@ from typing import Any, Dict, FrozenSet, List, NamedTuple, Optional, Pattern, Tu
 
 from .rules import Assessment
 
-COMMAND_RULES_VERSION = "2026-11-27.2"
+COMMAND_RULES_VERSION = "2026-11-30.1"
 
 _REASONS = {
     "rm_root_home": "it deletes the home folder, the filesystem root or a system folder, recursively",
@@ -374,7 +374,41 @@ _MAX_ALTERNATIVES = 16  # values one variable may hold at once; one more and the
 _MAX_READINGS = 64  # readings of one command (every combination of its variables' values); past it the line is refused
 _MAX_PIPE_READINGS = 64  # combinations of readings checked for one pipeline; past it the line is refused
 _VAR_ASSIGN_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=([\s\S]*)\Z")
-_VAR_REF_RE = re.compile(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))")
+# ${NAME}, ${NAME<operator and word>} (group 2) and $NAME (group 3). _apply_op reads the operators.
+_VAR_REF_RE = re.compile(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)([^{}$]*)\}|([A-Za-z_][A-Za-z0-9_]*))")
+_OP_DEFAULT_RE = re.compile(r"^(:?)([-=+?])([\s\S]*)\Z")
+_OP_SUBSTR_RE = re.compile(r"^:\s*(-?\d{1,6})(?::\s*(-?\d{1,6}))?\Z", _A)
+_OP_CASE_RE = re.compile(r"^(\^\^?|,,?)([\s\S]*)\Z")
+_OP_PATTERN_RE = re.compile(r"^(##?|%%?|//?)")
+_MAX_OP_VALUE = 256  # a pattern operator is applied only to a value this short, so its cost stays bounded
+_MAX_OP_WORK = 64 * 1024  # total characters of values the pattern operators of one line may read
+
+
+def _glob_source(pat: str, lazy: bool) -> str:
+    """A shell pattern (${NAME#pat}, ${NAME%pat}, ${NAME/pat/word}) as regular expression source: * is any text, ? one
+    character, [..] a class, anything else literal. lazy makes * take as little as it can."""
+    out = []
+    i = 0
+    while i < len(pat):
+        c = pat[i]
+        if c == "*":
+            out.append("[\\s\\S]*?" if lazy else "[\\s\\S]*")
+        elif c == "?":
+            out.append("[\\s\\S]")
+        elif c == "[":
+            e = pat.find("]", i + 2)
+            if e < 0:
+                out.append("\\[")
+            else:
+                out.append("[" + re.sub(r"[\\\]^]", lambda m: "\\" + m.group(0), pat[i + 1:e]) + "]")
+                i = e
+        elif c == "\\" and i + 1 < len(pat):
+            i += 1
+            out.append(re.escape(pat[i]))
+        else:
+            out.append(re.escape(c))
+        i += 1
+    return "".join(out)
 _VAR_SOLE_REF_RE = re.compile(r"^\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))\Z")
 _DECLARERS = frozenset(("export", "declare", "typeset", "readonly", "local"))
 
@@ -413,13 +447,15 @@ class _Vars:
     value, and every reading of a command that uses it is checked."""
 
     __slots__ = (
-        "vars", "assignments", "expanded", "overflow", "has_multi", "parens", "braces", "blocks", "after_and_or", "cases",
+        "vars", "assignments", "expanded", "op_work", "overflow", "has_multi", "parens", "braces", "blocks", "after_and_or",
+        "cases",
     )
 
     def __init__(self) -> None:
         self.vars: Dict[str, List[Optional[str]]] = {}
         self.assignments = 0
         self.expanded = 0
+        self.op_work = 0
         self.overflow = False
         self.has_multi = False
         # Where the line has got to: inside a ( ) group, a { } group or an if/while/for/case block, or right after && or ||.
@@ -434,17 +470,73 @@ class _Vars:
             return word
 
         def fill(m: "re.Match[str]") -> str:
-            name = m.group(1) or m.group(2)
+            name = m.group(1) or m.group(3)
             alts = self.vars.get(name)
             if alts is None:
                 return m.group(0)
             v = chosen[name] if chosen is not None and name in chosen else alts[0]
             if v is None:
                 return m.group(0)
+            if m.group(2):
+                v = self._apply_op(v, m.group(2))
+                if v is None:
+                    return m.group(0)
             self.expanded += len(v)
             return m.group(0) if self.expanded > _MAX_EXPANDED else v
 
         return _VAR_REF_RE.sub(fill, word)
+
+    def _apply_op(self, v: str, rest: str) -> Optional[str]:
+        """The value of ${NAME<rest>} when NAME holds v: rest is the operator and its word (:-w, :+w, :N:M, /a/b, %p, #p,
+        ^^). None when the form is not one this reads (the text then stays as it stands)."""
+        if rest == "":
+            return v
+        m = _OP_DEFAULT_RE.match(rest)
+        if m:
+            empty = m.group(1) == ":" and v == ""
+            if m.group(2) in "-=":
+                return m.group(3) if empty else v
+            if m.group(2) == "+":
+                return "" if empty else m.group(3)
+            return "" if empty else v  # :? stops the command when the value is empty, so nothing runs with it
+        m = _OP_SUBSTR_RE.match(rest)
+        if m:
+            off = int(m.group(1))
+            start = max(0, len(v) + off) if off < 0 else min(off, len(v))
+            if m.group(2) is None:
+                return v[start:]
+            ln = int(m.group(2))
+            return v[start:max(start, len(v) + ln)] if ln < 0 else v[start:start + ln]
+        m = _OP_CASE_RE.match(rest)
+        if m:
+            if m.group(2) != "":
+                return None
+            f = str.upper if m.group(1)[0] == "^" else str.lower
+            return f(v) if len(m.group(1)) == 2 else f(v[:1]) + v[1:]
+        # Pattern operators run on short values only, and within a budget for the whole line.
+        op = _OP_PATTERN_RE.match(rest)
+        if not op or len(v) > _MAX_OP_VALUE:
+            return None
+        self.op_work += len(v)
+        if self.op_work > _MAX_OP_WORK:
+            return None
+        o = op.group(1)
+        arg = rest[len(o):]
+        try:
+            if o[0] == "#":
+                r = re.match("(?:" + _glob_source(arg, len(o) == 1) + ")", v)
+                return v[r.end():] if r else v
+            if o[0] == "%":
+                r = re.match("([\\s\\S]*" + ("?" if len(o) == 2 else "") + ")(?:" + _glob_source(arg, False) + ")\\Z", v)
+                return r.group(1) if r else v
+            cut = arg.find("/")
+            pat = arg if cut < 0 else arg[:cut]
+            rep = "" if cut < 0 else arg[cut + 1:]
+            if pat == "" or pat[0] in "#%" or "&" in rep or "\\" in rep:
+                return None
+            return re.sub(_glob_source(pat, False), lambda _m: rep, v, count=0 if len(o) == 2 else 1)
+        except re.error:
+            return None
 
     def _readings(self, words: List[str]) -> List[List[str]]:
         """One word list for each combination of the values the variables of the command may hold."""
@@ -455,7 +547,7 @@ class _Vars:
                 if "$" not in w:
                     continue
                 for m in _VAR_REF_RE.finditer(w):
-                    n = m.group(1) or m.group(2)
+                    n = m.group(1) or m.group(3)
                     alts = self.vars.get(n)
                     if alts is not None and len(alts) > 1 and n not in seen:
                         seen.add(n)
@@ -880,7 +972,7 @@ def _add_dir(dirs: List[str], w: Optional[str]) -> None:
 _WRAPPER_CAP_NAMES = frozenset(("sudo", "doas", "env", "command", "exec", "nohup", "time", "builtin", "setsid", "nice", "ionice", "timeout"))
 
 
-def _unwrap_dir(args: List[str]) -> Tuple[List[str], List[str], bool, List[str], bool, List[str], List[str]]:
+def _unwrap_dir(args: List[str]) -> Tuple[List[str], List[str], bool, List[str], bool, List[str], List[str], List[str]]:
     """The words of a command after wrappers that only run it (sudo, env, VAR=x, nohup, nice, time ...) and shell
     keywords, with the words of the env -C / --chdir and sudo -D / --chdir options and whether more wrappers than can be
     followed were met (the line is then refused), the strings of env -S / --split-string, and whether the chain may not
@@ -1049,6 +1141,11 @@ def _dangerous_path_at(word: str, depth: int) -> str:
     t = re.sub(r"/{2,}", "/", str(word).replace("\\", "/"))
     if not t:
         return ""
+    # $"/etc" (a locale-translated string) reaches here as $/etc; ~root and ~name are the home folders of those users.
+    t = re.sub(r"^\$(?=/)", "", t)
+    user = re.match(r"^~([A-Za-z_][A-Za-z0-9._-]*)(?=/|\Z)", t)
+    if user:
+        t = ("/root" if user.group(1) == "root" else "/home/" + user.group(1)) + t[user.end():]
     t = _resolve_dots(t, depth)
     for _ in range(4):
         s = re.sub(r"/(?:\*|\.\*|\.|\{\*,\.\*\})?\Z", "", t, count=1)
@@ -1514,7 +1611,7 @@ def _check_head(args: List[str], depth: int, known: Any, rc: int = 0) -> Optiona
 
 def _check_child(words: List[str], depth: int, cwd: Any, rc: int = 0) -> Optional[str]:
     """The command an -exec runs, read from the folder cwd: as a command, and as a one-command pipeline (its downloads)."""
-    return _check_simple(words, depth, cwd, rc) or _check_pipeline([(words, None)], cwd, rc)
+    return _check_simple(_expand_pwd(words, cwd), depth, cwd, rc) or _check_pipeline([(words, None)], cwd, rc)
 
 
 def _exec_root_folder(word: str, known: Any) -> Any:
@@ -1790,7 +1887,7 @@ def _check_segments(
         if sep == "(" and len(groups) < _MAX_SEGMENTS:
             groups.append(known)
         for w1 in readings:
-            hit = _check_simple(w1, depth, known, rc)
+            hit = _check_simple(_expand_pwd(w1, known), depth, known, rc)
             if hit:
                 return hit
         # A command substitution in backticks starts in the folder the line has reached, like $( ) and sh -c. While the folder
@@ -1842,7 +1939,96 @@ def _check_segments(
     return _check_pipeline_readings(pipe, known, rc) if pipe else None
 
 
-def _analyze(cmd: str, depth: int = 0, known: Any = None, requoted: bool = False, rc: int = 0) -> Optional[str]:
+# Names that always hold something in a shell session: they are not read as empty.
+_HOME_NAMES = frozenset(("HOME", "USERPROFILE"))
+_KEPT_NAMES = frozenset(("HOME", "USERPROFILE", "PWD", "OLDPWD", "SHELL", "BASH", "IFS", "PATH", "USER", "TMPDIR", "TEMP", "TMP", "HOSTNAME"))
+_BRACED_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)([^{}]*)\}")
+_ARITH_RE = re.compile(r"\$\(\([^()]*\)\)")
+_PLAIN_REF_RE = re.compile(r"\$([A-Za-z_][A-Za-z0-9_]*)")
+_ASSIGNED_RE = re.compile(r"(?:^|[\s;&|(){])(?:(?:export|declare|typeset|readonly|local)\s+(?:-\w+\s+)*)?([A-Za-z_][A-Za-z0-9_]*)\+?=", _A)
+_PWD_SUBST_RE = re.compile(r"\$\(\s*pwd\s*\)|`\s*pwd\s*`", _A)
+_WHICH_RE = re.compile(
+    r"\$\(\s*(?:which|command\s+-v|type\s+-[pP])\s+([\w.+-]+)\s*\)|`\s*(?:which|command\s+-v)\s+([\w.+-]+)\s*`", _A)
+_SHELL_VAR_RE = re.compile(r"(?<![\w$])(?:\$SHELL(?!\w)|\$\{SHELL\}|\$BASH(?!\w)|\$\{BASH\})", _A)
+_WORD_CHAR_RE = re.compile(r"[A-Za-z0-9_.-]")
+_MAX_EXPAND_PASSES = 8
+_KEPT_RE = re.compile("\x01([A-Za-z_][A-Za-z0-9_]*)\x02(?:\x03([^\x04]*)\x04)?")
+
+
+def _touches(s: str, at: int, ln: int) -> bool:
+    return (at > 0 and _WORD_CHAR_RE.match(s[at - 1]) is not None) or (at + ln < len(s) and _WORD_CHAR_RE.match(s[at + ln]) is not None)
+
+
+def _expansion_readings(text: str) -> List[str]:
+    """Other readings of a line whose expansions cannot be known. They only add blocks (like the ANSI-C and backslash readings):
+    an unset variable written inside a word is empty (/e${UNSET}tc is /etc), so is an arithmetic expansion, and ${NAME:-w} is
+    its default w; a variable the line sets is left to the variable tracker, and a name that is always set (HOME) is left
+    alone; for HOME and USERPROFILE a default or an operator may still leave the home folder itself (${HOME:-/tmp}); $(pwd)
+    is $PWD, $(which x) and $(command -v x) are x, $SHELL is a shell. A variable that stands alone (rm -rf $DIR) or at the
+    edge of a path ($DIR/x) is still not read: its value may be anything."""
+    if "$" not in text and "`" not in text:
+        return []
+    base = text
+    if "pwd" in base:
+        base = _PWD_SUBST_RE.sub(lambda _m: "$PWD", base)
+    if "which" in base or "command" in base or "type" in base:
+        base = _WHICH_RE.sub(lambda m: m.group(1) or m.group(2), base)
+    if "SHELL" in base or "BASH" in base:
+        base = _SHELL_VAR_RE.sub(lambda _m: "sh", base)
+    assigned = {m.group(1) for m in _ASSIGNED_RE.finditer(base)}
+
+    def keep(name: str) -> str:
+        return "\x01" + name + "\x02"
+
+    def reread(home_keeps: bool) -> str:
+        out = base
+        for _ in range(_MAX_EXPAND_PASSES):
+            if "${" not in out:
+                break
+            changed = [False]
+
+            def braced(m: "re.Match[str]") -> str:
+                name, rest = m.group(1), m.group(2)
+                if name in assigned:
+                    return keep(name) + ("\x03" + rest + "\x04" if rest else "")
+                if rest == "":
+                    if name in _HOME_NAMES or not _touches(m.string, m.start(), len(m.group(0))):
+                        return keep(name)
+                    changed[0] = True
+                    return ""
+                changed[0] = True
+                plus = re.match(r"^:?\+", rest) is not None
+                dm = re.match(r"^:?[-=]([\s\S]*)\Z", rest)
+                unset = "" if plus else (dm.group(1) if dm else "")
+                return keep(name) if home_keeps and name in _HOME_NAMES and not plus else unset
+
+            out = _BRACED_RE.sub(braced, out)
+            if not changed[0]:
+                break
+        out = _ARITH_RE.sub(lambda m: "" if _touches(m.string, m.start(), len(m.group(0))) else m.group(0), out)
+        out = _PLAIN_REF_RE.sub(
+            lambda m: m.group(0) if m.group(1) in _KEPT_NAMES or m.group(1) in assigned or not (m.start() > 0 and _WORD_CHAR_RE.match(m.string[m.start() - 1])) else "",
+            out)
+        return _KEPT_RE.sub(lambda m: "${" + m.group(1) + (m.group(2) or "") + "}", out)
+
+    out_list: List[str] = []
+    for r in (reread(False), reread(True)):
+        if r != text and r not in out_list:
+            out_list.append(r)
+    return out_list
+
+
+def _expand_pwd(words: List[str], known: Any) -> List[str]:
+    """$PWD, ${PWD} and ~+ name the folder the line has reached (after cd ~, $PWD is the home folder)."""
+    if known is None or known is _CWD_OVERFLOW:
+        return words
+    if not any("PWD" in w or w.startswith("~+") for w in words):
+        return words
+    here = "/" if known is _CWD_LOST else (_folder_text(known, known.n) or "/")
+    return [re.sub(r"\$PWD(?![A-Za-z0-9_])|\$\{PWD\}|^~\+(?=/|\Z)", lambda _m: here, w) for w in words]
+
+
+def _analyze(cmd: str, depth: int = 0, known: Any = None, requoted: bool = False, rc: int = 0, expanded: bool = False) -> Optional[str]:
     text = str(cmd)
     if len(text) > _MAX_CHARS:
         return _OVERFLOW
@@ -1910,6 +2096,12 @@ def _analyze(cmd: str, depth: int = 0, known: Any = None, requoted: bool = False
         ansi_hit = _check_segments(_segments_of(_decode_ansi_c(text), True)[0], depth, known, rc)
         if ansi_hit in ("pipe_to_shell", "rc_download", "rm_root_home"):
             return ansi_hit
+    # Expansions that cannot be known are read as the worst case: another reading of the line, which only adds blocks.
+    if not expanded:
+        for alt in _expansion_readings(text):
+            alt_hit = _analyze(alt, depth, known, requoted, rc, True)
+            if alt_hit:
+                return alt_hit
     # Fail closed: never allow a line whose tail was not read.
     return _OVERFLOW if truncated else None
 

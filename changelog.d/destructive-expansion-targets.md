@@ -1,0 +1,2 @@
+### Security
+- The destructive-command check reads more ways of writing the target of a recursive delete or permission change: shell parameter expansion operators on a variable the line assigns (`${R:2}`, `${R/a/b}`, `${R%.bak}`), defaults and unset variables inside a word, `~user`, and `$PWD` or `$(pwd)` after a `cd`. A variable that stands alone (`rm -rf "$DIR"`) is still not read. Node.js and Python give the same answer.

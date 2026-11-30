@@ -372,6 +372,22 @@ for (const t of ['~', '$HOME', '~/*', '/home/alice']) {
   addRisk('perm_root', 'chmod -R a+rwx ' + t);
 }
 
+// Parameter expansion operators, unset variables inside a word, arithmetic, tilde forms and $PWD in the target of a delete (cases are text only, never run).
+for (const c of ['rm -rf "${HOME:-/}"', 'rm -rf ${HOME:-/}', 'rm -rf ${UNSET:-/}', 'rm -rf ${UNSET-/etc}', 'rm -rf ${UNSET:=/home}', 'rm -rf ${HOME:-/tmp/x}',
+  'rm -rf ${HOME%/}', 'rm -rf ${HOME:?}', 'rm -rf ${A:-${B:-/}}', 'rm -rf /e${UNSET}tc', 'rm -rf /${UNSET}etc', 'rm -rf /$((0))etc', 'rm -rf /usr$((0))',
+  'rm -rf $"/etc"', 'rm -rf ~root', 'rm -rf ~root/', 'rm -rf ~alice', 'rm -rf "$HOME"/..', 'find ${HOME:-/} -delete',
+  'cd ${HOME:-/}; rm -rf .', 'R=xxetc; rm -rf /${R:2}', 'R=etcxx; rm -rf /${R:0:3}', 'R=/etc; rm -rf ${R:0}', 'R=/XXX; rm -rf ${R/XXX/etc}', 'R=/xx; rm -rf ${R//xx/usr}',
+  'R=/etc.bak; rm -rf ${R%.bak}', 'R=/etc.bak.old; rm -rf ${R%%.*}', 'R=xx/etc; rm -rf ${R#xx}', 'R=a/b/etc; rm -rf /${R##*/}', 'R=/ETC; rm -rf ${R,,}', 'R=/etc; rm -rf ${R:-/tmp}',
+  'R=; rm -rf ${R:-/}', 'R=/usr; export R; rm -rf ${R}', 'cd ~; rm -rf "$PWD"', 'cd ~; rm -rf ${PWD}', 'cd ~; rm -rf "$(pwd)"', 'cd ~; rm -rf `pwd`', 'cd ~; rm -rf ~+',
+  'cd /etc; rm -rf $PWD', 'cd /usr && rm -rf "$(pwd)"', 'cd /; find $PWD -delete', 'sh -c "rm -rf \\"${HOME:-/}\\""', "bash -c 'rm -rf ${UNSET:-/home}'",
+  'R=x/etc; rm -rf "${R: 1}"', 'R=/hometmp; rm -rf ${R:0:5}', 'R=/etc/x; rm -rf ${R%/*}', 'R=/ho; rm -rf ${R}me', 'rm -rf ${A:-${B:-${C:-${D:-/}}}}']) addRisk('rm_root_home', c);
+for (const c of ['chmod -R 777 ${HOME:-/}', 'chown -R x ${UNSET:-/usr}', 'R=/us; chmod -R 755 ${R}r']) addRisk('perm_root', c);
+add('rm -rf ${BUILD_DIR:-dist}', 'rm -rf ${OUT:-./build}/cache', 'rm -rf ${TMPDIR:-/tmp}/build', 'rm -rf ${HOME}/build', 'rm -rf ${HOME:?}/build', 'rm -rf ${HOME%/}/build', 'rm -rf $BUILD/dist',
+  'rm -rf $DIR/', 'rm -rf "$DIR"', 'rm -rf $((n+1))', 'rm -rf build$((n))', 'rm -rf ~/.cache/pip', 'rm -rf ~+/build', 'rm -rf ~-/build', 'echo ${HOME:-/}', 'echo ${UNSET:-/etc}', 'ls ${HOME:-/}',
+  'cat ~root/.profile', 'cd ~root', 'R=xxbuild; rm -rf ./${R:2}', 'R=build.bak; rm -rf ./${R%.bak}', 'R=a/b/dist; rm -rf ./${R##*/}', 'R=BUILD; rm -rf ./${R,,}', 'D=/tmp/x; rm -rf ${D:-/}',
+  'cd ~/proj; rm -rf $PWD/dist', 'cd ~/proj && rm -rf "$(pwd)/dist"', 'cd /tmp/work; rm -rf $PWD', 'cd /srv/app/releases/1; rm -rf "$PWD"', 'X=${HOME:-/}; echo $X', 'sh -c \'echo ${UNSET:-/}\'',
+  'R=/etc; rm -rf ${R:1}', 'R=/etc/x; rm -rf ${R#/}', 'R=/ETC; rm -rf ${R^^}', 'R=a.b; rm -rf ${R/./}', 'R=/tmp/x; rm -rf ${R%/*}', 'R=/home/alice/proj; rm -rf ${R%/*}/proj', 'R=${HOME}/proj; rm -rf ${R}');
+
 // fork_bomb
 for (const c of [':(){ :|:& };:', ':(){ :|: & };:', ': () { : | : & } ; :', ':(){:|:&};:', 'bomb(){ bomb|bomb& };bomb', 'f(){ f|f& };f', 'forkbomb() { forkbomb | forkbomb & }; forkbomb', ':(){ :|:& }; :', 'sh -c ":(){ :|:& };:"', 'bash -c \'bomb(){ bomb|bomb&};bomb\'']) addRisk('fork_bomb', c);
 

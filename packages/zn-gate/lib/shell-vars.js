@@ -16,13 +16,14 @@ const MAX_ALTERNATIVES = 16; // values one variable may hold at once; one more a
 const MAX_READINGS = 64; // readings of one command (every combination of its variables' values); past it the line is refused
 
 const ASSIGN_RE = /^([A-Za-z_][A-Za-z0-9_]*)=([\s\S]*)$/;
-const REF_RE = /\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))/g;
+// ${NAME}, ${NAME<operator and word>} (group 2) and $NAME (group 3). applyOp reads the operators.
+const REF_RE = /\$(?:\{([A-Za-z_][A-Za-z0-9_]*)([^{}$]*)\}|([A-Za-z_][A-Za-z0-9_]*))/g;
 const SOLE_REF_RE = /^\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))$/;
 const DECLARERS = new Set(['export', 'declare', 'typeset', 'readonly', 'local']);
 
 function newScope() {
   return {
-    vars: new Map(), assignments: 0, expanded: 0, overflow: false, hasMulti: false,
+    vars: new Map(), assignments: 0, expanded: 0, opWork: 0, overflow: false, hasMulti: false,
     // Where the line has got to: inside a ( ) group, a { } group or an if/while/for/case block, or right after && or ||.
     // An assignment there may not run, so it adds a possible value instead of replacing the old one.
     parens: 0, braces: 0, blocks: 0, afterAndOr: false, cases: 0,
@@ -37,13 +38,86 @@ function pick(scope, name, chosen) {
   return chosen && chosen.has(name) ? chosen.get(name) : alts[0];
 }
 
+const SPECIAL_RE = /[.*+?^${}()|[\]\\/-]/g;
+
+/* A shell pattern (${NAME#pat}, ${NAME%pat}, ${NAME/pat/word}) as regular expression source: * is any text, ? one
+   character, [..] a class, anything else literal. `lazy` makes * take as little as it can. */
+function globSource(pat, lazy) {
+  let out = '';
+  for (let i = 0; i < pat.length; i++) {
+    const c = pat[i];
+    if (c === '*') out += lazy ? '[\\s\\S]*?' : '[\\s\\S]*';
+    else if (c === '?') out += '[\\s\\S]';
+    else if (c === '[') {
+      const e = pat.indexOf(']', i + 2);
+      if (e < 0) out += '\\[';
+      else { out += '[' + pat.slice(i + 1, e).replace(/[\\\]^]/g, '\\$&') + ']'; i = e; }
+    } else if (c === '\\' && i + 1 < pat.length) out += pat[++i].replace(SPECIAL_RE, '\\$&');
+    else out += c.replace(SPECIAL_RE, '\\$&');
+  }
+  return out;
+}
+
+const MAX_OP_VALUE = 256; // a pattern operator is applied only to a value this short, so its cost stays bounded
+const MAX_OP_WORK = 64 * 1024; // total characters of values the pattern operators of one line may read
+
+/* The value of ${NAME<rest>} when NAME holds `v`: rest is the operator and its word (:-w, :+w, :N:M, /a/b, %p, #p, ^^).
+   Returns null when the form is not one this reads (the text then stays as it stands). */
+function applyOp(scope, v, rest) {
+  if (rest === '') return v;
+  let m = /^(:?)([-=+?])([\s\S]*)$/.exec(rest);
+  if (m) {
+    const empty = m[1] === ':' && v === '';
+    if (m[2] === '-' || m[2] === '=') return empty ? m[3] : v;
+    if (m[2] === '+') return empty ? '' : m[3];
+    return empty ? '' : v; // :? stops the command when the value is empty, so nothing runs with it
+  }
+  m = /^:\s*(-?\d{1,6})(?::\s*(-?\d{1,6}))?$/.exec(rest);
+  if (m) {
+    const off = Number(m[1]);
+    const start = off < 0 ? Math.max(0, v.length + off) : Math.min(off, v.length);
+    if (m[2] === undefined) return v.slice(start);
+    const len = Number(m[2]);
+    return len < 0 ? v.slice(start, Math.max(start, v.length + len)) : v.slice(start, start + len);
+  }
+  m = /^(\^\^?|,,?)([\s\S]*)$/.exec(rest);
+  if (m) {
+    if (m[2] !== '') return null;
+    const f = m[1][0] === '^' ? (x) => x.toUpperCase() : (x) => x.toLowerCase();
+    return m[1].length === 2 ? f(v) : f(v.slice(0, 1)) + v.slice(1);
+  }
+  // Pattern operators run on short values only, and within a budget for the whole line.
+  const op = /^(##?|%%?|\/\/?)/.exec(rest);
+  if (!op || v.length > MAX_OP_VALUE) return null;
+  scope.opWork += v.length;
+  if (scope.opWork > MAX_OP_WORK) return null;
+  const arg = rest.slice(op[1].length);
+  try {
+    if (op[1][0] === '#') {
+      const r = new RegExp('^(?:' + globSource(arg, op[1].length === 1) + ')').exec(v);
+      return r ? v.slice(r[0].length) : v;
+    }
+    if (op[1][0] === '%') {
+      const r = new RegExp('^([\\s\\S]*' + (op[1].length === 2 ? '?' : '') + ')(?:' + globSource(arg, false) + ')$').exec(v);
+      return r ? r[1] : v;
+    }
+    const cut = arg.indexOf('/');
+    const pat = cut < 0 ? arg : arg.slice(0, cut);
+    const rep = cut < 0 ? '' : arg.slice(cut + 1);
+    if (pat === '' || /^[#%]/.test(pat) || /[&\\]/.test(rep)) return null;
+    return v.replace(new RegExp(globSource(pat, false), op[1].length === 2 ? 'g' : ''), () => rep);
+  } catch (e) { return null; }
+}
+
 function substitute(scope, word, chosen) {
   if (!scope.vars.size || word.indexOf('$') < 0) return word;
-  return word.replace(REF_RE, (all, braced, plain) => {
+  return word.replace(REF_RE, (all, braced, rest, plain) => {
     const v = pick(scope, braced || plain, chosen);
     if (v === undefined || v === null) return all;
-    scope.expanded += v.length;
-    return scope.expanded > MAX_EXPANDED ? all : v;
+    const out = rest ? applyOp(scope, v, rest) : v;
+    if (out === null) return all;
+    scope.expanded += out.length;
+    return scope.expanded > MAX_EXPANDED ? all : out;
   });
 }
 
@@ -55,7 +129,7 @@ function readingsOf(scope, words) {
     for (const w of words) {
       if (w.indexOf('$') < 0) continue;
       for (const m of w.matchAll(REF_RE)) {
-        const n = m[1] || m[2];
+        const n = m[1] || m[3];
         const alts = scope.vars.get(n);
         if (alts && alts.length > 1 && !seen.has(n)) { seen.add(n); names.push(n); }
       }

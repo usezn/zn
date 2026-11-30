@@ -28,7 +28,7 @@
  * so quotes and escapes read the same as in the rest of the policy.
  */
 
-const COMMAND_RULES_VERSION = '2026-11-27.2';
+const COMMAND_RULES_VERSION = '2026-11-30.1';
 
 const REASONS = {
   rm_root_home: 'it deletes the home folder, the filesystem root or a system folder, recursively',
@@ -545,6 +545,10 @@ function dangerousPath(word) {
 function dangerousPathAt(word, depth) {
   let t = String(word).replace(/\\/g, '/').replace(/\/{2,}/g, '/');
   if (!t) return '';
+  // $"/etc" (a locale-translated string) reaches here as $/etc; ~root and ~name are the home folders of those users.
+  t = t.replace(/^\$(?=\/)/, '');
+  const user = /^~([A-Za-z_][A-Za-z0-9._-]*)(?=\/|$)/.exec(t);
+  if (user) t = (user[1] === 'root' ? '/root' : '/home/' + user[1]) + t.slice(user[0].length);
   t = resolveDots(t, depth);
   // Trailing "/", "/*", "/.*", "/." and a bare "*" (a PowerShell "~\*" reaches the tokenizer as "~*") name the same folder.
   for (let n = 0; n < 4; n++) {
@@ -665,7 +669,16 @@ function readsScriptFromStdin(kind, rest) {
   return true;
 }
 
+/* $PWD, ${PWD} and ~+ name the folder the line has reached (after cd ~, $PWD is the home folder). */
+function expandPwd(words, known) {
+  if (!known || known === CWD_OVERFLOW) return words;
+  if (!words.some((w) => w.includes('PWD') || w.startsWith('~+'))) return words;
+  const here = known === CWD_LOST ? '/' : folderText(known, known.n) || '/';
+  return words.map((w) => w.replace(/\$PWD(?![A-Za-z0-9_])|\$\{PWD\}|^~\+(?=\/|$)/g, () => here));
+}
+
 function checkSimple(words, depth, known, rc = 0) {
+  words = expandPwd(words, known);
   const un = unwrapDir(words);
   const args = un.args;
   if (un.overflow) return OVERFLOW;
@@ -1059,7 +1072,64 @@ function checkSegments(segs, depth, cwd0 = null, rc = 0) {
   return pipe.length ? checkPipelineReadings(pipe, known, rc) : null;
 }
 
-function analyze(cmd, depth = 0, known = null, requoted = false, rc = 0) {
+// Names that always hold something in a shell session: they are not read as empty.
+const HOME_NAMES = new Set(['HOME', 'USERPROFILE']);
+const KEPT_NAMES = new Set(['HOME', 'USERPROFILE', 'PWD', 'OLDPWD', 'SHELL', 'BASH', 'IFS', 'PATH', 'USER', 'TMPDIR', 'TEMP', 'TMP', 'HOSTNAME']);
+const BRACED_RE = /\$\{([A-Za-z_][A-Za-z0-9_]*)([^{}]*)\}/g;
+const ARITH_RE = /\$\(\([^()]*\)\)/g;
+const PLAIN_REF_RE = /\$([A-Za-z_][A-Za-z0-9_]*)/g;
+const ASSIGNED_RE = /(?:^|[\s;&|(){])(?:(?:export|declare|typeset|readonly|local)\s+(?:-\w+\s+)*)?([A-Za-z_][A-Za-z0-9_]*)\+?=/g;
+const PWD_SUBST_RE = /\$\(\s*pwd\s*\)|`\s*pwd\s*`/g;
+const WHICH_RE = /\$\(\s*(?:which|command\s+-v|type\s+-[pP])\s+([\w.+-]+)\s*\)|`\s*(?:which|command\s+-v)\s+([\w.+-]+)\s*`/g;
+const SHELL_VAR_RE = /(?<![\w$])(?:\$SHELL(?!\w)|\$\{SHELL\}|\$BASH(?!\w)|\$\{BASH\})/g;
+const WORD_CHAR_RE = /[A-Za-z0-9_.-]/;
+const MAX_EXPAND_PASSES = 8;
+
+/* Other readings of a line whose expansions cannot be known. They only add blocks (like the ANSI-C and backslash readings):
+   - an unset variable written inside a word is empty (/e${UNSET}tc is /etc), so is an arithmetic expansion, and ${NAME:-w}
+     is its default w; a variable the line sets is left to the variable tracker, and a name that is always set
+     (HOME) is left alone;
+   - for HOME and USERPROFILE a default or an operator may still leave the home folder itself (${HOME:-/tmp});
+   - $(pwd) is $PWD, $(which x) and $(command -v x) are x, $SHELL is a shell.
+   A variable that stands alone (rm -rf $DIR) or at the edge of a path ($DIR/x) is still not read: its value may be anything. */
+function expansionReadings(text) {
+  if (text.indexOf('$') < 0 && text.indexOf('`') < 0) return [];
+  let base = text;
+  if (base.includes('pwd')) base = base.replace(PWD_SUBST_RE, '$PWD');
+  if (base.includes('which') || base.includes('command') || base.includes('type')) base = base.replace(WHICH_RE, (all, a, b) => a || b);
+  if (base.includes('SHELL') || base.includes('BASH')) base = base.replace(SHELL_VAR_RE, 'sh');
+  const assigned = new Set();
+  for (const m of base.matchAll(ASSIGNED_RE)) assigned.add(m[1]);
+  const touches = (str, at, len) => (at > 0 && WORD_CHAR_RE.test(str[at - 1])) || (at + len < str.length && WORD_CHAR_RE.test(str[at + len]));
+  const keep = (name) => '\u0001' + name + '\u0002';
+  const reread = (homeKeeps) => {
+    let out = base;
+    for (let pass = 0; pass < MAX_EXPAND_PASSES && out.includes('${'); pass++) {
+      let changed = false;
+      out = out.replace(BRACED_RE, (all, name, rest, at, str) => {
+        if (assigned.has(name)) return keep(name) + (rest ? '\u0003' + rest + '\u0004' : '');
+        if (rest === '') {
+          if (HOME_NAMES.has(name) || !touches(str, at, all.length)) return keep(name);
+          changed = true;
+          return '';
+        }
+        changed = true;
+        const m = /^:?([-=])([\s\S]*)$/.exec(rest);
+        const unset = /^:?\+/.test(rest) ? '' : m ? m[2] : '';
+        return homeKeeps && HOME_NAMES.has(name) && !/^:?\+/.test(rest) ? keep(name) : unset;
+      });
+      if (!changed) break;
+    }
+    out = out.replace(ARITH_RE, (all, at, str) => (touches(str, at, all.length) ? '' : all));
+    out = out.replace(PLAIN_REF_RE, (all, name, at, str) => (KEPT_NAMES.has(name) || assigned.has(name) || !(at > 0 && WORD_CHAR_RE.test(str[at - 1])) ? all : ''));
+    return out.replace(/\u0001([A-Za-z_][A-Za-z0-9_]*)\u0002(?:\u0003([^\u0004]*)\u0004)?/g, (all, name, rest) => '${' + name + (rest || '') + '}');
+  };
+  const out = [];
+  for (const r of [reread(false), reread(true)]) if (r !== text && !out.includes(r)) out.push(r);
+  return out;
+}
+
+function analyze(cmd, depth = 0, known = null, requoted = false, rc = 0, expanded = false) {
   const text = String(cmd);
   if (text.length > MAX_CHARS) return ENABLED === null || ENABLED.size > 0 ? OVERFLOW : null;
   // The same command with the quotes of its substitutions escaped (see requoteSubstitutions), read at the same depth.
@@ -1116,6 +1186,13 @@ function analyze(cmd, depth = 0, known = null, requoted = false, rc = 0) {
   if (text.includes("$'")) {
     const ansiHit = checkSegments(segmentsOf(policyModule()._decodeAnsiC(text), true), depth, known, rc);
     if (ansiHit === 'pipe_to_shell' || ansiHit === 'rc_download' || ansiHit === 'rm_root_home') return ansiHit;
+  }
+  // Expansions that cannot be known are read as the worst case: another reading of the line, which only adds blocks.
+  if (!expanded) {
+    for (const alt of expansionReadings(text)) {
+      const altHit = analyze(alt, depth, known, requoted, rc, true);
+      if (altHit) return altHit;
+    }
   }
   // Fail closed: never allow a line whose tail was not read.
   return segs.truncated && (ENABLED === null || ENABLED.size > 0) ? OVERFLOW : null;
