@@ -351,7 +351,11 @@ test('the ZCode plugin hook, started as ZCode starts it, runs no planted sh or n
     // ProgramFiles (so the cmd.exe entry takes its PowerShell path).
     const env = posix ? { PATH, HOME: cwd } : { PATH, SystemRoot: process.env.SystemRoot, USERPROFILE: cwd, ZCODE_PLUGIN_ROOT: pluginRoot };
     const t0 = Date.now();
-    const r = spawnSync(pre.command, args, { cwd, input: event, encoding: 'utf8', env, timeout: 40000, windowsHide: true });
+    // A cold PowerShell start on a loaded Windows runner can pass 40 s (ETIMEDOUT before the hook answers). Windows gets more
+    // time, and PowerShell starts with -NoProfile -NonInteractive so that a profile cannot hold it.
+    const isPs = /powershell(\.exe)?$/i.test(pre.command);
+    const callArgs = !posix && isPs && !args.includes('-NoProfile') ? ['-NoProfile', '-NonInteractive', ...args] : args;
+    const r = spawnSync(pre.command, callArgs, { cwd, input: event, encoding: 'utf8', env, timeout: posix ? 40000 : 120000, windowsHide: true });
     const ms = Date.now() - t0;
     // The hook may refuse before it reads its input; the write of the event then fails with EPIPE, which is not a failure here.
     assert.ok(!r.error || r.error.code === 'EPIPE', what + ': ' + (r.error && r.error.message));
