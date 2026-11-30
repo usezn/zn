@@ -19,12 +19,21 @@ The cloud check talks to one host: `api.usezn.com`, over HTTPS on port 443. `con
 
 Set the proxy and the Node.js switch in the terminal where zn-gate runs. The proxy URL below is made up:
 
+**macOS, Linux or WSL (bash or zsh):**
+
 ```bash
 export HTTPS_PROXY=http://proxy.example.com:3128
 export NODE_USE_ENV_PROXY=1
 ```
 
-An address works the same way: `export HTTPS_PROXY=http://192.0.2.10:3128`.
+**Windows PowerShell:**
+
+```powershell
+$env:HTTPS_PROXY = "http://proxy.example.com:3128"
+$env:NODE_USE_ENV_PROXY = "1"
+```
+
+An address works the same way: `export HTTPS_PROXY=http://192.0.2.10:3128` on bash or zsh, and `$env:HTTPS_PROXY = "http://192.0.2.10:3128"` in PowerShell.
 
 Without `NODE_USE_ENV_PROXY=1`, the variable `HTTPS_PROXY` has no effect on zn-gate: the request goes straight out and a network that blocks direct connections makes it fail. The switch needs a recent Node.js. The [secrets page](../secrets.md) says it was tested on Node.js 22.21 and later 22.x, and on 24.5 and later; run `node --help` and look for `--use-env-proxy` to see whether your version has it.
 
@@ -50,10 +59,21 @@ Some company proxies open the encrypted connection and sign it with the company'
 
 What does work is a key you give yourself. The proxy can read that key too, so give it only an analysis-only key, never another one. Create an analysis-only key on <https://usezn.com/connect/> in your browser, then set it in your shell. A key set this way is your own choice and is not held back, and Node.js trusts `NODE_EXTRA_CA_CERTS` for it ([Troubleshooting](../troubleshooting.md) says the same, under the certificate section):
 
+**macOS, Linux or WSL (bash or zsh):**
+
 ```bash
 export ZN_CLOUD=1
 export ZN_API_KEY='paste-your-analysis-only-key-here'
 export NODE_EXTRA_CA_CERTS=/path/to/company-ca.pem
+zn-gate analyze "Summarize the quarterly report."
+```
+
+**Windows PowerShell:**
+
+```powershell
+$env:ZN_CLOUD = "1"
+$env:ZN_API_KEY = 'paste-your-analysis-only-key-here'
+$env:NODE_EXTRA_CA_CERTS = "C:\path\to\company-ca.pem"
 zn-gate analyze "Summarize the quarterly report."
 ```
 
@@ -65,10 +85,21 @@ This route is for `zn-gate analyze` and the `analyze_prompt` tool, as described 
 
 The Python package reads `HTTPS_PROXY` through the standard library. Set it, then give the key in the shell as above:
 
+**macOS, Linux or WSL (bash or zsh):**
+
 ```bash
 export HTTPS_PROXY=http://proxy.example.com:3128
 export ZN_CLOUD=1
 export ZN_API_KEY='paste-your-analysis-only-key-here'
+zn-gate analyze "Summarize the quarterly report."
+```
+
+**Windows PowerShell:**
+
+```powershell
+$env:HTTPS_PROXY = "http://proxy.example.com:3128"
+$env:ZN_CLOUD = "1"
+$env:ZN_API_KEY = 'paste-your-analysis-only-key-here'
 zn-gate analyze "Summarize the quarterly report."
 ```
 
@@ -105,7 +136,9 @@ Could not reach usezn.com, so the key was not checked and nothing was saved. Che
 
 If the proxy cannot be made to work, turn the cloud check off for a run with `--local-only` (or `ZN_LOCAL_ONLY=true`), or for good:
 
-```bash
+**Any system** (the same command in bash, zsh and PowerShell):
+
+```sh
 zn-gate disconnect
 ```
 
