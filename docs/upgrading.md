@@ -283,6 +283,12 @@ of the older release.
    `/hooks` if you use Codex.
 5. Run `zn-gate check`. Every agent that is set up should say **OK**.
 
+If `zn-gate check` says **zn hooks from a newer version are installed**, the
+hooks were written by a newer release than the program you have now. Their
+commands may still run, but this version cannot check them. Run
+`zn hooks install <agent>` for that agent, in your own terminal, to rewrite them
+for this version. `zn-gate check --hooks` lists them as stale until you do.
+
 Before you go back, look up your versions in
 [the table below](#what-each-release-asks-you-to-do): one row says not to go back
 to 1.7.1 in a zn Team organization with Warn rules. For the full removal steps,

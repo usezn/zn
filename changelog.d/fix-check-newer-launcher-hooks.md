@@ -1,0 +1,2 @@
+### Fixed
+- `zn-gate check` no longer says that zn is not set up when zn's hooks were written by a newer zn-gate in a launcher form this version cannot read (for example after going back to an older release). It now says the hooks come from a newer version and gives the command that rewrites them (`zn hooks install <agent>`). `zn-gate check --hooks` lists those hooks as stale instead of "None found".

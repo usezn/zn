@@ -161,6 +161,20 @@ function readJson(file) {
   }
 }
 
+/* A zn launcher named in a hook command, in any form: zn-hook-launcher (the static launcher) or zn-hook-<agent>.sh. A newer zn-gate writes them. */
+const NEWER_LAUNCHER = /(^|[\\\/'"\s])zn-hook-(launcher|[a-z][a-z0-9-]*\.sh)(['"\s,]|$)/;
+
+function isNewerLauncherCommand(command) {
+  return typeof command === 'string' && NEWER_LAUNCHER.test(command);
+}
+
+/* True when a hooks file holds a zn hook whose command names a launcher this zn-gate does not read (a newer form). */
+function hasNewerLauncher(file, agentId) {
+  let tree;
+  try { tree = JSON.parse(require('./audit')._internal.readBounded(file, 256 * 1024, false).text); } catch (err) { return false; }
+  return hookEntries(tree, agentId, { withDisabled: true }).some((e) => isNewerLauncherCommand(e.command));
+}
+
 /* [{event, matcher, command}] from a hooks file: Claude Code and Codex use groups with a matcher, Cursor plain entries. */
 function hookEntries(tree, agentId, opts = {}) {
   const out = [];
@@ -1208,6 +1222,8 @@ async function checkAgent(spec, ctx) {
     res.where = userFile;
     if (installed) { res.fix = h.fix; res.via = 'hooks'; res.problem = h.problem; live = h.live; res.notes.push(...h.notes); }
   }
+  // A zn hook of a newer zn-gate (a launcher form this version does not read): say so, instead of "not set up".
+  if (!installed && spec.id !== 'opencode' && hasNewerLauncher(userFile, spec.id)) res.newer = true;
   // zn installed by the organization (managed settings, enterprise hooks.json, requirements.toml). Read-only.
   const managed = managedFor(spec.id, ctx);
   if (managed) {
@@ -1567,7 +1583,8 @@ function report({ results, removed, warnings }, write) {
     }
     if (r.state === 'not-set-up') {
       missing.push(r.name);
-      w(`  -  ${r.name.padEnd(12)} zn is not set up for this agent. To protect it, ${r.fix}.\n`);
+      if (r.newer) w(`  -  ${r.name.padEnd(12)} zn hooks from a newer version are installed; run \`zn hooks install ${r.id}\` in your own terminal to rewrite them for this version.\n`);
+      else w(`  -  ${r.name.padEnd(12)} zn is not set up for this agent. To protect it, ${r.fix}.\n`);
       ver(r);
       continue;
     }
@@ -1596,7 +1613,8 @@ function report({ results, removed, warnings }, write) {
     w('No supported coding agent was found on this machine (Claude Code, Codex CLI, Cursor, OpenCode, Antigravity, ZCode desktop app), so there is nothing to check.\n');
     w('Install one, then run `npx -y zn-gate init`. Other editors: https://usezn.com/docs/install\n\n');
   } else if (!setUp) {
-    w('zn is not set up for your agents yet, so nothing protects your secrets. To set it up, ' + init);
+    if (results.some((r) => r.newer)) w('zn hooks from a newer version are installed, so nothing protects your secrets with this version yet. Rewrite them with the command above, in your own terminal.\n');
+    else w('zn is not set up for your agents yet, so nothing protects your secrets. To set it up, ' + init);
     w('More: https://usezn.com/docs/install\n\n');
   } else if (!bad) {
     w('Your agent cannot read secret files such as .env through these tools. Nothing was sent anywhere.\n');
@@ -1668,4 +1686,4 @@ function toJson({ results, removed, warnings }, opts = {}) {
   };
 }
 
-module.exports = { check, report, toJson, exitCodeOf, FAKE_LINE, AGENTS, _internal: { removeTestFolder, cliHooks, loaderWarnings, PLUGIN_UPDATE_NOTE, olderVersion, pluginManifest, zcodeRelevant, spawnHook, runLive, gitBash, PLUGIN_NODE_MIN, pluginNodeOk, pluginNodeMessage, pluginNodeStatus, pluginNodeProblem, resolveHookNode, hookEntries, matcherCovers, parseCommand, decisionOf, claudePlugin, claudePluginRootProblem, claudePreToolProblem, claudePreHook, claudePluginRun, cursorZnPlugin, CLAUDE_PRE_COMMAND, CLAUDE_CHECK_COMMAND, ZCODE_PRE_WORDS, pluginVersionNote } };
+module.exports = { check, report, toJson, exitCodeOf, FAKE_LINE, AGENTS, _internal: { removeTestFolder, cliHooks, hasNewerLauncher, isNewerLauncherCommand, loaderWarnings, PLUGIN_UPDATE_NOTE, olderVersion, pluginManifest, zcodeRelevant, spawnHook, runLive, gitBash, PLUGIN_NODE_MIN, pluginNodeOk, pluginNodeMessage, pluginNodeStatus, pluginNodeProblem, resolveHookNode, hookEntries, matcherCovers, parseCommand, decisionOf, claudePlugin, claudePluginRootProblem, claudePreToolProblem, claudePreHook, claudePluginRun, cursorZnPlugin, CLAUDE_PRE_COMMAND, CLAUDE_CHECK_COMMAND, ZCODE_PRE_WORDS, pluginVersionNote } };

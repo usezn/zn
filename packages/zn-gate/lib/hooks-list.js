@@ -49,7 +49,7 @@ function fixFor(id, scope) {
 
 /** Rows for one JSON hooks file: [{event, matcher, command, status, reason}]. */
 function jsonFileRows(spec, ctx, file, scope, text) {
-  const { hookEntries, parseCommand } = require('./check')._internal;
+  const { hookEntries, parseCommand, isNewerLauncherCommand } = require('./check')._internal;
   const cfg = require('./agents/config-file');
   const rows = [];
   let tree;
@@ -62,6 +62,7 @@ function jsonFileRows(spec, ctx, file, scope, text) {
     const parsed = parseCommand(e.command, spec.id);
     if (parsed) ours.push({ e, parsed });
     else if (cfg.isOurs(e.command, spec.id)) rows.push({ event: e.event, matcher: e.matcher, command: e.command, status: 'BROKEN', reason: 'it looks like a zn hook but not the exact form zn writes, so zn cannot check it', scope });
+    else if (isNewerLauncherCommand(e.command)) rows.push({ event: e.event, matcher: e.matcher, command: e.command, status: 'STALE', reason: 'it was written by a newer zn-gate, which cannot check it; run `zn hooks install ' + spec.id + '` in your own terminal to rewrite it', scope });
   }
   const byEvent = new Map();
   for (const o of ours) byEvent.set(o.e.event, (byEvent.get(o.e.event) || 0) + 1);
