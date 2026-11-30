@@ -401,7 +401,7 @@ async fn start_proxy(args: Args) -> Result<()> {
 
     // Load configuration
     let (mut zn_config, config_notices) =
-        ZnConfig::load_with_notices(args.config.as_ref().map(std::path::Path::new))?;
+        ZnConfig::load_for_start(args.config.as_ref().map(std::path::Path::new))?;
     for notice in &config_notices {
         log::warning(notice)?;
     }

@@ -16,6 +16,8 @@ fn zn(dir: &PathBuf, args: &[&str]) -> std::process::Output {
         .args(args)
         .current_dir(dir)
         .env("ZN_FAST_BOOT", "1")
+        .env("HOME", dir)
+        .env("USERPROFILE", dir)
         .env("RUST_BACKTRACE", "0")
         .stdin(Stdio::null())
         .output()

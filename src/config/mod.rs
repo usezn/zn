@@ -6,7 +6,7 @@
 use crate::webhooks::WebhookConfig;
 use anyhow::{anyhow, Result};
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Shortest accepted `ZN_JWT_SECRET`: HS256 keys should have at least 256 bits.
 pub const MIN_JWT_SECRET_BYTES: usize = 32;
@@ -418,6 +418,10 @@ impl Default for AuditConfig {
             require_write: false,
         }
     }
+}
+
+fn settings_marker_path() -> Option<PathBuf> {
+    ZnConfig::settings_marker_dir().map(|d| d.join("last-settings-file"))
 }
 
 fn default_db_path() -> String {
@@ -914,7 +918,68 @@ impl ZnConfig {
     /// An explicit `path` must exist and must be a `.json` file; otherwise the
     /// call fails with a message that says what to do.
     pub fn load_with_notices(path: Option<&Path>) -> Result<(Self, Vec<String>)> {
+        let (config, notices, _) = Self::load_inner(path, Path::new("."))?;
+        Ok((config, notices))
+    }
+
+    /// Settings loading for `zn start`. Like `load_with_notices`, and it also
+    /// remembers which settings file was used. When no file is found this time
+    /// but an earlier run used one, it refuses to start on built-in defaults
+    /// (they are weaker than the lost file) unless `ZN_ALLOW_DEFAULT_SETTINGS=1`.
+    pub fn load_for_start(path: Option<&Path>) -> Result<(Self, Vec<String>)> {
+        let marker = settings_marker_path();
+        let allow = std::env::var("ZN_ALLOW_DEFAULT_SETTINGS")
+            .map(|v| v.trim() == "1")
+            .unwrap_or(false);
+        Self::load_for_start_with(path, Path::new("."), marker.as_deref(), allow)
+    }
+
+    fn load_for_start_with(
+        path: Option<&Path>,
+        search_dir: &Path,
+        marker: Option<&Path>,
+        allow_defaults: bool,
+    ) -> Result<(Self, Vec<String>)> {
+        let (config, mut notices, used) = Self::load_inner(path, search_dir)?;
+        match used {
+            Some(file) => {
+                if let Some(marker) = marker {
+                    // Best effort: a marker that cannot be written must not stop the start.
+                    let shown = file.canonicalize().unwrap_or(file);
+                    if let Some(dir) = marker.parent() {
+                        let _ = std::fs::create_dir_all(dir);
+                    }
+                    let _ = Self::write_private_file(marker, shown.to_string_lossy().as_bytes());
+                }
+            }
+            None => {
+                let previous = marker
+                    .and_then(|m| std::fs::read_to_string(m).ok())
+                    .map(|t| t.trim().to_string())
+                    .filter(|t| !t.is_empty());
+                if let Some(previous) = previous {
+                    let previous = crate::user_errors::plain_text(&previous);
+                    if !allow_defaults {
+                        return Err(anyhow!(
+                            "zn did not start: no settings file was found, but an earlier run used {previous}. Starting on built-in defaults could drop your security settings. Start zn from the folder that holds the file, pass it with --config, or set ZN_ALLOW_DEFAULT_SETTINGS=1 to start on defaults on purpose."
+                        ));
+                    }
+                    notices.push(format!(
+                        "ZN_ALLOW_DEFAULT_SETTINGS=1 is set: starting on built-in defaults although an earlier run used {previous}."
+                    ));
+                }
+            }
+        }
+        Ok((config, notices))
+    }
+
+    /// Returns the config, the notices and the settings file that was read, if any.
+    fn load_inner(
+        path: Option<&Path>,
+        search_dir: &Path,
+    ) -> Result<(Self, Vec<String>, Option<PathBuf>)> {
         let mut notices = Vec::new();
+        let mut used = None;
         let mut config = if let Some(p) = path {
             let shown = crate::user_errors::display_path(p);
             let is_json = p
@@ -930,28 +995,52 @@ impl ZnConfig {
             let content = Self::read_settings_file(p)?;
             let config = Self::parse_text(&shown, &content)?;
             notices.extend(checked_setting_notices(&shown, &content)?);
+            used = Some(p.to_path_buf());
             config
         } else {
             // Try to load from default locations
             let config_options = ["zn.json", "zn.config.json", ".zn.json"];
             let mut found = None;
             for option in config_options {
-                let option_path = Path::new(option);
+                let option_path = search_dir.join(option);
                 if option_path.exists() {
-                    let shown = crate::user_errors::display_path(option_path);
-                    let content = Self::read_settings_file(option_path)?;
+                    let shown = crate::user_errors::display_path(&option_path);
+                    let content = Self::read_settings_file(&option_path)?;
                     found = Some(Self::parse_text(&shown, &content)?);
                     notices.extend(checked_setting_notices(&shown, &content)?);
+                    used = Some(option_path);
                     break;
                 }
             }
-            found.unwrap_or_default()
+            match found {
+                Some(c) => c,
+                None => {
+                    let folder = search_dir
+                        .canonicalize()
+                        .unwrap_or_else(|_| search_dir.to_path_buf());
+                    notices.push(format!(
+                        "no settings file found in {} (looked for {}); using built-in defaults. Pass one with --config or create it with: zn init",
+                        crate::user_errors::plain_text(&folder.display().to_string()),
+                        config_options.join(", ")
+                    ));
+                    Self::default()
+                }
+            }
         };
 
         // Override with environment variables
         config.apply_env_overrides(&mut notices)?;
 
-        Ok((config, notices))
+        Ok((config, notices, used))
+    }
+
+    /// Where `zn start` remembers the settings file of its last run.
+    fn settings_marker_dir() -> Option<PathBuf> {
+        let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;
+        if home.is_empty() {
+            return None;
+        }
+        Some(PathBuf::from(home).join(".zn"))
     }
 
     /// Apply environment variable overrides
@@ -2221,5 +2310,59 @@ mod kms_type_tests {
                 .to_string();
             assert!(err.contains("kms.key_id"), "{err}");
         }
+    }
+
+    #[test]
+    fn missing_settings_file_without_history_starts_with_a_notice_naming_the_folder() {
+        let _env = crate::test_support::env_lock();
+        let dir = tempfile::tempdir().expect("temp dir");
+        let state = tempfile::tempdir().expect("state dir");
+        let marker = state.path().join(".zn").join("last-settings-file");
+        let (_, notices) =
+            ZnConfig::load_for_start_with(None, dir.path(), Some(&marker), false).expect("starts");
+        assert!(
+            notices
+                .iter()
+                .any(|n| n.contains("no settings file found") && n.contains("zn.json")),
+            "{notices:?}"
+        );
+    }
+
+    #[test]
+    fn a_lost_settings_file_after_a_run_with_one_refuses_unless_allowed() {
+        let _env = crate::test_support::env_lock();
+        let dir = tempfile::tempdir().expect("temp dir");
+        let state = tempfile::tempdir().expect("state dir");
+        let marker = state.path().join(".zn").join("last-settings-file");
+        std::fs::write(dir.path().join("zn.json"), "{}").expect("write settings");
+        ZnConfig::load_for_start_with(None, dir.path(), Some(&marker), false).expect("first run");
+        assert!(marker.exists(), "the run must leave a marker");
+
+        std::fs::remove_file(dir.path().join("zn.json")).expect("delete settings");
+        let err = ZnConfig::load_for_start_with(None, dir.path(), Some(&marker), false)
+            .expect_err("must refuse");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("ZN_ALLOW_DEFAULT_SETTINGS") && msg.contains("zn.json"),
+            "{msg}"
+        );
+
+        let (_, notices) = ZnConfig::load_for_start_with(None, dir.path(), Some(&marker), true)
+            .expect("explicitly allowed");
+        assert!(
+            notices.iter().any(|n| n.contains("built-in defaults")),
+            "{notices:?}"
+        );
+    }
+
+    #[test]
+    fn an_unwritable_marker_does_not_stop_the_start() {
+        let _env = crate::test_support::env_lock();
+        let dir = tempfile::tempdir().expect("temp dir");
+        std::fs::write(dir.path().join("zn.json"), "{}").expect("write settings");
+        let blocker = dir.path().join("file");
+        std::fs::write(&blocker, "x").expect("blocker");
+        let marker = blocker.join("sub").join("m");
+        ZnConfig::load_for_start_with(None, dir.path(), Some(&marker), false).expect("starts");
     }
 }
