@@ -397,6 +397,8 @@ fn bind_error(addr: &str, port: u16, e: &std::io::Error) -> anyhow::Error {
 }
 
 async fn start_proxy(args: Args) -> Result<()> {
+    // Installed first, so a hangup during start-up does not end the process either.
+    ignore_hangup();
     log::info("Initializing High-Performance Security Engine...")?;
 
     // Load configuration
@@ -851,6 +853,34 @@ async fn finish_background(tasks: Vec<tokio::task::JoinHandle<()>>, deadline: st
     // The tasks each stop within the same grace, so a little slack covers their own cut-off.
     let _ = tokio::time::timeout(deadline + std::time::Duration::from_secs(1), all).await;
 }
+
+/// A hangup (SIGHUP) comes from a closed terminal, a supervisor "reload" or a log rotation script. The
+/// default action would end the gateway, so it is ignored and a line is logged. The gateway does not reload
+/// its settings while it runs: restart it (SIGTERM) to apply a change. The policy folder is reloaded
+/// by its own watcher. Ending still works through SIGTERM, Ctrl-C and the end of the input.
+#[cfg(unix)]
+fn ignore_hangup() {
+    use tokio::signal::unix::{signal, SignalKind};
+    // The handler is installed here, before the task is spawned, so there is no window without one.
+    match signal(SignalKind::hangup()) {
+        Ok(mut hup) => {
+            tokio::spawn(async move {
+                while hup.recv().await.is_some() {
+                    log::warning(
+                        "SIGHUP received and ignored: zn does not reload settings on a hangup. Restart it to apply a settings change (policy files are reloaded on their own).",
+                    )
+                    .ok();
+                }
+            });
+        }
+        Err(e) => {
+            log::warning(format!("Could not install the SIGHUP handler: {e}")).ok();
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn ignore_hangup() {}
 
 /// Resolves on SIGTERM or SIGINT (Ctrl-C).
 async fn wait_for_stop_signal() {

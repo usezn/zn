@@ -615,3 +615,29 @@ fn logs_and_audit_rows_never_hold_secrets_and_stdout_has_no_logs() {
     );
     assert!(stray.is_empty(), "log text on stdout: {stray}");
 }
+
+/// A hangup (closed terminal, supervisor reload, log rotation) must not end the gateway.
+#[cfg(unix)]
+#[test]
+fn a_hangup_signal_does_not_stop_the_gateway() {
+    let gw = Gateway::start("hangup");
+    let pid = gw.child.id().to_string();
+    let status = Command::new("kill")
+        .args(["-HUP", &pid])
+        .status()
+        .expect("run kill");
+    assert!(status.success(), "kill -HUP failed: {status:?}");
+
+    // The notice is the proof that the handler ran; wait for it with a bound.
+    let deadline = Instant::now() + STEP;
+    while !gw.stderr_text().contains("SIGHUP received and ignored") {
+        assert!(
+            Instant::now() < deadline,
+            "no SIGHUP notice in: {}",
+            gw.stderr_text()
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+    let (status, _) = http_get(gw.port, "/api/v1/health", Some(API_KEY)).expect("gateway answers");
+    assert_eq!(status, 200);
+}
