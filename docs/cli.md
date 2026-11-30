@@ -846,6 +846,10 @@ For administrators. Prints the managed configuration files you deploy with MDM o
 
 The other commands on this page are only in the npm package. In the Python package they print a short note and exit `2`: `init`, `doctor`, `audit`, `hooks`, `run`, `secret`, `env`, `vault`, `unlock`, `lock`, `pins`, `mcp`, `shield`, `team`, `logs` and `export` point to `npx -y zn-gate init`, and `report`, `why`, `connect` and `disconnect` point to `npx -y zn-gate <command>`. `reach` is in the npm package too, except `reach --history`, which the Python package has as well (see [reach](reach.md#history-did-your-agents-keep-a-secret-of-yours)). A command neither package knows exits `1`. To use the optional cloud check from Python, set `ZN_CLOUD=1` and `ZN_API_KEY` (or pass `--key` to `analyze`) instead of running `connect`.
 
+## The Rust gateway
+
+The options of the legacy Rust gateway (`zn start --port`, `--config` and `--db-path`) are not options of `zn-gate`. They are described in [Rust gateway](rust-core.md#start-up-flags-and-port).
+
 ## JSON output
 
 When a command prints JSON, the npm and the Python package print the same fields, except for the ones in this table. Read the fields you need by name in scripts. Do not compare whole outputs byte for byte, because some values change on every run.

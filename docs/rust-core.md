@@ -270,13 +270,25 @@ curl -H "X-API-Key: <your-key>" http://127.0.0.1:9090/api/v1/health
 
 `0.0.0.0` is the address inside the container. `-p 127.0.0.1:9090:9090` publishes the port on this machine's loopback only; leave out `127.0.0.1:` and every machine that can reach the host can reach the gateway.
 
+## Start-up flags and port
+
+These options belong to the Rust gateway (`zn start`, built from `src/`); they are not options of the `zn-gate` npm or PyPI command. Each one can be given before or after `start`.
+
+| Option | Default | What it does |
+|---|---|---|
+| `--port <number>` | `9090` | Port of the management API and the MCP proxy. It beats the `ZN_PORT` variable and `server.port` in the settings file. |
+| `--config <file>` | `zn.json`, `zn.config.json` or `.zn.json` in the current folder, first one found; built-in defaults if none exists | Settings file to read. It must exist and its name must end in `.json`, or the gateway stops at start-up with a message. |
+| `--db-path <file>` | `zn.db` in the current folder | Audit database file. It beats the `ZN_DB_PATH` variable and `audit.db_path` in the settings file. |
+
+The port is chosen in this order: `--port`, then `ZN_PORT`, then `server.port` in the settings file, then `9090`. `ZN_PORT` must be a number from 0 to 65535; any other value is ignored with a notice and the port from the settings file (or `9090`) stays. If the port is already in use, the gateway stops at start-up and says so.
+
 ## KMS key and the config fallback
 
 When `kms.key_id` (or `ZN_KMS_KEY_ID`) is set, the gateway takes the audit database key from the KMS. If that key cannot be fetched, the gateway now refuses to start with a clear error instead of quietly using the key from the config.
 
 To keep the old behaviour on purpose, set `kms.allow_config_fallback = true` (or `ZN_KMS_ALLOW_CONFIG_FALLBACK=true`). The gateway then starts with the config key and logs a warning on every start. The option is off by default. Without `kms.key_id`, nothing changes: the key from the config is used.
 
-The gateway reads at most 16 MiB per line, from its own input and from each upstream MCP server over stdio; a longer line is dropped and answered with a JSON-RPC error.
+The gateway reads at most 16 MiB per line from its own input; a longer line is dropped and answered with a JSON-RPC error. `zn start` does not forward tool calls to upstream MCP servers today: it logs a warning at start-up when MCP servers are configured, so do not rely on it as a proxy in front of them.
 
 ## Other environment variables
 
@@ -295,6 +307,7 @@ These variables have no section of their own above. Each one overrides the match
 | `ZN_NEURAL_THRESHOLD` | `1.2` | The score above which the neural check flags a text. The paranoia level scales it: level 1 multiplies it by 1.5 and level 5 by 0.6, so a higher level flags more text. | A decimal number. |
 | `ZN_OTLP_ENDPOINT` | Not set | Base URL of an OpenTelemetry collector that receives the gateway's traces over HTTP. The gateway adds `/v1/traces`. When unset, the standard `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` and `OTEL_EXPORTER_OTLP_ENDPOINT` variables apply, and if those are unset too, traces go to `http://localhost:4318/v1/traces`. | A URL, such as `https://otel.example.com:4318`. |
 | `ZN_PARANOIA_LEVEL` | `1` | How strict the checks are, from 1 (relaxed) to 5 (paranoid). It scales the neural threshold (see `ZN_NEURAL_THRESHOLD`) and how quickly the canary rolls back. | `1` to `5`. Numbers outside the range are set to the nearest end of it. |
+| `ZN_PORT` | `9090` | Port of the management API and the MCP proxy. The `--port` option beats it; see [Start-up flags and port](#start-up-flags-and-port). | A whole number from 0 to 65535. Anything else is ignored with a notice. |
 | `ZN_POLICY_HASHES` | Not set | Comma-separated list of allowed policy hashes. Only policy files whose SHA-256 hash is on the list load. Setting it turns on policy enforcement: the gateway refuses to start if a policy fails to load or if none loads. | SHA-256 hashes in hex, separated by commas. Blank entries are ignored. |
 | `ZN_SIEM_ENDPOINT` | Not set | URL of a SIEM collector that receives audit events in batches. When unset, nothing is exported. While the endpoint fails, the gateway retries with longer waits and keeps the newest events up to a cap, dropping the oldest beyond it. Log lines show only the scheme, host and port of the URL. | An `http://` or `https://` URL. |
 | `ZN_SIEM_TOKEN` | Not set | Token sent as `Authorization: Bearer <token>` with each request to `ZN_SIEM_ENDPOINT`. Not sent when unset. | Any text. Treat it as a secret. |
