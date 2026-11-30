@@ -6,13 +6,19 @@ Send text to the zn analysis API from curl, Python or Node.js. This page covers 
 
 Create an analysis-only API key on the [connect page](https://usezn.com/connect/). An analysis-only key can only analyze text. It cannot read your usage or manage other keys.
 
-Keep the key out of your code, out of files you commit and out of shared documents. Store it in an environment variable named `ZN_API_KEY`:
+Keep the key out of your code, out of files you commit and out of shared documents. Store it in an environment variable named `ZN_API_KEY`. The command depends on your system:
+
+**macOS, Linux or WSL (bash or zsh):**
 
 ```sh
 export ZN_API_KEY="paste-your-key-here"
 ```
 
-In Windows PowerShell, use `$env:ZN_API_KEY = "paste-your-key-here"` instead.
+**Windows PowerShell:**
+
+```powershell
+$env:ZN_API_KEY = "paste-your-key-here"
+```
 
 ## 2. The request
 
