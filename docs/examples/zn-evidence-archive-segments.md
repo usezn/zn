@@ -2,7 +2,7 @@
 
 The decision log of zn-gate (`evidence.jsonl` in the `.zn` folder, see [files and folders](../files-and-folders.md)) only grows. zn-gate never rotates or deletes it by itself. When it gets large, or you want to keep a period apart, `zn-gate evidence archive` closes it in a file of its own and starts a new log that continues the same hash chain. Nothing is deleted and nothing is sent anywhere. For every option, see the [command line reference](../cli.md#evidence).
 
-Both the npm and the PyPI package write and read the same files, so one package can verify what the other archived. Both packages must be at the version that added this command; an older version reads a log that starts after an archive as broken at line 1, because it does not know the `segment-open` record.
+Both the npm and the PyPI package write and read the same files, so one package can verify what the other archived. Both packages must be 1.19.0 or later (the minimum that reads a segmented log); an older version reads a log that starts after an archive as broken at line 1, because it does not know the `segment-open` record.
 
 ## 1. When to archive
 
