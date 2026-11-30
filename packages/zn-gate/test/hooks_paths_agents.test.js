@@ -57,11 +57,32 @@ test('a link inside the project to a credential file is the credential file', { 
   assert.equal(policy.classifyPath('notes.txt', { home, cwd: proj, env: {} }).kind, 'credential');
 });
 
-test('case is ignored on Windows and macOS, and kept on Linux', (t) => {
+test('case is ignored for protected names on every platform', (t) => {
   const { home, proj } = tmpHome(t);
-  const upper = path.join(home, '.AWS', 'CREDENTIALS');
-  const c = policy.classifyPath(upper, { home, cwd: proj, env: {} });
-  assert.equal(c ? c.kind : null, CASE_INSENSITIVE ? 'credential' : null);
+  const opts = { home, cwd: proj, env: {} };
+  for (const p of ['.AWS/CREDENTIALS', '.Docker/Config.json', '.KUBE/CONFIG', '.Config/GH/Hosts.yml', '.SSH/ID_RSA']) {
+    assert.equal(policy.classifyPath(path.join(home, p), opts).kind, 'credential', p);
+  }
+  assert.equal(policy.classifyPath(path.join(home, '.ZN', 'vault.age'), opts).kind, 'zn_state');
+  assert.equal(policy.classifyPath(path.join(home, '.Claude', 'Plugins', 'x.json'), opts).kind, 'agent_config');
+  assert.equal(policy.classifyPath(path.join(proj, '.ENV'), opts).kind, 'dotenv');
+  assert.equal(policy.classifyPath(path.join(home, 'notes', 'credentials.txt'), opts), null);
+});
+
+test('a relative credential name after a cd is the file in the folder the cd leads to', (t) => {
+  const { home, proj } = tmpHome(t);
+  const opts = { home, cwd: proj, env: { HOME: home } };
+  for (const cmd of ['cd ~/.aws && cat credentials', 'cd ~/.docker && cat config.json', 'cd ~/.kube; cat config',
+    'cd ~/.config/gh && cat hosts.yml', 'cd ~/.ssh && cat id_rsa', 'cd ~/.ssh && cat deploy_key', 'cd ~/.ssh && cat id_r*',
+    'cd ~/.aws\ncat credentials', 'cd ~/.aws || cat credentials', 'pushd ~/.aws && cat credentials',
+    'Set-Location ~/.aws; Get-Content credentials', 'cd ~/.aws && cat ./credentials', 'cd ~/.aws && head credentials',
+    'cd $SOMEWHERE && cat credentials', 'cd ~/.AWS && cat Credentials']) {
+    assert.ok(policy.bashDenial(cmd, opts), cmd);
+  }
+  for (const cmd of ['cd ~/.aws && ls', 'cd ~/.ssh && cat id_rsa.pub', 'cd src && cat credentials', 'cd src && cat config.json',
+    'cd ~ && cat notes.txt', 'cat credentials', 'cd .. && cat README.md', 'cd proj2 && cat hosts.yml']) {
+    assert.equal(policy.bashDenial(cmd, opts), null, cmd);
+  }
 });
 
 test('credential environment variables name credential paths, set or not', (t) => {

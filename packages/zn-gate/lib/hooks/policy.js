@@ -30,7 +30,7 @@ const { znCommand, cliName } = require('../zn-command');
 // Version of the policy rules (credential paths, zn home, secret commands,
 // command wrapping). Bump it when a rule changes; see CONTRIBUTING.md.
 const shellVars = require('../shell-vars');
-const POLICY_RULES_VERSION = '2026-11-27.10';
+const POLICY_RULES_VERSION = '2026-11-30.3';
 
 /* ------------------------------ paths ------------------------------ */
 
@@ -199,10 +199,12 @@ const HOME_PLUGIN_RES = [
   [/^(\.gemini\/config\/config\.json|\.zcode(\/cli)?|\.gemini(\/config|\/antigravity-cli)?)$/, 'the agent configuration and plugin state'],
 ];
 
-// Windows and macOS file systems are case-insensitive by default. Read on each
-// call, so tests can simulate those platforms on any system.
+// Windows and macOS file systems are case-insensitive by default, and a Linux checkout can sit on a case-insensitive
+// mount (a shared folder, a case-folded directory, a project copied from a Mac or a Windows machine). Protected names
+// (credential files, ~/.zn, the agent configuration, .env files) are therefore matched without regard to case on every
+// platform: a spelling such as .AWS/Credentials is refused where it is the same file, and refused where it is not.
 function caseInsensitive() {
-  return process.platform === 'win32' || process.platform === 'darwin';
+  return true;
 }
 // macOS reports names like "José" decomposed (NFD) while a typed path is usually composed (NFC),
 // and its file systems treat both as the same folder, so every comparison uses NFC.
@@ -447,6 +449,26 @@ function protectedElsewhere(text, opts) {
   }
   // A cd zn cannot follow (cd $DIR, cd -) may lead to the home folder.
   return bases.unknown ? homeRelClass(t) : null;
+}
+
+/* A relative name that, after a cd in the same command, is a credential file (cd ~/.aws && cat credentials, cd ~/.ssh && cat id_r*).
+   Each folder the cd may lead to is tried; a cd zn cannot follow (cd $DIR, cd -) may lead to any credential folder of the home
+   folder, so the name is tried there too. Returns the credential class or null. */
+const CRED_HOME_DIRS = ['.aws', '.ssh', '.docker', '.kube', '.config/gh', '.config/gcloud', '.azure'];
+function credentialAfterCd(text, opts) {
+  const bases = opts.cdBases;
+  const t = slash(text);
+  if (!bases || !bases.moved || path.isAbsolute(t) || /^[~$`%\\]/.test(t) || /^[A-Za-z]:/.test(t)) return null;
+  const cwd = path.resolve(opts.cwd || process.cwd());
+  const home = opts.home || os.homedir();
+  const places = bases.dirs.filter((b) => b !== cwd);
+  // A bare config or config.json is far more often a project file than ~/.kube/config: it is judged only where the cd is known.
+  if (bases.unknown && !/^(?:\.\/)?config(?:\.json)?$/i.test(t)) for (const d of CRED_HOME_DIRS) places.push(path.join(home, d));
+  for (const b of places) {
+    const c = classifyPath(path.join(b, text), opts);
+    if (c && c.kind === 'credential') return c;
+  }
+  return null;
 }
 
 function classifyResolved(abs, ctx) {
@@ -3300,6 +3322,8 @@ function bashDenialOf(cmd, opts = {}) {
   const denied = new Map();
   // And whether a write target may still name ~/.zn or a plugin folder (protectedElsewhere).
   const elsewhereProt = new Map();
+  // And whether a relative name reaches a credential file once the command has changed directory (credentialAfterCd).
+  const cdCredential = new Map();
   // A word with * ? or [ can match a secret file; the message names a literal file when the command has one too.
   // The command is refused either way, so after a glob only a few more words are resolved on disk to find that file.
   const GLOB_NAME_LOOKAHEAD = 32;
@@ -3370,6 +3394,19 @@ function bashDenialOf(cmd, opts = {}) {
         // git log -p -- .env, git checkout HEAD -- .env: its history, also once the file is gone from disk.
         (c && w.git && gitReadsContent(w.sub, w.gitArgs) ? gitHistoryDenial(text) : null);
       if (deny) return deny;
+    }
+    // A relative credential name after a cd (cd ~/.aws && cat credentials) is the file in the folder the cd leads to.
+    if (!c && !CD_CMDS.has(bareHead(w.head).toLowerCase())) {
+      if (!cdCredential.has(text)) {
+        if (overBudget(opts.budget, (opts.cdBases && opts.cdBases.dirs.length) || 1)) return TOO_SLOW_MESSAGE;
+        cdCredential.set(text, credentialAfterCd(text, opts));
+      }
+      const cc = cdCredential.get(text);
+      if (cc) {
+        const d = denialOf(cc, text, opts);
+        if (/[*?[]/.test(text)) { globDeny = globDeny || d; continue; }
+        return d;
+      }
     }
     if (!c) {
       // Segments that are just "." name the same place (.agents/. is the folder itself).
