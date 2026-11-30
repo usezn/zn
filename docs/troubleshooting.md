@@ -510,6 +510,14 @@ The message ends with `(rule: secret-file:credential)` and says that agents may 
 
 **What to do:** ask your agent to name the file directly from the current folder, for example `cat app/.env`. If the file holds values, run `zn env shadow .env` in that folder, in your own terminal, so the agent sees markers instead.
 
+#### "zn: `config` was not read because this command changes to a folder zn cannot follow"
+
+**What happened:** your agent changed folder with a `cd` that zn cannot follow (a variable, a substitution or `cd -` after an unknown folder), then read a file named `config` or `config.json` with a relative path. zn could not tell which folder the `cd` leads to, and a bare `config` there may be a credential file such as `~/.aws/config` or `~/.docker/config.json`.
+
+**Is it safe?** Yes. The file was not read.
+
+**What to do:** ask your agent to read the file by its absolute path, or with a `cd` that zn can follow, for example `cd app && cat config`.
+
 #### "zn: this search covers a folder that holds `<file>`, which has plain-text secrets"
 
 **What happened:** your agent started a search over a folder that contains a `.env` file or key file, and this agent cannot hide matching lines. zn asks you instead of blocking. A similar question appears when a recursive search names its folder through a variable, or after many folder changes, so zn cannot tell which folders it covers.

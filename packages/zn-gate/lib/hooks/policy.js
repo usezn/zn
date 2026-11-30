@@ -31,7 +31,7 @@ const { znCommand, cliName } = require('../zn-command');
 // Version of the policy rules (credential paths, zn home, secret commands,
 // command wrapping). Bump it when a rule changes; see CONTRIBUTING.md.
 const shellVars = require('../shell-vars');
-const POLICY_RULES_VERSION = '2026-11-30.4';
+const POLICY_RULES_VERSION = '2026-11-30.7';
 
 /* ------------------------------ paths ------------------------------ */
 
@@ -3410,6 +3410,13 @@ function bashDenialOf(cmd, opts = {}) {
       }
       const cc = cdCredential.get(text);
       if (cc) {
+        // A bare config or config.json read after a cd zn cannot follow: the reason says why zn refuses it and how to go on.
+        if (opts.cdBases && opts.cdBases.unknown && /^(?:\.\/)?config(?:\.json)?$/i.test(text)) {
+          return 'zn: ' + text + ' was not read because this command changes to a folder zn cannot follow, and zn could not tell which folder ' +
+            'the cd leads to. The file could be a credential file such as ~/.aws/config or ~/.docker/config.json, and secret values never go ' +
+            'to the model. Give the absolute path of the file, for example `cat /absolute/path/to/config`, or use a cd that zn can follow, ' +
+            'for example `cd app && cat config`.';
+        }
         const d = denialOf(cc, text, opts);
         if (/[*?[]/.test(text)) { globDeny = globDeny || d; continue; }
         return d;
@@ -4542,7 +4549,6 @@ function bareHead(h) {
 /* The directories a relative path in the command may be read from: the working directory and every place a cd in it
    may lead to (a cd that fails leaves the command where it was, so earlier places stay). `unknown` is set when a cd goes
    somewhere zn cannot follow (cd -, cd $DIR, cd $(...)); `moved` when the command has any cd at all. */
-function chdirOnly() { return false; }
 function cdBasesOf(readings, opts) {
   const home = opts.home || os.homedir();
   const env = opts.env || process.env;
