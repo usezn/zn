@@ -1,33 +1,52 @@
 use crate::config::LoopBreakerConfig;
 use dashmap::DashMap;
+use sha2::{Digest, Sha256};
 use std::collections::hash_map::RandomState;
-use std::collections::VecDeque;
+use std::collections::HashMap;
 use std::hash::BuildHasher;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 /// Most agents tracked at once. A new agent beyond this evicts the one that has been idle the longest.
 const MAX_TRACKED_AGENTS: usize = 4096;
-/// Most actions kept per agent (a ring buffer: the oldest is dropped first). Never below `max_repeats + 1`.
-const MIN_HISTORY_PER_AGENT: usize = 256;
-/// Longest agent key kept as is; a longer one is cut at a character boundary.
-const MAX_AGENT_KEY_BYTES: usize = 256;
+/// Most calls kept per agent inside the window. Never below `max_repeats + 1`.
+/// When an agent would exceed it, the call is refused rather than forgetting a call still in the window.
+const MAX_ACTIONS_PER_AGENT: usize = 256;
 /// Longest tool name shown in an error message.
 const MAX_TOOL_NAME_SHOWN: usize = 128;
 /// Idle agents are swept out of the map once every this many calls.
 const SWEEP_EVERY_CALLS: u64 = 1024;
 
-/// Entry in the action history. The tool name is kept as a keyed hash, so its length never costs memory.
-struct ActionEntry {
-    tool_hash: u64,
-    arguments_hash: u64,
-    timestamp: Instant,
+/// Fixed-size identity of an agent: SHA-256 of its full key, so a long ID costs no memory and two
+/// distinct IDs never share a history.
+type AgentKey = [u8; 32];
+
+#[derive(Default)]
+struct AgentHistory {
+    /// (tool hash, arguments hash) -> times of the calls still inside the window, oldest first.
+    /// The tool name and the arguments are kept as keyed hashes, so their length never costs memory.
+    actions: HashMap<(u64, u64), Vec<Instant>>,
+    /// Time of the latest recorded call, for idle eviction.
+    last_seen: Option<Instant>,
+}
+
+impl AgentHistory {
+    fn expire(&mut self, now: Instant, window: Duration) {
+        self.actions.retain(|_, times| {
+            times.retain(|t| now.duration_since(*t) <= window);
+            !times.is_empty()
+        });
+    }
+
+    fn total_entries(&self) -> usize {
+        self.actions.values().map(Vec::len).sum()
+    }
 }
 
 /// Recursive Loop Breaker Engine
 pub struct LoopBreaker {
-    /// History per agent: agent_id -> VecDeque of recent actions
-    history: DashMap<String, VecDeque<ActionEntry>>,
+    /// History per agent: hash of the agent key -> calls still inside the window
+    history: DashMap<AgentKey, AgentHistory>,
     config: LoopBreakerConfig,
     /// Random per-instance keys, so a caller cannot craft two tool calls that share a hash.
     hasher: RandomState,
@@ -60,31 +79,26 @@ impl LoopBreaker {
         let tool_hash = self.compute_hash(tool_name);
         let now = Instant::now();
         let window = Duration::from_secs(self.config.window_seconds);
-        let key = bounded_key(agent_id);
+        let key = agent_key(agent_id);
 
         if self.calls.fetch_add(1, Ordering::Relaxed) % SWEEP_EVERY_CALLS == SWEEP_EVERY_CALLS - 1 {
             self.sweep_idle(now, window);
         }
-        if self.history.len() >= MAX_TRACKED_AGENTS && !self.history.contains_key(key) {
+        if self.history.len() >= MAX_TRACKED_AGENTS && !self.history.contains_key(&key) {
             self.make_room(now, window);
         }
 
-        let max_len = MIN_HISTORY_PER_AGENT.max(self.config.max_repeats.saturating_add(1));
-        let mut agent_history = self.history.entry(key.to_string()).or_default();
+        let max_entries = MAX_ACTIONS_PER_AGENT.max(self.config.max_repeats.saturating_add(1));
+        let mut agent_history = self.history.entry(key).or_default();
 
-        // Cleanup old entries
-        while agent_history
-            .front()
-            .is_some_and(|e| now.duration_since(e.timestamp) > window)
-        {
-            agent_history.pop_front();
-        }
+        // Cleanup calls that left the window
+        agent_history.expire(now, window);
 
         // Count repeats
         let repeats = agent_history
-            .iter()
-            .filter(|e| e.tool_hash == tool_hash && e.arguments_hash == hash)
-            .count();
+            .actions
+            .get(&(tool_hash, hash))
+            .map_or(0, Vec::len);
 
         if repeats >= self.config.max_repeats {
             return Err(format!(
@@ -95,25 +109,28 @@ impl LoopBreaker {
             ));
         }
 
-        // Record current action, keeping the history bounded
-        while agent_history.len() >= max_len {
-            agent_history.pop_front();
+        // Fail safe: never forget a call that is still inside the window to make room.
+        if agent_history.total_entries() >= max_entries {
+            return Err(format!(
+                "Recursive loop protection: more than {max_entries} distinct calls in {}s from one agent",
+                self.config.window_seconds
+            ));
         }
-        agent_history.push_back(ActionEntry {
-            tool_hash,
-            arguments_hash: hash,
-            timestamp: now,
-        });
+
+        agent_history
+            .actions
+            .entry((tool_hash, hash))
+            .or_default()
+            .push(now);
+        agent_history.last_seen = Some(now);
 
         Ok(())
     }
 
     /// Drop every agent whose last action is outside the window.
     fn sweep_idle(&self, now: Instant, window: Duration) {
-        self.history.retain(|_, h| {
-            h.back()
-                .is_some_and(|e| now.duration_since(e.timestamp) <= window)
-        });
+        self.history
+            .retain(|_, h| h.last_seen.is_some_and(|t| now.duration_since(t) <= window));
     }
 
     /// Free a slot for a new agent: idle agents first, then the one idle the longest.
@@ -125,7 +142,7 @@ impl LoopBreaker {
         let oldest = self
             .history
             .iter()
-            .filter_map(|r| r.value().back().map(|e| (e.timestamp, r.key().clone())))
+            .filter_map(|r| r.value().last_seen.map(|t| (t, *r.key())))
             .min()
             .map(|(_, k)| k);
         if let Some(k) = oldest {
@@ -146,16 +163,9 @@ impl LoopBreaker {
     }
 }
 
-/// The agent key cut at a character boundary to at most `MAX_AGENT_KEY_BYTES`.
-fn bounded_key(agent_id: &str) -> &str {
-    if agent_id.len() <= MAX_AGENT_KEY_BYTES {
-        return agent_id;
-    }
-    let mut end = MAX_AGENT_KEY_BYTES;
-    while !agent_id.is_char_boundary(end) {
-        end -= 1;
-    }
-    &agent_id[..end]
+/// SHA-256 of the whole agent key (namespace included).
+fn agent_key(agent_id: &str) -> AgentKey {
+    Sha256::digest(agent_id.as_bytes()).into()
 }
 
 /// The tool name as shown in an error: whole when short, cut with an ellipsis when long.
@@ -177,6 +187,17 @@ mod tests {
             max_repeats,
             window_seconds: 60,
         })
+    }
+
+    fn age_agent(lb: &LoopBreaker, agent: &str, old: Instant) {
+        if let Some(mut history) = lb.history.get_mut(&agent_key(agent)) {
+            for times in history.actions.values_mut() {
+                for t in times.iter_mut() {
+                    *t = old;
+                }
+            }
+            history.last_seen = Some(old);
+        }
     }
 
     #[test]
@@ -211,7 +232,12 @@ mod tests {
         assert!(lb.check_and_record("agent-1", "shell", "{}").is_ok());
         assert!(lb.check_and_record("agent-1", "shell", "{}").is_err());
         assert!(lb.check_and_record("agent-1", "shell", "{}").is_err());
-        assert_eq!(lb.history.get("agent-1").map(|h| h.len()), Some(2));
+        assert_eq!(
+            lb.history
+                .get(&agent_key("agent-1"))
+                .map(|h| h.total_entries()),
+            Some(2)
+        );
     }
 
     #[test]
@@ -279,11 +305,7 @@ mod tests {
         let old = Instant::now()
             .checked_sub(Duration::from_secs(120))
             .expect("instant should support a 120 s offset");
-        if let Some(mut history) = lb.history.get_mut("agent-1") {
-            for entry in history.iter_mut() {
-                entry.timestamp = old;
-            }
-        }
+        age_agent(&lb, "agent-1", old);
         assert!(lb.check_and_record("agent-1", "shell", "{}").is_ok());
     }
 
@@ -295,23 +317,39 @@ mod tests {
         let err = lb.check_and_record("agent-1", &name, "{}").unwrap_err();
         assert!(err.len() < 400, "error was {} bytes", err.len());
         assert!(err.contains("..."));
+    }
+
+    #[test]
+    fn distinct_calls_per_agent_are_capped_and_never_forgotten_inside_the_window() {
+        let lb = breaker(true, 3);
+        for i in 0..MAX_ACTIONS_PER_AGENT {
+            let args = format!("{{\"n\":{i}}}");
+            assert!(lb.check_and_record("agent-1", "shell", &args).is_ok());
+        }
+        // The cap is reached: a new distinct call is refused, nothing is dropped.
+        assert!(lb
+            .check_and_record("agent-1", "shell", "{\"n\":-1}")
+            .is_err());
         assert_eq!(
-            std::mem::size_of::<ActionEntry>(),
-            std::mem::size_of::<(u64, u64, Instant)>()
+            lb.history
+                .get(&agent_key("agent-1"))
+                .map(|h| h.total_entries()),
+            Some(MAX_ACTIONS_PER_AGENT)
         );
     }
 
     #[test]
-    fn history_per_agent_is_a_ring_buffer() {
+    fn repeats_are_still_counted_after_many_distinct_calls_in_the_window() {
         let lb = breaker(true, 3);
-        for i in 0..(MIN_HISTORY_PER_AGENT * 3) {
-            let args = format!("{{\"n\":{i}}}");
-            assert!(lb.check_and_record("agent-1", "shell", &args).is_ok());
+        for _ in 0..3 {
+            assert!(lb.check_and_record("a", "shell", "{}").is_ok());
         }
-        assert_eq!(
-            lb.history.get("agent-1").map(|h| h.len()),
-            Some(MIN_HISTORY_PER_AGENT)
-        );
+        // Many distinct calls in between: the original must never be forgotten.
+        for i in 0..(MAX_ACTIONS_PER_AGENT * 2) {
+            let args = format!("{{\"n\":{i}}}");
+            let _ = lb.check_and_record("a", "read", &args);
+        }
+        assert!(lb.check_and_record("a", "shell", "{}").is_err());
     }
 
     #[test]
@@ -323,9 +361,9 @@ mod tests {
                 .is_ok());
         }
         assert!(lb.history.len() <= MAX_TRACKED_AGENTS);
-        assert!(!lb.history.contains_key("agent-0"));
+        assert!(!lb.history.contains_key(&agent_key("agent-0")));
         let last = format!("agent-{}", MAX_TRACKED_AGENTS + 499);
-        assert!(lb.history.contains_key(last.as_str()));
+        assert!(lb.history.contains_key(&agent_key(&last)));
     }
 
     #[test]
@@ -335,28 +373,34 @@ mod tests {
         let old = Instant::now()
             .checked_sub(Duration::from_secs(120))
             .expect("instant should support a 120 s offset");
-        if let Some(mut history) = lb.history.get_mut("idle") {
-            for entry in history.iter_mut() {
-                entry.timestamp = old;
-            }
-        }
+        age_agent(&lb, "idle", old);
         for i in 0..SWEEP_EVERY_CALLS {
             let _ = lb.check_and_record("busy", "shell", &format!("{{\"n\":{i}}}"));
         }
-        assert!(!lb.history.contains_key("idle"));
-        assert!(lb.history.contains_key("busy"));
+        assert!(!lb.history.contains_key(&agent_key("idle")));
+        assert!(lb.history.contains_key(&agent_key("busy")));
     }
 
     #[test]
-    fn an_overlong_agent_id_is_cut_and_still_detects_loops() {
+    fn an_overlong_agent_id_still_detects_loops_and_costs_fixed_memory() {
         let lb = breaker(true, 1);
         let id = "é".repeat(10_000);
         assert!(lb.check_and_record(&id, "shell", "{}").is_ok());
         assert!(lb.check_and_record(&id, "shell", "{}").is_err());
-        assert!(lb
-            .history
-            .iter()
-            .all(|r| r.key().len() <= MAX_AGENT_KEY_BYTES));
+        assert_eq!(lb.history.len(), 1);
+    }
+
+    #[test]
+    fn long_ids_sharing_the_first_bytes_keep_separate_histories() {
+        let lb = breaker(true, 1);
+        let prefix = "a".repeat(1_000);
+        let first = format!("{prefix}-one");
+        let second = format!("{prefix}-two");
+        assert!(lb.check_and_record(&first, "shell", "{}").is_ok());
+        assert!(lb.check_and_record(&second, "shell", "{}").is_ok());
+        assert_eq!(lb.history.len(), 2);
+        assert!(lb.check_and_record(&first, "shell", "{}").is_err());
+        assert!(lb.check_and_record(&second, "shell", "{}").is_err());
     }
 
     #[test]

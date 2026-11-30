@@ -16,7 +16,7 @@ const INITIAL_SCORE: i32 = 50;
 const BAN_THRESHOLD: i32 = 0; // A score at or below 0 bans the agent
 const BAN_DURATION_MINUTES: i64 = 10;
 /// Most agents tracked at once. A new agent beyond this evicts the least recently updated one
-/// (an agent with no active ban goes first).
+/// that has no active ban; active bans are never evicted.
 const MAX_TRACKED_AGENTS: usize = 10_000;
 /// Longest key kept as is; a longer one is cut at a character boundary.
 const MAX_KEY_BYTES: usize = 1024;
@@ -83,24 +83,31 @@ impl Default for ReputationSystem {
 
 impl ReputationSystem {
     /// The entry of an agent, created when new (evicting one when the map is full) and marked as just used.
+    /// An active ban is never evicted. When every slot holds an active ban, a new agent gets no entry
+    /// (`None`) and the call is refused by `check_agent_status`, so no ban is dropped to make room.
     fn entry_for<'a>(
         &self,
         scores: &'a mut HashMap<String, ReputationScore>,
         agent_id: &str,
-    ) -> &'a mut ReputationScore {
+    ) -> Option<&'a mut ReputationScore> {
         let key = bounded_key(agent_id);
         if scores.len() >= MAX_TRACKED_AGENTS && !scores.contains_key(key) {
             let now = Utc::now();
             let victim = scores
                 .iter()
-                .min_by_key(|(_, v)| {
-                    let banned = v.status == AgentStatus::Banned
-                        && matches!(v.banned_until, Some(end) if now < end);
-                    (banned, v.last_touch)
-                })
+                .filter(|(_, v)| !v.has_active_ban(now))
+                .min_by_key(|(_, v)| v.last_touch)
                 .map(|(k, _)| k.clone());
-            if let Some(k) = victim {
-                scores.remove(&k);
+            match victim {
+                Some(k) => {
+                    scores.remove(&k);
+                }
+                None => {
+                    tracing::warn!(
+                        "reputation table is full of active bans; a new agent is refused instead of dropping a ban"
+                    );
+                    return None;
+                }
             }
         }
         let entry = scores
@@ -110,7 +117,7 @@ impl ReputationSystem {
                 ..Default::default()
             });
         entry.last_touch = self.touch.fetch_add(1, Ordering::Relaxed);
-        entry
+        Some(entry)
     }
 
     /// Get current status of an agent (Auth Check)
@@ -127,6 +134,15 @@ impl ReputationSystem {
                     }
                 }
             }
+        } else if scores.len() >= MAX_TRACKED_AGENTS {
+            // Unknown agent and no slot can be freed without dropping an active ban: fail safe.
+            let now = Utc::now();
+            if scores.values().all(|v| v.has_active_ban(now)) {
+                return Err(
+                    "Agent registry is full of active bans; new agents are refused for now"
+                        .to_string(),
+                );
+            }
         }
         Ok(())
     }
@@ -134,7 +150,9 @@ impl ReputationSystem {
     /// Record a clean, allowed call
     pub fn record_success(&self, agent_id: &str) {
         let mut scores = self.scores.write().unwrap();
-        let entry = self.entry_for(&mut scores, agent_id);
+        let Some(entry) = self.entry_for(&mut scores, agent_id) else {
+            return;
+        };
 
         // Auto-unban check
         if entry.status == AgentStatus::Banned {
@@ -155,7 +173,9 @@ impl ReputationSystem {
     /// Record a security violation (Block)
     pub fn record_violation(&self, agent_id: &str, reason: &str, severity: i32) {
         let mut scores = self.scores.write().unwrap();
-        let entry = self.entry_for(&mut scores, agent_id);
+        let Some(entry) = self.entry_for(&mut scores, agent_id) else {
+            return;
+        };
 
         entry.total_calls += 1;
         entry.blocked_calls += 1;
@@ -178,6 +198,10 @@ impl ReputationSystem {
 }
 
 impl ReputationScore {
+    fn has_active_ban(&self, now: DateTime<Utc>) -> bool {
+        self.status == AgentStatus::Banned && matches!(self.banned_until, Some(end) if now < end)
+    }
+
     fn update_status(&mut self) {
         // An active ban holds until `banned_until`, whatever the score does.
         let ban_active = self.status == AgentStatus::Banned
@@ -441,5 +465,40 @@ mod tests {
         assert!(scores.keys().all(|k| k.len() <= MAX_KEY_BYTES));
         sys.record_violation(&key, "x", 100);
         assert!(sys.check_agent_status(&key).is_err());
+    }
+
+    #[test]
+    fn a_full_table_of_active_bans_keeps_every_ban_and_refuses_new_agents() {
+        let sys = ReputationSystem::default();
+        for i in 0..MAX_TRACKED_AGENTS {
+            sys.record_violation(&format!("bad-{i}"), "x", 100);
+        }
+        assert_eq!(sys.all_scores().len(), MAX_TRACKED_AGENTS);
+        assert!(sys.check_agent_status("newcomer").is_err());
+        sys.record_success("newcomer");
+        sys.record_violation("newcomer", "x", 1);
+        let scores = sys.all_scores();
+        assert_eq!(scores.len(), MAX_TRACKED_AGENTS);
+        assert!(!scores.contains_key("newcomer"));
+        // The oldest ban is still enforced.
+        assert!(sys.check_agent_status("bad-0").is_err());
+        assert!(sys
+            .check_agent_status(&format!("bad-{}", MAX_TRACKED_AGENTS - 1))
+            .is_err());
+    }
+
+    #[test]
+    fn a_new_agent_is_allowed_once_a_ban_in_a_full_table_expires() {
+        let sys = ReputationSystem::default();
+        for i in 0..MAX_TRACKED_AGENTS {
+            sys.record_violation(&format!("bad-{i}"), "x", 100);
+        }
+        set_ban_expiry(&sys, "bad-5", Utc::now() - Duration::minutes(1));
+        assert!(sys.check_agent_status("newcomer").is_ok());
+        sys.record_success("newcomer");
+        let scores = sys.all_scores();
+        assert!(scores.contains_key("newcomer"));
+        assert!(!scores.contains_key("bad-5"));
+        assert!(sys.check_agent_status("bad-0").is_err());
     }
 }
