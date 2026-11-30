@@ -141,7 +141,7 @@ zn-gate init --wrap-mcp [--dry-run] [--shadow] [--revert]
 
 Without options, `init` is the guided setup: it finds the coding agents on this machine (Claude Code, Codex CLI, Cursor, OpenCode, Antigravity, ZCode desktop app, GitHub Copilot, and the experimental Gemini CLI), shows what is missing and, in your own terminal, asks before each step. It takes no other arguments. When it runs without a terminal, or an AI agent runs it, it only prints the steps and changes nothing.
 
-With `--wrap-mcp` it finds the MCP servers in known agent configs and wraps them with `shield`. Backups are written first.
+With `--wrap-mcp` it finds the MCP servers in known agent configs and wraps them with `shield`. Backups are written first. A server already wrapped in shadow mode (`--shadow`) is switched to enforce by a plain `--wrap-mcp` run, and the line says so.
 
 - `--dry-run`: show what would change, change nothing.
 - `--shadow`: wrap in shadow mode: problems are logged but nothing is dropped.
