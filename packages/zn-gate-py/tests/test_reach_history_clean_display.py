@@ -54,6 +54,7 @@ def test_clean_keeps_long_text_whole():
 
 
 def test_run_cuts_a_long_error_message_to_300_characters(monkeypatch, capsys):
+    monkeypatch.setenv("ZN_STATS", "on")  # run() turns stats off for the process; monkeypatch restores it
     def boom(**_kwargs):
         raise RuntimeError("e" * 1000)
 
