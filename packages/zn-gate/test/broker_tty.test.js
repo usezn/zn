@@ -6,6 +6,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { PassThrough } = require('node:stream');
 const tty = require('../lib/broker/tty');
+const messages = require('../lib/messages');
 
 const noAncestor = () => null;
 
@@ -19,6 +20,22 @@ function fakeTty(isTTY = true) {
   stderr.on('data', (c) => { text += c; });
   return { stdin, stderr, text: () => text };
 }
+
+test('confirm treats end of input before an answer as no and says it was cancelled', async () => {
+  const t = fakeTty();
+  const p = tty.confirm('Go?', { stdin: t.stdin, stderr: t.stderr });
+  t.stdin.end();
+  assert.equal(await p, false);
+  assert.ok(t.text().includes(messages.PROMPT_CANCELLED));
+});
+
+test('confirm keeps a half-typed answer from counting as yes when input ends', async () => {
+  const t = fakeTty();
+  const p = tty.confirm('Go?', { stdin: t.stdin, stderr: t.stderr });
+  t.stdin.write('y');
+  t.stdin.end();
+  assert.equal(await p, false);
+});
 
 test('agentEnvDetected finds each agent variable, also when empty', () => {
   for (const k of tty.AGENT_ENV_VARS) assert.equal(tty.agentEnvDetected({ [k]: '' }), k);

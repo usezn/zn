@@ -92,15 +92,27 @@ function confirm(question, io = {}) {
     stdin.resume();
     stdin.setEncoding('utf8');
     let buf = '';
+    function finish(answer) {
+      stdin.removeListener('data', onData);
+      stdin.removeListener('end', onEnd);
+      stdin.removeListener('close', onEnd);
+      stdin.pause();
+      resolve(answer);
+    }
+    // End of input (Ctrl-D, a closed pipe) before an answer counts as no, and says so.
+    function onEnd() {
+      out.write('\n' + messages.PROMPT_CANCELLED + '\n');
+      finish(false);
+    }
     function onData(chunk) {
       buf += chunk;
       const nl = buf.search(/[\r\n]/);
       if (nl === -1) return;
-      stdin.removeListener('data', onData);
-      stdin.pause();
-      resolve(/^\s*y(es)?\s*$/i.test(buf.slice(0, nl)));
+      finish(/^\s*y(es)?\s*$/i.test(buf.slice(0, nl)));
     }
     stdin.on('data', onData);
+    stdin.on('end', onEnd);
+    stdin.on('close', onEnd);
   });
 }
 

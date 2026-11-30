@@ -38,7 +38,18 @@ function confirmInTerminal(question) {
   if (!process.stdin.isTTY || !process.stdout.isTTY) return Promise.resolve(false);
   return new Promise((resolve) => {
     const rl = require('readline').createInterface({ input: process.stdin, output: process.stdout });
-    rl.question(question, (a) => { rl.close(); resolve(/^y(es)?$/i.test(String(a).trim())); });
+    let answered = false;
+    // End of input (Ctrl-D) before an answer counts as no, and says so.
+    rl.on('close', () => {
+      if (answered) return;
+      process.stdout.write('\nCancelled: no answer was given.\n');
+      resolve(false);
+    });
+    rl.question(question, (a) => {
+      answered = true;
+      resolve(/^y(es)?$/i.test(String(a).trim()));
+      rl.close();
+    });
   });
 }
 
