@@ -18,7 +18,7 @@ function setup(t, content, aged) {
   fs.mkdirSync(path.join(home, '.zn'), { recursive: true });
   const file = path.join(home, '.zn', 'config.json');
   write(file, content, aged);
-  runner.resetConfigCache(aged ? 0 : undefined);
+  runner.resetConfigCache(aged ? -Infinity : undefined);
   return { home, file };
 }
 
@@ -73,4 +73,22 @@ test('a config.json that is removed gives the defaults at once', (t) => {
   assert.equal(runner.readConfig(home).hooks.egressCheck, 'off');
   fs.unlinkSync(file);
   assert.deepEqual(runner.readConfig(home), {});
+});
+
+test('a same-size rewrite inside one clock tick is seen even when the stat signature is unchanged', (t) => {
+  // a file changed less than two seconds ago is not trusted on its signature: the bytes are compared
+  const { home, file } = setup(t, '{"hooks":{"egressCheck":"off"}}', false);
+  const before = fs.statSync(file, { bigint: true });
+  assert.equal(runner.readConfig(home).hooks.egressCheck, 'off');
+  write(file, '{"hooks":{"egressCheck":"ask"}}', false);
+  const real = fs.statSync;
+  fs.statSync = function (p, opts) {
+    if (String(p) === file && opts && opts.bigint) return before;
+    return real.call(this, p, opts);
+  };
+  try {
+    assert.equal(runner.readConfig(home).hooks.egressCheck, 'ask');
+  } finally {
+    fs.statSync = real;
+  }
 });

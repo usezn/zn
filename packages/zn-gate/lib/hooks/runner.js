@@ -98,18 +98,23 @@ function unreadableConfig(file, why) {
 }
 
 /*
- * A config.json that parsed is remembered for this process, keyed by its path and a signature of the file (inode, size and
- * both change times, in nanoseconds), so the three or four lookups of one hook call read and parse it once. A changed file
- * is read again at the next call. Only a file whose last change is at least two seconds old is remembered: a
- * rewrite that keeps the size inside the clock tick of the first read is then never missed. A missing, unreadable or
- * unusable file is never remembered, so the strict reading above is worked out again every time.
+ * A config.json that parsed is remembered for this process, with its text and a signature of the file (inode, size and
+ * both change times, in nanoseconds). A hook call looks it up three or four times, so it is read and parsed once.
+ * A remembered file whose last change is at least two seconds old is trusted on its signature alone: a later write
+ * moves the change time past the one remembered. A file changed more recently is not trusted on its signature, because a
+ * same-size rewrite inside one clock tick keeps it; its bytes are read and compared, and the parse is reused only when
+ * they are identical. A missing, unreadable or unusable file is never remembered, so the strict reading is worked out
+ * every time.
  */
 const CONFIG_CACHE_DEFAULT_AGE_MS = 2000;
 let configCacheMinAgeMs = CONFIG_CACHE_DEFAULT_AGE_MS;
 const CONFIG_CACHE_MAX = 16;
 const configCache = new Map();
 
-/* For tests: forget what is remembered; minAgeMs (default two seconds) is how old a file must be to be remembered. */
+/*
+ * For tests: forget what is remembered. minAgeMs (default two seconds) is how old a file's last change must be to be
+ * trusted on its signature. A test cannot age a change time, so it passes a negative number, which every file meets.
+ */
 function resetConfigCache(minAgeMs) {
   configCache.clear();
   configCacheMinAgeMs = typeof minAgeMs === 'number' ? minAgeMs : CONFIG_CACHE_DEFAULT_AGE_MS;
@@ -119,28 +124,42 @@ function configSignature(st) {
   return st.ino + ':' + st.size + ':' + st.mtimeNs + ':' + st.ctimeNs;
 }
 
-function readConfigIn(dir) {
-  const file = path.join(dir, 'config.json');
-  let sig = null;
-  try {
-    const st = fs.statSync(file, { bigint: true });
-    sig = configSignature(st);
-    const hit = configCache.get(file);
-    if (hit && hit.sig === sig) return hit.value;
-    if (Date.now() - Number(st.ctimeNs > st.mtimeNs ? st.ctimeNs : st.mtimeNs) / 1e6 < configCacheMinAgeMs) sig = null;
-  } catch (_) {
-    sig = null;
-    configCache.delete(file);
-  }
-  const value = readConfigFile(file);
-  if (sig !== null && value && !strictResults.has(value)) {
-    if (configCache.size >= CONFIG_CACHE_MAX) configCache.clear();
-    configCache.set(file, { sig, value });
-  }
-  return value;
+function changeMs(st) {
+  return Number(st.ctimeNs > st.mtimeNs ? st.ctimeNs : st.mtimeNs) / 1e6;
 }
 
-function readConfigFile(file) {
+function readConfigIn(dir) {
+  const file = path.join(dir, 'config.json');
+  let st = null;
+  try { st = fs.statSync(file, { bigint: true }); } catch (_) { st = null; }
+  if (st === null) {
+    configCache.delete(file);
+    return loadConfig(file, null).value;
+  }
+  const sig = configSignature(st);
+  const hit = configCache.get(file);
+  if (hit && hit.settled && hit.sig === sig) return hit.value;
+  const got = loadConfig(file, hit || null);
+  if (got.text === undefined) {
+    configCache.delete(file);
+    return got.value;
+  }
+  const settled = Date.now() - changeMs(st) >= configCacheMinAgeMs;
+  if (hit && hit.text === got.text) {
+    hit.sig = sig;
+    hit.settled = settled;
+    return hit.value;
+  }
+  if (configCache.size >= CONFIG_CACHE_MAX) configCache.clear();
+  configCache.set(file, { sig, settled, text: got.text, value: got.value });
+  return got.value;
+}
+
+/*
+ * Reads the file. With prev (a remembered read), a file whose text is unchanged gives prev's value without a parse.
+ * Returns { value, text }; text is undefined when the value is the strict reading or the defaults for a missing file.
+ */
+function loadConfig(file, prev) {
   let why = 'not valid JSON';
   for (let attempt = 0; attempt < 2; attempt++) {
     if (attempt > 0) pauseMs(20);
@@ -148,19 +167,20 @@ function readConfigFile(file) {
     try {
       text = fs.readFileSync(file, 'utf8');
     } catch (e) {
-      if (e && e.code === 'ENOENT') return {};
+      if (e && e.code === 'ENOENT') return { value: {} };
       why = 'unreadable: ' + ((e && e.code) || 'error');
       continue;
     }
+    if (prev && prev.text === text) return { value: prev.value, text };
     try {
       const v = JSON.parse(text);
-      if (v && typeof v === 'object' && !Array.isArray(v)) return v;
+      if (v && typeof v === 'object' && !Array.isArray(v)) return { value: v, text };
       why = 'not a JSON object';
     } catch (_) {
       why = 'not valid JSON';
     }
   }
-  return unreadableConfig(file, why);
+  return { value: unreadableConfig(file, why) };
 }
 
 /*
