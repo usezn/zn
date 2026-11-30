@@ -35,6 +35,19 @@ process.stdout.on('error', (err) => {
 // Node 18 prints an ExperimentalWarning for the X25519 algorithm that the vault uses. Drop only that one.
 require('../lib/warnings').installX25519WarningFilter();
 
+// `zn hook <agent>` runs on every tool call and needs only the hook runner. It is dispatched here, before the modules of the other
+// commands below are loaded: a project install calls this file, and loading them cost most of the start of the hook. The same
+// dispatch as main() and runBrokerCommand(): `hook -h` and `hook --help` still print the help.
+const hookArgv = process.argv.slice(2);
+if (hookArgv[0] === 'hook' && !(hookArgv.length === 2 && (hookArgv[1] === '-h' || hookArgv[1] === '--help'))) {
+  require('../lib/compile-cache').enable();
+  require('../lib/hooks/runner').main(hookArgv.slice(1)).catch((err) => {
+    process.stderr.write(require('../lib/errors').humanError(err) + '\n');
+    process.exit(1);
+  });
+  return;
+}
+
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
