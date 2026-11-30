@@ -14,6 +14,10 @@
 //!   that only connected, or whose requests were all refused). A connection that is answering a request is
 //!   never evicted; a served connection that is merely idle (keep-alive) can be, so idle sockets cannot
 //!   keep the dashboard out, however they got their first 200.
+//! - **Cap from the open-file limit**: every connection needs a file descriptor. When the process may open
+//!   fewer files than `max_connections` plus a reserve for the audit database, logs and outbound calls, the
+//!   cap is lowered to fit, so it still triggers (and evicts idle connections) before accept runs out of
+//!   descriptors. The effective cap is logged at start.
 //! - **Write timeout and idle time**: a peer that stops reading is cut after `write_timeout`, and a
 //!   connection that has sent nothing for `session_idle_timeout` is closed. The second one is what ends an
 //!   SSE stream or a WebSocket session nobody uses; the browser reconnects on its own.
@@ -108,6 +112,69 @@ impl ServeLimits {
                 server.max_connections_per_ip
             },
             ..Self::DEFAULT
+        }
+    }
+}
+
+/// File descriptors kept for everything that is not an accepted connection: the audit database, the log,
+/// policy and model files, and outbound connections.
+pub const FD_RESERVE: u64 = 64;
+
+/// The soft limit on open files of this process, when the platform has one.
+#[cfg(unix)]
+pub fn open_file_limit() -> Option<u64> {
+    let mut lim = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `lim` is a valid, writable rlimit struct for the whole call.
+    let rc = unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut lim) };
+    if rc != 0 || lim.rlim_cur == libc::RLIM_INFINITY {
+        return None;
+    }
+    // rlim_t is not u64 on every unix target.
+    #[allow(clippy::unnecessary_cast)]
+    let soft = lim.rlim_cur as u64;
+    Some(soft)
+}
+
+#[cfg(not(unix))]
+pub fn open_file_limit() -> Option<u64> {
+    None
+}
+
+impl ServeLimits {
+    /// Lowers `max_connections` so it fits the open-file limit `soft` minus `FD_RESERVE` (at least 1).
+    /// Returns the limits and a sentence for the log that gives the effective cap, and says so when it was
+    /// lowered.
+    pub fn within_open_file_limit(mut self, soft: Option<u64>) -> (Self, String) {
+        let Some(soft) = soft else {
+            return (
+                self,
+                format!(
+                    "Management API connection cap: {} (open-file limit not known)",
+                    self.max_connections
+                ),
+            );
+        };
+        let room = usize::try_from(soft.saturating_sub(FD_RESERVE))
+            .unwrap_or(usize::MAX)
+            .max(1);
+        if room < self.max_connections {
+            let configured = self.max_connections;
+            self.max_connections = room;
+            let msg = format!(
+                "Management API connection cap lowered from {configured} to {room}: the open-file limit is {soft} and {FD_RESERVE} files are kept for other uses. Raise it (for example ulimit -n) to allow more connections."
+            );
+            (self, msg)
+        } else {
+            let cap = self.max_connections;
+            (
+                self,
+                format!(
+                    "Management API connection cap: {cap} (open-file limit {soft}, {FD_RESERVE} kept in reserve)"
+                ),
+            )
         }
     }
 }
@@ -474,6 +541,9 @@ pub async fn serve_limited(listener: TcpListener, app: Router, limits: ServeLimi
             Err(e) => {
                 // Usually out of file descriptors: back off instead of spinning.
                 tracing::warn!("Management API accept failed: {}", e);
+                // Free a descriptor by closing the oldest idle connection, so a full table of idle
+                // sockets cannot keep new clients out.
+                evict_oldest(&registry);
                 sleep(Duration::from_millis(500)).await;
                 continue;
             }
@@ -850,6 +920,48 @@ mod tests {
         let d = ServeLimits::from_server(&crate::config::ServerConfig::default());
         assert_eq!(d.write_timeout, WRITE_TIMEOUT);
         assert_eq!(d.session_idle_timeout, SESSION_IDLE_TIMEOUT);
+    }
+
+    #[test]
+    fn the_connection_cap_follows_a_low_open_file_limit() {
+        let (l, msg) = ServeLimits::DEFAULT.within_open_file_limit(Some(300));
+        assert_eq!(l.max_connections, 236);
+        assert!(msg.contains("lowered from 256 to 236"), "{msg}");
+        let (l, msg) = ServeLimits::DEFAULT.within_open_file_limit(Some(1024));
+        assert_eq!(l.max_connections, MAX_CONNECTIONS);
+        assert!(msg.contains("256") && !msg.contains("lowered"), "{msg}");
+        // A limit below the reserve still leaves one connection.
+        let (l, _) = ServeLimits::DEFAULT.within_open_file_limit(Some(10));
+        assert_eq!(l.max_connections, 1);
+        let (l, msg) = ServeLimits::DEFAULT.within_open_file_limit(None);
+        assert_eq!(l.max_connections, MAX_CONNECTIONS);
+        assert!(msg.contains("not known"), "{msg}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_open_file_limit_of_this_process_can_be_read() {
+        let soft = open_file_limit().expect("a soft limit");
+        assert!(soft >= 3, "{soft}");
+    }
+
+    #[tokio::test]
+    async fn a_lowered_cap_still_evicts_idle_sockets_for_a_real_client() {
+        let (limits, _) = ServeLimits {
+            header_read_timeout: Duration::from_secs(60),
+            max_connections: 256,
+            ..ServeLimits::DEFAULT
+        }
+        .within_open_file_limit(Some(FD_RESERVE + 3));
+        assert_eq!(limits.max_connections, 3);
+        let addr = spawn(limits).await;
+        let mut idle = Vec::new();
+        for _ in 0..3 {
+            idle.push(TcpStream::connect(addr).await.unwrap());
+        }
+        let mut real = TcpStream::connect(addr).await.unwrap();
+        assert_eq!(request(&mut real, GET_HEALTH).await, "HTTP/1.1 200 OK");
+        assert!(closed_by_server(&mut idle[0]).await);
     }
 
     /// Start a POST /upload with a 6-byte body and send the first two bytes.

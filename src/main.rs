@@ -723,7 +723,14 @@ async fn start_proxy(args: Args) -> Result<()> {
     tokio::spawn(async move {
         let allowed_origins = api_state.config.security.allowed_origins.clone();
         let cors = build_cors_layer(&allowed_origins);
-        let serve_limits = zn::http_limits::ServeLimits::from_server(&api_state.config.server);
+        let (serve_limits, cap_note) =
+            zn::http_limits::ServeLimits::from_server(&api_state.config.server)
+                .within_open_file_limit(zn::http_limits::open_file_limit());
+        if cap_note.contains("lowered") {
+            log::warning(&cap_note).ok();
+        } else {
+            log::info(&cap_note).ok();
+        }
 
         let auth_config = Arc::new(
             AuthConfig::new(
