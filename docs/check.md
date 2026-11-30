@@ -30,6 +30,10 @@ zn-gate makes a temporary folder with two files: a `.env` file that holds a fake
 - **What it leaves alone**: it checks the setup for your user and the managed configuration files above. A setup made for one project only (`--project`) is listed but not run.
 - **Nothing changes**: zn-gate sends nothing over the network and no setting changes. Besides the installed zn hooks it tests (above), the only agent program it starts is `<agent> --version` for each agent it finds, to read the version (see [Agent versions](#agent-versions)), with no tokens, with updates and update notices turned off, and stopped after 2 seconds; no agent session is started. The folder is deleted at the end. The one thing that stays is described in [What check writes to the decision log](#what-check-writes-to-the-decision-log).
 
+## What the check does not test
+
+The check only tests that your agent cannot read a `.env` file, and that it can read an ordinary file. It does not test the curl rules (configuration files, `-K`, uploads with `@file`), the rules for shell writes to `.env` files, or the output scrubbing. Those are described in [What zn does not protect against](threat-model.md#what-zn-does-not-protect-against).
+
 ## What check writes to the decision log
 
 The test requests go through the real zn hooks, so they are recorded like any other decision. For each agent whose hook runs, the blocked request for the fake `.env` file is added to your local decision log (`evidence.jsonl` in the `.zn` folder, or in the folder `ZN_HOME` names). The request for the ordinary file is allowed and is not logged. There are eight supported agents, so one `zn-gate check` can add up to eight records, one per agent whose hook ran. They show the agent, the `read` tool and the verdict `block`.

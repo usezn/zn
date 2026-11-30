@@ -105,6 +105,8 @@ reason instead of a question. You can turn it off with `hooks.agentInstructionWr
   can still name a protected file. Keep secrets out of plain-text files (`zn-gate env shadow .env`) so that there is
   nothing to send.
 
+- **curl configuration files and uploads.** zn reads a curl configuration file the way curl does (`-K file`, `--config file`, and the `~/.curlrc` that curl reads by default, or `_curlrc` on Windows). It also checks the files that a curl command would send: `-d @file`, `-F name=@file`, `--data-urlencode name@file`, and the files named by `-T` or `--upload-file`. zn refuses a curl that reads its options from standard input, a pipe or a value built at run time, a configuration that sets curl variables, and a `@file` or upload whose name comes from a variable that zn does not resolve. A command that writes into a folder where a curl configuration could be placed is refused while that curl reads one. Files that are not protected, such as `-d @payload.json`, stay allowed, and `--data-raw @$NAME` stays allowed because it sends its value as text and never reads a file.
+
 ## Google Antigravity
 
 Antigravity is a supported agent. Its hooks have limits the other agents do not have, listed below.
