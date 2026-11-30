@@ -55,7 +55,8 @@ const USAGE = 'usage: zn run [--secrets NAME[,NAME...]] [--agent ID] [--egress-a
 // (NODE_OPTIONS=--require, PYTHONPATH, PERL5OPT, JAVA_TOOL_OPTIONS, BASH_ENV ...).
 // The same list the hook launchers use (lib/loader-env.js).
 const { LOADER_VAR } = require('../loader-env');
-// Exit code when the child dies from a signal: 128 plus the signal number.const SIGNAL_EXIT = { SIGHUP: 129, SIGINT: 130, SIGQUIT: 131, SIGTERM: 143 };
+// Exit code when the child dies from a signal: 128 plus the signal number.
+const SIGNAL_EXIT = { SIGHUP: 129, SIGINT: 130, SIGQUIT: 131, SIGTERM: 143 };
 
 function splitList(v) {
   return String(v || '').split(',').map((s) => s.trim()).filter(Boolean);
@@ -438,7 +439,7 @@ function spawnChecked(prep, opts) {
     const se = masker.stream();
     child.stdout.on('data', (d) => stdout.write(so.write(d)));
     child.stderr.on('data', (d) => stderr.write(se.write(d)));
-    // Every signal that would end zn run is passed on to the child, so closing the terminal (SIGHUP) or Ctrl+\
+    // Every signal that would end zn run is passed on to the child, so closing the terminal (SIGHUP) or a quit signal
     // (SIGQUIT) does not leave the program running with its environment. SIGQUIT does not exist on Windows.
     const FORWARDED = ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGQUIT'];
     const handlers = [];
