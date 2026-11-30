@@ -31,6 +31,7 @@ const { messageWithUnlockHint, fsErrorText } = require('../errors');
 const { isVerbose } = require('../verbose');
 const messages = require('../messages');
 const { znCommand } = require('../zn-command');
+const { localOnlyEnv } = require('../env-flag');
 
 const USAGE = 'usage: zn team join <token> | zn team join - | ZN_TEAM_JOIN_TOKEN=... zn team join [--api URL] [--agent ID] [--include-history] | zn team status [--json] [--rules] | zn team sync | zn team status-report accept|stop | zn team leave | zn team managed-config [--agent ID|all] [--os macos|linux|windows|all] [--managed-hooks-only] [--exclusive-mcp] [--json]';
 const JOIN_TOKEN_ENV = 'ZN_TEAM_JOIN_TOKEN';
@@ -327,6 +328,10 @@ async function runTeamCommand(args, io) {
   try {
     const sub = args[1];
     if (args.slice(1).some((a) => a === '-h' || a === '--help')) { out(USAGE); return 0; }
+    if ((sub === 'join' || sub === 'sync' || sub === 'status-report' || sub === 'leave') && localOnlyEnv()) {
+      err('[zn] ZN_LOCAL_ONLY is set, so `zn team ' + sub + '` (it talks to zn cloud) was not run. Unset ZN_LOCAL_ONLY to use it.');
+      return 1;
+    }
     if (sub === 'join') return await joinCmd(args, io);
     if (sub === 'status' || sub === undefined) return await statusCmd(args);
     if (sub === 'sync') return await syncCmd();

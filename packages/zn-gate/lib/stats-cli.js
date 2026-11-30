@@ -137,6 +137,7 @@ async function run(args, out = (s) => process.stdout.write(s), { confirm = confi
     out(JSON.stringify({ ...s, top_rules_days: top.days, top_rules: top.rules, sharing: share.status().share, sent_days: sentDays, send_failed: res.failed }, null, 2) + '\n');
   } else {
     printSummary(s, out, top);
+    if (res.skipped === 'local-only') out('  Sharing is on, but ZN_LOCAL_ONLY is set, so nothing was sent.\n');
     for (const d of sentDays) out(`  Shared pseudonymous counts for ${d}.\n`);
     if (res.failed) out(`  ${res.failed} day(s) could not be shared; they will be tried next time.\n`);
   }

@@ -24,6 +24,13 @@ ZN_CLOUD=1 ZN_API_KEY=example-fake-key ZN_LOCAL_ONLY=true zn-gate analyze "some 
 
 The same setting turns the cloud check off when you are already connected with `zn-gate connect`. The `--local-only` option has the same effect as the variable.
 
+`ZN_LOCAL_ONLY` covers every call to zn cloud, not only `analyze`:
+
+- `zn-gate stats` does not upload the shared daily counts, even when sharing is on (it prints one line saying so, and keeps the days pending).
+- `zn-gate team join`, `sync`, `leave` and `status-report` refuse to run and exit with a non-zero code, and the background team upload and policy download send nothing.
+
+One network call is not blocked: `zn-gate scan --package <name>` reads the package from the public npm registry (not from zn cloud) because you run that command yourself. Do not run it if you need a machine with no network at all.
+
 ## Check and change the state
 
 ```sh
