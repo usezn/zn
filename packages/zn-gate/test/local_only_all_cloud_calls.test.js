@@ -58,3 +58,20 @@ test('zn team sync refuses with a message and a non-zero exit', async () => {
   assert.match(err, /ZN_LOCAL_ONLY is set/);
   assert.equal(httpsCalls, 0);
 });
+
+test('connect and disconnect make no request under ZN_LOCAL_ONLY', async () => {
+  const { connect, disconnect } = require('../lib/connect-cli');
+  let reqs = 0;
+  const io = (o) => ({ out: (s) => { o.out += s; }, err: (s) => { o.err += s; }, https: { request: () => { reqs++; throw new Error('request'); } },
+    openBrowser: () => { reqs++; return true; }, tty: { requireHuman() {}, confirm: async () => { reqs++; return true; } } });
+  let o = { out: '', err: '' };
+  assert.equal(await connect([], io(o)), 1);
+  assert.match(o.err, /ZN_LOCAL_ONLY is set/);
+  o = { out: '', err: '' };
+  assert.equal(await disconnect([], io(o)), 1);
+  assert.match(o.err, /--no-revoke/);
+  o = { out: '', err: '' };
+  assert.equal(await disconnect(['--revoke'], io(o)), 1);
+  assert.equal(reqs, 0);
+  assert.equal(httpsCalls, 0);
+});
