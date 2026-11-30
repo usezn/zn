@@ -4,6 +4,8 @@
 command you allowed still holds the value: scope it, and turn on your agent's
 sandbox.**
 
+In plain words: the [scrubber](glossary.md) finds secret values in text, such as a tool's output, and hides them. The [broker](glossary.md) runs a command that needs a secret for you, so the agent never sees the value. This page explains what each one protects against and what it does not.
+
 ## On this page
 
 - [What zn protects against](#what-zn-protects-against)
