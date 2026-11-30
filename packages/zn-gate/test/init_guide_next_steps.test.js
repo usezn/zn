@@ -61,7 +61,7 @@ function printedSteps(lines) {
   return lines.slice(from + 1, to).filter((l) => l.trim());
 }
 
-const CLAUDE_TYPED = '  in Claude Code, type /plugin marketplace add usezn/zn and then /plugin install zn-gate@usezn';
+const CLAUDE_TYPED = '  in Claude Code, type /plugin marketplace add usezn/zn#plugin-v' + VERSION + ' and then /plugin install zn-gate@usezn';
 
 test('fresh machine, no terminal: the global install, then each agent, then the check', async (t) => {
   const bin = tempDir(t, 'zn-next-npm-');
@@ -97,7 +97,7 @@ test('fresh machine, in a terminal: one question per step, in order, and the pro
   // Claude Code has no claude command here: its step is a line to type in Claude Code, under its name.
   const cc = lines.indexOf('Claude Code:');
   assert.ok(cc >= 0);
-  assert.equal(lines[cc + 1], '  do this yourself: in Claude Code, type /plugin marketplace add usezn/zn and then /plugin install zn-gate@usezn');
+  assert.equal(lines[cc + 1], '  do this yourself: in Claude Code, type /plugin marketplace add usezn/zn#plugin-v' + VERSION + ' and then /plugin install zn-gate@usezn');
   assert.ok(lines.includes('Codex CLI:'));
 });
 
@@ -176,5 +176,5 @@ test('no npm on PATH, in a terminal: nothing is asked or run, and each line says
   assert.ok(cx >= 0);
   assert.equal(lines[cx + 1], winCmd('  needs zn-gate installed for your user first. Later: zn hooks install codex'));
   const cc = lines.indexOf('Claude Code:');
-  assert.equal(lines[cc + 1], '  do this yourself: in Claude Code, type /plugin marketplace add usezn/zn and then /plugin install zn-gate@usezn');
+  assert.equal(lines[cc + 1], '  do this yourself: in Claude Code, type /plugin marketplace add usezn/zn#plugin-v' + VERSION + ' and then /plugin install zn-gate@usezn');
 });
