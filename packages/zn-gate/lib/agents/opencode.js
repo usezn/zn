@@ -168,6 +168,31 @@ function realFile(p) {
   }
 }
 
+/* Whether `file` is the npm shim (zn.cmd, zn-gate.cmd) of this package: a small batch file whose quoted program
+ * argument is "%dp0%\...\bin\cli.js" (or "%~dp0..."), resolved from the shim's own folder, and that file is the
+ * bin/cli.js running this hook. Any other .cmd, one that names another path, or one that is not a plain small file is
+ * not trusted. */
+function shimLaunchesOwnCli(file, own) {
+  if (!own || !/^zn(?:-gate)?\.cmd$/i.test(path.basename(file))) return false;
+  let text;
+  try {
+    const fd = fs.openSync(file, 'r');
+    try {
+      if (!fs.fstatSync(fd).isFile()) return false;
+      const buf = Buffer.alloc(8193);
+      const n = fs.readSync(fd, buf, 0, buf.length, 0);
+      if (n > 8192) return false;
+      text = buf.toString('utf8', 0, n);
+    } finally { fs.closeSync(fd); }
+  } catch (_) { return false; }
+  const targets = [];
+  for (const m of text.matchAll(/"((?:%dp0%|%~dp0)[\\/]+[^"\r\n]*?bin[\\/]cli\.js)"/gi)) targets.push(m[1]);
+  if (targets.length !== 1) return false;
+  const rel = targets[0].replace(/^(?:%dp0%|%~dp0)[\\/]+/i, '');
+  if (/[%"]/.test(rel)) return false;
+  return realFile(path.resolve(path.dirname(file), rel.replace(/\\/g, '/'))) === own;
+}
+
 /* Whether the command launches the bin/cli.js of the zn-gate package that runs this hook: the file the command names
  * (or the `zn` / `zn-gate` found on the absolute PATH entries) is the same file once links are resolved. A copy of
  * zn-gate elsewhere, or a path that only ends in /zn-gate/bin/cli.js, is not this package. */
@@ -180,7 +205,9 @@ function launchesThisPackage(command, root, env) {
   if (words.length === 2) {
     const exe = require('../exe');
     const found = exe.whichSync(words[0], exe.absolutePath(env.PATH, process.platform, { cwd: root, env }));
-    return Boolean(found) && realFile(found) === own;
+    if (!found) return false;
+    // On Windows a bare `zn` is zn.cmd, the shim npm writes: it counts when it runs this package's cli.js.
+    return realFile(found) === own || shimLaunchesOwnCli(found, own);
   }
   return false;
 }

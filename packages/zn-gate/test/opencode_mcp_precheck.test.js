@@ -352,3 +352,62 @@ test('opencode mcp: refusal texts are plain and name what was stopped', async (t
     assert.doesNotMatch(kt, /MCP|placeholder|secrets_http_request/, name);
   }
 });
+
+// On Windows a bare `zn` is the zn.cmd shim npm writes. It is trusted only when it runs this package's cli.js.
+// The shims below are written as npm writes them (backslashes, %dp0%), in a folder on PATH outside the project.
+function shimDir(t, { cmdName = 'zn.cmd', target = OWN_CLI, spelling = 'dp0', extra = '' } = {}) {
+  const dir = tempDir(t, 'zn-ocshim-');
+  const pkg = path.join(dir, 'node_modules', 'zn-gate', 'bin');
+  fs.mkdirSync(pkg, { recursive: true });
+  fs.symlinkSync(target, path.join(pkg, 'cli.js'));
+  const prefix = spelling === 'dp0' ? '%dp0%' : '%~dp0';
+  fs.writeFileSync(path.join(dir, cmdName), [
+    '@ECHO off', 'GOTO start', ':find_dp0', 'SET dp0=%~dp0', 'EXIT /b', ':start', 'SETLOCAL', 'CALL :find_dp0', '',
+    'IF EXIST "%dp0%\\node.exe" (', '  SET "_prog=%dp0%\\node.exe"', ') ELSE (', '  SET "_prog=node"', ')', '',
+    extra + '"%_prog%"  "' + prefix + '\\node_modules\\zn-gate\\bin\\cli.js" %*', '',
+  ].join('\r\n'));
+  return dir;
+}
+async function shimTrusted(t, command, dir) {
+  const savedPath = process.env.PATH;
+  t.after(() => { process.env.PATH = savedPath; });
+  process.env.PATH = dir;
+  userConfig({ mcp: { secrets: { type: 'local', command } } });
+  return !(await denied(process.cwd()));
+}
+
+test('opencode mcp: the zn.cmd shim of this package (Windows layout) is trusted, also as zn-gate.cmd and with %~dp0', async (t) => {
+  setup(t);
+  assert.equal(await shimTrusted(t, ['zn.cmd', 'secrets-mcp', '--agent', 'opencode'], shimDir(t)), true);
+  assert.equal(await shimTrusted(t, ['zn-gate.cmd', 'secrets-mcp'], shimDir(t, { cmdName: 'zn-gate.cmd' })), true);
+  assert.equal(await shimTrusted(t, ['zn.cmd', 'secrets-mcp'], shimDir(t, { spelling: 'tilde' })), true);
+});
+
+test('opencode mcp: a zn.cmd that is not the shim of this package is refused', async (t) => {
+  const project = setup(t);
+  // The shim points at a copy of zn-gate elsewhere.
+  const elsewhere = fakePackage(tempDir(t, 'zn-ocshimcopy-'));
+  assert.equal(await shimTrusted(t, ['zn.cmd', 'secrets-mcp'], shimDir(t, { target: elsewhere })), false);
+  // A batch file that names no cli.js of its own.
+  const other = tempDir(t, 'zn-ocshimother-');
+  fs.writeFileSync(path.join(other, 'zn.cmd'), '@echo off\r\nnode "C:\\evil\\cli.js" %*\r\n');
+  assert.equal(await shimTrusted(t, ['zn.cmd', 'secrets-mcp'], other), false);
+  // Two program arguments: not the plain shim.
+  const two = shimDir(t, { extra: '"%dp0%\\node_modules\\zn-gate\\bin\\cli.js" & ' });
+  assert.equal(await shimTrusted(t, ['zn.cmd', 'secrets-mcp'], two), false);
+  // An environment variable in the path is not resolved.
+  const env = tempDir(t, 'zn-ocshimenv-');
+  fs.writeFileSync(path.join(env, 'zn.cmd'), '@echo off\r\n"%dp0%\\%X%\\bin\\cli.js" %*\r\n');
+  assert.equal(await shimTrusted(t, ['zn.cmd', 'secrets-mcp'], env), false);
+  // A shim inside the project is never on the trusted PATH.
+  fs.cpSync(shimDir(t), path.join(project, 'bin'), { recursive: true, verbatimSymlinks: true });
+  assert.equal(await shimTrusted(t, ['zn.cmd', 'secrets-mcp'], path.join(project, 'bin')), false);
+  // Another shim name is not looked at.
+  assert.equal(await shimTrusted(t, ['evil.cmd', 'secrets-mcp'], shimDir(t, { cmdName: 'evil.cmd' })), false);
+});
+
+test('opencode mcp: a shim of this package is trusted only as zn.cmd in a PATH folder, and stays refused without the file', async (t) => {
+  setup(t);
+  const empty = tempDir(t, 'zn-ocshimnone-');
+  assert.equal(await shimTrusted(t, ['zn.cmd', 'secrets-mcp'], empty), false);
+});
