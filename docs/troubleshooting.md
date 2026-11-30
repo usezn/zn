@@ -518,6 +518,58 @@ The message ends with `(rule: secret-file:credential)` and says that agents may 
 
 **What to do:** decline, and ask the agent to search a narrower folder. Approve only if the search must include that file. To protect the values for the future, run `zn env shadow .env`.
 
+#### "zn: `<path>` was not read because zn treats it as holding secrets (GnuPG keyring folder)"
+
+**What happened:** a command used your GnuPG folder (`~/.gnupg`, or `AppData\Roaming\gnupg` on Windows) as a whole, for example to copy, archive or search it. That folder holds your private keys, so zn does not let an agent read it. The gpg programs themselves may use their own folder, with read-only options written out in full.
+
+**Is it safe?** Yes. The agent did not read the keys.
+
+**What to do:** run the `gpg` command yourself in your own terminal. Do not copy the GnuPG folder into a project. To share one public key, export only that key without the word `secret`, for example `gpg --export --armor <key-id>`.
+
+#### "zn: this command would export a GnuPG secret key, which is protected. Ask the user to do it."
+
+**What happened:** the command would print or save a private GnuPG key. That covers `--export-secret-keys`, `--export-secret-subkeys`, the gpgsm options `--export-secret-key-p12`, `-p8` and `-raw` (abbreviated forms count too), and `EXPORT_KEY` sent through `gpg-connect-agent`. zn refused.
+
+**Is it safe?** Yes. The key was not exported and the command did not run.
+
+**What to do:** if you need a backup, run the export yourself in your own terminal, store the file outside every project folder, and do not paste it into your agent's chat. Public keys are not protected this way.
+
+#### "zn: gpg-connect-agent is allowed only with its commands written out as arguments"
+
+```text
+zn: gpg-connect-agent is allowed only with its commands written out as arguments: this command line could feed it commands zn cannot check (from stdin, a file, a variable or a command substitution) for a secret key export (EXPORT_KEY). Give the commands as arguments, or ask the user to run it.
+```
+
+**What happened:** the command starts `gpg-connect-agent`, but its commands come from somewhere zn cannot read in advance: a pipe, an input redirection, a `$` or backtick expansion, a `--run` file, or a variable. One of those commands could be `EXPORT_KEY`, which exports a secret key.
+
+**Is it safe?** Yes. The command did not run.
+
+**What to do:** write the commands as plain arguments, for example `gpg-connect-agent "GETINFO version" /bye`. If the agent needs anything else, ask the user to run it in their own terminal.
+
+#### "zn: dotenvx get prints the values in `<file>`, and secret values never go to the model (rule: secret-file:dotenv)."
+
+**What happened:** `dotenvx get` prints the decrypted values of a `.env` file, and the agent would read that output. zn refused.
+
+**Is it safe?** Yes. The values did not reach the model.
+
+**What to do:** the message gives two safe routes. Ask the user to run `zn env shadow <file>` in their own terminal: it moves the values into the local vault and leaves `__ZN_<NAME>__` markers that the agent can use. To use a value in a program, run `zn run --secrets <NAME> -- <program>`, or, when the file holds no secret, `dotenvx run -f <file> -- <program>`.
+
+#### "zn: this command changes folders too many times before a recursive search, so zn cannot tell which folders it covers, and matching lines are not hidden in this agent. Approve only if the search is safe, or split the command."
+
+**What happened:** the command changes folder several times and then searches recursively (for example `grep -r` or `rg`). zn cannot tell which folders the search reaches, so it asks you instead of blocking. Matching lines are not hidden in this agent, so they may show secret values from a `.env` or key file.
+
+**Is it safe?** Only you can judge it. zn asked because it could not check the search.
+
+**What to do:** approve it if you know what it covers. Otherwise split it: one `cd` and one search per command, so zn can follow each folder. Or search a named folder directly.
+
+#### "zn: this recursive search names a folder through a variable or a substitution, so zn cannot tell which folder it covers, and matching lines are not hidden in this agent. Approve only if the search is safe, or name the folder directly."
+
+**What happened:** the folder of a recursive search comes from a variable or from `$( )`, so zn cannot see which folder that is.
+
+**Is it safe?** Only you can judge it, as above.
+
+**What to do:** name the folder in the command, for example `grep -r "text" src/`, and approve it only if that folder holds no secrets you need to keep hidden.
+
 #### "zn: this git command reads the stored content or history of `<file>`" / "zn: `<ref>:<file>` reads `<file>` from the git repository"
 
 **What happened:** your agent ran a git command (for example `git show HEAD:.env`) that would print the stored copy of a `.env` or key file.
@@ -579,6 +631,66 @@ zn blocked this: `zn-gate init` turns zn's protection on for coding agents, whic
 **Is it safe?** Yes. The command did not run. An agent must not make these decisions for you.
 
 **What to do:** if you want it, run the command the message gives in your own terminal. If you did not expect it, ask your agent why it tried.
+
+#### "zn blocked this: the hook launcher refresh of zn-gate records the files of the installed package as the ones your coding agents' hooks trust, so running it is the user's decision and an agent may not."
+
+```text
+zn blocked this: the hook launcher refresh of zn-gate records the files of the installed package as the ones your coding agents' hooks trust, so running it is the user's decision and an agent may not. Next step: ask the user to run it in their own terminal, or to run `<command>` if the hooks need repairing.
+```
+
+**What happened:** your agent tried to refresh zn's hook launchers. A refresh tells your coding agents' hooks to trust the files now on disk, so only you may decide that.
+
+**Is it safe?** Yes. Nothing was refreshed.
+
+**What to do:** if the message says the hooks need repair, run the `hooks install` command it gives in your own terminal. Then run `npx -y zn-gate check` to see the result.
+
+#### "zn blocked this: installing, updating, rebuilding or linking the zn-gate package rewrites zn's hook launchers to trust the files it installs, so it is the user's decision and an agent may not run it."
+
+```text
+zn blocked this: installing, updating, rebuilding or linking the zn-gate package rewrites zn's hook launchers to trust the files it installs, so it is the user's decision and an agent may not run it. Next step: ask the user to run this command in their own terminal.
+```
+
+**What happened:** your agent tried to install, update, rebuild or link zn-gate. That rewrites the hook launchers, so only you may do it.
+
+**Is it safe?** Yes. The command did not run.
+
+**What to do:** if you want the update, run the command yourself in your own terminal, as the message says. Then run `npx -y zn-gate check`.
+
+#### "zn blocked this: `zn audit --approve` records the current MCP servers, hooks, permissions and install scripts of this project as the ones you accept, so approving them is the user's decision and an agent may not run it."
+
+```text
+zn blocked this: `zn audit --approve` records the current MCP servers, hooks, permissions and install scripts of this project as the ones you accept, so approving them is the user's decision and an agent may not run it. Next step: ask the user to run `zn audit --approve` in their own terminal.
+```
+
+**What happened:** `zn audit --approve` marks what this project runs (MCP servers, hooks, permissions and install scripts) as accepted. Only you may accept that.
+
+**Is it safe?** Yes. Nothing was approved.
+
+**What to do:** first run `zn audit` (without `--approve`) in your own terminal. It only reads, and shows what it found. If you accept the result, run `zn audit --approve` yourself.
+
+#### "zn blocked this: approving changed MCP tools is the user's decision"
+
+```text
+zn blocked this: approving changed MCP tools is the user's decision, so an agent may not run `<command>`. Next step: ask the user to run `<command>` in their own terminal.
+```
+
+**What happened:** an MCP server changed its tools, and zn is waiting for you to decide. Your agent may not accept the change.
+
+**Is it safe?** Yes. The changed tools are still not accepted.
+
+**What to do:** read the list of changed tools, run `zn-gate pins` in your own terminal, and approve them yourself only if you trust the change. The [MCP servers section](#messages-about-other-tools-mcp-servers-and-shield) explains the other messages about tools.
+
+#### "zn blocked this: only the user can turn on sharing of zn's usage statistics."
+
+```text
+zn blocked this: only the user can turn on sharing of zn's usage statistics. Next step: ask the user to run `zn stats share on` in their own terminal.
+```
+
+**What happened:** your agent tried to turn on sharing of usage statistics.
+
+**Is it safe?** Yes. Nothing is shared.
+
+**What to do:** if you want to share statistics, run `zn stats share on` yourself. Leave it off if you do not.
 
 ### A command that wipes or damages the machine
 
@@ -707,7 +819,7 @@ The command message names the rule `(rule: size:command-too-long)`, says that un
 
 **What to do:** ask the agent to split the work into smaller steps. Do not send the same content in pieces to get around the limit. MCP means a tool server your agent talks to; the limit there is 1 MB of arguments.
 
-#### "zn: this command chains more commands than zn checks at once" / "has too many paths for zn to check in time" / "nests shell code deeper than zn checks"
+#### "zn: this command chains more commands than zn checks at once" / "has too many paths for zn to check in time" / `zn: this command nests shell code (sh -c "sh -c ...") deeper than zn checks`
 
 **What to do:** ask the agent to run it as several shorter commands, or to run the inner command directly instead of a shell inside a shell.
 
@@ -1280,6 +1392,18 @@ More on where the key is kept: [Secrets, step 1](secrets.md#1-install-and-unlock
 
 The problems with the key you paste are in [section 7](#7-zn-gate-connect-does-not-accept-your-key). These are the others. `disconnect` removes the key from this computer and can also revoke it, so it stops working everywhere.
 
+#### "zn-gate disconnect must be run by you in your own terminal, not by an AI agent"
+
+```text
+zn-gate disconnect must be run by you in your own terminal, not by an AI agent. Nothing was removed or revoked. To revoke the key yourself, use `<dashboard>`.
+```
+
+**What happened:** your agent tried to remove the saved key or revoke it. Only you may do that, so zn changed nothing.
+
+**Is it safe?** Yes. The key is still saved and still works.
+
+**What to do:** if you want to disconnect, run `zn-gate disconnect` in your own terminal. To revoke the key without zn, use the dashboard shown in the message.
+
 #### "Cancelled. Nothing was saved."
 
 **What happened:** you closed the key prompt before finishing.
@@ -1310,7 +1434,7 @@ The problems with the key you paste are in [section 7](#7-zn-gate-connect-does-n
 
 **What to do:** open your keychain app and delete the item named `zn-cloud`. If you did not revoke the key, the message also tells you where to revoke it.
 
-#### "Could not read the saved key from your system keychain, so it was not revoked"
+#### "Could not read the saved key from your system keychain, so it was not revoked. Revoke it at `<dashboard>`."
 
 **What happened:** you asked for `--revoke`, but the keychain would not give zn the key. The local setting was still removed.
 
@@ -1333,6 +1457,34 @@ The `zn-gate` command of the Python package protects agents you build yourself. 
 **What happened:** you ran a command that only the npm package has, such as `init`, `hooks`, `report`, `connect` or `disconnect`. Nothing was changed. The message prints the command that works.
 
 **What to do:** run it with Node.js 18 or later, for example `npx -y zn-gate init`. To see the help of the npm package, run `npx -y zn-gate --help`.
+
+#### "zn-gate: evidence pack needs --out DIR (a new or empty folder)."
+
+**What happened:** you ran `zn-gate evidence pack` without the `--out` option. Nothing was written, and the command exits with code 2.
+
+**What to do:** run it again with a folder that does not exist yet, or that is empty: `zn-gate evidence pack --out <folder>`.
+
+#### "[zn-gate] Warning: the cloud model was unavailable, so this verdict comes from the cloud gate fallback rules, not from its model."
+
+**What happened:** you ran `zn-gate analyze` with the cloud check on, and the cloud model did not answer. zn gave the verdict from its local rules instead. The warning is shown every time, and the result is still printed (with `"mode": "oss-local-fallback"`). The local rules are less thorough than the cloud model, so treat that verdict with more care.
+
+**Is it safe?** The text was still checked on your computer. Nothing was sent that the cloud check would not have sent.
+
+**What to do:** run it again later. For the reason, run it with `ZN_VERBOSE=1`: the line `[zn-gate] Warning: Cloud gate error (...)` below explains it.
+
+#### "The result cannot be masked: `<reason>`" / "The result holds a secret that could not be masked"
+
+**What happened:** a tool result went through the Python guard, and zn could not replace the secrets in it. The reason names why: the result is too deeply nested or has too many values, or zn could not read an object in it. A streamed result may also hold a secret too long to replace in parts. The guard blocks the result, so the model does not get it. The reasons are:
+
+- `The data is nested too deeply to mask`
+- `The data holds too many values to mask`
+- `An object could not be read to mask it`
+- `A result with a secret is nested too deeply to mask`
+- `The streamed result holds a secret too long to mask in parts`
+
+**Is it safe?** Yes. The result was not passed on.
+
+**What to do:** ask the tool to return smaller, flatter output: fewer nested fields, fewer items per call, or a plain text summary. Then call it again. Do not turn masking off to get the result through.
 
 #### "Error: target path not found"
 
@@ -1378,6 +1530,34 @@ This also appears for `ZN_BLOCK_TRUNCATED`.
 Then zn checked the text with the local rules only, on your machine, and the result has `"mode": "oss-local-fallback"`.
 
 **What to do:** for an invalid key, check `ZN_API_KEY`. For a timeout or a connection error, check your connection and `ZN_API_URL` if you set it. For any other error, try again later.
+
+### Questions about packages an agent installs
+
+zn can check the names of packages an agent installs and ask you first when one needs a second look. The check is off by default and only asks; it never blocks by itself. The setup is in [package install check](package-install-check.md).
+
+#### "zn: this command installs a package that needs a second look"
+
+```text
+zn: this command installs a package that needs a second look: <list>. Names that copy popular packages are used to spread malware, and an agent can make up a name that does not exist. Approve it only if this is the package you want. To stop this question for a name, add it to hooks.packageInstallAllow in ~/.zn/config.json.
+```
+
+**What happened:** the names in the list (up to four, then "and N more") need a second look. Each one has its own sentence, for one of these reasons:
+
+- `npm package `<name>` was not found on the npm registry, so the name may have been made up` (Python packages say `PyPI`). This needs online mode.
+- `npm package `<name>` was first published <N> days ago` (or `less than a day ago`). zn asks when a package is newer than 14 days. You can change that limit with `hooks.packageInstallNewDays` (1 to 365). This needs online mode.
+- `npm package `<name>` looks like the well-known `<name>` (did you mean `<name>`?)`: the name is a letter or two away from a popular one. A scope can do the same: `uses a scope that looks like the well-known one in `@babel``. This works offline.
+
+**Is it safe?** zn does not block the install. A new package or an unusual name is sometimes correct, so the question is only a hint.
+
+**What to do:** compare the name with the one you meant. For a new or unknown name, check its page on npmjs.com or pypi.org before you approve. Approve only the package you want. If the name is wrong, refuse and ask your agent for the right one. To stop the question for a name you trust, add it under `hooks.packageInstallAllow` in `~/.zn/config.json`.
+
+#### "the registry lookup for npm package `<name>` gave no answer (`<reason>`), so no question was asked"
+
+**What happened:** in online mode zn could not get an answer from the registry for one name (no connection, a proxy, or a registry that did not reply in time). zn asked nothing about that name, and the install was not stopped for it. You do not see this line on screen: zn writes it to the decision log (`~/.zn/evidence.jsonl`) with the rule `hook-package-check-unavailable`. See [package install check](package-install-check.md#decision-log).
+
+**Is it safe?** zn could not check that name, so it is unknown.
+
+**What to do:** check your internet connection. Then check the name yourself before you approve the install. To read the record, run `zn why <id>` in your own terminal with the id of the record.
 
 ### Where a message points you
 
