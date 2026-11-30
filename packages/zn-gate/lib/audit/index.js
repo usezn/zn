@@ -15,6 +15,7 @@ const fs = require('fs');
 const { LINE_BREAKS } = require('../linear-text');
 const os = require('os');
 const path = require('path');
+const { outsideRel } = require('../path-outside');
 const { parseJsonc, parseToml } = require('./parse');
 const { readableWindowsCommand } = require('../shell-quote');
 const P = require('./patterns');
@@ -313,7 +314,7 @@ const OUR_HOOKS = [
 
 function insideDir(dir, p) {
   const rel = path.relative(dir, p);
-  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+  return rel === '' || (!outsideRel(rel));
 }
 
 function realRootOf(ctx) {
@@ -1351,7 +1352,7 @@ function walk(root, deadline, maxEntries, noPrune) {
   let realRoot = root;
   try { realRoot = fs.realpathSync(root); } catch (_) { /* keep */ }
   const visitedReal = new Set([realRoot]);
-  const insideRoot = (p) => { const r = path.relative(realRoot, p); return r === '' || (!r.startsWith('..') && !path.isAbsolute(r)); };
+  const insideRoot = (p) => { const r = path.relative(realRoot, p); return r === '' || (!outsideRel(r)); };
   const priority = (name) => (isAgentDirName(name) || classify(name, true) ? 0 : 1);
 
   function addFile(abs, r, isRoot) {
@@ -1432,7 +1433,7 @@ function homeFiles(home, env) {
   ];
   return list.map(([abs, kind, agent]) => {
     const rel = path.relative(home, abs).split(path.sep).join('/');
-    const display = rel.startsWith('..') || path.isAbsolute(rel) ? abs.split(path.sep).join('/') : '~/' + rel;
+    const display = outsideRel(rel) ? abs.split(path.sep).join('/') : '~/' + rel;
     return { abs, rel, display, kind, agent, readers: [agent], scope: 'home' };
   });
 }
@@ -1475,12 +1476,12 @@ function redirectedConfigs(root, unchecked) {
     if (!value || P.isPlaceholder(value)) continue;
     const dir = path.resolve(root, value);
     const rel = path.relative(root, dir);
-    if (rel.startsWith('..') || path.isAbsolute(rel)) continue;
+    if (outsideRel(rel)) continue;
     const relPosix = rel.split(path.sep).join('/');
     let realDir;
     try { realDir = fs.realpathSync(dir); } catch (_) { continue; }
     const realRel = path.relative(realRoot, realDir);
-    if (realRel.startsWith('..') || path.isAbsolute(realRel)) {
+    if (outsideRel(realRel)) {
       if (unchecked) {
         unchecked.push({ file: relPosix || '.', agent: m[1] === 'CODEX_HOME' ? 'codex' : 'claude', severity: 'high',
           detail: '.env sets ' + m[1] + ' to ' + (relPosix || '.') + ', which leads outside the repository through a symbolic link; zn audit does not read it.' });
@@ -2104,7 +2105,7 @@ function auditFileAt(opts) {
     try { real = fs.realpathSync(abs); } catch (_) { real = null; }
     let realRoot = root;
     try { realRoot = fs.realpathSync(root); } catch (_) { /* keep */ }
-    const inside = real && (path.relative(realRoot, real) === '' || (!path.relative(realRoot, real).startsWith('..') && !path.isAbsolute(path.relative(realRoot, real))));
+    const inside = real && (path.relative(realRoot, real) === '' || !outsideRel(path.relative(realRoot, real)));
     if (!inside) {
       out.push(uncheckedFinding({ file: rel, agent: c.agent, readers: c.readers, severity: 'high', detail: rel + (real ? ' is a symbolic link to a location outside the audited directory. Agents follow it; zn audit does not read it.' : ' is a broken symbolic link.') }));
     } else {

@@ -34,6 +34,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { outsideRel } = require('./path-outside');
 
 const isWin = process.platform === 'win32';
 
@@ -416,7 +417,7 @@ function execPath(opened, real) {
 
 function isInside(child, parent) {
   const rel = path.relative(parent, child);
-  return rel === '' || (!!rel && !rel.startsWith('..') && !path.isAbsolute(rel));
+  return rel === '' || (!!rel && !outsideRel(rel));
 }
 
 /**

@@ -24,6 +24,7 @@ import stat
 import sys
 import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
+from ._paths import outside_rel
 
 VERSION = 1
 DEFAULT_MAX_SECONDS = 120
@@ -161,7 +162,7 @@ def _inside(home: str, absolute: str) -> Optional[List[str]]:
         rel = os.path.relpath(absolute, home)
     except ValueError:
         return None
-    if rel and rel != "." and not rel.startswith("..") and not os.path.isabs(rel):
+    if rel and rel != "." and not outside_rel(rel):
         return rel.split(os.sep)
     return None
 
