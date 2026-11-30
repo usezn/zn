@@ -1,0 +1,2 @@
+### Security
+- Protected files (credentials, the zn folder, agent configuration) are now also refused when read through a parameter expansion with a default value (`${HOME:-/root}/.zn/...`, `${HOME:=...}`, `${HOME:+...}`, `${HOME%/}`), through another account's home (`~root/.zn/...`), through `/proc/self/cwd` or `/proc/<pid>/root`, and after a `cd` hidden in an alias defined in the same command. A default-value expansion is read both as the variable's value and as its default.

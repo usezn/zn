@@ -31,7 +31,7 @@ const { znCommand, cliName } = require('../zn-command');
 // Version of the policy rules (credential paths, zn home, secret commands,
 // command wrapping). Bump it when a rule changes; see CONTRIBUTING.md.
 const shellVars = require('../shell-vars');
-const POLICY_RULES_VERSION = '2026-11-30.7';
+const POLICY_RULES_VERSION = '2026-11-30.9';
 
 /* ------------------------------ paths ------------------------------ */
 
@@ -45,6 +45,8 @@ const APPDATA_VAR_RE = /^(?:\$\{?APPDATA\}?|\$env:APPDATA|%APPDATA%)(?=$|[\\/])/
 
 // A directory-stack entry other than the top (~1, ~+2, ~-1): zn does not know where it points.
 const DIR_STACK_RE = /(?:^|[\s=@<:,{])~[+-]?[1-9]\d*(?=$|[\\/\s,}])/;
+
+const TILDE_USER_RE = /^~[A-Za-z_][A-Za-z0-9_.-]*(?=$|[\/])/;
 
 function expandHome(p, home) {
   if (p === '~') return home;
@@ -60,6 +62,9 @@ function expandHome(p, home) {
     if (/^~\+?0(?=$|[\\/])/.test(p)) return '.' + p.replace(/^~\+?0/, '');
   }
   if (p.startsWith('~/') || p.startsWith('~\\')) return path.join(home, p.slice(2));
+  // ~root, ~user: the home folder of another account is not known here, so it is read as the user's own (~root/.zn is refused
+  // like ~/.zn). A word that begins with a digit, + or - is a directory-stack entry and is handled above.
+  if (TILDE_USER_RE.test(p)) return path.join(home, p.replace(TILDE_USER_RE, '').replace(/^[\\/]+/, ''));
   if (ZN_HOME_VAR_RE.test(p)) return path.join(home, '.zn', p.replace(ZN_HOME_VAR_RE, ''));
   if (HOME_VAR_RE.test(p)) return path.join(home, p.replace(HOME_VAR_RE, ''));
   if (APPDATA_VAR_RE.test(p)) return path.join(home, 'AppData', 'Roaming', p.replace(APPDATA_VAR_RE, '').replace(/^[\\/]+/, ''));
@@ -458,7 +463,8 @@ function protectedElsewhere(text, opts) {
 const CRED_HOME_DIRS = ['.aws', '.ssh', '.docker', '.kube', '.config/gh', '.config/gcloud', '.azure'];
 function credentialAfterCd(text, opts) {
   const bases = opts.cdBases;
-  const t = slash(text);
+  const proc = /^\/proc\/(?:self|thread-self|[0-9]+)\/cwd(?:\/+(.*))?$/.exec(slash(text));
+  const t = proc ? (proc[1] || '.') : slash(text);
   if (!bases || !bases.moved || path.isAbsolute(t) || /^[~$`%\\]/.test(t) || /^[A-Za-z]:/.test(t)) return null;
   const cwd = path.resolve(opts.cwd || process.cwd());
   const home = opts.home || os.homedir();
@@ -472,7 +478,7 @@ function credentialAfterCd(text, opts) {
     for (const d of creds.dirs) places.push(d);
   }
   for (const b of places) {
-    const c = classifyPath(path.join(b, text), opts);
+    const c = classifyPath(path.join(b, t), opts);
     if (c && c.kind === 'credential') return c;
   }
   return null;
@@ -562,7 +568,65 @@ function physicalDotDot(text, cwd) {
  * with ~, $HOME, %USERPROFILE%, $env:USERPROFILE and the credential variables
  * expanded, and case-insensitively on Windows and macOS.
  */
+/* ${NAME:-word}, ${NAME:=word}, ${NAME:+word}, ${NAME:?word}, ${NAME-word}, ${HOME%/}, ${HOME:0} ... as a path: the value the shell gives depends on
+   whether NAME is set, which zn cannot know for the shell that runs the command, so each reading is tried: the variable's value
+   (the home folder for HOME and USERPROFILE, the zn folder for ZN_HOME, the hook's own value for any other name, or nothing) and
+   the word of a default or alternative operator. A path with such an expansion is protected when any reading of it is. */
+const PARAM_EXP_RE = /\$\{([A-Za-z_][A-Za-z0-9_]*)((?:[^{}]|\$\{[^{}]*\})+)\}/;
+const PARAM_VARIANTS_MAX = 24;
+function paramVariants(p, ctx) {
+  let out = [p];
+  for (let round = 0; round < 8; round++) {
+    const next = [];
+    let changed = false;
+    for (const t of out) {
+      const m = PARAM_EXP_RE.exec(t);
+      if (!m) { next.push(t); continue; }
+      changed = true;
+      const name = m[1].toUpperCase();
+      const op = m[2];
+      const value = name === 'HOME' || name === 'USERPROFILE' ? ctx.home
+        : name === 'ZN_HOME' ? (ctx.env.ZN_HOME || path.join(ctx.home, '.zn'))
+          : String(ctx.env[m[1]] || '');
+      const alts = new Set([value]);
+      const dm = /^:?[-=+?](.*)$/s.exec(op);
+      if (dm) alts.add(dm[1]);
+      if (/^:?\+/.test(op)) alts.add('');
+      for (const a of alts) {
+        next.push(t.slice(0, m.index) + a.replace(/\$\{?HOME\}?|~(?=$|\/)/g, ctx.home) + t.slice(m.index + m[0].length));
+      }
+    }
+    out = [...new Set(next)];
+    if (out.length > PARAM_VARIANTS_MAX) out = out.slice(0, PARAM_VARIANTS_MAX);
+    if (!changed) break;
+  }
+  return out.filter((t) => t !== p);
+}
+/* /proc/self/cwd, /proc/<pid>/cwd and /proc/thread-self/cwd lead to the working folder (of the process itself or of another one,
+   which zn reads the same way); /proc/<pid>/root leads to the file system root. Returns the path with that prefix resolved. */
+const PROC_LINK_RE = /^\/proc\/(?:self|thread-self|[0-9]+)\/(cwd|root)(?=\/|$)/;
+function procResolved(text, cwd) {
+  const s = slash(text);
+  const m = PROC_LINK_RE.exec(s);
+  if (!m) return null;
+  const rest = s.slice(m[0].length);
+  return m[1] === 'cwd' ? cwd + rest : rest || '/';
+}
+
 function classifyPath(p, opts = {}) {
+  if (typeof p !== 'string' || !p) return null;
+  const direct = classifyPathOne(p, opts);
+  if (direct) return direct;
+  if (!/\$\{/.test(p)) return null;
+  const ctx = contextOf(opts);
+  for (const v of paramVariants(p, ctx)) {
+    const c = classifyPathOne(v, opts);
+    if (c) return c;
+  }
+  return null;
+}
+
+function classifyPathOne(p, opts = {}) {
   if (typeof p !== 'string' || !p) return null;
   const ctx = contextOf(opts);
   const expanded = expandEnv(expandHome(p, ctx.home), ctx.env);
@@ -573,6 +637,8 @@ function classifyPath(p, opts = {}) {
     return { kind: 'agent_config', reason: 'the path comes from $' + expanded.agentVar + ', the agent configuration location' };
   }
   expanded.text = stripStreams(expanded.text);
+  const viaProc = procResolved(expanded.text, ctx.cwd);
+  if (viaProc !== null) { const c = classifyPathOne(viaProc, opts); if (c) return c; expanded.text = viaProc; }
   // %D%.env, !D!.env, $D.env: a variable zn cannot expand right before the .env name (dotenvElsewhereOf refuses it).
   const lastName = expanded.text.split(/[\\/]/).pop();
   if (VAR_BEFORE_DOTENV_RE.test(lastName) && !ci(DOTENV_SAFE_RE).test(lastName)) return { kind: 'dotenv', reason: '.env file' };
@@ -3367,6 +3433,13 @@ function bashDenialOf(cmd, opts = {}) {
     } else if (NAME_VALUE_RE.test(text)) {
       // name=value carries a path too (dd if=.env, ENV_FILE=.env).
       text = text.slice(text.indexOf('=') + 1);
+      // The body of an alias is one word (alias w="cat ~root/.zn/vault.age"): the first piece of it that is a protected path is judged.
+      if (/^alias$/i.test(bareHead(w.head)) && /\s/.test(text) && text.length <= 4096) {
+        for (const piece of text.split(/\s+/).slice(0, 16)) {
+          const q = piece.replace(/^["'`(]+|["'`);]+$/g, '');
+          if (q && classifyWord(q, opts)) { text = q; break; }
+        }
+      }
     }
     // curl -d @.env, --json @.env, -F f=@.env, -F f=<.env: the file is sent as the body of the request.
     if (w.curl && text && !w.atFile) {
@@ -4567,6 +4640,12 @@ function cdBasesOf(readings, opts) {
       // env -C DIR, env --chdir=DIR and git -C DIR run the rest of the command in DIR, like a cd.
       let chdir = null;
       const word = words[k].text.replace(/^[({]+/, '').toLowerCase();
+      // alias w="cd ~/.aws" keeps the cd inside one word (w=cd ~/.aws): reading it as a cd means the alias, if it runs, leads there.
+      let aliasTarget = null;
+      if (/^alias$/i.test(bareHead(words[k].head))) {
+        const am = /^[A-Za-z_][A-Za-z0-9_]*=(?:cd|chdir|pushd|sl|set-location|push-location)\s+(.+)$/is.exec(words[k].text);
+        if (am) aliasTarget = am[1].split(/\s+/).find((x) => x && !x.startsWith('-')) || null;
+      }
       // popd returns to the place before the last cd or pushd of this command; without one it leads where zn cannot see.
       if (word === 'popd') {
         moved = true;
@@ -4576,7 +4655,8 @@ function cdBasesOf(readings, opts) {
         bases = [...new Set([...bases, ...back])];
         continue;
       }
-      if (!CD_CMDS.has(word)) {
+      if (aliasTarget !== null) chdir = aliasTarget;
+      else if (!CD_CMDS.has(word)) {
         const opt = words[k].text;
         if (!/^(?:env|git)$/i.test(bareHead(words[k].head)) || !/^(?:-C|--chdir(?:=.*)?)$/.test(opt)) continue;
         if (opt.startsWith('--chdir=')) chdir = opt.slice(8);
