@@ -124,3 +124,6 @@ opt-level = "z"
 lto = true
 codegen-units = 1
 panic = "abort"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"

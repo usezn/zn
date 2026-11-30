@@ -59,6 +59,9 @@ impl Embedder {
         let config_text = std::fs::read_to_string(dir.join("config.json"))?;
         let config: Config = serde_json::from_str(&config_text)?;
         let tokenizer = Tokenizer::from_file(dir.join("tokenizer.json")).map_err(E::msg)?;
+        // SAFETY: the weights file is memory-mapped read-only and the mapping
+        // lives as long as the tensors built from it. The model directory is
+        // a local install that this process does not write to while it runs.
         let vb = unsafe {
             VarBuilder::from_mmaped_safetensors(
                 &[dir.join("model.safetensors")],

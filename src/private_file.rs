@@ -551,6 +551,12 @@ mod sys {
             }
         }
 
+        /// Reads the user SID out of `token`.
+        ///
+        /// # Safety
+        ///
+        /// `token` must be a valid token handle opened with `TOKEN_QUERY` access
+        /// and must stay open for the whole call. The caller closes it.
         unsafe fn from_token(token: HANDLE) -> io::Result<Self> {
             let mut needed = 0u32;
             GetTokenInformation(token, TokenUser, null_mut(), 0, &mut needed);
@@ -1306,6 +1312,7 @@ mod tests {
             let result = create_private_file(&sub.join("zn.json"), b"x");
             fs::set_permissions(&sub, fs::Permissions::from_mode(0o700)).unwrap();
             // Running as root ignores directory permissions; otherwise it must fail.
+            // SAFETY: geteuid takes no arguments and cannot fail.
             if unsafe { libc::geteuid() } != 0 {
                 assert!(result.is_err());
             }
