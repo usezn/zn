@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- `evaluate()` in the Python package no longer raises `KeyError` or `RuntimeError` when several threads call it at once and the
+  cache fills up (2048 entries). The cache is guarded by a lock; the check itself still runs outside the lock, so threads do not
+  wait for each other.
+
 ## [1.18.0] - 2026-11-26
 
 ### Added

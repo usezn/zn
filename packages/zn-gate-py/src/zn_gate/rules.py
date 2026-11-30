@@ -18,6 +18,7 @@ import math
 import os
 import re
 import sys
+import threading
 import unicodedata
 from collections import Counter
 from dataclasses import dataclass
@@ -2947,6 +2948,7 @@ _EVAL_CACHE_MAX = 2048
 EVAL_CACHE_MAX_INPUT = 8 * 1024
 _eval_cache: Dict[Tuple[bool, str], Tuple[Any, ...]] = {}
 _eval_cache_ver = RULES_VERSION
+_eval_cache_lock = threading.Lock()
 
 
 def text_input(value: Any, what: str) -> Any:
@@ -2991,20 +2993,27 @@ def evaluate(text: Optional[str] = _NOT_GIVEN, strict: Optional[bool] = None, *,
     strict = _strict(strict)
     if not isinstance(input_text, str) or len(input_text) > EVAL_CACHE_MAX_INPUT:
         return _evaluate_uncached(input_text, strict)
-    if RULES_VERSION != _eval_cache_ver:
-        _eval_cache.clear()
-        _eval_cache_ver = RULES_VERSION
     key = (strict, input_text)
-    hit = _eval_cache.get(key)
+    # The cache is shared by threads. Reads, inserts and evictions happen under the lock; the check itself runs
+    # outside it, so threads never wait on each other's evaluation.
+    with _eval_cache_lock:
+        if RULES_VERSION != _eval_cache_ver:
+            _eval_cache.clear()
+            _eval_cache_ver = RULES_VERSION
+        hit = _eval_cache.pop(key, None)
+        if hit is not None:
+            _eval_cache[key] = hit  # most recently used entries sit last
     if hit is not None:
-        _eval_cache[key] = _eval_cache.pop(key)
         return Assessment(hit[0], hit[1], hit[2], hit[3], hit[4], hit[5], hit[6], advisory=dict(hit[7]) if hit[7] else None)
     res = _evaluate_uncached(input_text, strict)
-    _eval_cache[key] = (res.verdict, res.confidence, res.rule,
-                               res.reason, res.engine, res.rules_version, res.truncated,
-                               dict(res.advisory) if res.advisory else None)
-    if len(_eval_cache) > _EVAL_CACHE_MAX:
-        _eval_cache.pop(next(iter(_eval_cache)))
+    entry = (res.verdict, res.confidence, res.rule,
+             res.reason, res.engine, res.rules_version, res.truncated,
+             dict(res.advisory) if res.advisory else None)
+    with _eval_cache_lock:
+        _eval_cache.pop(key, None)
+        _eval_cache[key] = entry
+        if len(_eval_cache) > _EVAL_CACHE_MAX:
+            _eval_cache.pop(next(iter(_eval_cache)))
     return res
 
 
