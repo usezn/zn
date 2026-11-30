@@ -42,13 +42,34 @@ A successful request returns a JSON object. These fields are part of the respons
 
 The service may return more fields. Read only the ones you need.
 
-## 4. curl
+## 4. curl or Invoke-RestMethod
+
+Use the block for your system. Both send the same request and read the key from `ZN_API_KEY`.
+
+### macOS and Linux
 
 ```sh
 curl -sS https://api.usezn.com/v30/analyze -H "Content-Type: application/json" -H "Authorization: Bearer $ZN_API_KEY" -d '{"input": "Please summarize this page."}'
 ```
 
 This command does not retry and does not stop on an error status. Add `-i` to see the HTTP status line and headers. For the errors you may see, see [Errors you may see](#errors-you-may-see).
+
+### Windows (PowerShell 5.1 or 7)
+
+In Windows PowerShell 5.1, `curl` is an alias for `Invoke-WebRequest`, so the command above does not work there. Use `Invoke-RestMethod` instead. Set `$env:ZN_API_KEY` first in the same window, as in section 1.
+
+```powershell
+$headers = @{ Authorization = "Bearer $env:ZN_API_KEY" }
+$body = @{ input = "Please summarize this page." } | ConvertTo-Json
+Invoke-RestMethod -Uri https://api.usezn.com/v30/analyze -Method Post -Headers $headers -ContentType "application/json" -Body $body
+```
+
+To use the `curl.exe` that ships with Windows 10 and 11, put the body in a file first. Writing the file with .NET avoids the byte order mark (BOM) that some editors add:
+
+```powershell
+[System.IO.File]::WriteAllText("$PWD\body.json", '{"input": "Please summarize this page."}')
+curl.exe -sS https://api.usezn.com/v30/analyze -H "Content-Type: application/json" -H "Authorization: Bearer $env:ZN_API_KEY" --data-binary "@body.json"
+```
 
 ## 5. Python
 
