@@ -110,6 +110,8 @@ zn secret set GITHUB_TOKEN --host api.github.com
 zn hooks install claude-code     # or: codex, cursor, opencode
 ```
 
+For Claude Code, `zn hooks install claude-code` also registers the `secrets` MCP server in `~/.claude.json` (in `CLAUDE_CONFIG_DIR` when that is set). Add `--no-mcp` to install the hooks only.
+
 From now on, every file read, command output and pasted prompt goes through the
 scrubber before it reaches the model. Known values, more than 60 secret formats
 (cloud keys, tokens, private keys, connection strings) and checksummed PII are

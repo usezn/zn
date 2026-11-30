@@ -876,7 +876,11 @@ function cliHooks(spec, ctx, userFile, given) {
     // space is cut in two. Run the same split instead of trusting how zn would read the command.
     const first = String(read.command).trim().split(' ')[0];
     const abs = path.isAbsolute(first) && !(() => { try { return fs.statSync(first).isFile(); } catch (err) { return false; } })();
-    if (/['"]/.test(read.command) || abs) {
+    // Only the first word names the program: a quote in it, or a program that is not there, stops the hook. The other words
+    // are passed as they are (the project guard's shell script has quotes and no spaces on purpose). Same split as the
+    // self-check of `hooks install` (antigravity.js selfCheck).
+    const notFound = !abs && !require('./exe').findProgram(first, ctx.env || process.env);
+    if (/['"]/.test(first) || abs || notFound) {
       out.problem = 'its hook cannot start: Antigravity runs the command without a shell, split on spaces, so this one (' + String(read.command).trim() + ') is cut in the wrong place and never runs';
       out.fix = 'if the path of your home folder has a space, choose a folder with no spaces and run `ZN_HOOK_DIR=<that folder> zn hooks install antigravity` in your own terminal; otherwise ' + REINSTALL(spec.id);
       return out;

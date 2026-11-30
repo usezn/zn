@@ -178,6 +178,7 @@ async function plan(opts = {}) {
       } else if (!hooksVerb) {
         const claude = opts.claude !== undefined ? opts.claude : findProgram('claude', env);
         if (claude) {
+          if (staleMarketplace(home, env)) item.steps.push({ label: 'remove the usezn marketplace that points at another plugin tag', run: [claude, ['plugin', 'marketplace', 'remove', 'usezn']], manual: 'claude plugin marketplace remove usezn' });
           item.steps.push({ label: 'add the usezn plugin marketplace', run: [claude, ['plugin', 'marketplace', 'add', MARKETPLACE_REF]], manual: 'claude plugin marketplace add ' + MARKETPLACE_REF });
           item.steps.push({ label: 'install the zn-gate plugin', run: [claude, ['plugin', 'install', 'zn-gate@usezn']], manual: 'claude plugin install zn-gate@usezn' });
         } else {
@@ -300,6 +301,26 @@ function permissionAdvice({ prefix, env, todo, shell }) {
   return lines.join(String.fromCharCode(10)) + String.fromCharCode(10);
 }
 
+/* True when Claude Code already has the usezn marketplace from another source (an older plugin tag): adding it again then
+   fails with "source does not match". Reads Claude Code's own list; never throws. */
+function staleMarketplace(home, env) {
+  const dir = (env && env.CLAUDE_CONFIG_DIR) || (home ? path.join(home, '.claude') : null);
+  if (!dir) return false;
+  try {
+    const data = JSON.parse(fs.readFileSync(path.join(dir, 'plugins', 'known_marketplaces.json'), 'utf8'));
+    const entry = data && data.usezn;
+    if (!entry || typeof entry !== 'object') return false;
+    return !JSON.stringify(entry.source !== undefined ? entry.source : entry).includes(MARKETPLACE_REF.split('#')[1]);
+  } catch (err) {
+    return false;
+  }
+}
+
+function marketplaceMismatchAdvice(manual) {
+  return '  the usezn marketplace is already added from another source (an older plugin tag). Run these in your own terminal: '
+    + 'claude plugin marketplace remove usezn; ' + manual + '; claude plugin install zn-gate@usezn\n';
+}
+
 /**
  * guide({home, env, cwd, stdin, write, confirm, run}) -> exit code.
  * `confirm(question)` resolves true/false; it is asked only when a person runs init in a terminal.
@@ -387,7 +408,12 @@ async function guide(opts = {}) {
       }
       if (!step.run) { w(`  ${s.label}: ${s.manual}\n`); skipped++; break; }
       if (!(await ask(`  ${s.label}: run \`${s.manual}\`?`))) { w(`  skipped. You can run it later: ${s.manual}\n`); skipped++; break; }
-      if (!run(step, env)) { w(`  that did not finish. Run it yourself: ${s.manual}\n`); skipped++; break; }
+      const res = run(step, env);
+      if (!(res === true || (res && res.ok))) {
+        if (step.run && /source does not match/i.test(String(res && res.stderr || ''))) w(marketplaceMismatchAdvice(s.manual));
+        else w(`  that did not finish. Run it yourself: ${s.manual}\n`);
+        skipped++; break;
+      }
       if (step.done) w(`  ${step.done}\n`);
     }
   }
