@@ -86,12 +86,24 @@ function hooksOf(data, file) {
   return data.hooks;
 }
 
+/**
+ * A timestamped copy of `file`, or null when there is no file. A copy that already exists is never replaced: two
+ * runs in the same second would otherwise overwrite the first one, which can be the only copy of the file as it
+ * was before zn touched it. The second and later runs get -1, -2, ... after the timestamp.
+ */
 function backup(file) {
   if (!fs.existsSync(file)) return null;
   const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\..+/, '');
-  const dest = file + '.bak-zn-' + stamp;
-  fs.copyFileSync(file, dest);
-  return dest;
+  for (let n = 0; n < 1000; n++) {
+    const dest = file + '.bak-zn-' + stamp + (n === 0 ? '' : '-' + n);
+    try {
+      fs.copyFileSync(file, dest, fs.constants.COPYFILE_EXCL);
+      return dest;
+    } catch (err) {
+      if (!err || err.code !== 'EEXIST') throw err;
+    }
+  }
+  throw new Error('too many backups of ' + file + ' with the same timestamp; remove some ' + path.basename(file) + '.bak-zn-* files and try again');
 }
 
 /** Where the config really lives: an existing symlink is followed, so the link itself stays as it is. */

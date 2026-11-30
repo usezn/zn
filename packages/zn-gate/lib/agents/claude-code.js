@@ -378,13 +378,7 @@ function assertMcpFile(opts = {}) {
   if (fs.existsSync(file)) objectField(readJson(file), 'mcpServers', file);
 }
 
-function backup(file) {
-  if (!fs.existsSync(file)) return null;
-  const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\..+/, '');
-  const dest = file + '.bak-zn-' + stamp;
-  fs.copyFileSync(file, dest);
-  return dest;
-}
+const backup = cfg.backup;
 
 function stripOurs(groups) {
   if (!Array.isArray(groups)) return [];
