@@ -1,4 +1,5 @@
 use crate::config::LoopBreakerConfig;
+use dashmap::mapref::one::RefMut;
 use dashmap::DashMap;
 use sha2::{Digest, Sha256};
 use std::collections::hash_map::RandomState;
@@ -45,6 +46,9 @@ impl AgentHistory {
     }
 }
 
+#[cfg(test)]
+type TestHook = Box<dyn FnOnce(&LoopBreaker) + Send>;
+
 /// Recursive Loop Breaker Engine
 pub struct LoopBreaker {
     /// History per agent: hash of the agent key -> calls still inside the window
@@ -53,8 +57,12 @@ pub struct LoopBreaker {
     /// Random per-instance keys, so a caller cannot craft two tool calls that share a hash.
     hasher: RandomState,
     calls: AtomicU64,
-    /// Serialises admission of new agents (capacity check + insert).
+    /// Serialises admission of new agents. Every insertion of a key happens in `admit`, under this
+    /// mutex, right after the capacity check, so the map can never grow past `MAX_TRACKED_AGENTS`.
     admission: Mutex<()>,
+    /// Test-only hook run once, just before the agent lookup, to interleave a sweep and other agents.
+    #[cfg(test)]
+    before_lookup: Mutex<Option<TestHook>>,
 }
 
 impl LoopBreaker {
@@ -65,6 +73,8 @@ impl LoopBreaker {
             hasher: RandomState::new(),
             calls: AtomicU64::new(0),
             admission: Mutex::new(()),
+            #[cfg(test)]
+            before_lookup: Mutex::new(None),
         }
     }
 
@@ -89,27 +99,22 @@ impl LoopBreaker {
         if self.calls.fetch_add(1, Ordering::Relaxed) % SWEEP_EVERY_CALLS == SWEEP_EVERY_CALLS - 1 {
             self.sweep_idle(now, window);
         }
-        // Existing agents keep the lock-free path. A new agent is admitted under a mutex that covers
-        // both the capacity check and the insert, so concurrent new IDs can never exceed the cap.
-        if !self.history.contains_key(&key) {
-            let _admit = self.admission.lock().unwrap_or_else(|e| e.into_inner());
-            if !self.history.contains_key(&key) {
-                if self.history.len() >= MAX_TRACKED_AGENTS && !self.make_room(now, window) {
-                    tracing::warn!(
-                        "loop breaker: {MAX_TRACKED_AGENTS} agents are active within the window, refusing a new agent"
-                    );
-                    return Err(format!(
-                        "Recursive loop protection: more than {MAX_TRACKED_AGENTS} agents active in {}s",
-                        self.config.window_seconds
-                    ));
-                }
-                // Reserve the slot now; `last_seen` keeps a concurrent sweep from dropping it.
-                self.history.entry(key).or_default().last_seen = Some(now);
+        #[cfg(test)]
+        {
+            let hook = self.before_lookup.lock().unwrap().take();
+            if let Some(hook) = hook {
+                hook(self);
             }
         }
 
+        // An existing agent is reached through a guard that cannot create the key, and the guard keeps
+        // a concurrent sweep from removing the entry while it is used. A missing agent goes through
+        // `admit`, the only place that inserts a key.
         let max_entries = MAX_ACTIONS_PER_AGENT.max(self.config.max_repeats.saturating_add(1));
-        let mut agent_history = self.history.entry(key).or_default();
+        let mut agent_history = match self.history.get_mut(&key) {
+            Some(guard) => guard,
+            None => self.admit(key, now, window)?,
+        };
 
         // Cleanup calls that left the window
         agent_history.expire(now, window);
@@ -145,6 +150,33 @@ impl LoopBreaker {
         agent_history.last_seen = Some(now);
 
         Ok(())
+    }
+
+    /// Admit a new agent: check the capacity and insert under the admission mutex. Insertions only
+    /// happen here, so the length cannot grow between the check and the insert; sweeps only remove.
+    fn admit(
+        &self,
+        key: AgentKey,
+        now: Instant,
+        window: Duration,
+    ) -> std::result::Result<RefMut<'_, AgentKey, AgentHistory>, String> {
+        let _admit = self.admission.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(existing) = self.history.get_mut(&key) {
+            return Ok(existing);
+        }
+        if self.history.len() >= MAX_TRACKED_AGENTS && !self.make_room(now, window) {
+            tracing::warn!(
+                "loop breaker: {MAX_TRACKED_AGENTS} agents are active within the window, refusing a new agent"
+            );
+            return Err(format!(
+                "Recursive loop protection: more than {MAX_TRACKED_AGENTS} agents active in {}s",
+                self.config.window_seconds
+            ));
+        }
+        let mut slot = self.history.entry(key).or_default();
+        // `last_seen` keeps a concurrent sweep from dropping the slot before the call is recorded.
+        slot.last_seen = Some(now);
+        Ok(slot)
     }
 
     /// Drop every agent whose last action is outside the window.
@@ -240,6 +272,34 @@ mod tests {
             assert_eq!(admitted, 1, "round {round}: exactly one slot was free");
             assert_eq!(lb.history.len(), MAX_TRACKED_AGENTS, "round {round}");
         }
+    }
+
+    #[test]
+    fn expired_agent_swept_and_slot_refilled_before_the_call_is_refused_at_the_cap() {
+        let lb = breaker(true, 3);
+        assert!(lb.check_and_record("victim", "shell", "{}").is_ok());
+        for i in 0..(MAX_TRACKED_AGENTS - 1) {
+            assert!(lb
+                .check_and_record(&format!("agent-{i}"), "shell", "{}")
+                .is_ok());
+        }
+        assert_eq!(lb.history.len(), MAX_TRACKED_AGENTS);
+        let old = Instant::now()
+            .checked_sub(Duration::from_secs(120))
+            .expect("instant should support a 120 s offset");
+        age_agent(&lb, "victim", old);
+
+        // Between the call starting and its agent lookup: sweep the expired key, then let a new
+        // agent take the freed slot.
+        *lb.before_lookup.lock().unwrap() = Some(Box::new(|lb: &LoopBreaker| {
+            lb.sweep_idle(Instant::now(), Duration::from_secs(60));
+            assert_eq!(lb.history.len(), MAX_TRACKED_AGENTS - 1);
+            assert!(lb.check_and_record("newcomer", "shell", "{}").is_ok());
+        }));
+        assert!(lb.check_and_record("victim", "shell", "{}").is_err());
+        assert_eq!(lb.history.len(), MAX_TRACKED_AGENTS);
+        assert!(lb.history.contains_key(&agent_key("newcomer")));
+        assert!(!lb.history.contains_key(&agent_key("victim")));
     }
 
     #[test]
