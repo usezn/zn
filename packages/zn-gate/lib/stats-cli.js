@@ -86,9 +86,9 @@ function explainShare(out) {
   out(`Where: ${share.ENDPOINT}.\n`);
 }
 
-async function run(args, out = (s) => process.stdout.write(s), { confirm = confirmInTerminal } = {}) {
+async function run(args, out = (s) => process.stdout.write(s), { confirm = confirmInTerminal, err = (s) => process.stderr.write(s) } = {}) {
   const o = parse(args);
-  if (o.bad) { out(USAGE); return 2; }
+  if (o.bad) { err(USAGE); return 2; }
   if (o.rest[0] === 'share') {
     const sub = o.rest[1] || 'status';
     if (sub === 'on') {

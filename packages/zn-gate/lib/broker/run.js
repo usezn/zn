@@ -384,6 +384,11 @@ function spawnMasked(prep, opts) {
   }
 }
 
+// Exit status of zn run when the reader of its stdout went away: 128 + SIGPIPE, what a shell reports.
+const SIGPIPE_EXIT = 141;
+// How long a program gets after SIGTERM before it is killed (POSIX; Windows ends it at once).
+const STOP_GRACE_MS = 1000;
+
 function spawnChecked(prep, opts) {
   const stdout = opts.stdout || process.stdout;
   const stderr = opts.stderr || process.stderr;
@@ -435,25 +440,50 @@ function spawnChecked(prep, opts) {
     }
     const so = masker.stream();
     const se = masker.stream();
-    child.stdout.on('data', (d) => stdout.write(so.write(d)));
+    child.stdout.on('data', (d) => { if (!outputGone) stdout.write(so.write(d)); });
     child.stderr.on('data', (d) => stderr.write(se.write(d)));
     const onInt = () => { try { child.kill('SIGINT'); } catch (_) { /* gone */ } };
     const onTerm = () => { try { child.kill('SIGTERM'); } catch (_) { /* gone */ } };
     process.on('SIGINT', onInt);
     process.on('SIGTERM', onTerm);
+    // The reader of our stdout closed (for example `zn run -- yes | head -1`). Nothing can be delivered
+    // any more, so the program is stopped and zn run ends with 141.
+    let outputGone = false;
+    let killTimer = null;
+    let settled = false;
+    const stopForClosedOutput = () => {
+      if (outputGone) return;
+      outputGone = true;
+      try { child.kill('SIGTERM'); } catch (_) { /* gone */ }
+      killTimer = setTimeout(() => {
+        try { child.kill('SIGKILL'); } catch (_) { /* gone */ }
+        finish(SIGPIPE_EXIT);
+      }, STOP_GRACE_MS);
+    };
+    const onOutError = (err) => {
+      if (err && err.code === 'EPIPE') stopForClosedOutput();
+    };
+    if (typeof stdout.on === 'function') stdout.on('error', onOutError);
     const cleanup = () => {
       process.removeListener('SIGINT', onInt);
       process.removeListener('SIGTERM', onTerm);
+      if (typeof stdout.removeListener === 'function') stdout.removeListener('error', onOutError);
+      if (killTimer) clearTimeout(killTimer);
+    };
+    const finish = (code) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(code);
     };
     child.on('error', (err) => {
       cleanup();
       reject(err.code === 'ENOENT' ? znError('ZN_NOT_FOUND', '`' + prep.argv[0] + '` is not installed, or it is not on your PATH. Next step: check that the program is installed and on your PATH.') : err);
     });
     child.on('close', (code, signal) => {
-      cleanup();
-      stdout.write(so.end());
+      if (!outputGone) stdout.write(so.end());
       stderr.write(se.end());
-      resolve(code == null ? (signal === 'SIGINT' ? 130 : 143) : code);
+      finish(outputGone ? SIGPIPE_EXIT : (code == null ? (signal === 'SIGINT' ? 130 : 143) : code));
     });
   });
 }
