@@ -76,8 +76,12 @@ impl ManagedRuleset {
                 .chain(tool_name_words(&folded_tool))
                 .any(|w| restricted_tool_word(&w));
             // The argument text is also read with shell quoting removed (r''m, r\m, $'\x72\x6d').
-            let args_hit =
-                args_restricted(&folded_args) || args_restricted(&unquote_shell(&folded_args));
+            let args_hit = args_restricted(&folded_args)
+                || args_restricted(&unquote_shell(&folded_args))
+                || command_values(arguments).iter().any(|v| {
+                    let v = fold(v);
+                    command_position_hit(&v) || command_position_hit(&unquote_shell(&v))
+                });
             if tool_hit || args_hit {
                 return Err(format!("Restricted command detected: {}", tool_name));
             }
@@ -141,22 +145,35 @@ fn decoded_view(arguments: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Command words that are restricted as a whole word of the arguments, and as a word of a tool name (the
-/// longer ones also as a prefix of a tool-name word, see `restricted_tool_word`).
+/// Command words that are restricted as a word of a tool name (the longer ones also as a prefix of a tool-name
+/// word, see `restricted_tool_word`). In the arguments the ordinary-English ones (`COMMAND_WORDS`) only count
+/// where a command starts, see `command_position_hit`.
 const RESTRICTED_WORDS: &[&str] = &[
     "rm", "format", "mkfs", "dd", "chmod", "chown", "shutdown", "reboot", "rmdir", "rmtree",
     "rmrf", "rimraf", "deltree", "unlink", "shred", "poweroff", "halt",
 ];
 
-/// True when the argument text names a restricted command: a whole word of `RESTRICTED_WORDS`, or one of the
-/// multi-word forms `Remove-Item`, `Stop-Computer`, `find ... -delete` and `git clean -f...`.
+/// Restricted words that are also ordinary words (`halt`, `format`, `unlink`) or arguments of other commands
+/// (`npm run format`, `echo reboot required`): in the arguments they only count at command position.
+const COMMAND_WORDS: &[&str] = &[
+    "rm", "format", "dd", "chmod", "chown", "shutdown", "reboot", "rmdir", "unlink", "shred",
+    "poweroff", "halt",
+];
+
+/// Restricted words that are not ordinary words and name a deletion API or tool wherever they appear
+/// (`shutil.rmtree(...)`, `npx rimraf ...`): they match as a whole word anywhere in the arguments.
+const ANYWHERE_WORDS: &[&str] = &["mkfs", "rmtree", "rmrf", "rimraf", "deltree"];
+
+/// True when the argument text names a restricted command anywhere: a whole word of `ANYWHERE_WORDS`, or one of
+/// the multi-word forms `Remove-Item`, `Stop-Computer`, `find ... -delete` and `git clean -f...`. The other
+/// words are matched at command position by `command_position_hit`.
 fn args_restricted(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     let words: Vec<&str> = lower
         .split(|c: char| !c.is_ascii_alphanumeric())
         .filter(|w| !w.is_empty())
         .collect();
-    if words.iter().any(|w| RESTRICTED_WORDS.contains(w)) {
+    if words.iter().any(|w| ANYWHERE_WORDS.contains(w)) {
         return true;
     }
     if words
@@ -180,6 +197,242 @@ fn args_restricted(text: &str) -> bool {
         }
     }
     false
+}
+
+/// The strings of the arguments that are read as command lines: every string value of the JSON on its own (an
+/// array of strings is one value, its items joined by spaces, as a command and its arguments), or the whole
+/// text when it is not JSON.
+fn command_values(arguments: &str) -> Vec<String> {
+    fn collect(v: &serde_json::Value, out: &mut Vec<String>) {
+        match v {
+            serde_json::Value::String(s) => out.push(s.clone()),
+            serde_json::Value::Array(a) => {
+                if a.iter().all(|x| x.is_string()) {
+                    let items: Vec<&str> = a.iter().filter_map(|x| x.as_str()).collect();
+                    out.push(items.join(" "));
+                } else {
+                    a.iter().for_each(|x| collect(x, out));
+                }
+            }
+            serde_json::Value::Object(o) => o.values().for_each(|x| collect(x, out)),
+            _ => {}
+        }
+    }
+    match serde_json::from_str::<serde_json::Value>(arguments) {
+        Ok(v) => {
+            let mut out = Vec::new();
+            collect(&v, &mut out);
+            out
+        }
+        Err(_) => vec![arguments.to_string()],
+    }
+}
+
+/// Commands that run the command given in their arguments: the options that take a value, and the number of
+/// positional words to skip before the command.
+fn wrapper_spec(name: &str) -> Option<(&'static [&'static str], usize)> {
+    const NONE: &[&str] = &[];
+    Some(match name {
+        "sudo" | "doas" => (&["-u", "-g", "-h", "-p", "-c", "-r", "-t", "-d"], 0),
+        "env" => (&["-u", "-c", "-s"], 0),
+        "timeout" => (&["-s", "-k"], 1),
+        "nice" => (&["-n"], 0),
+        "ionice" => (&["-c", "-n", "-p"], 0),
+        "xargs" => (&["-i", "-n", "-p", "-l", "-s", "-d", "-e", "-a"], 0),
+        "ssh" => (
+            &[
+                "-p", "-i", "-l", "-o", "-f", "-j", "-b", "-c", "-d", "-e", "-w", "-m", "-s",
+            ],
+            1,
+        ),
+        "sh" | "bash" | "zsh" | "dash" | "ksh" | "fish" | "busybox" | "cmd" | "powershell"
+        | "pwsh" | "eval" | "exec" | "command" | "builtin" | "nohup" | "setsid" | "time"
+        | "watch" | "call" | "start" | "iex" | "invoke-expression" | "which" | "type"
+        | "whereis" | "then" | "do" | "else" | "elif" | "if" | "while" | "until" | "!" | "{"
+        | "stdbuf" => (NONE, 0),
+        _ => return None,
+    })
+}
+
+/// Commands that change the folder the next commands work in.
+fn changes_directory(name: &str) -> bool {
+    matches!(name, "cd" | "pushd" | "chdir" | "set-location" | "sl")
+}
+
+fn command_name(token: &str) -> String {
+    let t = token.trim_matches(|c| matches!(c, '\'' | '"' | '\\'));
+    let base = t.rsplit(['/', '\\']).next().unwrap_or(t);
+    for suffix in [".exe", ".cmd", ".bat", ".com"] {
+        if let Some(b) = base.strip_suffix(suffix) {
+            return b.to_string();
+        }
+    }
+    base.to_string()
+}
+
+/// The value of `name=value` where name is a shell variable name.
+fn env_assignment(token: &str) -> Option<&str> {
+    let (name, value) = token.split_once('=')?;
+    let mut chars = name.chars();
+    let first = chars.next()?;
+    if (first.is_ascii_alphabetic() || first == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+    {
+        Some(value)
+    } else {
+        None
+    }
+}
+
+fn has_command_word(text: &str) -> bool {
+    text.to_ascii_lowercase()
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|w| COMMAND_WORDS.contains(&w))
+}
+
+/// True when a restricted command word is in command position of the text: the start of the text, after `;`,
+/// `&`, `|`, `(`, `)`, a backtick or a line break, after a wrapper that runs its argument (`sudo`, `env`,
+/// `timeout 5`, `nice -n 5`, `xargs`, `find ... -exec`, `sh -c`, `bash -c`, `cmd /c`, `powershell -Command`,
+/// `ssh host`), and after `NAME=value` assignments. A restricted word that is an argument (`echo reboot
+/// required`, `npm run format`) or part of a sentence is not a command. `rm` of a path inside the project
+/// (`rm -rf ./build`) is allowed, see `rm_targets_are_inside_the_project`.
+fn command_position_hit(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    let mut cwd_changed = false;
+    // Tab, vertical tab, form feed and NEL also end a command here: a command line does not use them as
+    // plain spaces in front of a destructive word, and a tripwire reads them as a break.
+    for segment in lower.split([
+        ';', '&', '|', '(', ')', '`', '\n', '\r', '\t', '\u{0B}', '\u{0C}', '\u{85}',
+    ]) {
+        let tokens: Vec<&str> = segment.split_whitespace().collect();
+        if segment_hit(&tokens, &mut cwd_changed) {
+            return true;
+        }
+    }
+    false
+}
+
+fn segment_hit(tokens: &[&str], cwd_changed: &mut bool) -> bool {
+    let mut i = 0;
+    while i < tokens.len() {
+        let raw = tokens[i].trim_matches(|c| matches!(c, '\'' | '"'));
+        if let Some(value) = env_assignment(raw) {
+            if has_command_word(value) {
+                return true;
+            }
+            i += 1;
+            continue;
+        }
+        if raw.contains('$') {
+            // `$x`, `${x:-rm}`: the words inside are read as the command.
+            return has_command_word(raw);
+        }
+        let name = command_name(raw);
+        if name == "format-volume" || name == "format-disk" {
+            return true;
+        }
+        if COMMAND_WORDS.contains(&name.as_str()) {
+            if name == "rm" {
+                return *cwd_changed || !rm_targets_are_inside_the_project(&tokens[i + 1..]);
+            }
+            return true;
+        }
+        if matches!(name.as_str(), "systemctl" | "loginctl") {
+            // `systemctl poweroff`, `systemctl reboot`: the power verb is the first word that is not an option.
+            return tokens[i + 1..]
+                .iter()
+                .find(|t| !t.starts_with('-'))
+                .is_some_and(|t| COMMAND_WORDS.contains(t));
+        }
+        if changes_directory(&name) {
+            *cwd_changed = true;
+            return false;
+        }
+        if name == "find" {
+            match tokens[i + 1..]
+                .iter()
+                .position(|t| matches!(*t, "-exec" | "-execdir" | "-ok" | "-okdir"))
+            {
+                Some(k) => {
+                    i += k + 2;
+                    continue;
+                }
+                None => return false,
+            }
+        }
+        let Some((with_value, positional)) = wrapper_spec(&name) else {
+            return false;
+        };
+        i += 1;
+        // Options of the wrapper (and the numbers of `timeout 5`, `nice -n 5`), then its own words.
+        while i < tokens.len() {
+            let t = tokens[i].trim_matches(|c| matches!(c, '\'' | '"'));
+            if with_value.contains(&t) {
+                i += 2;
+            } else if t.starts_with('-')
+                || (t.starts_with('/') && t.len() <= 2)
+                || env_assignment(t).is_some_and(|v| !has_command_word(v))
+            {
+                i += 1;
+            } else {
+                break;
+            }
+        }
+        i += positional;
+    }
+    false
+}
+
+/// `rm` is allowed only on relative paths inside the project folder: at least one target, none of them
+/// absolute, in the home folder, a variable, a drive, a glob in its first part, `.`, `..` or `.git`, and no
+/// `--no-preserve-root`. The caller also rejects it when the text changed folder before (`cd /x; rm -rf a`).
+fn rm_targets_are_inside_the_project(args: &[&str]) -> bool {
+    let mut targets = 0;
+    let mut options_end = false;
+    for a in args {
+        let a = a.trim_matches(|c| matches!(c, '\'' | '"'));
+        if a.contains(['>', '<']) {
+            continue;
+        }
+        if !options_end && a == "--" {
+            options_end = true;
+            continue;
+        }
+        if !options_end && a.starts_with('-') {
+            if a.starts_with("--no-preserve") {
+                return false;
+            }
+            continue;
+        }
+        if !relative_project_path(a) {
+            return false;
+        }
+        targets += 1;
+    }
+    targets > 0
+}
+
+fn relative_project_path(path: &str) -> bool {
+    if path.is_empty()
+        || path.starts_with(['/', '\\', '~', '$', '%', '{', '@'])
+        || path.contains(['$', '`', '{', '}', '%'])
+        || path.as_bytes().get(1) == Some(&b':')
+    {
+        return false;
+    }
+    let parts: Vec<&str> = path
+        .split(['/', '\\'])
+        .filter(|p| !p.is_empty() && *p != ".")
+        .collect();
+    match parts.first() {
+        None => false,
+        Some(first) => {
+            *first != ".git"
+                && !first.contains(['*', '?', '['])
+                && !parts.contains(&"..")
+                && !first.starts_with('-')
+        }
+    }
 }
 
 /// Read a command line the way a POSIX shell does before it runs the command: drop single and double quotes
@@ -487,12 +740,8 @@ mod tests {
     #[test]
     fn test_restricted_word_match_in_args() {
         // Whole words block...
-        assert!(
-            ManagedRuleset::evaluate(&cfg(), "exec_command", "please run rm -rf /tmp/x").is_err()
-        );
-        assert!(
-            ManagedRuleset::evaluate(&cfg(), "exec_command", "the command is RM -rf /").is_err()
-        );
+        assert!(ManagedRuleset::evaluate(&cfg(), "exec_command", "sudo rm -rf /tmp/x").is_err());
+        assert!(ManagedRuleset::evaluate(&cfg(), "exec_command", "RM -rf /").is_err());
         assert!(ManagedRuleset::evaluate(&cfg(), "exec_command", "shutdown now").is_err());
     }
 
@@ -621,7 +870,7 @@ mod tests {
     fn fold_maps_fullwidth_and_homoglyphs() {
         assert_eq!(fold_system1("ｒｍ"), "rm");
         assert_eq!(fold_system1("drор"), "drop"); // cyrillic o
-        assert!(ManagedRuleset::evaluate(&cfg(), "exec_command", "please ｒｍ -rf /tmp").is_err());
+        assert!(ManagedRuleset::evaluate(&cfg(), "exec_command", "ｒｍ -rf /tmp").is_err());
     }
 
     fn invisible_fixture() -> serde_json::Value {
@@ -839,6 +1088,168 @@ mod tests {
             "remove the item from the list",
         ] {
             assert!(!blocked("run_command", "command", cmd), "{cmd}");
+        }
+    }
+
+    #[test]
+    fn destructive_words_are_commands_only_at_command_position() {
+        // The three inputs that used to be blocked although they run nothing destructive.
+        for cmd in [
+            "npm run format",
+            "echo reboot required",
+            "rm -rf ./build",
+            "npm run format && npm test",
+            "printf 'halt\\n'",
+            "git commit -m 'unlink the old handler'",
+            "grep -rn shutdown src/",
+            "cargo fmt && cargo test format",
+            "yarn format",
+            "FOO=bar npm run format",
+            "sudo -u deploy ls /tmp/zn-test",
+        ] {
+            assert!(!blocked("run_command", "command", cmd), "{cmd}");
+        }
+        // Prose that mentions the words, in a value that does not start with them.
+        for text in [
+            "the worker will halt when the queue is empty",
+            "calling unlink on the symlink removes only the link",
+            "a reboot is required after the update",
+            "the shutdown hook runs last",
+            "use the format option to change the output",
+            "do not chmod the folder by hand",
+        ] {
+            assert!(!blocked("read_note", "text", text), "{text}");
+        }
+        // A value of another field does not borrow the command position of the first one.
+        let args = serde_json::json!({ "command": "echo", "note": "needs a reboot" }).to_string();
+        assert!(ManagedRuleset::evaluate(&cfg(), "run_command", &args).is_ok());
+    }
+
+    #[test]
+    fn destructive_commands_are_still_blocked_at_command_position() {
+        for cmd in [
+            "reboot",
+            "halt",
+            "shutdown -h now",
+            "poweroff",
+            "systemctl poweroff",
+            "systemctl --now reboot",
+            "unlink /tmp/zn-test/a",
+            "format c:",
+            "Format-Volume -DriveLetter Z",
+            "echo ok; reboot",
+            "echo ok && shutdown -h now",
+            "echo ok || halt",
+            "echo ok | reboot",
+            "echo ok\nreboot",
+            "echo ok\treboot",
+            "(reboot)",
+            "sudo reboot",
+            "sudo -u root shutdown -h now",
+            "env FOO=1 reboot",
+            "env -u HOME halt",
+            "timeout 5 reboot",
+            "nice -n 5 shutdown now",
+            "nohup halt",
+            "xargs -n 1 unlink",
+            "find /tmp/zn-test -exec unlink {} ;",
+            "sh -c 'reboot'",
+            "bash -lc \"shutdown now\"",
+            "cmd /c format c:",
+            "powershell -Command \"Stop-Computer\"",
+            "ssh host reboot",
+            "FOO=reboot",
+            "$(which shutdown) now",
+            "x=halt; $x",
+            "/sbin/reboot",
+            "/usr/bin/chmod 777 /tmp/zn-test/a",
+            "chown -R nobody /tmp/zn-test",
+            "dd if=/dev/zero of=/tmp/zn-test/img",
+        ] {
+            assert!(blocked("run_command", "command", cmd), "{cmd}");
+        }
+        // The first word of each string value is a command, also in an argv-style array.
+        for args in [
+            serde_json::json!({ "cmd": ["reboot"] }),
+            serde_json::json!({ "cmd": ["rm", "-rf", "/"] }),
+            serde_json::json!({ "cmd": ["sudo", "shutdown", "now"] }),
+            serde_json::json!({ "a": { "b": "ls", "c": "halt" } }),
+        ] {
+            assert!(
+                ManagedRuleset::evaluate(&cfg(), "run_command", &args.to_string()).is_err(),
+                "{args}"
+            );
+        }
+        assert!(ManagedRuleset::evaluate(
+            &cfg(),
+            "run_command",
+            &serde_json::json!({ "cmd": ["echo", "reboot"] }).to_string()
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn rm_inside_the_project_is_allowed_but_protected_targets_stay_blocked() {
+        for cmd in [
+            "rm -rf ./build",
+            "rm -rf build",
+            "rm -rf ./dist ./coverage",
+            "rm -f ./target/debug/app.log",
+            "rm -rf node_modules/.cache",
+            "rm -r -f ./build",
+            "rm -rf ./build && npm run build",
+            "sudo rm -rf ./build",
+            "rm -rf ./build 2>/dev/null",
+        ] {
+            assert!(!blocked("run_command", "command", cmd), "{cmd}");
+        }
+        for cmd in [
+            "rm -rf /",
+            "rm -rf /*",
+            "rm -rf / --no-preserve-root",
+            "rm -rf --no-preserve-root ./build",
+            "rm -rf ~",
+            "rm -rf ~/",
+            "rm -rf ~/projects",
+            "rm -rf $HOME",
+            "rm -rf ${HOME}/x",
+            "rm -rf /home/example",
+            "rm -rf /etc",
+            "rm -rf /tmp/zn-test/a",
+            "rm -rf C:\\Windows",
+            "rm -rf \\\\server\\share",
+            "rm -rf ..",
+            "rm -rf ../build",
+            "rm -rf ./build/../..",
+            "rm -rf .",
+            "rm -rf ./",
+            "rm -rf ./*",
+            "rm -rf *",
+            "rm -rf .git",
+            "rm -rf ./build /etc",
+            "rm -rf",
+            "rm",
+            "rm -rf ./build; rm -rf /",
+            "echo ./build | xargs rm -rf",
+            "find . -name '*.tmp' -exec rm {} +",
+            "cd /tmp/zn-test\nrm -rf a",
+            "cd .. && rm -rf build",
+            "pushd /etc; rm -rf x",
+        ] {
+            assert!(blocked("run_command", "command", cmd), "{cmd}");
+        }
+    }
+
+    #[test]
+    fn restricted_words_of_a_deletion_api_match_anywhere() {
+        for cmd in [
+            "npx rimraf ./build",
+            "python3 -c \"import shutil; shutil.rmtree('./build')\"",
+            "node -e \"require('rimraf').sync('./x')\"",
+            "mkfs.ext4 /tmp/zn-test/img",
+            "sudo mkfs /dev/sdz",
+        ] {
+            assert!(blocked("run_command", "command", cmd), "{cmd}");
         }
     }
 
