@@ -595,3 +595,23 @@ def test_a_rule_id_in_two_tables_reports_one_type_like_the_npm_package():
     types = reach_history._types()
     assert types["secret:openai_key"] == "OPENAI_KEY"
     assert types["secret:github_token"] == "GITHUB_TOKEN"
+
+
+@pytest.mark.parametrize("before", [None, "on"])
+def test_run_does_not_leak_the_stats_switch(monkeypatch, capsys, before):
+    # run() used to set ZN_STATS=off on os.environ and never restore it.
+    seen = {}
+
+    def fake_history(max_seconds=None, env=None, **_):
+        seen["env"] = env
+        return {"tool": "zn-gate reach --history", "version": 1, "findings": []}
+
+    monkeypatch.setattr(reach_history, "history", fake_history)
+    monkeypatch.setattr(reach_history, "report", lambda h: None)
+    if before is None:
+        monkeypatch.delenv("ZN_STATS", raising=False)
+    else:
+        monkeypatch.setenv("ZN_STATS", before)
+    assert reach_history.run(["--history", "--json"]) == 0
+    assert os.environ.get("ZN_STATS") == before
+    assert seen["env"]["ZN_STATS"] == "off"

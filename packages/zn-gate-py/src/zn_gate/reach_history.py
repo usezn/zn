@@ -688,9 +688,11 @@ def run(args: List[str]) -> int:
         return usage("only --history is in the Python package: run npx -y zn-gate reach for the rest")
     if target is not None or remember or fail_on != "none" or fmt == "sarif":
         return usage("--history reads your home folder: it takes only --json and --max-seconds")
-    os.environ["ZN_STATS"] = "off"
+    # The switch goes into this call's environment only. Setting os.environ here
+    # would leak into the caller's process and drop its usage counts.
+    stats_env = dict(os.environ, ZN_STATS="off")
     try:
-        h = history(max_seconds=max_seconds)
+        h = history(env=stats_env, max_seconds=max_seconds)
     except Exception as err:  # noqa: BLE001
         sys.stderr.write("zn-gate reach: could not finish: " + str(err)[:300] + "\n")
         return 2

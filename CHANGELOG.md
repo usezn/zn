@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- `zn-gate reach --history` in the Python package no longer leaves `ZN_STATS=off` set in the calling process after it runs, so a program that calls it keeps its usage counts.
+
 ## [1.18.0] - 2026-11-26
 
 ### Added
