@@ -30,9 +30,10 @@ def test_analyze_empty_text_is_a_usage_error():
         [sys.executable, "-m", "zn_gate.cli", "analyze", ""],
         capture_output=True, text=True, env=_env(), timeout=60,
     )
-    assert proc.returncode == 2, proc.stdout
+    # Exit 1 as in the npm package (exit 2 means a blocked text).
+    assert proc.returncode == 1, proc.stdout
     assert proc.stdout == ""
-    assert "usage:" in proc.stderr
+    assert "Please provide text to analyze" in proc.stderr
 
 
 def test_removed_record_in_three_record_ledger_fails_verify_cli(tmp_path, monkeypatch, capsys):

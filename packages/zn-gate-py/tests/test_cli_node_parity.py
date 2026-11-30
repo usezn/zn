@@ -53,3 +53,9 @@ def test_unknown_command_exits_1_with_the_same_message():
     assert node.returncode == py.returncode == 1
     assert node.stderr == py.stderr
     assert "Unknown command: bogus" in py.stderr
+
+
+def test_analyze_without_text_exits_1_in_both(tmp_path):
+    node, py = _node("analyze"), _py("analyze")
+    assert node.returncode == py.returncode == 1
+    assert "Error" in py.stderr

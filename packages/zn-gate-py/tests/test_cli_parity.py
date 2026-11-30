@@ -43,6 +43,9 @@ def test_scan_missing_path_exits_1(monkeypatch, tmp_path, capsys):
     assert _run(monkeypatch, "scan", str(tmp_path / "nope")) == 1
 
 
+def test_analyze_without_text_exits_1(monkeypatch, capsys):
+    assert _run(monkeypatch, "analyze") == 1
+    assert "Please provide text to analyze" in capsys.readouterr().err
 @pytest.mark.parametrize("flag", ["-v", "-V"])
 def test_short_version_flags_match_npm(monkeypatch, capsys, flag):
     with pytest.raises(SystemExit) as exc:

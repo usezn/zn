@@ -1184,7 +1184,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     # analyze command
     analyze_parser = subparsers.add_parser("analyze", allow_abbrev=False, help="Inspect a prompt (local; cloud only with ZN_CLOUD=1 + key, redacted)")
-    analyze_parser.add_argument("text", help="Prompt or message to analyze")
+    analyze_parser.add_argument("text", nargs="?", help="Prompt or message to analyze")
     analyze_parser.add_argument("--key", help="API key for zn Cloud Gate")
     analyze_parser.add_argument("--stage", default="v30", help="Cloud gate stage (default: v30)")
     analyze_parser.add_argument("--url", help="Custom API endpoint URL")
@@ -1277,7 +1277,9 @@ def main() -> int:
         return cmd_test(args)
     elif args.command == "analyze":
         if not args.text:
-            parser.error("analyze needs the text to inspect: zn-gate analyze \"<text>\"")
+            # Exit 1, as in the npm package: exit 2 is reserved for a blocked text in scripts.
+            print("Error: Please provide text to analyze: zn-gate analyze \"<text>\"", file=sys.stderr)
+            return 1
         return cmd_analyze(args)
     elif args.command == "scan":
         return cmd_scan(args)
