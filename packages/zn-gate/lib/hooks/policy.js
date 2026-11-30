@@ -21,6 +21,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { outsideRel } = require('../path-outside');
 const dotenv = require('../broker/dotenv');
 const { hookStopAssignedIn, preloadAssignedIn, obscureLoaderKeyIn, loaderNameMentionedIn, shellDotenvWrite, OPAQUE_WRITE, PRELOAD_WRITE_NAMES } = require('../loader-env');
 const markers = require('../broker/markers');
@@ -30,7 +31,7 @@ const { znCommand, cliName } = require('../zn-command');
 // Version of the policy rules (credential paths, zn home, secret commands,
 // command wrapping). Bump it when a rule changes; see CONTRIBUTING.md.
 const shellVars = require('../shell-vars');
-const POLICY_RULES_VERSION = '2026-11-27.10';
+const POLICY_RULES_VERSION = '2026-11-30.2';
 
 /* ------------------------------ paths ------------------------------ */
 
@@ -2294,7 +2295,7 @@ function vaultFolder(opts) {
   const same = (a, b) => keyOf(slash(a)).replace(/\/+$/, '') === keyOf(slash(b)).replace(/\/+$/, '');
   if (same(zh, path.parse(zh).root) || same(zh, home)) return '~/.zn';
   const rel = path.relative(home, zh);
-  const shown = rel && !rel.startsWith('..') && !path.isAbsolute(rel) ? '~/' + rel.split(path.sep).join('/') : slash(zh);
+  const shown = rel && !outsideRel(rel) ? '~/' + rel.split(path.sep).join('/') : slash(zh);
   return shown + ' (set by ZN_HOME; ~/.zn is protected too)';
 }
 function vaultMessage(opts = {}) {
@@ -4601,7 +4602,7 @@ function dotenvElsewhereOf(text, opts, kind = 'dotenv') {
     if (deny) {
       // The folder as the user would type it: relative below the current folder, absolute above it.
       const rel = path.relative(cwd, dir);
-      const where = slash(rel && !rel.startsWith('..') && !path.isAbsolute(rel) ? rel : dir);
+      const where = slash(rel && !outsideRel(rel) ? rel : dir);
       return 'zn: this command changes to ' + where + ' first. ' + deny.replace(/^zn: /, '');
     }
   }
