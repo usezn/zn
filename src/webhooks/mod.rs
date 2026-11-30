@@ -71,34 +71,29 @@ fn send_success_message(url: &str) -> String {
 /// Most bytes read from the network from the reply of a failing webhook.
 const LOG_BODY_READ_LIMIT: usize = 64 * 1024;
 
-/// What is logged about the reply of a failing webhook, without any of its
-/// text: how many bytes were read (at most `LOG_BODY_READ_LIMIT`) and the
-/// first 8 hex characters of their SHA-256. The reply comes from a remote
-/// server and can echo the configured URL in any encoding, so none of it is
-/// logged.
+/// What is logged about the reply of a failing webhook: only how many bytes
+/// were read, at most `LOG_BODY_READ_LIMIT`. Nothing derived from the content
+/// is kept, not even a digest: the reply comes from a remote server and can
+/// echo a configured secret in a predictable body, so a fingerprint of it
+/// would let a log reader guess the secret.
 struct BodySummary {
-    hasher: sha2::Sha256,
     len: usize,
     capped: bool,
 }
 
 impl BodySummary {
     fn new() -> Self {
-        use sha2::Digest;
         Self {
-            hasher: sha2::Sha256::new(),
             len: 0,
             capped: false,
         }
     }
 
-    /// Adds a chunk; returns true once the read limit is reached.
+    /// Counts a chunk; returns true once the read limit is reached.
     fn update(&mut self, chunk: &[u8]) -> bool {
-        use sha2::Digest;
         let take = LOG_BODY_READ_LIMIT
             .saturating_sub(self.len)
             .min(chunk.len());
-        self.hasher.update(&chunk[..take]);
         self.len += take;
         if self.len >= LOG_BODY_READ_LIMIT {
             self.capped = true;
@@ -106,16 +101,10 @@ impl BodySummary {
         self.capped
     }
 
-    /// `N bytes, sha256 xxxxxxxx` (`at least N bytes` when the read stopped at the limit).
+    /// `N bytes` (`at least N bytes` when the read stopped at the limit).
     fn describe(self) -> String {
-        use sha2::Digest;
-        let digest = self.hasher.finalize();
         let at_least = if self.capped { "at least " } else { "" };
-        format!(
-            "{at_least}{} bytes, sha256 {}",
-            self.len,
-            hex::encode(&digest[..4])
-        )
+        format!("{at_least}{} bytes", self.len)
     }
 }
 
@@ -426,7 +415,7 @@ mod tests {
         let msgs = [
             send_failure_message(url, &err),
             send_success_message(url),
-            non_success_message(url, 500, "4 bytes, sha256 00000000"),
+            non_success_message(url, 500, "4 bytes"),
         ];
         for m in &msgs {
             assert!(
@@ -752,13 +741,10 @@ mod tests {
     }
 
     #[test]
-    fn body_summary_has_length_and_short_hash_only() {
+    fn body_summary_has_only_the_length() {
         let mut s = BodySummary::new();
         assert!(!s.update(b"nope"));
-        let out = s.describe();
-        assert!(out.starts_with("4 bytes, sha256 "), "{out}");
-        assert_eq!(out.len(), "4 bytes, sha256 ".len() + 8, "{out}");
-        assert!(!out.contains("nope"), "{out}");
+        assert_eq!(s.describe(), "4 bytes");
     }
 
     #[test]
@@ -768,16 +754,22 @@ mod tests {
         assert!(!s.update(&chunk));
         assert!(s.update(&chunk));
         assert_eq!(s.len, LOG_BODY_READ_LIMIT);
-        assert!(s.describe().starts_with("at least 65536 bytes, sha256 "));
+        assert_eq!(s.describe(), "at least 65536 bytes");
     }
 
+    /// Two replies of the same length log the same line, whatever they contain.
     #[test]
-    fn body_summary_differs_for_different_bodies() {
+    fn non_success_message_is_independent_of_the_body_content() {
+        let url = "https://hooks.example.com/services/fake-webhook-token";
         let mut a = BodySummary::new();
-        a.update(b"one");
+        a.update(b"secret-echo-A");
         let mut b = BodySummary::new();
-        b.update(b"two");
-        assert_ne!(a.describe(), b.describe());
+        b.update(b"other-body-B!");
+        let msg_a = non_success_message(url, 500, &a.describe());
+        let msg_b = non_success_message(url, 500, &b.describe());
+        assert_eq!(msg_a, msg_b);
+        assert!(!msg_a.contains("sha256"), "{msg_a}");
+        assert!(!msg_a.contains("secret"), "{msg_a}");
     }
 
     #[tokio::test]
@@ -861,12 +853,10 @@ mod tests {
         assert!(!logs.contains("services"), "{logs}");
         assert!(!logs.contains("%2F"), "{logs}");
         assert!(!logs.contains("bad"), "{logs}");
+        assert!(!logs.contains("sha256"), "{logs}");
         assert!(logs.len() < 300, "log line too long: {}", logs.len());
         // The read stopped at the 64 KiB bound.
-        assert!(
-            logs.contains("(reply: at least 65536 bytes, sha256 "),
-            "{logs}"
-        );
+        assert!(logs.contains("(reply: at least 65536 bytes)"), "{logs}");
     }
 
     /// The configured URL never reaches the log of a failing webhook, whatever
