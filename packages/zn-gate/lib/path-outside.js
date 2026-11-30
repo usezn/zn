@@ -4,8 +4,8 @@
  * Windows). A file or folder whose name merely begins with two dots ("..cache", "..foo/bar") is inside. */
 const path = require('path');
 
-function outsideRel(rel) {
-  return rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel);
+function outsideRel(rel, p = path) {
+  return rel === '..' || rel.startsWith('..' + p.sep) || p.isAbsolute(rel);
 }
 
 module.exports = { outsideRel };

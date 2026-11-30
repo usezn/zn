@@ -1416,24 +1416,25 @@ function walk(root, deadline, maxEntries, noPrune) {
   return { files, extDirs, unchecked, truncated, entries, skippedDirs };
 }
 
-function homeFiles(home, env) {
-  const xdg = env.XDG_CONFIG_HOME ? path.resolve(env.XDG_CONFIG_HOME) : path.join(home, '.config');
-  const codexHome = env.CODEX_HOME ? path.resolve(env.CODEX_HOME) : path.join(home, '.codex');
+function homeFiles(home, env, p = path) {
+  const xdg = env.XDG_CONFIG_HOME ? p.resolve(env.XDG_CONFIG_HOME) : p.join(home, '.config');
+  const codexHome = env.CODEX_HOME ? p.resolve(env.CODEX_HOME) : p.join(home, '.codex');
   const list = [
-    [path.join(home, '.claude', 'settings.json'), 'claude-settings', 'claude'],
-    [path.join(home, '.claude.json'), 'claude-user-json', 'claude'],
-    [path.join(codexHome, 'config.toml'), 'codex-toml', 'codex'],
-    [path.join(codexHome, 'hooks.json'), 'hooks-json', 'codex'],
-    [path.join(home, '.cursor', 'mcp.json'), 'mcp-json', 'cursor'],
-    [path.join(home, '.cursor', 'hooks.json'), 'hooks-json', 'cursor'],
-    [path.join(home, '.aws', 'amazonq', 'mcp.json'), 'mcp-json', 'amazonq'],
-    [path.join(xdg, 'opencode', 'opencode.json'), 'opencode-json', 'opencode'],
-    [path.join(xdg, 'opencode', 'opencode.jsonc'), 'opencode-json', 'opencode'],
-    [path.join(home, '.gemini', 'settings.json'), 'gemini-settings', 'gemini'],
+    [p.join(home, '.claude', 'settings.json'), 'claude-settings', 'claude'],
+    [p.join(home, '.claude.json'), 'claude-user-json', 'claude'],
+    [p.join(codexHome, 'config.toml'), 'codex-toml', 'codex'],
+    [p.join(codexHome, 'hooks.json'), 'hooks-json', 'codex'],
+    [p.join(home, '.cursor', 'mcp.json'), 'mcp-json', 'cursor'],
+    [p.join(home, '.cursor', 'hooks.json'), 'hooks-json', 'cursor'],
+    [p.join(home, '.aws', 'amazonq', 'mcp.json'), 'mcp-json', 'amazonq'],
+    [p.join(xdg, 'opencode', 'opencode.json'), 'opencode-json', 'opencode'],
+    [p.join(xdg, 'opencode', 'opencode.jsonc'), 'opencode-json', 'opencode'],
+    [p.join(home, '.gemini', 'settings.json'), 'gemini-settings', 'gemini'],
   ];
   return list.map(([abs, kind, agent]) => {
-    const rel = path.relative(home, abs).split(path.sep).join('/');
-    const display = outsideRel(rel) ? abs.split(path.sep).join('/') : '~/' + rel;
+    const native = p.relative(home, abs);
+    const rel = native.split(p.sep).join('/');
+    const display = outsideRel(native, p) ? abs.split(p.sep).join('/') : '~/' + rel;
     return { abs, rel, display, kind, agent, readers: [agent], scope: 'home' };
   });
 }
@@ -2124,4 +2125,4 @@ function auditFileAt(opts) {
   return result;
 }
 
-module.exports = { audit, auditFileAt, classify, redact, AGENTS, AGENT_PLACES, _internal: { globMatcher, hookCommands, isOurHook, isOurMcp, gitIgnored, readBounded, grantsWrite, withoutTrailingEquals, OUR_HOOKS, SAFE_ABS, znGateFile } };
+module.exports = { audit, auditFileAt, classify, redact, AGENTS, AGENT_PLACES, _internal: { globMatcher, hookCommands, isOurHook, isOurMcp, gitIgnored, homeFiles, readBounded, grantsWrite, withoutTrailingEquals, OUR_HOOKS, SAFE_ABS, znGateFile } };

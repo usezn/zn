@@ -38,3 +38,20 @@ test('audit follows a linked agent folder that points at a ..shared folder insid
   assert.ok(!r.findings.some((f) => f.id === 'ZNA020'), seen);
   assert.ok(r.findings.some((f) => f.file && f.file.startsWith('.claude/agents/')), 'linked folder was not read: ' + seen);
 });
+
+test('outsideRel with Windows path rules: a sibling folder and another drive are outside', () => {
+  const w = path.win32;
+  assert.equal(outsideRel(w.relative('C:\\Users\\u', 'C:\\Users\\cfg\\codex'), w), true);
+  assert.equal(outsideRel(w.relative('C:\\Users\\u', 'D:\\cfg'), w), true);
+  assert.equal(outsideRel(w.relative('C:\\Users\\u', 'C:\\Users\\u\\..cache\\x'), w), false);
+});
+
+test('home config files outside the home folder show their absolute path on Windows too', () => {
+  const { homeFiles } = require('../lib/audit')._internal;
+  const w = path.win32;
+  const list = homeFiles('C:\\Users\\u', { CODEX_HOME: 'C:\\Users\\cfg\\codex' }, w);
+  const toml = list.find((r) => r.kind === 'codex-toml');
+  assert.equal(toml.display, 'C:/Users/cfg/codex/config.toml');
+  const inside = list.find((r) => r.kind === 'claude-settings');
+  assert.equal(inside.display, '~/.claude/settings.json');
+});
