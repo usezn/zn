@@ -216,6 +216,12 @@ pub struct AlertPayload {
     pub details: Option<String>,
 }
 
+/// Resolves once `shutdown` is true (or its sender is gone). The borrow of the value ends here, so the future that
+/// awaits this stays `Send`.
+async fn shutdown_requested(shutdown: &mut tokio::sync::watch::Receiver<bool>) {
+    let _ = shutdown.wait_for(|stop| *stop).await;
+}
+
 /// Webhook manager for sending alerts
 pub struct WebhookManager {
     configs: Vec<WebhookConfig>,
@@ -258,25 +264,58 @@ impl WebhookManager {
         info!("Starting webhook dispatcher");
 
         while let Some(alert) = rx.recv().await {
-            for config in &self.configs {
-                if !config.enabled {
-                    continue;
-                }
+            self.dispatch(&alert).await;
+        }
+    }
 
-                // Check filters
-                if !config.event_filter.is_empty() && !config.event_filter.contains(&alert.event) {
-                    continue;
-                }
+    /// Like `run`, but when `shutdown` turns true the alerts already queued are sent (for at most `grace`) and the
+    /// loop ends, so a stop does not lose the alert of a call that was denied just before it.
+    pub async fn run_until(
+        self,
+        mut rx: mpsc::Receiver<AlertPayload>,
+        mut shutdown: tokio::sync::watch::Receiver<bool>,
+        grace: std::time::Duration,
+    ) {
+        info!("Starting webhook dispatcher");
 
-                if !config.status_filter.is_empty() && !config.status_filter.contains(&alert.status)
-                {
-                    continue;
-                }
+        loop {
+            tokio::select! {
+                next = rx.recv() => match next {
+                    Some(alert) => self.dispatch(&alert).await,
+                    None => return,
+                },
+                _ = shutdown_requested(&mut shutdown) => break,
+            }
+        }
+        let drain = async {
+            while let Ok(alert) = rx.try_recv() {
+                self.dispatch(&alert).await;
+            }
+        };
+        if tokio::time::timeout(grace, drain).await.is_err() {
+            warn!("Webhook dispatcher stopped before every queued alert was sent");
+        }
+    }
 
-                // Send webhook
-                if let Err(e) = self.send_webhook(config, &alert).await {
-                    error!("{}", send_failure_message(&config.url, &e));
-                }
+    /// Send one alert to every webhook whose filters accept it.
+    async fn dispatch(&self, alert: &AlertPayload) {
+        for config in &self.configs {
+            if !config.enabled {
+                continue;
+            }
+
+            // Check filters
+            if !config.event_filter.is_empty() && !config.event_filter.contains(&alert.event) {
+                continue;
+            }
+
+            if !config.status_filter.is_empty() && !config.status_filter.contains(&alert.status) {
+                continue;
+            }
+
+            // Send webhook
+            if let Err(e) = self.send_webhook(config, alert).await {
+                error!("{}", send_failure_message(&config.url, &e));
             }
         }
     }
@@ -511,6 +550,47 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn queued_alerts_are_sent_when_shutdown_is_signalled() {
+        let (url, bodies) = spawn_server("200 OK").await;
+        let (manager, rx) = WebhookManager::new(vec![cfg(&url, WebhookType::Generic)]);
+        let tx = manager.sender();
+        // Queue the alerts first, then stop at once: the dispatcher must still send them.
+        for _ in 0..3 {
+            tx.send(alert("DENIED")).await.unwrap();
+        }
+        let (stop_tx, stop_rx) = tokio::sync::watch::channel(true);
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            manager.run_until(rx, stop_rx, std::time::Duration::from_secs(3)),
+        )
+        .await
+        .expect("the dispatcher should stop on its own");
+        drop(stop_tx);
+        assert_eq!(bodies.lock().unwrap().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn shutdown_gives_up_on_a_slow_endpoint_after_the_grace_time() {
+        // A server that accepts and never answers.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/hook", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((sock, _)) = listener.accept().await {
+                held.push(sock);
+            }
+        });
+        let (manager, rx) = WebhookManager::new(vec![cfg(&url, WebhookType::Generic)]);
+        manager.sender().send(alert("DENIED")).await.unwrap();
+        let (_stop_tx, stop_rx) = tokio::sync::watch::channel(true);
+        let start = std::time::Instant::now();
+        manager
+            .run_until(rx, stop_rx, std::time::Duration::from_millis(300))
+            .await;
+        assert!(start.elapsed() < std::time::Duration::from_secs(3));
+    }
 
     fn alert(status: &str) -> AlertPayload {
         AlertPayload {

@@ -562,9 +562,15 @@ async fn start_proxy(args: Args) -> Result<()> {
     // Spawn Webhook Dispatcher
     let (webhook_manager, webhook_rx) = WebhookManager::new(zn_config.webhooks.clone());
     let webhook_tx = webhook_manager.sender();
-    tokio::spawn(async move {
-        webhook_manager.run(webhook_rx).await;
-    });
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let webhook_task = {
+        let stop = shutdown_rx.clone();
+        tokio::spawn(async move {
+            webhook_manager
+                .run_until(webhook_rx, stop, SHUTDOWN_GRACE)
+                .await;
+        })
+    };
 
     // Generate MCP WS Token if missing. A generated token is written to a
     // private file next to the audit database, never printed.
@@ -698,9 +704,12 @@ async fn start_proxy(args: Args) -> Result<()> {
     // Spawn SIEM Exporter
     let siem_exporter = SiemExporter::new(state.config.siem.clone());
     let siem_rx = tx.subscribe();
-    tokio::spawn(async move {
-        siem_exporter.run(siem_rx).await;
-    });
+    let siem_task = {
+        let stop = shutdown_rx.clone();
+        tokio::spawn(async move {
+            siem_exporter.run_until(siem_rx, stop, SHUTDOWN_GRACE).await;
+        })
+    };
 
     // Spawn Management API
     let port = state.config.server.port;
@@ -720,7 +729,7 @@ async fn start_proxy(args: Args) -> Result<()> {
         .await
         .map_err(|e| bind_error(&addr, port, &e))?;
 
-    tokio::spawn(async move {
+    let api_task = tokio::spawn(async move {
         let allowed_origins = api_state.config.security.allowed_origins.clone();
         let cors = build_cors_layer(&allowed_origins);
         let serve_limits = zn::http_limits::ServeLimits::from_server(&api_state.config.server);
@@ -790,14 +799,20 @@ async fn start_proxy(args: Args) -> Result<()> {
     let mut stdout = io::stdout();
     let mut reader = BufReader::new(stdin);
 
+    // SIGTERM or Ctrl-C ends the loop the same way end of input does.
+    let signal = wait_for_stop_signal();
+    tokio::pin!(signal);
+
     // A line is read with a size limit: one without a newline cannot make the gateway buffer forever.
     loop {
-        let response = match zn::bounded_line::read_line_bounded(
-            &mut reader,
-            zn::bounded_line::MAX_STDIN_LINE_BYTES,
-        )
-        .await?
-        {
+        let next = tokio::select! {
+            line = zn::bounded_line::read_line_bounded(
+                &mut reader,
+                zn::bounded_line::MAX_STDIN_LINE_BYTES,
+            ) => line?,
+            _ = &mut signal => break,
+        };
+        let response = match next {
             zn::bounded_line::BoundedLine::Eof => break,
             zn::bounded_line::BoundedLine::TooLong => Some(
                 r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Request too large"}}"#
@@ -814,7 +829,50 @@ async fn start_proxy(args: Args) -> Result<()> {
         }
     }
 
+    // Stop accepting, let queued webhook alerts and the SIEM batch go out (bounded), then return so the tracing
+    // guard flushes the last spans.
+    api_task.abort();
+    let _ = shutdown_tx.send(true);
+    finish_background(vec![webhook_task, siem_task], SHUTDOWN_GRACE).await;
+
     Ok(())
+}
+
+/// Longest the gateway waits at shutdown for queued alerts, SIEM events and spans to be sent.
+const SHUTDOWN_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Wait for the background tasks to finish, for at most `deadline` in all; a task still running then is left.
+async fn finish_background(tasks: Vec<tokio::task::JoinHandle<()>>, deadline: std::time::Duration) {
+    let all = async {
+        for task in tasks {
+            let _ = task.await;
+        }
+    };
+    // The tasks each stop within the same grace, so a little slack covers their own cut-off.
+    let _ = tokio::time::timeout(deadline + std::time::Duration::from_secs(1), all).await;
+}
+
+/// Resolves on SIGTERM or SIGINT (Ctrl-C).
+async fn wait_for_stop_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        match signal(SignalKind::terminate()) {
+            Ok(mut term) => {
+                tokio::select! {
+                    _ = term.recv() => {}
+                    _ = tokio::signal::ctrl_c() => {}
+                }
+            }
+            Err(_) => {
+                let _ = tokio::signal::ctrl_c().await;
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
 }
 
 /// Analyze text for security risks using the full engine pipeline

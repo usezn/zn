@@ -299,6 +299,12 @@ async fn pump(
     }
 }
 
+/// Resolves once `shutdown` is true (or its sender is gone). The borrow of the value ends here, so the future that
+/// awaits this stays `Send`.
+async fn shutdown_requested(shutdown: &mut tokio::sync::watch::Receiver<bool>) {
+    let _ = shutdown.wait_for(|stop| *stop).await;
+}
+
 pub struct SiemExporter {
     config: SiemConfig,
     client: Client,
@@ -326,7 +332,19 @@ impl SiemExporter {
     }
 
     /// Run the exporter loop
-    pub async fn run(mut self, rx: broadcast::Receiver<AuditEntry>) {
+    pub async fn run(self, rx: broadcast::Receiver<AuditEntry>) {
+        let (_keep, never) = tokio::sync::watch::channel(false);
+        self.run_until(rx, never, Duration::ZERO).await;
+    }
+
+    /// Run the exporter loop until `shutdown` turns true, then send what is queued and buffered, spending at most
+    /// `grace` on it, so a stop does not lose the last events.
+    pub async fn run_until(
+        mut self,
+        rx: broadcast::Receiver<AuditEntry>,
+        mut shutdown: tokio::sync::watch::Receiver<bool>,
+        grace: Duration,
+    ) {
         let endpoint = match &self.config.endpoint {
             Some(e) => e.clone(),
             None => {
@@ -352,6 +370,21 @@ impl SiemExporter {
         loop {
             let flush;
             tokio::select! {
+                _ = shutdown_requested(&mut shutdown) => {
+                    let finish = async {
+                        while let Ok(entry) = queue_rx.try_recv() {
+                            queued_bytes.fetch_sub(approx_size(&entry), Ordering::SeqCst);
+                            batch.push(entry);
+                        }
+                        if !batch.is_empty() {
+                            self.send_batch(&endpoint, &mut batch).await;
+                        }
+                    };
+                    if tokio::time::timeout(grace, finish).await.is_err() {
+                        warn!("SIEM exporter stopped before every event was sent");
+                    }
+                    return;
+                }
                 next = queue_rx.recv() => {
                     match next {
                         Some(entry) => {
@@ -798,6 +831,31 @@ mod tests {
             }
         });
         (format!("http://127.0.0.1:{port}/"), hits)
+    }
+
+    #[tokio::test]
+    async fn buffered_events_are_sent_when_shutdown_is_signalled() {
+        let (endpoint, hits) = counting_server(200).await;
+        let (tx, rx) = broadcast::channel::<AuditEntry>(512);
+        // A big batch size and a flush interval of seconds: only the shutdown can send these.
+        let exporter = SiemExporter::with_timeouts(
+            config(Some(&endpoint), 100),
+            Duration::from_millis(500),
+            Duration::from_millis(800),
+        );
+        let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+        let task = tokio::spawn(exporter.run_until(rx, stop_rx, Duration::from_secs(3)));
+        for i in 0..3 {
+            tx.send(entry(&format!("e{i}"), None)).unwrap();
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(hits.load(Ordering::SeqCst), 0, "nothing should be sent yet");
+        stop_tx.send(true).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), task)
+            .await
+            .expect("the exporter should stop")
+            .unwrap();
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]
