@@ -13,6 +13,7 @@
 const DEVICE_NAMES = String.raw`(?:(?:PhysicalDrive|Harddisk|CdRom|Tape|COM|LPT)\d+|Volume\{|(?:GLOBALROOT|pipe|mailslot|CON|PRN|AUX|NUL)(?=[\\/]|$))`;
 const DEVICE_RE = new RegExp(String.raw`^(?:[\\/]{1,2}\?|[\\/]{2}\.|[\\/]{1,2}\.(?=[\\/]` + DEVICE_NAMES + String.raw`))[\\/]`, 'i');
 const DEVICE_DRIVE_RE = /^(?:[\\/]{1,2}\?|[\\/]{2}\.)[\\/](?:UNC[\\/](?:localhost|127\.0\.0\.1)[\\/]([A-Za-z])\$|([A-Za-z]:))(?=[\\/]|$)/i;
+const PLAIN_DEVICE_RE = /^[\\/]{2}[?.][\\/](?:CON|PRN|AUX|NUL)$/i;
 const ADMIN_SHARE_RE = /^[\\/]{1,2}(?:localhost|127\.0\.0\.1)[\\/]([A-Za-z])\$(?=[\\/]|$)/i;
 const DOUBLE_LETTER_RE = /^[\\/]{2}([A-Za-z])(?=[\\/]|$)/;
 const MOUNT_RE = /^[\\/](?:cygdrive|mnt)[\\/]([A-Za-z])(?=[\\/]|$)/i;
@@ -27,7 +28,8 @@ function normalizeWin32Spelling(text) {
   if (typeof text !== 'string' || !text) return { text, unresolved: false };
   if (DEVICE_RE.test(text)) {
     const m = DEVICE_DRIVE_RE.exec(text);
-    if (!m) return { text, unresolved: true };
+    // The console and null devices (\\.\NUL) hold no data and name no volume: not a path to refuse.
+    if (!m) return { text, unresolved: !PLAIN_DEVICE_RE.test(text) };
     const letter = m[1] ? m[1] + ':' : m[2];
     return withRoot(letter, text.slice(m[0].length));
   }

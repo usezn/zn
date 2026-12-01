@@ -19,6 +19,7 @@ _DEVICE_DRIVE_RE = re.compile(
     r"^(?:[\\/]{1,2}\?|[\\/]{2}\.)[\\/](?:UNC[\\/](?:localhost|127\.0\.0\.1)[\\/]([A-Za-z])\$|([A-Za-z]:))(?=[\\/]|$)",
     re.IGNORECASE,
 )
+_PLAIN_DEVICE_RE = re.compile(r"^[\\/]{2}[?.][\\/](?:CON|PRN|AUX|NUL)\Z", re.IGNORECASE)
 _ADMIN_SHARE_RE = re.compile(r"^[\\/]{1,2}(?:localhost|127\.0\.0\.1)[\\/]([A-Za-z])\$(?=[\\/]|$)", re.IGNORECASE)
 _DOUBLE_LETTER_RE = re.compile(r"^[\\/]{2}([A-Za-z])(?=[\\/]|$)")
 _MOUNT_RE = re.compile(r"^[\\/](?:cygdrive|mnt)[\\/]([A-Za-z])(?=[\\/]|$)", re.IGNORECASE)
@@ -33,7 +34,8 @@ def normalize_win32_spelling(text: str) -> Tuple[str, bool]:
     if _DEVICE_RE.match(text):
         m = _DEVICE_DRIVE_RE.match(text)
         if not m:
-            return text, True
+            # The console and null devices (\\.\NUL) hold no data and name no volume: not a path to refuse.
+            return text, _PLAIN_DEVICE_RE.match(text) is None
         letter = (m.group(1) + ":") if m.group(1) else m.group(2)
         return letter + (text[m.end():] or "/"), False
     for pattern in (_ADMIN_SHARE_RE, _DOUBLE_LETTER_RE, _MOUNT_RE, _MSYS_RE):

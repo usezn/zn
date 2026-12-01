@@ -10,7 +10,7 @@ import pytest
 
 from zn_gate.destructive import check_command, _dangerous_path
 from zn_gate.rules import evaluate
-from zn_gate.win_path import drop_streams_and_dots, normalize_win32_spelling, normalize_win32_text
+from zn_gate.win_path import drop_streams_and_dots, has_unresolved_device_path, normalize_win32_spelling, normalize_win32_text
 
 ZN_FILE_FORMS = [
     "C:\\Users\\x\\.zn\\config.json",
@@ -265,3 +265,15 @@ def test_powershell_variable_keeps_its_colon(word):
 
 def test_stream_suffix_is_still_dropped():
     assert drop_streams_and_dots(r"C:\Users\x\dir::$INDEX_ALLOCATION") == r"C:\Users\x\dir"
+
+
+@pytest.mark.parametrize("word", [r"\\.\nul", r"\\.\NUL", r"\\?\CON", "//./nul"])
+def test_console_and_null_devices_are_not_unresolved(word):
+    assert normalize_win32_spelling(word)[1] is False
+    assert has_unresolved_device_path(word) is False
+
+
+@pytest.mark.parametrize("word", [r"\\.\PhysicalDrive0", r"\\.\nul\..\PhysicalDrive0", r"\\.\pipe\x", r"\\?\Volume{0d1e}\x"])
+def test_other_device_paths_stay_unresolved(word):
+    assert normalize_win32_spelling(word)[1] is True
+    assert has_unresolved_device_path(word) is True

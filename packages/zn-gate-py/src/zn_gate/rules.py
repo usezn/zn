@@ -772,19 +772,13 @@ ZN_STATE_TEXT_RE = _rc(
 
 
 def _test_zn_state(text: str) -> bool:
-    _m = ZN_STATE_TEXT_RE.search(text)
-    if _m is not None:
-        __import__('warnings').warn('ZNDBG2 raw %d %r' % (len(text), text[max(0, _m.start() - 120):_m.end() + 120]))
+    if ZN_STATE_TEXT_RE.search(text) is not None:
         return True
     # On Windows the spellings (/c/, \\?\C:\, \\localhost\c$\) are read as the drive path they name, as the Node gate does;
     # a POSIX host keeps the POSIX reading (/mnt/c/... is a plain path there).
     if sys.platform != "win32":
         return False
-    _n = normalize_win32_text(text)
-    _hit = ZN_STATE_TEXT_RE.search(_n) is not None or has_unresolved_device_path(text)
-    if _hit:
-        __import__('warnings').warn('ZNDBG %r => %r %r %r' % (text[:300], _n[:300], ZN_STATE_TEXT_RE.search(_n), has_unresolved_device_path(text)))
-    return _hit
+    return ZN_STATE_TEXT_RE.search(normalize_win32_text(text)) is not None or has_unresolved_device_path(text)
 
 
 RULE_TESTERS['path:zn_state'] = _test_zn_state

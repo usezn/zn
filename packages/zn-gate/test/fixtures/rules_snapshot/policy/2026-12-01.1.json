@@ -38,7 +38,7 @@
   ],
   "sha256": {
     "lib/hooks/policy.js": "08c6fb32e5f0b25d1f5e9c5ffd64932af0500ab48a4e1d752de978bf8162318a",
-    "lib/win-path.js": "550e2cc886075bc1bc58cb31aa92158dadc51003f207fbfcca833d5debd10eed",
+    "lib/win-path.js": "016933ca1655c4e0c6bd3b6f9da947b0ef06386898cb911bb793746108ace834",
     "lib/hooks/curl-files.js": "c1c87057eabf0f7cf1eccacf1822ec92e6242b328455b0756d269a168945a6c8",
     "lib/broker/files.js": "f74250b2509bc7451865279da3daff9b1be5e0697cb7d275f0b0871b35b0893d",
     "lib/broker/markers.js": "ebcbd57f02c687cb049f13791b2da44cdf2d7e13e2e4765d1ce5624a986dc79c",
