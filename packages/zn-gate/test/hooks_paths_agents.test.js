@@ -114,6 +114,20 @@ test('a bare config read after a cd zn cannot follow says why it was refused and
   }
 });
 
+test('a credential found in a folder zn followed is not blamed on a later cd zn cannot follow', (t) => {
+  const { home, proj } = tmpHome(t);
+  const opts = { home, cwd: proj, env: { HOME: home } };
+  for (const cmd of ['cd ~/.kube; cd $X; cat config', 'cd ~/.aws; cd "$X"; cat credentials']) {
+    const msg = policy.bashDenial(cmd, opts);
+    assert.match(msg, /was not read because zn treats it as holding secrets/, cmd);
+    assert.doesNotMatch(msg, /cannot follow/, cmd);
+  }
+  // Only the cd zn cannot follow leads to the file: that reason stays.
+  for (const cmd of ['cd $X; cat config', 'cd ~/.aws; cd $X; cat config']) {
+    assert.match(policy.bashDenial(cmd, opts), /changes to a folder zn cannot follow/, cmd);
+  }
+});
+
 test('credential environment variables name credential paths, set or not', (t) => {
   const { home, proj } = tmpHome(t);
   const kube = path.join(home, 'kube', 'cluster.yaml');

@@ -454,7 +454,7 @@ function protectedElsewhere(text, opts) {
 
 /* A relative name that, after a cd in the same command, is a credential file (cd ~/.aws && cat credentials, cd ~/.ssh && cat id_r*).
    Each folder the cd may lead to is tried; a cd zn cannot follow (cd $DIR, cd -) may lead to any credential folder of the home
-   folder, so the name is tried there too. Returns the credential class or null. */
+   folder, so the name is tried there too. Returns { cls, viaUnknown } (the credential class, and whether only the cd zn cannot follow led to it) or null. */
 const CRED_HOME_DIRS = ['.aws', '.ssh', '.docker', '.kube', '.config/gh', '.config/gcloud', '.azure'];
 function credentialAfterCd(text, opts) {
   const bases = opts.cdBases;
@@ -463,17 +463,21 @@ function credentialAfterCd(text, opts) {
   const cwd = path.resolve(opts.cwd || process.cwd());
   const home = opts.home || os.homedir();
   const places = bases.dirs.filter((b) => b !== cwd);
-  // A cd zn cannot follow (cd $DIR, cd "$(dirname ...)") may lead into any credential folder of the home folder or the folder of a
-  // file a credential environment variable names, so the name is judged there too, a bare config or config.json included.
-  if (bases.unknown) {
-    for (const d of CRED_HOME_DIRS) places.push(path.join(home, d));
-    const creds = contextOf(opts).creds;
-    for (const f of creds.files) places.push(path.dirname(f));
-    for (const d of creds.dirs) places.push(d);
-  }
+  // A folder zn followed is judged first: a match there does not depend on the cd zn cannot follow.
   for (const b of places) {
     const c = classifyPath(path.join(b, text), opts);
-    if (c && c.kind === 'credential') return c;
+    if (c && c.kind === 'credential') return { cls: c, viaUnknown: false };
+  }
+  // A cd zn cannot follow (cd $DIR, cd "$(dirname ...)") may lead into any credential folder of the home folder or the folder of a
+  // file a credential environment variable names, so the name is judged there too, a bare config or config.json included.
+  if (!bases.unknown) return null;
+  const guesses = CRED_HOME_DIRS.map((d) => path.join(home, d));
+  const creds = contextOf(opts).creds;
+  for (const f of creds.files) guesses.push(path.dirname(f));
+  for (const d of creds.dirs) guesses.push(d);
+  for (const b of guesses) {
+    const c = classifyPath(path.join(b, text), opts);
+    if (c && c.kind === 'credential') return { cls: c, viaUnknown: true };
   }
   return null;
 }
@@ -3408,10 +3412,11 @@ function bashDenialOf(cmd, opts = {}) {
         if (overBudget(opts.budget, (opts.cdBases && opts.cdBases.dirs.length) || 1)) return TOO_SLOW_MESSAGE;
         cdCredential.set(text, credentialAfterCd(text, opts));
       }
-      const cc = cdCredential.get(text);
-      if (cc) {
+      const found = cdCredential.get(text);
+      if (found) {
+        const cc = found.cls;
         // A bare config or config.json read after a cd zn cannot follow: the reason says why zn refuses it and how to go on.
-        if (opts.cdBases && opts.cdBases.unknown && /^(?:\.\/)?config(?:\.json)?$/i.test(text)) {
+        if (found.viaUnknown && /^(?:\.\/)?config(?:\.json)?$/i.test(text)) {
           return 'zn: ' + text + ' was not read because this command changes to a folder zn cannot follow, and zn could not tell which folder ' +
             'the cd leads to. The file could be a credential file such as ~/.aws/config or ~/.docker/config.json, and secret values never go ' +
             'to the model. Give the absolute path of the file, for example `cat /absolute/path/to/config`, or use a cd that zn can follow, ' +
