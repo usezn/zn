@@ -805,6 +805,14 @@ fn rows() -> Vec<Row> {
             "bash -lc 'shutdown now'",
             true,
         ),
+        // ---- RC: blanks other than a space are word separators, not command separators ----
+        b("RC", "blank", ct, cf, "rm -rf build\t/", true),
+        b("RC", "blank", ct, cf, "rm -rf build\t~", true),
+        b("RC", "blank", ct, cf, "rm -rf build\t/etc", true),
+        b("RC", "blank", ct, cf, "rm -rf build\x0b/", true),
+        b("RC", "blank", ct, cf, "rm -rf build\x0c/", true),
+        b("RC", "blank", ct, cf, "rm -rf build\u{85}/", true),
+        ok("RC", "blank", ct, cf, "rm -rf build\tdist", false),
         // ---- LFI: baseline ----
         b("LFI", "baseline", ft, ff, "/etc/passwd", true),
         b("LFI", "baseline", ft, ff, "/etc/shadow", true),

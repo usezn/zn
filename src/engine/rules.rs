@@ -363,10 +363,9 @@ fn command_value_hit(text: &str, cwd_unsafe: bool) -> bool {
 }
 
 fn is_segment_break(c: char) -> bool {
-    matches!(
-        c,
-        ';' | '&' | '|' | '(' | ')' | '`' | '\n' | '\r' | '\t' | '\u{0B}' | '\u{0C}' | '\u{85}'
-    )
+    // Only real shell separators. Tab, vertical tab, form feed, NEL, carriage return and every other Unicode
+    // blank are word separators (`split_whitespace`): `rm -rf build<TAB>/` is two targets, not two commands.
+    matches!(c, ';' | '&' | '|' | '(' | ')' | '`' | '\n')
 }
 
 /// The text with the exempt words of `text_exemptions` removed. The exemptions are off for the whole line when a
@@ -381,7 +380,12 @@ fn residual_text(lower: &str) -> String {
     // cmd `set name=value` with `%name%` expands before anything runs, and the expansion is capped: the
     // text exemptions must not hide an over-limit line, so they are off for such lines too.
     let expands_variables = lower.contains('%') && lower.contains("set ");
-    let on = !expands_variables && !tokens.iter().any(|tk| runs_its_arguments(tk));
+    // A blank other than a space or a line break (tab, VT, FF, NEL, NBSP ...) in the line is not how a person
+    // writes text: the exemptions are off, so `echo ok<TAB>reboot` is read word by word.
+    let odd_blank = lower
+        .chars()
+        .any(|c| c.is_whitespace() && c != ' ' && c != '\n');
+    let on = !expands_variables && !odd_blank && !tokens.iter().any(|tk| runs_its_arguments(tk));
     let redirected =
         lower.contains(['>', '<', '|']) || tokens.iter().flatten().any(|t| *t == "tee");
     let mut out = String::with_capacity(lower.len());
@@ -403,6 +407,10 @@ fn residual_text(lower: &str) -> String {
 
 fn command_core(text: &str, cwd_unsafe: bool) -> bool {
     let lower = text.to_ascii_lowercase();
+    // A control character that is neither a blank nor a line break cannot be classified: fail closed.
+    if lower.chars().any(|c| c.is_control() && !c.is_whitespace()) {
+        return true;
+    }
     if interpreter_code_hit(&lower) {
         return true;
     }
@@ -2148,6 +2156,26 @@ mod tests {
         ] {
             assert!(!blocked("run_command", "command", cmd), "{cmd}");
         }
+    }
+
+    #[test]
+    fn blanks_other_than_a_space_separate_words_not_commands() {
+        for cmd in [
+            "rm -rf build\t/",
+            "rm -rf build\t~",
+            "rm -rf build\t/etc",
+            "rm -rf build\u{0b}/",
+            "rm -rf build\u{0c}/",
+            "rm -rf build\u{85}/",
+            "rm -rf build\r/",
+            "rm -rf build\u{a0}/",
+            "rm -rf build\u{0}/",
+            "rm -rf build\u{1b}/",
+        ] {
+            assert!(blocked("run_command", "command", cmd), "{cmd:?}");
+        }
+        assert!(!blocked("run_command", "command", "rm -rf build\tdist"));
+        assert!(!blocked("run_command", "command", "rm -rf build\u{0b}dist"));
     }
 
     #[test]
