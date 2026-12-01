@@ -1,10 +1,11 @@
 ### Fixed
-- The restricted-command rule of the gateway no longer blocks the common false positives `npm run format`, `yarn format`,
+- The restricted-command rule of the gateway no longer blocks the common false positives `npm run format`, `yarn run format`,
   `echo reboot required`, `printf 'shutdown in 5'`, `git commit -m "fix reboot loop"` and `rm -rf ./build`.
   A restricted word (`shutdown`, `reboot`, `halt`, `poweroff`, `format`, `dd`, `chmod`, `chown`, `unlink`, `shred`, `rmdir`)
   still counts as a whole word anywhere in a command, except in these exact places: the script name after
-  `npm run` or `npm run-script`, `pnpm run` or `pnpm run-script`, `yarn run <script>`, and exactly
-  `bun run <script>` with nothing else; the text of `echo` and `printf`; the one value (a word or one quoted string)
+  `npm run <script>`, `npm run-script <script>`, `pnpm run <script>`, `pnpm run-script <script>`, `yarn run <script>` and
+  `bun run <script>`, only in exactly that form (a plain script name and nothing else in the segment: any option such
+  as `--script-shell=...`, `--prefix`, `-w` or `--`, or any extra word, removes the exemption); the text of `echo` and `printf`; the one value (a word or one quoted string)
   after `git commit -m`, `--message` or `-am` and after `git tag -m` (only `-m` for tags) (other git commands, such as `git log -m`, are
   judged normally); and the one value after `gh --title`, `-t`, `--body` or `-b`.
   Bare `pnpm <word>` is not exempt, because pnpm can run a command from PATH that way (`pnpm shutdown`).

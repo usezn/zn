@@ -615,23 +615,26 @@ fn text_exemptions(tokens: &[&str], enabled: bool, redirected: bool) -> Vec<bool
                 j += 1;
             }
         }
-        "npm" | "pnpm" | "yarn" | "bun" => {
-            let runner = matches!(tokens.get(s + 1), Some(&"run" | &"run-script"));
-            if runner {
-                if let Some(e) = exempt.get_mut(s + 2) {
-                    *e = true;
-                }
-            }
+        // only the exact form `<runner> run <plain-script-name>`: any option (`--script-shell=...`, `--prefix`,
+        // `-w`, `--`) or extra word anywhere in the segment means no exemption
+        "npm" | "pnpm" | "yarn" | "bun" if is_plain_script_run(&tokens[s..]) => {
+            exempt[s + 2] = true
         }
         _ => {}
     }
     exempt
 }
 
-/// `<runner> run <script>` with a plain script name and nothing after it.
+/// `npm|pnpm run|run-script <script>`, `yarn run <script>` or `bun run <script>` with a plain script name
+/// (letters, digits, `:`, `_`, `-`, not starting with `-`) and nothing else in the segment.
 fn is_plain_script_run(tokens: &[&str]) -> bool {
     tokens.len() == 3
-        && tokens[1] == "run"
+        && match tokens[0] {
+            "npm" | "pnpm" => matches!(tokens[1], "run" | "run-script"),
+            "yarn" | "bun" => tokens[1] == "run",
+            _ => false,
+        }
+        && !tokens[2].starts_with('-')
         && tokens[2]
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '_' | '-'))
@@ -2262,6 +2265,42 @@ mod tests {
         assert!(command_position_hit("env --split-string=rm -rf /"));
         assert!(!blocked("run_command", "command", "yarn run format"));
         assert!(!blocked("run_command", "command", "ls rm-dir/notes.txt"));
+    }
+
+    #[test]
+    fn package_runner_exemption_is_the_exact_form_only() {
+        for cmd in [
+            "npm run build extra reboot",
+            "npm run -w reboot build",
+            "pnpm run -F halt build",
+            "npm run build reboot",
+            "yarn run format reboot",
+            "npm run format 2>/dev/null",
+        ] {
+            assert!(blocked("run_command", "command", cmd), "{cmd}");
+        }
+        // `--` is read as a SQL comment marker in a full call, so these are checked on the matcher
+        for cmd in [
+            "npm run --script-shell=halt build",
+            "npm run --script-shell=reboot test",
+            "pnpm run --shell-emulator reboot",
+            "npm run build -- --format x",
+            "npm run --prefix reboot build",
+            "npm run --if-present format",
+            "npm run --workspace=reboot test",
+        ] {
+            assert!(command_position_hit(cmd), "{cmd}");
+        }
+        for cmd in [
+            "npm run format",
+            "npm run-script format",
+            "pnpm run format",
+            "pnpm run-script lint:fix",
+            "yarn run format",
+            "bun run format",
+        ] {
+            assert!(!blocked("run_command", "command", cmd), "{cmd}");
+        }
     }
 
     #[test]
