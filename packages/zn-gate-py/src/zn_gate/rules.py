@@ -778,7 +778,11 @@ def _test_zn_state(text: str) -> bool:
     # a POSIX host keeps the POSIX reading (/mnt/c/... is a plain path there).
     if sys.platform != "win32":
         return False
-    return ZN_STATE_TEXT_RE.search(normalize_win32_text(text)) is not None or has_unresolved_device_path(text)
+    _n = normalize_win32_text(text)
+    _hit = ZN_STATE_TEXT_RE.search(_n) is not None or has_unresolved_device_path(text)
+    if _hit:
+        print('ZNDBG', repr(text[:400]), '=>', repr(_n[:400]), ZN_STATE_TEXT_RE.search(_n), has_unresolved_device_path(text), file=sys.stderr)
+    return _hit
 
 
 RULE_TESTERS['path:zn_state'] = _test_zn_state
