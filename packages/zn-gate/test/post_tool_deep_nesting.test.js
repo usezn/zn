@@ -156,3 +156,52 @@ test('an answer that cannot be printed, for an event that is not post-tool, is r
   assert.match(r.err, /nested too deeply to check/);
   assert.doesNotMatch(r.err, /If it happens again|hooks install/);
 });
+
+test('ZCode gets the withheld stats for a nesting reason too, and the plain notice for a timeout', () => {
+  const text = postEventText(10);
+  const w = process.stdout.write;
+  const code = process.exitCode;
+  const adapter = getAdapter('zcode');
+  const seen = [];
+  const respond = adapter.respond;
+  adapter.respond = function (d) { seen.push(d.stats); return respond.call(this, d); };
+  process.stdout.write = () => true;
+  try {
+    runner.oversizeEventForTest('zcode', adapter, text, 'it is nested too deeply to check');
+    runner.oversizeEventForTest('zcode', adapter, text, 'the check did not finish in time');
+  } finally { process.stdout.write = w; adapter.respond = respond; process.exitCode = code; }
+  assert.deepEqual(seen[0], { withheld: true });
+  assert.equal(seen[1], undefined);
+});
+
+function printWithOverflow(decision) {
+  const text = postEventText(10);
+  const real = JSON.stringify;
+  const w = process.stdout.write;
+  const exit = process.exit;
+  const code = process.exitCode;
+  const out = [];
+  let exits = 0;
+  JSON.stringify = function (v, ...rest) {
+    if (v && typeof v === 'object' && v.marker === 'deep') throw new RangeError('Maximum call stack size exceeded');
+    return real.call(this, v, ...rest);
+  };
+  process.stdout.write = (c, cb) => { out.push(String(c)); if (typeof cb === 'function') cb(); return true; };
+  process.exit = () => { exits += 1; };
+  try {
+    runner.writeAnswer({ output: { marker: 'deep' }, decision }, 'claude-code', getAdapter('claude-code'), text, {});
+  } finally { JSON.stringify = real; process.stdout.write = w; process.exit = exit; process.exitCode = code; }
+  return { exits, out: out.join('') };
+}
+
+test('an abandoned answer too deep to print still leaves the process, after the notice', () => {
+  const r = printWithOverflow({ abandoned: true });
+  assert.equal(r.exits, 1);
+  assert.match(r.out, NOTICE);
+});
+
+test('an answer too deep to print that is not abandoned does not leave the process', () => {
+  const r = printWithOverflow({});
+  assert.equal(r.exits, 0);
+  assert.match(r.out, NOTICE);
+});

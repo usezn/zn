@@ -2681,9 +2681,28 @@ function oversizeEvent(agentId, adapter, text, why = OVERSIZE_REASON) {
   // ZCode cannot hide tool output: after a timeout it gets the timeout notice, and for an output too large to read its
   // adapter's own notice (stats.withheld), never the withheld one.
   const note = why === SUPERVISOR_REASON && agentId === 'zcode' ? POST_TIMEOUT_NOTE : why === NESTING_REASON ? POST_DEEP_NOTE : POST_CAP_NOTE;
-  const stats = agentId === 'zcode' && why === OVERSIZE_REASON ? { withheld: true } : undefined;
+  const stats = agentId === 'zcode' && why !== SUPERVISOR_REASON ? { withheld: true } : undefined;
   const output = adapter.respond({ decision: 'allow', updatedOutput: spec.shape(why === NESTING_REASON ? POST_DEEP_WITHHELD : POST_WITHHELD), message: note, event, stats });
   if (output !== null && output !== undefined) process.stdout.write(JSON.stringify(output));
+}
+
+// Prints the answer. After the deadline (an abandoned decision) the process leaves as soon as the answer is written, also
+// when the answer had to be replaced because it is too deep to print.
+function writeAnswer(res, agentId, adapter, text, state) {
+  const abandoned = !!(res.decision && res.decision.abandoned);
+  const leave = (err) => {
+    if (err) state.stdoutFailed = true; else ackDone(state);
+    process.exit(state.stdoutFailed ? failedWriteCode(state) : (process.exitCode || 0));
+  };
+  let json;
+  try { json = JSON.stringify(res.output); } catch (err) {
+    if (!(err instanceof RangeError)) throw err;
+    oversizeEvent(agentId, adapter, text, NESTING_REASON);
+    if (abandoned) process.stdout.write('', leave);
+    return;
+  }
+  if (abandoned) process.stdout.write(json, leave);
+  else process.stdout.write(json);
 }
 
 /*
@@ -3059,13 +3078,7 @@ async function handleEvent(args, state, readText) {
     if (res.output !== null && res.output !== undefined) {
       // After the deadline the engine or the vault may still be working: leave as soon as the answer is written.
       // Last resort: an answer too deep to print (RangeError) is replaced by the fixed notice, never passed on or left to crash.
-      let json;
-      try { json = JSON.stringify(res.output); } catch (err) {
-        if (!(err instanceof RangeError)) throw err;
-        return oversizeEvent(agentId, adapter, text, NESTING_REASON);
-      }
-      if (res.decision && res.decision.abandoned) process.stdout.write(json, (err) => { if (err) state.stdoutFailed = true; else ackDone(state); process.exit(state.stdoutFailed ? failedWriteCode(state) : (process.exitCode || 0)); });
-      else process.stdout.write(json);
+      writeAnswer(res, agentId, adapter, text, state);
     }
     // zn itself failed: Codex and ZCode also get their documented block code (2), with the reason on stderr.
     if (disarm && (agentId === 'codex' || agentId === 'zcode') && res.decision && res.decision.failClosed) {
@@ -3077,7 +3090,7 @@ async function handleEvent(args, state, readText) {
   }
 }
 
-module.exports = { readConfig, handle, main, failDecision, mapStrings, capNesting, decidePre, decidePost, INVISIBLE_CHARS_RE, postDeadlineMs, POST_STDIN_CAP, POST_TOKEN_CAP, POST_SCAN_CAP, topLevelKeys, decidePrompt, decideExpansion, decideStop, hasPrivateKey, VAULT_CLIENT_FILES, applyHunks };
+module.exports = { readConfig, handle, main, writeAnswer, oversizeEventForTest: oversizeEvent, failDecision, mapStrings, capNesting, decidePre, decidePost, INVISIBLE_CHARS_RE, postDeadlineMs, POST_STDIN_CAP, POST_TOKEN_CAP, POST_SCAN_CAP, topLevelKeys, decidePrompt, decideExpansion, decideStop, hasPrivateKey, VAULT_CLIENT_FILES, applyHunks };
 
 // Direct entry (`node lib/hooks/runner.js <agent>`): what installed hooks call,
 // so a hook does not pay for loading the rest of the CLI.

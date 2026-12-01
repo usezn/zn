@@ -643,8 +643,15 @@ def cmd_scan(args: argparse.Namespace) -> int:
         if reason:
             skipped.append({"file": shown, "reason": reason})
             continue
-        scanned += 1
-        all_violations.extend(_scan_file(fp, shown, str(fp) in mcp_only_files))
+        found = _scan_file(fp, shown, str(fp) in mcp_only_files)
+        # A file that hit the time limit was not fully read: it is listed as not fully scanned (exit 3 unless
+        # --allow-partial accepts it), never counted as a clean file or reported as a threat.
+        limits = [v for v in found if v.get("type") == "limit"]
+        all_violations.extend(v for v in found if v.get("type") != "limit")
+        if limits:
+            skipped.append({"file": shown, "reason": limits[0]["reason"]})
+        else:
+            scanned += 1
 
     allow_partial = bool(getattr(args, "allow_partial", False))
     unread_dirs = sum(1 for d in skipped_dirs if d.get("reason") == "cannot be read")
@@ -739,7 +746,7 @@ def _print_report(fmt: str, scanned: int, skipped: List[Dict[str, str]], all_vio
             return
         print(f"{_lead(ALERT)}Found {leak_count} secrets and {other_count} threat vectors:\n")
         for v in all_violations:
-            label = "Secret found" if v.get("type") == "secret_leak" else "Not fully checked" if v.get("type") == "limit" else "Threat"
+            label = "Secret found" if v.get("type") == "secret_leak" else "Threat"
             print(f"  {_safe_text(v['file'])}:{v['line']} {label} [{v['rule']}] {_safe_text(v['reason'])}")
             print(f"    Snippet: {_safe_text(v['content'])}")
             if v.get("next_step"):
