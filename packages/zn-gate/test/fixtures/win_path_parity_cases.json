@@ -140,5 +140,31 @@
       "proj/c",
       "proj/c"
     ]
+  ],
+  "device": [
+    [
+      "\\\\.\\PhysicalDrive0",
+      true
+    ],
+    [
+      "//?/Volume{x}/a",
+      true
+    ],
+    [
+      "\\\\?\\Volume{x}\\a",
+      true
+    ],
+    [
+      "\\\\?\\C:\\x",
+      false
+    ],
+    [
+      "\\?\\Volume{x}\\a",
+      true
+    ]
+  ],
+  "not_device": [
+    "/./src",
+    "\\.\\x"
   ]
 }

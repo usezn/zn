@@ -175,7 +175,9 @@ test('System32 folder is refused for rm -rf in every spelling (win32)', () => {
 test('a device path that names no drive is refused, not read through (win32)', () => {
   asWindows(() => {
     assert.ok(policy.readDenial('\\\\?\\Volume{0d1e2f3a-1111-2222-3333-444455556666}\\.zn\\config.json', O));
-    assert.ok(policy.bashDenial('rm -rf \\\\.\\PhysicalDrive0', O));
+    // A shell turns \\ into \ before zn sees the word, so the shell test uses the forward-slash spelling.
+    assert.ok(policy.readDenial('\\\\.\\PhysicalDrive0', O));
+    assert.ok(policy.bashDenial('rm -rf //./PhysicalDrive0', O));
   });
 });
 
@@ -207,7 +209,7 @@ test('nested parent segments that reach the zn folder are refused (win32)', () =
 test('a device or volume path that names no drive is refused in the shell read, write and redirect paths (win32)', () => {
   asWindows(() => {
     const dev = '\\\\?\\Volume{0d1e}\\.env';
-    for (const cmd of ['cat ' + dev, 'type ' + dev, 'echo x > ' + dev, 'cp a ' + dev, 'cat \\\\.\\PhysicalDrive0']) {
+    for (const cmd of ['cat ' + dev, 'type ' + dev, 'echo x > ' + dev, 'cp a ' + dev, 'cat //./PhysicalDrive0']) {
       assert.ok(policy.bashDenial(cmd, O), 'allowed: ' + cmd);
     }
     assert.ok(policy.readDenial(dev, O));
@@ -239,4 +241,9 @@ test('cd to a bare drive root, then a write to a relative zn state or .env path,
       assert.ok(policy.bashDenial('cd ' + root + ' && echo x > x/.env', O), 'dotenv allowed after cd ' + root);
     }
   });
+});
+
+test('device paths need exactly two leading separators, shared with Python', () => {
+  for (const [input, unresolved] of PARITY.device) assert.equal(normalizeWin32Spelling(input).unresolved, unresolved, input);
+  for (const input of PARITY.not_device) assert.deepEqual(normalizeWin32Spelling(input), { text: input, unresolved: false }, input);
 });

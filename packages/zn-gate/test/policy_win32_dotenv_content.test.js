@@ -59,6 +59,8 @@ test.before(() => {
   };
   put('x/.env', 'API_KEY=abc\n');            // a short value under a secret name: plain secret, read refused
   put('clean/.env', 'PORT=8080\nDEBUG=1\n'); // no plain secret: allowed
+  put('lit/.env', 'PORT=1\n');              // C:\lit\.env: clean (the Git Bash reading of /c/lit/.env)
+  put('c/lit/.env', 'API_KEY=abc\n');       // C:\c\lit\.env: what a native tool opens for /c/lit/.env
   put('proj/x/.env', 'API_KEY=abc\n');       // reached from cwd C:\proj as x\.env
   // A fake key file: the header is built from parts so the fixture carries no literal key marker.
   put('keys/server.pem', '-----BEGIN ' + 'PRIVATE KEY-----\nFAKEFAKEFAKE\n-----END ' + 'PRIVATE KEY-----\n');
@@ -134,5 +136,16 @@ test('a device path that names no drive is refused, not skipped (Read and cd)', 
     const dev = '\\\\?\\Volume{0d1e2f3a-1111-2222-3333-444455556666}\\.env';
     assert.ok(policy.readDenial(dev, ROOT_CWD), 'read ' + dev);
     assert.ok(policy.bashDenial('cd \\\\?\\Volume{0d1e2f3a-1111-2222-3333-444455556666}\\ && cat .env', ROOT_CWD), 'cd device');
+  });
+});
+
+test('Read tool: /c/x/.env is judged under both readings, so a secret in either file is refused', () => {
+  asWindows(() => {
+    // Mapped reading C:\lit\.env is clean, literal reading C:\c\lit\.env holds a secret: refused.
+    assert.match(policy.readDenial('/c/lit/.env', ROOT_CWD) || '', /holds plain-text secrets/);
+    // Mapped reading C:\x\.env holds a secret, literal C:\c\x\.env does not exist: refused.
+    assert.match(policy.readDenial('/c/x/.env', ROOT_CWD) || '', /holds plain-text secrets/);
+    // Neither reading holds one: allowed.
+    assert.equal(policy.readDenial('/c/nowhere/.env', ROOT_CWD), null);
   });
 });

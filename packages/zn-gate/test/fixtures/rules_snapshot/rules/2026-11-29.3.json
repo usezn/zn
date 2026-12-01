@@ -1,6 +1,6 @@
 {
   "version_const": "RULES_VERSION",
-  "version": "2026-11-29.2",
+  "version": "2026-11-29.3",
   "ids": [
     "evasion:bidi_override",
     "exfil:credentials",
@@ -45,7 +45,7 @@
     "secret:private_key"
   ],
   "sha256": {
-    "lib/rules.js": "f0ffa756a75c6469bfa6614ab73f4a0746d28a85682a0a266f6f2f5299f48fab",
+    "lib/rules.js": "859a6d1414715f7238715bf114513806a43e958b2c2f5ce77303fb6d0b250b60",
     "lib/mcp-secrets.js": "c2b042519d6a37cadba528d24b0a5b5c53a0f8cb4650da6d9cbb86e40d7e86be"
   }
 }

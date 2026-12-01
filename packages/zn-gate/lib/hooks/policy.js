@@ -32,7 +32,7 @@ const { znCommand, cliName } = require('../zn-command');
 // command wrapping). Bump it when a rule changes; see CONTRIBUTING.md.
 const shellVars = require('../shell-vars');
 const { normalizeWin32Spelling } = require('../win-path');
-const POLICY_RULES_VERSION = '2026-11-30.10';
+const POLICY_RULES_VERSION = '2026-11-30.11';
 
 /* ------------------------------ paths ------------------------------ */
 
@@ -574,8 +574,18 @@ function classifyResolved(abs, ctx) {
 
 // Windows spellings (/c/..., \\?\C:\..., \\localhost\c$\...) mapped to the drive form, so each one is classified like the
 // drive path it names. A device path that names no drive comes back unresolved and is refused. Only on win32.
-function winSpelled(text) {
-  return process.platform === 'win32' ? normalizeWin32Spelling(text) : { text, unresolved: false };
+// opts.literal asks for the other reading: the text as a native tool opens it (/c/x/.env is C:\c\x\.env), not as Git Bash,
+// Cygwin or WSL map it. A tool path is judged under both readings (bothReadings); shell words get the mapped one first.
+function winSpelled(text, opts) {
+  return process.platform === 'win32' && !(opts && opts.literal) ? normalizeWin32Spelling(text) : { text, unresolved: false };
+}
+
+/** Runs `check(opts)` under the mapped reading of `p`, then under the literal one when the two differ; the first refusal wins. */
+function bothReadings(p, opts, check) {
+  const mapped = check(opts);
+  if (mapped) return mapped;
+  if (process.platform !== 'win32' || typeof p !== 'string' || normalizeWin32Spelling(p).text === p) return mapped;
+  return check({ ...opts, literal: true });
 }
 const UNRESOLVED_MESSAGE = 'zn blocked this: the path is a Windows device or volume path that does not name a drive, so zn cannot tell whether it is ~/.zn or a protected file. ' +
   'Next step: use the drive path (C:\\...) instead, or ask the user to run it in their own terminal.';
@@ -584,7 +594,7 @@ const UNRESOLVED_MESSAGE = 'zn blocked this: the path is a Windows device or vol
 function resolvedOf(p, opts = {}) {
   const home = opts.home || os.homedir();
   const cwd = opts.cwd || process.cwd();
-  return path.resolve(cwd, stripStreams(winSpelled(expandEnv(expandHome(p, home), opts.env || process.env).text).text));
+  return path.resolve(cwd, stripStreams(winSpelled(expandEnv(expandHome(p, home), opts.env || process.env).text, opts).text));
 }
 
 /**
@@ -626,7 +636,7 @@ function classifyPath(p, opts = {}) {
   if (expanded.agentVar) {
     return { kind: 'agent_config', reason: 'the path comes from $' + expanded.agentVar + ', the agent configuration location' };
   }
-  const spelled = winSpelled(expanded.text);
+  const spelled = winSpelled(expanded.text, opts);
   if (spelled.unresolved) return { kind: 'unresolved', reason: 'a Windows device path that does not name a drive' };
   expanded.text = stripStreams(spelled.text);
   // %D%.env, !D!.env, $D.env: a variable zn cannot expand right before the .env name (dotenvElsewhereOf refuses it).
@@ -951,6 +961,10 @@ function classifyWord(text, opts = {}) {
  * .env files are allowed once shadowed (only markers inside).
  */
 function readDenial(p, opts = {}) {
+  return bothReadings(p, opts, (o) => readDenialOnce(p, o));
+}
+
+function readDenialOnce(p, opts) {
   const c = classifyPath(p, opts);
   if (!c || c.kind === 'agent_config') return null;
   if (c.kind === 'dotenv') {
@@ -1033,7 +1047,7 @@ function keyFileGlobDenial(p, c, opts) {
   for (const alt of alts) {
     if (overBudget(opts.budget, 1)) return TOO_SLOW_MESSAGE;
     // A Windows spelling (/c/x/*.pem, //c/x/*.pem) is mapped to the drive form before the folder is listed.
-    const spelledAlt = winSpelled(expandEnv(expandHome(alt, ctx.home), opts.env || ctx.env).text);
+    const spelledAlt = winSpelled(expandEnv(expandHome(alt, ctx.home), opts.env || ctx.env).text, opts);
     if (spelledAlt.unresolved) return credentialDenial(p, broad);
     const abs = slash(path.resolve(opts.cwd || ctx.cwd, spelledAlt.text));
     const hits = globOnDisk(abs, opts.budget);
@@ -1079,6 +1093,10 @@ function agentConfigDenial(p, c) {
  * ones that need this check. `texts` is what the call would write (a file body, a replacement, a patch); returns a deny message or null.
  */
 function loaderEnvWriteDenial(p, texts, opts = {}) {
+  return bothReadings(p, opts, (o) => loaderEnvWriteDenialOnce(p, texts, o));
+}
+
+function loaderEnvWriteDenialOnce(p, texts, opts) {
   const c = classifyPath(p, opts);
   if (!c || c.kind !== 'dotenv') return null;
   // An edit that could not be applied to the file as it is: the result is unknown, so the write is refused.
@@ -1144,6 +1162,10 @@ function dotenvxGetDenial(p) {
  * read, which only gets the read checks.
  */
 function dotenvUnseenWriteDenial(p, texts, opts = {}) {
+  return bothReadings(p, opts, (o) => dotenvUnseenWriteDenialOnce(p, texts, o));
+}
+
+function dotenvUnseenWriteDenialOnce(p, texts, opts) {
   const c = classifyPath(p, opts);
   if (!c || c.kind !== 'dotenv') return null;
   if (texts && texts.complete && !texts.unresolved) return null;
@@ -1161,6 +1183,10 @@ function dotenvShellWriteDenial(verdict, p) {
 
 /** Writes are only blocked for zn's own state and the agents' hook and plugin configuration. */
 function writeDenial(p, opts = {}) {
+  return bothReadings(p, opts, (o) => writeDenialOnce(p, o));
+}
+
+function writeDenialOnce(p, opts) {
   const c = classifyPath(p, opts);
   if (c && c.kind === 'zn_state') return vaultMessage(opts);
   if (c && c.kind === 'agent_config') return agentConfigDenial(p, c);

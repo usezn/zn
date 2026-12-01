@@ -10,10 +10,11 @@ from __future__ import annotations
 import re
 from typing import List, Tuple
 
-# One or two separators: a shell that unquotes a word first may leave one.
-_DEVICE_RE = re.compile(r"^[\\/]{1,2}[?.][\\/]")
+# A device path starts with two separators. One separator is read as a device only before `?` (a shell that unquotes
+# \\?\C:\x leaves \?\C:\x); `/./src` and `\.\x` are ordinary paths.
+_DEVICE_RE = re.compile(r"^(?:[\\/]{1,2}\?|[\\/]{2}\.)[\\/]")
 _DEVICE_DRIVE_RE = re.compile(
-    r"^[\\/]{1,2}[?.][\\/](?:UNC[\\/](?:localhost|127\.0\.0\.1)[\\/]([A-Za-z])\$|([A-Za-z]:))(?=[\\/]|$)",
+    r"^(?:[\\/]{1,2}\?|[\\/]{2}\.)[\\/](?:UNC[\\/](?:localhost|127\.0\.0\.1)[\\/]([A-Za-z])\$|([A-Za-z]:))(?=[\\/]|$)",
     re.IGNORECASE,
 )
 _ADMIN_SHARE_RE = re.compile(r"^[\\/]{1,2}(?:localhost|127\.0\.0\.1)[\\/]([A-Za-z])\$(?=[\\/]|$)", re.IGNORECASE)
@@ -66,7 +67,7 @@ def drop_streams_and_dots(text: str) -> str:
 
 # A spelling inside a text (a command, a tool argument): the same mapping at each word that starts a path.
 _TEXT_DEVICE_DRIVE_RE = re.compile(
-    r"(?<![^\s\"'`=(\[@,])[\\/]{1,2}[?.][\\/](?:UNC[\\/](?:localhost|127\.0\.0\.1)[\\/]([A-Za-z])\$|([A-Za-z]:))(?=[\\/]|$|[\s\"'])",
+    r"(?<![^\s\"'`=(\[@,])(?:[\\/]{1,2}\?|[\\/]{2}\.)[\\/](?:UNC[\\/](?:localhost|127\.0\.0\.1)[\\/]([A-Za-z])\$|([A-Za-z]:))(?=[\\/]|$|[\s\"'])",
     re.IGNORECASE,
 )
 _TEXT_ADMIN_RE = re.compile(
@@ -113,7 +114,7 @@ _TEXT_REPEATED_SEP_RE = re.compile(r"[\\/]{2,}")
 _TEXT_TRAILING_DOT_ZN_RE = re.compile(r"(?<=[\\/])\.zn\.+(?=[\\/]|$|[\s\"'`])", re.IGNORECASE)
 
 
-_TEXT_DEVICE_START_RE = re.compile(r"(?<![^\s\"'`=(\[@,])[\\/]{1,2}[?.][\\/][^\s\"'`]*")
+_TEXT_DEVICE_START_RE = re.compile(r"(?<![^\s\"'`=(\[@,])(?:[\\/]{1,2}\?|[\\/]{2}\.)[\\/][^\s\"'`]*")
 
 
 def has_unresolved_device_path(text: str) -> bool:

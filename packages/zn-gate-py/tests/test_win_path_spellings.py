@@ -239,3 +239,13 @@ def test_scan_target_and_rm_treat_a_bare_drive_as_the_root():
     assert scan_target_text("/c") == "c:/"
     assert scan_target_text("//c") == "c:/"
     assert _dangerous_path("/c") == "root"
+
+
+@pytest.mark.parametrize("text,unresolved", _PARITY["device"])
+def test_device_paths_need_exactly_two_leading_separators(text, unresolved):
+    assert normalize_win32_spelling(text)[1] is unresolved
+
+
+@pytest.mark.parametrize("text", _PARITY["not_device"])
+def test_one_leading_separator_is_an_ordinary_path(text):
+    assert normalize_win32_spelling(text) == (text, False)

@@ -7,9 +7,10 @@
 
 // Maps one spelling to `X:` plus the rest. unresolved is true for a device or volume path that does not name a drive
 // (\\?\Volume{...}\, \\.\PhysicalDrive0): what it names cannot be read from the text, so a caller must refuse it.
-// One or two separators: a shell that unquotes the word first (cat \\?\C:\..., rm \\localhost\c$\...) may leave one.
-const DEVICE_RE = /^[\\/]{1,2}[?.][\\/]/;
-const DEVICE_DRIVE_RE = /^[\\/]{1,2}[?.][\\/](?:UNC[\\/](?:localhost|127\.0\.0\.1)[\\/]([A-Za-z])\$|([A-Za-z]:))(?=[\\/]|$)/i;
+// A device path starts with two separators. One separator is read as a device only before `?` (a shell that unquotes
+// \\?\C:\x leaves \?\C:\x); `/./src` and `\.\x` are ordinary paths.
+const DEVICE_RE = /^(?:[\\/]{1,2}\?|[\\/]{2}\.)[\\/]/;
+const DEVICE_DRIVE_RE = /^(?:[\\/]{1,2}\?|[\\/]{2}\.)[\\/](?:UNC[\\/](?:localhost|127\.0\.0\.1)[\\/]([A-Za-z])\$|([A-Za-z]:))(?=[\\/]|$)/i;
 const ADMIN_SHARE_RE = /^[\\/]{1,2}(?:localhost|127\.0\.0\.1)[\\/]([A-Za-z])\$(?=[\\/]|$)/i;
 const DOUBLE_LETTER_RE = /^[\\/]{2}([A-Za-z])(?=[\\/]|$)/;
 const MOUNT_RE = /^[\\/](?:cygdrive|mnt)[\\/]([A-Za-z])(?=[\\/]|$)/i;
