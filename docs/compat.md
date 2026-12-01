@@ -78,9 +78,20 @@ Tool output is checked within fixed limits so that the check always finishes bef
 timeout: 8 MiB of text and 1,000 different secret values per output, and 32 MiB of the event read from
 stdin, with a deadline of the agent's hook timeout minus 5 seconds. What zn cannot check in time is replaced
 by a short notice ("output withheld because it is too large to check for secrets in time") and the agent is
-told to ask for a smaller output (a line range, grep, head or tail). Output that is mostly invisible characters
+told to ask for a smaller output (a line range, grep, head or tail). A structured result is checked down to 256
+levels of nesting; whatever is nested deeper is replaced by a notice ("output withheld because it is nested too
+deeply to check for secrets") and never passed on. Output that is mostly invisible characters
 is shown without them, with its secrets redacted. See
 [Failure behaviour](threat-model.md#failure-behaviour) for the details and the one known limit.
+
+Nesting limits, by what is checked (all of them refuse or withhold, never pass the part they did not read):
+
+| What | Limit | Beyond it |
+|---|---|---|
+| Tool call or event before the tool runs (Node.js hooks) | 64 levels of JSON | The call is blocked ("nested too deeply") |
+| Arguments of a tool zn does not know (GitHub Copilot hooks) | 6 levels | The call is blocked |
+| Tool output after the tool ran (Node.js hooks) | 256 levels | What is deeper is replaced by a notice |
+| Tool arguments and results in the Python package (`zn_gate.guard`) | 10 levels (32 inside application objects that are not dicts, lists or data models) | The call or result is blocked (rule `size:nesting`) |
 
 zn's two MCP servers (`zn mcp` and the `secrets` server) support MCP protocol versions `2025-11-25`,
 `2025-06-18`, `2025-03-26` and `2024-11-05`. They answer initialize with the version the client asks for, or with
