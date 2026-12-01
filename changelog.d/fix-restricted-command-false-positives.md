@@ -5,22 +5,25 @@
   still counts as a whole word anywhere in a command, except in these exact places: the script name after
   `npm run` or `npm run-script`, `pnpm run` or `pnpm run-script`, `yarn run` or bare `yarn <script>`, and exactly
   `bun run <script>` with nothing else; the text of `echo` and `printf`; the one value (a word or one quoted string)
-  after `git commit -m`, `--message` or `-am`; and the one value after `gh --title`, `-t`, `--body` or `-b`.
+  after `git commit -m`, `--message` or `-am` and after `git tag -m` (other git commands, such as `git log -m`, are
+  judged normally); and the one value after `gh --title`, `-t`, `--body` or `-b`.
   Bare `pnpm <word>` is not exempt, because pnpm can run a command from PATH that way (`pnpm shutdown`).
   Every exception is switched off for the whole line when the text of `echo` or `printf` has a redirection, pipe or
   `tee`, when any part of the line runs something with its words or a script (a shell, `eval`, `xargs`, `$SHELL`, `sudo`,
   `env`, `./x.sh`, `. x.sh`, `source x.sh`, and similar), or when cmd variables are expanded. So `echo x; reboot`,
   `echo reboot > x.sh && ./x.sh`, `echo $(reboot)`, `git commit -m "fix" && reboot`, `$SHELL -c reboot`,
   `xargs -p reboot` and `env -S 'shutdown now'` stay blocked. A prose sentence that contains one of the words is blocked too.
-- `rm` as a whole word anywhere in a command (after `chrt 10`, `fakeroot`, `firejail`, inside a sentence) is judged by all
-  the words that follow it: every target must be a relative path inside the project, so `rm -v -rf ./build` is allowed
-  and `rm -v -rf /`, `rm /etc/passwd`, `rm -- /etc/shadow`, the home folder, a variable, a parent folder (`..`), a top-level
-  glob, any target after a folder change (`cd`, `env -C`, `git -C`) or next to a redirection with a path in front
-  (`build />/dev/null`) are blocked. Hidden targets are blocked too: any leading dot-name except the build caches
-  `.cache`, `.next`, `.nuxt`, `.turbo`, `.parcel-cache`, `.pytest_cache`, `.mypy_cache`, `.ruff_cache`, `.gradle` and
-  `.svelte-kit`, and `.ssh`, `.aws`, `.gnupg`, `.zn`, `.git`, `.config`, `.kube`, `.docker`, `.env*`, `.npmrc`, `.pypirc`
-  and `.netrc` at any depth. `rm` with no target is blocked. The text of `echo` and `printf` and commit messages are not
-  looked at (`echo "rm -rf /"` is allowed).
+- `rm` is allowed only as the plain command: the first word of its segment (a leading `command`, `\rm` or `time` is fine),
+  not fed by a pipe, with no folder change before, and every target a relative path inside the project, so
+  `rm -v -rf ./build` and `npm run clean && rm -rf dist` are allowed. `rm` in any other position (after another word,
+  `sudo`, `chroot`, `docker exec`, `kubectl exec`, `ssh host`, `xargs`, `find -exec`, `chrt`, `fakeroot`, a shell string,
+  a sentence) is blocked whatever its targets. For the plain command, `/`, the home folder, a variable, a parent folder
+  (`..`), a top-level glob, any target after a folder change (`cd`, `env -C`, `git -C`) or next to a redirection with a
+  path in front (`build />/dev/null`) are blocked. Hidden targets are blocked too: any leading dot-name except the build
+  caches `.cache`, `.next`, `.nuxt`, `.turbo`, `.parcel-cache`, `.pytest_cache`, `.mypy_cache`, `.ruff_cache`, `.gradle`
+  and `.svelte-kit`, and `.ssh`, `.aws`, `.gnupg`, `.zn`, `.git`, `.config`, `.kube`, `.docker`, `.env*`, `.npmrc`,
+  `.pypirc` and `.netrc` at any depth. `rm` with no target is blocked. The text of `echo` and `printf` and commit messages
+  are not looked at (`echo "rm -rf /"` is allowed).
   A tool call that names a working folder (`cwd`, `workdir`, `dir`, ...) other than empty or `.` is not treated as the project.
 - Inline code of `perl -e`, `ruby -e`, `node -e`, `python -c`, `php -r` and similar interpreters is blocked when it mentions
   a restricted word.

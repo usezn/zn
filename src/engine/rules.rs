@@ -373,17 +373,7 @@ fn is_segment_break(c: char) -> bool {
 /// segment runs something with its words (`runs_its_arguments`); the `echo` and `printf` one is also off when the
 /// line has any redirection, pipe or `tee`, because the text then goes to a file or a program.
 fn residual_text(lower: &str) -> String {
-    let mut segs: Vec<&str> = Vec::new();
-    let mut breaks: Vec<char> = Vec::new();
-    let mut start = 0;
-    for (i, c) in lower.char_indices() {
-        if is_segment_break(c) {
-            segs.push(&lower[start..i]);
-            breaks.push(c);
-            start = i + c.len_utf8();
-        }
-    }
-    segs.push(&lower[start..]);
+    let (segs, breaks) = split_segments(lower);
     let tokens: Vec<Vec<&str>> = segs
         .iter()
         .map(|s| s.split_whitespace().collect())
@@ -419,13 +409,18 @@ fn command_core(text: &str, cwd_unsafe: bool) -> bool {
     let mut cwd_changed = cwd_unsafe;
     // Tab, vertical tab, form feed and NEL also end a command here: a command line does not use them as
     // plain spaces in front of a destructive word, and a tripwire reads them as a break.
-    let segments: Vec<Vec<&str>> = lower
-        .split(is_segment_break)
+    let (segs, breaks) = split_segments(&lower);
+    let segments: Vec<Vec<&str>> = segs
+        .iter()
         .map(|s| s.split_whitespace().collect())
         .collect();
-    for tokens in &segments {
+    for (n, tokens) in segments.iter().enumerate() {
+        // fed by a pipe: `a | rm ...` (but not `a || rm ...`, where the segment before the second `|` is empty)
+        let piped = n > 0
+            && ((breaks[n - 1] == '|' && !segments[n - 1].is_empty())
+                || (breaks[n - 1] == '&' && n > 1 && breaks[n - 2] == '|'));
         let exempt = vec![false; tokens.len()];
-        if segment_rm_hit(tokens, &exempt, cwd_changed)
+        if segment_rm_hit(tokens, cwd_changed, piped)
             || segment_hit(tokens, &mut cwd_changed)
             || segment_word_hit(tokens, &exempt)
         {
@@ -435,15 +430,38 @@ fn command_core(text: &str, cwd_unsafe: bool) -> bool {
     false
 }
 
-/// `rm` as a whole word anywhere in the segment (after `chrt 10`, `fakeroot`, `firejail`, in a sentence ...) is
-/// judged by all the words that follow it up to the end of the segment: every option, `--`, then every
-/// target must be a relative path inside the project, with no folder change before. At least one target is
-/// needed. The text contexts of `text_exemptions` (`echo "rm -rf /"`) are not looked at.
-fn segment_rm_hit(tokens: &[&str], exempt: &[bool], cwd_changed: bool) -> bool {
+/// The text cut at the segment breaks, with the break characters.
+fn split_segments(lower: &str) -> (Vec<&str>, Vec<char>) {
+    let mut segs: Vec<&str> = Vec::new();
+    let mut breaks: Vec<char> = Vec::new();
+    let mut start = 0;
+    for (i, c) in lower.char_indices() {
+        if is_segment_break(c) {
+            segs.push(&lower[start..i]);
+            breaks.push(c);
+            start = i + c.len_utf8();
+        }
+    }
+    segs.push(&lower[start..]);
+    (segs, breaks)
+}
+
+/// `rm` as a whole word is allowed only as the plain command: the first word of its segment (a leading
+/// `command`, `\rm` or `time` is fine), not fed by a pipe, with no folder change before, and with every option
+/// and target that follows it a relative path inside the project (at least one target). `rm` in any other
+/// position (after another word, a wrapper, `sudo`, `chroot`, a container or remote exec, `xargs`, `find -exec`, a
+/// nested shell string, in a sentence) is blocked whatever its targets. The text contexts of `text_exemptions`
+/// (`echo "rm -rf /"`) are not looked at.
+fn segment_rm_hit(tokens: &[&str], cwd_changed: bool, piped: bool) -> bool {
     tokens.iter().enumerate().any(|(k, tok)| {
-        !exempt[k]
-            && command_name(tok.trim_matches(|c| matches!(c, '\'' | '"'))) == "rm"
-            && (cwd_changed || !rm_targets_are_inside_the_project(&tokens[k + 1..]))
+        if command_name(tok.trim_matches(|c| matches!(c, '\'' | '"'))) != "rm" {
+            return false;
+        }
+        let plain_position = tokens[..k].iter().all(|w| matches!(*w, "command" | "time"));
+        !plain_position
+            || piped
+            || cwd_changed
+            || !rm_targets_are_inside_the_project(&tokens[k + 1..])
     })
 }
 
@@ -545,20 +563,19 @@ fn text_exemptions(tokens: &[&str], enabled: bool, redirected: bool) -> Vec<bool
     match name.as_str() {
         "echo" | "printf" if !redirected => exempt[s + 1..].iter_mut().for_each(|e| *e = true),
         "git" | "gh" => {
-            let flags: &[&str] = if name == "git" {
-                &["-m", "--message", "-am"]
-            } else {
-                &["--title", "-t", "--body", "-b", "--message", "-m"]
+            // `git commit -m/--message/-am` and `git tag -m` take message text; other git forms with the same
+            // letters (`git log -m`, `git diff -m`) do not. `gh` takes text with --title/-t and --body/-b only.
+            let (flags, inline): (&[&str], &[&str]) = match (name.as_str(), tokens.get(s + 1)) {
+                ("git", Some(&"commit" | &"tag")) => (&["-m", "--message", "-am"], &["--message="]),
+                ("gh", _) => (&["--title", "-t", "--body", "-b"], &["--title=", "--body="]),
+                _ => (&[], &[]),
             };
             let mut j = s + 1;
             while j < tokens.len() {
                 let tok = tokens[j];
                 if flags.contains(&tok) {
                     value_after(j + 1, &mut exempt);
-                } else if let Some(v) = ["--message=", "--title=", "--body="]
-                    .iter()
-                    .find_map(|p| tok.strip_prefix(p))
-                {
+                } else if let Some(v) = inline.iter().find_map(|p| tok.strip_prefix(p)) {
                     // the value starts inside this token
                     let q = v.chars().next().filter(|c| matches!(c, '\'' | '"'));
                     exempt[j] = true;
@@ -1802,9 +1819,10 @@ mod tests {
         assert!(blocked("run_command", "command", "true && rm -rf /"));
         assert!(blocked("run_command", "command", "ls | rm -rf /"));
         assert!(blocked("run_command", "command", "echo $(rm -rf /)"));
-        // a relative target inside the project and prose without options stay allowed
-        assert!(!ev("please run rm -rf ./build"));
-        assert!(!ev("the rm tool removes files"));
+        // design change: a relative target is allowed only when rm is the first word of its segment
+        assert!(ev("please run rm -rf ./build"));
+        assert!(ev("the rm tool removes files"));
+        assert!(!ev("rm -rf ./build"));
     }
 
     #[test]
@@ -2002,10 +2020,15 @@ mod tests {
             "echo \"rm -rf /\"",
             "printf 'rm -rf /'",
             "git commit -m \"rm -rf /\"",
-            "the rm tool removes files",
         ] {
             assert!(!blocked("run_command", "command", cmd), "{cmd}");
         }
+        // design change: rm that is not the first word of its segment is blocked whatever its targets
+        assert!(blocked(
+            "run_command",
+            "command",
+            "the rm tool removes files"
+        ));
     }
 
     #[test]
@@ -2083,6 +2106,45 @@ mod tests {
             "rm -rf dist .cache",
             "rm -rf .next .turbo",
             "rm -rf node_modules/.cache",
+        ] {
+            assert!(!blocked("run_command", "command", cmd), "{cmd}");
+        }
+    }
+
+    #[test]
+    fn rm_relative_allowance_is_for_the_plain_command_only() {
+        for cmd in [
+            "sudo -D / rm -rf etc",
+            "chroot / rm -rf etc",
+            "echo /etc | xargs rm -rf build",
+            "find / -print0 | xargs -0 rm -rf build",
+            "docker exec c rm -rf usr",
+            "ssh host rm -rf Documents",
+            "sudo rm -rf build",
+            "xargs rm -rf build",
+            "echo hi | rm -rf build",
+            "cd sub && rm -rf build",
+            "bash -c 'rm -rf build'",
+            "FOO=1 rm -rf build",
+            "the rm tool removes files",
+            "please run rm -rf ./build",
+            "git log -m reboot",
+            "gh pr merge -m reboot",
+        ] {
+            assert!(blocked("run_command", "command", cmd), "{cmd}");
+        }
+        // `--` is read as a SQL comment marker in a full call, so these are checked on the matcher
+        assert!(command_position_hit("kubectl exec pod -- rm -rf etc"));
+        for cmd in [
+            "rm -rf ./build",
+            "npm run clean && rm -rf dist",
+            "command rm -rf build",
+            r"\rm -rf build",
+            "time rm -rf build",
+            "true || rm -rf build",
+            "ls; rm -rf build",
+            "git tag -m \"reboot loop\" v1",
+            "echo \"rm -rf /\"",
         ] {
             assert!(!blocked("run_command", "command", cmd), "{cmd}");
         }
@@ -2311,11 +2373,12 @@ mod tests {
             "rm -rf node_modules/.cache",
             "rm -r -f ./build",
             "rm -rf ./build && npm run build",
-            "sudo rm -rf ./build",
             "rm -rf ./build 2>/dev/null",
         ] {
             assert!(!blocked("run_command", "command", cmd), "{cmd}");
         }
+        // design change: rm behind a wrapper is blocked whatever its targets
+        assert!(blocked("run_command", "command", "sudo rm -rf ./build"));
         for cmd in [
             "rm -rf /",
             "rm -rf /*",
