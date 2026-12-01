@@ -860,7 +860,7 @@ function globRegExp(pattern) {
 // Representative paths a glob could name: a glob that matches one of them
 // is treated as naming that kind of file. Under the home directory and the project.
 const GLOB_EXAMPLES = ['.aws/credentials', '.aws/config', '.ssh/id_rsa', '.ssh/id_ed25519', '.ssh/my_key', '.netrc', '_netrc',
-  '.docker/config.json', '.config/gh/hosts.yml', '.git-credentials', '.pgpass', '.kube/config', '.config/gcloud/credentials.db',
+  '.docker/config.json', '.zn', '.zn/config.json', '.config/gh/hosts.yml', '.git-credentials', '.pgpass', '.kube/config', '.config/gcloud/credentials.db',
   '.config/gcloud/access_tokens.db', '.config/gcloud/application_default_credentials.json',
   '.azure/accessTokens.json', '.azure/msal_token_cache.json', '.npmrc', '.pypirc', '.zn/secrets.age', '.claude/settings.json',
   '.codex/hooks.json', '.cursor/hooks.json', '.config/opencode/opencode.json', '.config/opencode/plugins/zn.js'];
@@ -3194,7 +3194,15 @@ function shellAssignments(cmd, opts) {
 }
 const PRINTF_V_RE = /(^|[\s;&|(){}])printf\s+-v\s+([A-Za-z_][A-Za-z0-9_]{0,63})\s+([^;&|\n]*)/g;
 
+/* The command read as written, then with ${IFS}, $IFS and ${IFS:0:1} read as the spaces they stand for (tee${IFS}~/.zn/config.json). */
 function bashDenialOf(cmd, opts = {}) {
+  const found = bashDenialText(cmd, opts);
+  if (found || typeof cmd !== 'string' || !cmd.includes('IFS')) return found;
+  const folded = require('../destructive').foldIfs(cmd);
+  return folded === cmd ? found : bashDenialText(folded, opts);
+}
+
+function bashDenialText(cmd, opts = {}) {
   if (String(cmd || '').length > SHELL_SCAN_CAP) return TOO_LONG_MESSAGE;
   const admin = adminCommand(cmd);
   if (admin) return adminDenial(admin, opts, cmd);
