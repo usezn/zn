@@ -44,6 +44,45 @@ test('errorLine: uses the line from the message, or the position, or nothing', (
   assert.equal(errorLine('{}', new SyntaxError('Unexpected token')), null);
 });
 
+// The error JSON.parse really throws for `text`, so the cases follow the running Node version.
+function parseError(text) {
+  try {
+    JSON.parse(text);
+  } catch (err) {
+    return err;
+  }
+  throw new Error('expected invalid JSON: ' + JSON.stringify(text));
+}
+
+test('hasComments: a trailing line comment and a multi-line block comment are found', () => {
+  assert.equal(hasComments('{"host": "api.example.com" // staging\n}'), true);
+  assert.equal(hasComments('{\n  /*\n   * fake settings\n   */\n  "a": 1\n}'), true);
+  assert.equal(hasComments('// only a comment'), true);
+});
+
+test('hasComments: comment markers inside keys and values are not comments', () => {
+  assert.equal(hasComments('{"// not a comment": "/* nor this */"}'), false);
+  assert.equal(hasComments('{"path": "C:\\\\tmp\\\\", "note": "a // b"}'), false);
+  assert.equal(hasComments(''), false);
+});
+
+test('errorLine: a syntax error on the first line is line 1', () => {
+  const text = '{"a" 1}';
+  assert.equal(errorLine(text, parseError(text)), 1);
+});
+
+test('errorLine: a syntax error after several blank lines counts those lines', () => {
+  const text = '\n\n\n\n{"a" 1}';
+  assert.equal(errorLine(text, parseError(text)), 5);
+  assert.equal(errorLine('\n\n\n{', new SyntaxError('Unexpected end at position 3')), 4);
+});
+
+test('errorLine: empty text gives no line', () => {
+  assert.equal(errorLine('', parseError('')), null);
+  const msg = configParseError('/x/empty.json', '', parseError(''));
+  assert.match(msg, /the file is not valid JSON\. Fix the syntax there/);
+});
+
 test('configParseError: a byte order mark is named when the rest is valid JSON', () => {
   const msg = configParseError('/x/claude.json', '﻿{"a":1}', new SyntaxError('Unexpected token'));
   assert.match(msg, /^cannot parse \/x\/claude\.json: the file starts with a byte order mark \(BOM\)/);
