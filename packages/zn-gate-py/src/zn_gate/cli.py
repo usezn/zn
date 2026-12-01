@@ -27,6 +27,7 @@ from .node_tools import node_available
 from .evidence import verify_evidence_ledger, get_evidence_stats, export_evidence_ledger, recovery_hint, EVIDENCE_FILE
 from .evidence_timesketch import manifest_text, sha256_file
 from .evidence_pack import PackReadError, pack_target_problem, validate_pack_options, write_evidence_pack
+from .win_path import normalize_win32_spelling
 
 
 # The cloud client loads urllib, http.client and ssl. These wrappers import it
@@ -562,8 +563,22 @@ def _prune_info(name: str, parent: str) -> Optional[Dict[str, Any]]:
     return {"silent": False, "reason": reason}
 
 
+def scan_target_text(text: str) -> Optional[str]:
+    """The path a scan argument names. On Windows an MSYS, Cygwin or WSL spelling (/c/x/.env, //c/x/.env) is mapped to the
+    drive form first, so the file is found and its content scanned. A device path that names no drive is refused (None)."""
+    if sys.platform != "win32":
+        return text
+    spelled, unresolved = normalize_win32_spelling(text)
+    return None if unresolved else spelled
+
+
 def cmd_scan(args: argparse.Namespace) -> int:
-    target_path = Path(args.path)
+    spelled_target = scan_target_text(args.path)
+    if spelled_target is None:
+        print(f"Error: {args.path} is a Windows device or volume path that does not name a drive, so zn cannot scan it. "
+              "Use the drive path (C:\\...) instead.", file=sys.stderr)
+        return 1
+    target_path = Path(spelled_target)
     if not target_path.exists():
         print(f"Error: target path not found: {target_path}. Check the spelling and the folder you run zn-gate from, then try again.", file=sys.stderr)
         return 1

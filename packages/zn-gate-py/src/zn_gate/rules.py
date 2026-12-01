@@ -1,6 +1,6 @@
 """
 zn deterministic rules engine - Python stdlib implementation.
-RULES_VERSION: 2026-11-28.2
+RULES_VERSION: 2026-11-29.3
 Zero external dependencies. Pure Python stdlib.
 
 The pattern constants in this module compile on first use: they are lazy proxies with the re.Pattern
@@ -22,6 +22,7 @@ import unicodedata
 from collections import Counter
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple, TypedDict, cast, overload
+from .win_path import has_unresolved_device_path, normalize_win32_text
 from ._result_screen import (
     CUSTOM_TEXT_REASON as CUSTOM_TEXT_REASON,
     OVERRIDDEN_READING_REASON as OVERRIDDEN_READING_REASON,
@@ -52,7 +53,7 @@ from ._result_screen import (
 
 _BYTES_TYPES = (bytes, bytearray, memoryview)
 
-RULES_VERSION = "2026-11-28.2"
+RULES_VERSION = "2026-11-29.3"
 
 # Word boundaries are written as explicit ASCII lookarounds, not \b: Python's \b
 # is Unicode, JavaScript's is ASCII-only. Same patterns as rules.js.
@@ -760,12 +761,44 @@ def _test_sensitive_path(text: str) -> bool:
 
 RULE_TESTERS['path:sensitive_file'] = _test_sensitive_path
 
+# The zn vault folder (~/.zn, or the folder ZN_HOME names by variable) as typed. A literal ZN_HOME folder elsewhere is
+# not known to this text rule. Mirrors the Node gate's zn_state class: only a home-folder prefix counts, so a .zn folder
+# inside a project is not refused.
+ZN_STATE_TEXT_RE = _rc(
+    r"""(?:^|[\s"'`(\[@,=])(?:~|\/home\/[^\t\n\f\r \/]+|\/root|[A-Za-z]:[\/\\]Users[\/\\][^\t\n\f\r \/\\"']+|%(?:USERPROFILE|HOME|HOMEPATH)%|\$env:(?:USERPROFILE|HOME)(?![A-Za-z0-9_])|\$\{?(?:HOME|USERPROFILE)\}?)[\/\\]\.zn(?![A-Za-z0-9_.-])"""
+    r"""|(?:^|[\s"'`(\[@,=])(?:%ZN_HOME%|\$env:ZN_HOME(?![A-Za-z0-9_])|\$\{?ZN_HOME\}?)(?![A-Za-z0-9_])""",
+    re.IGNORECASE,
+)
+
+
+def _test_zn_state(text: str) -> bool:
+    if ZN_STATE_TEXT_RE.search(text) is not None:
+        return True
+    # On Windows the spellings (/c/, \\?\C:\, \\localhost\c$\) are read as the drive path they name, as the Node gate does;
+    # a POSIX host keeps the POSIX reading (/mnt/c/... is a plain path there).
+    if sys.platform != "win32":
+        return False
+    return ZN_STATE_TEXT_RE.search(normalize_win32_text(text)) is not None or has_unresolved_device_path(text)
+
+
+RULE_TESTERS['path:zn_state'] = _test_zn_state
+
 SENSITIVE_PATH_RULES: List[Tuple[str, re.Pattern[str], str]] = [
     (
         'path:sensitive_file',
         # The pattern matches the text as written; the rule is _test_sensitive_path().
         SENSITIVE_PATH_TEXT_RE,
         'Targeting sensitive system credentials or environment file',
+    ),
+]
+
+# Python-only policy rule (the Node gate's zn_state class), kept out of SENSITIVE_PATH_RULES, which mirrors the Node
+# detection tables that test_rules_parity compares.
+ZN_STATE_RULES: List[Tuple[str, re.Pattern[str], str]] = [
+    (
+        'path:zn_state',
+        ZN_STATE_TEXT_RE,
+        'Targeting the zn vault folder (~/.zn), where zn keeps secrets and its audit log',
     ),
 ]
 
@@ -1131,7 +1164,7 @@ def _evaluate_body(input_text: str, strict: bool = False) -> Assessment:
                 return Assessment(verdict='block', confidence=0.98, rule=rule_id, reason=desc)
 
         # 2. Sensitive Path Traversal
-        for rule_id, pat, desc in SENSITIVE_PATH_RULES:
+        for rule_id, pat, desc in SENSITIVE_PATH_RULES + ZN_STATE_RULES:
             tester = RULE_TESTERS.get(rule_id)
             if tester(text) if tester else pat.search(text):
                 return Assessment(verdict='block', confidence=0.92, rule=rule_id, reason=desc)
