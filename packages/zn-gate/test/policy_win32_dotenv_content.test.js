@@ -53,7 +53,7 @@ function shim(name) {
 test.before(() => {
   const work = path.join(os.homedir(), 'tmpwork');
   fs.mkdirSync(work, { recursive: true });
-  root = fs.mkdtempSync(path.join(work, 'zn-b9079-dotenv-'));
+  root = fs.mkdtempSync(path.join(work, 'zn-dotenv-'));
   const put = (rel, text) => {
     const full = path.join(root, 'C', rel);
     fs.mkdirSync(path.dirname(full), { recursive: true });

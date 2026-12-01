@@ -81,8 +81,33 @@ _TEXT_LETTER_RE = re.compile(
 
 
 _TEXT_DOT_SEG_RE = re.compile(r"(?<=[\\/])\.(?=[\\/])")
-# Anchored at a word start, so each word is scanned once (an unanchored name run is quadratic on a long word).
-_TEXT_DOTDOT_RE = re.compile(r"(?<![^\s\"'`\\/])[^\\/\s\"'`]+[\\/]\.\.(?=[\\/])")
+# One word at a time (a run with no space or quote), so each word is scanned once.
+_TEXT_WORD_RE = re.compile(r"[^\s\"'`]+")
+_TEXT_SEP_SPLIT_RE = re.compile(r"([\\/]+)")
+_DOTDOT_MAX_SEGMENTS = 256
+
+
+def _resolve_parent_segments(word: str) -> str:
+    """Resolve every `name/..` pair in one word with a stack, so nested parents (`a/b/../../c`) collapse fully. A parent
+    segment with nothing to pop is kept. A word with more than _DOTDOT_MAX_SEGMENTS segments cannot be resolved within the
+    bound, so it is returned with a `.zn` folder appended: fail closed, the rules then see a vault-folder path."""
+    if ".." not in word:
+        return word
+    parts = _TEXT_SEP_SPLIT_RE.split(word)
+    if len(parts) > 2 * _DOTDOT_MAX_SEGMENTS:
+        return word + "/.zn"
+    items: list = []
+    sep = ""
+    for i, part in enumerate(parts):
+        if i % 2 == 1:
+            sep = part
+            continue
+        if part == ".." and items and items[-1][1] not in ("..", "") and not _DRIVE_RE.fullmatch(items[-1][1]):
+            items.pop()
+        else:
+            items.append((sep, part))
+        sep = ""
+    return "".join(a + b for a, b in items)
 _TEXT_REPEATED_SEP_RE = re.compile(r"[\\/]{2,}")
 _TEXT_TRAILING_DOT_ZN_RE = re.compile(r"(?<=[\\/])\.zn\.+(?=[\\/]|$|[\s\"'`])", re.IGNORECASE)
 
@@ -93,7 +118,7 @@ def normalize_win32_text(text: str) -> str:
     text = _TEXT_DEVICE_DRIVE_RE.sub(lambda m: (m.group(1) + ":") if m.group(1) else m.group(2), text)
     text = _TEXT_ADMIN_RE.sub(lambda m: m.group(1) + ":", text)
     text = _TEXT_LETTER_RE.sub(lambda m: m.group(1) + ":", text)
-    text = _TEXT_DOTDOT_RE.sub("", text)
+    text = _TEXT_WORD_RE.sub(lambda m: _resolve_parent_segments(m.group(0)), text)
     text = _TEXT_DOT_SEG_RE.sub("", text)
     text = _TEXT_REPEATED_SEP_RE.sub(lambda m: m.group(0)[0], text)
     return _TEXT_TRAILING_DOT_ZN_RE.sub(".zn", text)

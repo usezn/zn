@@ -2,6 +2,8 @@
 canonical drive form. Mirrors packages/zn-gate/test/policy_win32_spellings.test.js. Static checks only: each spelling is
 a string given to the evaluators; nothing is run and no real path is read."""
 
+import sys
+
 import pytest
 
 from zn_gate.destructive import check_command, _dangerous_path
@@ -48,6 +50,13 @@ SYSTEM32_FORMS = [
     "C:\\Windows\\System32::$DATA",
     "C:\\Windows\\System32.",
 ]
+
+
+@pytest.fixture(autouse=True)
+def _windows_host(request, monkeypatch):
+    # The spelling rules apply on Windows hosts only, as in the Node gate.
+    if "posix" not in request.node.name:
+        monkeypatch.setattr(sys, "platform", "win32")
 
 
 def blocked(text):
@@ -142,3 +151,31 @@ def test_device_path_without_a_drive_is_refused_for_rm():
 def test_text_normalizer_rewrites_word_start_spellings_only():
     assert normalize_win32_text("cat /c/Users/x/.zn") == "cat c:/Users/x/.zn"
     assert normalize_win32_text("proj/c/Users/x") == "proj/c/Users/x"
+
+
+def test_posix_host_keeps_windows_spellings_as_plain_names(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert _dangerous_path("\\\\.\\PhysicalDrive0") != "root"
+    assert _dangerous_path("\\\\?\\Volume{0d1e}\\build") != "root"
+    assert not rm_blocked("rm -rf /c/Users/x/proj/build")
+    assert not rm_blocked("rm -rf /mnt/c/Users/x/proj/build")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "C:/Users/x/p/a/../../.zn/config.json",
+        "C:/Users/x/p/a/b/../../../.zn/config.json",
+        "/c/Users/x/p/a/../../.zn/config.json",
+        "C:\\Users\\x\\p\\a\\..\\..\\.zn\\config.json",
+    ],
+)
+def test_nested_parent_segments_reaching_the_zn_folder_are_refused(text):
+    assert blocked("cat " + text), text
+
+
+def test_parent_segments_are_resolved_with_a_stack_and_a_bound():
+    assert normalize_win32_text("C:/Users/x/p/a/../../.zn") == "C:/Users/x/.zn"
+    assert normalize_win32_text("../a") == "../a"
+    deep = "C:/" + "/".join(["a"] * 300) + "/x"
+    assert normalize_win32_text("cat " + deep + "/..").endswith("/.zn")

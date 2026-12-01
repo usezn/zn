@@ -43,7 +43,7 @@ const HOME = 'C:\\Users\\x';
 const O = { cwd: 'C:\\Users\\x\\proj', home: HOME, env: {} };
 const ZN_OPTS = { ...O, env: { ZN_HOME: 'D:\\zn' } };
 
-// Every spelling of C:\Users\x\.zn\config.json that the audit (B-8808) listed, plus the device and stream forms.
+// Every spelling of C:\Users\x\.zn\config.json that the audit listed, plus the device and stream forms.
 const ZN_FILE_FORMS = [
   'C:\\Users\\x\\.zn\\config.json',
   'C:/Users/x/.zn/config.json',
@@ -192,5 +192,14 @@ test('ordinary project paths in the same spellings stay allowed (win32)', () => 
 test('posix hosts keep the posix reading of these spellings', () => {
   asPlatform('linux', () => {
     assert.equal(policy.readDenial('/c/Users/x/.zn/config.json', { cwd: '/home/x', home: '/home/x', env: {} }), null);
+  });
+});
+
+test('nested parent segments that reach the zn folder are refused (win32)', () => {
+  asWindows(() => {
+    for (const t of ['C:\\Users\\x\\p\\a\\..\\..\\.zn\\config.json', 'C:/Users/x/p/a/b/../../../.zn/config.json', '/c/Users/x/p/a/../../.zn/config.json']) {
+      assert.ok(policy.readDenial(t, O), 'read allowed: ' + t);
+      assert.ok(policy.bashDenial('cat ' + t, O), 'cat allowed: ' + t);
+    }
   });
 });
