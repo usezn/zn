@@ -185,9 +185,17 @@ function foldIfs(text) { return String(text).replace(IFS_REF_RE, ' '); }
 /* cmd.exe is in play: the platform is Windows, or the line itself runs cmd or a batch file. A caret is an escape only there;
    in a POSIX shell r^d is a different program, so it is not read as rd. The platform can be set for a check (tests). */
 let PLATFORM = null;
-const CMD_CONTEXT_RE = /(?:^|[;&|(\s"'`])(?:\S*[\\/])?(?:cmd(?:\.exe)?|[^\s;&|()"'`]*\.(?:bat|cmd))(?=\s|$|["'])/i;
+/* Whether a word of the line is cmd, cmd.exe or a .bat/.cmd file (any folder before it). Checked word by word with string
+   operations, so a very long path-like word costs time in proportion to its length. */
+function runsCmd(text) {
+  for (const word of text.split(/[\s;&|()"'`]+/)) {
+    const base = word.slice(Math.max(word.lastIndexOf('/'), word.lastIndexOf('\\')) + 1).toLowerCase();
+    if (base === 'cmd' || base === 'cmd.exe' || base.endsWith('.bat') || base.endsWith('.cmd')) return true;
+  }
+  return false;
+}
 function cmdCaretsApply(text) {
-  return (PLATFORM || process.platform) === 'win32' || CMD_CONTEXT_RE.test(text);
+  return (PLATFORM || process.platform) === 'win32' || runsCmd(text);
 }
 
 /* Other readings of a command line that are checked as well as the line itself (they only add blocks). */
@@ -1432,6 +1440,8 @@ function analyzeLine(command) {
   try { return analyze(command, 0); } catch (e) {
     if (e === BRACE_BUDGET) return ENABLED === null || ENABLED.size > 0 ? OVERFLOW : null;
     throw e;
+  } finally {
+    BRACE_SEEN = new Map();
   }
 }
 

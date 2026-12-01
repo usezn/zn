@@ -298,11 +298,21 @@ def _fold_ifs(text: str) -> str:
 # cmd.exe is in play: the platform is Windows, or the line itself runs cmd or a batch file. A caret is an escape only
 # there; in a POSIX shell r^d is a different program, so it is not read as rd. The platform can be set for a check (tests).
 _PLATFORM: Optional[str] = None
-_CMD_CONTEXT_RE = re.compile(r"""(?:^|[;&|(\s"'`])(?:\S*[\\/])?(?:cmd(?:\.exe)?|[^\s;&|()"'`]*\.(?:bat|cmd))(?=\s|$|["'])""", re.I)
+_WORD_SPLIT_RE = re.compile(r"""[\s;&|()"'`]+""")
+
+
+def _runs_cmd(text: str) -> bool:
+    """Whether a word of the line is cmd, cmd.exe or a .bat/.cmd file (any folder before it). Checked word by word with
+    string operations, so a very long path-like word costs time in proportion to its length."""
+    for word in _WORD_SPLIT_RE.split(text):
+        base = word[max(word.rfind("/"), word.rfind("\\")) + 1:].lower()
+        if base in ("cmd", "cmd.exe") or base.endswith((".bat", ".cmd")):
+            return True
+    return False
 
 
 def _cmd_carets_apply(text: str) -> bool:
-    return (_PLATFORM or sys.platform) == "win32" or bool(_CMD_CONTEXT_RE.search(text))
+    return (_PLATFORM or sys.platform) == "win32" or _runs_cmd(text)
 
 
 def _folded_readings(text: str) -> List[str]:
@@ -1527,6 +1537,8 @@ def _analyze_line(command: str) -> Optional[str]:
         return _analyze(command, 0)
     except _BraceBudget:
         return _OVERFLOW
+    finally:
+        _BRACE.seen = None
 
 
 def _flat_brace_words(words: List[str]) -> Optional[List[str]]:
