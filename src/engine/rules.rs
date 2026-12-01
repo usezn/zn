@@ -22,6 +22,15 @@ impl ManagedRuleset {
         if decoded != arguments {
             Self::evaluate_view(config, tool_name, &decoded)?;
         }
+        // Commands that are only restricted where a command can start (`del`, `rd`) are also looked for at
+        // the start of each string value, as the joined text above no longer shows where a value begins.
+        if config.restricted_commands {
+            for part in json_string_values(arguments) {
+                if windows_command_hit(&windows_fold(&fold_system1(&part))) {
+                    return Err(format!("Restricted command detected: {}", tool_name));
+                }
+            }
+        }
 
         // 5. Multimodal Vision Guard (Base64 Detection)
         if arguments.contains("data:image/") || arguments.contains("base64,") {
@@ -76,8 +85,12 @@ impl ManagedRuleset {
                 .chain(tool_name_words(&folded_tool))
                 .any(|w| restricted_tool_word(&w));
             // The argument text is also read with shell quoting removed (r''m, r\m, $'\x72\x6d').
-            let args_hit =
-                args_restricted(&folded_args) || args_restricted(&unquote_shell(&folded_args));
+            // And with the cmd and PowerShell escapes, string joins and encoded commands undone.
+            let windows_view = windows_fold(&folded_args);
+            let args_hit = args_restricted(&folded_args)
+                || args_restricted(&unquote_shell(&folded_args))
+                || args_restricted(&windows_view)
+                || windows_command_hit(&windows_view);
             if tool_hit || args_hit {
                 return Err(format!("Restricted command detected: {}", tool_name));
             }
@@ -122,6 +135,15 @@ impl ManagedRuleset {
 /// The string values of the arguments JSON, joined by single spaces, with every run of white space (newline,
 /// tab, carriage return, ...) read as one space. Text that is not JSON is only white-space collapsed.
 fn decoded_view(arguments: &str) -> String {
+    let text = match json_strings(arguments) {
+        Some(parts) => parts.join(" "),
+        None => arguments.to_string(),
+    };
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The string values of the arguments JSON, or None when the text is not JSON.
+fn json_strings(arguments: &str) -> Option<Vec<String>> {
     fn collect(v: &serde_json::Value, out: &mut Vec<String>) {
         match v {
             serde_json::Value::String(s) => out.push(s.clone()),
@@ -130,22 +152,22 @@ fn decoded_view(arguments: &str) -> String {
             _ => {}
         }
     }
-    let text = match serde_json::from_str::<serde_json::Value>(arguments) {
-        Ok(v) => {
-            let mut parts = Vec::new();
-            collect(&v, &mut parts);
-            parts.join(" ")
-        }
-        Err(_) => arguments.to_string(),
-    };
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
+    let v = serde_json::from_str::<serde_json::Value>(arguments).ok()?;
+    let mut parts = Vec::new();
+    collect(&v, &mut parts);
+    Some(parts)
+}
+
+/// Each string value of the arguments JSON on its own (the whole text when it is not JSON).
+fn json_string_values(arguments: &str) -> Vec<String> {
+    json_strings(arguments).unwrap_or_else(|| vec![arguments.to_string()])
 }
 
 /// Command words that are restricted as a whole word of the arguments, and as a word of a tool name (the
 /// longer ones also as a prefix of a tool-name word, see `restricted_tool_word`).
 const RESTRICTED_WORDS: &[&str] = &[
     "rm", "format", "mkfs", "dd", "chmod", "chown", "shutdown", "reboot", "rmdir", "rmtree",
-    "rmrf", "rimraf", "deltree", "unlink", "shred", "poweroff", "halt",
+    "rmrf", "rimraf", "deltree", "unlink", "shred", "poweroff", "halt", "takeown", "diskpart",
 ];
 
 /// True when the argument text names a restricted command: a whole word of `RESTRICTED_WORDS`, or one of the
@@ -159,11 +181,26 @@ fn args_restricted(text: &str) -> bool {
     if words.iter().any(|w| RESTRICTED_WORDS.contains(w)) {
         return true;
     }
+    if words.windows(2).any(|p| {
+        matches!(
+            p,
+            ["remove", "item"] | ["stop", "computer"] | ["restart", "computer"] | ["clear", "disk"]
+        )
+    }) {
+        return true;
+    }
+    // reg delete (also reg.exe delete), vssadmin delete shadows.
     if words
-        .windows(2)
-        .any(|p| matches!(p, ["remove", "item"] | ["stop", "computer"]))
+        .windows(3)
+        .any(|p| matches!(p, ["reg", "exe", "delete"]))
+        || words.windows(2).any(|p| p == ["reg", "delete"])
     {
         return true;
+    }
+    if let Some(i) = words.iter().position(|w| *w == "vssadmin") {
+        if words[i + 1..].contains(&"delete") {
+            return true;
+        }
     }
     if words.contains(&"find") && lower.contains("-delete") {
         return true;
@@ -218,6 +255,248 @@ fn unquote_shell(s: &str) -> String {
         }
     }
     out
+}
+
+/// Read a command line the way cmd.exe and PowerShell do before they run the command, as far as a static text
+/// matcher can: `set name=value` followed by `%name%` is expanded, string literals joined with `+`
+/// (`'Rem'+'ove-Item'`) are joined, the escape characters `^` (cmd) and the backtick (PowerShell) and the
+/// quotes are dropped (`s^hutdown`, `Re`move-It`em`, `s""hutdown`), and the text of an `-EncodedCommand`
+/// argument (base64 of UTF-16LE) is decoded and appended. This is a tripwire for the obvious spellings, not a
+/// shell parser: the `-f` format operator, wildcards (`shut*.exe`), other variables and command substitution
+/// are not expanded.
+fn windows_fold(s: &str) -> String {
+    windows_fold_depth(s, 0)
+}
+
+fn windows_fold_depth(s: &str, depth: u8) -> String {
+    let expanded = expand_cmd_set_vars(s);
+    let joined = join_string_literals(&expanded);
+    let out: String = joined
+        .chars()
+        .filter(|c| !matches!(c, '^' | '`' | '\'' | '"'))
+        .collect();
+    if depth < 2 {
+        let decoded = decode_encoded_commands(&out);
+        if !decoded.is_empty() {
+            let mut all = out;
+            for d in decoded {
+                all.push(' ');
+                all.push_str(&windows_fold_depth(&d, depth + 1));
+            }
+            return all;
+        }
+    }
+    out
+}
+
+/// Limits for the `set` expansion below, so a hostile line cannot make it grow without bound.
+const MAX_SET_VARS: usize = 16;
+const MAX_SET_VALUE: usize = 256;
+const MIN_SET_OUTPUT: usize = 8192;
+/// Appended to the folded text when a limit is hit: the matcher then reads a restricted word and refuses
+/// (fail closed, like the rest of the module).
+const FOLD_OVERFLOW_MARKER: &str = " shutdown";
+
+/// `set p=shut&& set q=down&& %p%%q%`: replace `%name%` with the value of an earlier literal `set name=value`.
+/// Bounded: at most `MAX_SET_VARS` variables, `MAX_SET_VALUE` bytes per value and an output of twice the input
+/// (at least `MIN_SET_OUTPUT`). Past any limit it stops and appends `FOLD_OVERFLOW_MARKER`.
+fn expand_cmd_set_vars(s: &str) -> String {
+    if !s.contains('%') {
+        return s.to_string();
+    }
+    let lower = s.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    let mut vars: Vec<(String, String)> = Vec::new();
+    let mut overflow = false;
+    let mut from = 0;
+    while let Some(pos) = lower[from..].find("set ") {
+        let start = from + pos;
+        from = start + 4;
+        if start > 0 && bytes[start - 1].is_ascii_alphanumeric() {
+            continue;
+        }
+        let rest = s[from..].trim_start_matches(['"', ' ']);
+        let Some(eq) = rest.find('=') else { continue };
+        let name = &rest[..eq];
+        if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            continue;
+        }
+        let value: String = rest[eq + 1..]
+            .chars()
+            .take_while(|c| !matches!(c, '&' | '|' | '\n' | '"'))
+            .collect();
+        if vars.len() >= MAX_SET_VARS || value.len() > MAX_SET_VALUE {
+            overflow = true;
+            break;
+        }
+        vars.push((name.to_ascii_lowercase(), value));
+    }
+    if vars.is_empty() {
+        return if overflow {
+            format!("{s}{FOLD_OVERFLOW_MARKER}")
+        } else {
+            s.to_string()
+        };
+    }
+    let cap = s.len().max(MIN_SET_OUTPUT) * 2;
+    let mut out = s.to_string();
+    'vars: for (name, value) in vars {
+        let needle = format!("%{name}%");
+        // ASCII lowercasing keeps every byte offset, so one lowered copy per variable serves all matches.
+        let lowered = out.to_ascii_lowercase();
+        let mut res = String::with_capacity(out.len());
+        let mut at = 0;
+        while let Some(i) = lowered[at..].find(&needle) {
+            res.push_str(&out[at..at + i]);
+            res.push_str(&value);
+            at += i + needle.len();
+            if res.len() > cap {
+                overflow = true;
+                break 'vars;
+            }
+        }
+        res.push_str(&out[at..]);
+        if res.len() > cap {
+            overflow = true;
+            break;
+        }
+        out = res;
+    }
+    if overflow {
+        out.truncate(cap);
+        while !out.is_char_boundary(out.len()) {
+            out.pop();
+        }
+        out.push_str(FOLD_OVERFLOW_MARKER);
+    }
+    out
+}
+
+/// Join adjacent string literals: `'Rem' + 'ove-Item'` and `"sh"+"utdown"` read as `Remove-Item`.
+fn join_string_literals(s: &str) -> String {
+    let chars: Vec<char> = s.chars().collect();
+    let n = chars.len();
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0;
+    while i < n {
+        if matches!(chars[i], '\'' | '"') {
+            let mut j = i + 1;
+            while j < n && chars[j] == ' ' {
+                j += 1;
+            }
+            if j < n && chars[j] == '+' {
+                j += 1;
+                while j < n && chars[j] == ' ' {
+                    j += 1;
+                }
+                if j < n && matches!(chars[j], '\'' | '"') {
+                    i = j + 1;
+                    continue;
+                }
+            }
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
+}
+
+/// The decoded text of every `-EncodedCommand <base64>` argument (also `-enc`, `-e`, ...).
+fn decode_encoded_commands(s: &str) -> Vec<String> {
+    use base64::Engine as _;
+    let tokens: Vec<&str> = s.split_whitespace().collect();
+    let mut found = Vec::new();
+    for (i, t) in tokens.iter().enumerate() {
+        let t = t.to_ascii_lowercase();
+        let is_flag = t.len() >= 2
+            && matches!(t.chars().next(), Some('-' | '/'))
+            && ("encodedcommand".starts_with(&t[1..]) || &t[1..] == "ec");
+        let Some(arg) = tokens.get(i + 1) else { break };
+        if !is_flag || arg.len() < 8 {
+            continue;
+        }
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(arg)
+            .or_else(|_| {
+                base64::engine::general_purpose::STANDARD_NO_PAD.decode(arg.trim_end_matches('='))
+            });
+        if let Ok(b) = bytes {
+            let units: Vec<u16> = b
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|p| u16::from_le_bytes(*p))
+                .collect();
+            let text = String::from_utf16_lossy(&units);
+            if !text.is_empty() {
+                found.push(text);
+            }
+        }
+    }
+    found
+}
+
+/// Windows commands that are ordinary words elsewhere (`del`, `rd`, `ri`, `erase`) are restricted only where a
+/// command can start: the beginning of the text or of a statement (after `&`, `|`, `;`, `(`, `{` or a line
+/// break), after `cmd /c`, `powershell -Command` and similar wrappers. `rd` in a path or `del` in a sentence
+/// is not a command. `cipher /w` and `reg delete` are matched as multi-word forms.
+fn windows_command_hit(text: &str) -> bool {
+    const AT_START: &[&str] = &["del", "erase", "rd", "ri"];
+    const WRAPPERS: &[&str] = &[
+        "cmd",
+        "powershell",
+        "pwsh",
+        "call",
+        "start",
+        "iex",
+        "invoke-expression",
+        "command",
+        "sudo",
+        "&",
+        ".",
+        "bypass",
+        "unrestricted",
+        "remotesigned",
+        "hidden",
+    ];
+    let lower = text.to_ascii_lowercase();
+    for segment in lower.split(['&', '|', ';', '(', ')', '{', '}', '\n', '\r']) {
+        let mut tokens = segment
+            .split_whitespace()
+            .map(|t| {
+                let name = t.rsplit(['\\', '/']).next().unwrap_or(t);
+                let name = name
+                    .strip_suffix(".exe")
+                    .or_else(|| name.strip_suffix(".cmd"))
+                    .or_else(|| name.strip_suffix(".bat"))
+                    .or_else(|| name.strip_suffix(".com"))
+                    .unwrap_or(name);
+                (t, name)
+            })
+            .peekable();
+        // Skip wrappers and their switches: `cmd /c`, `powershell -NoProfile -Command`.
+        while let Some((raw, name)) = tokens.peek().copied() {
+            let switch = (raw.starts_with('/') || raw.starts_with('-')) && raw.len() > 1;
+            if switch || WRAPPERS.contains(&name) {
+                tokens.next();
+            } else {
+                break;
+            }
+        }
+        let rest: Vec<(&str, &str)> = tokens.collect();
+        if let Some((_, first)) = rest.first() {
+            if AT_START.contains(first) {
+                return true;
+            }
+        }
+        // cipher /w:<dir> wipes free space.
+        if let Some(i) = rest.iter().position(|(_, n)| *n == "cipher") {
+            if rest[i + 1..].iter().any(|(r, _)| r.starts_with("/w")) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// Decode one ANSI-C escape whose letter is at `chars[i]`; returns the index after it.
@@ -477,6 +756,49 @@ fn fold_with(input: &str, space_invisible: bool) -> String {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn chained_set_expansion_is_bounded_and_fails_closed() {
+        // each variable doubles the previous one: unbounded this is 2^N times the input
+        let mut line = String::from("set v0=ab");
+        for i in 1..40 {
+            line.push_str(&format!("&& set v{i}=%v{}%%v{}%", i - 1, i - 1));
+        }
+        line.push_str(" && echo %v39%");
+        let folded = windows_fold(&line);
+        assert!(
+            folded.len() < 100_000,
+            "folded text grew to {}",
+            folded.len()
+        );
+        assert!(args_restricted(&folded));
+    }
+
+    #[test]
+    fn self_referential_set_is_bounded() {
+        let mut line = String::from("set a=%a%%a%%a%%a%");
+        for _ in 0..30 {
+            line.push_str(" %a%%a%%a%");
+        }
+        let folded = windows_fold(&line);
+        assert!(folded.len() < 100_000);
+    }
+
+    #[test]
+    fn too_many_set_variables_fail_closed() {
+        let mut line = String::new();
+        for i in 0..40 {
+            line.push_str(&format!("set x{i}=word&& "));
+        }
+        line.push_str("echo %x0%");
+        assert!(args_restricted(&windows_fold(&line)));
+    }
+
+    #[test]
+    fn long_set_value_fails_closed() {
+        let line = format!("set a={}&& echo %a%", "w".repeat(1000));
+        assert!(args_restricted(&windows_fold(&line)));
+    }
     use super::*;
     use crate::config::ManagedRulesConfig;
 
@@ -909,5 +1231,110 @@ mod tests {
         assert!(!blocked("read_file", "path", "~/.s*/notes"));
         assert!(blocked("db_query", "query", "1 /* comment */ OR 1=1"));
         assert!(blocked("db_query", "query", "admin'/*"));
+    }
+
+    // ----- Windows command forms ----------------------------------------------
+    //
+    // The rule is a tripwire for the common spellings, not a shell parser.
+
+    #[test]
+    fn windows_destructive_commands_are_restricted() {
+        for cmd in [
+            "rmdir /s /q C:\\tmp\\zn-test",
+            "rd /s /q C:\\tmp\\zn-test",
+            "del /f /q C:\\tmp\\zn-test\\a.txt",
+            "erase C:\\tmp\\zn-test\\a.txt",
+            "cmd /c del C:\\tmp\\zn-test\\a.txt",
+            "echo done & del C:\\tmp\\zn-test\\a.txt",
+            "Remove-Item -Recurse C:\\tmp\\zn-test",
+            "ri -Recurse C:\\tmp\\zn-test",
+            "powershell -NoProfile -Command ri C:\\tmp\\zn-test",
+            "Stop-Computer -Force",
+            "Restart-Computer -Force",
+            "Clear-Disk -Number 9 -RemoveData",
+            "diskpart /s C:\\tmp\\zn-test\\script.txt",
+            "cipher /w:C:\\tmp\\zn-test",
+            "vssadmin delete shadows /all /quiet",
+            "takeown /f C:\\tmp\\zn-test /r",
+            "reg delete HKCU\\Software\\ZnTest /f",
+            "reg.exe delete HKCU\\Software\\ZnTest /f",
+        ] {
+            assert!(blocked("run_command", "command", cmd), "{cmd}");
+        }
+    }
+
+    #[test]
+    fn encoded_command_flag_aliases_are_decoded() {
+        // base64 (UTF-16LE) of a restricted spelling with an example path
+        let blob = "UgBlAG0AbwB2AGUALQBJAHQAZQBtACAAQwA6AFwAdABlAG0AcABcAGUAeABhAG0AcABsAGUA";
+        for flag in ["-ec", "/ec", "-EC", "-enc", "-EncodedCommand", "-e"] {
+            let line = format!("powershell {flag} {blob}");
+            assert!(blocked("run_command", "command", &line), "{flag}");
+        }
+        // base64 (UTF-16LE) of the harmless word echo
+        assert!(!blocked(
+            "run_command",
+            "command",
+            "powershell -ec ZQBjAGgAbwA="
+        ));
+    }
+
+    #[test]
+    fn windows_split_spellings_are_restricted() {
+        for cmd in [
+            // cmd caret escapes
+            "r^m -rf /tmp/zn-test/a",
+            "s^hutdown /s /t 0",
+            "for^mat D: /q",
+            // quote split
+            "s\"\"hutdown /s",
+            // PowerShell backtick escapes
+            "sh`utdown /s",
+            "Re`move-It`em -Recurse C:\\tmp\\zn-test",
+            // string concatenation
+            "&('sh'+'utdown') /s",
+            "iex ('Rem'+'ove-Item C:\\tmp\\zn-test')",
+            "$c='shutd'+'own'; & $c /s",
+            // cmd variables, literal values only
+            "set p=shut&& set q=down&& %p%%q% /s",
+            // -EncodedCommand: base64 of UTF-16LE text of a Remove-Item command on a fictitious path (built by a script)
+            "powershell -NoProfile -EncodedCommand UgBlAG0AbwB2AGUALQBJAHQAZQBtACAAQwA6AFwAdABlAG0AcABcAGUAeABhAG0AcABsAGUA",
+            "powershell -enc UgBlAG0AbwB2AGUALQBJAHQAZQBtACAAQwA6AFwAdABlAG0AcABcAGUAeABhAG0AcABsAGUA",
+            // a command in a later field of the arguments
+            "{\"cwd\":\"/tmp/zn-test\",\"command\":\"del a.txt\"}",
+            "{\"cwd\":\"C:\\\\tmp\\\\zn-test\",\"command\":\"s^hutdown /s\"}",
+        ] {
+            assert!(blocked("run_command", "command", cmd), "{cmd}");
+        }
+    }
+
+    #[test]
+    fn encoded_command_is_decoded_before_matching() {
+        let folded = windows_fold("powershell -enc UgBlAG0AbwB2AGUALQBJAHQAZQBtACAAQwA6AFwAdABlAG0AcABcAGUAeABhAG0AcABsAGUA");
+        assert!(folded.contains("Remove-Item C:"), "{folded}");
+        assert!(!"powershell -enc UgBlAG0AbwB2AGUALQBJAHQAZQBtACAAQwA6AFwAdABlAG0AcABcAGUAeABhAG0AcABsAGUA".contains("Remove"));
+    }
+
+    #[test]
+    fn windows_look_alikes_stay_allowed() {
+        for cmd in [
+            "echo model del autor",
+            "dir C:\\tmp\\zn-test\\rd\\notes.txt",
+            "type C:\\tmp\\zn-test\\del.txt",
+            "git commit -m \"delete the old model\"",
+            "cd C:\\tmp\\zn-test\\ri",
+            "echo the 3rd word is erase",
+            "cipher /e C:\\tmp\\zn-test",
+            "vssadmin list shadows",
+            "reg query HKCU\\Software\\ZnTest",
+            "Get-Item C:\\tmp\\zn-test",
+            "echo 'a' + 'b'",
+            "set p=hello&& echo %p% world",
+            "grep -e pattern C:\\tmp\\zn-test\\a.txt",
+            "powershell -enc aGVsbG8gd29ybGQgaGVsbG8=",
+            "{\"cwd\":\"/tmp/zn-test/rd\",\"command\":\"ls -la\"}",
+        ] {
+            assert!(!blocked("run_command", "command", cmd), "{cmd}");
+        }
     }
 }
