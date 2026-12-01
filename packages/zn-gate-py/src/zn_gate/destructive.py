@@ -67,12 +67,23 @@ _DISK_HEADS = {"tee", "cp", "ddrescue", "dcfldd", "dc3dd", "sgdisk", "fdisk", "c
 _PERM_HEADS = {"chmod", "chown", "chgrp", "setfacl", "chattr"}
 # Options that only read or list (fdisk -l, sfdisk -d, gdisk -l, sgdisk -p): a command with one of them changes nothing.
 _PART_READ_RE = {
-    "fdisk": re.compile(r"^(?:-[A-Za-z]*[lsVh][A-Za-z]*|--(?:list|getsize|version|help))\Z", _A),
     "gdisk": re.compile(r"^(?:-l|-V|-h|-\?|--version|--help)\Z", _A),
     "cgdisk": re.compile(r"^(?:-V|-h|--version|--help)\Z", _A),
     "cfdisk": re.compile(r"^(?:-V|-h|--version|--help)\Z", _A),
-    "sfdisk": re.compile(r"^(?:-[A-Za-z]*[lsdJVFh][A-Za-z]*|--(?:list|show-size|dump|json|version|verify|list-types|list-free|show-geometry|help))\Z", _A),
 }
+# fdisk and sfdisk are read-only only when every option is one of these exact listing options (no cluster, no attached value:
+# fdisk -walways or -Lalways write): any other option, or none at all, can change the disk.
+_PART_LIST_OPTS = {
+    "fdisk": frozenset(("-l", "--list", "-s", "--getsize", "-V", "--version", "-h", "--help", "-x", "--list-details",)),
+    "sfdisk": frozenset(("-l", "--list", "-s", "--show-size", "-d", "--dump", "-J", "--json", "-V", "--version", "-F", "--list-free", "-h", "--help", "--verify", "--list-types", "--show-geometry",)),
+}
+
+
+def _part_list_only(head: str, rest: List[str]) -> bool:
+    opts = [w for w in rest if w.startswith("-") and w != "-"]
+    return bool(opts) and all(w in _PART_LIST_OPTS[head] for w in opts)
+
+
 # sgdisk changes the disk with any option that is not one of these (print, info, verify, backup to a file, list types ...).
 _SGDISK_READ_RE = re.compile(r"^(?:-(?:[bOpvEFfLVh]|i\d*)|--(?:print|print-mbr|info|verify|backup|end-of-largest|first-in-largest|first-aligned-in-largest|list-types|version|help)(?:=.*)?)\Z", _A)
 _PARTED_WRITE = {"mklabel", "mktable", "mkpart", "mkpartfs", "rm", "resizepart", "resize", "mkfs", "set", "name", "toggle", "move", "rescue", "disk_set", "disk_toggle", "cp"}
@@ -1722,6 +1733,8 @@ def _disk_tool_hit(head: str, rest: List[str]) -> bool:
         return len(ops) >= 2 and _is_block_device(ops[1])
     if head in ("dcfldd", "dc3dd"):
         return any(w.startswith("of=") and _is_block_device(w[3:]) for w in rest)
+    if head in _PART_LIST_OPTS:
+        return dev and not _part_list_only(head, rest)
     if head in _PART_READ_RE:
         return dev and not any(_PART_READ_RE[head].match(w) for w in rest)
     if head == "sgdisk":

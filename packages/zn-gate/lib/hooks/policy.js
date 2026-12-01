@@ -4461,7 +4461,7 @@ const WRAPPER_LONG_VALUE = {
 const NO_LONG_VALUE = new Set();
 // A word taken as an option's value that names a program zn reads (rm, sh, find, curl ...) may really be the program, if the
 // option was guessed wrong: the chain is then unsure, so that word and the later ones are read as commands too.
-const SKIPPED_PROGRAM_RE = /^(?:rm|rmdir|del|erase|rd|ri|remove-item|shred|mkfs[a-z0-9.]*|mke2fs|mkswap|wipefs|blkdiscard|dd|find|chmod|chown|chgrp|sh|bash|zsh|dash|ksh|ash|mksh|rbash|su|eval|cmd|pwsh|powershell|python[0-9.]*|perl|ruby|node|curl|wget|iwr|irm|aria2c|fetch)$/i;
+const SKIPPED_PROGRAM_RE = /^(?:rm|rmdir|del|erase|rd|ri|remove-item|shred|mkfs[a-z0-9.]*|mke2fs|mkswap|wipefs|blkdiscard|dd|find|chmod|chown|chgrp|setfacl|chattr|icacls|takeown|sgdisk|fdisk|cfdisk|gdisk|cgdisk|sfdisk|parted|cryptsetup|nvme|diskutil|sh|bash|zsh|dash|ksh|ash|mksh|rbash|fish|csh|tcsh|nu|su|eval|cmd|pwsh|powershell|python[0-9.]*|perl|ruby|node|curl|wget|wget2|iwr|irm|aria2c|fetch|http|https|xh|xhs|lynx|w3m|links|elinks|axel|lwp-request)$/i;
 const skippedIsProgram = (t) => SKIPPED_PROGRAM_RE.test(String(t).replace(/^\(+/, '').split(/[\\/]/).pop());
 // A word in command position that reads like an option value, not a program: a number or duration (10, +5, 1e3),
 // a one-letter mode (stdbuf L), a user:group, a list or a format (%e).
@@ -5254,6 +5254,7 @@ function egressLabel(part, start) {
 }
 
 module.exports = {
+  SKIPPED_PROGRAM_RE,
   POLICY_RULES_VERSION,
   WRAPPER_NAMES: new Set(Object.keys(GIT_WRAPPERS)),
   skipWrapper,

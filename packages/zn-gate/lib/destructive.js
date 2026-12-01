@@ -63,12 +63,20 @@ const DISK_HEADS = new Set(['tee', 'cp', 'ddrescue', 'dcfldd', 'dc3dd', 'sgdisk'
 const PERM_HEADS = new Set(['chmod', 'chown', 'chgrp', 'setfacl', 'chattr']);
 // Options that only read or list (fdisk -l, sfdisk -d, gdisk -l, sgdisk -p): a command with one of them changes nothing.
 const PART_READ_RE = {
-  fdisk: /^(?:-[A-Za-z]*[lsVh][A-Za-z]*|--(?:list|getsize|version|help))$/,
   gdisk: /^(?:-l|-V|-h|-\?|--version|--help)$/,
   cgdisk: /^(?:-V|-h|--version|--help)$/,
   cfdisk: /^(?:-V|-h|--version|--help)$/,
-  sfdisk: /^(?:-[A-Za-z]*[lsdJVFh][A-Za-z]*|--(?:list|show-size|dump|json|version|verify|list-types|list-free|show-geometry|help))$/,
 };
+// fdisk and sfdisk are read-only only when every option is one of these exact listing options (no cluster, no attached value:
+// fdisk -walways or -Lalways write): any other option, or none at all, can change the disk.
+const PART_LIST_OPTS = {
+  fdisk: new Set(['-l', '--list', '-s', '--getsize', '-V', '--version', '-h', '--help', '-x', '--list-details']),
+  sfdisk: new Set(['-l', '--list', '-s', '--show-size', '-d', '--dump', '-J', '--json', '-V', '--version', '-F', '--list-free', '-h', '--help', '--verify', '--list-types', '--show-geometry']),
+};
+function partListOnly(head, rest) {
+  const opts = rest.filter((w) => w.startsWith('-') && w !== '-');
+  return opts.length > 0 && opts.every((w) => PART_LIST_OPTS[head].has(w));
+}
 // sgdisk changes the disk with any option that is not one of these (print, info, verify, backup to a file, list types ...).
 const SGDISK_READ_RE = /^(?:-(?:[bOpvEFfLVh]|i\d*)|--(?:print|print-mbr|info|verify|backup|end-of-largest|first-in-largest|first-aligned-in-largest|list-types|version|help)(?:=.*)?)$/;
 const PARTED_WRITE = new Set(['mklabel', 'mktable', 'mkpart', 'mkpartfs', 'rm', 'resizepart', 'resize', 'mkfs', 'set', 'name', 'toggle', 'move', 'rescue', 'disk_set', 'disk_toggle', 'cp']);
@@ -934,6 +942,7 @@ function diskToolHit(head, rest) {
   if (head === 'cp') return ops.length >= 2 && isBlockDevice(ops[ops.length - 1]);
   if (head === 'ddrescue') return ops.length >= 2 && isBlockDevice(ops[1]);
   if (head === 'dcfldd' || head === 'dc3dd') return rest.some((w) => w.startsWith('of=') && isBlockDevice(w.slice(3)));
+  if (PART_LIST_OPTS[head]) return dev && !partListOnly(head, rest);
   if (PART_READ_RE[head]) return dev && !rest.some((w) => PART_READ_RE[head].test(w));
   if (head === 'sgdisk') return dev && rest.some((w) => w.startsWith('-') && !SGDISK_READ_RE.test(w));
   if (head === 'parted') return dev && has(PARTED_WRITE);

@@ -1,0 +1,4 @@
+{
+  "comment": "The programs a skipped option value may really be (rm, sh, find, curl ...): the Node rules (lib/hooks/policy.js) and the Python rules (zn_gate/destructive.py) must hold exactly this alternation. Both test suites compare against it.",
+  "alternatives": "rm|rmdir|del|erase|rd|ri|remove-item|shred|mkfs[a-z0-9.]*|mke2fs|mkswap|wipefs|blkdiscard|dd|find|chmod|chown|chgrp|setfacl|chattr|icacls|takeown|sgdisk|fdisk|cfdisk|gdisk|cgdisk|sfdisk|parted|cryptsetup|nvme|diskutil|sh|bash|zsh|dash|ksh|ash|mksh|rbash|fish|csh|tcsh|nu|su|eval|cmd|pwsh|powershell|python[0-9.]*|perl|ruby|node|curl|wget|wget2|iwr|irm|aria2c|fetch|http|https|xh|xhs|lynx|w3m|links|elinks|axel|lwp-request"
+}
