@@ -15,6 +15,7 @@ const fs = require('fs');
 const { LINE_BREAKS } = require('../linear-text');
 const os = require('os');
 const path = require('path');
+const { outsideRel } = require('../path-outside');
 const { parseJsonc, parseToml } = require('./parse');
 const { readableWindowsCommand } = require('../shell-quote');
 const P = require('./patterns');
@@ -313,7 +314,7 @@ const OUR_HOOKS = [
 
 function insideDir(dir, p) {
   const rel = path.relative(dir, p);
-  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+  return rel === '' || (!outsideRel(rel));
 }
 
 function realRootOf(ctx) {
@@ -1351,7 +1352,7 @@ function walk(root, deadline, maxEntries, noPrune) {
   let realRoot = root;
   try { realRoot = fs.realpathSync(root); } catch (_) { /* keep */ }
   const visitedReal = new Set([realRoot]);
-  const insideRoot = (p) => { const r = path.relative(realRoot, p); return r === '' || (!r.startsWith('..') && !path.isAbsolute(r)); };
+  const insideRoot = (p) => { const r = path.relative(realRoot, p); return r === '' || (!outsideRel(r)); };
   const priority = (name) => (isAgentDirName(name) || classify(name, true) ? 0 : 1);
 
   function addFile(abs, r, isRoot) {
@@ -1415,24 +1416,25 @@ function walk(root, deadline, maxEntries, noPrune) {
   return { files, extDirs, unchecked, truncated, entries, skippedDirs };
 }
 
-function homeFiles(home, env) {
-  const xdg = env.XDG_CONFIG_HOME ? path.resolve(env.XDG_CONFIG_HOME) : path.join(home, '.config');
-  const codexHome = env.CODEX_HOME ? path.resolve(env.CODEX_HOME) : path.join(home, '.codex');
+function homeFiles(home, env, p = path) {
+  const xdg = env.XDG_CONFIG_HOME ? p.resolve(env.XDG_CONFIG_HOME) : p.join(home, '.config');
+  const codexHome = env.CODEX_HOME ? p.resolve(env.CODEX_HOME) : p.join(home, '.codex');
   const list = [
-    [path.join(home, '.claude', 'settings.json'), 'claude-settings', 'claude'],
-    [path.join(home, '.claude.json'), 'claude-user-json', 'claude'],
-    [path.join(codexHome, 'config.toml'), 'codex-toml', 'codex'],
-    [path.join(codexHome, 'hooks.json'), 'hooks-json', 'codex'],
-    [path.join(home, '.cursor', 'mcp.json'), 'mcp-json', 'cursor'],
-    [path.join(home, '.cursor', 'hooks.json'), 'hooks-json', 'cursor'],
-    [path.join(home, '.aws', 'amazonq', 'mcp.json'), 'mcp-json', 'amazonq'],
-    [path.join(xdg, 'opencode', 'opencode.json'), 'opencode-json', 'opencode'],
-    [path.join(xdg, 'opencode', 'opencode.jsonc'), 'opencode-json', 'opencode'],
-    [path.join(home, '.gemini', 'settings.json'), 'gemini-settings', 'gemini'],
+    [p.join(home, '.claude', 'settings.json'), 'claude-settings', 'claude'],
+    [p.join(home, '.claude.json'), 'claude-user-json', 'claude'],
+    [p.join(codexHome, 'config.toml'), 'codex-toml', 'codex'],
+    [p.join(codexHome, 'hooks.json'), 'hooks-json', 'codex'],
+    [p.join(home, '.cursor', 'mcp.json'), 'mcp-json', 'cursor'],
+    [p.join(home, '.cursor', 'hooks.json'), 'hooks-json', 'cursor'],
+    [p.join(home, '.aws', 'amazonq', 'mcp.json'), 'mcp-json', 'amazonq'],
+    [p.join(xdg, 'opencode', 'opencode.json'), 'opencode-json', 'opencode'],
+    [p.join(xdg, 'opencode', 'opencode.jsonc'), 'opencode-json', 'opencode'],
+    [p.join(home, '.gemini', 'settings.json'), 'gemini-settings', 'gemini'],
   ];
   return list.map(([abs, kind, agent]) => {
-    const rel = path.relative(home, abs).split(path.sep).join('/');
-    const display = rel.startsWith('..') || path.isAbsolute(rel) ? abs.split(path.sep).join('/') : '~/' + rel;
+    const native = p.relative(home, abs);
+    const rel = native.split(p.sep).join('/');
+    const display = outsideRel(native, p) ? abs.split(p.sep).join('/') : '~/' + rel;
     return { abs, rel, display, kind, agent, readers: [agent], scope: 'home' };
   });
 }
@@ -1475,12 +1477,12 @@ function redirectedConfigs(root, unchecked) {
     if (!value || P.isPlaceholder(value)) continue;
     const dir = path.resolve(root, value);
     const rel = path.relative(root, dir);
-    if (rel.startsWith('..') || path.isAbsolute(rel)) continue;
+    if (outsideRel(rel)) continue;
     const relPosix = rel.split(path.sep).join('/');
     let realDir;
     try { realDir = fs.realpathSync(dir); } catch (_) { continue; }
     const realRel = path.relative(realRoot, realDir);
-    if (realRel.startsWith('..') || path.isAbsolute(realRel)) {
+    if (outsideRel(realRel)) {
       if (unchecked) {
         unchecked.push({ file: relPosix || '.', agent: m[1] === 'CODEX_HOME' ? 'codex' : 'claude', severity: 'high',
           detail: '.env sets ' + m[1] + ' to ' + (relPosix || '.') + ', which leads outside the repository through a symbolic link; zn audit does not read it.' });
@@ -2104,7 +2106,7 @@ function auditFileAt(opts) {
     try { real = fs.realpathSync(abs); } catch (_) { real = null; }
     let realRoot = root;
     try { realRoot = fs.realpathSync(root); } catch (_) { /* keep */ }
-    const inside = real && (path.relative(realRoot, real) === '' || (!path.relative(realRoot, real).startsWith('..') && !path.isAbsolute(path.relative(realRoot, real))));
+    const inside = real && (path.relative(realRoot, real) === '' || !outsideRel(path.relative(realRoot, real)));
     if (!inside) {
       out.push(uncheckedFinding({ file: rel, agent: c.agent, readers: c.readers, severity: 'high', detail: rel + (real ? ' is a symbolic link to a location outside the audited directory. Agents follow it; zn audit does not read it.' : ' is a broken symbolic link.') }));
     } else {
@@ -2123,4 +2125,4 @@ function auditFileAt(opts) {
   return result;
 }
 
-module.exports = { audit, auditFileAt, classify, redact, AGENTS, AGENT_PLACES, _internal: { globMatcher, hookCommands, isOurHook, isOurMcp, gitIgnored, readBounded, grantsWrite, withoutTrailingEquals, OUR_HOOKS, SAFE_ABS, znGateFile } };
+module.exports = { audit, auditFileAt, classify, redact, AGENTS, AGENT_PLACES, _internal: { globMatcher, hookCommands, isOurHook, isOurMcp, gitIgnored, homeFiles, readBounded, grantsWrite, withoutTrailingEquals, OUR_HOOKS, SAFE_ABS, znGateFile } };

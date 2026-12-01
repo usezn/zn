@@ -364,7 +364,7 @@ function createSecretsServer(opts = {}) {
         why = 'the file changed while it was being opened';
       } else if (exists && fst.nlink > 1) {
         why = 'it has other hard links, so it could be another file';
-      } else if (dest && (dest.kind === 'agent_config' || dest.kind === 'zn_state')) {
+      } else if (dest && (dest.kind === 'agent_config' || dest.kind === 'zn_state' || dest.kind === 'unresolved')) {
         why = 'the location is agent or zn configuration';
       } else if (approvedAt === null && !markers.isInside(path.dirname(real), realOrSelf(project))) {
         why = 'its directory resolves outside the project';
@@ -396,6 +396,7 @@ function createSecretsServer(opts = {}) {
     if (readDeny) return denied(readDeny);
     const dest = policy.classifyPath(out, { cwd, home });
     if (dest && dest.kind === 'zn_state') return denied('cannot write into ~/.zn');
+    if (dest && dest.kind === 'unresolved') return denied('the output path is a Windows device path that does not name a drive');
     // The agents' hook and plugin settings are never written from here: a
     // secret there could switch off the checks that protect it.
     if (dest && dest.kind === 'agent_config') return denied('cannot write agent hook or plugin configuration (' + dest.reason + ')');

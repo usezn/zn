@@ -126,6 +126,16 @@ pub struct ServerConfig {
     #[serde(default = "default_ws_max_frame_bytes")]
     pub ws_max_frame_bytes: usize,
 
+    /// Most WebSocket messages the gateway processes at the same time, across all connections
+    /// (default 16; 0 means the default). The others wait for a free slot.
+    #[serde(default = "default_ws_max_inflight_messages")]
+    pub ws_max_inflight_messages: usize,
+
+    /// Most messages one WebSocket connection may send per second (default 50; 0 means the
+    /// default). A connection over the rate is closed with code 1008.
+    #[serde(default = "default_ws_max_messages_per_second")]
+    pub ws_max_messages_per_second: u32,
+
     /// Seconds a management API connection may go without receiving a byte before it is closed
     /// (default 900, 15 minutes; 0 means the default). It ends an SSE stream or WebSocket session
     /// that nobody uses.
@@ -136,6 +146,18 @@ pub struct ServerConfig {
     /// before the connection is closed (default 30; 0 means the default).
     #[serde(default = "default_write_timeout_secs")]
     pub write_timeout_secs: u64,
+
+    /// Seconds a client may take to send a whole request body, counted from the first byte of the
+    /// request body to the last (default 60; 0 means the default). The body idle limit restarts on every
+    /// chunk, so this is the bound for a client that sends one byte at a time.
+    #[serde(default = "default_request_body_timeout_secs")]
+    pub request_body_timeout_secs: u64,
+
+    /// Most connections one client IP address may hold open at once on the management API
+    /// (default 32; 0 means the default). A client at its limit replaces its own oldest idle connection
+    /// or, if all of them are busy, is refused, so it cannot take every slot.
+    #[serde(default = "default_max_connections_per_ip")]
+    pub max_connections_per_ip: usize,
 }
 
 impl Default for ServerConfig {
@@ -146,8 +168,12 @@ impl Default for ServerConfig {
             channel_capacity: default_channel_capacity(),
             ws_max_message_bytes: default_ws_max_message_bytes(),
             ws_max_frame_bytes: default_ws_max_frame_bytes(),
+            ws_max_inflight_messages: default_ws_max_inflight_messages(),
+            ws_max_messages_per_second: default_ws_max_messages_per_second(),
             session_idle_timeout_secs: default_session_idle_timeout_secs(),
             write_timeout_secs: default_write_timeout_secs(),
+            request_body_timeout_secs: default_request_body_timeout_secs(),
+            max_connections_per_ip: default_max_connections_per_ip(),
         }
     }
 }
@@ -161,11 +187,27 @@ fn default_ws_max_message_bytes() -> usize {
 fn default_ws_max_frame_bytes() -> usize {
     1024 * 1024
 }
+/// Default for `server.ws_max_inflight_messages`.
+pub const DEFAULT_WS_MAX_INFLIGHT_MESSAGES: usize = 16;
+/// Default for `server.ws_max_messages_per_second`.
+pub const DEFAULT_WS_MAX_MESSAGES_PER_SECOND: u32 = 50;
+fn default_ws_max_inflight_messages() -> usize {
+    DEFAULT_WS_MAX_INFLIGHT_MESSAGES
+}
+fn default_ws_max_messages_per_second() -> u32 {
+    DEFAULT_WS_MAX_MESSAGES_PER_SECOND
+}
 fn default_session_idle_timeout_secs() -> u64 {
     900
 }
 fn default_write_timeout_secs() -> u64 {
     30
+}
+fn default_request_body_timeout_secs() -> u64 {
+    60
+}
+fn default_max_connections_per_ip() -> usize {
+    32
 }
 fn default_bind_address() -> String {
     "127.0.0.1".to_string()
@@ -184,11 +226,11 @@ pub struct SecurityConfig {
     #[serde(default)]
     pub allowed_origins: Vec<String>,
 
-    /// Enable rate limiting
+    /// Enable the per-IP request rate limiter of the management API
     #[serde(default = "default_true")]
     pub rate_limit_enabled: bool,
 
-    /// Maximum requests per minute per client
+    /// Requests per minute per client IP address: sets the burst and the refill rate
     #[serde(default = "default_rate_limit")]
     pub rate_limit_per_minute: u32,
 

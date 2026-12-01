@@ -21,6 +21,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { outsideRel } = require('../path-outside');
 const dotenv = require('../broker/dotenv');
 const { hookStopAssignedIn, preloadAssignedIn, obscureLoaderKeyIn, loaderNameMentionedIn, shellDotenvWrite, OPAQUE_WRITE, PRELOAD_WRITE_NAMES } = require('../loader-env');
 const markers = require('../broker/markers');
@@ -30,7 +31,8 @@ const { znCommand, cliName } = require('../zn-command');
 // Version of the policy rules (credential paths, zn home, secret commands,
 // command wrapping). Bump it when a rule changes; see CONTRIBUTING.md.
 const shellVars = require('../shell-vars');
-const POLICY_RULES_VERSION = '2026-11-27.9';
+const { normalizeWin32Spelling } = require('../win-path');
+const POLICY_RULES_VERSION = '2026-11-30.11';
 
 /* ------------------------------ paths ------------------------------ */
 
@@ -199,9 +201,17 @@ const HOME_PLUGIN_RES = [
   [/^(\.gemini\/config\/config\.json|\.zcode(\/cli)?|\.gemini(\/config|\/antigravity-cli)?)$/, 'the agent configuration and plugin state'],
 ];
 
-// Windows and macOS file systems are case-insensitive by default. Read on each
-// call, so tests can simulate those platforms on any system.
+// Windows and macOS file systems are case-insensitive by default, and a Linux checkout can sit on a case-insensitive
+// mount (a shared folder, a case-folded directory, a project copied from a Mac or a Windows machine). Protected names
+// (credential files, ~/.zn, the agent configuration, .env files) are therefore matched without regard to case on every
+// platform: a spelling such as .AWS/Credentials is refused where it is the same file, and refused where it is not.
 function caseInsensitive() {
+  return true;
+}
+// Whether this platform's own file systems ignore case. Matching of protected names is case-blind everywhere (above); a decision that
+// lets something through (a folder counted as the home folder, a .pub file counted as a public key) follows only the platform, so two
+// Linux paths that differ in case are not taken for the same place.
+function platformCaseInsensitive() {
   return process.platform === 'win32' || process.platform === 'darwin';
 }
 // macOS reports names like "José" decomposed (NFD) while a typed path is usually composed (NFC),
@@ -449,6 +459,66 @@ function protectedElsewhere(text, opts) {
   return bases.unknown ? homeRelClass(t) : null;
 }
 
+/* A relative name that, after a cd in the same command, is a credential file (cd ~/.aws && cat credentials, cd ~/.ssh && cat id_r*).
+   Each folder the cd may lead to is tried; a cd zn cannot follow (cd $DIR, cd -) may lead to any credential folder of the home
+   folder, so the name is tried there too. Returns { cls, viaUnknown } (the credential class, and whether only the cd zn cannot follow led to it) or null. */
+const CRED_HOME_DIRS = ['.aws', '.ssh', '.docker', '.kube', '.config/gh', '.config/gcloud', '.azure'];
+function credentialAfterCd(text, opts) {
+  const bases = opts.cdBases;
+  const t = slash(text);
+  if (!bases || !bases.moved || path.isAbsolute(t) || /^[~$`%\\]/.test(t) || /^[A-Za-z]:/.test(t)) return null;
+  const cwd = path.resolve(opts.cwd || process.cwd());
+  const home = opts.home || os.homedir();
+  const places = bases.dirs.filter((b) => b !== cwd);
+  // A folder zn followed is judged first: a match there does not depend on the cd zn cannot follow.
+  for (const b of places) {
+    const c = classifyPath(path.join(b, text), opts);
+    if (c && c.kind === 'credential') return { cls: c, viaUnknown: false };
+  }
+  // A cd zn cannot follow (cd $DIR, cd "$(dirname ...)") may lead into any credential folder of the home folder or the folder of a
+  // file a credential environment variable names, so the name is judged there too, a bare config or config.json included.
+  if (!bases.unknown) return null;
+  const guesses = CRED_HOME_DIRS.map((d) => path.join(home, d));
+  const creds = contextOf(opts).creds;
+  for (const f of creds.files) guesses.push(path.dirname(f));
+  for (const d of creds.dirs) guesses.push(d);
+  for (const b of guesses) {
+    const c = classifyPath(path.join(b, text), opts);
+    if (c && c.kind === 'credential') return { cls: c, viaUnknown: true };
+  }
+  return null;
+}
+
+/* The words of the command that stand after a cd (or pushd, popd, env -C, git -C), as seq + text keys. */
+function wordsAfterCd(readings) {
+  const keys = new Set();
+  for (const words of readings) {
+    let seen = false;
+    for (const x of words) {
+      if (seen && typeof x.text === 'string') keys.add(x.seq + ':' + x.text);
+      const word = String(x.text).replace(/^[({]+/, '').toLowerCase();
+      if (CD_CMDS.has(word) || word === 'popd') seen = true;
+      else if (/^(?:env|git)$/i.test(bareHead(x.head)) && /^(?:-C|--chdir(?:=.*)?)$/.test(String(x.text))) seen = true;
+    }
+  }
+  return keys;
+}
+// Commands whose file operands are read (or copied, or sent), and the others that only print their arguments or name a subcommand.
+const CD_READ_EXTRA = ['less', 'tac', 'nl', 'od', 'xxd', 'hexdump', 'base64', 'strings', 'cp', 'scp', 'copy', 'xcopy', 'copy-item', 'cpi', 'source', '.',
+  'sed', 'awk', 'sort', 'uniq', 'cut', 'paste', 'rsync', 'tee', 'openssl', 'gpg', 'age'];
+const CD_NOT_READ = ['echo', 'pwd', 'ls', 'dir', 'stat', 'file'];
+let cdReadCmds = null;
+/* Whether a word is a file operand of a command that reads it, and stands after a cd: only those are the file of the folder the cd
+   leads to. The command's own name, a git subcommand (git config) and the arguments of echo or docker config are not. */
+function cdCredentialOperand(w, text, afterCdKeys) {
+  const head = bareHead(w.head || '').toLowerCase();
+  if (!head || CD_CMDS.has(head) || !afterCdKeys.has(w.seq + ':' + w.text)) return false;
+  if (text === w.head || text === head || (w.git && text === w.sub)) return false;
+  if (w.redirectTarget || w.atFile) return true;
+  if (!cdReadCmds) cdReadCmds = new Set([...READ_ONLY_CMDS].filter((c) => !CD_NOT_READ.includes(c)).concat(CD_READ_EXTRA));
+  return cdReadCmds.has(head) || (w.git && /^(?:show|cat-file|diff|log|grep|blame|apply|archive)$/.test(String(w.sub || '')));
+}
+
 function classifyResolved(abs, ctx) {
   const { home, creds, agent } = ctx;
   const s = keyOf(slash(abs));
@@ -464,7 +534,12 @@ function classifyResolved(abs, ctx) {
     const zh = keyOf(slash(ctx.znHome)).replace(/\/+$/, '');
     // Only the root of a file system (/, a drive such as C:/, a network share) is refused, so a short folder such as /zn is protected.
     const fsRoot = keyOf(slash(path.parse(ctx.znHome).root)).replace(/\/+$/, '');
-    const wide = zh === '' || zh === fsRoot || homes.some((x) => x.replace(/\/+$/, '') === zh);
+    const rawZn = slash(path.resolve(ctx.znHome)).replace(/\/+$/, '');
+    const rawHomes = [path.resolve(home)];
+    try { rawHomes.push(fs.realpathSync(home)); } catch (_) { /* not there */ }
+    const sameHome = (x) => x.replace(/\/+$/, '') === zh &&
+      (platformCaseInsensitive() || rawHomes.some((r) => slash(r).replace(/\/+$/, '').normalize('NFC') === rawZn.normalize('NFC')));
+    const wide = zh === '' || zh === fsRoot || homes.some(sameHome);
     if (!wide && (s === zh || s.startsWith(zh + '/'))) return { kind: 'zn_state', reason: 'zn keeps its vault and audit log in ZN_HOME' };
   }
   for (const [re, reason] of AGENT_CONFIG_RES) if (ci(re).test(s)) return { kind: 'agent_config', reason };
@@ -482,7 +557,7 @@ function classifyResolved(abs, ctx) {
   if (agent.files.has(s)) return { kind: 'agent_config', reason: 'the agent configuration file the environment names' };
   if ((agent.plugins || []).some((d) => s === d || s.startsWith(d + '/'))) return { kind: 'agent_config', reason: 'the agent plugins' };
   if (agent.state && agent.state.has(s)) return { kind: 'agent_config', reason: 'the agent configuration and plugin state' };
-  if (s.endsWith('.pub')) return null;
+  if (platformCaseInsensitive() ? s.endsWith('.pub') : slash(abs).endsWith('.pub')) return null;
   if (creds.files.has(s)) return { kind: 'credential', reason: 'a file named by a credential environment variable' };
   for (const d of creds.dirs) if (s === d || s.startsWith(d + '/')) return { kind: 'credential', reason: 'a directory named by a credential environment variable' };
   for (const [re, reason] of CREDENTIAL_RES) if (ci(re).test(s)) return { kind: 'credential', reason };
@@ -497,11 +572,42 @@ function classifyResolved(abs, ctx) {
   return null;
 }
 
+// Windows spellings (/c/..., \\?\C:\..., \\localhost\c$\...) mapped to the drive form, so each one is classified like the
+// drive path it names. A device path that names no drive comes back unresolved and is refused. Only on win32.
+// opts.literal asks for the other reading: the text as a native tool opens it (/c/x/.env is C:\c\x\.env), not as Git Bash,
+// Cygwin or WSL map it. A tool path is judged under both readings (bothReadings); shell words get the mapped one first.
+function winSpelled(text, opts) {
+  return process.platform === 'win32' && !(opts && opts.literal) ? normalizeWin32Spelling(text) : { text, unresolved: false };
+}
+
+/** Runs `check(opts)` under the mapped reading of `p`, then under the literal one when the two differ; the first refusal wins. */
+function bothReadings(p, opts, check) {
+  const mapped = check(opts);
+  if (mapped) return mapped;
+  if (process.platform !== 'win32' || typeof p !== 'string' || normalizeWin32Spelling(p).text === p) return mapped;
+  return check({ ...opts, literal: true });
+}
+const UNRESOLVED_MESSAGE = 'zn blocked this: the path is a Windows device or volume path that does not name a drive, so zn cannot tell whether it is ~/.zn or a protected file. ' +
+  'Next step: use the drive path (C:\\...) instead, or ask the user to run it in their own terminal.';
+
 /** The absolute path a typed path names, after ~ and variables are expanded. */
 function resolvedOf(p, opts = {}) {
   const home = opts.home || os.homedir();
   const cwd = opts.cwd || process.cwd();
-  return path.resolve(cwd, stripStreams(expandEnv(expandHome(p, home), opts.env || process.env).text));
+  const spelled = winSpelled(expandEnv(expandHome(p, home), opts.env || process.env).text, opts);
+  // A device path that names no drive cannot be placed on disk: refused, never resolved as an ordinary path.
+  if (spelled.unresolved) throw Object.assign(new Error(UNRESOLVED_MESSAGE), { znUnresolved: true });
+  return path.resolve(cwd, stripStreams(spelled.text));
+}
+
+/** resolvedOf for a caller that returns a deny message: { abs } or { deny }. */
+function resolvedOrDeny(p, opts) {
+  try {
+    return { abs: resolvedOf(p, opts) };
+  } catch (e) {
+    if (e && e.znUnresolved) return { deny: UNRESOLVED_MESSAGE };
+    throw e;
+  }
 }
 
 /**
@@ -543,7 +649,9 @@ function classifyPath(p, opts = {}) {
   if (expanded.agentVar) {
     return { kind: 'agent_config', reason: 'the path comes from $' + expanded.agentVar + ', the agent configuration location' };
   }
-  expanded.text = stripStreams(expanded.text);
+  const spelled = winSpelled(expanded.text, opts);
+  if (spelled.unresolved) return { kind: 'unresolved', reason: 'a Windows device path that does not name a drive' };
+  expanded.text = stripStreams(spelled.text);
   // %D%.env, !D!.env, $D.env: a variable zn cannot expand right before the .env name (dotenvElsewhereOf refuses it).
   const lastName = expanded.text.split(/[\\/]/).pop();
   if (VAR_BEFORE_DOTENV_RE.test(lastName) && !ci(DOTENV_SAFE_RE).test(lastName)) return { kind: 'dotenv', reason: '.env file' };
@@ -752,7 +860,7 @@ function globRegExp(pattern) {
 // Representative paths a glob could name: a glob that matches one of them
 // is treated as naming that kind of file. Under the home directory and the project.
 const GLOB_EXAMPLES = ['.aws/credentials', '.aws/config', '.ssh/id_rsa', '.ssh/id_ed25519', '.ssh/my_key', '.netrc', '_netrc',
-  '.docker/config.json', '.config/gh/hosts.yml', '.git-credentials', '.pgpass', '.kube/config', '.config/gcloud/credentials.db',
+  '.docker/config.json', '.zn', '.zn/config.json', '.config/gh/hosts.yml', '.git-credentials', '.pgpass', '.kube/config', '.config/gcloud/credentials.db',
   '.config/gcloud/access_tokens.db', '.config/gcloud/application_default_credentials.json',
   '.azure/accessTokens.json', '.azure/msal_token_cache.json', '.npmrc', '.pypirc', '.zn/secrets.age', '.claude/settings.json',
   '.codex/hooks.json', '.cursor/hooks.json', '.config/opencode/opencode.json', '.config/opencode/plugins/zn.js'];
@@ -866,10 +974,16 @@ function classifyWord(text, opts = {}) {
  * .env files are allowed once shadowed (only markers inside).
  */
 function readDenial(p, opts = {}) {
+  return bothReadings(p, opts, (o) => readDenialOnce(p, o));
+}
+
+function readDenialOnce(p, opts) {
   const c = classifyPath(p, opts);
   if (!c || c.kind === 'agent_config') return null;
   if (c.kind === 'dotenv') {
-    const abs = resolvedOf(p, opts);
+    const r = resolvedOrDeny(p, opts);
+    if (r.deny) return r.deny;
+    const abs = r.abs;
     const head = readHead(abs, DOTENV_SCAN_BYTES);
     if (head === null) return null; // missing file: nothing to protect
     // Not a regular file (a FIFO), or too big to check whole: refused rather than read.
@@ -885,6 +999,7 @@ function readDenial(p, opts = {}) {
       (plain.length ? ' A value that is too short for that stays in the file: store it with `' + znCommand('secret set <NAME>') + '` and write __ZN_<NAME>__ in its place.' : '');
   }
   if (c.kind === 'zn_state') return vaultMessage(opts);
+  if (c.kind === 'unresolved') return UNRESOLVED_MESSAGE;
   if (c.kind === 'keyfile') return keyFileDenial(p, c, opts);
   return credentialDenial(p, c);
 }
@@ -930,7 +1045,9 @@ function readHead(abs, max) {
 /* A .pem, .key or .p8 file: refused when it holds a private key, allowed when it is a certificate or a public key. */
 function keyFileDenial(p, c, opts) {
   if (GLOB_RE.test(p)) return keyFileGlobDenial(p, c, opts);
-  const text = readHead(resolvedOf(p, opts), KEY_SCAN_BYTES);
+  const r = resolvedOrDeny(p, opts);
+  if (r.deny) return r.deny;
+  const text = readHead(r.abs, KEY_SCAN_BYTES);
   if (text === null) return null; // missing file: nothing to protect
   if (text === NOT_A_FILE || PRIVATE_KEY_RE.test(text)) return credentialDenial(p, c);
   return null;
@@ -946,7 +1063,10 @@ function keyFileGlobDenial(p, c, opts) {
   if (alts.length * p.length > GLOB_WORK_MAX) return credentialDenial(p, broad);
   for (const alt of alts) {
     if (overBudget(opts.budget, 1)) return TOO_SLOW_MESSAGE;
-    const abs = slash(path.resolve(opts.cwd || ctx.cwd, expandEnv(expandHome(alt, ctx.home), opts.env || ctx.env).text));
+    // A Windows spelling (/c/x/*.pem, //c/x/*.pem) is mapped to the drive form before the folder is listed.
+    const spelledAlt = winSpelled(expandEnv(expandHome(alt, ctx.home), opts.env || ctx.env).text, opts);
+    if (spelledAlt.unresolved) return credentialDenial(p, broad);
+    const abs = slash(path.resolve(opts.cwd || ctx.cwd, spelledAlt.text));
     const hits = globOnDisk(abs, opts.budget);
     if (hits === 'too-slow') return TOO_SLOW_MESSAGE;
     if (hits === 'too-broad') return credentialDenial(p, broad);
@@ -990,7 +1110,12 @@ function agentConfigDenial(p, c) {
  * ones that need this check. `texts` is what the call would write (a file body, a replacement, a patch); returns a deny message or null.
  */
 function loaderEnvWriteDenial(p, texts, opts = {}) {
+  return bothReadings(p, opts, (o) => loaderEnvWriteDenialOnce(p, texts, o));
+}
+
+function loaderEnvWriteDenialOnce(p, texts, opts) {
   const c = classifyPath(p, opts);
+  if (c && c.kind === 'unresolved') return UNRESOLVED_MESSAGE;
   if (!c || c.kind !== 'dotenv') return null;
   // An edit that could not be applied to the file as it is: the result is unknown, so the write is refused.
   if (texts && texts.unresolved) {
@@ -1055,7 +1180,12 @@ function dotenvxGetDenial(p) {
  * read, which only gets the read checks.
  */
 function dotenvUnseenWriteDenial(p, texts, opts = {}) {
+  return bothReadings(p, opts, (o) => dotenvUnseenWriteDenialOnce(p, texts, o));
+}
+
+function dotenvUnseenWriteDenialOnce(p, texts, opts) {
   const c = classifyPath(p, opts);
+  if (c && c.kind === 'unresolved') return UNRESOLVED_MESSAGE;
   if (!c || c.kind !== 'dotenv') return null;
   if (texts && texts.complete && !texts.unresolved) return null;
   const base = path.basename(String(p));
@@ -1072,9 +1202,14 @@ function dotenvShellWriteDenial(verdict, p) {
 
 /** Writes are only blocked for zn's own state and the agents' hook and plugin configuration. */
 function writeDenial(p, opts = {}) {
+  return bothReadings(p, opts, (o) => writeDenialOnce(p, o));
+}
+
+function writeDenialOnce(p, opts) {
   const c = classifyPath(p, opts);
   if (c && c.kind === 'zn_state') return vaultMessage(opts);
   if (c && c.kind === 'agent_config') return agentConfigDenial(p, c);
+  if (c && c.kind === 'unresolved') return UNRESOLVED_MESSAGE;
   return null;
 }
 
@@ -2294,7 +2429,7 @@ function vaultFolder(opts) {
   const same = (a, b) => keyOf(slash(a)).replace(/\/+$/, '') === keyOf(slash(b)).replace(/\/+$/, '');
   if (same(zh, path.parse(zh).root) || same(zh, home)) return '~/.zn';
   const rel = path.relative(home, zh);
-  const shown = rel && !rel.startsWith('..') && !path.isAbsolute(rel) ? '~/' + rel.split(path.sep).join('/') : slash(zh);
+  const shown = rel && !outsideRel(rel) ? '~/' + rel.split(path.sep).join('/') : slash(zh);
   return shown + ' (set by ZN_HOME; ~/.zn is protected too)';
 }
 function vaultMessage(opts = {}) {
@@ -2974,7 +3109,12 @@ function keychainQuery(cmd, env) {
  * an agent memory or instruction file leaves the notice from instructionWriteNotice in `opts.instructionNotice.hit`.
  */
 function bashDenial(cmd, opts = {}) {
-  const deny = shellPatchMessage(cmd, bashDenialOf(cmd, opts), opts);
+  let found = bashDenialOf(cmd, opts);
+  // A substitution zn cannot work out is judged last, so a command that is refused for another reason keeps that message.
+  if (!found && /\$\(|`/.test(String(cmd || ''))) {
+    found = suspectSubstitutionDenial(stripHeredocs(String(cmd), { until: Date.now() + CHECK_BUDGET_MS, disk: CHECK_BUDGET_DISK }));
+  }
+  const deny = shellPatchMessage(cmd, found, opts);
   const note = opts.instructionNotice;
   if (!deny && note && !note.hit) note.hit = instructionWriteInPatch(cmd, opts);
   return deny;
@@ -3025,9 +3165,11 @@ function shellAssignments(cmd, opts) {
   const out = {};
   const unknown = new Set();
   let n = 0;
+  let capped = false;
   for (const m of String(cmd).matchAll(ASSIGN_WORD_RE)) {
-    if (++n > 64) break;
     const name = m[1];
+    // Past the cap the names are not worked out: they are unknown, and the command is refused (see capped), never silently trusted.
+    if (++n > 64) { unknown.add(name); capped = true; continue; }
     // A name set twice may hold either value when it is used: zn does not know which.
     if (name in out || unknown.has(name)) { delete out[name]; unknown.add(name); continue; }
     let v = m[2];
@@ -3038,10 +3180,29 @@ function shellAssignments(cmd, opts) {
     if (/\$\{?[A-Za-z_]|%[A-Za-z_][A-Za-z0-9_]*(?::[^%!\r\n]*)?%|![A-Za-z_][A-Za-z0-9_]*(?::[^%!\r\n]*)?!/.test(v)) { unknown.add(name); continue; }
     out[name] = v;
   }
-  return { env: Object.keys(out).length ? out : null, unknown };
+  // printf -v NAME FORMAT ARGS sets NAME to what printf prints: worked out like a substitution, or unknown when it holds anything else.
+  for (const m of String(cmd).matchAll(PRINTF_V_RE)) {
+    const name = m[2];
+    if (++n > 64) { unknown.add(name); capped = true; continue; }
+    if (name in out || unknown.has(name)) { delete out[name]; unknown.add(name); continue; }
+    const w = plainSubstitutionWords(m[3].trim());
+    const printed = w && w.length ? printfSubstitutionOutput(w) : null;
+    if (printed === null) { unknown.add(name); continue; }
+    out[name] = printed;
+  }
+  return { env: Object.keys(out).length ? out : null, unknown, capped };
+}
+const PRINTF_V_RE = /(^|[\s;&|(){}])printf\s+-v\s+([A-Za-z_][A-Za-z0-9_]{0,63})\s+([^;&|\n]*)/g;
+
+/* The command read as written, then with ${IFS}, $IFS and ${IFS:0:1} read as the spaces they stand for (tee${IFS}~/.zn/config.json). */
+function bashDenialOf(cmd, opts = {}) {
+  const found = bashDenialText(cmd, opts);
+  if (found || typeof cmd !== 'string' || !cmd.includes('IFS')) return found;
+  const folded = require('../destructive').foldIfs(cmd);
+  return folded === cmd ? found : bashDenialText(folded, opts);
 }
 
-function bashDenialOf(cmd, opts = {}) {
+function bashDenialText(cmd, opts = {}) {
   if (String(cmd || '').length > SHELL_SCAN_CAP) return TOO_LONG_MESSAGE;
   const admin = adminCommand(cmd);
   if (admin) return adminDenial(admin, opts, cmd);
@@ -3054,6 +3215,8 @@ function bashDenialOf(cmd, opts = {}) {
   }
   // Variables the command sets itself (X=$HOME; rm -rf $X/.zn, export D=~/.zn) are expanded like the environment's.
   const assigned = shellAssignments(cmd, opts);
+  // More NAME=value words than zn works out: the later ones would go unread, so the command is refused.
+  if (assigned.capped) return TOO_MANY_MESSAGE;
   if (assigned.env || assigned.unknown.size) {
     const env = { ...(opts.env || process.env), ...(assigned.env || {}) };
     for (const name of assigned.unknown) delete env[name];
@@ -3105,7 +3268,10 @@ function bashDenialOf(cmd, opts = {}) {
     // With delayed expansion on, cmd removes a ! that has no partner (type .e!nv opens .env), so a reading without any ! is judged too.
     const delayed = text.indexOf('!') >= 0 && DELAYED_EXPANSION_RE.test(text) && cmdContext(text);
     if (delayed) for (const v of [...variants]) add(v.replace(/!/g, ''));
+    // More substitutions than zn works out: the rest would be left unread, so the command is refused.
+    if (/[$`]/.test(text) && /\$\(|`/.test(text) && substitutionCapReached(text)) return TOO_MANY_MESSAGE;
     if (/[$`]/.test(text) && /\$\(|`/.test(text)) add(substitutionOutputs(text));
+    if (/[$`]/.test(text) && /\$\(|`/.test(text)) { add(resolveSubstitutions(text)); add(resolveSubstitutions(text, true)); }
     for (const v of [...variants]) if (v !== text) readings.push(allWords(v, false), allWords(v, true));
     if (/[$`%!]/.test(text)) {
       // Every expansion read as any text: refused when a path segment could be a protected name.
@@ -3277,6 +3443,10 @@ function bashDenialOf(cmd, opts = {}) {
   const denied = new Map();
   // And whether a write target may still name ~/.zn or a plugin folder (protectedElsewhere).
   const elsewhereProt = new Map();
+  // And whether a relative name reaches a credential file once the command has changed directory (credentialAfterCd).
+  const cdCredential = new Map();
+  // The words that stand after a cd of the command (a name before it is judged where it stands, not in the folder the cd leads to).
+  const afterCdKeys = wordsAfterCd(readings);
   // A word with * ? or [ can match a secret file; the message names a literal file when the command has one too.
   // The command is refused either way, so after a glob only a few more words are resolved on disk to find that file.
   const GLOB_NAME_LOOKAHEAD = 32;
@@ -3348,6 +3518,27 @@ function bashDenialOf(cmd, opts = {}) {
         (c && w.git && gitReadsContent(w.sub, w.gitArgs) ? gitHistoryDenial(text) : null);
       if (deny) return deny;
     }
+    // A relative credential name after a cd (cd ~/.aws && cat credentials) is the file in the folder the cd leads to.
+    if (!c && cdCredentialOperand(w, text, afterCdKeys)) {
+      if (!cdCredential.has(text)) {
+        if (overBudget(opts.budget, (opts.cdBases && opts.cdBases.dirs.length) || 1)) return TOO_SLOW_MESSAGE;
+        cdCredential.set(text, credentialAfterCd(text, opts));
+      }
+      const found = cdCredential.get(text);
+      if (found) {
+        const cc = found.cls;
+        // A bare config or config.json read after a cd zn cannot follow: the reason says why zn refuses it and how to go on.
+        if (found.viaUnknown && !w.redirectTarget && /^(?:\.\/)?config(?:\.json)?$/i.test(text)) {
+          return 'zn: ' + text + ' was not read because this command changes to a folder zn cannot follow, and zn could not tell which folder ' +
+            'the cd leads to. The file could be a credential file such as ~/.aws/config or ~/.docker/config.json, and secret values never go ' +
+            'to the model. Give the absolute path of the file, for example `cat /absolute/path/to/config`, or use a cd that zn can follow, ' +
+            'for example `cd app && cat config`.';
+        }
+        const d = denialOf(cc, text, opts);
+        if (/[*?[]/.test(text)) { globDeny = globDeny || d; continue; }
+        return d;
+      }
+    }
     if (!c) {
       // Segments that are just "." name the same place (.agents/. is the folder itself).
       const t = slash(text).replace(/(?:\/\.)+(?=\/|$)/g, '');
@@ -3358,6 +3549,8 @@ function bashDenialOf(cmd, opts = {}) {
       continue;
     }
     if (c.kind === 'zn_state') return denialOf(c, text, opts);
+    // A device path that names no drive: refused for a read, a write and a redirection alike (fail closed).
+    if (c.kind === 'unresolved') return UNRESOLVED_MESSAGE;
     if (c.kind === 'agent_config') {
       if (w.redirectTarget || writing) return agentConfigDenial(text, c);
       continue; // reading the settings is allowed
@@ -3948,6 +4141,312 @@ function substitutionOutputs(text) {
     return toks[toks.length - 1].replace(/^["']|["']$/g, '');
   });
 }
+/*
+ * Command substitutions that print a name. `$(printf %s%s .e nv)`, `$(printf '\056env')`, `$(printf '\x2eenv')`, `$(echo .env)`,
+ * `$(basename ./x/.env)` and `$(dirname ...)` are worked out the way the shell does it and the output replaces the substitution in a
+ * reading of the command, so the name is judged like a name written out. Only a plain command is worked out: no pipe, no variable,
+ * no glob, no nested substitution. Anything else is left as it is (see markSuspectSubstitutions for those).
+ */
+const SUBST_WORK_MAX = 64;
+const SUBST_OUT_MAX = 4096;
+const SUBST_BODY_MAX = 2048;
+// The words of a plain command body, or null when it has anything the shell would expand or chain.
+function plainSubstitutionWords(body) {
+  if (body.length > SUBST_BODY_MAX) return null;
+  const words = [];
+  let cur = null;
+  for (let i = 0; i < body.length; i++) {
+    const c = body[i];
+    if (c === "'") {
+      const j = body.indexOf("'", i + 1);
+      if (j < 0) return null;
+      cur = (cur || '') + body.slice(i + 1, j);
+      i = j;
+    } else if (c === '"') {
+      let j = i + 1;
+      let buf = '';
+      for (; j < body.length && body[j] !== '"'; j++) {
+        if (body[j] === '$' || body[j] === '`') return null;
+        if (body[j] === '\\' && j + 1 < body.length && '\\"$`'.includes(body[j + 1])) { buf += body[j + 1]; j++; continue; }
+        buf += body[j];
+      }
+      if (j >= body.length) return null;
+      cur = (cur || '') + buf;
+      i = j;
+    } else if (c === '\\') {
+      if (i + 1 >= body.length || body[i + 1] === '\n') return null;
+      cur = (cur || '') + body[i + 1];
+      i++;
+    } else if (c === ' ' || c === '\t') {
+      if (cur !== null) { words.push(cur); cur = null; }
+    } else if ('\n\r|&;<>()$`*?[]{}~#!'.includes(c)) {
+      return null;
+    } else {
+      cur = (cur || '') + c;
+    }
+  }
+  if (cur !== null) words.push(cur);
+  return words;
+}
+// Backslash escapes of printf formats, %b arguments and echo -e: \NNN and \0NNN (octal), \xHH, \uHHHH, \UHHHHHHHH and the one-letter ones.
+// A printf FORMAT (format = true) takes at most three octal digits after the backslash, so '\0056' is \005 and a 6; \0NNN (a 0 and up
+// to three digits) belongs to %b arguments and echo -e.
+const ESCAPE_LETTERS = { a: '\x07', b: '\b', e: '\x1b', E: '\x1b', f: '\f', n: '\n', r: '\r', t: '\t', v: '\v', '\\': '\\', '"': '"', "'": "'", '?': '?' };
+function decodeShellEscapes(t, format = false) {
+  let out = '';
+  for (let i = 0; i < t.length; i++) {
+    const c = t[i];
+    if (c !== '\\') { out += c; continue; }
+    const n = t[i + 1];
+    if (n === undefined) { out += '\\'; break; }
+    if (n === 'c') return { text: out, stop: true };
+    if (Object.prototype.hasOwnProperty.call(ESCAPE_LETTERS, n)) { out += ESCAPE_LETTERS[n]; i++; continue; }
+    let m;
+    const rest = t.slice(i + 1, i + 12);
+    if ((m = (format ? /^[0-7]{1,3}/ : /^0[0-7]{0,3}/).exec(rest)) || (m = /^[1-7][0-7]{0,2}/.exec(rest))) {
+      out += String.fromCharCode(parseInt(m[0], 8) & 0xff);
+      i += m[0].length;
+    } else if ((m = /^x([0-9A-Fa-f]{1,2})/.exec(rest))) {
+      out += String.fromCharCode(parseInt(m[1], 16));
+      i += m[0].length;
+    } else if ((m = /^u([0-9A-Fa-f]{1,4})/.exec(rest)) || (m = /^U([0-9A-Fa-f]{1,8})/.exec(rest))) {
+      const cp = parseInt(m[1], 16);
+      out += cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
+      i += m[0].length;
+    } else {
+      out += '\\' + n;
+      i++;
+    }
+  }
+  return { text: out, stop: false };
+}
+// printf FORMAT ARGS...: %s %b %d %i %o %u %x %X %c and %%, no width or flags; the format is used again while arguments are left.
+function printfSubstitutionOutput(args) {
+  if (args[0] === '--') args = args.slice(1);
+  if (!args.length || args[0][0] === '-') return null;
+  const fmt = args[0];
+  const rest = args.slice(1);
+  const pieces = [];
+  let lit = '';
+  for (let i = 0; i < fmt.length; i++) {
+    if (fmt[i] === '\\') { lit += fmt.slice(i, i + 2); i++; continue; }
+    if (fmt[i] !== '%') { lit += fmt[i]; continue; }
+    const k = fmt[i + 1];
+    if (k === undefined || !/[%sbdiouxXc]/.test(k)) return null;
+    if (lit) { pieces.push({ lit }); lit = ''; }
+    pieces.push({ spec: k });
+    i++;
+  }
+  if (lit) pieces.push({ lit });
+  const takes = pieces.some((p) => p.spec && p.spec !== '%');
+  let out = '';
+  let ai = 0;
+  for (let round = 0; round < 64; round++) {
+    for (const p of pieces) {
+      if (p.lit !== undefined) {
+        const d = decodeShellEscapes(p.lit, true);
+        out += d.text;
+        if (d.stop) return out;
+        continue;
+      }
+      if (p.spec === '%') { out += '%'; continue; }
+      const arg = ai < rest.length ? rest[ai] : undefined;
+      ai++;
+      if (p.spec === 's') out += arg === undefined ? '' : arg;
+      else if (p.spec === 'b') {
+        const d = decodeShellEscapes(arg === undefined ? '' : arg);
+        out += d.text;
+        if (d.stop) return out;
+      } else if (p.spec === 'c') out += arg === undefined ? '' : arg.slice(0, 1);
+      else {
+        const num = arg === undefined ? '0' : arg;
+        if (!/^-?[0-9]{1,15}$/.test(num)) return null;
+        const v = parseInt(num, 10);
+        if (p.spec === 'd' || p.spec === 'i') out += String(v);
+        else if (v < 0) return null;
+        else out += p.spec === 'o' ? v.toString(8) : p.spec === 'u' ? String(v) : p.spec === 'X' ? v.toString(16).toUpperCase() : v.toString(16);
+      }
+      if (out.length > SUBST_OUT_MAX) return null;
+    }
+    if (!takes || ai >= rest.length) break;
+  }
+  return takes && ai < rest.length ? null : out;
+}
+// The text a plain printf, echo, basename or dirname substitution prints (without its trailing newlines), or null when it is not one of those.
+function substitutionPrints(body, echoEscapes = false) {
+  const w = plainSubstitutionWords(body);
+  if (!w || !w.length) return null;
+  const [prog, ...args] = w;
+  let out = null;
+  if (prog === 'printf') out = printfSubstitutionOutput(args);
+  else if (prog === 'echo') {
+    // zsh and dash decode backslash escapes in a plain echo (bash does not): with echoEscapes both readings are judged, and -E stays literal.
+    let esc = echoEscapes;
+    let i = 0;
+    while (i < args.length && /^-[neE]+$/.test(args[i])) {
+      if (args[i].includes('e')) esc = true;
+      if (args[i].includes('E')) esc = false;
+      i++;
+    }
+    out = args.slice(i).join(' ');
+    if (esc) out = decodeShellEscapes(out).text;
+  } else if (prog === 'basename' || prog === 'dirname') {
+    const a = args[0] === '--' ? args.slice(1) : args;
+    if (!a.length || a.length > (prog === 'basename' ? 2 : 1) || a.some((x) => x[0] === '-' && x !== '-')) return null;
+    const p = a[0].replace(/\/+$/, '');
+    if (prog === 'basename') {
+      out = p === '' ? (a[0] === '' ? '' : '/') : p.slice(p.lastIndexOf('/') + 1);
+      if (a[1] && out.length > a[1].length && out.endsWith(a[1])) out = out.slice(0, -a[1].length);
+    } else {
+      const cut = p.lastIndexOf('/');
+      out = cut < 0 ? (a[0] === '' ? '' : '.') : cut === 0 ? '/' : p.slice(0, cut).replace(/\/+$/, '') || '/';
+    }
+  }
+  if (out === null || out.length > SUBST_OUT_MAX) return null;
+  return out.replace(/\n+$/, '');
+}
+// Calls fn(body) for each $( ) and backtick substitution outside single quotes (at most SUBST_WORK_MAX); a string it returns replaces the
+// whole substitution, null keeps it. Nested substitutions stay inside their outer one. When one more substitution follows the last one
+// examined, state.capped is set (a caller that cannot leave it unread refuses the command).
+function replaceSubstitutions(text, fn, state) {
+  let out = '';
+  let last = 0;
+  let quote = '';
+  let n = 0;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (quote === "'") { if (ch === "'") quote = ''; continue; }
+    if (ch === '\\') { i++; continue; }
+    if (ch === '"') { quote = quote === '"' ? '' : '"'; continue; }
+    if (ch === "'" && quote === '') { quote = "'"; continue; }
+    let body = null;
+    let end = i;
+    if (ch === '`') {
+      let j = i + 1;
+      for (; j < text.length && text[j] !== '`'; j++) if (text[j] === '\\') j++;
+      if (j >= text.length) continue;
+      body = text.slice(i + 1, j);
+      end = j;
+    } else if (ch === '$' && text[i + 1] === '(' && text[i + 2] !== '(') {
+      let depth = 1;
+      let j = i + 2;
+      for (; j < text.length && depth > 0; j++) {
+        if (text[j] === '(') depth++;
+        else if (text[j] === ')') depth--;
+      }
+      if (depth !== 0) continue;
+      body = text.slice(i + 2, j - 1);
+      end = j - 1;
+    }
+    if (body === null) continue;
+    if (n >= SUBST_WORK_MAX) { if (state) state.capped = true; break; }
+    n++;
+    const r = fn(body);
+    if (r !== null) { out += text.slice(last, i) + r; last = end + 1; }
+    i = end;
+  }
+  return last === 0 ? text : out + text.slice(last);
+}
+// True when the text holds more substitutions than SUBST_WORK_MAX, so the ones after the cap were not examined.
+function substitutionCapReached(text) {
+  const state = { capped: false };
+  replaceSubstitutions(text, () => null, state);
+  return state.capped;
+}
+// The output as one word: left as it is when it only holds path characters, otherwise single-quoted.
+function substitutionWord(out) {
+  return /^[A-Za-z0-9_.\/~@%+=:,-]*$/.test(out) ? out : "'" + out.replace(/'/g, "'\\''") + "'";
+}
+function resolveSubstitutions(text, echoEscapes = false) {
+  return replaceSubstitutions(text, (body) => {
+    const out = substitutionPrints(body, echoEscapes);
+    return out === null ? null : substitutionWord(out);
+  });
+}
+// An output zn cannot work out: a filter or a listing in a file position. `$(echo .evn | tr v n)`, `$(ls -a | grep env)` and
+// `cat $(ls .env*)` print a name the hook cannot see. Refused only when the body names something close to a protected file (a prefix of
+// one, one with a letter changed, dropped or swapped, or one that holds it), so `$(git rev-parse --show-toplevel)`, `$(mktemp)`,
+// `$(pwd)`, `$(date)`, `$(ls -t | head -1)` and `$(git ls-files)` stay allowed.
+const SUSPECT_NAMES = ['.env', 'env', 'id_rsa', 'id_dsa', 'id_ecdsa', 'id_ed25519', 'id_xmss', 'rsa', 'dsa', 'ecdsa', 'ed25519', 'xmss', 'credentials', '.netrc', 'netrc', '.npmrc', 'npmrc', '.pypirc', 'pypirc', '.pgpass', 'pgpass', 'secrets.age'];
+const SUSPECT_MARK = '\u0003';
+// True when a and b differ by one inserted, dropped, changed or swapped letter.
+function nearName(a, b) {
+  if (a === b) return true;
+  const la = a.length;
+  const lb = b.length;
+  if (Math.abs(la - lb) > 1) return false;
+  let i = 0;
+  while (i < la && i < lb && a[i] === b[i]) i++;
+  if (la === lb) {
+    if (a.slice(i + 1) === b.slice(i + 1)) return true;
+    return a[i] === b[i + 1] && a[i + 1] === b[i] && a.slice(i + 2) === b.slice(i + 2);
+  }
+  return la > lb ? a.slice(i + 1) === b.slice(i) : b.slice(i + 1) === a.slice(i);
+}
+function suspectSubstitutionBody(body) {
+  const lower = body.toLowerCase();
+  const joined = [];
+  for (const stage of lower.split(/[|;&\n]+/)) {
+    const toks = stage.split(/[\s<>()$`'"{}=,*?[\]\\]+/).filter(Boolean).slice(1, 65);
+    for (let t of toks) {
+      joined.push(t);
+      t = t.slice(t.lastIndexOf('/') + 1).replace(/^-+/, '');
+      if (t.length < 3 || WILD_SAFE_END_RE.test(t)) continue;
+      for (const n of SUSPECT_NAMES) {
+        if (n.startsWith(t) || (n.length >= 4 && (t.includes(n) || (t.length >= 4 && nearName(t, n))))) return true;
+      }
+    }
+  }
+  const all = joined.join('');
+  return SUSPECT_NAMES.some((n) => n.length >= 4 && all.includes(n));
+}
+// A substitution that rewrites text with a filter (rev, base64 -d, tr, sed, cut, awk, xxd ...) after another command, or runs inline code
+// (python3 -c, perl -e, node -e, sh -c, eval), can print any name, whatever its words say. A listing or a plain read (ls -t | head -1,
+// git ls-files, find, cat list.txt, git rev-parse ...) is not one.
+const SUBST_FILTERS = new Set(['rev', 'base64', 'base32', 'basenc', 'tr', 'sed', 'cut', 'awk', 'gawk', 'mawk', 'xxd', 'od', 'hexdump', 'iconv', 'openssl',
+  'paste', 'fold', 'tac', 'fmt', 'nl', 'expand', 'unexpand', 'colrm', 'perl', 'python', 'python3', 'ruby', 'php', 'node', 'nodejs', 'lua']);
+const SUBST_INTERPRETERS = new Set(['perl', 'python', 'python3', 'ruby', 'php', 'node', 'nodejs', 'lua', 'sh', 'bash', 'zsh', 'dash', 'ksh']);
+const SUBST_WRAPPERS = new Set(['env', 'command', 'exec', 'nohup', 'time']);
+function filterSubstitutionBody(body) {
+  const stages = body.toLowerCase().split(/[|;&\n]+/);
+  for (let i = 0; i < stages.length && i < 64; i++) {
+    const toks = stages[i].trim().split(/\s+/).filter(Boolean);
+    let k = 0;
+    while (k < toks.length && (/^[a-z_][a-z0-9_]*=/.test(toks[k]) || SUBST_WRAPPERS.has(toks[k]))) k++;
+    if (k >= toks.length) continue;
+    const prog = toks[k].slice(toks[k].lastIndexOf('/') + 1);
+    if (prog === 'eval') return true;
+    const hereText = /<</.test(stages[i]);
+    if (SUBST_FILTERS.has(prog) && (i > 0 || hereText)) return true;
+    if (SUBST_INTERPRETERS.has(prog) && toks.slice(k + 1).some((x) => /^-[a-z]*[ce]$/.test(x))) return true;
+  }
+  return false;
+}
+function markSuspectSubstitutions(text) {
+  return replaceSubstitutions(text, (body) => (substitutionPrints(body) === null && (filterSubstitutionBody(body) || suspectSubstitutionBody(body)) ? SUSPECT_MARK : null));
+}
+const SUSPECT_MESSAGE = (word) => 'zn: ' + word + ' was not read because a command substitution builds the file name from text close to a .env file or a credential file, ' +
+  'and zn cannot tell what it prints. Write the file name out in full, or ask the user to run the command.';
+function suspectSubstitutionDenial(text) {
+  if (!/\$\(|`/.test(text)) return null;
+  const marked = markSuspectSubstitutions(text);
+  if (marked === text) return null;
+  for (const r of [allWords(marked, false), allWords(marked, true)]) {
+    if (r.truncated) return TOO_MANY_MESSAGE;
+    for (const x of r) {
+      if (typeof x.text !== 'string' || x.text.indexOf(SUSPECT_MARK) < 0) continue;
+      // echo and printf only print their words; a redirect target is a file whatever the command. What they print can still reach a
+      // reader (echo $(...) | xargs cat, echo $(...) > list; xargs cat < list), so a pipe after them, or a redirect on the same
+      // command, keeps the word judged as a read.
+      const prints = x.head === 'echo' || x.head === 'printf';
+      const printsToReader = prints && (x.opAfter === '|' || r.some((y) => y.seq === x.seq && y.redirectTarget));
+      if (!x.redirectTarget && !printsToReader && (prints || (x.git && x.sub === 'commit'))) continue;
+      return SUSPECT_MESSAGE(x.text.replace(/\u0003/g, '$(...)'));
+    }
+  }
+  return null;
+}
+
 const WILD_MESSAGE = (word) => 'zn: ' + word + ' was not read because a variable, a command substitution or a cmd variable makes up part of the name, ' +
   'and what is left could spell a .env file or an SSH private key. Write the file name out in full, or ask the user to run the command.';
 function dropEmptyExpansions(text, env) {
@@ -4180,11 +4679,23 @@ function cdBasesOf(readings, opts) {
   for (const words of readings) {
     if (unknown) break;
     let bases = [cwd];
+    // The places before the last cd: cd - and popd lead back there (every place visited stays in `all`).
+    let before = null;
     for (let k = 0; k < words.length && !unknown; k++) {
       // Found by its text, not by the command's head, so { cd x; ... } and if cd x; then ... count too.
       // env -C DIR, env --chdir=DIR and git -C DIR run the rest of the command in DIR, like a cd.
       let chdir = null;
-      if (!CD_CMDS.has(words[k].text.replace(/^[({]+/, '').toLowerCase())) {
+      const word = words[k].text.replace(/^[({]+/, '').toLowerCase();
+      // popd returns to the place before the last cd or pushd of this command; without one it leads where zn cannot see.
+      if (word === 'popd') {
+        moved = true;
+        if (!before) { unknown = true; continue; }
+        const back = before;
+        before = bases;
+        bases = [...new Set([...bases, ...back])];
+        continue;
+      }
+      if (!CD_CMDS.has(word)) {
         const opt = words[k].text;
         if (!/^(?:env|git)$/i.test(bareHead(words[k].head)) || !/^(?:-C|--chdir(?:=.*)?)$/.test(opt)) continue;
         if (opt.startsWith('--chdir=')) chdir = opt.slice(8);
@@ -4202,10 +4713,23 @@ function cdBasesOf(readings, opts) {
         t = x;
         break;
       }
-      const target = t === '-' ? '-' : expandEnv(expandHome(t, home), env).text;
-      if (target === '-' || /[$`*?[{]/.test(target)) { unknown = true; continue; }
+      // cd - returns to the place before the last cd of this command (the one before the command is not known).
+      if (t === '-' && chdir === null && before) {
+        const back = before;
+        before = bases;
+        bases = [...new Set([...bases, ...back])];
+        continue;
+      }
+      const expandedTarget = t === '-' ? '-' : expandEnv(expandHome(t, home), env).text;
+      if (expandedTarget === '-' || /[$`*?[{]/.test(expandedTarget)) { unknown = true; continue; }
+      // A Windows spelling (/c/x, //c/x) is mapped to the drive form first. One that names no drive is a folder zn cannot follow.
+      const spelledTarget = winSpelled(expandedTarget);
+      if (spelledTarget.unresolved) { unknown = true; continue; }
+      // PowerShell and cmd enter `cd /c/x` literally (C:\c\x), Git Bash, Cygwin and WSL as C:\x: both places are bases.
+      const targets = [spelledTarget.text];
+      if (process.platform === 'win32' && spelledTarget.text !== expandedTarget) targets.push(expandedTarget);
       const next = new Set(bases);
-      for (const b of bases) {
+      for (const target of targets) for (const b of bases) {
         const lex = path.resolve(b, target);
         next.add(lex);
         // cd ag, cd -P ag/..: with ag a link into .agents, the real place is the hook folder.
@@ -4220,6 +4744,7 @@ function cdBasesOf(readings, opts) {
         }
       }
       if (next.size > CD_BASES_MAX) { unknown = true; continue; }
+      before = bases;
       bases = [...next];
       for (const d of bases) all.add(d);
     }
@@ -4242,7 +4767,9 @@ function dotenvElsewhereOf(text, opts, kind = 'dotenv') {
   const home = opts.home || os.homedir();
   const env = opts.env || process.env;
   const expanded = expandEnv(expandHome(text, home), env).text;
-  const missing = !fs.existsSync(resolvedOf(text, opts));
+  const placed = resolvedOrDeny(text, opts);
+  if (placed.deny) return placed.deny;
+  const missing = !fs.existsSync(placed.abs);
   // $DIR/.env with a variable zn does not know, or a path whose start is the output of another command
   // (`cat $(echo app)/.env` leaves the word /.env right after the closing bracket).
   const cmdText = opts.cmdText || '';
@@ -4272,7 +4799,7 @@ function dotenvElsewhereOf(text, opts, kind = 'dotenv') {
     if (deny) {
       // The folder as the user would type it: relative below the current folder, absolute above it.
       const rel = path.relative(cwd, dir);
-      const where = slash(rel && !rel.startsWith('..') && !path.isAbsolute(rel) ? rel : dir);
+      const where = slash(rel && !outsideRel(rel) ? rel : dir);
       return 'zn: this command changes to ' + where + ' first. ' + deny.replace(/^zn: /, '');
     }
   }
@@ -4346,6 +4873,7 @@ function denialOf(c, text, opts) {
   if (c.kind === 'zn_state') return vaultMessage(opts);
   if (c.kind === 'keyfile') return keyFileDenial(text, c, opts);
   if (c.kind === 'dotenv') return readDenial(text, opts);
+  if (c.kind === 'unresolved') return UNRESOLVED_MESSAGE;
   return credentialDenial(text, c);
 }
 
@@ -4799,6 +5327,7 @@ function egressLabel(part, start) {
 
 module.exports = {
   POLICY_RULES_VERSION,
+  resolvedOf,
   WRAPPER_NAMES: new Set(Object.keys(GIT_WRAPPERS)),
   skipWrapper,
   gitStart,

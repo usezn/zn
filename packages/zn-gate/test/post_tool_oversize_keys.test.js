@@ -67,7 +67,7 @@ function assertWithheld(agent, r) {
 
 function assertRefused(r) {
   assert.equal(r.exit, 2);
-  assert.match(r.err, /too large/);
+  assert.match(r.err, /larger than the 32 MiB zn can check/);
   assert.ok(!r.out.includes('withheld'));
 }
 
@@ -185,6 +185,7 @@ test('a normal-size event is not treated as oversized', async () => {
   const r = await runMain('claude-code', text);
   assert.doesNotMatch(r.out, NOTICE);
   assert.doesNotMatch(r.err, /too large/);
+  assert.doesNotMatch(r.err, /larger than the 32 MiB zn can check/);
 });
 
 test('topLevelKeys: top-level keys in any order, nothing from deeper levels or strings', () => {

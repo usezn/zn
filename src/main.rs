@@ -22,7 +22,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::io::{self, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::broadcast;
-use tower_governor::governor::GovernorConfigBuilder;
 use tower_governor::GovernorLayer;
 use tower_http::cors::{AllowOrigin, CorsLayer};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, Registry};
@@ -202,6 +201,7 @@ struct AppState {
     loop_breaker: Arc<zn::engine::loop_breaker::LoopBreaker>,
     cache: Arc<zn::engine::cache::ResultCache>,
     consensus: Arc<zn::engine::consensus::ConsensusManager>,
+    ws_limits: zn::handlers::ws_limits::WsLimits,
 }
 
 #[tokio::main]
@@ -373,6 +373,19 @@ fn resolve_api_key_sources(
 }
 
 /// The startup error for a Management API address that cannot be bound.
+/// `host:port` for the listener. An IPv6 literal (`::1`, `::`) has to be
+/// bracketed, or `::1:9090` is read as a bad address and the gateway does not
+/// start. A host that is already bracketed, or is a name or an IPv4 address,
+/// is used as it is.
+fn listen_addr(host: &str, port: u16) -> String {
+    let host = host.trim();
+    if host.parse::<std::net::Ipv6Addr>().is_ok() {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    }
+}
+
 fn bind_error(addr: &str, port: u16, e: &std::io::Error) -> anyhow::Error {
     if e.kind() == std::io::ErrorKind::AddrInUse {
         anyhow!(
@@ -679,6 +692,7 @@ async fn start_proxy(args: Args) -> Result<()> {
         consensus: Arc::new(zn::engine::consensus::ConsensusManager::new(
             zn_config.consensus.clone(),
         )),
+        ws_limits: zn::handlers::ws_limits::WsLimits::from_server(&zn_config.server),
     };
 
     // Spawn SIEM Exporter
@@ -694,20 +708,14 @@ async fn start_proxy(args: Args) -> Result<()> {
     let api_state = state.clone();
 
     // Built before the task starts so a bad value is a normal startup error.
-    let rate_limit = api_state.config.security.rate_limit_per_minute;
-    let governor_conf = GovernorConfigBuilder::default()
-        .per_second(1)
-        .burst_size(rate_limit)
-        .finish()
-        .ok_or_else(|| {
-            anyhow::anyhow!(
-                "security.rate_limit_per_minute is {rate_limit}, but the rate limiter needs a value of at least 1"
-            )
-        })?;
+    let governor_conf = zn::rate_limit::build(
+        api_state.config.security.rate_limit_enabled,
+        api_state.config.security.rate_limit_per_minute,
+    )?;
 
     // Bound before the task starts, so a port that is taken stops the gateway
     // with a clear message instead of leaving it running without an API.
-    let addr = format!("{}:{}", bind_address, port);
+    let addr = listen_addr(&bind_address, port);
     let listener = tokio::net::TcpListener::bind(&addr)
         .await
         .map_err(|e| bind_error(&addr, port, &e))?;
@@ -716,8 +724,6 @@ async fn start_proxy(args: Args) -> Result<()> {
         let allowed_origins = api_state.config.security.allowed_origins.clone();
         let cors = build_cors_layer(&allowed_origins);
         let serve_limits = zn::http_limits::ServeLimits::from_server(&api_state.config.server);
-
-        let governor_layer = GovernorLayer::new(std::sync::Arc::new(governor_conf));
 
         let auth_config = Arc::new(
             AuthConfig::new(
@@ -758,10 +764,13 @@ async fn start_proxy(args: Args) -> Result<()> {
             .route("/mcp/ws", get(mcp_ws_handler))
             .route("/metrics", get(metrics_handler))
             .layer(middleware::from_fn(api_key_auth))
-            .layer(Extension(auth_config))
-            .layer(governor_layer)
-            .layer(cors)
-            .with_state(api_state);
+            .layer(Extension(auth_config));
+        // Per-IP limiter, before authentication; skipped when security.rate_limit_enabled is false.
+        let app = match governor_conf {
+            Some(conf) => app.layer(GovernorLayer::new(std::sync::Arc::new(conf))),
+            None => app,
+        };
+        let app = app.layer(cors).with_state(api_state);
 
         log::info(format!("🛰️ Management API listening on {}", addr)).ok();
         // Header and body timeouts, a connection cap that keeps room for served clients, and a
@@ -1840,27 +1849,21 @@ async fn handle_ws_socket(
     state: AppState,
     namespace: String,
 ) {
-    use axum::extract::ws::Message;
-    use futures::{SinkExt, StreamExt};
-
-    let (mut sender, mut receiver) = socket.split();
-
-    while let Some(Ok(msg)) = receiver.next().await {
-        if let Message::Text(text) = msg {
-            match process_mcp_message(&text, &state, Some(namespace.clone())).await {
-                Ok(Some(response)) => {
-                    if let Err(e) = sender.send(Message::Text(response.into())).await {
-                        tracing::error!("WS send error: {}", e);
-                        break;
-                    }
-                }
-                Ok(None) => {}
+    let limits = state.ws_limits.clone();
+    zn::handlers::ws_limits::serve(socket, limits, |text| {
+        let state = state.clone();
+        let namespace = namespace.clone();
+        async move {
+            match process_mcp_message(&text, &state, Some(namespace)).await {
+                Ok(response) => response,
                 Err(e) => {
                     tracing::error!("WS processing error: {}", e);
+                    None
                 }
             }
         }
-    }
+    })
+    .await;
 }
 
 async fn sse_handler(
@@ -2747,6 +2750,7 @@ mod audit_isolation_tests {
             consensus: Arc::new(zn::engine::consensus::ConsensusManager::new(
                 config.consensus.clone(),
             )),
+            ws_limits: zn::handlers::ws_limits::WsLimits::from_server(&config.server),
             config: Arc::new(config),
         };
         (state, dir)
@@ -2784,6 +2788,27 @@ mod audit_isolation_tests {
             .unwrap()
             .unwrap();
         assert!(!ok.contains("\"error\""), "{ok}");
+    }
+
+    #[test]
+    fn listen_addr_brackets_ipv6_literals_only() {
+        assert_eq!(listen_addr("127.0.0.1", 9090), "127.0.0.1:9090");
+        assert_eq!(listen_addr("localhost", 9090), "localhost:9090");
+        assert_eq!(listen_addr("::1", 9090), "[::1]:9090");
+        assert_eq!(listen_addr("::", 9090), "[::]:9090");
+        assert_eq!(listen_addr("2001:db8::1", 9090), "[2001:db8::1]:9090");
+        assert_eq!(
+            listen_addr("::ffff:192.0.2.1", 9090),
+            "[::ffff:192.0.2.1]:9090"
+        );
+        assert_eq!(listen_addr("[::1]", 9090), "[::1]:9090");
+        assert_eq!(listen_addr(" ::1 ", 9090), "[::1]:9090");
+        for h in ["::1", "::", "[::1]", "127.0.0.1"] {
+            assert!(
+                listen_addr(h, 9090).parse::<std::net::SocketAddr>().is_ok(),
+                "{h}"
+            );
+        }
     }
 
     #[tokio::test]
@@ -3111,6 +3136,7 @@ mod audit_metadata_tests {
             consensus: Arc::new(zn::engine::consensus::ConsensusManager::new(
                 cfg.consensus.clone(),
             )),
+            ws_limits: zn::handlers::ws_limits::WsLimits::from_server(&cfg.server),
             config: Arc::new(cfg),
         }
     }

@@ -8,6 +8,11 @@
  * numbers do not depend on a background process.
  *
  *   node bench/hook_latency_matrix.js [--runs 40] [--json out.json] [--baseline file] [--max-increase 0.2]
+ *                                     [--root dir] [--keep-samples]
+ *
+ * --root measures the hook code of another checkout of this repository (the base commit, in
+ * bench/hook_latency_ab.js) with this script, so both sides run the same benchmark. --keep-samples
+ * adds the raw samples to the report, so several short runs can be pooled.
  *
  * Each case also gets `ratio`: its p95 divided by the p50 start-up time of a
  * bare `node -e ""` measured in the same run. CI compares the ratios with a
@@ -19,15 +24,18 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { spawn } = require('child_process');
+const { spawn, execFileSync } = require('child_process');
 
 const PKG = path.resolve(__dirname, '..', 'packages', 'zn-gate');
-const RUNNER = path.join(PKG, 'lib', 'hooks', 'runner.js');
 
 function arg(name, def) {
   const i = process.argv.indexOf(name);
   return i >= 0 ? process.argv[i + 1] : def;
 }
+// The hook under test: this checkout, or the one given with --root.
+const ROOT = path.resolve(arg('--root', path.join(__dirname, '..')));
+const RUNNER = path.join(ROOT, 'packages', 'zn-gate', 'lib', 'hooks', 'runner.js');
+const KEEP_SAMPLES = process.argv.includes('--keep-samples');
 const RUNS = Number(arg('--runs', 40));
 const JSON_OUT = arg('--json', null);
 const BASELINE = arg('--baseline', null);
@@ -124,7 +132,7 @@ async function measure(agent, label, event, runs) {
   }
   times.sort((a, b) => a - b);
   bare.sort((a, b) => a - b);
-  return { agent, case: label, p50: +pct(times, 50).toFixed(1), p95: +pct(times, 95).toFixed(1), bare };
+  return { agent, case: label, p50: +pct(times, 50).toFixed(1), p95: +pct(times, 95).toFixed(1), bare, times };
 }
 
 async function main() {
@@ -133,11 +141,21 @@ async function main() {
   for (const [agent, label, event] of list) results.push(await measure(agent, label, event, RUNS));
   const allBare = results.flatMap((r) => r.bare).sort((a, b) => a - b);
   const nodeP50 = +pct(allBare, 50).toFixed(1);
-  for (const r of results) { r.ratio = +(r.p95 / nodeP50).toFixed(3); delete r.bare; }
+  const bareSamples = KEEP_SAMPLES ? allBare : undefined;
+  for (const r of results) {
+    r.ratio = +(r.p95 / nodeP50).toFixed(3);
+    delete r.bare;
+    if (!KEEP_SAMPLES) delete r.times;
+  }
+  // The commit the code under test is at (not the commit a scheduled run starts from), and the ref it was
+  // checked out from (HOOK_LATENCY_REF, set by the workflow; otherwise the checked-out branch name).
+  const git = (args) => { try { return execFileSync('git', args, { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return null; } };
   const meta = {
+    tested_sha: git(['rev-parse', 'HEAD']), tested_ref: process.env.HOOK_LATENCY_REF || git(['rev-parse', '--abbrev-ref', 'HEAD']),
     date: new Date().toISOString().slice(0, 10), node: process.version, platform: process.platform + ' ' + os.release(),
     cpu: (os.cpus()[0] || {}).model + ' x' + os.cpus().length, runs: RUNS, bareNodeP50: nodeP50,
   };
+  if (bareSamples) meta.bareSamples = bareSamples;
   const report = { meta, results };
   console.log('Hook latency (ms), ' + meta.platform + ', ' + meta.cpu + ', Node ' + meta.node + ', ' + RUNS + ' runs; bare node p50 ' + nodeP50 + ' ms');
   console.log('| agent | case | p50 | p95 | p95 / node start-up |\n|---|---|---|---|---|');
