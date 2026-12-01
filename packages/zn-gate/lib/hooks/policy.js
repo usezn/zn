@@ -594,7 +594,20 @@ const UNRESOLVED_MESSAGE = 'zn blocked this: the path is a Windows device or vol
 function resolvedOf(p, opts = {}) {
   const home = opts.home || os.homedir();
   const cwd = opts.cwd || process.cwd();
-  return path.resolve(cwd, stripStreams(winSpelled(expandEnv(expandHome(p, home), opts.env || process.env).text, opts).text));
+  const spelled = winSpelled(expandEnv(expandHome(p, home), opts.env || process.env).text, opts);
+  // A device path that names no drive cannot be placed on disk: refused, never resolved as an ordinary path.
+  if (spelled.unresolved) throw Object.assign(new Error(UNRESOLVED_MESSAGE), { znUnresolved: true });
+  return path.resolve(cwd, stripStreams(spelled.text));
+}
+
+/** resolvedOf for a caller that returns a deny message: { abs } or { deny }. */
+function resolvedOrDeny(p, opts) {
+  try {
+    return { abs: resolvedOf(p, opts) };
+  } catch (e) {
+    if (e && e.znUnresolved) return { deny: UNRESOLVED_MESSAGE };
+    throw e;
+  }
 }
 
 /**
@@ -968,7 +981,9 @@ function readDenialOnce(p, opts) {
   const c = classifyPath(p, opts);
   if (!c || c.kind === 'agent_config') return null;
   if (c.kind === 'dotenv') {
-    const abs = resolvedOf(p, opts);
+    const r = resolvedOrDeny(p, opts);
+    if (r.deny) return r.deny;
+    const abs = r.abs;
     const head = readHead(abs, DOTENV_SCAN_BYTES);
     if (head === null) return null; // missing file: nothing to protect
     // Not a regular file (a FIFO), or too big to check whole: refused rather than read.
@@ -1030,7 +1045,9 @@ function readHead(abs, max) {
 /* A .pem, .key or .p8 file: refused when it holds a private key, allowed when it is a certificate or a public key. */
 function keyFileDenial(p, c, opts) {
   if (GLOB_RE.test(p)) return keyFileGlobDenial(p, c, opts);
-  const text = readHead(resolvedOf(p, opts), KEY_SCAN_BYTES);
+  const r = resolvedOrDeny(p, opts);
+  if (r.deny) return r.deny;
+  const text = readHead(r.abs, KEY_SCAN_BYTES);
   if (text === null) return null; // missing file: nothing to protect
   if (text === NOT_A_FILE || PRIVATE_KEY_RE.test(text)) return credentialDenial(p, c);
   return null;
@@ -1098,6 +1115,7 @@ function loaderEnvWriteDenial(p, texts, opts = {}) {
 
 function loaderEnvWriteDenialOnce(p, texts, opts) {
   const c = classifyPath(p, opts);
+  if (c && c.kind === 'unresolved') return UNRESOLVED_MESSAGE;
   if (!c || c.kind !== 'dotenv') return null;
   // An edit that could not be applied to the file as it is: the result is unknown, so the write is refused.
   if (texts && texts.unresolved) {
@@ -1167,6 +1185,7 @@ function dotenvUnseenWriteDenial(p, texts, opts = {}) {
 
 function dotenvUnseenWriteDenialOnce(p, texts, opts) {
   const c = classifyPath(p, opts);
+  if (c && c.kind === 'unresolved') return UNRESOLVED_MESSAGE;
   if (!c || c.kind !== 'dotenv') return null;
   if (texts && texts.complete && !texts.unresolved) return null;
   const base = path.basename(String(p));
@@ -4740,7 +4759,9 @@ function dotenvElsewhereOf(text, opts, kind = 'dotenv') {
   const home = opts.home || os.homedir();
   const env = opts.env || process.env;
   const expanded = expandEnv(expandHome(text, home), env).text;
-  const missing = !fs.existsSync(resolvedOf(text, opts));
+  const placed = resolvedOrDeny(text, opts);
+  if (placed.deny) return placed.deny;
+  const missing = !fs.existsSync(placed.abs);
   // $DIR/.env with a variable zn does not know, or a path whose start is the output of another command
   // (`cat $(echo app)/.env` leaves the word /.env right after the closing bracket).
   const cmdText = opts.cmdText || '';
@@ -5298,6 +5319,7 @@ function egressLabel(part, start) {
 
 module.exports = {
   POLICY_RULES_VERSION,
+  resolvedOf,
   WRAPPER_NAMES: new Set(Object.keys(GIT_WRAPPERS)),
   skipWrapper,
   gitStart,

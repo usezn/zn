@@ -256,3 +256,14 @@ test('a shell word for a raw device is refused, also after the shell turns \\ in
     assert.equal(policy.bashDenial('cat \\\\.\\x', O), null);
   });
 });
+
+test('a device path that names no drive is refused by the loader-env and unseen-write checks and by resolvedOf (win32)', () => {
+  asWindows(() => {
+    const dev = '\\\\?\\Volume{0d1e}\\.env';
+    assert.ok(policy.loaderEnvWriteDenial(dev, ['X=1'], O), 'loader-env check allowed it');
+    assert.ok(policy.dotenvUnseenWriteDenial(dev, { complete: true }, O), 'unseen-write check allowed it');
+    assert.throws(() => policy.resolvedOf(dev, O), /device or volume path/);
+    // A key-file looking device path is refused too, not read through as an ordinary file.
+    assert.match(policy.readDenial('\\\\?\\Volume{0d1e}\\server.pem', O) || '', /device or volume path/);
+  });
+});

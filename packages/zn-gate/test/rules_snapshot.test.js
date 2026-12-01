@@ -80,7 +80,8 @@ function runGenerator(skip, args) {
 }
 
 test('the generator writes the first entry of a layer named with --new-layer', () => {
-  const { r, dir } = runGenerator(['command'], ['--new-layer', 'command']);
+  // A history folder with nothing in git: the layer counts as never committed.
+  const { r, dir } = runGenerator(['command'], ['--new-layer', 'command', '--history-dir', 'test/fixtures/never_committed']);
   try {
     assert.equal(r.status, 0, r.stderr);
     assert.ok(fsx.readdirSync(pathx.join(dir, 'command')).some((f) => f.endsWith('.json')));
@@ -105,6 +106,17 @@ test('the generator is told about a new layer explicitly: without the flag a mis
   const { r, dir } = runGenerator(['command'], []);
   try {
     assert.notEqual(r.status, 0);
+  } finally {
+    fsx.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('--new-layer is refused for a layer whose fixtures are in git, even with the folder deleted', () => {
+  const { r, dir } = runGenerator(['policy'], ['--new-layer', 'policy']);
+  try {
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr, /already in git/);
+    assert.equal(fsx.existsSync(pathx.join(dir, 'policy')), false);
   } finally {
     fsx.rmSync(dir, { recursive: true, force: true });
   }

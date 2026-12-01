@@ -993,7 +993,7 @@ function dotenvNamesIn(args, pathOpts) {
     if (name.length > DOTENV_NAME_SCAN_MAX) { if (envish(name)) out.push(FAIL_CLOSED_DOTENV_NAME); return; }
     for (const n of name.trim() !== name ? [name, name.trim()] : [name]) {
       const c = n ? policy.classifyPath(n, pathOpts) : null;
-      if (c && c.kind === 'dotenv') { out.push(n); break; }
+      if (c && (c.kind === 'dotenv' || c.kind === 'unresolved')) { out.push(n); break; }
     }
   };
   const walk = (v, depth) => {
@@ -1031,6 +1031,7 @@ function dotenvUnseenDenial(ev, paths, pathOpts) {
     // An MCP call that names a watched dotenv file is refused outright, with or without a body: zn does not read an MCP body for it.
     if (ev.tool === 'mcp') {
       const c = policy.classifyPath(p, pathOpts);
+      if (c && c.kind === 'unresolved') return policy.dotenvUnseenWriteDenial(p, null, pathOpts);
       if (c && c.kind === 'dotenv') return 'Edit ' + path.basename(String(p)) + " with the agent's own file editor; MCP tools may not touch .env files.";
     }
     const deny = policy.dotenvUnseenWriteDenial(p, writtenTextsOf(ev, p, ev.cwd, pathOpts), pathOpts);
