@@ -4,8 +4,8 @@
 // the whole hash chain, a summary, a control map in plain English, a manifest with the hash of each
 // file, and a README. Nothing is uploaded; the folder is written to disk.
 //
-// The log is copied once to a private file (up to the size seen when it was opened) in a hidden folder
-// next to the pack folder (never the system temporary folder, which can be memory), and both passes read that copy: one to check the whole chain (streamed, as the export does), one to
+// The log is copied once to a private file (up to the size seen when it was opened) in zn's private
+// folder (<state folder>/tmp, never next to the pack folder), and both passes read that copy: one to check the whole chain (streamed, as the export does), one to
 // pick the records of the range. So chain.json always describes the bytes the records come from,
 // even if the log changes while the pack is made. Records are written in log order.
 // A record with no valid UTC time is counted as undated; it is left out when a date range is given
@@ -212,17 +212,32 @@ function summaryText(summary) {
   return '{' + parts.join(',') + '}\n';
 }
 
-// The nearest folder that exists at or above the parent of dir: where the private copy of the log is made.
-function existingParent(dir) {
-  let p = path.dirname(path.resolve(dir));
-  for (;;) {
-    try {
-      if (fs.statSync(p).isDirectory()) return p;
-    } catch { /* keep going up */ }
-    const up = path.dirname(p);
-    if (up === p) return p;
-    p = up;
+// Private copies of the log live in <zn state folder>/tmp/pack-<random>, never next to the pack folder
+// (which may be synced to the cloud, shared or inside a git tree) and never in the system temporary folder.
+const STALE_COPY_MS = 60 * 60 * 1000;
+
+// The private work folder for one copy: <folder of the log>/tmp (0700; owner-only ACL on Windows), after
+// removing pack-* folders there that are older than an hour (left by a process that was killed).
+function privateWorkDir(logPath, now) {
+  const base = path.join(path.dirname(path.resolve(logPath)), 'tmp');
+  fs.mkdirSync(base, { recursive: true, mode: 0o700 });
+  const st = fs.lstatSync(base);
+  if (!st.isDirectory() || st.isSymbolicLink()) throw new Error('not a folder: ' + base);
+  if (process.platform === 'win32') {
+    require('./vault/winacl').ensurePrivate(base, { dir: true });
+  } else if ((st.mode & 0o077) !== 0) {
+    fs.chmodSync(base, 0o700);
   }
+  const cutoff = (now === undefined ? Date.now() : now) - STALE_COPY_MS;
+  for (const name of fs.readdirSync(base)) {
+    if (!/^pack-/.test(name)) continue;
+    const p = path.join(base, name);
+    try {
+      const s = fs.lstatSync(p);
+      if (s.isDirectory() && !s.isSymbolicLink() && s.mtimeMs < cutoff) fs.rmSync(p, { recursive: true, force: true });
+    } catch { /* ignore */ }
+  }
+  return fs.mkdtempSync(path.join(base, 'pack-'));
 }
 
 /**
@@ -273,11 +288,12 @@ function forEachLine(filePath, size, EvidenceLedgerError, onLine) {
 
 /**
  * Copies the first `size` bytes of the log, as seen on one open file, to a private file (folder 0700,
- * file 0600) in a hidden folder next to the pack folder, not in the system temporary folder (which
- * can be memory, and keeps the copy if the process is killed). Returns { path, cleanup }, or null
+ * file 0600) in zn's own private folder (<state folder>/tmp), not next to the pack folder (which may be
+ * synced, shared or in a git tree) and not in the system temporary folder (which can be memory). Stale
+ * copies are removed when the next one is made. Returns { path, cleanup }, or null
  * when the log does not exist.
  */
-function snapshotLog(filePath, EvidenceLedgerError, parentDir) {
+function snapshotLog(filePath, EvidenceLedgerError) {
   let fd;
   try {
     fd = fs.openSync(filePath, 'r');
@@ -288,7 +304,11 @@ function snapshotLog(filePath, EvidenceLedgerError, parentDir) {
   let dir = null;
   const cleanup = () => { if (dir) { try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ } } };
   try {
-    dir = fs.mkdtempSync(path.join(parentDir, '.zn-pack-'));
+    try {
+      dir = privateWorkDir(filePath);
+    } catch (e) {
+      throw new EvidenceLedgerError(`Cannot read the evidence log: cannot make a private folder for the copy (${e.code || e.message})`);
+    }
     const copy = path.join(dir, 'evidence.jsonl');
     const out = fs.openSync(copy, 'wx', 0o600);
     try {
@@ -339,7 +359,7 @@ function writeEvidencePack(filePath, outDir, opts, deps) {
   const state = { started: false };
   let snap = null;
   try {
-    snap = snapshotLog(filePath, deps.EvidenceLedgerError, existingParent(outDir));
+    snap = snapshotLog(filePath, deps.EvidenceLedgerError);
     return writePackFromSnapshot(snap ? snap.path : filePath, outDir, opts, deps, state);
   } catch (e) {
     if (e !== null && typeof e === 'object') e.packStarted = state.started;
@@ -665,4 +685,4 @@ function packStoppedMessage(err, outDir) {
   return `zn-gate: the pack stopped. ${err.message}. ${outDir} ${state}`;
 }
 
-module.exports = { writeEvidencePack, checkEvidencePack, validatePackOptions, packTargetProblem, packStoppedMessage, PACK_FILES, PACK_FORMATS };
+module.exports = { privateWorkDir, writeEvidencePack, checkEvidencePack, validatePackOptions, packTargetProblem, packStoppedMessage, PACK_FILES, PACK_FORMATS };

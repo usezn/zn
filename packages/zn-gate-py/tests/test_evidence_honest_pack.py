@@ -176,7 +176,7 @@ def test_pack_modes_are_0600_and_0700_whatever_the_umask(ledger):
             assert os.stat(os.path.join(out, f)).st_mode & 0o777 == 0o600, f
 
 
-def test_log_copy_is_next_to_the_pack_not_in_the_temp_folder(ledger, monkeypatch):
+def test_log_copy_is_in_the_private_folder_not_next_to_the_pack_or_in_the_temp_folder(ledger, monkeypatch):
     tmp = ledger.dir / "tmpdir"
     tmp.mkdir()
     monkeypatch.setattr("tempfile.tempdir", str(tmp))
@@ -191,13 +191,49 @@ def test_log_copy_is_next_to_the_pack_not_in_the_temp_folder(ledger, monkeypatch
         return path
 
     monkeypatch.setattr(ts.tempfile, "mkdtemp", spy)
-    deep = ledger.dir / "a" / "b" / "pack"
+    parent = ledger.dir / "elsewhere"
+    parent.mkdir()
+    deep = parent / "a" / "pack"
     write_evidence_pack(ledger.log, str(deep), generator="t")
+    work = str(ledger.dir / "tmp")
     assert len(seen) == 1
-    assert os.path.dirname(seen[0]) == str(ledger.dir)
-    assert os.path.basename(seen[0]).startswith(".zn-pack-")
+    assert os.path.dirname(seen[0]) == work
+    assert os.path.basename(seen[0]).startswith("pack-")
+    assert not os.path.commonpath([str(parent), seen[0]]) == str(parent)
     assert os.listdir(tmp) == []
-    assert [n for n in os.listdir(ledger.dir) if n.startswith(".zn-pack-")] == []
+    assert os.listdir(parent) == ["a"]
+    assert os.listdir(work) == []
+    if os.name != "nt":
+        assert os.stat(work).st_mode & 0o777 == 0o700
+
+
+def test_private_work_dir_removes_stale_copies_only(ledger):
+    import time
+    from zn_gate.evidence_timesketch import private_work_dir
+    work = ledger.dir / "tmp"
+    work.mkdir()
+    old, fresh, other = work / "pack-old", work / "pack-fresh", work / "keep-me"
+    for d in (old, fresh, other):
+        d.mkdir()
+        (d / "x").write_text("x", encoding="utf-8")
+    two_hours_ago = time.time() - 2 * 3600
+    os.utime(old, (two_hours_ago, two_hours_ago))
+    os.utime(other, (two_hours_ago, two_hours_ago))
+    made = private_work_dir(ledger.log)
+    assert os.path.dirname(made) == str(work) and os.path.basename(made).startswith("pack-")
+    assert not old.exists() and fresh.exists() and other.exists()
+
+
+def test_check_without_pack_and_check_with_out_are_refused(ledger, capsys):
+    assert cli.cmd_evidence(_args(pack_action="pack", out=ledger.out)) == 0
+    capsys.readouterr()
+    assert cli.cmd_evidence(_args(check=ledger.out)) == 2
+    assert "--check DIR works only with evidence pack" in capsys.readouterr().err
+    assert cli.cmd_evidence(_args(pack_action="pack", check=ledger.out, out=str(ledger.dir / "other"))) == 2
+    assert "cannot be used with --out" in capsys.readouterr().err
+    assert not (ledger.dir / "other").exists()
+    assert cli.cmd_evidence(_args(pack_action="pack", check=ledger.out)) == 0
+
 
 
 def test_summary_counts_with_prototype_names(tmp_path):

@@ -404,18 +404,6 @@ def _pack_line(fmt: str, chunk: bytes, rec: Optional[Dict[str, Any]], include_pr
     return chunk + _NEWLINE
 
 
-def _existing_parent(out_dir: str) -> str:
-    """The nearest folder that exists at or above the parent of out_dir: where the private copy of the log is made
-    (never the system temporary folder, which can be memory, and keeps the copy if the process is killed)."""
-    p = os.path.dirname(os.path.abspath(out_dir))
-    while not os.path.isdir(p):
-        up = os.path.dirname(p)
-        if up == p:
-            break
-        p = up
-    return p
-
-
 def _write_new(path: str, data: bytes) -> Dict[str, Any]:
     # 0600 whatever the umask, like the log and export --output.
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
@@ -442,7 +430,7 @@ def write_evidence_pack(file_path: str, out_dir: str, *, since: Optional[str] = 
     # The same snapshot as the exports (ledger_snapshot): one private copy, and the pack fails closed when the
     # log is replaced or gets shorter while it is copied. Both passes below read the copy.
     try:
-        with ledger_snapshot(file_path, tmp_dir=_existing_parent(out_dir), prefix=".zn-pack-") as snapshot:
+        with ledger_snapshot(file_path) as snapshot:
             check = inspect_ledger(snapshot)
             if check["read_error"]:
                 raise PackReadError(check["error"])

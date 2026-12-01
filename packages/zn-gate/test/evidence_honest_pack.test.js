@@ -192,20 +192,61 @@ test('pack files are 0600 and the folder 0700 even with umask 0 and for a folder
   }
 });
 
-test('the log copy is made next to the pack folder, not in the temporary folder, and nothing is left behind', (t) => {
+test('the log copy is made in zn\'s private folder, never next to the pack or in the temporary folder, and nothing is left behind', (t) => {
   const s = setup(t);
   const tmp = path.join(s.dir, 'tmpdir');
   fs.mkdirSync(tmp);
-  const r = run(s.home, ['pack', '--out', s.out], { TMPDIR: tmp, TMP: tmp, TEMP: tmp });
+  const work = path.join(s.home, 'tmp');
+  const parent = path.join(s.dir, 'elsewhere');
+  fs.mkdirSync(parent);
+  const out = path.join(parent, 'pack');
+  const r = run(s.home, ['pack', '--out', out], { TMPDIR: tmp, TMP: tmp, TEMP: tmp });
   assert.equal(r.status, 0, r.stderr);
   assert.deepEqual(fs.readdirSync(tmp), [], 'the system temporary folder was not used');
-  assert.deepEqual(fs.readdirSync(s.dir).filter((n) => n.startsWith('.zn-pack-')), [], 'the copy was removed');
-  // A pack folder whose parent does not exist yet: the copy goes in the nearest folder that exists.
+  assert.deepEqual(fs.readdirSync(parent), ['pack'], 'nothing else was made next to the pack folder');
+  assert.deepEqual(fs.readdirSync(s.dir).filter((n) => n.startsWith('.zn-pack-') || n.startsWith('pack-')), []);
+  assert.deepEqual(fs.readdirSync(work), [], 'the copy was removed');
+  if (POSIX) assert.equal(fs.statSync(work).mode & 0o777, 0o700);
+  // A pack folder whose parent does not exist yet: the copy is still in zn's folder.
   const deep = path.join(s.dir, 'a', 'b', 'pack');
   const r2 = run(s.home, ['pack', '--out', deep], { TMPDIR: tmp, TMP: tmp, TEMP: tmp });
   assert.equal(r2.status, 0, r2.stderr);
-  assert.deepEqual(fs.readdirSync(tmp), []);
-  assert.deepEqual(fs.readdirSync(s.dir).filter((n) => n.startsWith('.zn-pack-')), []);
+  assert.deepEqual(fs.readdirSync(path.join(s.dir, 'a', 'b')), ['pack']);
+  assert.deepEqual(fs.readdirSync(work), []);
+});
+
+test('privateWorkDir: the folder is 0700 under the log folder, and pack-* folders older than an hour are removed', (t) => {
+  const s = setup(t);
+  const { privateWorkDir } = require('../lib/evidence_pack');
+  const work = path.join(s.home, 'tmp');
+  fs.mkdirSync(work);
+  const old = path.join(work, 'pack-old');
+  const fresh = path.join(work, 'pack-fresh');
+  const other = path.join(work, 'keep-me');
+  for (const d of [old, fresh, other]) { fs.mkdirSync(d); fs.writeFileSync(path.join(d, 'x'), 'x'); }
+  const twoHours = new Date(Date.now() - 2 * 3600 * 1000);
+  fs.utimesSync(old, twoHours, twoHours);
+  fs.utimesSync(other, twoHours, twoHours);
+  const made = privateWorkDir(s.log);
+  assert.equal(path.dirname(made), work);
+  assert.ok(path.basename(made).startsWith('pack-'));
+  if (POSIX) assert.equal(fs.statSync(made).mode & 0o777, 0o700);
+  assert.equal(fs.existsSync(old), false, 'the stale copy was removed');
+  assert.equal(fs.existsSync(fresh), true, 'a recent copy is kept');
+  assert.equal(fs.existsSync(other), true, 'a folder with another name is never touched');
+});
+
+test('evidence --check without pack, and pack --check with --out, are refused with exit 2', (t) => {
+  const s = setup(t);
+  assert.equal(run(s.home, ['pack', '--out', s.out]).status, 0);
+  let r = run(s.home, ['--check', s.out]);
+  assert.equal(r.status, 2, r.stdout + r.stderr);
+  assert.match(r.stderr, /--check DIR works only with evidence pack/);
+  r = run(s.home, ['pack', '--check', s.out, '--out', path.join(s.dir, 'other')]);
+  assert.equal(r.status, 2, r.stdout + r.stderr);
+  assert.match(r.stderr, /cannot be used with --out/);
+  assert.equal(fs.existsSync(path.join(s.dir, 'other')), false);
+  assert.equal(run(s.home, ['pack', '--check', s.out]).status, 0);
 });
 
 test('summary counts: rule names that are Object.prototype keys are ordinary keys', (t) => {

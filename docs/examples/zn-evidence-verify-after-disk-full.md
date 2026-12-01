@@ -32,7 +32,7 @@ After the cut, the same command ends with exit code `1`:
   Integrity     : [x] LAST RECORD INCOMPLETE: CUT OFF OR REMOVED (NOT VERIFIED)
 
   Details: Last record is incomplete: the write was cut off (for example by a crash or a full disk) or the end of the file was removed, so it cannot be verified at line 8: the line is not valid JSON.
-  The first 7 records verified; the last line is incomplete (cut off by a crash, or removed by someone). To start a new log and keep the old file for review, move it aside (mv "~/.zn/evidence.jsonl" "~/.zn/evidence.damaged.jsonl"); the next event starts a new chain.
+  The first 7 records verified; the last line is incomplete (cut off by a crash, or removed by someone). To start a new log and keep the old file for review, move it aside (mv "<home>/.zn/evidence.jsonl" "<home>/.zn/evidence.damaged.jsonl"); the next event starts a new chain.
 ```
 
 How to read it:
@@ -48,22 +48,28 @@ How to read it:
 While the last line is cut, zn-gate does not add records after it. It will not start a new chain by accident, so it tells you instead. Any command that writes a decision, such as `zn-gate check`, prints this on the error output:
 
 ```text
-zn-gate: the evidence log ~/.zn/evidence.jsonl is damaged (Malformed JSON in the last line: Unterminated string in JSON at position 459 (line 1 column 460)) Events are not being recorded. Run 'zn-gate evidence --verify' for details. To start a new log and keep the old file for review, move it aside (mv "~/.zn/evidence.jsonl" "~/.zn/evidence.damaged.jsonl"); the next event starts a new chain.
+zn-gate: the evidence log <home>/.zn/evidence.jsonl is damaged (Malformed JSON in the last line: Unterminated string in JSON at position 459 (line 1 column 460)) Events are not being recorded. Run 'zn-gate evidence --verify' for details. To start a new log and keep the old file for review, move it aside (mv "<home>/.zn/evidence.jsonl" "<home>/.zn/evidence.damaged.jsonl"); the next event starts a new chain.
 ```
 
-The messages show the full path of your log: `~` stands for your own home folder.
+The messages show the full path of your log: `<home>` stands for your own home folder, so do not copy the command from the message as it is: use the one in step 3.
 
 Your protection keeps working: the hooks still allow and block as before. Only the record of it is not written.
 
 ## 3. Move the old file aside
 
-Run the command from the message in your own terminal. It keeps the damaged file for review and lets zn-gate start a new log:
+Run this in your own terminal. It does what the message says: it keeps the damaged file for review and lets zn-gate start a new log. On macOS and Linux:
 
 ```bash
 mv ~/.zn/evidence.jsonl ~/.zn/evidence.damaged.jsonl
 ```
 
-On Windows the message shows a `move` command instead of `mv`. Then check again:
+On Windows, in PowerShell:
+
+```powershell
+Move-Item "$HOME\.zn\evidence.jsonl" "$HOME\.zn\evidence.damaged.jsonl"
+```
+
+Then check again:
 
 ```bash
 zn-gate evidence --verify

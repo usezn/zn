@@ -38,14 +38,14 @@ If a line was cut off during the copy, or a record was edited, the fingerprints 
   Integrity     : [x] TAMPER DETECTED AT RECORD 5
 
   Details: Tamper detected at line 6 (record ev_example_5): hash mismatch. The content of this log was altered!
-  To start a new log and keep the old file for review, move it aside (mv "~/.zn/evidence.jsonl" "~/.zn/evidence.damaged.jsonl"); the next event starts a new chain.
+  To start a new log and keep the old file for review, move it aside (mv "<home>/.zn/evidence.jsonl" "<home>/.zn/evidence.damaged.jsonl"); the next event starts a new chain.
 ```
 
 How to read it:
 
 - `Integrity` names the first record that does not fit the chain, counting from 0. `Details` names the same place as a line in the file (line 6) and what is wrong with it.
 - The `Details` text tells you which of the three breaks it found. `Malformed JSON at line ...` means the file was cut short or a line is half written. `Broken chain link at line ...` means a record was edited or removed. `Tamper detected at line ...` means the content of a record was changed after it was written.
-- The last line is the fix, and it is the same message zn-gate prints when it finds the damage while writing: keep the old file for review, move it aside with the command shown, and the next decision starts a new log. On Windows the message shows a `move` command instead of `mv`.
+- The last line is the fix, and it is the same message zn-gate prints when it finds the damage while writing: keep the old file for review, move it aside, and the next decision starts a new log. In the message, `<home>` stands for your home folder. On macOS and Linux run `mv ~/.zn/evidence.jsonl ~/.zn/evidence.damaged.jsonl`; on Windows, in PowerShell, run `Move-Item "$HOME\.zn\evidence.jsonl" "$HOME\.zn\evidence.damaged.jsonl"`.
 - zn does not repair a log, and your protection keeps working: only the record is in doubt. These steps are the ones in [Troubleshooting](../troubleshooting.md#10-the-evidence-log--is-damaged).
 
 ## What the check does not catch

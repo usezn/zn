@@ -356,8 +356,9 @@ test('a read error before the folder exists says it was not written; one after s
   // After: the copy of the log is cut after the chain check, while the records are written.
   const out2 = path.join(s.dir, 'pack2');
   afterChainCheck = () => {
-    const dirs = fs.readdirSync(s.dir).filter((n) => n.startsWith('.zn-pack-'))
-      .map((n) => path.join(s.dir, n, 'evidence.jsonl')).filter((f) => fs.existsSync(f));
+    const work = path.join(s.home, 'tmp');
+    const dirs = fs.readdirSync(work).filter((n) => n.startsWith('pack-'))
+      .map((n) => path.join(work, n, 'evidence.jsonl')).filter((f) => fs.existsSync(f));
     assert.ok(dirs.length > 0, 'the copy exists');
     for (const f of dirs) fs.truncateSync(f, 0);
   };

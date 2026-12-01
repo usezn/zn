@@ -67,6 +67,11 @@ function runEvidencePackCheck(dir) {
 // refused request, 1 when the chain does not verify (the pack is still written) or the log cannot be read.
 function runEvidencePack(options) {
   if (options.packCheck) {
+    if (options.packOut) {
+      process.stderr.write('zn-gate: evidence pack --check DIR re-checks a finished pack and cannot be used with --out. Use one or the other.\n');
+      process.exitCode = 2;
+      return;
+    }
     runEvidencePackCheck(options.packCheck);
     return;
   }
@@ -1522,6 +1527,12 @@ ${ruleLine(process.env, 60)}\n`);
   if (command === 'scan') {
     const targetPath = scanTargetOf(args);
     await handleScan(targetPath, options);
+    return;
+  }
+
+  if (command === 'evidence' && options.packCheck && args[1] !== 'pack') {
+    process.stderr.write('zn-gate: --check DIR works only with evidence pack: zn-gate evidence pack --check DIR.\n');
+    process.exitCode = 2;
     return;
   }
 

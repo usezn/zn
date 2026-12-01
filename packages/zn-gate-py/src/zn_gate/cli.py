@@ -901,6 +901,9 @@ def _run_evidence_pack(args: argparse.Namespace) -> int:
     refused request, 1 when the chain does not verify (the pack is still written) or the log cannot be read."""
     check_dir = getattr(args, "check", None)
     if check_dir:
+        if getattr(args, "out", None):
+            print("zn-gate: evidence pack --check DIR re-checks a finished pack and cannot be used with --out. Use one or the other.", file=sys.stderr)
+            return 2
         return _run_evidence_pack_check(check_dir)
     options, problem = validate_pack_options(getattr(args, "since", None), getattr(args, "until", None), args.format)
     if problem is not None:
@@ -941,6 +944,9 @@ def _run_evidence_pack(args: argparse.Namespace) -> int:
 
 
 def cmd_evidence(args: argparse.Namespace) -> int:
+    if getattr(args, "check", None) and getattr(args, "pack_action", None) != "pack":
+        print("zn-gate: --check DIR works only with evidence pack: zn-gate evidence pack --check DIR.", file=sys.stderr)
+        return 2
     if getattr(args, "pack_action", None) == "pack":
         return _run_evidence_pack(args)
     if getattr(args, "verify", False):
