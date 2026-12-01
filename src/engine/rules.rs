@@ -776,7 +776,7 @@ fn expand_cmd_set_vars(s: &str) -> String {
             s.to_string()
         };
     }
-    let cap = s.len().max(MIN_SET_OUTPUT) * 2;
+    let cap = s.len().max(MIN_SET_OUTPUT).saturating_mul(2);
     let mut out = s.to_string();
     'vars: for (name, value) in vars {
         let needle = format!("%{name}%");
@@ -801,10 +801,11 @@ fn expand_cmd_set_vars(s: &str) -> String {
         out = res;
     }
     if overflow {
-        out.truncate(cap);
-        while !out.is_char_boundary(out.len()) {
-            out.pop();
+        let mut end = out.len().min(cap);
+        while !out.is_char_boundary(end) {
+            end -= 1;
         }
+        out.truncate(end);
         out.push_str(FOLD_OVERFLOW_MARKER);
     }
     out
@@ -1210,6 +1211,24 @@ mod tests {
             folded.len()
         );
         assert!(command_position_hit(&folded));
+    }
+
+    #[test]
+    fn multibyte_values_near_the_limits_do_not_panic() {
+        // 2-byte, 3-byte and 4-byte characters, so the cap can fall inside a character
+        for ch in ["\u{e9}", "\u{4e2d}", "\u{1F600}"] {
+            let value = ch.repeat(60);
+            let mut line = format!("set v0={value}");
+            for i in 1..40 {
+                line.push_str(&format!("&& set v{i}=%v{}%%v{}%", i - 1, i - 1));
+            }
+            line.push_str("&& echo %v39%");
+            assert!(args_restricted(&windows_fold(&line)));
+            // a value just over the per-value limit, in multibyte characters
+            let long = ch.repeat(MAX_SET_VALUE / ch.len() + 1);
+            let line = format!("set a={long}&& echo %a%");
+            assert!(args_restricted(&windows_fold(&line)));
+        }
     }
 
     #[test]
