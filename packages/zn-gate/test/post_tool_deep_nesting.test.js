@@ -106,3 +106,53 @@ test('a tool call whose arguments nest 5,000 levels is still refused as nested t
   assert.match(r.out + r.err, /nested too deeply/);
   assert.ok(/"deny"/.test(r.out) || r.exit === 2);
 });
+
+// Forces the parser to overflow its stack for the event, on any platform and stack size.
+async function viaMainParseOverflow(text) {
+  const real = JSON.parse;
+  JSON.parse = function (s, ...rest) {
+    if (typeof s === 'string' && s === text) throw new RangeError('Maximum call stack size exceeded');
+    return real.call(this, s, ...rest);
+  };
+  try { return await viaMain(text); } finally { JSON.parse = real; }
+}
+
+test('a post-tool event the parser cannot read for its depth: exit 0 and the notice, not exit 2', async () => {
+  const text = postEventText(50);
+  const r = await viaMainParseOverflow(text);
+  assert.equal(r.exit, 0, r.err);
+  assert.match(r.out, NOTICE);
+  assert.ok(!r.out.includes(KEY));
+});
+
+test('a pre-tool event the parser cannot read for its depth is refused without the reinstall hint', async () => {
+  const text = '{"session_id":"s","cwd":"/","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"ls"}}';
+  const r = await viaMainParseOverflow(text);
+  assert.equal(r.exit, 2);
+  assert.match(r.err, /nested too deeply to check/);
+  assert.doesNotMatch(r.err, /If it happens again|hooks install/);
+});
+
+test('stats.withheld counts characters only; the values cut for nesting are in stats.withheldValues', async () => {
+  const deep = JSON.parse(postEventText(5000));
+  const r = await runner.handle(getAdapter('claude-code'), deep, { engine: fakeEngine, vault: createFakeVault(), failMode: 'closed' });
+  const stats = r.decision.stats || {};
+  assert.equal(stats.withheld, undefined);
+  assert.ok(stats.withheldValues >= 1);
+});
+
+test('an answer that cannot be printed, for an event that is not post-tool, is refused without the reinstall hint', async () => {
+  const text = '{"session_id":"s","cwd":"/","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"rm -rf /"}}';
+  const real = JSON.stringify;
+  let thrown = false;
+  JSON.stringify = function (v, ...rest) {
+    if (!thrown && v && typeof v === 'object' && v.hookSpecificOutput) { thrown = true; throw new RangeError('Maximum call stack size exceeded'); }
+    return real.call(this, v, ...rest);
+  };
+  let r;
+  try { r = await viaMain(text); } finally { JSON.stringify = real; }
+  assert.ok(thrown, 'the answer was never printed through JSON.stringify');
+  assert.equal(r.exit, 2);
+  assert.match(r.err, /nested too deeply to check/);
+  assert.doesNotMatch(r.err, /If it happens again|hooks install/);
+});

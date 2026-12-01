@@ -184,6 +184,7 @@ test('a normal-size event is not treated as oversized', async () => {
     { hook_event_name: q('PostToolUse'), session_id: q('s'), cwd: q('/'), tool_name: q('Bash'), tool_input: q({ command: 'ls' }), tool_response: q('hello') });
   const r = await runMain('claude-code', text);
   assert.doesNotMatch(r.out, NOTICE);
+  assert.doesNotMatch(r.err, /too large/);
   assert.doesNotMatch(r.err, /larger than the 32 MiB zn can check/);
 });
 

@@ -386,11 +386,12 @@ def _scan_file(file_path: Path, shown: Optional[str] = None, mcp_only: bool = Fa
     scan_deadline = time.monotonic() + _SCAN_FILE_SECONDS
     stopped_at = 0
     for i, line in enumerate(lines, 1):
-        if not line.strip():
-            continue
+        # Checked before the blank-line skip: blank lines must not be a way past the limit.
         if i % 256 == 0 and time.monotonic() > scan_deadline:
             stopped_at = i
             break
+        if not line.strip():
+            continue
         # Snippets are printed to the terminal and, with --format github, to CI
         # logs: always show the line with any detected secret redacted.
         redacted, findings = _scan_redact(line)

@@ -1578,6 +1578,7 @@ const POST_STDIN_CAP = 32 * 1024 * 1024;
 const POST_DEFAULT_TIMEOUT_S = 15;
 // Why an event over POST_STDIN_CAP is refused, and the step that goes with it (a smaller event, not a reinstall).
 const OVERSIZE_REASON = 'the event on stdin is larger than the ' + POST_STDIN_CAP / (1024 * 1024) + ' MiB zn can check';
+const NESTING_STEP = 'Ask for a flatter result; reinstalling zn does not change this limit.';
 const OVERSIZE_STEP = 'Ask for less at once (a smaller file, a line range, grep, head or tail); reinstalling zn does not change this limit.';
 const POST_WITHHELD = '[zn: output withheld because it is too large to check for secrets in time]';
 const POST_CAP_NOTE = 'zn: part of this output was withheld because it is too large to check for secrets in time. ' +
@@ -1691,7 +1692,7 @@ async function decidePost(ev, d, agentId, opts = {}) {
   const secretKinds = new Set();
   const seen = new Set(); // the different secret values met so far
   let locked = false;
-  let withheld = capped.cut; // characters replaced by POST_WITHHELD, plus the values cut for nesting (one each)
+  let withheld = 0; // characters replaced by POST_WITHHELD (the values cut for nesting are counted in capped.cut)
   let stopped = false; // a limit was reached: the strings that follow are withheld too
   let abandoned = false; // the deadline passed while the engine or the vault was still working
   let scanCtx = null;
@@ -1758,17 +1759,17 @@ async function decidePost(ev, d, agentId, opts = {}) {
   };
   const updated = await mapStrings(output, check);
   // The cloud sees only text this hook has already scrubbed, and nothing when part of it was withheld or the deadline passed.
-  if (!flagged && !abandoned && withheld === 0 && !locked) {
+  if (!flagged && !abandoned && withheld === 0 && capped.cut === 0 && !locked) {
     const scrubbed = [];
     await mapStrings(updated, async (s) => { scrubbed.push(s); return s; });
     flagged = await cloudOutputNote(ev.tool, scrubbed, opts, agentId, deadlineAt);
   }
-  if (types.size === 0 && !invisible && withheld === 0) {
+  if (types.size === 0 && !invisible && withheld === 0 && capped.cut === 0) {
     return flagged ? { decision: 'allow', message: flagged.note, stats: { instructions: flagged.rule } } : { decision: 'allow' };
   }
   const total = [...types.values()].reduce((a, b) => a + b, 0);
   // Only cut for nesting: the notice says so; anything withheld for size has the size notice (and then both apply).
-  const capNote = capped.cut > 0 && withheld === capped.cut ? POST_DEEP_NOTE
+  const capNote = capped.cut > 0 && withheld === 0 ? POST_DEEP_NOTE
     : capped.cut > 0 ? POST_CAP_NOTE + ' ' + POST_DEEP_NOTE : POST_CAP_NOTE;
   const summary = [...types.entries()].map(([t, n]) => t + (n > 1 ? ' x' + n : '')).join(', ');
   const redactedNote = 'zn: ' + total + ' secret value(s) in this output were replaced with __ZN_ tokens (' + summary + '). ' +
@@ -1777,10 +1778,11 @@ async function decidePost(ev, d, agentId, opts = {}) {
     decision: 'allow',
     stats: { redacted: total, detections: Object.fromEntries(types) },
     updatedOutput: updated,
-    message: total > 0 ? redactedNote + (withheld > 0 ? ' ' + capNote : '') : capNote,
+    message: total > 0 ? redactedNote + (withheld > 0 || capped.cut > 0 ? ' ' + capNote : '') : capNote,
     userMessage: locked ? lockedNotice() : undefined,
   };
-  if (withheld > 0) out.stats.withheld = withheld;
+  if (withheld > 0) out.stats.withheld = withheld; // characters
+  if (capped.cut > 0) out.stats.withheldValues = capped.cut; // values cut for nesting
   if (abandoned) out.abandoned = true;
   if (flagged) {
     out.stats.instructions = flagged.rule;
@@ -1790,7 +1792,8 @@ async function decidePost(ev, d, agentId, opts = {}) {
     // The verdict stays a deny for the record; the replacement above is what the agent receives.
     out.decision = 'deny';
     out.message = 'zn: this output is mostly invisible characters, so zn removed them and did not pass the original on. ' +
-      (withheld > 0 ? 'Part of the text is too large (or nested too deeply) to check for secrets, so zn withheld it. ' : '') +
+      (withheld > 0 ? 'Part of the text is too large to check for secrets, so zn withheld it. ' : '') +
+      (capped.cut > 0 ? 'Part of the text is nested too deeply to check for secrets, so zn withheld it. ' : '') +
       (total > 0 ? redactedNote + ' ' : '') +
       'Next step: tell the user; do not try to read it again.' +
       (flagged ? ' ' + flagged.note : '');
@@ -2677,9 +2680,9 @@ function oversizeEvent(agentId, adapter, text, why = OVERSIZE_REASON) {
   const event = { event: 'post_tool', hookEvent: 'postToolUse', tool: spec.tool, input: { texts: [] } };
   // ZCode cannot hide tool output: after a timeout it gets the timeout notice, and for an output too large to read its
   // adapter's own notice (stats.withheld), never the withheld one.
-  const note = why === SUPERVISOR_REASON && agentId === 'zcode' ? POST_TIMEOUT_NOTE : POST_CAP_NOTE;
-  const stats = agentId === 'zcode' && why !== SUPERVISOR_REASON ? { withheld: true } : undefined;
-  const output = adapter.respond({ decision: 'allow', updatedOutput: spec.shape(POST_WITHHELD), message: note, event, stats });
+  const note = why === SUPERVISOR_REASON && agentId === 'zcode' ? POST_TIMEOUT_NOTE : why === NESTING_REASON ? POST_DEEP_NOTE : POST_CAP_NOTE;
+  const stats = agentId === 'zcode' && why === OVERSIZE_REASON ? { withheld: true } : undefined;
+  const output = adapter.respond({ decision: 'allow', updatedOutput: spec.shape(why === NESTING_REASON ? POST_DEEP_WITHHELD : POST_WITHHELD), message: note, event, stats });
   if (output !== null && output !== undefined) process.stdout.write(JSON.stringify(output));
 }
 
@@ -2703,7 +2706,7 @@ function refuseInput(agentId, why, fullMessage) {
   // Claude Code and Codex show this stderr to the model, so it never says how to
   // let actions pass unchecked (docs/compat.md documents that for the user).
   // A check that ran out of time gets the same step as every other timeout; an event zn cannot read, the reinstall step.
-  const msg = fullMessage || ('zn: could not read this action (' + why + '), so it was blocked. ' + (why === SUPERVISOR_REASON ? TIMEOUT_STEP : why === OVERSIZE_REASON ? OVERSIZE_STEP : fixHint(agentId)));
+  const msg = fullMessage || ('zn: could not read this action (' + why + '), so it was blocked. ' + (why === SUPERVISOR_REASON ? TIMEOUT_STEP : why === OVERSIZE_REASON ? OVERSIZE_STEP : why === NESTING_REASON ? NESTING_STEP : fixHint(agentId)));
   process.stderr.write('zn hook: ' + msg + '\n');
   if (agentId === 'cursor') process.stdout.write(JSON.stringify({ permission: 'deny', continue: false, user_message: msg, agent_message: msg }));
   // Antigravity does not document its exit codes, so its deny answer is printed as well.
@@ -2868,6 +2871,7 @@ function ackDone(state) {
 const SUPERVISOR_MARGIN_S = 4;
 const VAULT_MARGIN_S = 3;
 const SUPERVISOR_REASON = 'the check did not finish in time';
+const NESTING_REASON = 'it is nested too deeply to check';
 
 function hostTimeoutS(agentId) {
   let seconds = POST_DEFAULT_TIMEOUT_S;
@@ -3033,6 +3037,9 @@ async function handleEvent(args, state, readText) {
       process.stderr.write('zn hook: could not read this Stop event, so the last answer was not checked\n');
       return;
     }
+    // An event nested so deep that the parser itself overflows its stack (a smaller stack, as on macOS, does that at
+    // fewer levels): a post-tool event gets the withheld notice, never an exit 2 that leaves its output unchecked.
+    if (err instanceof RangeError) return oversizeEvent(agentId, adapter, text, NESTING_REASON);
     // Node's parse error quotes part of the input, which can be tool output: never pass it on.
     return refuseInput(agentId, 'the event on stdin is not valid JSON');
   }
@@ -3055,7 +3062,7 @@ async function handleEvent(args, state, readText) {
       let json;
       try { json = JSON.stringify(res.output); } catch (err) {
         if (!(err instanceof RangeError)) throw err;
-        return oversizeEvent(agentId, adapter, text, 'the answer is nested too deeply to print');
+        return oversizeEvent(agentId, adapter, text, NESTING_REASON);
       }
       if (res.decision && res.decision.abandoned) process.stdout.write(json, (err) => { if (err) state.stdoutFailed = true; else ackDone(state); process.exit(state.stdoutFailed ? failedWriteCode(state) : (process.exitCode || 0)); });
       else process.stdout.write(json);
