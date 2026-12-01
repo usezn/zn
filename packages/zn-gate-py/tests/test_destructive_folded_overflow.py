@@ -84,3 +84,15 @@ def test_encoded_command_is_read_in_every_form_powershell_accepts():
     for flag in ["-ex", "-encx", "-x", "/x"]:
         assert check_command("pwsh " + flag + " " + bad).verdict == "allow", flag
     assert check_command("pwsh -en " + b64("echo hi")).verdict == "allow"
+
+
+def test_a_very_long_slash_heavy_word_with_a_caret_is_checked_in_linear_time(monkeypatch):
+    import time
+
+    import zn_gate.destructive as mod
+
+    monkeypatch.setattr(mod, "_PLATFORM", "linux")
+    for word in ["/" * 100000 + "^", "a/" * 50000 + "^x", "\\" * 100000 + "^"]:
+        t0 = time.monotonic()
+        check_command("echo " + word)
+        assert time.monotonic() - t0 < 5, len(word)

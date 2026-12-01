@@ -122,3 +122,12 @@ test('-EncodedCommand is read in every form PowerShell accepts: any prefix of th
   }
   assert.equal(destructive.checkCommand('pwsh -en ' + b64('echo hi')).verdict, 'allow');
 });
+
+test('a very long slash-heavy word with a caret is checked in linear time', () => {
+  for (const word of ['/'.repeat(100000) + '^', 'a/'.repeat(50000) + '^x', '\\'.repeat(100000) + '^']) {
+    const t0 = process.hrtime.bigint();
+    destructive.withPlatform('linux', () => destructive.checkCommand('echo ' + word));
+    const ms = Number(process.hrtime.bigint() - t0) / 1e6;
+    assert.ok(ms < 5000, 'took ' + ms + ' ms');
+  }
+});
