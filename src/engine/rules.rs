@@ -410,7 +410,7 @@ fn decode_encoded_commands(s: &str) -> Vec<String> {
         let t = t.to_ascii_lowercase();
         let is_flag = t.len() >= 2
             && matches!(t.chars().next(), Some('-' | '/'))
-            && "encodedcommand".starts_with(&t[1..]);
+            && ("encodedcommand".starts_with(&t[1..]) || &t[1..] == "ec");
         let Some(arg) = tokens.get(i + 1) else { break };
         if !is_flag || arg.len() < 8 {
             continue;
@@ -1261,6 +1261,22 @@ mod tests {
         ] {
             assert!(blocked("run_command", "command", cmd), "{cmd}");
         }
+    }
+
+    #[test]
+    fn encoded_command_flag_aliases_are_decoded() {
+        // base64 (UTF-16LE) of a restricted spelling with an example path
+        let blob = "UgBlAG0AbwB2AGUALQBJAHQAZQBtACAAQwA6AFwAdABlAG0AcABcAGUAeABhAG0AcABsAGUA";
+        for flag in ["-ec", "/ec", "-EC", "-enc", "-EncodedCommand", "-e"] {
+            let line = format!("powershell {flag} {blob}");
+            assert!(blocked("run_command", "command", &line), "{flag}");
+        }
+        // base64 (UTF-16LE) of the harmless word echo
+        assert!(!blocked(
+            "run_command",
+            "command",
+            "powershell -ec ZQBjAGgAbwA="
+        ));
     }
 
     #[test]
