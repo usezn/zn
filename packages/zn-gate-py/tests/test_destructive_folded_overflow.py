@@ -96,3 +96,10 @@ def test_a_very_long_slash_heavy_word_with_a_caret_is_checked_in_linear_time(mon
         t0 = time.monotonic()
         check_command("echo " + word)
         assert time.monotonic() - t0 < 5, len(word)
+
+
+def test_a_glob_that_names_a_system_folder_is_read_with_its_trailing_slash_forms():
+    for c in ["rm -rf /us*/", "rm -rf /us*/*", "chmod -R 777 /e*/", "rm -rf /us*"]:
+        assert check_command(c).verdict == "block", c
+    for c in ["rm -rf /tmp/*", "rm -rf /tmp/x*/", "ls /us*/"]:
+        assert check_command(c).verdict == "allow", c

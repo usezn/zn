@@ -131,3 +131,12 @@ test('a very long slash-heavy word with a caret is checked in linear time', () =
     assert.ok(ms < 5000, 'took ' + ms + ' ms');
   }
 });
+
+test('a glob that names a system folder is read with its trailing slash forms', () => {
+  for (const c of ['rm -rf /us*/', 'rm -rf /us*/*', 'chmod -R 777 /e*/', 'rm -rf /us*']) {
+    assert.equal(destructive.checkCommand(c).verdict, 'block', c);
+  }
+  for (const c of ['rm -rf /tmp/*', 'rm -rf /tmp/x*/', 'ls /us*/']) {
+    assert.equal(destructive.checkCommand(c).verdict, 'allow', c);
+  }
+});

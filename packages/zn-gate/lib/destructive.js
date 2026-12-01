@@ -632,6 +632,13 @@ function dangerousPathAt(word, depth) {
   if (!t) return '';
   t = resolveDots(t, depth);
   const written = t;
+  // The same path without its trailing "/", "/*" and "/.", for the glob check below (/us*/ and /us*/* name /us*).
+  let bare = t;
+  for (let n = 0; n < 4; n++) {
+    const s = bare.replace(/\/(?:\*|\.\*|\.|\{\*,\.\*\})?$/, '');
+    if (s === bare) break;
+    bare = s;
+  }
   // Trailing "/", "/*", "/.*", "/." and a bare "*" (a PowerShell "~\*" reaches the tokenizer as "~*") name the same folder.
   for (let n = 0; n < 4; n++) {
     let s = t.replace(/\/(?:\*|\.\*|\.|\{\*,\.\*\})?$/, '');
@@ -649,7 +656,7 @@ function dangerousPathAt(word, depth) {
   if (/^[A-Za-z]:\/(?:windows|windows\/system32|users|program files|program files \(x86\)|programdata)$/i.test(t)) return 'system';
   if (/^[A-Za-z]:\/users\/[^/*]+$/i.test(t)) return 'home';
   // A glob that can name a top-level system folder (/us*, /ho?e, /[eu]*): the shell expands it to every match.
-  if (written.startsWith('/') && globCouldMatch(written, SYSTEM_SAMPLES)) return 'system';
+  if ((written.startsWith('/') && globCouldMatch(written, SYSTEM_SAMPLES)) || (bare.startsWith('/') && globCouldMatch(bare, SYSTEM_SAMPLES))) return 'system';
   return '';
 }
 
