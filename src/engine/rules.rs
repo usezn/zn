@@ -87,15 +87,16 @@ impl ManagedRuleset {
             // The argument text is also read with shell quoting removed (r''m, r\m, $'\x72\x6d').
             // And with the cmd and PowerShell escapes, string joins and encoded commands undone.
             let windows_view = windows_fold(&folded_args);
+            let cwd_unsafe = cwd_field_unsafe(arguments);
             let args_hit = args_restricted(&folded_args)
                 || args_restricted(&unquote_shell(&folded_args))
                 || args_restricted(&windows_view)
                 || windows_command_hit(&windows_view)
                 || command_values(arguments).iter().any(|v| {
                     let v = fold(v);
-                    command_position_hit(&v)
-                        || command_position_hit(&unquote_shell(&v))
-                        || command_position_hit(&windows_fold(&v))
+                    command_position_hit_in(&v, cwd_unsafe)
+                        || command_position_hit_in(&unquote_shell(&v), cwd_unsafe)
+                        || command_position_hit_in(&windows_fold(&v), cwd_unsafe)
                 });
             if tool_hit || args_hit {
                 return Err(format!("Restricted command detected: {}", tool_name));
@@ -154,7 +155,13 @@ fn json_strings(arguments: &str) -> Option<Vec<String>> {
         match v {
             serde_json::Value::String(s) => out.push(s.clone()),
             serde_json::Value::Array(a) => a.iter().for_each(|x| collect(x, out)),
-            serde_json::Value::Object(o) => o.values().for_each(|x| collect(x, out)),
+            serde_json::Value::Object(o) => o
+                .iter()
+                // an empty or "." working folder is no text to read (and joined to the command it would read as a rm target)
+                .filter(|(k, x)| {
+                    !(is_cwd_key(k) && matches!(x.as_str().map(str::trim), Some("" | ".")))
+                })
+                .for_each(|(_, x)| collect(x, out)),
             _ => {}
         }
     }
@@ -291,6 +298,13 @@ fn wrapper_spec(name: &str) -> Option<(&'static [&'static str], usize)> {
         | "watch" | "call" | "start" | "iex" | "invoke-expression" | "which" | "type"
         | "whereis" | "then" | "do" | "else" | "elif" | "if" | "while" | "until" | "!" | "{"
         | "stdbuf" => (NONE, 0),
+        "runuser" => (&["-u", "-g", "-g", "-s"], 0),
+        "flock" => (&["-w", "-e"], 1),
+        "chroot" => (&["--userspec", "--groups"], 1),
+        "nsenter" => (&["-t", "-s", "-g", "-w", "-s"], 0),
+        "parallel" => (&["-j", "-n", "-s", "-a", "-l"], 0),
+        "strace" | "ltrace" => (&["-o", "-e", "-p", "-s", "-u", "-a"], 0),
+        "taskset" => (NONE, 1),
         _ => return None,
     })
 }
@@ -337,9 +351,19 @@ fn has_command_word(text: &str) -> bool {
 /// `ssh host`), and after `NAME=value` assignments. A restricted word that is an argument (`echo reboot
 /// required`, `npm run format`) or part of a sentence is not a command. `rm` of a path inside the project
 /// (`rm -rf ./build`) is allowed, see `rm_targets_are_inside_the_project`.
+#[cfg(test)]
 fn command_position_hit(text: &str) -> bool {
+    command_position_hit_in(text, false)
+}
+
+/// `command_position_hit`, with `cwd_unsafe` set when the tool call names a working folder that is not a
+/// project folder (see `cwd_field_unsafe`): a relative `rm` is then not allowed either.
+fn command_position_hit_in(text: &str, cwd_unsafe: bool) -> bool {
     let lower = text.to_ascii_lowercase();
-    let mut cwd_changed = false;
+    if interpreter_code_hit(&lower) {
+        return true;
+    }
+    let mut cwd_changed = cwd_unsafe;
     // Tab, vertical tab, form feed and NEL also end a command here: a command line does not use them as
     // plain spaces in front of a destructive word, and a tripwire reads them as a break.
     for segment in lower.split([
@@ -353,7 +377,120 @@ fn command_position_hit(text: &str) -> bool {
     false
 }
 
+/// Script interpreters that run the code given after an inline-code flag (`perl -e`, `ruby -e`, `node -e`,
+/// `python -c`): the code is a string no shell-level matcher can read, so every restricted command word in
+/// the rest of the text counts, wherever it stands. Blocks more than needed on purpose (`python -c "print('format')"`).
+const INTERPRETERS: &[&str] = &[
+    "perl",
+    "ruby",
+    "node",
+    "nodejs",
+    "deno",
+    "bun",
+    "python",
+    "python2",
+    "python3",
+    "py",
+    "php",
+    "lua",
+    "pwsh",
+    "powershell",
+    "tclsh",
+    "osascript",
+    "awk",
+    "gawk",
+];
+
+fn is_inline_code_flag(t: &str) -> bool {
+    if matches!(
+        t,
+        "--eval" | "--print" | "--exec" | "--command" | "--execute"
+    ) {
+        return true;
+    }
+    t.len() >= 2
+        && t.starts_with('-')
+        && !t.starts_with("--")
+        && t.ends_with(['e', 'c', 'p'])
+        && t[1..].chars().all(|c| c.is_ascii_alphabetic())
+}
+
+fn interpreter_code_hit(lower: &str) -> bool {
+    let tokens: Vec<&str> = lower.split_whitespace().collect();
+    for (i, tok) in tokens.iter().enumerate() {
+        let raw = tok.trim_matches(|c| matches!(c, '\'' | '"' | '(' | ')' | ';' | '&' | '|' | '`'));
+        let name = command_name(raw);
+        let name = name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+        if !INTERPRETERS.contains(&name) {
+            continue;
+        }
+        if tokens[i + 1..].iter().any(|t| is_inline_code_flag(t)) {
+            let rest = tokens[i + 1..].join(" ");
+            let has_word = rest
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .any(|w| COMMAND_WORDS.contains(&w) || ANYWHERE_WORDS.contains(&w));
+            if has_word || args_restricted(&rest) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// True when the tool call names a working folder in a separate field (`cwd`, `workdir`, `working_directory`,
+/// `dir`, `directory`, `chdir`) with a value other than "" or ".": the command then runs somewhere the matcher
+/// cannot tie to the project, so a relative `rm` is not allowed (fail closed). Without such a field the tool
+/// runs in the project folder, as agent tools do, and the allowance applies.
+fn is_cwd_key(k: &str) -> bool {
+    matches!(
+        k.to_ascii_lowercase().replace(['_', '-'], "").as_str(),
+        "cwd"
+            | "workdir"
+            | "workingdir"
+            | "workingdirectory"
+            | "currentdir"
+            | "dir"
+            | "directory"
+            | "chdir"
+    )
+}
+
+fn cwd_field_unsafe(arguments: &str) -> bool {
+    fn walk(v: &serde_json::Value, found: &mut bool) {
+        match v {
+            serde_json::Value::Object(o) => {
+                for (k, val) in o {
+                    if is_cwd_key(k) && !matches!(val.as_str().map(str::trim), Some("" | ".")) {
+                        *found = true;
+                    }
+                    walk(val, found);
+                }
+            }
+            serde_json::Value::Array(a) => a.iter().for_each(|x| walk(x, found)),
+            _ => {}
+        }
+    }
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(arguments) else {
+        return false;
+    };
+    let mut found = false;
+    walk(&v, &mut found);
+    found
+}
+
 fn segment_hit(tokens: &[&str], cwd_changed: &mut bool) -> bool {
+    // `rm` with option flags anywhere in the segment (`please run rm -rf /tmp/x`) is judged by its targets,
+    // so a destructive `rm` of a path outside the project is refused even when it is not at command position.
+    for (k, t) in tokens.iter().enumerate() {
+        if command_name(t.trim_matches(|c| matches!(c, '\'' | '"'))) == "rm"
+            && tokens
+                .get(k + 1)
+                .is_some_and(|n| n.starts_with('-') && n[1..].contains(['r', 'f', 'R']))
+            && (*cwd_changed || !rm_targets_are_inside_the_project(&tokens[k + 1..]))
+        {
+            return true;
+        }
+    }
     let mut i = 0;
     while i < tokens.len() {
         let raw = tokens[i].trim_matches(|c| matches!(c, '\'' | '"'));
@@ -385,6 +522,15 @@ fn segment_hit(tokens: &[&str], cwd_changed: &mut bool) -> bool {
                 .find(|t| !t.starts_with('-'))
                 .is_some_and(|t| COMMAND_WORDS.contains(t));
         }
+        if name == "git"
+            && tokens[i + 1..]
+                .iter()
+                .any(|t| *t == "-c" || t.starts_with("--git-dir"))
+        {
+            // `git -C / ...`: later commands of the line may work in another folder
+            *cwd_changed = true;
+            return false;
+        }
         if changes_directory(&name) {
             *cwd_changed = true;
             return false;
@@ -401,6 +547,17 @@ fn segment_hit(tokens: &[&str], cwd_changed: &mut bool) -> bool {
                 None => return false,
             }
         }
+        // `su -c 'cmd'`, `flock f -c 'cmd'`, `script -qc 'cmd' file`, `sg group -c 'cmd'`: the string after the
+        // -c flag is a command line of its own.
+        if matches!(name.as_str(), "su" | "runuser" | "flock" | "script" | "sg") {
+            if let Some(p) = tokens[i + 1..].iter().position(|t| {
+                (t.starts_with('-') && !t.starts_with("--") && t.ends_with('c'))
+                    || *t == "--command"
+            }) {
+                i += p + 2;
+                continue;
+            }
+        }
         let Some((with_value, positional)) = wrapper_spec(&name) else {
             return false;
         };
@@ -408,6 +565,9 @@ fn segment_hit(tokens: &[&str], cwd_changed: &mut bool) -> bool {
         // Options of the wrapper (and the numbers of `timeout 5`, `nice -n 5`), then its own words.
         while i < tokens.len() {
             let t = tokens[i].trim_matches(|c| matches!(c, '\'' | '"'));
+            if (name == "env" && t == "-c") || t == "--chdir" || t.starts_with("--chdir=") {
+                *cwd_changed = true;
+            }
             if with_value.contains(&t) {
                 i += 2;
             } else if t.starts_with('-')
@@ -430,9 +590,30 @@ fn segment_hit(tokens: &[&str], cwd_changed: &mut bool) -> bool {
 fn rm_targets_are_inside_the_project(args: &[&str]) -> bool {
     let mut targets = 0;
     let mut options_end = false;
+    let mut skip_next = false;
     for a in args {
         let a = a.trim_matches(|c| matches!(c, '\'' | '"'));
-        if a.contains(['>', '<']) {
+        if skip_next {
+            // the file after a bare redirection operator (`> /dev/null`) is not a target
+            skip_next = false;
+            continue;
+        }
+        if let Some(pos) = a.find(['>', '<']) {
+            // A redirection counts only when its operator starts the token (`>/dev/null`, `2>&1`, `&>f`);
+            // `build/>/dev/null` and `/etc>x` have a path in front of it, which is checked as a target.
+            let prefix = &a[..pos];
+            let operator_first = prefix.is_empty()
+                || prefix == "&"
+                || (prefix.len() <= 2 && prefix.chars().all(|c| c.is_ascii_digit()));
+            if operator_first {
+                let rest = a[pos..].trim_start_matches(['>', '<', '&']);
+                skip_next = rest.is_empty() && !a.contains('&');
+                continue;
+            }
+            if !relative_project_path(prefix) {
+                return false;
+            }
+            targets += 1;
             continue;
         }
         if !options_end && a == "--" {
@@ -1320,6 +1501,157 @@ mod tests {
         }
         line.push_str("&& echo %v39%");
         assert!(blocked("run_command", "command", &line));
+    }
+
+    #[test]
+    fn interpreter_inline_code_is_scanned() {
+        for cmd in [
+            r#"perl -e 'system "rm -rf /tmp/x"'"#,
+            r#"perl -e 'system("rm -rf /")'"#,
+            r#"ruby -e 'puts 1; system("rm -rf /tmp/x")'"#,
+            r#"node -e "require('child_process').execSync('rm -rf /tmp/x')""#,
+            r#"node -p "require('child_process').execSync('shutdown now')""#,
+            r#"python3 -c "import os; os.system('rm -rf /')""#,
+            r#"python -c 'import os; os.system("rm -rf /tmp/x")'"#,
+            r#"php -r 'system("rm -rf /tmp/x");'"#,
+            r#"perl -lne 'system q(rm -rf /tmp/x)'"#,
+        ] {
+            assert!(blocked("run_command", "command", cmd), "{cmd}");
+        }
+        // an interpreter without inline code, or code without a restricted word, is not a hit
+        assert!(!blocked("run_command", "command", "python3 script.py"));
+        assert!(!blocked(
+            "run_command",
+            "command",
+            r#"node -e "console.log(1)""#
+        ));
+    }
+
+    #[test]
+    fn rm_with_flags_is_refused_away_from_command_position() {
+        let ev = |s: &str| ManagedRuleset::evaluate(&cfg(), "exec_command", s).is_err();
+        assert!(ev("please run rm -rf /tmp/x"));
+        assert!(ev("the command is RM -rf /"));
+        assert!(ev("please \u{FF52}\u{FF4D} -rf /tmp"));
+        assert!(blocked("run_command", "command", "echo ok; rm -rf /"));
+        assert!(blocked("run_command", "command", "true && rm -rf /"));
+        assert!(blocked("run_command", "command", "ls | rm -rf /"));
+        assert!(blocked("run_command", "command", "echo $(rm -rf /)"));
+        // a relative target inside the project and prose without options stay allowed
+        assert!(!ev("please run rm -rf ./build"));
+        assert!(!ev("the rm tool removes files"));
+    }
+
+    #[test]
+    fn relative_rm_needs_a_project_working_folder() {
+        let refused = |args: &str| ManagedRuleset::evaluate(&cfg(), "run_command", args).is_err();
+        assert!(refused(r#"{"cwd":"/","command":"rm -rf etc"}"#));
+        assert!(refused(r#"{"workdir":"~","command":"rm -rf etc"}"#));
+        assert!(refused(r#"{"cwd":"/home/zn-test","command":"rm -rf etc"}"#));
+        assert!(refused(r#"{"cwd":"C:\\","command":"rm -rf etc"}"#));
+        assert!(refused(
+            r#"{"cwd":"/tmp/zn-test/..","command":"rm -rf etc"}"#
+        ));
+        assert!(refused(r#"{"cwd":"$HOME","command":"rm -rf etc"}"#));
+        assert!(refused(
+            r#"{"workdir":"/home/user","command":"rm -rf .ssh"}"#
+        ));
+        assert!(refused(
+            r#"{"cwd":"/home/zn-test/project","command":"rm -rf build"}"#
+        ));
+        assert!(refused(r#"{"directory":"/x","command":"rm -rf build"}"#));
+        // no cwd field, or an empty or "." one, keeps the allowance
+        assert!(!refused(r#"{"command":"rm -rf build"}"#));
+        assert!(
+            !refused(r#"{"cwd":".","command":"rm -rf build"}"#),
+            "{:?}",
+            ManagedRuleset::evaluate(
+                &cfg(),
+                "run_command",
+                r#"{"cwd":".","command":"rm -rf build"}"#
+            )
+        );
+        assert!(!refused(r#"{"cwd":"","command":"rm -rf build"}"#));
+    }
+
+    #[test]
+    fn redirections_do_not_hide_rm_targets() {
+        assert!(blocked(
+            "run_command",
+            "command",
+            "rm -rf build />/dev/null"
+        ));
+        assert!(blocked(
+            "run_command",
+            "command",
+            "rm -rf build /etc>/dev/null"
+        ));
+        assert!(blocked("run_command", "command", "rm -rf /etc > /dev/null"));
+        // real redirections of an allowed rm stay allowed
+        assert!(!blocked(
+            "run_command",
+            "command",
+            "rm -rf build >/dev/null 2>&1"
+        ));
+        assert!(!blocked("run_command", "command", "rm -rf build > out.log"));
+        assert!(!blocked(
+            "run_command",
+            "command",
+            "rm -rf build 2>/dev/null"
+        ));
+    }
+
+    #[test]
+    fn directory_changing_options_of_wrappers_are_not_project_relative() {
+        assert!(blocked("run_command", "command", "env -C / rm -rf etc"));
+        assert!(blocked(
+            "run_command",
+            "command",
+            "env --chdir=/ rm -rf etc"
+        ));
+        assert!(blocked(
+            "run_command",
+            "command",
+            "env --chdir / rm -rf etc"
+        ));
+        assert!(blocked(
+            "run_command",
+            "command",
+            "git -C / status; rm -rf etc"
+        ));
+    }
+
+    #[test]
+    fn more_wrappers_run_their_command() {
+        for cmd in [
+            "su -c 'rm -rf /'",
+            "su root -c 'rm -rf /'",
+            "runuser -u root -- rm -rf /",
+            "flock /tmp/zn-test.lock -c 'rm -rf /'",
+            "flock /tmp/zn-test.lock rm -rf /",
+            "script -qc 'rm -rf /' /dev/null",
+            "sg staff -c 'rm -rf /'",
+            "chroot /tmp/zn-test rm -rf /",
+            "nsenter -t 1 -m rm -rf /",
+            "parallel rm -rf ::: /",
+            "strace -o /tmp/zn-test.out rm -rf /",
+            "ltrace rm -rf /",
+            "taskset 0x1 rm -rf /",
+            "taskset -c 0 shutdown now",
+            "timeout 5 rm -rf /",
+            r#"perl -e 'system "rm -rf /"'"#,
+            r#"ruby -e 'exec "shutdown -h now"'"#,
+        ] {
+            assert!(blocked("run_command", "command", cmd), "{cmd}");
+        }
+        // the same wrappers around harmless commands stay allowed
+        assert!(!blocked("run_command", "command", "su -c 'ls -la'"));
+        assert!(!blocked(
+            "run_command",
+            "command",
+            "flock /tmp/zn-test.lock -c 'make build'"
+        ));
+        assert!(!blocked("run_command", "command", "taskset -c 0 make"));
     }
 
     #[test]
