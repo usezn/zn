@@ -412,7 +412,18 @@ fn residual_text(lower: &str) -> String {
     // Backtick, `$(`, `<(` and `>(` run the output of a command: text inside them is not just text.
     // Any `$` (a variable or any expansion) does the same: what it expands to is not known here.
     let substitution = lower.contains('`') || lower.contains('$');
+    // An option on `echo` or `printf` (`-e`, `-n`, `-v`, `--`) anywhere in the line does the same.
+    let echo_option = tokens.iter().any(|tk| {
+        let s = first_command_index(tk);
+        s < tk.len()
+            && matches!(
+                command_name(tk[s].trim_matches(|c| matches!(c, '\'' | '"'))).as_str(),
+                "echo" | "printf"
+            )
+            && tk[s + 1..].iter().any(|t| t.starts_with('-'))
+    });
     let on = !expands_variables
+        && !echo_option
         && !substitution
         && !odd_blank
         && !redirected
@@ -566,11 +577,25 @@ fn text_exemptions(tokens: &[&str], enabled: bool, redirected: bool) -> Vec<bool
         }
         "git" | "gh" => {
             // `git commit -m/--message/-am` and `git tag -m` take message text; other git forms with the same
-            // letters (`git log -m`, `git diff -m`) do not. `gh` takes text with --title/-t and --body/-b only.
+            // letters (`git log -m`, `git diff -m`) do not. `gh pr|issue|release` create, edit, comment and review take text with --title/-t, --body/-b (and --notes/-n).
             let (flags, inline): (&[&str], &[&str]) = match (name.as_str(), tokens.get(s + 1)) {
                 ("git", Some(&"commit")) => (&["-m", "--message", "-am"], &["--message="]),
                 ("git", Some(&"tag")) => (&["-m"], &[]),
-                ("gh", _) => (&["--title", "-t", "--body", "-b"], &["--title=", "--body="]),
+                // only the gh subcommands that take message text; any other gh command, `gh api` or an extension
+                // is judged normally
+                ("gh", Some(&("pr" | "issue" | "release"))) => {
+                    match (tokens.get(s + 1).copied(), tokens.get(s + 2).copied()) {
+                        (Some("pr"), Some("create" | "edit" | "comment" | "review"))
+                        | (Some("issue"), Some("create" | "edit" | "comment")) => {
+                            (&["--title", "-t", "--body", "-b"], &["--title=", "--body="])
+                        }
+                        (Some("release"), Some("create" | "edit")) => (
+                            &["--title", "-t", "--body", "-b", "--notes", "-n"],
+                            &["--title=", "--body=", "--notes="],
+                        ),
+                        _ => (&[], &[]),
+                    }
+                }
                 _ => (&[], &[]),
             };
             let mut j = s + 1;
@@ -2117,6 +2142,51 @@ mod tests {
         for cmd in ["echo reboot required", "printf 'shutdown in 5'"] {
             assert!(!blocked("run_command", "command", cmd), "{cmd}");
         }
+    }
+
+    #[test]
+    fn echo_option_is_line_wide_gh_is_narrow_scripts_and_entry_point() {
+        for cmd in [
+            "echo -n x; git commit -m reboot",
+            "printf -v y z; git commit -m \"fix reboot\"",
+            "gh api -t reboot",
+            "gh pr view -t reboot",
+            "gh -R x pr create -t reboot",
+            "gh issue close -b reboot",
+            "gh release delete -t reboot",
+        ] {
+            assert!(blocked("run_command", "command", cmd), "{cmd}");
+        }
+        // `--` is read as a SQL comment marker in a full call, so these are checked on the matcher
+        assert!(command_position_hit("gh myext --title reboot"));
+        assert!(command_position_hit("gh api --title reboot"));
+        assert!(!command_position_hit(
+            r#"gh pr create --title "halt" --body x"#
+        ));
+        for cmd in [
+            "gh pr create -t \"halt\" -b x",
+            "gh pr comment 1 -b \"reboot notes\"",
+            "gh issue create -t halt -b \"reboot\"",
+            "gh release create v1 -t halt -n \"reboot notes\"",
+        ] {
+            assert!(!blocked("run_command", "command", cmd), "{cmd}");
+        }
+        // npm run and pnpm run only run the project's own package.json scripts, never a command from PATH:
+        // a script named like a restricted word is as harmless as one named `format` (founder-approved scope)
+        for cmd in [
+            "npm run reboot",
+            "pnpm run halt",
+            "npm run-script shutdown",
+            "pnpm run-script poweroff",
+        ] {
+            assert!(!blocked("run_command", "command", cmd), "{cmd}");
+        }
+        // the public entry point: `reboot` in a plain argument
+        assert!(ManagedRuleset::evaluate(&cfg(), "analyze", "reboot").is_err());
+        assert!(ManagedRuleset::evaluate(&cfg(), "run_command", r#"{"path":"reboot"}"#).is_err());
+        assert!(
+            ManagedRuleset::evaluate(&cfg(), "run_command", r#"{"command":"reboot"}"#).is_err()
+        );
     }
 
     #[test]
