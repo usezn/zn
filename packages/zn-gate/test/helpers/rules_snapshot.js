@@ -92,6 +92,12 @@ const LAYERS = {
     versionConst: 'POLICY_RULES_VERSION',
     ids: () => exportedNames(load('lib/hooks/policy.js')),
   },
+  command: {
+    files: ['lib/destructive.js', 'lib/win-path.js'],
+    versionFile: 'lib/destructive.js',
+    versionConst: 'COMMAND_RULES_VERSION',
+    ids: () => exportedNames(load('lib/destructive.js')),
+  },
 };
 
 function sha256Normalized(absFile) {

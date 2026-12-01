@@ -192,3 +192,20 @@ def test_posix_host_keeps_the_posix_reading_of_windows_mount_paths(monkeypatch):
     assert not blocked("cat /mnt/c/Users/pposix/.zn/config.json")
     assert not blocked("cat /c/Users/pposix/.zn/config.json")
     assert not blocked("cat C:/Users/pposix/p/a/../../.zn/config.json")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "cat \\\\?\\Volume{0d1e}\\Users\\x\\.zn\\config.json",
+        "type \\\\.\\PhysicalDrive0",
+        "echo x > //?/Volume{0d1e}/Users/x/.zn/config.json",
+    ],
+)
+def test_device_path_without_a_drive_is_refused_by_evaluate(text):
+    assert blocked(text), text
+
+
+def test_posix_host_does_not_refuse_device_looking_words(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert not blocked("cat \\\\?\\Volume{9f2a}\\notes.txt")

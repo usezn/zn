@@ -114,6 +114,15 @@ _TEXT_REPEATED_SEP_RE = re.compile(r"[\\/]{2,}")
 _TEXT_TRAILING_DOT_ZN_RE = re.compile(r"(?<=[\\/])\.zn\.+(?=[\\/]|$|[\s\"'`])", re.IGNORECASE)
 
 
+_TEXT_DEVICE_START_RE = re.compile(r"(?<![^\s\"'`=(\[@,])[\\/]{1,2}[?.][\\/][^\s\"'`]*")
+
+
+def has_unresolved_device_path(text: str) -> bool:
+    """True when a word of the text is a device or volume path that names no drive (\\\\?\\Volume{...}\\, \\\\.\\PhysicalDrive0):
+    what it names cannot be read from the text, so the caller refuses it (fail closed), as the Node gate does."""
+    return any(normalize_win32_spelling(m.group(0))[1] for m in _TEXT_DEVICE_START_RE.finditer(text))
+
+
 def normalize_win32_text(text: str) -> str:
     """Every spelling in a text rewritten to the drive form, for the rules that match text as written: the drive
     letters, the `.` and `name\\..` segments resolved, and the trailing dots Windows drops from a `.zn` folder name."""

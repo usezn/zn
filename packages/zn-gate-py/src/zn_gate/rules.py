@@ -22,7 +22,7 @@ import unicodedata
 from collections import Counter
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple, TypedDict, cast, overload
-from .win_path import normalize_win32_text
+from .win_path import has_unresolved_device_path, normalize_win32_text
 from ._result_screen import (
     CUSTOM_TEXT_REASON as CUSTOM_TEXT_REASON,
     OVERRIDDEN_READING_REASON as OVERRIDDEN_READING_REASON,
@@ -776,7 +776,9 @@ def _test_zn_state(text: str) -> bool:
         return True
     # On Windows the spellings (/c/, \\?\C:\, \\localhost\c$\) are read as the drive path they name, as the Node gate does;
     # a POSIX host keeps the POSIX reading (/mnt/c/... is a plain path there).
-    return sys.platform == "win32" and ZN_STATE_TEXT_RE.search(normalize_win32_text(text)) is not None
+    if sys.platform != "win32":
+        return False
+    return ZN_STATE_TEXT_RE.search(normalize_win32_text(text)) is not None or has_unresolved_device_path(text)
 
 
 RULE_TESTERS['path:zn_state'] = _test_zn_state
