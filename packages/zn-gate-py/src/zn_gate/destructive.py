@@ -1208,6 +1208,13 @@ def _dangerous_path_at(word: str, depth: int) -> str:
         return ""
     t = _resolve_dots(t, depth)
     written = t
+    # The same path without its trailing "/", "/*" and "/.", for the glob check below (/us*/ and /us*/* name /us*).
+    bare = t
+    for _ in range(4):
+        s = re.sub(r"/(?:\*|\.\*|\.|\{\*,\.\*\})?\Z", "", bare, count=1)
+        if s == bare:
+            break
+        bare = s
     for _ in range(4):
         s = re.sub(r"/(?:\*|\.\*|\.|\{\*,\.\*\})?\Z", "", t, count=1)
         if s == t and len(t) > 1 and t.endswith("*"):
@@ -1232,7 +1239,9 @@ def _dangerous_path_at(word: str, depth: int) -> str:
     if re.match(r"^[A-Za-z]:/users/[^/*]+\Z", t, re.I):
         return "home"
     # A glob that can name a top-level system folder (/us*, /ho?e, /[eu]*): the shell expands it to every match.
-    if written.startswith("/") and _glob_could_match(written, _SYSTEM_SAMPLES):
+    if (written.startswith("/") and _glob_could_match(written, _SYSTEM_SAMPLES)) or (
+        bare.startswith("/") and _glob_could_match(bare, _SYSTEM_SAMPLES)
+    ):
         return "system"
     return ""
 
