@@ -32,7 +32,7 @@ const { znCommand, cliName } = require('../zn-command');
 // command wrapping). Bump it when a rule changes; see CONTRIBUTING.md.
 const shellVars = require('../shell-vars');
 const { normalizeWin32Spelling } = require('../win-path');
-const POLICY_RULES_VERSION = '2026-11-30.8';
+const POLICY_RULES_VERSION = '2026-11-30.9';
 
 /* ------------------------------ paths ------------------------------ */
 
@@ -3398,6 +3398,8 @@ function bashDenialOf(cmd, opts = {}) {
       continue;
     }
     if (c.kind === 'zn_state') return denialOf(c, text, opts);
+    // A device path that names no drive: refused for a read, a write and a redirection alike (fail closed).
+    if (c.kind === 'unresolved') return UNRESOLVED_MESSAGE;
     if (c.kind === 'agent_config') {
       if (w.redirectTarget || writing) return agentConfigDenial(text, c);
       continue; // reading the settings is allowed
@@ -4696,6 +4698,7 @@ function denialOf(c, text, opts) {
   if (c.kind === 'zn_state') return vaultMessage(opts);
   if (c.kind === 'keyfile') return keyFileDenial(text, c, opts);
   if (c.kind === 'dotenv') return readDenial(text, opts);
+  if (c.kind === 'unresolved') return UNRESOLVED_MESSAGE;
   return credentialDenial(text, c);
 }
 

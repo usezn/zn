@@ -178,4 +178,17 @@ def test_parent_segments_are_resolved_with_a_stack_and_a_bound():
     assert normalize_win32_text("C:/Users/x/p/a/../../.zn") == "C:/Users/x/.zn"
     assert normalize_win32_text("../a") == "../a"
     deep = "C:/" + "/".join(["a"] * 300) + "/x"
-    assert normalize_win32_text("cat " + deep + "/..").endswith("/.zn")
+    assert normalize_win32_text("cat " + deep + "/..").endswith("%ZN_HOME%")
+
+
+def test_over_bound_parent_segments_are_refused_by_evaluate():
+    text = "cat C:/Users/x/" + "a/" * 300 + "../" * 300 + ".zn/config.json"
+    assert blocked(text)
+
+
+def test_posix_host_keeps_the_posix_reading_of_windows_mount_paths(monkeypatch):
+    # Other user names than the Windows cases above: evaluate() remembers the verdict for a text.
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert not blocked("cat /mnt/c/Users/pposix/.zn/config.json")
+    assert not blocked("cat /c/Users/pposix/.zn/config.json")
+    assert not blocked("cat C:/Users/pposix/p/a/../../.zn/config.json")

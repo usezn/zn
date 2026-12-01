@@ -8,7 +8,7 @@ place as C:\\... . The Node gate maps them the same way in lib/win-path.js; keep
 from __future__ import annotations
 
 import re
-from typing import Tuple
+from typing import List, Tuple
 
 # One or two separators: a shell that unquotes a word first may leave one.
 _DEVICE_RE = re.compile(r"^[\\/]{1,2}[?.][\\/]")
@@ -85,18 +85,20 @@ _TEXT_DOT_SEG_RE = re.compile(r"(?<=[\\/])\.(?=[\\/])")
 _TEXT_WORD_RE = re.compile(r"[^\s\"'`]+")
 _TEXT_SEP_SPLIT_RE = re.compile(r"([\\/]+)")
 _DOTDOT_MAX_SEGMENTS = 256
+# What an unresolvable word becomes. ZN_STATE_TEXT_RE in rules.py matches it as a reference to the zn folder.
+OVER_BOUND_SENTINEL = "%ZN_HOME%"
 
 
 def _resolve_parent_segments(word: str) -> str:
     """Resolve every `name/..` pair in one word with a stack, so nested parents (`a/b/../../c`) collapse fully. A parent
     segment with nothing to pop is kept. A word with more than _DOTDOT_MAX_SEGMENTS segments cannot be resolved within the
-    bound, so it is returned with a `.zn` folder appended: fail closed, the rules then see a vault-folder path."""
+    bound, so it is replaced by the vault-folder variable reference the zn-state rule refuses: fail closed."""
     if ".." not in word:
         return word
     parts = _TEXT_SEP_SPLIT_RE.split(word)
     if len(parts) > 2 * _DOTDOT_MAX_SEGMENTS:
-        return word + "/.zn"
-    items: list = []
+        return OVER_BOUND_SENTINEL
+    items: List[Tuple[str, str]] = []
     sep = ""
     for i, part in enumerate(parts):
         if i % 2 == 1:

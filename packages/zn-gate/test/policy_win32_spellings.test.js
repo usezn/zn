@@ -203,3 +203,14 @@ test('nested parent segments that reach the zn folder are refused (win32)', () =
     }
   });
 });
+
+test('a device or volume path that names no drive is refused in the shell read, write and redirect paths (win32)', () => {
+  asWindows(() => {
+    const dev = '\\\\?\\Volume{0d1e}\\.env';
+    for (const cmd of ['cat ' + dev, 'type ' + dev, 'echo x > ' + dev, 'cp a ' + dev, 'cat \\\\.\\PhysicalDrive0']) {
+      assert.ok(policy.bashDenial(cmd, O), 'allowed: ' + cmd);
+    }
+    assert.ok(policy.readDenial(dev, O));
+    assert.ok(policy.writeDenial(dev, O));
+  });
+});

@@ -772,8 +772,11 @@ ZN_STATE_TEXT_RE = _rc(
 
 
 def _test_zn_state(text: str) -> bool:
-    # Spellings (/c/, \\?\C:\, \\localhost\c$\) are read as the drive path they name, as the Node gate does.
-    return ZN_STATE_TEXT_RE.search(text) is not None or ZN_STATE_TEXT_RE.search(normalize_win32_text(text)) is not None
+    if ZN_STATE_TEXT_RE.search(text) is not None:
+        return True
+    # On Windows the spellings (/c/, \\?\C:\, \\localhost\c$\) are read as the drive path they name, as the Node gate does;
+    # a POSIX host keeps the POSIX reading (/mnt/c/... is a plain path there).
+    return sys.platform == "win32" and ZN_STATE_TEXT_RE.search(normalize_win32_text(text)) is not None
 
 
 RULE_TESTERS['path:zn_state'] = _test_zn_state

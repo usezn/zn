@@ -396,6 +396,7 @@ function createSecretsServer(opts = {}) {
     if (readDeny) return denied(readDeny);
     const dest = policy.classifyPath(out, { cwd, home });
     if (dest && dest.kind === 'zn_state') return denied('cannot write into ~/.zn');
+    if (dest && dest.kind === 'unresolved') return denied('the output path is a Windows device path that does not name a drive');
     // The agents' hook and plugin settings are never written from here: a
     // secret there could switch off the checks that protect it.
     if (dest && dest.kind === 'agent_config') return denied('cannot write agent hook or plugin configuration (' + dest.reason + ')');
