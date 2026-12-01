@@ -553,6 +553,7 @@ def cmd_scan(args: argparse.Namespace) -> int:
     skip_dirs = _SCAN_SKIP_DIRS
     user_excluded = set()
     skipped_dirs: List[Dict[str, str]] = []
+    linked_env: List[Dict[str, str]] = []
 
     if getattr(args, "exclude", None):
         for ed in args.exclude.split(","):
@@ -599,10 +600,13 @@ def cmd_scan(args: argparse.Namespace) -> int:
             dirs[:] = kept
             for f in files:
                 p = Path(root) / f
-                # A link found inside the folder is not followed and not a skipped file.
+                # A link found inside the folder is not followed. A linked .env is reported (its target may hold secrets and
+                # was not read); any other link is not a skipped file.
                 if p.is_symlink():
+                    if p.name.lower().startswith(".env"):
+                        linked_env.append({"file": str(p), "reason": "link not followed"})
                     continue
-                if p.suffix.lower() in valid_exts or p.name.startswith(".env") or p.name in _KEY_FILE_NAMES:
+                if p.suffix.lower() in valid_exts or p.name.lower().startswith(".env") or p.name in _KEY_FILE_NAMES:
                     files_to_scan.append(p)
 
     home_files = set()
@@ -621,7 +625,7 @@ def cmd_scan(args: argparse.Namespace) -> int:
                 pass
 
     all_violations: List[Dict[str, Any]] = []
-    skipped: List[Dict[str, str]] = []
+    skipped: List[Dict[str, str]] = list(linked_env)
     scanned = 0
     for fp in files_to_scan:
         shown = _home_display(fp) if str(fp) in home_files else str(fp)
