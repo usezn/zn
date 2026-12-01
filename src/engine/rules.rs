@@ -356,7 +356,7 @@ fn env_assignment(token: &str) -> Option<&str> {
 
 /// Test helper: true when the text is refused by the restricted-command matcher, that is when a restricted word
 /// (`rm` included) appears as a whole word anywhere in it, outside the text exemptions of `text_exemptions`
-/// (the words of `echo` and `printf`, a commit or pull request message value, an exact `npm`/`pnpm run <name>`).
+/// (the words of `echo` and `printf`, a commit or pull request message value, an exact `npm`/`pnpm run format`).
 #[cfg(test)]
 fn command_position_hit(text: &str) -> bool {
     command_value_hit(text, true)
@@ -539,7 +539,7 @@ fn runs_its_arguments(tokens: &[&str]) -> bool {
 /// Which tokens of a segment are exempt text, in the exact places only: the arguments of `echo` and `printf`
 /// (not when the line has a redirection, pipe or `tee`), the one value after `git commit -m/--message/-am` or
 /// `git tag -m`, the one value after `gh --title/-t/--body/-b`, and the script name of an exact
-/// `npm|pnpm run|run-script <name>`. Nothing is exempt when `enabled` is false.
+/// `npm|pnpm run|run-script format` (also `fmt` and `format:<name>`). Nothing is exempt when `enabled` is false.
 fn text_exemptions(tokens: &[&str], enabled: bool, redirected: bool) -> Vec<bool> {
     let s = first_command_index(tokens);
     let mut exempt = vec![false; tokens.len()];
@@ -631,17 +631,23 @@ fn text_exemptions(tokens: &[&str], enabled: bool, redirected: bool) -> Vec<bool
     exempt
 }
 
-/// `npm|pnpm run|run-script <script>` with a plain script name (letters, digits, `:`, `_`, `-`, not starting with
-/// `-`) and nothing else in the segment. `yarn run` and `bun run` are not exempt: they can run a dependency bin or
-/// a file.
+/// `npm|pnpm run|run-script <script>` with nothing else in the segment, where the script is one of the common
+/// formatting scripts: `format`, `fmt` or `format:<name>` (`format:check`, `format:fix`). The content of the script
+/// is never inspected. Any other script name that is a restricted word (`reboot`, `halt`, ...) is blocked.
+/// `yarn run` and `bun run` are not exempt: they can run a dependency bin or a file.
 fn is_plain_script_run(tokens: &[&str]) -> bool {
     tokens.len() == 3
         && matches!(tokens[0], "npm" | "pnpm")
         && matches!(tokens[1], "run" | "run-script")
-        && !tokens[2].starts_with('-')
-        && tokens[2]
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '_' | '-'))
+        && match tokens[2] {
+            "format" | "fmt" => true,
+            name => name.strip_prefix("format:").is_some_and(|rest| {
+                !rest.is_empty()
+                    && rest
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '_' | '-'))
+            }),
+        }
 }
 
 /// A restricted command word anywhere in the segment counts (words are whole alphanumeric words, so
@@ -2171,13 +2177,24 @@ mod tests {
         ] {
             assert!(!blocked("run_command", "command", cmd), "{cmd}");
         }
-        // npm run and pnpm run only run the project's own package.json scripts, never a command from PATH:
-        // a script named like a restricted word is as harmless as one named `format` (founder-approved scope)
+        // only the common formatting script names are exempt (the content of a script is never inspected): any
+        // other script name that is a restricted word is blocked
         for cmd in [
             "npm run reboot",
             "pnpm run halt",
             "npm run-script shutdown",
             "pnpm run-script poweroff",
+            "npm run format:",
+            "npm run formatx reboot",
+        ] {
+            assert!(blocked("run_command", "command", cmd), "{cmd}");
+        }
+        for cmd in [
+            "npm run format",
+            "npm run fmt",
+            "npm run format:check",
+            "pnpm run format:fix",
+            "pnpm run-script format",
         ] {
             assert!(!blocked("run_command", "command", cmd), "{cmd}");
         }
