@@ -201,9 +201,17 @@ const HOME_PLUGIN_RES = [
   [/^(\.gemini\/config\/config\.json|\.zcode(\/cli)?|\.gemini(\/config|\/antigravity-cli)?)$/, 'the agent configuration and plugin state'],
 ];
 
-// Windows and macOS file systems are case-insensitive by default. Read on each
-// call, so tests can simulate those platforms on any system.
+// Windows and macOS file systems are case-insensitive by default, and a Linux checkout can sit on a case-insensitive
+// mount (a shared folder, a case-folded directory, a project copied from a Mac or a Windows machine). Protected names
+// (credential files, ~/.zn, the agent configuration, .env files) are therefore matched without regard to case on every
+// platform: a spelling such as .AWS/Credentials is refused where it is the same file, and refused where it is not.
 function caseInsensitive() {
+  return true;
+}
+// Whether this platform's own file systems ignore case. Matching of protected names is case-blind everywhere (above); a decision that
+// lets something through (a folder counted as the home folder, a .pub file counted as a public key) follows only the platform, so two
+// Linux paths that differ in case are not taken for the same place.
+function platformCaseInsensitive() {
   return process.platform === 'win32' || process.platform === 'darwin';
 }
 // macOS reports names like "José" decomposed (NFD) while a typed path is usually composed (NFC),
@@ -451,6 +459,66 @@ function protectedElsewhere(text, opts) {
   return bases.unknown ? homeRelClass(t) : null;
 }
 
+/* A relative name that, after a cd in the same command, is a credential file (cd ~/.aws && cat credentials, cd ~/.ssh && cat id_r*).
+   Each folder the cd may lead to is tried; a cd zn cannot follow (cd $DIR, cd -) may lead to any credential folder of the home
+   folder, so the name is tried there too. Returns { cls, viaUnknown } (the credential class, and whether only the cd zn cannot follow led to it) or null. */
+const CRED_HOME_DIRS = ['.aws', '.ssh', '.docker', '.kube', '.config/gh', '.config/gcloud', '.azure'];
+function credentialAfterCd(text, opts) {
+  const bases = opts.cdBases;
+  const t = slash(text);
+  if (!bases || !bases.moved || path.isAbsolute(t) || /^[~$`%\\]/.test(t) || /^[A-Za-z]:/.test(t)) return null;
+  const cwd = path.resolve(opts.cwd || process.cwd());
+  const home = opts.home || os.homedir();
+  const places = bases.dirs.filter((b) => b !== cwd);
+  // A folder zn followed is judged first: a match there does not depend on the cd zn cannot follow.
+  for (const b of places) {
+    const c = classifyPath(path.join(b, text), opts);
+    if (c && c.kind === 'credential') return { cls: c, viaUnknown: false };
+  }
+  // A cd zn cannot follow (cd $DIR, cd "$(dirname ...)") may lead into any credential folder of the home folder or the folder of a
+  // file a credential environment variable names, so the name is judged there too, a bare config or config.json included.
+  if (!bases.unknown) return null;
+  const guesses = CRED_HOME_DIRS.map((d) => path.join(home, d));
+  const creds = contextOf(opts).creds;
+  for (const f of creds.files) guesses.push(path.dirname(f));
+  for (const d of creds.dirs) guesses.push(d);
+  for (const b of guesses) {
+    const c = classifyPath(path.join(b, text), opts);
+    if (c && c.kind === 'credential') return { cls: c, viaUnknown: true };
+  }
+  return null;
+}
+
+/* The words of the command that stand after a cd (or pushd, popd, env -C, git -C), as seq + text keys. */
+function wordsAfterCd(readings) {
+  const keys = new Set();
+  for (const words of readings) {
+    let seen = false;
+    for (const x of words) {
+      if (seen && typeof x.text === 'string') keys.add(x.seq + ':' + x.text);
+      const word = String(x.text).replace(/^[({]+/, '').toLowerCase();
+      if (CD_CMDS.has(word) || word === 'popd') seen = true;
+      else if (/^(?:env|git)$/i.test(bareHead(x.head)) && /^(?:-C|--chdir(?:=.*)?)$/.test(String(x.text))) seen = true;
+    }
+  }
+  return keys;
+}
+// Commands whose file operands are read (or copied, or sent), and the others that only print their arguments or name a subcommand.
+const CD_READ_EXTRA = ['less', 'tac', 'nl', 'od', 'xxd', 'hexdump', 'base64', 'strings', 'cp', 'scp', 'copy', 'xcopy', 'copy-item', 'cpi', 'source', '.',
+  'sed', 'awk', 'sort', 'uniq', 'cut', 'paste', 'rsync', 'tee', 'openssl', 'gpg', 'age'];
+const CD_NOT_READ = ['echo', 'pwd', 'ls', 'dir', 'stat', 'file'];
+let cdReadCmds = null;
+/* Whether a word is a file operand of a command that reads it, and stands after a cd: only those are the file of the folder the cd
+   leads to. The command's own name, a git subcommand (git config) and the arguments of echo or docker config are not. */
+function cdCredentialOperand(w, text, afterCdKeys) {
+  const head = bareHead(w.head || '').toLowerCase();
+  if (!head || CD_CMDS.has(head) || !afterCdKeys.has(w.seq + ':' + w.text)) return false;
+  if (text === w.head || text === head || (w.git && text === w.sub)) return false;
+  if (w.redirectTarget || w.atFile) return true;
+  if (!cdReadCmds) cdReadCmds = new Set([...READ_ONLY_CMDS].filter((c) => !CD_NOT_READ.includes(c)).concat(CD_READ_EXTRA));
+  return cdReadCmds.has(head) || (w.git && /^(?:show|cat-file|diff|log|grep|blame|apply|archive)$/.test(String(w.sub || '')));
+}
+
 function classifyResolved(abs, ctx) {
   const { home, creds, agent } = ctx;
   const s = keyOf(slash(abs));
@@ -466,7 +534,12 @@ function classifyResolved(abs, ctx) {
     const zh = keyOf(slash(ctx.znHome)).replace(/\/+$/, '');
     // Only the root of a file system (/, a drive such as C:/, a network share) is refused, so a short folder such as /zn is protected.
     const fsRoot = keyOf(slash(path.parse(ctx.znHome).root)).replace(/\/+$/, '');
-    const wide = zh === '' || zh === fsRoot || homes.some((x) => x.replace(/\/+$/, '') === zh);
+    const rawZn = slash(path.resolve(ctx.znHome)).replace(/\/+$/, '');
+    const rawHomes = [path.resolve(home)];
+    try { rawHomes.push(fs.realpathSync(home)); } catch (_) { /* not there */ }
+    const sameHome = (x) => x.replace(/\/+$/, '') === zh &&
+      (platformCaseInsensitive() || rawHomes.some((r) => slash(r).replace(/\/+$/, '').normalize('NFC') === rawZn.normalize('NFC')));
+    const wide = zh === '' || zh === fsRoot || homes.some(sameHome);
     if (!wide && (s === zh || s.startsWith(zh + '/'))) return { kind: 'zn_state', reason: 'zn keeps its vault and audit log in ZN_HOME' };
   }
   for (const [re, reason] of AGENT_CONFIG_RES) if (ci(re).test(s)) return { kind: 'agent_config', reason };
@@ -484,7 +557,7 @@ function classifyResolved(abs, ctx) {
   if (agent.files.has(s)) return { kind: 'agent_config', reason: 'the agent configuration file the environment names' };
   if ((agent.plugins || []).some((d) => s === d || s.startsWith(d + '/'))) return { kind: 'agent_config', reason: 'the agent plugins' };
   if (agent.state && agent.state.has(s)) return { kind: 'agent_config', reason: 'the agent configuration and plugin state' };
-  if (s.endsWith('.pub')) return null;
+  if (platformCaseInsensitive() ? s.endsWith('.pub') : slash(abs).endsWith('.pub')) return null;
   if (creds.files.has(s)) return { kind: 'credential', reason: 'a file named by a credential environment variable' };
   for (const d of creds.dirs) if (s === d || s.startsWith(d + '/')) return { kind: 'credential', reason: 'a directory named by a credential environment variable' };
   for (const [re, reason] of CREDENTIAL_RES) if (ci(re).test(s)) return { kind: 'credential', reason };
@@ -3317,6 +3390,10 @@ function bashDenialOf(cmd, opts = {}) {
   const denied = new Map();
   // And whether a write target may still name ~/.zn or a plugin folder (protectedElsewhere).
   const elsewhereProt = new Map();
+  // And whether a relative name reaches a credential file once the command has changed directory (credentialAfterCd).
+  const cdCredential = new Map();
+  // The words that stand after a cd of the command (a name before it is judged where it stands, not in the folder the cd leads to).
+  const afterCdKeys = wordsAfterCd(readings);
   // A word with * ? or [ can match a secret file; the message names a literal file when the command has one too.
   // The command is refused either way, so after a glob only a few more words are resolved on disk to find that file.
   const GLOB_NAME_LOOKAHEAD = 32;
@@ -3387,6 +3464,27 @@ function bashDenialOf(cmd, opts = {}) {
         // git log -p -- .env, git checkout HEAD -- .env: its history, also once the file is gone from disk.
         (c && w.git && gitReadsContent(w.sub, w.gitArgs) ? gitHistoryDenial(text) : null);
       if (deny) return deny;
+    }
+    // A relative credential name after a cd (cd ~/.aws && cat credentials) is the file in the folder the cd leads to.
+    if (!c && cdCredentialOperand(w, text, afterCdKeys)) {
+      if (!cdCredential.has(text)) {
+        if (overBudget(opts.budget, (opts.cdBases && opts.cdBases.dirs.length) || 1)) return TOO_SLOW_MESSAGE;
+        cdCredential.set(text, credentialAfterCd(text, opts));
+      }
+      const found = cdCredential.get(text);
+      if (found) {
+        const cc = found.cls;
+        // A bare config or config.json read after a cd zn cannot follow: the reason says why zn refuses it and how to go on.
+        if (found.viaUnknown && !w.redirectTarget && /^(?:\.\/)?config(?:\.json)?$/i.test(text)) {
+          return 'zn: ' + text + ' was not read because this command changes to a folder zn cannot follow, and zn could not tell which folder ' +
+            'the cd leads to. The file could be a credential file such as ~/.aws/config or ~/.docker/config.json, and secret values never go ' +
+            'to the model. Give the absolute path of the file, for example `cat /absolute/path/to/config`, or use a cd that zn can follow, ' +
+            'for example `cd app && cat config`.';
+        }
+        const d = denialOf(cc, text, opts);
+        if (/[*?[]/.test(text)) { globDeny = globDeny || d; continue; }
+        return d;
+      }
     }
     if (!c) {
       // Segments that are just "." name the same place (.agents/. is the folder itself).
@@ -4528,11 +4626,23 @@ function cdBasesOf(readings, opts) {
   for (const words of readings) {
     if (unknown) break;
     let bases = [cwd];
+    // The places before the last cd: cd - and popd lead back there (every place visited stays in `all`).
+    let before = null;
     for (let k = 0; k < words.length && !unknown; k++) {
       // Found by its text, not by the command's head, so { cd x; ... } and if cd x; then ... count too.
       // env -C DIR, env --chdir=DIR and git -C DIR run the rest of the command in DIR, like a cd.
       let chdir = null;
-      if (!CD_CMDS.has(words[k].text.replace(/^[({]+/, '').toLowerCase())) {
+      const word = words[k].text.replace(/^[({]+/, '').toLowerCase();
+      // popd returns to the place before the last cd or pushd of this command; without one it leads where zn cannot see.
+      if (word === 'popd') {
+        moved = true;
+        if (!before) { unknown = true; continue; }
+        const back = before;
+        before = bases;
+        bases = [...new Set([...bases, ...back])];
+        continue;
+      }
+      if (!CD_CMDS.has(word)) {
         const opt = words[k].text;
         if (!/^(?:env|git)$/i.test(bareHead(words[k].head)) || !/^(?:-C|--chdir(?:=.*)?)$/.test(opt)) continue;
         if (opt.startsWith('--chdir=')) chdir = opt.slice(8);
@@ -4549,6 +4659,13 @@ function cdBasesOf(readings, opts) {
         if (!x || (x.startsWith('-') && x !== '-')) continue;
         t = x;
         break;
+      }
+      // cd - returns to the place before the last cd of this command (the one before the command is not known).
+      if (t === '-' && chdir === null && before) {
+        const back = before;
+        before = bases;
+        bases = [...new Set([...bases, ...back])];
+        continue;
       }
       const expandedTarget = t === '-' ? '-' : expandEnv(expandHome(t, home), env).text;
       if (expandedTarget === '-' || /[$`*?[{]/.test(expandedTarget)) { unknown = true; continue; }
@@ -4572,6 +4689,7 @@ function cdBasesOf(readings, opts) {
         }
       }
       if (next.size > CD_BASES_MAX) { unknown = true; continue; }
+      before = bases;
       bases = [...next];
       for (const d of bases) all.add(d);
     }
