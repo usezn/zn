@@ -512,7 +512,7 @@ The message ends with `(rule: secret-file:credential)` and says that agents may 
 
 #### "zn: `config` was not read because this command changes to a folder zn cannot follow"
 
-**What happened:** your agent changed folder with a `cd` that zn cannot follow (a variable, a substitution or `cd -` after an unknown folder), then read a file named `config` or `config.json` with a relative path. zn could not tell which folder the `cd` leads to, and a bare `config` there may be a credential file such as `~/.aws/config` or `~/.docker/config.json`.
+**What happened:** your agent changed folder with a `cd` that zn cannot follow (a variable, a substitution or `cd -` after an unknown folder), then ran a reading command (such as `cat`, `head` or `grep`) on a file named `config` or `config.json` with a relative path. Commands that only name `config` (`git config user.email`, `echo config`) are not refused. zn could not tell which folder the `cd` leads to, and a bare `config` there may be a credential file such as `~/.aws/config` or `~/.docker/config.json`.
 
 **Is it safe?** Yes. The file was not read.
 

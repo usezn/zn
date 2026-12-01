@@ -513,9 +513,9 @@ test('a very long line is not allowed unread, and an unknown cd folder or a ~ pa
   assert.equal((await shell(':;'.repeat(100) + ' grep -rn AWS config')).decision, 'force_ask'); // still read, and config holds .env
   assert.equal((await shell(':;'.repeat(100) + ' ls')).decision, 'allow');
   // a cd to a variable or a substitution leaves the folder unknown: the next recursive search asks
-  // The word config inside a substitution may be a credential file of the unknown folder: those two lines are denied outright.
-  for (const [line, want] of [['cd $D && grep -r AWS .', 'force_ask'], ['cd "$(echo config)" && grep -rn AWS .', 'deny'],
-    ['cd `echo config` && grep -rn AWS .', 'deny']]) {
+  // The word config echoed inside a substitution is not a file that is read: each line asks, none is denied.
+  for (const [line, want] of [['cd $D && grep -r AWS .', 'force_ask'], ['cd "$(echo config)" && grep -rn AWS .', 'force_ask'],
+    ['cd `echo config` && grep -rn AWS .', 'force_ask']]) {
     assert.equal((await shell(line)).decision, want, line);
   }
   assert.equal((await shell('cd $D && ls')).decision, 'allow');

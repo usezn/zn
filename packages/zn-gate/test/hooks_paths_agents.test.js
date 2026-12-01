@@ -128,6 +128,40 @@ test('a credential found in a folder zn followed is not blamed on a later cd zn 
   }
 });
 
+test('only file operands of reading commands, placed after the cd, are judged in the folder the cd leads to', (t) => {
+  const { home, proj } = tmpHome(t);
+  const opts = { home, cwd: proj, env: { HOME: home } };
+  // A subcommand, an echoed word or the argument of another program is not a file that is read.
+  for (const cmd of ['cd "$REPO" && git config user.email', 'cd "$REPO" && git -C . config --get user.name', 'cd $X && echo config',
+    'cd $X && echo config.json', 'cd $X && docker config ls', 'cd "$(echo config)" && ls', 'cd $X && printf config']) {
+    assert.equal(policy.bashDenial(cmd, opts), null, cmd);
+  }
+  // A name that stands before the cd is not in the folder the cd leads to.
+  for (const cmd of ['cat config; cd ~/.kube', 'cat config && cd $X', 'head config.json; cd ~/.docker', 'cat credentials; cd ~/.aws']) {
+    assert.equal(policy.bashDenial(cmd, opts), null, cmd);
+  }
+  // After the cd the same name is the credential file.
+  for (const cmd of ['cd ~/.kube; cat config', 'cd ~/.docker && head config.json', 'cd $X && cat config', 'cd ~/.aws; cat credentials']) {
+    assert.ok(policy.bashDenial(cmd, opts), cmd);
+  }
+});
+
+test('names are matched without regard to case, but a folder that differs only in case is not the home folder on Linux', (t) => {
+  if (WIN || process.platform === 'darwin') return;
+  const { home, proj } = tmpHome(t);
+  const swapped = home.replace(/[A-Za-z]/g, (c) => (c === c.toLowerCase() ? c.toUpperCase() : c.toLowerCase()));
+  assert.notEqual(swapped, home);
+  // Protected names: refused whatever the case.
+  assert.equal(policy.classifyPath(path.join(home, '.AWS', 'CREDENTIALS'), { home, cwd: proj, env: {} }).kind, 'credential');
+  // ZN_HOME in a folder that only differs in case from the home folder is another folder: it is protected, not taken for the home.
+  const zh = path.join(swapped, 'zn-data');
+  const c = policy.classifyPath(path.join(zh, 'vault.age'), { home, cwd: proj, env: { ZN_HOME: zh } });
+  assert.equal(c && c.kind, 'zn_state');
+  // An upper-case .PUB is not the public key of the same name.
+  assert.equal(policy.classifyPath(path.join(home, '.ssh', 'id_rsa.pub'), { home, cwd: proj, env: {} }), null);
+  assert.equal(policy.classifyPath(path.join(home, '.ssh', 'ID_RSA.PUB'), { home, cwd: proj, env: {} }).kind, 'credential');
+});
+
 test('credential environment variables name credential paths, set or not', (t) => {
   const { home, proj } = tmpHome(t);
   const kube = path.join(home, 'kube', 'cluster.yaml');
