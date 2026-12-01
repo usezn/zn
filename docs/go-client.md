@@ -48,6 +48,27 @@ func safeToRead(ctx context.Context, toolResult string) bool {
 
 `NewClient(key)` creates a client. `Analyze(ctx, text)` sends the text and returns a result. `res.Verdict` is `allow` or `block`.
 
+### What you will see
+
+An allowed text prints nothing, and `safeToRead` returns true:
+
+```text
+```
+
+A blocked text prints one line with the verdict, the rule and the evidence id, in that order, and `safeToRead` returns false. The rule name depends on what matched; `example-rule` and `ev_example_0001` here are placeholders:
+
+```text
+not allowed, failing closed: block example-rule ev_example_0001
+```
+
+The same line, with `allow` as the verdict, appears when only part of a long input was checked (see [Read the verdict](#3-read-the-verdict)).
+
+When zn cannot answer, the code prints the error instead and also returns false. For example, with an invalid API key:
+
+```text
+zn could not answer, failing closed: zn: API error 401: Invalid API key
+```
+
 ## 3. Read the verdict
 
 - `res.Blocked()` is true when the verdict is `block`.
