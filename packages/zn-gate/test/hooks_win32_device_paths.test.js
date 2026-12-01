@@ -17,11 +17,12 @@ const adapter = getAdapter('claude-code');
 const DEVICE_ENV = '\\\\?\\Volume{0d1e2f3a-1111-2222-3333-444455556666}\\.env';
 const DEVICE_DATA = '\\\\?\\Volume{0d1e2f3a-1111-2222-3333-444455556666}\\data\\notes.txt';
 
-function asWindows(fn) {
+function asPlatform(name, fn) {
   const real = Object.getOwnPropertyDescriptor(process, 'platform');
-  Object.defineProperty(process, 'platform', { value: 'win32' });
+  Object.defineProperty(process, 'platform', { value: name });
   return Promise.resolve().then(fn).finally(() => Object.defineProperty(process, 'platform', real));
 }
+const asWindows = (fn) => asPlatform('win32', fn);
 
 async function pre(tool_name, tool_input) {
   const ev = { session_id: 's', cwd: process.cwd(), permission_mode: 'default', hook_event_name: 'PreToolUse', tool_name, tool_input, tool_use_id: 'toolu_dev' };
@@ -49,7 +50,7 @@ test('the same MCP call with an ordinary path is not refused for its path (win32
   assert.notEqual(r.decision, 'deny', r.reason);
 }));
 
-test('off Windows the same strings are ordinary text', async () => {
+test('off Windows the same strings are ordinary text', () => asPlatform('linux', async () => {
   const r = await pre('mcp__files__copy', { blob: DEVICE_DATA });
   assert.notEqual(r.decision, 'deny', r.reason);
-});
+}));
