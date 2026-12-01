@@ -19,7 +19,7 @@
   `rm -v -rf ./build` and `npm run clean && rm -rf dist` are allowed. `rm` in any other position (after another word,
   `sudo`, `chroot`, `docker exec`, `kubectl exec`, `ssh host`, `xargs`, `find -exec`, `chrt`, `fakeroot`, a shell string,
   a sentence) is blocked whatever its targets. For the plain command, `/`, the home folder, a variable, a parent folder
-  (`..`), a top-level glob, any target after a folder change (`cd`, `env -C`, `git -C`) or next to a redirection with a
+  (`..`), a glob (`*`, `?`, `[`, `{`) at the top or below a directory (`build/*` can reach through a symlink), any target after a folder change (`cd`, `env -C`, `git -C`) or next to a redirection with a
   path in front (`build />/dev/null`) are blocked. Hidden targets are blocked too: any leading dot-name except the build
   caches `.cache`, `.next`, `.nuxt`, `.turbo`, `.parcel-cache`, `.pytest_cache`, `.mypy_cache`, `.ruff_cache`, `.gradle`
   and `.svelte-kit`, and `.ssh`, `.aws`, `.gnupg`, `.zn`, `.git`, `.config`, `.kube`, `.docker`, `.env*`, `.npmrc`,

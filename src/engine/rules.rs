@@ -379,9 +379,14 @@ fn residual_text(lower: &str) -> String {
     let odd_blank = lower
         .chars()
         .any(|c| c.is_whitespace() && c != ' ' && c != '\n');
-    let on = !expands_variables && !odd_blank && !tokens.iter().any(|tk| runs_its_arguments(tk));
+    // Any redirection, pipe or `tee` in the line switches every text exemption off: the text may go to a file
+    // or a program.
     let redirected =
         lower.contains(['>', '<', '|']) || tokens.iter().flatten().any(|t| *t == "tee");
+    let on = !expands_variables
+        && !odd_blank
+        && !redirected
+        && !tokens.iter().any(|tk| runs_its_arguments(tk));
     let mut out = String::with_capacity(lower.len());
     for (n, tk) in tokens.iter().enumerate() {
         let exempt = text_exemptions(tk, on, redirected);
@@ -945,6 +950,8 @@ fn relative_project_path(path: &str) -> bool {
             !(first.starts_with('.') && !BUILD_DOT_DIRS.contains(first))
                 && !first.contains(['*', '?', '['])
                 && !parts.contains(&"..")
+                // a glob below a directory (`build/*`) can reach through a symlink: refused at any depth
+                && !parts.iter().skip(1).any(|p| p.contains(['*', '?', '[', '{']))
                 && !first.starts_with('-')
                 && !parts.iter().any(|p| sensitive(p))
         }
@@ -2298,6 +2305,33 @@ mod tests {
             "pnpm run-script lint:fix",
             "yarn run format",
             "bun run format",
+        ] {
+            assert!(!blocked("run_command", "command", cmd), "{cmd}");
+        }
+    }
+
+    #[test]
+    fn rm_globs_below_a_directory_and_redirects_switch_exemptions_off() {
+        for cmd in [
+            "rm -rf build/*",
+            "rm -rf dist/**",
+            "rm -rf out/[a-z]*",
+            "rm -rf a/b/*.o",
+            "rm -rf build/?",
+            "rm -rf *",
+            "rm -rf *.log",
+            "echo hi > out.txt && git commit -m \"fix reboot\"",
+            "git commit -m \"fix reboot\" | cat",
+            "git commit -m \"fix reboot\" 2>&1",
+            "npm run format > out.txt",
+            "git commit -m \"fix reboot\" && echo ok | tee log",
+        ] {
+            assert!(blocked("run_command", "command", cmd), "{cmd}");
+        }
+        for cmd in [
+            "git commit -m \"fix reboot\"",
+            "rm -rf build",
+            "rm -rf build/sub",
         ] {
             assert!(!blocked("run_command", "command", cmd), "{cmd}");
         }
