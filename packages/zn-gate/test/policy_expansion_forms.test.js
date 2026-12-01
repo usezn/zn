@@ -65,3 +65,17 @@ test('a glob that cannot name the vault folder stays allowed', () => {
   ];
   for (const c of allowed) assert.equal(denied(c), false, c);
 });
+
+test('a ${IFS} or caret reading that reaches a limit is refused, not allowed', () => {
+  const nest = (prefix, sep, depth) => {
+    let cmd = 'echo hi';
+    for (let i = 0; i < depth; i++) cmd = prefix + sep + '-c' + sep + JSON.stringify(cmd);
+    return cmd;
+  };
+  for (const [prefix, sep] of [['sh', '${IFS}'], ['s^h', ' ']]) {
+    const r = destructive.checkCommand(nest(prefix, sep, 4));
+    assert.equal(r.verdict, 'block', prefix);
+    assert.equal(r.rule, 'destructive:too_many_commands', prefix);
+    assert.equal(destructive.checkCommand(nest(prefix, sep, 2)).verdict, 'allow', prefix);
+  }
+});

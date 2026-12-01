@@ -2198,7 +2198,7 @@ def _analyze(cmd: str, depth: int = 0, known: Any = None, requoted: bool = False
         return hit
     for reading in _folded_readings(text):
         h = _analyze_text(reading, depth, known, False, rc)
-        if h and h != _OVERFLOW:
+        if h:
             return h
     return hit
 

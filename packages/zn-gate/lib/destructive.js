@@ -1322,7 +1322,7 @@ function analyze(cmd, depth = 0, known = null, requoted = false, rc = 0) {
   if (text.length > MAX_CHARS) return hit;
   for (const reading of foldedReadings(text)) {
     const h = analyzeText(reading, depth, known, false, rc);
-    if (h && h !== OVERFLOW) return h;
+    if (h) return h;
   }
   return hit;
 }
