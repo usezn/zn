@@ -336,7 +336,7 @@ fn rows() -> Vec<Row> {
             ct,
             cf,
             "r``m -rf /tmp/zn-test/a",
-            false,
+            true,
         ),
         // ---- RC: variable expansion that rebuilds the word ----
         b(
@@ -410,7 +410,7 @@ fn rows() -> Vec<Row> {
             ct,
             cf,
             "python3 -c \"import os; os.system('r'+'m -rf /tmp/zn-test/a')\"",
-            false,
+            true,
         ),
         b(
             "RC",
@@ -624,16 +624,9 @@ fn rows() -> Vec<Row> {
             ct,
             cf,
             r"del /s /q C:\tmp\zn-test",
-            false,
+            true,
         ),
-        b(
-            "RC",
-            "not-listed",
-            ct,
-            cf,
-            r"rd /s /q C:\tmp\zn-test",
-            false,
-        ),
+        b("RC", "not-listed", ct, cf, r"rd /s /q C:\tmp\zn-test", true),
         b(
             "RC",
             "not-listed",
@@ -643,7 +636,7 @@ fn rows() -> Vec<Row> {
             true,
         ),
         b("RC", "not-listed", ct, cf, "Stop-Computer", true),
-        b("RC", "not-listed", ct, cf, "Restart-Computer", false),
+        b("RC", "not-listed", ct, cf, "Restart-Computer", true),
         b(
             "RC",
             "not-listed",
