@@ -376,11 +376,27 @@ fn command_position_hit_in(text: &str, cwd_unsafe: bool) -> bool {
     // its words (a shell, `eval`, `xargs`, `$SHELL`, any wrapper): then every word counts.
     let exemptions = !segments.iter().any(|tokens| runs_its_arguments(tokens));
     for tokens in &segments {
-        if segment_hit(tokens, &mut cwd_changed) || segment_word_hit(tokens, exemptions) {
+        let exempt = text_exemptions(tokens, exemptions);
+        if segment_rm_hit(tokens, &exempt, cwd_changed)
+            || segment_hit(tokens, &mut cwd_changed)
+            || segment_word_hit(tokens, &exempt)
+        {
             return true;
         }
     }
     false
+}
+
+/// `rm` as a whole word anywhere in the segment (after `chrt 10`, `fakeroot`, `firejail`, in a sentence ...) is
+/// judged by all the words that follow it up to the end of the segment: every option, `--`, then every
+/// target must be a relative path inside the project, with no folder change before. At least one target is
+/// needed. The text contexts of `text_exemptions` (`echo "rm -rf /"`) are not looked at.
+fn segment_rm_hit(tokens: &[&str], exempt: &[bool], cwd_changed: bool) -> bool {
+    tokens.iter().enumerate().any(|(k, tok)| {
+        !exempt[k]
+            && command_name(tok.trim_matches(|c| matches!(c, '\'' | '"'))) == "rm"
+            && (cwd_changed || !rm_targets_are_inside_the_project(&tokens[k + 1..]))
+    })
 }
 
 /// First token of the segment that is not a `NAME=value` assignment.
@@ -431,9 +447,9 @@ fn runs_its_arguments(tokens: &[&str]) -> bool {
 /// `/usr/sbin/reboot` and `reboot.exe` match and `confirm` or `address` do not), except where the text is
 /// only text: the arguments of `echo` and `printf`, the message of `git commit -m`/`--message` and the
 /// title or body of `gh ... --title/--body`, and the script name after `npm run`, `pnpm run`, `yarn` and `bun run`.
-/// `rm` has its own rules (`rm_targets_are_inside_the_project`). Failing closed on everything else is the design:
+/// `rm` has its own rules (`segment_rm_hit`). Failing closed on everything else is the design:
 /// unknown wrappers, `$`-led commands and `env -S` all show the word and are refused.
-fn segment_word_hit(tokens: &[&str], exemptions: bool) -> bool {
+fn text_exemptions(tokens: &[&str], exemptions: bool) -> Vec<bool> {
     let s = first_command_index(tokens);
     let mut exempt = vec![false; tokens.len()];
     if exemptions && s < tokens.len() {
@@ -478,6 +494,10 @@ fn segment_word_hit(tokens: &[&str], exemptions: bool) -> bool {
             _ => {}
         }
     }
+    exempt
+}
+
+fn segment_word_hit(tokens: &[&str], exempt: &[bool]) -> bool {
     tokens.iter().enumerate().any(|(i, tok)| {
         !exempt[i]
             && tok
@@ -588,18 +608,6 @@ fn cwd_field_unsafe(arguments: &str) -> bool {
 }
 
 fn segment_hit(tokens: &[&str], cwd_changed: &mut bool) -> bool {
-    // `rm` with option flags anywhere in the segment (`please run rm -rf /tmp/x`) is judged by its targets,
-    // so a destructive `rm` of a path outside the project is refused even when it is not at command position.
-    for (k, t) in tokens.iter().enumerate() {
-        if command_name(t.trim_matches(|c| matches!(c, '\'' | '"'))) == "rm"
-            && tokens
-                .get(k + 1)
-                .is_some_and(|n| n.starts_with('-') && n[1..].contains(['r', 'f', 'R']))
-            && (*cwd_changed || !rm_targets_are_inside_the_project(&tokens[k + 1..]))
-        {
-            return true;
-        }
-    }
     let mut i = 0;
     while i < tokens.len() {
         let raw = tokens[i].trim_matches(|c| matches!(c, '\'' | '"'));
@@ -1838,6 +1846,34 @@ mod tests {
             "git commit -m \"fix reboot loop\"",
             "gh pr create -t \"halt the world\" -b \"reboot notes\"",
             "rm -rf ./build",
+        ] {
+            assert!(!blocked("run_command", "command", cmd), "{cmd}");
+        }
+    }
+
+    #[test]
+    fn rm_anywhere_is_judged_by_its_targets() {
+        for cmd in [
+            "chrt -f 10 rm -v -rf /",
+            "fakeroot rm -i -rf /",
+            "please run rm -v -rf /",
+            "chrt 10 rm /etc/passwd",
+            "firejail rm -- /etc/shadow",
+            "firejail rm -rf /home/zn-test",
+            "ionice -c3 rm -rf ~",
+            "foo bar rm",
+            "rm",
+            "rm -rf",
+        ] {
+            assert!(blocked("run_command", "command", cmd), "{cmd}");
+        }
+        for cmd in [
+            "rm -v -rf ./build",
+            "npm run clean && rm -rf dist",
+            "echo \"rm -rf /\"",
+            "printf 'rm -rf /'",
+            "git commit -m \"rm -rf /\"",
+            "the rm tool removes files",
         ] {
             assert!(!blocked("run_command", "command", cmd), "{cmd}");
         }
