@@ -30,7 +30,7 @@ function loadWin32() {
     Module._load = realLoad;
   }
 }
-const { policy } = loadWin32();
+const { policy, destructive } = loadWin32();
 
 function asPlatform(name, fn) {
   const real = Object.getOwnPropertyDescriptor(process, 'platform');
@@ -212,5 +212,18 @@ test('a device or volume path that names no drive is refused in the shell read, 
     }
     assert.ok(policy.readDenial(dev, O));
     assert.ok(policy.writeDenial(dev, O));
+  });
+});
+
+// The same table is run by the Python tests (tests/test_win_path_spellings.py): both gates give the same answers.
+const PARITY = require('./fixtures/win_path_parity_cases.json');
+
+test('dropStreamsAndDots gives the shared table of answers', () => {
+  for (const [input, want] of PARITY.drop) assert.equal(dropStreamsAndDots(input), want, input);
+});
+
+test('rm gives the shared verdicts on the same words (win32)', () => {
+  asWindows(() => {
+    for (const [cmd, block] of PARITY.rm) assert.equal(destructive.checkCommand(cmd).verdict === 'block', block, cmd);
   });
 });

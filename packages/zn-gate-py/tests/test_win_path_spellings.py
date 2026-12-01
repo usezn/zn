@@ -2,7 +2,9 @@
 canonical drive form. Mirrors packages/zn-gate/test/policy_win32_spellings.test.js. Static checks only: each spelling is
 a string given to the evaluators; nothing is run and no real path is read."""
 
+import json
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -100,7 +102,7 @@ def test_drop_streams_and_dots_after_the_drive():
     assert drop_streams_and_dots("c:/Windows/System32::$DATA") == "c:/Windows/System32"
     assert drop_streams_and_dots("C:\\Windows\\System32.") == "C:\\Windows\\System32"
     assert drop_streams_and_dots("C:\\Users\\x\\.zn\\config.json ") == "C:\\Users\\x\\.zn\\config.json"
-    assert drop_streams_and_dots("proj/build.") == "proj/build."
+    assert drop_streams_and_dots("proj/build.") == "proj/build"
 
 
 @pytest.mark.parametrize("text", ZN_FILE_FORMS)
@@ -209,3 +211,18 @@ def test_device_path_without_a_drive_is_refused_by_evaluate(text):
 def test_posix_host_does_not_refuse_device_looking_words(monkeypatch):
     monkeypatch.setattr(sys, "platform", "linux")
     assert not blocked("cat \\\\?\\Volume{9f2a}\\notes.txt")
+
+
+_PARITY = json.loads(
+    (Path(__file__).resolve().parents[2] / "zn-gate" / "test" / "fixtures" / "win_path_parity_cases.json").read_text(encoding="utf-8")
+)
+
+
+@pytest.mark.parametrize("text,want", _PARITY["drop"])
+def test_drop_streams_and_dots_gives_the_shared_table_of_answers(text, want):
+    assert drop_streams_and_dots(text) == want
+
+
+@pytest.mark.parametrize("cmd,block", _PARITY["rm"])
+def test_rm_gives_the_shared_verdicts_on_the_same_words(cmd, block):
+    assert rm_blocked(cmd) is block, cmd

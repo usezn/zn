@@ -61,3 +61,23 @@ test('added or removed ids are reported', () => {
 test('a layer with no entries is invalid', () => {
   assert.deepEqual(codes([], entry('2026-11-11.2', 'h1')), ['invalid']);
 });
+
+test('the generator writes the first entry of a layer that has no fixture yet', () => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const { spawnSync } = require('node:child_process');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zn-snap-'));
+  try {
+    // Only the rules layer has entries; the other layers are new.
+    fs.cpSync(path.join(SNAPSHOT_DIR, 'rules'), path.join(dir, 'rules'), { recursive: true });
+    const script = path.join(__dirname, '..', 'scripts', 'update-rules-snapshot.js');
+    const r = spawnSync(process.execPath, [script], { env: { ...process.env, ZN_RULES_SNAPSHOT_DIR: dir }, encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    for (const name of Object.keys(LAYERS)) {
+      assert.ok(fs.readdirSync(path.join(dir, name)).some((f) => f.endsWith('.json')), 'no entry written for ' + name);
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

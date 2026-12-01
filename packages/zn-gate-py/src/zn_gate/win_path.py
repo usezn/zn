@@ -44,17 +44,15 @@ _DRIVE_RE = re.compile(r"^[A-Za-z]:")
 
 
 def drop_streams_and_dots(text: str) -> str:
-    """For a drive path: the segments after the drive lose their stream suffix (`dir::$INDEX_ALLOCATION`) and the
-    trailing dots and spaces Windows drops from a name. Other text is returned as it is."""
-    if not _DRIVE_RE.match(text):
-        return text
+    """Every segment loses its stream suffix (`dir::$INDEX_ALLOCATION`) and the trailing dots and spaces Windows drops
+    from a name, whether or not the path starts with a drive. A name made only of dots is kept. Same as the Node gate."""
     parts = re.split(r"([\\/]+)", text)
     out = []
     for i, seg in enumerate(parts):
         if i % 2 == 1 or re.fullmatch(r"[A-Za-z]:", seg):
             out.append(seg)
             continue
-        if i == 0:
+        if i == 0 and _DRIVE_RE.match(seg):
             s = seg[:2] + re.sub(r":.*$", "", seg[2:])
         else:
             s = re.sub(r":.*$", "", seg)

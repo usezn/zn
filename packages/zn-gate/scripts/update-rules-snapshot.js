@@ -27,7 +27,7 @@ if (previous) {
   const blocking = [];
   for (const name of Object.keys(LAYERS)) {
     // A layer that is new has no entry yet: its first entry is written below.
-    if (!previous.layers[name].length) continue;
+    if (!(previous.layers[name] || []).length) continue;
     for (const p of compareLayer(name, previous.layers[name], next.layers[name])) {
       if (BLOCKING_CODES.includes(p.code)) blocking.push(p.message);
     }

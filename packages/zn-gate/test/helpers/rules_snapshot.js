@@ -17,7 +17,8 @@ const PKG = path.join(__dirname, '..', '..');
 // One file per layer and version: fixtures/rules_snapshot/<layer>/<version>.json.
 // Two pull requests that bump different versions add different files, so their
 // snapshots never touch the same lines and merge without a conflict.
-const SNAPSHOT_DIR = path.join(PKG, 'test', 'fixtures', 'rules_snapshot');
+// ZN_RULES_SNAPSHOT_DIR points the generator at another folder (the test of a layer with no entry yet).
+const SNAPSHOT_DIR = process.env.ZN_RULES_SNAPSHOT_DIR || path.join(PKG, 'test', 'fixtures', 'rules_snapshot');
 // Entries kept per layer; older ones are removed when the snapshot is regenerated.
 const KEEP_ENTRIES = 5;
 const VERSION_FORMAT = /^\d{4}-\d{2}-\d{2}\.\d+$/;

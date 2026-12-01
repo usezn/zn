@@ -1,0 +1,86 @@
+{
+  "drop": [
+    [
+      "c:/Windows/System32::$DATA",
+      "c:/Windows/System32"
+    ],
+    [
+      "C:\\Windows\\System32.",
+      "C:\\Windows\\System32"
+    ],
+    [
+      "C:\\Users\\x\\.zn\\config.json ",
+      "C:\\Users\\x\\.zn\\config.json"
+    ],
+    [
+      "C:\\x\\.zn.",
+      "C:\\x\\.zn"
+    ],
+    [
+      "C:\\a\\..\\b",
+      "C:\\a\\..\\b"
+    ],
+    [
+      "~.",
+      "~"
+    ],
+    [
+      "proj/build.",
+      "proj/build"
+    ],
+    [
+      "dir::$INDEX_ALLOCATION/f.txt",
+      "dir/f.txt"
+    ],
+    [
+      "./",
+      "./"
+    ],
+    [
+      "..",
+      ".."
+    ],
+    [
+      "/c/x.",
+      "/c/x"
+    ],
+    [
+      "plain",
+      "plain"
+    ],
+    [
+      "a::$DATA",
+      "a:"
+    ],
+    [
+      "ab::$DATA",
+      "ab"
+    ]
+  ],
+  "rm": [
+    [
+      "rm -rf ~.",
+      true
+    ],
+    [
+      "rm -rf C:\\Windows\\System32.",
+      true
+    ],
+    [
+      "rm -rf C:\\Windows\\System32::$DATA",
+      true
+    ],
+    [
+      "rm -rf proj\\build.",
+      false
+    ],
+    [
+      "rm -rf a::$DATA",
+      true
+    ],
+    [
+      "rm -rf ab::$DATA",
+      false
+    ]
+  ]
+}
