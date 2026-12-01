@@ -65,3 +65,45 @@ test('a glob that cannot name the vault folder stays allowed', () => {
   ];
   for (const c of allowed) assert.equal(denied(c), false, c);
 });
+
+test('a ${IFS} or caret reading that reaches a limit is refused, not allowed', () => {
+  const nest = (prefix, sep, depth) => {
+    let cmd = 'echo hi';
+    for (let i = 0; i < depth; i++) cmd = prefix + sep + '-c' + sep + JSON.stringify(cmd);
+    return cmd;
+  };
+  destructive.withPlatform('win32', () => {
+    for (const [prefix, sep] of [['sh', '${IFS}'], ['s^h', ' ']]) {
+      const r = destructive.checkCommand(nest(prefix, sep, 4));
+      assert.equal(r.verdict, 'block', prefix);
+      assert.equal(r.rule, 'destructive:too_many_commands', prefix);
+      assert.equal(destructive.checkCommand(nest(prefix, sep, 2)).verdict, 'allow', prefix);
+    }
+  });
+});
+
+test('a caret is an escape only for cmd: on POSIX a name with a caret is another program', () => {
+  const caret = 'r^m -rf /';
+  destructive.withPlatform('linux', () => {
+    assert.equal(destructive.checkCommand(caret).verdict, 'allow');
+    assert.equal(destructive.checkCommand('./r^m -rf /').verdict, 'allow');
+  });
+  destructive.withPlatform('win32', () => {
+    assert.equal(destructive.checkCommand(caret).verdict, 'block');
+  });
+  destructive.withPlatform('linux', () => {
+    assert.equal(destructive.checkCommand('cmd /c "r^m -rf /"').verdict, 'block');
+  });
+});
+
+test('many brace words on one line spend a shared budget and are refused; ordinary braces stay allowed', () => {
+  const many = 'echo ' + Array.from({ length: 1500 }, (_, i) => '{a' + i + ',b,c}').join(' ');
+  const r = destructive.checkCommand(many);
+  assert.equal(r.verdict, 'block');
+  assert.equal(r.rule, 'destructive:too_many_commands');
+  for (const ok of ['echo {a,b,c}', 'mkdir -p src/{lib,test}', 'ls {a,b}/{c,d}', 'cp file{,.bak}']) {
+    assert.equal(destructive.checkCommand(ok).verdict, 'allow', ok);
+  }
+  // the count starts again for every line
+  assert.equal(destructive.checkCommand('echo {a,b,c}').verdict, 'allow');
+});

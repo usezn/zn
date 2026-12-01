@@ -203,12 +203,20 @@ function isBlockDevice(w) {
 /* The text with ${IFS}, $IFS and ${IFS:0:1} read as the space they stand for (a command whose words are joined by ${IFS}). */
 function foldIfs(text) { return String(text).replace(IFS_REF_RE, ' '); }
 
+/* cmd.exe is in play: the platform is Windows, or the line itself runs cmd or a batch file. A caret is an escape only there;
+   in a POSIX shell r^d is a different program, so it is not read as rd. The platform can be set for a check (tests). */
+let PLATFORM = null;
+const CMD_CONTEXT_RE = /(?:^|[;&|(\s"'`])(?:\S*[\\/])?(?:cmd(?:\.exe)?|[^\s;&|()"'`]*\.(?:bat|cmd))(?=\s|$|["'])/i;
+function cmdCaretsApply(text) {
+  return (PLATFORM || process.platform) === 'win32' || CMD_CONTEXT_RE.test(text);
+}
+
 /* Other readings of a command line that are checked as well as the line itself (they only add blocks). */
 function foldedReadings(text) {
   const out = [];
   if (text.includes('IFS')) { const f = foldIfs(text); if (f !== text) out.push(f); }
   // cmd.exe's escape character: a caret before a letter is dropped (r^d runs rd). Read with each caret removed.
-  if (text.includes('^')) { const f = text.replace(/\^([^\r\n])/g, '$1'); if (f !== text) out.push(f); }
+  if (text.includes('^') && cmdCaretsApply(text)) { const f = text.replace(/\^([^\r\n])/g, '$1'); if (f !== text) out.push(f); }
   return out;
 }
 
@@ -761,6 +769,14 @@ function readsScriptFromStdin(kind, rest) {
 // Most word lists one brace-expanded command is read as; more is refused when a word of it is a program these rules read.
 const MAX_BRACE_LISTS = 64;
 const MAX_BRACE_WORDS = 256;
+// One word may list up to 4096 alternatives, because a word such as sh{,,,,,,} has many that are all the same word (sh) and
+// is read once; a word past that is read by the pipeline rules as a match. Across one command line the alternatives listed
+// for all its words may not exceed MAX_BRACE_WORK: a line past it is refused, not read.
+const WIDE_BRACE_ALTS = 4096;
+const MAX_BRACE_WORK = 4096;
+const BRACE_BUDGET = Symbol('brace-budget');
+let BRACE_WORK = 0;
+let BRACE_SEEN = new Map();
 
 /* Whether some word of the command, in any of its brace alternatives, is a program these rules read (the head word may itself be a brace list). */
 function braceWordsRead(words) {
@@ -775,7 +791,14 @@ function braceWordsRead(words) {
    rules read such a word as a match). */
 function braceAltsWide(w) {
   if (!w.includes('{')) return [w];
-  return braceAlts(w) || policyModule().expandBraces(expandSequences(String(w)), 4096);
+  // A word is listed once per line, however many rules look at it, and spends the budget once.
+  if (BRACE_SEEN.has(w)) return BRACE_SEEN.get(w);
+  const alts = braceAlts(w) || policyModule().expandBraces(expandSequences(String(w)), WIDE_BRACE_ALTS);
+  // The wide limit bounds one word; this shared budget bounds the whole line, so many brace words cannot add up to unbounded work.
+  BRACE_WORK += alts === null ? MAX_BRACE_WORDS : alts.length;
+  if (BRACE_WORK > MAX_BRACE_WORK) throw BRACE_BUDGET;
+  BRACE_SEEN.set(w, alts);
+  return alts;
 }
 
 /* A command with brace lists in its head or its targets is read once for every word list the shell expands it to, as well as written. */
@@ -1390,7 +1413,7 @@ function analyze(cmd, depth = 0, known = null, requoted = false, rc = 0) {
   if (text.length > MAX_CHARS) return hit;
   for (const reading of foldedReadings(text)) {
     const h = analyzeText(reading, depth, known, false, rc);
-    if (h && h !== OVERFLOW) return h;
+    if (h) return h;
   }
   return hit;
 }
@@ -1463,9 +1486,19 @@ function analyzeText(cmd, depth = 0, known = null, requoted = false, rc = 0) {
  * Check one shell command (Bash, sh, zsh or PowerShell text).
  * Returns the same shape as evaluate(): { verdict: 'allow' | 'block', confidence, rule, reason, engine, rules_version }.
  */
+/* analyze() for one whole command line, with the brace budget fresh; a line that spends it is refused (when any rule is on). */
+function analyzeLine(command) {
+  BRACE_WORK = 0;
+  BRACE_SEEN = new Map();
+  try { return analyze(command, 0); } catch (e) {
+    if (e === BRACE_BUDGET) return ENABLED === null || ENABLED.size > 0 ? OVERFLOW : null;
+    throw e;
+  }
+}
+
 function checkCommand(command) {
   // A command that is not text (null, a Buffer, a number, an array...) was never read, so it is refused, not allowed.
-  const hit = typeof command === 'string' ? analyze(command, 0) : NOT_A_STRING;
+  const hit = typeof command === 'string' ? analyzeLine(command) : NOT_A_STRING;
   if (!hit) return { verdict: 'allow', confidence: 1.0, rule: 'none', reason: null, engine: 'oss-local', rules_version: COMMAND_RULES_VERSION };
   return {
     verdict: 'block',
@@ -1483,7 +1516,7 @@ function denial(command, rules) {
   const saved = ENABLED;
   ENABLED = rules ? new Set(rules) : null;
   let hit;
-  try { hit = analyze(command, 0); } finally { ENABLED = saved; }
+  try { hit = analyzeLine(command); } finally { ENABLED = saved; }
   if (!hit) return null;
   return 'zn blocked this: ' + (REASONS[hit] || OVERFLOW_REASON) + ' (rule: destructive:' + hit + '). ' +
     'Ask the user to confirm before running this command. If they want it, they can run it in their own terminal; do not run it yourself.';
@@ -1492,4 +1525,11 @@ function denial(command, rules) {
 /** The rules the agent hooks apply when the user has not changed anything. The other four are opt-in. */
 const DEFAULT_RULES = ['rm_root_home', 'disk_overwrite'];
 
-module.exports = { checkCommand, denial, foldIfs, DEFAULT_RULES, COMMAND_RULES_VERSION, RULES: Object.keys(REASONS).map((k) => 'destructive:' + k) };
+/* Runs fn with the platform name ('win32', 'linux'...) the rules assume, for tests. */
+function withPlatform(platform, fn) {
+  const saved = PLATFORM;
+  PLATFORM = platform;
+  try { return fn(); } finally { PLATFORM = saved; }
+}
+
+module.exports = { checkCommand, denial, foldIfs, withPlatform, DEFAULT_RULES, COMMAND_RULES_VERSION, RULES: Object.keys(REASONS).map((k) => 'destructive:' + k) };

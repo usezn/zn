@@ -25,6 +25,8 @@ from __future__ import annotations
 
 import base64
 import re
+import sys
+import threading
 from typing import Any, Dict, FrozenSet, List, NamedTuple, Optional, Pattern, Tuple
 
 from .rules import Assessment
@@ -317,6 +319,16 @@ def _fold_ifs(text: str) -> str:
     return _IFS_REF_RE.sub(" ", str(text))
 
 
+# cmd.exe is in play: the platform is Windows, or the line itself runs cmd or a batch file. A caret is an escape only
+# there; in a POSIX shell r^d is a different program, so it is not read as rd. The platform can be set for a check (tests).
+_PLATFORM: Optional[str] = None
+_CMD_CONTEXT_RE = re.compile(r"""(?:^|[;&|(\s"'`])(?:\S*[\\/])?(?:cmd(?:\.exe)?|[^\s;&|()"'`]*\.(?:bat|cmd))(?=\s|$|["'])""", re.I)
+
+
+def _cmd_carets_apply(text: str) -> bool:
+    return (_PLATFORM or sys.platform) == "win32" or bool(_CMD_CONTEXT_RE.search(text))
+
+
 def _folded_readings(text: str) -> List[str]:
     """Other readings of a command line that are checked as well as the line itself (they only add blocks)."""
     out: List[str] = []
@@ -325,7 +337,7 @@ def _folded_readings(text: str) -> List[str]:
         if f != text:
             out.append(f)
     # cmd.exe's escape character: a caret before a letter is dropped (r^d runs rd). Read with each caret removed.
-    if "^" in text:
+    if "^" in text and _cmd_carets_apply(text):
         f = re.sub(r"\^([^\r\n])", r"\1", text)
         if f != text:
             out.append(f)
@@ -1505,7 +1517,40 @@ def _brace_alts_wide(w: str) -> Optional[List[str]]:
     rules read such a word as a match)."""
     if "{" not in w:
         return [w]
-    return _brace_alts(w) or _expand_braces(_SEQ_RE.sub(_expand_seq, str(w)), 4096)
+    # A word is listed once per line, however many rules look at it, and spends the budget once.
+    seen = getattr(_BRACE, "seen", None)
+    if seen is not None and w in seen:
+        return seen[w]
+    alts = _brace_alts(w) or _expand_braces(_SEQ_RE.sub(_expand_seq, str(w)), _WIDE_BRACE_ALTS)
+    # The wide limit bounds one word; this shared budget bounds the whole line, so many brace words cannot add up to unbounded work.
+    _BRACE.work = getattr(_BRACE, "work", 0) + (_MAX_BRACE_WORDS if alts is None else len(alts))
+    if _BRACE.work > _MAX_BRACE_WORK:
+        raise _BraceBudget()
+    if seen is not None:
+        seen[w] = alts
+    return alts
+
+
+# One word may list up to 4096 alternatives, because a word such as sh{,,,,,,} has many that are all the same word (sh) and
+# is read once; a word past that is read by the pipeline rules as a match. Across one command line the alternatives listed
+# for all its words may not exceed _MAX_BRACE_WORK: a line past it is refused, not read.
+_WIDE_BRACE_ALTS = 4096
+_MAX_BRACE_WORK = 4096
+_BRACE = threading.local()  # one count per thread: concurrent checks do not share it
+
+
+class _BraceBudget(Exception):
+    pass
+
+
+def _analyze_line(command: str) -> Optional[str]:
+    """_analyze() for one whole command line, with the brace budget fresh; a line that spends it is refused."""
+    _BRACE.work = 0
+    _BRACE.seen = {}
+    try:
+        return _analyze(command, 0)
+    except _BraceBudget:
+        return _OVERFLOW
 
 
 def _flat_brace_words(words: List[str]) -> Optional[List[str]]:
@@ -2288,7 +2333,7 @@ def _analyze(cmd: str, depth: int = 0, known: Any = None, requoted: bool = False
         return hit
     for reading in _folded_readings(text):
         h = _analyze_text(reading, depth, known, False, rc)
-        if h and h != _OVERFLOW:
+        if h:
             return h
     return hit
 
@@ -2380,9 +2425,9 @@ def check_command(command: str) -> Assessment:
     # The real type decides, never isinstance(), which asks the object for __class__ (a spoofed one passes as str).
     # A subclass of str is read through its built-in storage, so no code of its own runs.
     if type(command) is str:
-        hit = _analyze(command, 0)
+        hit = _analyze_line(command)
     elif issubclass(type(command), str):
-        hit = _analyze(str.__str__(command), 0)
+        hit = _analyze_line(str.__str__(command))
     else:
         hit = _NOT_A_STRING
     if not hit:
