@@ -4698,9 +4698,11 @@ function cdBasesOf(readings, opts) {
       // A Windows spelling (/c/x, //c/x) is mapped to the drive form first. One that names no drive is a folder zn cannot follow.
       const spelledTarget = winSpelled(expandedTarget);
       if (spelledTarget.unresolved) { unknown = true; continue; }
-      const target = spelledTarget.text;
+      // PowerShell and cmd enter `cd /c/x` literally (C:\c\x), Git Bash, Cygwin and WSL as C:\x: both places are bases.
+      const targets = [spelledTarget.text];
+      if (process.platform === 'win32' && spelledTarget.text !== expandedTarget) targets.push(expandedTarget);
       const next = new Set(bases);
-      for (const b of bases) {
+      for (const target of targets) for (const b of bases) {
         const lex = path.resolve(b, target);
         next.add(lex);
         // cd ag, cd -P ag/..: with ag a link into .agents, the real place is the hook folder.

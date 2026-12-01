@@ -149,3 +149,19 @@ test('Read tool: /c/x/.env is judged under both readings, so a secret in either 
     assert.equal(policy.readDenial('/c/nowhere/.env', ROOT_CWD), null);
   });
 });
+
+test('cd to a Windows spelling: both the mapped and the literal folder are checked, in bash and PowerShell', () => {
+  asWindows(() => {
+    for (const powershell of [false, true]) {
+      const o = { ...ROOT_CWD, powershell };
+      const cat = powershell ? 'Get-Content .env' : 'cat .env';
+      const sep = powershell ? '; ' : ' && ';
+      // The secret is only in C:\c\lit\.env (what PowerShell and cmd enter for /c/lit); C:\lit\.env is clean.
+      assert.ok(policy.bashDenial('cd /c/lit' + sep + cat, o), 'literal-only secret, powershell=' + powershell);
+      // The secret is only in C:\x\.env (what Git Bash enters); C:\c\x\.env does not exist.
+      assert.ok(policy.bashDenial('cd /c/x' + sep + cat, o), 'mapped-only secret, powershell=' + powershell);
+      // Neither folder holds a secret.
+      assert.equal(policy.bashDenial('cd /c/clean' + sep + cat, o), null, 'clean, powershell=' + powershell);
+    }
+  });
+});
