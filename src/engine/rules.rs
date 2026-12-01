@@ -87,14 +87,13 @@ impl ManagedRuleset {
             // The argument text is also read with shell quoting removed (r''m, r\m, $'\x72\x6d').
             // And with the cmd and PowerShell escapes, string joins and encoded commands undone.
             let windows_view = windows_fold(&folded_args);
-            let cwd_unsafe = !call_is_minimal(arguments);
             let args_hit = args_restricted(&folded_args)
                 || args_restricted(&unquote_shell(&folded_args))
                 || args_restricted(&windows_view)
                 || windows_command_hit(&windows_view)
                 || command_values(arguments)
                     .iter()
-                    .any(|v| command_value_hit(&fold(v), cwd_unsafe));
+                    .any(|v| command_value_hit(&fold(v)));
             if tool_hit || args_hit {
                 return Err(format!("Restricted command detected: {}", tool_name));
             }
@@ -300,11 +299,6 @@ fn wrapper_spec(name: &str) -> Option<(&'static [&'static str], usize)> {
     })
 }
 
-/// Commands that change the folder the next commands work in.
-fn changes_directory(name: &str) -> bool {
-    matches!(name, "cd" | "pushd" | "chdir" | "set-location" | "sl")
-}
-
 fn command_name(token: &str) -> String {
     let t = token.trim_matches(|c| matches!(c, '\'' | '"' | '\\'));
     let base = t.rsplit(['/', '\\']).next().unwrap_or(t);
@@ -330,30 +324,23 @@ fn env_assignment(token: &str) -> Option<&str> {
     }
 }
 
-fn has_command_word(text: &str) -> bool {
-    text.to_ascii_lowercase()
-        .split(|c: char| !c.is_ascii_alphanumeric())
-        .any(|w| COMMAND_WORDS.contains(&w))
-}
-
 /// True when a restricted command word is in command position of the text: the start of the text, after `;`,
 /// `&`, `|`, `(`, `)`, a backtick or a line break, after a wrapper that runs its argument (`sudo`, `env`,
 /// `timeout 5`, `nice -n 5`, `xargs`, `find ... -exec`, `sh -c`, `bash -c`, `cmd /c`, `powershell -Command`,
 /// `ssh host`), and after `NAME=value` assignments. A restricted word that is an argument (`echo reboot
-/// required`, `npm run format`) or part of a sentence is not a command. `rm` of a path inside the project
-/// (`rm -rf ./build`) is allowed, see `rm_targets_are_inside_the_project`.
+/// required`, `npm run format`) or part of a sentence is not a command. `rm` is refused everywhere.
 #[cfg(test)]
 fn command_position_hit(text: &str) -> bool {
-    command_value_hit(text, false)
+    command_value_hit(text)
 }
 
-fn command_value_hit(text: &str, cwd_unsafe: bool) -> bool {
+fn command_value_hit(text: &str) -> bool {
     // The text exemptions are applied once, on the text as written (quotes still show where a message ends);
     // what is left is then read as it is and with shell quoting, caret, backtick and join tricks undone.
     let residual = residual_text(&text.to_ascii_lowercase());
-    command_core(&residual, cwd_unsafe)
-        || command_core(&unquote_shell(&residual), cwd_unsafe)
-        || command_core(&windows_fold(&residual), cwd_unsafe)
+    command_core(&residual)
+        || command_core(&unquote_shell(&residual))
+        || command_core(&windows_fold(&residual))
 }
 
 fn is_segment_break(c: char) -> bool {
@@ -365,6 +352,11 @@ fn is_segment_break(c: char) -> bool {
 /// The text with the exempt words of `text_exemptions` removed. The exemptions are off for the whole line when a
 /// segment runs something with its words (`runs_its_arguments`); the `echo` and `printf` one is also off when the
 /// line has any redirection, pipe or `tee`, because the text then goes to a file or a program.
+fn has_rm_word(tok: &str) -> bool {
+    tok.split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|w| w == "rm")
+}
+
 fn residual_text(lower: &str) -> String {
     let (segs, breaks) = split_segments(lower);
     let tokens: Vec<Vec<&str>> = segs
@@ -393,7 +385,8 @@ fn residual_text(lower: &str) -> String {
         let kept: Vec<&str> = tk
             .iter()
             .zip(&exempt)
-            .filter(|(_, e)| !**e)
+            // `rm` is never exempt: a whole-word rm is refused everywhere, also in text
+            .filter(|(tok, e)| !**e || has_rm_word(tok))
             .map(|(t, _)| *t)
             .collect();
         out.push_str(&kept.join(" "));
@@ -404,7 +397,7 @@ fn residual_text(lower: &str) -> String {
     out
 }
 
-fn command_core(text: &str, cwd_unsafe: bool) -> bool {
+fn command_core(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     // A control character that is neither a blank nor a line break cannot be classified: fail closed.
     if lower.chars().any(|c| c.is_control() && !c.is_whitespace()) {
@@ -413,28 +406,10 @@ fn command_core(text: &str, cwd_unsafe: bool) -> bool {
     if interpreter_code_hit(&lower) {
         return true;
     }
-    let mut cwd_changed = cwd_unsafe;
-    // Tab, vertical tab, form feed and NEL also end a command here: a command line does not use them as
-    // plain spaces in front of a destructive word, and a tripwire reads them as a break.
-    let (segs, breaks) = split_segments(&lower);
-    let segments: Vec<Vec<&str>> = segs
-        .iter()
-        .map(|s| s.split_whitespace().collect())
-        .collect();
-    for (n, tokens) in segments.iter().enumerate() {
-        // fed by a pipe: `a | rm ...` (but not `a || rm ...`, where the segment before the second `|` is empty)
-        let piped = n > 0
-            && ((breaks[n - 1] == '|' && !segments[n - 1].is_empty())
-                || (breaks[n - 1] == '&' && n > 1 && breaks[n - 2] == '|'));
-        let exempt = vec![false; tokens.len()];
-        if segment_rm_hit(tokens, cwd_changed, piped)
-            || segment_hit(tokens, &mut cwd_changed)
-            || segment_word_hit(tokens, &exempt)
-        {
-            return true;
-        }
-    }
-    false
+    lower.split(is_segment_break).any(|segment| {
+        let tokens: Vec<&str> = segment.split_whitespace().collect();
+        segment_word_hit(&tokens)
+    })
 }
 
 /// The text cut at the segment breaks, with the break characters.
@@ -451,42 +426,6 @@ fn split_segments(lower: &str) -> (Vec<&str>, Vec<char>) {
     }
     segs.push(&lower[start..]);
     (segs, breaks)
-}
-
-/// `rm` as a whole word is allowed only as the plain command: the first word of its segment (a leading
-/// `command`, `\rm` or `time` is fine), not fed by a pipe, with no folder change before, and with every option
-/// and target that follows it a relative path inside the project (at least one target). `rm` in any other
-/// position (after another word, a wrapper, `sudo`, `chroot`, a container or remote exec, `xargs`, `find -exec`, a
-/// nested shell string, in a sentence) is blocked whatever its targets. The text contexts of `text_exemptions`
-/// (`echo "rm -rf /"`) are not looked at.
-fn segment_rm_hit(tokens: &[&str], cwd_changed: bool, piped: bool) -> bool {
-    tokens.iter().enumerate().any(|(k, tok)| {
-        if command_name(tok.trim_matches(|c| matches!(c, '\'' | '"'))) != "rm" {
-            // `env -S'rm -rf /'`, `-Srm`, `--split-string=rm`, `x='rm`: rm glued to an option, a quote or `=`
-            // is rm in a position that is never the plain command
-            return glued_rm(tok);
-        }
-        let plain_position = tokens[..k].iter().all(|w| matches!(*w, "command" | "time"));
-        !plain_position
-            || piped
-            || cwd_changed
-            || !rm_targets_are_inside_the_project(&tokens[k + 1..])
-    })
-}
-
-/// A token that is an option, holds a quote or an `=` and has `rm` as a word in it (also right after the option
-/// letter, as in `-srm`).
-fn glued_rm(tok: &str) -> bool {
-    let tok = tok.to_ascii_lowercase();
-    if !(tok.starts_with('-') || tok.contains(['=', '\'', '"'])) {
-        return false;
-    }
-    let is_rm_word = |s: &str| {
-        s.split(|c: char| !c.is_ascii_alphanumeric())
-            .any(|w| w == "rm")
-    };
-    is_rm_word(&tok)
-        || (tok.starts_with('-') && !tok.starts_with("--") && tok.get(2..).is_some_and(is_rm_word))
 }
 
 /// First token of the segment that is not a `NAME=value` assignment.
@@ -552,7 +491,7 @@ fn runs_its_arguments(tokens: &[&str]) -> bool {
 /// `/usr/sbin/reboot` and `reboot.exe` match and `confirm` or `address` do not), except where the text is
 /// only text: the arguments of `echo` and `printf`, the message of `git commit -m`/`--message` and the
 /// title or body of `gh ... --title/--body`, and the script name after `npm run`, `pnpm run`, `yarn` and `bun run`.
-/// `rm` has its own rules (`segment_rm_hit`). Failing closed on everything else is the design:
+/// `rm` is never exempt. Failing closed on everything else is the design:
 /// unknown wrappers, `$`-led commands and `env -S` all show the word and are refused.
 fn text_exemptions(tokens: &[&str], enabled: bool, redirected: bool) -> Vec<bool> {
     let s = first_command_index(tokens);
@@ -645,12 +584,15 @@ fn is_plain_script_run(tokens: &[&str]) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '_' | '-'))
 }
 
-fn segment_word_hit(tokens: &[&str], exempt: &[bool]) -> bool {
-    tokens.iter().enumerate().any(|(i, tok)| {
-        !exempt[i]
-            && tok
-                .split(|c: char| !c.is_ascii_alphanumeric())
-                .any(|w| w != "rm" && COMMAND_WORDS.contains(&w))
+fn segment_word_hit(tokens: &[&str]) -> bool {
+    let has_word = |s: &str| {
+        s.split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|w| COMMAND_WORDS.contains(&w))
+    };
+    tokens.iter().any(|tok| {
+        has_word(tok)
+            // a word glued to a one-letter option: `env -Srm -rf /`
+            || (tok.starts_with('-') && !tok.starts_with("--") && tok.get(2..).is_some_and(has_word))
     })
 }
 
@@ -712,250 +654,6 @@ fn interpreter_code_hit(lower: &str) -> bool {
         }
     }
     false
-}
-
-/// True when the tool call is minimal: plain text, or a JSON object with exactly one command string (key `command`,
-/// `cmd` or `script`) and nothing else but harmless keys (`description`, `timeout`, `run_in_background`, `restart`
-/// and any other key whose value is a boolean). Any other key or extra string, array or object value (`cwd`,
-/// `workdir`, `args`, `argv`, `basedir`, `root`, `path` ...) may name a folder or more arguments that the matcher
-/// cannot tie to the project, so the relative-path allowance for `rm` is not applied (fail closed).
-fn call_is_minimal(arguments: &str) -> bool {
-    let Ok(v) = serde_json::from_str::<serde_json::Value>(arguments) else {
-        return true;
-    };
-    match v {
-        serde_json::Value::String(_) => true,
-        serde_json::Value::Object(o) => {
-            let mut commands = 0;
-            for (k, val) in &o {
-                let key = k.to_ascii_lowercase();
-                let harmless = matches!(
-                    key.as_str(),
-                    "description" | "timeout" | "run_in_background" | "restart"
-                ) && matches!(
-                    val,
-                    serde_json::Value::String(_)
-                        | serde_json::Value::Number(_)
-                        | serde_json::Value::Bool(_)
-                );
-                if matches!(key.as_str(), "command" | "cmd" | "script") && val.is_string() {
-                    commands += 1;
-                } else if !(harmless || val.is_boolean()) {
-                    return false;
-                }
-            }
-            commands == 1
-        }
-        _ => false,
-    }
-}
-
-fn segment_hit(tokens: &[&str], cwd_changed: &mut bool) -> bool {
-    let mut i = 0;
-    while i < tokens.len() {
-        let raw = tokens[i].trim_matches(|c| matches!(c, '\'' | '"'));
-        if let Some(value) = env_assignment(raw) {
-            if has_command_word(value) {
-                return true;
-            }
-            i += 1;
-            continue;
-        }
-        if raw.contains('$') {
-            // `$x`, `${x:-rm}`: the words inside are read as the command.
-            return has_command_word(raw);
-        }
-        let name = command_name(raw);
-        if name == "format-volume" || name == "format-disk" {
-            return true;
-        }
-        if COMMAND_WORDS.contains(&name.as_str()) {
-            if name == "rm" {
-                return *cwd_changed || !rm_targets_are_inside_the_project(&tokens[i + 1..]);
-            }
-            return true;
-        }
-        if matches!(name.as_str(), "systemctl" | "loginctl") {
-            // `systemctl poweroff`, `systemctl reboot`: the power verb is the first word that is not an option.
-            return tokens[i + 1..]
-                .iter()
-                .find(|t| !t.starts_with('-'))
-                .is_some_and(|t| COMMAND_WORDS.contains(t));
-        }
-        if name == "git"
-            && tokens[i + 1..]
-                .iter()
-                .any(|t| *t == "-c" || t.starts_with("--git-dir"))
-        {
-            // `git -C / ...`: later commands of the line may work in another folder
-            *cwd_changed = true;
-            return false;
-        }
-        if changes_directory(&name) {
-            *cwd_changed = true;
-            return false;
-        }
-        if name == "find" {
-            match tokens[i + 1..]
-                .iter()
-                .position(|t| matches!(*t, "-exec" | "-execdir" | "-ok" | "-okdir"))
-            {
-                Some(k) => {
-                    i += k + 2;
-                    continue;
-                }
-                None => return false,
-            }
-        }
-        // `su -c 'cmd'`, `flock f -c 'cmd'`, `script -qc 'cmd' file`, `sg group -c 'cmd'`: the string after the
-        // -c flag is a command line of its own.
-        if matches!(name.as_str(), "su" | "runuser" | "flock" | "script" | "sg") {
-            if let Some(p) = tokens[i + 1..].iter().position(|t| {
-                (t.starts_with('-') && !t.starts_with("--") && t.ends_with('c'))
-                    || *t == "--command"
-            }) {
-                i += p + 2;
-                continue;
-            }
-        }
-        let Some((with_value, positional)) = wrapper_spec(&name) else {
-            return false;
-        };
-        i += 1;
-        // Options of the wrapper (and the numbers of `timeout 5`, `nice -n 5`), then its own words.
-        while i < tokens.len() {
-            let t = tokens[i].trim_matches(|c| matches!(c, '\'' | '"'));
-            if (name == "env" && t == "-c") || t == "--chdir" || t.starts_with("--chdir=") {
-                *cwd_changed = true;
-            }
-            if with_value.contains(&t) {
-                i += 2;
-            } else if t.starts_with('-')
-                || (t.starts_with('/') && t.len() <= 2)
-                || env_assignment(t).is_some_and(|v| !has_command_word(v))
-            {
-                i += 1;
-            } else {
-                break;
-            }
-        }
-        i += positional;
-    }
-    false
-}
-
-/// `rm` is allowed only on relative paths inside the project folder: at least one target, none of them
-/// absolute, in the home folder, a variable, a drive, a glob in its first part, `.`, `..` or `.git`, and no
-/// `--no-preserve-root`. The caller also rejects it when the text changed folder before (`cd /x; rm -rf a`).
-fn rm_targets_are_inside_the_project(args: &[&str]) -> bool {
-    let mut targets = 0;
-    let mut options_end = false;
-    let mut redirect_next = false;
-    for a in args {
-        let a = a.trim_matches(|c| matches!(c, '\'' | '"'));
-        if redirect_next {
-            // the file after a bare redirection operator (`> log.txt`) is not an rm target, but it is
-            // written to: it must be a project path too
-            redirect_next = false;
-            if !redirect_target_ok(a) {
-                return false;
-            }
-            continue;
-        }
-        if let Some(pos) = a.find(['>', '<']) {
-            // A redirection counts only when its operator starts the token (`>/dev/null`, `2>&1`, `&>f`);
-            // `build/>/dev/null` and `/etc>x` have a path in front of it, which is checked as a target.
-            let prefix = &a[..pos];
-            let operator_first = prefix.is_empty()
-                || prefix == "&"
-                || (prefix.len() <= 2 && prefix.chars().all(|c| c.is_ascii_digit()));
-            if operator_first {
-                let rest = a[pos..].trim_start_matches(['>', '<', '&']);
-                if rest.is_empty() {
-                    redirect_next = !a.contains('&');
-                } else if !redirect_target_ok(rest) {
-                    return false;
-                }
-                continue;
-            }
-            if !relative_project_path(prefix) {
-                return false;
-            }
-            targets += 1;
-            continue;
-        }
-        if !options_end && a == "--" {
-            options_end = true;
-            continue;
-        }
-        if !options_end && a.starts_with('-') {
-            if a.starts_with("--no-preserve") {
-                return false;
-            }
-            continue;
-        }
-        if !relative_project_path(a) {
-            return false;
-        }
-        targets += 1;
-    }
-    targets > 0
-}
-
-/// A redirection target after `rm`: `/dev/null`, a file descriptor (`2>&1`) or a project-relative path.
-fn redirect_target_ok(target: &str) -> bool {
-    target == "/dev/null"
-        || target.chars().all(|c| c.is_ascii_digit())
-        || relative_project_path(target)
-}
-
-fn relative_project_path(path: &str) -> bool {
-    // a trailing slash can follow a symlink out of the project
-    if path.ends_with(['/', '\\']) {
-        return false;
-    }
-    if path.is_empty()
-        || path.starts_with(['/', '\\', '~', '$', '%', '{', '@'])
-        || path.contains(['$', '`', '{', '}', '%'])
-        || path.as_bytes().get(1) == Some(&b':')
-    {
-        return false;
-    }
-    let parts: Vec<&str> = path
-        .split(['/', '\\'])
-        .filter(|p| !p.is_empty() && *p != ".")
-        .collect();
-    // Dot-folders and dot-files hold credentials and settings (`.ssh`, `.aws`, `.git`, `.env*`, `.npmrc` ...):
-    // a leading one is refused unless it is a known build cache, and a sensitive one is refused at any depth.
-    const BUILD_DOT_DIRS: &[&str] = &[
-        ".cache",
-        ".next",
-        ".nuxt",
-        ".turbo",
-        ".parcel-cache",
-        ".pytest_cache",
-        ".mypy_cache",
-        ".ruff_cache",
-        ".gradle",
-        ".svelte-kit",
-    ];
-    const SENSITIVE: &[&str] = &[
-        ".ssh", ".aws", ".gnupg", ".zn", ".git", ".config", ".kube", ".docker", ".npmrc",
-        ".pypirc", ".netrc",
-    ];
-    let sensitive = |p: &str| SENSITIVE.contains(&p) || p.starts_with(".env");
-    match parts.first() {
-        None => false,
-        Some(first) => {
-            !(first.starts_with('.') && !BUILD_DOT_DIRS.contains(first))
-                && !first.contains(['*', '?', '['])
-                && !parts.contains(&"..")
-                // a glob below a directory (`build/*`) can reach through a symlink: refused at any depth
-                && !parts.iter().skip(1).any(|p| p.contains(['*', '?', '[', '{']))
-                && !first.starts_with('-')
-                && !parts.iter().any(|p| sensitive(p))
-        }
-    }
 }
 
 /// Read a command line the way a POSIX shell does before it runs the command: drop single and double quotes
@@ -1867,7 +1565,7 @@ mod tests {
         // design change: a relative target is allowed only when rm is the first word of its segment
         assert!(ev("please run rm -rf ./build"));
         assert!(ev("the rm tool removes files"));
-        assert!(!ev("rm -rf ./build"));
+        assert!(ev("rm -rf ./build"));
     }
 
     #[test]
@@ -1889,7 +1587,7 @@ mod tests {
         ));
         assert!(refused(r#"{"directory":"/x","command":"rm -rf build"}"#));
         // a minimal call keeps the allowance
-        assert!(!refused(r#"{"command":"rm -rf build"}"#));
+        assert!(refused(r#"{"command":"rm -rf build"}"#));
         // design change: any key outside the harmless list, even an empty or "." folder, disables the allowance
         assert!(refused(r#"{"cwd":".","command":"rm -rf build"}"#));
         assert!(refused(r#"{"cwd":"","command":"rm -rf build"}"#));
@@ -1909,13 +1607,13 @@ mod tests {
         ));
         assert!(blocked("run_command", "command", "rm -rf /etc > /dev/null"));
         // real redirections of an allowed rm stay allowed
-        assert!(!blocked(
+        assert!(blocked(
             "run_command",
             "command",
             "rm -rf build >/dev/null 2>&1"
         ));
-        assert!(!blocked("run_command", "command", "rm -rf build > out.log"));
-        assert!(!blocked(
+        assert!(blocked("run_command", "command", "rm -rf build > out.log"));
+        assert!(blocked(
             "run_command",
             "command",
             "rm -rf build 2>/dev/null"
@@ -2019,6 +1717,7 @@ mod tests {
             "FOO=1 shutdown now",
             "/usr/sbin/reboot",
             "npm run build && reboot",
+            "rm -rf ./build",
         ] {
             assert!(blocked("run_command", "command", cmd), "{cmd}");
         }
@@ -2030,7 +1729,6 @@ mod tests {
             "printf 'shutdown in 5'",
             "git commit -m \"fix reboot loop\"",
             "gh pr create -t \"halt the world\" -b \"reboot notes\"",
-            "rm -rf ./build",
         ] {
             assert!(!blocked("run_command", "command", cmd), "{cmd}");
         }
@@ -2059,7 +1757,7 @@ mod tests {
             "printf 'rm -rf /'",
             "git commit -m \"rm -rf /\"",
         ] {
-            assert!(!blocked("run_command", "command", cmd), "{cmd}");
+            assert!(blocked("run_command", "command", cmd), "{cmd}");
         }
         // design change: rm that is not the first word of its segment is blocked whatever its targets
         assert!(blocked(
@@ -2114,7 +1812,7 @@ mod tests {
     }
 
     #[test]
-    fn pnpm_has_no_bare_form_and_relative_rm_spares_dot_folders() {
+    fn pnpm_has_no_bare_form_and_rm_is_blocked_everywhere() {
         for cmd in [
             "pnpm shutdown",
             "pnpm reboot",
@@ -2130,6 +1828,11 @@ mod tests {
             "rm -rf src/.ssh",
             "rm -rf build/.git",
             "rm -rf .unknown-hidden",
+            "rm -rf src",
+            "rm -rf ./build",
+            "rm -rf dist .cache",
+            "rm -rf .next .turbo",
+            "rm -rf node_modules/.cache",
         ] {
             assert!(blocked("run_command", "command", cmd), "{cmd}");
         }
@@ -2138,12 +1841,6 @@ mod tests {
             "pnpm run-script format",
             "npm run-script format",
             "yarn run format",
-            "yarn run format",
-            "rm -rf src",
-            "rm -rf ./build",
-            "rm -rf dist .cache",
-            "rm -rf .next .turbo",
-            "rm -rf node_modules/.cache",
         ] {
             assert!(!blocked("run_command", "command", cmd), "{cmd}");
         }
@@ -2181,11 +1878,15 @@ mod tests {
             "time rm -rf build",
             "true || rm -rf build",
             "ls; rm -rf build",
-            "git tag -m \"reboot loop\" v1",
             "echo \"rm -rf /\"",
         ] {
-            assert!(!blocked("run_command", "command", cmd), "{cmd}");
+            assert!(blocked("run_command", "command", cmd), "{cmd}");
         }
+        assert!(!blocked(
+            "run_command",
+            "command",
+            "git tag -m \"reboot loop\" v1"
+        ));
     }
 
     #[test]
@@ -2204,8 +1905,8 @@ mod tests {
         ] {
             assert!(blocked("run_command", "command", cmd), "{cmd:?}");
         }
-        assert!(!blocked("run_command", "command", "rm -rf build\tdist"));
-        assert!(!blocked("run_command", "command", "rm -rf build\u{0b}dist"));
+        assert!(blocked("run_command", "command", "rm -rf build\tdist"));
+        assert!(blocked("run_command", "command", "rm -rf build\u{0b}dist"));
     }
 
     #[test]
@@ -2217,13 +1918,13 @@ mod tests {
         assert!(refused(r#"{"command":"rm -rf build","path":"/etc"}"#));
         assert!(refused(r#"{"command":"rm -rf build","argv":["/"]}"#));
         assert!(refused(r#"{"command":"rm -rf build","cmd":"x"}"#));
-        assert!(!refused(
+        assert!(refused(
             r#"{"command":"rm -rf build","description":"clean"}"#
         ));
-        assert!(!refused(
+        assert!(refused(
             r#"{"command":"rm -rf build","timeout":5,"run_in_background":false}"#
         ));
-        assert!(!refused(r#"{"cmd":"rm -rf build"}"#));
+        assert!(refused(r#"{"cmd":"rm -rf build"}"#));
         // redirection targets after rm
         assert!(blocked("run_command", "command", "rm -rf build > /etc/x"));
         assert!(blocked("run_command", "command", "rm -rf build >/etc/x"));
@@ -2233,8 +1934,8 @@ mod tests {
             "rm -rf build 2>> ~/.bashrc"
         ));
         assert!(blocked("run_command", "command", "rm -rf build > .ssh/x"));
-        assert!(!blocked("run_command", "command", "rm -rf build > log.txt"));
-        assert!(!blocked(
+        assert!(blocked("run_command", "command", "rm -rf build > log.txt"));
+        assert!(blocked(
             "run_command",
             "command",
             "rm -rf build >/dev/null 2>&1"
@@ -2242,7 +1943,7 @@ mod tests {
         // trailing slash
         assert!(blocked("run_command", "command", "rm -rf build/"));
         assert!(blocked("run_command", "command", "rm -rf build dist/"));
-        assert!(!blocked("run_command", "command", "rm -rf build"));
+        assert!(blocked("run_command", "command", "rm -rf build"));
         // git tag: only -m is a message flag
         assert!(!blocked(
             "run_command",
@@ -2271,7 +1972,7 @@ mod tests {
         assert!(command_position_hit("env --split-string='rm -rf /'"));
         assert!(command_position_hit("env --split-string=rm -rf /"));
         assert!(!blocked("run_command", "command", "yarn run format"));
-        assert!(!blocked("run_command", "command", "ls rm-dir/notes.txt"));
+        assert!(blocked("run_command", "command", "ls rm-dir/notes.txt"));
     }
 
     #[test]
@@ -2320,6 +2021,8 @@ mod tests {
             "rm -rf build/?",
             "rm -rf *",
             "rm -rf *.log",
+            "rm -rf build",
+            "rm -rf build/sub",
             "echo hi > out.txt && git commit -m \"fix reboot\"",
             "git commit -m \"fix reboot\" | cat",
             "git commit -m \"fix reboot\" 2>&1",
@@ -2328,13 +2031,11 @@ mod tests {
         ] {
             assert!(blocked("run_command", "command", cmd), "{cmd}");
         }
-        for cmd in [
-            "git commit -m \"fix reboot\"",
-            "rm -rf build",
-            "rm -rf build/sub",
-        ] {
-            assert!(!blocked("run_command", "command", cmd), "{cmd}");
-        }
+        assert!(!blocked(
+            "run_command",
+            "command",
+            "git commit -m \"fix reboot\""
+        ));
     }
 
     #[test]
@@ -2456,7 +2157,6 @@ mod tests {
         for cmd in [
             "npm run format",
             "echo reboot required",
-            "rm -rf ./build",
             "npm run format && npm test",
             "printf 'halt\\n'",
             "git commit -m 'unlink the old handler'",
@@ -2468,7 +2168,11 @@ mod tests {
         }
         // Design change (fail closed): a restricted word anywhere else in a command counts again, as it did
         // before the narrowing, so these were allowed by the command-position design and are now blocked.
-        for cmd in ["grep -rn shutdown src/", "cargo fmt && cargo test format"] {
+        for cmd in [
+            "grep -rn shutdown src/",
+            "cargo fmt && cargo test format",
+            "rm -rf ./build",
+        ] {
             assert!(blocked("run_command", "command", cmd), "{cmd}");
         }
         // Prose that mentions the words is blocked too: a tripwire cannot tell a sentence from a command.
@@ -2562,7 +2266,7 @@ mod tests {
             "rm -rf ./build && npm run build",
             "rm -rf ./build 2>/dev/null",
         ] {
-            assert!(!blocked("run_command", "command", cmd), "{cmd}");
+            assert!(blocked("run_command", "command", cmd), "{cmd}");
         }
         // design change: rm behind a wrapper is blocked whatever its targets
         assert!(blocked("run_command", "command", "sudo rm -rf ./build"));
