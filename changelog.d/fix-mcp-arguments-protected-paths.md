@@ -1,0 +1,2 @@
+### Security
+- The hooks now refuse an MCP tool call whose arguments name the zn state folder (`~/.zn` or `ZN_HOME`), a credential file (SSH keys, cloud credentials, package registry tokens), a private key file or a Windows device path (`\\.\` and `\\?\`), whatever the tool is called. Before, only `.env` files named in MCP arguments were checked. A sentence that only mentions such a path is not refused, and a certificate or a public key file is still allowed.

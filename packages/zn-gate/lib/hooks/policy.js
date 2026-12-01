@@ -31,7 +31,7 @@ const { znCommand, cliName } = require('../zn-command');
 // Version of the policy rules (credential paths, zn home, secret commands,
 // command wrapping). Bump it when a rule changes; see CONTRIBUTING.md.
 const shellVars = require('../shell-vars');
-const POLICY_RULES_VERSION = '2026-11-30.8';
+const POLICY_RULES_VERSION = '2026-12-01.1';
 
 /* ------------------------------ paths ------------------------------ */
 
@@ -1150,6 +1150,26 @@ function writeDenial(p, opts = {}) {
   if (c && c.kind === 'zn_state') return vaultMessage(opts);
   if (c && c.kind === 'agent_config') return agentConfigDenial(p, c);
   return null;
+}
+
+/*
+ * A path named in the arguments of an MCP tool: refused when it leads to the zn state folder, a credential file, a private key file,
+ * or is a Windows device path zn cannot resolve (the \\.\ and \\?\ forms; \\?\C:\x is read as C:\x). The tool's name is not trusted,
+ * so a read and a write are judged the same. A .env file has its own check, and agent configuration is not judged here.
+ */
+const DEVICE_PREFIX_RE = /^[\\/]{2}[.?][\\/]/;
+const DEVICE_DRIVE_RE = /^[\\/]{2}\?[\\/]([A-Za-z]:[\\/].*)$/;
+function mcpPathDenial(p, opts = {}) {
+  if (typeof p !== 'string' || !p) return null;
+  let name = p.trim();
+  if (DEVICE_PREFIX_RE.test(name)) {
+    const m = DEVICE_DRIVE_RE.exec(name);
+    if (!m) return 'zn: this MCP call names a Windows device path (' + name.slice(0, 80) + '), which zn cannot check. Next step: use an ordinary file path.';
+    name = m[1];
+  }
+  const c = classifyPath(name, opts);
+  if (!c || (c.kind !== 'zn_state' && c.kind !== 'credential' && c.kind !== 'keyfile')) return null;
+  return readDenial(name, opts);
 }
 
 /* ------------------- agent memory and instruction files ------------------- */
@@ -5247,6 +5267,7 @@ function egressLabel(part, start) {
 
 module.exports = {
   POLICY_RULES_VERSION,
+  mcpPathDenial,
   WRAPPER_NAMES: new Set(Object.keys(GIT_WRAPPERS)),
   skipWrapper,
   gitStart,

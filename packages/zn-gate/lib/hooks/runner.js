@@ -1014,6 +1014,18 @@ function dotenvNamesIn(args, pathOpts) {
   return out;
 }
 
+// The paths an MCP call names, read loosely (a value that starts like a path counts under any key). An argument tree zn cannot
+// read to the end is already refused by the strict read, so only what was collected is used here.
+function pathsOfLoose(args) {
+  try {
+    const { pathsOf } = require('../agents/copilot');
+    const keyed = new Set(pathsOf(args).paths);
+    // A value under a file key is a name as it is. Under any other key it must look like a name: text with spaces that does not start
+    // like a path is a sentence that mentions one.
+    return pathsOf(args, { loose: true }).paths.filter((v) => keyed.has(v) || !/\s/.test(v) || /^(?:[~.]|[A-Za-z]:[\\/]|[\\/])/.test(v));
+  } catch (_) { return []; }
+}
+
 // The arguments of a call as an object, from the adapter or the agent's raw event (a JSON text is read as the object it holds).
 function argsObjectOf(ev) {
   const input = ev.input || {};
@@ -1236,6 +1248,12 @@ async function decidePre(ev, d, agentId, opts) {
       }
       for (const p of named.paths) {
         const deny = policy.loaderEnvWriteDenial(p, writtenTextsOf(ev, p, ev.cwd, pathOpts), pathOpts);
+        if (deny) return { decision: 'deny', message: deny };
+      }
+      // Any path the arguments name (under a file key, or a value that starts like a path under any key): the zn state folder, credential
+      // files, private keys and Windows device paths are refused, whatever the tool is called.
+      for (const p of pathsOfLoose(args)) {
+        const deny = policy.mcpPathDenial(p, pathOpts);
         if (deny) return { decision: 'deny', message: deny };
       }
       // A copy, move, rename or unknown tool that names a watched dotenv file under any key leaves a file zn cannot see: refused.
