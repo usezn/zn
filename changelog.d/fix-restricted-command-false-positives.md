@@ -1,8 +1,8 @@
 ### Fixed
-- The restricted-command rule of the gateway no longer blocks two kinds of harmless text: the words of `echo`/`printf`,
-  a commit or pull request message, and a package script name in the exact form `npm run <name>`, `npm run-script <name>`,
-  `pnpm run <name>` or `pnpm run-script <name>` (for example `echo reboot required`,
-  `git commit -m "fix reboot loop"`, `npm run format`).
+- The restricted-command rule of the gateway no longer blocks three kinds of harmless text: the words of a bare
+  `echo`/`printf` (`echo reboot required`), the message of a `git commit`/`git tag` or `gh` command
+  (`git commit -m "fix reboot loop"`), and a package script name in the exact form `npm run <name>`, `npm run-script <name>`,
+  `pnpm run <name>` or `pnpm run-script <name>` (`npm run format`).
   A restricted word (`shutdown`, `reboot`, `halt`, `poweroff`, `format`, `dd`, `chmod`, `chown`, `unlink`, `shred`, `rmdir`,
   `rm`) still counts as a whole word anywhere in a command. The exceptions are only these exact places: the text of `echo`
   and `printf`; the one value (a word or one quoted string) after `git commit -m`, `--message` or `-am` and after `git tag -m`
@@ -11,8 +11,8 @@
   `--script-shell=...`, `--prefix`, `-w` or `--`, or any extra word, removes the exemption). Bare `pnpm <word>`, `yarn`
   and `bun` (including `yarn run` and `bun run`) are not exempt, because they can run a command from PATH, a dependency bin
   or a file.
-  Every exception is switched off for the whole line when it has a redirection, pipe or `tee`, a blank other than a space or
-  a newline, cmd variable expansion, or when any part of the line runs something with its words or a script (a shell, `eval`,
+  Every exception is switched off for the whole line when it has a redirection, pipe or `tee`, a `$`, a backtick or
+  `$(`, a blank other than a space or a newline, cmd variable expansion, or an option on `echo`/`printf` (`-e`, `-n`, `-v`), or when any part of the line runs something with its words or a script (a shell, `eval`, `trap`,
   `xargs`, `$SHELL`, `sudo`, `env`, `./x.sh`, `. x.sh`, `source x.sh`, and similar). So `echo x; reboot`,
   `echo reboot > x.sh && ./x.sh`, `echo $(reboot)`, `git commit -m "fix" && reboot`, `$SHELL -c reboot`, `xargs -p reboot`
   and `env -S 'shutdown now'` stay blocked. A prose sentence that contains one of the words is blocked too.

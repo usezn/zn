@@ -171,15 +171,16 @@ fn json_string_values(arguments: &str) -> Vec<String> {
 }
 
 /// Command words that are restricted as a word of a tool name (the longer ones also as a prefix of a tool-name
-/// word, see `restricted_tool_word`). In the arguments the ordinary-English ones (`COMMAND_WORDS`) only count
-/// where a command starts, see `command_position_hit`.
+/// word, see `restricted_tool_word`). In the arguments they are blocked as a whole word anywhere, outside the
+/// text exemptions listed in `text_exemptions`.
 const RESTRICTED_WORDS: &[&str] = &[
     "rm", "format", "mkfs", "dd", "chmod", "chown", "shutdown", "reboot", "rmdir", "rmtree",
     "rmrf", "rimraf", "deltree", "unlink", "shred", "poweroff", "halt", "takeown", "diskpart",
 ];
 
-/// Restricted words that are also ordinary words (`halt`, `format`, `unlink`) or arguments of other commands
-/// (`npm run format`, `echo reboot required`): in the arguments they only count at command position.
+/// Restricted words that are also ordinary words (`halt`, `format`, `unlink`): in the arguments they are blocked
+/// as a whole word anywhere, outside the text exemptions listed in `text_exemptions` (`echo reboot required`,
+/// `npm run format`). `rm` is never exempt.
 const COMMAND_WORDS: &[&str] = &[
     "rm", "format", "dd", "chmod", "chown", "shutdown", "reboot", "rmdir", "unlink", "shred",
     "poweroff", "halt",
@@ -409,7 +410,8 @@ fn residual_text(lower: &str) -> String {
     let redirected =
         lower.contains(['>', '<', '|']) || tokens.iter().flatten().any(|t| *t == "tee");
     // Backtick, `$(`, `<(` and `>(` run the output of a command: text inside them is not just text.
-    let substitution = lower.contains(['`']) || lower.contains("$(");
+    // Any `$` (a variable or any expansion) does the same: what it expands to is not known here.
+    let substitution = lower.contains('`') || lower.contains('$');
     let on = !expands_variables
         && !substitution
         && !odd_blank
@@ -502,6 +504,10 @@ fn runs_its_arguments(tokens: &[&str]) -> bool {
         || matches!(
             name,
             "su" | "sg"
+                | "trap"
+                | "coproc"
+                | "fc"
+                | "enable"
                 | "script"
                 | "source"
                 | "env"
@@ -554,7 +560,10 @@ fn text_exemptions(tokens: &[&str], enabled: bool, redirected: bool) -> Vec<bool
         }
     };
     match name.as_str() {
-        "echo" | "printf" if !redirected => exempt[s + 1..].iter_mut().for_each(|e| *e = true),
+        // only bare `echo <words>` and `printf <words>`: an option (`-e`, `-n`, `-v`, `--`) switches the exemption off
+        "echo" | "printf" if !redirected && !tokens[s + 1..].iter().any(|t| t.starts_with('-')) => {
+            exempt[s + 1..].iter_mut().for_each(|e| *e = true)
+        }
         "git" | "gh" => {
             // `git commit -m/--message/-am` and `git tag -m` take message text; other git forms with the same
             // letters (`git log -m`, `git diff -m`) do not. `gh` takes text with --title/-t and --body/-b only.
@@ -2087,6 +2096,27 @@ mod tests {
         assert!(refused(r#"{"command":"ls","note":"echo reboot required"}"#));
         assert!(!refused(r#"{"command":"echo reboot required"}"#));
         assert!(!refused(r#"{"cmd":"npm run format"}"#));
+    }
+
+    #[test]
+    fn dollar_and_echo_options_switch_exemptions_off() {
+        for cmd in [
+            "printf -v x reboot; trap \"$x\" EXIT",
+            "printf -v x reboot",
+            "echo -e reboot",
+            "echo -n reboot",
+            "x=reboot; trap $x EXIT",
+            "trap reboot EXIT",
+            "echo $HOME; echo reboot required",
+            "coproc reboot",
+            "fc -s reboot",
+            "enable -f x reboot",
+        ] {
+            assert!(blocked("run_command", "command", cmd), "{cmd}");
+        }
+        for cmd in ["echo reboot required", "printf 'shutdown in 5'"] {
+            assert!(!blocked("run_command", "command", cmd), "{cmd}");
+        }
     }
 
     #[test]
