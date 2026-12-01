@@ -289,7 +289,17 @@ fn windows_fold_depth(s: &str, depth: u8) -> String {
     out
 }
 
+/// Limits for the `set` expansion below, so a hostile line cannot make it grow without bound.
+const MAX_SET_VARS: usize = 16;
+const MAX_SET_VALUE: usize = 256;
+const MIN_SET_OUTPUT: usize = 8192;
+/// Appended to the folded text when a limit is hit: the matcher then reads a restricted word and refuses
+/// (fail closed, like the rest of the module).
+const FOLD_OVERFLOW_MARKER: &str = " shutdown";
+
 /// `set p=shut&& set q=down&& %p%%q%`: replace `%name%` with the value of an earlier literal `set name=value`.
+/// Bounded: at most `MAX_SET_VARS` variables, `MAX_SET_VALUE` bytes per value and an output of twice the input
+/// (at least `MIN_SET_OUTPUT`). Past any limit it stops and appends `FOLD_OVERFLOW_MARKER`.
 fn expand_cmd_set_vars(s: &str) -> String {
     if !s.contains('%') {
         return s.to_string();
@@ -297,6 +307,7 @@ fn expand_cmd_set_vars(s: &str) -> String {
     let lower = s.to_ascii_lowercase();
     let bytes = lower.as_bytes();
     let mut vars: Vec<(String, String)> = Vec::new();
+    let mut overflow = false;
     let mut from = 0;
     while let Some(pos) = lower[from..].find("set ") {
         let start = from + pos;
@@ -314,30 +325,49 @@ fn expand_cmd_set_vars(s: &str) -> String {
             .chars()
             .take_while(|c| !matches!(c, '&' | '|' | '\n' | '"'))
             .collect();
+        if vars.len() >= MAX_SET_VARS || value.len() > MAX_SET_VALUE {
+            overflow = true;
+            break;
+        }
         vars.push((name.to_ascii_lowercase(), value));
     }
     if vars.is_empty() {
-        return s.to_string();
+        return if overflow {
+            format!("{s}{FOLD_OVERFLOW_MARKER}")
+        } else {
+            s.to_string()
+        };
     }
+    let cap = s.len().max(MIN_SET_OUTPUT) * 2;
     let mut out = s.to_string();
-    for (name, value) in vars {
+    'vars: for (name, value) in vars {
         let needle = format!("%{name}%");
+        // ASCII lowercasing keeps every byte offset, so one lowered copy per variable serves all matches.
+        let lowered = out.to_ascii_lowercase();
         let mut res = String::with_capacity(out.len());
-        let mut rest = out.as_str();
-        loop {
-            match rest.to_ascii_lowercase().find(&needle) {
-                Some(i) => {
-                    res.push_str(&rest[..i]);
-                    res.push_str(&value);
-                    rest = &rest[i + needle.len()..];
-                }
-                None => {
-                    res.push_str(rest);
-                    break;
-                }
+        let mut at = 0;
+        while let Some(i) = lowered[at..].find(&needle) {
+            res.push_str(&out[at..at + i]);
+            res.push_str(&value);
+            at += i + needle.len();
+            if res.len() > cap {
+                overflow = true;
+                break 'vars;
             }
         }
+        res.push_str(&out[at..]);
+        if res.len() > cap {
+            overflow = true;
+            break;
+        }
         out = res;
+    }
+    if overflow {
+        out.truncate(cap);
+        while !out.is_char_boundary(out.len()) {
+            out.pop();
+        }
+        out.push_str(FOLD_OVERFLOW_MARKER);
     }
     out
 }
@@ -392,8 +422,10 @@ fn decode_encoded_commands(s: &str) -> Vec<String> {
             });
         if let Ok(b) = bytes {
             let units: Vec<u16> = b
-                .chunks_exact(2)
-                .map(|p| u16::from_le_bytes([p[0], p[1]]))
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|p| u16::from_le_bytes(*p))
                 .collect();
             let text = String::from_utf16_lossy(&units);
             if !text.is_empty() {
@@ -724,6 +756,49 @@ fn fold_with(input: &str, space_invisible: bool) -> String {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn chained_set_expansion_is_bounded_and_fails_closed() {
+        // each variable doubles the previous one: unbounded this is 2^N times the input
+        let mut line = String::from("set v0=ab");
+        for i in 1..40 {
+            line.push_str(&format!("&& set v{i}=%v{}%%v{}%", i - 1, i - 1));
+        }
+        line.push_str(" && echo %v39%");
+        let folded = windows_fold(&line);
+        assert!(
+            folded.len() < 100_000,
+            "folded text grew to {}",
+            folded.len()
+        );
+        assert!(args_restricted(&folded));
+    }
+
+    #[test]
+    fn self_referential_set_is_bounded() {
+        let mut line = String::from("set a=%a%%a%%a%%a%");
+        for _ in 0..30 {
+            line.push_str(" %a%%a%%a%");
+        }
+        let folded = windows_fold(&line);
+        assert!(folded.len() < 100_000);
+    }
+
+    #[test]
+    fn too_many_set_variables_fail_closed() {
+        let mut line = String::new();
+        for i in 0..40 {
+            line.push_str(&format!("set x{i}=word&& "));
+        }
+        line.push_str("echo %x0%");
+        assert!(args_restricted(&windows_fold(&line)));
+    }
+
+    #[test]
+    fn long_set_value_fails_closed() {
+        let line = format!("set a={}&& echo %a%", "w".repeat(1000));
+        assert!(args_restricted(&windows_fold(&line)));
+    }
     use super::*;
     use crate::config::ManagedRulesConfig;
 
