@@ -584,7 +584,9 @@ fn text_exemptions(tokens: &[&str], enabled: bool, redirected: bool) -> Vec<bool
                 if let Some(e) = exempt.get_mut(s + 2) {
                     *e = true;
                 }
-            } else if matches!(name.as_str(), "pnpm" | "yarn") {
+            } else if name == "yarn" {
+                // bare `yarn <script>` runs package scripts and dependency bins only; bare `pnpm <word>` can
+                // fall back to a command on PATH (`pnpm shutdown`), so pnpm has no bare form
                 if let Some(e) = exempt.get_mut(s + 1) {
                     *e = true;
                 }
@@ -870,13 +872,33 @@ fn relative_project_path(path: &str) -> bool {
         .split(['/', '\\'])
         .filter(|p| !p.is_empty() && *p != ".")
         .collect();
+    // Dot-folders and dot-files hold credentials and settings (`.ssh`, `.aws`, `.git`, `.env*`, `.npmrc` ...):
+    // a leading one is refused unless it is a known build cache, and a sensitive one is refused at any depth.
+    const BUILD_DOT_DIRS: &[&str] = &[
+        ".cache",
+        ".next",
+        ".nuxt",
+        ".turbo",
+        ".parcel-cache",
+        ".pytest_cache",
+        ".mypy_cache",
+        ".ruff_cache",
+        ".gradle",
+        ".svelte-kit",
+    ];
+    const SENSITIVE: &[&str] = &[
+        ".ssh", ".aws", ".gnupg", ".zn", ".git", ".config", ".kube", ".docker", ".npmrc",
+        ".pypirc", ".netrc",
+    ];
+    let sensitive = |p: &str| SENSITIVE.contains(&p) || p.starts_with(".env");
     match parts.first() {
         None => false,
         Some(first) => {
-            *first != ".git"
+            !(first.starts_with('.') && !BUILD_DOT_DIRS.contains(first))
                 && !first.contains(['*', '?', '['])
                 && !parts.contains(&"..")
                 && !first.starts_with('-')
+                && !parts.iter().any(|p| sensitive(p))
         }
     }
 }
@@ -2028,6 +2050,42 @@ mod tests {
             r#"gh pr create --title "halt" --body x reboot"#
         ));
         assert!(command_position_hit(r#"git commit --message="x" reboot"#));
+    }
+
+    #[test]
+    fn pnpm_has_no_bare_form_and_relative_rm_spares_dot_folders() {
+        for cmd in [
+            "pnpm shutdown",
+            "pnpm reboot",
+            "pnpm exec reboot",
+            "rm -rf .ssh",
+            "rm -rf .git",
+            "rm -rf ./.aws",
+            "rm -rf src/../..",
+            "rm -rf .gnupg .zn .config .kube .docker",
+            "rm -rf .env",
+            "rm -rf .env.local",
+            "rm -f .npmrc .pypirc .netrc",
+            "rm -rf src/.ssh",
+            "rm -rf build/.git",
+            "rm -rf .unknown-hidden",
+        ] {
+            assert!(blocked("run_command", "command", cmd), "{cmd}");
+        }
+        for cmd in [
+            "pnpm run format",
+            "pnpm run-script format",
+            "npm run-script format",
+            "yarn run format",
+            "yarn format",
+            "rm -rf src",
+            "rm -rf ./build",
+            "rm -rf dist .cache",
+            "rm -rf .next .turbo",
+            "rm -rf node_modules/.cache",
+        ] {
+            assert!(!blocked("run_command", "command", cmd), "{cmd}");
+        }
     }
 
     #[test]
