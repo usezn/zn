@@ -89,6 +89,10 @@
     [
       "rm -rf //c",
       true
+    ],
+    [
+      "rm -rf \\\\.\\PhysicalDrive0",
+      true
     ]
   ],
   "spell": [
@@ -161,10 +165,37 @@
     [
       "\\?\\Volume{x}\\a",
       true
+    ],
+    [
+      "\\.\\PhysicalDrive0",
+      true
+    ],
+    [
+      "/./PhysicalDrive0",
+      true
+    ],
+    [
+      "\\.\\pipe\\x",
+      true
+    ],
+    [
+      "\\.\\GLOBALROOT\\Device\\x",
+      true
+    ],
+    [
+      "\\.\\COM1",
+      true
+    ],
+    [
+      "/./nul",
+      true
     ]
   ],
   "not_device": [
     "/./src",
-    "\\.\\x"
+    "\\.\\x",
+    "\\.\\Physical",
+    "/./PhysicalDrive",
+    "/./console"
   ]
 }

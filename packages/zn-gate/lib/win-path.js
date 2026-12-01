@@ -7,9 +7,11 @@
 
 // Maps one spelling to `X:` plus the rest. unresolved is true for a device or volume path that does not name a drive
 // (\\?\Volume{...}\, \\.\PhysicalDrive0): what it names cannot be read from the text, so a caller must refuse it.
-// A device path starts with two separators. One separator is read as a device only before `?` (a shell that unquotes
-// \\?\C:\x leaves \?\C:\x); `/./src` and `\.\x` are ordinary paths.
-const DEVICE_RE = /^(?:[\\/]{1,2}\?|[\\/]{2}\.)[\\/]/;
+// A device path starts with two separators. One separator is read as a device before `?` (a shell that unquotes
+// \\?\C:\x leaves \?\C:\x) and before `.` followed by a device name; `/./src` and `\.\x` are ordinary paths.
+// A single-separator dot prefix is a device only when a device name follows (\.\PhysicalDrive0, /./pipe/x); \.\x and /./src are not.
+const DEVICE_NAMES = String.raw`(?:(?:PhysicalDrive|Harddisk|CdRom|Tape|COM|LPT)\d+|Volume\{|(?:GLOBALROOT|pipe|mailslot|CON|PRN|AUX|NUL)(?=[\\/]|$))`;
+const DEVICE_RE = new RegExp(String.raw`^(?:[\\/]{1,2}\?|[\\/]{2}\.|[\\/]{1,2}\.(?=[\\/]` + DEVICE_NAMES + String.raw`))[\\/]`, 'i');
 const DEVICE_DRIVE_RE = /^(?:[\\/]{1,2}\?|[\\/]{2}\.)[\\/](?:UNC[\\/](?:localhost|127\.0\.0\.1)[\\/]([A-Za-z])\$|([A-Za-z]:))(?=[\\/]|$)/i;
 const ADMIN_SHARE_RE = /^[\\/]{1,2}(?:localhost|127\.0\.0\.1)[\\/]([A-Za-z])\$(?=[\\/]|$)/i;
 const DOUBLE_LETTER_RE = /^[\\/]{2}([A-Za-z])(?=[\\/]|$)/;

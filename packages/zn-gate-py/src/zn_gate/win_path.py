@@ -10,9 +10,11 @@ from __future__ import annotations
 import re
 from typing import List, Tuple
 
-# A device path starts with two separators. One separator is read as a device only before `?` (a shell that unquotes
-# \\?\C:\x leaves \?\C:\x); `/./src` and `\.\x` are ordinary paths.
-_DEVICE_RE = re.compile(r"^(?:[\\/]{1,2}\?|[\\/]{2}\.)[\\/]")
+# A device path starts with two separators. One separator is read as a device before `?` (a shell that unquotes
+# \\?\C:\x leaves \?\C:\x) and before `.` followed by a device name; `/./src` and `\.\x` are ordinary paths.
+_DEV_NAMES = r"(?:(?:PhysicalDrive|Harddisk|CdRom|Tape|COM|LPT)\d+|Volume\{|(?:GLOBALROOT|pipe|mailslot|CON|PRN|AUX|NUL)(?=[\\/]|$))"
+_DEV_PREFIX = r"(?:[\\/]{1,2}\?|[\\/]{2}\.|[\\/]{1,2}\.(?=[\\/]" + _DEV_NAMES + r"))[\\/]"
+_DEVICE_RE = re.compile("^" + _DEV_PREFIX, re.IGNORECASE)
 _DEVICE_DRIVE_RE = re.compile(
     r"^(?:[\\/]{1,2}\?|[\\/]{2}\.)[\\/](?:UNC[\\/](?:localhost|127\.0\.0\.1)[\\/]([A-Za-z])\$|([A-Za-z]:))(?=[\\/]|$)",
     re.IGNORECASE,
@@ -114,7 +116,7 @@ _TEXT_REPEATED_SEP_RE = re.compile(r"[\\/]{2,}")
 _TEXT_TRAILING_DOT_ZN_RE = re.compile(r"(?<=[\\/])\.zn\.+(?=[\\/]|$|[\s\"'`])", re.IGNORECASE)
 
 
-_TEXT_DEVICE_START_RE = re.compile(r"(?<![^\s\"'`=(\[@,])(?:[\\/]{1,2}\?|[\\/]{2}\.)[\\/][^\s\"'`]*")
+_TEXT_DEVICE_START_RE = re.compile(r"(?<![^\s\"'`=(\[@,])" + _DEV_PREFIX + r"[^\s\"'`]*", re.IGNORECASE)
 
 
 def has_unresolved_device_path(text: str) -> bool:

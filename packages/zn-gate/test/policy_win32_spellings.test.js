@@ -247,3 +247,12 @@ test('device paths need exactly two leading separators, shared with Python', () 
   for (const [input, unresolved] of PARITY.device) assert.equal(normalizeWin32Spelling(input).unresolved, unresolved, input);
   for (const input of PARITY.not_device) assert.deepEqual(normalizeWin32Spelling(input), { text: input, unresolved: false }, input);
 });
+
+test('a shell word for a raw device is refused, also after the shell turns \\ into \ (win32)', () => {
+  asWindows(() => {
+    for (const cmd of ['cat \\\\.\\PhysicalDrive0', 'cat //./PhysicalDrive0', 'cat \\\\.\\pipe\\x', 'rm -rf \\\\.\\PhysicalDrive0']) {
+      assert.ok(policy.bashDenial(cmd, O), 'allowed: ' + cmd);
+    }
+    assert.equal(policy.bashDenial('cat \\\\.\\x', O), null);
+  });
+});

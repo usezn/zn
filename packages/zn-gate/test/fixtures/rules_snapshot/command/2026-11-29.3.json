@@ -9,6 +9,6 @@
   ],
   "sha256": {
     "lib/destructive.js": "d28d71598db7ed916ed8267c96942c30143c1859b0389012a0456f8923a0ff45",
-    "lib/win-path.js": "d343193db96b3753e9b79b652218c713a5cb9b1631bfd97502f1f6b1278de604"
+    "lib/win-path.js": "c754cab2b1dba312802a480a0f3b5ffc1170b043b4421c2b9fb4023b4f5c678a"
   }
 }

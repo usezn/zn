@@ -249,3 +249,10 @@ def test_device_paths_need_exactly_two_leading_separators(text, unresolved):
 @pytest.mark.parametrize("text", _PARITY["not_device"])
 def test_one_leading_separator_is_an_ordinary_path(text):
     assert normalize_win32_spelling(text) == (text, False)
+
+
+def test_shell_words_for_raw_devices_are_refused():
+    assert blocked("cat \\\\.\\PhysicalDrive0")
+    assert blocked("cat \\.\\PhysicalDrive0")
+    assert blocked("cat //./PhysicalDrive0")
+    assert rm_blocked("rm -rf \\.\\PhysicalDrive0")
