@@ -15,17 +15,22 @@ const DOUBLE_LETTER_RE = /^[\\/]{2}([A-Za-z])(?=[\\/]|$)/;
 const MOUNT_RE = /^[\\/](?:cygdrive|mnt)[\\/]([A-Za-z])(?=[\\/]|$)/i;
 const MSYS_RE = /^[\\/]([A-Za-z])(?=[\\/]|$)/;
 
+// A bare drive (/c, //c, \\localhost\c$) names the drive root, not the current folder of that drive: `X:` becomes `X:/`.
+function withRoot(drive, rest) {
+  return { text: drive + (rest === '' ? '/' : rest), unresolved: false };
+}
+
 function normalizeWin32Spelling(text) {
   if (typeof text !== 'string' || !text) return { text, unresolved: false };
   if (DEVICE_RE.test(text)) {
     const m = DEVICE_DRIVE_RE.exec(text);
     if (!m) return { text, unresolved: true };
     const letter = m[1] ? m[1] + ':' : m[2];
-    return { text: letter + text.slice(m[0].length), unresolved: false };
+    return withRoot(letter, text.slice(m[0].length));
   }
   for (const re of [ADMIN_SHARE_RE, DOUBLE_LETTER_RE, MOUNT_RE, MSYS_RE]) {
     const m = re.exec(text);
-    if (m) return { text: m[1] + ':' + text.slice(m[0].length), unresolved: false };
+    if (m) return withRoot(m[1] + ':', text.slice(m[0].length));
   }
   return { text, unresolved: false };
 }

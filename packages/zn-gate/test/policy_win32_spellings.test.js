@@ -227,3 +227,16 @@ test('rm gives the shared verdicts on the same words (win32)', () => {
     for (const [cmd, block] of PARITY.rm) assert.equal(destructive.checkCommand(cmd).verdict === 'block', block, cmd);
   });
 });
+
+test('a bare Git Bash drive maps to the drive root, shared with Python', () => {
+  for (const [input, want] of PARITY.spell) assert.equal(normalizeWin32Spelling(input).text, want, input);
+});
+
+test('cd to a bare drive root, then a write to a relative zn state or .env path, is refused (win32)', () => {
+  asWindows(() => {
+    for (const root of ['/c', '//c', '/c/', '/mnt/c']) {
+      assert.ok(policy.bashDenial('cd ' + root + ' && echo x > Users/x/.zn/config.json', O), 'zn state allowed after cd ' + root);
+      assert.ok(policy.bashDenial('cd ' + root + ' && echo x > x/.env', O), 'dotenv allowed after cd ' + root);
+    }
+  });
+});

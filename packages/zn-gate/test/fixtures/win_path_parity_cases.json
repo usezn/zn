@@ -81,6 +81,64 @@
     [
       "rm -rf ab::$DATA",
       false
+    ],
+    [
+      "rm -rf /c",
+      true
+    ],
+    [
+      "rm -rf //c",
+      true
+    ]
+  ],
+  "spell": [
+    [
+      "/c",
+      "c:/"
+    ],
+    [
+      "//c",
+      "c:/"
+    ],
+    [
+      "/c/",
+      "c:/"
+    ],
+    [
+      "/C/Users/x",
+      "C:/Users/x"
+    ],
+    [
+      "//c/Users/x",
+      "c:/Users/x"
+    ],
+    [
+      "/mnt/c",
+      "c:/"
+    ],
+    [
+      "/cygdrive/c",
+      "c:/"
+    ],
+    [
+      "\\\\?\\C:",
+      "C:/"
+    ],
+    [
+      "\\\\localhost\\c$",
+      "c:/"
+    ],
+    [
+      "C:\\Users\\x",
+      "C:\\Users\\x"
+    ],
+    [
+      "c:",
+      "c:"
+    ],
+    [
+      "proj/c",
+      "proj/c"
     ]
   ]
 }

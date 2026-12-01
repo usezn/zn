@@ -226,3 +226,16 @@ def test_drop_streams_and_dots_gives_the_shared_table_of_answers(text, want):
 @pytest.mark.parametrize("cmd,block", _PARITY["rm"])
 def test_rm_gives_the_shared_verdicts_on_the_same_words(cmd, block):
     assert rm_blocked(cmd) is block, cmd
+
+
+@pytest.mark.parametrize("text,want", _PARITY["spell"])
+def test_bare_drive_maps_to_the_drive_root_as_in_the_shared_table(text, want):
+    assert normalize_win32_spelling(text) == (want, False)
+
+
+def test_scan_target_and_rm_treat_a_bare_drive_as_the_root():
+    from zn_gate.cli import scan_target_text
+
+    assert scan_target_text("/c") == "c:/"
+    assert scan_target_text("//c") == "c:/"
+    assert _dangerous_path("/c") == "root"

@@ -32,11 +32,12 @@ def normalize_win32_spelling(text: str) -> Tuple[str, bool]:
         if not m:
             return text, True
         letter = (m.group(1) + ":") if m.group(1) else m.group(2)
-        return letter + text[m.end():], False
+        return letter + (text[m.end():] or "/"), False
     for pattern in (_ADMIN_SHARE_RE, _DOUBLE_LETTER_RE, _MOUNT_RE, _MSYS_RE):
         m = pattern.match(text)
         if m:
-            return m.group(1) + ":" + text[m.end():], False
+            # A bare drive (/c, //c, \\localhost\c$) names the drive root, not the current folder of that drive.
+            return m.group(1) + ":" + (text[m.end():] or "/"), False
     return text, False
 
 

@@ -62,22 +62,50 @@ test('a layer with no entries is invalid', () => {
   assert.deepEqual(codes([], entry('2026-11-11.2', 'h1')), ['invalid']);
 });
 
-test('the generator writes the first entry of a layer that has no fixture yet', () => {
-  const fs = require('node:fs');
-  const os = require('node:os');
-  const path = require('node:path');
-  const { spawnSync } = require('node:child_process');
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zn-snap-'));
+const fsx = require('node:fs');
+const osx = require('node:os');
+const pathx = require('node:path');
+const { spawnSync } = require('node:child_process');
+const GENERATOR = pathx.join(__dirname, '..', 'scripts', 'update-rules-snapshot.js');
+
+// Copies the committed fixtures except `skip`, runs the generator on the copy with `args`, returns { r, dir }.
+function runGenerator(skip, args) {
+  const dir = fsx.mkdtempSync(pathx.join(osx.tmpdir(), 'zn-snap-'));
+  for (const name of Object.keys(LAYERS)) {
+    if (skip.includes(name)) continue;
+    fsx.cpSync(pathx.join(SNAPSHOT_DIR, name), pathx.join(dir, name), { recursive: true });
+  }
+  const r = spawnSync(process.execPath, [GENERATOR, '--dir', dir, ...args], { encoding: 'utf8' });
+  return { r, dir };
+}
+
+test('the generator writes the first entry of a layer named with --new-layer', () => {
+  const { r, dir } = runGenerator(['command'], ['--new-layer', 'command']);
   try {
-    // Only the rules layer has entries; the other layers are new.
-    fs.cpSync(path.join(SNAPSHOT_DIR, 'rules'), path.join(dir, 'rules'), { recursive: true });
-    const script = path.join(__dirname, '..', 'scripts', 'update-rules-snapshot.js');
-    const r = spawnSync(process.execPath, [script], { env: { ...process.env, ZN_RULES_SNAPSHOT_DIR: dir }, encoding: 'utf8' });
     assert.equal(r.status, 0, r.stderr);
-    for (const name of Object.keys(LAYERS)) {
-      assert.ok(fs.readdirSync(path.join(dir, name)).some((f) => f.endsWith('.json')), 'no entry written for ' + name);
-    }
+    assert.ok(fsx.readdirSync(pathx.join(dir, 'command')).some((f) => f.endsWith('.json')));
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    fsx.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('the generator refuses an existing layer whose fixtures are gone', () => {
+  for (const args of [[], ['--new-layer', 'command']]) {
+    const { r, dir } = runGenerator(['policy'], args);
+    try {
+      assert.notEqual(r.status, 0, 'the generator accepted a missing policy folder');
+      assert.equal(fsx.existsSync(pathx.join(dir, 'policy')), false, 'it wrote a policy entry anyway');
+    } finally {
+      fsx.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+test('the generator is told about a new layer explicitly: without the flag a missing layer fails', () => {
+  const { r, dir } = runGenerator(['command'], []);
+  try {
+    assert.notEqual(r.status, 0);
+  } finally {
+    fsx.rmSync(dir, { recursive: true, force: true });
   }
 });

@@ -19,15 +19,21 @@ const {
   SNAPSHOT_DIR,
 } = require('../test/helpers/rules_snapshot');
 
-const force = process.argv.includes('--force');
-const previous = readSnapshot();
+const argv = process.argv.slice(2);
+const force = argv.includes('--force');
+// --new-layer <name> (repeatable): that layer is new, so having no entry yet is not an error. An existing layer with no fixtures stays one.
+const newLayers = new Set(argv.flatMap((a, i) => (a === '--new-layer' && argv[i + 1] ? [argv[i + 1]] : [])));
+// --dir <folder>: another fixture folder (used by the generator's own test).
+const dirAt = argv.indexOf('--dir');
+const dir = dirAt >= 0 && argv[dirAt + 1] ? path.resolve(argv[dirAt + 1]) : SNAPSHOT_DIR;
+const previous = readSnapshot(dir);
 const next = computeSnapshot();
 
 if (previous) {
   const blocking = [];
   for (const name of Object.keys(LAYERS)) {
-    // A layer that is new has no entry yet: its first entry is written below.
-    if (!(previous.layers[name] || []).length) continue;
+    // A layer named with --new-layer has no entry yet: its first entry is written below.
+    if (newLayers.has(name) && !(previous.layers[name] || []).length) continue;
     for (const p of compareLayer(name, previous.layers[name], next.layers[name])) {
       if (BLOCKING_CODES.includes(p.code)) blocking.push(p.message);
     }
@@ -47,7 +53,7 @@ if (previous) {
   }
 }
 
-writeSnapshot(next);
+writeSnapshot(next, dir);
 const summary = Object.entries(next.layers).map(([name, l]) => `${name} ${l.version} (${l.ids.length} ids)`).join(', ');
-console.log(`wrote ${path.relative(process.cwd(), SNAPSHOT_DIR) || SNAPSHOT_DIR}`);
+console.log(`wrote ${path.relative(process.cwd(), dir) || dir}`);
 console.log(summary);
