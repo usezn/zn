@@ -101,7 +101,10 @@ function isHookDropVar(name) {
  * answer, as for a preloaded library. dash and other shells import no functions and ignore these variables.
  */
 const SH_SHELL_GUARD = 'ZN_SHX=; case ${BASH_VERSION-} in ?*) case :${SHELLOPTS-}: in *:xtrace:*|*:verbose:*) ZN_SHX=1 ;; esac; ' +
-  'unset -f compgen; set +xv; set -f; for ZN_V in $(compgen -A function); do unset -f "$ZN_V"; done; set +f; export -n SHELLOPTS BASHOPTS; unset ZN_V ;; esac';
+  'ZN_PX=; case :${SHELLOPTS-}: in *:posix:*) ZN_PX=1 ;; esac; unset -f compgen; set +xv; set -f; ' +
+  'for ZN_V in $(compgen -A function); do unset -f "$ZN_V" 2>/dev/null; done; ' +
+  'set +o posix; for ZN_V in $(compgen -A function); do unset -f "$ZN_V"; done; case $ZN_PX in 1) set -o posix ;; esac; ' +
+  'set +f; export -n SHELLOPTS BASHOPTS; unset ZN_V ZN_PX ;; esac';
 
 /** The line of the sh launcher that unsets the variables of HOOK_NAMES and GIT_NAMES (SHELLOPTS and BASHOPTS are left to SH_SHELL_GUARD). */
 function shHookUnsetLine() {
