@@ -51,6 +51,24 @@ function run(f, extra) {
 
 const marked = (f) => (fs.existsSync(f.mark) ? fs.readFileSync(f.mark, 'utf8') : '');
 
+test('Windows launcher: the PowerShell command removes every Node.js and OpenSSL variable the sh launchers remove, and still fits the command line', () => {
+  const must = ['NODE_OPTIONS', 'NODE_PATH', 'OPENSSL_CONF', 'OPENSSL_MODULES', 'NODE_COMPILE_CACHE', 'NODE_ICU_DATA',
+    'NODE_REDIRECT_WARNINGS', 'NODE_PRESERVE_SYMLINKS', 'NODE_PRESERVE_SYMLINKS_MAIN'];
+  // Every NODE_* and OPENSSL_* name of the POSIX lists is on the Windows list, except the three that do nothing there.
+  const posix = [...loaderEnv.LOADER_NAMES, ...loaderEnv.HOOK_NAMES].filter((n) => /^(NODE|OPENSSL)_/.test(n));
+  for (const n of posix) assert.ok(loaderEnv.WINDOWS_NAMES.includes(n) || loaderEnv.WINDOWS_INERT_NAMES.includes(n), n + ' is removed on POSIX but not on Windows');
+  assert.deepEqual(loaderEnv.WINDOWS_INERT_NAMES.filter((n) => loaderEnv.WINDOWS_NAMES.includes(n)), []);
+  for (const n of must) assert.ok(loaderEnv.WINDOWS_NAMES.includes(n), n);
+  const dir = path.join(__dirname, 'does-not-exist');
+  for (const [agent, event, opts] of AGENTS) {
+    const s = launcher.windowsScript(agent, event, '/example/node', path.join(dir, 'runner.js'), opts);
+    assert.ok(s.includes(loaderEnv.psScrub()), agent + ': the scrub is in the script');
+    for (const n of must) assert.ok(s.includes("'" + n + "'"), agent + ': ' + n);
+    const len = launcher.windowsScriptCommand(s).length;
+    assert.ok(len < 8191, agent + ': ' + len);
+  }
+});
+
 test('bash as sh: exported functions never replace a command of the launcher, and the hook still answers', { skip: bashSkip }, (t) => {
   for (const name of ['kill', 'umask', 'printf', '[', 'test', 'read', 'wait', 'command', 'compgen', 'cat', 'mktemp']) {
     const f = fixture(t);
@@ -136,7 +154,7 @@ test('Windows launcher: checks the SHA-256 of the runner recorded at install tim
     assert.match(s, /\[Security\.Cryptography\.SHA256\]::Create\(\)\.ComputeHash\(\[IO\.File\]::ReadAllBytes\(\$zj\)\)/, agent);
     assert.ok(s.includes('[System.IO.File]::Exists($zj) -and (zh)) { $zt=1; '), agent + ': the runner runs only when zh holds');
     assert.ok(!s.includes("'zn.cmd'") && !s.includes('function zf(') && !/\bzf '/.test(s), agent + ': nothing is looked up on the PATH');
-    assert.ok(s.indexOf(loaderEnv.psScrub()) > 0 && loaderEnv.psScrub().includes('$env:NODE_COMPILE_CACHE=$null; '), agent + ': the compile cache variable is removed');
+    assert.ok(s.indexOf(loaderEnv.psScrub()) > 0 && loaderEnv.psScrub().includes("'NODE_COMPILE_CACHE'"), agent + ': the compile cache variable is removed');
     // zn-gate check reads the paths and the recorded SHA-256 back.
     const r = parseCommand(launcher.windowsScriptCommand(s), agent);
     assert.ok(r && r.winScript && r.node === N, agent + ': ' + JSON.stringify(r && { node: r.node, runner: r.runner }));

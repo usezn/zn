@@ -46,6 +46,6 @@
     "lib/shell-quote.js": "91cf4832cf68d4a367854f0c6e982c349afad2934e634f743d33aaf7c71c7471",
     "lib/destructive.js": "68ea822662029015c666242a2a7f247b829127ab751e3a40327fa7716501c18e",
     "lib/shell-vars.js": "47e859639e910b2d1919a29eedac06b5da6c731426ee1aa87c05d2469b7c6492",
-    "lib/loader-env.js": "de0206e79d1eef10a638cfbecc79ea875245bb0cc2f2c341ca0077baa9466ecf"
+    "lib/loader-env.js": "56a379d9adce51ebc591ca56ca492a3b1f2563e44e5377441e5b3a1a5ab3bdc7"
   }
 }

@@ -153,9 +153,15 @@ function shScrubLines(opts = {}) {
 // settings (LD_*, DYLD_*, GCONV_PATH ...) do not exist there; NODE_REPL_EXTERNAL_MODULE acts only when Node.js starts a
 // REPL, and NODE_V8_COVERAGE only names where coverage files go. NODE_COMPILE_CACHE names a folder whose compiled code Node.js runs
 // in place of the checked source (NODE_COMPILE_CACHE_PORTABLE does nothing without it). The Windows launcher is one command line of at
-// most 8191 characters, so it carries only these.
-const WINDOWS_NAMES = ['NODE_OPTIONS', 'NODE_PATH', 'OPENSSL_CONF', 'NODE_COMPILE_CACHE'];
-if (!WINDOWS_NAMES.every((n) => LOADER_NAMES.includes(n))) throw new Error('zn: the Windows loader names must come from the list');
+// most 8191 characters (the install tests keep a long-path launcher under 7600), so it carries only the Node.js and OpenSSL names.
+// NODE_ENV_NAMES is every NODE_* and OPENSSL_* name that the POSIX scrub removes (LOADER_NAMES) or the launchers drop (HOOK_NAMES:
+// NODE_ICU_DATA, NODE_REDIRECT_WARNINGS, NODE_PRESERVE_SYMLINKS(_MAIN)), taken from those lists. The Windows command carries all of
+// them but WINDOWS_INERT_NAMES: NODE_REPL_EXTERNAL_MODULE acts only when Node.js starts a REPL, NODE_V8_COVERAGE only names where
+// coverage files go, and NODE_COMPILE_CACHE_PORTABLE does nothing without NODE_COMPILE_CACHE, which is removed. Without those
+// three the command stays under the limit; the ZCode script has no such limit and removes all of NODE_ENV_NAMES.
+const NODE_ENV_NAMES = [...new Set([...LOADER_NAMES, ...HOOK_NAMES].filter((n) => /^(NODE|OPENSSL)_/.test(n)))];
+const WINDOWS_INERT_NAMES = ['NODE_REPL_EXTERNAL_MODULE', 'NODE_V8_COVERAGE', 'NODE_COMPILE_CACHE_PORTABLE'];
+const WINDOWS_NAMES = NODE_ENV_NAMES.filter((n) => !WINDOWS_INERT_NAMES.includes(n));
 
 /**
  * PowerShell that removes the loader variables from the process environment before Node.js starts (the children inherit
@@ -163,7 +169,8 @@ if (!WINDOWS_NAMES.every((n) => LOADER_NAMES.includes(n))) throw new Error('zn: 
  * Windows names ignore case, so this also removes node_options.
  */
 function psScrub() {
-  return WINDOWS_NAMES.map((n) => '$env:' + n + '=$null; ').join('');
+  // One loop over the names, not one assignment per name: the command is encoded (UTF-16, base64) and every character counts.
+  return 'foreach ($zv in ' + WINDOWS_NAMES.map((n) => "'" + n + "'").join(',') + ') { [Environment]::SetEnvironmentVariable($zv,$null) } ';
 }
 
 /**
@@ -612,4 +619,4 @@ function isProfilerOn(key, value) {
   return WINDOWS_PROFILER_SWITCHES.includes(String(key).toUpperCase()) && String(value).trim() === '1';
 }
 
-module.exports = { WINDOWS_PROFILER_SWITCHES, WINDOWS_PROFILER_NAMES, isProfilerOn, psProfilerOn, isHookStopVar, hookStopAssignedIn, preloadAssignedIn, obscureLoaderKeyIn,preloadNamedIn, loaderNameMentionedIn, shellDotenvWrite, OPAQUE_WRITE, PRELOAD_WRITE_NAMES, SH_UNSET_NAMES, LOADER_LIBPATH, LOADER_PRELOAD, LOADER_PREFIXES, LOADER_NAMES, WINDOWS_NAMES, LOADER_SOURCE, LOADER_VAR, isLoaderVar, loaderVarsIn, withoutLoaderVars, shScrubLines, psScrub, HOOK_PREFIXES, HOOK_NAMES, GIT_NAMES, isHookDropVar, SH_SHELL_GUARD, shHookUnsetLine };
+module.exports = { WINDOWS_PROFILER_SWITCHES, WINDOWS_PROFILER_NAMES, isProfilerOn, psProfilerOn, isHookStopVar, hookStopAssignedIn, preloadAssignedIn, obscureLoaderKeyIn,preloadNamedIn, loaderNameMentionedIn, shellDotenvWrite, OPAQUE_WRITE, PRELOAD_WRITE_NAMES, SH_UNSET_NAMES, LOADER_LIBPATH, LOADER_PRELOAD, LOADER_PREFIXES, LOADER_NAMES, WINDOWS_NAMES, NODE_ENV_NAMES, WINDOWS_INERT_NAMES, LOADER_SOURCE, LOADER_VAR, isLoaderVar, loaderVarsIn, withoutLoaderVars, shScrubLines, psScrub, HOOK_PREFIXES, HOOK_NAMES, GIT_NAMES, isHookDropVar, SH_SHELL_GUARD, shHookUnsetLine };

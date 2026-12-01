@@ -1,6 +1,6 @@
 {
   "version_const": "AUDIT_RULES_VERSION",
-  "version": "2026-12-01.2",
+  "version": "2026-12-01.3",
   "ids": [
     "ZNA001",
     "ZNA002",
@@ -52,8 +52,8 @@
     "patterns.weakening"
   ],
   "sha256": {
-    "lib/audit/rules.js": "55d2e79eb33f05ca64ea25840f412814961fb38f84780eafd4d686fadf0c1160",
+    "lib/audit/rules.js": "f1efb54dfb24ef03146123d4fd8ffe0c6c38e8c520c42b55be5596fd47b754aa",
     "lib/audit/patterns.js": "e71d7175a28593300422431ad61f4ca7b3b676b146d3d13d9358d6d1b264c9d1",
-    "lib/loader-env.js": "de0206e79d1eef10a638cfbecc79ea875245bb0cc2f2c341ca0077baa9466ecf"
+    "lib/loader-env.js": "56a379d9adce51ebc591ca56ca492a3b1f2563e44e5377441e5b3a1a5ab3bdc7"
   }
 }

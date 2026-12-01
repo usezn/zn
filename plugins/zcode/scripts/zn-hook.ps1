@@ -134,7 +134,7 @@ function New-Info([string]$file, [string]$arguments, [bool]$electron) {
   # Variables that make Node.js load code of the caller's choosing (NODE_OPTIONS=--require or --import, NODE_PATH, an OpenSSL
   # engine named by OPENSSL_CONF) are removed from what the Node.js gets: a project can set the environment of the agent.
   # Names ignore case on Windows. NODE_EXTRA_CA_CERTS and the proxy settings stay.
-  foreach ($n in @('NODE_OPTIONS', 'NODE_PATH', 'OPENSSL_CONF', 'NODE_COMPILE_CACHE')) { [void]$i.EnvironmentVariables.Remove($n) }
+  foreach ($n in @('OPENSSL_CONF', 'NODE_OPTIONS', 'NODE_PATH', 'NODE_REPL_EXTERNAL_MODULE', 'NODE_V8_COVERAGE', 'NODE_COMPILE_CACHE', 'NODE_COMPILE_CACHE_PORTABLE', 'OPENSSL_MODULES', 'NODE_ICU_DATA', 'NODE_REDIRECT_WARNINGS', 'NODE_PRESERVE_SYMLINKS', 'NODE_PRESERVE_SYMLINKS_MAIN')) { [void]$i.EnvironmentVariables.Remove($n) }
   return $i
 }
 

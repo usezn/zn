@@ -10,4 +10,6 @@
   `zn.cmd` found on the PATH: when the recorded Node.js or hook file is gone or changed, the call is blocked until
   `zn hooks install` runs again.
 - The hook and the git commands it runs no longer receive `GIT_*`, `NODE_ICU_DATA`, `NODE_REDIRECT_WARNINGS`,
-  `NODE_PRESERVE_SYMLINKS` or `OPENSSL_MODULES` from the environment of the agent.
+  `NODE_PRESERVE_SYMLINKS` or `OPENSSL_MODULES` from the environment of the agent. The Windows PowerShell launcher
+  removes the same Node.js and OpenSSL variables as the sh launchers (`NODE_OPTIONS`, `NODE_PATH`, `OPENSSL_CONF`, `OPENSSL_MODULES`,
+  `NODE_COMPILE_CACHE(_PORTABLE)`, `NODE_ICU_DATA`, `NODE_REDIRECT_WARNINGS`, `NODE_PRESERVE_SYMLINKS(_MAIN)` and the others on the list).
