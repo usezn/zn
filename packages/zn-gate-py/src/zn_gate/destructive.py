@@ -30,8 +30,9 @@ import threading
 from typing import Any, Dict, FrozenSet, List, NamedTuple, Optional, Pattern, Tuple
 
 from .rules import Assessment
+from .win_path import drop_streams_and_dots, normalize_win32_spelling
 
-COMMAND_RULES_VERSION = "2026-11-30.10"
+COMMAND_RULES_VERSION = "2026-12-01.1"
 
 _REASONS = {
     "rm_root_home": "it deletes the home folder, the filesystem root or a system folder, recursively",
@@ -1209,6 +1210,13 @@ def _resolve_dots(t: str, depth: int = 2) -> str:
 
 
 def _dangerous_path(word: str) -> str:
+    # MSYS, Cygwin, WSL, extended-length and admin-share spellings name the drive path; a device path that names no
+    # drive could be any volume's root, so it counts as the root (fail closed). Same as the Node gate.
+    if (_PLATFORM or sys.platform) == "win32":
+        spelled, unresolved = normalize_win32_spelling(str(word))
+        if unresolved:
+            return "root"
+        word = drop_streams_and_dots(spelled)
     return _dangerous_path_at(word, 2) or _dangerous_path_at(word, 1)
 
 
