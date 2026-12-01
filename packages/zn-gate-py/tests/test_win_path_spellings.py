@@ -258,7 +258,7 @@ def test_shell_words_for_raw_devices_are_refused():
     assert rm_blocked("rm -rf \\.\\PhysicalDrive0")
 
 
-@pytest.mark.parametrize("word", ["$env:USERPROFILE", "$env:USERPROFILE\Documents", "$env:HOME"])
+@pytest.mark.parametrize("word", ["$env:USERPROFILE", r"$env:USERPROFILE\Documents", "$env:HOME"])
 def test_powershell_variable_keeps_its_colon(word):
     assert drop_streams_and_dots(word) == word
 
