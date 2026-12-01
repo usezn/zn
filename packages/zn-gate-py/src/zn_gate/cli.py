@@ -27,6 +27,7 @@ from .node_tools import node_available
 from .evidence import verify_evidence_ledger, get_evidence_stats, export_evidence_ledger, recovery_hint, EVIDENCE_FILE
 from .evidence_timesketch import manifest_text, sha256_file
 from .evidence_pack import PackReadError, check_evidence_pack, pack_target_problem, validate_pack_options, write_evidence_pack
+from .win_path import normalize_win32_spelling
 
 
 # The cloud client loads urllib, http.client and ssl. These wrappers import it
@@ -40,6 +41,11 @@ def analyze(*args: Any, **kwargs: Any) -> Any:
 def is_cloud_enabled(*args: Any, **kwargs: Any) -> Any:
     from .client import is_cloud_enabled as _is_cloud_enabled
     return _is_cloud_enabled(*args, **kwargs)
+
+
+def _local_only_env() -> bool:
+    from .client import local_only_env
+    return local_only_env()
 
 
 def resolve_endpoint(*args: Any, **kwargs: Any) -> Any:
@@ -69,6 +75,9 @@ _KEY_FILE_NAMES = {"id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "id_ecdsa_sk", 
 # Files of this size or larger are not scanned, and neither are .key files
 # with a NUL byte near the start (a Keynote document, not a key).
 _MAX_SCAN_BYTES = 2 * 1024 * 1024
+# The line pass of one file stops after this many seconds: a file of a million short lines would otherwise take
+# minutes. What was not read is reported as a finding (type "limit"), never skipped silently.
+_SCAN_FILE_SECONDS = 10.0
 _BINARY_SNIFF = 8192
 # A home MCP config this large (~/.claude.json grows with history) gets only the MCP credential check, not the other rules.
 _MAX_HOME_MCP_BYTES = 64 * 1024 * 1024
@@ -380,7 +389,13 @@ def _scan_file(file_path: Path, shown: Optional[str] = None, mcp_only: bool = Fa
                 break
         key_lines.update(range(i, last + 1))
         blocks.append(("secret:private_key", i, last, h.group(0)[:100], _TRUNCATED_KEY_REASON))
+    scan_deadline = time.monotonic() + _SCAN_FILE_SECONDS
+    stopped_at = 0
     for i, line in enumerate(lines, 1):
+        # Checked before the blank-line skip: blank lines must not be a way past the limit.
+        if i % 256 == 0 and time.monotonic() > scan_deadline:
+            stopped_at = i
+            break
         if not line.strip():
             continue
         # Snippets are printed to the terminal and, with --format github, to CI
@@ -408,6 +423,16 @@ def _scan_file(file_path: Path, shown: Optional[str] = None, mcp_only: bool = Fa
                 "content": snippet,
                 "next_step": _leak_next_step(shown, finding["rule"]),
             })
+    if stopped_at:
+        violations.append({
+            "file": shown,
+            "line": stopped_at,
+            "rule": "scan:time_limit",
+            "reason": "Not fully checked: reading this file took longer than %d seconds, so line %d and the lines after it were not checked"
+                      % (int(_SCAN_FILE_SECONDS), stopped_at),
+            "type": "limit",
+            "content": "",
+        })
     seen = {(v["line"], v["rule"]) for v in violations}
     for name, first, _last, header, reason in blocks:
         if (first, name) in seen:
@@ -538,8 +563,22 @@ def _prune_info(name: str, parent: str) -> Optional[Dict[str, Any]]:
     return {"silent": False, "reason": reason}
 
 
+def scan_target_text(text: str) -> Optional[str]:
+    """The path a scan argument names. On Windows an MSYS, Cygwin or WSL spelling (/c/x/.env, //c/x/.env) is mapped to the
+    drive form first, so the file is found and its content scanned. A device path that names no drive is refused (None)."""
+    if sys.platform != "win32":
+        return text
+    spelled, unresolved = normalize_win32_spelling(text)
+    return None if unresolved else spelled
+
+
 def cmd_scan(args: argparse.Namespace) -> int:
-    target_path = Path(args.path)
+    spelled_target = scan_target_text(args.path)
+    if spelled_target is None:
+        print(f"Error: {args.path} is a Windows device or volume path that does not name a drive, so zn cannot scan it. "
+              "Use the drive path (C:\\...) instead.", file=sys.stderr)
+        return 1
+    target_path = Path(spelled_target)
     if not target_path.exists():
         print(f"Error: target path not found: {target_path}. Check the spelling and the folder you run zn-gate from, then try again.", file=sys.stderr)
         return 1
@@ -548,6 +587,7 @@ def cmd_scan(args: argparse.Namespace) -> int:
     skip_dirs = _SCAN_SKIP_DIRS
     user_excluded = set()
     skipped_dirs: List[Dict[str, str]] = []
+    linked_env: List[Dict[str, str]] = []
 
     if getattr(args, "exclude", None):
         for ed in args.exclude.split(","):
@@ -594,10 +634,13 @@ def cmd_scan(args: argparse.Namespace) -> int:
             dirs[:] = kept
             for f in files:
                 p = Path(root) / f
-                # A link found inside the folder is not followed and not a skipped file.
+                # A link found inside the folder is not followed. A linked .env is reported (its target may hold secrets and
+                # was not read); any other link is not a skipped file.
                 if p.is_symlink():
+                    if p.name.lower().startswith(".env"):
+                        linked_env.append({"file": str(p), "reason": "link not followed"})
                     continue
-                if p.suffix.lower() in valid_exts or p.name.startswith(".env") or p.name in _KEY_FILE_NAMES:
+                if p.suffix.lower() in valid_exts or p.name.lower().startswith(".env") or p.name in _KEY_FILE_NAMES:
                     files_to_scan.append(p)
 
     home_files = set()
@@ -616,7 +659,7 @@ def cmd_scan(args: argparse.Namespace) -> int:
                 pass
 
     all_violations: List[Dict[str, Any]] = []
-    skipped: List[Dict[str, str]] = []
+    skipped: List[Dict[str, str]] = list(linked_env)
     scanned = 0
     for fp in files_to_scan:
         shown = _home_display(fp) if str(fp) in home_files else str(fp)
@@ -624,8 +667,15 @@ def cmd_scan(args: argparse.Namespace) -> int:
         if reason:
             skipped.append({"file": shown, "reason": reason})
             continue
-        scanned += 1
-        all_violations.extend(_scan_file(fp, shown, str(fp) in mcp_only_files))
+        found = _scan_file(fp, shown, str(fp) in mcp_only_files)
+        # A file that hit the time limit was not fully read: it is listed as not fully scanned (exit 3 unless
+        # --allow-partial accepts it), never counted as a clean file or reported as a threat.
+        limits = [v for v in found if v.get("type") == "limit"]
+        all_violations.extend(v for v in found if v.get("type") != "limit")
+        if limits:
+            skipped.append({"file": shown, "reason": limits[0]["reason"]})
+        else:
+            scanned += 1
 
     allow_partial = bool(getattr(args, "allow_partial", False))
     unread_dirs = sum(1 for d in skipped_dirs if d.get("reason") == "cannot be read")
@@ -1004,8 +1054,8 @@ def cmd_status(args: argparse.Namespace) -> int:
         key_line = 'Not set'
     elif cloud:
         key_line = 'Set'
-    elif os.environ.get('ZN_LOCAL_ONLY') == 'true':
-        key_line = 'Set (unused: ZN_LOCAL_ONLY=true overrides ZN_CLOUD=1)'
+    elif _local_only_env():
+        key_line = 'Set (unused: ZN_LOCAL_ONLY overrides ZN_CLOUD=1)'
     else:
         key_line = 'Set (unused: cloud requires ZN_CLOUD=1)'
     print(f"  API key         : {key_line}")

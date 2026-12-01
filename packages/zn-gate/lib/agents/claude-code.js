@@ -63,6 +63,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { outsideRel } = require('../path-outside');
 // Loaded on first use: the hook does not run `claude` and child_process costs a few milliseconds to load.
 let spawnSyncLazy = null;
 function spawnSync(...args) {
@@ -838,7 +839,7 @@ function launcherEnvIsClean(s, opts, files) {
   const win = process.platform === 'win32';
   const places = require('../exe').projectPlaces(opts.cwd || process.cwd(), opts.env || process.env, win);
   const exe = require('../exe');
-  const inside = (p, d) => { const rel = path.relative(d, p); return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel)); };
+  const inside = (p, d) => { const rel = path.relative(d, p); return rel === '' || (!outsideRel(rel)); };
   if (files.some((f) => exe.inPlaces(f, places) || places.some((d) => inside(realOf(f) || path.resolve(f), d)))) return false;
   // Nothing in the entry may change what that Node.js loads: no NODE_OPTIONS or NODE_PATH, no LD_PRELOAD, LD_AUDIT, LD_LIBRARY_PATH, DYLD_* or OPENSSL_CONF (they load code into any program), and no folder to run in
   // that is inside the project.
