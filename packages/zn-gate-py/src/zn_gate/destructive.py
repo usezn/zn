@@ -80,6 +80,30 @@ _PART_LIST_OPTS = {
 }
 
 
+# Folders whose files are the system: a partition table backup is not written into them.
+_SYSTEM_FILE_DIRS = ("/bin", "/boot", "/dev", "/etc", "/lib", "/lib32", "/lib64", "/proc", "/sbin", "/sys", "/usr", "/System", "/Library")
+
+
+def _sgdisk_backup_hit(rest: List[str]) -> bool:
+    """sgdisk -b FILE, -bFILE, --backup=FILE and --backup FILE write the partition table to FILE: a device or a system path as FILE is overwritten."""
+    for i, w in enumerate(rest):
+        target: Optional[str] = None
+        if w in ("-b", "--backup"):
+            if i + 1 >= len(rest):
+                return True
+            target = rest[i + 1]
+        elif w.startswith("--backup="):
+            target = w[9:]
+        elif re.match(r"^-b.", w):
+            target = w[2:]
+        if target is None:
+            continue
+        t = target.replace("\\", "/")
+        if _is_block_device(t) or _dangerous_path_at(t, 0) or any(t == d or t.startswith(d + "/") for d in _SYSTEM_FILE_DIRS):
+            return True
+    return False
+
+
 def _part_list_only(head: str, rest: List[str]) -> bool:
     opts = [w for w in rest if w.startswith("-") and w != "-"]
     return bool(opts) and all(w in _PART_LIST_OPTS[head] for w in opts)
@@ -1746,7 +1770,7 @@ def _disk_tool_hit(head: str, rest: List[str]) -> bool:
     if head in _PART_READ_RE:
         return dev and not any(_PART_READ_RE[head].match(w) for w in rest)
     if head == "sgdisk":
-        return dev and any(w.startswith("-") and not _SGDISK_READ_RE.match(w) for w in rest)
+        return _sgdisk_backup_hit(rest) or (dev and any(w.startswith("-") and not _SGDISK_READ_RE.match(w) for w in rest))
     if head == "parted":
         return dev and any(w in _PARTED_WRITE for w in low)
     if head == "cryptsetup":

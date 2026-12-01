@@ -136,3 +136,17 @@ def test_the_programs_a_skipped_option_value_may_be_are_the_same_list_in_the_nod
     with open(path, encoding="utf-8") as f:
         fixture = json.load(f)
     assert mod._SKIPPED_PROGRAM_RE.pattern == "^(?:" + fixture["alternatives"] + ")\\Z"
+
+
+def test_sgdisk_backup_is_read_only_only_when_its_target_is_a_plain_file():
+    for c in [
+        "sgdisk -b /dev/sdb /dev/sda",
+        "sgdisk --backup=/dev/sdb /dev/sda",
+        "sgdisk -b/dev/sdb /dev/sda",
+        "sgdisk --backup /dev/sdb /dev/sda",
+        "sgdisk -b /etc/passwd /dev/sda",
+        "sgdisk -b /dev/sdb",
+    ]:
+        assert check_command(c).verdict == "block", c
+    for c in ["sgdisk -b ./table.bak /dev/sda", "sgdisk --backup=table.bak /dev/sda", "sgdisk -p /dev/sda"]:
+        assert check_command(c).verdict == "allow", c

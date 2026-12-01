@@ -941,6 +941,25 @@ function checkLaterHeads(args, depth, known, rc = 0) {
   return null;
 }
 
+// Folders whose files are the system: a partition table backup is not written into them.
+const SYSTEM_FILE_DIRS = ['/bin', '/boot', '/dev', '/etc', '/lib', '/lib32', '/lib64', '/proc', '/sbin', '/sys', '/usr', '/System', '/Library'];
+
+/* sgdisk -b FILE, -bFILE, --backup=FILE and --backup FILE write the partition table to FILE: a device or a system path as FILE is overwritten. */
+function sgdiskBackupHit(rest) {
+  for (let i = 0; i < rest.length; i++) {
+    const w = rest[i];
+    let target = null;
+    if (w === '-b' || w === '--backup') target = rest[i + 1];
+    else if (w.startsWith('--backup=')) target = w.slice(9);
+    else if (/^-b./.test(w)) target = w.slice(2);
+    if (target === null) continue;
+    if (target === undefined) return true;
+    const t = String(target).replace(/\\/g, '/');
+    if (isBlockDevice(t) || dangerousPathAt(t, 0) || SYSTEM_FILE_DIRS.some((d) => t === d || t.startsWith(d + '/'))) return true;
+  }
+  return false;
+}
+
 /* A disk tool whose command changes a device: tee or cp to it, a partition editor, cryptsetup, nvme or diskutil. A read-only
    form (fdisk -l, parted DEV print, sgdisk -p, cryptsetup luksDump, nvme list, diskutil list) and a plain file instead of a device are allowed. */
 function diskToolHit(head, rest) {
@@ -953,7 +972,7 @@ function diskToolHit(head, rest) {
   if (head === 'dcfldd' || head === 'dc3dd') return rest.some((w) => w.startsWith('of=') && isBlockDevice(w.slice(3)));
   if (PART_LIST_OPTS[head]) return dev && !partListOnly(head, rest);
   if (PART_READ_RE[head]) return dev && !rest.some((w) => PART_READ_RE[head].test(w));
-  if (head === 'sgdisk') return dev && rest.some((w) => w.startsWith('-') && !SGDISK_READ_RE.test(w));
+  if (head === 'sgdisk') return sgdiskBackupHit(rest) || (dev && rest.some((w) => w.startsWith('-') && !SGDISK_READ_RE.test(w)));
   if (head === 'parted') return dev && has(PARTED_WRITE);
   if (head === 'cryptsetup') return dev && has(CRYPT_WRITE);
   if (head === 'nvme') return dev && has(NVME_WRITE);

@@ -165,3 +165,12 @@ test('the programs a skipped option value may be are the same list in the Node a
   const src = require('../lib/hooks/policy').SKIPPED_PROGRAM_RE.source;
   assert.equal(src, '^(?:' + fixture.alternatives + ')$');
 });
+
+test('sgdisk -b / --backup is read-only only when its target is a plain file', () => {
+  for (const c of ['sgdisk -b /dev/sdb /dev/sda', 'sgdisk --backup=/dev/sdb /dev/sda', 'sgdisk -b/dev/sdb /dev/sda', 'sgdisk --backup /dev/sdb /dev/sda', 'sgdisk -b /etc/passwd /dev/sda', 'sgdisk -b /dev/sdb']) {
+    assert.equal(destructive.checkCommand(c).verdict, 'block', c);
+  }
+  for (const c of ['sgdisk -b ./table.bak /dev/sda', 'sgdisk --backup=table.bak /dev/sda', 'sgdisk -p /dev/sda']) {
+    assert.equal(destructive.checkCommand(c).verdict, 'allow', c);
+  }
+});
