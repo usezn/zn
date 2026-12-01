@@ -5,7 +5,7 @@
   still counts as a whole word anywhere in a command, except in these exact places: the script name after
   `npm run` or `npm run-script`, `pnpm run` or `pnpm run-script`, `yarn run` or bare `yarn <script>`, and exactly
   `bun run <script>` with nothing else; the text of `echo` and `printf`; the one value (a word or one quoted string)
-  after `git commit -m`, `--message` or `-am` and after `git tag -m` (other git commands, such as `git log -m`, are
+  after `git commit -m`, `--message` or `-am` and after `git tag -m` (only `-m` for tags) (other git commands, such as `git log -m`, are
   judged normally); and the one value after `gh --title`, `-t`, `--body` or `-b`.
   Bare `pnpm <word>` is not exempt, because pnpm can run a command from PATH that way (`pnpm shutdown`).
   Every exception is switched off for the whole line when the text of `echo` or `printf` has a redirection, pipe or
@@ -24,6 +24,11 @@
   and `.svelte-kit`, and `.ssh`, `.aws`, `.gnupg`, `.zn`, `.git`, `.config`, `.kube`, `.docker`, `.env*`, `.npmrc`,
   `.pypirc` and `.netrc` at any depth. `rm` with no target is blocked. The text of `echo` and `printf` and commit messages
   are not looked at (`echo "rm -rf /"` is allowed).
-  A tool call that names a working folder (`cwd`, `workdir`, `dir`, ...) other than empty or `.` is not treated as the project.
+  Relative targets must not end in `/` (a trailing slash can follow a symlink out of the project), and a redirection
+  target after `rm` must be `/dev/null`, a file descriptor or a project-relative path (`rm -rf build > /etc/x` is blocked,
+  `rm -rf build > log.txt` is allowed). The allowance applies only to a minimal tool call: plain text, or JSON with one
+  command string (`command`, `cmd` or `script`) and nothing else but `description`, `timeout`, `run_in_background`,
+  `restart` or boolean flags. Any other key or extra value (`cwd`, `workdir`, `args`, `basedir`, `root`, ...) turns the
+  allowance off, so `rm` is blocked there.
 - Inline code of `perl -e`, `ruby -e`, `node -e`, `python -c`, `php -r` and similar interpreters is blocked when it mentions
   a restricted word.

@@ -87,7 +87,7 @@ impl ManagedRuleset {
             // The argument text is also read with shell quoting removed (r''m, r\m, $'\x72\x6d').
             // And with the cmd and PowerShell escapes, string joins and encoded commands undone.
             let windows_view = windows_fold(&folded_args);
-            let cwd_unsafe = cwd_field_unsafe(arguments);
+            let cwd_unsafe = !call_is_minimal(arguments);
             let args_hit = args_restricted(&folded_args)
                 || args_restricted(&unquote_shell(&folded_args))
                 || args_restricted(&windows_view)
@@ -152,13 +152,7 @@ fn json_strings(arguments: &str) -> Option<Vec<String>> {
         match v {
             serde_json::Value::String(s) => out.push(s.clone()),
             serde_json::Value::Array(a) => a.iter().for_each(|x| collect(x, out)),
-            serde_json::Value::Object(o) => o
-                .iter()
-                // an empty or "." working folder is no text to read (and joined to the command it would read as a rm target)
-                .filter(|(k, x)| {
-                    !(is_cwd_key(k) && matches!(x.as_str().map(str::trim), Some("" | ".")))
-                })
-                .for_each(|(_, x)| collect(x, out)),
+            serde_json::Value::Object(o) => o.values().for_each(|x| collect(x, out)),
             _ => {}
         }
     }
@@ -574,7 +568,8 @@ fn text_exemptions(tokens: &[&str], enabled: bool, redirected: bool) -> Vec<bool
             // `git commit -m/--message/-am` and `git tag -m` take message text; other git forms with the same
             // letters (`git log -m`, `git diff -m`) do not. `gh` takes text with --title/-t and --body/-b only.
             let (flags, inline): (&[&str], &[&str]) = match (name.as_str(), tokens.get(s + 1)) {
-                ("git", Some(&"commit" | &"tag")) => (&["-m", "--message", "-am"], &["--message="]),
+                ("git", Some(&"commit")) => (&["-m", "--message", "-am"], &["--message="]),
+                ("git", Some(&"tag")) => (&["-m"], &[]),
                 ("gh", _) => (&["--title", "-t", "--body", "-b"], &["--title=", "--body="]),
                 _ => (&[], &[]),
             };
@@ -700,45 +695,40 @@ fn interpreter_code_hit(lower: &str) -> bool {
     false
 }
 
-/// True when the tool call names a working folder in a separate field (`cwd`, `workdir`, `working_directory`,
-/// `dir`, `directory`, `chdir`) with a value other than "" or ".": the command then runs somewhere the matcher
-/// cannot tie to the project, so a relative `rm` is not allowed (fail closed). Without such a field the tool
-/// runs in the project folder, as agent tools do, and the allowance applies.
-fn is_cwd_key(k: &str) -> bool {
-    matches!(
-        k.to_ascii_lowercase().replace(['_', '-'], "").as_str(),
-        "cwd"
-            | "workdir"
-            | "workingdir"
-            | "workingdirectory"
-            | "currentdir"
-            | "dir"
-            | "directory"
-            | "chdir"
-    )
-}
-
-fn cwd_field_unsafe(arguments: &str) -> bool {
-    fn walk(v: &serde_json::Value, found: &mut bool) {
-        match v {
-            serde_json::Value::Object(o) => {
-                for (k, val) in o {
-                    if is_cwd_key(k) && !matches!(val.as_str().map(str::trim), Some("" | ".")) {
-                        *found = true;
-                    }
-                    walk(val, found);
+/// True when the tool call is minimal: plain text, or a JSON object with exactly one command string (key `command`,
+/// `cmd` or `script`) and nothing else but harmless keys (`description`, `timeout`, `run_in_background`, `restart`
+/// and any other key whose value is a boolean). Any other key or extra string, array or object value (`cwd`,
+/// `workdir`, `args`, `argv`, `basedir`, `root`, `path` ...) may name a folder or more arguments that the matcher
+/// cannot tie to the project, so the relative-path allowance for `rm` is not applied (fail closed).
+fn call_is_minimal(arguments: &str) -> bool {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(arguments) else {
+        return true;
+    };
+    match v {
+        serde_json::Value::String(_) => true,
+        serde_json::Value::Object(o) => {
+            let mut commands = 0;
+            for (k, val) in &o {
+                let key = k.to_ascii_lowercase();
+                let harmless = matches!(
+                    key.as_str(),
+                    "description" | "timeout" | "run_in_background" | "restart"
+                ) && matches!(
+                    val,
+                    serde_json::Value::String(_)
+                        | serde_json::Value::Number(_)
+                        | serde_json::Value::Bool(_)
+                );
+                if matches!(key.as_str(), "command" | "cmd" | "script") && val.is_string() {
+                    commands += 1;
+                } else if !(harmless || val.is_boolean()) {
+                    return false;
                 }
             }
-            serde_json::Value::Array(a) => a.iter().for_each(|x| walk(x, found)),
-            _ => {}
+            commands == 1
         }
+        _ => false,
     }
-    let Ok(v) = serde_json::from_str::<serde_json::Value>(arguments) else {
-        return false;
-    };
-    let mut found = false;
-    walk(&v, &mut found);
-    found
 }
 
 fn segment_hit(tokens: &[&str], cwd_changed: &mut bool) -> bool {
@@ -841,12 +831,16 @@ fn segment_hit(tokens: &[&str], cwd_changed: &mut bool) -> bool {
 fn rm_targets_are_inside_the_project(args: &[&str]) -> bool {
     let mut targets = 0;
     let mut options_end = false;
-    let mut skip_next = false;
+    let mut redirect_next = false;
     for a in args {
         let a = a.trim_matches(|c| matches!(c, '\'' | '"'));
-        if skip_next {
-            // the file after a bare redirection operator (`> /dev/null`) is not a target
-            skip_next = false;
+        if redirect_next {
+            // the file after a bare redirection operator (`> log.txt`) is not an rm target, but it is
+            // written to: it must be a project path too
+            redirect_next = false;
+            if !redirect_target_ok(a) {
+                return false;
+            }
             continue;
         }
         if let Some(pos) = a.find(['>', '<']) {
@@ -858,7 +852,11 @@ fn rm_targets_are_inside_the_project(args: &[&str]) -> bool {
                 || (prefix.len() <= 2 && prefix.chars().all(|c| c.is_ascii_digit()));
             if operator_first {
                 let rest = a[pos..].trim_start_matches(['>', '<', '&']);
-                skip_next = rest.is_empty() && !a.contains('&');
+                if rest.is_empty() {
+                    redirect_next = !a.contains('&');
+                } else if !redirect_target_ok(rest) {
+                    return false;
+                }
                 continue;
             }
             if !relative_project_path(prefix) {
@@ -885,7 +883,19 @@ fn rm_targets_are_inside_the_project(args: &[&str]) -> bool {
     targets > 0
 }
 
+/// A redirection target after `rm`: `/dev/null`, a file descriptor (`2>&1`) or a project-relative path.
+fn redirect_target_ok(target: &str) -> bool {
+    target == "/dev/null"
+        || target == "-"
+        || target.chars().all(|c| c.is_ascii_digit())
+        || relative_project_path(target)
+}
+
 fn relative_project_path(path: &str) -> bool {
+    // a trailing slash can follow a symlink out of the project
+    if path.ends_with(['/', '\\']) {
+        return false;
+    }
     if path.is_empty()
         || path.starts_with(['/', '\\', '~', '$', '%', '{', '@'])
         || path.contains(['$', '`', '{', '}', '%'])
@@ -1851,18 +1861,11 @@ mod tests {
             r#"{"cwd":"/home/zn-test/project","command":"rm -rf build"}"#
         ));
         assert!(refused(r#"{"directory":"/x","command":"rm -rf build"}"#));
-        // no cwd field, or an empty or "." one, keeps the allowance
+        // a minimal call keeps the allowance
         assert!(!refused(r#"{"command":"rm -rf build"}"#));
-        assert!(
-            !refused(r#"{"cwd":".","command":"rm -rf build"}"#),
-            "{:?}",
-            ManagedRuleset::evaluate(
-                &cfg(),
-                "run_command",
-                r#"{"cwd":".","command":"rm -rf build"}"#
-            )
-        );
-        assert!(!refused(r#"{"cwd":"","command":"rm -rf build"}"#));
+        // design change: any key outside the harmless list, even an empty or "." folder, disables the allowance
+        assert!(refused(r#"{"cwd":".","command":"rm -rf build"}"#));
+        assert!(refused(r#"{"cwd":"","command":"rm -rf build"}"#));
     }
 
     #[test]
@@ -2176,6 +2179,51 @@ mod tests {
         }
         assert!(!blocked("run_command", "command", "rm -rf build\tdist"));
         assert!(!blocked("run_command", "command", "rm -rf build\u{0b}dist"));
+    }
+
+    #[test]
+    fn relative_rm_needs_a_minimal_call_clean_redirects_and_no_trailing_slash() {
+        let refused = |args: &str| ManagedRuleset::evaluate(&cfg(), "run_command", args).is_err();
+        assert!(refused(r#"{"command":"rm -rf build","args":["/"]}"#));
+        assert!(refused(r#"{"basedir":"/","command":"rm -rf etc"}"#));
+        assert!(refused(r#"{"root":"/","command":"rm -rf etc"}"#));
+        assert!(refused(r#"{"command":"rm -rf build","path":"/etc"}"#));
+        assert!(refused(r#"{"command":"rm -rf build","argv":["/"]}"#));
+        assert!(refused(r#"{"command":"rm -rf build","cmd":"x"}"#));
+        assert!(!refused(
+            r#"{"command":"rm -rf build","description":"clean"}"#
+        ));
+        assert!(!refused(
+            r#"{"command":"rm -rf build","timeout":5,"run_in_background":false}"#
+        ));
+        assert!(!refused(r#"{"cmd":"rm -rf build"}"#));
+        // redirection targets after rm
+        assert!(blocked("run_command", "command", "rm -rf build > /etc/x"));
+        assert!(blocked("run_command", "command", "rm -rf build >/etc/x"));
+        assert!(blocked(
+            "run_command",
+            "command",
+            "rm -rf build 2>> ~/.bashrc"
+        ));
+        assert!(blocked("run_command", "command", "rm -rf build > .ssh/x"));
+        assert!(!blocked("run_command", "command", "rm -rf build > log.txt"));
+        assert!(!blocked(
+            "run_command",
+            "command",
+            "rm -rf build >/dev/null 2>&1"
+        ));
+        // trailing slash
+        assert!(blocked("run_command", "command", "rm -rf build/"));
+        assert!(blocked("run_command", "command", "rm -rf build dist/"));
+        assert!(!blocked("run_command", "command", "rm -rf build"));
+        // git tag: only -m is a message flag
+        assert!(!blocked(
+            "run_command",
+            "command",
+            "git tag -m \"reboot loop\" v1"
+        ));
+        assert!(command_position_hit("git tag --message reboot v1"));
+        assert!(command_position_hit("git tag -am reboot v1"));
     }
 
     #[test]
