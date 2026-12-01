@@ -324,11 +324,9 @@ fn env_assignment(token: &str) -> Option<&str> {
     }
 }
 
-/// True when a restricted command word is in command position of the text: the start of the text, after `;`,
-/// `&`, `|`, `(`, `)`, a backtick or a line break, after a wrapper that runs its argument (`sudo`, `env`,
-/// `timeout 5`, `nice -n 5`, `xargs`, `find ... -exec`, `sh -c`, `bash -c`, `cmd /c`, `powershell -Command`,
-/// `ssh host`), and after `NAME=value` assignments. A restricted word that is an argument (`echo reboot
-/// required`, `npm run format`) or part of a sentence is not a command. `rm` is refused everywhere.
+/// Test helper: true when the text is refused by the restricted-command matcher, that is when a restricted word
+/// (`rm` included) appears as a whole word anywhere in it, outside the text exemptions of `text_exemptions`
+/// (the words of `echo` and `printf`, a commit or pull request message value, an exact `npm`/`pnpm run <name>`).
 #[cfg(test)]
 fn command_position_hit(text: &str) -> bool {
     command_value_hit(text)
@@ -349,14 +347,15 @@ fn is_segment_break(c: char) -> bool {
     matches!(c, ';' | '&' | '|' | '(' | ')' | '`' | '\n')
 }
 
-/// The text with the exempt words of `text_exemptions` removed. The exemptions are off for the whole line when a
-/// segment runs something with its words (`runs_its_arguments`); the `echo` and `printf` one is also off when the
-/// line has any redirection, pipe or `tee`, because the text then goes to a file or a program.
+/// True when the token has `rm` as a whole alphanumeric word (`rm`, `"rm`, `/bin/rm`, `x=rm`).
 fn has_rm_word(tok: &str) -> bool {
     tok.split(|c: char| !c.is_ascii_alphanumeric())
         .any(|w| w == "rm")
 }
 
+/// The text with the exempt words of `text_exemptions` removed. The exemptions are off for the whole line when a
+/// segment runs something with its words (`runs_its_arguments`); the `echo` and `printf` one is also off when the
+/// line has any redirection, pipe or `tee`, because the text then goes to a file or a program.
 fn residual_text(lower: &str) -> String {
     let (segs, breaks) = split_segments(lower);
     let tokens: Vec<Vec<&str>> = segs
@@ -460,10 +459,6 @@ fn runs_its_arguments(tokens: &[&str]) -> bool {
         return true;
     }
     let name = command_name(raw);
-    // exactly `bun run <script>`, nothing else in the segment, is the same text as `npm run <script>`
-    if name == "bun" && is_plain_script_run(&tokens[s..]) {
-        return false;
-    }
     let name = name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
     wrapper_spec(name).is_some()
         || INTERPRETERS.contains(&name)
@@ -487,12 +482,10 @@ fn runs_its_arguments(tokens: &[&str]) -> bool {
         )
 }
 
-/// A restricted command word anywhere in the segment counts (words are whole alphanumeric words, so
-/// `/usr/sbin/reboot` and `reboot.exe` match and `confirm` or `address` do not), except where the text is
-/// only text: the arguments of `echo` and `printf`, the message of `git commit -m`/`--message` and the
-/// title or body of `gh ... --title/--body`, and the script name after `npm run`, `pnpm run`, `yarn` and `bun run`.
-/// `rm` is never exempt. Failing closed on everything else is the design:
-/// unknown wrappers, `$`-led commands and `env -S` all show the word and are refused.
+/// Which tokens of a segment are exempt text, in the exact places only: the arguments of `echo` and `printf`
+/// (not when the line has a redirection, pipe or `tee`), the one value after `git commit -m/--message/-am` or
+/// `git tag -m`, the one value after `gh --title/-t/--body/-b`, and the script name of an exact
+/// `npm|pnpm run|run-script <name>`. Nothing is exempt when `enabled` is false.
 fn text_exemptions(tokens: &[&str], enabled: bool, redirected: bool) -> Vec<bool> {
     let s = first_command_index(tokens);
     let mut exempt = vec![false; tokens.len()];
@@ -561,29 +554,29 @@ fn text_exemptions(tokens: &[&str], enabled: bool, redirected: bool) -> Vec<bool
         }
         // only the exact form `<runner> run <plain-script-name>`: any option (`--script-shell=...`, `--prefix`,
         // `-w`, `--`) or extra word anywhere in the segment means no exemption
-        "npm" | "pnpm" | "yarn" | "bun" if is_plain_script_run(&tokens[s..]) => {
-            exempt[s + 2] = true
-        }
+        "npm" | "pnpm" if is_plain_script_run(&tokens[s..]) => exempt[s + 2] = true,
         _ => {}
     }
     exempt
 }
 
-/// `npm|pnpm run|run-script <script>`, `yarn run <script>` or `bun run <script>` with a plain script name
-/// (letters, digits, `:`, `_`, `-`, not starting with `-`) and nothing else in the segment.
+/// `npm|pnpm run|run-script <script>` with a plain script name (letters, digits, `:`, `_`, `-`, not starting with
+/// `-`) and nothing else in the segment. `yarn run` and `bun run` are not exempt: they can run a dependency bin or
+/// a file.
 fn is_plain_script_run(tokens: &[&str]) -> bool {
     tokens.len() == 3
-        && match tokens[0] {
-            "npm" | "pnpm" => matches!(tokens[1], "run" | "run-script"),
-            "yarn" | "bun" => tokens[1] == "run",
-            _ => false,
-        }
+        && matches!(tokens[0], "npm" | "pnpm")
+        && matches!(tokens[1], "run" | "run-script")
         && !tokens[2].starts_with('-')
         && tokens[2]
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '_' | '-'))
 }
 
+/// A restricted command word anywhere in the segment counts (words are whole alphanumeric words, so
+/// `/usr/sbin/reboot` and `reboot.exe` match and `confirm` or `address` do not). `rm` is one of the words and
+/// is never exempt. Failing closed on everything else is the design: unknown wrappers, `$`-led commands and
+/// `env -S` all show the word and are refused.
 fn segment_word_hit(tokens: &[&str]) -> bool {
     let has_word = |s: &str| {
         s.split(|c: char| !c.is_ascii_alphanumeric())
@@ -1553,7 +1546,7 @@ mod tests {
     }
 
     #[test]
-    fn rm_with_flags_is_refused_away_from_command_position() {
+    fn rm_with_flags_is_refused_in_any_position() {
         let ev = |s: &str| ManagedRuleset::evaluate(&cfg(), "exec_command", s).is_err();
         assert!(ev("please run rm -rf /tmp/x"));
         assert!(ev("the command is RM -rf /"));
@@ -1562,14 +1555,14 @@ mod tests {
         assert!(blocked("run_command", "command", "true && rm -rf /"));
         assert!(blocked("run_command", "command", "ls | rm -rf /"));
         assert!(blocked("run_command", "command", "echo $(rm -rf /)"));
-        // design change: a relative target is allowed only when rm is the first word of its segment
+        // rm is blocked in any position, with or without a relative target
         assert!(ev("please run rm -rf ./build"));
         assert!(ev("the rm tool removes files"));
         assert!(ev("rm -rf ./build"));
     }
 
     #[test]
-    fn relative_rm_needs_a_project_working_folder() {
+    fn rm_is_blocked_whatever_the_working_folder_field() {
         let refused = |args: &str| ManagedRuleset::evaluate(&cfg(), "run_command", args).is_err();
         assert!(refused(r#"{"cwd":"/","command":"rm -rf etc"}"#));
         assert!(refused(r#"{"workdir":"~","command":"rm -rf etc"}"#));
@@ -1586,9 +1579,9 @@ mod tests {
             r#"{"cwd":"/home/zn-test/project","command":"rm -rf build"}"#
         ));
         assert!(refused(r#"{"directory":"/x","command":"rm -rf build"}"#));
-        // a minimal call keeps the allowance
+        // a minimal call: rm is still blocked
         assert!(refused(r#"{"command":"rm -rf build"}"#));
-        // design change: any key outside the harmless list, even an empty or "." folder, disables the allowance
+        // with any extra key, even an empty or "." folder, rm is blocked as well
         assert!(refused(r#"{"cwd":".","command":"rm -rf build"}"#));
         assert!(refused(r#"{"cwd":"","command":"rm -rf build"}"#));
     }
@@ -1606,7 +1599,7 @@ mod tests {
             "rm -rf build /etc>/dev/null"
         ));
         assert!(blocked("run_command", "command", "rm -rf /etc > /dev/null"));
-        // real redirections of an allowed rm stay allowed
+        // rm with a real redirection is blocked as well
         assert!(blocked(
             "run_command",
             "command",
@@ -1621,7 +1614,7 @@ mod tests {
     }
 
     #[test]
-    fn directory_changing_options_of_wrappers_are_not_project_relative() {
+    fn directory_changing_options_of_wrappers_do_not_hide_rm() {
         assert!(blocked("run_command", "command", "env -C / rm -rf etc"));
         assert!(blocked(
             "run_command",
@@ -1724,7 +1717,6 @@ mod tests {
         for cmd in [
             "npm run format",
             "pnpm run format",
-            "yarn run format",
             "echo reboot required",
             "printf 'shutdown in 5'",
             "git commit -m \"fix reboot loop\"",
@@ -1735,7 +1727,7 @@ mod tests {
     }
 
     #[test]
-    fn rm_anywhere_is_judged_by_its_targets() {
+    fn rm_is_blocked_anywhere_in_a_command() {
         for cmd in [
             "chrt -f 10 rm -v -rf /",
             "fakeroot rm -i -rf /",
@@ -1792,8 +1784,6 @@ mod tests {
             "echo reboot required",
             "git commit -m \"fix reboot loop\"",
             "git commit -m 'unlink the old handler'",
-            "bun run format",
-            "bun run lint:fix",
             "npm run format",
         ] {
             assert!(!blocked("run_command", "command", cmd), "{cmd}");
@@ -1840,14 +1830,13 @@ mod tests {
             "pnpm run format",
             "pnpm run-script format",
             "npm run-script format",
-            "yarn run format",
         ] {
             assert!(!blocked("run_command", "command", cmd), "{cmd}");
         }
     }
 
     #[test]
-    fn rm_relative_allowance_is_for_the_plain_command_only() {
+    fn rm_is_blocked_in_every_position_and_wrapper() {
         for cmd in [
             "sudo -D / rm -rf etc",
             "chroot / rm -rf etc",
@@ -1910,7 +1899,7 @@ mod tests {
     }
 
     #[test]
-    fn relative_rm_needs_a_minimal_call_clean_redirects_and_no_trailing_slash() {
+    fn rm_is_blocked_whatever_the_call_redirects_or_trailing_slash() {
         let refused = |args: &str| ManagedRuleset::evaluate(&cfg(), "run_command", args).is_err();
         assert!(refused(r#"{"command":"rm -rf build","args":["/"]}"#));
         assert!(refused(r#"{"basedir":"/","command":"rm -rf etc"}"#));
@@ -1971,7 +1960,7 @@ mod tests {
         // `--` is read as a SQL comment marker in a full call, so this one is checked on the matcher
         assert!(command_position_hit("env --split-string='rm -rf /'"));
         assert!(command_position_hit("env --split-string=rm -rf /"));
-        assert!(!blocked("run_command", "command", "yarn run format"));
+        assert!(blocked("run_command", "command", "yarn run format"));
         assert!(blocked("run_command", "command", "ls rm-dir/notes.txt"));
     }
 
@@ -1984,6 +1973,10 @@ mod tests {
             "npm run build reboot",
             "yarn run format reboot",
             "npm run format 2>/dev/null",
+            "yarn run reboot",
+            "bun run reboot",
+            "yarn run format",
+            "bun run format",
         ] {
             assert!(blocked("run_command", "command", cmd), "{cmd}");
         }
@@ -2004,15 +1997,13 @@ mod tests {
             "npm run-script format",
             "pnpm run format",
             "pnpm run-script lint:fix",
-            "yarn run format",
-            "bun run format",
         ] {
             assert!(!blocked("run_command", "command", cmd), "{cmd}");
         }
     }
 
     #[test]
-    fn rm_globs_below_a_directory_and_redirects_switch_exemptions_off() {
+    fn rm_globs_are_blocked_and_redirects_switch_exemptions_off() {
         for cmd in [
             "rm -rf build/*",
             "rm -rf dist/**",
@@ -2151,7 +2142,7 @@ mod tests {
     }
 
     #[test]
-    fn destructive_words_are_commands_only_at_command_position() {
+    fn destructive_words_are_blocked_anywhere_except_text_contexts() {
         // The inputs that used to be blocked although they run nothing destructive: the text of echo and
         // printf, a commit message, a package script name.
         for cmd in [
@@ -2160,7 +2151,6 @@ mod tests {
             "npm run format && npm test",
             "printf 'halt\\n'",
             "git commit -m 'unlink the old handler'",
-            "yarn run format",
             "FOO=bar npm run format",
             "sudo -u deploy ls /tmp/zn-test",
         ] {
@@ -2255,7 +2245,7 @@ mod tests {
     }
 
     #[test]
-    fn rm_inside_the_project_is_allowed_but_protected_targets_stay_blocked() {
+    fn rm_is_blocked_whatever_its_targets() {
         for cmd in [
             "rm -rf ./build",
             "rm -rf build",
