@@ -8,16 +8,16 @@ zn-gate evidence --verify
 
 The log must sit where zn-gate looks for it: `evidence.jsonl` in the `.zn` folder (see [files and folders](../files-and-folders.md)). The check only reads that file: it recomputes the chain of fingerprints and compares each one with what the records hold. Nothing is sent anywhere.
 
-The output below was printed on a test computer with a temporary home folder, so the folder name and the numbers are only examples. For every option, see the [command line reference](../cli.md#evidence).
+The output below was printed on a test computer with a temporary home folder, so the folder name and the numbers are only examples. It is shown as plain text, as it appears when the output is not a terminal: on a terminal that shows symbols, `[ok]` and `[x]` print as a lock, a check mark and a cross. For every option, see the [command line reference](../cli.md#evidence).
 
 ## When the copy is fine
 
 ```text
-🔒 Cryptographic Evidence Ledger Verification:
-  Ledger Path   : /tmp/demo-home/.zn/evidence.jsonl
+[ok] Cryptographic Evidence Ledger Verification:
+  Ledger Path   : ~/.zn/evidence.jsonl
   Total Records : 8
-  Integrity     : ✔ CHAIN INTACT (no record was changed or removed in the middle)
-  Tip Hash      : 3b1f5c7a9d2e4f6081a3c5e7092b4d6f8a1c3e5b7d9f0a2c4e6b8d0f1a3c5e7b
+  Integrity     : [ok] CHAIN INTACT (no record was changed or removed in the middle)
+  Tip Hash      : 13dfbfe971a6d6e10403281b044abd0c9aa0bedd26a4ae5d9e6c0460cc020cab
   Note          : This does not prove the log was not cut short or rewritten as a whole. Keep the record count and the tip hash somewhere else and compare them later.
 ```
 
@@ -32,13 +32,13 @@ How to read it:
 If a line was cut off during the copy, or a record was edited, the fingerprints no longer match. The command ends with exit code `1` and names the first place that does not fit:
 
 ```text
-🔒 Cryptographic Evidence Ledger Verification:
-  Ledger Path   : /tmp/demo-home/.zn/evidence.jsonl
+[ok] Cryptographic Evidence Ledger Verification:
+  Ledger Path   : ~/.zn/evidence.jsonl
   Total Records : 8
-  Integrity     : ✖ TAMPER DETECTED AT RECORD 5
+  Integrity     : [x] TAMPER DETECTED AT RECORD 5
 
-  Details: Tamper detected at line 6 (record ev_example_0a1b2c3d): hash mismatch. The content of this log was altered!
-  To start a new log and keep the old file for review, move it aside (mv "/tmp/demo-home/.zn/evidence.jsonl" "/tmp/demo-home/.zn/evidence.damaged.jsonl"); the next event starts a new chain.
+  Details: Tamper detected at line 6 (record ev_example_5): hash mismatch. The content of this log was altered!
+  To start a new log and keep the old file for review, move it aside (mv "~/.zn/evidence.jsonl" "~/.zn/evidence.damaged.jsonl"); the next event starts a new chain.
 ```
 
 How to read it:

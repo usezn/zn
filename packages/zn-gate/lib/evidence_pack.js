@@ -527,16 +527,20 @@ function checkEvidencePack(dir, deps) {
     problems.push(`${dir} is not a folder`);
     return out;
   }
-  const readText = (name) => {
+  const readBytes = (name) => {
     const p = path.join(dir, name);
     if (!fs.lstatSync(p).isFile()) throw new Error('not a regular file');
-    return fs.readFileSync(p, 'utf8');
+    return fs.readFileSync(p);
   };
+  // Strict UTF-8, like the Python package: bytes that are not valid UTF-8 make the file unreadable.
+  const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+  const readText = (name) => decoder.decode(readBytes(name));
   let manifest;
   try {
-    const text = readText('manifest.json');
-    out.manifest_sha256 = sha256Hex(Buffer.from(text, 'utf8'));
+    const raw = readBytes('manifest.json');
+    const text = decoder.decode(raw);
     manifest = JSON.parse(text);
+    out.manifest_sha256 = sha256Hex(raw);
   } catch (e) {
     problems.push(`manifest.json is missing or unreadable (${e.code || e.message}): the pack is incomplete`);
     return out;

@@ -225,3 +225,16 @@ def test_node_and_python_write_the_same_summary_for_prototype_names(tmp_path):
     assert sorted(os.listdir(node_out)) == sorted(os.listdir(py_out))
     for name in os.listdir(node_out):
         assert (node_out / name).read_bytes() == (py_out / name).read_bytes(), name
+
+
+def test_pack_check_manifest_with_invalid_utf8_is_unreadable(ledger, capsys):
+    assert cli.cmd_evidence(_args(pack_action="pack", out=ledger.out)) == 0
+    capsys.readouterr()
+    mp = Path(ledger.out, "manifest.json")
+    good = mp.read_bytes()
+    mp.write_bytes(b'{"extra":"' + bytes([0xFF]) + b'",' + good[1:])
+    res = check_evidence_pack(ledger.out)
+    assert not res["ok"] and res["manifest_sha256"] is None
+    assert any(p.startswith("manifest.json is missing or unreadable") for p in res["problems"])
+    assert cli.cmd_evidence(_args(pack_action="pack", check=ledger.out)) == 1
+    assert "manifest.json is missing or unreadable" in capsys.readouterr().err

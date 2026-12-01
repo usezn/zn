@@ -102,12 +102,14 @@ ZN_HOME=./zn-evidence zn why
 ZN_HOME=./zn-evidence zn evidence --verify
 ```
 
+The `--verify` output below comes from a small test log of 1 record made for this page, so its tip hash is only an example; `<path>` stands for your current folder.
+
 ```text
 [ok] Cryptographic Evidence Ledger Verification:
   Ledger Path   : <path>/zn-evidence/evidence.jsonl
   Total Records : 1
   Integrity     : [ok] CHAIN INTACT (no record was changed or removed in the middle)
-  Tip Hash      : 3b1f5c7a9d2e4f6081a3c5e7092b4d6f8a1c3e5b7d9f0a2c4e6b8d0f1a3c5e7b
+  Tip Hash      : 87c507923ea02496e571c35d038a96687d8ddfc06ce38aa0bdb550336d2ee153
   Note          : This does not prove the log was not cut short or rewritten as a whole. Keep the record count and the tip hash somewhere else and compare them later.
 ```
 

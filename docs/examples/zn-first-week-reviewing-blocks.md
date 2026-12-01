@@ -140,14 +140,14 @@ zn report
 zn evidence --verify
 ```
 
-`report` covers the last 7 days by default. `evidence --verify` checks the chain of hashes of the log, so you know that nobody changed a line:
+`report` covers the last 7 days by default. `evidence --verify` checks the chain of hashes of the log, so you know that nobody changed a line. The output below comes from a small test log of 4 records made for this page, so its tip hash is only an example:
 
 ```text
 [ok] Cryptographic Evidence Ledger Verification:
-  Ledger Path   : <home>/.zn/evidence.jsonl
+  Ledger Path   : ~/.zn/evidence.jsonl
   Total Records : 4
   Integrity     : [ok] CHAIN INTACT (no record was changed or removed in the middle)
-  Tip Hash      : 3b1f5c7a9d2e4f6081a3c5e7092b4d6f8a1c3e5b7d9f0a2c4e6b8d0f1a3c5e7b
+  Tip Hash      : 7fa32632f59236d10bdbee08323ddf404b1595404bf95618ddb30fdada46c03f
   Note          : This does not prove the log was not cut short or rewritten as a whole. Keep the record count and the tip hash somewhere else and compare them later.
 ```
 

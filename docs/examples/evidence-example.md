@@ -54,16 +54,18 @@ This prints the same counts, but lists only the last 2 records.
 
 ## Check that the log was not changed
 
+The output below is from a separate small log made for this page (8 records of placeholder data), so its tip hash is not the hash of the last record listed above. It is shown as plain text, as it appears when the output is not a terminal: on a terminal that shows symbols, `[ok]` and `[x]` print as a lock, a check mark and a cross.
+
 ```bash
 zn-gate evidence --verify
 ```
 
 ```text
-🔒 Cryptographic Evidence Ledger Verification:
-  Ledger Path   : /tmp/tmp.zLpJGchVnH/.zn/evidence.jsonl
+[ok] Cryptographic Evidence Ledger Verification:
+  Ledger Path   : ~/.zn/evidence.jsonl
   Total Records : 8
-  Integrity     : ✔ CHAIN INTACT (no record was changed or removed in the middle)
-  Tip Hash      : 3b1f5c7a9d2e4f6081a3c5e7092b4d6f8a1c3e5b7d9f0a2c4e6b8d0f1a3c5e7b
+  Integrity     : [ok] CHAIN INTACT (no record was changed or removed in the middle)
+  Tip Hash      : 13dfbfe971a6d6e10403281b044abd0c9aa0bedd26a4ae5d9e6c0460cc020cab
   Note          : This does not prove the log was not cut short or rewritten as a whole. Keep the record count and the tip hash somewhere else and compare them later.
 ```
 

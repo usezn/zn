@@ -224,3 +224,19 @@ test('summary counts: rule names that are Object.prototype keys are ordinary key
   // Compact bytes are fixed: the Python package writes this exact text (see its test).
   assert.equal(text, `${text.slice(0, text.indexOf('"verdicts"'))}"verdicts":{"allow":4,"block":3},"agents":${expectedRules},"rules":${expectedRules}}${NL}`);
 });
+
+test('pack --check: a manifest.json with bytes that are not valid UTF-8 is unreadable and has no sha256 (same as the Python package)', (t) => {
+  const s = setup(t);
+  assert.equal(run(s.home, ['pack', '--out', s.out]).status, 0);
+  const manifestPath = path.join(s.out, 'manifest.json');
+  // A valid manifest with one invalid byte (0xff) inside a string value that the check does not look at.
+  const bad = Buffer.concat([Buffer.from('{"extra":"', 'utf8'), Buffer.from([0xff]), Buffer.from('",' + fs.readFileSync(manifestPath, 'utf8').slice(1), 'utf8')]);
+  fs.writeFileSync(manifestPath, bad);
+  const r = run(s.home, ['pack', '--check', s.out]);
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /manifest\.json is missing or unreadable/);
+  assert.equal(/manifest\.json sha256/.test(r.stdout), false);
+  const res = evidence.checkEvidencePack(s.out);
+  assert.equal(res.ok, false);
+  assert.equal(res.manifest_sha256, null);
+});
