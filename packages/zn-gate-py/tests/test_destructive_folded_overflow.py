@@ -129,7 +129,10 @@ def test_the_programs_a_skipped_option_value_may_be_are_the_same_list_in_the_nod
 
     path = os.path.join(os.path.dirname(__file__), "..", "..", "zn-gate", "test", "fixtures", "skipped_programs.json")
     if not os.path.exists(path):
-        pytest.skip("the Node package is not next to this one")
+        # Only a standalone run (an sdist, without the Node package) may skip; inside the repository a missing file is a failure.
+        if os.environ.get("ZN_STANDALONE_PY") == "1":
+            pytest.skip("the Node package is not next to this one (ZN_STANDALONE_PY=1)")
+        pytest.fail("the shared fixture " + path + " is missing; set ZN_STANDALONE_PY=1 only for a run without the Node package")
     with open(path, encoding="utf-8") as f:
         fixture = json.load(f)
     assert mod._SKIPPED_PROGRAM_RE.pattern == "^(?:" + fixture["alternatives"] + ")\\Z"
