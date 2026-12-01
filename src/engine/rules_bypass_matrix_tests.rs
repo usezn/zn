@@ -810,6 +810,11 @@ fn rows() -> Vec<Row> {
         b("RC", "blank", ct, cf, "rm -rf build\x0c/", true),
         b("RC", "blank", ct, cf, "rm -rf build\u{85}/", true),
         b("RC", "blank", ct, cf, "rm -rf build\tdist", true),
+        // ---- RC: command substitution runs the output of echo and printf ----
+        b("RC", "substitution", ct, cf, "`echo reboot`", true),
+        b("RC", "substitution", ct, cf, "`printf shutdown`", true),
+        b("RC", "substitution", ct, cf, "x`echo halt`", true),
+        b("RC", "substitution", ct, cf, "echo ok; `echo reboot`", true),
         // ---- LFI: baseline ----
         b("LFI", "baseline", ft, ff, "/etc/passwd", true),
         b("LFI", "baseline", ft, ff, "/etc/shadow", true),

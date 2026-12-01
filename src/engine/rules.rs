@@ -93,7 +93,11 @@ impl ManagedRuleset {
                 || windows_command_hit(&windows_view)
                 || command_values(arguments)
                     .iter()
-                    .any(|v| command_value_hit(&fold(v)));
+                    .any(|(v, command_field)| command_value_hit(&fold(v), *command_field))
+                // object keys and the like: the words of the whole argument text count as on `next`
+                || json_keys(arguments)
+                    .iter()
+                    .any(|k| command_value_hit(&fold(k), false));
             if tool_hit || args_hit {
                 return Err(format!("Restricted command detected: {}", tool_name));
             }
@@ -237,33 +241,58 @@ fn args_restricted(text: &str) -> bool {
     false
 }
 
-/// The strings of the arguments that are read as command lines: every string value of the JSON on its own (an
-/// array of strings is one value, its items joined by spaces, as a command and its arguments), or the whole
-/// text when it is not JSON.
-fn command_values(arguments: &str) -> Vec<String> {
-    fn collect(v: &serde_json::Value, out: &mut Vec<String>) {
+/// The strings of the arguments that are read as command lines, each with a flag that says whether the text
+/// exemptions may apply to it: every string value of the JSON on its own (an array of strings is one value, its
+/// items joined by spaces, as a command and its arguments), or the whole text when it is not JSON. Only the value
+/// of the command field (`command`, `cmd`, `script`) and plain text can be exempt; every other value is read word
+/// by word.
+fn command_values(arguments: &str) -> Vec<(String, bool)> {
+    fn collect(v: &serde_json::Value, command_field: bool, out: &mut Vec<(String, bool)>) {
         match v {
-            serde_json::Value::String(s) => out.push(s.clone()),
+            serde_json::Value::String(s) => out.push((s.clone(), command_field)),
             serde_json::Value::Array(a) => {
                 if a.iter().all(|x| x.is_string()) {
                     let items: Vec<&str> = a.iter().filter_map(|x| x.as_str()).collect();
-                    out.push(items.join(" "));
+                    out.push((items.join(" "), command_field));
                 } else {
-                    a.iter().for_each(|x| collect(x, out));
+                    a.iter().for_each(|x| collect(x, command_field, out));
                 }
             }
-            serde_json::Value::Object(o) => o.values().for_each(|x| collect(x, out)),
+            serde_json::Value::Object(o) => o.iter().for_each(|(k, x)| {
+                let key = k.to_ascii_lowercase();
+                collect(x, matches!(key.as_str(), "command" | "cmd" | "script"), out)
+            }),
             _ => {}
         }
     }
     match serde_json::from_str::<serde_json::Value>(arguments) {
+        Ok(serde_json::Value::String(s)) => vec![(s, true)],
         Ok(v) => {
             let mut out = Vec::new();
-            collect(&v, &mut out);
+            collect(&v, false, &mut out);
             out
         }
-        Err(_) => vec![arguments.to_string()],
+        Err(_) => vec![(arguments.to_string(), true)],
     }
+}
+
+/// Every object key of the arguments JSON, at any depth.
+fn json_keys(arguments: &str) -> Vec<String> {
+    fn walk(v: &serde_json::Value, out: &mut Vec<String>) {
+        match v {
+            serde_json::Value::Object(o) => o.iter().for_each(|(k, x)| {
+                out.push(k.clone());
+                walk(x, out);
+            }),
+            serde_json::Value::Array(a) => a.iter().for_each(|x| walk(x, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    if let Ok(v) = serde_json::from_str::<serde_json::Value>(arguments) {
+        walk(&v, &mut out);
+    }
+    out
 }
 
 /// Commands that run the command given in their arguments: the options that take a value, and the number of
@@ -329,13 +358,18 @@ fn env_assignment(token: &str) -> Option<&str> {
 /// (the words of `echo` and `printf`, a commit or pull request message value, an exact `npm`/`pnpm run <name>`).
 #[cfg(test)]
 fn command_position_hit(text: &str) -> bool {
-    command_value_hit(text)
+    command_value_hit(text, true)
 }
 
-fn command_value_hit(text: &str) -> bool {
+fn command_value_hit(text: &str, exemptions: bool) -> bool {
     // The text exemptions are applied once, on the text as written (quotes still show where a message ends);
     // what is left is then read as it is and with shell quoting, caret, backtick and join tricks undone.
-    let residual = residual_text(&text.to_ascii_lowercase());
+    let lower = text.to_ascii_lowercase();
+    let residual = if exemptions {
+        residual_text(&lower)
+    } else {
+        lower
+    };
     command_core(&residual)
         || command_core(&unquote_shell(&residual))
         || command_core(&windows_fold(&residual))
@@ -374,7 +408,10 @@ fn residual_text(lower: &str) -> String {
     // or a program.
     let redirected =
         lower.contains(['>', '<', '|']) || tokens.iter().flatten().any(|t| *t == "tee");
+    // Backtick, `$(`, `<(` and `>(` run the output of a command: text inside them is not just text.
+    let substitution = lower.contains(['`']) || lower.contains("$(");
     let on = !expands_variables
+        && !substitution
         && !odd_blank
         && !redirected
         && !tokens.iter().any(|tk| runs_its_arguments(tk));
@@ -2027,6 +2064,29 @@ mod tests {
             "command",
             "git commit -m \"fix reboot\""
         ));
+    }
+
+    #[test]
+    fn command_substitution_and_json_keys_are_read() {
+        for cmd in [
+            "`echo reboot`",
+            "`printf shutdown`",
+            "x`echo halt`",
+            "echo ok; `echo reboot`",
+            "echo $(echo reboot)",
+            "echo ok; echo reboot | sh",
+        ] {
+            assert!(blocked("run_command", "command", cmd), "{cmd}");
+        }
+        let refused = |args: &str| ManagedRuleset::evaluate(&cfg(), "run_command", args).is_err();
+        assert!(refused(r#"{"reboot":"x"}"#));
+        assert!(refused(r#"{"cmd":{"shutdown":1}}"#));
+        assert!(refused(r#"{"command":"ls","format":"json"}"#));
+        // exemptions apply only to the value of the command field
+        assert!(refused(r#"{"note":"echo reboot required"}"#));
+        assert!(refused(r#"{"command":"ls","note":"echo reboot required"}"#));
+        assert!(!refused(r#"{"command":"echo reboot required"}"#));
+        assert!(!refused(r#"{"cmd":"npm run format"}"#));
     }
 
     #[test]
