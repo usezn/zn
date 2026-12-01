@@ -1,16 +1,15 @@
 ### Fixed
-- The restricted-command rule of the gateway no longer blocks `npm run format`, `echo reboot required`, `rm -rf ./build`
-  or text that only mentions `halt`, `unlink`, `reboot`, `shutdown` or `format`. Destructive commands are now matched where
-  a command starts: the start of a value, after `;`, `&&`, `||`, `|` or a line break, after wrappers such as `sudo`,
-  `env`, `timeout`, `xargs`, `find -exec`, `sh -c` and `ssh host`. `rm` of a relative path inside the project is allowed;
-  `rm` of the root, the home folder, a variable, a parent folder, `.git`, a glob at the top, or after a `cd`, stays blocked.
-
-### Changed
-- What the narrowing no longer matches: a restricted word that is only an argument or part of a sentence (`npm run format`,
-  `echo reboot required`, the word `halt` in text), and `rm` of a relative path inside the project (`rm -rf ./build`), also in
-  prose such as `please run rm -rf ./build`. What it still matches: those words at the start of a value, after `;`, `&&`,
-  `||`, `|`, `$(` or a line break and after wrappers; `rm` with options on any path outside the project (`/`, the home
-  folder, a variable, a parent folder, `.git`, a top-level glob), also inside a sentence; and any restricted word inside the
-  inline code of `perl -e`, `ruby -e`, `node -e`, `python -c` and similar interpreters (this blocks harmless code that
-  only mentions such a word, on purpose). A relative `rm` is not allowed when the tool call names a working folder
-  (`cwd`, `workdir`) that is the root, a drive root, a home folder, a variable or reaches a parent folder.
+- The restricted-command rule of the gateway no longer blocks the common false positives `npm run format`, `yarn format`,
+  `echo reboot required`, `printf 'shutdown in 5'`, `git commit -m "fix reboot loop"` and `rm -rf ./build`.
+  A restricted word (`shutdown`, `reboot`, `halt`, `poweroff`, `format`, `dd`, `chmod`, `chown`, `unlink`, `shred`, `rmdir`)
+  still counts as a whole word anywhere in a command, except in the text of `echo` and `printf`, the message of
+  `git commit -m` and the title or body of `gh --title/--body`, and as the script name after `npm run`, `pnpm run`,
+  `yarn` or `bun run`. Those exceptions are switched off when the line also runs something with its words (a shell,
+  `eval`, `xargs`, `$SHELL`, `sudo`, `env`, and similar), so `echo x; reboot`, `echo $(reboot)`, `$SHELL -c reboot`,
+  `xargs -p reboot` and `env -S 'shutdown now'` stay blocked. A prose sentence that contains one of the words is blocked too.
+- `rm` with options is judged by its targets, also inside a sentence: a relative path inside the project
+  (`rm -rf ./build`) is allowed; `/`, the home folder, a variable, a parent folder, `.git`, a top-level glob, any target
+  after a folder change (`cd`, `env -C`, `git -C`) or next to a redirection with a path in front (`build />/dev/null`) is blocked.
+  A tool call that names a working folder (`cwd`, `workdir`, `dir`, ...) other than empty or `.` is not treated as the project.
+- Inline code of `perl -e`, `ruby -e`, `node -e`, `python -c`, `php -r` and similar interpreters is blocked when it mentions
+  a restricted word.

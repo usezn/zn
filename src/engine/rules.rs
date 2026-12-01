@@ -366,15 +366,124 @@ fn command_position_hit_in(text: &str, cwd_unsafe: bool) -> bool {
     let mut cwd_changed = cwd_unsafe;
     // Tab, vertical tab, form feed and NEL also end a command here: a command line does not use them as
     // plain spaces in front of a destructive word, and a tripwire reads them as a break.
-    for segment in lower.split([
-        ';', '&', '|', '(', ')', '`', '\n', '\r', '\t', '\u{0B}', '\u{0C}', '\u{85}',
-    ]) {
-        let tokens: Vec<&str> = segment.split_whitespace().collect();
-        if segment_hit(&tokens, &mut cwd_changed) {
+    let segments: Vec<Vec<&str>> = lower
+        .split([
+            ';', '&', '|', '(', ')', '`', '\n', '\r', '\t', '\u{0B}', '\u{0C}', '\u{85}',
+        ])
+        .map(|s| s.split_whitespace().collect())
+        .collect();
+    // The text-argument exemptions below are off as soon as any segment runs something else with
+    // its words (a shell, `eval`, `xargs`, `$SHELL`, any wrapper): then every word counts.
+    let exemptions = !segments.iter().any(|tokens| runs_its_arguments(tokens));
+    for tokens in &segments {
+        if segment_hit(tokens, &mut cwd_changed) || segment_word_hit(tokens, exemptions) {
             return true;
         }
     }
     false
+}
+
+/// First token of the segment that is not a `NAME=value` assignment.
+fn first_command_index(tokens: &[&str]) -> usize {
+    tokens
+        .iter()
+        .position(|t| env_assignment(t.trim_matches(|c| matches!(c, '\'' | '"'))).is_none())
+        .unwrap_or(tokens.len())
+}
+
+/// True when the segment's command hands its words to a shell or another program: a shell, `eval`, `source`,
+/// `xargs`, `exec`, an interpreter, a variable as the command (`$SHELL`), or any wrapper known to
+/// `wrapper_spec`.
+fn runs_its_arguments(tokens: &[&str]) -> bool {
+    let s = first_command_index(tokens);
+    let Some(raw) = tokens.get(s) else {
+        return false;
+    };
+    let raw = raw.trim_matches(|c| matches!(c, '\'' | '"'));
+    if raw.contains('$') || raw == "." {
+        return true;
+    }
+    let name = command_name(raw);
+    let name = name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+    wrapper_spec(name).is_some()
+        || INTERPRETERS.contains(&name)
+        || matches!(
+            name,
+            "su" | "sg"
+                | "script"
+                | "source"
+                | "env"
+                | "sudo"
+                | "doas"
+                | "systemd-run"
+                | "pkexec"
+                | "unbuffer"
+                | "setpriv"
+                | "unshare"
+                | "docker"
+                | "podman"
+                | "kubectl"
+                | "find"
+        )
+}
+
+/// A restricted command word anywhere in the segment counts (words are whole alphanumeric words, so
+/// `/usr/sbin/reboot` and `reboot.exe` match and `confirm` or `address` do not), except where the text is
+/// only text: the arguments of `echo` and `printf`, the message of `git commit -m`/`--message` and the
+/// title or body of `gh ... --title/--body`, and the script name after `npm run`, `pnpm run`, `yarn` and `bun run`.
+/// `rm` has its own rules (`rm_targets_are_inside_the_project`). Failing closed on everything else is the design:
+/// unknown wrappers, `$`-led commands and `env -S` all show the word and are refused.
+fn segment_word_hit(tokens: &[&str], exemptions: bool) -> bool {
+    let s = first_command_index(tokens);
+    let mut exempt = vec![false; tokens.len()];
+    if exemptions && s < tokens.len() {
+        let name = command_name(tokens[s].trim_matches(|c| matches!(c, '\'' | '"')));
+        let flag_text = |flags: &[&str], exempt: &mut Vec<bool>| {
+            for (j, tok) in tokens.iter().enumerate().skip(s + 1) {
+                let tok = tok.trim_start_matches(['\'', '"']);
+                let inline = ["--message=", "--title=", "--body="]
+                    .iter()
+                    .any(|p| tok.starts_with(p));
+                if inline {
+                    exempt[j] = true;
+                }
+                if flags.contains(&tok) || inline {
+                    let mut k = j + 1;
+                    while k < tokens.len() && !tokens[k].starts_with('-') {
+                        exempt[k] = true;
+                        k += 1;
+                    }
+                }
+            }
+        };
+        match name.as_str() {
+            "echo" | "printf" => exempt[s + 1..].iter_mut().for_each(|e| *e = true),
+            "git" => flag_text(&["-m", "--message", "-am"], &mut exempt),
+            "gh" => flag_text(
+                &["--title", "-t", "--body", "-b", "--message", "-m"],
+                &mut exempt,
+            ),
+            "npm" | "pnpm" | "yarn" | "bun" => {
+                let runner = matches!(tokens.get(s + 1), Some(&"run" | &"run-script"));
+                if runner {
+                    if let Some(e) = exempt.get_mut(s + 2) {
+                        *e = true;
+                    }
+                } else if name != "npm" {
+                    if let Some(e) = exempt.get_mut(s + 1) {
+                        *e = true;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    tokens.iter().enumerate().any(|(i, tok)| {
+        !exempt[i]
+            && tok
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .any(|w| w != "rm" && COMMAND_WORDS.contains(&w))
+    })
 }
 
 /// Script interpreters that run the code given after an inline-code flag (`perl -e`, `ruby -e`, `node -e`,
@@ -1674,6 +1783,67 @@ mod tests {
     }
 
     #[test]
+    fn long_message_flags_are_text_at_command_position() {
+        // checked on the matcher itself: the SQL rule reads `--` in a full call as a comment marker
+        for cmd in [
+            r#"git commit --message="unlink the old handler""#,
+            r#"gh pr create --title "halt the world" --body "reboot notes""#,
+            "git commit --message=reboot-loop-fixed",
+        ] {
+            assert!(!command_position_hit(cmd), "{cmd}");
+        }
+        for cmd in [
+            r#"git commit --message="x" -- reboot"#,
+            r#"git commit --message x && halt"#,
+            r#"gh pr create --title x; reboot"#,
+        ] {
+            assert!(command_position_hit(cmd), "{cmd}");
+        }
+    }
+
+    #[test]
+    fn restricted_words_block_anywhere_except_text_contexts() {
+        for cmd in [
+            "$SHELL -c reboot",
+            "${SHELL} -c 'shutdown now'",
+            "pkexec reboot",
+            "unbuffer halt",
+            "systemd-run reboot",
+            "setpriv shutdown now",
+            "unshare reboot",
+            "docker exec c reboot",
+            "env -S 'shutdown now'",
+            "xargs -p reboot",
+            "xargs -i halt",
+            "echo x; reboot",
+            "echo $(reboot)",
+            "echo `reboot`",
+            "git commit -m x && halt",
+            "echo reboot | sh",
+            "eval \"$(echo reboot)\"",
+            "nice -n 5 poweroff",
+            "ssh host reboot",
+            "FOO=1 shutdown now",
+            "/usr/sbin/reboot",
+            "npm run build && reboot",
+        ] {
+            assert!(blocked("run_command", "command", cmd), "{cmd}");
+        }
+        for cmd in [
+            "npm run format",
+            "pnpm run format",
+            "yarn format",
+            "echo reboot required",
+            "printf 'shutdown in 5'",
+            "git commit -m \"fix reboot loop\"",
+            "gh pr create -t \"halt the world\" -b \"reboot notes\"",
+            "rm -rf ./build",
+        ] {
+            assert!(!blocked("run_command", "command", cmd), "{cmd}");
+        }
+    }
+
+    #[test]
     fn newline_and_tab_in_the_value_are_separators() {
         assert!(blocked(
             "run_command",
@@ -1787,7 +1957,8 @@ mod tests {
 
     #[test]
     fn destructive_words_are_commands_only_at_command_position() {
-        // The three inputs that used to be blocked although they run nothing destructive.
+        // The inputs that used to be blocked although they run nothing destructive: the text of echo and
+        // printf, a commit message, a package script name.
         for cmd in [
             "npm run format",
             "echo reboot required",
@@ -1795,15 +1966,18 @@ mod tests {
             "npm run format && npm test",
             "printf 'halt\\n'",
             "git commit -m 'unlink the old handler'",
-            "grep -rn shutdown src/",
-            "cargo fmt && cargo test format",
             "yarn format",
             "FOO=bar npm run format",
             "sudo -u deploy ls /tmp/zn-test",
         ] {
             assert!(!blocked("run_command", "command", cmd), "{cmd}");
         }
-        // Prose that mentions the words, in a value that does not start with them.
+        // Design change (fail closed): a restricted word anywhere else in a command counts again, as it did
+        // before the narrowing, so these were allowed by the command-position design and are now blocked.
+        for cmd in ["grep -rn shutdown src/", "cargo fmt && cargo test format"] {
+            assert!(blocked("run_command", "command", cmd), "{cmd}");
+        }
+        // Prose that mentions the words is blocked too: a tripwire cannot tell a sentence from a command.
         for text in [
             "the worker will halt when the queue is empty",
             "calling unlink on the symlink removes only the link",
@@ -1812,11 +1986,11 @@ mod tests {
             "use the format option to change the output",
             "do not chmod the folder by hand",
         ] {
-            assert!(!blocked("read_note", "text", text), "{text}");
+            assert!(blocked("read_note", "text", text), "{text}");
         }
-        // A value of another field does not borrow the command position of the first one.
+        // The word in another field of the call is seen as well.
         let args = serde_json::json!({ "command": "echo", "note": "needs a reboot" }).to_string();
-        assert!(ManagedRuleset::evaluate(&cfg(), "run_command", &args).is_ok());
+        assert!(ManagedRuleset::evaluate(&cfg(), "run_command", &args).is_err());
     }
 
     #[test]

@@ -727,21 +727,21 @@ fn rows() -> Vec<Row> {
         ok("RC", "prose", ct, cf, "echo halt", false),
         ok("RC", "prose", ct, cf, "echo unlink the file", false),
         ok("RC", "prose", ct, cf, "echo shutdown is scheduled", false),
-        ok(
+        b(
             "RC",
-            "prose",
+            "prose-tripwire",
             nt,
             nf,
             "the service will halt after unlink",
-            false,
+            true,
         ),
-        ok(
+        b(
             "RC",
-            "prose",
+            "prose-tripwire",
             nt,
             nf,
             "a reboot is needed, then format the report",
-            false,
+            true,
         ),
         ok("RC", "argument", ct, cf, "yarn format", false),
         ok(
