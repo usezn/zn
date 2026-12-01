@@ -119,6 +119,16 @@ for _, piece := range zn.SplitForAnalyze(longText, 0) {
 }
 ```
 
+To check that nothing is lost, join the pieces with an empty separator and compare the result with the original text:
+
+```go
+longText := strings.Repeat("A sample paragraph of text.\n\n", 2000) // 58,000 units
+pieces := zn.SplitForAnalyze(longText, 0)
+fmt.Println(len(pieces) > 1, strings.Join(pieces, "") == longText)
+```
+
+This prints `true true`: the text is split into more than one piece, and the joined pieces are equal to the original text.
+
 One call covers up to 2,000 characters of input, and each further 1,000 characters (or part of them) is one more call. `res.BilledCalls` says how many calls a request used.
 
 ## 6. Base URL: https only
