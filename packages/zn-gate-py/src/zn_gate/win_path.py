@@ -58,6 +58,9 @@ def drop_streams_and_dots(text: str) -> str:
             continue
         if i == 0 and _DRIVE_RE.match(seg):
             s = seg[:2] + re.sub(r":.*$", "", seg[2:])
+        elif seg.startswith("$"):
+            # A variable expression ($env:USERPROFILE), not a file name: its colon is not a stream separator.
+            s = seg
         else:
             s = re.sub(r":.*$", "", seg)
         if re.fullmatch(r"\.*", s):

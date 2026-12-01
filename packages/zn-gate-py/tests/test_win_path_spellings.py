@@ -256,3 +256,12 @@ def test_shell_words_for_raw_devices_are_refused():
     assert blocked("cat \\.\\PhysicalDrive0")
     assert blocked("cat //./PhysicalDrive0")
     assert rm_blocked("rm -rf \\.\\PhysicalDrive0")
+
+
+@pytest.mark.parametrize("word", ["$env:USERPROFILE", "$env:USERPROFILE\Documents", "$env:HOME"])
+def test_powershell_variable_keeps_its_colon(word):
+    assert drop_streams_and_dots(word) == word
+
+
+def test_stream_suffix_is_still_dropped():
+    assert drop_streams_and_dots(r"C:\Users\x\dir::$INDEX_ALLOCATION") == r"C:\Users\x\dir"

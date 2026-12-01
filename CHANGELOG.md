@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- On Windows, the destructive-command rules no longer let `Remove-Item -Recurse $env:USERPROFILE` through: the colon of a PowerShell variable was read as a file-stream separator.
+
 ## [1.18.0] - 2026-11-26
 
 ### Added
