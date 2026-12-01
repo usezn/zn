@@ -1518,7 +1518,7 @@ def _brace_alts_wide(w: str) -> Optional[List[str]]:
     if "{" not in w:
         return [w]
     # A word is listed once per line, however many rules look at it, and spends the budget once.
-    seen = getattr(_BRACE, "seen", None)
+    seen: Optional[Dict[str, Optional[List[str]]]] = getattr(_BRACE, "seen", None)
     if seen is not None and w in seen:
         return seen[w]
     alts = _brace_alts(w) or _expand_braces(_SEQ_RE.sub(_expand_seq, str(w)), _WIDE_BRACE_ALTS)
@@ -1643,6 +1643,14 @@ def _here_string_text(rest: List[str]) -> Optional[str]:
     return rest[k][3:]
 
 
+def _is_encoded_command_flag(w: str) -> bool:
+    """-EncodedCommand as PowerShell accepts it: - or / and then -ec or any prefix of the name, in any case."""
+    if not re.match(r"^[-/][A-Za-z]+\Z", w):
+        return False
+    f = w[1:].lower()
+    return f == "ec" or "encodedcommand".startswith(f)
+
+
 def _decode_encoded_command(b64: str) -> Optional[str]:
     """The PowerShell text of an -EncodedCommand value (base64 of UTF-16LE), or None when it is not base64."""
     if not re.match(r"^[A-Za-z0-9+/]{4,}={0,2}\Z", b64) or len(b64) > 100000:
@@ -1759,8 +1767,8 @@ def _check_head(args: List[str], depth: int, known: Any, rc: int = 0) -> Optiona
         if k >= 0:
             code = " ".join(rest[k + 1:])
         else:
-            # -EncodedCommand (-enc, -e, -ec): the program is base64 of UTF-16LE text.
-            e = next((j for j, w in enumerate(rest) if re.match(r"^-e(?:c|nc[a-z]*)?\Z", w, re.I)), -1)
+            # -EncodedCommand, any prefix of it from -e (-en, -enc...) and -ec, also with a slash: the program is base64 of UTF-16LE text.
+            e = next((j for j, w in enumerate(rest) if _is_encoded_command_flag(w)), -1)
             if e >= 0 and e + 1 < len(rest):
                 code = _decode_encoded_command(rest[e + 1])
     elif head == "cmd":
