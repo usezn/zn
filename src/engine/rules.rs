@@ -457,7 +457,9 @@ fn split_segments(lower: &str) -> (Vec<&str>, Vec<char>) {
 fn segment_rm_hit(tokens: &[&str], cwd_changed: bool, piped: bool) -> bool {
     tokens.iter().enumerate().any(|(k, tok)| {
         if command_name(tok.trim_matches(|c| matches!(c, '\'' | '"'))) != "rm" {
-            return false;
+            // `env -S'rm -rf /'`, `-Srm`, `--split-string=rm`, `x='rm`: rm glued to an option, a quote or `=`
+            // is rm in a position that is never the plain command
+            return glued_rm(tok);
         }
         let plain_position = tokens[..k].iter().all(|w| matches!(*w, "command" | "time"));
         !plain_position
@@ -465,6 +467,21 @@ fn segment_rm_hit(tokens: &[&str], cwd_changed: bool, piped: bool) -> bool {
             || cwd_changed
             || !rm_targets_are_inside_the_project(&tokens[k + 1..])
     })
+}
+
+/// A token that is an option, holds a quote or an `=` and has `rm` as a word in it (also right after the option
+/// letter, as in `-srm`).
+fn glued_rm(tok: &str) -> bool {
+    let tok = tok.to_ascii_lowercase();
+    if !(tok.starts_with('-') || tok.contains(['=', '\'', '"'])) {
+        return false;
+    }
+    let is_rm_word = |s: &str| {
+        s.split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|w| w == "rm")
+    };
+    is_rm_word(&tok)
+        || (tok.starts_with('-') && !tok.starts_with("--") && tok.get(2..).is_some_and(is_rm_word))
 }
 
 /// First token of the segment that is not a `NAME=value` assignment.
@@ -602,12 +619,6 @@ fn text_exemptions(tokens: &[&str], enabled: bool, redirected: bool) -> Vec<bool
             let runner = matches!(tokens.get(s + 1), Some(&"run" | &"run-script"));
             if runner {
                 if let Some(e) = exempt.get_mut(s + 2) {
-                    *e = true;
-                }
-            } else if name == "yarn" {
-                // bare `yarn <script>` runs package scripts and dependency bins only; bare `pnpm <word>` can
-                // fall back to a command on PATH (`pnpm shutdown`), so pnpm has no bare form
-                if let Some(e) = exempt.get_mut(s + 1) {
                     *e = true;
                 }
             }
@@ -886,7 +897,6 @@ fn rm_targets_are_inside_the_project(args: &[&str]) -> bool {
 /// A redirection target after `rm`: `/dev/null`, a file descriptor (`2>&1`) or a project-relative path.
 fn redirect_target_ok(target: &str) -> bool {
     target == "/dev/null"
-        || target == "-"
         || target.chars().all(|c| c.is_ascii_digit())
         || relative_project_path(target)
 }
@@ -1547,6 +1557,12 @@ mod tests {
     #[test]
     fn test_restricted_word_match_in_args() {
         // Whole words block...
+        assert!(
+            ManagedRuleset::evaluate(&cfg(), "exec_command", "please run rm -rf /tmp/x").is_err()
+        );
+        assert!(
+            ManagedRuleset::evaluate(&cfg(), "exec_command", "the command is RM -rf /").is_err()
+        );
         assert!(ManagedRuleset::evaluate(&cfg(), "exec_command", "sudo rm -rf /tmp/x").is_err());
         assert!(ManagedRuleset::evaluate(&cfg(), "exec_command", "RM -rf /").is_err());
         assert!(ManagedRuleset::evaluate(&cfg(), "exec_command", "shutdown now").is_err());
@@ -1677,6 +1693,7 @@ mod tests {
     fn fold_maps_fullwidth_and_homoglyphs() {
         assert_eq!(fold_system1("ｒｍ"), "rm");
         assert_eq!(fold_system1("drор"), "drop"); // cyrillic o
+        assert!(ManagedRuleset::evaluate(&cfg(), "exec_command", "please ｒｍ -rf /tmp").is_err());
         assert!(ManagedRuleset::evaluate(&cfg(), "exec_command", "ｒｍ -rf /tmp").is_err());
     }
 
@@ -1998,7 +2015,7 @@ mod tests {
         for cmd in [
             "npm run format",
             "pnpm run format",
-            "yarn format",
+            "yarn run format",
             "echo reboot required",
             "printf 'shutdown in 5'",
             "git commit -m \"fix reboot loop\"",
@@ -2111,7 +2128,7 @@ mod tests {
             "pnpm run-script format",
             "npm run-script format",
             "yarn run format",
-            "yarn format",
+            "yarn run format",
             "rm -rf src",
             "rm -rf ./build",
             "rm -rf dist .cache",
@@ -2224,6 +2241,27 @@ mod tests {
         ));
         assert!(command_position_hit("git tag --message reboot v1"));
         assert!(command_position_hit("git tag -am reboot v1"));
+    }
+
+    #[test]
+    fn glued_rm_and_bare_yarn() {
+        for cmd in [
+            "env -S'rm -rf /'",
+            "env -S\"rm -rf /\"",
+            "env -Srm -rf /",
+            "x='rm -rf /'",
+            "yarn reboot",
+            "yarn format",
+            "yarn shutdown now",
+            "rm -rf build > -",
+        ] {
+            assert!(blocked("run_command", "command", cmd), "{cmd}");
+        }
+        // `--` is read as a SQL comment marker in a full call, so this one is checked on the matcher
+        assert!(command_position_hit("env --split-string='rm -rf /'"));
+        assert!(command_position_hit("env --split-string=rm -rf /"));
+        assert!(!blocked("run_command", "command", "yarn run format"));
+        assert!(!blocked("run_command", "command", "ls rm-dir/notes.txt"));
     }
 
     #[test]
@@ -2349,7 +2387,7 @@ mod tests {
             "npm run format && npm test",
             "printf 'halt\\n'",
             "git commit -m 'unlink the old handler'",
-            "yarn format",
+            "yarn run format",
             "FOO=bar npm run format",
             "sudo -u deploy ls /tmp/zn-test",
         ] {

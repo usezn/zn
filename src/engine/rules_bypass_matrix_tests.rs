@@ -743,7 +743,10 @@ fn rows() -> Vec<Row> {
             "a reboot is needed, then format the report",
             true,
         ),
-        ok("RC", "argument", ct, cf, "yarn format", false),
+        ok("RC", "argument", ct, cf, "yarn run format", false),
+        b("RC", "argument", ct, cf, "yarn format", true),
+        b("RC", "argument", ct, cf, "yarn reboot", true),
+        b("RC", "glued-rm", ct, cf, "env -S'rm -rf /'", true),
         ok(
             "RC",
             "argument",

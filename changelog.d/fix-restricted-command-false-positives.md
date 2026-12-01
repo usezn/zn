@@ -3,7 +3,7 @@
   `echo reboot required`, `printf 'shutdown in 5'`, `git commit -m "fix reboot loop"` and `rm -rf ./build`.
   A restricted word (`shutdown`, `reboot`, `halt`, `poweroff`, `format`, `dd`, `chmod`, `chown`, `unlink`, `shred`, `rmdir`)
   still counts as a whole word anywhere in a command, except in these exact places: the script name after
-  `npm run` or `npm run-script`, `pnpm run` or `pnpm run-script`, `yarn run` or bare `yarn <script>`, and exactly
+  `npm run` or `npm run-script`, `pnpm run` or `pnpm run-script`, `yarn run <script>`, and exactly
   `bun run <script>` with nothing else; the text of `echo` and `printf`; the one value (a word or one quoted string)
   after `git commit -m`, `--message` or `-am` and after `git tag -m` (only `-m` for tags) (other git commands, such as `git log -m`, are
   judged normally); and the one value after `gh --title`, `-t`, `--body` or `-b`.
