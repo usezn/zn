@@ -67,3 +67,20 @@ def test_many_brace_words_spend_a_shared_budget_and_are_refused():
         assert check_command(ok).verdict == "allow", ok
     # the count starts again for every line
     assert check_command("echo {a,b,c}").verdict == "allow"
+
+
+def test_encoded_command_is_read_in_every_form_powershell_accepts():
+    import base64
+
+    def b64(s):
+        return base64.b64encode(s.encode("utf-16-le")).decode()
+
+    bad = b64("rm -rf /")
+    for flag in ["-e", "-en", "-enc", "-EncodedCommand", "-ec", "/e", "/en", "/ec", "/enc", "/EncodedCommand", "-ENCODEDC"]:
+        r = check_command("pwsh " + flag + " " + bad)
+        assert r.verdict == "block", flag
+        assert r.rule == "destructive:rm_root_home", flag
+    # not the flag: other options and a word that is not a prefix of the name
+    for flag in ["-ex", "-encx", "-x", "/x"]:
+        assert check_command("pwsh " + flag + " " + bad).verdict == "allow", flag
+    assert check_command("pwsh -en " + b64("echo hi")).verdict == "allow"

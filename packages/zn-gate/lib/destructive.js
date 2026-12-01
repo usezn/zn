@@ -856,6 +856,13 @@ function hereStringText(rest) {
   return rest[k].slice(3);
 }
 
+/* -EncodedCommand as PowerShell accepts it: - or / and then -ec or any prefix of the name, in any case. */
+function isEncodedCommandFlag(w) {
+  if (!/^[-/][a-z]+$/i.test(w)) return false;
+  const f = w.slice(1).toLowerCase();
+  return f === 'ec' || 'encodedcommand'.startsWith(f);
+}
+
 /* The PowerShell text of an -EncodedCommand value (base64 of UTF-16LE), or null when it is not base64. */
 function decodeEncodedCommand(b64) {
   if (!/^[A-Za-z0-9+/]{4,}={0,2}$/.test(b64) || b64.length > 100000) return null;
@@ -902,8 +909,8 @@ function checkHead(args, depth, known, rc = 0) {
     const k = rest.findIndex((w) => /^-c(?:ommand)?$/i.test(w));
     if (k >= 0) code = rest.slice(k + 1).join(' ');
     else {
-      // -EncodedCommand (-enc, -e, -ec): the program is base64 of UTF-16LE text.
-      const e = rest.findIndex((w) => /^-e(?:c|nc[a-z]*)?$/i.test(w));
+      // -EncodedCommand, any prefix of it from -e (-en, -enc...) and -ec, also with a slash: the program is base64 of UTF-16LE text.
+      const e = rest.findIndex(isEncodedCommandFlag);
       if (e >= 0 && e + 1 < rest.length) code = decodeEncodedCommand(rest[e + 1]);
     }
   } else if (head === 'cmd') {

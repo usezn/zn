@@ -107,3 +107,18 @@ test('many brace words on one line spend a shared budget and are refused; ordina
   // the count starts again for every line
   assert.equal(destructive.checkCommand('echo {a,b,c}').verdict, 'allow');
 });
+
+test('-EncodedCommand is read in every form PowerShell accepts: any prefix of the name, -ec, and a slash', () => {
+  const b64 = (s) => Buffer.from(s, 'utf16le').toString('base64');
+  const bad = b64('rm -rf /');
+  for (const flag of ['-e', '-en', '-enc', '-EncodedCommand', '-ec', '/e', '/en', '/ec', '/enc', '/EncodedCommand', '-ENCODEDC']) {
+    const r = destructive.checkCommand('pwsh ' + flag + ' ' + bad);
+    assert.equal(r.verdict, 'block', flag);
+    assert.equal(r.rule, 'destructive:rm_root_home', flag);
+  }
+  // not the flag: other options and a word that is not a prefix of the name
+  for (const flag of ['-ex', '-encx', '-x', '/x']) {
+    assert.equal(destructive.checkCommand('pwsh ' + flag + ' ' + bad).verdict, 'allow', flag);
+  }
+  assert.equal(destructive.checkCommand('pwsh -en ' + b64('echo hi')).verdict, 'allow');
+});
