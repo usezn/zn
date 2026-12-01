@@ -42,7 +42,7 @@
     "lib/broker/markers.js": "ebcbd57f02c687cb049f13791b2da44cdf2d7e13e2e4765d1ce5624a986dc79c",
     "lib/broker/dotenv.js": "e6ae0b84799952f72a342f697dc357b128b5d5e2a0b1a82d500515fdc6395ebf",
     "lib/shell-quote.js": "91cf4832cf68d4a367854f0c6e982c349afad2934e634f743d33aaf7c71c7471",
-    "lib/destructive.js": "88308cf485f0105b749771702d627955829ed91f2d40e5697d16224c7ae125b1",
+    "lib/destructive.js": "e8108ed2bef2e6f84b28599719911eca95b61e5e958efbfff524490d0ef9eccd",
     "lib/shell-vars.js": "47e859639e910b2d1919a29eedac06b5da6c731426ee1aa87c05d2469b7c6492",
     "lib/loader-env.js": "85b6c2b8a35166eafe34455f7a2147692fd582410ceb10d5687db0d696948ed6"
   }
