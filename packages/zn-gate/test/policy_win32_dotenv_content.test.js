@@ -3,8 +3,8 @@
 process.env.ZN_STATS = 'off';
 
 // A .env reached through a Windows spelling (C:\x, C:/x, /c/x, //c/x, relative) is judged by its content the same way as the
-// drive form. Fixtures are fake (AWS documentation values, placeholder names) and live in a throwaway folder under the home
-// folder, never in /tmp and never in ~/.zn. A drive path is mapped to that folder by a test-only fs shim.
+// drive form. Fixtures are fake (AWS documentation values, placeholder names) and live in a throwaway folder under the
+// temp folder that is removed afterwards, never in ~/.zn. A drive path is mapped to that folder by a test-only fs shim.
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -51,9 +51,7 @@ function shim(name) {
 }
 
 test.before(() => {
-  const work = path.join(os.homedir(), 'tmpwork');
-  fs.mkdirSync(work, { recursive: true });
-  root = fs.mkdtempSync(path.join(work, 'zn-dotenv-'));
+  root = fs.mkdtempSync(path.join(os.tmpdir(), 'zn-dotenv-'));
   const put = (rel, text) => {
     const full = path.join(root, 'C', rel);
     fs.mkdirSync(path.dirname(full), { recursive: true });
