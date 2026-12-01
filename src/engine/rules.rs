@@ -92,12 +92,9 @@ impl ManagedRuleset {
                 || args_restricted(&unquote_shell(&folded_args))
                 || args_restricted(&windows_view)
                 || windows_command_hit(&windows_view)
-                || command_values(arguments).iter().any(|v| {
-                    let v = fold(v);
-                    command_position_hit_in(&v, cwd_unsafe)
-                        || command_position_hit_in(&unquote_shell(&v), cwd_unsafe)
-                        || command_position_hit_in(&windows_fold(&v), cwd_unsafe)
-                });
+                || command_values(arguments)
+                    .iter()
+                    .any(|v| command_value_hit(&fold(v), cwd_unsafe));
             if tool_hit || args_hit {
                 return Err(format!("Restricted command detected: {}", tool_name));
             }
@@ -353,12 +350,68 @@ fn has_command_word(text: &str) -> bool {
 /// (`rm -rf ./build`) is allowed, see `rm_targets_are_inside_the_project`.
 #[cfg(test)]
 fn command_position_hit(text: &str) -> bool {
-    command_position_hit_in(text, false)
+    command_value_hit(text, false)
 }
 
-/// `command_position_hit`, with `cwd_unsafe` set when the tool call names a working folder that is not a
-/// project folder (see `cwd_field_unsafe`): a relative `rm` is then not allowed either.
-fn command_position_hit_in(text: &str, cwd_unsafe: bool) -> bool {
+fn command_value_hit(text: &str, cwd_unsafe: bool) -> bool {
+    // The text exemptions are applied once, on the text as written (quotes still show where a message ends);
+    // what is left is then read as it is and with shell quoting, caret, backtick and join tricks undone.
+    let residual = residual_text(&text.to_ascii_lowercase());
+    command_core(&residual, cwd_unsafe)
+        || command_core(&unquote_shell(&residual), cwd_unsafe)
+        || command_core(&windows_fold(&residual), cwd_unsafe)
+}
+
+fn is_segment_break(c: char) -> bool {
+    matches!(
+        c,
+        ';' | '&' | '|' | '(' | ')' | '`' | '\n' | '\r' | '\t' | '\u{0B}' | '\u{0C}' | '\u{85}'
+    )
+}
+
+/// The text with the exempt words of `text_exemptions` removed. The exemptions are off for the whole line when a
+/// segment runs something with its words (`runs_its_arguments`); the `echo` and `printf` one is also off when the
+/// line has any redirection, pipe or `tee`, because the text then goes to a file or a program.
+fn residual_text(lower: &str) -> String {
+    let mut segs: Vec<&str> = Vec::new();
+    let mut breaks: Vec<char> = Vec::new();
+    let mut start = 0;
+    for (i, c) in lower.char_indices() {
+        if is_segment_break(c) {
+            segs.push(&lower[start..i]);
+            breaks.push(c);
+            start = i + c.len_utf8();
+        }
+    }
+    segs.push(&lower[start..]);
+    let tokens: Vec<Vec<&str>> = segs
+        .iter()
+        .map(|s| s.split_whitespace().collect())
+        .collect();
+    // cmd `set name=value` with `%name%` expands before anything runs, and the expansion is capped: the
+    // text exemptions must not hide an over-limit line, so they are off for such lines too.
+    let expands_variables = lower.contains('%') && lower.contains("set ");
+    let on = !expands_variables && !tokens.iter().any(|tk| runs_its_arguments(tk));
+    let redirected =
+        lower.contains(['>', '<', '|']) || tokens.iter().flatten().any(|t| *t == "tee");
+    let mut out = String::with_capacity(lower.len());
+    for (n, tk) in tokens.iter().enumerate() {
+        let exempt = text_exemptions(tk, on, redirected);
+        let kept: Vec<&str> = tk
+            .iter()
+            .zip(&exempt)
+            .filter(|(_, e)| !**e)
+            .map(|(t, _)| *t)
+            .collect();
+        out.push_str(&kept.join(" "));
+        if let Some(b) = breaks.get(n) {
+            out.push(*b);
+        }
+    }
+    out
+}
+
+fn command_core(text: &str, cwd_unsafe: bool) -> bool {
     let lower = text.to_ascii_lowercase();
     if interpreter_code_hit(&lower) {
         return true;
@@ -367,16 +420,11 @@ fn command_position_hit_in(text: &str, cwd_unsafe: bool) -> bool {
     // Tab, vertical tab, form feed and NEL also end a command here: a command line does not use them as
     // plain spaces in front of a destructive word, and a tripwire reads them as a break.
     let segments: Vec<Vec<&str>> = lower
-        .split([
-            ';', '&', '|', '(', ')', '`', '\n', '\r', '\t', '\u{0B}', '\u{0C}', '\u{85}',
-        ])
+        .split(is_segment_break)
         .map(|s| s.split_whitespace().collect())
         .collect();
-    // The text-argument exemptions below are off as soon as any segment runs something else with
-    // its words (a shell, `eval`, `xargs`, `$SHELL`, any wrapper): then every word counts.
-    let exemptions = !segments.iter().any(|tokens| runs_its_arguments(tokens));
     for tokens in &segments {
-        let exempt = text_exemptions(tokens, exemptions);
+        let exempt = vec![false; tokens.len()];
         if segment_rm_hit(tokens, &exempt, cwd_changed)
             || segment_hit(tokens, &mut cwd_changed)
             || segment_word_hit(tokens, &exempt)
@@ -416,10 +464,25 @@ fn runs_its_arguments(tokens: &[&str]) -> bool {
         return false;
     };
     let raw = raw.trim_matches(|c| matches!(c, '\'' | '"'));
-    if raw.contains('$') || raw == "." {
+    // `./x.sh`, `../x`, `~/x`, `x.sh`: a script runs, and `.`/`$VAR` as the command run what follows
+    if raw.contains('$')
+        || raw == "."
+        || raw.starts_with("./")
+        || raw.starts_with("../")
+        || raw.starts_with("~/")
+        || [
+            ".sh", ".bash", ".bat", ".cmd", ".ps1", ".py", ".pl", ".rb", ".js",
+        ]
+        .iter()
+        .any(|e| raw.ends_with(e))
+    {
         return true;
     }
     let name = command_name(raw);
+    // exactly `bun run <script>`, nothing else in the segment, is the same text as `npm run <script>`
+    if name == "bun" && is_plain_script_run(&tokens[s..]) {
+        return false;
+    }
     let name = name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
     wrapper_spec(name).is_some()
         || INTERPRETERS.contains(&name)
@@ -449,52 +512,96 @@ fn runs_its_arguments(tokens: &[&str]) -> bool {
 /// title or body of `gh ... --title/--body`, and the script name after `npm run`, `pnpm run`, `yarn` and `bun run`.
 /// `rm` has its own rules (`segment_rm_hit`). Failing closed on everything else is the design:
 /// unknown wrappers, `$`-led commands and `env -S` all show the word and are refused.
-fn text_exemptions(tokens: &[&str], exemptions: bool) -> Vec<bool> {
+fn text_exemptions(tokens: &[&str], enabled: bool, redirected: bool) -> Vec<bool> {
     let s = first_command_index(tokens);
     let mut exempt = vec![false; tokens.len()];
-    if exemptions && s < tokens.len() {
-        let name = command_name(tokens[s].trim_matches(|c| matches!(c, '\'' | '"')));
-        let flag_text = |flags: &[&str], exempt: &mut Vec<bool>| {
-            for (j, tok) in tokens.iter().enumerate().skip(s + 1) {
-                let tok = tok.trim_start_matches(['\'', '"']);
-                let inline = ["--message=", "--title=", "--body="]
-                    .iter()
-                    .any(|p| tok.starts_with(p));
-                if inline {
-                    exempt[j] = true;
-                }
-                if flags.contains(&tok) || inline {
-                    let mut k = j + 1;
-                    while k < tokens.len() && !tokens[k].starts_with('-') {
-                        exempt[k] = true;
-                        k += 1;
-                    }
-                }
-            }
+    if !enabled || s >= tokens.len() {
+        return exempt;
+    }
+    let name = command_name(tokens[s].trim_matches(|c| matches!(c, '\'' | '"')));
+    // The one value that follows a message flag: a single word, or a quoted string up to its closing quote.
+    let value_after = |from: usize, exempt: &mut [bool]| {
+        let Some(first) = tokens.get(from) else {
+            return;
         };
-        match name.as_str() {
-            "echo" | "printf" => exempt[s + 1..].iter_mut().for_each(|e| *e = true),
-            "git" => flag_text(&["-m", "--message", "-am"], &mut exempt),
-            "gh" => flag_text(
-                &["--title", "-t", "--body", "-b", "--message", "-m"],
-                &mut exempt,
-            ),
-            "npm" | "pnpm" | "yarn" | "bun" => {
-                let runner = matches!(tokens.get(s + 1), Some(&"run" | &"run-script"));
-                if runner {
-                    if let Some(e) = exempt.get_mut(s + 2) {
-                        *e = true;
-                    }
-                } else if name != "npm" {
-                    if let Some(e) = exempt.get_mut(s + 1) {
-                        *e = true;
+        let q = first.chars().next().filter(|c| matches!(c, '\'' | '"'));
+        let mut k = from;
+        match q {
+            Some(q) => loop {
+                exempt[k] = true;
+                let closed = if k == from {
+                    first.len() >= 2 && first.ends_with(q)
+                } else {
+                    tokens[k].ends_with(q)
+                };
+                k += 1;
+                if closed || k >= tokens.len() {
+                    break;
+                }
+            },
+            None => exempt[from] = true,
+        }
+    };
+    match name.as_str() {
+        "echo" | "printf" if !redirected => exempt[s + 1..].iter_mut().for_each(|e| *e = true),
+        "git" | "gh" => {
+            let flags: &[&str] = if name == "git" {
+                &["-m", "--message", "-am"]
+            } else {
+                &["--title", "-t", "--body", "-b", "--message", "-m"]
+            };
+            let mut j = s + 1;
+            while j < tokens.len() {
+                let tok = tokens[j];
+                if flags.contains(&tok) {
+                    value_after(j + 1, &mut exempt);
+                } else if let Some(v) = ["--message=", "--title=", "--body="]
+                    .iter()
+                    .find_map(|p| tok.strip_prefix(p))
+                {
+                    // the value starts inside this token
+                    let q = v.chars().next().filter(|c| matches!(c, '\'' | '"'));
+                    exempt[j] = true;
+                    if let Some(q) = q {
+                        if !(v.len() >= 2 && v.ends_with(q)) {
+                            let mut k = j + 1;
+                            while k < tokens.len() {
+                                exempt[k] = true;
+                                if tokens[k].ends_with(q) {
+                                    break;
+                                }
+                                k += 1;
+                            }
+                        }
                     }
                 }
+                j += 1;
             }
-            _ => {}
         }
+        "npm" | "pnpm" | "yarn" | "bun" => {
+            let runner = matches!(tokens.get(s + 1), Some(&"run" | &"run-script"));
+            if runner {
+                if let Some(e) = exempt.get_mut(s + 2) {
+                    *e = true;
+                }
+            } else if matches!(name.as_str(), "pnpm" | "yarn") {
+                if let Some(e) = exempt.get_mut(s + 1) {
+                    *e = true;
+                }
+            }
+        }
+        _ => {}
     }
     exempt
+}
+
+/// `<runner> run <script>` with a plain script name and nothing after it.
+fn is_plain_script_run(tokens: &[&str]) -> bool {
+    tokens.len() == 3
+        && tokens[1] == "run"
+        && tokens[2]
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '_' | '-'))
 }
 
 fn segment_word_hit(tokens: &[&str], exempt: &[bool]) -> bool {
@@ -1877,6 +1984,50 @@ mod tests {
         ] {
             assert!(!blocked("run_command", "command", cmd), "{cmd}");
         }
+    }
+
+    #[test]
+    fn text_exemptions_are_narrow() {
+        for cmd in [
+            "echo reboot > x.sh && ./x.sh",
+            "echo 'rm -rf ~' >> ~/.bashrc",
+            "printf 'shutdown' | tee run.sh",
+            "echo reboot | sh",
+            "echo reboot; bash x.sh",
+            "echo reboot; sh x.sh",
+            "echo reboot; . x.sh",
+            "echo reboot; source x.sh",
+            "echo reboot; ./anything",
+            "git commit -m \"fix reboot\" && reboot",
+            "git commit -m fix reboot",
+            "git commit -m \"fix\" reboot",
+            "bun run format reboot",
+            "bun x reboot",
+            "bun run format && bun run build x reboot",
+        ] {
+            assert!(blocked("run_command", "command", cmd), "{cmd}");
+        }
+        for cmd in [
+            "echo reboot required",
+            "git commit -m \"fix reboot loop\"",
+            "git commit -m 'unlink the old handler'",
+            "bun run format",
+            "bun run lint:fix",
+            "npm run format",
+        ] {
+            assert!(!blocked("run_command", "command", cmd), "{cmd}");
+        }
+        // checked on the matcher itself: the SQL rule reads `--` in a full call as a comment marker
+        assert!(!command_position_hit(
+            r#"gh pr create --title "halt" --body "x""#
+        ));
+        assert!(!command_position_hit(
+            r#"gh pr create --title "halt the world" --body "reboot notes""#
+        ));
+        assert!(command_position_hit(
+            r#"gh pr create --title "halt" --body x reboot"#
+        ));
+        assert!(command_position_hit(r#"git commit --message="x" reboot"#));
     }
 
     #[test]

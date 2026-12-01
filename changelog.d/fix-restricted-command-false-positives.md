@@ -2,11 +2,14 @@
 - The restricted-command rule of the gateway no longer blocks the common false positives `npm run format`, `yarn format`,
   `echo reboot required`, `printf 'shutdown in 5'`, `git commit -m "fix reboot loop"` and `rm -rf ./build`.
   A restricted word (`shutdown`, `reboot`, `halt`, `poweroff`, `format`, `dd`, `chmod`, `chown`, `unlink`, `shred`, `rmdir`)
-  still counts as a whole word anywhere in a command, except in the text of `echo` and `printf`, the message of
-  `git commit -m` and the title or body of `gh --title/--body`, and as the script name after `npm run`, `pnpm run`,
-  `yarn` or `bun run`. Those exceptions are switched off when the line also runs something with its words (a shell,
-  `eval`, `xargs`, `$SHELL`, `sudo`, `env`, and similar), so `echo x; reboot`, `echo $(reboot)`, `$SHELL -c reboot`,
-  `xargs -p reboot` and `env -S 'shutdown now'` stay blocked. A prose sentence that contains one of the words is blocked too.
+  still counts as a whole word anywhere in a command, except in four narrow text contexts: the text of `echo` and
+  `printf` (only when the line has no redirection, pipe or `tee`), the one value after `git commit -m`/`--message` and
+  `gh --title/--body` (a single word or one quoted string), the script name after `npm run`, `pnpm run` or `yarn`, and
+  exactly `bun run <script>` with nothing else. All exceptions are switched off for the whole line when it also runs
+  something with its words or a script (a shell, `eval`, `xargs`, `$SHELL`, `sudo`, `env`, `./x.sh`, `. x.sh`, `source x.sh`,
+  and similar) or expands cmd variables, so `echo x; reboot`, `echo reboot > x.sh && ./x.sh`, `echo $(reboot)`,
+  `git commit -m "fix" && reboot`, `$SHELL -c reboot`, `xargs -p reboot` and `env -S 'shutdown now'` stay blocked.
+  A prose sentence that contains one of the words is blocked too.
 - `rm` as a whole word anywhere in a command (after `chrt 10`, `fakeroot`, `firejail`, inside a sentence) is judged by all
   the words that follow it: every target must be a relative path inside the project, so `rm -v -rf ./build` is allowed
   and `rm -v -rf /`, `rm /etc/passwd`, `rm -- /etc/shadow`, the home folder, a variable, a parent folder, `.git`, a top-level
