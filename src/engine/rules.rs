@@ -1223,11 +1223,11 @@ mod tests {
                 line.push_str(&format!("&& set v{i}=%v{}%%v{}%", i - 1, i - 1));
             }
             line.push_str("&& echo %v39%");
-            assert!(args_restricted(&windows_fold(&line)));
+            assert!(command_position_hit(&windows_fold(&line)));
             // a value just over the per-value limit, in multibyte characters
             let long = ch.repeat(MAX_SET_VALUE / ch.len() + 1);
             let line = format!("set a={long}&& echo %a%");
-            assert!(args_restricted(&windows_fold(&line)));
+            assert!(command_position_hit(&windows_fold(&line)));
         }
     }
 
