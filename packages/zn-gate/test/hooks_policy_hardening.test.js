@@ -73,7 +73,7 @@ test('a backslash before a letter is read both ways: a protected word is refused
 
 /* ------------------------------- platform case ------------------------------- */
 
-test('case follows the platform: Azure token files and .env names match on Windows and macOS', () => {
+test('case is ignored for Azure token files and .env names on every platform', () => {
   const { home, proj } = tmpHome();
   const opts = { home, cwd: proj, env: {} };
   fs.writeFileSync(path.join(proj, '.ENV'), 'PLAIN=1\n');
@@ -89,8 +89,9 @@ test('case follows the platform: Azure token files and .env names match on Windo
     assert.equal(policy.classifyPath('~/.AZURE/accessTokens.JSON', opts).kind, 'credential');
   });
   asPlatform('linux', () => {
-    assert.equal(policy.classifyPath('~/.AZURE/ACCESSTOKENS.JSON', opts), null, 'case kept on Linux');
-    assert.equal(policy.classifyPath('.ENV', opts), null);
+    // Protected names are matched without regard to case on every platform (a Linux checkout can sit on a case-insensitive mount).
+    assert.equal(policy.classifyPath('~/.AZURE/ACCESSTOKENS.JSON', opts).kind, 'credential');
+    assert.equal(policy.classifyPath('.ENV', opts).kind, 'dotenv');
   });
 });
 
