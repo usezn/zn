@@ -28,7 +28,7 @@
  * so quotes and escapes read the same as in the rest of the policy.
  */
 
-const COMMAND_RULES_VERSION = '2026-11-30.9';
+const COMMAND_RULES_VERSION = '2026-11-30.10';
 
 const REASONS = {
   rm_root_home: 'it deletes the home folder, the filesystem root or a system folder, recursively',
@@ -51,6 +51,7 @@ const QUOTE_SCAN_MAX = 20000;
 
 const ASSIGN_RE = /^[A-Za-z_][A-Za-z0-9_]*=/;
 const shellVars = require('./shell-vars');
+const { normalizeWin32Spelling, dropStreamsAndDots } = require('./win-path');
 const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'ash', 'mksh', 'rbash']);
 const POWERSHELLS = new Set(['pwsh', 'powershell']);
 const DOWNLOADERS = new Set(['curl', 'wget', 'iwr', 'irm', 'invoke-webrequest', 'invoke-restmethod', 'aria2c', 'fetch']);
@@ -628,7 +629,15 @@ function dangerousPath(word) {
 }
 
 function dangerousPathAt(word, depth) {
-  let t = String(word).replace(/\\/g, '/').replace(/\/{2,}/g, '/');
+  let raw = String(word);
+  if ((PLATFORM || process.platform) === 'win32') {
+    // MSYS, Cygwin, WSL, extended-length and admin-share spellings name the drive path; a device path that names no
+    // drive could be any volume's root, so it counts as the root (fail closed).
+    const spelled = normalizeWin32Spelling(raw);
+    if (spelled.unresolved) return 'root';
+    raw = dropStreamsAndDots(spelled.text);
+  }
+  let t = raw.replace(/\\/g, '/').replace(/\/{2,}/g, '/');
   if (!t) return '';
   t = resolveDots(t, depth);
   const written = t;

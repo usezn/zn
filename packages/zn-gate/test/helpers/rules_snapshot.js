@@ -78,6 +78,7 @@ const LAYERS = {
   policy: {
     files: [
       'lib/hooks/policy.js',
+      'lib/win-path.js',
       'lib/hooks/curl-files.js',
       'lib/broker/files.js',
       'lib/broker/markers.js',
@@ -90,6 +91,12 @@ const LAYERS = {
     versionFile: 'lib/hooks/policy.js',
     versionConst: 'POLICY_RULES_VERSION',
     ids: () => exportedNames(load('lib/hooks/policy.js')),
+  },
+  command: {
+    files: ['lib/destructive.js', 'lib/win-path.js'],
+    versionFile: 'lib/destructive.js',
+    versionConst: 'COMMAND_RULES_VERSION',
+    ids: () => exportedNames(load('lib/destructive.js')),
   },
 };
 
@@ -129,13 +136,14 @@ function computeSnapshot() {
   return { layers };
 }
 
-function entryFile(name, version) {
-  return path.join(SNAPSHOT_DIR, name, `${version}.json`);
+// `dir` is for the generator's test only; everything else reads the committed fixtures.
+function entryFile(name, version, dir = SNAPSHOT_DIR) {
+  return path.join(dir, name, `${version}.json`);
 }
 
 // Entries of one layer, oldest version first. Files with a malformed name are ignored.
-function readLayerEntries(name) {
-  const dir = path.join(SNAPSHOT_DIR, name);
+function readLayerEntries(name, root = SNAPSHOT_DIR) {
+  const dir = path.join(root, name);
   if (!fs.existsSync(dir)) return [];
   const entries = [];
   for (const f of fs.readdirSync(dir)) {
@@ -146,23 +154,23 @@ function readLayerEntries(name) {
 }
 
 // Returns null when no layer has any entry yet.
-function readSnapshot() {
+function readSnapshot(dir = SNAPSHOT_DIR) {
   const layers = {};
   let any = false;
   for (const name of Object.keys(LAYERS)) {
-    layers[name] = readLayerEntries(name);
+    layers[name] = readLayerEntries(name, dir);
     if (layers[name].length) any = true;
   }
   return any ? { layers } : null;
 }
 
-function writeSnapshot(snapshot) {
+function writeSnapshot(snapshot, dir = SNAPSHOT_DIR) {
   for (const [name, layer] of Object.entries(snapshot.layers)) {
-    fs.mkdirSync(path.join(SNAPSHOT_DIR, name), { recursive: true });
-    fs.writeFileSync(entryFile(name, layer.version), JSON.stringify(layer, null, 2) + '\n');
+    fs.mkdirSync(path.join(dir, name), { recursive: true });
+    fs.writeFileSync(entryFile(name, layer.version, dir), JSON.stringify(layer, null, 2) + '\n');
     // Drop the oldest entries; nobody edits them, so deleting them cannot conflict.
-    const old = readLayerEntries(name).slice(0, -KEEP_ENTRIES);
-    for (const e of old) fs.unlinkSync(entryFile(name, e.version));
+    const old = readLayerEntries(name, dir).slice(0, -KEEP_ENTRIES);
+    for (const e of old) fs.unlinkSync(entryFile(name, e.version, dir));
   }
 }
 
