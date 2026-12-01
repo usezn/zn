@@ -31,7 +31,7 @@ const { znCommand, cliName } = require('../zn-command');
 // Version of the policy rules (credential paths, zn home, secret commands,
 // command wrapping). Bump it when a rule changes; see CONTRIBUTING.md.
 const shellVars = require('../shell-vars');
-const POLICY_RULES_VERSION = '2026-11-30.8';
+const POLICY_RULES_VERSION = '2026-12-01.1';
 
 /* ------------------------------ paths ------------------------------ */
 
@@ -461,6 +461,10 @@ function protectedElsewhere(text, opts) {
 /* A relative name that, after a cd in the same command, is a credential file (cd ~/.aws && cat credentials, cd ~/.ssh && cat id_r*).
    Each folder the cd may lead to is tried; a cd zn cannot follow (cd $DIR, cd -) may lead to any credential folder of the home
    folder, so the name is tried there too. Returns { cls, viaUnknown } (the credential class, and whether only the cd zn cannot follow led to it) or null. */
+// What a relative name read after a cd may be: a credential file, the zn state folder or a private key file (a .env file has its own check).
+const CD_READ_KINDS = new Set(['credential', 'zn_state', 'keyfile']);
+// The files zn keeps in its own folder, as named when a cd zn cannot follow may lead there.
+const ZN_STATE_NAME_RE = /^(?:\.\/)*(?:config\.(?:json|toml)|vault[^/]*|identity\.age|audit[^/]*|keychain[^/]*|key_scope[^/]*|config-approval[^/]*)$/i;
 const CRED_HOME_DIRS = ['.aws', '.ssh', '.docker', '.kube', '.config/gh', '.config/gcloud', '.azure'];
 function credentialAfterCd(text, opts) {
   const bases = opts.cdBases;
@@ -472,11 +476,23 @@ function credentialAfterCd(text, opts) {
   // A folder zn followed is judged first: a match there does not depend on the cd zn cannot follow.
   for (const b of places) {
     const c = classifyPath(path.join(b, text), opts);
-    if (c && c.kind === 'credential') return { cls: c, viaUnknown: false };
+    if (c && CD_READ_KINDS.has(c.kind)) return { cls: c, viaUnknown: false };
   }
   // A cd zn cannot follow (cd $DIR, cd "$(dirname ...)") may lead into any credential folder of the home folder or the folder of a
   // file a credential environment variable names, so the name is judged there too, a bare config or config.json included.
   if (!bases.unknown) return null;
+  // The same cd may also lead to the home folder (.zn/config.json) or to zn's own folder (config.json, vault.age).
+  const own = homeRelClass(t);
+  if (own && own.kind === 'zn_state') return { cls: own, viaUnknown: true };
+  if (ZN_STATE_NAME_RE.test(t)) {
+    const znDirs = [path.join(home, '.zn')];
+    const znHome = contextOf(opts).znHome;
+    if (znHome) znDirs.push(znHome);
+    for (const d of znDirs) {
+      const c = classifyPath(path.join(d, text), opts);
+      if (c && c.kind === 'zn_state') return { cls: c, viaUnknown: true };
+    }
+  }
   const guesses = CRED_HOME_DIRS.map((d) => path.join(home, d));
   const creds = contextOf(opts).creds;
   for (const f of creds.files) guesses.push(path.dirname(f));

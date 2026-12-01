@@ -396,7 +396,7 @@ test('a relative write after a cd into the home folder, or to a place zn cannot 
     'cd ~/.gemini && rm -rf antigravity-cli', 'cd $SOMEWHERE && rm -rf .zn', 'cd ~ ; echo {} > .claude/plugins/installed_plugins.json']) {
     assert.ok(policy.bashDenial(cmd, opts), cmd);
   }
-  for (const cmd of ['cd src && rm -rf .gemini', 'cd ~ && rm -rf tmp', 'cd ~ && cat .zn/x', 'cd build && rm -rf .zn-cache']) {
+  for (const cmd of ['cd src && rm -rf .gemini', 'cd ~ && rm -rf tmp', 'cd build && rm -rf .zn-cache']) {
     assert.equal(policy.bashDenial(cmd, opts), null, cmd);
   }
 });
