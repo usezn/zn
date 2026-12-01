@@ -18,8 +18,7 @@ const PKG = path.join(__dirname, '..', '..');
 // Two pull requests that bump different versions add different files, so their
 // snapshots never touch the same lines and merge without a conflict.
 const SNAPSHOT_DIR = path.join(PKG, 'test', 'fixtures', 'rules_snapshot');
-// Entries kept per layer; older ones are removed when the snapshot is regenerated.
-const KEEP_ENTRIES = 5;
+// Old entries are never deleted: a version bump only adds a new file.
 const VERSION_FORMAT = /^\d{4}-\d{2}-\d{2}\.\d+$/;
 const UPDATE_HINT = 'run node packages/zn-gate/scripts/update-rules-snapshot.js from the repository root';
 // Codes that the update script refuses to write over (unless --force).
@@ -160,9 +159,6 @@ function writeSnapshot(snapshot) {
   for (const [name, layer] of Object.entries(snapshot.layers)) {
     fs.mkdirSync(path.join(SNAPSHOT_DIR, name), { recursive: true });
     fs.writeFileSync(entryFile(name, layer.version), JSON.stringify(layer, null, 2) + '\n');
-    // Drop the oldest entries; nobody edits them, so deleting them cannot conflict.
-    const old = readLayerEntries(name).slice(0, -KEEP_ENTRIES);
-    for (const e of old) fs.unlinkSync(entryFile(name, e.version));
   }
 }
 
