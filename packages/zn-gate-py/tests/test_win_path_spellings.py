@@ -287,12 +287,34 @@ def test_stream_suffix_after_a_non_variable_name_is_dropped(word, want):
     assert drop_streams_and_dots(word) == want
 
 
+@pytest.mark.parametrize("platform", [None, "win32"])
 @pytest.mark.parametrize(
     "cmd",
-    ["Remove-Item -Recurse $env:USERPROFILE", "Remove-Item -Recurse $ENV:USERPROFILE", "Remove-Item -Recurse $Env:UserProfile", "Remove-Item -Recurse -Force $env:USERPROFILE", r"Remove-Item -Recurse -Force $env:USERPROFILE\*", r"Remove-Item -Recurse -Force $ENV:USERPROFILE\*", "rm -rf $env:USERPROFILE"],
+    [
+        "Remove-Item -Recurse $env:USERPROFILE",
+        "Remove-Item -Recurse $ENV:USERPROFILE",
+        "Remove-Item -Recurse $Env:UserProfile",
+        "Remove-Item -Recurse -Force $env:USERPROFILE",
+        "Remove-Item -Recurse -Force $env:USERPROFILE*",
+        r"Remove-Item -Recurse -Force $env:USERPROFILE\*",
+        r"Remove-Item -Recurse -Force $ENV:USERPROFILE\*",
+        r"Remove-Item -Recurse -Force $Env:UserProfile\*",
+        "rm -rf $env:USERPROFILE",
+    ],
 )
-def test_deleting_home_through_a_powershell_variable_is_blocked(cmd, monkeypatch):
-    monkeypatch.setattr("zn_gate.destructive._PLATFORM", "win32")
+def test_deleting_home_through_a_powershell_variable_is_blocked(cmd, platform, monkeypatch):
+    # platform None = the host platform, as before; "win32" forces the Windows branch on every host.
+    if platform:
+        monkeypatch.setattr("zn_gate.destructive._PLATFORM", platform)
     result = check_command(cmd)
     assert result.verdict == "block"
     assert result.rule == "destructive:rm_root_home"
+
+
+def test_backslash_star_reaches_the_rules_as_a_variable_followed_by_a_star():
+    # The tokenizer reads a backslash before a glob character as an escape, so the word is $env:USERPROFILE* (no separator).
+    from zn_gate.destructive import _scan_first
+
+    _end, words, _sep = _scan_first(r"Remove-Item -Recurse -Force $env:USERPROFILE\*")
+    assert words[-1] == "$env:USERPROFILE*"
+    assert drop_streams_and_dots("$env:USERPROFILE*") == "$env:USERPROFILE*"

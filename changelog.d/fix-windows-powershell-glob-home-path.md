@@ -1,2 +1,2 @@
 ### Fixed
-- On Windows, `Remove-Item -Recurse -Force $env:USERPROFILE\*` (a wildcard after a PowerShell variable) is blocked as a delete of the home folder, like the form without the wildcard.
+- On Windows, `Remove-Item -Recurse -Force $env:USERPROFILE\*` is blocked as a delete of the home folder. The shell word arrives as `$env:USERPROFILE*` after tokenizing, and the trailing `*` stopped the variable from being recognised, so its colon was read as a file-stream separator.
