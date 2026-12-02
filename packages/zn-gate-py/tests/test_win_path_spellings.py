@@ -277,3 +277,21 @@ def test_console_and_null_devices_are_not_unresolved(word):
 def test_other_device_paths_stay_unresolved(word):
     assert normalize_win32_spelling(word)[1] is True
     assert has_unresolved_device_path(word) is True
+
+
+@pytest.mark.parametrize(
+    "word,want",
+    [("$name::$DATA", "$name"), ("$name:stream", "$name"), ("$env:USERPROFILE:stream", "$env"), ("$a-b:stream", "$a-b")],
+)
+def test_stream_suffix_after_a_non_variable_name_is_dropped(word, want):
+    assert drop_streams_and_dots(word) == want
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    ["Remove-Item -Recurse $env:USERPROFILE", "Remove-Item -Recurse -Force $env:USERPROFILE", "rm -rf $env:USERPROFILE"],
+)
+def test_deleting_home_through_a_powershell_variable_is_blocked(cmd):
+    result = check_command(cmd)
+    assert result.verdict == "block"
+    assert result.rule == "destructive:rm_root_home"

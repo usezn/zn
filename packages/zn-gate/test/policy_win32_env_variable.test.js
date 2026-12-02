@@ -5,6 +5,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { dropStreamsAndDots } = require('../lib/win-path');
+const { checkCommand, withPlatform } = require('../lib/destructive');
 
 test('a PowerShell variable keeps its colon', () => {
   for (const w of ['$env:USERPROFILE', '$env:USERPROFILE\\Documents', '$env:HOME']) {
@@ -24,4 +25,21 @@ test('the console and null devices are not refused as unresolved device paths', 
   for (const w of [String.raw`\\.\PhysicalDrive0`, String.raw`\\.\nul\..\PhysicalDrive0`, String.raw`\\.\pipe\x`, String.raw`\\?\Volume{0d1e}\x`]) {
     assert.equal(normalizeWin32Spelling(w).unresolved, true, w);
   }
+});
+
+test('a stream suffix after a name that is not a variable is still dropped', () => {
+  assert.equal(dropStreamsAndDots('$name::$DATA'), '$name');
+  assert.equal(dropStreamsAndDots('$name:stream'), '$name');
+  assert.equal(dropStreamsAndDots('$env:USERPROFILE:stream'), '$env');
+  assert.equal(dropStreamsAndDots('$a-b:stream'), '$a-b');
+});
+
+test('deleting the home folder through a PowerShell variable is blocked', () => {
+  withPlatform('win32', () => {
+    for (const c of ['Remove-Item -Recurse $env:USERPROFILE', 'Remove-Item -Recurse -Force $env:USERPROFILE', 'rm -rf $env:USERPROFILE']) {
+      const r = checkCommand(c);
+      assert.equal(r.verdict, 'block', c);
+      assert.equal(r.rule, 'destructive:rm_root_home', c);
+    }
+  });
 });

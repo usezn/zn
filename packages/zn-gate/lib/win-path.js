@@ -48,7 +48,7 @@ function dropStreamsAndDots(text) {
     if (i % 2 === 1 || /^[A-Za-z]:$/.test(seg)) return seg;
     let s = seg;
     if (i === 0 && /^[A-Za-z]:/.test(s)) s = s.slice(0, 2) + s.slice(2).replace(/:.*$/, '');
-    else if (!s.startsWith('$')) s = s.replace(/:.*$/, ''); // $env:USERPROFILE is a variable, not a stream
+    else if (!(i === 0 && /^\$(?:env:)?[A-Za-z_][A-Za-z0-9_]*$/.test(s))) s = s.replace(/:.*$/, ''); // $env:USERPROFILE is a variable, not a stream
     if (/^\.*$/.test(s)) return s;
     return s.replace(/[. ]+$/, '');
   }).join('');
