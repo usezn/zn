@@ -36,10 +36,28 @@ test('a stream suffix after a name that is not a variable is still dropped', () 
 
 test('deleting the home folder through a PowerShell variable is blocked', () => {
   withPlatform('win32', () => {
-    for (const c of ['Remove-Item -Recurse $env:USERPROFILE', 'Remove-Item -Recurse $ENV:USERPROFILE', 'Remove-Item -Recurse $Env:UserProfile', 'Remove-Item -Recurse -Force $env:USERPROFILE', 'rm -rf $env:USERPROFILE']) {
+    for (const c of [
+      'Remove-Item -Recurse $env:USERPROFILE',
+      'Remove-Item -Recurse $ENV:USERPROFILE',
+      'Remove-Item -Recurse $Env:UserProfile',
+      'Remove-Item -Recurse -Force $env:USERPROFILE',
+      'Remove-Item -Recurse -Force $env:USERPROFILE*',
+      String.raw`Remove-Item -Recurse -Force $env:USERPROFILE\*`,
+      String.raw`Remove-Item -Recurse -Force $ENV:USERPROFILE\*`,
+      String.raw`Remove-Item -Recurse -Force $Env:UserProfile\*`,
+      'rm -rf $env:USERPROFILE',
+    ]) {
       const r = checkCommand(c);
       assert.equal(r.verdict, 'block', c);
       assert.equal(r.rule, 'destructive:rm_root_home', c);
     }
   });
+});
+
+test('the shell word of a backslash-star path reaches the rules as a variable followed by a star', () => {
+  // The tokenizer reads a backslash before a glob character as an escape, so the word is $env:USERPROFILE* (no separator).
+  const { scanFirstCommand } = require('../lib/hooks/policy');
+  const scan = scanFirstCommand(String.raw`Remove-Item -Recurse -Force $env:USERPROFILE\*`);
+  assert.equal(scan.words[scan.words.length - 1].text, '$env:USERPROFILE*');
+  assert.equal(dropStreamsAndDots('$env:USERPROFILE*'), '$env:USERPROFILE*');
 });
