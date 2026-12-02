@@ -258,7 +258,7 @@ def test_shell_words_for_raw_devices_are_refused():
     assert rm_blocked("rm -rf \\.\\PhysicalDrive0")
 
 
-@pytest.mark.parametrize("word", ["$env:USERPROFILE", r"$env:USERPROFILE\Documents", "$env:HOME"])
+@pytest.mark.parametrize("word", ["$env:USERPROFILE", "$ENV:USERPROFILE", "$Env:UserProfile", r"$env:USERPROFILE\Documents", "$env:HOME"])
 def test_powershell_variable_keeps_its_colon(word):
     assert drop_streams_and_dots(word) == word
 
@@ -289,7 +289,7 @@ def test_stream_suffix_after_a_non_variable_name_is_dropped(word, want):
 
 @pytest.mark.parametrize(
     "cmd",
-    ["Remove-Item -Recurse $env:USERPROFILE", "Remove-Item -Recurse -Force $env:USERPROFILE", "rm -rf $env:USERPROFILE"],
+    ["Remove-Item -Recurse $env:USERPROFILE", "Remove-Item -Recurse $ENV:USERPROFILE", "Remove-Item -Recurse $Env:UserProfile", "Remove-Item -Recurse -Force $env:USERPROFILE", "rm -rf $env:USERPROFILE"],
 )
 def test_deleting_home_through_a_powershell_variable_is_blocked(cmd):
     result = check_command(cmd)

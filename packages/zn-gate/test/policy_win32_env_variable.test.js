@@ -36,7 +36,7 @@ test('a stream suffix after a name that is not a variable is still dropped', () 
 
 test('deleting the home folder through a PowerShell variable is blocked', () => {
   withPlatform('win32', () => {
-    for (const c of ['Remove-Item -Recurse $env:USERPROFILE', 'Remove-Item -Recurse -Force $env:USERPROFILE', 'rm -rf $env:USERPROFILE']) {
+    for (const c of ['Remove-Item -Recurse $env:USERPROFILE', 'Remove-Item -Recurse $ENV:USERPROFILE', 'Remove-Item -Recurse $Env:UserProfile', 'Remove-Item -Recurse -Force $env:USERPROFILE', 'rm -rf $env:USERPROFILE']) {
       const r = checkCommand(c);
       assert.equal(r.verdict, 'block', c);
       assert.equal(r.rule, 'destructive:rm_root_home', c);
