@@ -19,6 +19,8 @@ _DEVICE_DRIVE_RE = re.compile(
     r"^(?:[\\/]{1,2}\?|[\\/]{2}\.)[\\/](?:UNC[\\/](?:localhost|127\.0\.0\.1)[\\/]([A-Za-z])\$|([A-Za-z]:))(?=[\\/]|$)",
     re.IGNORECASE,
 )
+_PS_VARIABLE_RE = re.compile(r"^\$(?:env:)?[A-Za-z_][A-Za-z0-9_]*\Z", re.IGNORECASE)
+_PLAIN_DEVICE_RE = re.compile(r"^[\\/]{2}[?.][\\/](?:CON|PRN|AUX|NUL)\Z", re.IGNORECASE)
 _ADMIN_SHARE_RE = re.compile(r"^[\\/]{1,2}(?:localhost|127\.0\.0\.1)[\\/]([A-Za-z])\$(?=[\\/]|$)", re.IGNORECASE)
 _DOUBLE_LETTER_RE = re.compile(r"^[\\/]{2}([A-Za-z])(?=[\\/]|$)")
 _MOUNT_RE = re.compile(r"^[\\/](?:cygdrive|mnt)[\\/]([A-Za-z])(?=[\\/]|$)", re.IGNORECASE)
@@ -33,7 +35,8 @@ def normalize_win32_spelling(text: str) -> Tuple[str, bool]:
     if _DEVICE_RE.match(text):
         m = _DEVICE_DRIVE_RE.match(text)
         if not m:
-            return text, True
+            # The console and null devices (\\.\NUL) hold no data and name no volume: not a path to refuse.
+            return text, _PLAIN_DEVICE_RE.match(text) is None
         letter = (m.group(1) + ":") if m.group(1) else m.group(2)
         return letter + (text[m.end():] or "/"), False
     for pattern in (_ADMIN_SHARE_RE, _DOUBLE_LETTER_RE, _MOUNT_RE, _MSYS_RE):
@@ -58,6 +61,9 @@ def drop_streams_and_dots(text: str) -> str:
             continue
         if i == 0 and _DRIVE_RE.match(seg):
             s = seg[:2] + re.sub(r":.*$", "", seg[2:])
+        elif i == 0 and _PS_VARIABLE_RE.match(seg):
+            # A variable expression ($env:USERPROFILE), not a file name: its colon is not a stream separator.
+            s = seg
         else:
             s = re.sub(r":.*$", "", seg)
         if re.fullmatch(r"\.*", s):
