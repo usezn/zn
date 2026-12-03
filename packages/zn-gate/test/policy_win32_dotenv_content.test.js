@@ -37,12 +37,14 @@ function asWindows(fn) {
   try { return fn(); } finally { Object.defineProperty(process, 'platform', real); }
 }
 
-// C:\... is the folder root/C/... on this host. Only drive-letter paths are mapped; every other path is left alone.
-const DRIVE_RE = /^[A-Za-z]:[\\/]/;
+// Synthetic C:\ fixture paths map to root/C/... on this host; real host paths (such as Node modules on D:\...) are left alone.
+const FIXTURE_DRIVE_RE = /^[Cc]:[\\/](?:(?:x|clean|lit|c|proj|keys|nowhere|Users[\\/]x)(?:[\\/]|$)|$)/i;
 let root = null;
 const originals = {};
 function mapPath(p) {
-  if (typeof p === 'string' && DRIVE_RE.test(p)) return path.join(root, 'C', p.slice(3).replace(/\\/g, '/'));
+  if (typeof p === 'string' && FIXTURE_DRIVE_RE.test(p) && (!root || !p.startsWith(root))) {
+    return path.join(root, 'C', p.slice(3).replace(/\\/g, '/'));
+  }
   return p;
 }
 function shim(name) {

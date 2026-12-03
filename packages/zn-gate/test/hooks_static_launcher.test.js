@@ -246,8 +246,9 @@ test('the exec-form entries are recognized as zn\'s and read back by check', (t)
   const st = path.join(hooks, 'zn-hook-launcher');
   const cfg = require('../lib/agents/config-file');
   const zc = require('../lib/agents/zcode');
+  const { shQuote } = require('../lib/shell-quote');
   const zText = zc.commandText({ type: 'process', command: st, args: ['zcode', 'PreToolUse', path.join(hooks, 'zn-hook-zcode.sh'), 'PreToolUse'] });
-  assert.equal(zText, "'" + st + "' zcode PreToolUse '" + path.join(hooks, 'zn-hook-zcode.sh') + "' PreToolUse");
+  assert.equal(zText, shQuote(st) + ' zcode PreToolUse ' + shQuote(path.join(hooks, 'zn-hook-zcode.sh')) + ' PreToolUse');
   assert.ok(cfg.isOurs(zText, 'zcode'));
   assert.ok(cfg.isOurs([st, 'antigravity', 'PreToolUse', path.join(hooks, 'zn-hook-antigravity.sh'), 'PreToolUse'].join(' '), 'antigravity'));
 });
