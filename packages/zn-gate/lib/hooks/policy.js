@@ -32,7 +32,7 @@ const { znCommand, cliName } = require('../zn-command');
 // command wrapping). Bump it when a rule changes; see CONTRIBUTING.md.
 const shellVars = require('../shell-vars');
 const { normalizeWin32Spelling } = require('../win-path');
-const POLICY_RULES_VERSION = '2026-12-04.7';
+const POLICY_RULES_VERSION = '2026-12-05.1';
 
 /* ------------------------------ paths ------------------------------ */
 
@@ -478,7 +478,7 @@ function credentialAfterCd(text, opts) {
   // A glob (cd ~/keys && cat priv*, cd ~/.aws && cat cred*) is expanded in the folder the cd leads to, exactly as the same
   // pattern written with that folder in front (globClass): a pattern too broad or too slow to check there is refused the same way.
   const glob = GLOB_RE.test(t);
-  const classifyAt = (p) => (glob ? classifyWord(p, opts) : classifyPath(p, opts));
+  const classifyAt = (p, o = opts) => (glob ? classifyWord(p, o) : classifyPath(p, o));
   // A folder zn followed is judged first: a match there does not depend on the cd zn cannot follow.
   for (const b of places) {
     const p = path.join(b, text);
@@ -510,11 +510,15 @@ function credentialAfterCd(text, opts) {
     }
   }
   const guesses = CRED_HOME_DIRS.map((d) => path.join(home, d));
-  const creds = contextOf(opts).creds;
-  for (const f of creds.files) guesses.push(path.dirname(f));
-  for (const d of creds.dirs) guesses.push(d);
+  const ctx = contextOf(opts);
+  for (const f of ctx.creds.files) guesses.push(path.dirname(f));
+  // Directory credential variables (AZURE_CONFIG_DIR, DOCKER_CONFIG) classify every file under the directory,
+  // so omit creds.dirs when guessing an unknown cd (otherwise every relative word, such as README.md or grep
+  // patterns, would be denied whenever those variables point at ~/.azure or ~/.docker). Known cd into them is
+  // already checked above, and their known credential filenames are still matched via CRED_HOME_DIRS.
+  const guessOpts = ctx.creds.dirs.length ? { ...opts, ctx: { ...ctx, creds: { files: ctx.creds.files, dirs: [] } } } : opts;
   for (const b of guesses) {
-    const c = classifyAt(path.join(b, text));
+    const c = classifyAt(path.join(b, text), guessOpts);
     if (c && c.kind === 'credential') return { cls: c, viaUnknown: true };
   }
   return null;
@@ -923,7 +927,7 @@ function globClass(word, opts = {}) {
   // pattern is refused as too broad instead of being checked.
   if (alts.length * word.length > GLOB_WORK_MAX) return { kind: 'credential', reason: 'a pattern too broad to check' };
   let keyHit = null;
-  const examples = [...GLOB_EXAMPLES.map((e) => path.join(ctx.home, e)), ...PROJECT_EXAMPLES.map((e) => path.join(ctx.cwd, e))];
+  const examples = [...GLOB_EXAMPLES.map((e) => path.resolve(ctx.home, e)), ...PROJECT_EXAMPLES.map((e) => path.resolve(ctx.cwd, e))];
   for (const alt of alts) {
     const e = expandEnv(expandHome(alt, ctx.home), ctx.env);
     if (e.credentialVar) return { kind: 'credential', reason: 'a pattern built from $' + e.credentialVar };
