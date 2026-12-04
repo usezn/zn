@@ -122,3 +122,45 @@ test('opencode uninstall says No zn hooks found for a plugin file that is not zn
   assert.match(r.out, /^No zn hooks found for opencode in /);
   assert.equal(fs.readFileSync(file, 'utf8'), '// my own plugin\n');
 });
+
+test('claude-code project install refuses a read-only .mcp.json with an old bare zn server before writing anything (exit 1)', posix, async (t) => {
+  const home = tempDir(t, 'zn-ro-mcp-home-');
+  const proj = tempDir(t, 'zn-ro-mcp-proj-');
+  const mcp = path.join(proj, '.mcp.json');
+  fs.writeFileSync(mcp, JSON.stringify({ mcpServers: { secrets: { command: 'zn', args: ['secrets-mcp', '--agent', 'claude-code'] } } }, null, 2));
+  fs.chmodSync(mcp, 0o444);
+  const before = folderState(proj);
+  let out = '';
+  let err = '';
+  const io = {
+    cwd: proj, home, env: { HOME: home, PATH: '/usr/bin:/bin' }, human: true,
+    stdout: { write: (s) => { out += s; } }, stderr: { write: (s) => { err += s; } },
+  };
+  const code = await dispatch('hooks', ['install', 'claude-code', '--project'], io);
+  assert.equal(code, 1, out + err);
+  assert.ok(err.includes(mcp + ' is read-only, so zn did not change anything'), err);
+  assert.deepEqual(folderState(proj), before, 'settings file not written, no backup, .mcp.json untouched');
+  assert.ok(!fs.existsSync(path.join(proj, '.claude')), 'no settings folder created');
+  assert.equal(fs.statSync(mcp).mode & 0o777, 0o444, 'zn never changes permissions');
+});
+
+test('claude-code project install leaves an existing settings file byte-identical when .mcp.json is read-only', posix, async (t) => {
+  const home = tempDir(t, 'zn-ro-mcp2-home-');
+  const proj = tempDir(t, 'zn-ro-mcp2-proj-');
+  fs.mkdirSync(path.join(proj, '.claude'));
+  const settings = path.join(proj, '.claude', 'settings.json');
+  const original = '{\n  "model": "keep-me"\n}\n';
+  fs.writeFileSync(settings, original);
+  const mcp = path.join(proj, '.mcp.json');
+  fs.writeFileSync(mcp, JSON.stringify({ mcpServers: { secrets: { command: 'zn', args: ['secrets-mcp'] } } }));
+  fs.chmodSync(mcp, 0o444);
+  let err = '';
+  const io = {
+    cwd: proj, home, env: { HOME: home, PATH: '/usr/bin:/bin' }, human: true,
+    stdout: { write: () => {} }, stderr: { write: (s) => { err += s; } },
+  };
+  const code = await dispatch('hooks', ['install', 'claude-code', '--project'], io);
+  assert.equal(code, 1, err);
+  assert.equal(fs.readFileSync(settings, 'utf8'), original, 'byte-identical');
+  assert.deepEqual(fs.readdirSync(path.join(proj, '.claude')), ['settings.json'], 'no backup');
+});

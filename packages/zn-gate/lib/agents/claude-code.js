@@ -487,6 +487,20 @@ function removeProjectMcp(opts, report) {
   report.warnings.push(PROJECT_MCP_NOTE);
 }
 
+/* A project install removes an old bare zn server from .mcp.json. If that file is read-only the install is refused here,
+ * before the settings file is touched, so a refusal leaves both files as they were (as uninstall does). */
+function assertProjectMcpWritable(opts) {
+  if (opts.mcp === false || (opts.scope || 'user') !== 'project') return;
+  const dir = path.resolve(opts.projectDir || process.cwd());
+  const file = path.join(dir, '.mcp.json');
+  if (!fs.existsSync(file)) return;
+  let servers;
+  try { servers = objectField(readJson(file), 'mcpServers', file); } catch (_) { return; } // unreadable: removeProjectMcp only warns
+  if (!isBareZnSecrets(servers[MCP_SERVER_NAME])) return;
+  if (require('../project-file').projectFileProblem(file, dir)) return; // left alone with a warning, never written
+  cfg.assertWritable(file);
+}
+
 /* The claude CLI to run for `claude mcp`: on the PATH entries outside the project, and not a link into the project. */
 function findClaude(env) {
   const exe = require('../exe');
@@ -538,6 +552,7 @@ function install(opts = {}) {
   const file = settingsFile(opts);
   cfg.assertProjectPath(file, opts, 'install', id);
   cfg.assertEditable(file, 'install', id);
+  assertProjectMcpWritable(opts);
   const data = readJson(file);
   const report = { settings: file, backup: backup(file), warnings: [] };
   data.hooks = hooksOf(data, file);
