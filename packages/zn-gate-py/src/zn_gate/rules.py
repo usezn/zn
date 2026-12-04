@@ -1,6 +1,6 @@
 """
 zn deterministic rules engine - Python stdlib implementation.
-RULES_VERSION: 2026-12-01.1
+RULES_VERSION: 2026-12-04.1
 Zero external dependencies. Pure Python stdlib.
 
 The pattern constants in this module compile on first use: they are lazy proxies with the re.Pattern
@@ -53,7 +53,7 @@ from ._result_screen import (
 
 _BYTES_TYPES = (bytes, bytearray, memoryview)
 
-RULES_VERSION = "2026-12-01.1"
+RULES_VERSION = "2026-12-04.1"
 
 # Word boundaries are written as explicit ASCII lookarounds, not \b: Python's \b
 # is Unicode, JavaScript's is ASCII-only. Same patterns as rules.js.
@@ -1619,7 +1619,7 @@ PROVIDER_SECRET_PATTERNS: List[Tuple[str, re.Pattern[str], str]] = [
      "[REDACTED_DISCORD_BOT_TOKEN]"),
     # Provider formats from gitleaks v8.30.1 (MIT License, Copyright (c) 2019 Zachary Rice; notice at the end of this file).
     ("secret:onepassword_sa_token", _rc(_TB + r'ops_eyJ[A-Za-z0-9+/]{250,}={0,3}' + _TA), "[REDACTED_ONEPASSWORD_SA_TOKEN]"),
-    ("secret:age_secret_key", _rc(_TB + r'AGE-SECRET-KEY-1[QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L]{58}' + _TA), "[REDACTED_AGE_SECRET_KEY]"),
+    ("secret:age_secret_key", _rc(_TB + r'AGE-SECRET-KEY-(?:PQ-)?1[QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L]{58}' + _TA), "[REDACTED_AGE_SECRET_KEY]"),
     ("secret:alibaba_key_id", _rc(_TB + r'LTAI[A-Za-z0-9]{20}' + _TA), "[REDACTED_ALIBABA_KEY_ID]"),
     ("secret:artifactory_key", _rc(_TB + r'AKCp[A-Za-z0-9]{69}' + _TA), "[REDACTED_ARTIFACTORY_KEY]"),
     ("secret:cloudflare_origin_ca_key", _rc(_TB + r'v1\.0-[a-f0-9]{24}-[a-f0-9]{146}' + _TA), "[REDACTED_CLOUDFLARE_ORIGIN_CA_KEY]"),
@@ -1681,7 +1681,7 @@ PROVIDER_MATCH_CHECKS: Dict[str, Any] = {
     "secret:square_token": lambda v: _pv_random(re.sub(r'^(?:EAAA|sq0atp-|sq0csp-)', '', v), 2, 3.3),
     "secret:discord_bot_token": lambda v: _pv_discord_check(v),
     "secret:onepassword_sa_token": lambda v: _pv_prefixed(v, r'^ops_eyJ'),
-    "secret:age_secret_key": lambda v: _pv_prefixed(v, r'^AGE-SECRET-KEY-1'),
+    "secret:age_secret_key": lambda v: _pv_prefixed(v, r'^AGE-SECRET-KEY-(?:PQ-)?1'),
     "secret:alibaba_key_id": lambda v: _pv_prefixed(v, r'^LTAI'),
     "secret:artifactory_key": lambda v: _pv_prefixed(v, r'^AKCp'),
     "secret:cloudflare_origin_ca_key": lambda v: _pv_prefixed(v, r'^v1\.0-'),
@@ -1754,7 +1754,7 @@ PROVIDER_HINTS: Dict[str, Tuple[str, ...]] = {
     "secret:square_token": ("EAAA", "sq0atp-", "sq0csp-"),
     "secret:discord_bot_token": (".",),
     "secret:onepassword_sa_token": ('ops_eyJ',),
-    "secret:age_secret_key": ('AGE-SECRET-KEY-1',),
+    "secret:age_secret_key": ('AGE-SECRET-KEY-1', 'AGE-SECRET-KEY-PQ-1'),
     "secret:alibaba_key_id": ('LTAI',),
     "secret:artifactory_key": ('AKCp',),
     "secret:cloudflare_origin_ca_key": ('v1.0-',),

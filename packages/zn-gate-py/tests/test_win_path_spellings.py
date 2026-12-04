@@ -10,7 +10,7 @@ import pytest
 
 from zn_gate.destructive import check_command, _dangerous_path
 from zn_gate.rules import evaluate
-from zn_gate.win_path import drop_streams_and_dots, normalize_win32_spelling, normalize_win32_text
+from zn_gate.win_path import drop_streams_and_dots, has_unresolved_device_path, normalize_win32_spelling, normalize_win32_text
 
 ZN_FILE_FORMS = [
     "C:\\Users\\x\\.zn\\config.json",
@@ -256,3 +256,65 @@ def test_shell_words_for_raw_devices_are_refused():
     assert blocked("cat \\.\\PhysicalDrive0")
     assert blocked("cat //./PhysicalDrive0")
     assert rm_blocked("rm -rf \\.\\PhysicalDrive0")
+
+
+@pytest.mark.parametrize("word", ["$env:USERPROFILE", "$ENV:USERPROFILE", "$Env:UserProfile", "$env:USERPROFILE*", r"$env:USERPROFILE\Documents", "$env:HOME"])
+def test_powershell_variable_keeps_its_colon(word):
+    assert drop_streams_and_dots(word) == word
+
+
+def test_stream_suffix_is_still_dropped():
+    assert drop_streams_and_dots(r"C:\Users\x\dir::$INDEX_ALLOCATION") == r"C:\Users\x\dir"
+
+
+@pytest.mark.parametrize("word", [r"\\.\nul", r"\\.\NUL", r"\\?\CON", "//./nul"])
+def test_console_and_null_devices_are_not_unresolved(word):
+    assert normalize_win32_spelling(word)[1] is False
+    assert has_unresolved_device_path(word) is False
+
+
+@pytest.mark.parametrize("word", [r"\\.\PhysicalDrive0", r"\\.\nul\..\PhysicalDrive0", r"\\.\pipe\x", r"\\?\Volume{0d1e}\x"])
+def test_other_device_paths_stay_unresolved(word):
+    assert normalize_win32_spelling(word)[1] is True
+    assert has_unresolved_device_path(word) is True
+
+
+@pytest.mark.parametrize(
+    "word,want",
+    [("$name::$DATA", "$name"), ("$name:stream", "$name"), ("$env:USERPROFILE:stream", "$env"), ("$a-b:stream", "$a-b")],
+)
+def test_stream_suffix_after_a_non_variable_name_is_dropped(word, want):
+    assert drop_streams_and_dots(word) == want
+
+
+@pytest.mark.parametrize("platform", [None, "win32"])
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "Remove-Item -Recurse $env:USERPROFILE",
+        "Remove-Item -Recurse $ENV:USERPROFILE",
+        "Remove-Item -Recurse $Env:UserProfile",
+        "Remove-Item -Recurse -Force $env:USERPROFILE",
+        "Remove-Item -Recurse -Force $env:USERPROFILE*",
+        r"Remove-Item -Recurse -Force $env:USERPROFILE\*",
+        r"Remove-Item -Recurse -Force $ENV:USERPROFILE\*",
+        r"Remove-Item -Recurse -Force $Env:UserProfile\*",
+        "rm -rf $env:USERPROFILE",
+    ],
+)
+def test_deleting_home_through_a_powershell_variable_is_blocked(cmd, platform, monkeypatch):
+    # platform None = the host platform, as before; "win32" forces the Windows branch on every host.
+    if platform:
+        monkeypatch.setattr("zn_gate.destructive._PLATFORM", platform)
+    result = check_command(cmd)
+    assert result.verdict == "block"
+    assert result.rule == "destructive:rm_root_home"
+
+
+def test_backslash_star_reaches_the_rules_as_a_variable_followed_by_a_star():
+    # The tokenizer reads a backslash before a glob character as an escape, so the word is $env:USERPROFILE* (no separator).
+    from zn_gate.destructive import _scan_first
+
+    _end, words, _sep = _scan_first(r"Remove-Item -Recurse -Force $env:USERPROFILE\*")
+    assert words[-1] == "$env:USERPROFILE*"
+    assert drop_streams_and_dots("$env:USERPROFILE*") == "$env:USERPROFILE*"
