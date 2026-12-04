@@ -986,15 +986,17 @@ def _split_key_breaks(text: str, wraps: List[Tuple[int, int]]) -> List[Tuple[int
     wrap_breaks = set()
     for start, end in wraps:
         wrap_breaks.add(text.index('\n', start, end))
-    # The breaks that start after a prefix start p, at p < start <= p + SPLIT_KEY_REACH, in order and each once.
+    # The breaks that start after a prefix start p, at p < start <= p + SPLIT_KEY_REACH, with the earliest such p.
     near: List[Tuple[int, int, int]] = []
-    seen = 0
-    for p in prefixes:
-        for m in SPLIT_KEY_BREAK_RE.finditer(text, max(p + 1, seen), min(n, p + SPLIT_KEY_REACH + 64)):
-            if m.start() > p + SPLIT_KEY_REACH:
-                break
-            near.append((m.start(), m.end(), p))
-            seen = m.end()
+    k = 0
+    for m in SPLIT_KEY_BREAK_RE.finditer(text, prefixes[0] + 1):
+        b = m.start()
+        while k < len(prefixes) and prefixes[k] + SPLIT_KEY_REACH < b:
+            k += 1
+        if k == len(prefixes):
+            break
+        if prefixes[k] < b:
+            near.append((b, m.end(), prefixes[k]))
     out: List[Tuple[int, int]] = []
     for start, end, first in near:
         if text[end - 1] == '\n' and end - 1 in wrap_breaks:

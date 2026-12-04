@@ -847,18 +847,15 @@ function splitKeyBreaks(text, wraps) {
   const joined = new Map(wraps);
   const wrapBreaks = new Set();
   for (const start of wraps.values()) wrapBreaks.add(text.indexOf('\n', start));
-  // The breaks that start after a prefix start p, at p < start <= p + SPLIT_KEY_REACH, in order and each once.
+  // The breaks that start after a prefix start p, at p < start <= p + SPLIT_KEY_REACH, with the earliest such p.
   const near = [];
-  let seen = 0;
-  for (const p of prefixes) {
-    const lo = Math.max(p + 1, seen);
-    const win = text.slice(lo, Math.min(n, p + SPLIT_KEY_REACH + 64));
-    SPLIT_KEY_BREAK_RE.lastIndex = 0;
-    for (let m; (m = SPLIT_KEY_BREAK_RE.exec(win)) !== null;) {
-      if (lo + m.index > p + SPLIT_KEY_REACH) break;
-      near.push([lo + m.index, lo + m.index + m[0].length, p]);
-      seen = lo + m.index + m[0].length;
-    }
+  let k = 0;
+  SPLIT_KEY_BREAK_RE.lastIndex = prefixes[0] + 1;
+  for (let m; (m = SPLIT_KEY_BREAK_RE.exec(text)) !== null;) {
+    const b = m.index;
+    while (k < prefixes.length && prefixes[k] + SPLIT_KEY_REACH < b) k++;
+    if (k === prefixes.length) break;
+    if (prefixes[k] < b) near.push([b, b + m[0].length, prefixes[k]]);
   }
   for (const [start, end, first] of near) {
     if (text[end - 1] === '\n' && wrapBreaks.has(end - 1)) continue;
