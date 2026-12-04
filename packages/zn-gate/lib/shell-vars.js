@@ -10,7 +10,9 @@
  */
 
 const MAX_ASSIGNMENTS = 256; // assignments kept per command line; one more and the caller refuses the line
-const MAX_VALUE = 8192; // a longer value is not kept (the variable stays unknown)
+// A longer value is not kept; the variable is marked too long, and a command that uses it sets overflow (the caller
+// refuses the line).
+const MAX_VALUE = 64 * 1024;
 const MAX_EXPANDED = 256 * 1024; // total text added by substitutions; past it the rest stays unresolved
 const MAX_ALTERNATIVES = 16; // values one variable may hold at once; one more and the caller refuses the line
 const MAX_READINGS = 64; // readings of one command (every combination of its variables' values); past it the line is refused
@@ -18,11 +20,15 @@ const MAX_READINGS = 64; // readings of one command (every combination of its va
 const ASSIGN_RE = /^([A-Za-z_][A-Za-z0-9_]*)=([\s\S]*)$/;
 const REF_RE = /\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))/g;
 const SOLE_REF_RE = /^\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))$/;
+// The blanks an unquoted expansion is split on (the default IFS).
+const IFS_SPLIT_RE = /[ \t\n]+/;
 const DECLARERS = new Set(['export', 'declare', 'typeset', 'readonly', 'local']);
 
 function newScope() {
   return {
     vars: new Map(), assignments: 0, expanded: 0, overflow: false, hasMulti: false,
+    // Variables that may hold a value longer than MAX_VALUE: any use of one sets overflow.
+    tooLong: new Set(),
     // Where the line has got to: inside a ( ) group, a { } group or an if/while/for/case block, or right after && or ||.
     // An assignment there may not run, so it adds a possible value instead of replacing the old one.
     parens: 0, braces: 0, blocks: 0, afterAndOr: false, cases: 0,
@@ -38,8 +44,9 @@ function pick(scope, name, chosen) {
 }
 
 function substitute(scope, word, chosen) {
-  if (!scope.vars.size || word.indexOf('$') < 0) return word;
+  if ((!scope.vars.size && !scope.tooLong.size) || word.indexOf('$') < 0) return word;
   return word.replace(REF_RE, (all, braced, plain) => {
+    if (scope.tooLong.has(braced || plain)) { scope.overflow = true; return all; }
     const v = pick(scope, braced || plain, chosen);
     if (v === undefined || v === null) return all;
     scope.expanded += v.length;
@@ -47,8 +54,42 @@ function substitute(scope, word, chosen) {
   });
 }
 
-/* The readings of a command: one word list for each combination of the values its variables may hold. */
-function readingsOf(scope, words) {
+/* The words an argument becomes once its variables are filled in. The value of an unquoted reference (its $ is at an
+   offset listed in `dollars`) is split on blanks (space, tab, line break: the default IFS), as the shell does; the literal
+   text of the word and a quoted reference ("$X") are not. Empty words are dropped, as an unquoted empty expansion is. */
+function fieldsOf(scope, word, dollars, chosen) {
+  const unquoted = new Set(dollars);
+  const fields = [];
+  let cur = []; // the pieces of the word being built (joined once: linear in the word)
+  let pos = 0;
+  for (const m of word.matchAll(REF_RE)) {
+    cur.push(word.slice(pos, m.index));
+    pos = m.index + m[0].length;
+    const val = substitute(scope, m[0], chosen);
+    if (!unquoted.has(m.index) || val === m[0]) { cur.push(val); continue; }
+    const pieces = val.split(IFS_SPLIT_RE);
+    cur.push(pieces[0]);
+    for (let i = 1; i < pieces.length; i++) { fields.push(cur.join('')); cur = [pieces[i]]; }
+  }
+  cur.push(word.slice(pos));
+  fields.push(cur.join(''));
+  return fields.filter(Boolean);
+}
+
+/* The words that are assignments (X=$Y): the shell does not split their value. They lead the command, or follow a
+   declaration builtin (export X=$Y). */
+function assignmentWords(words) {
+  const out = new Set();
+  let i = 0;
+  while (i < words.length && BEFORE_ASSIGN.has(words[i])) i++;
+  while (i < words.length && ASSIGN_RE.test(words[i])) out.add(i++);
+  if (i < words.length && DECLARERS.has(words[i])) for (let j = i + 1; j < words.length; j++) if (ASSIGN_RE.test(words[j])) out.add(j);
+  return out;
+}
+
+/* The readings of a command: one word list for each combination of the values its variables may hold. `dollars` (from
+   the tokenizer, optional) holds for each word the offsets of its unquoted $: those expansions are split on blanks. */
+function readingsOf(scope, words, dollars) {
   const names = [];
   if (scope.hasMulti) {
     const seen = new Set();
@@ -69,13 +110,27 @@ function readingsOf(scope, words) {
   const outs = [];
   const keys = new Set();
   const idx = names.map(() => 0);
+  const active = scope.vars.size > 0 || scope.tooLong.size > 0;
+  const noSplit = active && dollars && dollars.some(Boolean) ? assignmentWords(words) : null;
   for (let k = 0; k < total; k++) {
     const chosen = names.length ? new Map(names.map((n, i) => [n, scope.vars.get(n)[idx[i]]])) : null;
-    let out = scope.vars.size ? words.map((w) => substitute(scope, w, chosen)) : words;
-    // A command word that is just a variable (`$X url`, `| $S`) is split on blanks, as an unquoted expansion is.
-    if (scope.vars.size && words.length) {
-      const m = SOLE_REF_RE.exec(words[0]);
-      if (m && scope.vars.has(m[1] || m[2])) out = out[0].split(/\s+/).filter(Boolean).concat(out.slice(1));
+    let out = words;
+    if (active) {
+      out = [];
+      for (let i = 0; i < words.length; i++) {
+        const w = words[i];
+        const d = dollars ? dollars[i] : null;
+        const sole = i === 0 ? SOLE_REF_RE.exec(w) : null;
+        if (sole && scope.vars.has(sole[1] || sole[2])) {
+          // A command word that is just a variable (`$X url`, `| $S`, also "$X") is split on blanks.
+          for (const t of substitute(scope, w, chosen).split(/\s+/)) if (t) out.push(t);
+        } else if (d && d.length && !(noSplit && noSplit.has(i))) {
+          // An unquoted variable in an argument is split on blanks: X="/tmp /etc"; rm -rf $X is two paths.
+          for (const t of fieldsOf(scope, w, d, chosen)) out.push(t);
+        } else {
+          out.push(substitute(scope, w, chosen));
+        }
+      }
     }
     const key = total > 1 ? out.join('\u0000') : '';
     if (!keys.has(key)) { keys.add(key); outs.push(out); }
@@ -129,6 +184,10 @@ function assignmentsOf(out) {
 const unique = (list) => Array.from(new Set(list));
 
 function record(scope, name, values, conditional) {
+  // A value too long to keep is not dropped silently: the name is marked, and any later use of it sets overflow. An
+  // assignment that always runs and keeps every value clears the mark.
+  if (values.some((v) => v.length > MAX_VALUE)) scope.tooLong.add(name);
+  else if (!conditional) scope.tooLong.delete(name);
   let alts = unique(values.map((v) => (v.length > MAX_VALUE ? null : v)));
   if (conditional) alts = unique((scope.vars.get(name) || [null]).concat(alts));
   if (alts.every((v) => v === null)) { scope.vars.delete(name); return; }
@@ -161,8 +220,8 @@ function track(scope, words, sep, opens) {
   scope.afterAndOr = sep === '&&' || sep === '||';
 }
 
-function readAndRecord(scope, words, sep, conditional) {
-  const outs = readingsOf(scope, words);
+function readAndRecord(scope, words, sep, conditional, dollars) {
+  const outs = readingsOf(scope, words, dollars);
   // An assignment in a pipe or a background command runs in a subshell: the rest of the line does not see it.
   if (sep === '|' || sep === '|&' || sep === '&') return outs;
   const lists = [];
@@ -183,16 +242,17 @@ function readAndRecord(scope, words, sep, conditional) {
 
 /* The readings of one simple command with the known variables filled in (one word list for each value its variables
    may hold: the first is the one when every variable has a single value), and any assignment it makes recorded.
-   `sep` is the operator after the command; `opens` counts the ( the tokenizer dropped after it.
+   `sep` is the operator after the command; `opens` counts the ( the tokenizer dropped after it; `dollars` (optional) holds,
+   for each word, the offsets of its unquoted $ (see scanFirstCommand).
    An assignment that always runs replaces the old value (D=a; D=b is b). One that may not run adds a possible value
    instead: after && or ||, inside ( ), { }, if, while, until, for or case (a function body is a { } group), so the
    variable holds both and every reading is checked. */
-function applyVariants(scope, words, sep, opens = 0) {
+function applyVariants(scope, words, sep, opens = 0, dollars = null) {
   // A group or block opened in this same segment (f() { D=x; }, { D=x; }, if ...; then D=x) makes it conditional too.
   const opensHere = words.some((w) => w === '{' || w === '(' || OPEN_BLOCK.has(w) || OPENER_WORDS.has(w) || /\(\)$/.test(w));
   const conditional = scope.afterAndOr || scope.parens > 0 || scope.braces > 0 || scope.blocks > 0 || opensHere || sep === '(' || opens > 0;
   try {
-    return readAndRecord(scope, words, sep, conditional);
+    return readAndRecord(scope, words, sep, conditional, dollars);
   } finally {
     track(scope, words, sep, opens);
   }
