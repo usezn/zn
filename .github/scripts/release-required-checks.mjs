@@ -44,10 +44,27 @@ export function parseList(text) {
   return names;
 }
 
-// The text of a YAML scalar: a quoted scalar loses its quotes ('' and backslash escapes are resolved).
-function unquoteYaml(v) {
+// Single-character escapes of a YAML 1.2 double-quoted scalar.
+const YAML_ESCAPES = {
+  0: '\0', a: '\x07', b: '\b', t: '\t', '\t': '\t', n: '\n', v: '\v', f: '\f', r: '\r', e: '\x1b',
+  ' ': ' ', '"': '"', '/': '/', '\\': '\\', N: '\u0085', _: ' ', L: ' ', P: ' ',
+};
+
+// The text of a YAML scalar: a quoted scalar loses its quotes. In single quotes '' is one quote. In double
+// quotes the YAML 1.2 escapes are resolved (\\ \" \/ \t \n \r \0 \a \b \e \f \v \N \_ \L \P, \xHH, \uHHHH,
+// \UHHHHHHHH, and a backslash before a space or tab). Anything else (an unknown escape, bad hex digits, a
+// code point above 10FFFF) is a YAML error: it is kept as written, backslash included.
+export function unquoteYaml(v) {
   if (v.length >= 2 && v[0] === "'" && v.endsWith("'")) return v.slice(1, -1).replace(/''/g, "'");
-  if (v.length >= 2 && v[0] === '"' && v.endsWith('"')) return v.slice(1, -1).replace(/\\(.)/g, '$1');
+  if (v.length >= 2 && v[0] === '"' && v.endsWith('"')) {
+    return v.slice(1, -1).replace(/\\(x[0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4}|U[0-9A-Fa-f]{8}|[\s\S])/g, (all, e) => {
+      if (e.length > 1) {
+        const cp = parseInt(e.slice(1), 16);
+        return cp <= 0x10ffff ? String.fromCodePoint(cp) : all;
+      }
+      return Object.hasOwn(YAML_ESCAPES, e) ? YAML_ESCAPES[e] : all;
+    });
+  }
   return v;
 }
 

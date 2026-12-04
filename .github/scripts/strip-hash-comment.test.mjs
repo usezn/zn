@@ -71,3 +71,14 @@ test('yaml: a mapping line keeps its key and applies the yaml rule to the value'
   assert.equal(stripYamlLineComment("      'contents': 'read' # why"), "      'contents': 'read'");
   assert.equal(stripYamlLineComment('      contents: read'), '      contents: read');
 });
+
+test('yaml: a non-mapping line and a list item keep their indentation', () => {
+  assert.equal(stripYamlLineComment('      - run # x'), '      - run');
+  assert.equal(stripYamlLineComment('      - run'), '      - run');
+  assert.equal(stripYamlLineComment('      - "a #b" # x'), '      - "a #b"');
+  assert.equal(stripYamlLineComment('      - key: "v #1" # x'), '      - key: "v #1"');
+  assert.equal(stripYamlLineComment("      - Don't stop # x"), "      - Don't stop");
+  assert.equal(stripYamlLineComment('      plain text # x'), '      plain text');
+  assert.equal(stripYamlLineComment('      plain text'), '      plain text');
+  assert.equal(stripYamlLineComment('      # only a comment'), '');
+});

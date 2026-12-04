@@ -125,6 +125,18 @@ test('a quoted job name keeps a hash inside its quotes and drops the comment aft
   assert.deepEqual(jobNames(wfWithName('"x" # "y"')), ['x']);
 });
 
+test('a double-quoted job name resolves the YAML escapes', () => {
+  assert.deepEqual(jobNames(wfWithName('"a\\tb"')), ['a\tb']);
+  assert.deepEqual(jobNames(wfWithName('"a\\\\b \\"c\\" \\/ d"')), ['a\\b "c" / d']);
+  assert.deepEqual(jobNames(wfWithName('"\\x41\\u00e9\\U0001F600\\0"')), ['Aé\u{1F600}\0']);
+  assert.deepEqual(jobNames(wfWithName('"a\\ b \\_ \\N"')), ['a b   \u0085']);
+  assert.deepEqual(jobNames(wfWithName("'a\\tb'")), ['a\\tb']);
+});
+
+test('an invalid YAML escape is kept as written', () => {
+  assert.deepEqual(jobNames(wfWithName('"a\\qb \\xZZ"')), ['a\\qb \\xZZ']);
+});
+
 test('a job name without a comment is read whole', () => {
   assert.deepEqual(jobNames(wfWithName('Run tests (${{ matrix.os }})')), ['Run tests (${{ matrix.os }})']);
 });

@@ -49,7 +49,19 @@ export function stripYamlComment(value) {
 // Same for a whole `key: value` mapping line: the key (plain or quoted) is kept, the value loses its comment.
 export function stripYamlLineComment(line) {
   const m = line.match(/^(\s*(?:"[^"]*"|'[^']*'|[^:#"'\s][^:#]*?)\s*:)(\s.*|)$/);
-  if (!m) return stripYamlComment(line);
-  const v = stripYamlComment(m[2]);
-  return v ? m[1] + ' ' + v : m[1];
+  if (m) {
+    const v = stripYamlComment(m[2]);
+    return v ? m[1] + ' ' + v : m[1];
+  }
+  // Not a mapping line: keep the indentation (callers match on it). A list item `- text` is read after its dash,
+  // and its text may itself be a `key: value`.
+  const ws = line.match(/^\s*/)[0];
+  const rest = line.slice(ws.length);
+  const item = rest.match(/^(-\s+)(.*)$/);
+  if (item) {
+    const inner = stripYamlLineComment(item[2]);
+    return inner ? ws + item[1] + inner.replace(/^\s+/, '') : ws + '-';
+  }
+  const v = stripYamlComment(rest);
+  return v ? ws + v : '';
 }
