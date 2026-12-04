@@ -19,6 +19,8 @@
 //! ## Performance
 //! Regex patterns are compiled once and cached using `OnceLock` for optimal performance.
 
+mod provider_tokens;
+
 use regex::Regex;
 use std::sync::OnceLock;
 
@@ -1000,11 +1002,13 @@ impl Scrubber {
     ///
     /// Everything `scrub` masks, plus the credential shapes `scrub` leaves in
     /// place because the forwarded call must keep its arguments (cloud, code
-    /// host, payment and chat tokens, private key blocks, IBANs). This is for
+    /// host, payment, chat and AI-provider tokens, private key blocks, IBANs). This is for
     /// what the gateway records about a call, never for what it forwards.
     pub fn redact_for_log(input: &str) -> String {
+        let spans = provider_tokens::provider_token_spans(input);
+        let output = replace_spans(input, &spans, "[SECRET_REDACTED]");
         let mut output = token_re()
-            .replace_all(input, "[SECRET_REDACTED]")
+            .replace_all(&output, "[SECRET_REDACTED]")
             .to_string();
         output = iban_re()
             .replace_all(&output, |c: &regex::Captures| {
