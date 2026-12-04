@@ -61,10 +61,10 @@ function unknownBackend(name, known) {
    not a new agent format, so the step is about the call. The limits are the ones the path scan really uses. */
 const { MAX_NEST_DEPTH, MAX_NEST_NODES } = require('./nest-limits');
 const UNREADABLE_FILE_ADDRESS = 'zn: could not read a file address in this call, so zn cannot check it and blocked it. ' +
-  'The arguments are nested deeper than ' + MAX_NEST_DEPTH + ' levels, hold more than ' + MAX_NEST_NODES + ' values, or contain a file: address zn cannot turn into a path. ' +
+  'The arguments are nested deeper than ' + MAX_NEST_DEPTH + ' levels, hold more than ' + MAX_NEST_NODES + ' objects, or contain a file: address zn cannot turn into a path. ' +
   'Next step: ask the agent to send the call again with flatter arguments and each file named as a plain path.';
 const UNREADABLE_MCP_ARGUMENTS = 'zn: this MCP call was blocked because zn could not read every file name in its arguments: they are nested deeper than ' +
-  MAX_NEST_DEPTH + ' levels, hold more than ' + MAX_NEST_NODES + ' values, or contain a file: address zn cannot turn into a path. ' +
+  MAX_NEST_DEPTH + ' levels, hold more than ' + MAX_NEST_NODES + ' objects, or contain a file: address zn cannot turn into a path. ' +
   'Next step: ask the agent to send the call again with flatter arguments and each file named as a plain path.';
 /* The path scan of an MCP call reads at most this many values (objects, lists, texts and other values together). */
 const MCP_ARGS_MAX_VALUES = 20000;
