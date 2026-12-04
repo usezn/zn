@@ -127,6 +127,19 @@ test('appendLineSafe appends to a regular file and refuses a link, a hard link o
   assert.throws(() => safe.appendLineSafe(file, 'x\n'), (e) => e.code === 'ENOTREG');
 });
 
+// Runs on Windows too: NTFS has hard links, and the single-name rule applies there as well.
+test('appendLineSafe refuses a hard link at requests.jsonl on every platform', (t) => {
+  const { home, victim } = setup(t);
+  const file = path.join(home, 'requests.jsonl');
+  try { fs.linkSync(victim, file); } catch (e) { return t.skip('hard links are not supported here (' + e.code + ')'); }
+  assert.throws(() => safe.appendLineSafe(file, 'x\n'), (e) => e.code === 'ELINK' && /more than one name/.test(e.message));
+  intact(victim);
+  fs.unlinkSync(file);
+  safe.appendLineSafe(file, 'one\n');
+  assert.equal(fs.readFileSync(file, 'utf8'), 'one\n');
+  intact(victim);
+});
+
 test('readRegularText reads through a link to a regular file and refuses a pipe or a folder', posix, (t) => {
   const { home, victim } = setup(t);
   const link = path.join(home, 'l.json');
