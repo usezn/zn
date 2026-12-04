@@ -274,6 +274,7 @@ SPLIT_KEY_PREFIXES: Tuple[Tuple[str, int, int], ...] = (
     ('fo1_', 47, 47), ('AGE-SECRET-KEY-1', 74, 74), ('AGE-SECRET-KEY-PQ-1', 77, 77),
 )
 _SPLIT_KEY_LENGTHS = {p: (lo, hi) for p, lo, hi in SPLIT_KEY_PREFIXES}
+_SPLIT_KEY_SHORTEST = min(lo for _p, lo, _hi in SPLIT_KEY_PREFIXES)
 # Longest prefix first, so sk-ant- is read before sk-.
 SPLIT_KEY_PREFIX_RE = _rc(r'(?<![A-Za-z0-9])(?:' + '|'.join(
     re.escape(p) for p, _lo, _hi in sorted(SPLIT_KEY_PREFIXES, key=lambda t: -len(t[0]))) + ')')
@@ -963,9 +964,10 @@ def _strip_invisible(text: str) -> str:
     return INVISIBLE_ASTRAL_RE.sub('', ZERO_WIDTH_RE.sub('', text))
 
 
-def _is_wrap_char(c: str) -> bool:
-    """A character of the class WRAP_BREAK_RE reads before and after a line break ([A-Za-z0-9_\\-+/=])."""
-    return c.isascii() and (c.isalnum() or c in '_-+/=')
+# The characters WRAP_BREAK_RE reads before and after a line break ([A-Za-z0-9_\\-+/=]), and the same with the dot that
+# a key piece may hold (SG., hvs.).
+_WRAP_CHARS = frozenset('ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-+/=')
+_KEY_PIECE_CHARS = _WRAP_CHARS | {'.'}
 
 
 def _split_key_breaks(text: str, wraps: List[Tuple[int, int]]) -> List[Tuple[int, int]]:
@@ -985,34 +987,37 @@ def _split_key_breaks(text: str, wraps: List[Tuple[int, int]]) -> List[Tuple[int
     for start, end in wraps:
         wrap_breaks.add(text.index('\n', start, end))
     # The breaks that start after a prefix start p, at p < start <= p + SPLIT_KEY_REACH, in order and each once.
-    near: List[Tuple[int, int]] = []
+    near: List[Tuple[int, int, int]] = []
     seen = 0
     for p in prefixes:
         for m in SPLIT_KEY_BREAK_RE.finditer(text, max(p + 1, seen), min(n, p + SPLIT_KEY_REACH + 64)):
             if m.start() > p + SPLIT_KEY_REACH:
                 break
-            near.append(m.span())
+            near.append((m.start(), m.end(), p))
             seen = m.end()
     out: List[Tuple[int, int]] = []
-    for start, end in near:
+    for start, end, first in near:
         if text[end - 1] == '\n' and end - 1 in wrap_breaks:
             continue
-        if start == 0 or end >= n or not _is_wrap_char(text[start - 1]) or not _is_wrap_char(text[end]):
+        if start == 0 or end >= n or text[start - 1] not in _WRAP_CHARS or text[end] not in _WRAP_CHARS:
             continue
         if _SPLIT_KEY_ASSIGN_RE.match(text, end):
             continue
         right = end
-        while right < n and right - end <= SPLIT_KEY_REACH and (_is_wrap_char(text[right]) or text[right] == '.'):
+        while right < n and right - end <= SPLIT_KEY_REACH and text[right] in _KEY_PIECE_CHARS:
             right += 1
         # A dot that ends the token ends a sentence.
         while text[right - 1] == '.':
             right -= 1
         tail = right - end
+        # Even from the earliest prefix in reach the pieces are too short for any key.
+        if start - first + tail < _SPLIT_KEY_SHORTEST:
+            continue
         # Another break right after the next piece: the key may go on past it, so the pieces are only joined here when
         # they already make the longest key of the format (joining part of a longer key would leave the rest readable
         # and keep a wider rule from redacting it whole).
         more = SPLIT_KEY_BREAK_RE.match(text, right)
-        goes_on = more is not None and more.end() < n and _is_wrap_char(text[more.end()])
+        goes_on = more is not None and more.end() < n and text[more.end()] in _WRAP_CHARS
         # The token before the break (dots included, as in SG. or hvs.), over the breaks already joined. The walk
         # stops at the end of a joined break first: an escaped break ends with the letter n.
         parts: List[str] = []
@@ -1022,16 +1027,18 @@ def _split_key_breaks(text: str, wraps: List[Tuple[int, int]]) -> List[Tuple[int
         while True:
             q = pos
             while (q > 0 and pos - q < budget and q not in joined
-                   and (_is_wrap_char(text[q - 1]) or text[q - 1] == '.')):
+                   and text[q - 1] in _KEY_PIECE_CHARS):
                 q -= 1
             parts.append(text[q:pos])
             budget -= pos - q
             if q > 0 and q in joined and budget > 0:
                 pos = joined[q]
                 continue
-            cut = budget <= 0 or (q > 0 and q not in joined and (_is_wrap_char(text[q - 1]) or text[q - 1] == '.'))
+            cut = budget <= 0 or (q > 0 and q not in joined and text[q - 1] in _KEY_PIECE_CHARS)
             break
         left = ''.join(reversed(parts))
+        if len(left) + tail < _SPLIT_KEY_SHORTEST:
+            continue
         for m in SPLIT_KEY_PREFIX_RE.finditer(left):
             if cut and m.start() == 0:
                 continue

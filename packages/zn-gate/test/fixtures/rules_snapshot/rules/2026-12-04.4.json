@@ -45,7 +45,7 @@
     "secret:private_key"
   ],
   "sha256": {
-    "lib/rules.js": "fe86bc0f1b0f84f3512cebe0e47c5ea6d3dbc0876ada6355f43ffad2192ae541",
+    "lib/rules.js": "9c07effdb54ec4080c280c093714ae189c0be2178604064de0a2690462f8b92c",
     "lib/mcp-secrets.js": "c2b042519d6a37cadba528d24b0a5b5c53a0f8cb4650da6d9cbb86e40d7e86be"
   }
 }

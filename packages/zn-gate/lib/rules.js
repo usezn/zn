@@ -733,6 +733,7 @@ const SPLIT_KEY_PREFIXES = [
   ['fo1_', 47, 47], ['AGE-SECRET-KEY-1', 74, 74], ['AGE-SECRET-KEY-PQ-1', 77, 77],
 ];
 const SPLIT_KEY_LENGTHS = new Map(SPLIT_KEY_PREFIXES.map(([p, lo, hi]) => [p, [lo, hi]]));
+const SPLIT_KEY_SHORTEST = Math.min(...SPLIT_KEY_PREFIXES.map(([, lo]) => lo));
 // Longest prefix first, so sk-ant- is read before sk-.
 const SPLIT_KEY_PREFIX_SOURCE = '(?<![A-Za-z0-9])(?:' + SPLIT_KEY_PREFIXES.map(([p]) => p)
   .sort((a, b) => b.length - a.length).map((p) => p.replace(/[.*+?^${}()|[\]\\-]/g, '\\$&')).join('|') + ')';
@@ -855,11 +856,11 @@ function splitKeyBreaks(text, wraps) {
     SPLIT_KEY_BREAK_RE.lastIndex = 0;
     for (let m; (m = SPLIT_KEY_BREAK_RE.exec(win)) !== null;) {
       if (lo + m.index > p + SPLIT_KEY_REACH) break;
-      near.push([lo + m.index, lo + m.index + m[0].length]);
+      near.push([lo + m.index, lo + m.index + m[0].length, p]);
       seen = lo + m.index + m[0].length;
     }
   }
-  for (const [start, end] of near) {
+  for (const [start, end, first] of near) {
     if (text[end - 1] === '\n' && wrapBreaks.has(end - 1)) continue;
     if (start === 0 || end >= n || !isWrapChar(text.charCodeAt(start - 1)) || !isWrapChar(text.charCodeAt(end))) continue;
     SPLIT_KEY_ASSIGN_RE.lastIndex = end;
@@ -869,6 +870,8 @@ function splitKeyBreaks(text, wraps) {
     // A dot that ends the token ends a sentence.
     while (text[right - 1] === '.') right--;
     const tail = right - end;
+    // Even from the earliest prefix in reach the pieces are too short for any key.
+    if (start - first + tail < SPLIT_KEY_SHORTEST) continue;
     // Another break right after the next piece: the key may go on past it, so the pieces are only joined here when they
     // already make the longest key of the format (joining part of a longer key would leave the rest readable and keep
     // a wider rule from redacting it whole).
@@ -894,6 +897,7 @@ function splitKeyBreaks(text, wraps) {
       break;
     }
     const left = parts.reverse().join('');
+    if (left.length + tail < SPLIT_KEY_SHORTEST) continue;
     SPLIT_KEY_PREFIX_RE.lastIndex = 0;
     for (let m; (m = SPLIT_KEY_PREFIX_RE.exec(left)) !== null;) {
       if (cut && m.index === 0) continue;
