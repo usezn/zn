@@ -28,7 +28,7 @@
  * so quotes and escapes read the same as in the rest of the policy.
  */
 
-const COMMAND_RULES_VERSION = '2026-12-04.1';
+const COMMAND_RULES_VERSION = '2026-12-05.1';
 
 const REASONS = {
   rm_root_home: 'it deletes the home folder, the filesystem root or a system folder, recursively',
@@ -136,8 +136,11 @@ const PIPE_TO_STDIN_SHELL_RE = /\|&?\s*(?:(?:sudo|doas|env|nohup|exec|command)\s
 const SHELL_HEREDOC_DOWNLOAD_RE = new RegExp(String.raw`(?:^|[\s;&|(])` + SUBST_SHELL_SRC + String.raw`\s+(?:-\S*\s+)*<<-?\s*[A-Za-z_]\w*[ \t]*\r?\n\s*(?:\$\(|` + '`' + String.raw`)\s*` + SUBST_DL_SRC);
 const RC_REDIRECT_RE = />>?\|?\s*["']?([^\s"';&|()<>]+)/g;
 const RC_TEE_RE = /\btee\s+(?:-\S+\s+)*["']?([^\s"';&|()<>]+)/g;
-// ${IFS}, $IFS, ${IFS:0:1}, ${IFS%?}: the shell's own word separator, written as a variable.
-const IFS_REF_RE = /\$\{IFS(?:[:%#/^,][^}\n]{0,32})?\}|\$IFS(?![A-Za-z0-9_])/g;
+// ${IFS}, $IFS, ${IFS:0:1}, ${IFS%?}: the shell's own word separator, written as a variable. The braced form with a
+// modifier of any length is read by foldBracedIfs (one pass, no length limit: a long modifier such as
+// ${IFS%<40 characters>?} still expands to the separator); this pattern only reads $IFS.
+const IFS_BARE_RE = /\$IFS(?![A-Za-z0-9_])/g;
+const IFS_MODIFIERS = ':%#/^,';
 
 // Code an interpreter runs from its command line (python -c, node -e, perl -e, ruby -e) and a download piped into one.
 // The option patterns are linear: an option word that may say "no program from stdin" has at most 32 letters on
@@ -209,8 +212,36 @@ function isBlockDevice(w) {
   return BLOCK_DEVICE_RE.test(w) || (w.startsWith('/dev/') && globCouldMatch(w, BLOCK_SAMPLES));
 }
 
-/* The text with ${IFS}, $IFS and ${IFS:0:1} read as the space they stand for (a command whose words are joined by ${IFS}). */
-function foldIfs(text) { return String(text).replace(IFS_REF_RE, ' '); }
+/* ${IFS} and ${IFS<modifier>} (modifier: one of : % # / ^ , then anything up to the closing brace on the same line)
+   replaced by a space. Linear in the length of the text: the scan only moves forward, and the positions of the next
+   closing brace and the next line end are kept, so no part of the text is searched twice for the same character. */
+function foldBracedIfs(text) {
+  const parts = [];
+  let i = 0;
+  let nextClose = -2; // -2: not searched yet; -1: none left in the text
+  let nextNl = -2;
+  const n = text.length;
+  const next = (ch, start, cached) => (cached === -1 || cached >= start ? cached : text.indexOf(ch, start));
+  for (;;) {
+    const j = text.indexOf('${IFS', i);
+    if (j < 0) break;
+    const k = j + 5;
+    if (k < n && text[k] === '}') { parts.push(text.slice(i, j), ' '); i = k + 1; continue; }
+    if (k < n && IFS_MODIFIERS.includes(text[k])) {
+      nextNl = next('\n', k, nextNl);
+      nextClose = next('}', k, nextClose);
+      if (nextClose >= 0 && (nextNl < 0 || nextClose < nextNl)) { parts.push(text.slice(i, j), ' '); i = nextClose + 1; continue; }
+    }
+    parts.push(text.slice(i, k));
+    i = k;
+  }
+  parts.push(text.slice(i));
+  return parts.join('');
+}
+
+/* The text with ${IFS}, $IFS, ${IFS:0:1} and ${IFS%...} read as the space they stand for (a command whose words are
+   joined by ${IFS}). */
+function foldIfs(text) { return foldBracedIfs(String(text)).replace(IFS_BARE_RE, ' '); }
 
 /* cmd.exe is in play: the platform is Windows, or the line itself runs cmd or a batch file. A caret is an escape only there;
    in a POSIX shell r^d is a different program, so it is not read as rd. The platform can be set for a check (tests). */

@@ -32,7 +32,7 @@ from typing import Any, Dict, FrozenSet, List, NamedTuple, Optional, Pattern, Tu
 from .rules import Assessment
 from .win_path import drop_streams_and_dots, normalize_win32_spelling
 
-COMMAND_RULES_VERSION = "2026-12-04.1"
+COMMAND_RULES_VERSION = "2026-12-05.1"
 
 _REASONS = {
     "rm_root_home": "it deletes the home folder, the filesystem root or a system folder, recursively",
@@ -206,8 +206,11 @@ _SHELL_HEREDOC_DOWNLOAD_RE = re.compile(
 )
 _RC_REDIRECT_RE = re.compile(r">>?\|?\s*[\"']?([^\s\"';&|()<>]+)")
 _RC_TEE_RE = re.compile(r"\btee\s+(?:-\S+\s+)*[\"']?([^\s\"';&|()<>]+)")
-# ${IFS}, $IFS, ${IFS:0:1}, ${IFS%?}: the shell's own word separator, written as a variable.
-_IFS_REF_RE = re.compile(r"\$\{IFS(?:[:%#/^,][^}\n]{0,32})?\}|\$IFS(?![A-Za-z0-9_])")
+# ${IFS}, $IFS, ${IFS:0:1}, ${IFS%?}: the shell's own word separator, written as a variable. The braced form with a
+# modifier of any length is read by _fold_braced_ifs (one pass, no length limit: a long modifier such as
+# ${IFS%<40 characters>?} still expands to the separator); this pattern only reads $IFS.
+_IFS_BARE_RE = re.compile(r"\$IFS(?![A-Za-z0-9_])")
+_IFS_MODIFIERS = ":%#/^,"
 
 # Code an interpreter runs from its command line (python -c, node -e, perl -e, ruby -e) and a download piped into one.
 # The option patterns are linear: an option word that may say "no program from stdin" has at most 32 letters on
@@ -350,9 +353,45 @@ def _is_block_device(w: str) -> bool:
     return bool(_BLOCK_DEVICE_RE.match(w)) or (w.startswith("/dev/") and _glob_could_match(w, _BLOCK_SAMPLES))
 
 
+def _fold_braced_ifs(text: str) -> str:
+    """${IFS} and ${IFS<modifier>} (modifier: one of : % # / ^ , then anything up to the closing brace on the same line)
+    replaced by a space. Linear in the length of the text: the scan only moves forward, and the positions of the next
+    closing brace and the next line end are kept, so no part of the text is searched twice for the same character."""
+    out: List[str] = []
+    i, n = 0, len(text)
+    next_close = next_nl = -2           # -2: not searched yet; -1: none left in the text
+
+    def _next(ch: str, start: int, cached: int) -> int:
+        return cached if cached == -1 or cached >= start else text.find(ch, start)
+
+    while True:
+        j = text.find("${IFS", i)
+        if j < 0:
+            break
+        k = j + 5
+        if k < n and text[k] == "}":
+            out.append(text[i:j])
+            out.append(" ")
+            i = k + 1
+            continue
+        if k < n and text[k] in _IFS_MODIFIERS:
+            next_nl = _next("\n", k, next_nl)
+            next_close = _next("}", k, next_close)
+            if next_close >= 0 and (next_nl < 0 or next_close < next_nl):
+                out.append(text[i:j])
+                out.append(" ")
+                i = next_close + 1
+                continue
+        out.append(text[i:k])
+        i = k
+    out.append(text[i:])
+    return "".join(out)
+
+
 def _fold_ifs(text: str) -> str:
-    """The text with ${IFS}, $IFS and ${IFS:0:1} read as the space they stand for (a command whose words are joined by ${IFS})."""
-    return _IFS_REF_RE.sub(" ", str(text))
+    """The text with ${IFS}, $IFS, ${IFS:0:1} and ${IFS%...} read as the space they stand for (a command whose words are
+    joined by ${IFS})."""
+    return _IFS_BARE_RE.sub(" ", _fold_braced_ifs(str(text)))
 
 
 # cmd.exe is in play: the platform is Windows, or the line itself runs cmd or a batch file. A caret is an escape only
