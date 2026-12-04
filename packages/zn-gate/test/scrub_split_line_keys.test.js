@@ -155,6 +155,31 @@ test('quoted text that is not a split key is left alone', () => {
   }
 });
 
+test('tab and Unicode spaces', () => {
+  // One tab, no-break space, line separator or paragraph separator between the pieces.
+  for (const [name, key, off] of KEYS) {
+    for (const cut of [key.length - 1, off + 3]) {
+      for (const sep of ['\t', '\u00a0', '\u2028', '\u2029']) {
+        const out = redact('value ' + key.slice(0, cut) + sep + key.slice(cut) + ' end');
+        const where = `${name} cut ${cut} ${sep.charCodeAt(0).toString(16)}: ${out}`;
+        assert.equal(leftover(key, off, out), '', where);
+        assert.ok(out.endsWith(' end'), where);
+      }
+    }
+  }
+});
+
+test('columns and spaced prose are left alone', () => {
+  for (const text of [
+    'id\tAKIAFAKEFAKEFAKE\tname\tE',
+    'sample AKIAEXAMPLE\u00a0and\u00a0more',
+    'token ghp_' + body(20) + '\u2028was rotated',
+    '- AKIA\t- ASIA\u2029* sk-\u00a0proj',
+  ]) {
+    assert.equal(redact(text), text);
+  }
+});
+
 test('an Azure account key', () => {
   const key = body(86, ALNUM + '+/') + '==';
   assert.equal(redact('AccountKey=' + key.slice(0, 80) + '\n' + key.slice(80)), 'AccountKey=[REDACTED_AZURE_STORAGE_KEY]');

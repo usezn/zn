@@ -147,6 +147,27 @@ class SplitLineKeys(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(redact_secrets(text)[0], text)
 
+    def test_tab_and_unicode_spaces(self):
+        # One tab, no-break space, line separator or paragraph separator between the pieces.
+        for name, key, off in KEYS:
+            for cut in (len(key) - 1, off + 3):
+                for sep in ("\t", "\u00a0", "\u2028", "\u2029"):
+                    with self.subTest(key=name, cut=cut, sep=hex(ord(sep))):
+                        text = "value " + key[:cut] + sep + key[cut:] + " end"
+                        out = redact_secrets(text)[0]
+                        self.assertEqual(leftover(key, off, out), "", out)
+                        self.assertTrue(out.endswith(" end"), out)
+
+    def test_columns_and_spaced_prose_are_left_alone(self):
+        for text in (
+            "id\tAKIAFAKEFAKEFAKE\tname\tE",
+            "sample AKIAEXAMPLE\u00a0and\u00a0more",
+            "token ghp_" + body(20) + "\u2028was rotated",
+            "- AKIA\t- ASIA\u2029* sk-\u00a0proj",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(redact_secrets(text)[0], text)
+
     def test_azure_account_key(self):
         key = body(86, ALNUM + "+/") + "=="
         text = "AccountKey=" + key[:80] + "\n" + key[80:]
