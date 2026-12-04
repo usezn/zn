@@ -110,7 +110,21 @@ test('verify accepts a rerun: one failed run of a required name does not hide a 
   assert.match(errors[0], /A tests \(completed\/failure\)/);
 });
 
-test('a job name with a quoted hash is read whole, and a real comment after it is dropped', () => {
-  const wf = 'name: x\non: push\njobs:\n  one:\n    name: deploy "x #y" # note\n    runs-on: ubuntu-latest\n';
-  assert.deepEqual(jobNames(wf), ['deploy "x #y"']);
+const wfWithName = (v) => 'name: x\non: push\njobs:\n  one:\n    name: ' + v + '\n    runs-on: ubuntu-latest\n';
+
+test('a plain job name ends at the first " #": a quote inside it does not hide the comment (same as GitHub)', () => {
+  assert.deepEqual(jobNames(wfWithName('deploy "x #y" # note')), ['deploy "x']);
+  assert.deepEqual(jobNames(wfWithName("Don't deploy # note")), ["Don't deploy"]);
+  assert.deepEqual(jobNames(wfWithName('deploy a#b')), ['deploy a#b']);
+});
+
+test('a quoted job name keeps a hash inside its quotes and drops the comment after them', () => {
+  assert.deepEqual(jobNames(wfWithName('"deploy #y" # note')), ['deploy #y']);
+  assert.deepEqual(jobNames(wfWithName("'it''s #1' # note")), ["it's #1"]);
+  assert.deepEqual(jobNames(wfWithName('"a \\" #b" # note')), ['a " #b']);
+  assert.deepEqual(jobNames(wfWithName('"x" # "y"')), ['x']);
+});
+
+test('a job name without a comment is read whole', () => {
+  assert.deepEqual(jobNames(wfWithName('Run tests (${{ matrix.os }})')), ['Run tests (${{ matrix.os }})']);
 });

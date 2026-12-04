@@ -11,7 +11,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { stripHashComment } from './strip-hash-comment.mjs';
+import { stripYamlComment, stripYamlLineComment } from './strip-hash-comment.mjs';
 
 export const ALERT_JOB = 'alert-on-scheduled-failure';
 
@@ -69,7 +69,7 @@ function unquote(v) {
 }
 
 function stripComment(v) {
-  return stripHashComment(v).trim();
+  return stripYamlComment(v);
 }
 
 /* Splits the file into its top-level sections: key -> { inline: text after the colon, lines: the lines below it }. */
@@ -111,7 +111,7 @@ function permsOf(inline, body, headerIndent) {
   const end = new RegExp('^ {0,' + headerIndent + '}\\S');
   for (const line of body) {
     if (!line.trim() || line.trim().startsWith('#')) continue;
-    const text = stripHashComment(line);
+    const text = stripYamlLineComment(line);
     const m = text.match(entry);
     if (m) {
       map[m[1]] = unquote(m[2]);

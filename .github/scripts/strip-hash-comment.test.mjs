@@ -1,7 +1,7 @@
 // Tests of strip-hash-comment.mjs. Run: node --test .github/scripts/strip-hash-comment.test.mjs
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { stripHashComment } from './strip-hash-comment.mjs';
+import { stripHashComment, stripYamlComment, stripYamlLineComment } from './strip-hash-comment.mjs';
 
 test('a trailing comment after whitespace is stripped', () => {
   assert.equal(stripHashComment('zn status # show the state'), 'zn status');
@@ -36,12 +36,38 @@ test('a quote that starts inside the comment does not change where the comment s
   assert.equal(stripHashComment('zn x # "unclosed'), 'zn x');
 });
 
-test('a yaml value with a quoted hash keeps the value and drops only the real comment', () => {
-  assert.equal(stripHashComment('    name: deploy "x #y" # note'), '    name: deploy "x #y"');
+test('shell rule on a shell line with a quoted hash', () => {
   assert.equal(stripHashComment("    if: contains(a, ' #') # note"), "    if: contains(a, ' #')");
 });
 
 test('a line without a comment is returned unchanged', () => {
   assert.equal(stripHashComment('zn status'), 'zn status');
   assert.equal(stripHashComment(''), '');
+});
+
+test('yaml: a quote inside a plain scalar is text, the comment starts at the first " #"', () => {
+  assert.equal(stripYamlComment(' deploy "x #y" # note'), 'deploy "x');
+  assert.equal(stripYamlComment(" Don't deploy # note"), "Don't deploy");
+  assert.equal(stripYamlComment(' a#b'), 'a#b');
+});
+
+test('yaml: a quoted scalar ends at its closing quote and keeps a hash inside it', () => {
+  assert.equal(stripYamlComment(' "a #b" # note'), '"a #b"');
+  assert.equal(stripYamlComment(" 'it''s #1' # note"), "'it''s #1'");
+  assert.equal(stripYamlComment(' "a \\" #b" # note'), '"a \\" #b"');
+  assert.equal(stripYamlComment(' "x" # "y"'), '"x"');
+  assert.equal(stripYamlComment(' "x"#y'), '"x"#y');
+});
+
+test('yaml: a value with no comment, and an empty value, are unchanged', () => {
+  assert.equal(stripYamlComment(' plain value  '), 'plain value');
+  assert.equal(stripYamlComment(''), '');
+  assert.equal(stripYamlComment(' # only a comment'), '');
+});
+
+test('yaml: a mapping line keeps its key and applies the yaml rule to the value', () => {
+  assert.equal(stripYamlLineComment('      contents: read # why'), '      contents: read');
+  assert.equal(stripYamlLineComment('      "contents": read # why'), '      "contents": read');
+  assert.equal(stripYamlLineComment("      'contents': 'read' # why"), "      'contents': 'read'");
+  assert.equal(stripYamlLineComment('      contents: read'), '      contents: read');
 });

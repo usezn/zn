@@ -18,7 +18,7 @@
 import { readFileSync, readdirSync, existsSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
-import { stripHashComment } from './strip-hash-comment.mjs';
+import { stripYamlComment } from './strip-hash-comment.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const DEFAULT_LIST = path.join(here, '..', 'release-required-checks.txt');
@@ -44,6 +44,13 @@ export function parseList(text) {
   return names;
 }
 
+// The text of a YAML scalar: a quoted scalar loses its quotes ('' and backslash escapes are resolved).
+function unquoteYaml(v) {
+  if (v.length >= 2 && v[0] === "'" && v.endsWith("'")) return v.slice(1, -1).replace(/''/g, "'");
+  if (v.length >= 2 && v[0] === '"' && v.endsWith('"')) return v.slice(1, -1).replace(/\\(.)/g, '$1');
+  return v;
+}
+
 // Job names found in a workflow file, as written (a name can hold ${{ matrix.x }} expressions).
 // A job without a name is shown in the checks UI under its id.
 export function jobNames(workflowText) {
@@ -59,10 +66,7 @@ export function jobNames(workflowText) {
     if (key) { flush(); job = { id: key[1], name: null }; continue; }
     const name = /^ {4}name:\s*(.+?)\s*$/.exec(line);
     if (name && job && job.name === null) {
-      let v = name[1];
-      if (/^(["']).*\1/.test(v)) v = v.slice(1, v.lastIndexOf(v[0]));
-      else v = stripHashComment(v);
-      job.name = v;
+      job.name = unquoteYaml(stripYamlComment(name[1]));
     }
   }
   flush();
