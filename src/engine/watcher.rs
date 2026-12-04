@@ -208,20 +208,22 @@ fn collect_entries(
     entries.collect()
 }
 
-/// Whether `path` is a regular file. An entry that vanished since it was listed is simply not a
-/// file; any other inspection error is reported instead of being read as "not a file".
+/// Whether `path` is a regular file. Any inspection error, NotFound included, is reported: the
+/// folder may have been renamed or replaced after it was opened, so the listing is incomplete.
+/// (A file that was really deleted no longer shows up in the next listing and is pruned then.)
 fn inspect_is_file(path: &Path) -> std::io::Result<bool> {
-    match std::fs::metadata(path) {
-        Ok(meta) => Ok(meta.is_file()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(e),
-    }
+    Ok(std::fs::metadata(path)?.is_file())
 }
 
 /// List every entry of the policy folder with its file-ness, or fail if the folder, any entry or
 /// any entry's metadata cannot be read.
 fn list_policy_dir(dir: &Path) -> std::io::Result<Vec<ListedEntry>> {
-    collect_entries(std::fs::read_dir(dir)?.map(|entry| {
+    list_opened_dir(std::fs::read_dir(dir)?)
+}
+
+/// Inspect every entry of an already opened folder listing.
+fn list_opened_dir(read_dir: std::fs::ReadDir) -> std::io::Result<Vec<ListedEntry>> {
+    collect_entries(read_dir.map(|entry| {
         let path = entry?.path();
         let is_file = inspect_is_file(&path)?;
         Ok((path, is_file))
@@ -427,12 +429,27 @@ mod tests {
     }
 
     #[test]
-    fn inspect_is_file_reports_real_errors_but_not_missing_entries() {
+    fn inspect_is_file_reports_every_error_including_missing_entries() {
         let dir = tempfile::tempdir().expect("tempdir");
-        assert!(!inspect_is_file(&dir.path().join("gone.wasm")).unwrap());
+        let err = inspect_is_file(&dir.path().join("gone.wasm")).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
         std::fs::write(dir.path().join("x.wasm"), EMPTY_WASM).unwrap();
         assert!(inspect_is_file(&dir.path().join("x.wasm")).unwrap());
         assert!(!inspect_is_file(dir.path()).unwrap());
+    }
+
+    #[test]
+    fn resync_keeps_every_policy_when_the_folder_is_renamed_after_it_was_opened() {
+        let base = tempfile::tempdir().expect("tempdir");
+        let dir = base.path().join("policies");
+        std::fs::create_dir(&dir).unwrap();
+        let engine = engine_with_three_policies(&dir);
+        // Open the listing, then move the folder away and put a new empty one in its place.
+        let opened = std::fs::read_dir(&dir).unwrap();
+        std::fs::rename(&dir, base.path().join("policies-old")).unwrap();
+        std::fs::create_dir(&dir).unwrap();
+        resync_with(&engine, &dir, |_| list_opened_dir(opened));
+        assert_eq!(engine.policy_count(), 3);
     }
 
     #[test]
