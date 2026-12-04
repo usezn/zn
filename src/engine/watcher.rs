@@ -197,17 +197,35 @@ fn rearm(
     resync(engine, policy_dir);
 }
 
+/// A listed entry of the policy folder and whether it is a regular file (symlinks followed).
+type ListedEntry = (PathBuf, bool);
+
 /// Gather directory entries; one failing entry fails the whole listing, so a partial view of the
 /// folder is never mistaken for its real contents.
 fn collect_entries(
-    entries: impl Iterator<Item = std::io::Result<PathBuf>>,
-) -> std::io::Result<Vec<PathBuf>> {
+    entries: impl Iterator<Item = std::io::Result<ListedEntry>>,
+) -> std::io::Result<Vec<ListedEntry>> {
     entries.collect()
 }
 
-/// List every entry of the policy folder, or fail if the folder or any entry cannot be read.
-fn list_policy_dir(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
-    collect_entries(std::fs::read_dir(dir)?.map(|entry| entry.map(|e| e.path())))
+/// Whether `path` is a regular file. An entry that vanished since it was listed is simply not a
+/// file; any other inspection error is reported instead of being read as "not a file".
+fn inspect_is_file(path: &Path) -> std::io::Result<bool> {
+    match std::fs::metadata(path) {
+        Ok(meta) => Ok(meta.is_file()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// List every entry of the policy folder with its file-ness, or fail if the folder, any entry or
+/// any entry's metadata cannot be read.
+fn list_policy_dir(dir: &Path) -> std::io::Result<Vec<ListedEntry>> {
+    collect_entries(std::fs::read_dir(dir)?.map(|entry| {
+        let path = entry?.path();
+        let is_file = inspect_is_file(&path)?;
+        Ok((path, is_file))
+    }))
 }
 
 fn resync(engine: &ZnEngine, dir: &Path) {
@@ -215,26 +233,26 @@ fn resync(engine: &ZnEngine, dir: &Path) {
 }
 
 /// Load every policy found by `list` and unload the ones that are gone. If the folder cannot be
-/// listed completely, nothing is unloaded: its contents were never observed, so the loaded policies
+/// listed and inspected completely, nothing is unloaded: its contents were never observed, so the loaded policies
 /// stay as they are.
 fn resync_with(
     engine: &ZnEngine,
     dir: &Path,
-    list: impl FnOnce(&Path) -> std::io::Result<Vec<PathBuf>>,
+    list: impl FnOnce(&Path) -> std::io::Result<Vec<ListedEntry>>,
 ) {
     let paths = match list(dir) {
         Ok(paths) => paths,
         Err(e) => {
             error!(
-                "Cannot list the policy folder {:?}: {}. Keeping the loaded policies",
+                "Cannot list or inspect the policy folder {:?}: {}. Keeping the loaded policies",
                 dir, e
             );
             return;
         }
     };
     let mut present = std::collections::HashSet::new();
-    for path in paths {
-        if path.is_file() && matches!(classify(&path), PolicyFile::Policy) {
+    for (path, is_file) in paths {
+        if is_file && matches!(classify(&path), PolicyFile::Policy) {
             if let Some(name) = path.file_stem().and_then(|s| s.to_str()) {
                 present.insert(name.to_string());
             }
@@ -382,13 +400,39 @@ mod tests {
         resync_with(&engine, dir.path(), |d| {
             collect_entries(
                 vec![
-                    Ok(d.join("a.wasm")),
+                    Ok((d.join("a.wasm"), true)),
                     Err(std::io::Error::from(std::io::ErrorKind::Other)),
                 ]
                 .into_iter(),
             )
         });
         assert_eq!(engine.policy_count(), 3);
+    }
+
+    #[test]
+    fn resync_keeps_every_policy_when_an_entry_cannot_be_inspected() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let engine = engine_with_three_policies(dir.path());
+        // The listing succeeds, but the metadata of a loaded policy fails: nothing may be pruned.
+        resync_with(&engine, dir.path(), |d| {
+            collect_entries(
+                vec![
+                    Ok((d.join("a.wasm"), true)),
+                    Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied)),
+                ]
+                .into_iter(),
+            )
+        });
+        assert_eq!(engine.policy_count(), 3);
+    }
+
+    #[test]
+    fn inspect_is_file_reports_real_errors_but_not_missing_entries() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        assert!(!inspect_is_file(&dir.path().join("gone.wasm")).unwrap());
+        std::fs::write(dir.path().join("x.wasm"), EMPTY_WASM).unwrap();
+        assert!(inspect_is_file(&dir.path().join("x.wasm")).unwrap());
+        assert!(!inspect_is_file(dir.path()).unwrap());
     }
 
     #[test]
