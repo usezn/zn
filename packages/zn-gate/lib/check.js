@@ -280,23 +280,30 @@ function parseCommand(command, agentId, platform = process.platform) {
     // The current script holds the node and runner paths once ($zn, $zj), its answer text in $zr, and a .NET profiler check: put
     // the paths back where the older form had them and drop the rest, then read it as before.
     const zp = /\$zn='([^']+)'; \$zj='([^']+)'; /.exec(ws);
+    // Since the runner check, the script also holds the runner's SHA-256 ($zz) and the zh function that compares it, and looks nothing
+    // up on the PATH (no zf): both are dropped here, so the rest reads as before.
     const wsNew = !zp ? ws : ws.replace(zp[0], '')
+      .replace(/\$zz='[0-9a-f]*'; function zh \{[^\n]*?catch \{ \$false \} \}; /, '')
+      .replace(' -and [System.IO.File]::Exists($zj) -and (zh))', ' -and [System.IO.File]::Exists($zj))')
       .replace(/\$zr='[^']*'; if \(\$env:COR_ENABLE_PROFILING -eq '1'\) \{ \$zt=9; \$zr='[^']*' \}; /, '')
       .replace('if (!$zt -and [System.IO.File]::Exists($zn) -and [System.IO.File]::Exists($zj))', () => "if ([System.IO.File]::Exists('" + zp[1] + "') -and [System.IO.File]::Exists('" + zp[2] + "'))")
       .replace(/& \$zn \$zj ([a-z-]+); /, (m0, a) => "& '" + zp[1] + "' '" + zp[2] + "' " + a + '; ')
       .replace(/zr \('"' \+ \$zn \+ '"'\) \('"' \+ \$zj \+ '" ([a-z-]+)'\)/, (m0, a) => "zr '\"" + zp[1] + "\"' '\"" + zp[2] + "\" " + a + "'");
-    const wsOld = wsNew.replace(/\$za = \$null;.*?(?=function zf\()/s, '')
+    const wsOld = wsNew.replace(/\$za = \$null;.*?(?=\$env:NoDefaultCurrentDirectoryInExePath = '1'; |function zf\()/s, '')
       .replace(/if \(\(\$LASTEXITCODE -eq 0 -and \(zk\)\) -or \$LASTEXITCODE -eq 2\) \{ zx (0|\$LASTEXITCODE) \}/g, 'if ($LASTEXITCODE -eq 0 -or $LASTEXITCODE -eq 2) { exit $1 }')
       .replace(/if \(\(\$rc -eq 0 -and \(zk\)\) -or \$rc -eq 2\) \{ zx (0|\$rc) \}/g, 'if ($rc -eq 0 -or $rc -eq 2) { exit $1 }')
       .replace(/zd; /g, '')
       .replace(/(?:\$env:NoDefaultCurrentDirectoryInExePath = '1'; \$env:PATH = [^\n]*?-join ';'; )?function zf\(\$x\) \{[^\n]*?return \$null \}; /, '')
+      .replace(/^((?:\$ProgressPreference='SilentlyContinue'; \$zt=0; )?)\$env:NoDefaultCurrentDirectoryInExePath = '1'; \$env:PATH = [^\n]*?-join ';'; /, '$1')
       // ZCode's launcher runs the hook as a child with a deadline (zr, launcher.windowsScript with deadlineS): read it as the plain `& node runner agent; if (...) { exit ... }` step.
       .replace(/function zr\(\$f, \$a\) \{[^\n]*?return \$rc \}; /, '')
       .replace(/\$rc = zr '"([^'"]+)"' '"([^'"]+)" ([a-z-]+)'; if \(\$rc -eq 0 -or \$rc -eq 2\) \{ exit \$rc \}/, (m0, n, r, a) => "& '" + n + "' '" + r + "' " + a + '; if ($LASTEXITCODE -eq 0 -or $LASTEXITCODE -eq 2) { exit $LASTEXITCODE }')
       .replace(/\[System\.IO\.File\]::Exists\('([^']+)'\)/g, "(Test-Path -LiteralPath '$1')");
     const wm = /^(?:\$ProgressPreference='SilentlyContinue'; \$zt=0; )?if \(\(Test-Path -LiteralPath '([^']+)'\) -and \(Test-Path -LiteralPath '([^']+)'\)\) \{ (?:\$zt=1; )?& '[^']+' '[^']+' ([a-z-]+); (?:if \(\$LASTEXITCODE -eq 0 -or \$LASTEXITCODE -eq 2\) \{ exit (?:\$LASTEXITCODE|0) \}|exit \$LASTEXITCODE) \}; .* # zn hook ([a-z-]+)$/s.exec(wsOld);
     // winScript is the PowerShell text itself: c may be its readable -Command form, which is not base64.
-    if (wm && wm[3] === agentId && wm[4] === agentId) return { winScript: ws, node: wm[1], runner: wm[2] };
+    // sha: the runner's SHA-256 recorded by a script that checks it (and runs nothing from the PATH); absent in an older script.
+    const zz = zp && /\$zz='([0-9a-f]*)'; function zh \{/.exec(ws);
+    if (wm && wm[3] === agentId && wm[4] === agentId) return { winScript: ws, node: wm[1], runner: wm[2], ...(zz ? { sha: zz[1] } : {}) };
   }
   // The project hook (shared file): `zn` on the PATH inside zn's own guard (launcher.projectShCommand / projectWindowsScript).
   // Only the exact guard this version writes counts as guarded; a guard-looking command that differs is reported as modified.
@@ -892,10 +899,11 @@ function cliHooks(spec, ctx, userFile, given) {
     // The launcher runs the Node.js it was installed with, else `zn` from the PATH, else it blocks (see launcher.js).
     const isFile = (f) => { try { return fs.statSync(f).isFile(); } catch (err) { return false; } };
     const recorded = !cmd.unreadable && isFile(cmd.node) && isFile(cmd.runner);
-    // Only the PowerShell script of Windows still falls back to `zn` on the PATH; the sh launcher runs nothing it has not verified.
-    const viaPath = Boolean(cmd.winScript) && !recorded && !cmd.unreadable && Boolean(znOnPath(ctx.env) && onAbsPath('node', ctx.env));
-    // The sh launcher runs the runner only if it still has the SHA-256 recorded at install time.
-    const runnerChanged = recorded && !cmd.winScript && typeof cmd.sha === 'string' && require('./agents/launcher').runnerSha(cmd.runner) !== cmd.sha;
+    // Only the PowerShell script of Windows written by an older zn-gate (no recorded SHA-256) still falls back to `zn` on the PATH; the
+    // sh launcher and the current PowerShell script run nothing they have not verified.
+    const viaPath = Boolean(cmd.winScript) && typeof cmd.sha !== 'string' && !recorded && !cmd.unreadable && Boolean(znOnPath(ctx.env) && onAbsPath('node', ctx.env));
+    // Both launchers run the runner only if it still has the SHA-256 recorded at install time.
+    const runnerChanged = recorded && typeof cmd.sha === 'string' && require('./agents/launcher').runnerSha(cmd.runner) !== cmd.sha;
     // The files of the package the launcher recorded: the hook reads (and checks) only the ones it loads, this reads them all.
     const files = recorded && !cmd.winScript && !runnerChanged ? packageFilesState(cmd) : null;
     if (spec.id === 'antigravity' && cmd.quoted && !cmd.winScript) {
