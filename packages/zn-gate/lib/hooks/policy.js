@@ -32,7 +32,7 @@ const { znCommand, cliName } = require('../zn-command');
 // command wrapping). Bump it when a rule changes; see CONTRIBUTING.md.
 const shellVars = require('../shell-vars');
 const { normalizeWin32Spelling } = require('../win-path');
-const POLICY_RULES_VERSION = '2026-12-04.1';
+const POLICY_RULES_VERSION = '2026-12-04.4';
 
 /* ------------------------------ paths ------------------------------ */
 
@@ -461,7 +461,12 @@ function protectedElsewhere(text, opts) {
 
 /* A relative name that, after a cd in the same command, is a credential file (cd ~/.aws && cat credentials, cd ~/.ssh && cat id_r*).
    Each folder the cd may lead to is tried; a cd zn cannot follow (cd $DIR, cd -) may lead to any credential folder of the home
-   folder, so the name is tried there too. Returns { cls, viaUnknown } (the credential class, and whether only the cd zn cannot follow led to it) or null. */
+   folder, so the name is tried there too. Returns { cls, viaUnknown, deny } (the credential class, whether only the cd zn cannot follow led to it,
+   and for a key file the refusal worked out at the folder the cd leads to) or null. */
+// What a relative name read after a cd may be: a credential file, the zn state folder or a private key file (a .env file has its own check).
+const CD_READ_KINDS = new Set(['credential', 'zn_state', 'keyfile']);
+// The files zn keeps in its own folder, as named when a cd zn cannot follow may lead there.
+const ZN_STATE_NAME_RE = /^(?:\.\/)*(?:config\.(?:json|toml)|vault[^/]*|identity\.age|audit[^/]*|keychain[^/]*|key_scope[^/]*|config-approval[^/]*)$/i;
 const CRED_HOME_DIRS = ['.aws', '.ssh', '.docker', '.kube', '.config/gh', '.config/gcloud', '.azure'];
 function credentialAfterCd(text, opts) {
   const bases = opts.cdBases;
@@ -472,12 +477,33 @@ function credentialAfterCd(text, opts) {
   const places = bases.dirs.filter((b) => b !== cwd);
   // A folder zn followed is judged first: a match there does not depend on the cd zn cannot follow.
   for (const b of places) {
-    const c = classifyPath(path.join(b, text), opts);
-    if (c && c.kind === 'credential') return { cls: c, viaUnknown: false };
+    const p = path.join(b, text);
+    const c = classifyPath(p, opts);
+    if (!c || !CD_READ_KINDS.has(c.kind)) continue;
+    // A key file is judged by what it holds in the folder the cd leads to (not in the folder the command starts in): a private key
+    // there is refused with that reason, and a certificate or public key there lets the next folder be tried.
+    if (c.kind === 'keyfile') {
+      const deny = keyFileDenial(p, c, opts);
+      if (deny) return { cls: c, viaUnknown: false, deny };
+      continue;
+    }
+    return { cls: c, viaUnknown: false };
   }
   // A cd zn cannot follow (cd $DIR, cd "$(dirname ...)") may lead into any credential folder of the home folder or the folder of a
   // file a credential environment variable names, so the name is judged there too, a bare config or config.json included.
   if (!bases.unknown) return null;
+  // The same cd may also lead to the home folder (.zn/config.json) or to zn's own folder (config.json, vault.age).
+  const own = homeRelClass(t);
+  if (own && own.kind === 'zn_state') return { cls: own, viaUnknown: true };
+  if (ZN_STATE_NAME_RE.test(t)) {
+    const znDirs = [path.join(home, '.zn')];
+    const znHome = contextOf(opts).znHome;
+    if (znHome) znDirs.push(znHome);
+    for (const d of znDirs) {
+      const c = classifyPath(path.join(d, text), opts);
+      if (c && c.kind === 'zn_state') return { cls: c, viaUnknown: true };
+    }
+  }
   const guesses = CRED_HOME_DIRS.map((d) => path.join(home, d));
   const creds = contextOf(opts).creds;
   for (const f of creds.files) guesses.push(path.dirname(f));
@@ -3534,9 +3560,10 @@ function bashDenialText(cmd, opts = {}) {
             'to the model. Give the absolute path of the file, for example `cat /absolute/path/to/config`, or use a cd that zn can follow, ' +
             'for example `cd app && cat config`.';
         }
-        const d = denialOf(cc, text, opts);
+        const d = found.deny || denialOf(cc, text, opts);
         if (/[*?[]/.test(text)) { globDeny = globDeny || d; continue; }
-        return d;
+        // Nothing to refuse for this name: the words after it are still checked.
+        if (d) return d;
       }
     }
     if (!c) {
@@ -4524,7 +4551,7 @@ const WRAPPER_LONG_VALUE = {
 const NO_LONG_VALUE = new Set();
 // A word taken as an option's value that names a program zn reads (rm, sh, find, curl ...) may really be the program, if the
 // option was guessed wrong: the chain is then unsure, so that word and the later ones are read as commands too.
-const SKIPPED_PROGRAM_RE = /^(?:rm|rmdir|del|erase|rd|ri|remove-item|shred|mkfs[a-z0-9.]*|mke2fs|mkswap|wipefs|blkdiscard|dd|find|chmod|chown|chgrp|sh|bash|zsh|dash|ksh|ash|mksh|rbash|su|eval|cmd|pwsh|powershell|python[0-9.]*|perl|ruby|node|curl|wget|iwr|irm|aria2c|fetch)$/i;
+const SKIPPED_PROGRAM_RE = /^(?:rm|rmdir|del|erase|rd|ri|remove-item|shred|mkfs[a-z0-9.]*|mke2fs|mkswap|wipefs|blkdiscard|dd|find|chmod|chown|chgrp|setfacl|chattr|icacls|takeown|sgdisk|fdisk|cfdisk|gdisk|cgdisk|sfdisk|parted|cryptsetup|nvme|diskutil|sh|bash|zsh|dash|ksh|ash|mksh|rbash|fish|csh|tcsh|nu|su|eval|cmd|pwsh|powershell|python[0-9.]*|perl|ruby|node|curl|wget|wget2|iwr|irm|aria2c|fetch|http|https|xh|xhs|lynx|w3m|links|elinks|axel|lwp-request)$/i;
 const skippedIsProgram = (t) => SKIPPED_PROGRAM_RE.test(String(t).replace(/^\(+/, '').split(/[\\/]/).pop());
 // A word in command position that reads like an option value, not a program: a number or duration (10, +5, 1e3),
 // a one-letter mode (stdbuf L), a user:group, a list or a format (%e).
@@ -5326,6 +5353,7 @@ function egressLabel(part, start) {
 }
 
 module.exports = {
+  SKIPPED_PROGRAM_RE,
   POLICY_RULES_VERSION,
   resolvedOf,
   WRAPPER_NAMES: new Set(Object.keys(GIT_WRAPPERS)),

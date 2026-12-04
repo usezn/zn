@@ -393,10 +393,12 @@ test('a relative write after a cd into the home folder, or to a place zn cannot 
   const { home, proj } = tmpHome(t);
   const opts = { home, cwd: proj, env: { HOME: home } };
   for (const cmd of ['cd ~ && rm -rf .gemini/antigravity-cli', 'cd && rm -rf .zn', 'cd $HOME && rm -rf .claude/plugins',
-    'cd ~/.gemini && rm -rf antigravity-cli', 'cd $SOMEWHERE && rm -rf .zn', 'cd ~ ; echo {} > .claude/plugins/installed_plugins.json']) {
+    'cd ~/.gemini && rm -rf antigravity-cli', 'cd $SOMEWHERE && rm -rf .zn', 'cd ~ ; echo {} > .claude/plugins/installed_plugins.json',
+    // A read in the zn state folder after a cd is refused like the same path read without a cd.
+    'cd ~ && cat .zn/x']) {
     assert.ok(policy.bashDenial(cmd, opts), cmd);
   }
-  for (const cmd of ['cd src && rm -rf .gemini', 'cd ~ && rm -rf tmp', 'cd ~ && cat .zn/x', 'cd build && rm -rf .zn-cache']) {
+  for (const cmd of ['cd src && rm -rf .gemini', 'cd ~ && rm -rf tmp', 'cd build && rm -rf .zn-cache']) {
     assert.equal(policy.bashDenial(cmd, opts), null, cmd);
   }
 });
