@@ -1585,6 +1585,13 @@ function report({ results, removed, warnings }, write) {
       ver(r);
       continue;
     }
+    // Setup only (check({live: false}), used by the closing check of uninstall): no hook was started, so no test is claimed.
+    if (r.checked === false) {
+      w(`  -  ${r.name.padEnd(12)} zn is still set up for this agent (its hook was not run here)\n`);
+      ver(r);
+      for (const n of r.notes) w(`     (${n})\n`);
+      continue;
+    }
     w(`  OK ${r.name.padEnd(12)} blocked the .env file and allowed the ordinary file. Your agent would be told:\n`);
     w(`     "${r.message}"\n`);
     for (const n of r.notes) w(`     (${n})\n`);

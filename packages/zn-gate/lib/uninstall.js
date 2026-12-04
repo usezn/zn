@@ -424,7 +424,9 @@ async function run(args, io) {
   forgetProjects(p.unreachable);
   out(io, '');
   const zc = require('./check');
-  zc.report(await zc.check({ home: io.home, env: io.env, cwd: io.cwd }), (s) => io.stdout.write(s));
+  // Setup only (live: false): the hooks are not started and the test folder, decision log and session state are not
+  // written, so the closing check leaves nothing new in the zn home. It says what is still set up, not that a test passed.
+  zc.report(await zc.check({ home: io.home, env: io.env, cwd: io.cwd, live: false }), (s) => io.stdout.write(s));
   out(io, '');
   if (uncleaned.length) {
     out(io, 'Projects that could not be cleaned (their hooks stay and, once zn-gate is removed, block every tool call of the agent there):');
