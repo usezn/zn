@@ -173,21 +173,26 @@ function append(event, opts) {
   return record;
 }
 
-/* File system error codes that say the log could not be read, not what it holds. Any
- * other error (a SyntaxError, a TypeError, an Error without one of these codes) may
- * come from the content and stays a tamper finding. EISDIR also covers a log that is
- * not a regular file (lastRecord sets it); ENXIO and ENOTREG cover a pipe at the log. */
-const READ_ERROR_CODES = new Set(['EACCES', 'EPERM', 'EIO', 'EISDIR', 'EMFILE', 'ENFILE', 'EAGAIN', 'EBUSY', 'ENXIO', 'ENOTREG']);
+/* Transient file system errors: the log could not be read just now (a failing disk, too
+ * many open files, a busy file), which says nothing about what it holds. Only these are a
+ * read error. Everything else stays a tamper finding:
+ * - errors that may come from the content (a SyntaxError, a TypeError, an Error without
+ *   a code);
+ * - a log path that is not a regular file any more (EISDIR, which lastRecord also sets
+ *   for any non-regular file; ENXIO or ENOTREG for a pipe): someone replaced the log;
+ * - EACCES and EPERM: the log is the daemon's own file, created 0600 and never changed
+ *   by zn, so a permission change on it is deliberate, not transient. */
+const READ_ERROR_CODES = new Set(['EIO', 'EMFILE', 'ENFILE', 'EAGAIN', 'EBUSY']);
 
-/* True only for a file system read error on the log (see READ_ERROR_CODES). */
+/* True only for a transient file system read error on the log (see READ_ERROR_CODES). */
 function isReadError(err) {
   return !!(err && typeof err.code === 'string' && READ_ERROR_CODES.has(err.code));
 }
 
 /**
  * checkHead(file, head) -> {ok, found?, reason?, readError?, error?}
- * readError: the tail could not be read (an IO error, not a finding: callers must not
- * call it tampering and must not write past a head they could not check).
+ * readError: the tail could not be read because of a transient IO error (not a finding:
+ * callers must not call it tampering and must not write past a head they could not check).
  * The daemon is the only writer, so the last record in the file must be the
  * one it remembers (sequence number and MAC). A different tail means the log
  * was changed behind the daemon's back. head null: nothing to compare.
@@ -196,12 +201,14 @@ function checkHead(file, head) {
   if (!head) return { ok: true };
   let last;
   try { last = lastRecord(file); } catch (err) {
-    // A file system read error (EACCES, EIO, EISDIR...) says nothing about the content: it is not a finding.
+    // A transient read error (EIO, EMFILE...) says nothing about the content: it is not a finding.
     if (isReadError(err)) {
       return { ok: false, readError: true, found: null, reason: 'the last record of the log cannot be read', error: err };
     }
-    // Anything else may come from the content (a line that is not a record any more): that is a finding.
-    return { ok: false, found: null, reason: 'the last record of the log cannot be read' };
+    // Anything else is a finding: a line that is not a record any more, a log replaced by a
+    // directory or a pipe, or a permission change on the log.
+    const code = err && typeof err.code === 'string' && /^E[A-Z]+$/.test(err.code) ? ' (' + err.code + ')' : '';
+    return { ok: false, found: null, reason: 'the last record of the log cannot be read' + code };
   }
   if (!last) return { ok: false, found: null, reason: 'the log is empty or missing, but the vault expects ' + head.seq + ' records' };
   if (last.seq === head.seq && typeof head.mac === 'string' && last.mac === head.mac) return { ok: true };

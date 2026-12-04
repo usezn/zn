@@ -1,8 +1,10 @@
 'use strict';
 /*
- * An IO error on the last record of the audit log is a read error, not tampering:
+ * A transient IO error on the audit log (EIO, EMFILE...) is a read error, not tampering:
  * no permanent tamper mark is stored and nothing is appended past an unchecked head.
- * A last line that is not a record any more is still a tamper finding.
+ * A last line that is not a record any more, a log replaced by a directory and a
+ * permission change on the log are still tamper findings. Writes are refused in every case,
+ * and a refused write leaves the vault as it was.
  */
 const test = require('node:test');
 const assert = require('node:assert');
@@ -18,7 +20,19 @@ const clientMod = require('../lib/vault/client');
 const store = require('../lib/vault/store');
 const audit = require('../lib/vault/audit');
 
-test('checkHead: an IO error is a read error, a garbage last line is a finding', (t) => {
+/* Make opening the log for reading fail with `code` while fn runs. */
+async function withOpenError(file, code, fn) {
+  const realOpen = fs.openSync;
+  fs.openSync = function patched(p, flags, ...rest) {
+    if (typeof p === 'string' && path.resolve(p) === path.resolve(file) && flags === 'r') {
+      const e = new Error(code + ': simulated, open'); e.code = code; throw e;
+    }
+    return realOpen.call(this, p, flags, ...rest);
+  };
+  try { return await fn(); } finally { fs.openSync = realOpen; }
+}
+
+test('checkHead: a transient IO error is a read error, a garbage last line is a finding', (t) => {
   const dir = tempDir(t, 'znhd-');
   const file = path.join(dir, 'audit.jsonl');
   const key = crypto.randomBytes(32);
@@ -29,7 +43,7 @@ test('checkHead: an IO error is a read error, a garbage last line is a finding',
   const realOpen = fs.openSync;
   fs.openSync = function patched(p, flags, ...rest) {
     if (typeof p === 'string' && path.resolve(p) === path.resolve(file) && flags === 'r') {
-      const e = new Error('EACCES: permission denied, open'); e.code = 'EACCES'; throw e;
+      const e = new Error('EIO: i/o error, open'); e.code = 'EIO'; throw e;
     }
     return realOpen.call(this, p, flags, ...rest);
   };
@@ -37,7 +51,7 @@ test('checkHead: an IO error is a read error, a garbage last line is a finding',
   try { r = audit.checkHead(file, head); } finally { fs.openSync = realOpen; }
   assert.strictEqual(r.ok, false);
   assert.strictEqual(r.readError, true);
-  assert.strictEqual(r.error.code, 'EACCES');
+  assert.strictEqual(r.error.code, 'EIO');
 
   fs.appendFileSync(file, '{"not json\n');
   const g = audit.checkHead(file, head);
@@ -81,7 +95,33 @@ test('daemon: an IO error on the last record refuses the append and stores no ta
   assert.notStrictEqual((await c.auditVerify()).tampered, true);
 });
 
-test('daemon: a log replaced by a directory is a read error, not tampering', async (t) => {
+test('checkHead: a log that is not a regular file or lost its permissions is a finding', (t) => {
+  const dir = tempDir(t, 'znhd-');
+  const file = path.join(dir, 'audit.jsonl');
+  const key = crypto.randomBytes(32);
+  const a = audit.append({ mode: 'env', decision: 'allow' }, { file, key });
+  const head = { seq: a.seq, mac: a.mac };
+  for (const code of ['EACCES', 'EPERM', 'EISDIR', 'ENXIO', 'ENOTREG']) {
+    const realOpen = fs.openSync;
+    fs.openSync = function patched(p, flags, ...rest) {
+      if (typeof p === 'string' && path.resolve(p) === path.resolve(file) && flags === 'r') { const e = new Error(code); e.code = code; throw e; }
+      return realOpen.call(this, p, flags, ...rest);
+    };
+    let r;
+    try { r = audit.checkHead(file, head); } finally { fs.openSync = realOpen; }
+    assert.strictEqual(r.ok, false, code);
+    assert.notStrictEqual(r.readError, true, code);
+    assert.match(r.reason, new RegExp('cannot be read \\(' + code + '\\)'));
+  }
+  // A real directory at the log path.
+  fs.renameSync(file, file + '.saved');
+  fs.mkdirSync(file);
+  const d = audit.checkHead(file, head);
+  assert.strictEqual(d.ok, false);
+  assert.notStrictEqual(d.readError, true);
+});
+
+test('daemon: a log replaced by a directory is tampering, and the write is refused', async (t) => {
   const { c, file } = await start(t);
   const saved = file + '.saved';
   fs.renameSync(file, saved);
@@ -89,15 +129,116 @@ test('daemon: a log replaced by a directory is a read error, not tampering', asy
   let err = null;
   try { await c.setSecret('K2', 'value-' + crypto.randomBytes(8).toString('hex'), { mode: 'env' }); } catch (e) { err = e; }
   assert.ok(err, 'the write must be refused');
-  assert.match(String(err.message), /cannot be read/);
   const v = await c.auditVerify();
   assert.strictEqual(v.ok, false);
-  assert.notStrictEqual(v.tampered, true, JSON.stringify(v));
+  assert.strictEqual(v.tampered, true, JSON.stringify(v));
+  assert.ok(!(await c.listSecrets()).some((s) => s.name === 'K2'), 'the refused secret is not kept');
+  // Putting the log back does not clear the mark: only `zn vault verify --acknowledge` does.
   fs.rmdirSync(file);
   fs.renameSync(saved, file);
   const again = await c.auditVerify();
-  assert.strictEqual(again.ok, true, JSON.stringify(again));
-  assert.notStrictEqual(again.tampered, true);
+  assert.strictEqual(again.tampered, true, JSON.stringify(again));
+});
+
+test('daemon: a permission error on the log is tampering, and the write is refused', async (t) => {
+  const { c, file } = await start(t);
+  const before = fs.readFileSync(file, 'utf8');
+  let err = null;
+  await withOpenError(file, 'EACCES', async () => {
+    try { await c.setSecret('K2', 'value-' + crypto.randomBytes(8).toString('hex'), { mode: 'env' }); } catch (e) { err = e; }
+  });
+  assert.ok(err, 'the write must be refused');
+  assert.strictEqual(fs.readFileSync(file, 'utf8'), before);
+  const v = await c.auditVerify();
+  assert.strictEqual(v.tampered, true, JSON.stringify(v));
+  assert.match(v.error, /EACCES/);
+});
+
+test('daemon: a transient IO error during the full chain check refuses the append (tail readable)', async (t) => {
+  const { c, file } = await start(t);
+  const before = fs.readFileSync(file, 'utf8');
+  // lastRecord reads at a position; the full check (forEachLine) reads sequentially (position null).
+  const realOpen = fs.openSync;
+  const realRead = fs.readSync;
+  const fds = new Set();
+  fs.openSync = function patched(p, flags, ...rest) {
+    const fd = realOpen.call(this, p, flags, ...rest);
+    if (typeof p === 'string' && path.resolve(p) === path.resolve(file) && flags === 'r') fds.add(fd);
+    return fd;
+  };
+  fs.readSync = function patched(fd, buf, off, len, pos, ...rest) {
+    if (fds.has(fd) && (pos === null || pos === undefined)) { const e = new Error('EIO: i/o error, read'); e.code = 'EIO'; throw e; }
+    return realRead.call(this, fd, buf, off, len, pos, ...rest);
+  };
+  let err = null;
+  try {
+    assert.strictEqual(audit.checkHead(file, null).ok, true);
+    try { await c.setSecret('K2', 'value-' + crypto.randomBytes(8).toString('hex'), { mode: 'env' }); } catch (e) { err = e; }
+  } finally { fs.openSync = realOpen; fs.readSync = realRead; }
+  assert.ok(err, 'the write must be refused');
+  assert.match(String(err.message), /not a sign that it was changed/);
+  assert.strictEqual(fs.readFileSync(file, 'utf8'), before, 'nothing is appended past an unchecked chain');
+  const v = await c.auditVerify();
+  assert.strictEqual(v.ok, true, JSON.stringify(v));
+  assert.notStrictEqual(v.tampered, true);
+  assert.ok(!(await c.listSecrets()).some((s) => s.name === 'K2'));
+});
+
+test('daemon: a refused write leaves the vault as it was; each saved change has its own record', async (t) => {
+  const { c, file } = await start(t);
+  const original = 'value-' + crypto.randomBytes(8).toString('hex');
+  await c.setSecret('K1', original, { mode: 'env' });
+  await withOpenError(file, 'EIO', async () => {
+    await assert.rejects(c.setSecret('K1', 'value-' + crypto.randomBytes(8).toString('hex'), { mode: 'env' }), /not a sign that it was changed/);
+    await assert.rejects(c.setSecret('KNEW', 'value-' + crypto.randomBytes(8).toString('hex'), { mode: 'env' }), /not a sign that it was changed/);
+    await assert.rejects(c.removeSecret('K1'), /not a sign that it was changed/);
+    await assert.rejects(c.updateSecretMeta('K1', { allowCommands: ['curl'] }), /not a sign that it was changed/);
+  });
+  // The log can be read again: another change goes through.
+  await c.setSecret('K3', 'value-' + crypto.randomBytes(8).toString('hex'), { mode: 'env' });
+  const names = (await c.listSecrets()).map((s) => s.name).sort();
+  assert.deepStrictEqual(names, ['K1', 'K3']);
+  const k1 = (await c.listSecrets()).find((s) => s.name === 'K1');
+  assert.deepStrictEqual(k1.allowCommands, []);
+  assert.strictEqual(await c.sameSecretValue('K1', original), true, 'the refused value is not kept');
+  const rd = await c.auditRead({});
+  assert.strictEqual(rd.ok, true, JSON.stringify(rd));
+  const sets = rd.events.filter((e) => e.mode === 'set' || e.mode === 'remove').map((e) => e.secret + ':' + e.mode + ':' + e.reason);
+  assert.deepStrictEqual(sets, ['K1:set:created', 'K1:set:updated', 'K3:set:created']);
+  const v = await c.auditVerify();
+  assert.strictEqual(v.ok, true, JSON.stringify(v));
+});
+
+test('daemon: a transient read error at startup keeps the vault locked until the log can be read', async (t) => {
+  process.env.ZN_HOME = tempDir(t, 'znvt-');
+  const created = await keychain.initIdentity({ passphrase: 'correct horse battery staple', workFactor: 10 });
+  const identity = created.identity || created;
+  const opts = { identity, ttlMs: 60000, idleMs: 60000, confirm: async () => true };
+  const first = await daemon.serve(opts);
+  const c1 = clientMod.createClient({});
+  await c1.setSecret('K1', 'value-' + crypto.randomBytes(8).toString('hex'), { mode: 'env' });
+  c1.close();
+  await first.close();
+  const file = store.paths().auditFile;
+  const before = fs.readFileSync(file, 'utf8');
+
+  // Two starts while the log cannot be read: both refused, nothing written, no mark.
+  await withOpenError(file, 'EIO', async () => {
+    for (let i = 0; i < 2; i += 1) {
+      await assert.rejects(daemon.serve(opts), (e) => /cannot be read/.test(e.message) && /not a sign that it was changed/.test(e.message) && /stays locked/.test(e.message));
+    }
+  });
+  assert.strictEqual(fs.readFileSync(file, 'utf8'), before, 'nothing is appended past an unchecked head');
+
+  // The log can be read again: the vault starts, without a tamper mark, and writes work.
+  const srv = await daemon.serve(opts);
+  const c = clientMod.createClient({});
+  t.after(async () => { c.close(); await srv.close(); });
+  const v = await c.auditVerify();
+  assert.strictEqual(v.ok, true, JSON.stringify(v));
+  assert.notStrictEqual(v.tampered, true);
+  await c.setSecret('K2', 'value-' + crypto.randomBytes(8).toString('hex'), { mode: 'env' });
+  assert.strictEqual((await c.auditVerify()).ok, true);
 });
 
 test('daemon: a garbage last line still stores the tamper mark', async (t) => {
@@ -109,10 +250,14 @@ test('daemon: a garbage last line still stores the tamper mark', async (t) => {
   assert.strictEqual(v.tampered, true, JSON.stringify(v));
 });
 
-test('isReadError: only file system read codes are read errors', () => {
-  for (const code of ['EACCES', 'EPERM', 'EIO', 'EISDIR', 'EMFILE', 'ENFILE', 'EAGAIN', 'EBUSY', 'ENXIO', 'ENOTREG']) {
+test('isReadError: only transient file system read codes are read errors', () => {
+  for (const code of ['EIO', 'EMFILE', 'ENFILE', 'EAGAIN', 'EBUSY']) {
     const e = new Error(code); e.code = code;
     assert.strictEqual(audit.isReadError(e), true, code);
+  }
+  for (const code of ['EACCES', 'EPERM', 'EISDIR', 'ENXIO', 'ENOTREG', 'ENOTDIR']) {
+    const e = new Error(code); e.code = code;
+    assert.strictEqual(audit.isReadError(e), false, code);
   }
   assert.strictEqual(audit.isReadError(new SyntaxError('Unexpected token')), false);
   assert.strictEqual(audit.isReadError(new TypeError("Cannot read properties of null (reading 'seq')")), false);
