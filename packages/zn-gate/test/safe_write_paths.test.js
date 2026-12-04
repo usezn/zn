@@ -127,6 +127,19 @@ test('appendLineSafe appends to a regular file and refuses a link, a hard link o
   assert.throws(() => safe.appendLineSafe(file, 'x\n'), (e) => e.code === 'ENOTREG');
 });
 
+// Runs on Windows too: NTFS has hard links, and the single-name rule applies there as well.
+test('appendLineSafe refuses a hard link at requests.jsonl on every platform', (t) => {
+  const { home, victim } = setup(t);
+  const file = path.join(home, 'requests.jsonl');
+  try { fs.linkSync(victim, file); } catch (e) { return t.skip('hard links are not supported here (' + e.code + ')'); }
+  assert.throws(() => safe.appendLineSafe(file, 'x\n'), (e) => e.code === 'ELINK' && /more than one name/.test(e.message));
+  intact(victim);
+  fs.unlinkSync(file);
+  safe.appendLineSafe(file, 'one\n');
+  assert.equal(fs.readFileSync(file, 'utf8'), 'one\n');
+  intact(victim);
+});
+
 test('readRegularText reads through a link to a regular file and refuses a pipe or a folder', posix, (t) => {
   const { home, victim } = setup(t);
   const link = path.join(home, 'l.json');
@@ -295,6 +308,23 @@ test('vault audit log: a pipe at the log fails at once and is not written', posi
     "for (const run of [() => a.lastRecord(f), () => a.forEachLine(f, () => {}), () => a.append({ event: 'x' }, { file: f, key })]) { try { run(); console.log('no error'); } catch (e) { console.log(e.message); } }";
   const r = child(home, code);
   assert.deepEqual(r.stdout.trim().split('\n'), Array(3).fill('the audit log is not a regular file'));
+});
+
+test('vault audit log: a pipe that appears after the tail read is refused when append opens the log', posix, (t) => {
+  const { home } = setup(t);
+  const log = path.join(home, 'audit.log');
+  fs.mkdirSync(home, { recursive: true });
+  // The log does not exist when append reads its tail; a pipe takes its name just before the write open,
+  // so that open itself fails (ENXIO: no reader) and must give the same message.
+  const code = "const fs = require('fs'); const { spawnSync } = require('child_process'); const f = " + JSON.stringify(log) + "; " +
+    "const real = fs.openSync; fs.openSync = function (p, flags, ...rest) { " +
+    "if (p === f && typeof flags === 'number' && (flags & fs.constants.O_WRONLY)) { fs.openSync = real; spawnSync('mkfifo', [f]); } " +
+    "return real.call(this, p, flags, ...rest); }; " +
+    "const a = require('./lib/vault/audit'); " +
+    "try { a.append({ event: 'x' }, { file: f, key: Buffer.alloc(32, 1) }); console.log('no error'); } catch (e) { console.log(e.message); } " +
+    "console.log(fs.lstatSync(f).isFIFO() ? 'fifo' : 'not fifo');";
+  const r = child(home, code);
+  assert.deepEqual(r.stdout.trim().split('\n'), ['the audit log is not a regular file', 'fifo']);
 });
 
 test('vault audit log: the normal path still appends', posix, (t) => {
