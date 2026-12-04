@@ -28,7 +28,7 @@
  * so quotes and escapes read the same as in the rest of the policy.
  */
 
-const COMMAND_RULES_VERSION = '2026-12-04.1';
+const COMMAND_RULES_VERSION = '2026-12-04.9';
 
 const REASONS = {
   rm_root_home: 'it deletes the home folder, the filesystem root or a system folder, recursively',
@@ -159,7 +159,16 @@ const OI_RECURSIVE_RE = /\brecursive['"]?\s{0,20}:\s{0,20}(?:true|1|!0)/;
 const OI_PATH_WRAP_RE = /^(?:(?:pathlib\s{0,20}\.\s{0,20})?(?:Pure)?(?:Posix)?(?:Windows)?Path\s{0,20}\(\s{0,20}|(?:path|dirname|dir)\s{0,20}=\s{0,20})/;
 // The home folder named by an expression and not by a literal: expanduser('~'), os.homedir(), Path.home(), Dir.home, $ENV{HOME} ...
 const OI_HOME_RE = /^(?:(?:os\s{0,20}\.\s{0,20}path\s{0,20}\.\s{0,20})?expanduser\s{0,20}\(\s{0,20}['"]~\/?['"]\s{0,20}\)|(?:require\s{0,20}\(\s{0,20}['"](?:node:)?os['"]\s{0,20}\)\s{0,20}\.\s{0,20}|os\s{0,20}\.\s{0,20})?homedir\s{0,20}\(\s{0,20}\)|(?:pathlib\s{0,20}\.\s{0,20})?Path\s{0,20}\.\s{0,20}home\s{0,20}\(\s{0,20}\)|Dir\s{0,20}\.\s{0,20}home\b(?:\s{0,20}\(\s{0,20}\))?|File\s{0,20}\.\s{0,20}expand_path\s{0,20}\(\s{0,20}['"]~\/?['"]\s{0,20}\)|ENV\s{0,20}\[\s{0,20}['"]HOME['"]\s{0,20}\]|\$ENV\s{0,20}\{\s{0,20}['"]?HOME['"]?\s{0,20}\}|os\s{0,20}\.\s{0,20}environ\s{0,20}\[\s{0,20}['"]HOME['"]\s{0,20}\]|os\s{0,20}\.\s{0,20}(?:getenv|environ\s{0,20}\.\s{0,20}get)\s{0,20}\(\s{0,20}['"]HOME['"]\s{0,20}\)|process\s{0,20}\.\s{0,20}env\s{0,20}(?:\.\s{0,20}HOME\b|\[\s{0,20}['"]HOME['"]\s{0,20}\]))/;
-const OI_LITERAL_RE = /^[rRbBuUfF]{0,2}(['"`])((?:[^'"`\\\r\n]|\\.){0,200})\1/;
+const OI_LITERAL_RE = /^[rRbBuUfF]{0,2}(['"`])((?:[^'"`\\\r\n]|\\.)*)\1/;
+// A literal that is still open where the text read ends (no closing quote, quote or line break before it).
+const OI_OPEN_LITERAL_RE = /^[rRbBuUfF]{0,2}['"`](?:[^'"`\\\r\n]|\\.)*\\?$/;
+// How much code after a delete call is read; a path literal still open past it is refused.
+const OI_WINDOW = 8192;
+// A later keyword argument that names the path: rmtree(ignore_errors=True, path='/etc'). Looked for up to the first ), ; or
+// line break and within this many characters.
+const OI_KWARG_RE = /,\s?(?:path|dirname|dir)\s?=(?!=)/g;
+const OI_KWARG_END_RE = /[);\n]/;
+const OI_KWARG_SPAN = 512;
 const OI_ENV_HOME_RE = /\$ENV\{['"]?HOME['"]?\}|\$\{?HOME\}?|%USERPROFILE%/gi;
 
 // policy.js requires this file back, so it is loaded on first use. The result is kept: calling require() for every word
@@ -757,32 +766,53 @@ function interpreterCode(kind, rest) {
   return out;
 }
 
-/* True when the first argument of a delete call names the home folder, the root or a system folder. */
-function protectedArgument(tail) {
+/* 'rm_root_home' when the first argument of a delete call names the home folder, the root or a system folder; the
+   overflow refusal when it is a literal still open where the text read ends (cut: the code goes on past the tail). */
+function protectedArgument(tail, cut = false) {
   let t = tail.replace(/^\s{0,20}/, '');
   const wrap = OI_PATH_WRAP_RE.exec(t);
   if (wrap) t = t.slice(wrap[0].length);
   const home = OI_HOME_RE.exec(t);
-  if (home) return /^\s{0,20}(?:[,)}\]]|$)/.test(t.slice(home[0].length));
+  if (home) return /^\s{0,20}(?:[,)}\]]|$)/.test(t.slice(home[0].length)) ? 'rm_root_home' : null;
   const lit = OI_LITERAL_RE.exec(t);
-  return Boolean(lit) && Boolean(dangerousPath(lit[2].replace(OI_ENV_HOME_RE, '~')));
+  if (!lit) return cut && OI_OPEN_LITERAL_RE.test(t) ? OVERFLOW : null;
+  return dangerousPath(lit[2].replace(OI_ENV_HOME_RE, '~')) ? 'rm_root_home' : null;
 }
 
-/* True when interpreter code calls a recursive delete on the home folder, the root or a system folder. */
+/* The first argument of a delete call, then a path= keyword argument after other keyword arguments. */
+function deleteTarget(tail, cut) {
+  const hit = protectedArgument(tail, cut);
+  if (hit) return hit;
+  let span = tail.slice(0, OI_KWARG_SPAN);
+  const end = OI_KWARG_END_RE.exec(span);
+  if (end) span = span.slice(0, end.index);
+  for (const k of span.matchAll(OI_KWARG_RE)) {
+    const h = protectedArgument(tail.slice(k.index + k[0].length), cut);
+    if (h) return h;
+  }
+  return null;
+}
+
+/* 'rm_root_home' when interpreter code calls a recursive delete on the home folder, the root or a system folder; the
+   overflow refusal when its path literal is longer than the text read. */
 function codeDeletesProtected(code) {
+  // Each run of whitespace reads as one space (or one line break), so no amount of padding moves the path out of reach.
+  code = code.replace(/\s+/g, (w) => (/[\r\n]/.test(w) ? '\n' : ' '));
   for (const m of code.matchAll(OI_CALL_RE)) {
     const name = m[1];
     if (OI_NEEDS_PAREN.has(name) && !m[2]) continue;
     const from = m.index + m[0].length;
-    const tail = code.slice(from, from + 300);
-    if (OI_NEEDS_RECURSIVE.has(name) && !OI_RECURSIVE_RE.test(tail)) continue;
-    if (protectedArgument(tail)) return true;
+    const tail = code.slice(from, from + OI_WINDOW);
+    const hit = deleteTarget(tail, from + OI_WINDOW < code.length);
+    if (hit === OVERFLOW) return hit;
+    if (hit && (!OI_NEEDS_RECURSIVE.has(name) || (tail.includes('recursive') && OI_RECURSIVE_RE.test(tail)))) return hit;
   }
   for (const m of code.matchAll(OI_GLOB_RE)) {
     const from = m.index + m[0].length;
-    if (protectedArgument(code.slice(from, from + 300))) return true;
+    const hit = protectedArgument(code.slice(from, from + OI_WINDOW), from + OI_WINDOW < code.length);
+    if (hit) return hit;
   }
-  return false;
+  return null;
 }
 
 /* True when an interpreter in a pipeline reads its program from the pipe: no script file, -c, -e or -m. */
@@ -916,9 +946,12 @@ function isEncodedCommandFlag(w) {
   return f === 'ec' || 'encodedcommand'.startsWith(f);
 }
 
+// The longest -EncodedCommand value that is decoded; a longer one is refused (pwsh on Linux or macOS takes about 128 KB).
+const ENCODED_MAX = 100000;
+
 /* The PowerShell text of an -EncodedCommand value (base64 of UTF-16LE), or null when it is not base64. */
 function decodeEncodedCommand(b64) {
-  if (!/^[A-Za-z0-9+/]{4,}={0,2}$/.test(b64) || b64.length > 100000) return null;
+  if (!/^[A-Za-z0-9+/]{4,}={0,2}$/.test(b64) || b64.length > ENCODED_MAX) return null;
   return Buffer.from(b64, 'base64').toString('utf16le');
 }
 
@@ -1027,7 +1060,11 @@ function checkHead(args, depth, known, rc = 0) {
     else {
       // -EncodedCommand, any prefix of it from -e (-en, -enc...) and -ec, also with a slash: the program is base64 of UTF-16LE text.
       const e = rest.findIndex(isEncodedCommandFlag);
-      if (e >= 0 && e + 1 < rest.length) code = decodeEncodedCommand(rest[e + 1]);
+      if (e >= 0 && e + 1 < rest.length) {
+        // A value too long to decode is refused, not skipped: its program would not be read.
+        if (rest[e + 1].length > ENCODED_MAX && (ENABLED === null || ENABLED.size > 0)) return OVERFLOW;
+        code = decodeEncodedCommand(rest[e + 1]);
+      }
     }
   } else if (head === 'cmd') {
     const k = rest.findIndex((w) => /^\/[ck]$/i.test(w));
@@ -1046,7 +1083,12 @@ function checkHead(args, depth, known, rc = 0) {
   const kind = interpreterKind(head);
   // The code is a download in a substitution: python3 -c "$(curl URL)" runs what was downloaded.
   if (kind && on('pipe_to_shell') && interpreterCode(kind, rest).some((c) => /^\s*(?:\$\(|`)/.test(c) && DOWNLOAD_SUBST_RE.test(c))) return 'pipe_to_shell';
-  if (kind && on('rm_root_home') && interpreterCode(kind, rest).some((c) => codeDeletesProtected(c))) return 'rm_root_home';
+  if (kind && on('rm_root_home')) {
+    for (const c of interpreterCode(kind, rest)) {
+      const hit = codeDeletesProtected(c);
+      if (hit) return hit;
+    }
+  }
 
   if (RM_HEADS.has(head)) {
     if ((rest.some((w) => recursiveFlag(w, head)) && operands(rest, head).some((w) => dangerousPath(fromCwd(known, w)))) && on('rm_root_home')) return 'rm_root_home';
