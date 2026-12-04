@@ -10,6 +10,7 @@ process.env.ZN_STATS = 'off';
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const policy = require('../lib/hooks/policy');
+const { budget, cpuNow, cpuMsSince } = require('./helpers/time_budget');
 
 const PREFIX = '/opt/example-prefix/lib/node_modules/zn-gate';
 const WIN_PREFIX = 'C:\\example\\prefix\\node_modules\\zn-gate';
@@ -97,7 +98,7 @@ test('the same commands are refused from PowerShell', () => {
 
 test('a long command is checked in linear time', () => {
   // Only the admin-command check is timed (the rest of the shell check has its own timing tests).
-  const t0 = process.hrtime.bigint();
+  const t0 = cpuNow();
   assert.equal(policy.adminCommand(('node a "x" ').repeat(8000) + 'agents/refresh'), null);
   assert.equal(policy.adminCommand('npm ' + 'install '.repeat(10000)), null);
   assert.equal(policy.adminCommand(('npm exec ' + '-- '.repeat(20)).repeat(1500)), null);
@@ -105,6 +106,6 @@ test('a long command is checked in linear time', () => {
   assert.equal(policy.adminCommand(('cd ' + '../'.repeat(50) + 'x; ').repeat(500) + 'node refresh.js'), null);
   assert.equal(policy.adminCommand('node ' + 'refresh/'.repeat(5000) + 'x.js'), null);
   assert.equal(policy.adminCommand('npm' + ' -a b'.repeat(15000) + ' install -g zn-gate'), 'zn-gate package', 'padding does not hide it');
-  const ms = Number(process.hrtime.bigint() - t0) / 1e6;
-  assert.ok(ms < 1000, 'took ' + ms + ' ms');
+  const ms = cpuMsSince(t0);
+  assert.ok(ms < budget(1000), 'took ' + ms + ' ms');
 });

@@ -7,7 +7,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const os = require('os');
 const policy = require('../lib/hooks/policy');
-const { budget } = require('./helpers/time_budget');
+const { budget, cpuNow, cpuMsSince } = require('./helpers/time_budget');
 
 const opts = { home: os.homedir(), cwd: process.cwd(), env: {} };
 const denied = (c) => policy.bashDenial(c, opts);
@@ -110,11 +110,11 @@ test('escapes split by shell quotes or a line continuation, and shell-only escap
 });
 
 test('the escape decoding is fast on a long run of escapes and ignores impossible code points', () => {
-  const start = process.hrtime.bigint();
+  const start = cpuNow();
   denied('node -e "require(\'' + '\\x2f'.repeat(15000) + 'x\').loadStoredKey()"');
   denied('node -e "require(\'' + '\\u{110000}\\u{ffffff}'.repeat(3000) + '\').loadStoredKey()"');
   denied('node -e "require(\'' + '\\x"'.repeat(20000) + 'x\').loadStoredKey()"');
-  const ms = Number(process.hrtime.bigint() - start) / 1e6;
+  const ms = cpuMsSince(start);
   assert.ok(ms < budget(1000), 'took ' + ms + ' ms');
 });
 
@@ -149,14 +149,14 @@ test('joined pieces of other modules and look-alike names stay allowed', () => {
 });
 
 test('the join and version patterns stay linear on long adversarial lines', () => {
-  const start = process.hrtime.bigint();
+  const start = cpuNow();
   denied('node -e "require(' + "'" + ' '.repeat(40000) + "x')" + '.loadStoredKey()"');
   denied('node -e "require(' + "' + ' + '".repeat(15000) + ').loadStoredKey()"');
   denied('node -e "require(' + "', '".repeat(15000) + ').loadStoredKey()"');
   denied('node -e "require(\'zn-gate' + '@a'.repeat(15000) + '/lib/clien\').loadStoredKey()"');
   denied('node -e "require(' + "'zn-gate@'".repeat(8000) + ').loadStoredKey()"');
   denied('node -e "require(\'' + "'   ".repeat(12000) + '\').loadStoredKey()"');
-  const ms = Number(process.hrtime.bigint() - start) / 1e6;
+  const ms = cpuMsSince(start);
   assert.ok(ms < budget(1500), 'took ' + ms + ' ms');
 });
 
@@ -185,13 +185,13 @@ test('joins with escaped quotes, line breaks, .concat, join(empty), shell-decode
 test('the new join patterns stay linear on long adversarial lines', () => {
   const NL = String.fromCharCode(10);
   const BS = String.fromCharCode(92);
-  const start = process.hrtime.bigint();
+  const start = cpuNow();
   denied('node -e "require(' + ("'" + NL).repeat(30000) + ').loadStoredKey()"');
   denied('node -e "require(' + (BS + '" ' + BS).repeat(20000) + ').loadStoredKey()"');
   denied('node -e "require(' + "'.concat(".repeat(15000) + ').loadStoredKey()"');
   denied('node -e "require(' + ("'" + BS + NL + ' ').repeat(15000) + ').loadStoredKey()"');
   denied('node -e "require(\'zn-gate/1' + '/2'.repeat(15000) + '/lib/clien\').loadStoredKey()"');
   denied("printf '" + (BS + 'x27 + ').repeat(15000) + "' | node");
-  const ms = Number(process.hrtime.bigint() - start) / 1e6;
+  const ms = cpuMsSince(start);
   assert.ok(ms < budget(1500), 'took ' + ms + ' ms');
 });

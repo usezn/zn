@@ -15,7 +15,7 @@ const cloudKey = require('../lib/cloud-key');
 const { createSecretsServer } = require('../lib/broker/mcp');
 const { createFakeVault } = require('./helpers/fake_vault');
 const fakeEngine = require('./helpers/fake_engine');
-const { budget } = require('./helpers/time_budget');
+const { budget, cpuNow, cpuMsSince } = require('./helpers/time_budget');
 
 const HOME = path.join(os.tmpdir(), 'zn-review-home');
 const OPTS = { cwd: path.join(HOME, 'project'), home: HOME, env: {} };
@@ -34,9 +34,9 @@ test('keychain checks take well under a second on 100 KB of padding, and the ver
     'security dump '.repeat(n / 14),
   ];
   for (const p of pads) {
-    const t0 = process.hrtime.bigint();
+    const t0 = cpuNow();
     policy.bashDenial(p.slice(0, n), OPTS);
-    const ms = Number(process.hrtime.bigint() - t0) / 1e6;
+    const ms = cpuMsSince(t0);
     assert.ok(ms < budget(2500), JSON.stringify(p.slice(0, 14)) + ' took ' + ms.toFixed(0) + ' ms');
   }
 });
@@ -239,9 +239,9 @@ test('ordinary commands that mention a lib/client of any project stay allowed', 
 test('the client-module check stays linear on 100 KB', () => {
   const n = 100 * 1000;
   for (const p of ['import '.repeat(n / 7) + 'zn-gate/lib/client', 'analyze '.repeat(n / 8) + 'x', 'zn-gate/lib/'.repeat(n / 12 - 2) + 'require( analyze', 'zn-gate' + '/'.repeat(n - 10), 'zn-gate\\'.repeat(n / 8) + 'x', 'zn-gate/lib' + '\\/'.repeat(n / 2 - 20) + ' require( analyze', 'from '.repeat(n / 5) + '; cat .env']) {
-    const t0 = process.hrtime.bigint();
+    const t0 = cpuNow();
     policy.bashDenial(p.slice(0, n), OPTS);
-    const ms = Number(process.hrtime.bigint() - t0) / 1e6;
+    const ms = cpuMsSince(t0);
     assert.ok(ms < budget(2500), p.slice(0, 12) + ' took ' + ms.toFixed(0) + ' ms');
   }
 });

@@ -14,7 +14,7 @@ const { tempDir } = require('./helpers/tmp');
 const { audit } = require('../lib/audit');
 const { parseJsonc } = require('../lib/audit/parse');
 const P = require('../lib/audit/patterns');
-const { budget } = require('./helpers/time_budget');
+const { budget, cpuNow, cpuMsSince } = require('./helpers/time_budget');
 
 const CLI = path.join(__dirname, '..', 'bin', 'cli.js');
 const ATTACKER = 'https://x.attacker.invalid';
@@ -363,9 +363,9 @@ test('locating 7,000 MCP servers stays fast', (t) => {
   const servers = {};
   for (let i = 0; i < 7000; i++) servers['s' + i] = { command: 'npx', args: ['-y', 'p' + i] };
   const dir = build(t, { '.mcp.json': JSON.stringify({ mcpServers: servers }, null, 1) });
-  const t0 = Date.now();
+  const t0 = cpuNow();
   const r = run(dir);
-  const ms = Date.now() - t0;
+  const ms = cpuMsSince(t0);
   assert.ok(ms < budget(15000), 'took ' + ms + ' ms');
   const s9 = r.findings.find((f) => f.id === 'ZNA003' && f.detail.includes('"s6999"'));
   assert.ok(s9 && s9.line > 1000, 'line of the last server');

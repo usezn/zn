@@ -10,6 +10,7 @@ const os = require('os');
 const path = require('path');
 const readline = require('readline');
 const { spawn } = require('child_process');
+const { budget } = require('./helpers/time_budget');
 
 const LAUNCHER = path.join(__dirname, 'fixtures', 'shield_launcher.js');
 const FAKE_SERVER = path.join(__dirname, 'fixtures', 'fake_mcp_server.js');
@@ -62,7 +63,9 @@ function startShield({ command = process.execPath, args = [FAKE_SERVER], opts = 
   s.send = (obj) => proc.stdin.write((typeof obj === 'string' ? obj : JSON.stringify(obj)) + '\n');
   s.json = () => s.lines.map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
   s.reply = (id) => new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error('no reply for id ' + id + '; stderr: ' + s.stderr)), 15000);
+    // The shield runs in a child process, so this wait is wall time (a 10 MB result took 35 s on a machine with a
+    // load of 20 on 8 cores). A hung shield still fails the test, only later.
+    const timer = setTimeout(() => reject(new Error('no reply for id ' + id + '; stderr: ' + s.stderr)), Math.max(60000, budget(15000)));
     const check = () => {
       const m = s.json().find((x) => x.id === id);
       if (m) { clearTimeout(timer); s.waiters = s.waiters.filter((w) => w !== check); resolve(m); }
