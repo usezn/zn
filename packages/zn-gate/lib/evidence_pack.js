@@ -56,6 +56,8 @@ const PACK_FORMATS = {
   },
 };
 const PACK_FILES = ['records.jsonl', 'chain.json', 'summary.json', 'controls.md', 'README.txt'];
+// Every pack holds these besides its one records file (and manifest.json, which does not list itself).
+const STANDARD_MEMBERS = PACK_FILES.filter((n) => n !== 'records.jsonl');
 
 const CONTROLS_TEXT = `# Control map
 
@@ -369,6 +371,27 @@ function writeEvidencePack(filePath, outDir, opts, deps) {
   }
 }
 
+// Fails closed: the pack folder must belong to the current user and be closed to group and others
+// (POSIX: owner is us and mode & 0o077 is 0; Windows: the owner-only ACL of the vault, set and read back).
+function verifyPrivateFolder(dir) {
+  if (process.platform === 'win32') {
+    try {
+      require('./vault/winacl').ensurePrivate(dir, { dir: true });
+    } catch (e) {
+      throw new Error(`${dir} is not private to your account and zn could not make it so (${e.message}). Use a new folder`);
+    }
+    return;
+  }
+  const st = fs.lstatSync(dir);
+  if (!st.isDirectory()) throw new Error(`${dir} is a link or not a folder. Use a new folder`);
+  if (typeof process.getuid === 'function' && st.uid !== process.getuid()) {
+    throw new Error(`${dir} is owned by another user. Use a new folder`);
+  }
+  if ((st.mode & 0o077) !== 0) {
+    throw new Error(`${dir} is open to other users (mode ${(st.mode & 0o777).toString(8)}) and zn could not close it. Use a new folder`);
+  }
+}
+
 function writePackFromSnapshot(filePath, outDir, opts, deps, state) {
   const { exporter, EvidenceLedgerError, trimBytes } = deps;
   const req = validatePackOptions(opts);
@@ -383,10 +406,18 @@ function writePackFromSnapshot(filePath, outDir, opts, deps, state) {
   const res = check.result;
   const size = res.bytes;
 
+  const existed = fs.existsSync(outDir);
   fs.mkdirSync(outDir, { recursive: true, mode: 0o700 });
+  // The umask cannot add permissions, but a folder that already existed keeps its own mode: set it, then
+  // check it. If the folder is not private and ours, nothing is written (the pack can hold payload previews).
+  try { fs.chmodSync(outDir, 0o700); } catch { /* checked below */ }
+  try {
+    verifyPrivateFolder(outDir);
+  } catch (e) {
+    if (!existed) { try { fs.rmdirSync(outDir); } catch { /* ignore */ } }
+    throw e;
+  }
   state.started = true;
-  // The umask cannot add permissions, but a folder that already existed keeps its own mode: set it.
-  try { fs.chmodSync(outDir, 0o700); } catch { /* not supported on this file system */ }
   const write = (name, buf) => {
     const p = path.join(outDir, name);
     fs.writeFileSync(p, buf, { flag: 'wx', mode: 0o600 });
@@ -595,9 +626,13 @@ function checkEvidencePack(dir, deps) {
   for (const n of names) {
     if (n !== 'manifest.json' && !listed.has(n)) problems.push(`${shown(n)} is in the folder but not in manifest.json`);
   }
-  const recordsName = RECORDS_FILES.find((n) => listed.has(n));
+  const recordsListed = RECORDS_FILES.filter((n) => listed.has(n));
+  const recordsName = recordsListed[0];
   if (recordsName === undefined) problems.push('manifest.json lists no records file');
-  if (!listed.has('chain.json')) problems.push('manifest.json does not list chain.json');
+  if (recordsListed.length > 1) problems.push('manifest.json lists more than one records file');
+  for (const n of STANDARD_MEMBERS) {
+    if (!listed.has(n)) problems.push(`manifest.json does not list ${n}`);
+  }
   if (problems.length > 0 || recordsName === undefined) return out;
 
   let chain;

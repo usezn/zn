@@ -281,3 +281,68 @@ test('pack --check: a manifest.json with bytes that are not valid UTF-8 is unrea
   assert.equal(res.ok, false);
   assert.equal(res.manifest_sha256, null);
 });
+
+test('a pack into an existing folder that is open to others and cannot be closed is refused and writes nothing', { skip: !POSIX }, (t) => {
+  const s = setup(t);
+  fs.mkdirSync(s.out);
+  fs.chmodSync(s.out, 0o755);
+  const real = fs.chmodSync;
+  fs.chmodSync = () => { throw Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' }); };
+  let err;
+  try {
+    evidence.writeEvidencePack(s.out, { generator: 'test' }, s.log);
+  } catch (e) {
+    err = e;
+  } finally {
+    fs.chmodSync = real;
+  }
+  assert.ok(err, 'the pack stopped');
+  assert.match(err.message, /is open to other users/);
+  assert.equal(err.packStarted, false);
+  assert.deepEqual(fs.readdirSync(s.out), [], 'nothing was written');
+  assert.equal(fs.statSync(s.out).mode & 0o777, 0o755, 'the folder was not changed');
+  assert.deepEqual(fs.readdirSync(path.join(s.home, 'tmp')), [], 'the private copy was removed');
+});
+
+function rewriteManifest(out, change) {
+  const mp = path.join(out, 'manifest.json');
+  const m = JSON.parse(fs.readFileSync(mp, 'utf8'));
+  change(m);
+  fs.writeFileSync(mp, JSON.stringify(m) + NL);
+}
+
+test('pack --check needs every standard member in the manifest and exactly one records file', (t) => {
+  const s = setup(t);
+  assert.equal(run(s.home, ['pack', '--out', s.out]).status, 0);
+  assert.equal(evidence.checkEvidencePack(s.out).ok, true);
+  const names = ['chain.json', 'summary.json', 'controls.md', 'README.txt'];
+  for (const name of names) {
+    const saved = fs.readFileSync(path.join(s.out, 'manifest.json'));
+    rewriteManifest(s.out, (m) => { delete m.files[name]; });
+    let res = evidence.checkEvidencePack(s.out);
+    assert.equal(res.ok, false, name);
+    assert.ok(res.problems.includes(`manifest.json does not list ${name}`), name + ': ' + res.problems.join(' | '));
+    fs.writeFileSync(path.join(s.out, 'manifest.json'), saved);
+    // The member itself is gone from the folder too.
+    const kept = fs.readFileSync(path.join(s.out, name));
+    fs.rmSync(path.join(s.out, name));
+    res = evidence.checkEvidencePack(s.out);
+    assert.equal(res.ok, false, name + ' removed');
+    fs.writeFileSync(path.join(s.out, name), kept);
+    assert.equal(evidence.checkEvidencePack(s.out).ok, true, name + ' restored');
+  }
+  // A manifest with only chain.json and one records file is no longer enough.
+  rewriteManifest(s.out, (m) => { for (const n of names.slice(1)) delete m.files[n]; });
+  assert.equal(evidence.checkEvidencePack(s.out).ok, false);
+});
+
+test('pack --check fails when the manifest lists two records files', (t) => {
+  const s = setup(t);
+  assert.equal(run(s.home, ['pack', '--out', s.out]).status, 0);
+  const copy = fs.readFileSync(path.join(s.out, 'records.jsonl'));
+  fs.writeFileSync(path.join(s.out, 'records.ocsf.jsonl'), copy);
+  rewriteManifest(s.out, (m) => { m.files['records.ocsf.jsonl'] = { sha256: crypto.createHash('sha256').update(copy).digest('hex'), bytes: copy.length }; });
+  const res = evidence.checkEvidencePack(s.out);
+  assert.equal(res.ok, false);
+  assert.ok(res.problems.includes('manifest.json lists more than one records file'), res.problems.join(' | '));
+});

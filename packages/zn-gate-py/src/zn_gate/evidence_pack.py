@@ -184,6 +184,8 @@ def pack_target_problem(out_dir: str) -> Optional[str]:
 
 
 _RECORDS_FILES = ("records.jsonl", "records.ocsf.jsonl")
+# Every pack holds these besides its one records file (and manifest.json, which does not list itself).
+_STANDARD_MEMBERS = ("chain.json", "summary.json", "controls.md", "README.txt")
 _HEX64 = re.compile(r"[0-9a-f]{64}")
 
 
@@ -269,11 +271,15 @@ def check_evidence_pack(pack_dir: str) -> Dict[str, Any]:
     for n in names:
         if n != "manifest.json" and n not in listed:
             problems.append(f"{_shown(n)} is in the folder but not in manifest.json")
-    records_name = next((n for n in _RECORDS_FILES if n in listed), None)
+    records_listed = [n for n in _RECORDS_FILES if n in listed]
+    records_name = records_listed[0] if records_listed else None
     if records_name is None:
         problems.append("manifest.json lists no records file")
-    if "chain.json" not in listed:
-        problems.append("manifest.json does not list chain.json")
+    if len(records_listed) > 1:
+        problems.append("manifest.json lists more than one records file")
+    for member in _STANDARD_MEMBERS:
+        if member not in listed:
+            problems.append(f"manifest.json does not list {member}")
     if problems or records_name is None:
         return out
 
@@ -404,6 +410,20 @@ def _pack_line(fmt: str, chunk: bytes, rec: Optional[Dict[str, Any]], include_pr
     return chunk + _NEWLINE
 
 
+def _verify_private_folder(path: str, existed: bool) -> None:
+    """Fails closed: the pack folder must belong to the current user and be closed to group and others.
+    Windows has no POSIX mode to read, so it is not refused over its mode there (the Node package sets and reads back an ACL)."""
+    if os.name == "nt":
+        return
+    st = os.lstat(path)
+    if not stat.S_ISDIR(st.st_mode):
+        raise OSError(errno.EPERM, f"{path} is a link or not a folder. Use a new folder")
+    if st.st_uid != os.getuid():
+        raise OSError(errno.EPERM, f"{path} is owned by another user. Use a new folder")
+    if st.st_mode & 0o077:
+        raise OSError(errno.EPERM, f"{path} is open to other users (mode {st.st_mode & 0o777:o}) and zn could not close it. Use a new folder")
+
+
 def _write_new(path: str, data: bytes) -> Dict[str, Any]:
     # 0600 whatever the umask, like the log and export --output.
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
@@ -447,16 +467,24 @@ def write_evidence_pack(file_path: str, out_dir: str, *, since: Optional[str] = 
         e.pack_started = False  # type: ignore[attr-defined]  # nothing is on disk yet
         raise
 
+    existed = os.path.isdir(out_dir)
     try:
         os.makedirs(out_dir, mode=0o700, exist_ok=True)
+        # A folder that already existed keeps its own mode: set it, then check it. If the folder is not private
+        # and ours, nothing is written (the pack can hold payload previews).
+        try:
+            os.chmod(out_dir, 0o700)
+        except OSError:
+            pass
+        _verify_private_folder(out_dir, existed)
     except OSError as e:
-        e.pack_started = False  # type: ignore[attr-defined]  # the folder was never created
+        if not existed:
+            try:
+                os.rmdir(out_dir)
+            except OSError:
+                pass
+        e.pack_started = False  # type: ignore[attr-defined]  # nothing was written
         raise
-    # A folder that already existed keeps its own mode: set it. Not every file system supports this.
-    try:
-        os.chmod(out_dir, 0o700)
-    except OSError:
-        pass
     chain_index = 0
     undated = 0
     included = 0

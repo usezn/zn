@@ -274,3 +274,56 @@ def test_pack_check_manifest_with_invalid_utf8_is_unreadable(ledger, capsys):
     assert any(p.startswith("manifest.json is missing or unreadable") for p in res["problems"])
     assert cli.cmd_evidence(_args(pack_action="pack", check=ledger.out)) == 1
     assert "manifest.json is missing or unreadable" in capsys.readouterr().err
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX modes")
+def test_pack_into_an_open_folder_that_cannot_be_closed_is_refused_and_writes_nothing(ledger, monkeypatch):
+    os.mkdir(ledger.out)
+    os.chmod(ledger.out, 0o755)
+
+    def boom(*a, **kw):
+        raise PermissionError(1, "Operation not permitted")
+
+    monkeypatch.setattr(os, "chmod", boom)
+    with pytest.raises(OSError) as info:
+        write_evidence_pack(ledger.log, ledger.out, generator="t")
+    assert "is open to other users" in str(info.value)
+    assert info.value.pack_started is False
+    assert os.listdir(ledger.out) == []
+    assert os.stat(ledger.out).st_mode & 0o777 == 0o755
+    assert os.listdir(ledger.dir / "tmp") == []
+
+
+def _rewrite_manifest(out, change):
+    mpath = Path(out, "manifest.json")
+    manifest = json.loads(mpath.read_text(encoding="utf-8"))
+    change(manifest)
+    mpath.write_text(json.dumps(manifest, separators=(",", ":")) + "\n", encoding="utf-8")
+
+
+def test_pack_check_needs_every_standard_member_and_exactly_one_records_file(ledger):
+    assert write_evidence_pack(ledger.log, ledger.out, generator="t")["valid"]
+    assert check_evidence_pack(ledger.out)["ok"]
+    names = ["chain.json", "summary.json", "controls.md", "README.txt"]
+    for name in names:
+        saved = Path(ledger.out, "manifest.json").read_bytes()
+        _rewrite_manifest(ledger.out, lambda m, n=name: m["files"].pop(n))
+        res = check_evidence_pack(ledger.out)
+        assert not res["ok"] and f"manifest.json does not list {name}" in res["problems"], name
+        Path(ledger.out, "manifest.json").write_bytes(saved)
+        kept = Path(ledger.out, name).read_bytes()
+        Path(ledger.out, name).unlink()
+        assert not check_evidence_pack(ledger.out)["ok"], name
+        Path(ledger.out, name).write_bytes(kept)
+        assert check_evidence_pack(ledger.out)["ok"], name
+    _rewrite_manifest(ledger.out, lambda m: [m["files"].pop(n) for n in names[1:]])
+    assert not check_evidence_pack(ledger.out)["ok"]
+
+
+def test_pack_check_fails_when_the_manifest_lists_two_records_files(ledger):
+    assert write_evidence_pack(ledger.log, ledger.out, generator="t")["valid"]
+    data = Path(ledger.out, "records.jsonl").read_bytes()
+    Path(ledger.out, "records.ocsf.jsonl").write_bytes(data)
+    _rewrite_manifest(ledger.out, lambda m: m["files"].update({"records.ocsf.jsonl": {"sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data)}}))
+    res = check_evidence_pack(ledger.out)
+    assert not res["ok"] and "manifest.json lists more than one records file" in res["problems"]
