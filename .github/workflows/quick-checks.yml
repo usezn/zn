@@ -10,12 +10,14 @@ name: Quick checks
 # of this repository, only pinned installs and the two tools, as the former workflow-lint.yml did.
 # .github/scripts/quick-scope.sh keeps the paths filter each check had: a step whose files did not change is
 # skipped, and a step that fails does not hide the ones after it (every step reports). "Public facts" stays a
-# workflow of its own because it is a required check that also runs in the merge queue. The branch rulesets
-# require neither job of this workflow (the comment of the former workflow-lint.yml that said Workflow lint was
-# required was out of date), so they do not run in the merge queue. To make one required, add a merge_group
-# trigger for it first, or the queue waits for a check that never reports.
-# A push to next does not run this workflow (pull requests ran it before the merge, and the merge queue does not
-# run it): nightly-next.yml starts a manual run on next every night, which runs every step.
+# workflow of its own because it is a required check that also runs in the merge queue. The merge queue runs
+# Workflow lint (merge_group trigger). It lints every workflow file there, because the queue has no pull request
+# base to diff against, and the lint takes seconds. The first job is skipped in the queue: it has nothing to check
+# there, and the queue does not wait for it. The branch rulesets require neither job yet, so a maintainer decides
+# whether Workflow lint becomes required. A job must report on merge_group before it is required, or the queue
+# waits for a check that never reports.
+# A push to next does not run this workflow (pull requests ran it before the merge; the merge queue runs only
+# Workflow lint): nightly-next.yml starts a manual run on next every night, which runs every step.
 on:
   push:
     branches: [ main ]
@@ -24,6 +26,9 @@ on:
   # No job is skipped on them: a skipped run of a check would count as passing and could hide an earlier failure.
   pull_request:
     types: [ opened, synchronize, reopened, labeled, unlabeled, ready_for_review ]
+  # The merge queue runs Workflow lint only (see the header); the first job is skipped there.
+  merge_group:
+    types: [ checks_requested ]
   # Nightly run of the doc snippets on next (a schedule runs on main; the checkout step switches to next).
   schedule:
     - cron: '20 3 * * *'
@@ -50,6 +55,8 @@ env:
 jobs:
   quick:
     name: Quick checks (docs, workflows, packages)
+    # Not run in the merge queue: it is not required there, and the queue only needs Workflow lint.
+    if: github.event_name != 'merge_group'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -526,6 +533,8 @@ jobs:
           lint=true
           case "$EVENT_NAME" in
             schedule) lint=false ;;
+            # The merge queue lints every workflow file (no pull request base to diff against here).
+            merge_group) lint=true ;;
             pull_request)
               lint=false
               while IFS= read -r changed; do
