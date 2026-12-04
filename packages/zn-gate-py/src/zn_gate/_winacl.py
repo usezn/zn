@@ -67,10 +67,15 @@ def system_powershell() -> Optional[str]:
     return ps if _PS_RE.match(ps) and os.path.isfile(ps) else None
 
 
+def _str_env(env: Dict[str, Any]) -> Dict[str, str]:
+    """Environment for a child process: every value a str (paths included), no entry without a value."""
+    return {str(k): os.fspath(v) if isinstance(v, os.PathLike) else str(v) for k, v in env.items() if v is not None}
+
+
 def _default_run(file: str, args: List[str], env: Dict[str, str]) -> Dict[str, Any]:
     child = {"SystemRoot": os.environ.get("SystemRoot") or os.environ.get("windir") or "C:\\Windows"}
     child["PSModulePath"] = ntpath.join(ntpath.dirname(file), "Modules")
-    child.update(env)
+    child.update(_str_env(env))
     try:
         r = subprocess.run([file] + args, capture_output=True, text=True, timeout=_TIMEOUT_S, env=child, shell=False,
                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
@@ -170,7 +175,7 @@ def _current_user_sid(tools: Tools) -> str:
 def _read_sddl(target: str, tools: Tools) -> str:
     if not tools.powershell:
         raise _fail(target, "the system PowerShell was not found")
-    r = tools.run(tools.powershell, ["-NoProfile", "-NonInteractive", "-Command", _SDDL_SCRIPT], {"ZN_ACL_PATH": target})
+    r = tools.run(tools.powershell, ["-NoProfile", "-NonInteractive", "-Command", _SDDL_SCRIPT], _str_env({"ZN_ACL_PATH": target}))
     text = str(r.get("stdout") or "").strip()
     if r.get("status") != 0 or "D:" not in text:
         raise _fail(target, "could not read its permissions" + _why(r))
@@ -180,7 +185,7 @@ def _read_sddl(target: str, tools: Tools) -> str:
 def _apply(target: str, sid: str, tools: Tools) -> None:
     if not tools.powershell:
         raise _fail(target, "the system PowerShell was not found")
-    r = tools.run(tools.powershell, ["-NoProfile", "-NonInteractive", "-Command", _PRIVATE_SCRIPT], {"ZN_ACL_PATH": target, "ZN_ACL_SID": sid})
+    r = tools.run(tools.powershell, ["-NoProfile", "-NonInteractive", "-Command", _PRIVATE_SCRIPT], _str_env({"ZN_ACL_PATH": target, "ZN_ACL_SID": sid}))
     if r.get("status") != 0:
         raise _fail(target, "could not set its permissions" + _why(r))
 

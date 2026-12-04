@@ -2,7 +2,6 @@
 is refused (nothing written) when that cannot be done. The runner of the system PowerShell is replaced by a fake that keeps an
 invented access list; one test uses the real folder on a Windows host. Only temporary folders and invented values."""
 import hashlib
-import os
 import sys
 
 import pytest
@@ -96,7 +95,7 @@ def test_other_principals_after_the_change_refuse_the_pack_and_write_nothing(win
         _run(log, out)
     assert "is not private to your account and zn could not make it so" in str(e.value)
     assert "allows " + OTHER in str(e.value)
-    assert getattr(e.value, "pack_started") is False
+    assert getattr(e.value, "pack_started") is False  # noqa: B009
     assert list(out.iterdir()) == []
     assert shell.applied == 1
 
@@ -160,3 +159,20 @@ def test_real_shared_folder_becomes_owner_only(log, tmp_path):
     sid = _winacl._current_user_sid(tools)
     assert _winacl.problems(_winacl._read_sddl(str(out), tools), sid) == []
     assert any(out.iterdir())
+
+
+def test_runner_environment_holds_only_strings_even_for_a_path_target(win, log, tmp_path):
+    import pathlib
+    seen = []
+
+    class Strict(FakeShell):
+        def __call__(self, file, args, env):
+            seen.append(dict(env))
+            assert all(isinstance(k, str) and isinstance(v, str) for k, v in env.items())
+            return super().__call__(file, args, env)
+
+    win(Strict(OPEN_SDDL))
+    _winacl.ensure_private(pathlib.Path(tmp_path))
+    assert seen and all(set(e) <= {"ZN_ACL_PATH", "ZN_ACL_SID"} for e in seen)
+    assert _winacl._str_env({"A": pathlib.Path("x"), "B": None, "C": 3}) == {"A": "x", "C": "3"}
+
