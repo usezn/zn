@@ -7,3 +7,6 @@
 - A brace word the shell runs as more words than can be listed (for example a program or a target repeated with eight
   `{,}` lists) is now refused when the command may run a program these rules read, instead of being read only as
   written. Plain programs such as `echo`, `touch`, `printf` and `ls` are unchanged (Node and Python).
+- A word made only of empty brace lists (`{,}{,}{,}{,}{,}{,}{,}`) makes no word at all, as in the shell, however many
+  lists it has: the next word is read as the program. Before, such a word could count as too many words and hide a
+  `curl` after it, so a request with a secret in it was allowed (Node and Python).

@@ -28,7 +28,7 @@
  * so quotes and escapes read the same as in the rest of the policy.
  */
 
-const COMMAND_RULES_VERSION = '2026-12-04.7';
+const COMMAND_RULES_VERSION = '2026-12-04.11';
 
 const REASONS = {
   rm_root_home: 'it deletes the home folder, the filesystem root or a system folder, recursively',
@@ -858,8 +858,8 @@ function flatBraceWords(words) {
 function shellBraceWords(w) {
   if (!w.includes('{')) return [w];
   if (SHELL_SEEN.has(w)) return SHELL_SEEN.get(w);
-  const list = policyModule().braceWords(expandSequences(String(w)), MAX_BRACE_WORDS);
-  const out = list && list.filter((x) => x !== '');
+  // The empty words the shell drops are left out before the limit is applied ({,}{,}{,}{,}{,}{,}{,} rm is rm).
+  const out = policyModule().braceWords(expandSequences(String(w)), MAX_BRACE_WORDS, 0, true);
   BRACE_WORK += out ? out.length : 0;
   if (BRACE_WORK > MAX_BRACE_WORK) throw BRACE_BUDGET;
   SHELL_SEEN.set(w, out);

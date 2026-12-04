@@ -32,7 +32,7 @@ from typing import Any, Dict, FrozenSet, List, NamedTuple, Optional, Pattern, Tu
 from .rules import Assessment
 from .win_path import drop_streams_and_dots, normalize_win32_spelling
 
-COMMAND_RULES_VERSION = "2026-12-04.7"
+COMMAND_RULES_VERSION = "2026-12-04.11"
 
 _REASONS = {
     "rm_root_home": "it deletes the home folder, the filesystem root or a system folder, recursively",
@@ -1651,8 +1651,8 @@ def _shell_brace_words(w: str) -> Optional[List[str]]:
     cache: Optional[Dict[str, Optional[List[str]]]] = getattr(_BRACE, "shell", None)
     if cache is not None and w in cache:
         return cache[w]
-    lst = _brace_words(_SEQ_RE.sub(_expand_seq, str(w)), _MAX_BRACE_WORDS)
-    out = None if lst is None else [x for x in lst if x != ""]
+    # The empty words the shell drops are left out before the limit is applied ({,}{,}{,}{,}{,}{,}{,} rm is rm).
+    out = _brace_words(_SEQ_RE.sub(_expand_seq, str(w)), _MAX_BRACE_WORDS, drop_empty=True)
     _BRACE.work = getattr(_BRACE, "work", 0) + (len(out) if out is not None else 0)
     if _BRACE.work > _MAX_BRACE_WORK:
         raise _BraceBudget()
@@ -2117,13 +2117,23 @@ def _brace_group(s: str) -> Optional[Tuple[int, int, List[int]]]:
     return best
 
 
-def _brace_words(s: str, limit: int = 64, depth: int = 0) -> Optional[List[str]]:
+def _brace_words(s: str, limit: int = 64, depth: int = 0, drop_empty: bool = False,
+                 steps: Optional[List[int]] = None) -> Optional[List[str]]:
     """The words the shell makes of a word with brace lists, in its order and with repeats (curl{,} -> curl, curl;
     {a,b{c,d}} -> a, bc, bd; {,x} -> '', x). _expand_braces lists each alternative once, which is right for a path a rule
-    matches but not for the words a command runs. None when there are more than `limit` words."""
+    matches but not for the words a command runs. None when there are more than `limit` words. With `drop_empty`, the
+    empty words the shell drops are left out before the limit is applied ({,}{,}{,}{,}{,}{,}{,} is no word at all)."""
+    if steps is None:
+        steps = [0]
+    if drop_empty and depth == 0 and _brace_all_empty(s):
+        return []
     g = _brace_group(s)
     if g is None:
-        return [s]
+        # Every word made counts, kept or dropped, so lists of empty words cannot add up to unbounded work.
+        steps[0] += 1
+        if steps[0] > _BRACE_WORD_STEPS:
+            return None
+        return [] if drop_empty and s == "" else [s]
     if depth >= _BRACE_MAX_DEPTH:
         return None
     at, end, commas = g
@@ -2131,11 +2141,29 @@ def _brace_words(s: str, limit: int = 64, depth: int = 0) -> Optional[List[str]]
     out: List[str] = []
     for n in range(len(cuts) - 1):
         alt = s[cuts[n] + 1:cuts[n + 1]]
-        rest = _brace_words(s[:at] + alt + s[end + 1:], limit, depth + 1)
+        rest = _brace_words(s[:at] + alt + s[end + 1:], limit, depth + 1, drop_empty, steps)
         if rest is None or len(out) + len(rest) > limit:
             return None
         out.extend(rest)
     return out
+
+
+# Most words _brace_words() makes of one word, the dropped empty ones included.
+_BRACE_WORD_STEPS = 4096
+_BRACE_EMPTY_LIST_RE = re.compile(r"\{,+\}")
+_BRACE_ONLY_RE = re.compile(r"[{},]+")
+
+
+def _brace_all_empty(s: str) -> bool:
+    """Whether every word the shell makes of this one is empty: it is only brace lists of nothing ({,}, {,,}, {{,},}), at
+    any depth. Such a word is dropped whole, however many lists it has."""
+    if not _BRACE_ONLY_RE.fullmatch(s):
+        return False
+    prev = None
+    while prev != s:
+        prev = s
+        s = _BRACE_EMPTY_LIST_RE.sub("", s)
+    return s == ""
 
 
 _SEQ_RE = re.compile(r"\{(?:([A-Za-z])\.\.([A-Za-z])|(\d{1,2})\.\.(\d{1,2}))\}")
