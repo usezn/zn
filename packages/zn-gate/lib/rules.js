@@ -11,7 +11,7 @@ const { envFlag } = require('./env-flag');
  * RULES_VERSION: 2026-12-04.1
  */
 
-const RULES_VERSION = '2026-12-04.7';
+const RULES_VERSION = '2026-12-04.8';
 
 // Word boundaries are written as explicit ASCII lookarounds, not \b: JavaScript's
 // \b is ASCII-only without the u flag, while Python's is Unicode. A letter such
@@ -833,6 +833,31 @@ function isKeyPieceChar(c) {
   return c === 46 || isWrapChar(c);
 }
 
+// Zero-width characters that may sit inside a token. The spaced view reads them as spaces, so a match there can stop
+// in the middle of a key (see spacedEnd).
+function isTokenInvisible(c) {
+  return c === 0x200b || c === 0x200c || c === 0x200d || c === 0x2060 || c === 0xfeff;
+}
+
+// Where a match of the spaced view should end. When it stops at a zero-width character and the token goes on after
+// it, the redaction runs to the end of that token, invisible characters included, so the rest of a split value is
+// never left readable. `last` holds [start, end] of the last token read, so the matches of one rule read each token
+// once (see _spaced_end in rules.py).
+function spacedEnd(text, end, last) {
+  const n = text.length;
+  if (end >= n || !isTokenInvisible(text.charCodeAt(end))) return end;
+  if (last[0] <= end && end < last[1]) return last[1];
+  let j = end;
+  while (j < n && isTokenInvisible(text.charCodeAt(j))) j++;
+  if (j >= n || !isKeyPieceChar(text.charCodeAt(j))) return end;
+  while (j < n && (isKeyPieceChar(text.charCodeAt(j)) || isTokenInvisible(text.charCodeAt(j)))) j++;
+  // A dot that ends the token ends a sentence.
+  while (j > end && (text.charCodeAt(j - 1) === 46 || isTokenInvisible(text.charCodeAt(j - 1)))) j--;
+  last[0] = end;
+  last[1] = j;
+  return j;
+}
+
 // Breaks of SPLIT_KEY_BREAK_RE (nothing around them) that cut a provider key where WRAP_BREAK_RE does not join it: an
 // escaped line break, or a line break with a piece shorter than ten characters on one side. `wraps` maps the end of
 // each wrap break to its start. A break is joined when the token before it, read back over the breaks already
@@ -1599,6 +1624,7 @@ function ruleCandidates(item, text, view, budget, out, patterns = null) {
   // ones a view match overlaps are counted with two binary searches.
   const foundStarts = [];
   const foundEnds = [];
+  const lastToken = [0, 0];
   const flags = item.pattern.flags.includes('d') ? item.pattern.flags : item.pattern.flags + 'd';
   const regex = new RegExp(item.pattern.source, flags);
   for (const [hay, map, spaced] of passes) {
@@ -1628,7 +1654,9 @@ function ruleCandidates(item, text, view, budget, out, patterns = null) {
       const [start, spanEnd] = spanIn(map, m.index, m.index + m[0].length);
       let end = spanEnd;
       if (spaced) {
-        // Same indexes as the original: the span cannot join two matches, and it is not in order.
+        // Same indexes as the original: the span cannot join two matches, and it is not in order. A match that
+        // stops at a zero-width character inside a token takes the rest of the token too.
+        end = spacedEnd(text, end, lastToken);
       } else if (!map) {
         foundStarts.push(start);
         foundEnds.push(end);

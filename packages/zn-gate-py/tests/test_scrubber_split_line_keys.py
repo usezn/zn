@@ -211,5 +211,51 @@ class SplitLineKeys(unittest.TestCase):
         self.assertEqual(redact_secrets(wrapped)[0], wrapped)
 
 
+# Fictitious dotenv values (from the scrubber fuzz corpus) that the generic assignment rule judges a name rather than a
+# secret, so before the fix the spaced view redacted them only up to the zero-width character.
+DOTENV_VALUES = [
+    ("digitalocean", "dor_v1_" + "0000a9c9065e942faa7efe0b1634fe1666b0390b7397c6bfcd816936cd371739"),
+    ("shopify", "shpca_" + "0812f44a2573d57733e50014c0000229"),
+    ("zn", "zn_" + "f719ea1da27afbcca57c60caf7650dcd74fcd34e9000047a"),
+    ("github", "ghp_" + body(36)),
+]
+INVISIBLES = ["\u200b", "\u200c", "\u200d", "\u2060", "\ufeff"]
+
+
+class TestDotenvValueSplitByZeroWidth(unittest.TestCase):
+    def test_value_split_by_a_zero_width_space_is_redacted_whole(self):
+        for name, key in DOTENV_VALUES:
+            for cut in (len(key) - 8, len(key) - 4, len(key) - 1, len(key) // 2):
+                with self.subTest(key=name, cut=cut):
+                    text = "DEBUG=1\nSERVICE_TOKEN=" + key[:cut] + "\u200b" + key[cut:] + "\nREGION=eu-west-1\n"
+                    out = redact_secrets(text)[0]
+                    line = out.split("\n")[1]
+                    self.assertRegex(line, r"^SERVICE_TOKEN=\[REDACTED_[A-Z_]+\]$")
+                    self.assertTrue(out.endswith("\nREGION=eu-west-1\n"))
+
+    def test_each_zero_width_character(self):
+        key = DOTENV_VALUES[0][1]
+        for zw in INVISIBLES:
+            with self.subTest(char=hex(ord(zw))):
+                text = "SERVICE_TOKEN=" + key[:-6] + zw + key[-6:]
+                self.assertRegex(redact_secrets(text)[0], r"^SERVICE_TOKEN=\[REDACTED_[A-Z_]+\]$")
+
+    def test_text_after_the_value_is_redacted_as_without_the_split(self):
+        key = DOTENV_VALUES[0][1]
+        for tail in (". Then restart.", " # rotated", "\nNEXT=1"):
+            with self.subTest(tail=tail):
+                split = "SERVICE_TOKEN=" + key[:-6] + "​" + key[-6:] + tail
+                # The label may differ (generic or provider); what is redacted must not.
+                label = re.compile(r"\[REDACTED_[A-Z_]+\]")
+                self.assertEqual(label.sub("[R]", redact_secrets(split)[0]),
+                                 label.sub("[R]", redact_secrets("SERVICE_TOKEN=" + key + tail)[0]))
+
+    def test_zero_width_space_after_a_normal_word_is_unchanged(self):
+        for text in ("hello\u200bworld", "Use the api\u200b key setting.", "NAME=value\u200bnext\nDEBUG=1",
+                     "see the docs\u200b.", "token\u200b_name = config.get(name)"):
+            with self.subTest(text=text):
+                self.assertEqual(redact_secrets(text)[0], text)
+
+
 if __name__ == "__main__":
     unittest.main()

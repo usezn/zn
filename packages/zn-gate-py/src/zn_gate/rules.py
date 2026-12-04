@@ -1,6 +1,6 @@
 """
 zn deterministic rules engine - Python stdlib implementation.
-RULES_VERSION: 2026-12-04.7
+RULES_VERSION: 2026-12-04.8
 Zero external dependencies. Pure Python stdlib.
 
 The pattern constants in this module compile on first use: they are lazy proxies with the re.Pattern
@@ -53,7 +53,7 @@ from ._result_screen import (
 
 _BYTES_TYPES = (bytes, bytearray, memoryview)
 
-RULES_VERSION = "2026-12-04.7"
+RULES_VERSION = "2026-12-04.8"
 
 # Word boundaries are written as explicit ASCII lookarounds, not \b: Python's \b
 # is Unicode, JavaScript's is ASCII-only. Same patterns as rules.js.
@@ -971,6 +971,33 @@ def _strip_invisible(text: str) -> str:
 # a key piece may hold (SG., hvs.).
 _WRAP_CHARS = frozenset('ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-+/=')
 _KEY_PIECE_CHARS = _WRAP_CHARS | {'.'}
+# Zero-width characters that may sit inside a token. The spaced view reads them as spaces, so a match there can stop
+# in the middle of a key (see _spaced_end).
+_TOKEN_INVISIBLES = frozenset('\u200b\u200c\u200d\u2060\ufeff')
+
+
+def _spaced_end(text: str, end: int, last: List[int]) -> int:
+    """Where a match of the spaced view should end. When it stops at a zero-width character and the token goes
+    on after it, the redaction runs to the end of that token, invisible characters included, so the rest of a
+    split value is never left readable. `last` holds [start, end] of the last token read, so the matches of one
+    rule read each token once (see spacedEnd in rules.js)."""
+    n = len(text)
+    if end >= n or text[end] not in _TOKEN_INVISIBLES:
+        return end
+    if last[0] <= end < last[1]:
+        return last[1]
+    j = end
+    while j < n and text[j] in _TOKEN_INVISIBLES:
+        j += 1
+    if j >= n or text[j] not in _KEY_PIECE_CHARS:
+        return end
+    while j < n and (text[j] in _KEY_PIECE_CHARS or text[j] in _TOKEN_INVISIBLES):
+        j += 1
+    # A dot that ends the token ends a sentence.
+    while j > end and (text[j - 1] == '.' or text[j - 1] in _TOKEN_INVISIBLES):
+        j -= 1
+    last[0], last[1] = end, j
+    return j
 
 
 def _split_key_breaks(text: str, wraps: List[Tuple[int, int]]) -> List[Tuple[int, int]]:
@@ -2332,6 +2359,7 @@ def _rule_candidates(rule_id: str, pattern: re.Pattern[str], replacement: str, t
     # view match overlaps are counted with two binary searches.
     found_starts: List[int] = []
     found_ends: List[int] = []
+    last_token = [0, 0]
     if view is not None:
         passes.append((view[0], view[1], False))
         # A third pass reads each invisible character as a space; its indexes are the original ones.
@@ -2378,7 +2406,9 @@ def _rule_candidates(rule_id: str, pattern: re.Pattern[str], replacement: str, t
                         continue
             start, end = _span_in(mapping, m.start(), m.end())
             if is_spaced:
-                pass  # same indexes as the original: it cannot join two matches, and it is not in order
+                # Same indexes as the original: it cannot join two matches, and it is not in order. A match that
+                # stops at a zero-width character inside a token takes the rest of the token too.
+                end = _spaced_end(text, end, last_token)
             elif mapping is None:
                 found_starts.append(start)
                 found_ends.append(end)

@@ -218,3 +218,49 @@ test('base64 wrapped at 76 characters is handled as unbroken', () => {
   assert.equal(redact(blob), blob);
   assert.equal(redact(wrapped), wrapped);
 });
+
+// Fictitious dotenv values (from the scrubber fuzz corpus) that the generic assignment rule judges a name rather than a
+// secret, so before the fix the spaced view redacted them only up to the zero-width character.
+const DOTENV_VALUES = [
+  ['digitalocean', 'dor_v1_' + '0000a9c9065e942faa7efe0b1634fe1666b0390b7397c6bfcd816936cd371739'],
+  ['shopify', 'shpca_' + '0812f44a2573d57733e50014c0000229'],
+  ['zn', 'zn_' + 'f719ea1da27afbcca57c60caf7650dcd74fcd34e9000047a'],
+  ['github', 'ghp_' + body(36)],
+];
+const INVISIBLES = ['​', '‌', '‍', '⁠', '﻿'];
+
+test('a dotenv value split by a zero-width space is redacted whole', () => {
+  for (const [name, key] of DOTENV_VALUES) {
+    for (const cut of [key.length - 8, key.length - 4, key.length - 1, Math.floor(key.length / 2)]) {
+      const text = 'DEBUG=1\nSERVICE_TOKEN=' + key.slice(0, cut) + '​' + key.slice(cut) + '\nREGION=eu-west-1\n';
+      const out = redact(text);
+      assert.match(out.split('\n')[1], /^SERVICE_TOKEN=\[REDACTED_[A-Z_]+\]$/, `${name} cut at ${cut}`);
+      assert.ok(out.endsWith('\nREGION=eu-west-1\n'), `${name} cut at ${cut}`);
+    }
+  }
+});
+
+test('a dotenv value split by each zero-width character is redacted whole', () => {
+  const key = DOTENV_VALUES[0][1];
+  for (const zw of INVISIBLES) {
+    const text = 'SERVICE_TOKEN=' + key.slice(0, -6) + zw + key.slice(-6);
+    assert.match(redact(text), /^SERVICE_TOKEN=\[REDACTED_[A-Z_]+\]$/, zw.charCodeAt(0).toString(16));
+  }
+});
+
+test('text after a split dotenv value is redacted as without the split', () => {
+  const key = DOTENV_VALUES[0][1];
+  for (const tail of ['. Then restart.', ' # rotated', '\nNEXT=1']) {
+    const split = 'SERVICE_TOKEN=' + key.slice(0, -6) + '​' + key.slice(-6) + tail;
+    // The label may differ (generic or provider); what is redacted must not.
+    const label = (s) => s.replace(/\[REDACTED_[A-Z_]+\]/g, '[R]');
+    assert.equal(label(redact(split)), label(redact('SERVICE_TOKEN=' + key + tail)), JSON.stringify(tail));
+  }
+});
+
+test('a zero-width space after a normal word is unchanged', () => {
+  for (const text of ['hello​world', 'Use the api​ key setting.', 'NAME=value​next\nDEBUG=1',
+    'see the docs​.', 'token​_name = config.get(name)']) {
+    assert.equal(redact(text), text);
+  }
+});
