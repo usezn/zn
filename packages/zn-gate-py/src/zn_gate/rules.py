@@ -1,6 +1,6 @@
 """
 zn deterministic rules engine - Python stdlib implementation.
-RULES_VERSION: 2026-12-04.8
+RULES_VERSION: 2026-12-04.9
 Zero external dependencies. Pure Python stdlib.
 
 The pattern constants in this module compile on first use: they are lazy proxies with the re.Pattern
@@ -53,7 +53,7 @@ from ._result_screen import (
 
 _BYTES_TYPES = (bytes, bytearray, memoryview)
 
-RULES_VERSION = "2026-12-04.8"
+RULES_VERSION = "2026-12-04.9"
 
 # Word boundaries are written as explicit ASCII lookarounds, not \b: Python's \b
 # is Unicode, JavaScript's is ASCII-only. Same patterns as rules.js.
@@ -1476,6 +1476,9 @@ _PATH_SPLIT_RE = _rc(r'[\\\/]')
 _PATH_ROOT_RE = _rc(r'^[~.\/\\]|^[A-Za-z]:')
 _URL_PASSWORD_REF_RE = _rc(r'^[$%<{]')
 _HEX_LETTER_RE = _rc(r'[A-Fa-f]')
+_LOWER_HEX_PART_RE = _rc(r'^[0-9a-f]{16,}$')
+_LOWER_ALNUM_PART_RE = _rc(r'^[a-z0-9]{20,}$')
+_DIGIT_RUN_RE = _rc(r'[0-9]+')
 _SLUG_SPLIT_RE = _rc(r'[-.]')
 _REF_SPLIT_RE = _rc(r'[-_.]')
 _DESCRIPTIVE_HINTS = ('key', 'token', 'secret', 'pass', 'pwd', 'api', 'auth', 'credential', 'access', 'private',
@@ -1523,15 +1526,29 @@ def _machine_like_part(s: str) -> bool:
     return alnum * 2 < len(WORD_TOKEN_RE.findall(s)) * 5
 
 
+def _random_lower_part(s: str) -> bool:
+    """A long run of lower-case letters and digits that reads as random even
+    without upper case (see randomLowerPart)."""
+    if _LOWER_HEX_PART_RE.search(s):
+        return _DIGIT_RE.search(s) is not None and _HEX_LETTER_RE.search(s) is not None and _entropy(s, len(s)) >= 3.0
+    if _LOWER_ALNUM_PART_RE.search(s):
+        return len(_DIGIT_RUN_RE.findall(s)) >= 3 and _entropy(s, len(s)) >= 3.5
+    return False
+
+
+def _random_code_part(s: str) -> bool:
+    return _machine_like_part(s) or _random_lower_part(s)
+
+
 def _looks_like_code(v: str) -> bool:
     m = CREDENTIAL_CODE_RE.search(v)
     if m and m.group(2) is not None:
-        return not any(_machine_like_part(p) for p in _CHAIN_SPLIT_RE.split(m.group(1)))
+        return not any(_random_code_part(p) for p in _CHAIN_SPLIT_RE.split(m.group(1)))
     if CREDENTIAL_DOTTED_WORDS_RE.search(v):
         return False
     if m and _CHAIN_SEP_RE.search(m.group(1)):
-        return not any(_machine_like_part(p) for p in _CHAIN_SPLIT_RE.split(m.group(1)))
-    return bool(CREDENTIAL_IDENTIFIER_RE.search(v)) and not any(_machine_like_part(p) for p in v.split('_'))
+        return not any(_random_code_part(p) for p in _CHAIN_SPLIT_RE.split(m.group(1)))
+    return bool(CREDENTIAL_IDENTIFIER_RE.search(v)) and not any(_random_code_part(p) for p in v.split('_'))
 
 
 def _looks_like_path(v: str) -> bool:

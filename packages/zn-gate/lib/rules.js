@@ -8,10 +8,10 @@ const { envFlag } = require('./env-flag');
 
 /**
  * zn deterministic rules engine - SINGLE SOURCE OF TRUTH.
- * RULES_VERSION: 2026-12-04.1
+ * RULES_VERSION: 2026-12-04.9
  */
 
-const RULES_VERSION = '2026-12-04.8';
+const RULES_VERSION = '2026-12-04.9';
 
 // Word boundaries are written as explicit ASCII lookarounds, not \b: JavaScript's
 // \b is ASCII-only without the u flag, while Python's is Unicode. A letter such
@@ -1409,16 +1409,30 @@ function machineLikePart(s) {
   return alnum * 2 < words * 5;
 }
 
+// A long run of lower-case letters and digits that reads as random even
+// without upper case: 16 or more hex characters with both letters and digits,
+// or 20 or more letters and digits with digits in three or more places. Hex
+// digests and lower-case tokens have no humps for machineLikePart to count.
+function randomLowerPart(s) {
+  if (/^[0-9a-f]{16,}$/.test(s)) return /[0-9]/.test(s) && /[a-f]/.test(s) && entropy(s) >= 3.0;
+  if (/^[a-z0-9]{20,}$/.test(s)) return (s.match(/[0-9]+/g) || []).length >= 3 && entropy(s) >= 3.5;
+  return false;
+}
+
+function randomCodePart(s) {
+  return machineLikePart(s) || randomLowerPart(s);
+}
+
 // A call or index (getenv(, os.environ[, z.string().min(1)) is code. A chain
 // without one (settings.X, var.name, @user.key) and a constant or snake_case
-// name are code unless a part looks random. Three or more lower-case words
+// name are code unless a part looks random (randomCodePart). Three or more lower-case words
 // joined by "." are a passphrase, not a chain.
 function looksLikeCode(v) {
   const m = CREDENTIAL_CODE_RE.exec(v);
-  if (m && m[2] !== undefined) return !m[1].split(/\?\.|\.|::|->/).some(machineLikePart);
+  if (m && m[2] !== undefined) return !m[1].split(/\?\.|\.|::|->/).some(randomCodePart);
   if (CREDENTIAL_DOTTED_WORDS_RE.test(v)) return false;
-  if (m && /\.|::|->/.test(m[1])) return !m[1].split(/\?\.|\.|::|->/).some(machineLikePart);
-  return CREDENTIAL_IDENTIFIER_RE.test(v) && !v.split('_').some(machineLikePart);
+  if (m && /\.|::|->/.test(m[1])) return !m[1].split(/\?\.|\.|::|->/).some(randomCodePart);
+  return CREDENTIAL_IDENTIFIER_RE.test(v) && !v.split('_').some(randomCodePart);
 }
 
 // Absolute paths, and relative ones that end with a file extension.
