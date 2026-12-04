@@ -267,6 +267,7 @@ function commandFor(opts = {}) {
 function install(opts = {}) {
   const scope = opts.scope || 'user';
   const file = settingsFile(opts);
+  cfg.assertProjectPath(file, opts, 'install', id);
   const data = cfg.readJson(file);
   const hooks = cfg.hooksOf(data, file);
   if (hooks.BeforeTool !== undefined && !Array.isArray(hooks.BeforeTool)) {
@@ -292,6 +293,7 @@ function install(opts = {}) {
 
 function uninstall(opts = {}) {
   const file = settingsFile(opts);
+  cfg.assertProjectPath(file, opts, 'uninstall', id);
   const report = { settings: file, backup: null, removed: 0, warnings: [] };
   if (!fs.existsSync(file)) return report;
   const data = cfg.readJson(file);
