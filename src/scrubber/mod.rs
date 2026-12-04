@@ -8,6 +8,8 @@
 //! - API keys, secrets, passwords, tokens → `[SECRET_REDACTED]`
 //! - AWS access key ids (`AKIA`, `ASIA`, `ABIA` or `ACCA` + 16 capitals/digits) → `[SECRET_REDACTED]`
 //! - GitHub tokens (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, `github_pat_`) and Stripe secret keys (`sk_`/`rk_` + `live`/`test`/`prod`) → `[SECRET_REDACTED]`
+//! - Provider keys cut in two by a line break, an escaped line break, a quote join, a tab, a
+//!   Unicode space or a zero-width character (see `split_keys`) → `[SECRET_REDACTED]`
 //! - Credit card numbers (known network prefix and length, Luhn checksum) → `[CARD_REDACTED]`
 //! - Social Security Numbers (US, valid area/group/serial) → `[SSN_REDACTED]`
 //! - Phone numbers (E.164 `+<digits>`, or formatted NANP numbers) → `[PHONE_REDACTED]`
@@ -21,6 +23,8 @@
 
 use regex::Regex;
 use std::sync::OnceLock;
+
+mod split_keys;
 
 /// Writer for the gateway's own log lines: redacts each line with
 /// `Scrubber::redact_for_log` and writes it to stderr.
@@ -167,12 +171,13 @@ fn api_re() -> &'static Regex {
         // quote and has no closing quote of its own is inside a JSON string that ends right
         // after it: it is redacted up to there and what follows is kept (groups 15-16 and
         // 17-18). Without a closing quote an unescaped value is not redacted, so a JSON string
-        // is never left half closed. An unquoted value (group 19) is a run of token characters.
+        // is never left half closed. An unquoted value (group 19) is a run of token characters,
+        // with any zero-width characters inside it (a dotenv value split by one is redacted whole).
         // Requires at least 8 characters for the value (reduced from 16 for better detection).
         // A value split by shell quotes ('ab''cd', ab""cd) is one word: redact all of it. Each
         // extra piece needs a character after its quote, so the quote that closes a JSON string
         // (`?token=abc"}`, `["token=abc","x"]`) is never taken.
-        Regex::new(r#"(?i)(api[_-]?key|secret[_-]?key|password|token|auth[_-]?token|access[_-]?token|bearer)(\\{0,2}['"])?[ \t]*[:=][ \t]*(?:(")((?:[^"\\\s]|\\["\\]){8,})"|(\\")([^"\\\s]{8,})\\"|(\\\\")([^"\\\s]{8,})\\\\"|(')([^'\\\s]{8,})'|(\\')([^'\\\s]{8,})\\'|(\\\\')([^'\\\s]{8,})\\\\'|(\\")([^"\\\s]{8,})|(\\\\")([^"\\\s]{8,})|([a-zA-Z0-9_\-./+=]{8,}))(?:['"]+[a-zA-Z0-9_\-.]+)*"#).unwrap()
+        Regex::new(r#"(?i)(api[_-]?key|secret[_-]?key|password|token|auth[_-]?token|access[_-]?token|bearer)(\\{0,2}['"])?[ \t]*[:=][ \t]*(?:(")((?:[^"\\\s]|\\["\\]){8,})"|(\\")([^"\\\s]{8,})\\"|(\\\\")([^"\\\s]{8,})\\\\"|(')([^'\\\s]{8,})'|(\\')([^'\\\s]{8,})\\'|(\\\\')([^'\\\s]{8,})\\\\'|(\\")([^"\\\s]{8,})|(\\\\")([^"\\\s]{8,})|((?:[a-zA-Z0-9_\-./+=][\x{200B}-\x{200D}\x{2060}\x{FEFF}]*){8,}))(?:['"]+[a-zA-Z0-9_\-.]+)*"#).unwrap()
     })
 }
 
@@ -981,6 +986,11 @@ impl Scrubber {
     pub fn scrub(input: &str) -> String {
         // Apply scrubbing in order of specificity
         let mut output = jwt_re().replace_all(input, "[JWT_REDACTED]").to_string();
+        output = replace_spans(
+            &output,
+            &split_keys::spans(&output, false),
+            "[SECRET_REDACTED]",
+        );
         output = replace_spans(&output, &email_spans(&output), "[EMAIL_REDACTED]");
         output = replace_spans(&output, &aws_key_spans(&output), "[SECRET_REDACTED]");
         output = replace_spans(&output, &github_token_spans(&output), "[SECRET_REDACTED]");
@@ -1003,8 +1013,9 @@ impl Scrubber {
     /// host, payment and chat tokens, private key blocks, IBANs). This is for
     /// what the gateway records about a call, never for what it forwards.
     pub fn redact_for_log(input: &str) -> String {
+        let output = replace_spans(input, &split_keys::spans(input, true), "[SECRET_REDACTED]");
         let mut output = token_re()
-            .replace_all(input, "[SECRET_REDACTED]")
+            .replace_all(&output, "[SECRET_REDACTED]")
             .to_string();
         output = iban_re()
             .replace_all(&output, |c: &regex::Captures| {
@@ -1044,6 +1055,7 @@ impl Scrubber {
             .captures_iter(input)
             .any(|c| !secret_placeholder(secret_value(&c)))
             || redact_quoted_values(input) != input
+            || !split_keys::spans(input, false).is_empty()
         {
             types.push("api_key_or_secret");
         }
@@ -1742,6 +1754,31 @@ mod tests {
             for pattern in patterns {
                 let input = pattern.repeat(bytes / pattern.len());
                 let _ = Scrubber::scrub(&input);
+            }
+        };
+        assert_scales_linearly(&work, 1 << 19);
+    }
+
+    /// Worst cases for the split-key join: a prefix and a short piece before every break, long
+    /// pieces read back over many joined breaks, and quote joins, zero-width characters and
+    /// escaped breaks packed together, up to the size where breaks are still joined.
+    fn split_key_worst_cases(bytes: usize) -> Vec<String> {
+        let patterns = [
+            "AKIAAB\nCD ".to_string(),
+            "ghp_x\n".to_string(),
+            format!("sk-ant-{}\n", "Ab1".repeat(40)),
+            format!("{}\n", "Zq9".repeat(4)),
+            "\"sk-a\"+\"b\"\n'dapi1'\n'2' \\n\u{2028}\u{200b}".to_string(),
+            "SK\t".to_string(),
+        ];
+        patterns.iter().map(|p| p.repeat(bytes / p.len())).collect()
+    }
+
+    #[test]
+    fn test_split_key_join_stays_linear() {
+        let work = |bytes: usize| {
+            for input in split_key_worst_cases(bytes) {
+                let _ = Scrubber::redact_for_log(&input);
             }
         };
         assert_scales_linearly(&work, 1 << 19);
