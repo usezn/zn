@@ -173,6 +173,17 @@ function append(event, opts) {
   return record;
 }
 
+/* File system error codes that say the log could not be read, not what it holds. Any
+ * other error (a SyntaxError, a TypeError, an Error without one of these codes) may
+ * come from the content and stays a tamper finding. EISDIR also covers a log that is
+ * not a regular file (lastRecord sets it); ENXIO and ENOTREG cover a pipe at the log. */
+const READ_ERROR_CODES = new Set(['EACCES', 'EPERM', 'EIO', 'EISDIR', 'EMFILE', 'ENFILE', 'EAGAIN', 'EBUSY', 'ENXIO', 'ENOTREG']);
+
+/* True only for a file system read error on the log (see READ_ERROR_CODES). */
+function isReadError(err) {
+  return !!(err && typeof err.code === 'string' && READ_ERROR_CODES.has(err.code));
+}
+
 /**
  * checkHead(file, head) -> {ok, found?, reason?, readError?, error?}
  * readError: the tail could not be read (an IO error, not a finding: callers must not
@@ -185,11 +196,11 @@ function checkHead(file, head) {
   if (!head) return { ok: true };
   let last;
   try { last = lastRecord(file); } catch (err) {
-    // An IO error (EACCES, EIO, EISDIR, EMFILE...) says nothing about the content: it is not a finding.
-    if (!(err instanceof SyntaxError)) {
+    // A file system read error (EACCES, EIO, EISDIR...) says nothing about the content: it is not a finding.
+    if (isReadError(err)) {
       return { ok: false, readError: true, found: null, reason: 'the last record of the log cannot be read', error: err };
     }
-    // The last line is not a record any more (changed or torn): that is a finding.
+    // Anything else may come from the content (a line that is not a record any more): that is a finding.
     return { ok: false, found: null, reason: 'the last record of the log cannot be read' };
   }
   if (!last) return { ok: false, found: null, reason: 'the log is empty or missing, but the vault expects ' + head.seq + ' records' };
@@ -296,4 +307,4 @@ function read(opts) {
   return limit ? out.slice(-limit) : out;
 }
 
-module.exports = { append, verify, checkHead, read, sanitize, lastRecord, forEachLine, FIELDS, GENESIS };
+module.exports = { append, verify, checkHead, isReadError, read, sanitize, lastRecord, forEachLine, FIELDS, GENESIS };

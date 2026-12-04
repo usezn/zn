@@ -108,3 +108,65 @@ test('daemon: a garbage last line still stores the tamper mark', async (t) => {
   assert.strictEqual(v.ok, false);
   assert.strictEqual(v.tampered, true, JSON.stringify(v));
 });
+
+test('isReadError: only file system read codes are read errors', () => {
+  for (const code of ['EACCES', 'EPERM', 'EIO', 'EISDIR', 'EMFILE', 'ENFILE', 'EAGAIN', 'EBUSY', 'ENXIO', 'ENOTREG']) {
+    const e = new Error(code); e.code = code;
+    assert.strictEqual(audit.isReadError(e), true, code);
+  }
+  assert.strictEqual(audit.isReadError(new SyntaxError('Unexpected token')), false);
+  assert.strictEqual(audit.isReadError(new TypeError("Cannot read properties of null (reading 'seq')")), false);
+  assert.strictEqual(audit.isReadError(new Error('the record does not validate')), false);
+  const other = new Error('other'); other.code = 'ERR_INVALID_ARG_TYPE';
+  assert.strictEqual(audit.isReadError(other), false);
+  assert.strictEqual(audit.isReadError(null), false);
+});
+
+test('checkHead: an error without a read error code is a finding, not a read error', (t) => {
+  const dir = tempDir(t, 'znhd-');
+  const file = path.join(dir, 'audit.jsonl');
+  const key = crypto.randomBytes(32);
+  const a = audit.append({ mode: 'env', decision: 'allow' }, { file, key });
+  const head = { seq: a.seq, mac: a.mac };
+  const realOpen = fs.openSync;
+  for (const make of [() => new TypeError('Cannot read properties of null'), () => new Error('the record does not validate')]) {
+    fs.openSync = function patched(p, flags, ...rest) {
+      if (typeof p === 'string' && path.resolve(p) === path.resolve(file) && flags === 'r') throw make();
+      return realOpen.call(this, p, flags, ...rest);
+    };
+    let r;
+    try { r = audit.checkHead(file, head); } finally { fs.openSync = realOpen; }
+    assert.strictEqual(r.ok, false);
+    assert.notStrictEqual(r.readError, true);
+  }
+});
+
+const BAD_LAST_LINES = [
+  ['null', 'null\n'],
+  ['a number', '42\n'],
+  ['a JSON object that is not a valid record', '{"v":1,"seq":"x","mac":7}\n'],
+];
+
+for (const [name, line] of BAD_LAST_LINES) {
+  test('checkHead: a last line that is ' + name + ' is a finding', (t) => {
+    const dir = tempDir(t, 'znhd-');
+    const file = path.join(dir, 'audit.jsonl');
+    const key = crypto.randomBytes(32);
+    const a = audit.append({ mode: 'env', decision: 'allow' }, { file, key });
+    fs.appendFileSync(file, line);
+    const r = audit.checkHead(file, { seq: a.seq, mac: a.mac });
+    assert.strictEqual(r.ok, false);
+    assert.notStrictEqual(r.readError, true);
+  });
+
+  test('daemon: a last line that is ' + name + ' stores the tamper mark', async (t) => {
+    const { c, file } = await start(t);
+    fs.appendFileSync(file, line);
+    const before = fs.readFileSync(file, 'utf8');
+    try { await c.setSecret('K2', 'value-' + crypto.randomBytes(8).toString('hex'), { mode: 'env' }); } catch (e) { /* may be refused */ }
+    const v = await c.auditVerify();
+    assert.strictEqual(v.ok, false);
+    assert.strictEqual(v.tampered, true, JSON.stringify(v));
+    assert.ok(fs.readFileSync(file, 'utf8').startsWith(before), 'the log is not rewritten');
+  });
+}

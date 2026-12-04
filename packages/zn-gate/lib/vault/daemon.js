@@ -1300,8 +1300,9 @@ async function serve(opts) {
         if (tail) state.secrets.auditHead = { seq: tail.seq, mac: tail.mac };
       }
     } catch (err) {
-      // Only a last line that is not a record is a finding; an IO error is not (the append below refuses it).
-      if (err instanceof SyntaxError) recordTamper(state, 'the audit log cannot be read', null);
+      // A file system read error is not a finding (the append below refuses it); anything else may come
+      // from the content of the log and stores the tamper mark.
+      if (!audit.isReadError(err)) recordTamper(state, 'the audit log cannot be read', null);
     }
     try {
       // Make every adoption visible in the log: those records were written but never checkpointed.
