@@ -149,3 +149,20 @@ def test_plain_help_flag_works_without_node(monkeypatch, capsys, real_check):
         cli.main()
     assert exc.value.code == 0
     assert "npx" not in capsys.readouterr().out
+
+
+# ---- zn-gate check: the closing line of an OK run
+
+def test_check_closing_line_without_node_has_no_npx(monkeypatch, capsys, real_check):
+    monkeypatch.setattr(shutil, "which", _only())
+    code, out = _run(monkeypatch, capsys, "check")
+    assert code == 0, out.err
+    assert "npx" not in out.out + out.err
+    assert "install Node.js 18 or later from https://nodejs.org" in out.out
+
+
+def test_check_closing_line_with_node_keeps_the_npx_form(monkeypatch, capsys, real_check):
+    monkeypatch.setattr(shutil, "which", _only("node", "npx"))
+    code, out = _run(monkeypatch, capsys, "check")
+    assert code == 0, out.err
+    assert npx_name() + " -y zn-gate check" in out.out

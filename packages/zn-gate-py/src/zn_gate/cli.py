@@ -1163,7 +1163,11 @@ def cmd_check(args: argparse.Namespace) -> int:
         print(f"{_lead(ALERT)}FAIL  the check could not run: {type(exc).__name__}")
     if ok:
         print("OK: the Python guard works. Nothing was sent and nothing was written outside a temporary folder.")
-        print(f"This covers the Python guard only. For agent hooks (Claude Code, Codex, Cursor...) run: {npx_name()} -y zn-gate check")
+        if node_available():
+            print(f"This covers the Python guard only. For agent hooks (Claude Code, Codex, Cursor...) run: {npx_name()} -y zn-gate check")
+        else:
+            print("This covers the Python guard only. For agent hooks (Claude Code, Codex, Cursor...) install Node.js 18 or later "
+                  "from https://nodejs.org, then follow the install steps at https://github.com/usezn/zn#install")
         return 0
     print("NOT OK: the Python guard did not behave as expected.")
     return 1

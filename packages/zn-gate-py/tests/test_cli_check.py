@@ -13,7 +13,9 @@ FAKE = "AKIA" + "ZNTESTFAKE" + "000000"
 
 def run_check():
     out, err = io.StringIO(), io.StringIO()
-    with mock.patch("sys.argv", ["zn-gate", "check"]), redirect_stdout(out), redirect_stderr(err):
+    # Node.js is pinned on here so the npx form is printed whatever the machine has on its PATH.
+    with mock.patch("zn_gate.cli.node_available", return_value=True), \
+            mock.patch("sys.argv", ["zn-gate", "check"]), redirect_stdout(out), redirect_stderr(err):
         code = cli.main()
     return code, out.getvalue() + err.getvalue()
 
