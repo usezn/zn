@@ -1813,7 +1813,7 @@ async fn mcp_ws_handler(
         .and_then(|h| h.to_str().ok())
         .unwrap_or("");
     if !shield::McpShield::validate_origin(origin, &state.config.security.allowed_origins) {
-        log::warning(format!("Blocked Unauthorized WebSocket Origin: {}", origin)).ok();
+        log::warning(zn::handlers::websocket::blocked_origin_message(origin)).ok();
         return (axum::http::StatusCode::FORBIDDEN, "Origin not allowed").into_response();
     }
 
@@ -2232,10 +2232,33 @@ impl Drop for TracingGuard {
     }
 }
 
+/// Crates whose trace output prints whole WebSocket and HTTP messages, tool
+/// arguments and results included. They stay at info unless RUST_LOG names them.
+const WIRE_CRATES: [&str; 4] = ["tungstenite", "tokio_tungstenite", "hyper", "h2"];
+
+/// The log filter for a RUST_LOG value: the value as given, plus an info cap for
+/// each wire crate that the value does not name itself.
+fn log_filter(rust_log: Option<&str>) -> tracing_subscriber::EnvFilter {
+    let base = rust_log
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("info");
+    let named: Vec<&str> = base
+        .split(',')
+        .filter_map(|d| d.split('=').next().map(str::trim))
+        .collect();
+    let mut spec = base.to_string();
+    for krate in WIRE_CRATES {
+        if !named.contains(&krate) {
+            spec.push_str(&format!(",{krate}=info"));
+        }
+    }
+    tracing_subscriber::EnvFilter::new(spec)
+}
+
 /// Initialize OTLP Tracing and Registry
 fn init_tracing() -> Result<TracingGuard> {
-    let env_filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
+    let env_filter = log_filter(std::env::var("RUST_LOG").ok().as_deref());
 
     // Logs go to stderr, through the redactor: stdout carries the JSON-RPC
     // replies of `zn start` and nothing else may be written there.
@@ -4040,5 +4063,44 @@ mod degraded_verdict_tests {
         let text = serde_json::to_string(&res.content).unwrap();
         assert!(!text.contains("degraded"), "{text}");
         assert!(text.contains("allow"), "{text}");
+    }
+}
+
+#[cfg(test)]
+mod log_filter_tests {
+    use super::log_filter;
+
+    /// The directives of a filter, one `target=level` or bare level per entry.
+    fn directives(rust_log: Option<&str>) -> Vec<String> {
+        log_filter(rust_log)
+            .to_string()
+            .split(',')
+            .map(str::to_string)
+            .collect()
+    }
+
+    #[test]
+    fn trace_keeps_the_wire_crates_at_info() {
+        let d = directives(Some("trace"));
+        for krate in ["tungstenite", "tokio_tungstenite", "hyper", "h2"] {
+            let want = format!("{krate}=info");
+            assert!(d.contains(&want), "{d:?}");
+        }
+        assert!(d.contains(&"trace".to_string()), "{d:?}");
+    }
+
+    #[test]
+    fn an_explicit_directive_for_a_wire_crate_is_honoured() {
+        let d = directives(Some("trace,tungstenite=debug"));
+        assert!(d.contains(&"tungstenite=debug".to_string()), "{d:?}");
+        assert!(!d.contains(&"tungstenite=info".to_string()), "{d:?}");
+        assert!(d.contains(&"hyper=info".to_string()), "{d:?}");
+    }
+
+    #[test]
+    fn unset_means_info_with_the_caps() {
+        let d = directives(None);
+        assert!(d.contains(&"info".to_string()), "{d:?}");
+        assert!(d.contains(&"h2=info".to_string()), "{d:?}");
     }
 }
