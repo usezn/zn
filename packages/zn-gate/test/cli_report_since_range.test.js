@@ -28,7 +28,8 @@ test('report --since outside the range or without a unit prints usage and exits 
   for (const v of ['91d', '0d', '7']) {
     const r = run(['--since', v]);
     assert.strictEqual(r.status, 2, v);
-    assert.match(r.stdout, /^Usage: zn-gate report /, v);
+    assert.match(r.stderr, /^Usage: zn-gate report /, v);
+    assert.strictEqual(r.stdout, '', v);
   }
 });
 
