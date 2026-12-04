@@ -117,6 +117,27 @@ function writeJson(file, data) {
   writeFileAtomic(target, stringifyJson(data), mode);
 }
 
+/**
+ * User scope: writes `text` to the file a config path really is. A symlink (a dotfiles setup) is followed, so the link
+ * stays and its target gets the change; the write is atomic in the target's folder. When the target lies outside the
+ * home folder, one line naming it goes to report.warnings. Project scope writes the path itself (it is already known
+ * to be a plain file inside the project). A dangling link resolves to itself, as before.
+ */
+function writeLinked(file, text, mode, opts, report) {
+  const project = ((opts && opts.scope) || 'user') === 'project';
+  const target = project ? file : realFile(file);
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  writeFileAtomic(target, text, mode);
+  if (!project && target !== file && report && Array.isArray(report.warnings)) {
+    const home = (opts && opts.home) || require('os').homedir();
+    let h = home;
+    try { h = fs.realpathSync(home); } catch (_) { /* keep as is */ }
+    const rel = path.relative(h, target);
+    if (rel.startsWith('..') || path.isAbsolute(rel)) report.warnings.push('wrote ' + target + ' (linked from ' + file + ')');
+  }
+  return target;
+}
+
 /** A path as one sh word (single quotes; see lib/shell-quote.js). */
 function quoteArg(s, platform = process.platform) {
   return shQuote(portablePath(s, platform));
@@ -167,4 +188,4 @@ function isOurs(command, agentId) {
   return script !== null && re.test(script);
 }
 
-module.exports = { readJson, parseJson, stringifyJson, formatJson, detectStyle, hooksOf, backup, writeJson, assertProjectPath, quoteArg, runnerPath, hookCommand, hookCommandWindows, isOurs };
+module.exports = { readJson, parseJson, stringifyJson, formatJson, detectStyle, hooksOf, backup, writeJson, writeLinked, assertProjectPath, quoteArg, runnerPath, hookCommand, hookCommandWindows, isOurs };

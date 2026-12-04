@@ -43,7 +43,6 @@ const path = require('path');
 const { outsideRel } = require('../path-outside');
 const { whichSync } = require('../broker/markers');
 const { askAsDeny, isPlainAsk } = require('./ask-deny');
-const { writeFileAtomic } = require('../broker/files');
 const cfg = require('./config-file');
 const { patchScan, PATCH_SCAN_CAP } = require('./codex');
 const { cliName } = require('../zn-command');
@@ -499,8 +498,7 @@ function install(opts = {}) {
   if (fs.existsSync(file) && !fs.readFileSync(file, 'utf8').startsWith(PLUGIN_MARK)) {
     throw new Error(file + ' exists and was not written by zn; left unchanged');
   }
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  writeFileAtomic(file, pluginSource(opts), 0o644);
+  cfg.writeLinked(file, pluginSource(opts), 0o644, opts, report);
   if (opts.mcp !== false) {
     // A project's opencode.json is shared: the hint names zn on the PATH, never the paths of this machine.
     const project = (opts.scope || 'user') === 'project';

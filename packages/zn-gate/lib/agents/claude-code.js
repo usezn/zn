@@ -543,8 +543,7 @@ function install(opts = {}) {
     data.hooks[event] = stripOurs(data.hooks[event]);
     data.hooks[event].push(group);
   }
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  writeFileAtomic(file, cfg.stringifyJson(data), 0o644);
+  cfg.writeLinked(file, cfg.stringifyJson(data), 0o644, opts, report);
   if (opts.mcp !== false) installMcp(opts, report);
   if (!opts.command && (opts.scope || 'user') === 'project' && !znOnPath(opts)) {
     report.warnings.push('`zn` is not on your PATH, and this project install runs `zn hook claude-code`' +
@@ -580,7 +579,7 @@ function uninstall(opts = {}) {
     if (JSON.stringify(hooks) !== before) {
       report.backup = backup(file);
       report.removed = 1;
-      writeFileAtomic(file, cfg.stringifyJson(data), 0o644);
+      cfg.writeLinked(file, cfg.stringifyJson(data), 0o644, opts, report);
       // The launcher (see commandFor) is shared by every Claude Code profile of this machine (every CLAUDE_CONFIG_DIR),
       // so uninstalling one profile leaves it in place: deleting it would make the other profiles' hooks exit 127,
       // which Claude Code runs through as a non-blocking error. Only the machine-wide uninstall removes it.
