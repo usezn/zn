@@ -92,13 +92,28 @@ test('budget: a look-alike with a pinned version gets its question and no regist
 
 test('lockfile note: a global install is never noted', async () => {
   const cmds = ['npm install -g', 'npm i -g lodash', 'npm install --global', 'npm install --global=true lodash',
-    'npm install --location=global lodash', 'npm -g install lodash'];
+    'npm install --location=global lodash', 'npm -g install lodash', 'npm install --location global lodash',
+    'npm install lodash --location global', 'npm install -gD lodash', 'npm install --global=true',
+    'NPM_CONFIG_LOCATION=global npm install lodash', 'npm_config_global=true npm install lodash',
+    'env npm_config_global=true npm install lodash', 'npm install --location=project --location=global lodash'];
   for (const cmd of cmds) {
     const r = await pc.check(cmd, { mode: 'offline', notices: LOCK_ONLY });
     assert.deepEqual(r.notices, [], cmd);
   }
   const project = await pc.check('npm install lodash', { mode: 'offline', notices: LOCK_ONLY });
   assert.deepEqual(project.notices.map((n) => n.kind), ['no_lockfile'], 'a project install is still noted');
+});
+
+test('lockfile note: forms that are not a global install are still noted', async () => {
+  const cmds = ['npm install --location project lodash', 'npm install --location=user lodash', 'npm install --location=globalx lodash',
+    'npm install --location globalx lodash', 'npm install --global=false lodash', 'npm install -g --no-global lodash',
+    'npm install --location=global --global=false lodash', 'npm_config_location=project npm install lodash',
+    'npm_config_global=false npm install lodash', 'npm_config_global=true npm install --global=false lodash',
+    'npm install lodash -- -g'];
+  for (const cmd of cmds) {
+    const r = await pc.check(cmd, { mode: 'offline', notices: LOCK_ONLY });
+    assert.deepEqual(r.notices.map((n) => n.kind), ['no_lockfile'], cmd);
+  }
 });
 
 test('lockfile note: no --ignore-scripts suggestion when the command already has it', async () => {

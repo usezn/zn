@@ -50,7 +50,7 @@ const SUDO_ARG_FLAGS = new Set(['-u', '-g', '-h', '-p', '-C', '-T', '-r', '-t', 
 const NPM_VALUE_FLAGS = new Set(['--prefix', '--registry', '--tag', '--cache', '--userconfig', '--globalconfig', '--workspace', '--scope',
   '--otp', '--install-strategy', '--omit', '--include', '--loglevel', '--save-prefix', '--before', '--filter', '--dir', '--cwd',
   '--reporter', '--store-dir', '--lockfile-dir', '--virtual-store-dir', '--config', '--modules-folder', '--cache-folder',
-  '--network-timeout', '--proxy', '--https-proxy', '--mutex', '--cache-dir', '--backend', '--concurrent-scripts', '-F', '-C']);
+  '--location', '--network-timeout', '--proxy', '--https-proxy', '--mutex', '--cache-dir', '--backend', '--concurrent-scripts', '-F', '-C']);
 const PIP_VALUE_FLAGS = new Set(['-r', '--requirement', '--requirements', '-c', '--constraint', '--override', '-e', '--editable', '-i', '--index-url',
   '--extra-index-url', '--index', '--default-index', '-f', '--find-links', '-t', '--target', '--prefix', '--root', '--src', '--python', '-p',
   '--platform', '--python-version', '--implementation', '--abi', '--only-binary', '--no-binary', '--global-option', '--install-option',
@@ -326,12 +326,41 @@ function installsOf(command, depth = 0) {
  * (the last of --ignore-scripts and --no-ignore-scripts wins, as it does in npm).
  */
 const NPM_UNLOCKED_SUBCOMMANDS = new Set(['install', 'i', 'in', 'ins', 'inst', 'insta', 'instal']);
-const NPM_GLOBAL_FLAGS = new Set(['-g', '--global', '--global=true', '--location=global']);
-function npmUnlocked(args) {
+/*
+ * Whether an npm command line is a global install, as npm reads its config: -g, --global, --global=true, --location=global
+ * and the separated --location global; letters of a short group (-gD); and the environment of the command
+ * (npm_config_global=true, npm_config_location=global; npm names are case-insensitive in the environment). Flags win over
+ * the environment and the last flag wins. Other --location values (project, user) do not make it global.
+ */
+function npmIsGlobal(args, env) {
+  let global = env.global === 'true' || env.global === '1' || env.location === 'global';
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === '--') break;
+    if (a === '--global' || a === '--global=true') global = true;
+    else if (a === '--global=false' || a === '--no-global') global = false;
+    else if (a === '--location=global') global = true;
+    else if (a === '--location') { if (args[i + 1] === 'global') global = true; i++; }
+    else if (/^-[A-Za-z]+$/.test(a) && a.includes('g')) global = true;
+  }
+  return global;
+}
+
+/* npm_config_global and npm_config_location set in front of the command (VAR=x npm ..., env VAR=x npm ...). */
+function npmEnvOf(prefix) {
+  const env = {};
+  for (const w of prefix) {
+    const m = /^npm_config_(global|location)=(.*)$/i.exec(w);
+    if (m) env[m[1].toLowerCase()] = m[2].trim().toLowerCase();
+  }
+  return env;
+}
+
+function npmUnlocked(args, env = {}) {
   const none = { unlocked: false, guarded: false };
   const sub = firstPositional(args, new Set([...NPM_VALUE_FLAGS, '-w']));
   if (!sub || !NPM_UNLOCKED_SUBCOMMANDS.has(sub.word)) return none;
-  if (args.some((a) => NPM_GLOBAL_FLAGS.has(a))) return none;
+  if (npmIsGlobal(args, env)) return none;
   let guarded = false;
   for (const a of args) {
     if (a === '--ignore-scripts' || a === '--ignore-scripts=true') guarded = true;
@@ -364,7 +393,7 @@ function unlockedOf(command, depth = 0) {
       continue;
     }
     if (head === 'npm') {
-      const lock = npmUnlocked(rest);
+      const lock = npmUnlocked(rest, npmEnvOf(seg.slice(0, seg.length - words.length)));
       if (lock.unlocked) { unlocked = true; if (!lock.guarded) unguarded = true; }
     }
   }
