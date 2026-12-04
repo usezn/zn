@@ -26,7 +26,7 @@ from .shell_names import npx_name, zn_gate_name
 from .node_tools import node_available
 from .evidence import verify_evidence_ledger, get_evidence_stats, export_evidence_ledger, recovery_hint, EVIDENCE_FILE
 from .evidence_timesketch import manifest_text, sha256_file
-from .evidence_pack import PackReadError, pack_target_problem, validate_pack_options, write_evidence_pack
+from .evidence_pack import PackReadError, check_evidence_pack, pack_target_problem, validate_pack_options, write_evidence_pack
 from .win_path import normalize_win32_spelling
 
 
@@ -876,9 +876,35 @@ def _is_evidence_log(output: str, ledger: str) -> bool:
         return False
 
 
+def _run_evidence_pack_check(pack_dir: str) -> int:
+    """`evidence pack --check DIR`: re-check a finished pack (see check_evidence_pack). Exit 1 when it does not match."""
+    res = check_evidence_pack(pack_dir)
+    if not res["ok"]:
+        problems = "\n".join(f"  - {p}" for p in res["problems"])
+        print(f"zn-gate: the pack in {pack_dir} does NOT check out:\n{problems}", file=sys.stderr)
+        return 1
+    lines = [f"Pack files match manifest.json ({pack_dir})."]
+    if res["recomputed"] > 0:
+        lines.append(f"Record hashes recomputed from the pack: {res['recomputed']}.")
+    lines.extend(f"Note: {n}." for n in res["notes"])
+    lines.append(f"Records in the log when the pack was made: {'unknown' if res['log_records'] is None else res['log_records']}")
+    lines.append(f"Tip hash when the pack was made: {'(none)' if res['tip_record_hash'] is None else res['tip_record_hash']}")
+    lines.append(f"manifest.json sha256: {res['manifest_sha256']}")
+    lines.append('Compare the tip hash and the record count with "zn-gate evidence --verify" on the live log, and keep them (and the manifest sha256) somewhere else.')
+    lines.append("This check does not show that the log was not cut short or rewritten as a whole, or that the whole folder was not replaced.")
+    print("\n".join(lines))
+    return 0
+
+
 def _run_evidence_pack(args: argparse.Namespace) -> int:
     """`evidence pack --out DIR`: an evidence pack for auditors (see evidence_pack.py). Exit 2 for a
     refused request, 1 when the chain does not verify (the pack is still written) or the log cannot be read."""
+    check_dir = getattr(args, "check", None)
+    if check_dir:
+        if getattr(args, "out", None):
+            print("zn-gate: evidence pack --check DIR re-checks a finished pack and cannot be used with --out. Use one or the other.", file=sys.stderr)
+            return 2
+        return _run_evidence_pack_check(check_dir)
     options, problem = validate_pack_options(getattr(args, "since", None), getattr(args, "until", None), args.format)
     if problem is not None:
         print(problem, file=sys.stderr)
@@ -905,8 +931,12 @@ def _run_evidence_pack(args: argparse.Namespace) -> int:
         state = "was not written." if getattr(err, "pack_started", True) is False else "is incomplete: do not use it."
         print(f"zn-gate: the pack stopped. {_fs_error_text(err, out)}. {out} {state}", file=sys.stderr)
         return 1
-    print(f"Pack written to {out}: {res['records']} records in the period, {res['undated']} undated, "
-          f"chain {'VERIFIED' if res['valid'] else 'NOT VERIFIED'}.")
+    if res["valid"]:
+        tail = (f"chain intact ({res['total']} records in the log, tip {res.get('tip_record_hash') or 'none'}). "
+                "Intact means no record was changed or removed in the middle; it does not show the log was not cut short or rewritten as a whole.")
+    else:
+        tail = "chain NOT INTACT."
+    print(f"Pack written to {out}: {res['records']} records in the period, {res['undated']} undated, {tail}")
     if not res["valid"]:
         print(f"Tamper detected: {res['error']}\n{recovery_hint()}", file=sys.stderr)
         return 1
@@ -914,12 +944,19 @@ def _run_evidence_pack(args: argparse.Namespace) -> int:
 
 
 def cmd_evidence(args: argparse.Namespace) -> int:
+    if getattr(args, "check", None) and getattr(args, "pack_action", None) != "pack":
+        print("zn-gate: --check DIR works only with evidence pack: zn-gate evidence pack --check DIR.", file=sys.stderr)
+        return 2
     if getattr(args, "pack_action", None) == "pack":
         return _run_evidence_pack(args)
     if getattr(args, "verify", False):
         res = verify_evidence_ledger()
         if res.get("valid"):
-            print(f"\n{_lead(LOCK)}Cryptographic Evidence Ledger: ALL {res.get('total', 0)} RECORDS VERIFIED (IMMUTABLE)\n")
+            tip = res.get("tip_record_hash") or "(none: the log is empty)"
+            print(f"\n{_lead(LOCK)}Cryptographic Evidence Ledger: CHAIN INTACT, {res.get('total', 0)} records (no record was changed or removed in the middle)")
+            print(f"  Tip Hash : {tip}")
+            print("  Note     : This does not prove the log was not cut short or rewritten as a whole. "
+                  "Keep the record count and the tip hash somewhere else and compare them later.\n")
             return 0
         else:
             if res.get("truncated_tail"):
@@ -1255,7 +1292,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     # evidence command
     ev_parser = subparsers.add_parser("evidence", allow_abbrev=False, help="Audit cryptographic evidence ledger")
-    ev_parser.add_argument("--verify", action="store_true", help="Verify SHA-256 hash-chain integrity")
+    ev_parser.add_argument("--verify", action="store_true", help="Check the SHA-256 hash chain and print the tip hash (intact: no record changed or removed in the middle; not proof against truncation or a full rewrite)")
     ev_parser.add_argument("--export", action="store_true", help="Export audit records")
     ev_parser.add_argument("--format", type=str.lower, choices=["jsonl", "csv", "timesketch", "timesketch-csv", "ocsf"], default="jsonl",
                            help="Export format: jsonl (default), csv, timesketch (JSON Lines for Timesketch), timesketch-csv or ocsf (JSON Lines, OCSF Detection Finding)")
@@ -1267,6 +1304,7 @@ def build_parser() -> argparse.ArgumentParser:
     ev_parser.add_argument("pack_action", nargs="?", choices=["pack"],
                            help="pack: write an evidence pack for auditors into --out DIR (a new or empty folder)")
     ev_parser.add_argument("--out", help="With pack: the folder to write (must be new or empty)")
+    ev_parser.add_argument("--check", help="With pack: re-check a finished pack folder (files against manifest.json, record hashes where possible) and print its tip hash")
     ev_parser.add_argument("--since", help="With pack: first UTC day to include, YYYY-MM-DD (inclusive)")
     ev_parser.add_argument("--until", help="With pack: last UTC day to include, YYYY-MM-DD (inclusive)")
 
