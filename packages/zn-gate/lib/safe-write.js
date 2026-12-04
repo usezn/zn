@@ -121,9 +121,10 @@ function appendLineSafe(file, text, opts) {
   try {
     const st = fs.fstatSync(fd);
     if (!st.isFile()) throw fail('ENOTREG', `${file} is not a regular file, so zn-gate did not write it.`);
-    if (process.platform !== 'win32') {
-      if (st.nlink !== 1) throw fail('ELINK', `${file} has more than one name (a hard link), so zn-gate did not write it.`);
-      if (typeof process.getuid === 'function' && st.uid !== process.getuid()) throw fail('EFOREIGN', `${file} belongs to another user, so zn-gate did not write it.`);
+    // Windows has hard links too (NTFS), and fstat reports their count there as well.
+    if (st.nlink !== 1) throw fail('ELINK', `${file} has more than one name (a hard link), so zn-gate did not write it.`);
+    if (process.platform !== 'win32' && typeof process.getuid === 'function' && st.uid !== process.getuid()) {
+      throw fail('EFOREIGN', `${file} belongs to another user, so zn-gate did not write it.`);
     }
     fs.writeSync(fd, text);
   } finally {
