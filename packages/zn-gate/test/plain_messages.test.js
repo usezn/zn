@@ -219,7 +219,7 @@ test('real refusals from the vault code carry a specific next step', async (t) =
     });
     await assert.rejects(keychain.storeIdentity('not-an-identity', { backend: 'passphrase' }), (e) => {
       assert.equal(e.code, 'ZN_POLICY_DENIED');
-      assert.equal(humanError(e, {}), 'Not allowed: not an age X25519 identity. Next step: paste the full identity line, which starts with AGE-SECRET-KEY-1.');
+      assert.equal(humanError(e, {}), 'Not allowed: not an age identity. Next step: paste the full identity line, which starts with AGE-SECRET-KEY-PQ-1 or AGE-SECRET-KEY-1.');
       return true;
     });
   } finally {

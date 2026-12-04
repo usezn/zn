@@ -155,6 +155,22 @@ test('ensureLayout creates home, vault and run directories', { skip: !POSIX && '
 
 /* ---------------- store: age ---------------- */
 
+test('age: a new identity is hybrid (ML-KEM-768 with X25519)', async () => {
+  const { identity, recipient } = await store.generateIdentity();
+  assert.match(identity, /^AGE-SECRET-KEY-PQ-1[0-9A-Z]{58}$/);
+  assert.match(recipient, /^age1pq1[0-9a-z]+$/);
+});
+
+test('age: an X25519 identity from an earlier version still decrypts its files', async () => {
+  const age = await import('age-encryption');
+  const identity = await age.generateX25519Identity();
+  const recipient = await store.recipientOf(identity);
+  assert.match(recipient, /^age1[0-9a-z]+$/);
+  assert.doesNotMatch(recipient, /^age1pq1/);
+  const ct = await store.encryptTo(recipient, 'fake-value-for-tests');
+  assert.equal(await store.decryptWith(identity, ct), 'fake-value-for-tests');
+});
+
 test('age: identity round trip, and a different identity cannot decrypt', async () => {
   const a = await store.generateIdentity();
   const b = await store.generateIdentity();
@@ -419,7 +435,7 @@ test('initIdentity creates the files, 0600, and never writes the identity in cle
   const { home, r } = await newVault(t);
   const p = store.paths({ home });
   assert.equal(r.backend, 'passphrase');
-  assert.match(r.identity, /^AGE-SECRET-KEY-1/);
+  assert.match(r.identity, /^AGE-SECRET-KEY-PQ-1/);
   for (const f of [p.identityFile, p.metaFile]) {
     assert.ok(fs.existsSync(f));
     if (POSIX) assert.equal(fs.statSync(f).mode & 0o777, 0o600);
@@ -475,7 +491,7 @@ test('loadIdentity: an identity that does not match keychain.json is refused', a
 test('storeIdentity validates the identity and the passphrase', async (t) => {
   const home = tmpHome(t);
   await assert.rejects(() => keychain.storeIdentity('not-an-identity', { home, backend: 'passphrase', passphrase: PASS }),
-    (e) => e.code === 'ZN_POLICY_DENIED' && /not an age X25519 identity/.test(e.message));
+    (e) => e.code === 'ZN_POLICY_DENIED' && /not an age identity/.test(e.message));
   await assert.rejects(() => keychain.storeIdentity(undefined, { home, backend: 'passphrase', passphrase: PASS }), (e) => e.code === 'ZN_POLICY_DENIED');
   const { identity } = await store.generateIdentity();
   for (const bad of [undefined, null, 42, 'short', 'x'.repeat(keychain.MIN_PASSPHRASE - 1)]) {
@@ -487,6 +503,10 @@ test('storeIdentity validates the identity and the passphrase', async (t) => {
   const ok = 'x'.repeat(keychain.MIN_PASSPHRASE);
   assert.equal(await keychain.storeIdentity(identity, { home, backend: 'passphrase', passphrase: ok, workFactor: WF }), 'passphrase');
   assert.ok(fs.existsSync(store.paths({ home }).identityFile));
+  // An X25519 identity from a vault made by an earlier version is still accepted.
+  const age = await import('age-encryption');
+  const classic = await age.generateX25519Identity();
+  assert.equal(await keychain.storeIdentity(classic, { home, backend: 'passphrase', passphrase: PASS, workFactor: WF }), 'passphrase');
 });
 
 test('deleteIdentity removes the passphrase files and is safe to repeat', async (t) => {
