@@ -241,6 +241,37 @@ test('daemon: a transient read error at startup keeps the vault locked until the
   assert.strictEqual((await c.auditVerify()).ok, true);
 });
 
+test('daemon: a start refused for a transient read error writes nothing and keeps no secret in memory', async (t) => {
+  process.env.ZN_HOME = tempDir(t, 'znvt-');
+  const created = await keychain.initIdentity({ passphrase: 'correct horse battery staple', workFactor: 10 });
+  const identity = created.identity || created;
+  const opts = { identity, ttlMs: 60000, idleMs: 60000, confirm: async () => true };
+  const first = await daemon.serve(opts);
+  const c1 = clientMod.createClient({});
+  await c1.setSecret('K1', 'value-' + crypto.randomBytes(8).toString('hex'), { mode: 'env' });
+  c1.close();
+  await first.close();
+  const file = store.paths().auditFile;
+  const secretsFile = store.paths().secretsFile;
+  const logBefore = fs.readFileSync(file);
+  const vaultBefore = fs.readFileSync(secretsFile);
+
+  let closed = null;
+  const refused = Object.assign({}, opts, {
+    _afterShutdown: ({ state, sessionKey }) => { closed = { secrets: state.secrets, identity: state.identity, projects: state.projects.size, keyZero: sessionKey.every((b) => b === 0) }; },
+  });
+  await withOpenError(file, 'EIO', async () => {
+    await assert.rejects(daemon.serve(refused), /stays locked/);
+  });
+  assert.ok(closed, 'the refused start shut the daemon down');
+  assert.strictEqual(closed.secrets, null, 'no decrypted secret stays in the closed daemon');
+  assert.strictEqual(closed.identity, null);
+  assert.strictEqual(closed.projects, 0);
+  assert.strictEqual(closed.keyZero, true, 'the session key is wiped');
+  assert.ok(fs.readFileSync(secretsFile).equals(vaultBefore), 'secrets.age is not rewritten');
+  assert.ok(fs.readFileSync(file).equals(logBefore), 'the audit log is unchanged');
+});
+
 test('daemon: a garbage last line still stores the tamper mark', async (t) => {
   const { c, file } = await start(t);
   fs.appendFileSync(file, '{"not json\n');

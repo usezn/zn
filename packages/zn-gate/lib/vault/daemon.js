@@ -398,6 +398,11 @@ function readRefusal(message) {
   return err;
 }
 
+/* A refusal caused by a transient read error of the log (not a tamper finding). */
+function isTransientRefusal(err) {
+  return !!err && (err.readError === true || audit.isReadError(err));
+}
+
 function codeSuffix(err) {
   return err && typeof err.code === 'string' && /^E[A-Z]+$/.test(err.code) ? ' (' + err.code + ')' : '';
 }
@@ -1202,20 +1207,26 @@ async function serve(opts) {
     if (teamTimer) clearInterval(teamTimer);
     if (teamFirst) clearTimeout(teamFirst);
     if (idleTimer) clearTimeout(idleTimer);
+    // noRecord: a start refused because the log could not be read (its head was never checked).
+    const noRecord = Boolean(shutOpts && shutOpts.noRecord);
     try {
       await state.serial(async () => {
-        // noRecord: the log could not be read at startup, so its head was never checked: write nothing.
-        if (state.secrets && !(shutOpts && shutOpts.noRecord)) {
+        if (state.secrets) {
           try {
-            appendChecked(state, { mode: reason === 'lock' ? 'lock' : 'expire', decision: 'allow', reason }, {});
+            // Nothing is appended past a head that was not checked.
+            if (!noRecord) appendChecked(state, { mode: reason === 'lock' ? 'lock' : 'expire', decision: 'allow', reason }, {});
           } finally {
-            await state.saveSecrets();
+            // A refused start changed nothing that must be kept: secrets.age is left as it was loaded
+            // (the audit checkpoint and any tail adoption are worked out again from the log at the next start).
+            if (!noRecord) await state.saveSecrets();
           }
         }
       });
     } catch (err) { /* best effort */ }
+    // Always, noRecord included: no decrypted secret or session key stays in a closed daemon.
     state.drop();
     sessionKey.fill(0);
+    if (typeof o._afterShutdown === 'function') o._afterShutdown({ state, sessionKey }); // test seam
     for (const s of sockets) s.destroy();
     try { fs.unlinkSync(ep.keyFile); } catch (err) { /* ignore */ }
     await new Promise((resolve) => server.close(() => resolve()));
@@ -1349,11 +1360,12 @@ async function serve(opts) {
     } catch (err) {
       unlockFailure = err;
     } finally {
-      await state.saveSecrets();
+      // A start refused for a transient read error writes nothing, secrets.age included (see shutdown).
+      if (!isTransientRefusal(unlockFailure)) await state.saveSecrets();
     }
   });
   if (unlockFailure) {
-    if (unlockFailure.readError || audit.isReadError(unlockFailure)) {
+    if (isTransientRefusal(unlockFailure)) {
       // A transient read error: no tamper mark, nothing written; the next start tries again.
       await shutdown('error', { noRecord: true });
       const msg = unlockFailure.readError ? unlockFailure.message : readErrorText(unlockFailure);
