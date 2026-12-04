@@ -32,7 +32,7 @@ const { znCommand, cliName } = require('../zn-command');
 // command wrapping). Bump it when a rule changes; see CONTRIBUTING.md.
 const shellVars = require('../shell-vars');
 const { normalizeWin32Spelling } = require('../win-path');
-const POLICY_RULES_VERSION = '2026-12-04.3';
+const POLICY_RULES_VERSION = '2026-12-04.4';
 
 /* ------------------------------ paths ------------------------------ */
 
@@ -461,7 +461,8 @@ function protectedElsewhere(text, opts) {
 
 /* A relative name that, after a cd in the same command, is a credential file (cd ~/.aws && cat credentials, cd ~/.ssh && cat id_r*).
    Each folder the cd may lead to is tried; a cd zn cannot follow (cd $DIR, cd -) may lead to any credential folder of the home
-   folder, so the name is tried there too. Returns { cls, viaUnknown } (the credential class, and whether only the cd zn cannot follow led to it) or null. */
+   folder, so the name is tried there too. Returns { cls, viaUnknown, deny } (the credential class, whether only the cd zn cannot follow led to it,
+   and for a key file the refusal worked out at the folder the cd leads to) or null. */
 // What a relative name read after a cd may be: a credential file, the zn state folder or a private key file (a .env file has its own check).
 const CD_READ_KINDS = new Set(['credential', 'zn_state', 'keyfile']);
 // The files zn keeps in its own folder, as named when a cd zn cannot follow may lead there.
@@ -476,8 +477,17 @@ function credentialAfterCd(text, opts) {
   const places = bases.dirs.filter((b) => b !== cwd);
   // A folder zn followed is judged first: a match there does not depend on the cd zn cannot follow.
   for (const b of places) {
-    const c = classifyPath(path.join(b, text), opts);
-    if (c && CD_READ_KINDS.has(c.kind)) return { cls: c, viaUnknown: false };
+    const p = path.join(b, text);
+    const c = classifyPath(p, opts);
+    if (!c || !CD_READ_KINDS.has(c.kind)) continue;
+    // A key file is judged by what it holds in the folder the cd leads to (not in the folder the command starts in): a private key
+    // there is refused with that reason, and a certificate or public key there lets the next folder be tried.
+    if (c.kind === 'keyfile') {
+      const deny = keyFileDenial(p, c, opts);
+      if (deny) return { cls: c, viaUnknown: false, deny };
+      continue;
+    }
+    return { cls: c, viaUnknown: false };
   }
   // A cd zn cannot follow (cd $DIR, cd "$(dirname ...)") may lead into any credential folder of the home folder or the folder of a
   // file a credential environment variable names, so the name is judged there too, a bare config or config.json included.
@@ -3550,9 +3560,10 @@ function bashDenialText(cmd, opts = {}) {
             'to the model. Give the absolute path of the file, for example `cat /absolute/path/to/config`, or use a cd that zn can follow, ' +
             'for example `cd app && cat config`.';
         }
-        const d = denialOf(cc, text, opts);
+        const d = found.deny || denialOf(cc, text, opts);
         if (/[*?[]/.test(text)) { globDeny = globDeny || d; continue; }
-        return d;
+        // Nothing to refuse for this name: the words after it are still checked.
+        if (d) return d;
       }
     }
     if (!c) {

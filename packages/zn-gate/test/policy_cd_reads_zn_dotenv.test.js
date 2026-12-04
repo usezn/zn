@@ -62,6 +62,24 @@ test('a .env or key file read after a cd is judged like the same read without a 
   }
 });
 
+test('a link to a key file read after a cd is judged by the file it points to, and the words after it are still checked', (t) => {
+  if (REAL_WIN) { t.skip('symbolic links need extra rights on Windows'); return; }
+  const { home, opts } = layout(t);
+  const keys = path.join(home, 'keys');
+  fs.writeFileSync(path.join(keys, 'public.pem'), '-----BEGIN ' + 'CERTIFICATE-----\nZmFrZQ==\n-----END ' + 'CERTIFICATE-----\n');
+  fs.symlinkSync(path.join(keys, 'server.pem'), path.join(keys, 'privlink'));
+  fs.symlinkSync(path.join(keys, 'public.pem'), path.join(keys, 'publink'));
+  fs.mkdirSync(path.join(home, '.aws'), { recursive: true });
+  fs.writeFileSync(path.join(home, '.aws', 'credentials'), '[default]\naws_access_key_id = AKIAEXAMPLEFAKEKEY00\n');
+  for (const cmd of ['cd ~/keys && cat privlink', 'cd ~/keys && cat publink && cat ~/.aws/credentials',
+    'cd ~/keys && cat privlink && cat ~/.aws/credentials', 'cd ~/keys; cat publink; cat ~/.aws/credentials']) {
+    assert.ok(policy.bashDenial(cmd, opts), cmd);
+  }
+  for (const cmd of ['cd ~/keys && cat publink', 'cd ~/keys && cat publink && cat README.md']) {
+    assert.equal(policy.bashDenial(cmd, opts), null, cmd);
+  }
+});
+
 test('the zn state folder read after a cd on win32', () => {
   asWindows(() => {
     // The Node test host is not Windows, so the layout is posix-style while the platform flag says win32; on a real Windows host the
