@@ -106,3 +106,29 @@ test('braceWords lists the words in the shell order, with repeats', () => {
   assert.equal(braceWords('x{,}{,}{,}{,}{,}{,}{,}'), null);
   assert.equal(braceWords('{a,b}', 1), null);
 });
+
+// A brace word the shell runs as more words than can be listed is not read only as written: when the command may run a
+// program these rules read it is refused, unless a rule names it first. A plain program stays allowed.
+test('a brace word with too many words to list is refused when it may run a program these rules read', () => {
+  const r7 = '{,}'.repeat(7);
+  const r8 = '{,}'.repeat(8);
+  for (const [cmd, rule] of [
+    ['{rm,-rf,/}' + '{,}'.repeat(5), 'rm_root_home'],
+    ['{rm,-rf,~}' + '{,}'.repeat(5), 'rm_root_home'],
+    ['rm' + r7 + ' -rf /', 'rm_root_home'],
+    ['rm -rf /' + r7, 'rm_root_home'],
+    ['{rm,-rf,/}' + r7, 'rm_root_home'],
+    ['rm' + r8 + ' -rf /', 'too_many_commands'],
+    ['rm -rf /' + r8, 'too_many_commands'],
+    ['rm -rf ~' + r8, 'too_many_commands'],
+    ['sudo' + r8 + ' rm -rf /', 'too_many_commands'],
+    ['env' + r8 + ' rm -rf /', 'too_many_commands'],
+  ]) {
+    const res = checkCommand(cmd);
+    assert.equal(res.verdict, 'block', cmd);
+    assert.equal(res.rule, 'destructive:' + rule, cmd);
+  }
+  for (const cmd of ['echo' + r8 + ' hi', 'touch {a,b}' + r8, 'printf %s x' + r8, 'seq 1 x' + r8, '{echo,hi}' + r8, 'ls x' + r8]) {
+    assert.equal(checkCommand(cmd).verdict, 'allow', cmd);
+  }
+});

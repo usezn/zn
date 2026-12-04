@@ -4,3 +4,6 @@
   instead of being allowed, and `rm{,} -rf /` and `env{,} rm -rf /` are blocked like `rm -rf /` (Node and Python).
   `{env,bash} -c "..."` has its code checked like `bash -c "..."`. Plain programs written with a brace list
   (`echo{,} hi`, `ls{,}`) are unchanged.
+- A brace word the shell runs as more words than can be listed (for example a program or a target repeated with eight
+  `{,}` lists) is now refused when the command may run a program these rules read, instead of being read only as
+  written. Plain programs such as `echo`, `touch`, `printf` and `ls` are unchanged (Node and Python).

@@ -32,7 +32,7 @@ from typing import Any, Dict, FrozenSet, List, NamedTuple, Optional, Pattern, Tu
 from .rules import Assessment
 from .win_path import drop_streams_and_dots, normalize_win32_spelling
 
-COMMAND_RULES_VERSION = "2026-12-04.5"
+COMMAND_RULES_VERSION = "2026-12-04.7"
 
 _REASONS = {
     "rm_root_home": "it deletes the home folder, the filesystem root or a system folder, recursively",
@@ -1619,21 +1619,29 @@ def _analyze_line(command: str) -> Optional[str]:
         _BRACE.shell = None
 
 
+# _flat_brace_words() when the words the shell makes of a command are too many to list.
+_BRACE_OVER: List[str] = []
+
+
 def _flat_brace_words(words: List[str]) -> Optional[List[str]]:
     """The words of a command as the shell runs it: every brace list put in place as separate words, in the shell's order
     and with repeats ({curl,-o,F,URL} is curl -o F URL, rm{,} -rf / is rm rm -rf /, env{,} rm is env env rm). None when it
-    has none, when that changes nothing, or when there are too many."""
+    has none or when that changes nothing; _BRACE_OVER when a word holds a brace list and there are too many."""
     if not any("{" in w for w in words):
         return None
     flat: List[str] = []
+    listed = False  # some word holds a brace list (a plain "{" keyword does not)
     for w in words:
         lst = _shell_brace_words(w)
         if lst is None:
-            return None
-        flat.extend(lst)
-        if len(flat) > _MAX_BRACE_WORDS:
-            return None
-    return flat if flat != list(words) else None
+            return _BRACE_OVER
+        if lst != [w]:
+            listed = True
+        if len(flat) <= _MAX_BRACE_WORDS:
+            flat.extend(lst)
+    if not listed:
+        return None
+    return _BRACE_OVER if len(flat) > _MAX_BRACE_WORDS else flat
 
 
 def _shell_brace_words(w: str) -> Optional[List[str]]:
@@ -2402,7 +2410,16 @@ def _check_segments(
         if var_scope.overflow:
             return _OVERFLOW
         # A brace list in a word is also read the way the shell expands it: each alternative a word of its own ({curl,-o,F,URL}).
-        flats = [f for f in (_flat_brace_words(w) for w in readings) if f is not None]
+        # When there are too many words to list, a command that may run a program these rules read is refused (unless a rule
+        # names it first), not read only as written.
+        unlisted = False
+        flats = []
+        for w in readings:
+            f = _flat_brace_words(w)
+            if f is _BRACE_OVER:
+                unlisted = unlisted or _brace_words_read(w)
+            elif f is not None:
+                flats.append(f)
         if flats:
             readings = list(readings) + flats
         if sep == "(" and len(groups) < _MAX_SEGMENTS:
@@ -2411,6 +2428,8 @@ def _check_segments(
             hit = _check_simple(w1, depth, known, rc)
             if hit:
                 return hit
+        if unlisted:
+            return _OVERFLOW
         # A command substitution in backticks starts in the folder the line has reached, like $( ) and sh -c. While the folder
         # is still the one the line started in, the whole-line reading in _analyze() has already covered it.
         if raws and raws[idx] and known is not cwd0 and depth < _MAX_DEPTH:

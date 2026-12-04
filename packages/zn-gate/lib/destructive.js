@@ -28,7 +28,7 @@
  * so quotes and escapes read the same as in the rest of the policy.
  */
 
-const COMMAND_RULES_VERSION = '2026-12-04.5';
+const COMMAND_RULES_VERSION = '2026-12-04.7';
 
 const REASONS = {
   rm_root_home: 'it deletes the home folder, the filesystem root or a system folder, recursively',
@@ -810,6 +810,8 @@ const BRACE_BUDGET = Symbol('brace-budget');
 let BRACE_WORK = 0;
 let BRACE_SEEN = new Map();
 let SHELL_SEEN = new Map();
+// flatBraceWords() when the words the shell makes of a command are too many to list.
+const BRACE_OVER = Symbol('brace-over');
 
 /* Whether some word of the command, in any of its brace alternatives, is a program these rules read (the head word may itself be a brace list). */
 function braceWordsRead(words) {
@@ -837,17 +839,19 @@ function braceAltsWide(w) {
 /* A command with brace lists in its head or its targets is read once for every word list the shell expands it to, as well as written. */
 /* The words of a command as the shell runs it: every brace list put in place as separate words, in the shell's order and
    with repeats ({curl,-o,F,URL} is curl -o F URL, rm{,} -rf / is rm rm -rf /, env{,} rm is env env rm). null when it has
-   none, when that changes nothing, or when there are too many. */
+   none or when that changes nothing; BRACE_OVER when a word holds a brace list and there are too many. */
 function flatBraceWords(words) {
   if (!words.some((w) => w.includes('{'))) return null;
   const flat = [];
+  let listed = false; // some word holds a brace list (a plain "{" keyword does not)
   for (const w of words) {
     const list = shellBraceWords(w);
-    if (list === null) return null;
-    for (const x of list) flat.push(x);
-    if (flat.length > MAX_BRACE_WORDS) return null;
+    if (list === null) return BRACE_OVER;
+    if (list.length !== 1 || list[0] !== w) listed = true;
+    if (flat.length <= MAX_BRACE_WORDS) for (const x of list) flat.push(x);
   }
-  return flat.length !== words.length || flat.some((x, i) => x !== words[i]) ? flat : null;
+  if (!listed) return null;
+  return flat.length > MAX_BRACE_WORDS ? BRACE_OVER : flat;
 }
 
 /* The words the shell makes of one word (an empty one is dropped), listed once per line and counted in the line's budget. */
@@ -1430,14 +1434,19 @@ function checkSegments(segs, depth, cwd0 = null, rc = 0) {
     if (seg.sep === '(' && groups.length < MAX_SEGMENTS) groups.push(known);
     const segs1 = readings.map((words) => (words === seg.words ? seg : { ...seg, words }));
     // A brace list in a word is also read the way the shell expands it: each alternative a word of its own ({curl,-o,F,URL}).
+    // When there are too many words to list, a command that may run a program these rules read is refused (unless a rule
+    // names it first), not read only as written.
+    let unlisted = false;
     for (const words of readings) {
       const flat = flatBraceWords(words);
-      if (flat !== null) segs1.push({ ...seg, words: flat });
+      if (flat === BRACE_OVER) unlisted = unlisted || braceWordsRead(words);
+      else if (flat !== null) segs1.push({ ...seg, words: flat });
     }
     for (const s1 of segs1) {
       const hit = checkSimple(s1.words, depth, known, rc);
       if (hit) return hit;
     }
+    if (unlisted && (ENABLED === null || ENABLED.size > 0)) return OVERFLOW;
     seg = segs1[0];
     // A command substitution in backticks starts in the folder the line has reached, like $( ) and sh -c. While the folder is
     // still the one the line started in, the whole-line reading in analyze() has already covered it.

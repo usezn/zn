@@ -177,3 +177,34 @@ def test_brace_words_lists_the_words_in_the_shell_order_with_repeats():
     assert _brace_words('{a}{b,c}') == ['{a}b', '{a}c']
     assert _brace_words('x{,}{,}{,}{,}{,}{,}{,}') is None
     assert _brace_words('{a,b}', 1) is None
+
+
+# A brace word the shell runs as more words than can be listed is not read only as written: when the command may run a
+# program these rules read it is refused, unless a rule names it first. A plain program stays allowed.
+_R7 = '{,}' * 7
+_R8 = '{,}' * 8
+TOO_MANY_WORDS = [
+    ('{rm,-rf,/}' + '{,}' * 5, 'rm_root_home'),
+    ('{rm,-rf,~}' + '{,}' * 5, 'rm_root_home'),
+    ('rm' + _R7 + ' -rf /', 'rm_root_home'),
+    ('rm -rf /' + _R7, 'rm_root_home'),
+    ('{rm,-rf,/}' + _R7, 'rm_root_home'),
+    ('rm' + _R8 + ' -rf /', 'too_many_commands'),
+    ('rm -rf /' + _R8, 'too_many_commands'),
+    ('rm -rf ~' + _R8, 'too_many_commands'),
+    ('sudo' + _R8 + ' rm -rf /', 'too_many_commands'),
+    ('env' + _R8 + ' rm -rf /', 'too_many_commands'),
+]
+
+
+@pytest.mark.parametrize("cmd,rule", TOO_MANY_WORDS)
+def test_brace_word_with_too_many_words_is_refused_when_it_may_run_a_rule_program(cmd, rule):
+    res = check_command(cmd)
+    assert res.verdict == "block", cmd
+    assert res.rule == "destructive:" + rule, cmd
+
+
+@pytest.mark.parametrize("cmd", ['echo' + _R8 + ' hi', 'touch {a,b}' + _R8, 'printf %s x' + _R8, 'seq 1 x' + _R8,
+                                 '{echo,hi}' + _R8, 'ls x' + _R8])
+def test_brace_word_with_too_many_words_of_a_plain_program_stays_allowed(cmd):
+    assert check_command(cmd).verdict == "allow", cmd
