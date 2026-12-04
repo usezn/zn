@@ -276,12 +276,30 @@ test('secrets_request: a link or a hard link at requests.jsonl is refused, the v
   fs.symlinkSync(victim, log);
   let data = await request(home);
   intact(victim);
-  assert.match(data.message, /not written to the request log: .*is a link/);
+  assert.match(data.message, /could not be written to the request log\./);
   fs.unlinkSync(log);
   fs.linkSync(victim, log);
   data = await request(home);
   intact(victim);
-  assert.match(data.message, /more than one name/);
+  assert.match(data.message, /could not be written to the request log\./);
+});
+
+test('secrets_request: the answer to the agent never names a local path when the request log is refused', posix, async (t) => {
+  const { base, victim } = setup(t);
+  const home = path.join(base, 'h');
+  fs.mkdirSync(path.join(home, '.zn'), { recursive: true });
+  const log = path.join(home, '.zn', 'requests.jsonl');
+  const plant = [() => fs.symlinkSync(victim, log), () => fs.linkSync(victim, log), () => mkfifo(log)];
+  for (const make of plant) {
+    try { fs.unlinkSync(log); } catch (_) { /* first round */ }
+    if (make() === false) continue;
+    const data = await request(home);
+    const text = JSON.stringify(data);
+    assert.match(data.message, /could not be written to the request log\./);
+    for (const p of [home, base, log, require('os').homedir()]) assert.ok(!text.includes(p), 'the answer names ' + p);
+    assert.doesNotMatch(text, /requests\.jsonl/);
+  }
+  intact(victim);
 });
 
 test('secrets_request: a pipe at requests.jsonl does not block, and the normal path still logs', posix, async (t) => {
@@ -290,10 +308,10 @@ test('secrets_request: a pipe at requests.jsonl does not block, and the normal p
   const log = path.join(home, '.zn', 'requests.jsonl');
   if (!mkfifo(log)) return t.skip('mkfifo not available');
   const data = await request(home);
-  assert.match(data.message, /not a regular file/);
+  assert.match(data.message, /could not be written to the request log\./);
   fs.unlinkSync(log);
   const ok = await request(home);
-  assert.doesNotMatch(ok.message, /not written/);
+  assert.doesNotMatch(ok.message, /could not be written/);
   assert.match(fs.readFileSync(log, 'utf8'), /STRIPE_API_KEY/);
   assert.equal(fs.statSync(log).mode & 0o777, 0o600);
 });
