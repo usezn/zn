@@ -1113,6 +1113,19 @@ def _check_rule_ids(text: str) -> str:
         return "unknown"
 
 
+PYTHON_ONLY_DOCS_URL = "https://github.com/usezn/zn/blob/main/docs/examples/python-only-first-run.md"
+
+
+def _check_agent_hint_without_node() -> str:
+    """The closing line of `check` when Node.js is missing: the agent hook check needs Node.js."""
+    return (
+        "This covers the Python guard only. The full agent hook check (Claude Code, Codex, Cursor...) "
+        "needs Node.js 18 or later (npx). Install it from https://nodejs.org, then run "
+        f"{npx_name()} -y zn-gate check\n"
+        f"Python-only setup and what each command needs: {PYTHON_ONLY_DOCS_URL}"
+    )
+
+
 def cmd_check(args: argparse.Namespace) -> int:
     """Run the Python guard on a fake secret and on a benign text, in a temp folder."""
     import tempfile
@@ -1163,7 +1176,10 @@ def cmd_check(args: argparse.Namespace) -> int:
         print(f"{_lead(ALERT)}FAIL  the check could not run: {type(exc).__name__}")
     if ok:
         print("OK: the Python guard works. Nothing was sent and nothing was written outside a temporary folder.")
-        print(f"This covers the Python guard only. For agent hooks (Claude Code, Codex, Cursor...) run: {npx_name()} -y zn-gate check")
+        if node_available():
+            print(f"This covers the Python guard only. For agent hooks (Claude Code, Codex, Cursor...) run: {npx_name()} -y zn-gate check")
+        else:
+            print(_check_agent_hint_without_node())
         return 0
     print("NOT OK: the Python guard did not behave as expected.")
     return 1
