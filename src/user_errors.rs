@@ -169,18 +169,81 @@ pub fn unknown_security_setting(file: &str, setting: &str, suggestion: Option<&s
     )
 }
 
+/// Longest rejected value that is quoted back to the user.
+const MAX_SHOWN_VALUE_CHARS: usize = 12;
+
+/// A rejected setting value as it may be shown. A short plain value (a
+/// mistyped port, "maybe") is quoted, so the user sees the typo. Anything
+/// longer, or with characters a key or a URL would have, is described by its
+/// length only: it may be a key pasted into the wrong variable.
+pub fn shown_value(value: &str) -> String {
+    let v = value.trim();
+    let plain = v.chars().count() <= MAX_SHOWN_VALUE_CHARS
+        && v.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+        && crate::scrubber::Scrubber::redact_for_log_line(v) == v;
+    if plain {
+        format!("\"{v}\"")
+    } else {
+        format!(
+            "a value of {} characters (not shown, in case it is a secret)",
+            v.chars().count()
+        )
+    }
+}
+
 /// A yes/no environment setting holds something else: zn stops instead of guessing.
 pub fn invalid_bool_env(var: &str, value: &str) -> String {
     format!(
-        "{var}=\"{value}\" is not a valid on/off value, so zn did not start: a mistyped value could silently leave a security setting off. Use one of 1, 0, true, false, yes, no, on or off (any capitalisation), or leave {var} unset or empty to keep the default."
+        "{var} is set to {}, which is not a valid on/off value, so zn did not start: a mistyped value could silently leave a security setting off. Use one of 1, 0, true, false, yes, no, on or off (any capitalisation), or leave {var} unset or empty to keep the default.",
+        shown_value(value)
     )
 }
 
 /// `ZN_PORT` is not a port number, so the port from the settings is kept.
 pub fn invalid_port_env(value: &str, fallback: u16) -> String {
     format!(
-        "ZN_PORT=\"{value}\" is not a valid port number (0-65535), so it was ignored. zn uses port {fallback} instead."
+        "ZN_PORT is set to {}, which is not a valid port number (0-65535), so it was ignored. zn uses port {fallback} instead.",
+        shown_value(value)
     )
+}
+
+/// The OTLP exporter could not be set up. Any configured endpoint that the
+/// reason quotes is shown as scheme and host only: an endpoint can carry a
+/// user and password or a token in its query.
+pub fn otlp_exporter_problem(reason: &str, endpoints: &[String]) -> String {
+    let mut endpoints: Vec<&String> = endpoints.iter().filter(|e| !e.is_empty()).collect();
+    // Longest first, so a full URL is replaced before the base it starts with.
+    endpoints.sort_by_key(|e| std::cmp::Reverse(e.len()));
+    let mut reason = reason.to_string();
+    for endpoint in endpoints {
+        reason = reason.replace(endpoint.as_str(), &crate::webhooks::redact_url(endpoint));
+    }
+    format!(
+        "Failed to initialize the OTLP exporter: {}. Check ZN_OTLP_ENDPOINT (or OTEL_EXPORTER_OTLP_ENDPOINT): it must be a URL such as http://127.0.0.1:4318.",
+        crate::scrubber::Scrubber::redact_for_log_line(&reason)
+    )
+}
+
+/// Longest program name that is quoted back in an MCP server message.
+const MAX_SHOWN_PROGRAM_CHARS: usize = 80;
+
+/// The program an MCP `command` names, for messages: the first word that is
+/// not a `NAME=value` assignment. The rest of the command line is never
+/// shown, because it can hold a token (`bash -c 'curl -H ...'`,
+/// `AWS_ACCESS_KEY_ID=... npx`). The second value says whether anything was
+/// left out.
+fn shown_program(command: &str) -> (String, bool) {
+    let words: Vec<&str> = command.split_whitespace().collect();
+    let program = words.iter().find(|w| !w.contains('=')).copied();
+    let more = words.len() > 1;
+    let program = match program {
+        Some(p) if p.chars().count() <= MAX_SHOWN_PROGRAM_CHARS => {
+            crate::scrubber::Scrubber::redact_for_log_line(p)
+        }
+        _ => return ("(not shown)".to_string(), !words.is_empty()),
+    };
+    (program, more)
 }
 
 /// An upstream MCP server whose command is not on the allowed list.
@@ -193,10 +256,18 @@ pub fn mcp_command_not_allowed(
     let place = file
         .map(|f| format!(" in {f}"))
         .unwrap_or_else(|| " in your MCP servers file".to_string());
-    format!(
-        "MCP server \"{server}\" was skipped: \"{command}\" is not an allowed command. zn only starts: {}. Point the server at one of those{place} (for example \"command\": \"npx\").",
-        allowed.join(", ")
-    )
+    let server = crate::scrubber::Scrubber::redact_for_log_line(server);
+    let (program, more) = shown_program(command);
+    let allowed = allowed.join(", ");
+    if more {
+        format!(
+            "MCP server \"{server}\" was skipped: its \"command\" is a whole command line (program \"{program}\"), not one of the programs zn starts: {allowed}. Put the program alone in \"command\"{place}, its arguments in \"args\" and its environment variables in \"env\". The rest of the command line is not shown here, in case it holds a secret."
+        )
+    } else {
+        format!(
+            "MCP server \"{server}\" was skipped: \"{program}\" is not an allowed command. zn only starts: {allowed}. Point the server at one of those{place} (for example \"command\": \"npx\")."
+        )
+    }
 }
 
 /// An upstream MCP server with neither a command nor a URL.
@@ -334,6 +405,79 @@ mod tests {
         assert!(u.contains("\"server.prot\" was ignored") && u.contains("\"server.port\""));
         let p = invalid_port_env("abc", 9090);
         assert!(p.contains("\"abc\"") && p.contains("9090"));
+    }
+
+    // Split so the source holds no token-shaped literal.
+    const FAKE_GITHUB: &str = concat!("gh", "p_FAKE0000000000000041abcdefghijklmnop");
+    const FAKE_AWS: &str = concat!("AK", "IAFAKEKEY0000042AB");
+
+    #[test]
+    fn rejected_env_values_quote_short_typos_and_hide_keys() {
+        // A short typo is shown, so the user can see it.
+        assert!(invalid_port_env("80a", 8080).contains("\"80a\""));
+        let b = invalid_bool_env("ZN_AUDIT_STORE_PAYLOADS", "maybe");
+        assert!(
+            b.contains("\"maybe\"") && b.contains("ZN_AUDIT_STORE_PAYLOADS"),
+            "{b}"
+        );
+        // A key pasted into the wrong variable is not, whatever its shape.
+        for secret in [FAKE_GITHUB, FAKE_AWS, "123456789012345678", "a/b+c=d"] {
+            let p = invalid_port_env(secret, 8080);
+            assert!(!p.contains(secret), "{p}");
+            assert!(
+                p.contains("ZN_PORT") && p.contains("not a valid port number"),
+                "{p}"
+            );
+            assert!(p.contains(&format!("{} characters", secret.len())), "{p}");
+            let b = invalid_bool_env("ZN_NEURAL_BLOCKING", secret);
+            assert!(!b.contains(secret), "{b}");
+            assert!(
+                b.contains("ZN_NEURAL_BLOCKING") && b.contains("on/off"),
+                "{b}"
+            );
+        }
+    }
+
+    #[test]
+    fn otlp_problem_never_shows_endpoint_credentials() {
+        let base = format!("://u:{FAKE_GITHUB}@/p?k={FAKE_AWS}");
+        let full = format!("{base}/v1/traces");
+        let reason = format!("invalid endpoint '{full}'");
+        let msg = otlp_exporter_problem(&reason, &[full.clone(), base.clone()]);
+        assert!(
+            !msg.contains(FAKE_GITHUB) && !msg.contains(FAKE_AWS),
+            "{msg}"
+        );
+        assert!(!msg.contains("u:"), "{msg}");
+        assert!(
+            msg.contains("invalid endpoint") && msg.contains("ZN_OTLP_ENDPOINT"),
+            "{msg}"
+        );
+
+        let good = format!("https://u:{FAKE_GITHUB}@127.0.0.1:4318/v1/traces?token=FAKE");
+        let msg = otlp_exporter_problem(&format!("bad '{good}'"), std::slice::from_ref(&good));
+        assert!(
+            !msg.contains(FAKE_GITHUB) && !msg.contains("token=FAKE"),
+            "{msg}"
+        );
+        assert!(msg.contains("127.0.0.1:4318"), "{msg}");
+    }
+
+    #[test]
+    fn mcp_command_message_shows_only_the_program() {
+        for command in [
+            format!("bash -c 'curl -H Authorization:Bearer {FAKE_GITHUB} https://example.com'"),
+            format!("AWS_ACCESS_KEY_ID={FAKE_AWS} npx"),
+        ] {
+            let m = mcp_command_not_allowed("demo", &command, &["node", "npx"], None);
+            assert!(!m.contains(FAKE_GITHUB) && !m.contains(FAKE_AWS), "{m}");
+            assert!(m.contains("\"demo\"") && m.contains("node, npx"), "{m}");
+            assert!(m.contains("\"args\"") && m.contains("\"env\""), "{m}");
+        }
+        let m = mcp_command_not_allowed("demo", "bash -c 'x'", &["npx"], None);
+        assert!(m.contains("\"bash\""), "{m}");
+        let m = mcp_command_not_allowed(&format!("srv-{FAKE_GITHUB}"), "bash", &["npx"], None);
+        assert!(!m.contains(FAKE_GITHUB) && !m.contains("\"args\""), "{m}");
     }
 
     #[test]

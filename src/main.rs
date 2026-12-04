@@ -12,7 +12,7 @@ use axum::{
 };
 use chrono::Utc;
 use clap::Parser;
-use cliclack::{intro, log, note};
+// Status lines go through the log redactor (zn::console), never straight to cliclack.
 use futures::stream::Stream;
 use opentelemetry::{trace::TracerProvider as _, KeyValue};
 use opentelemetry_otlp::WithExportConfig;
@@ -26,6 +26,7 @@ use tower_governor::GovernorLayer;
 use tower_http::cors::{AllowOrigin, CorsLayer};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, Registry};
 use uuid::Uuid;
+use zn::console::{intro, log, note};
 
 use zn::ai::ModelBackend as _;
 use zn::audit::exporter::SiemExporter;
@@ -224,7 +225,20 @@ struct AppState {
 }
 
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn main() -> std::process::ExitCode {
+    // The error that ends the program is printed here, redacted, instead of by
+    // the runtime: an error can quote a value from the settings or the
+    // environment, and the runtime writes it to stderr as it is.
+    match run().await {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("{}", zn::console::fatal_error_text(&e));
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+async fn run() -> Result<()> {
     zn::tls::install_default_crypto_provider();
     let args = Args::parse();
 
@@ -879,7 +893,7 @@ async fn build_pipeline() -> Result<AnalyzerPipeline> {
     // Load configuration (defaults + env vars)
     let (config, config_notices) = ZnConfig::load_with_notices(None)?;
     for notice in &config_notices {
-        eprintln!("Warning: {notice}");
+        eprintln!("Warning: {}", zn::console::user_text(notice));
     }
     build_pipeline_from(config).await
 }
@@ -901,8 +915,11 @@ async fn build_pipeline_from(config: ZnConfig) -> Result<AnalyzerPipeline> {
     // that cannot load its policies is not run quietly in one command and refused in another.
     if let Some(e) = load_policies_or_refuse(&engine, policy_dir)? {
         eprintln!(
-            "Warning: Failed to load policies from {}: {}",
-            policy_dir, e
+            "{}",
+            zn::console::user_text(format!(
+                "Warning: Failed to load policies from {}: {}",
+                policy_dir, e
+            ))
         );
     }
     // The engine is dropped here: the analyze path evaluates via
@@ -932,8 +949,11 @@ async fn build_pipeline_from(config: ZnConfig) -> Result<AnalyzerPipeline> {
             Ok(b) => Arc::new(b),
             Err(e) => {
                 eprintln!(
-                    "Warning: Neural model failed to load: {}. Running in fallback mode.",
-                    e
+                    "{}",
+                    zn::console::user_text(format!(
+                        "Warning: Neural model failed to load: {}. Running in fallback mode.",
+                        e
+                    ))
                 );
                 neural_unavailable =
                     Some("neural backend unavailable: model failed to load".to_string());
@@ -1027,7 +1047,10 @@ impl AnalyzerPipeline {
                     Ok(v) => Some(v),
                     Err(e) => {
                         if self.config.neural.enabled {
-                            eprintln!("Warning: neural embedding failed: {e}");
+                            eprintln!(
+                                "Warning: neural embedding failed: {}",
+                                zn::console::user_text(&e)
+                            );
                             degraded.push("neural inference error: embedding failed".to_string());
                         }
                         None
@@ -1040,7 +1063,10 @@ impl AnalyzerPipeline {
                     Ok(p) => p,
                     Err(e) => {
                         if self.config.neural.enabled {
-                            eprintln!("Warning: neural classifier failed: {e}");
+                            eprintln!(
+                                "Warning: neural classifier failed: {}",
+                                zn::console::user_text(&e)
+                            );
                             degraded.push("neural inference error: classifier failed".to_string());
                         }
                         None
@@ -1058,7 +1084,10 @@ impl AnalyzerPipeline {
                     Ok(r) => r.first().map(|(t, d)| (t.clone(), *d)),
                     Err(e) => {
                         if self.config.neural.enabled {
-                            eprintln!("Warning: neural memory search failed: {e}");
+                            eprintln!(
+                                "Warning: neural memory search failed: {}",
+                                zn::console::user_text(&e)
+                            );
                             degraded
                                 .push("neural inference error: memory search failed".to_string());
                         }
@@ -1161,7 +1190,7 @@ async fn analyze_text(text: String) -> Result<i32> {
     println!("{}", serde_json::to_string(&output)?);
 
     if let Some((code, message)) = fail_closed_exit(&output) {
-        eprintln!("Error: {message}");
+        eprintln!("Error: {}", zn::console::user_text(message));
         return Ok(code);
     }
 
@@ -2290,12 +2319,27 @@ fn init_tracing() -> Result<TracingGuard> {
     // standard OTEL_EXPORTER_OTLP_TRACES_ENDPOINT / OTEL_EXPORTER_OTLP_ENDPOINT
     // variables apply, falling back to http://localhost:4318/v1/traces.
     let mut exporter = opentelemetry_otlp::SpanExporter::builder().with_http();
+    // Every endpoint value in play, so an error that quotes one can show it
+    // without its user, password or query.
+    let mut endpoints: Vec<String> = [
+        "ZN_OTLP_ENDPOINT",
+        "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
+        "OTEL_EXPORTER_OTLP_ENDPOINT",
+    ]
+    .iter()
+    .filter_map(|v| std::env::var(v).ok())
+    .collect();
     if let Ok(base) = std::env::var("ZN_OTLP_ENDPOINT") {
-        exporter = exporter.with_endpoint(format!("{}/v1/traces", base.trim_end_matches('/')));
+        let full = format!("{}/v1/traces", base.trim_end_matches('/'));
+        endpoints.push(full.clone());
+        exporter = exporter.with_endpoint(full);
     }
-    let exporter = exporter
-        .build()
-        .map_err(|e| anyhow!("Failed to initialize OTLP exporter: {}", e))?;
+    let exporter = exporter.build().map_err(|e| {
+        anyhow!(zn::user_errors::otlp_exporter_problem(
+            &e.to_string(),
+            &endpoints
+        ))
+    })?;
     let provider = SdkTracerProvider::builder()
         .with_batch_exporter(exporter)
         .with_resource(

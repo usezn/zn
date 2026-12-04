@@ -9,6 +9,7 @@ pub mod audit;
 pub mod auth;
 pub mod bounded_line;
 pub mod config;
+pub mod console;
 pub mod crypto;
 pub mod engine;
 pub mod handlers;

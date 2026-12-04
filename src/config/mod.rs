@@ -519,8 +519,8 @@ impl KmsConfig {
                     .map(|k| format!(" Did you mean \"{k}\"?"))
                     .unwrap_or_default();
                 Err(anyhow!(
-                    "kms.kms_type (ZN_KMS_TYPE) must be \"local\" or \"aws\", but it is {:?}.{}",
-                    self.kms_type,
+                    "kms.kms_type (ZN_KMS_TYPE) must be \"local\" or \"aws\", but it is {}.{}",
+                    crate::user_errors::shown_value(&self.kms_type),
                     hint
                 ))
             }
@@ -1275,8 +1275,60 @@ fn plain_found(got: &str) -> String {
     }
 }
 
-/// What is wrong with a value, from serde's message about it.
-fn plain_data_problem(msg: &str) -> String {
+/// The kind of value that was found, without the value itself ("text", "a
+/// number"): for settings that hold a secret.
+fn plain_found_kind(got: &str) -> String {
+    let got = got.trim();
+    if got.starts_with("string ") {
+        return "text".to_string();
+    }
+    if got.starts_with("integer ") || got.starts_with("floating point ") {
+        return "a number".to_string();
+    }
+    if got.starts_with("boolean ") {
+        return "true or false".to_string();
+    }
+    match got {
+        "null" | "unit value" => "an empty value (null)".to_string(),
+        "sequence" => "a list".to_string(),
+        "map" => "a group of settings".to_string(),
+        _ => "a value of another kind".to_string(),
+    }
+}
+
+/// Words in a setting path that mark it as holding a secret, or a URL that
+/// can carry one. The wrong value of such a setting is never quoted in an
+/// error message.
+const SECRET_SETTING_WORDS: &[&str] = &[
+    "key",
+    "secret",
+    "token",
+    "password",
+    "passphrase",
+    "credential",
+    "auth",
+    "header",
+    "url",
+    "endpoint",
+    "webhook",
+    "siem",
+];
+
+/// Whether the wrong value of `setting` may be quoted in an error message:
+/// only for a known setting that does not hold a secret.
+fn may_quote_value(setting: Option<&str>) -> bool {
+    match setting {
+        Some(s) => {
+            let s = s.to_ascii_lowercase();
+            !SECRET_SETTING_WORDS.iter().any(|w| s.contains(w))
+        }
+        None => false,
+    }
+}
+
+/// What is wrong with a value, from serde's message about it. With `quote`
+/// false the value itself is left out, only its kind is named.
+fn plain_data_problem(msg: &str, quote: bool) -> String {
     // serde appends the position: " at line 1 column 30".
     let msg = match msg.rfind(" at line ") {
         Some(i) => &msg[..i],
@@ -1285,11 +1337,12 @@ fn plain_data_problem(msg: &str) -> String {
     for prefix in ["invalid type: ", "invalid value: "] {
         if let Some(rest) = msg.strip_prefix(prefix) {
             if let Some((got, want)) = rest.split_once(", expected ") {
-                return format!(
-                    "it must be {}, but it is {}",
-                    plain_expected(want),
+                let found = if quote {
                     plain_found(got)
-                );
+                } else {
+                    plain_found_kind(got)
+                };
+                return format!("it must be {}, but it is {}", plain_expected(want), found);
             }
         }
     }
@@ -1298,6 +1351,9 @@ fn plain_data_problem(msg: &str) -> String {
             "the required setting `{}` is missing",
             rest.trim_end_matches('`')
         );
+    }
+    if !quote {
+        return "it is not a value this setting accepts".to_string();
     }
     msg.to_string()
 }
@@ -1520,8 +1576,9 @@ pub fn config_parse_problem(file: &str, content: &str, err: &serde_json::Error) 
             )
         }
         Category::Data => {
-            let what = plain_data_problem(&err.to_string());
-            match find_bad_setting(content) {
+            let bad = find_bad_setting(content);
+            let what = plain_data_problem(&err.to_string(), may_quote_value(bad.as_deref()));
+            match bad {
                 Some(setting) => format!(
                     "zn could not use the settings file {file}: the setting \"{setting}\" has a wrong value ({what}). Correct that value ({at}). {fix}"
                 ),
@@ -1784,6 +1841,56 @@ mod parse_message_tests {
     }
 
     #[test]
+    fn the_wrong_value_of_a_secret_setting_is_never_quoted() {
+        // Split so the source holds no token-shaped literal.
+        let github = concat!("gh", "p_FAKE0000000000000041abcdefghijklmnop");
+        for (text, setting, kind) in [
+            (
+                r#"{"security": {"api_key": 123456789012345678}}"#.to_string(),
+                "security.api_key",
+                "a number",
+            ),
+            (
+                r#"{"security": {"jwt_secret": 123456789012345678}}"#.to_string(),
+                "security.jwt_secret",
+                "a number",
+            ),
+            (
+                r#"{"security": {"mcp_ws_token": 123456789012345678}}"#.to_string(),
+                "security.mcp_ws_token",
+                "a number",
+            ),
+            (
+                r#"{"audit": {"encryption_key": 123456789012345678}}"#.to_string(),
+                "audit.encryption_key",
+                "a number",
+            ),
+            (
+                r#"{"siem": {"token": 123456789012345678}}"#.to_string(),
+                "siem.token",
+                "a number",
+            ),
+            (
+                format!(r#"{{"webhooks": [{{"url": 123456789012345678, "secret": "{github}"}}]}}"#),
+                "webhooks",
+                "",
+            ),
+            (
+                format!(r#"{{"security": {{"api_key": ["{github}"]}}}}"#),
+                "security.api_key",
+                "a list",
+            ),
+        ] {
+            let msg = problem(&text);
+            assert!(!msg.contains("123456789012345678"), "{msg}");
+            assert!(!msg.contains(github), "{msg}");
+            assert!(msg.contains(&format!("\"{setting}\"")), "{msg}");
+            assert!(msg.contains(kind), "{msg}");
+            assert!(msg.contains("zn init"), "{msg}");
+        }
+    }
+
+    #[test]
     fn wrong_type_in_a_top_level_setting_is_named() {
         let msg = problem(r#"{"environment": 5}"#);
         assert!(msg.contains("\"environment\""), "{msg}");
@@ -2008,7 +2115,7 @@ mod parse_message_tests {
         assert_eq!(config.server.port, 9090);
         assert_eq!(notices.len(), 1);
         assert!(
-            notices[0].contains("ZN_PORT=\"abc\"") && notices[0].contains("9090"),
+            notices[0].contains("ZN_PORT is set to \"abc\"") && notices[0].contains("9090"),
             "{notices:?}"
         );
     }
