@@ -22,12 +22,16 @@
 
 const crypto = require('crypto');
 const fs = require('fs');
+const net = require('net');
 const os = require('os');
 const path = require('path');
 const zlib = require('zlib');
 
 const DEFAULT_REGISTRY = 'https://registry.npmjs.org';
+// The whole download (metadata, tarball, redirects) may take this long; a slow registry that keeps answering is fine.
 const TIMEOUT_MS = 20000;
+// Reaching the registry (name lookup and TCP connection) may take this long before the scan gives up.
+const CONNECT_TIMEOUT_MS = 4000;
 const MAX_METADATA_BYTES = 5 * 1024 * 1024;
 const MAX_TARBALL_BYTES = 50 * 1024 * 1024;
 const MAX_UNPACKED_BYTES = 200 * 1024 * 1024;
@@ -122,11 +126,64 @@ function checkRedirect(from, location, origin) {
   return u.href;
 }
 
+// Opens a TCP connection to the registry's host and port and closes it at once. It bounds the name lookup and the
+// connection to CONNECT_TIMEOUT_MS: fetch has no per-request connect limit (its own is about 10 s). The download
+// keeps its TIMEOUT_MS limit, so a registry that is slow to answer is not cut short here.
+function probeConnect(url) {
+  return new Promise((resolve, reject) => {
+    const u = new URL(url);
+    const port = Number(u.port) || (u.protocol === 'https:' ? 443 : 80);
+    const sock = net.connect({ host: u.hostname.replace(/^\[|\]$/g, ''), port });
+    const timer = setTimeout(() => {
+      sock.destroy();
+      const err = new Error('connection timed out');
+      err.code = 'ETIMEDOUT';
+      reject(err);
+    }, CONNECT_TIMEOUT_MS);
+    sock.once('connect', () => {
+      clearTimeout(timer);
+      sock.destroy();
+      resolve();
+    });
+    sock.once('error', (err) => {
+      clearTimeout(timer);
+      sock.destroy();
+      reject(err);
+    });
+  });
+}
+
+// The reason a request to the registry failed, in words (the raw error code is not shown to the person).
+function networkReason(err) {
+  if (err && err.name === 'AbortError') return 'the download did not finish within ' + TIMEOUT_MS / 1000 + ' seconds';
+  const code = String((err && err.cause && err.cause.code) || (err && err.code) || '');
+  switch (code) {
+    case 'ETIMEDOUT':
+    case 'UND_ERR_CONNECT_TIMEOUT':
+      return 'the connection did not open within ' + CONNECT_TIMEOUT_MS / 1000 + ' seconds';
+    case 'ENOTFOUND':
+    case 'EAI_AGAIN':
+      return 'the host name could not be looked up';
+    case 'ECONNREFUSED':
+      return 'the connection was refused';
+    case 'ENETUNREACH':
+    case 'EHOSTUNREACH':
+      return 'the network is unreachable';
+    case 'ECONNRESET':
+    case 'UND_ERR_SOCKET':
+      return 'the connection was closed by the registry';
+    default:
+      return 'a network error' + (code ? ' (' + code.slice(0, 40) + ')' : '');
+  }
+}
+
 // GET with the answer capped. Redirects are followed by hand, at most MAX_REDIRECTS, each one to the same origin.
 async function get(url, what, max, origin) {
+  const host = new URL(url).host;
   let res;
   let current = url;
   try {
+    await probeConnect(url);
     for (let hop = 0; ; hop++) {
       res = await fetch(current, { headers: { accept: 'application/json' }, redirect: 'manual', signal: AbortSignal.timeout(TIMEOUT_MS) });
       if (res.status < 300 || res.status > 399 || !res.headers.get('location')) break;
@@ -134,14 +191,13 @@ async function get(url, what, max, origin) {
       await (res.body ? res.body.cancel().catch(() => {}) : Promise.resolve());
       current = checkRedirect(current, res.headers.get('location'), origin);
     }
+    if (res.status === 404) throw new PackageError(what + ' was not found on the registry. Nothing was scanned.');
+    if (!res.ok) throw new PackageError('the registry answered HTTP ' + res.status + ' for ' + what + '. Nothing was scanned.');
+    return await readCapped(res, max, what);
   } catch (err) {
     if (err instanceof PackageError) throw err;
-    const cause = (err && err.cause && (err.cause.code || err.cause.message)) || (err && err.name) || 'unknown error';
-    throw new PackageError('could not reach the registry for ' + what + ' (' + String(cause).slice(0, 80) + '). Nothing was scanned; try again when you are online.');
+    throw new PackageError('could not reach the npm registry (' + host + '): ' + networkReason(err) + '. Nothing was scanned.');
   }
-  if (res.status === 404) throw new PackageError(what + ' was not found on the registry. Nothing was scanned.');
-  if (!res.ok) throw new PackageError('the registry answered HTTP ' + res.status + ' for ' + what + '. Nothing was scanned.');
-  return readCapped(res, max, what);
 }
 
 function checkTarballUrl(url) {

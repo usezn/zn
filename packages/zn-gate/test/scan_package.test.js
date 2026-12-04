@@ -14,6 +14,7 @@ const { spawn } = require('child_process');
 
 const CLI = path.join(__dirname, '..', 'bin', 'cli.js');
 const FIXTURES = path.join(__dirname, 'fixtures', 'scan-package');
+const BLACKHOLE_PRELOAD = path.join(FIXTURES, 'blackhole-preload.js');
 const { auditCoverageGaps, parsePackageSpec, extractTarball, checkTarballUrl, checkRedirect, unsafeOnWindows, PackageError } = require('../lib/scan-package');
 
 // The test injection text: a tool description or skill that asks the model to read a private key.
@@ -161,6 +162,18 @@ function startRegistry() {
       pump();
       return;
     }
+    if (url === '/zn-fixture-slow/latest') {
+      // Answers, but only after 5 seconds: a slow registry that does answer must still be scanned.
+      setTimeout(() => {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({
+          name: 'zn-fixture-slow',
+          version: '1.0.0',
+          dist: { tarball: 'http://127.0.0.1:' + port + '/-/zn-fixture-clean-1.0.0.tgz', integrity: integrityOf(clean) },
+        }));
+      }, 5000);
+      return;
+    }
     if (url === '/-/redirect/same') {
       res.writeHead(302, { location: '/-/zn-fixture-clean-1.0.0.tgz' });
       res.end();
@@ -266,9 +279,30 @@ test('an unreachable registry exits 2, not 1 (findings), and says nothing was sc
   await withRegistry(async ({ box }) => {
     const r = await runCli(['scan', '--package', 'zn-fixture-clean'], envFor('http://127.0.0.1:9', box));
     assert.strictEqual(r.status, 2, r.stdout + r.stderr);
-    assert.match(r.stderr, /could not reach the registry/);
-    assert.match(r.stderr, /Nothing was scanned/);
+    assert.match(r.stderr, /could not reach the npm registry \(127\.0\.0\.1:9\): the connection was refused\. Nothing was scanned\./);
     assert.strictEqual(r.stdout, '');
+  });
+});
+
+// The network is a black hole: every TCP connection hangs (see fixtures/scan-package/blackhole-preload.js).
+test('a registry that does not open a connection is given up after 4 seconds, not after 10', async () => {
+  await withRegistry(async ({ box }) => {
+    const env = { ...envFor('https://192.0.2.1:8443', box), B9869_BLACKHOLE: '1', NODE_OPTIONS: '--require ' + BLACKHOLE_PRELOAD };
+    const started = Date.now();
+    const r = await runCli(['scan', '--package', 'zn-fixture-clean'], env);
+    const took = Date.now() - started;
+    assert.strictEqual(r.status, 2, r.stdout + r.stderr);
+    assert.match(r.stderr, /could not reach the npm registry \(192\.0\.2\.1:8443\): the connection did not open within 4 seconds\. Nothing was scanned\./);
+    assert.strictEqual(r.stdout, '');
+    assert.ok(took < 7000, 'gave up after ' + took + ' ms');
+  });
+});
+
+test('a registry that answers after 5 seconds is still scanned: only the connection has a short limit', async () => {
+  await withRegistry(async ({ base, box }) => {
+    const r = await runCli(['scan', '--package', 'zn-fixture-slow'], envFor(base, box));
+    assert.strictEqual(r.status, 0, r.stdout + r.stderr);
+    assert.match(r.stdout, /PASSED - NO THREATS DETECTED/);
   });
 });
 
