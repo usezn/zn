@@ -1,0 +1,2 @@
+### Fixed
+- `zn-gate scan` in the npm package now refuses more than one path with exit code 2, as the Python version does. Before, it read only the first path and ignored the others, so a command such as `zn-gate scan docs/*.md` exited 0 even when a file after the first had findings. `--format` with no value, or with a value that is not exactly `text`, `json` or `github` (for example `JSON`), also exits 2 now instead of falling back to the text report.

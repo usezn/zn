@@ -1149,10 +1149,18 @@ const COMMAND_OPTIONS = {
 // The problem with an option of scan or analyze, or null when every option is one the command takes.
 function optionProblem(command, args) {
   const spec = COMMAND_OPTIONS[command];
+  // Folders and files given to scan (arguments that are neither an option nor an option's value).
+  const paths = [];
   for (let i = 1; i < args.length; i++) {
     const tok = args[i];
-    if (tok === '--') break;
-    if (!tok.startsWith('--')) continue;
+    if (tok === '--') {
+      if (command === 'scan') paths.push(...args.slice(i + 1));
+      break;
+    }
+    if (!tok.startsWith('--')) {
+      paths.push(tok);
+      continue;
+    }
     const name = tok.split('=')[0];
     const shown = tok.replace(/[^\x20-\x7e]/g, '?').slice(0, 40);
     const takesValue = spec.value.includes(name);
@@ -1164,7 +1172,17 @@ function optionProblem(command, args) {
     if (tok !== name) {
       return takesValue ? '"' + shown + '": give the value as the next argument, as ' + name + ' VALUE.' : name + ' takes no value.';
     }
+    if (command === 'scan' && name === '--format') {
+      const val = args[i + 1];
+      if (val === undefined || val.startsWith('--')) return '--format needs a value: text, json or github.';
+      if (!SCAN_FORMATS.has(val)) return 'unknown --format "' + val.replace(/[^ -~]/g, '?').slice(0, 40) + '". --format for scan must be text, json or github, in lower case.';
+    }
     if (takesValue) i++;
+  }
+  // scan audits one path. More than one is refused instead of reading the first and ignoring the rest, which
+  // would pass a CI job whose second path has findings (a shell glob such as docs/*.md gives several).
+  if (command === 'scan' && paths.length > 1 && !args.some((a) => a === '--package' || a.startsWith('--package='))) {
+    return 'scan takes one file or folder, but ' + paths.length + ' were given (a shell pattern such as docs/*.md can expand to several). Run zn-gate scan once for each path, or give the folder that holds them.';
   }
   return null;
 }
