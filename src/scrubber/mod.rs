@@ -960,6 +960,22 @@ fn iban_valid(raw: &str) -> bool {
     rem == 1
 }
 
+/// Characters that must not reach a log line as they are: control characters,
+/// line and paragraph separators, and the bidirectional controls that reorder
+/// the text around them.
+fn is_unsafe_for_log_line(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{200e}'
+                | '\u{200f}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202a}'..='\u{202e}'
+                | '\u{2066}'..='\u{2069}'
+        )
+}
+
 impl Scrubber {
     /// Scrub all PII and sensitive data from the input string
     ///
@@ -1016,6 +1032,18 @@ impl Scrubber {
             })
             .to_string();
         Self::scrub(&output)
+    }
+
+    /// `redact_for_log`, then fit for one log line: control characters (line
+    /// breaks and terminal escape bytes among them) and the Unicode characters
+    /// that reorder or split displayed text become `?`. For every value that a
+    /// client supplies and that is printed outside the redacting stderr writer
+    /// (the interactive log lines).
+    pub fn redact_for_log_line(input: &str) -> String {
+        Self::redact_for_log(input)
+            .chars()
+            .map(|c| if is_unsafe_for_log_line(c) { '?' } else { c })
+            .collect()
     }
 
     /// Check if a string contains any detectable PII
@@ -2248,6 +2276,27 @@ mod table_parity_tests {
         // (such as a spaced IBAN). Tokens that `scrub` already masks stay masked.
         let text = "iban GB82 WEST 1234 5698 7654 32";
         assert_eq!(Scrubber::scrub(text), text);
+    }
+
+    #[test]
+    fn log_line_redaction_masks_secrets_and_strips_control_characters() {
+        let input = format!(
+            "tool\r\nINFO forged line\x1b[2J\u{202e}\u{2028}\tend {}",
+            fake_ghp()
+        );
+        let out = Scrubber::redact_for_log_line(&input);
+        assert!(!out.contains(&fake_ghp()[..8]), "{out}");
+        assert!(out.contains("[SECRET_REDACTED]"), "{out}");
+        assert!(out.chars().all(|c| !is_unsafe_for_log_line(c)), "{out:?}");
+        assert!(out.starts_with("tool??INFO forged line?[2J"), "{out:?}");
+    }
+
+    #[test]
+    fn log_line_redaction_keeps_plain_text_and_non_ascii_letters() {
+        assert_eq!(
+            Scrubber::redact_for_log_line("herramienta \u{00f1}and\u{00fa} \u{4e2d}\u{6587}"),
+            "herramienta \u{00f1}and\u{00fa} \u{4e2d}\u{6587}"
+        );
     }
 
     #[test]

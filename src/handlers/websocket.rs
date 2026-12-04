@@ -48,10 +48,12 @@ pub fn blocked_origin_message(origin: &str) -> String {
     if origin.is_empty() {
         return "Blocked Unauthorized WebSocket Origin: (none)".to_string();
     }
-    format!(
+    // The line goes to the interactive log, which has no redacting writer, so
+    // it is redacted and stripped of control characters here.
+    crate::scrubber::Scrubber::redact_for_log_line(&format!(
         "Blocked Unauthorized WebSocket Origin: {}",
         crate::webhooks::redact_url(origin)
-    )
+    ))
 }
 
 /// MCP WebSocket handler with security checks
@@ -454,6 +456,28 @@ mod origin_message_tests {
         );
         for secret in ["fake-pass", "fake-origin-token", "fake-query-secret"] {
             assert!(!line.contains(secret), "{line}");
+        }
+    }
+
+    #[test]
+    fn blocked_origin_line_has_no_control_characters() {
+        for origin in [
+            "https://evil.example.com\r\nWARN forged line",
+            "\x1b[2Jhttps://evil.example.com",
+            "https://evil.example.com/\n\x1b[31m?k=fake-query-secret",
+            "https://evil.\u{202e}example.com\u{2028}",
+            "null\x07\x00",
+        ] {
+            let line = blocked_origin_message(origin);
+            assert!(line.starts_with("Blocked Unauthorized WebSocket Origin: "));
+            assert!(
+                !line
+                    .chars()
+                    .any(|c| c.is_control() || c == '\u{202e}' || c == '\u{2028}'),
+                "{line:?}"
+            );
+            assert!(!line.contains("fake-query-secret"), "{line:?}");
+            assert!(!line.contains("forged"), "{line:?}");
         }
     }
 

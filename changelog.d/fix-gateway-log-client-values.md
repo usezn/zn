@@ -1,0 +1,2 @@
+### Security
+- Values that a client sends (the `Origin` header of a WebSocket upgrade, tool names, agent ids, request paths and token subjects) now go through the log redactor and lose their control characters, such as line breaks and terminal escape bytes, before they are printed. A client can no longer forge log lines or move the cursor of the terminal that runs the Rust gateway. The interactive log lines of the gateway did not pass through the redacting writer before.

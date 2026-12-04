@@ -250,7 +250,10 @@ pub async fn api_key_auth(mut request: Request, next: Next) -> Result<Response, 
                         return Ok(next.run(request).await);
                     }
                     JwtCheck::NoRole(sub) => {
-                        tracing::warn!(sub = %sub, "JWT accepted but grants no usable role");
+                        tracing::warn!(
+                            sub = %crate::scrubber::Scrubber::redact_for_log_line(&sub),
+                            "JWT accepted but grants no usable role"
+                        );
                         return Err(StatusCode::FORBIDDEN);
                     }
                     JwtCheck::Invalid => {}
@@ -259,7 +262,7 @@ pub async fn api_key_auth(mut request: Request, next: Next) -> Result<Response, 
 
             tracing::warn!(
                 "Rejected request to {}: the API key sent in {} is not valid",
-                request.uri().path(),
+                crate::scrubber::Scrubber::redact_for_log_line(request.uri().path()),
                 sent_in
             );
             Ok(unauthorized_response(
@@ -269,7 +272,7 @@ pub async fn api_key_auth(mut request: Request, next: Next) -> Result<Response, 
         None => {
             tracing::warn!(
                 "Rejected request to {}: no API key was sent (expected the header Authorization: Bearer <key>, or X-API-Key; the key is ZN_API_KEY or the one saved in zn-superadmin-key.txt)",
-                request.uri().path()
+                crate::scrubber::Scrubber::redact_for_log_line(request.uri().path())
             );
             Ok(unauthorized_response("No API key was sent."))
         }

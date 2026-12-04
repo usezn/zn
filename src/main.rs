@@ -1302,8 +1302,8 @@ async fn process_mcp_message(
             // What reaches the logs and the audit database: both come from the
             // message, so they are redacted like the arguments. Matching and
             // forwarding keep using the originals.
-            let tool_log = Scrubber::redact_for_log(&tool_name);
-            let agent_log = Scrubber::redact_for_log(&agent_id_str);
+            let tool_log = Scrubber::redact_for_log_line(&tool_name);
+            let agent_log = Scrubber::redact_for_log_line(&agent_id_str);
             let rep_key = reputation_key(&memory_namespace, &agent_id_str);
 
             // A tool of an MCP server that was left out when the servers file
@@ -1388,7 +1388,7 @@ async fn process_mcp_message(
                 log::error(format!(
                     "⛔ BLOCKED BANNED AGENT {}: {}",
                     agent_log,
-                    Scrubber::redact_for_log(&ban_msg)
+                    Scrubber::redact_for_log_line(&ban_msg)
                 ))
                 .ok();
                 return Ok(Some(jsonrpc_error_response(
@@ -1417,7 +1417,7 @@ async fn process_mcp_message(
             ) {
                 log::warning(format!(
                     "🚫 MANAGED RULE BLOCKED: {}",
-                    Scrubber::redact_for_log(&msg)
+                    Scrubber::redact_for_log_line(&msg)
                 ))
                 .ok();
                 state
@@ -1433,7 +1433,7 @@ async fn process_mcp_message(
             {
                 log::warning(format!(
                     "🚫 LOOP BREAKER: {}",
-                    Scrubber::redact_for_log(&msg)
+                    Scrubber::redact_for_log_line(&msg)
                 ))
                 .ok();
                 state
@@ -1587,13 +1587,13 @@ async fn process_mcp_message(
                         neural_failed = true;
                         log::warning(format!(
                             "🛑 NEURAL CHECK FAILED: {} - denying (neural.active_blocking is on)",
-                            Scrubber::redact_for_log(&err)
+                            Scrubber::redact_for_log_line(&err)
                         ))
                         .ok();
                     } else {
                         log::warning(format!(
                             "⚠️ NEURAL CHECK FAILED: {} (Shadow Mode)",
-                            Scrubber::redact_for_log(&err)
+                            Scrubber::redact_for_log_line(&err)
                         ))
                         .ok();
                     }
@@ -1630,7 +1630,7 @@ async fn process_mcp_message(
                         Err(e) => {
                             log::warning(format!(
                                 "⚠️ Policy error: {} - denying by default",
-                                Scrubber::redact_for_log(&e.to_string())
+                                Scrubber::redact_for_log_line(&e.to_string())
                             ))
                             .ok();
                             (
@@ -1792,7 +1792,7 @@ async fn process_mcp_message(
         JsonRpcValidation::Error { id, code, message } => {
             log::warning(format!(
                 "JSON-RPC error: {}",
-                Scrubber::redact_for_log(&message)
+                Scrubber::redact_for_log_line(&message)
             ))
             .ok();
             Ok(Some(jsonrpc_error_response(id, code, &message)))
