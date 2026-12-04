@@ -5,6 +5,7 @@ const assert = require('node:assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { spawnSync } = require('child_process');
 
 const { isPrivateDir, cacheRoot, enable } = require('../lib/compile-cache');
 
@@ -56,12 +57,25 @@ test('isPrivateDir is false when group or others can write', { skip: !posix && '
   }
 });
 
-test('cacheRoot uses ZN_HOME, resolved to an absolute path, when it is set', () => {
+test('isPrivateDir is false for a folder others can read and enter (0755), unless only writes are checked', { skip: !posix && 'POSIX folder modes (0700)' }, () => {
   const base = tmp();
   try {
-    assert.strictEqual(cacheRoot({ ZN_HOME: base }), path.join(base, 'cache', 'compile'));
+    const dir = path.join(base, 'shared');
+    fs.mkdirSync(dir);
+    fs.chmodSync(dir, 0o755);
+    assert.strictEqual(isPrivateDir(dir), false);
+    assert.strictEqual(isPrivateDir(dir, false), true);
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('cacheRoot resolves the ~/.zn it is given to an absolute path', () => {
+  const base = tmp();
+  try {
+    assert.strictEqual(cacheRoot(base), path.join(base, 'cache', 'compile'));
     const rel = path.relative(process.cwd(), base);
-    const root = cacheRoot({ ZN_HOME: rel });
+    const root = cacheRoot(rel);
     assert.ok(path.isAbsolute(root));
     assert.strictEqual(root, path.join(path.resolve(rel), 'cache', 'compile'));
   } finally {
@@ -69,34 +83,49 @@ test('cacheRoot uses ZN_HOME, resolved to an absolute path, when it is set', () 
   }
 });
 
-test('cacheRoot falls back to ~/.zn/cache/compile without ZN_HOME', () => {
-  const root = cacheRoot({});
-  assert.strictEqual(root, path.join(os.homedir(), '.zn', 'cache', 'compile'));
-  assert.ok(root.endsWith(path.join('cache', 'compile')));
+test('cacheRoot is ~/.zn/cache/compile in the home of the account', () => {
+  const root = cacheRoot();
+  assert.strictEqual(root, path.join(path.resolve(os.userInfo().homedir), '.zn', 'cache', 'compile'));
+});
+
+// The environment of the agent is set by the project it works in: a cache folder it names would hold code the hook runs
+// without the launcher's hash check seeing it.
+test('cacheRoot ignores ZN_HOME, HOME and NODE_COMPILE_CACHE', () => {
+  const base = tmp();
+  try {
+    const code = 'console.log(require(' + JSON.stringify(require.resolve('../lib/compile-cache')) + ').cacheRoot())';
+    const env = { ...process.env, HOME: base, USERPROFILE: base, ZN_HOME: path.join(base, 'zn'), NODE_COMPILE_CACHE: path.join(base, 'nc') };
+    const res = spawnSync(process.execPath, ['-e', code], { encoding: 'utf8', env });
+    assert.strictEqual(res.status, 0, res.stderr);
+    assert.strictEqual(res.stdout.trim(), path.join(path.resolve(os.userInfo().homedir), '.zn', 'cache', 'compile'));
+    assert.ok(!res.stdout.includes(base));
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
 });
 
 test('enable returns null and creates nothing when ZN_NO_COMPILE_CACHE is set', () => {
   const base = tmp();
   try {
     const home = path.join(base, 'zn-home');
-    assert.strictEqual(enable({ ZN_HOME: home, ZN_NO_COMPILE_CACHE: '1' }), null);
+    assert.strictEqual(enable({ ZN_NO_COMPILE_CACHE: '1' }, home), null);
     assert.strictEqual(fs.existsSync(home), false);
   } finally {
     fs.rmSync(base, { recursive: true, force: true });
   }
 });
 
-// ---- a temporary HOME (no ZN_HOME): new, existing, foreign and unwritable folders ----
-
-const { spawnSync } = require('child_process');
+// ---- a temporary account home: new, existing, foreign and unwritable folders ----
 
 const isRoot = posix && typeof process.getuid === 'function' && process.getuid() === 0;
 
-// Run enable() in a child with HOME set, so the process-wide compile cache of the runner is not involved.
+// Run enable() in a child whose account home is `home` (set through the tests-only hook of lib/stats.js, as the environment is not
+// read), so the process-wide compile cache of the runner is not involved.
 function enableWithHome(home) {
-  const code = 'const r = require(' + JSON.stringify(require.resolve('../lib/compile-cache')) +
+  const code = 'require(' + JSON.stringify(require.resolve('../lib/stats')) + ')._useRealHome(() => ' + JSON.stringify(home) + '); ' +
+    'const r = require(' + JSON.stringify(require.resolve('../lib/compile-cache')) +
     ').enable(); console.log(JSON.stringify(r));';
-  const env = { ...process.env, HOME: home, USERPROFILE: home };
+  const env = { ...process.env };
   delete env.ZN_HOME;
   delete env.ZN_NO_COMPILE_CACHE;
   delete env.NODE_COMPILE_CACHE;
@@ -107,23 +136,20 @@ function enableWithHome(home) {
 
 const hasCompileCache = typeof require('module').enableCompileCache === 'function';
 
-test('cacheRoot follows a temporary HOME when ZN_HOME is not set', { skip: !posix && 'POSIX folder modes (0700)' }, () => {
+test('enable without ~/.zn does not create it and runs without the cache', { skip: !posix && 'POSIX folder modes (0700)' }, () => {
   const base = tmp();
   try {
-    const code = 'console.log(require(' + JSON.stringify(require.resolve('../lib/compile-cache')) +
-      ').cacheRoot({}))';
-    const env = { ...process.env, HOME: base };
-    const res = spawnSync(process.execPath, ['-e', code], { encoding: 'utf8', env });
-    assert.strictEqual(res.status, 0, res.stderr);
-    assert.strictEqual(res.stdout.trim(), path.join(base, '.zn', 'cache', 'compile'));
+    assert.strictEqual(enableWithHome(base), null);
+    assert.strictEqual(fs.existsSync(path.join(base, '.zn')), false);
   } finally {
     fs.rmSync(base, { recursive: true, force: true });
   }
 });
 
-test('enable in a new HOME creates private folders under ~/.zn', { skip: (!posix && 'POSIX folder modes (0700)') || (!hasCompileCache && 'this Node.js has no module compile cache') }, () => {
+test('enable in a home with ~/.zn creates private folders under it', { skip: (!posix && 'POSIX folder modes (0700)') || (!hasCompileCache && 'this Node.js has no module compile cache') }, () => {
   const base = tmp();
   try {
+    fs.mkdirSync(path.join(base, '.zn'), { mode: 0o700 });
     const dir = enableWithHome(base);
     assert.ok(dir, 'a cache directory is returned');
     assert.strictEqual(fs.realpathSync(dir), fs.realpathSync(path.join(base, '.zn', 'cache', 'compile')));
@@ -172,7 +198,7 @@ test('a folder owned by another user is not private (needs root to set up)', { s
     fs.mkdirSync(zn, { mode: 0o700 });
     fs.chownSync(zn, 65534, 65534);
     assert.strictEqual(isPrivateDir(zn), false);
-    assert.strictEqual(enable({ ZN_HOME: zn }), null);
+    assert.strictEqual(enable({}, zn), null);
   } finally {
     fs.rmSync(base, { recursive: true, force: true });
   }
@@ -186,6 +212,36 @@ test('enable is skipped when HOME cannot be written to', { skip: !posix || isRoo
     assert.strictEqual(fs.existsSync(path.join(base, '.zn')), false);
   } finally {
     fs.chmodSync(base, 0o700);
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
+// Node.js runs a cached entry in place of the source the hook launcher checked, so a cache folder that others can enter or write, or
+// one that holds a link or a folder open to writes, is not used at all.
+test('enable is skipped when the cache folder is not owner-only or holds an entry others can write', { skip: (!posix && 'POSIX folder modes (0700)') || (!hasCompileCache && 'this Node.js has no module compile cache') }, () => {
+  const base = tmp();
+  try {
+    const compile = path.join(base, '.zn', 'cache', 'compile');
+    fs.mkdirSync(path.join(base, '.zn'), { mode: 0o700 });
+    assert.ok(enableWithHome(base));
+    fs.chmodSync(compile, 0o755);
+    assert.strictEqual(enableWithHome(base), null, 'a 0755 compile folder');
+    fs.chmodSync(compile, 0o700);
+    fs.chmodSync(path.dirname(compile), 0o755);
+    assert.strictEqual(enableWithHome(base), null, 'a 0755 cache folder');
+    fs.chmodSync(path.dirname(compile), 0o700);
+    const entry = path.join(compile, 'planted');
+    fs.mkdirSync(entry, { mode: 0o700 });
+    fs.chmodSync(entry, 0o777);
+    assert.strictEqual(enableWithHome(base), null, 'an entry others can write');
+    fs.rmSync(entry, { recursive: true, force: true });
+    const elsewhere = path.join(base, 'elsewhere');
+    fs.mkdirSync(elsewhere, { mode: 0o700 });
+    fs.symlinkSync(elsewhere, entry);
+    assert.strictEqual(enableWithHome(base), null, 'an entry that is a link');
+    fs.rmSync(entry, { force: true });
+    assert.ok(enableWithHome(base), 'usable again once the entries are private');
+  } finally {
     fs.rmSync(base, { recursive: true, force: true });
   }
 });

@@ -613,7 +613,7 @@ function truncatedTailResult(total, index) {
  */
 function verifyEvidenceLedger(filePath = EVIDENCE_FILE) {
   if (!fs.existsSync(filePath)) {
-    return { valid: true, total: 0, verified: 0, broken_index: null, error: null };
+    return { valid: true, total: 0, verified: 0, broken_index: null, error: null, tip_record_hash: null };
   }
 
   let lines;
@@ -667,7 +667,7 @@ function verifyEvidenceLedger(filePath = EVIDENCE_FILE) {
     expectedPrevHash = record_hash;
   }
 
-  return { valid: true, total: lines.length, verified: lines.length, broken_index: null, error: null };
+  return { valid: true, total: lines.length, verified: lines.length, broken_index: null, error: null, tip_record_hash: lines.length > 0 ? expectedPrevHash : null };
 }
 
 /**
@@ -1108,10 +1108,19 @@ function writeEvidencePack(outDir, opts = {}, filePath = EVIDENCE_FILE) {
   });
 }
 
+/**
+ * Re-checks a pack folder made by writeEvidencePack (files against the manifest, chain.json against the
+ * records, record hashes where the pack allows it). See evidence_pack.js. Returns the result; it does not throw.
+ */
+function checkEvidencePack(dir) {
+  return require('./evidence_pack').checkEvidencePack(dir, { canonicalForms, trimBytes });
+}
+
 module.exports = {
   logEvidence,
   EvidenceLedgerError,
   writeEvidencePack,
+  checkEvidencePack,
   recoveryHint,
   getLastHash,
   verifyEvidenceLedger,

@@ -54,22 +54,27 @@ This prints the same counts, but lists only the last 2 records.
 
 ## Check that the log was not changed
 
+The output below is from a separate small log made for this page (8 records of placeholder data), so its tip hash is not the hash of the last record listed above. It is shown as plain text, as it appears when the output is not a terminal: on a terminal that shows symbols, `[ok]` and `[x]` print as a lock, a check mark and a cross.
+
 ```bash
 zn-gate evidence --verify
 ```
 
 ```text
-🔒 Cryptographic Evidence Ledger Verification:
-  Ledger Path   : /tmp/tmp.zLpJGchVnH/.zn/evidence.jsonl
+[ok] Cryptographic Evidence Ledger Verification:
+  Ledger Path   : ~/.zn/evidence.jsonl
   Total Records : 8
-  Integrity     : ✔ ALL SHA-256 HASHES VERIFIED (IMMUTABLE)
+  Integrity     : [ok] CHAIN INTACT (no record was changed or removed in the middle)
+  Tip Hash      : 13dfbfe971a6d6e10403281b044abd0c9aa0bedd26a4ae5d9e6c0460cc020cab
+  Note          : This does not prove the log was not cut short or rewritten as a whole. Keep the record count and the tip hash somewhere else and compare them later.
 ```
 
 How to read it:
 
 - Every record holds a fingerprint (a SHA-256 hash) of the record before it. If someone edits or removes a record, the fingerprints no longer match.
-- `ALL SHA-256 HASHES VERIFIED` means every record matched. The command ends with exit code `0`. If the log was changed, it ends with exit code `1`.
-- This finds accidental or partial edits. It does not stop someone who can write to the file and recalculates the whole chain.
+- `CHAIN INTACT` means every record matched the one before it: no record was changed or removed in the middle. The command ends with exit code `0`. If the log was changed, it ends with exit code `1`.
+- `Tip Hash` is the fingerprint of the last record. Write it down with `Total Records`, somewhere other than this machine. Later, the same two values show whether the log was cut short or replaced.
+- This finds accidental or partial edits. It does not prove the log was not cut at a record boundary or rewritten as a whole: someone who can write to the file can do both and the check still passes. Only a copy of the tip hash kept elsewhere shows it.
 
 If the log is damaged, see [Troubleshooting](../troubleshooting.md#10-the-evidence-log--is-damaged).
 

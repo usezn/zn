@@ -10,13 +10,16 @@ ledger: the value rendering below follows JavaScript's String() and JSON.stringi
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import math
 import os
 import re
 import shutil
+import stat
 import tempfile
+import time
 from contextlib import contextmanager
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
@@ -361,13 +364,44 @@ def _same_file(src_fd: int, file_path: str) -> bool:
     return (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino)
 
 
+_STALE_COPY_SECONDS = 60 * 60
+
+
+def private_work_dir(file_path: str, prefix: str = "pack-", now: Optional[float] = None) -> str:
+    """A new private folder (0700) for a copy of the log, in <folder of the log>/tmp: zn's own folder, never
+    next to a pack folder (which may be synced, shared or in a git tree) and never the system temporary
+    folder. pack-* and zn-export-* folders there that are older than an hour (left by a killed process)
+    are removed first. On Windows the folder is under the user's profile and inherits its permissions."""
+    base = os.path.join(os.path.dirname(os.path.abspath(file_path)), "tmp")
+    os.makedirs(base, mode=0o700, exist_ok=True)
+    st = os.lstat(base)
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+        raise OSError(errno.ENOTDIR, "not a folder", base)
+    if os.name != "nt" and st.st_mode & 0o077:
+        os.chmod(base, 0o700)
+    cutoff = (time.time() if now is None else now) - _STALE_COPY_SECONDS
+    for name in os.listdir(base):
+        if not (name.startswith("pack-") or name.startswith("zn-export-")):
+            continue
+        p = os.path.join(base, name)
+        try:
+            s = os.lstat(p)
+            if stat.S_ISDIR(s.st_mode) and s.st_mtime < cutoff:
+                shutil.rmtree(p, ignore_errors=True)
+        except OSError:
+            pass
+    return tempfile.mkdtemp(prefix=prefix, dir=base)
+
+
 @contextmanager
-def ledger_snapshot(file_path: str) -> Iterator[str]:
+def ledger_snapshot(file_path: str, tmp_dir: Optional[str] = None, prefix: str = "pack-") -> Iterator[str]:
     """Yields the path of a private copy of the log (up to its size when it was opened), so that the
     chain check and everything built from it read the same bytes even if the log changes meanwhile.
     A log that does not exist is yielded as it is: the check then reports it as empty. Any other
     failure (cannot open or copy, the log got shorter while it was copied, the log was replaced)
-    raises EvidenceLedgerError: the live file is never read instead, as in the npm package."""
+    raises EvidenceLedgerError: the live file is never read instead, as in the npm package.
+    The copy goes in a new private folder (0700) in zn's own folder (<folder of the log>/tmp), or inside
+    tmp_dir when one is given; see private_work_dir."""
     try:
         src = open(file_path, "rb")
     except FileNotFoundError:
@@ -376,9 +410,12 @@ def ledger_snapshot(file_path: str) -> Iterator[str]:
     except OSError as e:
         raise EvidenceLedgerError(f"Cannot read the evidence log: {e.strerror or e}") from e
     with src:
-        tmp_dir = tempfile.mkdtemp(prefix="zn-export-")
         try:
-            copy = os.path.join(tmp_dir, "evidence.jsonl")
+            work_dir = tempfile.mkdtemp(prefix=prefix, dir=tmp_dir) if tmp_dir else private_work_dir(file_path, prefix)
+        except OSError as e:
+            raise EvidenceLedgerError(f"Cannot read the evidence log: {e.strerror or e}") from e
+        try:
+            copy = os.path.join(work_dir, "evidence.jsonl")
             try:
                 size = os.fstat(src.fileno()).st_size
                 with open(copy, "xb") as dst:
@@ -400,7 +437,7 @@ def ledger_snapshot(file_path: str) -> Iterator[str]:
                     "Cannot read the evidence log: the log was replaced while it was read")
             yield copy
         finally:
-            shutil.rmtree(tmp_dir, ignore_errors=True)
+            shutil.rmtree(work_dir, ignore_errors=True)
 
 
 def inspect_ledger(file_path: str) -> Dict[str, Any]:

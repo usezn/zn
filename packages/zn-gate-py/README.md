@@ -299,7 +299,7 @@ log_evidence({"agent": "my-agent", "phase": "tool-call", "tool_name": "bash",
 print(verify_evidence_ledger()["valid"])   # True if the hash chain is consistent
 ```
 
-Records go to `~/.zn/evidence.jsonl`, hash-chained with SHA-256, with a secret-redacted preview. The chain detects accidental or partial edits. It is not tamper-proof against someone with write access to the file.
+Records go to `~/.zn/evidence.jsonl`, hash-chained with SHA-256, with a secret-redacted preview. The chain detects accidental or partial edits. It is not tamper-proof against someone with write access to the file. `zn-gate evidence --verify` prints the tip hash: keep it, with the record count, somewhere else, because an intact chain does not show that the log was not cut short or rewritten as a whole.
 
 ### CLI
 

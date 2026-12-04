@@ -1,0 +1,2 @@
+### Fixed
+- On Windows, the zn folder (`~/.zn`), the `System32` folder and key files are now refused in every spelling of the same path: Git Bash (`/c/...`), Cygwin (`/cygdrive/c/...`), WSL (`/mnt/c/...`), `//c/...`, `\\?\C:\...`, the `\\localhost\c$\...` admin share and `::$DATA` stream names. A device path that names no drive is refused. The Node gate also recognises a literal folder moved with `ZN_HOME`; the Python gate now refuses the `~/.zn` folder and references to `ZN_HOME` as a variable, in reads, writes and shell commands.

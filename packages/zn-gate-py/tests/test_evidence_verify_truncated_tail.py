@@ -5,6 +5,7 @@ Mirrors packages/zn-gate/test/evidence_verify_truncated_tail.test.js.
 """
 
 import argparse
+import json
 from unittest import mock
 
 from zn_gate import cli
@@ -68,7 +69,9 @@ def test_manipulated_record_before_a_cut_off_last_line_is_tamper_first(tmp_path)
 
 def test_intact_ledger_verifies_without_truncation_flag(tmp_path):
     p = _ledger(tmp_path)
-    assert verify_evidence_ledger(p) == {"valid": True, "total": 3, "verified": 3, "broken_index": None, "error": None}
+    res = verify_evidence_ledger(p)
+    assert res.pop("tip_record_hash") == json.loads(open(p, encoding="utf-8").read().splitlines()[2])["record_hash"]
+    assert res == {"valid": True, "total": 3, "verified": 3, "broken_index": None, "error": None}
 
 
 def test_cli_prints_the_incomplete_explanation_and_exits_1(capsys):

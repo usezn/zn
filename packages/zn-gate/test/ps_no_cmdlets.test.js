@@ -115,16 +115,19 @@ test('every PowerShell script zn runs is free of cmdlets and aliases', () => {
   }
 });
 
-test('the hook scripts, the ZCode launcher included, find zn and node with .NET (zf), not with Get-Command', () => {
+test('the user hook launchers look up no program on the PATH and use no cmdlet: node and the runner start by absolute path', () => {
   for (const opts of [{}, { deadlineS: 5 }]) {
     const s = expandPs(launcher.windowsScript('codex', 'PreToolUse', 'C:/node/node.exe', 'C:/z/runner.js', opts));
-    assert.match(s, /function zf\(\$x\)/);
+    assert.doesNotMatch(s, /function zf\(/, 'no PATH lookup function');
+    assert.doesNotMatch(s, /'zn\.cmd'/, 'zn.cmd is not searched for on the PATH');
     assert.match(s, /\[System\.IO\.File\]::Exists\('C:\/node\/node\.exe'\)/);
+    assert.match(s, /\[System\.IO\.File\]::Exists\('C:\/z\/runner\.js'\)/);
     assert.doesNotMatch(s, /Get-Command|Test-Path|New-Object|Start-Process|Wait-Process|Stop-Process/);
     if (opts.deadlineS) assert.match(s, /\[System\.Diagnostics\.ProcessStartInfo\]::new\(\$f, \$a\)/);
   }
   const s = launcher.windowsScript('cursor', 'beforeShellExecution', 'C:/node/node.exe', 'C:/z/runner.js');
-  assert.match(s, /& \(zf 'zn\.cmd'\) hook cursor/);
+  assert.doesNotMatch(s, /function zf\(/, 'no PATH lookup function');
+  assert.doesNotMatch(s, /'zn\.cmd'/, 'zn.cmd is not searched for on the PATH');
   const cmd = launcher.windowsScriptCommand(s);
   assert.equal(windowsCommandScript(cmd), s);
   const parsed = require('../lib/check')._internal.parseCommand(cmd, 'cursor');
