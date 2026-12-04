@@ -32,7 +32,7 @@ from typing import Any, Dict, FrozenSet, List, NamedTuple, Optional, Pattern, Tu
 from .rules import Assessment
 from .win_path import drop_streams_and_dots, normalize_win32_spelling
 
-COMMAND_RULES_VERSION = "2026-12-04.1"
+COMMAND_RULES_VERSION = "2026-12-04.5"
 
 _REASONS = {
     "rm_root_home": "it deletes the home folder, the filesystem root or a system folder, recursively",
@@ -1609,23 +1609,48 @@ def _analyze_line(command: str) -> Optional[str]:
     """_analyze() for one whole command line, with the brace budget fresh; a line that spends it is refused."""
     _BRACE.work = 0
     _BRACE.seen = {}
+    _BRACE.shell = {}
     try:
         return _analyze(command, 0)
     except _BraceBudget:
         return _OVERFLOW
     finally:
         _BRACE.seen = None
+        _BRACE.shell = None
 
 
 def _flat_brace_words(words: List[str]) -> Optional[List[str]]:
-    """The words of a command with every brace list put in place as separate words, or None when it has none or too many."""
+    """The words of a command as the shell runs it: every brace list put in place as separate words, in the shell's order
+    and with repeats ({curl,-o,F,URL} is curl -o F URL, rm{,} -rf / is rm rm -rf /, env{,} rm is env env rm). None when it
+    has none, when that changes nothing, or when there are too many."""
     if not any("{" in w for w in words):
         return None
-    alts = [_brace_alts_wide(w) for w in words]
-    if any(a is None for a in alts):
-        return None
-    flat = [x for a in alts for x in a]  # type: ignore[union-attr]
-    return flat if len(words) < len(flat) <= _MAX_BRACE_WORDS else None
+    flat: List[str] = []
+    for w in words:
+        lst = _shell_brace_words(w)
+        if lst is None:
+            return None
+        flat.extend(lst)
+        if len(flat) > _MAX_BRACE_WORDS:
+            return None
+    return flat if flat != list(words) else None
+
+
+def _shell_brace_words(w: str) -> Optional[List[str]]:
+    """The words the shell makes of one word (an empty one is dropped), listed once per line and counted in the line's budget."""
+    if "{" not in w:
+        return [w]
+    cache: Optional[Dict[str, Optional[List[str]]]] = getattr(_BRACE, "shell", None)
+    if cache is not None and w in cache:
+        return cache[w]
+    lst = _brace_words(_SEQ_RE.sub(_expand_seq, str(w)), _MAX_BRACE_WORDS)
+    out = None if lst is None else [x for x in lst if x != ""]
+    _BRACE.work = getattr(_BRACE, "work", 0) + (len(out) if out is not None else 0)
+    if _BRACE.work > _MAX_BRACE_WORK:
+        raise _BraceBudget()
+    if cache is not None:
+        cache[w] = out
+    return out
 
 
 def _check_simple(words: List[str], depth: int, known: Any = None, rc: int = 0) -> Optional[str]:
@@ -2061,6 +2086,47 @@ def _expand_braces(s: str, limit: int = 64, depth: int = 0) -> Optional[List[str
                 return None
             if x not in out:  # the outer list repeats its other alternatives for each inner one
                 out.append(x)
+    return out
+
+
+def _brace_group(s: str) -> Optional[Tuple[int, int, List[int]]]:
+    """The brace list the shell expands first in a word: the leftmost "{" whose matching "}" holds a comma at its own level
+    ({a,b{c,d}} is one list of a and b{c,d}; the "{" of x{y is a plain character). None when there is none. One pass."""
+    opened: List[Tuple[int, List[int]]] = []
+    best: Optional[Tuple[int, int, List[int]]] = None
+    for k, c in enumerate(s):
+        if c == "{":
+            opened.append((k, []))
+        elif c == "," and opened:
+            opened[-1][1].append(k)
+        elif c == "}" and opened:
+            at, commas = opened.pop()
+            if commas and (best is None or at < best[0]):
+                best = (at, k, commas)
+            # Every list still to come starts after this one.
+            if best is not None and not opened:
+                break
+    return best
+
+
+def _brace_words(s: str, limit: int = 64, depth: int = 0) -> Optional[List[str]]:
+    """The words the shell makes of a word with brace lists, in its order and with repeats (curl{,} -> curl, curl;
+    {a,b{c,d}} -> a, bc, bd; {,x} -> '', x). _expand_braces lists each alternative once, which is right for a path a rule
+    matches but not for the words a command runs. None when there are more than `limit` words."""
+    g = _brace_group(s)
+    if g is None:
+        return [s]
+    if depth >= _BRACE_MAX_DEPTH:
+        return None
+    at, end, commas = g
+    cuts = [at] + commas + [end]
+    out: List[str] = []
+    for n in range(len(cuts) - 1):
+        alt = s[cuts[n] + 1:cuts[n + 1]]
+        rest = _brace_words(s[:at] + alt + s[end + 1:], limit, depth + 1)
+        if rest is None or len(out) + len(rest) > limit:
+            return None
+        out.extend(rest)
     return out
 
 

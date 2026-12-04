@@ -28,7 +28,7 @@
  * so quotes and escapes read the same as in the rest of the policy.
  */
 
-const COMMAND_RULES_VERSION = '2026-12-04.1';
+const COMMAND_RULES_VERSION = '2026-12-04.5';
 
 const REASONS = {
   rm_root_home: 'it deletes the home folder, the filesystem root or a system folder, recursively',
@@ -809,6 +809,7 @@ const MAX_BRACE_WORK = 4096;
 const BRACE_BUDGET = Symbol('brace-budget');
 let BRACE_WORK = 0;
 let BRACE_SEEN = new Map();
+let SHELL_SEEN = new Map();
 
 /* Whether some word of the command, in any of its brace alternatives, is a program these rules read (the head word may itself be a brace list). */
 function braceWordsRead(words) {
@@ -834,13 +835,31 @@ function braceAltsWide(w) {
 }
 
 /* A command with brace lists in its head or its targets is read once for every word list the shell expands it to, as well as written. */
-/* The words of a command with every brace list put in place as separate words, or null when it has none or too many. */
+/* The words of a command as the shell runs it: every brace list put in place as separate words, in the shell's order and
+   with repeats ({curl,-o,F,URL} is curl -o F URL, rm{,} -rf / is rm rm -rf /, env{,} rm is env env rm). null when it has
+   none, when that changes nothing, or when there are too many. */
 function flatBraceWords(words) {
   if (!words.some((w) => w.includes('{'))) return null;
-  const alts = words.map(braceAltsWide);
-  if (alts.some((a) => a === null)) return null;
-  const flat = alts.flat();
-  return flat.length > words.length && flat.length <= MAX_BRACE_WORDS ? flat : null;
+  const flat = [];
+  for (const w of words) {
+    const list = shellBraceWords(w);
+    if (list === null) return null;
+    for (const x of list) flat.push(x);
+    if (flat.length > MAX_BRACE_WORDS) return null;
+  }
+  return flat.length !== words.length || flat.some((x, i) => x !== words[i]) ? flat : null;
+}
+
+/* The words the shell makes of one word (an empty one is dropped), listed once per line and counted in the line's budget. */
+function shellBraceWords(w) {
+  if (!w.includes('{')) return [w];
+  if (SHELL_SEEN.has(w)) return SHELL_SEEN.get(w);
+  const list = policyModule().braceWords(expandSequences(String(w)), MAX_BRACE_WORDS);
+  const out = list && list.filter((x) => x !== '');
+  BRACE_WORK += out ? out.length : 0;
+  if (BRACE_WORK > MAX_BRACE_WORK) throw BRACE_BUDGET;
+  SHELL_SEEN.set(w, out);
+  return out;
 }
 
 function checkSimple(words, depth, known, rc = 0) {
@@ -1549,11 +1568,13 @@ function analyzeText(cmd, depth = 0, known = null, requoted = false, rc = 0) {
 function analyzeLine(command) {
   BRACE_WORK = 0;
   BRACE_SEEN = new Map();
+  SHELL_SEEN = new Map();
   try { return analyze(command, 0); } catch (e) {
     if (e === BRACE_BUDGET) return ENABLED === null || ENABLED.size > 0 ? OVERFLOW : null;
     throw e;
   } finally {
     BRACE_SEEN = new Map();
+    SHELL_SEEN = new Map();
   }
 }
 
