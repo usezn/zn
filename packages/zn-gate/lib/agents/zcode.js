@@ -199,7 +199,7 @@ function normalize(raw) {
   const cwd = typeof raw.cwd === 'string' && raw.cwd ? raw.cwd : process.cwd();
   const base = { event, permissionRequest: name === 'PermissionRequest', hookEvent: name, cwd, sessionId: raw.session_id || raw.sessionId || null, raw };
   if (event === null) return base;
-  if (event === 'user_prompt') return { ...base, tool: null, input: { prompt: typeof raw.prompt === 'string' ? raw.prompt : '' } };
+  if (event === 'user_prompt') return { ...base, tool: null, input: require('../prompt-text').promptInput(raw.prompt) };
 
   const toolName = typeof (raw.tool_name || raw.toolName) === 'string' ? String(raw.tool_name || raw.toolName) : '';
   let rawInput = raw.tool_input !== undefined ? raw.tool_input : raw.toolInput;

@@ -189,8 +189,8 @@ function normalize(raw) {
   if (event === 'instructions_loaded') {
     return { ...base, tool: null, input: { texts: [] }, filePath: typeof raw.file_path === 'string' ? raw.file_path : '', memoryType: typeof raw.memory_type === 'string' ? raw.memory_type : '', loadReason: typeof raw.load_reason === 'string' ? raw.load_reason : '' };
   }
-  if (event === 'user_prompt') return { ...base, tool: null, input: { prompt: typeof raw.prompt === 'string' ? raw.prompt : '' }, output: undefined };
-  if (event === 'prompt_expansion') return { ...base, tool: null, input: { prompt: typeof raw.prompt === 'string' ? raw.prompt : '' }, output: undefined };
+  if (event === 'user_prompt') return { ...base, tool: null, input: require('../prompt-text').promptInput(raw.prompt), output: undefined };
+  if (event === 'prompt_expansion') return { ...base, tool: null, input: require('../prompt-text').promptInput(raw.prompt), output: undefined };
   if (!event) return base;
   const toolName = String(raw.tool_name || '');
   const mcp = /^mcp__(.+?)__(.+)$/.exec(toolName);

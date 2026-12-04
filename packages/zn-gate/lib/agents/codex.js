@@ -210,7 +210,7 @@ function normalize(raw) {
   // PermissionRequest is checked by the same policy as PreToolUse; respond() answers it with deny only.
   const base = { event, permissionRequest: name === 'PermissionRequest', cwd: raw.cwd || process.cwd(), sessionId: raw.session_id || null, raw };
   if (event === 'session_start') return { ...base, tool: null, hookEventName: name, input: {} };
-  if (event === 'user_prompt') return { ...base, tool: null, input: { prompt: typeof raw.prompt === 'string' ? raw.prompt : '' } };
+  if (event === 'user_prompt') return { ...base, tool: null, input: require('../prompt-text').promptInput(raw.prompt) };
   if (event === 'stop') {
     return {
       ...base,

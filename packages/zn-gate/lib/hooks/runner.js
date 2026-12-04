@@ -2070,6 +2070,10 @@ async function decideExpansion(ev, d, agentId) {
 }
 
 async function decidePromptText(ev, d, agentId, expansion) {
+  // A prompt sent as a list or an object that nests deeper or wider than zn reads: not checked, so not sent on.
+  if (ev.input && ev.input.promptUnreadable) {
+    return { decision: 'deny', message: 'zn: could not read all of the prompt, so zn cannot check it and blocked it. ' + formatChangeStep(agentId) };
+  }
   const prompt = String((ev.input && ev.input.prompt) || '');
   if (expansion && prompt.length > EXPANSION_CAP) {
     return {
