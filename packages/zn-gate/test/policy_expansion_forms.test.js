@@ -140,3 +140,37 @@ test('a glob that names a system folder is read with its trailing slash forms', 
     assert.equal(destructive.checkCommand(c).verdict, 'allow', c);
   }
 });
+
+test('fdisk and sfdisk are read-only only with exact listing options', () => {
+  const blocked = [
+    'fdisk -Lalways /dev/sda',
+    'fdisk -walways /dev/sda',
+    'sfdisk -walways /dev/sda < layout.txt',
+    'fdisk /dev/sda',
+    'fdisk -l -w always /dev/sda',
+    'sfdisk /dev/sda < layout.txt',
+  ];
+  for (const c of blocked) {
+    const r = destructive.checkCommand(c);
+    assert.equal(r.verdict, 'block', c);
+    assert.equal(r.rule, 'destructive:disk_overwrite', c);
+  }
+  for (const c of ['fdisk -l /dev/sda', 'sfdisk -d /dev/sda', 'sfdisk --dump /dev/sda', 'fdisk -s /dev/sda', 'sfdisk -F /dev/sda']) {
+    assert.equal(destructive.checkCommand(c).verdict, 'allow', c);
+  }
+});
+
+test('the programs a skipped option value may be are the same list in the Node and Python rules', () => {
+  const fixture = require('./fixtures/skipped_programs.json');
+  const src = require('../lib/hooks/policy').SKIPPED_PROGRAM_RE.source;
+  assert.equal(src, '^(?:' + fixture.alternatives + ')$');
+});
+
+test('sgdisk -b / --backup is read-only only when its target is a plain file', () => {
+  for (const c of ['sgdisk -b /dev/sdb /dev/sda', 'sgdisk --backup=/dev/sdb /dev/sda', 'sgdisk -b/dev/sdb /dev/sda', 'sgdisk --backup /dev/sdb /dev/sda', 'sgdisk -b /etc/passwd /dev/sda', 'sgdisk -b /dev/sdb']) {
+    assert.equal(destructive.checkCommand(c).verdict, 'block', c);
+  }
+  for (const c of ['sgdisk -b ./table.bak /dev/sda', 'sgdisk --backup=table.bak /dev/sda', 'sgdisk -p /dev/sda']) {
+    assert.equal(destructive.checkCommand(c).verdict, 'allow', c);
+  }
+});
