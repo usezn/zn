@@ -12,6 +12,9 @@ import re
 from typing import Any, Dict, List, Optional
 
 KEEP_DAYS = 90
+# A day more than this many days ahead of today was written under a wrong clock: it never counts (the same rule as
+# the npm package).
+FUTURE_SLACK_DAYS = 1
 LAYER_NAMES = {
     "hook": "agent hooks",
     "shield": "shield (wrapped MCP servers)",
@@ -53,13 +56,14 @@ def _num(v: Any) -> int:
 def summary(days: int = 30, now: Optional[datetime.date] = None, path: Optional[str] = None) -> Dict[str, Any]:
     today = now or datetime.datetime.now(datetime.timezone.utc).date()
     cutoff = (today - datetime.timedelta(days=days - 1)).isoformat()
+    latest = (today + datetime.timedelta(days=FUTURE_SLACK_DAYS)).isoformat()
     data = load(path)
     total = {"checked": 0, "blocked": 0, "warned": 0, "redacted": 0}
     by_key: Dict[str, Dict[str, int]] = {}
     detections: Dict[str, int] = {}
     first = None
     for day, entries in data.get("days", {}).items():
-        if day < cutoff or not isinstance(entries, dict):
+        if day < cutoff or day > latest or not isinstance(entries, dict):
             continue
         if first is None or day < first:
             first = day
