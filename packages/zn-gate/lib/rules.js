@@ -5,13 +5,14 @@ const linearRegex = require('./linear-regex');
 const { ZERO_WIDTH_RE, INVISIBLE_ASTRAL_RE, spaceInvisible, spaceInvisibleForMatch } = require('./invisible');
 const path = require('path');
 const { envFlag } = require('./env-flag');
+const { monotonicNow, isFresh } = require('./monotonic');
 
 /**
  * zn deterministic rules engine - SINGLE SOURCE OF TRUTH.
- * RULES_VERSION: 2026-12-03.1
+ * RULES_VERSION: 2026-12-04.1
  */
 
-const RULES_VERSION = '2026-12-03.1';
+const RULES_VERSION = '2026-12-04.1';
 
 // Word boundaries are written as explicit ASCII lookarounds, not \b: JavaScript's
 // \b is ASCII-only without the u flag, while Python's is Unicode. A letter such
@@ -557,7 +558,8 @@ function strictMode(options, cfg) {
 
 // Local custom rules cache (.znrules or zn.config.json)
 let customConfig = null;
-let lastConfigCheck = 0;
+// monotonic (see ./monotonic): a wall-clock step back must not hold a stale config for longer
+let lastConfigCheck = -Infinity;
 
 class RulesFileError extends Error {}
 
@@ -579,8 +581,8 @@ function jsonPlace(text, err) {
 // is not valid JSON, or holds a pattern that is not accepted (see lib/linear-regex.js)
 // gives a config with `errors`, and the rules then block until the file is fixed.
 function loadCustomConfig(forceReload = false) {
-  const now = Date.now();
-  if (!forceReload && customConfig !== null && now - lastConfigCheck < 5000) {
+  const now = monotonicNow();
+  if (!forceReload && customConfig !== null && isFresh(lastConfigCheck, 5000, now)) {
     return customConfig;
   }
   lastConfigCheck = now;

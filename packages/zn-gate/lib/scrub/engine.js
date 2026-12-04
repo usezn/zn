@@ -51,6 +51,7 @@ const { warnNotice, WARN_REASON } = require('../team/effective');
 /* The vault's resolve-policy answer version this engine understands. */
 const RESOLVE_POLICY = 1;
 const { invisibleView } = require('../rules');
+const { monotonicNow, isFresh } = require('../monotonic');
 // normalize.js is loaded on first use. A text with no candidate (a %XX, '' or "") has no decoded view, which is what
 // normalisedView returns for it, so such a text never loads the module. NORM_CANDIDATE must stay equal to CANDIDATE_RE
 // in normalize.js (a test compares the two); this copy has no `g` flag, so it keeps no state between calls.
@@ -322,9 +323,9 @@ function projectDir(ctx) {
 function localEntries(ctx) {
   const cwd = projectDir(ctx);
   const key = [cwd || '', ctx.home || '', ctx.exactFiles === false ? 'env' : 'all', ctx.env ? 'custom' : 'process'].join('\0');
-  const now = Date.now();
+  const now = monotonicNow();
   const hit = localCache.get(key);
-  if (hit && hit.env === (ctx.env || process.env) && now - hit.at < CACHE_TTL_MS) return hit.entries;
+  if (hit && hit.env === (ctx.env || process.env) && isFresh(hit.at, CACHE_TTL_MS, now)) return hit.entries;
   const entries = collectSources({ env: ctx.env, cwd, home: ctx.home, files: ctx.exactFiles !== false });
   localCache.set(key, { at: now, entries, env: ctx.env || process.env });
   return entries;
@@ -352,9 +353,9 @@ async function vaultEntries(ctx) {
   let perVault = vaultCache.get(vault);
   if (!perVault) { perVault = new Map(); vaultCache.set(vault, perVault); }
   const project = String(ctx.project || '');
-  const now = Date.now();
+  const now = monotonicNow();
   const hit = perVault.get(project);
-  if (hit && now - hit.at < CACHE_TTL_MS) return hit;
+  if (hit && isFresh(hit.at, CACHE_TTL_MS, now)) return hit;
   const legacy = async () => {
     const list = await vault.exactValues(project);
     return Object.assign({}, none, { at: now, locked: false, entries: (Array.isArray(list) ? list : []).map((e) => Object.assign({}, e, { vault: true })) });
