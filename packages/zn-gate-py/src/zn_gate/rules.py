@@ -1,6 +1,6 @@
 """
 zn deterministic rules engine - Python stdlib implementation.
-RULES_VERSION: 2026-12-04.3
+RULES_VERSION: 2026-12-04.4
 Zero external dependencies. Pure Python stdlib.
 
 The pattern constants in this module compile on first use: they are lazy proxies with the re.Pattern
@@ -53,7 +53,7 @@ from ._result_screen import (
 
 _BYTES_TYPES = (bytes, bytearray, memoryview)
 
-RULES_VERSION = "2026-12-04.3"
+RULES_VERSION = "2026-12-04.4"
 
 # Word boundaries are written as explicit ASCII lookarounds, not \b: Python's \b
 # is Unicode, JavaScript's is ASCII-only. Same patterns as rules.js.
@@ -281,6 +281,9 @@ SPLIT_KEY_PREFIX_RE = _rc(r'(?<![A-Za-z0-9])(?:' + '|'.join(
 SPLIT_KEY_REACH = 128
 # The next line does not start a NAME= or NAME: assignment (the same look-ahead as WRAP_BREAK_RE).
 _SPLIT_KEY_ASSIGN_RE = _rc(r'[A-Za-z_][A-Za-z0-9_]*[ \t]*[=:](?!=[ \t]*(?:\r?\n|$))')
+# The breaks that may cut a key into two pieces: a bare line break (LF or CRLF) and an escaped one (backslash-n or
+# backslash-r backslash-n, as in a JSON string or a log line). Same as SPLIT_KEY_BREAK_RE in rules.js.
+SPLIT_KEY_BREAK_RE = _rc(r'\r?\n|\\r\\n|\\n')
 NON_ASCII_RE = _rc(r'[^\x00-\x7f]')
 ANSI_ESCAPE_RE = _rc(r'\x1b\[[0-9;]*[a-zA-Z]|\x1b\][^\x07\x1b]*\x07')
 # Hard caps for the Base64 smuggling check: above either one the command is blocked.
@@ -966,12 +969,13 @@ def _is_wrap_char(c: str) -> bool:
 
 
 def _split_key_breaks(text: str, wraps: List[Tuple[int, int]]) -> List[Tuple[int, int]]:
-    """Line breaks (LF or CRLF, nothing around them) that cut a provider key where WRAP_BREAK_RE does not join it,
-    because one piece is shorter than ten characters. A break is joined when the token before it, read back over the
-    breaks already joined, holds a prefix of SPLIT_KEY_PREFIXES from which it is shorter than the shortest key of that
-    format, and the token after it brings the length to a valid one. Only a break at most SPLIT_KEY_REACH characters
-    after the start of a prefix is read, and it reads at most that many characters on each side, so a text of many
-    short lines costs one look per line near a prefix. See splitKeyBreak in rules.js."""
+    """Breaks of SPLIT_KEY_BREAK_RE (nothing around them) that cut a provider key where WRAP_BREAK_RE does not join
+    it: an escaped line break, or a line break with a piece shorter than ten characters on one side. A break is
+    joined when the token before it, read back over the breaks already joined, holds a prefix of SPLIT_KEY_PREFIXES
+    from which it is shorter than the shortest key of that format, and the token after it brings the length to a
+    valid one. Only a break that starts at most SPLIT_KEY_REACH characters after the start of a prefix is read, and
+    it reads at most that many characters on each side, so a text of many short lines costs one look per line near a
+    prefix. See splitKeyBreaks in rules.js."""
     prefixes = [m.start() for m in SPLIT_KEY_PREFIX_RE.finditer(text)]
     if not prefixes:
         return []
@@ -980,19 +984,19 @@ def _split_key_breaks(text: str, wraps: List[Tuple[int, int]]) -> List[Tuple[int
     wrap_breaks = set()
     for start, end in wraps:
         wrap_breaks.add(text.index('\n', start, end))
-    # The line breaks after a prefix start p, at p < nl <= p + SPLIT_KEY_REACH, in order and each once.
-    near: List[int] = []
+    # The breaks that start after a prefix start p, at p < start <= p + SPLIT_KEY_REACH, in order and each once.
+    near: List[Tuple[int, int]] = []
+    seen = 0
     for p in prefixes:
-        nl = text.find('\n', max(p + 1, near[-1] + 1 if near else 0), p + SPLIT_KEY_REACH + 1)
-        while nl != -1:
-            near.append(nl)
-            nl = text.find('\n', nl + 1, p + SPLIT_KEY_REACH + 1)
+        for m in SPLIT_KEY_BREAK_RE.finditer(text, max(p + 1, seen), min(n, p + SPLIT_KEY_REACH + 64)):
+            if m.start() > p + SPLIT_KEY_REACH:
+                break
+            near.append(m.span())
+            seen = m.end()
     out: List[Tuple[int, int]] = []
-    for nl in near:
-        if nl in wrap_breaks:
+    for start, end in near:
+        if text[end - 1] == '\n' and end - 1 in wrap_breaks:
             continue
-        start = nl - 1 if nl > 0 and text[nl - 1] == '\r' else nl
-        end = nl + 1
         if start == 0 or end >= n or not _is_wrap_char(text[start - 1]) or not _is_wrap_char(text[end]):
             continue
         if _SPLIT_KEY_ASSIGN_RE.match(text, end):
@@ -1004,21 +1008,28 @@ def _split_key_breaks(text: str, wraps: List[Tuple[int, int]]) -> List[Tuple[int
         while text[right - 1] == '.':
             right -= 1
         tail = right - end
-        # The token before the break (dots included, as in SG. or hvs.), over the breaks already joined.
+        # Another break right after the next piece: the key may go on past it, so the pieces are only joined here when
+        # they already make the longest key of the format (joining part of a longer key would leave the rest readable
+        # and keep a wider rule from redacting it whole).
+        more = SPLIT_KEY_BREAK_RE.match(text, right)
+        goes_on = more is not None and more.end() < n and _is_wrap_char(text[more.end()])
+        # The token before the break (dots included, as in SG. or hvs.), over the breaks already joined. The walk
+        # stops at the end of a joined break first: an escaped break ends with the letter n.
         parts: List[str] = []
         pos = start
         budget = SPLIT_KEY_REACH
         cut = False
         while True:
             q = pos
-            while q > 0 and pos - q < budget and (_is_wrap_char(text[q - 1]) or text[q - 1] == '.'):
+            while (q > 0 and pos - q < budget and q not in joined
+                   and (_is_wrap_char(text[q - 1]) or text[q - 1] == '.')):
                 q -= 1
             parts.append(text[q:pos])
             budget -= pos - q
             if q > 0 and q in joined and budget > 0:
                 pos = joined[q]
                 continue
-            cut = budget <= 0 or (q > 0 and (_is_wrap_char(text[q - 1]) or text[q - 1] == '.'))
+            cut = budget <= 0 or (q > 0 and q not in joined and (_is_wrap_char(text[q - 1]) or text[q - 1] == '.'))
             break
         left = ''.join(reversed(parts))
         for m in SPLIT_KEY_PREFIX_RE.finditer(left):
@@ -1026,7 +1037,7 @@ def _split_key_breaks(text: str, wraps: List[Tuple[int, int]]) -> List[Tuple[int
                 continue
             have = len(left) - m.start()
             lo, hi = _SPLIT_KEY_LENGTHS[m.group(0)]
-            if have < lo <= have + tail and (hi == 0 or have + tail <= hi):
+            if have < lo <= have + tail and (hi == 0 or have + tail <= hi) and (not goes_on or have + tail == hi):
                 out.append((start, end))
                 joined[end] = start
                 break
@@ -1038,8 +1049,8 @@ def invisible_view(text: str) -> Optional[Tuple[str, 'array[int]']]:
     (map[i] is the index of clean[i]; map[len(clean)] is len(text)). None when
     the text has no invisible character. See invisibleView in rules.js."""
     runs = [m.span() for m in ZERO_WIDTH_RE.finditer(text)] + [m.span() for m in INVISIBLE_ASTRAL_RE.finditer(text)]
-    if len(text) <= MAX_WRAP_VIEW_CHARS and '\n' in text:
-        wraps = [m.span() for m in WRAP_BREAK_RE.finditer(text)]
+    if len(text) <= MAX_WRAP_VIEW_CHARS:
+        wraps = [m.span() for m in WRAP_BREAK_RE.finditer(text)] if '\n' in text else []
         runs += wraps
         runs += _split_key_breaks(text, wraps)
     if not runs:

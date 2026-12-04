@@ -85,6 +85,39 @@ class SplitLineKeys(unittest.TestCase):
                         self.assertTrue(out.startswith("value [REDACTED"), out)
                         self.assertTrue(out.endswith(" end"), out)
 
+    def test_escaped_line_break(self):
+        # A literal backslash-n (or backslash-r backslash-n), as in a JSON string or a log line.
+        for name, key, off in KEYS:
+            for cut in (len(key) - 1, off + 3):
+                for brk in ("\\n", "\\r\\n"):
+                    with self.subTest(key=name, cut=cut, brk=brk):
+                        text = '{"note": "value ' + key[:cut] + brk + key[cut:] + ' end"}'
+                        out = redact_secrets(text)[0]
+                        self.assertEqual(leftover(key, off, out), "", out)
+                        self.assertTrue(out.endswith(' end"}'), out)
+
+    def test_escaped_shortest_case(self):
+        text = "AKIA" + "FAKE" * 3 + "FAK" + "\\n" + "E"
+        self.assertEqual(redact_secrets(text)[0], "[REDACTED_AWS_KEY]")
+
+    def test_escaped_prose_is_left_alone(self):
+        for text in (
+            '{"log": "sample id AKIAFAKEFAKEFAKE\\nand the rest"}',
+            '{"log": "Ends with AKIAEXAMPLE\\nNext line\\n- ghp_\\n- item"}',
+            "C:\\new\\sk-temp\\notes.txt",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(redact_secrets(text)[0], text)
+
+    def test_open_ended_key_in_many_escaped_pieces_is_not_cut_short(self):
+        # Joining only the first two pieces of a longer key would leave the rest readable and keep the assignment
+        # rule from redacting the whole value.
+        key = "sk-ant-" + "api03-" + body(93, ALNUM + "-_")
+        pieces = [key[i:i + 21] for i in range(0, len(key), 21)]
+        text = "export SERVICE_TOKEN='" + "\\n".join(pieces) + "'\nrun-deploy --now\n"
+        out = redact_secrets(text)[0]
+        self.assertEqual(leftover(key, 7, out), "", out)
+
     def test_azure_account_key(self):
         key = body(86, ALNUM + "+/") + "=="
         text = "AccountKey=" + key[:80] + "\n" + key[80:]

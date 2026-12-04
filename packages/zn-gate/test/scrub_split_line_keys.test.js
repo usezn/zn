@@ -84,6 +84,44 @@ test('each prefix split near the end and near the start', () => {
   }
 });
 
+test('an escaped line break', () => {
+  // A literal backslash-n (or backslash-r backslash-n), as in a JSON string or a log line.
+  for (const [name, key, off] of KEYS) {
+    for (const cut of [key.length - 1, off + 3]) {
+      for (const brk of ['\\n', '\\r\\n']) {
+        const out = redact('{"note": "value ' + key.slice(0, cut) + brk + key.slice(cut) + ' end"}');
+        const where = `${name} cut ${cut} ${brk}: ${out}`;
+        assert.equal(leftover(key, off, out), '', where);
+        assert.ok(out.endsWith(' end"}'), where);
+      }
+    }
+  }
+});
+
+test('the escaped shortest case', () => {
+  assert.equal(redact('AKIA' + 'FAKE'.repeat(3) + 'FAK' + '\\n' + 'E'), '[REDACTED_AWS_KEY]');
+});
+
+test('escaped prose is left alone', () => {
+  for (const text of [
+    '{"log": "sample id AKIAFAKEFAKEFAKE\\nand the rest"}',
+    '{"log": "Ends with AKIAEXAMPLE\\nNext line\\n- ghp_\\n- item"}',
+    'C:\\new\\sk-temp\\notes.txt',
+  ]) {
+    assert.equal(redact(text), text);
+  }
+});
+
+test('an open-ended key in many escaped pieces is not cut short', () => {
+  // Joining only the first two pieces of a longer key would leave the rest readable and keep the assignment rule
+  // from redacting the whole value.
+  const key = 'sk-ant-' + 'api03-' + body(93, ALNUM + '-_');
+  const pieces = [];
+  for (let i = 0; i < key.length; i += 21) pieces.push(key.slice(i, i + 21));
+  const out = redact("export SERVICE_TOKEN='" + pieces.join('\\n') + "'\nrun-deploy --now\n");
+  assert.equal(leftover(key, 7, out), '', out);
+});
+
 test('an Azure account key', () => {
   const key = body(86, ALNUM + '+/') + '==';
   assert.equal(redact('AccountKey=' + key.slice(0, 80) + '\n' + key.slice(80)), 'AccountKey=[REDACTED_AZURE_STORAGE_KEY]');

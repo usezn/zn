@@ -11,7 +11,7 @@ const { envFlag } = require('./env-flag');
  * RULES_VERSION: 2026-12-04.1
  */
 
-const RULES_VERSION = '2026-12-04.3';
+const RULES_VERSION = '2026-12-04.4';
 
 // Word boundaries are written as explicit ASCII lookarounds, not \b: JavaScript's
 // \b is ASCII-only without the u flag, while Python's is Unicode. A letter such
@@ -741,6 +741,10 @@ const SPLIT_KEY_PREFIX_RE = new RegExp(SPLIT_KEY_PREFIX_SOURCE, 'g');
 const SPLIT_KEY_REACH = 128;
 // The next line does not start a NAME= or NAME: assignment (the same look-ahead as WRAP_BREAK_RE).
 const SPLIT_KEY_ASSIGN_RE = /[A-Za-z_][A-Za-z0-9_]*[ \t]*[=:](?!=[ \t]*(?:\r?\n|$))/y;
+// The breaks that may cut a key into two pieces: a bare line break (LF or CRLF) and an escaped one (backslash-n or
+// backslash-r backslash-n, as in a JSON string or a log line). Same as SPLIT_KEY_BREAK_RE in rules.py.
+const SPLIT_KEY_BREAK_RE = /\r?\n|\\r\\n|\\n/g;
+const SPLIT_KEY_BREAK_AT_RE = new RegExp(SPLIT_KEY_BREAK_RE.source, 'y');
 // ASCII-only text needs no compatibility folding.
 const NON_ASCII_RE = /[^\x00-\x7f]/;
 // Compatibility characters folded for matching, one character at a time: fullwidth
@@ -821,56 +825,88 @@ function isWrapChar(c) {
   return (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) || c === 95 || c === 45 || c === 43 || c === 47 || c === 61;
 }
 
-// A line break (LF or CRLF at `nl`, nothing around it) that cuts a provider key where WRAP_BREAK_RE does not join it,
-// because one piece is shorter than ten characters: [start, end] of the break, or null. It is joined when the token
-// before it, read back over the breaks already joined (`joined`, end -> start), holds a prefix of SPLIT_KEY_PREFIXES
-// from which it is shorter than the shortest key of that format, and the token after it brings the length to a valid
-// one. It reads at most SPLIT_KEY_REACH characters on each side; the caller only asks about a break at most that many
-// characters after the start of a prefix. See _split_key_breaks in rules.py.
 function isKeyPieceChar(c) {
   return c === 46 || isWrapChar(c);
 }
 
-function splitKeyBreak(text, nl, joined) {
+// Breaks of SPLIT_KEY_BREAK_RE (nothing around them) that cut a provider key where WRAP_BREAK_RE does not join it: an
+// escaped line break, or a line break with a piece shorter than ten characters on one side. `wraps` maps the end of
+// each wrap break to its start. A break is joined when the token before it, read back over the breaks already
+// joined, holds a prefix of SPLIT_KEY_PREFIXES from which it is shorter than the shortest key of that format, and the
+// token after it brings the length to a valid one. Only a break that starts at most SPLIT_KEY_REACH characters after
+// the start of a prefix is read, and it reads at most that many characters on each side. Returns [start, end] pairs
+// in order. See _split_key_breaks in rules.py.
+function splitKeyBreaks(text, wraps) {
+  const out = [];
+  const prefixes = [];
+  SPLIT_KEY_PREFIX_RE.lastIndex = 0;
+  for (let pm; (pm = SPLIT_KEY_PREFIX_RE.exec(text)) !== null;) prefixes.push(pm.index);
+  if (prefixes.length === 0) return out;
   const n = text.length;
-  const start = nl > 0 && text[nl - 1] === '\r' ? nl - 1 : nl;
-  const end = nl + 1;
-  if (start === 0 || end >= n || !isWrapChar(text.charCodeAt(start - 1)) || !isWrapChar(text.charCodeAt(end))) return null;
-  SPLIT_KEY_ASSIGN_RE.lastIndex = end;
-  if (SPLIT_KEY_ASSIGN_RE.test(text)) return null;
-  let right = end;
-  while (right < n && right - end <= SPLIT_KEY_REACH && isKeyPieceChar(text.charCodeAt(right))) right++;
-  // A dot that ends the token ends a sentence.
-  while (text[right - 1] === '.') right--;
-  const tail = right - end;
-  // The token before the break (dots included, as in SG. or hvs.), over the breaks already joined.
-  const parts = [];
-  let pos = start;
-  let budget = SPLIT_KEY_REACH;
-  let cut = false;
-  for (;;) {
-    let q = pos;
-    while (q > 0 && pos - q < budget && isKeyPieceChar(text.charCodeAt(q - 1))) q--;
-    parts.push(text.slice(q, pos));
-    budget -= pos - q;
-    if (q > 0 && joined.has(q) && budget > 0) {
-      pos = joined.get(q);
-      continue;
+  const joined = new Map(wraps);
+  const wrapBreaks = new Set();
+  for (const start of wraps.values()) wrapBreaks.add(text.indexOf('\n', start));
+  // The breaks that start after a prefix start p, at p < start <= p + SPLIT_KEY_REACH, in order and each once.
+  const near = [];
+  let seen = 0;
+  for (const p of prefixes) {
+    const lo = Math.max(p + 1, seen);
+    const win = text.slice(lo, Math.min(n, p + SPLIT_KEY_REACH + 64));
+    SPLIT_KEY_BREAK_RE.lastIndex = 0;
+    for (let m; (m = SPLIT_KEY_BREAK_RE.exec(win)) !== null;) {
+      if (lo + m.index > p + SPLIT_KEY_REACH) break;
+      near.push([lo + m.index, lo + m.index + m[0].length]);
+      seen = lo + m.index + m[0].length;
     }
-    cut = budget <= 0 || (q > 0 && isKeyPieceChar(text.charCodeAt(q - 1)));
-    break;
   }
-  const left = parts.reverse().join('');
-  const re = SPLIT_KEY_PREFIX_RE;
-  re.lastIndex = 0;
-  let m;
-  while ((m = re.exec(left)) !== null) {
-    if (cut && m.index === 0) continue;
-    const have = left.length - m.index;
-    const [lo, hi] = SPLIT_KEY_LENGTHS.get(m[0]);
-    if (have < lo && lo <= have + tail && (hi === 0 || have + tail <= hi)) return [start, end];
+  for (const [start, end] of near) {
+    if (text[end - 1] === '\n' && wrapBreaks.has(end - 1)) continue;
+    if (start === 0 || end >= n || !isWrapChar(text.charCodeAt(start - 1)) || !isWrapChar(text.charCodeAt(end))) continue;
+    SPLIT_KEY_ASSIGN_RE.lastIndex = end;
+    if (SPLIT_KEY_ASSIGN_RE.test(text)) continue;
+    let right = end;
+    while (right < n && right - end <= SPLIT_KEY_REACH && isKeyPieceChar(text.charCodeAt(right))) right++;
+    // A dot that ends the token ends a sentence.
+    while (text[right - 1] === '.') right--;
+    const tail = right - end;
+    // Another break right after the next piece: the key may go on past it, so the pieces are only joined here when they
+    // already make the longest key of the format (joining part of a longer key would leave the rest readable and keep
+    // a wider rule from redacting it whole).
+    SPLIT_KEY_BREAK_AT_RE.lastIndex = right;
+    const more = SPLIT_KEY_BREAK_AT_RE.exec(text);
+    const goesOn = more !== null && right + more[0].length < n && isWrapChar(text.charCodeAt(right + more[0].length));
+    // The token before the break (dots included, as in SG. or hvs.), over the breaks already joined. The walk stops at
+    // the end of a joined break first: an escaped break ends with the letter n.
+    const parts = [];
+    let pos = start;
+    let budget = SPLIT_KEY_REACH;
+    let cut = false;
+    for (;;) {
+      let q = pos;
+      while (q > 0 && pos - q < budget && !joined.has(q) && isKeyPieceChar(text.charCodeAt(q - 1))) q--;
+      parts.push(text.slice(q, pos));
+      budget -= pos - q;
+      if (q > 0 && joined.has(q) && budget > 0) {
+        pos = joined.get(q);
+        continue;
+      }
+      cut = budget <= 0 || (q > 0 && !joined.has(q) && isKeyPieceChar(text.charCodeAt(q - 1)));
+      break;
+    }
+    const left = parts.reverse().join('');
+    SPLIT_KEY_PREFIX_RE.lastIndex = 0;
+    for (let m; (m = SPLIT_KEY_PREFIX_RE.exec(left)) !== null;) {
+      if (cut && m.index === 0) continue;
+      const have = left.length - m.index;
+      const [lo, hi] = SPLIT_KEY_LENGTHS.get(m[0]);
+      if (have < lo && lo <= have + tail && (hi === 0 || have + tail <= hi) && (!goesOn || have + tail === hi)) {
+        out.push([start, end]);
+        joined.set(end, start);
+        break;
+      }
+    }
   }
-  return null;
+  return out;
 }
 
 // Index map for a text with invisible characters removed: `clean` is the text
@@ -882,35 +918,25 @@ function invisibleView(text) {
   const runs = [];
   for (const m of text.matchAll(ZERO_WIDTH_RE)) runs.push(m.index, m.index + m[0].length);
   for (const m of text.matchAll(INVISIBLE_ASTRAL_RE)) runs.push(m.index, m.index + m[0].length);
-  if (text.length <= MAX_WRAP_VIEW_CHARS && text.includes('\n')) {
-    // Starts of the key prefixes, and end -> start of the breaks joined so far, for splitKeyBreak (null when the
-    // text holds no key prefix). A break is only read when a prefix starts at most SPLIT_KEY_REACH characters before it.
-    const prefixes = [];
-    SPLIT_KEY_PREFIX_RE.lastIndex = 0;
-    for (let pm; (pm = SPLIT_KEY_PREFIX_RE.exec(text)) !== null;) prefixes.push(pm.index);
-    const joined = prefixes.length ? new Map() : null;
-    let k = 0;
-    for (let i = text.indexOf('\n'); i !== -1; i = text.indexOf('\n', i + 1)) {
-      let start = i;
-      if (start > 0 && text[start - 1] === '\r') start--;
-      while (start > 0 && (text[start - 1] === ' ' || text[start - 1] === '\t')) start--;
-      // WRAP_BREAK_RE starts with a look-behind for ten wrap characters: without one right here it cannot match.
-      if (start === 0 || !isWrapChar(text.charCodeAt(start - 1))) continue;
-      WRAP_BREAK_AT_RE.lastIndex = start;
-      const m = WRAP_BREAK_AT_RE.exec(text);
-      if (m) {
-        runs.push(start, start + m[0].length);
-        if (joined) joined.set(start + m[0].length, start);
-      } else if (joined) {
-        while (k < prefixes.length && prefixes[k] + SPLIT_KEY_REACH < i) k++;
-        if (k === prefixes.length || prefixes[k] >= i) continue;
-        const brk = splitKeyBreak(text, i, joined);
-        if (brk) {
-          runs.push(brk[0], brk[1]);
-          joined.set(brk[1], brk[0]);
+  if (text.length <= MAX_WRAP_VIEW_CHARS) {
+    // End -> start of each wrap break, for splitKeyBreaks.
+    const wraps = new Map();
+    if (text.includes('\n')) {
+      for (let i = text.indexOf('\n'); i !== -1; i = text.indexOf('\n', i + 1)) {
+        let start = i;
+        if (start > 0 && text[start - 1] === '\r') start--;
+        while (start > 0 && (text[start - 1] === ' ' || text[start - 1] === '\t')) start--;
+        // WRAP_BREAK_RE starts with a look-behind for ten wrap characters: without one right here it cannot match.
+        if (start === 0 || !isWrapChar(text.charCodeAt(start - 1))) continue;
+        WRAP_BREAK_AT_RE.lastIndex = start;
+        const m = WRAP_BREAK_AT_RE.exec(text);
+        if (m) {
+          runs.push(start, start + m[0].length);
+          wraps.set(start + m[0].length, start);
         }
       }
     }
+    for (const [start, end] of splitKeyBreaks(text, wraps)) runs.push(start, end);
   }
   if (runs.length === 0) return null;
   // The runs of all patterns are merged in index order (a break run can contain an invisible character).
