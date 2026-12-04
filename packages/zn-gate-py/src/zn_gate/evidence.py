@@ -14,6 +14,7 @@ import os
 import random
 import re
 import secrets
+import socket
 import stat
 import sys
 import time
@@ -172,9 +173,84 @@ class EvidenceLockError(Exception):
 # a process that died (or was suspended) and is broken. The lock holds its owner's token: a writer
 # only deletes the lock while it is still its own, and checks that again just before it appends,
 # so a writer that lost its lock to a takeover writes nothing.
+# A lock whose owner is known to be gone is broken at once instead of after LOCK_STALE (see
+# _owner_is_gone): a hook waits far less than 10 seconds, and would otherwise skip its record.
 LOCK_WAIT = 2.0
 LOCK_STALE = 10.0
 _WIN_BUSY = (errno.EACCES, errno.EPERM, errno.EBUSY)
+
+# A token is `<pid>:<16 hex>` or, when the machine is known, `<pid>:<16 hex>:<host tag>`. Older
+# versions write the two-part form and compare tokens as plain text, so both forms work together;
+# a two-part token never counts as gone.
+_TOKEN_WITH_HOST = re.compile(r"\A([1-9][0-9]{0,9}):[0-9a-f]{16}:([0-9a-f]{16})\Z")
+_host_tag_cache: List[Optional[str]] = []
+
+
+def _host_tag() -> Optional[str]:
+    """The machine a lock token was written on: a hash of the host name and, on Linux, of the boot
+    id (two machines with the same name sharing a network folder) and the PID namespace (two
+    containers can share a folder and a host name but not their process numbers).
+    The Node package computes the same value. None when it cannot be known (Windows, or Linux
+    without /proc): such tokens carry no machine, and their locks are only broken by age."""
+    if _host_tag_cache:
+        return _host_tag_cache[0]
+    tag: Optional[str] = None
+    if os.name != "nt":
+        try:
+            scope = ""
+            if sys.platform.startswith("linux"):
+                with open("/proc/sys/kernel/random/boot_id", encoding="utf-8") as f:
+                    scope = f.read().strip() + "\n" + os.readlink("/proc/self/ns/pid")
+            name = socket.gethostname()
+            if name:
+                tag = hashlib.sha256(f"{name}\n{scope}".encode("utf-8")).hexdigest()[:16]
+        except (OSError, UnicodeError):
+            tag = None  # unknown machine: age only
+    _host_tag_cache.append(tag)
+    return tag
+
+
+def _new_lock_token() -> str:
+    token = f"{os.getpid()}:{secrets.token_hex(8)}"
+    tag = _host_tag()
+    return f"{token}:{tag}" if tag else token
+
+
+def _owner_is_gone(token: Optional[str]) -> bool:
+    """True only when the token was written on this machine and its process no longer exists
+    (ESRCH). A live process, one owned by another user (EPERM), a reused process number (alive
+    again), another machine, an old token or any doubt: False, and the lock goes stale by age.
+    A process that exited but was not yet reaped still answers, so it also counts as alive.
+    Never on Windows, where os.kill would end the process instead of probing it."""
+    m = _TOKEN_WITH_HOST.match(token) if isinstance(token, str) else None
+    if not m:
+        return False
+    tag = _host_tag()
+    if not tag or m.group(2) != tag or os.name == "nt":
+        return False
+    pid = int(m.group(1))
+    if not (0 < pid <= 0x7FFFFFFF) or pid == os.getpid():
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    except (OSError, OverflowError, ValueError):
+        return False
+    return False
+
+
+def _lock_is_breakable(lock_path: str) -> bool:
+    """A lock (or a lock moved aside) may be broken when it is older than the stale window or its
+    owner is gone. A missing or unreadable file: False."""
+    try:
+        mtime = os.stat(lock_path).st_mtime
+    except OSError:
+        return False
+    # abs(): a lock dated in the future (clock moved back) is stale too.
+    if abs(time.time() - mtime) > LOCK_STALE:
+        return True
+    return _owner_is_gone(_read_lock_token(lock_path))
 
 
 def _read_lock_token(lock_path: str) -> Optional[str]:
@@ -187,14 +263,15 @@ def _read_lock_token(lock_path: str) -> Optional[str]:
 
 def _acquire_lock(lock_path: str, wait: float = LOCK_WAIT) -> str:
     """Takes the lock and returns this writer's token (pid + random bytes), which is written into
-    the lock file. The token lets a writer tell its own lock from one taken over after it was
-    considered stale: it only releases, and only appends, while the file still holds its token."""
+    the lock file (and the machine, see _host_tag). The token lets a writer tell its own lock from
+    one taken over after it was considered stale: it only releases, and only appends, while the
+    file still holds its token."""
     # NaN, infinity or a negative wait would never time out (or time out at once): use the default.
     if not (isinstance(wait, (int, float)) and not isinstance(wait, bool)
             and math.isfinite(wait) and wait >= 0):
         wait = LOCK_WAIT
     deadline = time.monotonic() + wait
-    token = f"{os.getpid()}:{secrets.token_hex(8)}"
+    token = _new_lock_token()
     delay = 0.002
     missing = 0
     while True:
@@ -231,13 +308,8 @@ def _acquire_lock(lock_path: str, wait: float = LOCK_WAIT) -> str:
             missing = 0
         if time.monotonic() >= deadline:
             raise EvidenceLockError("another process is writing to the log")
-        stale = False
-        try:
-            # abs(): a lock dated in the future (clock moved back) is stale too.
-            stale = abs(time.time() - os.stat(lock_path).st_mtime) > LOCK_STALE
-        except OSError:
-            pass  # gone or unreadable: wait a moment and try again
-        if stale and _break_stale_lock(lock_path, token):
+        # Gone or unreadable: wait a moment and try again.
+        if _lock_is_breakable(lock_path) and _break_stale_lock(lock_path, token):
             continue
         time.sleep(delay + random.random() * delay)
         delay = min(delay * 2, 0.05)
@@ -316,13 +388,9 @@ def _break_stale_lock(lock_path: str, token: str) -> bool:
         if _test_hooks.get("after_mutex_create"):
             _test_hooks["after_mutex_create"](mutex)
         # Inside the mutex only breakers touch a stale lock, and a fresh one cannot appear while
-        # the stale file still exists, so what is judged stale here is still the stale file.
-        stale = False
-        try:
-            stale = abs(time.time() - os.stat(lock_path).st_mtime) > LOCK_STALE
-        except OSError:
-            pass  # gone
-        if not stale:
+        # the stale file still exists, so what is judged stale here is still the stale file. A lock
+        # whose owner is gone stays in place too: that owner can no longer release it.
+        if not _lock_is_breakable(lock_path):
             return True
         # Break it by renaming it away, then delete the renamed file. Never delete by the shared path.
         aside = f"{lock_path}.stale-{token.replace(':', '-')}"
@@ -330,10 +398,11 @@ def _break_stale_lock(lock_path: str, token: str) -> bool:
             os.rename(lock_path, aside)
         except OSError:
             return False  # already gone, or busy on Windows: retry
-        # Defense in depth: if what we moved is not stale after all, put it back with link()
-        # (atomic, fails if a lock exists again) before deleting our copy.
+        # Defense in depth: if what we moved is not breakable after all (a live writer's lock), put
+        # it back with link() (atomic, fails if a lock exists again) before deleting our copy.
         try:
-            fresh = abs(time.time() - os.stat(aside).st_mtime) <= LOCK_STALE
+            fresh = (abs(time.time() - os.stat(aside).st_mtime) <= LOCK_STALE
+                     and not _owner_is_gone(_read_lock_token(aside)))
         except OSError:
             fresh = False
         if fresh:

@@ -4,6 +4,7 @@ const fs = require('fs');
 const { openRegularRead, readRegularBuffer, errText } = require('./safe-write');
 const path = require('path');
 const crypto = require('crypto');
+const os = require('os');
 // rules (with the scrubber engine behind it), term and http are loaded where they are used, so an
 // append that does not need them (a hook block, see _plainPreview in logEvidence) stays cheap.
 
@@ -72,10 +73,72 @@ class EvidenceLedgerError extends Error {}
 // belongs to a process that died (or was suspended) and is broken. The lock holds its owner's
 // token: a writer only deletes the lock while it is still its own, and checks that again just
 // before it appends, so a writer that lost its lock to a takeover writes nothing.
+// A lock whose owner is known to be gone is broken at once instead of after LOCK_STALE_MS (see
+// ownerIsGone): a hook waits far less than 10 seconds, and would otherwise skip its record.
 const LOCK_WAIT_MS = 2000;
 const LOCK_STALE_MS = 10000;
 
 class EvidenceLockError extends Error {}
+
+// The machine a lock token was written on: a hash of the host name and, on Linux, of the boot id
+// (two machines with the same name sharing a network folder) and the PID namespace (two
+// containers can share a folder and a host name but not their process numbers).
+// The Python package computes the same value. Null when it cannot be known (Windows, or Linux
+// without /proc): such tokens carry no machine, and their locks are only broken by age.
+let hostTagCache;
+function hostTag() {
+  if (hostTagCache !== undefined) return hostTagCache;
+  hostTagCache = null;
+  if (process.platform === 'win32') return hostTagCache;
+  try {
+    const scope = process.platform === 'linux'
+      ? `${fs.readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim()}\n${fs.readlinkSync('/proc/self/ns/pid')}`
+      : '';
+    const name = os.hostname();
+    if (name) hostTagCache = crypto.createHash('sha256').update(`${name}\n${scope}`, 'utf8').digest('hex').slice(0, 16);
+  } catch { /* unknown machine: age only */ }
+  return hostTagCache;
+}
+
+// A token is `<pid>:<16 hex>` or, when the machine is known, `<pid>:<16 hex>:<host tag>`.
+// Older versions write the two-part form and compare tokens as plain text, so both forms work
+// together; a two-part token never counts as gone.
+const TOKEN_WITH_HOST = /^([1-9][0-9]{0,9}):[0-9a-f]{16}:([0-9a-f]{16})$/;
+
+function newLockToken() {
+  const token = `${process.pid}:${crypto.randomBytes(8).toString('hex')}`;
+  const tag = hostTag();
+  return tag ? `${token}:${tag}` : token;
+}
+
+// True only when the token was written on this machine and its process no longer exists
+// (ESRCH). A live process, one owned by another user (EPERM), a reused process number (alive
+// again), another machine, an old token or any doubt: false, and the lock goes stale by age.
+// A process that exited but was not yet reaped still answers, so it also counts as alive.
+function ownerIsGone(token) {
+  const m = typeof token === 'string' ? TOKEN_WITH_HOST.exec(token) : null;
+  if (!m) return false;
+  const tag = hostTag();
+  if (!tag || m[2] !== tag) return false;
+  const pid = Number(m[1]);
+  if (!(pid > 0 && pid <= 0x7fffffff) || pid === process.pid) return false;
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (e) {
+    return !!e && e.code === 'ESRCH';
+  }
+}
+
+// A lock (or a lock moved aside) may be broken when it is older than the stale window or its
+// owner is gone. A missing or unreadable file: false.
+function lockIsBreakable(lockPath) {
+  let st;
+  try { st = fs.statSync(lockPath); } catch { return false; }
+  // abs(): a lock dated in the future (clock moved back) is stale too.
+  if (Math.abs(Date.now() - st.mtimeMs) > LOCK_STALE_MS) return true;
+  return ownerIsGone(readLockToken(lockPath));
+}
 
 function sleepMs(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
@@ -108,7 +171,7 @@ function reclaimStaleMutex(mutex, token) {
   try {
     if (Math.abs(Date.now() - fs.statSync(mutex).mtimeMs) <= LOCK_STALE_MS) return;
     if (testHooks.beforeMutexReclaim) testHooks.beforeMutexReclaim(mutex);
-    const aside = `${mutex}-reclaim-${token.replace(':', '-')}`;
+    const aside = `${mutex}-reclaim-${token.replace(/:/g, '-')}`;
     fs.renameSync(mutex, aside);
     let fresh = false;
     try { fresh = Math.abs(Date.now() - fs.statSync(aside).mtimeMs) <= LOCK_STALE_MS; } catch { /* gone */ }
@@ -148,19 +211,20 @@ function breakStaleLock(lockPath, token) {
     try { fs.closeSync(fd); } catch { /* best effort */ }
     if (testHooks.afterMutexCreate) testHooks.afterMutexCreate(mutex);
     // Inside the mutex only breakers touch a stale lock, and a fresh one cannot appear while
-    // the stale file still exists, so what is judged stale here is still the stale file.
-    let stale = false;
-    try { stale = Math.abs(Date.now() - fs.statSync(lockPath).mtimeMs) > LOCK_STALE_MS; } catch { /* gone */ }
-    if (!stale) return true;
+    // the stale file still exists, so what is judged stale here is still the stale file. A lock
+    // whose owner is gone stays in place too: that owner can no longer release it.
+    if (!lockIsBreakable(lockPath)) return true;
     // Break it by renaming it away, then delete the renamed file. Never delete by the shared path.
-    const aside = `${lockPath}.stale-${token.replace(':', '-')}`;
+    const aside = `${lockPath}.stale-${token.replace(/:/g, '-')}`;
     let moved = false;
     try { fs.renameSync(lockPath, aside); moved = true; } catch { /* already gone, or busy on Windows: retry */ }
     if (moved) {
-      // Defense in depth: if what we moved is not stale after all, put it back with link()
-      // (atomic, fails if a lock exists again) before deleting our copy.
+      // Defense in depth: if what we moved is not breakable after all (a live writer's lock),
+      // put it back with link() (atomic, fails if a lock exists again) before deleting our copy.
       let fresh = false;
-      try { fresh = Math.abs(Date.now() - fs.statSync(aside).mtimeMs) <= LOCK_STALE_MS; } catch { /* gone */ }
+      try {
+        fresh = Math.abs(Date.now() - fs.statSync(aside).mtimeMs) <= LOCK_STALE_MS && !ownerIsGone(readLockToken(aside));
+      } catch { /* gone */ }
       if (fresh) {
         try { fs.linkSync(aside, lockPath); } catch { /* a new lock exists: its owner checks its token */ }
       }
@@ -175,7 +239,7 @@ function breakStaleLock(lockPath, token) {
 }
 
 /**
- * Takes the lock and returns this writer's token (pid + random bytes), which is written into
+ * Takes the lock and returns this writer's token (pid + random bytes + machine), which is written into
  * the lock file. The token lets a writer tell its own lock from one taken over after it was
  * considered stale: it only releases, and only appends, while the file still holds its token.
  */
@@ -183,7 +247,7 @@ function acquireLock(lockPath, waitMs = LOCK_WAIT_MS) {
   // NaN, Infinity or a negative wait would never time out (or time out at once): use the default.
   if (!(Number.isFinite(waitMs) && waitMs >= 0)) waitMs = LOCK_WAIT_MS;
   const deadline = Date.now() + waitMs;
-  const token = `${process.pid}:${crypto.randomBytes(8).toString('hex')}`;
+  const token = newLockToken();
   let delay = 2;
   let missing = 0;
   for (;;) {
@@ -212,12 +276,8 @@ function acquireLock(lockPath, waitMs = LOCK_WAIT_MS) {
       missing = 0;
     }
     if (Date.now() >= deadline) throw new EvidenceLockError('another process is writing to the log');
-    let stale = false;
-    try {
-      // abs(): a lock dated in the future (clock moved back) is stale too.
-      stale = Math.abs(Date.now() - fs.statSync(lockPath).mtimeMs) > LOCK_STALE_MS;
-    } catch { /* gone or unreadable: wait a moment and try again */ }
-    if (stale && breakStaleLock(lockPath, token)) continue;
+    // Gone or unreadable: wait a moment and try again.
+    if (lockIsBreakable(lockPath) && breakStaleLock(lockPath, token)) continue;
     sleepMs(delay + Math.floor(Math.random() * delay));
     delay = Math.min(delay * 2, 50);
   }
@@ -1133,4 +1193,5 @@ module.exports = {
   EVIDENCE_FILE,
   GENESIS_HASH,
   _testHooks: testHooks,
+  _lockInternals: { hostTag, newLockToken, ownerIsGone, lockIsBreakable },
 };
