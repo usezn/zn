@@ -29,6 +29,7 @@
     "hasNetworkSignals",
     "instructionWriteNotice",
     "loaderEnvWriteDenial",
+    "mcpPathDenial",
     "readDenial",
     "resolvedOf",
     "scanFirstCommand",
@@ -39,7 +40,7 @@
     "writeDenial"
   ],
   "sha256": {
-    "lib/hooks/policy.js": "d9a4d2aea89a55f181765894028c42c365b79551cf8966030a7e287312c8e5ef",
+    "lib/hooks/policy.js": "bda2d17a26ef132af2e5249c92ecd3be85bb67cf954782947e1bf5df2c76716e",
     "lib/win-path.js": "5899804dd433687d715c6df7971f7d6022581f0b766a33149d0b8fa3c124215d",
     "lib/hooks/curl-files.js": "c1c87057eabf0f7cf1eccacf1822ec92e6242b328455b0756d269a168945a6c8",
     "lib/broker/files.js": "b4d7e8ef8c18a9b18f44ec0359a2faea5d86a6a4de5a7a03343781d10c088e3a",
