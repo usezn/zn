@@ -31,8 +31,8 @@ test('two processes recording at the same moment leave valid JSON and no tempora
     const codes = await Promise.all([run('alpha', go, env), run('beta', go, env)]);
     assert.deepEqual(codes, [0, 0]);
     const data = JSON.parse(fs.readFileSync(file, 'utf8'));
-    // Recording is read-modify-write without a lock (see lib/stats.js), so one of the two increments
-    // may be lost. What must hold: the file parses, no count is invented, and at least one event is kept.
+    // Updates take the write lock (see lib/stats.js) and wait at most a few hundred ms for it, so an increment
+    // may still be skipped under contention. What must hold: the file parses, no count is invented, and at least one event is kept.
     const kept = Object.entries(data.events);
     assert.ok(kept.length >= 1, `round ${round}`);
     for (const [name, n] of kept) {

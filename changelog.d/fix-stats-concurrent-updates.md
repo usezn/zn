@@ -1,0 +1,2 @@
+### Fixed
+- The local usage counts (`zn-gate stats`) no longer lose updates when several agent hooks run at the same time. Each update now takes a short write lock, the same kind the evidence log uses, and a lock left behind by a process that crashed is recovered. A hook waits at most about 300 ms for that lock; if it cannot get it in time, that one count is skipped, as before, and the decision is never delayed further.

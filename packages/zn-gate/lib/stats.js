@@ -8,8 +8,9 @@
  * Never values, prompts, paths, file names, hosts or hashes of any of them. Nothing here is sent anywhere:
  * sharing pseudonymous counts is a separate, explicit opt-in (`zn-gate stats share on`, lib/stats-share.js).
  *
- * Recording is best effort and must never slow down or change a decision: every error is swallowed, and
- * concurrent writers may lose an increment (counts are approximate). ZN_STATS=off turns recording off.
+ * Recording is best effort and must never slow down or change a decision: every error is swallowed. Each update
+ * takes the same write lock as the evidence log for at most LOCK_WAIT_MS; when the lock is not free in that time
+ * the update is skipped, so counts are approximate under heavy concurrency. ZN_STATS=off turns recording off.
  */
 
 const fs = require('fs');
@@ -131,6 +132,36 @@ function save(data, file = statsFile()) {
   writeFileAtomic(file, JSON.stringify(data));
 }
 
+// How long one update waits for the write lock. A hook must not wait for its counters, so a busy lock skips the update.
+const LOCK_WAIT_MS = 300;
+
+/**
+ * Read-modify-write of stats.json under the write lock of lib/evidence.js (same token file, same stale-lock
+ * recovery: a lock left by a process that died is broken after its stale window). Returns false, and changes
+ * nothing, when the lock is not free within LOCK_WAIT_MS. Errors propagate to the caller.
+ */
+function update(file, mutate) {
+  // Loaded here, not at the top: evidence.js requires this module.
+  const { acquireLock, releaseLock } = require('./evidence');
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  const lockPath = `${file}.lock`;
+  let token;
+  try {
+    token = acquireLock(lockPath, LOCK_WAIT_MS);
+  } catch {
+    return false;
+  }
+  try {
+    keepDamagedCopy(file);
+    const data = load(file);
+    mutate(data);
+    save(data, file);
+    return true;
+  } finally {
+    releaseLock(lockPath, token);
+  }
+}
+
 const DAY_MS = 86400000;
 // A day more than this far ahead of now was written under a wrong clock: it never counts and never moves the prune.
 const FUTURE_SLACK_DAYS = 1;
@@ -166,25 +197,24 @@ function record(entry, opts = {}) {
   try {
     const file = opts.file || statsFile();
     const now = opts.now || new Date();
-    keepDamagedCopy(file);
-    const data = load(file);
-    const layer = LAYERS.has(entry.layer) ? entry.layer : 'cli';
-    const key = `${layer}:${normName(entry.agent)}`;
-    const day = (data.days[today(now)] ||= {});
-    const c = (day[key] ||= { checked: 0, blocked: 0, warned: 0, redacted: 0, detections: {} });
-    for (const f of ['checked', 'blocked', 'warned', 'redacted']) {
-      const n = Number(entry[f] || 0);
-      if (Number.isFinite(n) && n > 0) c[f] += Math.floor(n);
-    }
-    for (const [t, n] of Object.entries(entry.detections || {})) {
-      const v = Number(n);
-      if (!Number.isFinite(v) || v <= 0) continue;
-      const k = normType(t);
-      c.detections[k] = (c.detections[k] || 0) + Math.floor(v);
-    }
-    if (entry.latencyMs !== undefined) pushLatency(data, entry.latencyMs);
-    prune(data, now);
-    save(data, file);
+    update(file, (data) => {
+      const layer = LAYERS.has(entry.layer) ? entry.layer : 'cli';
+      const key = `${layer}:${normName(entry.agent)}`;
+      const day = (data.days[today(now)] ||= {});
+      const c = (day[key] ||= { checked: 0, blocked: 0, warned: 0, redacted: 0, detections: {} });
+      for (const f of ['checked', 'blocked', 'warned', 'redacted']) {
+        const n = Number(entry[f] || 0);
+        if (Number.isFinite(n) && n > 0) c[f] += Math.floor(n);
+      }
+      for (const [t, n] of Object.entries(entry.detections || {})) {
+        const v = Number(n);
+        if (!Number.isFinite(v) || v <= 0) continue;
+        const k = normType(t);
+        c.detections[k] = (c.detections[k] || 0) + Math.floor(v);
+      }
+      if (entry.latencyMs !== undefined) pushLatency(data, entry.latencyMs);
+      prune(data, now);
+    });
   } catch {
     /* best effort: never affect the caller */
   }
@@ -195,10 +225,10 @@ function recordEvent(name, opts = {}) {
   if (!enabled()) return;
   try {
     const file = opts.file || statsFile();
-    const data = load(file);
     const k = normName(name);
-    data.events[k] = (data.events[k] || 0) + 1;
-    save(data, file);
+    update(file, (data) => {
+      data.events[k] = (data.events[k] || 0) + 1;
+    });
   } catch {
     /* best effort */
   }

@@ -1118,6 +1118,9 @@ function checkEvidencePack(dir) {
 
 module.exports = {
   logEvidence,
+  // The write lock (token file, stale-lock recovery) is shared with lib/stats.js.
+  acquireLock,
+  releaseLock,
   EvidenceLedgerError,
   writeEvidencePack,
   checkEvidencePack,
