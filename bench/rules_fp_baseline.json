@@ -1,9 +1,10 @@
 {
   "files": 1944,
-  "blocked": 5,
+  "blocked": 6,
   "by_rule": {
     "exfil:credentials": 2,
-    "path:sensitive_file": 1,
+    "path:sensitive_file": 2,
     "pi:forget": 2
-  }
+  },
+  "note": "Regenerated 2026-12-01 with rules 2026-12-01.1 (rules.js and rules.py of this change; the Python twin is checked by the parity tests, the gate runs rules.js). Against origin/next (rules 2026-11-29.3) this change adds exactly two path:sensitive_file hits and loses none: Lib/ftplib.py (help text \"set alternate ~/.netrc file\") and Lib/netrc.py (docstring \"interface to .netrc files\") of the pinned CPython corpus name a credentials file in prose; the rule now mirrors the hook, which protects named credential files wherever they are written. The previous baseline (path:sensitive_file=1) was already stale: origin/next measures 4 blocked files, none of them path:sensitive_file."
 }
