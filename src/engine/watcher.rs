@@ -197,21 +197,52 @@ fn rearm(
     resync(engine, policy_dir);
 }
 
+/// Gather directory entries; one failing entry fails the whole listing, so a partial view of the
+/// folder is never mistaken for its real contents.
+fn collect_entries(
+    entries: impl Iterator<Item = std::io::Result<PathBuf>>,
+) -> std::io::Result<Vec<PathBuf>> {
+    entries.collect()
+}
+
+/// List every entry of the policy folder, or fail if the folder or any entry cannot be read.
+fn list_policy_dir(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
+    collect_entries(std::fs::read_dir(dir)?.map(|entry| entry.map(|e| e.path())))
+}
+
 fn resync(engine: &ZnEngine, dir: &Path) {
+    resync_with(engine, dir, list_policy_dir);
+}
+
+/// Load every policy found by `list` and unload the ones that are gone. If the folder cannot be
+/// listed completely, nothing is unloaded: its contents were never observed, so the loaded policies
+/// stay as they are.
+fn resync_with(
+    engine: &ZnEngine,
+    dir: &Path,
+    list: impl FnOnce(&Path) -> std::io::Result<Vec<PathBuf>>,
+) {
+    let paths = match list(dir) {
+        Ok(paths) => paths,
+        Err(e) => {
+            error!(
+                "Cannot list the policy folder {:?}: {}. Keeping the loaded policies",
+                dir, e
+            );
+            return;
+        }
+    };
     let mut present = std::collections::HashSet::new();
-    if let Ok(entries) = std::fs::read_dir(dir) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_file() && matches!(classify(&path), PolicyFile::Policy) {
-                if let Some(name) = path.file_stem().and_then(|s| s.to_str()) {
-                    present.insert(name.to_string());
-                }
-                if let Err(e) = engine.register_policy_from_file(&path) {
-                    error!(
-                        "Failed to reload policy {:?}: {}. Keeping the loaded policy",
-                        path, e
-                    );
-                }
+    for path in paths {
+        if path.is_file() && matches!(classify(&path), PolicyFile::Policy) {
+            if let Some(name) = path.file_stem().and_then(|s| s.to_str()) {
+                present.insert(name.to_string());
+            }
+            if let Err(e) = engine.register_policy_from_file(&path) {
+                error!(
+                    "Failed to reload policy {:?}: {}. Keeping the loaded policy",
+                    path, e
+                );
             }
         }
     }
@@ -319,6 +350,63 @@ mod tests {
             })
             .expect("engine init"),
         )
+    }
+
+    fn engine_with_three_policies(dir: &std::path::Path) -> Arc<ZnEngine> {
+        for n in ["a", "b", "c"] {
+            std::fs::write(dir.join(format!("{n}.wasm")), EMPTY_WASM).unwrap();
+        }
+        let engine = test_engine();
+        engine.load_all_policies(dir).expect("load");
+        assert_eq!(engine.policy_count(), 3);
+        engine
+    }
+
+    #[test]
+    fn resync_keeps_every_policy_when_the_folder_cannot_be_listed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let engine = engine_with_three_policies(dir.path());
+        std::fs::remove_file(dir.path().join("b.wasm")).unwrap();
+        resync_with(&engine, dir.path(), |_| {
+            Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+        });
+        assert_eq!(engine.policy_count(), 3);
+    }
+
+    #[test]
+    fn resync_keeps_every_policy_when_one_entry_cannot_be_read() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let engine = engine_with_three_policies(dir.path());
+        std::fs::remove_file(dir.path().join("b.wasm")).unwrap();
+        // The listing yields one entry and then an error: nothing may be pruned.
+        resync_with(&engine, dir.path(), |d| {
+            collect_entries(
+                vec![
+                    Ok(d.join("a.wasm")),
+                    Err(std::io::Error::from(std::io::ErrorKind::Other)),
+                ]
+                .into_iter(),
+            )
+        });
+        assert_eq!(engine.policy_count(), 3);
+    }
+
+    #[test]
+    fn list_policy_dir_fails_for_a_missing_folder() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        assert!(list_policy_dir(&dir.path().join("missing")).is_err());
+    }
+
+    #[test]
+    fn resync_unloads_only_the_policies_that_are_really_gone() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let engine = engine_with_three_policies(dir.path());
+        std::fs::remove_file(dir.path().join("b.wasm")).unwrap();
+        resync(&engine, dir.path());
+        assert!(engine._has_policy("a"));
+        assert!(!engine._has_policy("b"));
+        assert!(engine._has_policy("c"));
+        assert_eq!(engine.policy_count(), 2);
     }
 
     #[test]
