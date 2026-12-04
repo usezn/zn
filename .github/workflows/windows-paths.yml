@@ -1,19 +1,24 @@
-# Windows tests of the zn-gate code paths that are Windows-specific, on pushes to main and release branches and on pull requests that touch them.
+# Windows tests of the zn-gate Windows-specific code paths: in the merge queue, on pushes to main and release branches, on pull requests that touch them.
 name: Windows checks for Windows-specific code
 
 # The Node.js unit test suite on Windows. ci.yml runs that suite on Ubuntu only, so this is the one
 # workflow that runs it on Windows (Node.js 22):
+# - in the merge queue, so a change that breaks the suite on Windows is caught before it lands on next, not by the
+#   nightly run after it;
 # - on every push to main and to a release branch, so a release commit is never tagged without it
 #   (.github/release-required-checks.txt names this job);
 # - on pull requests into main and release branches that touch code with Windows-specific paths
 #   (command quoting, launching programs, the keychain, the broker, agent setup). A pull request that changes
 #   only tests does not run it; the push to main and the nightly run on next cover those;
 # - every night on next (nightly-next.yml starts a manual run there), and on other manual runs.
-# The merge queue runs only the required checks, so it does not run this workflow.
 #
-# Pull requests into next do not run it. The Windows checks run on pull requests into main and release branches
-# and every night on next, which keeps the cost of a Windows runner off the pull requests that merge most often.
-# To run it on pull requests into next again, add `next` to the branches list of pull_request below.
+# Pull requests into next do not run it: the merge queue does, once per change instead of once per push.
+# To run it on pull requests into next too, add `next` to the branches list of pull_request below.
+#
+# The suite takes about 15 minutes on one Windows runner, so it runs in 3 parts on 3 runners at once
+# (node test/run-all.js --shard=I/3; the parts together run every test once). The job named "Windows (Node.js 22)"
+# waits for the 3 parts and fails if any part failed or if more tests were skipped on Windows than the baseline allows.
+# That job keeps the check name the release branches require (.github/release-required-checks.txt).
 #
 # The tests of the hook launchers (shell scripts that Claude Code starts with Git Bash) run here too: the job links
 # Git for Windows' usr/bin as C:\bin and puts it on the PATH, so /bin/sh and sh start. On a Windows machine
@@ -39,6 +44,9 @@ on:
       - 'plugins/zn-gate/scripts/**'
       - '.github/workflows/windows-paths.yml'
       - '.github/windows-skip-baseline.txt'
+      - 'packages/zn-gate/test/run-all.js'
+  merge_group:
+    types: [ checks_requested ]
   workflow_dispatch:
 
 permissions:
@@ -59,12 +67,17 @@ env:
   PIP_TIMEOUT: "60"
 
 jobs:
-  windows:
-    name: Windows (Node.js 22)
+  unit:
+    name: Windows unit tests (part ${{ matrix.part }} of 3)
     # Draft pull requests skip this job; marking the pull request ready for review runs it.
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 20
+    strategy:
+      # Every part runs to the end, so one failing part does not hide failures in the others.
+      fail-fast: false
+      matrix:
+        part: [ 1, 2, 3 ]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -103,36 +116,88 @@ jobs:
       - name: Install zn-gate dependencies
         working-directory: packages/zn-gate
         run: npm ci --ignore-scripts
-      - name: zn-gate unit tests
+      - name: zn-gate unit tests (part ${{ matrix.part }} of 3)
         # PowerShell, so that the tests see the Windows tools (whoami, icacls) first. The output is also kept in a file
-        # for the next step. The step fails on the exit code of npm test.
+        # for the next step. The step fails on the exit code of the test runner.
         working-directory: packages/zn-gate
         run: |
-          npm test | Tee-Object -FilePath "$env:RUNNER_TEMP\unit.log"
+          node test/run-all.js --shard=${{ matrix.part }}/3 | Tee-Object -FilePath "$env:RUNNER_TEMP\unit.log"
           exit $LASTEXITCODE
-      - name: Count the tests skipped on Windows
-        # Counted from the node --test summaries and compared with .github/windows-skip-baseline.txt: a new skip fails
-        # the job, fewer skips do not.
+      - name: Count the tests skipped in this part
+        # Counted from the node --test summaries. The job "Windows (Node.js 22)" adds up the 3 parts and compares the
+        # sum with .github/windows-skip-baseline.txt.
         shell: bash
         run: |
           log="$RUNNER_TEMP/unit.log"
           count=$(grep -a -E '^(#|ℹ) skipped [0-9]+' "$log" | awk '{ s += $3 } END { print s + 0 }')
           found=$(grep -a -c -E '^(#|ℹ) skipped [0-9]+' "$log" || true)
-          base=$(grep -v '^#' .github/windows-skip-baseline.txt | tr -d '[:space:]')
-          echo "Tests skipped on Windows: $count (baseline $base)"
-          echo "Tests skipped on Windows: $count (baseline $base)" >> "$GITHUB_STEP_SUMMARY"
-          case "$base" in ''|*[!0-9]*) echo 'The baseline in .github/windows-skip-baseline.txt is not a number.'; exit 1;; esac
           if [ "$found" = 0 ]; then echo 'No skipped-test summary found in the test output.'; exit 1; fi
-          if [ "$count" -gt "$base" ]; then
-            echo "More tests are skipped on Windows than the baseline allows ($count > $base). Run them, or skip them with a reason and raise the baseline in .github/windows-skip-baseline.txt."
-            exit 1
-          fi
+          echo "Tests skipped on Windows in part ${{ matrix.part }}: $count"
+          echo "Tests skipped on Windows in part ${{ matrix.part }}: $count" >> "$GITHUB_STEP_SUMMARY"
+          mkdir -p "$RUNNER_TEMP/skips"
+          echo "$count" > "$RUNNER_TEMP/skips/part-${{ matrix.part }}.txt"
+      - name: Keep the skip count for the summary job
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-skips-part-${{ matrix.part }}
+          path: ${{ runner.temp }}/skips/part-${{ matrix.part }}.txt
+          if-no-files-found: error
+          retention-days: 3
       - name: Vault tests (Windows Credential Manager)
+        if: matrix.part == 1
         working-directory: packages/zn-gate
         env:
           ZN_TEST_NATIVE_KEYCHAIN: '1'
         run: node test/vault.test.js
       # Also when a step above failed: the launcher tests are separate, and a failure there must not hide them.
       - name: Plugin launcher tests
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.part == 2 }}
         run: node plugins/tools/test-launch.js
+
+  windows:
+    name: Windows (Node.js 22)
+    # The result of the 3 parts as one check: the name the release branches require. Runs when a part failed too,
+    # so the check is red rather than missing.
+    needs: unit
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Harden the runner
+        uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
+        with:
+          egress-policy: audit
+      - name: Check that every part passed
+        env:
+          UNIT_RESULT: ${{ needs.unit.result }}
+        run: |
+          if [ "$UNIT_RESULT" != success ]; then echo "A part of the Windows unit tests did not pass ($UNIT_RESULT): see the jobs Windows unit tests (part N of 3)."; exit 1; fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/windows-skip-baseline.txt
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: windows-skips-part-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/skips
+      - name: Count the tests skipped on Windows
+        # The sum of the 3 parts, compared with .github/windows-skip-baseline.txt: a new skip fails the job, fewer
+        # skips do not.
+        run: |
+          dir="$RUNNER_TEMP/skips"
+          parts=$(ls "$dir"/part-*.txt 2>/dev/null | wc -l)
+          if [ "$parts" != 3 ]; then echo "Expected the skip counts of 3 parts, found $parts."; exit 1; fi
+          for f in "$dir"/part-*.txt; do
+            case "$(tr -d '[:space:]' < "$f")" in ''|*[!0-9]*) echo "$f does not hold a number."; exit 1;; esac
+          done
+          count=$(cat "$dir"/part-*.txt | awk '{ s += $1 } END { print s + 0 }')
+          base=$(grep -v '^#' .github/windows-skip-baseline.txt | tr -d '[:space:]')
+          echo "Tests skipped on Windows: $count (baseline $base)"
+          echo "Tests skipped on Windows: $count (baseline $base)" >> "$GITHUB_STEP_SUMMARY"
+          case "$base" in ''|*[!0-9]*) echo 'The baseline in .github/windows-skip-baseline.txt is not a number.'; exit 1;; esac
+          if [ "$count" -gt "$base" ]; then
+            echo "More tests are skipped on Windows than the baseline allows ($count > $base). Run them, or skip them with a reason and raise the baseline in .github/windows-skip-baseline.txt."
+            exit 1
+          fi

@@ -10,8 +10,13 @@
 // A new test/*.test.js is picked up by step 2 without touching package.json.
 // Files that must run with plain `node` are listed in runner-plain.json.
 //
-//   node test/run-all.js          run everything
-//   node test/run-all.js --list   print the steps without running them
+//   node test/run-all.js              run everything
+//   node test/run-all.js --list       print the steps without running them
+//   node test/run-all.js --shard=I/N  run only part I of N (1 <= I <= N); --list prints that part
+//
+// With --shard, every file goes to exactly one part: the node --test files by their position in that list, the other
+// steps (plain files, the integration step, the cli step) by their position among themselves. The N parts together
+// run the same tests as a run without --shard, so CI can run them on N machines at once.
 
 const fs = require('fs');
 const path = require('path');
@@ -72,8 +77,38 @@ function load() {
   return steps;
 }
 
+function parseShard(argv) {
+  const arg = argv.find((a) => a === '--shard' || a.startsWith('--shard='));
+  if (!arg) return null;
+  const m = /^--shard=(\d+)\/(\d+)$/.exec(arg);
+  const i = m ? Number(m[1]) : 0;
+  const n = m ? Number(m[2]) : 0;
+  if (!m || n < 1 || i < 1 || i > n) throw new Error('--shard must be --shard=I/N with 1 <= I <= N, got ' + arg);
+  return { i, n };
+}
+
+// The steps of part i of n (see the header).
+function shard(steps, { i, n }) {
+  const out = [];
+  let k = 0;
+  for (const s of steps) {
+    if (s.files) {
+      const files = s.files.filter((_, j) => j % n === i - 1);
+      if (files.length) {
+        out.push({ label: 'node --test (' + files.length + ' of ' + s.files.length + ' files, part ' + i + '/' + n + ')',
+          args: ['--test', ...files], files });
+      }
+    } else {
+      if (k % n === i - 1) out.push(s);
+      k++;
+    }
+  }
+  return out;
+}
+
 function main() {
-  const steps = load();
+  const part = parseShard(process.argv.slice(2));
+  const steps = part ? shard(load(), part) : load();
   if (process.argv.includes('--list')) {
     for (const s of steps) {
       if (s.files) for (const f of s.files) console.log(f);
@@ -81,6 +116,7 @@ function main() {
     }
     return 0;
   }
+  if (part) console.log('run-all: part ' + part.i + ' of ' + part.n + ', ' + steps.length + ' steps');
   let n = 0;
   for (const s of steps) {
     console.log('\n=== ' + s.label + ' ===');
@@ -95,7 +131,7 @@ function main() {
   return 0;
 }
 
-module.exports = { uncovered };
+module.exports = { uncovered, parseShard, shard };
 
 if (require.main === module) {
   try {
