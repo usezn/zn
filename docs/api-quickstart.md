@@ -175,11 +175,12 @@ A path that does not exist returns `404` with `{"message": "Not Found"}` from th
 |---|---|---|---|
 | 400 | `missing_input` | The body has no `input` field, or `input` is empty or not a string. | Send `input` as a non-empty string. |
 | 400 | `input_too_long` | `input` is longer than 20,000 characters. | Split the text into shorter parts and send each part. |
+| 400 | `invalid_json` | The body is not valid JSON. | Send the body again as valid JSON. |
 | 401 | `invalid_api_key` | The key is missing, wrong or revoked. | Check `ZN_API_KEY`. If the key was revoked, create a new one on the [connect page](https://usezn.com/connect/). |
 | 402 | `TRIAL_ENDED` | The account has no plan quota and no prepaid credits left to use. | Check your plan, or add credits, on the [pricing page](https://usezn.com/pricing/). Retrying will not help until then. |
 | 403 | none | This endpoint does not return 403. | If you get a 403, check that the URL matches the one in this guide. |
 | 429 | `MONTHLY_LIMIT_REACHED` or `INSUFFICIENT_QUOTA` | The monthly quota is used up. `INSUFFICIENT_QUOTA` means this input needs more calls than are left this month. | Retrying the same request will not help. The `Retry-After` header gives the seconds until the quota resets at the start of next month. Wait for the reset or check your plan. With `INSUFFICIENT_QUOTA`, a shorter input may still pass. |
-| 500 | `analysis_failed` | The service could not complete the analysis. A body that is not valid JSON also gets this response. | Send valid JSON. If the body is valid, try again later. |
+| 500 | `analysis_failed` | The service could not complete the analysis. | Try again later. |
 
 The Python and Node.js examples above stop on 401, 402 and 429 with a message that says what to do. They do not retry: `Retry-After` on a 429 is the time until the monthly quota resets, so waiting for it and retrying once would not succeed.
 
