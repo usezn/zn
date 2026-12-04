@@ -72,7 +72,7 @@ def explain_error(error):
     if error.code == 401:
         raise SystemExit("The API did not accept ZN_API_KEY. Check that the key is current.")
     if error.code == 402:
-        raise SystemExit(f"No plan quota or credits are left. Check your plan or quota at https://usezn.com/pricing/. {detail}")
+        raise SystemExit(f"No plan quota or credits are left. Check your plan or quota at (https://usezn.com/pricing/). {detail}")
     if error.code == 429:
         reset = error.headers.get("Retry-After")
         wait = f" The quota resets in {reset} seconds." if reset else ""
@@ -125,7 +125,7 @@ async function explainError(response) {
     throw new Error('The API did not accept ZN_API_KEY. Check that the key is current.');
   }
   if (response.status === 402) {
-    throw new Error(`No plan quota or credits are left. Check your plan or quota at https://usezn.com/pricing/. ${detail}`);
+    throw new Error(`No plan quota or credits are left. Check your plan or quota at (https://usezn.com/pricing/). ${detail}`);
   }
   if (response.status === 429) {
     const reset = response.headers.get('Retry-After');
