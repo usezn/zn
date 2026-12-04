@@ -132,7 +132,9 @@ test('purge says why no keychain entry was deleted when keychain.json is missing
   assert.equal(await purge.purgeVault({ yes: true }, person({ stdin: { isTTY: false }, out: (l) => said.push(l) })), 0);
   const text = said.join('\n');
   assert.match(text, /Purged: \d+ files deleted/);
-  assert.match(text, /Keychain: no keychain\.json in this vault and no backend given, so nothing was deleted/);
+  assert.match(text, /Keychain: nothing was removed, because this vault did not record which keychain entry it used/);
+  assert.match(text, /remove the zn vault entry by hand/);
+  assert.doesNotMatch(text, /Next step: pass the backend explicitly/);
   assert.equal(purge.targets({}).files.length, 0);
 });
 

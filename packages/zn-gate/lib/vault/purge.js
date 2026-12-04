@@ -189,7 +189,7 @@ async function removeAll(opts) {
   if (!left.length && !t.backend && !t.vaultLink) {
     try {
       const r = await keychain.deleteIdentity(Object.assign({}, opts, { backend: undefined }));
-      if (r && !r.deleted) keyReason = r.reason;
+      if (r && !r.deleted) keyReason = /no backend given/.test(r.reason) ? 'nothing was removed, because this vault did not record which keychain entry it used. If the vault key is in your system keychain, remove the zn vault entry by hand: Keychain Access on macOS, Credential Manager on Windows, or the keyring app on Linux.' : r.reason;
     } catch (err) { /* damaged settings: the probe note covers it */ }
   }
   return { removed: removed.filter((f) => !left.includes(f)), left, key, backend: t.backend, probe: t.probe, keyReason };
