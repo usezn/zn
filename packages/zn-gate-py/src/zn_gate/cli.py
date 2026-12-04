@@ -1341,13 +1341,22 @@ def main() -> int:
         # The one part of reach that is in this package: the history of your agents (the rest is npm only).
         from .reach_history import run as run_reach_history
         return run_reach_history(sys.argv[2:])
+    # A help request is answered, not refused: the pointer to the npm package goes to
+    # stdout with exit code 0, like the help of every other command.
+    wants_help = any(a in ("-h", "--help") for a in sys.argv[2:])
     if first in NPM_ONLY_SIMPLE_COMMANDS:
+        if wants_help:
+            sys.stdout.write(npm_only_simple_message(first))
+            return 0
         sys.stderr.write(npm_only_simple_message(first))
         return 2
     if first == "help":
         sys.stderr.write(npm_help_message())
         return 2
     if first == "stats" and sys.argv[2:3] == ["share"]:
+        if wants_help:
+            sys.stdout.write(npm_only_simple_message("stats share"))
+            return 0
         sys.stderr.write(npm_only_simple_message("stats share"))
         return 2
     if first == "version":
@@ -1358,6 +1367,9 @@ def main() -> int:
         sys.stderr.write(f"Unknown command: {first}\nRun 'zn-gate --help' for usage.\n")
         return 1
     if len(sys.argv) > 1 and sys.argv[1] in NPM_ONLY_COMMANDS:
+        if wants_help:
+            sys.stdout.write(npm_only_message(sys.argv[1]))
+            return 0
         sys.stderr.write(npm_only_message(sys.argv[1]))
         return 2
     args = parser.parse_args()
