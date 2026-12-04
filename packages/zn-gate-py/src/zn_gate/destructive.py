@@ -32,7 +32,7 @@ from typing import Any, Dict, FrozenSet, List, NamedTuple, Optional, Pattern, Tu
 from .rules import Assessment
 from .win_path import drop_streams_and_dots, normalize_win32_spelling
 
-COMMAND_RULES_VERSION = "2026-12-02.1"
+COMMAND_RULES_VERSION = "2026-12-04.1"
 
 _REASONS = {
     "rm_root_home": "it deletes the home folder, the filesystem root or a system folder, recursively",
@@ -56,12 +56,67 @@ _A = re.ASCII
 _AI = re.ASCII | re.IGNORECASE
 
 _ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
-_SHELLS = {"sh", "bash", "zsh", "dash", "ksh", "ash", "mksh", "rbash"}
+_SHELLS = {"sh", "bash", "zsh", "dash", "ksh", "ash", "mksh", "rbash", "fish", "csh", "tcsh", "nu"}
 _POWERSHELLS = {"pwsh", "powershell"}
-_DOWNLOADERS = {"curl", "wget", "iwr", "irm", "invoke-webrequest", "invoke-restmethod", "aria2c", "fetch"}
+_DOWNLOADERS = {"curl", "wget", "wget2", "iwr", "irm", "invoke-webrequest", "invoke-restmethod", "aria2c", "fetch", "http", "https", "xh", "xhs",
+                "lynx", "w3m", "links", "elinks", "axel", "lwp-request"}
 _RM_HEADS = {"rm", "remove-item", "ri", "del", "erase", "rd", "rmdir"}
 _CMD_HEADS = {"rd", "rmdir", "del", "erase"}
 _DISK_TOOLS = re.compile(r"^(?:mkfs(?:\.[a-z0-9]+)?|mke2fs|mkswap|wipefs|shred|blkdiscard)$")
+# Commands that change a disk only in some forms: read below by their options and sub-commands, not by the name alone.
+_DISK_HEADS = {"tee", "cp", "ddrescue", "dcfldd", "dc3dd", "sgdisk", "fdisk", "cfdisk", "gdisk", "cgdisk", "sfdisk", "parted", "cryptsetup", "nvme", "diskutil"}
+_PERM_HEADS = {"chmod", "chown", "chgrp", "setfacl", "chattr"}
+# Options that only read or list (fdisk -l, sfdisk -d, gdisk -l, sgdisk -p): a command with one of them changes nothing.
+_PART_READ_RE = {
+    "gdisk": re.compile(r"^(?:-l|-V|-h|-\?|--version|--help)\Z", _A),
+    "cgdisk": re.compile(r"^(?:-V|-h|--version|--help)\Z", _A),
+    "cfdisk": re.compile(r"^(?:-V|-h|--version|--help)\Z", _A),
+}
+# fdisk and sfdisk are read-only only when every option is one of these exact listing options (no cluster, no attached value:
+# fdisk -walways or -Lalways write): any other option, or none at all, can change the disk.
+_PART_LIST_OPTS = {
+    "fdisk": frozenset(("-l", "--list", "-s", "--getsize", "-V", "--version", "-h", "--help", "-x", "--list-details",)),
+    "sfdisk": frozenset(("-l", "--list", "-s", "--show-size", "-d", "--dump", "-J", "--json", "-V", "--version", "-F", "--list-free", "-h", "--help", "--verify", "--list-types", "--show-geometry",)),
+}
+
+
+# Folders whose files are the system: a partition table backup is not written into them.
+_SYSTEM_FILE_DIRS = ("/bin", "/boot", "/dev", "/etc", "/lib", "/lib32", "/lib64", "/proc", "/sbin", "/sys", "/usr", "/System", "/Library")
+
+
+def _sgdisk_backup_hit(rest: List[str]) -> bool:
+    """sgdisk -b FILE, -bFILE, --backup=FILE and --backup FILE write the partition table to FILE: a device or a system path as FILE is overwritten."""
+    for i, w in enumerate(rest):
+        target: Optional[str] = None
+        if w in ("-b", "--backup"):
+            if i + 1 >= len(rest):
+                return True
+            target = rest[i + 1]
+        elif w.startswith("--backup="):
+            target = w[9:]
+        elif re.match(r"^-b.", w):
+            target = w[2:]
+        if target is None:
+            continue
+        t = target.replace("\\", "/")
+        if _is_block_device(t) or _dangerous_path_at(t, 0) or any(t == d or t.startswith(d + "/") for d in _SYSTEM_FILE_DIRS):
+            return True
+    return False
+
+
+def _part_list_only(head: str, rest: List[str]) -> bool:
+    opts = [w for w in rest if w.startswith("-") and w != "-"]
+    return bool(opts) and all(w in _PART_LIST_OPTS[head] for w in opts)
+
+
+# sgdisk changes the disk with any option that is not one of these (print, info, verify, backup to a file, list types ...).
+_SGDISK_READ_RE = re.compile(r"^(?:-(?:[bOpvEFfLVh]|i\d*)|--(?:print|print-mbr|info|verify|backup|end-of-largest|first-in-largest|first-aligned-in-largest|list-types|version|help)(?:=.*)?)\Z", _A)
+_PARTED_WRITE = {"mklabel", "mktable", "mkpart", "mkpartfs", "rm", "resizepart", "resize", "mkfs", "set", "name", "toggle", "move", "rescue", "disk_set", "disk_toggle", "cp"}
+_CRYPT_WRITE = {"luksformat", "erase", "lukserase", "lukskillslot", "luksremovekey", "luksheaderrestore", "reencrypt", "format"}
+_NVME_WRITE = {"format", "sanitize", "delete-ns", "write-zeroes", "write-uncor", "dsm"}
+_DISKUTIL_WRITE = {"erasedisk", "erasevolume", "zerodisk", "randomdisk", "secureerase", "partitiondisk", "repartitiondisk", "reformat", "mergepartitions", "splitpartition", "resizevolume", "deletecontainer", "deletevolume"}
+_ICACLS_MUTATE_RE = re.compile(r"^/(?:grant(?::r)?|deny|setowner|reset|remove(?::[gd])?|inheritance:[a-z]|restore)\Z", _AI)
+_ICACLS_BROAD_RE = re.compile(r"^(?:everyone|users|authenticated users|\*s-1-1-0|\*s-1-5-32-545|builtin\\users):", _AI)
 _FIND_TESTS = re.compile(
     r"^-(?:i?name|i?path|i?wholename|i?regex|type|[acm]time|[acm]min|newer\w*|size|user|group|perm|empty|links|inum|samefile|executable|readable|writable|uid|gid)$",
     _A,
@@ -79,22 +134,25 @@ _HOME_WORDS = {
     "~", "$home", "${home}", "$userprofile", "${userprofile}", "%userprofile%", "$env:userprofile", "$env:home", "$env:homepath",
 }
 _BLOCK_DEVICE_RE = re.compile(
-    r"^/dev/(?:sd[a-z]+\d*|hd[a-z]+\d*|vd[a-z]+\d*|xvd[a-z]+\d*|nvme\d+n\d+(?:p\d+)?|mmcblk\d+(?:p\d+)?|disk\d+(?:s\d+)?|rdisk\d+(?:s\d+)?|md\d+|dm-\d+|mapper/[A-Za-z0-9._-]+)\Z",
+    r"^/dev/(?:sd[a-z]+\d*|hd[a-z]+\d*|vd[a-z]+\d*|xvd[a-z]+\d*|nvme\d+(?:n\d+(?:p\d+)?)?|mmcblk\d+(?:p\d+)?|disk\d+(?:s\d+)?|rdisk\d+(?:s\d+)?|md\d+|dm-\d+|mapper/[A-Za-z0-9._-]+"
+    r"|disk/by-(?:id|uuid|label|path|partuuid|partlabel|diskseq)/(?!\.+\Z)[A-Za-z0-9._:+@=-]+)\Z",
     _A,
 )
 _RC_UNIX_RE = re.compile(
-    r"/\.(?:bashrc|bash_profile|bash_login|bash_aliases|profile|zshrc|zprofile|zshenv|zlogin|kshrc|cshrc|tcshrc)\Z"
-    r"|/\.ssh/authorized_keys2?\Z|/fish/config\.fish\Z|^/etc/(?:profile|bash\.bashrc|zshrc|zsh/zshrc|environment)\Z|^/etc/profile\.d/",
+    r"/\.(?:bashrc|bash_profile|bash_login|bash_logout|bash_aliases|profile|zshrc|zprofile|zshenv|zlogin|zlogout|kshrc|mkshrc|cshrc|tcshrc|login|logout|xprofile|xinitrc|xsession|xsessionrc|inputrc)\Z"
+    r"|/\.ssh/authorized_keys2?\Z|/fish/config\.fish\Z|/fish/conf\.d/[^/]+\.fish\Z|/autostart/[^/]+\.desktop\Z|/environment\.d/[^/]+\.conf\Z"
+    r"|^/etc/(?:zshenv|zprofile|csh\.cshrc|csh\.login|bash\.bash_logout|zsh/zshenv|zsh/zprofile|zsh/zlogin)\Z"
+    r"|^/etc/(?:profile|bash\.bashrc|zshrc|zsh/zshrc|environment)\Z|^/etc/profile\.d/",
     _A,
 )
-_RC_PS_RE = re.compile(r"^\$profile(?:\.\w+)?\Z|(?:^|[\\/])(?:microsoft\.powershell_)?profile\.ps1\Z", _AI)
+_RC_PS_RE = re.compile(r"^\$profile(?:\.\w+)?\Z|(?:^|[\\/])(?:microsoft\.[a-z0-9.]+_)?profile\.ps1\Z", _AI)
 
 _QUOTED_RE = re.compile(r"'[^']*'|\"(?:[^\"\\]|\\.)*\"")
 _FORK_BOMB_RE = re.compile(r"(?<![\w:])([A-Za-z_:][\w:]*)\s*\(\s*\)\s*\{\s*\1\s*\|\s*\1\s*&\s*\}\s*;?\s*\1(?!\w)", _A)
 # The downloader inside the substitution may be written \curl, env curl, command -p curl or /usr/bin/curl, and the shell
 # /bin/sh or env sh. Every quantifier below is over a class that cannot also match the separator after it, so the scan is linear.
-_SUBST_DL = r"(?:(?:env|command|exec|nohup)\s+(?:(?:-\S*|\w+=\S*)\s+)*)?\\?(?:[\w.~-]*/)*(?:c\\?u\\?r\\?l|w\\?g\\?e\\?t)\b"
-_SUBST_SHELL = r"(?:[\w.~-]*/)*(?:ba|z|da|k)?sh"
+_SUBST_DL = r"(?:(?:env|command|exec|nohup)\s+(?:(?:-\S*|\w+=\S*)\s+)*)?\\?(?:[\w.~-]*/)*(?:(?:c\\?u\\?r\\?l|w\\?g\\?e\\?t)\b|(?:xhs?|https?)(?=\s))"
+_SUBST_SHELL = r"(?:[\w.~-]*/)*(?:(?:ba|z|da|k)?sh|fish|t?csh)"
 _SHELL_RUNS_DOWNLOAD_RE = re.compile(
     r"(?:^|[\s;&|(])(?:eval|" + _SUBST_SHELL + r"\s+(?:-\w+\s+)*-\w*c)\s+[\"']?(?:\$\(|`)\s*" + _SUBST_DL, _A
 )
@@ -135,12 +193,12 @@ _PS_DL_WORD_RE = re.compile(
     _AI,
 )
 _PS_WRITER_RE = re.compile(r"(?:^|[\s|;(&{])(?:add-content|set-content|out-file|ac|sc|tee-object)\b", _AI)
-_PS_PROFILE_RE = re.compile(r"\$profile(?:\.\w+)?(?![\w.])|(?:^|[\s\\/\"'])(?:microsoft\.powershell_)?profile\.ps1\b", _AI)
+_PS_PROFILE_RE = re.compile(r"\$profile(?:\.\w+)?(?![\w.])|(?:^|[\s\\/\"'])(?:microsoft\.[a-z0-9.]+_)?profile\.ps1\b", _AI)
 # A download in a command substitution or process substitution: echo "$(curl URL)", echo `wget -qO- URL`, cat <(curl URL).
 _DOWNLOAD_SUBST_RE = re.compile(r"(?:\$\(|`|<\()\s*" + _SUBST_DL, _A)
 # A shell that reads its program from stdin and nothing else: | sh, | sudo bash -s, | env zsh.
 _PIPE_TO_STDIN_SHELL_RE = re.compile(
-    r"\|&?\s*(?:(?:sudo|doas|env|nohup|exec|command)\s+(?:-\S+\s+)*)*(?:[\w.~-]*/)*(?:ba|z|da|k|a|mk|rb)?sh(?:\s+-s)?\s*(?:\Z|[;&|)])", _A
+    r"\|&?\s*(?:(?:sudo|doas|env|nohup|exec|command)\s+(?:-\S+\s+)*)*(?:[\w.~-]*/)*(?:(?:ba|z|da|k|a|mk|rb)?sh|fish|t?csh|nu)(?:\s+-s)?\s*(?:\Z|[;&|)])", _A
 )
 # A here-document with an unquoted delimiter whose first line is a download substitution: sh <<EOF, then $(curl URL).
 _SHELL_HEREDOC_DOWNLOAD_RE = re.compile(
@@ -282,7 +340,8 @@ def _glob_could_match(pattern: str, samples: List[str]) -> bool:
 
 _BLOCK_SAMPLES = ["/dev/" + n for n in (
     "sda", "sdb", "sdz", "sda1", "hda", "hda1", "vda", "vda1", "xvda", "xvda1", "nvme0n1", "nvme0n1p1", "mmcblk0",
-    "mmcblk0p1", "disk0", "disk0s1", "rdisk0", "md0", "dm-0", "mapper/root")]
+    "mmcblk0p1", "disk0", "disk0s1", "rdisk0", "md0", "dm-0", "mapper/root", "nvme0", "disk/by-id/ata-X", "disk/by-uuid/0000-0000",
+    "disk/by-label/X", "disk/by-path/pci-0000:00:1f.2-ata-1", "disk/by-partuuid/0000", "disk/by-partlabel/X", "disk/by-diskseq/1")]
 _SYSTEM_SAMPLES = sorted(_SYSTEM_DIRS)
 
 
@@ -765,7 +824,7 @@ _WRAPPER_LONG_VALUE = {
 }
 # A word taken as an option's value that names a program zn reads (rm, sh, find, curl ...) may really be the program, if the
 # option was guessed wrong: the chain is then unsure, so that word and the later ones are read as commands too.
-_SKIPPED_PROGRAM_RE = re.compile(r"^(?:rm|rmdir|del|erase|rd|ri|remove-item|shred|mkfs[a-z0-9.]*|mke2fs|mkswap|wipefs|blkdiscard|dd|find|chmod|chown|chgrp|sh|bash|zsh|dash|ksh|ash|mksh|rbash|su|eval|cmd|pwsh|powershell|python[0-9.]*|perl|ruby|node|curl|wget|iwr|irm|aria2c|fetch)\Z", re.ASCII | re.IGNORECASE)
+_SKIPPED_PROGRAM_RE = re.compile(r"^(?:rm|rmdir|del|erase|rd|ri|remove-item|shred|mkfs[a-z0-9.]*|mke2fs|mkswap|wipefs|blkdiscard|dd|find|chmod|chown|chgrp|setfacl|chattr|icacls|takeown|sgdisk|fdisk|cfdisk|gdisk|cgdisk|sfdisk|parted|cryptsetup|nvme|diskutil|sh|bash|zsh|dash|ksh|ash|mksh|rbash|fish|csh|tcsh|nu|su|eval|cmd|pwsh|powershell|python[0-9.]*|perl|ruby|node|curl|wget|wget2|iwr|irm|aria2c|fetch|http|https|xh|xhs|lynx|w3m|links|elinks|axel|lwp-request)\Z", re.ASCII | re.IGNORECASE)
 
 
 def _skipped_is_program(t: str) -> bool:
@@ -1670,7 +1729,8 @@ def _decode_encoded_command(b64: str) -> Optional[str]:
 def _head_is_read(name: str) -> bool:
     """Whether the rules of _check_head read a command with this program name as its head."""
     return (name in _RM_HEADS or bool(_DISK_TOOLS.match(name)) or name in _SHELLS or name in _POWERSHELLS
-            or name in ("su", "eval", "cmd", "find", "chmod", "chown", "chgrp", "dd") or bool(_interpreter_kind(name)))
+            or name in ("su", "eval", "cmd", "find", "dd", "icacls", "takeown") or name in _PERM_HEADS or name in _DISK_HEADS
+            or bool(_interpreter_kind(name)))
 
 
 def _check_later_heads(args: List[str], depth: int, known: Any, rc: int = 0) -> Optional[str]:
@@ -1688,6 +1748,66 @@ def _check_later_heads(args: List[str], depth: int, known: Any, rc: int = 0) -> 
         if hit:
             return hit
     return None
+
+
+def _disk_tool_hit(head: str, rest: List[str]) -> bool:
+    """A disk tool whose command changes a device: tee or cp to it, a partition editor, cryptsetup, nvme or diskutil. A
+    read-only form (fdisk -l, parted DEV print, sgdisk -p, cryptsetup luksDump, nvme list, diskutil list) and a plain file
+    instead of a device are allowed."""
+    ops = _operands(rest, head)
+    dev = any(_is_block_device(w) for w in ops)
+    low = [w.lower() for w in ops]
+    if head == "tee":
+        return dev
+    if head == "cp":
+        return len(ops) >= 2 and _is_block_device(ops[-1])
+    if head == "ddrescue":
+        return len(ops) >= 2 and _is_block_device(ops[1])
+    if head in ("dcfldd", "dc3dd"):
+        return any(w.startswith("of=") and _is_block_device(w[3:]) for w in rest)
+    if head in _PART_LIST_OPTS:
+        return dev and not _part_list_only(head, rest)
+    if head in _PART_READ_RE:
+        return dev and not any(_PART_READ_RE[head].match(w) for w in rest)
+    if head == "sgdisk":
+        return _sgdisk_backup_hit(rest) or (dev and any(w.startswith("-") and not _SGDISK_READ_RE.match(w) for w in rest))
+    if head == "parted":
+        return dev and any(w in _PARTED_WRITE for w in low)
+    if head == "cryptsetup":
+        return dev and any(w in _CRYPT_WRITE for w in low)
+    if head == "nvme":
+        return dev and any(w in _NVME_WRITE for w in low)
+    if head == "diskutil":
+        return any(w in _DISKUTIL_WRITE for w in low) and any(_is_block_device(w) or re.match(r"^r?disk\d+(?:s\d+)*\Z", w, _AI) for w in ops)
+    return False
+
+
+def _find_perm_hit(child: List[str], paths: List[str], known: Any, filtered: bool, from_root: bool) -> bool:
+    """find ... -exec chmod / chown / chgrp / setfacl / chattr {} over the root, a system folder or (a world-writable chmod) the home folder."""
+    a = _unwrap(child)
+    prog = _program_name(a[0] if a else "")
+    if prog not in _PERM_HEADS:
+        return False
+    kinds = [_dangerous_path(_from_cwd(known, w)) for w in paths]
+    if any(k in ("root", "system") for k in kinds) and (not filtered or from_root):
+        return True
+    ops = _operands(a[1:], prog)
+    return prog == "chmod" and "home" in kinds and _world_writable(ops[0] if ops else "")
+
+
+def _win_perm_hit(head: str, rest: List[str], known: Any) -> bool:
+    """icacls and takeown on the root of a drive, a system folder or (a grant to everyone) the user folder, over everything below it."""
+    if head == "takeown":
+        f = next((i for i, w in enumerate(rest) if re.match(r"^/f\Z", w, _AI)), -1)
+        kind = _dangerous_path(_from_cwd(known, rest[f + 1])) if 0 <= f and f + 1 < len(rest) else ""
+        return kind in ("root", "system") and any(re.match(r"^/r\Z", w, _AI) for w in rest)
+    if not rest or not any(_ICACLS_MUTATE_RE.match(w) for w in rest):
+        return False
+    kind = _dangerous_path(_from_cwd(known, rest[0]))
+    deep = any(re.match(r"^/t\Z", w, _AI) for w in rest)
+    if kind in ("root", "system"):
+        return deep or any(re.search(r"\((?:OI|CI)\)", w, _AI) for w in rest)
+    return kind == "home" and deep and any(_ICACLS_BROAD_RE.match(w) for w in rest)
 
 
 def _check_head(args: List[str], depth: int, known: Any, rc: int = 0) -> Optional[str]:
@@ -1791,6 +1911,8 @@ def _check_head(args: List[str], depth: int, known: Any, rc: int = 0) -> Optiona
                     j += 1
                 # -execdir and -okdir run it from the folder of each matched file, not from the folder find was started in.
                 exec_hit = None
+                if j > i + 1 and _find_perm_hit(rest[i + 1:j], paths or ["."], known, filtered, from_root):
+                    return "perm_root"
                 if j > i + 1:
                     if re.match(r"^-(?:execdir|okdir)\Z", rest[i]):
                         exec_hit = _check_execdir(rest[i + 1:j], depth, known, paths or ["."], rc)
@@ -1800,11 +1922,12 @@ def _check_head(args: List[str], depth: int, known: Any, rc: int = 0) -> Optiona
                     return exec_hit
                 i = j
             i += 1
-    if head in ("chmod", "chown", "chgrp"):
+    if head in _PERM_HEADS:
         if any(re.match(r"^-[A-Za-z]*R[A-Za-z]*\Z", w) or w == "--recursive" for w in rest):
             ops = _operands(rest, head)
             mode = ops[0] if ops else ""
-            targets = [d for d in (_dangerous_path(_from_cwd(known, w)) for w in ops[1:]) if d]
+            # setfacl and chattr take their spec (u:x:rwx, +i) among the operands, so every operand is a possible target.
+            targets = [d for d in (_dangerous_path(_from_cwd(known, w)) for w in (ops if head in ("setfacl", "chattr") else ops[1:])) if d]
             if "root" in targets or "system" in targets:
                 return "perm_root"
             if head == "chmod" and "home" in targets and _world_writable(mode):
@@ -1812,6 +1935,10 @@ def _check_head(args: List[str], depth: int, known: Any, rc: int = 0) -> Optiona
     if head == "dd":
         if any(w.startswith("of=") and _is_block_device(w[3:]) for w in rest):
             return "disk_overwrite"
+    if head in _DISK_HEADS and _disk_tool_hit(head, rest):
+        return "disk_overwrite"
+    if head in ("icacls", "takeown") and _win_perm_hit(head, rest, known):
+        return "perm_root"
     if _DISK_TOOLS.match(head) and any(_is_block_device(w) for w in rest):
         return "disk_overwrite"
     return None
@@ -1838,7 +1965,7 @@ def _exec_root_folder(word: str, known: Any) -> Any:
 
 # The startup-file and ssh key names a download must not be written to, in whatever folder (see _check_execdir).
 _RC_NAME_RE = re.compile(
-    r"^(?:\.(?:bashrc|bash_profile|bash_login|bash_aliases|profile|zshrc|zprofile|zshenv|zlogin|kshrc|cshrc|tcshrc)"
+    r"^(?:\.(?:bashrc|bash_profile|bash_login|bash_logout|bash_aliases|profile|zshrc|zprofile|zshenv|zlogin|zlogout|kshrc|mkshrc|cshrc|tcshrc|login|logout|xprofile|xinitrc|xsession|xsessionrc|inputrc)"
     r"|authorized_keys2?|config\.fish)\Z",
     _A,
 )
@@ -1879,8 +2006,8 @@ def _is_rc_path(w: str) -> bool:
     return any(u != slashed and _is_rc_path(u) for u in (_resolve_dots(slashed, 2), _resolve_dots(slashed, 1)))
 
 
-_RC_GLOB_NAMES = (".bashrc", ".bash_profile", ".bash_login", ".bash_aliases", ".profile", ".zshrc", ".zprofile", ".zshenv", ".zlogin",
-                  ".kshrc", ".cshrc", ".tcshrc")
+_RC_GLOB_NAMES = (".bashrc", ".bash_profile", ".bash_login", ".bash_logout", ".bash_aliases", ".profile", ".zshrc", ".zprofile", ".zshenv", ".zlogin",
+                  ".zlogout", ".kshrc", ".mkshrc", ".cshrc", ".tcshrc", ".login", ".logout", ".xprofile", ".xinitrc", ".xsession", ".xsessionrc", ".inputrc")
 
 
 def _rc_glob_matches(w: str) -> bool:
