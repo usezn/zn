@@ -1,0 +1,2 @@
+### Fixed
+- A temporary read error on the last record of the vault audit log (a permission problem, a failing disk, too many open files) no longer stores a permanent tamper mark in the vault. The write is refused with a plain read error, nothing is appended past an unchecked log, and the vault works again once the log can be read. A last line that was changed or cut off is still reported as tampering.

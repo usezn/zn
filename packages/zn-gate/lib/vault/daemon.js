@@ -398,6 +398,8 @@ function appendChecked(state, event, extra) {
   const file = state.paths.auditFile;
   if (!secrets.auditTamper) {
     const h = audit.checkHead(file, secrets.auditHead);
+    // A read error is not tampering: store no mark, but write nothing past a head that was not checked.
+    if (h.readError) throw znError(CODES.POLICY_DENIED, readErrorText(h.error));
     if (!h.ok) recordTamper(state, h.reason, h.found);
     else {
       chainStatus(state);
@@ -1298,7 +1300,8 @@ async function serve(opts) {
         if (tail) state.secrets.auditHead = { seq: tail.seq, mac: tail.mac };
       }
     } catch (err) {
-      recordTamper(state, 'the audit log cannot be read', null);
+      // Only a last line that is not a record is a finding; an IO error is not (the append below refuses it).
+      if (err instanceof SyntaxError) recordTamper(state, 'the audit log cannot be read', null);
     }
     try {
       // Make every adoption visible in the log: those records were written but never checkpointed.

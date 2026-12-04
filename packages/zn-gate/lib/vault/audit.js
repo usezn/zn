@@ -174,7 +174,9 @@ function append(event, opts) {
 }
 
 /**
- * checkHead(file, head) -> {ok, found?, reason?}
+ * checkHead(file, head) -> {ok, found?, reason?, readError?, error?}
+ * readError: the tail could not be read (an IO error, not a finding: callers must not
+ * call it tampering and must not write past a head they could not check).
  * The daemon is the only writer, so the last record in the file must be the
  * one it remembers (sequence number and MAC). A different tail means the log
  * was changed behind the daemon's back. head null: nothing to compare.
@@ -183,6 +185,11 @@ function checkHead(file, head) {
   if (!head) return { ok: true };
   let last;
   try { last = lastRecord(file); } catch (err) {
+    // An IO error (EACCES, EIO, EISDIR, EMFILE...) says nothing about the content: it is not a finding.
+    if (!(err instanceof SyntaxError)) {
+      return { ok: false, readError: true, found: null, reason: 'the last record of the log cannot be read', error: err };
+    }
+    // The last line is not a record any more (changed or torn): that is a finding.
     return { ok: false, found: null, reason: 'the last record of the log cannot be read' };
   }
   if (!last) return { ok: false, found: null, reason: 'the log is empty or missing, but the vault expects ' + head.seq + ' records' };
