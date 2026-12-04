@@ -8,8 +8,6 @@
  * text and capped: past the caps the assignments are counted as too many (the caller refuses the line) or the value
  * is left unresolved. Once the substitutions have added more text than MAX_EXPANDED, a known variable is no longer
  * filled in: the scope is marked as overflowed, so the caller refuses the line instead of checking a command whose
- * target it can no longer see (X=/etc; rm -rf $X after a long value used many times). Once the substitutions have added more text than MAX_EXPANDED, a known variable is no longer
- * filled in: the scope is marked as overflowed, so the caller refuses the line instead of checking a command whose
  * target it can no longer see (X=/etc; rm -rf $X after a long value used many times).
  */
 
