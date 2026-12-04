@@ -1,6 +1,6 @@
 # Troubleshooting
 
-The eighteen messages people most often meet when they first use zn-gate: what each one means and what to do. After them, [Block and warn reasons, by family](#block-and-warn-reasons-by-family) explains the other messages zn-gate prints when it stops or questions something. Each message is copied as zn-gate prints it. A part in angle brackets, such as `<agent>`, is a blank that zn fills in for you.
+The twenty messages people most often meet when they first use zn-gate: what each one means and what to do. After them, [Block and warn reasons, by family](#block-and-warn-reasons-by-family) explains the other messages zn-gate prints when it stops or questions something. Each message is copied as zn-gate prints it. A part in angle brackets, such as `<agent>`, is a blank that zn fills in for you.
 
 Run every command in your own terminal, not through your AI agent. New here? Start with [First 5 minutes](first-5-minutes.md). Words you do not know are in the [glossary](glossary.md).
 
@@ -466,29 +466,29 @@ The shield sits between your agent and an MCP server (see [shield](shield.md)). 
 [zn-shield BLOCKED TOOL] Tool '...' has an input schema too deep or too large for zn-gate to check (limit: 32 levels or 5000 entries)...
 ```
 
-**What it means:** there are two modes. In normal mode, a message that cannot be checked is refused or dropped, and the line starts with `[zn-shield BLOCKED ...]`. In shadow mode (`--shadow`), the shield only watches and records: it never changes traffic. A message it cannot check is passed on unchecked, and the line starts with `[zn-shield]` and says "shadow mode passes it on unchecked". A shadow line therefore means that the message was not checked. It does not mean it was blocked.
+**What it means:** there are two modes. In normal mode, a message that cannot be checked is refused or dropped, and the line starts with `[zn-shield BLOCKED ...]`. In shadow mode (`--shadow`), the shield only watches and records: it does not remove or change what it can read. A message it cannot check is passed on unchecked, and the line starts with `[zn-shield]` and says "shadow mode passes it on unchecked". A shadow line therefore means that the message was not checked. It does not mean it was blocked. Two cases are refused even in shadow mode, because the shield cannot hold them in memory to check them: a message from your agent that is over a size limit (see "A message from the client was not sent" below), and a line from the server that is over 64 MiB.
 
 #### "shadow mode passes it on unchecked"
 
-**What it means:** the shield could not check that line (it is not valid JSON, it is not an MCP message, or a batch holds something that is not a message), so it went through without a check. The same is true for a server line that is over the shield's limits, and for a nested value the shield did not look into (`... not checked: nested too deeply (shadow mode passes it on).`).
+**What it means:** the shield could not check that line (it is not valid JSON, it is not an MCP message, or a batch holds something that is not a message), so it went through without a check. The same is true for a server line that nests more than 128 levels, has more than 4194304 values, or is a batch of 1000 or more messages (a server line over 64 MiB is the exception: it is dropped even in shadow mode). The same is true for a nested value the shield did not look into (`... not checked: nested too deeply (shadow mode passes it on).`).
 
 **What to do:** read the decision log as [shield](shield.md) describes. When the log looks right, run `init --wrap-mcp` (or remove `--shadow` from the command), so these lines are refused instead of passed on.
 
 #### "requests are waiting for an answer" and "Not sent: 5000 requests are already waiting"
 
-**What it means:** the shield keeps track of up to 5000 requests (the default) whose answers are still awaited. When the table is full, shadow mode sends the next request on without tracking its answer. Without shadow mode, the shield does not send it: the agent gets the error `[zn-gate] Not sent: 5000 requests are already waiting for an answer from the server. Try again when it has caught up.`
+**What it means:** the shield keeps track of up to 5000 requests (the default) from your agent whose answers are still awaited. When the table is full, shadow mode sends the next request on without tracking its answer. Without shadow mode, the shield does not send it: the agent gets the error `[zn-gate] Not sent: 5000 requests are already waiting for an answer from the server. Try again when it has caught up.`
 
 **What to do:** wait a moment and run the request again. If it keeps happening, the server is not answering. Check that the server is still running, or restart your agent so that it starts the server again.
 
 #### "A message from the client was not sent" (too large, too deep, too many values or messages)
 
-**What it means:** a request from your agent is over a size limit, so the shield does not send it. The limits are 32 MiB for one line, 128 levels of nesting, 4194304 values, and a batch of 1000 or more messages. The message says which one, for example `because it nests more than 128 levels`. The shield does not forward these messages, in shadow mode too.
+**What it means:** a request from your agent is over a size limit, so the shield does not send it. The limits are 32 MiB for one line, 128 levels of nesting, 4194304 values, and a batch of 1000 or more messages. The message says which one, for example `because it nests more than 128 levels`. The shield refuses these messages in shadow mode too, because it cannot hold them in memory to check them; your agent gets an `Invalid request` error for each one. (A line that is not valid JSON, or a batch that holds something that is not a message, is different: shadow mode passes it on unchecked, as described above.)
 
 **What to do:** nothing was sent, so nothing needs undoing. Ask for the work in smaller pieces: a shorter text, a smaller file, or fewer items per request.
 
 #### "A line from the server ... was dropped" and "not a message or a batch of messages"
 
-**What it means:** the MCP server sent a line that zn cannot read as an MCP message: it is not valid JSON, it is not a message or a batch of messages (for example a bare value), or it is over the same limits as above. The line is dropped, and when the server was answering one of your agent's requests, the agent gets an error for it instead. The message reads `An MCP server must send one JSON message per line.` when the line is not valid JSON.
+**What it means:** the MCP server sent a line that zn cannot read as an MCP message: it is not valid JSON, it is not a message or a batch of messages (for example a bare value), or it is over a limit (more than 128 levels of nesting, more than 4194304 values, a batch of 1000 or more messages, or a line longer than 64 MiB; the line limit for the server is higher than the 32 MiB for your agent). The line is dropped, and when the server was answering one of your agent's requests, the agent gets an error for it instead. The message reads `An MCP server must send one JSON message per line.` when the line is not valid JSON.
 
 **What to do:** this is a problem in the server, not in your agent. Check the server's own output in your own terminal, update the server, or report the problem to its maintainers. Until the server is fixed, the requests it answers will fail.
 
@@ -506,7 +506,7 @@ The shield sits between your agent and an MCP server (see [shield](shield.md)). 
 
 #### "has an input schema too deep or too large" (or "output schema")
 
-**What it means:** a tool's schema (the description of its arguments or results) is nested more than 32 levels or has more than 5000 entries, so zn cannot check it. The tool is not passed on as it is: zn replaces its description with a notice, and empties its schema, so your agent cannot call it with arguments. A schema with a name or key that carries an injection gets the same treatment with `has an input schema with a name, key or other schema string that carries a prompt injection`. In shadow mode the tool stays as the server sent it, so the words "not passed on" do not apply there; the line is only a report.
+**What it means:** a tool's schema (the description of its arguments or results) is nested more than 32 levels or has more than 5000 entries (or more than 50000 keys), so zn cannot check it. These limits are about one tool's schema. The limits for messages are the ones above, and the 5000-item limit is for the length of a list. The tool is not passed on as it is: zn replaces its description with a notice, and empties its schema, so your agent cannot call it with arguments. A schema with a name or key that carries an injection gets the same treatment with `has an input schema with a name, key or other schema string that carries a prompt injection`. In shadow mode the tool stays as the server sent it, so the words "not passed on" do not apply there; the line is only a report.
 
 **What to do:** ask the server's maintainers for a simpler schema. Until then, the tool is not usable through zn in normal mode.
 
@@ -575,7 +575,7 @@ When you run `zn-gate init`, `init --shadow` or `init --wrap-mcp`, zn changes an
 
 ## Block and warn reasons, by family
 
-Past the eighteen messages above, zn-gate prints more short messages when it stops or questions something. This part explains each one in the same three steps: what happened, whether it is safe, and what to do. A message that starts with `zn:` or `zn blocked this:` came from zn's hooks. Your agent reads it first, and you often see it in your agent's window. Quotes below give the start of each message. A part in angle brackets, such as `<file>`, is a blank that zn fills in.
+Past the twenty messages above, zn-gate prints more short messages when it stops or questions something. This part explains each one in the same three steps: what happened, whether it is safe, and what to do. A message that starts with `zn:` or `zn blocked this:` came from zn's hooks. Your agent reads it first, and you often see it in your agent's window. Quotes below give the start of each message. A part in angle brackets, such as `<file>`, is a blank that zn fills in.
 
 For five common blocks, with what to do for each, see [Why was this blocked?](why-was-this-blocked.md).
 
