@@ -162,3 +162,36 @@ test('a brace sequence with too many words to list is refused when it may run a 
     assert.equal(checkCommand(cmd).verdict, 'allow', cmd);
   }
 });
+
+// A word made only of empty brace lists makes no word at all, so the next word is the program, however many lists it has.
+test('a word of empty brace lists before rm does not hide it', () => {
+  const { braceWords } = require('../lib/hooks/policy');
+  for (const w of ['{,}'.repeat(7), '{,}'.repeat(9), '{,,,,}'.repeat(4), '{{,},}']) {
+    assert.deepEqual(braceWords(w, 64, 0, true), [], w);
+    for (const cmd of [w + ' rm -rf /', 'sudo ' + w + ' rm -rf /', w + ' ' + w + ' rm -rf /']) {
+      const res = checkCommand(cmd);
+      assert.equal(res.verdict, 'block', cmd);
+      assert.equal(res.rule, 'destructive:rm_root_home', cmd);
+    }
+    assert.equal(checkCommand(w + ' echo hi').verdict, 'allow', w);
+  }
+  assert.deepEqual(braceWords('{{,}}', 64, 0, true), ['{}', '{}']);
+  // Empty words still count as work: past the step limit the word is not listed.
+  assert.equal(braceWords('{,x}' + ('{' + ','.repeat(15) + '}').repeat(4), 64, 0, true), null);
+});
+
+// Sequences before the program count like brace lists, and a word of empty lists before them hides nothing.
+test('sequences and empty brace lists before rm are refused or read as rm', () => {
+  const e7 = '{,}'.repeat(7);
+  for (const cmd of ['{1..2}'.repeat(8) + ' rm -rf /', e7 + '{1..2} rm -rf /', e7 + ' ' + '{1..2}'.repeat(8) + ' rm -rf /']) {
+    const res = checkCommand(cmd);
+    assert.equal(res.verdict, 'block', cmd);
+    assert.equal(res.rule, 'destructive:too_many_commands', cmd);
+  }
+  for (const cmd of [e7 + ' r{m..m} -rf /', e7 + ' {,} r{m..m..1} -rf /']) {
+    const res = checkCommand(cmd);
+    assert.equal(res.verdict, 'block', cmd);
+    assert.equal(res.rule, 'destructive:rm_root_home', cmd);
+  }
+  assert.equal(checkCommand('{1..2}'.repeat(8) + ' echo hi').verdict, 'allow');
+});

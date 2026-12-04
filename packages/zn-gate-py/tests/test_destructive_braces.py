@@ -242,3 +242,65 @@ def test_brace_sequence_with_too_many_words_is_refused(cmd):
 @pytest.mark.parametrize("cmd", ['echo {1..99}{1..9}', 'touch f{1..99}{1..9}.txt', 'e{c..c}ho' + _R8 + ' hi'])
 def test_brace_sequence_with_too_many_words_of_a_plain_program_stays_allowed(cmd):
     assert check_command(cmd).verdict == "allow", cmd
+
+
+# A word made only of empty brace lists makes no word at all, so the next word is the program, however many lists it has.
+_EMPTY_WORDS = ['{,}' * 7, '{,}' * 9, '{,,,,}' * 4, '{{,},}']
+
+
+@pytest.mark.parametrize("w", _EMPTY_WORDS)
+def test_a_word_of_empty_brace_lists_before_rm_does_not_hide_it(w):
+    from zn_gate.destructive import _brace_words
+    assert _brace_words(w, 64, drop_empty=True) == []
+    for cmd in (w + ' rm -rf /', 'sudo ' + w + ' rm -rf /', w + ' ' + w + ' rm -rf /'):
+        res = check_command(cmd)
+        assert res.verdict == "block", cmd
+        assert res.rule == "destructive:rm_root_home", cmd
+    assert check_command(w + ' echo hi').verdict == "allow", w
+
+
+def test_empty_brace_words_still_count_as_work():
+    from zn_gate.destructive import _brace_words
+    assert _brace_words('{{,}}', 64, drop_empty=True) == ['{}', '{}']
+    assert _brace_words('{,x}' + ('{' + ',' * 15 + '}') * 4, 64, drop_empty=True) is None
+
+
+def test_too_many_words_reads_the_program_words_like_node(monkeypatch):
+    # The refusal of a brace word with too many words asks _brace_words_read(), as braceWordsRead() does in Node.
+    from zn_gate import destructive
+    seen = []
+    real = destructive._brace_words_read
+
+    def spy(words):
+        r = real(words)
+        seen.append(r)
+        return r
+
+    monkeypatch.setattr(destructive, "_brace_words_read", spy)
+    assert check_command('rm' + _R8 + ' -rf /').rule == "destructive:too_many_commands"
+    assert True in seen
+    seen.clear()
+    assert check_command('echo' + _R8 + ' hi').verdict == "allow"
+    assert seen and True not in seen
+
+
+# Sequences before the program count like brace lists, and a word of empty lists before them hides nothing.
+_E7 = '{,}' * 7
+
+
+@pytest.mark.parametrize("cmd", ['{1..2}' * 8 + ' rm -rf /', _E7 + '{1..2} rm -rf /', _E7 + ' ' + '{1..2}' * 8 + ' rm -rf /'])
+def test_sequences_before_rm_past_the_word_limit_are_refused(cmd):
+    res = check_command(cmd)
+    assert res.verdict == "block", cmd
+    assert res.rule == "destructive:too_many_commands", cmd
+
+
+@pytest.mark.parametrize("cmd", [_E7 + ' r{m..m} -rf /', _E7 + ' {,} r{m..m..1} -rf /'])
+def test_empty_brace_lists_before_a_sequenced_rm_hide_nothing(cmd):
+    res = check_command(cmd)
+    assert res.verdict == "block", cmd
+    assert res.rule == "destructive:rm_root_home", cmd
+
+
+def test_sequences_before_a_plain_program_stay_allowed():
+    assert check_command('{1..2}' * 8 + ' echo hi').verdict == "allow"

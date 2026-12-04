@@ -32,7 +32,7 @@ const { znCommand, cliName } = require('../zn-command');
 // command wrapping). Bump it when a rule changes; see CONTRIBUTING.md.
 const shellVars = require('../shell-vars');
 const { normalizeWin32Spelling } = require('../win-path');
-const POLICY_RULES_VERSION = '2026-12-04.16';
+const POLICY_RULES_VERSION = '2026-12-04.18';
 
 /* ------------------------------ paths ------------------------------ */
 
@@ -751,21 +751,35 @@ function braceGroup(s) {
  * The words the shell makes of a word with brace lists, in its order and with repeats (curl{,} -> curl, curl;
  * {a,b{c,d}} -> a, bc, bd; {,x} -> '', x). expandBraces() lists each alternative once, which is right for a path a rule
  * matches but not for the words a command runs: the shell runs curl{,} as curl with the argument curl. null when there
- * are more than `limit` words.
+ * are more than `limit` words. With `dropEmpty`, the empty words the shell drops are left out before the limit is applied
+ * (`{,}{,}{,}{,}{,}{,}{,}` is no word at all, however many times it repeats).
  */
-function braceWords(s, limit = 64, depth = 0) {
+function braceWords(s, limit = 64, depth = 0, dropEmpty = false, steps = { n: 0 }) {
+  if (dropEmpty && depth === 0 && braceAllEmpty(s)) return [];
   const g = braceGroup(s);
-  if (!g) return [s];
+  // Every word made counts, kept or dropped, so lists of empty words cannot add up to unbounded work.
+  if (!g) return ++steps.n > BRACE_WORD_STEPS ? null : dropEmpty && s === '' ? [] : [s];
   if (depth >= BRACE_MAX_DEPTH) return null;
   const out = [];
   const cuts = [g.at, ...g.commas, g.end];
   for (let n = 0; n + 1 < cuts.length; n++) {
     const alt = s.slice(cuts[n] + 1, cuts[n + 1]);
-    const rest = braceWords(s.slice(0, g.at) + alt + s.slice(g.end + 1), limit, depth + 1);
+    const rest = braceWords(s.slice(0, g.at) + alt + s.slice(g.end + 1), limit, depth + 1, dropEmpty, steps);
     if (rest === null || out.length + rest.length > limit) return null;
     for (const x of rest) out.push(x);
   }
   return out;
+}
+
+// Most words braceWords() makes of one word, the dropped empty ones included.
+const BRACE_WORD_STEPS = 4096;
+
+/* Whether every word the shell makes of this one is empty: it is only brace lists of nothing ({,}, {,,}, {{,},}), at any
+   depth. Such a word is dropped whole, however many lists it has. */
+function braceAllEmpty(s) {
+  if (s === '' || !/^[{},]+$/.test(s)) return false;
+  for (let prev = null; prev !== s;) { prev = s; s = s.replace(/\{,+\}/g, ''); }
+  return s === '';
 }
 
 /*
@@ -792,10 +806,10 @@ function hasBraceList(t) {
   return t.indexOf('{') >= 0 && (t.indexOf(',') >= 0 || t.indexOf('..') >= 0);
 }
 
-/* The words of braceWords() that the shell keeps, sequences included: an empty unquoted word is dropped ({,curl} runs curl). */
+/* The words of braceWords() that the shell keeps, sequences included: an empty unquoted word is dropped ({,curl}
+   runs curl), and the empty words do not count towards the limit. */
 function braceShellWords(s, limit = 64) {
-  const out = braceWords(expandSequences(s), limit);
-  return out && out.filter((x) => x !== '');
+  return braceWords(expandSequences(s), limit, 0, true);
 }
 
 // A brace word in a command is put in place as the words the shell makes of it (see braceFlatWords) up to this many words
@@ -5271,6 +5285,12 @@ function braceMayRequest(t) {
   });
 }
 
+/* A command with a brace word too large to list that may start a request: the whole command is scanned as what it
+   sends, with no host to allow, so a secret anywhere in it is still found (the shell may send any of its words). */
+function braceOverRequest(cmd) {
+  return { urls: [], parts: [{ where: 'code', text: 'a command whose brace lists make too many words for zn to check' }, { where: 'code', text: String(cmd) }] };
+}
+
 // One reading of the command text: the requests it makes go to `found`. `raw` is the command as written (for heredocs).
 function egressCollectText(raw, text, opts, depth, found) {
   const vars = shellVars.newScope();
@@ -5308,7 +5328,7 @@ function egressCollectText(raw, text, opts, depth, found) {
           if (alts === null) {
             // Unless none of its alternatives could start a request (echo{,}{,}{,}{,}{,}{,}{,} is only ever echo).
             if (!braceMayRequest(t)) break;
-            found.push({ urls: [], parts: [{ where: 'code', text: 'a command whose brace lists make too many words for zn to check' }] });
+            found.push(braceOverRequest(rest.slice(0, scan.end)));
             return;
           }
           if (alts.length !== 1 || alts[0] !== t) {
@@ -5334,7 +5354,7 @@ function egressCollectText(raw, text, opts, depth, found) {
             const alts = braceShellWords(t);
             if (alts === null) {
               if (!braceMayRequest(t)) continue;
-              found.push({ urls: [], parts: [{ where: 'code', text: 'a command whose brace lists make too many words for zn to check' }] });
+              found.push(braceOverRequest(rest.slice(0, scan.end)));
               return;
             }
             if (alts.length !== 1 || alts[0] !== t) {
