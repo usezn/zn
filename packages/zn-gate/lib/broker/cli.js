@@ -556,6 +556,13 @@ async function hooks(args, io) {
     }
   }
   const report = action === 'install' ? adapter.install(opts) : adapter.uninstall(opts);
+  // Project hooks are written inside the project: remember the folder, so `zn-gate uninstall` can clean it later.
+  // ZCode ignores project hooks, so there is nothing to remember for it.
+  if (opts.scope === 'project' && adapter.id !== 'zcode') {
+    const reg = require('../project-registry');
+    if (action === 'install') reg.add(io.cwd, adapter.id, { home: io.home, env: io.env });
+    else reg.remove(io.cwd, adapter.id, { home: io.home, env: io.env });
+  }
   out(io, (action === 'install' ? 'Installed' : 'Removed') + ' zn hooks for ' + adapter.id + ' in ' + report.settings);
   if (report.backup) out(io, '  backup: ' + report.backup);
   if (report.mcp) out(io, '  MCP server "secrets": ' + report.mcp);
