@@ -231,3 +231,81 @@ test('hooks install --project still succeeds when the project list cannot be wri
   assert.ok(c.out().includes('could not record this project'), c.out());
   assert.ok(/hooks uninstall claude-code --project/.test(c.out()), c.out());
 });
+
+// A recorded project still has zn hooks in it, so the record must never be lost silently.
+function seed(m, n) {
+  const file = registry.registryFile(ropts(m));
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const projects = [];
+  for (let i = 0; i < n; i++) projects.push({ dir: path.resolve(path.sep, 'example', 'p' + i), agent: 'claude-code' });
+  fs.writeFileSync(file, JSON.stringify({ version: 1, projects }));
+  return { file, projects };
+}
+
+async function installOutput(m) {
+  const c = io(m);
+  const rc = await dispatch('hooks', ['install', 'claude-code', '--project', '--no-mcp'], c.o);
+  assert.equal(rc, 0, 'the install itself still succeeds');
+  return c.out();
+}
+
+test('a full list keeps every recorded project and warns about the new one', async (t) => {
+  const m = machine(t);
+  const { projects } = seed(m, registry.MAX_ENTRIES);
+  assert.deepEqual(registry.tryAdd(m.cwd, 'claude-code', ropts(m)), { ok: false, reason: 'full' });
+  assert.equal(registry.add(m.cwd, 'claude-code', ropts(m)), false);
+  assert.deepEqual(registry.list(ropts(m)), projects, 'the oldest record was not evicted');
+  const out = await installOutput(m);
+  assert.match(out, /warning: zn could not record this project/);
+  assert.match(out, /already holds 500 projects/);
+  assert.match(out, /hooks uninstall claude-code --project/);
+  assert.deepEqual(registry.list(ropts(m)), projects);
+  assert.equal(registry.add(projects[0].dir, 'claude-code', ropts(m)), true, 'a project that is already recorded is still fine');
+});
+
+test('an oversized list is left untouched and the install warns', async (t) => {
+  const m = machine(t);
+  const file = registry.registryFile(ropts(m));
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const big = JSON.stringify({ version: 1, projects: [{ dir: path.resolve(path.sep, 'example', 'a'), agent: 'codex' }], pad: 'x'.repeat(registry.MAX_BYTES) });
+  fs.writeFileSync(file, big);
+  assert.deepEqual(registry.tryAdd(m.cwd, 'claude-code', ropts(m)), { ok: false, reason: 'unreadable' });
+  assert.equal(fs.readFileSync(file, 'utf8'), big);
+  const out = await installOutput(m);
+  assert.match(out, /warning: zn could not record this project/);
+  assert.match(out, /cannot be read, so zn left it unchanged/);
+  assert.equal(fs.readFileSync(file, 'utf8'), big);
+});
+
+test('damaged JSON is left untouched and the install warns', async (t) => {
+  const m = machine(t);
+  const file = registry.registryFile(ropts(m));
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, '{"version":1,"projects":[{"dir":');
+  assert.equal(registry.add(m.cwd, 'claude-code', ropts(m)), false);
+  assert.equal(fs.readFileSync(file, 'utf8'), '{"version":1,"projects":[{"dir":');
+  const out = await installOutput(m);
+  assert.match(out, /warning: zn could not record this project/);
+  assert.equal(fs.readFileSync(file, 'utf8'), '{"version":1,"projects":[{"dir":');
+  assert.deepEqual(fs.readdirSync(path.dirname(file)).filter((n) => n.endsWith('.tmp')), []);
+});
+
+test('an unreadable list is left untouched and the install warns', { skip: process.platform === 'win32' || (process.getuid && process.getuid() === 0) }, async (t) => {
+  const m = machine(t);
+  const { file, projects } = seed(m, 3);
+  const before = fs.readFileSync(file, 'utf8');
+  fs.chmodSync(file, 0o000);
+  t.after(() => { try { fs.chmodSync(file, 0o600); } catch (_) { /* gone */ } });
+  assert.equal(registry.add(m.cwd, 'claude-code', ropts(m)), false);
+  const out = await installOutput(m);
+  assert.match(out, /warning: zn could not record this project/);
+  fs.chmodSync(file, 0o600);
+  assert.equal(fs.readFileSync(file, 'utf8'), before);
+  assert.deepEqual(registry.list(ropts(m)), projects);
+});
+
+test('a missing list is a normal empty list: the first project is recorded', (t) => {
+  const m = machine(t);
+  assert.deepEqual(registry.tryAdd(m.cwd, 'claude-code', ropts(m)), { ok: true, reason: null });
+  assert.deepEqual(registry.list(ropts(m)), [{ dir: m.cwd, agent: 'claude-code' }]);
+});

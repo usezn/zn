@@ -562,9 +562,14 @@ async function hooks(args, io) {
   if (opts.scope === 'project' && adapter.id !== 'zcode') {
     const reg = require('../project-registry');
     if (action === 'install') {
-      if (!reg.add(io.cwd, adapter.id, { home: io.home, env: io.env })) {
+      const rec = reg.tryAdd(io.cwd, adapter.id, { home: io.home, env: io.env });
+      if (!rec.ok) {
         // The install worked, so it stays a success; but `zn-gate uninstall` cannot find this project without the record.
-        registryWarning = 'zn could not record this project in ' + reg.registryFile({ home: io.home, env: io.env }) + ', so `zn-gate uninstall` will not find it. ' +
+        const file = reg.registryFile({ home: io.home, env: io.env });
+        const why = rec.reason === 'full' ? 'the list already holds ' + reg.MAX_ENTRIES + ' projects and zn does not drop recorded ones'
+          : rec.reason === 'unreadable' ? file + ' cannot be read, so zn left it unchanged'
+            : 'the list could not be written';
+        registryWarning = 'zn could not record this project (' + why + '), so `zn-gate uninstall` will not find it. ' +
           'To remove these hooks later, run `' + require('../zn-command').znCommand('hooks uninstall ' + adapter.id + ' --project') + '` in this folder.';
       }
     } else reg.remove(io.cwd, adapter.id, { home: io.home, env: io.env });
