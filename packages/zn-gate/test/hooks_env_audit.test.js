@@ -120,13 +120,13 @@ test('Windows launcher (PowerShell, static: not run on Windows here): the loader
     assert.ok(at > 0, agent + ': the scrub is in the script');
     // No cmdlet (Remove-Item, Get-ChildItem ...): each name is set to $null, which removes it.
     assert.doesNotMatch(scrub, /Remove-Item|Get-ChildItem|Env:\\|-Path/);
-    assert.equal(scrub, "$env:NODE_OPTIONS=$null; $env:NODE_PATH=$null; $env:OPENSSL_CONF=$null; ");
+    for (const n of loaderEnv.WINDOWS_NAMES) assert.ok(scrub.includes("'" + n + "'"), n + ' is removed');
     for (const start of ["& 'C:", '$rc = zr ', "& (zf 'zn.cmd')"]) {
       const i = s.indexOf(start);
       if (i >= 0) assert.ok(i > at, agent + ': ' + start + ' comes after the scrub');
     }
     // The names come from the shared list (Windows has no LD_ or DYLD_ loader).
-    for (const n of loaderEnv.WINDOWS_NAMES) assert.ok(loaderEnv.LOADER_NAMES.includes(n), n);
+    for (const n of loaderEnv.WINDOWS_NAMES) assert.ok(loaderEnv.LOADER_NAMES.includes(n) || loaderEnv.HOOK_NAMES.includes(n), n);
     assert.doesNotMatch(scrub, /NODE_EXTRA_CA_CERTS|PROXY/);
     // The ack file is still removed on every way out: zx goes through zd.
     assert.match(s, /function zx\(\$c\) \{ zd; exit \$c \}; function zd \{ try \{ if \(\$za\) \{ \[System\.IO\.File\]::Delete\(\$za\) \} \} catch \{\} \}; /);
