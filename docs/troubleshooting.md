@@ -506,7 +506,7 @@ The shield sits between your agent and an MCP server (see [shield](shield.md)). 
 
 #### "has an input schema too deep or too large" (or "output schema")
 
-**What it means:** a tool's schema (the description of its arguments or results) is nested more than 32 levels or has more than 5000 entries (or more than 50000 keys), so zn cannot check it. These limits are about one tool's schema. The limits for messages are the ones above, and the 5000-item limit is for the length of a list. The tool is not passed on as it is: zn replaces its description with a notice, and empties its schema, so your agent cannot call it with arguments. A schema with a name or key that carries an injection gets the same treatment with `has an input schema with a name, key or other schema string that carries a prompt injection`. In shadow mode the tool stays as the server sent it, so the words "not passed on" do not apply there; the line is only a report.
+**What it means:** a tool's schema (the description of its arguments or results) is nested more than 32 levels or has more than 5000 entries, so zn cannot check it. These limits are about one tool's schema. The limits for messages are the ones above, and the 5000-item limit is for the length of a list. The tool is not passed on as it is: zn replaces its description with a notice, and empties its schema, so your agent cannot call it with arguments. A schema with a name or key that carries an injection gets the same treatment with `has an input schema with a name, key or other schema string that carries a prompt injection`. In shadow mode the tool stays as the server sent it, so the words "not passed on" do not apply there; the line is only a report.
 
 **What to do:** ask the server's maintainers for a simpler schema. Until then, the tool is not usable through zn in normal mode.
 
@@ -571,7 +571,7 @@ When you run `zn-gate init`, `init --shadow` or `init --wrap-mcp`, zn changes an
 
 - **"the file is not valid JSON, so ... cannot read its hooks and zn cannot add its own"**: the file has a syntax error, such as a missing or extra comma, a comment, or an unclosed bracket. Open the file in an editor that checks JSON, fix the error, and run `zn-gate check` again.
 - **"the file cannot be read (too large or no access)"**: your user cannot read the file, or it is too large for zn to read. Fix its permissions (see [Messages about files and folders](#messages-about-files-and-folders)), and keep the settings file small.
-- **"it looks like a zn hook but not the exact form zn writes, so zn cannot check it"**: a hook command was edited by hand, so it names zn but does not match the form zn writes. Remove that entry from the file, then run `zn hooks install <agent>` in your own terminal, with the agent's name (`claude-code`, `codex`, `cursor`, `gemini`, `zcode`), to write the current one.
+- **"it looks like a zn hook but not the exact form zn writes, so zn cannot check it"**: a hook command was edited by hand, so it names zn but does not match the form zn writes. Remove that entry from the file, then run `zn hooks install <agent>` in your own terminal, with the agent's name (for example `claude-code`, `codex` or `cursor`; `zn hooks install` with an unknown name lists the supported agents), to write the current one.
 
 ## Block and warn reasons, by family
 
