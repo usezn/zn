@@ -227,7 +227,11 @@ function normalize(raw) {
   const mcp = /^mcp__(.+?)__(.+)$/.exec(toolName);
   const ti = raw.tool_input && typeof raw.tool_input === 'object' ? raw.tool_input : {};
   // Unknown tools are treated like MCP output: their text is tokenized.
-  let tool = mcp ? 'mcp' : toolName === 'Bash' ? 'bash' : toolName === 'apply_patch' ? 'write' : 'mcp';
+  // A call that names a shell tool in any spelling (Bash, bash, shell), or any other tool that is not apply_patch and carries a
+  // command text, is judged as a shell command: a tool name zn does not know must never be the way past the command check.
+  const lower = toolName.toLowerCase();
+  const shellLike = !mcp && toolName !== '' && lower !== 'apply_patch' && (lower === 'bash' || lower === 'shell' || typeof ti.command === 'string');
+  let tool = mcp ? 'mcp' : shellLike ? 'bash' : toolName === 'apply_patch' ? 'write' : 'mcp';
   const input = { command: typeof ti.command === 'string' ? ti.command : undefined, texts: [] };
   let evRaw = raw;
   if (mcp) {
