@@ -15,6 +15,7 @@
  */
 
 const fs = require('fs');
+const { openRegularRead } = require('../safe-write');
 const path = require('path');
 const crypto = require('crypto');
 
@@ -60,6 +61,14 @@ function macOf(key, record) {
   return crypto.createHmac('sha256', key).update(JSON.stringify(record)).digest('hex');
 }
 
+/* A pipe, a socket or a folder at the log path: say so in one sentence (the code stays EISDIR, as before). */
+function notLog(err) {
+  if (err.code !== 'EISDIR' && err.code !== 'ENOTREG') return err;
+  const e = new Error('the audit log is not a regular file');
+  e.code = 'EISDIR';
+  return e;
+}
+
 /*
  * forEachLine(file, fn, {chunkSize, maxLine}) -> boolean (false when the file does not exist)
  * Reads the file in chunks and calls fn(line, lineNo) for every non-empty line,
@@ -75,7 +84,7 @@ function forEachLine(file, fn, opts) {
   const chunkSize = Number.isInteger(o.chunkSize) && o.chunkSize > 0 ? o.chunkSize : 1024 * 1024;
   const maxLine = Number.isInteger(o.maxLine) && o.maxLine > 0 ? o.maxLine : 4 * 1024 * 1024;
   let fd;
-  try { fd = fs.openSync(file, 'r'); } catch (err) { if (err.code === 'ENOENT') return false; throw err; }
+  try { fd = openRegularRead(file); } catch (err) { if (err.code === 'ENOENT') return false; throw notLog(err); }
   try {
     const buf = Buffer.allocUnsafe(chunkSize);
     let parts = [];
@@ -117,12 +126,9 @@ function forEachLine(file, fn, opts) {
 /* Last record of the log (reads only the tail of the file). */
 function lastRecord(file) {
   let fd;
-  try { fd = fs.openSync(file, 'r'); } catch (err) { if (err.code === 'ENOENT') return null; throw err; }
+  try { fd = openRegularRead(file); } catch (err) { if (err.code === 'ENOENT') return null; throw notLog(err); }
   try {
-    const st = fs.fstatSync(fd);
-    // Windows opens a directory for reading without error and reports size 0: that is not an empty log.
-    if (!st.isFile()) { const e = new Error('the audit log is not a regular file'); e.code = 'EISDIR'; throw e; }
-    const size = st.size;
+    const size = fs.fstatSync(fd).size;
     if (size === 0) return null;
     let chunk = 4096;
     for (;;) {
@@ -162,8 +168,9 @@ function append(event, opts) {
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   // Flushed to disk before the vault saves its checkpoint of this record: after a
   // power loss the checkpoint then never points past the end of the log.
-  const fd = fs.openSync(file, 'a', 0o600);
+  const fd = fs.openSync(file, fs.constants.O_WRONLY | fs.constants.O_APPEND | fs.constants.O_CREAT | (fs.constants.O_NONBLOCK || 0), 0o600);
   try {
+    if (!fs.fstatSync(fd).isFile()) throw notLog({ code: 'ENOTREG' });
     fs.writeSync(fd, JSON.stringify(record) + '\n');
     try { fs.fsyncSync(fd); } catch (err) { /* a file system without fsync: keep going */ }
   } finally {
