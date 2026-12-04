@@ -48,7 +48,7 @@ def test_unreadable_ledger_reports_zero_total_and_index(tmp_path, monkeypatch):
     def boom(_path):
         raise evidence.EvidenceLedgerError("Cannot read the evidence log: example")
 
-    monkeypatch.setattr(evidence, "_read_ledger", boom)
+    monkeypatch.setattr(evidence, "_read_ledger_tail", boom)
     r = verify_evidence_ledger(p)
     assert r == {
         "valid": False,

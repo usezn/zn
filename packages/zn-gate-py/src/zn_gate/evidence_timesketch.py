@@ -30,9 +30,8 @@ from .evidence import (
     EvidenceLedgerError,
     _canonical_forms,
     _corrupt_result,
-    _ends_with_newline,
     _js_number,
-    _read_ledger,
+    _read_ledger_tail,
     _truncated_tail_result,
 )
 
@@ -453,11 +452,10 @@ def inspect_ledger(file_path: str) -> Dict[str, Any]:
     if not os.path.exists(file_path):
         return empty
     try:
-        lines, bad = _read_ledger(file_path)
+        lines, bad, ends_with_newline = _read_ledger_tail(file_path)
     except EvidenceLedgerError as e:
         return {**empty, "valid": False, "error": str(e), "read_error": True}
 
-    ends_with_newline = _ends_with_newline(file_path)
     total = len(lines)
     expected_prev = GENESIS_HASH
     failure: Optional[Dict[str, Any]] = None

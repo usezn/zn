@@ -93,6 +93,14 @@ def _read_ledger(file_path: str) -> Tuple[List[str], Dict[int, str]]:
     Returns (lines, bad) where lines are the non-empty lines (undecodable bytes replaced) and
     bad maps a 0-based line index to the reason that line is not valid UTF-8.
     Raises EvidenceLedgerError when the file cannot be read."""
+    lines, bad, _ = _read_ledger_tail(file_path)
+    return lines, bad
+
+
+def _read_ledger_tail(file_path: str) -> Tuple[List[str], Dict[int, str], bool]:
+    """Like _read_ledger, plus whether the bytes read end with a newline (True for an empty file).
+    That is taken from the same read, never from a second look at the file: a writer that finishes
+    its record in between would turn an in-progress tail into a Malformed JSON report."""
     try:
         with open_regular(file_path) as f:
             raw = f.read()
@@ -109,7 +117,7 @@ def _read_ledger(file_path: str) -> Tuple[List[str], Dict[int, str]]:
         except UnicodeDecodeError as e:
             bad[len(lines)] = f"Invalid UTF-8 bytes at line {len(lines) + 1} (byte {e.start}): the log was corrupted or modified."
             lines.append(chunk.decode("utf-8", errors="replace"))
-    return lines, bad
+    return lines, bad, (not raw or raw.endswith(b"\n"))
 
 
 def _read_last_line(file_path: str) -> Optional[bytes]:
@@ -667,25 +675,13 @@ TRUNCATED_TAIL_MESSAGE = "Last record is incomplete: the write was cut off (for 
 
 
 # A last line that is not JSON counts as a write cut off by a crash or a full disk only if it is
-# the last line, the file does not end with a newline (every complete write does), and the line
+# the last line, the bytes read do not end with a newline (every complete write does), and the line
 # starts like a written record. Anything else stays a tamper report.
 _RECORD_START = '{"id":"ev_'
 
 
-def _ends_with_newline(file_path: str) -> bool:
-    try:
-        with open_regular(file_path) as f:
-            size = f.seek(0, os.SEEK_END)
-            if size == 0:
-                return True
-            f.seek(size - 1)
-            return f.read(1) == b"\n"
-    except OSError:
-        return True
-
-
-def _is_cut_tail(file_path: str, line: str) -> bool:
-    return line.startswith(_RECORD_START) and not _ends_with_newline(file_path)
+def _is_cut_tail(line: str, ends_with_newline: bool) -> bool:
+    return line.startswith(_RECORD_START) and not ends_with_newline
 
 
 def _truncated_tail_result(total: int, index: int) -> Dict[str, Any]:
@@ -711,7 +707,7 @@ def verify_evidence_ledger(file_path: str = EVIDENCE_FILE) -> Dict[str, Any]:
         return {"valid": True, "total": 0, "verified": 0, "broken_index": None, "error": None, "tip_record_hash": None}
 
     try:
-        lines, bad = _read_ledger(file_path)
+        lines, bad, ends_with_newline = _read_ledger_tail(file_path)
     except EvidenceLedgerError as e:
         return _corrupt_result(0, 0, str(e))
 
@@ -723,7 +719,7 @@ def verify_evidence_ledger(file_path: str = EVIDENCE_FILE) -> Dict[str, Any]:
         try:
             rec = json.loads(line)
         except Exception as e:
-            if i == len(lines) - 1 and _is_cut_tail(file_path, line):
+            if i == len(lines) - 1 and _is_cut_tail(line, ends_with_newline):
                 return _truncated_tail_result(len(lines), i)
             return {
                 "valid": False,

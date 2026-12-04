@@ -244,7 +244,7 @@ test('verify during a half-written record reports an incomplete tail, not tamper
   assert.equal(v.total, 4);
 });
 
-test('verify in a loop while several writers append never reports tampering', { skip: SKIP, timeout: 120000, todo: 'known race, tracked on the board: verify reads the log, then looks again at its last byte to tell a cut-off tail from damage; a write that completes in between turns an in-progress record into a Malformed JSON report' }, async (t) => {
+test('verify in a loop while several writers append never reports tampering', { skip: SKIP, timeout: 120000 }, async (t) => {
   const file = tmpLedger(t);
   const COUNT = 6;
   const PER = 10;
@@ -263,7 +263,7 @@ test('verify in a loop while several writers append never reports tampering', { 
   assert.equal(v.total, COUNT * PER);
 });
 
-test('a record that completes between the verify read and its tail check is not reported as damage', { skip: SKIP, todo: 'known race, tracked on the board: verify reads the log, then looks again at its last byte to tell a cut-off tail from damage; a write that completes in between turns an in-progress record into a Malformed JSON report' }, (t) => {
+test('a record that completes between the verify read and its tail check is not reported as damage', { skip: SKIP }, (t) => {
   const file = tmpLedger(t);
   seed(file, 3);
   const full = file + '.full';
@@ -272,14 +272,32 @@ test('a record that completes between the verify read and its tail check is not 
   const last = Buffer.from(fs.readFileSync(full, 'utf8').split('\n').filter(Boolean).pop() + '\n');
   const cut = Math.floor(last.length / 2);
   fs.appendFileSync(file, last.subarray(0, cut));
-  // The writer finishes its record right after verify has read the log: simulated at the next open of the file.
-  const orig = fs.openSync;
-  let opens = 0;
+  // The writer finishes its record right after verify has read the log: simulated when verify
+  // closes the file it read.
+  const origOpen = fs.openSync;
+  const origClose = fs.closeSync;
+  let readFd = null;
+  let finished = false;
   fs.openSync = function (p, ...rest) {
-    if (p === file && ++opens === 2) fs.appendFileSync(file, last.subarray(cut));
-    return orig.call(this, p, ...rest);
+    const fd = origOpen.call(this, p, ...rest);
+    if (p === file && readFd === null) readFd = fd;
+    return fd;
+  };
+  fs.closeSync = function (fd) {
+    const r = origClose.call(this, fd);
+    if (fd === readFd && !finished) {
+      finished = true;
+      fs.appendFileSync(file, last.subarray(cut));
+    }
+    return r;
   };
   let v;
-  try { v = verifyEvidenceLedger(file); } finally { fs.openSync = orig; }
+  try { v = verifyEvidenceLedger(file); } finally { fs.openSync = origOpen; fs.closeSync = origClose; }
+  assert.ok(finished, 'the record was completed after the read');
   assert.ok(v.valid || v.truncated_tail === true, 'reported: ' + v.error);
+  assert.equal(v.truncated_tail, true, 'verify judged the bytes it read, which end mid-record');
+  assert.equal(v.verified, 3);
+  const after = verifyEvidenceLedger(file);
+  assert.equal(after.valid, true, after.error);
+  assert.equal(after.total, 4);
 });

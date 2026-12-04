@@ -268,13 +268,6 @@ def test_verify_during_a_half_written_node_record_is_not_tampering(tmp_path, pro
     assert res["total"] == 4
 
 
-_RACE = (
-    "known race, tracked on the board: verify reads the log, then looks again at its last byte to tell a cut-off "
-    "tail from damage; a write that completes in between turns an in-progress record into a Malformed JSON report"
-)
-
-
-@pytest.mark.xfail(strict=False, reason=_RACE)
 @needs_node
 def test_verify_in_a_loop_while_node_and_python_writers_append(tmp_path, procs):
     path = str(tmp_path / "evidence.jsonl")
@@ -300,7 +293,6 @@ def test_verify_in_a_loop_while_node_and_python_writers_append(tmp_path, procs):
     assert res["total"] == 6 * per
 
 
-@pytest.mark.xfail(strict=True, reason=_RACE)
 def test_record_completed_between_the_read_and_the_tail_check_is_not_damage(tmp_path, monkeypatch):
     from zn_gate import evidence
 
@@ -315,14 +307,36 @@ def test_record_completed_between_the_read_and_the_tail_check_is_not_damage(tmp_
     cut = len(last) // 2
     with open(path, "ab") as f:
         f.write(last[:cut])
-    real = evidence._ends_with_newline
+    real = evidence.open_regular
+    finished = []
 
-    def finish_then_check(file_path):
-        # The writer completes its record right after verify has read the log.
-        with open(file_path, "ab") as f:
-            f.write(last[cut:])
-        return real(file_path)
+    class FinishOnClose:
+        # The writer completes its record right after verify has read the log and closed it.
+        def __init__(self, f):
+            self.f = f
 
-    monkeypatch.setattr(evidence, "_ends_with_newline", finish_then_check)
+        def __enter__(self):
+            return self.f.__enter__()
+
+        def __exit__(self, *exc):
+            r = self.f.__exit__(*exc)
+            if not finished:
+                finished.append(True)
+                with open(path, "ab") as out:
+                    out.write(last[cut:])
+            return r
+
+    def open_then_finish(file_path):
+        f = real(file_path)
+        return FinishOnClose(f) if file_path == path else f
+
+    monkeypatch.setattr(evidence, "open_regular", open_then_finish)
     res = verify_evidence_ledger(path)
+    monkeypatch.undo()
+    assert finished, "the record was completed after the read"
     assert res["valid"] or res.get("truncated_tail") is True, res
+    assert res.get("truncated_tail") is True, res
+    assert res["verified"] == 3
+    after = verify_evidence_ledger(path)
+    assert after["valid"] is True, after
+    assert after["total"] == 4

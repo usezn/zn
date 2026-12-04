@@ -440,7 +440,10 @@ function readLedger(filePath) {
       lines.push(LENIENT.decode(chunk));
     }
   }
-  return { lines, bad };
+  // Taken from the bytes just read, never from a second look at the file: a writer that finishes
+  // its record in between would turn an in-progress tail into a Malformed JSON report.
+  const endsWithNewline = raw.length === 0 || raw[raw.length - 1] === 0x0a;
+  return { lines, bad, endsWithNewline };
 }
 
 /**
@@ -630,28 +633,13 @@ function buildRecord(event, prevHash, plainPreview = false) {
 }
 
 // A last line that is not JSON counts as a write cut off by a crash or a full disk only if it is
-// the last line, the file does not end with a newline (every complete write does), and the line
+// the last line, the bytes read do not end with a newline (every complete write does), and the line
 // starts like a written record. It is still reported as not verified (valid: false), but with
 // truncated_tail: true so the output can say so and explain how to continue. Anything else
 // (text with a trailing newline, an edited record, text that is not a record) stays a tamper report.
 const RECORD_START = '{"id":"ev_';
-function endsWithNewline(filePath) {
-  let fd;
-  try {
-    fd = openRegularRead(filePath);
-    const size = fs.fstatSync(fd).size;
-    if (size === 0) return true;
-    const b = Buffer.alloc(1);
-    fs.readSync(fd, b, 0, 1, size - 1);
-    return b[0] === 0x0a;
-  } catch {
-    return true;
-  } finally {
-    if (fd !== undefined) try { fs.closeSync(fd); } catch { /* ignore */ }
-  }
-}
-function isCutTail(filePath, line) {
-  return line.startsWith(RECORD_START) && !endsWithNewline(filePath);
+function isCutTail(line, endsWithNewline) {
+  return line.startsWith(RECORD_START) && !endsWithNewline;
 }
 const TRUNCATED_TAIL_MESSAGE = 'Last record is incomplete: the write was cut off (for example by a crash or a full disk) or the end of the file was removed, so it cannot be verified';
 function truncatedTailResult(total, index) {
@@ -678,8 +666,9 @@ function verifyEvidenceLedger(filePath = EVIDENCE_FILE) {
 
   let lines;
   let bad;
+  let endsWithNewline;
   try {
-    ({ lines, bad } = readLedger(filePath));
+    ({ lines, bad, endsWithNewline } = readLedger(filePath));
   } catch (e) {
     return { valid: false, total: 0, verified: 0, broken_index: 0, error: e.message };
   }
@@ -693,7 +682,7 @@ function verifyEvidenceLedger(filePath = EVIDENCE_FILE) {
     try {
       rec = JSON.parse(lines[i]);
     } catch (e) {
-      if (i === lines.length - 1 && isCutTail(filePath, lines[i])) return truncatedTailResult(lines.length, i);
+      if (i === lines.length - 1 && isCutTail(lines[i], endsWithNewline)) return truncatedTailResult(lines.length, i);
       return { valid: false, total: lines.length, verified: i, broken_index: i, error: `Malformed JSON at line ${i + 1}: ${e.message}` };
     }
     if (rec === null || typeof rec !== 'object' || Array.isArray(rec)) {
