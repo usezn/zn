@@ -42,6 +42,9 @@ const BASELINE = arg('--baseline', null);
 const MAX_INCREASE = Number(arg('--max-increase', 0.2));
 
 const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'zn-hookmatrix-'));
+// The compile cache lives in ~/.zn/cache/compile of the account's own home, and only where ~/.zn already exists, as it does for every
+// installed zn-gate. On a CI runner (a throwaway account) it is created, so the measured hook runs with the cache as an installed one does.
+if (process.env.CI) { try { fs.mkdirSync(path.join(os.userInfo().homedir, '.zn'), { mode: 0o700 }); } catch (_) { /* exists or not writable */ } }
 const ENV = { ...process.env, ZN_HOME: HOME, HOME, USERPROFILE: HOME, ZN_STATS: 'off', ZN_KEYCHAIN_BACKEND: 'passphrase' };
 
 const { generateAll } = require(path.join(PKG, 'test', 'fixtures', 'fake_secrets'));

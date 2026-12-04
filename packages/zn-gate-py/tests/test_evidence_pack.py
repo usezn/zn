@@ -359,7 +359,7 @@ def test_readme_names_the_records_file_the_pack_writes(ledger, run):
 def test_read_error_says_the_pack_was_not_written_and_writes_nothing(ledger, run, monkeypatch):
     from zn_gate import evidence_pack as ep
 
-    def boom(file_path):
+    def boom(file_path, **_kw):
         raise ep.EvidenceLedgerError("Cannot read the evidence log: EIO")
 
     monkeypatch.setattr(ep, "ledger_snapshot", boom)
@@ -427,7 +427,7 @@ def test_pack_target_refuses_a_link_and_an_unreadable_folder(ledger, run, monkey
 def test_pack_stopped_before_the_folder_exists_says_not_written(ledger, run, monkeypatch):
     from zn_gate import evidence_pack as ep
 
-    def no_dir(path, exist_ok=False):
+    def no_dir(path, exist_ok=False, mode=0o777):
         raise OSError(13, "Permission denied")
 
     monkeypatch.setattr(ep.os, "makedirs", no_dir)

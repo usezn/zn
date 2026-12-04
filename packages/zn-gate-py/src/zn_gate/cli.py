@@ -26,7 +26,8 @@ from .shell_names import npx_name, zn_gate_name
 from .node_tools import node_available
 from .evidence import verify_evidence_ledger, get_evidence_stats, export_evidence_ledger, recovery_hint, EVIDENCE_FILE
 from .evidence_timesketch import manifest_text, sha256_file
-from .evidence_pack import PackReadError, pack_target_problem, validate_pack_options, write_evidence_pack
+from .evidence_pack import PackReadError, check_evidence_pack, pack_target_problem, validate_pack_options, write_evidence_pack
+from .win_path import normalize_win32_spelling
 
 
 # The cloud client loads urllib, http.client and ssl. These wrappers import it
@@ -74,6 +75,9 @@ _KEY_FILE_NAMES = {"id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "id_ecdsa_sk", 
 # Files of this size or larger are not scanned, and neither are .key files
 # with a NUL byte near the start (a Keynote document, not a key).
 _MAX_SCAN_BYTES = 2 * 1024 * 1024
+# The line pass of one file stops after this many seconds: a file of a million short lines would otherwise take
+# minutes. What was not read is reported as a finding (type "limit"), never skipped silently.
+_SCAN_FILE_SECONDS = 10.0
 _BINARY_SNIFF = 8192
 # A home MCP config this large (~/.claude.json grows with history) gets only the MCP credential check, not the other rules.
 _MAX_HOME_MCP_BYTES = 64 * 1024 * 1024
@@ -385,7 +389,13 @@ def _scan_file(file_path: Path, shown: Optional[str] = None, mcp_only: bool = Fa
                 break
         key_lines.update(range(i, last + 1))
         blocks.append(("secret:private_key", i, last, h.group(0)[:100], _TRUNCATED_KEY_REASON))
+    scan_deadline = time.monotonic() + _SCAN_FILE_SECONDS
+    stopped_at = 0
     for i, line in enumerate(lines, 1):
+        # Checked before the blank-line skip: blank lines must not be a way past the limit.
+        if i % 256 == 0 and time.monotonic() > scan_deadline:
+            stopped_at = i
+            break
         if not line.strip():
             continue
         # Snippets are printed to the terminal and, with --format github, to CI
@@ -413,6 +423,16 @@ def _scan_file(file_path: Path, shown: Optional[str] = None, mcp_only: bool = Fa
                 "content": snippet,
                 "next_step": _leak_next_step(shown, finding["rule"]),
             })
+    if stopped_at:
+        violations.append({
+            "file": shown,
+            "line": stopped_at,
+            "rule": "scan:time_limit",
+            "reason": "Not fully checked: reading this file took longer than %d seconds, so line %d and the lines after it were not checked"
+                      % (int(_SCAN_FILE_SECONDS), stopped_at),
+            "type": "limit",
+            "content": "",
+        })
     seen = {(v["line"], v["rule"]) for v in violations}
     for name, first, _last, header, reason in blocks:
         if (first, name) in seen:
@@ -543,8 +563,22 @@ def _prune_info(name: str, parent: str) -> Optional[Dict[str, Any]]:
     return {"silent": False, "reason": reason}
 
 
+def scan_target_text(text: str) -> Optional[str]:
+    """The path a scan argument names. On Windows an MSYS, Cygwin or WSL spelling (/c/x/.env, //c/x/.env) is mapped to the
+    drive form first, so the file is found and its content scanned. A device path that names no drive is refused (None)."""
+    if sys.platform != "win32":
+        return text
+    spelled, unresolved = normalize_win32_spelling(text)
+    return None if unresolved else spelled
+
+
 def cmd_scan(args: argparse.Namespace) -> int:
-    target_path = Path(args.path)
+    spelled_target = scan_target_text(args.path)
+    if spelled_target is None:
+        print(f"Error: {args.path} is a Windows device or volume path that does not name a drive, so zn cannot scan it. "
+              "Use the drive path (C:\\...) instead.", file=sys.stderr)
+        return 1
+    target_path = Path(spelled_target)
     if not target_path.exists():
         print(f"Error: target path not found: {target_path}. Check the spelling and the folder you run zn-gate from, then try again.", file=sys.stderr)
         return 1
@@ -633,8 +667,15 @@ def cmd_scan(args: argparse.Namespace) -> int:
         if reason:
             skipped.append({"file": shown, "reason": reason})
             continue
-        scanned += 1
-        all_violations.extend(_scan_file(fp, shown, str(fp) in mcp_only_files))
+        found = _scan_file(fp, shown, str(fp) in mcp_only_files)
+        # A file that hit the time limit was not fully read: it is listed as not fully scanned (exit 3 unless
+        # --allow-partial accepts it), never counted as a clean file or reported as a threat.
+        limits = [v for v in found if v.get("type") == "limit"]
+        all_violations.extend(v for v in found if v.get("type") != "limit")
+        if limits:
+            skipped.append({"file": shown, "reason": limits[0]["reason"]})
+        else:
+            scanned += 1
 
     allow_partial = bool(getattr(args, "allow_partial", False))
     unread_dirs = sum(1 for d in skipped_dirs if d.get("reason") == "cannot be read")
@@ -835,9 +876,35 @@ def _is_evidence_log(output: str, ledger: str) -> bool:
         return False
 
 
+def _run_evidence_pack_check(pack_dir: str) -> int:
+    """`evidence pack --check DIR`: re-check a finished pack (see check_evidence_pack). Exit 1 when it does not match."""
+    res = check_evidence_pack(pack_dir)
+    if not res["ok"]:
+        problems = "\n".join(f"  - {p}" for p in res["problems"])
+        print(f"zn-gate: the pack in {pack_dir} does NOT check out:\n{problems}", file=sys.stderr)
+        return 1
+    lines = [f"Pack files match manifest.json ({pack_dir})."]
+    if res["recomputed"] > 0:
+        lines.append(f"Record hashes recomputed from the pack: {res['recomputed']}.")
+    lines.extend(f"Note: {n}." for n in res["notes"])
+    lines.append(f"Records in the log when the pack was made: {'unknown' if res['log_records'] is None else res['log_records']}")
+    lines.append(f"Tip hash when the pack was made: {'(none)' if res['tip_record_hash'] is None else res['tip_record_hash']}")
+    lines.append(f"manifest.json sha256: {res['manifest_sha256']}")
+    lines.append('Compare the tip hash and the record count with "zn-gate evidence --verify" on the live log, and keep them (and the manifest sha256) somewhere else.')
+    lines.append("This check does not show that the log was not cut short or rewritten as a whole, or that the whole folder was not replaced.")
+    print("\n".join(lines))
+    return 0
+
+
 def _run_evidence_pack(args: argparse.Namespace) -> int:
     """`evidence pack --out DIR`: an evidence pack for auditors (see evidence_pack.py). Exit 2 for a
     refused request, 1 when the chain does not verify (the pack is still written) or the log cannot be read."""
+    check_dir = getattr(args, "check", None)
+    if check_dir:
+        if getattr(args, "out", None):
+            print("zn-gate: evidence pack --check DIR re-checks a finished pack and cannot be used with --out. Use one or the other.", file=sys.stderr)
+            return 2
+        return _run_evidence_pack_check(check_dir)
     options, problem = validate_pack_options(getattr(args, "since", None), getattr(args, "until", None), args.format)
     if problem is not None:
         print(problem, file=sys.stderr)
@@ -864,8 +931,12 @@ def _run_evidence_pack(args: argparse.Namespace) -> int:
         state = "was not written." if getattr(err, "pack_started", True) is False else "is incomplete: do not use it."
         print(f"zn-gate: the pack stopped. {_fs_error_text(err, out)}. {out} {state}", file=sys.stderr)
         return 1
-    print(f"Pack written to {out}: {res['records']} records in the period, {res['undated']} undated, "
-          f"chain {'VERIFIED' if res['valid'] else 'NOT VERIFIED'}.")
+    if res["valid"]:
+        tail = (f"chain intact ({res['total']} records in the log, tip {res.get('tip_record_hash') or 'none'}). "
+                "Intact means no record was changed or removed in the middle; it does not show the log was not cut short or rewritten as a whole.")
+    else:
+        tail = "chain NOT INTACT."
+    print(f"Pack written to {out}: {res['records']} records in the period, {res['undated']} undated, {tail}")
     if not res["valid"]:
         print(f"Tamper detected: {res['error']}\n{recovery_hint()}", file=sys.stderr)
         return 1
@@ -873,12 +944,19 @@ def _run_evidence_pack(args: argparse.Namespace) -> int:
 
 
 def cmd_evidence(args: argparse.Namespace) -> int:
+    if getattr(args, "check", None) and getattr(args, "pack_action", None) != "pack":
+        print("zn-gate: --check DIR works only with evidence pack: zn-gate evidence pack --check DIR.", file=sys.stderr)
+        return 2
     if getattr(args, "pack_action", None) == "pack":
         return _run_evidence_pack(args)
     if getattr(args, "verify", False):
         res = verify_evidence_ledger()
         if res.get("valid"):
-            print(f"\n{_lead(LOCK)}Cryptographic Evidence Ledger: ALL {res.get('total', 0)} RECORDS VERIFIED (IMMUTABLE)\n")
+            tip = res.get("tip_record_hash") or "(none: the log is empty)"
+            print(f"\n{_lead(LOCK)}Cryptographic Evidence Ledger: CHAIN INTACT, {res.get('total', 0)} records (no record was changed or removed in the middle)")
+            print(f"  Tip Hash : {tip}")
+            print("  Note     : This does not prove the log was not cut short or rewritten as a whole. "
+                  "Keep the record count and the tip hash somewhere else and compare them later.\n")
             return 0
         else:
             if res.get("truncated_tail"):
@@ -1214,7 +1292,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     # evidence command
     ev_parser = subparsers.add_parser("evidence", allow_abbrev=False, help="Audit cryptographic evidence ledger")
-    ev_parser.add_argument("--verify", action="store_true", help="Verify SHA-256 hash-chain integrity")
+    ev_parser.add_argument("--verify", action="store_true", help="Check the SHA-256 hash chain and print the tip hash (intact: no record changed or removed in the middle; not proof against truncation or a full rewrite)")
     ev_parser.add_argument("--export", action="store_true", help="Export audit records")
     ev_parser.add_argument("--format", type=str.lower, choices=["jsonl", "csv", "timesketch", "timesketch-csv", "ocsf"], default="jsonl",
                            help="Export format: jsonl (default), csv, timesketch (JSON Lines for Timesketch), timesketch-csv or ocsf (JSON Lines, OCSF Detection Finding)")
@@ -1226,6 +1304,7 @@ def build_parser() -> argparse.ArgumentParser:
     ev_parser.add_argument("pack_action", nargs="?", choices=["pack"],
                            help="pack: write an evidence pack for auditors into --out DIR (a new or empty folder)")
     ev_parser.add_argument("--out", help="With pack: the folder to write (must be new or empty)")
+    ev_parser.add_argument("--check", help="With pack: re-check a finished pack folder (files against manifest.json, record hashes where possible) and print its tip hash")
     ev_parser.add_argument("--since", help="With pack: first UTC day to include, YYYY-MM-DD (inclusive)")
     ev_parser.add_argument("--until", help="With pack: last UTC day to include, YYYY-MM-DD (inclusive)")
 

@@ -23,7 +23,13 @@ async function verdict(dir, args, tool = 'mcp__files__read_file') {
   return { v: /"deny"|"block"|"permissionDecision":"deny"/.test(out) ? 'deny' : 'allow', out };
 }
 
-test('MCP arguments naming the zn state folder, credentials or devices are refused', async (t) => {
+function asWindows(fn) {
+  const real = Object.getOwnPropertyDescriptor(process, 'platform');
+  Object.defineProperty(process, 'platform', { value: 'win32' });
+  return Promise.resolve().then(fn).finally(() => Object.defineProperty(process, 'platform', real));
+}
+
+test('MCP arguments naming the zn state folder or credentials are refused', async (t) => {
   const dir = tempDir(t, 'zn-mcppath-');
   const home = os.homedir();
   const denied = [
@@ -33,12 +39,18 @@ test('MCP arguments naming the zn state folder, credentials or devices are refus
     { target: path.join(home, '.aws', 'credentials') },
     { source: 'file://' + path.join(home, '.ssh', 'id_ed25519') },
     { items: [{ note: 'x', where: '~/.ssh/id_rsa' }] },
-    { path: '\\\\.\\PhysicalDrive0' },
-    { path: '\\\\?\\GLOBALROOT\\Device\\HarddiskVolume1\\x' },
-    { path: '\\\\?\\C:\\Users\\example\\.ssh\\id_rsa' },
   ];
   for (const a of denied) assert.equal((await verdict(dir, a)).v, 'deny', JSON.stringify(a));
 });
+
+test('on Windows, MCP arguments naming a device path with no drive are refused', (t) => asWindows(async () => {
+  const dir = tempDir(t, 'zn-mcppath-');
+  for (const a of [{ path: '\\\\.\\PhysicalDrive0' }, { path: '\\\\?\\GLOBALROOT\\Device\\HarddiskVolume1\\x' }]) {
+    const r = await verdict(dir, a);
+    assert.equal(r.v, 'deny', JSON.stringify(a));
+    assert.match(r.out, /device or volume path/);
+  }
+}));
 
 test('MCP arguments naming a private key file are refused, a certificate is not', async (t) => {
   const dir = tempDir(t, 'zn-mcppath-');
@@ -63,6 +75,80 @@ test('MCP arguments with project files and free text are allowed', async (t) => 
 
 test('the refusal tells the agent what to do', async (t) => {
   const dir = tempDir(t, 'zn-mcppath-');
-  assert.match((await verdict(dir, { path: '\\\\.\\PhysicalDrive0' })).out, /device path/);
   assert.match((await verdict(dir, { path: '~/.zn/vault.json' })).out, /zn/);
+});
+
+// The path check fails closed: when the scan cannot run to the end, the call is refused with a reason, never passed unchecked.
+const Module = require('module');
+const copilot = require('../lib/agents/copilot');
+const messages = require('../lib/messages');
+
+test('a path scan that cannot be loaded refuses the MCP call', async (t) => {
+  const dir = tempDir(t, 'zn-mcppath-');
+  const load = Module._load;
+  Module._load = function (request, parent, ...rest) {
+    if (request === '../agents/copilot' && parent && /[\\/]hooks[\\/]runner\.js$/.test(parent.filename || '')) throw new Error('load failure');
+    return load.call(this, request, parent, ...rest);
+  };
+  t.after(() => { Module._load = load; });
+  const r = await verdict(dir, { query: 'list the open issues' });
+  assert.equal(r.v, 'deny');
+  assert.match(r.out, /could not check the file names/);
+});
+
+test('a path scan that throws refuses the MCP call', async (t) => {
+  const dir = tempDir(t, 'zn-mcppath-');
+  const pathsOf = copilot.pathsOf;
+  copilot.pathsOf = (args, opts) => {
+    if (opts && opts.loose) throw new Error('scan failure');
+    return pathsOf(args, opts);
+  };
+  t.after(() => { copilot.pathsOf = pathsOf; });
+  const r = await verdict(dir, { path: 'README.md' });
+  assert.equal(r.v, 'deny');
+  assert.match(r.out, /could not check the file names/);
+});
+
+test('MCP arguments past the scan limits are refused with the reason', async (t) => {
+  const dir = tempDir(t, 'zn-mcppath-');
+  let deep = { note: 'leaf' };
+  for (let i = 0; i < 12; i++) deep = { child: deep };
+  const tooDeep = await verdict(dir, deep);
+  assert.equal(tooDeep.v, 'deny');
+  assert.match(tooDeep.out, /nested deeper than/);
+
+  const manyObjects = { items: Array.from({ length: 600 }, (_, i) => ({ title: 'row ' + i })) };
+  const objects = await verdict(dir, manyObjects);
+  assert.equal(objects.v, 'deny');
+  assert.match(objects.out, /could not read every file name/);
+
+  const manyValues = { values: Array.from({ length: messages.MCP_ARGS_MAX_VALUES + 1 }, (_, i) => 'v' + i) };
+  const values = await verdict(dir, manyValues);
+  assert.equal(values.v, 'deny');
+  assert.match(values.out, /values, more than zn reads/);
+});
+
+test('ordinary MCP arguments of mixed types are allowed', async (t) => {
+  const dir = tempDir(t, 'zn-mcppath-');
+  const args = {
+    query: 'select name from example_table limit 10',
+    options: { limit: 10, dryRun: false, ratio: 0.5, missing: null, tags: ['alpha', 'beta', 3, true, null] },
+    items: Array.from({ length: 50 }, (_, i) => ({ id: i, title: 'note ' + i, nested: { depth: { ok: [1, 2, { leaf: 'x' }] } } })),
+    path: 'docs/notes.md',
+  };
+  assert.equal((await verdict(dir, args)).v, 'allow');
+});
+
+test('a protected path after more objects than the scan reads is refused', async (t) => {
+  const dir = tempDir(t, 'zn-mcppath-');
+  const list = Array.from({ length: 600 }, (_, i) => ({ title: 'row ' + i }));
+  list.push({ where: '~/.ssh/id_rsa' });
+  assert.equal((await verdict(dir, { list })).v, 'deny');
+});
+
+test('spaces around a protected path under any key do not hide it', async (t) => {
+  const dir = tempDir(t, 'zn-mcppath-');
+  for (const a of [{ where: ' ~/.ssh/id_rsa' }, { where: '\t~/.zn/vault.json' }, { where: '~/.ssh/id_rsa ' }, { path: '  ~/.aws/credentials' }]) {
+    assert.equal((await verdict(dir, a)).v, 'deny', JSON.stringify(a));
+  }
 });
