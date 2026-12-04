@@ -554,16 +554,17 @@ function install(opts = {}) {
   cfg.assertEditable(file, 'install', id);
   assertProjectMcpWritable(opts);
   const data = readJson(file);
-  const report = { settings: file, backup: backup(file), warnings: [] };
+  const report = { settings: file, backup: null, warnings: [] };
   data.hooks = hooksOf(data, file);
   const notes = [];
-  const ours = ourHooks(commandFor(opts, notes));
+  const ours = ourHooks(commandFor(opts, notes)); // writes the launcher: the backup comes after it, so a failure here leaves no backup
   report.warnings.push(...notes);
   for (const [event, group] of Object.entries(ours)) {
     data.hooks[event] = stripOurs(data.hooks[event]);
     data.hooks[event].push(group);
   }
-  cfg.writeLinked(file, cfg.stringifyJson(data), 0o644, opts, report);
+  report.backup = backup(file);
+  try { cfg.writeLinked(file, cfg.stringifyJson(data), 0o644, opts, report); } catch (err) { cfg.dropBackup(report.backup); throw err; }
   if (opts.mcp !== false) installMcp(opts, report);
   if (!opts.command && (opts.scope || 'user') === 'project' && !znOnPath(opts)) {
     report.warnings.push('`zn` is not on your PATH, and this project install runs `zn hook claude-code`' +

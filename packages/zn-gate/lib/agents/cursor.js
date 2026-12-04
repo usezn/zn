@@ -224,7 +224,7 @@ function install(opts = {}) {
   cfg.assertProjectPath(file, opts, 'install', id);
   cfg.assertEditable(file, 'install', id);
   const data = cfg.readJson(file);
-  const report = { settings: file, backup: cfg.backup(file), warnings: [] };
+  const report = { settings: file, backup: null, warnings: [] };
   data.version = data.version || 1;
   data.hooks = cfg.hooksOf(data, file);
   // On Windows Cursor wraps hook commands in PowerShell, which cannot run a
@@ -235,7 +235,9 @@ function install(opts = {}) {
     data.hooks[event] = strip(data.hooks[event]);
     data.hooks[event].push(entries[event]);
   }
-  cfg.writeJson(file, data);
+  // The backup is taken after the launcher is written and removed again if the write fails: a failed install leaves no file behind.
+  report.backup = cfg.backup(file);
+  try { cfg.writeJson(file, data); } catch (err) { cfg.dropBackup(report.backup); throw err; }
   report.warnings.push('Cursor cannot rewrite the output of shell commands or file reads: zn blocks reads of secret files and redacts MCP output only (see docs/compat.md).');
   if (opts.mcp !== false) {
     // A project's .cursor/mcp.json is shared: the hint names zn on the PATH, never the paths of this machine.

@@ -494,9 +494,8 @@ function install(opts = {}) {
   const notes = [];
   const command = commandFor(opts, notes); // may refuse (a launcher path Antigravity cannot start): before anything is written
   const data = cfg.readJson(file);
-  const report = { settings: file, backup: cfg.backup(file), warnings: [] };
+  const report = { settings: file, backup: null, warnings: [] };
   report.warnings.push(...notes);
-  if (report.backup && (opts.scope || 'user') === 'project') report.warnings.push('The backup ' + report.backup + ' sits inside the project: do not commit it.');
   stripOurs(data);
   // Antigravity splits the hook command on spaces and ignores quotes, so on
   // Windows a quoted path such as C:/Program Files/... breaks the -Command form
@@ -506,7 +505,9 @@ function install(opts = {}) {
   let name = HOOK_NAME;
   while (data[name] !== undefined) name += '-zn';
   data[name] = { enabled: true, PreToolUse: [{ matcher: MATCHER, hooks: [{ type: 'command', command, timeout: HOOK_TIMEOUT_S }] }] };
-  cfg.writeJson(file, data);
+  report.backup = cfg.backup(file);
+  if (report.backup && (opts.scope || 'user') === 'project') report.warnings.push('The backup ' + report.backup + ' sits inside the project: do not commit it.');
+  try { cfg.writeJson(file, data); } catch (err) { cfg.dropBackup(report.backup); throw err; }
   report.warnings.push('zn checks tool calls before they run (PreToolUse): it blocks reads and writes of secret files and shell commands that handle secrets.');
   if ((opts.scope || 'user') === 'project' && !opts.command) report.warnings.push('The project hook runs `zn` from your PATH (zn hook antigravity): every teammate who opens this project in Antigravity needs zn-gate installed. Without it the hook answers a deny that says how to install it, so Antigravity blocks the call instead of running it unchecked. The command is written for this kind of machine (' + ((opts.platform || process.platform) === 'win32' ? 'Windows' : 'macOS and Linux') + '): a teammate on the other kind runs `zn hooks install antigravity --project` in their own copy of the project.');
   report.warnings.push('Antigravity hooks cannot rewrite or redact what a tool returns, so a value printed by a command or a file the agent is allowed to read reaches the model. Keep secrets in the vault.');

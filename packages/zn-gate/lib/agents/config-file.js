@@ -113,10 +113,38 @@ function assertWritable(file) {
     'Make it writable if you want zn to edit it, then run the command again.');
 }
 
+/**
+ * Refuses (plain error, exit 1) a config file whose folder zn cannot write to: the atomic write needs a new file there.
+ * Checked at the start of an install, before a backup, a launcher or a state file is written, so a failed install
+ * leaves nothing behind. A folder that does not exist yet is judged by the nearest folder above it that does.
+ */
+function assertDirWritable(file) {
+  let dir = path.dirname(realFile(file));
+  for (;;) {
+    let st = null;
+    try { st = fs.statSync(dir); } catch (_) { /* not there yet */ }
+    if (st) {
+      if (!st.isDirectory()) return; // the write will report it
+      try { fs.accessSync(dir, fs.constants.W_OK | fs.constants.X_OK); return; } catch (_) { /* below */ }
+      throw new Error(dir + ' is read-only, so zn did not change anything. Make it writable if you want zn to edit ' + file + ', then run the command again.');
+    }
+    const up = path.dirname(dir);
+    if (up === dir) return;
+    dir = up;
+  }
+}
+
+/** Removes a backup this run made when a later step fails; a file that existed before the run is never touched. */
+function dropBackup(backupFile) {
+  if (!backupFile) return;
+  try { fs.unlinkSync(backupFile); } catch (_) { /* none */ }
+}
+
 /** Both checks, for an install, which always writes: a link to nothing, then a read-only file. */
 function assertEditable(file, action, agentId) {
   assertNotDangling(file, action, agentId);
   assertWritable(file);
+  assertDirWritable(file);
 }
 
 function backup(file) {
@@ -226,4 +254,4 @@ function isOurs(command, agentId) {
   return script !== null && re.test(script);
 }
 
-module.exports = { assertNotDangling, assertWritable, assertEditable, readJson, parseJson, stringifyJson, formatJson, detectStyle, hooksOf, backup, writeJson, writeLinked, assertProjectPath, quoteArg, runnerPath, hookCommand, hookCommandWindows, isOurs };
+module.exports = { assertNotDangling, assertWritable, assertDirWritable, dropBackup, assertEditable, readJson, parseJson, stringifyJson, formatJson, detectStyle, hooksOf, backup, writeJson, writeLinked, assertProjectPath, quoteArg, runnerPath, hookCommand, hookCommandWindows, isOurs };

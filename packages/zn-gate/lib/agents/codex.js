@@ -392,14 +392,15 @@ function install(opts = {}) {
   cfg.assertProjectPath(file, opts, 'install', id);
   cfg.assertEditable(file, 'install', id);
   const data = cfg.readJson(file);
-  const report = { settings: file, backup: cfg.backup(file), warnings: [] };
+  const report = { settings: file, backup: null, warnings: [] };
   data.hooks = cfg.hooksOf(data, file);
-  const ours = hookGroups(handlerFor(opts));
+  const ours = hookGroups(handlerFor(opts)); // writes the launcher: the backup comes after it, so a failure here leaves no backup
   for (const [event, group] of Object.entries(ours)) {
     data.hooks[event] = strip(data.hooks[event]);
     data.hooks[event].push(group);
   }
-  cfg.writeJson(file, data);
+  report.backup = cfg.backup(file);
+  try { cfg.writeJson(file, data); } catch (err) { cfg.dropBackup(report.backup); throw err; }
   report.warnings.push('Codex runs new or changed hooks only after you trust them: open Codex and review them with /hooks.');
   if (opts.mcp !== false) {
     report.warnings.push('optional: to let Codex use the secrets kept in zn\'s vault, add the "secrets" MCP server by putting this in ' + path.join(codexHome(opts), 'config.toml') + ':\n' + mcpSnippet(opts));

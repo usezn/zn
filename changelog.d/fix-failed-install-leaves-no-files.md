@@ -1,0 +1,2 @@
+### Fixed
+- A failed `zn hooks install` now leaves no new file behind. With a read-only home folder, Claude Code, Codex, Cursor and Gemini no longer leave a `.bak-zn-*` backup, and with a read-only agent folder, Antigravity and ZCode no longer leave the launcher script or the ZCode state file. zn checks that the settings folder is writable before it writes anything, takes the backup only after the launcher is written, and removes the backup if the final write fails. Files that existed before the run are never removed. Exit codes are unchanged.
