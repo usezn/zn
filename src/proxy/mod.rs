@@ -28,7 +28,7 @@ const WS_HEALTH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3)
 const HEALTH_SLOT_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// Configuration for an MCP server
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct McpServerConfig {
     /// Command to execute (for stdio transport)
     pub command: Option<String>,
@@ -40,6 +40,63 @@ pub struct McpServerConfig {
     pub env: HashMap<String, String>,
     /// URL for WebSocket transport
     pub url: Option<String>,
+}
+
+/// True when an argument name suggests the value that follows is a credential.
+fn is_secret_arg_name(name: &str) -> bool {
+    let n = name.trim_start_matches('-').to_ascii_lowercase();
+    [
+        "token",
+        "secret",
+        "key",
+        "pass",
+        "auth",
+        "credential",
+        "bearer",
+    ]
+    .iter()
+    .any(|w| n.contains(w))
+}
+
+/// Command line arguments fit for a debug print: the value of `--name=value`
+/// and of `--name value` is hidden when the name looks like a credential, and
+/// any other argument goes through the log redaction.
+fn redact_args(args: &[String]) -> Vec<String> {
+    let mut out = Vec::with_capacity(args.len());
+    let mut hide_next = false;
+    for arg in args {
+        if hide_next {
+            hide_next = false;
+            out.push("<redacted>".to_string());
+            continue;
+        }
+        if let Some((name, _)) = arg.split_once('=') {
+            if is_secret_arg_name(name) {
+                out.push(format!("{name}=<redacted>"));
+                continue;
+            }
+        } else if arg.starts_with('-') && is_secret_arg_name(arg) {
+            hide_next = true;
+            out.push(arg.clone());
+            continue;
+        }
+        out.push(crate::scrubber::Scrubber::redact_for_log_line(arg));
+    }
+    out
+}
+
+impl std::fmt::Debug for McpServerConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut names: Vec<&String> = self.env.keys().collect();
+        names.sort();
+        let env: Vec<String> = names.iter().map(|k| format!("{k}=<redacted>")).collect();
+        f.debug_struct("McpServerConfig")
+            .field("command", &self.command)
+            .field("args", &redact_args(&self.args))
+            .field("env", &env)
+            .field("url", &self.url.as_deref().map(crate::webhooks::redact_url))
+            .finish()
+    }
 }
 
 /// Whitelist of allowed commands for MCP servers (security measure)
@@ -1316,5 +1373,35 @@ mod retry_and_discovery_tests {
     fn auto_discover_fails_when_no_home_directory_is_known() {
         let _home = HomeGuard::set(None);
         assert!(McpPool::auto_discover().is_err());
+    }
+}
+
+#[cfg(test)]
+mod redaction_tests {
+    use super::*;
+
+    #[test]
+    fn mcp_server_config_debug_hides_secrets_and_keeps_the_host() {
+        let mut env = HashMap::new();
+        env.insert("API_TOKEN".to_string(), "sk-test-FAKE000".to_string());
+        let config = McpServerConfig {
+            command: Some("node".to_string()),
+            args: vec![
+                "server.js".to_string(),
+                "--token=sk-test-FAKE000".to_string(),
+                "--api-key".to_string(),
+                "sk-test-FAKE000".to_string(),
+            ],
+            env,
+            url: Some("https://user:FAKEPASS@example.invalid/?token=FAKE".to_string()),
+        };
+        let text = format!("{config:?} {config:#?}");
+        assert!(!text.contains("sk-test-FAKE000"), "{text}");
+        assert!(
+            !text.contains("FAKEPASS") && !text.contains("token=FAKE"),
+            "{text}"
+        );
+        assert!(text.contains("example.invalid"));
+        assert!(text.contains("API_TOKEN") && text.contains("server.js"));
     }
 }

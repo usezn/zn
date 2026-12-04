@@ -216,6 +216,8 @@ pub fn mcp_file_unreadable(file: &str, reason: &str) -> String {
 
 /// A WebSocket MCP server did not answer.
 pub fn mcp_not_reached(server: &str, url: &str, attempts: u32, reason: &str) -> String {
+    // The url can carry credentials (userinfo, query token): show scheme and host only.
+    let url = crate::webhooks::redact_url(url);
     format!(
         "zn could not reach MCP server \"{server}\" at {url} after {attempts} attempts ({reason}). Check that the server is running and that the url in your MCP servers file is right."
     )
@@ -347,6 +349,19 @@ mod tests {
         assert!(!m.contains('['));
         assert!(mcp_file_unreadable("/h/m.json", "the file ends too early").contains("/h/m.json"));
         assert!(mcp_not_reached("a", "ws://192.0.2.1:1", 5, "refused").contains("ws://192.0.2.1:1"));
+    }
+
+    #[test]
+    fn mcp_not_reached_never_shows_url_credentials() {
+        let msg = mcp_not_reached(
+            "srv",
+            "https://user:FAKEPASS@example.invalid:8443/mcp?token=FAKE",
+            5,
+            "refused",
+        );
+        assert!(!msg.contains("FAKEPASS") && !msg.contains("FAKE)") && !msg.contains("token=FAKE"));
+        assert!(!msg.contains("user:"));
+        assert!(msg.contains("example.invalid:8443"));
         assert!(
             mcp_not_started("a", "node", "No such file or directory (os error 2)")
                 .contains("No such file or directory.")

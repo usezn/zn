@@ -113,7 +113,7 @@ fn jsonrpc_error_response(id: Option<serde_json::Value>, code: i32, message: &st
     .to_string()
 }
 
-#[derive(Parser, Debug)]
+#[derive(Parser)]
 #[command(name = "zn", version, about = "🛡️ zn - Zero Trust Layer for AI Agents")]
 struct Args {
     #[command(subcommand)]
@@ -152,6 +152,25 @@ struct Args {
     /// Database path for audit logs (also accepted after `start`)
     #[arg(long, global = true)]
     db_path: Option<String>,
+}
+
+impl std::fmt::Debug for Args {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Args")
+            .field("command", &self.command)
+            .field("start", &self.start)
+            .field("dashboard", &self.dashboard)
+            .field("port", &self.port)
+            .field("config", &self.config)
+            .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
+            .field("api_key_file", &self.api_key_file)
+            .field(
+                "allow_insecure_api_key_flag",
+                &self.allow_insecure_api_key_flag,
+            )
+            .field("db_path", &self.db_path)
+            .finish()
+    }
 }
 
 #[derive(clap::Subcommand, Debug)]
@@ -3401,6 +3420,21 @@ mod cli_form_tests {
         assert!(matches!(args.command, Some(Commands::Dashboard)));
         assert_eq!(args.port, Some(9191));
         assert_eq!(args.api_key.as_deref(), Some("k"));
+    }
+
+    #[test]
+    fn args_debug_never_prints_the_api_key() {
+        let args = Args::try_parse_from([
+            "zn",
+            "start",
+            "--api-key",
+            "sk-test-FAKE000",
+            "--allow-insecure-api-key-flag",
+        ])
+        .unwrap();
+        let text = format!("{args:?} {args:#?}");
+        assert!(!text.contains("sk-test-FAKE000"), "{text}");
+        assert!(text.contains("api_key") && text.contains("allow_insecure_api_key_flag"));
     }
 
     #[test]

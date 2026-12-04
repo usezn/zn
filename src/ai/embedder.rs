@@ -257,9 +257,9 @@ async fn download_file(
         .get(url)
         .send()
         .await
-        .map_err(|e| E::msg(format!("downloading {name} failed: {e}")))?
+        .map_err(|e| E::msg(format!("downloading {name} failed: {}", e.without_url())))?
         .error_for_status()
-        .map_err(|e| E::msg(format!("downloading {name} failed: {e}")))?;
+        .map_err(|e| E::msg(format!("downloading {name} failed: {}", e.without_url())))?;
     let mut tmp = tempfile::Builder::new()
         .prefix(".zn-model-download-")
         .tempfile_in(dir)?;
@@ -267,7 +267,7 @@ async fn download_file(
     while let Some(chunk) = resp
         .chunk()
         .await
-        .map_err(|e| E::msg(format!("downloading {name} failed: {e}")))?
+        .map_err(|e| E::msg(format!("downloading {name} failed: {}", e.without_url())))?
     {
         hasher.update(&chunk);
         tmp.write_all(&chunk)?;
@@ -296,6 +296,32 @@ pub fn expand_tilde(p: &str) -> PathBuf {
 fn normalize_l2(v: &Tensor) -> candle_core::Result<Tensor> {
     let lens = v.sqr()?.sum_keepdim(1)?.sqrt()?;
     v.broadcast_div(&lens)
+}
+
+#[cfg(test)]
+mod download_error_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn download_failure_does_not_carry_the_url_query_or_userinfo() {
+        let dir = tempfile::tempdir().unwrap();
+        let client = reqwest::Client::new();
+        let err = download_file(
+            &client,
+            "http://user:FAKEPASS@127.0.0.1:1/model.bin?token=FAKE",
+            dir.path(),
+            "model.bin",
+            "00",
+        )
+        .await
+        .expect_err("no server is listening");
+        let text = err.to_string();
+        assert!(
+            !text.contains("FAKEPASS") && !text.contains("token=FAKE"),
+            "{text}"
+        );
+        assert!(text.contains("model.bin"), "{text}");
+    }
 }
 
 #[cfg(test)]

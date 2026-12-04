@@ -156,20 +156,28 @@ pub struct ConfigSync;
 impl ConfigSync {
     /// Fetch configuration from a remote URL (placeholder for real SaaS sync)
     pub async fn fetch_remote_config(url: &str, api_key: &str) -> Result<ZnConfig> {
-        info!("Fetching remote security configuration from: {}", url);
+        // The url can carry a token (userinfo or query): log and report scheme and host only.
+        let shown = crate::webhooks::redact_url(url);
+        info!("Fetching remote security configuration from: {}", shown);
 
         let client = reqwest::Client::new();
         let response = client
             .get(url)
             .header("Authorization", format!("Bearer {}", api_key))
             .send()
-            .await?;
+            .await
+            .map_err(|e| anyhow!("Fetch from {shown} failed: {}", e.without_url()))?;
 
         if !response.status().is_success() {
             return Err(anyhow!("Fetch failed: HTTP {}", response.status()));
         }
 
-        let config: ZnConfig = response.json().await?;
+        let config: ZnConfig = response.json().await.map_err(|e| {
+            anyhow!(
+                "Reading the configuration from {shown} failed: {}",
+                e.without_url()
+            )
+        })?;
         Ok(config)
     }
 
@@ -186,6 +194,29 @@ impl ConfigSync {
         let cleaned = config.without_env_values();
         let json = serde_json::to_string_pretty(&PersistedConfig::new(&cleaned))?;
         ZnConfig::write_private_file(path, json.as_bytes())
+    }
+}
+
+#[cfg(test)]
+mod redaction_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn fetch_remote_config_errors_do_not_carry_url_secrets() {
+        // Nothing listens on port 1 of the loopback address.
+        let err = ConfigSync::fetch_remote_config(
+            "http://user:FAKEPASS@127.0.0.1:1/cfg?token=FAKE",
+            "sk-test-FAKE000",
+        )
+        .await
+        .expect_err("no server is listening");
+        let text = format!("{err} {err:?}");
+        assert!(
+            !text.contains("FAKEPASS") && !text.contains("token=FAKE"),
+            "{text}"
+        );
+        assert!(!text.contains("sk-test-FAKE000"), "{text}");
+        assert!(text.contains("127.0.0.1:1"), "{text}");
     }
 }
 
