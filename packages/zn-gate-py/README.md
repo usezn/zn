@@ -55,6 +55,22 @@ zn-gate scan .
 
 `pipx ensurepath` puts `~/.local/bin` on your PATH. Until you reopen the terminal, `zn-gate` is reported as "command not found". With uv: `uv tool install zn-gate` (run `uv tool update-shell` if the command is not found). To run it once without installing: `uvx zn-gate scan .`
 
+**On macOS or Windows**, install pipx first, then use the same `pipx install zn-gate` command. On macOS, with [Homebrew](https://brew.sh/):
+
+```bash
+brew install pipx
+pipx ensurepath        # then close and reopen your terminal
+```
+
+On Windows, with the `py` launcher:
+
+```powershell
+py -m pip install --user pipx
+py -m pipx ensurepath  # then close and reopen your terminal
+```
+
+In the new terminal, run `pipx install zn-gate`. If `zn-gate` is still "not recognized" on Windows, use `py -m zn_gate scan .` instead.
+
 The Python CLI does not install hooks. To protect Claude Code, Codex CLI, Cursor, OpenCode, Antigravity or ZCode desktop app (or the experimental Gemini CLI and Copilot CLI), run `npx -y zn-gate init` (Node 18 or later).
 
 Inside an environment you already use (your project's virtualenv, Poetry, uv), `pip install zn-gate` is enough. Python 3.10 or later (CI tests 3.10 to 3.14). Zero runtime dependencies.
