@@ -8,7 +8,7 @@ const { envFlag } = require('./env-flag');
 
 /**
  * zn deterministic rules engine - SINGLE SOURCE OF TRUTH.
- * RULES_VERSION: 2026-12-04.5
+ * RULES_VERSION: 2026-12-04.6
  */
 
 const RULES_VERSION = '2026-12-04.6';
