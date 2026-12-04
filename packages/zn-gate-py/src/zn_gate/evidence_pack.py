@@ -18,6 +18,7 @@ import stat
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
+from . import _winacl
 from .evidence import EvidenceLedgerError, _canonical_forms
 from .evidence_timesketch import (
     _json_js,
@@ -410,10 +411,19 @@ def _pack_line(fmt: str, chunk: bytes, rec: Optional[Dict[str, Any]], include_pr
     return chunk + _NEWLINE
 
 
+def _is_windows() -> bool:
+    return os.name == "nt"
+
+
 def _verify_private_folder(path: str, existed: bool) -> None:
     """Fails closed: the pack folder must belong to the current user and be closed to group and others.
-    Windows has no POSIX mode to read, so it is not refused over its mode there (the Node package sets and reads back an ACL)."""
-    if os.name == "nt":
+    Windows has no POSIX mode to read: there the folder gets an owner-only access list, which is read back and checked
+    (the same as the Node package does); if that cannot be done the pack is refused."""
+    if _is_windows():
+        try:
+            _winacl.ensure_private(path)
+        except OSError as e:
+            raise OSError(errno.EPERM, f"{path} is not private to your account and zn could not make it so ({e.strerror or e}). Use a new folder") from e
         return
     st = os.lstat(path)
     if not stat.S_ISDIR(st.st_mode):
