@@ -89,9 +89,17 @@ function hooksOf(data, file) {
 function backup(file) {
   if (!fs.existsSync(file)) return null;
   const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\..+/, '');
-  const dest = file + '.bak-zn-' + stamp;
-  fs.copyFileSync(file, dest);
-  return dest;
+  // A backup never replaces another one: the first keeps the plain name, later ones in the same second get -2, -3, ...
+  for (let n = 1; ; n++) {
+    const dest = file + '.bak-zn-' + stamp + (n === 1 ? '' : '-' + n);
+    try {
+      fs.copyFileSync(file, dest, fs.constants.COPYFILE_EXCL);
+      return dest;
+    } catch (e) {
+      if (e && e.code === 'EEXIST' && n < 1000) continue;
+      throw e;
+    }
+  }
 }
 
 /** Where the config really lives: an existing symlink is followed, so the link itself stays as it is. */

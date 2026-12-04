@@ -94,6 +94,31 @@ test('config-file: backup of a missing file is null; of an existing file is a co
   assert.equal(text(dest), '{"keep":true}');
 });
 
+test('config-file: two backups in the same second keep both copies', (t) => {
+  const h = fakeHome(t);
+  const file = path.join(h, 'settings.json');
+  write(file, '{"original":true}');
+  const first = cfg.backup(file);
+  write(file, '{"original":true,"with":"hooks","more":"content"}');
+  const second = cfg.backup(file);
+  const third = cfg.backup(file);
+  assert.equal(new Set([first, second, third]).size, 3);
+  assert.equal(text(first), '{"original":true}');
+  assert.equal(text(second), '{"original":true,"with":"hooks","more":"content"}');
+  assert.match(path.basename(first), /^settings\.json\.bak-zn-\d{8}T\d{6}$/);
+});
+
+test('config-file: backup does not fail when the first backup is read-only', (t) => {
+  const h = fakeHome(t);
+  const file = path.join(h, 'settings.json');
+  write(file, '{"a":1}');
+  const first = cfg.backup(file);
+  fs.chmodSync(first, 0o444);
+  const second = cfg.backup(file);
+  assert.notEqual(first, second);
+  assert.equal(text(first), '{"a":1}');
+});
+
 test('config-file: writeJson creates the folder and ends the file with a newline', (t) => {
   const h = fakeHome(t);
   const file = path.join(h, 'new', 'deep', 'config.json');
