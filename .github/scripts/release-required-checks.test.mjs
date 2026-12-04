@@ -109,3 +109,8 @@ test('verify accepts a rerun: one failed run of a required name does not hide a 
   assert.equal(errors.length, 1);
   assert.match(errors[0], /A tests \(completed\/failure\)/);
 });
+
+test('a job name with a quoted hash is read whole, and a real comment after it is dropped', () => {
+  const wf = 'name: x\non: push\njobs:\n  one:\n    name: deploy "x #y" # note\n    runs-on: ubuntu-latest\n';
+  assert.deepEqual(jobNames(wf), ['deploy "x #y"']);
+});

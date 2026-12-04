@@ -18,6 +18,7 @@
 import { readFileSync, readdirSync, existsSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
+import { stripHashComment } from './strip-hash-comment.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const DEFAULT_LIST = path.join(here, '..', 'release-required-checks.txt');
@@ -60,7 +61,7 @@ export function jobNames(workflowText) {
     if (name && job && job.name === null) {
       let v = name[1];
       if (/^(["']).*\1/.test(v)) v = v.slice(1, v.lastIndexOf(v[0]));
-      else v = v.replace(/\s+#.*$/, '');
+      else v = stripHashComment(v);
       job.name = v;
     }
   }
