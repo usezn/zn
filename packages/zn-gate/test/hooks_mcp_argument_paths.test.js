@@ -134,7 +134,7 @@ test('ordinary MCP arguments of mixed types are allowed', async (t) => {
     query: 'select name from example_table limit 10',
     options: { limit: 10, dryRun: false, ratio: 0.5, missing: null, tags: ['alpha', 'beta', 3, true, null] },
     items: Array.from({ length: 50 }, (_, i) => ({ id: i, title: 'note ' + i, nested: { depth: { ok: [1, 2, { leaf: 'x' }] } } })),
-    path: 'docs/notes.md',
+    path: 'notes/today.md',
   };
   assert.equal((await verdict(dir, args)).v, 'allow');
 });
