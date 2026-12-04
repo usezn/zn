@@ -1239,6 +1239,23 @@ function writeDenialOnce(p, opts) {
   return null;
 }
 
+/*
+ * A path named in the arguments of an MCP tool: refused when it leads to the zn state folder, a credential file or a private key
+ * file. On Windows the device and drive spellings are read as the drive path they name (\\?\C:\x is C:\x), and a device or volume
+ * path that names no drive is refused, as for the other checks; elsewhere they are ordinary text. The tool's name is not trusted,
+ * so a read and a write are judged the same. A .env file has its own check, and agent configuration is not judged here.
+ */
+function mcpPathDenial(p, opts = {}) {
+  if (typeof p !== 'string' || !p.trim()) return null;
+  const name = p.trim();
+  return bothReadings(name, opts, (o) => {
+    const c = classifyPath(name, o);
+    if (c && c.kind === 'unresolved') return UNRESOLVED_MESSAGE;
+    if (!c || (c.kind !== 'zn_state' && c.kind !== 'credential' && c.kind !== 'keyfile')) return null;
+    return readDenial(name, o);
+  });
+}
+
 /* ------------------- agent memory and instruction files ------------------- */
 
 /*
@@ -5355,6 +5372,7 @@ function egressLabel(part, start) {
 module.exports = {
   SKIPPED_PROGRAM_RE,
   POLICY_RULES_VERSION,
+  mcpPathDenial,
   resolvedOf,
   WRAPPER_NAMES: new Set(Object.keys(GIT_WRAPPERS)),
   skipWrapper,

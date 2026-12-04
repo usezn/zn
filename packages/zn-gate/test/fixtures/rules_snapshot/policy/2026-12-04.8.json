@@ -28,6 +28,7 @@
     "hasNetworkSignals",
     "instructionWriteNotice",
     "loaderEnvWriteDenial",
+    "mcpPathDenial",
     "readDenial",
     "resolvedOf",
     "scanFirstCommand",
@@ -38,7 +39,7 @@
     "writeDenial"
   ],
   "sha256": {
-    "lib/hooks/policy.js": "a4eb56dfa5bddfa15ae522b50228304ab95451930a98b986c1a312afb5cb4d19",
+    "lib/hooks/policy.js": "582b4daaade02ebf7a7f10caa543fee03afadb1318f1f6253b9b14cadec5890b",
     "lib/win-path.js": "5899804dd433687d715c6df7971f7d6022581f0b766a33149d0b8fa3c124215d",
     "lib/hooks/curl-files.js": "c1c87057eabf0f7cf1eccacf1822ec92e6242b328455b0756d269a168945a6c8",
     "lib/broker/files.js": "b4d7e8ef8c18a9b18f44ec0359a2faea5d86a6a4de5a7a03343781d10c088e3a",
@@ -46,7 +47,7 @@
     "lib/broker/dotenv.js": "e6ae0b84799952f72a342f697dc357b128b5d5e2a0b1a82d500515fdc6395ebf",
     "lib/shell-quote.js": "91cf4832cf68d4a367854f0c6e982c349afad2934e634f743d33aaf7c71c7471",
     "lib/destructive.js": "6d5ff54333662d590b7fde7e77be5f9734d819b6abb6364ab79dc35041dea3f2",
-    "lib/shell-vars.js": "5de68ade52b003ad4a9b697ca882ac28949ea24cb026efebbbeacab84fce1ea5",
+    "lib/shell-vars.js": "67e3b685a0510f09151563f978571017c1fde8f70292361c8124251052b41f47",
     "lib/loader-env.js": "56a379d9adce51ebc591ca56ca492a3b1f2563e44e5377441e5b3a1a5ab3bdc7"
   }
 }

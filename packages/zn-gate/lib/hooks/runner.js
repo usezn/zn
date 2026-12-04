@@ -1014,6 +1014,61 @@ function dotenvNamesIn(args, pathOpts) {
   return out;
 }
 
+/*
+ * How an MCP argument tree compares with the limits of the path scan, read without recursion: 'deep' when an object sits deeper
+ * than MAX_NEST_DEPTH (a list does not add a level, as in the path scan), 'large' past MCP_ARGS_MAX_VALUES values of any type,
+ * null when the scan can read it to the end. An object met again (shared, or a cycle) is read once.
+ */
+function mcpArgsOverLimit(args) {
+  const { MCP_ARGS_MAX_VALUES } = require('../messages');
+  const seen = new Set();
+  const stack = [[args, 0]];
+  let values = 1;
+  while (stack.length) {
+    const [v, depth] = stack.pop();
+    if (!v || typeof v !== 'object' || seen.has(v)) continue;
+    const list = Array.isArray(v);
+    if (!list && depth > MAX_NEST_DEPTH) return 'deep';
+    seen.add(v);
+    const kids = list ? v : Object.values(v);
+    values += kids.length;
+    if (values > MCP_ARGS_MAX_VALUES) return 'large';
+    for (const x of kids) stack.push([x, list ? depth : depth + 1]);
+  }
+  return null;
+}
+
+/*
+ * The paths an MCP call names: `named` is the strict read (file keys only), `loose` adds a value that starts like a path under any
+ * key. Fails closed: a tree past the limits, a loose read that stopped early, or any error (loading the scan included) gives a
+ * `deny` message, never an empty list, so a call is not passed unchecked.
+ */
+function mcpArgPaths(args) {
+  const messages = require('../messages');
+  try {
+    const over = mcpArgsOverLimit(args);
+    if (over === 'deep') return { deny: messages.UNREADABLE_MCP_ARGUMENTS };
+    if (over) return { deny: messages.MCP_ARGUMENTS_TOO_LARGE };
+    const { pathsOf } = require('../agents/copilot');
+    const named = pathsOf(args);
+    // Arguments zn cannot read to the end (nested deeper than it reads): a dotenv path, or the pieces of one that the tool joins
+    // (a folder, a name and an extension in separate values), may be hidden there. Refused whatever the text says.
+    if (named.bad) return { deny: messages.UNREADABLE_MCP_ARGUMENTS };
+    const loose = pathsOf(args, { loose: true });
+    if (loose.bad) return { deny: messages.UNREADABLE_MCP_ARGUMENTS };
+    const keyed = new Set(named.paths);
+    // A value under a file key is a name as it is. Under any other key it must look like a name: text with spaces that does not start
+    // like a path is a sentence that mentions one. Spaces around the value are not part of the name (the check reads it trimmed).
+    const looksLikeName = (v) => {
+      const t = v.trim();
+      return !/\s/.test(t) || /^(?:[~.]|[A-Za-z]:[\\/]|[\\/])/.test(t);
+    };
+    return { named, loose: loose.paths.filter((v) => keyed.has(v) || looksLikeName(v)) };
+  } catch (_) {
+    return { deny: messages.MCP_ARGUMENTS_UNCHECKED };
+  }
+}
+
 // The arguments of a call as an object, from the adapter or the agent's raw event (a JSON text is read as the object it holds).
 function argsObjectOf(ev) {
   const input = ev.input || {};
@@ -1229,14 +1284,18 @@ async function decidePre(ev, d, agentId, opts) {
     let args = mcpArgs;
     if (typeof args === 'string') { try { args = JSON.parse(args); } catch (_) { args = null; } }
     if (args && typeof args === 'object') {
-      const named = require('../agents/copilot').pathsOf(args);
-      if (named.bad) {
-        // Arguments zn cannot read to the end (nested deeper than it reads): a dotenv path, or the pieces of one that the tool joins
-        // (a folder, a name and an extension in separate values), may be hidden there. Refused whatever the text says.
-        return { decision: 'deny', message: require('../messages').UNREADABLE_MCP_ARGUMENTS };
-      }
+      const scan = mcpArgPaths(args);
+      if (scan.deny) return { decision: 'deny', message: scan.deny };
+      const named = scan.named;
       for (const p of named.paths) {
         const deny = policy.loaderEnvWriteDenial(p, writtenTextsOf(ev, p, ev.cwd, pathOpts), pathOpts);
+        if (deny) return { decision: 'deny', message: deny };
+      }
+      // Any path the arguments name (under a file key, or a value that starts like a path under any key): the zn state folder, credential
+      // files, private keys and Windows device paths are refused, whatever the tool is called.
+      for (const p of scan.loose) {
+        let deny;
+        try { deny = policy.mcpPathDenial(p, pathOpts); } catch (_) { deny = require('../messages').MCP_ARGUMENTS_UNCHECKED; }
         if (deny) return { decision: 'deny', message: deny };
       }
       // A copy, move, rename or unknown tool that names a watched dotenv file under any key leaves a file zn cannot see: refused.
