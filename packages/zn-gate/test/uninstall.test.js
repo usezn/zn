@@ -463,3 +463,33 @@ test('uninstall: a run or vault folder that is a link is removed as a link and n
   for (const l of ['run', 'vault']) assert.throws(() => fs.lstatSync(path.join(znHome, l)), { code: 'ENOENT' });
   assert.match(c.out(), /only the link is deleted/);
 });
+
+test('uninstall: a vault that is a link says only the link was removed, names the target and leaves its files', async (t) => {
+  for (const kind of ['folder', 'file']) {
+    const m = machine(t);
+    const znHome = path.join(m.home, '.zn');
+    fs.mkdirSync(znHome, { recursive: true });
+    const victim = path.join(m.home, 'victim-' + kind);
+    let keep;
+    if (kind === 'folder') {
+      fs.mkdirSync(victim, { recursive: true });
+      keep = path.join(victim, 'secrets.age');
+      fs.writeFileSync(keep, 'keep');
+      fs.symlinkSync(victim, path.join(znHome, 'vault'), 'junction');
+    } else {
+      fs.writeFileSync(victim, 'keep');
+      keep = victim;
+      fs.symlinkSync(victim, path.join(znHome, 'vault'), 'file');
+    }
+    const c = io(m, { confirm: async () => true });
+    assert.equal(await dispatch('uninstall', [], c.o), 0, c.err());
+    const text = c.out();
+    assert.doesNotMatch(text, /Vault deleted\./);
+    assert.match(text, /Only the link .* was removed/);
+    assert.ok(text.includes(victim), 'the target is named');
+    assert.match(text, /files there were not touched/);
+    assert.match(text, kind === 'folder' ? /link to another folder/ : /link to a file/);
+    assert.equal(fs.readFileSync(keep, 'utf8'), 'keep');
+    assert.throws(() => fs.lstatSync(path.join(znHome, 'vault')), { code: 'ENOENT' });
+  }
+});

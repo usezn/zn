@@ -210,7 +210,9 @@ async function removeVault(p, io) {
     out(io, 'The vault files are gone, but ' + problem.charAt(0).toLowerCase() + problem.slice(1));
     return 'failed';
   }
-  out(io, 'Vault deleted.');
+  const notes = purge.linkNotes(r);
+  out(io, notes.length ? 'The vault was unlinked from zn, but its files are still where the link points.' : 'Vault deleted.');
+  for (const l of notes) out(io, l);
   const note = purge.keyNote(r);
   if (note) out(io, note);
   return true;

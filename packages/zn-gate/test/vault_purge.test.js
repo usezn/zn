@@ -241,6 +241,47 @@ test('a vault folder that is a link is deleted as a link; the folder it points t
   assert.ok(!fs.existsSync(path.join(s.znHome, 'audit.jsonl')), 'the real files next to the link are still deleted');
 });
 
+test('purge: a vault folder that is a link to a folder says only the link was removed, names the target and leaves its files', async (t) => {
+  const s = setup(t);
+  s.fill();
+  fs.rmSync(path.join(s.znHome, 'vault'), { recursive: true });
+  const target = victimFolder(s);
+  const link = path.join(s.znHome, 'vault');
+  fs.symlinkSync(target, link, 'junction');
+  const before = tree(target);
+  const entry = purge.targets({}).files.find((f) => f.path === link);
+  assert.match(entry.kind, /^link to another folder/);
+  const said = [];
+  assert.equal(await purge.purgeVault({ yes: true }, person({ stdin: { isTTY: false }, out: (l) => said.push(l) })), 0);
+  const text = said.join('\n');
+  assert.ok(text.includes('Only the link ' + link + ' was removed'));
+  assert.ok(text.includes(target), 'the target path is named');
+  assert.match(text, /files there were not touched/);
+  assert.ok(gone(link));
+  assert.deepEqual(tree(target), before, 'the files at the target are still there');
+});
+
+test('purge: a link to a file is listed as a link to a file, and the file it points to survives', async (t) => {
+  const s = setup(t);
+  s.fill();
+  const real = path.join(path.dirname(s.znHome), 'real-audit.txt');
+  fs.writeFileSync(real, 'keep me');
+  fs.rmSync(path.join(s.znHome, 'audit.jsonl'), { force: true });
+  const link = path.join(s.znHome, 'audit.jsonl');
+  fs.symlinkSync(real, link, 'file');
+  const entry = purge.targets({}).files.find((f) => f.path === link);
+  assert.match(entry.kind, /^link to a file/);
+  assert.doesNotMatch(entry.kind, /folder/);
+  const said = [];
+  assert.equal(await purge.purgeVault({ yes: true }, person({ stdin: { isTTY: false }, out: (l) => said.push(l) })), 0);
+  const text = said.join('\n');
+  assert.match(text, /link to a file/);
+  assert.ok(text.includes('Only the link ' + link + ' was removed'));
+  assert.ok(text.includes(real), 'the target path is named');
+  assert.ok(gone(link));
+  assert.equal(fs.readFileSync(real, 'utf8'), 'keep me');
+});
+
 test('the run folder is read one level deep: a subfolder in it is not walked', async (t) => {
   const s = setup(t);
   s.fill();

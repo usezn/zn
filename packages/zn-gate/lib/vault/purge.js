@@ -56,7 +56,29 @@ function walk(dir, acc, dirs) {
   return acc;
 }
 
-const LINK_KIND = 'link to another folder (only the link is deleted, never what it points to)';
+const LINK_NOTE = '(only the link is deleted, never what it points to)';
+
+/** What a link points to, for the list a person reads before deleting: a folder, a file, or nothing (broken). */
+function linkKind(f) {
+  let what = 'link to something that no longer exists';
+  try {
+    const st = fs.statSync(f);
+    if (st.isDirectory()) what = 'link to another folder';
+    else if (st.isFile()) what = 'link to a file';
+    else what = 'link to something else';
+  } catch (err) { /* broken link */ }
+  return what + ' ' + LINK_NOTE;
+}
+
+/** Where a link points, as an absolute path, or null when it cannot be read. */
+function linkTarget(f) {
+  try { return path.resolve(path.dirname(f), fs.readlinkSync(f)); } catch (err) { return null; }
+}
+
+/** A list entry for a symbolic link: the link itself, its kind and where it points. */
+function linkEntry(f) {
+  return { path: f, kind: linkKind(f), link: true, target: linkTarget(f) };
+}
 
 /** The native backend that holds a zn entry on this computer when keychain.json cannot say; else null. */
 function probeNative() {
@@ -82,7 +104,7 @@ function targets(opts) {
   const files = reset.vaultFiles(opts)
     .filter((f) => !vaultLink || path.dirname(f.src) !== p.vaultDir)
     .map((f) => ({ path: f.src, kind: kindOf(f.rel) }));
-  if (vaultLink) files.push({ path: p.vaultDir, kind: vaultSt.isSymbolicLink() ? LINK_KIND : 'file in place of the vault folder' });
+  if (vaultLink) files.push(vaultSt.isSymbolicLink() ? linkEntry(p.vaultDir) : { path: p.vaultDir, kind: 'file in place of the vault folder' });
   // A link in place of one of the vault's own files (or of the audit log) is deleted as a link too.
   if (vaultSt && vaultSt.isDirectory()) {
     let names = [];
@@ -91,11 +113,11 @@ function targets(opts) {
       if (!(Object.prototype.hasOwnProperty.call(KIND, n) || /^[0-9a-f]{32}\.age$/.test(n))) continue;
       const f = path.join(p.vaultDir, n);
       const st = lstatOf(f);
-      if (st && st.isSymbolicLink()) files.push({ path: f, kind: LINK_KIND });
+      if (st && st.isSymbolicLink()) files.push(linkEntry(f));
     }
   }
   const auditSt = lstatOf(p.auditFile);
-  if (auditSt && auditSt.isSymbolicLink()) files.push({ path: p.auditFile, kind: LINK_KIND });
+  if (auditSt && auditSt.isSymbolicLink()) files.push(linkEntry(p.auditFile));
   const dirs = [];
   let names = [];
   try { names = fs.readdirSync(p.home); } catch (err) { /* no zn folder */ }
@@ -110,7 +132,7 @@ function targets(opts) {
   // The run folder holds a few plain files (the session key and the daemon's socket or pipe name): its first level only.
   const runSt = lstatOf(p.runDir);
   if (runSt && !runSt.isDirectory()) {
-    files.push({ path: p.runDir, kind: runSt.isSymbolicLink() ? LINK_KIND : 'file' });
+    files.push(runSt.isSymbolicLink() ? linkEntry(p.runDir) : { path: p.runDir, kind: 'file' });
   } else if (runSt) {
     let runNames = [];
     try { runNames = fs.readdirSync(p.runDir).sort(); } catch (err) { /* unreadable: the second look reports it */ }
@@ -167,6 +189,7 @@ async function removeAll(opts) {
   const t = targets(opts);
   const removed = [];
   const left = [];
+  const linkOf = new Map(t.files.filter((f) => f.link).map((f) => [f.path, f.target]));
   const home = store.paths(opts).home;
   for (const f of t.files) (unlinkGone(f.path, home) ? removed : left).push(f.path);
   let key = 'none';
@@ -183,7 +206,15 @@ async function removeAll(opts) {
   // Look again: what is still on disk counts, whatever each call said.
   for (const f of targets(opts).files) if (!left.includes(f.path)) left.push(f.path);
   for (const d of t.dirs) if (fs.existsSync(d) && !left.includes(d)) left.push(d);
-  return { removed: removed.filter((f) => !left.includes(f)), left, key, backend: t.backend, probe: t.probe };
+  const kept = removed.filter((f) => !left.includes(f));
+  const links = kept.filter((f) => linkOf.has(f)).map((f) => ({ path: f, target: linkOf.get(f) }));
+  return { removed: kept, links, left, key, backend: t.backend, probe: t.probe };
+}
+
+/** One sentence per removed link: only the link went; the files at its target were not touched. */
+function linkNotes(r) {
+  return ((r && r.links) || []).map((l) => 'Only the link ' + l.path + ' was removed' +
+    (l.target ? ' (it pointed to ' + l.target + ')' : '') + '. The files there were not touched and are still on this computer; delete them by hand if you want them gone.');
 }
 
 /** The sentence for a key that is not confirmed gone, or null. */
@@ -249,6 +280,7 @@ async function purgeVault(opts, io) {
   }
   try { reset.clearUnlockFailures(o); } catch (err) { /* none */ }
   out('Purged: ' + r.removed.length + ' files deleted, and a new check found none left. Run `' + zn('unlock') + '` to create a new vault.');
+  for (const l of linkNotes(r)) out(l);
   const note = keyNote(r);
   if (note) out(note);
   return 0;
@@ -278,4 +310,4 @@ function describe(t, opts) {
   return lines;
 }
 
-module.exports = { purgeVault, targets, removeAll, keyProblem, keyNote, describe, PHRASE, _unlinkGone: unlinkGone };
+module.exports = { purgeVault, targets, removeAll, linkNotes, keyProblem, keyNote, describe, PHRASE, _unlinkGone: unlinkGone };
