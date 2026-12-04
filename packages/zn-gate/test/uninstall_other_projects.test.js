@@ -148,3 +148,86 @@ test('the closing text warns about installs made before projects were recorded, 
   assert.ok(text.includes('zn hooks uninstall <agent> --project'), text);
   assert.ok(text.includes('.claude/settings.json'), text);
 });
+
+const posixUser = () => process.platform !== 'win32' && !(process.getuid && process.getuid() === 0);
+
+test('a recorded project whose hooks file cannot be read is kept, named, and makes uninstall exit 1', async (t) => {
+  if (!posixUser()) return t.skip('needs POSIX permissions and a non-root user');
+  const m = machine(t);
+  const bad = tempDir(t, 'zn-uop-bad-');
+  const ok = tempDir(t, 'zn-uop-ok-');
+  for (const d of [m.cwd, bad, ok]) await hooksIn(m, d, 'install');
+  const before = fs.readFileSync(settingsOf(bad), 'utf8');
+  fs.chmodSync(settingsOf(bad), 0o000);
+  try {
+    const c = io(m);
+    assert.equal(await dispatch('uninstall', [], c.o), 1, c.out());
+    assert.ok(c.out().includes('could not clean: ' + bad), c.out());
+    assert.ok(c.out().includes('cannot be read'), c.out());
+    assert.equal(fs.readFileSync(settingsOf(ok), 'utf8').includes('hook claude-code'), false, 'the readable project is cleaned');
+    assert.ok(registry.list(ropts(m)).some((e) => e.dir === bad), 'the project that could not be inspected stays recorded');
+  } finally {
+    fs.chmodSync(settingsOf(bad), 0o600);
+  }
+  assert.equal(fs.readFileSync(settingsOf(bad), 'utf8'), before, 'nothing was changed in that project');
+});
+
+test('a recorded project with a damaged hooks file is kept, named, and exits 1', async (t) => {
+  const m = machine(t);
+  const bad = tempDir(t, 'zn-uop-damaged-');
+  await hooksIn(m, m.cwd, 'install');
+  await hooksIn(m, bad, 'install');
+  fs.writeFileSync(settingsOf(bad), '{ this is not json');
+  const c = io(m);
+  assert.equal(await dispatch('uninstall', [], c.o), 1, c.out());
+  assert.ok(c.out().includes('could not clean: ' + bad), c.out());
+  assert.ok(c.out().includes('not valid JSON'), c.out());
+  assert.ok(registry.list(ropts(m)).some((e) => e.dir === bad), 'still recorded');
+  assert.equal(fs.readFileSync(settingsOf(bad), 'utf8'), '{ this is not json');
+});
+
+test('a recorded project whose folder cannot be checked is kept, not reported as gone', async (t) => {
+  if (!posixUser()) return t.skip('needs POSIX permissions and a non-root user');
+  const m = machine(t);
+  const parent = tempDir(t, 'zn-uop-parent-');
+  const proj = path.join(parent, 'proj');
+  fs.mkdirSync(proj);
+  await hooksIn(m, m.cwd, 'install');
+  await hooksIn(m, proj, 'install');
+  fs.chmodSync(parent, 0o000);
+  try {
+    const c = io(m);
+    assert.equal(await dispatch('uninstall', [], c.o), 1, c.out());
+    assert.ok(c.out().includes('could not clean: ' + proj), c.out());
+    assert.equal(c.out().includes('does not exist any more'), false, c.out());
+    assert.ok(c.out().includes('EACCES'), c.out());
+    assert.ok(registry.list(ropts(m)).some((e) => e.dir === proj), 'still recorded');
+  } finally {
+    fs.chmodSync(parent, 0o700);
+  }
+  assert.ok(fs.readFileSync(settingsOf(proj), 'utf8').includes('hook claude-code'), 'its hooks are untouched');
+});
+
+test('a recorded project that holds no zn hooks any more (confirmed) is forgotten and uninstall exits 0', async (t) => {
+  const m = machine(t);
+  const clean = tempDir(t, 'zn-uop-clean-');
+  await hooksIn(m, m.cwd, 'install');
+  await hooksIn(m, clean, 'install');
+  fs.rmSync(settingsOf(clean));
+  const c = io(m);
+  assert.equal(await dispatch('uninstall', [], c.o), 0, c.out());
+  assert.equal(registry.list(ropts(m)).some((e) => e.dir === clean), false, 'forgotten');
+});
+
+test('hooks install --project still succeeds when the project list cannot be written, and says how to undo it by hand', async (t) => {
+  const m = machine(t);
+  // ZN_HOME is a plain file, so the list's folder cannot be created.
+  const blocker = path.join(m.home, 'not-a-folder');
+  fs.writeFileSync(blocker, 'x');
+  m.env.ZN_HOME = blocker;
+  const c = io(m);
+  assert.equal(await dispatch('hooks', ['install', 'claude-code', '--project', '--no-mcp'], c.o), 0, c.out());
+  assert.ok(fs.readFileSync(settingsOf(m.cwd), 'utf8').includes('hook claude-code'), 'the hooks are installed');
+  assert.ok(c.out().includes('could not record this project'), c.out());
+  assert.ok(/hooks uninstall claude-code --project/.test(c.out()), c.out());
+});

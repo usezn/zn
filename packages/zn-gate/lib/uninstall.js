@@ -26,37 +26,63 @@ const PLUGIN_ID = 'zn-gate@usezn';
 
 function out(io, line) { io.stdout.write(line + '\n'); }
 
-/* Where zn's hooks sit in one agent's project folder, or null. Reuses the detection of zn-gate check. */
-function projectHooks(spec, cwd, userFile) {
+/* What is in one agent's project hooks file: { state: 'ours', file } (zn's hooks are there), { state: 'none' } (zn
+   knows there are none: no file, or a file without zn's hooks) or { state: 'unknown', why } (the file is there but
+   zn cannot tell: it cannot be read, is not a plain file, or is not valid JSON). Reuses the detection of zn-gate check. */
+function inspectProjectHooks(spec, cwd, userFile) {
   const chk = require('./check')._internal;
   const file = spec.project(cwd);
-  if (path.resolve(file) === path.resolve(userFile)) return null;
+  if (path.resolve(file) === path.resolve(userFile)) return { state: 'none' };
   let text = '';
-  try { if (fs.lstatSync(file).isFile()) text = fs.readFileSync(file, 'utf8'); } catch (_) { return null; }
-  if (spec.id === 'opencode') return require('./agents/opencode').isOurs(file) ? file : null;
+  try {
+    if (!fs.lstatSync(file).isFile()) return { state: 'unknown', why: file + ' is not a plain file' };
+    text = fs.readFileSync(file, 'utf8');
+  } catch (err) {
+    if (err && (err.code === 'ENOENT' || err.code === 'ENOTDIR')) return { state: 'none' };
+    return { state: 'unknown', why: file + ' cannot be read (' + ((err && err.code) || 'error') + ')' };
+  }
+  if (spec.id === 'opencode') return require('./agents/opencode').isOurs(file) ? { state: 'ours', file } : { state: 'none' };
+  if (!text.trim()) return { state: 'none' };
   let tree = null;
-  try { tree = JSON.parse(text.replace(/^\uFEFF/, '')); } catch (_) { return null; }
-  return chk.hookEntries(tree, spec.id).some((e) => chk.parseCommand(e.command, spec.id)) ? file : null;
+  try { tree = JSON.parse(text.replace(/^\uFEFF/, '')); } catch (_) { return { state: 'unknown', why: file + ' is not valid JSON' }; }
+  return chk.hookEntries(tree, spec.id).some((e) => chk.parseCommand(e.command, spec.id)) ? { state: 'ours', file } : { state: 'none' };
+}
+
+/* Where zn's hooks sit in one agent's project folder, or null. */
+function projectHooks(spec, cwd, userFile) {
+  const r = inspectProjectHooks(spec, cwd, userFile);
+  return r.state === 'ours' ? r.file : null;
 }
 
 /* The projects recorded by `zn hooks install --project`, other than the current folder: those that still hold zn's
-   hooks (to clean), those whose folder is gone (reported), and the entries with nothing left to do (forgotten). */
+   hooks (to clean), those whose folder is gone (reported), those that cannot be inspected (reported, kept in the list,
+   and they make uninstall exit 1), and the entries with nothing left to do (forgotten). Only a confirmed absence is
+   ever forgotten: a folder or file that zn cannot look at (no permission, damaged file) may still hold zn's hooks. */
 function recordedProjects(opts) {
   const { getAdapter } = require('./agents');
   const zc = require('./check');
   const registry = require('./project-registry');
   const here = path.resolve(opts.cwd);
-  const found = { others: [], unreachable: [], forget: [] };
+  const found = { others: [], unreachable: [], unchecked: [], forget: [] };
   for (const e of registry.list({ home: opts.home, env: opts.env })) {
     const spec = zc.AGENTS.find((a) => a.id === e.agent);
     if (!spec) { found.forget.push(e); continue; }
     if (path.resolve(e.dir) === here) continue; // the current folder is handled with the user's hooks
     let isDir = false;
-    try { isDir = fs.statSync(e.dir).isDirectory(); } catch (_) { isDir = false; }
+    try { isDir = fs.statSync(e.dir).isDirectory(); } catch (err) {
+      // Only "not there" means gone. EACCES on a parent folder and the like say nothing about the folder itself.
+      if (!err || (err.code !== 'ENOENT' && err.code !== 'ENOTDIR')) {
+        found.unchecked.push({ ...e, name: spec.name, why: 'the folder cannot be checked (' + ((err && err.code) || 'error') + ')' });
+        continue;
+      }
+    }
     if (!isDir) { found.unreachable.push({ ...e, name: spec.name, why: 'the folder does not exist any more' }); continue; }
-    let file = null;
-    try { file = projectHooks(spec, e.dir, spec.file(getAdapter(e.agent), { home: opts.home, env: opts.env })); } catch (_) { file = null; }
-    if (file) found.others.push({ ...e, name: spec.name, file });
+    let r;
+    try { r = inspectProjectHooks(spec, e.dir, spec.file(getAdapter(e.agent), { home: opts.home, env: opts.env })); } catch (err) {
+      r = { state: 'unknown', why: 'zn could not look for its hooks there (' + ((err && err.message) || 'error') + ')' };
+    }
+    if (r.state === 'ours') found.others.push({ ...e, name: spec.name, file: r.file });
+    else if (r.state === 'unknown') found.unchecked.push({ ...e, name: spec.name, why: r.why });
     else found.forget.push(e);
   }
   return found;
@@ -146,6 +172,7 @@ async function plan(opts = {}) {
     agents,
     otherProjects: recorded.others,
     unreachable: recorded.unreachable,
+    unchecked: recorded.unchecked,
     forget: recorded.forget,
     wrapped: wrappedConfigs(opts.envList),
     shadowed: shadowedFiles(cwd),
@@ -156,7 +183,7 @@ async function plan(opts = {}) {
 }
 
 function isEmpty(p) {
-  return !p.agents.length && !(p.otherProjects || []).length && !(p.unreachable || []).length && !p.wrapped.length && !p.launchers.length && !p.vault.exists && !p.shadowed.length;
+  return !p.agents.length && !(p.otherProjects || []).length && !(p.unreachable || []).length && !(p.unchecked || []).length && !p.wrapped.length && !p.launchers.length && !p.vault.exists && !p.shadowed.length;
 }
 
 function printPlan(p, io) {
@@ -195,9 +222,9 @@ function printPlan(p, io) {
         : w.file + (w.unsafe ? ' cannot be restored safely (' + w.unsafe + '), so it is left as it is' : ' has no saved copy, so it is left as it is') + ': remove the "zn-gate shield" wrapping by hand'));
     }
   }
-  if ((p.unreachable || []).length) {
+  if ((p.unreachable || []).length || (p.unchecked || []).length) {
     out(io, 'Cannot be cleaned (do this yourself if the folder still has zn hooks):');
-    for (const u of p.unreachable || []) out(io, '  - could not clean: ' + u.dir + ' (' + u.name + '): ' + u.why + '. ' + manualProject(u.agent));
+    for (const u of [...(p.unreachable || []), ...(p.unchecked || [])]) out(io, '  - could not clean: ' + u.dir + ' (' + u.name + '): ' + u.why + '. ' + manualProject(u.agent));
   }
   if (p.vault.exists) {
     out(io, 'Asked separately at the end (default no):');
@@ -296,7 +323,10 @@ async function run(args, io) {
     const registry = require('./project-registry');
     for (const e of list) registry.remove(e.dir, e.agent, { home: io.home, env: io.env });
   };
-  const uncleaned = p.unreachable.slice();
+  // A project zn could not inspect may still hold its hooks: it stays recorded and uninstall exits 1.
+  const unchecked = p.unchecked || [];
+  const uncleaned = p.unreachable.concat(unchecked);
+  failed += unchecked.length;
   if (p.agents.length || (p.otherProjects || []).length || p.wrapped.length || p.launchers.length) {
     if (!(await ask('Remove what is listed above?'))) { out(io, 'Nothing was changed.'); return 1; }
     // Wrapped MCP first: putting a saved copy back must not undo the hook removal that follows.
@@ -419,7 +449,10 @@ async function run(args, io) {
     if (await ask('Delete the vault too? Every secret in it is lost for good.')) { if ((await removeVault(p, io)) === 'failed') failed++; }
     else out(io, 'The vault was kept.');
   }
-  // Entries with nothing left to clean (hooks already gone, folder gone, unknown agent) are dropped from zn's list of projects.
+  // Entries with nothing left to clean are dropped from zn's list of projects without a question of their own: hooks
+  // confirmed gone, a folder confirmed gone (ENOENT/ENOTDIR only), an agent zn does not know. That is bookkeeping, it
+  // removes nothing from any project, and a person who answered no above has already returned. A project zn could not
+  // inspect is never in these lists: it stays recorded.
   forgetProjects(p.forget);
   forgetProjects(p.unreachable);
   out(io, '');
