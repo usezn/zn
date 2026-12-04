@@ -280,7 +280,7 @@ The gateway reads at most 16 MiB per line, from its own input and from each upst
 
 ## Logging
 
-The gateway logs to stderr at the level `RUST_LOG` names (`info` when unset). The `debug` and `trace` levels can print message bodies, tool arguments and endpoint addresses, so do not use them with real data. The WebSocket and HTTP crates (`tungstenite`, `tokio_tungstenite`, `hyper`, `h2`) stay at `info` unless `RUST_LOG` names them itself.
+The gateway logs to stderr at the level `RUST_LOG` names (`info` when unset). The `debug` and `trace` levels can print message bodies, tool arguments and endpoint addresses, so do not use them with real data. When the global level is `debug` or `trace`, the WebSocket and HTTP crates (`tungstenite`, `tokio_tungstenite`, `hyper`, `h2`) are capped at `info`. With `info`, `warn`, `error` or `off` they follow the global level, so the cap never makes them louder than you asked. A crate that `RUST_LOG` names itself, for example `RUST_LOG=debug,hyper=trace`, keeps the level you give it.
 
 ## Other environment variables
 

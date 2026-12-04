@@ -2281,24 +2281,42 @@ impl Drop for TracingGuard {
 }
 
 /// Crates whose trace output prints whole WebSocket and HTTP messages, tool
-/// arguments and results included. They stay at info unless RUST_LOG names them.
+/// arguments and results included. When the global level is more verbose than
+/// info, they are capped at info unless RUST_LOG names them.
 const WIRE_CRATES: [&str; 4] = ["tungstenite", "tokio_tungstenite", "hyper", "h2"];
 
+/// The global level of a RUST_LOG value: its last bare level directive
+/// (`debug`, `warn`, ...), or `None` when it has none.
+fn global_level(spec: &str) -> Option<tracing::level_filters::LevelFilter> {
+    spec.split(',')
+        .map(str::trim)
+        .filter(|d| !d.contains('='))
+        .filter_map(|d| d.parse::<tracing::level_filters::LevelFilter>().ok())
+        .next_back()
+}
+
 /// The log filter for a RUST_LOG value: the value as given, plus an info cap for
-/// each wire crate that the value does not name itself.
+/// each wire crate that the value does not name itself. The cap only lowers
+/// those crates: it is added only when the global level is more verbose than
+/// info (`debug` or `trace`), so `info`, `warn`, `error` and `off` apply to the
+/// wire crates unchanged.
 fn log_filter(rust_log: Option<&str>) -> tracing_subscriber::EnvFilter {
+    use tracing::level_filters::LevelFilter;
+
     let base = rust_log
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("info");
-    let named: Vec<&str> = base
-        .split(',')
-        .filter_map(|d| d.split('=').next().map(str::trim))
-        .collect();
     let mut spec = base.to_string();
-    for krate in WIRE_CRATES {
-        if !named.contains(&krate) {
-            spec.push_str(&format!(",{krate}=info"));
+    if global_level(base).is_some_and(|level| level > LevelFilter::INFO) {
+        let named: Vec<&str> = base
+            .split(',')
+            .filter_map(|d| d.split('=').next().map(str::trim))
+            .collect();
+        for krate in WIRE_CRATES {
+            if !named.contains(&krate) {
+                spec.push_str(&format!(",{krate}=info"));
+            }
         }
     }
     tracing_subscriber::EnvFilter::new(spec)
@@ -4147,6 +4165,9 @@ mod degraded_verdict_tests {
 #[cfg(test)]
 mod log_filter_tests {
     use super::log_filter;
+    use tracing::level_filters::LevelFilter;
+
+    const WIRE: [&str; 4] = ["tungstenite", "tokio_tungstenite", "hyper", "h2"];
 
     /// The directives of a filter, one `target=level` or bare level per entry.
     fn directives(rust_log: Option<&str>) -> Vec<String> {
@@ -4157,14 +4178,78 @@ mod log_filter_tests {
             .collect()
     }
 
-    #[test]
-    fn trace_keeps_the_wire_crates_at_info() {
-        let d = directives(Some("trace"));
-        for krate in ["tungstenite", "tokio_tungstenite", "hyper", "h2"] {
-            let want = format!("{krate}=info");
-            assert!(d.contains(&want), "{d:?}");
+    fn assert_capped(rust_log: Option<&str>) {
+        let d = directives(rust_log);
+        for krate in WIRE {
+            assert!(d.contains(&format!("{krate}=info")), "{rust_log:?}: {d:?}");
         }
-        assert!(d.contains(&"trace".to_string()), "{d:?}");
+    }
+
+    fn assert_not_capped(rust_log: Option<&str>) {
+        let d = directives(rust_log);
+        for krate in WIRE {
+            assert!(
+                !d.iter().any(|x| x.starts_with(&format!("{krate}="))),
+                "{rust_log:?}: {d:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn unset_means_info_without_caps() {
+        let d = directives(None);
+        assert!(d.contains(&"info".to_string()), "{d:?}");
+        assert_not_capped(None);
+        assert_not_capped(Some("  "));
+    }
+
+    #[test]
+    fn debug_caps_the_wire_crates_at_info() {
+        assert_capped(Some("debug"));
+        assert!(directives(Some("debug")).contains(&"debug".to_string()));
+    }
+
+    #[test]
+    fn trace_caps_the_wire_crates_at_info() {
+        assert_capped(Some("trace"));
+        assert!(directives(Some("trace")).contains(&"trace".to_string()));
+    }
+
+    #[test]
+    fn info_adds_no_caps() {
+        assert_not_capped(Some("info"));
+    }
+
+    #[test]
+    fn warn_is_not_raised_for_the_wire_crates() {
+        assert_not_capped(Some("warn"));
+        assert_eq!(
+            log_filter(Some("warn")).max_level_hint(),
+            Some(LevelFilter::WARN)
+        );
+    }
+
+    #[test]
+    fn error_is_not_raised_for_the_wire_crates() {
+        assert_not_capped(Some("error"));
+        assert_eq!(
+            log_filter(Some("error")).max_level_hint(),
+            Some(LevelFilter::ERROR)
+        );
+    }
+
+    #[test]
+    fn off_is_not_raised_for_the_wire_crates() {
+        assert_not_capped(Some("off"));
+        assert_eq!(
+            log_filter(Some("off")).max_level_hint(),
+            Some(LevelFilter::OFF)
+        );
+    }
+
+    #[test]
+    fn no_global_level_adds_no_caps() {
+        assert_not_capped(Some("zn=debug"));
     }
 
     #[test]
@@ -4173,12 +4258,9 @@ mod log_filter_tests {
         assert!(d.contains(&"tungstenite=debug".to_string()), "{d:?}");
         assert!(!d.contains(&"tungstenite=info".to_string()), "{d:?}");
         assert!(d.contains(&"hyper=info".to_string()), "{d:?}");
-    }
 
-    #[test]
-    fn unset_means_info_with_the_caps() {
-        let d = directives(None);
-        assert!(d.contains(&"info".to_string()), "{d:?}");
-        assert!(d.contains(&"h2=info".to_string()), "{d:?}");
+        let d = directives(Some("warn,hyper=trace"));
+        assert!(d.contains(&"hyper=trace".to_string()), "{d:?}");
+        assert!(!d.iter().any(|x| x == "h2=info"), "{d:?}");
     }
 }
