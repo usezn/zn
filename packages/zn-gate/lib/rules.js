@@ -733,6 +733,7 @@ const SPLIT_KEY_PREFIXES = [
   ['fo1_', 47, 47], ['AGE-SECRET-KEY-1', 74, 74], ['AGE-SECRET-KEY-PQ-1', 77, 77],
 ];
 const SPLIT_KEY_LENGTHS = new Map(SPLIT_KEY_PREFIXES.map(([p, lo, hi]) => [p, [lo, hi]]));
+const SPLIT_KEY_SHORTEST = Math.min(...SPLIT_KEY_PREFIXES.map(([, lo]) => lo));
 // Longest prefix first, so sk-ant- is read before sk-.
 const SPLIT_KEY_PREFIX_SOURCE = '(?<![A-Za-z0-9])(?:' + SPLIT_KEY_PREFIXES.map(([p]) => p)
   .sort((a, b) => b.length - a.length).map((p) => p.replace(/[.*+?^${}()|[\]\\-]/g, '\\$&')).join('|') + ')';
@@ -831,7 +832,7 @@ function isKeyPieceChar(c) {
   return c === 46 || isWrapChar(c);
 }
 
-function splitKeyBreak(text, nl, joined) {
+function splitKeyBreak(text, nl, joined, first) {
   const n = text.length;
   const start = nl > 0 && text[nl - 1] === '\r' ? nl - 1 : nl;
   const end = nl + 1;
@@ -843,6 +844,8 @@ function splitKeyBreak(text, nl, joined) {
   // A dot that ends the token ends a sentence.
   while (text[right - 1] === '.') right--;
   const tail = right - end;
+  // Even from the earliest prefix in reach the pieces are too short for any key.
+  if (start - first + tail < SPLIT_KEY_SHORTEST) return null;
   // The token before the break (dots included, as in SG. or hvs.), over the breaks already joined.
   const parts = [];
   let pos = start;
@@ -861,6 +864,7 @@ function splitKeyBreak(text, nl, joined) {
     break;
   }
   const left = parts.reverse().join('');
+  if (left.length + tail < SPLIT_KEY_SHORTEST) return null;
   const re = SPLIT_KEY_PREFIX_RE;
   re.lastIndex = 0;
   let m;
@@ -904,7 +908,7 @@ function invisibleView(text) {
       } else if (joined) {
         while (k < prefixes.length && prefixes[k] + SPLIT_KEY_REACH < i) k++;
         if (k === prefixes.length || prefixes[k] >= i) continue;
-        const brk = splitKeyBreak(text, i, joined);
+        const brk = splitKeyBreak(text, i, joined, prefixes[k]);
         if (brk) {
           runs.push(brk[0], brk[1]);
           joined.set(brk[1], brk[0]);
