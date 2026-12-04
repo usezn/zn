@@ -1655,8 +1655,11 @@ function ruleCandidates(item, text, view, budget, out, patterns = null) {
       let end = spanEnd;
       if (spaced) {
         // Same indexes as the original: the span cannot join two matches, and it is not in order. A match that
-        // stops at a zero-width character inside a token takes the rest of the token too.
-        end = spacedEnd(text, end, lastToken);
+        // stops at a zero-width character inside a token takes the rest of the token too, unless this rule matches
+        // a key shape (no value filter) and already matched the original text up to the same place: a complete key
+        // that the character ends. An assigned value may run on past it, so it always does.
+        const k = lowerBound(foundEnds, end);
+        if (item.valueFilter || k === foundEnds.length || foundEnds[k] !== end) end = spacedEnd(text, end, lastToken);
       } else if (!map) {
         foundStarts.push(start);
         foundEnds.push(end);

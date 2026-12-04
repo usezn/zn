@@ -2407,8 +2407,12 @@ def _rule_candidates(rule_id: str, pattern: re.Pattern[str], replacement: str, t
             start, end = _span_in(mapping, m.start(), m.end())
             if is_spaced:
                 # Same indexes as the original: it cannot join two matches, and it is not in order. A match that
-                # stops at a zero-width character inside a token takes the rest of the token too.
-                end = _spaced_end(text, end, last_token)
+                # stops at a zero-width character inside a token takes the rest of the token too, unless this rule
+                # matches a key shape (no value filter) and already matched the original text up to the same place:
+                # a complete key that the character ends. An assigned value may run on past it, so it always does.
+                k = bisect.bisect_left(found_ends, end)
+                if value_filter is not None or k == len(found_ends) or found_ends[k] != end:
+                    end = _spaced_end(text, end, last_token)
             elif mapping is None:
                 found_starts.append(start)
                 found_ends.append(end)
