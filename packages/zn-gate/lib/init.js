@@ -603,10 +603,21 @@ function latestBackup(filePath, scope) {
   return best;
 }
 
+/** Refuses a config file that is read-only (no write bit for anyone): zn never changes permissions on a user file. */
+function assertNotReadOnly(file) {
+  let st;
+  try { st = fs.statSync(file); } catch { return; }
+  if (!st.isFile() || (st.mode & 0o222) !== 0) return;
+  const err = new Error(`${file} is read-only, so zn did not change anything. Make it writable if you want zn to edit it, then run the command again.`);
+  err.readOnly = true;
+  throw err;
+}
+
 /** Copies backup over the config (its real file for a home symlink) via a temp file and rename. */
 function safeRestore(backup, filePath, scope) {
   const r = resolveConfig(filePath, scope);
   if (r.reason) throw new Error(r.reason);
+  assertNotReadOnly(r.target);
   if (!isRegularFile(backup, scope === 'project')) throw new Error('backup is a symlink or not a regular file');
   if (!sameRealDir(backup, filePath)) throw new Error('backup is not in the same directory as the config');
   atomicWrite(r.target, fs.readFileSync(backup));
@@ -650,8 +661,8 @@ function configureEnvironments(options = {}) {
             env: env.name,
             status: 'skipped_unsafe',
             file: env.filePath,
-            error: fsText ? `${fsText} The servers stay as they are; zn did not change the file.` : `${latestBak}: ${err.message}; skipped`,
-            ...(fsText ? { failed: true } : {}),
+            error: fsText ? `${fsText} The servers stay as they are; zn did not change the file.` : err.readOnly ? err.message : `${latestBak}: ${err.message}; skipped`,
+            ...(fsText || err.readOnly ? { failed: true } : {}),
           });
         }
       } else if (env.serverCount > 0) {
@@ -672,6 +683,7 @@ function configureEnvironments(options = {}) {
       const { modified, content, manual } = adapterFor(env).shield(bom ? text.slice(1) : text, env, options);
 
       let backup;
+      if (modified) assertNotReadOnly(resolved.target);
       if (modified && !options.dryRun) {
         backup = path.join(resolved.dir, `${path.basename(env.filePath)}.bak.${Date.now()}`);
         createBackup(resolved.target, backup);

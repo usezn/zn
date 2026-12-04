@@ -1066,6 +1066,12 @@ When a command cannot read or write a file or folder, zn-gate says what is wrong
 
 **What to do:** free some space, or choose a path on a disk you can write to, then run the command again. Your files are untouched.
 
+#### "`<file>` is a link to a file that does not exist, so zn did not change anything" / "`<file>` is read-only, so zn did not change anything"
+
+**What happened:** `zn hooks install` or `zn hooks uninstall` found that an agent's settings file cannot be edited safely, so it stopped before it changed anything. In the first case the file is a link (a dotfiles setup) to a file that is gone: writing it would replace your link with a plain file, and the command exits with code 64. In the second case the file has no write permission (for example mode 0444): you made it read-only, and zn never changes the permissions of your files; the command exits with code 1. No backup is written either. This applies to all supported agents. `zn init --wrap-mcp` and `zn init --revert` report a read-only MCP settings file the same way and leave it as it is.
+
+**What to do:** for a link, point it at a real file or remove it. For a read-only file, make it writable (for example `chmod u+w <file>`), or leave it read-only and edit it yourself. Then run the command again.
+
 #### "The folder path `<path>` is too long" / "The links in the path `<path>` lead in a circle"
 
 **What happened:** the path is too long for your system, or it goes through links that point back to each other. On Windows the message reads `The folder path <path> is too long (Windows stops at about 260 characters). Move the folder to a shorter path, then try again.` Windows can also answer a path of 260 characters or more with "not found" or "invalid argument"; zn reports those cases with the same message.

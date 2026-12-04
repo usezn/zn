@@ -258,7 +258,8 @@ async function run(args, io) {
         if (!(scope === 'user' ? a.userHooks : a.projectHooks)) continue;
         try {
           const rep = adapter.uninstall({ scope, projectDir: io.cwd, home: io.home, env: io.env, mcp: true, removeLauncher: false });
-          out(io, '  ' + a.name + ': removed zn\'s hooks (' + scope + ') in ' + rep.settings + (rep.backup ? ' (copy saved: ' + rep.backup + ')' : ''));
+          if (rep.removed) out(io, '  ' + a.name + ': removed zn\'s hooks (' + scope + ') in ' + rep.settings + (rep.backup ? ' (copy saved: ' + rep.backup + ')' : ''));
+          else out(io, '  ' + a.name + ': no zn hooks found (' + scope + ') in ' + rep.settings);
         } catch (err) {
           out(io, '  ' + a.name + ': could not remove the ' + scope + ' hooks: ' + (err && err.message ? err.message : err));
           failed++;

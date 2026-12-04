@@ -86,7 +86,41 @@ function hooksOf(data, file) {
   return data.hooks;
 }
 
+/**
+ * Refuses (ZN_USAGE, exit 64) a config file that is a link to nothing: writing it would replace the link with a plain
+ * file and the person would lose the link. Nothing is changed. `action` and `agentId` name the command to run again.
+ */
+function assertNotDangling(file, action, agentId) {
+  let broken = false;
+  try { broken = fs.lstatSync(file).isSymbolicLink() && !fs.existsSync(file); } catch (_) { broken = false; }
+  if (!broken) return;
+  const again = action && agentId ? 'run `' + require('../zn-command').znCommand('hooks ' + action + ' ' + agentId) + '` again' : 'run the command again';
+  throw require('../errors').znError('ZN_USAGE', file + ' is a link to a file that does not exist, so zn did not change anything. ' +
+    'Remove the link or point it to a real file, then ' + again + '.');
+}
+
+/**
+ * Refuses (plain error, exit 1) a file that exists and is read-only (no write permission bit for anyone): the person
+ * made it so on purpose, and zn never changes permissions on a user file. A link is followed to the file it names.
+ * Nothing is changed, backed up or written. A file that does not exist passes.
+ */
+function assertWritable(file) {
+  let st;
+  try { st = fs.statSync(file); } catch (_) { return; }
+  if (!st.isFile() || (st.mode & 0o222) !== 0) return;
+  const real = realFile(file);
+  throw new Error(file + (real !== file ? ' (the file ' + real + ')' : '') + ' is read-only, so zn did not change anything. ' +
+    'Make it writable if you want zn to edit it, then run the command again.');
+}
+
+/** Both checks, for an install, which always writes: a link to nothing, then a read-only file. */
+function assertEditable(file, action, agentId) {
+  assertNotDangling(file, action, agentId);
+  assertWritable(file);
+}
+
 function backup(file) {
+  assertWritable(file);
   if (!fs.existsSync(file)) return null;
   const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\..+/, '');
   const dest = file + '.bak-zn-' + stamp;
@@ -111,6 +145,7 @@ function assertProjectPath(file, opts = {}, action, agentId) {
 }
 
 function writeJson(file, data) {
+  assertWritable(file);
   const target = realFile(file);
   fs.mkdirSync(path.dirname(target), { recursive: true });
   const mode = fs.existsSync(target) ? fs.statSync(target).mode & 0o777 : 0o644;
@@ -124,9 +159,12 @@ function writeJson(file, data) {
  * to be a plain file inside the project). A dangling link resolves to itself, as before.
  */
 function writeLinked(file, text, mode, opts, report) {
+  assertWritable(file);
   const project = ((opts && opts.scope) || 'user') === 'project';
   const target = project ? file : realFile(file);
   fs.mkdirSync(path.dirname(target), { recursive: true });
+  // The file keeps the permissions it has; `mode` is only for a file that does not exist yet.
+  try { mode = fs.statSync(target).mode & 0o777; } catch (_) { /* new file */ }
   writeFileAtomic(target, text, mode);
   if (!project && target !== file && report && Array.isArray(report.warnings)) {
     const home = (opts && opts.home) || require('os').homedir();
@@ -188,4 +226,4 @@ function isOurs(command, agentId) {
   return script !== null && re.test(script);
 }
 
-module.exports = { readJson, parseJson, stringifyJson, formatJson, detectStyle, hooksOf, backup, writeJson, writeLinked, assertProjectPath, quoteArg, runnerPath, hookCommand, hookCommandWindows, isOurs };
+module.exports = { assertNotDangling, assertWritable, assertEditable, readJson, parseJson, stringifyJson, formatJson, detectStyle, hooksOf, backup, writeJson, writeLinked, assertProjectPath, quoteArg, runnerPath, hookCommand, hookCommandWindows, isOurs };

@@ -545,17 +545,13 @@ async function hooks(args, io) {
   needHuman(io, 'zn hooks ' + action);
   const adapter = require('../agents').getAdapter(agentId);
   const opts = { scope: flags.project ? 'project' : 'user', projectDir: io.cwd, home: io.home, env: io.env, mcp: !flags['no-mcp'], selfCheck: true };
-  if (action === 'install' && typeof adapter.settingsFile === 'function') {
-    // A settings file that is a link to nothing would be replaced by a plain file, and the person would lose the link.
-    const file = adapter.settingsFile(opts);
-    let broken = false;
-    try { broken = require('fs').lstatSync(file).isSymbolicLink() && !require('fs').existsSync(file); } catch (_) { broken = false; }
-    if (broken) {
-      throw deps.znError('ZN_USAGE', file + ' is a link to a file that does not exist, so zn did not change anything. ' +
-        'Remove the link or point it to a real file, then run `' + require('../zn-command').znCommand('hooks install ' + agentId) + '` again.');
-    }
-  }
   const report = action === 'install' ? adapter.install(opts) : adapter.uninstall(opts);
+  if (action === 'uninstall' && !report.removed) {
+    // Nothing of zn's was there (no hooks, or a file that is not zn's): say so instead of claiming a removal.
+    out(io, 'No zn hooks found for ' + adapter.id + ' in ' + report.settings + '; nothing was changed.');
+    for (const w of report.warnings || []) out(io, '  note: ' + w);
+    return 0;
+  }
   out(io, (action === 'install' ? 'Installed' : 'Removed') + ' zn hooks for ' + adapter.id + ' in ' + report.settings);
   if (report.backup) out(io, '  backup: ' + report.backup);
   if (report.mcp) out(io, '  MCP server "secrets": ' + report.mcp);

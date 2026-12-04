@@ -379,10 +379,14 @@ function assertMcpFile(opts = {}) {
   if (!fs.existsSync(file)) return;
   const s = objectField(readJson(file), 'mcpServers', file)[MCP_SERVER_NAME];
   // Uninstall would remove zn's server from it: the same project-file rule as the settings file.
-  if (s && isZnSecretsServer(s)) cfg.assertProjectPath(file, opts, 'uninstall', id);
+  if (s && isZnSecretsServer(s)) {
+    cfg.assertProjectPath(file, opts, 'uninstall', id);
+    cfg.assertWritable(file);
+  }
 }
 
 function backup(file) {
+  cfg.assertWritable(file);
   if (!fs.existsSync(file)) return null;
   const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\..+/, '');
   const dest = file + '.bak-zn-' + stamp;
@@ -475,7 +479,7 @@ function removeProjectMcp(opts, report) {
       }
       report.mcpBackup = backup(file);
       delete servers[MCP_SERVER_NAME];
-      writeFileAtomic(file, cfg.stringifyJson(data), 0o644);
+      writeFileAtomic(file, cfg.stringifyJson(data), fs.statSync(file).mode & 0o777);
       report.warnings.push('removed the MCP server "' + MCP_SERVER_NAME + '" that an earlier zn-gate wrote to ' + file + ' (it started `zn` by name); ' + PROJECT_MCP_NOTE);
       return;
     }
@@ -533,6 +537,7 @@ function znOnPath(opts = {}) {
 function install(opts = {}) {
   const file = settingsFile(opts);
   cfg.assertProjectPath(file, opts, 'install', id);
+  cfg.assertEditable(file, 'install', id);
   const data = readJson(file);
   const report = { settings: file, backup: backup(file), warnings: [] };
   data.hooks = hooksOf(data, file);
@@ -565,6 +570,7 @@ function install(opts = {}) {
 function uninstall(opts = {}) {
   const file = settingsFile(opts);
   cfg.assertProjectPath(file, opts, 'uninstall', id);
+  cfg.assertNotDangling(file, 'uninstall', id);
   const report = { settings: file, backup: null, removed: 0, warnings: [] };
   assertMcpFile(opts);
   if (fs.existsSync(file)) {
@@ -597,7 +603,8 @@ function uninstall(opts = {}) {
         if (s && isZnSecretsServer(s)) {
           backup(mcpFile);
           delete data.mcpServers[MCP_SERVER_NAME];
-          writeFileAtomic(mcpFile, cfg.stringifyJson(data), 0o644);
+          writeFileAtomic(mcpFile, cfg.stringifyJson(data), fs.statSync(mcpFile).mode & 0o777);
+          report.removed = 1;
         }
       }
     } else {
@@ -614,6 +621,7 @@ function uninstall(opts = {}) {
         report.warnings.push('`claude` is a batch file (' + path.basename(claude) + '), which zn does not run through cmd.exe: remove the MCP server yourself with: claude mcp remove --scope user ' + MCP_SERVER_NAME);
       } else if (claude) {
         const removed = claudeMcpSpawn(claude, ['mcp', 'remove', '--scope', 'user', MCP_SERVER_NAME], opts);
+        if (removed.status === 0) report.removed = 1;
         if (timedOut(removed)) report.warnings.push('`claude mcp remove` did not answer within ' + mcpSeconds(opts) + ' seconds, so zn stopped it: ' +
           'remove zn\'s MCP server yourself with: claude mcp remove --scope user ' + MCP_SERVER_NAME);
       } else if (ours === true) {

@@ -512,6 +512,7 @@ function install(opts = {}) {
     throw new Error('ZCode ignores the hooks of a project (it only runs the ones in ~/.zcode/cli/config.json), so there is no project install. Run `zn hooks install zcode` without --project.');
   }
   const file = configFile(opts);
+  cfg.assertEditable(file, 'install', id);
   const data = cfg.readJson(file);
   const { hooks, events } = hooksTree(data, file);
   const servers = mcpServers(data, file, false);
@@ -582,6 +583,7 @@ function uninstall(opts = {}) {
     report.warnings.push('ZCode ignores the hooks of a project, so zn never installs there: nothing to remove. Run `zn hooks uninstall zcode` without --project to remove the user hooks.');
     return report;
   }
+  cfg.assertNotDangling(file, 'uninstall', id);
   if (!fs.existsSync(file)) return report;
   const data = cfg.readJson(file);
   const { hooks, events } = hooksTree(data, file);

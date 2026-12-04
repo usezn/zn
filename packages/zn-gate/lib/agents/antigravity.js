@@ -490,6 +490,7 @@ function commandFor(opts = {}, notes = []) {
 function install(opts = {}) {
   const file = hooksFile(opts);
   cfg.assertProjectPath(file, opts, 'install', id);
+  cfg.assertEditable(file, 'install', id);
   const notes = [];
   const command = commandFor(opts, notes); // may refuse (a launcher path Antigravity cannot start): before anything is written
   const data = cfg.readJson(file);
@@ -527,6 +528,7 @@ function install(opts = {}) {
 function uninstall(opts = {}) {
   const file = hooksFile(opts);
   cfg.assertProjectPath(file, opts, 'uninstall', id);
+  cfg.assertNotDangling(file, 'uninstall', id);
   const report = { settings: file, backup: null, removed: 0, warnings: [] };
   if (!fs.existsSync(file)) return report;
   const data = cfg.readJson(file);
