@@ -32,7 +32,7 @@ const { znCommand, cliName } = require('../zn-command');
 // command wrapping). Bump it when a rule changes; see CONTRIBUTING.md.
 const shellVars = require('../shell-vars');
 const { normalizeWin32Spelling } = require('../win-path');
-const POLICY_RULES_VERSION = '2026-12-04.4';
+const POLICY_RULES_VERSION = '2026-12-04.11';
 
 /* ------------------------------ paths ------------------------------ */
 
@@ -1030,11 +1030,13 @@ function readDenialOnce(p, opts) {
   return credentialDenial(p, c);
 }
 
-/* Spend `n` looks on disk from a command's budget; true once the time or the looks are used up. */
+/* Spend `n` looks on disk from a command's budget; true once the time or the looks are used up. The time is checked
+   twice: the CPU time this process spent on the check (cpuUntil) and, as a backstop, the wall clock (until). */
 function overBudget(budget, n) {
   if (!budget) return false;
   budget.disk -= n;
-  return budget.disk < 0 || Date.now() > budget.until;
+  if (budget.disk < 0 || budgetClock.wall() > budget.until) return true;
+  return typeof budget.cpuUntil === 'number' && budgetClock.cpu() > budget.cpuUntil;
 }
 
 /* The first `max` bytes of a file, as latin1 text. null when it does not exist; NOT_A_FILE for anything that is not
@@ -2468,7 +2470,25 @@ const TOO_LONG_MESSAGE = 'zn: this command is too long for zn to check (over 100
   'Next step: tell the user; do not resend it in parts. Only the user can run it, in their own terminal.';
 // The agent runs a command unchecked when the hook times out (15 s in Claude Code), so checking a command has its
 // own limits, well below that: a time budget and a number of looks on disk. Past either, the command is refused.
+// The time budget is CPU time (user + system) of this process, from process.cpuUsage(): it stops a pattern that is
+// expensive to check, and a busy machine that does not run the hook for a while does not spend it. process.cpuUsage()
+// counts every thread of the process (so it never counts less than the check did); the check starts no worker or child
+// process. A check that waits without using the CPU (a slow disk, a stuck network folder) is stopped by the wall-clock
+// backstop instead, which stays below the shortest hook timeout of the supported agents (15 s), so it still fails closed.
 const CHECK_BUDGET_MS = 3000;
+const CHECK_BUDGET_WALL_MS = 10000;
+// The clocks of the budget. Tests replace them to simulate a busy machine or a hang.
+const budgetClock = {
+  wall: () => Date.now(),
+  cpu: () => {
+    const c = process.cpuUsage();
+    return (c.user + c.system) / 1000;
+  },
+};
+/* A fresh budget for one command: CHECK_BUDGET_MS of CPU time, CHECK_BUDGET_WALL_MS of wall time and `disk` looks. */
+function checkBudget(disk) {
+  return { until: budgetClock.wall() + CHECK_BUDGET_WALL_MS, cpuUntil: budgetClock.cpu() + CHECK_BUDGET_MS, disk };
+}
 const TOO_MANY_MESSAGE = 'zn: this command chains more commands than zn checks at once, so it was blocked. Next step: run it as several shorter commands, or tell the user.';
 const CHECK_BUDGET_DISK = 20000;
 const TOO_SLOW_MESSAGE = 'zn: this command has too many paths for zn to check in time, so it was blocked. Next step: run it as several shorter commands, or tell the user.';
@@ -3138,7 +3158,7 @@ function bashDenial(cmd, opts = {}) {
   let found = bashDenialOf(cmd, opts);
   // A substitution zn cannot work out is judged last, so a command that is refused for another reason keeps that message.
   if (!found && /\$\(|`/.test(String(cmd || ''))) {
-    found = suspectSubstitutionDenial(stripHeredocs(String(cmd), { until: Date.now() + CHECK_BUDGET_MS, disk: CHECK_BUDGET_DISK }));
+    found = suspectSubstitutionDenial(stripHeredocs(String(cmd), checkBudget(CHECK_BUDGET_DISK)));
   }
   const deny = shellPatchMessage(cmd, found, opts);
   const note = opts.instructionNotice;
@@ -3252,7 +3272,7 @@ function bashDenialText(cmd, opts = {}) {
   opts = { ...opts, ctx: contextOf(opts) };
   // The code of a shell inside the command (sh -c "...") is checked as a command of its own, with the same budget.
   const depth = opts.depth || 0;
-  if (!depth || !opts.budget) opts.budget = { until: Date.now() + CHECK_BUDGET_MS, disk: CHECK_BUDGET_DISK };
+  if (!depth || !opts.budget) opts.budget = checkBudget(CHECK_BUDGET_DISK);
   // The bodies of the here-documents read as data are data, not command-line words, and are dropped first.
   const text = stripHeredocs(cmd, opts.budget);
   // Destructive shell commands (see lib/destructive.js). The runner passes the rules from the user's settings; with no
@@ -5184,7 +5204,7 @@ function egressCollect(raw, opts, depth) {
     if (!work.over) { work.over = true; found.push({ urls: [], parts: [{ where: 'code', text: 'a command too nested for zn to check' }] }); }
     return found;
   }
-  const text = stripHeredocs(raw, { until: Date.now() + CHECK_BUDGET_MS, disk: 0 });
+  const text = stripHeredocs(raw, checkBudget(0));
   // The text as written, with $'curl' read as bash does, and with $(echo curl) read as the plain word.
   const readings = new Set([text]);
   const decoded = text.indexOf("$'") >= 0 ? decodeAnsiC(text) : text;
@@ -5388,4 +5408,7 @@ module.exports = {
   egressMcpCovers,
   egressDecodedCopies,
   egressLabel,
+  CHECK_BUDGET_MS,
+  CHECK_BUDGET_WALL_MS,
+  _budgetClock: budgetClock,
 };
