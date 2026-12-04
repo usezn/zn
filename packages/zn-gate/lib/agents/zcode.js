@@ -579,6 +579,7 @@ function uninstall(opts = {}) {
   const file = configFile(opts);
   const report = { settings: file, backup: null, removed: 0, warnings: [] };
   if ((opts.scope || 'user') === 'project') {
+    report.refused = true;
     report.warnings.push('ZCode ignores the hooks of a project, so zn never installs there: nothing to remove. Run `zn hooks uninstall zcode` without --project to remove the user hooks.');
     return report;
   }

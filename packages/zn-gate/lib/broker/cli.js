@@ -556,6 +556,8 @@ async function hooks(args, io) {
     }
   }
   const report = action === 'install' ? adapter.install(opts) : adapter.uninstall(opts);
+  // An agent that has no project hooks (ZCode) refuses --project: say so like install does, not "Removed".
+  if (report.refused) throw new Error((report.warnings || []).join(' '));
   out(io, (action === 'install' ? 'Installed' : 'Removed') + ' zn hooks for ' + adapter.id + ' in ' + report.settings);
   if (report.backup) out(io, '  backup: ' + report.backup);
   if (report.mcp) out(io, '  MCP server "secrets": ' + report.mcp);

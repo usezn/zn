@@ -439,6 +439,31 @@ test('there is no project install: ZCode ignores project hooks', (t) => {
   const un = zc.uninstall({ scope: 'project', projectDir: dir, home: dir });
   assert.equal(un.removed, 0);
   assert.ok(un.warnings.length);
+  assert.equal(un.refused, true);
+});
+
+test('hooks uninstall zcode --project refuses like install: no Removed line, same exit code, user hooks stay', async (t) => {
+  const { dispatch } = require('../lib/broker/cli');
+  const home = tempDir(t, 'zn-zc-projun-');
+  const proj = tempDir(t, 'zn-zc-projun-p-');
+  zc.install({ home });
+  const before = fs.readFileSync(cliFile(home), 'utf8');
+  const run = async (args) => {
+    let stdout = '';
+    let stderr = '';
+    const code = await dispatch('hooks', args, {
+      stdout: { write: (x) => { stdout += x; } }, stderr: { write: (x) => { stderr += x; } },
+      env: { HOME: home }, home, cwd: proj, human: true,
+    });
+    return { code, stdout, stderr };
+  };
+  const un = await run(['uninstall', 'zcode', '--project']);
+  const inst = await run(['install', 'zcode', '--project']);
+  assert.notEqual(un.code, 0);
+  assert.equal(un.code, inst.code);
+  assert.doesNotMatch(un.stdout, /Removed/);
+  assert.match(un.stderr, /ignores the hooks of a project/);
+  assert.equal(fs.readFileSync(cliFile(home), 'utf8'), before);
 });
 
 test('install on Windows writes a powershell.exe process hook that exits 2 itself; a command given by the caller is a shell command', (t) => {
