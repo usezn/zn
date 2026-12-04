@@ -32,7 +32,7 @@ from typing import Any, Dict, FrozenSet, List, NamedTuple, Optional, Pattern, Tu
 from .rules import Assessment
 from .win_path import drop_streams_and_dots, normalize_win32_spelling
 
-COMMAND_RULES_VERSION = "2026-12-04.5"
+COMMAND_RULES_VERSION = "2026-12-04.6"
 
 _REASONS = {
     "rm_root_home": "it deletes the home folder, the filesystem root or a system folder, recursively",
@@ -2130,11 +2130,12 @@ def _brace_words(s: str, limit: int = 64, depth: int = 0) -> Optional[List[str]]
     return out
 
 
-_SEQ_RE = re.compile(r"\{(?:([A-Za-z])\.\.([A-Za-z])|(\d{1,2})\.\.(\d{1,2}))\}")
+_SEQ_RE = re.compile(r"\{(?:([A-Za-z])\.\.([A-Za-z])|(\d{1,2})\.\.(\d{1,2}))(?:\.\.(-?\d{1,2}))?\}")
 
 
 def _expand_seq(m: "re.Match[str]") -> str:
-    a, b, n, k = m.groups()
+    """{x..y} and {x..y..step} as the comma list bash expands them to (the same rule as expandSequences in Node)."""
+    a, b, n, k, inc = m.groups()
     is_chr = a is not None
     if is_chr:
         if (a < "a") != (b < "a"):
@@ -2142,8 +2143,9 @@ def _expand_seq(m: "re.Match[str]") -> str:
         start, end = ord(a), ord(b)
     else:
         start, end = int(n), int(k)
-    step = 1 if start <= end else -1
-    items = [chr(c) if is_chr else str(c) for c in range(start, end + step, step)]
+    # bash takes the size of the step and walks towards the end; a step of 0 is 1.
+    step = (1 if start <= end else -1) * (abs(int(inc or 1)) or 1)
+    items = [chr(c) if is_chr else str(c) for c in range(start, end + (1 if step > 0 else -1), step)]
     return items[0] if len(items) == 1 else "{" + ",".join(items) + "}"
 
 

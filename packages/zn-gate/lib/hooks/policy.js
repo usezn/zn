@@ -32,7 +32,7 @@ const { znCommand, cliName } = require('../zn-command');
 // command wrapping). Bump it when a rule changes; see CONTRIBUTING.md.
 const shellVars = require('../shell-vars');
 const { normalizeWin32Spelling } = require('../win-path');
-const POLICY_RULES_VERSION = '2026-12-04.9';
+const POLICY_RULES_VERSION = '2026-12-04.11';
 
 /* ------------------------------ paths ------------------------------ */
 
@@ -768,10 +768,52 @@ function braceWords(s, limit = 64, depth = 0) {
   return out;
 }
 
-/* The words of braceWords() that the shell keeps: an empty unquoted word is dropped ({,curl} runs curl). */
+/*
+ * {x..y} and {x..y..step} with one-character ends or one- and two-digit numbers, as the comma list bash expands them to
+ * (cur{l..l} -> curl, {1..5..2} -> {1,3,5}). The one copy of this rule: the command rules (destructive.js) use it too.
+ */
+function expandSequences(w) {
+  return String(w).replace(/\{(?:([A-Za-z])\.\.([A-Za-z])|(\d{1,2})\.\.(\d{1,2}))(?:\.\.(-?\d{1,2}))?\}/g, (all, a, b, n, m, inc) => {
+    const chr = a !== undefined;
+    // mixed case: bash also walks the characters between the two, not worth following
+    if (chr && (a < 'a') !== (b < 'a')) return all;
+    const from = chr ? a.charCodeAt(0) : Number(n);
+    const to = chr ? b.charCodeAt(0) : Number(m);
+    // bash takes the size of the step and walks towards the end; a step of 0 is 1.
+    const step = (from <= to ? 1 : -1) * (Math.abs(Number(inc || 1)) || 1);
+    const list = [];
+    for (let c = from; step > 0 ? c <= to : c >= to; c += step) list.push(chr ? String.fromCharCode(c) : String(c));
+    return list.length === 1 ? list[0] : '{' + list.join(',') + '}';
+  });
+}
+
+/* Whether a word may hold a brace list or a sequence the shell expands ({a,b}, {a..c}). */
+function hasBraceList(t) {
+  return t.indexOf('{') >= 0 && (t.indexOf(',') >= 0 || t.indexOf('..') >= 0);
+}
+
+/* The words of braceWords() that the shell keeps, sequences included: an empty unquoted word is dropped ({,curl} runs curl). */
 function braceShellWords(s, limit = 64) {
-  const out = braceWords(s, limit);
+  const out = braceWords(expandSequences(s), limit);
   return out && out.filter((x) => x !== '');
+}
+
+// A brace word in a command is put in place as the words the shell makes of it (see braceFlatWords) up to this many words
+// for one simple command line; past it, or for one word too large to list, the command is refused.
+const BRACE_FLAT_WORK = 4096;
+
+/* Whether a raw word has a "{" that is neither quoted nor escaped: only then does the shell expand a brace list in it. */
+function unquotedBrace(raw) {
+  let quote = null;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (quote === "'") { if (ch === "'") quote = null; continue; }
+    if (ch === '\\') { i++; continue; }
+    if (quote === '"') { if (ch === '"') quote = null; continue; }
+    if (ch === "'" || ch === '"') { quote = ch; continue; }
+    if (ch === '{') return true;
+  }
+  return false;
 }
 
 // POSIX character classes inside a bracket expression ("[[:alpha:]]").
@@ -1739,18 +1781,22 @@ function allWords(cmd, posix = false) {
   const out = [];
   let rest = String(cmd);
   let guard = 0;
+  const flat = { work: 0, over: false };
   while (rest.length && guard++ < SIMPLE_COMMANDS_MAX) {
     const scan = scanFirstCommand(rest, posix);
-    const head = commandName(scan.words);
+    // The words the shell runs: gi{t..t}, dotenv{x,x} and {gpg,--export-secret-keys} are git, dotenvx and gpg like the plain words.
+    const words = braceFlatWords(scan.words, rest, flat);
+    const head = commandName(words);
     // git also runs behind sudo, env, command, xargs and the like.
-    const gi = gitStart(scan.words);
-    const sub = gi >= 0 ? gitSubcommand(scan.words.slice(gi)) : '';
-    const gitArgs = sub ? scan.words.map((x) => x.text) : null;
-    for (let k = 0; k < scan.words.length; k++) {
-      const w = scan.words[k];
-      const prev = k > 0 ? scan.words[k - 1].text : '';
-      const prevRaw = k > 0 ? rest.slice(scan.words[k - 1].start, scan.words[k - 1].end) : '';
-      const raw = rest.slice(w.start, w.end);
+    const gi = gitStart(words);
+    const sub = gi >= 0 ? gitSubcommand(words.slice(gi)) : '';
+    const gitArgs = sub ? words.map((x) => x.text) : null;
+    const rawOf = (x) => (x.braceAlt ? x.text : rest.slice(x.start, x.end));
+    for (let k = 0; k < words.length; k++) {
+      const w = words[k];
+      const prev = k > 0 ? words[k - 1].text : '';
+      const prevRaw = k > 0 ? rawOf(words[k - 1]) : '';
+      const raw = rawOf(w);
       // The operator can sit at the end of the word before (`echo x> file`, `echo x>> file`) or inside the word
       // (`echo x>file`): a redirect whatever the program, bash, cmd.exe or PowerShell.
       const glued = gluedRedirect(raw);
@@ -1788,8 +1834,42 @@ function allWords(cmd, posix = false) {
     rest = rest.slice(scan.end + 1);
   }
   // Simple commands past the limit were not read: the caller refuses the command rather than check only part of it.
-  if (rest.length) out.truncated = true;
+  // The same for brace words with more words than zn lists.
+  if (rest.length || flat.over) out.truncated = true;
   return out;
+}
+
+/*
+ * The words of a simple command with each brace list put in place as the words the shell makes of it, in its order and
+ * with repeats (gi{t,t} log is git git log, {dotenvx,run} is dotenvx run). A word keeps its braces when the shell would:
+ * quoted, an assignment, a redirection or its target, or a ${ } expansion. Each new word keeps the place of the word it
+ * comes from and is marked braceAlt (its text is its raw text). Past the budget of the line, or for a word too large to
+ * list, state.over is set and the caller refuses the command. Returns `words` itself when nothing changes.
+ */
+function braceFlatWords(words, src, state) {
+  let out = null;
+  for (let k = 0; k < words.length; k++) {
+    const w = words[k];
+    const t = w.text;
+    let list = null;
+    if (hasBraceList(t) && !ASSIGNMENT_RE.test(t) && t.indexOf('${') < 0) {
+      const raw = src.slice(w.start, w.end);
+      const prevRaw = k > 0 ? src.slice(words[k - 1].start, words[k - 1].end) : '';
+      const redirect = /[<>]/.test(raw) || (k > 0 && (REDIRECT_OP_WORD_RE.test(words[k - 1].text) || GLUED_END_RE.test(prevRaw) || RW_END_RE.test(prevRaw)));
+      if (!redirect && unquotedBrace(raw)) {
+        list = braceShellWords(t, BRACE_FLAT_WORK);
+        if (list === null) { state.over = true; list = null; } else if (list.length === 1 && list[0] === t) list = null;
+      }
+    }
+    if (list !== null) {
+      state.work += list.length;
+      if (state.work > BRACE_FLAT_WORK) { state.over = true; list = null; }
+    }
+    if (list === null) { if (out) out.push(w); continue; }
+    if (!out) out = words.slice(0, k);
+    for (const a of list) out.push({ text: a, start: w.start, end: w.end, braceAlt: true });
+  }
+  return out || words;
 }
 
 /** Lower-case name of the program a simple command runs (after VAR=value assignments). */
@@ -2663,10 +2743,10 @@ function codesOfCommand(w, out) {
     // A brace list in the launcher or a wrapper is read as the words the shell makes of it ({env,bash} -c is env bash -c).
     // Too many to list: when an alternative is a launcher or a wrapper, the rest of the command is read as code.
     const t = w[k].text;
-    if (t.indexOf('{') >= 0 && t.indexOf(',') >= 0) {
+    if (hasBraceList(t)) {
       const alts = braceShellWords(t);
       if (alts === null) {
-        const names = expandBraces(t, 4096);
+        const names = expandBraces(expandSequences(t), 4096);
         if (names === null || names.some((a) => BRACE_LAUNCHERS.has(programName(a)) || FALLBACK_LAUNCHERS.has(programName(a)) ||
           Object.prototype.hasOwnProperty.call(GIT_WRAPPERS, programName(a)))) out.add(w.slice(k).map((x) => x.text).join(' '));
         break;
@@ -5167,7 +5247,7 @@ function egressInterpreter(words, k, text, found) {
 /* Whether a brace word too large to list word by word may still stand for a network program, a wrapper, a keyword or an
    assignment: each alternative is looked at once (true when even that is too many). */
 function braceMayRequest(t) {
-  const alts = expandBraces(t, 4096);
+  const alts = expandBraces(expandSequences(t), 4096);
   return alts === null || alts.some((a) => {
     const n = programName(a);
     return Boolean(egressProgramOf(n)) || ASSIGNMENT_RE.test(a) || EGRESS_KEYWORDS.has(n) || Object.prototype.hasOwnProperty.call(GIT_WRAPPERS, n);
@@ -5206,7 +5286,7 @@ function egressCollectText(raw, text, opts, depth, found) {
         // The shell puts each alternative of a brace list in its place as a word of its own, repeats included:
         // {curl,-H,x,URL} is curl -H x URL, curl{,} is curl curl, {env,curl} is env curl. Too many words to list are
         // refused, like too many variable values. An assignment (X={a,b}) is not expanded by the shell.
-        if (t.indexOf('{') >= 0 && t.indexOf(',') >= 0 && !ASSIGNMENT_RE.test(t)) {
+        if (hasBraceList(t) && !ASSIGNMENT_RE.test(t)) {
           const alts = braceShellWords(t);
           if (alts === null) {
             // Unless none of its alternatives could start a request (echo{,}{,}{,}{,}{,}{,}{,} is only ever echo).
@@ -5229,9 +5309,24 @@ function egressCollectText(raw, text, opts, depth, found) {
       // The wrappers did not end on a plausible program (an option zn does not know may have taken the next word): the
       // first later word that is a network program counts, so the request is not hidden behind the option.
       // The words an option may have taken are read too (from the first wrapper on), so a wrong skip cannot hide the request.
+      // A brace word there is read as the words the shell makes of it too (nohup --x cur{l..l} is nohup --x curl).
       if (k < 0 && chain.unsure) {
         for (let j = Math.max(chainAt, 0); j < words.length; j++) {
-          prog = egressProgramOf(programName(words[j].text));
+          const t = words[j].text;
+          if (hasBraceList(t) && !ASSIGNMENT_RE.test(t)) {
+            const alts = braceShellWords(t);
+            if (alts === null) {
+              if (!braceMayRequest(t)) continue;
+              found.push({ urls: [], parts: [{ where: 'code', text: 'a command whose brace lists make too many words for zn to check' }] });
+              return;
+            }
+            if (alts.length !== 1 || alts[0] !== t) {
+              words = words.slice(0, j).concat(alts.map((a) => ({ text: a })), words.slice(j + 1));
+              j--;
+              continue;
+            }
+          }
+          prog = egressProgramOf(programName(t));
           if (prog) { k = j; break; }
         }
       }
@@ -5452,6 +5547,7 @@ module.exports = {
   _decodeAnsiC: decodeAnsiC,
   _globClassSource: globClassSource,
   expandBraces,
+  expandSequences,
   braceWords,
   readDenial,
   writeDenial,

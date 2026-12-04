@@ -28,7 +28,7 @@
  * so quotes and escapes read the same as in the rest of the policy.
  */
 
-const COMMAND_RULES_VERSION = '2026-12-04.5';
+const COMMAND_RULES_VERSION = '2026-12-04.6';
 
 const REASONS = {
   rm_root_home: 'it deletes the home folder, the filesystem root or a system folder, recursively',
@@ -1181,22 +1181,10 @@ function outFlag(w) {
   return /^-[A-Za-z]*[oO]$/.test(w) || /^--output(?:-document)?$/.test(w) || /^-out(?:f(?:i(?:l(?:e)?)?)?)?$/i.test(w);
 }
 
-/* {x..y} with one-character ends or one- and two-digit numbers, as the comma list bash expands it to ({u..u} -> u). */
+/* {x..y} and {x..y..step} as the comma list bash expands them to ({u..u} -> u): the rule lives in policy.js, which the
+   egress check shares. */
 function expandSequences(w) {
-  return w.replace(/\{(?:([A-Za-z])\.\.([A-Za-z])|(\d{1,2})\.\.(\d{1,2}))\}/g, (all, a, b, n, m) => {
-    const chr = a !== undefined;
-    // mixed case: bash also walks the characters between the two, not worth following
-    if (chr && (a < 'a') !== (b < 'a')) return all;
-    const from = chr ? a.charCodeAt(0) : Number(n);
-    const to = chr ? b.charCodeAt(0) : Number(m);
-    const step = from <= to ? 1 : -1;
-    const list = [];
-    for (let c = from; ; c += step) {
-      list.push(chr ? String.fromCharCode(c) : String(c));
-      if (c === to) break;
-    }
-    return list.length === 1 ? list[0] : '{' + list.join(',') + '}';
-  });
+  return policyModule().expandSequences(w);
 }
 
 /* The words a brace list in `w` expands to (c{u,}rl -> curl, cl); just `w` when there is none, and null when there
