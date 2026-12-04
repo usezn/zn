@@ -297,6 +297,23 @@ test('vault audit log: a pipe at the log fails at once and is not written', posi
   assert.deepEqual(r.stdout.trim().split('\n'), Array(3).fill('the audit log is not a regular file'));
 });
 
+test('vault audit log: a pipe that appears after the tail read is refused when append opens the log', posix, (t) => {
+  const { home } = setup(t);
+  const log = path.join(home, 'audit.log');
+  fs.mkdirSync(home, { recursive: true });
+  // The log does not exist when append reads its tail; a pipe takes its name just before the write open,
+  // so that open itself fails (ENXIO: no reader) and must give the same message.
+  const code = "const fs = require('fs'); const { spawnSync } = require('child_process'); const f = " + JSON.stringify(log) + "; " +
+    "const real = fs.openSync; fs.openSync = function (p, flags, ...rest) { " +
+    "if (p === f && typeof flags === 'number' && (flags & fs.constants.O_WRONLY)) { fs.openSync = real; spawnSync('mkfifo', [f]); } " +
+    "return real.call(this, p, flags, ...rest); }; " +
+    "const a = require('./lib/vault/audit'); " +
+    "try { a.append({ event: 'x' }, { file: f, key: Buffer.alloc(32, 1) }); console.log('no error'); } catch (e) { console.log(e.message); } " +
+    "console.log(fs.lstatSync(f).isFIFO() ? 'fifo' : 'not fifo');";
+  const r = child(home, code);
+  assert.deepEqual(r.stdout.trim().split('\n'), ['the audit log is not a regular file', 'fifo']);
+});
+
 test('vault audit log: the normal path still appends', posix, (t) => {
   const { home } = setup(t);
   const log = path.join(home, 'vault', 'audit.log');

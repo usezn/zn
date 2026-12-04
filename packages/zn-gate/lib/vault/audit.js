@@ -63,7 +63,8 @@ function macOf(key, record) {
 
 /* A pipe, a socket or a folder at the log path: say so in one sentence (the code stays EISDIR, as before). */
 function notLog(err) {
-  if (err.code !== 'EISDIR' && err.code !== 'ENOTREG') return err;
+  // ENXIO: a named pipe with no reader cannot be opened for writing without blocking.
+  if (err.code !== 'EISDIR' && err.code !== 'ENOTREG' && err.code !== 'ENXIO') return err;
   const e = new Error('the audit log is not a regular file');
   e.code = 'EISDIR';
   return e;
@@ -168,7 +169,12 @@ function append(event, opts) {
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   // Flushed to disk before the vault saves its checkpoint of this record: after a
   // power loss the checkpoint then never points past the end of the log.
-  const fd = fs.openSync(file, fs.constants.O_WRONLY | fs.constants.O_APPEND | fs.constants.O_CREAT | (fs.constants.O_NONBLOCK || 0), 0o600);
+  let fd;
+  try {
+    fd = fs.openSync(file, fs.constants.O_WRONLY | fs.constants.O_APPEND | fs.constants.O_CREAT | (fs.constants.O_NONBLOCK || 0), 0o600);
+  } catch (err) {
+    throw notLog(err);
+  }
   try {
     if (!fs.fstatSync(fd).isFile()) throw notLog({ code: 'ENOTREG' });
     fs.writeSync(fd, JSON.stringify(record) + '\n');
