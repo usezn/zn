@@ -129,7 +129,7 @@ function targets(opts) {
   if (vaultSt && vaultSt.isDirectory()) {
     try { const m = keychain.readMeta(opts); backend = m && m.backend; } catch (err) { probe = probeNative(); }
   }
-  return { files, dirs: dirs.sort((a, b) => b.length - a.length), backend, probe };
+  return { files, dirs: dirs.sort((a, b) => b.length - a.length), backend, probe, vaultLink };
 }
 
 /** Is the folder holding this file inside the zn folder, once links are resolved? */
@@ -183,7 +183,16 @@ async function removeAll(opts) {
   // Look again: what is still on disk counts, whatever each call said.
   for (const f of targets(opts).files) if (!left.includes(f.path)) left.push(f.path);
   for (const d of t.dirs) if (fs.existsSync(d) && !left.includes(d)) left.push(d);
-  return { removed: removed.filter((f) => !left.includes(f)), left, key, backend: t.backend, probe: t.probe };
+  // No keychain.json and no backend: deleteIdentity deletes nothing and says why. Asked only once the
+  // vault files are gone, and never through a vault link (its settings file is not read).
+  let keyReason = null;
+  if (!left.length && !t.backend && !t.vaultLink) {
+    try {
+      const r = await keychain.deleteIdentity(Object.assign({}, opts, { backend: undefined }));
+      if (r && !r.deleted) keyReason = r.reason;
+    } catch (err) { /* damaged settings: the probe note covers it */ }
+  }
+  return { removed: removed.filter((f) => !left.includes(f)), left, key, backend: t.backend, probe: t.probe, keyReason };
 }
 
 /** The sentence for a key that is not confirmed gone, or null. */
@@ -249,6 +258,7 @@ async function purgeVault(opts, io) {
   }
   try { reset.clearUnlockFailures(o); } catch (err) { /* none */ }
   out('Purged: ' + r.removed.length + ' files deleted, and a new check found none left. Run `' + zn('unlock') + '` to create a new vault.');
+  if (r.keyReason) out('Keychain: ' + r.keyReason);
   const note = keyNote(r);
   if (note) out(note);
   return 0;

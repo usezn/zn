@@ -124,6 +124,29 @@ test('--yes lets a script purge without a terminal or a phrase', async (t) => {
   assert.match(said.join('\n'), /Purged:/);
 });
 
+test('purge says why no keychain entry was deleted when keychain.json is missing and no backend is given', async (t) => {
+  const s = setup(t);
+  s.fill();
+  fs.unlinkSync(path.join(s.znHome, 'vault', 'keychain.json'));
+  const said = [];
+  assert.equal(await purge.purgeVault({ yes: true }, person({ stdin: { isTTY: false }, out: (l) => said.push(l) })), 0);
+  const text = said.join('\n');
+  assert.match(text, /Purged: \d+ files deleted/);
+  assert.match(text, /Keychain: no keychain\.json in this vault and no backend given, so nothing was deleted/);
+  assert.equal(purge.targets({}).files.length, 0);
+});
+
+test('purge output is unchanged when keychain.json names the backend', async (t) => {
+  const s = setup(t);
+  s.fill();
+  const said = [];
+  assert.equal(await purge.purgeVault({ yes: true }, person({ stdin: { isTTY: false }, out: (l) => said.push(l) })), 0);
+  const text = said.join('\n');
+  assert.match(text, /Purged: \d+ files deleted/);
+  assert.doesNotMatch(text, /Keychain:/);
+  assert.doesNotMatch(text, /no backend given/);
+});
+
 test('with no vault there is nothing to purge', async (t) => {
   setup(t);
   const said = [];
