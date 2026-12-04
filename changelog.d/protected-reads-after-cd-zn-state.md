@@ -1,0 +1,2 @@
+### Security
+- A file read after a `cd` is now refused when the folder the `cd` leads to makes it part of zn's own state folder (for example `cd ~ && cat .zn/config.json`), including when the `cd` goes somewhere zn cannot follow. Credential files and `.env` files were already covered. A private key file read after a `cd`, also through a link, is now judged by the file in the folder the `cd` leads to, and the rest of the command is still checked when that file holds no private key.
