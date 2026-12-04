@@ -253,7 +253,8 @@ jobs:
   test-python:
     name: Python ${{ matrix.python-version }} tests & benchmarks (${{ matrix.os }})
     # Every entry except the required Python 3.12 on Ubuntu, which is the job below, outside the matrix so that its
-    # name is literal. Draft pull requests skip this job; marking the pull request ready for review runs it.
+    # name is literal, and Python 3.12 on Windows, which is the job test-python-windows (it also runs in the merge
+    # queue into next). Draft pull requests skip this job; marking the pull request ready for review runs it.
     if: ${{ (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || github.base_ref == 'main' || startsWith(github.base_ref, 'release/') || github.event.merge_group.base_ref == 'refs/heads/main' || startsWith(github.event.merge_group.base_ref, 'refs/heads/release/') || contains(github.event.pull_request.labels.*.name, 'full-ci')) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
@@ -267,7 +268,6 @@ jobs:
           - {os: ubuntu-latest, python-version: "3.11"}
           - {os: ubuntu-latest, python-version: "3.13"}
           - {os: ubuntu-latest, python-version: "3.14"}
-          - {os: windows-latest, python-version: "3.12"}
           - {os: macos-latest, python-version: "3.12"}
     defaults:
       run:
@@ -300,6 +300,51 @@ jobs:
       - name: Install package and test dependencies
         if: steps.scope.outputs.run == 'true'
         # Test tools pinned with hashes; the package itself has no dependencies.
+        run: |
+          python -m pip install --disable-pip-version-check --no-cache-dir --require-hashes --no-deps --requirement .github/pip-bootstrap-requirements.txt
+          python -m pip install --require-hashes -r .github/ci-test-requirements.txt
+          python -m pip install --no-deps --no-build-isolation -e packages/zn-gate-py
+      - name: Run pytest (unit + integration)
+        if: steps.scope.outputs.run == 'true'
+        working-directory: packages/zn-gate-py
+        # Three pytest processes at once (see the script): each of the two long linear-time files has its own and the rest share the third.
+        run: bash ../../.github/scripts/run-pytest-sharded.sh python
+      - name: Run benchmark verification
+        if: steps.scope.outputs.run == 'true'
+        run: python bench/bench_python.py
+
+  # Python 3.12 on Windows, outside the matrix above so that it can also run in the merge queue into next: before,
+  # a change that broke the Python tests on Windows was found by the nightly run after the merge. About 6 minutes,
+  # so it does not lengthen a typical merge queue entry. Like the Ubuntu
+  # jobs, it runs the tests only when the change touches the Python package (ci-scope.sh). Not a required check:
+  # the merge queue shows its result but does not wait for it until it is added to the required checks of next.
+  # Pull requests into next run it only with the full-ci label; draft pull requests skip it.
+  test-python-windows:
+    name: Python 3.12 tests & benchmarks (windows-latest)
+    if: ${{ (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && (github.event_name != 'pull_request' || github.base_ref == 'main' || startsWith(github.base_ref, 'release/') || contains(github.event.pull_request.labels.*.name, 'full-ci')) }}
+    runs-on: windows-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Decide what this change needs
+        id: scope
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          FULL: ${{ (github.event_name != 'pull_request' && github.event_name != 'merge_group') || github.base_ref == 'main' || startsWith(github.base_ref, 'release/') || github.event.merge_group.base_ref == 'refs/heads/main' || startsWith(github.event.merge_group.base_ref, 'refs/heads/release/') || contains(github.event.pull_request.labels.*.name, 'full-ci') }}
+        run: bash .github/scripts/ci-scope.sh
+      - name: Set up Python 3.12
+        if: steps.scope.outputs.run == 'true'
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+      - name: Install package and test dependencies
+        if: steps.scope.outputs.run == 'true'
         run: |
           python -m pip install --disable-pip-version-check --no-cache-dir --require-hashes --no-deps --requirement .github/pip-bootstrap-requirements.txt
           python -m pip install --require-hashes -r .github/ci-test-requirements.txt
@@ -719,7 +764,7 @@ jobs:
   alert-on-scheduled-failure:
     name: open or update the scheduled failure issue
     if: always() && github.repository == 'usezn/zn' && github.event_name == 'schedule' && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
-    needs: [test-node, test-node-22, test-node-18, test-node-24, test-python-312, test-python, python-warnings, python-coverage, lint, pack-node, build-python, go]
+    needs: [test-node, test-node-22, test-node-18, test-node-24, test-python-312, test-python, test-python-windows, python-warnings, python-coverage, lint, pack-node, build-python, go]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
