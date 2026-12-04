@@ -4,6 +4,8 @@
 // change without an updated snapshot. Regenerate the snapshot with
 // node scripts/update-rules-snapshot.js (see CONTRIBUTING.md).
 
+const fs = require('node:fs');
+const path = require('node:path');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { LAYERS, SNAPSHOT_DIR, computeLayer, compareLayer, compareVersions, readSnapshot } = require('./helpers/rules_snapshot');
@@ -22,6 +24,21 @@ for (const name of Object.keys(LAYERS)) {
     assert.equal(problems.length, 0, problems.join('\n'));
   });
 }
+
+test('every snapshot file on disk is a valid entry for its layer and version', () => {
+  for (const name of Object.keys(LAYERS)) {
+    const dir = path.join(SNAPSHOT_DIR, name);
+    if (!fs.existsSync(dir)) continue;
+    for (const f of fs.readdirSync(dir)) {
+      const m = /^(\d{4}-\d{2}-\d{2}\.\d+)\.json$/.exec(f);
+      assert.ok(m, `${name}/${f} is not named <YYYY-MM-DD>.<N>.json`);
+      const entry = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8'));
+      assert.equal(entry.version, m[1], `${name}/${f} declares version ${entry.version}`);
+      assert.match(entry.version, /^\d{4}-\d{2}-\d{2}\.\d+$/, `${name}/${f} has an invalid version`);
+      assert.ok(Array.isArray(entry.ids) && entry.sha256 && typeof entry.sha256 === 'object', `${name}/${f} is missing ids or sha256`);
+    }
+  }
+});
 
 test('versions compare the integer suffix numerically, not as text', () => {
   assert.ok(compareVersions('2026-10-22.10', '2026-10-22.9') > 0);
