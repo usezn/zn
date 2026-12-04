@@ -5205,6 +5205,12 @@ function braceMayRequest(t) {
   });
 }
 
+/* A command with a brace word too large to list that may start a request: the whole command is scanned as what it
+   sends, with no host to allow, so a secret anywhere in it is still found (the shell may send any of its words). */
+function braceOverRequest(cmd) {
+  return { urls: [], parts: [{ where: 'code', text: 'a command whose brace lists make too many words for zn to check' }, { where: 'code', text: String(cmd) }] };
+}
+
 // One reading of the command text: the requests it makes go to `found`. `raw` is the command as written (for heredocs).
 function egressCollectText(raw, text, opts, depth, found) {
   const vars = shellVars.newScope();
@@ -5242,7 +5248,7 @@ function egressCollectText(raw, text, opts, depth, found) {
           if (alts === null) {
             // Unless none of its alternatives could start a request (echo{,}{,}{,}{,}{,}{,}{,} is only ever echo).
             if (!braceMayRequest(t)) break;
-            found.push({ urls: [], parts: [{ where: 'code', text: 'a command whose brace lists make too many words for zn to check' }] });
+            found.push(braceOverRequest(rest.slice(0, scan.end)));
             return;
           }
           if (alts.length !== 1 || alts[0] !== t) {
