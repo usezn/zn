@@ -286,8 +286,9 @@ prove it can read `~/.zn/run/session.key`.
   A separate operating-system identity for the broker, which would let the
   daemon tell zn-gate's own processes from the rest of your session, is not part
   of this release.
-- **Windows permissions are explicit.** The folders, the session key and the
-  pipe get an owner-only access list that the daemon reads back; see
+- **Windows permissions are explicit.** The folders and the session key get an
+  access list with one entry, your account, which the daemon reads back. The
+  pipe grants access to your account and to SYSTEM; see
   "Windows permissions are explicit" under "Design decisions and known limits".
 - **A vault started by an older zn-gate does not enforce any of this.**
   `zn unlock` restarts it, and `zn vault status` says when it is outdated. A
