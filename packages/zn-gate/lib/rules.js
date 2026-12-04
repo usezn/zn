@@ -11,7 +11,7 @@ const { envFlag } = require('./env-flag');
  * RULES_VERSION: 2026-12-04.1
  */
 
-const RULES_VERSION = '2026-12-04.4';
+const RULES_VERSION = '2026-12-04.5';
 
 // Word boundaries are written as explicit ASCII lookarounds, not \b: JavaScript's
 // \b is ASCII-only without the u flag, while Python's is Unicode. A letter such
@@ -742,9 +742,11 @@ const SPLIT_KEY_PREFIX_RE = new RegExp(SPLIT_KEY_PREFIX_SOURCE, 'g');
 const SPLIT_KEY_REACH = 128;
 // The next line does not start a NAME= or NAME: assignment (the same look-ahead as WRAP_BREAK_RE).
 const SPLIT_KEY_ASSIGN_RE = /[A-Za-z_][A-Za-z0-9_]*[ \t]*[=:](?!=[ \t]*(?:\r?\n|$))/y;
-// The breaks that may cut a key into two pieces: a bare line break (LF or CRLF) and an escaped one (backslash-n or
-// backslash-r backslash-n, as in a JSON string or a log line). Same as SPLIT_KEY_BREAK_RE in rules.py.
-const SPLIT_KEY_BREAK_RE = /\r?\n|\\r\\n|\\n/g;
+// The breaks that may cut a key into two pieces: a bare line break (LF or CRLF), an escaped one (backslash-n or
+// backslash-r backslash-n, as in a JSON string or a log line), and a quote join: a string closed and the next one
+// opened with the same quote, with a line break, a + or both between them ("..."<LF>"..." or '...' + '...').
+// Same as SPLIT_KEY_BREAK_RE in rules.py.
+const SPLIT_KEY_BREAK_RE = /(["'])[ \t]*(?:\+[ \t]*(?:\r?\n[ \t]*)?|\r?\n[ \t]*(?:\+[ \t]*)?)\1|\r?\n|\\r\\n|\\n/g;
 const SPLIT_KEY_BREAK_AT_RE = new RegExp(SPLIT_KEY_BREAK_RE.source, 'y');
 // ASCII-only text needs no compatibility folding.
 const NON_ASCII_RE = /[^\x00-\x7f]/;

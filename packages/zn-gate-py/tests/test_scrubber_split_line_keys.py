@@ -118,6 +118,35 @@ class SplitLineKeys(unittest.TestCase):
         out = redact_secrets(text)[0]
         self.assertEqual(leftover(key, 7, out), "", out)
 
+    def test_quote_join(self):
+        # A string closed and the next one opened with the same quote: over a line break, with a +, or both.
+        joins = ('"\n"', "'\n'", '"\r\n"', '"+"', "' + '", '" +\n  "', '"\n  + "')
+        for name, key, off in KEYS:
+            for cut in (len(key) - 1, off + 3):
+                for join in joins:
+                    with self.subTest(key=name, cut=cut, join=join):
+                        q = join[0]
+                        text = "key = " + q + key[:cut] + join + key[cut:] + q + "\n"
+                        out = redact_secrets(text)[0]
+                        self.assertEqual(leftover(key, off, out), "", out)
+                        self.assertTrue(out.startswith("key = " + q + "[REDACTED"), out)
+
+    def test_quote_join_shortest_case(self):
+        text = "AKIA" + "FAKE" * 3 + "FAK" + '"\n"' + "E"
+        self.assertEqual(redact_secrets(text)[0], "[REDACTED_AWS_KEY]")
+
+    def test_quoted_text_that_is_not_a_split_key_is_left_alone(self):
+        for text in (
+            '{"id": "AKIAFAKEFAKEFAKE"\n"name": "E"}',
+            '"sample AKIAFAKEFAKEFAKE"\n"and the rest"',
+            'url = "ghp_" + token',
+            'msg = "sk-" + "proj"',
+            # Different quotes do not make one string.
+            "AKIA" + "FAKE" * 3 + "FAK" + "\"\n'" + "E",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(redact_secrets(text)[0], text)
+
     def test_azure_account_key(self):
         key = body(86, ALNUM + "+/") + "=="
         text = "AccountKey=" + key[:80] + "\n" + key[80:]

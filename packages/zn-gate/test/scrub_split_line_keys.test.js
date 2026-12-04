@@ -122,6 +122,39 @@ test('an open-ended key in many escaped pieces is not cut short', () => {
   assert.equal(leftover(key, 7, out), '', out);
 });
 
+test('a quote join', () => {
+  // A string closed and the next one opened with the same quote: over a line break, with a +, or both.
+  const joins = ['"\n"', "'\n'", '"\r\n"', '"+"', "' + '", '" +\n  "', '"\n  + "'];
+  for (const [name, key, off] of KEYS) {
+    for (const cut of [key.length - 1, off + 3]) {
+      for (const join of joins) {
+        const q = join[0];
+        const out = redact('key = ' + q + key.slice(0, cut) + join + key.slice(cut) + q + '\n');
+        const where = `${name} cut ${cut} ${JSON.stringify(join)}: ${out}`;
+        assert.equal(leftover(key, off, out), '', where);
+        assert.ok(out.startsWith('key = ' + q + '[REDACTED'), where);
+      }
+    }
+  }
+});
+
+test('the quote join shortest case', () => {
+  assert.equal(redact('AKIA' + 'FAKE'.repeat(3) + 'FAK' + '"\n"' + 'E'), '[REDACTED_AWS_KEY]');
+});
+
+test('quoted text that is not a split key is left alone', () => {
+  for (const text of [
+    '{"id": "AKIAFAKEFAKEFAKE"\n"name": "E"}',
+    '"sample AKIAFAKEFAKEFAKE"\n"and the rest"',
+    'url = "ghp_" + token',
+    'msg = "sk-" + "proj"',
+    // Different quotes do not make one string.
+    'AKIA' + 'FAKE'.repeat(3) + 'FAK' + '"\n\'' + 'E',
+  ]) {
+    assert.equal(redact(text), text);
+  }
+});
+
 test('an Azure account key', () => {
   const key = body(86, ALNUM + '+/') + '==';
   assert.equal(redact('AccountKey=' + key.slice(0, 80) + '\n' + key.slice(80)), 'AccountKey=[REDACTED_AZURE_STORAGE_KEY]');

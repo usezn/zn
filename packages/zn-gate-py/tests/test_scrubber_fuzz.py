@@ -32,8 +32,8 @@ RUN_NODE_TESTS = HAVE_NODE or bool(os.environ.get("CI"))
 # FuzzCorpus fails on any single corpus case whose state changes, in either direction.
 SLICE_SEED = "split-keys-ci"
 SLICE_PER_PROVIDER = 6
-MAX_REMNANT_NODE = 64
-MAX_REMNANT_PYTHON = 64
+MAX_REMNANT_NODE = 57
+MAX_REMNANT_PYTHON = 57
 # The mismatches left are extra redaction only: one engine also takes part of the next line after a key (no key text is left).
 MAX_MISMATCH = 3
 

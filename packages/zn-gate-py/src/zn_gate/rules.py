@@ -1,6 +1,6 @@
 """
 zn deterministic rules engine - Python stdlib implementation.
-RULES_VERSION: 2026-12-04.4
+RULES_VERSION: 2026-12-04.5
 Zero external dependencies. Pure Python stdlib.
 
 The pattern constants in this module compile on first use: they are lazy proxies with the re.Pattern
@@ -53,7 +53,7 @@ from ._result_screen import (
 
 _BYTES_TYPES = (bytes, bytearray, memoryview)
 
-RULES_VERSION = "2026-12-04.4"
+RULES_VERSION = "2026-12-04.5"
 
 # Word boundaries are written as explicit ASCII lookarounds, not \b: Python's \b
 # is Unicode, JavaScript's is ASCII-only. Same patterns as rules.js.
@@ -282,9 +282,11 @@ SPLIT_KEY_PREFIX_RE = _rc(r'(?<![A-Za-z0-9])(?:' + '|'.join(
 SPLIT_KEY_REACH = 128
 # The next line does not start a NAME= or NAME: assignment (the same look-ahead as WRAP_BREAK_RE).
 _SPLIT_KEY_ASSIGN_RE = _rc(r'[A-Za-z_][A-Za-z0-9_]*[ \t]*[=:](?!=[ \t]*(?:\r?\n|$))')
-# The breaks that may cut a key into two pieces: a bare line break (LF or CRLF) and an escaped one (backslash-n or
-# backslash-r backslash-n, as in a JSON string or a log line). Same as SPLIT_KEY_BREAK_RE in rules.js.
-SPLIT_KEY_BREAK_RE = _rc(r'\r?\n|\\r\\n|\\n')
+# The breaks that may cut a key into two pieces: a bare line break (LF or CRLF), an escaped one (backslash-n or
+# backslash-r backslash-n, as in a JSON string or a log line), and a quote join: a string closed and the next one
+# opened with the same quote, with a line break, a + or both between them ("..."<LF>"..." or '...' + '...').
+# Same as SPLIT_KEY_BREAK_RE in rules.js.
+SPLIT_KEY_BREAK_RE = _rc(r'''(["'])[ \t]*(?:\+[ \t]*(?:\r?\n[ \t]*)?|\r?\n[ \t]*(?:\+[ \t]*)?)\1|\r?\n|\\r\\n|\\n''')
 NON_ASCII_RE = _rc(r'[^\x00-\x7f]')
 ANSI_ESCAPE_RE = _rc(r'\x1b\[[0-9;]*[a-zA-Z]|\x1b\][^\x07\x1b]*\x07')
 # Hard caps for the Base64 smuggling check: above either one the command is blocked.
