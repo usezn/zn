@@ -76,7 +76,7 @@ const { shQuote, portablePath } = require('../shell-quote');
 const { claudeCodePolicyWarnings, managedDir } = require('./managed-policy');
 const cfg = require('./config-file');
 const { configParseError } = require('../config-parse');
-const { hooksOf } = cfg;
+const { hooksOf, backup } = cfg;
 const launcher = require('./launcher');
 const { isSecretsToolName } = require('../broker/secrets-tools');
 
@@ -380,14 +380,6 @@ function assertMcpFile(opts = {}) {
   const s = objectField(readJson(file), 'mcpServers', file)[MCP_SERVER_NAME];
   // Uninstall would remove zn's server from it: the same project-file rule as the settings file.
   if (s && isZnSecretsServer(s)) cfg.assertProjectPath(file, opts, 'uninstall', id);
-}
-
-function backup(file) {
-  if (!fs.existsSync(file)) return null;
-  const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\..+/, '');
-  const dest = file + '.bak-zn-' + stamp;
-  fs.copyFileSync(file, dest);
-  return dest;
 }
 
 function stripOurs(groups) {
