@@ -44,6 +44,7 @@
 if (require.main === module) require('../compile-cache').enable();
 
 const fs = require('fs');
+const { readRegularText, writeFileAtomic } = require('../safe-write');
 const path = require('path');
 const policy = require('./policy');
 const markers = require('../broker/markers');
@@ -2011,12 +2012,12 @@ function seenFile(ev, name, opts) {
 }
 /** A session that is still in use keeps its memory: the age that pruneState goes by is the last use. */
 function touchSeen(file) {
-  try { const now = new Date(); fs.utimesSync(file, now, now); } catch (_) { /* gone */ }
+  try { if (fs.lstatSync(file).isFile()) { const now = new Date(); fs.utimesSync(file, now, now); } } catch (_) { /* gone */ }
 }
 function readSeen(file) {
   if (!file) return [];
   try {
-    const j = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const j = JSON.parse(readRegularText(file));
     return Array.isArray(j) ? j.filter((x) => typeof x === 'string') : [];
   } catch (_) {
     return [];
@@ -2026,7 +2027,8 @@ function writeSeen(file, list) {
   if (!file) return;
   try {
     fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-    fs.writeFileSync(file, JSON.stringify(list.slice(-500)), { mode: 0o600 });
+    // The state is a cache: a link or special file at its name is replaced, never followed.
+    writeFileAtomic(file, JSON.stringify(list.slice(-500)), { replaceSpecial: true });
   } catch (_) {
     /* no memory: the hook still answers */
   }
@@ -3166,7 +3168,7 @@ async function handleEvent(args, state, readText) {
   }
 }
 
-module.exports = { readConfig, handle, main, writeAnswer, oversizeEventForTest: oversizeEvent, failDecision, mapStrings, capNesting, decidePre, decidePost, INVISIBLE_CHARS_RE, postDeadlineMs, POST_STDIN_CAP, POST_TOKEN_CAP, POST_SCAN_CAP, topLevelKeys, decidePrompt, decideExpansion, decideStop, hasPrivateKey, VAULT_CLIENT_FILES, applyHunks };
+module.exports = { readSeen, writeSeen, readConfig, handle, main, writeAnswer, oversizeEventForTest: oversizeEvent, failDecision, mapStrings, capNesting, decidePre, decidePost, INVISIBLE_CHARS_RE, postDeadlineMs, POST_STDIN_CAP, POST_TOKEN_CAP, POST_SCAN_CAP, topLevelKeys, decidePrompt, decideExpansion, decideStop, hasPrivateKey, VAULT_CLIENT_FILES, applyHunks };
 
 // Direct entry (`node lib/hooks/runner.js <agent>`): what installed hooks call,
 // so a hook does not pay for loading the rest of the CLI.

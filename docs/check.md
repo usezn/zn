@@ -32,7 +32,7 @@ zn-gate makes a temporary folder with two files: a `.env` file that holds a fake
 
 ## What check writes to the decision log
 
-The test requests go through the real zn hooks, so they are recorded like any other decision. For each agent whose hook runs, the blocked request for the fake `.env` file is added to your local decision log (`evidence.jsonl` in the `.zn` folder, or in the folder `ZN_HOME` names). The request for the ordinary file is allowed and is not logged. There are eight supported agents, so one `zn-gate check` can add up to eight records, one per agent whose hook ran. They show the agent, the `read` tool and the verdict `block`.
+The test requests go through the real zn hooks, so they are recorded like any other decision. For each agent whose hook runs, the blocked request for the fake `.env` file is added to your local decision log (`evidence.jsonl` in the `.zn` folder, or in the folder `ZN_HOME` names). The request for the ordinary file is allowed and is not logged. There are eight agents with hooks (six supported, two experimental), so one `zn-gate check` can add up to eight records, one per agent whose hook ran. They show the agent, the `read` tool and the verdict `block`.
 
 - **They stay on your machine.** Like the rest of the log, they are never sent anywhere.
 - **They look like real blocks.** zn does not mark them as test records, and the preview in the record holds only the event and the tool, not the folder or the fake key. You can tell them apart by their time: they are written within a few seconds of each other, at the moment you ran the check.
@@ -340,7 +340,7 @@ A line that starts with `X` and says **NOT protected** gives one reason and one 
   its hook cannot start: Antigravity runs the command without a shell, split on spaces, so this one (<command>) is cut in the wrong place and never runs
   ```
 
-  Antigravity starts a hook by splitting the command on spaces, with no shell and no quotes, so a launcher path with a space in it (for example under `/Users/Jose Perez`) never starts. `zn hooks install antigravity` now refuses to write such a command. Choose a folder whose path has no spaces and run `ZN_HOOK_DIR=<that folder> zn hooks install antigravity` in your own terminal; the fix line says the same: if the path of your home folder has a space, choose a folder with no spaces and run `ZN_HOOK_DIR=<that folder> zn hooks install antigravity` in your own terminal; otherwise install zn-gate again and run `zn hooks install antigravity`.
+  Antigravity starts a hook by splitting the command on spaces, with no shell and no quotes, so a launcher path with a space in it (for example under `/Users/Example User`) never starts. `zn hooks install antigravity` now refuses to write such a command. Choose a folder whose path has no spaces and run `ZN_HOOK_DIR=<that folder> zn hooks install antigravity` in your own terminal; the fix line says the same: if the path of your home folder has a space, choose a folder with no spaces and run `ZN_HOOK_DIR=<that folder> zn hooks install antigravity` in your own terminal; otherwise install zn-gate again and run `zn hooks install antigravity`.
 
 - **The hook calls `zn`, and `zn` is not installed.**
 

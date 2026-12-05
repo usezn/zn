@@ -19,6 +19,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 from . import _winacl
+from ._safe_io import open_regular
 from .evidence import EvidenceLedgerError, _canonical_forms
 from .evidence_timesketch import (
     _json_js,
@@ -196,7 +197,7 @@ def _shown(value: Any) -> str:
 
 def _sha256_file(path: str) -> str:
     h = hashlib.sha256()
-    with open(path, "rb") as f:
+    with open_regular(path) as f:
         while True:
             data = f.read(256 * 1024)
             if not data:
@@ -308,7 +309,7 @@ def check_evidence_pack(pack_dir: str) -> Dict[str, Any]:
     any_preview = False
     items: List[Dict[str, Any]] = []
     try:
-        with open(os.path.join(pack_dir, records_name), "rb") as f:
+        with open_regular(os.path.join(pack_dir, records_name)) as f:
             raw = f.read()
     except OSError as e:
         problems.append(f"{records_name} cannot be read: {_os_error_code(e)}")

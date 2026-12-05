@@ -721,7 +721,8 @@ function uninstall(opts = {}) {
   report.backup = cfg.backup(file);
   report.removed = 1;
   const hooksLeft = isObj(data.hooks) ? Object.keys(data.hooks).length : 0;
-  const others = Object.keys(data).filter((k) => k !== 'version' && k !== 'hooks' && k !== 'disableAllHooks');
+  // Only zn's own "version" and "hooks" are not the user's. Any other key, "disableAllHooks" included, was set by the user and keeps the file.
+  const others = Object.keys(data).filter((k) => k !== 'version' && k !== 'hooks');
   if (!hooksLeft && !others.length) {
     fs.unlinkSync(file);
   } else {

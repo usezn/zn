@@ -32,7 +32,7 @@ const { znCommand, cliName } = require('../zn-command');
 // command wrapping). Bump it when a rule changes; see CONTRIBUTING.md.
 const shellVars = require('../shell-vars');
 const { normalizeWin32Spelling } = require('../win-path');
-const POLICY_RULES_VERSION = '2026-12-04.15';
+const POLICY_RULES_VERSION = '2026-12-04.8';
 
 /* ------------------------------ paths ------------------------------ */
 
@@ -475,15 +475,20 @@ function credentialAfterCd(text, opts) {
   const cwd = path.resolve(opts.cwd || process.cwd());
   const home = opts.home || os.homedir();
   const places = bases.dirs.filter((b) => b !== cwd);
+  // A glob (cd ~/keys && cat priv*, cd ~/.aws && cat cred*) is expanded in the folder the cd leads to, exactly as the same
+  // pattern written with that folder in front (globClass): a pattern too broad or too slow to check there is refused the same way.
+  const glob = GLOB_RE.test(t);
+  const classifyAt = (p) => (glob ? classifyWord(p, opts) : classifyPath(p, opts));
   // A folder zn followed is judged first: a match there does not depend on the cd zn cannot follow.
   for (const b of places) {
     const p = path.join(b, text);
-    const c = classifyPath(p, opts);
+    const c = classifyAt(p);
     if (!c || !CD_READ_KINDS.has(c.kind)) continue;
     // A key file is judged by what it holds in the folder the cd leads to (not in the folder the command starts in): a private key
     // there is refused with that reason, and a certificate or public key there lets the next folder be tried.
     if (c.kind === 'keyfile') {
-      const deny = keyFileDenial(p, c, opts);
+      // A pattern is listed in that folder and named as typed in the refusal.
+      const deny = glob ? keyFileDenial(text, c, { ...opts, cwd: b }) : keyFileDenial(p, c, opts);
       if (deny) return { cls: c, viaUnknown: false, deny };
       continue;
     }
@@ -509,7 +514,7 @@ function credentialAfterCd(text, opts) {
   for (const f of creds.files) guesses.push(path.dirname(f));
   for (const d of creds.dirs) guesses.push(d);
   for (const b of guesses) {
-    const c = classifyPath(path.join(b, text), opts);
+    const c = classifyAt(path.join(b, text));
     if (c && c.kind === 'credential') return { cls: c, viaUnknown: true };
   }
   return null;
