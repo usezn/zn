@@ -105,7 +105,9 @@ jobs:
         run: cargo test --locked
 
   private-file:
-    name: private file writer (${{ matrix.os }})
+    name: private file writer
+    # No matrix value in the name: GitHub adds the values in parentheses to each job that runs, and a job skipped by
+    # its if is listed under this plain name (a name with ${{ matrix.* }} is shown unexpanded when the job is skipped).
     # The owner-only file writer has a separate Windows implementation (protected DACL) and platform-specific
     # Unix code (file permissions), so its tests also run on Windows and macOS. Not a required check. It runs on
     # pushes to main and release branches, on the schedule and on manual runs, the nightly run on next included (the
