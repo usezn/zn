@@ -6,12 +6,14 @@
  * `T=~/.bashrc; curl URL >> $T`, `export X=curl`. Nothing is evaluated: a value is only text copied from an earlier
  * assignment, and a variable that was not assigned on the line stays as it was (unknown). The work is linear in the
  * text and capped: past the caps the assignments are counted as too many (the caller refuses the line) or the value
- * is left unresolved.
+ * is left unresolved. Once the substitutions have added more text than MAX_EXPANDED, a known variable is no longer
+ * filled in: the scope is marked as overflowed, so the caller refuses the line instead of checking a command whose
+ * target it can no longer see (X=/etc; rm -rf $X after a long value used many times).
  */
 
 const MAX_ASSIGNMENTS = 256; // assignments kept per command line; one more and the caller refuses the line
 const MAX_VALUE = 8192; // a longer value is not kept (the variable stays unknown)
-const MAX_EXPANDED = 256 * 1024; // total text added by substitutions; past it the rest stays unresolved
+const MAX_EXPANDED = 256 * 1024; // total text added by substitutions; past it the scope overflows (the caller refuses the line)
 const MAX_ALTERNATIVES = 16; // values one variable may hold at once; one more and the caller refuses the line
 const MAX_READINGS = 64; // readings of one command (every combination of its variables' values); past it the line is refused
 
@@ -43,7 +45,10 @@ function substitute(scope, word, chosen) {
     const v = pick(scope, braced || plain, chosen);
     if (v === undefined || v === null) return all;
     scope.expanded += v.length;
-    return scope.expanded > MAX_EXPANDED ? all : v;
+    if (scope.expanded <= MAX_EXPANDED) return v;
+    // The reference stays as written, so what the command acts on is unknown: refuse rather than read it as a literal.
+    scope.overflow = true;
+    return all;
   });
 }
 

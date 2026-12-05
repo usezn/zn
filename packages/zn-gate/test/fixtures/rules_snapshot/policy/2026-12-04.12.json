@@ -12,7 +12,6 @@
     "adminCommand",
     "adminDenial",
     "bashDenial",
-    "braceWords",
     "classifyPath",
     "classifyWord",
     "dotenvUnseenWriteDenial",
@@ -40,15 +39,15 @@
     "writeDenial"
   ],
   "sha256": {
-    "lib/hooks/policy.js": "6e048a8fcfef3c37181adb68e200704e0c3b87548acc2be4c24e06faaac206b4",
+    "lib/hooks/policy.js": "bac985e333ff36ed18d1012333853b8ff51ba5e25075ec637bda3e5a50f1373a",
     "lib/win-path.js": "5899804dd433687d715c6df7971f7d6022581f0b766a33149d0b8fa3c124215d",
     "lib/hooks/curl-files.js": "c1c87057eabf0f7cf1eccacf1822ec92e6242b328455b0756d269a168945a6c8",
     "lib/broker/files.js": "b4d7e8ef8c18a9b18f44ec0359a2faea5d86a6a4de5a7a03343781d10c088e3a",
     "lib/broker/markers.js": "ebcbd57f02c687cb049f13791b2da44cdf2d7e13e2e4765d1ce5624a986dc79c",
     "lib/broker/dotenv.js": "e6ae0b84799952f72a342f697dc357b128b5d5e2a0b1a82d500515fdc6395ebf",
     "lib/shell-quote.js": "91cf4832cf68d4a367854f0c6e982c349afad2934e634f743d33aaf7c71c7471",
-    "lib/destructive.js": "9113581080527ddaf3ddc30f173729b2ae9fe1051f1c7c65132f8f189fd95871",
-    "lib/shell-vars.js": "47e859639e910b2d1919a29eedac06b5da6c731426ee1aa87c05d2469b7c6492",
+    "lib/destructive.js": "7f137e89a66d0f2385022622e5bb2b70eb4accfb15b75e427e3c37b9517d90d5",
+    "lib/shell-vars.js": "67e3b685a0510f09151563f978571017c1fde8f70292361c8124251052b41f47",
     "lib/loader-env.js": "56a379d9adce51ebc591ca56ca492a3b1f2563e44e5377441e5b3a1a5ab3bdc7"
   }
 }
