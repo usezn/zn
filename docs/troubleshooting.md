@@ -577,6 +577,7 @@ This part is about `zn-gate check`, not `init --wrap-mcp`, which only reads MCP 
 
 - **"the file is not valid JSON, so ... cannot read its hooks and zn cannot add its own"**: the file has a syntax error, such as a missing or extra comma, a comment, or an unclosed bracket. Open the file in an editor that checks JSON, fix the error, and run `zn-gate check` again.
 - **"the file cannot be read (too large or no access)"**: your user cannot read the file, or it is too large for zn to read. Fix its permissions (see the section "Messages about files and folders", further below: [Messages about files and folders](#messages-about-files-and-folders)), and keep the settings file small.
+  <!-- Link target: the existing heading "### Messages about files and folders" further down this file (under "Messages from commands you run yourself"); the evidence --output section already links to the same anchor. -->
 - **"it looks like a zn hook but not the exact form zn writes, so zn cannot check it"**: a hook command was edited by hand, so it names zn but does not match the form zn writes. Remove that entry from the file, then run `zn hooks install <agent>` in your own terminal, with the agent's name (for example `claude-code`, `codex` or `cursor`; `zn hooks install` with an unknown name lists the supported agents), to write the current one.
 
 ## Block and warn reasons, by family
