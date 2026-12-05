@@ -942,7 +942,7 @@ zn: part of zn-gate is missing from this installation, so zn cannot check this a
 zn: something went wrong inside the zn hook, so this action was blocked to keep the user's secrets safe. If it happens again, ask the user to run `zn hooks install <agent>` to set up zn for <agent> again.
 ```
 
-**What happened:** the hook that checks your agent could not run its checks, because part of zn-gate is gone (often after a Node.js upgrade) or something broke inside it. zn blocks what it cannot check. Related messages say the hook "cannot start because the Node.js or the zn-gate files it was installed with are gone", "failed", "ended without confirming its answer", or that "the check could not finish in time or failed" (Antigravity).
+**What happened:** the hook that checks your agent could not run its checks, because part of zn-gate is gone (often after a Node.js upgrade) or something broke inside it. zn blocks what it cannot check. Related messages say the hook "cannot start because zn-gate is not installed any more (the Node.js or the files it was installed with are gone)", "failed", "ended without confirming its answer", or that "the check could not finish in time or failed" (Antigravity).
 
 **Is it safe?** Yes, the action was blocked. But nothing is being checked until you repair it.
 
@@ -1161,7 +1161,7 @@ If `zn run` instead says your vault is locked, see [section 5](#5-your-secret-va
 
 **What to do:** see "If the passphrase is right but the vault will not open" in [section 5](#5-your-secret-vault-is-locked). Do not run `zn vault reset` first.
 
-#### "the Copilot hooks file had `disableAllHooks` turned on and zn removed it" / "your Copilot user settings have `disableAllHooks` turned on"
+#### "`disableAllHooks` was true in this file and was removed: it switched every hook of the file off" / "your Copilot user settings have `disableAllHooks` turned on"
 
 ```text
 "disableAllHooks" was true in this file and was removed: it switched every hook of the file off.
@@ -1592,6 +1592,6 @@ Use `~/.bashrc` instead of `~/.zshrc` if you use bash. Then open a new terminal 
 
 ### init says there is no internet connection
 
-If `zn-gate init` cannot reach the npm registry, it says "no internet connection: npm could not reach the registry" and what to do next, instead of a message about permissions. Check your connection (and any proxy or VPN), then run `npx -y zn-gate init` again. The npm install step gives up after about 30 seconds and never waits more than 3 minutes. On Windows it also stops npm itself, so nothing goes on installing in the background. A real permission error still gets the advice above.
+If `zn-gate init` cannot reach the npm registry, it says "npm could not reach the registry", adds that the cause may be no internet connection, a VPN or proxy that blocks it, or a company registry that is down, and tells you what to do next, instead of a message about permissions. Check your connection (and any proxy or VPN), then run `npx -y zn-gate init` again. The npm install step gives up after about 30 seconds and never waits more than 3 minutes. On Windows it also stops npm itself, so nothing goes on installing in the background. A real permission error still gets the advice above.
 
 **To see the technical detail of an error:** run the command again with `ZN_VERBOSE=1`, or set `DEBUG=zn` (also `zn*`, `zn:*`, `zn-gate` or `zn-gate:*`, alone or in a comma-separated list). Other `DEBUG` values, such as `DEBUG=*`, do not change what zn prints. The Node.js and Python packages follow the same rule.
