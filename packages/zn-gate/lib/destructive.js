@@ -28,7 +28,7 @@
  * so quotes and escapes read the same as in the rest of the policy.
  */
 
-const COMMAND_RULES_VERSION = '2026-12-04.2';
+const COMMAND_RULES_VERSION = '2026-12-04.5';
 
 const REASONS = {
   rm_root_home: 'it deletes the home folder, the filesystem root or a system folder, recursively',
@@ -843,6 +843,9 @@ const WIDE_BRACE_ALTS = 4096;
 const MAX_BRACE_WORK = 4096;
 const BRACE_BUDGET = Symbol('brace-budget');
 let BRACE_WORK = 0;
+// Set when a command of the line has a word that cannot be listed and may run a program these rules read: a line no rule
+// names is then refused instead of allowed.
+let BRACE_UNLISTED = false;
 let BRACE_SEEN = new Map();
 
 /* Whether some word of the command, in any of its brace alternatives, is a program these rules read (the head word may itself be a brace list). */
@@ -851,6 +854,30 @@ function braceWordsRead(words) {
     const alts = braceAltsWide(w);
     return alts !== null && alts.some((a) => headIsRead(programName(a)));
   });
+}
+
+/* Whether a command with a word that has too many brace alternatives to list may run a program these rules read. Such a
+   word may be any word: it may name the program when it stands where the program goes (first, after assignments and
+   keywords only, or anywhere after a wrapper such as sudo or env), and it may name any target. So the command is read when
+   a listed word names a program these rules read, or when an unlisted word may be the program itself. */
+function unlistedWordsRead(words, alts) {
+  if (braceWordsRead(words)) return true;
+  let lead = true; // no word that runs as the program has been seen yet
+  let wrapped = false; // a wrapper came earlier: a later word may be the program it runs
+  for (let i = 0; i < words.length; i++) {
+    const a = alts[i];
+    if (a === null) {
+      if (lead || wrapped) return true;
+      continue;
+    }
+    if (a.some((x) => isWrapperName(programName(x)))) wrapped = true;
+    if (!a.every((x) => ASSIGN_RE.test(x) || SHELL_KEYWORDS.has(x) || x === 'function' || x === 'coproc')) lead = false;
+  }
+  return false;
+}
+
+function isWrapperName(name) {
+  return WRAPPERS.has(name) || policyModule().WRAPPER_NAMES.has(name);
 }
 
 /* The alternatives of a word with brace lists. A word with more alternatives than the usual limit is expanded again with a
@@ -881,6 +908,9 @@ function flatBraceWords(words) {
 function checkSimple(words, depth, known, rc = 0) {
   if (words.some((w) => w.includes('{'))) {
     const alts = words.map(braceAltsWide);
+    // A word that cannot be listed is not read only as written: when the command may run a program these rules read, the
+    // line is refused (unless a rule names it first), because that word may be the program or a protected target.
+    if (alts.includes(null) && unlistedWordsRead(words, alts)) BRACE_UNLISTED = true;
     let total = 1;
     let over = false;
     for (const a of alts) {
@@ -1583,7 +1613,12 @@ function analyzeText(cmd, depth = 0, known = null, requoted = false, rc = 0) {
 function analyzeLine(command) {
   BRACE_WORK = 0;
   BRACE_SEEN = new Map();
-  try { return analyze(command, 0); } catch (e) {
+  BRACE_UNLISTED = false;
+  try {
+    const hit = analyze(command, 0);
+    if (hit || !BRACE_UNLISTED) return hit;
+    return ENABLED === null || ENABLED.size > 0 ? OVERFLOW : null;
+  } catch (e) {
     if (e === BRACE_BUDGET) return ENABLED === null || ENABLED.size > 0 ? OVERFLOW : null;
     throw e;
   } finally {
