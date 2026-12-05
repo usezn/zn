@@ -80,7 +80,19 @@ This is a summary of the sections below. Each command is run in your own termina
 - **Empty hooks files.** Codex CLI keeps `~/.codex/hooks.json` (or the file in the folder that `CODEX_HOME` names), which holds `{}` when it had nothing else in it. Cursor keeps `~/.cursor/hooks.json` with an empty `"hooks": {}` entry. Google Antigravity deletes its file when nothing else is in it. Empty hooks files do nothing; delete them by hand if you want them gone.
 - **Settings backups** (`*.bak-zn-<time>`, for example `hooks.json.bak-zn-20261111T101010`). A copy of each settings file, written in the same folder before uninstall changed it. Do not copy one back unless you want the hooks back, because it still has them. Remove them by hand when you no longer need them.
 
-To remove everything zn-gate keeps, delete the `.zn` folder in your home folder (or the folder that `ZN_HOME` names, if you set it): `rm -rf ~/.zn`. That deletes the decision log, the statistics, your settings (`config.json`), the `reach` and secret-request logs, and the vault. If the vault was kept, deleting the folder deletes your stored secrets for good. Put your `.env` values back first (see [Your `.env` files and the vault](#4-your-env-files-and-the-vault)), or answer yes to the vault question in `zn-gate uninstall`.
+To remove everything zn-gate keeps, do these steps in order.
+
+1. Put your `.env` values back first (see [Your `.env` files and the vault](#4-your-env-files-and-the-vault)).
+2. Run `zn-gate vault purge` (see [vault purge](cli.md#vault-purge)). It deletes the vault files and the vault key in your system keychain, and checks that none is left. If you answered yes to "Delete the vault too?" in `zn-gate uninstall`, this step is already done: that answer runs the same removal. Deleting the `.zn` folder alone does not remove that key.
+3. Delete the `.zn` folder in your home folder (or the folder that `ZN_HOME` names, if you set it): `rm -rf ~/.zn`. That deletes the decision log, the statistics, your settings (`config.json`) and the `reach` and secret-request logs.
+
+If you deleted the folder first and the key is still in the keychain, remove it by hand. The name is `zn-vault` and the account is `age-identity` (use the name you set in `ZN_KEYCHAIN_SERVICE`, if any):
+
+- macOS: `security delete-generic-password -s zn-vault -a age-identity`
+- Windows: in Credential Manager, under Windows Credentials, delete the entry `zn-vault:age-identity`
+- Linux: `secret-tool clear service zn-vault account age-identity`
+
+The API key for `zn-gate connect` is a separate entry (`zn-cloud`). `zn-gate disconnect` removes it.
 
 ## By agent
 
