@@ -152,7 +152,7 @@ STRIPE_KEY=__ZN_STRIPE_KEY__
 PORT=3000
 ```
 
-`zn env unshadow` restores the original from the encrypted copy. See [Secrets](secrets.md#2-move-your-env-values-into-the-vault).
+`zn env unshadow .env --backup <name>` restores the original from the encrypted copy (`zn env shadow` prints the name). See [Secrets](secrets.md#2-move-your-env-values-into-the-vault).
 
 **Dry run.** Add `--dry-run` to see what a command would change. For example, `zn-gate uninstall --dry-run` prints the plan (each agent, with the file paths) and changes nothing. Run the command again without `--dry-run` to do it. See the [command line reference](cli.md#uninstall).
 
