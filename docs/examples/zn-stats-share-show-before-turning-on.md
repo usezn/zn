@@ -59,7 +59,7 @@ The first lines say what a report holds and where it would go:
 
 ```text
 What is shared, once a day, only if you turn sharing on: a random id for this installation (a new one each time you turn sharing on), the day, the zn-gate version, the operating system, the Node.js version, the agent and part of zn-gate used most that day, and how many secrets of each built-in type were found (for example AWS_KEY 3). Never secret values, prompts, variable or secret names, file names, paths, repository names, hosts or emails.
-Where: <https://api.usezn.com/v1/telemetry>.
+Where: https://api.usezn.com/v1/telemetry.
 ```
 
 When sharing is off, the command only shows an example. It is built from your counts of the last complete day, with a placeholder instead of the random id. Right after your first use there is no complete day yet, because only days before today are shared:
