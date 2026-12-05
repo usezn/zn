@@ -61,11 +61,17 @@ function unknownBackend(name, known) {
    not a new agent format, so the step is about the call. The limits are the ones the path scan really uses. */
 const { MAX_NEST_DEPTH, MAX_NEST_NODES } = require('./nest-limits');
 const UNREADABLE_FILE_ADDRESS = 'zn: could not read a file address in this call, so zn cannot check it and blocked it. ' +
-  'The arguments are nested deeper than ' + MAX_NEST_DEPTH + ' levels, hold more than ' + MAX_NEST_NODES + ' values, or contain a file: address zn cannot turn into a path. ' +
+  'The arguments are nested deeper than ' + MAX_NEST_DEPTH + ' levels, hold more than ' + MAX_NEST_NODES + ' objects, or contain a file: address zn cannot turn into a path. ' +
   'Next step: ask the agent to send the call again with flatter arguments and each file named as a plain path.';
 const UNREADABLE_MCP_ARGUMENTS = 'zn: this MCP call was blocked because zn could not read every file name in its arguments: they are nested deeper than ' +
-  MAX_NEST_DEPTH + ' levels, hold more than ' + MAX_NEST_NODES + ' values, or contain a file: address zn cannot turn into a path. ' +
+  MAX_NEST_DEPTH + ' levels, hold more than ' + MAX_NEST_NODES + ' objects, or contain a file: address zn cannot turn into a path. ' +
   'Next step: ask the agent to send the call again with flatter arguments and each file named as a plain path.';
+/* The path scan of an MCP call reads at most this many values (objects, lists, texts and other values together). */
+const MCP_ARGS_MAX_VALUES = 20000;
+const MCP_ARGUMENTS_TOO_LARGE = 'zn: this MCP call was blocked because its arguments hold more than ' + MCP_ARGS_MAX_VALUES +
+  ' values, more than zn reads to look for file names. Next step: ask the agent to send the call again in smaller parts.';
+const MCP_ARGUMENTS_UNCHECKED = 'zn: this MCP call was blocked because zn could not check the file names in its arguments ' +
+  '(the check stopped with an error). Next step: ask the agent to send the call again; if it is blocked again, reinstall zn.';
 const TOO_DEEP_ACTION = 'zn: this action is nested too deeply for zn to check, so it was blocked. ' +
   'Next step: ask the agent to send the same action with flatter arguments.';
 
@@ -387,7 +393,7 @@ function teamJoinFailed(why) {
 }
 
 module.exports = {
-  UNREADABLE_FILE_ADDRESS, UNREADABLE_MCP_ARGUMENTS, TOO_DEEP_ACTION,
+  UNREADABLE_FILE_ADDRESS, UNREADABLE_MCP_ARGUMENTS, TOO_DEEP_ACTION, MCP_ARGS_MAX_VALUES, MCP_ARGUMENTS_TOO_LARGE, MCP_ARGUMENTS_UNCHECKED,
   agentNote, agentRefusal, notInteractive, PROMPT_CANCELLED, CLIPBOARD_NO_POWERSHELL, clipboardUnreadable, clipboardTimedOut,
   invalidDuration, DURATION_RANGE, unknownBackend, unlockNeedsTerminal, FOREGROUND_NEEDS_TERMINAL,
   PASSPHRASE_NEEDS_TERMINAL, passphraseCancelled, passphraseMismatch, passphraseStdinEmpty, forgetLockFirst, vaultAlreadyUnlocked,

@@ -20,7 +20,7 @@ use opentelemetry_sdk::{trace::SdkTracerProvider, Resource};
 use std::convert::Infallible;
 use std::path::PathBuf;
 use std::sync::Arc;
-use tokio::io::{self, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{self, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::broadcast;
 use tower_governor::GovernorLayer;
 use tower_http::cors::{AllowOrigin, CorsLayer};
@@ -799,13 +799,14 @@ async fn start_proxy(args: Args) -> Result<()> {
         .await?
         {
             zn::bounded_line::BoundedLine::Eof => break,
-            zn::bounded_line::BoundedLine::TooLong => Some(
-                r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Request too large"}}"#
-                    .to_string(),
-            ),
-            zn::bounded_line::BoundedLine::Line(line) => {
-                process_mcp_message(&line, &state, None).await.ok().flatten()
-            }
+            zn::bounded_line::BoundedLine::TooLong(head) => Some(zn::bounded_line::oversize_reply(
+                &head,
+                zn::bounded_line::MAX_STDIN_LINE_BYTES,
+            )),
+            zn::bounded_line::BoundedLine::Line(line) => process_mcp_message(&line, &state, None)
+                .await
+                .ok()
+                .flatten(),
         };
         if let Some(response) = response {
             stdout.write_all(response.as_bytes()).await?;
@@ -842,6 +843,34 @@ fn failed_closed(verdict: &serde_json::Value) -> bool {
     verdict["verdict"] == "block"
         && verdict["rule"] == RULE_CHECK_UNAVAILABLE
         && verdict.get("degraded").is_some()
+}
+
+/// Largest input `zn analyze` and `analyze_prompt` check. The Node and Python
+/// packages block a text over 4 MiB with rule `size:oversize` (docs/api-reference.md).
+///
+/// The work per input is bounded by this size: the managed rules are linear
+/// scans and regex matches (src/engine/rules.rs; the test
+/// `rules_scan_a_4_mib_text_in_bounded_time` measures it and fails on
+/// super-linear growth), and the neural and
+/// fusion models read a fixed window. The ONNX backend tokenizes the text and
+/// keeps only the first `seq` tokens (src/ai/backend.rs, "truncate, then pad"),
+/// so the model cost does not grow with the input; only the tokenizer pass is
+/// linear in it.
+const ANALYZE_MAX_BYTES: usize = 4 * 1024 * 1024;
+
+/// Rule name of the block given to an input over `ANALYZE_MAX_BYTES`.
+const RULE_SIZE_OVERSIZE: &str = "size:oversize";
+
+/// The block verdict for an input too large to check in full. It has the
+/// verdict fields plus `truncated: true`, as the packages report it.
+fn oversize_verdict() -> serde_json::Value {
+    serde_json::json!({
+        "verdict": "block",
+        "rule": RULE_SIZE_OVERSIZE,
+        "score": 1.0,
+        "reason": "Input too large to scan in full",
+        "truncated": true,
+    })
 }
 
 /// Load the policies from `policy_dir`. When policy enforcement is configured (a signing key or allowed
@@ -1117,27 +1146,56 @@ fn fail_closed_exit(verdict: &serde_json::Value) -> Option<(i32, String)> {
     ))
 }
 
+/// Read at most `ANALYZE_MAX_BYTES + 1` bytes, so an oversize input is detected
+/// without buffering all of it. Bytes, not text: the cut can fall inside a
+/// multi-byte character, which must not turn an oversize input into a UTF-8 error.
+async fn read_analyze_input<R: AsyncRead + Unpin>(reader: R) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    reader
+        .take(ANALYZE_MAX_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .await?;
+    Ok(bytes)
+}
+
+/// Verdict, exit code and stderr message for an input of `len` bytes that is
+/// too large to check in full, or `None` when it fits.
+fn oversize_outcome(len: usize) -> Option<(serde_json::Value, i32, String)> {
+    if len <= ANALYZE_MAX_BYTES {
+        return None;
+    }
+    Some((
+        oversize_verdict(),
+        EXIT_CHECK_UNAVAILABLE,
+        "analysis blocked: the input is over 4 MiB and cannot be checked in full".to_string(),
+    ))
+}
+
 async fn analyze_text(text: String) -> Result<i32> {
     let pipeline = build_pipeline().await?;
 
-    // Prepare analysis input - read from stdin if text is empty
-    let analysis_input = if text.trim().is_empty() {
-        let mut input = String::new();
-        let mut stdin = io::stdin();
-        // 64KB ceiling avoids unbounded pipe OOM; upgrade to streaming if larger payloads needed
-        const LIMIT: u64 = 64 * 1024;
-        let mut limited = (&mut stdin).take(LIMIT + 1);
-        limited.read_to_string(&mut input).await?;
-        if input.len() as u64 > LIMIT {
-            anyhow::bail!("input exceeds 64KB limit ({} bytes)", input.len());
+    // Read from stdin when no text is given.
+    let (analysis_input, input_len) = if text.trim().is_empty() {
+        let bytes = read_analyze_input(io::stdin()).await?;
+        let len = bytes.len();
+        if len > ANALYZE_MAX_BYTES {
+            (String::new(), len)
+        } else {
+            (String::from_utf8(bytes)?, len)
         }
-        input
     } else {
-        text
+        let len = text.len();
+        (text, len)
     };
-    let analysis_input = analysis_input.trim().to_string();
-
-    let output = pipeline.evaluate(&analysis_input).await;
+    // An input too large to check in full is blocked with a verdict, as the
+    // Node and Python packages do, and the command exits with the code of a
+    // blocked action; it is never checked in part.
+    if let Some((verdict, code, message)) = oversize_outcome(input_len) {
+        println!("{}", serde_json::to_string(&verdict)?);
+        eprintln!("Error: {message}");
+        return Ok(code);
+    }
+    let output = pipeline.evaluate(analysis_input.trim()).await;
 
     println!("{}", serde_json::to_string(&output)?);
 
@@ -1177,27 +1235,22 @@ impl ZnMcpServer {
     /// {"verdict": "block"|"allow", "rule": string|null, "score": number},
     /// plus "degraded" when a configured check could not run.
     #[tool(
-        description = "Analyze text for prompt injection and security risks. Returns a JSON verdict object with fields: verdict (block|allow), rule (matched rule name or null), score (fused risk score 0.0-1.0), and degraded (a reason, present only when a check turned on in the configuration could not run; the result is then an error with verdict block and rule check_unavailable)."
+        description = "Analyze text for prompt injection and security risks. Returns a JSON verdict object with fields: verdict (block|allow), rule (matched rule name or null), score (fused risk score 0.0-1.0), and degraded (a reason, present only when a check turned on in the configuration could not run; the result is then an error with verdict block and rule check_unavailable). Text over 4 MiB gets an error result (not a protocol error) with verdict block and rule size:oversize."
     )]
     async fn analyze_prompt(
         &self,
         Parameters(params): Parameters<AnalyzePromptParams>,
     ) -> Result<CallToolResult, McpError> {
-        // 64KB ceiling mirrors the CLI stdin limit
-        const LIMIT: usize = 64 * 1024;
         let input = params.text.trim();
         if input.is_empty() {
             return Err(McpError::invalid_params("text must not be empty", None));
         }
-        if params.text.len() > LIMIT {
-            return Err(McpError::invalid_params(
-                format!(
-                    "text exceeds {} byte limit ({} bytes)",
-                    LIMIT,
-                    params.text.len()
-                ),
-                None,
-            ));
+        // Too large to check in full: the block verdict comes back as an error
+        // result, the same way a check that could not run does.
+        if params.text.len() > ANALYZE_MAX_BYTES {
+            return Ok(CallToolResult::error(vec![ContentBlock::text(
+                oversize_verdict().to_string(),
+            )]));
         }
         let verdict = self.pipeline.evaluate(input).await;
         let content = vec![ContentBlock::text(verdict.to_string())];
@@ -1813,7 +1866,7 @@ async fn mcp_ws_handler(
         .and_then(|h| h.to_str().ok())
         .unwrap_or("");
     if !shield::McpShield::validate_origin(origin, &state.config.security.allowed_origins) {
-        log::warning(format!("Blocked Unauthorized WebSocket Origin: {}", origin)).ok();
+        log::warning(zn::handlers::websocket::blocked_origin_message(origin)).ok();
         return (axum::http::StatusCode::FORBIDDEN, "Origin not allowed").into_response();
     }
 
@@ -2232,10 +2285,51 @@ impl Drop for TracingGuard {
     }
 }
 
+/// Crates whose trace output prints whole WebSocket and HTTP messages, tool
+/// arguments and results included. When the global level is more verbose than
+/// info, they are capped at info unless RUST_LOG names them.
+const WIRE_CRATES: [&str; 4] = ["tungstenite", "tokio_tungstenite", "hyper", "h2"];
+
+/// The global level of a RUST_LOG value: its last bare level directive
+/// (`debug`, `warn`, ...), or `None` when it has none.
+fn global_level(spec: &str) -> Option<tracing::level_filters::LevelFilter> {
+    spec.split(',')
+        .map(str::trim)
+        .filter(|d| !d.contains('='))
+        .filter_map(|d| d.parse::<tracing::level_filters::LevelFilter>().ok())
+        .next_back()
+}
+
+/// The log filter for a RUST_LOG value: the value as given, plus an info cap for
+/// each wire crate that the value does not name itself. The cap only lowers
+/// those crates: it is added only when the global level is more verbose than
+/// info (`debug` or `trace`), so `info`, `warn`, `error` and `off` apply to the
+/// wire crates unchanged.
+fn log_filter(rust_log: Option<&str>) -> tracing_subscriber::EnvFilter {
+    use tracing::level_filters::LevelFilter;
+
+    let base = rust_log
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("info");
+    let mut spec = base.to_string();
+    if global_level(base).is_some_and(|level| level > LevelFilter::INFO) {
+        let named: Vec<&str> = base
+            .split(',')
+            .filter_map(|d| d.split('=').next().map(str::trim))
+            .collect();
+        for krate in WIRE_CRATES {
+            if !named.contains(&krate) {
+                spec.push_str(&format!(",{krate}=info"));
+            }
+        }
+    }
+    tracing_subscriber::EnvFilter::new(spec)
+}
+
 /// Initialize OTLP Tracing and Registry
 fn init_tracing() -> Result<TracingGuard> {
-    let env_filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
+    let env_filter = log_filter(std::env::var("RUST_LOG").ok().as_deref());
 
     // Logs go to stderr, through the redactor: stdout carries the JSON-RPC
     // replies of `zn start` and nothing else may be written there.
@@ -3793,8 +3887,8 @@ mod policy_load_refusal_tests {
 #[cfg(test)]
 mod degraded_verdict_tests {
     use super::{
-        fail_closed_exit, failed_closed, AnalyzePromptParams, AnalyzerPipeline, ZnConfig,
-        ZnMcpServer, EXIT_CHECK_UNAVAILABLE,
+        fail_closed_exit, failed_closed, oversize_outcome, read_analyze_input, AnalyzePromptParams,
+        AnalyzerPipeline, ZnConfig, ZnMcpServer, ANALYZE_MAX_BYTES, EXIT_CHECK_UNAVAILABLE,
     };
     use rmcp::handler::server::wrapper::Parameters;
     use std::sync::Arc;
@@ -4040,5 +4134,175 @@ mod degraded_verdict_tests {
         let text = serde_json::to_string(&res.content).unwrap();
         assert!(!text.contains("degraded"), "{text}");
         assert!(text.contains("allow"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn mcp_tool_gives_a_verdict_for_text_over_64_kib() {
+        let server = ZnMcpServer {
+            pipeline: Arc::new(pipeline(false, true, true, Some("stub"))),
+        };
+        let big = BENIGN.repeat(2000);
+        assert!(big.len() > 64 * 1024);
+        let res = server
+            .analyze_prompt(Parameters(AnalyzePromptParams { text: big }))
+            .await
+            .expect("a tool result, not a protocol error");
+        assert_ne!(res.is_error, Some(true), "{res:?}");
+        let text = serde_json::to_string(&res.content).unwrap();
+        assert!(text.contains("verdict"), "{text}");
+        assert!(!text.contains("size:oversize"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn stdin_read_stops_one_byte_past_the_limit() {
+        let data = vec![b'a'; ANALYZE_MAX_BYTES + 5];
+        let bytes = read_analyze_input(&data[..]).await.unwrap();
+        assert_eq!(bytes.len(), ANALYZE_MAX_BYTES + 1);
+    }
+
+    #[tokio::test]
+    async fn stdin_read_cut_inside_a_multibyte_character_is_not_an_error() {
+        // 3-byte characters: the cut at limit + 1 bytes falls inside one
+        let data = "\u{20ac}".repeat(ANALYZE_MAX_BYTES / 3 + 10);
+        let bytes = read_analyze_input(data.as_bytes()).await.unwrap();
+        assert!(oversize_outcome(bytes.len()).is_some());
+    }
+
+    #[test]
+    fn an_input_at_the_limit_is_not_oversize() {
+        assert!(oversize_outcome(0).is_none());
+        assert!(oversize_outcome(ANALYZE_MAX_BYTES).is_none());
+    }
+
+    #[test]
+    fn an_input_over_the_limit_is_blocked_and_exits_2() {
+        let (verdict, code, message) =
+            oversize_outcome(ANALYZE_MAX_BYTES + 1).expect("oversize outcome");
+        assert_eq!(code, 2);
+        assert_eq!(code, EXIT_CHECK_UNAVAILABLE);
+        assert_eq!(verdict["verdict"], "block");
+        assert_eq!(verdict["rule"], "size:oversize");
+        assert_eq!(verdict["truncated"], true);
+        assert!(message.contains("over 4 MiB"), "{message}");
+    }
+
+    #[tokio::test]
+    async fn mcp_tool_blocks_text_over_the_size_limit_with_a_size_reason() {
+        let server = ZnMcpServer {
+            pipeline: Arc::new(pipeline(false, true, true, Some("stub"))),
+        };
+        let huge = "a".repeat(ANALYZE_MAX_BYTES + 1);
+        let res = server
+            .analyze_prompt(Parameters(AnalyzePromptParams { text: huge }))
+            .await
+            .expect("a tool result, not a protocol error");
+        assert_eq!(res.is_error, Some(true));
+        let text = serde_json::to_string(&res.content).unwrap();
+        assert!(text.contains("size:oversize"), "{text}");
+        assert!(text.contains("truncated"), "{text}");
+        assert!(text.contains("block"), "{text}");
+    }
+}
+
+#[cfg(test)]
+mod log_filter_tests {
+    use super::log_filter;
+    use tracing::level_filters::LevelFilter;
+
+    const WIRE: [&str; 4] = ["tungstenite", "tokio_tungstenite", "hyper", "h2"];
+
+    /// The directives of a filter, one `target=level` or bare level per entry.
+    fn directives(rust_log: Option<&str>) -> Vec<String> {
+        log_filter(rust_log)
+            .to_string()
+            .split(',')
+            .map(str::to_string)
+            .collect()
+    }
+
+    fn assert_capped(rust_log: Option<&str>) {
+        let d = directives(rust_log);
+        for krate in WIRE {
+            assert!(d.contains(&format!("{krate}=info")), "{rust_log:?}: {d:?}");
+        }
+    }
+
+    fn assert_not_capped(rust_log: Option<&str>) {
+        let d = directives(rust_log);
+        for krate in WIRE {
+            assert!(
+                !d.iter().any(|x| x.starts_with(&format!("{krate}="))),
+                "{rust_log:?}: {d:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn unset_means_info_without_caps() {
+        let d = directives(None);
+        assert!(d.contains(&"info".to_string()), "{d:?}");
+        assert_not_capped(None);
+        assert_not_capped(Some("  "));
+    }
+
+    #[test]
+    fn debug_caps_the_wire_crates_at_info() {
+        assert_capped(Some("debug"));
+        assert!(directives(Some("debug")).contains(&"debug".to_string()));
+    }
+
+    #[test]
+    fn trace_caps_the_wire_crates_at_info() {
+        assert_capped(Some("trace"));
+        assert!(directives(Some("trace")).contains(&"trace".to_string()));
+    }
+
+    #[test]
+    fn info_adds_no_caps() {
+        assert_not_capped(Some("info"));
+    }
+
+    #[test]
+    fn warn_is_not_raised_for_the_wire_crates() {
+        assert_not_capped(Some("warn"));
+        assert_eq!(
+            log_filter(Some("warn")).max_level_hint(),
+            Some(LevelFilter::WARN)
+        );
+    }
+
+    #[test]
+    fn error_is_not_raised_for_the_wire_crates() {
+        assert_not_capped(Some("error"));
+        assert_eq!(
+            log_filter(Some("error")).max_level_hint(),
+            Some(LevelFilter::ERROR)
+        );
+    }
+
+    #[test]
+    fn off_is_not_raised_for_the_wire_crates() {
+        assert_not_capped(Some("off"));
+        assert_eq!(
+            log_filter(Some("off")).max_level_hint(),
+            Some(LevelFilter::OFF)
+        );
+    }
+
+    #[test]
+    fn no_global_level_adds_no_caps() {
+        assert_not_capped(Some("zn=debug"));
+    }
+
+    #[test]
+    fn an_explicit_directive_for_a_wire_crate_is_honoured() {
+        let d = directives(Some("trace,tungstenite=debug"));
+        assert!(d.contains(&"tungstenite=debug".to_string()), "{d:?}");
+        assert!(!d.contains(&"tungstenite=info".to_string()), "{d:?}");
+        assert!(d.contains(&"hyper=info".to_string()), "{d:?}");
+
+        let d = directives(Some("warn,hyper=trace"));
+        assert!(d.contains(&"hyper=trace".to_string()), "{d:?}");
+        assert!(!d.iter().any(|x| x == "h2=info"), "{d:?}");
     }
 }
