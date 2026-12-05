@@ -472,11 +472,13 @@ The shield sits between your agent and an MCP server (see [shield](shield.md)). 
 [zn-shield BLOCKED TOOL] Tool '...' has an input schema too deep or too large for zn-gate to check (limit: 32 levels or 5000 entries)...
 ```
 
-**What it means:** there are two modes. In normal mode, a message that cannot be checked is refused or dropped, and the line starts with `[zn-shield BLOCKED ...]`. In shadow mode (`--shadow`), the shield watches and records, and does not change a message it can read. It still refuses a request from your agent that is over a size limit (see below), and it still drops a line from the server that is over 64 MiB. Any other message it cannot check is passed on unchecked, and the line starts with `[zn-shield]` and says "shadow mode passes it on unchecked". A shadow line therefore means that the message was not checked. It does not mean it was blocked.
+**What it means:** there are two modes. In normal mode, a message that cannot be checked is refused or dropped, and the line starts with `[zn-shield BLOCKED ...]`. In shadow mode (`--shadow`), the shield watches and records, and does not change a message it can read. It still refuses a request from your agent that is over a size limit (see below), and it still drops a line from the server that is over 64 MiB. Any other message it cannot check is passed on unchecked, and the line starts with `[zn-shield]` and says "shadow mode passes it on unchecked". Such a line means that the message was not checked, not that it was blocked. One case is different: a server line over 64 MiB prints the same "shadow mode passes it on unchecked" wording, but the line is in fact dropped (see the last paragraph of the next entry).
 
 ### "shadow mode passes it on unchecked"
 
-**What it means:** the shield could not check that line (it is not valid JSON, it is not an MCP message, or a batch holds something that is not a message), so it went through without a check. The same is true for a server line that is over the nesting, value or batch limits (but not for one over 64 MiB, which is dropped even in shadow mode, although its line says it passes it on), and for a nested value the shield did not look into (`... not checked: nested too deeply (shadow mode passes it on).`).
+**What it means:** the shield could not check that line (it is not valid JSON, it is not an MCP message, or a batch holds something that is not a message), so it went through without a check. The same is true for a server line that is over the nesting, value or batch limits, and for a nested value the shield did not look into (`... not checked: nested too deeply (shadow mode passes it on).`).
+
+**Over the size limit, shadow mode does not pass the line on.** A request from your agent that is over 32 MiB is refused as in normal mode: the shield prints `[zn-shield BLOCKED REQUEST] A message from the client was not sent: its line is longer than 32 MiB (...)`, the server never gets it, and the agent gets an error. A line from the server that is over 64 MiB is dropped: the shield prints `[zn-shield] A line from the server was not checked (its line is longer than 64 MiB (...)); shadow mode passes it on unchecked.`, but the line is not forwarded, and the agent gets no answer for it. Only the wording of that line is wrong; the line is dropped. Treat it as dropped.
 
 **What to do:** read the decision log as [shield](shield.md) describes. When the log looks right, run `init --wrap-mcp` (or remove `--shadow` from the command), so these lines are refused instead of passed on.
 
@@ -883,7 +885,7 @@ The action ran without a check. A message that zn writes for a specific block st
 
 ### "zn: part of zn-gate is missing from this installation ... (fail-open: event passed through)"
 
-**What it means:** the same setting, applied to a missing part of the installation. The message ends with "(fail-open: event passed through)". Its fix is in the entry for "zn: part of zn-gate is missing from this installation", in [section 18](#18-your-agent-says-zn-gate-is-not-installed-any-more).
+**What it means:** the same setting, applied to a missing part of the installation. The message ends with "(fail-open: event passed through)". Its fix is in the entry ["zn: part of zn-gate is missing from this installation"](#zn-part-of-zn-gate-is-missing-from-this-installation--zn-something-went-wrong-inside-the-zn-hook), in the block and warn reasons below.
 
 ### What the setting `hooks.whenUnavailable` accepts
 
