@@ -257,15 +257,46 @@ test('an oversized server batch: each request waiting for an answer gets an erro
   } finally { await s.stop(); }
 });
 
-test('shadow mode: an oversized server line is not blocked and not answered; stderr says it was not checked', async () => {
+test('shadow mode: an oversized server line is passed on whole and in order; stderr says it was not checked', async () => {
   const s = startShield({ serverLineBytes: 100000 }, {}, ['--shadow']);
   try {
+    s.send(call(4, 'ok'));
     s.send(call(5, 'big_line'));
-    await s.wait(() => /shadow mode passes it on unchecked/.test(s.stderr), 'stderr notice');
-    await s.err(/\[zn-shield\] A line from the server was not checked \(its line is longer than 100000 bytes/);
-    assert.ok(!s.json().some((m) => m.id === 5), 'no answer, no error');
     s.send(call(6, 'ok'));
-    assert.equal((await s.reply(6)).result.content[0].text, 'fine');
+    await s.reply(6);
+    await s.err(/\[zn-shield\] A line from the server was not checked \(its line is longer than 100000 bytes/);
+    const big = s.json().find((m) => m.id === 5);
+    assert.ok(big && big.error === undefined, 'the answer reaches the client, no error in its place');
+    assert.equal(big.result, 'a'.repeat(300000), 'byte for byte');
+    assert.deepEqual(s.json().map((m) => m.id), [4, 5, 6], 'in the order the server sent them');
+  } finally { await s.stop(); }
+});
+
+test('shadow mode: an oversized client line reaches the server whole, between two normal ones', async () => {
+  const s = startShield({ clientLineBytes: 100000 }, {}, ['--shadow']);
+  try {
+    s.send(call(1, 'ok'));
+    s.send('{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"ok","arguments":{"pad":"' + 'b'.repeat(300000) + '"}}}');
+    s.send(call(3, 'ok'));
+    await s.reply(3);
+    await s.err(/\[zn-shield\] A message from the client was not checked \(its line is longer than 100000 bytes/);
+    assert.deepEqual(s.json().map((m) => m.id), [1, 2, 3]);
+    assert.ok(s.json().every((m) => m.error === undefined));
+    const got = s.received();
+    assert.equal(got.length, 3);
+    assert.ok(got[1] > 300000, 'the server read the whole long line');
+  } finally { await s.stop(); }
+});
+
+test('outside shadow mode an oversized client line is still refused and never reaches the server', async () => {
+  const s = startShield({ clientLineBytes: 100000 });
+  try {
+    s.send('{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"ok","arguments":{"pad":"' + 'b'.repeat(300000) + '"}}}');
+    const r = await s.reply(2);
+    assert.equal(r.error.code, -32600);
+    s.send(call(3, 'ok'));
+    await s.reply(3);
+    assert.equal(s.received().length, 1);
   } finally { await s.stop(); }
 });
 

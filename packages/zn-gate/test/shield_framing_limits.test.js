@@ -348,6 +348,29 @@ test('two list answers for the same id in one server batch: the second is replac
   } finally { await s.stop(); }
 });
 
+test('createLineReader hands an oversized line on piece by piece when asked, in order, without holding it', () => {
+  const { createLineReader } = require('../lib/shield_framing');
+  const { PassThrough } = require('stream');
+  const run = (withPieces) => {
+    const stream = new PassThrough();
+    const events = [];
+    createLineReader(stream, {
+      maxBytes: 10,
+      onLine: (l) => events.push(['line', l.toString()]),
+      onOversizePiece: withPieces ? (b) => events.push(['piece', b.toString()]) : undefined,
+      onOversize: ({ bytes }) => events.push(['over', bytes]),
+    });
+    for (const c of ['ab\n', '123456', '789', '0ABCDE\n', 'cd\n']) stream.write(c);
+    stream.end();
+    return events;
+  };
+  const got = run(true);
+  assert.deepEqual(got[0], ['line', 'ab']);
+  assert.equal(got.filter((e) => e[0] === 'piece').map((e) => e[1]).join(''), '1234567890ABCDE');
+  assert.deepEqual(got.slice(-2), [['over', 15], ['line', 'cd']]);
+  assert.deepEqual(run(false), [['line', 'ab'], ['over', 15], ['line', 'cd']]);
+});
+
 test('a request the client cancels is released from the pending table', async () => {
   const s = startShield({ pending: 3 });
   try {
