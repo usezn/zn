@@ -223,22 +223,44 @@ function normalize(raw) {
     };
   }
   if (!event) return base;
-  const toolName = String(raw.tool_name || '');
+  // A falsy tool_name (undefined, null, '', 0, false, NaN) is '' and runner.js (unreadablePre) blocks the call, as it always did. A
+  // truthy name that is not a string (a number, array or object) is written out as text, so a call that carries a command text
+  // under such a name is still judged below.
+  const toolName = raw.tool_name ? String(raw.tool_name) : '';
   const mcp = /^mcp__(.+?)__(.+)$/.exec(toolName);
   const ti = raw.tool_input && typeof raw.tool_input === 'object' ? raw.tool_input : {};
-  // Unknown tools are treated like MCP output: their text is tokenized.
-  let tool = mcp ? 'mcp' : toolName === 'Bash' ? 'bash' : toolName === 'apply_patch' ? 'write' : 'mcp';
+  // An unknown tool without a string command stays on the MCP path. An unknown tool that carries a string command is judged as a
+  // shell command (shellLike below), and the files its other fields name keep their read and write checks (alsoPaths).
+  // A call that names a shell tool in any spelling (Bash, bash, shell), or any other tool that is not apply_patch and carries a
+  // command text, is judged as a shell command: a tool name zn does not know must never be the way past the command check.
+  const lower = toolName.toLowerCase();
+  // apply_patch in any letter case takes the write path: its text is a patch, read for the files it touches.
+  const isPatch = !mcp && lower === 'apply_patch';
+  const shellLike = !mcp && !isPatch && (lower === 'bash' || lower === 'shell' || typeof ti.command === 'string');
+  let tool = mcp ? 'mcp' : shellLike ? 'bash' : isPatch ? 'write' : 'mcp';
   const input = { command: typeof ti.command === 'string' ? ti.command : undefined, texts: [] };
   let evRaw = raw;
+  if (shellLike) {
+    // The files the other fields of a call on the shell path name keep their read and write checks (input.alsoPaths), for every
+    // spelling of the name: Bash, bash, shell and any other tool that carries a command, as in the Claude Code adapter. An address
+    // zn cannot read refuses the call. Before this change such a call (bash and shell in lower case, unknown names) took the MCP
+    // path, where decidePre in lib/hooks/runner.js reads no text of the other fields: it runs decideMcp only when input.args is set
+    // (the 'mcp' branch with input.args !== undefined) and tool_input is not read as args for a name that is not mcp__*__*, so the
+    // call fell through to decidePre's final allow. There was no text scan to keep; the file checks here are an addition.
+    const named = require('./copilot').pathsOf(ti, { loose: true });
+    if (named.bad) return { ...base, raw: evRaw, tool: 'write', toolName, mcp: null, input: { paths: named.paths, unparsed: true, texts: [] }, output: undefined };
+    input.alsoPaths = named.paths;
+  }
   if (mcp) {
     // For MCP, tool_input is the call's arguments; runner.js checks them.
     input.args = raw.tool_input === undefined || raw.tool_input === null ? {} : raw.tool_input;
     const command = mcp[1] === 'secrets' && OWN_SECRETS_TOOL.test(toolName) ? secretsServerCommand(process.env, base.cwd) : null;
     if (command) evRaw = { ...raw, command };
   }
-  if (toolName === 'apply_patch') {
+  if (isPatch) {
     // Every file the patch touches is checked by the policy; a patch whose
-    // file names cannot be read is refused rather than let through.
+    // file names cannot be read is refused rather than let through: input.unparsed (below) is true when no file name is
+    // found, and runner.js denies on it. The patch text is read as text, so input.command is cleared and never run as shell.
     const tooLong = String(ti.command || '').length > PATCH_SCAN_CAP;
     const scan = tooLong ? { files: [], suspicious: false } : patchScan(ti.command);
     const files = scan.files;
