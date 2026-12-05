@@ -671,6 +671,7 @@ function stripOurs(data) {
 
 function install(opts = {}) {
   const file = hooksFile(opts);
+  cfg.assertProjectPath(file, opts, 'install', id);
   const project = (opts.scope || 'user') === 'project';
   const data = cfg.readJson(file);
   if (data.version !== undefined && data.version !== 1) throw new Error(file + ' has "version": ' + JSON.stringify(data.version) + ', not 1 (left unchanged)');
@@ -713,6 +714,7 @@ function install(opts = {}) {
 
 function uninstall(opts = {}) {
   const file = hooksFile(opts);
+  cfg.assertProjectPath(file, opts, 'uninstall', id);
   const report = { settings: file, backup: null, removed: 0, warnings: [] };
   if (!fs.existsSync(file)) return report;
   const data = cfg.readJson(file);
@@ -721,7 +723,8 @@ function uninstall(opts = {}) {
   report.backup = cfg.backup(file);
   report.removed = 1;
   const hooksLeft = isObj(data.hooks) ? Object.keys(data.hooks).length : 0;
-  const others = Object.keys(data).filter((k) => k !== 'version' && k !== 'hooks' && k !== 'disableAllHooks');
+  // Only zn's own "version" and "hooks" are not the user's. Any other key, "disableAllHooks" included, was set by the user and keeps the file.
+  const others = Object.keys(data).filter((k) => k !== 'version' && k !== 'hooks');
   if (!hooksLeft && !others.length) {
     fs.unlinkSync(file);
   } else {

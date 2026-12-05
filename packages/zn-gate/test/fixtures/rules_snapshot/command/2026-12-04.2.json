@@ -1,6 +1,6 @@
 {
   "version_const": "COMMAND_RULES_VERSION",
-  "version": "2026-12-04.3",
+  "version": "2026-12-04.2",
   "ids": [
     "DEFAULT_RULES",
     "RULES",
@@ -10,7 +10,7 @@
     "withPlatform"
   ],
   "sha256": {
-    "lib/destructive.js": "6d5ff54333662d590b7fde7e77be5f9734d819b6abb6364ab79dc35041dea3f2",
+    "lib/destructive.js": "85e5ec2bb798e388813185e9b1295e381b5d1e1144039c9f83e9979fe04934a2",
     "lib/win-path.js": "5899804dd433687d715c6df7971f7d6022581f0b766a33149d0b8fa3c124215d"
   }
 }
