@@ -16,6 +16,8 @@ inputs:
 runs:
   using: composite
   steps:
+    # Each command below goes through run-logged.sh, which opens a log group per command and, when
+    # the command fails, prints an error annotation naming it and its exit code.
     - name: Decide what this change needs
       id: scope
       shell: bash
@@ -23,7 +25,7 @@ runs:
         EVENT_NAME: ${{ github.event_name }}
         BASE_SHA: ${{ github.event.pull_request.base.sha }}
         FULL: ${{ inputs.full }}
-      run: bash .github/scripts/ci-scope.sh
+      run: bash "${{ github.action_path }}/run-logged.sh" "Decide what this change needs" bash .github/scripts/ci-scope.sh
     - name: Use Node.js ${{ inputs.node-version }}
       if: steps.scope.outputs.run == 'true'
       uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -35,22 +37,24 @@ runs:
       if: steps.scope.outputs.run == 'true'
       shell: bash
       working-directory: packages/zn-gate
-      run: npm ci --ignore-scripts
+      run: bash "${{ github.action_path }}/run-logged.sh" "Install zn-gate dependencies" npm ci --ignore-scripts
     - name: Run zn-gate unit tests
       if: steps.scope.outputs.run == 'true' && inputs.node-version != '22.x'
       shell: bash
       working-directory: packages/zn-gate
-      run: npm test
+      run: bash "${{ github.action_path }}/run-logged.sh" "Run zn-gate unit tests" npm test
     - name: Run zn-gate unit tests with a coverage report
       # The same tests as `npm test`, run under c8 on one Node.js version. Report only, no threshold.
       if: steps.scope.outputs.run == 'true' && inputs.node-version == '22.x'
       shell: bash
       working-directory: packages/zn-gate
+      env:
+        RUN_LOGGED_TEE: ${{ runner.temp }}/coverage-node.log
       run: |
-        set -o pipefail
-        npx --no-install c8 --reporter=lcov --reporter=text --reporter=text-summary \
+        bash "${{ github.action_path }}/run-logged.sh" "Run zn-gate unit tests with a coverage report" \
+          npx --no-install c8 --reporter=lcov --reporter=text --reporter=text-summary \
           --report-dir="$RUNNER_TEMP/coverage-node" --include='lib/**' --include='bin/**' \
-          node test/run-all.js 2>&1 | tee "$RUNNER_TEMP/coverage-node.log"
+          node test/run-all.js
         {
           echo '### zn-gate (Node.js) coverage'
           echo '```'
@@ -69,8 +73,8 @@ runs:
       if: steps.scope.outputs.run == 'true'
       shell: bash
       working-directory: packages/zn-gate
-      run: node test/integration/test_agent_workflows.js
+      run: bash "${{ github.action_path }}/run-logged.sh" "Run zn-gate integration tests" node test/integration/test_agent_workflows.js
     - name: Run benchmark verification
       if: steps.scope.outputs.run == 'true'
       shell: bash
-      run: node bench/bench_node.js
+      run: bash "${{ github.action_path }}/run-logged.sh" "Run benchmark verification" node bench/bench_node.js

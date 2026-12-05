@@ -23,6 +23,7 @@ import time
 from contextlib import contextmanager
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
+from ._safe_io import open_regular
 from .evidence import (
     GENESIS_HASH,
     _RECORD_START,
@@ -403,7 +404,7 @@ def ledger_snapshot(file_path: str, tmp_dir: Optional[str] = None, prefix: str =
     The copy goes in a new private folder (0700) in zn's own folder (<folder of the log>/tmp), or inside
     tmp_dir when one is given; see private_work_dir."""
     try:
-        src = open(file_path, "rb")
+        src = open_regular(file_path)
     except FileNotFoundError:
         yield file_path
         return
@@ -563,7 +564,7 @@ def _raw_jsonl(file_path: str, check: Dict[str, Any]) -> str:
     are kept, as the Node package keeps them."""
     if check["read_error"] or not os.path.exists(file_path):
         return ""
-    with open(file_path, "rb") as f:
+    with open_regular(file_path) as f:
         raw = f.read()
     text = raw.decode("utf-8", errors="replace")
     return text if raw.endswith(b"\n") else text + "\n"
