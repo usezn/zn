@@ -302,6 +302,8 @@ More in [compat](compat.md).
 zn-gate: the evidence log <path> is damaged (<reason>) Events are not being recorded. Run 'zn-gate evidence --verify' for details. To start a new log and keep the old file for review, move it aside (mv "<path>" "<folder>/evidence.damaged.jsonl"); the next event starts a new chain.
 ```
 
+In the Python package the reason is followed by a full stop: `is damaged (<reason>). Events are not being recorded.`
+
 **What it means:** zn-gate keeps a log of what it decided. Each line is linked to the one before, so a line that was edited, cut off or half written breaks the chain. zn does not repair a log: it stops writing to it so it never hides the damage. Your protection keeps working. Only the record stops.
 
 **What to do:**
