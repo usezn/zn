@@ -76,7 +76,7 @@ const { shQuote, portablePath } = require('../shell-quote');
 const { claudeCodePolicyWarnings, managedDir } = require('./managed-policy');
 const cfg = require('./config-file');
 const { configParseError } = require('../config-parse');
-const { hooksOf } = cfg;
+const { hooksOf, backup } = cfg;
 const launcher = require('./launcher');
 const { isSecretsToolName } = require('../broker/secrets-tools');
 
@@ -378,8 +378,6 @@ function assertMcpFile(opts = {}) {
   const file = path.join(path.resolve(opts.projectDir || process.cwd()), '.mcp.json');
   if (fs.existsSync(file)) objectField(readJson(file), 'mcpServers', file);
 }
-
-const backup = cfg.backup;
 
 function stripOurs(groups) {
   if (!Array.isArray(groups)) return [];
