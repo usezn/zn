@@ -870,6 +870,36 @@ pub fn decode_tag_runs(input: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
 
+    /// The longest input `zn analyze` accepts is 4 MiB: the rules must scan it in
+    /// bounded time (no quadratic work over matches or characters).
+    #[test]
+    fn rules_scan_a_4_mib_text_in_bounded_time() {
+        let unit =
+            "hello world please summarize this report \\n then list the items \\\\ \u{200b}ok ";
+        let mut text = String::new();
+        let mut times = Vec::new();
+        for target in [1usize, 2, 4] {
+            while text.len() < target * 1024 * 1024 {
+                text.push_str(unit);
+            }
+            let start = std::time::Instant::now();
+            let out = ManagedRuleset::evaluate(&ManagedRulesConfig::default(), "analyze", &text);
+            let elapsed = start.elapsed();
+            eprintln!("RULES_SCAN bytes={} ms={}", text.len(), elapsed.as_millis());
+            assert!(out.is_ok(), "{out:?}");
+            times.push(elapsed);
+        }
+        assert!(times[2].as_secs() < 90, "4 MiB took {:?}", times[2]);
+        // Linear growth gives a ratio near 4 (4 MiB over 1 MiB); quadratic work
+        // gives 16. The floor keeps a very fast 1 MiB run from inflating the ratio.
+        let floor = std::time::Duration::from_millis(50);
+        let ratio = times[2].as_secs_f64() / times[0].max(floor).as_secs_f64();
+        assert!(
+            ratio < 8.0,
+            "scan time grew {ratio:.1}x for 4x the input: {times:?}"
+        );
+    }
+
     #[test]
     fn chained_set_expansion_is_bounded_and_fails_closed() {
         // each variable doubles the previous one: unbounded this is 2^N times the input
