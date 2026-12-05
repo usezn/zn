@@ -32,7 +32,7 @@ from typing import Any, Callable, Dict, FrozenSet, List, NamedTuple, Optional, P
 from .rules import Assessment
 from .win_path import drop_streams_and_dots, normalize_win32_spelling
 
-COMMAND_RULES_VERSION = "2026-12-04.5"
+COMMAND_RULES_VERSION = "2026-12-04.6"
 
 _REASONS = {
     "rm_root_home": "it deletes the home folder, the filesystem root or a system folder, recursively",
@@ -606,10 +606,12 @@ def _is_pipe(sep: Optional[str]) -> bool:
 
 # Literal variables assigned earlier on the same command line (X=curl; $X URL | sh, S=sh; curl URL | $S,
 # T=~/.bashrc; curl URL >> $T, export X=curl). Nothing is evaluated: a value is text copied from an earlier assignment,
-# and a variable not assigned on the line stays as it is. Linear and capped.
+# and a variable not assigned on the line stays as it is. Linear and capped: once the substitutions have added more
+# text than _MAX_EXPANDED, a known variable is no longer filled in and the scope overflows, so the line is refused
+# instead of checked with a target it can no longer see (X=/etc; rm -rf $X after a long value used many times).
 _MAX_ASSIGNMENTS = 256  # one more and the line is refused
 _MAX_VALUE = 8192  # a longer value is not kept (the variable stays unknown)
-_MAX_EXPANDED = 256 * 1024  # total text added by substitutions; past it the rest stays unresolved
+_MAX_EXPANDED = 256 * 1024  # total text added by substitutions; past it the scope overflows (the line is refused)
 _MAX_ALTERNATIVES = 16  # values one variable may hold at once; one more and the line is refused
 _MAX_READINGS = 64  # readings of one command (every combination of its variables' values); past it the line is refused
 _MAX_PIPE_READINGS = 64  # combinations of readings checked for one pipeline; past it the line is refused
@@ -682,7 +684,11 @@ class _Vars:
             if v is None:
                 return m.group(0)
             self.expanded += len(v)
-            return m.group(0) if self.expanded > _MAX_EXPANDED else v
+            if self.expanded <= _MAX_EXPANDED:
+                return v
+            # The reference stays as written, so what the command acts on is unknown: refuse rather than read it as a literal.
+            self.overflow = True
+            return m.group(0)
 
         return _VAR_REF_RE.sub(fill, word)
 
