@@ -20,11 +20,15 @@ const clientMod = require('../lib/vault/client');
 const store = require('../lib/vault/store');
 const audit = require('../lib/vault/audit');
 
+/* next opens the log for reading with O_RDONLY|O_NONBLOCK (safe-write.openRegularRead); older code used 'r'. */
+const READ_FLAGS = fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK || 0);
+function isReadOpen(flags) { return flags === 'r' || flags === READ_FLAGS; }
+
 /* Make opening the log for reading fail with `code` while fn runs. */
 async function withOpenError(file, code, fn) {
   const realOpen = fs.openSync;
   fs.openSync = function patched(p, flags, ...rest) {
-    if (typeof p === 'string' && path.resolve(p) === path.resolve(file) && flags === 'r') {
+    if (typeof p === 'string' && path.resolve(p) === path.resolve(file) && isReadOpen(flags)) {
       const e = new Error(code + ': simulated, open'); e.code = code; throw e;
     }
     return realOpen.call(this, p, flags, ...rest);
@@ -42,7 +46,7 @@ test('checkHead: a transient IO error is a read error, a garbage last line is a 
 
   const realOpen = fs.openSync;
   fs.openSync = function patched(p, flags, ...rest) {
-    if (typeof p === 'string' && path.resolve(p) === path.resolve(file) && flags === 'r') {
+    if (typeof p === 'string' && path.resolve(p) === path.resolve(file) && isReadOpen(flags)) {
       const e = new Error('EIO: i/o error, open'); e.code = 'EIO'; throw e;
     }
     return realOpen.call(this, p, flags, ...rest);
@@ -75,7 +79,7 @@ test('daemon: an IO error on the last record refuses the append and stores no ta
   const { c, file } = await start(t);
   const realOpen = fs.openSync;
   fs.openSync = function patched(p, flags, ...rest) {
-    if (typeof p === 'string' && path.resolve(p) === path.resolve(file) && flags === 'r') {
+    if (typeof p === 'string' && path.resolve(p) === path.resolve(file) && isReadOpen(flags)) {
       const e = new Error('EIO: i/o error, open'); e.code = 'EIO'; throw e;
     }
     return realOpen.call(this, p, flags, ...rest);
@@ -104,14 +108,16 @@ test('checkHead: a log that is not a regular file or lost its permissions is a f
   for (const code of ['EACCES', 'EPERM', 'EISDIR', 'ENXIO', 'ENOTREG']) {
     const realOpen = fs.openSync;
     fs.openSync = function patched(p, flags, ...rest) {
-      if (typeof p === 'string' && path.resolve(p) === path.resolve(file) && flags === 'r') { const e = new Error(code); e.code = code; throw e; }
+      if (typeof p === 'string' && path.resolve(p) === path.resolve(file) && isReadOpen(flags)) { const e = new Error(code); e.code = code; throw e; }
       return realOpen.call(this, p, flags, ...rest);
     };
     let r;
     try { r = audit.checkHead(file, head); } finally { fs.openSync = realOpen; }
     assert.strictEqual(r.ok, false, code);
     assert.notStrictEqual(r.readError, true, code);
-    assert.match(r.reason, new RegExp('cannot be read \\(' + code + '\\)'));
+    // The reader reports a pipe, a socket or a folder at the log path as EISDIR (lib/vault/audit.js notLog).
+    const shown = code === 'ENXIO' || code === 'ENOTREG' ? 'EISDIR' : code;
+    assert.match(r.reason, new RegExp('cannot be read \\(' + shown + '\\)'));
   }
   // A real directory at the log path.
   fs.renameSync(file, file + '.saved');
@@ -163,7 +169,7 @@ test('daemon: a transient IO error during the full chain check refuses the appen
   const fds = new Set();
   fs.openSync = function patched(p, flags, ...rest) {
     const fd = realOpen.call(this, p, flags, ...rest);
-    if (typeof p === 'string' && path.resolve(p) === path.resolve(file) && flags === 'r') fds.add(fd);
+    if (typeof p === 'string' && path.resolve(p) === path.resolve(file) && isReadOpen(flags)) fds.add(fd);
     return fd;
   };
   fs.readSync = function patched(fd, buf, off, len, pos, ...rest) {
@@ -307,7 +313,7 @@ test('checkHead: an error without a read error code is a finding, not a read err
   const realOpen = fs.openSync;
   for (const make of [() => new TypeError('Cannot read properties of null'), () => new Error('the record does not validate')]) {
     fs.openSync = function patched(p, flags, ...rest) {
-      if (typeof p === 'string' && path.resolve(p) === path.resolve(file) && flags === 'r') throw make();
+      if (typeof p === 'string' && path.resolve(p) === path.resolve(file) && isReadOpen(flags)) throw make();
       return realOpen.call(this, p, flags, ...rest);
     };
     let r;
@@ -372,7 +378,7 @@ function failChainReads(file, make, fromOpen) {
   const isLog = (p) => typeof p === 'string' && path.resolve(p) === path.resolve(file);
   fs.openSync = function patched(p, flags, ...rest) {
     const fd = realOpen.call(this, p, flags, ...rest);
-    if (isLog(p) && flags === 'r') { opens += 1; opened.set(fd, opens); }
+    if (isLog(p) && isReadOpen(flags)) { opens += 1; opened.set(fd, opens); }
     return fd;
   };
   fs.readSync = function patched(fd, buf, off, len, pos, ...rest) {
@@ -490,4 +496,39 @@ test('daemon: a permission error while verifying the log is tampering, not a rea
   assert.notStrictEqual(v.readError, true, JSON.stringify(v));
   assert.strictEqual(v.tampered, true, JSON.stringify(v));
   assert.strictEqual((await c1.auditVerify()).tampered, true, 'the mark is kept');
+});
+
+test('checkHead: a named pipe at the log path is a finding (not a transient read error)', { skip: process.platform === 'win32' }, (t) => {
+  const { spawnSync } = require('child_process');
+  const dir = tempDir(t, 'znhd-');
+  const file = path.join(dir, 'audit.jsonl');
+  const key = crypto.randomBytes(32);
+  const a = audit.append({ mode: 'env', decision: 'allow' }, { file, key });
+  const head = { seq: a.seq, mac: a.mac };
+  fs.renameSync(file, file + '.saved');
+  if (spawnSync('mkfifo', [file]).status !== 0) return t.skip('mkfifo is not available');
+  const r = audit.checkHead(file, head);
+  assert.strictEqual(r.ok, false);
+  assert.notStrictEqual(r.readError, true);
+  assert.match(r.reason, /cannot be read \(EISDIR\)/);
+  assert.throws(() => audit.append({ mode: 'env', decision: 'allow' }, { file, key }), (e) => e.code === 'EISDIR');
+});
+
+test('append: a failing open for writing refuses the write; a pipe is reported as not a log', (t) => {
+  const dir = tempDir(t, 'znhd-');
+  const file = path.join(dir, 'audit.jsonl');
+  const key = crypto.randomBytes(32);
+  audit.append({ mode: 'env', decision: 'allow' }, { file, key });
+  const before = fs.readFileSync(file, 'utf8');
+  for (const [code, expected] of [['ENXIO', 'EISDIR'], ['EIO', 'EIO'], ['EACCES', 'EACCES']]) {
+    const realOpen = fs.openSync;
+    fs.openSync = function patched(p, flags, ...rest) {
+      if (typeof p === 'string' && path.resolve(p) === path.resolve(file) && !isReadOpen(flags)) { const e = new Error(code); e.code = code; throw e; }
+      return realOpen.call(this, p, flags, ...rest);
+    };
+    try {
+      assert.throws(() => audit.append({ mode: 'env', decision: 'allow' }, { file, key }), (e) => e.code === expected, code);
+    } finally { fs.openSync = realOpen; }
+    assert.strictEqual(fs.readFileSync(file, 'utf8'), before, 'nothing is written when the open fails (' + code + ')');
+  }
 });
