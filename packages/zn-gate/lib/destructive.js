@@ -28,7 +28,7 @@
  * so quotes and escapes read the same as in the rest of the policy.
  */
 
-const COMMAND_RULES_VERSION = '2026-12-04.2';
+const COMMAND_RULES_VERSION = '2026-12-04.3';
 
 const REASONS = {
   rm_root_home: 'it deletes the home folder, the filesystem root or a system folder, recursively',
@@ -195,6 +195,23 @@ function globRegex(pattern) {
   try { return new RegExp('^' + src + '$'); } catch (_) { return null; }
 }
 
+/* The slashes a glob can name: a bracket class never matches a slash (nor does * or ?), so only the slashes outside classes count.
+   An unclosed [ is a literal, as in globRegex. */
+function literalSlashes(pattern) {
+  let n = 0;
+  for (let i = 0; i < pattern.length; i++) {
+    const c = pattern[i];
+    if (c === '[') {
+      let j = i + 1;
+      if (pattern[j] === '!' || pattern[j] === '^') j++;
+      if (pattern[j] === ']') j++;
+      while (j < pattern.length && pattern[j] !== ']') j++;
+      if (j < pattern.length) { i = j; continue; }
+    } else if (c === '/') n++;
+  }
+  return n;
+}
+
 /* A test for "the glob could name this text". When the glob has no regular expression (too long, or odd), it fails closed:
    the text only has to start with the literal part before the first glob character and end with the literal part after
    the last one, and have as many slashes (a glob character never stands for a slash). That answers yes wherever the shell
@@ -208,7 +225,7 @@ function globTester(pattern) {
   while (e > k + 1 && !'*?[]'.includes(pattern[e - 1])) e--;
   const head = pattern.slice(0, k);
   const tail = pattern.slice(e);
-  const slashes = pattern.split('/').length;
+  const slashes = literalSlashes(pattern) + 1;
   return (s) => s.length >= head.length + tail.length && s.startsWith(head) && s.endsWith(tail) && s.split('/').length === slashes;
 }
 

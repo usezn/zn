@@ -47,3 +47,8 @@ def test_long_glob_without_protected_target_keeps_short_verdict(make, n):
     short = verdict_of(make("a"))
     assert short == ("allow", "none")
     assert verdict_of(make("a" * n)) == short
+
+
+@pytest.mark.parametrize("n", [250, 5000])
+def test_slash_inside_long_bracket_class_does_not_hide_protected_target(n):
+    assert verdict_of(RM + " /[e/" + "x" * n + "]tc") == ("block", "destructive:rm_root_home")

@@ -32,7 +32,7 @@ from typing import Any, Callable, Dict, FrozenSet, List, NamedTuple, Optional, P
 from .rules import Assessment
 from .win_path import drop_streams_and_dots, normalize_win32_spelling
 
-COMMAND_RULES_VERSION = "2026-12-04.2"
+COMMAND_RULES_VERSION = "2026-12-04.3"
 
 _REASONS = {
     "rm_root_home": "it deletes the home folder, the filesystem root or a system folder, recursively",
@@ -331,6 +331,30 @@ def _glob_regex(pattern: str) -> "Optional[Pattern[str]]":
         return None
 
 
+def _literal_slashes(pattern: str) -> int:
+    """The slashes a glob can name: a bracket class never matches a slash (nor does * or ?), so only the slashes outside
+    classes count. An unclosed [ is a literal, as in _glob_regex."""
+    n = 0
+    i = 0
+    while i < len(pattern):
+        c = pattern[i]
+        if c == "[":
+            j = i + 1
+            if j < len(pattern) and pattern[j] in "!^":
+                j += 1
+            if j < len(pattern) and pattern[j] == "]":
+                j += 1
+            while j < len(pattern) and pattern[j] != "]":
+                j += 1
+            if j < len(pattern):
+                i = j + 1
+                continue
+        elif c == "/":
+            n += 1
+        i += 1
+    return n
+
+
 def _glob_tester(pattern: str) -> "Callable[[str], bool]":
     """A test for "the glob could name this text". When the glob has no regular expression (too long, or odd), it fails closed:
     the text only has to start with the literal part before the first glob character and end with the literal part after
@@ -348,7 +372,7 @@ def _glob_tester(pattern: str) -> "Callable[[str], bool]":
         e -= 1
     head = pattern[:k]
     tail = pattern[e:]
-    slashes = pattern.count("/")
+    slashes = _literal_slashes(pattern)
     return lambda s: len(s) >= len(head) + len(tail) and s.startswith(head) and s.endswith(tail) and s.count("/") == slashes
 
 

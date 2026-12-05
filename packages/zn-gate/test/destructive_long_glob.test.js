@@ -50,3 +50,9 @@ test('long globs that cannot name a protected target keep the verdict of their s
     for (const n of [199, 200, 201, 250, 5000]) assert.deepEqual(verdictOf(make('a'.repeat(n))), short, make('a').slice(0, 30) + ' ' + n);
   }
 });
+
+test('a slash inside a long bracket class does not hide a protected target', () => {
+  for (const n of [250, 5000]) {
+    assert.deepEqual(verdictOf(RM + ' /[e/' + 'x'.repeat(n) + ']tc'), ['block', 'destructive:rm_root_home'], String(n));
+  }
+});
