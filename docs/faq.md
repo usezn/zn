@@ -202,11 +202,18 @@ is listed as not set up, with the command to set it up again. Details are in
 
 ### 13. Does zn-gate slow my agent down?
 
-The hooks run once before and once after each tool call, and the agent waits
-for them. On the reference run in [performance.md](performance.md), the median
-hook took 53 to 83 ms, and starting Node.js alone took 24 ms of that. The page has
-the times for each agent and input size, and the script to measure them on your
-own machine. `npx -y zn-gate check` also shows the decision time on your machine.
+Each time your agent calls a tool, it starts zn's hook and waits for it: once before
+the call and once after it, with the tool's output. On the reference run in
+[performance.md](performance.md#results) (a GitHub Actions Linux runner), the median
+hook took 53 to 83 ms, depending on the agent and the size of the output, and a bare
+`node -e ""` took 24 ms of that: most of the wait is Node.js starting, not zn. Your
+times will differ, because your machine is not that runner; the page has the times for
+Claude Code, Codex CLI and Cursor, and the commands to
+[measure them on your own machine](performance.md#run-it-yourself). OpenCode is not in
+the table: its zn plugin runs inside the OpenCode process, so no hook process is
+started. The agent hooks never use the cloud check, so they never wait for the network.
+`npx -y zn-gate check` shows the [decision time](check.md) on your machine; it does not
+include process startup, so it is not the whole wait your agent sees.
 
 ## Your data
 
