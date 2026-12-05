@@ -290,7 +290,7 @@ test('damaged JSON is left untouched and the install warns', async (t) => {
   assert.deepEqual(fs.readdirSync(path.dirname(file)).filter((n) => n.endsWith('.tmp')), []);
 });
 
-test('an unreadable list is left untouched and the install warns', { skip: process.platform === 'win32' || (process.getuid && process.getuid() === 0) }, async (t) => {
+test('an unreadable list is left untouched and the install warns', { skip: (process.platform === 'win32' || (process.getuid && process.getuid() === 0)) && 'needs POSIX permissions and a non-root user' }, async (t) => {
   const m = machine(t);
   const { file, projects } = seed(m, 3);
   const before = fs.readFileSync(file, 'utf8');
