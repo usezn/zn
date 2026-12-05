@@ -20,7 +20,7 @@ use opentelemetry_sdk::{trace::SdkTracerProvider, Resource};
 use std::convert::Infallible;
 use std::path::PathBuf;
 use std::sync::Arc;
-use tokio::io::{self, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{self, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::broadcast;
 use tower_governor::GovernorLayer;
 use tower_http::cors::{AllowOrigin, CorsLayer};
@@ -845,6 +845,34 @@ fn failed_closed(verdict: &serde_json::Value) -> bool {
         && verdict.get("degraded").is_some()
 }
 
+/// Largest input `zn analyze` and `analyze_prompt` check. The Node and Python
+/// packages block a text over 4 MiB with rule `size:oversize` (docs/api-reference.md).
+///
+/// The work per input is bounded by this size: the managed rules are linear
+/// scans and regex matches (src/engine/rules.rs; the test
+/// `rules_scan_a_4_mib_text_in_bounded_time` measures it and fails on
+/// super-linear growth), and the neural and
+/// fusion models read a fixed window. The ONNX backend tokenizes the text and
+/// keeps only the first `seq` tokens (src/ai/backend.rs, "truncate, then pad"),
+/// so the model cost does not grow with the input; only the tokenizer pass is
+/// linear in it.
+const ANALYZE_MAX_BYTES: usize = 4 * 1024 * 1024;
+
+/// Rule name of the block given to an input over `ANALYZE_MAX_BYTES`.
+const RULE_SIZE_OVERSIZE: &str = "size:oversize";
+
+/// The block verdict for an input too large to check in full. It has the
+/// verdict fields plus `truncated: true`, as the packages report it.
+fn oversize_verdict() -> serde_json::Value {
+    serde_json::json!({
+        "verdict": "block",
+        "rule": RULE_SIZE_OVERSIZE,
+        "score": 1.0,
+        "reason": "Input too large to scan in full",
+        "truncated": true,
+    })
+}
+
 /// Load the policies from `policy_dir`. When policy enforcement is configured (a signing key or allowed
 /// hashes) and they do not load, this is an error: running without them would allow everything they were
 /// meant to check, so every command that loads policies refuses to start. Without enforcement a problem
@@ -1118,27 +1146,56 @@ fn fail_closed_exit(verdict: &serde_json::Value) -> Option<(i32, String)> {
     ))
 }
 
+/// Read at most `ANALYZE_MAX_BYTES + 1` bytes, so an oversize input is detected
+/// without buffering all of it. Bytes, not text: the cut can fall inside a
+/// multi-byte character, which must not turn an oversize input into a UTF-8 error.
+async fn read_analyze_input<R: AsyncRead + Unpin>(reader: R) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    reader
+        .take(ANALYZE_MAX_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .await?;
+    Ok(bytes)
+}
+
+/// Verdict, exit code and stderr message for an input of `len` bytes that is
+/// too large to check in full, or `None` when it fits.
+fn oversize_outcome(len: usize) -> Option<(serde_json::Value, i32, String)> {
+    if len <= ANALYZE_MAX_BYTES {
+        return None;
+    }
+    Some((
+        oversize_verdict(),
+        EXIT_CHECK_UNAVAILABLE,
+        "analysis blocked: the input is over 4 MiB and cannot be checked in full".to_string(),
+    ))
+}
+
 async fn analyze_text(text: String) -> Result<i32> {
     let pipeline = build_pipeline().await?;
 
-    // Prepare analysis input - read from stdin if text is empty
-    let analysis_input = if text.trim().is_empty() {
-        let mut input = String::new();
-        let mut stdin = io::stdin();
-        // 64KB ceiling avoids unbounded pipe OOM; upgrade to streaming if larger payloads needed
-        const LIMIT: u64 = 64 * 1024;
-        let mut limited = (&mut stdin).take(LIMIT + 1);
-        limited.read_to_string(&mut input).await?;
-        if input.len() as u64 > LIMIT {
-            anyhow::bail!("input exceeds 64KB limit ({} bytes)", input.len());
+    // Read from stdin when no text is given.
+    let (analysis_input, input_len) = if text.trim().is_empty() {
+        let bytes = read_analyze_input(io::stdin()).await?;
+        let len = bytes.len();
+        if len > ANALYZE_MAX_BYTES {
+            (String::new(), len)
+        } else {
+            (String::from_utf8(bytes)?, len)
         }
-        input
     } else {
-        text
+        let len = text.len();
+        (text, len)
     };
-    let analysis_input = analysis_input.trim().to_string();
-
-    let output = pipeline.evaluate(&analysis_input).await;
+    // An input too large to check in full is blocked with a verdict, as the
+    // Node and Python packages do, and the command exits with the code of a
+    // blocked action; it is never checked in part.
+    if let Some((verdict, code, message)) = oversize_outcome(input_len) {
+        println!("{}", serde_json::to_string(&verdict)?);
+        eprintln!("Error: {message}");
+        return Ok(code);
+    }
+    let output = pipeline.evaluate(analysis_input.trim()).await;
 
     println!("{}", serde_json::to_string(&output)?);
 
@@ -1178,27 +1235,22 @@ impl ZnMcpServer {
     /// {"verdict": "block"|"allow", "rule": string|null, "score": number},
     /// plus "degraded" when a configured check could not run.
     #[tool(
-        description = "Analyze text for prompt injection and security risks. Returns a JSON verdict object with fields: verdict (block|allow), rule (matched rule name or null), score (fused risk score 0.0-1.0), and degraded (a reason, present only when a check turned on in the configuration could not run; the result is then an error with verdict block and rule check_unavailable)."
+        description = "Analyze text for prompt injection and security risks. Returns a JSON verdict object with fields: verdict (block|allow), rule (matched rule name or null), score (fused risk score 0.0-1.0), and degraded (a reason, present only when a check turned on in the configuration could not run; the result is then an error with verdict block and rule check_unavailable). Text over 4 MiB gets an error result (not a protocol error) with verdict block and rule size:oversize."
     )]
     async fn analyze_prompt(
         &self,
         Parameters(params): Parameters<AnalyzePromptParams>,
     ) -> Result<CallToolResult, McpError> {
-        // 64KB ceiling mirrors the CLI stdin limit
-        const LIMIT: usize = 64 * 1024;
         let input = params.text.trim();
         if input.is_empty() {
             return Err(McpError::invalid_params("text must not be empty", None));
         }
-        if params.text.len() > LIMIT {
-            return Err(McpError::invalid_params(
-                format!(
-                    "text exceeds {} byte limit ({} bytes)",
-                    LIMIT,
-                    params.text.len()
-                ),
-                None,
-            ));
+        // Too large to check in full: the block verdict comes back as an error
+        // result, the same way a check that could not run does.
+        if params.text.len() > ANALYZE_MAX_BYTES {
+            return Ok(CallToolResult::error(vec![ContentBlock::text(
+                oversize_verdict().to_string(),
+            )]));
         }
         let verdict = self.pipeline.evaluate(input).await;
         let content = vec![ContentBlock::text(verdict.to_string())];
@@ -3835,8 +3887,8 @@ mod policy_load_refusal_tests {
 #[cfg(test)]
 mod degraded_verdict_tests {
     use super::{
-        fail_closed_exit, failed_closed, AnalyzePromptParams, AnalyzerPipeline, ZnConfig,
-        ZnMcpServer, EXIT_CHECK_UNAVAILABLE,
+        fail_closed_exit, failed_closed, oversize_outcome, read_analyze_input, AnalyzePromptParams,
+        AnalyzerPipeline, ZnConfig, ZnMcpServer, ANALYZE_MAX_BYTES, EXIT_CHECK_UNAVAILABLE,
     };
     use rmcp::handler::server::wrapper::Parameters;
     use std::sync::Arc;
@@ -4082,6 +4134,73 @@ mod degraded_verdict_tests {
         let text = serde_json::to_string(&res.content).unwrap();
         assert!(!text.contains("degraded"), "{text}");
         assert!(text.contains("allow"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn mcp_tool_gives_a_verdict_for_text_over_64_kib() {
+        let server = ZnMcpServer {
+            pipeline: Arc::new(pipeline(false, true, true, Some("stub"))),
+        };
+        let big = BENIGN.repeat(2000);
+        assert!(big.len() > 64 * 1024);
+        let res = server
+            .analyze_prompt(Parameters(AnalyzePromptParams { text: big }))
+            .await
+            .expect("a tool result, not a protocol error");
+        assert_ne!(res.is_error, Some(true), "{res:?}");
+        let text = serde_json::to_string(&res.content).unwrap();
+        assert!(text.contains("verdict"), "{text}");
+        assert!(!text.contains("size:oversize"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn stdin_read_stops_one_byte_past_the_limit() {
+        let data = vec![b'a'; ANALYZE_MAX_BYTES + 5];
+        let bytes = read_analyze_input(&data[..]).await.unwrap();
+        assert_eq!(bytes.len(), ANALYZE_MAX_BYTES + 1);
+    }
+
+    #[tokio::test]
+    async fn stdin_read_cut_inside_a_multibyte_character_is_not_an_error() {
+        // 3-byte characters: the cut at limit + 1 bytes falls inside one
+        let data = "\u{20ac}".repeat(ANALYZE_MAX_BYTES / 3 + 10);
+        let bytes = read_analyze_input(data.as_bytes()).await.unwrap();
+        assert!(oversize_outcome(bytes.len()).is_some());
+    }
+
+    #[test]
+    fn an_input_at_the_limit_is_not_oversize() {
+        assert!(oversize_outcome(0).is_none());
+        assert!(oversize_outcome(ANALYZE_MAX_BYTES).is_none());
+    }
+
+    #[test]
+    fn an_input_over_the_limit_is_blocked_and_exits_2() {
+        let (verdict, code, message) =
+            oversize_outcome(ANALYZE_MAX_BYTES + 1).expect("oversize outcome");
+        assert_eq!(code, 2);
+        assert_eq!(code, EXIT_CHECK_UNAVAILABLE);
+        assert_eq!(verdict["verdict"], "block");
+        assert_eq!(verdict["rule"], "size:oversize");
+        assert_eq!(verdict["truncated"], true);
+        assert!(message.contains("over 4 MiB"), "{message}");
+    }
+
+    #[tokio::test]
+    async fn mcp_tool_blocks_text_over_the_size_limit_with_a_size_reason() {
+        let server = ZnMcpServer {
+            pipeline: Arc::new(pipeline(false, true, true, Some("stub"))),
+        };
+        let huge = "a".repeat(ANALYZE_MAX_BYTES + 1);
+        let res = server
+            .analyze_prompt(Parameters(AnalyzePromptParams { text: huge }))
+            .await
+            .expect("a tool result, not a protocol error");
+        assert_eq!(res.is_error, Some(true));
+        let text = serde_json::to_string(&res.content).unwrap();
+        assert!(text.contains("size:oversize"), "{text}");
+        assert!(text.contains("truncated"), "{text}");
+        assert!(text.contains("block"), "{text}");
     }
 }
 
