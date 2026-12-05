@@ -777,6 +777,14 @@ mod tests {
             times.push(elapsed);
         }
         assert!(times[2].as_secs() < 90, "4 MiB took {:?}", times[2]);
+        // Linear growth gives a ratio near 4 (4 MiB over 1 MiB); quadratic work
+        // gives 16. The floor keeps a very fast 1 MiB run from inflating the ratio.
+        let floor = std::time::Duration::from_millis(50);
+        let ratio = times[2].as_secs_f64() / times[0].max(floor).as_secs_f64();
+        assert!(
+            ratio < 8.0,
+            "scan time grew {ratio:.1}x for 4x the input: {times:?}"
+        );
     }
 
     #[test]

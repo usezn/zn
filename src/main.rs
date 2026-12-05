@@ -845,11 +845,12 @@ fn failed_closed(verdict: &serde_json::Value) -> bool {
 }
 
 /// Largest input `zn analyze` and `analyze_prompt` check. The Node and Python
-/// packages block a text over 4 MB with rule `size:oversize` (docs/api-reference.md).
+/// packages block a text over 4 MiB with rule `size:oversize` (docs/api-reference.md).
 ///
 /// The work per input is bounded by this size: the managed rules are linear
 /// scans and regex matches (src/engine/rules.rs; the test
-/// `rules_scan_a_4_mib_text_in_bounded_time` measures it), and the neural and
+/// `rules_scan_a_4_mib_text_in_bounded_time` measures it and fails on
+/// super-linear growth), and the neural and
 /// fusion models read a fixed window. The ONNX backend tokenizes the text and
 /// keeps only the first `seq` tokens (src/ai/backend.rs, "truncate, then pad"),
 /// so the model cost does not grow with the input; only the tokenizer pass is
@@ -1233,7 +1234,7 @@ impl ZnMcpServer {
     /// {"verdict": "block"|"allow", "rule": string|null, "score": number},
     /// plus "degraded" when a configured check could not run.
     #[tool(
-        description = "Analyze text for prompt injection and security risks. Returns a JSON verdict object with fields: verdict (block|allow), rule (matched rule name or null), score (fused risk score 0.0-1.0), and degraded (a reason, present only when a check turned on in the configuration could not run; the result is then an error with verdict block and rule check_unavailable). Text over 4 MB gets an error result with verdict block and rule size:oversize."
+        description = "Analyze text for prompt injection and security risks. Returns a JSON verdict object with fields: verdict (block|allow), rule (matched rule name or null), score (fused risk score 0.0-1.0), and degraded (a reason, present only when a check turned on in the configuration could not run; the result is then an error with verdict block and rule check_unavailable). Text over 4 MiB gets an error result (not a protocol error) with verdict block and rule size:oversize."
     )]
     async fn analyze_prompt(
         &self,
