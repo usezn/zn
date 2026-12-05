@@ -34,7 +34,9 @@ Each question links to its answer further down this page.
 
 Run `npm install -g zn-gate`, and `pip install -U zn-gate` if you use the Python
 package. Then run `zn-gate check`: every agent that is set up should say **OK**.
-If you only ever run `npx -y zn-gate ...`, there is nothing to update.
+If you only ever run `npx -y zn-gate ...`, there is nothing to update. On a
+machine without internet, run `npm install -g ./zn-gate-<new-version>.tgz --offline`
+with the newer file (see [Install on a machine without internet](install-matrix.md#install-on-a-machine-without-internet)).
 See [the short version](upgrading.md#the-short-version).
 
 Example: update the npm package, then check. Here Claude Code is set up and
