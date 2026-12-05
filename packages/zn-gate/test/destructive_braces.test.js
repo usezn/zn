@@ -138,6 +138,17 @@ test('a brace word with too many words to list is refused when it may run a prog
 });
 
 // A word made only of empty brace lists makes no word at all, so the next word is the program, however many lists it has.
+// The refusal of a line with an unlisted brace word applies whenever a rule is on, in Node and in Python (which has no
+// per-rule switch, so it is always the "all rules" case); only an empty rule set, where no rule can fire, skips it.
+test('the refusal of an unlisted brace word follows the enabled rules, as in Python', () => {
+  const { denial, DEFAULT_RULES } = require('../lib/destructive');
+  const cmd = 'rm' + '{,}'.repeat(8) + ' -rf /';
+  assert.equal(checkCommand(cmd).rule, 'destructive:too_many_commands');
+  assert.ok(denial(cmd, DEFAULT_RULES));
+  assert.ok(denial(cmd, ['rm_root_home']));
+  assert.equal(denial(cmd, []), null);
+});
+
 test('a word of empty brace lists before rm does not hide it', () => {
   const { braceWords } = require('../lib/hooks/policy');
   for (const w of ['{,}'.repeat(7), '{,}'.repeat(9), '{,,,,}'.repeat(4), '{{,},}']) {

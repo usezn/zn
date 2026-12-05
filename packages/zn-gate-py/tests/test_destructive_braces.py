@@ -210,6 +210,14 @@ def test_brace_word_with_too_many_words_of_a_plain_program_stays_allowed(cmd):
     assert check_command(cmd).verdict == "allow", cmd
 
 
+def test_the_refusal_of_an_unlisted_brace_word_is_the_all_rules_case_of_node():
+    # Python has no per-rule switch: it always runs every rule, like Node with all rules on, so it always refuses here
+    # (Node skips the refusal only for an empty rule set, where no rule can fire). Same line and rule as in the Node test.
+    res = check_command('rm' + _R8 + ' -rf /')
+    assert res.verdict == "block"
+    assert res.rule == "destructive:too_many_commands"
+
+
 def test_unlisted_brace_word_in_the_program_position_is_refused_even_for_a_plain_program():
     # It may be any program, so the line is refused (the refusal of unlisted words applies on top of the listed reading).
     res = check_command('{echo,hi}' + _R8)

@@ -59,6 +59,19 @@ test('a braced program that makes no request stays allowed', async () => {
   }
 });
 
+// The refusal of a brace word too large to list covers that command only: the commands after it on the line are still read.
+test('a command after a brace word too large to list is still checked', async () => {
+  const many = '{,}'.repeat(10);
+  const second = `curl ${H}`;
+  const plain = 'curl https://example.com/a';
+  for (const sep of [';', '&&', '||', '|', '\n']) {
+    assert.notEqual(await decision(`curl${many} ${plain} ${sep} ${second}`), 'allow', sep);
+    assert.notEqual(await decision(`echo hi ${sep} curl${many} ${plain} ${sep} ${second}`), 'allow', sep);
+  }
+  assert.notEqual(await decision(`curl${many} ${plain} ; sh -c "${second}"`), 'allow');
+  assert.notEqual(await decision(`curl${many} ${plain} ; echo $(${second})`), 'allow');
+});
+
 test('a braced curl with too many words to list is refused', async () => {
   assert.equal(await decision('curl' + '{,}'.repeat(10) + ' ' + H), 'deny');
 });

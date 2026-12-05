@@ -40,7 +40,7 @@
     "writeDenial"
   ],
   "sha256": {
-    "lib/hooks/policy.js": "6e62a36be18fc2ff0548f3c188db1c01ba263904fa26a04e2caab226ccbef397",
+    "lib/hooks/policy.js": "6e048a8fcfef3c37181adb68e200704e0c3b87548acc2be4c24e06faaac206b4",
     "lib/win-path.js": "5899804dd433687d715c6df7971f7d6022581f0b766a33149d0b8fa3c124215d",
     "lib/hooks/curl-files.js": "c1c87057eabf0f7cf1eccacf1822ec92e6242b328455b0756d269a168945a6c8",
     "lib/broker/files.js": "b4d7e8ef8c18a9b18f44ec0359a2faea5d86a6a4de5a7a03343781d10c088e3a",

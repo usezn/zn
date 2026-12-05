@@ -5235,7 +5235,7 @@ function egressCollectText(raw, text, opts, depth, found) {
       found.push({ urls: [], parts: [{ where: 'code', text: 'a command whose variables have too many possible values for zn to check' }] });
       return;
     }
-    for (const filled of readings) {
+    readings: for (const filled of readings) {
       let words = scan.words;
       if (filled.length !== words.length || filled.some((t, i) => t !== words[i].text)) words = filled.map((t) => ({ text: t }));
       let k = -1;
@@ -5253,8 +5253,10 @@ function egressCollectText(raw, text, opts, depth, found) {
           if (alts === null) {
             // Unless none of its alternatives could start a request (echo{,}{,}{,}{,}{,}{,}{,} is only ever echo).
             if (!braceMayRequest(t)) break;
+            // This command only: the commands after it on the line (and the shell code and substitutions of the text) are
+            // still read, so a secret in a later request is not hidden behind it.
             found.push(braceOverRequest(rest.slice(0, scan.end)));
-            return;
+            continue readings;
           }
           if (alts.length !== 1 || alts[0] !== t) {
             words = words.slice(0, i).concat(alts.map((a) => ({ text: a })), words.slice(i + 1));
