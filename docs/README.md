@@ -69,6 +69,7 @@ The full list of guides follows below. If a word is unfamiliar, see the [Glossar
 | [Files and folders](files-and-folders.md) | The files and folders that zn-gate reads or writes, such as the `.zn` folder | Everyone |
 | [Agent compatibility](compat.md) | What the scrubber can do in each agent | Everyone choosing or configuring an agent |
 | [Editors and coding agents](editors/README.md) | Protection level and two-minute setup per editor | Editor users |
+| [zn-gate inside a sandbox](sandboxes.md) | How zn-gate works with Docker Sandboxes and Eclipse Enclave, and what the sandbox adds | Users who run agents in a sandbox |
 | [Install, verify and uninstall by agent](by-agent.md) | The steps for each supported agent on one page | Editor users |
 | [Install matrix](install-matrix.md) | Install methods by operating system, how to verify each one, and installing without internet | Everyone |
 
