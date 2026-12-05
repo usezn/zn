@@ -165,7 +165,7 @@ test('daemon: a transient read error is reported as a read error and stores no t
   const file = store.paths().auditFile;
   const realOpen = fs.openSync;
   fs.openSync = function patched(p, flags, ...rest) {
-    if (typeof p === 'string' && path.resolve(p) === path.resolve(file) && flags === 'r') {
+    if (typeof p === 'string' && path.resolve(p) === path.resolve(file) && (flags === 'r' || flags === (fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK || 0)))) {
       // A transient IO error (a permission change on the log is a tamper finding, see vault_head_read_error).
       const e = new Error('EIO: i/o error, open'); e.code = 'EIO'; throw e;
     }

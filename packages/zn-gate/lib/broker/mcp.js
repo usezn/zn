@@ -24,6 +24,7 @@
  */
 
 const fs = require('fs');
+const { appendLineSafe } = require('../safe-write');
 const os = require('os');
 const path = require('path');
 const readline = require('readline');
@@ -511,17 +512,25 @@ function createSecretsServer(opts = {}) {
     if (bad) return denied('invalid name: ' + bad);
     const reason = String(args.reason || '').replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, 300);
     const rec = { ts: new Date().toISOString(), name, reason, agent };
+    let logNote;
     try {
       const dir = process.env.ZN_HOME ? require('../stats').znHome() : path.join(home, '.zn');
       fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-      fs.appendFileSync(path.join(dir, 'requests.jsonl'), JSON.stringify(rec) + '\n', { mode: 0o600 });
-    } catch (_) { /* best effort */ }
+      appendLineSafe(path.join(dir, 'requests.jsonl'), JSON.stringify(rec) + '\n');
+    } catch (err) {
+      /* best effort; a link or special file is refused and said so. The agent gets no local path: the full
+       * error (which names the file) goes to stderr only. */
+      if (err && (err.code === 'ELINK' || err.code === 'ENOTREG' || err.code === 'EFOREIGN')) {
+        logNote = ' The request could not be written to the request log.';
+        try { process.stderr.write('zn: ' + err.message + '\n'); } catch (_) { /* no stderr */ }
+      }
+    }
     await audit({ secret: name, mode: null, tool: 'mcp:secrets_request', argv0: null, host: null, decision: 'ask', reason: reason.slice(0, 120) });
     notify('zn: ' + agent + ' asks for secret ' + name + (reason ? ' (' + reason + ')' : '') + '. Add it with: zn secret set ' + name);
     return textResult({
       requested: name,
       message: 'Asked the user. They add it in their own terminal with `zn secret set ' + name + '` (with --host or --command to allow its use). ' +
-        'Tell the user this, then use the marker ' + markers.markerFor(name) + ' once it is stored.',
+        'Tell the user this, then use the marker ' + markers.markerFor(name) + ' once it is stored.' + (logNote || ''),
     });
   }
 

@@ -15,7 +15,7 @@ zn-gate evidence
 ```
 
 ```text
-🛡️  zn Evidence Ledger Stats (/tmp/tmp.zLpJGchVnH/.zn/evidence.jsonl)
+🛡️  zn Evidence Ledger Stats (~/.zn/evidence.jsonl)
 ───────────────────────────────────────────────────
   Total Events  : 8
   Blocked Drops : 8

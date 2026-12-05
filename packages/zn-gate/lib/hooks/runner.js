@@ -44,6 +44,7 @@
 if (require.main === module) require('../compile-cache').enable();
 
 const fs = require('fs');
+const { readRegularText, writeFileAtomic } = require('../safe-write');
 const path = require('path');
 const policy = require('./policy');
 const markers = require('../broker/markers');
@@ -685,12 +686,20 @@ const EGRESS_PLACE = {
 };
 const EGRESS_SCAN_CAP = 1024 * 1024;
 
+/* A request part over EGRESS_SCAN_CAP characters is refused, not scanned in part: the data could sit past the part that was read. */
+function egressTooLarge(mode, what) {
+  const tail = 'Next step: tell the user; do not resend this content in parts.';
+  if (mode === 'deny') return { decision: 'deny', message: 'zn blocked this ' + what + ': it is too large for zn to check for personal data and secrets (over 1 MB in one part), so it was refused. ' + tail + ' Only the user can allow it, by running the request in their own terminal.' };
+  return { decision: 'ask', message: 'zn: this ' + what + ' is too large for zn to check for personal data and secrets (over 1 MB in one part). Approve it only if no personal data or secret may be in it.' };
+}
+
 /*
  * Scans the places a request sends data (policy.egressParts and friends) with the scrubber engine and returns the
  * decision for the user's mode (ask or deny), or null when nothing is found. The values are never put in the message.
  */
 async function egressCheck(ev, d, agentId, mode, requests, what) {
   if (mode === 'off' || !requests.length) return null;
+  for (const r of requests) for (const part of r.parts) if (part.text && part.text.length > EGRESS_SCAN_CAP) return egressTooLarge(mode, what);
   const engine = d.engine();
   let ctx = await ctxFor(ev, d, agentId, 'bash_network');
   if (typeof engine.prepare === 'function') ctx = await engine.prepare(ctx);
@@ -701,7 +710,7 @@ async function egressCheck(ev, d, agentId, mode, requests, what) {
     let hit = false;
     for (const part of r.parts) {
       if (!part.text) continue;
-      const text = part.text.length > EGRESS_SCAN_CAP ? part.text.slice(0, EGRESS_SCAN_CAP) : part.text;
+      const text = part.text;
       // The text as written, then its percent-decoded copies (an email address is "jane.doe%40example.com" in a URL or a form).
       for (const copy of [text, ...policy.egressDecodedCopies(text)]) {
         const scanned = copy === text ? part : { where: part.where, text: copy };
@@ -1014,6 +1023,61 @@ function dotenvNamesIn(args, pathOpts) {
   return out;
 }
 
+/*
+ * How an MCP argument tree compares with the limits of the path scan, read without recursion: 'deep' when an object sits deeper
+ * than MAX_NEST_DEPTH (a list does not add a level, as in the path scan), 'large' past MCP_ARGS_MAX_VALUES values of any type,
+ * null when the scan can read it to the end. An object met again (shared, or a cycle) is read once.
+ */
+function mcpArgsOverLimit(args) {
+  const { MCP_ARGS_MAX_VALUES } = require('../messages');
+  const seen = new Set();
+  const stack = [[args, 0]];
+  let values = 1;
+  while (stack.length) {
+    const [v, depth] = stack.pop();
+    if (!v || typeof v !== 'object' || seen.has(v)) continue;
+    const list = Array.isArray(v);
+    if (!list && depth > MAX_NEST_DEPTH) return 'deep';
+    seen.add(v);
+    const kids = list ? v : Object.values(v);
+    values += kids.length;
+    if (values > MCP_ARGS_MAX_VALUES) return 'large';
+    for (const x of kids) stack.push([x, list ? depth : depth + 1]);
+  }
+  return null;
+}
+
+/*
+ * The paths an MCP call names: `named` is the strict read (file keys only), `loose` adds a value that starts like a path under any
+ * key. Fails closed: a tree past the limits, a loose read that stopped early, or any error (loading the scan included) gives a
+ * `deny` message, never an empty list, so a call is not passed unchecked.
+ */
+function mcpArgPaths(args) {
+  const messages = require('../messages');
+  try {
+    const over = mcpArgsOverLimit(args);
+    if (over === 'deep') return { deny: messages.UNREADABLE_MCP_ARGUMENTS };
+    if (over) return { deny: messages.MCP_ARGUMENTS_TOO_LARGE };
+    const { pathsOf } = require('../agents/copilot');
+    const named = pathsOf(args);
+    // Arguments zn cannot read to the end (nested deeper than it reads): a dotenv path, or the pieces of one that the tool joins
+    // (a folder, a name and an extension in separate values), may be hidden there. Refused whatever the text says.
+    if (named.bad) return { deny: messages.UNREADABLE_MCP_ARGUMENTS };
+    const loose = pathsOf(args, { loose: true });
+    if (loose.bad) return { deny: messages.UNREADABLE_MCP_ARGUMENTS };
+    const keyed = new Set(named.paths);
+    // A value under a file key is a name as it is. Under any other key it must look like a name: text with spaces that does not start
+    // like a path is a sentence that mentions one. Spaces around the value are not part of the name (the check reads it trimmed).
+    const looksLikeName = (v) => {
+      const t = v.trim();
+      return !/\s/.test(t) || /^(?:[~.]|[A-Za-z]:[\\/]|[\\/])/.test(t);
+    };
+    return { named, loose: loose.paths.filter((v) => keyed.has(v) || looksLikeName(v)) };
+  } catch (_) {
+    return { deny: messages.MCP_ARGUMENTS_UNCHECKED };
+  }
+}
+
 // The arguments of a call as an object, from the adapter or the agent's raw event (a JSON text is read as the object it holds).
 function argsObjectOf(ev) {
   const input = ev.input || {};
@@ -1229,14 +1293,18 @@ async function decidePre(ev, d, agentId, opts) {
     let args = mcpArgs;
     if (typeof args === 'string') { try { args = JSON.parse(args); } catch (_) { args = null; } }
     if (args && typeof args === 'object') {
-      const named = require('../agents/copilot').pathsOf(args);
-      if (named.bad) {
-        // Arguments zn cannot read to the end (nested deeper than it reads): a dotenv path, or the pieces of one that the tool joins
-        // (a folder, a name and an extension in separate values), may be hidden there. Refused whatever the text says.
-        return { decision: 'deny', message: require('../messages').UNREADABLE_MCP_ARGUMENTS };
-      }
+      const scan = mcpArgPaths(args);
+      if (scan.deny) return { decision: 'deny', message: scan.deny };
+      const named = scan.named;
       for (const p of named.paths) {
         const deny = policy.loaderEnvWriteDenial(p, writtenTextsOf(ev, p, ev.cwd, pathOpts), pathOpts);
+        if (deny) return { decision: 'deny', message: deny };
+      }
+      // Any path the arguments name (under a file key, or a value that starts like a path under any key): the zn state folder, credential
+      // files, private keys and Windows device paths are refused, whatever the tool is called.
+      for (const p of scan.loose) {
+        let deny;
+        try { deny = policy.mcpPathDenial(p, pathOpts); } catch (_) { deny = require('../messages').MCP_ARGUMENTS_UNCHECKED; }
         if (deny) return { decision: 'deny', message: deny };
       }
       // A copy, move, rename or unknown tool that names a watched dotenv file under any key leaves a file zn cannot see: refused.
@@ -1952,12 +2020,12 @@ function seenFile(ev, name, opts) {
 }
 /** A session that is still in use keeps its memory: the age that pruneState goes by is the last use. */
 function touchSeen(file) {
-  try { const now = new Date(); fs.utimesSync(file, now, now); } catch (_) { /* gone */ }
+  try { if (fs.lstatSync(file).isFile()) { const now = new Date(); fs.utimesSync(file, now, now); } } catch (_) { /* gone */ }
 }
 function readSeen(file) {
   if (!file) return [];
   try {
-    const j = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const j = JSON.parse(readRegularText(file));
     return Array.isArray(j) ? j.filter((x) => typeof x === 'string') : [];
   } catch (_) {
     return [];
@@ -1967,7 +2035,8 @@ function writeSeen(file, list) {
   if (!file) return;
   try {
     fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-    fs.writeFileSync(file, JSON.stringify(list.slice(-500)), { mode: 0o600 });
+    // The state is a cache: a link or special file at its name is replaced, never followed.
+    writeFileAtomic(file, JSON.stringify(list.slice(-500)), { replaceSpecial: true });
   } catch (_) {
     /* no memory: the hook still answers */
   }
@@ -3107,7 +3176,7 @@ async function handleEvent(args, state, readText) {
   }
 }
 
-module.exports = { readConfig, handle, main, writeAnswer, oversizeEventForTest: oversizeEvent, failDecision, mapStrings, capNesting, decidePre, decidePost, INVISIBLE_CHARS_RE, postDeadlineMs, POST_STDIN_CAP, POST_TOKEN_CAP, POST_SCAN_CAP, topLevelKeys, decidePrompt, decideExpansion, decideStop, hasPrivateKey, VAULT_CLIENT_FILES, applyHunks };
+module.exports = { readSeen, writeSeen, readConfig, handle, main, writeAnswer, oversizeEventForTest: oversizeEvent, failDecision, mapStrings, capNesting, decidePre, decidePost, INVISIBLE_CHARS_RE, postDeadlineMs, POST_STDIN_CAP, POST_TOKEN_CAP, POST_SCAN_CAP, topLevelKeys, decidePrompt, decideExpansion, decideStop, hasPrivateKey, VAULT_CLIENT_FILES, applyHunks };
 
 // Direct entry (`node lib/hooks/runner.js <agent>`): what installed hooks call,
 // so a hook does not pay for loading the rest of the CLI.
