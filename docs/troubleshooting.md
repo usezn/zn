@@ -640,7 +640,7 @@ zn then refuses to keep the vault in that place.
 
 ## 22. zn run refuses a secret: not in the vault, blocked by policy, or the vault is locked
 
-`zn run` gives a program a stored secret as an environment variable, and only when every check passes. For a required secret, a failed check stops the command: it does not run, and the message says why. The one exception is a locked vault with a secret that is optional for the command: zn then runs the command without that secret and prints the last message below. The start of each message is shown as printed (the parts in angle brackets are the secret's name and the program's name):
+`zn run` gives a program a stored secret as an environment variable, and only when every check passes. When a check fails for a required secret, the command does not run, and the message says why. An optional secret is different: if the vault is locked, zn runs the command without that secret and says so (see the last message below). The start of each message is shown as printed (the parts in angle brackets are the secret's name and the program's name):
 
 ```text
 secret <NAME> is blocked for this agent by your organization policy. Next step: do not use this secret here.
@@ -697,7 +697,7 @@ Custom rules are the patterns you or your team add to `.znrules` or `zn.config.j
 
 ### "The project rules in ... are not valid"
 
-The start of the message looks like this, with the fictional file name `.znrules`:
+The start of the message looks like this, for a `.znrules` file:
 
 ```text
 The project rules in .znrules are not valid, so zn-gate blocks until they are fixed (line 3: a group is not closed). To fix it, edit .znrules at line 3 or delete that line.

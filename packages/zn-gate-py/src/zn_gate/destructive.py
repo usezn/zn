@@ -32,7 +32,7 @@ from typing import Any, Dict, FrozenSet, List, NamedTuple, Optional, Pattern, Tu
 from .rules import Assessment
 from .win_path import drop_streams_and_dots, normalize_win32_spelling
 
-COMMAND_RULES_VERSION = "2026-12-04.1"
+COMMAND_RULES_VERSION = "2026-12-04.4"
 
 _REASONS = {
     "rm_root_home": "it deletes the home folder, the filesystem root or a system folder, recursively",
@@ -1573,6 +1573,31 @@ def _brace_words_read(words: List[str]) -> bool:
     return False
 
 
+def _unlisted_words_read(words: List[str], alts: List[Optional[List[str]]]) -> bool:
+    """Whether a command with a word that has too many brace alternatives to list may run a program these rules read. Such a
+    word may be any word: it may name the program when it stands where the program goes (first, after assignments and
+    keywords only, or anywhere after a wrapper such as sudo or env), and it may name any target. So the command is read when
+    a listed word names a program these rules read, or when an unlisted word may be the program itself."""
+    if _brace_words_read(words):
+        return True
+    lead = True  # no word that runs as the program has been seen yet
+    wrapped = False  # a wrapper came earlier: a later word may be the program it runs
+    for a in alts:
+        if a is None:
+            if lead or wrapped:
+                return True
+            continue
+        if any(_is_wrapper_name(_program_name(x)) for x in a):
+            wrapped = True
+        if not all(_ASSIGN_RE.match(x) or x in _SHELL_KEYWORDS or x in ("function", "coproc") for x in a):
+            lead = False
+    return False
+
+
+def _is_wrapper_name(name: str) -> bool:
+    return name in _WRAPPER_CAP_NAMES or name in _WRAPPERS
+
+
 def _brace_alts_wide(w: str) -> Optional[List[str]]:
     """The alternatives of a word with brace lists. A word with more alternatives than the usual limit is expanded again with a
     wider one, because most of them are the same word (sh{,,,,,,} is sh); None when it still cannot be listed (the pipeline
@@ -1609,8 +1634,12 @@ def _analyze_line(command: str) -> Optional[str]:
     """_analyze() for one whole command line, with the brace budget fresh; a line that spends it is refused."""
     _BRACE.work = 0
     _BRACE.seen = {}
+    # Set when a command of the line has a word that cannot be listed and may run a program these rules read: a line no
+    # rule names is then refused instead of allowed.
+    _BRACE.unlisted = False
     try:
-        return _analyze(command, 0)
+        hit = _analyze(command, 0)
+        return hit if hit or not _BRACE.unlisted else _OVERFLOW
     except _BraceBudget:
         return _OVERFLOW
     finally:
@@ -1632,6 +1661,10 @@ def _check_simple(words: List[str], depth: int, known: Any = None, rc: int = 0) 
     """A command with brace lists in its head or its targets is read once for every word list the shell expands it to, as well as written."""
     if any("{" in w for w in words):
         alts = [_brace_alts_wide(w) for w in words]
+        # A word that cannot be listed is not read only as written: when the command may run a program these rules read, the
+        # line is refused (unless a rule names it first), because that word may be the program or a protected target.
+        if None in alts and _unlisted_words_read(words, alts):
+            _BRACE.unlisted = True
         total = 1
         over = False
         for a in alts:

@@ -1,6 +1,6 @@
 """
 zn deterministic rules engine - Python stdlib implementation.
-RULES_VERSION: 2026-12-04.3
+RULES_VERSION: 2026-12-04.5
 Zero external dependencies. Pure Python stdlib.
 
 The pattern constants in this module compile on first use: they are lazy proxies with the re.Pattern
@@ -53,7 +53,7 @@ from ._result_screen import (
 
 _BYTES_TYPES = (bytes, bytearray, memoryview)
 
-RULES_VERSION = "2026-12-04.3"
+RULES_VERSION = "2026-12-04.5"
 
 # Word boundaries are written as explicit ASCII lookarounds, not \b: Python's \b
 # is Unicode, JavaScript's is ASCII-only. Same patterns as rules.js.
@@ -280,6 +280,42 @@ def _hidden_reason(reason: str, text: str, hidden: Set[str]) -> str:
 MAX_WRAP_VIEW_CHARS = 1 << 20
 # A line break inside a wrapped token (see WRAP_BREAK_RE in rules.js).
 WRAP_BREAK_RE = _rc(r'(?<=[A-Za-z0-9_\-+/=]{10})[ \t]*\r?\n[ \t]*(?=[A-Za-z0-9_\-+/=]{10})(?![A-Za-z_][A-Za-z0-9_]*[ \t]*[=:](?!=[ \t]*(?:\r?\n|$)))')
+# A provider key cut by a single line break (LF or CRLF) where one piece is too short for WRAP_BREAK_RE: the
+# break is joined only when the text before it, from a known key prefix, is shorter than the shortest key of that
+# format and the next line completes it to a valid length. (prefix, shortest key, longest key or 0 when open-ended);
+# lengths include the prefix. Same table as SPLIT_KEY_PREFIXES in rules.js.
+SPLIT_KEY_PREFIXES: Tuple[Tuple[str, int, int], ...] = (
+    ('AKIA', 20, 20), ('ASIA', 20, 20), ('ABIA', 20, 20), ('ACCA', 20, 20),
+    ('glpat-', 26, 0), ('gldt-', 25, 0), ('glrt-', 25, 0), ('glptt-', 26, 0), ('glcbt-', 26, 0), ('glft-', 25, 0),
+    ('glsoat-', 27, 0),
+    ('sk_live_', 28, 255), ('sk_test_', 28, 255), ('sk_prod_', 28, 255),
+    ('rk_live_', 28, 255), ('rk_test_', 28, 255), ('rk_prod_', 28, 255),
+    ('whsec_', 38, 0), ('AIza', 39, 39), ('GOCSPX-', 35, 35), ('hf_', 37, 43), ('npm_', 40, 40), ('pypi-AgE', 58, 0),
+    ('SG.', 69, 69), ('SK', 34, 34), ('key-', 36, 36),
+    ('shpat_', 38, 38), ('shpca_', 38, 38), ('shppa_', 38, 38), ('shpss_', 38, 38),
+    ('dop_v1_', 71, 71), ('doo_v1_', 71, 71), ('dor_v1_', 71, 71), ('lin_api_', 48, 48), ('dapi', 36, 38),
+    ('hvs.', 28, 0), ('hvb.', 28, 0), ('NRAK-', 32, 32), ('NRII-', 32, 32), ('gsk_', 56, 56), ('xai-', 84, 84),
+    ('dckr_pat_', 29, 0), ('dckr_oat_', 29, 0), ('tvly-', 25, 0), ('fc-', 23, 0),
+    ('polar_oat_', 30, 0), ('polar_pat_', 30, 0), ('polar_ci_', 29, 0), ('polar_cs_', 29, 0),
+    ('polar_at_u_', 31, 0), ('polar_at_o_', 31, 0), ('polar_rt_u_', 31, 0), ('polar_rt_o_', 31, 0),
+    ('r8_', 40, 40), ('sbp_', 34, 0), ('EAAA', 64, 64), ('sq0atp-', 29, 29), ('sq0csp-', 50, 50), ('zn_', 51, 51),
+    ('ghp_', 40, 44), ('gho_', 40, 44), ('ghu_', 40, 44), ('ghs_', 40, 44), ('ghr_', 40, 44), ('github_pat_', 93, 93),
+    ('sk-ant-', 37, 0), ('sk-proj-', 36, 0), ('sk-svcacct-', 39, 0), ('sk-admin-', 37, 0), ('sk-', 31, 0),
+    ('AccountKey=', 99, 99), ('LTAI', 24, 24), ('AKCp', 73, 73), ('EZAK', 58, 58), ('EZTK', 58, 58),
+    ('HRKU-AA', 65, 65), ('pplx-', 53, 53), ('pnu_', 40, 40), ('pul-', 44, 44), ('rdme_', 75, 75),
+    ('rubygems_', 57, 57), ('sntryu_', 71, 71), ('shippo_live_', 52, 52), ('shippo_test_', 52, 52),
+    ('glsa_', 46, 46), ('ntn_', 50, 50), ('PMAK-', 64, 64), ('dt0c01.', 96, 96), ('xkeysib-', 89, 89),
+    ('fo1_', 47, 47), ('AGE-SECRET-KEY-1', 74, 74), ('AGE-SECRET-KEY-PQ-1', 77, 77),
+)
+_SPLIT_KEY_LENGTHS = {p: (lo, hi) for p, lo, hi in SPLIT_KEY_PREFIXES}
+_SPLIT_KEY_SHORTEST = min(lo for _p, lo, _hi in SPLIT_KEY_PREFIXES)
+# Longest prefix first, so sk-ant- is read before sk-.
+SPLIT_KEY_PREFIX_RE = _rc(r'(?<![A-Za-z0-9])(?:' + '|'.join(
+    re.escape(p) for p, _lo, _hi in sorted(SPLIT_KEY_PREFIXES, key=lambda t: -len(t[0]))) + ')')
+# How far a key piece is read on each side of the break: longer than the longest shortest-key length above.
+SPLIT_KEY_REACH = 128
+# The next line does not start a NAME= or NAME: assignment (the same look-ahead as WRAP_BREAK_RE).
+_SPLIT_KEY_ASSIGN_RE = _rc(r'[A-Za-z_][A-Za-z0-9_]*[ \t]*[=:](?!=[ \t]*(?:\r?\n|$))')
 NON_ASCII_RE = _rc(r'[^\x00-\x7f]')
 ANSI_ESCAPE_RE = _rc(r'\x1b\[[0-9;]*[a-zA-Z]|\x1b\][^\x07\x1b]*\x07')
 # Hard caps for the Base64 smuggling check: above either one the command is blocked.
@@ -959,13 +995,94 @@ def _strip_invisible(text: str) -> str:
     return INVISIBLE_ASTRAL_RE.sub('', ZERO_WIDTH_RE.sub('', text))
 
 
+# The characters WRAP_BREAK_RE reads before and after a line break ([A-Za-z0-9_\\-+/=]), and the same with the dot that
+# a key piece may hold (SG., hvs.).
+_WRAP_CHARS = frozenset('ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-+/=')
+_KEY_PIECE_CHARS = _WRAP_CHARS | {'.'}
+
+
+def _split_key_breaks(text: str, wraps: List[Tuple[int, int]]) -> List[Tuple[int, int]]:
+    """Line breaks (LF or CRLF, nothing around them) that cut a provider key where WRAP_BREAK_RE does not join it,
+    because one piece is shorter than ten characters. A break is joined when the token before it, read back over the
+    breaks already joined, holds a prefix of SPLIT_KEY_PREFIXES from which it is shorter than the shortest key of that
+    format, and the token after it brings the length to a valid one. Only a break at most SPLIT_KEY_REACH characters
+    after the start of a prefix is read, and it reads at most that many characters on each side, so a text of many
+    short lines costs one look per line near a prefix. See splitKeyBreak in rules.js."""
+    prefixes = [m.start() for m in SPLIT_KEY_PREFIX_RE.finditer(text)]
+    if not prefixes:
+        return []
+    n = len(text)
+    joined = {end: start for start, end in wraps}
+    wrap_breaks = set()
+    for start, end in wraps:
+        wrap_breaks.add(text.index('\n', start, end))
+    # The line breaks after a prefix start p, at p < nl <= p + SPLIT_KEY_REACH, in order and each once.
+    near: List[Tuple[int, int]] = []
+    for p in prefixes:
+        nl = text.find('\n', max(p + 1, near[-1][0] + 1 if near else 0), p + SPLIT_KEY_REACH + 1)
+        while nl != -1:
+            near.append((nl, p))
+            nl = text.find('\n', nl + 1, p + SPLIT_KEY_REACH + 1)
+    out: List[Tuple[int, int]] = []
+    for nl, first in near:
+        if nl in wrap_breaks:
+            continue
+        start = nl - 1 if nl > 0 and text[nl - 1] == '\r' else nl
+        end = nl + 1
+        if start == 0 or end >= n or text[start - 1] not in _WRAP_CHARS or text[end] not in _WRAP_CHARS:
+            continue
+        if _SPLIT_KEY_ASSIGN_RE.match(text, end):
+            continue
+        right = end
+        while right < n and right - end <= SPLIT_KEY_REACH and text[right] in _KEY_PIECE_CHARS:
+            right += 1
+        # A dot that ends the token ends a sentence.
+        while text[right - 1] == '.':
+            right -= 1
+        tail = right - end
+        # Even from the earliest prefix in reach the pieces are too short for any key.
+        if start - first + tail < _SPLIT_KEY_SHORTEST:
+            continue
+        # The token before the break (dots included, as in SG. or hvs.), over the breaks already joined.
+        parts: List[str] = []
+        pos = start
+        budget = SPLIT_KEY_REACH
+        cut = False
+        while True:
+            q = pos
+            while q > 0 and pos - q < budget and text[q - 1] in _KEY_PIECE_CHARS:
+                q -= 1
+            parts.append(text[q:pos])
+            budget -= pos - q
+            if q > 0 and q in joined and budget > 0:
+                pos = joined[q]
+                continue
+            cut = budget <= 0 or (q > 0 and text[q - 1] in _KEY_PIECE_CHARS)
+            break
+        left = ''.join(reversed(parts))
+        if len(left) + tail < _SPLIT_KEY_SHORTEST:
+            continue
+        for m in SPLIT_KEY_PREFIX_RE.finditer(left):
+            if cut and m.start() == 0:
+                continue
+            have = len(left) - m.start()
+            lo, hi = _SPLIT_KEY_LENGTHS[m.group(0)]
+            if have < lo <= have + tail and (hi == 0 or have + tail <= hi):
+                out.append((start, end))
+                joined[end] = start
+                break
+    return out
+
+
 def invisible_view(text: str) -> Optional[Tuple[str, 'array[int]']]:
     """Text without invisible characters and the index map back to `text`
     (map[i] is the index of clean[i]; map[len(clean)] is len(text)). None when
     the text has no invisible character. See invisibleView in rules.js."""
     runs = [m.span() for m in ZERO_WIDTH_RE.finditer(text)] + [m.span() for m in INVISIBLE_ASTRAL_RE.finditer(text)]
     if len(text) <= MAX_WRAP_VIEW_CHARS and '\n' in text:
-        runs += [m.span() for m in WRAP_BREAK_RE.finditer(text)]
+        wraps = [m.span() for m in WRAP_BREAK_RE.finditer(text)]
+        runs += wraps
+        runs += _split_key_breaks(text, wraps)
     if not runs:
         return None
     runs.sort(key=lambda r: (r[0], -r[1]))
