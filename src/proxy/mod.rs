@@ -295,7 +295,7 @@ async fn read_upstream_line<R: AsyncBufRead + Unpin>(
     match read_line_bounded(reader, max).await? {
         BoundedLine::Line(line) => Ok(line.trim().to_string()),
         BoundedLine::Eof => Ok(String::new()),
-        BoundedLine::TooLong => {
+        BoundedLine::TooLong(_) => {
             warn!(
                 limit_bytes = max,
                 "MCP server reply dropped: line over the size limit"

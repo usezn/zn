@@ -799,13 +799,14 @@ async fn start_proxy(args: Args) -> Result<()> {
         .await?
         {
             zn::bounded_line::BoundedLine::Eof => break,
-            zn::bounded_line::BoundedLine::TooLong => Some(
-                r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Request too large"}}"#
-                    .to_string(),
-            ),
-            zn::bounded_line::BoundedLine::Line(line) => {
-                process_mcp_message(&line, &state, None).await.ok().flatten()
-            }
+            zn::bounded_line::BoundedLine::TooLong(head) => Some(zn::bounded_line::oversize_reply(
+                &head,
+                zn::bounded_line::MAX_STDIN_LINE_BYTES,
+            )),
+            zn::bounded_line::BoundedLine::Line(line) => process_mcp_message(&line, &state, None)
+                .await
+                .ok()
+                .flatten(),
         };
         if let Some(response) = response {
             stdout.write_all(response.as_bytes()).await?;
