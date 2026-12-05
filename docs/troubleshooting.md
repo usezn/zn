@@ -1,6 +1,6 @@
 # Troubleshooting
 
-The eighteen messages people most often meet when they first use zn-gate: what each one means and what to do. After them, [Block and warn reasons, by family](#block-and-warn-reasons-by-family) explains the other messages zn-gate prints when it stops or questions something. Each message is copied as zn-gate prints it. A part in angle brackets, such as `<agent>`, is a blank that zn fills in for you.
+The messages people most often meet when they first use zn-gate: what each one means and what to do. After them, [Block and warn reasons, by family](#block-and-warn-reasons-by-family) explains the other messages zn-gate prints when it stops or questions something. Each message is copied as zn-gate prints it. A part in angle brackets, such as `<agent>`, is a blank that zn fills in for you.
 
 Run every command in your own terminal, not through your AI agent. New here? Start with [First 5 minutes](first-5-minutes.md). Words you do not know are in the [glossary](glossary.md).
 
@@ -472,51 +472,51 @@ The shield sits between your agent and an MCP server (see [shield](shield.md)). 
 [zn-shield BLOCKED TOOL] Tool '...' has an input schema too deep or too large for zn-gate to check (limit: 32 levels or 5000 entries)...
 ```
 
-**What it means:** there are two modes. In normal mode, a message that cannot be checked is refused or dropped, and the line starts with `[zn-shield BLOCKED ...]`. In shadow mode (`--shadow`), the shield only watches and records: it never changes traffic. A message it cannot check is passed on unchecked, and the line starts with `[zn-shield]` and says "shadow mode passes it on unchecked". A shadow line therefore means that the message was not checked. It does not mean it was blocked.
+**What it means:** there are two modes. In normal mode, a message that cannot be checked is refused or dropped, and the line starts with `[zn-shield BLOCKED ...]`. In shadow mode (`--shadow`), the shield watches and records, and does not change a message it can read. It still refuses a request from your agent that is over a size limit (see below), and it still drops a line from the server that is over 64 MiB. Any other message it cannot check is passed on unchecked, and the line starts with `[zn-shield]` and says "shadow mode passes it on unchecked". A shadow line therefore means that the message was not checked. It does not mean it was blocked.
 
-#### "shadow mode passes it on unchecked"
+### "shadow mode passes it on unchecked"
 
-**What it means:** the shield could not check that line (it is not valid JSON, it is not an MCP message, or a batch holds something that is not a message), so it went through without a check. The same is true for a server line that is over the shield's limits, and for a nested value the shield did not look into (`... not checked: nested too deeply (shadow mode passes it on).`).
+**What it means:** the shield could not check that line (it is not valid JSON, it is not an MCP message, or a batch holds something that is not a message), so it went through without a check. The same is true for a server line that is over the nesting, value or batch limits (but not for one over 64 MiB, which is dropped even in shadow mode, although its line says it passes it on), and for a nested value the shield did not look into (`... not checked: nested too deeply (shadow mode passes it on).`).
 
 **What to do:** read the decision log as [shield](shield.md) describes. When the log looks right, run `init --wrap-mcp` (or remove `--shadow` from the command), so these lines are refused instead of passed on.
 
-#### "requests are waiting for an answer" and "Not sent: 5000 requests are already waiting"
+### "requests are waiting for an answer" and "Not sent: 5000 requests are already waiting"
 
 **What it means:** the shield keeps track of up to 5000 requests (the default) whose answers are still awaited. When the table is full, shadow mode sends the next request on without tracking its answer. Without shadow mode, the shield does not send it: the agent gets the error `[zn-gate] Not sent: 5000 requests are already waiting for an answer from the server. Try again when it has caught up.`
 
 **What to do:** wait a moment and run the request again. If it keeps happening, the server is not answering. Check that the server is still running, or restart your agent so that it starts the server again.
 
-#### "A message from the client was not sent" (too large, too deep, too many values or messages)
+### "A message from the client was not sent" (too large, too deep, too many values or messages)
 
-**What it means:** a request from your agent is over a size limit, so the shield does not send it. The limits are 32 MiB for one line, 128 levels of nesting, 4194304 values, and a batch of 1000 or more messages. The message says which one, for example `because it nests more than 128 levels`. The shield does not forward these messages, in shadow mode too.
+**What it means:** a request from your agent is over a size limit, so the shield does not send it. The limits are 32 MiB for one line, 128 levels of nesting, 4194304 values, and a batch of 1000 or more messages. The message says which one, for example `because it nests more than 128 levels`. The shield does not forward these messages, in shadow mode too. These limits are the defaults for lines from your agent. For lines from the server, the limit on one line is 64 MiB.
 
 **What to do:** nothing was sent, so nothing needs undoing. Ask for the work in smaller pieces: a shorter text, a smaller file, or fewer items per request.
 
-#### "A line from the server ... was dropped" and "not a message or a batch of messages"
+### "A line from the server ... was dropped" and "not a message or a batch of messages"
 
-**What it means:** the MCP server sent a line that zn cannot read as an MCP message: it is not valid JSON, it is not a message or a batch of messages (for example a bare value), or it is over the same limits as above. The line is dropped, and when the server was answering one of your agent's requests, the agent gets an error for it instead. The message reads `An MCP server must send one JSON message per line.` when the line is not valid JSON.
+**What it means:** the MCP server sent a line that zn cannot read as an MCP message: it is not valid JSON, it is not a message or a batch of messages (for example a bare value), or it is over a size limit (the same limits as above, except that a line from the server may be up to 64 MiB). The line is dropped, and when the server was answering one of your agent's requests, the agent gets an error for it instead. The message reads `An MCP server must send one JSON message per line.` when the line is not valid JSON.
 
 **What to do:** this is a problem in the server, not in your agent. Check the server's own output in your own terminal, update the server, or report the problem to its maintainers. Until the server is fixed, the requests it answers will fail.
 
-#### "could not be checked ... so it was not passed on"
+### "could not be checked ... so it was not passed on"
 
 **What it means:** the shield could not check an answer of the server (the message after the brackets says why), so it did not pass that answer on.
 
 **What to do:** run the request again. If it always fails, check the server as above.
 
-#### "item(s) removed because the list is over the 5000-item limit" and "could not be passed on safely"
+### "item(s) removed because the list is over the 5000-item limit" and "could not be passed on safely"
 
-**What it means:** a list from the server (its tools, resources, resource templates or prompts) is longer than the 5000 items zn checks, so the extra items are removed. The message `could not be passed on safely` means that some items had a name, URI, MIME type or argument name that zn could not pass on safely, and those items are removed. In shadow mode nothing is removed.
+**What it means:** a list from the server (its resources, resource templates or prompts) is longer than the 5000 items zn checks, so the extra items are removed. The message `could not be passed on safely` means that some items had a name, URI, MIME type or argument name that zn could not pass on safely, and those items are removed. In shadow mode nothing is removed.
 
 **What to do:** check the list in your own terminal, with the server's own tools (for example, ask the server for a page or filter). If you expected a removed item, report it to the server's maintainers, and do not ask your agent to work around the missing item.
 
-#### "has an input schema too deep or too large" (or "output schema")
+### "has an input schema too deep or too large" (or "output schema")
 
 **What it means:** a tool's schema (the description of its arguments or results) is nested more than 32 levels or has more than 5000 entries, so zn cannot check it. The tool is not passed on as it is: zn replaces its description with a notice, and empties its schema, so your agent cannot call it with arguments. A schema with a name or key that carries an injection gets the same treatment with `has an input schema with a name, key or other schema string that carries a prompt injection`. In shadow mode the tool stays as the server sent it, so the words "not passed on" do not apply there; the line is only a report.
 
 **What to do:** ask the server's maintainers for a simpler schema. Until then, the tool is not usable through zn in normal mode.
 
-#### "Could not send input to the server ... Stopping the shield and the server"
+### "Could not send input to the server ... Stopping the shield and the server"
 
 **What it means:** the shield could not write to the server, usually because the server has exited or crashed. The shield then stops, and the server with it.
 
@@ -535,37 +535,37 @@ When you run `zn-gate init`, `init --shadow` or `init --wrap-mcp`, zn changes an
 
 **What to do:** find the reason in the list below, make the change it names in your own terminal, and run the command again.
 
-#### "config is a symlink or not a regular file" and "config has more than one hard link" (project files)
+### "config is a symlink or not a regular file" and "config has more than one hard link" (project files)
 
 **What it means:** for a config file inside a project folder, zn writes only a plain file with one name. A link (a symlink, or a hard link with a second name) could make zn change another file by mistake.
 
 **What to do:** make the file a plain file. Copy its content to a new file, remove the link (not the file it points to), then run the command again. If the link is on purpose, for example from a dotfiles manager, zn will not write to it: change that agent's configuration by hand.
 
-#### "config directory is outside the project"
+### "config directory is outside the project"
 
 **What it means:** the real folder that the project config lives in is not inside the folder you ran the command from. This happens when the file is reached through a link.
 
 **What to do:** run the command from the project folder, or move the config file into it.
 
-#### "config is a symlink that points outside your home folder; move the real file into your home folder, or wrap this server by hand"
+### "config is a symlink that points outside your home folder; move the real file into your home folder, or wrap this server by hand"
 
 **What it means:** your agent's config (for example in your home folder) is a link to a file outside your home folder. zn writes only to files that really live in your home folder.
 
 **What to do:** move the real file into your home folder, for example from `~/dotfiles/agent.json` to a folder under `~/`, and make the link point to its new place. Then run the command again. If you prefer not to move it, add the server to the agent's config by hand.
 
-#### "config is a symlink that points into the current project"
+### "config is a symlink that points into the current project"
 
 **What it means:** the home-folder config is a link to a file inside the project you are working in.
 
 **What to do:** run the command from a folder outside that project, such as your home folder, or replace the link with a plain file.
 
-#### "config folder is outside ...; zn-gate will not write through a link to it" and "... is a link that leads outside ...; zn-gate will not write through it"
+### "config folder is outside ...; zn-gate will not write through a link to it" and "... is a link that leads outside ...; zn-gate will not write through it"
 
 **What it means:** the folder that holds the agent's config is itself a link to a place outside your home folder, or a folder above it is a link out of it. zn does not write through such a link, because the write could replace a file that is not the agent's.
 
 **What to do:** make the folder a real folder inside your home folder (move its content there and remove the link), or set that agent up by hand.
 
-#### "config folder cannot be resolved" and "config root cannot be resolved"
+### "config folder cannot be resolved" and "config root cannot be resolved"
 
 **What it means:** the folder does not exist, or a link in its path is broken.
 
@@ -591,19 +591,19 @@ The audit log did not pass its check (at record 42). Do not delete or edit it: i
 zn could not make the vault private to your Windows account (the system PowerShell was not found), so it will not keep the vault there.
 ```
 
-#### "vault daemon failed authentication" and "vault refused this client"
+### "vault daemon failed authentication" and "vault refused this client"
 
 **What it means:** before zn sends anything to the vault daemon, both sides prove that they hold the same key. "failed authentication" means zn could not confirm that the process answering is the daemon of this vault. "refused this client" means the daemon did not accept zn's proof. In both cases zn stops and sends nothing more.
 
 **What to do:** in your own terminal, run `zn vault status`. If it does not say that the vault is unlocked, run `zn lock`, then `zn unlock`, and run the command again. If the message comes back, keep the vault folder as it is, and report the message together with the output of `zn vault status`.
 
-#### "vault prune skipped, the system clock looks wrong"
+### "vault prune skipped, the system clock looks wrong"
 
 **What it means:** from time to time zn removes the saved per-project maps (token maps) that have not been used for 30 days. It skips that clean-up when the computer's date looks wrong: when the newest saved map is dated more than a day in the future, or more than 400 days in the past. The longer form, "it resumes after 7 days unless the clock is fixed", means the date jumped forward since the last clean-up. zn then waits 7 days and runs the clean-up again. A skipped clean-up deletes nothing, so the old maps stay until the next run.
 
 **What to do:** turn on automatic date and time in your computer's system settings. Once the date is right, the next clean-up runs on its own.
 
-#### "The audit log did not pass its check"
+### "The audit log did not pass its check"
 
 **What it means:** the audit log records what the vault did, one line after another, and each line is tied to the line before it. The vault also remembers its last entry. When the log and that memory do not match, zn reports the record number where it found the problem. The log may have been changed, cut short or replaced, or the vault files may have been restored from an older copy.
 
@@ -618,7 +618,7 @@ The short message does not say why. With `ZN_VERBOSE=1` (or `DEBUG=zn`) it also 
 
 If the detail says that the last record of the log cannot be read, or that the log is empty or missing, check that the file is there, that your account can read it, and that the disk has free space. Then run `zn vault verify` again.
 
-#### "zn could not make the vault private to your Windows account"
+### "zn could not make the vault private to your Windows account"
 
 **What it means:** on Windows, zn keeps the vault only in a place that your Windows account can read and change. The message names what zn could not protect: the vault, the local connection to the daemon, or a folder. The text in brackets says why:
 
@@ -633,7 +633,7 @@ zn then refuses to keep the vault in that place.
 
 ## 22. zn run refuses a secret: not in the vault, blocked by policy, or the vault is locked
 
-`zn run` gives a program a stored secret as an environment variable, and only when every check passes. When a check fails, the command does not run, and the message says why. The start of each message is shown as printed (the parts in angle brackets are the secret's name and the program's name):
+`zn run` gives a program a stored secret as an environment variable, and only when every check passes. For a required secret, a failed check stops the command: it does not run, and the message says why. The one exception is a locked vault with a secret that is optional for the command: zn then runs the command without that secret and prints the last message below. The start of each message is shown as printed (the parts in angle brackets are the secret's name and the program's name):
 
 ```text
 secret <NAME> is blocked for this agent by your organization policy. Next step: do not use this secret here.
@@ -644,41 +644,41 @@ secret <NAME> has no value in the vault. Next step: save its value with zn secre
 zn run: your secret vault is locked, so secrets were not filled in. Unlock it in your terminal with: zn unlock
 ```
 
-#### The secret is not in the vault
+### The secret is not in the vault
 
 **What it means:** the vault has no secret with that name. The message starts with `zn run: Not found: secret`. See [zn run: Not found](#zn-run-not-found-secret-name-is-not-in-the-vault).
 
-#### "is blocked for this agent by your organization policy"
+### "is blocked for this agent by your organization policy"
 
 **What it means:** the organization that manages your zn setup has a policy that does not let this agent use this secret.
 
 **What to do:** do not look for another way to get the value. If the task really needs the secret, ask the person who manages your organization's zn policy to review it.
 
-#### "is not allowed to use ... yet"
+### "is not allowed to use ... yet"
 
 **What it means:** the secret exists, but it is allowed only for the programs you name. This program is not on that list yet.
 
 **What to do:** if you want this program to use the secret, allow it yourself in your own terminal with the command the message gives, for example `zn secret allow NAME --command PROGRAM`. Do not ask the agent to make that change.
 
-#### "could not be opened for checking"
+### "could not be opened for checking"
 
 **What it means:** before it gives any secret, zn finds the program and opens it to check it. This message means zn could not find or open that program, so it refuses.
 
 **What to do:** check that the program name is right and that it runs when you type its name in your own terminal. Check that its file exists and that your account can read it. Then run the command again.
 
-#### "first use of ... was not approved"
+### "first use of ... was not approved"
 
 **What it means:** the first time a program uses a secret, zn asks you to confirm it in a prompt (a dialog, or the `zn unlock --foreground` terminal). This message means the approval did not go through, for example because the prompt was declined or failed. Nothing was run and nothing was sent.
 
 **What to do:** if you want the program to use the secret, run the same `zn run` command yourself in your own terminal and confirm the prompt. If you do not, the program does not get the secret, so finish the task another way.
 
-#### "has no value in the vault"
+### "has no value in the vault"
 
 **What it means:** zn knows the name, but the vault holds no value for it.
 
 **What to do:** save the value yourself with `zn secret set NAME` in your own terminal. You type the value at a hidden prompt. Then run the command again.
 
-#### "your secret vault is locked, so secrets were not filled in"
+### "your secret vault is locked, so secrets were not filled in"
 
 **What it means:** this message appears only for optional secrets. zn ran the command without them, so the program may fail or behave differently. For a required secret, a locked vault stops the command with the message in [section 5](#5-your-secret-vault-is-locked).
 
@@ -688,7 +688,7 @@ zn run: your secret vault is locked, so secrets were not filled in. Unlock it in
 
 Custom rules are the patterns you or your team add to `.znrules` or `zn.config.json` in the folder where you run your agent. zn reads `.znrules` first. It reads `zn.config.json` only when there is no `.znrules`.
 
-#### "The project rules in ... are not valid"
+### "The project rules in ... are not valid"
 
 The start of the message looks like this, with the fictional file name `.znrules`:
 
@@ -712,13 +712,13 @@ The same message can also name a problem with the whole file:
 - `the top level must be an object`, `bannedPatterns must be a list`, `forbiddenPaths must be a list of strings`: the structure of `zn.config.json` is wrong. The file must hold one object, and those two settings must be lists.
 - `the file could not be processed`: zn could not read the file for another reason. Check the file, then run `zn-gate check`.
 
-#### A pattern is refused
+### A pattern is refused
 
 **What it means:** each custom pattern is checked before zn uses it. zn accepts a limited syntax: plain text, character classes such as `[0-9]`, groups in parentheses, `|` for alternatives, and the quantifiers `?`, `*`, `+` and `{n,m}`. zn refuses other features, and patterns that could take a very long time to match. Each refused pattern is listed with the line or entry it came from, for example `line 3: a group is not closed`. The messages mean:
 
 - `lookahead (?= ) and (?! ) are not supported`, `lookbehind is not supported`, `named groups are not supported`, `backreferences (\1 ...) are not supported`, `\p{..} classes are not supported`: a feature that is outside the limited syntax.
 - `a group is not closed`, `an unmatched )`, `a class is not closed`, `a quantifier has nothing to repeat`, `two quantifiers in a row`: brackets or quantifiers are not balanced or not placed correctly.
-- `a quantifier on a group that already contains a quantifier is not allowed: it can take exponential time`: a repeat inside a repeated group, which could make matching very slow.
+- `a quantifier on a group that already contains a quantifier (for example (a+)+) is not allowed: it can take exponential time`: a repeat inside a repeated group, which could make matching very slow.
 - `a repeat count above 100 is not allowed`, `the repeat count {n,m} is out of order`: a repeat count is too large, or its lower number is higher than its upper number.
 - `a pattern cannot be empty`, `the pattern is longer than 500 characters`, `the pattern is too large once its repeat counts are expanded (more than 500 steps)`: the pattern itself is too large.
 - `the patterns of this file are too large together (the limit is 600 steps in all, so that scanning stays fast)`: the patterns in the file add up to more than the limit.
@@ -726,7 +726,7 @@ The same message can also name a problem with the whole file:
 
 **What to do:** rewrite the pattern in the limited syntax. Use plain words, a character class instead of a lookahead, and smaller repeat counts. For a pattern that is too large, shorten it or remove the parts you do not need. Then run `zn-gate check`.
 
-#### "smuggled Base64 execution" (a command was blocked as Base64 smuggling)
+### "smuggled Base64 execution" (a command was blocked as Base64 smuggling)
 
 The message starts with `Smuggled Base64 execution:` and has one of these three forms:
 
@@ -754,19 +754,19 @@ When you give `scan`, `reach`, `evidence` or `evidence pack` a flag, a value or 
 
 **What to do:** read the message, fix the part it names, and run the command again. The full list of flags for each command is in [the command reference](cli.md).
 
-#### "Error: --format for scan must be text, json or github"
+### "Error: --format for scan must be text, json or github"
 
 **What it means:** `scan` prints one of three formats: `text` (the default), `json`, or `github` (annotations for a GitHub workflow). It has no SARIF output.
 
 **What to do:** use `--format text`, `--format json` or `--format github`. For SARIF, use `zn-gate audit --format sarif` for agent configurations, or `zn-gate reach --sarif` for what an agent can reach.
 
-#### "Error: --long-input needs windows or off"
+### "Error: --long-input needs windows or off"
 
 **What it means:** `--long-input` takes only `windows` (the default, which checks overlapping windows of a long text) or `off` (which checks only the first 512 tokens).
 
 **What to do:** write `--long-input windows` or `--long-input off`, or leave the flag out.
 
-#### "zn-gate scan: --package ..." (scan of an npm package)
+### "zn-gate scan: --package ..." (scan of an npm package)
 
 `scan --package NAME[@VERSION]` downloads a package from the npm registry into a temporary folder and scans it. Nothing is installed or run. These are the messages for a combination it does not accept:
 
@@ -777,7 +777,7 @@ When you give `scan`, `reach`, `evidence` or `evidence pack` a flag, a value or 
 - "--exclude cannot be used with --package: no folder of a package is skipped by name": remove `--exclude`.
 - "--allow-partial cannot be used with --package: a package is read in full, and a part that could not be read is never reported as a pass": remove `--allow-partial`. A package that cannot be read in full is reported as incomplete, and the exit code shows it.
 
-#### "zn-gate reach: ..." (reach)
+### "zn-gate reach: ..." (reach)
 
 Each of these messages is followed by two lines that start with `usage: zn-gate reach`. Fix the flag it names and run the command again.
 
@@ -791,55 +791,55 @@ Each of these messages is followed by two lines that start with `usage: zn-gate 
 
 Two more messages are not about flags. `zn-gate reach: <folder> is not a folder` means the path is missing or is a file. `zn-gate reach: could not finish: <reason>` means the check failed while it ran; it exits with `2` so that a script can tell it from findings. Fix the reason it gives, then run the command again.
 
-#### "zn-gate: unknown --format" (evidence export)
+### "zn-gate: unknown --format" (evidence export)
 
 **What it means:** the value after `--format` is not one of the export formats. The message lists them: `jsonl`, `csv`, `timesketch`, `timesketch-csv` and `ocsf`.
 
 **What to do:** use one of those names. The value is shown with only its first 40 characters, so a long mistake is cut in the message.
 
-#### "zn-gate: --include-preview works only with ..." and "zn-gate: --manifest needs --output FILE."
+### "zn-gate: --include-preview works only with ..." and "zn-gate: --manifest needs --output FILE."
 
 **What it means:** `--include-preview` adds the text of each record to the export, and it works only with `timesketch`, `timesketch-csv` or `ocsf`. `--manifest` writes a summary file next to the export, so it needs `--output FILE`.
 
 **What to do:** choose one of the three formats for `--include-preview`, and add `--output FILE` for `--manifest`.
 
-#### "zn-gate: the output file is the evidence log itself; choose another path."
+### "zn-gate: the output file is the evidence log itself; choose another path."
 
 **What it means:** the path given to `--output` is the zn evidence log. zn never writes an export over its own log.
 
 **What to do:** give `--output` another file name, for example `export.jsonl` in a folder of your own.
 
-#### "zn-gate: --check DIR works only with evidence pack"
+### "zn-gate: --check DIR works only with evidence pack"
 
 **What it means:** `--check DIR` belongs to `evidence pack`, which re-checks a pack that was already written.
 
 **What to do:** run `zn-gate evidence pack --check DIR`.
 
-#### "zn-gate: evidence pack needs --out DIR (a new or empty folder)."
+### "zn-gate: evidence pack needs --out DIR (a new or empty folder)."
 
 **What it means:** `evidence pack` writes a folder for auditors, and it needs to know where. The folder must be new or empty.
 
 **What to do:** give `--out` a folder that does not exist yet, for example `--out ./audit-pack`. zn creates it.
 
-#### "zn-gate: evidence pack --check DIR re-checks a finished pack and cannot be used with --out."
+### "zn-gate: evidence pack --check DIR re-checks a finished pack and cannot be used with --out."
 
 **What it means:** `--check` reads a pack and `--out` writes one. They cannot be used together.
 
 **What to do:** keep only the one you need.
 
-#### "zn-gate: <folder> is not empty; choose a new folder.", "... is a link; give the real folder.", "... exists and is not a folder."
+### "zn-gate: <folder> is not empty; choose a new folder.", "... is a link; give the real folder.", "... exists and is not a folder."
 
 **What it means:** the folder given to `--out` already has files in it, is a link to another folder, or is a file. zn never writes into a folder with content, and never writes through a link.
 
 **What to do:** give a new folder name, or empty the folder yourself if you no longer need what is in it. Give the real folder, not the link.
 
-#### "zn-gate: evidence pack supports --format jsonl or ocsf" and the period messages
+### "zn-gate: evidence pack supports --format jsonl or ocsf" and the period messages
 
 **What it means:** a pack holds `jsonl` (the default) or `ocsf` records, not `csv`. `--since` and `--until` take real dates in the form `YYYY-MM-DD`, and `--since` must not be later than `--until`. Each of these messages names the value it did not accept.
 
 **What to do:** use `--format jsonl` or `--format ocsf`, and dates such as `--since 2026-01-01 --until 2026-01-31`.
 
-#### "zn-gate: the pack in <folder> does NOT check out:" (evidence pack --check, exit 1)
+### "zn-gate: the pack in <folder> does NOT check out:" (evidence pack --check, exit 1)
 
 This is not a refusal of the flags. It is the result of the check: the files of the pack do not match its `manifest.json`, and the lines after the message say which. Do not use that pack as evidence. Keep the original, and write a new pack from the log with `zn-gate evidence pack --out <new folder>`.
 
@@ -852,23 +852,23 @@ zn checks what your agent does and what it writes. Normally, when zn cannot chec
 
 **What to do:** keep the default. If a message in this section keeps coming back, run `npx -y zn-gate check` in your own terminal to see what is protected and what is not. If the hook itself is broken, reinstall zn as described in [section 18](#18-your-agent-says-zn-gate-is-not-installed-any-more).
 
-#### "zn hook: could not check this Stop event, so the last answer was not checked" and "zn hook: could not read this Stop event, so the last answer was not checked"
+### "zn hook: could not check this Stop event, so the last answer was not checked" and "zn hook: could not read this Stop event, so the last answer was not checked"
 
 **What it means:** zn could not read the Stop event, or the event was too large to check in time. The last answer of the agent was not checked for secrets. zn exits with `0`, so the answer is not sent back to the agent, and the warning is the only sign.
 
 **What to do:** check the answer yourself before you use it or paste it anywhere. If it may hold a secret that was just written, replace that secret, then remove the text.
 
-#### "zn hook: could not check the last answer (<code>)"
+### "zn hook: could not check the last answer (<code>)"
 
 **What it means:** zn ran into an internal error while it checked a Stop event. The code in brackets says what failed, for example a system error code. The agent's answer was not checked. The same warning appears to you as "zn: could not check the last answer for secrets (<code>).", and it does not block the answer.
 
 **What to do:** the same as above. If it repeats, reinstall zn, and report the code with the steps you took.
 
-#### "zn: could not check the last answer for secrets (<code>)."
+### "zn: could not check the last answer for secrets (<code>)."
 
 **What it means:** the same kind of failure, shown as a warning in the agent's interface. The answer is not blocked.
 
-#### "zn hook: <reason>; passed through (hooks.whenUnavailable is "allow")"
+### "zn hook: <reason>; passed through (hooks.whenUnavailable is "allow")"
 
 **What it means:** the event could not be read, and the setting `hooks.whenUnavailable` is `"allow"`, so zn let it pass. Examples of `<reason>`:
 
@@ -881,11 +881,11 @@ The action ran without a check. A message that zn writes for a specific block st
 
 **What to do:** if you did not set `"allow"`, find out what set it. Only the `.zn` folder of your own user account (`~/.zn/config.json`) can set it to `"allow"`, and your agent cannot write there. If you did set it and no longer need it, remove it. Then run `npx -y zn-gate check` to see what is protected.
 
-#### "zn: part of zn-gate is missing from this installation ... (fail-open: event passed through)"
+### "zn: part of zn-gate is missing from this installation ... (fail-open: event passed through)"
 
 **What it means:** the same setting, applied to a missing part of the installation. The message ends with "(fail-open: event passed through)". Its fix is in the entry for "zn: part of zn-gate is missing from this installation", in [section 18](#18-your-agent-says-zn-gate-is-not-installed-any-more).
 
-#### What the setting `hooks.whenUnavailable` accepts
+### What the setting `hooks.whenUnavailable` accepts
 
 Set it in `~/.zn/config.json`, in the `hooks` object, for example `{"hooks": {"whenUnavailable": "allow"}}`. zn reads its values as follows:
 
@@ -895,13 +895,13 @@ Set it in `~/.zn/config.json`, in the `hooks` object, for example `{"hooks": {"w
 
 An environment variable can only make it stricter: `ZN_HOOK_FAIL_MODE=closed` keeps it closed. `ZN_HOOK_FAIL_MODE=open` is ignored, because the project an agent works in can set environment variables. A `~/.zn` folder of zn's own location (`ZN_HOME`) that is not your user folder can add protection, but it cannot switch a check off.
 
-#### "zn-gate: could not record the block in the evidence log (<code>)."
+### "zn-gate: could not record the block in the evidence log (<code>)."
 
 **What it means:** zn blocked an action or withheld an output, but the step that writes the entry in the evidence log failed. The block still applies. Only the record is missing.
 
 **What to do:** check the disk and the permissions of the `.zn` folder, then run `npx -y zn-gate evidence --verify` in your own terminal. Events from before the failure are still in the log.
 
-#### "zn-gate: cannot write to the evidence log <file> (<reason>). Events are not being recorded; the log is left as it is."
+### "zn-gate: cannot write to the evidence log <file> (<reason>). Events are not being recorded; the log is left as it is."
 
 **What it means:** zn cannot write to the evidence log. The reason in brackets says why: a system error code (for example one for permissions or a full disk), `another process is writing to the log`, or `the write lock was taken over`. Checks still run and their results still apply. Only the record of the events is missing. The message appears at most once every five minutes.
 
@@ -909,9 +909,9 @@ An environment variable can only make it stricter: `ZN_HOOK_FAIL_MODE=closed` ke
 
 ## 26. An environment flag is set but zn says it is off, and other protected-path wordings
 
-zn reads a few settings from environment variables. Each one turns on only with one exact value. When the value is anything else, zn does not guess: it prints one line on stderr and keeps the setting off.
+zn reads a few settings from environment variables. The hardening flags `ZN_STRICT` and `ZN_BLOCK_TRUNCATED` turn on only with one exact value. When the value is anything else, zn does not guess: it prints one line on stderr and keeps the flag off. `ZN_LOCAL_ONLY` is the exception, described below.
 
-#### "zn_gate: ZN_STRICT is set to '<value>', but only ZN_STRICT=1 turns it on, so it is off" (npm package)
+### "zn_gate: ZN_STRICT is set to '<value>', but only ZN_STRICT=1 turns it on, so it is off" (npm package)
 
 The same wording is used for `ZN_BLOCK_TRUNCATED`. The value is shown with its first 20 characters. The line appears once for each value in each run, and it never goes to stdout, where the agent's hooks read their answers.
 
@@ -919,13 +919,13 @@ The same wording is used for `ZN_BLOCK_TRUNCATED`. The value is shown with its f
 
 **What to do:** to turn it on, set the variable to `1`, for example `ZN_STRICT=1`. If you do not want it, remove the variable. The same wording appears for the Python package, under [Messages from the Python package](#messages-from-the-python-package).
 
-#### The opposite case: "zn_gate: ZN_LOCAL_ONLY is set to a value that is not understood"
+### The opposite case: "zn_gate: ZN_LOCAL_ONLY is set to a value that is not understood"
 
 `ZN_LOCAL_ONLY` is a privacy setting, so it works the other way round. It turns on with `1`, `true`, `yes` or `on` (in any letter case), and it turns off with `0`, `false`, `no`, `off` or an empty value. A value it does not understand is treated as on, and the message says so: "zn_gate: ZN_LOCAL_ONLY is set to a value that is not understood (use 1, true, yes or on), so it is treated as on: nothing leaves this machine".
 
 **What to do:** set it to `1` to keep text on your computer and off the cloud check. Replace an unclear value with `1`, or remove the variable if you do not need it.
 
-#### Protected-path messages with other wordings
+### Protected-path messages with other wordings
 
 The message for a file or folder that zn protects has this form: `zn: <what> (<path>) is protected: an agent may not change how zn and its hooks run. Ask the user to make this change.` The steps are in [the protected-file entry](#block-and-warn-reasons-by-family). The words for `<what>` that zn can print are:
 
@@ -944,7 +944,7 @@ A wildcard is refused with a different message, such as "zn: the pattern <patter
 
 ## Block and warn reasons, by family
 
-Past the eighteen messages above, zn-gate prints more short messages when it stops or questions something. This part explains each one in the same three steps: what happened, whether it is safe, and what to do. A message that starts with `zn:` or `zn blocked this:` came from zn's hooks. Your agent reads it first, and you often see it in your agent's window. Quotes below give the start of each message. A part in angle brackets, such as `<file>`, is a blank that zn fills in.
+Past the numbered messages above, zn-gate prints more short messages when it stops or questions something. This part explains each one in the same three steps: what happened, whether it is safe, and what to do. A message that starts with `zn:` or `zn blocked this:` came from zn's hooks. Your agent reads it first, and you often see it in your agent's window. Quotes below give the start of each message. A part in angle brackets, such as `<file>`, is a blank that zn fills in.
 
 For five common blocks, with what to do for each, see [Why was this blocked?](why-was-this-blocked.md).
 
