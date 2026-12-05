@@ -53,6 +53,26 @@ A saved key is only ever sent to <https://api.usezn.com>. `--url` and `ZN_API_UR
 - **It says nothing was saved because there is no keychain**: unlock the vault with `zn unlock` and run `zn-gate connect` again, or set `ZN_CLOUD=1` and `ZN_API_KEY` in your shell yourself.
 - **You want to stop**: run `zn-gate disconnect`.
 
+## Exit codes
+
+These are the same exit codes as in the command reference for [`connect`](cli.md#connect) and [`disconnect`](cli.md#disconnect).
+
+`zn-gate connect`:
+
+| Code | Meaning |
+|---|---|
+| `0` | Connected, or already connected. |
+| `1` | Nothing was saved: you said no, cancelled, the key was not accepted, the key could not be checked or stored, or there is no terminal. |
+| `2` | The command was used wrongly: an option it does not know, or the key on the command line. |
+
+`zn-gate disconnect`:
+
+| Code | Meaning |
+|---|---|
+| `0` | The local setting was removed, or there was nothing to remove. |
+| `1` | Something was not done: no terminal, the vault is locked, or a revoke you asked for did not happen. |
+| `2` | The command was used wrongly. |
+
 ## Common messages
 
 - **Refuses to run (AI agent or no terminal)**: run `zn-gate connect` or `zn-gate disconnect` in your own terminal.
