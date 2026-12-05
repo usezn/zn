@@ -86,7 +86,7 @@ You can see zn-gate catch a secret without risking anything. The steps below use
    npx -y zn-gate scan .
    ```
 
-The output below is what the zn-gate CLI prints for this folder (checked against the repository code), with one change: the `Target` line shows `<your folder>` where your run prints the full path of the test folder.
+The output below is what the zn-gate CLI prints for this folder (checked against the repository code), with one change: the `Target` line shows `<your folder>` where your run prints the full path of the test folder. It is the plain-text form, which zn-gate prints when `NO_COLOR` is set, when the output goes to a file or a pipe, and in CI. In a normal terminal the words are the same, but `[+]` is a shield symbol, `[x]` is a red cross (✖), and the dashed lines are solid lines.
 
 ```text
 [+]  zn-gate Static Security Audit
@@ -112,9 +112,9 @@ Status       : Move the secrets out of these files (see "Next" for each one)
 ### What each part means
 
 - **`zn-gate Static Security Audit`**: the name of the check. It only reads files. It does not run anything from them.
-- **`Target`**: the folder it checked. **`Scope`**: the kinds of files it reads by default, here text, docs and config files. `.env` is a config file, so it is read.
+- **`Target`**: the folder it checked. **`Scope`**: the kinds of files it reads by default: prompt templates, docs and config files. Source code is read only with `--code`. `.env` is a config file, so it is read.
 - **`Files : 1 file(s)`**: the one file in the folder, `.env`.
-- **`[x] .env:1 Secret found`**: the file and the line number where it found a secret. The `[x]` marks a finding.
+- **`[x] .env:1 Secret found`**: the file and the line number where it found a secret. The `[x]` (a red ✖ in a terminal) marks a finding.
 - **`Rule: secret:aws_access_key`**: the kind of secret the rule recognises, here an AWS access key.
 - **`Line: AWS_ACCESS_KEY_ID=[REDACTED_AWS_KEY]`**: the line as zn-gate saw it, with the value replaced by `[REDACTED_AWS_KEY]`. zn-gate never prints the value itself, so you can paste this report without leaking it.
 - **`Next:`**: what to do. For a real key, move the value into zn's encrypted vault with the command shown (see [Keep secrets out of your agent](secrets.md)), and replace the key with a new one if the old one was ever shared or committed. This key is fake, so there is nothing to replace.
