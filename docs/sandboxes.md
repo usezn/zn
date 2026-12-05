@@ -15,7 +15,7 @@ For a plain install on your own machine, see [Editors and coding agents](editors
 
 zn-gate's hooks run in the same place as the agent. The agent's hooks are read from the agent's own settings, and those settings live inside the sandbox. So zn-gate has to be installed inside the sandbox too. Installing it on your host does not protect an agent that runs in a sandbox, and installing it only in the sandbox does not protect your host from an agent you run outside one.
 
-<!-- TODO(diagram): animated SVG (diagram pipeline, see ops/diagrams). Three boxes left to right:
+<!-- TODO(diagram): animated SVG. Three boxes left to right:
 "Your computer (host)" with the sandbox tool (sbx or enclave) at the top;
 "Sandbox" box containing "Coding agent" -> "Tool call" -> "zn-gate hook (PreToolUse, PostToolUse)";
 under the sandbox box, "Sandbox boundary: own files, own processes, network policy".
