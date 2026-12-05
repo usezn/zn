@@ -468,49 +468,49 @@ The shield sits between your agent and an MCP server (see [shield](shield.md)). 
 
 **What it means:** there are two modes. In normal mode, a message that cannot be checked is refused or dropped, and the line starts with `[zn-shield BLOCKED ...]`. In shadow mode (`--shadow`), the shield only watches and records: it does not remove or change what it can read. A message it cannot check is passed on unchecked, and the line starts with `[zn-shield]` and says "shadow mode passes it on unchecked". A shadow line therefore means that the message was not checked. It does not mean it was blocked. Two cases are refused even in shadow mode, because the shield cannot hold them in memory to check them: a message from your agent that is over a size limit (see "A message from the client was not sent" below), and a line from the server that is over 64 MiB.
 
-#### "shadow mode passes it on unchecked"
+### "shadow mode passes it on unchecked"
 
 **What it means:** the shield could not check that line (it is not valid JSON, it is not an MCP message, or a batch holds something that is not a message), so it went through without a check. The same is true for a server line that nests more than 128 levels, has more than 4194304 values, or is a batch of 1000 or more messages (a server line over 64 MiB is the exception: it is dropped even in shadow mode). The same is true for a nested value the shield did not look into (`... not checked: nested too deeply (shadow mode passes it on).`).
 
 **What to do:** read the decision log as [shield](shield.md) describes. When the log looks right, run `init --wrap-mcp` (or remove `--shadow` from the command), so these lines are refused instead of passed on.
 
-#### "requests are waiting for an answer" and "Not sent: 5000 requests are already waiting"
+### "requests are waiting for an answer" and "Not sent: 5000 requests are already waiting"
 
 **What it means:** the shield keeps track of up to 5000 requests (the default) from your agent whose answers are still awaited. When the table is full, shadow mode sends the next request on without tracking its answer. Without shadow mode, the shield does not send it: the agent gets the error `[zn-gate] Not sent: 5000 requests are already waiting for an answer from the server. Try again when it has caught up.`
 
 **What to do:** wait a moment and run the request again. If it keeps happening, the server is not answering. Check that the server is still running, or restart your agent so that it starts the server again.
 
-#### "A message from the client was not sent" (too large, too deep, too many values or messages)
+### "A message from the client was not sent" (too large, too deep, too many values or messages)
 
 **What it means:** a request from your agent is over a size limit, so the shield does not send it. The limits are 32 MiB for one line, 128 levels of nesting, 4194304 values, and a batch of 1000 or more messages. The message says which one, for example `because it nests more than 128 levels`. The shield refuses these messages in shadow mode too, because it cannot hold them in memory to check them; your agent gets an `Invalid request` error for each one. (A line that is not valid JSON, or a batch that holds something that is not a message, is different: shadow mode passes it on unchecked, as described above.)
 
 **What to do:** nothing was sent, so nothing needs undoing. Ask for the work in smaller pieces: a shorter text, a smaller file, or fewer items per request.
 
-#### "A line from the server ... was dropped" and "not a message or a batch of messages"
+### "A line from the server ... was dropped" and "not a message or a batch of messages"
 
 **What it means:** the MCP server sent a line that zn cannot read as an MCP message: it is not valid JSON, it is not a message or a batch of messages (for example a bare value), or it is over a limit (more than 128 levels of nesting, more than 4194304 values, a batch of 1000 or more messages, or a line longer than 64 MiB; the line limit for the server is higher than the 32 MiB for your agent). The line is dropped, and when the server was answering one of your agent's requests, the agent gets an error for it instead. The message reads `An MCP server must send one JSON message per line.` when the line is not valid JSON.
 
 **What to do:** this is a problem in the server, not in your agent. Check the server's own output in your own terminal, update the server, or report the problem to its maintainers. Until the server is fixed, the requests it answers will fail.
 
-#### "could not be checked ... so it was not passed on"
+### "could not be checked ... so it was not passed on"
 
 **What it means:** the shield could not check an answer of the server (the message after the brackets says why), so it did not pass that answer on.
 
 **What to do:** run the request again. If it always fails, check the server as above.
 
-#### "item(s) removed because the list is over the 5000-item limit" and "could not be passed on safely"
+### "item(s) removed because the list is over the 5000-item limit" and "could not be passed on safely"
 
 **What it means:** a list from the server (its tools, resources, resource templates or prompts) is longer than the 5000 items zn checks, so the extra items are removed. The message `could not be passed on safely` means that some items had a name, URI, MIME type or argument name that zn could not pass on safely, and those items are removed. In shadow mode nothing is removed.
 
 **What to do:** check the list in your own terminal, with the server's own tools (for example, ask the server for a page or filter). If you expected a removed item, report it to the server's maintainers, and do not ask your agent to work around the missing item.
 
-#### "has an input schema too deep or too large" (or "output schema")
+### "has an input schema too deep or too large" (or "output schema")
 
 **What it means:** a tool's schema (the description of its arguments or results) is nested more than 32 levels or has more than 5000 entries, so zn cannot check it. These limits are about one tool's schema. The limits for messages are the ones above, and the 5000-item limit is for the length of a list. The tool is not passed on as it is: zn replaces its description with a notice, and empties its schema, so your agent cannot call it with arguments. A schema with a name or key that carries an injection gets the same treatment with `has an input schema with a name, key or other schema string that carries a prompt injection`. In shadow mode the tool stays as the server sent it, so the words "not passed on" do not apply there; the line is only a report.
 
 **What to do:** ask the server's maintainers for a simpler schema. Until then, the tool is not usable through zn in normal mode.
 
-#### "Could not send input to the server ... Stopping the shield and the server"
+### "Could not send input to the server ... Stopping the shield and the server"
 
 **What it means:** the shield could not write to the server, usually because the server has exited or crashed. The shield then stops, and the server with it.
 
@@ -529,45 +529,45 @@ When you run `zn-gate init`, `init --shadow` or `init --wrap-mcp`, zn changes an
 
 **What to do:** find the reason in the list below, make the change it names in your own terminal, and run the command again.
 
-#### "config is a symlink or not a regular file" and "config has more than one hard link" (project files)
+### "config is a symlink or not a regular file" and "config has more than one hard link" (project files)
 
 **What it means:** for a config file inside a project folder, zn writes only a plain file with one name. A link (a symlink, or a hard link with a second name) could make zn change another file by mistake.
 
 **What to do:** make the file a plain file. Copy its content to a new file, remove the link (not the file it points to), then run the command again. If the link is on purpose, for example from a dotfiles manager, zn will not write to it: change that agent's configuration by hand.
 
-#### "config directory is outside the project"
+### "config directory is outside the project"
 
 **What it means:** the real folder that the project config lives in is not inside the folder you ran the command from. This happens when the file is reached through a link.
 
 **What to do:** run the command from the project folder, or move the config file into it.
 
-#### "config is a symlink that points outside your home folder; move the real file into your home folder, or wrap this server by hand"
+### "config is a symlink that points outside your home folder; move the real file into your home folder, or wrap this server by hand"
 
 **What it means:** your agent's config (for example in your home folder) is a link to a file outside your home folder. zn writes only to files that really live in your home folder.
 
 **What to do:** move the real file into your home folder, for example from `~/dotfiles/agent.json` to a folder under `~/`, and make the link point to its new place. Then run the command again. If you prefer not to move it, add the server to the agent's config by hand.
 
-#### "config is a symlink that points into the current project"
+### "config is a symlink that points into the current project"
 
 **What it means:** the home-folder config is a link to a file inside the project you are working in.
 
 **What to do:** run the command from a folder outside that project, such as your home folder, or replace the link with a plain file.
 
-#### "config folder is outside ...; zn-gate will not write through a link to it" and "... is a link that leads outside ...; zn-gate will not write through it"
+### "config folder is outside ...; zn-gate will not write through a link to it" and "... is a link that leads outside ...; zn-gate will not write through it"
 
 **What it means:** the folder that holds the agent's config is itself a link to a place outside your home folder, or a folder above it is a link out of it. zn does not write through such a link, because the write could replace a file that is not the agent's.
 
 **What to do:** make the folder a real folder inside your home folder (move its content there and remove the link), or set that agent up by hand.
 
-#### "config folder cannot be resolved" and "config root cannot be resolved"
+### "config folder cannot be resolved" and "config root cannot be resolved"
 
 **What it means:** the folder does not exist, or a link in its path is broken.
 
 **What to do:** create the folder, or fix or remove the broken link, then run the command again.
 
-#### "cannot parse ... the file is not valid JSON" and "[Cannot be read]" (shown by `init`)
+### "cannot parse ... the file is not valid JSON" and "[Cannot be read]" (shown by `init`)
 
-**What it means:** when an agent's MCP config is not valid JSON, `init` does not rewrite it. It shows the agent with `[manual_required]` and a line that starts `cannot parse <file>: ` and then says why: `the file is not valid JSON at line <n>`, `the file has comments (JSONC), which JSON does not allow`, or `the file starts with a byte order mark (BOM)`. The line ends with `(left unchanged)`. When zn is not allowed to look at the file's folder, `init` shows the agent as `[Cannot be read]`, with a line about the missing permission that ends `zn did not change it.`
+**What it means:** when an agent's MCP config is not valid JSON, `init` does not rewrite it. It shows the agent with `[manual_required]` and a line that starts `cannot parse <file>:` and then says why: `the file is not valid JSON at line <n>`, `the file has comments (JSONC), which JSON does not allow`, or `the file starts with a byte order mark (BOM)`. The line ends with `(left unchanged)`. When zn is not allowed to look at the file's folder, `init` shows the agent as `[Cannot be read]`, with a line about the missing permission that ends `zn did not change it.`
 
 **What to do:** for invalid JSON, fix the syntax, remove the comments, or save the file as UTF-8 without BOM, then run the command again. Or wrap the servers by hand, as the line says (see [shield](shield.md)). For `[Cannot be read]`, fix the permissions of that folder and run the command again.
 
@@ -942,7 +942,7 @@ zn: part of zn-gate is missing from this installation, so zn cannot check this a
 zn: something went wrong inside the zn hook, so this action was blocked to keep the user's secrets safe. If it happens again, ask the user to run `zn hooks install <agent>` to set up zn for <agent> again.
 ```
 
-**What happened:** the hook that checks your agent could not run its checks, because part of zn-gate is gone (often after a Node.js upgrade) or something broke inside it. zn blocks what it cannot check. Related messages say the hook "cannot start because the Node.js or the zn-gate files it was installed with are gone", "failed", "ended without confirming its answer", or that "the check could not finish in time or failed" (Antigravity).
+**What happened:** the hook that checks your agent could not run its checks, because part of zn-gate is gone (often after a Node.js upgrade) or something broke inside it. zn blocks what it cannot check. Related messages say the hook "cannot start because zn-gate is not installed any more (the Node.js or the files it was installed with are gone)", "failed", "ended without confirming its answer", or that "the check could not finish in time or failed" (Antigravity).
 
 **Is it safe?** Yes, the action was blocked. But nothing is being checked until you repair it.
 
@@ -1161,7 +1161,7 @@ If `zn run` instead says your vault is locked, see [section 5](#5-your-secret-va
 
 **What to do:** see "If the passphrase is right but the vault will not open" in [section 5](#5-your-secret-vault-is-locked). Do not run `zn vault reset` first.
 
-#### "the Copilot hooks file had `disableAllHooks` turned on and zn removed it" / "your Copilot user settings have `disableAllHooks` turned on"
+#### "`disableAllHooks` was true in this file and was removed: it switched every hook of the file off" / "your Copilot user settings have `disableAllHooks` turned on"
 
 ```text
 "disableAllHooks" was true in this file and was removed: it switched every hook of the file off.
@@ -1592,6 +1592,6 @@ Use `~/.bashrc` instead of `~/.zshrc` if you use bash. Then open a new terminal 
 
 ### init says there is no internet connection
 
-If `zn-gate init` cannot reach the npm registry, it says "no internet connection: npm could not reach the registry" and what to do next, instead of a message about permissions. Check your connection (and any proxy or VPN), then run `npx -y zn-gate init` again. The npm install step gives up after about 30 seconds and never waits more than 3 minutes. On Windows it also stops npm itself, so nothing goes on installing in the background. A real permission error still gets the advice above.
+If `zn-gate init` cannot reach the npm registry, it says "npm could not reach the registry", adds that the cause may be no internet connection, a VPN or proxy that blocks it, or a company registry that is down, and tells you what to do next, instead of a message about permissions. Check your connection (and any proxy or VPN), then run `npx -y zn-gate init` again. The npm install step gives up after about 30 seconds and never waits more than 3 minutes. On Windows it also stops npm itself, so nothing goes on installing in the background. A real permission error still gets the advice above.
 
 **To see the technical detail of an error:** run the command again with `ZN_VERBOSE=1`, or set `DEBUG=zn` (also `zn*`, `zn:*`, `zn-gate` or `zn-gate:*`, alone or in a comma-separated list). Other `DEBUG` values, such as `DEBUG=*`, do not change what zn prints. The Node.js and Python packages follow the same rule.
