@@ -10,7 +10,7 @@ zn-gate works fully on your computer, needs no account and sends nothing. This c
 
 ## What `zn-gate connect` does
 
-1. It only runs in a terminal you are typing in. If an AI agent started it, it refuses.
+1. It only runs in a terminal you are typing in. If an AI agent started it, or there is no terminal, it refuses. If you are already connected, it says so and changes nothing (use `--reconnect` to replace the key).
 2. It tells you what will change and asks you to confirm.
 3. It opens <https://usezn.com/connect/> in your browser. Create a free account (or log in) and create an analysis-only API key there (the connect page does this for you).
 4. Back in the terminal, paste the key at the hidden prompt. Nothing you type is shown, and the key is never taken from the command line or an environment variable.
@@ -41,15 +41,15 @@ A saved key is only ever sent to <https://api.usezn.com>. `--url` and `ZN_API_UR
 ## See and change the state
 
 - `zn-gate status` shows whether a key is connected and where it comes from (`ZN_API_KEY`, `--key`, the keychain or the vault), never the key.
-- `zn-gate connect --reconnect` replaces the saved key.
-- `zn-gate disconnect` removes the key from this computer and turns the cloud check off. If a key is saved, it then asks whether to also revoke it on usezn.com, so it stops working everywhere; the default is no, and only an explicit yes sends anything (one request to <https://api.usezn.com> with the key, over the same checked connection `connect` uses). The local copy is removed in every case, even if the request fails. If it fails, the command says so and points you to <https://usezn.com/api-keys/>, where you can revoke the key yourself. `zn-gate disconnect --revoke` skips the question and `--no-revoke` never revokes and makes no network call. Like `connect`, the command only runs in your own terminal: with no terminal, or from an AI agent, it refuses and changes nothing, so nothing is revoked.
+- `zn-gate connect --reconnect` replaces the saved key. Without `--reconnect`, `zn-gate connect` says you are already connected and changes nothing.
+- `zn-gate disconnect` removes the key from this computer and turns the cloud check off. If a key is saved, it then asks whether to also revoke it on usezn.com, so it stops working everywhere; the default is no, and only an explicit yes sends anything (one request to <https://api.usezn.com> with the key, over the same checked connection `connect` uses). The local copy is removed even if the revoke request fails. If it fails, the command says so and points you to <https://usezn.com/api-keys/>, where you can revoke the key yourself. `zn-gate disconnect --revoke` skips the question and `--no-revoke` never revokes and makes no network call. Like `connect`, the command only runs in your own terminal: with no terminal, or from an AI agent, it refuses and changes nothing, so nothing is revoked. If the system keychain cannot be reached, zn still removes its own connect setting and says so, and tells you to delete the item named `zn-cloud` in your keychain app and to revoke the key at <https://usezn.com/api-keys/>. If the key is kept in the zn vault and the vault is locked, nothing is removed: run `zn unlock` and then `zn-gate disconnect` again.
 - A key in `--key` or `ZN_API_KEY` is used instead of the saved one. `ZN_LOCAL_ONLY=true` or `--local-only` turns the cloud check off even when connected.
 
 ## If something fails
 
 - **It refuses to run**: it only runs in a terminal you type in. Open your own terminal and run it there, not through an AI agent or a script.
 - **The key is refused**: use the connect page to create an analysis-only key, then run `zn-gate connect` again.
-- **The key could not be checked** (no answer, an error): check your connection and try again.
+- **The key could not be checked** (no answer, an error): nothing was saved. Check your connection, or try again in a few minutes.
 - **It says nothing was saved because there is no keychain**: unlock the vault with `zn unlock` and run `zn-gate connect` again, or set `ZN_CLOUD=1` and `ZN_API_KEY` in your shell yourself.
 - **You want to stop**: run `zn-gate disconnect`.
 
@@ -77,7 +77,7 @@ These are the same exit codes as in the command reference for [`connect`](cli.md
 
 - **Refuses to run (AI agent or no terminal)**: run `zn-gate connect` or `zn-gate disconnect` in your own terminal.
 - **Full-access key refused**: create an analysis-only key on <https://usezn.com/connect/>, then run `zn-gate connect` again.
-- **Key rejected, or could not be checked**: check your connection and run `zn-gate connect` again. Nothing was saved.
+- **Key rejected, or could not be checked**: nothing was saved. Check your connection, or wait a few minutes, and run `zn-gate connect` again.
 - **Nothing saved, no keychain**: run `zn unlock` and then `zn-gate connect`, or set `ZN_CLOUD=1` and `ZN_API_KEY` in your shell.
 - **Saved key cannot be read, prompts checked locally**: run `zn-gate status`, then `zn-gate connect --reconnect` to replace the key.
 - **`fallback: true` in a result**: the cloud call failed and the local rules checked the prompt. To see whether the service is down, open the [status page](https://usezn.com/status/?utm_source=github&utm_medium=docs&utm_campaign=status). See [What is sent](#what-is-sent).
