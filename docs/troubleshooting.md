@@ -472,7 +472,7 @@ The shield sits between your agent and an MCP server (see [shield](shield.md)). 
 [zn-shield BLOCKED TOOL] Tool '...' has an input schema too deep or too large for zn-gate to check (limit: 32 levels or 5000 entries)...
 ```
 
-**What it means:** there are two modes. In normal mode, a message that cannot be checked is refused or dropped, and the line starts with `[zn-shield BLOCKED ...]`. In shadow mode (`--shadow`), the shield only watches and records: it does not remove or change what it can read. A message it cannot check is passed on unchecked, and the line starts with `[zn-shield]` and says "shadow mode passes it on unchecked". A shadow line therefore means that the message was not checked. It does not mean it was blocked. Two cases are refused even in shadow mode, because the shield cannot hold them in memory to check them: a message from your agent that is over a size limit (see "A message from the client was not sent" below), and a line from the server that is over 64 MiB. The line the shield prints for that server line says "shadow mode passes it on unchecked", but the line is in fact dropped and the agent gets no answer for it; treat it as dropped.
+**What it means:** there are two modes. In normal mode, a message that cannot be checked is refused or dropped, and the line starts with `[zn-shield BLOCKED ...]`. In shadow mode (`--shadow`), the shield only watches and records: it does not remove or change what it can read. A message it cannot check is passed on unchecked, and the line starts with `[zn-shield]` and says "shadow mode passes it on unchecked". A shadow line therefore means that the message was not checked. It does not mean it was blocked. Two cases are refused even in shadow mode, because the shield cannot hold them in memory to check them: a message from your agent that is over a size limit (see "A message from the client was not sent" below), and a line from the server that is over 64 MiB. In the current version, the line the shield prints for that server line wrongly says "shadow mode passes it on unchecked": the line is in fact dropped and the agent gets no answer for it, so treat it as dropped.
 
 ### "shadow mode passes it on unchecked"
 
@@ -506,7 +506,7 @@ The shield sits between your agent and an MCP server (see [shield](shield.md)). 
 
 ### "item(s) removed because the list is over the 5000-item limit" and "could not be passed on safely"
 
-**What it means:** a list from the server (its resources, resource templates or prompts) is longer than the 5000 items zn checks, so the extra items are removed. The message `could not be passed on safely` means that some items had a name, URI, MIME type or argument name that zn could not pass on safely, and those items are removed. In shadow mode nothing is removed.
+**What it means:** a list from the server (its resources, resource templates or prompts) is longer than the 5000 items zn checks, so the extra items are removed. A tool list over the same limit gets its own line: `[zn-shield BLOCKED TOOL NAME] tools/list: ... tool(s) removed because the list is over the 5000-tool limit zn-gate checks.` The message `could not be passed on safely` means that some items had a name, URI, MIME type or argument name that zn could not pass on safely, and those items are removed. In shadow mode nothing is removed.
 
 **What to do:** check the list in your own terminal, with the server's own tools (for example, ask the server for a page or filter). If you expected a removed item, report it to the server's maintainers, and do not ask your agent to work around the missing item.
 
@@ -757,7 +757,7 @@ Smuggled Base64 execution: <the reason for the decoded command>
 
 ## 24. Command-line flags that zn refuses (scan, reach, evidence export and pack)
 
-When you give `scan`, `reach`, `evidence` or `evidence pack` a flag, a value or a folder that it does not accept, zn prints one or more lines that start with the message below, changes nothing, and exits with code `2`. The first words of the message show which command refused the request: `Error:`, `zn-gate scan:`, `zn-gate reach:` or `zn-gate:`.
+When you give `scan`, `reach`, `evidence export` or `evidence pack` a flag, a value or a folder that it does not accept, zn prints one or more lines that start with the message below, changes nothing, and exits with code `2`. The first words of the message show which command refused the request: `Error:`, `zn-gate scan:`, `zn-gate reach:` or `zn-gate:`.
 
 **What to do:** read the message, fix the part it names, and run the command again. The full list of flags for each command is in [the command reference](cli.md).
 
