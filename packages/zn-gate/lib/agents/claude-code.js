@@ -376,7 +376,10 @@ function objectField(data, key, file) {
 function assertMcpFile(opts = {}) {
   if (opts.mcp === false || (opts.scope || 'user') !== 'project') return;
   const file = path.join(path.resolve(opts.projectDir || process.cwd()), '.mcp.json');
-  if (fs.existsSync(file)) objectField(readJson(file), 'mcpServers', file);
+  if (!fs.existsSync(file)) return;
+  const s = objectField(readJson(file), 'mcpServers', file)[MCP_SERVER_NAME];
+  // Uninstall would remove zn's server from it: the same project-file rule as the settings file.
+  if (s && isZnSecretsServer(s)) cfg.assertProjectPath(file, opts, 'uninstall', id);
 }
 
 function backup(file) {
@@ -465,6 +468,11 @@ function removeProjectMcp(opts, report) {
       return;
     }
     if (isBareZnSecrets(servers[MCP_SERVER_NAME])) {
+      const problem = require('../project-file').projectFileProblem(file, path.resolve(opts.projectDir || process.cwd()));
+      if (problem) {
+        report.warnings.push(problem.message + ', so ' + file + ' was left as it is (zn only edits a plain file inside the project); ' + PROJECT_MCP_NOTE);
+        return;
+      }
       report.mcpBackup = backup(file);
       delete servers[MCP_SERVER_NAME];
       writeFileAtomic(file, cfg.stringifyJson(data), 0o644);
@@ -524,6 +532,7 @@ function znOnPath(opts = {}) {
  */
 function install(opts = {}) {
   const file = settingsFile(opts);
+  cfg.assertProjectPath(file, opts, 'install', id);
   const data = readJson(file);
   const report = { settings: file, backup: backup(file), warnings: [] };
   data.hooks = hooksOf(data, file);
@@ -556,6 +565,7 @@ function install(opts = {}) {
 
 function uninstall(opts = {}) {
   const file = settingsFile(opts);
+  cfg.assertProjectPath(file, opts, 'uninstall', id);
   const report = { settings: file, backup: null, removed: 0, warnings: [] };
   assertMcpFile(opts);
   if (fs.existsSync(file)) {
