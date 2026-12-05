@@ -223,9 +223,10 @@ function normalize(raw) {
     };
   }
   if (!event) return base;
-  // A tool_name that is not a string (a number, boolean, array or object) is written out as text, never dropped to '', so a
-  // call that carries a command text under such a name is still judged below.
-  const toolName = raw.tool_name === undefined || raw.tool_name === null ? '' : String(raw.tool_name);
+  // A falsy tool_name (undefined, null, '', 0, false, NaN) is '' and runner.js (unreadablePre) blocks the call, as it always did. A
+  // truthy name that is not a string (a number, array or object) is written out as text, so a call that carries a command text
+  // under such a name is still judged below.
+  const toolName = raw.tool_name ? String(raw.tool_name) : '';
   const mcp = /^mcp__(.+?)__(.+)$/.exec(toolName);
   const ti = raw.tool_input && typeof raw.tool_input === 'object' ? raw.tool_input : {};
   // An unknown tool without a string command stays on the MCP path. An unknown tool that carries a string command is judged as a
@@ -239,9 +240,13 @@ function normalize(raw) {
   let tool = mcp ? 'mcp' : shellLike ? 'bash' : isPatch ? 'write' : 'mcp';
   const input = { command: typeof ti.command === 'string' ? ti.command : undefined, texts: [] };
   let evRaw = raw;
-  if (shellLike && lower !== 'bash' && lower !== 'shell') {
-    // A tool zn does not know that carries a command: its other fields were read as an unknown tool's fields before (any file they
-    // name gets the read and write checks), and still are, as in the Claude Code adapter. An address zn cannot read refuses the call.
+  if (shellLike) {
+    // The files the other fields of a call on the shell path name keep their read and write checks (input.alsoPaths), for every
+    // spelling of the name: Bash, bash, shell and any other tool that carries a command, as in the Claude Code adapter. An address
+    // zn cannot read refuses the call. Before this change such a call (bash and shell in lower case, unknown names) took the MCP
+    // path, where decidePre in lib/hooks/runner.js reads no text of the other fields: it runs decideMcp only when input.args is set
+    // (the 'mcp' branch with input.args !== undefined) and tool_input is not read as args for a name that is not mcp__*__*, so the
+    // call fell through to decidePre's final allow. There was no text scan to keep; the file checks here are an addition.
     const named = require('./copilot').pathsOf(ti, { loose: true });
     if (named.bad) return { ...base, raw: evRaw, tool: 'write', toolName, mcp: null, input: { paths: named.paths, unparsed: true, texts: [] }, output: undefined };
     input.alsoPaths = named.paths;

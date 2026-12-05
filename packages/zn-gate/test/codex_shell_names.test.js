@@ -46,12 +46,12 @@ for (const name of NAMES) {
 }
 
 // The deny comes from unreadablePre in lib/hooks/runner.js, which checks the NORMALIZED tool name (ev.toolName), not the raw
-// payload. The Codex adapter writes a non-null tool_name that is not a string (9, {a:1}, ['x'], true) out as text, so those are
-// non-empty strings and are NOT blocked here: their command is judged like any other. Only a missing, null, empty or
-// whitespace-only name normalizes to an empty string, and only that is blocked, before any command is read.
-test('codex: missing, null, empty and blank tool_name are still blocked', async (t) => {
+// payload. The Codex adapter turns every falsy tool_name (undefined, null, '', 0, false, NaN) into '', as it always did, and a
+// blank name is trimmed to empty: all of these are blocked before any command is read. A truthy tool_name that is not a string
+// (9, {a:1}, ['x'], true) is written out as text, so it is a non-empty name and is NOT blocked there: its command is judged.
+test('codex: missing, null, empty, blank, 0, false and NaN tool_name are blocked', async (t) => {
   const dir = project(t);
-  for (const name of [undefined, null, '', '   ']) {
+  for (const name of [undefined, null, '', '   ', 0, false, NaN]) {
     const r = await run(event(dir, name, 'ls'));
     assert.equal(r.output.hookSpecificOutput.permissionDecision, 'deny');
   }
@@ -99,15 +99,17 @@ test('codex: a call with no command text and an unknown name stays on the MCP pa
   assert.equal(ev.tool, 'mcp');
 });
 
-test('codex: an unknown tool with a harmless command still has the files its other fields name checked', async (t) => {
-  const dir = project(t);
-  const named = { command: 'ls', target: '~/.ssh/id_rsa' };
-  const r = await run({ ...event(dir, 'zn_unknown_tool', 'ls'), tool_input: named });
-  assert.ok(r.output, 'a decision is sent');
-  assert.equal(r.output.hookSpecificOutput.permissionDecision, 'deny');
-  const harmless = await run({ ...event(dir, 'zn_unknown_tool', 'ls'), tool_input: { command: 'ls', note: 'hello' } });
-  assert.equal(harmless.output, null);
-  const ev = codex.normalize({ ...event('/w', 'zn_unknown_tool', 'ls'), tool_input: named });
-  assert.equal(ev.tool, 'bash');
-  assert.deepEqual(ev.input.alsoPaths, ['~/.ssh/id_rsa']);
-});
+for (const name of ['shell', 'BASH', 'Bash', 'bash', 'Shell', 'zn_unknown_tool']) {
+  test('codex: ' + name + ' with a harmless command still has the files its other fields name checked', async (t) => {
+    const dir = project(t);
+    const named = { command: 'ls', target: '~/.ssh/id_rsa' };
+    const r = await run({ ...event(dir, name, 'ls'), tool_input: named });
+    assert.ok(r.output, 'a decision is sent');
+    assert.equal(r.output.hookSpecificOutput.permissionDecision, 'deny');
+    const harmless = await run({ ...event(dir, name, 'ls'), tool_input: { command: 'ls', note: 'hello' } });
+    assert.equal(harmless.output, null);
+    const ev = codex.normalize({ ...event('/w', name, 'ls'), tool_input: named });
+    assert.equal(ev.tool, 'bash');
+    assert.deepEqual(ev.input.alsoPaths, ['~/.ssh/id_rsa']);
+  });
+}
