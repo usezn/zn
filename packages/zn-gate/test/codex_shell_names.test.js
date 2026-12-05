@@ -45,6 +45,8 @@ for (const name of NAMES) {
   });
 }
 
+// The deny comes from unreadablePre in lib/hooks/runner.js: a call whose tool_name is not a non-empty string is blocked
+// before any command is read, so even a harmless command is refused.
 test('codex: missing, null and empty tool_name are still blocked', async (t) => {
   const dir = project(t);
   for (const name of [undefined, null, '']) {

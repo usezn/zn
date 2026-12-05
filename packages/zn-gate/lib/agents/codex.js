@@ -228,7 +228,8 @@ function normalize(raw) {
   const toolName = raw.tool_name === undefined || raw.tool_name === null ? '' : String(raw.tool_name);
   const mcp = /^mcp__(.+?)__(.+)$/.exec(toolName);
   const ti = raw.tool_input && typeof raw.tool_input === 'object' ? raw.tool_input : {};
-  // Unknown tools are treated like MCP output: their text is tokenized.
+  // An unknown tool without a string command is treated like MCP output: its text is tokenized. An unknown tool that carries a
+  // string command is judged as a shell command (shellLike below).
   // A call that names a shell tool in any spelling (Bash, bash, shell), or any other tool that is not apply_patch and carries a
   // command text, is judged as a shell command: a tool name zn does not know must never be the way past the command check.
   const lower = toolName.toLowerCase();
@@ -246,7 +247,8 @@ function normalize(raw) {
   }
   if (isPatch) {
     // Every file the patch touches is checked by the policy; a patch whose
-    // file names cannot be read is refused rather than let through.
+    // file names cannot be read is refused rather than let through: input.unparsed (below) is true when no file name is
+    // found, and runner.js denies on it. The patch text is read as text, so input.command is cleared and never run as shell.
     const tooLong = String(ti.command || '').length > PATCH_SCAN_CAP;
     const scan = tooLong ? { files: [], suspicious: false } : patchScan(ti.command);
     const files = scan.files;
