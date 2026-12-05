@@ -989,7 +989,17 @@ function startMcpShield(command, args, options = {}) {
   framing.createLineReader(process.stdin, {
     maxBytes: limits.clientLineBytes,
     onLine: onClientLine,
+    // Shadow mode never blocks: a request over the limit goes to the server unchecked, byte for byte. Pieces use
+    // toChild like every other client line: it writes at once (so lines keep their order) and pauses process.stdin
+    // while the server's input is full, so memory stays bounded. The request is not entered in the pending table
+    // (it is not parsed); its answer passes through like that of any request the shield did not track.
+    onOversizePiece: options.shadow ? (piece) => toChild(piece) : undefined,
     onOversize: ({ bytes, head }) => {
+      if (options.shadow) {
+        process.stderr.write(`[zn-shield] A message from the client was not checked (its line is longer than ${humanBytes(limits.clientLineBytes)}, ${humanBytes(bytes)}); shadow mode passes it on unchecked.\n`);
+        toChild('\n');
+        return;
+      }
       const f = framing.topLevelFields(head);
       process.stderr.write(`[zn-shield BLOCKED REQUEST] A message from the client was not sent: its line is longer than ${humanBytes(limits.clientLineBytes)} (${humanBytes(bytes)}).\n`);
       toClient(JSON.stringify(rpcError(f.hasId ? f.id : null, -32600, `[zn-gate] Invalid request: the message is larger than ${humanBytes(limits.clientLineBytes)}.`)) + '\n');
@@ -1045,8 +1055,13 @@ function startMcpShield(command, args, options = {}) {
   framing.createLineReader(child.stdout, {
     maxBytes: limits.serverLineBytes,
     onLine: (raw) => enqueueServer(raw.length, () => onServerLine(raw)),
-    onOversize: ({ bytes, head }) => enqueueServer(head.length, () => dropServerLine(
-      fieldsOf(head), `its line is longer than ${humanBytes(limits.serverLineBytes)} (${humanBytes(bytes)})`)),
+    // Shadow mode never blocks: the line goes to the client unchecked, piece by piece through the same queue, so it
+    // keeps its place between the lines before and after it and a slow client still pauses the server.
+    onOversizePiece: options.shadow ? (piece) => enqueueServer(piece.length, () => toClient(piece)) : undefined,
+    onOversize: ({ bytes, head }) => enqueueServer(head.length, async () => {
+      await dropServerLine(fieldsOf(head), `its line is longer than ${humanBytes(limits.serverLineBytes)} (${humanBytes(bytes)})`);
+      if (options.shadow) await toClient('\n');
+    }),
   });
 
   // An answer that lists tools for a request that was never made (or was already answered) cannot be matched
