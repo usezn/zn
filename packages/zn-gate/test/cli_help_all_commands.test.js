@@ -10,10 +10,6 @@ const { spawnSync } = require('node:child_process');
 const CLI = path.join(__dirname, '..', 'bin', 'cli.js');
 const DOCS = path.join(__dirname, '..', '..', '..', 'docs', 'cli.md');
 
-// Commands known to miss the behaviour; remove an entry once it is fixed.
-// `vault log export --help` prints its usage on stderr and exits with 2.
-const KNOWN_GAPS = new Set(['vault log export']);
-
 function documentedCommands() {
   const out = [];
   for (const line of fs.readFileSync(DOCS, 'utf8').split('\n')) {
@@ -85,7 +81,7 @@ test('the subcommands printed by `vault --help` and `team --help` have a section
 });
 
 for (const command of documentedCommands()) {
-  test(`zn-gate ${command} --help exits 0 and prints a usage line`, { skip: KNOWN_GAPS.has(command) }, () => {
+  test(`zn-gate ${command} --help exits 0 and prints a usage line`, () => {
     const r = spawnSync(process.execPath, [CLI, ...command.split(' '), '--help'], {
       encoding: 'utf8',
       input: '',

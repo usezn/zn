@@ -28,7 +28,7 @@
  * so quotes and escapes read the same as in the rest of the policy.
  */
 
-const COMMAND_RULES_VERSION = '2026-12-04.8';
+const COMMAND_RULES_VERSION = '2026-12-04.9';
 
 const REASONS = {
   rm_root_home: 'it deletes the home folder, the filesystem root or a system folder, recursively',
@@ -126,11 +126,27 @@ const PS_DISK_RE = /(?:^|[\s;&|(])(?:format-volume|clear-disk)\b/i;
 // The iex must start a command (after a pipe, brace, parenthesis or &), so a word such as `grep iex` does not count.
 const PS_IEX_STAGE_RE = /[|{(&]\s*(?:&\s*)?(?:iex|invoke-expression)\b/i;
 /* A PowerShell download whose output a later stage of the same pipeline runs with iex (iwr URL | iex, irm URL | Out-String
-   | iex, iwr URL | % { iex $_ }). Read one statement at a time (the text is cut at ; and line breaks): the first download of
+   | iex, iwr URL | % { iex $_ }). Read one statement at a time (the text is cut at ; and line breaks outside quotes and parentheses): the first download of
    the statement, then its first pipe, then an iex that starts a command after it. There is no limit on how far apart they
    are, and every step is one linear scan. */
+function psStatements(text) {
+  // Cut at ; and line breaks, but not inside quotes or parentheses (a URL such as ?x=1;y=2 in DownloadString('...')).
+  // An unbalanced quote or parenthesis only merges statements, which can block more, never less.
+  const out = [];
+  let depth = 0, quote = '', start = 0;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (quote) { if (c === quote) quote = ''; continue; }
+    if (c === "'" || c === '"') quote = c;
+    else if (c === '(') depth++;
+    else if (c === ')') { if (depth > 0) depth--; }
+    else if ((c === ';' || c === '\n') && depth === 0) { out.push(text.slice(start, i)); start = i + 1; }
+  }
+  out.push(text.slice(start));
+  return out;
+}
 function psDownloadToIex(text) {
-  for (const stmt of text.split(/[;\n]/)) {
+  for (const stmt of psStatements(text)) {
     const m = PS_DL_START_RE.exec(stmt);
     if (!m) continue;
     const p = stmt.indexOf('|', m.index + m[0].length);

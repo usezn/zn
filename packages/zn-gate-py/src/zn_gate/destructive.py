@@ -32,7 +32,7 @@ from typing import Any, Dict, FrozenSet, List, NamedTuple, Optional, Pattern, Se
 from .rules import Assessment
 from .win_path import drop_streams_and_dots, normalize_win32_spelling
 
-COMMAND_RULES_VERSION = "2026-12-04.8"
+COMMAND_RULES_VERSION = "2026-12-04.9"
 
 _REASONS = {
     "rm_root_home": "it deletes the home folder, the filesystem root or a system folder, recursively",
@@ -2498,12 +2498,38 @@ def _check_segments(
     return _check_pipeline_readings(pipe, known, rc) if pipe else None
 
 
+def _ps_statements(text: str) -> List[str]:
+    """Cut at ; and line breaks, but not inside quotes or parentheses (a URL such as ?x=1;y=2 in DownloadString('...')).
+    An unbalanced quote or parenthesis only merges statements, which can block more, never less."""
+    out: List[str] = []
+    depth = 0
+    quote = ""
+    start = 0
+    for i, c in enumerate(text):
+        if quote:
+            if c == quote:
+                quote = ""
+            continue
+        if c in ("'", '"'):
+            quote = c
+        elif c == "(":
+            depth += 1
+        elif c == ")":
+            if depth > 0:
+                depth -= 1
+        elif c in (";", "\n") and depth == 0:
+            out.append(text[start:i])
+            start = i + 1
+    out.append(text[start:])
+    return out
+
+
 def _ps_download_to_iex(text: str) -> bool:
     """A PowerShell download whose output a later stage of the same pipeline runs with iex (iwr URL | iex,
     irm URL | Out-String | iex, iwr URL | % { iex $_ }). Read one statement at a time (the text is cut at ; and line
-    breaks): the first download of the statement, then its first pipe, then an iex that starts a command after it. There
+    breaks outside quotes and parentheses): the first download of the statement, then its first pipe, then an iex that starts a command after it. There
     is no limit on how far apart they are, and every step is one linear scan."""
-    for stmt in re.split(r"[;\n]", text):
+    for stmt in _ps_statements(text):
         m = _PS_DL_START_RE.search(stmt)
         if not m:
             continue

