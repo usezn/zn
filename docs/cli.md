@@ -61,7 +61,7 @@ A command that succeeds exits with `0`. The other codes depend on the command an
 | `77` | zn refused on purpose, for example to print a secret value, or to run a command you have not allowed. |
 | `127` | `run` could not find the program you asked it to start. |
 
-The commands that start a long-running server (`mcp`, `shield`, `secrets-mcp`) exit when the server stops. A hook (`hook`) exits `2` to block an action, as the agent expects.
+The commands that start a long-running server (`mcp`, `shield`, `secrets-mcp`) exit when the server stops. A hook (`hook`) blocks an action with the agent's deny answer on standard output and exits `0`; it exits `2` only when it cannot read the event. Read the answer, not only the exit code: see [Hooks](exit-codes.md#hooks-read-the-answer-not-only-the-exit-code).
 
 ## Settings
 
@@ -244,7 +244,7 @@ zn-gate disconnect [--revoke | --no-revoke]
 
 Turns the cloud check off and removes the saved key from this computer. Unless you pass an option, it asks whether to revoke the key on usezn.com too, so it stops working everywhere. `--revoke` revokes without asking; `--no-revoke` only removes the local copy. It needs a person at a terminal and removes and revokes nothing without one.
 
-It always removes zn's own connect setting, so `connect` no longer says you are connected. If the system keychain cannot be reached, zn says so, and tells you to delete the item named `zn-cloud` in your keychain app and to revoke the key at usezn.com/api-keys. That case still exits `0`. If the key is kept in the zn vault and the vault is locked, nothing is removed: unlock the vault and run the command again.
+It always removes zn's own connect setting, so `connect` no longer says you are connected. If the system keychain cannot be reached, zn says so, and tells you to delete the item named `zn-cloud` in your keychain app and to revoke the key at [the API keys page](https://usezn.com/api-keys/). That case still exits `0`. If the key is kept in the zn vault and the vault is locked, nothing is removed: unlock the vault and run the command again.
 
 Exit codes: `0` the local setting was removed (or there was nothing to remove), `1` something was not done (no terminal, the vault is locked, a revoke you asked for did not happen), `2` the command was used wrongly.
 
@@ -596,7 +596,7 @@ Removes them again. The small launcher script under `~/.zn/hooks` is shared by e
 zn-gate hook <agent>
 ```
 
-The entry point the agents call. It reads one event as JSON on standard input and answers on standard output. You do not run it yourself. Exit codes: `0` allowed, `2` blocked (or an event it cannot read), `1` unknown agent.
+The entry point the agents call. It reads one event as JSON on standard input and answers on standard output. You do not run it yourself. Exit codes: `0` the action is allowed, or blocked by the deny answer that the agent reads on standard output (most agents); `2` the event cannot be read (empty input or not JSON); `1` unknown agent. Read the answer, not only the exit code: the [per-agent table](exit-codes.md#hooks-read-the-answer-not-only-the-exit-code) shows what each agent gets.
 
 ### `secrets-mcp`
 
