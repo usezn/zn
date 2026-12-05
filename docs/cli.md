@@ -161,11 +161,12 @@ Removes zn-gate from this computer in one step. It finds what is set up, prints 
 
 - the zn-gate plugin of Claude Code (with `claude plugin uninstall zn-gate@usezn`; without a `claude` command it prints the `/plugin` command to type);
 - zn's hooks of every agent, for your user and for the current project, and zn's own `secrets` MCP server (the same as `hooks uninstall`);
+- zn's hooks in the other projects where `hooks install <agent> --project` was run (zn records them in `~/.zn/projects.json`), only zn's own entries. The plan names these projects before anything is changed. A recorded project that no longer exists or cannot be written is listed as `could not clean: <folder>`, with the command to run in it, and the rest is still cleaned (the exit code is 1 when a folder could not be written);
 - the OpenCode plugin that zn wrote, for your user and for the current project (any other plugin in the same folder stays);
 - zn's hook launcher scripts in `~/.zn/hooks` (only the files zn wrote), and that folder when it is empty;
 - MCP servers wrapped by `init --wrap-mcp`: the saved copy of each config is put back (changes made to that file since are lost). Afterwards it looks again and lists any server that is still wrapped (for example a config wrapped twice) with what to do by hand.
 
-The vault is not touched unless you answer yes to a second, separate question (default no); deleting it cannot be undone. `.env` files that hold zn markers are left alone, because the values are in the vault: run `zn env unshadow` first if you want them back in the file. It ends by running `check` and showing its result, and tells you how to remove the program itself (`npm uninstall -g zn-gate`), which is the last step: wrapped MCP servers are put back first, then the hooks and the plugin go, so no agent is left pointing at a missing command.
+The vault is not touched unless you answer yes to a second, separate question (default no); deleting it cannot be undone. `.env` files that hold zn markers are left alone, because the values are in the vault: run `zn env unshadow` first if you want them back in the file. It ends by running `check` and showing its result, and warns that projects set up before zn recorded them may still hold hooks (run `zn hooks uninstall <agent> --project` in each one), then tells you how to remove the program itself (`npm uninstall -g zn-gate`), which is the last step: wrapped MCP servers are put back first, then the hooks and the plugin go, so no agent is left pointing at a missing command.
 
 - `--dry-run`: print the plan and change nothing.
 

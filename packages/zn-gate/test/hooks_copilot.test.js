@@ -250,6 +250,28 @@ test('install (user): uses $COPILOT_HOME when set, backs up, keeps foreign hooks
   assert.deepEqual(data, { version: 1, hooks: { preToolUse: [mine], sessionStart: [{ type: 'prompt', prompt: 'hi' }] } });
 });
 
+test('uninstall (user): a file left with only "version" is deleted', (t) => {
+  const home = tempDir(t, 'zn-cop-only-version-');
+  const file = path.join(home, '.copilot', 'hooks', 'zn-gate.json');
+  cop.install({ scope: 'user', home, env: E, nodePath: '/usr/bin/node' });
+  assert.equal(cop.uninstall({ scope: 'user', home, env: E }).removed, 1);
+  assert.equal(fs.existsSync(file), false);
+});
+
+test('uninstall (user): a user "disableAllHooks" (true or false) is kept with its value and without zn hooks', (t) => {
+  for (const value of [true, false]) {
+    const home = tempDir(t, 'zn-cop-disable-' + value + '-');
+    const file = path.join(home, '.copilot', 'hooks', 'zn-gate.json');
+    cop.install({ scope: 'user', home, env: E, nodePath: '/usr/bin/node' });
+    const data = readJson(file);
+    data.disableAllHooks = value;
+    fs.writeFileSync(file, JSON.stringify(data));
+    assert.equal(cop.uninstall({ scope: 'user', home, env: E }).removed, 1);
+    assert.equal(fs.existsSync(file), true);
+    assert.deepEqual(readJson(file), { version: 1, disableAllHooks: value });
+  }
+});
+
 test('install on Windows writes a separate powershell command', (t) => {
   const home = tempDir(t, 'zn-cop-win-');
   cop.install({ scope: 'user', home, env: E, platform: 'win32', nodePath: 'C:/Program Files/nodejs/node.exe', runnerPath: 'C:/zn/zn-gate/lib/hooks/runner.js' });

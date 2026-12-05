@@ -101,7 +101,7 @@ impl McpConnection {
 
             loop {
                 attempts += 1;
-                info!(mcp = %name, url = %url, attempt = attempts, "Connecting to MCP via WebSocket");
+                info!(mcp = %name, url = %crate::webhooks::redact_url(url), attempt = attempts, "Connecting to MCP via WebSocket");
 
                 match connect_async(url).await {
                     Ok((ws_stream, _)) => {
@@ -295,7 +295,7 @@ async fn read_upstream_line<R: AsyncBufRead + Unpin>(
     match read_line_bounded(reader, max).await? {
         BoundedLine::Line(line) => Ok(line.trim().to_string()),
         BoundedLine::Eof => Ok(String::new()),
-        BoundedLine::TooLong => {
+        BoundedLine::TooLong(_) => {
             warn!(
                 limit_bytes = max,
                 "MCP server reply dropped: line over the size limit"
