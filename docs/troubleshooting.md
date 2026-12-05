@@ -1,6 +1,6 @@
 # Troubleshooting
 
-The twenty messages people most often meet when they first use zn-gate: what each one means and what to do. After them, [Block and warn reasons, by family](#block-and-warn-reasons-by-family) explains the other messages zn-gate prints when it stops or questions something. Each message is copied as zn-gate prints it. A part in angle brackets, such as `<agent>`, is a blank that zn fills in for you.
+The twenty-three messages people most often meet when they first use zn-gate: what each one means and what to do. After them, [Block and warn reasons, by family](#block-and-warn-reasons-by-family) explains the other messages zn-gate prints when it stops or questions something. Each message is copied as zn-gate prints it. A part in angle brackets, such as `<agent>`, is a blank that zn fills in for you.
 
 Run every command in your own terminal, not through your AI agent. New here? Start with [First 5 minutes](first-5-minutes.md). Words you do not know are in the [glossary](glossary.md).
 
@@ -580,9 +580,178 @@ This part is about `zn-gate check`, not `init --wrap-mcp`, which only reads MCP 
   <!-- Link target: the existing heading "### Messages about files and folders" further down this file (under "Messages from commands you run yourself"); the evidence --output section already links to the same anchor. -->
 - **"it looks like a zn hook but not the exact form zn writes, so zn cannot check it"**: a hook command was edited by hand, so it names zn but does not match the form zn writes. Remove that entry from the file, then run `zn hooks install <agent>` in your own terminal, with the agent's name (for example `claude-code`, `codex` or `cursor`; `zn hooks install` with an unknown name lists the supported agents), to write the current one.
 
+## 21. Vault: daemon refused, prune skipped for the clock, audit log did not pass its check, Windows permissions
+
+The vault runs a small background process (the vault daemon) that answers zn's commands. The messages below come from that process, from the clean-up zn runs in the background, and from the Windows permission checks. The start of each message is shown as printed:
+
+```text
+vault daemon failed authentication
+vault refused this client
+zn-gate: vault prune skipped, the system clock looks wrong
+The audit log did not pass its check (at record 42). Do not delete or edit it: it is the proof of what happened.
+zn could not make the vault private to your Windows account (the system PowerShell was not found), so it will not keep the vault there.
+```
+
+### "vault daemon failed authentication" and "vault refused this client"
+
+**What it means:** before zn sends anything to the vault daemon, both sides prove that they hold the same key. "failed authentication" means zn could not confirm that the process answering is the daemon of this vault. "refused this client" means the daemon did not accept zn's proof. In both cases zn stops and sends nothing more.
+
+**What to do:** in your own terminal, run `zn vault status`. If it does not say that the vault is unlocked, run `zn lock`, then `zn unlock`, and run the command again. If the message comes back, keep the vault folder as it is, and report the message together with the output of `zn vault status`.
+
+### "vault prune skipped, the system clock looks wrong"
+
+**What it means:** from time to time zn removes the saved per-project maps (token maps) that have not been used for 30 days. It skips that clean-up when the computer's date looks wrong: when the newest saved map is dated more than a day in the future, or more than 400 days in the past. The longer form, "it resumes after 7 days unless the clock is fixed", means the date jumped forward since the last clean-up. zn then waits 7 days and runs the clean-up again. A skipped clean-up deletes nothing, so the old maps stay until the next run.
+
+**What to do:** turn on automatic date and time in your computer's system settings. Once the date is right, the next clean-up runs on its own.
+
+### "The audit log did not pass its check"
+
+**What it means:** the audit log records what the vault did, one line after another, and each line is tied to the line before it. The vault also remembers its last entry. When the log and that memory do not match, zn reports the record number where it found the problem. The log may have been changed, cut short or replaced, or the vault files may have been restored from an older copy.
+
+The short message does not say why. With `ZN_VERBOSE=1` (or `DEBUG=zn`) it also shows the detail, for example `log truncated (vault expects 40 records, the log ends at 39)` or `log differs from the vault checkpoint (record 42 has a different MAC)`.
+
+**What to do:**
+
+1. Do not delete, edit or move the log. Keep a copy of it as evidence.
+2. In your own terminal, run `zn vault verify`. It shows the current state.
+3. If you restored the vault from a backup or copied files into your zn folder (`~/.zn`) recently, that may explain the change. If not, check who else can write to that folder.
+4. The vault keeps this warning until you have looked into it. When you are satisfied, accept the log as it is now with `zn vault verify --acknowledge`, in your own terminal. Only a person can run it: zn refuses it when an agent runs it. The earlier change stays recorded in the log as a warning.
+
+If the detail says that the last record of the log cannot be read, or that the log is empty or missing, check that the file is there, that your account can read it, and that the disk has free space. Then run `zn vault verify` again.
+
+### "zn could not make the vault private to your Windows account"
+
+**What it means:** on Windows, zn keeps the vault only in a place that your Windows account can read and change. The message names what zn could not protect: the vault, the local connection to the daemon, or a folder. The text in brackets says why:
+
+- `the system PowerShell was not found`
+- `could not read the account SID` (the ID of your Windows account)
+- `could not read its permissions`
+- `could not set its permissions`
+
+zn then refuses to keep the vault in that place.
+
+**What to do:** follow the next step in the message. Either leave `ZN_HOME` unset, so that zn uses its default folder, or set `ZN_HOME` to a folder on a local NTFS drive where your account can change permissions. If the message names the system PowerShell, check that Windows PowerShell starts in your own terminal. Then run the command again.
+
+## 22. zn run refuses a secret: not in the vault, blocked by policy, or the vault is locked
+
+`zn run` gives a program a stored secret as an environment variable, and only when every check passes. When a check fails for a required secret, the command does not run, and the message says why. An optional secret is different: if the vault is locked, zn runs the command without that secret and says so (see the last message below). The start of each message is shown as printed (the parts in angle brackets are the secret's name and the program's name):
+
+```text
+secret <NAME> is blocked for this agent by your organization policy. Next step: do not use this secret here.
+`<program>` is not allowed to use <NAME> yet. The user can allow it from their own terminal: zn secret allow <NAME> --command <program>
+`<program>` could not be opened for checking; zn run will not give it <NAME>
+first use of <NAME> with `<command>` was not approved (...). Nothing was run or sent. Do not retry the same request; finish the task another way.
+secret <NAME> has no value in the vault. Next step: save its value with zn secret set <NAME> in your own terminal
+zn run: your secret vault is locked, so secrets were not filled in. Unlock it in your terminal with: zn unlock
+```
+
+### The secret is not in the vault
+
+**What it means:** the vault has no secret with that name. The message starts with `zn run: Not found: secret`. See [zn run: Not found](#zn-run-not-found-secret-name-is-not-in-the-vault).
+
+### "is blocked for this agent by your organization policy"
+
+**What it means:** the organization that manages your zn setup has a policy that does not let this agent use this secret.
+
+**What to do:** do not look for another way to get the value. If the task really needs the secret, ask the person who manages your organization's zn policy to review it.
+
+### "is not allowed to use ... yet"
+
+**What it means:** the secret exists, but it is allowed only for the programs you name. This program is not on that list yet.
+
+**What to do:** if you want this program to use the secret, allow it yourself in your own terminal with the command the message gives, for example `zn secret allow NAME --command PROGRAM`. Do not ask the agent to make that change.
+
+### "could not be opened for checking"
+
+**What it means:** before it gives any secret, zn finds the program and opens it to check it. This message means zn could not find or open that program, so it refuses.
+
+**What to do:** check that the program name is right and that it runs when you type its name in your own terminal. Check that its file exists and that your account can read it. Then run the command again.
+
+### "first use of ... was not approved"
+
+**What it means:** the first time a program uses a secret, zn asks you to confirm it in a prompt (a dialog, or the `zn unlock --foreground` terminal). This message means the approval did not go through, for example because the prompt was declined or failed. Nothing was run and nothing was sent.
+
+**What to do:** if you want the program to use the secret, run the same `zn run` command yourself in your own terminal and confirm the prompt. If you do not, the program does not get the secret, so finish the task another way.
+
+### "has no value in the vault"
+
+**What it means:** zn knows the name, but the vault holds no value for it.
+
+**What to do:** save the value yourself with `zn secret set NAME` in your own terminal. You type the value at a hidden prompt. Then run the command again.
+
+### "your secret vault is locked, so secrets were not filled in"
+
+**What it means:** this message appears only for optional secrets. zn ran the command without them, so the program may fail or behave differently. For a required secret, a locked vault stops the command with the message in [section 5](#5-your-secret-vault-is-locked).
+
+**What to do:** run `zn unlock` in your own terminal, then run the command again. If you already ran it without the optional value, check the program's output before you trust the result.
+
+## 23. A custom rule is refused, or a command was blocked as Base64 smuggling
+
+Custom rules are the patterns you or your team add to `.znrules` or `zn.config.json` in the folder where you run your agent. zn reads `.znrules` first. It reads `zn.config.json` only when there is no `.znrules`.
+
+### "The project rules in ... are not valid"
+
+The start of the message looks like this, for a `.znrules` file:
+
+```text
+The project rules in .znrules are not valid, so zn-gate blocks until they are fixed (line 3: a group is not closed). To fix it, edit .znrules at line 3 or delete that line.
+```
+
+**What it means:** the rules file has at least one error. Until it is fixed, zn-gate blocks, as the message says. The message lists up to three errors, then "and N more" if there are more.
+
+**What to do:** run `zn-gate check` in your own terminal. It lists the same errors. Then fix each one:
+
+- `line N` means line N of `.znrules`. Fix that line, or delete it.
+- `bannedPatterns[N]` means entry N of the `bannedPatterns` list in `zn.config.json`. The first entry is `[0]`. Fix that entry, or delete it.
+
+Run the command again when the list is empty.
+
+The same message can also name a problem with the whole file:
+
+- `the file cannot be read (...)`: your account cannot read the file. Fix its permissions.
+- `the file is not valid JSON at line N, column M`: `zn.config.json` has a syntax error, such as a missing comma, an extra comma after the last item, or a comment (JSON does not allow comments). Open it in an editor that checks JSON, and fix the place it names.
+- `the top level must be an object`, `bannedPatterns must be a list`, `forbiddenPaths must be a list of strings`: the structure of `zn.config.json` is wrong. The file must hold one object, and those two settings must be lists.
+- `the file could not be processed`: zn could not read the file for another reason. Check the file, then run `zn-gate check`.
+
+### A pattern is refused
+
+**What it means:** each custom pattern is checked before zn uses it. zn accepts a limited syntax: plain text, character classes such as `[0-9]`, groups in parentheses, `|` for alternatives, and the quantifiers `?`, `*`, `+` and `{n,m}`. zn refuses other features, and patterns that could take a very long time to match. Each refused pattern is listed with the line or entry it came from, for example `line 3: a group is not closed`. The messages mean:
+
+- `lookahead (?= ) and (?! ) are not supported`, `lookbehind is not supported`, `named groups are not supported`, `backreferences (\1 ...) are not supported`, `\p{..} classes are not supported`: a feature that is outside the limited syntax.
+- `a group is not closed`, `an unmatched )`, `a class is not closed`, `a quantifier has nothing to repeat`, `two quantifiers in a row`: brackets or quantifiers are not balanced or not placed correctly.
+- `a quantifier on a group that already contains a quantifier is not allowed: it can take exponential time`: a repeat inside a repeated group, which could make matching very slow.
+- `a repeat count above 100 is not allowed`, `the repeat count {n,m} is out of order`: a repeat count is too large, or its lower number is higher than its upper number.
+- `a pattern cannot be empty`, `the pattern is longer than 500 characters`, `the pattern is too large once its repeat counts are expanded (more than 500 steps)`: the pattern itself is too large.
+- `the patterns of this file are too large together (the limit is 600 steps in all, so that scanning stays fast)`: the patterns in the file add up to more than the limit.
+- `more than 100 custom patterns`: the file holds more patterns than zn accepts.
+
+**What to do:** rewrite the pattern in the limited syntax. Use plain words, a character class instead of a lookahead, and smaller repeat counts. For a pattern that is too large, shorten it or remove the parts you do not need. Then run `zn-gate check`.
+
+### "smuggled Base64 execution" (a command was blocked as Base64 smuggling)
+
+The message starts with `Smuggled Base64 execution:` and has one of these three forms:
+
+```text
+Smuggled Base64 execution: more than 16 Base64 decode pipes in one command
+Smuggled Base64 execution: too much Base64 data to inspect
+Smuggled Base64 execution: <the reason for the decoded command>
+```
+
+**What it means:** some commands take a piece of Base64 text (a way of writing bytes as letters and digits), decode it, and pass the result to a shell to run. Such a command hides what it runs, so zn decodes the text and checks the decoded command with the same rules as any other command. The three forms mean:
+
+- The command has more than 16 different Base64 pieces that it decodes and runs. zn does not check it.
+- The command carries more than 128 KiB (131,072 bytes) of decoded data. zn does not check it.
+- The decoded command was blocked for a reason. That reason follows the colon, and it is the same reason zn would give for the command written out in full.
+
+**What to do:**
+
+- For the third form, read the reason after the colon, and follow the matching entry in [block and warn reasons, by family](#block-and-warn-reasons-by-family).
+- For the first two forms, ask your agent what the command is for, and ask it to do the work in steps you can read. Do not ask the agent to rewrite the command so that zn does not see it.
+- If you have read the decoded command and you trust it, run it yourself in your own terminal, outside the agent.
+
 ## Block and warn reasons, by family
 
-Past the twenty messages above, zn-gate prints more short messages when it stops or questions something. This part explains each one in the same three steps: what happened, whether it is safe, and what to do. A message that starts with `zn:` or `zn blocked this:` came from zn's hooks. Your agent reads it first, and you often see it in your agent's window. Quotes below give the start of each message. A part in angle brackets, such as `<file>`, is a blank that zn fills in.
+Past the twenty-three messages above, zn-gate prints more short messages when it stops or questions something. This part explains each one in the same three steps: what happened, whether it is safe, and what to do. A message that starts with `zn:` or `zn blocked this:` came from zn's hooks. Your agent reads it first, and you often see it in your agent's window. Quotes below give the start of each message. A part in angle brackets, such as `<file>`, is a blank that zn fills in.
 
 For five common blocks, with what to do for each, see [Why was this blocked?](why-was-this-blocked.md).
 
