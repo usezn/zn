@@ -1113,6 +1113,19 @@ def _check_rule_ids(text: str) -> str:
         return "unknown"
 
 
+PYTHON_ONLY_DOCS_URL = "https://github.com/usezn/zn/blob/main/docs/examples/python-only-first-run.md"
+
+
+def _check_agent_hint_without_node() -> str:
+    """The closing line of `check` when Node.js is missing: the agent hook check needs Node.js."""
+    return (
+        "This covers the Python guard only. The full agent hook check (Claude Code, Codex, Cursor...) "
+        "needs Node.js 18 or later (npx). Install it from https://nodejs.org, then run "
+        f"{npx_name()} -y zn-gate check\n"
+        f"Python-only setup and what each command needs: {PYTHON_ONLY_DOCS_URL}"
+    )
+
+
 def cmd_check(args: argparse.Namespace) -> int:
     """Run the Python guard on a fake secret and on a benign text, in a temp folder."""
     import tempfile
@@ -1163,7 +1176,10 @@ def cmd_check(args: argparse.Namespace) -> int:
         print(f"{_lead(ALERT)}FAIL  the check could not run: {type(exc).__name__}")
     if ok:
         print("OK: the Python guard works. Nothing was sent and nothing was written outside a temporary folder.")
-        print(f"This covers the Python guard only. For agent hooks (Claude Code, Codex, Cursor...) run: {npx_name()} -y zn-gate check")
+        if node_available():
+            print(f"This covers the Python guard only. For agent hooks (Claude Code, Codex, Cursor...) run: {npx_name()} -y zn-gate check")
+        else:
+            print(_check_agent_hint_without_node())
         return 0
     print("NOT OK: the Python guard did not behave as expected.")
     return 1
@@ -1341,13 +1357,22 @@ def main() -> int:
         # The one part of reach that is in this package: the history of your agents (the rest is npm only).
         from .reach_history import run as run_reach_history
         return run_reach_history(sys.argv[2:])
+    # A help request is answered, not refused: the pointer to the npm package goes to
+    # stdout with exit code 0, like the help of every other command.
+    wants_help = any(a in ("-h", "--help") for a in sys.argv[2:])
     if first in NPM_ONLY_SIMPLE_COMMANDS:
+        if wants_help:
+            sys.stdout.write(npm_only_simple_message(first))
+            return 0
         sys.stderr.write(npm_only_simple_message(first))
         return 2
     if first == "help":
         sys.stderr.write(npm_help_message())
         return 2
     if first == "stats" and sys.argv[2:3] == ["share"]:
+        if wants_help:
+            sys.stdout.write(npm_only_simple_message("stats share"))
+            return 0
         sys.stderr.write(npm_only_simple_message("stats share"))
         return 2
     if first == "version":
@@ -1358,6 +1383,9 @@ def main() -> int:
         sys.stderr.write(f"Unknown command: {first}\nRun 'zn-gate --help' for usage.\n")
         return 1
     if len(sys.argv) > 1 and sys.argv[1] in NPM_ONLY_COMMANDS:
+        if wants_help:
+            sys.stdout.write(npm_only_message(sys.argv[1]))
+            return 0
         sys.stderr.write(npm_only_message(sys.argv[1]))
         return 2
     args = parser.parse_args()
