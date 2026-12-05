@@ -565,12 +565,18 @@ When you run `zn-gate init`, `init --shadow` or `init --wrap-mcp`, zn changes an
 
 **What to do:** create the folder, or fix or remove the broken link, then run the command again.
 
+#### "cannot parse ... the file is not valid JSON" and "[Cannot be read]" (shown by `init`)
+
+**What it means:** when an agent's MCP config is not valid JSON, `init` does not rewrite it. It shows the agent with `[manual_required]` and a line that starts `cannot parse <file>: ` and then says why: `the file is not valid JSON at line <n>`, `the file has comments (JSONC), which JSON does not allow`, or `the file starts with a byte order mark (BOM)`. The line ends with `(left unchanged)`. When zn is not allowed to look at the file's folder, `init` shows the agent as `[Cannot be read]`, with a line about the missing permission that ends `zn did not change it.`
+
+**What to do:** for invalid JSON, fix the syntax, remove the comments, or save the file as UTF-8 without BOM, then run the command again. Or wrap the servers by hand, as the line says (see [shield](shield.md)). For `[Cannot be read]`, fix the permissions of that folder and run the command again.
+
 ### Hook files that `zn-gate check` shows as BROKEN
 
-`zn-gate check` reads the hook settings of each agent. For a hook file it cannot use, it shows the row as `BROKEN` with the reason:
+This part is about `zn-gate check`, not `init --wrap-mcp`, which only reads MCP configs. `zn-gate check` reads the hook settings of each agent. For a hook file it cannot use, it shows the row as `BROKEN` with the reason:
 
 - **"the file is not valid JSON, so ... cannot read its hooks and zn cannot add its own"**: the file has a syntax error, such as a missing or extra comma, a comment, or an unclosed bracket. Open the file in an editor that checks JSON, fix the error, and run `zn-gate check` again.
-- **"the file cannot be read (too large or no access)"**: your user cannot read the file, or it is too large for zn to read. Fix its permissions (see [Messages about files and folders](#messages-about-files-and-folders)), and keep the settings file small.
+- **"the file cannot be read (too large or no access)"**: your user cannot read the file, or it is too large for zn to read. Fix its permissions (see the section "Messages about files and folders", further below: [Messages about files and folders](#messages-about-files-and-folders)), and keep the settings file small.
 - **"it looks like a zn hook but not the exact form zn writes, so zn cannot check it"**: a hook command was edited by hand, so it names zn but does not match the form zn writes. Remove that entry from the file, then run `zn hooks install <agent>` in your own terminal, with the agent's name (for example `claude-code`, `codex` or `cursor`; `zn hooks install` with an unknown name lists the supported agents), to write the current one.
 
 ## Block and warn reasons, by family
