@@ -989,7 +989,10 @@ function startMcpShield(command, args, options = {}) {
   framing.createLineReader(process.stdin, {
     maxBytes: limits.clientLineBytes,
     onLine: onClientLine,
-    // Shadow mode never blocks: a request over the limit goes to the server unchecked, byte for byte.
+    // Shadow mode never blocks: a request over the limit goes to the server unchecked, byte for byte. Pieces use
+    // toChild like every other client line: it writes at once (so lines keep their order) and pauses process.stdin
+    // while the server's input is full, so memory stays bounded. The request is not entered in the pending table
+    // (it is not parsed); its answer passes through like that of any request the shield did not track.
     onOversizePiece: options.shadow ? (piece) => toChild(piece) : undefined,
     onOversize: ({ bytes, head }) => {
       if (options.shadow) {
