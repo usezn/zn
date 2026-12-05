@@ -129,7 +129,7 @@ test('a double-quoted job name resolves the YAML escapes', () => {
   assert.deepEqual(jobNames(wfWithName('"a\\tb"')), ['a\tb']);
   assert.deepEqual(jobNames(wfWithName('"a\\\\b \\"c\\" \\/ d"')), ['a\\b "c" / d']);
   assert.deepEqual(jobNames(wfWithName('"\\x41\\u00e9\\U0001F600\\0"')), ['Aé\u{1F600}\0']);
-  assert.deepEqual(jobNames(wfWithName('"a\\ b \\_ \\N"')), ['a b   \u0085']);
+  assert.deepEqual(jobNames(wfWithName('"a\\ b \\_ \\N"')), ['a b \u00a0 \u0085']);
   assert.deepEqual(jobNames(wfWithName("'a\\tb'")), ['a\\tb']);
 });
 

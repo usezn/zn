@@ -47,7 +47,7 @@ export function parseList(text) {
 // Single-character escapes of a YAML 1.2 double-quoted scalar.
 const YAML_ESCAPES = {
   0: '\0', a: '\x07', b: '\b', t: '\t', '\t': '\t', n: '\n', v: '\v', f: '\f', r: '\r', e: '\x1b',
-  ' ': ' ', '"': '"', '/': '/', '\\': '\\', N: '\u0085', _: ' ', L: ' ', P: ' ',
+  ' ': ' ', '"': '"', '/': '/', '\\': '\\', N: '\u0085', _: '\u00a0', L: '\u2028', P: '\u2029',
 };
 
 // The text of a YAML scalar: a quoted scalar loses its quotes. In single quotes '' is one quote. In double
