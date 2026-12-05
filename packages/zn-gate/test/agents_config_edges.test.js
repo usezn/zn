@@ -544,3 +544,19 @@ test('claude-code: uninstall stops a claude mcp remove that does not answer, and
   assert.ok(r.warnings.some((w) => /`claude mcp remove` did not answer within 0\.3 seconds/.test(w)
     && /claude mcp remove --scope user secrets/.test(w)));
 });
+
+test('claude-code: a second install keeps the first backup and writes the second one with a -2 suffix', (t) => {
+  // Pin the clock so both backups share one timestamp: the second must get the -2 suffix.
+  t.mock.method(Date.prototype, 'toISOString', () => '2026-01-02T03:04:05.000Z');
+  const h = fakeHome(t);
+  const file = path.join(h, '.claude', 'settings.json');
+  write(file, '{"original":true}');
+  const first = claude.install(opts(h));
+  const afterFirst = text(file);
+  const second = claude.install(opts(h));
+  assert.equal(path.basename(first.backup), 'settings.json.bak-zn-20260102T030405');
+  assert.equal(path.basename(second.backup), 'settings.json.bak-zn-20260102T030405-2');
+  assert.equal(text(first.backup), '{"original":true}');
+  assert.equal(text(second.backup), afterFirst);
+  assert.notEqual(text(second.backup), text(first.backup));
+});
