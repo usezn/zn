@@ -23,7 +23,7 @@ zn-gate disconnect needs an interactive terminal. Open a terminal window yoursel
 Nothing was removed or revoked. To revoke the key yourself, use https://usezn.com/api-keys/.
 ```
 
-That case exits with `1`. If the system keychain cannot be reached, `disconnect` still removes the setting and tells you to delete the item named `zn-cloud` in your keychain app, and to revoke the key at usezn.com/api-keys. The key keeps working until you revoke it.
+That case exits with `1`. If the system keychain cannot be reached, `disconnect` still removes the setting and tells you to delete the item named `zn-cloud` in your keychain app, and to revoke the key at [the API keys page](https://usezn.com/api-keys/). The key keeps working until you revoke it.
 
 ## 2. Check the status, then analyze
 
