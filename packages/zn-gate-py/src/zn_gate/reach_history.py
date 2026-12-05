@@ -664,6 +664,8 @@ def run(args: List[str]) -> int:
                 return usage("--max-seconds must be a whole number from 1 to 3600")
             max_seconds = int(v)
         elif a in ("--json", "--sarif"):
+            if fmt == a[2:]:
+                return usage(a + " was given more than once")
             if fmt != "text":
                 return usage("choose one of --json and --sarif")
             fmt = a[2:]
