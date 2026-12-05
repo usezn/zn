@@ -28,7 +28,7 @@
  * so quotes and escapes read the same as in the rest of the policy.
  */
 
-const COMMAND_RULES_VERSION = '2026-12-04.5';
+const COMMAND_RULES_VERSION = '2026-12-04.6';
 
 const REASONS = {
   rm_root_home: 'it deletes the home folder, the filesystem root or a system folder, recursively',
@@ -113,7 +113,8 @@ const SHELL_RUNS_DOWNLOAD_RE = new RegExp(String.raw`(?:^|[\s;&|(])(?:eval|` + S
 const SOURCE_DOWNLOAD_RE = new RegExp(String.raw`(?:^|[\s;&|(])(?:source|\.|` + SUBST_SHELL_SRC + String.raw`)\s+(?:-\w+\s+)*<\(\s*` + SUBST_DL_SRC);
 // A shell that reads its program from a substitution on stdin: bash < <(curl URL), sh <<< "$(curl URL)".
 const SHELL_STDIN_DOWNLOAD_RE = new RegExp(String.raw`(?:^|[\s;&|(])` + SUBST_SHELL_SRC + String.raw`\s+(?:-\S*\s+)*(?:<\s*<\(|<<<\s*["']?(?:\$\(|` + '`' + String.raw`))\s*` + SUBST_DL_SRC);
-const PS_PIPE_RE = /\b(?:iwr|irm|invoke-webrequest|invoke-restmethod|curl|wget)\b[^|;\n]{0,300}\|\s*(?:iex|invoke-expression)\b|\bdownloadstring\([^)]{0,300}\)\s*\|\s*(?:iex|invoke-expression)\b/i;
+// A PowerShell download piped to iex: iwr URL | iex, (New-Object Net.WebClient).DownloadString(URL) | iex. See psDownloadToIex.
+const PS_DL_START_RE = /\b(?:iwr|irm|invoke-webrequest|invoke-restmethod|curl|wget)\b|\bdownloadstring\(/i;
 const PS_CALL_RE = /(?:^|[\s;&|(])(?:iex|invoke-expression)\b[\s($]*(?:\(\s*)*(?:iwr|irm|invoke-webrequest|invoke-restmethod|curl|wget|new-object\s+(?:system\.)?net\.webclient)\b/i;
 // PowerShell escapes a character with a backtick (i`wr, Invoke-`Expression). Only a backtick inside a word counts: in
 // POSIX shells a backtick starts a command substitution, so the text is never stripped for the other patterns.
@@ -121,9 +122,38 @@ const PS_NEXT_PIPE_RE = /\r?\n[ \t]*\|/g;
 const PS_TICK_RE = /(?:(?<=[\s|;&(A-Za-z0-9_.-])|^)`(?=[A-Za-z-])/g;
 const PS_WRITERS = new Set(['add-content', 'set-content', 'out-file', 'ac', 'sc']);
 const PS_DISK_RE = /(?:^|[\s;&|(])(?:format-volume|clear-disk)\b/i;
-// A download, then more stages, then iex somewhere in a later stage: iwr URL | % { iex $_ }, irm URL | Out-String | iex.
-// The iex must start a command (after a pipe, brace, parenthesis, & or ;), so a word such as `grep iex` does not count.
-const PS_MULTI_PIPE_RE = /\b(?:iwr|irm|invoke-webrequest|invoke-restmethod|curl|wget)\b[^|;\n]{0,300}\|[^;\n]{0,200}?[|{(&]\s*(?:&\s*)?(?:iex|invoke-expression)\b/i;
+// The stage that runs the download: iex right after the pipe (| iex) or in a later stage (| % { iex $_ }, | Out-String | iex).
+// The iex must start a command (after a pipe, brace, parenthesis or &), so a word such as `grep iex` does not count.
+const PS_IEX_STAGE_RE = /[|{(&]\s*(?:&\s*)?(?:iex|invoke-expression)\b/i;
+/* A PowerShell download whose output a later stage of the same pipeline runs with iex (iwr URL | iex, irm URL | Out-String
+   | iex, iwr URL | % { iex $_ }). Read one statement at a time (the text is cut at ; and line breaks outside quotes and parentheses): the first download of
+   the statement, then its first pipe, then an iex that starts a command after it. There is no limit on how far apart they
+   are, and every step is one linear scan. */
+function psStatements(text) {
+  // Cut at ; and line breaks, but not inside quotes or parentheses (a URL such as ?x=1;y=2 in DownloadString('...')).
+  // An unbalanced quote or parenthesis only merges statements, which can block more, never less.
+  const out = [];
+  let depth = 0, quote = '', start = 0;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (quote) { if (c === quote) quote = ''; continue; }
+    if (c === "'" || c === '"') quote = c;
+    else if (c === '(') depth++;
+    else if (c === ')') { if (depth > 0) depth--; }
+    else if ((c === ';' || c === '\n') && depth === 0) { out.push(text.slice(start, i)); start = i + 1; }
+  }
+  out.push(text.slice(start));
+  return out;
+}
+function psDownloadToIex(text) {
+  for (const stmt of psStatements(text)) {
+    const m = PS_DL_START_RE.exec(stmt);
+    if (!m) continue;
+    const p = stmt.indexOf('|', m.index + m[0].length);
+    if (p >= 0 && PS_IEX_STAGE_RE.test(stmt.slice(p))) return true;
+  }
+  return false;
+}
 // A PowerShell download in the same command as the Add-Content / Set-Content / Out-File that writes it.
 const PS_DL_WORD_RE = /(?:^|[\s(|;{])(?:iwr|irm|invoke-webrequest|invoke-restmethod|curl|wget)\b|\bdownloadstring\s*\(|\bnew-object\s+(?:system\.)?net\.webclient\b/i;
 const PS_WRITER_RE = /(?:^|[\s|;(&{])(?:add-content|set-content|out-file|ac|sc|tee-object)\b/i;
@@ -268,7 +298,9 @@ function segmentsOf(cmd, posix = false) {
     }
     // The text of the command, kept only when it holds a backtick: its substitution starts from the folder reached by then.
     const raw = rest.slice(0, scan.end);
-    const entry = { words: scan.words.map((w) => w.text), sep, raw: raw.includes('`') || (raw.includes('$(') && raw.includes('"')) ? raw : '', opens: 0 };
+    // Where each word has an unquoted $ (its expansion is split on blanks); null when no word has one.
+    const dollars = scan.words.some((w) => w.dollars) ? scan.words.map((w) => w.dollars || null) : null;
+    const entry = { words: scan.words.map((w) => w.text), dollars, sep, raw: raw.includes('`') || (raw.includes('$(') && raw.includes('"')) ? raw : '', opens: 0 };
     out.push(entry);
     rest = rest.slice(adv);
     // A pipe continues over a line break, and its target may be a group: curl URL |<nl>sh, curl URL | (sh).
@@ -1330,7 +1362,8 @@ function checkPipeline(pipe, known = null, rc = 0) {
 let ENABLED = null;
 function on(rule) { return ENABLED === null || ENABLED.has(rule); }
 
-/* The text an echo or printf prints, or null when the words are not one of them. */
+const PRINTED_TOO_LONG = Symbol('printed-too-long');
+/* The text an echo or printf prints, or null when the words are not one of them (PRINTED_TOO_LONG past MAX_CHARS). */
 function printedText(words) {
   const a = unwrapDir(stripRedirects(words)).args;
   if (!a.length) return null;
@@ -1347,14 +1380,21 @@ function printedText(words) {
   const fmt = rest[0];
   const args = rest.slice(1);
   if (!fmt.includes('%')) return unescape(fmt);
-  // The format is used again until the arguments are used up, as printf does.
-  let out = '';
+  // The format is used again until the arguments are used up, as printf does. No argument is dropped: past MAX_CHARS of
+  // printed text the result is PRINTED_TOO_LONG (the line is refused), not cut.
+  const out = [];
+  let size = 0;
   let n = 0;
-  for (let guard = 0; guard < 32; guard++) {
-    out += fmt.replace(/%[-+ #0-9.]*[sbqdi]/g, () => (n < args.length ? args[n++] : '')).replace(/%%/g, '%');
-    if (n >= args.length) break;
+  for (;;) {
+    const before = n;
+    const piece = fmt.replace(/%[-+ #0-9.]*[sbqdi]/g, () => (n < args.length ? args[n++] : '')).replace(/%%/g, '%');
+    size += piece.length;
+    if (size > MAX_CHARS) return PRINTED_TOO_LONG;
+    out.push(piece);
+    // A format with no conversion uses no argument: printf prints it once.
+    if (n >= args.length || n === before) break;
   }
-  return unescape(out);
+  return unescape(out.join(''));
 }
 
 /* A shell that reads its program from stdin (no -c, -n or script file; -s or - given, or no operand). */
@@ -1372,6 +1412,7 @@ function checkPrintedToShell(pipe, depth, known, rc) {
   for (let j = 1; j < pipe.length; j++) {
     if (!readsProgramFromStdin(pipe[j][0].words)) continue;
     const text = printedText(pipe[j - 1][0].words);
+    if (text === PRINTED_TOO_LONG) return ENABLED === null || ENABLED.size > 0 ? OVERFLOW : null;
     if (text === null || text.trim() === '') continue;
     if (DOWNLOAD_SUBST_RE.test(text) && on('pipe_to_shell')) return 'pipe_to_shell';
     if (depth >= MAX_DEPTH) return ENABLED === null || ENABLED.size > 0 ? OVERFLOW : null;
@@ -1436,7 +1477,7 @@ function checkSegments(segs, depth, cwd0 = null, rc = 0) {
   for (let seg of segs) {
     // Literal variables assigned earlier on the line are filled in (X=curl; $X url | sh). A variable an assignment may not
     // have changed (after &&, in an if, ...) holds each of its values, and every reading is checked.
-    const readings = shellVars.applyVariants(vars, seg.words, seg.sep, seg.opens || 0);
+    const readings = shellVars.applyVariants(vars, seg.words, seg.sep, seg.opens || 0, seg.dollars || null);
     if (vars.overflow) return OVERFLOW;
     if (seg.sep === '(' && groups.length < MAX_SEGMENTS) groups.push(known);
     const segs1 = readings.map((words) => (words === seg.words ? seg : { ...seg, words }));
@@ -1531,7 +1572,7 @@ function analyzeText(cmd, depth = 0, known = null, requoted = false, rc = 0) {
   const psBare = bare.includes('`') || bare.includes('\n')
     ? bare.replace(/`\r?\n/g, ' ').replace(PS_TICK_RE, '').replace(PS_NEXT_PIPE_RE, ' |')
     : bare;
-  if ((SHELL_RUNS_DOWNLOAD_RE.test(text) || SOURCE_DOWNLOAD_RE.test(bare) || SHELL_STDIN_DOWNLOAD_RE.test(text) || SHELL_HEREDOC_DOWNLOAD_RE.test(text) || PS_PIPE_RE.test(psBare) || PS_MULTI_PIPE_RE.test(psBare) || PS_CALL_RE.test(psBare)) && on('pipe_to_shell')) return 'pipe_to_shell';
+  if ((SHELL_RUNS_DOWNLOAD_RE.test(text) || SOURCE_DOWNLOAD_RE.test(bare) || SHELL_STDIN_DOWNLOAD_RE.test(text) || SHELL_HEREDOC_DOWNLOAD_RE.test(text) || psDownloadToIex(psBare) || PS_CALL_RE.test(psBare)) && on('pipe_to_shell')) return 'pipe_to_shell';
   const contentHit = checkDownloadContent(text);
   if (contentHit) return contentHit;
   if ((PS_DISK_RE.test(bare)) && on('disk_overwrite')) return 'disk_overwrite';
