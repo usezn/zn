@@ -75,8 +75,10 @@ The report only reads two things that zn-gate already keeps on your computer: th
 
 Sharing counts with zn is a separate choice that is off unless you turn it on (`zn-gate stats share status`).
 
-## Next steps
+## See also
 
-- [CLI reference](cli.md): see every command and option, including the ones that read the same counts.
+- [`report` in the CLI reference](cli.md#report): the command's options and exit codes (`0` done, `2` wrong usage).
 - [Stats and report example](examples/stats-and-report.md): follow a full run and see what the output means.
+- [What leaves your machine](../README.md#what-leaves-your-machine): what zn-gate sends off your computer (nothing by default).
+- [CLI reference](cli.md): see every command and option, including the ones that read the same counts.
 - [Recipes](recipes.md): copy short answers for common tasks.
