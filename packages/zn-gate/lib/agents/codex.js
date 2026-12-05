@@ -223,15 +223,19 @@ function normalize(raw) {
     };
   }
   if (!event) return base;
-  const toolName = String(raw.tool_name || '');
+  // A tool_name that is not a string (a number, boolean, array or object) is written out as text, never dropped to '', so a
+  // call that carries a command text under such a name is still judged below.
+  const toolName = raw.tool_name === undefined || raw.tool_name === null ? '' : String(raw.tool_name);
   const mcp = /^mcp__(.+?)__(.+)$/.exec(toolName);
   const ti = raw.tool_input && typeof raw.tool_input === 'object' ? raw.tool_input : {};
   // Unknown tools are treated like MCP output: their text is tokenized.
   // A call that names a shell tool in any spelling (Bash, bash, shell), or any other tool that is not apply_patch and carries a
   // command text, is judged as a shell command: a tool name zn does not know must never be the way past the command check.
   const lower = toolName.toLowerCase();
-  const shellLike = !mcp && toolName !== '' && lower !== 'apply_patch' && (lower === 'bash' || lower === 'shell' || typeof ti.command === 'string');
-  let tool = mcp ? 'mcp' : shellLike ? 'bash' : toolName === 'apply_patch' ? 'write' : 'mcp';
+  // apply_patch in any letter case takes the write path: its text is a patch, read for the files it touches.
+  const isPatch = !mcp && lower === 'apply_patch';
+  const shellLike = !mcp && !isPatch && (lower === 'bash' || lower === 'shell' || typeof ti.command === 'string');
+  let tool = mcp ? 'mcp' : shellLike ? 'bash' : isPatch ? 'write' : 'mcp';
   const input = { command: typeof ti.command === 'string' ? ti.command : undefined, texts: [] };
   let evRaw = raw;
   if (mcp) {
@@ -240,7 +244,7 @@ function normalize(raw) {
     const command = mcp[1] === 'secrets' && OWN_SECRETS_TOOL.test(toolName) ? secretsServerCommand(process.env, base.cwd) : null;
     if (command) evRaw = { ...raw, command };
   }
-  if (toolName === 'apply_patch') {
+  if (isPatch) {
     // Every file the patch touches is checked by the policy; a patch whose
     // file names cannot be read is refused rather than let through.
     const tooLong = String(ti.command || '').length > PATCH_SCAN_CAP;

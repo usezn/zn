@@ -73,7 +73,21 @@ test('codex: a real MCP tool stays on the MCP path', () => {
 test('codex: apply_patch keeps its own path, in any spelling', () => {
   const ev = codex.normalize(event('/w', 'apply_patch', '*** Begin Patch\n*** End Patch'));
   assert.equal(ev.tool, 'write');
-  assert.equal(codex.normalize(event('/w', 'Apply_Patch', 'x')).tool, 'mcp');
+  for (const name of ['Apply_Patch', 'APPLY_PATCH']) {
+    const v = codex.normalize(event('/w', name, DANGEROUS));
+    assert.equal(v.tool, 'write', name);
+    assert.equal(v.input.command, undefined, name);
+    assert.equal(v.input.unparsed, true, name);
+  }
+});
+
+test('codex: a tool_name that is not a string never skips the command check and never throws', () => {
+  for (const name of [0, 7, true, false, ['bash'], { a: 1 }, null, undefined, '']) {
+    const ev = codex.normalize(event('/w', name, DANGEROUS));
+    assert.equal(ev.tool, 'bash', String(name));
+  }
+  const none = codex.normalize({ ...event('/w', 0, 'x'), tool_input: { q: 'hello' } });
+  assert.equal(none.tool, 'mcp');
 });
 
 test('codex: a call with no command text and an unknown name stays on the MCP path', () => {
