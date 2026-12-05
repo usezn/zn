@@ -101,7 +101,7 @@ impl McpConnection {
 
             loop {
                 attempts += 1;
-                info!(mcp = %name, url = %url, attempt = attempts, "Connecting to MCP via WebSocket");
+                info!(mcp = %name, url = %crate::webhooks::redact_url(url), attempt = attempts, "Connecting to MCP via WebSocket");
 
                 match connect_async(url).await {
                     Ok((ws_stream, _)) => {
