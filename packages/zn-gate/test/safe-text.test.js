@@ -7,7 +7,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { assertLinear } = require('./helpers/time_ratio');
-const { isUnsafeText, hasUnsafeText } = require('../lib/safe-text');
+const { isUnsafeText, hasUnsafeText, unsafeKind } = require('../lib/safe-text');
 
 const MB = 1024 * 1024;
 
@@ -88,6 +88,16 @@ test('hasUnsafeText refuses nesting beyond 64 levels, and a circular value', () 
   const circular = {};
   circular.self = circular;
   assert.equal(hasUnsafeText(circular), true);
+});
+
+test('unsafeKind names the kind for a lone surrogate nested in an object', () => {
+  assert.equal(unsafeKind({ tool: { input: { path: '/tmp/a\uD800b' } } }), 'text');
+  assert.equal(unsafeKind({ tool: { input: { path: '/tmp/café' } } }), null);
+});
+
+test('unsafeKind names the kind for a lone surrogate nested in an array', () => {
+  assert.equal(unsafeKind(['ok', ['fine', 'x\uDC00y']]), 'text');
+  assert.equal(unsafeKind(['ok', ['fine', 'plain text']]), null);
 });
 
 function escape(s) {
