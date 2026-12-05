@@ -687,7 +687,7 @@ Custom rules are the patterns you or your team add to `.znrules` or `zn.config.j
 
 ### "The project rules in ... are not valid"
 
-The start of the message looks like this, with the fictional file name `.znrules`:
+The start of the message looks like this, for a `.znrules` file:
 
 ```text
 The project rules in .znrules are not valid, so zn-gate blocks until they are fixed (line 3: a group is not closed). To fix it, edit .znrules at line 3 or delete that line.
