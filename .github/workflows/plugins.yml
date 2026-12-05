@@ -88,7 +88,9 @@ jobs:
         run: bash .github/scripts/changed-paths-scope.sh
 
   check:
-    name: Plugin checks (${{ matrix.os }}, Node.js ${{ matrix.node-version }})
+    name: Plugin checks
+    # No matrix value in the name: GitHub adds the values in parentheses to each job that runs, and a job skipped by
+    # its if is listed under this plain name (a name with ${{ matrix.* }} is shown unexpanded when the job is skipped).
     needs: scope
     # Draft pull requests skip this job; marking the pull request ready for review runs it.
     if: needs.scope.outputs.run == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)

@@ -51,7 +51,9 @@ env:
 
 jobs:
   test-node:
-    name: Node.js ${{ matrix.node-version }} tests & benchmarks
+    name: Node.js full-matrix tests & benchmarks
+    # No matrix value in the name: GitHub adds the values in parentheses to each job that runs, and a job skipped by
+    # its if is listed under this plain name (a name with ${{ matrix.* }} is shown unexpanded when the job is skipped).
     # Node.js 20.x and 26.x, not required, in the full matrix only. The required Node.js 22.x check is the job
     # below, outside the matrix, so that its name is literal. Draft pull requests skip this job; marking the
     # pull request ready for review runs it.
@@ -251,7 +253,9 @@ jobs:
         run: python bench/bench_python.py
 
   test-python:
-    name: Python ${{ matrix.python-version }} tests & benchmarks (${{ matrix.os }})
+    name: Python full-matrix tests & benchmarks
+    # No matrix value in the name: GitHub adds the values in parentheses to each job that runs, and a job skipped by
+    # its if is listed under this plain name (a name with ${{ matrix.* }} is shown unexpanded when the job is skipped).
     # Every entry except the required Python 3.12 on Ubuntu, which is the job below, outside the matrix so that its
     # name is literal. Draft pull requests skip this job; marking the pull request ready for review runs it.
     if: ${{ (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || github.base_ref == 'main' || startsWith(github.base_ref, 'release/') || github.event.merge_group.base_ref == 'refs/heads/main' || startsWith(github.event.merge_group.base_ref, 'refs/heads/release/') || contains(github.event.pull_request.labels.*.name, 'full-ci')) }}
