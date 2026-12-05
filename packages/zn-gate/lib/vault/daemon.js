@@ -373,10 +373,24 @@ function chainStatus(state, opts) {
   try {
     r = audit.verify({ file, key: Buffer.from(secrets.auditKey, 'hex'), checkpoint: secrets.auditHead, hash: true });
   } catch (err) {
-    // An IO error is not evidence of tampering: report it, keep the checkpoint, store no mark.
-    // The error itself is kept off the wire (not enumerable) for callers that must classify it.
-    const res = { ok: false, records: 0, readError: true, error: readErrorText(err) };
-    Object.defineProperty(res, 'cause', { value: err, enumerable: false });
+    if (audit.isReadError(err)) {
+      // A transient IO error is not evidence of tampering: report it, keep the checkpoint, store no mark.
+      // The error itself is kept off the wire (not enumerable) for callers that must classify it.
+      const res = { ok: false, records: 0, readError: true, error: readErrorText(err) };
+      Object.defineProperty(res, 'cause', { value: err, enumerable: false });
+      return res;
+    }
+    // Anything else (a permission change, a log that is not a regular file, content that does not
+    // parse) is a tamper finding: the mark is stored, and the chain was not checked.
+    recordTamper(state, 'the audit log cannot be read' + codeSuffix(err), null);
+    const res = {
+      ok: false,
+      records: 0,
+      tampered: true,
+      reason: secrets.auditTamper.reason,
+      error: 'the audit log was changed behind the vault (noticed ' + secrets.auditTamper.at + '): ' + secrets.auditTamper.reason,
+    };
+    Object.defineProperty(res, 'unchecked', { value: true, enumerable: false });
     return res;
   }
   if (!r.ok) {
@@ -391,11 +405,17 @@ function chainStatus(state, opts) {
   return r;
 }
 
-/* A write refused because the log could not be read (not a tamper finding). */
+/* A write refused because of a transient read error of the log (not a tamper finding).
+ * Only for errors where audit.isReadError() is true: callers trust the readError flag. */
 function readRefusal(message) {
   const err = znError(CODES.POLICY_DENIED, message);
   err.readError = true;
   return err;
+}
+
+/* A write refused because the log could not be checked and that is a tamper finding. */
+function tamperRefusal(text) {
+  return znError(CODES.POLICY_DENIED, text + '. Nothing was written past it. Next step: keep a copy of ~/.zn/audit.jsonl as evidence; to start a new log on purpose, see zn vault reset.');
 }
 
 /* A refusal caused by a transient read error of the log (not a tamper finding). */
@@ -423,10 +443,9 @@ function appendChecked(state, event, extra) {
     else {
       const c = chainStatus(state);
       // The whole chain could not be read: nothing is appended past a log that was not checked.
-      if (c.readError) {
-        if (!audit.isReadError(c.cause)) recordTamper(state, 'the audit log cannot be read' + codeSuffix(c.cause), null);
-        throw readRefusal(c.error);
-      }
+      // A transient IO error stores no mark; anything else was stored as a tamper finding.
+      if (c.readError) throw readRefusal(c.error);
+      if (c.unchecked) throw tamperRefusal(c.error);
     }
   }
   if (state.opts && typeof state.opts._afterChainCheck === 'function') state.opts._afterChainCheck(); // test seam
@@ -1041,8 +1060,10 @@ function makeOps(state, ctl) {
       try {
         r = audit.verify({ file: auditFile, key: Buffer.from(secrets.auditKey, 'hex'), checkpoint: secrets.auditHead });
       } catch (err) {
-        if (secrets.auditTamper) r = { ok: false, records: 0 };
-        else return { ok: false, records: 0, readError: true, error: readErrorText(err) };
+        // Only a transient IO error is a read error; anything else is a tamper finding.
+        if (!secrets.auditTamper && audit.isReadError(err)) return { ok: false, records: 0, readError: true, error: readErrorText(err) };
+        if (!secrets.auditTamper) recordTamper(state, 'the audit log cannot be read' + codeSuffix(err), null);
+        r = { ok: false, records: 0 };
       }
       if (!r.ok && !secrets.auditTamper) recordTamper(state, r.error + (r.line ? ' (record ' + r.line + ')' : ''), null);
       const t = secrets.auditTamper;
@@ -1331,12 +1352,11 @@ async function serve(opts) {
     // written: that record would otherwise continue from whatever tail is there.
     try {
       const pre = chainStatus(state, { force: true });
-      // A failed check has stored the tamper mark (chainStatus). A log that could not be read:
-      // a transient IO error stops the start without a mark; anything else (a directory or a
-      // pipe at the log path, a permission change) is a tamper finding.
+      // A failed check has stored the tamper mark (chainStatus), a log that could not be read for a
+      // reason other than a transient IO error (a directory or a pipe at the log path, a permission
+      // change) included. A transient IO error stops the start without a mark.
       if (pre.readError) {
-        if (audit.isReadError(pre.cause)) readFailure = pre.cause;
-        else recordTamper(state, 'the audit log cannot be read' + codeSuffix(pre.cause), null);
+        readFailure = pre.cause;
       } else if (pre.ok && !state.secrets.auditTamper) {
         // The log verifies and carries the checkpoint record. Records after it were written
         // before a crash or a restored secrets.age could save the newer checkpoint: adopt them.

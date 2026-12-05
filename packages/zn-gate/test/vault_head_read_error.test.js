@@ -346,3 +346,148 @@ for (const [name, line] of BAD_LAST_LINES) {
     assert.ok(fs.readFileSync(file, 'utf8').startsWith(before), 'the log is not rewritten');
   });
 }
+
+/*
+ * Errors raised while the WHOLE chain is read (the last record stays readable): only a transient
+ * IO error is a read error. A permission error or content that does not parse is a tamper finding:
+ * the append is refused with the tamper text and the mark is stored and kept across restarts.
+ */
+const CHAIN_ERRORS = [
+  ['EACCES', () => { const e = new Error('EACCES: permission denied, read'); e.code = 'EACCES'; return e; }],
+  ['a content error', () => new SyntaxError('Unexpected token } in JSON')],
+];
+
+/* Sequential reads of the log (the full chain check; lastRecord reads at a position) throw
+ * make(), from the open number `fromOpen` on (1 = every full check). The stat signature changes
+ * on each call so the cached chain result is never reused. Returns a restore function. */
+function failChainReads(file, make, fromOpen) {
+  const realOpen = fs.openSync;
+  const realRead = fs.readSync;
+  const realStat = fs.statSync;
+  const opened = new Map();
+  let opens = 0;
+  let seqOpens = 0;
+  const seen = new Set();
+  let bump = 0;
+  const isLog = (p) => typeof p === 'string' && path.resolve(p) === path.resolve(file);
+  fs.openSync = function patched(p, flags, ...rest) {
+    const fd = realOpen.call(this, p, flags, ...rest);
+    if (isLog(p) && flags === 'r') { opens += 1; opened.set(fd, opens); }
+    return fd;
+  };
+  fs.readSync = function patched(fd, buf, off, len, pos, ...rest) {
+    if (opened.has(fd) && (pos === null || pos === undefined)) {
+      const n = opened.get(fd);
+      if (!seen.has(n)) { seen.add(n); seqOpens += 1; }
+      if (seqOpens >= fromOpen) throw make();
+    }
+    return realRead.call(this, fd, buf, off, len, pos, ...rest);
+  };
+  fs.statSync = function patched(p, ...rest) {
+    const st = realStat.call(this, p, ...rest);
+    if (!isLog(p) || !st) return st;
+    bump += 1;
+    return Object.assign(Object.create(Object.getPrototypeOf(st)), st, { mtimeMs: st.mtimeMs + bump });
+  };
+  return () => { fs.openSync = realOpen; fs.readSync = realRead; fs.statSync = realStat; };
+}
+
+async function freshVault(t) {
+  process.env.ZN_HOME = tempDir(t, 'znvt-');
+  const created = await keychain.initIdentity({ passphrase: 'correct horse battery staple', workFactor: 10 });
+  const identity = created.identity || created;
+  const opts = { identity, ttlMs: 60000, idleMs: 60000, confirm: async () => true };
+  const first = await daemon.serve(opts);
+  const c1 = clientMod.createClient({});
+  await c1.setSecret('K1', 'value-' + crypto.randomBytes(8).toString('hex'), { mode: 'env' });
+  return { opts, first, c1, file: store.paths().auditFile, secretsFile: store.paths().secretsFile };
+}
+
+for (const [name, make] of CHAIN_ERRORS) {
+  test('daemon: ' + name + ' during the full chain check is tampering: the append is refused and the mark kept', async (t) => {
+    const { opts, first, c1, file } = await freshVault(t);
+    const before = fs.readFileSync(file, 'utf8');
+    const restore = failChainReads(file, make, 1);
+    let err = null;
+    try {
+      assert.strictEqual(audit.checkHead(file, null).ok, true);
+      try { await c1.setSecret('K2', 'value-' + crypto.randomBytes(8).toString('hex'), { mode: 'env' }); } catch (e) { err = e; }
+    } finally { restore(); }
+    assert.ok(err, 'the write must be refused');
+    assert.doesNotMatch(String(err.message), /not a sign that it was changed/);
+    assert.match(String(err.message), /changed behind the vault/);
+    assert.strictEqual(fs.readFileSync(file, 'utf8'), before, 'nothing is appended past an unchecked chain');
+    assert.ok(!(await c1.listSecrets()).some((s) => s.name === 'K2'), 'the refused secret is not kept');
+    const v = await c1.auditVerify();
+    assert.strictEqual(v.tampered, true, JSON.stringify(v));
+    assert.match(v.error, /cannot be read/);
+    c1.close();
+    await first.close();
+    // The mark was saved: a new start still reports it.
+    const srv = await daemon.serve(opts);
+    const c = clientMod.createClient({});
+    t.after(async () => { c.close(); await srv.close(); });
+    const again = await c.auditVerify();
+    assert.strictEqual(again.tampered, true, JSON.stringify(again));
+    assert.match(again.error, /cannot be read/);
+  });
+
+  test('daemon: ' + name + ' during the unlock chain check keeps the vault locked as tampering, mark saved', async (t) => {
+    const { opts, first, c1, file, secretsFile } = await freshVault(t);
+    c1.close();
+    await first.close();
+    const logBefore = fs.readFileSync(file);
+    const vaultBefore = fs.readFileSync(secretsFile);
+    // The start's own check (first full read) passes; the check before the unlock record fails.
+    const restore = failChainReads(file, make, 2);
+    let err = null;
+    try { await daemon.serve(opts); } catch (e) { err = e; } finally { restore(); }
+    assert.ok(err, 'the start must be refused');
+    assert.match(String(err.message), /stays locked/);
+    assert.match(String(err.message), /keeps a warning/);
+    assert.doesNotMatch(String(err.message), /not a sign that it was changed/);
+    assert.ok(!fs.readFileSync(secretsFile).equals(vaultBefore), 'the tamper mark is saved in secrets.age');
+    assert.ok(fs.readFileSync(file).length >= logBefore.length);
+    // The next start reports the mark.
+    const srv = await daemon.serve(opts);
+    const c = clientMod.createClient({});
+    t.after(async () => { c.close(); await srv.close(); });
+    const v = await c.auditVerify();
+    assert.strictEqual(v.ok, false);
+    assert.strictEqual(v.tampered, true, JSON.stringify(v));
+    assert.match(v.error, /cannot be read/);
+  });
+}
+
+test('daemon: a transient IO error during the unlock chain check is a read error: no mark, nothing written', async (t) => {
+  const { opts, first, c1, file, secretsFile } = await freshVault(t);
+  c1.close();
+  await first.close();
+  const logBefore = fs.readFileSync(file);
+  const vaultBefore = fs.readFileSync(secretsFile);
+  const restore = failChainReads(file, () => { const e = new Error('EIO: i/o error, read'); e.code = 'EIO'; return e; }, 2);
+  let err = null;
+  try { await daemon.serve(opts); } catch (e) { err = e; } finally { restore(); }
+  assert.ok(err, 'the start must be refused');
+  assert.match(String(err.message), /not a sign that it was changed/);
+  assert.match(String(err.message), /stays locked/);
+  assert.ok(fs.readFileSync(secretsFile).equals(vaultBefore), 'secrets.age is not rewritten');
+  assert.ok(fs.readFileSync(file).equals(logBefore), 'the audit log is unchanged');
+  const srv = await daemon.serve(opts);
+  const c = clientMod.createClient({});
+  t.after(async () => { c.close(); await srv.close(); });
+  const v = await c.auditVerify();
+  assert.strictEqual(v.ok, true, JSON.stringify(v));
+  assert.notStrictEqual(v.tampered, true);
+});
+
+test('daemon: a permission error while verifying the log is tampering, not a read error', async (t) => {
+  const { first, c1, file } = await freshVault(t);
+  t.after(async () => { c1.close(); await first.close(); });
+  const restore = failChainReads(file, () => { const e = new Error('EACCES: permission denied, read'); e.code = 'EACCES'; return e; }, 1);
+  let v;
+  try { v = await c1.auditVerify(); } finally { restore(); }
+  assert.notStrictEqual(v.readError, true, JSON.stringify(v));
+  assert.strictEqual(v.tampered, true, JSON.stringify(v));
+  assert.strictEqual((await c1.auditVerify()).tampered, true, 'the mark is kept');
+});
