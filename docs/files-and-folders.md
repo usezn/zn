@@ -6,6 +6,8 @@ A short list of the files and folders that the commands below touch, taken from 
 
 zn-gate keeps the vault and its settings in a `.zn` folder in your home folder (`~/.zn`).
 
+When the environment variable `ZN_HOME` is set to a folder, zn-gate uses that folder instead of `~/.zn`, in both the npm and the Python package. A relative path is taken from the folder you run the command in. An empty `ZN_HOME` counts as not set. The paths on this page that start with `~/.zn` then start with that folder: for example `~/.zn/hooks` becomes `$ZN_HOME/hooks`. `ZN_HOME` moves only zn-gate's own files, not the settings of your agents. One exception: the hooks still read their settings from `~/.zn/config.json` in your operating-system account's home folder, and a `config.json` in the `ZN_HOME` folder can only add protection. See [all environment variables](cli.md#all-environment-variables).
+
 | Path | What it is |
 | --- | --- |
 | The vault files | Your stored secrets, encrypted. |
