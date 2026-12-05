@@ -228,8 +228,8 @@ function normalize(raw) {
   const toolName = raw.tool_name === undefined || raw.tool_name === null ? '' : String(raw.tool_name);
   const mcp = /^mcp__(.+?)__(.+)$/.exec(toolName);
   const ti = raw.tool_input && typeof raw.tool_input === 'object' ? raw.tool_input : {};
-  // An unknown tool without a string command is treated like MCP output: its text is tokenized. An unknown tool that carries a
-  // string command is judged as a shell command (shellLike below).
+  // An unknown tool without a string command stays on the MCP path. An unknown tool that carries a string command is judged as a
+  // shell command (shellLike below), and the files its other fields name keep their read and write checks (alsoPaths).
   // A call that names a shell tool in any spelling (Bash, bash, shell), or any other tool that is not apply_patch and carries a
   // command text, is judged as a shell command: a tool name zn does not know must never be the way past the command check.
   const lower = toolName.toLowerCase();
@@ -239,6 +239,13 @@ function normalize(raw) {
   let tool = mcp ? 'mcp' : shellLike ? 'bash' : isPatch ? 'write' : 'mcp';
   const input = { command: typeof ti.command === 'string' ? ti.command : undefined, texts: [] };
   let evRaw = raw;
+  if (shellLike && lower !== 'bash' && lower !== 'shell') {
+    // A tool zn does not know that carries a command: its other fields were read as an unknown tool's fields before (any file they
+    // name gets the read and write checks), and still are, as in the Claude Code adapter. An address zn cannot read refuses the call.
+    const named = require('./copilot').pathsOf(ti, { loose: true });
+    if (named.bad) return { ...base, raw: evRaw, tool: 'write', toolName, mcp: null, input: { paths: named.paths, unparsed: true, texts: [] }, output: undefined };
+    input.alsoPaths = named.paths;
+  }
   if (mcp) {
     // For MCP, tool_input is the call's arguments; runner.js checks them.
     input.args = raw.tool_input === undefined || raw.tool_input === null ? {} : raw.tool_input;
