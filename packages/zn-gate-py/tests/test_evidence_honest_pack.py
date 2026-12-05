@@ -327,3 +327,28 @@ def test_pack_check_fails_when_the_manifest_lists_two_records_files(ledger):
     _rewrite_manifest(ledger.out, lambda m: m["files"].update({"records.ocsf.jsonl": {"sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data)}}))
     res = check_evidence_pack(ledger.out)
     assert not res["ok"] and "manifest.json lists more than one records file" in res["problems"]
+
+
+def test_pack_check_lists_problems_for_an_incomplete_fake_folder_instead_of_raising(tmp_path):
+    empty = tmp_path / "empty-pack"
+    empty.mkdir()
+    res = check_evidence_pack(str(empty))
+    assert res["ok"] is False and res["manifest_sha256"] is None
+    assert res["problems"] == ["manifest.json is missing or unreadable (ENOENT): the pack is incomplete"]
+
+    fake = tmp_path / "fake-pack"
+    fake.mkdir()
+    data = b'{"id":"ev_fake_0","rule":"R-FAKE-1"}\n'
+    (fake / "records.jsonl").write_bytes(data)
+    (fake / "notes.txt").write_text("example only", encoding="utf-8")
+    manifest = {"files": {"records.jsonl": {"sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data)},
+                          "chain.json": {"sha256": "0" * 64, "bytes": 2}}}
+    (fake / "manifest.json").write_text(json.dumps(manifest) + "\n", encoding="utf-8")
+    res = check_evidence_pack(str(fake))
+    assert res["ok"] is False
+    assert isinstance(res["problems"], list)
+    assert any(p.startswith("chain.json: listed in manifest.json but cannot be read") for p in res["problems"])
+    assert "notes.txt is in the folder but not in manifest.json" in res["problems"]
+    for member in ("summary.json", "controls.md", "README.txt"):
+        assert f"manifest.json does not list {member}" in res["problems"]
+    assert res["tip_record_hash"] is None and res["log_records"] is None and res["recomputed"] == 0
