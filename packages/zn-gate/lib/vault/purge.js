@@ -78,6 +78,7 @@ function lstatOf(f) {
 function targets(opts) {
   const p = store.paths(opts);
   const vaultSt = lstatOf(p.vaultDir);
+  // True when `vault` is a link or a plain file instead of a folder (it is deleted as such, never followed).
   const vaultLink = !!(vaultSt && !vaultSt.isDirectory());
   const files = reset.vaultFiles(opts)
     .filter((f) => !vaultLink || path.dirname(f.src) !== p.vaultDir)
@@ -181,10 +182,17 @@ async function removeAll(opts) {
     key = t.backend && t.backend !== 'passphrase' ? 'kept' : 'none';
   } else if (t.backend && t.backend !== 'passphrase') {
     // Name the backend: the settings file that says which one is already gone.
+    let delError = null;
     try { await keychain.deleteIdentity(Object.assign({}, opts, { backend: t.backend })); } catch (err) {
-      keyReason = 'the ' + t.backend + ' keychain entry could not be removed (' + (err && err.message ? err.message : String(err)) + ').';
+      delError = err && err.message ? err.message : String(err);
     }
     try { key = keychain._native[t.backend].load() === null ? 'removed' : 'left'; } catch (err) { key = 'unconfirmed'; }
+    // An error from the delete is reported according to what the check afterwards shows.
+    if (delError) {
+      if (key === 'removed') keyReason = 'the ' + t.backend + ' keychain reported an error (' + delError + '), but the vault key entry is gone.';
+      else if (key === 'left') keyReason = 'the ' + t.backend + ' keychain entry could not be removed (' + delError + ').';
+      else keyReason = 'zn could not confirm whether the ' + t.backend + ' keychain entry was removed (' + delError + ').';
+    }
   }
   const p = store.paths(opts);
   for (const d of t.dirs) { try { fs.rmdirSync(d); } catch (err) { /* checked below */ } }
