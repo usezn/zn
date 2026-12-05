@@ -265,16 +265,16 @@ Each rule layer has a version constant. A change to any file of a layer must com
 | Detection rules | `RULES_VERSION` | `lib/rules.js`, `lib/mcp-secrets.js` | `packages/zn-gate-py/src/zn_gate/rules.py` |
 | Scrubber types | `SCRUB_RULES_VERSION` | `lib/scrub/patterns.js`, `lib/scrub/exact.js` | none |
 | `zn audit` | `AUDIT_RULES_VERSION` | `lib/audit/rules.js`, `lib/audit/patterns.js`, `lib/loader-env.js` | none |
-| Hook policy | `POLICY_RULES_VERSION` | `lib/hooks/policy.js`, `lib/hooks/curl-files.js`, `lib/broker/files.js`, `lib/broker/markers.js`, `lib/broker/dotenv.js`, `lib/shell-quote.js`, `lib/destructive.js`, `lib/shell-vars.js`, `lib/loader-env.js` | none |
-| Destructive commands | `COMMAND_RULES_VERSION` | `lib/destructive.js` | `packages/zn-gate-py/src/zn_gate/destructive.py` |
+| Hook policy | `POLICY_RULES_VERSION` | `lib/hooks/policy.js`, `lib/win-path.js`, `lib/hooks/curl-files.js`, `lib/broker/files.js`, `lib/broker/markers.js`, `lib/broker/dotenv.js`, `lib/shell-quote.js`, `lib/destructive.js`, `lib/shell-vars.js`, `lib/loader-env.js` | none |
+| Destructive commands | `COMMAND_RULES_VERSION` | `lib/destructive.js`, `lib/win-path.js` | `packages/zn-gate-py/src/zn_gate/destructive.py` |
 
-`lib/destructive.js` is in two rows, so a change there bumps both `POLICY_RULES_VERSION` and `COMMAND_RULES_VERSION`; `lib/loader-env.js` is in two rows too, so a change there bumps both `AUDIT_RULES_VERSION` and `POLICY_RULES_VERSION`.
+`lib/destructive.js` and `lib/win-path.js` are in two rows, so a change to either bumps both `POLICY_RULES_VERSION` and `COMMAND_RULES_VERSION`; `packages/zn-gate-py/src/zn_gate/win_path.py` has no version constant of its own: a change to it bumps the Python versions of the files that import it (`RULES_VERSION` for `rules.py` and `COMMAND_RULES_VERSION` for `destructive.py`), kept equal to the Node values; `lib/loader-env.js` is in two rows too, so a change there bumps both `AUDIT_RULES_VERSION` and `POLICY_RULES_VERSION`.
 
 ### Changing a rule
 
 1. Make the change and bump the constant of every layer you touched. The version format is `YYYY-MM-DD.N`: a date and an integer, for example `2026-10-31.1`. The new value must be greater than the value on `origin/next`. Dates compare as text and `N` compares as a number, so `2026-10-14.10` is newer than `2026-10-14.9`.
-2. Set the same value in the Python twin: `rules.py` for `RULES_VERSION`, `destructive.py` for `COMMAND_RULES_VERSION`. The Node and Python values must match.
-3. From the repository root, run `node packages/zn-gate/scripts/update-rules-snapshot.js`. It writes one entry per layer and version under `packages/zn-gate/test/fixtures/rules_snapshot/<layer>/<version>.json` (one rule id and one file hash per line, the newest five kept) and refuses to record a change whose version did not increase.
+2. Set the same value in the Python twin: `rules.py` for `RULES_VERSION`, `destructive.py` for `COMMAND_RULES_VERSION`. The Node and Python values must match. A change to `win_path.py` or `lib/win-path.js` counts as a change to the files that import them.
+3. From the repository root, run `node packages/zn-gate/scripts/update-rules-snapshot.js`. It writes one entry per layer and version under `packages/zn-gate/test/fixtures/rules_snapshot/<layer>/<version>.json` (one rule id and one file hash per line; old files are kept, so a version bump only adds a new file) and refuses to record a change whose version did not increase. A layer you add to the helper needs `--new-layer <name>` on its first run, which is accepted only while no commit (`HEAD`, and `origin/next` when present) holds fixtures for that layer; an existing layer whose fixtures are missing is always an error.
 4. From `packages/zn-gate`, run `npm run check:rules`. It runs only the snapshot test, in well under a second, so a missing bump or a stale snapshot shows up before the full test matrix. Run `npm test` before you push.
 5. Commit the new snapshot entries with the change. Because every version has its own file, two pull requests that bump different versions do not conflict in the snapshot; after you merge `next` into your branch, rerun step 3 if the check asks for it.
 

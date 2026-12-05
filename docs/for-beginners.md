@@ -48,7 +48,7 @@ It also does these things on your machine:
 - It is not a sandbox. It checks what an agent's hooks can see, and it does not stop a program from touching other things.
 - It does not judge whether a shell command or a query is destructive in the tool-call check. That check is text-based.
 - It does not protect everywhere equally. It works where the agent gives it enough information, and [Agent compatibility](compat.md) shows what each agent allows.
-- Its decision log is not tamper-proof. The hash chain detects accidental or partial edits, but someone who can write to the file can recompute it.
+- Its decision log is not tamper-proof. The hash chain detects accidental or partial edits, but someone who can write to the file can recompute it, or cut the end off, and the check still passes. Keep the tip hash that `evidence --verify` prints somewhere else to compare later.
 
 ## The one optional online part
 

@@ -64,15 +64,15 @@ test('a PostToolUse still loads the scrubber engine', () => {
 
 // Run in a child: the test runner itself may already have a compile cache enabled.
 function enableIn(home) {
-  const code = 'const r = require(' + JSON.stringify(path.join(PKG, 'lib', 'compile-cache')) + ').enable(); console.log(JSON.stringify(r));';
-  const env = { ...process.env, ZN_HOME: home };
+  const code = 'const r = require(' + JSON.stringify(path.join(PKG, 'lib', 'compile-cache')) + ').enable({}, ' + JSON.stringify(home) + '); console.log(JSON.stringify(r));';
+  const env = { ...process.env };
   delete env.NODE_COMPILE_CACHE;
   const res = spawnSync(process.execPath, ['-e', code], { encoding: 'utf8', env });
   assert.equal(res.status, 0, res.stderr);
   return JSON.parse(res.stdout.trim());
 }
 
-test('the compile cache lives under ZN_HOME, closed to other users', { skip: process.platform === 'win32' }, () => {
+test('the compile cache lives under ~/.zn, closed to other users', { skip: process.platform === 'win32' }, () => {
   const home = path.join(tmp(), 'zhome');
   fs.mkdirSync(home, { mode: 0o700 });
   const dir = enableIn(home);
@@ -88,7 +88,7 @@ test('the compile cache is skipped when the directory is open to other users', {
   const home = path.join(tmp(), 'zhome');
   fs.mkdirSync(path.join(home, 'cache', 'compile'), { recursive: true, mode: 0o700 });
   fs.chmodSync(path.join(home, 'cache', 'compile'), 0o777);
-  assert.equal(cc.enable({ ZN_HOME: home }), null);
+  assert.equal(cc.enable({}, home), null);
 });
 
 test('the compile cache is skipped when its directory is a link, or when turned off', { skip: process.platform === 'win32' }, () => {
@@ -98,8 +98,8 @@ test('the compile cache is skipped when its directory is a link, or when turned 
   const home = path.join(base, 'zhome');
   fs.mkdirSync(path.join(home, 'cache'), { recursive: true, mode: 0o700 });
   fs.symlinkSync(elsewhere, path.join(home, 'cache', 'compile'));
-  assert.equal(cc.enable({ ZN_HOME: home }), null);
-  assert.equal(cc.enable({ ZN_HOME: path.join(base, 'other'), ZN_NO_COMPILE_CACHE: '1' }), null);
+  assert.equal(cc.enable({}, home), null);
+  assert.equal(cc.enable({ ZN_NO_COMPILE_CACHE: '1' }, path.join(base, 'other')), null);
 });
 
 test('a hook gives the same answer with the compile cache on, off and warm', () => {

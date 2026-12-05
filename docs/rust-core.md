@@ -286,6 +286,10 @@ To keep the old behaviour on purpose, set `kms.allow_config_fallback = true` (or
 
 The gateway reads at most 16 MiB per line, from its own input and from each upstream MCP server over stdio; a longer line is dropped and answered with a JSON-RPC error.
 
+## Logging
+
+The gateway logs to stderr at the level `RUST_LOG` names (`info` when unset). The `debug` and `trace` levels can print message bodies, tool arguments and endpoint addresses, so do not use them with real data. When the global level is `debug` or `trace`, the WebSocket and HTTP crates (`tungstenite`, `tokio_tungstenite`, `hyper`, `h2`) are capped at `info`. With `info`, `warn`, `error` or `off` they follow the global level, so the cap never makes them louder than you asked. A crate that `RUST_LOG` names itself, for example `RUST_LOG=debug,hyper=trace`, keeps the level you give it.
+
 ## Other environment variables
 
 These variables have no section of their own above. Each one overrides the matching setting in `zn.json`. An unset variable keeps the value from the file, or the default. A value the gateway cannot read is ignored in most cases, and the file value or the default stays.

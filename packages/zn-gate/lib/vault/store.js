@@ -18,7 +18,9 @@
  * closed to group and others; anything else is refused. On Windows they get an
  * explicit owner-only access list that is read back (lib/vault/winacl.js).
  *
- * Encryption: age X25519 recipients (age-encryption, by Filippo Valsorda);
+ * Encryption: age recipients (the age-encryption package). New vaults get a hybrid
+ * post-quantum identity (ML-KEM-768 with X25519, `AGE-SECRET-KEY-PQ-1...`); vaults created by
+ * earlier versions keep their X25519 identity (`AGE-SECRET-KEY-1...`) and still open;
  * scrypt recipients for the passphrase fallback. No custom cryptography.
  */
 
@@ -122,7 +124,7 @@ function loadAge() {
 
 async function generateIdentity() {
   const age = await loadAge();
-  const identity = await age.generateX25519Identity();
+  const identity = await age.generateHybridIdentity();
   const recipient = await age.identityToRecipient(identity);
   return { identity, recipient };
 }

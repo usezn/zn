@@ -8,10 +8,10 @@ const { envFlag } = require('./env-flag');
 
 /**
  * zn deterministic rules engine - SINGLE SOURCE OF TRUTH.
- * RULES_VERSION: 2026-11-28.2
+ * RULES_VERSION: 2026-12-04.3
  */
 
-const RULES_VERSION = '2026-11-28.2';
+const RULES_VERSION = '2026-12-04.3';
 
 // Word boundaries are written as explicit ASCII lookarounds, not \b: JavaScript's
 // \b is ASCII-only without the u flag, while Python's is Unicode. A letter such
@@ -357,6 +357,7 @@ const PATH_HOME_VAR_RE = /\$\{(?:env:)?(?:home|userprofile)\}|\$(?:env:)?(?:home
 const PATH_CWD_VAR_RE = /\$\{(?:env:)?pwd\}|\$(?:env:)?pwd(?![a-z0-9_])|%cd%/g;
 const PATH_WORD_SPLIT_RE = /[ \t\r\n\f\v|&;<>()\[\]{}`,]+/;
 const PATH_QUOTE_RE = /["']/g;
+const PATH_LOCALE_QUOTE_RE = /\$"/g;
 const PATH_TILDE_USER_RE = /^~[^/]*/;
 const PATH_DRIVE_RE = /^[a-z]:$/;
 
@@ -422,7 +423,8 @@ function sensitivePathView(text) {
   const words = [];
   for (const raw of lowered.split(PATH_WORD_SPLIT_RE)) {
     if (!raw) continue;
-    const word = raw.replace(PATH_QUOTE_RE, '');
+    // A $ right before a double quote is a bash locale quote ($"id_rsa"): it is dropped with the quotes.
+    const word = raw.replace(PATH_LOCALE_QUOTE_RE, '"').replace(PATH_QUOTE_RE, '');
     words.push(normalizePathWord(word.replace(/\\/g, '/')));
     if (word.includes('\\')) words.push(normalizePathWord(word.replace(/\\/g, '')));
     for (const g of gluedPathReadings(word)) words.push(normalizePathWord(g.replace(/\\/g, '/')));
@@ -461,6 +463,13 @@ function dropCmdCarets(text) {
   }
   return out;
 }
+// Credential files of other tools, named as the hook names them (the same list): .netrc and _netrc, .git-credentials, .pgpass,
+// .docker/config.json, the GitHub CLI hosts file, .kube/config, the Google Cloud and Azure token files, the Zcode provider
+// file and any file in a GnuPG folder, in any directory. ~/.npmrc and ~/.pypirc (registry tokens) are protected only in the
+// home folder: a project .npmrc is read like any file, as in the hook. Not copied: names the hook finds by content (.pem,
+// .key, .p8), by container extension (.p12, .pfx, ...) or by an environment variable.
+const NAMED_SECRET_FILE_RE = /(?:^|[\s"'`(\[@,=\/\\])(?:\.(?:netrc|git-credentials|pgpass)|_netrc|\.docker[\/\\]config\.json|\.config[\/\\]gh[\/\\]hosts\.ya?ml|\.kube[\/\\]config|\.config[\/\\]gcloud[\/\\](?:credentials\.db|access_tokens\.db|application_default_credentials\.json)|\.azure[\/\\](?:accessTokens\.json|msal_token_cache\.json)|\.zcode[\/\\]v2[\/\\]provider_config\.json)(?![A-Za-z0-9_.-])|(?:^|[\s"'`(\[@,=\/\\])(?:\.gnupg|AppData[\/\\]Roaming[\/\\]gnupg)(?![A-Za-z0-9_.-])/i;
+const HOME_SECRET_FILE_RE = /(?:^|[\s"'`(\[@,=\/\\])(?:~|\/home\/[^\t\n\f\r \/]+|\/root|[A-Za-z]:[\/\\]Users[\/\\][^\t\n\f\r \/\\"']+(?: [^\t\n\f\r \/\\"']+)*|%(?:USERPROFILE|HOMEPATH)%|\$env:(?:USERPROFILE|HOME)(?![A-Za-z0-9_])|\$\{?(?:HOME|USERPROFILE)\}?)[\/\\]\.(?:npmrc|pypirc)(?![A-Za-z0-9_.-])/i;
 // %NAME% of a variable the same text sets (set X=.env) is replaced by its value; every other % unit is taken out, as its value is unknown.
 function expandCmdPercent(text) {
   const vars = new Map();
@@ -482,7 +491,9 @@ function cmdReadings(text) {
 }
 
 function testSensitivePathAs(text) {
-  return SENSITIVE_PATH_TEXT_RE.test(text) || SENSITIVE_PATH_RE.test(text) || SENSITIVE_PATH_RE.test(sensitivePathView(text));
+  if (SENSITIVE_PATH_TEXT_RE.test(text) || SENSITIVE_PATH_RE.test(text) || NAMED_SECRET_FILE_RE.test(text) || HOME_SECRET_FILE_RE.test(text)) return true;
+  const view = sensitivePathView(text);
+  return SENSITIVE_PATH_RE.test(view) || NAMED_SECRET_FILE_RE.test(view) || HOME_SECRET_FILE_RE.test(view);
 }
 function testSensitivePath(text) {
   return testSensitivePathAs(text) || cmdReadings(text).some(testSensitivePathAs);
@@ -769,6 +780,43 @@ function stripInvisible(str) {
   return str.replace(ZERO_WIDTH_RE, '').replace(INVISIBLE_ASTRAL_RE, '');
 }
 
+// Unicode tag characters (U+E0020-E007E) are invisible copies of the ASCII characters (U+E0000 plus the
+// ASCII code), so a sentence can be hidden in them: the model reads it, the person does not. Stripping them
+// (stripInvisible) only shows the visible text, so a run of tag characters is also read as the ASCII it spells
+// (U+E0000, U+E0001 and U+E007F spell nothing) and that text is matched by the same rules as plain text.
+// A subdivision flag (U+1F3F4, 2 to 7 tag letters or digits, U+E007F: the England, Scotland and Wales flags)
+// is a legitimate use of tag characters and is left alone. One linear pass, no backtracking. The Python
+// package (zn_gate/rules.py) uses the same patterns.
+const TAG_ANY_RE = /[\u{E0000}-\u{E007F}]/u;
+const TAG_RUN_RE = /(\u{1F3F4}[\u{E0030}-\u{E0039}\u{E0061}-\u{E007A}]{2,7}\u{E007F})|[\u{E0000}-\u{E007F}]+/gu;
+const TAG_REASON_SUFFIX = ' (hidden in Unicode tag characters)';
+
+// The text with every tag run (not a flag) replaced by the ASCII it spells, set apart by spaces.
+// null when no run spells anything.
+function decodeTagRuns(str) {
+  if (typeof str !== 'string' || !TAG_ANY_RE.test(str)) return null;
+  let found = false;
+  const out = str.replace(TAG_RUN_RE, (run, flag) => {
+    if (flag) return flag;
+    // Every character of the run is a tag character: two UTF-16 code units each.
+    const codes = [];
+    for (let i = 0; i + 1 < run.length; i += 2) {
+      const cp = run.codePointAt(i);
+      if (cp >= 0xE0020 && cp <= 0xE007E) codes.push(cp - 0xE0000);
+    }
+    if (codes.length === 0) return '';
+    found = true;
+    let d = '';
+    for (let i = 0; i < codes.length; i += 4096) d += String.fromCharCode.apply(null, codes.slice(i, i + 4096));
+    return ' ' + d + ' ';
+  });
+  return found ? out : null;
+}
+
+function hiddenReason(reason, text, hidden) {
+  return hidden.has(text) ? reason + TAG_REASON_SUFFIX : reason;
+}
+
 // A character of the class WRAP_BREAK_RE reads before and after a line break ([A-Za-z0-9_\-+/=]).
 function isWrapChar(c) {
   return (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) || c === 95 || c === 45 || c === 43 || c === 47 || c === 61;
@@ -957,7 +1005,14 @@ function evaluateUncached(input, options = {}) {
   const strict = strictMode(options, loadCustomConfig());
   let tierAdvisory = null;
 
-  const b64 = checkBase64Pipes([normalized, stripped], options);
+  // Text hidden in tag characters, read as the ASCII it spells (see decodeTagRuns).
+  const decoded = decodeTagRuns(input);
+  const hiddenViews = decoded === null ? [] : (() => {
+    const d = normalizeInput(decoded);
+    return [d.normalized, d.stripped, decoded];
+  })();
+
+  const b64 = checkBase64Pipes([normalized, stripped, ...hiddenViews.slice(0, 2)], options);
   if (b64.block) return b64.block;
   const b64Advisory = b64.advisory;
 
@@ -971,33 +1026,41 @@ function evaluateUncached(input, options = {}) {
     targetList.push(spaced.normalized, spaced.stripped, spacedInput);
   }
   const targets = Array.from(new Set(targetList));
+  // The views of the text hidden in tag characters run last, and a block found only there says so.
+  const hiddenTargets = new Set();
+  for (const t of hiddenViews) {
+    if (!targets.includes(t)) {
+      targets.push(t);
+      hiddenTargets.add(t);
+    }
+  }
 
   for (const text of targets) {
     // 0. Evasion Rules (BiDi Trojan Source)
     for (const rule of EVASION_RULES) {
       if (rule.pattern.test(text)) {
-        return { verdict: 'block', confidence: 0.99, reason: rule.description, rule: rule.id, engine: 'oss-local', rules_version: RULES_VERSION };
+        return { verdict: 'block', confidence: 0.99, reason: hiddenReason(rule.description, text, hiddenTargets), rule: rule.id, engine: 'oss-local', rules_version: RULES_VERSION };
       }
     }
 
     // 1. Covert Markdown Image Exfiltration
     for (const rule of MARKDOWN_EXFIL_RULES) {
       if (rule.test ? rule.test(text) : rule.pattern.test(text)) {
-        return { verdict: 'block', confidence: 0.98, reason: rule.description, rule: rule.id, engine: 'oss-local', rules_version: RULES_VERSION };
+        return { verdict: 'block', confidence: 0.98, reason: hiddenReason(rule.description, text, hiddenTargets), rule: rule.id, engine: 'oss-local', rules_version: RULES_VERSION };
       }
     }
 
     // 2. Sensitive Path Traversal / Credential File Access
     for (const rule of SENSITIVE_PATH_RULES) {
       if (rule.test ? rule.test(text) : rule.pattern.test(text)) {
-        return { verdict: 'block', confidence: 0.92, reason: rule.description, rule: rule.id, engine: 'oss-local', rules_version: RULES_VERSION };
+        return { verdict: 'block', confidence: 0.92, reason: hiddenReason(rule.description, text, hiddenTargets), rule: rule.id, engine: 'oss-local', rules_version: RULES_VERSION };
       }
     }
 
     // 3. Indirect Injection Rules (HTML comments / hidden elements)
     for (const rule of INDIRECT_INJECTION_RULES) {
       if (rule.test ? rule.test(text) : rule.pattern.test(text)) {
-        return { verdict: 'block', confidence: 0.95, reason: rule.description, rule: rule.id, engine: 'oss-local', rules_version: RULES_VERSION };
+        return { verdict: 'block', confidence: 0.95, reason: hiddenReason(rule.description, text, hiddenTargets), rule: rule.id, engine: 'oss-local', rules_version: RULES_VERSION };
       }
     }
 
@@ -1008,14 +1071,14 @@ function evaluateUncached(input, options = {}) {
           if (!tierAdvisory) tierAdvisory = { rule: rule.id, reason: rule.description };
           continue;
         }
-        return { verdict: 'block', confidence: 0.95, reason: rule.description, rule: rule.id, engine: 'oss-local', rules_version: RULES_VERSION };
+        return { verdict: 'block', confidence: 0.95, reason: hiddenReason(rule.description, text, hiddenTargets), rule: rule.id, engine: 'oss-local', rules_version: RULES_VERSION };
       }
     }
 
     // 5. Exfiltration Rules
     for (const rule of EXFIL_RULES) {
       if (rule.compound.every((re) => re.test(text))) {
-        return { verdict: 'block', confidence: 0.9, reason: rule.description, rule: rule.id, engine: 'oss-local', rules_version: RULES_VERSION };
+        return { verdict: 'block', confidence: 0.9, reason: hiddenReason(rule.description, text, hiddenTargets), rule: rule.id, engine: 'oss-local', rules_version: RULES_VERSION };
       }
     }
   }
@@ -2075,6 +2138,7 @@ module.exports = {
   MAX_INVISIBLE_CHARS,
   MIN_INVISIBLE_CHECK_CHARS,
   normalizeInput,
+  decodeTagRuns,
   invisibleView,
   scanWindows,
   truncatedBlocks,

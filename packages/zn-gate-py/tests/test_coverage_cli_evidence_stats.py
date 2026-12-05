@@ -431,7 +431,7 @@ def test_cmd_status_local_and_cloud(capsys, monkeypatch):
     monkeypatch.setenv("ZN_LOCAL_ONLY", "true")
     with mock.patch.object(cli, "is_cloud_enabled", return_value=False):
         cli.cmd_status(argparse.Namespace())
-    assert "unused: ZN_LOCAL_ONLY=true overrides ZN_CLOUD=1" in capsys.readouterr().out
+    assert "unused: ZN_LOCAL_ONLY overrides ZN_CLOUD=1" in capsys.readouterr().out
     monkeypatch.delenv("ZN_LOCAL_ONLY")
     with mock.patch.object(cli, "is_cloud_enabled", return_value=True), \
          mock.patch.object(cli, "resolve_endpoint", return_value="https://api.example.invalid/v30"):
@@ -443,7 +443,7 @@ def test_cmd_status_local_and_cloud(capsys, monkeypatch):
 def test_cmd_evidence_verify(capsys):
     with mock.patch.object(cli, "verify_evidence_ledger", return_value={"valid": True, "total": 3}):
         assert cli.cmd_evidence(argparse.Namespace(verify=True)) == 0
-    assert "ALL 3 RECORDS VERIFIED" in capsys.readouterr().out
+    assert "CHAIN INTACT, 3 records" in capsys.readouterr().out
     with mock.patch.object(cli, "verify_evidence_ledger", return_value={"valid": False, "error": "bad link"}):
         assert cli.cmd_evidence(argparse.Namespace(verify=True)) == 1
     assert "Tamper detected: bad link" in capsys.readouterr().err
@@ -580,7 +580,7 @@ def test_get_last_hash_edge_cases(tmp_path):
 
 def test_verify_missing_and_empty(tmp_path):
     assert verify_evidence_ledger(str(tmp_path / "none")) == {
-        "valid": True, "total": 0, "verified": 0, "broken_index": None, "error": None}
+        "valid": True, "total": 0, "verified": 0, "broken_index": None, "error": None, "tip_record_hash": None}
     e = tmp_path / "e"
     e.write_text("")
     assert verify_evidence_ledger(str(e))["total"] == 0

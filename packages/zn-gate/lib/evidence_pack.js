@@ -4,18 +4,21 @@
 // the whole hash chain, a summary, a control map in plain English, a manifest with the hash of each
 // file, and a README. Nothing is uploaded; the folder is written to disk.
 //
-// The log is copied once to a private temporary file (up to the size seen when it was opened), and
-// both passes read that copy: one to check the whole chain (streamed, as the export does), one to
+// The log is copied once to a private file (up to the size seen when it was opened) in zn's private
+// folder (<state folder>/tmp, never next to the pack folder), and both passes read that copy: one to check the whole chain (streamed, as the export does), one to
 // pick the records of the range. So chain.json always describes the bytes the records come from,
 // even if the log changes while the pack is made. Records are written in log order.
 // A record with no valid UTC time is counted as undated; it is left out when a date range is given
 // and kept otherwise. Without --include-preview the payload_preview field is removed from each
 // record (the other fields are written as JSON, in the same order). With it, the records are the
 // log lines as they are, the same bytes that the jsonl export writes for them.
-// The Python package (zn_gate/evidence_pack.py) writes the same bytes.
+// The Python package (zn_gate/evidence_pack.py) writes the same bytes. The pack folder is 0700 and its
+// files 0600 whatever the umask. "chain verified" in a pack means the chain is intact (no record changed
+// or removed in the middle); the chain has no key, so it cannot show that the log was not cut short or
+// rewritten as a whole. checkEvidencePack re-checks a finished pack.
 
 const fs = require('fs');
-const os = require('os');
+const { openRegularRead, errText } = require('./safe-write');
 const path = require('path');
 const crypto = require('crypto');
 const { timesketchMicros, ocsfEvent } = require('./evidence_export');
@@ -54,6 +57,8 @@ const PACK_FORMATS = {
   },
 };
 const PACK_FILES = ['records.jsonl', 'chain.json', 'summary.json', 'controls.md', 'README.txt'];
+// Every pack holds these besides its one records file (and manifest.json, which does not list itself).
+const STANDARD_MEMBERS = PACK_FILES.filter((n) => n !== 'records.jsonl');
 
 const CONTROLS_TEXT = `# Control map
 
@@ -112,11 +117,13 @@ How to check the pack
 1. Compute the sha256 of each file and compare it with manifest.json.
    Linux or macOS:  sha256sum ${recordsFile} chain.json summary.json controls.md README.txt
    Windows:         Get-FileHash -Algorithm SHA256 ${recordsFile}
-2. Run "zn-gate evidence --verify" on the original log. This checks the hash chain again. The check covers the whole log, not only the period in this folder.
-3. Open chain.json. "verified": true means the whole log checked out when the pack was made.
+2. Run "zn-gate evidence pack --check <this folder>". It compares every file with manifest.json, recomputes the record hashes it can, and prints the tip hash.
+3. Run "zn-gate evidence --verify" on the original log. This checks the hash chain again. The check covers the whole log, not only the period in this folder. Compare its "Tip Hash" and "Total Records" with "tip_record_hash" and "records" in chain.json. If they differ, the log has changed since the pack was made, or this pack is not from this log.
+4. Open chain.json. "verified": true means the chain was intact when the pack was made: no record was changed or removed in the middle. It does not show that the log was not cut short or rewritten as a whole. For that, keep the tip hash and the record count somewhere else (a ticket, a mail, another machine) and compare them later.
 
 Notes
 - Without --include-preview, the payload_preview field is removed from each record. Its hash is not in the pack, so re-checking the hashes needs the original log.
+- manifest.json is not signed. Someone who can change this folder can change the files and the manifest together. Keep the sha256 of manifest.json (printed by --check) somewhere else.
 - A pack is a copy of records. It is not an attestation.
 `;
 
@@ -186,15 +193,54 @@ function packTargetProblem(outDir) {
 
 const sha256Hex = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
 
-// Object with keys in sorted order (counts are written in a fixed order).
-function sortedCounts(counts) {
-  const out = {};
-  for (const k of Object.keys(counts).sort()) out[k] = counts[k];
-  return out;
+// Counts are kept in a Map, not a plain object: a rule named "constructor" or "__proto__" must be an
+// ordinary key. They are written with the keys sorted (UTF-16 order, as the Python package does).
+function bump(counts, key) {
+  counts.set(key, (counts.get(key) || 0) + 1);
 }
 
-function bump(counts, key) {
-  counts[key] = (counts[key] || 0) + 1;
+function countsJson(counts) {
+  const keys = [...counts.keys()].sort();
+  return '{' + keys.map((k) => JSON.stringify(k) + ':' + counts.get(k)).join(',') + '}';
+}
+
+// JSON.stringify of the summary, with the Map counts written by countsJson.
+function summaryText(summary) {
+  const parts = [];
+  for (const k of Object.keys(summary)) {
+    const v = summary[k];
+    const text = v instanceof Map ? countsJson(v) : JSON.stringify(v);
+    if (text !== undefined) parts.push(JSON.stringify(k) + ':' + text);
+  }
+  return '{' + parts.join(',') + '}\n';
+}
+
+// Private copies of the log live in <zn state folder>/tmp/pack-<random>, never next to the pack folder
+// (which may be synced to the cloud, shared or inside a git tree) and never in the system temporary folder.
+const STALE_COPY_MS = 60 * 60 * 1000;
+
+// The private work folder for one copy: <folder of the log>/tmp (0700; owner-only ACL on Windows), after
+// removing pack-* folders there that are older than an hour (left by a process that was killed).
+function privateWorkDir(logPath, now) {
+  const base = path.join(path.dirname(path.resolve(logPath)), 'tmp');
+  fs.mkdirSync(base, { recursive: true, mode: 0o700 });
+  const st = fs.lstatSync(base);
+  if (!st.isDirectory() || st.isSymbolicLink()) throw new Error('not a folder: ' + base);
+  if (process.platform === 'win32') {
+    require('./vault/winacl').ensurePrivate(base, { dir: true });
+  } else if ((st.mode & 0o077) !== 0) {
+    fs.chmodSync(base, 0o700);
+  }
+  const cutoff = (now === undefined ? Date.now() : now) - STALE_COPY_MS;
+  for (const name of fs.readdirSync(base)) {
+    if (!/^pack-/.test(name)) continue;
+    const p = path.join(base, name);
+    try {
+      const s = fs.lstatSync(p);
+      if (s.isDirectory() && !s.isSymbolicLink() && s.mtimeMs < cutoff) fs.rmSync(p, { recursive: true, force: true });
+    } catch { /* ignore */ }
+  }
+  return fs.mkdtempSync(path.join(base, 'pack-'));
 }
 
 /**
@@ -204,9 +250,9 @@ function bump(counts, key) {
 function forEachLine(filePath, size, EvidenceLedgerError, onLine) {
   let fd;
   try {
-    fd = fs.openSync(filePath, 'r');
+    fd = openRegularRead(filePath);
   } catch (e) {
-    throw new EvidenceLedgerError(`Cannot read the evidence log: ${e.code || e.message}`);
+    throw new EvidenceLedgerError(`Cannot read the evidence log: ${errText(e)}`);
   }
   try {
     const buf = Buffer.alloc(Math.max(1, Math.min(READ_CHUNK, size)));
@@ -244,21 +290,28 @@ function forEachLine(filePath, size, EvidenceLedgerError, onLine) {
 }
 
 /**
- * Copies the first `size` bytes of the log, as seen on one open file, to a private temporary file.
- * Returns { path, cleanup }, or null when the log does not exist.
+ * Copies the first `size` bytes of the log, as seen on one open file, to a private file (folder 0700,
+ * file 0600) in zn's own private folder (<state folder>/tmp), not next to the pack folder (which may be
+ * synced, shared or in a git tree) and not in the system temporary folder (which can be memory). Stale
+ * copies are removed when the next one is made. Returns { path, cleanup }, or null
+ * when the log does not exist.
  */
 function snapshotLog(filePath, EvidenceLedgerError) {
   let fd;
   try {
-    fd = fs.openSync(filePath, 'r');
+    fd = openRegularRead(filePath);
   } catch (e) {
     if (e.code === 'ENOENT') return null;
-    throw new EvidenceLedgerError(`Cannot read the evidence log: ${e.code || e.message}`);
+    throw new EvidenceLedgerError(`Cannot read the evidence log: ${errText(e)}`);
   }
   let dir = null;
   const cleanup = () => { if (dir) { try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ } } };
   try {
-    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zn-pack-'));
+    try {
+      dir = privateWorkDir(filePath);
+    } catch (e) {
+      throw new EvidenceLedgerError(`Cannot read the evidence log: cannot make a private folder for the copy (${e.code || e.message})`);
+    }
     const copy = path.join(dir, 'evidence.jsonl');
     const out = fs.openSync(copy, 'wx', 0o600);
     try {
@@ -268,9 +321,7 @@ function snapshotLog(filePath, EvidenceLedgerError) {
       } catch (e) {
         throw new EvidenceLedgerError(`Cannot read the evidence log: ${e.code || e.message}`);
       }
-      // Windows opens a folder for reading without an error and reports size 0 for it, so the copy would be
-      // empty and the pack would say "0 records, chain VERIFIED". A folder at the log path is unreadable, as elsewhere.
-      if (st.isDirectory()) throw new EvidenceLedgerError('Cannot read the evidence log: EISDIR');
+      // openRegularRead has already refused a folder or a pipe at the log path (on Windows a folder opens without error).
       const size = st.size;
       const buf = Buffer.alloc(Math.max(1, Math.min(READ_CHUNK, size)));
       let pos = 0;
@@ -319,6 +370,27 @@ function writeEvidencePack(filePath, outDir, opts, deps) {
   }
 }
 
+// Fails closed: the pack folder must belong to the current user and be closed to group and others
+// (POSIX: owner is us and mode & 0o077 is 0; Windows: the owner-only ACL of the vault, set and read back).
+function verifyPrivateFolder(dir) {
+  if (process.platform === 'win32') {
+    try {
+      require('./vault/winacl').ensurePrivate(dir, { dir: true });
+    } catch (e) {
+      throw new Error(`${dir} is not private to your account and zn could not make it so (${e.message}). Use a new folder`);
+    }
+    return;
+  }
+  const st = fs.lstatSync(dir);
+  if (!st.isDirectory()) throw new Error(`${dir} is a link or not a folder. Use a new folder`);
+  if (typeof process.getuid === 'function' && st.uid !== process.getuid()) {
+    throw new Error(`${dir} is owned by another user. Use a new folder`);
+  }
+  if ((st.mode & 0o077) !== 0) {
+    throw new Error(`${dir} is open to other users (mode ${(st.mode & 0o777).toString(8)}) and zn could not close it. Use a new folder`);
+  }
+}
+
 function writePackFromSnapshot(filePath, outDir, opts, deps, state) {
   const { exporter, EvidenceLedgerError, trimBytes } = deps;
   const req = validatePackOptions(opts);
@@ -333,17 +405,27 @@ function writePackFromSnapshot(filePath, outDir, opts, deps, state) {
   const res = check.result;
   const size = res.bytes;
 
-  fs.mkdirSync(outDir, { recursive: true });
+  const existed = fs.existsSync(outDir);
+  fs.mkdirSync(outDir, { recursive: true, mode: 0o700 });
+  // The umask cannot add permissions, but a folder that already existed keeps its own mode: set it, then
+  // check it. If the folder is not private and ours, nothing is written (the pack can hold payload previews).
+  try { fs.chmodSync(outDir, 0o700); } catch { /* checked below */ }
+  try {
+    verifyPrivateFolder(outDir);
+  } catch (e) {
+    if (!existed) { try { fs.rmdirSync(outDir); } catch { /* ignore */ } }
+    throw e;
+  }
   state.started = true;
   const write = (name, buf) => {
     const p = path.join(outDir, name);
-    fs.writeFileSync(p, buf, { flag: 'wx' });
+    fs.writeFileSync(p, buf, { flag: 'wx', mode: 0o600 });
     return { sha256: sha256Hex(buf), bytes: buf.length };
   };
 
   // Pass 2: the records of the period, in log order.
   const recordsPath = path.join(outDir, format.recordsFile);
-  const recordsFd = fs.openSync(recordsPath, 'wx');
+  const recordsFd = fs.openSync(recordsPath, 'wx', 0o600);
   const recordsHash = crypto.createHash('sha256');
   let recordsBytes = 0;
   let chainIndex = 0;
@@ -353,9 +435,9 @@ function writePackFromSnapshot(filePath, outDir, opts, deps, state) {
   let rangeLast = null;
   let firstTs = null;
   let lastTs = null;
-  const verdicts = {};
-  const agents = {};
-  const rules = {};
+  const verdicts = new Map();
+  const agents = new Map();
+  const rules = new Map();
   const writeRecord = (buf) => {
     fs.writeSync(recordsFd, buf);
     recordsHash.update(buf);
@@ -429,15 +511,15 @@ function writePackFromSnapshot(filePath, outDir, opts, deps, state) {
     undated_included: !hasRange,
     first_timestamp: firstTs,
     last_timestamp: lastTs,
-    verdicts: sortedCounts(verdicts),
-    agents: sortedCounts(agents),
-    rules: sortedCounts(rules),
+    verdicts,
+    agents,
+    rules,
   };
 
   const files = {
     [format.recordsFile]: recordsFile,
     'chain.json': write('chain.json', Buffer.from(JSON.stringify(chain) + '\n', 'utf8')),
-    'summary.json': write('summary.json', Buffer.from(JSON.stringify(summary) + '\n', 'utf8')),
+    'summary.json': write('summary.json', Buffer.from(summaryText(summary), 'utf8')),
     'controls.md': write('controls.md', Buffer.from(CONTROLS_TEXT, 'utf8')),
     'README.txt': write('README.txt', Buffer.from(readmeText(format.recordsFile), 'utf8')),
   };
@@ -450,7 +532,182 @@ function writePackFromSnapshot(filePath, outDir, opts, deps, state) {
   // Written last: its presence means every file above was written.
   write('manifest.json', Buffer.from(JSON.stringify(manifest) + '\n', 'utf8'));
 
-  return { valid: res.valid === true, total: res.total, records: included, undated, files, error: chain.error };
+  return { valid: res.valid === true, total: res.total, records: included, undated, files, error: chain.error, tip_record_hash: chain.tip_record_hash };
+}
+
+const RECORDS_FILES = ['records.jsonl', 'records.ocsf.jsonl'];
+const HEX64 = /^[0-9a-f]{64}$/;
+const shown = (v) => String(v).replace(/[^\x20-\x7e]/g, '?').slice(0, 40);
+
+function sha256FileSync(p) {
+  const h = crypto.createHash('sha256');
+  const fd = openRegularRead(p);
+  try {
+    const buf = Buffer.alloc(READ_CHUNK);
+    let n;
+    while ((n = fs.readSync(fd, buf, 0, buf.length, null)) > 0) h.update(buf.subarray(0, n));
+  } finally {
+    fs.closeSync(fd);
+  }
+  return h.digest('hex');
+}
+
+/**
+ * Re-checks a finished pack folder, without the log: every file against manifest.json (sha256 and
+ * size, and no file the manifest does not list), chain.json against the records file, and, when the
+ * records keep their payload_preview (--include-preview), the hash of each record from its content and
+ * its prev_hash. Returns { ok, problems, notes, manifest_sha256, tip_record_hash, log_records,
+ * recomputed, last_record_hash }. It does not throw for a bad pack; it lists the problems.
+ * deps: { canonicalForms, trimBytes }. This cannot show that the log was not cut short or rewritten
+ * as a whole, nor that the folder was not replaced as a whole (the manifest is not signed): compare
+ * tip_record_hash with the live log, and keep manifest_sha256 elsewhere.
+ */
+function checkEvidencePack(dir, deps) {
+  const problems = [];
+  const notes = [];
+  const out = { ok: false, problems, notes, manifest_sha256: null, tip_record_hash: null, log_records: null, recomputed: 0, last_record_hash: null };
+  let st;
+  try {
+    st = fs.lstatSync(dir);
+  } catch (e) {
+    problems.push(`cannot read ${dir}: ${e.code || e.message}`);
+    return out;
+  }
+  if (st.isSymbolicLink() || !st.isDirectory()) {
+    problems.push(`${dir} is not a folder`);
+    return out;
+  }
+  const readBytes = (name) => {
+    const p = path.join(dir, name);
+    if (!fs.lstatSync(p).isFile()) throw new Error('not a regular file');
+    return fs.readFileSync(p);
+  };
+  // Strict UTF-8, like the Python package: bytes that are not valid UTF-8 make the file unreadable.
+  const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+  const readText = (name) => decoder.decode(readBytes(name));
+  let manifest;
+  try {
+    const raw = readBytes('manifest.json');
+    const text = decoder.decode(raw);
+    manifest = JSON.parse(text);
+    out.manifest_sha256 = sha256Hex(raw);
+  } catch (e) {
+    problems.push(`manifest.json is missing or unreadable (${e.code || e.message}): the pack is incomplete`);
+    return out;
+  }
+  const entries = manifest !== null && typeof manifest === 'object' && manifest.files !== null && typeof manifest.files === 'object' && !Array.isArray(manifest.files)
+    ? Object.entries(manifest.files) : null;
+  if (entries === null) {
+    problems.push('manifest.json has no "files" list');
+    return out;
+  }
+  const allowed = new Set([...PACK_FILES, ...RECORDS_FILES]);
+  const listed = new Set();
+  for (const [name, meta] of entries) {
+    if (!allowed.has(name)) {
+      problems.push(`manifest.json lists an unexpected file name (${shown(name)})`);
+      continue;
+    }
+    listed.add(name);
+    const p = path.join(dir, name);
+    try {
+      const s = fs.lstatSync(p);
+      if (!s.isFile()) { problems.push(`${name} is not a regular file`); continue; }
+      const sum = sha256FileSync(p);
+      if (!meta || typeof meta !== 'object' || sum !== meta.sha256) problems.push(`${name}: sha256 does not match manifest.json`);
+      else if (s.size !== meta.bytes) problems.push(`${name}: size does not match manifest.json`);
+    } catch (e) {
+      problems.push(`${name}: listed in manifest.json but cannot be read (${e.code || e.message})`);
+    }
+  }
+  let names = [];
+  try { names = fs.readdirSync(dir); } catch { /* reported above */ }
+  for (const n of names) {
+    if (n !== 'manifest.json' && !listed.has(n)) problems.push(`${shown(n)} is in the folder but not in manifest.json`);
+  }
+  const recordsListed = RECORDS_FILES.filter((n) => listed.has(n));
+  const recordsName = recordsListed[0];
+  if (recordsName === undefined) problems.push('manifest.json lists no records file');
+  if (recordsListed.length > 1) problems.push('manifest.json lists more than one records file');
+  for (const n of STANDARD_MEMBERS) {
+    if (!listed.has(n)) problems.push(`manifest.json does not list ${n}`);
+  }
+  if (problems.length > 0 || recordsName === undefined) return out;
+
+  let chain;
+  try {
+    chain = JSON.parse(readText('chain.json'));
+  } catch (e) {
+    problems.push(`chain.json is not valid JSON (${e.message})`);
+    return out;
+  }
+  if (chain === null || typeof chain !== 'object') {
+    problems.push('chain.json is not an object');
+    return out;
+  }
+  out.tip_record_hash = typeof chain.tip_record_hash === 'string' ? chain.tip_record_hash : null;
+  out.log_records = Number.isInteger(chain.records) ? chain.records : null;
+  if (chain.verified !== true) notes.push('chain.json says the chain was NOT intact when the pack was made' + (chain.error ? ` (${shown(chain.error)})` : ''));
+  if (out.tip_record_hash !== null && !HEX64.test(out.tip_record_hash)) problems.push('chain.json: tip_record_hash is not a sha256');
+
+  // The records file: count, first and last record_hash, and the hashes where they can be recomputed.
+  let count = 0;
+  let first = null;
+  let last = null;
+  let anyPreview = false;
+  const items = [];
+  const recordsPath = path.join(dir, recordsName);
+  try {
+    forEachLine(recordsPath, fs.lstatSync(recordsPath).size, Error, (raw) => {
+      const b = deps.trimBytes(raw);
+      if (b.length === 0) return;
+      count++;
+      let rec;
+      try { rec = JSON.parse(STRICT_UTF8.decode(b)); } catch { rec = undefined; }
+      if (rec === null || typeof rec !== 'object' || Array.isArray(rec)) return;
+      if (Object.prototype.hasOwnProperty.call(rec, 'payload_preview')) anyPreview = true;
+      if (typeof rec.record_hash === 'string') {
+        if (first === null) first = rec.record_hash;
+        last = rec.record_hash;
+      }
+      items.push(rec);
+    });
+  } catch (e) {
+    problems.push(`${recordsName} cannot be read: ${e.message}`);
+    return out;
+  }
+  if (Number.isInteger(chain.range_records) && chain.range_records !== count) problems.push(`${recordsName} has ${count} records but chain.json says ${chain.range_records}`);
+  out.last_record_hash = last;
+  if (recordsName === 'records.ocsf.jsonl') {
+    notes.push('OCSF records carry no record_hash: only the files, the count and chain.json were checked');
+  } else {
+    const rf = chain.range_first ? (chain.range_first.record_hash ?? null) : null;
+    const rl = chain.range_last ? (chain.range_last.record_hash ?? null) : null;
+    if (rf !== first) problems.push('the first record does not match range_first in chain.json');
+    if (rl !== last) problems.push('the last record does not match range_last in chain.json');
+    if (!anyPreview) {
+      notes.push('the records have no payload_preview (the pack was made without --include-preview), so their hashes cannot be recomputed from the pack');
+    } else {
+      let prev = null;
+      let gaps = 0;
+      for (const rec of items) {
+        const { record_hash: recordHash, ...base } = rec;
+        const hashOf = (text) => crypto.createHash('sha256').update(String(rec.prev_hash) + ':' + text).digest('hex');
+        let good = false;
+        try { good = deps.canonicalForms(base).some((text) => hashOf(text) === recordHash); } catch { good = false; }
+        if (!good) {
+          problems.push(`record ${shown(rec.id)}: its hash does not match its content`);
+          continue;
+        }
+        out.recomputed++;
+        if (prev !== null && rec.prev_hash !== prev) gaps++;
+        prev = recordHash;
+      }
+      if (gaps > 0) notes.push(`${gaps} place(s) where the records are not consecutive in the log (a date range or undated records): the link there is not checked`);
+    }
+  }
+  out.ok = problems.length === 0;
+  return out;
 }
 
 /**
@@ -462,4 +719,4 @@ function packStoppedMessage(err, outDir) {
   return `zn-gate: the pack stopped. ${err.message}. ${outDir} ${state}`;
 }
 
-module.exports = { writeEvidencePack, validatePackOptions, packTargetProblem, packStoppedMessage, PACK_FILES, PACK_FORMATS };
+module.exports = { privateWorkDir, writeEvidencePack, checkEvidencePack, validatePackOptions, packTargetProblem, packStoppedMessage, PACK_FILES, PACK_FORMATS };

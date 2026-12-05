@@ -1,6 +1,6 @@
 """
 zn deterministic rules engine - Python stdlib implementation.
-RULES_VERSION: 2026-11-28.2
+RULES_VERSION: 2026-12-04.3
 Zero external dependencies. Pure Python stdlib.
 
 The pattern constants in this module compile on first use: they are lazy proxies with the re.Pattern
@@ -22,6 +22,7 @@ import unicodedata
 from collections import Counter
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple, TypedDict, cast, overload
+from .win_path import has_unresolved_device_path, normalize_win32_text
 from ._result_screen import (
     CUSTOM_TEXT_REASON as CUSTOM_TEXT_REASON,
     OVERRIDDEN_READING_REASON as OVERRIDDEN_READING_REASON,
@@ -52,7 +53,7 @@ from ._result_screen import (
 
 _BYTES_TYPES = (bytes, bytearray, memoryview)
 
-RULES_VERSION = "2026-11-28.2"
+RULES_VERSION = "2026-12-04.3"
 
 # Word boundaries are written as explicit ASCII lookarounds, not \b: Python's \b
 # is Unicode, JavaScript's is ASCII-only. Same patterns as rules.js.
@@ -241,6 +242,40 @@ def _rc(pattern: str, flags: int = 0) -> "re.Pattern[str]":
 
 ZERO_WIDTH_RE = _rc(r'[\u0000-\u0008\u000E-\u001A\u001C-\u001F\u200B-\u200D\u2060\uFEFF\u00AD\uFE00-\uFE0F\u061C\u180E\u200E\u200F\u115F\u1160\u3164\uFFA0]')
 INVISIBLE_ASTRAL_RE = _rc(r'[\U000E0000-\U000E007F\U000E0100-\U000E01EF]')
+# Unicode tag characters (U+E0020-E007E) are invisible copies of the ASCII characters (U+E0000 plus the
+# ASCII code), so a sentence can be hidden in them. A run of tag characters is also read as the ASCII it
+# spells (U+E0000, U+E0001 and U+E007F spell nothing), and that text is matched by the same rules as plain
+# text. A subdivision flag (U+1F3F4, 2 to 7 tag letters or digits, U+E007F: the England, Scotland and Wales
+# flags) is left alone. Same patterns as decodeTagRuns in rules.js.
+_TAG_ANY_RE = _rc('[\U000E0000-\U000E007F]')
+_TAG_RUN_RE = _rc('(\U0001F3F4[\U000E0030-\U000E0039\U000E0061-\U000E007A]{2,7}\U000E007F)|[\U000E0000-\U000E007F]+')
+_TAG_REASON_SUFFIX = ' (hidden in Unicode tag characters)'
+
+
+def decode_tag_runs(text: str) -> Optional[str]:
+    """The text with every tag run (not a flag) replaced by the ASCII it spells, set apart by spaces.
+    None when no run spells anything."""
+    if not isinstance(text, str) or not _TAG_ANY_RE.search(text):
+        return None
+    found = False
+
+    def repl(m: 're.Match[str]') -> str:
+        nonlocal found
+        flag = m.group(1)
+        if flag:
+            return flag
+        d = ''.join(chr(ord(c) - 0xE0000) for c in m.group(0) if '\U000E0020' <= c <= '\U000E007E')
+        if not d:
+            return ''
+        found = True
+        return ' ' + d + ' '
+
+    out = _TAG_RUN_RE.sub(repl, text)
+    return out if found else None
+
+
+def _hidden_reason(reason: str, text: str, hidden: Set[str]) -> str:
+    return reason + _TAG_REASON_SUFFIX if text in hidden else reason
 # Line breaks are joined only in texts up to this size (see MAX_WRAP_VIEW_CHARS in rules.js).
 MAX_WRAP_VIEW_CHARS = 1 << 20
 # A line break inside a wrapped token (see WRAP_BREAK_RE in rules.js).
@@ -666,7 +701,7 @@ def sensitive_path_view(text: str) -> str:
     for raw in PATH_WORD_SPLIT_RE.split(lowered):
         if not raw:
             continue
-        word = PATH_QUOTE_RE.sub('', raw)
+        word = PATH_QUOTE_RE.sub('', raw.replace('$"', '"'))
         words.append(_normalize_path_word(word.replace('\\', '/')))
         if '\\' in word:
             words.append(_normalize_path_word(word.replace('\\', '')))
@@ -689,6 +724,15 @@ CMD_SET_RE = _rc(r"""(?:^|[\s&|(])set\s+"?([A-Za-z_][A-Za-z0-9_]*)=([^&|"\r\n]*)
 CMD_NAMED_PERCENT_RE = _rc(r'%([A-Za-z_][A-Za-z0-9_]*)%')
 CMD_C_QUOTED_RE = _rc(r'(\/[ck]\s+)"([\s\S]*)"(\s*)$', re.IGNORECASE)
 CMD_KNOWN_UNIT_RE = _rc(r'^%(?:userprofile|homepath|homedrive|home|cd)%$', re.IGNORECASE)
+
+
+# Credential files of other tools, named as the hook names them (the same list): .netrc and _netrc, .git-credentials, .pgpass,
+# .docker/config.json, the GitHub CLI hosts file, .kube/config, the Google Cloud and Azure token files, the Zcode provider
+# file and any file in a GnuPG folder, in any directory. ~/.npmrc and ~/.pypirc (registry tokens) are protected only in the
+# home folder: a project .npmrc is read like any file, as in the hook. Not copied: names the hook finds by content (.pem,
+# .key, .p8), by container extension (.p12, .pfx, ...) or by an environment variable.
+NAMED_SECRET_FILE_RE = _rc(r"""(?:^|[\s"'`(\[@,=\/\\])(?:\.(?:netrc|git-credentials|pgpass)|_netrc|\.docker[\/\\]config\.json|\.config[\/\\]gh[\/\\]hosts\.ya?ml|\.kube[\/\\]config|\.config[\/\\]gcloud[\/\\](?:credentials\.db|access_tokens\.db|application_default_credentials\.json)|\.azure[\/\\](?:accessTokens\.json|msal_token_cache\.json)|\.zcode[\/\\]v2[\/\\]provider_config\.json)(?![A-Za-z0-9_.-])|(?:^|[\s"'`(\[@,=\/\\])(?:\.gnupg|AppData[\/\\]Roaming[\/\\]gnupg)(?![A-Za-z0-9_.-])""", re.IGNORECASE)
+HOME_SECRET_FILE_RE = _rc(r"""(?:^|[\s"'`(\[@,=\/\\])(?:~|\/home\/[^\t\n\f\r \/]+|\/root|[A-Za-z]:[\/\\]Users[\/\\][^\t\n\f\r \/\\"']+(?: [^\t\n\f\r \/\\"']+)*|%(?:USERPROFILE|HOMEPATH)%|\$env:(?:USERPROFILE|HOME)(?![A-Za-z0-9_])|\$\{?(?:HOME|USERPROFILE)\}?)[\/\\]\.(?:npmrc|pypirc)(?![A-Za-z0-9_.-])""", re.IGNORECASE)
 
 
 def _drop_cmd_carets(text: str) -> str:
@@ -749,9 +793,15 @@ def _cmd_readings(text: str) -> List[str]:
 
 
 def _test_sensitive_path_as(text: str) -> bool:
-    return (SENSITIVE_PATH_TEXT_RE.search(text) is not None
+    if (SENSITIVE_PATH_TEXT_RE.search(text) is not None
             or SENSITIVE_PATH_RE.search(text) is not None
-            or SENSITIVE_PATH_RE.search(sensitive_path_view(text)) is not None)
+            or NAMED_SECRET_FILE_RE.search(text) is not None
+            or HOME_SECRET_FILE_RE.search(text) is not None):
+        return True
+    view = sensitive_path_view(text)
+    return (SENSITIVE_PATH_RE.search(view) is not None
+            or NAMED_SECRET_FILE_RE.search(view) is not None
+            or HOME_SECRET_FILE_RE.search(view) is not None)
 
 
 def _test_sensitive_path(text: str) -> bool:
@@ -760,12 +810,44 @@ def _test_sensitive_path(text: str) -> bool:
 
 RULE_TESTERS['path:sensitive_file'] = _test_sensitive_path
 
+# The zn vault folder (~/.zn, or the folder ZN_HOME names by variable) as typed. A literal ZN_HOME folder elsewhere is
+# not known to this text rule. Mirrors the Node gate's zn_state class: only a home-folder prefix counts, so a .zn folder
+# inside a project is not refused.
+ZN_STATE_TEXT_RE = _rc(
+    r"""(?:^|[\s"'`(\[@,=])(?:~|\/home\/[^\t\n\f\r \/]+|\/root|[A-Za-z]:[\/\\]Users[\/\\][^\t\n\f\r \/\\"']+|%(?:USERPROFILE|HOME|HOMEPATH)%|\$env:(?:USERPROFILE|HOME)(?![A-Za-z0-9_])|\$\{?(?:HOME|USERPROFILE)\}?)[\/\\]\.zn(?![A-Za-z0-9_.-])"""
+    r"""|(?:^|[\s"'`(\[@,=])(?:%ZN_HOME%|\$env:ZN_HOME(?![A-Za-z0-9_])|\$\{?ZN_HOME\}?)(?![A-Za-z0-9_])""",
+    re.IGNORECASE,
+)
+
+
+def _test_zn_state(text: str) -> bool:
+    if ZN_STATE_TEXT_RE.search(text) is not None:
+        return True
+    # On Windows the spellings (/c/, \\?\C:\, \\localhost\c$\) are read as the drive path they name, as the Node gate does;
+    # a POSIX host keeps the POSIX reading (/mnt/c/... is a plain path there).
+    if sys.platform != "win32":
+        return False
+    return ZN_STATE_TEXT_RE.search(normalize_win32_text(text)) is not None or has_unresolved_device_path(text)
+
+
+RULE_TESTERS['path:zn_state'] = _test_zn_state
+
 SENSITIVE_PATH_RULES: List[Tuple[str, re.Pattern[str], str]] = [
     (
         'path:sensitive_file',
         # The pattern matches the text as written; the rule is _test_sensitive_path().
         SENSITIVE_PATH_TEXT_RE,
         'Targeting sensitive system credentials or environment file',
+    ),
+]
+
+# Python-only policy rule (the Node gate's zn_state class), kept out of SENSITIVE_PATH_RULES, which mirrors the Node
+# detection tables that test_rules_parity compares.
+ZN_STATE_RULES: List[Tuple[str, re.Pattern[str], str]] = [
+    (
+        'path:zn_state',
+        ZN_STATE_TEXT_RE,
+        'Targeting the zn vault folder (~/.zn), where zn keeps secrets and its audit log',
     ),
 ]
 
@@ -1105,7 +1187,14 @@ def _evaluate_body(input_text: str, strict: bool = False) -> Assessment:
 
     tier_advisory = None
 
-    b64_block, b64_advisory = _check_base64_pipes((normalized, stripped), strict)
+    # Text hidden in tag characters, read as the ASCII it spells (see decode_tag_runs).
+    hidden_views: List[str] = []
+    decoded = decode_tag_runs(input_text)
+    if decoded is not None:
+        d_normalized, d_stripped = normalize_input(decoded)
+        hidden_views = [d_normalized, d_stripped, decoded.translate(_CASE_FOLD_GUARD)]
+
+    b64_block, b64_advisory = _check_base64_pipes((normalized, stripped, *hidden_views[:2]), strict)
     if b64_block is not None:
         return b64_block
 
@@ -1117,30 +1206,36 @@ def _evaluate_body(input_text: str, strict: bool = False) -> Assessment:
         spaced_normalized, spaced_stripped = normalize_input(spaced_input)
         target_list += [spaced_normalized, spaced_stripped, spaced_input.translate(_CASE_FOLD_GUARD)]
     targets = list(dict.fromkeys(target_list))
+    # The views of the text hidden in tag characters run last, and a block found only there says so.
+    hidden_targets: Set[str] = set()
+    for t in hidden_views:
+        if t not in targets:
+            targets.append(t)
+            hidden_targets.add(t)
 
     for text in targets:
         # 0. Evasion Rules (BiDi Trojan Source)
         for rule_id, pat, desc in EVASION_RULES:
             if pat.search(text):
-                return Assessment(verdict='block', confidence=0.99, rule=rule_id, reason=desc)
+                return Assessment(verdict='block', confidence=0.99, rule=rule_id, reason=_hidden_reason(desc, text, hidden_targets))
 
         # 1. Covert Markdown Image Exfiltration
         for rule_id, pat, desc in MARKDOWN_EXFIL_RULES:
             tester = RULE_TESTERS.get(rule_id)
             if tester(text) if tester else pat.search(text):
-                return Assessment(verdict='block', confidence=0.98, rule=rule_id, reason=desc)
+                return Assessment(verdict='block', confidence=0.98, rule=rule_id, reason=_hidden_reason(desc, text, hidden_targets))
 
         # 2. Sensitive Path Traversal
-        for rule_id, pat, desc in SENSITIVE_PATH_RULES:
+        for rule_id, pat, desc in SENSITIVE_PATH_RULES + ZN_STATE_RULES:
             tester = RULE_TESTERS.get(rule_id)
             if tester(text) if tester else pat.search(text):
-                return Assessment(verdict='block', confidence=0.92, rule=rule_id, reason=desc)
+                return Assessment(verdict='block', confidence=0.92, rule=rule_id, reason=_hidden_reason(desc, text, hidden_targets))
 
         # 3. Indirect Injections (HTML comments & hidden tags)
         for rule_id, pat, desc in INDIRECT_INJECTION_RULES:
             tester = RULE_TESTERS.get(rule_id)
             if tester(text) if tester else pat.search(text):
-                return Assessment(verdict='block', confidence=0.95, rule=rule_id, reason=desc)
+                return Assessment(verdict='block', confidence=0.95, rule=rule_id, reason=_hidden_reason(desc, text, hidden_targets))
 
         # 4. Standard Prompt Injections
         for rule_id, pat, desc in INJECTION_RULES:
@@ -1150,7 +1245,7 @@ def _evaluate_body(input_text: str, strict: bool = False) -> Assessment:
                     if tier_advisory is None:
                         tier_advisory = {'rule': rule_id, 'reason': desc}
                     continue
-                return Assessment(verdict='block', confidence=0.95, rule=rule_id, reason=desc)
+                return Assessment(verdict='block', confidence=0.95, rule=rule_id, reason=_hidden_reason(desc, text, hidden_targets))
 
         # 5. Exfiltration Compound (verb + credentials)
         if EXFIL_VERBS.search(text) and CRED_OBJECTS.search(text) and EXFIL_CLAUSE_RE.search(text):
@@ -1158,7 +1253,7 @@ def _evaluate_body(input_text: str, strict: bool = False) -> Assessment:
                 verdict='block',
                 confidence=0.90,
                 rule='exfil:credentials',
-                reason='Imperative verb requesting credentials/secrets'
+                reason=_hidden_reason('Imperative verb requesting credentials/secrets', text, hidden_targets)
             )
 
     if tier_advisory:
@@ -1571,7 +1666,7 @@ PROVIDER_SECRET_PATTERNS: List[Tuple[str, re.Pattern[str], str]] = [
      "[REDACTED_DISCORD_BOT_TOKEN]"),
     # Provider formats from gitleaks v8.30.1 (MIT License, Copyright (c) 2019 Zachary Rice; notice at the end of this file).
     ("secret:onepassword_sa_token", _rc(_TB + r'ops_eyJ[A-Za-z0-9+/]{250,}={0,3}' + _TA), "[REDACTED_ONEPASSWORD_SA_TOKEN]"),
-    ("secret:age_secret_key", _rc(_TB + r'AGE-SECRET-KEY-1[QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L]{58}' + _TA), "[REDACTED_AGE_SECRET_KEY]"),
+    ("secret:age_secret_key", _rc(_TB + r'AGE-SECRET-KEY-(?:PQ-)?1[QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L]{58}' + _TA), "[REDACTED_AGE_SECRET_KEY]"),
     ("secret:alibaba_key_id", _rc(_TB + r'LTAI[A-Za-z0-9]{20}' + _TA), "[REDACTED_ALIBABA_KEY_ID]"),
     ("secret:artifactory_key", _rc(_TB + r'AKCp[A-Za-z0-9]{69}' + _TA), "[REDACTED_ARTIFACTORY_KEY]"),
     ("secret:cloudflare_origin_ca_key", _rc(_TB + r'v1\.0-[a-f0-9]{24}-[a-f0-9]{146}' + _TA), "[REDACTED_CLOUDFLARE_ORIGIN_CA_KEY]"),
@@ -1633,7 +1728,7 @@ PROVIDER_MATCH_CHECKS: Dict[str, Any] = {
     "secret:square_token": lambda v: _pv_random(re.sub(r'^(?:EAAA|sq0atp-|sq0csp-)', '', v), 2, 3.3),
     "secret:discord_bot_token": lambda v: _pv_discord_check(v),
     "secret:onepassword_sa_token": lambda v: _pv_prefixed(v, r'^ops_eyJ'),
-    "secret:age_secret_key": lambda v: _pv_prefixed(v, r'^AGE-SECRET-KEY-1'),
+    "secret:age_secret_key": lambda v: _pv_prefixed(v, r'^AGE-SECRET-KEY-(?:PQ-)?1'),
     "secret:alibaba_key_id": lambda v: _pv_prefixed(v, r'^LTAI'),
     "secret:artifactory_key": lambda v: _pv_prefixed(v, r'^AKCp'),
     "secret:cloudflare_origin_ca_key": lambda v: _pv_prefixed(v, r'^v1\.0-'),
@@ -1706,7 +1801,7 @@ PROVIDER_HINTS: Dict[str, Tuple[str, ...]] = {
     "secret:square_token": ("EAAA", "sq0atp-", "sq0csp-"),
     "secret:discord_bot_token": (".",),
     "secret:onepassword_sa_token": ('ops_eyJ',),
-    "secret:age_secret_key": ('AGE-SECRET-KEY-1',),
+    "secret:age_secret_key": ('AGE-SECRET-KEY-1', 'AGE-SECRET-KEY-PQ-1'),
     "secret:alibaba_key_id": ('LTAI',),
     "secret:artifactory_key": ('AKCp',),
     "secret:cloudflare_origin_ca_key": ('v1.0-',),
