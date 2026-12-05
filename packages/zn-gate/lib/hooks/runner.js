@@ -44,6 +44,7 @@
 if (require.main === module) require('../compile-cache').enable();
 
 const fs = require('fs');
+const { readRegularText, writeFileAtomic } = require('../safe-write');
 const path = require('path');
 const policy = require('./policy');
 const markers = require('../broker/markers');
@@ -685,12 +686,20 @@ const EGRESS_PLACE = {
 };
 const EGRESS_SCAN_CAP = 1024 * 1024;
 
+/* A request part over EGRESS_SCAN_CAP characters is refused, not scanned in part: the data could sit past the part that was read. */
+function egressTooLarge(mode, what) {
+  const tail = 'Next step: tell the user; do not resend this content in parts.';
+  if (mode === 'deny') return { decision: 'deny', message: 'zn blocked this ' + what + ': it is too large for zn to check for personal data and secrets (over 1 MB in one part), so it was refused. ' + tail + ' Only the user can allow it, by running the request in their own terminal.' };
+  return { decision: 'ask', message: 'zn: this ' + what + ' is too large for zn to check for personal data and secrets (over 1 MB in one part). Approve it only if no personal data or secret may be in it.' };
+}
+
 /*
  * Scans the places a request sends data (policy.egressParts and friends) with the scrubber engine and returns the
  * decision for the user's mode (ask or deny), or null when nothing is found. The values are never put in the message.
  */
 async function egressCheck(ev, d, agentId, mode, requests, what) {
   if (mode === 'off' || !requests.length) return null;
+  for (const r of requests) for (const part of r.parts) if (part.text && part.text.length > EGRESS_SCAN_CAP) return egressTooLarge(mode, what);
   const engine = d.engine();
   let ctx = await ctxFor(ev, d, agentId, 'bash_network');
   if (typeof engine.prepare === 'function') ctx = await engine.prepare(ctx);
@@ -701,7 +710,7 @@ async function egressCheck(ev, d, agentId, mode, requests, what) {
     let hit = false;
     for (const part of r.parts) {
       if (!part.text) continue;
-      const text = part.text.length > EGRESS_SCAN_CAP ? part.text.slice(0, EGRESS_SCAN_CAP) : part.text;
+      const text = part.text;
       // The text as written, then its percent-decoded copies (an email address is "jane.doe%40example.com" in a URL or a form).
       for (const copy of [text, ...policy.egressDecodedCopies(text)]) {
         const scanned = copy === text ? part : { where: part.where, text: copy };
@@ -2011,12 +2020,12 @@ function seenFile(ev, name, opts) {
 }
 /** A session that is still in use keeps its memory: the age that pruneState goes by is the last use. */
 function touchSeen(file) {
-  try { const now = new Date(); fs.utimesSync(file, now, now); } catch (_) { /* gone */ }
+  try { if (fs.lstatSync(file).isFile()) { const now = new Date(); fs.utimesSync(file, now, now); } } catch (_) { /* gone */ }
 }
 function readSeen(file) {
   if (!file) return [];
   try {
-    const j = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const j = JSON.parse(readRegularText(file));
     return Array.isArray(j) ? j.filter((x) => typeof x === 'string') : [];
   } catch (_) {
     return [];
@@ -2026,7 +2035,8 @@ function writeSeen(file, list) {
   if (!file) return;
   try {
     fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-    fs.writeFileSync(file, JSON.stringify(list.slice(-500)), { mode: 0o600 });
+    // The state is a cache: a link or special file at its name is replaced, never followed.
+    writeFileAtomic(file, JSON.stringify(list.slice(-500)), { replaceSpecial: true });
   } catch (_) {
     /* no memory: the hook still answers */
   }
@@ -3166,7 +3176,7 @@ async function handleEvent(args, state, readText) {
   }
 }
 
-module.exports = { readConfig, handle, main, writeAnswer, oversizeEventForTest: oversizeEvent, failDecision, mapStrings, capNesting, decidePre, decidePost, INVISIBLE_CHARS_RE, postDeadlineMs, POST_STDIN_CAP, POST_TOKEN_CAP, POST_SCAN_CAP, topLevelKeys, decidePrompt, decideExpansion, decideStop, hasPrivateKey, VAULT_CLIENT_FILES, applyHunks };
+module.exports = { readSeen, writeSeen, readConfig, handle, main, writeAnswer, oversizeEventForTest: oversizeEvent, failDecision, mapStrings, capNesting, decidePre, decidePost, INVISIBLE_CHARS_RE, postDeadlineMs, POST_STDIN_CAP, POST_TOKEN_CAP, POST_SCAN_CAP, topLevelKeys, decidePrompt, decideExpansion, decideStop, hasPrivateKey, VAULT_CLIENT_FILES, applyHunks };
 
 // Direct entry (`node lib/hooks/runner.js <agent>`): what installed hooks call,
 // so a hook does not pay for loading the rest of the CLI.

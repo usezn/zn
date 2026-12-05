@@ -163,9 +163,12 @@ function inspectSchemaText(root, tool, options, neutral, label0) {
  */
 function neutralizeUncheckable(tool, which, options, why = 'limit') {
   const key = why === 'key';
-  process.stderr.write(key
-    ? `[zn-shield BLOCKED TOOL] Tool '${tool.name}' has an ${which} with a name, key or other schema string that carries a prompt injection, so it was not passed on.\n`
-    : `[zn-shield BLOCKED TOOL] Tool '${tool.name}' has an ${which} too deep or too large for zn-gate to check (limit: ${SCHEMA_MAX_DEPTH} levels or ${SCHEMA_MAX_NODES} entries), so it was not passed on unchecked.\n`);
+  const detail = key
+    ? `has an ${which} with a name, key or other schema string that carries a prompt injection`
+    : `has an ${which} too deep or too large for zn-gate to check (limit: ${SCHEMA_MAX_DEPTH} levels or ${SCHEMA_MAX_NODES} entries)`;
+  // Shadow mode leaves the tool as it is, so the message says it was passed on.
+  if (options.shadow) process.stderr.write(`[zn-shield] Tool '${tool.name}' ${detail}: shadow mode passes it on${key ? '' : ' unchecked'}.\n`);
+  else process.stderr.write(`[zn-shield BLOCKED TOOL] Tool '${tool.name}' ${detail}, so it was not passed on${key ? '' : ' unchecked'}.\n`);
   // A poisoned key is already in the evidence log (block); a schema over the limits is logged here.
   if (!key) {
     logEvidence({

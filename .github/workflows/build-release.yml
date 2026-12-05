@@ -353,7 +353,7 @@ jobs:
           mkdir -p "$sbom"
           # npm package: what ships in the tarball (runtime dependencies from the lockfile, no dev tools).
           (cd packages/zn-gate && "$RUNNER_TEMP/sbom-npm/node_modules/.bin/cyclonedx-npm" \
-            --omit dev --mc-type library --spec-version 1.6 --output-reproducible \
+            --omit dev --mc-type library --spec-version 1.6 --output-reproducible --validate \
             --output-format JSON --output-file "$sbom/zn-gate-${NPM_VERSION}.cdx.json")
           # Python package: install the built wheel alone in an empty environment and list what is in it.
           python -m venv --without-pip "$RUNNER_TEMP/sbom-target"

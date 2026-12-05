@@ -18,6 +18,7 @@
 // rewritten as a whole. checkEvidencePack re-checks a finished pack.
 
 const fs = require('fs');
+const { openRegularRead, errText } = require('./safe-write');
 const path = require('path');
 const crypto = require('crypto');
 const { timesketchMicros, ocsfEvent } = require('./evidence_export');
@@ -249,9 +250,9 @@ function privateWorkDir(logPath, now) {
 function forEachLine(filePath, size, EvidenceLedgerError, onLine) {
   let fd;
   try {
-    fd = fs.openSync(filePath, 'r');
+    fd = openRegularRead(filePath);
   } catch (e) {
-    throw new EvidenceLedgerError(`Cannot read the evidence log: ${e.code || e.message}`);
+    throw new EvidenceLedgerError(`Cannot read the evidence log: ${errText(e)}`);
   }
   try {
     const buf = Buffer.alloc(Math.max(1, Math.min(READ_CHUNK, size)));
@@ -298,10 +299,10 @@ function forEachLine(filePath, size, EvidenceLedgerError, onLine) {
 function snapshotLog(filePath, EvidenceLedgerError) {
   let fd;
   try {
-    fd = fs.openSync(filePath, 'r');
+    fd = openRegularRead(filePath);
   } catch (e) {
     if (e.code === 'ENOENT') return null;
-    throw new EvidenceLedgerError(`Cannot read the evidence log: ${e.code || e.message}`);
+    throw new EvidenceLedgerError(`Cannot read the evidence log: ${errText(e)}`);
   }
   let dir = null;
   const cleanup = () => { if (dir) { try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ } } };
@@ -320,9 +321,7 @@ function snapshotLog(filePath, EvidenceLedgerError) {
       } catch (e) {
         throw new EvidenceLedgerError(`Cannot read the evidence log: ${e.code || e.message}`);
       }
-      // Windows opens a folder for reading without an error and reports size 0 for it, so the copy would be
-      // empty and the pack would say "0 records, chain VERIFIED". A folder at the log path is unreadable, as elsewhere.
-      if (st.isDirectory()) throw new EvidenceLedgerError('Cannot read the evidence log: EISDIR');
+      // openRegularRead has already refused a folder or a pipe at the log path (on Windows a folder opens without error).
       const size = st.size;
       const buf = Buffer.alloc(Math.max(1, Math.min(READ_CHUNK, size)));
       let pos = 0;
@@ -542,7 +541,7 @@ const shown = (v) => String(v).replace(/[^\x20-\x7e]/g, '?').slice(0, 40);
 
 function sha256FileSync(p) {
   const h = crypto.createHash('sha256');
-  const fd = fs.openSync(p, 'r');
+  const fd = openRegularRead(p);
   try {
     const buf = Buffer.alloc(READ_CHUNK);
     let n;
