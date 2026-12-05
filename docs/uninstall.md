@@ -79,7 +79,7 @@ This is a summary of the sections below. Each command is run in your own termina
 To remove everything zn-gate keeps, do these steps in order.
 
 1. Put your `.env` values back first (see [Your `.env` files and the vault](#4-your-env-files-and-the-vault)).
-2. Run `zn-gate vault purge`. It deletes the vault files and the vault key in your system keychain, and checks that none is left. Deleting the `.zn` folder alone does not remove that key.
+2. Run `zn-gate vault purge` (see [vault purge](cli.md#vault-purge)). It deletes the vault files and the vault key in your system keychain, and checks that none is left. Deleting the `.zn` folder alone does not remove that key.
 3. Delete the `.zn` folder in your home folder (or the folder that `ZN_HOME` names, if you set it): `rm -rf ~/.zn`. That deletes the decision log, the statistics, your settings (`config.json`) and the `reach` and secret-request logs.
 
 If you deleted the folder first and the key is still in the keychain, remove it by hand. The name is `zn-vault` and the account is `age-identity` (use the name you set in `ZN_KEYCHAIN_SERVICE`, if any):
