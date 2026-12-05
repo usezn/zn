@@ -757,6 +757,28 @@ fn fold_with(input: &str, space_invisible: bool) -> String {
 #[cfg(test)]
 mod tests {
 
+    /// The longest input `zn analyze` accepts is 4 MiB: the rules must scan it in
+    /// bounded time (no quadratic work over matches or characters).
+    #[test]
+    fn rules_scan_a_4_mib_text_in_bounded_time() {
+        let unit =
+            "hello world please summarize this report \\n then list the items \\\\ \u{200b}ok ";
+        let mut text = String::new();
+        let mut times = Vec::new();
+        for target in [1usize, 2, 4] {
+            while text.len() < target * 1024 * 1024 {
+                text.push_str(unit);
+            }
+            let start = std::time::Instant::now();
+            let out = ManagedRuleset::evaluate(&ManagedRulesConfig::default(), "analyze", &text);
+            let elapsed = start.elapsed();
+            eprintln!("RULES_SCAN bytes={} ms={}", text.len(), elapsed.as_millis());
+            assert!(out.is_ok(), "{out:?}");
+            times.push(elapsed);
+        }
+        assert!(times[2].as_secs() < 90, "4 MiB took {:?}", times[2]);
+    }
+
     #[test]
     fn chained_set_expansion_is_bounded_and_fails_closed() {
         // each variable doubles the previous one: unbounded this is 2^N times the input
