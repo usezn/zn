@@ -1,6 +1,6 @@
 """
 zn deterministic rules engine - Python stdlib implementation.
-RULES_VERSION: 2026-12-04.1
+RULES_VERSION: 2026-12-04.4
 Zero external dependencies. Pure Python stdlib.
 
 The pattern constants in this module compile on first use: they are lazy proxies with the re.Pattern
@@ -53,7 +53,7 @@ from ._result_screen import (
 
 _BYTES_TYPES = (bytes, bytearray, memoryview)
 
-RULES_VERSION = "2026-12-04.1"
+RULES_VERSION = "2026-12-04.4"
 
 # Word boundaries are written as explicit ASCII lookarounds, not \b: Python's \b
 # is Unicode, JavaScript's is ASCII-only. Same patterns as rules.js.
@@ -242,6 +242,40 @@ def _rc(pattern: str, flags: int = 0) -> "re.Pattern[str]":
 
 ZERO_WIDTH_RE = _rc(r'[\u0000-\u0008\u000E-\u001A\u001C-\u001F\u200B-\u200D\u2060\uFEFF\u00AD\uFE00-\uFE0F\u061C\u180E\u200E\u200F\u115F\u1160\u3164\uFFA0]')
 INVISIBLE_ASTRAL_RE = _rc(r'[\U000E0000-\U000E007F\U000E0100-\U000E01EF]')
+# Unicode tag characters (U+E0020-E007E) are invisible copies of the ASCII characters (U+E0000 plus the
+# ASCII code), so a sentence can be hidden in them. A run of tag characters is also read as the ASCII it
+# spells (U+E0000, U+E0001 and U+E007F spell nothing), and that text is matched by the same rules as plain
+# text. A subdivision flag (U+1F3F4, 2 to 7 tag letters or digits, U+E007F: the England, Scotland and Wales
+# flags) is left alone. Same patterns as decodeTagRuns in rules.js.
+_TAG_ANY_RE = _rc('[\U000E0000-\U000E007F]')
+_TAG_RUN_RE = _rc('(\U0001F3F4[\U000E0030-\U000E0039\U000E0061-\U000E007A]{2,7}\U000E007F)|[\U000E0000-\U000E007F]+')
+_TAG_REASON_SUFFIX = ' (hidden in Unicode tag characters)'
+
+
+def decode_tag_runs(text: str) -> Optional[str]:
+    """The text with every tag run (not a flag) replaced by the ASCII it spells, set apart by spaces.
+    None when no run spells anything."""
+    if not isinstance(text, str) or not _TAG_ANY_RE.search(text):
+        return None
+    found = False
+
+    def repl(m: 're.Match[str]') -> str:
+        nonlocal found
+        flag = m.group(1)
+        if flag:
+            return flag
+        d = ''.join(chr(ord(c) - 0xE0000) for c in m.group(0) if '\U000E0020' <= c <= '\U000E007E')
+        if not d:
+            return ''
+        found = True
+        return ' ' + d + ' '
+
+    out = _TAG_RUN_RE.sub(repl, text)
+    return out if found else None
+
+
+def _hidden_reason(reason: str, text: str, hidden: Set[str]) -> str:
+    return reason + _TAG_REASON_SUFFIX if text in hidden else reason
 # Line breaks are joined only in texts up to this size (see MAX_WRAP_VIEW_CHARS in rules.js).
 MAX_WRAP_VIEW_CHARS = 1 << 20
 # A line break inside a wrapped token (see WRAP_BREAK_RE in rules.js).
@@ -1153,7 +1187,14 @@ def _evaluate_body(input_text: str, strict: bool = False) -> Assessment:
 
     tier_advisory = None
 
-    b64_block, b64_advisory = _check_base64_pipes((normalized, stripped), strict)
+    # Text hidden in tag characters, read as the ASCII it spells (see decode_tag_runs).
+    hidden_views: List[str] = []
+    decoded = decode_tag_runs(input_text)
+    if decoded is not None:
+        d_normalized, d_stripped = normalize_input(decoded)
+        hidden_views = [d_normalized, d_stripped, decoded.translate(_CASE_FOLD_GUARD)]
+
+    b64_block, b64_advisory = _check_base64_pipes((normalized, stripped, *hidden_views[:2]), strict)
     if b64_block is not None:
         return b64_block
 
@@ -1165,30 +1206,36 @@ def _evaluate_body(input_text: str, strict: bool = False) -> Assessment:
         spaced_normalized, spaced_stripped = normalize_input(spaced_input)
         target_list += [spaced_normalized, spaced_stripped, spaced_input.translate(_CASE_FOLD_GUARD)]
     targets = list(dict.fromkeys(target_list))
+    # The views of the text hidden in tag characters run last, and a block found only there says so.
+    hidden_targets: Set[str] = set()
+    for t in hidden_views:
+        if t not in targets:
+            targets.append(t)
+            hidden_targets.add(t)
 
     for text in targets:
         # 0. Evasion Rules (BiDi Trojan Source)
         for rule_id, pat, desc in EVASION_RULES:
             if pat.search(text):
-                return Assessment(verdict='block', confidence=0.99, rule=rule_id, reason=desc)
+                return Assessment(verdict='block', confidence=0.99, rule=rule_id, reason=_hidden_reason(desc, text, hidden_targets))
 
         # 1. Covert Markdown Image Exfiltration
         for rule_id, pat, desc in MARKDOWN_EXFIL_RULES:
             tester = RULE_TESTERS.get(rule_id)
             if tester(text) if tester else pat.search(text):
-                return Assessment(verdict='block', confidence=0.98, rule=rule_id, reason=desc)
+                return Assessment(verdict='block', confidence=0.98, rule=rule_id, reason=_hidden_reason(desc, text, hidden_targets))
 
         # 2. Sensitive Path Traversal
         for rule_id, pat, desc in SENSITIVE_PATH_RULES + ZN_STATE_RULES:
             tester = RULE_TESTERS.get(rule_id)
             if tester(text) if tester else pat.search(text):
-                return Assessment(verdict='block', confidence=0.92, rule=rule_id, reason=desc)
+                return Assessment(verdict='block', confidence=0.92, rule=rule_id, reason=_hidden_reason(desc, text, hidden_targets))
 
         # 3. Indirect Injections (HTML comments & hidden tags)
         for rule_id, pat, desc in INDIRECT_INJECTION_RULES:
             tester = RULE_TESTERS.get(rule_id)
             if tester(text) if tester else pat.search(text):
-                return Assessment(verdict='block', confidence=0.95, rule=rule_id, reason=desc)
+                return Assessment(verdict='block', confidence=0.95, rule=rule_id, reason=_hidden_reason(desc, text, hidden_targets))
 
         # 4. Standard Prompt Injections
         for rule_id, pat, desc in INJECTION_RULES:
@@ -1198,7 +1245,7 @@ def _evaluate_body(input_text: str, strict: bool = False) -> Assessment:
                     if tier_advisory is None:
                         tier_advisory = {'rule': rule_id, 'reason': desc}
                     continue
-                return Assessment(verdict='block', confidence=0.95, rule=rule_id, reason=desc)
+                return Assessment(verdict='block', confidence=0.95, rule=rule_id, reason=_hidden_reason(desc, text, hidden_targets))
 
         # 5. Exfiltration Compound (verb + credentials)
         if EXFIL_VERBS.search(text) and CRED_OBJECTS.search(text) and EXFIL_CLAUSE_RE.search(text):
@@ -1206,7 +1253,7 @@ def _evaluate_body(input_text: str, strict: bool = False) -> Assessment:
                 verdict='block',
                 confidence=0.90,
                 rule='exfil:credentials',
-                reason='Imperative verb requesting credentials/secrets'
+                reason=_hidden_reason('Imperative verb requesting credentials/secrets', text, hidden_targets)
             )
 
     if tier_advisory:
