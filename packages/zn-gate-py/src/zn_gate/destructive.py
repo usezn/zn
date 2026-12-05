@@ -334,6 +334,9 @@ def _glob_regex(pattern: str) -> "Optional[Pattern[str]]":
 def _literal_slashes(pattern: str) -> int:
     """The slashes a glob can name: a bracket class never matches a slash (nor does * or ?), so only the slashes outside
     classes count. An unclosed [ is a literal, as in _glob_regex."""
+    # Linear: a class that closes is jumped over, and once no ] is left after a [ no later [ can close either, so the
+    # position of the last ] decides that without scanning (a word of many unclosed [ costs time in proportion to its length).
+    last_close = pattern.rfind("]")
     n = 0
     i = 0
     while i < len(pattern):
@@ -344,10 +347,8 @@ def _literal_slashes(pattern: str) -> int:
                 j += 1
             if j < len(pattern) and pattern[j] == "]":
                 j += 1
-            while j < len(pattern) and pattern[j] != "]":
-                j += 1
-            if j < len(pattern):
-                i = j + 1
+            if j <= last_close:
+                i = pattern.find("]", j) + 1
                 continue
         elif c == "/":
             n += 1

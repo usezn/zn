@@ -198,6 +198,9 @@ function globRegex(pattern) {
 /* The slashes a glob can name: a bracket class never matches a slash (nor does * or ?), so only the slashes outside classes count.
    An unclosed [ is a literal, as in globRegex. */
 function literalSlashes(pattern) {
+  // Linear: a class that closes is jumped over, and once no ] is left after a [ no later [ can close either, so the
+  // position of the last ] decides that without scanning (a word of many unclosed [ costs time in proportion to its length).
+  const lastClose = pattern.lastIndexOf(']');
   let n = 0;
   for (let i = 0; i < pattern.length; i++) {
     const c = pattern[i];
@@ -205,8 +208,7 @@ function literalSlashes(pattern) {
       let j = i + 1;
       if (pattern[j] === '!' || pattern[j] === '^') j++;
       if (pattern[j] === ']') j++;
-      while (j < pattern.length && pattern[j] !== ']') j++;
-      if (j < pattern.length) { i = j; continue; }
+      if (j <= lastClose) { i = pattern.indexOf(']', j); continue; }
     } else if (c === '/') n++;
   }
   return n;

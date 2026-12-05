@@ -56,3 +56,24 @@ test('a slash inside a long bracket class does not hide a protected target', () 
     assert.deepEqual(verdictOf(RM + ' /[e/' + 'x'.repeat(n) + ']tc'), ['block', 'destructive:rm_root_home'], String(n));
   }
 });
+
+test('a word of 200000 unclosed [ with slashes is checked in linear time and keeps the short verdict', () => {
+  const cmd = RM + ' /' + '['.repeat(200000) + '/etc';
+  const t0 = Date.now();
+  const v = verdictOf(cmd);
+  assert.ok(Date.now() - t0 < 1000, 'took ' + (Date.now() - t0) + ' ms');
+  assert.deepEqual(v, verdictOf(RM + ' /[[[/etc'));
+  assert.deepEqual(v, ['allow', 'none']);
+  const t1 = Date.now();
+  const mixed = verdictOf(RM + ' /[e/' + '['.repeat(200000) + ']tc');
+  assert.ok(Date.now() - t1 < 1000, 'took ' + (Date.now() - t1) + ' ms');
+  assert.equal(mixed[0], 'block');
+});
+
+test('closed classes holding slashes are not counted, slashes around them are', () => {
+  for (const n of [250, 5000]) {
+    const pad = 'x'.repeat(n);
+    assert.deepEqual(verdictOf(RM + ' /[[[e/' + pad + ']tc'), ['block', 'destructive:rm_root_home']);
+    assert.deepEqual(verdictOf(RM + ' /[e/' + pad + ']tc/[[['), ['allow', 'none']);
+  }
+});
