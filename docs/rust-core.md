@@ -279,6 +279,16 @@ To keep the old behaviour on purpose, set `kms.allow_config_fallback = true` (or
 
 The gateway reads at most 16 MiB per line, from its own input and from each upstream MCP server over stdio; a longer line is dropped and answered with a JSON-RPC error.
 
+## What the scrubber covers in `zn start`
+
+The gateway scrubs every JSON-RPC line it reads on its input, before it writes the line on. A provider key that is cut in two inside one line is redacted when the cut is a line break (LF, CRLF or an escaped `\n`), a tab, a no-break space, a Unicode line or paragraph separator, a zero-width character, or two quoted strings joined with `+` or a line break. This holds when the JSON line writes the character as an escape (`\n`, `\t`, `\uXXXX`) as well as when it writes it as it is.
+
+Limits:
+
+- **Each line is scrubbed on its own.** The gateway keeps nothing of a line after it has written it. A secret split across two separate lines, for example a key sent in two consecutive notifications, is not recognised, because neither half is a secret by itself. By the time the second half arrives the first one has already been written on, so it could not be taken back; keeping the end of the previous line would only join unrelated messages. The gateway does not do it. A tool that streams a secret in pieces needs to send it in one message.
+- A plain space, a lone quote, or two quotes with only a space between them, between two pieces of a key, is ordinary text and is not read as a cut: such a key is not redacted.
+- A line is read as a whole only up to the line limit (see above).
+
 ## Logging
 
 The gateway logs to stderr at the level `RUST_LOG` names (`info` when unset). The `debug` and `trace` levels can print message bodies, tool arguments and endpoint addresses, so do not use them with real data. When the global level is `debug` or `trace`, the WebSocket and HTTP crates (`tungstenite`, `tokio_tungstenite`, `hyper`, `h2`) are capped at `info`. With `info`, `warn`, `error` or `off` they follow the global level, so the cap never makes them louder than you asked. A crate that `RUST_LOG` names itself, for example `RUST_LOG=debug,hyper=trace`, keeps the level you give it.

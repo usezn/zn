@@ -130,7 +130,7 @@ const MAX_VIEW_BYTES: usize = 1 << 20;
 const BREAK_SRC: &str = concat!(
     r#""[ \t]*(?:\+[ \t]*(?:\r?\n[ \t]*)?|\r?\n[ \t]*(?:\+[ \t]*)?)""#,
     r#"|'[ \t]*(?:\+[ \t]*(?:\r?\n[ \t]*)?|\r?\n[ \t]*(?:\+[ \t]*)?)'"#,
-    r"|\r?\n|\\r\\n|\\n|[\t\x{A0}\x{2028}\x{2029}]",
+    r"|\r?\n|\\r\\n|\\n|\\t|[\t\x{A0}\x{2028}\x{2029}]",
 );
 
 fn break_re() -> &'static Regex {
