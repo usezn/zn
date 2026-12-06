@@ -28,7 +28,7 @@ The same setting turns the cloud check off when you are already connected with `
 
 - `zn-gate stats` does not upload the shared daily counts, even when sharing is on (it prints one line saying so, and keeps the days pending).
 - `zn-gate connect` refuses to run. `zn-gate disconnect` only runs with `--no-revoke` (it removes the local key and makes no request); plain `disconnect` and `--revoke` refuse, because they could revoke the key on usezn.com.
-- `zn-gate team join`, `sync`, `leave` and `status-report` refuse to run and exit with a non-zero code, and the background team upload and policy download send nothing.
+- `zn-gate team join`, `sync`, `leave` and `status-report` refuse to run and exit with a non-zero code, and the background team upload and policy download send nothing. The switch is read by each process from its own environment, and an unlocked vault keeps the setting it started with. If you set `ZN_LOCAL_ONLY` while the vault is already unlocked, lock it and unlock it again with the switch set; until then its background team sync can still run.
 
 One network call is not blocked: `zn-gate scan --package <name>` reads the package from the public npm registry (not from zn cloud) because you run that command yourself. Do not run it if you need a machine with no network at all.
 
