@@ -293,8 +293,9 @@ function programName(text) {
    character (the word a; written a\;), so that character is added back. */
 function rawWord(rest, w) {
   const raw = rest.slice(w.start, w.end);
-  const m = /\\+$/.exec(raw);
-  return m && m[0].length % 2 === 1 && w.end < rest.length ? raw + rest[w.end] : raw;
+  let n = 0; // a run of backslashes at the end, counted from the end (a regular expression here is quadratic)
+  while (n < raw.length && raw[raw.length - 1 - n] === '\\') n++;
+  return n % 2 === 1 && w.end < rest.length ? raw + rest[w.end] : raw;
 }
 
 /* Inside `...` or ${...} a > is not split off (state tracks both across the words of one simple command).
