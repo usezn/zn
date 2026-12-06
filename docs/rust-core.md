@@ -264,8 +264,9 @@ The server (`zn start`) needs two things inside a container. It listens on `127.
 
 ```bash
 echo '{"server":{"bind_address":"0.0.0.0"}}' > zn.json
-docker run --rm -i -p 127.0.0.1:9090:9090 -e ZN_API_KEY=<your-key> -v "$PWD/zn.json:/data/zn.json:ro" zn start
-curl -H "X-API-Key: <your-key>" http://127.0.0.1:9090/api/v1/health
+export ZN_API_KEY='paste-your-key-here'
+docker run --rm -i -p 127.0.0.1:9090:9090 -e ZN_API_KEY -v "$PWD/zn.json:/data/zn.json:ro" zn start
+curl -H "X-API-Key: $ZN_API_KEY" http://127.0.0.1:9090/api/v1/health
 ```
 
 `0.0.0.0` is the address inside the container. `-p 127.0.0.1:9090:9090` publishes the port on this machine's loopback only; leave out `127.0.0.1:` and every machine that can reach the host can reach the gateway.

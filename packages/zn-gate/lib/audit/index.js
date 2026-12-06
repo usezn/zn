@@ -23,6 +23,7 @@ const { BY_ID, RANK } = require('./rules');
 const mcpSecrets = require('../mcp-secrets');
 const { pruneInfo } = require('../prune');
 const { BMP_CLASS } = require('../invisible');
+const { monotonicNow } = require('../monotonic');
 
 const AGENTS = ['claude', 'codex', 'cursor', 'opencode', 'amazonq', 'copilot', 'gemini'];
 const MAX_FILE_BYTES = 1024 * 1024;
@@ -1368,7 +1369,7 @@ function walk(root, deadline, maxEntries, noPrune) {
     for (const d of list) {
       if (truncated) return;
       if (++entries > maxEntries) { truncated = { reason: 'entries', at: rel || '.' }; return; }
-      if ((entries & 1023) === 0 && Date.now() > deadline) { truncated = { reason: 'time', at: rel || '.' }; return; }
+      if ((entries & 1023) === 0 && monotonicNow() > deadline) { truncated = { reason: 'time', at: rel || '.' }; return; }
       const r = rel ? rel + '/' + d.name : d.name;
       const abs = path.join(dir, d.name);
       const agentHere = inAgent || isAgentDirName(d.name);
@@ -1597,7 +1598,7 @@ function globFiles(root, glob, budget) {
     try { list = fs.readdirSync(path.join(root, ...rel.split('/').filter(Boolean)), { withFileTypes: true }); } catch (_) { return; }
     for (const d of list) {
       if (found.length >= MAX_IMPORTED) return;
-      if (--budget.entries < 0 || Date.now() > budget.deadline) { budget.cut = true; return; }
+      if (--budget.entries < 0 || monotonicNow() > budget.deadline) { budget.cut = true; return; }
       const r = rel + d.name;
       if (d.isDirectory()) {
         if (d.name === '.git' || SKIP_DIRS.has(d.name) || depth >= 16) continue;
@@ -2018,7 +2019,7 @@ function audit(opts) {
   const root = path.resolve(o.root || '.');
   const selected = normalizeAgents(o.agents);
   const env = o.env || process.env;
-  const deadline = Date.now() + (o.timeBudgetMs || TIME_BUDGET_MS);
+  const deadline = monotonicNow() + (o.timeBudgetMs || TIME_BUDGET_MS);
   const out = [];
   const maxEntries = o.maxEntries || MAX_ENTRIES;
   const { files, extDirs, unchecked, truncated, entries, skippedDirs } = walk(root, deadline, maxEntries, o.noPrune);
@@ -2038,7 +2039,7 @@ function audit(opts) {
   for (const rec of files) {
     rec.root = root;
     if (rec.kind !== 'workflow' && !wanted(rec.readers, rec.agent)) continue;
-    if (Date.now() > deadline) { timedOut = true; break; }
+    if (monotonicNow() > deadline) { timedOut = true; break; }
     if (auditFile(rec, out)) { scanned++; countFor(rec); }
   }
   if (o.includeHome) {

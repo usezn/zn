@@ -57,6 +57,15 @@ export NODE_EXTRA_CA_CERTS=/path/to/company-ca.pem
 zn-gate analyze "Summarize the quarterly report."
 ```
 
+In Windows PowerShell, set the same variables like this:
+
+```powershell
+$env:ZN_CLOUD = "1"
+$env:ZN_API_KEY = "paste-your-analysis-only-key-here"
+$env:NODE_EXTRA_CA_CERTS = "C:\path\to\company-ca.pem"
+zn-gate analyze "Summarize the quarterly report."
+```
+
 This was run with a placeholder key and the reserved host `example.invalid`: no refusal came back, and the request failed only because that host does not exist. Ask your administrator for the real path of the company certificate file.
 
 This route is for `zn-gate analyze` and the `analyze_prompt` tool, as described on the [connect page](../connect.md). While one of those variables is set, a key kept in your keychain by `connect` is not sent.
