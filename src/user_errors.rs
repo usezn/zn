@@ -118,6 +118,11 @@ pub fn audit_db_problem(db_path: &str, raw: &str, probe: Option<ErrorKind>) -> S
             "zn cannot write to its audit database {shown}: the file is read-only. Make the file writable, or choose another file with --db-path (or \"audit.db_path\" in zn.json)."
         );
     }
+    if raw.contains("database is locked") || raw.contains("database table is locked") {
+        return format!(
+            "zn cannot start: its audit database {shown} is locked by another process. Another zn start or zn process is most likely using this file. Stop that process, or use a different file with --db-path (or \"audit.db_path\" in zn.json)."
+        );
+    }
     match probe {
         Some(ErrorKind::PermissionDenied) | Some(ErrorKind::ReadOnlyFilesystem) => format!(
             "zn cannot open its audit database {shown}: permission denied. Neither the folder {parent} nor the file can be written by this user. Make them writable, or choose another place with --db-path (or \"audit.db_path\" in zn.json)."
@@ -321,6 +326,13 @@ mod tests {
             Some(ErrorKind::NotFound),
         );
         assert!(missing.contains("does not exist"));
+        let locked = audit_db_problem("/d/zn.db", "database is locked", None);
+        assert!(locked.contains("/d/zn.db"), "{locked}");
+        assert!(locked.contains("locked by another process"), "{locked}");
+        assert!(locked.contains("zn start"), "{locked}");
+        assert!(locked.contains("Stop that process"), "{locked}");
+        assert!(locked.contains("--db-path"), "{locked}");
+        assert!(!locked.to_lowercase().contains("key"), "{locked}");
     }
 
     #[test]

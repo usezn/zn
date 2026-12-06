@@ -873,6 +873,8 @@ where
     let mut delivered = true;
 
     // A line is read with a size limit: one without a newline cannot make the gateway buffer forever.
+    // The limit is `server.stdin_max_line_bytes` (16 MiB by default).
+    let max_line = state.config.server.stdin_line_limit();
     loop {
         // A stop signal while waiting for a line drops the partial line: nothing of it was forwarded.
         let read = tokio::select! {
@@ -883,7 +885,7 @@ where
             }
             read = zn::bounded_line::read_line_bounded(
                 reader,
-                zn::bounded_line::MAX_STDIN_LINE_BYTES,
+                max_line,
             ) => read?,
         };
         let mut request_line: Option<String> = None;
@@ -891,7 +893,7 @@ where
             zn::bounded_line::BoundedLine::Eof => break,
             zn::bounded_line::BoundedLine::TooLong(head) => Some(zn::bounded_line::oversize_reply(
                 &head,
-                zn::bounded_line::MAX_STDIN_LINE_BYTES,
+                max_line,
             )),
             zn::bounded_line::BoundedLine::Line(line) => {
                 request_line = Some(line.clone());
