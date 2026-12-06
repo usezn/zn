@@ -286,8 +286,9 @@ prove it can read `~/.zn/run/session.key`.
   A separate operating-system identity for the broker, which would let the
   daemon tell zn-gate's own processes from the rest of your session, is not part
   of this release.
-- **Windows permissions are explicit.** The folders, the session key and the
-  pipe get an owner-only access list that the daemon reads back; see
+- **Windows permissions are explicit.** The folders and the session key get an
+  access list that zn sets with one entry, your account, and reads back. A list that is already there stays if it allows only your account, SYSTEM and administrators. The
+  pipe grants access to your account and to SYSTEM; see
   "Windows permissions are explicit" under "Design decisions and known limits".
 - **A vault started by an older zn-gate does not enforce any of this.**
   `zn unlock` restarts it, and `zn vault status` says when it is outdated. A
@@ -673,12 +674,14 @@ Three features are off by default. Each one helps in a narrow case and has limit
   tracks. Restoring a value in a tracked file that already contains it is not
   supported: the token stays.
 - **Windows permissions are explicit.** The vault folders (`~/.zn` or
-  `ZN_HOME`, `vault\`, `run\`) get a protected access list with one allow entry
-  for your account and nothing inherited, and `session.key` the same. Node
+  `ZN_HOME`, `vault\`, `run\`) get a protected access list, set with one allow entry
+  for your account and nothing inherited, and `session.key` the same. A list
+  that is already there is kept if it allows only your account, SYSTEM and the
+  Administrators group. Node
   cannot give a named pipe a security descriptor when it creates one, so right
   after the daemon starts listening it sets one for the pipe (your account and
-  SYSTEM only). Each list is read back and checked (owner, no entry for anyone
-  else); if any of them cannot be set or verified, for example on a folder you
+  SYSTEM only). Each list is read back and checked (owner, no allow entry for
+  anyone except those three); if any of them cannot be set or verified, for example on a folder you
   cannot change permissions on or one that another account created, the vault
   does not start and says why. Administrators can still take ownership of a
   file, as on any Windows system. On top of that, every connection
