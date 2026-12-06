@@ -108,16 +108,13 @@ impl Embedder {
             }
         }
 
-        // The tokenizer truncates to its window after it has read the whole text, so a long text is
-        // cut to the start that holds the window first (see `model_head`).
+        // The tokenizer truncates to its window after it has read the whole text, so only the start
+        // of a long text that holds the window is tokenized (see `encode_head`).
         let window = self
             .tokenizer
             .get_truncation()
             .map_or(512, |t| t.max_length);
-        let tokens = self
-            .tokenizer
-            .encode(super::backend::model_head(text, window), true)
-            .map_err(E::msg)?;
+        let tokens = super::backend::encode_head(&self.tokenizer, text, window)?;
         let token_ids = Tensor::new(tokens.get_ids(), &self.device)?.unsqueeze(0)?;
         let token_type_ids = Tensor::new(tokens.get_type_ids(), &self.device)?.unsqueeze(0)?;
         let embeddings = self

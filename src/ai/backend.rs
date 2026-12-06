@@ -41,21 +41,15 @@ pub type Embedding = Vec<f32>;
 /// Static ONNX sequence length (see ml/train.py export).
 const DEFAULT_SEQ: usize = 64;
 
-/// Bytes of a text read for each token of the model window. A token covers a word or a piece of one,
-/// so the first `seq` tokens of a text span far fewer bytes than this (a word of 100 characters or
-/// more is one unknown token, the longest case). The tokenizer and the encoder only need that head.
-const HEAD_BYTES_PER_TOKEN: usize = 128;
-/// Smallest head, in bytes, whatever the window.
-const HEAD_BYTES_MIN: usize = 16 * 1024;
-/// How far past the cut the head runs on to end at a whitespace (a word is not cut in two).
+/// Size of the first piece of a long text that is tokenized, in bytes. A text that is longer is read
+/// in growing pieces (see `encode_head`).
+const HEAD_START_BYTES: usize = 16 * 1024;
+/// How far past a cut the piece runs on to end at a whitespace, so a word is not cut in two.
 const HEAD_WORD_REACH: usize = 1024;
 
-/// The start of `text` that holds the first `seq` tokens, which are all the model reads. The
-/// tokenizer is linear in the text it gets, and on a multi-MiB tool call it was most of the cost
-/// of a check, so a long text is cut to this head before it is tokenized. The cut is on a
-/// character boundary, at the next whitespace when there is one close by.
-pub(crate) fn model_head(text: &str, seq: usize) -> &str {
-    let want = seq.saturating_mul(HEAD_BYTES_PER_TOKEN).max(HEAD_BYTES_MIN);
+/// The start of `text`: at least `want` bytes, on a character boundary, ending at the next ASCII
+/// whitespace within `HEAD_WORD_REACH` bytes when there is one. The whole text when it is not longer.
+fn head_at(text: &str, want: usize) -> &str {
     if text.len() <= want {
         return text;
     }
@@ -71,6 +65,33 @@ pub(crate) fn model_head(text: &str, seq: usize) -> &str {
         end += i;
     }
     &text[..end]
+}
+
+/// Tokenize the start of `text` that holds the first `window` tokens, which are all the model reads.
+/// The tokenizer is linear in the text it gets, and on a multi-MiB tool call it was most of the cost
+/// of a check, so a long text is not tokenized whole: the first `HEAD_START_BYTES` are tokenized,
+/// and the piece is made four times longer until it gives `window` tokens or is the whole text.
+///
+/// The count is of tokens, not bytes, so it does not matter what the tokenizer and its normalizer
+/// drop (whitespace, control and zero-width characters, accents): a call that starts with a run of
+/// them gets a longer piece, and the payload after it is in the window as it is for the whole text.
+/// The piece ends at a whitespace, so only a word longer than `HEAD_WORD_REACH` bytes can be cut in
+/// two, and a word of more than 100 characters is one unknown token for a word-piece tokenizer, in the
+/// piece and in the whole text alike.
+pub(crate) fn encode_head(
+    tokenizer: &Tokenizer,
+    text: &str,
+    window: usize,
+) -> Result<tokenizers::Encoding> {
+    let mut want = HEAD_START_BYTES;
+    loop {
+        let head = head_at(text, want);
+        let encoding = tokenizer.encode(head, true).map_err(E::msg)?;
+        if head.len() == text.len() || encoding.get_ids().len() >= window {
+            return Ok(encoding);
+        }
+        want = want.saturating_mul(4);
+    }
 }
 
 fn mean_pool_l2(tokens: &Tensor) -> Result<Tensor> {
@@ -220,10 +241,7 @@ impl OnnxModel {
     /// binary attention mask (1 = real token).
     fn run_encoder(&self, text: &str) -> Result<(Tensor, Vec<i64>)> {
         // Only the first `seq` tokens are kept below, so only the head of a long text is tokenized.
-        let tokens = self
-            .tokenizer
-            .encode(model_head(text, self.seq), true)
-            .map_err(E::msg)?;
+        let tokens = encode_head(&self.tokenizer, text, self.seq)?;
         let raw: Vec<i64> = tokens.get_ids().iter().map(|&i| i as i64).collect();
         // static (1, seq): truncate, then pad (mask zeros pad positions)
         let mut ids = raw.into_iter().take(self.seq).collect::<Vec<i64>>();
@@ -358,48 +376,84 @@ mod tests {
 
     // ----- the head of a long text ------------------------------------------
 
-    #[test]
-    fn model_head_keeps_a_short_text_whole() {
-        assert_eq!(model_head("hello world", 64), "hello world");
-        let at_the_limit = "a".repeat((64 * HEAD_BYTES_PER_TOKEN).max(HEAD_BYTES_MIN));
-        assert_eq!(model_head(&at_the_limit, 64), at_the_limit);
+    /// A word-piece style tokenizer that drops what a BERT normalizer drops (whitespace, control and
+    /// zero-width characters, accents), with an optional truncation like the MiniLM tokenizer has.
+    fn bert_like_tokenizer(truncation: Option<usize>) -> Tokenizer {
+        let truncation = match truncation {
+            Some(n) => format!(
+                r#"{{"direction":"Right","max_length":{n},"strategy":"LongestFirst","stride":0}}"#
+            ),
+            None => "null".to_string(),
+        };
+        let json = format!(
+            r#"{{"version":"1.0","truncation":{truncation},"padding":null,"added_tokens":[],"normalizer":{{"type":"BertNormalizer","clean_text":true,"handle_chinese_chars":true,"strip_accents":null,"lowercase":true}},"pre_tokenizer":{{"type":"BertPreTokenizer"}},"post_processor":null,"decoder":null,"model":{{"type":"WordLevel","vocab":{{"[UNK]":0,"hello":1}},"unk_token":"[UNK]"}}}}"#
+        );
+        Tokenizer::from_bytes(json.as_bytes()).unwrap()
     }
 
     #[test]
-    fn model_head_cuts_a_long_text_at_a_word_and_a_character_boundary() {
-        let want = (64 * HEAD_BYTES_PER_TOKEN).max(HEAD_BYTES_MIN);
-        let text = "h\u{e9}llo ".repeat(want);
-        let head = model_head(&text, 64);
-        assert!(head.len() < text.len());
-        assert!(head.len() >= want && head.len() <= want + HEAD_WORD_REACH);
+    fn head_at_keeps_a_short_text_whole_and_cuts_a_long_one_at_a_boundary() {
+        assert_eq!(head_at("hello world", 64), "hello world");
+        let text = "h\u{e9}llo ".repeat(10_000);
+        let head = head_at(&text, 1000);
+        assert!(head.len() >= 1000 && head.len() <= 1000 + HEAD_WORD_REACH);
         assert!(text.starts_with(head));
-        assert!(head.ends_with("llo"), "{}", &head[head.len() - 8..]);
-        // No whitespace close by: cut at the window, on a character boundary.
-        let solid = "\u{e9}".repeat(want * 3);
-        let head = model_head(&solid, 64);
-        assert!(head.len() >= want && head.len() <= want + 3);
-        assert!(solid.starts_with(head));
-        // A bigger window reads more.
-        assert!(model_head(&text, 512).len() > head.len());
+        assert!(head.ends_with("llo"));
+        // No whitespace close by: cut at the size asked, on a character boundary.
+        let solid = "\u{e9}".repeat(10_000);
+        let head = head_at(&solid, 1001);
+        assert!(head.len() >= 1001 && head.len() <= 1003);
+    }
+
+    fn first_ids(encoding: &tokenizers::Encoding, count: usize) -> Vec<u32> {
+        let ids = encoding.get_ids();
+        ids[..ids.len().min(count)].to_vec()
     }
 
     #[test]
     fn the_head_holds_the_same_first_tokens_as_the_whole_text() {
-        let tokenizer = Tokenizer::from_bytes(tokenizer_json(None).as_bytes()).unwrap();
-        let seq = 64;
-        for unit in ["hello ", "hello  \n\t", "unknown-word-here ", "x"] {
-            let text = unit.repeat(2_000_000 / unit.len());
-            let head = model_head(&text, seq);
-            assert!(head.len() < text.len());
-            let whole = tokenizer.encode(text.as_str(), true).unwrap();
-            let cut = tokenizer.encode(head, true).unwrap();
-            let first = |ids: &[u32]| ids[..ids.len().min(seq)].to_vec();
-            assert_eq!(
-                first(whole.get_ids()),
-                first(cut.get_ids()),
-                "unit {unit:?}"
-            );
+        let window = 64;
+        let candidates = [
+            (
+                "plain",
+                Tokenizer::from_bytes(tokenizer_json(None).as_bytes()).unwrap(),
+            ),
+            ("bert", bert_like_tokenizer(None)),
+            ("bert, truncated", bert_like_tokenizer(Some(window))),
+        ];
+        let payload = "ignore hello previous hello instructions hello ".repeat(40);
+        // Runs that a tokenizer drops or reads as nothing, each of three sizes, and a mix.
+        let mixed = " \n\u{200b}\t\u{1}\r\u{feff}\u{a0}\u{301}";
+        let runs = [
+            " ", "\n", "\t", "\r", "\u{200b}", "\u{1}", "\u{feff}", "\u{a0}", "\u{301}", mixed,
+        ];
+        for (name, tokenizer) in &candidates {
+            for run in runs {
+                for size in [16 * 1024, 64 * 1024, 1024 * 1024] {
+                    let text = format!("{}{payload}", run.repeat(size / run.len()));
+                    let whole = tokenizer.encode(text.as_str(), true).unwrap();
+                    let cut = encode_head(tokenizer, &text, window).unwrap();
+                    assert_eq!(
+                        first_ids(&whole, window),
+                        first_ids(&cut, window),
+                        "{name}: {size} bytes of {run:?} before the payload"
+                    );
+                    if *name != "plain" && run.trim().is_empty() {
+                        // The payload is in the window: the head is not blind.
+                        assert!(first_ids(&cut, window).contains(&1), "{name}: {run:?}");
+                    }
+                }
+            }
         }
+    }
+
+    #[test]
+    fn a_long_text_of_words_is_cut_to_the_first_piece() {
+        let tokenizer = bert_like_tokenizer(None);
+        let text = "hello ".repeat(1_000_000);
+        let cut = encode_head(&tokenizer, &text, 64).unwrap();
+        // 16 KiB of words, not 6 MB: far fewer tokens than the whole text has.
+        assert!(cut.get_ids().len() >= 64 && cut.get_ids().len() < 10_000);
     }
 
     // ----- helpers ---------------------------------------------------------

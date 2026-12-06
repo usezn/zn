@@ -220,6 +220,10 @@ fn default_ws_max_messages_per_second() -> u32 {
 /// Default for `server.stdin_max_line_bytes`: 16 MiB. A frame may carry a base64 image, and the
 /// documented behaviour of `zn start` is a limit of 16 MiB, so the default is kept.
 pub const DEFAULT_STDIN_MAX_LINE_BYTES: usize = 16 * 1024 * 1024;
+/// The largest value of `server.stdin_max_line_bytes`: the fixed limit the gateway had before the
+/// setting existed. The memory and the time a line can cost grow with its size, so the limit can be
+/// lowered but not raised.
+pub const MAX_STDIN_MAX_LINE_BYTES: usize = 16 * 1024 * 1024;
 fn default_stdin_max_line_bytes() -> usize {
     DEFAULT_STDIN_MAX_LINE_BYTES
 }
@@ -1175,6 +1179,14 @@ impl ZnConfig {
             }
         }
 
+        if self.server.stdin_max_line_bytes > MAX_STDIN_MAX_LINE_BYTES {
+            return Err(anyhow!(
+                "server.stdin_max_line_bytes (ZN_STDIN_MAX_LINE_BYTES) must be between 0 and {} (16 MiB), but it is {}. The limit can be lowered, not raised.",
+                MAX_STDIN_MAX_LINE_BYTES,
+                self.server.stdin_max_line_bytes
+            ));
+        }
+
         if self.security.rate_limit_per_minute < 1 {
             return Err(anyhow!(
                 "security.rate_limit_per_minute must be at least 1 (allowed range: 1 to {}), but it is {}.",
@@ -2063,6 +2075,25 @@ mod stdin_line_limit_tests {
         assert_eq!(server.stdin_line_limit(), 16 * 1024 * 1024);
         server.stdin_max_line_bytes = 4 * 1024 * 1024;
         assert_eq!(server.stdin_line_limit(), 4 * 1024 * 1024);
+    }
+
+    #[test]
+    fn a_limit_above_16_mib_is_refused_with_the_maximum_in_the_message() {
+        let mut config = ZnConfig::default();
+        config.server.stdin_max_line_bytes = MAX_STDIN_MAX_LINE_BYTES;
+        assert!(config.validate().is_ok());
+        config.server.stdin_max_line_bytes = 4 * 1024 * 1024;
+        assert!(config.validate().is_ok());
+        config.server.stdin_max_line_bytes = 0;
+        assert!(config.validate().is_ok());
+        config.server.stdin_max_line_bytes = MAX_STDIN_MAX_LINE_BYTES + 1;
+        let message = config.validate().unwrap_err().to_string();
+        assert!(
+            message.contains("16777216") && message.contains("ZN_STDIN_MAX_LINE_BYTES"),
+            "{message}"
+        );
+        config.server.stdin_max_line_bytes = usize::MAX;
+        assert!(config.validate().is_err());
     }
 
     #[test]
