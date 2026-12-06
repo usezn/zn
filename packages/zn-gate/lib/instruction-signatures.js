@@ -31,7 +31,8 @@ const { spawnSync } = require('child_process');
 const BUNDLE_SUFFIXES = ['.sigstore.json', '.bundle'];
 const SIG_SUFFIX = '.sig';
 const MAX_FILE = 1024 * 1024;
-const VERIFY_TIMEOUT_MS = 15000;
+const VERIFY_TIMEOUT_MS = 5000; // one verification
+const TOTAL_BUDGET_MS = 12000; // all verifications of one run: a hook must finish well inside the agent's own limit
 const MAX_FILES = 64;
 
 /** { on, key, identity, issuer, offline, badConfig } from the "hooks" object of the config file. */
@@ -88,6 +89,8 @@ function signatureFilesOf(file) {
 function statusOf(file, settings, deps = {}) {
   const { bundle, sig } = signatureFilesOf(file);
   if (!bundle && !sig) return 'unsigned';
+  // The path reaches cosign as an argument: only an absolute path (and after `--`) can never be read as a flag.
+  if (!path.isAbsolute(file)) return 'unreadable';
   try {
     const st = fs.statSync(file);
     if (!st.isFile() || st.size > MAX_FILE) return 'unreadable';
@@ -107,16 +110,22 @@ function statusOf(file, settings, deps = {}) {
   if (keyed) args.push('--key', settings.key);
   else args.push('--certificate-identity', settings.identity, '--certificate-oidc-issuer', settings.issuer);
   if (settings.offline) args.push('--insecure-ignore-tlog=true');
-  args.push(file);
+  args.push('--', file);
   const tool = deps.tool !== undefined ? deps.tool : findCosign(deps.pathEnv);
   if (!tool) return 'no_tool';
   let r;
   try {
-    r = spawnSync(tool, args, { timeout: VERIFY_TIMEOUT_MS, windowsHide: true, stdio: ['ignore', 'ignore', 'ignore'], shell: false });
+    r = spawnSync(tool, args, { timeout: timeoutFor(deps), windowsHide: true, stdio: ['ignore', 'ignore', 'ignore'], shell: false });
   } catch (_) {
     return 'failed';
   }
   return r && !r.error && r.status === 0 ? 'verified' : 'failed';
+}
+
+function timeoutFor(deps) {
+  if (typeof deps.deadline !== 'number') return VERIFY_TIMEOUT_MS;
+  const now = typeof deps.now === 'function' ? deps.now() : Date.now();
+  return Math.max(1, Math.min(VERIFY_TIMEOUT_MS, Math.floor(deps.deadline - now)));
 }
 
 function digest(text) {
@@ -136,7 +145,7 @@ function contentKey(file) {
 function shownName(file) {
   const dir = path.basename(path.dirname(file));
   const name = dir === 'memory' || dir === '.claude' || dir === '.github' ? dir + '/' + path.basename(file) : path.basename(file);
-  return name.replace(/[\u0000-\u001f\u007f-\u009f]/g, '?').slice(0, 80);
+  return name.replace(/[^A-Za-z0-9._\/-]/g, '?').slice(0, 80);
 }
 
 const REASONS = {
@@ -158,12 +167,16 @@ function check(files, settings, seen, deps = {}) {
   if (settings.badConfig) {
     warnings.push('zn: the signed instruction files setting in ~/.zn/config.json is not valid (an unknown value, or a key, identity or issuer that is not text), so signatures may not be verified.');
   }
+  const clock = typeof deps.now === 'function' ? deps.now : Date.now;
+  const deadline = clock() + (typeof deps.budgetMs === 'number' ? deps.budgetMs : TOTAL_BUDGET_MS);
+  let skipped = 0;
   for (const file of files.slice(0, MAX_FILES)) {
     const content = contentKey(file);
     if (content === null) continue;
+    if (clock() >= deadline) { skipped += 1; continue; } // out of time: not verified, and the baseline stays as it was
     const pk = digest(path.resolve(file));
     const name = shownName(file);
-    const status = statusOf(file, settings, deps);
+    const status = statusOf(file, settings, { ...deps, deadline, now: clock });
     if (status === 'verified') {
       // fine
     } else if (status === 'unsigned') {
@@ -176,6 +189,9 @@ function check(files, settings, seen, deps = {}) {
     }
     next = next.filter((e) => !e.startsWith(pk + ':'));
     next.push(pk + ':' + content);
+  }
+  if (skipped) {
+    warnings.push('zn: ' + skipped + (skipped === 1 ? ' instruction file was' : ' instruction files were') + ' not verified: the check ran out of time.');
   }
   return { warnings, seen: next.slice(-500) };
 }
@@ -194,7 +210,10 @@ function filesFor(cwd, home, names) {
     if (home) {
       const memory = path.join(home, '.claude', 'projects', cwd.replace(/[^A-Za-z0-9]/g, '-'), 'memory');
       try {
-        for (const e of fs.readdirSync(memory).sort()) add(path.join(memory, e));
+        // Only plain Markdown names with a safe character set: a name another program can create is text the model would read.
+        for (const e of fs.readdirSync(memory).sort()) {
+          if (/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\.md$/.test(e)) add(path.join(memory, e));
+        }
       } catch (_) { /* no memory folder */ }
     }
   }

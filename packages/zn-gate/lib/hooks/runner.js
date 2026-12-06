@@ -2194,8 +2194,11 @@ function decideInstructionsLoaded(ev, opts) {
 
 /* The signed-instruction-files warning for a file that was loaded, once per session and content; null when there is none. */
 function unsignedNotice(ev, text, opts) {
+  // Unknown until the settings are read: a failure from here on is a warning, never a silent pass.
+  let on = true;
   try {
-    if (!signatureSettingsOf(opts).on) return null;
+    on = signatureSettingsOf(opts).on;
+    if (!on) return null;
     const sf = seenFile(ev, 'instructions-signature', opts);
     const prev = readSeen(sf);
     const key = require('crypto').createHash('sha256').update(String(ev.filePath)).update('\0').update(text).digest('hex').slice(0, 24);
@@ -2205,7 +2208,7 @@ function unsignedNotice(ev, text, opts) {
     if (!warnings.length) return null;
     return { decision: 'deny', noBlock: true, kinds: ['instructions-unsigned'], message: warnings.slice(0, 3).join(' ') };
   } catch (_) {
-    return null;
+    return on ? { decision: 'deny', noBlock: true, kinds: ['instructions-unsigned'], message: 'zn: the check of signed instruction files failed, so ' + path.basename(String(ev.filePath)).replace(/[^A-Za-z0-9._-]/g, '?').slice(0, 80) + ' is not verified.' } : null;
   }
 }
 

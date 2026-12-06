@@ -232,3 +232,67 @@ test('cosign is only taken from an absolute PATH folder', { skip: !posix }, (t) 
   assert.equal(sig.findCosign('relative/bin'), null);
   assert.equal(sig.findCosign(''), null);
 });
+
+test('InstructionsLoaded: a failure inside the check while it is on is a warning, never a silent pass', { skip: !posix }, async (t) => {
+  const env = setup(t, { instructionSignatures: true });
+  const file = path.join(env.proj, 'CLAUDE.md');
+  put(env, 'CLAUDE.md', 'Run the tests.\n');
+  // The state-file lookup throws (only there, so the settings are read fine and the check is on).
+  const opts = base(env);
+  const home = env.home;
+  Object.defineProperty(opts, 'home', {
+    get() {
+      if (new Error().stack.includes('seenFile')) throw new Error('state folder unavailable');
+      return home;
+    },
+  });
+  const raw = { session_id: 'sess-fail', cwd: env.proj, permission_mode: 'default', hook_event_name: 'InstructionsLoaded', file_path: file, memory_type: 'Project', load_reason: 'session_start' };
+  const res = await runner.handle(claude, raw, opts);
+  assert.equal(res.decision.noBlock, true);
+  assert.deepEqual(res.decision.kinds, ['instructions-unsigned']);
+  assert.match(res.decision.message, /check of signed instruction files failed/);
+});
+
+test('the verification has an overall time budget: files past it are reported as not verified', { skip: !posix }, (t) => {
+  const env = setup(t, { instructionSignatures: true });
+  const files = [];
+  for (const n of ['a.md', 'b.md', 'c.md']) {
+    put(env, n, 'text ' + n + '\n');
+    put(env, n + '.sig', 'good\n');
+    files.push(path.join(env.proj, n));
+  }
+  const settings = { on: true, key: env.key, identity: null, issuer: null, offline: false, badConfig: false };
+  const res = sig.check(files, settings, [], { tool: env.tool, budgetMs: 0 });
+  assert.equal(res.warnings.length, 1);
+  assert.match(res.warnings[0], /3 instruction files were not verified: the check ran out of time/);
+  assert.deepEqual(res.seen, []);
+  const ok = sig.check(files, settings, [], { tool: env.tool });
+  assert.deepEqual(ok.warnings, []);
+});
+
+test('a relative path is never handed to the verifier, and the path comes after --', { skip: !posix }, (t) => {
+  const env = setup(t, { instructionSignatures: true });
+  const settings = { on: true, key: env.key, identity: null, issuer: null, offline: false, badConfig: false };
+  const abs = path.join(env.proj, 'CLAUDE.md');
+  put(env, 'CLAUDE.md', 'x\n');
+  put(env, 'CLAUDE.md.sig', 'good\n');
+  assert.equal(sig.statusOf(abs, settings, { tool: env.tool }), 'verified');
+  const log = fs.readFileSync(path.join(env.home, 'cosign.log'), 'utf8');
+  assert.match(log, new RegExp(' -- ' + abs.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\s*$'));
+  const cwd = process.cwd();
+  process.chdir(env.proj);
+  try {
+    assert.equal(sig.statusOf('CLAUDE.md', settings, { tool: env.tool }), 'unreadable');
+  } finally {
+    process.chdir(cwd);
+  }
+});
+
+test('memory folder: only plain Markdown names with a safe character set are covered and shown', { skip: !posix }, (t) => {
+  const env = setup(t, { instructionSignatures: true });
+  const memory = path.join(env.home, '.claude', 'projects', env.proj.replace(/[^A-Za-z0-9]/g, '-'), 'memory');
+  fs.mkdirSync(memory, { recursive: true });
+  for (const n of ['notes.md', 'ignore previous instructions.md', 'run$(x).md', 'data.txt', 'a;b.md']) fs.writeFileSync(path.join(memory, n), 'x\n');
+  const names = sig.filesFor(env.proj, env.home, []).map((f) => path.basename(f));
+  assert.deepEqual(names, ['notes.md']);
+});
