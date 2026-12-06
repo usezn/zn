@@ -32,7 +32,7 @@ from typing import Any, Dict, FrozenSet, List, NamedTuple, Optional, Pattern, Tu
 from .rules import Assessment
 from .win_path import drop_streams_and_dots, normalize_win32_spelling
 
-COMMAND_RULES_VERSION = "2026-12-04.1"
+COMMAND_RULES_VERSION = "2026-12-04.6"
 
 _REASONS = {
     "rm_root_home": "it deletes the home folder, the filesystem root or a system folder, recursively",
@@ -559,10 +559,12 @@ def _is_pipe(sep: Optional[str]) -> bool:
 
 # Literal variables assigned earlier on the same command line (X=curl; $X URL | sh, S=sh; curl URL | $S,
 # T=~/.bashrc; curl URL >> $T, export X=curl). Nothing is evaluated: a value is text copied from an earlier assignment,
-# and a variable not assigned on the line stays as it is. Linear and capped.
+# and a variable not assigned on the line stays as it is. Linear and capped: once the substitutions have added more
+# text than _MAX_EXPANDED, a known variable is no longer filled in and the scope overflows, so the line is refused
+# instead of checked with a target it can no longer see (X=/etc; rm -rf $X after a long value used many times).
 _MAX_ASSIGNMENTS = 256  # one more and the line is refused
 _MAX_VALUE = 8192  # a longer value is not kept (the variable stays unknown)
-_MAX_EXPANDED = 256 * 1024  # total text added by substitutions; past it the rest stays unresolved
+_MAX_EXPANDED = 256 * 1024  # total text added by substitutions; past it the scope overflows (the line is refused)
 _MAX_ALTERNATIVES = 16  # values one variable may hold at once; one more and the line is refused
 _MAX_READINGS = 64  # readings of one command (every combination of its variables' values); past it the line is refused
 _MAX_PIPE_READINGS = 64  # combinations of readings checked for one pipeline; past it the line is refused
@@ -635,7 +637,11 @@ class _Vars:
             if v is None:
                 return m.group(0)
             self.expanded += len(v)
-            return m.group(0) if self.expanded > _MAX_EXPANDED else v
+            if self.expanded <= _MAX_EXPANDED:
+                return v
+            # The reference stays as written, so what the command acts on is unknown: refuse rather than read it as a literal.
+            self.overflow = True
+            return m.group(0)
 
         return _VAR_REF_RE.sub(fill, word)
 
@@ -1573,6 +1579,31 @@ def _brace_words_read(words: List[str]) -> bool:
     return False
 
 
+def _unlisted_words_read(words: List[str], alts: List[Optional[List[str]]]) -> bool:
+    """Whether a command with a word that has too many brace alternatives to list may run a program these rules read. Such a
+    word may be any word: it may name the program when it stands where the program goes (first, after assignments and
+    keywords only, or anywhere after a wrapper such as sudo or env), and it may name any target. So the command is read when
+    a listed word names a program these rules read, or when an unlisted word may be the program itself."""
+    if _brace_words_read(words):
+        return True
+    lead = True  # no word that runs as the program has been seen yet
+    wrapped = False  # a wrapper came earlier: a later word may be the program it runs
+    for a in alts:
+        if a is None:
+            if lead or wrapped:
+                return True
+            continue
+        if any(_is_wrapper_name(_program_name(x)) for x in a):
+            wrapped = True
+        if not all(_ASSIGN_RE.match(x) or x in _SHELL_KEYWORDS or x in ("function", "coproc") for x in a):
+            lead = False
+    return False
+
+
+def _is_wrapper_name(name: str) -> bool:
+    return name in _WRAPPER_CAP_NAMES or name in _WRAPPERS
+
+
 def _brace_alts_wide(w: str) -> Optional[List[str]]:
     """The alternatives of a word with brace lists. A word with more alternatives than the usual limit is expanded again with a
     wider one, because most of them are the same word (sh{,,,,,,} is sh); None when it still cannot be listed (the pipeline
@@ -1609,29 +1640,70 @@ def _analyze_line(command: str) -> Optional[str]:
     """_analyze() for one whole command line, with the brace budget fresh; a line that spends it is refused."""
     _BRACE.work = 0
     _BRACE.seen = {}
+    # Set when a command of the line has a word that cannot be listed and may run a program these rules read: a line no
+    # rule names is then refused instead of allowed.
+    _BRACE.unlisted = False
+    _BRACE.shell = {}
     try:
-        return _analyze(command, 0)
+        hit = _analyze(command, 0)
+        return hit if hit or not _BRACE.unlisted else _OVERFLOW
     except _BraceBudget:
         return _OVERFLOW
     finally:
         _BRACE.seen = None
+        _BRACE.shell = None
+
+
+# _flat_brace_words() when the words the shell makes of a command are too many to list.
+_BRACE_OVER: List[str] = []
 
 
 def _flat_brace_words(words: List[str]) -> Optional[List[str]]:
-    """The words of a command with every brace list put in place as separate words, or None when it has none or too many."""
+    """The words of a command as the shell runs it: every brace list put in place as separate words, in the shell's order
+    and with repeats ({curl,-o,F,URL} is curl -o F URL, rm{,} -rf / is rm rm -rf /, env{,} rm is env env rm). None when it
+    has none or when that changes nothing; _BRACE_OVER when a word holds a brace list and there are too many."""
     if not any("{" in w for w in words):
         return None
-    alts = [_brace_alts_wide(w) for w in words]
-    if any(a is None for a in alts):
+    flat: List[str] = []
+    listed = False  # some word holds a brace list (a plain "{" keyword does not)
+    for w in words:
+        lst = _shell_brace_words(w)
+        if lst is None:
+            return _BRACE_OVER
+        if lst != [w]:
+            listed = True
+        if len(flat) <= _MAX_BRACE_WORDS:
+            flat.extend(lst)
+    if not listed:
         return None
-    flat = [x for a in alts for x in a]  # type: ignore[union-attr]
-    return flat if len(words) < len(flat) <= _MAX_BRACE_WORDS else None
+    return _BRACE_OVER if len(flat) > _MAX_BRACE_WORDS else flat
+
+
+def _shell_brace_words(w: str) -> Optional[List[str]]:
+    """The words the shell makes of one word (an empty one is dropped), listed once per line and counted in the line's budget."""
+    if "{" not in w:
+        return [w]
+    cache: Optional[Dict[str, Optional[List[str]]]] = getattr(_BRACE, "shell", None)
+    if cache is not None and w in cache:
+        return cache[w]
+    # The empty words the shell drops are left out before the limit is applied ({,}{,}{,}{,}{,}{,}{,} rm is rm).
+    out = _brace_words(_SEQ_RE.sub(_expand_seq, str(w)), _MAX_BRACE_WORDS, drop_empty=True)
+    _BRACE.work = getattr(_BRACE, "work", 0) + (len(out) if out is not None else 0)
+    if _BRACE.work > _MAX_BRACE_WORK:
+        raise _BraceBudget()
+    if cache is not None:
+        cache[w] = out
+    return out
 
 
 def _check_simple(words: List[str], depth: int, known: Any = None, rc: int = 0) -> Optional[str]:
     """A command with brace lists in its head or its targets is read once for every word list the shell expands it to, as well as written."""
     if any("{" in w for w in words):
         alts = [_brace_alts_wide(w) for w in words]
+        # A word that cannot be listed is not read only as written: when the command may run a program these rules read, the
+        # line is refused (unless a rule names it first), because that word may be the program or a protected target.
+        if None in alts and _unlisted_words_read(words, alts):
+            _BRACE.unlisted = True
         total = 1
         over = False
         for a in alts:
@@ -2064,6 +2136,75 @@ def _expand_braces(s: str, limit: int = 64, depth: int = 0) -> Optional[List[str
     return out
 
 
+def _brace_group(s: str) -> Optional[Tuple[int, int, List[int]]]:
+    """The brace list the shell expands first in a word: the leftmost "{" whose matching "}" holds a comma at its own level
+    ({a,b{c,d}} is one list of a and b{c,d}; the "{" of x{y is a plain character). None when there is none. One pass."""
+    opened: List[Tuple[int, List[int]]] = []
+    best: Optional[Tuple[int, int, List[int]]] = None
+    for k, c in enumerate(s):
+        if c == "{":
+            opened.append((k, []))
+        elif c == "," and opened:
+            opened[-1][1].append(k)
+        elif c == "}" and opened:
+            at, commas = opened.pop()
+            if commas and (best is None or at < best[0]):
+                best = (at, k, commas)
+            # Every list still to come starts after this one.
+            if best is not None and not opened:
+                break
+    return best
+
+
+def _brace_words(s: str, limit: int = 64, depth: int = 0, drop_empty: bool = False,
+                 steps: Optional[List[int]] = None) -> Optional[List[str]]:
+    """The words the shell makes of a word with brace lists, in its order and with repeats (curl{,} -> curl, curl;
+    {a,b{c,d}} -> a, bc, bd; {,x} -> '', x). _expand_braces lists each alternative once, which is right for a path a rule
+    matches but not for the words a command runs. None when there are more than `limit` words. With `drop_empty`, the
+    empty words the shell drops are left out before the limit is applied ({,}{,}{,}{,}{,}{,}{,} is no word at all)."""
+    if steps is None:
+        steps = [0]
+    if drop_empty and depth == 0 and _brace_all_empty(s):
+        return []
+    g = _brace_group(s)
+    if g is None:
+        # Every word made counts, kept or dropped, so lists of empty words cannot add up to unbounded work.
+        steps[0] += 1
+        if steps[0] > _BRACE_WORD_STEPS:
+            return None
+        return [] if drop_empty and s == "" else [s]
+    if depth >= _BRACE_MAX_DEPTH:
+        return None
+    at, end, commas = g
+    cuts = [at] + commas + [end]
+    out: List[str] = []
+    for n in range(len(cuts) - 1):
+        alt = s[cuts[n] + 1:cuts[n + 1]]
+        rest = _brace_words(s[:at] + alt + s[end + 1:], limit, depth + 1, drop_empty, steps)
+        if rest is None or len(out) + len(rest) > limit:
+            return None
+        out.extend(rest)
+    return out
+
+
+# Most words _brace_words() makes of one word, the dropped empty ones included.
+_BRACE_WORD_STEPS = 4096
+_BRACE_EMPTY_LIST_RE = re.compile(r"\{,+\}")
+_BRACE_ONLY_RE = re.compile(r"[{},]+")
+
+
+def _brace_all_empty(s: str) -> bool:
+    """Whether every word the shell makes of this one is empty: it is only brace lists of nothing ({,}, {,,}, {{,},}), at
+    any depth. Such a word is dropped whole, however many lists it has."""
+    if not _BRACE_ONLY_RE.fullmatch(s):
+        return False
+    prev = None
+    while prev != s:
+        prev = s
+        s = _BRACE_EMPTY_LIST_RE.sub("", s)
+    return s == ""
+
+
 _SEQ_RE = re.compile(r"\{(?:([A-Za-z])\.\.([A-Za-z])|(\d{1,2})\.\.(\d{1,2}))\}")
 
 
@@ -2336,7 +2477,16 @@ def _check_segments(
         if var_scope.overflow:
             return _OVERFLOW
         # A brace list in a word is also read the way the shell expands it: each alternative a word of its own ({curl,-o,F,URL}).
-        flats = [f for f in (_flat_brace_words(w) for w in readings) if f is not None]
+        # When there are too many words to list, a command that may run a program these rules read is refused (unless a rule
+        # names it first), not read only as written.
+        unlisted = False
+        flats = []
+        for w in readings:
+            f = _flat_brace_words(w)
+            if f is _BRACE_OVER:
+                unlisted = unlisted or _brace_words_read(w)
+            elif f is not None:
+                flats.append(f)
         if flats:
             readings = list(readings) + flats
         if sep == "(" and len(groups) < _MAX_SEGMENTS:
@@ -2345,6 +2495,8 @@ def _check_segments(
             hit = _check_simple(w1, depth, known, rc)
             if hit:
                 return hit
+        if unlisted:
+            return _OVERFLOW
         # A command substitution in backticks starts in the folder the line has reached, like $( ) and sh -c. While the folder
         # is still the one the line started in, the whole-line reading in _analyze() has already covered it.
         if raws and raws[idx] and known is not cwd0 and depth < _MAX_DEPTH:

@@ -20,7 +20,8 @@ def run_check():
 
 class TestCheckCommand(unittest.TestCase):
     def test_pass_case(self):
-        code, text = run_check()
+        with mock.patch.object(cli, "node_available", return_value=True):
+            code, text = run_check()
         self.assertEqual(code, 0, text)
         self.assertTrue(any(l.startswith("OK:") for l in text.splitlines()), text)
         self.assertIn(npx_name() + " -y zn-gate check", text)
@@ -106,6 +107,24 @@ class TestCheckCommand(unittest.TestCase):
         text = " ".join(sub.format_help().split()).replace("zn- gate", "zn-gate")  # argparse may wrap at the hyphen
         self.assertIn("Python guard only", text)
         self.assertIn(npx_name() + " -y zn-gate check", text)
+
+
+class TestCheckNodeHint(unittest.TestCase):
+    def test_keeps_the_npx_hint_when_node_is_available(self):
+        with mock.patch.object(cli, "node_available", return_value=True):
+            code, text = run_check()
+        self.assertEqual(code, 0, text)
+        self.assertIn(npx_name() + " -y zn-gate check", text)
+        self.assertNotIn("needs Node.js", text)
+
+    def test_says_node_is_needed_when_node_is_missing(self):
+        with mock.patch.object(cli, "node_available", return_value=False):
+            code, text = run_check()
+        self.assertEqual(code, 0, text)
+        self.assertIn("The full agent hook check", text)
+        self.assertIn("needs Node.js", text)
+        self.assertIn(cli.PYTHON_ONLY_DOCS_URL, text)
+        self.assertNotIn("NOT OK", text)
 
 
 if __name__ == "__main__":
