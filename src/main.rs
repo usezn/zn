@@ -791,19 +791,87 @@ async fn start_proxy(args: Args) -> Result<()> {
     let stdin = io::stdin();
     let mut stdout = io::stdout();
     let mut reader = BufReader::new(stdin);
+    let timing = ShutdownTiming::DEFAULT;
+    let end = run_stdio_loop(&mut reader, &mut stdout, &mut signals, &state, &timing).await?;
+    finish_shutdown(&mut stdout, &state, &end, &timing).await;
+    if let Some(code) = end.stop_code {
+        // `process::exit` runs no destructors: `finish_shutdown` checkpointed the audit database,
+        // flushed stdout and shut the tracer provider down, each within a time limit.
+        std::process::exit(code);
+    }
+
+    Ok(())
+}
+
+/// The time limits of the stop path. Worst case from a stop signal to `process::exit`:
+/// `grace` + `abort_wait` (the request in flight) + `grace` (delivering the reply) + `flush_cap`
+/// (only after a reply that was delivered) + `checkpoint_cap` + `trace_cap`.
+struct ShutdownTiming {
+    grace: std::time::Duration,
+    abort_wait: std::time::Duration,
+    flush_cap: std::time::Duration,
+    checkpoint_cap: std::time::Duration,
+    trace_cap: std::time::Duration,
+}
+
+impl ShutdownTiming {
+    const DEFAULT: Self = Self {
+        grace: SHUTDOWN_GRACE,
+        abort_wait: ABORT_WAIT,
+        flush_cap: FLUSH_CAP,
+        checkpoint_cap: CHECKPOINT_CAP,
+        trace_cap: TRACE_CAP,
+    };
+}
+
+/// Where the stdio loop ended.
+struct LoopEnd {
+    /// The exit code of the stop signal that ended it; `None` for end of input.
+    stop_code: Option<i32>,
+    /// False when the last reply could not be delivered before the stop (recorded as `UNCERTAIN`):
+    /// the stdout writer may still hold part of it.
+    delivered: bool,
+}
+
+/// A source of stop signals, so the loop can be driven without real signals.
+trait StopSignals {
+    async fn next_stop(&mut self) -> i32;
+}
+
+impl StopSignals for ShutdownSignals {
+    async fn next_stop(&mut self) -> i32 {
+        self.recv().await
+    }
+}
+
+/// Read JSON-RPC lines, check each one in its own task and write the replies, until end of input or
+/// a stop signal.
+async fn run_stdio_loop<R, W, S>(
+    reader: &mut R,
+    stdout: &mut W,
+    signals: &mut S,
+    state: &AppState,
+    timing: &ShutdownTiming,
+) -> Result<LoopEnd>
+where
+    R: tokio::io::AsyncBufRead + Unpin,
+    W: AsyncWrite + Unpin,
+    S: StopSignals,
+{
     let mut stop_code: Option<i32> = None;
+    let mut delivered = true;
 
     // A line is read with a size limit: one without a newline cannot make the gateway buffer forever.
     loop {
         // A stop signal while waiting for a line drops the partial line: nothing of it was forwarded.
         let read = tokio::select! {
             biased;
-            code = signals.recv() => {
+            code = signals.next_stop() => {
                 stop_code = Some(code);
                 break;
             }
             read = zn::bounded_line::read_line_bounded(
-                &mut reader,
+                reader,
                 zn::bounded_line::MAX_STDIN_LINE_BYTES,
             ) => read?,
         };
@@ -830,9 +898,9 @@ async fn start_proxy(args: Args) -> Result<()> {
                 });
                 tokio::select! {
                     joined = &mut task => joined.ok().flatten(),
-                    code = signals.recv() => {
+                    code = signals.next_stop() => {
                         stop_code = Some(code);
-                        finish_or_refuse(task, SHUTDOWN_GRACE, ABORT_WAIT, &state, &line).await
+                        finish_or_refuse(task, timing.grace, timing.abort_wait, state, &line).await
                     }
                 }
             }
@@ -841,15 +909,15 @@ async fn start_proxy(args: Args) -> Result<()> {
             // Delivery is part of the bounded shutdown path: a client that stops reading stdout
             // must not keep the gateway from stopping.
             let line = request_line.as_deref().unwrap_or("{}");
-            let mut delivery = std::pin::pin!(deliver_response(&mut stdout, &response));
+            let mut delivery = std::pin::pin!(deliver_response(&mut *stdout, &response));
             if stop_code.is_some() {
-                finish_delivery(delivery, SHUTDOWN_GRACE, &state, line).await?;
+                delivered = finish_delivery(delivery, timing.grace, state, line).await?;
             } else {
                 tokio::select! {
                     done = &mut delivery => done?,
-                    code = signals.recv() => {
+                    code = signals.next_stop() => {
                         stop_code = Some(code);
-                        finish_delivery(delivery, SHUTDOWN_GRACE, &state, line).await?;
+                        delivered = finish_delivery(delivery, timing.grace, state, line).await?;
                     }
                 }
             }
@@ -859,21 +927,50 @@ async fn start_proxy(args: Args) -> Result<()> {
         }
     }
 
-    // Close the audit database cleanly, then leave with the conventional code for the signal
-    // (128 plus its number). End of input is a normal exit.
-    if let Err(e) = state.vault.checkpoint() {
-        log::error(format!("audit database checkpoint failed at shutdown: {e}")).ok();
-    }
-    stdout.flush().await.ok();
-    if let Some(code) = stop_code {
-        // `process::exit` runs no destructors: the audit database was checkpointed and stdout
-        // flushed above; the tracer provider is the one thing that needs an explicit flush
-        // (stderr logging is unbuffered and the other handles hold no unwritten data).
-        shutdown_tracing();
-        std::process::exit(code);
-    }
+    Ok(LoopEnd {
+        stop_code,
+        delivered,
+    })
+}
 
-    Ok(())
+/// The end of a run, each step within its own limit: flush stdout (skipped after a reply that
+/// could not be delivered, because the writer still holds the abandoned write and the flush would
+/// wait on it), fold the audit log into the database file, and, on a stop signal, shut the tracer
+/// provider down. Nothing here can wait forever.
+async fn finish_shutdown<W: AsyncWrite + Unpin>(
+    stdout: &mut W,
+    state: &AppState,
+    end: &LoopEnd,
+    timing: &ShutdownTiming,
+) {
+    if end.delivered {
+        let _ = tokio::time::timeout(timing.flush_cap, stdout.flush()).await;
+    }
+    let vault = state.vault.clone();
+    match tokio::time::timeout(
+        timing.checkpoint_cap,
+        tokio::task::spawn_blocking(move || vault.checkpoint()),
+    )
+    .await
+    {
+        Ok(Ok(Ok(()))) => {}
+        Ok(Ok(Err(e))) => {
+            log::error(format!("audit database checkpoint failed at shutdown: {e}")).ok();
+        }
+        Ok(Err(_)) => {
+            log::error("audit database checkpoint failed at shutdown: task failed").ok();
+        }
+        Err(_) => {
+            log::error("audit database checkpoint did not finish in time at shutdown").ok();
+        }
+    }
+    if end.stop_code.is_some() {
+        let _ = tokio::time::timeout(
+            timing.trace_cap,
+            tokio::task::spawn_blocking(shutdown_tracing),
+        )
+        .await;
+    }
 }
 
 /// Write one reply line and flush it.
@@ -927,6 +1024,16 @@ fn request_id_and_tool(line: &str) -> (Option<serde_json::Value>, String) {
 
 /// How long a request in flight may take to finish after a stop signal before it is refused.
 const SHUTDOWN_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// How long the final flush of stdout may take. It is skipped after a reply that could not be
+/// delivered.
+const FLUSH_CAP: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// How long the audit database checkpoint may take at shutdown.
+const CHECKPOINT_CAP: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// How long the tracer provider may take to export its last spans at shutdown.
+const TRACE_CAP: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// How long to wait for a request task to stop after it was aborted. A task that never yields (a
 /// long computation without an `.await`) cannot be cancelled until it does, so the wait is bounded.
@@ -3802,6 +3909,120 @@ mod audit_metadata_tests {
             .unwrap();
         assert_eq!(got, "{}\n");
         assert!(st.vault.get_recent(10).unwrap().is_empty());
+    }
+
+    /// Stop signals fed from a channel, so the loop can be driven without real signals.
+    struct TestSignals(tokio::sync::mpsc::Receiver<i32>);
+
+    impl super::StopSignals for TestSignals {
+        async fn next_stop(&mut self) -> i32 {
+            match self.0.recv().await {
+                Some(code) => code,
+                None => std::future::pending().await,
+            }
+        }
+    }
+
+    /// A writer whose flush never completes, like a stdout that still holds an abandoned write.
+    struct StuckFlush;
+
+    impl tokio::io::AsyncWrite for StuckFlush {
+        fn poll_write(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+            buf: &[u8],
+        ) -> std::task::Poll<std::io::Result<usize>> {
+            std::task::Poll::Ready(Ok(buf.len()))
+        }
+        fn poll_flush(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Pending
+        }
+        fn poll_shutdown(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+
+    fn short_timing() -> super::ShutdownTiming {
+        let ms = std::time::Duration::from_millis;
+        super::ShutdownTiming {
+            grace: ms(100),
+            abort_wait: ms(100),
+            flush_cap: ms(100),
+            checkpoint_cap: ms(500),
+            trace_cap: ms(100),
+        }
+    }
+
+    #[tokio::test]
+    async fn the_stdio_loop_and_its_shutdown_finish_in_bounded_time_with_a_stalled_stdout() {
+        let dir = tempfile::tempdir().unwrap();
+        let st = test_state(&dir.path().join("loop"), true);
+        // stdin: one request, then it stays open (the client is alive but silent).
+        let (mut client, server_side) = tokio::io::duplex(64 * 1024);
+        let mut reader = tokio::io::BufReader::new(server_side);
+        tokio::io::AsyncWriteExt::write_all(
+            &mut client,
+            format!("{}\n", call(1, "plain note")).as_bytes(),
+        )
+        .await
+        .unwrap();
+        // stdout: a tiny pipe nobody reads, so the reply cannot be written.
+        let (mut stdout, _never_read) = tokio::io::duplex(16);
+        let (tx, rx) = tokio::sync::mpsc::channel(1);
+        let mut signals = TestSignals(rx);
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            let _ = tx.send(143).await;
+        });
+        let timing = short_timing();
+        let started = std::time::Instant::now();
+        let end = super::run_stdio_loop(&mut reader, &mut stdout, &mut signals, &st, &timing)
+            .await
+            .unwrap();
+        super::finish_shutdown(&mut stdout, &st, &end, &timing).await;
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(3),
+            "the whole stop path is bounded: {:?}",
+            started.elapsed()
+        );
+        assert_eq!(end.stop_code, Some(143));
+        assert!(!end.delivered, "the reply was never read by the client");
+        let rows = st.vault.get_recent(20).unwrap();
+        assert!(
+            rows.iter()
+                .any(|r| r.event == "SHUTDOWN" && r.status == "UNCERTAIN"),
+            "the undelivered reply is recorded as uncertain"
+        );
+        drop(client);
+    }
+
+    #[tokio::test]
+    async fn the_final_flush_is_bounded_and_skipped_after_an_undelivered_reply() {
+        let dir = tempfile::tempdir().unwrap();
+        let st = test_state(&dir.path().join("flush"), true);
+        let timing = short_timing();
+        // A flush that never completes: bounded by flush_cap.
+        let started = std::time::Instant::now();
+        let end = super::LoopEnd {
+            stop_code: Some(130),
+            delivered: true,
+        };
+        super::finish_shutdown(&mut StuckFlush, &st, &end, &timing).await;
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        // After an undelivered reply the flush is not attempted at all.
+        let started = std::time::Instant::now();
+        let end = super::LoopEnd {
+            stop_code: Some(130),
+            delivered: false,
+        };
+        super::finish_shutdown(&mut StuckFlush, &st, &end, &timing).await;
+        assert!(started.elapsed() < timing.flush_cap);
     }
 
     #[test]
