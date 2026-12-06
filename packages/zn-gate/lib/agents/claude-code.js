@@ -176,13 +176,14 @@ function unknownToolEvent(base, toolName, ti) {
 function normalize(raw) {
   if (!raw || typeof raw !== 'object') return null;
   const name = raw.hook_event_name;
-  const event = name === 'PreToolUse' ? 'pre_tool'
+  // PermissionRequest (Claude Code is about to ask the person) is read like PreToolUse; only the experimental auto-allow answers it.
+  const event = name === 'PreToolUse' || name === 'PermissionRequest' ? 'pre_tool'
     : name === 'PostToolUse' ? 'post_tool'
       : name === 'UserPromptSubmit' ? 'user_prompt'
         : name === 'UserPromptExpansion' ? 'prompt_expansion'
           : name === 'ConfigChange' ? 'config_change'
             : name === 'InstructionsLoaded' ? 'instructions_loaded' : null;
-  const base = { event, cwd: raw.cwd || process.cwd(), sessionId: raw.session_id || null, raw };
+  const base = { event, permissionRequest: name === 'PermissionRequest', cwd: raw.cwd || process.cwd(), sessionId: raw.session_id || null, raw };
   // A configuration file changed during the session (source: user_settings, project_settings, local_settings, policy_settings,
   // skills), or an instruction file (CLAUDE.md, .claude/rules/*.md) was loaded into context. Neither carries a tool.
   if (event === 'config_change') return { ...base, tool: null, input: { texts: [] }, configSource: typeof raw.source === 'string' ? raw.source : '', filePath: typeof raw.file_path === 'string' ? raw.file_path : '' };
@@ -238,6 +239,12 @@ function buildUpdatedInput(ev, upd) {
 function respond(d) {
   const ev = d && d.event;
   if (!ev || !ev.event) return null;
+  // PermissionRequest: the one answer zn gives is an allow for a call its auto-allow marked safe. Never a deny, a rewrite or a notice:
+  // no answer leaves the question to the person.
+  if (ev.permissionRequest) {
+    return d.autoAllow === true && d.decision === 'allow'
+      ? { hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: { behavior: 'allow' } } } : null;
+  }
   const out = respondInner(d, ev);
   // systemMessage: a notice shown to the user (not to the model). It can stand alone, on an allow that has nothing else to say.
   if (out && d.userMessage) out.systemMessage = d.userMessage;
@@ -395,7 +402,7 @@ function stripOurs(groups) {
 
 // command: one command for every event, or a function of the event name (the launcher needs it) that returns the command, or
 // {command, args} for the exec form (no shell).
-function ourHooks(command) {
+function ourHooks(command, extra = {}) {
   const h = (event) => {
     const c = typeof command === 'function' ? command(event) : command;
     return { type: 'command', ...(typeof c === 'string' ? { command: c } : c), timeout: HOOK_TIMEOUT_S };
@@ -414,6 +421,9 @@ function ourHooks(command) {
     // context (only recorded). Neither has onFailure: a hook that cannot run leaves the session as it was.
     ConfigChange: { hooks: [h('ConfigChange')] },
     InstructionsLoaded: { hooks: [h('InstructionsLoaded')] },
+    // Experimental auto-allow (off by default): registered only when the account turned it on. With no onFailure, a hook that fails
+    // leaves the question to the person.
+    ...(extra.autoAllow ? { PermissionRequest: { matcher: '^Bash$', hooks: [h('PermissionRequest')] } } : {}),
   };
 }
 
@@ -529,11 +539,16 @@ function install(opts = {}) {
   const report = { settings: file, backup: backup(file), warnings: [] };
   data.hooks = hooksOf(data, file);
   const notes = [];
-  const ours = ourHooks(commandFor(opts, notes));
+  const autoAllow = opts.autoAllow !== undefined ? opts.autoAllow === true : require('../hooks/auto-allow').enabledIn(require('../hooks/runner').readConfig(opts.home).hooks);
+  const ours = ourHooks(commandFor(opts, notes), { autoAllow });
   report.warnings.push(...notes);
   for (const [event, group] of Object.entries(ours)) {
     data.hooks[event] = stripOurs(data.hooks[event]);
     data.hooks[event].push(group);
+  }
+  if (!ours.PermissionRequest && data.hooks.PermissionRequest !== undefined) {
+    const kept = stripOurs(data.hooks.PermissionRequest);
+    if (kept.length) data.hooks.PermissionRequest = kept; else delete data.hooks.PermissionRequest;
   }
   fs.mkdirSync(path.dirname(file), { recursive: true });
   writeFileAtomic(file, cfg.stringifyJson(data), 0o644);
