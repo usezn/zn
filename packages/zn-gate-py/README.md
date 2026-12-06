@@ -307,7 +307,9 @@ Records go to `~/.zn/evidence.jsonl`, hash-chained with SHA-256, with a secret-r
 zn-gate scan ./prompts          # audit prompts, skills and configs (exit 1 on findings)
 zn-gate analyze "some prompt"   # local check; cloud only with ZN_CLOUD=1 + key
 zn-gate test "some text"        # check one text against the rules (exit 1 if flagged)
-zn-gate evidence --verify       # check the local evidence log (also --export, --format jsonl|csv|timesketch|timesketch-csv|ocsf, --output FILE, --manifest, --include-preview, and pack --out DIR)
+zn-gate evidence --verify       # check the local evidence log
+zn-gate evidence --export       # export it (also --format jsonl|csv|timesketch|timesketch-csv|ocsf, --output FILE, --manifest, --include-preview)
+zn-gate evidence pack --out DIR # write an evidence pack for auditors (also --check DIR, --since YYYY-MM-DD, --until YYYY-MM-DD, --include-preview)
 zn-gate stats --days 7          # local counts of what zn-gate did (also --json)
 zn-gate status                  # engine and what leaves the machine
 zn-gate check                   # prove the Python guard blocks a fake secret (no Node.js, no network)
