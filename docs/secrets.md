@@ -343,8 +343,8 @@ lookup, and zn logs the refused host and port (never the body or headers).
   `host:443` to allow only that port.
 - It covers programs that read the proxy variables themselves (curl, gh,
   Python requests and urllib, axios). In Node it covers only versions that
-  honour `NODE_USE_ENV_PROXY` (in our tests, 22.21 and later 22.x, and 24.5 and
-  later; see `node --help` for `--use-env-proxy`). The `fetch` and `http`
+  honour `NODE_USE_ENV_PROXY` (22.21.0 and later on the 22.x line, 24.5.0 and
+  later on the 24.x line, per the Node.js docs; see `node --help` for `--use-env-proxy`). The `fetch` and `http`
   of an older Node, and SDKs built on a `fetch` without proxy support, ignore
   the variables and connect directly: they are not covered.
 - An allowed name is trusted to resolve where it should: the proxy does not

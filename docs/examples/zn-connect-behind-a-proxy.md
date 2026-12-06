@@ -26,7 +26,7 @@ export NODE_USE_ENV_PROXY=1
 
 An address works the same way: `export HTTPS_PROXY=http://192.0.2.10:3128`.
 
-Without `NODE_USE_ENV_PROXY=1`, the variable `HTTPS_PROXY` has no effect on zn-gate: the request goes straight out and a network that blocks direct connections makes it fail. The switch needs a recent Node.js. The [secrets page](../secrets.md) says it was tested on Node.js 22.21 and later 22.x, and on 24.5 and later; run `node --help` and look for `--use-env-proxy` to see whether your version has it.
+Without `NODE_USE_ENV_PROXY=1`, the variable `HTTPS_PROXY` has no effect on zn-gate: the request goes straight out and a network that blocks direct connections makes it fail. The switch needs Node.js 22.21.0 or later on the 22.x line, or 24.5.0 or later on the 24.x line (on 24.0 to 24.4 the variable is set, but the request still connects directly). Run `node --help` and look for `--use-env-proxy` to see whether your version has it.
 
 ### What was tested
 
@@ -125,7 +125,7 @@ It removes the saved key from this computer and then asks whether to also revoke
 - **`connect` names an environment variable and saves nothing**: see [the certificate section above](#a-proxy-that-replaces-the-certificate).
 - **`connect` says it could not reach usezn.com**: the request did not get out. For the npm package, check that `NODE_USE_ENV_PROXY=1` is set together with `HTTPS_PROXY`, and that the proxy allows `api.usezn.com` on port 443.
 - **`fallback: true` in a result**: the cloud call failed and the local rules answered. Read `cloud_error` for the cause.
-- **Your Node.js ignores `NODE_USE_ENV_PROXY`**: it is too old for the switch. Update Node.js, or use the Python package for the cloud check.
+- **Your Node.js ignores `NODE_USE_ENV_PROXY`**: it is older than 22.21.0 on the 22.x line, or older than 24.5.0 on the 24.x line. Update Node.js, or use the Python package for the cloud check.
 
 ## More
 
