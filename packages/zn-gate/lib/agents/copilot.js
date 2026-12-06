@@ -596,12 +596,14 @@ function normalize(raw) {
   }
   const { paths, bad } = pathsOf(args, { loose: !known });
   const input = { path: paths[0], paths, texts: [] };
+  if (WRITE_TOOLS.has(toolName)) input.texts = require('./write-texts').writeTexts(args, ['file_text', 'old_str', 'new_str']);
   const kind = toolName === 'view' ? 'read' : toolName === 'grep' ? 'grep' : WRITE_TOOLS.has(toolName) ? 'write' : null;
   if (kind) {
     const searchDir = kind === 'grep' ? (paths[0] ? path.resolve(cwd, paths[0]) : cwd) : null;
     const e = { ...ev, tool: kind, input: searchDir ? { ...input, scanDir: searchDir } : input };
     if (bad) e.unreadable = unreadable('file address');
     else if (kind !== 'grep' && !paths.length) e.unreadable = unreadable('file');
+    if (e.input.texts && e.input.texts.bad && !e.unreadable) e.unreadable = require('../messages').UNREADABLE_WRITE_TEXT;
     return e;
   }
   if (toolName === 'web_fetch') {

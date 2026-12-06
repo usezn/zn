@@ -28,7 +28,7 @@
  * so quotes and escapes read the same as in the rest of the policy.
  */
 
-const COMMAND_RULES_VERSION = '2026-12-04.8';
+const COMMAND_RULES_VERSION = '2026-12-06.1';
 
 const REASONS = {
   rm_root_home: 'it deletes the home folder, the filesystem root or a system folder, recursively',
@@ -572,6 +572,45 @@ function addDir(dirs, w) { if (w) dirs.push(w); }
 // Programs that only run another command: more than 32 of them in a row is refused, not read.
 const WRAPPERS = new Set(['sudo', 'doas', 'env', 'command', 'exec', 'nohup', 'time', 'builtin', 'setsid', 'nice', 'ionice', 'timeout']);
 
+// Programs that run a command given as a string, the way sh -c does: runuser -c, flock -c, script -c, su --command=, sg GROUP CMD.
+const CMD_STRING_LAUNCHERS = new Set(['runuser', 'flock', 'script', 'sg', 'su']);
+const CMD_CLUSTER_RE = /^-[A-Za-z]*c[A-Za-z]*$/;
+// Programs that run the words after their options as a command line (watch, parallel up to its ::: list).
+const CMD_JOIN_LAUNCHERS = new Set(['watch', 'parallel']);
+// Programs that print their words or only look at them: a later word that names rm here is text, not a command.
+const TEXT_HEADS = new Set(['echo', 'printf', 'cat', 'grep', 'egrep', 'fgrep', 'rg', 'ag', 'man', 'which', 'whereis', 'type', 'ls', 'head', 'tail',
+  'less', 'more', 'wc', 'diff', 'sort', 'uniq', 'tee', 'touch', 'mkdir', 'cp', 'mv', 'ln', 'git', 'npm', 'npx', 'yarn', 'pnpm', 'pip', 'pip3',
+  'cargo', 'make', 'apt', 'apt-get', 'dpkg', 'brew', 'sed', 'awk', 'test', '[', 'read', 'alias', 'stat', 'file', 'realpath', 'basename', 'dirname']);
+
+/* The command strings that the launcher at args[i] runs (name = its program name). */
+function launcherStrings(args, i, name) {
+  const out = [];
+  const add = (s) => { if (typeof s === 'string' && s.trim() !== '') out.push(s); };
+  if (name === 'sg') {
+    // sg [-] GROUP [[-c] COMMAND]
+    let j = i + 1;
+    if (args[j] === '-') j++;
+    j++;
+    if (args[j] === '-c') j++;
+    if (j < args.length) add(args.slice(j).join(' '));
+    return out;
+  }
+  let positional = 0;
+  for (let j = i + 1; j < args.length; j++) {
+    const t = args[j];
+    if (t === '--') break;
+    if (t.startsWith('--command=')) add(t.slice(10));
+    else if (t.startsWith('--session-command=')) add(t.slice(18));
+    else if (t === '--command' || t === '--session-command') { add(args[j + 1]); j++; }
+    else if (/^--/.test(t)) { if (name === 'flock' && /^--(?:timeout|wait|conflict-exit-code)$/.test(t)) j++; }
+    else if (t.length > 1 && t.startsWith('-')) {
+      if (CMD_CLUSTER_RE.test(t)) { add(args[j + 1]); j++; }
+      else if (name === 'flock' && /^-[wE]$/.test(t)) j++;
+    } else if (name === 'flock' && ++positional >= 2) break;
+  }
+  return out;
+}
+
 /* One env option word f (args[i - 1]); returns the index of the next word. Options are read like GNU env (getopt_long "+C:iS:u:v0a:"):
    a short cluster is walked letter by letter, and C, S, u or a take the rest of the cluster or the next word as their value; a long
    option may be an unambiguous prefix (--split-s, --chd). The -S string is kept for a second reading. */
@@ -615,6 +654,8 @@ function unwrapDir(args) {
   let overflow = false;
   // Set when the chain may not end on the program (see policy.skipWrapper): the caller also reads the later words.
   const chain = { unsure: false };
+  // Command strings of launchers (runuser -c, flock -c, script -c, su --command=, sg GROUP CMD, watch CMD): read as sh -c strings.
+  const strings = [];
   // Where the first wrapper starts: when the chain is unsure, the words it skipped as option values are read as commands too.
   let first = -1;
   for (let guard = 0; i < args.length; guard++) {
@@ -660,13 +701,19 @@ function unwrapDir(args) {
     }
     // Every other wrapper of the shared list (nohup, nice, ionice, timeout, stdbuf, command, exec, xargs, busybox ...).
     const P = policyModule();
+    if (CMD_STRING_LAUNCHERS.has(name)) strings.push(...launcherStrings(args, i, name));
     if (P.WRAPPER_NAMES.has(name)) {
       i = P.skipWrapper(args, i, name, chain);
+      if (CMD_JOIN_LAUNCHERS.has(name) && i < args.length) {
+        let end = args.length;
+        if (name === 'parallel') { const m = args.findIndex((w, x) => x >= i && /^:::?:?$/.test(w)); if (m >= 0) end = m; }
+        if (end > i) strings.push(args.slice(i, end).join(' '));
+      }
       continue;
     }
     break;
   }
-  return { args: args.slice(i), dir: dirs.length ? dirs : null, splits, splitTail: splitEnd >= 0 ? args.slice(splitEnd) : [], overflow, unsure: chain.unsure, all: first >= 0 ? args.slice(first) : args };
+  return { args: args.slice(i), dir: dirs.length ? dirs : null, splits, splitTail: splitEnd >= 0 ? args.slice(splitEnd) : [], overflow, unsure: chain.unsure, strings, all: first >= 0 ? args.slice(first) : args };
 }
 
 /* The words of a command after wrappers and shell keywords. */
@@ -1017,9 +1064,20 @@ function checkSimpleWords(words, depth, known, rc = 0) {
     const hit = analyze('env ' + text + ' ' + tail, depth + 1, known, false, rc);
     if (hit) return hit;
   }
+  // runuser -c "CMD", flock LOCK -c "CMD", script -c "CMD", su --command=CMD, sg GROUP "CMD", watch "CMD": read like sh -c strings.
+  if (un.strings.length && depth >= MAX_DEPTH) return ENABLED === null || ENABLED.size > 0 ? OVERFLOW : null;
+  for (const s of un.strings) {
+    const sh = analyze(s, depth + 1, known, false, rc);
+    if (sh) return sh;
+  }
   if (!args.length) return null;
   const hit = checkHead(args, depth, known, rc);
-  if (hit || !un.unsure) return hit;
+  if (hit) return hit;
+  // A program zn does not know, followed by a program it reads: it may be a wrapper that is not in the tables, so the later
+  // words are read as commands too (unless the leading program only prints or looks at its words, like echo or grep).
+  const lead = programName(args[0]);
+  if (!un.unsure && args.length > 1 && !/[{}]/.test(args[0]) && !headIsRead(lead) && !TEXT_HEADS.has(lead)) return checkLaterHeads(args, depth, known, rc);
+  if (!un.unsure) return hit;
   // From the first wrapper on, so a word skipped as an option's value is read as a possible command as well.
   return checkLaterHeads(un.all, depth, known, rc);
 }
