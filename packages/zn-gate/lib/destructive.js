@@ -28,7 +28,7 @@
  * so quotes and escapes read the same as in the rest of the policy.
  */
 
-const COMMAND_RULES_VERSION = '2026-12-06.2';
+const COMMAND_RULES_VERSION = '2026-12-06.3';
 
 const REASONS = {
   rm_root_home: 'it deletes the home folder, the filesystem root or a system folder, recursively',
@@ -289,11 +289,20 @@ function programName(text) {
   return String(text).replace(/^\\+/, '').split(/[\\/]/).pop().toLowerCase().replace(/\.exe$/, '');
 }
 
-/* A word with an unquoted > after other text is the text and a redirect of its own (echo x>/dev/sda is x and >/dev/sda).
+/* The source text of a scanned word. The scanner ends a word one character early when it ends in an escaped
+   character (the word a; written a\;), so that character is added back. */
+function rawWord(rest, w) {
+  const raw = rest.slice(w.start, w.end);
+  const m = /\\+$/.exec(raw);
+  return m && m[0].length % 2 === 1 && w.end < rest.length ? raw + rest[w.end] : raw;
+}
+
+/* Inside `...` or ${...} a > is not split off (state tracks both across the words of one simple command).
+   A word with an unquoted > after other text is the text and a redirect of its own (echo x>/dev/sda is x and >/dev/sda).
    A file descriptor in front (2>) stays with the operator, and so does a > that follows another > (>>). Read on the raw
    source, so a quoted or escaped > is not one. */
-function splitGlued(raw, word, posix) {
-  if (!raw.includes('>')) return [word];
+function splitGlued(raw, word, posix, state) {
+  if (!raw.includes('>') && !raw.includes('`') && !raw.includes('${') && !(state.brace > 0 && raw.includes('}'))) return [word];
   const { scanFirstCommand } = policyModule();
   const pieces = [];
   let quote = null;
@@ -304,14 +313,17 @@ function splitGlued(raw, word, posix) {
     if (ch === '\\') { i++; continue; }
     if (quote === '"') { if (ch === '"') quote = null; continue; }
     if (ch === "'" || ch === '"') { quote = ch; continue; }
-    if (ch !== '>' || raw[i + 1] === '(') continue;
+    if (ch === '`') { state.backtick = !state.backtick; continue; }
+    if (ch === '$' && raw[i + 1] === '{') { state.brace++; continue; }
+    if (ch === '}' && state.brace > 0) { state.brace--; continue; }
+    if (ch !== '>' || raw[i + 1] === '(' || state.backtick || state.brace > 0) continue;
     if (/^\d*>*$/.test(raw.slice(from, i))) continue;
     pieces.push(raw.slice(from, i));
     from = i;
   }
   if (!pieces.length) return [word];
   pieces.push(raw.slice(from));
-  return pieces.map((p) => { const w = scanFirstCommand(p, posix).words; return w.length ? w[0] : { text: '' }; });
+  return pieces.flatMap((p) => { const w = scanFirstCommand(p, posix).words; return w.length ? w : [{ text: '' }]; });
 }
 
 /* Simple commands of a command line, with the operator that follows each: [{ words: string[], sep }]. */
@@ -342,7 +354,9 @@ function segmentsOf(cmd, posix = false) {
     // The text of the command, kept only when it holds a backtick: its substitution starts from the folder reached by then.
     const raw = rest.slice(0, scan.end);
     // Where each word has an unquoted $ (its expansion is split on blanks); null when no word has one.
-    const glued = scan.words.flatMap((w) => splitGlued(rest.slice(w.start, w.end), w, posix));
+    // Open `...` and ${...} carry over from one word to the next, as in the scanner of the Python port.
+    const gstate = { backtick: false, brace: 0 };
+    const glued = scan.words.flatMap((w) => splitGlued(rawWord(rest, w), w, posix, gstate));
     const dollars = glued.some((w) => w.dollars) ? glued.map((w) => w.dollars || null) : null;
     const entry = { words: glued.map((w) => w.text), dollars, sep, raw: raw.includes('`') || (raw.includes('$(') && raw.includes('"')) ? raw : '', opens: 0 };
     out.push(entry);

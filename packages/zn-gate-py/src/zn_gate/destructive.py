@@ -32,7 +32,7 @@ from typing import Any, Dict, FrozenSet, List, NamedTuple, Optional, Pattern, Se
 from .rules import Assessment
 from .win_path import drop_streams_and_dots, normalize_win32_spelling
 
-COMMAND_RULES_VERSION = "2026-12-06.2"
+COMMAND_RULES_VERSION = "2026-12-06.3"
 
 _REASONS = {
     "rm_root_home": "it deletes the home folder, the filesystem root or a system folder, recursively",
@@ -416,6 +416,8 @@ def _scan_first(
     i = 0
     n = len(s)
     raw_gt = -1  # index of the last unquoted, unescaped '>' that went into the word
+    backtick = False  # inside `...`: a > belongs to the inner command and does not split the word
+    brace = 0  # inside ${...}: a > is part of the expansion
     while i < n:
         ch = s[i]
         if quote == "'":
@@ -470,6 +472,8 @@ def _scan_first(
         if ch == "`" or (ch == "$" and i + 1 < n and s[i + 1] == "("):
             if cur is None:
                 cur = []
+            if ch == "`":
+                backtick = not backtick
             cur.append(ch)
             i += 1
             continue
@@ -498,7 +502,11 @@ def _scan_first(
             cur = []
         # An unquoted > after other text starts a redirect of its own (echo x>/dev/sda is the word x and the redirect
         # >/dev/sda). A file descriptor in front (2>) stays with it, and so does a > that follows another > (>>).
-        if ch == ">" and not re.match(r"^\d*>*\Z", "".join(cur)) and not s.startswith(">(", i):
+        if ch == "}" and brace > 0:
+            brace -= 1
+        if ch == "$" and s.startswith("${", i):
+            brace += 1
+        if ch == ">" and not backtick and not brace and not re.match(r"^\d*>*\Z", "".join(cur)) and not s.startswith(">(", i):
             words.append("".join(cur))
             if dollars is not None:
                 dollars.append(cur_d)
