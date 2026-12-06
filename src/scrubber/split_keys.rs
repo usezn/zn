@@ -1,10 +1,12 @@
 //! Provider keys cut in two pieces: by a line break (LF or CRLF), an escaped line break
 //! (backslash-n or backslash-r backslash-n), two strings joined with the same quote (a line
-//! break, a `+` or both between them), a tab, a no-break space (U+00A0), a line or paragraph
-//! separator (U+2028, U+2029), or a zero-width character. The line break, escaped line break and
-//! zero-width cuts follow the Node.js and Python scrubbers (`splitKeyBreak` and `invisibleView`
-//! in rules.js); the tab, no-break space, line or paragraph separator, escaped tab and `+` join
-//! are read only here. A plain space or a lone quote is no cut in any of the three.
+//! break, a `+` or both between them), a tab, an escaped tab, a no-break space (U+00A0), a line
+//! or paragraph separator (U+2028, U+2029), or a zero-width character. Only two of these cuts
+//! are read by all three scrubbers (this one, Node.js and Python): the plain line break (LF or
+//! CRLF; `splitKeyBreak` in rules.js, `_split_key_breaks` in rules.py) and the zero-width
+//! character (`invisibleView`). The others are read only here: the escaped line break, the tab,
+//! the escaped tab, the no-break space, the line and paragraph separators, and the quote joins.
+//! A plain space or a lone quote is no cut in any of the three.
 //!
 //! The breaks are read in a view of the text without them. A key shape found in the view that
 //! crosses a removed break is redacted in the original text, from its first to its last
@@ -133,10 +135,10 @@ const MAX_VIEW_BYTES: usize = 1 << 20;
 const WINDOW_OVERLAP: usize = 1 << 16;
 
 /// The breaks that may cut a key. The regex crate has no backreferences, so the quote join has
-/// one alternative per quote. The Node.js and Python scrubbers read the line break (LF, CRLF or the
-/// escaped `\r\n` and `\n`) and zero-width characters (the latter handled apart, in `spans`). The
-/// rest is read by the Rust gateway only: the tab, the escaped `\t`, U+00A0, U+2028, U+2029 and
-/// two quotes joined with `+`.
+/// one alternative per quote. Of these breaks, Node.js and Python read only the plain line break
+/// (LF or CRLF); the zero-width characters are handled apart, in `spans`. Everything else is read
+/// by the Rust gateway only: the escaped `\r\n` and `\n`, the tab and the escaped `\t`, U+00A0,
+/// U+2028, U+2029 and the quote joins (with `+`, a line break or both).
 const BREAK_SRC: &str = concat!(
     r#""[ \t]*(?:\+[ \t]*(?:\r?\n[ \t]*)?|\r?\n[ \t]*(?:\+[ \t]*)?)""#,
     r#"|'[ \t]*(?:\+[ \t]*(?:\r?\n[ \t]*)?|\r?\n[ \t]*(?:\+[ \t]*)?)'"#,
