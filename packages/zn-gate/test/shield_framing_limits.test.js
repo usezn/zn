@@ -349,6 +349,18 @@ test('a tools/list answer that cannot be inspected gets an error with the id of 
   } finally { await s.stop(); }
 });
 
+test('shadow mode: an answer that cannot be inspected is passed on unchanged, and the notice says it would have been blocked', async () => {
+  const s = startShield({}, {}, ['--shadow']);
+  try {
+    s.send({ jsonrpc: '2.0', id: 33, method: 'tools/list', params: { mode: 'null_tool' } });
+    const r = await s.reply(33);
+    assert.equal(r.error, undefined, 'no error replaces the answer');
+    assert.deepEqual(r.result, { tools: [null] }, 'the original answer reaches the client unchanged');
+    await s.wait(() => /shadow mode: would block an answer from the server that could not be checked \(.*\) \(passed on\)\./.test(s.stderr), 'shadow notice');
+    assert.doesNotMatch(s.stderr, /not passed on/, 'the notice does not claim the answer was not passed on');
+  } finally { await s.stop(); }
+});
+
 test('a server answer that is not valid JSON gets an error with the id of its request', async () => {
   const s = startShield();
   try {
