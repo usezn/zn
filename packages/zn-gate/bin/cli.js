@@ -1079,6 +1079,7 @@ async function runReachCommand(rest) {
       continue;
     }
     if (a === '--json' || a === '--sarif') {
+      if (format === a.slice(2)) return usage(a + ' was given more than once');
       if (format !== 'text') return usage('choose one of --json and --sarif');
       format = a.slice(2);
       continue;
