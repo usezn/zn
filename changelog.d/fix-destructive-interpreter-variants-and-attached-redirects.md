@@ -1,0 +1,2 @@
+### Security
+- The destructive-command check now refuses a recursive delete run through an interpreter with a versioned name (`python4`, `pypy2`, `python3.11.2`, `node22`, `perl5.36`, `ruby3.2`) and in any later `-e` argument of `node`, `perl` or `ruby`, a redirect or a `curl`/`wget` output written onto a block device with no space around the operator (`echo x>/dev/sda`, `curl -o/dev/sda`), and a download piped into a versioned interpreter.
