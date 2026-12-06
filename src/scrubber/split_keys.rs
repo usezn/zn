@@ -123,9 +123,14 @@ const SHORTEST: usize = 20;
 /// How far a key piece is read on each side of a break.
 const REACH: usize = 128;
 
-/// Breaks are joined only in texts up to this size (zero-width characters are always read).
-/// Wrapped keys are short, and a view of a huge text full of short lines costs more than it finds.
+/// Breaks are joined in views of at most this size. A longer text is read in windows of this size,
+/// so the cost stays linear in the size of the text and no text is left unread.
 const MAX_VIEW_BYTES: usize = 1 << 20;
+
+/// How far two consecutive windows overlap. A key and the break that cuts it are far shorter, so
+/// every cut lies whole inside at least one window (only whitespace around a cut longer than this
+/// could escape).
+const WINDOW_OVERLAP: usize = 1 << 16;
 
 /// The breaks that may cut a key. The regex crate has no backreferences, so the quote join has
 /// one alternative per quote. Same as SPLIT_KEY_BREAK_RE in rules.js.
@@ -409,23 +414,50 @@ fn joined_key_random(key: &str, prefix_len: usize) -> bool {
 /// Spans of `text` (sorted, never overlapping) that hold a key cut by one of the breaks
 /// above. `log` also reads the token shapes `redact_for_log` masks.
 pub(super) fn spans(text: &str, log: bool) -> Vec<(usize, usize)> {
+    if text.len() <= MAX_VIEW_BYTES {
+        return view_spans(text, log);
+    }
+    // A long text is read in overlapping windows (cut on character boundaries).
+    let mut out = Vec::new();
+    let mut start = 0;
+    while start < text.len() {
+        let mut end = (start + MAX_VIEW_BYTES).min(text.len());
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        out.extend(
+            view_spans(&text[start..end], log)
+                .into_iter()
+                .map(|(s, e)| (s + start, e + start)),
+        );
+        if end == text.len() {
+            break;
+        }
+        let mut next = end - WINDOW_OVERLAP;
+        while !text.is_char_boundary(next) {
+            next += 1;
+        }
+        start = next;
+    }
+    merge(out)
+}
+
+/// `spans` on a text small enough to be read as one view.
+fn view_spans(text: &str, log: bool) -> Vec<(usize, usize)> {
     let b = text.as_bytes();
     let mut runs: Vec<(usize, usize)> = text
         .char_indices()
         .filter(|&(_, c)| is_zero_width(c))
         .map(|(i, c)| (i, i + c.len_utf8()))
         .collect();
-    let mut joins = Vec::new();
-    if text.len() <= MAX_VIEW_BYTES {
-        let wraps = if b.contains(&b'\n') {
-            wrap_breaks(b)
-        } else {
-            Vec::new()
-        };
-        joins = split_key_breaks(text, &wraps);
-        runs.extend(wraps);
-        runs.extend(joins.iter().map(|j| (j.start, j.end)));
-    }
+    let wraps = if b.contains(&b'\n') {
+        wrap_breaks(b)
+    } else {
+        Vec::new()
+    };
+    let joins = split_key_breaks(text, &wraps);
+    runs.extend(wraps);
+    runs.extend(joins.iter().map(|j| (j.start, j.end)));
     if runs.is_empty() {
         return Vec::new();
     }
@@ -713,5 +745,60 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn keys_cut_far_into_a_long_text_are_redacted() {
+        // A fictitious AWS key cut by each break, at offsets past the 1 MiB view, around the
+        // window joints and near 15 MiB.
+        let key = ["AKIA", "Z7Q4M2X9B5K3R8TN"].concat();
+        let seps = ["\n", "\t", "\"\n\"", "\" + \"", "\\n"];
+        let total = 15 * (1 << 20) + 4096;
+        let filler = "lorem ipsum dolor sit amet ".repeat(total / 27 + 1);
+        let step = super::MAX_VIEW_BYTES - super::WINDOW_OVERLAP;
+        let offsets = [
+            1000,
+            3 * (1 << 19),
+            super::MAX_VIEW_BYTES - 5,
+            super::MAX_VIEW_BYTES + 200,
+            step - 40,
+            step + 40,
+            2 * step - 3,
+            15 * (1 << 20),
+        ];
+        let start = std::time::Instant::now();
+        for sep in seps {
+            // All the cuts in one text (they are far apart), one read per break.
+            let mut text = filler[..total].to_string();
+            let cut = format!(" {}{sep}{} ", &key[..10], &key[10..]);
+            for &off in &offsets {
+                text.replace_range(off..off + cut.len(), &cut);
+            }
+            let found = spans(&text, false);
+            for &off in &offsets {
+                assert!(
+                    found
+                        .iter()
+                        .any(|&(s, e)| s <= off + 11 && e >= off + cut.len() - 1),
+                    "key cut by {sep:?} at {off} not found"
+                );
+            }
+        }
+        // 5 reads of a 15 MiB text: linear work per read.
+        assert!(start.elapsed().as_secs() < 120, "{:?}", start.elapsed());
+    }
+
+    #[test]
+    fn a_key_cut_in_a_text_over_1_mib_is_redacted_whole() {
+        let key = ["AKIA", "Z7Q4M2X9B5K3R8TN"].concat();
+        let mut text = "lorem ipsum dolor sit amet ".repeat(60_000);
+        text.push_str(&format!("{}\n{}", &key[..10], &key[10..]));
+        text.push_str(&" tail".repeat(10));
+        assert!(text.len() > super::MAX_VIEW_BYTES);
+        let out = Scrubber::scrub(&text);
+        assert!(
+            !out.contains(&key[..10]) && !out.contains(&key[10..]),
+            "key left"
+        );
     }
 }
