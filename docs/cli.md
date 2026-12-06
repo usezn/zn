@@ -320,7 +320,7 @@ Checks a piece of text for prompt injection and prints the answer as JSON. `--js
 
 ```bash
 zn-gate pins
-SERVER='paste-the-server-name-here'
+SERVER='paste-the-server-key-here'
 zn-gate pins approve "$SERVER"
 zn-gate pins approve --all
 ```
@@ -332,7 +332,7 @@ Exit codes: `0` done, `2` wrong usage, no terminal, an agent running it, or the 
 #### `pins approve`
 
 ```bash
-SERVER='paste-the-server-name-here'
+SERVER='paste-the-server-key-here'
 zn-gate pins approve "$SERVER"
 zn-gate pins approve --all
 ```
