@@ -287,8 +287,7 @@ Limits:
 
 - **Each line is scrubbed on its own.** The gateway keeps nothing of a line after it has written it. A secret split across two separate lines, for example a key sent in two consecutive notifications, is not recognised, because neither half is a secret by itself. By the time the second half arrives the first one has already been written on, so it could not be taken back; keeping the end of the previous line would only join unrelated messages. The gateway does not do it. A tool that streams a secret in pieces needs to send it in one message.
 - A plain space, a lone quote, or two quotes with only a space between them (`" "` or `' '`), between two pieces of a key, is ordinary text and is not read as a cut: such a key is not redacted. The Node.js and Python scrubbers make the same choice. Joining across them would also redact ordinary text, so a key that must not leave the machine should be sent whole.
-- The gateway reads a few more cuts than the Node.js and Python scrubbers do: a tab, an escaped `	`, a no-break space, a Unicode line or paragraph separator, and two strings joined with `+`. The other cuts (line break, escaped `
-`, zero-width character) are read by all three.
+- The gateway reads a few more cuts than the Node.js and Python scrubbers do: a tab, an escaped `\t`, a no-break space, a Unicode line or paragraph separator, and two strings joined with `+`. The other cuts (line break, escaped `\n`, zero-width character) are read by all three.
 - A line is read as a whole only up to the line limit (see above).
 
 ## Logging

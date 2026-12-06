@@ -897,45 +897,105 @@ fn may_hide_a_break(line: &str) -> bool {
 /// A key cut by a line break, a tab or a quote join is one text there, while in the line it is cut
 /// by an escape (`\n`, `\t`, `\uXXXX`, `\"`) that the rules do not read as a break. Returns the line
 /// written again with the redactions found in the strings, or `None` when there are none (the line
-/// is then read as it is). Only the strings of the values are read, not the member names.
+/// is then read as it is). Only the strings of the values are read, not the member names. Only the
+/// string literals that change are written again: the rest of the line (member order, numbers,
+/// spacing, other escapes) stays byte for byte as it was.
 fn scrub_json_strings(line: &str) -> Option<String> {
     let trimmed = line.trim_start();
     if !(trimmed.starts_with('{') || trimmed.starts_with('[')) || !may_hide_a_break(line) {
         return None;
     }
-    let mut value: serde_json::Value = serde_json::from_str(line).ok()?;
-    if !walk_strings(&mut value) {
+    // Only a well-formed JSON document is read this way.
+    serde_json::from_str::<serde_json::Value>(&json_shape(line)).ok()?;
+    let bytes = line.as_bytes();
+    let mut out = String::with_capacity(line.len());
+    let mut last = 0;
+    let mut changed = false;
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != b'"' {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        let end = json_string_end(bytes, start);
+        i = end;
+        if line[end..].trim_start().starts_with(':') {
+            // A member name.
+            continue;
+        }
+        let Ok(text) = serde_json::from_str::<String>(&line[start..end]) else {
+            continue;
+        };
+        if let Some(scrubbed) = scrub_json_string(&text) {
+            out.push_str(&line[last..start]);
+            out.push_str(&serde_json::to_string(&scrubbed).ok()?);
+            last = end;
+            changed = true;
+        }
+    }
+    if !changed {
         return None;
     }
-    serde_json::to_string(&value).ok()
+    out.push_str(&line[last..]);
+    Some(out)
 }
 
-/// Scrub the strings of a JSON value that hold a break, a tab, a quote or a Unicode space (all the
-/// rules), or only a backslash (the split-key rules, as an escaped break in the text is the only
-/// thing a backslash can hide). Whether any of them changed.
-fn walk_strings(value: &mut serde_json::Value) -> bool {
-    match value {
-        serde_json::Value::String(s) => {
-            // A string with none of these characters reads the same in the line.
-            let scrubbed = if s.contains(|c: char| {
-                matches!(c, '\n' | '\r' | '\t' | '"' | '\'') || is_invisible_break(c)
-            }) {
-                Scrubber::scrub_text(s)
-            } else if s.contains('\\') {
-                replace_spans(s, &split_keys::spans(s, false), "[SECRET_REDACTED]")
-            } else {
-                return false;
-            };
-            if scrubbed == *s {
-                return false;
-            }
-            *s = scrubbed;
-            true
-        }
-        serde_json::Value::Array(items) => items.iter_mut().fold(false, |c, i| walk_strings(i) | c),
-        serde_json::Value::Object(map) => map.values_mut().fold(false, |c, i| walk_strings(i) | c),
-        _ => false,
+/// Where the string literal that starts at `start` (a quote) ends: just after the next quote that
+/// no backslash escapes, or the end of the line.
+fn json_string_end(bytes: &[u8], start: usize) -> usize {
+    let mut i = start + 1;
+    while i < bytes.len() && bytes[i] != b'"' {
+        i += if bytes[i] == b'\\' { 2 } else { 1 };
     }
+    (i + 1).min(bytes.len())
+}
+
+/// The line with every number written as `0`, to check its structure: the parser refuses a number
+/// outside the range of a double (`1e400`), which is still well-formed JSON text.
+fn json_shape(line: &str) -> String {
+    let bytes = line.as_bytes();
+    let mut out = String::with_capacity(line.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'"' {
+            let end = json_string_end(bytes, i);
+            out.push_str(&line[i..end]);
+            i = end;
+        } else if b.is_ascii_digit() || b == b'-' {
+            while i < bytes.len()
+                && matches!(bytes[i], b'0'..=b'9' | b'.' | b'e' | b'E' | b'+' | b'-')
+            {
+                i += 1;
+            }
+            out.push('0');
+        } else {
+            // Not a quote or a digit: ASCII structure, or the start of a multi-byte character
+            // (invalid outside a string; the parser refuses it).
+            let ch = line[i..].chars().next().unwrap_or(' ');
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    out
+}
+
+/// Scrub one string of a JSON value that holds a break, a tab, a quote or a Unicode space (all the
+/// rules), or only a backslash (the split-key rules, as an escaped break in the text is the only
+/// thing a backslash can hide). `None` when it does not change.
+fn scrub_json_string(s: &str) -> Option<String> {
+    // A string with none of these characters reads the same in the line.
+    let scrubbed = if s
+        .contains(|c: char| matches!(c, '\n' | '\r' | '\t' | '"' | '\'') || is_invisible_break(c))
+    {
+        Scrubber::scrub_text(s)
+    } else if s.contains('\\') {
+        replace_spans(s, &split_keys::spans(s, false), "[SECRET_REDACTED]")
+    } else {
+        return None;
+    };
+    (scrubbed != s).then_some(scrubbed)
 }
 
 fn replace_spans(text: &str, spans: &[(usize, usize)], marker: &str) -> String {
@@ -2559,5 +2619,49 @@ mod table_parity_tests {
                 prop_assert!(!out.contains(secret.as_str()), "secret survived: {}", out);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod json_literal_tests {
+    use super::scrub_json_strings;
+
+    // A fake key written inside a value string behind escaped quotes: the string changes.
+    const SPLIT: &str = r#"export api_key=\"zn_FAKEabcdef0123456789abcdef\" && run"#;
+
+    #[test]
+    fn keeps_member_order() {
+        let line = format!(r#"{{"z":1,"a":"{SPLIT}","m":[true,null]}}"#);
+        let out = scrub_json_strings(&line).expect("redacted");
+        assert!(out.starts_with(r#"{"z":1,"a":""#), "{out}");
+        assert!(out.ends_with(r#"","m":[true,null]}"#), "{out}");
+        assert!(!out.contains("FAKEabcdef"), "{out}");
+    }
+
+    #[test]
+    fn keeps_numbers_and_spacing_byte_for_byte() {
+        let numbers = "18446744073709551616, 1e400, 0.1000000000000000055, -0.0, 1E+2";
+        let line = format!(r#"{{ "n" :  [{numbers}] ,  "k"  :  "{SPLIT}" , "e" : "a\/b\u00e9" }}"#);
+        let out = scrub_json_strings(&line).expect("redacted");
+        assert!(
+            out.contains(&format!(r#"[{numbers}] ,  "k"  :  ""#)),
+            "{out}"
+        );
+        // An escape in a string that did not change is left as written.
+        assert!(out.ends_with(r#""e" : "a\/b\u00e9" }"#), "{out}");
+        assert!(!out.contains("FAKEabcdef"), "{out}");
+    }
+
+    #[test]
+    fn member_names_are_not_read_or_changed() {
+        let line = format!(r#"{{"na\nme":"x","v":"{SPLIT}"}}"#);
+        let out = scrub_json_strings(&line).expect("redacted");
+        assert!(out.starts_with(r#"{"na\nme":"x","v":""#), "{out}");
+    }
+
+    #[test]
+    fn nothing_to_redact_or_bad_json_returns_none() {
+        assert!(scrub_json_strings(r#"{"a":"plain\nline","n":1e400}"#).is_none());
+        assert!(scrub_json_strings(r#"{"a":"x\ny" "#).is_none());
     }
 }
