@@ -11,7 +11,29 @@ name: Release
 # the stage with 2FA, on npmjs.com (Staged Packages > Approve) or with
 # `npm stage approve <stage-id>`. Nothing is public on npm until then. The npm
 # job waits for the approval, so the GitHub Release is only created once the
-# package is live. PyPI does not wait for npm.
+# package is live. PyPI waits for npm: it is uploaded only after the npm
+# package is public, so a rejected or expired npm stage leaves nothing public on
+# either registry. (The GitHub Release still needs both.)
+#
+# Recovering a half-published release. First look at what is public: npm
+# (`npm view zn-gate@X version`, 404 = not public), PyPI
+# (https://pypi.org/pypi/zn-gate/X/json, 404 = not there) and the GitHub Release.
+# - A. npm stage rejected, expired or failed, PyPI not run: nothing is public.
+#   Fix the cause and re-run the failed jobs of the same run; the version can be
+#   used again because nothing was published.
+# - B. npm stage still waiting but PyPI already live (only possible with an
+#   older workflow): approve the stage if it is still valid, check the npm
+#   integrity result, then re-run the GitHub Release job. If the stage cannot be
+#   approved, yank the PyPI version and release the next version on both.
+# - C. npm live, PyPI failed: re-run only the PyPI job. If a partial upload
+#   exists, PyPI refuses the same file names, so treat the version as used (D).
+# - D. npm live and PyPI live or used, so the versions cannot match: do not
+#   rely on unpublishing. Release the next version on both registries,
+#   deprecate the npm version with a pointer to it and yank the PyPI version.
+# - E. Both live, GitHub Release missing or still a draft: re-run the GitHub
+#   Release job, then publish the draft as the latest release.
+# A version number that has been used on npm or PyPI is never reused. npm,
+# PyPI and the changelog must show the same version in the same release.
 #
 # - Tag push (vX.Y.Z, or a pre-release such as vX.Y.Z-rc.1 or vX.Y.Z-beta.1): verify, then build in the reusable
 #   build-release.yml, then wait for approval on the "release" environment
@@ -198,7 +220,7 @@ jobs:
 
   publish-pypi:
     name: Publish to PyPI
-    needs: [verify, build]
+    needs: [verify, build, publish-npm]
     if: needs.verify.outputs.dry_run != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15

@@ -686,12 +686,20 @@ const EGRESS_PLACE = {
 };
 const EGRESS_SCAN_CAP = 1024 * 1024;
 
+/* A request part over EGRESS_SCAN_CAP characters is refused, not scanned in part: the data could sit past the part that was read. */
+function egressTooLarge(mode, what) {
+  const tail = 'Next step: tell the user; do not resend this content in parts.';
+  if (mode === 'deny') return { decision: 'deny', message: 'zn blocked this ' + what + ': it is too large for zn to check for personal data and secrets (over 1 MB in one part), so it was refused. ' + tail + ' Only the user can allow it, by running the request in their own terminal.' };
+  return { decision: 'ask', message: 'zn: this ' + what + ' is too large for zn to check for personal data and secrets (over 1 MB in one part). Approve it only if no personal data or secret may be in it.' };
+}
+
 /*
  * Scans the places a request sends data (policy.egressParts and friends) with the scrubber engine and returns the
  * decision for the user's mode (ask or deny), or null when nothing is found. The values are never put in the message.
  */
 async function egressCheck(ev, d, agentId, mode, requests, what) {
   if (mode === 'off' || !requests.length) return null;
+  for (const r of requests) for (const part of r.parts) if (part.text && part.text.length > EGRESS_SCAN_CAP) return egressTooLarge(mode, what);
   const engine = d.engine();
   let ctx = await ctxFor(ev, d, agentId, 'bash_network');
   if (typeof engine.prepare === 'function') ctx = await engine.prepare(ctx);
@@ -702,7 +710,7 @@ async function egressCheck(ev, d, agentId, mode, requests, what) {
     let hit = false;
     for (const part of r.parts) {
       if (!part.text) continue;
-      const text = part.text.length > EGRESS_SCAN_CAP ? part.text.slice(0, EGRESS_SCAN_CAP) : part.text;
+      const text = part.text;
       // The text as written, then its percent-decoded copies (an email address is "jane.doe%40example.com" in a URL or a form).
       for (const copy of [text, ...policy.egressDecodedCopies(text)]) {
         const scanned = copy === text ? part : { where: part.where, text: copy };
