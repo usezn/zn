@@ -792,7 +792,18 @@ async fn start_proxy(args: Args) -> Result<()> {
     let mut stdout = io::stdout();
     let mut reader = BufReader::new(stdin);
     let timing = ShutdownTiming::DEFAULT;
-    let end = run_stdio_loop(&mut reader, &mut stdout, &mut signals, &state, &timing).await?;
+    let end = match run_stdio_loop(&mut reader, &mut stdout, &mut signals, &state, &timing).await {
+        Ok(end) => end,
+        Err(e) => {
+            // A read or write error before any stop signal: still checkpoint, then report it.
+            let end = LoopEnd {
+                stop_code: None,
+                delivered: false,
+            };
+            finish_shutdown(&mut stdout, &state, &end, &timing).await;
+            return Err(e);
+        }
+    };
     finish_shutdown(&mut stdout, &state, &end, &timing).await;
     if let Some(code) = end.stop_code {
         // `process::exit` runs no destructors: `finish_shutdown` checkpointed the audit database,
@@ -911,13 +922,13 @@ where
             let line = request_line.as_deref().unwrap_or("{}");
             let mut delivery = std::pin::pin!(deliver_response(&mut *stdout, &response));
             if stop_code.is_some() {
-                delivered = finish_delivery(delivery, timing.grace, state, line).await?;
+                delivered = finish_delivery(delivery, timing.grace, state, line).await;
             } else {
                 tokio::select! {
                     done = &mut delivery => done?,
                     code = signals.next_stop() => {
                         stop_code = Some(code);
-                        delivered = finish_delivery(delivery, timing.grace, state, line).await?;
+                        delivered = finish_delivery(delivery, timing.grace, state, line).await;
                     }
                 }
             }
@@ -980,32 +991,35 @@ async fn deliver_response<W: AsyncWrite + Unpin>(out: &mut W, response: &str) ->
     out.flush().await
 }
 
-/// After a stop signal, let a reply that is being written finish for `grace`. If the client does not
-/// drain it in time, the reply may be partly or wholly on the wire and cannot be recalled, and the
+/// After a stop signal, let a reply that is being written finish for `grace`. If the client does
+/// not drain it in time, or the write fails (a broken stdout pipe is likely when the client dies
+/// with the signal), the reply may be partly or wholly on the wire and cannot be recalled, and the
 /// client cannot be told anything: the outcome is recorded in the audit log as `UNCERTAIN`, not as
-/// refused. Returns whether the reply was delivered.
+/// refused, and shutdown goes on. Returns whether the reply was delivered.
 async fn finish_delivery<F>(
     delivery: std::pin::Pin<&mut F>,
     grace: std::time::Duration,
     state: &AppState,
     line: &str,
-) -> io::Result<bool>
+) -> bool
 where
     F: std::future::Future<Output = io::Result<()>>,
 {
-    match tokio::time::timeout(grace, delivery).await {
-        Ok(done) => done.map(|()| true),
-        Err(_) => {
-            let (_, tool) = request_id_and_tool(line);
-            audit_write(
-                state,
-                "SHUTDOWN",
-                AuditEntry::new("SHUTDOWN", tool, "UNCERTAIN")
-                    .with_policy("shutdown_delivery_incomplete"),
-            );
-            Ok(false)
+    let policy = match tokio::time::timeout(grace, delivery).await {
+        Ok(Ok(())) => return true,
+        Ok(Err(e)) => {
+            log::warning(format!("could not write the reply at shutdown: {e}")).ok();
+            "shutdown_delivery_failed"
         }
-    }
+        Err(_) => "shutdown_delivery_incomplete",
+    };
+    let (_, tool) = request_id_and_tool(line);
+    audit_write(
+        state,
+        "SHUTDOWN",
+        AuditEntry::new("SHUTDOWN", tool, "UNCERTAIN").with_policy(policy),
+    );
+    false
 }
 
 /// The id and the (redacted) tool name of a request line, for the shutdown records.
@@ -3868,8 +3882,7 @@ mod audit_metadata_tests {
             &st,
             line,
         )
-        .await
-        .unwrap();
+        .await;
         assert!(!delivered);
         assert!(
             started.elapsed() < std::time::Duration::from_secs(2),
@@ -3899,7 +3912,6 @@ mod audit_metadata_tests {
                 "{}",
             )
             .await
-            .unwrap()
         };
         assert!(delivered);
         let mut got = String::new();
@@ -4000,6 +4012,79 @@ mod audit_metadata_tests {
             "the undelivered reply is recorded as uncertain"
         );
         drop(client);
+    }
+
+    /// A writer whose first write fails with a broken pipe 250 ms after it starts, like a stdout
+    /// whose reader goes away together with the signal.
+    struct BrokenPipe(Option<std::pin::Pin<Box<tokio::time::Sleep>>>);
+
+    impl tokio::io::AsyncWrite for BrokenPipe {
+        fn poll_write(
+            mut self: std::pin::Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+            _: &[u8],
+        ) -> std::task::Poll<std::io::Result<usize>> {
+            let sleep = self.0.get_or_insert_with(|| {
+                Box::pin(tokio::time::sleep(std::time::Duration::from_millis(250)))
+            });
+            match std::future::Future::poll(sleep.as_mut(), cx) {
+                std::task::Poll::Pending => std::task::Poll::Pending,
+                std::task::Poll::Ready(()) => {
+                    std::task::Poll::Ready(Err(std::io::ErrorKind::BrokenPipe.into()))
+                }
+            }
+        }
+        fn poll_flush(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Ready(Err(std::io::ErrorKind::BrokenPipe.into()))
+        }
+        fn poll_shutdown(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_broken_stdout_after_a_stop_signal_still_gives_the_signal_exit_code_and_a_checkpoint()
+    {
+        for code in [143, 130, 129] {
+            let dir = tempfile::tempdir().unwrap();
+            let st = test_state(&dir.path().join("bp"), true);
+            let (mut client, server_side) = tokio::io::duplex(64 * 1024);
+            let mut reader = tokio::io::BufReader::new(server_side);
+            tokio::io::AsyncWriteExt::write_all(
+                &mut client,
+                format!("{}\n", call(1, "plain note")).as_bytes(),
+            )
+            .await
+            .unwrap();
+            let (tx, rx) = tokio::sync::mpsc::channel(1);
+            let mut signals = TestSignals(rx);
+            // The signal comes while the reply is being written; the write then fails.
+            tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                let _ = tx.send(code).await;
+            });
+            let mut timing = short_timing();
+            timing.grace = std::time::Duration::from_secs(1);
+            let mut stdout = BrokenPipe(None);
+            let end = super::run_stdio_loop(&mut reader, &mut stdout, &mut signals, &st, &timing)
+                .await
+                .expect("a write error after a stop signal is not an error of the loop");
+            super::finish_shutdown(&mut stdout, &st, &end, &timing).await;
+            assert_eq!(end.stop_code, Some(code), "the exit code is the signal's");
+            let rows = st.vault.get_recent(20).unwrap();
+            assert!(
+                rows.iter()
+                    .any(|r| r.event == "SHUTDOWN" && r.status == "UNCERTAIN"),
+                "the undelivered reply is recorded as uncertain (signal {code})"
+            );
+            drop(client);
+        }
     }
 
     #[tokio::test]
