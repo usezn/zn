@@ -74,10 +74,10 @@ Docker's [install page](https://docs.docker.com/ai/sandboxes/install/) lists Ubu
 
    ```bash
    cd ~/my-project
-   sbx create claude .
+   sbx create --name my-project claude .
    ```
 
-   To name it, or to point at another folder, use `sbx create --name my-project claude <path>`. Add `--no-input` to skip prompts in scripts. `sbx run --name my-project claude` also works and starts the agent right away. The first run pulls the agent image. Your project folder is mounted into the sandbox.
+   The name is what the later commands use, so keep it the same in each one. Without `--name`, `sbx` picks a name for you: run `sbx ls` to see it. To use another folder, replace `.` with its path. Add `--no-input` to skip prompts in scripts. `sbx run --name my-project claude` also works and starts the agent right away. The first run pulls the agent image. Your project folder is mounted into the sandbox.
 
 1. **Open a shell in the sandbox:**
 
@@ -99,7 +99,7 @@ Docker's [install page](https://docs.docker.com/ai/sandboxes/install/) lists Ubu
 
    > **Not verified end to end.** Installing zn-gate on the host was checked: `zn-gate analyze` blocks a sensitive-file sample. These three commands, run inside a sandbox, have not been run end to end yet. Run `zn-gate check` in the sandbox yourself before you trust it.
 
-1. **Pick a network policy** that covers the registries your project needs, for example `sbx policy allow network registry.npmjs.org`. Keep `Locked Down` if you want the agent to reach only the hosts you list.
+1. **Pick a network policy** that covers the registries your project needs, for example `sbx policy allow network registry.npmjs.org`. `Locked Down` starts without the Balanced baseline, but an agent kit can still add its own network allow rules, so it is not guaranteed to reach only the hosts you list. Before you rely on a strict allowlist, check the effective policy with `sbx policy ls` (it needs the Docker sign-in).
 
 To undo: remove the hooks inside the sandbox with `zn-gate hooks uninstall claude-code`, or remove the sandbox with `sbx rm <name>`, which deletes everything inside it, including the decision log. Export the log first with `zn-gate evidence --export --output <file>` if you want to keep it (see [`evidence`](cli.md#evidence)).
 
