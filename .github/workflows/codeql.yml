@@ -17,17 +17,19 @@ on:
     branches: [ main, 'release/**' ]
   pull_request:
     branches: [ main, next, 'release/**' ]
-    # A pull request that changes only documentation has no code for CodeQL to read, so it skips the four
-    # analyses. The paths-ignore filter skips the run only when EVERY changed file matches. This workflow is
-    # not a required check (a skipped workflow would leave a required check pending), and pushes, the weekly
-    # run and the nightly run on next are not filtered. Anything else, including a change under .github/,
-    # runs in full.
+    # A pull request that changes only documentation or images has no code for CodeQL to read, so it skips the
+    # four analyses. The paths-ignore filter skips the run only when EVERY changed file matches. Patterns name
+    # file extensions CodeQL does not analyze, never whole directories: a script added under docs/ or assets/
+    # still runs. A Markdown file anywhere, .github included, is ignored by **/*.md. This workflow is not a
+    # required check (a skipped workflow would leave a required check pending), and pushes, the weekly run and
+    # the nightly run on next are not filtered.
     paths-ignore:
-      - 'docs/**'
       - '**/*.md'
+      - '**/*.png'
+      - '**/*.svg'
+      - '**/*.excalidraw'
       - 'LICENSE'
       - 'NOTICE'
-      - 'assets/**'
   schedule:
     - cron: '37 4 * * 1'
   workflow_dispatch:
