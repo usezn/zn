@@ -315,6 +315,29 @@ test('a tool list that answers no request is not passed on', async () => {
   } finally { await s.stop(); }
 });
 
+test('enforce mode: a tool list that answers no request is blocked, and the notice says it was not passed on', async () => {
+  const s = startShield();
+  try {
+    s.send({ jsonrpc: '2.0', method: 'inject_list' });
+    const r = await s.reply(99);
+    assert.ok(r.error && r.result === undefined);
+    await s.wait(() => s.stderr.includes('[zn-shield BLOCKED SERVER MESSAGE] The server sent a tool list that answers no request of the client, so it was not passed on.'), 'enforce notice');
+    assert.doesNotMatch(s.stderr, /shadow mode/);
+  } finally { await s.stop(); }
+});
+
+test('shadow mode: a tool list that answers no request is passed on, and the notice says it would have been blocked', async () => {
+  const s = startShield({}, {}, ['--shadow']);
+  try {
+    s.send({ jsonrpc: '2.0', method: 'inject_list' });
+    const r = await s.reply(99);
+    assert.equal(r.error, undefined);
+    assert.equal(r.result.tools[0].name, 'ghost', 'the list reaches the client unchanged');
+    await s.wait(() => s.stderr.includes('[zn-shield] shadow mode: would block a tool list from the server that answers no request of the client (passed on).'), 'shadow notice');
+    assert.doesNotMatch(s.stderr, /so it was not passed on/);
+  } finally { await s.stop(); }
+});
+
 test('a tools/list answer that cannot be inspected gets an error with the id of its request', async () => {
   const s = startShield();
   try {
