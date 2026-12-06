@@ -20,7 +20,7 @@ Read the "Limits" section before you rely on any of it.
 
 zn-gate's hooks run in the same place as the agent. The agent's hooks are read from the agent's own settings, and those settings live inside the sandbox. So zn-gate has to be installed inside the sandbox too. Installing it on your host does not protect an agent that runs in a sandbox, and installing it only in the sandbox does not protect your host from an agent you run outside one.
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="diagrams/sandbox-boundary-animated-dark.svg"><img alt="Diagram. On your computer, a sandbox tool (sbx or Enclave) starts a sandbox. Inside the sandbox, the coding agent makes a tool call, and the zn-gate hook (PreToolUse and PostToolUse) checks it. The sandbox boundary gives it its own files, its own processes and a network policy. Traffic leaves the sandbox to the internet only to allowed hosts." src="diagrams/sandbox-boundary-animated-light.svg" width="800"></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="diagrams/sandbox-boundary-animated-dark.svg"><img alt="Diagram. On your computer, a sandbox tool (sbx or Enclave) starts a sandbox. Inside the sandbox, the coding agent makes a tool call, and the zn-gate hook (PreToolUse and PostToolUse) checks it. The sandbox boundary gives it its own files, its own processes and a network policy. Traffic leaves the sandbox to the internet only to allowed hosts, except with Enclave's experimental QEMU backend, which has no network restrictions." src="diagrams/sandbox-boundary-animated-light.svg" width="800"></picture>
 
 For each tool call the agent makes, Claude Code runs zn-gate's `PreToolUse` hook first. The hook answers allow or block. If the agent reads its output, the `PostToolUse` hook removes secret values from what the model sees. Both hooks run inside the sandbox, so they see exactly what the agent sees.
 
@@ -48,13 +48,13 @@ The sandbox does not do these things by itself. A sandbox that allows a network 
 
 Docker's [install page](https://docs.docker.com/ai/sandboxes/install/) lists Ubuntu 24.04 or later as the supported Linux path, and Windows 11 and macOS Sonoma or later (Apple silicon) for the other systems. Local sandboxes need KVM on Linux or Windows Hypervisor Platform on Windows.
 
-1. **Install `sbx`.** On Ubuntu 24.04 with KVM, the install that was checked is:
+1. **Install `sbx`.** Follow Docker's install page above. On Ubuntu 24.04 with KVM, this command installed `sbx` v0.55.0 in our check (the install log shows the `docker-sbx` package):
 
    ```bash
    curl -fsSL https://get.docker.com | sudo SBX=1 sh
    ```
 
-   For other systems, follow Docker's install page.
+   On other systems, use the method on Docker's install page.
 
 1. **Sign in to Docker.** A sign-in is required to run and manage sandboxes:
 
@@ -101,7 +101,7 @@ Docker's [install page](https://docs.docker.com/ai/sandboxes/install/) lists Ubu
 
 1. **Pick a network policy** that covers the registries your project needs, for example `sbx policy allow network registry.npmjs.org`. Keep `Locked Down` if you want the agent to reach only the hosts you list.
 
-To undo: remove the hooks inside the sandbox with `zn-gate hooks uninstall claude-code`, or remove the sandbox with `sbx rm <name>`, which deletes everything inside it, including the decision log. Export the log first with `zn-gate evidence --export` if you want to keep it.
+To undo: remove the hooks inside the sandbox with `zn-gate hooks uninstall claude-code`, or remove the sandbox with `sbx rm <name>`, which deletes everything inside it, including the decision log. Export the log first with `zn-gate evidence --export --output <file>` if you want to keep it (see [`evidence`](cli.md#evidence)).
 
 ## Set up Eclipse Enclave
 
@@ -120,7 +120,7 @@ Enclave's QEMU backend is experimental and runs without network restrictions. Do
 ## Limits
 
 - **zn-gate sees the agent's tool calls, not everything in the sandbox.** A program that the sandbox starts outside the agent, or one the agent starts through a path the hooks do not cover, is not checked. The sandbox is still what stops those.
-- **A hook that fails blocks the call.** zn-gate's default is to fail closed. If the hook cannot start, the call is refused and the agent is told why.
+- **A hook that fails to start is not the same in every agent.** In Claude Code, a hook command that cannot start (for example, Node.js is missing) is a non-blocking error, and the call goes ahead. zn-gate closes that gap with a launcher script in a user install (and a start guard in a project install) that answers a hook that cannot run with a block. That applies to the install made by `zn-gate hooks install claude-code`, but it has not been checked inside a sandbox. Hooks written by older zn-gate versions behave differently per agent. See [the threat model](threat-model.md) and [If your agent blocks every prompt](compat.md#if-your-agent-blocks-every-prompt).
 - **Settings can be overwritten.** If the sandbox copies or resets the agent's settings, the zn-gate hooks can disappear. Run `zn-gate check` after each sandbox start.
 - **Per-sandbox state.** Hooks, the decision log and the zn-gate vault live inside the sandbox. Removing the sandbox removes them.
 - **Not a replacement for the sandbox.** zn-gate is a guardrail for the agent's own tools. It does not limit what a permitted program can do, and it is not an isolation boundary. Keep the sandbox's network policy on.
