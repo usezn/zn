@@ -20,7 +20,7 @@ use opentelemetry_sdk::{trace::SdkTracerProvider, Resource};
 use std::convert::Infallible;
 use std::path::PathBuf;
 use std::sync::Arc;
-use tokio::io::{self, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{self, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::broadcast;
 use tower_governor::GovernorLayer;
 use tower_http::cors::{AllowOrigin, CorsLayer};
@@ -807,6 +807,7 @@ async fn start_proxy(args: Args) -> Result<()> {
                 zn::bounded_line::MAX_STDIN_LINE_BYTES,
             ) => read?,
         };
+        let mut request_line: Option<String> = None;
         let response = match read {
             zn::bounded_line::BoundedLine::Eof => break,
             zn::bounded_line::BoundedLine::TooLong(head) => Some(zn::bounded_line::oversize_reply(
@@ -814,9 +815,10 @@ async fn start_proxy(args: Args) -> Result<()> {
                 zn::bounded_line::MAX_STDIN_LINE_BYTES,
             )),
             zn::bounded_line::BoundedLine::Line(line) => {
+                request_line = Some(line.clone());
                 // The request runs in its own task, so the loop can still see a stop signal while a
                 // large request keeps a worker thread busy.
-                let task = tokio::spawn({
+                let mut task = tokio::spawn({
                     let state = state.clone();
                     let line = line.clone();
                     async move {
@@ -826,21 +828,31 @@ async fn start_proxy(args: Args) -> Result<()> {
                             .flatten()
                     }
                 });
-                let work = async { task.await.ok().flatten() };
-                tokio::pin!(work);
                 tokio::select! {
-                    response = &mut work => response,
+                    joined = &mut task => joined.ok().flatten(),
                     code = signals.recv() => {
                         stop_code = Some(code);
-                        finish_or_refuse(work, SHUTDOWN_GRACE, &state, &line).await
+                        finish_or_refuse(task, SHUTDOWN_GRACE, &state, &line).await
                     }
                 }
             }
         };
         if let Some(response) = response {
-            stdout.write_all(response.as_bytes()).await?;
-            stdout.write_all(b"\n").await?;
-            stdout.flush().await?;
+            // Delivery is part of the bounded shutdown path: a client that stops reading stdout
+            // must not keep the gateway from stopping.
+            let line = request_line.as_deref().unwrap_or("{}");
+            let mut delivery = std::pin::pin!(deliver_response(&mut stdout, &response));
+            if stop_code.is_some() {
+                finish_delivery(delivery, SHUTDOWN_GRACE, &state, line).await?;
+            } else {
+                tokio::select! {
+                    done = &mut delivery => done?,
+                    code = signals.recv() => {
+                        stop_code = Some(code);
+                        finish_delivery(delivery, SHUTDOWN_GRACE, &state, line).await?;
+                    }
+                }
+            }
         }
         if stop_code.is_some() {
             break;
@@ -858,6 +870,55 @@ async fn start_proxy(args: Args) -> Result<()> {
     }
 
     Ok(())
+}
+
+/// Write one reply line and flush it.
+async fn deliver_response<W: AsyncWrite + Unpin>(out: &mut W, response: &str) -> io::Result<()> {
+    out.write_all(response.as_bytes()).await?;
+    out.write_all(b"\n").await?;
+    out.flush().await
+}
+
+/// After a stop signal, let a reply that is being written finish for `grace`. If the client does not
+/// drain it in time, the reply may be partly or wholly on the wire and cannot be recalled, and the
+/// client cannot be told anything: the outcome is recorded in the audit log as `UNCERTAIN`, not as
+/// refused. Returns whether the reply was delivered.
+async fn finish_delivery<F>(
+    delivery: std::pin::Pin<&mut F>,
+    grace: std::time::Duration,
+    state: &AppState,
+    line: &str,
+) -> io::Result<bool>
+where
+    F: std::future::Future<Output = io::Result<()>>,
+{
+    match tokio::time::timeout(grace, delivery).await {
+        Ok(done) => done.map(|()| true),
+        Err(_) => {
+            let (_, tool) = request_id_and_tool(line);
+            audit_write(
+                state,
+                "SHUTDOWN",
+                AuditEntry::new("SHUTDOWN", tool, "UNCERTAIN")
+                    .with_policy("shutdown_delivery_incomplete"),
+            );
+            Ok(false)
+        }
+    }
+}
+
+/// The id and the (redacted) tool name of a request line, for the shutdown records.
+fn request_id_and_tool(line: &str) -> (Option<serde_json::Value>, String) {
+    match serde_json::from_str::<serde_json::Value>(line) {
+        Ok(v) => (
+            v.get("id").cloned(),
+            v.pointer("/params/name")
+                .and_then(|n| n.as_str())
+                .map(Scrubber::redact_for_log)
+                .unwrap_or_else(|| "-".to_string()),
+        ),
+        Err(_) => (None, "-".to_string()),
+    }
 }
 
 /// How long a request in flight may take to finish after a stop signal before it is refused.
@@ -914,30 +975,31 @@ impl ShutdownSignals {
     }
 }
 
-/// After a stop signal, let the request in flight finish for `grace`. If it cannot, refuse it with a
-/// JSON-RPC error (when it had an id) and record the refusal in the audit log.
-async fn finish_or_refuse<F>(
-    work: std::pin::Pin<&mut F>,
+/// After a stop signal, let the request in flight finish for `grace`. If it cannot, cancel its task
+/// (dropping a `JoinHandle` would only detach it) and wait for the cancellation, so nothing of it
+/// runs on or writes an audit row after the refusal. Then refuse it with a JSON-RPC error (when it
+/// had an id) and record the refusal in the audit log.
+///
+/// A request is only forwarded to the MCP server when the loop writes the task's reply to stdout, and
+/// the loop does not do that for a cancelled task, so a refused request was never forwarded.
+async fn finish_or_refuse(
+    mut task: tokio::task::JoinHandle<Option<String>>,
     grace: std::time::Duration,
     state: &AppState,
     line: &str,
-) -> Option<String>
-where
-    F: std::future::Future<Output = Option<String>>,
-{
-    if let Ok(response) = tokio::time::timeout(grace, work).await {
-        return response;
+) -> Option<String> {
+    if let Ok(joined) = tokio::time::timeout(grace, &mut task).await {
+        return joined.ok().flatten();
     }
-    let (id, tool) = match serde_json::from_str::<serde_json::Value>(line) {
-        Ok(v) => (
-            v.get("id").cloned(),
-            v.pointer("/params/name")
-                .and_then(|n| n.as_str())
-                .map(Scrubber::redact_for_log)
-                .unwrap_or_else(|| "-".to_string()),
-        ),
-        Err(_) => (None, "-".to_string()),
-    };
+    task.abort();
+    match task.await {
+        // It finished in the instant between the timeout and the cancellation: its reply stands.
+        Ok(response) => return response,
+        Err(e) if e.is_cancelled() => {}
+        // The task panicked: nothing was forwarded either.
+        Err(_) => {}
+    }
+    let (id, tool) = request_id_and_tool(line);
     audit_write(
         state,
         "SHUTDOWN",
@@ -947,7 +1009,7 @@ where
         jsonrpc_error_response(
             Some(id),
             -32001,
-            "zn is shutting down and could not finish this request; it was not completed",
+            "zn is shutting down and could not finish this request; it was cancelled and not forwarded to the MCP server",
         )
     })
 }
@@ -3522,34 +3584,117 @@ mod audit_metadata_tests {
         let dir = tempfile::tempdir().unwrap();
         let st = test_state(&dir.path().join("s"), true);
         let line = r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"slow_tool","arguments":{}}}"#;
-        let work = async {
-            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
-            None::<String>
-        };
-        tokio::pin!(work);
-        let out = super::finish_or_refuse(work, std::time::Duration::from_millis(50), &st, line)
+        let late_effect = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let task = tokio::spawn({
+            let st = st.clone();
+            let late_effect = late_effect.clone();
+            async move {
+                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                // What a request that outlived the refusal would do: write its own audit row and
+                // hand a reply to be forwarded.
+                late_effect.store(true, std::sync::atomic::Ordering::SeqCst);
+                audit_write(
+                    &st,
+                    "TOOL_CALL",
+                    AuditEntry::new("TOOL_CALL", "slow_tool".to_string(), "ALLOWED"),
+                );
+                Some(r#"{"forwarded":true}"#.to_string())
+            }
+        });
+        let out = super::finish_or_refuse(task, std::time::Duration::from_millis(50), &st, line)
             .await
             .expect("a request with an id gets a reply");
         let v: serde_json::Value = serde_json::from_str(&out).unwrap();
         assert_eq!(v["id"], 7);
         assert_eq!(v["error"]["code"], -32001);
-        let rows = st.vault.get_recent(10).unwrap();
+        let msg = v["error"]["message"].as_str().unwrap();
         assert!(
-            rows.iter().any(|r| r.event == "SHUTDOWN"
-                && r.status == "REFUSED"
-                && r.tool_name == "slow_tool"),
-            "the refusal must be in the audit log"
+            msg.contains("cancelled") && msg.contains("not forwarded"),
+            "the refusal says what happened: {msg}"
         );
+        // Well past the moment the task would have finished had it only been detached.
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        assert!(
+            !late_effect.load(std::sync::atomic::Ordering::SeqCst),
+            "the cancelled request must not keep running"
+        );
+        let rows = st.vault.get_recent(10).unwrap();
+        let for_tool: Vec<_> = rows.iter().filter(|r| r.tool_name == "slow_tool").collect();
+        assert_eq!(
+            for_tool.len(),
+            1,
+            "only the refusal row exists: {for_tool:?}"
+        );
+        assert_eq!(for_tool[0].event, "SHUTDOWN");
+        assert_eq!(for_tool[0].status, "REFUSED");
     }
 
     #[tokio::test]
     async fn a_request_that_finishes_within_the_grace_keeps_its_reply() {
         let dir = tempfile::tempdir().unwrap();
         let st = test_state(&dir.path().join("f"), true);
-        let work = async { Some("done".to_string()) };
-        tokio::pin!(work);
-        let out = super::finish_or_refuse(work, std::time::Duration::from_secs(1), &st, "{}").await;
+        let task = tokio::spawn(async { Some("done".to_string()) });
+        let out = super::finish_or_refuse(task, std::time::Duration::from_secs(1), &st, "{}").await;
         assert_eq!(out.as_deref(), Some("done"));
+    }
+
+    #[tokio::test]
+    async fn a_reply_the_client_does_not_read_cannot_hold_up_shutdown() {
+        let dir = tempfile::tempdir().unwrap();
+        let st = test_state(&dir.path().join("bp"), true);
+        let line = r#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"big_reply","arguments":{}}}"#;
+        // A pipe with a tiny buffer that nobody reads from: the write cannot complete.
+        let (mut writer, _reader_that_never_reads) = tokio::io::duplex(16);
+        let reply = "x".repeat(4096);
+        let started = std::time::Instant::now();
+        let mut delivery = std::pin::pin!(super::deliver_response(&mut writer, &reply));
+        let delivered = super::finish_delivery(
+            delivery.as_mut(),
+            std::time::Duration::from_millis(100),
+            &st,
+            line,
+        )
+        .await
+        .unwrap();
+        assert!(!delivered);
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(2),
+            "shutdown stays bounded"
+        );
+        let rows = st.vault.get_recent(10).unwrap();
+        assert!(
+            rows.iter().any(|r| r.event == "SHUTDOWN"
+                && r.status == "UNCERTAIN"
+                && r.tool_name == "big_reply"),
+            "an undelivered reply is recorded as uncertain, not refused"
+        );
+        assert!(!rows.iter().any(|r| r.status == "REFUSED"));
+    }
+
+    #[tokio::test]
+    async fn a_reply_that_is_read_in_time_is_delivered_at_shutdown() {
+        let dir = tempfile::tempdir().unwrap();
+        let st = test_state(&dir.path().join("ok"), true);
+        let (mut writer, mut reader) = tokio::io::duplex(1024);
+        let delivered = {
+            let mut delivery = std::pin::pin!(super::deliver_response(&mut writer, "{}"));
+            super::finish_delivery(
+                delivery.as_mut(),
+                std::time::Duration::from_secs(1),
+                &st,
+                "{}",
+            )
+            .await
+            .unwrap()
+        };
+        assert!(delivered);
+        let mut got = String::new();
+        drop(writer);
+        tokio::io::AsyncReadExt::read_to_string(&mut reader, &mut got)
+            .await
+            .unwrap();
+        assert_eq!(got, "{}\n");
+        assert!(st.vault.get_recent(10).unwrap().is_empty());
     }
 
     #[test]
