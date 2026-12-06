@@ -32,7 +32,7 @@ from typing import Any, Dict, FrozenSet, List, NamedTuple, Optional, Pattern, Tu
 from .rules import Assessment
 from .win_path import drop_streams_and_dots, normalize_win32_spelling
 
-COMMAND_RULES_VERSION = "2026-12-04.6"
+COMMAND_RULES_VERSION = "2026-12-04.7"
 
 _REASONS = {
     "rm_root_home": "it deletes the home folder, the filesystem root or a system folder, recursively",
@@ -273,7 +273,17 @@ _OI_HOME_RE = re.compile(
     _A,
 )
 _OI_AFTER_HOME_RE = re.compile(r"^\s{0,20}(?:[,)}\]]|\Z)", _A)
-_OI_LITERAL_RE = re.compile(r"""^[rRbBuUfF]{0,2}(['"`])((?:[^'"`\\\r\n]|\\.){0,200})\1""", _A)
+_OI_LITERAL_RE = re.compile(r"""^[rRbBuUfF]{0,2}(['"`])((?:[^'"`\\\r\n]|\\.)*)\1""", _A)
+# A literal that is still open where the text read ends (no closing quote, quote or line break before it).
+_OI_OPEN_LITERAL_RE = re.compile(r"""^[rRbBuUfF]{0,2}['"`](?:[^'"`\\\r\n]|\\.)*\\?\Z""", _A)
+# How much code after a delete call is read; a path literal still open past it is refused.
+_OI_WINDOW = 8192
+# A later keyword argument that names the path: rmtree(ignore_errors=True, path='/etc'). Looked for up to the first ), ; or
+# line break and within this many characters.
+_OI_KWARG_RE = re.compile(r",\s?(?:path|dirname|dir)\s?=(?!=)", _A)
+_OI_KWARG_END_RE = re.compile(r"[);\n]")
+_OI_KWARG_SPAN = 512
+_OI_WS_RE = re.compile(r"\s+")
 _OI_ENV_HOME_RE = re.compile(r"""\$ENV\{['"]?HOME['"]?\}|\$\{?HOME\}?|%USERPROFILE%""", _AI)
 
 _ANSI_C_RE = re.compile(r"\$'((?:[^'\\]|\\[\s\S])*)'")
@@ -1375,36 +1385,60 @@ def _interpreter_code(kind: str, rest: List[str]) -> List[str]:
     return out
 
 
-def _protected_argument(tail: str) -> bool:
-    """True when the first argument of a delete call names the home folder, the root or a system folder."""
+def _protected_argument(tail: str, cut: bool = False) -> Optional[str]:
+    """rm_root_home when the first argument of a delete call names the home folder, the root or a system folder; the
+    overflow refusal when it is a literal still open where the text read ends (cut: the code goes on past the tail)."""
     t = re.sub(r"^\s{0,20}", "", tail, count=1, flags=_A)
     wrap = _OI_PATH_WRAP_RE.match(t)
     if wrap:
         t = t[wrap.end():]
     home = _OI_HOME_RE.match(t)
     if home:
-        return bool(_OI_AFTER_HOME_RE.match(t[home.end():]))
+        return "rm_root_home" if _OI_AFTER_HOME_RE.match(t[home.end():]) else None
     lit = _OI_LITERAL_RE.match(t)
     if lit is None:
-        return False
-    return bool(_dangerous_path(_OI_ENV_HOME_RE.sub("~", lit.group(2))))
+        return _OVERFLOW if cut and _OI_OPEN_LITERAL_RE.match(t) else None
+    return "rm_root_home" if _dangerous_path(_OI_ENV_HOME_RE.sub("~", lit.group(2))) else None
 
 
-def _code_deletes_protected(code: str) -> bool:
-    """True when interpreter code calls a recursive delete on the home folder, the root or a system folder."""
+def _delete_target(tail: str, cut: bool) -> Optional[str]:
+    """The first argument of a delete call, then a path= keyword argument after other keyword arguments."""
+    hit = _protected_argument(tail, cut)
+    if hit:
+        return hit
+    span = tail[:_OI_KWARG_SPAN]
+    end = _OI_KWARG_END_RE.search(span)
+    for k in _OI_KWARG_RE.finditer(span, 0, end.start() if end else len(span)):
+        hit = _protected_argument(tail[k.end():], cut)
+        if hit:
+            return hit
+    return None
+
+
+def _one_space(m: "re.Match[str]") -> str:
+    return "\n" if "\n" in m.group(0) or "\r" in m.group(0) else " "
+
+
+def _code_deletes_protected(code: str) -> Optional[str]:
+    """rm_root_home when interpreter code calls a recursive delete on the home folder, the root or a system folder; the
+    overflow refusal when its path literal is longer than the text read."""
+    # Each run of whitespace reads as one space (or one line break), so no amount of padding moves the path out of reach.
+    code = _OI_WS_RE.sub(_one_space, code)
     for m in _OI_CALL_RE.finditer(code):
         name = m.group(1)
         if name in _OI_NEEDS_PAREN and not m.group(2):
             continue
-        tail = code[m.end():m.end() + 300]
-        if name in _OI_NEEDS_RECURSIVE and not _OI_RECURSIVE_RE.search(tail):
-            continue
-        if _protected_argument(tail):
-            return True
+        tail = code[m.end():m.end() + _OI_WINDOW]
+        hit = _delete_target(tail, m.end() + _OI_WINDOW < len(code))
+        if hit == _OVERFLOW:
+            return hit
+        if hit and (name not in _OI_NEEDS_RECURSIVE or ("recursive" in tail and _OI_RECURSIVE_RE.search(tail))):
+            return hit
     for m in _OI_GLOB_RE.finditer(code):
-        if _protected_argument(code[m.end():m.end() + 300]):
-            return True
-    return False
+        hit = _protected_argument(code[m.end():m.end() + _OI_WINDOW], m.end() + _OI_WINDOW < len(code))
+        if hit:
+            return hit
+    return None
 
 
 def _reads_script_from_stdin(kind: str, rest: List[str]) -> bool:
@@ -1787,9 +1821,13 @@ def _is_encoded_command_flag(w: str) -> bool:
     return f == "ec" or "encodedcommand".startswith(f)
 
 
+# The longest -EncodedCommand value that is decoded; a longer one is refused (pwsh on Linux or macOS takes about 128 KB).
+_ENCODED_MAX = 100000
+
+
 def _decode_encoded_command(b64: str) -> Optional[str]:
     """The PowerShell text of an -EncodedCommand value (base64 of UTF-16LE), or None when it is not base64."""
-    if not re.match(r"^[A-Za-z0-9+/]{4,}={0,2}\Z", b64) or len(b64) > 100000:
+    if not re.match(r"^[A-Za-z0-9+/]{4,}={0,2}\Z", b64) or len(b64) > _ENCODED_MAX:
         return None
     s = b64.rstrip("=")
     try:
@@ -1908,6 +1946,9 @@ def _check_head(args: List[str], depth: int, known: Any, rc: int = 0) -> Optiona
             # -EncodedCommand, any prefix of it from -e (-en, -enc...) and -ec, also with a slash: the program is base64 of UTF-16LE text.
             e = next((j for j, w in enumerate(rest) if _is_encoded_command_flag(w)), -1)
             if e >= 0 and e + 1 < len(rest):
+                # A value too long to decode is refused, not skipped: its program would not be read.
+                if len(rest[e + 1]) > _ENCODED_MAX:
+                    return _OVERFLOW
                 code = _decode_encoded_command(rest[e + 1])
     elif head == "cmd":
         k = next((j for j, w in enumerate(rest) if re.match(r"^/[ck]\Z", w, re.I)), -1)
@@ -1934,8 +1975,10 @@ def _check_head(args: List[str], depth: int, known: Any, rc: int = 0) -> Optiona
     # The code is a download in a substitution: python3 -c "$(curl URL)" runs what was downloaded.
     if kind and any(re.match(r"^\s*(?:\$\(|`)", c) and _DOWNLOAD_SUBST_RE.search(c) for c in _interpreter_code(kind, rest)):
         return "pipe_to_shell"
-    if kind and any(_code_deletes_protected(c) for c in _interpreter_code(kind, rest)):
-        return "rm_root_home"
+    for c in _interpreter_code(kind, rest) if kind else []:
+        hit = _code_deletes_protected(c)
+        if hit:
+            return hit
 
     if head in _RM_HEADS:
         if any(_recursive_flag(w, head) for w in rest) and any(_dangerous_path(_from_cwd(known, w)) for w in _operands(rest, head)):
