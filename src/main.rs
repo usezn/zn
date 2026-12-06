@@ -791,18 +791,14 @@ async fn start_proxy(args: Args) -> Result<()> {
     let mut reader = BufReader::new(stdin);
 
     // A line is read with a size limit: one without a newline cannot make the gateway buffer forever.
+    // The limit is `server.stdin_max_line_bytes` (16 MiB by default).
+    let max_line = state.config.server.stdin_line_limit();
     loop {
-        let response = match zn::bounded_line::read_line_bounded(
-            &mut reader,
-            zn::bounded_line::MAX_STDIN_LINE_BYTES,
-        )
-        .await?
-        {
+        let response = match zn::bounded_line::read_line_bounded(&mut reader, max_line).await? {
             zn::bounded_line::BoundedLine::Eof => break,
-            zn::bounded_line::BoundedLine::TooLong(head) => Some(zn::bounded_line::oversize_reply(
-                &head,
-                zn::bounded_line::MAX_STDIN_LINE_BYTES,
-            )),
+            zn::bounded_line::BoundedLine::TooLong(head) => {
+                Some(zn::bounded_line::oversize_reply(&head, max_line))
+            }
             zn::bounded_line::BoundedLine::Line(line) => process_mcp_message(&line, &state, None)
                 .await
                 .ok()

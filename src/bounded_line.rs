@@ -7,8 +7,9 @@
 
 use tokio::io::{self, AsyncBufRead, AsyncBufReadExt};
 
-/// Largest stdin JSON-RPC line the gateway accepts, in bytes. A frame may carry a base64 image, so the
-/// limit is well above the 1 MiB WebSocket message limit.
+/// Default for the largest stdin JSON-RPC line the gateway accepts, in bytes (`server.stdin_max_line_bytes`
+/// and `ZN_STDIN_MAX_LINE_BYTES` change it). A frame may carry a base64 image, so the limit is well above
+/// the 1 MiB WebSocket message limit.
 pub const MAX_STDIN_LINE_BYTES: usize = 16 * 1024 * 1024;
 
 /// How many leading bytes of an oversized line are kept. The same window the Node gateway reads for the
@@ -90,12 +91,24 @@ pub fn oversize_reply(head: &[u8], max: usize) -> String {
         "error": {
             "code": -32600,
             "message": format!(
-                "[zn-gate] Invalid request: the message is larger than {} MiB.",
-                max / (1024 * 1024)
+                "[zn-gate] Invalid request: the message is larger than {}.",
+                size_label(max)
             ),
         },
     })
     .to_string()
+}
+
+/// A size for a message: whole MiB, else whole KiB, else bytes.
+fn size_label(bytes: usize) -> String {
+    const MIB: usize = 1024 * 1024;
+    if bytes >= MIB && bytes / MIB * MIB == bytes {
+        format!("{} MiB", bytes / MIB)
+    } else if bytes >= 1024 && bytes / 1024 * 1024 == bytes {
+        format!("{} KiB", bytes / 1024)
+    } else {
+        format!("{bytes} bytes")
+    }
 }
 
 /// The first top-level `"id"` member of a JSON object text that is cut off after `head`, when its value is
@@ -177,6 +190,23 @@ mod tests {
 
     fn reply_of(head: &[u8]) -> serde_json::Value {
         serde_json::from_str(&oversize_reply(head, MAX_STDIN_LINE_BYTES)).unwrap()
+    }
+
+    #[test]
+    fn the_reply_names_a_configured_limit() {
+        for (max, label) in [
+            (16 * 1024 * 1024, "16 MiB"),
+            (4 * 1024 * 1024, "4 MiB"),
+            (512 * 1024, "512 KiB"),
+            (1000, "1000 bytes"),
+        ] {
+            let reply: serde_json::Value =
+                serde_json::from_str(&oversize_reply(b"{\"id\":1,", max)).unwrap();
+            assert_eq!(
+                reply["error"]["message"],
+                format!("[zn-gate] Invalid request: the message is larger than {label}.")
+            );
+        }
     }
 
     #[tokio::test]
