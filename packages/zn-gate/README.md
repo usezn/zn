@@ -186,6 +186,23 @@ npx -y zn-gate connect
 
 Optional, and you do it yourself in your own terminal (an agent cannot). It opens usezn.com so you can create an analysis-only API key (it cannot read your usage or manage keys), then asks you to paste it at a hidden prompt. A full-access key is refused. The key is kept in your system keychain (or the zn vault when there is no keychain), never written to a file, and zn's hooks refuse the direct ways for your agent to read it. After that, the text you or your agent send through `analyze_prompt`, with detected secrets removed first, is also checked by the Galvanize 3.1 classifier at usezn.com. Until you run it, nothing is sent. `zn-gate disconnect` removes the key from this computer and asks whether to revoke it on usezn.com too (default no). [How it works](https://github.com/usezn/zn/blob/main/docs/connect.md).
 
+## Behind a proxy
+
+The npm package runs on Node.js, and Node.js ignores `HTTPS_PROXY` and `HTTP_PROXY` unless you turn on its own proxy support. On a network that needs a proxy, set both in the terminal where you run zn-gate:
+
+```bash
+export HTTPS_PROXY=http://proxy.example.com:3128
+export NODE_USE_ENV_PROXY=1
+```
+
+`NODE_USE_ENV_PROXY=1` (or the `--use-env-proxy` flag) is opt-in. It exists in Node.js 22.21.0 and later and in 24.0.0 and later; older versions ignore it. Without it, zn-gate connects directly, and on a network that blocks direct connections the cloud calls fail. `connect`, `disconnect --revoke`, `stats share` and the team commands all follow this rule. To reach a host directly even when a proxy is set, add it to `NO_PROXY`.
+
+The cloud calls go to `api.usezn.com` on port 443 (team commands use the server you give them), so the proxy must allow that host. The local checks never need the network.
+
+The Python package uses Python's standard library, which reads `HTTPS_PROXY` and `NO_PROXY` by itself, with no extra switch. It has no `connect` command.
+
+For a worked example, see [the cloud check behind a corporate proxy](https://github.com/usezn/zn/blob/main/docs/examples/zn-connect-behind-a-proxy.md). For how Node.js handles proxies, see the [Node.js command-line options](https://nodejs.org/api/cli.html#--use-env-proxy).
+
 ## Check that it works
 
 ```bash
