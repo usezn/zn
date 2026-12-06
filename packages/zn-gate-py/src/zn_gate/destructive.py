@@ -2614,7 +2614,7 @@ def _check_pipeline(
             if _is_block_device(t):
                 return "disk_overwrite"
     # A download saved straight onto a block device: curl -o /dev/sda, curl -o/dev/sda, wget -O/dev/sda, --output=/dev/sda.
-    for (words, _sep), h in zip(pipe, heads):
+    for (words, _sep), h in zip(pipe, heads, strict=True):
         if any(n in _DOWNLOADERS for n in h[2]):
             for t in _download_targets(words):
                 if _is_block_device(t):
