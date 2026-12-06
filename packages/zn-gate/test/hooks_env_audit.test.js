@@ -161,7 +161,7 @@ for (const scope of ['user', 'project']) {
       else fs.writeFileSync(path.join(bin, 'zn'), '#!/bin/sh\nexec ' + JSON.stringify(process.execPath) + ' ' + JSON.stringify(f.runner) + '\n', { mode: 0o755 });
       src = src.replace('const NODE = "zn";', 'const NODE = ' + JSON.stringify(path.join(bin, 'zn')) + ';');
     }
-    assert.match(src, /env: hookEnv\(/);
+    assert.match(src, /env: childEnv/);
     fs.writeFileSync(file, src);
     const hostile = hostileEnv(f);
     // Node.js (not Bun, which runs OpenCode) puts its own NODE_V8_COVERAGE back into every child it spawns, so it is left out here.

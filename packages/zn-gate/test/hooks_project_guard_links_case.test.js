@@ -63,7 +63,7 @@ for (const [name, args] of Object.entries(forms)) {
 test('OpenCode project plugin: a PATH folder whose zn really is in Node_Modules/.BIN is dropped', skip, (t) => {
   const l = layout(t, 'Node_Modules', '.BIN');
   const src = opencode.pluginSource({ scope: 'project' });
-  const m = src.match(/function projectEnv\(\) \{[\s\S]*?\n\}\n/)[0];
+  const m = src.match(/function projectEnv\(dir\) \{[\s\S]*?\n\}\n/)[0];
   const env = new Function('process', 'realpathSync', 'existsSync', 'homedir', m + '; return projectEnv();')(
     { platform: 'linux', cwd: () => '/', env: { PATH: [l.tools, '/usr/bin'].join(':') } },
     fs.realpathSync, fs.existsSync, () => '/nonexistent-home');
