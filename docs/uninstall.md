@@ -102,15 +102,15 @@ To remove everything zn-gate keeps, do these steps in order.
 
 1. Put your `.env` values back first (see [Your `.env` files and the vault](#4-your-env-files-and-the-vault)).
 2. Run `zn-gate vault purge` (see [vault purge](cli.md#vault-purge)). It deletes the vault files and the vault key in your system keychain, and checks that none is left. If you answered yes to "Delete the vault too?" in `zn-gate uninstall`, this step is already done: that answer runs the same removal. Deleting the `.zn` folder alone does not remove that key.
-3. Delete the `.zn` folder in your home folder (or the folder that `ZN_HOME` names, if you set it): `rm -rf ~/.zn`. That deletes the decision log, the statistics, your settings (`config.json`) and the `reach` and secret-request logs.
+3. Delete the `.zn` folder. It is in your home folder, or in the folder that `ZN_HOME` names if you set it. First check which folder that is: `echo "${ZN_HOME:-$HOME/.zn}"`. Then delete that folder: `rm -rf "${ZN_HOME:-$HOME/.zn}"`. That deletes the decision log, the statistics, your settings (`config.json`) and the `reach` and secret-request logs.
 
 If you deleted the folder first and the key is still in the keychain, remove it by hand. The name is `zn-vault` and the account is `age-identity` (use the name you set in `ZN_KEYCHAIN_SERVICE`, if any):
 
-- macOS: `security delete-generic-password -s zn-vault -a age-identity`
+- macOS: `security delete-generic-password -s zn-vault -a age-identity`. If you set `ZN_KEYCHAIN_PATH`, add that keychain file at the end, for example `security delete-generic-password -s zn-vault -a age-identity /home/user/custom.keychain-db`; without it, the command searches only your default keychain.
 - Windows: in Credential Manager, under Windows Credentials, delete the entry `zn-vault:age-identity`
 - Linux: `secret-tool clear service zn-vault account age-identity`
 
-The API key for `zn-gate connect` is a separate entry (`zn-cloud`). `zn-gate disconnect` removes it.
+The API key for `zn-gate connect` is a separate entry (service `zn-cloud`, account `cloud-api-key`). `zn-gate disconnect` tries to remove it from the keychain. If the keychain is locked or refuses the change, `zn-gate disconnect` still forgets zn's own setting, prints a message that the entry is left, and finishes without an error. To check, run the same command as above with the name `zn-cloud` and the account `cloud-api-key` (on macOS, `security find-generic-password -s zn-cloud -a cloud-api-key`; on Linux, `secret-tool lookup service zn-cloud account cloud-api-key`; on Windows, look for `zn-cloud:cloud-api-key` in Credential Manager). To delete a leftover entry, use the delete command for your system with those two values (on macOS, `security delete-generic-password -s zn-cloud -a cloud-api-key`, plus your `ZN_KEYCHAIN_PATH` file if you set it; on Linux, `secret-tool clear service zn-cloud account cloud-api-key`). The `zn-cloud` name does not change with `ZN_KEYCHAIN_SERVICE`.
 
 ## By agent
 
