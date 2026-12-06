@@ -265,7 +265,7 @@ function normalize(raw) {
   const file = firstString(args, FILE_KEYS);
   const kind = READ_TOOLS.has(toolName) ? 'read' : WRITE_TOOLS.has(toolName) ? 'write' : EDIT_TOOLS.has(toolName) ? 'edit' : null;
   if (kind) {
-    const e = { ...ev, tool: kind, input: { path: file, paths: file ? [file] : [], texts: [] } };
+    const e = { ...ev, tool: kind, input: { path: file, paths: file ? [file] : [], texts: kind === 'read' ? [] : require('./write-texts').writeTexts(args, ['content', 'old_string', 'new_string']) } };
     if (!file) e.unreadable = 'zn: could not read the file this call uses, so zn cannot check it. Name the file explicitly.';
     return e;
   }

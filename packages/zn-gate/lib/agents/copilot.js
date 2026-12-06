@@ -596,6 +596,7 @@ function normalize(raw) {
   }
   const { paths, bad } = pathsOf(args, { loose: !known });
   const input = { path: paths[0], paths, texts: [] };
+  if (WRITE_TOOLS.has(toolName)) input.texts = require('./write-texts').writeTexts(args, ['file_text', 'old_str', 'new_str']);
   const kind = toolName === 'view' ? 'read' : toolName === 'grep' ? 'grep' : WRITE_TOOLS.has(toolName) ? 'write' : null;
   if (kind) {
     const searchDir = kind === 'grep' ? (paths[0] ? path.resolve(cwd, paths[0]) : cwd) : null;

@@ -335,6 +335,7 @@ function normalize(raw) {
   const { paths, bad } = pathsOf(args);
   const input = { path: paths[0], paths, texts: [], ...(WRITE_TOOLS.has(toolName) ? { alsoReadCheck: true } : {}) };
   const searchDir = toolName === 'grep_search' ? (paths[0] ? path.resolve(cwd, paths[0]) : cwd) : null;
+  if (WRITE_TOOLS.has(toolName)) input.texts = require('./write-texts').writeTexts(args, ['content', 'Content', 'CodeContent', 'codeContent', 'TargetContent', 'ReplacementContent', 'old_string', 'new_string']);
   const kind = (READ_TOOLS.has(toolName) && !NAMES_ONLY_TOOLS.has(toolName)) ? 'read' : NAMES_ONLY_TOOLS.has(toolName) ? 'read_names' : toolName === 'grep_search' ? 'grep' : WRITE_TOOLS.has(toolName) ? 'write' : null;
   if (kind) {
     const e = { ...ev, tool: kind === 'read_names' ? 'read' : kind, input: searchDir ? { ...input, scanDir: searchDir } : input };
