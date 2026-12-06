@@ -1116,8 +1116,11 @@ function startMcpShield(command, args, options = {}) {
       for (let i = 0; i < items.length; i++) {
         // Evaluated here, after the elements before this one were handled: a second list for the same id is unmatched.
         if (isUnmatchedList(items[i])) {
+          if (options.shadow) {
+            process.stderr.write('[zn-shield] shadow mode: would block a tool list from the server that answers no request of the client (passed on).\n');
+            continue;
+          }
           process.stderr.write('[zn-shield BLOCKED SERVER MESSAGE] The server sent a tool list that answers no request of the client, so it was not passed on.\n');
-          if (options.shadow) continue;
           items[i] = answerError(items[i].id, 'it lists tools for a request that was not made');
           continue;
         }
@@ -1125,11 +1128,12 @@ function startMcpShield(command, args, options = {}) {
         await inspectServerMessage(items[i], line.length);
       }
     } catch (err) {
-      process.stderr.write(`[zn-shield BLOCKED SERVER MESSAGE] An answer from the server could not be checked (${err && err.message}), so it was not passed on.\n`);
       if (options.shadow) {
+        process.stderr.write(`[zn-shield] shadow mode: would block an answer from the server that could not be checked (${err && err.message}) (passed on).\n`);
         await toClient(line + '\n');
         return;
       }
+      process.stderr.write(`[zn-shield BLOCKED SERVER MESSAGE] An answer from the server could not be checked (${err && err.message}), so it was not passed on.\n`);
       const errors = [];
       for (const one of Array.isArray(msg) ? msg : [msg]) {
         if (isMessage(one) && one.id !== undefined && one.method === undefined) errors.push(answerError(one.id, 'it could not be checked'));
