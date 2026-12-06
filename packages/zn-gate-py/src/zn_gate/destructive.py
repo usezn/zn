@@ -32,7 +32,7 @@ from typing import Any, Dict, FrozenSet, List, NamedTuple, Optional, Pattern, Se
 from .rules import Assessment
 from .win_path import drop_streams_and_dots, normalize_win32_spelling
 
-COMMAND_RULES_VERSION = "2026-12-04.8"
+COMMAND_RULES_VERSION = "2026-12-06.1"
 
 _REASONS = {
     "rm_root_home": "it deletes the home folder, the filesystem root or a system folder, recursively",
@@ -902,11 +902,14 @@ class _Vars:
 _WRAPPERS = {
     "sudo": "ugphCDrtUTR", "doas": "uC", "env": "uCS", "command": "", "nohup": "", "time": "fo", "builtin": "", "exec": "a",
     "nice": "n", "timeout": "sk", "xargs": "IinLPdEsa", "setsid": "", "ionice": "cnpPu", "stdbuf": "ioe", "busybox": "",
-    "chrt": "TPD", "taskset": "c", "chroot": "ug", "runuser": "ugGsTw", "unbuffer": "", "strace": "eopsuEaOSbPIX",
+    "chrt": "TPD", "taskset": "c", "chroot": "ug", "runuser": "ugGsw", "unbuffer": "", "strace": "eopsuEaOSbPIX",
     "ltrace": "eopsunal", "nsenter": "tSG", "flock": "wE",
+    "unshare": "RwSG", "setpriv": "", "prlimit": "po", "numactl": "NmiCpw", "systemd-run": "pEHMuD", "pkexec": "", "watch": "n",
+    "parallel": "jnNSaILlCdP", "cpulimit": "lpe", "faketime": "", "bwrap": "", "firejail": "", "gosu": "", "su-exec": "",
+    "setarch": "", "linux32": "", "linux64": "", "newgrp": "", "xvfb-run": "efnpsw", "torify": "aPup", "torsocks": "aPup",
 }
 # Wrappers that take positional arguments before the command: chrt <priority>, taskset <mask> (not with -c), chroot <newroot>, flock <lock>.
-_WRAPPER_POSITIONAL = {"chrt": 1, "taskset": 1, "chroot": 1, "flock": 1}
+_WRAPPER_POSITIONAL = {"chrt": 1, "taskset": 1, "chroot": 1, "flock": 1, "faketime": 1, "gosu": 1, "su-exec": 1, "setarch": 1, "newgrp": 1}
 # Long options of each wrapper that take the next word as their value, from its own manual (--opt=value is one word either way).
 # Per wrapper, as in the Node policy: a long option not listed for the wrapper is a flag (so the chain is unsure and the later
 # words are read as commands too). sudo --shell and --login, nsenter --pid and --user are flags.
@@ -922,8 +925,24 @@ _WRAPPER_LONG_VALUE = {
     "chrt": frozenset(("--sched-runtime", "--sched-period", "--sched-deadline",)),
     "chroot": frozenset(("--userspec", "--groups",)),
     "runuser": frozenset(("--user", "--group", "--supp-group", "--shell", "--command", "--whitelist-environment", "--session-command",)),
+    "unshare": frozenset(("--root", "--wd", "--setuid", "--setgid", "--propagation", "--map-user", "--map-group", "--map-users", "--map-groups", "--monotonic", "--boottime", "--setgroups",)),
+    "setpriv": frozenset(("--reuid", "--regid", "--ruid", "--rgid", "--euid", "--egid", "--groups", "--inh-caps", "--ambient-caps", "--bounding-set", "--securebits", "--pdeathsig", "--selinux-label", "--apparmor-profile", "--landlock-access", "--landlock-rule",)),
+    "prlimit": frozenset(("--pid", "--output",)),
+    "numactl": frozenset(("--cpunodebind", "--cpubind", "--membind", "--interleave", "--preferred", "--physcpubind", "--preferred-many", "--weighted-interleave",)),
+    "systemd-run": frozenset(("--unit", "--description", "--slice", "--property", "--setenv", "--working-directory", "--uid", "--gid", "--nice", "--on-active", "--on-boot", "--on-startup", "--on-unit-active", "--on-unit-inactive", "--on-calendar", "--timer-property", "--service-type", "--host", "--machine", "--root",)),
+    "pkexec": frozenset(("--user",)),
+    "watch": frozenset(("--interval",)),
+    "parallel": frozenset(("--jobs", "--max-args", "--delimiter", "--arg-file", "--sshlogin", "--colsep", "--results", "--joblog", "--delay", "--timeout", "--retries", "--halt", "--workdir", "--wd", "--tmpdir", "--header", "--sshloginfile", "--slf", "--rpl",)),
+    "cpulimit": frozenset(("--limit", "--pid", "--exe",)),
+    "bwrap": frozenset(("--tmpfs", "--proc", "--dev", "--dir", "--chdir", "--unsetenv", "--uid", "--gid", "--hostname", "--perms", "--size", "--seccomp", "--args", "--sync-fd", "--userns", "--userns2", "--pidns", "--cap-add", "--cap-drop", "--lock-file", "--exec-label", "--file-label", "--block-fd", "--info-fd", "--json-status-fd", "--mqueue", "--remount-ro", "--userns-block-fd", "--add-seccomp-fd", "--tmp-overlay", "--ro-overlay", "--overlay-src",)),
+    "xvfb-run": frozenset(("--error-file", "--server-num", "--auth-file", "--server-args", "--xauth-protocol", "--wait",)),
     "flock": frozenset(("--timeout", "--wait", "--conflict-exit-code", "--command",)),
     "nsenter": frozenset(("--target", "--setuid", "--setgid",)),
+}
+# Long options that take more than one following word (bwrap --bind SRC DEST): the number of words each takes.
+_WRAPPER_LONG_MULTI = {
+    "bwrap": {"--bind": 2, "--bind-try": 2, "--ro-bind": 2, "--ro-bind-try": 2, "--dev-bind": 2, "--dev-bind-try": 2, "--symlink": 2,
+              "--file": 2, "--bind-data": 2, "--ro-bind-data": 2, "--setenv": 2, "--chmod": 2, "--overlay": 3},
 }
 # A word taken as an option's value that names a program zn reads (rm, sh, find, curl ...) may really be the program, if the
 # option was guessed wrong: the chain is then unsure, so that word and the later ones are read as commands too.
@@ -952,12 +971,13 @@ def _skip_wrapper(words: List[str], k: int, name: str, info: Optional[Dict[str, 
             k += 1
             break
         if t.startswith("--") and len(t) > 2:
-            valued = "=" not in t and t in _WRAPPER_LONG_VALUE.get(name, ())
+            multi = _WRAPPER_LONG_MULTI.get(name, {}).get(t, 0)
+            valued = "=" not in t and (multi > 0 or t in _WRAPPER_LONG_VALUE.get(name, ()))
             if not valued and "=" not in t:
                 unsure = True
             if valued and k + 1 < len(words) and _skipped_is_program(words[k + 1]):
                 unsure = True
-            k += 2 if valued else 1
+            k += 1 + (multi or 1) if valued else 1
             continue
         if t.startswith("-") and len(t) > 1:
             if t == "-c":
@@ -977,6 +997,9 @@ def _skip_wrapper(words: List[str], k: int, name: str, info: Optional[Dict[str, 
     if name == "timeout" and k < len(words):
         k += 1
     if name in _WRAPPER_POSITIONAL and k < len(words) and not (name == "taskset" and saw_c):
+        # A positional that is a program zn reads (setarch rm -rf DIR: no architecture given) may be the command itself.
+        if _skipped_is_program(words[k]):
+            unsure = True
         k += _WRAPPER_POSITIONAL[name]
     if info is not None and (unsure or (k < len(words) and _VALUE_LIKE_RE.search(words[k]))):
         info["unsure"] = True
@@ -1173,10 +1196,73 @@ def _add_dir(dirs: List[str], w: Optional[str]) -> None:
 
 
 # Programs that only run another command: more than 32 of them in a row is refused, not read.
+# Programs that run a command given as a string, the way sh -c does: runuser -c, flock -c, script -c, su --command=, sg GROUP CMD.
+_CMD_STRING_LAUNCHERS = frozenset(("runuser", "flock", "script", "sg", "su"))
+_CMD_CLUSTER_RE = re.compile(r"^-[A-Za-z]*c[A-Za-z]*\Z")
+# Programs that run the words after their options as a command line (watch, parallel up to its ::: list).
+_CMD_JOIN_LAUNCHERS = frozenset(("watch", "parallel"))
+# Programs that print their words or only look at them: a later word that names rm here is text, not a command.
+_TEXT_HEADS = frozenset((
+    "echo", "printf", "cat", "grep", "egrep", "fgrep", "rg", "ag", "man", "which", "whereis", "type", "ls", "head", "tail",
+    "less", "more", "wc", "diff", "sort", "uniq", "tee", "touch", "mkdir", "cp", "mv", "ln", "git", "npm", "npx", "yarn", "pnpm",
+    "pip", "pip3", "cargo", "make", "apt", "apt-get", "dpkg", "brew", "sed", "awk", "test", "[", "read", "alias", "stat", "file",
+    "realpath", "basename", "dirname",
+))
+
+
+def _launcher_strings(args: List[str], i: int, name: str) -> List[str]:
+    """The command strings that the launcher at args[i] runs (name = its program name)."""
+    out: List[str] = []
+
+    def add(s: Optional[str]) -> None:
+        if isinstance(s, str) and s.strip() != "":
+            out.append(s)
+
+    if name == "sg":
+        # sg [-] GROUP [[-c] COMMAND]
+        j = i + 1
+        if j < len(args) and args[j] == "-":
+            j += 1
+        j += 1
+        if j < len(args) and args[j] == "-c":
+            j += 1
+        if j < len(args):
+            add(" ".join(args[j:]))
+        return out
+    positional = 0
+    j = i + 1
+    while j < len(args):
+        t = args[j]
+        if t == "--":
+            break
+        if t.startswith("--command="):
+            add(t[10:])
+        elif t.startswith("--session-command="):
+            add(t[18:])
+        elif t in ("--command", "--session-command"):
+            add(args[j + 1] if j + 1 < len(args) else None)
+            j += 1
+        elif t.startswith("--"):
+            if name == "flock" and t in ("--timeout", "--wait", "--conflict-exit-code"):
+                j += 1
+        elif len(t) > 1 and t.startswith("-"):
+            if _CMD_CLUSTER_RE.match(t):
+                add(args[j + 1] if j + 1 < len(args) else None)
+                j += 1
+            elif name == "flock" and t in ("-w", "-E"):
+                j += 1
+        elif name == "flock":
+            positional += 1
+            if positional >= 2:
+                break
+        j += 1
+    return out
+
+
 _WRAPPER_CAP_NAMES = frozenset(("sudo", "doas", "env", "command", "exec", "nohup", "time", "builtin", "setsid", "nice", "ionice", "timeout"))
 
 
-def _unwrap_dir(args: List[str]) -> Tuple[List[str], List[str], bool, List[str], bool, List[str], List[str]]:
+def _unwrap_dir(args: List[str]) -> Tuple[List[str], List[str], bool, List[str], bool, List[str], List[str], List[str]]:
     """The words of a command after wrappers that only run it (sudo, env, VAR=x, nohup, nice, time ...) and shell
     keywords, with the words of the env -C / --chdir and sudo -D / --chdir options and whether more wrappers than can be
     followed were met (the line is then refused), the strings of env -S / --split-string, and whether the chain may not
@@ -1190,6 +1276,8 @@ def _unwrap_dir(args: List[str]) -> Tuple[List[str], List[str], bool, List[str],
     split_end = -1
     overflow = False
     chain = {"unsure": False}
+    # Command strings of launchers (runuser -c, flock -c, script -c, su --command=, sg GROUP CMD, watch CMD): read as sh -c strings.
+    strings: List[str] = []
     # Where the first wrapper starts: when the chain is unsure, the words it skipped as option values are read as commands too.
     first = -1
     while i < len(args):
@@ -1252,11 +1340,20 @@ def _unwrap_dir(args: List[str]) -> Tuple[List[str], List[str], bool, List[str],
                     split_end = i
             continue
         # Every other wrapper of the shared list (nohup, nice, ionice, timeout, stdbuf, command, exec, xargs, busybox ...).
+        if name in _CMD_STRING_LAUNCHERS:
+            strings.extend(_launcher_strings(args, i, name))
         if name in _WRAPPERS:
             i = _skip_wrapper(args, i, name, chain)
+            if name in _CMD_JOIN_LAUNCHERS and i < len(args):
+                end = len(args)
+                if name == "parallel":
+                    end = next((x for x in range(i, len(args)) if re.match(r"^:::?:?\Z", args[x])), len(args))
+                if end > i:
+                    strings.append(" ".join(args[i:end]))
             continue
         break
-    return args[i:], chdir, overflow, splits, chain["unsure"], (args[first:] if first >= 0 else args), (args[split_end:] if split_end >= 0 else [])
+    return (args[i:], chdir, overflow, splits, chain["unsure"], (args[first:] if first >= 0 else args),
+            (args[split_end:] if split_end >= 0 else []), strings)
 
 
 _ENV_LONG = ("ignore-environment", "null", "unset", "chdir", "split-string", "argv0", "debug", "default-signal",
@@ -1861,7 +1958,7 @@ def _check_simple(words: List[str], depth: int, known: Any = None, rc: int = 0) 
 
 
 def _check_simple_words(words: List[str], depth: int, known: Any = None, rc: int = 0) -> Optional[str]:
-    args, chdir, overflow, splits, unsure, chain_words, split_tail = _unwrap_dir(words)
+    args, chdir, overflow, splits, unsure, chain_words, split_tail, strings = _unwrap_dir(words)
     if overflow:
         return _OVERFLOW
     if chdir:
@@ -1881,10 +1978,24 @@ def _check_simple_words(words: List[str], depth: int, known: Any = None, rc: int
         hit = _analyze("env " + text + " " + tail, depth + 1, known, rc=rc)
         if hit:
             return hit
+    # runuser -c "CMD", flock LOCK -c "CMD", script -c "CMD", su --command=CMD, sg GROUP "CMD", watch "CMD": read like sh -c strings.
+    if strings and depth >= _MAX_DEPTH:
+        return _OVERFLOW
+    for s in strings:
+        sh = _analyze(s, depth + 1, known, rc=rc)
+        if sh:
+            return sh
     if not args:
         return None
     hit = _check_head(args, depth, known, rc)
-    if hit or not unsure:
+    if hit:
+        return hit
+    # A program zn does not know, followed by a program it reads: it may be a wrapper that is not in the tables, so the later
+    # words are read as commands too (unless the leading program only prints or looks at its words, like echo or grep).
+    lead = _program_name(args[0])
+    if not unsure and len(args) > 1 and not re.search(r"[{}]", args[0]) and not _head_is_read(lead) and lead not in _TEXT_HEADS:
+        return _check_later_heads(args, depth, known, rc)
+    if not unsure:
         return hit
     # From the first wrapper on, so a word skipped as an option's value is read as a possible command as well.
     return _check_later_heads(chain_words, depth, known, rc)
@@ -2402,7 +2513,7 @@ def _check_pipeline(
 ) -> Optional[str]:
     heads = []
     for words, _sep in pipe:
-        a, d, _ovf, _spl, unsure, _all, _tail = _unwrap_dir(_strip_redirects(words))
+        a, d, _ovf, _spl, unsure, _all, _tail, _strs = _unwrap_dir(_strip_redirects(words))
         a = _pipe_args(a, unsure)
         alts = _brace_alts(a[0]) if a else [""]
         names = [_program_name(x) for x in (alts if alts is not None else [str(a[0])])]
