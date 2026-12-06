@@ -23,7 +23,8 @@ const { readRegularText } = require('./read-regular');
 const REGISTRY_NAME = 'canary.json';
 const MAX_VALUES = 32;
 const MAX_FILES = 8;
-const SCAN_CAP = 2 * 1024 * 1024;
+const WINDOW = 2 * 1024 * 1024; // text is scanned in windows of this size that overlap by the longest thing looked for
+const SCAN_CAP = 32 * 1024 * 1024; // above this a text is not scanned: it counts as a hit (fail closed)
 
 /** 'off', 'deny' or 'ask' from the "hooks" object of the config file. */
 function modeOf(hooks) {
@@ -65,7 +66,7 @@ function readRegistry(znDir) {
     // the same rule `canary create` applies, so `canary remove` can never delete a file that is not one.
     const files = j.files.filter((f) => f && typeof f.path === 'string' && typeof f.tail === 'string' && f.tail.length >= 3 && f.tail === tailOf(f.path) && /canary/i.test(f.tail)).slice(0, MAX_FILES);
     const values = j.values.filter((v) => typeof v === 'string' && v.length >= 12 && v.length <= 200).slice(0, MAX_VALUES);
-    if (files.length !== j.files.length || values.length !== j.values.length || !values.length) return { invalid: true };
+    if (!files.length || files.length !== j.files.length || values.length !== j.values.length || !values.length) return { invalid: true };
     return { files, values };
   } catch (_) {
     return { invalid: true };
@@ -85,11 +86,22 @@ function tailOf(file) {
 /** Finds a canary in a text: { kind: 'file' | 'value' } or null. */
 function find(text, registry) {
   if (!registry || registry.invalid || typeof text !== 'string' || !text) return null;
-  const t = text.length > SCAN_CAP ? text.slice(0, SCAN_CAP) : text;
-  for (const v of registry.values) if (t.includes(v)) return { kind: 'value' };
-  const norm = slashed(t).toLowerCase();
-  for (const f of registry.files) if (norm.includes(f.tail)) return { kind: 'file' };
+  if (text.length > SCAN_CAP) return { kind: 'oversize' };
+  if (containsAny(text, registry.values)) return { kind: 'value' };
+  if (containsAny(slashed(text).toLowerCase(), registry.files.map((f) => f.tail))) return { kind: 'file' };
   return null;
+}
+
+/** Whether `text` holds one of `needles`, looking at the whole text in overlapping windows (a needle cannot hide on a seam). */
+function containsAny(text, needles) {
+  if (text.length <= WINDOW) return needles.some((n) => text.includes(n));
+  const longest = needles.reduce((m, n) => Math.max(m, n.length), 1);
+  const step = WINDOW - longest;
+  for (let i = 0; i < text.length; i += step) {
+    const w = text.slice(i, i + WINDOW);
+    if (needles.some((n) => w.includes(n))) return true;
+  }
+  return false;
 }
 
 const ACT = {
@@ -99,6 +111,10 @@ const ACT = {
 
 /** The message for a hit: `where` is what was checked ("this call", "this tool output"). */
 function messageFor(hit, where) {
+  if (hit.kind === 'oversize') {
+    return 'zn: HIGH ALERT: ' + where + ' is too large for zn to check for the canary credentials (over ' + (SCAN_CAP / 1048576) + ' MiB), so it is treated as a hit. ' +
+      'Check what asked for it before going on.';
+  }
   return 'zn: HIGH ALERT: ' + where + ' ' + ACT[hit.kind] + '. These are fake credentials that nothing in a normal task needs, so ' +
     'something is looking for secrets (an injected instruction, a skill or an MCP server). Check what asked for it before going on.';
 }

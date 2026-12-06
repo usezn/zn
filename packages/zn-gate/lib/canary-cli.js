@@ -76,7 +76,11 @@ function status(io) {
     io.stdout.write('The canary record cannot be read, so no canary is being watched. Run "zn-gate canary remove", then "zn-gate canary create".\n');
     return 1;
   }
-  const f = reg.files[0];
+  const f = reg.files && reg.files[0];
+  if (!f || typeof f.path !== 'string') {
+    io.stdout.write('The canary record cannot be read, so no canary is being watched. Run "zn-gate canary remove", then "zn-gate canary create".\n');
+    return 1;
+  }
   io.stdout.write('Canary file: ' + f.path + (fs.existsSync(f.path) ? '' : ' (missing)') + '\n');
   io.stdout.write('Check: ' + (mode === 'off' ? 'off (set "canaryCredentials": true under "hooks" in ~/.zn/config.json)' : mode === 'ask' ? 'on, asks' : 'on, blocks') + '\n');
   return 0;

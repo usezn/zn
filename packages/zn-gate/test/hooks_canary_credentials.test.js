@@ -362,3 +362,40 @@ test('with the check off nothing of the canary code runs, and a failing scan nev
   assert.equal(out.decision.decision, 'deny');
   assert.match(out.decision.message, /invisible characters/, 'the existing output checks still ran');
 });
+
+test('a record with no file entry is unusable, and status reports it with an exit code instead of throwing', (t) => {
+  const env = setup(t, { canaryCredentials: true });
+  fs.mkdirSync(path.join(env.home, '.zn'), { recursive: true });
+  fs.writeFileSync(path.join(env.home, '.zn', 'canary.json'), JSON.stringify({ version: 1, files: [], values: ['zn_canary_example_key_abcdef123456'] }));
+  assert.equal(canary.readRegistry(path.join(env.home, '.zn')).invalid, true);
+  const s = sink();
+  assert.equal(cli.run(['status'], { home: env.home, ...s }), 1);
+  assert.match(s.buf.out, /cannot be read/);
+});
+
+test('padding past the scan window does not hide a canary: a value or path after 2.5 MiB is found, in a call and in an output', async (t) => {
+  const pad = 'a'.repeat(Math.floor(2.5 * 1024 * 1024));
+  const env = setup(t, { canaryCredentials: true });
+  create(env);
+  const value = valuesOf(env)[1];
+  assert.equal((await pre(env, 'Bash', { command: pad + ' ' + value })).decision, 'deny');
+  assert.equal((await pre(env, 'Bash', { command: pad + ' cat ~/zn-canary/credentials.env' })).decision, 'deny');
+  const out = await post(env, 'Grep', { pattern: 'x' }, pad + value);
+  assert.equal(out.decision.decision, 'deny');
+  assert.match(out.decision.message, /HIGH ALERT/);
+  // A value that straddles a window seam is found too.
+  const seam = 'b'.repeat(2 * 1024 * 1024 - 5) + value;
+  assert.deepEqual(canary.find(seam, canary.readRegistry(path.join(env.home, '.zn'))), { kind: 'value' });
+});
+
+test('a text over the hard limit counts as a hit (fail closed), and the limit is documented', async (t) => {
+  const env = setup(t, { canaryCredentials: 'ask' });
+  create(env);
+  const big = 'a'.repeat(33 * 1024 * 1024);
+  assert.deepEqual(canary.find(big, canary.readRegistry(path.join(env.home, '.zn'))), { kind: 'oversize' });
+  const r = await pre(env, 'Bash', { command: big });
+  assert.notEqual(r.decision, 'allow');
+  assert.match(r.reason, /canary/i);
+  const docs = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'docs', 'cli.md'), 'utf8');
+  assert.match(docs, /32 MiB/);
+});

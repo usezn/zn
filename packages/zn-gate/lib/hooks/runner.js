@@ -472,7 +472,7 @@ async function canaryOutput(ev, opts) {
     const strings = [];
     await mapStrings(capNesting(ev.output).value, async (x) => { strings.push(x); return x; });
     const hit = st.canary.find(strings.join('\n'), st.registry);
-    if (!hit || hit.kind !== 'value') return null;
+    if (!hit || hit.kind === 'file') return null; // a file name in an output is not a hit; a value, or a text too large to check, is
     const message = st.canary.messageFor(hit, 'this tool output');
     if (st.mode === 'ask') return { note: message };
     return { deny: { decision: 'deny', message, kinds: ['canary-credentials'], stats: { detections: { CANARY_CREDENTIALS: 1 } } } };
