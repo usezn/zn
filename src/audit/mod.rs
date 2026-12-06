@@ -203,15 +203,24 @@ impl AuditVault {
     pub fn new(db_path: &str, encryption_key: Option<&str>) -> Result<Self> {
         Self::open_vault(db_path, encryption_key).map_err(|e| {
             let text = format!("{e:#}");
-            if text.starts_with("zn ") || !text.contains("readonly database") {
+            if text.starts_with("zn ") {
                 e
-            } else {
+            } else if text.contains("readonly database") {
                 // A file that exists but cannot be written fails on the first write.
                 anyhow!(crate::user_errors::audit_db_problem(
                     db_path,
                     "readonly database",
                     None
                 ))
+            } else if text.contains("database is locked") {
+                // Another process holds the file; the startup queries did not name it.
+                anyhow!(crate::user_errors::audit_db_problem(
+                    db_path,
+                    "database is locked",
+                    None
+                ))
+            } else {
+                e
             }
         })
     }
