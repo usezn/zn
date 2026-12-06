@@ -358,7 +358,7 @@ parentheses, the zn-gate version that made the report.
 1. The title: what kind of problem it is. It is the same for every finding of the rule.
 2. The detail: what is wrong in this file.
 3. `evidence:` the line that matched, cut to 160 characters. Secrets in it are replaced by
-   `[REDACTED:<TYPE>]` and URLs are shortened to `scheme://host[:port]`, so the report is safe to share.
+   `[REDACTED:<TYPE>]`. Other URLs are shortened to `scheme://host[:port]`. The one download URL that a finding is about (for example the ZNA002 finding, code that is downloaded and run) keeps its path and query, without the user and password. Read that line before you share the report.
    Some findings have no evidence line.
 4. `fix:` what to do about it.
 5. `refs:` the CVE or advisory ids that describe the same kind of bug. Not every finding has them.

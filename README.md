@@ -115,6 +115,8 @@ npm install -g zn-gate
 zn hooks install codex           # or: cursor, opencode
 ```
 
+If npm prints an `install-scripts` warning about zn-gate's postinstall step, a first install can ignore it: that step only refreshes the hook launchers of an earlier install, and there is nothing to refresh yet. If npm does not run the step when you update (`npm update -g zn-gate`), run `zn hooks install <agent>` again (`zn-gate check` lists any hook that needs it), or install with `npm install -g --allow-scripts=zn-gate` so the step runs.
+
 If `npm install -g` fails with `EACCES` (common with Node.js from your Linux distribution, such as `dnf` or `apk`, and with Node.js from nodejs.org on macOS), do not use `sudo`. Give npm a folder in your home directory, then run the install again:
 
 ```bash
@@ -328,14 +330,14 @@ We only publish numbers we can reproduce, with the method next to them.
 |---|---|---|
 | `ZN_CLOUD` | off | `1` lets prompt analysis also query the cloud classifier. Requires `ZN_API_KEY`. |
 | `ZN_API_KEY` | unset | API key from [usezn.com/dashboard](https://usezn.com/dashboard/). No effect without `ZN_CLOUD=1`. |
-| `ZN_LOCAL_ONLY` | unset | `true` forces local-only, even with `ZN_CLOUD=1`. |
+| `ZN_LOCAL_ONLY` | unset | `true` forces local-only, even with `ZN_CLOUD=1`, and nothing is sent to zn cloud (no shared usage counts, no `zn team` traffic, no `connect`, and `disconnect` only with `--no-revoke`). The one call it does not block is `zn-gate scan --package`, which you run yourself and which reads the public npm registry. Each process reads the switch from its own environment: a vault that is already unlocked keeps the setting it started with, so lock and unlock it again with the switch set to stop its background team sync. |
 | `ZN_STAGE` / `ZN_API_URL` | `v30` | Cloud endpoint selection. |
 
 zn Team: `zn team join <token>` connects a machine to your organization's signed secrets policy and uploads its audit log (metadata only). What the organization can and cannot change on the machine, offline behavior and the OpenTelemetry export (`zn vault log export --otlp`): [docs/team.md](docs/team.md).
 
 Custom rules: add banned patterns and forbidden paths in `.znrules` or `zn.config.json` at your project root ([example](packages/zn-gate/README.md#custom-rules-znrules-or-znconfigjson)).
 
-Decision log: `zn-gate shield` appends each decision to `~/.zn/evidence.jsonl` as a hash-chained (SHA-256) record with a redacted preview. It detects accidental or partial edits; it is not tamper-proof against someone with write access to the file. Check it with `npx -y zn-gate evidence --verify`. The agent hooks add to the same log when they block something or hide a secret in a tool result: it records the agent, the kind of event, a rule name and the kinds of secret, never a secret value, a command, a file path or your prompt.
+Decision log: `zn-gate shield` appends each decision to `~/.zn/evidence.jsonl` as a hash-chained (SHA-256) record with a redacted preview. It detects accidental or partial edits; it is not tamper-proof against someone with write access to the file. Check it with `npx -y zn-gate evidence --verify`, which prints the tip hash: keep it, with the record count, somewhere else, because an intact chain does not show that the log was not cut short or rewritten as a whole. The agent hooks add to the same log when they block something or hide a secret in a tool result: it records the agent, the kind of event, a rule name and the kinds of secret, never a secret value, a command, a file path or your prompt.
 
 ### Where zn-gate keeps its files
 

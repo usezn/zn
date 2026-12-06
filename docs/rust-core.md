@@ -27,9 +27,10 @@ A review of an older snapshot of this gateway found issues that only affect some
 - **Bans per tenant.** The reputation and ban list is kept per namespace (WebSocket tenant or the configured namespace) and agent id, so a tenant can no longer ban another tenant's agent ids (such as the default `anonymous`), and `/api/v1/reputation` shows a tenant only its own namespace. The agent id in a message is a label, not an identity, and is cut to 128 characters. The loop breaker and multi-signature approvals are kept per namespace too, so one tenant cannot trip the loop breaker of another or use an approval it did not ask for.
 - **Sanitized images are forwarded.** With `visual_pii_redaction` on, an allowed tool call now carries the sanitized arguments (metadata stripped), the same ones that were checked and stored in the audit vault, instead of the original frame, in the place they were read from (the rebuilt frame may list its keys in another order). If the frame cannot be rebuilt, the call is refused.
 - **Bounded WebSocket messages.** `/mcp/ws` closes a connection whose message or frame is over 1 MiB (the library default was 64 MiB).
-- **WebSocket limits are configurable.** The limits are the `server.ws_max_message_bytes` (default 1048576, 1 MiB) and `server.ws_max_frame_bytes` (default 1048576, 1 MiB) settings; a message or frame over its limit closes the connection.
+- **WebSocket limits are configurable.** The limits are the `server.ws_max_message_bytes` (default 1048576, 1 MiB) and `server.ws_max_frame_bytes` (default 1048576, 1 MiB) settings; a message or frame over its limit closes the connection. Message processing is also limited: `server.ws_max_inflight_messages` (default 16) is how many messages the gateway processes at once across all connections (the others wait for a slot, and close with code 1013 if none frees up in 30 seconds), and `server.ws_max_messages_per_second` (default 50) is how many messages one connection may send per second; a connection over that rate is closed with code 1008 and the reason "message rate limit exceeded". A value of 0 means the default.
 - **Idle and stuck connections are closed.** A management API connection that sends nothing for `server.session_idle_timeout_secs` (default 900, 15 minutes) is closed, which ends an unused SSE stream or WebSocket session; browsers reconnect on their own. A client that stops reading is cut after `server.write_timeout_secs` (default 30). A value of 0 keeps the default.
 - **Idle sockets cannot lock out the dashboard.** The management API serves at most 256 connections at once. When the limit is reached, a new connection takes the place of the oldest idle connection that has not yet had a request answered successfully. Only if there is none does it take the place of the oldest idle connection that was served before, such as a long-lived idle WebSocket session. A connection with a request in flight is never closed to make room.
+- **Slow clients and one-address floods are bounded.** A request body must arrive within `server.request_body_timeout_secs` (default 60) in total, however steadily it is sent, so a client that sends one byte at a time cannot keep a connection slot. One client IP address may hold at most `server.max_connections_per_ip` connections (default 32): at its limit it replaces its own oldest idle connection, and if all of them are busy a new connection is refused. A value of 0 keeps the default.
 - **Consensus actions expire.** A proposed action that is not approved within `consensus.pending_ttl_secs` seconds (default 900, 15 minutes; 0 means the default) can no longer be approved and is removed.
 - **Query-string credentials only for SSE and WebSocket.** The `api_key` and `token` query parameters are accepted only on `/api/v1/events` and `/mcp/ws`, where a browser client cannot send headers; on every other route a credential must come in a header.
 - **The API key stays off the command line.** `--api-key` is refused, because a key on the command line is visible to every local user in the process list (`ps`, `/proc/<pid>/cmdline`). Set `ZN_API_KEY`, or put the key in a file that only you can read and pass `--api-key-file <path>` (a regular file, not a link, with owner-only access such as mode 0600; on Windows, an ACL with no entry for anybody else). It works for `zn start` and `zn dashboard`. If you must keep an old command line for a while, add `--allow-insecure-api-key-flag`; the gateway then warns and the key stays visible.
@@ -41,7 +42,7 @@ A policy upload is verified before anything is written. The gateway checks these
 - the ML-DSA-65 signature, when `ZN_PQ_PUBLIC_KEY` is set (this then makes it mandatory);
 - that the WASM compiles.
 
-It reads the signatures from the `.wasm.sig` and `.wasm.pqs` files next to the policy.
+It reads the signatures from the `.wasm.sig` and `.wasm.pqs` files next to the policy. While the gateway runs, only the `.wasm` file adds, replaces or removes a policy (renaming it away removes it). Adding, changing or removing a signature file checks the policy again: when a signing key or allowed hashes are set and it no longer verifies, the policy is unloaded; the last loaded policy is never unloaded (nor deleted through the API) while they are set, it stays and an error is logged. Without them a failed check is only logged. `zn analyze` and `zn mcp` refuse to start when a signing key or allowed hashes are set and no policy loads, like `zn start`.
 
 Only then does it write the file. It writes to a temporary file in the policy directory, which is synced and renamed over the target. A policy that fails any check leaves no file behind, and a policy already installed under that name stays as it was.
 
@@ -74,6 +75,8 @@ The on/off environment settings `ZN_AUDIT_STORE_PAYLOADS`, `ZN_AUDIT_REQUIRE_WRI
 If ZN_NAMESPACE (security.namespace) equals a tenant's namespace, that tenant also sees the local stdio calls of this process.
 
 ## AWS KMS data key
+
+`kms.kms_type` (or `ZN_KMS_TYPE`) accepts only `local` (the default) and `aws`; surrounding whitespace and capitalisation are ignored. Any other value, including an empty one, stops the gateway at start-up with a message that suggests the closest valid value, so a typo such as `aws_kms` can never fall back to the local vault. `aws` also needs `kms.key_id`; without it the gateway refuses to start.
 
 With `kms.kms_type = "aws"` and `kms.key_id` set, the audit database key is a KMS data key. The gateway creates it once (`GenerateDataKey`, AES-256, encryption context `purpose=zn-gate-audit-db-key`) and saves only its encrypted copy in `zn-kms-data-key.json`, in the same directory as the audit database (`audit.db_path`). The file is written atomically with mode 0600 and holds the KMS key id and the encrypted key, never the plaintext key. On every later start the gateway sends the encrypted key to KMS `Decrypt` and gets the same key back, so audit records written before a restart stay readable. The key needs `kms:GenerateDataKey` and `kms:Decrypt` permissions.
 
@@ -197,6 +200,12 @@ A search runs on the request path, so it is tried once and gives up after one se
 
 `zn start` loads a sentence embedding model for its neural check. If the folder `~/.zn/models/all-MiniLM-L6-v2` does not hold it yet, the gateway downloads `sentence-transformers/all-MiniLM-L6-v2` (about 90 MB) from `https://huggingface.co` into that folder on the first start. `zn analyze` and `zn mcp` load the same model. The download is pinned to one commit of the model repository (`1110a243fdf4706b3f48f1d95db1a4f5529b4d41`, set in `src/ai/embedder.rs`). The files `config.json`, `tokenizer.json` and `model.safetensors` must match their SHA-256 hashes; a file that does not match is deleted and downloaded again. If the download fails, the gateway stops at start-up.
 
+### Result of `zn analyze` and the `analyze_prompt` tool
+
+Both print one JSON object: `{"verdict": "allow"|"block", "rule": <name or null>, "score": <0 to 1>}`, plus `fusion` when the fusion check blocked.
+
+When a check that is turned on in the configuration (`neural.enabled`, `fusion.enabled`) cannot run, for example because the model failed to load, `ZN_FAST_BOOT` replaced it with the stub, or inference failed, the object also carries `degraded` with the reason (for example `neural backend unavailable: model failed to load`). A memory search error (for example a busy or locked vector database) counts too: the text is blocked with rule `check_unavailable` and the reason `neural inference error: memory search failed`, even though the model worked. A block by a rule keeps its own rule and exit code `0`, as before. The key is absent when every configured check ran. Such a result is never a plain allow: unless a rule blocked the text, the verdict is `block` with rule `check_unavailable`. `zn analyze` prints that object, writes a message to stderr and exits with code `2` (the code of a blocked action; the npm package `zn-gate analyze` has its own exit codes, listed in [Exit codes](exit-codes.md)), and the `analyze_prompt` tool returns it as an error result. With both `neural.enabled` and `fusion.enabled` set to `false` in the configuration file, or when every enabled check ran, nothing changes and `degraded` does not appear.
+
 To avoid the download:
 
 - `ZN_FAST_BOOT=1` (any value): the gateway does not load the model and runs with a stub. The neural check is off, and the gateway says so when it starts. With `neural.active_blocking` on (and `guardrails.alert_only` off) the gateway does not start, because the check that should block would be missing. For tests only.
@@ -255,8 +264,9 @@ The server (`zn start`) needs two things inside a container. It listens on `127.
 
 ```bash
 echo '{"server":{"bind_address":"0.0.0.0"}}' > zn.json
-docker run --rm -i -p 127.0.0.1:9090:9090 -e ZN_API_KEY=<your-key> -v "$PWD/zn.json:/data/zn.json:ro" zn start
-curl -H "X-API-Key: <your-key>" http://127.0.0.1:9090/api/v1/health
+export ZN_API_KEY='paste-your-key-here'
+docker run --rm -i -p 127.0.0.1:9090:9090 -e ZN_API_KEY -v "$PWD/zn.json:/data/zn.json:ro" zn start
+curl -H "X-API-Key: $ZN_API_KEY" http://127.0.0.1:9090/api/v1/health
 ```
 
 `0.0.0.0` is the address inside the container. `-p 127.0.0.1:9090:9090` publishes the port on this machine's loopback only; leave out `127.0.0.1:` and every machine that can reach the host can reach the gateway.
@@ -268,3 +278,30 @@ When `kms.key_id` (or `ZN_KMS_KEY_ID`) is set, the gateway takes the audit datab
 To keep the old behaviour on purpose, set `kms.allow_config_fallback = true` (or `ZN_KMS_ALLOW_CONFIG_FALLBACK=true`). The gateway then starts with the config key and logs a warning on every start. The option is off by default. Without `kms.key_id`, nothing changes: the key from the config is used.
 
 The gateway reads at most 16 MiB per line, from its own input and from each upstream MCP server over stdio; a longer line is dropped and answered with a JSON-RPC error.
+
+## Logging
+
+The gateway logs to stderr at the level `RUST_LOG` names (`info` when unset). The `debug` and `trace` levels can print message bodies, tool arguments and endpoint addresses, so do not use them with real data. When the global level is `debug` or `trace`, the WebSocket and HTTP crates (`tungstenite`, `tokio_tungstenite`, `hyper`, `h2`) are capped at `info`. With `info`, `warn`, `error` or `off` they follow the global level, so the cap never makes them louder than you asked. A crate that `RUST_LOG` names itself, for example `RUST_LOG=debug,hyper=trace`, keeps the level you give it.
+
+## Other environment variables
+
+These variables have no section of their own above. Each one overrides the matching setting in `zn.json`. An unset variable keeps the value from the file, or the default. A value the gateway cannot read is ignored in most cases, and the file value or the default stays.
+
+| Variable | Default | What it does | Valid values |
+|---|---|---|---|
+| `ZN_ALLOWED_ORIGINS` | `http://localhost:5173`, `http://localhost:9090`, `http://127.0.0.1:5173`, `http://127.0.0.1:9090` | Browser origins that may call the management API (CORS). The list replaces the default list; it does not add to it. | Comma-separated origins, such as `https://dashboard.example.com`. Spaces around each entry are ignored. |
+| `ZN_ENV` | `development` | Name of the environment. `production` turns on stricter start-up checks: the gateway refuses to start without an audit database key (`ZN_DB_KEY`) and logs a warning when no API key is set. | Any text. Only `production` changes behaviour. |
+| `ZN_FPR_MARGIN` | `0.02` | How far the false-positive rate of the neural check may rise above the control before the gateway rolls the check back automatically. | A decimal number. `0.02` means 2 points. |
+| `ZN_GAS_LIMIT` | `10000000` | Compute budget for one policy check, in WebAssembly fuel units. A check that uses it all is stopped. | A whole number. |
+| `ZN_KMS_REGION` | Not set | The AWS region for the KMS key. The current build does not read this variable: the AWS client takes its region from the standard AWS settings, so set `AWS_REGION` to choose the region. | An AWS region name, such as `eu-west-1`. |
+| `ZN_MEMORY_LIMIT` | `128` | Memory one policy check may use, in megabytes. | A whole number of megabytes. |
+| `ZN_MIN_SAMPLES` | `50` | How many samples the canary check needs before the automatic rollback can act. A few early results cannot trigger a rollback. | A whole number. |
+| `ZN_NEAREST_NEIGHBOR_AUDIT` | `true` | When on, each audit record includes a reference to the most similar earlier text and the distance to it. The text itself is never stored in that reference. | `true` or `false`. Any other value keeps it on. |
+| `ZN_NEURAL_THRESHOLD` | `1.2` | The score above which the neural check flags a text. The paranoia level scales it: level 1 multiplies it by 1.5 and level 5 by 0.6, so a higher level flags more text. | A decimal number. |
+| `ZN_OTLP_ENDPOINT` | Not set | Base URL of an OpenTelemetry collector that receives the gateway's traces over HTTP. The gateway adds `/v1/traces`. When unset, the standard `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` and `OTEL_EXPORTER_OTLP_ENDPOINT` variables apply, and if those are unset too, traces go to `http://localhost:4318/v1/traces`. | A URL, such as `https://otel.example.com:4318`. |
+| `ZN_PARANOIA_LEVEL` | `1` | How strict the checks are, from 1 (relaxed) to 5 (paranoid). It scales the neural threshold (see `ZN_NEURAL_THRESHOLD`) and how quickly the canary rolls back. | `1` to `5`. Numbers outside the range are set to the nearest end of it. |
+| `ZN_POLICY_HASHES` | Not set | Comma-separated list of allowed policy hashes. Only policy files whose SHA-256 hash is on the list load. Setting it turns on policy enforcement: the gateway refuses to start if a policy fails to load or if none loads. | SHA-256 hashes in hex, separated by commas. Blank entries are ignored. |
+| `ZN_SIEM_ENDPOINT` | Not set | URL of a SIEM collector that receives audit events in batches. When unset, nothing is exported. While the endpoint fails, the gateway retries with longer waits and keeps the newest events up to a cap, dropping the oldest beyond it. Log lines show only the scheme, host and port of the URL. | An `http://` or `https://` URL. |
+| `ZN_SIEM_TOKEN` | Not set | Token sent as `Authorization: Bearer <token>` with each request to `ZN_SIEM_ENDPOINT`. Not sent when unset. | Any text. Treat it as a secret. |
+| `ZN_SIGNING_PUBLIC_KEY` | Not set | Ed25519 public key that policy signatures are checked against. Setting it turns on policy enforcement, as `ZN_POLICY_HASHES` does: a policy must carry a valid signature from this key, and the gateway refuses to start if no policy loads. | 64 hex characters (32 bytes). |
+| `ZN_TIMEOUT` | `1000` | Time limit for one policy check, in milliseconds. The limit is counted in steps of 100 ms, so it is rounded down to a multiple of 100, with a minimum of 100. | A whole number of milliseconds. |

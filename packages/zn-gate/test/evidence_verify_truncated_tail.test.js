@@ -6,6 +6,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
+const NL = String.fromCharCode(10);
 const path = require('path');
 const os = require('os');
 const { spawnSync } = require('child_process');
@@ -73,7 +74,8 @@ test('an intact ledger verifies with no truncation flag', () => {
   const { dir, file } = tmpLedger(3);
   try {
     const v = verifyEvidenceLedger(file);
-    assert.deepEqual(v, { valid: true, total: 3, verified: 3, broken_index: null, error: null });
+    const tip = JSON.parse(fs.readFileSync(file, 'utf8').trim().split(NL)[2]).record_hash;
+    assert.deepEqual(v, { valid: true, total: 3, verified: 3, broken_index: null, error: null, tip_record_hash: tip });
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

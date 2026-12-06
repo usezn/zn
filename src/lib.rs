@@ -19,6 +19,7 @@ pub mod metrics;
 pub mod private_file;
 pub mod prompt_guard;
 pub mod proxy;
+pub mod rate_limit;
 pub mod scrubber;
 pub mod shield;
 pub mod sql_guard;
@@ -30,3 +31,6 @@ pub mod webhooks;
 
 #[cfg(test)]
 pub(crate) mod test_support;
+
+#[cfg(test)]
+mod fail_open_audit_tests;

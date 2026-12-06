@@ -125,7 +125,7 @@ print(r.verdict)           # allow
 
 **Nothing, by default.** `evaluate`, `guard`, `check_tool_call`, `check_tool_result`, `sanitize_tool_result`, `redact_secrets` and the LangChain / CrewAI / LlamaIndex / Promptfoo integrations are always local.
 
-The only function that can reach the network is `analyze()`, and only if you set **both** `ZN_CLOUD=1` and `ZN_API_KEY`. The text is secret-redacted locally before it is sent: personal data, and a secret zn-gate does not recognize, is sent as written. If the cloud call fails, `analyze()` returns the result of the local rules with `fallback: True` (the [status page](https://usezn.com/status/?utm_source=pypi&utm_medium=readme&utm_campaign=status) shows whether the service is down): it does not fail closed. One exception: if the service answers but its verdict is neither allow nor block, the text is blocked (rule `cloud:unknown-verdict`), because zn-gate cannot tell what the service meant. If the cloud answers but its model is unavailable, `analyze()` keeps the cloud verdict and adds `degraded: True` and `degraded_reason`, because the cloud gate decided from its rules alone. `ZN_API_KEY` alone enables nothing, and `ZN_LOCAL_ONLY=true` overrides `ZN_CLOUD=1`. `zn-gate status` shows the active detection engine and whether the optional cloud check is on. Sharing of usage statistics is off by default and has its own status in the npm package: `npx -y zn-gate stats share status`. Data-flow diagrams: [repository README](https://github.com/usezn/zn#what-leaves-your-machine).
+`analyze()` reaches the network only if you set **both** `ZN_CLOUD=1` and `ZN_API_KEY`. `analyze_cloud()` is also public: it sends the text whenever you call it with an API key, with no `ZN_CLOUD` check, so call it only when you want the cloud check. The text is secret-redacted locally before it is sent: personal data, and a secret zn-gate does not recognize, is sent as written. If the cloud call fails, `analyze()` returns the result of the local rules with `fallback: True` (the [status page](https://usezn.com/status/?utm_source=pypi&utm_medium=readme&utm_campaign=status) shows whether the service is down): it does not fail closed. One exception: if the service answers but its verdict is neither allow nor block, the text is blocked (rule `cloud:unknown-verdict`), because zn-gate cannot tell what the service meant. If the cloud answers but its model is unavailable, `analyze()` keeps the cloud verdict and adds `degraded: True` and `degraded_reason`, because the cloud gate decided from its rules alone. For `analyze()`, `ZN_API_KEY` alone enables nothing, and `ZN_LOCAL_ONLY=true` overrides `ZN_CLOUD=1`. The cloud request follows Python's standard proxy settings: when `HTTPS_PROXY` is set, it goes through that proxy to `api.usezn.com`, so the proxy must allow that host on port 443. No extra switch is needed. `zn-gate status` shows the active detection engine and whether the optional cloud check is on. Sharing of usage statistics is off by default and has its own status in the npm package: `npx -y zn-gate stats share status`. Data-flow diagrams: [repository README](https://github.com/usezn/zn#what-leaves-your-machine).
 
 A long text (over 1,000 characters) is checked by the cloud classifier in overlapping 512-token windows, up to 20, so an injection in the middle or at the end of a long document is not missed. Set `ZN_LONG_INPUT=off` (or `analyze(..., long_input="off")`, `zn-gate analyze --long-input off`) to check only the first 512 tokens, as before. Cloud checks are billed by text size, with or without windows (`off` does not lower the count): 1 call up to 2,000 characters, and 1 more for each further 1,000 characters or part of them (up to 19 calls for the 20,000-character limit); the gate reports the count in `billed_calls`.
 
@@ -299,7 +299,7 @@ log_evidence({"agent": "my-agent", "phase": "tool-call", "tool_name": "bash",
 print(verify_evidence_ledger()["valid"])   # True if the hash chain is consistent
 ```
 
-Records go to `~/.zn/evidence.jsonl`, hash-chained with SHA-256, with a secret-redacted preview. The chain detects accidental or partial edits. It is not tamper-proof against someone with write access to the file.
+Records go to `~/.zn/evidence.jsonl`, hash-chained with SHA-256, with a secret-redacted preview. The chain detects accidental or partial edits. It is not tamper-proof against someone with write access to the file. `zn-gate evidence --verify` prints the tip hash: keep it, with the record count, somewhere else, because an intact chain does not show that the log was not cut short or rewritten as a whole.
 
 ### CLI
 
@@ -307,14 +307,16 @@ Records go to `~/.zn/evidence.jsonl`, hash-chained with SHA-256, with a secret-r
 zn-gate scan ./prompts          # audit prompts, skills and configs (exit 1 on findings)
 zn-gate analyze "some prompt"   # local check; cloud only with ZN_CLOUD=1 + key
 zn-gate test "some text"        # check one text against the rules (exit 1 if flagged)
-zn-gate evidence --verify       # check the local evidence log (also --export, --format jsonl|csv, --output FILE)
+zn-gate evidence --verify       # check the local evidence log
+zn-gate evidence --export       # export it (also --format jsonl|csv|timesketch|timesketch-csv|ocsf, --output FILE, --manifest, --include-preview)
+zn-gate evidence pack --out DIR # write an evidence pack for auditors (also --check DIR, --since YYYY-MM-DD, --until YYYY-MM-DD, --include-preview)
 zn-gate stats --days 7          # local counts of what zn-gate did (also --json)
 zn-gate status                  # engine and what leaves the machine
 zn-gate check                   # prove the Python guard blocks a fake secret (no Node.js, no network)
 zn-gate --version
 ```
 
-Options worth knowing: `scan` takes `--format text|json|github`, `--no-fail`, `--allow-partial`, `--include`, `--exclude` and `--include-home`; `analyze` takes `--local-only`, `--key`, `--stage`, `--url` and `--long-input windows|off`. Run `zn-gate <command> --help` for the full list. The commands of the npm package (`init`, `hooks`, `secret`, `vault`, `shield`, `team` and the rest) are not in this package: they print a note and exit `2`. Full list of differences: [Command line reference](https://github.com/usezn/zn/blob/main/docs/cli.md#the-python-package).
+Options worth knowing: `scan` takes `--format text|json|github`, `--no-fail`, `--allow-partial`, `--include`, `--exclude`, `--code` (also `--all`) and `--include-home`; `analyze` takes `--local-only`, `--key`, `--stage`, `--url` and `--long-input windows|off`. Run `zn-gate <command> --help` for the full list. The commands of the npm package (`init`, `hooks`, `secret`, `vault`, `shield`, `team` and the rest) are not in this package: they print a note and exit `2`. Full list of differences: [Command line reference](https://github.com/usezn/zn/blob/main/docs/cli.md#the-python-package).
 
 More runnable examples are in [examples/](https://github.com/usezn/zn/tree/main/examples), including [a Haystack agent with a guarded tool](https://github.com/usezn/zn/tree/main/examples/haystack-agent) and [a smolagents agent with a guarded tool](https://github.com/usezn/zn/tree/main/examples/smolagents-agent).
 
@@ -333,7 +335,7 @@ We only publish numbers we can reproduce, with the method next to them.
 ## Configuration
 
 - `ZN_CLOUD`: `1` lets `analyze()` also query the cloud classifier. Requires `ZN_API_KEY`. Off by default.
-- `ZN_API_KEY`: API key from [usezn.com/dashboard](https://usezn.com/dashboard/). No effect without `ZN_CLOUD=1`.
+- `ZN_API_KEY`: API key from [usezn.com/dashboard](https://usezn.com/dashboard/). `analyze()` ignores it unless `ZN_CLOUD=1` is set. `analyze_cloud()` takes the key as an argument instead.
 - `ZN_LOCAL_ONLY`: `true` forces local-only.
 - `ZN_STRICT`: `1` also blocks the rules that only warn by default (same as `evaluate(text, strict=True)`; also `check_tool_call`, `check_tool_result` and `sanitize_tool_result` take `strict=True`).
 - `ZN_BLOCK_TRUNCATED`: `1` keeps a tool result too large to scan in full blocked (rule `size:truncated`), even when `ZN_ALLOW_TRUNCATED=1` is set. Any other value leaves it off and logs a warning (logger `zn_gate`) naming the accepted values.

@@ -63,6 +63,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { outsideRel } = require('../path-outside');
 // Loaded on first use: the hook does not run `claude` and child_process costs a few milliseconds to load.
 let spawnSyncLazy = null;
 function spawnSync(...args) {
@@ -75,7 +76,7 @@ const { shQuote, portablePath } = require('../shell-quote');
 const { claudeCodePolicyWarnings, managedDir } = require('./managed-policy');
 const cfg = require('./config-file');
 const { configParseError } = require('../config-parse');
-const { hooksOf } = cfg;
+const { hooksOf, backup } = cfg;
 const launcher = require('./launcher');
 const { isSecretsToolName } = require('../broker/secrets-tools');
 
@@ -375,15 +376,10 @@ function objectField(data, key, file) {
 function assertMcpFile(opts = {}) {
   if (opts.mcp === false || (opts.scope || 'user') !== 'project') return;
   const file = path.join(path.resolve(opts.projectDir || process.cwd()), '.mcp.json');
-  if (fs.existsSync(file)) objectField(readJson(file), 'mcpServers', file);
-}
-
-function backup(file) {
-  if (!fs.existsSync(file)) return null;
-  const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\..+/, '');
-  const dest = file + '.bak-zn-' + stamp;
-  fs.copyFileSync(file, dest);
-  return dest;
+  if (!fs.existsSync(file)) return;
+  const s = objectField(readJson(file), 'mcpServers', file)[MCP_SERVER_NAME];
+  // Uninstall would remove zn's server from it: the same project-file rule as the settings file.
+  if (s && isZnSecretsServer(s)) cfg.assertProjectPath(file, opts, 'uninstall', id);
 }
 
 function stripOurs(groups) {
@@ -464,6 +460,11 @@ function removeProjectMcp(opts, report) {
       return;
     }
     if (isBareZnSecrets(servers[MCP_SERVER_NAME])) {
+      const problem = require('../project-file').projectFileProblem(file, path.resolve(opts.projectDir || process.cwd()));
+      if (problem) {
+        report.warnings.push(problem.message + ', so ' + file + ' was left as it is (zn only edits a plain file inside the project); ' + PROJECT_MCP_NOTE);
+        return;
+      }
       report.mcpBackup = backup(file);
       delete servers[MCP_SERVER_NAME];
       writeFileAtomic(file, cfg.stringifyJson(data), 0o644);
@@ -523,6 +524,7 @@ function znOnPath(opts = {}) {
  */
 function install(opts = {}) {
   const file = settingsFile(opts);
+  cfg.assertProjectPath(file, opts, 'install', id);
   const data = readJson(file);
   const report = { settings: file, backup: backup(file), warnings: [] };
   data.hooks = hooksOf(data, file);
@@ -555,6 +557,7 @@ function install(opts = {}) {
 
 function uninstall(opts = {}) {
   const file = settingsFile(opts);
+  cfg.assertProjectPath(file, opts, 'uninstall', id);
   const report = { settings: file, backup: null, removed: 0, warnings: [] };
   assertMcpFile(opts);
   if (fs.existsSync(file)) {
@@ -838,7 +841,7 @@ function launcherEnvIsClean(s, opts, files) {
   const win = process.platform === 'win32';
   const places = require('../exe').projectPlaces(opts.cwd || process.cwd(), opts.env || process.env, win);
   const exe = require('../exe');
-  const inside = (p, d) => { const rel = path.relative(d, p); return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel)); };
+  const inside = (p, d) => { const rel = path.relative(d, p); return rel === '' || (!outsideRel(rel)); };
   if (files.some((f) => exe.inPlaces(f, places) || places.some((d) => inside(realOf(f) || path.resolve(f), d)))) return false;
   // Nothing in the entry may change what that Node.js loads: no NODE_OPTIONS or NODE_PATH, no LD_PRELOAD, LD_AUDIT, LD_LIBRARY_PATH, DYLD_* or OPENSSL_CONF (they load code into any program), and no folder to run in
   // that is inside the project.

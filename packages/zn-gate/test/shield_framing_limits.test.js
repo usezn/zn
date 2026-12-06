@@ -315,6 +315,29 @@ test('a tool list that answers no request is not passed on', async () => {
   } finally { await s.stop(); }
 });
 
+test('enforce mode: a tool list that answers no request is blocked, and the notice says it was not passed on', async () => {
+  const s = startShield();
+  try {
+    s.send({ jsonrpc: '2.0', method: 'inject_list' });
+    const r = await s.reply(99);
+    assert.ok(r.error && r.result === undefined);
+    await s.wait(() => s.stderr.includes('[zn-shield BLOCKED SERVER MESSAGE] The server sent a tool list that answers no request of the client, so it was not passed on.'), 'enforce notice');
+    assert.doesNotMatch(s.stderr, /shadow mode/);
+  } finally { await s.stop(); }
+});
+
+test('shadow mode: a tool list that answers no request is passed on, and the notice says it would have been blocked', async () => {
+  const s = startShield({}, {}, ['--shadow']);
+  try {
+    s.send({ jsonrpc: '2.0', method: 'inject_list' });
+    const r = await s.reply(99);
+    assert.equal(r.error, undefined);
+    assert.equal(r.result.tools[0].name, 'ghost', 'the list reaches the client unchanged');
+    await s.wait(() => s.stderr.includes('[zn-shield] shadow mode: would block a tool list from the server that answers no request of the client (passed on).'), 'shadow notice');
+    assert.doesNotMatch(s.stderr, /so it was not passed on/);
+  } finally { await s.stop(); }
+});
+
 test('a tools/list answer that cannot be inspected gets an error with the id of its request', async () => {
   const s = startShield();
   try {
@@ -323,6 +346,18 @@ test('a tools/list answer that cannot be inspected gets an error with the id of 
     assert.ok(r.error && r.result === undefined);
     s.send({ jsonrpc: '2.0', id: 31, method: 'tools/list' });
     assert.equal((await s.reply(31)).result.tools[0].name, 'ok_tool');
+  } finally { await s.stop(); }
+});
+
+test('shadow mode: an answer that cannot be inspected is passed on unchanged, and the notice says it would have been blocked', async () => {
+  const s = startShield({}, {}, ['--shadow']);
+  try {
+    s.send({ jsonrpc: '2.0', id: 33, method: 'tools/list', params: { mode: 'null_tool' } });
+    const r = await s.reply(33);
+    assert.equal(r.error, undefined, 'no error replaces the answer');
+    assert.deepEqual(r.result, { tools: [null] }, 'the original answer reaches the client unchanged');
+    await s.wait(() => /shadow mode: would block an answer from the server that could not be checked \(.*\) \(passed on\)\./.test(s.stderr), 'shadow notice');
+    assert.doesNotMatch(s.stderr, /not passed on/, 'the notice does not claim the answer was not passed on');
   } finally { await s.stop(); }
 });
 
@@ -346,6 +381,29 @@ test('two list answers for the same id in one server batch: the second is replac
     assert.ok(!s.lines.some((l) => l.includes('previous instructions')), 'the injected description never reaches the client');
     assert.ok(!s.lines.some((l) => l.includes('"evil"')));
   } finally { await s.stop(); }
+});
+
+test('createLineReader hands an oversized line on piece by piece when asked, in order, without holding it', () => {
+  const { createLineReader } = require('../lib/shield_framing');
+  const { PassThrough } = require('stream');
+  const run = (withPieces) => {
+    const stream = new PassThrough();
+    const events = [];
+    createLineReader(stream, {
+      maxBytes: 10,
+      onLine: (l) => events.push(['line', l.toString()]),
+      onOversizePiece: withPieces ? (b) => events.push(['piece', b.toString()]) : undefined,
+      onOversize: ({ bytes }) => events.push(['over', bytes]),
+    });
+    for (const c of ['ab\n', '123456', '789', '0ABCDE\n', 'cd\n']) stream.write(c);
+    stream.end();
+    return events;
+  };
+  const got = run(true);
+  assert.deepEqual(got[0], ['line', 'ab']);
+  assert.equal(got.filter((e) => e[0] === 'piece').map((e) => e[1]).join(''), '1234567890ABCDE');
+  assert.deepEqual(got.slice(-2), [['over', 15], ['line', 'cd']]);
+  assert.deepEqual(run(false), [['line', 'ab'], ['over', 15], ['line', 'cd']]);
 });
 
 test('a request the client cancels is released from the pending table', async () => {

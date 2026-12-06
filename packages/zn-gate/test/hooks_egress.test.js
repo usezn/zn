@@ -509,3 +509,33 @@ test('advice: neither the question nor the refusal carries a $NAME or tells an a
     assert.ok(!r.includes(EMAIL));
   }
 });
+
+/* ------------------------- parts over the scan cap ------------------------- */
+
+const BIG_PAD = 'a'.repeat(1024 * 1024 + 100 * 1024);
+
+test('egress refuses a WebFetch URL with a part over the scan cap, with the data past the first MiB', async (t) => {
+  const home = homeWith(t, { egressCheck: 'deny' });
+  const r = await pre('WebFetch', { url: `https://example.com/?q=${BIG_PAD}&email=${EMAIL}`, prompt: 'x' }, { home });
+  assert.equal(r.decision, 'deny');
+  assert.match(r.reason, /too large for zn to check/);
+  assert.doesNotMatch(r.reason, new RegExp(EMAIL.replace(/[.]/g, '\.')));
+  const ask = await pre('WebFetch', { url: `https://example.com/?q=${BIG_PAD}`, prompt: 'x' });
+  assert.equal(ask.decision, 'ask');
+  assert.match(ask.reason, /too large for zn to check/);
+});
+
+test('egress: a URL just under the scan cap and an email at the head behave as before', async (t) => {
+  const home = homeWith(t, { egressCheck: 'deny' });
+  const under = 'a'.repeat(1024 * 1024 - 1000);
+  assert.equal((await pre('WebFetch', { url: `https://example.com/?q=${under}`, prompt: 'x' }, { home })).decision, 'none');
+  const tail = await pre('WebFetch', { url: `https://example.com/?q=${under}&email=${EMAIL}`, prompt: 'x' }, { home });
+  assert.equal(tail.decision, 'deny'); // under the cap the whole URL is scanned, as before
+  const head = await pre('WebFetch', { url: `https://example.com/?email=${EMAIL}&q=${BIG_PAD}`, prompt: 'x' }, { home });
+  assert.equal(head.decision, 'deny');
+});
+
+test('egress off: a very large URL is not scanned and not refused', async (t) => {
+  const home = homeWith(t, { egressCheck: 'off' });
+  assert.equal((await pre('WebFetch', { url: `https://example.com/?q=${BIG_PAD}&email=${EMAIL}`, prompt: 'x' }, { home })).decision, 'none');
+});

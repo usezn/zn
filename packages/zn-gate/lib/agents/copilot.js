@@ -67,6 +67,7 @@ const fs = require('fs');
 const { fileURLToPath } = require('url');
 const os = require('os');
 const path = require('path');
+const { outsideRel } = require('../path-outside');
 const cfg = require('./config-file');
 const launcher = require('./launcher');
 const { shQuote } = require('../shell-quote');
@@ -286,7 +287,7 @@ function insideFolder(dir, workspace) {
     }
   };
   const rel = path.relative(real(workspace), real(dir));
-  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+  return rel === '' || (!outsideRel(rel));
 }
 
 /** Every line of a task variant: the built lines, run in the task's folder (cd) and, for a custom shell, as launched. */
@@ -595,12 +596,14 @@ function normalize(raw) {
   }
   const { paths, bad } = pathsOf(args, { loose: !known });
   const input = { path: paths[0], paths, texts: [] };
+  if (WRITE_TOOLS.has(toolName)) input.texts = require('./write-texts').writeTexts(args, ['file_text', 'old_str', 'new_str']);
   const kind = toolName === 'view' ? 'read' : toolName === 'grep' ? 'grep' : WRITE_TOOLS.has(toolName) ? 'write' : null;
   if (kind) {
     const searchDir = kind === 'grep' ? (paths[0] ? path.resolve(cwd, paths[0]) : cwd) : null;
     const e = { ...ev, tool: kind, input: searchDir ? { ...input, scanDir: searchDir } : input };
     if (bad) e.unreadable = unreadable('file address');
     else if (kind !== 'grep' && !paths.length) e.unreadable = unreadable('file');
+    if (e.input.texts && e.input.texts.bad && !e.unreadable) e.unreadable = require('../messages').UNREADABLE_WRITE_TEXT;
     return e;
   }
   if (toolName === 'web_fetch') {
@@ -670,6 +673,7 @@ function stripOurs(data) {
 
 function install(opts = {}) {
   const file = hooksFile(opts);
+  cfg.assertProjectPath(file, opts, 'install', id);
   const project = (opts.scope || 'user') === 'project';
   const data = cfg.readJson(file);
   if (data.version !== undefined && data.version !== 1) throw new Error(file + ' has "version": ' + JSON.stringify(data.version) + ', not 1 (left unchanged)');
@@ -712,6 +716,7 @@ function install(opts = {}) {
 
 function uninstall(opts = {}) {
   const file = hooksFile(opts);
+  cfg.assertProjectPath(file, opts, 'uninstall', id);
   const report = { settings: file, backup: null, removed: 0, warnings: [] };
   if (!fs.existsSync(file)) return report;
   const data = cfg.readJson(file);
@@ -720,7 +725,8 @@ function uninstall(opts = {}) {
   report.backup = cfg.backup(file);
   report.removed = 1;
   const hooksLeft = isObj(data.hooks) ? Object.keys(data.hooks).length : 0;
-  const others = Object.keys(data).filter((k) => k !== 'version' && k !== 'hooks' && k !== 'disableAllHooks');
+  // Only zn's own "version" and "hooks" are not the user's. Any other key, "disableAllHooks" included, was set by the user and keeps the file.
+  const others = Object.keys(data).filter((k) => k !== 'version' && k !== 'hooks');
   if (!hooksLeft && !others.length) {
     fs.unlinkSync(file);
   } else {

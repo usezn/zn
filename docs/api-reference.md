@@ -56,6 +56,59 @@ A live check of the API and any published incident notes are on the [status page
   - [`ZnLlamaGuard(on_block='raise', mask_secrets=True, raise_on_violation=None, fallback=None)`](#znllamaguardon_blockraise-mask_secretstrue-raise_on_violationnone-fallbacknone)
   - [`call_api(prompt, options=None, context=None) -> dict`](#call_apiprompt-optionsnone-contextnone---dict)
   - [Typing](#typing)
+- [Return values at a glance](#return-values-at-a-glance)
+
+## Return values at a glance
+
+What each function returns, copied from its section. Follow the link for the full description, the options and the error cases.
+
+Node.js (`zn-gate`):
+
+| Function | Returns |
+| --- | --- |
+| [`evaluate(text, options)`](#evaluatetext-options) | `{ verdict: 'allow' \| 'block', confidence, rule, reason, engine, rules_version }`, plus `truncated` and `advisory` in some cases |
+| [`analyze(text, options)`](#analyzetext-options) | `Promise<{ verdict, confidence, rule, reason, engine, rules_version, mode, ... }>`; never rejects for a cloud failure |
+| [`analyzeLocal(text, options)`](#analyzelocaltext-options) | The `evaluate` result plus `mode` |
+| [`isCloudEnabled(options)`](#iscloudenabledoptions) | `boolean` |
+| [`usesStoredKey(options)`](#usesstoredkeyoptions) | `boolean` |
+| [`usableApiKey(value)`](#usableapikeyvalue) | The trimmed key, or `null` |
+| [`longInputMode(options)`](#longinputmodeoptions) | `'windows'` or `'off'` |
+| [`resolveEndpoint(options, flags)`](#resolveendpointoptions-flags) | The URL `analyze` posts to (string) |
+| [`sanitizeToolResult(toolName, content, options)`](#sanitizetoolresulttoolname-content-options) | `{ tool_name, safe_to_ingest, truncated, assessment, secrets_redacted, sanitized_content }`; with one value only, `{ sanitized, detections }` |
+| [`redactSecrets(text)`](#redactsecretstext) | `{ sanitized: string, detections: Array<{ rule, index }> }` |
+| [`checkToolResult(toolName, content, options)`](#checktoolresulttoolname-content-options) | `Promise<{ tool_name, safe_to_ingest, truncated, secrets_redacted, sanitized_content, assessment }>` |
+| [`checkCommand(command)`](#checkcommandcommand) | The `evaluate` shape: `{ verdict, confidence, rule, reason, engine, rules_version }` |
+| [`checkToolCall(toolName, args, options)`](#checktoolcalltoolname-args-options) | `{ allowed: boolean, verdict: 'allow' \| 'block', confidence, rule, reason, advisory? }` |
+| [`guardTool(fn, options)`](#guardtoolfn-options) | A function with the same name, `this` and (async or sync) behavior |
+| [`logEvidence(event, filePath, options)`](#logevidenceevent-filepath-options) | The record that was written, or `null` |
+| [`verifyEvidenceLedger(filePath)`](#verifyevidenceledgerfilepath) | `{ valid, total, verified, broken_index, error }` |
+
+Python (`zn-gate`):
+
+| Function | Returns |
+| --- | --- |
+| [`evaluate(text, strict=None)`](#evaluatetext-str-strict-bool--none--none---assessment) | `Assessment` |
+| [`@guard(...)`](#guardon_blockraisereturncustom-fallbacknone-check_argstrue-check_resultfalse-mask_secretsfalse-callbacknone-block_truncatedfalse) | The decorated function, with the same signature and return type |
+| [`check_tool_call(tool_name, arguments=None, ...)`](#check_tool_calltool_name-str-arguments-any--none-strict-bool--none--none-block_truncated-bool--false---assessment) | `Assessment` |
+| [`check_tool_result(result, ...)`](#check_tool_resultresult-any-block_truncated-bool--false-strict-bool--none--none-allow_truncated-bool--false---assessment) | `Assessment` |
+| [`check_command(command)`](#check_commandcommand-str---assessment) | `Assessment` |
+| [`normalize_input(text)`](#normalize_inputtext-str---tuplestr-str) | `tuple[str, str]`: `(normalized, stripped)` |
+| [`redact_secrets(text)`](#redact_secretstext-str---tuplestr-listdict) | `tuple[str, list[dict]]`: `(clean_text, detections)` |
+| [`sanitize_tool_result(tool_or_result, content=None, ...)`](#sanitize_tool_resulttool_or_result-contentnone-mask_secretstrue-block_truncatedfalse-strictnone-allow_truncatedfalse) | `SanitizedToolResult` (a dict) with a tool name and content; a tuple `(clean_data, detections)` with one value only |
+| [`analyze(input_text, ...)`](#analyzeinput_text-api_keynone-endpointnone-timeoutnone-local_onlyfalse-long_inputnone-kwargs---dict) | `dict` |
+| [`analyze_cloud(input_text, api_key, ...)`](#analyze_cloudinput_text-api_key-endpoint_urlnone-timeout40-long_inputnone---dict) | `dict`; raises on any failure |
+| [`is_cloud_enabled(api_key=None, local_only=False)`](#is_cloud_enabledapi_key-str--none--none-local_only-bool--false---bool) | `bool` |
+| [`resolve_endpoint(options=None)`](#resolve_endpointoptions-dict--none--none---str) | `str` |
+| [`log_evidence(event, ...)`](#log_evidenceevent-dict-file_path-str--evidence_file-lock_wait-float--20---dict--none) | `dict \| None` |
+| [`verify_evidence_ledger(file_path=EVIDENCE_FILE)`](#verify_evidence_ledgerfile_path-str--evidence_file---dict) | `dict`: `{'valid', 'total', 'verified', 'broken_index', 'error'}` |
+| [`get_evidence_stats(file_path=EVIDENCE_FILE, limit=50)`](#get_evidence_statsfile_path-str--evidence_file-limit-int--50---dict) | `dict`: `{ total, blocks, allows, shadows, valid, error, top_rules, top_tools, recent }` |
+| [`export_evidence_ledger(file_path=None, format='jsonl')`](#export_evidence_ledgerfile_path-str--none--none-format-str--jsonl---dict) | `dict`: `{ content, format, valid, tip_hash, total }`, plus `error` for a damaged log |
+| [`guard_langchain_tool(tool, ...)`](#guard_langchain_tooltool-on_blockraise-mask_secretstrue-check_resulttrue-block_truncatedfalse-fallbacknone) | A new LangChain tool with the same name, description and arguments |
+| [`adk_tool_callbacks(...)`](#adk_tool_callbackson_blockreturn-mask_secretstrue-check_resulttrue-block_truncatedfalse-fallbacknone) | `(before_tool_callback, after_tool_callback)` |
+| [`openai_agents_tool_guardrails(...)`](#openai_agents_tool_guardrailson_blockreturn-mask_secretstrue-check_resulttrue-block_truncatedfalse-fallbacknone) | `(tool_input_guardrails, tool_output_guardrails)` |
+| [`call_api(prompt, options=None, context=None)`](#call_apiprompt-optionsnone-contextnone---dict) | `dict`: `{ output, tokenUsage, cost, cached, metadata }` |
+
+`GuardBlockError`, `ZnGuardCallbackHandler` and `ZnLlamaGuard` are classes, and `guarded_tool` and `guard_pydantic_ai_toolset` wrap your tools; see their sections for what they do.
 
 ## Node.js (`zn-gate`)
 
@@ -79,7 +132,7 @@ The package ships TypeScript type definitions (`lib/client.d.ts`, `lib/rules.d.t
 
 ### `analyze(text, options)`
 
-- Prompt evaluation: runs local rules first. Queries the cloud check only when the user opted in, with both an API key (`apiKey` or `ZN_API_KEY`) and `ZN_CLOUD=1` or with `zn-gate connect`, and `ZN_LOCAL_ONLY` is not `true`. The text is secret-redacted locally before it is sent.
+- Prompt evaluation: runs local rules first. Queries the cloud check only when the user opted in, with both an API key (`apiKey` or `ZN_API_KEY`) and `ZN_CLOUD=1` or with `zn-gate connect`, and `ZN_LOCAL_ONLY` is not set to a true value (`1`, `true`, `yes` or `on`; an unrecognised value counts as on and is reported once on stderr). The text is secret-redacted locally before it is sent.
 - Options: `apiKey`, `apiUrl`, `stage` (`'v30'` or `'prod'`), `timeout` (**milliseconds**; default 4000, or 12000 for text over 1,000 characters), `localOnly`, `longInput` (`'windows'` or `'off'`), `strict`.
 - Returns: `Promise<{ verdict, confidence, rule, reason, engine, rules_version, mode, ... }>`. `mode` is `'hybrid-local-fastpath'` (a local rule blocked, no network), `'oss-local'` (cloud not enabled), or `'hybrid-cloud'` (the cloud answered; `secrets_redacted_before_upload` counts the redactions).
 - If the cloud call fails or no key can be read, it resolves with the local result, `mode: 'oss-local'`, `fallback: true` and `cloud_error` (a message). It does not throw.
@@ -113,7 +166,7 @@ The package ships TypeScript type definitions (`lib/client.d.ts`, `lib/rules.d.t
 
 ### `resolveEndpoint(options, flags)`
 
-- Returns the URL `analyze` posts to. Order: `options.apiUrl`, then `ZN_API_URL`, then the stage (`options.stage`, `ZN_STAGE`, default `'v30'`): `https://api.usezn.com/v30/analyze`, or `https://api.usezn.com/prod/analyze` for `'prod'`.
+- Returns the URL `analyze` posts to. Order: `options.apiUrl`, then `ZN_API_URL`, then the stage (`options.stage`, `ZN_STAGE`, default `'v30'`): `https://api.usezn.com/v30/analyze`, or `https://api.usezn.com/prod/analyze` for `'prod'`. A custom URL must be `https://` (plain `http://` only for `localhost`, `127.0.0.1` and `::1`); `analyze` refuses any other one before sending anything and uses the local rules.
 - `flags.stored` (default `false`): set it for a key saved by `zn-gate connect`. A custom URL is then ignored and only the stage decides, so a saved key is never sent to another host.
 
 ### Constants
@@ -146,10 +199,12 @@ The package ships TypeScript type definitions (`lib/client.d.ts`, `lib/rules.d.t
 - Optional check for destructive shell commands (Bash, sh, zsh or PowerShell text). Synchronous, local, never touches the network. Calling it is the opt-in: it always applies the check. The agent hooks apply two of the rules by default (a recursive delete of the home folder or the root, and a write to a disk device) and the rest only when you turn them on with `hooks.blockDestructiveCommands` or `ZN_BLOCK_DESTRUCTIVE=1` (see [Destructive commands](destructive-commands.md)).
 - Blocks only a few narrow shapes: recursive delete of the home folder or the root, a download piped to a shell, writes to a disk device, `chmod -R` or `chown -R` on the root or a system folder, a fork bomb, and a download written into a shell startup file. It reads the command text only: a path built at run time, or a script saved first and run later, is not seen.
 - Returns the shape of `evaluate`: `{ verdict, confidence, rule, reason, engine, rules_version }`, with `rule` such as `destructive:rm_root_home` or `destructive:pipe_to_shell` when blocked.
+- `command` must be a string. Anything else (`null`, `undefined`, a `Buffer`, a number, an array such as `['rm', '-rf', '/']`, an object, a boolean) is refused, not allowed: the verdict is `block` with `rule` `destructive:command_not_a_string`, because text that was never read cannot be called safe. It does not throw. Join an array into one string yourself before you call it. `check_command` in Python gives the same answer.
 
 ### `checkToolCall(toolName, args, options)`
 
 - Synchronous and local only. Decides whether an agent tool call is safe to run. Every string in `args` (nested values and object keys, up to 10 levels deep) goes through the same rules as `evaluate`; the first block wins. Same verdicts as `check_tool_call` in the Python package.
+- The strings are read from a plain-data copy of `args` made without running any of its code. Arguments holding a getter, a setter or a `Proxy` anywhere are blocked (rule `type:unscannable`): their values could change between the check and the tool reading them.
 - `options` is passed to `evaluate` (for example `{ strict: true }`).
 - Returns: `{ allowed: boolean, verdict: 'allow' | 'block', confidence: number, rule: string, reason: string | null, advisory?: object }`
 
@@ -160,8 +215,8 @@ The package ships TypeScript type definitions (`lib/client.d.ts`, `lib/rules.d.t
   - `name`: tool name used in messages and as the name of the returned function (default: `fn.name`, an empty string for an anonymous function; messages then say `anonymous`).
   - `onBlock`: `'throw'` (default, fail closed) throws a `GuardBlockError`; `'return'` returns `options.fallback`, or the assessment when no `fallback` is given. Any other value (a typo such as `'raise'` included) throws a `TypeError` when the function is wrapped, never later.
   - `fallback`: value returned when `onBlock` is `'return'`.
-  - `checkArgs`: check the arguments (default `true`).
-  - `checkResult`: also check the returned value (or the resolved value of a promise) before it is returned, with the same scanning as `sanitizeToolResult` (default `false`).
+  - `checkArgs`: check the arguments (default `true`). `fn` then runs with the plain-data copy of the arguments that was checked, not with the objects the caller passed, so it reads exactly what was checked, and changing an argument after the call starts does not change what `fn` reads. The copy follows the rules of the `checkResult` copy below, except that functions (callbacks) are passed as they are: class instances arrive as plain objects of their listed values, without their methods; arrays, `Map`, `Set`, `Date`, `URL`, typed arrays and `Buffer` as new values of the same kind; the listed properties of an array that are not elements are left out. Arguments holding a getter, a setter or a `Proxy` are blocked (rule `type:unscannable`), and so are an object or a function with its own `toJSON`, `toString`, `valueOf`, `then`, `Symbol.toPrimitive` or `util.inspect.custom`, which would run when `fn` serializes the copy. To pass a class instance with its methods, such as a client, keep it in the closure of `fn` instead of passing it as an argument, or set `checkArgs: false` (`fn` then gets the arguments as they are, unchecked).
+  - `checkResult`: also check the returned value (or the resolved value of a promise) before it is returned, with the same scanning as `sanitizeToolResult` (default `false`). The wrapper then returns the plain-data copy that was checked, not the object the tool returned: class instances come back as plain objects without their methods, an `Error` as `{ name, message, cause, errors }` (no stack), a `RegExp` as its text, a function as `undefined`; arrays, `Map`, `Set`, `Date`, `URL`, typed arrays and `Buffer` as new values of the same kind; strings, numbers and other primitives as they are. A result is blocked (rule `type:unscannable`) when it holds a getter, a setter or a `Proxy`, or when a built-in that the check or the copy relies on (`Object.prototype.toJSON`, `Set.prototype.add` or the global `JSON`, for example) was replaced after zn-gate was loaded, or when a key was added after that to a built-in prototype the copy inherits from (`Object.prototype`, `Array.prototype`...): load polyfills before zn-gate.
   - `maskSecrets`: redact credentials in the returned value (default `false`).
   - `allowTruncated`: with `checkResult`, allow output too large to scan in full; it is blocked by default (rule `size:truncated`). `ZN_ALLOW_TRUNCATED=1` allows it for every guard. `blockTruncated` and `ZN_BLOCK_TRUNCATED=1` force the block.
   - `onBlockCallback(assessment, name, payload)`: called before a block is applied.
@@ -191,7 +246,7 @@ const search = guardTool(async (query) => fetchResults(query), { name: 'search',
 
 - `filePath` is optional and defaults to `~/.zn/evidence.jsonl`. A missing file counts as valid and empty.
 - Returns: `{ valid: boolean, total: number, verified: number, broken_index: number | null, error: string | null }`. `total` is the number of records, `verified` how many passed before the first problem, and `broken_index` the zero-based index of the first bad record.
-- Verifies the SHA-256 hash chain in `~/.zn/evidence.jsonl`. It detects accidental or partial edits; it is not tamper-proof against someone with write access to the file.
+- Verifies the SHA-256 hash chain in `~/.zn/evidence.jsonl`. It detects accidental or partial edits; it is not tamper-proof against someone with write access to the file. An intact chain means no record was changed or removed in the middle; it does not show that the log was not cut short or rewritten as a whole. When the chain is intact the result also has `tip_record_hash`, the hash of the last record (`null` for an empty log): keep it elsewhere to compare later.
 - A log that holds invalid bytes or a line that cannot be read is reported as corrupted (`valid: false` with the line number in `error`), never as a crash. Writing never restarts the chain on top of a damaged log: `logEvidence` / `log_evidence` skip the write, print a warning (the first time, then at most every 5 minutes) and return `null` / `None`, and the command carries on.
 - To recover from a damaged log, move the file aside so the old one is kept for review: `mv ~/.zn/evidence.jsonl ~/.zn/evidence.damaged.jsonl` (Windows `cmd`: `move %USERPROFILE%\.zn\evidence.jsonl %USERPROFILE%\.zn\evidence.damaged.jsonl`; PowerShell: `Move-Item $env:USERPROFILE\.zn\evidence.jsonl $env:USERPROFILE\.zn\evidence.damaged.jsonl`). The next event starts a new chain. The same step is printed in the warning and by `evidence --verify`.
 - Several processes can write to the same log at once (for example two agents in one project, or the Node and Python packages together). Each write takes a short lock (`~/.zn/evidence.jsonl.lock`) so the chain stays in one line. If the lock stays busy for 2 seconds, or the log cannot be written (for example, no permission), `logEvidence` / `log_evidence` skip that write, print a warning and return `null` / `None`; the command carries on. A lock file left by a crashed process is removed after 10 seconds.
@@ -256,11 +311,14 @@ except GuardBlockError as e:
 - Dicts, lists, dataclasses, models, `SimpleNamespace` (for example from `json.loads(..., object_hook=...)`) and `argparse.Namespace` nested deeper than ten levels are blocked (rule `size:nesting`). Other objects are read up to 32 levels deep and blocked past that, and more than 100,000 attribute names and values taken from them (about 50,000 attributes) is blocked (rule `size:items`) instead of being skipped. An object reached through several references is counted once, and loggers are not read (handlers, which can hold captured records, are). The same applies to results checked by `@guard(check_result=True)`.
 
 - Inspects external tool return values for indirect injection payloads. Long strings are scanned in overlapping windows up to 4 MB; `Assessment.truncated` is `True` when a string was not scanned in full. Such output (over 4 MB) is blocked by default (rule `size:truncated`) because its middle was never checked; pass `allow_truncated=True` or set `ZN_ALLOW_TRUNCATED=1` to allow it marked `truncated`. `block_truncated=True` and `ZN_BLOCK_TRUNCATED=1` force the block. `@guard(check_result=True)` uses this check.
+- A result holding an object that could show text the check did not read is blocked (rule `type:unscannable`): an object whose class shows values through properties, `__getattr__` or `__getattribute__`, or defines its own `__str__`, `__repr__` or `__format__` (outside the standard library and the trusted packages; the `__repr__` written by `dataclasses` and `namedtuple` is fine, while an attrs class needs `repr=False`). Return its data as a dict instead. The arguments, cause and context of an exception are checked.
 
 ### `check_command(command: str) -> Assessment`
 
-- Optional check for destructive shell commands (Bash, sh, zsh or PowerShell text). Local, never touches the network. Calling it is the opt-in: it always applies the check. Same rules and same answers as `checkCommand` in Node.js; see [Destructive commands](destructive-commands.md) for what it blocks and what it does not see.
+- Optional check for destructive shell commands (Bash, sh, zsh or PowerShell text). Local, never touches the network. Calling it is the opt-in: it always applies the check. Same rules and same answers as `checkCommand` in Node.js for text input; the two differ only for input that is not text: Python raises `TypeError` and reads `bytes` as UTF-8, while Node.js `checkCommand` allows anything that is not a string (a number, `null`, an object) without reading it. See [Destructive commands](destructive-commands.md) for what it blocks and what it does not see.
 - Returns an `Assessment` with `rule` such as `destructive:rm_root_home` when blocked.
+- `command` must be a `str`. Anything else (`None`, `bytes`, `bytearray`, a number, a list such as `["rm", "-rf", "/"]`, a dict, a bool) is refused, not allowed: the verdict is `block` with `rule` `destructive:command_not_a_string`, because text that was never read cannot be called safe. It does not raise. Decode bytes and join a list into one string yourself before you call it.
+- `evaluate` and the LlamaIndex `check_query` read `bytes` as UTF-8 and raise `TypeError` for any other input that is not text (`None` is empty input and is allowed); `check_query` also reads the `query_str` of a LlamaIndex `QueryBundle`.
 
 ### `normalize_input(text: str) -> tuple[str, str]`
 
@@ -274,8 +332,8 @@ except GuardBlockError as e:
 
 ### `sanitize_tool_result(tool_or_result, content=None, mask_secrets=True, block_truncated=False, strict=None, allow_truncated=False)`
 
-- Two call forms, as in Node. `sanitize_tool_result(data)` redacts secrets in strings, lists, dicts and tuples and returns a **tuple** `(clean_data, detections)`, with detections shaped as for `redact_secrets`. The Node version returns `{ sanitized, detections }`. Data nested deeper than ten levels, a container that contains itself or more than 100,000 values raises `SanitizeLimitError` (a `ValueError` whose `rule` is `size:nesting` or `size:items`); `@guard(mask_secrets=True)` blocks such a result with the same rule.
-- `sanitize_tool_result(tool_name, content)` scans the output and returns a dict `{ tool_name, safe_to_ingest, truncated, assessment, secrets_redacted, sanitized_content }` (typed as `SanitizedToolResult`), where `assessment` is an `Assessment`. Content that is not a string is checked string by string, as `check_tool_result` does, and as JSON text; `sanitized_content` is that JSON text, as in Node.
+- Two call forms, as in Node. `sanitize_tool_result(data)` redacts secrets in strings, lists, dicts and tuples and returns a **tuple** `(clean_data, detections)`, with detections shaped as for `redact_secrets`. The Node version returns `{ sanitized, detections }`. Data nested deeper than ten levels, a container that contains itself or more than 100,000 values raises `SanitizeLimitError` (a `ValueError` whose `rule` is `size:nesting`, `size:items` or, for an object whose attributes cannot be read, `type:unscannable`); `@guard(mask_secrets=True)` blocks such a result with the same rule. Secrets are also masked in `bytes` and `bytearray` (read as UTF-8, returned as the same type), in the attributes of objects (`__dict__` and `__slots__`; when an attribute holds a secret, the masked attributes go into a new blank instance of the same class, built without running the class's own `__new__`, `__init__`, `__setattr__` or `__copy__`, and the original is left as it was; only when such an instance cannot be made is a dict of the masked attributes returned instead; an object whose attributes or text form cannot be read raises `SanitizeLimitError` with rule `type:unscannable`) and in the text form of objects that have no attributes.
+- `sanitize_tool_result(tool_name, content)` scans the output and returns a dict `{ tool_name, safe_to_ingest, truncated, assessment, secrets_redacted, sanitized_content }` (typed as `SanitizedToolResult`), where `assessment` is an `Assessment`. Content that is not a string is checked string by string, as `check_tool_result` does, and as JSON text; `sanitized_content` is that JSON text, as in Node. The content is checked before it is written as JSON text, so content holding an object with its own `__str__` or `__repr__` is refused (rule `type:unscannable`) without that code running.
 
 ### `analyze(input_text, api_key=None, endpoint=None, timeout=None, local_only=False, long_input=None, **kwargs) -> dict`
 
@@ -306,7 +364,7 @@ except GuardBlockError as e:
 
 ### `verify_evidence_ledger(file_path: str = EVIDENCE_FILE) -> dict`
 
-- Same check and the same result as the Node function: `{'valid': bool, 'total': int, 'verified': int, 'broken_index': int | None, 'error': str | None}`. `file_path` is optional and defaults to `~/.zn/evidence.jsonl`.
+- Same check and the same result as the Node function: `{'valid': bool, 'total': int, 'verified': int, 'broken_index': int | None, 'error': str | None}`, plus `'tip_record_hash': str | None` when the chain is intact. `file_path` is optional and defaults to `~/.zn/evidence.jsonl`.
 
 ### `get_evidence_stats(file_path: str = EVIDENCE_FILE, limit: int = 50) -> dict`
 
