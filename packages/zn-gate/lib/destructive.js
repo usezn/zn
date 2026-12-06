@@ -28,7 +28,7 @@
  * so quotes and escapes read the same as in the rest of the policy.
  */
 
-const COMMAND_RULES_VERSION = '2026-12-04.6';
+const COMMAND_RULES_VERSION = '2026-12-04.7';
 
 const REASONS = {
   rm_root_home: 'it deletes the home folder, the filesystem root or a system folder, recursively',
@@ -142,7 +142,8 @@ const IFS_REF_RE = /\$\{IFS(?:[:%#/^,][^}\n]{0,32})?\}|\$IFS(?![A-Za-z0-9_])/g;
 // Code an interpreter runs from its command line (python -c, node -e, perl -e, ruby -e) and a download piped into one.
 // The option patterns are linear: an option word that may say "no program from stdin" has at most 32 letters on
 // each side of its key letter. A longer word is not taken as such an option, so a pipe into it stays blocked.
-const INTERPRETER_RE = /^(?:py|python(?:[23](?:\.\d+)?)?|pypy3?|node(?:js)?|perl|ruby)$/;
+// A name may carry any version suffix (python4, pypy2, python3.11.2, node22.1.0, nodejs18, perl5.36.0, ruby3.2.2).
+const INTERPRETER_RE = /^(?:py|python|pypy|node|nodejs|perl|ruby)(?:\d+(?:\.\d+){0,5})?$/;
 const INTERPRETERS = {
   py: { skip: new Set(['-W', '-X']), code: /^-[A-Za-z]*c$/, noStdin: /^(?:-[A-Za-z]{0,32}[cmVh][A-Za-z]{0,32}|--(?:version|help))$/ },
   node: { skip: new Set(['-r', '--require', '--import', '--loader', '--experimental-loader']), code: /^(?:-e|-p|-pe|--eval|--print)$/, noStdin: /^(?:-[A-Za-z]{0,32}[epcvh][A-Za-z]{0,32}|--(?:eval|print|check|version|help|test)(?:=.*)?)$/ },
@@ -241,6 +242,31 @@ function programName(text) {
   return String(text).replace(/^\\+/, '').split(/[\\/]/).pop().toLowerCase().replace(/\.exe$/, '');
 }
 
+/* A word with an unquoted > after other text is the text and a redirect of its own (echo x>/dev/sda is x and >/dev/sda).
+   A file descriptor in front (2>) stays with the operator, and so does a > that follows another > (>>). Read on the raw
+   source, so a quoted or escaped > is not one. */
+function splitGlued(raw, text, posix) {
+  if (!raw.includes('>')) return [text];
+  const { scanFirstCommand } = policyModule();
+  const pieces = [];
+  let quote = null;
+  let from = 0;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (quote === "'") { if (ch === "'") quote = null; continue; }
+    if (ch === '\\') { i++; continue; }
+    if (quote === '"') { if (ch === '"') quote = null; continue; }
+    if (ch === "'" || ch === '"') { quote = ch; continue; }
+    if (ch !== '>' || raw[i + 1] === '(') continue;
+    if (/^\d*>*$/.test(raw.slice(from, i))) continue;
+    pieces.push(raw.slice(from, i));
+    from = i;
+  }
+  if (!pieces.length) return [text];
+  pieces.push(raw.slice(from));
+  return pieces.map((p) => { const w = scanFirstCommand(p, posix).words; return w.length ? w[0].text : ''; });
+}
+
 /* Simple commands of a command line, with the operator that follows each: [{ words: string[], sep }]. */
 function segmentsOf(cmd, posix = false) {
   const { scanFirstCommand } = policyModule();
@@ -268,7 +294,7 @@ function segmentsOf(cmd, posix = false) {
     }
     // The text of the command, kept only when it holds a backtick: its substitution starts from the folder reached by then.
     const raw = rest.slice(0, scan.end);
-    const entry = { words: scan.words.map((w) => w.text), sep, raw: raw.includes('`') || (raw.includes('$(') && raw.includes('"')) ? raw : '', opens: 0 };
+    const entry = { words: scan.words.flatMap((w) => splitGlued(rest.slice(w.start, w.end), w.text, posix)), sep, raw: raw.includes('`') || (raw.includes('$(') && raw.includes('"')) ? raw : '', opens: 0 };
     out.push(entry);
     rest = rest.slice(adv);
     // A pipe continues over a line break, and its target may be a group: curl URL |<nl>sh, curl URL | (sh).
@@ -733,8 +759,9 @@ function redirectTargets(words) {
 /* The interpreter family of a program name ('py', 'node', 'perl', 'ruby'), or ''. */
 function interpreterKind(head) {
   if (!INTERPRETER_RE.test(head)) return '';
-  if (head === 'py' || head.startsWith('py')) return 'py';
-  return head.startsWith('node') ? 'node' : head;
+  if (head.startsWith('py')) return 'py';
+  for (const kind of ['node', 'perl', 'ruby']) if (head.startsWith(kind)) return kind;
+  return head;
 }
 
 /* The code strings given on the command line of an interpreter (python -c CODE, node -e CODE, perl -e CODE, ruby -e CODE). */
@@ -747,11 +774,12 @@ function interpreterCode(kind, rest) {
     if (def.code.test(w)) {
       if (i + 1 < rest.length) out.push(rest[i + 1]);
       i++;
-      if (kind === 'py' || kind === 'node') break;
+      // Python takes one -c; whatever follows is the argument list of that code. Node and the others read every code argument.
+      if (kind === 'py') break;
       continue;
     }
     const m = kind === 'node' ? /^--(?:eval|print)=([\s\S]*)$/.exec(w) : null;
-    if (m) { out.push(m[1]); break; }
+    if (m) { out.push(m[1]); continue; }
     if (def.skip.has(w)) i++;
   }
   return out;
@@ -1215,6 +1243,18 @@ function outFlag(w) {
   return /^-[A-Za-z]*[oO]$/.test(w) || /^--output(?:-document)?$/.test(w) || /^-out(?:f(?:i(?:l(?:e)?)?)?)?$/i.test(w);
 }
 
+/* The files a downloader saves to: the word after an output flag, or the value glued to it (-o/tmp/x, -so/tmp/x, --output=/tmp/x). */
+function downloadTargets(words) {
+  const out = [];
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i];
+    if (i > 0 && outFlag(words[i - 1])) { out.push(w); continue; }
+    const m = /^(?:--output(?:-document)?|-outf?(?:i(?:l(?:e)?)?)?)[=:]([\s\S]*)$/i.exec(w) || /^-[A-Za-z]*?[oO]([\s\S]+)$/.exec(w);
+    if (m) out.push(m[1]);
+  }
+  return out;
+}
+
 /* {x..y} with one-character ends or one- and two-digit numbers, as the comma list bash expands it to ({u..u} -> u). */
 function expandSequences(w) {
   return w.replace(/\{(?:([A-Za-z])\.\.([A-Za-z])|(\d{1,2})\.\.(\d{1,2}))\}/g, (all, a, b, n, m) => {
@@ -1345,6 +1385,11 @@ function checkPipeline(pipe, known = null, rc = 0) {
   // A redirect to a block device, with or without a download.
   for (const s of pipe) {
     for (const t of redirectTargets(s.words)) if ((isBlockDevice(t)) && on('disk_overwrite')) return 'disk_overwrite';
+  }
+  // A download saved straight onto a block device: curl -o /dev/sda, curl -o/dev/sda, wget -O/dev/sda, --output=/dev/sda.
+  for (let j = 0; j < pipe.length; j++) {
+    if (!heads[j].names.some((n) => DOWNLOADERS.has(n))) continue;
+    for (const t of downloadTargets(pipe[j].words)) if (isBlockDevice(t) && on('disk_overwrite')) return 'disk_overwrite';
   }
   return null;
 }
