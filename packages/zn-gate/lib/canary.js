@@ -16,7 +16,6 @@
  * that builds the path or a value from pieces is not matched.
  */
 
-const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { readRegularText } = require('./read-regular');
