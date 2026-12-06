@@ -37,10 +37,34 @@ const CASES = [
   ['echo x>/dev/sd\\a', 'disk_overwrite'],
   ['echo a>/dev/sda\\;', 'allow'],
   ['echo a>b\\;', 'allow'],
-  // A target made by a substitution is not known: allowed here (the substitution is checked on its own).
-  ['cat /tmp/example>`echo /dev/sda`', 'allow'],
+  // A target made by a substitution is not known: it is read as the device the substitution text names.
+  ['cat /tmp/example>`echo /dev/sda`', 'disk_overwrite'],
+  ['cat /tmp/example > `echo /dev/sda`', 'disk_overwrite'],
+  ['echo x 2>`echo /dev/nvme0n1`', 'disk_overwrite'],
+  ['echo x>>`printf /dev/mmcblk0`', 'disk_overwrite'],
+  ['cat /tmp/example>`echo /tmp/example.out`', 'allow'],
+  ['cat /tmp/example>`date`', 'allow'],
 ];
 
 for (const [cmd, want] of CASES) {
   test(`glued redirect inside or outside a substitution: ${cmd}`, () => assert.equal(rule(cmd), want, cmd));
 }
+
+// Every word the scanner returns carries start and end offsets into the string it was given (policy.js, scanFirstCommand:
+// pushChar sets start and end, the quote branches set them too). splitGlued and rawWord slice the command with them, so a
+// word without offsets would silently read as an empty slice.
+const { scanFirstCommand } = require('../lib/hooks/policy');
+
+test('scanFirstCommand gives every word integer start and end offsets into its input', () => {
+  for (const [cmd] of CASES.concat([['echo "a b" \'c d\' e\ f g>h', ''], ['', '']])) {
+    for (const posix of [false, true]) {
+      for (const w of scanFirstCommand(cmd, posix).words) {
+        assert.ok(Number.isInteger(w.start) && Number.isInteger(w.end), `${cmd}: ${JSON.stringify(w)}`);
+        assert.ok(w.start >= 0 && w.end >= w.start && w.end <= cmd.length, `${cmd}: ${JSON.stringify(w)}`);
+      }
+    }
+  }
+  const rest = 'echo plain x>/dev/sda';
+  const w = scanFirstCommand(rest).words;
+  assert.deepEqual(w.map((x) => rest.slice(x.start, x.end)), ['echo', 'plain', 'x>/dev/sda']);
+});

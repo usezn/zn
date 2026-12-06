@@ -32,7 +32,7 @@ from typing import Any, Dict, FrozenSet, List, NamedTuple, Optional, Pattern, Se
 from .rules import Assessment
 from .win_path import drop_streams_and_dots, normalize_win32_spelling
 
-COMMAND_RULES_VERSION = "2026-12-06.3"
+COMMAND_RULES_VERSION = "2026-12-06.2"
 
 _REASONS = {
     "rm_root_home": "it deletes the home folder, the filesystem root or a system folder, recursively",
@@ -1533,14 +1533,24 @@ def _operands(args: List[str], head: str) -> List[str]:
 
 def _redirect_targets(words: List[str]) -> List[str]:
     out: List[str] = []
+    # A target made by a backtick substitution is not known: every word from it to the end of the command is read with its
+    # backticks removed, so `echo /dev/sda` is the device it names.
+    def substituted(start: int) -> None:
+        if "`" not in words[start]:
+            return
+        for k in range(start, len(words)):
+            out.append(words[k].replace("`", ""))
+
     for i, w in enumerate(words):
         if re.match(r"^\d*>>?\|?\Z", w, _A):
             if i + 1 < len(words):
                 out.append(words[i + 1])
+                substituted(i + 1)
             continue
         m = re.match(r"^\d*>>?\|?(.+)\Z", w, _A | re.S)
         if m:
             out.append(m.group(1))
+            substituted(i)
     return out
 
 

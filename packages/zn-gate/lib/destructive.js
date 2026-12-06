@@ -28,7 +28,7 @@
  * so quotes and escapes read the same as in the rest of the policy.
  */
 
-const COMMAND_RULES_VERSION = '2026-12-06.3';
+const COMMAND_RULES_VERSION = '2026-12-06.2';
 
 const REASONS = {
   rm_root_home: 'it deletes the home folder, the filesystem root or a system folder, recursively',
@@ -858,11 +858,17 @@ function operands(args, head) {
 
 function redirectTargets(words) {
   const out = [];
+  // A target made by a backtick substitution is not known: every word from it to the end of the command is read with its
+  // backticks removed, so `echo /dev/sda` is the device it names.
+  const substituted = (from) => {
+    if (!words[from].includes('`')) return;
+    for (let k = from; k < words.length; k++) out.push(words[k].replace(/`/g, ''));
+  };
   for (let i = 0; i < words.length; i++) {
     const w = words[i];
-    if (/^\d*>>?\|?$/.test(w)) { if (i + 1 < words.length) out.push(words[i + 1]); continue; }
+    if (/^\d*>>?\|?$/.test(w)) { if (i + 1 < words.length) { out.push(words[i + 1]); substituted(i + 1); } continue; }
     const m = /^\d*>>?\|?(.+)$/.exec(w);
-    if (m) out.push(m[1]);
+    if (m) { out.push(m[1]); substituted(i); }
   }
   return out;
 }

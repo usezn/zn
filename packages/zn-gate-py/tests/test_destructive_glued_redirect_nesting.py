@@ -30,8 +30,13 @@ CASES = [
     ("echo x>/dev/sd\\a", "disk_overwrite"),
     ("echo a>/dev/sda\\;", "allow"),
     ("echo a>b\\;", "allow"),
-    # A target made by a substitution is not known: allowed here (the substitution is checked on its own).
-    ("cat /tmp/example>`echo /dev/sda`", "allow"),
+    # A target made by a substitution is not known: it is read as the device the substitution text names.
+    ("cat /tmp/example>`echo /dev/sda`", "disk_overwrite"),
+    ("cat /tmp/example > `echo /dev/sda`", "disk_overwrite"),
+    ("echo x 2>`echo /dev/nvme0n1`", "disk_overwrite"),
+    ("echo x>>`printf /dev/mmcblk0`", "disk_overwrite"),
+    ("cat /tmp/example>`echo /tmp/example.out`", "allow"),
+    ("cat /tmp/example>`date`", "allow"),
 ]
 
 
