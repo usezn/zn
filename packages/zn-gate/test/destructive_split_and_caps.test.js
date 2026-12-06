@@ -112,9 +112,21 @@ test('a long download that is saved, or piped to something other than iex, stays
   assert.equal(rule(`iwr ${u}; Get-Content x | iex`), 'allow');
 });
 
+test('a PowerShell download piped to iex across a line break after the pipe is still blocked', () => {
+  const u = 'https://example.com/a.ps1';
+  assert.equal(rule(`iwr ${u} |\niex`), 'pipe_to_shell');
+  assert.equal(rule(`iwr ${u} |\r\niex`), 'pipe_to_shell');
+  assert.equal(rule(`irm ${u} | \t\n  Out-String |\n  iex`), 'pipe_to_shell');
+  assert.equal(rule(`irm ${u} |\n% { iex $_ }`), 'pipe_to_shell');
+  // A line break without a pipe before it still ends the statement.
+  assert.equal(rule(`iwr ${u}\niex`), 'allow');
+  assert.equal(rule(`iwr ${u} -OutFile x.ps1\nGet-Content x.ps1 | iex`), 'allow');
+});
+
 test('the new readings stay linear on 200 KB inputs', () => {
   assertLinear(rule, (n) => 'iwr '.repeat(n), 50000, 'many downloads');
   assertLinear(rule, (n) => 'iwr |'.repeat(n), 40000, 'many pipes');
+  assertLinear(rule, (n) => 'iwr |\n'.repeat(n), 40000, 'many pipes across line breaks');
   assertLinear(rule, (n) => "X='a b c'; " + 'echo $X '.repeat(n), 20000, 'many split references');
   assertLinear(rule, (n) => "printf '%s' " + 'a '.repeat(n) + '| sh', 90000, 'many printf arguments');
 });

@@ -140,7 +140,15 @@ function psStatements(text) {
     if (c === "'" || c === '"') quote = c;
     else if (c === '(') depth++;
     else if (c === ')') { if (depth > 0) depth--; }
-    else if ((c === ';' || c === '\n') && depth === 0) { out.push(text.slice(start, i)); start = i + 1; }
+    else if ((c === ';' || c === '\n') && depth === 0) {
+      // A line break right after a pipe (spaces, tabs or \r in between) continues the pipeline: PowerShell reads the next line as its next stage.
+      if (c === '\n') {
+        let j = i - 1;
+        while (j >= start && (text[j] === ' ' || text[j] === '\t' || text[j] === '\r')) j--;
+        if (j >= start && text[j] === '|') continue;
+      }
+      out.push(text.slice(start, i)); start = i + 1;
+    }
   }
   out.push(text.slice(start));
   return out;

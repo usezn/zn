@@ -2557,6 +2557,13 @@ def _ps_statements(text: str) -> List[str]:
             if depth > 0:
                 depth -= 1
         elif c in (";", "\n") and depth == 0:
+            # A line break right after a pipe (spaces, tabs or \r in between) continues the pipeline: PowerShell reads the next line as its next stage.
+            if c == "\n":
+                j = i - 1
+                while j >= start and text[j] in " \t\r":
+                    j -= 1
+                if j >= start and text[j] == "|":
+                    continue
             out.append(text[start:i])
             start = i + 1
     out.append(text[start:])

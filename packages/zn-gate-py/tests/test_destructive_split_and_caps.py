@@ -107,11 +107,23 @@ def test_long_download_saved_or_piped_elsewhere_allowed():
     assert rule(f"iwr {u}; Get-Content x | iex") == "allow"
 
 
+def test_powershell_download_to_iex_across_line_break_after_pipe():
+    u = "https://example.com/a.ps1"
+    assert rule(f"iwr {u} |\niex") == "pipe_to_shell"
+    assert rule(f"iwr {u} |\r\niex") == "pipe_to_shell"
+    assert rule(f"irm {u} | \t\n  Out-String |\n  iex") == "pipe_to_shell"
+    assert rule(f"irm {u} |\n% {{ iex $_ }}") == "pipe_to_shell"
+    # A line break without a pipe before it still ends the statement.
+    assert rule(f"iwr {u}\niex") == "allow"
+    assert rule(f"iwr {u} -OutFile x.ps1\nGet-Content x.ps1 | iex") == "allow"
+
+
 @pytest.mark.parametrize(
     "label,build,n",
     [
         ("many downloads", lambda n: "iwr " * n, 50000),
         ("many pipes", lambda n: "iwr |" * n, 40000),
+        ("many pipes across line breaks", lambda n: "iwr |\n" * n, 40000),
         ("many split references", lambda n: "X='a b c'; " + "echo $X " * n, 20000),
         ("many printf arguments", lambda n: "printf '%s' " + "a " * n + "| sh", 90000),
     ],
