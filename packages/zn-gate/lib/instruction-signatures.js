@@ -38,13 +38,14 @@ const MAX_FILES = 64;
 function settingsOf(hooks) {
   const h = hooks && typeof hooks === 'object' ? hooks : {};
   const v = h.instructionSignatures;
-  const off = v === undefined || v === null || v === false || String(v).toLowerCase() === 'off';
+  const word = typeof v === 'string' ? v.toLowerCase() : null;
+  const off = v === undefined || v === null || v === false || word === 'off';
   const str = (x) => (typeof x === 'string' && x.length > 0 && x.length < 4096 ? x : null);
   let badConfig = false;
   for (const k of ['instructionSignatureKey', 'instructionSignatureIdentity', 'instructionSignatureIssuer']) {
     if (h[k] !== undefined && str(h[k]) === null) badConfig = true;
   }
-  const bad = !off && v !== true && String(v).toLowerCase() !== 'warn';
+  const bad = !off && v !== true && word !== 'warn';
   return {
     on: !off,
     key: str(h.instructionSignatureKey),

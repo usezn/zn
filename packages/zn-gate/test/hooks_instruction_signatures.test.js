@@ -163,7 +163,7 @@ test('on: the Claude Code memory folder and the user files are covered', async (
 });
 
 test('on: malformed settings warn instead of switching the check off', async (t) => {
-  for (const hooks of [{ instructionSignatures: 'maybe' }, { instructionSignatures: 1 }, { instructionSignatures: {} }, { instructionSignatures: true, instructionSignatureKey: 5 }, { instructionSignatures: true, instructionSignatureIssuer: [] }]) {
+  for (const hooks of [{ instructionSignatures: 'maybe' }, { instructionSignatures: 1 }, { instructionSignatures: {} }, { instructionSignatures: ['off'] }, { instructionSignatures: true, instructionSignatureKey: 5 }, { instructionSignatures: true, instructionSignatureIssuer: [] }]) {
     const env = setup(t, hooks);
     put(env, 'CLAUDE.md', 'x\n');
     assert.match((await sessionStart(env)).context, /signed instruction files setting in ~\/\.zn\/config\.json is not valid/, JSON.stringify(hooks));
