@@ -1,8 +1,10 @@
 //! Provider keys cut in two pieces: by a line break (LF or CRLF), an escaped line break
 //! (backslash-n or backslash-r backslash-n), two strings joined with the same quote (a line
 //! break, a `+` or both between them), a tab, a no-break space (U+00A0), a line or paragraph
-//! separator (U+2028, U+2029), or a zero-width character. Same rules as the Node.js and Python
-//! scrubbers (`splitKeyBreaks` and `invisibleView` in rules.js).
+//! separator (U+2028, U+2029), or a zero-width character. The line break, escaped line break and
+//! zero-width cuts follow the Node.js and Python scrubbers (`splitKeyBreak` and `invisibleView`
+//! in rules.js); the tab, no-break space, line or paragraph separator, escaped tab and `+` join
+//! are read only here. A plain space or a lone quote is no cut in any of the three.
 //!
 //! The breaks are read in a view of the text without them. A key shape found in the view that
 //! crosses a removed break is redacted in the original text, from its first to its last
