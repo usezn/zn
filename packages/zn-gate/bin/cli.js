@@ -339,6 +339,7 @@ COMMANDS:
   stats               What zn-gate did on this machine (local counts; --days N, --json; "stats share" to opt in)
   report              Weekly report of what zn-gate did on this machine (--since Nd, --json, --no-team-line; nothing is sent)
   pins                Tool pins of the MCP servers that shield wraps ("pins approve <server>|--all" accepts changes)
+  canary              Opt-in fake credentials file that zn watches ("canary create|status|remove")
   status              Show engine configuration and gateway connectivity
   version, -V         Show package version
 
@@ -1781,6 +1782,11 @@ Recent Events (last ${Math.min(options.tail, stats.total)}):
 
   if (command === 'pins') {
     process.exitCode = await require('../lib/pins-cli').run(args.slice(1));
+    return;
+  }
+
+  if (command === 'canary') {
+    process.exitCode = require('../lib/canary-cli').run(args.slice(1));
     return;
   }
 

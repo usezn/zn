@@ -400,6 +400,55 @@ function instructionWritesOf(opts) {
 }
 
 /*
+ * Opt-in canary credentials (lib/canary.js): off unless the config file turns it on. A call that names the canary file or
+ * carries one of its fake values is a high alert (a block; "ask" in the config asks instead), and so is an output that
+ * holds one. A canary record that cannot be read is a note to the user, never a silent pass.
+ */
+const CANARY_UNREADABLE = 'zn: the canary credentials record cannot be read, so the canary files are not being watched. Run `zn-gate canary status`.';
+
+function canaryState(opts) {
+  try {
+    const canary = require('../canary');
+    const mode = canary.modeOf(readConfig(opts.home).hooks);
+    if (mode === 'off') return null;
+    return { canary, mode, registry: canary.readRegistry(canary.dirFor(opts.home)) };
+  } catch (_) {
+    return { canary: null, mode: 'deny', registry: { invalid: true } };
+  }
+}
+
+/** { decision } for a tool call that touches a canary, { note } when the record is unusable, null otherwise. */
+function canaryPre(ev, opts) {
+  const st = canaryState(opts);
+  if (!st || !st.registry) return null;
+  if (st.registry.invalid) return { note: CANARY_UNREADABLE };
+  let text = '';
+  try { text = JSON.stringify([ev.input, ev.raw && typeof ev.raw === 'object' ? (ev.raw.tool_input || ev.raw.args || ev.raw.arguments) : null]); } catch (_) { text = ''; }
+  const hit = st.canary.find(text, st.registry);
+  if (!hit) return null;
+  return { decision: { decision: st.mode === 'ask' ? 'ask' : 'deny', message: st.canary.messageFor(hit, 'this call'), kinds: ['canary-credentials'], stats: { detections: { CANARY_CREDENTIALS: 1 } } } };
+}
+
+/** A decision for a tool output that holds a canary value, or null. */
+function canaryOutput(strings, opts) {
+  const st = canaryState(opts);
+  if (!st || !st.registry || st.registry.invalid) return null;
+  const hit = st.canary.find(strings.join('\n'), st.registry);
+  if (!hit || hit.kind !== 'value') return null;
+  const message = st.canary.messageFor(hit, 'this tool output');
+  if (st.mode === 'ask') return { decision: 'allow', userMessage: message };
+  return { decision: 'deny', message, kinds: ['canary-credentials'], stats: { detections: { CANARY_CREDENTIALS: 1 } } };
+}
+
+async function decidePreChecked(ev, d, agentId, opts) {
+  const c = canaryPre(ev, opts);
+  if (c && c.decision) return c.decision;
+  const res = await decidePre(ev, d, agentId, opts);
+  if (c && c.note && res && !res.userMessage) res.userMessage = c.note;
+  return res;
+}
+
+/*
  * Egress check (pre-tool): a network request that carries personal data or a literal secret in its headers, credentials,
  * query string or body asks the user first. Network requests are curl, wget, Invoke-WebRequest and its aliases, inline
  * python or node code that opens a URL, the WebFetch tool and MCP calls with a URL or headers (see policy.egressParts).
@@ -1767,6 +1816,8 @@ async function decidePost(ev, d, agentId, opts = {}) {
   const capped = capNesting(ev.output);
   const outputStrings = [];
   await mapStrings(capped.value, async (s) => { outputStrings.push(s); return s; });
+  const canaryHit = canaryOutput(outputStrings, opts);
+  if (canaryHit) return canaryHit;
   const invisible = rules.tooInvisible(outputStrings);
   let output = capped.value;
   if (invisible) output = await mapStrings(capped.value, async (s) => s.replace(INVISIBLE_CHARS_RE, ''));
@@ -2505,7 +2556,7 @@ async function handle(adapter, rawEvent, opts = {}) {
     await injectTestFault();
     // The decision stays an allow (nothing zn registered for names this event), but the person is told how to update.
     if (!ev || !ev.event) decision = unknownEventDecision(adapter.id);
-    else if (ev.event === 'pre_tool') { if (adapter.id === 'claude-code') recordConfigBaseline(ev, opts); decision = unreadablePre(ev, adapter.id) || await decidePre(ev, d, adapter.id, opts); }
+    else if (ev.event === 'pre_tool') { if (adapter.id === 'claude-code') recordConfigBaseline(ev, opts); decision = unreadablePre(ev, adapter.id) || await decidePreChecked(ev, d, adapter.id, opts); }
     else if (ev.event === 'post_tool') decision = await decidePost(ev, d, adapter.id, opts);
     else if (ev.event === 'user_prompt') { if (adapter.id === 'claude-code') recordConfigBaseline(ev, opts); decision = await decidePrompt(ev, d, adapter.id); }
     else if (ev.event === 'stop') decision = await decideStop(ev, d, adapter.id, opts);

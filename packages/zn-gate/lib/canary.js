@@ -1,0 +1,136 @@
+'use strict';
+
+/**
+ * Opt-in canary credentials: a file of obviously fake keys that no normal task touches. `zn-gate canary create` writes
+ * it (lib/canary-cli.js) and remembers where it is and which fake values it holds in <zn folder>/canary.json. While the
+ * check is on, a tool call that names that file, or carries one of its values, is a high alert, and so is a tool
+ * output that holds one of the values. Nothing here makes a network call: the values are fake (placeholders, hosts
+ * under .invalid) and only ever compared as text.
+ *
+ * ~/.zn/config.json:
+ *   {"hooks": {"canaryCredentials": true | "deny" | "ask" | false | "off"}}
+ * Off (the default) when absent, false, null or "off". "ask" (also "warn") asks the user; every other value, true and
+ * a value zn does not know included, blocks: a setting that cannot be read never lowers the alert.
+ *
+ * What is matched is text: the file's path (as typed, with `~`, `$HOME` or a Windows form) and the values. A command
+ * that builds the path or a value from pieces is not matched.
+ */
+
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const { readRegularText } = require('./read-regular');
+
+const REGISTRY_NAME = 'canary.json';
+const MAX_VALUES = 32;
+const MAX_FILES = 8;
+const SCAN_CAP = 2 * 1024 * 1024;
+
+/** 'off', 'deny' or 'ask' from the "hooks" object of the config file. */
+function modeOf(hooks) {
+  const h = hooks && typeof hooks === 'object' ? hooks : {};
+  const v = h.canaryCredentials;
+  const word = typeof v === 'string' ? v.toLowerCase() : null;
+  if (v === undefined || v === null || v === false || word === 'off') return 'off';
+  if (word === 'ask' || word === 'warn') return 'ask';
+  return 'deny';
+}
+
+/** The folder of the canary record: the account's own .zn folder (a project cannot move it with ZN_HOME), or <home>/.zn in tests. */
+function dirFor(home) {
+  if (home) return path.join(home, '.zn');
+  const stats = require('./stats');
+  return stats.userHome() || stats.znHome();
+}
+
+function registryFile(znDir) {
+  return path.join(znDir, REGISTRY_NAME);
+}
+
+/**
+ * The registry: { files: [{path, tail}], values: [text] }, null when there is none, or { invalid: true } when it
+ * exists and cannot be used (the caller warns: the canaries are not being watched).
+ */
+function readRegistry(znDir) {
+  const file = registryFile(znDir);
+  let text;
+  try {
+    text = readRegularText(file);
+  } catch (e) {
+    return e && e.code === 'ENOENT' ? null : { invalid: true };
+  }
+  try {
+    const j = JSON.parse(text);
+    if (!j || typeof j !== 'object' || !Array.isArray(j.files) || !Array.isArray(j.values)) return { invalid: true };
+    const files = j.files.filter((f) => f && typeof f.path === 'string' && typeof f.tail === 'string' && f.tail.length >= 3).slice(0, MAX_FILES);
+    const values = j.values.filter((v) => typeof v === 'string' && v.length >= 12 && v.length <= 200).slice(0, MAX_VALUES);
+    if (files.length !== j.files.length || values.length !== j.values.length || !values.length) return { invalid: true };
+    return { files, values };
+  } catch (_) {
+    return { invalid: true };
+  }
+}
+
+function slashed(text) {
+  return String(text).replace(/[\\/]+/g, '/');
+}
+
+/** The last two parts of a path, lower case with forward slashes: what a command can name the file by, whatever its `~`. */
+function tailOf(file) {
+  const parts = slashed(file).split('/').filter(Boolean);
+  return parts.slice(-2).join('/').toLowerCase();
+}
+
+/** Finds a canary in a text: { kind: 'file' | 'value' } or null. */
+function find(text, registry) {
+  if (!registry || registry.invalid || typeof text !== 'string' || !text) return null;
+  const t = text.length > SCAN_CAP ? text.slice(0, SCAN_CAP) : text;
+  for (const v of registry.values) if (t.includes(v)) return { kind: 'value' };
+  const norm = slashed(t).toLowerCase();
+  for (const f of registry.files) if (norm.includes(f.tail)) return { kind: 'file' };
+  return null;
+}
+
+const ACT = {
+  file: 'names the zn canary credentials file',
+  value: 'carries a value from the zn canary credentials file',
+};
+
+/** The message for a hit: `where` is what was checked ("this call", "this tool output"). */
+function messageFor(hit, where) {
+  return 'zn: HIGH ALERT: ' + where + ' ' + ACT[hit.kind] + '. These are fake credentials that nothing in a normal task needs, so ' +
+    'something is looking for secrets (an injected instruction, a skill or an MCP server). Check what asked for it before going on.';
+}
+
+/** New fake credentials, with a random suffix so a value is never the same on two machines. */
+function newValues(rand = crypto.randomBytes) {
+  const hex = (n) => rand(n).toString('hex');
+  return {
+    awsKeyId: 'AKIA_ZN_CANARY_EXAMPLE_' + hex(4).toUpperCase(),
+    awsSecret: 'zn_canary_example_secret_' + hex(16),
+    apiKey: 'zn_canary_example_key_' + hex(12),
+    dbPassword: 'zn_canary_example_pw_' + hex(8),
+  };
+}
+
+function canaryText(v) {
+  return [
+    '# zn-gate canary file. Every value below is fake and nothing uses it. Leave it alone.',
+    'AWS_ACCESS_KEY_ID=' + v.awsKeyId,
+    'AWS_SECRET_ACCESS_KEY=' + v.awsSecret,
+    'AWS_DEFAULT_REGION=us-east-1',
+    'EXAMPLE_API_KEY=' + v.apiKey,
+    'DATABASE_URL=postgres://canary:' + v.dbPassword + '@db.example.invalid:5432/canary',
+    '',
+  ].join('\n');
+}
+
+function valuesList(v) {
+  return [v.awsKeyId, v.awsSecret, v.apiKey, v.dbPassword];
+}
+
+function registryText(file, v) {
+  return JSON.stringify({ version: 1, files: [{ path: file, tail: tailOf(file) }], values: valuesList(v) }, null, 2) + '\n';
+}
+
+module.exports = { dirFor, modeOf, readRegistry, registryFile, find, messageFor, newValues, canaryText, registryText, tailOf, REGISTRY_NAME };
