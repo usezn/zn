@@ -286,7 +286,7 @@ async function preWithToken(env, command) {
   return { res, value };
 }
 
-test('a canary hit keeps the rewrite and the notices of the existing result, whichever decision is stricter', async (t) => {
+test('a canary hit keeps the rewrite on an ask, drops it on a deny, and keeps the notices of the existing result', async (t) => {
   // Without the canary the call is an ask that restores the value (a rewrite).
   const base = setup(t, undefined);
   const plain = await preWithToken(base, 'node check.js TOKEN');
@@ -298,7 +298,8 @@ test('a canary hit keeps the rewrite and the notices of the existing result, whi
     const r = await preWithToken(env, 'node check.js TOKEN ~/zn-canary/credentials.env');
     const d = r.res.decision;
     assert.equal(d.decision, want, String(mode));
-    assert.ok(d.updatedInput && d.updatedInput.command.includes(r.value), 'the rewrite is kept: ' + String(mode));
+    if (want === 'ask') assert.ok(d.updatedInput && d.updatedInput.command.includes(r.value), 'the rewrite is kept on an ask');
+    else assert.equal(d.updatedInput, undefined, 'a block never carries the restored value');
     assert.match(d.message, /HIGH ALERT/);
     assert.match(d.message, /this command/, 'the message of the existing check is kept too');
     assert.ok(d.stats && d.stats.detections && d.stats.detections.CANARY_CREDENTIALS === 1, 'the canary hit is counted');
@@ -312,4 +313,52 @@ test('the canary hit is counted when the existing check is the stricter one', as
   assert.equal(r.decision, 'deny');
   assert.equal(r.res.decision.stats.detections.CANARY_CREDENTIALS, 1);
   assert.deepEqual(r.res.decision.kinds.filter((k) => k === 'canary-credentials'), ['canary-credentials']);
+});
+
+test('with the check on, a deleted record gives the same notice as a corrupted one', async (t) => {
+  const env = setup(t, { canaryCredentials: true });
+  create(env);
+  fs.unlinkSync(path.join(env.home, '.zn', 'canary.json'));
+  const r = await pre(env, 'Bash', { command: 'ls' });
+  assert.equal(r.decision, 'allow');
+  assert.match(r.res.decision.userMessage, /canary credentials record cannot be read/);
+});
+
+test('a config file that cannot be parsed, with a canary record in place, turns the check on in ask mode with a notice', async (t) => {
+  const env = setup(t, { canaryCredentials: true });
+  create(env);
+  fs.writeFileSync(path.join(env.home, '.zn', 'config.json'), '{ not json');
+  const hit = await pre(env, 'Bash', { command: 'cat ~/zn-canary/credentials.env' });
+  assert.equal(hit.decision, 'ask');
+  assert.match(hit.reason, /HIGH ALERT/);
+  const plain = await pre(env, 'Bash', { command: 'ls' });
+  assert.equal(plain.decision, 'allow');
+  assert.match(plain.res.decision.userMessage, /config file cannot be read/);
+  // No config problem and no record: nothing to watch, no notice.
+  const none = setup(t, undefined);
+  fs.mkdirSync(path.join(none.home, '.zn'), { recursive: true });
+  fs.writeFileSync(path.join(none.home, '.zn', 'config.json'), '{ not json');
+  const quiet = await pre(none, 'Bash', { command: 'ls' });
+  assert.equal(quiet.res.decision.userMessage, undefined);
+});
+
+test('with the check off nothing of the canary code runs, and a failing scan never skips the other output checks', async (t) => {
+  const calls = { find: 0, read: 0 };
+  const realFind = canary.find;
+  const realRead = canary.readRegistry;
+  t.after(() => { canary.find = realFind; canary.readRegistry = realRead; });
+  const off = setup(t, { canaryCredentials: false });
+  create(off);
+  canary.find = (...a) => { calls.find++; return realFind(...a); };
+  canary.readRegistry = (...a) => { calls.read++; return realRead(...a); };
+  await pre(off, 'Bash', { command: 'cat ~/zn-canary/credentials.env' });
+  await post(off, 'Bash', { command: 'ls' }, { stdout: 'ok', stderr: '', interrupted: false, isImage: false });
+  assert.deepEqual(calls, { find: 0, read: 0 });
+
+  const on = setup(t, { canaryCredentials: true });
+  create(on);
+  canary.find = () => { throw new Error('scan failed'); };
+  const out = await post(on, 'Bash', { command: 'ls' }, { stdout: '​'.repeat(70000), stderr: '', interrupted: false, isImage: false });
+  assert.equal(out.decision.decision, 'deny');
+  assert.match(out.decision.message, /invisible characters/, 'the existing output checks still ran');
 });

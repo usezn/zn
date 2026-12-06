@@ -10,7 +10,7 @@
  * ~/.zn/config.json:
  *   {"hooks": {"canaryCredentials": true | "deny" | "ask" | false | "off"}}
  * Off (the default) when absent, false, null or "off". "ask" (also "warn") asks the user; every other value, true and
- * a value zn does not know included, blocks: a setting that cannot be read never lowers the alert.
+ * a value zn does not know included, blocks: a setting that cannot be read never lowers the alert. A config.json that cannot be parsed while a canary record exists turns the check on in ask mode with a notice (lib/hooks/runner.js, canaryState).
  *
  * What is matched is text: the file's path (as typed, with `~`, `$HOME` or a Windows form) and the values. A command
  * that builds the path or a value from pieces is not matched.

@@ -405,15 +405,46 @@ function instructionWritesOf(opts) {
  * holds one. A canary record that cannot be read is a note to the user, never a silent pass.
  */
 const CANARY_UNREADABLE = 'zn: the canary credentials record cannot be read, so the canary files are not being watched. Run `zn-gate canary status`.';
+const CANARY_CONFIG_UNREADABLE = 'zn: the zn config file cannot be read, so the canary credentials check is treated as on and asks. Fix ~/.zn/config.json or run `zn-gate canary status`.';
 
+/* True when config.json exists in the zn folder but is not a JSON object (readConfig then returns {} and every check keeps its default). */
+function configUnreadable(dir) {
+  let text;
+  try {
+    text = fs.readFileSync(path.join(dir, 'config.json'), 'utf8');
+  } catch (e) {
+    return !!(e && e.code !== 'ENOENT');
+  }
+  try {
+    const j = JSON.parse(text);
+    return !j || typeof j !== 'object' || Array.isArray(j);
+  } catch (_) {
+    return true;
+  }
+}
+
+/*
+ * null when the check is off. With it on: { canary, mode, registry }; a record that is missing (deleted) or cannot be read
+ * is { invalid: true } so the person gets a notice. A config file that cannot be read while a canary record exists turns
+ * the check on in "ask" mode with a notice, so breaking the config never switches the check off silently.
+ */
 function canaryState(opts) {
   try {
     const canary = require('../canary');
-    const mode = canary.modeOf(readConfig(opts.home).hooks);
-    if (mode === 'off') return null;
-    return { canary, mode, registry: canary.readRegistry(canary.dirFor(opts.home)) };
+    const dir = canary.dirFor(opts.home);
+    let mode = canary.modeOf(readConfig(opts.home).hooks);
+    let note = CANARY_UNREADABLE;
+    let broken = false;
+    if (mode === 'off') {
+      if (!configUnreadable(dir) || canary.readRegistry(dir) === null) return null;
+      mode = 'ask';
+      note = CANARY_CONFIG_UNREADABLE;
+      broken = true;
+    }
+    const registry = canary.readRegistry(dir);
+    return { canary, mode, note, broken, registry: registry === null ? { invalid: true } : registry };
   } catch (_) {
-    return { canary: null, mode: 'deny', registry: { invalid: true } };
+    return { canary: null, mode: 'deny', note: CANARY_UNREADABLE, registry: { invalid: true } };
   }
 }
 
@@ -421,23 +452,33 @@ function canaryState(opts) {
 function canaryPre(ev, opts) {
   const st = canaryState(opts);
   if (!st || !st.registry) return null;
-  if (st.registry.invalid) return { note: CANARY_UNREADABLE };
+  if (st.registry.invalid) return { note: st.note };
   let text = '';
   try { text = JSON.stringify([ev.input, ev.raw && typeof ev.raw === 'object' ? (ev.raw.tool_input || ev.raw.args || ev.raw.arguments) : null]); } catch (_) { text = ''; }
   const hit = st.canary.find(text, st.registry);
-  if (!hit) return null;
+  if (!hit) return st.broken ? { note: st.note } : null;
   return { decision: { decision: st.mode === 'ask' ? 'ask' : 'deny', message: st.canary.messageFor(hit, 'this call'), kinds: ['canary-credentials'], stats: { detections: { CANARY_CREDENTIALS: 1 } } } };
 }
 
-/** For a tool output that holds a canary value: { deny } in block mode, { note } in "ask" mode (an output is never asked about), else null. */
-function canaryOutput(strings, opts) {
-  const st = canaryState(opts);
-  if (!st || !st.registry || st.registry.invalid) return null;
-  const hit = st.canary.find(strings.join('\n'), st.registry);
-  if (!hit || hit.kind !== 'value') return null;
-  const message = st.canary.messageFor(hit, 'this tool output');
-  if (st.mode === 'ask') return { note: message };
-  return { deny: { decision: 'deny', message, kinds: ['canary-credentials'], stats: { detections: { CANARY_CREDENTIALS: 1 } } } };
+/*
+ * For a tool output that holds a canary value: { deny } in block mode, { note } in "ask" mode (an output is never asked about),
+ * else null. With the check off nothing is walked, and a failure here is never allowed to skip the other output checks.
+ */
+async function canaryOutput(ev, opts) {
+  try {
+    if (ev.output === undefined || ev.output === null) return null;
+    const st = canaryState(opts);
+    if (!st || !st.canary || !st.registry || st.registry.invalid) return null;
+    const strings = [];
+    await mapStrings(capNesting(ev.output).value, async (x) => { strings.push(x); return x; });
+    const hit = st.canary.find(strings.join('\n'), st.registry);
+    if (!hit || hit.kind !== 'value') return null;
+    const message = st.canary.messageFor(hit, 'this tool output');
+    if (st.mode === 'ask') return { note: message };
+    return { deny: { decision: 'deny', message, kinds: ['canary-credentials'], stats: { detections: { CANARY_CREDENTIALS: 1 } } } };
+  } catch (_) {
+    return null;
+  }
 }
 
 const DECISION_RANK = { allow: 0, ask: 1, deny: 2 };
@@ -457,6 +498,7 @@ async function decidePreChecked(ev, d, agentId, opts) {
       out.decision = cd.decision;
       delete out.soft;
     }
+    if (out.decision === 'deny') delete out.updatedInput; // a rewrite can hold a restored secret: never kept on a block
     out.message = canaryFirst ? [cd.message, res && res.message].filter(Boolean).join(' ') : [res.message, cd.message].filter(Boolean).join(' ');
     out.kinds = [...((res && res.kinds) || []), ...cd.kinds];
     const rs = (res && res.stats) || {};
@@ -1811,13 +1853,8 @@ function raceDeadline(promise, at) {
 
 /* A canary value in an output: block mode withholds the output, "ask" mode adds a note and every other output check still runs. */
 async function decidePost(ev, d, agentId, opts = {}) {
-  let hit = null;
-  if (ev.output !== undefined && ev.output !== null) {
-    const strings = [];
-    await mapStrings(capNesting(ev.output).value, async (s) => { strings.push(s); return s; });
-    hit = canaryOutput(strings, opts);
-    if (hit && hit.deny) return hit.deny;
-  }
+  const hit = await canaryOutput(ev, opts);
+  if (hit && hit.deny) return hit.deny;
   const res = await decidePostChecks(ev, d, agentId, opts);
   if (hit && hit.note && res) res.userMessage = res.userMessage ? res.userMessage + ' ' + hit.note : hit.note;
   return res;
