@@ -1,0 +1,208 @@
+'use strict';
+
+/**
+ * Opt-in check that the files an agent reads as standing instructions (CLAUDE.md, AGENTS.md, the agent memory files:
+ * the list is INSTRUCTION_FILE_NAMES in lib/hooks/policy.js) are signed, and that a change to one is not silent.
+ *
+ * ~/.zn/config.json:
+ *   {"hooks": {"instructionSignatures": true | "warn",         // on; absent, false or "off" = off (the default)
+ *              "instructionSignatureKey": "/abs/path/cosign.pub", // public key that verifies the detached signatures
+ *              "instructionSignatureIdentity": "name@example.com", // keyless: signer identity (needs the issuer too)
+ *              "instructionSignatureIssuer": "https://issuer.example",
+ *              "instructionSignatureOffline": true}}              // do not look the signature up in the public log
+ * Any other value of "instructionSignatures" counts as on: a setting that cannot be read is never a way to switch the
+ * check off.
+ *
+ * A signature sits next to the file: `<file>.sig` (a detached signature, verified with the key) or `<file>.sigstore.json`
+ * / `<file>.bundle` (a Sigstore bundle, verified with the key or with the signer identity). zn does not verify
+ * signatures itself and adds no dependency: it runs `cosign verify-blob` when `cosign` is found on PATH. Without it a
+ * file that has a signature is reported as not verified, never as fine.
+ *
+ * The check only warns (it never blocks): a file with a signature that does not verify, a signature zn cannot verify
+ * (no cosign, no key), and a file with no signature that changed since the last time zn looked at it. The first time a
+ * file is seen only sets the baseline.
+ */
+
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const { spawnSync } = require('child_process');
+
+const BUNDLE_SUFFIXES = ['.sigstore.json', '.bundle'];
+const SIG_SUFFIX = '.sig';
+const MAX_FILE = 1024 * 1024;
+const VERIFY_TIMEOUT_MS = 15000;
+const MAX_FILES = 64;
+
+/** { on, key, identity, issuer, offline, badConfig } from the "hooks" object of the config file. */
+function settingsOf(hooks) {
+  const h = hooks && typeof hooks === 'object' ? hooks : {};
+  const v = h.instructionSignatures;
+  const off = v === undefined || v === null || v === false || String(v).toLowerCase() === 'off';
+  const str = (x) => (typeof x === 'string' && x.length > 0 && x.length < 4096 ? x : null);
+  let badConfig = false;
+  for (const k of ['instructionSignatureKey', 'instructionSignatureIdentity', 'instructionSignatureIssuer']) {
+    if (h[k] !== undefined && str(h[k]) === null) badConfig = true;
+  }
+  const bad = !off && v !== true && String(v).toLowerCase() !== 'warn';
+  return {
+    on: !off,
+    key: str(h.instructionSignatureKey),
+    identity: str(h.instructionSignatureIdentity),
+    issuer: str(h.instructionSignatureIssuer),
+    offline: h.instructionSignatureOffline === true,
+    badConfig: badConfig || bad,
+  };
+}
+
+function isFile(p) {
+  try { return fs.statSync(p).isFile(); } catch (_) { return false; }
+}
+
+/** The cosign program on PATH, or null. */
+function findCosign(pathEnv) {
+  const dirs = String(pathEnv === undefined ? process.env.PATH || '' : pathEnv).split(path.delimiter).filter(Boolean);
+  const names = process.platform === 'win32' ? ['cosign.exe', 'cosign.cmd', 'cosign.bat'] : ['cosign'];
+  for (const d of dirs) {
+    if (!path.isAbsolute(d)) continue; // a relative PATH entry is the project folder: never run a program from it
+    for (const n of names) {
+      const p = path.join(d, n);
+      if (isFile(p)) return p;
+    }
+  }
+  return null;
+}
+
+/** The signature files next to `file`: { bundle, sig } (absolute paths or null). */
+function signatureFilesOf(file) {
+  const bundle = BUNDLE_SUFFIXES.map((s) => file + s).find(isFile) || null;
+  const sig = isFile(file + SIG_SUFFIX) ? file + SIG_SUFFIX : null;
+  return { bundle, sig };
+}
+
+/**
+ * The state of one file: 'unsigned' (no signature file), 'verified', 'failed', 'no_tool' (a signature is there and
+ * cosign is not), 'no_key' (a signature is there and the settings say nothing zn can verify it with), 'unreadable'.
+ */
+function statusOf(file, settings, deps = {}) {
+  const { bundle, sig } = signatureFilesOf(file);
+  if (!bundle && !sig) return 'unsigned';
+  try {
+    const st = fs.statSync(file);
+    if (!st.isFile() || st.size > MAX_FILE) return 'unreadable';
+  } catch (_) {
+    return 'unreadable';
+  }
+  const keyed = settings.key && path.isAbsolute(settings.key) && isFile(settings.key);
+  const keyless = settings.identity && settings.issuer;
+  const args = ['verify-blob'];
+  if (bundle) {
+    if (!keyed && !keyless) return 'no_key';
+    args.push('--bundle', bundle);
+  } else {
+    if (!keyed) return 'no_key';
+    args.push('--signature', sig);
+  }
+  if (keyed) args.push('--key', settings.key);
+  else args.push('--certificate-identity', settings.identity, '--certificate-oidc-issuer', settings.issuer);
+  if (settings.offline) args.push('--insecure-ignore-tlog=true');
+  args.push(file);
+  const tool = deps.tool !== undefined ? deps.tool : findCosign(deps.pathEnv);
+  if (!tool) return 'no_tool';
+  let r;
+  try {
+    r = spawnSync(tool, args, { timeout: VERIFY_TIMEOUT_MS, windowsHide: true, stdio: ['ignore', 'ignore', 'ignore'], shell: false });
+  } catch (_) {
+    return 'failed';
+  }
+  return r && !r.error && r.status === 0 ? 'verified' : 'failed';
+}
+
+function digest(text) {
+  return crypto.createHash('sha256').update(text).digest('hex').slice(0, 16);
+}
+
+function contentKey(file) {
+  try {
+    const st = fs.statSync(file);
+    if (!st.isFile() || st.size > MAX_FILE) return null;
+    return digest(fs.readFileSync(file));
+  } catch (_) {
+    return null;
+  }
+}
+
+function shownName(file) {
+  const dir = path.basename(path.dirname(file));
+  const name = dir === 'memory' || dir === '.claude' || dir === '.github' ? dir + '/' + path.basename(file) : path.basename(file);
+  return name.replace(/[\u0000-\u001f\u007f-\u009f]/g, '?').slice(0, 80);
+}
+
+const REASONS = {
+  failed: 'its signature does not verify',
+  no_tool: 'it has a signature but zn found no `cosign` on PATH to verify it, so it is not verified',
+  no_key: 'it has a signature but no public key or signer identity is set in the zn config, so it is not verified',
+  unreadable: 'it has a signature but the file could not be read for verification, so it is not verified',
+};
+
+/**
+ * Check files. `seen` is the list kept between runs ("<path hash>:<content hash>"). Returns
+ * { warnings: [text], seen: [list to keep] }. With the check off it returns no warnings and `seen` as given.
+ */
+function check(files, settings, seen, deps = {}) {
+  const prev = Array.isArray(seen) ? seen.filter((x) => typeof x === 'string') : [];
+  if (!settings || !settings.on) return { warnings: [], seen: prev };
+  const warnings = [];
+  let next = prev.slice();
+  if (settings.badConfig) {
+    warnings.push('zn: the signed instruction files setting in ~/.zn/config.json is not valid (an unknown value, or a key, identity or issuer that is not text), so signatures may not be verified.');
+  }
+  for (const file of files.slice(0, MAX_FILES)) {
+    const content = contentKey(file);
+    if (content === null) continue;
+    const pk = digest(path.resolve(file));
+    const name = shownName(file);
+    const status = statusOf(file, settings, deps);
+    if (status === 'verified') {
+      // fine
+    } else if (status === 'unsigned') {
+      const known = next.filter((e) => e.startsWith(pk + ':'));
+      if (known.length && !known.includes(pk + ':' + content)) {
+        warnings.push('zn: ' + name + ' changed since zn last checked it and has no signature.');
+      }
+    } else {
+      warnings.push('zn: ' + name + ' is not verified: ' + REASONS[status] + '.');
+    }
+    next = next.filter((e) => !e.startsWith(pk + ':'));
+    next.push(pk + ':' + content);
+  }
+  return { warnings, seen: next.slice(-500) };
+}
+
+/**
+ * The instruction files that exist for a session working in `cwd`: the names in `names` in that folder, the
+ * project's Claude Code memory folder, and the user-level files of the agents.
+ */
+function filesFor(cwd, home, names) {
+  const out = [];
+  const add = (p) => { if (out.length < MAX_FILES && isFile(p) && !out.includes(p)) out.push(p); };
+  if (typeof cwd === 'string' && path.isAbsolute(cwd)) {
+    for (const n of names) add(path.join(cwd, n));
+    add(path.join(cwd, '.claude', 'CLAUDE.md'));
+    add(path.join(cwd, '.github', 'copilot-instructions.md'));
+    if (home) {
+      const memory = path.join(home, '.claude', 'projects', cwd.replace(/[^A-Za-z0-9]/g, '-'), 'memory');
+      try {
+        for (const e of fs.readdirSync(memory).sort()) add(path.join(memory, e));
+      } catch (_) { /* no memory folder */ }
+    }
+  }
+  if (home) {
+    add(path.join(home, '.claude', 'CLAUDE.md'));
+    add(path.join(home, '.codex', 'AGENTS.md'));
+    add(path.join(home, '.gemini', 'GEMINI.md'));
+  }
+  return out.filter((p) => !p.endsWith(SIG_SUFFIX) && !BUNDLE_SUFFIXES.some((s) => p.endsWith(s)));
+}
+
+module.exports = { settingsOf, findCosign, statusOf, check, filesFor };
