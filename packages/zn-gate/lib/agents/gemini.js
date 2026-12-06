@@ -178,6 +178,7 @@ function normalize(raw) {
     if (kind === 'write') input.texts = require('./write-texts').writeTexts(args, ['content', 'Content', 'old_string', 'new_string']);
     if (bad) e.unreadable = require('../messages').UNREADABLE_FILE_ADDRESS;
     else if (!paths.length) e.unreadable = 'zn: could not read the file this call uses, so zn cannot check it. Name the file explicitly.';
+    if (e.input.texts && e.input.texts.bad && !e.unreadable) e.unreadable = require('../messages').UNREADABLE_WRITE_TEXT;
     return e;
   }
   // Any other tool that names a file (a future tool, an extension) gets the read and write checks on every path.

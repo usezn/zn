@@ -603,6 +603,7 @@ function normalize(raw) {
     const e = { ...ev, tool: kind, input: searchDir ? { ...input, scanDir: searchDir } : input };
     if (bad) e.unreadable = unreadable('file address');
     else if (kind !== 'grep' && !paths.length) e.unreadable = unreadable('file');
+    if (e.input.texts && e.input.texts.bad && !e.unreadable) e.unreadable = require('../messages').UNREADABLE_WRITE_TEXT;
     return e;
   }
   if (toolName === 'web_fetch') {

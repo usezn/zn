@@ -267,6 +267,7 @@ function normalize(raw) {
   if (kind) {
     const e = { ...ev, tool: kind, input: { path: file, paths: file ? [file] : [], texts: kind === 'read' ? [] : require('./write-texts').writeTexts(args, ['content', 'old_string', 'new_string']) } };
     if (!file) e.unreadable = 'zn: could not read the file this call uses, so zn cannot check it. Name the file explicitly.';
+    if (e.input.texts && e.input.texts.bad && !e.unreadable) e.unreadable = require('../messages').UNREADABLE_WRITE_TEXT;
     return e;
   }
   // Any other tool (one zn does not know): commands and files in its nested arguments, within bounds, get the shell,

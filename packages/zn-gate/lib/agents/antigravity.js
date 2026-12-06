@@ -335,12 +335,13 @@ function normalize(raw) {
   const { paths, bad } = pathsOf(args);
   const input = { path: paths[0], paths, texts: [], ...(WRITE_TOOLS.has(toolName) ? { alsoReadCheck: true } : {}) };
   const searchDir = toolName === 'grep_search' ? (paths[0] ? path.resolve(cwd, paths[0]) : cwd) : null;
-  if (WRITE_TOOLS.has(toolName)) input.texts = require('./write-texts').writeTexts(args, ['content', 'Content', 'CodeContent', 'codeContent', 'TargetContent', 'ReplacementContent', 'old_string', 'new_string']);
+  if (WRITE_TOOLS.has(toolName)) input.texts = require('./write-texts').writeTexts(args, ['content', 'Content', 'CodeContent', 'codeContent', 'CodeEdit', 'TargetContent', 'ReplacementContent', 'Target', 'Replacement', 'old_string', 'new_string']);
   const kind = (READ_TOOLS.has(toolName) && !NAMES_ONLY_TOOLS.has(toolName)) ? 'read' : NAMES_ONLY_TOOLS.has(toolName) ? 'read_names' : toolName === 'grep_search' ? 'grep' : WRITE_TOOLS.has(toolName) ? 'write' : null;
   if (kind) {
     const e = { ...ev, tool: kind === 'read_names' ? 'read' : kind, input: searchDir ? { ...input, scanDir: searchDir } : input };
     if (bad) e.unreadable = require('../messages').UNREADABLE_FILE_ADDRESS;
     else if ((kind === 'read' || kind === 'write') && !paths.length) e.unreadable = 'zn: could not read the file this call uses, so zn cannot check it. Name the file explicitly.';
+    if (e.input.texts && e.input.texts.bad && !e.unreadable) e.unreadable = require('../messages').UNREADABLE_WRITE_TEXT;
     return e;
   }
   // Any other tool that names a file (a viewer, a reader, a future tool) gets the read and write checks on
