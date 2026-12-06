@@ -10,7 +10,7 @@
     "withPlatform"
   ],
   "sha256": {
-    "lib/destructive.js": "01f9bfd323595cc2c3401e756ac1e96c5df1c8354643f99eb0dd465182f01190",
+    "lib/destructive.js": "bae60858d06a897b5bc1c2be14a96ad96a33917f9508696d170dda941ddc016a",
     "lib/win-path.js": "5899804dd433687d715c6df7971f7d6022581f0b766a33149d0b8fa3c124215d"
   }
 }

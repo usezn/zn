@@ -40,15 +40,15 @@
     "writeDenial"
   ],
   "sha256": {
-    "lib/hooks/policy.js": "b4f8a29b24b4a85f009524f30480fbfc37c2f24db03cf4356231d69358c2952b",
+    "lib/hooks/policy.js": "158d051ea445790736a7e31c027792da6c39ab43c9732aeccd4161a5aa0fac9b",
     "lib/win-path.js": "5899804dd433687d715c6df7971f7d6022581f0b766a33149d0b8fa3c124215d",
     "lib/hooks/curl-files.js": "c1c87057eabf0f7cf1eccacf1822ec92e6242b328455b0756d269a168945a6c8",
     "lib/broker/files.js": "b4d7e8ef8c18a9b18f44ec0359a2faea5d86a6a4de5a7a03343781d10c088e3a",
     "lib/broker/markers.js": "ebcbd57f02c687cb049f13791b2da44cdf2d7e13e2e4765d1ce5624a986dc79c",
     "lib/broker/dotenv.js": "e6ae0b84799952f72a342f697dc357b128b5d5e2a0b1a82d500515fdc6395ebf",
     "lib/shell-quote.js": "91cf4832cf68d4a367854f0c6e982c349afad2934e634f743d33aaf7c71c7471",
-    "lib/destructive.js": "01f9bfd323595cc2c3401e756ac1e96c5df1c8354643f99eb0dd465182f01190",
-    "lib/shell-vars.js": "42354235459b28c93f01000312e7ab3df3cc73d32bb16b2a97722b121eb05c30",
+    "lib/destructive.js": "bae60858d06a897b5bc1c2be14a96ad96a33917f9508696d170dda941ddc016a",
+    "lib/shell-vars.js": "67e3b685a0510f09151563f978571017c1fde8f70292361c8124251052b41f47",
     "lib/loader-env.js": "56a379d9adce51ebc591ca56ca492a3b1f2563e44e5377441e5b3a1a5ab3bdc7"
   }
 }
