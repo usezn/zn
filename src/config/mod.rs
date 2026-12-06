@@ -136,6 +136,13 @@ pub struct ServerConfig {
     #[serde(default = "default_ws_max_messages_per_second")]
     pub ws_max_messages_per_second: u32,
 
+    /// Largest JSON-RPC line `zn start` reads on its input, in bytes (default 16 MiB; 0 means the
+    /// default). A longer line is not forwarded: it is dropped and answered with a JSON-RPC error.
+    /// `ZN_STDIN_MAX_LINE_BYTES` overrides it. It does not change the limit on lines read from the
+    /// MCP servers, or the WebSocket limits.
+    #[serde(default = "default_stdin_max_line_bytes")]
+    pub stdin_max_line_bytes: usize,
+
     /// Seconds a management API connection may go without receiving a byte before it is closed
     /// (default 900, 15 minutes; 0 means the default). It ends an SSE stream or WebSocket session
     /// that nobody uses.
@@ -160,6 +167,18 @@ pub struct ServerConfig {
     pub max_connections_per_ip: usize,
 }
 
+impl ServerConfig {
+    /// The largest stdin line `zn start` reads, in bytes: `stdin_max_line_bytes`, or the default
+    /// when it is 0.
+    pub fn stdin_line_limit(&self) -> usize {
+        if self.stdin_max_line_bytes == 0 {
+            DEFAULT_STDIN_MAX_LINE_BYTES
+        } else {
+            self.stdin_max_line_bytes
+        }
+    }
+}
+
 impl Default for ServerConfig {
     fn default() -> Self {
         Self {
@@ -170,6 +189,7 @@ impl Default for ServerConfig {
             ws_max_frame_bytes: default_ws_max_frame_bytes(),
             ws_max_inflight_messages: default_ws_max_inflight_messages(),
             ws_max_messages_per_second: default_ws_max_messages_per_second(),
+            stdin_max_line_bytes: default_stdin_max_line_bytes(),
             session_idle_timeout_secs: default_session_idle_timeout_secs(),
             write_timeout_secs: default_write_timeout_secs(),
             request_body_timeout_secs: default_request_body_timeout_secs(),
@@ -196,6 +216,12 @@ fn default_ws_max_inflight_messages() -> usize {
 }
 fn default_ws_max_messages_per_second() -> u32 {
     DEFAULT_WS_MAX_MESSAGES_PER_SECOND
+}
+/// Default for `server.stdin_max_line_bytes`: 16 MiB. A frame may carry a base64 image, and the
+/// documented behaviour of `zn start` is a limit of 16 MiB, so the default is kept.
+pub const DEFAULT_STDIN_MAX_LINE_BYTES: usize = 16 * 1024 * 1024;
+fn default_stdin_max_line_bytes() -> usize {
+    DEFAULT_STDIN_MAX_LINE_BYTES
 }
 fn default_session_idle_timeout_secs() -> u64 {
     900
@@ -966,6 +992,17 @@ impl ZnConfig {
                 Err(_) => notices.push(crate::user_errors::invalid_port_env(
                     &port,
                     self.server.port,
+                )),
+            }
+        }
+
+        if let Ok(limit) = std::env::var("ZN_STDIN_MAX_LINE_BYTES") {
+            match limit.trim().parse::<usize>() {
+                Ok(n) => self.server.stdin_max_line_bytes = n,
+                Err(_) => notices.push(format!(
+                    "ZN_STDIN_MAX_LINE_BYTES=\"{}\" is not a whole number of bytes, so the line limit stays at {} bytes.",
+                    limit,
+                    self.server.stdin_line_limit()
                 )),
             }
         }
@@ -2009,6 +2046,56 @@ mod parse_message_tests {
         assert_eq!(notices.len(), 1);
         assert!(
             notices[0].contains("ZN_PORT=\"abc\"") && notices[0].contains("9090"),
+            "{notices:?}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod stdin_line_limit_tests {
+    use super::*;
+
+    #[test]
+    fn the_default_is_16_mib_and_zero_means_the_default() {
+        let mut server = ServerConfig::default();
+        assert_eq!(server.stdin_line_limit(), 16 * 1024 * 1024);
+        server.stdin_max_line_bytes = 0;
+        assert_eq!(server.stdin_line_limit(), 16 * 1024 * 1024);
+        server.stdin_max_line_bytes = 4 * 1024 * 1024;
+        assert_eq!(server.stdin_line_limit(), 4 * 1024 * 1024);
+    }
+
+    #[test]
+    fn the_limit_can_be_set_in_the_config_file() {
+        let server: ServerConfig =
+            serde_json::from_str(r#"{"stdin_max_line_bytes": 4194304}"#).unwrap();
+        assert_eq!(server.stdin_line_limit(), 4_194_304);
+        let missing: ServerConfig = serde_json::from_str("{}").unwrap();
+        assert_eq!(missing.stdin_line_limit(), 16 * 1024 * 1024);
+    }
+
+    #[test]
+    fn the_variable_overrides_the_file_and_a_bad_value_is_reported() {
+        let _env = crate::test_support::env_lock();
+        let mut config = ZnConfig::default();
+        config.server.stdin_max_line_bytes = 1024;
+        let mut notices = Vec::new();
+        {
+            let _var =
+                crate::test_support::EnvRestore::set("ZN_STDIN_MAX_LINE_BYTES", Some(" 2048 "));
+            config.apply_env_overrides(&mut notices).unwrap();
+        }
+        assert_eq!(config.server.stdin_line_limit(), 2048);
+        assert!(notices.is_empty(), "{notices:?}");
+        {
+            let _var =
+                crate::test_support::EnvRestore::set("ZN_STDIN_MAX_LINE_BYTES", Some("4MiB"));
+            config.apply_env_overrides(&mut notices).unwrap();
+        }
+        assert_eq!(config.server.stdin_line_limit(), 2048);
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        assert!(
+            notices[0].contains("ZN_STDIN_MAX_LINE_BYTES=\"4MiB\""),
             "{notices:?}"
         );
     }
