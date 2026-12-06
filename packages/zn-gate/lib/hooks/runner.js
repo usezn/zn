@@ -442,19 +442,26 @@ function canaryOutput(strings, opts) {
 
 const DECISION_RANK = { allow: 0, ask: 1, deny: 2 };
 
-/* The canary check and the existing checks both run; the stricter decision wins, so a canary never lowers a block. */
+/* The canary check and the existing checks both run. The result is the existing one (its rewrite, notices and records are
+ * kept) with the stricter decision of the two, the messages joined and the canary alert counted, so a canary never lowers
+ * a block and never drops a rewrite. */
 async function decidePreChecked(ev, d, agentId, opts) {
   const c = canaryPre(ev, opts);
   const res = await decidePre(ev, d, agentId, opts);
   if (c && c.decision) {
-    const rank = (x) => DECISION_RANK[x && x.decision] || 0;
-    if (rank(res) > rank(c.decision)) {
-      return { ...res, message: (res.message ? res.message + ' ' : '') + c.decision.message, kinds: [...(res.kinds || []), ...c.decision.kinds] };
+    const cd = c.decision;
+    const rank = (x) => DECISION_RANK[(x && x.decision) || 'allow'] || 0;
+    const canaryFirst = rank(cd) >= rank(res);
+    const out = { ...res };
+    if (rank(cd) > rank(res)) {
+      out.decision = cd.decision;
+      delete out.soft;
     }
-    if (rank(res) === rank(c.decision) && res.message) {
-      return { ...res, message: c.decision.message + ' ' + res.message, kinds: [...(res.kinds || []), ...c.decision.kinds], stats: { ...(res.stats || {}), ...c.decision.stats } };
-    }
-    return c.decision;
+    out.message = canaryFirst ? [cd.message, res && res.message].filter(Boolean).join(' ') : [res.message, cd.message].filter(Boolean).join(' ');
+    out.kinds = [...((res && res.kinds) || []), ...cd.kinds];
+    const rs = (res && res.stats) || {};
+    out.stats = { ...rs, ...cd.stats, detections: { ...(rs.detections || {}), ...cd.stats.detections } };
+    return out;
   }
   // A record that cannot be read: the call is decided as before and the person is told the canaries are not watched.
   if (c && c.note && res && !res.userMessage) res.userMessage = c.note;

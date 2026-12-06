@@ -274,3 +274,42 @@ test('a record whose tail does not match its path or does not say canary is unus
 function tailOfVictim(p) {
   return canary.tailOf(p);
 }
+
+const { generateAll } = require('./fixtures/fake_secrets');
+
+async function preWithToken(env, command) {
+  const vault = createFakeVault();
+  const value = generateAll(4242, { perType: 1, piiPerType: 1 }).secrets.find((x) => x.type === 'aws_access_key_id').value;
+  const token = await vault.mapToken(env.proj, 'AWS_KEY', value);
+  const raw = { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: command.replace('TOKEN', token) }, cwd: env.proj, session_id: 's' };
+  const res = await runner.handle(claude, raw, { ...opts(env), vault });
+  return { res, value };
+}
+
+test('a canary hit keeps the rewrite and the notices of the existing result, whichever decision is stricter', async (t) => {
+  // Without the canary the call is an ask that restores the value (a rewrite).
+  const base = setup(t, undefined);
+  const plain = await preWithToken(base, 'node check.js TOKEN');
+  assert.equal(plain.res.decision.decision, 'ask');
+  assert.ok(plain.res.decision.updatedInput, 'precondition: the existing check rewrites the command');
+  for (const [mode, want] of [['ask', 'ask'], [true, 'deny']]) {
+    const env = setup(t, { canaryCredentials: mode });
+    create(env);
+    const r = await preWithToken(env, 'node check.js TOKEN ~/zn-canary/credentials.env');
+    const d = r.res.decision;
+    assert.equal(d.decision, want, String(mode));
+    assert.ok(d.updatedInput && d.updatedInput.command.includes(r.value), 'the rewrite is kept: ' + String(mode));
+    assert.match(d.message, /HIGH ALERT/);
+    assert.match(d.message, /this command/, 'the message of the existing check is kept too');
+    assert.ok(d.stats && d.stats.detections && d.stats.detections.CANARY_CREDENTIALS === 1, 'the canary hit is counted');
+  }
+});
+
+test('the canary hit is counted when the existing check is the stricter one', async (t) => {
+  const env = setup(t, { canaryCredentials: 'ask' });
+  create(env);
+  const r = await pre(env, 'Bash', { command: 'cat ~/zn-canary/credentials.env; cat ~/.aws/credentials' });
+  assert.equal(r.decision, 'deny');
+  assert.equal(r.res.decision.stats.detections.CANARY_CREDENTIALS, 1);
+  assert.deepEqual(r.res.decision.kinds.filter((k) => k === 'canary-credentials'), ['canary-credentials']);
+});
