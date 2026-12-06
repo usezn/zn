@@ -9,18 +9,18 @@ This page explains how the two fit together, what each one covers, and how to se
 
 For a plain install on your own machine, see [Editors and coding agents](editors/README.md) and [First 5 minutes](first-5-minutes.md).
 
-**Status.** The steps below are written from the zn-gate command line and from each sandbox's published documentation. Neither sandbox documents a hook or plugin point for zn-gate, so the steps rely on zn-gate's normal Claude Code install running inside the sandbox. Read the "Limits" section before you rely on it. The page will say which steps have been run end to end.
+**Status.** Neither sandbox documents a hook or plugin point for zn-gate, so the steps rely on zn-gate's normal Claude Code install running inside the sandbox. What has been checked so far, and what has not:
+
+- **Checked:** installing `sbx` on Ubuntu 24.04 with KVM, `sbx policy init balanced`, opening a shell in a sandbox with `sbx exec` (checked against `sbx` v0.55.0), and installing zn-gate on the host, where `zn-gate analyze` blocks a sensitive-file sample.
+- **Not verified end to end:** running the zn-gate steps inside a sandbox, and everything about Eclipse Enclave. Those steps are written from the zn-gate command line and the sandboxes' published documentation. They are marked below.
+
+Read the "Limits" section before you rely on any of it.
 
 ## Where zn-gate runs
 
 zn-gate's hooks run in the same place as the agent. The agent's hooks are read from the agent's own settings, and those settings live inside the sandbox. So zn-gate has to be installed inside the sandbox too. Installing it on your host does not protect an agent that runs in a sandbox, and installing it only in the sandbox does not protect your host from an agent you run outside one.
 
-<!-- TODO(diagram): animated SVG. Three boxes left to right:
-"Your computer (host)" with the sandbox tool (sbx or enclave) at the top;
-"Sandbox" box containing "Coding agent" -> "Tool call" -> "zn-gate hook (PreToolUse, PostToolUse)";
-under the sandbox box, "Sandbox boundary: own files, own processes, network policy".
-Arrow from the sandbox boundary to "Internet" with a label "allowed hosts only".
-Brand colours, Inter font, Tabler icons. Also export a static PNG for X. -->
+<picture><source media="(prefers-color-scheme: dark)" srcset="diagrams/sandbox-boundary-animated-dark.svg"><img alt="Diagram. On your computer, a sandbox tool (sbx or Enclave) starts a sandbox. Inside the sandbox, the coding agent makes a tool call, and the zn-gate hook (PreToolUse and PostToolUse) checks it. The sandbox boundary gives it its own files, its own processes and a network policy. Traffic leaves the sandbox to the internet only to allowed hosts." src="diagrams/sandbox-boundary-animated-light.svg" width="800"></picture>
 
 For each tool call the agent makes, Claude Code runs zn-gate's `PreToolUse` hook first. The hook answers allow or block. If the agent reads its output, the `PostToolUse` hook removes secret values from what the model sees. Both hooks run inside the sandbox, so they see exactly what the agent sees.
 
@@ -48,18 +48,46 @@ The sandbox does not do these things by itself. A sandbox that allows a network 
 
 Docker's [install page](https://docs.docker.com/ai/sandboxes/install/) lists Ubuntu 24.04 or later as the supported Linux path, and Windows 11 and macOS Sonoma or later (Apple silicon) for the other systems. Local sandboxes need KVM on Linux or Windows Hypervisor Platform on Windows.
 
-1. **Install `sbx` and sign in to Docker** as the Docker Sandboxes page describes.
+1. **Install `sbx`.** On Ubuntu 24.04 with KVM, the install that was checked is:
 
-1. **Start a sandbox for your project** from the project folder:
+   ```bash
+   curl -fsSL https://get.docker.com | sudo SBX=1 sh
+   ```
+
+   For other systems, follow Docker's install page.
+
+1. **Sign in to Docker.** A sign-in is required to run and manage sandboxes:
+
+   ```bash
+   sbx login
+   ```
+
+   In CI, or anywhere without a browser, pass a Docker access token on standard input:
+
+   ```bash
+   echo "$DOCKER_PAT" | sbx login --username <user> --password-stdin
+   ```
+
+   `sbx policy init balanced` works without an account. `sbx policy ls` and the commands that talk to the sandbox daemon need the sign-in.
+
+1. **Create or start a sandbox for your project** from the project folder:
 
    ```bash
    cd ~/my-project
-   sbx run --name my-project claude
+   sbx create claude .
    ```
 
-   The first run pulls the agent image. Your current folder is mounted into the sandbox.
+   To name it, or to point at another folder, use `sbx create --name my-project claude <path>`. Add `--no-input` to skip prompts in scripts. `sbx run --name my-project claude` also works and starts the agent right away. The first run pulls the agent image. Your project folder is mounted into the sandbox.
 
-1. **Install zn-gate inside the sandbox**, before the agent does any work. Open a shell in the sandbox and run:
+1. **Open a shell in the sandbox:**
+
+   ```bash
+   sbx exec -it my-project bash
+   ```
+
+   For a root shell, or a root command, add `-u root`: `sbx exec -u root my-project <command>`. This command was checked against `sbx` v0.55.0.
+
+1. **Install zn-gate inside the sandbox**, before the agent does any work. In that shell, run:
 
    ```bash
    npm install -g zn-gate
@@ -69,7 +97,7 @@ Docker's [install page](https://docs.docker.com/ai/sandboxes/install/) lists Ubu
 
    `zn-gate check` reports whether the Claude Code hooks block the test file. Run it in the sandbox, not on your host.
 
-<!-- TODO(verify): the exact command to open a shell in a running sbx sandbox is not on the pages read so far. Confirm it on a real install before publishing this step. -->
+   > **Not verified end to end.** Installing zn-gate on the host was checked: `zn-gate analyze` blocks a sensitive-file sample. These three commands, run inside a sandbox, have not been run end to end yet. Run `zn-gate check` in the sandbox yourself before you trust it.
 
 1. **Pick a network policy** that covers the registries your project needs, for example `sbx policy allow network registry.npmjs.org`. Keep `Locked Down` if you want the agent to reach only the hosts you list.
 
@@ -83,7 +111,7 @@ Eclipse's [getting started page](https://enclave.eclipse.dev/docs/getting-starte
 
 1. **Keep the zn-gate settings inside the container.** Enclave can copy a short list of files from your host `~/.claude` folder into the container, including `settings.json`. zn-gate's hooks use paths on your host, and those paths may not exist in the container, so do not rely on the copy. Put the Claude Code settings for the container in `~/.config/enclave/tools/claude/settings.json`, which the page says becomes `~/.claude/settings.json` inside the container.
 
-<!-- TODO(verify): Enclave's pages do not say how zn-gate itself gets into the container image. Until an end-to-end run confirms it, this step is not verified; do not describe Enclave as protected by zn-gate until it is. -->
+   > **Not verified.** Enclave's pages do not say how zn-gate itself gets into the container image, and this setup has not been run end to end. Do not treat an Enclave session as protected by zn-gate until you have confirmed it with `zn-gate check` inside the container.
 
 1. **Limit the network** to the hosts the project needs with `enclave --allow-domain <domain>` or the `allow_domains` key in the project configuration. Enclave's configuration page says the project file lives outside the repository, so a repository cannot widen its own allowlist.
 
