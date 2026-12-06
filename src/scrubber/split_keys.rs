@@ -133,7 +133,10 @@ const MAX_VIEW_BYTES: usize = 1 << 20;
 const WINDOW_OVERLAP: usize = 1 << 16;
 
 /// The breaks that may cut a key. The regex crate has no backreferences, so the quote join has
-/// one alternative per quote. Same as SPLIT_KEY_BREAK_RE in rules.js.
+/// one alternative per quote. The Node.js and Python scrubbers read the line break (LF, CRLF or the
+/// escaped `\r\n` and `\n`) and zero-width characters (the latter handled apart, in `spans`). The
+/// rest is read by the Rust gateway only: the tab, the escaped `\t`, U+00A0, U+2028, U+2029 and
+/// two quotes joined with `+`.
 const BREAK_SRC: &str = concat!(
     r#""[ \t]*(?:\+[ \t]*(?:\r?\n[ \t]*)?|\r?\n[ \t]*(?:\+[ \t]*)?)""#,
     r#"|'[ \t]*(?:\+[ \t]*(?:\r?\n[ \t]*)?|\r?\n[ \t]*(?:\+[ \t]*)?)'"#,
