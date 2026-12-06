@@ -123,6 +123,26 @@ test('a PowerShell download piped to iex across a line break after the pipe is s
   assert.equal(rule(`iwr ${u} -OutFile x.ps1\nGet-Content x.ps1 | iex`), 'allow');
 });
 
+test('a line whose check throws is refused, never allowed', () => {
+  const shellVars = require('../lib/shell-vars');
+  const real = shellVars.applyVariants;
+  shellVars.applyVariants = () => { throw new TypeError('simulated failure while reading the line'); };
+  try {
+    assert.equal(rule('echo hello'), 'too_many_commands');
+    assert.equal(rule('ls -la /tmp/example'), 'too_many_commands');
+  } finally {
+    shellVars.applyVariants = real;
+  }
+  assert.equal(rule('echo hello'), 'allow');
+});
+
+test('a printf whose text is past the read limit is refused when piped to a shell, and a plain one is read as text', () => {
+  const fmt = 'x'.repeat(100000) + '%s';
+  assert.equal(rule(`printf '${fmt}' a b c d e f | sh`), 'too_many_commands');
+  assert.equal(rule(`printf '${fmt}' a b c d e f | bash -s`), 'too_many_commands');
+  assert.equal(rule(`printf '${fmt}' a b c d e f`), 'allow');
+});
+
 test('the new readings stay linear on 200 KB inputs', () => {
   assertLinear(rule, (n) => 'iwr '.repeat(n), 50000, 'many downloads');
   assertLinear(rule, (n) => 'iwr |'.repeat(n), 40000, 'many pipes');
