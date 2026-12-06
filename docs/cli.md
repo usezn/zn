@@ -348,7 +348,7 @@ zn-gate canary status
 zn-gate canary remove
 ```
 
-Opt-in fake credentials. `canary create` writes a file of obviously fake keys (default `~/zn-canary/credentials.env`, or another path whose name contains `canary` with `--path`) and remembers it. Nothing uses those keys, so when `"canaryCredentials": true` is set under `hooks` in `~/.zn/config.json`, a command, tool or MCP call that names the file or carries one of its values is blocked and recorded as a high alert, and a tool output that holds a value is withheld. `"canaryCredentials": "ask"` asks instead of blocking. Nothing is sent anywhere. `canary status` shows the file and whether the check is on; `canary remove` deletes the file and the record.
+Opt-in fake credentials. `canary create` writes a file of obviously fake keys (default `~/zn-canary/credentials.env`, or another path whose name contains `canary` with `--path`) and remembers it. Nothing uses those keys, so when `"canaryCredentials": true` is set under `hooks` in `~/.zn/config.json`, a command, tool or MCP call that names the file or carries one of its values is blocked and recorded as a high alert, and a tool output that holds a value is withheld. `"canaryCredentials": "ask"` asks instead of blocking a call; a tool output that holds a value is not withheld in that mode, the person only sees a notice. Nothing is sent anywhere. `canary status` shows the file and whether the check is on; `canary remove` deletes the file and the record.
 
 Exit codes: `0` done, `1` `status` found a record it cannot read, `2` wrong usage, a name without `canary`, or a file that already exists.
 

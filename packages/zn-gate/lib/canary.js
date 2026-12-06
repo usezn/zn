@@ -61,7 +61,9 @@ function readRegistry(znDir) {
   try {
     const j = JSON.parse(text);
     if (!j || typeof j !== 'object' || !Array.isArray(j.files) || !Array.isArray(j.values)) return { invalid: true };
-    const files = j.files.filter((f) => f && typeof f.path === 'string' && typeof f.tail === 'string' && f.tail.length >= 3).slice(0, MAX_FILES);
+    // A record that was edited by hand is not trusted: each tail must be the tail of its own path and name a canary,
+    // the same rule `canary create` applies, so `canary remove` can never delete a file that is not one.
+    const files = j.files.filter((f) => f && typeof f.path === 'string' && typeof f.tail === 'string' && f.tail.length >= 3 && f.tail === tailOf(f.path) && /canary/i.test(f.tail)).slice(0, MAX_FILES);
     const values = j.values.filter((v) => typeof v === 'string' && v.length >= 12 && v.length <= 200).slice(0, MAX_VALUES);
     if (files.length !== j.files.length || values.length !== j.values.length || !values.length) return { invalid: true };
     return { files, values };

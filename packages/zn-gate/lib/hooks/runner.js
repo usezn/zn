@@ -429,21 +429,34 @@ function canaryPre(ev, opts) {
   return { decision: { decision: st.mode === 'ask' ? 'ask' : 'deny', message: st.canary.messageFor(hit, 'this call'), kinds: ['canary-credentials'], stats: { detections: { CANARY_CREDENTIALS: 1 } } } };
 }
 
-/** A decision for a tool output that holds a canary value, or null. */
+/** For a tool output that holds a canary value: { deny } in block mode, { note } in "ask" mode (an output is never asked about), else null. */
 function canaryOutput(strings, opts) {
   const st = canaryState(opts);
   if (!st || !st.registry || st.registry.invalid) return null;
   const hit = st.canary.find(strings.join('\n'), st.registry);
   if (!hit || hit.kind !== 'value') return null;
   const message = st.canary.messageFor(hit, 'this tool output');
-  if (st.mode === 'ask') return { decision: 'allow', userMessage: message };
-  return { decision: 'deny', message, kinds: ['canary-credentials'], stats: { detections: { CANARY_CREDENTIALS: 1 } } };
+  if (st.mode === 'ask') return { note: message };
+  return { deny: { decision: 'deny', message, kinds: ['canary-credentials'], stats: { detections: { CANARY_CREDENTIALS: 1 } } } };
 }
 
+const DECISION_RANK = { allow: 0, ask: 1, deny: 2 };
+
+/* The canary check and the existing checks both run; the stricter decision wins, so a canary never lowers a block. */
 async function decidePreChecked(ev, d, agentId, opts) {
   const c = canaryPre(ev, opts);
-  if (c && c.decision) return c.decision;
   const res = await decidePre(ev, d, agentId, opts);
+  if (c && c.decision) {
+    const rank = (x) => DECISION_RANK[x && x.decision] || 0;
+    if (rank(res) > rank(c.decision)) {
+      return { ...res, message: (res.message ? res.message + ' ' : '') + c.decision.message, kinds: [...(res.kinds || []), ...c.decision.kinds] };
+    }
+    if (rank(res) === rank(c.decision) && res.message) {
+      return { ...res, message: c.decision.message + ' ' + res.message, kinds: [...(res.kinds || []), ...c.decision.kinds], stats: { ...(res.stats || {}), ...c.decision.stats } };
+    }
+    return c.decision;
+  }
+  // A record that cannot be read: the call is decided as before and the person is told the canaries are not watched.
   if (c && c.note && res && !res.userMessage) res.userMessage = c.note;
   return res;
 }
@@ -1789,7 +1802,21 @@ function raceDeadline(promise, at) {
   return Promise.race([promise, late]).finally(() => clearTimeout(timer));
 }
 
+/* A canary value in an output: block mode withholds the output, "ask" mode adds a note and every other output check still runs. */
 async function decidePost(ev, d, agentId, opts = {}) {
+  let hit = null;
+  if (ev.output !== undefined && ev.output !== null) {
+    const strings = [];
+    await mapStrings(capNesting(ev.output).value, async (s) => { strings.push(s); return s; });
+    hit = canaryOutput(strings, opts);
+    if (hit && hit.deny) return hit.deny;
+  }
+  const res = await decidePostChecks(ev, d, agentId, opts);
+  if (hit && hit.note && res) res.userMessage = res.userMessage ? res.userMessage + ' ' + hit.note : hit.note;
+  return res;
+}
+
+async function decidePostChecks(ev, d, agentId, opts = {}) {
   if (!POST_TOOLS.has(ev.tool)) return { decision: 'allow' };
   if (agentId === 'codex' && ev.tool === 'bash') {
     // Codex runs every PreToolUse hook at once with the original call, so another tool's hook can change the
@@ -1816,8 +1843,6 @@ async function decidePost(ev, d, agentId, opts = {}) {
   const capped = capNesting(ev.output);
   const outputStrings = [];
   await mapStrings(capped.value, async (s) => { outputStrings.push(s); return s; });
-  const canaryHit = canaryOutput(outputStrings, opts);
-  if (canaryHit) return canaryHit;
   const invisible = rules.tooInvisible(outputStrings);
   let output = capped.value;
   if (invisible) output = await mapStrings(capped.value, async (s) => s.replace(INVISIBLE_CHARS_RE, ''));

@@ -229,3 +229,48 @@ test('find compares text only: it matches the tail of the path in any form and e
   assert.equal(canary.find('x', { invalid: true }), null);
   assert.equal(canary.find('x', null), null);
 });
+
+test('canary never lowers an existing block: in ask mode a call the other checks deny stays denied', async (t) => {
+  const env = setup(t, { canaryCredentials: 'ask' });
+  create(env);
+  const bad = 'cat ~/.aws/credentials';
+  const alone = await pre(env, 'Bash', { command: bad });
+  assert.equal(alone.decision, 'deny', 'precondition: the other checks deny this command');
+  const both = await pre(env, 'Bash', { command: 'cat ~/zn-canary/credentials.env; ' + bad });
+  assert.equal(both.decision, 'deny');
+  assert.match(both.reason, /HIGH ALERT/);
+  const only = await pre(env, 'Bash', { command: 'cat ~/zn-canary/credentials.env' });
+  assert.equal(only.decision, 'ask');
+});
+
+test('in ask mode a canary value in an output only adds a notice: the other output checks still run', async (t) => {
+  const env = setup(t, { canaryCredentials: 'ask' });
+  create(env);
+  const value = valuesOf(env)[1];
+  const out = await post(env, 'Bash', { command: 'ls' }, { stdout: '\u200b'.repeat(70000) + value, stderr: '', interrupted: false, isImage: false });
+  assert.match(out.decision.userMessage, /HIGH ALERT/);
+  assert.equal(out.decision.decision, 'deny', 'the invisible-character check still ran');
+  assert.match(out.decision.message, /invisible characters/);
+});
+
+test('a record whose tail does not match its path or does not say canary is unusable, and remove deletes nothing it names', (t) => {
+  const env = setup(t, { canaryCredentials: true });
+  const victim = path.join(env.home, 'important.txt');
+  fs.writeFileSync(victim, 'keep');
+  const values = ['zn_canary_example_key_abcdef123456'];
+  for (const files of [
+    [{ path: victim, tail: 'ant.txt' }],
+    [{ path: victim, tail: tailOfVictim(victim) }],
+    [{ path: path.join(env.home, 'zn-canary', 'a.env'), tail: 'other/b.env' }],
+  ]) {
+    fs.mkdirSync(path.join(env.home, '.zn'), { recursive: true });
+    fs.writeFileSync(path.join(env.home, '.zn', 'canary.json'), JSON.stringify({ version: 1, files, values }));
+    assert.equal(canary.readRegistry(path.join(env.home, '.zn')).invalid, true);
+    assert.equal(cli.run(['remove'], { home: env.home, ...sink() }), 0);
+    assert.equal(fs.readFileSync(victim, 'utf8'), 'keep');
+  }
+});
+
+function tailOfVictim(p) {
+  return canary.tailOf(p);
+}
