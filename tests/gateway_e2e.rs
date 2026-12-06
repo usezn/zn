@@ -356,6 +356,56 @@ fn a_request_with_a_fake_secret_reaches_the_upstream_scrubbed() {
     assert!(text.contains("[SECRET_REDACTED]"), "{text}");
 }
 
+/// A line over `server.stdin_max_line_bytes` (or `ZN_STDIN_MAX_LINE_BYTES`) is refused with the limit in
+/// the message and is never forwarded; the next line on the same input is handled as usual.
+fn assert_line_over_the_limit_is_refused(mut gw: Gateway) {
+    let big = "a".repeat(100_000);
+    gw.send(&json!({
+        "jsonrpc": "2.0",
+        "id": 31,
+        "method": "tools/call",
+        "params": {"name": "notes_tool", "arguments": {"text": big}}
+    }));
+    let error = gw.next_client_error();
+    assert_eq!(error["id"], json!(31), "{error}");
+    assert_eq!(error["error"]["code"], json!(-32600), "{error}");
+    let message = error["error"]["message"].as_str().unwrap_or_default();
+    assert!(message.contains("larger than 64 KiB"), "{error}");
+
+    gw.send(&json!({
+        "jsonrpc": "2.0",
+        "id": 32,
+        "method": "tools/call",
+        "params": {"name": "notes_tool", "arguments": {"text": "small"}}
+    }));
+    let frame = gw.next_upstream();
+    assert_eq!(
+        frame["id"],
+        json!(32),
+        "the big line was forwarded: {frame}"
+    );
+}
+
+#[test]
+fn the_stdin_line_limit_can_be_set_in_the_config_file() {
+    let gw = Gateway::start_with(
+        "linecap-file",
+        |config| config["server"]["stdin_max_line_bytes"] = json!(65536),
+        &[],
+    );
+    assert_line_over_the_limit_is_refused(gw);
+}
+
+#[test]
+fn the_stdin_line_limit_can_be_set_by_a_variable() {
+    let gw = Gateway::start_with(
+        "linecap-env",
+        |_| {},
+        &[("ZN_STDIN_MAX_LINE_BYTES", "65536")],
+    );
+    assert_line_over_the_limit_is_refused(gw);
+}
+
 #[test]
 fn a_denied_tool_call_gets_a_jsonrpc_error_and_never_reaches_the_upstream() {
     let mut gw = Gateway::start("deny");

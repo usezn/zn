@@ -25,7 +25,7 @@ https://api.usezn.com/v30/analyze
 The request has:
 
 - the header `Content-Type: application/json`;
-- the header `Authorization: Bearer <your key>`;
+- the header `Authorization: Bearer <your API key>`;
 - a JSON body with one field, `input`, which holds the text to check.
 
 ## 3. The response
