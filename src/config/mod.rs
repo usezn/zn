@@ -383,10 +383,11 @@ pub struct AuditConfig {
     pub store_payloads: bool,
 
     /// Fail closed when the audit record of a call cannot be written: the
-    /// call is denied with a JSON-RPC error. Off by default: a write failure
-    /// is logged and counted (`zn_audit_write_failures_total`) and the call
-    /// goes on.
-    #[serde(default)]
+    /// call is denied with a JSON-RPC error. On by default, so a call is never
+    /// forwarded without its record. Set it to `false` to keep forwarding
+    /// when the audit database cannot be written: the failure is then logged
+    /// and counted (`zn_audit_write_failures_total`) and the call goes on.
+    #[serde(default = "default_require_write")]
     pub require_write: bool,
 }
 
@@ -415,9 +416,13 @@ impl Default for AuditConfig {
             encryption_enabled: false,
             encryption_key: std::env::var("ZN_DB_KEY").ok(),
             store_payloads: false,
-            require_write: false,
+            require_write: default_require_write(),
         }
     }
+}
+
+fn default_require_write() -> bool {
+    true
 }
 
 fn default_db_path() -> String {

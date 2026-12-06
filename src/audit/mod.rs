@@ -592,6 +592,18 @@ impl AuditVault {
         Ok(count)
     }
 
+    /// Fold the write-ahead log into the database file so nothing is left in
+    /// a side file. Used when the gateway stops; a failure is not fatal (the
+    /// log is replayed at the next open).
+    pub fn checkpoint(&self) -> Result<()> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow!("audit database lock poisoned"))?;
+        conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+        Ok(())
+    }
+
     pub fn db_path(&self) -> &str {
         &self.db_path
     }

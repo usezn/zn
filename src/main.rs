@@ -784,38 +784,172 @@ async fn start_proxy(args: Args) -> Result<()> {
         "Security",
         shield::McpShield::ws_token_notice(ws_token_file.as_deref()),
     )?;
+    // Listen for the stop signals before the gateway says it is ready.
+    let mut signals = ShutdownSignals::new();
     note("Ready", "Listening for JSON-RPC on stdin...")?;
 
     let stdin = io::stdin();
     let mut stdout = io::stdout();
     let mut reader = BufReader::new(stdin);
+    let mut stop_code: Option<i32> = None;
 
     // A line is read with a size limit: one without a newline cannot make the gateway buffer forever.
     loop {
-        let response = match zn::bounded_line::read_line_bounded(
-            &mut reader,
-            zn::bounded_line::MAX_STDIN_LINE_BYTES,
-        )
-        .await?
-        {
+        // A stop signal while waiting for a line drops the partial line: nothing of it was forwarded.
+        let read = tokio::select! {
+            biased;
+            code = signals.recv() => {
+                stop_code = Some(code);
+                break;
+            }
+            read = zn::bounded_line::read_line_bounded(
+                &mut reader,
+                zn::bounded_line::MAX_STDIN_LINE_BYTES,
+            ) => read?,
+        };
+        let response = match read {
             zn::bounded_line::BoundedLine::Eof => break,
             zn::bounded_line::BoundedLine::TooLong(head) => Some(zn::bounded_line::oversize_reply(
                 &head,
                 zn::bounded_line::MAX_STDIN_LINE_BYTES,
             )),
-            zn::bounded_line::BoundedLine::Line(line) => process_mcp_message(&line, &state, None)
-                .await
-                .ok()
-                .flatten(),
+            zn::bounded_line::BoundedLine::Line(line) => {
+                // The request runs in its own task, so the loop can still see a stop signal while a
+                // large request keeps a worker thread busy.
+                let task = tokio::spawn({
+                    let state = state.clone();
+                    let line = line.clone();
+                    async move {
+                        process_mcp_message(&line, &state, None)
+                            .await
+                            .ok()
+                            .flatten()
+                    }
+                });
+                let work = async { task.await.ok().flatten() };
+                tokio::pin!(work);
+                tokio::select! {
+                    response = &mut work => response,
+                    code = signals.recv() => {
+                        stop_code = Some(code);
+                        finish_or_refuse(work, SHUTDOWN_GRACE, &state, &line).await
+                    }
+                }
+            }
         };
         if let Some(response) = response {
             stdout.write_all(response.as_bytes()).await?;
             stdout.write_all(b"\n").await?;
             stdout.flush().await?;
         }
+        if stop_code.is_some() {
+            break;
+        }
+    }
+
+    // Close the audit database cleanly, then leave with the conventional code for the signal
+    // (128 plus its number). End of input is a normal exit.
+    if let Err(e) = state.vault.checkpoint() {
+        log::error(format!("audit database checkpoint failed at shutdown: {e}")).ok();
+    }
+    stdout.flush().await.ok();
+    if let Some(code) = stop_code {
+        std::process::exit(code);
     }
 
     Ok(())
+}
+
+/// How long a request in flight may take to finish after a stop signal before it is refused.
+const SHUTDOWN_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The stop signals the stdio gateway handles. `recv` gives the exit code to use: 128 plus the signal
+/// number (SIGHUP 129, SIGINT 130, SIGTERM 143; Ctrl+C is 130 on Windows).
+struct ShutdownSignals {
+    #[cfg(unix)]
+    streams: Option<[tokio::signal::unix::Signal; 3]>,
+}
+
+impl ShutdownSignals {
+    #[cfg(unix)]
+    fn new() -> Self {
+        use tokio::signal::unix::{signal, SignalKind};
+        let streams = match (
+            signal(SignalKind::hangup()),
+            signal(SignalKind::interrupt()),
+            signal(SignalKind::terminate()),
+        ) {
+            (Ok(h), Ok(i), Ok(t)) => Some([h, i, t]),
+            _ => {
+                log::warning("could not install the stop signal handlers").ok();
+                None
+            }
+        };
+        Self { streams }
+    }
+
+    #[cfg(not(unix))]
+    fn new() -> Self {
+        Self {}
+    }
+
+    #[cfg(unix)]
+    async fn recv(&mut self) -> i32 {
+        match self.streams.as_mut() {
+            Some([h, i, t]) => tokio::select! {
+                _ = h.recv() => 129,
+                _ = i.recv() => 130,
+                _ = t.recv() => 143,
+            },
+            None => std::future::pending().await,
+        }
+    }
+
+    #[cfg(not(unix))]
+    async fn recv(&mut self) -> i32 {
+        match tokio::signal::ctrl_c().await {
+            Ok(()) => 130,
+            Err(_) => std::future::pending().await,
+        }
+    }
+}
+
+/// After a stop signal, let the request in flight finish for `grace`. If it cannot, refuse it with a
+/// JSON-RPC error (when it had an id) and record the refusal in the audit log.
+async fn finish_or_refuse<F>(
+    work: std::pin::Pin<&mut F>,
+    grace: std::time::Duration,
+    state: &AppState,
+    line: &str,
+) -> Option<String>
+where
+    F: std::future::Future<Output = Option<String>>,
+{
+    if let Ok(response) = tokio::time::timeout(grace, work).await {
+        return response;
+    }
+    let (id, tool) = match serde_json::from_str::<serde_json::Value>(line) {
+        Ok(v) => (
+            v.get("id").cloned(),
+            v.pointer("/params/name")
+                .and_then(|n| n.as_str())
+                .map(Scrubber::redact_for_log)
+                .unwrap_or_else(|| "-".to_string()),
+        ),
+        Err(_) => (None, "-".to_string()),
+    };
+    audit_write(
+        state,
+        "SHUTDOWN",
+        AuditEntry::new("SHUTDOWN", tool, "REFUSED").with_policy("shutdown_in_flight"),
+    );
+    id.map(|id| {
+        jsonrpc_error_response(
+            Some(id),
+            -32001,
+            "zn is shutting down and could not finish this request; it was not completed",
+        )
+    })
 }
 
 /// Analyze text for security risks using the full engine pipeline
@@ -3381,6 +3515,50 @@ mod audit_metadata_tests {
         assert!(!events.is_empty());
         assert!(events.iter().all(|e| e.payload.is_none()));
         assert!(!serde_json::to_string(&events).unwrap().contains(MARKER));
+    }
+
+    #[tokio::test]
+    async fn a_request_that_cannot_finish_at_shutdown_is_refused_and_recorded() {
+        let dir = tempfile::tempdir().unwrap();
+        let st = test_state(&dir.path().join("s"), true);
+        let line = r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"slow_tool","arguments":{}}}"#;
+        let work = async {
+            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+            None::<String>
+        };
+        tokio::pin!(work);
+        let out = super::finish_or_refuse(work, std::time::Duration::from_millis(50), &st, line)
+            .await
+            .expect("a request with an id gets a reply");
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["id"], 7);
+        assert_eq!(v["error"]["code"], -32001);
+        let rows = st.vault.get_recent(10).unwrap();
+        assert!(
+            rows.iter().any(|r| r.event == "SHUTDOWN"
+                && r.status == "REFUSED"
+                && r.tool_name == "slow_tool"),
+            "the refusal must be in the audit log"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_request_that_finishes_within_the_grace_keeps_its_reply() {
+        let dir = tempfile::tempdir().unwrap();
+        let st = test_state(&dir.path().join("f"), true);
+        let work = async { Some("done".to_string()) };
+        tokio::pin!(work);
+        let out = super::finish_or_refuse(work, std::time::Duration::from_secs(1), &st, "{}").await;
+        assert_eq!(out.as_deref(), Some("done"));
+    }
+
+    #[test]
+    fn audit_require_write_is_on_by_default() {
+        assert!(ZnConfig::default().audit.require_write);
+        let c: ZnConfig = serde_json::from_str(r#"{"audit":{}}"#).unwrap();
+        assert!(c.audit.require_write);
+        let c: ZnConfig = serde_json::from_str(r#"{"audit":{"require_write":false}}"#).unwrap();
+        assert!(!c.audit.require_write);
     }
 
     #[tokio::test]
