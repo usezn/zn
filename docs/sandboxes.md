@@ -22,7 +22,7 @@ zn-gate's hooks run in the same place as the agent. The agent's hooks are read f
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="diagrams/sandbox-boundary-animated-dark.svg"><img alt="Diagram. On your computer, a sandbox tool (sbx or Enclave) starts a sandbox. Inside the sandbox, the coding agent makes a tool call, and the zn-gate hook (PreToolUse and PostToolUse) checks it. The sandbox boundary gives it its own files, its own processes and a network policy. Traffic from the sandbox to the internet follows the network policy (sbx policy). Check the effective rules with sbx policy ls, because agent kits can add allow rules. Enclave's QEMU backend has no network restrictions." src="diagrams/sandbox-boundary-animated-light.svg" width="800"></picture>
 
-For each tool call the agent makes, Claude Code runs zn-gate's `PreToolUse` hook first. The hook answers allow or block. If the agent reads its output, the `PostToolUse` hook removes secret values from what the model sees. Both hooks run inside the sandbox, so they see exactly what the agent sees.
+For each tool call the agent makes, Claude Code runs zn-gate's `PreToolUse` hook first. The hook answers allow or block. After the tool runs, for the tools the hook covers, the `PostToolUse` hook replaces secret values in the tool's output with markers, so the model sees the replaced text (see the scrubber row in [Limits at a glance](compat.md#limits-at-a-glance) for the tools covered in each agent). Both hooks run inside the sandbox, so they see exactly what the agent sees.
 
 ## What the sandbox already enforces
 
@@ -39,7 +39,7 @@ The sandbox limits where the agent can reach. zn-gate looks at what the agent is
 
 - **Blocks reads of secret files.** `.env` files with real values, `~/.aws/credentials`, `~/.ssh/id_*` and similar are refused before the agent reads them.
 - **Blocks destructive shell commands.** Commands of the shape that wipes a home folder or a disk are refused. See [Destructive commands](destructive-commands.md).
-- **Removes secrets from tool output.** A secret that a command prints is replaced before the model reads it.
+- **Removes secrets from the output of the tools it covers.** In Claude Code that is the shell tools (Bash, PowerShell), Read, Grep, LSP, WebFetch, MCP tools and MCP resources, and the Monitor tool through a streaming filter. A secret in that output is replaced before the model reads it. Output of tools outside that list is not scrubbed. See [Limits at a glance](compat.md#limits-at-a-glance).
 - **Keeps a local decision log.** Each block is written to `evidence.jsonl` in the zn-gate folder (`~/.zn` unless `ZN_HOME` names another one), so you can review what the agent tried.
 
 The sandbox does not do these things by itself. A sandbox that allows a network host still lets the agent send data to that host. zn-gate's cloud check, which is off by default, is a separate opt-in and needs that host to be allowed too.
