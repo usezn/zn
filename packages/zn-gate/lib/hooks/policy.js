@@ -32,7 +32,7 @@ const { znCommand, cliName } = require('../zn-command');
 // command wrapping). Bump it when a rule changes; see CONTRIBUTING.md.
 const shellVars = require('../shell-vars');
 const { normalizeWin32Spelling } = require('../win-path');
-const POLICY_RULES_VERSION = '2026-12-04.14';
+const POLICY_RULES_VERSION = '2026-12-04.15';
 
 /* ------------------------------ paths ------------------------------ */
 
@@ -1667,6 +1667,8 @@ const DQ_ESCAPABLE = /["\\$`\n]/;
  *        ; & | newline ( ) or end of string)
  *   substitution: true if $( or ` appears inside the first command
  *   words[].text is the word with quotes removed (approximation of bash)
+ *   words[].dollars (only when there is one) lists the offsets in text of each
+ *        unquoted, unescaped $ (an expansion the shell splits into words)
  */
 function scanFirstCommand(cmd, posix = false) {
   const s = String(cmd);
@@ -1725,6 +1727,12 @@ function scanFirstCommand(cmd, posix = false) {
       return { end: i, words, substitution, operator: ch, unterminated: false };
     }
     if (ch === ' ' || ch === '\t') { endWord(); continue; }
+    if (ch === '$') {
+      const at = cur ? cur.text.length : 0;
+      pushChar(ch, i);
+      (cur.dollars || (cur.dollars = [])).push(at);
+      continue;
+    }
     pushChar(ch, i);
   }
   endWord();
