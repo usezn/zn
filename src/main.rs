@@ -832,7 +832,7 @@ async fn start_proxy(args: Args) -> Result<()> {
                     joined = &mut task => joined.ok().flatten(),
                     code = signals.recv() => {
                         stop_code = Some(code);
-                        finish_or_refuse(task, SHUTDOWN_GRACE, &state, &line).await
+                        finish_or_refuse(task, SHUTDOWN_GRACE, ABORT_WAIT, &state, &line).await
                     }
                 }
             }
@@ -866,6 +866,10 @@ async fn start_proxy(args: Args) -> Result<()> {
     }
     stdout.flush().await.ok();
     if let Some(code) = stop_code {
+        // `process::exit` runs no destructors: the audit database was checkpointed and stdout
+        // flushed above; the tracer provider is the one thing that needs an explicit flush
+        // (stderr logging is unbuffered and the other handles hold no unwritten data).
+        shutdown_tracing();
         std::process::exit(code);
     }
 
@@ -924,11 +928,19 @@ fn request_id_and_tool(line: &str) -> (Option<serde_json::Value>, String) {
 /// How long a request in flight may take to finish after a stop signal before it is refused.
 const SHUTDOWN_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// How long to wait for a request task to stop after it was aborted. A task that never yields (a
+/// long computation without an `.await`) cannot be cancelled until it does, so the wait is bounded.
+const ABORT_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// The stop signals the stdio gateway handles. `recv` gives the exit code to use: 128 plus the signal
 /// number (SIGHUP 129, SIGINT 130, SIGTERM 143; Ctrl+C is 130 on Windows).
 struct ShutdownSignals {
     #[cfg(unix)]
     streams: Option<[tokio::signal::unix::Signal; 3]>,
+    /// Installed once, when the value is built, so a Ctrl+C that arrives before the first `recv`
+    /// or between two of them is kept and not lost.
+    #[cfg(windows)]
+    ctrl_c: Option<tokio::signal::windows::CtrlC>,
 }
 
 impl ShutdownSignals {
@@ -949,7 +961,19 @@ impl ShutdownSignals {
         Self { streams }
     }
 
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    fn new() -> Self {
+        let ctrl_c = match tokio::signal::windows::ctrl_c() {
+            Ok(c) => Some(c),
+            Err(_) => {
+                log::warning("could not install the Ctrl+C handler").ok();
+                None
+            }
+        };
+        Self { ctrl_c }
+    }
+
+    #[cfg(not(any(unix, windows)))]
     fn new() -> Self {
         Self {}
     }
@@ -966,7 +990,18 @@ impl ShutdownSignals {
         }
     }
 
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    async fn recv(&mut self) -> i32 {
+        match self.ctrl_c.as_mut() {
+            Some(c) => match c.recv().await {
+                Some(()) => 130,
+                None => std::future::pending().await,
+            },
+            None => std::future::pending().await,
+        }
+    }
+
+    #[cfg(not(any(unix, windows)))]
     async fn recv(&mut self) -> i32 {
         match tokio::signal::ctrl_c().await {
             Ok(()) => 130,
@@ -976,15 +1011,20 @@ impl ShutdownSignals {
 }
 
 /// After a stop signal, let the request in flight finish for `grace`. If it cannot, cancel its task
-/// (dropping a `JoinHandle` would only detach it) and wait for the cancellation, so nothing of it
-/// runs on or writes an audit row after the refusal. Then refuse it with a JSON-RPC error (when it
-/// had an id) and record the refusal in the audit log.
+/// (dropping a `JoinHandle` would only detach it) and wait up to `abort_wait` for the cancellation,
+/// so nothing of it runs on or writes an audit row after the refusal. Then refuse it with a JSON-RPC
+/// error (when it had an id) and record the refusal in the audit log.
 ///
-/// A request is only forwarded to the MCP server when the loop writes the task's reply to stdout, and
-/// the loop does not do that for a cancelled task, so a refused request was never forwarded.
+/// What "not forwarded" rests on: `zn start` has no upstream connection. `process_mcp_message` only
+/// checks the request and returns the line to pass on; the read loop in `start_proxy` is the only
+/// place that writes it to stdout (`deliver_response`), and it does not do that for a cancelled or
+/// abandoned task. `McpPool::send` has no caller outside tests. A cancelled request may already have
+/// written its own audit row, and the detached side tasks of `process_mcp_message` (the webhook
+/// alert and the vector-memory store) are not cancelled.
 async fn finish_or_refuse(
     mut task: tokio::task::JoinHandle<Option<String>>,
     grace: std::time::Duration,
+    abort_wait: std::time::Duration,
     state: &AppState,
     line: &str,
 ) -> Option<String> {
@@ -992,18 +1032,20 @@ async fn finish_or_refuse(
         return joined.ok().flatten();
     }
     task.abort();
-    match task.await {
+    let policy = match tokio::time::timeout(abort_wait, &mut task).await {
         // It finished in the instant between the timeout and the cancellation: its reply stands.
-        Ok(response) => return response,
-        Err(e) if e.is_cancelled() => {}
-        // The task panicked: nothing was forwarded either.
-        Err(_) => {}
-    }
+        Ok(Ok(response)) => return response,
+        // Cancelled, or it panicked: it is not running any more.
+        Ok(Err(_)) => "shutdown_in_flight",
+        // It never reached a point where it could be cancelled. Its reply is dropped and never
+        // written, but it may still be running (and may still write an audit row of its own).
+        Err(_) => "shutdown_in_flight_not_stopped",
+    };
     let (id, tool) = request_id_and_tool(line);
     audit_write(
         state,
         "SHUTDOWN",
-        AuditEntry::new("SHUTDOWN", tool, "REFUSED").with_policy("shutdown_in_flight"),
+        AuditEntry::new("SHUTDOWN", tool, "REFUSED").with_policy(policy),
     );
     id.map(|id| {
         jsonrpc_error_response(
@@ -2475,6 +2517,17 @@ fn build_cors_layer(allowed_origins: &[String]) -> CorsLayer {
 /// batch of spans is exported before the process exits.
 struct TracingGuard(SdkTracerProvider);
 
+/// The tracer provider, kept so the stop path can flush it: `std::process::exit` skips destructors,
+/// so `TracingGuard` would never run there.
+static TRACER_PROVIDER: std::sync::OnceLock<SdkTracerProvider> = std::sync::OnceLock::new();
+
+/// Export the last batch of spans. Called before `std::process::exit` on the stop-signal path.
+fn shutdown_tracing() {
+    if let Some(provider) = TRACER_PROVIDER.get() {
+        let _ = provider.shutdown();
+    }
+}
+
 impl Drop for TracingGuard {
     fn drop(&mut self) {
         let _ = self.0.shutdown();
@@ -2555,6 +2608,7 @@ fn init_tracing() -> Result<TracingGuard> {
         .build();
     let tracer = provider.tracer("zn-proxy");
     opentelemetry::global::set_tracer_provider(provider.clone());
+    let _ = TRACER_PROVIDER.set(provider.clone());
 
     let otlp_layer = tracing_opentelemetry::layer().with_tracer(tracer);
 
@@ -3601,9 +3655,15 @@ mod audit_metadata_tests {
                 Some(r#"{"forwarded":true}"#.to_string())
             }
         });
-        let out = super::finish_or_refuse(task, std::time::Duration::from_millis(50), &st, line)
-            .await
-            .expect("a request with an id gets a reply");
+        let out = super::finish_or_refuse(
+            task,
+            std::time::Duration::from_millis(50),
+            std::time::Duration::from_secs(1),
+            &st,
+            line,
+        )
+        .await
+        .expect("a request with an id gets a reply");
         let v: serde_json::Value = serde_json::from_str(&out).unwrap();
         assert_eq!(v["id"], 7);
         assert_eq!(v["error"]["code"], -32001);
@@ -3629,12 +3689,59 @@ mod audit_metadata_tests {
         assert_eq!(for_tool[0].status, "REFUSED");
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_request_that_never_yields_cannot_hold_up_shutdown() {
+        let dir = tempfile::tempdir().unwrap();
+        let st = test_state(&dir.path().join("ny"), true);
+        let line = r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"busy_tool","arguments":{}}}"#;
+        // A task that holds its worker and has no `.await`: `abort()` cannot cancel it before it ends.
+        let task = tokio::spawn(async {
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(3);
+            while std::time::Instant::now() < end {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Some(r#"{"forwarded":true}"#.to_string())
+        });
+        let started = std::time::Instant::now();
+        let out = super::finish_or_refuse(
+            task,
+            std::time::Duration::from_millis(50),
+            std::time::Duration::from_millis(100),
+            &st,
+            line,
+        )
+        .await
+        .expect("a request with an id gets a reply");
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(2),
+            "the wait after the abort is bounded"
+        );
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["error"]["code"], -32001);
+        assert!(!out.contains("forwarded\":true"), "its reply is never used");
+        let rows = st.vault.get_recent(10).unwrap();
+        assert!(
+            rows.iter().any(|r| r.event == "SHUTDOWN"
+                && r.status == "REFUSED"
+                && r.tool_name == "busy_tool"
+                && r.policy_match.as_deref() == Some("shutdown_in_flight_not_stopped")),
+            "the refusal is recorded and says the task was not stopped"
+        );
+    }
+
     #[tokio::test]
     async fn a_request_that_finishes_within_the_grace_keeps_its_reply() {
         let dir = tempfile::tempdir().unwrap();
         let st = test_state(&dir.path().join("f"), true);
         let task = tokio::spawn(async { Some("done".to_string()) });
-        let out = super::finish_or_refuse(task, std::time::Duration::from_secs(1), &st, "{}").await;
+        let out = super::finish_or_refuse(
+            task,
+            std::time::Duration::from_secs(1),
+            std::time::Duration::from_secs(1),
+            &st,
+            "{}",
+        )
+        .await;
         assert_eq!(out.as_deref(), Some("done"));
     }
 
