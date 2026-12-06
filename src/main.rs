@@ -1059,7 +1059,8 @@ const ABORT_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 /// number (SIGHUP 129, SIGINT 130, SIGTERM 143; Ctrl+C is 130 on Windows).
 struct ShutdownSignals {
     #[cfg(unix)]
-    streams: Option<[tokio::signal::unix::Signal; 3]>,
+    /// SIGHUP, SIGINT, SIGTERM. A handler that could not be installed is `None`; the others still work.
+    streams: [Option<tokio::signal::unix::Signal>; 3],
     /// Installed once, when the value is built, so a Ctrl+C that arrives before the first `recv`
     /// or between two of them is kept and not lost.
     #[cfg(windows)]
@@ -1070,17 +1071,17 @@ impl ShutdownSignals {
     #[cfg(unix)]
     fn new() -> Self {
         use tokio::signal::unix::{signal, SignalKind};
-        let streams = match (
-            signal(SignalKind::hangup()),
-            signal(SignalKind::interrupt()),
-            signal(SignalKind::terminate()),
-        ) {
-            (Ok(h), Ok(i), Ok(t)) => Some([h, i, t]),
-            _ => {
-                log::warning("could not install the stop signal handlers").ok();
-                None
-            }
-        };
+        // Installing a handler replaces the default action and is never undone, so a stream that
+        // did install must be acted on even when another one failed: dropping it would leave that
+        // signal caught and ignored, and the gateway could no longer be stopped with it.
+        let streams = [
+            signal(SignalKind::hangup()).ok(),
+            signal(SignalKind::interrupt()).ok(),
+            signal(SignalKind::terminate()).ok(),
+        ];
+        if streams.iter().any(Option::is_none) {
+            log::warning("could not install all the stop signal handlers").ok();
+        }
         Self { streams }
     }
 
@@ -1103,14 +1104,7 @@ impl ShutdownSignals {
 
     #[cfg(unix)]
     async fn recv(&mut self) -> i32 {
-        match self.streams.as_mut() {
-            Some([h, i, t]) => tokio::select! {
-                _ = h.recv() => 129,
-                _ = i.recv() => 130,
-                _ = t.recv() => 143,
-            },
-            None => std::future::pending().await,
-        }
+        recv_any(&mut self.streams, [129, 130, 143]).await
     }
 
     #[cfg(windows)]
@@ -1130,6 +1124,31 @@ impl ShutdownSignals {
             Ok(()) => 130,
             Err(_) => std::future::pending().await,
         }
+    }
+}
+
+/// Wait for the first of the installed streams and give its exit code. A stream that is `None`
+/// (its handler could not be installed) never fires; with none installed this waits forever.
+#[cfg(unix)]
+async fn recv_any(streams: &mut [Option<tokio::signal::unix::Signal>; 3], codes: [i32; 3]) -> i32 {
+    let [h, i, t] = streams;
+    tokio::select! {
+        _ = recv_one(h) => codes[0],
+        _ = recv_one(i) => codes[1],
+        _ = recv_one(t) => codes[2],
+    }
+}
+
+#[cfg(unix)]
+async fn recv_one(stream: &mut Option<tokio::signal::unix::Signal>) {
+    match stream {
+        Some(s) => {
+            if s.recv().await.is_some() {
+                return;
+            }
+            std::future::pending::<()>().await
+        }
+        None => std::future::pending().await,
     }
 }
 
@@ -3923,6 +3942,42 @@ mod audit_metadata_tests {
             .unwrap();
         assert_eq!(got, "{}\n");
         assert!(st.vault.get_recent(10).unwrap().is_empty());
+    }
+
+    /// One handler that could not be installed must not silence the ones that were: the installed
+    /// streams still give their exit code, and with none installed the wait never ends.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stop_signals_still_work_when_one_handler_is_missing() {
+        use tokio::signal::unix::{signal, SignalKind};
+        let timeout = std::time::Duration::from_secs(5);
+        let codes = [1, 2, 3];
+
+        // The first slot is missing; the second and third are installed.
+        let mut streams = [
+            None,
+            Some(signal(SignalKind::user_defined1()).unwrap()),
+            Some(signal(SignalKind::user_defined2()).unwrap()),
+        ];
+        unsafe { libc::raise(libc::SIGUSR2) };
+        let code = tokio::time::timeout(timeout, super::recv_any(&mut streams, codes))
+            .await
+            .expect("an installed stream must still give its code");
+        assert_eq!(code, 3);
+        unsafe { libc::raise(libc::SIGUSR1) };
+        let code = tokio::time::timeout(timeout, super::recv_any(&mut streams, codes))
+            .await
+            .expect("an installed stream must still give its code");
+        assert_eq!(code, 2);
+
+        // None installed: nothing to wait for, so it never returns.
+        let mut none = [None, None, None];
+        let waited = tokio::time::timeout(
+            std::time::Duration::from_millis(100),
+            super::recv_any(&mut none, codes),
+        )
+        .await;
+        assert!(waited.is_err());
     }
 
     /// Stop signals fed from a channel, so the loop can be driven without real signals.
