@@ -214,7 +214,8 @@ impl AuditVault {
                 ))
             } else if text.contains("database is locked") {
                 // Another process holds the file; the startup queries did not name it.
-                let locked = crate::user_errors::audit_db_problem(db_path, "database is locked", None);
+                let locked =
+                    crate::user_errors::audit_db_problem(db_path, "database is locked", None);
                 if text.contains("Failed to start audit upgrade") {
                     anyhow!("Failed to start audit upgrade. {locked}")
                 } else {
