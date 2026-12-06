@@ -19,12 +19,22 @@ const HOUR = 60 * 60 * 1000;
 // Replaces Date.now and performance.now for one test; both are put back when the test ends.
 function clocks(t) {
   const realDate = Date.now;
-  const realPerf = performance.now;
-  t.after(() => { Date.now = realDate; performance.now = realPerf; });
+  // On Node 18 performance.now is a read-only property of the prototype, so a plain assignment throws. Defining
+  // it on the object works on every version; the end of the test removes it (or puts back an own property).
+  const ownPerf = Object.getOwnPropertyDescriptor(performance, 'now');
+  function setMono(fn) {
+    Object.defineProperty(performance, 'now', { value: fn, configurable: true, writable: true, enumerable: false });
+  }
+  t.after(() => {
+    Date.now = realDate;
+    if (ownPerf) Object.defineProperty(performance, 'now', ownPerf);
+    else delete performance.now;
+  });
   return {
     wall: realDate(),
     wallAt(ms) { Date.now = () => ms; },
-    monoAt(ms) { performance.now = () => ms; },
+    monoAt(ms) { setMono(() => ms); },
+    monoFn(fn) { setMono(fn); },
   };
 }
 
@@ -100,7 +110,7 @@ test('custom rules: the wall clock stepped back an hour still reloads the fixed 
 function tickingClock(t) {
   const c = clocks(t);
   let m = 1000;
-  performance.now = () => (m += 1);
+  c.monoFn(() => (m += 1));
   return c;
 }
 
