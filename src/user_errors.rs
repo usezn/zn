@@ -181,6 +181,13 @@ pub fn invalid_bool_env(var: &str, value: &str) -> String {
     )
 }
 
+/// A numeric environment setting holds something that is not a number: zn stops instead of guessing.
+pub fn invalid_number_env(var: &str, value: &str, expected: &str) -> String {
+    format!(
+        "{var}=\"{value}\" is not a valid value, so zn did not start: it must be {expected}. Correct {var}, or leave it unset or empty to keep the default."
+    )
+}
+
 /// `ZN_PORT` is not a port number, so the port from the settings is kept.
 pub fn invalid_port_env(value: &str, fallback: u16) -> String {
     format!(

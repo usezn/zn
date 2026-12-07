@@ -232,7 +232,7 @@ On this setup the layer adds about 94 MB of idle memory, 0.5 to 0.9 s of start-u
 To turn the neural layer off:
 
 - Set `"neural": {"enabled": false}` in `zn.json`. The model is not loaded and the neural check is off. Also set `"active_blocking": false` in the `neural` section: with blocking on, the gateway does not refuse to start when the layer is off in this file, so the check that should block would be missing without any warning.
-- Or set `ZN_NEURAL_ENABLED=false`. Only the values `true` and `false` are read; any other value (for example `0`) leaves the layer on.
+- Or set `ZN_NEURAL_ENABLED=false`. It reads 1, 0, true, false, yes, no, on and off in any capitalisation; any other value stops `zn start` with a message that names the variable.
 - `ZN_FAST_BOOT=1` also turns the layer off, but it is for tests only (see above).
 
 ## Build it yourself
@@ -302,7 +302,7 @@ The gateway logs to stderr at the level `RUST_LOG` names (`info` when unset). Th
 
 ## Other environment variables
 
-These variables have no section of their own above. Each one overrides the matching setting in `zn.json`. An unset variable keeps the value from the file, or the default. A value the gateway cannot read is ignored in most cases, and the file value or the default stays.
+These variables have no section of their own above. Each one overrides the matching setting in `zn.json`. An unset variable keeps the value from the file, or the default. An empty variable counts as unset. A number that is not a number, or an on/off value that is not 1, 0, true, false, yes, no, on or off, stops `zn start` with a message that names the variable (`ZN_PORT` and `ZN_STDIN_MAX_LINE_BYTES` are the exceptions: they give a notice and keep the earlier value).
 
 | Variable | Default | What it does | Valid values |
 |---|---|---|---|
@@ -313,7 +313,7 @@ These variables have no section of their own above. Each one overrides the match
 | `ZN_KMS_REGION` | Not set | The AWS region for the KMS key. The current build does not read this variable: the AWS client takes its region from the standard AWS settings, so set `AWS_REGION` to choose the region. | An AWS region name, such as `eu-west-1`. |
 | `ZN_MEMORY_LIMIT` | `128` | Memory one policy check may use, in megabytes. | A whole number of megabytes. |
 | `ZN_MIN_SAMPLES` | `50` | How many samples the canary check needs before the automatic rollback can act. A few early results cannot trigger a rollback. | A whole number. |
-| `ZN_NEAREST_NEIGHBOR_AUDIT` | `true` | When on, each audit record includes a reference to the most similar earlier text and the distance to it. The text itself is never stored in that reference. | `true` or `false`. Any other value keeps it on. |
+| `ZN_NEAREST_NEIGHBOR_AUDIT` | `true` | When on, each audit record includes a reference to the most similar earlier text and the distance to it. The text itself is never stored in that reference. | `1`, `0`, `true`, `false`, `yes`, `no`, `on` or `off`. Any other value stops `zn start` with a message. |
 | `ZN_NEURAL_THRESHOLD` | `1.2` | The score above which the neural check flags a text. The paranoia level scales it: level 1 multiplies it by 1.5 and level 5 by 0.6, so a higher level flags more text. | A decimal number. |
 | `ZN_OTLP_ENDPOINT` | Not set | Base URL of an OpenTelemetry collector that receives the gateway's traces over HTTP. The gateway adds `/v1/traces`. When unset, the standard `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` and `OTEL_EXPORTER_OTLP_ENDPOINT` variables apply, and if those are unset too, traces go to `http://localhost:4318/v1/traces`. | A URL, such as `https://otel.example.com:4318`. |
 | `ZN_PARANOIA_LEVEL` | `1` | How strict the checks are, from 1 (relaxed) to 5 (paranoid). It scales the neural threshold (see `ZN_NEURAL_THRESHOLD`) and how quickly the canary rolls back. | `1` to `5`. Numbers outside the range are set to the nearest end of it. |

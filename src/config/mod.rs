@@ -925,12 +925,40 @@ impl ZnConfig {
     }
 
     fn read_settings_file(path: &Path) -> Result<String> {
+        let shown = crate::user_errors::display_path(path);
+        match std::fs::metadata(path) {
+            Ok(m) if m.is_dir() => {
+                return Err(anyhow!(
+                    "zn could not read the settings file {shown}: it is a folder, not a file. Point --config at the .json file inside it."
+                ));
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Err(anyhow!(crate::user_errors::config_missing(&shown)));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                return Err(anyhow!(
+                    "zn could not read the settings file {shown}: this user is not allowed to open the file or the folder that holds it. Fix the permissions, or run zn as a user that can read it."
+                ));
+            }
+            Err(e) => {
+                return Err(anyhow!(
+                    "zn could not read the settings file {shown}: {}.",
+                    crate::user_errors::plain_text(&e.to_string())
+                ));
+            }
+        }
         std::fs::read_to_string(path).map_err(|e| {
-            anyhow!(
-                "zn could not read the settings file {}: {}. Check that the file exists and that this user can read it.",
-                crate::user_errors::display_path(path),
-                crate::user_errors::plain_text(&e.to_string())
-            )
+            if e.kind() == std::io::ErrorKind::InvalidData {
+                anyhow!(
+                    "zn could not read the settings file {shown}: it is not valid UTF-8 text. Save the file as UTF-8 JSON (most editors have a Save with Encoding option)."
+                )
+            } else {
+                anyhow!(
+                    "zn could not read the settings file {shown}: {}. Check that this user can read it.",
+                    crate::user_errors::plain_text(&e.to_string())
+                )
+            }
         })
     }
 
@@ -959,9 +987,6 @@ impl ZnConfig {
             if !is_json {
                 return Err(anyhow!(crate::user_errors::config_not_json(&shown)));
             }
-            if !p.exists() {
-                return Err(anyhow!(crate::user_errors::config_missing(&shown)));
-            }
             let content = Self::read_settings_file(p)?;
             let config = Self::parse_text(&shown, &content)?;
             notices.extend(checked_setting_notices(&shown, &content)?);
@@ -972,7 +997,13 @@ impl ZnConfig {
             let mut found = None;
             for option in config_options {
                 let option_path = Path::new(option);
-                if option_path.exists() {
+                let present = match std::fs::metadata(option_path) {
+                    Ok(_) => true,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+                    // Unreadable folder or similar: say so instead of skipping the file.
+                    Err(_) => true,
+                };
+                if present {
                     let shown = crate::user_errors::display_path(option_path);
                     let content = Self::read_settings_file(option_path)?;
                     found = Some(Self::parse_text(&shown, &content)?);
@@ -1042,24 +1073,6 @@ impl ZnConfig {
             std::env::var("ZN_MCP_WS_TOKEN").ok(),
         );
 
-        if let Ok(gas) = std::env::var("ZN_GAS_LIMIT") {
-            if let Ok(g) = gas.parse() {
-                self.engine.gas_limit = g;
-            }
-        }
-
-        if let Ok(mem) = std::env::var("ZN_MEMORY_LIMIT") {
-            if let Ok(m) = mem.parse() {
-                self.engine.memory_limit_mb = m;
-            }
-        }
-
-        if let Ok(to) = std::env::var("ZN_TIMEOUT") {
-            if let Ok(t) = to.parse() {
-                self.engine.timeout_ms = t;
-            }
-        }
-
         if let Ok(hashes) = std::env::var("ZN_POLICY_HASHES") {
             self.engine.allowed_policy_hashes = hashes
                 .split(',')
@@ -1097,46 +1110,9 @@ impl ZnConfig {
             self.kms.key_id = Some(key_id);
         }
 
-        if let Ok(allow) = std::env::var("ZN_KMS_ALLOW_CONFIG_FALLBACK") {
-            self.kms.allow_config_fallback =
-                matches!(allow.as_str(), "1" | "true" | "TRUE" | "True");
-        }
-
-        if let Ok(neural_enabled) = std::env::var("ZN_NEURAL_ENABLED") {
-            self.neural.enabled = neural_enabled.parse().unwrap_or(true);
-        }
-
-        if let Ok(neural_threshold) = std::env::var("ZN_NEURAL_THRESHOLD") {
-            if let Ok(t) = neural_threshold.parse() {
-                self.neural.threshold = t;
-            }
-        }
-
-        if let Ok(paranoia) = std::env::var("ZN_PARANOIA_LEVEL") {
-            if let Ok(lvl) = paranoia.parse::<u8>() {
-                self.guardrails.paranoia_level = lvl.clamp(1, 5);
-            }
-        }
-
-        if let Ok(min_s) = std::env::var("ZN_MIN_SAMPLES") {
-            if let Ok(v) = min_s.parse::<u64>() {
-                self.guardrails.min_samples = v;
-            }
-        }
-
-        if let Ok(margin) = std::env::var("ZN_FPR_MARGIN") {
-            if let Ok(m) = margin.parse::<f64>() {
-                self.guardrails.fpr_margin = m;
-            }
-        }
-
-        if let Ok(nn_audit) = std::env::var("ZN_NEAREST_NEIGHBOR_AUDIT") {
-            self.guardrails.nearest_neighbor_audit = nn_audit.parse().unwrap_or(true);
-        }
-
-        self.apply_security_flags(&|var| {
-            std::env::var_os(var).map(|v| v.to_string_lossy().into_owned())
-        })?;
+        let get = |var: &str| std::env::var_os(var).map(|v| v.to_string_lossy().into_owned());
+        self.apply_security_flags(&get)?;
+        self.apply_number_settings(&get)?;
         Ok(())
     }
 
@@ -1155,6 +1131,59 @@ impl ZnConfig {
         }
         if let Some(v) = bool_env("ZN_GUARDRAILS_ALERT_ONLY", get)? {
             self.guardrails.alert_only = v;
+        }
+        if let Some(v) = bool_env("ZN_KMS_ALLOW_CONFIG_FALLBACK", get)? {
+            self.kms.allow_config_fallback = v;
+        }
+        if let Some(v) = bool_env("ZN_NEURAL_ENABLED", get)? {
+            self.neural.enabled = v;
+        }
+        if let Some(v) = bool_env("ZN_NEAREST_NEIGHBOR_AUDIT", get)? {
+            self.guardrails.nearest_neighbor_audit = v;
+        }
+        Ok(())
+    }
+
+    /// The numeric environment settings. An unset or empty variable keeps the
+    /// current value; a value that is not a number of the right kind is an error,
+    /// so a typo can never leave a limit at a value the operator did not choose.
+    fn apply_number_settings(&mut self, get: &dyn Fn(&str) -> Option<String>) -> Result<()> {
+        if let Some(v) =
+            number_env::<u64>("ZN_GAS_LIMIT", "a whole number, for example 10000000", get)?
+        {
+            self.engine.gas_limit = v;
+        }
+        if let Some(v) = number_env(
+            "ZN_MEMORY_LIMIT",
+            "a whole number of megabytes, for example 64",
+            get,
+        )? {
+            self.engine.memory_limit_mb = v;
+        }
+        if let Some(v) = number_env(
+            "ZN_TIMEOUT",
+            "a whole number of milliseconds, for example 5000",
+            get,
+        )? {
+            self.engine.timeout_ms = v;
+        }
+        if let Some(v) = number_env(
+            "ZN_NEURAL_THRESHOLD",
+            "a decimal number, for example 0.5",
+            get,
+        )? {
+            self.neural.threshold = v;
+        }
+        if let Some(v) = number_env::<u8>("ZN_PARANOIA_LEVEL", "a whole number from 1 to 5", get)? {
+            self.guardrails.paranoia_level = v.clamp(1, 5);
+        }
+        if let Some(v) = number_env("ZN_MIN_SAMPLES", "a whole number, for example 100", get)? {
+            self.guardrails.min_samples = v;
+        }
+        if let Some(v) =
+            number_env::<f64>("ZN_FPR_MARGIN", "a decimal number, for example 0.02", get)?
+        {
+            self.guardrails.fpr_margin = v;
         }
         Ok(())
     }
@@ -1279,6 +1308,26 @@ fn parse_bool_flag(var: &str, raw: &str) -> Result<Option<bool>> {
         "1" | "true" | "yes" | "on" => Ok(Some(true)),
         "0" | "false" | "no" | "off" => Ok(Some(false)),
         _ => Err(anyhow!(crate::user_errors::invalid_bool_env(var, value))),
+    }
+}
+
+/// Reads a numeric setting. `None` means keep the default (unset, empty or blank).
+/// A value that does not parse as `T` is an error that names the variable.
+fn number_env<T: std::str::FromStr>(
+    var: &str,
+    expected: &str,
+    get: &dyn Fn(&str) -> Option<String>,
+) -> Result<Option<T>> {
+    let Some(raw) = get(var) else { return Ok(None) };
+    let value = raw.trim();
+    if value.is_empty() {
+        return Ok(None);
+    }
+    match value.parse::<T>() {
+        Ok(n) => Ok(Some(n)),
+        Err(_) => Err(anyhow!(crate::user_errors::invalid_number_env(
+            var, value, expected
+        ))),
     }
 }
 
@@ -2344,5 +2393,228 @@ mod kms_type_tests {
                 .to_string();
             assert!(err.contains("kms.key_id"), "{err}");
         }
+    }
+}
+
+#[cfg(test)]
+mod env_setting_tests {
+    use super::*;
+
+    fn with(var: &'static str, value: Option<&str>) -> impl Fn(&str) -> Option<String> {
+        let value = value.map(str::to_string);
+        move |name: &str| if name == var { value.clone() } else { None }
+    }
+
+    #[test]
+    fn neural_and_audit_switches_read_every_off_word() {
+        for v in ["0", "false", "no", "off", "OFF", " Off ", "False"] {
+            let mut c = ZnConfig::default();
+            c.apply_security_flags(&with("ZN_NEURAL_ENABLED", Some(v)))
+                .unwrap();
+            assert!(!c.neural.enabled, "{v:?}");
+            let mut c = ZnConfig::default();
+            c.apply_security_flags(&with("ZN_NEAREST_NEIGHBOR_AUDIT", Some(v)))
+                .unwrap();
+            assert!(!c.guardrails.nearest_neighbor_audit, "{v:?}");
+        }
+        for v in ["1", "true", "yes", "on", "ON", "Yes"] {
+            let mut c = ZnConfig::default();
+            c.neural.enabled = false;
+            c.guardrails.nearest_neighbor_audit = false;
+            c.apply_security_flags(&with("ZN_NEURAL_ENABLED", Some(v)))
+                .unwrap();
+            c.apply_security_flags(&with("ZN_NEAREST_NEIGHBOR_AUDIT", Some(v)))
+                .unwrap();
+            assert!(
+                c.neural.enabled && c.guardrails.nearest_neighbor_audit,
+                "{v:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn kms_fallback_reads_yes_and_on() {
+        for v in ["yes", "on", "1", "TRUE"] {
+            let mut c = ZnConfig::default();
+            c.kms.allow_config_fallback = false;
+            c.apply_security_flags(&with("ZN_KMS_ALLOW_CONFIG_FALLBACK", Some(v)))
+                .unwrap();
+            assert!(c.kms.allow_config_fallback, "{v:?}");
+        }
+        for v in ["no", "off", "0", "false"] {
+            let mut c = ZnConfig::default();
+            c.kms.allow_config_fallback = true;
+            c.apply_security_flags(&with("ZN_KMS_ALLOW_CONFIG_FALLBACK", Some(v)))
+                .unwrap();
+            assert!(!c.kms.allow_config_fallback, "{v:?}");
+        }
+    }
+
+    #[test]
+    fn a_typo_in_a_switch_stops_the_load_and_names_the_variable() {
+        for var in [
+            "ZN_NEURAL_ENABLED",
+            "ZN_NEAREST_NEIGHBOR_AUDIT",
+            "ZN_KMS_ALLOW_CONFIG_FALLBACK",
+        ] {
+            let mut c = ZnConfig::default();
+            let err = c
+                .apply_security_flags(&with(var, Some("offf")))
+                .unwrap_err()
+                .to_string();
+            assert!(
+                err.contains(var) && err.contains("\"offf\"") && err.contains("on, off")
+                    || err.contains("on or off"),
+                "{err}"
+            );
+        }
+    }
+
+    #[test]
+    fn unset_or_empty_switches_keep_the_defaults() {
+        let defaults = ZnConfig::default();
+        for v in [None, Some(""), Some("  ")] {
+            let mut c = ZnConfig::default();
+            c.apply_security_flags(&with("ZN_NEURAL_ENABLED", v))
+                .unwrap();
+            c.apply_security_flags(&with("ZN_NEAREST_NEIGHBOR_AUDIT", v))
+                .unwrap();
+            c.apply_security_flags(&with("ZN_KMS_ALLOW_CONFIG_FALLBACK", v))
+                .unwrap();
+            assert_eq!(c.neural.enabled, defaults.neural.enabled);
+            assert_eq!(
+                c.guardrails.nearest_neighbor_audit,
+                defaults.guardrails.nearest_neighbor_audit
+            );
+            assert_eq!(
+                c.kms.allow_config_fallback,
+                defaults.kms.allow_config_fallback
+            );
+        }
+    }
+
+    const NUMBERS: [&str; 7] = [
+        "ZN_GAS_LIMIT",
+        "ZN_MEMORY_LIMIT",
+        "ZN_TIMEOUT",
+        "ZN_NEURAL_THRESHOLD",
+        "ZN_PARANOIA_LEVEL",
+        "ZN_MIN_SAMPLES",
+        "ZN_FPR_MARGIN",
+    ];
+
+    #[test]
+    fn valid_numbers_are_applied() {
+        let mut c = ZnConfig::default();
+        c.apply_number_settings(&|name| {
+            Some(
+                match name {
+                    "ZN_GAS_LIMIT" => " 123 ",
+                    "ZN_MEMORY_LIMIT" => "32",
+                    "ZN_TIMEOUT" => "777",
+                    "ZN_NEURAL_THRESHOLD" => "0.25",
+                    "ZN_PARANOIA_LEVEL" => "4",
+                    "ZN_MIN_SAMPLES" => "9",
+                    "ZN_FPR_MARGIN" => "0.5",
+                    _ => return None,
+                }
+                .to_string(),
+            )
+        })
+        .unwrap();
+        assert_eq!(c.engine.gas_limit, 123);
+        assert_eq!(c.engine.memory_limit_mb, 32);
+        assert_eq!(c.engine.timeout_ms, 777);
+        assert!((c.neural.threshold - 0.25).abs() < 1e-6);
+        assert_eq!(c.guardrails.paranoia_level, 4);
+        assert_eq!(c.guardrails.min_samples, 9);
+        assert!((c.guardrails.fpr_margin - 0.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn paranoia_outside_the_range_is_still_clamped() {
+        let mut c = ZnConfig::default();
+        c.apply_number_settings(&with("ZN_PARANOIA_LEVEL", Some("9")))
+            .unwrap();
+        assert_eq!(c.guardrails.paranoia_level, 5);
+        c.apply_number_settings(&with("ZN_PARANOIA_LEVEL", Some("0")))
+            .unwrap();
+        assert_eq!(c.guardrails.paranoia_level, 1);
+    }
+
+    #[test]
+    fn an_invalid_number_stops_the_load_and_names_variable_and_value() {
+        for var in NUMBERS {
+            for bad in ["abc", "1O", "-1x", "1,5"] {
+                let mut c = ZnConfig::default();
+                let err = c
+                    .apply_number_settings(&with(var, Some(bad)))
+                    .unwrap_err()
+                    .to_string();
+                assert!(
+                    err.contains(var)
+                        && err.contains(&format!("\"{bad}\""))
+                        && err.contains("did not start"),
+                    "{var} {bad}: {err}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn unset_or_empty_numbers_keep_the_defaults() {
+        let defaults = ZnConfig::default();
+        for var in NUMBERS {
+            for v in [None, Some(""), Some("   ")] {
+                let mut c = ZnConfig::default();
+                c.apply_number_settings(&with(var, v)).unwrap();
+                assert_eq!(c.engine.gas_limit, defaults.engine.gas_limit);
+                assert_eq!(c.engine.timeout_ms, defaults.engine.timeout_ms);
+                assert_eq!(
+                    c.guardrails.paranoia_level,
+                    defaults.guardrails.paranoia_level
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_real_environment_is_checked_on_start() {
+        let _env = crate::test_support::env_lock();
+        let _v = crate::test_support::EnvRestore::set("ZN_NEURAL_ENABLED", Some("maybe"));
+        let mut c = ZnConfig::default();
+        let mut notices = Vec::new();
+        let err = c.apply_env_overrides(&mut notices).unwrap_err().to_string();
+        assert!(err.contains("ZN_NEURAL_ENABLED"), "{err}");
+    }
+
+    #[test]
+    fn a_folder_as_the_settings_file_says_it_is_a_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let sub = dir.path().join("zn.json");
+        std::fs::create_dir(&sub).unwrap();
+        let err = ZnConfig::read_settings_file(&sub).unwrap_err().to_string();
+        assert!(err.contains("is a folder"), "{err}");
+    }
+
+    #[test]
+    fn a_file_that_is_not_utf8_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("zn.json");
+        std::fs::write(&f, [0xff, 0xfe, 0x00, 0x80]).unwrap();
+        let err = ZnConfig::read_settings_file(&f).unwrap_err().to_string();
+        assert!(err.contains("not valid UTF-8"), "{err}");
+    }
+
+    #[test]
+    fn a_missing_file_says_it_does_not_exist() {
+        let dir = tempfile::tempdir().unwrap();
+        let err = ZnConfig::read_settings_file(&dir.path().join("zn.json"))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            !err.contains("is a folder") && !err.contains("UTF-8"),
+            "{err}"
+        );
     }
 }
