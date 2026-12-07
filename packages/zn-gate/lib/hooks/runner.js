@@ -403,13 +403,46 @@ function instructionWritesOf(opts) {
  * Opt-in check of signed instruction and memory files (lib/instruction-signatures.js). Off unless the config file turns it
  * on. It only warns. A failure inside the check is itself a warning, never a silent pass.
  */
+/* The folder of the signed-instruction settings and state: the .zn folder of the account (like the config), never the one
+ * ZN_HOME names: a project can set that for the agent, and a baseline there could be made empty or unwritable. */
+function signatureZnDir(opts) {
+  return opts && opts.home ? path.join(opts.home, '.zn') : require('../stats').userHome();
+}
+
 function signatureStateFile(opts) {
-  const base = opts && opts.home ? path.join(opts.home, '.zn') : require('../stats').znHome();
+  const base = signatureZnDir(opts);
+  if (!base) throw new Error('no account home');
   return path.join(base, 'state', 'instruction-signatures.json');
 }
 
+/*
+ * config.json for the signed-instruction check only (readConfigIn answers {} for every failure, which is right for the
+ * other features but would switch this check off). { hooks, problem }: `problem` is a short text when the file exists and
+ * cannot be used. An absent file is not a problem (the check is off). A leading UTF-8 BOM is ignored.
+ */
+function readSignatureConfig(dir) {
+  if (!dir) return { hooks: {}, problem: null };
+  let text;
+  try {
+    text = readRegularText(path.join(dir, 'config.json'));
+  } catch (e) {
+    return e && e.code === 'ENOENT' ? { hooks: {}, problem: null } : { hooks: {}, problem: 'it could not be read' };
+  }
+  if (text.charCodeAt(0) === 0xFEFF) text = text.slice(1);
+  let cfg;
+  try {
+    cfg = JSON.parse(text);
+  } catch (_) {
+    return { hooks: {}, problem: 'it is not valid JSON' };
+  }
+  if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) return { hooks: {}, problem: 'it is not a JSON object' };
+  if (cfg.hooks !== undefined && (!cfg.hooks || typeof cfg.hooks !== 'object' || Array.isArray(cfg.hooks))) return { hooks: {}, problem: 'its "hooks" setting is not an object' };
+  return { hooks: cfg.hooks || {}, problem: null };
+}
+
 function signatureSettingsOf(opts) {
-  return require('../instruction-signatures').settingsOf(readConfig(opts.home).hooks);
+  const c = readSignatureConfig(signatureZnDir(opts));
+  return require('../instruction-signatures').settingsOf(c.hooks, c.problem);
 }
 
 /** The warnings for `files`, as text lines; [] when the check is off. */
@@ -421,12 +454,24 @@ function signatureWarnings(files, opts) {
     settings = signatureSettingsOf(opts);
     if (!settings.on) return [];
     const file = signatureStateFile(opts);
-    const res = sig.check(files, settings, readSeen(file), { tool: opts.signatureTool });
-    writeSeen(file, res.seen);
-    return res.warnings;
+    const state = readSeenState(file);
+    const res = sig.check(files, settings, state.list, { tool: opts.signatureTool });
+    const saved = writeSeenChecked(file, res.seen);
+    const out = res.warnings.slice();
+    // Without the record every file looks new, so a change would pass: say so instead of starting over silently.
+    if (state.problem) out.push('zn: the record zn keeps of the instruction files it has seen could not be read, so a change to those files since the last check may not be noticed.');
+    if (!saved) out.push('zn: the record zn keeps of the instruction files it has seen could not be saved, so a change to those files may not be noticed in a later session.');
+    return out;
   } catch (_) {
     return settings && !settings.on ? [] : ['zn: the check of signed instruction files failed, so those files are not verified.'];
   }
+}
+
+/** The first `max` warnings as one text, with a line that says how many were left out. */
+function joinWarnings(warnings, max) {
+  const shown = warnings.slice(0, max).join(' ');
+  const more = warnings.length - max;
+  return more > 0 ? shown + ' zn: ' + more + ' more warning' + (more === 1 ? '' : 's') + ' not shown.' : shown;
 }
 
 /** Added to the question about a write to an instruction file when the signature check is on. */
@@ -444,13 +489,15 @@ function decideSessionStart(ev, opts) {
   let warnings = [];
   try {
     if (!signatureSettingsOf(opts).on) return base;
-    const home = opts.home || require('../stats').userHome();
+    // userHome() is the account's .zn folder; the user-level instruction files sit in the account home above it.
+    const znDir = opts.home ? null : require('../stats').userHome();
+    const home = opts.home || (znDir ? path.dirname(znDir) : null);
     warnings = signatureWarnings(require('../instruction-signatures').filesFor(ev.cwd, home, require('./policy').INSTRUCTION_FILE_NAMES), opts);
   } catch (_) {
     warnings = ['zn: the check of signed instruction files failed, so those files are not verified.'];
   }
   if (!warnings.length) return base;
-  const text = warnings.slice(0, 5).join(' ');
+  const text = joinWarnings(warnings, 5);
   return { ...base, context: base.context + ' ' + text, warning: text };
 }
 
@@ -2069,9 +2116,10 @@ function recordConfigBaseline(ev, opts) {
 }
 
 /** The file that remembers, for one session, what a hook has already seen (kept in the zn state folder, owner only). */
-function seenFile(ev, name, opts) {
+function seenFile(ev, name, opts, account) {
   if (!ev.sessionId) return null;
-  const base = opts && opts.home ? path.join(opts.home, '.zn') : require('../stats').znHome();
+  // `account`: the state sits with the account's config, not where ZN_HOME points (see signatureZnDir).
+  const base = account ? (signatureZnDir(opts) || require('../stats').znHome()) : opts && opts.home ? path.join(opts.home, '.zn') : require('../stats').znHome();
   const id = require('crypto').createHash('sha256').update(String(ev.sessionId || '')).digest('hex').slice(0, 16);
   return path.join(base, 'state', name + '-' + id + '.json');
 }
@@ -2088,15 +2136,34 @@ function readSeen(file) {
     return [];
   }
 }
-function writeSeen(file, list) {
-  if (!file) return;
+/** { list, problem }: `problem` is true when the file exists and cannot be used (an absent file is a fresh start). */
+function readSeenState(file) {
+  let text;
+  try {
+    text = readRegularText(file);
+  } catch (e) {
+    return { list: [], problem: !(e && e.code === 'ENOENT') };
+  }
+  try {
+    const j = JSON.parse(text);
+    if (Array.isArray(j)) return { list: j.filter((x) => typeof x === 'string'), problem: false };
+  } catch (_) { /* below */ }
+  return { list: [], problem: true };
+}
+/** Writes the list; false when it could not be saved. */
+function writeSeenChecked(file, list) {
+  if (!file) return true;
   try {
     fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
     // The state is a cache: a link or special file at its name is replaced, never followed.
     writeFileAtomic(file, JSON.stringify(list.slice(-500)), { replaceSpecial: true });
+    return true;
   } catch (_) {
-    /* no memory: the hook still answers */
+    return false; /* no memory: the hook still answers */
   }
+}
+function writeSeen(file, list) {
+  writeSeenChecked(file, list);
 }
 
 // Text a person cannot see in a skill file: Unicode tag characters and bidirectional overrides and isolates.
@@ -2177,7 +2244,8 @@ function decideConfigChange(ev, opts) {
  */
 function decideInstructionsLoaded(ev, opts) {
   const text = readReportedFile(ev.filePath);
-  if (text === null) return { decision: 'allow' };
+  // A file that could not be read here (a relative path, over the size cap) is still checked for its signature.
+  if (text === null) return unsignedNotice(ev, null, opts) || { decision: 'allow' };
   const unsigned = unsignedNotice(ev, text, opts);
   const v = require('../rules').evaluate(text);
   if (v && v.verdict === 'block') {
@@ -2199,14 +2267,25 @@ function unsignedNotice(ev, text, opts) {
   try {
     on = signatureSettingsOf(opts).on;
     if (!on) return null;
-    const sf = seenFile(ev, 'instructions-signature', opts);
+    const sf = seenFile(ev, 'instructions-signature', opts, true);
     const prev = readSeen(sf);
-    const key = require('crypto').createHash('sha256').update(String(ev.filePath)).update('\0').update(text).digest('hex').slice(0, 24);
+    const hash = require('crypto').createHash('sha256').update(String(ev.filePath)).update('\0');
+    if (text !== null) hash.update(text);
+    else {
+      if (typeof ev.filePath !== 'string' || !path.isAbsolute(ev.filePath)) {
+        return { decision: 'deny', noBlock: true, kinds: ['instructions-unsigned'], message: 'zn: an instruction file was loaded with a path zn cannot resolve (it is not absolute), so it is not verified.' };
+      }
+      let st;
+      try { st = fs.statSync(ev.filePath); } catch (_) { return null; }
+      if (!st.isFile()) return null;
+      hash.update('size:' + st.size + ':' + st.mtimeMs);
+    }
+    const key = hash.digest('hex').slice(0, 24);
     if (prev.includes(key)) return null;
     const warnings = signatureWarnings([ev.filePath], opts);
     writeSeen(sf, prev.concat([key]));
     if (!warnings.length) return null;
-    return { decision: 'deny', noBlock: true, kinds: ['instructions-unsigned'], message: warnings.slice(0, 3).join(' ') };
+    return { decision: 'deny', noBlock: true, kinds: ['instructions-unsigned'], message: joinWarnings(warnings, 3) };
   } catch (_) {
     return on ? { decision: 'deny', noBlock: true, kinds: ['instructions-unsigned'], message: 'zn: the check of signed instruction files failed, so ' + path.basename(String(ev.filePath)).replace(/[^A-Za-z0-9._-]/g, '?').slice(0, 80) + ' is not verified.' } : null;
   }
