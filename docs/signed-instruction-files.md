@@ -30,13 +30,17 @@ Add a `hooks` object to `~/.zn/config.json`. The smallest setting that checks si
 
 | Key | Values and effect |
 | --- | --- |
-| `instructionSignatures` | `true` or `"warn"` turns the check on. Absent, `false` or `"off"` (in any letter case) leaves it off. Any other value also turns the check on, and zn adds a warning that the setting is not valid, so a setting it cannot read never switches the check off. |
+| `instructionSignatures` | `true` or `"warn"` turns the check on. Absent, `false` or `"off"` (in any letter case) leaves it off, as long as the config file itself can be used. Any other value also turns the check on, and zn adds a warning that the setting is not valid, so a setting it cannot read never switches the check off. A config file that exists but cannot be used also turns the check on, with default settings and a warning. |
 | `instructionSignatureKey` | Absolute path to a cosign public key file that exists. It verifies `<file>.sig` signatures, and Sigstore bundles when no identity is set. A relative path, or a path to a file that does not exist, is not used. |
 | `instructionSignatureIdentity` | Signer identity (an email address or a URI) for keyless verification of Sigstore bundles. It needs `instructionSignatureIssuer` as well. |
 | `instructionSignatureIssuer` | The OpenID Connect issuer URL that matches the identity. |
 | `instructionSignatureOffline` | `true` tells cosign not to check the public transparency log (cosign's `--insecure-ignore-tlog=true`). |
 
 A key, identity or issuer that is not a non-empty string under 4096 characters is reported as an invalid setting.
+
+Only an absent `~/.zn/config.json` means the check is off. If the file exists but zn cannot use it (it cannot be read, it is not valid JSON, it is not a JSON object, or its `hooks` setting is not an object), the check turns **on** with its default settings and zn adds a warning, so a damaged config never switches the check off. A leading UTF-8 byte order mark (BOM) in the file is accepted.
+
+These behaviours apply from the release that ships this change. Earlier releases treated an unusable config as off.
 
 ## Signatures
 
@@ -64,13 +68,18 @@ Each problem is one line that starts with `zn:`. The file's name is shown as `CL
 | Signature present, no key or identity for it in the settings | `is not verified: it has a signature but no public key or signer identity is set in the zn config, so it is not verified.` |
 | Signature present, file could not be read for verification (for example, a path that is not absolute) | `is not verified: it has a signature but the file could not be read for verification, so it is not verified.` |
 | No signature, and the content changed since zn last looked | `changed since zn last checked it and has no signature.` |
+| The config file exists but cannot be used | `zn: the zn config file (~/.zn/config.json) exists but cannot be used (<reason>), so the signed instruction files check runs with its default settings and signatures may not be verified.` The reason is one of `it could not be read`, `it is not valid JSON`, `it is not a JSON object` or `its "hooks" setting is not an object`. |
+| File over 1 MiB | `is not verified: it is larger than 1 MiB, so zn did not check it and it is not verified.` |
+| More than 64 instruction files | `zn: zn checks at most 64 instruction files per run and there are more here, so the rest are not verified.` |
+| The record of seen files could not be read | `zn: the record zn keeps of the instruction files it has seen could not be read, so a change to those files since the last check may not be noticed.` |
+| The record of seen files could not be saved | `zn: the record zn keeps of the instruction files it has seen could not be saved, so a change to those files may not be noticed in a later session.` |
 
 A file that verifies gives no message.
 
 Where the messages go:
 
-- **Session start:** the messages are added to the context the agent gets at the start of a session, and shown to you. Up to five are shown.
-- **Claude Code, when an instruction file is loaded:** the message is written to the decision log, `~/.zn/evidence.jsonl`, as a notice. It is not printed, and it is written once per session and file content.
+- **Session start:** the messages are added to the context the agent gets at the start of a session, and shown to you. Up to five are shown, then a line counts the rest (for example, "zn: 2 more warnings not shown.").
+- **Claude Code, when an instruction file is loaded:** the message is written to the decision log, `~/.zn/evidence.jsonl`, as a notice. It is not printed, and it is written once per session and file content. Up to three messages are shown for a file, then a line counts the rest. Files over 1 MiB, and files loaded with a relative path, are reported here too: a relative path gets "zn: an instruction file was loaded with a path zn cannot resolve (it is not absolute), so it is not verified."
 - **A write to an instruction file:** when the check is on, the question zn asks before the write gets one more sentence: "Signed instruction files are on: this change leaves the file without a valid signature until you sign it again." Strict mode still refuses the write, with its own message.
 
 ## First time and changes
@@ -79,7 +88,7 @@ The first time zn sees a file, it only records the file. Nothing is reported for
 
 After that, zn records a fingerprint of the path and of the content (the first 16 hex characters of a SHA-256 hash) for every file it checks. If an unsigned file's content is different from the content last recorded for that path, zn reports the change. If the content is the same, nothing is reported.
 
-The fingerprints are kept in `~/.zn/state/instruction-signatures.json`, the last 500 of them. The file is written only while the check is on.
+The fingerprints are kept in `~/.zn/state/instruction-signatures.json` of your account, the last 500 of them, and never in the folder `ZN_HOME` points to. The file is written only while the check is on. If the record cannot be read (for example, it is corrupt or not a list) or cannot be saved, zn reports it with the messages above instead of silently starting over, because without the record a change could go unnoticed.
 
 Limits of this:
 
@@ -88,9 +97,9 @@ Limits of this:
 
 ## Limits
 
-- **At most 64 files** are checked for each run. Files past that point are not checked.
-- **Files larger than 1 MiB are skipped without a message.**
-- **Time limits:** each verification may take up to 5 seconds, and all verifications in one run share a budget of 12 seconds. Files that do not fit in the budget are reported in one message, "not verified: the check ran out of time", and their recorded content is left as it was, so the next run checks them again.
+- **At most 64 files** are checked for each run. Your user-level files are checked first, and reaching the limit is reported.
+- **Files over 1 MiB** are reported as not verified.
+- **Time limits:** each verification may take up to 5 seconds, and a cosign that ignores the request to stop is killed at that limit; and all verifications in one run share a budget of 12 seconds. Files that do not fit in the budget are reported in one message, "not verified: the check ran out of time", and their recorded content is left as it was, so the next run checks them again.
 - **Only the files listed above** are checked. Files with other names, and files in other folders, are not.
 - The check **warns only**. It does not stop an agent from reading or changing a file, and it does not undo a change.
 - zn trusts the verifier you have installed. The result is only as strong as cosign's verification and the key or identity you set.
