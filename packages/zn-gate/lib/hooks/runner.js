@@ -437,6 +437,7 @@ function canaryPre(ev, opts) {
   // Each form of the call (the parsed input and the raw tool input, when it differs) is scanned on its own, so the size
   // limit applies to one form of the call and a clean call is never counted twice.
   const texts = [];
+  let unscannable = false; // an input that cannot be serialized (cyclic, nested too deep) cannot be checked: it is a hit
   try {
     const inputText = JSON.stringify(ev.input === undefined ? null : ev.input);
     texts.push(inputText);
@@ -445,12 +446,13 @@ function canaryPre(ev, opts) {
       const rawText = JSON.stringify(raw);
       if (rawText !== inputText) texts.push(rawText);
     }
-  } catch (_) { /* nothing to scan */ }
+  } catch (_) { unscannable = true; }
   let hit = null;
   for (const text of texts) {
     hit = st.canary.find(text, st.registry);
     if (hit) break;
   }
+  if (!hit && unscannable) hit = { kind: 'unscannable' };
   if (!hit) return st.broken ? { note: st.note } : null;
   return { decision: { decision: st.mode === 'ask' ? 'ask' : 'deny', message: st.canary.messageFor(hit, 'this call'), kinds: ['canary-credentials'], stats: { detections: { CANARY_CREDENTIALS: 1 } } } };
 }
@@ -463,7 +465,8 @@ async function canaryOutput(ev, opts) {
   try {
     if (ev.output === undefined || ev.output === null) return null;
     const st = canaryState(opts);
-    if (!st || !st.canary || !st.registry || st.registry.invalid) return null;
+    if (!st) return null;
+    if (!st.canary || !st.registry || st.registry.invalid) return { note: st.note };
     const strings = [];
     const capped = capNesting(ev.output);
     await mapStrings(capped.value, async (x) => { strings.push(x); return x; });

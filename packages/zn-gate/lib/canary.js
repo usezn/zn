@@ -146,7 +146,14 @@ const ACT = {
 /** The message for a hit: `where` is what was checked ("this call", "this tool output"). */
 function messageFor(hit, where) {
   if (hit.kind === 'oversize') {
-    return 'zn: HIGH ALERT: ' + where + ' is too large for zn to check for the canary credentials (more than ' + (SCAN_CAP / 1048576) + ' MiB of text once read as JSON), so it is treated as a hit. ' +
+    const limit = where === 'this call'
+      ? 'more than ' + (SCAN_CAP / 1048576) + ' MiB once the call is written as JSON, where quotes and backslashes count double'
+      : 'more than ' + (SCAN_CAP / 1048576) + ' MiB of text';
+    return 'zn: HIGH ALERT: ' + where + ' is too large for zn to check for the canary credentials (' + limit + '), so it is treated as a hit. ' +
+      'Check what asked for it before going on.';
+  }
+  if (hit.kind === 'unscannable') {
+    return 'zn: HIGH ALERT: ' + where + ' cannot be read by zn (it is cyclic or nested too deeply), so it cannot be checked for the canary credentials and is treated as a hit. ' +
       'Check what asked for it before going on.';
   }
   if (hit.kind === 'deep') {

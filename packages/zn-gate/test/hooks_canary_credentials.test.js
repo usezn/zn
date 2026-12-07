@@ -504,3 +504,22 @@ test('an output nested too deeply to scan counts as a hit: withheld in block mod
   const a = await post(ask, 'mcp__srv__tool', { q: 1 }, deep);
   assert.match(String(a.decision.userMessage || ''), /nested too deeply/);
 });
+
+test('a call that cannot be serialized is a hit: blocked in block mode, asked in ask mode', async (t) => {
+  for (const [setting, want] of [[true, 'deny'], ['ask', 'ask']]) {
+    const env = setup(t, { canaryCredentials: setting });
+    create(env);
+    // A value JSON cannot hold (the other checks accept it) stands for any input that cannot be serialized.
+    const r = await pre(env, 'Bash', { command: 'ls', extra: 10n });
+    assert.equal(r.decision, want);
+    assert.match(r.reason, /cannot be read by zn/);
+  }
+});
+
+test('with the record unusable, an output gets the same notice as a call', async (t) => {
+  const env = setup(t, { canaryCredentials: true });
+  fs.mkdirSync(path.join(env.home, '.zn'), { recursive: true });
+  fs.writeFileSync(path.join(env.home, '.zn', 'canary.json'), '{ nope');
+  const out = await post(env, 'Bash', { command: 'ls' }, { stdout: 'ok', stderr: '', interrupted: false, isImage: false });
+  assert.match(String(out.decision.userMessage || ''), /canary credentials record cannot be read/);
+});
