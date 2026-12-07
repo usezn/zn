@@ -19,21 +19,28 @@ name: Release
 # (`npm view zn-gate@X version`, 404 = not public), PyPI
 # (https://pypi.org/pypi/zn-gate/X/json, 404 = not there) and the GitHub Release.
 # - A. npm stage rejected, expired or failed, PyPI not run: nothing is public.
-#   Fix the cause and re-run the failed jobs of the same run; the version can be
-#   used again because nothing was published.
+#   Fix the cause and re-run the failed jobs of the same run. The npm docs do not
+#   say whether a rejected or expired stage frees its version number, so if npm
+#   refuses the version on the re-run, treat it as used and go to D.
 # - B. npm stage still waiting but PyPI already live (only possible with an
 #   older workflow): approve the stage if it is still valid, check the npm
 #   integrity result, then re-run the GitHub Release job. If the stage cannot be
-#   approved, yank the PyPI version and release the next version on both.
+#   approved, yank the PyPI version (a yank is non-destructive and installers
+#   ignore the yanked release; the PyPI docs do not say whether a yank can be
+#   reversed) and release the next version on both.
 # - C. npm live, PyPI failed: re-run only the PyPI job. If a partial upload
-#   exists, PyPI refuses the same file names, so treat the version as used (D).
+#   exists, the PyPI docs do not say whether its file names can be uploaded again,
+#   so treat the version as used (D).
 # - D. npm live and PyPI live or used, so the versions cannot match: do not
-#   rely on unpublishing. Release the next version on both registries,
+#   rely on unpublishing (PyPI deletion cannot be undone without administrator
+#   help, per its storage-limits page). Release the next version on both registries,
 #   deprecate the npm version with a pointer to it and yank the PyPI version.
 # - E. Both live, GitHub Release missing or still a draft: re-run the GitHub
 #   Release job, then publish the draft as the latest release.
-# A version number that has been used on npm or PyPI is never reused. npm,
-# PyPI and the changelog must show the same version in the same release.
+# Project policy: a version number that has been used on npm or PyPI is never
+# reused. The registry docs do not state a re-upload rule, so this is our rule,
+# not a registry guarantee. npm, PyPI and the changelog must show the same
+# version in the same release.
 #
 # - Tag push (vX.Y.Z, or a pre-release such as vX.Y.Z-rc.1 or vX.Y.Z-beta.1): verify, then build in the reusable
 #   build-release.yml, then wait for approval on the "release" environment
