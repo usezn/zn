@@ -1616,6 +1616,12 @@ When a command cannot read or write a file or folder, zn-gate says what is wrong
 
 **What to do:** make the file or folder writable, create the missing folder, or choose another place with `--db-path` (or `"audit.db_path"` in `zn.json`). For the last message, also check that no other program has the file open. Then start zn again.
 
+#### "zn cannot start: its audit database `<file>` is locked by another process"
+
+**What happened:** another process has the audit database open, so zn cannot start with it. zn waits up to 5 seconds for the other process to release the file, then stops with this message. The most likely cause is a second `zn start`, or another zn process, that uses the same file. The first start after an upgrade also needs to lock the file, so the message may begin with "Failed to start audit upgrade."
+
+**What to do:** stop the other zn process that uses that file, then start zn again. To run two gateways at the same time, give each one its own file with `--db-path` (or `"audit.db_path"` in `zn.json`).
+
 #### "the settings file `<file>` does not exist" / "the settings file `<file>` is not a JSON file"
 
 **What happened:** you pointed zn at a settings file with `--config`, and it is not there or is not JSON. zn reads JSON only, so the name must end in `.json`.
@@ -1651,6 +1657,22 @@ When a command cannot read or write a file or folder, zn-gate says what is wrong
 **What happened:** this is a notice, not a failure. `zn start` checks each tool call it reads on its input and writes the checked message to its output; it does not pass calls on to the servers in your file.
 
 **What to do:** nothing. To check the tools of other servers, see [shield](shield.md).
+
+#### "Tool call `<tool>` denied: the audit record could not be written (audit.require_write is on)"
+
+**What happened:** the gateway could not write the audit record for this tool call, so it refused the call instead of passing it on. The agent gets a JSON-RPC error with code -32001 that repeats this text. The failure is logged as "AUDIT WRITE FAILED" and counted in the `zn_audit_write_failures_total` metric. A write can fail, for example, when the disk is full or the database file became read-only. `audit.require_write` is on by default. When it is off, the call is passed on, and the failure is only logged and counted.
+
+**What to do:** free disk space, or make the audit database file writable, then run the call again.
+
+#### "[zn-gate] Invalid request: the message is larger than 16 MiB."
+
+**What happened:** one request line on the gateway's input is longer than the limit. The default limit is 16 MiB, and the size in the message is the limit in force (for example "2 KiB" when it is set lower). The line is dropped as it is read, so the gateway never holds more than the limit in memory. The sender gets a JSON-RPC error with code -32600, the request `id` and this text. The next line is handled as usual.
+
+**The setting:** `server.stdin_max_line_bytes` in `zn.json`, or the environment variable `ZN_STDIN_MAX_LINE_BYTES`, which overrides the file. `0` means the default. A value that is not a whole number is ignored with a notice, and the limit from the file or the default is kept.
+
+**Cost bound:** the limit can be lowered but not raised. A value above 16 MiB is refused when the gateway starts, and the error names the maximum. The memory and the time a line can cost grow with its size, so a lower limit also bounds how long one call can hold the gateway. The setting does not change the limit on lines from the upstream MCP servers, or the WebSocket limits.
+
+**What to do:** ask the sender to split the content into smaller requests.
 
 ### Messages from `zn team`
 
