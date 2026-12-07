@@ -20,7 +20,7 @@ const run = (args) => {
 const CASES = [
   [['stats', '--days', '0', '--json'], /^Usage: zn-gate stats /],
   [['stats', '--days', '0'], /^Usage: zn-gate stats /],
-  [['stats', '--bogus', '--json'], /^Usage: zn-gate stats /],
+  [['stats', '--bogus', '--json'], /^zn-gate: unknown option "--bogus". /],
   [['stats', 'share', 'bogus'], /^Usage: zn-gate stats share /],
   [['report', '--since', '0d'], /^Usage: zn-gate report /],
   [['report', '--since', '0d', '--json'], /^Usage: zn-gate report /],

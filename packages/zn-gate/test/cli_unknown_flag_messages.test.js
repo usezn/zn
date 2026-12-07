@@ -24,14 +24,19 @@ function assertNoStackTrace(r) {
   assert.doesNotMatch(r.stdout + r.stderr, /\n\s+at .*[(:]\d+:\d+\)?|TypeError|ReferenceError|Unhandled|node:internal/);
 }
 
-for (const command of ['stats', 'report']) {
-  test(`${command} with an unknown flag exits 2 with its usage line and no stack trace`, () => {
-    const r = run(command);
-    assert.strictEqual(r.status, 2);
-    assert.match(r.stderr + r.stdout, new RegExp('Usage: zn-gate ' + command));
-    assertNoStackTrace(r);
-  });
-}
+test('report with an unknown flag exits 2 with its usage line and no stack trace', () => {
+  const r = run('report');
+  assert.strictEqual(r.status, 2);
+  assert.match(r.stderr + r.stdout, /Usage: zn-gate report/);
+  assertNoStackTrace(r);
+});
+
+test('stats with an unknown flag exits 2 with one plain line and no stack trace', () => {
+  const r = run('stats');
+  assert.strictEqual(r.status, 2);
+  assert.match(r.stderr, /^zn-gate: unknown option "--no-such-flag"\. The options of zn-gate stats are --days, --json\.\n$/);
+  assertNoStackTrace(r);
+});
 
 test('version with an unknown flag exits 2, names the flag and prints no stack trace', () => {
   const r = run('version');

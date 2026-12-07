@@ -33,7 +33,8 @@ def test_abbreviated_long_option_is_an_argparse_error(monkeypatch, capsys, tmp_p
     with pytest.raises(SystemExit) as exc:
         _run(monkeypatch, *argv)
     assert exc.value.code == 2
-    assert "unrecognized arguments" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "unrecognized arguments" in err or "unknown option" in err
 
 
 def test_full_option_names_still_work(monkeypatch, tmp_path):

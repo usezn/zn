@@ -1265,10 +1265,51 @@ def npm_help_message() -> str:
     )
 
 
+# Options of the commands whose argument errors are one plain line, as in the npm package.
+_PLAIN_ERROR_OPTIONS = {
+    "evidence": ("--verify", "--export", "--manifest", "--include-preview", "--format", "--output", "--out",
+                 "--check", "--since", "--until"),
+    "check": (),
+    "stats": ("--days", "--json"),
+}
+
+
+class _PlainErrorParser(argparse.ArgumentParser):
+    """An argument parser that answers an unknown option or an extra argument of evidence, check or stats with one line.
+
+    Exit code 2, as argparse. Every other argument error keeps argparse's own message.
+    """
+
+    def error(self, message: str):  # type: ignore[override]
+        command = sys.argv[1] if len(sys.argv) > 1 else ""
+        line = None
+        if command in _PLAIN_ERROR_OPTIONS:
+            prefix = "unrecognized arguments: "
+            if message.startswith(prefix):
+                token = message[len(prefix):].split(" ")[0]
+            elif message.startswith("argument pack_action: invalid choice: "):
+                token = message[len("argument pack_action: invalid choice: "):].split(" (choose")[0].strip("'")
+            else:
+                token = None
+            if token is not None:
+                shown = "".join(c if " " <= c <= "~" else "?" for c in token)[:40]
+                if token.startswith("-"):
+                    options = _PLAIN_ERROR_OPTIONS[command]
+                    takes = ("The options of zn-gate " + command + " are " + ", ".join(options) + ".") if options \
+                        else "zn-gate " + command + " takes no options."
+                    line = f'zn-gate: unknown option "{shown}". {takes}'
+                else:
+                    line = f'zn-gate: unexpected argument "{shown}". Run zn-gate {command} --help for the options.'
+        if line is None:
+            super().error(message)
+        sys.stderr.write(line + "\n")
+        raise SystemExit(2)
+
+
 def build_parser() -> argparse.ArgumentParser:
     """The argument parser. Its sub-commands are the commands this package knows."""
     # No shortened long options: `scan --all` must not silently mean `--allow-partial`.
-    parser = argparse.ArgumentParser(
+    parser = _PlainErrorParser(
         prog="zn-gate",
         allow_abbrev=False,
         description="zn deterministic guardrail engine for AI agents and LLM tool calling.",

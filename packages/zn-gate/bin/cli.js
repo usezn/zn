@@ -1293,8 +1293,37 @@ function fixedOptionProblem(label, args, accepted, valueOptions = [], start = 1)
   return null;
 }
 
-// The problem with an option of one of those commands, or null. Other commands are checked where they are dispatched.
+// The first argument that is not an option, not an option's value and not the "pack" word of evidence, as a
+// message; null when there is none. Anything after a bare "--" is left alone.
+function extraArgumentProblem(label, args, accepted, valueOptions, allowPack) {
+  for (let i = 1; i < args.length; i++) {
+    const tok = args[i];
+    if (tok === '--') break;
+    if (tok.startsWith('-')) {
+      if (accepted.includes(tok) && valueOptions.includes(tok)) i++;
+      continue;
+    }
+    if (allowPack && i === 1 && tok === 'pack') continue;
+    const shown = tok.replace(/[^\x20-\x7e]/g, '?').slice(0, 40);
+    return 'unexpected argument "' + shown + '". Run zn-gate ' + label + ' --help for the options.';
+  }
+  return null;
+}
+
+// The problem with an option or an extra argument of one of those commands, or null.
 function fixedOptionsProblem(args) {
+  const command = args[0];
+  const option = fixedOptionsOptionProblem(args);
+  if (option) return option;
+  if (command === 'check' || command === 'doctor') return extraArgumentProblem(command, args, ['--hooks', '--json'], [], false);
+  if (command === 'evidence' || command === 'logs' || command === 'export') {
+    return extraArgumentProblem(command, args, EVIDENCE_OPTIONS, EVIDENCE_VALUE_OPTIONS, command === 'evidence');
+  }
+  return null;
+}
+
+// The problem with an option of one of those commands, or null. Other commands are checked where they are dispatched.
+function fixedOptionsOptionProblem(args) {
   const command = args[0];
   if (command === 'check' || command === 'doctor') {
     // --hooks prints the hook list as text; --json prints the agent check. Asking for both would silently drop one.
@@ -1304,6 +1333,7 @@ function fixedOptionsProblem(args) {
     }
     return fixedOptionProblem(command, args, ['--hooks', '--json']);
   }
+  if (command === 'stats') return fixedOptionProblem(command, args, ['--days', '--json'], ['--days']);
   if (command === 'status') return fixedOptionProblem(command, args, STATUS_OPTIONS, ['--key', '--stage', '--url']);
   if (command === 'version' || command === '-v') return fixedOptionProblem('version', args, []);
   if (command === 'test') return fixedOptionProblem(command, args, []);
