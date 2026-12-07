@@ -337,6 +337,8 @@ zn Team: `zn team join <token>` connects a machine to your organization's signed
 
 Custom rules: add banned patterns and forbidden paths in `.znrules` or `zn.config.json` at your project root ([example](packages/zn-gate/README.md#custom-rules-znrules-or-znconfigjson)).
 
+Signed instruction files: an opt-in check that warns when `CLAUDE.md`, `AGENTS.md` or an agent memory file has a signature that does not verify, or changed without one. Set `hooks.instructionSignatures` in `~/.zn/config.json`. See [Signed instruction and memory files](docs/signed-instruction-files.md).
+
 Decision log: `zn-gate shield` appends each decision to `~/.zn/evidence.jsonl` as a hash-chained (SHA-256) record with a redacted preview. It detects accidental or partial edits; it is not tamper-proof against someone with write access to the file. Check it with `npx -y zn-gate evidence --verify`, which prints the tip hash: keep it, with the record count, somewhere else, because an intact chain does not show that the log was not cut short or rewritten as a whole. The agent hooks add to the same log when they block something or hide a secret in a tool result: it records the agent, the kind of event, a rule name and the kinds of secret, never a secret value, a command, a file path or your prompt.
 
 ### Where zn-gate keeps its files
