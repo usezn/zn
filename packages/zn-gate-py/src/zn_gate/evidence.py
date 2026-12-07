@@ -673,7 +673,7 @@ def verify_evidence_ledger(file_path: str = EVIDENCE_FILE) -> Dict[str, Any]:
                 "total": len(lines),
                 "verified": i,
                 "broken_index": i,
-                "error": f"Broken chain link at line {i+1} (record {rec.get('id')}): expected {expected_prev[:8]}... found {str(rec_prev)[:8]}...",
+                "error": f"Broken chain link at line {i+1} (record {rec.get('id')}): expected prev_hash {expected_prev[:8]}... but found {str(rec_prev)[:8]}...",
             }
 
         recorded_hash = rec.get("record_hash")
@@ -694,7 +694,7 @@ def verify_evidence_ledger(file_path: str = EVIDENCE_FILE) -> Dict[str, Any]:
                 "total": len(lines),
                 "verified": i,
                 "broken_index": i,
-                "error": f"Tamper detected at line {i+1} (record {rec.get('id')}): hash mismatch! Log contents were modified.",
+                "error": f"Tamper detected at line {i+1} (record {rec.get('id')}): hash mismatch. The content of this log was altered!",
             }
 
         expected_prev = recorded_hash

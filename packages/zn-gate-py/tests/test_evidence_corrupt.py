@@ -166,7 +166,7 @@ def test_cli_verify_reports_tamper_and_exits_nonzero(tmp_path, monkeypatch, caps
     monkeypatch.setattr(cli, "verify_evidence_ledger", lambda: verify_evidence_ledger(p))
     code = cli.cmd_evidence(type("A", (), {"verify": True})())
     assert code != 0
-    assert "Tamper detected" in capsys.readouterr().err
+    assert "TAMPER DETECTED AT RECORD" in capsys.readouterr().err
 
 
 def test_cli_stats_and_export_print_message_without_traceback(tmp_path, monkeypatch, capsys):

@@ -1658,16 +1658,19 @@ ${ruleLine(process.env, 60)}\n`);
 
     if (options.verify) {
       const verification = verifyEvidenceLedger();
+      // A verified chain is reported on stdout; a failure goes to stderr (the Python package does the same).
+      const outStream = verification.valid ? process.stdout : process.stderr;
+      const c = verification.valid ? col : styles(process.stderr, process.env);
       let integrity;
       if (verification.valid) {
-        integrity = sym(process.env, '✔', col.green) + col.green('CHAIN INTACT (no record was changed or removed in the middle)');
+        integrity = sym(process.env, '✔', c.green, ' ', outStream) + c.green('CHAIN INTACT (no record was changed or removed in the middle)');
       } else if (verification.truncated_tail) {
-        integrity = sym(process.env, '✖', col.red) + col.red('LAST RECORD INCOMPLETE: CUT OFF OR REMOVED (NOT VERIFIED)');
+        integrity = sym(process.env, '✖', c.red, ' ', outStream) + c.red('LAST RECORD INCOMPLETE: CUT OFF OR REMOVED (NOT VERIFIED)');
       } else {
-        integrity = sym(process.env, '✖', col.red) + col.red('TAMPER DETECTED AT RECORD ' + verification.broken_index);
+        integrity = sym(process.env, '✖', c.red, ' ', outStream) + c.red('TAMPER DETECTED AT RECORD ' + verification.broken_index);
       }
-      process.stdout.write(`
-${sym(process.env, '🔒')}Cryptographic Evidence Ledger Verification:
+      outStream.write(`
+${sym(process.env, '🔒', undefined, ' ', outStream)}Cryptographic Evidence Ledger Verification:
   Ledger Path   : ${EVIDENCE_FILE}
   Total Records : ${verification.total}
   Integrity     : ${integrity}
@@ -1676,10 +1679,11 @@ ${verification.valid ? `  Tip Hash      : ${verification.tip_record_hash || '(no
 ` : ''}\n`);
       if (!verification.valid) {
         const next = verification.truncated_tail
-          ? `The first ${verification.verified} records verified; the last line is incomplete (cut off by a crash, or removed by someone). ${recoveryHint()}`
+          ? `The first ${verification.verified} of ${verification.total} records verified; the last line is incomplete (cut off by a crash, or removed by someone). ${recoveryHint()}`
           : recoveryHint();
-        process.stdout.write(`  Details: ${verification.error}\n  ${next}\n\n`);
-        process.exit(1);
+        process.stderr.write(`  Details: ${verification.error}\n  ${next}\n\n`);
+        process.exitCode = 1;
+        return;
       }
       return;
     }

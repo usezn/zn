@@ -65,8 +65,11 @@ test('verify on a log with one changed byte exits 1', () => {
   fs.writeFileSync(file, changed);
   const r = run(home, ['--verify']);
   assert.equal(r.status, 1);
-  assert.match(r.stdout, /TAMPER DETECTED AT RECORD 0/);
-  assert.match(r.stdout, /Details:/);
+  // A failure is reported on stderr, with the record count; stdout stays empty.
+  assert.equal(r.stdout, '');
+  assert.match(r.stderr, /Total Records : 2/);
+  assert.match(r.stderr, /TAMPER DETECTED AT RECORD 0/);
+  assert.match(r.stderr, /Details: Tamper detected at line 1 \(record ev_[0-9a-z_]+\): hash mismatch\. The content of this log was altered!/);
 });
 
 test('export in jsonl writes both records to the output file', () => {

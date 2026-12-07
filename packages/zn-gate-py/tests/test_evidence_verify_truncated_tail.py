@@ -89,16 +89,19 @@ def test_cli_prints_the_incomplete_explanation_and_exits_1(capsys):
     err = capsys.readouterr().err
     assert "LAST RECORD INCOMPLETE: CUT OFF OR REMOVED (NOT VERIFIED)" in err
     assert "Tamper" not in err
-    assert "The first 2 records verified; the last line is incomplete (cut off by a crash, or removed by someone)." in err
+    assert "Total Records : 3" in err
+    assert "The first 2 of 3 records verified; the last line is incomplete (cut off by a crash, or removed by someone)." in err
     assert "move it aside" in err
 
 
 def test_cli_still_reports_tamper_for_hash_mismatch(capsys):
-    res = {"valid": False, "total": 3, "verified": 1, "broken_index": 1, "error": "Tamper detected at line 2 (record x): hash mismatch! Log contents were modified."}
+    res = {"valid": False, "total": 3, "verified": 1, "broken_index": 1, "error": "Tamper detected at line 2 (record x): hash mismatch. The content of this log was altered!"}
     with mock.patch.object(cli, "verify_evidence_ledger", return_value=res):
         assert cli.cmd_evidence(argparse.Namespace(verify=True)) == 1
     err = capsys.readouterr().err
-    assert "Tamper detected:" in err
+    assert "Total Records : 3" in err
+    assert "TAMPER DETECTED AT RECORD 1" in err
+    assert "Details: Tamper detected at line 2" in err
     assert "INCOMPLETE" not in err
 
 

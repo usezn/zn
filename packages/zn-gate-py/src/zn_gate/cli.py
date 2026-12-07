@@ -959,13 +959,19 @@ def cmd_evidence(args: argparse.Namespace) -> int:
                   "Keep the record count and the tip hash somewhere else and compare them later.\n")
             return 0
         else:
+            # Same report as the Node package, on stderr.
             if res.get("truncated_tail"):
-                print(f"\n{_lead(ALERT, sys.stderr)}Integrity: LAST RECORD INCOMPLETE: CUT OFF OR REMOVED (NOT VERIFIED)", file=sys.stderr)
-                print(f"Details: {res.get('error')}", file=sys.stderr)
-                print(f"The first {res.get('verified', 0)} records verified; the last line is incomplete (cut off by a crash, or removed by someone). {recovery_hint()}\n", file=sys.stderr)
-                return 1
-            print(f"\n{_lead(ALERT, sys.stderr)}Tamper detected: {res.get('error')}", file=sys.stderr)
-            print(f"{recovery_hint()}\n", file=sys.stderr)
+                integrity = "LAST RECORD INCOMPLETE: CUT OFF OR REMOVED (NOT VERIFIED)"
+                nxt = (f"The first {res.get('verified', 0)} of {res.get('total', 0)} records verified; the last line is incomplete "
+                       f"(cut off by a crash, or removed by someone). {recovery_hint()}")
+            else:
+                integrity = f"TAMPER DETECTED AT RECORD {res.get('broken_index')}"
+                nxt = recovery_hint()
+            print(f"\n{_lead(LOCK, sys.stderr)}Cryptographic Evidence Ledger Verification:\n"
+                  f"  Ledger Path   : {EVIDENCE_FILE}\n"
+                  f"  Total Records : {res.get('total', 0)}\n"
+                  f"  Integrity     : {_lead(ALERT, sys.stderr)}{integrity}\n\n"
+                  f"  Details: {res.get('error')}\n  {nxt}\n", file=sys.stderr)
             return 1
 
     if getattr(args, "export", False):

@@ -446,7 +446,8 @@ def test_cmd_evidence_verify(capsys):
     assert "CHAIN INTACT, 3 records" in capsys.readouterr().out
     with mock.patch.object(cli, "verify_evidence_ledger", return_value={"valid": False, "error": "bad link"}):
         assert cli.cmd_evidence(argparse.Namespace(verify=True)) == 1
-    assert "Tamper detected: bad link" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "TAMPER DETECTED AT RECORD" in err and "Details: bad link" in err
 
 
 def test_cmd_evidence_export_to_stdout_and_file(tmp_path, capsys):
