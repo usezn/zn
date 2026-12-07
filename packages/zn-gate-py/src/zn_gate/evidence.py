@@ -541,6 +541,20 @@ def log_evidence(event: Dict[str, Any], file_path: str = EVIDENCE_FILE,
             _release_lock(lock_path, token)
 
 
+# Numbers beyond 2**53 - 1 are written differently by the two engines (digits in Python,
+# exponent form in Node), so the writers clamp the numeric fields to this range before hashing.
+_MAX_SAFE = 9007199254740991
+
+
+def _clamp_safe(x: Any) -> Any:
+    """x limited to +/- (2**53 - 1), the range both packages write identically."""
+    if x > _MAX_SAFE:
+        return _MAX_SAFE
+    if x < -_MAX_SAFE:
+        return -_MAX_SAFE
+    return x
+
+
 def _build_record(event: Dict[str, Any], prev_hash: str) -> Dict[str, Any]:
     timestamp = datetime.now(timezone.utc).isoformat()
     record_id = f"ev_{int(time.time() * 1000):x}_{secrets.token_hex(4)}"
@@ -563,9 +577,10 @@ def _build_record(event: Dict[str, Any], prev_hash: str) -> Dict[str, Any]:
     raw_conf = event.get("confidence")
     if isinstance(raw_conf, bool) or not isinstance(raw_conf, (int, float)) or not math.isfinite(raw_conf):
         raw_conf = 1.0
+    raw_conf = _clamp_safe(raw_conf)
     conf_val = int(raw_conf) if float(raw_conf).is_integer() else float(raw_conf)
     raw_lat = event.get("latency_us")
-    latency = int(raw_lat) if isinstance(raw_lat, (int, float)) and not isinstance(raw_lat, bool) and math.isfinite(raw_lat) else 0
+    latency = int(_clamp_safe(raw_lat)) if isinstance(raw_lat, (int, float)) and not isinstance(raw_lat, bool) and math.isfinite(raw_lat) else 0
 
     base_record = {
         "id": record_id,

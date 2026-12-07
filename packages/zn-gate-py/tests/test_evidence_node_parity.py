@@ -416,3 +416,53 @@ def test_manifest_refusal_matches_node(tmp_path, kind):
         results.append((r.returncode, r.stdout, err))
     assert results[0] == results[1], results
     assert results[0][0] == 2
+
+
+# (event value, field, stored value): shared with the Node test of the same name.
+HUGE_CASES = [
+    ("confidence", 1e21, 9007199254740991),
+    ("confidence", 1e300, 9007199254740991),
+    ("confidence", -1e300, -9007199254740991),
+    ("confidence", 9007199254740993, 9007199254740991),
+    ("confidence", 0.5, 0.5),
+    ("confidence", 1e-7, 1e-07),
+    ("latency_us", 1e300, 9007199254740991),
+    ("latency_us", 12345678901234567890, 9007199254740991),
+    ("latency_us", -12345678901234567890, -9007199254740991),
+    ("latency_us", 5, 5),
+    ("latency_us", 12.7, 12),
+]
+
+
+@pytest.mark.parametrize("field,value,stored", HUGE_CASES, ids=[f"{c[0]}-{c[1]}" for c in HUGE_CASES])
+def test_huge_numbers_written_and_verified_both_ways(tmp_path, field, value, stored):
+    event = _event({field: value})
+    n = _node_write(tmp_path, [event])
+    p = _py_write(tmp_path, [event])
+    assert _records(n)[0][field] == stored
+    assert _records(p)[0][field] == stored
+    assert py_ev.verify_evidence_ledger(str(n))["valid"]
+    assert py_ev.verify_evidence_ledger(str(p))["valid"]
+    assert _node_verify(tmp_path, n)["valid"]
+    assert _node_verify(tmp_path, p)["valid"]
+
+
+def test_old_huge_number_record_still_verifies_in_python(tmp_path):
+    """A record an earlier version hashed with a huge whole confidence keeps verifying."""
+    import hashlib
+
+    base = {
+        "id": "ev_old", "timestamp": "2026-01-01T00:00:00+00:00", "agent_environment": "a",
+        "phase": "p", "tool_name": "t", "payload_sha256": "0" * 64, "payload_preview": "",
+        "verdict": "allow", "rule": None, "reason": None, "confidence": 10 ** 21, "latency_us": 0,
+        "engine": "e", "prev_hash": "0" * 64,
+    }
+    text = json.dumps(base, separators=(",", ":"), ensure_ascii=False)
+    h = hashlib.sha256(("0" * 64 + ":" + text).encode()).hexdigest()
+    ledger = tmp_path / "old_huge.jsonl"
+    ledger.write_text(json.dumps({**base, "record_hash": h}, ensure_ascii=False) + "\n", encoding="utf-8")
+    assert py_ev.verify_evidence_ledger(str(ledger))["valid"]
+    # Changing the number is still caught.
+    tampered = {**base, "confidence": 10 ** 21 + 1, "record_hash": h}
+    ledger.write_text(json.dumps(tampered) + "\n", encoding="utf-8")
+    assert not py_ev.verify_evidence_ledger(str(ledger))["valid"]

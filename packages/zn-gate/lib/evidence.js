@@ -523,6 +523,10 @@ function previewOf(payloadStr) {
   return cut.slice(0, 120);
 }
 
+function clampSafe(x) {
+  return Math.max(-Number.MAX_SAFE_INTEGER, Math.min(Number.MAX_SAFE_INTEGER, x));
+}
+
 function buildRecord(event, prevHash, plainPreview = false) {
   const timestamp = new Date().toISOString();
   const id = 'ev_' + Date.now().toString(36) + '_' + crypto.randomBytes(4).toString('hex');
@@ -554,8 +558,9 @@ function buildRecord(event, prevHash, plainPreview = false) {
     rule: event.rule || null,
     reason: event.reason || null,
     // A confidence of 0 is kept as 0; only a missing or non-numeric one defaults to 1.
-    confidence: typeof event.confidence === 'number' && Number.isFinite(event.confidence) ? event.confidence : 1.0,
-    latency_us: typeof event.latency_us === 'number' && Number.isFinite(event.latency_us) ? Math.trunc(event.latency_us) : 0,
+    // Both are limited to +/- (2^53 - 1): beyond that the two engines write the number differently.
+    confidence: typeof event.confidence === 'number' && Number.isFinite(event.confidence) ? clampSafe(event.confidence) : 1.0,
+    latency_us: typeof event.latency_us === 'number' && Number.isFinite(event.latency_us) ? clampSafe(Math.trunc(event.latency_us)) : 0,
     engine: event.engine || 'oss-deterministic',
     prev_hash: prevHash,
   };
