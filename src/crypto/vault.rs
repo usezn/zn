@@ -37,14 +37,18 @@ impl LocalVault {
         let key = match encryption_key {
             None => None,
             Some(k) => {
-                let bytes = hex::decode(&k).map_err(|_| anyhow!("Vault key is not valid hex"))?;
+                let bytes = hex::decode(&k).map_err(|_| {
+                    let all_hex = k.chars().all(|ch| ch.is_ascii_hexdigit());
+                    anyhow!(crate::user_errors::vault_key_problem(
+                        !all_hex,
+                        k.chars().count()
+                    ))
+                })?;
                 if bytes.len() != LOCAL_KEY_LEN {
-                    return Err(anyhow!(
-                        "Vault key must be {} bytes ({} hex characters), got {} bytes",
-                        LOCAL_KEY_LEN,
-                        LOCAL_KEY_LEN * 2,
-                        bytes.len()
-                    ));
+                    return Err(anyhow!(crate::user_errors::vault_key_problem(
+                        false,
+                        k.chars().count()
+                    )));
                 }
                 Some(bytes)
             }
@@ -129,7 +133,7 @@ mod tests {
     fn local_vault_invalid_hex_is_rejected() {
         for bad in ["not-hex", "zz", "abc", "0g", " 00"] {
             let err = LocalVault::new(Some(bad.to_string())).err().unwrap();
-            assert!(err.to_string().contains("not valid hex"), "{bad:?}");
+            assert!(err.to_string().contains("ZN_DB_KEY"), "{bad:?}");
         }
     }
 
@@ -142,7 +146,7 @@ mod tests {
     #[test]
     fn local_vault_empty_string_is_rejected() {
         let err = LocalVault::new(Some(String::new())).err().unwrap();
-        assert!(err.to_string().contains("32 bytes"));
+        assert!(err.to_string().contains("64 characters"));
     }
 
     #[test]
@@ -191,5 +195,28 @@ mod tests {
             vault.get_encryption_key("k").await.unwrap(),
             fake_key_bytes()
         );
+    }
+}
+
+#[cfg(test)]
+mod startup_problem_tests {
+    use super::*;
+
+    #[test]
+    fn a_bad_key_names_the_variable_and_the_format() {
+        let m = LocalVault::new(Some("zz".to_string()))
+            .err()
+            .expect("must fail")
+            .to_string();
+        assert!(m.contains("ZN_DB_KEY") && m.contains("0-9 or a-f"), "{m}");
+        let m = LocalVault::new(Some("abcd".to_string()))
+            .err()
+            .expect("must fail")
+            .to_string();
+        assert!(
+            m.contains("4 characters long") && m.contains("64 characters"),
+            "{m}"
+        );
+        assert!(!m.contains("abcd"), "the key must not appear: {m}");
     }
 }

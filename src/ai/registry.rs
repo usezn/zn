@@ -1,7 +1,7 @@
 //! Model registry (SQLite via rusqlite): versions of models, status and metrics.
 //! A row is the unit of promotion/rollback (Phase C-3) and audit (Phase E).
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use rusqlite::{params, Connection};
 use std::path::Path;
 
@@ -24,9 +24,21 @@ pub struct ModelRegistry {
 impl ModelRegistry {
     pub fn new(path: &str) -> Result<Self> {
         if let Some(parent) = Path::new(path).parent() {
-            std::fs::create_dir_all(parent).ok();
+            std::fs::create_dir_all(parent).map_err(|e| {
+                anyhow::anyhow!(crate::user_errors::state_folder_problem(
+                    parent,
+                    "its model registry (models.db)",
+                    &e
+                ))
+            })?;
         }
-        let conn = Connection::open(path).context("open model registry")?;
+        let conn = Connection::open(path).map_err(|e| {
+            anyhow::anyhow!(crate::user_errors::state_file_problem(
+                Path::new(path),
+                "its model registry",
+                &e.to_string()
+            ))
+        })?;
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS models (
                 id INTEGER PRIMARY KEY,
@@ -40,7 +52,13 @@ impl ModelRegistry {
             );
             CREATE INDEX IF NOT EXISTS idx_models_status ON models(status);",
         )
-        .context("migrate model registry")?;
+        .map_err(|e| {
+            anyhow::anyhow!(crate::user_errors::state_file_problem(
+                Path::new(path),
+                "its model registry",
+                &e.to_string()
+            ))
+        })?;
         Ok(Self { conn })
     }
 
@@ -169,5 +187,29 @@ mod tests {
         // newest first
         assert_eq!(reg.entries(None).unwrap()[0].id, b.id);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod startup_problem_tests {
+    use super::*;
+
+    #[test]
+    fn a_folder_that_cannot_be_created_is_reported_with_its_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("not-a-folder");
+        std::fs::write(&file, "x").unwrap();
+        let db = file.join("models.db");
+        let err = ModelRegistry::new(db.to_str().unwrap())
+            .err()
+            .expect("must fail")
+            .to_string();
+        assert!(
+            err.contains("not-a-folder")
+                && err.contains("model registry")
+                && err.contains("Run zn from a folder you own"),
+            "{err}"
+        );
+        assert!(!err.contains("os error"), "{err}");
     }
 }

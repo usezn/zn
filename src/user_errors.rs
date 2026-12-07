@@ -105,6 +105,117 @@ pub fn data_folder_problem(dir: &Path, err: &std::io::Error) -> String {
     )
 }
 
+fn io_error_reason(err: &std::io::Error) -> String {
+    match io_reason(err.kind()) {
+        Some(r) => r.to_string(),
+        None => plain_text(&err.to_string()),
+    }
+}
+
+/// A folder where zn keeps its own state cannot be created or used.
+pub fn state_folder_problem(dir: &Path, what: &str, err: &std::io::Error) -> String {
+    format!(
+        "zn cannot create the folder {}, where it keeps {}: {}. Run zn from a folder you own, or fix the permissions of that folder.",
+        display_path(dir),
+        what,
+        io_error_reason(err)
+    )
+}
+
+/// A file where zn keeps its own state cannot be opened or prepared. `reason`
+/// is the message of the database library or the file system.
+pub fn state_file_problem(path: &Path, what: &str, reason: &str) -> String {
+    format!(
+        "zn cannot open {} {}: {}. Run zn from a folder you own, fix the permissions of the file and its folder, and check that the disk is not full.",
+        what,
+        display_path(path),
+        plain_text(reason)
+    )
+}
+
+/// A small private file (a key or token) could not be written. `step` is a
+/// verb phrase such as "create the folder for".
+pub fn private_file_problem(step: &str, path: &Path, err: &std::io::Error) -> String {
+    format!(
+        "zn could not {step} {}: {}. Run zn from a folder you own, fix the permissions of that folder, or keep the database in another folder with --db-path (this file is saved next to it).",
+        display_path(path),
+        io_error_reason(err)
+    )
+}
+
+/// A lock inside zn was left broken by a thread that crashed earlier in the same run.
+pub fn lock_poisoned(what: &str) -> String {
+    format!(
+        "zn cannot read {what}: a part of zn crashed earlier in this run and left it locked. Restart zn; if it happens again, report it with the log lines before this message."
+    )
+}
+
+/// The tenants table cannot be created in the audit database.
+pub fn tenants_table_problem(raw: &str) -> String {
+    format!(
+        "zn cannot prepare the tenants table in its database: {}. Check that the database file (--db-path) is writable and that the disk is not full.",
+        plain_text(raw)
+    )
+}
+
+/// The audit encryption key is missing in production.
+pub fn production_needs_key(environment_source: &str) -> String {
+    format!(
+        "zn did not start: audit log encryption is required in production, and no key is set. zn treats this run as production because {environment_source}. Set ZN_DB_KEY to a key made with `openssl rand -hex 32`, or switch to a test setup by setting ZN_ENV=development."
+    )
+}
+
+/// The JWT secret is too short.
+pub fn jwt_secret_too_short(min: usize, actual: usize) -> String {
+    format!(
+        "zn did not start: the JWT secret (ZN_JWT_SECRET, or security.jwt_secret in zn.json) has {actual} characters and needs at least {min}. Make a longer one with `openssl rand -hex 32` and set it as ZN_JWT_SECRET."
+    )
+}
+
+/// The vault key (ZN_DB_KEY, used with a KMS key id) is not 64 hex characters.
+pub fn vault_key_problem(not_hex: bool, chars: usize) -> String {
+    let what = if not_hex {
+        "contains characters that are not 0-9 or a-f".to_string()
+    } else {
+        format!("is {chars} characters long")
+    };
+    format!(
+        "zn did not start: the encryption key (ZN_DB_KEY) {what}, but a key used with kms.key_id must be exactly 64 characters made of 0-9 and a-f. Make one with `openssl rand -hex 32` and set it as ZN_DB_KEY."
+    )
+}
+
+/// The encryption key could not be fetched from AWS KMS.
+pub fn kms_fetch_problem(raw: &str) -> String {
+    format!(
+        "zn did not start: it could not fetch the encryption key from AWS KMS ({}). zn refuses to start with a different key. Check the AWS credentials, the region (ZN_KMS_REGION) and that kms.key_id names a key this user can use, or set kms.allow_config_fallback = true to use the key from the settings instead.",
+        plain_text(raw)
+    )
+}
+
+/// The Management API cannot listen on its address, for a reason other than a busy port.
+pub fn bind_problem(addr: &str, port: u16, kind: ErrorKind, raw: &str) -> String {
+    match kind {
+        ErrorKind::PermissionDenied => format!(
+            "zn cannot listen on {addr}: this user is not allowed to use port {port} (ports below 1024 need extra rights). Pick a higher port with --port <number>, or set ZN_PORT."
+        ),
+        ErrorKind::AddrNotAvailable | ErrorKind::InvalidInput => format!(
+            "zn cannot listen on {addr}: that address does not belong to this computer. Set server.bind_address in zn.json to 127.0.0.1 (this computer only) or to an address the computer has."
+        ),
+        _ => format!(
+            "zn cannot listen on {addr}: {}. Check server.bind_address in zn.json and --port, then start zn again.",
+            plain_text(raw)
+        ),
+    }
+}
+
+/// The OpenTelemetry exporter cannot be set up.
+pub fn otlp_problem(raw: &str) -> String {
+    format!(
+        "zn did not start: the trace exporter could not be set up ({}). Check ZN_OTLP_ENDPOINT (it must be a URL such as https://otel.example.com:4318), or unset ZN_OTLP_ENDPOINT and the OTEL_EXPORTER_OTLP_* variables to turn trace export off.",
+        plain_text(raw)
+    )
+}
+
 /// The audit database could not be opened or written. `raw` is the message of
 /// the database library and `probe` is what the file system says about the file.
 pub fn audit_db_problem(db_path: &str, raw: &str, probe: Option<ErrorKind>) -> String {
@@ -364,5 +475,69 @@ mod tests {
                 .contains("No such file or directory.")
         );
         assert!(mcp_not_forwarded(2).contains("does not forward"));
+    }
+
+    #[test]
+    fn startup_messages_name_the_cause_and_one_step() {
+        let m = production_needs_key("ZN_ENV is \"production\"");
+        assert!(
+            m.contains("ZN_DB_KEY")
+                && m.contains("ZN_ENV is \"production\"")
+                && m.contains("openssl rand -hex 32"),
+            "{m}"
+        );
+        let m = jwt_secret_too_short(32, 5);
+        assert!(
+            m.contains("5 characters") && m.contains("32") && m.contains("ZN_JWT_SECRET"),
+            "{m}"
+        );
+        assert!(vault_key_problem(true, 0).contains("not 0-9 or a-f"));
+        let m = vault_key_problem(false, 32);
+        assert!(
+            m.contains("32 characters long")
+                && m.contains("64 characters")
+                && m.contains("ZN_DB_KEY"),
+            "{m}"
+        );
+        let m = kms_fetch_problem("service error (os error 5)");
+        assert!(m.contains("AWS KMS") && !m.contains("os error"), "{m}");
+        let m = bind_problem("0.0.0.0:80", 80, ErrorKind::PermissionDenied, "x");
+        assert!(m.contains("below 1024") && m.contains("--port"), "{m}");
+        let m = bind_problem("1.2.3.4:80", 80, ErrorKind::AddrNotAvailable, "x");
+        assert!(m.contains("server.bind_address"), "{m}");
+        let m = bind_problem("a:80", 80, ErrorKind::Other, "boom (os error 99)");
+        assert!(m.contains("boom") && !m.contains("os error"), "{m}");
+        let m = otlp_problem("bad url");
+        assert!(m.contains("ZN_OTLP_ENDPOINT") && m.contains("unset"), "{m}");
+    }
+
+    #[test]
+    fn state_messages_have_absolute_paths_and_a_step() {
+        let e = std::io::Error::from(ErrorKind::PermissionDenied);
+        let m = state_folder_problem(Path::new("/srv/data/vectors"), "its vector memory", &e);
+        assert!(
+            m.contains("/srv/data/vectors")
+                && m.contains("permission denied")
+                && m.contains("Run zn from a folder you own"),
+            "{m}"
+        );
+        let m = state_file_problem(
+            Path::new("/srv/data/models.db"),
+            "its model registry",
+            "unable to open database file (os error 14)",
+        );
+        assert!(
+            m.contains("/srv/data/models.db") && !m.contains("os error"),
+            "{m}"
+        );
+        let m = private_file_problem("create", Path::new("/srv/data/k.txt"), &e);
+        assert!(
+            m.contains("/srv/data/k.txt")
+                && m.contains("--db-path")
+                && !m.contains("PermissionDenied"),
+            "{m}"
+        );
+        assert!(lock_poisoned("the tenant list").contains("Restart zn"));
+        assert!(tenants_table_problem("disk I/O error").contains("--db-path"));
     }
 }
