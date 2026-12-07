@@ -891,10 +891,9 @@ where
         let mut request_line: Option<String> = None;
         let response = match read {
             zn::bounded_line::BoundedLine::Eof => break,
-            zn::bounded_line::BoundedLine::TooLong(head) => Some(zn::bounded_line::oversize_reply(
-                &head,
-                max_line,
-            )),
+            zn::bounded_line::BoundedLine::TooLong(head) => {
+                Some(zn::bounded_line::oversize_reply(&head, max_line))
+            }
             zn::bounded_line::BoundedLine::Line(line) => {
                 request_line = Some(line.clone());
                 // The request runs in its own task, so the loop can still see a stop signal while a
