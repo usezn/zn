@@ -16,6 +16,7 @@ const path = require('path');
 const stats = require('./stats');
 const canary = require('./canary');
 const { writeFileAtomic } = require('./safe-write');
+const { readRegularText } = require('./read-regular');
 
 const USAGE = 'usage: zn-gate canary create [--path FILE] | zn-gate canary status | zn-gate canary remove\n';
 
@@ -23,15 +24,6 @@ function homeOf(io) {
   if (io.home) return io.home;
   const own = stats.userHome();
   return own ? path.dirname(own) : os.homedir();
-}
-
-function configMode(io) {
-  try {
-    const cfg = JSON.parse(fs.readFileSync(path.join(canary.dirFor(io.home), 'config.json'), 'utf8'));
-    return canary.modeOf(cfg && cfg.hooks);
-  } catch (_) {
-    return 'off';
-  }
 }
 
 function create(args, io) {
@@ -67,7 +59,6 @@ function create(args, io) {
 
 function status(io) {
   const reg = canary.readRegistry(canary.dirFor(io.home));
-  const mode = configMode(io);
   if (!reg) {
     io.stdout.write('No canary file is set up. Create one with: zn-gate canary create\n');
     return 0;
@@ -76,14 +67,42 @@ function status(io) {
     io.stdout.write('The canary record cannot be read, so no canary is being watched. Run "zn-gate canary remove", then "zn-gate canary create".\n');
     return 1;
   }
+  const mode = canary.stateOf(canary.dirFor(io.home), reg);
   const f = reg.files && reg.files[0];
   if (!f || typeof f.path !== 'string') {
     io.stdout.write('The canary record cannot be read, so no canary is being watched. Run "zn-gate canary remove", then "zn-gate canary create".\n');
     return 1;
   }
   io.stdout.write('Canary file: ' + f.path + (fs.existsSync(f.path) ? '' : ' (missing)') + '\n');
-  io.stdout.write('Check: ' + (mode === 'off' ? 'off (set "canaryCredentials": true under "hooks" in ~/.zn/config.json)' : mode === 'ask' ? 'on, asks' : 'on, blocks') + '\n');
+  const check = mode.mode === 'off' ? 'off (set "canaryCredentials": true under "hooks" in ~/.zn/config.json)'
+    : mode.broken ? 'on, asks (the config file cannot be read; fix ~/.zn/config.json)'
+      : mode.mode === 'ask' ? 'on, asks' : 'on, blocks';
+  io.stdout.write('Check: ' + check + '\n');
   return 0;
+}
+
+/** 'removed', 'gone' or 'replaced' (a different file now sits there: never deleted) or 'failed' (the delete did not work). */
+function removeCanaryFile(file, values) {
+  let st;
+  try {
+    st = fs.lstatSync(file);
+  } catch (e) {
+    return e && e.code === 'ENOENT' ? 'gone' : 'failed';
+  }
+  let ours = false;
+  if (st.isFile() && !st.isSymbolicLink()) {
+    try {
+      const text = readRegularText(file);
+      ours = values.length > 0 && values.every((v) => text.includes(v));
+    } catch (_) { ours = false; }
+  }
+  if (!ours) return 'replaced';
+  try {
+    fs.unlinkSync(file);
+    return 'removed';
+  } catch (e) {
+    return e && e.code === 'ENOENT' ? 'gone' : 'failed';
+  }
 }
 
 function remove(io) {
@@ -95,13 +114,22 @@ function remove(io) {
   }
   if (!reg.invalid) {
     for (const f of reg.files) {
-      try {
-        const st = fs.lstatSync(f.path);
-        if (st.isFile() && !st.isSymbolicLink()) fs.unlinkSync(f.path);
-      } catch (_) { /* already gone */ }
+      const r = removeCanaryFile(f.path, reg.values);
+      if (r === 'failed') {
+        io.stderr.write('zn-gate canary: could not delete ' + f.path + '. The record was kept; fix the permissions and run "zn-gate canary remove" again.\n');
+        return 1;
+      }
+      if (r === 'replaced') io.stdout.write('Left ' + f.path + ' alone: it is no longer the canary file zn created.\n');
     }
   }
-  try { fs.unlinkSync(canary.registryFile(dir)); } catch (_) { /* already gone */ }
+  try {
+    fs.unlinkSync(canary.registryFile(dir));
+  } catch (e) {
+    if (!e || e.code !== 'ENOENT') {
+      io.stderr.write('zn-gate canary: could not delete the canary record. Delete ' + canary.registryFile(dir) + ' by hand.\n');
+      return 1;
+    }
+  }
   io.stdout.write('Canary file removed.\n');
   return 0;
 }

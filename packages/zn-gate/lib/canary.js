@@ -104,6 +104,39 @@ function containsAny(text, needles) {
   return false;
 }
 
+/** True when config.json exists in the folder but is not a JSON object (or cannot be read for a reason other than being absent). */
+function configUnreadable(znDir) {
+  let text;
+  try {
+    text = readRegularText(path.join(znDir, 'config.json'));
+  } catch (e) {
+    return !!(e && e.code !== 'ENOENT');
+  }
+  try {
+    const j = JSON.parse(text);
+    return !j || typeof j !== 'object' || Array.isArray(j);
+  } catch (_) {
+    return true;
+  }
+}
+
+/**
+ * The state of the check, shared by the hook and `canary status` so both say the same thing. The mode and the registry
+ * both come from the same folder (znDir, see dirFor), so a config a project ships elsewhere cannot change it.
+ * { mode: 'off' | 'ask' | 'deny', broken }: a config file that cannot be read while a canary record exists turns the check
+ * on in "ask" mode (broken: true), so breaking the config never switches it off silently.
+ */
+function stateOf(znDir, registry) {
+  let cfg = null;
+  try { cfg = JSON.parse(readRegularText(path.join(znDir, 'config.json'))); } catch (_) { /* handled below */ }
+  const mode = modeOf(cfg && typeof cfg === 'object' ? cfg.hooks : null);
+  if (mode !== 'off') return { mode, broken: false };
+  if (!configUnreadable(znDir)) return { mode: 'off', broken: false };
+  const reg = typeof registry === 'function' ? registry() : registry;
+  if (reg !== null && reg !== undefined) return { mode: 'ask', broken: true };
+  return { mode: 'off', broken: false };
+}
+
 const ACT = {
   file: 'names the zn canary credentials file',
   value: 'carries a value from the zn canary credentials file',
@@ -150,4 +183,4 @@ function registryText(file, v) {
   return JSON.stringify({ version: 1, files: [{ path: file, tail: tailOf(file) }], values: valuesList(v) }, null, 2) + '\n';
 }
 
-module.exports = { dirFor, modeOf, readRegistry, registryFile, find, messageFor, newValues, canaryText, registryText, tailOf, REGISTRY_NAME };
+module.exports = { dirFor, modeOf, stateOf, configUnreadable, readRegistry, registryFile, find, messageFor, newValues, canaryText, registryText, tailOf, REGISTRY_NAME };

@@ -399,3 +399,56 @@ test('a text over the hard limit counts as a hit (fail closed), and the limit is
   const docs = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'docs', 'cli.md'), 'utf8');
   assert.match(docs, /32 MiB/);
 });
+
+test('status reports the state the hook uses: an unparseable config with a record in place is on, asking', async (t) => {
+  const env = setup(t, { canaryCredentials: true });
+  create(env);
+  fs.writeFileSync(path.join(env.home, '.zn', 'config.json'), '{ not json');
+  const s = sink();
+  assert.equal(cli.run(['status'], { home: env.home, ...s }), 0);
+  assert.match(s.buf.out, /Check: on, asks/);
+  assert.match(s.buf.out, /cannot be read/);
+  assert.equal(canary.stateOf(path.join(env.home, '.zn'), canary.readRegistry(path.join(env.home, '.zn'))).mode, 'ask');
+  const hit = await pre(env, 'Bash', { command: 'cat ~/zn-canary/credentials.env' });
+  assert.equal(hit.decision, 'ask');
+});
+
+test('a ZN_HOME folder whose config sets the check off cannot turn it off', async (t) => {
+  const env = setup(t, { canaryCredentials: true });
+  create(env);
+  const other = tempDir(t, 'zn-cn-other-');
+  fs.writeFileSync(path.join(other, 'config.json'), JSON.stringify({ hooks: { canaryCredentials: 'off' } }));
+  const saved = process.env.ZN_HOME;
+  process.env.ZN_HOME = other;
+  t.after(() => { if (saved === undefined) delete process.env.ZN_HOME; else process.env.ZN_HOME = saved; });
+  const hit = await pre(env, 'Bash', { command: 'cat ~/zn-canary/credentials.env' });
+  assert.equal(hit.decision, 'deny');
+  const s = sink();
+  assert.equal(cli.run(['status'], { home: env.home, ...s }), 0);
+  assert.match(s.buf.out, /Check: on, blocks/);
+});
+
+test('remove keeps a file that replaced the canary, and keeps the record when a delete fails', (t) => {
+  const env = setup(t);
+  assert.equal(create(env).code, 0);
+  const file = path.join(env.home, 'zn-canary', 'credentials.env');
+  fs.writeFileSync(file, 'my own notes\n');
+  const s = sink();
+  assert.equal(cli.run(['remove'], { home: env.home, ...s }), 0);
+  assert.equal(fs.readFileSync(file, 'utf8'), 'my own notes\n');
+  assert.match(s.buf.out, /no longer the canary file/);
+  assert.ok(!fs.existsSync(path.join(env.home, '.zn', 'canary.json')));
+  // A delete that fails keeps the record and says so (simulated: the file is a name the real unlink rejects).
+  const env2 = setup(t);
+  assert.equal(create(env2).code, 0);
+  const f2 = path.join(env2.home, 'zn-canary', 'credentials.env');
+  const realUnlink = fs.unlinkSync;
+  fs.unlinkSync = (p) => { if (p === f2) { const e = new Error('denied'); e.code = 'EPERM'; throw e; } return realUnlink(p); };
+  const s2 = sink();
+  let code;
+  try { code = cli.run(['remove'], { home: env2.home, ...s2 }); } finally { fs.unlinkSync = realUnlink; }
+  assert.equal(code, 1);
+  assert.match(s2.buf.err, /record was kept/);
+  assert.ok(fs.existsSync(f2));
+  assert.ok(fs.existsSync(path.join(env2.home, '.zn', 'canary.json')));
+});

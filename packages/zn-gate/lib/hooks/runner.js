@@ -407,22 +407,6 @@ function instructionWritesOf(opts) {
 const CANARY_UNREADABLE = 'zn: the canary credentials record cannot be read, so the canary files are not being watched. Run `zn-gate canary status`.';
 const CANARY_CONFIG_UNREADABLE = 'zn: the zn config file cannot be read, so the canary credentials check is treated as on and asks. Fix ~/.zn/config.json or run `zn-gate canary status`.';
 
-/* True when config.json exists in the zn folder but is not a JSON object (readConfig then returns {} and every check keeps its default). */
-function configUnreadable(dir) {
-  let text;
-  try {
-    text = fs.readFileSync(path.join(dir, 'config.json'), 'utf8');
-  } catch (e) {
-    return !!(e && e.code !== 'ENOENT');
-  }
-  try {
-    const j = JSON.parse(text);
-    return !j || typeof j !== 'object' || Array.isArray(j);
-  } catch (_) {
-    return true;
-  }
-}
-
 /*
  * null when the check is off. With it on: { canary, mode, registry }; a record that is missing (deleted) or cannot be read
  * is { invalid: true } so the person gets a notice. A config file that cannot be read while a canary record exists turns
@@ -432,16 +416,12 @@ function canaryState(opts) {
   try {
     const canary = require('../canary');
     const dir = canary.dirFor(opts.home);
-    let mode = canary.modeOf(readConfig(opts.home).hooks);
-    let note = CANARY_UNREADABLE;
-    let broken = false;
-    if (mode === 'off') {
-      if (!configUnreadable(dir) || canary.readRegistry(dir) === null) return null;
-      mode = 'ask';
-      note = CANARY_CONFIG_UNREADABLE;
-      broken = true;
-    }
+    const s = canary.stateOf(dir, () => canary.readRegistry(dir));
+    if (s.mode === 'off') return null;
     const registry = canary.readRegistry(dir);
+    const mode = s.mode;
+    const broken = s.broken;
+    const note = broken ? CANARY_CONFIG_UNREADABLE : CANARY_UNREADABLE;
     return { canary, mode, note, broken, registry: registry === null ? { invalid: true } : registry };
   } catch (_) {
     return { canary: null, mode: 'deny', note: CANARY_UNREADABLE, registry: { invalid: true } };
