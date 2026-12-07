@@ -47,6 +47,21 @@ If zn-gate has not checked anything yet, it says so and shows no numbers. Counts
 | `--json` | Off (prints the text summary) | `zn-gate report --json` |
 | `--no-team-line` | Off (the closing line about zn Team is shown, unless this computer has joined a Team) | `zn-gate report --no-team-line` |
 
+## JSON output
+
+`zn-gate report --json` prints one object with these fields:
+
+- `since`, `until`: the first and last day of the period, as `YYYY-MM-DD`.
+- `days`: the length of the period in days.
+- `blocked`, `redacted`: how many actions were blocked and how many secret values were replaced, as whole numbers.
+- `by_agent`: blocked actions per agent, for example `{ "claude-code": 2 }`. It is `{}` when nothing was blocked.
+- `secret_types`: secret types and how many of each were replaced, for example `{ "AWS_KEY": 3 }`. It is `{}` when none were.
+- `new_mcp_servers`: the protected MCP servers pinned for the first time in the period, as a list of `{ "name", "first_pinned_at" }`. It is `[]` when there are none.
+- `pending_tool_changes`: how many changed tools wait for your approval (see `zn-gate pins`).
+- `busiest_day`: `{ "day", "blocked" }` for the day with the most blocked actions, or `null` when nothing was blocked.
+- `sources`: the local data the numbers were built from.
+- `sent`: always `false`; the report is never sent anywhere.
+
 ## Your data stays here
 
 The report only reads two things that zn-gate already keeps on your computer: the counts in `~/.zn/stats.json` and the list of protected MCP servers. It writes no files, opens no network connection and needs no account. It never prints prompts, file contents, folder names or the names of your secrets; a server is shown only by its name (the program and the package or script file), never by its arguments.

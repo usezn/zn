@@ -275,6 +275,8 @@ With `--package`, exit `2` also means the package was not scanned: the registry 
 
 What `--package` does not cover: it reads the files inside the package itself, not the packages it depends on (unless they are bundled inside it); files of other types (binaries, `.wasm`, files without a scanned extension) are not read; and it does not run the package, so it cannot see what the code does when it runs. If you interrupt a scan with Ctrl+C, the temporary folder (`zn-scan-pkg-` and a random suffix, in your system temporary folder) is left behind and can be deleted.
 
+With `--format json`, the output is one JSON object with the same keys in both packages: `total_files` (files that were read), `total_skipped` and `total_skipped_dirs` (files and folders that were not read), `total_threats` (every finding, secrets included), `total_secrets` (the secrets alone), `incomplete` (`true` when a file or folder that should have been read was not), `threats`, `skipped`, `skipped_dirs`, and `warning`, which is there only when no file was read. Each entry of `threats` has `file`, `line`, `rule`, `reason`, `type` (`secret_leak` or `injection`), `content` (a short excerpt of the matching line, with each secret value replaced by a `[REDACTED_...]` marker) and, for secrets, `next_step`. Each entry of `skipped` has `file` and `reason`, and each entry of `skipped_dirs` has `dir` and `reason`. The lists are `[]` when nothing was found or skipped.
+
 A scan never reports a clean result for something it could not read. A folder it cannot open is listed under "Directories not scanned" (reason: cannot be read), in `skipped_dirs` for `--format json` and as a notice for `--format github`. If no file was read at all, the output says "No files were scanned" (a `warning` field in JSON) and the text report shows `NOTHING SCANNED` instead of `PASSED`. The exit code is `3` in that case, so a CI job cannot pass on a scan that looked at nothing; a path that does not exist exits `1`. The same exit code `3` applies when a file was skipped (2 MiB or larger, cannot be read, not a regular file, or a binary `.key` file) or a folder could not be opened, because the result does not cover everything that matched. Folders skipped by name (such as `node_modules`) do not count (with `--package` nothing is skipped by name). Links found inside the folder are not followed and are not listed. Pass `--allow-partial` to accept skipped files and folders (exit `0`, still listed; `--format json` has `"incomplete": true`). Python also has `--no-fail`, which always exits `0`. The Node (`npx zn-gate`) and Python (`pip install zn-gate`) versions give the same exit codes and the same JSON fields (`skipped_dirs`, `warning`) for these cases; the text report differs in its wording and in how it prints paths.
 
 ### `audit`
@@ -315,6 +317,8 @@ zn-gate analyze "<text>"
 ```
 
 Checks a piece of text for prompt injection and prints the answer as JSON. `--json` is accepted and changes nothing, because the answer is always JSON (the Python package takes the same flag). It is local; the optional cloud check is used only when it is on. Exit codes: `0` allowed, `1` no text given, `2` blocked.
+
+The JSON object has these fields: `verdict` (`allow` or `block`), `confidence` (a number from 0 to 1), `rule` (the rule that decided, or `none`), `reason` (a short text, or `null` when the text is allowed), `engine`, `rules_version` and `mode` (which check ran). The Python package adds `latency_ms`, and `latency_us` when the text is blocked. Read the fields you need by name: the cloud check can add more.
 
 ### `pins`
 
@@ -702,13 +706,22 @@ What zn-gate did on this machine: local counts for the last `--days` days (1 to 
 
 `stats` also prints a `Top rules` block: the five detector ids that matched most often, each with its count. It covers the last 7 days, or the last `--days` days when you pass `--days`. Only detector ids, the generic label `Built-in detector` and counts are shown, never values, paths or command text, and nothing new is stored. A line below the block names the most frequent id. The npm package adds `zn why`, which explains your last block. The Python package points to the [troubleshooting page](https://usezn.com/docs/zn-gate/troubleshooting/) instead, because `why` is only in the npm package. The block is left out when nothing matched in the window.
 
-With `--json`, the output is one JSON object with the same counts and these extra fields:
+With `--json`, the output is one JSON object. Both packages print these fields:
+
+- `days`: the window in days.
+- `since`: the first day (`YYYY-MM-DD`) in the window that has counts, or `null` when there are none.
+- `total`: the counts for the whole window, as `{ "checked", "blocked", "warned", "redacted" }`, all whole numbers.
+- `byKey`: the same four counts for each source, keyed `layer:agent` (for example `hook:claude-code`). It is `{}` when nothing was counted.
+- `detections`: the secret types that were found and how many of each, for example `{ "AWS_KEY": 3 }`. It is `{}` when none were found.
+- `events`: counts of local events that are not checks, keyed by the name of the event. It is `{}` when there are none.
+
+It also has these fields:
 
 - `top_rules`: the same five rules as a list of `{ "id", "name", "count" }`, highest count first, ties by id. It is `[]` when nothing matched. `name` is always the generic label `Built-in detector` for now; rule-specific names are not shown yet.
 - `top_rules_days`: the window of `top_rules` in days (`7` unless you passed `--days`).
-- `sharing`: `true` when sharing of pseudonymous daily counts is on.
-- `sent_days`: the days whose counts were really uploaded during this run. It is `[]` when sharing is off or nothing was pending.
-- `send_failed`: the number of days whose upload failed during this run. They are tried again the next time you run `stats`.
+- `sharing` (npm only): `true` when sharing of pseudonymous daily counts is on.
+- `sent_days` (npm only): the days whose counts were really uploaded during this run. It is `[]` when sharing is off or nothing was pending.
+- `send_failed` (npm only): the number of days whose upload failed during this run. They are tried again the next time you run `stats`.
 
 When sharing is on, `stats` sends each complete day (every day before today) that has not been sent yet. The text output prints `Shared pseudonymous counts for <day>.` only for the days in `sent_days`, and it prints `<n> day(s) could not be shared; they will be tried next time.` when `send_failed` is more than `0`.
 
@@ -803,6 +816,8 @@ zn-gate team status [--json] [--rules]
 
 Shows the organization, the policy version, what the last policy version removed or loosened, the state of the audit upload, whether the status report is on and the exact body and time of the last one sent, and a revocation that is still pending after `team leave`. With `--rules` it also prints the rules of the active signed policy in plain words (version, key id, expiry, each rule), read from the saved copy and checked again with the pinned key, with no network call. A copy that does not verify or has expired prints no rules. `--json` adds a `rules` object. See [zn Team](team.md#when-the-organization-lifts-a-restriction).
 
+The JSON output is one object with these fields: `joined` (boolean); `vault` (`locked`, `unlocked`, or `not checked` with `--rules`); `org`, `org_name`, `install_id` and `api_base` (text, or `null` when this machine has not joined); `revoked_at` (a time, or `null`); `policy` (`null`, or an object with `state`, `version`, `expires_at` and `change`, plus `subscription_inactive_at` when the server said the subscription is not active); `upload` (`pending`, the number of records waiting or `null` when it is not known, and `last_upload` and `last_status`, or `null`); `join_pending` (boolean, `true` until a valid policy has been applied); `last_sync`, `status_report` and `revocations_dropped` (objects or numbers, or `null` when there is nothing to show or while the vault is locked); `revocation_pending` (a list, `[]` when none); and `rules` with `--rules`. A machine that has not joined prints the same fields, with `joined` set to `false`.
+
 #### `team sync`
 
 ```bash
@@ -863,3 +878,7 @@ When a command prints JSON, the npm and the Python package print the same fields
 | npm | `stats --json` | `sharing`, `sent_days`, `send_failed` | Sharing pseudonymous counts is an npm-only feature (`stats share`), so only the npm output reports whether sharing is on and which days were sent. |
 
 `analyze --json` is accepted by both packages and changes nothing. Key order can differ between the two packages. `scan --format json` has the same keys in both.
+
+Python `test --json` prints `verdict`, `confidence`, `rule`, `reason`, `engine` and `rules_version` as `analyze` does (without `mode` and `latency_ms`), plus the fields in the table above.
+
+Commands with JSON output: `check` (also `doctor`), `stats`, `report`, `reach`, `analyze`, `scan --format json`, `audit --format json`, `team status` and `team managed-config`. The Python package has `test`, `analyze`, `scan`, `stats` and `reach --history`. Other commands print text only and refuse `--json` with exit `2`: for example `evidence --verify` (use `evidence --export --format jsonl` for records as JSON Lines), `check --hooks` (it cannot be combined with `--json`), `status` and `why`. Python `check` has no `--json`.

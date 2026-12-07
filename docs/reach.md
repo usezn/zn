@@ -370,7 +370,8 @@ holds.
   (`protected`, `project-only`, `not-set-up`, or another state from `check`),
   `problem` and `fix`.
 - `findings`: one entry per finding, sorted from high to low, with `section`,
-  `severity`, `title`, `detail`, `fix` and, when they apply, `file`, `line`,
+  `severity`, `title`, `detail`, `fix` and, when they apply, `kind` (the check
+  that produced it, for example `dotenv` or `credential-files`), `file`, `line`,
   `id` (an audit rule), `names` (secret names) and `files` (credential files
   by name).
 - `counts`: how many findings there are per severity.
