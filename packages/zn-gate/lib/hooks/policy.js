@@ -32,7 +32,7 @@ const { znCommand, cliName } = require('../zn-command');
 // command wrapping). Bump it when a rule changes; see CONTRIBUTING.md.
 const shellVars = require('../shell-vars');
 const { normalizeWin32Spelling } = require('../win-path');
-const POLICY_RULES_VERSION = '2026-12-04.13';
+const POLICY_RULES_VERSION = '2026-12-06.2';
 
 /* ------------------------------ paths ------------------------------ */
 
@@ -1667,6 +1667,8 @@ const DQ_ESCAPABLE = /["\\$`\n]/;
  *        ; & | newline ( ) or end of string)
  *   substitution: true if $( or ` appears inside the first command
  *   words[].text is the word with quotes removed (approximation of bash)
+ *   words[].dollars (only when there is one) lists the offsets in text of each
+ *        unquoted, unescaped $ (an expansion the shell splits into words)
  */
 function scanFirstCommand(cmd, posix = false) {
   const s = String(cmd);
@@ -1725,6 +1727,12 @@ function scanFirstCommand(cmd, posix = false) {
       return { end: i, words, substitution, operator: ch, unterminated: false };
     }
     if (ch === ' ' || ch === '\t') { endWord(); continue; }
+    if (ch === '$') {
+      const at = cur ? cur.text.length : 0;
+      pushChar(ch, i);
+      (cur.dollars || (cur.dollars = [])).push(at);
+      continue;
+    }
     pushChar(ch, i);
   }
   endWord();
@@ -4629,10 +4637,13 @@ function isGit(head) {
 const GIT_WRAPPERS = {
   sudo: 'ugphCDrtUTR', doas: 'uC', env: 'uCS', command: '', nohup: '', time: 'fo', builtin: '', exec: 'a', nice: 'n', timeout: 'sk',
   xargs: 'IinLPdEsa', setsid: '', ionice: 'cnpPu', stdbuf: 'ioe', busybox: '',
-  chrt: 'TPD', taskset: 'c', chroot: 'ug', runuser: 'ugGsTw', unbuffer: '', strace: 'eopsuEaOSbPIX', ltrace: 'eopsunal', nsenter: 'tSG', flock: 'wE',
+  chrt: 'TPD', taskset: 'c', chroot: 'ug', runuser: 'ugGsw', unbuffer: '', strace: 'eopsuEaOSbPIX', ltrace: 'eopsunal', nsenter: 'tSG', flock: 'wE',
+  unshare: 'RwSG', setpriv: '', prlimit: 'po', numactl: 'NmiCpw', 'systemd-run': 'pEHMuD', pkexec: '', watch: 'n', parallel: 'jnNSaILlCdP',
+  cpulimit: 'lpe', faketime: '', bwrap: '', firejail: '', gosu: '', 'su-exec': '', setarch: '', linux32: '', linux64: '', newgrp: '',
+  'xvfb-run': 'efnpsw', torify: 'aPup', torsocks: 'aPup',
 };
 // Wrappers that take positional arguments before the command: chrt <priority>, taskset <mask> (not with -c), chroot <newroot>, flock <lock>.
-const WRAPPER_POSITIONAL = { chrt: 1, taskset: 1, chroot: 1, flock: 1 };
+const WRAPPER_POSITIONAL = { chrt: 1, taskset: 1, chroot: 1, flock: 1, faketime: 1, gosu: 1, 'su-exec': 1, setarch: 1, newgrp: 1 };
 // Long options of each wrapper that take the next word as their value, from its own manual (--opt=value is one word either way).
 // Per wrapper: a name is read the way that tool reads it, and a long option not listed for the wrapper is a flag (so the chain is
 // unsure and the later words are read as commands too). sudo --shell and --login, nsenter --pid and --user are flags.
@@ -4648,8 +4659,24 @@ const WRAPPER_LONG_VALUE = {
   chrt: new Set(['--sched-runtime', '--sched-period', '--sched-deadline']),
   chroot: new Set(['--userspec', '--groups']),
   runuser: new Set(['--user', '--group', '--supp-group', '--shell', '--command', '--whitelist-environment', '--session-command']),
+  unshare: new Set(['--root', '--wd', '--setuid', '--setgid', '--propagation', '--map-user', '--map-group', '--map-users', '--map-groups', '--monotonic', '--boottime', '--setgroups']),
+  setpriv: new Set(['--reuid', '--regid', '--ruid', '--rgid', '--euid', '--egid', '--groups', '--inh-caps', '--ambient-caps', '--bounding-set', '--securebits', '--pdeathsig', '--selinux-label', '--apparmor-profile', '--landlock-access', '--landlock-rule']),
+  prlimit: new Set(['--pid', '--output']),
+  numactl: new Set(['--cpunodebind', '--cpubind', '--membind', '--interleave', '--preferred', '--physcpubind', '--preferred-many', '--weighted-interleave']),
+  'systemd-run': new Set(['--unit', '--description', '--slice', '--property', '--setenv', '--working-directory', '--uid', '--gid', '--nice', '--on-active', '--on-boot', '--on-startup', '--on-unit-active', '--on-unit-inactive', '--on-calendar', '--timer-property', '--service-type', '--host', '--machine', '--root']),
+  pkexec: new Set(['--user']),
+  watch: new Set(['--interval']),
+  parallel: new Set(['--jobs', '--max-args', '--delimiter', '--arg-file', '--sshlogin', '--colsep', '--results', '--joblog', '--delay', '--timeout', '--retries', '--halt', '--workdir', '--wd', '--tmpdir', '--header', '--sshloginfile', '--slf', '--rpl']),
+  cpulimit: new Set(['--limit', '--pid', '--exe']),
+  bwrap: new Set(['--tmpfs', '--proc', '--dev', '--dir', '--chdir', '--unsetenv', '--uid', '--gid', '--hostname', '--perms', '--size', '--seccomp', '--args', '--sync-fd', '--userns', '--userns2', '--pidns', '--cap-add', '--cap-drop', '--lock-file', '--exec-label', '--file-label', '--block-fd', '--info-fd', '--json-status-fd', '--mqueue', '--remount-ro', '--userns-block-fd', '--add-seccomp-fd', '--tmp-overlay', '--ro-overlay', '--overlay-src']),
+  'xvfb-run': new Set(['--error-file', '--server-num', '--auth-file', '--server-args', '--xauth-protocol', '--wait']),
   flock: new Set(['--timeout', '--wait', '--conflict-exit-code', '--command']),
   nsenter: new Set(['--target', '--setuid', '--setgid']),
+};
+// Long options that take more than one following word (bwrap --bind SRC DEST): the number of words each takes.
+const WRAPPER_LONG_MULTI = {
+  bwrap: { '--bind': 2, '--bind-try': 2, '--ro-bind': 2, '--ro-bind-try': 2, '--dev-bind': 2, '--dev-bind-try': 2, '--symlink': 2, '--file': 2,
+    '--bind-data': 2, '--ro-bind-data': 2, '--setenv': 2, '--chmod': 2, '--overlay': 3 },
 };
 const NO_LONG_VALUE = new Set();
 // A word taken as an option's value that names a program zn reads (rm, sh, find, curl ...) may really be the program, if the
@@ -4680,10 +4707,11 @@ function skipWrapper(words, k, name, info) {
     const t = textAt(k);
     if (t === '--') { k++; break; }
     if (t.startsWith('--') && t.length > 2) {
-      const valued = !t.includes('=') && (WRAPPER_LONG_VALUE[name] || NO_LONG_VALUE).has(t);
+      const multi = (WRAPPER_LONG_MULTI[name] || {})[t] || 0;
+      const valued = !t.includes('=') && (multi > 0 || (WRAPPER_LONG_VALUE[name] || NO_LONG_VALUE).has(t));
       if (!valued && !t.includes('=')) unsure = true;
       if (valued && k + 1 < words.length && skippedIsProgram(textAt(k + 1))) unsure = true;
-      k += valued ? 2 : 1;
+      k += valued ? 1 + (multi || 1) : 1;
       continue;
     }
     if (t.startsWith('-') && t.length > 1) {
@@ -4700,7 +4728,11 @@ function skipWrapper(words, k, name, info) {
   }
   // timeout's first operand is the duration, whatever its spelling (5, 1.5m, inf, 1e3, +5, 0x10): GNU reads it with strtod.
   if (name === 'timeout' && k < words.length) k++;
-  if (WRAPPER_POSITIONAL[name] && k < words.length && !(name === 'taskset' && sawC)) k += WRAPPER_POSITIONAL[name];
+  if (WRAPPER_POSITIONAL[name] && k < words.length && !(name === 'taskset' && sawC)) {
+    // A positional that is a program zn reads (setarch rm -rf DIR: no architecture given) may be the command itself.
+    if (skippedIsProgram(textAt(k))) unsure = true;
+    k += WRAPPER_POSITIONAL[name];
+  }
   if (info && (unsure || (k < words.length && VALUE_LIKE_RE.test(textAt(k))))) info.unsure = true;
   return k;
 }

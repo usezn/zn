@@ -322,11 +322,11 @@ function pluginSource(opts = {}) {
   // the PATH keeps only its absolute entries, and cmd.exe does not look in the
   // current directory first.
   const shell = project ? 'process.platform === "win32"' : 'false';
-  const env = project ? 'hookEnv(projectEnv())' : 'hookEnv(process.env)';
+  const env = project ? 'hookEnv(projectEnv(event.cwd))' : 'hookEnv(process.env)';
   const projectEnvSource = project ? `
 // The environment of \`zn\`: the PATH without its relative or empty entries, and
 // on Windows no search of the current directory by cmd.exe.
-function projectEnv() {
+function projectEnv(dir) {
   const win = process.platform === "win32";
   const env = {};
   let pathValue = "";
@@ -337,11 +337,34 @@ function projectEnv() {
   // A PATH entry, or the zn or node in it, can be a link into node_modules/.bin or into the project: the real paths count too.
   // An entry whose real folder cannot be read, or that is in a node_modules folder or in the project, is dropped; so is an
   // entry whose zn or node really is in a node_modules/.bin folder or in the project. The project is the folder OpenCode
-  // runs in, unless that is / or the home folder. (A global npm install links zn into <prefix>/node_modules/zn-gate: kept.)
-  const real = (p) => { try { return realpathSync(p).split("\\\\").join("/").toLowerCase(); } catch (_) { return null; } };
-  const here = real(process.cwd());
+  // runs in and the folder it was given, and the git work tree around each of them, unless that is / or the home folder.
+  // (A global npm install links zn into <prefix>/node_modules/zn-gate: kept.) Paths compare in lower case.
+  const slashes = (p) => p.split("\\\\").join("/");
+  const raw = (p) => { try { return slashes(realpathSync(p)); } catch (_) { return null; } };
+  const real = (p) => { const r = raw(p); return r === null ? null : r.toLowerCase(); };
   const home = real(homedir());
-  const inProject = (p) => !!here && here !== home && here.length > 3 && (p === here || p.startsWith(here + "/"));
+  const roots = [];
+  let unknown = false;
+  const addRoot = (start) => {
+    const r = raw(start);
+    if (r === null) return false;
+    let top = r;
+    for (let d = r, i = 0; i < 64; i++) {
+      if (existsSync(d + "/.git")) { top = d; break; }
+      const cut = d.lastIndexOf("/");
+      if (cut <= 0 || d.length <= 3) break;
+      d = d.slice(0, cut);
+    }
+    for (const x of [r, top]) {
+      const l = x.toLowerCase();
+      if (l !== home && l.length > 3 && !roots.includes(l)) roots.push(l);
+    }
+    return true;
+  };
+  // Where OpenCode runs cannot be read: nothing is trusted, and zn is then not found.
+  if (!addRoot(process.cwd())) unknown = true;
+  if (typeof dir === "string" && dir) addRoot(dir);
+  const inProject = (p) => roots.some((r) => p === r || p.startsWith(r + "/"));
   const names = win ? ["zn.cmd", "zn.exe", "zn", "node.exe", "node.cmd"] : ["zn", "node"];
   const sep = win ? ";" : ":";
   const keep = (d) => {
@@ -356,7 +379,7 @@ function projectEnv() {
     }
     return true;
   };
-  env.PATH = pathValue.split(win ? ";" : ":").filter(keep).join(win ? ";" : ":");
+  env.PATH = unknown ? "" : pathValue.split(win ? ";" : ":").filter(keep).join(win ? ";" : ":");
   if (win) env.NoDefaultCurrentDirectoryInExePath = "1";
   return env;
 }
@@ -410,7 +433,10 @@ function runHook(event) {
     const finish = (v) => { if (!done) { done = true; resolve(v); } };
     let child;
     try {
-      child = spawn(NODE, ${argv}, { stdio: ["pipe", "pipe", "ignore"], windowsHide: true, shell: ${shell}, env: ${env} });
+      const childEnv = ${env};${project ? `
+      // Nothing outside the project is left on the PATH: an empty PATH would make the system look in the current folder.
+      if (!childEnv.PATH) { finish({ action: "error", message: "zn was not found on the PATH" }); return; }` : ''}
+      child = spawn(NODE, ${argv}, { stdio: ["pipe", "pipe", "ignore"], windowsHide: true, shell: ${shell}, env: childEnv });
     } catch (err) {
       finish({ action: "error", message: String(err && err.message || err) });
       return;

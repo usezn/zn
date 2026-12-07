@@ -78,7 +78,7 @@ npx -y zn-gate pins
 First look at the tool: open it in your agent, or read the source of the server or its changelog. `pins` shows tool names, not their text. If you accept the change, run in your own terminal:
 
 ```bash
-SERVER='paste-the-server-name-here'
+SERVER='paste-the-server-key-here'
 npx -y zn-gate pins approve "$SERVER"
 ```
 

@@ -1,0 +1,297 @@
+{
+  "comment": "Commands behind wrappers that were missing from the unwrap tables, and command-string options of runuser, flock, script, sg, su and watch, read like sh -c. Read by test/destructive_wrapper_unwrap.test.js and the Python test_destructive_wrapper_unwrap.py. Only text is checked, nothing is run. Example paths only.",
+  "cases": [
+    {
+      "cmd": "runuser -T -u bob -- rm -rf /",
+      "rule": "rm_root_home"
+    },
+    {
+      "cmd": "runuser -c 'rm -rf /' bob",
+      "rule": "rm_root_home"
+    },
+    {
+      "cmd": "runuser -l bob -c 'rm -rf /'",
+      "rule": "rm_root_home"
+    },
+    {
+      "cmd": "runuser bob -c 'rm -rf /'",
+      "rule": "rm_root_home"
+    },
+    {
+      "cmd": "runuser --command='rm -rf /' bob",
+      "rule": "rm_root_home"
+    },
+    {
+      "cmd": "runuser --command 'rm -rf /' bob",
+      "rule": "rm_root_home"
+    },
+    {
+      "cmd": "runuser --session-command='rm -rf /' bob",
+      "rule": "rm_root_home"
+    },
+    {
+      "cmd": "runuser --session-command 'rm -rf /' bob",
+      "rule": "rm_root_home"
+    },
+    {
+      "cmd": "sudo runuser -c 'rm -rf /' bob",
+      "rule": "rm_root_home"
+    },
+    {
+      "cmd": "flock /var/lock/x -c 'rm -rf /'",
+      "rule": "rm_root_home"
+    },
+    {
+      "cmd": "flock -c 'rm -rf /' /var/lock/x",
+      "rule": "rm_root_home"
+    },
+    {
+      "cmd": "flock --command='rm -rf /' /var/lock/x",
+      "rule": "rm_root_home"
+    },
+    {
+      "cmd": "flock --command 'rm -rf /' /var/lock/x",
+      "rule": "rm_root_home"
+    },
+    {
+      "cmd": "flock -w 5 /var/lock/x -c 'rm -rf /'",
+      "rule": "rm_root_home"
+    },
+    {
+      "cmd": "script -c 'rm -rf /' /dev/null",
+      "rule": "rm_root_home"
+    },
+    {
+      "cmd": "script -qc 'rm -rf /' /dev/null",
+      "rule": "rm_root_home"
+    },
+    {
+      "cmd": "script --command='rm -rf /' out.log",
+      "rule": "rm_root_home"
+    },
+    {
+      "cmd": "sg staff -c 'rm -rf /'",
+      "rule": "rm_root_home"
+    },
+    {
+      "cmd": "sg staff 'rm -rf /'",
+      "rule": "rm_root_home"
+    },
+    {
+      "cmd": "su --command='rm -rf /' bob",
+      "rule": "rm_root_home"
+    },
+    {
+      "cmd": "su bob --command 'rm -rf /'",
+      "rule": "rm_root_home"
+    },
+    {
+      "cmd": "unshare -r rm -rf /",
+      "rule": "rm_root_home"
+    },
+    {
+      "cmd": "unshare --map-root-user rm -rf /",
+      "rule": "rm_root_home"
+    },
+    {
+      "cmd": "unshare -R /srv/example rm -rf /",
+      "rule": "rm_root_home"
+    },
+    {
+      "cmd": "setpriv --reuid 1000 rm -rf /",
+      "rule": "rm_root_home"
+    },
+    {
+      "cmd": "prlimit --nofile=10 rm -rf /",
+      "rule": "rm_root_home"
+    },
+    {
+      "cmd": "numactl --membind 0 rm -rf /",
+      "rule": "rm_root_home"
+    },
+    {
+      "cmd": "systemd-run --wait rm -rf /",
+      "rule": "rm_root_home"
+    },
+    {
+      "cmd": "systemd-run -p MemoryMax=1G rm -rf /",
+      "rule": "rm_root_home"
+    },
+    {
+      "cmd": "pkexec rm -rf /",
+      "rule": "rm_root_home"
+    },
+    {
+      "cmd": "pkexec --user bob rm -rf /",
+      "rule": "rm_root_home"
+    },
+    {
+      "cmd": "watch -n 5 rm -rf /",
+      "rule": "rm_root_home"
+    },
+    {
+      "cmd": "watch 'rm -rf /'",
+      "rule": "rm_root_home"
+    },
+    {
+      "cmd": "parallel 'rm -rf /' ::: x",
+      "rule": "rm_root_home"
+    },
+    {
+      "cmd": "parallel -j 2 rm -rf / ::: x",
+      "rule": "rm_root_home"
+    },
+    {
+      "cmd": "cpulimit -l 50 -- rm -rf /",
+      "rule": "rm_root_home"
+    },
+    {
+      "cmd": "faketime '2020-01-01' rm -rf /",
+      "rule": "rm_root_home"
+    },
+    {
+      "cmd": "bwrap --bind / / rm -rf /",
+      "rule": "rm_root_home"
+    },
+    {
+      "cmd": "bwrap --ro-bind /usr /usr --setenv A B rm -rf /",
+      "rule": "rm_root_home"
+    },
+    {
+      "cmd": "firejail rm -rf /",
+      "rule": "rm_root_home"
+    },
+    {
+      "cmd": "gosu app rm -rf /",
+      "rule": "rm_root_home"
+    },
+    {
+      "cmd": "su-exec app rm -rf /",
+      "rule": "rm_root_home"
+    },
+    {
+      "cmd": "setarch x86_64 rm -rf /",
+      "rule": "rm_root_home"
+    },
+    {
+      "cmd": "setarch -R rm -rf /",
+      "rule": "rm_root_home"
+    },
+    {
+      "cmd": "linux64 rm -rf /",
+      "rule": "rm_root_home"
+    },
+    {
+      "cmd": "xvfb-run -a rm -rf /",
+      "rule": "rm_root_home"
+    },
+    {
+      "cmd": "torify rm -rf /",
+      "rule": "rm_root_home"
+    },
+    {
+      "cmd": "unknownwrap rm -rf /",
+      "rule": "rm_root_home"
+    },
+    {
+      "cmd": "unknownwrap --opt rm -rf /",
+      "rule": "rm_root_home"
+    },
+    {
+      "cmd": "watch -n 5 ls",
+      "rule": "allow"
+    },
+    {
+      "cmd": "runuser -u app -- ls",
+      "rule": "allow"
+    },
+    {
+      "cmd": "runuser -T -u app -- ls",
+      "rule": "allow"
+    },
+    {
+      "cmd": "runuser -c 'ls' app",
+      "rule": "allow"
+    },
+    {
+      "cmd": "flock /var/lock/x echo ok",
+      "rule": "allow"
+    },
+    {
+      "cmd": "flock -w 5 /var/lock/x ls",
+      "rule": "allow"
+    },
+    {
+      "cmd": "flock -c 'ls' /var/lock/x",
+      "rule": "allow"
+    },
+    {
+      "cmd": "script -c 'ls' /dev/null",
+      "rule": "allow"
+    },
+    {
+      "cmd": "sg staff 'ls'",
+      "rule": "allow"
+    },
+    {
+      "cmd": "su --command='ls' bob",
+      "rule": "allow"
+    },
+    {
+      "cmd": "unshare -r ls",
+      "rule": "allow"
+    },
+    {
+      "cmd": "setpriv --reuid 1000 ls",
+      "rule": "allow"
+    },
+    {
+      "cmd": "numactl --membind 0 ls",
+      "rule": "allow"
+    },
+    {
+      "cmd": "systemd-run -p MemoryMax=1G ls",
+      "rule": "allow"
+    },
+    {
+      "cmd": "parallel echo ::: a b",
+      "rule": "allow"
+    },
+    {
+      "cmd": "bwrap --bind /usr /usr ls",
+      "rule": "allow"
+    },
+    {
+      "cmd": "gosu app ls",
+      "rule": "allow"
+    },
+    {
+      "cmd": "setarch x86_64 ls",
+      "rule": "allow"
+    },
+    {
+      "cmd": "xvfb-run -a ls",
+      "rule": "allow"
+    },
+    {
+      "cmd": "cpulimit -l 50 -- ls",
+      "rule": "allow"
+    },
+    {
+      "cmd": "faketime '2020-01-01' ls",
+      "rule": "allow"
+    },
+    {
+      "cmd": "echo rm -rf /",
+      "rule": "allow"
+    },
+    {
+      "cmd": "grep rm file.txt",
+      "rule": "allow"
+    },
+    {
+      "cmd": "unknownwrap ls /tmp/example",
+      "rule": "allow"
+    }
+  ]
+}
