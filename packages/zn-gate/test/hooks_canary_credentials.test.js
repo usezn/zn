@@ -478,3 +478,29 @@ test('a record with a huge file tail is unusable and a scan with a long needle t
   assert.equal(hit, null);
   assert.ok(Date.now() - t0 < 20000, 'finished in bounded time');
 });
+
+test('a call is scanned once against the limit: just under 32 MiB is clean, over it is a hit', async (t) => {
+  const env = setup(t, { canaryCredentials: true });
+  create(env);
+  const under = await pre(env, 'Bash', { command: 'a'.repeat(20 * 1024 * 1024) });
+  assert.doesNotMatch(under.reason, /canary/i);
+  const near = await pre(env, 'Bash', { command: 'a'.repeat(32 * 1024 * 1024 - 1024) });
+  assert.doesNotMatch(near.reason, /canary/i);
+  const over = await pre(env, 'Bash', { command: 'a'.repeat(32 * 1024 * 1024 + 1) });
+  assert.equal(over.decision, 'deny');
+  assert.match(over.reason, /too large/);
+});
+
+test('an output nested too deeply to scan counts as a hit: withheld in block mode, a notice in ask mode', async (t) => {
+  let deep = 'x';
+  for (let i = 0; i < 300; i++) deep = { a: deep };
+  const block = setup(t, { canaryCredentials: true });
+  create(block);
+  const b = await post(block, 'mcp__srv__tool', { q: 1 }, deep);
+  assert.equal(b.decision.decision, 'deny');
+  assert.match(b.decision.message, /nested too deeply/);
+  const ask = setup(t, { canaryCredentials: 'ask' });
+  create(ask);
+  const a = await post(ask, 'mcp__srv__tool', { q: 1 }, deep);
+  assert.match(String(a.decision.userMessage || ''), /nested too deeply/);
+});

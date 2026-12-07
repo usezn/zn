@@ -434,9 +434,23 @@ function canaryPre(ev, opts) {
   const st = canaryState(opts);
   if (!st || !st.registry) return null;
   if (st.registry.invalid) return { note: st.note };
-  let text = '';
-  try { text = JSON.stringify([ev.input, ev.raw && typeof ev.raw === 'object' ? (ev.raw.tool_input || ev.raw.args || ev.raw.arguments) : null]); } catch (_) { text = ''; }
-  const hit = st.canary.find(text, st.registry);
+  // Each form of the call (the parsed input and the raw tool input, when it differs) is scanned on its own, so the size
+  // limit applies to one form of the call and a clean call is never counted twice.
+  const texts = [];
+  try {
+    const inputText = JSON.stringify(ev.input === undefined ? null : ev.input);
+    texts.push(inputText);
+    const raw = ev.raw && typeof ev.raw === 'object' ? (ev.raw.tool_input || ev.raw.args || ev.raw.arguments) : null;
+    if (raw) {
+      const rawText = JSON.stringify(raw);
+      if (rawText !== inputText) texts.push(rawText);
+    }
+  } catch (_) { /* nothing to scan */ }
+  let hit = null;
+  for (const text of texts) {
+    hit = st.canary.find(text, st.registry);
+    if (hit) break;
+  }
   if (!hit) return st.broken ? { note: st.note } : null;
   return { decision: { decision: st.mode === 'ask' ? 'ask' : 'deny', message: st.canary.messageFor(hit, 'this call'), kinds: ['canary-credentials'], stats: { detections: { CANARY_CREDENTIALS: 1 } } } };
 }
@@ -451,8 +465,10 @@ async function canaryOutput(ev, opts) {
     const st = canaryState(opts);
     if (!st || !st.canary || !st.registry || st.registry.invalid) return null;
     const strings = [];
-    await mapStrings(capNesting(ev.output).value, async (x) => { strings.push(x); return x; });
-    const hit = st.canary.find(strings.join('\n'), st.registry);
+    const capped = capNesting(ev.output);
+    await mapStrings(capped.value, async (x) => { strings.push(x); return x; });
+    // Output nested too deep was cut before the scan, so it cannot be checked: it counts as a hit, like an oversize text.
+    const hit = capped.cut > 0 ? { kind: 'deep' } : st.canary.find(strings.join('\n'), st.registry);
     if (!hit || hit.kind === 'file') return null; // a file name in an output is not a hit; a value, or a text too large to check, is
     const message = st.canary.messageFor(hit, 'this tool output');
     if (st.mode === 'ask') return { note: message };

@@ -146,7 +146,11 @@ const ACT = {
 /** The message for a hit: `where` is what was checked ("this call", "this tool output"). */
 function messageFor(hit, where) {
   if (hit.kind === 'oversize') {
-    return 'zn: HIGH ALERT: ' + where + ' is too large for zn to check for the canary credentials (over ' + (SCAN_CAP / 1048576) + ' MiB), so it is treated as a hit. ' +
+    return 'zn: HIGH ALERT: ' + where + ' is too large for zn to check for the canary credentials (more than ' + (SCAN_CAP / 1048576) + ' MiB of text once read as JSON), so it is treated as a hit. ' +
+      'Check what asked for it before going on.';
+  }
+  if (hit.kind === 'deep') {
+    return 'zn: HIGH ALERT: ' + where + ' is nested too deeply for zn to check for the canary credentials, so it is treated as a hit. ' +
       'Check what asked for it before going on.';
   }
   return 'zn: HIGH ALERT: ' + where + ' ' + ACT[hit.kind] + '. These are fake credentials that nothing in a normal task needs, so ' +
