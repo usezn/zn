@@ -11,8 +11,13 @@
  * Anything else (another tool, an unknown program, a pipe, a redirect, a substitution, a quote that could expand, an
  * absolute or parent path, a hidden or secret-looking name, an option that is not on the program's list, a recursive
  * search, a call that would read standard input or follow a growing file, a path that leads out of the project through
- * a symlink, a PATH that could run a program from the project, an extra field in the call, an error) gets no answer,
- * so Claude Code asks as it always does. This module never denies and never rewrites a call.
+ * a symlink, a file operand that is not a regular file, a bare program name, an extra field in the call, an error) gets
+ * no answer, so Claude Code asks as it always does.
+ *
+ * The program must be written as /bin/<name> or /usr/bin/<name>, and that file must exist outside the project folder. The hook
+ * cannot know the PATH of the shell Claude Code runs the command in (shell snapshot, profile, settings env, session start
+ * scripts), nor its functions and aliases, so a bare `ls` could run a program the project controls. A full path bypasses all
+ * of that, and the allow never depends on a PATH the hook cannot see. This module never denies and never rewrites a call.
  *
  * The list is narrower than the read-only programs the rules know: a program is here only if every option it is
  * allowed to have neither writes a file, nor starts another program, nor reads a file the person did not name, nor
@@ -33,7 +38,8 @@ const SPECS = {
   head: { short: 'qvz', num: 'nc', long: ['quiet', 'silent', 'verbose'], longNum: ['lines', 'bytes'], min: 1, digits: true },
   tail: { short: 'qvz', num: 'nc', long: ['quiet', 'silent', 'verbose'], longNum: ['lines', 'bytes'], min: 1, digits: true },
   wc: { short: 'clmwL', num: '', long: ['lines', 'words', 'bytes', 'chars', 'max-line-length'], longNum: [], min: 1 },
-  stat: { short: 'Lft', num: '', long: ['dereference', 'file-system', 'terse'], longNum: [], min: 1 },
+  // No -f, -t, -c, --format or --printf: their arity differs between GNU and BSD stat, so the next word could be a file or a value.
+  stat: { short: 'L', num: '', long: ['dereference'], longNum: [], min: 1 },
   diff: { short: 'qsuiEbwBacyN', num: 'UC', long: ['brief', 'report-identical-files', 'ignore-case', 'ignore-all-space', 'ignore-space-change', 'ignore-blank-lines', 'text', 'side-by-side', 'new-file'], longNum: ['unified', 'context'], min: 2 },
   grep: null, egrep: null, fgrep: null,
   echo: { short: 'neE', num: '', long: [], longNum: [], min: 0, noPaths: true },
@@ -141,16 +147,36 @@ function inside(root, p) {
   return p === root || p.startsWith(root.endsWith(path.sep) ? root : root + path.sep);
 }
 
+/** The program name of /bin/<name> or /usr/bin/<name> for a listed program, else null. A bare or quoted name is null. */
+function systemProgram(word) {
+  const m = /^\/(?:usr\/)?bin\/([a-z]+)$/.exec(word);
+  return m && PROGRAMS.has(m[1]) ? m[1] : null;
+}
+
+/** True when the program file exists, is a regular file after symlinks, and is not inside the project folder. */
+function trustedBinary(word, cwd) {
+  const real = realOrNull(word);
+  if (!real) return false;
+  try { if (!fs.statSync(real).isFile()) return false; } catch (_) { return false; }
+  if (typeof cwd === 'string' && cwd) {
+    const roots = [path.resolve(cwd)];
+    const realRoot = realOrNull(cwd);
+    if (realRoot) roots.push(realRoot);
+    if (roots.some((r) => inside(r, real) || inside(r, word))) return false;
+  }
+  return true;
+}
+
 /**
- * True when the command is one plain call of a read-only program. With cwd, every file name is also followed through symlinks:
- * the real file must stay inside the project folder and must not be hidden or secret-looking itself.
+ * True when the command is one plain call of a read-only program by its full system path. With cwd, every file name is also
+ * followed through symlinks: the real file must stay inside the project folder, must not be hidden or secret-looking itself,
+ * and must be a regular file.
  */
 function isReadOnlyCommand(command, cwd) {
   const words = wordsOf(command);
   if (!words || !words.length) return false;
-  // The program is a bare name: not quoted, not a path.
-  if (!/^[a-z]+$/.test(words[0]) || !PROGRAMS.has(words[0])) return false;
-  const program = words[0];
+  const program = systemProgram(words[0]);
+  if (!program || !trustedBinary(words[0], cwd)) return false;
   const spec = SPECS[program];
   const operands = operandsOf(program, words.slice(1));
   if (!operands || operands.length < spec.min) return false;
@@ -175,31 +201,10 @@ function isReadOnlyCommand(command, cwd) {
 }
 
 /**
- * True when a bare program name could run something the project controls: a PATH entry that is empty, relative, or inside the
- * project folder (by its name or after symlinks). The check cannot know the person's shell functions or aliases; those are the
- * person's own, and a project cannot define them for a hook that runs outside the project's shell.
- */
-function pathIsRisky(cwd, env) {
-  const value = env && typeof env.PATH === 'string' ? env.PATH : (env && typeof env.Path === 'string' ? env.Path : '');
-  if (!value || typeof cwd !== 'string' || !cwd) return true;
-  const roots = [path.resolve(cwd)];
-  const realRoot = realOrNull(cwd);
-  if (realRoot) roots.push(realRoot);
-  for (const entry of value.split(path.delimiter)) {
-    if (!entry || !path.isAbsolute(entry)) return true;
-    const candidates = [path.resolve(entry)];
-    const real = realOrNull(entry);
-    if (real) candidates.push(real);
-    if (candidates.some((c) => roots.some((r) => inside(r, c)))) return true;
-  }
-  return false;
-}
-
-/**
  * Whether the event (a normalized Claude Code Bash call, already passed by the zn rules) may be allowed without a prompt.
- * env is the environment the shell will inherit (default: this process). Never throws: a problem is a "no".
+ * Never throws: a problem is a "no".
  */
-function isSafeCall(ev, env = process.env) {
+function isSafeCall(ev) {
   try {
     if (!ev || ev.tool !== 'bash' || ev.toolName !== 'Bash' || !ev.input) return false;
     const ti = ev.raw && ev.raw.tool_input;
@@ -207,11 +212,21 @@ function isSafeCall(ev, env = process.env) {
     if (Object.keys(ti).some((k) => !BASH_FIELDS.has(k))) return false;
     if (ev.raw.tool_input.run_in_background === true) return false;
     if (typeof ev.cwd !== 'string' || !ev.cwd) return false;
-    if (!isReadOnlyCommand(ti.command, ev.cwd)) return false;
-    return !pathIsRisky(ev.cwd, env);
+    return isReadOnlyCommand(ti.command, ev.cwd);
   } catch (_) {
     return false;
   }
+}
+
+/**
+ * The zn folder of the account: where the config that turns auto-allow on is read from and where the counter goes. With home
+ * (tests and callers that name it) it is <home>/.zn; otherwise the account's own .zn (never the folder ZN_HOME or HOME names,
+ * which a project can set), or stats.znHome() when the system reports no account home.
+ */
+function znFolder(home) {
+  if (home) return path.join(home, '.zn');
+  const stats = require('../stats');
+  return stats.userHome() || stats.znHome();
 }
 
 /** Whether the account turned auto-allow on. Only the literal true counts. */
@@ -227,7 +242,7 @@ function enabledIn(hooksConfig) {
 function countAllowed(sessionId, znDir, now = Date.now()) {
   try {
     if (String(process.env.ZN_STATS || '').toLowerCase() === 'off') return false;
-    const dir = znDir || require('../stats').znHome();
+    const dir = znDir || znFolder();
     const file = path.join(dir, 'auto-allow.json');
     let data = { sessions: {} };
     try {
@@ -250,4 +265,4 @@ function countAllowed(sessionId, znDir, now = Date.now()) {
   }
 }
 
-module.exports = { PROGRAMS, isReadOnlyCommand, isSafeCall, pathIsRisky, enabledIn, countAllowed, wordsOf };
+module.exports = { PROGRAMS, isReadOnlyCommand, isSafeCall, znFolder, enabledIn, countAllowed, wordsOf };

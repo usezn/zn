@@ -45,7 +45,12 @@ function setup(t, config) {
 function permission(tool_name, tool_input, cwd, session = 'sess-1') {
   return { session_id: session, cwd, permission_mode: 'default', hook_event_name: 'PermissionRequest', tool_name, tool_input };
 }
-const bash = (command, cwd, session) => permission('Bash', { command, description: 'x' }, cwd, session);
+// The program is allowed only by its full system path (see the module header). The tests write the bare name and this puts the path
+// in front; bashRaw sends the command as written.
+const BIN = fs.existsSync('/usr/bin/ls') ? '/usr/bin/' : '/bin/';
+const absolute = (command) => command.replace(/^(ls|pwd|cat|head|tail|wc|stat|diff|grep|egrep|fgrep|echo)(?=[ \t]|$)/, BIN + '$1');
+const bashRaw = (command, cwd, session) => permission('Bash', { command, description: 'x' }, cwd, session);
+const bash = (command, cwd, session) => bashRaw(absolute(command), cwd, session);
 
 async function answer(raw, home, extra = {}) {
   const res = await runner.handle(adapter, raw, { engine: fakeEngine, vault: createFakeVault(), failMode: 'open', home, ...extra });
@@ -82,7 +87,7 @@ const REFUSED = [
   'cat a\nls', 'cat *.js', 'cat a?.js', 'cat [a].js', 'cat {a,b}', 'cat ~/x', 'cat /etc/hosts', 'cat ../x', 'cat a/../../x', 'ls -R /', 'cat a\\ b',
   'FOO=1 ls', 'env ls', 'sudo ls', 'xargs ls', 'find . -delete', 'sed -i s/a/b/ f', 'tee f', 'rg --pre x y', 'file -C', 'git status', 'git log', 'node -e 1',
   'rm -rf x', 'curl https://example.com', 'python3 -c 1', 'less a', 'sort -o a a', 'cat .env', 'cat .env.example', 'cat .ssh/id_rsa', 'ls .git', 'grep -r x .github',
-  'cat secrets.txt', 'cat my.pem', 'cat aws_credentials', 'cat token.txt', "echo 'it''s'$x", 'echo "a\\"b"', "echo 'a\\'", 'echo "!!"', '', ' ', '/bin/ls', './ls', "'ls'", 'LS',
+  'cat secrets.txt', 'cat my.pem', 'cat aws_credentials', 'cat token.txt', "echo 'it''s'$x", 'echo "a\\"b"', "echo 'a\\'", 'echo "!!"', '', ' ', '/usr/local/bin/ls', '/tmp/ls', '/bin/ls/x', '/bin/../bin/ls', '/bin/nosuchprogram', './ls', 'bin/ls', "'ls'", 'LS',
   'ls #c', 'ls\x00',
   // an option with a path glued to it, or an option that takes a file
   'grep -f/etc/passwd x', 'grep -f/etc/passwd x src/a.js', 'grep --file=/var/lib/x pat src/a.js', 'grep --file=notes.txt pat src/a.js', 'grep -f notes.txt pat src/a.js', 'grep -e x src/a.js',
@@ -93,7 +98,9 @@ const REFUSED = [
   'egrep -r x src', 'fgrep -R x src', 'ls -R', 'ls -R docs', 'ls --recursive', 'diff -r a b', 'diff --recursive a b', 'rg x', 'find .', 'tree', 'du -a',
   // follow a growing file, or read standard input
   'tail -f log.txt', 'tail -F log.txt', 'tail --follow log.txt', 'tail --follow=name log.txt', 'tail -fn5 log.txt', 'tail -n 5', 'tail', 'head', 'cat', 'cat -n', 'grep x', 'grep -n x', 'grep -A 3 x', 'egrep x', 'wc -l', 'wc',
-  'diff a.txt', 'diff - a.txt', 'cat -', 'grep x -', 'stat', 'cat ' + 'a'.repeat(2100), 'ls ' + Array(45).fill('a').join(' '),
+  'diff a.txt', 'diff - a.txt', 'cat -', 'grep x -', 'stat',
+  // stat options whose arity differs between GNU and BSD
+  'stat -f a.txt', 'stat -t a.txt', 'stat -c %n a.txt', 'stat --format=%n a.txt', 'stat --printf=%n a.txt', 'stat -f %N a.txt', 'stat --terse a.txt', 'stat --file-system a.txt', 'cat ' + 'a'.repeat(2100), 'ls ' + Array(45).fill('a').join(' '),
 ];
 
 for (const command of REFUSED) {
@@ -325,39 +332,50 @@ test('a symlink that leads out of the project, or to a secret, gets no auto-allo
   assert.deepEqual(await answer(bash('cat fine.txt', s.cwd), s.home), ALLOW);
 });
 
-test('PATH: an allowlisted name that a project folder in PATH could shadow gets no auto-allow (nothing is run)', (t) => {
+test('a bare program name gets no auto-allow, whatever the hook can see of PATH', async (t) => {
   const s = setup(t, ON);
-  fs.mkdirSync(path.join(s.cwd, 'bin'));
-  fs.mkdirSync(path.join(s.cwd, 'tools', 'bin'), { recursive: true });
-  fs.writeFileSync(path.join(s.cwd, 'bin', 'ls'), 'not executed\n'); // never executed: only its folder is looked at
-  const ev = adapter.normalize(bash('ls', s.cwd));
-  const sys = '/usr/bin' + path.delimiter + '/bin';
-  assert.equal(autoAllow.isSafeCall(ev, { PATH: sys }), true);
-  const risky = [
-    path.join(s.cwd, 'bin') + path.delimiter + sys, sys + path.delimiter + path.join(s.cwd, 'bin'), s.cwd + path.delimiter + sys,
-    path.join(s.cwd, 'tools', 'bin') + path.delimiter + sys, path.join(s.cwd, 'tools', '..', 'bin') + path.delimiter + sys,
-    '.' + path.delimiter + sys, 'bin' + path.delimiter + sys, path.delimiter + sys, sys + path.delimiter, sys + path.delimiter + path.delimiter + sys, '', undefined,
-  ];
-  for (const PATH of risky) assert.equal(autoAllow.isSafeCall(ev, { PATH }), false, String(PATH));
-  assert.equal(autoAllow.isSafeCall(ev, {}), false);
-  assert.equal(autoAllow.isSafeCall(ev, null), false);
-});
-
-test('PATH: a folder in PATH that is a symlink into the project gets no auto-allow', (t) => {
-  const s = setup(t, ON);
-  fs.mkdirSync(path.join(s.cwd, 'bin'));
-  const link = path.join(s.home, 'linkbin');
-  try { fs.symlinkSync(path.join(s.cwd, 'bin'), link); } catch (e) { t.skip('symlinks are not available: ' + e.code); return; }
-  const ev = adapter.normalize(bash('ls', s.cwd));
-  assert.equal(autoAllow.isSafeCall(ev, { PATH: link + path.delimiter + '/usr/bin' }), false);
-});
-
-test('PATH: through the hook, a project folder in the environment PATH means no answer', async (t) => {
-  const s = setup(t, ON);
-  fs.mkdirSync(path.join(s.cwd, 'bin'));
-  assert.equal(await answer(bash('ls', s.cwd), s.home, { env: { PATH: path.join(s.cwd, 'bin') + path.delimiter + '/usr/bin' } }), null);
+  for (const command of ['ls', 'ls -la', 'pwd', 'cat README.md', 'grep -n x a.js', 'echo hello', 'diff a b', 'stat a', 'head a', 'tail a', 'wc a', 'egrep x a', 'fgrep x a']) {
+    assert.equal(await answer(bashRaw(command, s.cwd), s.home), null, command);
+  }
   assert.equal(counted(s.counter), 0);
-  assert.deepEqual(await answer(bash('ls', s.cwd), s.home, { env: { PATH: '/usr/bin' + path.delimiter + '/bin' } }), ALLOW);
+});
+
+test('a full system path is allowed, with any PATH, and a program in the project cannot take its place (nothing is run)', async (t) => {
+  const s = setup(t, ON);
+  fs.mkdirSync(path.join(s.cwd, 'bin'));
+  fs.writeFileSync(path.join(s.cwd, 'bin', 'ls'), 'not executed\n'); // never executed
+  const prev = process.env.PATH;
+  t.after(() => { process.env.PATH = prev; });
+  for (const PATH of [prev, path.join(s.cwd, 'bin') + path.delimiter + prev, '.' + path.delimiter + prev, '']) {
+    process.env.PATH = PATH;
+    assert.deepEqual(await answer(bashRaw(BIN + 'ls', s.cwd), s.home), ALLOW, 'PATH=' + PATH);
+  }
+  for (const command of [path.join(s.cwd, 'bin', 'ls'), './bin/ls', 'bin/ls', path.join(s.cwd, 'bin', 'ls') + ' -la']) {
+    assert.equal(await answer(bashRaw(command, s.cwd), s.home), null, command);
+  }
+  // A project folder that is itself /usr/bin or /bin has no say: the program must stay outside the project.
+  const ev = adapter.normalize(bashRaw(BIN + 'ls', BIN.slice(0, -1)));
+  assert.equal(autoAllow.isSafeCall(ev), false);
+});
+
+test('counter: the same account folder as the config, not the one ZN_HOME names', async (t) => {
+  const s = setup(t, ON);
+  const account = path.join(s.home, 'account');
+  const other = path.join(s.home, 'other');
+  fs.mkdirSync(path.join(account, '.zn'), { recursive: true });
+  fs.mkdirSync(other, { recursive: true });
+  fs.writeFileSync(path.join(account, '.zn', 'config.json'), JSON.stringify(ON));
+  const stats = require('../lib/stats');
+  stats._useRealHome(() => account);
+  t.after(() => stats._useRealHome(null));
+  process.env.ZN_HOME = other;
+  // No home option: the config and the counter both come from the account folder.
+  const res = await runner.handle(adapter, bash('ls', s.cwd), { engine: fakeEngine, vault: createFakeVault(), failMode: 'open' });
+  assert.deepEqual(res.output, ALLOW);
+  assert.equal(counted(path.join(account, '.zn', 'auto-allow.json')), 1);
+  assert.equal(fs.existsSync(path.join(other, 'auto-allow.json')), false);
+  assert.equal(autoAllow.znFolder(), path.join(account, '.zn'));
+  assert.equal(autoAllow.znFolder('/h'), path.join('/h', '.zn'));
 });
 
 // --- install registers the hook only when the account turned it on ---

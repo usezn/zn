@@ -2574,13 +2574,13 @@ async function decidePermission(ev, d, agentId, opts) {
   const autoAllow = require('./auto-allow');
   const none = { decision: 'allow' };
   if (!autoAllow.enabledIn(readConfig(opts.home).hooks)) return none;
-  if (!autoAllow.isSafeCall(ev, opts.env || process.env)) return none;
+  if (!autoAllow.isSafeCall(ev)) return none;
   const pre = unreadablePre(ev, agentId) || await decidePre(ev, d, agentId, opts);
   if (!pre || pre.decision !== 'allow') return none;
   const stats = pre.stats;
   const clean = Object.keys(pre).every((k) => k === 'decision' || (k === 'stats' && stats && !stats.redacted && !Object.keys(stats.detections || {}).length));
   if (!clean) return none;
-  autoAllow.countAllowed(ev.sessionId, opts.home ? path.join(opts.home, '.zn') : undefined);
+  autoAllow.countAllowed(ev.sessionId, autoAllow.znFolder(opts.home));
   return { decision: 'allow', autoAllow: true };
 }
 
