@@ -8,6 +8,8 @@
 //! - API keys, secrets, passwords, tokens → `[SECRET_REDACTED]`
 //! - AWS access key ids (`AKIA`, `ASIA`, `ABIA` or `ACCA` + 16 capitals/digits) → `[SECRET_REDACTED]`
 //! - GitHub tokens (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, `github_pat_`) and Stripe secret keys (`sk_`/`rk_` + `live`/`test`/`prod`) → `[SECRET_REDACTED]`
+//! - Provider keys cut in two by a line break, an escaped line break, a quote join, a tab, a
+//!   Unicode space or a zero-width character (see `split_keys`) → `[SECRET_REDACTED]`
 //! - Credit card numbers (known network prefix and length, Luhn checksum) → `[CARD_REDACTED]`
 //! - Social Security Numbers (US, valid area/group/serial) → `[SSN_REDACTED]`
 //! - Phone numbers (E.164 `+<digits>`, or formatted NANP numbers) → `[PHONE_REDACTED]`
@@ -21,6 +23,8 @@
 
 use regex::Regex;
 use std::sync::OnceLock;
+
+mod split_keys;
 
 /// Writer for the gateway's own log lines: redacts each line with
 /// `Scrubber::redact_for_log` and writes it to stderr.
@@ -167,12 +171,13 @@ fn api_re() -> &'static Regex {
         // quote and has no closing quote of its own is inside a JSON string that ends right
         // after it: it is redacted up to there and what follows is kept (groups 15-16 and
         // 17-18). Without a closing quote an unescaped value is not redacted, so a JSON string
-        // is never left half closed. An unquoted value (group 19) is a run of token characters.
+        // is never left half closed. An unquoted value (group 19) is a run of token characters,
+        // with any zero-width characters inside it (a dotenv value split by one is redacted whole).
         // Requires at least 8 characters for the value (reduced from 16 for better detection).
         // A value split by shell quotes ('ab''cd', ab""cd) is one word: redact all of it. Each
         // extra piece needs a character after its quote, so the quote that closes a JSON string
         // (`?token=abc"}`, `["token=abc","x"]`) is never taken.
-        Regex::new(r#"(?i)(api[_-]?key|secret[_-]?key|password|token|auth[_-]?token|access[_-]?token|bearer)(\\{0,2}['"])?[ \t]*[:=][ \t]*(?:(")((?:[^"\\\s]|\\["\\]){8,})"|(\\")([^"\\\s]{8,})\\"|(\\\\")([^"\\\s]{8,})\\\\"|(')([^'\\\s]{8,})'|(\\')([^'\\\s]{8,})\\'|(\\\\')([^'\\\s]{8,})\\\\'|(\\")([^"\\\s]{8,})|(\\\\")([^"\\\s]{8,})|([a-zA-Z0-9_\-./+=]{8,}))(?:['"]+[a-zA-Z0-9_\-.]+)*"#).unwrap()
+        Regex::new(r#"(?i)(api[_-]?key|secret[_-]?key|password|token|auth[_-]?token|access[_-]?token|bearer)(\\{0,2}['"])?[ \t]*[:=][ \t]*(?:(")((?:[^"\\\s]|\\["\\]){8,})"|(\\")([^"\\\s]{8,})\\"|(\\\\")([^"\\\s]{8,})\\\\"|(')([^'\\\s]{8,})'|(\\')([^'\\\s]{8,})\\'|(\\\\')([^'\\\s]{8,})\\\\'|(\\")([^"\\\s]{8,})|(\\\\")([^"\\\s]{8,})|((?:[a-zA-Z0-9_\-./+=][\x{200B}-\x{200D}\x{2060}\x{FEFF}]*){8,}))(?:['"]+[a-zA-Z0-9_\-.]+)*"#).unwrap()
     })
 }
 
@@ -872,6 +877,127 @@ fn stripe_key_spans(text: &str) -> Vec<(usize, usize)> {
     token_spans(stripe_key_re(), text, |v| looks_random(&v[8..]))
 }
 
+/// A character the rules read differently inside a JSON string than in the line: a Unicode space or
+/// zero-width character (written as it is or as a `\uXXXX` escape in the line).
+fn is_invisible_break(c: char) -> bool {
+    matches!(
+        c,
+        '\u{a0}' | '\u{2028}' | '\u{2029}' | '\u{2060}' | '\u{feff}'
+    ) || ('\u{200b}'..='\u{200d}').contains(&c)
+}
+
+/// Whether a line may hold a JSON string whose decoded text differs from what the rules read in
+/// the line: an escape that stands for a break or a Unicode space (`\n`, `\r`, `\t`, `\uXXXX`), an
+/// escaped quote or backslash, or one of those characters written as it is.
+fn may_hide_a_break(line: &str) -> bool {
+    line.contains('\\') || line.contains(is_invisible_break)
+}
+
+/// A JSON line (an object or an array) is also read string by string, as the text the strings hold.
+/// A key cut by a line break, a tab or a quote join is one text there, while in the line it is cut
+/// by an escape (`\n`, `\t`, `\uXXXX`, `\"`) that the rules do not read as a break. Returns the line
+/// written again with the redactions found in the strings, or `None` when there are none (the line
+/// is then read as it is). Only the strings of the values are read, not the member names. Only the
+/// string literals that change are written again: the rest of the line (member order, numbers,
+/// spacing, other escapes) stays byte for byte as it was.
+fn scrub_json_strings(line: &str) -> Option<String> {
+    let trimmed = line.trim_start();
+    if !(trimmed.starts_with('{') || trimmed.starts_with('[')) || !may_hide_a_break(line) {
+        return None;
+    }
+    // Only a well-formed JSON document is read this way.
+    serde_json::from_str::<serde_json::Value>(&json_shape(line)).ok()?;
+    let bytes = line.as_bytes();
+    let mut out = String::with_capacity(line.len());
+    let mut last = 0;
+    let mut changed = false;
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != b'"' {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        let end = json_string_end(bytes, start);
+        i = end;
+        if line[end..].trim_start().starts_with(':') {
+            // A member name.
+            continue;
+        }
+        let Ok(text) = serde_json::from_str::<String>(&line[start..end]) else {
+            continue;
+        };
+        if let Some(scrubbed) = scrub_json_string(&text) {
+            out.push_str(&line[last..start]);
+            out.push_str(&serde_json::to_string(&scrubbed).ok()?);
+            last = end;
+            changed = true;
+        }
+    }
+    if !changed {
+        return None;
+    }
+    out.push_str(&line[last..]);
+    Some(out)
+}
+
+/// Where the string literal that starts at `start` (a quote) ends: just after the next quote that
+/// no backslash escapes, or the end of the line.
+fn json_string_end(bytes: &[u8], start: usize) -> usize {
+    let mut i = start + 1;
+    while i < bytes.len() && bytes[i] != b'"' {
+        i += if bytes[i] == b'\\' { 2 } else { 1 };
+    }
+    (i + 1).min(bytes.len())
+}
+
+/// The line with every number written as `0`, to check its structure: the parser refuses a number
+/// outside the range of a double (`1e400`), which is still well-formed JSON text.
+fn json_shape(line: &str) -> String {
+    let bytes = line.as_bytes();
+    let mut out = String::with_capacity(line.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'"' {
+            let end = json_string_end(bytes, i);
+            out.push_str(&line[i..end]);
+            i = end;
+        } else if b.is_ascii_digit() || b == b'-' {
+            while i < bytes.len()
+                && matches!(bytes[i], b'0'..=b'9' | b'.' | b'e' | b'E' | b'+' | b'-')
+            {
+                i += 1;
+            }
+            out.push('0');
+        } else {
+            // Not a quote or a digit: ASCII structure, or the start of a multi-byte character
+            // (invalid outside a string; the parser refuses it).
+            let ch = line[i..].chars().next().unwrap_or(' ');
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    out
+}
+
+/// Scrub one string of a JSON value that holds a break, a tab, a quote or a Unicode space (all the
+/// rules), or only a backslash (the split-key rules, as an escaped break in the text is the only
+/// thing a backslash can hide). `None` when it does not change.
+fn scrub_json_string(s: &str) -> Option<String> {
+    // A string with none of these characters reads the same in the line.
+    let scrubbed = if s
+        .contains(|c: char| matches!(c, '\n' | '\r' | '\t' | '"' | '\'') || is_invisible_break(c))
+    {
+        Scrubber::scrub_text(s)
+    } else if s.contains('\\') {
+        replace_spans(s, &split_keys::spans(s, false), "[SECRET_REDACTED]")
+    } else {
+        return None;
+    };
+    (scrubbed != s).then_some(scrubbed)
+}
+
 fn replace_spans(text: &str, spans: &[(usize, usize)], marker: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut last = 0;
@@ -979,8 +1105,21 @@ impl Scrubber {
     /// assert!(scrubbed.contains("[SECRET_REDACTED]"));
     /// ```
     pub fn scrub(input: &str) -> String {
+        match scrub_json_strings(input) {
+            Some(again) => Self::scrub_text(&again),
+            None => Self::scrub_text(input),
+        }
+    }
+
+    /// The scrubbing rules on a text, as they read it (a JSON line is read as the text it is).
+    fn scrub_text(input: &str) -> String {
         // Apply scrubbing in order of specificity
         let mut output = jwt_re().replace_all(input, "[JWT_REDACTED]").to_string();
+        output = replace_spans(
+            &output,
+            &split_keys::spans(&output, false),
+            "[SECRET_REDACTED]",
+        );
         output = replace_spans(&output, &email_spans(&output), "[EMAIL_REDACTED]");
         output = replace_spans(&output, &aws_key_spans(&output), "[SECRET_REDACTED]");
         output = replace_spans(&output, &github_token_spans(&output), "[SECRET_REDACTED]");
@@ -1003,8 +1142,9 @@ impl Scrubber {
     /// host, payment and chat tokens, private key blocks, IBANs). This is for
     /// what the gateway records about a call, never for what it forwards.
     pub fn redact_for_log(input: &str) -> String {
+        let output = replace_spans(input, &split_keys::spans(input, true), "[SECRET_REDACTED]");
         let mut output = token_re()
-            .replace_all(input, "[SECRET_REDACTED]")
+            .replace_all(&output, "[SECRET_REDACTED]")
             .to_string();
         output = iban_re()
             .replace_all(&output, |c: &regex::Captures| {
@@ -1044,6 +1184,7 @@ impl Scrubber {
             .captures_iter(input)
             .any(|c| !secret_placeholder(secret_value(&c)))
             || redact_quoted_values(input) != input
+            || !split_keys::spans(input, false).is_empty()
         {
             types.push("api_key_or_secret");
         }
@@ -1742,6 +1883,31 @@ mod tests {
             for pattern in patterns {
                 let input = pattern.repeat(bytes / pattern.len());
                 let _ = Scrubber::scrub(&input);
+            }
+        };
+        assert_scales_linearly(&work, 1 << 19);
+    }
+
+    /// Worst cases for the split-key join: a prefix and a short piece before every break, long
+    /// pieces read back over many joined breaks, and quote joins, zero-width characters and
+    /// escaped breaks packed together, up to the size where breaks are still joined.
+    fn split_key_worst_cases(bytes: usize) -> Vec<String> {
+        let patterns = [
+            "AKIAAB\nCD ".to_string(),
+            "ghp_x\n".to_string(),
+            format!("sk-ant-{}\n", "Ab1".repeat(40)),
+            format!("{}\n", "Zq9".repeat(4)),
+            "\"sk-a\"+\"b\"\n'dapi1'\n'2' \\n\u{2028}\u{200b}".to_string(),
+            "SK\t".to_string(),
+        ];
+        patterns.iter().map(|p| p.repeat(bytes / p.len())).collect()
+    }
+
+    #[test]
+    fn test_split_key_join_stays_linear() {
+        let work = |bytes: usize| {
+            for input in split_key_worst_cases(bytes) {
+                let _ = Scrubber::redact_for_log(&input);
             }
         };
         assert_scales_linearly(&work, 1 << 19);
@@ -2453,5 +2619,49 @@ mod table_parity_tests {
                 prop_assert!(!out.contains(secret.as_str()), "secret survived: {}", out);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod json_literal_tests {
+    use super::scrub_json_strings;
+
+    // A fake key written inside a value string behind escaped quotes: the string changes.
+    const SPLIT: &str = r#"export api_key=\"zn_FAKEabcdef0123456789abcdef\" && run"#;
+
+    #[test]
+    fn keeps_member_order() {
+        let line = format!(r#"{{"z":1,"a":"{SPLIT}","m":[true,null]}}"#);
+        let out = scrub_json_strings(&line).expect("redacted");
+        assert!(out.starts_with(r#"{"z":1,"a":""#), "{out}");
+        assert!(out.ends_with(r#"","m":[true,null]}"#), "{out}");
+        assert!(!out.contains("FAKEabcdef"), "{out}");
+    }
+
+    #[test]
+    fn keeps_numbers_and_spacing_byte_for_byte() {
+        let numbers = "18446744073709551616, 1e400, 0.1000000000000000055, -0.0, 1E+2";
+        let line = format!(r#"{{ "n" :  [{numbers}] ,  "k"  :  "{SPLIT}" , "e" : "a\/b\u00e9" }}"#);
+        let out = scrub_json_strings(&line).expect("redacted");
+        assert!(
+            out.contains(&format!(r#"[{numbers}] ,  "k"  :  ""#)),
+            "{out}"
+        );
+        // An escape in a string that did not change is left as written.
+        assert!(out.ends_with(r#""e" : "a\/b\u00e9" }"#), "{out}");
+        assert!(!out.contains("FAKEabcdef"), "{out}");
+    }
+
+    #[test]
+    fn member_names_are_not_read_or_changed() {
+        let line = format!(r#"{{"na\nme":"x","v":"{SPLIT}"}}"#);
+        let out = scrub_json_strings(&line).expect("redacted");
+        assert!(out.starts_with(r#"{"na\nme":"x","v":""#), "{out}");
+    }
+
+    #[test]
+    fn nothing_to_redact_or_bad_json_returns_none() {
+        assert!(scrub_json_strings(r#"{"a":"plain\nline","n":1e400}"#).is_none());
+        assert!(scrub_json_strings(r#"{"a":"x\ny" "#).is_none());
     }
 }
