@@ -1,0 +1,799 @@
+"""
+Signed per-agent, per-action evidence export (JSON and CSV) for compliance platforms.
+
+Builds on the local SHA-256 hash-chained evidence ledger (~/.zn/evidence.jsonl or ZN_HOME).
+Produces deterministic JSON or RFC 4180 CSV (with spreadsheet formula-injection protection)
+grouped and summarized by agent and action (tool_name), plus a detached cryptographic signature
+file (<output>.sig.json) that can be verified offline.
+
+Zero external dependencies: HMAC-SHA256 uses Python's standard library (hmac, hashlib, secrets).
+Optional asymmetric Ed25519 signing/verification uses `cryptography` when installed or `openssl`
+from an absolute PATH directory; if neither is available, Ed25519 operations fail closed.
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import json
+import os
+import re
+import secrets
+import shutil
+import stat
+import subprocess
+import tempfile
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional, Tuple
+
+from ._safe_io import open_regular
+from .evidence import EVIDENCE_FILE, EvidenceLedgerError
+from .evidence_pack import parse_day
+from .evidence_timesketch import (
+    _read_error_check,
+    csv_cell,
+    inspect_ledger,
+    ledger_snapshot,
+    timesketch_micros,
+)
+from .stats import zn_home
+
+SCHEMA_VERSION = "1.0"
+ACTION_EXPORT_FORMATS = ("json", "csv")
+SIGN_ALGORITHMS = ("hmac-sha256", "ed25519")
+DEFAULT_SIGNING_KEY_FILE = "export-signing.key"
+MIN_HMAC_KEY_BYTES = 32
+MAX_KEY_FILE_BYTES = 65536
+MAX_SIG_FILE_BYTES = 1024 * 1024
+OPENSSL_TIMEOUT_S = 5.0
+
+ACTION_CSV_HEADERS = [
+    "event_id",
+    "timestamp",
+    "agent",
+    "action",
+    "phase",
+    "verdict",
+    "outcome",
+    "rule",
+    "reason",
+    "engine",
+    "payload_sha256",
+    "record_hash",
+    "prev_hash",
+    "chain_index",
+    "chain_verified",
+]
+
+_HEX_RE = re.compile(r"^[0-9a-fA-F]+$")
+_KID_RE = re.compile(r"^[0-9a-f]{16}$")
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+_SPKI_ED25519_PREFIX = bytes.fromhex("302a300506032b6570032100")
+
+
+class ExportOptionError(ValueError):
+    """Invalid caller option (format, date range, algorithm, or filter)."""
+
+
+class ExportSignError(Exception):
+    """Signing or signature verification could not be completed safely."""
+
+
+def _str_field(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        return str(value)
+    if isinstance(value, str):
+        return value
+    return json.dumps(value, separators=(",", ":"), ensure_ascii=False)
+
+
+def _outcome_of(verdict: str) -> str:
+    v = verdict.lower()
+    if v in ("block", "deny"):
+        return "blocked"
+    if v == "allow":
+        return "allowed"
+    if v == "shadow":
+        return "shadow"
+    return "other"
+
+
+def _canonical_json(obj: Any) -> bytes:
+    """Deterministic compact UTF-8 JSON with sorted keys."""
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+
+
+def _utc_now(now: Optional[datetime] = None) -> str:
+    current = now if now is not None else datetime.now(timezone.utc)
+    return current.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _new_bucket() -> Dict[str, int]:
+    return {"total": 0, "allowed": 0, "blocked": 0, "shadow": 0, "other": 0}
+
+
+def _bump_bucket(bucket: Dict[str, int], outcome: str) -> None:
+    bucket["total"] += 1
+    if outcome in bucket:
+        bucket[outcome] += 1
+    else:
+        bucket["other"] += 1
+
+
+def validate_action_export_options(
+    *,
+    fmt: str = "json",
+    since: Optional[str] = None,
+    until: Optional[str] = None,
+    sign_alg: str = "hmac-sha256",
+) -> Dict[str, Any]:
+    """Validate format, UTC date bounds, and signing algorithm. Raises ExportOptionError."""
+    norm_fmt = (fmt or "json").lower()
+    if norm_fmt not in ACTION_EXPORT_FORMATS:
+        raise ExportOptionError(f"unknown --format {fmt!r}. Valid formats for evidence actions are json and csv.")
+    norm_alg = (sign_alg or "hmac-sha256").lower()
+    if norm_alg not in SIGN_ALGORITHMS:
+        raise ExportOptionError(f"unknown --sign-alg {sign_alg!r}. Valid algorithms are hmac-sha256 and ed25519.")
+    since_day: Optional[str] = None
+    if since is not None:
+        since_day = parse_day(since)
+        if since_day is None:
+            raise ExportOptionError(f"invalid --since date {since!r}. Use YYYY-MM-DD (UTC).")
+    until_day: Optional[str] = None
+    if until is not None:
+        until_day = parse_day(until)
+        if until_day is None:
+            raise ExportOptionError(f"invalid --until date {until!r}. Use YYYY-MM-DD (UTC).")
+    if since_day is not None and until_day is not None and since_day > until_day:
+        raise ExportOptionError(f"--since ({since_day}) is after --until ({until_day}).")
+    return {"format": norm_fmt, "since": since_day, "until": until_day, "sign_alg": norm_alg}
+
+
+def _csv_headers(include_preview: bool) -> List[str]:
+    return ACTION_CSV_HEADERS + (["payload_preview"] if include_preview else [])
+
+
+def _render_csv(rows: List[Dict[str, Any]], include_preview: bool) -> str:
+    headers = _csv_headers(include_preview)
+    out = [",".join(headers) + "\n"]
+    for row in rows:
+        cells = [csv_cell(_str_field(row.get(h))) for h in headers]
+        out.append(",".join(cells) + "\n")
+    return "".join(out)
+
+
+def _sorted_by_agent(raw_agents: Dict[str, Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    ordered: Dict[str, Dict[str, Any]] = {}
+    for agent_name in sorted(raw_agents):
+        entry = raw_agents[agent_name]
+        actions_map = entry["actions"]
+        ordered[agent_name] = {
+            "total": entry["total"],
+            "allowed": entry["allowed"],
+            "blocked": entry["blocked"],
+            "shadow": entry["shadow"],
+            "other": entry["other"],
+            "actions": {act: actions_map[act] for act in sorted(actions_map)},
+        }
+    return ordered
+
+
+def export_agent_actions(
+    file_path: Optional[str] = None,
+    *,
+    format: str = "json",
+    agent: Optional[str] = None,
+    action: Optional[str] = None,
+    since: Optional[str] = None,
+    until: Optional[str] = None,
+    include_preview: bool = False,
+    generator: str = "zn-gate-py",
+    now: Optional[datetime] = None,
+) -> Dict[str, Any]:
+    """
+    Export per-agent, per-action evidence records from the ledger as JSON or CSV.
+
+    Reads a single immutable snapshot of the ledger so the hash-chain check and exported
+    rows cover the exact same bytes. Never includes payload_preview unless include_preview=True.
+    """
+    opts = validate_action_export_options(fmt=format, since=since, until=until)
+    norm_fmt: str = opts["format"]
+    since_day: Optional[str] = opts["since"]
+    until_day: Optional[str] = opts["until"]
+    has_range = since_day is not None or until_day is not None
+    target_path = file_path if file_path else EVIDENCE_FILE
+    exported_at = _utc_now(now)
+
+    try:
+        with ledger_snapshot(target_path) as snapshot:
+            check = inspect_ledger(snapshot)
+    except EvidenceLedgerError as e:
+        check = _read_error_check(str(e))
+
+    if check["read_error"]:
+        return {
+            "content": "",
+            "format": norm_fmt,
+            "export_format": f"agent-actions-{norm_fmt}",
+            "valid": False,
+            "read_error": True,
+            "error": check["error"],
+            "total": 0,
+            "ledger_total": 0,
+            "undated_skipped": 0,
+            "broken_index": None,
+            "tip_record_hash": None,
+            "first_timestamp": None,
+            "last_timestamp": None,
+            "exported_at": exported_at,
+            "generator": generator,
+            "period": {"since": since_day, "until": until_day},
+            "filters": {"agent": agent, "action": action},
+            "by_agent": {},
+        }
+
+    rows: List[Dict[str, Any]] = []
+    by_agent_raw: Dict[str, Dict[str, Any]] = {}
+    undated_skipped = 0
+    first_ts: Optional[str] = None
+    last_ts: Optional[str] = None
+
+    for index, rec, verified in check["rows"]:
+        ts_raw = rec.get("timestamp")
+        ts = ts_raw if isinstance(ts_raw, str) and timesketch_micros(ts_raw) != "" else ""
+        if has_range:
+            if not ts:
+                undated_skipped += 1
+                continue
+            day = ts[:10]
+            if (since_day is not None and day < since_day) or (until_day is not None and day > until_day):
+                continue
+
+        agent_raw = rec.get("agent_environment")
+        agent_name = agent_raw if isinstance(agent_raw, str) and agent_raw != "" else "unknown"
+        action_raw = rec.get("tool_name")
+        action_name = action_raw if isinstance(action_raw, str) and action_raw != "" else "unknown"
+
+        if agent is not None and agent_name != agent:
+            continue
+        if action is not None and action_name != action:
+            continue
+
+        verdict = _str_field(rec.get("verdict"))
+        outcome = _outcome_of(verdict)
+
+        entry: Dict[str, Any] = {
+            "event_id": _str_field(rec.get("id")),
+            "timestamp": ts,
+            "agent": agent_name,
+            "action": action_name,
+            "phase": _str_field(rec.get("phase")),
+            "verdict": verdict,
+            "outcome": outcome,
+            "rule": _str_field(rec.get("rule")),
+            "reason": _str_field(rec.get("reason")),
+            "engine": _str_field(rec.get("engine")),
+            "payload_sha256": _str_field(rec.get("payload_sha256")),
+            "record_hash": _str_field(rec.get("record_hash")),
+            "prev_hash": _str_field(rec.get("prev_hash")),
+            "chain_index": index,
+            "chain_verified": bool(verified),
+        }
+        if include_preview:
+            entry["payload_preview"] = _str_field(rec.get("payload_preview"))
+
+        rows.append(entry)
+        if ts:
+            if first_ts is None:
+                first_ts = ts
+            last_ts = ts
+
+        agent_bucket = by_agent_raw.get(agent_name)
+        if agent_bucket is None:
+            agent_bucket = {**_new_bucket(), "actions": {}}
+            by_agent_raw[agent_name] = agent_bucket
+        _bump_bucket(agent_bucket, outcome)
+        act_bucket = agent_bucket["actions"].get(action_name)
+        if act_bucket is None:
+            act_bucket = _new_bucket()
+            agent_bucket["actions"][action_name] = act_bucket
+        _bump_bucket(act_bucket, outcome)
+
+    by_agent = _sorted_by_agent(by_agent_raw)
+    export_format = f"agent-actions-{norm_fmt}"
+    chain_verified = check["valid"] is True
+    break_index = None if chain_verified else check["broken_index"]
+
+    if norm_fmt == "csv":
+        content = _render_csv(rows, include_preview)
+    else:
+        doc = {
+            "schema_version": SCHEMA_VERSION,
+            "export_format": export_format,
+            "exported_at": exported_at,
+            "generator": generator,
+            "period": {"since": since_day, "until": until_day},
+            "filters": {"agent": agent, "action": action},
+            "ledger": {
+                "total_records": check["total"],
+                "exported_records": len(rows),
+                "undated_skipped": undated_skipped,
+                "chain_verified": chain_verified,
+                "chain_break_index": break_index,
+                "tip_record_hash": check["tip_record_hash"],
+                "first_timestamp": first_ts,
+                "last_timestamp": last_ts,
+            },
+            "by_agent": by_agent,
+            "actions": rows,
+        }
+        content = json.dumps(doc, indent=2, ensure_ascii=False) + "\n"
+
+    return {
+        "content": content,
+        "format": norm_fmt,
+        "export_format": export_format,
+        "valid": chain_verified,
+        "read_error": False,
+        "error": check["error"],
+        "total": len(rows),
+        "ledger_total": check["total"],
+        "undated_skipped": undated_skipped,
+        "broken_index": break_index,
+        "tip_record_hash": check["tip_record_hash"],
+        "first_timestamp": first_ts,
+        "last_timestamp": last_ts,
+        "exported_at": exported_at,
+        "generator": generator,
+        "period": {"since": since_day, "until": until_day},
+        "filters": {"agent": agent, "action": action},
+        "by_agent": by_agent,
+    }
+
+
+# --------------------------------------------------------------------------- signing & verification
+
+def default_signing_key_path() -> str:
+    return os.path.join(zn_home(), DEFAULT_SIGNING_KEY_FILE)
+
+
+def _read_key_file(key_path: str) -> bytes:
+    if os.path.islink(key_path):
+        raise ExportSignError(f"Signing key path must not be a symbolic link: {key_path}")
+    try:
+        with open_regular(key_path) as f:
+            data = f.read(MAX_KEY_FILE_BYTES + 1)
+    except OSError as e:
+        raise ExportSignError(f"Cannot read signing key {key_path}: {e.strerror or e}") from e
+    if len(data) > MAX_KEY_FILE_BYTES:
+        raise ExportSignError(f"Signing key file is too large: {key_path}")
+    return data
+
+
+def _decode_hmac_key(raw: bytes) -> bytes:
+    stripped = raw.strip()
+    if len(stripped) >= MIN_HMAC_KEY_BYTES * 2 and len(stripped) % 2 == 0:
+        try:
+            text = stripped.decode("ascii")
+            if _HEX_RE.fullmatch(text):
+                return bytes.fromhex(text)
+        except UnicodeDecodeError:
+            pass
+    if len(raw) >= MIN_HMAC_KEY_BYTES:
+        return raw
+    raise ExportSignError(f"HMAC signing key must be at least {MIN_HMAC_KEY_BYTES} bytes (256 bits).")
+
+
+def load_or_create_hmac_key(key_path: str, *, create: bool = True) -> bytes:
+    """Load an HMAC-SHA256 key from key_path, or generate a 256-bit key atomically (0600) if missing."""
+    if os.path.lexists(key_path):
+        return _decode_hmac_key(_read_key_file(key_path))
+    if not create:
+        raise ExportSignError(f"Signing key not found: {key_path}")
+    parent = os.path.dirname(key_path)
+    if parent:
+        os.makedirs(parent, mode=0o700, exist_ok=True)
+    key_bytes = secrets.token_bytes(32)
+    payload = (key_bytes.hex() + "\n").encode("ascii")
+    flags = (
+        os.O_WRONLY
+        | os.O_CREAT
+        | os.O_EXCL
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_BINARY", 0)
+    )
+    try:
+        fd = os.open(key_path, flags, 0o600)
+    except FileExistsError:
+        return _decode_hmac_key(_read_key_file(key_path))
+    except OSError as e:
+        raise ExportSignError(f"Cannot create signing key {key_path}: {e.strerror or e}") from e
+    try:
+        if os.name == "posix":
+            os.fchmod(fd, 0o600)
+        os.write(fd, payload)
+    finally:
+        os.close(fd)
+    return key_bytes
+
+
+def hmac_kid(key_bytes: bytes) -> str:
+    return hashlib.sha256(key_bytes).hexdigest()[:16]
+
+
+def _find_openssl() -> Optional[str]:
+    """Locate openssl only in absolute PATH directories (never a relative directory)."""
+    path_env = os.environ.get("PATH", "")
+    names = ("openssl.exe", "openssl.cmd", "openssl.bat") if os.name == "nt" else ("openssl",)
+    for d in path_env.split(os.pathsep):
+        if not d or not os.path.isabs(d):
+            continue
+        for name in names:
+            cand = os.path.join(d, name)
+            try:
+                if stat.S_ISREG(os.stat(cand).st_mode) and os.access(cand, os.X_OK):
+                    return cand
+            except OSError:
+                continue
+    return None
+
+
+def _b64u_encode(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+def _b64u_decode(text: str) -> bytes:
+    if not isinstance(text, str) or not text:
+        raise ExportSignError("Invalid base64url signature.")
+    pad = "=" * ((4 - len(text) % 4) % 4)
+    try:
+        return base64.urlsafe_b64decode(text + pad)
+    except Exception as e:
+        raise ExportSignError("Invalid base64url signature.") from e
+
+
+def _ed25519_kid_from_spki_der(spki_der: bytes) -> str:
+    if len(spki_der) == len(_SPKI_ED25519_PREFIX) + 32 and spki_der.startswith(_SPKI_ED25519_PREFIX):
+        raw_pub = spki_der[-32:]
+        return hashlib.sha256(raw_pub).hexdigest()[:16]
+    return hashlib.sha256(spki_der).hexdigest()[:16]
+
+
+def _ed25519_sign(message: bytes, key_path: str) -> Tuple[str, str]:
+    """Return (kid, base64url_sig) using cryptography if installed, else openssl pkeyutl."""
+    pem = _read_key_file(key_path)
+    try:
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey  # type: ignore[import-not-found]
+        from cryptography.hazmat.primitives.serialization import (  # type: ignore[import-not-found]
+            Encoding,
+            PublicFormat,
+            load_pem_private_key,
+        )
+        priv = load_pem_private_key(pem, password=None)
+        if not isinstance(priv, Ed25519PrivateKey):
+            raise ExportSignError("Key file is not an Ed25519 private key.")
+        spki = priv.public_key().public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo)
+        sig = priv.sign(message)
+        return _ed25519_kid_from_spki_der(spki), _b64u_encode(sig)
+    except ImportError:
+        pass
+    except ExportSignError:
+        raise
+    except Exception as e:
+        raise ExportSignError(f"Ed25519 signing failed: {e}") from e
+
+    openssl = _find_openssl()
+    if not openssl:
+        raise ExportSignError("Ed25519 signing requires the 'cryptography' package or 'openssl' on PATH.")
+    tmp_dir = tempfile.mkdtemp(prefix="zn-ed25519-")
+    try:
+        if os.name == "posix":
+            os.chmod(tmp_dir, 0o700)
+        msg_path = os.path.join(tmp_dir, "msg.bin")
+        sig_path = os.path.join(tmp_dir, "sig.bin")
+        with open(msg_path, "wb") as f:
+            f.write(message)
+        pub_proc = subprocess.run(
+            [openssl, "pkey", "-in", key_path, "-pubout", "-outform", "DER"],
+            capture_output=True,
+            timeout=OPENSSL_TIMEOUT_S,
+            shell=False,
+        )
+        if pub_proc.returncode != 0 or not pub_proc.stdout:
+            raise ExportSignError("Could not derive Ed25519 public key with openssl.")
+        kid = _ed25519_kid_from_spki_der(pub_proc.stdout)
+        sign_proc = subprocess.run(
+            [openssl, "pkeyutl", "-sign", "-inkey", key_path, "-rawin", "-in", msg_path, "-out", sig_path],
+            capture_output=True,
+            timeout=OPENSSL_TIMEOUT_S,
+            shell=False,
+        )
+        if sign_proc.returncode != 0:
+            raise ExportSignError("Ed25519 signing with openssl failed.")
+        with open(sig_path, "rb") as f:
+            sig = f.read()
+        if len(sig) != 64:
+            raise ExportSignError("Unexpected Ed25519 signature length.")
+        return kid, _b64u_encode(sig)
+    except subprocess.TimeoutExpired as e:
+        raise ExportSignError("openssl timed out during Ed25519 signing.") from e
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+def _ed25519_verify(message: bytes, sig_b64u: str, expected_kid: str, key_path: str) -> bool:
+    """Verify an Ed25519 signature using a trusted PEM public (or private) key file."""
+    sig = _b64u_decode(sig_b64u)
+    if len(sig) != 64:
+        return False
+    pem = _read_key_file(key_path)
+    is_private = b"PRIVATE KEY" in pem
+
+    try:
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import (  # type: ignore[import-not-found]
+            Ed25519PrivateKey,
+            Ed25519PublicKey,
+        )
+        from cryptography.hazmat.primitives.serialization import (  # type: ignore[import-not-found]
+            Encoding,
+            PublicFormat,
+            load_pem_private_key,
+            load_pem_public_key,
+        )
+        pub: Any
+        if is_private:
+            priv = load_pem_private_key(pem, password=None)
+            if not isinstance(priv, Ed25519PrivateKey):
+                return False
+            pub = priv.public_key()
+        else:
+            pub = load_pem_public_key(pem)
+            if not isinstance(pub, Ed25519PublicKey):
+                return False
+        spki = pub.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo)
+        if not hmac.compare_digest(_ed25519_kid_from_spki_der(spki), expected_kid):
+            return False
+        pub.verify(sig, message)
+        return True
+    except ImportError:
+        pass
+    except Exception:
+        return False
+
+    openssl = _find_openssl()
+    if not openssl:
+        raise ExportSignError("Ed25519 verification requires the 'cryptography' package or 'openssl' on PATH.")
+    tmp_dir = tempfile.mkdtemp(prefix="zn-ed25519-")
+    try:
+        if os.name == "posix":
+            os.chmod(tmp_dir, 0o700)
+        msg_path = os.path.join(tmp_dir, "msg.bin")
+        sig_path = os.path.join(tmp_dir, "sig.bin")
+        pub_pem_path = os.path.join(tmp_dir, "pub.pem")
+        with open(msg_path, "wb") as f:
+            f.write(message)
+        with open(sig_path, "wb") as f:
+            f.write(sig)
+        if is_private:
+            der_cmd = [openssl, "pkey", "-in", key_path, "-pubout", "-outform", "DER"]
+            pem_cmd = [openssl, "pkey", "-in", key_path, "-pubout", "-out", pub_pem_path]
+            pem_proc = subprocess.run(pem_cmd, capture_output=True, timeout=OPENSSL_TIMEOUT_S, shell=False)
+            if pem_proc.returncode != 0:
+                return False
+            verify_key = pub_pem_path
+        else:
+            der_cmd = [openssl, "pkey", "-pubin", "-in", key_path, "-pubout", "-outform", "DER"]
+            verify_key = key_path
+        der_proc = subprocess.run(der_cmd, capture_output=True, timeout=OPENSSL_TIMEOUT_S, shell=False)
+        if der_proc.returncode != 0 or not der_proc.stdout:
+            return False
+        if not hmac.compare_digest(_ed25519_kid_from_spki_der(der_proc.stdout), expected_kid):
+            return False
+        ver_proc = subprocess.run(
+            [openssl, "pkeyutl", "-verify", "-pubin", "-inkey", verify_key, "-rawin", "-in", msg_path, "-sigfile", sig_path],
+            capture_output=True,
+            timeout=OPENSSL_TIMEOUT_S,
+            shell=False,
+        )
+        return ver_proc.returncode == 0
+    except subprocess.TimeoutExpired as e:
+        raise ExportSignError("openssl timed out during Ed25519 verification.") from e
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+def build_export_statement(export_result: Dict[str, Any], export_bytes: bytes) -> Dict[str, Any]:
+    """Build the canonical statement signed for an agent-action export."""
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "export_format": export_result["export_format"],
+        "export_sha256": hashlib.sha256(export_bytes).hexdigest(),
+        "records": export_result["total"],
+        "ledger_total": export_result["ledger_total"],
+        "chain_verified": export_result["valid"] is True,
+        "chain_break_index": export_result["broken_index"],
+        "tip_record_hash": export_result["tip_record_hash"],
+        "first_timestamp": export_result["first_timestamp"],
+        "last_timestamp": export_result["last_timestamp"],
+        "period": export_result["period"],
+        "filters": export_result["filters"],
+        "exported_at": export_result["exported_at"],
+        "generator": export_result["generator"],
+    }
+
+
+def sign_export_bytes(
+    export_result: Dict[str, Any],
+    export_bytes: bytes,
+    *,
+    alg: str = "hmac-sha256",
+    key_path: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Sign an agent-action export and return the detached signature envelope dict."""
+    norm_alg = (alg or "hmac-sha256").lower()
+    if norm_alg not in SIGN_ALGORITHMS:
+        raise ExportOptionError(f"unknown --sign-alg {alg!r}. Valid algorithms are hmac-sha256 and ed25519.")
+    statement = build_export_statement(export_result, export_bytes)
+    message = _canonical_json(statement)
+
+    if norm_alg == "hmac-sha256":
+        resolved_key = key_path if key_path else default_signing_key_path()
+        key_bytes = load_or_create_hmac_key(resolved_key, create=(key_path is None))
+        sig_hex = hmac.new(key_bytes, message, hashlib.sha256).hexdigest()
+        sig_block = {"alg": "HMAC-SHA256", "kid": hmac_kid(key_bytes), "sig": sig_hex}
+    else:
+        if not key_path:
+            raise ExportSignError("Ed25519 signing requires --sign-key pointing to a PEM private key.")
+        kid, sig_b64u = _ed25519_sign(message, key_path)
+        sig_block = {"alg": "Ed25519", "kid": kid, "sig": sig_b64u}
+
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "statement": statement,
+        "signature": sig_block,
+    }
+
+
+def signature_envelope_text(envelope: Dict[str, Any]) -> str:
+    return json.dumps(envelope, indent=2, ensure_ascii=False) + "\n"
+
+
+def _sha256_regular_file(path: str) -> str:
+    digest = hashlib.sha256()
+    with open_regular(path) as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def verify_export_signature(
+    export_path: str,
+    sig_path: str,
+    *,
+    key_path: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Verify a signed agent-action export (JSON or CSV) against its detached .sig.json file.
+
+    Fails closed on any read error, malformed envelope, file-hash mismatch, signature mismatch,
+    missing trusted key, or unverified underlying ledger chain.
+    """
+    def _fail(msg: str, *, sig_ok: bool = False, hash_ok: bool = False, chain_ok: bool = False,
+              alg: Optional[str] = None, kid: Optional[str] = None,
+              records: Optional[int] = None, export_format: Optional[str] = None) -> Dict[str, Any]:
+        return {
+            "valid": False,
+            "signature_valid": sig_ok,
+            "hash_valid": hash_ok,
+            "chain_verified": chain_ok,
+            "alg": alg,
+            "kid": kid,
+            "records": records,
+            "export_format": export_format,
+            "error": msg,
+        }
+
+    if os.path.islink(export_path):
+        return _fail(f"Refusing to verify a symbolic link: {export_path}")
+    if os.path.islink(sig_path):
+        return _fail(f"Refusing to read signature from a symbolic link: {sig_path}")
+
+    try:
+        actual_sha256 = _sha256_regular_file(export_path)
+    except OSError as e:
+        return _fail(f"Cannot read export file {export_path}: {e.strerror or e}")
+
+    try:
+        with open_regular(sig_path) as f:
+            raw_sig = f.read(MAX_SIG_FILE_BYTES + 1)
+    except OSError as e:
+        return _fail(f"Cannot read signature file {sig_path}: {e.strerror or e}")
+    if len(raw_sig) > MAX_SIG_FILE_BYTES:
+        return _fail(f"Signature file is too large: {sig_path}")
+
+    try:
+        envelope = json.loads(raw_sig.decode("utf-8"))
+    except Exception:
+        return _fail("Signature file is not valid UTF-8 JSON.")
+    if not isinstance(envelope, dict):
+        return _fail("Signature file must be a JSON object.")
+
+    statement = envelope.get("statement")
+    sig_block = envelope.get("signature")
+    if not isinstance(statement, dict) or not isinstance(sig_block, dict):
+        return _fail("Signature file is missing 'statement' or 'signature'.")
+
+    alg = sig_block.get("alg")
+    kid = sig_block.get("kid")
+    sig = sig_block.get("sig")
+    if not isinstance(alg, str) or not isinstance(kid, str) or not isinstance(sig, str):
+        return _fail("Signature block must contain string fields 'alg', 'kid', and 'sig'.")
+    if not _KID_RE.fullmatch(kid):
+        return _fail("Invalid key identifier (kid) in signature block.", alg=alg, kid=kid)
+
+    expected_sha256 = statement.get("export_sha256")
+    records = statement.get("records") if isinstance(statement.get("records"), int) else None
+    export_format = statement.get("export_format") if isinstance(statement.get("export_format"), str) else None
+    chain_ok = statement.get("chain_verified") is True
+
+    if not isinstance(expected_sha256, str) or not _SHA256_RE.fullmatch(expected_sha256):
+        return _fail("Statement is missing a valid export_sha256.", alg=alg, kid=kid, records=records, export_format=export_format)
+
+    hash_ok = hmac.compare_digest(actual_sha256, expected_sha256)
+    message = _canonical_json(statement)
+
+    try:
+        if alg == "HMAC-SHA256":
+            resolved_key = key_path if key_path else default_signing_key_path()
+            key_bytes = load_or_create_hmac_key(resolved_key, create=False)
+            expected_sig = hmac.new(key_bytes, message, hashlib.sha256).hexdigest()
+            sig_ok = (
+                hmac.compare_digest(hmac_kid(key_bytes), kid)
+                and hmac.compare_digest(expected_sig, sig.lower())
+            )
+        elif alg == "Ed25519":
+            if not key_path:
+                return _fail(
+                    "Ed25519 verification requires --sign-key pointing to a trusted PEM public key.",
+                    hash_ok=hash_ok, chain_ok=chain_ok, alg=alg, kid=kid, records=records, export_format=export_format,
+                )
+            sig_ok = _ed25519_verify(message, sig, kid, key_path)
+        else:
+            return _fail(
+                f"Unsupported signature algorithm: {alg}",
+                hash_ok=hash_ok, chain_ok=chain_ok, alg=alg, kid=kid, records=records, export_format=export_format,
+            )
+    except ExportSignError as e:
+        return _fail(str(e), hash_ok=hash_ok, chain_ok=chain_ok, alg=alg, kid=kid, records=records, export_format=export_format)
+
+    if not sig_ok:
+        return _fail(
+            "Signature verification failed: key mismatch or statement was modified.",
+            sig_ok=False, hash_ok=hash_ok, chain_ok=chain_ok, alg=alg, kid=kid, records=records, export_format=export_format,
+        )
+    if not hash_ok:
+        return _fail(
+            "Export file hash mismatch: the exported file was modified after signing.",
+            sig_ok=True, hash_ok=False, chain_ok=chain_ok, alg=alg, kid=kid, records=records, export_format=export_format,
+        )
+    if not chain_ok:
+        return _fail(
+            "Signature is valid, but the underlying evidence ledger chain did not verify when exported.",
+            sig_ok=True, hash_ok=True, chain_ok=False, alg=alg, kid=kid, records=records, export_format=export_format,
+        )
+    return {
+        "valid": True,
+        "signature_valid": True,
+        "hash_valid": True,
+        "chain_verified": True,
+        "alg": alg,
+        "kid": kid,
+        "records": records,
+        "export_format": export_format,
+        "error": None,
+    }
