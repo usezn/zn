@@ -1207,7 +1207,7 @@ def cmd_stats(args) -> int:
 NPM_ONLY_COMMANDS = frozenset({
     "hooks", "hook", "init", "doctor", "unlock", "lock", "run", "secret",
     "secrets", "env", "vault", "pins", "shield", "mcp", "mcp-shield", "secrets-mcp",
-    "wrap", "team", "audit", "logs", "export",
+    "wrap", "team", "audit", "logs", "export", "canary",
 })
 
 
