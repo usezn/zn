@@ -9,24 +9,54 @@
  *   2. the zn rules passed the call as they do for PreToolUse (no block, no question, no rewrite, no notice), and
  *   3. the call is a single `Bash` command from the short read-only list below, with plain arguments.
  * Anything else (another tool, an unknown program, a pipe, a redirect, a substitution, a quote that could expand, an
- * absolute or parent path, a hidden or secret-looking name, an extra field in the call, an error) gets no answer, so
- * Claude Code asks as it always does. This module never denies and never rewrites a call.
+ * absolute or parent path, a hidden or secret-looking name, an option that is not on the program's list, a recursive
+ * search, a call that would read standard input or follow a growing file, a path that leads out of the project through
+ * a symlink, a PATH that could run a program from the project, an extra field in the call, an error) gets no answer,
+ * so Claude Code asks as it always does. This module never denies and never rewrites a call.
  *
- * The list is narrower than the read-only programs the rules know: a program is here only if no option of it writes a
- * file or starts another program.
+ * The list is narrower than the read-only programs the rules know: a program is here only if every option it is
+ * allowed to have neither writes a file, nor starts another program, nor reads a file the person did not name, nor
+ * walks a folder tree. Options are checked against a per-program list, so a path cannot hide inside one (`-f/etc/x`,
+ * `--file=/x`): the only option values allowed are plain numbers.
  */
 
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 
-const PROGRAMS = new Set(['ls', 'pwd', 'cat', 'head', 'tail', 'wc', 'stat', 'diff', 'grep', 'egrep', 'fgrep', 'echo']);
+// For each program: short flags (no value), short options that take a number, long flags, long options that take a number,
+// and the least number of file names it must be given (so it never reads standard input).
+const SPECS = {
+  ls: { short: 'aAbcdFghiklmnopqrstuxX1CGLHSUv', num: '', long: ['all', 'almost-all', 'human-readable', 'classify', 'directory', 'reverse', 'size', 'inode', 'no-group', 'numeric-uid-gid', 'group-directories-first', 'color'], longNum: [], min: 0 },
+  pwd: { short: 'LP', num: '', long: [], longNum: [], min: 0 },
+  cat: { short: 'AbeEnstTuv', num: '', long: ['number', 'number-nonblank', 'show-all', 'show-ends', 'show-tabs', 'squeeze-blank'], longNum: [], min: 1 },
+  head: { short: 'qvz', num: 'nc', long: ['quiet', 'silent', 'verbose'], longNum: ['lines', 'bytes'], min: 1, digits: true },
+  tail: { short: 'qvz', num: 'nc', long: ['quiet', 'silent', 'verbose'], longNum: ['lines', 'bytes'], min: 1, digits: true },
+  wc: { short: 'clmwL', num: '', long: ['lines', 'words', 'bytes', 'chars', 'max-line-length'], longNum: [], min: 1 },
+  stat: { short: 'Lft', num: '', long: ['dereference', 'file-system', 'terse'], longNum: [], min: 1 },
+  diff: { short: 'qsuiEbwBacyN', num: 'UC', long: ['brief', 'report-identical-files', 'ignore-case', 'ignore-all-space', 'ignore-space-change', 'ignore-blank-lines', 'text', 'side-by-side', 'new-file'], longNum: ['unified', 'context'], min: 2 },
+  grep: null, egrep: null, fgrep: null,
+  echo: { short: 'neE', num: '', long: [], longNum: [], min: 0, noPaths: true },
+};
+// grep, egrep and fgrep: the pattern counts as one of the two words. No -e, -f, -d, -D, -r, -R and no --include and the like:
+// a search never walks a folder, never takes its patterns from a file and never reads standard input.
+SPECS.grep = {
+  short: 'iIvwxcLlonqsbHhTEFGaz', num: 'ABCm',
+  long: ['ignore-case', 'no-ignore-case', 'invert-match', 'word-regexp', 'line-regexp', 'count', 'files-without-match', 'files-with-matches', 'only-matching', 'quiet', 'silent',
+    'no-messages', 'byte-offset', 'with-filename', 'no-filename', 'line-number', 'initial-tab', 'text', 'extended-regexp', 'fixed-strings', 'basic-regexp', 'color'],
+  longNum: ['max-count', 'after-context', 'before-context', 'context'], min: 2,
+};
+SPECS.egrep = SPECS.grep;
+SPECS.fgrep = SPECS.grep;
+
+const PROGRAMS = new Set(Object.keys(SPECS));
 // Fields Claude Code puts in a Bash call. Any other field (dangerouslyDisableSandbox, a future one) means no auto-allow.
 const BASH_FIELDS = new Set(['command', 'description', 'timeout', 'run_in_background']);
 // A word: bare characters, a '...' without a backslash, or a "..." without $, backtick, backslash or ! (nothing expands).
 const WORD_RE = /(?:[A-Za-z0-9_.\/:@=,%+-]+|'[^'\\\n\r]*'|"[^"\\\n\r$`!]*")+/y;
 const HIDDEN_RE = /(^|[\/=])\.[^\/.]/;
 const SENSITIVE_RE = /secret|credential|passw|token|private|\.pem|\.key|\.p12|\.pfx|id_(?:rsa|dsa|ecdsa|ed25519)|\.ssh|\.aws|\.gnupg|\.npmrc|\.netrc|\.env/i;
+const NUMBER_RE = /^[+-]?[0-9]{1,9}$/;
 const MAX_COMMAND = 2000;
 const MAX_WORDS = 40;
 const MAX_SESSIONS = 200;
@@ -55,32 +85,128 @@ function wordsOf(command) {
   return out;
 }
 
-/** True when the command is one plain call of a read-only program. */
-function isReadOnlyCommand(command) {
+/** True when a name or path is hidden, secret-looking, absolute, in the home folder or goes up a folder. */
+function badName(v) {
+  return v.startsWith('/') || v.startsWith('~') || v.includes('..') || v.includes('\\') || HIDDEN_RE.test(v) || SENSITIVE_RE.test(v);
+}
+
+/**
+ * Reads the arguments of one program against its list. Returns the file names (and the pattern of a grep), or null when any
+ * option is not on the list, an option value is not a plain number, or an option is glued to anything else.
+ */
+function operandsOf(program, args) {
+  const spec = SPECS[program];
+  const operands = [];
+  for (let i = 0; i < args.length; i++) {
+    const v = unquote(args[i]);
+    if (v === '--' || v === '-') return null;
+    if (v.startsWith('--')) {
+      const eq = v.indexOf('=');
+      const name = eq === -1 ? v.slice(2) : v.slice(2, eq);
+      if (eq === -1) {
+        if (!spec.long.includes(name)) return null;
+      } else if (!spec.longNum.includes(name) || !NUMBER_RE.test(v.slice(eq + 1))) return null;
+      continue;
+    }
+    if (v.startsWith('-')) {
+      const cluster = v.slice(1);
+      // head -5, tail -20: a bare number.
+      if (spec.digits && /^[0-9]{1,9}$/.test(cluster)) continue;
+      if (spec.num.includes('A') && /^[0-9]{1,9}$/.test(cluster)) continue;
+      for (let j = 0; j < cluster.length; j++) {
+        const c = cluster[j];
+        if (spec.short.includes(c)) continue;
+        if (!spec.num.includes(c)) return null;
+        // An option with a number: the rest of the word, or the next word. It ends the cluster.
+        const rest = cluster.slice(j + 1);
+        if (rest) { if (!NUMBER_RE.test(rest)) return null; } else {
+          const next = args[++i] === undefined ? null : unquote(args[i]);
+          if (next === null || !NUMBER_RE.test(next)) return null;
+        }
+        break;
+      }
+      continue;
+    }
+    operands.push(v);
+  }
+  return operands;
+}
+
+/** realpath of an existing path, or null when it does not exist (a command on a missing file only fails). */
+function realOrNull(p) {
+  try { return fs.realpathSync(p); } catch (_) { return null; }
+}
+
+function inside(root, p) {
+  return p === root || p.startsWith(root.endsWith(path.sep) ? root : root + path.sep);
+}
+
+/**
+ * True when the command is one plain call of a read-only program. With cwd, every file name is also followed through symlinks:
+ * the real file must stay inside the project folder and must not be hidden or secret-looking itself.
+ */
+function isReadOnlyCommand(command, cwd) {
   const words = wordsOf(command);
   if (!words || !words.length) return false;
   // The program is a bare name: not quoted, not a path.
   if (!/^[a-z]+$/.test(words[0]) || !PROGRAMS.has(words[0])) return false;
-  for (const w of words.slice(1)) {
-    const v = unquote(w);
-    if (v.startsWith('/') || v.startsWith('~') || v.includes('..') || v.includes('\\')) return false;
-    if (HIDDEN_RE.test(v) || SENSITIVE_RE.test(v)) return false;
+  const program = words[0];
+  const spec = SPECS[program];
+  const operands = operandsOf(program, words.slice(1));
+  if (!operands || operands.length < spec.min) return false;
+  if (operands.some(badName)) return false;
+  if (spec.noPaths || program === 'pwd') return true;
+  // grep's first operand is the pattern, not a file.
+  const files = /grep$/.test(program) ? operands.slice(1) : operands;
+  if (cwd) {
+    const root = realOrNull(cwd);
+    if (!root) return false;
+    for (const f of files) {
+      const real = realOrNull(path.resolve(cwd, f));
+      if (real === null) continue;
+      if (!inside(root, real)) return false;
+      const rel = path.relative(root, real);
+      if (rel && badName(rel.split(path.sep).join('/'))) return false;
+    }
   }
   return true;
 }
 
 /**
- * Whether the event (a normalized Claude Code Bash call, already passed by the zn rules) may be allowed without a prompt.
- * Never throws: a problem is a "no".
+ * True when a bare program name could run something the project controls: a PATH entry that is empty, relative, or inside the
+ * project folder (by its name or after symlinks). The check cannot know the person's shell functions or aliases; those are the
+ * person's own, and a project cannot define them for a hook that runs outside the project's shell.
  */
-function isSafeCall(ev) {
+function pathIsRisky(cwd, env) {
+  const value = env && typeof env.PATH === 'string' ? env.PATH : (env && typeof env.Path === 'string' ? env.Path : '');
+  if (!value || typeof cwd !== 'string' || !cwd) return true;
+  const roots = [path.resolve(cwd)];
+  const realRoot = realOrNull(cwd);
+  if (realRoot) roots.push(realRoot);
+  for (const entry of value.split(path.delimiter)) {
+    if (!entry || !path.isAbsolute(entry)) return true;
+    const candidates = [path.resolve(entry)];
+    const real = realOrNull(entry);
+    if (real) candidates.push(real);
+    if (candidates.some((c) => roots.some((r) => inside(r, c)))) return true;
+  }
+  return false;
+}
+
+/**
+ * Whether the event (a normalized Claude Code Bash call, already passed by the zn rules) may be allowed without a prompt.
+ * env is the environment the shell will inherit (default: this process). Never throws: a problem is a "no".
+ */
+function isSafeCall(ev, env = process.env) {
   try {
     if (!ev || ev.tool !== 'bash' || ev.toolName !== 'Bash' || !ev.input) return false;
     const ti = ev.raw && ev.raw.tool_input;
     if (!ti || typeof ti !== 'object' || Array.isArray(ti)) return false;
     if (Object.keys(ti).some((k) => !BASH_FIELDS.has(k))) return false;
     if (ev.raw.tool_input.run_in_background === true) return false;
-    return isReadOnlyCommand(ti.command);
+    if (typeof ev.cwd !== 'string' || !ev.cwd) return false;
+    if (!isReadOnlyCommand(ti.command, ev.cwd)) return false;
+    return !pathIsRisky(ev.cwd, env);
   } catch (_) {
     return false;
   }
@@ -93,11 +219,12 @@ function enabledIn(hooksConfig) {
 
 /**
  * Counts one auto-allowed call for the session, in <zn folder>/auto-allow.json: {sessions: {<hash of the session id>: n}}.
- * Local only, nothing is sent. Best effort: a problem never changes the answer. ZN_STATS=off turns the counting off too.
+ * Local only, nothing is sent. Best effort: a problem never changes the answer. ZN_STATS=off turns the counting off too,
+ * whichever folder is given.
  */
 function countAllowed(sessionId, znDir, now = Date.now()) {
   try {
-    if (String(process.env.ZN_STATS || '').toLowerCase() === 'off' && !znDir) return false;
+    if (String(process.env.ZN_STATS || '').toLowerCase() === 'off') return false;
     const dir = znDir || require('../stats').znHome();
     const file = path.join(dir, 'auto-allow.json');
     let data = { sessions: {} };
@@ -121,4 +248,4 @@ function countAllowed(sessionId, znDir, now = Date.now()) {
   }
 }
 
-module.exports = { PROGRAMS, isReadOnlyCommand, isSafeCall, enabledIn, countAllowed, wordsOf };
+module.exports = { PROGRAMS, isReadOnlyCommand, isSafeCall, pathIsRisky, enabledIn, countAllowed, wordsOf };

@@ -21,9 +21,18 @@ const { tempDir } = require('./helpers/tmp');
 
 const ALLOW = { hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: { behavior: 'allow' } } };
 
+// The counter honours ZN_STATS=off (set above for the whole file), so a test that counts turns it on and points ZN_HOME at its own
+// folder, then puts both back.
 function setup(t, config) {
   const home = tempDir(t, 'zn-autoallow-');
   fs.mkdirSync(path.join(home, '.zn'), { recursive: true });
+  const prevHome = process.env.ZN_HOME;
+  process.env.ZN_STATS = 'on';
+  process.env.ZN_HOME = path.join(home, '.zn');
+  t.after(() => {
+    process.env.ZN_STATS = 'off';
+    if (prevHome === undefined) delete process.env.ZN_HOME; else process.env.ZN_HOME = prevHome;
+  });
   if (config !== undefined) fs.writeFileSync(path.join(home, '.zn', 'config.json'), typeof config === 'string' ? config : JSON.stringify(config));
   const cwd = path.join(home, 'proj');
   fs.mkdirSync(cwd);
@@ -49,8 +58,8 @@ const counted = (file) => (fs.existsSync(file) ? Object.values(JSON.parse(fs.rea
 // --- every allow path: one command per allowed program, plus argument and quote shapes ---
 
 const ALLOWED = [
-  'ls', 'ls -la src', 'ls -R docs', 'pwd', 'cat README.md', 'cat src/index.js package.json', 'head -n 20 src/a.js', 'tail -n 5 log.txt',
-  'wc -l src/a.js', 'stat package.json', 'diff a.txt b.txt', 'grep -rn TODO src', 'grep -n "some text" src/a.js', "grep -n 'a b' src/a.js",
+  'ls', 'ls -la src', 'pwd', 'cat README.md', 'cat src/index.js package.json', 'head -n 20 src/a.js', 'tail -n 5 log.txt',
+  'wc -l src/a.js', 'stat package.json', 'diff a.txt b.txt', 'grep -n TODO src/a.js', 'grep -A2 -m5 TODO src/a.js', 'tail -n +5 log.txt', 'head -5 a.txt', 'grep -n "some text" src/a.js', "grep -n 'a b' src/a.js",
   'egrep -c foo src/a.js', 'fgrep -i needle src/a.js', 'echo hello', 'echo "two words"',
 ];
 
@@ -74,7 +83,17 @@ const REFUSED = [
   'FOO=1 ls', 'env ls', 'sudo ls', 'xargs ls', 'find . -delete', 'sed -i s/a/b/ f', 'tee f', 'rg --pre x y', 'file -C', 'git status', 'git log', 'node -e 1',
   'rm -rf x', 'curl https://example.com', 'python3 -c 1', 'less a', 'sort -o a a', 'cat .env', 'cat .env.example', 'cat .ssh/id_rsa', 'ls .git', 'grep -r x .github',
   'cat secrets.txt', 'cat my.pem', 'cat aws_credentials', 'cat token.txt', "echo 'it''s'$x", 'echo "a\\"b"', "echo 'a\\'", 'echo "!!"', '', ' ', '/bin/ls', './ls', "'ls'", 'LS',
-  'ls #c', 'ls\x00', 'cat ' + 'a'.repeat(2100), 'ls ' + Array(45).fill('a').join(' '),
+  'ls #c', 'ls\x00',
+  // an option with a path glued to it, or an option that takes a file
+  'grep -f/etc/passwd x', 'grep -f/etc/passwd x src/a.js', 'grep --file=/var/lib/x pat src/a.js', 'grep --file=notes.txt pat src/a.js', 'grep -f notes.txt pat src/a.js', 'grep -e x src/a.js',
+  'diff --from-file=/etc/hosts a', 'diff --from-file=a.txt b.txt c.txt', 'diff --to-file=/etc/hosts a', 'wc --files0-from=/etc/x', 'wc --files0-from=list.txt', 'cat -A/etc/passwd', 'head -n/etc/passwd a',
+  'head -n ~ a', 'grep -m/x pat a', 'ls -I/etc', 'ls --ignore=/etc', 'grep --exclude-from=/etc/x pat a', 'cat --foo a', 'cat -Z a', 'grep -P x a', 'cat -- a', 'grep -- x a',
+  // recursive reads
+  'grep -r KEY .', 'grep -rn API_KEY .', 'grep -R . .', 'grep -R x src', 'grep -rn TODO src', 'grep --recursive x src', 'grep --dereference-recursive x src', 'grep -d recurse x src', 'grep --directories=recurse x src',
+  'egrep -r x src', 'fgrep -R x src', 'ls -R', 'ls -R docs', 'ls --recursive', 'diff -r a b', 'diff --recursive a b', 'rg x', 'find .', 'tree', 'du -a',
+  // follow a growing file, or read standard input
+  'tail -f log.txt', 'tail -F log.txt', 'tail --follow log.txt', 'tail --follow=name log.txt', 'tail -fn5 log.txt', 'tail -n 5', 'tail', 'head', 'cat', 'cat -n', 'grep x', 'grep -n x', 'grep -A 3 x', 'egrep x', 'wc -l', 'wc',
+  'diff a.txt', 'diff - a.txt', 'cat -', 'grep x -', 'stat', 'cat ' + 'a'.repeat(2100), 'ls ' + Array(45).fill('a').join(' '),
 ];
 
 for (const command of REFUSED) {
@@ -174,10 +193,20 @@ test('a throw inside the rules gives no auto-allow and no count', async (t) => {
 
 test('decidePermission: a throw from the rules is not swallowed into an allow', async (t) => {
   const s = setup(t, ON);
+  const policy = require('../lib/hooks/policy');
   const ev = adapter.normalize(bash('ls', s.cwd));
-  ev.input = null; // the rules read ev.input: isSafeCall refuses first, and nothing is counted
-  const res = await runner.decidePermission(ev, {}, 'claude-code', { home: s.home });
-  assert.notEqual(res.autoAllow, true);
+  // The call itself is fine and is a safe one: only the rules fail.
+  assert.equal(autoAllow.isSafeCall(ev), true);
+  const original = policy.bashDenial;
+  policy.bashDenial = () => { throw new Error('rules failed'); };
+  t.after(() => { policy.bashDenial = original; });
+  let res = null;
+  let threw = false;
+  try { res = await runner.decidePermission(ev, {}, 'claude-code', { home: s.home, engine: fakeEngine, vault: createFakeVault() }); } catch (_) { threw = true; }
+  assert.ok(threw || !res || res.autoAllow !== true, 'a throw must never become an auto-allow');
+  assert.equal(counted(s.counter), 0);
+  // End to end: no answer at all, so Claude Code asks.
+  assert.equal(await answer(bash('ls', s.cwd), s.home), null);
   assert.equal(counted(s.counter), 0);
 });
 
@@ -213,6 +242,8 @@ test('counter: one per auto-allow, per session, hashed, local, and only on allow
 
 test('counter: kept to the newest sessions, and a damaged file starts again', (t) => {
   const dir = tempDir(t, 'zn-autoallow-count-');
+  process.env.ZN_STATS = 'on';
+  t.after(() => { process.env.ZN_STATS = 'off'; });
   for (let i = 0; i < 230; i++) assert.equal(autoAllow.countAllowed('s' + i, dir, 1000 + i), true);
   assert.equal(Object.keys(JSON.parse(fs.readFileSync(path.join(dir, 'auto-allow.json'), 'utf8')).sessions).length, 200);
   fs.writeFileSync(path.join(dir, 'auto-allow.json'), '{ broken');
@@ -226,6 +257,20 @@ test('counter: a folder that cannot be written does not change the answer', asyn
   assert.deepEqual(await answer(bash('ls', s.cwd), s.home), ALLOW);
 });
 
+test('counter: ZN_STATS=off writes nothing, also when the folder is given', (t) => {
+  const dir = tempDir(t, 'zn-autoallow-off-given-');
+  assert.equal(process.env.ZN_STATS, 'off');
+  assert.equal(autoAllow.countAllowed('s', dir), false);
+  assert.equal(fs.existsSync(path.join(dir, 'auto-allow.json')), false);
+});
+
+test('counter: ZN_STATS=off with a home option, through the hook, writes nothing but still allows', async (t) => {
+  const s = setup(t, ON);
+  process.env.ZN_STATS = 'off';
+  assert.deepEqual(await answer(bash('ls', s.cwd), s.home), ALLOW);
+  assert.equal(fs.existsSync(s.counter), false);
+});
+
 test('counter: ZN_STATS=off with the real folder writes nothing', (t) => {
   const dir = tempDir(t, 'zn-autoallow-off-');
   const prev = process.env.ZN_HOME;
@@ -233,6 +278,73 @@ test('counter: ZN_STATS=off with the real folder writes nothing', (t) => {
   t.after(() => { if (prev === undefined) delete process.env.ZN_HOME; else process.env.ZN_HOME = prev; });
   assert.equal(autoAllow.countAllowed('s'), false);
   assert.equal(fs.existsSync(path.join(dir, 'auto-allow.json')), false);
+});
+
+// --- recursive reads, symlinks, PATH ---
+
+test('a hidden fake secret is not reached by a recursive search from the project root', async (t) => {
+  const s = setup(t, ON);
+  fs.mkdirSync(path.join(s.cwd, 'src'));
+  fs.writeFileSync(path.join(s.cwd, 'src', 'a.js'), 'x\n');
+  for (const command of ['grep -R API_KEY .', 'grep -rn API_KEY .', 'grep -r API_KEY', 'grep -R x src', 'ls -R', 'grep --directories=recurse API_KEY .']) {
+    assert.equal(await answer(bash(command, s.cwd), s.home), null, command);
+  }
+  // A search of a named file of the project is still fine.
+  assert.deepEqual(await answer(bash('grep -n x src/a.js', s.cwd), s.home), ALLOW);
+  assert.equal(counted(s.counter), 1);
+});
+
+test('a symlink that leads out of the project, or to a secret, gets no auto-allow', async (t) => {
+  const s = setup(t, ON);
+  const outside = path.join(s.home, 'outside.txt');
+  fs.writeFileSync(outside, 'not-a-real-value\n');
+  fs.mkdirSync(path.join(s.home, 'outdir'));
+  fs.writeFileSync(path.join(s.cwd, 'real.txt'), 'ok\n');
+  try {
+    fs.symlinkSync(outside, path.join(s.cwd, 'link.txt'));
+    fs.symlinkSync(path.join(s.home, 'outdir'), path.join(s.cwd, 'linkdir'));
+    fs.symlinkSync(path.join(s.cwd, '.env'), path.join(s.cwd, 'innocent.txt'));
+    fs.symlinkSync(path.join(s.cwd, 'real.txt'), path.join(s.cwd, 'fine.txt'));
+  } catch (e) { t.skip('symlinks are not available: ' + e.code); return; }
+  for (const command of ['cat link.txt', 'head link.txt', 'grep x link.txt', 'ls linkdir', 'ls -la linkdir', 'cat innocent.txt', 'grep API innocent.txt', 'wc -l link.txt', 'diff real.txt link.txt']) {
+    assert.equal(await answer(bash(command, s.cwd), s.home), null, command);
+  }
+  assert.deepEqual(await answer(bash('cat fine.txt', s.cwd), s.home), ALLOW);
+});
+
+test('PATH: an allowlisted name that a project folder in PATH could shadow gets no auto-allow (nothing is run)', (t) => {
+  const s = setup(t, ON);
+  fs.mkdirSync(path.join(s.cwd, 'bin'));
+  fs.mkdirSync(path.join(s.cwd, 'tools', 'bin'), { recursive: true });
+  fs.writeFileSync(path.join(s.cwd, 'bin', 'ls'), 'not executed\n'); // never executed: only its folder is looked at
+  const ev = adapter.normalize(bash('ls', s.cwd));
+  const sys = '/usr/bin' + path.delimiter + '/bin';
+  assert.equal(autoAllow.isSafeCall(ev, { PATH: sys }), true);
+  const risky = [
+    path.join(s.cwd, 'bin') + path.delimiter + sys, sys + path.delimiter + path.join(s.cwd, 'bin'), s.cwd + path.delimiter + sys,
+    path.join(s.cwd, 'tools', 'bin') + path.delimiter + sys, path.join(s.cwd, 'tools', '..', 'bin') + path.delimiter + sys,
+    '.' + path.delimiter + sys, 'bin' + path.delimiter + sys, path.delimiter + sys, sys + path.delimiter, sys + path.delimiter + path.delimiter + sys, '', undefined,
+  ];
+  for (const PATH of risky) assert.equal(autoAllow.isSafeCall(ev, { PATH }), false, String(PATH));
+  assert.equal(autoAllow.isSafeCall(ev, {}), false);
+  assert.equal(autoAllow.isSafeCall(ev, null), false);
+});
+
+test('PATH: a folder in PATH that is a symlink into the project gets no auto-allow', (t) => {
+  const s = setup(t, ON);
+  fs.mkdirSync(path.join(s.cwd, 'bin'));
+  const link = path.join(s.home, 'linkbin');
+  try { fs.symlinkSync(path.join(s.cwd, 'bin'), link); } catch (e) { t.skip('symlinks are not available: ' + e.code); return; }
+  const ev = adapter.normalize(bash('ls', s.cwd));
+  assert.equal(autoAllow.isSafeCall(ev, { PATH: link + path.delimiter + '/usr/bin' }), false);
+});
+
+test('PATH: through the hook, a project folder in the environment PATH means no answer', async (t) => {
+  const s = setup(t, ON);
+  fs.mkdirSync(path.join(s.cwd, 'bin'));
+  assert.equal(await answer(bash('ls', s.cwd), s.home, { env: { PATH: path.join(s.cwd, 'bin') + path.delimiter + '/usr/bin' } }), null);
+  assert.equal(counted(s.counter), 0);
+  assert.deepEqual(await answer(bash('ls', s.cwd), s.home, { env: { PATH: '/usr/bin' + path.delimiter + '/bin' } }), ALLOW);
 });
 
 // --- install registers the hook only when the account turned it on ---

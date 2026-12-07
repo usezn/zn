@@ -2574,7 +2574,7 @@ async function decidePermission(ev, d, agentId, opts) {
   const autoAllow = require('./auto-allow');
   const none = { decision: 'allow' };
   if (!autoAllow.enabledIn(readConfig(opts.home).hooks)) return none;
-  if (!autoAllow.isSafeCall(ev)) return none;
+  if (!autoAllow.isSafeCall(ev, opts.env || process.env)) return none;
   const pre = unreadablePre(ev, agentId) || await decidePre(ev, d, agentId, opts);
   if (!pre || pre.decision !== 'allow') return none;
   const stats = pre.stats;
