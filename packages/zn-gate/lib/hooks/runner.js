@@ -2565,6 +2565,26 @@ function unreadablePre(ev, agentId) {
 }
 
 /**
+ * Claude Code PermissionRequest: the experimental auto-allow (lib/hooks/auto-allow.js). Off unless the account's config says
+ * {"hooks": {"autoAllow": true}}. Returns {decision: 'allow', autoAllow: true} only for a call that is a plain read-only Bash command
+ * AND that the rules pass exactly as for PreToolUse (nothing but a bare allow). Every other case, and any throw (the caller turns it
+ * into a decision that carries no autoAllow), is "no answer": Claude Code asks the person.
+ */
+async function decidePermission(ev, d, agentId, opts) {
+  const autoAllow = require('./auto-allow');
+  const none = { decision: 'allow' };
+  if (!autoAllow.enabledIn(readConfig(opts.home).hooks)) return none;
+  if (!autoAllow.isSafeCall(ev)) return none;
+  const pre = unreadablePre(ev, agentId) || await decidePre(ev, d, agentId, opts);
+  if (!pre || pre.decision !== 'allow') return none;
+  const stats = pre.stats;
+  const clean = Object.keys(pre).every((k) => k === 'decision' || (k === 'stats' && stats && !stats.redacted && !Object.keys(stats.detections || {}).length));
+  if (!clean) return none;
+  autoAllow.countAllowed(ev.sessionId, autoAllow.znFolder(opts.home));
+  return { decision: 'allow', autoAllow: true };
+}
+
+/**
  * Handle one raw event. Returns {output, stderr} where output is the JSON
  * value to print (or null for "no opinion").
  * opts: {engine, vault, failMode, home}
@@ -2583,6 +2603,7 @@ async function handle(adapter, rawEvent, opts = {}) {
     await injectTestFault();
     // The decision stays an allow (nothing zn registered for names this event), but the person is told how to update.
     if (!ev || !ev.event) decision = unknownEventDecision(adapter.id);
+    else if (ev.event === 'pre_tool' && ev.permissionRequest && adapter.id === 'claude-code') decision = await decidePermission(ev, d, adapter.id, opts);
     else if (ev.event === 'pre_tool') { if (adapter.id === 'claude-code') recordConfigBaseline(ev, opts); decision = unreadablePre(ev, adapter.id) || await decidePre(ev, d, adapter.id, opts); }
     else if (ev.event === 'post_tool') decision = await decidePost(ev, d, adapter.id, opts);
     else if (ev.event === 'user_prompt') { if (adapter.id === 'claude-code') recordConfigBaseline(ev, opts); decision = await decidePrompt(ev, d, adapter.id); }
@@ -3254,7 +3275,7 @@ async function handleEvent(args, state, readText) {
   }
 }
 
-module.exports = { readSeen, writeSeen, readConfig, handle, main, writeAnswer, oversizeEventForTest: oversizeEvent, failDecision, mapStrings, capNesting, decidePre, decidePost, INVISIBLE_CHARS_RE, postDeadlineMs, POST_STDIN_CAP, POST_TOKEN_CAP, POST_SCAN_CAP, topLevelKeys, decidePrompt, decideExpansion, decideStop, hasPrivateKey, VAULT_CLIENT_FILES, applyHunks };
+module.exports = { readSeen, writeSeen, readConfig, decidePermission, handle, main, writeAnswer, oversizeEventForTest: oversizeEvent, failDecision, mapStrings, capNesting, decidePre, decidePost, INVISIBLE_CHARS_RE, postDeadlineMs, POST_STDIN_CAP, POST_TOKEN_CAP, POST_SCAN_CAP, topLevelKeys, decidePrompt, decideExpansion, decideStop, hasPrivateKey, VAULT_CLIENT_FILES, applyHunks };
 
 // Direct entry (`node lib/hooks/runner.js <agent>`): what installed hooks call,
 // so a hook does not pay for loading the rest of the CLI.
