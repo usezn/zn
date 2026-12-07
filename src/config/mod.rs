@@ -1177,10 +1177,10 @@ impl ZnConfig {
 
         if let Some(secret) = &self.security.jwt_secret {
             if secret.len() < MIN_JWT_SECRET_BYTES {
-                return Err(anyhow!(
-                    "ZN_JWT_SECRET must be at least {} bytes (for example `openssl rand -hex 32`)",
-                    MIN_JWT_SECRET_BYTES
-                ));
+                return Err(anyhow!(crate::user_errors::jwt_secret_too_short(
+                    MIN_JWT_SECRET_BYTES,
+                    secret.len()
+                )));
             }
         }
 
@@ -1219,9 +1219,9 @@ impl ZnConfig {
         if self.environment == "production"
             && (!self.audit.encryption_enabled || self.audit.encryption_key.is_none())
         {
-            return Err(anyhow!(
-                "Audit log encryption is MANDATORY in production. Please set ZN_DB_KEY."
-            ));
+            return Err(anyhow!(crate::user_errors::production_needs_key(
+                "the environment is set to \"production\" (ZN_ENV or \"environment\" in zn.json)"
+            )));
         }
 
         if self.audit.store_payloads
@@ -2344,5 +2344,35 @@ mod kms_type_tests {
                 .to_string();
             assert!(err.contains("kms.key_id"), "{err}");
         }
+    }
+}
+
+#[cfg(test)]
+mod startup_message_tests {
+    use super::*;
+
+    #[test]
+    fn a_short_jwt_secret_says_how_long_it_is_and_what_to_do() {
+        let mut c = ZnConfig::default();
+        c.security.jwt_secret = Some("short".to_string());
+        let m = c.validate().unwrap_err().to_string();
+        assert!(
+            m.contains("5 characters")
+                && m.contains("ZN_JWT_SECRET")
+                && m.contains("openssl rand -hex 32"),
+            "{m}"
+        );
+    }
+
+    #[test]
+    fn production_without_a_key_says_why_it_is_production() {
+        let mut c = ZnConfig::default();
+        c.environment = "production".to_string();
+        c.audit.encryption_key = None;
+        let m = c.validate().unwrap_err().to_string();
+        assert!(
+            m.contains("ZN_DB_KEY") && m.contains("production") && m.contains("ZN_ENV"),
+            "{m}"
+        );
     }
 }

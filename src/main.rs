@@ -392,7 +392,12 @@ fn bind_error(addr: &str, port: u16, e: &std::io::Error) -> anyhow::Error {
             "Port {port} is already in use, so the Management API cannot start on {addr}. Stop the program that uses it, or pick another port with --port <number> (or set ZN_PORT, or server.port in zn.json)."
         )
     } else {
-        anyhow!("Cannot start the Management API on {addr}: {e}")
+        anyhow!(zn::user_errors::bind_problem(
+            addr,
+            port,
+            e.kind(),
+            &e.to_string()
+        ))
     }
 }
 
@@ -495,9 +500,7 @@ async fn start_proxy(args: Args) -> Result<()> {
             } else {
                 None
             };
-            Arc::new(Box::new(
-                LocalVault::new(vault_key).map_err(|e| anyhow!("Invalid vault key: {}", e))?,
-            ))
+            Arc::new(Box::new(LocalVault::new(vault_key)?))
         }
     };
 
@@ -635,7 +638,13 @@ async fn start_proxy(args: Args) -> Result<()> {
 
     // Initialize Neural Memory (SQLite)
     let vector_db_path = "data/vectors";
-    std::fs::create_dir_all(vector_db_path).ok();
+    std::fs::create_dir_all(vector_db_path).map_err(|e| {
+        anyhow!(zn::user_errors::state_folder_problem(
+            std::path::Path::new(vector_db_path),
+            "its vector memory",
+            &e
+        ))
+    })?;
     let memory = Arc::new(
         zn::ai::VectorMemory::new(
             vector_db_path,
@@ -1338,7 +1347,13 @@ async fn build_pipeline_from(config: ZnConfig) -> Result<AnalyzerPipeline> {
 
     // Initialize vector memory
     let vector_db_path = "data/vectors";
-    std::fs::create_dir_all(vector_db_path).ok();
+    std::fs::create_dir_all(vector_db_path).map_err(|e| {
+        anyhow!(zn::user_errors::state_folder_problem(
+            std::path::Path::new(vector_db_path),
+            "its vector memory",
+            &e
+        ))
+    })?;
     let memory = Arc::new(
         zn::ai::VectorMemory::new(
             vector_db_path,
@@ -2737,7 +2752,7 @@ fn init_tracing() -> Result<TracingGuard> {
     }
     let exporter = exporter
         .build()
-        .map_err(|e| anyhow!("Failed to initialize OTLP exporter: {}", e))?;
+        .map_err(|e| anyhow!(zn::user_errors::otlp_problem(&e.to_string())))?;
     let provider = SdkTracerProvider::builder()
         .with_batch_exporter(exporter)
         .with_resource(
@@ -3038,9 +3053,7 @@ fn resolve_db_key(
         None => Ok((config_key, false)),
         Some(Ok(key)) => Ok((Some(key), false)),
         Some(Err(_)) if allow_config_fallback => Ok((config_key, true)),
-        Some(Err(e)) => Err(format!(
-            "Failed to fetch the encryption key from the KMS: {e}. Refusing to start with a different key. Fix the KMS access, or set kms.allow_config_fallback = true to allow the key from the config."
-        )),
+        Some(Err(e)) => Err(zn::user_errors::kms_fetch_problem(&e)),
     }
 }
 

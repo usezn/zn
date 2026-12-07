@@ -89,9 +89,8 @@ pub fn generate_ws_token_file(db_path: impl AsRef<Path>, token: &str) -> Result<
     let file = ws_token_file_for(db_path);
     write_seed_key_file(&file, token).map_err(|e| {
         anyhow!(
-            "Could not save the MCP WebSocket token to {}: {}. Set ZN_MCP_WS_TOKEN to use your own token.",
-            file.display(),
-            e
+            "{e} The token belongs in {}. Or set ZN_MCP_WS_TOKEN to use your own token.",
+            crate::user_errors::display_path(&file)
         )
     })?;
     Ok(file)
@@ -103,13 +102,24 @@ pub fn generate_ws_token_file(db_path: impl AsRef<Path>, token: &str) -> Result<
 /// followed.
 pub fn write_seed_key_file(path: &Path, key: &str) -> Result<()> {
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
-        std::fs::create_dir_all(dir)
-            .map_err(|e| anyhow!("Failed to create directory {:?}: {}", dir, e))?;
+        std::fs::create_dir_all(dir).map_err(|e| {
+            anyhow!(crate::user_errors::private_file_problem(
+                "create the folder",
+                dir,
+                &e
+            ))
+        })?;
     }
     match std::fs::remove_file(path) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(anyhow!("Failed to replace {:?}: {}", path, e)),
+        Err(e) => {
+            return Err(anyhow!(crate::user_errors::private_file_problem(
+                "replace the old file",
+                path,
+                &e
+            )))
+        }
     }
     let mut opts = std::fs::OpenOptions::new();
     opts.write(true).create_new(true);
@@ -118,12 +128,22 @@ pub fn write_seed_key_file(path: &Path, key: &str) -> Result<()> {
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o600);
     }
-    let mut file = opts
-        .open(path)
-        .map_err(|e| anyhow!("Failed to create {:?}: {}", path, e))?;
+    let mut file = opts.open(path).map_err(|e| {
+        anyhow!(crate::user_errors::private_file_problem(
+            "create the file",
+            path,
+            &e
+        ))
+    })?;
     writeln!(file, "{}", key)
         .and_then(|_| file.sync_all())
-        .map_err(|e| anyhow!("Failed to write {:?}: {}", path, e))?;
+        .map_err(|e| {
+            anyhow!(crate::user_errors::private_file_problem(
+                "write the file",
+                path,
+                &e
+            ))
+        })?;
     Ok(())
 }
 
@@ -204,7 +224,9 @@ impl TenantStore {
         seed_key_file: Option<&Path>,
     ) -> Result<Self> {
         {
-            let db = conn.lock().map_err(|e| anyhow!("Lock poisoned: {}", e))?;
+            let db = conn
+                .lock()
+                .map_err(|_| anyhow!(crate::user_errors::lock_poisoned("the tenant list")))?;
 
             db.execute(
                 "CREATE TABLE IF NOT EXISTS tenants (
@@ -217,7 +239,7 @@ impl TenantStore {
                 )",
                 [],
             )
-            .map_err(|e| anyhow!("Failed to create tenants table: {}", e))?;
+            .map_err(|e| anyhow!(crate::user_errors::tenants_table_problem(&e.to_string())))?;
 
             // Seed a default 'global' tenant if none exist for easy startup
             let count: i64 = db.query_row("SELECT COUNT(*) FROM tenants", [], |r| r.get(0))?;
@@ -326,7 +348,7 @@ impl TenantStore {
         let db = self
             .conn
             .lock()
-            .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
+            .map_err(|_| anyhow!(crate::user_errors::lock_poisoned("the tenant list")))?;
 
         let id = Uuid::new_v4().to_string();
         let api_key_hash = Self::hash_api_key(api_key);
@@ -345,7 +367,7 @@ impl TenantStore {
         let db = self
             .conn
             .lock()
-            .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
+            .map_err(|_| anyhow!(crate::user_errors::lock_poisoned("the tenant list")))?;
 
         let mut stmt = db.prepare(
             "SELECT id, name, namespace, role, created_at FROM tenants ORDER BY created_at DESC",
@@ -379,7 +401,7 @@ impl TenantStore {
         let db = self
             .conn
             .lock()
-            .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
+            .map_err(|_| anyhow!(crate::user_errors::lock_poisoned("the tenant list")))?;
         let api_key_hash = Self::hash_api_key(api_key);
 
         let mut stmt =
@@ -699,5 +721,46 @@ mod tests {
     fn empty_api_key_finds_no_tenant() {
         let store = setup_test_store();
         assert!(store.find_by_api_key("").unwrap().is_none());
+    }
+}
+
+#[cfg(test)]
+mod startup_problem_tests {
+    use super::*;
+
+    #[test]
+    fn a_key_file_in_a_folder_that_cannot_exist_says_what_failed_and_what_to_do() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("not-a-folder");
+        std::fs::write(&file, "x").unwrap();
+        let err = write_seed_key_file(&file.join("sub").join("key.txt"), "k")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("create the folder")
+                && err.contains("not-a-folder")
+                && err.contains("--db-path"),
+            "{err}"
+        );
+        assert!(!err.contains("os error") && !err.contains("\\\\"), "{err}");
+    }
+
+    #[test]
+    fn a_poisoned_lock_gets_a_plain_message() {
+        let conn = Arc::new(Mutex::new(Connection::open_in_memory().unwrap()));
+        let c2 = conn.clone();
+        let _ = std::thread::spawn(move || {
+            let _g = c2.lock().unwrap();
+            panic!("poison");
+        })
+        .join();
+        let err = TenantStore::init(conn, None, None)
+            .err()
+            .expect("must fail")
+            .to_string();
+        assert!(
+            err.contains("Restart zn") && !err.contains("PoisonError"),
+            "{err}"
+        );
     }
 }
