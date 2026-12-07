@@ -23,6 +23,7 @@ const { readRegularText } = require('./read-regular');
 const REGISTRY_NAME = 'canary.json';
 const MAX_VALUES = 32;
 const MAX_FILES = 8;
+const MAX_TAIL = 400; // a longer file tail is not a real canary path: the record is unusable
 const WINDOW = 2 * 1024 * 1024; // text is scanned in windows of this size that overlap by the longest thing looked for
 const SCAN_CAP = 32 * 1024 * 1024; // above this a text is not scanned: it counts as a hit (fail closed)
 
@@ -64,7 +65,7 @@ function readRegistry(znDir) {
     if (!j || typeof j !== 'object' || !Array.isArray(j.files) || !Array.isArray(j.values)) return { invalid: true };
     // A record that was edited by hand is not trusted: each tail must be the tail of its own path and name a canary,
     // the same rule `canary create` applies, so `canary remove` can never delete a file that is not one.
-    const files = j.files.filter((f) => f && typeof f.path === 'string' && typeof f.tail === 'string' && f.tail.length >= 3 && f.tail === tailOf(f.path) && /canary/i.test(f.tail)).slice(0, MAX_FILES);
+    const files = j.files.filter((f) => f && typeof f.path === 'string' && typeof f.tail === 'string' && f.tail.length >= 3 && f.tail.length <= MAX_TAIL && f.tail === tailOf(f.path) && /canary/i.test(f.tail)).slice(0, MAX_FILES);
     const values = j.values.filter((v) => typeof v === 'string' && v.length >= 12 && v.length <= 200).slice(0, MAX_VALUES);
     if (!files.length || files.length !== j.files.length || values.length !== j.values.length || !values.length) return { invalid: true };
     return { files, values };
@@ -96,7 +97,7 @@ function find(text, registry) {
 function containsAny(text, needles) {
   if (text.length <= WINDOW) return needles.some((n) => text.includes(n));
   const longest = needles.reduce((m, n) => Math.max(m, n.length), 1);
-  const step = WINDOW - longest;
+  const step = Math.max(1, WINDOW - longest);
   for (let i = 0; i < text.length; i += step) {
     const w = text.slice(i, i + WINDOW);
     if (needles.some((n) => w.includes(n))) return true;

@@ -405,6 +405,7 @@ function instructionWritesOf(opts) {
  * holds one. A canary record that cannot be read is a note to the user, never a silent pass.
  */
 const CANARY_UNREADABLE = 'zn: the canary credentials record cannot be read, so the canary files are not being watched. Run `zn-gate canary status`.';
+const CANARY_SCAN_FAILED = 'zn: the canary credentials check could not scan this tool output, so it was not checked for canary values. Run `zn-gate canary status`.';
 const CANARY_CONFIG_UNREADABLE = 'zn: the zn config file cannot be read, so the canary credentials check is treated as on and asks. Fix ~/.zn/config.json or run `zn-gate canary status`.';
 
 /*
@@ -457,7 +458,7 @@ async function canaryOutput(ev, opts) {
     if (st.mode === 'ask') return { note: message };
     return { deny: { decision: 'deny', message, kinds: ['canary-credentials'], stats: { detections: { CANARY_CREDENTIALS: 1 } } } };
   } catch (_) {
-    return null;
+    return { note: CANARY_SCAN_FAILED };
   }
 }
 

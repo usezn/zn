@@ -452,3 +452,29 @@ test('remove keeps a file that replaced the canary, and keeps the record when a 
   assert.ok(fs.existsSync(f2));
   assert.ok(fs.existsSync(path.join(env2.home, '.zn', 'canary.json')));
 });
+
+test('a scan that throws on an output gives a notice and the other output checks still run', async (t) => {
+  const env = setup(t, { canaryCredentials: true });
+  create(env);
+  const realFind = canary.find;
+  t.after(() => { canary.find = realFind; });
+  canary.find = () => { throw new Error('scan failed'); };
+  const quiet = await post(env, 'Bash', { command: 'ls' }, { stdout: 'ok', stderr: '', interrupted: false, isImage: false });
+  assert.equal(quiet.decision.decision, 'allow');
+  assert.match(quiet.decision.userMessage, /could not scan this tool output/);
+  const out = await post(env, 'Bash', { command: 'ls' }, { stdout: '​'.repeat(70000), stderr: '', interrupted: false, isImage: false });
+  assert.equal(out.decision.decision, 'deny');
+  assert.match(out.decision.message, /invisible characters/);
+});
+
+test('a record with a huge file tail is unusable and a scan with a long needle terminates', (t) => {
+  const env = setup(t, { canaryCredentials: true });
+  fs.mkdirSync(path.join(env.home, '.zn'), { recursive: true });
+  const p = path.join('/x', 'a'.repeat(3 * 1024 * 1024) + '-canary', 'f.env');
+  fs.writeFileSync(path.join(env.home, '.zn', 'canary.json'), JSON.stringify({ version: 1, files: [{ path: p, tail: canary.tailOf(p) }], values: ['zn_canary_example_key_abcdef123456'] }));
+  const t0 = Date.now();
+  assert.equal(canary.readRegistry(path.join(env.home, '.zn')).invalid, true);
+  const hit = canary.find('x'.repeat(5 * 1024 * 1024), { files: [{ path: p, tail: 'n'.repeat(3 * 1024 * 1024) }], values: ['zn_canary_example_key_abcdef123456'] });
+  assert.equal(hit, null);
+  assert.ok(Date.now() - t0 < 20000, 'finished in bounded time');
+});
