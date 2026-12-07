@@ -16,7 +16,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from . import __version__
 from .rules import RULES_VERSION, evaluate, mask_pii_preview, mask_token_runs
@@ -572,6 +572,15 @@ def scan_target_text(text: str) -> Optional[str]:
     return None if unresolved else spelled
 
 
+def _scan_order_key(path: Path, base: Path) -> Tuple[bytes, ...]:
+    """Sort key that lists files like a depth-first walk with each folder's entries sorted by UTF-8 bytes."""
+    try:
+        parts = path.relative_to(base).parts
+    except ValueError:
+        parts = path.parts
+    return tuple(part.encode("utf-8", errors="surrogateescape") for part in parts)
+
+
 def cmd_scan(args: argparse.Namespace) -> int:
     spelled_target = scan_target_text(args.path)
     if spelled_target is None:
@@ -642,6 +651,9 @@ def cmd_scan(args: argparse.Namespace) -> int:
                     continue
                 if p.suffix.lower() in valid_exts or p.name.lower().startswith(".env") or p.name in _KEY_FILE_NAMES:
                     files_to_scan.append(p)
+        # Same order as the npm package: each folder's entries by name (UTF-8 bytes), folders walked in place, so the
+        # findings do not depend on the file system.
+        files_to_scan.sort(key=lambda fp: _scan_order_key(fp, target_path))
 
     home_files = set()
     mcp_only_files = set()
@@ -943,6 +955,10 @@ def _run_evidence_pack(args: argparse.Namespace) -> int:
     return 0
 
 
+# The npm package shows the last 20 records on the stats screen.
+_EVIDENCE_TAIL = 20
+
+
 def cmd_evidence(args: argparse.Namespace) -> int:
     if getattr(args, "check", None) and getattr(args, "pack_action", None) != "pack":
         print("zn-gate: --check DIR works only with evidence pack: zn-gate evidence pack --check DIR.", file=sys.stderr)
@@ -1035,15 +1051,31 @@ def cmd_evidence(args: argparse.Namespace) -> int:
         return 0 if res.get("valid") else 1
 
     stats = get_evidence_stats()
+    rule = ("\u2500" if _icon(SHIELD) == SHIELD else "-") * 51
     print(f"\n{_lead(SHIELD)}zn Evidence Ledger Stats ({EVIDENCE_FILE})")
-    print(f"  Total Events   : {stats.get('total', 0)}")
-    print(f"  Blocked Drops  : {stats.get('blocks', 0)}")
-    print(f"  Allowed Passes : {stats.get('allows', 0)}")
-    print(f"  Integrity      : {'VALID' if stats.get('valid') else 'CORRUPTED'}")
+    print(rule)
+    print(f"  Total Events  : {stats.get('total', 0)}")
+    print(f"  Blocked Drops : {stats.get('blocks', 0)}")
+    print(f"  Allowed Passes: {stats.get('allows', 0)}")
+    print(f"  Shadow Alerts : {stats.get('shadows', 0)}")
+    print(f"  Integrity     : {'VALID' if stats.get('valid') else 'CORRUPTED'}")
     if not stats.get("valid") and stats.get("error"):
-        print(f"  Details        : {stats.get('error')}")
-        print(f"  Recovery       : {recovery_hint()}")
-    print()
+        print(f"  Details       : {stats.get('error')}")
+        print(f"  Recovery      : {recovery_hint()}")
+    print(rule)
+    tail = _EVIDENCE_TAIL
+    print(f"Recent Events (last {min(tail, stats.get('total', 0))}):")
+    recent = stats.get("recent") or []
+    if not recent:
+        print("  No events recorded yet.\n")
+    else:
+        for rec in recent[-tail:]:
+            verdict = str(rec.get("verdict")).lower()
+            tag = "BLOCK" if verdict == "block" else ("SHADOW" if verdict == "shadow" else "ALLOW")
+            stamp = str(rec.get("timestamp") or "")[11:19]
+            print(f"  {stamp} [{tag}] tool={rec.get('tool_name') or 'call'} rule={rec.get('rule') or 'none'} "
+                  f"hash={str(rec.get('record_hash') or '')[:10]}...")
+        print("\nTip: Run 'zn-gate evidence --ui' to open interactive dashboard.\n")
     return 0
 
 

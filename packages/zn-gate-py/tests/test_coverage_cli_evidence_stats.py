@@ -470,7 +470,7 @@ def test_cmd_evidence_stats(capsys):
     with mock.patch.object(cli, "get_evidence_stats", return_value=st):
         assert cli.cmd_evidence(argparse.Namespace()) == 0
     out = capsys.readouterr().out
-    assert "Total Events   : 5" in out and "CORRUPTED" in out
+    assert "Total Events  : 5" in out and "CORRUPTED" in out
 
 
 def test_cmd_stats_validates_days(capsys):
