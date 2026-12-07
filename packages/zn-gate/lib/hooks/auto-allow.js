@@ -165,6 +165,8 @@ function isReadOnlyCommand(command, cwd) {
       const real = realOrNull(path.resolve(cwd, f));
       if (real === null) continue;
       if (!inside(root, real)) return false;
+      // A file-reading program gets regular files only: a folder (diff . sub, cat .), a device, a fifo or a socket is a no.
+      if (program !== 'ls') { try { if (!fs.statSync(real).isFile()) return false; } catch (_) { return false; } }
       const rel = path.relative(root, real);
       if (rel && badName(rel.split(path.sep).join('/'))) return false;
     }

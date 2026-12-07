@@ -294,6 +294,19 @@ test('a hidden fake secret is not reached by a recursive search from the project
   assert.equal(counted(s.counter), 1);
 });
 
+test('a folder, a fifo or a device as a file operand gets no auto-allow, while ls of a folder stays fine', async (t) => {
+  const s = setup(t, ON);
+  fs.mkdirSync(path.join(s.cwd, 'sub'));
+  fs.writeFileSync(path.join(s.cwd, 'sub', 'a.txt'), 'x\n');
+  fs.writeFileSync(path.join(s.cwd, 'a'), 'x\n');
+  fs.writeFileSync(path.join(s.cwd, 'b'), 'x\n');
+  const refused = ['diff . sub', 'diff a sub/', 'diff a sub', 'diff sub sub', 'cat .', 'cat sub', 'cat sub/', 'wc -l sub', 'wc .', 'head sub', 'tail sub', 'stat .', 'grep x .', 'grep x sub', 'cat /dev/null'];
+  if (spawnSync('mkfifo', [path.join(s.cwd, 'pipe')]).status === 0) refused.push('cat pipe', 'diff a pipe', 'wc -c pipe');
+  for (const command of refused) assert.equal(await answer(bash(command, s.cwd), s.home), null, command);
+  assert.deepEqual(await answer(bash('ls sub', s.cwd), s.home), ALLOW);
+  assert.deepEqual(await answer(bash('diff a b', s.cwd), s.home), ALLOW);
+});
+
 test('a symlink that leads out of the project, or to a secret, gets no auto-allow', async (t) => {
   const s = setup(t, ON);
   const outside = path.join(s.home, 'outside.txt');
