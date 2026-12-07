@@ -524,7 +524,7 @@ function signatureSettingsOf(opts) {
 }
 
 /** The warnings for `files`, as text lines; [] when the check is off. */
-function signatureWarnings(files, opts) {
+function signatureWarnings(files, opts, cwd) {
   let sig;
   let settings;
   try {
@@ -532,7 +532,7 @@ function signatureWarnings(files, opts) {
     settings = signatureSettingsOf(opts);
     if (!settings.on) return [];
     const file = signatureStateFile(opts);
-    const res = sig.check(files, settings, readSeen(file), { tool: opts.signatureTool });
+    const res = sig.check(files, settings, readSeen(file), { tool: opts.signatureTool, projectDir: cwd, trustedDirs: opts.signatureTrustedDirs });
     writeSeen(file, res.seen);
     return res.warnings;
   } catch (_) {
@@ -556,7 +556,7 @@ function decideSessionStart(ev, opts) {
   try {
     if (!signatureSettingsOf(opts).on) return base;
     const home = opts.home || require('../stats').userHome();
-    warnings = signatureWarnings(require('../instruction-signatures').filesFor(ev.cwd, home, require('./policy').INSTRUCTION_FILE_NAMES), opts);
+    warnings = signatureWarnings(require('../instruction-signatures').filesFor(ev.cwd, home, require('./policy').INSTRUCTION_FILE_NAMES), opts, ev.cwd);
   } catch (_) {
     warnings = ['zn: the check of signed instruction files failed, so those files are not verified.'];
   }
@@ -2323,7 +2323,7 @@ function unsignedNotice(ev, text, opts) {
     const prev = readSeen(sf);
     const key = require('crypto').createHash('sha256').update(String(ev.filePath)).update('\0').update(text).digest('hex').slice(0, 24);
     if (prev.includes(key)) return null;
-    const warnings = signatureWarnings([ev.filePath], opts);
+    const warnings = signatureWarnings([ev.filePath], opts, ev.cwd);
     writeSeen(sf, prev.concat([key]));
     if (!warnings.length) return null;
     return { decision: 'deny', noBlock: true, kinds: ['instructions-unsigned'], message: warnings.slice(0, 3).join(' ') };
