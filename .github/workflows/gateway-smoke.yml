@@ -4,12 +4,16 @@ name: Gateway smoke (Windows and macOS)
 # Builds the zn binary and runs .github/scripts/gateway_smoke.py against it: management API and WebSocket handshake,
 # one call the policy blocks, a secret split inside one message, an audit database that cannot be written (locked
 # at start, unusable path at start, locked after start) and an interrupt (Ctrl+C on Windows, SIGINT and SIGTERM on
-# Unix) with its exit code. It has no pull request or push trigger on purpose: Windows and macOS runners are the
-# scarce ones, and the Linux behaviour is also covered by tests/gateway_e2e.rs. Start it from the Actions tab or with
-# `gh workflow run gateway-smoke.yml --ref <branch>`. The result of each platform is uploaded as a JSON artifact
-# that is kept for 3 days.
+# Unix) with its exit code. Pull requests run it only when they change the smoke itself: Windows and macOS runners
+# are the scarce ones, and the Linux behaviour is also covered by tests/gateway_e2e.rs. Otherwise start it from the
+# Actions tab or with `gh workflow run gateway-smoke.yml --ref <branch>`. The result of each platform is uploaded
+# as a JSON artifact that is kept for 3 days.
 on:
   workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/gateway-smoke.yml
+      - .github/scripts/gateway_smoke.py
 
 permissions:
   contents: read
