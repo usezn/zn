@@ -31,8 +31,11 @@ on:
 permissions:
   contents: read
 
+# One run at a time per branch and area. The area is in the group so that a queued run for another area is not
+# replaced (GitHub keeps one waiting run per group). The group used to end in the run id, which is different
+# for every run, so nothing was ever serialised.
 concurrency:
-  group: windows-check-pass-${{ github.run_id }}
+  group: windows-check-pass-${{ github.ref }}-${{ inputs.row }}
   cancel-in-progress: false
 
 env:
