@@ -123,3 +123,43 @@ test('the folder CLAUDE_CONFIG_DIR names counts', async (t) => {
   process.env.CLAUDE_CONFIG_DIR = other;
   assert.match(refusal(s), /DYLD_INSERT_LIBRARIES/);
 });
+
+// ZN_HOME outside the account home: the account's own ~/.claude/settings.json is still read (no opts.home: HOME at call time).
+function outsideZnHome(t, s) {
+  const data = tempDir(t, 'zn-data-');
+  const znData = path.join(data, 'zn-data');
+  fs.mkdirSync(znData, { recursive: true });
+  fs.writeFileSync(path.join(znData, 'config.json'), JSON.stringify({ hooks: { autoAllow: true } }));
+  const prev = { ZN_HOME: process.env.ZN_HOME, HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
+  process.env.ZN_HOME = znData;
+  process.env.HOME = s.home;
+  process.env.USERPROFILE = s.home;
+  t.after(() => {
+    for (const k of Object.keys(prev)) { if (prev[k] === undefined) delete process.env[k]; else process.env[k] = prev[k]; }
+  });
+}
+const answerNoHome = async (s) => (await runner.handle(adapter, call(s.cwd), { engine: fakeEngine, vault: createFakeVault(), failMode: 'open' })).output;
+
+test('ZN_HOME outside the home does not hide LD_PRELOAD in the account settings', async (t) => {
+  const s = setup(t);
+  outsideZnHome(t, s);
+  fs.writeFileSync(s.files.user, JSON.stringify({ env: { LD_PRELOAD: '/opt/example/libdemo.so' } }));
+  assert.equal(await answerNoHome(s), null);
+});
+
+test('ZN_HOME outside the home and opts.home set: the account settings still count', async (t) => {
+  const s = setup(t);
+  outsideZnHome(t, s);
+  fs.writeFileSync(s.files.user, JSON.stringify({ env: { BASH_ENV: '/opt/example/startup.sh' } }));
+  assert.equal(await answer(s), null);
+});
+
+test('ZN_HOME outside the home and CLAUDE_CONFIG_DIR: the named folder still counts', async (t) => {
+  const s = setup(t);
+  outsideZnHome(t, s);
+  const other = path.join(s.home, 'other-config');
+  fs.mkdirSync(other);
+  fs.writeFileSync(path.join(other, 'settings.json'), JSON.stringify({ env: { LD_PRELOAD: '/opt/example/libdemo.so' } }));
+  process.env.CLAUDE_CONFIG_DIR = other;
+  assert.equal(await answerNoHome(s), null);
+});

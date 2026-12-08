@@ -2564,6 +2564,11 @@ function unreadablePre(ev, agentId) {
   return null;
 }
 
+/** The home that holds the agent account settings (.claude/settings.json): opts.home, else the current HOME or USERPROFILE, else os.homedir(). ZN_HOME plays no part. */
+function settingsHome(opts) {
+  return (opts && opts.home) || process.env.HOME || process.env.USERPROFILE || require('os').homedir();
+}
+
 /**
  * Claude Code PermissionRequest: the experimental auto-allow (lib/hooks/auto-allow.js). Off unless the account's config says
  * {"hooks": {"autoAllow": true}}. Returns {decision: 'allow', autoAllow: true} only for a call that is a plain read-only Bash command
@@ -2576,7 +2581,7 @@ async function decidePermission(ev, d, agentId, opts) {
   if (!autoAllow.enabledIn(readConfig(opts.home).hooks)) return none;
   if (!autoAllow.isSafeCall(ev)) return none;
   // Startup variables in the agent's own settings (LD_PRELOAD, BASH_ENV ...) would change even a full-path read-only program: ask.
-  const refusal = autoAllow.startupEnvRefusal(ev.cwd, path.dirname(autoAllow.znFolder(opts.home)));
+  const refusal = autoAllow.startupEnvRefusal(ev.cwd, settingsHome(opts));
   if (refusal) return { decision: 'allow', autoAllowRefused: refusal };
   const pre = unreadablePre(ev, agentId) || await decidePre(ev, d, agentId, opts);
   if (!pre || pre.decision !== 'allow') return none;
