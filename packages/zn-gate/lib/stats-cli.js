@@ -86,9 +86,9 @@ function explainShare(out) {
   out(`Where: ${share.ENDPOINT}.\n`);
 }
 
-async function run(args, out = (s) => process.stdout.write(s), { confirm = confirmInTerminal } = {}) {
+async function run(args, out = (s) => process.stdout.write(s), { confirm = confirmInTerminal, err = (s) => process.stderr.write(s) } = {}) {
   const o = parse(args);
-  if (o.bad) { out(USAGE); return 2; }
+  if (o.bad) { err(USAGE); return 2; }
   if (o.rest[0] === 'share') {
     const sub = o.rest[1] || 'status';
     if (sub === 'on') {
@@ -124,7 +124,7 @@ async function run(args, out = (s) => process.stdout.write(s), { confirm = confi
       out(share.status().share ? 'Sharing pseudonymous daily counts: on.\n' : 'Sharing pseudonymous daily counts: off (the default).\n');
       return 0;
     }
-    out('Usage: zn-gate stats share on|off|status|show\n');
+    err('Usage: zn-gate stats share on|off|status|show\n');
     return 2;
   }
   const s = stats.summary({ days: o.days });
@@ -137,6 +137,7 @@ async function run(args, out = (s) => process.stdout.write(s), { confirm = confi
     out(JSON.stringify({ ...s, top_rules_days: top.days, top_rules: top.rules, sharing: share.status().share, sent_days: sentDays, send_failed: res.failed }, null, 2) + '\n');
   } else {
     printSummary(s, out, top);
+    if (res.skipped === 'local-only') out('  Sharing is on, but ZN_LOCAL_ONLY is set, so nothing was sent.\n');
     for (const d of sentDays) out(`  Shared pseudonymous counts for ${d}.\n`);
     if (res.failed) out(`  ${res.failed} day(s) could not be shared; they will be tried next time.\n`);
   }

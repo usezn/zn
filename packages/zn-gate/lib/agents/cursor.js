@@ -204,7 +204,7 @@ function commandFor(opts = {}) {
   if (opts.command) return cfg.hookCommand(id, opts);
   if ((opts.scope || 'user') === 'project') {
     // `zn` from the PATH inside zn's start guard (launcher.projectShCommand / projectWindowsScript): a missing zn or Node.js blocks.
-    return (event) => (platform === 'win32' ? launcher.windowsScriptCommand(launcher.projectWindowsScript(id, event)) : launcher.projectShCommand(id, event));
+    return (event) => (platform === 'win32' ? launcher.windowsScriptCommand(launcher.projectWindowsScript(id, event)) : launcher.projectShCommand(id, event, { platform }));
   }
   const node = opts.nodePath || process.execPath;
   const runner = opts.runnerPath || cfg.runnerPath();
@@ -221,6 +221,7 @@ function commandFor(opts = {}) {
 
 function install(opts = {}) {
   const file = hooksFile(opts);
+  cfg.assertProjectPath(file, opts, 'install', id);
   const data = cfg.readJson(file);
   const report = { settings: file, backup: cfg.backup(file), warnings: [] };
   data.version = data.version || 1;
@@ -251,6 +252,7 @@ function install(opts = {}) {
 
 function uninstall(opts = {}) {
   const file = hooksFile(opts);
+  cfg.assertProjectPath(file, opts, 'uninstall', id);
   const report = { settings: file, backup: null, removed: 0, warnings: [] };
   if (!fs.existsSync(file)) return report;
   const data = cfg.readJson(file);

@@ -45,6 +45,9 @@ function gitStatusOf(file) {
   // English messages (to tell "not a repository" from other failures), and no fsmonitor: core.fsmonitor in the
   // repository's own .git/config names a program that git would otherwise run.
   const env = { ...exe.programEnv(), LC_ALL: 'C', LANGUAGE: 'C' };
+  // The repository, its configuration and the programs git uses come from the folder alone: GIT_DIR, GIT_CONFIG_COUNT,
+  // GIT_EXEC_PATH and the other GIT_* variables of the agent's environment, which the project can set, are not passed on.
+  for (const k of Object.keys(env)) if (/^GIT_/i.test(k)) delete env[k];
   const run = (args) => spawnSync(git, ['-c', 'core.fsmonitor=false', '-C', dir, ...args], { encoding: 'utf8', windowsHide: true, env });
   const top = run(['rev-parse', '--show-toplevel']);
   if (top.error) return 'unknown';

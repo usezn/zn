@@ -396,10 +396,11 @@ test('MCP: personal data in an object key of a call with a URL asks', async () =
   assert.equal((await mcp({ url: 'https://example.com/a', [JANE]: 'x' })).decision, 'ask');
 });
 
-test('MCP: personal data deeper than the walk, or after 2000 leaves, still asks', async () => {
+test('MCP: personal data after 2000 leaves still asks, and a call nested deeper than zn reads is refused', async () => {
   let deep = { note: 'contact ' + JANE };
   for (let i = 0; i < 9; i++) deep = { level: deep };
-  assert.equal((await mcp({ url: 'https://example.com/a', extra: deep })).decision, 'ask');
+  // Arguments zn cannot read to the end are refused before any question (the hooks cannot tell what a deep value names).
+  assert.equal((await mcp({ url: 'https://example.com/a', extra: deep })).decision, 'deny');
   const many = Array.from({ length: 2100 }, (_, i) => 'filler ' + i);
   assert.equal((await mcp({ url: 'https://example.com/a', items: many, last: 'contact ' + JANE })).decision, 'ask');
   assert.equal(policy.egressMcpCovers({ url: 'https://example.com/a', extra: deep }), false);
@@ -507,4 +508,34 @@ test('advice: neither the question nor the refusal carries a $NAME or tells an a
     assert.doesNotMatch(r, /pass any secret through an environment variable/);
     assert.ok(!r.includes(EMAIL));
   }
+});
+
+/* ------------------------- parts over the scan cap ------------------------- */
+
+const BIG_PAD = 'a'.repeat(1024 * 1024 + 100 * 1024);
+
+test('egress refuses a WebFetch URL with a part over the scan cap, with the data past the first MiB', async (t) => {
+  const home = homeWith(t, { egressCheck: 'deny' });
+  const r = await pre('WebFetch', { url: `https://example.com/?q=${BIG_PAD}&email=${EMAIL}`, prompt: 'x' }, { home });
+  assert.equal(r.decision, 'deny');
+  assert.match(r.reason, /too large for zn to check/);
+  assert.doesNotMatch(r.reason, new RegExp(EMAIL.replace(/[.]/g, '\.')));
+  const ask = await pre('WebFetch', { url: `https://example.com/?q=${BIG_PAD}`, prompt: 'x' });
+  assert.equal(ask.decision, 'ask');
+  assert.match(ask.reason, /too large for zn to check/);
+});
+
+test('egress: a URL just under the scan cap and an email at the head behave as before', async (t) => {
+  const home = homeWith(t, { egressCheck: 'deny' });
+  const under = 'a'.repeat(1024 * 1024 - 1000);
+  assert.equal((await pre('WebFetch', { url: `https://example.com/?q=${under}`, prompt: 'x' }, { home })).decision, 'none');
+  const tail = await pre('WebFetch', { url: `https://example.com/?q=${under}&email=${EMAIL}`, prompt: 'x' }, { home });
+  assert.equal(tail.decision, 'deny'); // under the cap the whole URL is scanned, as before
+  const head = await pre('WebFetch', { url: `https://example.com/?email=${EMAIL}&q=${BIG_PAD}`, prompt: 'x' }, { home });
+  assert.equal(head.decision, 'deny');
+});
+
+test('egress off: a very large URL is not scanned and not refused', async (t) => {
+  const home = homeWith(t, { egressCheck: 'off' });
+  assert.equal((await pre('WebFetch', { url: `https://example.com/?q=${BIG_PAD}&email=${EMAIL}`, prompt: 'x' }, { home })).decision, 'none');
 });

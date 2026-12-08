@@ -18,8 +18,7 @@ const PKG = path.join(__dirname, '..', '..');
 // Two pull requests that bump different versions add different files, so their
 // snapshots never touch the same lines and merge without a conflict.
 const SNAPSHOT_DIR = path.join(PKG, 'test', 'fixtures', 'rules_snapshot');
-// Entries kept per layer; older ones are removed when the snapshot is regenerated.
-const KEEP_ENTRIES = 5;
+// Old entries are never deleted: a version bump only adds a new file.
 const VERSION_FORMAT = /^\d{4}-\d{2}-\d{2}\.\d+$/;
 const UPDATE_HINT = 'run node packages/zn-gate/scripts/update-rules-snapshot.js from the repository root';
 // Codes that the update script refuses to write over (unless --force).
@@ -66,7 +65,7 @@ const LAYERS = {
     },
   },
   audit: {
-    files: ['lib/audit/rules.js', 'lib/audit/patterns.js'],
+    files: ['lib/audit/rules.js', 'lib/audit/patterns.js', 'lib/loader-env.js'],
     versionFile: 'lib/audit/rules.js',
     versionConst: 'AUDIT_RULES_VERSION',
     ids: () => {
@@ -78,6 +77,7 @@ const LAYERS = {
   policy: {
     files: [
       'lib/hooks/policy.js',
+      'lib/win-path.js',
       'lib/hooks/curl-files.js',
       'lib/broker/files.js',
       'lib/broker/markers.js',
@@ -85,10 +85,17 @@ const LAYERS = {
       'lib/shell-quote.js',
       'lib/destructive.js',
       'lib/shell-vars.js',
+      'lib/loader-env.js',
     ],
     versionFile: 'lib/hooks/policy.js',
     versionConst: 'POLICY_RULES_VERSION',
     ids: () => exportedNames(load('lib/hooks/policy.js')),
+  },
+  command: {
+    files: ['lib/destructive.js', 'lib/win-path.js'],
+    versionFile: 'lib/destructive.js',
+    versionConst: 'COMMAND_RULES_VERSION',
+    ids: () => exportedNames(load('lib/destructive.js')),
   },
 };
 
@@ -128,13 +135,14 @@ function computeSnapshot() {
   return { layers };
 }
 
-function entryFile(name, version) {
-  return path.join(SNAPSHOT_DIR, name, `${version}.json`);
+// `dir` is for the generator's test only; everything else reads the committed fixtures.
+function entryFile(name, version, dir = SNAPSHOT_DIR) {
+  return path.join(dir, name, `${version}.json`);
 }
 
 // Entries of one layer, oldest version first. Files with a malformed name are ignored.
-function readLayerEntries(name) {
-  const dir = path.join(SNAPSHOT_DIR, name);
+function readLayerEntries(name, root = SNAPSHOT_DIR) {
+  const dir = path.join(root, name);
   if (!fs.existsSync(dir)) return [];
   const entries = [];
   for (const f of fs.readdirSync(dir)) {
@@ -145,23 +153,20 @@ function readLayerEntries(name) {
 }
 
 // Returns null when no layer has any entry yet.
-function readSnapshot() {
+function readSnapshot(dir = SNAPSHOT_DIR) {
   const layers = {};
   let any = false;
   for (const name of Object.keys(LAYERS)) {
-    layers[name] = readLayerEntries(name);
+    layers[name] = readLayerEntries(name, dir);
     if (layers[name].length) any = true;
   }
   return any ? { layers } : null;
 }
 
-function writeSnapshot(snapshot) {
+function writeSnapshot(snapshot, dir = SNAPSHOT_DIR) {
   for (const [name, layer] of Object.entries(snapshot.layers)) {
-    fs.mkdirSync(path.join(SNAPSHOT_DIR, name), { recursive: true });
-    fs.writeFileSync(entryFile(name, layer.version), JSON.stringify(layer, null, 2) + '\n');
-    // Drop the oldest entries; nobody edits them, so deleting them cannot conflict.
-    const old = readLayerEntries(name).slice(0, -KEEP_ENTRIES);
-    for (const e of old) fs.unlinkSync(entryFile(name, e.version));
+    fs.mkdirSync(path.join(dir, name), { recursive: true });
+    fs.writeFileSync(entryFile(name, layer.version, dir), JSON.stringify(layer, null, 2) + '\n');
   }
 }
 

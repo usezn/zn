@@ -202,7 +202,10 @@ test('antigravity: the Windows launcher is an encoded PowerShell script that pri
   const { windowsCommandScript } = require('../lib/shell-quote');
   const script = launcher.windowsScript('antigravity', 'PreToolUse', 'C:\\Program Files\\nodejs\\node.exe', 'C:\\zn\\lib\\hooks\\runner.js');
   assert.ok(script.endsWith(' # zn hook antigravity'));
-  const m = /WriteLine\('(\{"decision":"deny".*?\})'\); \[Console\]::Error/.exec(script);
+  // The answer reads its text from $zr: put the text back to read the JSON it prints.
+  const zr = /\$zr='([^']*)'; if \(\$env:COR_ENABLE_PROFILING/.exec(script);
+  assert.ok(zr, script);
+  const m = /WriteLine\('(\{"decision":"deny".*?\})'\); \[Console\]::Error/.exec(script.split("' + $zr + '").join(zr[1]));
   assert.ok(m, script);
   const out = JSON.parse(m[1]);
   assert.equal(out.decision, 'deny');
@@ -255,7 +258,7 @@ test('a hook that starts and then fails is blocked, not passed through, and zn o
   }
 });
 
-test('windows: cursor and gemini also print their deny JSON, call zn.cmd and leave early only on 0 or 2', (t) => {
+test('windows: cursor and gemini also print their deny JSON, run nothing from the PATH and leave early only on 0 or 2', (t) => {
   const { windowsCommandScript } = require('../lib/shell-quote');
   for (const [id, ev, deny] of [['cursor', 'beforeShellExecution', '"permission":"deny"'], ['gemini', 'BeforeTool', '"decision":"deny"']]) {
     const home = tempDir(t, 'zn-more-launchers-win2-');
@@ -267,7 +270,8 @@ test('windows: cursor and gemini also print their deny JSON, call zn.cmd and lea
     const s = windowsCommandScript(cmd);
     assert.ok(s.startsWith("$ProgressPreference='SilentlyContinue';"), id);
     assert.ok(s.includes(deny), id + ' deny JSON');
-    assert.ok(s.includes("& (zf 'zn.cmd') hook " + id) && !/& zn hook/.test(s), id + ' zn.cmd');
+    assert.ok(!s.includes("'zn.cmd'") && !s.includes('function zf(') && !/& zn hook/.test(s), id + ': no zn.cmd from the PATH');
+    assert.ok(s.includes('-and (zh)) { $zt=1; '), id + ': the runner is checked before it runs');
     assert.ok(!/exit \$LASTEXITCODE \}/.test(s.replace(/if \(\(\$LASTEXITCODE -eq 0 -and \(zk\)\) -or \$LASTEXITCODE -eq 2\) \{ zx 0 \}/g, '')), id + ' no unconditional exit');
     assert.match(s, /exit 0 # zn hook /, id + ': Cursor and Gemini read the deny JSON only with exit 0');
     assert.ok(s.includes('-eq 2) { zx 0 }'), id + ': the runner refusal is passed on as exit 0');

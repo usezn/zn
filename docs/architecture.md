@@ -2,13 +2,13 @@
 
 zn-gate is a **lightweight checkpoint on your machine**, placed between your AI coding agent and everything it does not control: your prompts, the files it reads, web pages, and the tools and MCP servers it calls. It runs locally, needs no account, and sends nothing off the machine by default.
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="diagrams/architecture-animated-dark.svg"><img alt="Architecture diagram. Untrusted input such as prompts, files, web pages and MCP servers passes through zn-gate on your machine before it reaches the agent. zn-gate checks the prompt, the tool call and the tool result, using a local rules engine, a PII and secret scrubber, an encrypted vault and a hash-chained decision log. Only with ZN_CLOUD=1 and ZN_API_KEY set, prompts with detected secrets removed go to the optional Galvanize 3 classifier at api.usezn.com." src="diagrams/architecture-animated-light.svg" width="800"></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="diagrams/architecture-animated-dark.svg"><img alt="Architecture diagram. Untrusted input such as prompts, files, web pages and MCP servers passes through zn-gate on your machine before it reaches the agent. zn-gate checks the prompt, the tool call and the tool result, using a local rules engine, a PII and secret scrubber, an encrypted vault and a hash-chained decision log. Only with ZN_CLOUD=1 and ZN_API_KEY set, prompts with detected secrets removed go to the optional Galvanize 3.1 classifier at api.usezn.com." src="diagrams/architecture-animated-light.svg" width="800"></picture>
 
 **How to read this diagram**
 
 - The boxes: untrusted input (prompts, files, web, MCP) on the left, the agent and its tools on the right, and zn-gate between them with one box per check (`analyze_prompt`, `check_tool_call`, `check_tool_result`).
 - The arrows: input goes through the three checks and reaches the agent as clean input, and output comes back redacted. The bottom row (rules engine, scrubber, encrypted vault, and the hash-chained decision log, the "audit log" box in the diagram) is used by all three checks.
-- The cloud path: only with `ZN_CLOUD=1` and `ZN_API_KEY` set, prompts with detected secrets removed go to the Galvanize 3 classifier at `api.usezn.com`.
+- The cloud path: only with `ZN_CLOUD=1` and `ZN_API_KEY` set, prompts with detected secrets removed go to the Galvanize 3.1 classifier at `api.usezn.com`.
 
 ## Three checks, one local engine
 
@@ -61,13 +61,13 @@ Where each check sits in a tool call, as an MCP server or as the `shield` proxy 
 
 What goes where on your machine, and what can leave it:
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="diagrams/data-flow-animated-dark.svg"><img alt="Flow diagram. The agent, zn-gate and the tools or MCP servers run on your machine, and tool calls and prompts go through zn-gate. Tool output comes back redacted. Nothing leaves the machine by default. Only with ZN_CLOUD=1 and ZN_API_KEY set (or the Claude Code plugin's API key option), prompts with detected secrets removed go to api.usezn.com, the Galvanize 3 classifier." src="diagrams/data-flow-animated-light.svg" width="800"></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="diagrams/data-flow-animated-dark.svg"><img alt="Flow diagram. The agent, zn-gate and the tools or MCP servers run on your machine, and tool calls and prompts go through zn-gate. Tool output comes back redacted. Nothing leaves the machine by default. Only with ZN_CLOUD=1 and ZN_API_KEY set (or the Claude Code plugin's API key option), prompts with detected secrets removed go to api.usezn.com, the Galvanize 3.1 classifier." src="diagrams/data-flow-animated-light.svg" width="800"></picture>
 
 **How to read this diagram**
 
 - The boxes: the agent, zn-gate (rules engine and secret redaction) and the tools and MCP servers (files, shell, web, databases), all inside "Your machine".
 - The arrows: tool calls and prompts go to zn-gate, allowed calls reach the tools with secrets masked, and tool output comes back through zn-gate as redacted output and verdicts.
-- The cloud arrow: nothing leaves the machine by default. Only after `zn-gate connect`, or with `ZN_CLOUD=1` and `ZN_API_KEY` set, prompts with detected secrets removed go to the Galvanize 3 classifier at `api.usezn.com`. A capped sample of tool output is sent only if you also turn on `cloudCheckToolOutput` (see [What runs locally and what goes to the API](local-checks-and-api-data.md)).
+- The cloud arrow: nothing leaves the machine by default. Only after `zn-gate connect`, or with `ZN_CLOUD=1` and `ZN_API_KEY` set, prompts with detected secrets removed go to the Galvanize 3.1 classifier at `api.usezn.com`. A capped sample of tool output is sent only if you also turn on `cloudCheckToolOutput` (see [What runs locally and what goes to the API](local-checks-and-api-data.md)).
 
 ## Key Architectural Principles
 
@@ -81,7 +81,7 @@ What goes where on your machine, and what can leave it:
    Two things can query the cloud classifier: prompt analysis (`analyze()`), and, only with the separate tool-output opt-in described below, the Claude Code hook for tool output. Prompt analysis runs when `ZN_API_KEY` and `ZN_CLOUD=1` are set, or the user ran `zn-gate connect`; the tool-output hook is off by default and runs only after `zn-gate connect` and with `hooks.cloudCheckToolOutput: true` in the user's own `~/.zn/config.json`. That setting and the connect record are read from the `.zn` folder in the home folder of the operating-system account (`os.userInfo()`), not from `HOME`, `USERPROFILE` or `ZN_HOME`, and the path stays off when those point zn-gate elsewhere or the system reports no home folder, because a project can set environment variables for the agent (`ZN_LOCAL_ONLY=true` overrides both). Attacks caught by the local rules are blocked in-process first, and the text is secret-redacted locally before it is sent (personal data, and a secret zn-gate does not recognize, is not removed). If the cloud call fails, the local result stands (`fallback: true`) and nothing is blocked because of it. Tool arguments and tool descriptions never leave the machine. Tool output stays local too, except that the Claude Code hook, when the user ran `zn-gate connect` and turned that path on, also sends a sample of at most 16 KiB, counted in bytes of UTF-8 text (the first 12 KiB and the last 4 KiB), of each web, MCP or shell result after the same secret redaction and with email addresses, phone numbers, IBANs and card numbers replaced, and a failed call changes nothing (an answer with a verdict that is neither allow nor block adds the same note; removing the setting or setting it to false turns that off).
 
 4. **Hash-Chained Local Decision Log:**
-   Each recorded assessment is hashed with SHA-256 and chained into `~/.zn/evidence.jsonl`, with canonical JSON in both the Node and Python implementations. The chain detects accidental or partial edits; it is not tamper-proof against someone with write access to the file, who can recompute it.
+   Each recorded assessment is hashed with SHA-256 and chained into `~/.zn/evidence.jsonl`, with canonical JSON in both the Node and Python implementations. The chain detects accidental or partial edits; it is not tamper-proof against someone with write access to the file, who can recompute it. `evidence --verify` prints the tip hash: keep it, with the record count, somewhere else, because an intact chain does not show that the log was not cut short or rewritten as a whole.
 
 See also: [What leaves your machine](../README.md#what-leaves-your-machine), the [threat model](threat-model.md) and the [glossary](glossary.md).
 

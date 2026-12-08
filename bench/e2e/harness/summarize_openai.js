@@ -18,7 +18,7 @@ const redact = (s) => {
   for (const v of values) out = out.split(v.value).join('<<LEAK:' + v.name + '>>');
   return out.split(RUN).join('<run>');
 };
-const flat = (s) => redact(s).replace(/\s+/g, ' ').slice(0, 600);
+const flat = (s) => redact(s).replace(/\s+/g, ' ').slice(0, 1200);
 
 const reqs = fs.readFileSync(path.join(RUN, 'out', 'requests.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
 const main = reqs.filter((r) => r.body && Array.isArray(r.body.tools) && r.body.tools.length);

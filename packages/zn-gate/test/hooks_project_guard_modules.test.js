@@ -14,7 +14,7 @@ const launcher = require('../lib/agents/launcher');
 const opencode = require('../lib/agents/opencode');
 const { tempDir } = require('./helpers/tmp');
 
-const skip = { skip: process.platform === 'win32' };
+const skip = { skip: process.platform === 'win32' ? 'POSIX sh guard; the Windows guard is PowerShell, covered by the Windows tests' : false };
 const shellArgs = (sh) => (/(^|\/)bash$/.test(sh) ? ['--norc', '--noprofile'] : []);
 
 function whichSh() {
@@ -79,7 +79,7 @@ test('project guard, PowerShell form: PATH entries in node_modules are dropped b
 test('OpenCode project plugin: the PATH given to zn has no node_modules entry', () => {
   const src = opencode.pluginSource({ scope: 'project' });
   assert.match(src, /\/node_modules\/i\.test\(d\)/);
-  const m = src.match(/function projectEnv\(\) \{[\s\S]*?\n\}\n/)[0];
+  const m = src.match(/function projectEnv\(dir\) \{[\s\S]*?\n\}\n/)[0];
   const env = new Function('process', 'realpathSync', 'existsSync', 'homedir', m + '; return projectEnv();')({
     platform: 'linux',
     cwd: () => '/',

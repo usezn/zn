@@ -1,0 +1,2 @@
+### Security
+- The gateway WebSocket endpoint now limits how many messages are processed at once across all connections (`server.ws_max_inflight_messages`, default 16; the others wait) and how many messages one connection may send per second (`server.ws_max_messages_per_second`, default 50). A connection over the rate is closed with code 1008. Before this, a client could send messages without bound, and many large messages could be held in memory at the same time.

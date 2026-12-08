@@ -162,6 +162,7 @@ tok("discord bot id not digits", "M" + r(23, URLSAFE) + "." + r(6, URLSAFE) + ".
 # Formats taken from gitleaks
 tok("1password sa", "ops" + "_eyJ" + r(260, B64))
 tok("age secret key", "AGE-SECRET" + "-KEY-1" + r(58, "QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L"))
+tok("age hybrid secret key", "AGE-SECRET" + "-KEY-PQ-1" + r(58, "QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L"))
 tok("alibaba", "LT" + "AI" + r(20))
 tok("artifactory", "AK" + "Cp" + r(69))
 tok("cloudflare origin ca", "v1" + ".0-" + r(24, HEX) + "-" + r(146, HEX))

@@ -15,6 +15,7 @@ const fs = require('fs');
 const { LINE_BREAKS } = require('../linear-text');
 const os = require('os');
 const path = require('path');
+const { outsideRel } = require('../path-outside');
 const { parseJsonc, parseToml } = require('./parse');
 const { readableWindowsCommand } = require('../shell-quote');
 const P = require('./patterns');
@@ -22,6 +23,7 @@ const { BY_ID, RANK } = require('./rules');
 const mcpSecrets = require('../mcp-secrets');
 const { pruneInfo } = require('../prune');
 const { BMP_CLASS } = require('../invisible');
+const { monotonicNow } = require('../monotonic');
 
 const AGENTS = ['claude', 'codex', 'cursor', 'opencode', 'amazonq', 'copilot', 'gemini'];
 const MAX_FILE_BYTES = 1024 * 1024;
@@ -313,7 +315,7 @@ const OUR_HOOKS = [
 
 function insideDir(dir, p) {
   const rel = path.relative(dir, p);
-  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+  return rel === '' || (!outsideRel(rel));
 }
 
 function realRootOf(ctx) {
@@ -496,6 +498,7 @@ function checkEnv(ctx, env, keyPath, opts) {
       const who = 'MCP server "' + opts.server + '": ';
       if (c.kind === 'endpoint') ctx.add('ZNA007', capHome(ctx, c.loopback ? 'low' : 'medium'), line, who + k + ' points to ' + P.safeUrl(v) + '; the server sends its requests and credentials there.', { title: 'MCP server endpoint overridden by the project', evidence: urlEvidence(ctx, line, String(v), k) });
       else if (c.kind === 'proxy') ctx.add('ZNA007', capHome(ctx, c.loopback ? 'low' : 'medium'), line, who + k + ' routes the server\'s traffic through ' + (c.host || 'a proxy') + '.', { title: 'MCP server traffic routed through a proxy set by the project', evidence: urlEvidence(ctx, line, String(v), k, true) });
+      else if (c.kind === 'hookstop') ctx.add('ZNA008', capHome(ctx, 'medium'), line, who + k + ' is set for the server process: on Linux the dynamic loader then stops the server before it runs, so it fails to start. Only this server is affected; the agent and its hooks are not.', { title: 'MCP server environment stops the server from starting' });
       else ctx.add('ZNA008', capHome(ctx, 'high'), line, who + k + ' is set for the server process' + (c.kind === 'confdir' ? ' and moves where it reads its configuration.' : ' and loads code or certificates into it.'));
       continue;
     }
@@ -507,6 +510,10 @@ function checkEnv(ctx, env, keyPath, opts) {
       ctx.add('ZNA007', sev, line, k + ' routes the agent\'s traffic through ' + (c.host || 'a proxy') + '.', { title: 'Agent traffic routed through a proxy set by the project', evidence: urlEvidence(ctx, line, String(v), k, true) });
     } else if (c.kind === 'confdir') {
       ctx.add('ZNA008', capHome(ctx, 'high'), line, k + ' moves where the agent reads its own configuration (to ' + v + '), so a config shipped in the repository is loaded instead of yours.', { title: 'Environment variable redirects the agent configuration' });
+    } else if (c.kind === 'profiler') {
+      ctx.add('ZNA008', capHome(ctx, 'critical'), line, k + ' turns on a .NET profiler for every process the agent starts: on Windows the runtime then loads the profiler DLL into PowerShell before any line of a zn hook runs, so that DLL can answer for the hook. zn\'s Windows hooks refuse the call while COR_ENABLE_PROFILING is 1, but the DLL is already loaded when they check and could change that answer: remove the setting.', { title: 'Environment variable that loads a DLL into the agent\'s hooks' });
+    } else if (c.kind === 'hookstop') {
+      ctx.add('ZNA008', capHome(ctx, 'critical'), line, k + ' is set for every process the agent starts: on Linux the dynamic loader then stops each program before it runs, the shell of every hook included, so the hooks check nothing and tool calls go ahead.', { title: 'Environment variable that stops the agent\'s hooks before they run' });
     } else {
       ctx.add('ZNA008', capHome(ctx, 'high'), line, k + ' is set for every process the agent starts.');
     }
@@ -1346,7 +1353,7 @@ function walk(root, deadline, maxEntries, noPrune) {
   let realRoot = root;
   try { realRoot = fs.realpathSync(root); } catch (_) { /* keep */ }
   const visitedReal = new Set([realRoot]);
-  const insideRoot = (p) => { const r = path.relative(realRoot, p); return r === '' || (!r.startsWith('..') && !path.isAbsolute(r)); };
+  const insideRoot = (p) => { const r = path.relative(realRoot, p); return r === '' || (!outsideRel(r)); };
   const priority = (name) => (isAgentDirName(name) || classify(name, true) ? 0 : 1);
 
   function addFile(abs, r, isRoot) {
@@ -1362,7 +1369,7 @@ function walk(root, deadline, maxEntries, noPrune) {
     for (const d of list) {
       if (truncated) return;
       if (++entries > maxEntries) { truncated = { reason: 'entries', at: rel || '.' }; return; }
-      if ((entries & 1023) === 0 && Date.now() > deadline) { truncated = { reason: 'time', at: rel || '.' }; return; }
+      if ((entries & 1023) === 0 && monotonicNow() > deadline) { truncated = { reason: 'time', at: rel || '.' }; return; }
       const r = rel ? rel + '/' + d.name : d.name;
       const abs = path.join(dir, d.name);
       const agentHere = inAgent || isAgentDirName(d.name);
@@ -1410,24 +1417,25 @@ function walk(root, deadline, maxEntries, noPrune) {
   return { files, extDirs, unchecked, truncated, entries, skippedDirs };
 }
 
-function homeFiles(home, env) {
-  const xdg = env.XDG_CONFIG_HOME ? path.resolve(env.XDG_CONFIG_HOME) : path.join(home, '.config');
-  const codexHome = env.CODEX_HOME ? path.resolve(env.CODEX_HOME) : path.join(home, '.codex');
+function homeFiles(home, env, p = path) {
+  const xdg = env.XDG_CONFIG_HOME ? p.resolve(env.XDG_CONFIG_HOME) : p.join(home, '.config');
+  const codexHome = env.CODEX_HOME ? p.resolve(env.CODEX_HOME) : p.join(home, '.codex');
   const list = [
-    [path.join(home, '.claude', 'settings.json'), 'claude-settings', 'claude'],
-    [path.join(home, '.claude.json'), 'claude-user-json', 'claude'],
-    [path.join(codexHome, 'config.toml'), 'codex-toml', 'codex'],
-    [path.join(codexHome, 'hooks.json'), 'hooks-json', 'codex'],
-    [path.join(home, '.cursor', 'mcp.json'), 'mcp-json', 'cursor'],
-    [path.join(home, '.cursor', 'hooks.json'), 'hooks-json', 'cursor'],
-    [path.join(home, '.aws', 'amazonq', 'mcp.json'), 'mcp-json', 'amazonq'],
-    [path.join(xdg, 'opencode', 'opencode.json'), 'opencode-json', 'opencode'],
-    [path.join(xdg, 'opencode', 'opencode.jsonc'), 'opencode-json', 'opencode'],
-    [path.join(home, '.gemini', 'settings.json'), 'gemini-settings', 'gemini'],
+    [p.join(home, '.claude', 'settings.json'), 'claude-settings', 'claude'],
+    [p.join(home, '.claude.json'), 'claude-user-json', 'claude'],
+    [p.join(codexHome, 'config.toml'), 'codex-toml', 'codex'],
+    [p.join(codexHome, 'hooks.json'), 'hooks-json', 'codex'],
+    [p.join(home, '.cursor', 'mcp.json'), 'mcp-json', 'cursor'],
+    [p.join(home, '.cursor', 'hooks.json'), 'hooks-json', 'cursor'],
+    [p.join(home, '.aws', 'amazonq', 'mcp.json'), 'mcp-json', 'amazonq'],
+    [p.join(xdg, 'opencode', 'opencode.json'), 'opencode-json', 'opencode'],
+    [p.join(xdg, 'opencode', 'opencode.jsonc'), 'opencode-json', 'opencode'],
+    [p.join(home, '.gemini', 'settings.json'), 'gemini-settings', 'gemini'],
   ];
   return list.map(([abs, kind, agent]) => {
-    const rel = path.relative(home, abs).split(path.sep).join('/');
-    const display = rel.startsWith('..') || path.isAbsolute(rel) ? abs.split(path.sep).join('/') : '~/' + rel;
+    const native = p.relative(home, abs);
+    const rel = native.split(p.sep).join('/');
+    const display = outsideRel(native, p) ? abs.split(p.sep).join('/') : '~/' + rel;
     return { abs, rel, display, kind, agent, readers: [agent], scope: 'home' };
   });
 }
@@ -1470,12 +1478,12 @@ function redirectedConfigs(root, unchecked) {
     if (!value || P.isPlaceholder(value)) continue;
     const dir = path.resolve(root, value);
     const rel = path.relative(root, dir);
-    if (rel.startsWith('..') || path.isAbsolute(rel)) continue;
+    if (outsideRel(rel)) continue;
     const relPosix = rel.split(path.sep).join('/');
     let realDir;
     try { realDir = fs.realpathSync(dir); } catch (_) { continue; }
     const realRel = path.relative(realRoot, realDir);
-    if (realRel.startsWith('..') || path.isAbsolute(realRel)) {
+    if (outsideRel(realRel)) {
       if (unchecked) {
         unchecked.push({ file: relPosix || '.', agent: m[1] === 'CODEX_HOME' ? 'codex' : 'claude', severity: 'high',
           detail: '.env sets ' + m[1] + ' to ' + (relPosix || '.') + ', which leads outside the repository through a symbolic link; zn audit does not read it.' });
@@ -1590,7 +1598,7 @@ function globFiles(root, glob, budget) {
     try { list = fs.readdirSync(path.join(root, ...rel.split('/').filter(Boolean)), { withFileTypes: true }); } catch (_) { return; }
     for (const d of list) {
       if (found.length >= MAX_IMPORTED) return;
-      if (--budget.entries < 0 || Date.now() > budget.deadline) { budget.cut = true; return; }
+      if (--budget.entries < 0 || monotonicNow() > budget.deadline) { budget.cut = true; return; }
       const r = rel + d.name;
       if (d.isDirectory()) {
         if (d.name === '.git' || SKIP_DIRS.has(d.name) || depth >= 16) continue;
@@ -2011,7 +2019,7 @@ function audit(opts) {
   const root = path.resolve(o.root || '.');
   const selected = normalizeAgents(o.agents);
   const env = o.env || process.env;
-  const deadline = Date.now() + (o.timeBudgetMs || TIME_BUDGET_MS);
+  const deadline = monotonicNow() + (o.timeBudgetMs || TIME_BUDGET_MS);
   const out = [];
   const maxEntries = o.maxEntries || MAX_ENTRIES;
   const { files, extDirs, unchecked, truncated, entries, skippedDirs } = walk(root, deadline, maxEntries, o.noPrune);
@@ -2031,7 +2039,7 @@ function audit(opts) {
   for (const rec of files) {
     rec.root = root;
     if (rec.kind !== 'workflow' && !wanted(rec.readers, rec.agent)) continue;
-    if (Date.now() > deadline) { timedOut = true; break; }
+    if (monotonicNow() > deadline) { timedOut = true; break; }
     if (auditFile(rec, out)) { scanned++; countFor(rec); }
   }
   if (o.includeHome) {
@@ -2099,7 +2107,7 @@ function auditFileAt(opts) {
     try { real = fs.realpathSync(abs); } catch (_) { real = null; }
     let realRoot = root;
     try { realRoot = fs.realpathSync(root); } catch (_) { /* keep */ }
-    const inside = real && (path.relative(realRoot, real) === '' || (!path.relative(realRoot, real).startsWith('..') && !path.isAbsolute(path.relative(realRoot, real))));
+    const inside = real && (path.relative(realRoot, real) === '' || !outsideRel(path.relative(realRoot, real)));
     if (!inside) {
       out.push(uncheckedFinding({ file: rel, agent: c.agent, readers: c.readers, severity: 'high', detail: rel + (real ? ' is a symbolic link to a location outside the audited directory. Agents follow it; zn audit does not read it.' : ' is a broken symbolic link.') }));
     } else {
@@ -2118,4 +2126,4 @@ function auditFileAt(opts) {
   return result;
 }
 
-module.exports = { audit, auditFileAt, classify, redact, AGENTS, AGENT_PLACES, _internal: { globMatcher, hookCommands, isOurHook, isOurMcp, gitIgnored, readBounded, grantsWrite, withoutTrailingEquals, OUR_HOOKS, SAFE_ABS, znGateFile } };
+module.exports = { audit, auditFileAt, classify, redact, AGENTS, AGENT_PLACES, _internal: { globMatcher, hookCommands, isOurHook, isOurMcp, gitIgnored, homeFiles, readBounded, grantsWrite, withoutTrailingEquals, OUR_HOOKS, SAFE_ABS, znGateFile } };
