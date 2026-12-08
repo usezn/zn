@@ -69,13 +69,13 @@ In all of these cases Claude Code asks you as usual:
 - **Pipes, redirects, `&&`, `;`, `$(...)`, backticks, wildcards and similar.** The words must be plain, with no expansion.
 - **Searching through folders or reading from elsewhere:** no recursive search (`grep -r`), no patterns or file names given through an option, and nothing that waits for input or follows a file as it grows.
 - **Files outside the project folder:** absolute paths, `~`, and `..`.
-- **Links that lead out of the project.** zn-gate follows each file name to the real file. If the link points outside the project, or to a file with a protected name, the answer is no.
+- **Links that lead out of the project.** zn-gate follows each file name to the real file. If the link points outside the project, or to a file with a protected name, it does not answer yes and Claude Code asks you.
 - **Hidden files and secret-looking names:** anything starting with a dot (such as `.env` or `.ssh`), and names that contain words such as `secret`, `token`, `password`, `credential`, `private`, `.pem` or `.key`.
 - **Folders, devices and other special files** given to a program that reads files (`ls` may list a folder).
 - **Background runs, and calls with extra fields** that Claude Code does not normally send.
-- **Anything unexpected.** If zn-gate hits an error, or cannot tell, the answer is no.
+- **Anything unexpected.** If zn-gate hits an error, or cannot tell, it does not answer yes and Claude Code asks you.
 
-If the zn-gate rules would block, warn about or rewrite the call, it is not allowed either: the normal result applies.
+If the zn-gate rules would block, warn about or rewrite the call, it does not answer yes either: the normal result applies.
 
 ## See what it allowed
 
