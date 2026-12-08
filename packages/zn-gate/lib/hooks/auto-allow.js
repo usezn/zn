@@ -267,4 +267,37 @@ function countAllowed(sessionId, znDir, now = Date.now()) {
   }
 }
 
-module.exports = { PROGRAMS, isReadOnlyCommand, isSafeCall, znFolder, enabledIn, countAllowed, wordsOf };
+/** The rule id of the evidence entry written for every auto-allowed call. */
+const EVIDENCE_RULE = 'auto-allow-read-only';
+
+/**
+ * Records one auto-allowed call in the evidence log (the same hash-chained ledger as the other hook records), so the person can
+ * see what was allowed without a prompt: tool name, the command as the agent sent it (secret values replaced, cut to the ledger's
+ * 120-character preview), the rule id, the time (the record's timestamp) and the project folder. It never holds file contents
+ * or environment values. With home (tests and callers that name it) the log is <home>/.zn/evidence.jsonl; otherwise the same
+ * folder the other hook records use (ZN_HOME or ~/.zn). Best effort: a problem with the log never changes the answer.
+ */
+function recordAllowed(ev, agentId, home) {
+  try {
+    const evidence = require('../evidence');
+    const { redactSecrets } = require('../rules');
+    const command = ev && ev.input && typeof ev.input.command === 'string' ? ev.input.command : '';
+    const project = String(redactSecrets(typeof ev.cwd === 'string' ? ev.cwd : '').sanitized || '').slice(0, 200);
+    const file = home ? path.join(home, '.zn', 'evidence.jsonl') : undefined;
+    evidence.logEvidence({
+      agent: agentId,
+      phase: 'permission-request',
+      tool_name: ev.toolName || 'Bash',
+      payload: command,
+      verdict: 'allow',
+      rule: EVIDENCE_RULE,
+      reason: 'auto-allowed: a plain read-only command, answered without a prompt (project: ' + project + ')',
+      engine: 'zn-hook',
+    }, file, { lockWaitMs: 500, noStats: true });
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+module.exports = { PROGRAMS, isReadOnlyCommand, isSafeCall, znFolder, enabledIn, countAllowed, recordAllowed, EVIDENCE_RULE, wordsOf };

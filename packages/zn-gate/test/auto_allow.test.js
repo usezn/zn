@@ -465,3 +465,68 @@ nodeTest('Windows: auto-allow never answers, even with the flag on and a program
   }
   assert.equal(counted(s.counter), 0);
 });
+
+// Evidence: every auto-allowed call is one record of the evidence log, and nothing else from auto-allow is.
+const evidenceLines = (s) => {
+  const f = path.join(s.home, '.zn', 'evidence.jsonl');
+  return fs.existsSync(f) ? fs.readFileSync(f, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
+};
+
+test('evidence: an allowed call writes exactly one record with tool, command, rule, time and project', async (t) => {
+  const s = setup(t, ON);
+  const before = Date.now();
+  assert.deepEqual(await answer(bash('ls -la', s.cwd), s.home), ALLOW);
+  const recs = evidenceLines(s);
+  assert.equal(recs.length, 1);
+  const r = recs[0];
+  assert.equal(r.tool_name, 'Bash');
+  assert.equal(r.agent_environment, 'claude-code');
+  assert.equal(r.verdict, 'allow');
+  assert.equal(r.rule, autoAllow.EVIDENCE_RULE);
+  assert.match(r.payload_preview, / -la$/);
+  assert.match(r.reason, /^auto-allowed: /);
+  assert.ok(r.reason.includes(s.cwd), 'the project folder is named');
+  assert.ok(Date.parse(r.timestamp) >= before - 1000);
+  assert.equal(require('../lib/evidence').verifyEvidenceLedger(path.join(s.home, '.zn', 'evidence.jsonl')).valid, true);
+});
+
+test('evidence: a refused or asked call writes no record from auto-allow', async (t) => {
+  const s = setup(t, ON);
+  for (const command of ['ls | sh', 'cat .env', 'rm -rf x']) assert.equal(await answer(bash(command, s.cwd), s.home), null, command);
+  assert.equal(await answer(permission('Read', { file_path: path.join(s.cwd, 'x') }, s.cwd), s.home), null);
+  assert.deepEqual(evidenceLines(s), []);
+  const off = setup(t);
+  assert.equal(await answer(bash('ls', off.cwd), off.home), null);
+  assert.deepEqual(evidenceLines(off), []);
+});
+
+test('evidence: the record goes to the folder ZN_HOME names and keeps the chain on a second call', async (t) => {
+  const s = setup(t, ON);
+  await answer(bash('pwd', s.cwd), s.home);
+  await answer(bash('ls', s.cwd), s.home);
+  const recs = evidenceLines(s);
+  assert.equal(recs.length, 2);
+  assert.equal(recs[1].prev_hash, recs[0].record_hash);
+});
+
+test('evidence: a secret in the command, and file contents, never reach the record', (t) => {
+  const s = setup(t, ON);
+  fs.writeFileSync(path.join(s.cwd, 'notes.txt'), 'file-body-marker-12345\n');
+  const fake = 'sk-' + '0'.repeat(40);
+  const ev = { tool: 'bash', toolName: 'Bash', cwd: s.cwd, input: { command: '/bin/echo ' + fake } };
+  assert.equal(autoAllow.recordAllowed(ev, 'claude-code', s.home), true);
+  assert.equal(autoAllow.recordAllowed({ tool: 'bash', toolName: 'Bash', cwd: s.cwd, input: { command: '/bin/cat ' + path.join(s.cwd, 'notes.txt') } }, 'claude-code', s.home), true);
+  const text = fs.readFileSync(path.join(s.home, '.zn', 'evidence.jsonl'), 'utf8');
+  assert.ok(!text.includes(fake), 'the key is not in the log');
+  assert.ok(!text.includes('file-body-marker'), 'no file content');
+  assert.equal(evidenceLines(s).length, 2);
+  const long = { tool: 'bash', toolName: 'Bash', cwd: s.cwd, input: { command: '/bin/echo ' + 'a'.repeat(500) } };
+  autoAllow.recordAllowed(long, 'claude-code', s.home);
+  assert.ok(evidenceLines(s)[2].payload_preview.length <= 120);
+});
+
+test('evidence: a log that cannot be written never changes the answer', async (t) => {
+  const s = setup(t, ON);
+  fs.mkdirSync(path.join(s.home, '.zn', 'evidence.jsonl'));
+  assert.deepEqual(await answer(bash('ls', s.cwd), s.home), ALLOW);
+});
