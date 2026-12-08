@@ -118,7 +118,14 @@ test('the escape decoding takes time in proportion to a long run of escapes and 
     'node -e "require(\'' + '\\u{110000}\\u{ffffff}'.repeat(Math.ceil(k / 5)) + '\').loadStoredKey()"',
     'node -e "require(\'' + '\\x"'.repeat(Math.ceil((k * 4) / 3)) + 'x\').loadStoredKey()"',
   ];
-  assertLinear((cmds) => { for (const c of cmds) denied(c); }, build, 15000, 'long runs of escapes');
+  const run = (cmds) => { for (const c of cmds) denied(c); };
+  assertLinear(run, build, 15000, 'long runs of escapes');
+  // The ratio alone would pass a decoder that is uniformly slow, so the full-size input also has a generous absolute ceiling.
+  const input = build(15000);
+  const start = process.hrtime.bigint();
+  run(input);
+  const ms = Number(process.hrtime.bigint() - start) / 1e6;
+  assert.ok(ms < budget(5000), 'took ' + ms + ' ms');
 });
 
 test('a name built from quoted pieces, a path join or a Bun cache folder is recognised', () => {

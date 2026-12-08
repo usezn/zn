@@ -99,22 +99,23 @@ test('claude-code: a PostToolUse event on a stdin that never ends gets the withh
 // Gemini CLI and Copilot CLI let the call run when their 15 s hook timeout passes, and have no pre-tool watchdog of their own
 // in the adapter: the supervisor answers before that, on its own default deadline (no shortened test deadline here).
 for (const agent of ['gemini', 'copilot']) {
-  test(agent + ': a check that hangs for 20 s is blocked in under 15 s on the real deadline', async (t) => {
+  test(agent + ': a check that hangs for 20 s is answered by the supervisor on the real deadline, well before the hang ends', async (t) => {
     // The supervisor arms its 11 s deadline when the runner has started, so the wall time from the spawn also holds the start-up of
-    // Node and the runner, which varies a lot between machines and under runner contention. That start-up is measured on the same
-    // machine with the same runner in a control run that does not hang (a normal event that completes), and the upper bound is a
-    // fixed limit plus that independently measured slack. The upper bound still proves the supervisor answered by itself: the hook
-    // would otherwise hang for 20 s.
+    // Node and the runner. That is measured on the same machine in a control run that does not hang. The slack it adds to the upper
+    // bound is capped, and a control run slower than the cap fails the test, so the bound always stays under the 20 s hang and
+    // proves the supervisor answered by itself.
+    const SLACK_CAP_MS = 3000;
     const control = runner(t, agent, {});
     control.child.stdin.end(JSON.stringify(PRE[agent]));
     const c = await control.done;
     assert.equal(c.status, 0, 'control run did not complete normally: ' + JSON.stringify(c));
     const startup = c.ms;
+    assert.ok(startup < SLACK_CAP_MS, 'control run too slow to judge the deadline on this machine: ' + startup + ' ms');
     const { child, done } = runner(t, agent, { ZN_TEST_HOOK_FAULT: 'hang', ZN_TEST_HOOK_HANG_MS: '20000' }, 25000 + 2 * startup);
     child.stdin.end(JSON.stringify(PRE[agent]));
     const r = await done;
     assertBlocked(agent, r);
-    assert.ok(r.ms < 14000 + startup, 'answered in ' + r.ms + ' ms (start-up on this machine: ' + startup + ' ms)');
+    assert.ok(r.ms < 14000 + Math.min(startup, SLACK_CAP_MS), 'answered in ' + r.ms + ' ms (start-up on this machine: ' + startup + ' ms)');
     assert.ok(r.ms > 5000, 'not before it had to: ' + r.ms + ' ms');
   });
 }
