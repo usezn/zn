@@ -201,6 +201,9 @@ pub fn bind_problem(addr: &str, port: u16, kind: ErrorKind, raw: &str) -> String
         ErrorKind::AddrNotAvailable | ErrorKind::InvalidInput => format!(
             "zn cannot listen on {addr}: that address does not belong to this computer. Set server.bind_address in zn.json to 127.0.0.1 (this computer only) or to an address the computer has."
         ),
+        _ if raw.contains("lookup address") || raw.contains("name resolution") || raw.contains("not known") => format!(
+            "zn cannot listen on {addr}: that is not an address (such as 127.0.0.1) or a computer name that this computer knows. Set server.bind_address in zn.json to 127.0.0.1 (this computer only) or to an address the computer has."
+        ),
         _ => format!(
             "zn cannot listen on {addr}: {}. Check server.bind_address in zn.json and --port, then start zn again.",
             plain_text(raw)
@@ -208,11 +211,33 @@ pub fn bind_problem(addr: &str, port: u16, kind: ErrorKind, raw: &str) -> String
     }
 }
 
-/// The OpenTelemetry exporter cannot be set up.
-pub fn otlp_problem(raw: &str) -> String {
+/// The OpenTelemetry exporter cannot be set up. The endpoints are the configured
+/// endpoint values: the library error can repeat one of them, and a URL may carry
+/// a user name and password, so each is replaced by its safe form (scheme and
+/// host only) and any other URL left in the text is hidden.
+pub fn otlp_problem(raw: &str, endpoints: &[String]) -> String {
+    let mut text = plain_text(raw);
+    for e in endpoints {
+        let base = e.trim_end_matches('/');
+        for form in [format!("{base}/v1/traces"), base.to_string(), e.clone()] {
+            if !form.is_empty() {
+                text = text.replace(&form, &crate::webhooks::redact_url(&form));
+            }
+        }
+    }
+    let text = text
+        .split(' ')
+        .map(|w| {
+            if w.contains("://") && !w.contains("<redacted>") {
+                "<hidden>"
+            } else {
+                w
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
     format!(
-        "zn did not start: the trace exporter could not be set up ({}). Check ZN_OTLP_ENDPOINT (it must be a URL such as https://otel.example.com:4318), or unset ZN_OTLP_ENDPOINT and the OTEL_EXPORTER_OTLP_* variables to turn trace export off.",
-        plain_text(raw)
+        "zn did not start: the trace exporter could not be set up ({text}). Check ZN_OTLP_ENDPOINT (it must be a URL such as https://otel.example.com:4318), or unset ZN_OTLP_ENDPOINT and the OTEL_EXPORTER_OTLP_* variables to turn trace export off."
     )
 }
 
@@ -507,8 +532,24 @@ mod tests {
         assert!(m.contains("server.bind_address"), "{m}");
         let m = bind_problem("a:80", 80, ErrorKind::Other, "boom (os error 99)");
         assert!(m.contains("boom") && !m.contains("os error"), "{m}");
-        let m = otlp_problem("bad url");
+        let m = otlp_problem("bad url", &[]);
         assert!(m.contains("ZN_OTLP_ENDPOINT") && m.contains("unset"), "{m}");
+        let url = "http://user:example-password@otlp.example.com:4318".to_string();
+        let raw = format!("invalid endpoint '{url}/v1/traces': invalid format");
+        let m = otlp_problem(&raw, &[url]);
+        assert!(
+            !m.contains("example-password") && !m.contains("user:"),
+            "{m}"
+        );
+        let m = otlp_problem("bad 'ht!tp://u:example-password@x y/v1/traces': no", &[]);
+        assert!(!m.contains("example-password"), "{m}");
+        let m = bind_problem(
+            "not-an-address:80",
+            80,
+            ErrorKind::Other,
+            "failed to lookup address information: Temporary failure in name resolution",
+        );
+        assert!(m.contains("not an address") && !m.contains("lookup"), "{m}");
     }
 
     #[test]

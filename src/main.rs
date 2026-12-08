@@ -2750,9 +2750,17 @@ fn init_tracing() -> Result<TracingGuard> {
     if let Ok(base) = std::env::var("ZN_OTLP_ENDPOINT") {
         exporter = exporter.with_endpoint(format!("{}/v1/traces", base.trim_end_matches('/')));
     }
-    let exporter = exporter
-        .build()
-        .map_err(|e| anyhow!(zn::user_errors::otlp_problem(&e.to_string())))?;
+    let exporter = exporter.build().map_err(|e| {
+        let endpoints: Vec<String> = [
+            "ZN_OTLP_ENDPOINT",
+            "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
+            "OTEL_EXPORTER_OTLP_ENDPOINT",
+        ]
+        .iter()
+        .filter_map(|v| std::env::var(v).ok())
+        .collect();
+        anyhow!(zn::user_errors::otlp_problem(&e.to_string(), &endpoints))
+    })?;
     let provider = SdkTracerProvider::builder()
         .with_batch_exporter(exporter)
         .with_resource(
