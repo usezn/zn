@@ -302,24 +302,48 @@ The gateway logs to stderr at the level `RUST_LOG` names (`info` when unset). Th
 
 ## Other environment variables
 
-These variables have no section of their own above. Each one overrides the matching setting in `zn.json`. An unset variable keeps the value from the file, or the default. A value the gateway cannot read is ignored in most cases, and the file value or the default stays.
+This table lists every `ZN_` variable the gateway reads (some have a longer explanation in a section above). Each one overrides the matching setting in `zn.json`. An unset variable keeps the value from the file, or the default. A value the gateway cannot read is ignored in most cases, and the file value or the default stays.
 
 | Variable | Default | What it does | Valid values |
 |---|---|---|---|
 | `ZN_ALLOWED_ORIGINS` | `http://localhost:5173`, `http://localhost:9090`, `http://127.0.0.1:5173`, `http://127.0.0.1:9090` | Browser origins that may call the management API (CORS). The list replaces the default list; it does not add to it. | Comma-separated origins, such as `https://dashboard.example.com`. Spaces around each entry are ignored. |
+| `ZN_API_KEY` | Not set (a random key is made) | Key for the gateway's management API (super-admin). Surrounding whitespace is ignored and a blank value counts as not set. See "Management API authentication". | Any text. Treat it as a secret. |
+| `ZN_AUDIT_REQUIRE_WRITE` | `true` | Overrides `audit.require_write`. When on, a call is denied if its audit record cannot be written. | `1`, `0`, `true`, `false`, `yes`, `no`, `on`, `off` (any capitalisation). Another value stops the gateway at start-up. |
+| `ZN_AUDIT_STORE_PAYLOADS` | `false` | Overrides `audit.store_payloads`. When on, the audit database keeps the scrubbed request payload; this needs an encryption key. | Same on/off words as `ZN_AUDIT_REQUIRE_WRITE`. |
+| `ZN_DB_KEY` | Not set | Encryption key for the payload column of the audit database. Required when `ZN_ENV` is `production` and when payloads are stored. | Any text. Treat it as a secret. |
+| `ZN_DB_PATH` | `zn.db` | Path of the audit database file. Overrides `audit.db_path`. | A file path. |
 | `ZN_ENV` | `development` | Name of the environment. `production` turns on stricter start-up checks: the gateway refuses to start without an audit database key (`ZN_DB_KEY`) and logs a warning when no API key is set. | Any text. Only `production` changes behaviour. |
+| `ZN_FAST_BOOT` | Not set | Skips loading the neural model and runs with a stub, so the neural check is off. For tests only. The gateway does not start if `neural.active_blocking` is on. | Any value, even an empty one, turns it on. |
 | `ZN_FPR_MARGIN` | `0.02` | How far the false-positive rate of the neural check may rise above the control before the gateway rolls the check back automatically. | A decimal number. `0.02` means 2 points. |
 | `ZN_GAS_LIMIT` | `10000000` | Compute budget for one policy check, in WebAssembly fuel units. A check that uses it all is stopped. | A whole number. |
+| `ZN_GUARDRAILS_ALERT_ONLY` | `true` | Overrides `guardrails.alert_only`. When on, the guardrails raise alerts but do not block. | Same on/off words as `ZN_AUDIT_REQUIRE_WRITE`. |
+| `ZN_JWT_SECRET` | Not set | Secret that signs and checks HS256 tokens for the management API. | At least 32 bytes, or the gateway refuses to start. Treat it as a secret. |
+| `ZN_KMS_ALLOW_CONFIG_FALLBACK` | `false` | Overrides `kms.allow_config_fallback`. When on and the KMS key cannot be fetched, the gateway starts with the key from the config and logs a warning. | `1`, `true`, `TRUE` or `True` turn it on; any other value turns it off. |
+| `ZN_KMS_KEY_ID` | Not set | Overrides `kms.key_id`. The id of the AWS KMS key that protects the audit database key. Required when the KMS type is `aws`. | A KMS key id or ARN. |
+| `ZN_KMS_RECOVER_NEW_DATA_KEY` | Not set | For one start only, lets the gateway create a new data key when the saved one cannot be recovered. Earlier encrypted records are lost. Remove it afterwards. | `true` allows it. |
 | `ZN_KMS_REGION` | Not set | The AWS region for the KMS key. The current build does not read this variable: the AWS client takes its region from the standard AWS settings, so set `AWS_REGION` to choose the region. | An AWS region name, such as `eu-west-1`. |
+| `ZN_KMS_TYPE` | `local` | Overrides `kms.kms_type`. | `local` or `aws`. Another value stops the gateway at start-up. |
+| `ZN_MCP_WS_TOKEN` | Not set (a random token is made) | Extra token for MCP WebSocket connections. Surrounding whitespace is ignored and a blank value counts as not set. | Any text. Treat it as a secret. |
 | `ZN_MEMORY_LIMIT` | `128` | Memory one policy check may use, in megabytes. | A whole number of megabytes. |
+| `ZN_MEMORY_MAX_AGENT_ROWS` | `10000` | Most vector memory rows kept per agent. | A whole number from 1 to 100,000,000. Another value is ignored with a warning. |
+| `ZN_MEMORY_MAX_NAMESPACE_ROWS` | `25000` | Most vector memory rows kept per namespace. | A whole number from 1 to 100,000,000. Another value is ignored with a warning. |
+| `ZN_MEMORY_MAX_TOTAL_ROWS` | `100000` | Most vector memory rows kept in the whole file. | A whole number from 1 to 100,000,000. Another value is ignored with a warning. |
 | `ZN_MIN_SAMPLES` | `50` | How many samples the canary check needs before the automatic rollback can act. A few early results cannot trigger a rollback. | A whole number. |
+| `ZN_NAMESPACE` | `global` | Overrides `security.namespace`, the memory namespace for the local stdio proxy and `zn analyze`. | Any text. |
 | `ZN_NEAREST_NEIGHBOR_AUDIT` | `true` | When on, each audit record includes a reference to the most similar earlier text and the distance to it. The text itself is never stored in that reference. | `true` or `false`. Any other value keeps it on. |
+| `ZN_NEURAL_BLOCKING` | `false` | Overrides `neural.active_blocking`. When off, the neural check only reports (shadow mode). | Same on/off words as `ZN_AUDIT_REQUIRE_WRITE`. |
+| `ZN_NEURAL_ENABLED` | `true` | Overrides `neural.enabled`, the neural check. | `true` or `false` only; any other value leaves it on. |
+| `ZN_NEURAL_MODEL_PATH` | Not set | Folder to load the neural model from. Overrides `neural.model_path`. The files there must match their hashes. | A folder path. |
 | `ZN_NEURAL_THRESHOLD` | `1.2` | The score above which the neural check flags a text. The paranoia level scales it: level 1 multiplies it by 1.5 and level 5 by 0.6, so a higher level flags more text. | A decimal number. |
 | `ZN_OTLP_ENDPOINT` | Not set | Base URL of an OpenTelemetry collector that receives the gateway's traces over HTTP. The gateway adds `/v1/traces`. When unset, the standard `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` and `OTEL_EXPORTER_OTLP_ENDPOINT` variables apply, and if those are unset too, traces go to `http://localhost:4318/v1/traces`. | A URL, such as `https://otel.example.com:4318`. |
 | `ZN_PARANOIA_LEVEL` | `1` | How strict the checks are, from 1 (relaxed) to 5 (paranoid). It scales the neural threshold (see `ZN_NEURAL_THRESHOLD`) and how quickly the canary rolls back. | `1` to `5`. Numbers outside the range are set to the nearest end of it. |
 | `ZN_POLICY_HASHES` | Not set | Comma-separated list of allowed policy hashes. Only policy files whose SHA-256 hash is on the list load. Setting it turns on policy enforcement: the gateway refuses to start if a policy fails to load or if none loads. | SHA-256 hashes in hex, separated by commas. Blank entries are ignored. |
+| `ZN_PORT` | `9090` | Port of the management API. Overrides `server.port`. | A whole number from 0 to 65535. Another value is ignored with a notice. |
+| `ZN_PQ_PUBLIC_KEY` | Not set | ML-DSA-65 public key for the post-quantum policy signature. When set, that signature is required. | Hex text. |
 | `ZN_SIEM_ENDPOINT` | Not set | URL of a SIEM collector that receives audit events in batches. When unset, nothing is exported. While the endpoint fails, the gateway retries with longer waits and keeps the newest events up to a cap, dropping the oldest beyond it. Log lines show only the scheme, host and port of the URL. | An `http://` or `https://` URL. |
 | `ZN_SIEM_TOKEN` | Not set | Token sent as `Authorization: Bearer <token>` with each request to `ZN_SIEM_ENDPOINT`. Not sent when unset. | Any text. Treat it as a secret. |
 | `ZN_SIGNING_PUBLIC_KEY` | Not set | Ed25519 public key that policy signatures are checked against. Setting it turns on policy enforcement, as `ZN_POLICY_HASHES` does: a policy must carry a valid signature from this key, and the gateway refuses to start if no policy loads. | 64 hex characters (32 bytes). |
 | `ZN_STDIN_MAX_LINE_BYTES` | `16777216` | Largest JSON-RPC line `zn start` reads on its input, in bytes. A longer line is dropped and answered with an error. It overrides `server.stdin_max_line_bytes`. | A whole number of bytes, at most `16777216`. `0` means the default. A value that is not a number is ignored with a notice. A value above the maximum is refused at start. |
 | `ZN_TIMEOUT` | `1000` | Time limit for one policy check, in milliseconds. The limit is counted in steps of 100 ms, so it is rounded down to a multiple of 100, with a minimum of 100. | A whole number of milliseconds. |
+
+The tests use a few more variables that are not settings: `ZN_ONNX_TEST_DIR`, `ZN_EMBEDDER_TEST_DIR`, `ZN_TEST_NEURAL_LIVE_MODEL_DIR`, `ZN_PRIVATE_FILE_TEST_NOPERM_DIR` and `ZN_PRIVATE_FILE_UMASK_CHILD`. Do not set them.

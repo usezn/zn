@@ -65,6 +65,8 @@ If the runner cannot be started, times out or answers something the plugin does 
 
 ### Commands on Windows
 
+The plugin does not start a `zn` or `node` that sits in your project. It drops every PATH entry that is, or really leads to, the project folder or the git work tree around it (an absolute or relative entry, an empty one, one reached through a link, with any letter case on Windows). When no other entry is left, it blocks the call instead of letting the system search the current folder.
+
 On Windows, OpenCode's command tool runs in PowerShell unless the `SHELL` environment variable names another shell (measured with OpenCode 1.19.3 on Windows Server 2022: with `SHELL` unset it used PowerShell, and with `SHELL` set to Git Bash it used Git Bash). zn follows the same rule. When `SHELL` is unset, or names anything other than a bash-like shell (`bash`, `sh`, `zsh`), zn checks and wraps the command as PowerShell, the way it does for Claude Code's PowerShell tool: the command must be one program with plain arguments (no pipeline, variable or script block), and zn says so when it is not. When `SHELL` names a bash-like shell, such as Git Bash, commands are wrapped for bash as before. On macOS and Linux only an explicit `powershell` or `pwsh` in `SHELL` selects the PowerShell form. The plugin sends zn only the shell's program name (never its path) and the platform.
 
 In our end-to-end run on Windows Server 2022 with OpenCode 1.19.3, with PowerShell a command with a marker failed instead of running — the wrapping was written for bash only then; the PowerShell wrapping added since is covered by unit tests but has not been re-run end to end. With Git Bash (`SHELL` set) it ran.

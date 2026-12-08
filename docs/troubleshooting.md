@@ -527,6 +527,8 @@ The shield sits between your agent and an MCP server (see [shield](shield.md)). 
 
 **What to do:** run the request again. If it always fails, check the server as above.
 
+In shadow mode (`--shadow`) the same cases print a line that starts with `[zn-shield] shadow mode: would block ...` and ends with `(passed on)`. It means that normal mode would have blocked the message, and that shadow mode sent it on to your agent. Two cases get this notice: a tool list that answers no request of the agent, and an answer that could not be checked. Normal mode is unchanged.
+
 ### "item(s) removed because the list is over the 5000-item limit" and "could not be passed on safely"
 
 **What it means:** a list from the server (its resources, resource templates or prompts) is longer than the 5000 items zn checks, so the extra items are removed. A tool list over the same limit gets its own line: `[zn-shield BLOCKED TOOL NAME] tools/list: ... tool(s) removed because the list is over the 5000-tool limit zn-gate checks.` The message `could not be passed on safely` means that some items had a name, URI, MIME type or argument name that zn could not pass on safely, and those items are removed. In shadow mode nothing is removed.
