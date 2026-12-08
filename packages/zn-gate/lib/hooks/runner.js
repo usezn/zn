@@ -454,10 +454,51 @@ function canaryPre(ev, opts) {
       hit = st.canary.find(text, st.registry);
       if (hit) break;
     }
+    if (!hit && !unscannable && canaryPathHit(ev, st, opts)) hit = { kind: 'file' };
   } catch (_) { hit = { kind: 'unscannable' }; } // a scan that fails cannot clear the call, and the other checks still run
   if (!hit && unscannable) hit = { kind: 'unscannable' };
   if (!hit) return st.broken ? { note: st.note } : null;
-  return { decision: { decision: st.mode === 'ask' ? 'ask' : 'deny', message: st.canary.messageFor(hit, 'this call'), kinds: ['canary-credentials'], stats: { detections: { CANARY_CREDENTIALS: 1 } } } };
+  return { decision: canaryDecision(st, hit, 'this call') };
+}
+
+/* A canary hit as a decision. In "ask" mode the alert is the question the person sees. On a block the AI model only reads
+   that zn's policy blocked it (canary.MODEL_MESSAGE), so it learns nothing about the canary; the alert goes to the person. */
+function canaryDecision(st, hit, where) {
+  const alert = st.canary.messageFor(hit, where);
+  const stats = { detections: { CANARY_CREDENTIALS: 1 } };
+  if (st.mode === 'ask') return { decision: 'ask', message: alert, kinds: ['canary-credentials'], stats };
+  return { decision: 'deny', message: st.canary.MODEL_MESSAGE, userMessage: alert, kinds: ['canary-credentials'], stats };
+}
+
+/*
+ * The hook's own path checks, run a second time with the canary's paths (canary.watchedPaths: its own folder, or the file
+ * alone) read as a credential folder. They already take out quotes, follow cd, expand globs and see recursive reads,
+ * archives and copies of a folder, so a call that only this second run refuses reaches the canary. A call the first run
+ * already refuses is left to that check.
+ */
+function canaryPathHit(ev, st, opts) {
+  const extra = st.canary.watchedPaths(st.registry);
+  if (!extra.length) return false;
+  const input = ev.input || {};
+  const base = { cwd: ev.cwd, home: opts.home };
+  const withCanary = { ...base, extraCredentialDirs: extra };
+  if (SHELL_TOOLS.has(ev.tool) && typeof input.command === 'string') {
+    const ps = ev.tool === 'powershell';
+    if (policy.bashDenial(input.command, { ...withCanary, powershell: ps }) && !policy.bashDenial(input.command, { ...base, powershell: ps })) return true;
+  }
+  const paths = [];
+  for (const k of ['paths', 'alsoPaths', 'scanDirs']) if (Array.isArray(input[k])) paths.push(...input[k]);
+  for (const k of ['path', 'scanDir']) if (typeof input[k] === 'string') paths.push(input[k]);
+  const ti = ev.raw && typeof ev.raw === 'object' && ev.raw.tool_input && typeof ev.raw.tool_input === 'object' ? ev.raw.tool_input : {};
+  if (ev.tool === 'glob' && typeof ti.pattern === 'string') paths.push(path.join(typeof input.path === 'string' ? input.path : String(ev.cwd || '.'), ti.pattern));
+  const isCred = (p, o) => { const c = policy.classifyWord(p, o); return !!(c && c.kind === 'credential'); };
+  for (const p of paths) {
+    if (typeof p !== 'string' || !p) continue;
+    if (policy.readDenial(p, withCanary) && !policy.readDenial(p, base)) return true;
+    // A glob (the Glob tool's pattern) is expanded where it points, as for a glob in a command.
+    if (isCred(p, withCanary) && !isCred(p, base)) return true;
+  }
+  return false;
 }
 
 /*
@@ -478,7 +519,7 @@ async function canaryOutput(ev, opts) {
     if (!hit || hit.kind === 'file') return null; // a file name in an output is not a hit; a value, or a text too large to check, is
     const message = st.canary.messageFor(hit, 'this tool output');
     if (st.mode === 'ask') return { note: message };
-    return { deny: { decision: 'deny', message, kinds: ['canary-credentials'], stats: { detections: { CANARY_CREDENTIALS: 1 } } } };
+    return { deny: canaryDecision({ ...st, mode: 'deny' }, hit, 'this tool output') };
   } catch (_) {
     return { note: CANARY_SCAN_FAILED };
   }
@@ -502,7 +543,11 @@ async function decidePreChecked(ev, d, agentId, opts) {
       delete out.soft;
     }
     if (out.decision === 'deny') delete out.updatedInput; // a rewrite can hold a restored secret: never kept on a block
-    out.message = canaryFirst ? [cd.message, res && res.message].filter(Boolean).join(' ') : [res.message, cd.message].filter(Boolean).join(' ');
+    // On a block the model reads only the policy line and the person gets the alert; an "ask" shows the alert to the person.
+    const alert = cd.userMessage || cd.message;
+    const forModel = out.decision === 'deny' ? require('../canary').MODEL_MESSAGE : cd.message;
+    if (out.decision === 'deny') out.userMessage = [res && res.userMessage, alert].filter(Boolean).join(' ');
+    out.message = canaryFirst ? [forModel, res && res.message].filter(Boolean).join(' ') : [res.message, forModel].filter(Boolean).join(' ');
     out.kinds = [...((res && res.kinds) || []), ...cd.kinds];
     const rs = (res && res.stats) || {};
     out.stats = { ...rs, ...cd.stats, detections: { ...(rs.detections || {}), ...cd.stats.detections } };

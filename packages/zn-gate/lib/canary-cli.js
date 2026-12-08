@@ -7,7 +7,8 @@
  *
  * The file (default ~/zn-canary/credentials.env) holds obviously fake keys. It is only watched when
  * {"hooks": {"canaryCredentials": true}} is set in ~/.zn/config.json (see lib/canary.js); creating the file does not
- * change that file, because an agent must never be able to switch the check off or on by editing it.
+ * change that file, because an agent must never be able to switch the check off or on by editing it. For the same reason
+ * these commands refuse to run from an AI agent (see run).
  */
 
 const fs = require('fs');
@@ -137,6 +138,16 @@ function remove(io) {
 function run(args, io = {}) {
   const o = { stdout: process.stdout, stderr: process.stderr, ...io };
   const [sub, ...rest] = args;
+  // Only the person may set up, inspect or remove the canary: an agent that ran remove would switch the trap off, status
+  // would tell it where the file is, and create after remove would let it choose the path. The hook refuses these
+  // commands too (lib/hooks/policy.js, adminCommand); this is the second line, with the same detection as the vault.
+  if (sub === 'create' || sub === 'status' || sub === 'remove') {
+    const agent = require('./broker/tty').agentDetected(o.env || process.env, o);
+    if (agent) {
+      o.stderr.write('zn-gate canary: ' + require('./messages').agentRefusal('zn-gate canary ' + sub, agent) + '\n');
+      return 1;
+    }
+  }
   if (sub === 'create') return create(rest, o);
   if (sub === 'status' && !rest.length) return status(o);
   if (sub === 'remove' && !rest.length) return remove(o);

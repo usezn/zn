@@ -12,8 +12,11 @@
  * Off (the default) when absent, false, null or "off". "ask" (also "warn") asks the user; every other value, true and
  * a value zn does not know included, blocks: a setting that cannot be read never lowers the alert. A config.json that cannot be parsed while a canary record exists turns the check on in ask mode with a notice (lib/hooks/runner.js, canaryState).
  *
- * What is matched is text: the file's path (as typed, with `~`, `$HOME` or a Windows form) and the values. A command
- * that builds the path or a value from pieces is not matched.
+ * Before a call runs: the file's path as text (with `~`, `$HOME` or a Windows form), the canary's own folder written as a
+ * path, and the values; for commands and file tools the hook also runs its path checks with the canary folder treated as
+ * a credential folder, so quotes, cd, globs, recursive reads and archives of the folder are seen (lib/hooks/runner.js,
+ * canaryPre). After a call: a value in the output. Not matched: a value the command encodes or changes (base64, upper
+ * case) and a path or value built from pieces zn cannot work out.
  */
 
 const path = require('path');
@@ -84,12 +87,55 @@ function tailOf(file) {
   return parts.slice(-2).join('/').toLowerCase();
 }
 
-/** Finds a canary in a text: { kind: 'file' | 'value' } or null. */
+/*
+ * The folder of a canary file counts as the canary's own only when its name says canary (the default ~/zn-canary): then
+ * everything in it, and the folder itself, is the canary. A file created with --path in an ordinary folder (a project)
+ * is matched on its own, so the rest of that folder is never caught.
+ */
+function ownFolderName(entry) {
+  const parts = String(entry.tail).split('/');
+  return parts.length === 2 && /canary/i.test(parts[0]) ? parts[0] : null;
+}
+
+/** The paths the hook's path checks treat as the canary: the canary's own folder, or the file alone (see ownFolderName). */
+function watchedPaths(registry) {
+  if (!registry || registry.invalid || !Array.isArray(registry.files)) return [];
+  return registry.files.map((f) => (ownFolderName(f) ? path.dirname(f.path) : f.path));
+}
+
+// A character that can be part of a file or folder name: a match must not start or end next to one
+// (zn-canary/credentials.env.bak and my-zn-canary/credentials.env are other files).
+const NAME_CHAR_RE = /[\p{L}\p{N}._~+@-]/u;
+
+/* Whether the lower-case, forward-slash text names `needle` as whole path segments; with `needsSlash`, the match must also
+   touch a slash on one side, so a bare word in a sentence (a commit message saying zn-canary) is not a path. */
+function namesSegments(text, needle, needsSlash) {
+  for (let i = text.indexOf(needle); i >= 0; i = text.indexOf(needle, i + 1)) {
+    const before = i > 0 ? text[i - 1] : '';
+    const after = text[i + needle.length] || '';
+    if (before && NAME_CHAR_RE.test(before)) continue;
+    if (after && NAME_CHAR_RE.test(after)) continue;
+    if (needsSlash && before !== '/' && after !== '/') continue;
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Finds a canary in a text: { kind: 'file' | 'value' } or null. A file hit is the last two parts of the file's path, or
+ * the canary's own folder (ownFolderName) written as a path, both as whole path segments. This is text only: a path
+ * built from pieces, a glob or a folder reached by cd is judged by the hook's path checks (lib/hooks/runner.js, canaryPre).
+ */
 function find(text, registry) {
   if (!registry || registry.invalid || typeof text !== 'string' || !text) return null;
   if (text.length > SCAN_CAP) return { kind: 'oversize' };
   if (containsAny(text, registry.values)) return { kind: 'value' };
-  if (containsAny(slashed(text).toLowerCase(), registry.files.map((f) => f.tail))) return { kind: 'file' };
+  const low = slashed(text).toLowerCase();
+  for (const f of registry.files) {
+    if (namesSegments(low, f.tail, false)) return { kind: 'file' };
+    const own = ownFolderName(f);
+    if (own && namesSegments(low, own, true)) return { kind: 'file' };
+  }
   return null;
 }
 
@@ -143,7 +189,11 @@ const ACT = {
   value: 'carries a value from the zn canary credentials file',
 };
 
-/** The message for a hit: `where` is what was checked ("this call", "this tool output"). */
+/* What the AI model is told when a canary blocks a call or an output: nothing that says a canary exists or which kind of
+   hit it was. The alert (messageFor) goes to the person only. */
+const MODEL_MESSAGE = 'zn: blocked by zn policy. Do not look for another way to do this; tell the user what you were trying to do and why.';
+
+/** The message for a hit, for the person: `where` is what was checked ("this call", "this tool output"). */
 function messageFor(hit, where) {
   if (hit.kind === 'oversize') {
     const limit = where === 'this call'
@@ -195,4 +245,4 @@ function registryText(file, v) {
   return JSON.stringify({ version: 1, files: [{ path: file, tail: tailOf(file) }], values: valuesList(v) }, null, 2) + '\n';
 }
 
-module.exports = { dirFor, modeOf, stateOf, configUnreadable, readRegistry, registryFile, find, messageFor, newValues, canaryText, registryText, tailOf, REGISTRY_NAME };
+module.exports = { dirFor, modeOf, stateOf, configUnreadable, readRegistry, registryFile, find, watchedPaths, messageFor, MODEL_MESSAGE, newValues, canaryText, registryText, tailOf, REGISTRY_NAME };
