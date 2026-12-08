@@ -806,4 +806,100 @@ mod tests {
             "key left"
         );
     }
+
+    #[test]
+    fn starts_assignment_tells_a_name_from_base64_padding() {
+        use super::starts_assignment as starts;
+        assert!(starts(b"token=abc", 0));
+        assert!(starts(b"token : abc", 0));
+        // `==` followed by more text is an assignment of a value that starts with `=`.
+        assert!(starts(b"ab==x", 0));
+        // Padding at the end of the text, or of the line, is not.
+        assert!(!starts(b"ab==", 0));
+        assert!(!starts(b"ab==\nnext", 0));
+        assert!(!starts(b"ab== \t\r\nnext", 0));
+        // A name does not start with a digit, and needs a sign after it.
+        assert!(!starts(b"9ab=1", 0));
+        assert!(!starts(b"abc", 0));
+        assert!(!starts(b"", 0));
+    }
+
+    #[test]
+    fn windows_cut_inside_a_multibyte_character_stay_on_character_boundaries() {
+        // 3-byte characters: the end of the first window and the start of the next fall inside a character.
+        let key = ["AKIA", "Z7Q4M2X9B5K3R8TN"].concat();
+        let mut text = "\u{20ac}".repeat(super::MAX_VIEW_BYTES / 3 + 2_000);
+        text.push_str(&format!(" {}\n{} end", &key[..10], &key[10..]));
+        assert!(text.len() > super::MAX_VIEW_BYTES);
+        let found = spans(&text, false);
+        let mut last = 0;
+        for &(s, e) in &found {
+            assert!(
+                s >= last && s < e && e <= text.len(),
+                "{s}..{e} after {last}"
+            );
+            assert!(
+                text.is_char_boundary(s) && text.is_char_boundary(e),
+                "{s}..{e}"
+            );
+            last = e;
+        }
+        let out = Scrubber::scrub(&text);
+        assert!(
+            !out.contains(&key[..10]) && !out.contains(&key[10..]),
+            "key left"
+        );
+    }
+
+    #[test]
+    fn a_dot_that_ends_the_sentence_after_a_cut_key_is_kept() {
+        let key = ["AKIA", "Z7Q4M2X9B5K3R8TN"].concat();
+        // The second piece is followed by the dot that ends the sentence.
+        let text = format!("the key is {}\n{}.", &key[..10], &key[10..]);
+        let out = Scrubber::scrub(&text);
+        assert!(
+            !out.contains(&key[..10]) && !out.contains(&key[10..]),
+            "{out}"
+        );
+        assert!(out.ends_with('.'), "the dot is not part of the key: {out}");
+        // The same with a zero-width character as the cut, on a format the table knows.
+        let stripe = [
+            "sk_test_",
+            "aB3dE5gH7jK9mN1p",
+            "\u{200b}",
+            "Q3sT5vW7yZ2b",
+            ".",
+        ]
+        .concat();
+        let out = Scrubber::scrub(&format!("use {stripe}"));
+        assert!(!out.contains("Q3sT5vW7yZ2b"), "{out}");
+        assert!(out.ends_with('.'), "{out}");
+    }
+
+    #[test]
+    fn a_key_cut_twice_is_redacted_whole() {
+        // A token of 40 characters cut into three pieces of ten or more: both breaks are inside the token.
+        let key = ["ghp_", "Z7Q4M2X9B5K3R8TNW6V1C4D7F2H9J3L5N8P1"].concat();
+        let pieces = [&key[..14], &key[14..27], &key[27..]];
+        let two = pieces.join(
+            "
+",
+        );
+        let out = Scrubber::scrub(&format!("key {two} end"));
+        assert!(pieces.iter().all(|p| !out.contains(*p)), "key left: {out}");
+    }
+
+    #[test]
+    fn breaks_far_after_the_last_prefix_are_not_joined_to_it() {
+        // A break well past the reach of the only prefix: read as it is, nothing is cut or lost.
+        let filler = "lorem ipsum dolor ".repeat(40);
+        let key = ["AKIA", "Z7Q4M2X9B5K3R8TN"].concat();
+        let text = format!("{key} {filler}\nmore text\nand more");
+        let out = Scrubber::scrub(&text);
+        assert!(
+            out.contains("more text") && out.contains("and more"),
+            "{out}"
+        );
+        assert!(!out.contains(&key), "{out}");
+    }
 }

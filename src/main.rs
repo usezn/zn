@@ -4214,6 +4214,247 @@ mod audit_metadata_tests {
         );
         assert!(v.get("result").is_none());
     }
+
+    // ---- Start path coverage (stop signals, the stdio loop at its edges, the shutdown steps) ----
+
+    /// A model that takes a long time to embed, so a request stays in flight while a stop signal arrives.
+    struct SlowModel;
+
+    impl zn::ai::ModelBackend for SlowModel {
+        fn embed(&self, _text: &str) -> anyhow::Result<Vec<f32>> {
+            std::thread::sleep(std::time::Duration::from_millis(900));
+            Ok(vec![0.1; 8])
+        }
+        fn classify(&self, _vec: &[f32]) -> anyhow::Result<Option<f32>> {
+            Ok(None)
+        }
+        fn name(&self) -> &str {
+            "slow"
+        }
+        fn dim(&self) -> usize {
+            8
+        }
+    }
+
+    /// The real stop signals give 128 plus the signal number, through `recv` and through the trait the loop uses.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_stop_signals_give_their_exit_codes() {
+        let mut signals = super::ShutdownSignals::new();
+        let limit = std::time::Duration::from_secs(5);
+        for (signal, code) in [
+            (libc::SIGHUP, 129),
+            (libc::SIGINT, 130),
+            (libc::SIGTERM, 143),
+        ] {
+            unsafe { libc::raise(signal) };
+            let got = tokio::time::timeout(limit, signals.recv())
+                .await
+                .expect("an installed handler gives its code");
+            assert_eq!(got, code);
+        }
+        unsafe { libc::raise(libc::SIGTERM) };
+        let got = tokio::time::timeout(limit, super::StopSignals::next_stop(&mut signals))
+            .await
+            .expect("the loop reads the same signals through the trait");
+        assert_eq!(got, 143);
+    }
+
+    #[test]
+    fn the_id_and_tool_of_a_request_line_fall_back_to_a_dash() {
+        let (id, tool) = super::request_id_and_tool(
+            r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"read_note"}}"#,
+        );
+        assert_eq!(id, Some(serde_json::json!(5)));
+        assert_eq!(tool, "read_note");
+        // No tool name in the request: a dash, the id is kept.
+        let (id, tool) =
+            super::request_id_and_tool(r#"{"jsonrpc":"2.0","id":"a","method":"ping"}"#);
+        assert_eq!(id, Some(serde_json::json!("a")));
+        assert_eq!(tool, "-");
+        // Not JSON at all: no id and a dash.
+        let (id, tool) = super::request_id_and_tool("this is not json");
+        assert_eq!(id, None);
+        assert_eq!(tool, "-");
+    }
+
+    #[tokio::test]
+    async fn the_stdio_loop_ends_cleanly_at_end_of_input_and_answers_what_it_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let st = test_state(&dir.path().join("eof"), true);
+        let (mut client, server_side) = tokio::io::duplex(64 * 1024);
+        let mut reader = tokio::io::BufReader::new(server_side);
+        tokio::io::AsyncWriteExt::write_all(
+            &mut client,
+            format!("{}\n", call(1, "plain note")).as_bytes(),
+        )
+        .await
+        .unwrap();
+        drop(client); // end of input after one request
+        let (mut stdout, mut peer) = tokio::io::duplex(64 * 1024);
+        let (_tx, rx) = tokio::sync::mpsc::channel(1);
+        let mut signals = TestSignals(rx);
+        let timing = short_timing();
+        let end = super::run_stdio_loop(&mut reader, &mut stdout, &mut signals, &st, &timing)
+            .await
+            .unwrap();
+        assert_eq!(end.stop_code, None, "end of input is not a stop signal");
+        assert!(end.delivered);
+        super::finish_shutdown(&mut stdout, &st, &end, &timing).await;
+        drop(stdout);
+        let mut got = String::new();
+        tokio::io::AsyncReadExt::read_to_string(&mut peer, &mut got)
+            .await
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_str(got.lines().next().unwrap()).unwrap();
+        assert_eq!(v["id"], 1);
+    }
+
+    #[tokio::test]
+    async fn a_line_over_the_limit_is_answered_and_the_loop_goes_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut st = test_state(&dir.path().join("big"), true);
+        let mut cfg = (*st.config).clone();
+        cfg.server.stdin_max_line_bytes = 256;
+        st.config = Arc::new(cfg);
+        let (mut client, server_side) = tokio::io::duplex(64 * 1024);
+        let mut reader = tokio::io::BufReader::new(server_side);
+        let big = call(7, &"a".repeat(2000));
+        tokio::io::AsyncWriteExt::write_all(&mut client, format!("{big}\n").as_bytes())
+            .await
+            .unwrap();
+        tokio::io::AsyncWriteExt::write_all(
+            &mut client,
+            format!("{}\n", call(8, "short")).as_bytes(),
+        )
+        .await
+        .unwrap();
+        drop(client);
+        let (mut stdout, mut peer) = tokio::io::duplex(64 * 1024);
+        let (_tx, rx) = tokio::sync::mpsc::channel(1);
+        let mut signals = TestSignals(rx);
+        let end =
+            super::run_stdio_loop(&mut reader, &mut stdout, &mut signals, &st, &short_timing())
+                .await
+                .unwrap();
+        assert_eq!(end.stop_code, None);
+        drop(stdout);
+        let mut got = String::new();
+        tokio::io::AsyncReadExt::read_to_string(&mut peer, &mut got)
+            .await
+            .unwrap();
+        let replies: Vec<serde_json::Value> = got
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(replies.len(), 2, "{got}");
+        assert_eq!(replies[0]["error"]["code"], -32600, "{}", replies[0]);
+        assert_eq!(replies[1]["id"], 8, "the next line is still read");
+    }
+
+    #[tokio::test]
+    async fn a_stop_signal_while_waiting_for_a_line_ends_the_loop_without_a_reply() {
+        let dir = tempfile::tempdir().unwrap();
+        let st = test_state(&dir.path().join("idle"), true);
+        // Input stays open and silent.
+        let (client, server_side) = tokio::io::duplex(64 * 1024);
+        let mut reader = tokio::io::BufReader::new(server_side);
+        let (mut stdout, mut peer) = tokio::io::duplex(64 * 1024);
+        let (tx, rx) = tokio::sync::mpsc::channel(1);
+        tx.send(129).await.unwrap();
+        let mut signals = TestSignals(rx);
+        let end =
+            super::run_stdio_loop(&mut reader, &mut stdout, &mut signals, &st, &short_timing())
+                .await
+                .unwrap();
+        assert_eq!(end.stop_code, Some(129));
+        assert!(end.delivered);
+        drop(stdout);
+        let mut got = String::new();
+        tokio::io::AsyncReadExt::read_to_string(&mut peer, &mut got)
+            .await
+            .unwrap();
+        assert!(got.is_empty(), "no reply for a signal at rest: {got:?}");
+        drop(client);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stop_signal_during_a_request_refuses_it_with_a_reply_and_a_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut st = test_state(&dir.path().join("inflight"), true);
+        st.canary = Arc::new(zn::ai::CanaryDeployer::new(Arc::new(SlowModel)));
+        let (mut client, server_side) = tokio::io::duplex(64 * 1024);
+        let mut reader = tokio::io::BufReader::new(server_side);
+        tokio::io::AsyncWriteExt::write_all(
+            &mut client,
+            format!("{}\n", call(1, "plain note")).as_bytes(),
+        )
+        .await
+        .unwrap();
+        let (mut stdout, mut peer) = tokio::io::duplex(64 * 1024);
+        let (tx, rx) = tokio::sync::mpsc::channel(1);
+        let mut signals = TestSignals(rx);
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            let _ = tx.send(143).await;
+        });
+        let mut timing = short_timing();
+        timing.grace = std::time::Duration::from_millis(100);
+        let started = std::time::Instant::now();
+        let end = super::run_stdio_loop(&mut reader, &mut stdout, &mut signals, &st, &timing)
+            .await
+            .unwrap();
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(3),
+            "the stop path is bounded: {:?}",
+            started.elapsed()
+        );
+        assert_eq!(end.stop_code, Some(143));
+        assert!(end.delivered, "the refusal was read by the client");
+        drop(stdout);
+        let mut got = String::new();
+        tokio::io::AsyncReadExt::read_to_string(&mut peer, &mut got)
+            .await
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_str(got.lines().next().unwrap()).unwrap();
+        assert_eq!(v["id"], 1);
+        assert_eq!(v["error"]["code"], -32001, "{v}");
+        let rows = st.vault.get_recent(20).unwrap();
+        assert!(
+            rows.iter()
+                .any(|r| r.event == "SHUTDOWN" && r.status == "REFUSED"),
+            "the refusal is recorded"
+        );
+        drop(client);
+    }
+
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn the_checkpoint_at_shutdown_is_bounded_when_the_database_is_locked() {
+        let dir = tempfile::tempdir().unwrap();
+        let st = test_state(&dir.path().join("lock"), true);
+        let connection = st.vault.get_connection();
+        // Hold the connection the checkpoint needs, so it cannot finish within its limit.
+        let held = connection.lock().unwrap();
+        let mut timing = short_timing();
+        timing.checkpoint_cap = std::time::Duration::from_millis(100);
+        let end = super::LoopEnd {
+            stop_code: None,
+            delivered: true,
+        };
+        let started = std::time::Instant::now();
+        super::finish_shutdown(&mut tokio::io::sink(), &st, &end, &timing).await;
+        let took = started.elapsed();
+        drop(held);
+        assert!(
+            took >= timing.checkpoint_cap,
+            "waited for the limit: {took:?}"
+        );
+        assert!(
+            took < std::time::Duration::from_secs(2),
+            "and no longer: {took:?}"
+        );
+    }
 }
 
 #[cfg(test)]

@@ -899,4 +899,17 @@ mod tests {
             JsonRpcValidation::ToolCall { .. }
         ));
     }
+
+    #[test]
+    fn duplicate_keys_are_found_under_every_kind_of_value() {
+        // Every JSON value kind is walked, and a repeated key is found at any depth.
+        let doc = r#"{"a":[true,false,-1,18446744073709551615,2.5,"text","line\nbreak",null,{"b":1,"b":2}]}"#;
+        assert!(has_duplicate_keys(doc));
+        let doc = r#"[[{"k":{"x":1,"y":[{"z":null,"z":null}]}}]]"#;
+        assert!(has_duplicate_keys(doc));
+        let doc = r#"{"a":[true,false,-1,18446744073709551615,2.5,"text","line\nbreak",null,{"b":1}],"c":{"b":2}}"#;
+        assert!(!has_duplicate_keys(doc));
+        // Not JSON: reported by the normal parse, not here.
+        assert!(!has_duplicate_keys("{not json"));
+    }
 }

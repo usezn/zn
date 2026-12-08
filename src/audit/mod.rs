@@ -1210,6 +1210,24 @@ mod tests {
     }
 
     #[test]
+    fn checkpoint_reports_a_poisoned_connection_lock() {
+        let path = temp_db_path();
+        let vault = AuditVault::new(&path, None).expect("vault");
+        let conn = vault.get_connection();
+        // A thread that panics while it holds the lock poisons it.
+        let _ = std::thread::spawn(move || {
+            let _held = conn.lock().unwrap();
+            panic!("poisoning the lock on purpose");
+        })
+        .join();
+        let err = vault.checkpoint().expect_err("a poisoned lock is an error");
+        assert!(err.to_string().contains("poisoned"), "{err}");
+        fs::remove_file(&path).ok();
+        fs::remove_file(format!("{path}-wal")).ok();
+        fs::remove_file(format!("{path}-shm")).ok();
+    }
+
+    #[test]
     fn test_audit_vault_creation() {
         let path = temp_db_path();
         let vault = AuditVault::new(&path, None).expect("Failed to create vault");

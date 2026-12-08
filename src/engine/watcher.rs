@@ -1008,4 +1008,53 @@ mod tests {
         std::fs::write(two.join("c.wasm"), EMPTY_WASM).unwrap();
         wait_until("c loaded", || engine._has_policy("c"));
     }
+
+    // ----- start path coverage ----------------------------------------------------------------
+
+    #[test]
+    fn the_parent_of_a_relative_path_is_the_current_folder_and_a_root_has_none() {
+        assert_eq!(parent_of(Path::new("policies")), Some(PathBuf::from(".")));
+        assert_eq!(parent_of(Path::new("a/b")), Some(PathBuf::from("a")));
+        assert_eq!(parent_of(Path::new("/")), None);
+    }
+
+    #[tokio::test]
+    async fn a_new_watcher_has_counted_no_errors_and_no_rearms() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let watcher = PolicyWatcher::new(test_engine(), dir.path()).expect("watcher");
+        assert_eq!(watcher.error_count(), 0);
+        assert_eq!(watcher.rearm_count(), 0);
+    }
+
+    #[test]
+    fn rearming_on_a_missing_folder_waits_and_keeps_every_policy() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let engine = engine_with_three_policies(dir.path());
+        let missing = dir.path().join("gone");
+        let notify_watcher =
+            notify::RecommendedWatcher::new(|_: notify::Result<Event>| {}, Config::default())
+                .expect("watcher");
+        let watcher = Mutex::new(notify_watcher);
+        let rearms = AtomicU64::new(0);
+        rearm(&watcher, &engine, &missing, &rearms);
+        assert_eq!(rearms.load(Ordering::SeqCst), 0, "nothing was armed again");
+        assert_eq!(engine.policy_count(), 3);
+    }
+
+    #[test]
+    fn the_recheck_after_the_grace_leaves_policies_alone_when_the_file_is_gone() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let engine = engine_with_three_policies(dir.path());
+        recheck_after_grace(&engine, &dir.path().join("never-existed.wasm"));
+        assert_eq!(engine.policy_count(), 3);
+    }
+
+    #[test]
+    fn the_recheck_after_the_grace_keeps_a_policy_that_verifies() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let engine = engine_with_three_policies(dir.path());
+        recheck_after_grace(&engine, &dir.path().join("a.wasm"));
+        assert!(engine._has_policy("a"));
+        assert_eq!(engine.policy_count(), 3);
+    }
 }

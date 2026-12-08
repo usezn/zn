@@ -2346,3 +2346,97 @@ mod kms_type_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod plain_wording_tests {
+    use super::*;
+
+    #[test]
+    fn serde_types_get_plain_wording() {
+        let cases = [
+            ("u8", "a whole number from 0 to 255"),
+            ("u16", "a whole number from 0 to 65535"),
+            ("usize", "a whole number, 0 or more"),
+            ("i64", "a whole number"),
+            ("f32", "a number"),
+            ("a boolean", "true or false"),
+            ("a string", "text in quotes"),
+            ("a sequence", "a list in [ ]"),
+            ("struct", "a group of settings in { }"),
+            (" something else ", "something else"),
+        ];
+        for (want, plain) in cases {
+            assert_eq!(plain_expected(want), plain, "{want}");
+        }
+    }
+
+    #[test]
+    fn found_values_get_plain_wording() {
+        let cases = [
+            ("string \"eighty\"", "the text \"eighty\""),
+            ("integer `80`", "the number 80"),
+            ("floating point `1.5`", "the number 1.5"),
+            ("boolean `true`", "the value true"),
+            ("null", "an empty value (null)"),
+            ("unit value", "an empty value (null)"),
+            ("sequence", "a list"),
+            ("map", "a group of settings"),
+            ("something odd", "something odd"),
+        ];
+        for (got, plain) in cases {
+            assert_eq!(plain_found(got), plain, "{got}");
+        }
+    }
+
+    #[test]
+    fn a_data_problem_is_told_in_plain_words() {
+        assert_eq!(
+            plain_data_problem("invalid type: string \"eighty\", expected u16 at line 1 column 30"),
+            "it must be a whole number from 0 to 65535, but it is the text \"eighty\""
+        );
+        assert_eq!(
+            plain_data_problem("missing field `port`"),
+            "the required setting `port` is missing"
+        );
+        // Anything else keeps serde's words, without the position.
+        assert_eq!(
+            plain_data_problem("unknown variant `x` at line 2 column 4"),
+            "unknown variant `x`"
+        );
+        assert_eq!(plain_data_problem("trailing comma"), "trailing comma");
+    }
+
+    #[test]
+    fn the_paranoia_level_sets_both_thresholds_and_an_unknown_level_is_balanced() {
+        let mut config = ZnConfig::default();
+        let expected = [
+            (1u8, 1.5f32, 0.7f32),
+            (2, 1.2, 0.6),
+            (3, 1.0, 0.5),
+            (4, 0.8, 0.4),
+            (5, 0.6, 0.3),
+            (0, 1.0, 0.5),
+            (9, 1.0, 0.5),
+        ];
+        for (level, multiplier, threshold) in expected {
+            config.guardrails.paranoia_level = level;
+            assert_eq!(
+                config.paranoia_threshold_multiplier(),
+                multiplier,
+                "{level}"
+            );
+            assert_eq!(config.paranoia_classifier_threshold(), threshold, "{level}");
+        }
+    }
+
+    #[test]
+    fn a_settings_file_that_cannot_be_read_is_named_in_the_error() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let missing = dir.path().join("no-such-settings.json");
+        let err = ZnConfig::read_settings_file(&missing).expect_err("a missing file is an error");
+        assert!(
+            err.to_string().contains("could not read the settings file"),
+            "{err}"
+        );
+    }
+}

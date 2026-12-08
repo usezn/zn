@@ -300,7 +300,13 @@ impl Gateway {
 
 impl Drop for Gateway {
     fn drop(&mut self) {
+        // Closing stdin ends the gateway cleanly (it checkpoints the audit database and writes its coverage
+        // profile); the kill is for a gateway that does not stop in time.
         self.stdin.take();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while matches!(self.child.try_wait(), Ok(None)) && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(20));
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
         let _ = std::fs::remove_dir_all(&self.dir);
@@ -664,4 +670,71 @@ fn logs_and_audit_rows_never_hold_secrets_and_stdout_has_no_logs() {
         "the call was not logged: {stderr}"
     );
     assert!(stray.is_empty(), "log text on stdout: {stray}");
+}
+
+/// Wait for the gateway to exit by itself, up to `limit`.
+fn wait_for_exit(gw: &mut Gateway, limit: Duration) -> std::process::ExitStatus {
+    let deadline = Instant::now() + limit;
+    loop {
+        if let Some(status) = gw.child.try_wait().unwrap() {
+            return status;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "zn did not exit within {limit:?}: {}",
+            gw.stderr_text()
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// A stop signal ends `zn start` with 128 plus the signal number, after it has checkpointed the audit database.
+#[cfg(unix)]
+#[test]
+fn a_stop_signal_ends_the_gateway_with_128_plus_the_signal_number() {
+    for (name, signal, code) in [
+        ("stop-hup", libc::SIGHUP, 129),
+        ("stop-int", libc::SIGINT, 130),
+        ("stop-term", libc::SIGTERM, 143),
+    ] {
+        let mut gw = Gateway::start(name);
+        let pid = gw.child.id() as i32;
+        assert_eq!(unsafe { libc::kill(pid, signal) }, 0);
+        let status = wait_for_exit(&mut gw, Duration::from_secs(30));
+        assert_eq!(status.code(), Some(code), "{name}: {}", gw.stderr_text());
+    }
+}
+
+/// End of input is not a stop signal: the gateway finishes its shutdown steps and exits with success.
+#[test]
+fn closing_stdin_ends_the_gateway_cleanly() {
+    let mut gw = Gateway::start("stop-eof");
+    gw.stdin.take();
+    let status = wait_for_exit(&mut gw, Duration::from_secs(30));
+    assert!(status.success(), "{status:?}: {}", gw.stderr_text());
+}
+
+/// The read-only management routes answer with the API key and refuse without it.
+#[test]
+fn the_read_only_management_routes_answer_with_the_key_and_refuse_without_it() {
+    let gw = Gateway::start("routes");
+    let json_routes = [
+        "/api/v1/stats",
+        "/api/v1/logs?limit=5",
+        "/api/v1/reputation",
+        "/api/v1/policies",
+        "/api/v1/consensus/pending",
+    ];
+    for path in json_routes {
+        let (status, body) =
+            http_get(gw.port, path, Some(API_KEY)).unwrap_or_else(|e| panic!("GET {path}: {e}"));
+        assert_eq!(status, 200, "{path}: {body}");
+        serde_json::from_str::<Value>(body.trim())
+            .unwrap_or_else(|e| panic!("{path} is not JSON ({e}): {body}"));
+        let (status, _) =
+            http_get(gw.port, path, None).unwrap_or_else(|e| panic!("GET {path}: {e}"));
+        assert_eq!(status, 401, "{path} without a key");
+    }
+    let (status, body) = http_get(gw.port, "/metrics", Some(API_KEY)).expect("GET /metrics");
+    assert_eq!(status, 200, "{body}");
 }
