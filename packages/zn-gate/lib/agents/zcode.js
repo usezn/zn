@@ -513,6 +513,7 @@ function install(opts = {}) {
     throw new Error('ZCode ignores the hooks of a project (it only runs the ones in ~/.zcode/cli/config.json), so there is no project install. Run `zn hooks install zcode` without --project.');
   }
   const file = configFile(opts);
+  cfg.assertNotFolder(file, id);
   const data = cfg.readJson(file);
   const { hooks, events } = hooksTree(data, file);
   const servers = mcpServers(data, file, false);

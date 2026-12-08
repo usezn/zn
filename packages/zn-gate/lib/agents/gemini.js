@@ -270,6 +270,7 @@ function install(opts = {}) {
   const scope = opts.scope || 'user';
   const file = settingsFile(opts);
   cfg.assertProjectPath(file, opts, 'install', id);
+  cfg.assertNotFolder(file, id);
   const data = cfg.readJson(file);
   const hooks = cfg.hooksOf(data, file);
   if (hooks.BeforeTool !== undefined && !Array.isArray(hooks.BeforeTool)) {

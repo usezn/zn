@@ -412,6 +412,7 @@ function handlerFor(opts = {}) {
 function install(opts = {}) {
   const file = hooksFile(opts);
   cfg.assertProjectPath(file, opts, 'install', id);
+  cfg.assertNotFolder(file, id);
   const data = cfg.readJson(file);
   const report = { settings: file, backup: cfg.backup(file), warnings: [] };
   data.hooks = cfg.hooksOf(data, file);

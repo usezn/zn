@@ -492,6 +492,7 @@ function commandFor(opts = {}, notes = []) {
 function install(opts = {}) {
   const file = hooksFile(opts);
   cfg.assertProjectPath(file, opts, 'install', id);
+  cfg.assertNotFolder(file, id);
   const notes = [];
   const command = commandFor(opts, notes); // may refuse (a launcher path Antigravity cannot start): before anything is written
   const data = cfg.readJson(file);

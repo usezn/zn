@@ -674,6 +674,7 @@ function stripOurs(data) {
 function install(opts = {}) {
   const file = hooksFile(opts);
   cfg.assertProjectPath(file, opts, 'install', id);
+  cfg.assertNotFolder(file, id);
   const project = (opts.scope || 'user') === 'project';
   const data = cfg.readJson(file);
   if (data.version !== undefined && data.version !== 1) throw new Error(file + ' has "version": ' + JSON.stringify(data.version) + ', not 1 (left unchanged)');

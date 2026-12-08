@@ -108,6 +108,20 @@ function realFile(file) {
 }
 
 /**
+ * A folder where an agent's settings file should be. Checked first in `install`, before anything is read, backed up or written:
+ * refused with one plain sentence that names the path, says what it is and what to do.
+ */
+function assertNotFolder(file, agentId) {
+  let st = null;
+  try { st = fs.statSync(file); } catch (_) { return; }
+  if (!st.isDirectory()) return;
+  const cmd = require('../zn-command').znCommand('hooks install ' + agentId);
+  const err = new Error(file + ' is a folder, not the settings file zn needs, so zn did not change anything: rename or remove that folder, then run \'' + cmd + '\' again.');
+  err.code = 'ZN_USAGE';
+  throw err;
+}
+
+/**
  * Project scope only: refuses (code ZN_USAGE) a config path a repository could point elsewhere, before anything is
  * read, backed up or written. A link, a hard-linked file, a linked folder on the path, or a path that leaves the
  * project is refused (see lib/project-file.js). User scope is left as it is.
@@ -175,4 +189,4 @@ function isOurs(command, agentId) {
   return script !== null && re.test(script);
 }
 
-module.exports = { readJson, parseJson, stringifyJson, formatJson, detectStyle, hooksOf, backup, writeJson, assertProjectPath, quoteArg, runnerPath, hookCommand, hookCommandWindows, isOurs };
+module.exports = { readJson, parseJson, stringifyJson, formatJson, detectStyle, hooksOf, backup, writeJson, assertProjectPath, assertNotFolder, quoteArg, runnerPath, hookCommand, hookCommandWindows, isOurs };

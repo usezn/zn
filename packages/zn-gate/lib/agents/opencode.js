@@ -521,6 +521,7 @@ function isOurs(file) {
 function install(opts = {}) {
   const file = pluginPath(opts);
   cfg.assertProjectPath(file, opts, 'install', id);
+  cfg.assertNotFolder(file, id);
   const report = { settings: file, backup: null, warnings: [] };
   if (fs.existsSync(file) && !fs.readFileSync(file, 'utf8').startsWith(PLUGIN_MARK)) {
     throw new Error(file + ' exists and was not written by zn; left unchanged');

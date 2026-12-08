@@ -535,6 +535,7 @@ function znOnPath(opts = {}) {
 function install(opts = {}) {
   const file = settingsFile(opts);
   cfg.assertProjectPath(file, opts, 'install', id);
+  cfg.assertNotFolder(file, id);
   const data = readJson(file);
   const report = { settings: file, backup: backup(file), warnings: [] };
   data.hooks = hooksOf(data, file);
