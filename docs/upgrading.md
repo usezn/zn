@@ -288,6 +288,21 @@ Before you go back, look up your versions in
 to 1.7.1 in a zn Team organization with Warn rules. For the full removal steps,
 see [Remove zn-gate](uninstall.md).
 
+## Changes that now stop or refuse something
+
+Some changes after 1.18.0 make zn stop or refuse something that an existing setup used to get away with. Nothing here needs action if your setup is healthy. If one of these shows up after you update, find it below: each entry says what you see and the one step to get back to work.
+
+### The signed instruction files check now says when it cannot work
+
+**What you see:** this applies only if you turned on the opt-in check of signed instruction and memory files (`hooks.instructionSignatures` in `~/.zn/config.json`). The check still only warns; it never blocks. What changed is that it no longer turns itself off or skips files quietly:
+
+- a `config.json` that exists but cannot be used (unreadable, not valid JSON, not an object, or with a `hooks` setting that is not an object) now makes the check run with its default settings and say so. Only a missing `config.json` still means the check is off;
+- a file over 1 MiB, and any files past the limit of 64 per run, are reported as not verified;
+- the record of files zn has already seen is kept in the account's own `.zn` folder, not where `ZN_HOME` points (if you set `ZN_HOME`, the first run after you update starts with an empty record), and zn warns when that record cannot be read or saved;
+- when more than five warnings are produced, the rest are counted.
+
+**What to do:** fix `~/.zn/config.json` so that it is valid JSON (or remove it to leave the check off). Warnings about files that are too large or too many are information: the files named are not checked. After the first run the record is rebuilt and the "changed since last checked" warnings go back to normal.
+
 ## What each release asks you to do
 
 Versions from 1.8.0 on. "No action" means that updating the package is enough.
