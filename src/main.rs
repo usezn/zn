@@ -429,6 +429,11 @@ async fn start_proxy(args: Args) -> Result<()> {
     // Validate configuration
     zn_config.validate()?;
 
+    // One gateway per data folder: a second start on the same folder would
+    // rewrite the token file the first one printed. Taken before anything is
+    // created or changed, and held until this process ends.
+    let _gateway_lock = zn::gateway_lock::acquire(&zn_config.audit.db_path)?;
+
     // Initialize Prometheus metrics
     if let Err(e) = metrics::init() {
         log::warning(format!("Failed to initialize metrics: {}", e))?;

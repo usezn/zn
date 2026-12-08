@@ -11,6 +11,7 @@ pub mod bounded_line;
 pub mod config;
 pub mod crypto;
 pub mod engine;
+pub mod gateway_lock;
 pub mod handlers;
 pub mod http_limits;
 pub mod jsonrpc;

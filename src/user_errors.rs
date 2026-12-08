@@ -105,6 +105,19 @@ pub fn data_folder_problem(dir: &Path, err: &std::io::Error) -> String {
     )
 }
 
+/// Another zn gateway already uses the data folder: stop, instead of rewriting its token file.
+pub fn gateway_already_running(lock_file: &Path) -> String {
+    let folder = lock_file
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .map(display_path)
+        .unwrap_or_else(|| display_path(Path::new(".")));
+    format!(
+        "zn did not start: another zn gateway is already running with the data folder {folder} (it holds the lock file {}). Two gateways on one folder would overwrite each other's token file. Stop the other gateway, or start this one from another folder or with a --db-path in a folder of its own.",
+        crate::gateway_lock::LOCK_FILE_NAME
+    )
+}
+
 /// The audit database could not be opened or written. `raw` is the message of
 /// the database library and `probe` is what the file system says about the file.
 pub fn audit_db_problem(db_path: &str, raw: &str, probe: Option<ErrorKind>) -> String {
@@ -364,5 +377,16 @@ mod tests {
                 .contains("No such file or directory.")
         );
         assert!(mcp_not_forwarded(2).contains("does not forward"));
+    }
+
+    #[test]
+    fn gateway_already_running_names_the_folder_and_the_way_out() {
+        let m = gateway_already_running(Path::new("/srv/example/zn-gateway.lock"));
+        assert!(
+            m.contains("/srv/example")
+                && m.contains("Stop the other gateway")
+                && m.contains("--db-path"),
+            "{m}"
+        );
     }
 }

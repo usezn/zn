@@ -972,6 +972,14 @@ When a read is refused because the file may hold secrets, the message gives the 
 
 A wildcard is refused with a different message, such as "zn: the pattern <pattern> was not read because it is too broad for zn to check ..." or "... because it would also match a .env file ...". The steps are the same: name the files you need, or run the command in your own terminal.
 
+## 27. zn start stops because another gateway uses the same data folder
+
+#### "zn did not start: another zn gateway is already running with the data folder `<folder>`"
+
+**What happened:** a second `zn start` found a gateway already running with the same data folder (the folder of the audit database, `audit.db_path`; `zn.db` in the current folder by default). The two would overwrite each other's token files, so a client that reads the token file would get a token the first gateway does not accept. zn stops the second one before it changes anything, so the files of the first gateway stay as they are.
+
+**What to do:** stop the other gateway, or start this one from another folder, or with a `--db-path` in a folder of its own (a different file name in the same folder is not enough). If no other zn is running, the lock is already gone: the system frees it when a process ends, even after a crash.
+
 ## Block and warn reasons, by family
 
 Past the numbered messages above, zn-gate prints more short messages when it stops or questions something. This part explains each one in the same three steps: what happened, whether it is safe, and what to do. A message that starts with `zn:` or `zn blocked this:` came from zn's hooks. Your agent reads it first, and you often see it in your agent's window. Quotes below give the start of each message. A part in angle brackets, such as `<file>`, is a blank that zn fills in.
