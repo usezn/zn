@@ -68,7 +68,7 @@ const SYSTEM_DIRS = new Set(['/bin', '/boot', '/dev', '/etc', '/home', '/lib', '
 const HOME_WORDS = new Set(['~', '$home', '${home}', '$userprofile', '${userprofile}', '%userprofile%', '$env:userprofile', '$env:home', '$env:homepath']);
 const BLOCK_DEVICE_RE = /^\/dev\/(?:sd[a-z]+\d*|hd[a-z]+\d*|vd[a-z]+\d*|xvd[a-z]+\d*|nvme\d+n\d+(?:p\d+)?|mmcblk\d+(?:p\d+)?|disk\d+(?:s\d+)?|rdisk\d+(?:s\d+)?|md\d+|dm-\d+|mapper\/[A-Za-z0-9._-]+)$/;
 // 1.18.0 backport: the block-device test is the plain pattern (the glob reading came later).
-const isBlockDevice = (w) => BLOCK_DEVICE_RE.test(w);
+const isBlockDevice = (w) => BLOCK_DEVICE_RE.test(w.startsWith('/') ? resolveDots(w.replace(/\/{2,}/g, '/')) : w);
 const RC_UNIX_RE = /\/\.(?:bashrc|bash_profile|bash_login|bash_aliases|profile|zshrc|zprofile|zshenv|zlogin|kshrc|cshrc|tcshrc)$|\/fish\/config\.fish$|^\/etc\/(?:profile|bash\.bashrc|zshrc|zsh\/zshrc|environment)$|^\/etc\/profile\.d\//;
 const RC_PS_RE = /^\$profile(?:\.\w+)?$|(?:^|[\\/])(?:microsoft\.powershell_)?profile\.ps1$/i;
 
@@ -862,9 +862,9 @@ function checkHead(args, depth, known) {
     }
   }
   if (head === 'dd') {
-    if ((rest.some((w) => w.startsWith('of=') && BLOCK_DEVICE_RE.test(w.slice(3)))) && on('disk_overwrite')) return 'disk_overwrite';
+    if ((rest.some((w) => w.startsWith('of=') && isBlockDevice(w.slice(3)))) && on('disk_overwrite')) return 'disk_overwrite';
   }
-  if ((DISK_TOOLS.test(head) && rest.some((w) => BLOCK_DEVICE_RE.test(w))) && on('disk_overwrite')) return 'disk_overwrite';
+  if ((DISK_TOOLS.test(head) && rest.some((w) => isBlockDevice(w))) && on('disk_overwrite')) return 'disk_overwrite';
   return null;
 }
 
@@ -990,7 +990,7 @@ function checkPipeline(pipe, known = null) {
   }
   // A redirect to a block device, with or without a download.
   for (const s of pipe) {
-    for (const t of redirectTargets(s.words)) if ((BLOCK_DEVICE_RE.test(t)) && on('disk_overwrite')) return 'disk_overwrite';
+    for (const t of redirectTargets(s.words)) if ((isBlockDevice(t)) && on('disk_overwrite')) return 'disk_overwrite';
   }
   return null;
 }

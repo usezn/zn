@@ -80,6 +80,9 @@ _BLOCK_DEVICE_RE = re.compile(
 
 def _is_block_device(w: str) -> bool:
     """A block device (1.18.0 backport: the plain pattern; the glob reading came later)."""
+    # Repeated slashes and "." / ".." segments name the same device (/dev/./sda, //dev/sda, /dev/../dev/sda).
+    if w.startswith("/"):
+        w = _resolve_dots(re.sub(r"/{2,}", "/", w))
     return bool(_BLOCK_DEVICE_RE.match(w))
 
 _RC_UNIX_RE = re.compile(
@@ -1636,9 +1639,9 @@ def _check_head(args: List[str], depth: int, known: Any) -> Optional[str]:
             if head == "chmod" and "home" in targets and _world_writable(mode):
                 return "perm_root"
     if head == "dd":
-        if any(w.startswith("of=") and _BLOCK_DEVICE_RE.match(w[3:]) for w in rest):
+        if any(w.startswith("of=") and _is_block_device(w[3:]) for w in rest):
             return "disk_overwrite"
-    if _DISK_TOOLS.match(head) and any(_BLOCK_DEVICE_RE.match(w) for w in rest):
+    if _DISK_TOOLS.match(head) and any(_is_block_device(w) for w in rest):
         return "disk_overwrite"
     return None
 
@@ -1804,7 +1807,7 @@ def _check_pipeline(pipe: List[Tuple[List[str], Optional[str]]], known: Optional
                         return "rc_download"
     for words, _sep in pipe:
         for t in _redirect_targets(words):
-            if _BLOCK_DEVICE_RE.match(t):
+            if _is_block_device(t):
                 return "disk_overwrite"
     return None
 
