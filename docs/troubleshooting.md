@@ -1616,6 +1616,60 @@ When a command cannot read or write a file or folder, zn-gate says what is wrong
 
 **What to do:** make the file or folder writable, create the missing folder, or choose another place with `--db-path` (or `"audit.db_path"` in `zn.json`). For the last message, also check that no other program has the file open. Then start zn again.
 
+#### "zn did not start: audit log encryption is required in production, and no key is set"
+
+**What happened:** zn treats a run as production when the environment is set to `"production"`, either with the `ZN_ENV` setting of your terminal or with `"environment"` in `zn.json`. The message says which of the two made it production. In production zn will not write an unencrypted audit log, and no encryption key is set.
+
+**What to do:** set `ZN_DB_KEY` to a key made with `openssl rand -hex 32`, then start zn again. If this is only a test run on your own computer, set `ZN_ENV=development` instead (or change `"environment"` in `zn.json`).
+
+#### "zn did not start: the JWT secret ... has `<n>` characters and needs at least `<min>`"
+
+**What happened:** the secret that signs the tokens of the Management API (`ZN_JWT_SECRET`, or `security.jwt_secret` in `zn.json`) is too short to be safe. The message gives its length and the shortest length zn accepts.
+
+**What to do:** make a longer one with `openssl rand -hex 32`, set it as `ZN_JWT_SECRET`, and start zn again.
+
+#### "zn did not start: the encryption key (ZN_DB_KEY) ... but a key used with kms.key_id must be exactly 64 characters made of 0-9 and a-f"
+
+**What happened:** you set `kms.key_id`, so `ZN_DB_KEY` must hold a 64-character key written in hexadecimal (only the characters 0-9 and a-f). The message says whether the key has other characters or the wrong length, and how long it is.
+
+**What to do:** make a new key with `openssl rand -hex 32`, set it as `ZN_DB_KEY`, and start zn again. If you already have audit records encrypted with the old key, keep the old key until you have read them: a different key cannot open them.
+
+#### "zn did not start: it could not fetch the encryption key from AWS KMS (`<reason>`)"
+
+**What happened:** zn asked AWS KMS for its encryption key and did not get it. The reason is in the brackets. zn refuses to start with a different key, because records written with the wrong key could not be read later.
+
+**What to do:** check the AWS credentials of the user that runs zn, the region (set `AWS_REGION`; the current build takes the region from the standard AWS settings) and that `kms.key_id` names a key this user may use. Then start zn again. Only if you accept using the key from your settings file instead, set `kms.allow_config_fallback = true`.
+
+#### "zn cannot listen on `<address>`"
+
+**What happened:** zn could not open its Management API on that address. The message gives one of three causes:
+
+- "this user is not allowed to use port `<n>`": ports below 1024 need extra rights.
+- "that address does not belong to this computer": `server.bind_address` names an address the computer does not have.
+- Any other reason, given in plain words.
+
+(A port that another program already uses has its own message.)
+
+**What to do:** for the first cause, pick a higher port with `--port <number>` or `ZN_PORT`. For the second, set `server.bind_address` in `zn.json` to `127.0.0.1` (this computer only) or to an address the computer has. For the third, check `server.bind_address` and `--port`. Then start zn again.
+
+#### "zn did not start: the trace exporter could not be set up (`<reason>`)"
+
+**What happened:** zn sends traces to an OpenTelemetry collector, and the address it was given could not be used.
+
+**What to do:** check that `ZN_OTLP_ENDPOINT` is a full URL, such as `https://otel.example.com:4318`. To turn trace export off, unset `ZN_OTLP_ENDPOINT` and the `OTEL_EXPORTER_OTLP_*` variables.
+
+#### "zn cannot create the folder `<path>`, where it keeps `<what>`" / "zn cannot open `<what>` `<path>`" / "zn could not `<step>` `<path>`"
+
+**What happened:** zn could not create or open a folder or file where it keeps its own state. `<what>` tells which one: the model registry (`data/models.db`), the vector memory folder (`data/vectors`), or a small private file such as a key or token that zn saves next to the audit database. The message names the absolute path and the reason, for example "permission denied" or "the disk is read-only".
+
+**What to do:** run zn from a folder you own, fix the permissions of the folder named in the message, and check that the disk is not full. For the key and token files, you can also keep the database in another folder with `--db-path`, because those files are saved next to it. Then start zn again.
+
+#### "zn cannot prepare the tenants table in its database" / "zn cannot read `<something>`: a part of zn crashed earlier in this run and left it locked"
+
+**What happened:** the first message means zn could not create the table where it lists tenants in the audit database file. The second means a part of zn stopped unexpectedly earlier in the same run and left something it needs locked.
+
+**What to do:** for the first, check that the database file (`--db-path`) can be written and that the disk is not full. For the second, restart zn. If it happens again, report it with the log lines that come before the message (see [Reporting without secrets](#reporting-without-secrets)).
+
 #### "the settings file `<file>` does not exist" / "the settings file `<file>` is not a JSON file"
 
 **What happened:** you pointed zn at a settings file with `--config`, and it is not there or is not JSON. zn reads JSON only, so the name must end in `.json`.

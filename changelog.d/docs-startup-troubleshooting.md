@@ -1,0 +1,2 @@
+### Changed
+- The troubleshooting guide now explains the plain `zn start` messages: a missing audit key in production (and why zn treats the run as production), a JWT secret that is too short, an encryption key that is not 64 hex characters, a failed fetch of the key from AWS KMS, an address or port zn cannot listen on, a trace exporter that cannot be set up, and the model registry, vector memory, key and token files, tenants table and lock messages, each with the one next step.
