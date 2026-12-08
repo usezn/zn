@@ -60,6 +60,17 @@ The database file is not encrypted as a whole. Only the `payload` column is encr
 
 The other columns (time, event, tool name, status, policy match, agent id, namespace, anomaly score, the `nearest_neighbor` reference and the fusion evidence) are plain text in the file. Keep the file private even when payloads are encrypted.
 
+## Refusals in the audit database
+
+Every refusal is one `TOOL_CALL` record with the status `DENIED`, the tool name, the agent, the namespace and the time. The `policy_match` column says why:
+
+- A refusal by the managed rules holds the reason of the rule (for example `Restricted command detected: bash`).
+- The loop breaker stopping a repeated call holds `loop_breaker`.
+- A call from a banned agent holds `banned_agent`.
+- A call to a tool of an MCP server that was skipped at start (a policy or pin mismatch) holds `skipped_mcp_server:<server>`.
+
+Secret values in these fields are replaced, and the payload is stored only when `audit.store_payloads` is on, exactly as for any other record. Calls that are allowed write no refusal record.
+
 ## Audit payloads
 
 By default the audit database keeps only metadata for each call: event, time, tool name, status, matched policy, agent and namespace. The request payload is not stored. To keep payloads, set `audit.store_payloads = true` (or `ZN_AUDIT_STORE_PAYLOADS=1`); this needs an encryption key (`ZN_DB_KEY`, or a KMS key) in every environment, and the gateway refuses to start without one. Payloads are scrubbed before they are written. Records written by earlier versions stay readable.
