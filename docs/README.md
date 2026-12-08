@@ -73,6 +73,25 @@ The full list of guides follows below. If a word is unfamiliar, see the [Glossar
 | [Install, verify and uninstall by agent](by-agent.md) | The steps for each supported agent on one page | Editor users |
 | [Install matrix](install-matrix.md) | Install methods by operating system, how to verify each one, and installing without internet | Everyone |
 
+## Editor guides
+
+One page per editor or coding agent. The [editors overview](editors/README.md) compares how much zn-gate protects in each.
+
+| Guide | What it covers | For whom |
+|---|---|---|
+| [Google Antigravity](editors/antigravity.md) | Setup and protection level in Google Antigravity | Editor users |
+| [Cline](editors/cline.md) | Setup and protection level in Cline | Editor users |
+| [Codex CLI](editors/codex.md) | Setup and protection level in the Codex CLI | Editor users |
+| [Continue](editors/continue.md) | Setup and protection level in Continue | Editor users |
+| [Cursor](editors/cursor.md) | Setup and protection level in Cursor | Editor users |
+| [Gemini CLI](editors/gemini.md) | Setup and protection level in the Gemini CLI | Editor users |
+| [JetBrains AI Assistant](editors/jetbrains.md) | Setup and protection level in JetBrains IDEs | Editor users |
+| [VS Code (GitHub Copilot)](editors/vscode.md) | Setup and protection level in VS Code with GitHub Copilot | Editor users |
+| [Windsurf](editors/windsurf.md) | Setup and protection level in Windsurf (Devin Desktop) | Editor users |
+| [ZCode](editors/zcode.md) | Setup and protection level in the ZCode desktop app | Editor users |
+| [Zed](editors/zed.md) | Setup and protection level in Zed | Editor users |
+| [Remove by hand](editors/remove-by-hand.md) | The files zn-gate writes in each editor, and how to remove them yourself | Everyone |
+
 ## Worked examples
 
 More short walk-throughs in [examples/](examples/), all with fake values:
