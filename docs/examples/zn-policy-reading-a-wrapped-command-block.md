@@ -16,7 +16,7 @@ It always applies all six rules and returns a verdict:
 const { checkCommand } = require('zn-gate/lib/client');
 
 checkCommand('rm -rf ~');
-checkCommand('sudo bash -c "rm -rf /tmp/example"');
+checkCommand('sudo bash -c "rm -rf ~"');
 ```
 
 Both return a block with the same rule (the `rules_version` is the version of
@@ -35,8 +35,8 @@ These wrapped forms are blocked with the same rule, `destructive:rm_root_home`:
 | `sh -c 'rm -rf $HOME/*'` | block |
 | `sudo rm -rf /usr` | block |
 | `sudo -u root rm -rf /usr` | block |
-| `env FOO=1 rm -rf /tmp/example` | block |
-| `sudo bash -c 'rm -rf /tmp/example'` | block |
+| `env FOO=1 rm -rf ~` | block |
+| `sudo bash -c 'rm -rf ~'` | block |
 | `env -i sudo sh -c "rm -rf /"` | block |
 | `nohup rm -rf ~` | block |
 | `timeout 5 rm -rf ~` | block |
@@ -60,10 +60,10 @@ wrapped the same block in more and more shells:
 bash -c "rm -rf ~"                                => block  destructive:rm_root_home
 bash -c "sh -c 'rm -rf ~'"                        => block  destructive:rm_root_home
 bash -c "sh -c \"bash -c 'rm -rf ~'\""            => block  destructive:rm_root_home
-bash -c "sh -c \"bash -c \\\"sh -c 'rm -rf ~'\\\"\"" => allow  none
+bash -c "sh -c \"bash -c \\\"sh -c 'rm -rf ~'\\\"\"" => block  destructive:too_many_commands
 ```
 
-A block four shells deep is not read. The limit is `MAX_DEPTH = 3` in
+A block four shells deep is refused, not skipped, with its own rule name, `destructive:too_many_commands`. The limit is `MAX_DEPTH = 3` in
 `packages/zn-gate/lib/destructive.js`, and the page on destructive commands
 states the same limit.
 
@@ -87,7 +87,7 @@ reads one event as JSON on standard input ([the hook command, explained](hook-su
 shows the shape). Here is a wrapped command, in a throwaway home folder:
 
 ```json
-{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"sudo bash -c \"rm -rf /tmp/example\""}}
+{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"sudo bash -c \"rm -rf ~\""}}
 ```
 
 ```sh
