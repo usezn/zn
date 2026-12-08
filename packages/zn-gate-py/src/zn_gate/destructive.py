@@ -1948,13 +1948,17 @@ def _analyze(cmd: str, depth: int = 0, known: Any = None) -> Optional[str]:
         posix_hit = _check_segments(_segments_of(text, True)[0], depth, known)
         if posix_hit:
             return posix_hit
-    # ANSI-C quoting: bash reads $'\x63url' as curl. The words are decoded the way bash does, then read again; as above,
-    # this reading only adds a block, and only for the rules that name a program, a file or a path ($'\x73h',
-    # $'.bash\x72c', $'\x72m' -rf $'\x7e').
-    if "$'" in text:
-        ansi_hit = _check_segments(_segments_of(_decode_ansi_c(text), True)[0], depth, known)
-        if ansi_hit in ("pipe_to_shell", "rc_download", "rm_root_home"):
+    # ANSI-C quoting: bash reads $'\x63url' as curl, and the locale form $"..." as "...". The words are decoded
+    # the way bash does, then read again with every rule; as above, this reading only adds a block. A limit hit while
+    # reading the decoded text (a long variable expansion before it, too many commands) is a refusal too: it is never
+    # dropped, or the text inside the quotes would go unread.
+    if "$'" in text or '$"' in text:
+        ansi_segs, ansi_truncated = _segments_of(_decode_ansi_c(text), True)
+        ansi_hit = _check_segments(ansi_segs, depth, known)
+        if ansi_hit:
             return ansi_hit
+        if ansi_truncated:
+            return _OVERFLOW
     # Fail closed: never allow a line whose tail was not read.
     return _OVERFLOW if truncated else None
 
