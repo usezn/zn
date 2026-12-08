@@ -54,7 +54,7 @@ jobs:
         # "scrubber + vault (node 22 / ubuntu-latest)" is a required check: it always runs.
         os: ${{ fromJSON(((github.event_name != 'pull_request' && github.event_name != 'merge_group') || github.base_ref == 'main' || startsWith(github.base_ref, 'release/') || github.event.merge_group.base_ref == 'refs/heads/main' || startsWith(github.event.merge_group.base_ref, 'refs/heads/release/') || contains(github.event.pull_request.labels.*.name, 'full-ci')) && '["ubuntu-latest", "windows-latest", "macos-latest"]' || '["ubuntu-latest"]') }}
         node: ${{ fromJSON(((github.event_name != 'pull_request' && github.event_name != 'merge_group') || github.base_ref == 'main' || startsWith(github.base_ref, 'release/') || github.event.merge_group.base_ref == 'refs/heads/main' || startsWith(github.event.merge_group.base_ref, 'refs/heads/release/') || contains(github.event.pull_request.labels.*.name, 'full-ci')) && '[18, 20, 22, 24]' || '[22]') }}
-        # macOS runners are few (a job waited up to 39 minutes for one, and a job that never gets a runner is cancelled with no
+        # macOS runners are few (a job can wait a long time for one, and a job that never gets a runner is cancelled with no
         # log): only Node.js 22 runs there. The other versions run on Linux and Windows. No macOS name is a required check.
         exclude:
           - { os: macos-latest, node: 18 }
@@ -106,7 +106,7 @@ jobs:
       - name: Vault tests (native keychain, Linux Secret Service)
         if: steps.scope.outputs.run == 'true' && (runner.os == 'Linux')
         run: |
-          # A package mirror that stops answering held this step for the whole job limit (10 minutes) and cancelled the job.
+          # A package mirror that stops answering held this step for the whole job limit and cancelled the job.
           # Every apt call is bounded and retried once, and nothing is installed when the tools are already there.
           if ! command -v secret-tool >/dev/null || ! command -v gnome-keyring-daemon >/dev/null || ! command -v dbus-run-session >/dev/null; then
             apt_opts="-o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20"

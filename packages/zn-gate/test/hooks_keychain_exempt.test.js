@@ -110,7 +110,7 @@ test('escapes split by shell quotes or a line continuation, and shell-only escap
   for (const c of cmds) assert.ok(denied(c), 'not refused: ' + c);
 });
 
-// An absolute limit (1 s here once) failed on a slow Windows runner (1.27 s for the same work that takes about 0.2 s on Linux):
+// An absolute time limit failed on a slow, contended runner for work that is quick on an idle machine:
 // the check is that 4x the escapes cost about 4x the CPU, not a number of milliseconds.
 test('the escape decoding takes time in proportion to a long run of escapes and ignores impossible code points', () => {
   const build = (k) => [
