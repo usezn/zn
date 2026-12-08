@@ -32,7 +32,7 @@ from typing import Any, Callable, Dict, FrozenSet, List, NamedTuple, Optional, P
 from .rules import Assessment
 from .win_path import drop_streams_and_dots, normalize_win32_spelling
 
-COMMAND_RULES_VERSION = "2026-12-06.2"
+COMMAND_RULES_VERSION = "2026-12-06.3"
 
 _REASONS = {
     "rm_root_home": "it deletes the home folder, the filesystem root or a system folder, recursively",
@@ -209,7 +209,8 @@ _IFS_REF_RE = re.compile(r"\$\{IFS(?:[:%#/^,][^}\n]{0,32})?\}|\$IFS(?![A-Za-z0-9
 # Code an interpreter runs from its command line (python -c, node -e, perl -e, ruby -e) and a download piped into one.
 # The option patterns are linear: an option word that may say "no program from stdin" has at most 32 letters on
 # each side of its key letter. A longer word is not taken as such an option, so a pipe into it stays blocked.
-_INTERPRETER_RE = re.compile(r"^(?:py|python(?:[23](?:\.\d+)?)?|pypy3?|node(?:js)?|perl|ruby)\Z", _A)
+# A name may carry any version suffix (python4, pypy2, python3.11.2, node22.1.0, nodejs18, perl5.36.0, ruby3.2.2).
+_INTERPRETER_RE = re.compile(r"^(?:py|python|pypy|node|nodejs|perl|ruby)(?:\d+(?:\.\d+){0,5})?\Z", _A)
 class _InterpSpec(NamedTuple):
     """How one interpreter family takes code and options on its command line."""
 
@@ -462,6 +463,8 @@ def _scan_first(
     i = 0
     n = len(s)
     raw_gt = -1  # index of the last unquoted, unescaped '>' that went into the word
+    backtick = False  # inside `...`: a > belongs to the inner command and does not split the word
+    brace = 0  # inside ${...}: a > is part of the expansion
     while i < n:
         ch = s[i]
         if quote == "'":
@@ -516,6 +519,8 @@ def _scan_first(
         if ch == "`" or (ch == "$" and i + 1 < n and s[i + 1] == "("):
             if cur is None:
                 cur = []
+            if ch == "`":
+                backtick = not backtick
             cur.append(ch)
             i += 1
             continue
@@ -542,6 +547,18 @@ def _scan_first(
             continue
         if cur is None:
             cur = []
+        # An unquoted > after other text starts a redirect of its own (echo x>/dev/sda is the word x and the redirect
+        # >/dev/sda). A file descriptor in front (2>) stays with it, and so does a > that follows another > (>>).
+        if ch == "}" and brace > 0:
+            brace -= 1
+        if ch == "$" and s.startswith("${", i):
+            brace += 1
+        if ch == ">" and not backtick and not brace and not re.match(r"^\d*>*\Z", "".join(cur)) and not s.startswith(">(", i):
+            words.append("".join(cur))
+            if dollars is not None:
+                dollars.append(cur_d)
+            cur = []
+            cur_d = None
         if ch == "$":
             if cur_d is None:
                 cur_d = []
@@ -1563,14 +1580,24 @@ def _operands(args: List[str], head: str) -> List[str]:
 
 def _redirect_targets(words: List[str]) -> List[str]:
     out: List[str] = []
+    # A target made by a backtick substitution is not known: every word from it to the end of the command is read with its
+    # backticks removed, so `echo /dev/sda` is the device it names.
+    def substituted(start: int) -> None:
+        if "`" not in words[start]:
+            return
+        for k in range(start, len(words)):
+            out.append(words[k].replace("`", ""))
+
     for i, w in enumerate(words):
         if re.match(r"^\d*>>?\|?\Z", w, _A):
             if i + 1 < len(words):
                 out.append(words[i + 1])
+                substituted(i + 1)
             continue
         m = re.match(r"^\d*>>?\|?(.+)\Z", w, _A | re.S)
         if m:
             out.append(m.group(1))
+            substituted(i)
     return out
 
 
@@ -1587,7 +1614,10 @@ def _interpreter_kind(head: str) -> str:
         return ""
     if head.startswith("py"):
         return "py"
-    return "node" if head.startswith("node") else head
+    for kind in ("node", "perl", "ruby"):
+        if head.startswith(kind):
+            return kind
+    return head
 
 
 def _interpreter_code(kind: str, rest: List[str]) -> List[str]:
@@ -1603,13 +1633,15 @@ def _interpreter_code(kind: str, rest: List[str]) -> List[str]:
             if i + 1 < len(rest):
                 out.append(rest[i + 1])
             i += 2
-            if kind in ("py", "node"):
+            # Python takes one -c; whatever follows is the argument list of that code. Node and the others read every code argument.
+            if kind == "py":
                 break
             continue
         m = _NODE_EVAL_EQ_RE.match(w) if kind == "node" else None
         if m:
             out.append(m.group(1))
-            break
+            i += 1
+            continue
         if w in spec.skip:
             i += 1
         i += 1
@@ -2391,6 +2423,21 @@ def _out_flag(w: str) -> bool:
     )
 
 
+def _download_targets(words: List[str]) -> List[str]:
+    """The files a downloader saves to: the word after an output flag, or the value glued to it (-o/tmp/x, -so/tmp/x, --output=/tmp/x)."""
+    out: List[str] = []
+    for i, w in enumerate(words):
+        if i > 0 and _out_flag(words[i - 1]):
+            out.append(w)
+            continue
+        m = re.match(r"^(?:--output(?:-document)?|-outf?(?:i(?:l(?:e)?)?)?)[=:](.*)\Z", w, _A | re.S | re.I) or re.match(
+            r"^-[A-Za-z]*?[oO](.+)\Z", w, _A | re.S
+        )
+        if m:
+            out.append(m.group(1))
+    return out
+
+
 # The first comma is matched by [^{},]*, so the pattern has one way to match and cannot backtrack.
 _BRACE_RE = re.compile(r"\{([^{},]*,[^{}]*)\}")
 
@@ -2621,6 +2668,12 @@ def _check_pipeline(
         for t in _redirect_targets(words):
             if _is_block_device(t):
                 return "disk_overwrite"
+    # A download saved straight onto a block device: curl -o /dev/sda, curl -o/dev/sda, wget -O/dev/sda, --output=/dev/sda.
+    for (words, _sep), h in zip(pipe, heads, strict=True):
+        if any(n in _DOWNLOADERS for n in h[2]):
+            for t in _download_targets(words):
+                if _is_block_device(t):
+                    return "disk_overwrite"
     return None
 
 

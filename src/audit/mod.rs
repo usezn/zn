@@ -191,6 +191,17 @@ fn audit_open_problem(db_path: &str, raw: &str) -> String {
     crate::user_errors::audit_db_problem(db_path, raw, probe)
 }
 
+/// Judge the result row of `PRAGMA wal_checkpoint(TRUNCATE)`: an incomplete checkpoint is an error,
+/// not a success.
+fn checkpoint_outcome(busy: i64, log: i64, checkpointed: i64) -> Result<()> {
+    if busy != 0 {
+        return Err(anyhow!(
+            "WAL checkpoint incomplete (busy; {checkpointed} of {log} frames written back); the log is replayed at the next open"
+        ));
+    }
+    Ok(())
+}
+
 impl AuditVault {
     /// Enable or disable persisting payloads. When disabled, any payload on an
     /// entry is dropped before it is written.
@@ -601,6 +612,23 @@ impl AuditVault {
         let count: usize =
             conn.query_row("SELECT COUNT(*) FROM audit_logs", [], |r: &Row| r.get(0))?;
         Ok(count)
+    }
+
+    /// Fold the write-ahead log into the database file so nothing is left in
+    /// a side file. Used when the gateway stops; a failure is not fatal (the
+    /// log is replayed at the next open).
+    pub fn checkpoint(&self) -> Result<()> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow!("audit database lock poisoned"))?;
+        // The pragma returns (busy, log frames, checkpointed frames). busy = 1 means a reader or
+        // writer kept the checkpoint from completing, even though the statement itself succeeded.
+        let (busy, log, checkpointed): (i64, i64, i64) =
+            conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })?;
+        checkpoint_outcome(busy, log, checkpointed)
     }
 
     pub fn db_path(&self) -> &str {
@@ -1154,6 +1182,31 @@ mod tests {
 
     fn temp_db_path() -> String {
         format!("test_audit_{}.db", Uuid::new_v4())
+    }
+
+    #[test]
+    fn a_busy_checkpoint_result_is_an_error_and_a_complete_one_is_ok() {
+        assert!(checkpoint_outcome(0, 12, 12).is_ok());
+        // A database that is not in WAL mode answers (0, -1, -1).
+        assert!(checkpoint_outcome(0, -1, -1).is_ok());
+        let err = checkpoint_outcome(1, 12, 3).unwrap_err().to_string();
+        assert!(
+            err.contains("incomplete") && err.contains("3 of 12"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn checkpoint_of_an_idle_database_succeeds() {
+        let path = temp_db_path();
+        let vault = AuditVault::new(&path, None).expect("vault");
+        vault
+            .log(AuditEntry::new("TOOL_CALL", "t", "ALLOWED"))
+            .unwrap();
+        assert!(vault.checkpoint().is_ok());
+        fs::remove_file(&path).ok();
+        fs::remove_file(format!("{path}-wal")).ok();
+        fs::remove_file(format!("{path}-shm")).ok();
     }
 
     #[test]
