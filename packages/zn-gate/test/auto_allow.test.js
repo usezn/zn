@@ -6,7 +6,11 @@ process.env.ZN_STATS = 'off';
 // Experimental auto-allow of Claude Code PermissionRequest (lib/hooks/auto-allow.js). Static checks only: nothing
 // here runs a command; the commands are text in a fake event.
 
-const test = require('node:test');
+const nodeTest = require('node:test');
+// Auto-allow matches programs only by /bin/<name> or /usr/bin/<name>, which Windows does not have: there it never allows. The suite is
+// skipped on Windows except the last test, which checks that refusal.
+const ON_WINDOWS = process.platform === 'win32';
+const test = (name, fn) => nodeTest(name, { skip: ON_WINDOWS && 'auto-allow is not supported on Windows (no /bin or /usr/bin)' }, fn);
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
@@ -48,7 +52,9 @@ function permission(tool_name, tool_input, cwd, session = 'sess-1') {
 // The program is allowed only by its full system path (see the module header). The tests write the bare name and this puts the path
 // in front; bashRaw sends the command as written.
 const BIN = fs.existsSync('/usr/bin/ls') ? '/usr/bin/' : '/bin/';
-const absolute = (command) => command.replace(/^(ls|pwd|cat|head|tail|wc|stat|diff|grep|egrep|fgrep|echo)(?=[ \t]|$)/, BIN + '$1');
+// macOS keeps ls, cat, pwd and echo in /bin but head, tail, wc, stat, diff and grep in /usr/bin: take the folder where the program really is.
+const binOf = (name) => [BIN, '/usr/bin/', '/bin/'].find((d) => fs.existsSync(d + name)) || BIN;
+const absolute = (command) => command.replace(/^(ls|pwd|cat|head|tail|wc|stat|diff|grep|egrep|fgrep|echo)(?=[ \t]|$)/, (_, name) => binOf(name) + name);
 const bashRaw = (command, cwd, session) => permission('Bash', { command, description: 'x' }, cwd, session);
 const bash = (command, cwd, session) => bashRaw(absolute(command), cwd, session);
 
@@ -450,4 +456,12 @@ test('hook process: on prints the allow JSON and exits 0; off prints nothing; ga
     const r = run(input, s.home);
     assert.ok(!r.stdout.includes('"behavior":"allow"'), input + ' ' + r.stdout);
   }
+});
+
+nodeTest('Windows: auto-allow never answers, even with the flag on and a program path', { skip: !ON_WINDOWS && 'Windows only' }, async (t) => {
+  const s = setup(t, ON);
+  for (const command of ['/usr/bin/ls', '/bin/ls', '/usr/bin/cat README.md', 'ls']) {
+    assert.equal(await answer(bashRaw(command, s.cwd), s.home), null, command);
+  }
+  assert.equal(counted(s.counter), 0);
 });
