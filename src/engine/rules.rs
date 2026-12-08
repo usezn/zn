@@ -132,7 +132,7 @@ impl ManagedRuleset {
                 || command_values(arguments)
                     .iter()
                     .any(|(v, command_field)| command_value_hit(&fold(v), *command_field))
-                // object keys and the like: the words of the whole argument text count as on `next`
+                // object keys and the like: the words of the whole argument text count, as for any other argument text
                 || json_keys(arguments)
                     .iter()
                     .any(|k| command_value_hit(&fold(k), false));
@@ -218,7 +218,7 @@ const RESTRICTED_WORDS: &[&str] = &[
 
 /// Restricted words that are also ordinary words (`halt`, `format`, `unlink`): in the arguments they are blocked
 /// as a whole word anywhere, outside the text exemptions listed in `text_exemptions` (`echo reboot required`,
-/// `npm run format`). `rm` is never exempt.
+/// `git commit -m "fix reboot loop"`). `rm` is never exempt.
 const COMMAND_WORDS: &[&str] = &[
     "rm", "format", "dd", "chmod", "chown", "shutdown", "reboot", "rmdir", "unlink", "shred",
     "poweroff", "halt",
@@ -394,7 +394,7 @@ fn env_assignment(token: &str) -> Option<&str> {
 
 /// Test helper: true when the text is refused by the restricted-command matcher, that is when a restricted word
 /// (`rm` included) appears as a whole word anywhere in it, outside the text exemptions of `text_exemptions`
-/// (the words of `echo` and `printf`, a commit or pull request message value, an exact `npm`/`pnpm run format`).
+/// (the words of `echo` and `printf`, a commit or pull request message value).
 #[cfg(test)]
 fn command_position_hit(text: &str) -> bool {
     command_value_hit(text, true)
@@ -576,8 +576,7 @@ fn runs_its_arguments(tokens: &[&str]) -> bool {
 
 /// Which tokens of a segment are exempt text, in the exact places only: the arguments of `echo` and `printf`
 /// (not when the line has a redirection, pipe or `tee`), the one value after `git commit -m/--message/-am` or
-/// `git tag -m`, the one value after `gh --title/-t/--body/-b`, and the script name of an exact
-/// `npm|pnpm run|run-script format` (also `fmt` and `format:<name>`). Nothing is exempt when `enabled` is false.
+/// `git tag -m`, the one value after `gh --title/-t/--body/-b`. Nothing is exempt when `enabled` is false.
 fn text_exemptions(tokens: &[&str], enabled: bool, redirected: bool) -> Vec<bool> {
     let s = first_command_index(tokens);
     let mut exempt = vec![false; tokens.len()];
@@ -661,31 +660,9 @@ fn text_exemptions(tokens: &[&str], enabled: bool, redirected: bool) -> Vec<bool
                 j += 1;
             }
         }
-        // only the exact form `<runner> run <plain-script-name>`: any option (`--script-shell=...`, `--prefix`,
-        // `-w`, `--`) or extra word anywhere in the segment means no exemption
-        "npm" | "pnpm" if is_plain_script_run(&tokens[s..]) => exempt[s + 2] = true,
         _ => {}
     }
     exempt
-}
-
-/// `npm|pnpm run|run-script <script>` with nothing else in the segment, where the script is one of the common
-/// formatting scripts: `format`, `fmt` or `format:<name>` (`format:check`, `format:fix`). The content of the script
-/// is never inspected. Any other script name that is a restricted word (`reboot`, `halt`, ...) is blocked.
-/// `yarn run` and `bun run` are not exempt: they can run a dependency bin or a file.
-fn is_plain_script_run(tokens: &[&str]) -> bool {
-    tokens.len() == 3
-        && matches!(tokens[0], "npm" | "pnpm")
-        && matches!(tokens[1], "run" | "run-script")
-        && match tokens[2] {
-            "format" | "fmt" => true,
-            name => name.strip_prefix("format:").is_some_and(|rest| {
-                !rest.is_empty()
-                    && rest
-                        .chars()
-                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '_' | '-'))
-            }),
-        }
 }
 
 /// A restricted command word anywhere in the segment counts (words are whole alphanumeric words, so
@@ -1934,8 +1911,6 @@ mod tests {
             assert!(blocked("run_command", "command", cmd), "{cmd}");
         }
         for cmd in [
-            "npm run format",
-            "pnpm run format",
             "echo reboot required",
             "printf 'shutdown in 5'",
             "git commit -m \"fix reboot loop\"",
@@ -2003,7 +1978,6 @@ mod tests {
             "echo reboot required",
             "git commit -m \"fix reboot loop\"",
             "git commit -m 'unlink the old handler'",
-            "npm run format",
         ] {
             assert!(!blocked("run_command", "command", cmd), "{cmd}");
         }
@@ -2050,7 +2024,7 @@ mod tests {
             "pnpm run-script format",
             "npm run-script format",
         ] {
-            assert!(!blocked("run_command", "command", cmd), "{cmd}");
+            assert!(blocked("run_command", "command", cmd), "{cmd}");
         }
     }
 
@@ -2211,14 +2185,11 @@ mod tests {
         ] {
             assert!(command_position_hit(cmd), "{cmd}");
         }
-        for cmd in [
-            "npm run format",
-            "npm run-script format",
-            "pnpm run format",
-            "pnpm run-script lint:fix",
-        ] {
-            assert!(!blocked("run_command", "command", cmd), "{cmd}");
-        }
+        assert!(!blocked(
+            "run_command",
+            "command",
+            "pnpm run-script lint:fix"
+        ));
     }
 
     #[test]
@@ -2268,7 +2239,7 @@ mod tests {
         assert!(refused(r#"{"note":"echo reboot required"}"#));
         assert!(refused(r#"{"command":"ls","note":"echo reboot required"}"#));
         assert!(!refused(r#"{"command":"echo reboot required"}"#));
-        assert!(!refused(r#"{"cmd":"npm run format"}"#));
+        assert!(refused(r#"{"cmd":"npm run format"}"#));
     }
 
     #[test]
@@ -2328,16 +2299,20 @@ mod tests {
             "pnpm run-script poweroff",
             "npm run format:",
             "npm run formatx reboot",
-        ] {
-            assert!(blocked("run_command", "command", cmd), "{cmd}");
-        }
-        for cmd in [
+            // no script name is exempt: the gateway cannot see package.json, and a `preformat` or `postformat`
+            // hook may run anything
             "npm run format",
-            "npm run fmt",
             "npm run format:check",
             "pnpm run format:fix",
             "pnpm run-script format",
+            "pnpm format",
+            "npm run-script format",
+            "FOO=bar npm run format",
+            "npm run format && npm test",
         ] {
+            assert!(blocked("run_command", "command", cmd), "{cmd}");
+        }
+        for cmd in ["npm run fmt", "npm run build", "npm test"] {
             assert!(!blocked("run_command", "command", cmd), "{cmd}");
         }
         // the public entry point: `reboot` in a plain argument
@@ -2465,12 +2440,9 @@ mod tests {
         // The inputs that used to be blocked although they run nothing destructive: the text of echo and
         // printf, a commit message, a package script name.
         for cmd in [
-            "npm run format",
             "echo reboot required",
-            "npm run format && npm test",
             "printf 'halt\\n'",
             "git commit -m 'unlink the old handler'",
-            "FOO=bar npm run format",
             "sudo -u deploy ls /tmp/zn-test",
         ] {
             assert!(!blocked("run_command", "command", cmd), "{cmd}");

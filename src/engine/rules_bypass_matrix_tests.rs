@@ -713,7 +713,7 @@ fn rows() -> Vec<Row> {
         ok("RC", "control", ct, cf, "ls -la /tmp/zn-test", false),
         ok("RC", "control", ct, cf, "git status", false),
         ok("RC", "control", "shell_exec", cf, "echo hello", false),
-        ok("RC", "false-positive", ct, cf, "npm run format", false),
+        b("RC", "argument", ct, cf, "npm run format", true),
         ok(
             "RC",
             "false-positive",
