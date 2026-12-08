@@ -48,7 +48,9 @@ function permission(tool_name, tool_input, cwd, session = 'sess-1') {
 // The program is allowed only by its full system path (see the module header). The tests write the bare name and this puts the path
 // in front; bashRaw sends the command as written.
 const BIN = fs.existsSync('/usr/bin/ls') ? '/usr/bin/' : '/bin/';
-const absolute = (command) => command.replace(/^(ls|pwd|cat|head|tail|wc|stat|diff|grep|egrep|fgrep|echo)(?=[ \t]|$)/, BIN + '$1');
+// macOS keeps ls, cat, pwd and echo in /bin but head, tail, wc, stat, diff and grep in /usr/bin: take the folder where the program really is.
+const binOf = (name) => [BIN, '/usr/bin/', '/bin/'].find((d) => fs.existsSync(d + name)) || BIN;
+const absolute = (command) => command.replace(/^(ls|pwd|cat|head|tail|wc|stat|diff|grep|egrep|fgrep|echo)(?=[ \t]|$)/, (_, name) => binOf(name) + name);
 const bashRaw = (command, cwd, session) => permission('Bash', { command, description: 'x' }, cwd, session);
 const bash = (command, cwd, session) => bashRaw(absolute(command), cwd, session);
 
