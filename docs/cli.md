@@ -507,7 +507,7 @@ With no subcommand it is the same as `vault status`. Usage errors exit `2`: an u
 zn-gate vault status
 ```
 
-Shows whether the vault exists and is unlocked and, when it is, when it locks: after the idle time with no use, or at the end of the session at the latest (in your local time). Exit codes: `0` done, `2` wrong usage.
+Shows whether the vault exists and is unlocked and, when it is, when it locks: after the idle time with no use, or at the end of the session at the latest (in your local time). When the vault exists it also prints a `Key:` line with the kind of key the vault file uses: `hybrid (ML-KEM-768 + X25519)`, or `X25519 only (made by an older version)` for a vault created by an older version. See [How the vault file is encrypted](secrets.md#how-the-vault-file-is-encrypted-and-which-kind-you-have). Exit codes: `0` done, `2` wrong usage.
 
 #### `vault log`
 

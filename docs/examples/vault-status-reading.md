@@ -16,7 +16,7 @@ On Windows PowerShell, whose default execution policy refuses the `.ps1` shims o
 npx.cmd -y zn-gate vault status
 ```
 
-The command prints one `Vault:` line and, except when the vault does not exist yet, one `Location:` line under it.
+The command prints one `Vault:` line and, except when the vault does not exist yet, a `Location:` line and a `Key:` line under it.
 
 ## When the vault does not exist yet
 
@@ -33,6 +33,7 @@ The commands named in these lines are written for your machine: on Windows they 
 ```text
 Vault: locked (backend passphrase)
 Location: ~/.zn/vault
+Key: hybrid (ML-KEM-768 + X25519)
 ```
 
 The word after `backend` names where the vault key is kept: `macos` for the macOS Keychain, `windows` for the Windows Credential Manager and `libsecret` for the Linux keyring (the Secret Service, such as GNOME Keyring or KWallet). With `passphrase` there is no system entry: the key is kept in the vault folder as `identity.age`, encrypted with the passphrase you set. That backend is used when no system keychain is available, for example on Linux without a desktop session, in WSL or in CI.
@@ -42,6 +43,7 @@ The word after `backend` names where the vault key is kept: `macos` for the macO
 ```text
 Vault: unlocked (backend passphrase, locks after 30 min idle, or at 23:09 (in 8 h) at the latest, zn-gate 1.18.0)
 Location: ~/.zn/vault
+Key: hybrid (ML-KEM-768 + X25519)
 ```
 
 Reading the `Vault:` line from left to right:
@@ -52,6 +54,8 @@ Reading the `Vault:` line from left to right:
 
 The `Location:` line is the folder where the vault lives: the `vault` folder inside `~/.zn`, or inside the folder the `ZN_HOME` variable names. It prints the full path on your machine; `~/.zn/vault` here is the short form the docs use.
 
+The `Key:` line says what the vault file is encrypted to: `hybrid (ML-KEM-768 + X25519)` for a new vault, or `X25519 only (made by an older version)`. See [How the vault file is encrypted](../secrets.md#how-the-vault-file-is-encrypted-and-which-kind-you-have).
+
 ## When the running vault is outdated
 
 After you update zn-gate, a vault that is still running from the older version keeps secrets as markers in the agent hooks until it is restarted. The status line flags it and says what to do:
@@ -59,6 +63,7 @@ After you update zn-gate, a vault that is still running from the older version k
 ```text
 Vault: unlocked (backend passphrase, locks after 30 min idle, or at 23:09 (in 8 h) at the latest, zn-gate 1.14.0), outdated: restart with `zn lock`, then `zn unlock`
 Location: ~/.zn/vault
+Key: hybrid (ML-KEM-768 + X25519)
 ```
 
 Run the two commands in your own terminal, in the order the line gives. More in [Install and unlock the vault](../secrets.md#1-install-and-unlock-the-vault).

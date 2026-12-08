@@ -431,6 +431,35 @@ To delete the vault, follow [Remove zn-gate](uninstall.md#4-your-env-files-and-t
 
 When you have finished, `npx -y zn-gate check` shows what is still set up. The [uninstall guide](uninstall.md#piece-by-piece) gives the full order for removing zn-gate.
 
+## How the vault file is encrypted, and which kind you have
+
+`zn vault status` prints a `Key:` line with the kind of key your vault file is encrypted to:
+
+```text
+Key: hybrid (ML-KEM-768 + X25519)
+```
+
+```text
+Key: X25519 only (made by an older version)
+```
+
+- **Hybrid (ML-KEM-768 + X25519).** New vaults use an [age](https://age-encryption.org) hybrid identity. The file can be opened only with the vault key, and the hybrid scheme combines a post-quantum key exchange (ML-KEM-768) with X25519, so it stays closed as long as either one holds.
+- **X25519 only.** A vault created by an older version uses a plain X25519 age identity. It works as before, and nothing in your daily use changes.
+- **Passphrase mode.** When there is no system keychain, the vault key is wrapped with your passphrase (scrypt) in `vault/identity.age`. This is about where the key is kept, and it is independent of the kind above.
+
+**What this protects.** A copy of `secrets.age` that someone reads later, for example from a backup or a stolen disk, without the vault key. For a hybrid vault that includes a future attacker with a quantum computer, who would have to break both parts of the scheme. For an X25519-only vault, a future quantum computer that can break X25519 could open a copy of the file that was saved earlier.
+
+**What this does not protect.** The vault key itself in your system keychain (or the passphrase, for a passphrase vault): whoever can use it can open the file. Nor the unlocked vault: while it is unlocked, the decrypted secrets are in the memory of the vault process, as the [threat model](threat-model.md) describes. Malware running as your user is outside this protection.
+
+### If `Key:` says X25519 only
+
+There is no in-place migration yet, and zn does not re-encrypt an older vault when you write to it. Your options today:
+
+- **Keep using it.** It is still encrypted and every protection except the one against a future quantum computer reading a copied file applies as before.
+- **Start a new vault.** `zn vault reset` sets the old vault aside and the next `zn unlock` creates a new hybrid vault, but the stored values are **not** carried over: store them again with `zn secret set NAME` or `zn env shadow .env`, and keep the originals in your own password manager first. See [If something fails](#if-something-fails).
+- **On a computer that belongs to a zn Team organization**, `zn vault reset` is refused. Keep using the vault, which is still X25519-protected, or ask your team administrator.
+- **Old backups.** The `vault-backup-<date>` folders that `zn vault reset` leaves in `~/.zn` keep the old X25519 files until you run `zn vault purge`, which also deletes the current vault and its token maps (see [Useful commands](#useful-commands)).
+
 ## If something fails
 
 - **You see `__ZN_REDACTED_...` markers**: the vault is locked. Run `zn unlock`.

@@ -317,6 +317,24 @@ async function lockCmd() {
   return 0;
 }
 
+/**
+ * The kind of key the vault file is encrypted to, read from the public key in
+ * keychain.json: `age1pq1...` is the hybrid ML-KEM-768 + X25519 recipient, any
+ * other `age1...` is X25519 only. Anything else is `unknown`.
+ */
+function keyKind(recipient) {
+  if (typeof recipient !== 'string') return 'unknown';
+  if (/^age1pq1[0-9a-z]+$/.test(recipient)) return 'hybrid';
+  if (/^age1[0-9a-z]+$/.test(recipient)) return 'x25519';
+  return 'unknown';
+}
+
+const KEY_KIND_TEXT = {
+  hybrid: 'hybrid (ML-KEM-768 + X25519)',
+  x25519: 'X25519 only (made by an older version)',
+  unknown: 'unknown',
+};
+
 async function statusCmd() {
   const meta = keychain.readMeta({});
   if (!meta) { out('Vault: not created yet (run `' + znCommand('unlock') + '`).'); return 0; }
@@ -330,6 +348,7 @@ async function statusCmd() {
     c.close();
   }
   out('Location: ' + store.paths().vaultDir);
+  out('Key: ' + KEY_KIND_TEXT[keyKind(meta.recipient)]);
   return 0;
 }
 
@@ -402,7 +421,7 @@ async function runVaultCommand(args) {
   }
 }
 
-module.exports = { runVaultCommand, unlockCmd, parseDuration, getPassphrase, createHiddenPrompter, restartIfOutdated, isOutdatedVault, unlockedLine, untilText, lockWhenText };
+module.exports = { runVaultCommand, unlockCmd, parseDuration, getPassphrase, createHiddenPrompter, restartIfOutdated, isOutdatedVault, keyKind, unlockedLine, untilText, lockWhenText };
 // The sentences that name a command are built when read, so they show the form that works on this computer.
 Object.defineProperties(module.exports, {
   ALREADY_UNLOCKED: { enumerable: true, get: () => messages.vaultAlreadyUnlocked() },

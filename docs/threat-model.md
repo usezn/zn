@@ -302,6 +302,10 @@ prove it can read `~/.zn/run/session.key`.
   your agent's sandbox or permission rules so that it cannot run arbitrary
   programs without asking you.
 
+## How the vault file is encrypted
+
+The vault file (`secrets.age`) is an age file. A vault created by a current version uses a hybrid identity (ML-KEM-768 with X25519); a vault created by an older version uses X25519 only, and `zn vault status` shows which one you have. When there is no system keychain, the vault key is wrapped with your passphrase (scrypt). This protects a copy of the file that someone reads later without the vault key, including, for a hybrid vault, against a future quantum computer. It does not protect the vault key in the system keychain, nor the unlocked vault in memory (see below), and there is no in-place migration for an X25519-only vault yet. Details and the options today: [How the vault file is encrypted](secrets.md#how-the-vault-file-is-encrypted-and-which-kind-you-have).
+
 ## Memory, swap and crash dumps
 
 While the vault is unlocked, the daemon holds the age identity, the decrypted

@@ -19,11 +19,13 @@ Vault: not created yet (run `zn-gate unlock`).
 ```text
 Vault: locked (backend passphrase)
 Location: ~/.zn/vault
+Key: hybrid (ML-KEM-768 + X25519)
 ```
 
 ```text
 Vault: unlocked (backend passphrase, locks after 30 min idle, or at 19:15 (in 8 h) at the latest, zn-gate 1.18.0)
 Location: ~/.zn/vault
+Key: hybrid (ML-KEM-768 + X25519)
 ```
 
 When the lock time is on another day, the clock time starts with `tomorrow`, as in `or at tomorrow 00:22 (in 8 h) at the latest`. When the running vault is older than the installed zn-gate, the unlocked line has an extra ending. The line still starts with `Vault: unlocked`:
