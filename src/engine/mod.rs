@@ -14,6 +14,8 @@ pub mod reputation;
 pub mod rules;
 #[cfg(test)]
 mod rules_bypass_matrix_tests;
+#[cfg(test)]
+mod rules_spellings_corpus_tests;
 pub mod signing;
 pub mod sync;
 pub mod vision;
