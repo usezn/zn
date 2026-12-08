@@ -60,12 +60,23 @@ const POST_TOOLS = new Set(['read', 'bash', 'powershell', 'monitor', 'grep', 'ls
 const SHELL_TOOLS = new Set(['bash', 'powershell']);
 const STREAM_JS = path.resolve(__dirname, '..', 'scrub', 'stream.js');
 
+/*
+ * A settings file that is not there means defaults. One that is there but cannot be used (broken JSON, empty, not an
+ * object, not readable) never becomes {}: that would silently turn off what the person tightened. The hooks then use
+ * the strictest settings (STRICT_HOOKS) and say so on stderr on every call.
+ */
+const configWarned = new Set();
 function readConfigIn(dir) {
-  try {
-    return JSON.parse(fs.readFileSync(path.join(dir, 'config.json'), 'utf8')) || {};
-  } catch (_) {
-    return {};
+  const userConfig = require('../user-config');
+  const r = userConfig.loadConfigFile(path.join(dir, 'config.json'));
+  if (r.state === 'corrupt') {
+    if (!configWarned.has(r.file)) {
+      configWarned.add(r.file);
+      try { process.stderr.write('zn hook: ' + userConfig.message(r.file, r.reason) + '\n'); } catch (_) { /* a closed stderr must not change a verdict */ }
+    }
+    return { hooks: Object.assign({}, userConfig.STRICT_HOOKS) };
   }
+  return r.data;
 }
 
 /*

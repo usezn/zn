@@ -1544,12 +1544,19 @@ Recent Events (last ${Math.min(options.tail, stats.total)}):
       const data = await zc.check({});
       let rulesErrors = [];
       try { rulesErrors = require('../lib/rules').loadCustomConfig(true).errors.map(String); } catch (_) { /* never fails on the rules file */ }
-      const out = zc.toJson(data, { version: require('../package.json').version, rulesErrors });
+      const configProblems = require('../lib/user-config').problems();
+      const out = zc.toJson(data, { version: require('../package.json').version, rulesErrors, configProblems });
       process.stdout.write(JSON.stringify(out, null, 2) + '\n');
       process.exitCode = out.exit_code;
       return;
     }
     process.exitCode = zc.report(await zc.check({}));
+    try {
+      // A settings file that exists but cannot be used: the hooks run with their strictest settings, so say so and fail.
+      const bad = require('../lib/user-config').problems();
+      for (const p of bad) process.stdout.write('Settings: ' + p.message + '\n');
+      if (bad.length > 0) { process.stdout.write('\n'); process.exitCode = 1; }
+    } catch (_) { /* the check never fails on this lookup */ }
     process.stdout.write('\n' + require('../lib/stats').latencyReport({ off: !statsWereOn }) + '\n');
     try {
       const cfg = require('../lib/rules').loadCustomConfig(true);

@@ -87,6 +87,7 @@ Find the command you ran, then the symptom that matches.
 - ["will not send the saved key" (TLS settings)](#8-will-not-send-the-saved-key-tls-settings)
 - [Your agent ignores zn's hooks on a managed computer](#9-your-agent-ignores-zns-hooks-on-a-managed-computer)
 - ["the evidence log ... is damaged"](#10-the-evidence-log--is-damaged)
+- ["config.json exists but zn-gate cannot use it"](#10b-configjson-exists-but-zn-gate-cannot-use-it)
 - [The Claude Code plugin rejects every call, or its MCP servers show "Failed to connect"](#11-the-claude-code-plugin-rejects-every-call-or-its-mcp-servers-show-failed-to-connect)
 - [Init cannot install zn-gate: no internet connection](#12-init-cannot-install-zn-gate-no-internet-connection)
 - [Init stops the npm install after 3 minutes](#13-init-stops-the-npm-install-after-3-minutes)
@@ -270,6 +271,22 @@ zn-gate: the evidence log <path> is damaged (<reason>) Events are not being reco
 1. Run `npx -y zn-gate evidence --verify`. It says where the break is.
 2. Keep the old file if you need it for review. Move it aside with the command in the message. On Windows the message shows a `move` command instead of `mv`.
 3. The next event starts a new log. Run `npx -y zn-gate evidence --verify` again to see that it is fine.
+
+## 10b. `config.json exists but zn-gate cannot use it`
+
+```text
+<path>/config.json exists but zn-gate cannot use it (the file is not valid JSON). Until it is fixed, the zn-gate hooks use their strictest settings and commands that save settings leave the file unchanged. Fix the JSON, or move the file aside to start again with the defaults, then run zn-gate check.
+```
+
+The reason in brackets is one of: `the file is not valid JSON`, `the file is empty`, `the file is not a JSON object`, `it is not a regular file`, or `it cannot be read: <code>`.
+
+**What it means:** `~/.zn/config.json` holds your hook settings. A file that is not there means the defaults, and zn says nothing. A file that is there but cannot be read as a JSON object is never treated as "no settings", because that would quietly turn off the protections you chose. While it is broken, the hooks use their strictest settings (destructive-command blocks, denied agent-instruction writes and outbound requests, a blocking stop review) and print this message on every call. `zn-gate check` (also run as `doctor`) and `zn-gate check --json` (the `settings_file_errors` field) report it and exit with `1`. `zn-gate stats` prints it too. `zn-gate stats share on|off`, `zn-gate connect` and `zn-gate disconnect` do not rewrite the file.
+
+**What to do:**
+
+1. Open the file named in the message and fix the syntax (a missing or extra comma, quote or bracket). A leading byte order mark is fine.
+2. Or move it aside (`mv ~/.zn/config.json ~/.zn/config.broken.json`) and set your options again. The defaults apply until you do.
+3. Run `npx -y zn-gate check`. It should no longer mention the file.
 
 ## 11. The Claude Code plugin rejects every call, or its MCP servers show `Failed to connect`
 

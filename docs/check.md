@@ -105,18 +105,20 @@ zn-gate check --json
   ],
   "warnings": [],
   "project_rules_errors": [],
+  "settings_file_errors": [],
   "test_folder_removed": true
 }
 ```
 
 - `schema`: the version of this format. It changes only when a field is removed or changes meaning.
 - `zn_gate_version`, `node_version`: the versions that ran the check.
-- `exit_code`: `0` when at least one agent is set up and every agent that is set up is protected, `1` otherwise (also when a project rules file has errors). The process exits with this value.
+- `exit_code`: `0` when at least one agent is set up and every agent that is set up is protected, `1` otherwise (also when a project rules file has errors, or when your `~/.zn/config.json` exists but cannot be used). The process exits with this value.
 - `protected`: `true` when `exit_code` is `0`.
 - `agents`: one entry per supported agent, with `id`, `name`, and `state`: `protected`, `not-protected`, `not-set-up`, `project-only` (set up for one project only) or `not-found` (the agent is not on this machine).
 - Per agent: `protected` (`true` only for the `protected` state), `reason` (why it is not protected, or empty), `fix` (what to run, or empty), `message` (what the agent is told when it tries to read the fake key, only when protected), `notes` and `checked`.
 - `warnings`: the same warnings the text form prints, for example about an old Node.js.
 - `project_rules_errors`: errors in the project rules file, if any.
+- `settings_file_errors`: your `~/.zn/config.json` (or the one `ZN_HOME` names) when it exists but is broken, empty, not a JSON object or not readable. Empty when there is no such file or it is fine.
 - `test_folder_removed`: whether the temporary test folder was deleted.
 
 ## Agent versions

@@ -29,7 +29,7 @@ function run(c, args) {
   return spawnSync(process.execPath, [CLI, ...args], { cwd: c.cwd, env: c.env, encoding: 'utf8', timeout: 120000 });
 }
 
-const FIELDS = ['agents', 'exit_code', 'node_version', 'project_rules_errors', 'protected', 'schema', 'test_folder_removed', 'warnings', 'zn_gate_version'];
+const FIELDS = ['agents', 'exit_code', 'node_version', 'project_rules_errors', 'protected', 'schema', 'settings_file_errors', 'test_folder_removed', 'warnings', 'zn_gate_version'];
 const AGENT_FIELDS = ['checked', 'fix', 'id', 'message', 'name', 'notes', 'protected', 'reason', 'state'];
 
 test('check --json: an unprotected home gives one object and exit 1, like the text form', (t) => {
