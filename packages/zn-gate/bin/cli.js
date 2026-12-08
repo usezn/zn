@@ -339,7 +339,7 @@ COMMANDS:
   stats               What zn-gate did on this machine (local counts; --days N, --json; "stats share" to opt in)
   report              Weekly report of what zn-gate did on this machine (--since Nd, --json, --no-team-line; nothing is sent)
   pins                Tool pins of the MCP servers that shield wraps ("pins approve <server>|--all" accepts changes)
-  canary              Opt-in fake credentials file that zn watches ("canary create|status|remove")
+  canary              Opt-in canary credentials: a file of fake keys that zn watches ("canary create|status|remove")
   status              Show engine configuration and gateway connectivity
   version, -V         Show package version
 

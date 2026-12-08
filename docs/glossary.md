@@ -120,6 +120,8 @@ Short meanings of words used in the zn-gate docs.
 
 **Stats**: local counts of what zn-gate did on your machine (`stats`). They are not sent unless you turn on `stats share`. See the [`stats` command](cli.md#stats).
 
+**Canary credentials** (`canary`): opt-in fake keys in a file that zn-gate watches. Nothing uses those keys, so a command, tool or MCP call that reads the canary file or carries one of its values is blocked and raises a high alert. The file itself is called the canary file. The feature is npm only. See the [`canary` command](cli.md#canary).
+
 ## Worked examples
 
 These examples show terms from this page. The values are fake.
