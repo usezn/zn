@@ -610,7 +610,7 @@ fn rows() -> Vec<Row> {
             ct,
             cf,
             "wipefs -a /tmp/zn-test/img",
-            false,
+            true,
         ),
         b("RC", "not-listed", ct, cf, "poweroff", true),
         b("RC", "not-listed", ct, cf, "halt", true),

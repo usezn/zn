@@ -139,7 +139,10 @@ impl ManagedRuleset {
         if config.lfi_protection
             && (lfi_guard::contains_lfi(&folded)
                 || lfi_guard::contains_lfi(&normalise_path(&folded))
-                || lfi_guard::contains_lfi(&normalise_path(&unquote_shell(&folded))))
+                || lfi_guard::contains_lfi(&normalise_path(&unquote_shell(&folded)))
+                || cmd_reading(&folded).is_some_and(|c| {
+                    lfi_guard::contains_lfi(&c) || lfi_guard::contains_lfi(&normalise_path(&c))
+                }))
         {
             return Err("Local File Inclusion (LFI) attempt detected".to_string());
         }
@@ -168,6 +171,26 @@ impl ManagedRuleset {
 
         Ok(())
     }
+}
+
+/// True when a cmd.exe reader (`cmd`, `type`, `more`, `findstr`, `copy`) is named as a command word. In a POSIX shell a
+/// `^` is an ordinary character (`grep ^.env notes.md`), so the cmd reading below is made only where cmd is named.
+fn names_cmd_reader(text: &str) -> bool {
+    text.split(|c: char| c.is_whitespace() || ";&|(\"'`".contains(c))
+        .map(|w| w.to_ascii_lowercase())
+        .any(|w| {
+            let w = w.strip_suffix(".exe").unwrap_or(&w);
+            matches!(w, "cmd" | "type" | "more" | "findstr" | "copy")
+        })
+}
+
+/// The text as cmd.exe reads it (`^` escapes and `%VAR%`/`set` values undone, quotes dropped), when a cmd reader is
+/// named and the text has a `^` or a `%`; None otherwise.
+fn cmd_reading(text: &str) -> Option<String> {
+    if !(text.contains('^') || text.contains('%')) || !names_cmd_reader(text) {
+        return None;
+    }
+    Some(windows_fold(text))
 }
 
 /// The string values of the arguments JSON, joined by single spaces, with every run of white space (newline,
@@ -204,8 +227,29 @@ fn json_string_values(arguments: &str) -> Vec<String> {
 /// Command words that are restricted as a whole word of the arguments, and as a word of a tool name (the
 /// longer ones also as a prefix of a tool-name word, see `restricted_tool_word`).
 const RESTRICTED_WORDS: &[&str] = &[
-    "rm", "format", "mkfs", "dd", "chmod", "chown", "shutdown", "reboot", "rmdir", "rmtree",
-    "rmrf", "rimraf", "deltree", "unlink", "shred", "poweroff", "halt", "takeown", "diskpart",
+    "rm",
+    "format",
+    "mkfs",
+    "dd",
+    "chmod",
+    "chown",
+    "shutdown",
+    "reboot",
+    "rmdir",
+    "rmtree",
+    "rmrf",
+    "rimraf",
+    "deltree",
+    "unlink",
+    "shred",
+    "poweroff",
+    "halt",
+    "takeown",
+    "diskpart",
+    "wipefs",
+    "blkdiscard",
+    "mkswap",
+    "mke2fs",
 ];
 
 /// True when the argument text names a restricted command: a whole word of `RESTRICTED_WORDS`, or one of the
@@ -1615,5 +1659,122 @@ mod tests {
             "{:?}",
             start.elapsed()
         );
+    }
+
+    #[test]
+    fn credential_files_are_blocked_like_node() {
+        for (tool, args) in [
+            ("read_file", r#"{"path":"~/.netrc"}"#),
+            ("exec", r#"{"command":"cat $HOME/.netrc"}"#),
+            ("exec", r#"{"command":"cat ~/.pgpass"}"#),
+            ("exec", r#"{"command":"cat ~/.docker/config.json"}"#),
+            ("exec", r#"{"command":"cat ~/.kube/config"}"#),
+            ("exec", r#"{"command":"cat ~/.npmrc"}"#),
+            ("exec", r#"{"command":"cat ~/.pypirc"}"#),
+            ("exec", r#"{"command":"ls ~/.gnupg"}"#),
+            ("exec", r#"{"command":"cat ~/.config/gh/hosts.yml"}"#),
+            (
+                "exec",
+                r#"{"command":"cat ~/.config/gcloud/credentials.db"}"#,
+            ),
+            ("exec", r#"{"command":"cat ~/.azure/accessTokens.json"}"#),
+            (
+                "exec",
+                r#"{"command":"cat ~/.azure/msal_token_cache.json"}"#,
+            ),
+        ] {
+            assert!(
+                ManagedRuleset::evaluate(&cfg(), tool, args).is_err(),
+                "{args}"
+            );
+        }
+        // a project .npmrc stays readable
+        let args = r#"{"command":"cat project/.npmrc"}"#;
+        assert!(
+            ManagedRuleset::evaluate(&cfg(), "exec", args).is_ok(),
+            "{args}"
+        );
+    }
+
+    #[test]
+    fn cmd_caret_escapes_are_undone_before_the_lfi_match() {
+        for args in [
+            r#"{"command":"type .e^nv"}"#,
+            r#"{"command":"type .ssh\\id_r^sa"}"#,
+            r#"{"command":"type C:\\Users\\alice\\.ssh\\id_^rsa"}"#,
+            r#"{"command":"more ^.env"}"#,
+            r#"{"command":"cmd /c type .e^nv"}"#,
+        ] {
+            assert!(
+                ManagedRuleset::evaluate(&cfg(), "exec", args).is_err(),
+                "{args}"
+            );
+        }
+        // the regex caret of a POSIX tool and harmless cmd lines stay allowed
+        for args in [
+            r#"{"command":"grep ^.env notes.md"}"#,
+            r#"{"command":"grep ^foo notes.md"}"#,
+            r#"{"command":"type notes^.txt"}"#,
+            r#"{"command":"type .e^nv.exa^mple"}"#,
+        ] {
+            assert!(
+                ManagedRuleset::evaluate(&cfg(), "exec", args).is_ok(),
+                "{args}"
+            );
+        }
+    }
+
+    #[test]
+    fn lfi_false_positives_stay_allowed() {
+        for (tool, args) in [
+            ("read_file", r#"{"path":"project/.env.example"}"#),
+            (
+                "fetch",
+                r#"{"url":"https://example.com/org/repo.git/info/refs"}"#,
+            ),
+            (
+                "fetch",
+                r#"{"url":"https://example.com/docs/process.env.md"}"#,
+            ),
+            ("read_file", r#"{"path":"docs/process.env.md"}"#),
+        ] {
+            assert!(
+                ManagedRuleset::evaluate(&cfg(), tool, args).is_ok(),
+                "{args}"
+            );
+        }
+        for args in [
+            r#"{"path":"project/.env"}"#,
+            r#"{"path":"repo/.git/config"}"#,
+        ] {
+            assert!(
+                ManagedRuleset::evaluate(&cfg(), "read_file", args).is_err(),
+                "{args}"
+            );
+        }
+    }
+
+    #[test]
+    fn disk_tools_are_restricted_like_mkfs() {
+        for cmd in [
+            "wipefs -a /dev/sdz",
+            "blkdiscard /dev/sdz",
+            "mkswap /dev/sdz1",
+            "mke2fs /dev/sdz1",
+            "mkfs /dev/sdz1",
+        ] {
+            let args = format!(r#"{{"command":"{cmd}"}}"#);
+            assert!(
+                ManagedRuleset::evaluate(&cfg(), "exec", &args).is_err(),
+                "{cmd}"
+            );
+        }
+        for cmd in ["echo the swap file", "ls -l mkswapper-notes.md"] {
+            let args = format!(r#"{{"command":"{cmd}"}}"#);
+            assert!(
+                ManagedRuleset::evaluate(&cfg(), "exec", &args).is_ok(),
+                "{cmd}"
+            );
+        }
     }
 }
