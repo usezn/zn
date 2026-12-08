@@ -1181,11 +1181,18 @@ function analyze(cmd, depth = 0, known = null) {
   return segs.truncated && (ENABLED === null || ENABLED.size > 0) ? OVERFLOW : null;
 }
 
+/* Node and Python must read the same white space. JS \s and Python str.isspace differ beyond ASCII, so both fold this
+ * one set to a plain space before reading a line (the reading that blocks wins): the no-break, en, em, thin, ideographic
+ * and other Unicode spaces, the line and paragraph separators and NEL, the byte order mark, the Mongolian vowel
+ * separator, the information separators U+001C to U+001F and the carriage return. */
+const UNICODE_SPACE_RE = /[\u000d\u001c-\u001f\u0085\u00a0\u1680\u180e\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]/g;
+
 /**
  * Check one shell command (Bash, sh, zsh or PowerShell text).
  * Returns the same shape as evaluate(): { verdict: 'allow' | 'block', confidence, rule, reason, engine, rules_version }.
  */
 function checkCommand(command) {
+  if (typeof command === 'string') command = command.replace(UNICODE_SPACE_RE, ' ');
   const hit = typeof command === 'string' ? analyze(command, 0) : null;
   if (!hit) return { verdict: 'allow', confidence: 1.0, rule: 'none', reason: null, engine: 'oss-local', rules_version: COMMAND_RULES_VERSION };
   return {

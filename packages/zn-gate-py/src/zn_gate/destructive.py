@@ -2041,12 +2041,23 @@ def _analyze(cmd: str, depth: int = 0, known: Any = None) -> Optional[str]:
     return _OVERFLOW if truncated else None
 
 
+# Node and Python must read the same white space. JS \s and Python str.isspace differ beyond ASCII, so both fold this
+# one set to a plain space before reading a line (the reading that blocks wins): the no-break, en, em, thin, ideographic
+# and other Unicode spaces, the line and paragraph separators and NEL, the byte order mark, the Mongolian vowel
+# separator, the information separators U+001C to U+001F and the carriage return.
+_UNICODE_SPACES = dict.fromkeys(
+    [0x0D, *range(0x1C, 0x20), 0x85, 0xA0, 0x1680, 0x180E, *range(0x2000, 0x200B), 0x2028, 0x2029, 0x202F, 0x205F, 0x3000, 0xFEFF], " "
+)
+
+
 def check_command(command: str) -> Assessment:
     """
     Check one shell command (Bash, sh, zsh or PowerShell text) against the destructive-command policy.
     Returns an Assessment: verdict 'block' with rule 'destructive:<name>' for one of the narrow shapes
     listed in this module's docstring, else 'allow'.
     """
+    if isinstance(command, str):
+        command = command.translate(_UNICODE_SPACES)
     hit = _analyze(command, 0) if isinstance(command, str) else None
     if not hit:
         return Assessment(verdict="allow", confidence=1.0, rule="none", reason=None, rules_version=COMMAND_RULES_VERSION)
