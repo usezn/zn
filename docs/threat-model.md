@@ -480,11 +480,18 @@ zn tries to stop the agent from turning zn off, but the boundary is your operati
 
 ## Opt-in features that send data or limit traffic
 
-Three features are off by default. Each one helps in a narrow case and has limits worth knowing before you turn it on:
+Four features are off by default. Each one helps in a narrow case and has limits worth knowing before you turn it on:
 
 - **Cloud check of tool output (Claude Code).** After `zn-gate connect` and `hooks.cloudCheckToolOutput: true` in your own `~/.zn/config.json`, a sample of each web, MCP and shell result (at most 16 KiB: the first 12 KiB and the last 4 KiB) goes to `api.usezn.com` to look for hidden instructions aimed at the agent. It protects against instructions the local rules miss. It does not see the middle of a long result, it never blocks or changes the output (it only adds a note), and a failed call adds nothing. Secrets zn-gate detects and listed personal data are replaced before sending, but names, postal addresses, IP addresses, usernames and secrets it does not recognize are sent as written. See [What runs locally and what goes to the API](local-checks-and-api-data.md).
 - **Online package check.** In online mode, zn-gate asks the public registry whether a package name exists and when it was first published, so it can flag a made-up name or a very new package. It sends only the package name, and only for a plain install command. It does not look inside the package, a name that exists and is older than the limit passes, and an install it cannot read as a plain install is not looked up. See [Packages your agent installs](package-install-check.md).
 - **`zn run --egress-allow`.** The command can reach only the listed hosts over HTTP(S), through a local proxy. It covers tools that honour the proxy variables. Programs that ignore them, raw sockets, DNS lookups by the program and a command that unsets the variables are not covered, and an allowed host is trusted with whatever is sent to it. See [Keep secrets out of your agent](secrets.md#egress-allowlist-for-zn-run).
+- **Skipping the prompt for read-only commands (Claude Code, experimental).** With `hooks.autoAllow: true` in your own `~/.zn/config.json`, zn-gate answers "allow" for one plain call of `ls`, `pwd`, `cat`, `head`, `tail`, `wc`, `stat`, `diff`, `grep`, `egrep` or `fgrep` (written with its full `/bin` or `/usr/bin` path) that passes the zn rules and names only files inside the project. It saves prompts for the most common agent calls. It never denies or rewrites anything, and it can only say "allow" for a call that passes every check; anything it cannot read with certainty asks as before. It is not a sandbox, and its limits are:
+  - The file-name checks are the only protection for content. A name that looks secret (`secret`, `token`, `.env`, `.pem`, state and key files and the like) or starts with a dot asks, and `cat`, `head`, `tail`, `diff` and `grep` read only names on an allowlist of ordinary source, text, docs, settings and lockfile names. A secret kept in a file with an ordinary name (a password inside `config.yaml` or `notes.txt`) is read without asking, so keep secrets out of project files and use the [vault](secrets.md).
+  - `ls -a` still lists hidden names such as `.env` and `.ssh` (names only, no content), the same names the agent's own file-listing tools show.
+  - The folder is the one Claude Code reports. The hook cannot check that it is the folder the shell is really in, for example after a `cd` in an earlier command.
+  - It works only with Claude Code, and the setting is read from your own account folder, never from a project file or an environment variable.
+
+  See [Skip the prompt for read-only commands](auto-allow-read-only.md) for everything that is allowed and what still asks.
 
 ## Failure behaviour
 
