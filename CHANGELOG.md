@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- Experimental Rust gateway (not distributed): it now blocks a download that is run without being read (`curl URL | sh`, `sh -c "$(curl URL)"`, `bash <(curl URL)`, `iwr URL | iex`, piped to a shell, python, node, perl, ruby or PowerShell) and a download written into a shell startup file, `authorized_keys` or an autostart entry, with the same decisions as the Node rules on the shared spellings corpus.
 - `zn start` now names the audit database file and the likely cause when another zn process holds it, and says how to stop that process or use a different file with `--db-path`.
 
 ### Changed

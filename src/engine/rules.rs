@@ -3,6 +3,8 @@ use crate::lfi_guard;
 use crate::prompt_guard;
 use crate::sql_guard;
 
+mod download;
+
 /// Managed Ruleset Engine
 pub struct ManagedRuleset;
 
@@ -28,6 +30,15 @@ impl ManagedRuleset {
             for part in json_string_values(arguments) {
                 if windows_command_hit(&windows_fold(&fold_system1(&part))) {
                     return Err(format!("Restricted command detected: {}", tool_name));
+                }
+            }
+        }
+
+        // Download-and-run and startup-file download commands, read on each string value on its own.
+        if config.restricted_commands {
+            for part in json_string_values(arguments) {
+                if let Some(h) = download_hit(&part) {
+                    return Err(format!("{}: {}", DOWNLOAD_REASON, h.reason()));
                 }
             }
         }
@@ -78,6 +89,13 @@ impl ManagedRuleset {
                         return Err(hidden_reason(format!(
                             "Restricted command detected: {}",
                             tool_name
+                        )));
+                    }
+                    if let Some(h) = download_hit(&text) {
+                        return Err(hidden_reason(format!(
+                            "{}: {}",
+                            DOWNLOAD_REASON,
+                            h.reason()
                         )));
                     }
                 }
@@ -171,6 +189,19 @@ impl ManagedRuleset {
 
         Ok(())
     }
+}
+
+const DOWNLOAD_REASON: &str = "Download-and-run or startup-file download command detected";
+
+/// The download rules on one string value, as folded text and, when it holds an invisible character, also with
+/// each one read as a space.
+fn download_hit(part: &str) -> Option<download::Hit> {
+    download::check(&fold_system1(part)).or_else(|| {
+        part.chars()
+            .any(is_invisible)
+            .then(|| download::check(&fold_system1_spaced(part)))
+            .flatten()
+    })
 }
 
 /// True when a cmd.exe reader (`cmd`, `type`, `more`, `findstr`, `copy`) is named as a command word. In a POSIX shell a
