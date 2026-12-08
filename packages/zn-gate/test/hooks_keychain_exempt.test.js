@@ -7,7 +7,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const os = require('os');
 const policy = require('../lib/hooks/policy');
-const { budget } = require('./helpers/time_budget');
+const { budget, cpuBudget, cpuNow, cpuMsSince } = require('./helpers/time_budget');
 const { assertLinear } = require('./helpers/time_ratio');
 
 const opts = { home: os.homedir(), cwd: process.cwd(), env: {} };
@@ -120,12 +120,13 @@ test('the escape decoding takes time in proportion to a long run of escapes and 
   ];
   const run = (cmds) => { for (const c of cmds) denied(c); };
   assertLinear(run, build, 15000, 'long runs of escapes');
-  // The ratio alone would pass a decoder that is uniformly slow, so the full-size input also has a generous absolute ceiling.
+  // The ratio alone would pass a decoder that is uniformly slow, so the full-size input also has an absolute ceiling.
+  // It is measured in CPU time, which leaves out the moments a busy shared runner does not run the process at all.
   const input = build(15000);
-  const start = process.hrtime.bigint();
+  const start = cpuNow();
   run(input);
-  const ms = Number(process.hrtime.bigint() - start) / 1e6;
-  assert.ok(ms < budget(1000), 'took ' + ms + ' ms');
+  const ms = cpuMsSince(start);
+  assert.ok(ms < cpuBudget(1000), 'took ' + ms + ' ms of CPU');
 });
 
 test('a name built from quoted pieces, a path join or a Bun cache folder is recognised', () => {

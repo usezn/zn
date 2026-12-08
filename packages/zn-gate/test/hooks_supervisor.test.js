@@ -101,10 +101,10 @@ test('claude-code: a PostToolUse event on a stdin that never ends gets the withh
 for (const agent of ['gemini', 'copilot']) {
   test(agent + ': a check that hangs for 20 s is blocked in under 15 s, before the agent timeout fails open', async (t) => {
     // The supervisor arms its 11 s deadline when the runner has started, so the wall time from the spawn also holds the start-up of
-    // Node and the runner. That is measured on the same machine in a control run that does not hang. The slack it adds to the upper
-    // bound is capped, and a control run slower than the cap fails the test, so the bound always stays under the 20 s hang and
-    // proves the supervisor answered by itself.
-    // The control run must be fast enough to judge the deadline at all.
+    // Node and the runner. That is measured on the same machine in a control run that does not hang. A control run slower than
+    // CONTROL_LIMIT_MS fails the test, because the machine is then too slow to judge the deadline at all. Any start-up time is
+    // added to the upper bound only up to SLACK_CAP_MS, so the bound never reaches 15 s and the test proves the supervisor
+    // answered by itself.
     const CONTROL_LIMIT_MS = 3000;
     // Agents such as Gemini CLI and Copilot CLI let the call run once their 15 s hook timeout
     // passes, so the answer must always land before 15 s: the start-up slack is capped so the
