@@ -1,0 +1,2 @@
+bash
+set p=hel&& set q=lo&& echo %p%%q%

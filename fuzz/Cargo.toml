@@ -44,6 +44,27 @@ test = false
 doc = false
 bench = false
 
+[[bin]]
+name = "tag_runs"
+path = "fuzz_targets/tag_runs.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "managed_rules"
+path = "fuzz_targets/managed_rules.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "scrub_split_keys"
+path = "fuzz_targets/scrub_split_keys.rs"
+test = false
+doc = false
+bench = false
+
 # Same shim as the root workspace: gemm (via candle) still uses the unmaintained paste crate
 # (RUSTSEC-2024-0436), so paste is routed to its maintained successor pastey.
 [patch.crates-io]

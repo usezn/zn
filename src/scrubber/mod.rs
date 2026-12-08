@@ -1002,6 +1002,12 @@ fn replace_spans(text: &str, spans: &[(usize, usize)], marker: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut last = 0;
     for &(s, e) in spans {
+        // A span that starts inside the one before (two addresses written one after the other) only
+        // masks what is left of it; one that ends inside it has nothing left to mask.
+        if e <= last {
+            continue;
+        }
+        let s = s.max(last);
         out.push_str(&text[last..s]);
         out.push_str(marker);
         last = e;
@@ -2361,6 +2367,21 @@ mod table_parity_tests {
 
     fn fake_ghp() -> String {
         ["gh", "p_0123456789abcdefghijABCDEFGHIJ012345"].concat()
+    }
+
+    /// Found by the fuzz target `scrub_split_keys`: an address that starts where the one before it ends
+    /// made the second span start inside the first, and masking the spans cut the text backwards.
+    #[test]
+    fn two_addresses_written_one_after_the_other_are_both_masked() {
+        for text in [
+            "x@ab.cde0y@ab.cd",
+            "Zok00000toer@ex.che000toer@ex.che re0\nF@ex.ome EC",
+        ] {
+            let out = Scrubber::scrub(text);
+            assert!(out.contains("[EMAIL_REDACTED]"), "{out}");
+            assert!(!out.contains('@'), "an address was left: {out}");
+            assert!(!Scrubber::redact_for_log(text).contains('@'));
+        }
     }
 
     #[test]

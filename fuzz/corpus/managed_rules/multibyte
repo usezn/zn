@@ -1,0 +1,2 @@
+bash
+set a=ééé&& echo %a%%a%%a%

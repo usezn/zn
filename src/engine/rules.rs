@@ -868,6 +868,10 @@ pub fn decode_tag_runs(input: &str) -> Option<String> {
 }
 
 #[cfg(test)]
+#[path = "rules_decoder_properties_tests.rs"]
+mod decoder_property_tests;
+
+#[cfg(test)]
 mod tests {
 
     /// The longest input `zn analyze` accepts is 4 MiB: the rules must scan it in

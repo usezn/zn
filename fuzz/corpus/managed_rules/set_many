@@ -1,0 +1,2 @@
+bash
+set v0=aa&& set v1=aa&& set v2=aa&& set v3=aa&& set v4=aa&& set v5=aa&& set v6=aa&& set v7=aa&& set v8=aa&& set v9=aa&& set v10=aa&& set v11=aa&& set v12=aa&& set v13=aa&& set v14=aa&& set v15=aa&& set v16=aa&& set v17=aa&& set v18=aa&& set v19=aa&& echo %v1%%v2%
