@@ -153,7 +153,7 @@ The package ships TypeScript type definitions (`lib/client.d.ts`, `lib/rules.d.t
 ### `usesStoredKey(options)`
 
 - Synchronous. Returns `true` when the cloud would be used because of the key saved by `zn-gate connect`, and not because of an explicit key plus `ZN_CLOUD=1`. In that case `apiKey`, `ZN_API_KEY`, `apiUrl` and `ZN_API_URL` take no part, so an environment key is never sent along with a saved connection.
-- It does not look at the local-only overrides; combine it with `isCloudEnabled`.
+- It does not look at local-only mode (`ZN_LOCAL_ONLY` or `localOnly`); combine it with `isCloudEnabled`.
 
 ### `usableApiKey(value)`
 

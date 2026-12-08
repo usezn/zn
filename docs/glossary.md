@@ -120,6 +120,12 @@ Short meanings of words used in the zn-gate docs.
 
 **Stats**: local counts of what zn-gate did on your machine (`stats`). They are not sent unless you turn on `stats share`. See the [`stats` command](cli.md#stats).
 
+**Auto-allow** (`hooks.autoAllow`): an experimental, opt-in setting for Claude Code. With it on, zn-gate answers "allow" for a plain read-only `Bash` command that its rules also pass, so Claude Code skips its own permission prompt for that call. It is off by default, and anything it does not recognize still asks. Do not confuse it with the allow verdict of a normal check.
+
+**Signed instruction files** (`hooks.instructionSignatures`): an opt-in check of the files an agent loads as instructions or memory, such as `CLAUDE.md`, `AGENTS.md` and agent memory files. It warns when a file has a signature that does not verify, has a signature zn-gate cannot verify, or changed since zn-gate last looked at it and has no signature. Signatures are checked with `cosign`. It is off by default. The check includes memory files, and the name stays "signed instruction files".
+
+**Local-only mode** (`ZN_LOCAL_ONLY=true` or `--local-only`; `localOnly` in the Node API, `local_only` in the Python API): a setting that stops zn-gate from using zn cloud at all. It overrides `ZN_CLOUD=1` and a connected key, so the cloud check is off. It is not the same as being offline: your network can stay on. See [Offline and local-only use](examples/offline-and-local-only.md) and [what the local checks send](local-checks-and-api-data.md).
+
 ## Worked examples
 
 These examples show terms from this page. The values are fake.
