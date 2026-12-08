@@ -409,8 +409,8 @@ const CANARY_SCAN_FAILED = 'zn: the canary credentials check could not scan this
 const CANARY_CONFIG_UNREADABLE = 'zn: the zn config file cannot be read, so the canary credentials check is treated as on and asks. Fix ~/.zn/config.json or run `zn-gate canary status`.';
 
 /*
- * null when the check is off. With it on: { canary, mode, registry }; a record that is missing (deleted) or cannot be read
- * is { invalid: true } so the person gets a notice. A config file that cannot be read while a canary record exists turns
+ * null when the check is off, or on with no canary set up (the record is missing: nothing to check, no notice). With it on:
+ * { canary, mode, registry }; a record that exists but cannot be read is { invalid: true } so the person gets a notice. A config file that cannot be read while a canary record exists turns
  * the check on in "ask" mode with a notice, so breaking the config never switches the check off silently.
  */
 function canaryState(opts) {
@@ -420,10 +420,11 @@ function canaryState(opts) {
     const s = canary.stateOf(dir, () => canary.readRegistry(dir));
     if (s.mode === 'off') return null;
     const registry = canary.readRegistry(dir);
+    if (registry === null) return null; // no record (none created, or it was removed): no canary to check and nothing to report
     const mode = s.mode;
     const broken = s.broken;
     const note = broken ? CANARY_CONFIG_UNREADABLE : CANARY_UNREADABLE;
-    return { canary, mode, note, broken, registry: registry === null ? { invalid: true } : registry };
+    return { canary, mode, note, broken, registry };
   } catch (_) {
     return { canary: null, mode: 'deny', note: CANARY_UNREADABLE, registry: { invalid: true } };
   }
@@ -448,10 +449,12 @@ function canaryPre(ev, opts) {
     }
   } catch (_) { unscannable = true; }
   let hit = null;
-  for (const text of texts) {
-    hit = st.canary.find(text, st.registry);
-    if (hit) break;
-  }
+  try {
+    for (const text of texts) {
+      hit = st.canary.find(text, st.registry);
+      if (hit) break;
+    }
+  } catch (_) { hit = { kind: 'unscannable' }; } // a scan that fails cannot clear the call, and the other checks still run
   if (!hit && unscannable) hit = { kind: 'unscannable' };
   if (!hit) return st.broken ? { note: st.note } : null;
   return { decision: { decision: st.mode === 'ask' ? 'ask' : 'deny', message: st.canary.messageFor(hit, 'this call'), kinds: ['canary-credentials'], stats: { detections: { CANARY_CREDENTIALS: 1 } } } };

@@ -17,7 +17,7 @@
  * A signature sits next to the file: `<file>.sig` (a detached signature, verified with the key) or `<file>.sigstore.json`
  * / `<file>.bundle` (a Sigstore bundle, verified with the key or with the signer identity). zn does not verify
  * signatures itself and adds no dependency: it runs `cosign verify-blob`, but only a cosign it can trust: one in a system
- * folder on PATH (/usr/bin, /usr/local/bin, /opt/homebrew/bin, Program Files on Windows) or the absolute path in
+ * folder on PATH (/usr/bin, /bin, /usr/local/bin, /opt/homebrew/bin, /home/linuxbrew/.linuxbrew/bin; on Windows the cosign, Sigstore and Sigstore\cosign folders under Program Files) or the absolute path in
  * "instructionSignatureCosign". A cosign inside the project or the current folder (also through a link), in a relative
  * or world-writable folder, is never run: an untrusted project could ship one. Without a trusted cosign a file that has
  * a signature is reported as not verified ("cosign was not found in a trusted location"), never as fine.

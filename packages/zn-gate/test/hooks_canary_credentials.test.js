@@ -192,7 +192,11 @@ test('"ask" and "warn" ask instead of blocking; an unknown or non-text setting b
 
 test('on, with no canary set up: nothing is blocked; with a record that cannot be read: the call passes with a note', async (t) => {
   const env = setup(t, { canaryCredentials: true });
-  assert.equal((await pre(env, 'Bash', { command: 'cat ~/zn-canary/credentials.env' })).decision, 'allow');
+  const none = await pre(env, 'Bash', { command: 'cat ~/zn-canary/credentials.env' });
+  assert.equal(none.decision, 'allow');
+  assert.ok(!none.res.decision.userMessage, 'no canary set up: no notice');
+  const noneOut = await post(env, 'Bash', { command: 'ls' }, { stdout: 'ok', stderr: '', interrupted: false, isImage: false });
+  assert.ok(!noneOut.decision.userMessage, 'no canary set up: no output notice');
   for (const text of ['not json', '{}', '{"files":[],"values":[]}', '{"files":[{"path":"/a/zn-canary/c","tail":"zn-canary/c"}],"values":["short"]}', '[]']) {
     fs.mkdirSync(path.join(env.home, '.zn'), { recursive: true });
     fs.writeFileSync(path.join(env.home, '.zn', 'canary.json'), text);
@@ -315,13 +319,36 @@ test('the canary hit is counted when the existing check is the stricter one', as
   assert.deepEqual(r.res.decision.kinds.filter((k) => k === 'canary-credentials'), ['canary-credentials']);
 });
 
-test('with the check on, a deleted record gives the same notice as a corrupted one', async (t) => {
+test('with the check on, a deleted record means no canary is set up (no notice); a corrupted one gives a notice', async (t) => {
   const env = setup(t, { canaryCredentials: true });
   create(env);
-  fs.unlinkSync(path.join(env.home, '.zn', 'canary.json'));
-  const r = await pre(env, 'Bash', { command: 'ls' });
-  assert.equal(r.decision, 'allow');
-  assert.match(r.res.decision.userMessage, /canary credentials record cannot be read/);
+  const file = path.join(env.home, '.zn', 'canary.json');
+  fs.writeFileSync(file, '{ nope');
+  const bad = await pre(env, 'Bash', { command: 'ls' });
+  assert.equal(bad.decision, 'allow');
+  assert.match(bad.res.decision.userMessage, /canary credentials record cannot be read/);
+  fs.unlinkSync(file);
+  const gone = await pre(env, 'Bash', { command: 'ls' });
+  assert.equal(gone.decision, 'allow');
+  assert.ok(!gone.res.decision.userMessage, 'deleted record: no notice');
+});
+
+test('a canary scan that throws is a hit and the other pre-tool checks still run', async (t) => {
+  const env = setup(t, { canaryCredentials: true });
+  create(env);
+  const orig = canary.find;
+  canary.find = () => { throw new Error('scan failed'); };
+  try {
+    const r = await pre(env, 'Bash', { command: 'ls' });
+    assert.equal(r.decision, 'deny');
+    assert.match(r.reason, /cannot be read by zn/);
+    // decidePre still ran: an existing block is kept next to the canary message.
+    const rm = await pre(env, 'Bash', { command: 'cat ~/.aws/credentials' });
+    assert.equal(rm.decision, 'deny');
+    assert.ok(rm.res.decision.message.length > r.res.decision.message.length, rm.res.decision.message);
+  } finally {
+    canary.find = orig;
+  }
 });
 
 test('a config file that cannot be parsed, with a canary record in place, turns the check on in ask mode with a notice', async (t) => {
