@@ -8,7 +8,7 @@ name: Nightly run of next
 # and every Quick checks step. cargo audit has its own nightly run on next (cargo-audit.yml), and it also still runs on a
 # push to next that changes the Rust dependency files. A schedule runs on the
 # default branch (main), so the runs are started with --ref next and use the
-# workflow files of next. A second scheduled run, four hours later, looks at the runs started that night and opens
+# workflow files of next. A second scheduled run, nominally four hours later, looks at the runs started that night and opens
 # an issue (or comments on the open one) when one of them failed, did not finish or never started.
 # Pull requests into main and release branches, and pushes to them, still run the full matrix every time.
 on:
@@ -83,9 +83,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          # The runs started at 02:40 UTC: manual runs on next created in the last five hours. The newest one of each
-          # workflow counts, so a manual re-run that passed clears an earlier failure.
-          since="$(date -u -d '5 hours ago' +%Y-%m-%dT%H:%M:%SZ)"
+          # The runs started at 02:40 UTC: manual runs on next created in the last 22 hours. GitHub often delays a
+          # scheduled run by 8 to 13 hours, so the start job can run after 06:40 UTC of the previous night and the
+          # check can run in the afternoon; a short window reported "no run" on most nights. 22 hours is longer than any
+          # delay seen and shorter than the 28 hours between the previous night's nominal start and this check, so the
+          # window never reaches back two nights. The newest run of each workflow counts, so a manual re-run that
+          # passed clears an earlier failure.
+          since="$(date -u -d '22 hours ago' +%Y-%m-%dT%H:%M:%SZ)"
           problems=""
           for wf in ci.yml rust.yml scrubber.yml leak-bench.yml public-facts.yml quick-checks.yml codeql.yml windows-paths.yml node-macos.yml; do
             line="$(gh run list --workflow "$wf" --branch next --event workflow_dispatch --created ">=$since" --limit 1 \
@@ -98,7 +102,7 @@ jobs:
             read -r url status conclusion <<< "$line"
             echo "$wf: $status $conclusion $url"
             if [ "$status" != "completed" ]; then
-              problems+="- $wf: not finished after four hours ($status): $url"$'\n'
+              problems+="- $wf: not finished yet ($status): $url"$'\n'
             elif [ "$conclusion" != "success" ]; then
               problems+="- $wf: $conclusion: $url"$'\n'
             fi
@@ -114,7 +118,7 @@ jobs:
             printf '%s' "$problems"
             echo
             echo "Open each run above to see the job that failed. \"no run was started\" means the start step of the nightly"
-            echo "workflow failed for that workflow (see its run at 02:40 UTC)."
+            echo "workflow failed for that workflow (see its run at 02:40 UTC, which GitHub may delay by several hours)."
             echo
             echo "This issue stays open until someone closes it. Each later night with a problem adds a comment."
           } > "$RUNNER_TEMP/body.md"
