@@ -14,6 +14,7 @@ import os
 import random
 import re
 import secrets
+import stat
 import sys
 import time
 from datetime import datetime, timezone
@@ -24,6 +25,7 @@ def _redact(text: str) -> str:
     from .rules import mask_token_runs, redact_secrets  # local import avoids import cycles
     return mask_token_runs(redact_secrets(text)[0])
 
+from ._safe_io import open_regular  # noqa: E402
 from .stats import zn_home  # noqa: E402  (one rule for the state folder: ~/.zn or ZN_HOME)
 
 ZN_DIR = zn_home()
@@ -44,9 +46,12 @@ def _open_for_append(file_path: str) -> TextIO:
     not empty and its last byte is not a newline, a newline is written first so the next
     record starts its own line (the caller holds the write lock)."""
     # O_BINARY (Windows only): no \n -> \r\n translation, so the ledger and its exports are the same bytes everywhere.
-    fd = os.open(file_path, os.O_RDWR | os.O_APPEND | os.O_CREAT | getattr(os, "O_BINARY", 0), 0o600)
+    # O_NONBLOCK, then a check: a pipe or a device at the log path is refused, not written.
+    fd = os.open(file_path, os.O_RDWR | os.O_APPEND | os.O_CREAT | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0), 0o600)
     try:
         st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise EvidenceLedgerError("Cannot write the evidence log: it is not a regular file")
         if os.name == "posix" and st.st_mode & 0o077:
             os.fchmod(fd, 0o600)
         if st.st_size > 0:
@@ -88,7 +93,7 @@ def _read_ledger(file_path: str) -> Tuple[List[str], Dict[int, str]]:
     bad maps a 0-based line index to the reason that line is not valid UTF-8.
     Raises EvidenceLedgerError when the file cannot be read."""
     try:
-        with open(file_path, "rb") as f:
+        with open_regular(file_path) as f:
             raw = f.read()
     except OSError as e:
         raise EvidenceLedgerError(f"Cannot read the evidence log: {e.strerror or e}") from e
@@ -110,7 +115,7 @@ def _read_last_line(file_path: str) -> Optional[bytes]:
     """Returns the last non-empty line as bytes (None for an empty or whitespace-only file),
     reading only the end of the file."""
     try:
-        with open(file_path, "rb") as f:
+        with open_regular(file_path) as f:
             size = f.seek(0, os.SEEK_END)
             window = 65536
             while True:
@@ -600,7 +605,7 @@ _RECORD_START = '{"id":"ev_'
 
 def _ends_with_newline(file_path: str) -> bool:
     try:
-        with open(file_path, "rb") as f:
+        with open_regular(file_path) as f:
             size = f.seek(0, os.SEEK_END)
             if size == 0:
                 return True
@@ -629,9 +634,12 @@ def verify_evidence_ledger(file_path: str = EVIDENCE_FILE) -> Dict[str, Any]:
     """
     Verifies the cryptographic integrity of the entire ledger chain from genesis.
     Returns { "valid": bool, "total": int, "verified": int, "broken_index": Optional[int], "error": Optional[str] }
+    and, when the chain is intact, "tip_record_hash" (the last record's hash, None for an empty log). The chain
+    has no key: intact means no record was changed or removed in the middle, not that the log was not cut
+    short or rewritten as a whole.
     """
     if not os.path.exists(file_path):
-        return {"valid": True, "total": 0, "verified": 0, "broken_index": None, "error": None}
+        return {"valid": True, "total": 0, "verified": 0, "broken_index": None, "error": None, "tip_record_hash": None}
 
     try:
         lines, bad = _read_ledger(file_path)
@@ -691,7 +699,8 @@ def verify_evidence_ledger(file_path: str = EVIDENCE_FILE) -> Dict[str, Any]:
 
         expected_prev = recorded_hash
 
-    return {"valid": True, "total": len(lines), "verified": len(lines), "broken_index": None, "error": None}
+    return {"valid": True, "total": len(lines), "verified": len(lines), "broken_index": None, "error": None,
+            "tip_record_hash": expected_prev if lines else None}
 
 
 def get_evidence_stats(file_path: str = EVIDENCE_FILE, limit: int = 50) -> Dict[str, Any]:

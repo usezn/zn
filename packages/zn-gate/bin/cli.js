@@ -42,11 +42,39 @@ const { outsideRel } = require('../lib/path-outside');
 const { startMcpServer } = require('../lib/mcp');
 const { startMcpShield } = require('../lib/shield');
 const { configureEnvironments } = require('../lib/init');
-const { verifyEvidenceLedger, getEvidenceStats, writeEvidenceExport, writeEvidencePack, startEvidenceUi, recoveryHint, EVIDENCE_FILE } = require('../lib/evidence');
+const { verifyEvidenceLedger, getEvidenceStats, writeEvidenceExport, writeEvidencePack, checkEvidencePack, startEvidenceUi, recoveryHint, EVIDENCE_FILE } = require('../lib/evidence');
+
+// `evidence pack --check DIR`: re-check a finished pack (see checkEvidencePack). Exit 1 when it does not match.
+function runEvidencePackCheck(dir) {
+  const res = checkEvidencePack(dir);
+  if (!res.ok) {
+    process.stderr.write(`zn-gate: the pack in ${dir} does NOT check out:\n${res.problems.map((p) => `  - ${p}`).join('\n')}\n`);
+    process.exitCode = 1;
+    return;
+  }
+  const lines = [`Pack files match manifest.json (${dir}).`];
+  if (res.recomputed > 0) lines.push(`Record hashes recomputed from the pack: ${res.recomputed}.`);
+  for (const n of res.notes) lines.push(`Note: ${n}.`);
+  lines.push(`Records in the log when the pack was made: ${res.log_records === null ? 'unknown' : res.log_records}`);
+  lines.push(`Tip hash when the pack was made: ${res.tip_record_hash === null ? '(none)' : res.tip_record_hash}`);
+  lines.push(`manifest.json sha256: ${res.manifest_sha256}`);
+  lines.push('Compare the tip hash and the record count with "zn-gate evidence --verify" on the live log, and keep them (and the manifest sha256) somewhere else.');
+  lines.push('This check does not show that the log was not cut short or rewritten as a whole, or that the whole folder was not replaced.');
+  process.stdout.write(lines.join('\n') + '\n');
+}
 
 // `evidence pack --out DIR`: an evidence pack for auditors (see lib/evidence_pack.js). Exit 2 for a
 // refused request, 1 when the chain does not verify (the pack is still written) or the log cannot be read.
 function runEvidencePack(options) {
+  if (options.packCheck) {
+    if (options.packOut) {
+      process.stderr.write('zn-gate: evidence pack --check DIR re-checks a finished pack and cannot be used with --out. Use one or the other.\n');
+      process.exitCode = 2;
+      return;
+    }
+    runEvidencePackCheck(options.packCheck);
+    return;
+  }
   const pack = require('../lib/evidence_pack');
   const req = pack.validatePackOptions({
     since: options.packSince, until: options.packUntil, format: options.format, includePreview: options.includePreview,
@@ -79,7 +107,10 @@ function runEvidencePack(options) {
     return;
   }
   process.stdout.write(`Pack written to ${options.packOut}: ${res.records} records in the period, ${res.undated} undated, `
-    + `chain ${res.valid ? 'VERIFIED' : 'NOT VERIFIED'}.\n`);
+    + (res.valid
+      ? `chain intact (${res.total} records in the log, tip ${res.tip_record_hash || 'none'}). `
+        + 'Intact means no record was changed or removed in the middle; it does not show the log was not cut short or rewritten as a whole.\n'
+      : 'chain NOT INTACT.\n'));
   if (!res.valid) {
     process.stderr.write(`Tamper detected: ${res.error}\n${recoveryHint()}\n`);
     process.exitCode = 1;
@@ -412,7 +443,7 @@ INIT --wrap-mcp OPTIONS (each one also selects --wrap-mcp):
                       plugin: use zn-gate uninstall for that)
 
 EVIDENCE OPTIONS:
-  --verify            Verify the SHA-256 hash chain across all records
+  --verify            Check the SHA-256 hash chain across all records and print the tip hash (intact: no record changed or removed in the middle; not proof against truncation or a full rewrite)
   --ui                Launch local zero-dependency audit dashboard in browser
   --export            Export audit records to JSONL or CSV
   --format <jsonl|csv|timesketch|timesketch-csv|ocsf> Export format (default: jsonl)
@@ -420,6 +451,7 @@ EVIDENCE OPTIONS:
   --manifest          With --output: also write <file>.manifest.json (what was exported, and whether the chain verified)
   --include-preview   With --format timesketch, timesketch-csv or ocsf: add the payload preview as zn_payload_preview (with pack: keep payload_preview in the records)
   --out <dir>         With pack: the new or empty folder to write the evidence pack into
+  --check <dir>       With pack: re-check a finished pack (files against manifest.json, record hashes where possible) and print its tip hash
   --since <YYYY-MM-DD> With pack: first UTC day to include (inclusive)
   --until <YYYY-MM-DD> With pack: last UTC day to include (inclusive)
   --port <number>     Set HTTP port for dashboard (default: 3100)
@@ -1047,6 +1079,7 @@ async function runReachCommand(rest) {
       continue;
     }
     if (a === '--json' || a === '--sarif') {
+      if (format === a.slice(2)) return usage(a + ' was given more than once');
       if (format !== 'text') return usage('choose one of --json and --sarif');
       format = a.slice(2);
       continue;
@@ -1186,7 +1219,7 @@ function expandEqualsOptions(command, args) {
 // the options the command takes are listed. -h, --help, -V and --version are handled by the general code, so they pass.
 const GLOBAL_OPTIONS = ['-h', '--help', '-V', '--version'];
 const STATUS_OPTIONS = ['--key', '--stage', '--url', '--local-only', '--verbose'];
-const EVIDENCE_VALUE_OPTIONS = ['--format', '--output', '--port', '--tail', '--out', '--since', '--until'];
+const EVIDENCE_VALUE_OPTIONS = ['--format', '--output', '--port', '--tail', '--out', '--check', '--since', '--until'];
 // True when the path exists as anything, a dangling link included (existsSync follows links).
 // --output never writes through a link: a symlink, a Windows junction or another reparse point is refused.
 function linkRefusal(p) {
@@ -1395,6 +1428,8 @@ async function main() {
       options.output = args[++i];
     } else if (args[i] === '--out' && args[i + 1]) {
       options.packOut = args[++i];
+    } else if (args[i] === '--check' && args[i + 1]) {
+      options.packCheck = args[++i];
     } else if (args[i] === '--since' && args[i + 1]) {
       options.packSince = args[++i];
     } else if (args[i] === '--until' && args[i + 1]) {
@@ -1493,6 +1528,12 @@ ${ruleLine(process.env, 60)}\n`);
   if (command === 'scan') {
     const targetPath = scanTargetOf(args);
     await handleScan(targetPath, options);
+    return;
+  }
+
+  if (command === 'evidence' && options.packCheck && args[1] !== 'pack') {
+    process.stderr.write('zn-gate: --check DIR works only with evidence pack: zn-gate evidence pack --check DIR.\n');
+    process.exitCode = 2;
     return;
   }
 
@@ -1619,7 +1660,7 @@ ${ruleLine(process.env, 60)}\n`);
       const verification = verifyEvidenceLedger();
       let integrity;
       if (verification.valid) {
-        integrity = sym(process.env, '✔', col.green) + col.green('ALL SHA-256 HASHES VERIFIED (IMMUTABLE)');
+        integrity = sym(process.env, '✔', col.green) + col.green('CHAIN INTACT (no record was changed or removed in the middle)');
       } else if (verification.truncated_tail) {
         integrity = sym(process.env, '✖', col.red) + col.red('LAST RECORD INCOMPLETE: CUT OFF OR REMOVED (NOT VERIFIED)');
       } else {
@@ -1630,7 +1671,9 @@ ${sym(process.env, '🔒')}Cryptographic Evidence Ledger Verification:
   Ledger Path   : ${EVIDENCE_FILE}
   Total Records : ${verification.total}
   Integrity     : ${integrity}
-\n`);
+${verification.valid ? `  Tip Hash      : ${verification.tip_record_hash || '(none: the log is empty)'}
+  Note          : This does not prove the log was not cut short or rewritten as a whole. Keep the record count and the tip hash somewhere else and compare them later.
+` : ''}\n`);
       if (!verification.valid) {
         const next = verification.truncated_tail
           ? `The first ${verification.verified} records verified; the last line is incomplete (cut off by a crash, or removed by someone). ${recoveryHint()}`

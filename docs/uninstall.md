@@ -11,7 +11,11 @@ Check these four things first. Each is explained further down this page.
 1. **Run the commands yourself.** Use your own terminal, not your agent: zn-gate refuses to uninstall when an AI agent or a script runs it.
 2. **Put back your `.env` values.** If you ran `env shadow`, run `npx -y zn-gate env unshadow .env --backup <name>` before you delete the vault. See [Your `.env` files and the vault](#4-your-env-files-and-the-vault).
 3. **Lock the vault.** An unlocked vault is kept, not deleted. Run `zn-gate lock`, then run uninstall again.
-4. **Preview the list.** Run `npx -y zn-gate uninstall --dry-run` to see what would be removed without changing anything. If you used `--project` in several projects, plan to run uninstall from each project folder.
+4. **Preview the list.** Run `npx -y zn-gate uninstall --dry-run` to see what would be removed without changing anything. Projects where you ran `hooks install --project` with this zn-gate version are recorded in `~/.zn/projects.json` and are listed in the plan; projects set up with an older version are not known, so see [Projects set up before zn recorded them](#projects-set-up-before-zn-recorded-them).
+
+## Projects set up before zn recorded them
+
+zn started recording the projects of `hooks install --project` in a newer version. A project you set up with an older version is not in that list, so `zn-gate uninstall` does not clean it, and it says so at the end. Its hooks stay in the project folder, and once you remove the program (`npm uninstall -g zn-gate`) they block every tool call of the agent in that project. Before the last step, open a terminal in each such project and run `npx -y zn-gate hooks uninstall <agent> --project`. The files to look for are `.claude/settings.json`, `.codex/hooks.json`, `.cursor/hooks.json`, `.opencode/plugins/zn-gate.js`, `.agents/hooks.json`, `.github/hooks/zn-gate.json` and `.gemini/settings.json`. If you already removed the program, run the command with `npx -y zn-gate` as shown, or delete zn's entries from that file by hand.
 
 ## The order: MCP servers, then hooks, the program last
 
@@ -24,7 +28,25 @@ Whichever way you remove zn-gate, follow this order:
 
 If you remove the program first, your agent's settings still point at a command that is gone.
 
-`npx -y zn-gate uninstall` does steps 1 and 2 for you, in that order, after you confirm the list. It also deletes the launcher scripts `~/.zn/hooks/zn-hook-<agent>.sh` that go with your user hooks. It then asks separately whether to delete the vault (the vault part of step 3), runs `zn-gate check`, and prints the program removal as its last line. It does not edit your `.env` files, does not delete the rest of the `.zn` folder (apart from the launcher scripts, and the vault files if you say yes), and does not remove the program. Those are yours to do: put your `.env` values back if you want them (`env unshadow`), delete the rest of the `.zn` folder if you want it gone, and remove the program yourself, last (step 4).
+`npx -y zn-gate uninstall` does steps 1 and 2 for you, in that order, after you confirm the list. It also deletes the launcher scripts `~/.zn/hooks/zn-hook-<agent>.sh` that go with your user hooks.
+
+After that, it:
+
+- asks separately whether to delete the vault (the vault part of step 3),
+- runs `zn-gate check`,
+- prints the program removal as its last line.
+
+It does not:
+
+- edit your `.env` files,
+- delete the rest of the `.zn` folder (apart from the launcher scripts, and the vault files if you say yes),
+- remove the program.
+
+Those are yours to do:
+
+- Put your `.env` values back if you want them (`env unshadow`).
+- Delete the rest of the `.zn` folder if you want it gone.
+- Remove the program yourself, last (step 4).
 
 ## One step: `zn-gate uninstall`
 
@@ -36,7 +58,7 @@ npx -y zn-gate uninstall
 
 What it does:
 
-1. **It looks first.** It finds what zn-gate set up for your user and for the folder you are in: the Claude Code plugin, zn's hooks for each agent (for OpenCode, the plugin file that zn wrote; other plugins stay), zn's hook launcher scripts in `~/.zn/hooks`, and MCP servers that `init --wrap-mcp` wrapped. It prints the list with the file paths. Only the hooks of the folder you are in are found: if you used `--project` in several projects, run it again from each project folder.
+1. **It looks first.** It finds what zn-gate set up for your user and for the folder you are in: the Claude Code plugin, zn's hooks for each agent (for OpenCode, the plugin file that zn wrote; other plugins stay), zn's hook launcher scripts in `~/.zn/hooks`, and MCP servers that `init --wrap-mcp` wrapped. It prints the list with the file paths. Besides the folder you are in, it lists the other projects where you ran `hooks install <agent> --project` (zn keeps a private list of them in `~/.zn/projects.json`) and removes zn's hooks from each one that still exists, touching only zn's own entries. A recorded project that is gone, or that zn cannot look at, is listed as `could not clean: <folder>` with the command to run yourself. A project that cannot be read or written (for example for lack of permission) stays in zn's list, and uninstall exits with code 1; only a folder that is really gone, or one that holds no zn hooks, is dropped from the list. Projects set up before zn kept that list are not known: see [Projects set up before zn recorded them](#projects-set-up-before-zn-recorded-them).
 2. **It asks in your terminal.** Nothing is removed until you answer yes to "Remove what is listed above?". It asks this once, for the plugin, the hooks and the wrapped MCP servers together. If it only finds a vault, it skips this question and asks only the vault question (see 4).
 3. **It removes what it listed.** For wrapped MCP servers it puts back the copy of the config saved before wrapping (changes you made to that file since are lost), then looks again and lists any server that is still wrapped, with the manual step. Hooks and the plugin are removed as the manual steps below do. For your user hooks of Claude Code, Codex CLI, Cursor, Antigravity, Gemini CLI and ZCode, it also deletes the launcher script `~/.zn/hooks/zn-hook-<agent>.sh`. The script is kept, and the output says so, if its hooks could not be removed or if the hooks file of your user or of the folder you are in still names it. The Claude Code script is shared by all your Claude Code profiles: it is also kept when the settings of another profile in your home folder (`~/.claude*`) name it, and whenever `CLAUDE_CONFIG_DIR` is set, because zn cannot see the other profiles then. The hooks that zn writes into a project call `zn` from your PATH, not this script. If a step cannot be done, it says so and prints what to run yourself: for example, a wrapped MCP server with no saved copy is left as it is (remove the "zn-gate shield" wrapper by hand), and if the `claude` command is not found, the plugin is not removed and the command to remove it is printed.
 4. **It keeps your vault.** The vault holds your stored secrets. It is only deleted if you answer yes to a second, separate question, and the default is no. Before it asks, it lists everything that yes deletes: the vault files, the token maps of your projects, the vault audit log (`audit.jsonl`, the record of what the vault did), every `vault-backup-*` folder (the encrypted copies made by `zn vault reset`), the session key and the failed-unlock counter. It deletes them, then the vault key in your system keychain, and checks that none is left. If a file cannot be removed, the key is kept so what is left still opens, and uninstall says which files remain; if the keychain entry stays, it says so instead of reporting the vault as deleted. The rest of the `.zn` folder stays, including the decision log (`evidence.jsonl`, what zn-gate allowed or blocked) and your settings. The vault is kept, not deleted, if it is unlocked (run `zn-gate lock`, then run uninstall again) or if the computer is managed by a zn Team organization. Deleting it cannot be undone.
@@ -76,7 +98,20 @@ This is a summary of the sections below. Each command is run in your own termina
 - **Empty hooks files.** Codex CLI keeps `~/.codex/hooks.json` (or the file in the folder that `CODEX_HOME` names), which holds `{}` when it had nothing else in it. Cursor keeps `~/.cursor/hooks.json` with an empty `"hooks": {}` entry. Google Antigravity deletes its file when nothing else is in it. Empty hooks files do nothing; delete them by hand if you want them gone.
 - **Settings backups** (`*.bak-zn-<time>`, for example `hooks.json.bak-zn-20261111T101010`). A copy of each settings file, written in the same folder before uninstall changed it. Do not copy one back unless you want the hooks back, because it still has them. Remove them by hand when you no longer need them.
 
-To remove everything zn-gate keeps, delete the `.zn` folder in your home folder (or the folder that `ZN_HOME` names, if you set it): `rm -rf ~/.zn`. That deletes the decision log, the statistics, your settings (`config.json`), the `reach` and secret-request logs, and the vault. If the vault was kept, deleting the folder deletes your stored secrets for good. Put your `.env` values back first (see [Your `.env` files and the vault](#4-your-env-files-and-the-vault)), or answer yes to the vault question in `zn-gate uninstall`.
+To remove everything zn-gate keeps, do these steps in order.
+
+1. Put your `.env` values back first (see [Your `.env` files and the vault](#4-your-env-files-and-the-vault)).
+2. Run `zn-gate vault purge` (see [vault purge](cli.md#vault-purge)). It deletes the vault files and the vault key, and checks the result: it says so if a file or the key could not be removed. The key is in your system keychain, or, for a vault protected by a passphrase, in the file `identity.age` in the vault folder. If you answered yes to "Delete the vault too?" in `zn-gate uninstall` (the question starts with those words), this step is already done: that answer runs the same removal. Deleting the `.zn` folder alone does not remove a key kept in the system keychain; a key in `identity.age` is deleted with the folder.
+3. Delete the `.zn` folder. It is in your home folder, or in the folder that `ZN_HOME` names if you set it. zn-gate turns a relative `ZN_HOME` into a full path from the folder you run it in, so check the full path before you delete anything. In Bash, print it with `case "$ZN_HOME" in /*) p="$ZN_HOME";; "") p="$HOME/.zn";; *) p="$PWD/$ZN_HOME";; esac; echo "$p"`. In PowerShell, use `if ($env:ZN_HOME) { $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($env:ZN_HOME) } else { Join-Path $HOME '.zn' }`. If the path is the folder you mean, delete it: in the same Bash session, `rm -rf -- "$p"`; in PowerShell, `Remove-Item -Recurse -Force -LiteralPath <the path you checked>`. That deletes the decision log, the statistics, your settings (`config.json`) and the `reach` and secret-request logs.
+4. If you set `ZN_HOME`, also delete the compile cache in your account's own home folder, because it stays there and not in the `ZN_HOME` folder. If the folder exists, remove it with `rm -rf -- "$HOME/.zn/cache/compile"` in Bash or `Remove-Item -Recurse -Force -LiteralPath (Join-Path $HOME '.zn\cache\compile')` in PowerShell. Without `ZN_HOME`, step 3 already removed it.
+
+If you deleted the folder first and the key is still in the keychain, remove it by hand. The name is `zn-vault` and the account is `age-identity` (use the name you set in `ZN_KEYCHAIN_SERVICE`, if any):
+
+- macOS: `security delete-generic-password -s zn-vault -a age-identity`. If you set `ZN_KEYCHAIN_PATH`, add that keychain file at the end, for example `security delete-generic-password -s zn-vault -a age-identity <path-to-your-keychain>`; without it, the command searches only your default keychain.
+- Windows: in Credential Manager, under Windows Credentials, delete the entry `zn-vault:age-identity`
+- Linux: `secret-tool clear service zn-vault account age-identity`
+
+The API key for `zn-gate connect` is a separate entry (service `zn-cloud`, account `cloud-api-key`). `zn-gate disconnect` tries to remove it from the keychain. If the keychain is locked or refuses the change, `zn-gate disconnect` still forgets zn's own setting, prints a message that the entry is left, and finishes without an error. To check, run the same command as above with the name `zn-cloud` and the account `cloud-api-key` (on macOS, `security find-generic-password -s zn-cloud -a cloud-api-key`; on Linux, `secret-tool lookup service zn-cloud account cloud-api-key`; on Windows, look for `zn-cloud:cloud-api-key` in Credential Manager). To delete a leftover entry, use the delete command for your system with those two values (on macOS, `security delete-generic-password -s zn-cloud -a cloud-api-key`, plus your `ZN_KEYCHAIN_PATH` file if you set it; on Linux, `secret-tool clear service zn-cloud account cloud-api-key`). The `zn-cloud` name does not change with `ZN_KEYCHAIN_SERVICE`.
 
 ## By agent
 
@@ -168,7 +203,7 @@ npx -y zn-gate check
 
 - **Removing the program before the hooks.** `npm uninstall -g zn-gate` removes the program but not what it set up. The hooks stay in your agent's settings, and `zn-gate check` then reports lines such as `its hook cannot start: its zn-gate files (<path>) is no longer there`. See [The hooks are set up but cannot run](check.md#the-hooks-are-set-up-but-cannot-run). Run `npx -y zn-gate uninstall` first, and `npm uninstall -g zn-gate` last, as the uninstall output tells you.
 - **Asking your agent to run uninstall.** It refuses when an AI agent runs it, and also when there is no interactive terminal (a script, or a pipe), and nothing changes: it prints `zn uninstall: Not allowed: zn-gate uninstall needs an interactive terminal. Open a terminal window yourself and run it there.` and exits with `77` (see [exit codes](exit-codes.md#set-up-and-check)). Open your own terminal and run it there. `--dry-run` is the one form that also works without a terminal, because it only prints the list.
-- **Forgetting a `--project` install.** `uninstall` looks at your user settings and at the folder you run it in, not at every project on the computer. Hooks you installed with `--project` in another folder stay until you run uninstall from that folder (or `hooks uninstall <agent> --project` there). Use `--dry-run` in a folder to see whether anything is listed. See [Before you remove it](#before-you-remove-it).
+- **Forgetting a `--project` install.** `uninstall` looks at your user settings and at the folder you run it in, not at every project on the computer. Hooks you installed with `--project` before zn recorded projects stay until you run `hooks uninstall <agent> --project` in that folder (uninstall cannot find them). Use `--dry-run` in a folder to see whether anything is listed. See [Before you remove it](#before-you-remove-it).
 - **Expecting uninstall to delete the vault.** It keeps the vault unless you answer yes to the second question, and it keeps it anyway while the vault is unlocked or when a zn Team organization manages the computer. The rest of the `.zn` folder (settings and the decision log) is never deleted by it either. See [What each command removes and leaves](#what-each-command-removes-and-leaves).
 - **Deleting the vault before putting your `.env` values back.** If you ran `env shadow`, your `.env` file holds markers, `uninstall` does not edit it, and the real values are only in the vault. Run `env unshadow` first. See [Your `.env` files and the vault](#4-your-env-files-and-the-vault).
 

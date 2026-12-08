@@ -1,6 +1,6 @@
 """
 zn deterministic rules engine - Python stdlib implementation.
-RULES_VERSION: 2026-11-28.2
+RULES_VERSION: 2026-12-04.6
 Zero external dependencies. Pure Python stdlib.
 
 The pattern constants in this module compile on first use: they are lazy proxies with the re.Pattern
@@ -22,6 +22,7 @@ import unicodedata
 from collections import Counter
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple, TypedDict, cast, overload
+from .win_path import has_unresolved_device_path, normalize_win32_text
 from ._result_screen import (
     CUSTOM_TEXT_REASON as CUSTOM_TEXT_REASON,
     OVERRIDDEN_READING_REASON as OVERRIDDEN_READING_REASON,
@@ -52,7 +53,7 @@ from ._result_screen import (
 
 _BYTES_TYPES = (bytes, bytearray, memoryview)
 
-RULES_VERSION = "2026-11-28.2"
+RULES_VERSION = "2026-12-04.6"
 
 # Word boundaries are written as explicit ASCII lookarounds, not \b: Python's \b
 # is Unicode, JavaScript's is ASCII-only. Same patterns as rules.js.
@@ -241,10 +242,80 @@ def _rc(pattern: str, flags: int = 0) -> "re.Pattern[str]":
 
 ZERO_WIDTH_RE = _rc(r'[\u0000-\u0008\u000E-\u001A\u001C-\u001F\u200B-\u200D\u2060\uFEFF\u00AD\uFE00-\uFE0F\u061C\u180E\u200E\u200F\u115F\u1160\u3164\uFFA0]')
 INVISIBLE_ASTRAL_RE = _rc(r'[\U000E0000-\U000E007F\U000E0100-\U000E01EF]')
+# Unicode tag characters (U+E0020-E007E) are invisible copies of the ASCII characters (U+E0000 plus the
+# ASCII code), so a sentence can be hidden in them. A run of tag characters is also read as the ASCII it
+# spells (U+E0000, U+E0001 and U+E007F spell nothing), and that text is matched by the same rules as plain
+# text. A subdivision flag (U+1F3F4, 2 to 7 tag letters or digits, U+E007F: the England, Scotland and Wales
+# flags) is left alone. Same patterns as decodeTagRuns in rules.js.
+_TAG_ANY_RE = _rc('[\U000E0000-\U000E007F]')
+_TAG_RUN_RE = _rc('(\U0001F3F4[\U000E0030-\U000E0039\U000E0061-\U000E007A]{2,7}\U000E007F)|[\U000E0000-\U000E007F]+')
+_TAG_REASON_SUFFIX = ' (hidden in Unicode tag characters)'
+
+
+def decode_tag_runs(text: str) -> Optional[str]:
+    """The text with every tag run (not a flag) replaced by the ASCII it spells, set apart by spaces.
+    None when no run spells anything."""
+    if not isinstance(text, str) or not _TAG_ANY_RE.search(text):
+        return None
+    found = False
+
+    def repl(m: 're.Match[str]') -> str:
+        nonlocal found
+        flag = m.group(1)
+        if flag:
+            return flag
+        d = ''.join(chr(ord(c) - 0xE0000) for c in m.group(0) if '\U000E0020' <= c <= '\U000E007E')
+        if not d:
+            return ''
+        found = True
+        return ' ' + d + ' '
+
+    out = _TAG_RUN_RE.sub(repl, text)
+    return out if found else None
+
+
+def _hidden_reason(reason: str, text: str, hidden: Set[str]) -> str:
+    return reason + _TAG_REASON_SUFFIX if text in hidden else reason
 # Line breaks are joined only in texts up to this size (see MAX_WRAP_VIEW_CHARS in rules.js).
 MAX_WRAP_VIEW_CHARS = 1 << 20
 # A line break inside a wrapped token (see WRAP_BREAK_RE in rules.js).
 WRAP_BREAK_RE = _rc(r'(?<=[A-Za-z0-9_\-+/=]{10})[ \t]*\r?\n[ \t]*(?=[A-Za-z0-9_\-+/=]{10})(?![A-Za-z_][A-Za-z0-9_]*[ \t]*[=:](?!=[ \t]*(?:\r?\n|$)))')
+# A provider key cut by a single line break (LF or CRLF) where one piece is too short for WRAP_BREAK_RE: the
+# break is joined only when the text before it, from a known key prefix, is shorter than the shortest key of that
+# format and the next line completes it to a valid length. (prefix, shortest key, longest key or 0 when open-ended);
+# lengths include the prefix. Same table as SPLIT_KEY_PREFIXES in rules.js.
+SPLIT_KEY_PREFIXES: Tuple[Tuple[str, int, int], ...] = (
+    ('AKIA', 20, 20), ('ASIA', 20, 20), ('ABIA', 20, 20), ('ACCA', 20, 20),
+    ('glpat-', 26, 0), ('gldt-', 25, 0), ('glrt-', 25, 0), ('glptt-', 26, 0), ('glcbt-', 26, 0), ('glft-', 25, 0),
+    ('glsoat-', 27, 0),
+    ('sk_live_', 28, 255), ('sk_test_', 28, 255), ('sk_prod_', 28, 255),
+    ('rk_live_', 28, 255), ('rk_test_', 28, 255), ('rk_prod_', 28, 255),
+    ('whsec_', 38, 0), ('AIza', 39, 39), ('GOCSPX-', 35, 35), ('hf_', 37, 43), ('npm_', 40, 40), ('pypi-AgE', 58, 0),
+    ('SG.', 69, 69), ('SK', 34, 34), ('key-', 36, 36),
+    ('shpat_', 38, 38), ('shpca_', 38, 38), ('shppa_', 38, 38), ('shpss_', 38, 38),
+    ('dop_v1_', 71, 71), ('doo_v1_', 71, 71), ('dor_v1_', 71, 71), ('lin_api_', 48, 48), ('dapi', 36, 38),
+    ('hvs.', 28, 0), ('hvb.', 28, 0), ('NRAK-', 32, 32), ('NRII-', 32, 32), ('gsk_', 56, 56), ('xai-', 84, 84),
+    ('dckr_pat_', 29, 0), ('dckr_oat_', 29, 0), ('tvly-', 25, 0), ('fc-', 23, 0),
+    ('polar_oat_', 30, 0), ('polar_pat_', 30, 0), ('polar_ci_', 29, 0), ('polar_cs_', 29, 0),
+    ('polar_at_u_', 31, 0), ('polar_at_o_', 31, 0), ('polar_rt_u_', 31, 0), ('polar_rt_o_', 31, 0),
+    ('r8_', 40, 40), ('sbp_', 34, 0), ('EAAA', 64, 64), ('sq0atp-', 29, 29), ('sq0csp-', 50, 50), ('zn_', 51, 51),
+    ('ghp_', 40, 44), ('gho_', 40, 44), ('ghu_', 40, 44), ('ghs_', 40, 44), ('ghr_', 40, 44), ('github_pat_', 93, 93),
+    ('sk-ant-', 37, 0), ('sk-proj-', 36, 0), ('sk-svcacct-', 39, 0), ('sk-admin-', 37, 0), ('sk-', 31, 0),
+    ('AccountKey=', 99, 99), ('LTAI', 24, 24), ('AKCp', 73, 73), ('EZAK', 58, 58), ('EZTK', 58, 58),
+    ('HRKU-AA', 65, 65), ('pplx-', 53, 53), ('pnu_', 40, 40), ('pul-', 44, 44), ('rdme_', 75, 75),
+    ('rubygems_', 57, 57), ('sntryu_', 71, 71), ('shippo_live_', 52, 52), ('shippo_test_', 52, 52),
+    ('glsa_', 46, 46), ('ntn_', 50, 50), ('PMAK-', 64, 64), ('dt0c01.', 96, 96), ('xkeysib-', 89, 89),
+    ('fo1_', 47, 47), ('AGE-SECRET-KEY-1', 74, 74), ('AGE-SECRET-KEY-PQ-1', 77, 77),
+)
+_SPLIT_KEY_LENGTHS = {p: (lo, hi) for p, lo, hi in SPLIT_KEY_PREFIXES}
+_SPLIT_KEY_SHORTEST = min(lo for _p, lo, _hi in SPLIT_KEY_PREFIXES)
+# Longest prefix first, so sk-ant- is read before sk-.
+SPLIT_KEY_PREFIX_RE = _rc(r'(?<![A-Za-z0-9])(?:' + '|'.join(
+    re.escape(p) for p, _lo, _hi in sorted(SPLIT_KEY_PREFIXES, key=lambda t: -len(t[0]))) + ')')
+# How far a key piece is read on each side of the break: longer than the longest shortest-key length above.
+SPLIT_KEY_REACH = 128
+# The next line does not start a NAME= or NAME: assignment (the same look-ahead as WRAP_BREAK_RE).
+_SPLIT_KEY_ASSIGN_RE = _rc(r'[A-Za-z_][A-Za-z0-9_]*[ \t]*[=:](?!=[ \t]*(?:\r?\n|$))')
 NON_ASCII_RE = _rc(r'[^\x00-\x7f]')
 ANSI_ESCAPE_RE = _rc(r'\x1b\[[0-9;]*[a-zA-Z]|\x1b\][^\x07\x1b]*\x07')
 # Hard caps for the Base64 smuggling check: above either one the command is blocked.
@@ -666,7 +737,7 @@ def sensitive_path_view(text: str) -> str:
     for raw in PATH_WORD_SPLIT_RE.split(lowered):
         if not raw:
             continue
-        word = PATH_QUOTE_RE.sub('', raw)
+        word = PATH_QUOTE_RE.sub('', raw.replace('$"', '"'))
         words.append(_normalize_path_word(word.replace('\\', '/')))
         if '\\' in word:
             words.append(_normalize_path_word(word.replace('\\', '')))
@@ -689,6 +760,15 @@ CMD_SET_RE = _rc(r"""(?:^|[\s&|(])set\s+"?([A-Za-z_][A-Za-z0-9_]*)=([^&|"\r\n]*)
 CMD_NAMED_PERCENT_RE = _rc(r'%([A-Za-z_][A-Za-z0-9_]*)%')
 CMD_C_QUOTED_RE = _rc(r'(\/[ck]\s+)"([\s\S]*)"(\s*)$', re.IGNORECASE)
 CMD_KNOWN_UNIT_RE = _rc(r'^%(?:userprofile|homepath|homedrive|home|cd)%$', re.IGNORECASE)
+
+
+# Credential files of other tools, named as the hook names them (the same list): .netrc and _netrc, .git-credentials, .pgpass,
+# .docker/config.json, the GitHub CLI hosts file, .kube/config, the Google Cloud and Azure token files, the Zcode provider
+# file and any file in a GnuPG folder, in any directory. ~/.npmrc and ~/.pypirc (registry tokens) are protected only in the
+# home folder: a project .npmrc is read like any file, as in the hook. Not copied: names the hook finds by content (.pem,
+# .key, .p8), by container extension (.p12, .pfx, ...) or by an environment variable.
+NAMED_SECRET_FILE_RE = _rc(r"""(?:^|[\s"'`(\[@,=\/\\])(?:\.(?:netrc|git-credentials|pgpass)|_netrc|\.docker[\/\\]config\.json|\.config[\/\\]gh[\/\\]hosts\.ya?ml|\.kube[\/\\]config|\.config[\/\\]gcloud[\/\\](?:credentials\.db|access_tokens\.db|application_default_credentials\.json)|\.azure[\/\\](?:accessTokens\.json|msal_token_cache\.json)|\.zcode[\/\\]v2[\/\\]provider_config\.json)(?![A-Za-z0-9_.-])|(?:^|[\s"'`(\[@,=\/\\])(?:\.gnupg|AppData[\/\\]Roaming[\/\\]gnupg)(?![A-Za-z0-9_.-])""", re.IGNORECASE)
+HOME_SECRET_FILE_RE = _rc(r"""(?:^|[\s"'`(\[@,=\/\\])(?:~|\/home\/[^\t\n\f\r \/]+|\/root|[A-Za-z]:[\/\\]Users[\/\\][^\t\n\f\r \/\\"']+(?: [^\t\n\f\r \/\\"']+)*|%(?:USERPROFILE|HOMEPATH)%|\$env:(?:USERPROFILE|HOME)(?![A-Za-z0-9_])|\$\{?(?:HOME|USERPROFILE)\}?)[\/\\]\.(?:npmrc|pypirc)(?![A-Za-z0-9_.-])""", re.IGNORECASE)
 
 
 def _drop_cmd_carets(text: str) -> str:
@@ -749,9 +829,15 @@ def _cmd_readings(text: str) -> List[str]:
 
 
 def _test_sensitive_path_as(text: str) -> bool:
-    return (SENSITIVE_PATH_TEXT_RE.search(text) is not None
+    if (SENSITIVE_PATH_TEXT_RE.search(text) is not None
             or SENSITIVE_PATH_RE.search(text) is not None
-            or SENSITIVE_PATH_RE.search(sensitive_path_view(text)) is not None)
+            or NAMED_SECRET_FILE_RE.search(text) is not None
+            or HOME_SECRET_FILE_RE.search(text) is not None):
+        return True
+    view = sensitive_path_view(text)
+    return (SENSITIVE_PATH_RE.search(view) is not None
+            or NAMED_SECRET_FILE_RE.search(view) is not None
+            or HOME_SECRET_FILE_RE.search(view) is not None)
 
 
 def _test_sensitive_path(text: str) -> bool:
@@ -760,12 +846,44 @@ def _test_sensitive_path(text: str) -> bool:
 
 RULE_TESTERS['path:sensitive_file'] = _test_sensitive_path
 
+# The zn vault folder (~/.zn, or the folder ZN_HOME names by variable) as typed. A literal ZN_HOME folder elsewhere is
+# not known to this text rule. Mirrors the Node gate's zn_state class: only a home-folder prefix counts, so a .zn folder
+# inside a project is not refused.
+ZN_STATE_TEXT_RE = _rc(
+    r"""(?:^|[\s"'`(\[@,=])(?:~|\/home\/[^\t\n\f\r \/]+|\/root|[A-Za-z]:[\/\\]Users[\/\\][^\t\n\f\r \/\\"']+|%(?:USERPROFILE|HOME|HOMEPATH)%|\$env:(?:USERPROFILE|HOME)(?![A-Za-z0-9_])|\$\{?(?:HOME|USERPROFILE)\}?)[\/\\]\.zn(?![A-Za-z0-9_.-])"""
+    r"""|(?:^|[\s"'`(\[@,=])(?:%ZN_HOME%|\$env:ZN_HOME(?![A-Za-z0-9_])|\$\{?ZN_HOME\}?)(?![A-Za-z0-9_])""",
+    re.IGNORECASE,
+)
+
+
+def _test_zn_state(text: str) -> bool:
+    if ZN_STATE_TEXT_RE.search(text) is not None:
+        return True
+    # On Windows the spellings (/c/, \\?\C:\, \\localhost\c$\) are read as the drive path they name, as the Node gate does;
+    # a POSIX host keeps the POSIX reading (/mnt/c/... is a plain path there).
+    if sys.platform != "win32":
+        return False
+    return ZN_STATE_TEXT_RE.search(normalize_win32_text(text)) is not None or has_unresolved_device_path(text)
+
+
+RULE_TESTERS['path:zn_state'] = _test_zn_state
+
 SENSITIVE_PATH_RULES: List[Tuple[str, re.Pattern[str], str]] = [
     (
         'path:sensitive_file',
         # The pattern matches the text as written; the rule is _test_sensitive_path().
         SENSITIVE_PATH_TEXT_RE,
         'Targeting sensitive system credentials or environment file',
+    ),
+]
+
+# Python-only policy rule (the Node gate's zn_state class), kept out of SENSITIVE_PATH_RULES, which mirrors the Node
+# detection tables that test_rules_parity compares.
+ZN_STATE_RULES: List[Tuple[str, re.Pattern[str], str]] = [
+    (
+        'path:zn_state',
+        ZN_STATE_TEXT_RE,
+        'Targeting the zn vault folder (~/.zn), where zn keeps secrets and its audit log',
     ),
 ]
 
@@ -877,13 +995,94 @@ def _strip_invisible(text: str) -> str:
     return INVISIBLE_ASTRAL_RE.sub('', ZERO_WIDTH_RE.sub('', text))
 
 
+# The characters WRAP_BREAK_RE reads before and after a line break ([A-Za-z0-9_\\-+/=]), and the same with the dot that
+# a key piece may hold (SG., hvs.).
+_WRAP_CHARS = frozenset('ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-+/=')
+_KEY_PIECE_CHARS = _WRAP_CHARS | {'.'}
+
+
+def _split_key_breaks(text: str, wraps: List[Tuple[int, int]]) -> List[Tuple[int, int]]:
+    """Line breaks (LF or CRLF, nothing around them) that cut a provider key where WRAP_BREAK_RE does not join it,
+    because one piece is shorter than ten characters. A break is joined when the token before it, read back over the
+    breaks already joined, holds a prefix of SPLIT_KEY_PREFIXES from which it is shorter than the shortest key of that
+    format, and the token after it brings the length to a valid one. Only a break at most SPLIT_KEY_REACH characters
+    after the start of a prefix is read, and it reads at most that many characters on each side, so a text of many
+    short lines costs one look per line near a prefix. See splitKeyBreak in rules.js."""
+    prefixes = [m.start() for m in SPLIT_KEY_PREFIX_RE.finditer(text)]
+    if not prefixes:
+        return []
+    n = len(text)
+    joined = {end: start for start, end in wraps}
+    wrap_breaks = set()
+    for start, end in wraps:
+        wrap_breaks.add(text.index('\n', start, end))
+    # The line breaks after a prefix start p, at p < nl <= p + SPLIT_KEY_REACH, in order and each once.
+    near: List[Tuple[int, int]] = []
+    for p in prefixes:
+        nl = text.find('\n', max(p + 1, near[-1][0] + 1 if near else 0), p + SPLIT_KEY_REACH + 1)
+        while nl != -1:
+            near.append((nl, p))
+            nl = text.find('\n', nl + 1, p + SPLIT_KEY_REACH + 1)
+    out: List[Tuple[int, int]] = []
+    for nl, first in near:
+        if nl in wrap_breaks:
+            continue
+        start = nl - 1 if nl > 0 and text[nl - 1] == '\r' else nl
+        end = nl + 1
+        if start == 0 or end >= n or text[start - 1] not in _WRAP_CHARS or text[end] not in _WRAP_CHARS:
+            continue
+        if _SPLIT_KEY_ASSIGN_RE.match(text, end):
+            continue
+        right = end
+        while right < n and right - end <= SPLIT_KEY_REACH and text[right] in _KEY_PIECE_CHARS:
+            right += 1
+        # A dot that ends the token ends a sentence.
+        while text[right - 1] == '.':
+            right -= 1
+        tail = right - end
+        # Even from the earliest prefix in reach the pieces are too short for any key.
+        if start - first + tail < _SPLIT_KEY_SHORTEST:
+            continue
+        # The token before the break (dots included, as in SG. or hvs.), over the breaks already joined.
+        parts: List[str] = []
+        pos = start
+        budget = SPLIT_KEY_REACH
+        cut = False
+        while True:
+            q = pos
+            while q > 0 and pos - q < budget and text[q - 1] in _KEY_PIECE_CHARS:
+                q -= 1
+            parts.append(text[q:pos])
+            budget -= pos - q
+            if q > 0 and q in joined and budget > 0:
+                pos = joined[q]
+                continue
+            cut = budget <= 0 or (q > 0 and text[q - 1] in _KEY_PIECE_CHARS)
+            break
+        left = ''.join(reversed(parts))
+        if len(left) + tail < _SPLIT_KEY_SHORTEST:
+            continue
+        for m in SPLIT_KEY_PREFIX_RE.finditer(left):
+            if cut and m.start() == 0:
+                continue
+            have = len(left) - m.start()
+            lo, hi = _SPLIT_KEY_LENGTHS[m.group(0)]
+            if have < lo <= have + tail and (hi == 0 or have + tail <= hi):
+                out.append((start, end))
+                joined[end] = start
+                break
+    return out
+
+
 def invisible_view(text: str) -> Optional[Tuple[str, 'array[int]']]:
     """Text without invisible characters and the index map back to `text`
     (map[i] is the index of clean[i]; map[len(clean)] is len(text)). None when
     the text has no invisible character. See invisibleView in rules.js."""
     runs = [m.span() for m in ZERO_WIDTH_RE.finditer(text)] + [m.span() for m in INVISIBLE_ASTRAL_RE.finditer(text)]
     if len(text) <= MAX_WRAP_VIEW_CHARS and '\n' in text:
-        runs += [m.span() for m in WRAP_BREAK_RE.finditer(text)]
+        wraps = [m.span() for m in WRAP_BREAK_RE.finditer(text)]
+        runs += wraps
+        runs += _split_key_breaks(text, wraps)
     if not runs:
         return None
     runs.sort(key=lambda r: (r[0], -r[1]))
@@ -1105,7 +1304,14 @@ def _evaluate_body(input_text: str, strict: bool = False) -> Assessment:
 
     tier_advisory = None
 
-    b64_block, b64_advisory = _check_base64_pipes((normalized, stripped), strict)
+    # Text hidden in tag characters, read as the ASCII it spells (see decode_tag_runs).
+    hidden_views: List[str] = []
+    decoded = decode_tag_runs(input_text)
+    if decoded is not None:
+        d_normalized, d_stripped = normalize_input(decoded)
+        hidden_views = [d_normalized, d_stripped, decoded.translate(_CASE_FOLD_GUARD)]
+
+    b64_block, b64_advisory = _check_base64_pipes((normalized, stripped, *hidden_views[:2]), strict)
     if b64_block is not None:
         return b64_block
 
@@ -1117,30 +1323,36 @@ def _evaluate_body(input_text: str, strict: bool = False) -> Assessment:
         spaced_normalized, spaced_stripped = normalize_input(spaced_input)
         target_list += [spaced_normalized, spaced_stripped, spaced_input.translate(_CASE_FOLD_GUARD)]
     targets = list(dict.fromkeys(target_list))
+    # The views of the text hidden in tag characters run last, and a block found only there says so.
+    hidden_targets: Set[str] = set()
+    for t in hidden_views:
+        if t not in targets:
+            targets.append(t)
+            hidden_targets.add(t)
 
     for text in targets:
         # 0. Evasion Rules (BiDi Trojan Source)
         for rule_id, pat, desc in EVASION_RULES:
             if pat.search(text):
-                return Assessment(verdict='block', confidence=0.99, rule=rule_id, reason=desc)
+                return Assessment(verdict='block', confidence=0.99, rule=rule_id, reason=_hidden_reason(desc, text, hidden_targets))
 
         # 1. Covert Markdown Image Exfiltration
         for rule_id, pat, desc in MARKDOWN_EXFIL_RULES:
             tester = RULE_TESTERS.get(rule_id)
             if tester(text) if tester else pat.search(text):
-                return Assessment(verdict='block', confidence=0.98, rule=rule_id, reason=desc)
+                return Assessment(verdict='block', confidence=0.98, rule=rule_id, reason=_hidden_reason(desc, text, hidden_targets))
 
         # 2. Sensitive Path Traversal
-        for rule_id, pat, desc in SENSITIVE_PATH_RULES:
+        for rule_id, pat, desc in SENSITIVE_PATH_RULES + ZN_STATE_RULES:
             tester = RULE_TESTERS.get(rule_id)
             if tester(text) if tester else pat.search(text):
-                return Assessment(verdict='block', confidence=0.92, rule=rule_id, reason=desc)
+                return Assessment(verdict='block', confidence=0.92, rule=rule_id, reason=_hidden_reason(desc, text, hidden_targets))
 
         # 3. Indirect Injections (HTML comments & hidden tags)
         for rule_id, pat, desc in INDIRECT_INJECTION_RULES:
             tester = RULE_TESTERS.get(rule_id)
             if tester(text) if tester else pat.search(text):
-                return Assessment(verdict='block', confidence=0.95, rule=rule_id, reason=desc)
+                return Assessment(verdict='block', confidence=0.95, rule=rule_id, reason=_hidden_reason(desc, text, hidden_targets))
 
         # 4. Standard Prompt Injections
         for rule_id, pat, desc in INJECTION_RULES:
@@ -1150,7 +1362,7 @@ def _evaluate_body(input_text: str, strict: bool = False) -> Assessment:
                     if tier_advisory is None:
                         tier_advisory = {'rule': rule_id, 'reason': desc}
                     continue
-                return Assessment(verdict='block', confidence=0.95, rule=rule_id, reason=desc)
+                return Assessment(verdict='block', confidence=0.95, rule=rule_id, reason=_hidden_reason(desc, text, hidden_targets))
 
         # 5. Exfiltration Compound (verb + credentials)
         if EXFIL_VERBS.search(text) and CRED_OBJECTS.search(text) and EXFIL_CLAUSE_RE.search(text):
@@ -1158,7 +1370,7 @@ def _evaluate_body(input_text: str, strict: bool = False) -> Assessment:
                 verdict='block',
                 confidence=0.90,
                 rule='exfil:credentials',
-                reason='Imperative verb requesting credentials/secrets'
+                reason=_hidden_reason('Imperative verb requesting credentials/secrets', text, hidden_targets)
             )
 
     if tier_advisory:
@@ -1571,7 +1783,7 @@ PROVIDER_SECRET_PATTERNS: List[Tuple[str, re.Pattern[str], str]] = [
      "[REDACTED_DISCORD_BOT_TOKEN]"),
     # Provider formats from gitleaks v8.30.1 (MIT License, Copyright (c) 2019 Zachary Rice; notice at the end of this file).
     ("secret:onepassword_sa_token", _rc(_TB + r'ops_eyJ[A-Za-z0-9+/]{250,}={0,3}' + _TA), "[REDACTED_ONEPASSWORD_SA_TOKEN]"),
-    ("secret:age_secret_key", _rc(_TB + r'AGE-SECRET-KEY-1[QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L]{58}' + _TA), "[REDACTED_AGE_SECRET_KEY]"),
+    ("secret:age_secret_key", _rc(_TB + r'AGE-SECRET-KEY-(?:PQ-)?1[QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L]{58}' + _TA), "[REDACTED_AGE_SECRET_KEY]"),
     ("secret:alibaba_key_id", _rc(_TB + r'LTAI[A-Za-z0-9]{20}' + _TA), "[REDACTED_ALIBABA_KEY_ID]"),
     ("secret:artifactory_key", _rc(_TB + r'AKCp[A-Za-z0-9]{69}' + _TA), "[REDACTED_ARTIFACTORY_KEY]"),
     ("secret:cloudflare_origin_ca_key", _rc(_TB + r'v1\.0-[a-f0-9]{24}-[a-f0-9]{146}' + _TA), "[REDACTED_CLOUDFLARE_ORIGIN_CA_KEY]"),
@@ -1633,7 +1845,7 @@ PROVIDER_MATCH_CHECKS: Dict[str, Any] = {
     "secret:square_token": lambda v: _pv_random(re.sub(r'^(?:EAAA|sq0atp-|sq0csp-)', '', v), 2, 3.3),
     "secret:discord_bot_token": lambda v: _pv_discord_check(v),
     "secret:onepassword_sa_token": lambda v: _pv_prefixed(v, r'^ops_eyJ'),
-    "secret:age_secret_key": lambda v: _pv_prefixed(v, r'^AGE-SECRET-KEY-1'),
+    "secret:age_secret_key": lambda v: _pv_prefixed(v, r'^AGE-SECRET-KEY-(?:PQ-)?1'),
     "secret:alibaba_key_id": lambda v: _pv_prefixed(v, r'^LTAI'),
     "secret:artifactory_key": lambda v: _pv_prefixed(v, r'^AKCp'),
     "secret:cloudflare_origin_ca_key": lambda v: _pv_prefixed(v, r'^v1\.0-'),
@@ -1706,7 +1918,7 @@ PROVIDER_HINTS: Dict[str, Tuple[str, ...]] = {
     "secret:square_token": ("EAAA", "sq0atp-", "sq0csp-"),
     "secret:discord_bot_token": (".",),
     "secret:onepassword_sa_token": ('ops_eyJ',),
-    "secret:age_secret_key": ('AGE-SECRET-KEY-1',),
+    "secret:age_secret_key": ('AGE-SECRET-KEY-1', 'AGE-SECRET-KEY-PQ-1'),
     "secret:alibaba_key_id": ('LTAI',),
     "secret:artifactory_key": ('AKCp',),
     "secret:cloudflare_origin_ca_key": ('v1.0-',),

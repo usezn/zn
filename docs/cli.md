@@ -61,7 +61,7 @@ A command that succeeds exits with `0`. The other codes depend on the command an
 | `77` | zn refused on purpose, for example to print a secret value, or to run a command you have not allowed. |
 | `127` | `run` could not find the program you asked it to start. |
 
-The commands that start a long-running server (`mcp`, `shield`, `secrets-mcp`) exit when the server stops. A hook (`hook`) exits `2` to block an action, as the agent expects.
+The commands that start a long-running server (`mcp`, `shield`, `secrets-mcp`) exit when the server stops. A hook (`hook`) blocks an action with the agent's deny answer on standard output and exits `0`; it exits `2` only when it cannot read the event. Read the answer, not only the exit code: see [Hooks](exit-codes.md#hooks-read-the-answer-not-only-the-exit-code).
 
 ## Settings
 
@@ -161,11 +161,12 @@ Removes zn-gate from this computer in one step. It finds what is set up, prints 
 
 - the zn-gate plugin of Claude Code (with `claude plugin uninstall zn-gate@usezn`; without a `claude` command it prints the `/plugin` command to type);
 - zn's hooks of every agent, for your user and for the current project, and zn's own `secrets` MCP server (the same as `hooks uninstall`);
+- zn's hooks in the other projects where `hooks install <agent> --project` was run (zn records them in `~/.zn/projects.json`), only zn's own entries. The plan names these projects before anything is changed. A recorded project that no longer exists or cannot be written is listed as `could not clean: <folder>`, with the command to run in it, and the rest is still cleaned (the exit code is 1 when a folder could not be written);
 - the OpenCode plugin that zn wrote, for your user and for the current project (any other plugin in the same folder stays);
 - zn's hook launcher scripts in `~/.zn/hooks` (only the files zn wrote), and that folder when it is empty;
 - MCP servers wrapped by `init --wrap-mcp`: the saved copy of each config is put back (changes made to that file since are lost). Afterwards it looks again and lists any server that is still wrapped (for example a config wrapped twice) with what to do by hand.
 
-The vault is not touched unless you answer yes to a second, separate question (default no); deleting it cannot be undone. `.env` files that hold zn markers are left alone, because the values are in the vault: run `zn env unshadow` first if you want them back in the file. It ends by running `check` and showing its result, and tells you how to remove the program itself (`npm uninstall -g zn-gate`), which is the last step: wrapped MCP servers are put back first, then the hooks and the plugin go, so no agent is left pointing at a missing command.
+The vault is not touched unless you answer yes to a second, separate question (default no); deleting it cannot be undone. `.env` files that hold zn markers are left alone, because the values are in the vault: run `zn env unshadow` first if you want them back in the file. It ends by running `check` and showing its result, and warns that projects set up before zn recorded them may still hold hooks (run `zn hooks uninstall <agent> --project` in each one), then tells you how to remove the program itself (`npm uninstall -g zn-gate`), which is the last step: wrapped MCP servers are put back first, then the hooks and the plugin go, so no agent is left pointing at a missing command.
 
 - `--dry-run`: print the plan and change nothing.
 
@@ -243,7 +244,7 @@ zn-gate disconnect [--revoke | --no-revoke]
 
 Turns the cloud check off and removes the saved key from this computer. Unless you pass an option, it asks whether to revoke the key on usezn.com too, so it stops working everywhere. `--revoke` revokes without asking; `--no-revoke` only removes the local copy. It needs a person at a terminal and removes and revokes nothing without one.
 
-It always removes zn's own connect setting, so `connect` no longer says you are connected. If the system keychain cannot be reached, zn says so, and tells you to delete the item named `zn-cloud` in your keychain app and to revoke the key at usezn.com/api-keys. That case still exits `0`. If the key is kept in the zn vault and the vault is locked, nothing is removed: unlock the vault and run the command again.
+It always removes zn's own connect setting, so `connect` no longer says you are connected. If the system keychain cannot be reached, zn says so, and tells you to delete the item named `zn-cloud` in your keychain app and to revoke the key at [the API keys page](https://usezn.com/api-keys/). That case still exits `0`. If the key is kept in the zn vault and the vault is locked, nothing is removed: unlock the vault and run the command again.
 
 Exit codes: `0` the local setting was removed (or there was nothing to remove), `1` something was not done (no terminal, the vault is locked, a revoke you asked for did not happen), `2` the command was used wrongly.
 
@@ -319,7 +320,7 @@ Checks a piece of text for prompt injection and prints the answer as JSON. `--js
 
 ```bash
 zn-gate pins
-SERVER='paste-the-server-name-here'
+SERVER='paste-the-server-key-here'
 zn-gate pins approve "$SERVER"
 zn-gate pins approve --all
 ```
@@ -331,7 +332,7 @@ Exit codes: `0` done, `2` wrong usage, no terminal, an agent running it, or the 
 #### `pins approve`
 
 ```bash
-SERVER='paste-the-server-name-here'
+SERVER='paste-the-server-key-here'
 zn-gate pins approve "$SERVER"
 zn-gate pins approve --all
 ```
@@ -554,7 +555,7 @@ The way out when you lost the vault passphrase. It sets the old vault aside in a
 zn-gate vault purge [--yes]
 ```
 
-Deletes the vault for good, with everything that can open or rebuild it. It first lists every file it will delete: the vault (secrets and first-use approvals), the token maps of your projects, the vault audit log, every `vault-backup-*` folder made by `vault reset`, and the session key, plus the vault key in your system keychain. Then you confirm by typing `purge my vault`, and it deletes them and checks again that none is left. If a file or the keychain entry cannot be removed, it says which one and exits `1`; it never reports the vault as purged while something remains. The vault must be locked, and it refuses on a machine that belongs to a zn Team organization. It needs a person at a terminal; a script can pass `--yes` to skip the typed phrase and the terminal, but an AI agent can never run it. Deleting cannot be undone. Exit codes: `0` purged (or there was no vault), `1` refused, cancelled or not fully purged, `2` wrong usage.
+Deletes the vault for good, with everything that can open or rebuild it. It first lists every file it will delete: the vault (secrets and first-use approvals), the token maps of your projects, the vault audit log, every `vault-backup-*` folder made by `vault reset`, and the session key, plus the vault key: the entry in your system keychain, or, for a vault protected by a passphrase, the file `identity.age` in the vault folder. Then you confirm by typing `purge my vault`, and it deletes them and checks again that none is left. If a file or the keychain entry cannot be removed, it says which one and exits `1`; it never reports the vault as purged while something remains. The vault must be locked, and it refuses on a machine that belongs to a zn Team organization. It needs a person at a terminal; a script can pass `--yes` to skip the typed phrase and the terminal, but an AI agent can never run it. Deleting cannot be undone. Exit codes: `0` purged (or there was no vault), `1` refused, cancelled or not fully purged, `2` wrong usage.
 
 #### `vault team`
 
@@ -595,7 +596,7 @@ Removes them again. The small launcher script under `~/.zn/hooks` is shared by e
 zn-gate hook <agent>
 ```
 
-The entry point the agents call. It reads one event as JSON on standard input and answers on standard output. You do not run it yourself. Exit codes: `0` allowed, `2` blocked (or an event it cannot read), `1` unknown agent.
+The entry point the agents call. It reads one event as JSON on standard input and answers on standard output. You do not run it yourself. Exit codes: `0` the action is allowed, or blocked by the deny answer that the agent reads on standard output (most agents); `2` the event cannot be read (empty input or not JSON); `1` unknown agent. Read the answer, not only the exit code: the [per-agent table](exit-codes.md#hooks-read-the-answer-not-only-the-exit-code) shows what each agent gets.
 
 ### `secrets-mcp`
 
@@ -637,7 +638,7 @@ zn-gate evidence [--verify] [--ui [--port 3100]] [--export [--format jsonl|csv|t
 
 Shows the local hash-chained log of what zn-gate decided. With no option it prints the counts and the last records (`--tail N`, default 20).
 
-- `--verify`: check the SHA-256 chain. Exit `1` if it was changed.
+- `--verify`: check the SHA-256 chain. Exit `1` if it was changed. It prints `CHAIN INTACT`, the record count and the tip hash (the hash of the last record). Intact means no record was changed or removed in the middle. The chain has no key, so it does not show that the log was not cut short at a record boundary or rewritten as a whole: keep the record count and the tip hash somewhere else (a ticket, another machine) and compare them later.
 - `--ui`: open a local dashboard in your browser (default port 3100).
 - `--export`: write the records as `jsonl` (default) or `csv` to the screen or to `--output`. In the csv formats (`csv` and `timesketch-csv`) a cell that starts with `=`, `+`, `-` or `@` (or a tab or carriage return) gets a single quote in front, so a spreadsheet program shows it as text and does not run it as a formula. The log is read in parts, so a log of any size exports in full. Exit `1` if the log cannot be read to the end (the npm package may then leave an incomplete output file and says not to use it; the Python package writes nothing and says the output was not written) or its chain does not verify (the file is still written and says `Integrity: TAMPERED`). Exit `2` if `--output` is the evidence log itself, or a link or hard link to it: the command refuses before it opens anything, so the log is left as it is. Choose another path.
 - `--format timesketch` (JSON Lines) and `--format timesketch-csv`: one event per record that [Timesketch](https://timesketch.org/) can import as a timeline. Each event has the fields Timesketch needs (`message`, `datetime`, `timestamp_desc`; the CSV also has `timestamp` in microseconds), the record fields as `zn_*` attributes, and the chain check per record: `zn_record_hash`, `zn_prev_hash`, `zn_chain_index` and `zn_chain_verified`, which is `false` for every record from the first one that does not verify. The `message` is built only from the verdict, the tool, the agent and the rule id, and the payload preview is left out unless you add `--include-preview`, so by default an analyst tool does not read text the agent wrote. The npm and PyPI packages write the same output for the same log.
@@ -653,6 +654,7 @@ Aliases: `logs`, `export`.
 
 ```bash
 zn-gate evidence pack --out DIR [--format jsonl|ocsf] [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--include-preview]
+zn-gate evidence pack --check DIR
 ```
 
 Writes a folder for an auditor: the records of a period, the result of checking the whole log, a summary, a control map and a README. Nothing is uploaded.
@@ -665,11 +667,15 @@ The folder holds:
 
 - `records.jsonl`: the records of the period, in log order. Without `--include-preview` the `payload_preview` field is removed from each record, so the text the agent wrote is not in the pack. With it, the records are the log lines as they are.
 - `--format ocsf`: writes `records.ocsf.jsonl` instead: the same records as OCSF events (the same events as `evidence --export --format ocsf`), with the same preview rule. Lines that are not JSON objects are left out in this format. The jsonl default is the only other format; csv and the Timesketch formats are refused (exit `2`).
-- `chain.json`: the check of the whole log, not only the period: how many records, whether the chain verified, the break position, the hash of the last record that verified, and the first and last record of the period with their positions, so you can see the period sits in a checked chain.
+- `chain.json`: the check of the whole log, not only the period: how many records, whether the chain verified (`verified: true` means intact: no record was changed or removed in the middle; it does not show the log was not cut short or rewritten as a whole), the break position, the hash of the last record that verified, and the first and last record of the period with their positions, so you can see the period sits in a checked chain.
 - `summary.json`: the period, how many records, the undated count, the first and last time, and counts by verdict (the verdicts zn-gate records are `allow` and `block`), by agent and by rule id.
 - `controls.md`: a map, in plain English, of which records may help as evidence for four criteria of the SOC 2 Trust Services Criteria (CC6.1, CC6.6, CC7.2 and CC8.1). It is a guide to where to look. It does not make a system compliant, and the pack is not an attestation: your auditor decides what evidence is sufficient.
-- `manifest.json`: the SHA-256 and size of each file above, the generator and the time of the pack (UTC). It is written last; without it the pack is incomplete.
+- `manifest.json`: the SHA-256 and size of each file above, the generator and the time of the pack (UTC). It is written last; without it the pack is incomplete. It is not signed: someone who can change the folder can change the files and the manifest together.
 - `README.txt`: how to check the pack.
+
+The folder is created with mode `0700` and its files with `0600` (on systems that have these modes), whatever the umask, because a pack made with `--include-preview` holds payload previews. While the pack is made, the copy of the log it reads is placed in a private folder inside zn's own folder (`tmp` next to `evidence.jsonl`, mode `0700`), not next to the pack folder and not in the system temporary folder. It is removed at the end, and a copy left by a process that was stopped is removed on the next run, once it is more than an hour old.
+
+To re-check a finished pack, run `zn-gate evidence pack --check DIR`. It compares every file with `manifest.json` (SHA-256 and size, and no file the manifest does not list), checks `chain.json` against the records, and, for a pack made with `--include-preview`, recomputes the hash of each record from its content. It prints the tip hash and the record count of the log when the pack was made, and the SHA-256 of `manifest.json`. Exit `1` when something does not match. Compare the tip hash and the count with `zn-gate evidence --verify` on the live log: if they differ, the log changed after the pack was made or the pack is not from this log. Keep the tip hash and the manifest hash somewhere else; without that, a pack replaced as a whole cannot be told from the original.
 
 If the log's chain does not verify, the pack is still written, `chain.json` says so, and the command exits `1`. If the log cannot be read to the end, it exits `1`. Both packages first copy and check the log and create the folder only after that, so a failure there writes nothing and the message says the folder was not written. If a failure comes later, while the files are being written, a partial folder can remain and the message says it is incomplete and not to use it.
 
@@ -839,7 +845,7 @@ For administrators. Prints the managed configuration files you deploy with MDM o
 | `test "<text>"` | `--json` | Checks one piece of text against the rules. It does **not** run the self-test that `test` runs in the npm package. Exit `0` if nothing was flagged, `1` if the text was blocked or contains a secret. |
 | `analyze "<text>"` | `--local-only`, `--key`, `--stage`, `--url`, `--long-input windows\|off`, `--json` | Checks a prompt and prints JSON (always; `--json` is the default). Exit `0` allowed, `2` blocked. Without a text (or with an empty one) it prints the usage and exits `2` (the npm package exits `1`). |
 | `scan [path]` | `--format text\|json\|github`, `--no-fail`, `--allow-partial`, `--include`, `--exclude`, `--code`, `--all`, `--include-home` | Like `scan` in the npm package, with the same `--all` and `--code` options. One difference: without them the Python scan also reads `.py`, `.ts` and `.js` files, which the npm package reads only with `--code`. Exit `0` nothing found, `1` something was found or the path does not exist, `3` no file was read, or a file or folder could not be read (`--allow-partial` accepts the files it could not read; reading no file at all stays `3`). `--no-fail` always exits `0`. There is no `--package` in the Python version yet. |
-| `evidence` | `--verify`, `--export`, `--format jsonl\|csv\|timesketch\|timesketch-csv\|ocsf`, `--output file`, `--manifest`, `--include-preview`, `pack --out DIR` (with `--format jsonl\|ocsf`, `--since`, `--until`) | Counts, chain check and export, like the npm command. An export whose chain does not verify exits `1` (it says `TAMPERED`), the same as the npm package. `pack` writes a folder for an auditor (see the evidence pack section) and exits `1` when the chain does not verify. Exit `2` if `--output` is the evidence log itself, or a link or hard link to it. There is no `--ui`, no `--tail` and no `logs` or `export` alias. |
+| `evidence` | `--verify`, `--export`, `--format jsonl\|csv\|timesketch\|timesketch-csv\|ocsf`, `--output file`, `--manifest`, `--include-preview`, `pack --out DIR` (with `--format jsonl\|ocsf`, `--since`, `--until`), `pack --check DIR` | Counts, chain check and export, like the npm command. An export whose chain does not verify exits `1` (it says `TAMPERED`), the same as the npm package. `pack` writes a folder for an auditor (see the evidence pack section) and exits `1` when the chain does not verify. Exit `2` if `--output` is the evidence log itself, or a link or hard link to it. There is no `--ui`, no `--tail` and no `logs` or `export` alias. |
 | `status` | none | Shows the version, the rules version, the Python version and whether the optional cloud check is on. Exit `0`. |
 | `stats` | `--days N`, `--json` | Local counts for the last `N` days (1 to 90, default 30). There is no `stats share`. Exit `0`, or `2` if `--days` is out of range. |
 | `check` | none | Runs the Python guard on a built-in fake secret and on a harmless text, in a temporary folder, and prints `PASS` or `FAIL` for each. Exit `0` only if the secret is blocked or redacted and the harmless text passes, `1` otherwise. Nothing is sent and the fake secret is never printed in full. It covers the Python guard only: for agent hooks (Claude Code, Codex, Cursor and others) run `npx -y zn-gate check`. |

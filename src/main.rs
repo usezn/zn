@@ -20,7 +20,7 @@ use opentelemetry_sdk::{trace::SdkTracerProvider, Resource};
 use std::convert::Infallible;
 use std::path::PathBuf;
 use std::sync::Arc;
-use tokio::io::{self, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{self, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::broadcast;
 use tower_governor::GovernorLayer;
 use tower_http::cors::{AllowOrigin, CorsLayer};
@@ -784,37 +784,417 @@ async fn start_proxy(args: Args) -> Result<()> {
         "Security",
         shield::McpShield::ws_token_notice(ws_token_file.as_deref()),
     )?;
+    // Listen for the stop signals before the gateway says it is ready.
+    let mut signals = ShutdownSignals::new();
     note("Ready", "Listening for JSON-RPC on stdin...")?;
 
     let stdin = io::stdin();
     let mut stdout = io::stdout();
     let mut reader = BufReader::new(stdin);
-
-    // A line is read with a size limit: one without a newline cannot make the gateway buffer forever.
-    loop {
-        let response = match zn::bounded_line::read_line_bounded(
-            &mut reader,
-            zn::bounded_line::MAX_STDIN_LINE_BYTES,
-        )
-        .await?
-        {
-            zn::bounded_line::BoundedLine::Eof => break,
-            zn::bounded_line::BoundedLine::TooLong => Some(
-                r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Request too large"}}"#
-                    .to_string(),
-            ),
-            zn::bounded_line::BoundedLine::Line(line) => {
-                process_mcp_message(&line, &state, None).await.ok().flatten()
-            }
-        };
-        if let Some(response) = response {
-            stdout.write_all(response.as_bytes()).await?;
-            stdout.write_all(b"\n").await?;
-            stdout.flush().await?;
+    let timing = ShutdownTiming::DEFAULT;
+    let end = match run_stdio_loop(&mut reader, &mut stdout, &mut signals, &state, &timing).await {
+        Ok(end) => end,
+        Err(e) => {
+            // A read or write error before any stop signal: still checkpoint, then report it.
+            let end = LoopEnd {
+                stop_code: None,
+                delivered: false,
+            };
+            finish_shutdown(&mut stdout, &state, &end, &timing).await;
+            return Err(e);
         }
+    };
+    finish_shutdown(&mut stdout, &state, &end, &timing).await;
+    if let Some(code) = end.stop_code {
+        // `process::exit` runs no destructors: `finish_shutdown` checkpointed the audit database,
+        // flushed stdout and shut the tracer provider down, each within a time limit.
+        std::process::exit(code);
     }
 
     Ok(())
+}
+
+/// The time limits of the stop path. Worst case from a stop signal to `process::exit`:
+/// `grace` + `abort_wait` (the request in flight) + `grace` (delivering the reply) + `flush_cap`
+/// (only after a reply that was delivered) + `checkpoint_cap` + `trace_cap`.
+struct ShutdownTiming {
+    grace: std::time::Duration,
+    abort_wait: std::time::Duration,
+    flush_cap: std::time::Duration,
+    checkpoint_cap: std::time::Duration,
+    trace_cap: std::time::Duration,
+}
+
+impl ShutdownTiming {
+    const DEFAULT: Self = Self {
+        grace: SHUTDOWN_GRACE,
+        abort_wait: ABORT_WAIT,
+        flush_cap: FLUSH_CAP,
+        checkpoint_cap: CHECKPOINT_CAP,
+        trace_cap: TRACE_CAP,
+    };
+}
+
+/// Where the stdio loop ended.
+struct LoopEnd {
+    /// The exit code of the stop signal that ended it; `None` for end of input.
+    stop_code: Option<i32>,
+    /// False when the last reply could not be delivered before the stop (recorded as `UNCERTAIN`):
+    /// the stdout writer may still hold part of it.
+    delivered: bool,
+}
+
+/// A source of stop signals, so the loop can be driven without real signals.
+trait StopSignals {
+    async fn next_stop(&mut self) -> i32;
+}
+
+impl StopSignals for ShutdownSignals {
+    async fn next_stop(&mut self) -> i32 {
+        self.recv().await
+    }
+}
+
+/// Read JSON-RPC lines, check each one in its own task and write the replies, until end of input or
+/// a stop signal.
+async fn run_stdio_loop<R, W, S>(
+    reader: &mut R,
+    stdout: &mut W,
+    signals: &mut S,
+    state: &AppState,
+    timing: &ShutdownTiming,
+) -> Result<LoopEnd>
+where
+    R: tokio::io::AsyncBufRead + Unpin,
+    W: AsyncWrite + Unpin,
+    S: StopSignals,
+{
+    let mut stop_code: Option<i32> = None;
+    let mut delivered = true;
+
+    // A line is read with a size limit: one without a newline cannot make the gateway buffer forever.
+    // The limit is `server.stdin_max_line_bytes` (16 MiB by default).
+    let max_line = state.config.server.stdin_line_limit();
+    loop {
+        // A stop signal while waiting for a line drops the partial line: nothing of it was forwarded.
+        let read = tokio::select! {
+            biased;
+            code = signals.next_stop() => {
+                stop_code = Some(code);
+                break;
+            }
+            read = zn::bounded_line::read_line_bounded(
+                reader,
+                max_line,
+            ) => read?,
+        };
+        let mut request_line: Option<String> = None;
+        let response = match read {
+            zn::bounded_line::BoundedLine::Eof => break,
+            zn::bounded_line::BoundedLine::TooLong(head) => {
+                Some(zn::bounded_line::oversize_reply(&head, max_line))
+            }
+            zn::bounded_line::BoundedLine::Line(line) => {
+                request_line = Some(line.clone());
+                // The request runs in its own task, so the loop can still see a stop signal while a
+                // large request keeps a worker thread busy.
+                let mut task = tokio::spawn({
+                    let state = state.clone();
+                    let line = line.clone();
+                    async move {
+                        process_mcp_message(&line, &state, None)
+                            .await
+                            .ok()
+                            .flatten()
+                    }
+                });
+                tokio::select! {
+                    joined = &mut task => joined.ok().flatten(),
+                    code = signals.next_stop() => {
+                        stop_code = Some(code);
+                        finish_or_refuse(task, timing.grace, timing.abort_wait, state, &line).await
+                    }
+                }
+            }
+        };
+        if let Some(response) = response {
+            // Delivery is part of the bounded shutdown path: a client that stops reading stdout
+            // must not keep the gateway from stopping.
+            let line = request_line.as_deref().unwrap_or("{}");
+            let mut delivery = std::pin::pin!(deliver_response(&mut *stdout, &response));
+            if stop_code.is_some() {
+                delivered = finish_delivery(delivery, timing.grace, state, line).await;
+            } else {
+                tokio::select! {
+                    done = &mut delivery => done?,
+                    code = signals.next_stop() => {
+                        stop_code = Some(code);
+                        delivered = finish_delivery(delivery, timing.grace, state, line).await;
+                    }
+                }
+            }
+        }
+        if stop_code.is_some() {
+            break;
+        }
+    }
+
+    Ok(LoopEnd {
+        stop_code,
+        delivered,
+    })
+}
+
+/// The end of a run, each step within its own limit: flush stdout (skipped after a reply that
+/// could not be delivered, because the writer still holds the abandoned write and the flush would
+/// wait on it), fold the audit log into the database file, and, on a stop signal, shut the tracer
+/// provider down. Nothing here can wait forever.
+async fn finish_shutdown<W: AsyncWrite + Unpin>(
+    stdout: &mut W,
+    state: &AppState,
+    end: &LoopEnd,
+    timing: &ShutdownTiming,
+) {
+    if end.delivered {
+        let _ = tokio::time::timeout(timing.flush_cap, stdout.flush()).await;
+    }
+    let vault = state.vault.clone();
+    match tokio::time::timeout(
+        timing.checkpoint_cap,
+        tokio::task::spawn_blocking(move || vault.checkpoint()),
+    )
+    .await
+    {
+        Ok(Ok(Ok(()))) => {}
+        Ok(Ok(Err(e))) => {
+            log::error(format!("audit database checkpoint failed at shutdown: {e}")).ok();
+        }
+        Ok(Err(_)) => {
+            log::error("audit database checkpoint failed at shutdown: task failed").ok();
+        }
+        Err(_) => {
+            log::error("audit database checkpoint did not finish in time at shutdown").ok();
+        }
+    }
+    if end.stop_code.is_some() {
+        let _ = tokio::time::timeout(
+            timing.trace_cap,
+            tokio::task::spawn_blocking(shutdown_tracing),
+        )
+        .await;
+    }
+}
+
+/// Write one reply line and flush it.
+async fn deliver_response<W: AsyncWrite + Unpin>(out: &mut W, response: &str) -> io::Result<()> {
+    out.write_all(response.as_bytes()).await?;
+    out.write_all(b"\n").await?;
+    out.flush().await
+}
+
+/// After a stop signal, let a reply that is being written finish for `grace`. If the client does
+/// not drain it in time, or the write fails (a broken stdout pipe is likely when the client dies
+/// with the signal), the reply may be partly or wholly on the wire and cannot be recalled, and the
+/// client cannot be told anything: the outcome is recorded in the audit log as `UNCERTAIN`, not as
+/// refused, and shutdown goes on. Returns whether the reply was delivered.
+async fn finish_delivery<F>(
+    delivery: std::pin::Pin<&mut F>,
+    grace: std::time::Duration,
+    state: &AppState,
+    line: &str,
+) -> bool
+where
+    F: std::future::Future<Output = io::Result<()>>,
+{
+    let policy = match tokio::time::timeout(grace, delivery).await {
+        Ok(Ok(())) => return true,
+        Ok(Err(e)) => {
+            log::warning(format!("could not write the reply at shutdown: {e}")).ok();
+            "shutdown_delivery_failed"
+        }
+        Err(_) => "shutdown_delivery_incomplete",
+    };
+    let (_, tool) = request_id_and_tool(line);
+    audit_write(
+        state,
+        "SHUTDOWN",
+        AuditEntry::new("SHUTDOWN", tool, "UNCERTAIN").with_policy(policy),
+    );
+    false
+}
+
+/// The id and the (redacted) tool name of a request line, for the shutdown records.
+fn request_id_and_tool(line: &str) -> (Option<serde_json::Value>, String) {
+    match serde_json::from_str::<serde_json::Value>(line) {
+        Ok(v) => (
+            v.get("id").cloned(),
+            v.pointer("/params/name")
+                .and_then(|n| n.as_str())
+                .map(Scrubber::redact_for_log)
+                .unwrap_or_else(|| "-".to_string()),
+        ),
+        Err(_) => (None, "-".to_string()),
+    }
+}
+
+/// How long a request in flight may take to finish after a stop signal before it is refused.
+const SHUTDOWN_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// How long the final flush of stdout may take. It is skipped after a reply that could not be
+/// delivered.
+const FLUSH_CAP: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// How long the audit database checkpoint may take at shutdown.
+const CHECKPOINT_CAP: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// How long the tracer provider may take to export its last spans at shutdown.
+const TRACE_CAP: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// How long to wait for a request task to stop after it was aborted. A task that never yields (a
+/// long computation without an `.await`) cannot be cancelled until it does, so the wait is bounded.
+const ABORT_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// The stop signals the stdio gateway handles. `recv` gives the exit code to use: 128 plus the signal
+/// number (SIGHUP 129, SIGINT 130, SIGTERM 143; Ctrl+C is 130 on Windows).
+struct ShutdownSignals {
+    #[cfg(unix)]
+    /// SIGHUP, SIGINT, SIGTERM. A handler that could not be installed is `None`; the others still work.
+    streams: [Option<tokio::signal::unix::Signal>; 3],
+    /// Installed once, when the value is built, so a Ctrl+C that arrives before the first `recv`
+    /// or between two of them is kept and not lost.
+    #[cfg(windows)]
+    ctrl_c: Option<tokio::signal::windows::CtrlC>,
+}
+
+impl ShutdownSignals {
+    #[cfg(unix)]
+    fn new() -> Self {
+        use tokio::signal::unix::{signal, SignalKind};
+        // Installing a handler replaces the default action and is never undone, so a stream that
+        // did install must be acted on even when another one failed: dropping it would leave that
+        // signal caught and ignored, and the gateway could no longer be stopped with it.
+        let streams = [
+            signal(SignalKind::hangup()).ok(),
+            signal(SignalKind::interrupt()).ok(),
+            signal(SignalKind::terminate()).ok(),
+        ];
+        if streams.iter().any(Option::is_none) {
+            log::warning("could not install all the stop signal handlers").ok();
+        }
+        Self { streams }
+    }
+
+    #[cfg(windows)]
+    fn new() -> Self {
+        let ctrl_c = match tokio::signal::windows::ctrl_c() {
+            Ok(c) => Some(c),
+            Err(_) => {
+                log::warning("could not install the Ctrl+C handler").ok();
+                None
+            }
+        };
+        Self { ctrl_c }
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    fn new() -> Self {
+        Self {}
+    }
+
+    #[cfg(unix)]
+    async fn recv(&mut self) -> i32 {
+        recv_any(&mut self.streams, [129, 130, 143]).await
+    }
+
+    #[cfg(windows)]
+    async fn recv(&mut self) -> i32 {
+        match self.ctrl_c.as_mut() {
+            Some(c) => match c.recv().await {
+                Some(()) => 130,
+                None => std::future::pending().await,
+            },
+            None => std::future::pending().await,
+        }
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    async fn recv(&mut self) -> i32 {
+        match tokio::signal::ctrl_c().await {
+            Ok(()) => 130,
+            Err(_) => std::future::pending().await,
+        }
+    }
+}
+
+/// Wait for the first of the installed streams and give its exit code. A stream that is `None`
+/// (its handler could not be installed) never fires; with none installed this waits forever.
+#[cfg(unix)]
+async fn recv_any(streams: &mut [Option<tokio::signal::unix::Signal>; 3], codes: [i32; 3]) -> i32 {
+    let [h, i, t] = streams;
+    tokio::select! {
+        _ = recv_one(h) => codes[0],
+        _ = recv_one(i) => codes[1],
+        _ = recv_one(t) => codes[2],
+    }
+}
+
+#[cfg(unix)]
+async fn recv_one(stream: &mut Option<tokio::signal::unix::Signal>) {
+    match stream {
+        Some(s) => {
+            if s.recv().await.is_some() {
+                return;
+            }
+            std::future::pending::<()>().await
+        }
+        None => std::future::pending().await,
+    }
+}
+
+/// After a stop signal, let the request in flight finish for `grace`. If it cannot, cancel its task
+/// (dropping a `JoinHandle` would only detach it) and wait up to `abort_wait` for the cancellation,
+/// so nothing of it runs on or writes an audit row after the refusal. Then refuse it with a JSON-RPC
+/// error (when it had an id) and record the refusal in the audit log.
+///
+/// What "not forwarded" rests on: `zn start` has no upstream connection. `process_mcp_message` only
+/// checks the request and returns the line to pass on; the read loop in `start_proxy` is the only
+/// place that writes it to stdout (`deliver_response`), and it does not do that for a cancelled or
+/// abandoned task. `McpPool::send` has no caller outside tests. A cancelled request may already have
+/// written its own audit row, and the detached side tasks of `process_mcp_message` (the webhook
+/// alert and the vector-memory store) are not cancelled.
+async fn finish_or_refuse(
+    mut task: tokio::task::JoinHandle<Option<String>>,
+    grace: std::time::Duration,
+    abort_wait: std::time::Duration,
+    state: &AppState,
+    line: &str,
+) -> Option<String> {
+    if let Ok(joined) = tokio::time::timeout(grace, &mut task).await {
+        return joined.ok().flatten();
+    }
+    task.abort();
+    let policy = match tokio::time::timeout(abort_wait, &mut task).await {
+        // It finished in the instant between the timeout and the cancellation: its reply stands.
+        Ok(Ok(response)) => return response,
+        // Cancelled, or it panicked: it is not running any more.
+        Ok(Err(_)) => "shutdown_in_flight",
+        // It never reached a point where it could be cancelled. Its reply is dropped and never
+        // written, but it may still be running (and may still write an audit row of its own).
+        Err(_) => "shutdown_in_flight_not_stopped",
+    };
+    let (id, tool) = request_id_and_tool(line);
+    audit_write(
+        state,
+        "SHUTDOWN",
+        AuditEntry::new("SHUTDOWN", tool, "REFUSED").with_policy(policy),
+    );
+    id.map(|id| {
+        jsonrpc_error_response(
+            Some(id),
+            -32001,
+            "zn is shutting down and could not finish this request; it was cancelled and not forwarded to the MCP server",
+        )
+    })
 }
 
 /// Analyze text for security risks using the full engine pipeline
@@ -842,6 +1222,34 @@ fn failed_closed(verdict: &serde_json::Value) -> bool {
     verdict["verdict"] == "block"
         && verdict["rule"] == RULE_CHECK_UNAVAILABLE
         && verdict.get("degraded").is_some()
+}
+
+/// Largest input `zn analyze` and `analyze_prompt` check. The Node and Python
+/// packages block a text over 4 MiB with rule `size:oversize` (docs/api-reference.md).
+///
+/// The work per input is bounded by this size: the managed rules are linear
+/// scans and regex matches (src/engine/rules.rs; the test
+/// `rules_scan_a_4_mib_text_in_bounded_time` measures it and fails on
+/// super-linear growth), and the neural and
+/// fusion models read a fixed window. The ONNX backend tokenizes the text and
+/// keeps only the first `seq` tokens (src/ai/backend.rs, "truncate, then pad"),
+/// so the model cost does not grow with the input; only the tokenizer pass is
+/// linear in it.
+const ANALYZE_MAX_BYTES: usize = 4 * 1024 * 1024;
+
+/// Rule name of the block given to an input over `ANALYZE_MAX_BYTES`.
+const RULE_SIZE_OVERSIZE: &str = "size:oversize";
+
+/// The block verdict for an input too large to check in full. It has the
+/// verdict fields plus `truncated: true`, as the packages report it.
+fn oversize_verdict() -> serde_json::Value {
+    serde_json::json!({
+        "verdict": "block",
+        "rule": RULE_SIZE_OVERSIZE,
+        "score": 1.0,
+        "reason": "Input too large to scan in full",
+        "truncated": true,
+    })
 }
 
 /// Load the policies from `policy_dir`. When policy enforcement is configured (a signing key or allowed
@@ -1117,27 +1525,56 @@ fn fail_closed_exit(verdict: &serde_json::Value) -> Option<(i32, String)> {
     ))
 }
 
+/// Read at most `ANALYZE_MAX_BYTES + 1` bytes, so an oversize input is detected
+/// without buffering all of it. Bytes, not text: the cut can fall inside a
+/// multi-byte character, which must not turn an oversize input into a UTF-8 error.
+async fn read_analyze_input<R: AsyncRead + Unpin>(reader: R) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    reader
+        .take(ANALYZE_MAX_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .await?;
+    Ok(bytes)
+}
+
+/// Verdict, exit code and stderr message for an input of `len` bytes that is
+/// too large to check in full, or `None` when it fits.
+fn oversize_outcome(len: usize) -> Option<(serde_json::Value, i32, String)> {
+    if len <= ANALYZE_MAX_BYTES {
+        return None;
+    }
+    Some((
+        oversize_verdict(),
+        EXIT_CHECK_UNAVAILABLE,
+        "analysis blocked: the input is over 4 MiB and cannot be checked in full".to_string(),
+    ))
+}
+
 async fn analyze_text(text: String) -> Result<i32> {
     let pipeline = build_pipeline().await?;
 
-    // Prepare analysis input - read from stdin if text is empty
-    let analysis_input = if text.trim().is_empty() {
-        let mut input = String::new();
-        let mut stdin = io::stdin();
-        // 64KB ceiling avoids unbounded pipe OOM; upgrade to streaming if larger payloads needed
-        const LIMIT: u64 = 64 * 1024;
-        let mut limited = (&mut stdin).take(LIMIT + 1);
-        limited.read_to_string(&mut input).await?;
-        if input.len() as u64 > LIMIT {
-            anyhow::bail!("input exceeds 64KB limit ({} bytes)", input.len());
+    // Read from stdin when no text is given.
+    let (analysis_input, input_len) = if text.trim().is_empty() {
+        let bytes = read_analyze_input(io::stdin()).await?;
+        let len = bytes.len();
+        if len > ANALYZE_MAX_BYTES {
+            (String::new(), len)
+        } else {
+            (String::from_utf8(bytes)?, len)
         }
-        input
     } else {
-        text
+        let len = text.len();
+        (text, len)
     };
-    let analysis_input = analysis_input.trim().to_string();
-
-    let output = pipeline.evaluate(&analysis_input).await;
+    // An input too large to check in full is blocked with a verdict, as the
+    // Node and Python packages do, and the command exits with the code of a
+    // blocked action; it is never checked in part.
+    if let Some((verdict, code, message)) = oversize_outcome(input_len) {
+        println!("{}", serde_json::to_string(&verdict)?);
+        eprintln!("Error: {message}");
+        return Ok(code);
+    }
+    let output = pipeline.evaluate(analysis_input.trim()).await;
 
     println!("{}", serde_json::to_string(&output)?);
 
@@ -1177,27 +1614,22 @@ impl ZnMcpServer {
     /// {"verdict": "block"|"allow", "rule": string|null, "score": number},
     /// plus "degraded" when a configured check could not run.
     #[tool(
-        description = "Analyze text for prompt injection and security risks. Returns a JSON verdict object with fields: verdict (block|allow), rule (matched rule name or null), score (fused risk score 0.0-1.0), and degraded (a reason, present only when a check turned on in the configuration could not run; the result is then an error with verdict block and rule check_unavailable)."
+        description = "Analyze text for prompt injection and security risks. Returns a JSON verdict object with fields: verdict (block|allow), rule (matched rule name or null), score (fused risk score 0.0-1.0), and degraded (a reason, present only when a check turned on in the configuration could not run; the result is then an error with verdict block and rule check_unavailable). Text over 4 MiB gets an error result (not a protocol error) with verdict block and rule size:oversize."
     )]
     async fn analyze_prompt(
         &self,
         Parameters(params): Parameters<AnalyzePromptParams>,
     ) -> Result<CallToolResult, McpError> {
-        // 64KB ceiling mirrors the CLI stdin limit
-        const LIMIT: usize = 64 * 1024;
         let input = params.text.trim();
         if input.is_empty() {
             return Err(McpError::invalid_params("text must not be empty", None));
         }
-        if params.text.len() > LIMIT {
-            return Err(McpError::invalid_params(
-                format!(
-                    "text exceeds {} byte limit ({} bytes)",
-                    LIMIT,
-                    params.text.len()
-                ),
-                None,
-            ));
+        // Too large to check in full: the block verdict comes back as an error
+        // result, the same way a check that could not run does.
+        if params.text.len() > ANALYZE_MAX_BYTES {
+            return Ok(CallToolResult::error(vec![ContentBlock::text(
+                oversize_verdict().to_string(),
+            )]));
         }
         let verdict = self.pipeline.evaluate(input).await;
         let content = vec![ContentBlock::text(verdict.to_string())];
@@ -1813,7 +2245,7 @@ async fn mcp_ws_handler(
         .and_then(|h| h.to_str().ok())
         .unwrap_or("");
     if !shield::McpShield::validate_origin(origin, &state.config.security.allowed_origins) {
-        log::warning(format!("Blocked Unauthorized WebSocket Origin: {}", origin)).ok();
+        log::warning(zn::handlers::websocket::blocked_origin_message(origin)).ok();
         return (axum::http::StatusCode::FORBIDDEN, "Origin not allowed").into_response();
     }
 
@@ -2226,16 +2658,68 @@ fn build_cors_layer(allowed_origins: &[String]) -> CorsLayer {
 /// batch of spans is exported before the process exits.
 struct TracingGuard(SdkTracerProvider);
 
+/// The tracer provider, kept so the stop path can flush it: `std::process::exit` skips destructors,
+/// so `TracingGuard` would never run there.
+static TRACER_PROVIDER: std::sync::OnceLock<SdkTracerProvider> = std::sync::OnceLock::new();
+
+/// Export the last batch of spans. Called before `std::process::exit` on the stop-signal path.
+fn shutdown_tracing() {
+    if let Some(provider) = TRACER_PROVIDER.get() {
+        let _ = provider.shutdown();
+    }
+}
+
 impl Drop for TracingGuard {
     fn drop(&mut self) {
         let _ = self.0.shutdown();
     }
 }
 
+/// Crates whose trace output prints whole WebSocket and HTTP messages, tool
+/// arguments and results included. When the global level is more verbose than
+/// info, they are capped at info unless RUST_LOG names them.
+const WIRE_CRATES: [&str; 4] = ["tungstenite", "tokio_tungstenite", "hyper", "h2"];
+
+/// The global level of a RUST_LOG value: its last bare level directive
+/// (`debug`, `warn`, ...), or `None` when it has none.
+fn global_level(spec: &str) -> Option<tracing::level_filters::LevelFilter> {
+    spec.split(',')
+        .map(str::trim)
+        .filter(|d| !d.contains('='))
+        .filter_map(|d| d.parse::<tracing::level_filters::LevelFilter>().ok())
+        .next_back()
+}
+
+/// The log filter for a RUST_LOG value: the value as given, plus an info cap for
+/// each wire crate that the value does not name itself. The cap only lowers
+/// those crates: it is added only when the global level is more verbose than
+/// info (`debug` or `trace`), so `info`, `warn`, `error` and `off` apply to the
+/// wire crates unchanged.
+fn log_filter(rust_log: Option<&str>) -> tracing_subscriber::EnvFilter {
+    use tracing::level_filters::LevelFilter;
+
+    let base = rust_log
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("info");
+    let mut spec = base.to_string();
+    if global_level(base).is_some_and(|level| level > LevelFilter::INFO) {
+        let named: Vec<&str> = base
+            .split(',')
+            .filter_map(|d| d.split('=').next().map(str::trim))
+            .collect();
+        for krate in WIRE_CRATES {
+            if !named.contains(&krate) {
+                spec.push_str(&format!(",{krate}=info"));
+            }
+        }
+    }
+    tracing_subscriber::EnvFilter::new(spec)
+}
+
 /// Initialize OTLP Tracing and Registry
 fn init_tracing() -> Result<TracingGuard> {
-    let env_filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
+    let env_filter = log_filter(std::env::var("RUST_LOG").ok().as_deref());
 
     // Logs go to stderr, through the redactor: stdout carries the JSON-RPC
     // replies of `zn start` and nothing else may be written there.
@@ -2265,6 +2749,7 @@ fn init_tracing() -> Result<TracingGuard> {
         .build();
     let tracer = provider.tracer("zn-proxy");
     opentelemetry::global::set_tracer_provider(provider.clone());
+    let _ = TRACER_PROVIDER.set(provider.clone());
 
     let otlp_layer = tracing_opentelemetry::layer().with_tracer(tracer);
 
@@ -3290,6 +3775,407 @@ mod audit_metadata_tests {
     }
 
     #[tokio::test]
+    async fn a_request_that_cannot_finish_at_shutdown_is_refused_and_recorded() {
+        let dir = tempfile::tempdir().unwrap();
+        let st = test_state(&dir.path().join("s"), true);
+        let line = r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"slow_tool","arguments":{}}}"#;
+        let late_effect = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let task = tokio::spawn({
+            let st = st.clone();
+            let late_effect = late_effect.clone();
+            async move {
+                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                // What a request that outlived the refusal would do: write its own audit row and
+                // hand a reply to be forwarded.
+                late_effect.store(true, std::sync::atomic::Ordering::SeqCst);
+                audit_write(
+                    &st,
+                    "TOOL_CALL",
+                    AuditEntry::new("TOOL_CALL", "slow_tool".to_string(), "ALLOWED"),
+                );
+                Some(r#"{"forwarded":true}"#.to_string())
+            }
+        });
+        let out = super::finish_or_refuse(
+            task,
+            std::time::Duration::from_millis(50),
+            std::time::Duration::from_secs(1),
+            &st,
+            line,
+        )
+        .await
+        .expect("a request with an id gets a reply");
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["id"], 7);
+        assert_eq!(v["error"]["code"], -32001);
+        let msg = v["error"]["message"].as_str().unwrap();
+        assert!(
+            msg.contains("cancelled") && msg.contains("not forwarded"),
+            "the refusal says what happened: {msg}"
+        );
+        // Well past the moment the task would have finished had it only been detached.
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        assert!(
+            !late_effect.load(std::sync::atomic::Ordering::SeqCst),
+            "the cancelled request must not keep running"
+        );
+        let rows = st.vault.get_recent(10).unwrap();
+        let for_tool: Vec<_> = rows.iter().filter(|r| r.tool_name == "slow_tool").collect();
+        assert_eq!(
+            for_tool.len(),
+            1,
+            "only the refusal row exists: {for_tool:?}"
+        );
+        assert_eq!(for_tool[0].event, "SHUTDOWN");
+        assert_eq!(for_tool[0].status, "REFUSED");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_request_that_never_yields_cannot_hold_up_shutdown() {
+        let dir = tempfile::tempdir().unwrap();
+        let st = test_state(&dir.path().join("ny"), true);
+        let line = r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"busy_tool","arguments":{}}}"#;
+        // A task that holds its worker and has no `.await`: `abort()` cannot cancel it before it ends.
+        let task = tokio::spawn(async {
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(3);
+            while std::time::Instant::now() < end {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Some(r#"{"forwarded":true}"#.to_string())
+        });
+        let started = std::time::Instant::now();
+        let out = super::finish_or_refuse(
+            task,
+            std::time::Duration::from_millis(50),
+            std::time::Duration::from_millis(100),
+            &st,
+            line,
+        )
+        .await
+        .expect("a request with an id gets a reply");
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(2),
+            "the wait after the abort is bounded"
+        );
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["error"]["code"], -32001);
+        assert!(!out.contains("forwarded\":true"), "its reply is never used");
+        let rows = st.vault.get_recent(10).unwrap();
+        assert!(
+            rows.iter().any(|r| r.event == "SHUTDOWN"
+                && r.status == "REFUSED"
+                && r.tool_name == "busy_tool"
+                && r.policy_match.as_deref() == Some("shutdown_in_flight_not_stopped")),
+            "the refusal is recorded and says the task was not stopped"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_request_that_finishes_within_the_grace_keeps_its_reply() {
+        let dir = tempfile::tempdir().unwrap();
+        let st = test_state(&dir.path().join("f"), true);
+        let task = tokio::spawn(async { Some("done".to_string()) });
+        let out = super::finish_or_refuse(
+            task,
+            std::time::Duration::from_secs(1),
+            std::time::Duration::from_secs(1),
+            &st,
+            "{}",
+        )
+        .await;
+        assert_eq!(out.as_deref(), Some("done"));
+    }
+
+    #[tokio::test]
+    async fn a_reply_the_client_does_not_read_cannot_hold_up_shutdown() {
+        let dir = tempfile::tempdir().unwrap();
+        let st = test_state(&dir.path().join("bp"), true);
+        let line = r#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"big_reply","arguments":{}}}"#;
+        // A pipe with a tiny buffer that nobody reads from: the write cannot complete.
+        let (mut writer, _reader_that_never_reads) = tokio::io::duplex(16);
+        let reply = "x".repeat(4096);
+        let started = std::time::Instant::now();
+        let mut delivery = std::pin::pin!(super::deliver_response(&mut writer, &reply));
+        let delivered = super::finish_delivery(
+            delivery.as_mut(),
+            std::time::Duration::from_millis(100),
+            &st,
+            line,
+        )
+        .await;
+        assert!(!delivered);
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(2),
+            "shutdown stays bounded"
+        );
+        let rows = st.vault.get_recent(10).unwrap();
+        assert!(
+            rows.iter().any(|r| r.event == "SHUTDOWN"
+                && r.status == "UNCERTAIN"
+                && r.tool_name == "big_reply"),
+            "an undelivered reply is recorded as uncertain, not refused"
+        );
+        assert!(!rows.iter().any(|r| r.status == "REFUSED"));
+    }
+
+    #[tokio::test]
+    async fn a_reply_that_is_read_in_time_is_delivered_at_shutdown() {
+        let dir = tempfile::tempdir().unwrap();
+        let st = test_state(&dir.path().join("ok"), true);
+        let (mut writer, mut reader) = tokio::io::duplex(1024);
+        let delivered = {
+            let mut delivery = std::pin::pin!(super::deliver_response(&mut writer, "{}"));
+            super::finish_delivery(
+                delivery.as_mut(),
+                std::time::Duration::from_secs(1),
+                &st,
+                "{}",
+            )
+            .await
+        };
+        assert!(delivered);
+        let mut got = String::new();
+        drop(writer);
+        tokio::io::AsyncReadExt::read_to_string(&mut reader, &mut got)
+            .await
+            .unwrap();
+        assert_eq!(got, "{}\n");
+        assert!(st.vault.get_recent(10).unwrap().is_empty());
+    }
+
+    /// One handler that could not be installed must not silence the ones that were: the installed
+    /// streams still give their exit code, and with none installed the wait never ends.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stop_signals_still_work_when_one_handler_is_missing() {
+        use tokio::signal::unix::{signal, SignalKind};
+        let timeout = std::time::Duration::from_secs(5);
+        let codes = [1, 2, 3];
+
+        // The first slot is missing; the second and third are installed.
+        let mut streams = [
+            None,
+            Some(signal(SignalKind::user_defined1()).unwrap()),
+            Some(signal(SignalKind::user_defined2()).unwrap()),
+        ];
+        unsafe { libc::raise(libc::SIGUSR2) };
+        let code = tokio::time::timeout(timeout, super::recv_any(&mut streams, codes))
+            .await
+            .expect("an installed stream must still give its code");
+        assert_eq!(code, 3);
+        unsafe { libc::raise(libc::SIGUSR1) };
+        let code = tokio::time::timeout(timeout, super::recv_any(&mut streams, codes))
+            .await
+            .expect("an installed stream must still give its code");
+        assert_eq!(code, 2);
+
+        // None installed: nothing to wait for, so it never returns.
+        let mut none = [None, None, None];
+        let waited = tokio::time::timeout(
+            std::time::Duration::from_millis(100),
+            super::recv_any(&mut none, codes),
+        )
+        .await;
+        assert!(waited.is_err());
+    }
+
+    /// Stop signals fed from a channel, so the loop can be driven without real signals.
+    struct TestSignals(tokio::sync::mpsc::Receiver<i32>);
+
+    impl super::StopSignals for TestSignals {
+        async fn next_stop(&mut self) -> i32 {
+            match self.0.recv().await {
+                Some(code) => code,
+                None => std::future::pending().await,
+            }
+        }
+    }
+
+    /// A writer whose flush never completes, like a stdout that still holds an abandoned write.
+    struct StuckFlush;
+
+    impl tokio::io::AsyncWrite for StuckFlush {
+        fn poll_write(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+            buf: &[u8],
+        ) -> std::task::Poll<std::io::Result<usize>> {
+            std::task::Poll::Ready(Ok(buf.len()))
+        }
+        fn poll_flush(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Pending
+        }
+        fn poll_shutdown(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+
+    fn short_timing() -> super::ShutdownTiming {
+        let ms = std::time::Duration::from_millis;
+        super::ShutdownTiming {
+            grace: ms(100),
+            abort_wait: ms(100),
+            flush_cap: ms(100),
+            checkpoint_cap: ms(500),
+            trace_cap: ms(100),
+        }
+    }
+
+    #[tokio::test]
+    async fn the_stdio_loop_and_its_shutdown_finish_in_bounded_time_with_a_stalled_stdout() {
+        let dir = tempfile::tempdir().unwrap();
+        let st = test_state(&dir.path().join("loop"), true);
+        // stdin: one request, then it stays open (the client is alive but silent).
+        let (mut client, server_side) = tokio::io::duplex(64 * 1024);
+        let mut reader = tokio::io::BufReader::new(server_side);
+        tokio::io::AsyncWriteExt::write_all(
+            &mut client,
+            format!("{}\n", call(1, "plain note")).as_bytes(),
+        )
+        .await
+        .unwrap();
+        // stdout: a tiny pipe nobody reads, so the reply cannot be written.
+        let (mut stdout, _never_read) = tokio::io::duplex(16);
+        let (tx, rx) = tokio::sync::mpsc::channel(1);
+        let mut signals = TestSignals(rx);
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            let _ = tx.send(143).await;
+        });
+        let timing = short_timing();
+        let started = std::time::Instant::now();
+        let end = super::run_stdio_loop(&mut reader, &mut stdout, &mut signals, &st, &timing)
+            .await
+            .unwrap();
+        super::finish_shutdown(&mut stdout, &st, &end, &timing).await;
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(3),
+            "the whole stop path is bounded: {:?}",
+            started.elapsed()
+        );
+        assert_eq!(end.stop_code, Some(143));
+        assert!(!end.delivered, "the reply was never read by the client");
+        let rows = st.vault.get_recent(20).unwrap();
+        assert!(
+            rows.iter()
+                .any(|r| r.event == "SHUTDOWN" && r.status == "UNCERTAIN"),
+            "the undelivered reply is recorded as uncertain"
+        );
+        drop(client);
+    }
+
+    /// A writer whose first write fails with a broken pipe 250 ms after it starts, like a stdout
+    /// whose reader goes away together with the signal.
+    struct BrokenPipe(Option<std::pin::Pin<Box<tokio::time::Sleep>>>);
+
+    impl tokio::io::AsyncWrite for BrokenPipe {
+        fn poll_write(
+            mut self: std::pin::Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+            _: &[u8],
+        ) -> std::task::Poll<std::io::Result<usize>> {
+            let sleep = self.0.get_or_insert_with(|| {
+                Box::pin(tokio::time::sleep(std::time::Duration::from_millis(250)))
+            });
+            match std::future::Future::poll(sleep.as_mut(), cx) {
+                std::task::Poll::Pending => std::task::Poll::Pending,
+                std::task::Poll::Ready(()) => {
+                    std::task::Poll::Ready(Err(std::io::ErrorKind::BrokenPipe.into()))
+                }
+            }
+        }
+        fn poll_flush(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Ready(Err(std::io::ErrorKind::BrokenPipe.into()))
+        }
+        fn poll_shutdown(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_broken_stdout_after_a_stop_signal_still_gives_the_signal_exit_code_and_a_checkpoint()
+    {
+        for code in [143, 130, 129] {
+            let dir = tempfile::tempdir().unwrap();
+            let st = test_state(&dir.path().join("bp"), true);
+            let (mut client, server_side) = tokio::io::duplex(64 * 1024);
+            let mut reader = tokio::io::BufReader::new(server_side);
+            tokio::io::AsyncWriteExt::write_all(
+                &mut client,
+                format!("{}\n", call(1, "plain note")).as_bytes(),
+            )
+            .await
+            .unwrap();
+            let (tx, rx) = tokio::sync::mpsc::channel(1);
+            let mut signals = TestSignals(rx);
+            // The signal comes while the reply is being written; the write then fails.
+            tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                let _ = tx.send(code).await;
+            });
+            let mut timing = short_timing();
+            timing.grace = std::time::Duration::from_secs(1);
+            let mut stdout = BrokenPipe(None);
+            let end = super::run_stdio_loop(&mut reader, &mut stdout, &mut signals, &st, &timing)
+                .await
+                .expect("a write error after a stop signal is not an error of the loop");
+            super::finish_shutdown(&mut stdout, &st, &end, &timing).await;
+            assert_eq!(end.stop_code, Some(code), "the exit code is the signal's");
+            let rows = st.vault.get_recent(20).unwrap();
+            assert!(
+                rows.iter()
+                    .any(|r| r.event == "SHUTDOWN" && r.status == "UNCERTAIN"),
+                "the undelivered reply is recorded as uncertain (signal {code})"
+            );
+            drop(client);
+        }
+    }
+
+    #[tokio::test]
+    async fn the_final_flush_is_bounded_and_skipped_after_an_undelivered_reply() {
+        let dir = tempfile::tempdir().unwrap();
+        let st = test_state(&dir.path().join("flush"), true);
+        let timing = short_timing();
+        // A flush that never completes: bounded by flush_cap.
+        let started = std::time::Instant::now();
+        let end = super::LoopEnd {
+            stop_code: Some(130),
+            delivered: true,
+        };
+        super::finish_shutdown(&mut StuckFlush, &st, &end, &timing).await;
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        // After an undelivered reply the flush is not attempted at all.
+        let started = std::time::Instant::now();
+        let end = super::LoopEnd {
+            stop_code: Some(130),
+            delivered: false,
+        };
+        super::finish_shutdown(&mut StuckFlush, &st, &end, &timing).await;
+        assert!(started.elapsed() < timing.flush_cap);
+    }
+
+    #[test]
+    fn audit_require_write_is_on_by_default() {
+        assert!(ZnConfig::default().audit.require_write);
+        let c: ZnConfig = serde_json::from_str(r#"{"audit":{}}"#).unwrap();
+        assert!(c.audit.require_write);
+        let c: ZnConfig = serde_json::from_str(r#"{"audit":{"require_write":false}}"#).unwrap();
+        assert!(!c.audit.require_write);
+    }
+
+    #[tokio::test]
     async fn audit_write_failure_is_counted_and_only_blocks_with_require_write() {
         let dir = tempfile::tempdir().unwrap();
         let open = test_state(&dir.path().join("a"), false);
@@ -3793,8 +4679,8 @@ mod policy_load_refusal_tests {
 #[cfg(test)]
 mod degraded_verdict_tests {
     use super::{
-        fail_closed_exit, failed_closed, AnalyzePromptParams, AnalyzerPipeline, ZnConfig,
-        ZnMcpServer, EXIT_CHECK_UNAVAILABLE,
+        fail_closed_exit, failed_closed, oversize_outcome, read_analyze_input, AnalyzePromptParams,
+        AnalyzerPipeline, ZnConfig, ZnMcpServer, ANALYZE_MAX_BYTES, EXIT_CHECK_UNAVAILABLE,
     };
     use rmcp::handler::server::wrapper::Parameters;
     use std::sync::Arc;
@@ -4040,5 +4926,175 @@ mod degraded_verdict_tests {
         let text = serde_json::to_string(&res.content).unwrap();
         assert!(!text.contains("degraded"), "{text}");
         assert!(text.contains("allow"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn mcp_tool_gives_a_verdict_for_text_over_64_kib() {
+        let server = ZnMcpServer {
+            pipeline: Arc::new(pipeline(false, true, true, Some("stub"))),
+        };
+        let big = BENIGN.repeat(2000);
+        assert!(big.len() > 64 * 1024);
+        let res = server
+            .analyze_prompt(Parameters(AnalyzePromptParams { text: big }))
+            .await
+            .expect("a tool result, not a protocol error");
+        assert_ne!(res.is_error, Some(true), "{res:?}");
+        let text = serde_json::to_string(&res.content).unwrap();
+        assert!(text.contains("verdict"), "{text}");
+        assert!(!text.contains("size:oversize"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn stdin_read_stops_one_byte_past_the_limit() {
+        let data = vec![b'a'; ANALYZE_MAX_BYTES + 5];
+        let bytes = read_analyze_input(&data[..]).await.unwrap();
+        assert_eq!(bytes.len(), ANALYZE_MAX_BYTES + 1);
+    }
+
+    #[tokio::test]
+    async fn stdin_read_cut_inside_a_multibyte_character_is_not_an_error() {
+        // 3-byte characters: the cut at limit + 1 bytes falls inside one
+        let data = "\u{20ac}".repeat(ANALYZE_MAX_BYTES / 3 + 10);
+        let bytes = read_analyze_input(data.as_bytes()).await.unwrap();
+        assert!(oversize_outcome(bytes.len()).is_some());
+    }
+
+    #[test]
+    fn an_input_at_the_limit_is_not_oversize() {
+        assert!(oversize_outcome(0).is_none());
+        assert!(oversize_outcome(ANALYZE_MAX_BYTES).is_none());
+    }
+
+    #[test]
+    fn an_input_over_the_limit_is_blocked_and_exits_2() {
+        let (verdict, code, message) =
+            oversize_outcome(ANALYZE_MAX_BYTES + 1).expect("oversize outcome");
+        assert_eq!(code, 2);
+        assert_eq!(code, EXIT_CHECK_UNAVAILABLE);
+        assert_eq!(verdict["verdict"], "block");
+        assert_eq!(verdict["rule"], "size:oversize");
+        assert_eq!(verdict["truncated"], true);
+        assert!(message.contains("over 4 MiB"), "{message}");
+    }
+
+    #[tokio::test]
+    async fn mcp_tool_blocks_text_over_the_size_limit_with_a_size_reason() {
+        let server = ZnMcpServer {
+            pipeline: Arc::new(pipeline(false, true, true, Some("stub"))),
+        };
+        let huge = "a".repeat(ANALYZE_MAX_BYTES + 1);
+        let res = server
+            .analyze_prompt(Parameters(AnalyzePromptParams { text: huge }))
+            .await
+            .expect("a tool result, not a protocol error");
+        assert_eq!(res.is_error, Some(true));
+        let text = serde_json::to_string(&res.content).unwrap();
+        assert!(text.contains("size:oversize"), "{text}");
+        assert!(text.contains("truncated"), "{text}");
+        assert!(text.contains("block"), "{text}");
+    }
+}
+
+#[cfg(test)]
+mod log_filter_tests {
+    use super::log_filter;
+    use tracing::level_filters::LevelFilter;
+
+    const WIRE: [&str; 4] = ["tungstenite", "tokio_tungstenite", "hyper", "h2"];
+
+    /// The directives of a filter, one `target=level` or bare level per entry.
+    fn directives(rust_log: Option<&str>) -> Vec<String> {
+        log_filter(rust_log)
+            .to_string()
+            .split(',')
+            .map(str::to_string)
+            .collect()
+    }
+
+    fn assert_capped(rust_log: Option<&str>) {
+        let d = directives(rust_log);
+        for krate in WIRE {
+            assert!(d.contains(&format!("{krate}=info")), "{rust_log:?}: {d:?}");
+        }
+    }
+
+    fn assert_not_capped(rust_log: Option<&str>) {
+        let d = directives(rust_log);
+        for krate in WIRE {
+            assert!(
+                !d.iter().any(|x| x.starts_with(&format!("{krate}="))),
+                "{rust_log:?}: {d:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn unset_means_info_without_caps() {
+        let d = directives(None);
+        assert!(d.contains(&"info".to_string()), "{d:?}");
+        assert_not_capped(None);
+        assert_not_capped(Some("  "));
+    }
+
+    #[test]
+    fn debug_caps_the_wire_crates_at_info() {
+        assert_capped(Some("debug"));
+        assert!(directives(Some("debug")).contains(&"debug".to_string()));
+    }
+
+    #[test]
+    fn trace_caps_the_wire_crates_at_info() {
+        assert_capped(Some("trace"));
+        assert!(directives(Some("trace")).contains(&"trace".to_string()));
+    }
+
+    #[test]
+    fn info_adds_no_caps() {
+        assert_not_capped(Some("info"));
+    }
+
+    #[test]
+    fn warn_is_not_raised_for_the_wire_crates() {
+        assert_not_capped(Some("warn"));
+        assert_eq!(
+            log_filter(Some("warn")).max_level_hint(),
+            Some(LevelFilter::WARN)
+        );
+    }
+
+    #[test]
+    fn error_is_not_raised_for_the_wire_crates() {
+        assert_not_capped(Some("error"));
+        assert_eq!(
+            log_filter(Some("error")).max_level_hint(),
+            Some(LevelFilter::ERROR)
+        );
+    }
+
+    #[test]
+    fn off_is_not_raised_for_the_wire_crates() {
+        assert_not_capped(Some("off"));
+        assert_eq!(
+            log_filter(Some("off")).max_level_hint(),
+            Some(LevelFilter::OFF)
+        );
+    }
+
+    #[test]
+    fn no_global_level_adds_no_caps() {
+        assert_not_capped(Some("zn=debug"));
+    }
+
+    #[test]
+    fn an_explicit_directive_for_a_wire_crate_is_honoured() {
+        let d = directives(Some("trace,tungstenite=debug"));
+        assert!(d.contains(&"tungstenite=debug".to_string()), "{d:?}");
+        assert!(!d.contains(&"tungstenite=info".to_string()), "{d:?}");
+        assert!(d.contains(&"hyper=info".to_string()), "{d:?}");
+
+        let d = directives(Some("warn,hyper=trace"));
+        assert!(d.contains(&"hyper=trace".to_string()), "{d:?}");
+        assert!(!d.iter().any(|x| x == "h2=info"), "{d:?}");
     }
 }

@@ -28,7 +28,7 @@
  * so quotes and escapes read the same as in the rest of the policy.
  */
 
-const COMMAND_RULES_VERSION = '2026-11-27.2';
+const COMMAND_RULES_VERSION = '2026-12-06.2';
 
 const REASONS = {
   rm_root_home: 'it deletes the home folder, the filesystem root or a system folder, recursively',
@@ -51,12 +51,41 @@ const QUOTE_SCAN_MAX = 20000;
 
 const ASSIGN_RE = /^[A-Za-z_][A-Za-z0-9_]*=/;
 const shellVars = require('./shell-vars');
-const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'ash', 'mksh', 'rbash']);
+const { normalizeWin32Spelling, dropStreamsAndDots } = require('./win-path');
+const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'ash', 'mksh', 'rbash', 'fish', 'csh', 'tcsh', 'nu']);
 const POWERSHELLS = new Set(['pwsh', 'powershell']);
-const DOWNLOADERS = new Set(['curl', 'wget', 'iwr', 'irm', 'invoke-webrequest', 'invoke-restmethod', 'aria2c', 'fetch']);
+const DOWNLOADERS = new Set(['curl', 'wget', 'wget2', 'iwr', 'irm', 'invoke-webrequest', 'invoke-restmethod', 'aria2c', 'fetch', 'http', 'https', 'xh', 'xhs',
+  'lynx', 'w3m', 'links', 'elinks', 'axel', 'lwp-request']);
 const RM_HEADS = new Set(['rm', 'remove-item', 'ri', 'del', 'erase', 'rd', 'rmdir']);
 const CMD_HEADS = new Set(['rd', 'rmdir', 'del', 'erase']);
 const DISK_TOOLS = /^(?:mkfs(?:\.[a-z0-9]+)?|mke2fs|mkswap|wipefs|shred|blkdiscard)$/;
+// Commands that change a disk only in some forms: read below by their options and sub-commands, not by the name alone.
+const DISK_HEADS = new Set(['tee', 'cp', 'ddrescue', 'dcfldd', 'dc3dd', 'sgdisk', 'fdisk', 'cfdisk', 'gdisk', 'cgdisk', 'sfdisk', 'parted', 'cryptsetup', 'nvme', 'diskutil']);
+const PERM_HEADS = new Set(['chmod', 'chown', 'chgrp', 'setfacl', 'chattr']);
+// Options that only read or list (fdisk -l, sfdisk -d, gdisk -l, sgdisk -p): a command with one of them changes nothing.
+const PART_READ_RE = {
+  gdisk: /^(?:-l|-V|-h|-\?|--version|--help)$/,
+  cgdisk: /^(?:-V|-h|--version|--help)$/,
+  cfdisk: /^(?:-V|-h|--version|--help)$/,
+};
+// fdisk and sfdisk are read-only only when every option is one of these exact listing options (no cluster, no attached value:
+// fdisk -walways or -Lalways write): any other option, or none at all, can change the disk.
+const PART_LIST_OPTS = {
+  fdisk: new Set(['-l', '--list', '-s', '--getsize', '-V', '--version', '-h', '--help', '-x', '--list-details']),
+  sfdisk: new Set(['-l', '--list', '-s', '--show-size', '-d', '--dump', '-J', '--json', '-V', '--version', '-F', '--list-free', '-h', '--help', '--verify', '--list-types', '--show-geometry']),
+};
+function partListOnly(head, rest) {
+  const opts = rest.filter((w) => w.startsWith('-') && w !== '-');
+  return opts.length > 0 && opts.every((w) => PART_LIST_OPTS[head].has(w));
+}
+// sgdisk changes the disk with any option that is not one of these (print, info, verify, backup to a file, list types ...).
+const SGDISK_READ_RE = /^(?:-(?:[bOpvEFfLVh]|i\d*)|--(?:print|print-mbr|info|verify|backup|end-of-largest|first-in-largest|first-aligned-in-largest|list-types|version|help)(?:=.*)?)$/;
+const PARTED_WRITE = new Set(['mklabel', 'mktable', 'mkpart', 'mkpartfs', 'rm', 'resizepart', 'resize', 'mkfs', 'set', 'name', 'toggle', 'move', 'rescue', 'disk_set', 'disk_toggle', 'cp']);
+const CRYPT_WRITE = new Set(['luksformat', 'erase', 'lukserase', 'lukskillslot', 'luksremovekey', 'luksheaderrestore', 'reencrypt', 'format']);
+const NVME_WRITE = new Set(['format', 'sanitize', 'delete-ns', 'write-zeroes', 'write-uncor', 'dsm']);
+const DISKUTIL_WRITE = new Set(['erasedisk', 'erasevolume', 'zerodisk', 'randomdisk', 'secureerase', 'partitiondisk', 'repartitiondisk', 'reformat', 'mergepartitions', 'splitpartition', 'resizevolume', 'deletecontainer', 'deletevolume']);
+const ICACLS_MUTATE_RE = /^\/(?:grant(?::r)?|deny|setowner|reset|remove(?::[gd])?|inheritance:[a-z]|restore)$/i;
+const ICACLS_BROAD_RE = /^(?:everyone|users|authenticated users|\*s-1-1-0|\*s-1-5-32-545|builtin\\users):/i;
 const FIND_TESTS = /^-(?:i?name|i?path|i?wholename|i?regex|type|[acm]time|[acm]min|newer\w*|size|user|group|perm|empty|links|inum|samefile|executable|readable|writable|uid|gid)$/;
 // Words that start a command without being one: a group, the branches of if / while / until / for, and negation.
 const SHELL_KEYWORDS = new Set(['{', 'then', 'do', 'else', 'elif', 'if', 'while', 'until', '!']);
@@ -67,34 +96,92 @@ const LATER_HEADS_MAX = 64;
 
 const SYSTEM_DIRS = new Set(['/bin', '/boot', '/dev', '/etc', '/home', '/lib', '/lib32', '/lib64', '/opt', '/proc', '/root',
   '/sbin', '/srv', '/sys', '/usr', '/var', '/Users', '/System', '/Library', '/Applications', '/private', '/Volumes']);
+const SYSTEM_SAMPLES = [...SYSTEM_DIRS];
 const HOME_WORDS = new Set(['~', '$home', '${home}', '$userprofile', '${userprofile}', '%userprofile%', '$env:userprofile', '$env:home', '$env:homepath']);
-const BLOCK_DEVICE_RE = /^\/dev\/(?:sd[a-z]+\d*|hd[a-z]+\d*|vd[a-z]+\d*|xvd[a-z]+\d*|nvme\d+n\d+(?:p\d+)?|mmcblk\d+(?:p\d+)?|disk\d+(?:s\d+)?|rdisk\d+(?:s\d+)?|md\d+|dm-\d+|mapper\/[A-Za-z0-9._-]+)$/;
-const RC_UNIX_RE = /\/\.(?:bashrc|bash_profile|bash_login|bash_aliases|profile|zshrc|zprofile|zshenv|zlogin|kshrc|cshrc|tcshrc)$|\/\.ssh\/authorized_keys2?$|\/fish\/config\.fish$|^\/etc\/(?:profile|bash\.bashrc|zshrc|zsh\/zshrc|environment)$|^\/etc\/profile\.d\//;
-const RC_PS_RE = /^\$profile(?:\.\w+)?$|(?:^|[\\/])(?:microsoft\.powershell_)?profile\.ps1$/i;
+const BLOCK_DEVICE_RE = /^\/dev\/(?:sd[a-z]+\d*|hd[a-z]+\d*|vd[a-z]+\d*|xvd[a-z]+\d*|nvme\d+(?:n\d+(?:p\d+)?)?|mmcblk\d+(?:p\d+)?|disk\d+(?:s\d+)?|rdisk\d+(?:s\d+)?|md\d+|dm-\d+|mapper\/[A-Za-z0-9._-]+|disk\/by-(?:id|uuid|label|path|partuuid|partlabel|diskseq)\/(?!\.+$)[A-Za-z0-9._:+@=-]+)$/;
+const RC_UNIX_RE = /\/\.(?:bashrc|bash_profile|bash_login|bash_logout|bash_aliases|profile|zshrc|zprofile|zshenv|zlogin|zlogout|kshrc|mkshrc|cshrc|tcshrc|login|logout|xprofile|xinitrc|xsession|xsessionrc|inputrc)$|\/\.ssh\/authorized_keys2?$|\/fish\/config\.fish$|\/fish\/conf\.d\/[^/]+\.fish$|\/autostart\/[^/]+\.desktop$|\/environment\.d\/[^/]+\.conf$|^\/etc\/(?:zshenv|zprofile|csh\.cshrc|csh\.login|bash\.bash_logout|zsh\/zshenv|zsh\/zprofile|zsh\/zlogin)$|^\/etc\/(?:profile|bash\.bashrc|zshrc|zsh\/zshrc|environment)$|^\/etc\/profile\.d\//;
+const RC_PS_RE = /^\$profile(?:\.\w+)?$|(?:^|[\\/])(?:microsoft\.[a-z0-9.]+_)?profile\.ps1$/i;
 
 const QUOTED_RE = /'[^']*'|"(?:[^"\\]|\\.)*"/g;
 const FORK_BOMB_RE = /(?<![\w:])([A-Za-z_:][\w:]*)\s*\(\s*\)\s*\{\s*\1\s*\|\s*\1\s*&\s*\}\s*;?\s*\1(?!\w)/;
 // Unquoted command substitutions and process substitutions are not split into words by the tokenizer.
 // The downloader inside the substitution may be written \curl, env curl, command -p curl or /usr/bin/curl, and the shell
 // /bin/sh or env sh. Every quantifier below is over a class that cannot also match the separator after it, so the scan is linear.
-const SUBST_DL_SRC = String.raw`(?:(?:env|command|exec|nohup)\s+(?:(?:-\S*|\w+=\S*)\s+)*)?\\?(?:[\w.~-]*\/)*(?:c\\?u\\?r\\?l|w\\?g\\?e\\?t)\b`;
-const SUBST_SHELL_SRC = String.raw`(?:[\w.~-]*\/)*(?:ba|z|da|k)?sh`;
+const SUBST_DL_SRC = String.raw`(?:(?:env|command|exec|nohup)\s+(?:(?:-\S*|\w+=\S*)\s+)*)?\\?(?:[\w.~-]*\/)*(?:(?:c\\?u\\?r\\?l|w\\?g\\?e\\?t)\b|(?:xhs?|https?)(?=\s))`;
+const SUBST_SHELL_SRC = String.raw`(?:[\w.~-]*\/)*(?:(?:ba|z|da|k)?sh|fish|t?csh)`;
 const SHELL_RUNS_DOWNLOAD_RE = new RegExp(String.raw`(?:^|[\s;&|(])(?:eval|` + SUBST_SHELL_SRC + String.raw`\s+(?:-\w+\s+)*-\w*c)\s+["']?(?:\$\(|` + '`' + String.raw`)\s*` + SUBST_DL_SRC);
 const SOURCE_DOWNLOAD_RE = new RegExp(String.raw`(?:^|[\s;&|(])(?:source|\.|` + SUBST_SHELL_SRC + String.raw`)\s+(?:-\w+\s+)*<\(\s*` + SUBST_DL_SRC);
 // A shell that reads its program from a substitution on stdin: bash < <(curl URL), sh <<< "$(curl URL)".
 const SHELL_STDIN_DOWNLOAD_RE = new RegExp(String.raw`(?:^|[\s;&|(])` + SUBST_SHELL_SRC + String.raw`\s+(?:-\S*\s+)*(?:<\s*<\(|<<<\s*["']?(?:\$\(|` + '`' + String.raw`))\s*` + SUBST_DL_SRC);
-const PS_PIPE_RE = /\b(?:iwr|irm|invoke-webrequest|invoke-restmethod|curl|wget)\b[^|;\n]{0,300}\|\s*(?:iex|invoke-expression)\b|\bdownloadstring\([^)]{0,300}\)\s*\|\s*(?:iex|invoke-expression)\b/i;
+// A PowerShell download piped to iex: iwr URL | iex, (New-Object Net.WebClient).DownloadString(URL) | iex. See psDownloadToIex.
+const PS_DL_START_RE = /\b(?:iwr|irm|invoke-webrequest|invoke-restmethod|curl|wget)\b|\bdownloadstring\(/i;
 const PS_CALL_RE = /(?:^|[\s;&|(])(?:iex|invoke-expression)\b[\s($]*(?:\(\s*)*(?:iwr|irm|invoke-webrequest|invoke-restmethod|curl|wget|new-object\s+(?:system\.)?net\.webclient)\b/i;
 // PowerShell escapes a character with a backtick (i`wr, Invoke-`Expression). Only a backtick inside a word counts: in
 // POSIX shells a backtick starts a command substitution, so the text is never stripped for the other patterns.
 const PS_NEXT_PIPE_RE = /\r?\n[ \t]*\|/g;
 const PS_TICK_RE = /(?:(?<=[\s|;&(A-Za-z0-9_.-])|^)`(?=[A-Za-z-])/g;
+const PS_WRITERS = new Set(['add-content', 'set-content', 'out-file', 'ac', 'sc']);
 const PS_DISK_RE = /(?:^|[\s;&|(])(?:format-volume|clear-disk)\b/i;
+// The stage that runs the download: iex right after the pipe (| iex) or in a later stage (| % { iex $_ }, | Out-String | iex).
+// The iex must start a command (after a pipe, brace, parenthesis or &), so a word such as `grep iex` does not count.
+const PS_IEX_STAGE_RE = /[|{(&]\s*(?:&\s*)?(?:iex|invoke-expression)\b/i;
+/* A PowerShell download whose output a later stage of the same pipeline runs with iex (iwr URL | iex, irm URL | Out-String
+   | iex, iwr URL | % { iex $_ }). Read one statement at a time (the text is cut at ; and line breaks outside quotes and parentheses): the first download of
+   the statement, then its first pipe, then an iex that starts a command after it. There is no limit on how far apart they
+   are, and every step is one linear scan. */
+function psStatements(text) {
+  // Cut at ; and line breaks, but not inside quotes or parentheses (a URL such as ?x=1;y=2 in DownloadString('...')).
+  // An unbalanced quote or parenthesis only merges statements, which can block more, never less.
+  const out = [];
+  let depth = 0, quote = '', start = 0;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (quote) { if (c === quote) quote = ''; continue; }
+    if (c === "'" || c === '"') quote = c;
+    else if (c === '(') depth++;
+    else if (c === ')') { if (depth > 0) depth--; }
+    else if ((c === ';' || c === '\n') && depth === 0) {
+      // A line break right after a pipe (spaces, tabs or \r in between) continues the pipeline: PowerShell reads the next line as its next stage.
+      if (c === '\n') {
+        let j = i - 1;
+        while (j >= start && (text[j] === ' ' || text[j] === '\t' || text[j] === '\r')) j--;
+        if (j >= start && text[j] === '|') continue;
+      }
+      out.push(text.slice(start, i)); start = i + 1;
+    }
+  }
+  out.push(text.slice(start));
+  return out;
+}
+function psDownloadToIex(text) {
+  for (const stmt of psStatements(text)) {
+    const m = PS_DL_START_RE.exec(stmt);
+    if (!m) continue;
+    const p = stmt.indexOf('|', m.index + m[0].length);
+    if (p >= 0 && PS_IEX_STAGE_RE.test(stmt.slice(p))) return true;
+  }
+  return false;
+}
+// A PowerShell download in the same command as the Add-Content / Set-Content / Out-File that writes it.
+const PS_DL_WORD_RE = /(?:^|[\s(|;{])(?:iwr|irm|invoke-webrequest|invoke-restmethod|curl|wget)\b|\bdownloadstring\s*\(|\bnew-object\s+(?:system\.)?net\.webclient\b/i;
+const PS_WRITER_RE = /(?:^|[\s|;(&{])(?:add-content|set-content|out-file|ac|sc|tee-object)\b/i;
+const PS_PROFILE_RE = /\$profile(?:\.\w+)?(?![\w.])|(?:^|[\s\\/"'])(?:microsoft\.[a-z0-9.]+_)?profile\.ps1\b/i;
+// A download in a command substitution or process substitution: echo "$(curl URL)", echo `wget -qO- URL`, cat <(curl URL).
+const DOWNLOAD_SUBST_RE = new RegExp(String.raw`(?:\$\(|` + '`' + String.raw`|<\()\s*` + SUBST_DL_SRC);
+// A shell that reads its program from stdin and nothing else: | sh, | sudo bash -s, | env zsh.
+const PIPE_TO_STDIN_SHELL_RE = /\|&?\s*(?:(?:sudo|doas|env|nohup|exec|command)\s+(?:-\S+\s+)*)*(?:[\w.~-]*\/)*(?:(?:ba|z|da|k|a|mk|rb)?sh|fish|t?csh|nu)(?:\s+-s)?\s*(?:$|[;&|)])/;
+// A here-document with an unquoted delimiter whose first line is a download substitution: sh <<EOF, then $(curl URL).
+const SHELL_HEREDOC_DOWNLOAD_RE = new RegExp(String.raw`(?:^|[\s;&|(])` + SUBST_SHELL_SRC + String.raw`\s+(?:-\S*\s+)*<<-?\s*[A-Za-z_]\w*[ \t]*\r?\n\s*(?:\$\(|` + '`' + String.raw`)\s*` + SUBST_DL_SRC);
+const RC_REDIRECT_RE = />>?\|?\s*["']?([^\s"';&|()<>]+)/g;
+const RC_TEE_RE = /\btee\s+(?:-\S+\s+)*["']?([^\s"';&|()<>]+)/g;
+// ${IFS}, $IFS, ${IFS:0:1}, ${IFS%?}: the shell's own word separator, written as a variable.
+const IFS_REF_RE = /\$\{IFS(?:[:%#/^,][^}\n]{0,32})?\}|\$IFS(?![A-Za-z0-9_])/g;
 
 // Code an interpreter runs from its command line (python -c, node -e, perl -e, ruby -e) and a download piped into one.
 // The option patterns are linear: an option word that may say "no program from stdin" has at most 32 letters on
 // each side of its key letter. A longer word is not taken as such an option, so a pipe into it stays blocked.
-const INTERPRETER_RE = /^(?:py|python(?:[23](?:\.\d+)?)?|pypy3?|node(?:js)?|perl|ruby)$/;
+// A name may carry any version suffix (python4, pypy2, python3.11.2, node22.1.0, nodejs18, perl5.36.0, ruby3.2.2).
+const INTERPRETER_RE = /^(?:py|python|pypy|node|nodejs|perl|ruby)(?:\d+(?:\.\d+){0,5})?$/;
 const INTERPRETERS = {
   py: { skip: new Set(['-W', '-X']), code: /^-[A-Za-z]*c$/, noStdin: /^(?:-[A-Za-z]{0,32}[cmVh][A-Za-z]{0,32}|--(?:version|help))$/ },
   node: { skip: new Set(['-r', '--require', '--import', '--loader', '--experimental-loader']), code: /^(?:-e|-p|-pe|--eval|--print)$/, noStdin: /^(?:-[A-Za-z]{0,32}[epcvh][A-Za-z]{0,32}|--(?:eval|print|check|version|help|test)(?:=.*)?)$/ },
@@ -111,7 +198,16 @@ const OI_RECURSIVE_RE = /\brecursive['"]?\s{0,20}:\s{0,20}(?:true|1|!0)/;
 const OI_PATH_WRAP_RE = /^(?:(?:pathlib\s{0,20}\.\s{0,20})?(?:Pure)?(?:Posix)?(?:Windows)?Path\s{0,20}\(\s{0,20}|(?:path|dirname|dir)\s{0,20}=\s{0,20})/;
 // The home folder named by an expression and not by a literal: expanduser('~'), os.homedir(), Path.home(), Dir.home, $ENV{HOME} ...
 const OI_HOME_RE = /^(?:(?:os\s{0,20}\.\s{0,20}path\s{0,20}\.\s{0,20})?expanduser\s{0,20}\(\s{0,20}['"]~\/?['"]\s{0,20}\)|(?:require\s{0,20}\(\s{0,20}['"](?:node:)?os['"]\s{0,20}\)\s{0,20}\.\s{0,20}|os\s{0,20}\.\s{0,20})?homedir\s{0,20}\(\s{0,20}\)|(?:pathlib\s{0,20}\.\s{0,20})?Path\s{0,20}\.\s{0,20}home\s{0,20}\(\s{0,20}\)|Dir\s{0,20}\.\s{0,20}home\b(?:\s{0,20}\(\s{0,20}\))?|File\s{0,20}\.\s{0,20}expand_path\s{0,20}\(\s{0,20}['"]~\/?['"]\s{0,20}\)|ENV\s{0,20}\[\s{0,20}['"]HOME['"]\s{0,20}\]|\$ENV\s{0,20}\{\s{0,20}['"]?HOME['"]?\s{0,20}\}|os\s{0,20}\.\s{0,20}environ\s{0,20}\[\s{0,20}['"]HOME['"]\s{0,20}\]|os\s{0,20}\.\s{0,20}(?:getenv|environ\s{0,20}\.\s{0,20}get)\s{0,20}\(\s{0,20}['"]HOME['"]\s{0,20}\)|process\s{0,20}\.\s{0,20}env\s{0,20}(?:\.\s{0,20}HOME\b|\[\s{0,20}['"]HOME['"]\s{0,20}\]))/;
-const OI_LITERAL_RE = /^[rRbBuUfF]{0,2}(['"`])((?:[^'"`\\\r\n]|\\.){0,200})\1/;
+const OI_LITERAL_RE = /^[rRbBuUfF]{0,2}(['"`])((?:[^'"`\\\r\n]|\\.)*)\1/;
+// A literal that is still open where the text read ends (no closing quote, quote or line break before it).
+const OI_OPEN_LITERAL_RE = /^[rRbBuUfF]{0,2}['"`](?:[^'"`\\\r\n]|\\.)*\\?$/;
+// How much code after a delete call is read; a path literal still open past it is refused.
+const OI_WINDOW = 8192;
+// A later keyword argument that names the path: rmtree(ignore_errors=True, path='/etc'). Looked for up to the first ), ; or
+// line break and within this many characters.
+const OI_KWARG_RE = /,\s?(?:path|dirname|dir)\s?=(?!=)/g;
+const OI_KWARG_END_RE = /[);\n]/;
+const OI_KWARG_SPAN = 512;
 const OI_ENV_HOME_RE = /\$ENV\{['"]?HOME['"]?\}|\$\{?HOME\}?|%USERPROFILE%/gi;
 
 // policy.js requires this file back, so it is loaded on first use. The result is kept: calling require() for every word
@@ -122,8 +218,113 @@ function policyModule() {
   return policyCached;
 }
 
+/* A shell glob as a regular expression (* and ? stay inside one path segment, [..] is a class), or null when it is too long. */
+const GLOB_CHARS_RE = /[*?[]/;
+function globRegex(pattern) {
+  if (pattern.length > 200) return null;
+  let src = '';
+  for (let i = 0; i < pattern.length; i++) {
+    const c = pattern[i];
+    if (c === '*') { if (!src.endsWith('[^/]*')) src += '[^/]*'; }
+    else if (c === '?') src += '[^/]';
+    else if (c === '[') {
+      let j = i + 1;
+      if (pattern[j] === '!' || pattern[j] === '^') j++;
+      if (pattern[j] === ']') j++;
+      while (j < pattern.length && pattern[j] !== ']') j++;
+      if (j >= pattern.length) { src += '\\['; continue; }
+      let body = pattern.slice(i + 1, j).replace(/\\/g, '\\\\').replace(/\[/g, '\\[');
+      if (body[0] === '!') body = '^' + body.slice(1);
+      src += '[' + body + ']';
+      i = j;
+    } else src += c.replace(/[.+^${}()|\\\]/]/g, '\\$&');
+  }
+  try { return new RegExp('^' + src + '$'); } catch (_) { return null; }
+}
+
+/* True when the glob `pattern` could name one of `samples` (the shell expands it to every match, so any of them may be hit). */
+function globCouldMatch(pattern, samples) {
+  if (!GLOB_CHARS_RE.test(pattern)) return false;
+  const re = globRegex(pattern);
+  return re !== null && samples.some((s) => re.test(s));
+}
+
+const BLOCK_SAMPLES = ['sda', 'sdb', 'sdz', 'sda1', 'hda', 'hda1', 'vda', 'vda1', 'xvda', 'xvda1', 'nvme0n1', 'nvme0n1p1', 'mmcblk0',
+  'mmcblk0p1', 'disk0', 'disk0s1', 'rdisk0', 'md0', 'dm-0', 'mapper/root', 'nvme0', 'disk/by-id/ata-X', 'disk/by-uuid/0000-0000', 'disk/by-label/X',
+  'disk/by-path/pci-0000:00:1f.2-ata-1', 'disk/by-partuuid/0000', 'disk/by-partlabel/X', 'disk/by-diskseq/1'].map((n) => '/dev/' + n);
+/* A block device, or a glob that can match one (/dev/sd?, /dev/sd[ab], /dev/nvme*). */
+function isBlockDevice(w) {
+  return BLOCK_DEVICE_RE.test(w) || (w.startsWith('/dev/') && globCouldMatch(w, BLOCK_SAMPLES));
+}
+
+/* The text with ${IFS}, $IFS and ${IFS:0:1} read as the space they stand for (a command whose words are joined by ${IFS}). */
+function foldIfs(text) { return String(text).replace(IFS_REF_RE, ' '); }
+
+/* cmd.exe is in play: the platform is Windows, or the line itself runs cmd or a batch file. A caret is an escape only there;
+   in a POSIX shell r^d is a different program, so it is not read as rd. The platform can be set for a check (tests). */
+let PLATFORM = null;
+/* Whether a word of the line is cmd, cmd.exe or a .bat/.cmd file (any folder before it). Checked word by word with string
+   operations, so a very long path-like word costs time in proportion to its length. */
+function runsCmd(text) {
+  for (const word of text.split(/[\s;&|()"'`]+/)) {
+    const base = word.slice(Math.max(word.lastIndexOf('/'), word.lastIndexOf('\\')) + 1).toLowerCase();
+    if (base === 'cmd' || base === 'cmd.exe' || base.endsWith('.bat') || base.endsWith('.cmd')) return true;
+  }
+  return false;
+}
+function cmdCaretsApply(text) {
+  return (PLATFORM || process.platform) === 'win32' || runsCmd(text);
+}
+
+/* Other readings of a command line that are checked as well as the line itself (they only add blocks). */
+function foldedReadings(text) {
+  const out = [];
+  if (text.includes('IFS')) { const f = foldIfs(text); if (f !== text) out.push(f); }
+  // cmd.exe's escape character: a caret before a letter is dropped (r^d runs rd). Read with each caret removed.
+  if (text.includes('^') && cmdCaretsApply(text)) { const f = text.replace(/\^([^\r\n])/g, '$1'); if (f !== text) out.push(f); }
+  return out;
+}
+
 function programName(text) {
   return String(text).replace(/^\\+/, '').split(/[\\/]/).pop().toLowerCase().replace(/\.exe$/, '');
+}
+
+/* The source text of a scanned word. The scanner ends a word one character early when it ends in an escaped
+   character (the word a; written a\;), so that character is added back. */
+function rawWord(rest, w) {
+  const raw = rest.slice(w.start, w.end);
+  let n = 0; // a run of backslashes at the end, counted from the end (a regular expression here is quadratic)
+  while (n < raw.length && raw[raw.length - 1 - n] === '\\') n++;
+  return n % 2 === 1 && w.end < rest.length ? raw + rest[w.end] : raw;
+}
+
+/* Inside `...` or ${...} a > is not split off (state tracks both across the words of one simple command).
+   A word with an unquoted > after other text is the text and a redirect of its own (echo x>/dev/sda is x and >/dev/sda).
+   A file descriptor in front (2>) stays with the operator, and so does a > that follows another > (>>). Read on the raw
+   source, so a quoted or escaped > is not one. */
+function splitGlued(raw, word, posix, state) {
+  if (!raw.includes('>') && !raw.includes('`') && !raw.includes('${') && !(state.brace > 0 && raw.includes('}'))) return [word];
+  const { scanFirstCommand } = policyModule();
+  const pieces = [];
+  let quote = null;
+  let from = 0;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (quote === "'") { if (ch === "'") quote = null; continue; }
+    if (ch === '\\') { i++; continue; }
+    if (quote === '"') { if (ch === '"') quote = null; continue; }
+    if (ch === "'" || ch === '"') { quote = ch; continue; }
+    if (ch === '`') { state.backtick = !state.backtick; continue; }
+    if (ch === '$' && raw[i + 1] === '{') { state.brace++; continue; }
+    if (ch === '}' && state.brace > 0) { state.brace--; continue; }
+    if (ch !== '>' || raw[i + 1] === '(' || state.backtick || state.brace > 0) continue;
+    if (/^\d*>*$/.test(raw.slice(from, i))) continue;
+    pieces.push(raw.slice(from, i));
+    from = i;
+  }
+  if (!pieces.length) return [word];
+  pieces.push(raw.slice(from));
+  return pieces.flatMap((p) => { const w = scanFirstCommand(p, posix).words; return w.length ? w : [{ text: '' }]; });
 }
 
 /* Simple commands of a command line, with the operator that follows each: [{ words: string[], sep }]. */
@@ -153,7 +354,12 @@ function segmentsOf(cmd, posix = false) {
     }
     // The text of the command, kept only when it holds a backtick: its substitution starts from the folder reached by then.
     const raw = rest.slice(0, scan.end);
-    const entry = { words: scan.words.map((w) => w.text), sep, raw: raw.includes('`') || (raw.includes('$(') && raw.includes('"')) ? raw : '', opens: 0 };
+    // Where each word has an unquoted $ (its expansion is split on blanks); null when no word has one.
+    // Open `...` and ${...} carry over from one word to the next, as in the scanner of the Python port.
+    const gstate = { backtick: false, brace: 0 };
+    const glued = scan.words.flatMap((w) => splitGlued(rawWord(rest, w), w, posix, gstate));
+    const dollars = glued.some((w) => w.dollars) ? glued.map((w) => w.dollars || null) : null;
+    const entry = { words: glued.map((w) => w.text), dollars, sep, raw: raw.includes('`') || (raw.includes('$(') && raw.includes('"')) ? raw : '', opens: 0 };
     out.push(entry);
     rest = rest.slice(adv);
     // A pipe continues over a line break, and its target may be a group: curl URL |<nl>sh, curl URL | (sh).
@@ -408,6 +614,45 @@ function addDir(dirs, w) { if (w) dirs.push(w); }
 // Programs that only run another command: more than 32 of them in a row is refused, not read.
 const WRAPPERS = new Set(['sudo', 'doas', 'env', 'command', 'exec', 'nohup', 'time', 'builtin', 'setsid', 'nice', 'ionice', 'timeout']);
 
+// Programs that run a command given as a string, the way sh -c does: runuser -c, flock -c, script -c, su --command=, sg GROUP CMD.
+const CMD_STRING_LAUNCHERS = new Set(['runuser', 'flock', 'script', 'sg', 'su']);
+const CMD_CLUSTER_RE = /^-[A-Za-z]*c[A-Za-z]*$/;
+// Programs that run the words after their options as a command line (watch, parallel up to its ::: list).
+const CMD_JOIN_LAUNCHERS = new Set(['watch', 'parallel']);
+// Programs that print their words or only look at them: a later word that names rm here is text, not a command.
+const TEXT_HEADS = new Set(['echo', 'printf', 'cat', 'grep', 'egrep', 'fgrep', 'rg', 'ag', 'man', 'which', 'whereis', 'type', 'ls', 'head', 'tail',
+  'less', 'more', 'wc', 'diff', 'sort', 'uniq', 'tee', 'touch', 'mkdir', 'cp', 'mv', 'ln', 'git', 'npm', 'npx', 'yarn', 'pnpm', 'pip', 'pip3',
+  'cargo', 'make', 'apt', 'apt-get', 'dpkg', 'brew', 'sed', 'awk', 'test', '[', 'read', 'alias', 'stat', 'file', 'realpath', 'basename', 'dirname']);
+
+/* The command strings that the launcher at args[i] runs (name = its program name). */
+function launcherStrings(args, i, name) {
+  const out = [];
+  const add = (s) => { if (typeof s === 'string' && s.trim() !== '') out.push(s); };
+  if (name === 'sg') {
+    // sg [-] GROUP [[-c] COMMAND]
+    let j = i + 1;
+    if (args[j] === '-') j++;
+    j++;
+    if (args[j] === '-c') j++;
+    if (j < args.length) add(args.slice(j).join(' '));
+    return out;
+  }
+  let positional = 0;
+  for (let j = i + 1; j < args.length; j++) {
+    const t = args[j];
+    if (t === '--') break;
+    if (t.startsWith('--command=')) add(t.slice(10));
+    else if (t.startsWith('--session-command=')) add(t.slice(18));
+    else if (t === '--command' || t === '--session-command') { add(args[j + 1]); j++; }
+    else if (/^--/.test(t)) { if (name === 'flock' && /^--(?:timeout|wait|conflict-exit-code)$/.test(t)) j++; }
+    else if (t.length > 1 && t.startsWith('-')) {
+      if (CMD_CLUSTER_RE.test(t)) { add(args[j + 1]); j++; }
+      else if (name === 'flock' && /^-[wE]$/.test(t)) j++;
+    } else if (name === 'flock' && ++positional >= 2) break;
+  }
+  return out;
+}
+
 /* One env option word f (args[i - 1]); returns the index of the next word. Options are read like GNU env (getopt_long "+C:iS:u:v0a:"):
    a short cluster is walked letter by letter, and C, S, u or a take the rest of the cluster or the next word as their value; a long
    option may be an unambiguous prefix (--split-s, --chd). The -S string is kept for a second reading. */
@@ -451,6 +696,8 @@ function unwrapDir(args) {
   let overflow = false;
   // Set when the chain may not end on the program (see policy.skipWrapper): the caller also reads the later words.
   const chain = { unsure: false };
+  // Command strings of launchers (runuser -c, flock -c, script -c, su --command=, sg GROUP CMD, watch CMD): read as sh -c strings.
+  const strings = [];
   // Where the first wrapper starts: when the chain is unsure, the words it skipped as option values are read as commands too.
   let first = -1;
   for (let guard = 0; i < args.length; guard++) {
@@ -496,13 +743,19 @@ function unwrapDir(args) {
     }
     // Every other wrapper of the shared list (nohup, nice, ionice, timeout, stdbuf, command, exec, xargs, busybox ...).
     const P = policyModule();
+    if (CMD_STRING_LAUNCHERS.has(name)) strings.push(...launcherStrings(args, i, name));
     if (P.WRAPPER_NAMES.has(name)) {
       i = P.skipWrapper(args, i, name, chain);
+      if (CMD_JOIN_LAUNCHERS.has(name) && i < args.length) {
+        let end = args.length;
+        if (name === 'parallel') { const m = args.findIndex((w, x) => x >= i && /^:::?:?$/.test(w)); if (m >= 0) end = m; }
+        if (end > i) strings.push(args.slice(i, end).join(' '));
+      }
       continue;
     }
     break;
   }
-  return { args: args.slice(i), dir: dirs.length ? dirs : null, splits, splitTail: splitEnd >= 0 ? args.slice(splitEnd) : [], overflow, unsure: chain.unsure, all: first >= 0 ? args.slice(first) : args };
+  return { args: args.slice(i), dir: dirs.length ? dirs : null, splits, splitTail: splitEnd >= 0 ? args.slice(splitEnd) : [], overflow, unsure: chain.unsure, strings, all: first >= 0 ? args.slice(first) : args };
 }
 
 /* The words of a command after wrappers and shell keywords. */
@@ -543,9 +796,25 @@ function dangerousPath(word) {
 }
 
 function dangerousPathAt(word, depth) {
-  let t = String(word).replace(/\\/g, '/').replace(/\/{2,}/g, '/');
+  let raw = String(word);
+  if ((PLATFORM || process.platform) === 'win32') {
+    // MSYS, Cygwin, WSL, extended-length and admin-share spellings name the drive path; a device path that names no
+    // drive could be any volume's root, so it counts as the root (fail closed).
+    const spelled = normalizeWin32Spelling(raw);
+    if (spelled.unresolved) return 'root';
+    raw = dropStreamsAndDots(spelled.text);
+  }
+  let t = raw.replace(/\\/g, '/').replace(/\/{2,}/g, '/');
   if (!t) return '';
   t = resolveDots(t, depth);
+  const written = t;
+  // The same path without its trailing "/", "/*" and "/.", for the glob check below (/us*/ and /us*/* name /us*).
+  let bare = t;
+  for (let n = 0; n < 4; n++) {
+    const s = bare.replace(/\/(?:\*|\.\*|\.|\{\*,\.\*\})?$/, '');
+    if (s === bare) break;
+    bare = s;
+  }
   // Trailing "/", "/*", "/.*", "/." and a bare "*" (a PowerShell "~\*" reaches the tokenizer as "~*") name the same folder.
   for (let n = 0; n < 4; n++) {
     let s = t.replace(/\/(?:\*|\.\*|\.|\{\*,\.\*\})?$/, '');
@@ -562,6 +831,8 @@ function dangerousPathAt(word, depth) {
   if (/^[A-Za-z]:$/.test(t)) return 'root';
   if (/^[A-Za-z]:\/(?:windows|windows\/system32|users|program files|program files \(x86\)|programdata)$/i.test(t)) return 'system';
   if (/^[A-Za-z]:\/users\/[^/*]+$/i.test(t)) return 'home';
+  // A glob that can name a top-level system folder (/us*, /ho?e, /[eu]*): the shell expands it to every match.
+  if ((written.startsWith('/') && globCouldMatch(written, SYSTEM_SAMPLES)) || (bare.startsWith('/') && globCouldMatch(bare, SYSTEM_SAMPLES))) return 'system';
   return '';
 }
 
@@ -588,11 +859,17 @@ function operands(args, head) {
 
 function redirectTargets(words) {
   const out = [];
+  // A target made by a backtick substitution is not known: every word from it to the end of the command is read with its
+  // backticks removed, so `echo /dev/sda` is the device it names.
+  const substituted = (from) => {
+    if (!words[from].includes('`')) return;
+    for (let k = from; k < words.length; k++) out.push(words[k].replace(/`/g, ''));
+  };
   for (let i = 0; i < words.length; i++) {
     const w = words[i];
-    if (/^\d*>>?\|?$/.test(w)) { if (i + 1 < words.length) out.push(words[i + 1]); continue; }
+    if (/^\d*>>?\|?$/.test(w)) { if (i + 1 < words.length) { out.push(words[i + 1]); substituted(i + 1); } continue; }
     const m = /^\d*>>?\|?(.+)$/.exec(w);
-    if (m) out.push(m[1]);
+    if (m) { out.push(m[1]); substituted(i); }
   }
   return out;
 }
@@ -600,8 +877,9 @@ function redirectTargets(words) {
 /* The interpreter family of a program name ('py', 'node', 'perl', 'ruby'), or ''. */
 function interpreterKind(head) {
   if (!INTERPRETER_RE.test(head)) return '';
-  if (head === 'py' || head.startsWith('py')) return 'py';
-  return head.startsWith('node') ? 'node' : head;
+  if (head.startsWith('py')) return 'py';
+  for (const kind of ['node', 'perl', 'ruby']) if (head.startsWith(kind)) return kind;
+  return head;
 }
 
 /* The code strings given on the command line of an interpreter (python -c CODE, node -e CODE, perl -e CODE, ruby -e CODE). */
@@ -614,42 +892,64 @@ function interpreterCode(kind, rest) {
     if (def.code.test(w)) {
       if (i + 1 < rest.length) out.push(rest[i + 1]);
       i++;
-      if (kind === 'py' || kind === 'node') break;
+      // Python takes one -c; whatever follows is the argument list of that code. Node and the others read every code argument.
+      if (kind === 'py') break;
       continue;
     }
     const m = kind === 'node' ? /^--(?:eval|print)=([\s\S]*)$/.exec(w) : null;
-    if (m) { out.push(m[1]); break; }
+    if (m) { out.push(m[1]); continue; }
     if (def.skip.has(w)) i++;
   }
   return out;
 }
 
-/* True when the first argument of a delete call names the home folder, the root or a system folder. */
-function protectedArgument(tail) {
+/* 'rm_root_home' when the first argument of a delete call names the home folder, the root or a system folder; the
+   overflow refusal when it is a literal still open where the text read ends (cut: the code goes on past the tail). */
+function protectedArgument(tail, cut = false) {
   let t = tail.replace(/^\s{0,20}/, '');
   const wrap = OI_PATH_WRAP_RE.exec(t);
   if (wrap) t = t.slice(wrap[0].length);
   const home = OI_HOME_RE.exec(t);
-  if (home) return /^\s{0,20}(?:[,)}\]]|$)/.test(t.slice(home[0].length));
+  if (home) return /^\s{0,20}(?:[,)}\]]|$)/.test(t.slice(home[0].length)) ? 'rm_root_home' : null;
   const lit = OI_LITERAL_RE.exec(t);
-  return Boolean(lit) && Boolean(dangerousPath(lit[2].replace(OI_ENV_HOME_RE, '~')));
+  if (!lit) return cut && OI_OPEN_LITERAL_RE.test(t) ? OVERFLOW : null;
+  return dangerousPath(lit[2].replace(OI_ENV_HOME_RE, '~')) ? 'rm_root_home' : null;
 }
 
-/* True when interpreter code calls a recursive delete on the home folder, the root or a system folder. */
+/* The first argument of a delete call, then a path= keyword argument after other keyword arguments. */
+function deleteTarget(tail, cut) {
+  const hit = protectedArgument(tail, cut);
+  if (hit) return hit;
+  let span = tail.slice(0, OI_KWARG_SPAN);
+  const end = OI_KWARG_END_RE.exec(span);
+  if (end) span = span.slice(0, end.index);
+  for (const k of span.matchAll(OI_KWARG_RE)) {
+    const h = protectedArgument(tail.slice(k.index + k[0].length), cut);
+    if (h) return h;
+  }
+  return null;
+}
+
+/* 'rm_root_home' when interpreter code calls a recursive delete on the home folder, the root or a system folder; the
+   overflow refusal when its path literal is longer than the text read. */
 function codeDeletesProtected(code) {
+  // Each run of whitespace reads as one space (or one line break), so no amount of padding moves the path out of reach.
+  code = code.replace(/\s+/g, (w) => (/[\r\n]/.test(w) ? '\n' : ' '));
   for (const m of code.matchAll(OI_CALL_RE)) {
     const name = m[1];
     if (OI_NEEDS_PAREN.has(name) && !m[2]) continue;
     const from = m.index + m[0].length;
-    const tail = code.slice(from, from + 300);
-    if (OI_NEEDS_RECURSIVE.has(name) && !OI_RECURSIVE_RE.test(tail)) continue;
-    if (protectedArgument(tail)) return true;
+    const tail = code.slice(from, from + OI_WINDOW);
+    const hit = deleteTarget(tail, from + OI_WINDOW < code.length);
+    if (hit === OVERFLOW) return hit;
+    if (hit && (!OI_NEEDS_RECURSIVE.has(name) || (tail.includes('recursive') && OI_RECURSIVE_RE.test(tail)))) return hit;
   }
   for (const m of code.matchAll(OI_GLOB_RE)) {
     const from = m.index + m[0].length;
-    if (protectedArgument(code.slice(from, from + 300))) return true;
+    const hit = protectedArgument(code.slice(from, from + OI_WINDOW), from + OI_WINDOW < code.length);
+    if (hit) return hit;
   }
-  return false;
+  return null;
 }
 
 /* True when an interpreter in a pipeline reads its program from the pipe: no script file, -c, -e or -m. */
@@ -665,7 +965,136 @@ function readsScriptFromStdin(kind, rest) {
   return true;
 }
 
+// Most word lists one brace-expanded command is read as; more is refused when a word of it is a program these rules read.
+const MAX_BRACE_LISTS = 64;
+const MAX_BRACE_WORDS = 256;
+// One word may list up to 4096 alternatives, because a word such as sh{,,,,,,} has many that are all the same word (sh) and
+// is read once; a word past that is read by the pipeline rules as a match. Across one command line the alternatives listed
+// for all its words may not exceed MAX_BRACE_WORK: a line past it is refused, not read.
+const WIDE_BRACE_ALTS = 4096;
+const MAX_BRACE_WORK = 4096;
+const BRACE_BUDGET = Symbol('brace-budget');
+let BRACE_WORK = 0;
+// Set when a command of the line has a word that cannot be listed and may run a program these rules read: a line no rule
+// names is then refused instead of allowed.
+let BRACE_UNLISTED = false;
+let BRACE_SEEN = new Map();
+let SHELL_SEEN = new Map();
+// flatBraceWords() when the words the shell makes of a command are too many to list.
+const BRACE_OVER = Symbol('brace-over');
+
+/* Whether some word of the command, in any of its brace alternatives, is a program these rules read (the head word may itself be a brace list). */
+function braceWordsRead(words) {
+  return words.some((w) => {
+    const alts = braceAltsWide(w);
+    return alts !== null && alts.some((a) => headIsRead(programName(a)));
+  });
+}
+
+/* Whether a command with a word that has too many brace alternatives to list may run a program these rules read. Such a
+   word may be any word: it may name the program when it stands where the program goes (first, after assignments and
+   keywords only, or anywhere after a wrapper such as sudo or env), and it may name any target. So the command is read when
+   a listed word names a program these rules read, or when an unlisted word may be the program itself. */
+function unlistedWordsRead(words, alts) {
+  if (braceWordsRead(words)) return true;
+  let lead = true; // no word that runs as the program has been seen yet
+  let wrapped = false; // a wrapper came earlier: a later word may be the program it runs
+  for (let i = 0; i < words.length; i++) {
+    const a = alts[i];
+    if (a === null) {
+      if (lead || wrapped) return true;
+      continue;
+    }
+    if (a.some((x) => isWrapperName(programName(x)))) wrapped = true;
+    if (!a.every((x) => ASSIGN_RE.test(x) || SHELL_KEYWORDS.has(x) || x === 'function' || x === 'coproc')) lead = false;
+  }
+  return false;
+}
+
+function isWrapperName(name) {
+  return WRAPPERS.has(name) || policyModule().WRAPPER_NAMES.has(name);
+}
+
+/* The alternatives of a word with brace lists. A word with more alternatives than the usual limit is expanded again with a
+   wider one, because most of them are the same word (sh{,,,,,,} is sh); null when it still cannot be listed (the pipeline
+   rules read such a word as a match). */
+function braceAltsWide(w) {
+  if (!w.includes('{')) return [w];
+  // A word is listed once per line, however many rules look at it, and spends the budget once.
+  if (BRACE_SEEN.has(w)) return BRACE_SEEN.get(w);
+  const alts = braceAlts(w) || policyModule().expandBraces(expandSequences(String(w)), WIDE_BRACE_ALTS);
+  // The wide limit bounds one word; this shared budget bounds the whole line, so many brace words cannot add up to unbounded work.
+  BRACE_WORK += alts === null ? MAX_BRACE_WORDS : alts.length;
+  if (BRACE_WORK > MAX_BRACE_WORK) throw BRACE_BUDGET;
+  BRACE_SEEN.set(w, alts);
+  return alts;
+}
+
+/* A command with brace lists in its head or its targets is read once for every word list the shell expands it to, as well as written. */
+/* The words of a command as the shell runs it: every brace list put in place as separate words, in the shell's order and
+   with repeats ({curl,-o,F,URL} is curl -o F URL, rm{,} -rf / is rm rm -rf /, env{,} rm is env env rm). null when it has
+   none or when that changes nothing; BRACE_OVER when a word holds a brace list and there are too many. */
+function flatBraceWords(words) {
+  if (!words.some((w) => w.includes('{'))) return null;
+  const flat = [];
+  let listed = false; // some word holds a brace list (a plain "{" keyword does not)
+  for (const w of words) {
+    const list = shellBraceWords(w);
+    if (list === null) return BRACE_OVER;
+    if (list.length !== 1 || list[0] !== w) listed = true;
+    if (flat.length <= MAX_BRACE_WORDS) for (const x of list) flat.push(x);
+  }
+  if (!listed) return null;
+  return flat.length > MAX_BRACE_WORDS ? BRACE_OVER : flat;
+}
+
+/* The words the shell makes of one word (an empty one is dropped), listed once per line and counted in the line's budget. */
+function shellBraceWords(w) {
+  if (!w.includes('{')) return [w];
+  if (SHELL_SEEN.has(w)) return SHELL_SEEN.get(w);
+  // The empty words the shell drops are left out before the limit is applied ({,}{,}{,}{,}{,}{,}{,} rm is rm).
+  const out = policyModule().braceWords(expandSequences(String(w)), MAX_BRACE_WORDS, 0, true);
+  BRACE_WORK += out ? out.length : 0;
+  if (BRACE_WORK > MAX_BRACE_WORK) throw BRACE_BUDGET;
+  SHELL_SEEN.set(w, out);
+  return out;
+}
+
 function checkSimple(words, depth, known, rc = 0) {
+  if (words.some((w) => w.includes('{'))) {
+    const alts = words.map(braceAltsWide);
+    // A word that cannot be listed is not read only as written: when the command may run a program these rules read, the
+    // line is refused (unless a rule names it first), because that word may be the program or a protected target.
+    if (alts.includes(null) && unlistedWordsRead(words, alts)) BRACE_UNLISTED = true;
+    let total = 1;
+    let over = false;
+    for (const a of alts) {
+      if (a === null) continue;
+      total *= a.length;
+      if (total > MAX_BRACE_LISTS) { over = true; break; }
+    }
+    if (over) {
+      if (braceWordsRead(words) && (ENABLED === null || ENABLED.size > 0)) return OVERFLOW;
+    } else if (total > 1 && !alts.includes(null)) {
+      // The shell puts every alternative of a word in its place as a word of its own: {a,b,c} is three words. Read that
+      // list first, then each alternative of each word on its own (the reading the pipeline rules use for a head).
+      const flat = alts.flat();
+      if (flat.length <= MAX_BRACE_WORDS) {
+        const hitFlat = checkSimpleWords(flat, depth, known, rc);
+        if (hitFlat) return hitFlat;
+      } else if (braceWordsRead(words) && (ENABLED === null || ENABLED.size > 0)) return OVERFLOW;
+      const idx = alts.map(() => 0);
+      for (let n = 0; n < total; n++) {
+        const hit = checkSimpleWords(alts.map((a, i) => a[idx[i]]), depth, known, rc);
+        if (hit) return hit;
+        for (let i = idx.length - 1; i >= 0; i--) { if (++idx[i] < alts[i].length) break; idx[i] = 0; }
+      }
+    }
+  }
+  return checkSimpleWords(words, depth, known, rc);
+}
+
+function checkSimpleWords(words, depth, known, rc = 0) {
   const un = unwrapDir(words);
   const args = un.args;
   if (un.overflow) return OVERFLOW;
@@ -685,17 +1114,52 @@ function checkSimple(words, depth, known, rc = 0) {
     const hit = analyze('env ' + text + ' ' + tail, depth + 1, known, false, rc);
     if (hit) return hit;
   }
+  // runuser -c "CMD", flock LOCK -c "CMD", script -c "CMD", su --command=CMD, sg GROUP "CMD", watch "CMD": read like sh -c strings.
+  if (un.strings.length && depth >= MAX_DEPTH) return ENABLED === null || ENABLED.size > 0 ? OVERFLOW : null;
+  for (const s of un.strings) {
+    const sh = analyze(s, depth + 1, known, false, rc);
+    if (sh) return sh;
+  }
   if (!args.length) return null;
   const hit = checkHead(args, depth, known, rc);
-  if (hit || !un.unsure) return hit;
+  if (hit) return hit;
+  // A program zn does not know, followed by a program it reads: it may be a wrapper that is not in the tables, so the later
+  // words are read as commands too (unless the leading program only prints or looks at its words, like echo or grep).
+  const lead = programName(args[0]);
+  if (!un.unsure && args.length > 1 && !/[{}]/.test(args[0]) && !headIsRead(lead) && !TEXT_HEADS.has(lead)) return checkLaterHeads(args, depth, known, rc);
+  if (!un.unsure) return hit;
   // From the first wrapper on, so a word skipped as an option's value is read as a possible command as well.
   return checkLaterHeads(un.all, depth, known, rc);
+}
+
+/* The text of a here-string (sh <<< 'CMD'), or null when the shell has none or reads a script file instead. */
+function hereStringText(rest) {
+  const k = rest.findIndex((w) => w.startsWith('<<<'));
+  if (k < 0 || rest.slice(0, k).some((w) => !w.startsWith('-'))) return null;
+  if (rest[k] === '<<<') return k + 1 < rest.length ? rest[k + 1] : null;
+  return rest[k].slice(3);
+}
+
+/* -EncodedCommand as PowerShell accepts it: - or / and then -ec or any prefix of the name, in any case. */
+function isEncodedCommandFlag(w) {
+  if (!/^[-/][a-z]+$/i.test(w)) return false;
+  const f = w.slice(1).toLowerCase();
+  return f === 'ec' || 'encodedcommand'.startsWith(f);
+}
+
+// The longest -EncodedCommand value that is decoded; a longer one is refused (pwsh on Linux or macOS takes about 128 KB).
+const ENCODED_MAX = 100000;
+
+/* The PowerShell text of an -EncodedCommand value (base64 of UTF-16LE), or null when it is not base64. */
+function decodeEncodedCommand(b64) {
+  if (!/^[A-Za-z0-9+/]{4,}={0,2}$/.test(b64) || b64.length > ENCODED_MAX) return null;
+  return Buffer.from(b64, 'base64').toString('utf16le');
 }
 
 /* Whether the rules below read a command with this program name as its head. */
 function headIsRead(name) {
   return RM_HEADS.has(name) || DISK_TOOLS.test(name) || SHELLS.has(name) || POWERSHELLS.has(name) || name === 'su' || name === 'eval' ||
-    name === 'cmd' || name === 'find' || name === 'chmod' || name === 'chown' || name === 'chgrp' || name === 'dd' || Boolean(interpreterKind(name));
+    name === 'cmd' || name === 'find' || PERM_HEADS.has(name) || name === 'dd' || DISK_HEADS.has(name) || name === 'icacls' || name === 'takeown' || Boolean(interpreterKind(name));
 }
 
 /* A wrapper chain that may not end on the program (an option zn does not know may have taken the next word as its value):
@@ -711,6 +1175,69 @@ function checkLaterHeads(args, depth, known, rc = 0) {
   return null;
 }
 
+// Folders whose files are the system: a partition table backup is not written into them.
+const SYSTEM_FILE_DIRS = ['/bin', '/boot', '/dev', '/etc', '/lib', '/lib32', '/lib64', '/proc', '/sbin', '/sys', '/usr', '/System', '/Library'];
+
+/* sgdisk -b FILE, -bFILE, --backup=FILE and --backup FILE write the partition table to FILE: a device or a system path as FILE is overwritten. */
+function sgdiskBackupHit(rest) {
+  for (let i = 0; i < rest.length; i++) {
+    const w = rest[i];
+    let target = null;
+    if (w === '-b' || w === '--backup') target = rest[i + 1];
+    else if (w.startsWith('--backup=')) target = w.slice(9);
+    else if (/^-b./.test(w)) target = w.slice(2);
+    if (target === null) continue;
+    if (target === undefined) return true;
+    const t = String(target).replace(/\\/g, '/');
+    if (isBlockDevice(t) || dangerousPathAt(t, 0) || SYSTEM_FILE_DIRS.some((d) => t === d || t.startsWith(d + '/'))) return true;
+  }
+  return false;
+}
+
+/* A disk tool whose command changes a device: tee or cp to it, a partition editor, cryptsetup, nvme or diskutil. A read-only
+   form (fdisk -l, parted DEV print, sgdisk -p, cryptsetup luksDump, nvme list, diskutil list) and a plain file instead of a device are allowed. */
+function diskToolHit(head, rest) {
+  const ops = operands(rest, head);
+  const dev = ops.some((w) => isBlockDevice(w));
+  const has = (set) => ops.some((w) => set.has(w.toLowerCase()));
+  if (head === 'tee') return dev;
+  if (head === 'cp') return ops.length >= 2 && isBlockDevice(ops[ops.length - 1]);
+  if (head === 'ddrescue') return ops.length >= 2 && isBlockDevice(ops[1]);
+  if (head === 'dcfldd' || head === 'dc3dd') return rest.some((w) => w.startsWith('of=') && isBlockDevice(w.slice(3)));
+  if (PART_LIST_OPTS[head]) return dev && !partListOnly(head, rest);
+  if (PART_READ_RE[head]) return dev && !rest.some((w) => PART_READ_RE[head].test(w));
+  if (head === 'sgdisk') return sgdiskBackupHit(rest) || (dev && rest.some((w) => w.startsWith('-') && !SGDISK_READ_RE.test(w)));
+  if (head === 'parted') return dev && has(PARTED_WRITE);
+  if (head === 'cryptsetup') return dev && has(CRYPT_WRITE);
+  if (head === 'nvme') return dev && has(NVME_WRITE);
+  if (head === 'diskutil') return has(DISKUTIL_WRITE) && ops.some((w) => isBlockDevice(w) || /^r?disk\d+(?:s\d+)*$/i.test(w));
+  return false;
+}
+
+/* find ... -exec chmod / chown / chgrp / setfacl / chattr {} over the root, a system folder or (a world-writable chmod) the home folder. */
+function findPermHit(child, paths, known, filtered, fromRoot) {
+  const a = unwrap(child);
+  const prog = programName(a[0] || '');
+  if (!PERM_HEADS.has(prog)) return false;
+  const kinds = paths.map((w) => dangerousPath(fromCwd(known, w)));
+  if (kinds.some((k) => k === 'root' || k === 'system') && (!filtered || fromRoot)) return true;
+  return prog === 'chmod' && kinds.includes('home') && worldWritable(operands(a.slice(1), prog)[0] || '');
+}
+
+/* icacls and takeown on the root of a drive, a system folder or (a grant to everyone) the user folder, over everything below it. */
+function winPermHit(head, rest, known) {
+  if (head === 'takeown') {
+    const f = rest.findIndex((w) => /^\/f$/i.test(w));
+    const kind = f >= 0 && f + 1 < rest.length ? dangerousPath(fromCwd(known, rest[f + 1])) : '';
+    return (kind === 'root' || kind === 'system') && rest.some((w) => /^\/r$/i.test(w));
+  }
+  if (!rest.length || !rest.some((w) => ICACLS_MUTATE_RE.test(w))) return false;
+  const kind = dangerousPath(fromCwd(known, rest[0]));
+  const deep = rest.some((w) => /^\/t$/i.test(w));
+  if (kind === 'root' || kind === 'system') return deep || rest.some((w) => /\((?:OI|CI)\)/i.test(w));
+  return kind === 'home' && deep && rest.some((w) => ICACLS_BROAD_RE.test(w));
+}
+
 /* The rules for one simple command whose head is args[0]. */
 function checkHead(args, depth, known, rc = 0) {
   const head = programName(args[0]);
@@ -721,11 +1248,25 @@ function checkHead(args, depth, known, rc = 0) {
   if (SHELLS.has(head) || head === 'su') {
     const k = rest.findIndex((w) => /^-[A-Za-z]*c[A-Za-z]*$/.test(w));
     if (k >= 0 && k + 1 < rest.length) code = rest[k + 1];
+    // sh <<< 'CMD': a here-string is the program the shell reads from stdin, like a here-document.
+    else if (k < 0 && SHELLS.has(head)) code = hereStringText(rest);
   } else if (head === 'eval') {
     code = rest.join(' ');
+  } else if (head === 'iex' || head === 'invoke-expression') {
+    // iex "CMD": the string is PowerShell code.
+    code = rest.filter((w) => !/^-command$/i.test(w)).join(' ');
   } else if (POWERSHELLS.has(head)) {
     const k = rest.findIndex((w) => /^-c(?:ommand)?$/i.test(w));
     if (k >= 0) code = rest.slice(k + 1).join(' ');
+    else {
+      // -EncodedCommand, any prefix of it from -e (-en, -enc...) and -ec, also with a slash: the program is base64 of UTF-16LE text.
+      const e = rest.findIndex(isEncodedCommandFlag);
+      if (e >= 0 && e + 1 < rest.length) {
+        // A value too long to decode is refused, not skipped: its program would not be read.
+        if (rest[e + 1].length > ENCODED_MAX && (ENABLED === null || ENABLED.size > 0)) return OVERFLOW;
+        code = decodeEncodedCommand(rest[e + 1]);
+      }
+    }
   } else if (head === 'cmd') {
     const k = rest.findIndex((w) => /^\/[ck]$/i.test(w));
     if (k >= 0) code = rest.slice(k + 1).join(' ');
@@ -741,7 +1282,14 @@ function checkHead(args, depth, known, rc = 0) {
 
   // Code an interpreter runs from its command line: python -c, node -e, perl -e, ruby -e.
   const kind = interpreterKind(head);
-  if (kind && on('rm_root_home') && interpreterCode(kind, rest).some((c) => codeDeletesProtected(c))) return 'rm_root_home';
+  // The code is a download in a substitution: python3 -c "$(curl URL)" runs what was downloaded.
+  if (kind && on('pipe_to_shell') && interpreterCode(kind, rest).some((c) => /^\s*(?:\$\(|`)/.test(c) && DOWNLOAD_SUBST_RE.test(c))) return 'pipe_to_shell';
+  if (kind && on('rm_root_home')) {
+    for (const c of interpreterCode(kind, rest)) {
+      const hit = codeDeletesProtected(c);
+      if (hit) return hit;
+    }
+  }
 
   if (RM_HEADS.has(head)) {
     if ((rest.some((w) => recursiveFlag(w, head)) && operands(rest, head).some((w) => dangerousPath(fromCwd(known, w)))) && on('rm_root_home')) return 'rm_root_home';
@@ -776,25 +1324,29 @@ function checkHead(args, depth, known, rc = 0) {
       while (j < rest.length && !/^\\?;$|^\+$/.test(rest[j])) j++;
       // -execdir and -okdir run it from the folder of each matched file, not from the folder find was started in.
       const child = rest.slice(i + 1, j);
+      if (j > i + 1 && findPermHit(child, paths.length ? paths : ['.'], known, filtered, fromRoot) && on('perm_root')) return 'perm_root';
       let hit = null;
       if (j > i + 1) hit = /^-(?:execdir|okdir)$/.test(rest[i]) ? checkExecdir(child, depth, known, paths.length ? paths : ['.'], rc) : checkChild(child, depth, known, rc);
       if (hit) return hit;
       i = j;
     }
   }
-  if (head === 'chmod' || head === 'chown' || head === 'chgrp') {
+  if (PERM_HEADS.has(head)) {
     if (rest.some((w) => /^-[A-Za-z]*R[A-Za-z]*$/.test(w) || w === '--recursive')) {
       const ops = operands(rest, head);
       const mode = ops[0] || '';
-      const targets = ops.slice(1).map((w) => dangerousPath(fromCwd(known, w))).filter(Boolean);
+      // setfacl and chattr take their spec (u:x:rwx, +i) among the operands, so every operand is a possible target.
+      const targets = (head === 'setfacl' || head === 'chattr' ? ops : ops.slice(1)).map((w) => dangerousPath(fromCwd(known, w))).filter(Boolean);
       if ((targets.includes('root') || targets.includes('system')) && on('perm_root')) return 'perm_root';
       if ((head === 'chmod' && targets.includes('home') && worldWritable(mode)) && on('perm_root')) return 'perm_root';
     }
   }
   if (head === 'dd') {
-    if ((rest.some((w) => w.startsWith('of=') && BLOCK_DEVICE_RE.test(w.slice(3)))) && on('disk_overwrite')) return 'disk_overwrite';
+    if ((rest.some((w) => w.startsWith('of=') && isBlockDevice(w.slice(3)))) && on('disk_overwrite')) return 'disk_overwrite';
   }
-  if ((DISK_TOOLS.test(head) && rest.some((w) => BLOCK_DEVICE_RE.test(w))) && on('disk_overwrite')) return 'disk_overwrite';
+  if (DISK_HEADS.has(head) && diskToolHit(head, rest) && on('disk_overwrite')) return 'disk_overwrite';
+  if ((head === 'icacls' || head === 'takeown') && winPermHit(head, rest, known) && on('perm_root')) return 'perm_root';
+  if ((DISK_TOOLS.test(head) && rest.some((w) => isBlockDevice(w))) && on('disk_overwrite')) return 'disk_overwrite';
   return null;
 }
 
@@ -853,6 +1405,18 @@ function outFlag(w) {
   return /^-[A-Za-z]*[oO]$/.test(w) || /^--output(?:-document)?$/.test(w) || /^-out(?:f(?:i(?:l(?:e)?)?)?)?$/i.test(w);
 }
 
+/* The files a downloader saves to: the word after an output flag, or the value glued to it (-o/tmp/x, -so/tmp/x, --output=/tmp/x). */
+function downloadTargets(words) {
+  const out = [];
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i];
+    if (i > 0 && outFlag(words[i - 1])) { out.push(w); continue; }
+    const m = /^(?:--output(?:-document)?|-outf?(?:i(?:l(?:e)?)?)?)[=:]([\s\S]*)$/i.exec(w) || /^-[A-Za-z]*?[oO]([\s\S]+)$/.exec(w);
+    if (m) out.push(m[1]);
+  }
+  return out;
+}
+
 /* {x..y} with one-character ends or one- and two-digit numbers, as the comma list bash expands it to ({u..u} -> u). */
 function expandSequences(w) {
   return w.replace(/\{(?:([A-Za-z])\.\.([A-Za-z])|(\d{1,2})\.\.(\d{1,2}))\}/g, (all, a, b, n, m) => {
@@ -878,12 +1442,26 @@ function braceAlts(w) {
 }
 
 // The startup-file and ssh key names a download must not be written to, in whatever folder (see checkExecdir).
-const RC_NAME_RE = /^(?:\.(?:bashrc|bash_profile|bash_login|bash_aliases|profile|zshrc|zprofile|zshenv|zlogin|kshrc|cshrc|tcshrc)|authorized_keys2?|config\.fish)$/;
+const RC_NAME_RE = /^(?:\.(?:bashrc|bash_profile|bash_login|bash_logout|bash_aliases|profile|zshrc|zprofile|zshenv|zlogin|zlogout|kshrc|mkshrc|cshrc|tcshrc|login|logout|xprofile|xinitrc|xsession|xsessionrc|inputrc)|authorized_keys2?|config\.fish)$/;
 // rc mode, passed down the calls as rc: 0 normal; 1: protected names count in any folder; 2: also any relative target that names a folder
+
+const RC_GLOB_NAMES = ['.bashrc', '.bash_profile', '.bash_login', '.bash_logout', '.bash_aliases', '.profile', '.zshrc', '.zprofile', '.zshenv', '.zlogin',
+  '.zlogout', '.kshrc', '.mkshrc', '.cshrc', '.tcshrc', '.login', '.logout', '.xprofile', '.xinitrc', '.xsession', '.xsessionrc', '.inputrc'];
+/* A glob in the last name of a path that can stand for a startup file (~/.bash*, ~/.bash?c, ~/.z[s]hrc). A name that
+   starts with a dot is matched only by a pattern that starts with a dot, as the shell does. */
+function rcGlobMatches(w) {
+  const last = String(w).replace(/\\/g, '/').split('/').pop();
+  if (!GLOB_CHARS_RE.test(last) || last.replace(/[*?[\]]/g, '').length < 1) return false;
+  const re = globRegex(last);
+  if (re === null) return false;
+  if (RC_GLOB_NAMES.some((n) => re.test(n) && last[0] === '.')) return true;
+  // The key file of ssh is a startup file only in a .ssh folder.
+  return /(?:^|\/)\.ssh\/[^/]*$/.test(String(w).replace(/\\/g, '/')) && (re.test('authorized_keys') || re.test('authorized_keys2'));
+}
 
 function isRcTarget(w, rc = 0) {
   const alts = braceAlts(w);
-  return alts === null || alts.some(isRcPath) || (rc === 2 && alts.some((a) => !ANCHORED_RE.test(a) && /[\\/]/.test(a))) || (rc > 0 && alts.some((a) => RC_NAME_RE.test(String(a).replace(/\\/g, '/').split('/').pop())));
+  return alts === null || alts.some((a) => isRcPath(a) || rcGlobMatches(a)) || (rc === 2 && alts.some((a) => !ANCHORED_RE.test(a) && /[\\/]/.test(a))) || (rc > 0 && alts.some((a) => RC_NAME_RE.test(String(a).replace(/\\/g, '/').split('/').pop())));
 }
 
 /* The words of a command without its redirections and their targets (>> ~/.bashrc curl URL is curl URL). */
@@ -956,6 +1534,8 @@ function checkPipeline(pipe, known = null, rc = 0) {
         else if (/^-[A-Za-z]*?[oO][^\s]/.test(w)) target = w.replace(/^-[A-Za-z]*?[oO]/, ''); // curl -o$HOME/.bashrc
         else if (heads[j].head === 'tee' && !w.startsWith('-') && i > 0) target = w;
         else if (heads[j].head === 'dd' && w.startsWith('of=')) target = w.slice(3);
+        // PowerShell writers: Add-Content $PROFILE, Set-Content -Path $PROFILE, Out-File -Append $PROFILE.
+        else if (PS_WRITERS.has(heads[j].head) && !w.startsWith('-') && i > 0) target = w;
         // A relative file is read from the folder an earlier cd, pushd or env -C moved to.
         if ((target !== null && isRcTarget(rcFromCwd(heads[j].dir, target), rc)) && on('rc_download')) return 'rc_download';
         // find -execdir runs the command at an unknown depth below its starting path, so a relative target that climbs with ..
@@ -966,7 +1546,12 @@ function checkPipeline(pipe, known = null, rc = 0) {
   }
   // A redirect to a block device, with or without a download.
   for (const s of pipe) {
-    for (const t of redirectTargets(s.words)) if ((BLOCK_DEVICE_RE.test(t)) && on('disk_overwrite')) return 'disk_overwrite';
+    for (const t of redirectTargets(s.words)) if ((isBlockDevice(t)) && on('disk_overwrite')) return 'disk_overwrite';
+  }
+  // A download saved straight onto a block device: curl -o /dev/sda, curl -o/dev/sda, wget -O/dev/sda, --output=/dev/sda.
+  for (let j = 0; j < pipe.length; j++) {
+    if (!heads[j].names.some((n) => DOWNLOADERS.has(n))) continue;
+    for (const t of downloadTargets(pipe[j].words)) if (isBlockDevice(t) && on('disk_overwrite')) return 'disk_overwrite';
   }
   return null;
 }
@@ -974,6 +1559,88 @@ function checkPipeline(pipe, known = null, rc = 0) {
 // The rules the current call looks for (null = all six). Set by checkCommand and denial; the check is synchronous.
 let ENABLED = null;
 function on(rule) { return ENABLED === null || ENABLED.has(rule); }
+
+const PRINTED_TOO_LONG = Symbol('printed-too-long');
+/* The text an echo or printf prints, or null when the words are not one of them (PRINTED_TOO_LONG past MAX_CHARS). */
+function printedText(words) {
+  const a = unwrapDir(stripRedirects(words)).args;
+  if (!a.length) return null;
+  const name = programName(a[0]);
+  let rest = a.slice(1);
+  const unescape = (s) => s.replace(/\\n/g, '\n').replace(/\\t/g, ' ').replace(/\\r/g, '');
+  if (name === 'echo') {
+    while (rest.length && /^-[neE]+$/.test(rest[0])) rest = rest.slice(1);
+    return unescape(rest.join(' '));
+  }
+  if (name !== 'printf') return null;
+  if (rest[0] === '--') rest = rest.slice(1);
+  if (!rest.length) return null;
+  const fmt = rest[0];
+  const args = rest.slice(1);
+  if (!fmt.includes('%')) return unescape(fmt);
+  // The format is used again until the arguments are used up, as printf does. No argument is dropped: past MAX_CHARS of
+  // printed text the result is PRINTED_TOO_LONG (the line is refused), not cut.
+  const out = [];
+  let size = 0;
+  let n = 0;
+  for (;;) {
+    const before = n;
+    const piece = fmt.replace(/%[-+ #0-9.]*[sbqdi]/g, () => (n < args.length ? args[n++] : '')).replace(/%%/g, '%');
+    size += piece.length;
+    if (size > MAX_CHARS) return PRINTED_TOO_LONG;
+    out.push(piece);
+    // A format with no conversion uses no argument: printf prints it once.
+    if (n >= args.length || n === before) break;
+  }
+  return unescape(out.join(''));
+}
+
+/* A shell that reads its program from stdin (no -c, -n or script file; -s or - given, or no operand). */
+function readsProgramFromStdin(words) {
+  const a = unwrapDir(stripRedirects(words)).args;
+  if (!a.length || !SHELLS.has(programName(a[0]))) return false;
+  const rest = a.slice(1);
+  if (rest.some((w) => /^-[A-Za-z]*[cn][A-Za-z]*$/.test(w))) return false;
+  const files = rest.filter((w) => !w.startsWith('-'));
+  return !files.length || rest.includes('-s') || rest.includes('-');
+}
+
+/* echo 'CMD' | sh, printf '...' | bash -s: the text printed is the program the shell reads, so it is read like a sh -c string. */
+function checkPrintedToShell(pipe, depth, known, rc) {
+  for (let j = 1; j < pipe.length; j++) {
+    if (!readsProgramFromStdin(pipe[j][0].words)) continue;
+    const text = printedText(pipe[j - 1][0].words);
+    if (text === PRINTED_TOO_LONG) return ENABLED === null || ENABLED.size > 0 ? OVERFLOW : null;
+    if (text === null || text.trim() === '') continue;
+    if (DOWNLOAD_SUBST_RE.test(text) && on('pipe_to_shell')) return 'pipe_to_shell';
+    if (depth >= MAX_DEPTH) return ENABLED === null || ENABLED.size > 0 ? OVERFLOW : null;
+    const hit = analyze(text, depth + 1, known, false, rc);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+/* A download used as the content of a command: echo "$(curl URL)" >> ~/.bashrc, echo "$(curl URL)" | tee -a ~/.zshrc,
+   echo "$(curl URL)" | sh, cat <(curl URL) >> ~/.bashrc, Add-Content $PROFILE (iwr URL).Content. Read one command at a time
+   (the line is cut at ; && || and line breaks). */
+function checkDownloadContent(text) {
+  const hasSubst = DOWNLOAD_SUBST_RE.test(text);
+  const hasPsWriter = PS_WRITER_RE.test(text) && PS_PROFILE_RE.test(text);
+  if (!hasSubst && !hasPsWriter) return null;
+  for (const piece of text.split(/;|\r?\n|&&|\|\|/)) {
+    if (hasSubst && DOWNLOAD_SUBST_RE.test(piece)) {
+      if (on('pipe_to_shell') && PIPE_TO_STDIN_SHELL_RE.test(piece)) return 'pipe_to_shell';
+      if (on('rc_download')) {
+        for (const re of [RC_REDIRECT_RE, RC_TEE_RE]) {
+          re.lastIndex = 0;
+          for (let m = re.exec(piece); m !== null; m = re.exec(piece)) if (isRcTarget(m[1])) return 'rc_download';
+        }
+      }
+    }
+    if (hasPsWriter && on('rc_download') && PS_WRITER_RE.test(piece) && PS_PROFILE_RE.test(piece) && PS_DL_WORD_RE.test(piece)) return 'rc_download';
+  }
+  return null;
+}
 
 // Most backtick substitutions read from a changed folder in one command line; past it the line is refused.
 const MAX_TICK_READS = 200;
@@ -1008,14 +1675,24 @@ function checkSegments(segs, depth, cwd0 = null, rc = 0) {
   for (let seg of segs) {
     // Literal variables assigned earlier on the line are filled in (X=curl; $X url | sh). A variable an assignment may not
     // have changed (after &&, in an if, ...) holds each of its values, and every reading is checked.
-    const readings = shellVars.applyVariants(vars, seg.words, seg.sep, seg.opens || 0);
+    const readings = shellVars.applyVariants(vars, seg.words, seg.sep, seg.opens || 0, seg.dollars || null);
     if (vars.overflow) return OVERFLOW;
     if (seg.sep === '(' && groups.length < MAX_SEGMENTS) groups.push(known);
     const segs1 = readings.map((words) => (words === seg.words ? seg : { ...seg, words }));
+    // A brace list in a word is also read the way the shell expands it: each alternative a word of its own ({curl,-o,F,URL}).
+    // When there are too many words to list, a command that may run a program these rules read is refused (unless a rule
+    // names it first), not read only as written.
+    let unlisted = false;
+    for (const words of readings) {
+      const flat = flatBraceWords(words);
+      if (flat === BRACE_OVER) unlisted = unlisted || braceWordsRead(words);
+      else if (flat !== null) segs1.push({ ...seg, words: flat });
+    }
     for (const s1 of segs1) {
       const hit = checkSimple(s1.words, depth, known, rc);
       if (hit) return hit;
     }
+    if (unlisted && (ENABLED === null || ENABLED.size > 0)) return OVERFLOW;
     seg = segs1[0];
     // A command substitution in backticks starts in the folder the line has reached, like $( ) and sh -c. While the folder is
     // still the one the line started in, the whole-line reading in analyze() has already covered it.
@@ -1048,6 +1725,8 @@ function checkSegments(segs, depth, cwd0 = null, rc = 0) {
     }
     pipe.push(segs1);
     if (!isPipe(seg.sep)) {
+      const hitText = pipe.length > 1 ? checkPrintedToShell(pipe, depth, known, rc) : null;
+      if (hitText) return hitText;
       const hit2 = checkPipelineReadings(pipe, known, rc);
       if (hit2) return hit2;
       pipe = [];
@@ -1059,7 +1738,20 @@ function checkSegments(segs, depth, cwd0 = null, rc = 0) {
   return pipe.length ? checkPipelineReadings(pipe, known, rc) : null;
 }
 
+/* The line, then each other reading of it (${IFS} as a space, cmd carets removed): a reading only adds blocks. */
 function analyze(cmd, depth = 0, known = null, requoted = false, rc = 0) {
+  const hit = analyzeText(cmd, depth, known, requoted, rc);
+  if (hit || requoted) return hit;
+  const text = String(cmd);
+  if (text.length > MAX_CHARS) return hit;
+  for (const reading of foldedReadings(text)) {
+    const h = analyzeText(reading, depth, known, false, rc);
+    if (h) return h;
+  }
+  return hit;
+}
+
+function analyzeText(cmd, depth = 0, known = null, requoted = false, rc = 0) {
   const text = String(cmd);
   if (text.length > MAX_CHARS) return ENABLED === null || ENABLED.size > 0 ? OVERFLOW : null;
   // The same command with the quotes of its substitutions escaped (see requoteSubstitutions), read at the same depth.
@@ -1083,7 +1775,9 @@ function analyze(cmd, depth = 0, known = null, requoted = false, rc = 0) {
   const psBare = bare.includes('`') || bare.includes('\n')
     ? bare.replace(/`\r?\n/g, ' ').replace(PS_TICK_RE, '').replace(PS_NEXT_PIPE_RE, ' |')
     : bare;
-  if ((SHELL_RUNS_DOWNLOAD_RE.test(text) || SOURCE_DOWNLOAD_RE.test(bare) || SHELL_STDIN_DOWNLOAD_RE.test(text) || PS_PIPE_RE.test(psBare) || PS_CALL_RE.test(psBare)) && on('pipe_to_shell')) return 'pipe_to_shell';
+  if ((SHELL_RUNS_DOWNLOAD_RE.test(text) || SOURCE_DOWNLOAD_RE.test(bare) || SHELL_STDIN_DOWNLOAD_RE.test(text) || SHELL_HEREDOC_DOWNLOAD_RE.test(text) || psDownloadToIex(psBare) || PS_CALL_RE.test(psBare)) && on('pipe_to_shell')) return 'pipe_to_shell';
+  const contentHit = checkDownloadContent(text);
+  if (contentHit) return contentHit;
   if ((PS_DISK_RE.test(bare)) && on('disk_overwrite')) return 'disk_overwrite';
   const segs = segmentsOf(text);
   const hit = checkSegments(segs, depth, known, rc);
@@ -1125,9 +1819,28 @@ function analyze(cmd, depth = 0, known = null, requoted = false, rc = 0) {
  * Check one shell command (Bash, sh, zsh or PowerShell text).
  * Returns the same shape as evaluate(): { verdict: 'allow' | 'block', confidence, rule, reason, engine, rules_version }.
  */
+/* analyze() for one whole command line, with the brace budget fresh; a line that spends it is refused (when any rule is on). */
+function analyzeLine(command) {
+  BRACE_WORK = 0;
+  BRACE_SEEN = new Map();
+  BRACE_UNLISTED = false;
+  SHELL_SEEN = new Map();
+  try {
+    const hit = analyze(command, 0);
+    if (hit || !BRACE_UNLISTED) return hit;
+    return ENABLED === null || ENABLED.size > 0 ? OVERFLOW : null;
+  } catch (e) {
+    // Any other throw (a bug, a stack overflow, a value that was not expected) means the line was not fully read: it is refused, never allowed.
+    return ENABLED === null || ENABLED.size > 0 ? OVERFLOW : null;
+  } finally {
+    BRACE_SEEN = new Map();
+    SHELL_SEEN = new Map();
+  }
+}
+
 function checkCommand(command) {
   // A command that is not text (null, a Buffer, a number, an array...) was never read, so it is refused, not allowed.
-  const hit = typeof command === 'string' ? analyze(command, 0) : NOT_A_STRING;
+  const hit = typeof command === 'string' ? analyzeLine(command) : NOT_A_STRING;
   if (!hit) return { verdict: 'allow', confidence: 1.0, rule: 'none', reason: null, engine: 'oss-local', rules_version: COMMAND_RULES_VERSION };
   return {
     verdict: 'block',
@@ -1145,7 +1858,7 @@ function denial(command, rules) {
   const saved = ENABLED;
   ENABLED = rules ? new Set(rules) : null;
   let hit;
-  try { hit = analyze(command, 0); } finally { ENABLED = saved; }
+  try { hit = analyzeLine(command); } finally { ENABLED = saved; }
   if (!hit) return null;
   return 'zn blocked this: ' + (REASONS[hit] || OVERFLOW_REASON) + ' (rule: destructive:' + hit + '). ' +
     'Ask the user to confirm before running this command. If they want it, they can run it in their own terminal; do not run it yourself.';
@@ -1154,4 +1867,11 @@ function denial(command, rules) {
 /** The rules the agent hooks apply when the user has not changed anything. The other four are opt-in. */
 const DEFAULT_RULES = ['rm_root_home', 'disk_overwrite'];
 
-module.exports = { checkCommand, denial, DEFAULT_RULES, COMMAND_RULES_VERSION, RULES: Object.keys(REASONS).map((k) => 'destructive:' + k) };
+/* Runs fn with the platform name ('win32', 'linux'...) the rules assume, for tests. */
+function withPlatform(platform, fn) {
+  const saved = PLATFORM;
+  PLATFORM = platform;
+  try { return fn(); } finally { PLATFORM = saved; }
+}
+
+module.exports = { checkCommand, denial, foldIfs, withPlatform, DEFAULT_RULES, COMMAND_RULES_VERSION, RULES: Object.keys(REASONS).map((k) => 'destructive:' + k) };

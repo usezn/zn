@@ -31,7 +31,8 @@ const { znCommand, cliName } = require('../zn-command');
 // Version of the policy rules (credential paths, zn home, secret commands,
 // command wrapping). Bump it when a rule changes; see CONTRIBUTING.md.
 const shellVars = require('../shell-vars');
-const POLICY_RULES_VERSION = '2026-11-30.8';
+const { normalizeWin32Spelling } = require('../win-path');
+const POLICY_RULES_VERSION = '2026-12-06.2';
 
 /* ------------------------------ paths ------------------------------ */
 
@@ -460,7 +461,12 @@ function protectedElsewhere(text, opts) {
 
 /* A relative name that, after a cd in the same command, is a credential file (cd ~/.aws && cat credentials, cd ~/.ssh && cat id_r*).
    Each folder the cd may lead to is tried; a cd zn cannot follow (cd $DIR, cd -) may lead to any credential folder of the home
-   folder, so the name is tried there too. Returns { cls, viaUnknown } (the credential class, and whether only the cd zn cannot follow led to it) or null. */
+   folder, so the name is tried there too. Returns { cls, viaUnknown, deny } (the credential class, whether only the cd zn cannot follow led to it,
+   and for a key file the refusal worked out at the folder the cd leads to) or null. */
+// What a relative name read after a cd may be: a credential file, the zn state folder or a private key file (a .env file has its own check).
+const CD_READ_KINDS = new Set(['credential', 'zn_state', 'keyfile']);
+// The files zn keeps in its own folder, as named when a cd zn cannot follow may lead there.
+const ZN_STATE_NAME_RE = /^(?:\.\/)*(?:config\.(?:json|toml)|vault[^/]*|identity\.age|audit[^/]*|keychain[^/]*|key_scope[^/]*|config-approval[^/]*)$/i;
 const CRED_HOME_DIRS = ['.aws', '.ssh', '.docker', '.kube', '.config/gh', '.config/gcloud', '.azure'];
 function credentialAfterCd(text, opts) {
   const bases = opts.cdBases;
@@ -469,20 +475,46 @@ function credentialAfterCd(text, opts) {
   const cwd = path.resolve(opts.cwd || process.cwd());
   const home = opts.home || os.homedir();
   const places = bases.dirs.filter((b) => b !== cwd);
+  // A glob (cd ~/keys && cat priv*, cd ~/.aws && cat cred*) is expanded in the folder the cd leads to, exactly as the same
+  // pattern written with that folder in front (globClass): a pattern too broad or too slow to check there is refused the same way.
+  const glob = GLOB_RE.test(t);
+  const classifyAt = (p) => (glob ? classifyWord(p, opts) : classifyPath(p, opts));
   // A folder zn followed is judged first: a match there does not depend on the cd zn cannot follow.
   for (const b of places) {
-    const c = classifyPath(path.join(b, text), opts);
-    if (c && c.kind === 'credential') return { cls: c, viaUnknown: false };
+    const p = path.join(b, text);
+    const c = classifyAt(p);
+    if (!c || !CD_READ_KINDS.has(c.kind)) continue;
+    // A key file is judged by what it holds in the folder the cd leads to (not in the folder the command starts in): a private key
+    // there is refused with that reason, and a certificate or public key there lets the next folder be tried.
+    if (c.kind === 'keyfile') {
+      // A pattern is listed in that folder and named as typed in the refusal.
+      const deny = glob ? keyFileDenial(text, c, { ...opts, cwd: b }) : keyFileDenial(p, c, opts);
+      if (deny) return { cls: c, viaUnknown: false, deny };
+      continue;
+    }
+    return { cls: c, viaUnknown: false };
   }
   // A cd zn cannot follow (cd $DIR, cd "$(dirname ...)") may lead into any credential folder of the home folder or the folder of a
   // file a credential environment variable names, so the name is judged there too, a bare config or config.json included.
   if (!bases.unknown) return null;
+  // The same cd may also lead to the home folder (.zn/config.json) or to zn's own folder (config.json, vault.age).
+  const own = homeRelClass(t);
+  if (own && own.kind === 'zn_state') return { cls: own, viaUnknown: true };
+  if (ZN_STATE_NAME_RE.test(t)) {
+    const znDirs = [path.join(home, '.zn')];
+    const znHome = contextOf(opts).znHome;
+    if (znHome) znDirs.push(znHome);
+    for (const d of znDirs) {
+      const c = classifyPath(path.join(d, text), opts);
+      if (c && c.kind === 'zn_state') return { cls: c, viaUnknown: true };
+    }
+  }
   const guesses = CRED_HOME_DIRS.map((d) => path.join(home, d));
   const creds = contextOf(opts).creds;
   for (const f of creds.files) guesses.push(path.dirname(f));
   for (const d of creds.dirs) guesses.push(d);
   for (const b of guesses) {
-    const c = classifyPath(path.join(b, text), opts);
+    const c = classifyAt(path.join(b, text));
     if (c && c.kind === 'credential') return { cls: c, viaUnknown: true };
   }
   return null;
@@ -571,11 +603,42 @@ function classifyResolved(abs, ctx) {
   return null;
 }
 
+// Windows spellings (/c/..., \\?\C:\..., \\localhost\c$\...) mapped to the drive form, so each one is classified like the
+// drive path it names. A device path that names no drive comes back unresolved and is refused. Only on win32.
+// opts.literal asks for the other reading: the text as a native tool opens it (/c/x/.env is C:\c\x\.env), not as Git Bash,
+// Cygwin or WSL map it. A tool path is judged under both readings (bothReadings); shell words get the mapped one first.
+function winSpelled(text, opts) {
+  return process.platform === 'win32' && !(opts && opts.literal) ? normalizeWin32Spelling(text) : { text, unresolved: false };
+}
+
+/** Runs `check(opts)` under the mapped reading of `p`, then under the literal one when the two differ; the first refusal wins. */
+function bothReadings(p, opts, check) {
+  const mapped = check(opts);
+  if (mapped) return mapped;
+  if (process.platform !== 'win32' || typeof p !== 'string' || normalizeWin32Spelling(p).text === p) return mapped;
+  return check({ ...opts, literal: true });
+}
+const UNRESOLVED_MESSAGE = 'zn blocked this: the path is a Windows device or volume path that does not name a drive, so zn cannot tell whether it is ~/.zn or a protected file. ' +
+  'Next step: use the drive path (C:\\...) instead, or ask the user to run it in their own terminal.';
+
 /** The absolute path a typed path names, after ~ and variables are expanded. */
 function resolvedOf(p, opts = {}) {
   const home = opts.home || os.homedir();
   const cwd = opts.cwd || process.cwd();
-  return path.resolve(cwd, stripStreams(expandEnv(expandHome(p, home), opts.env || process.env).text));
+  const spelled = winSpelled(expandEnv(expandHome(p, home), opts.env || process.env).text, opts);
+  // A device path that names no drive cannot be placed on disk: refused, never resolved as an ordinary path.
+  if (spelled.unresolved) throw Object.assign(new Error(UNRESOLVED_MESSAGE), { znUnresolved: true });
+  return path.resolve(cwd, stripStreams(spelled.text));
+}
+
+/** resolvedOf for a caller that returns a deny message: { abs } or { deny }. */
+function resolvedOrDeny(p, opts) {
+  try {
+    return { abs: resolvedOf(p, opts) };
+  } catch (e) {
+    if (e && e.znUnresolved) return { deny: UNRESOLVED_MESSAGE };
+    throw e;
+  }
 }
 
 /**
@@ -617,7 +680,9 @@ function classifyPath(p, opts = {}) {
   if (expanded.agentVar) {
     return { kind: 'agent_config', reason: 'the path comes from $' + expanded.agentVar + ', the agent configuration location' };
   }
-  expanded.text = stripStreams(expanded.text);
+  const spelled = winSpelled(expanded.text, opts);
+  if (spelled.unresolved) return { kind: 'unresolved', reason: 'a Windows device path that does not name a drive' };
+  expanded.text = stripStreams(spelled.text);
   // %D%.env, !D!.env, $D.env: a variable zn cannot expand right before the .env name (dotenvElsewhereOf refuses it).
   const lastName = expanded.text.split(/[\\/]/).pop();
   if (VAR_BEFORE_DOTENV_RE.test(lastName) && !ci(DOTENV_SAFE_RE).test(lastName)) return { kind: 'dotenv', reason: '.env file' };
@@ -664,6 +729,68 @@ function expandBraces(s, limit = 64, depth = 0) {
     }
   }
   return out;
+}
+
+/*
+ * The brace list the shell expands first in a word: the leftmost "{" whose matching "}" holds a comma at its own level
+ * ({a,b{c,d}} is one list of a and b{c,d}; the "{" of x{y is a plain character). null when there is none. One pass.
+ */
+function braceGroup(s) {
+  const open = [];
+  let best = null;
+  for (let k = 0; k < s.length; k++) {
+    const c = s[k];
+    if (c === '{') open.push({ at: k, commas: [] });
+    else if (c === ',' && open.length) open[open.length - 1].commas.push(k);
+    else if (c === '}' && open.length) {
+      const g = open.pop();
+      if (g.commas.length && (best === null || g.at < best.at)) best = { at: g.at, end: k, commas: g.commas };
+      // Every list still to come starts after this one.
+      if (best !== null && !open.length) break;
+    }
+  }
+  return best;
+}
+
+/**
+ * The words the shell makes of a word with brace lists, in its order and with repeats (curl{,} -> curl, curl;
+ * {a,b{c,d}} -> a, bc, bd; {,x} -> '', x). expandBraces() lists each alternative once, which is right for a path a rule
+ * matches but not for the words a command runs: the shell runs curl{,} as curl with the argument curl. null when there
+ * are more than `limit` words. With `dropEmpty`, the empty words the shell drops are left out before the limit is applied
+ * (`{,}{,}{,}{,}{,}{,}{,}` is no word at all, however many times it repeats).
+ */
+function braceWords(s, limit = 64, depth = 0, dropEmpty = false, steps = { n: 0 }) {
+  if (dropEmpty && depth === 0 && braceAllEmpty(s)) return [];
+  const g = braceGroup(s);
+  // Every word made counts, kept or dropped, so lists of empty words cannot add up to unbounded work.
+  if (!g) return ++steps.n > BRACE_WORD_STEPS ? null : dropEmpty && s === '' ? [] : [s];
+  if (depth >= BRACE_MAX_DEPTH) return null;
+  const out = [];
+  const cuts = [g.at, ...g.commas, g.end];
+  for (let n = 0; n + 1 < cuts.length; n++) {
+    const alt = s.slice(cuts[n] + 1, cuts[n + 1]);
+    const rest = braceWords(s.slice(0, g.at) + alt + s.slice(g.end + 1), limit, depth + 1, dropEmpty, steps);
+    if (rest === null || out.length + rest.length > limit) return null;
+    for (const x of rest) out.push(x);
+  }
+  return out;
+}
+
+// Most words braceWords() makes of one word, the dropped empty ones included.
+const BRACE_WORD_STEPS = 4096;
+
+/* Whether every word the shell makes of this one is empty: it is only brace lists of nothing ({,}, {,,}, {{,},}), at any
+   depth. Such a word is dropped whole, however many lists it has. */
+function braceAllEmpty(s) {
+  if (s === '' || !/^[{},]+$/.test(s)) return false;
+  for (let prev = null; prev !== s;) { prev = s; s = s.replace(/\{,+\}/g, ''); }
+  return s === '';
+}
+
+/* The words of braceWords() that the shell keeps: an empty unquoted word is dropped ({,curl} runs curl), and the empty
+   words do not count towards the limit. */
+function braceShellWords(s, limit = 64) {
+  return braceWords(s, limit, 0, true);
 }
 
 // POSIX character classes inside a bracket expression ("[[:alpha:]]").
@@ -826,7 +953,7 @@ function globRegExp(pattern) {
 // Representative paths a glob could name: a glob that matches one of them
 // is treated as naming that kind of file. Under the home directory and the project.
 const GLOB_EXAMPLES = ['.aws/credentials', '.aws/config', '.ssh/id_rsa', '.ssh/id_ed25519', '.ssh/my_key', '.netrc', '_netrc',
-  '.docker/config.json', '.config/gh/hosts.yml', '.git-credentials', '.pgpass', '.kube/config', '.config/gcloud/credentials.db',
+  '.docker/config.json', '.zn', '.zn/config.json', '.config/gh/hosts.yml', '.git-credentials', '.pgpass', '.kube/config', '.config/gcloud/credentials.db',
   '.config/gcloud/access_tokens.db', '.config/gcloud/application_default_credentials.json',
   '.azure/accessTokens.json', '.azure/msal_token_cache.json', '.npmrc', '.pypirc', '.zn/secrets.age', '.claude/settings.json',
   '.codex/hooks.json', '.cursor/hooks.json', '.config/opencode/opencode.json', '.config/opencode/plugins/zn.js'];
@@ -940,10 +1067,16 @@ function classifyWord(text, opts = {}) {
  * .env files are allowed once shadowed (only markers inside).
  */
 function readDenial(p, opts = {}) {
+  return bothReadings(p, opts, (o) => readDenialOnce(p, o));
+}
+
+function readDenialOnce(p, opts) {
   const c = classifyPath(p, opts);
   if (!c || c.kind === 'agent_config') return null;
   if (c.kind === 'dotenv') {
-    const abs = resolvedOf(p, opts);
+    const r = resolvedOrDeny(p, opts);
+    if (r.deny) return r.deny;
+    const abs = r.abs;
     const head = readHead(abs, DOTENV_SCAN_BYTES);
     if (head === null) return null; // missing file: nothing to protect
     // Not a regular file (a FIFO), or too big to check whole: refused rather than read.
@@ -959,6 +1092,7 @@ function readDenial(p, opts = {}) {
       (plain.length ? ' A value that is too short for that stays in the file: store it with `' + znCommand('secret set <NAME>') + '` and write __ZN_<NAME>__ in its place.' : '');
   }
   if (c.kind === 'zn_state') return vaultMessage(opts);
+  if (c.kind === 'unresolved') return UNRESOLVED_MESSAGE;
   if (c.kind === 'keyfile') return keyFileDenial(p, c, opts);
   return credentialDenial(p, c);
 }
@@ -1004,7 +1138,9 @@ function readHead(abs, max) {
 /* A .pem, .key or .p8 file: refused when it holds a private key, allowed when it is a certificate or a public key. */
 function keyFileDenial(p, c, opts) {
   if (GLOB_RE.test(p)) return keyFileGlobDenial(p, c, opts);
-  const text = readHead(resolvedOf(p, opts), KEY_SCAN_BYTES);
+  const r = resolvedOrDeny(p, opts);
+  if (r.deny) return r.deny;
+  const text = readHead(r.abs, KEY_SCAN_BYTES);
   if (text === null) return null; // missing file: nothing to protect
   if (text === NOT_A_FILE || PRIVATE_KEY_RE.test(text)) return credentialDenial(p, c);
   return null;
@@ -1020,7 +1156,10 @@ function keyFileGlobDenial(p, c, opts) {
   if (alts.length * p.length > GLOB_WORK_MAX) return credentialDenial(p, broad);
   for (const alt of alts) {
     if (overBudget(opts.budget, 1)) return TOO_SLOW_MESSAGE;
-    const abs = slash(path.resolve(opts.cwd || ctx.cwd, expandEnv(expandHome(alt, ctx.home), opts.env || ctx.env).text));
+    // A Windows spelling (/c/x/*.pem, //c/x/*.pem) is mapped to the drive form before the folder is listed.
+    const spelledAlt = winSpelled(expandEnv(expandHome(alt, ctx.home), opts.env || ctx.env).text, opts);
+    if (spelledAlt.unresolved) return credentialDenial(p, broad);
+    const abs = slash(path.resolve(opts.cwd || ctx.cwd, spelledAlt.text));
     const hits = globOnDisk(abs, opts.budget);
     if (hits === 'too-slow') return TOO_SLOW_MESSAGE;
     if (hits === 'too-broad') return credentialDenial(p, broad);
@@ -1064,7 +1203,12 @@ function agentConfigDenial(p, c) {
  * ones that need this check. `texts` is what the call would write (a file body, a replacement, a patch); returns a deny message or null.
  */
 function loaderEnvWriteDenial(p, texts, opts = {}) {
+  return bothReadings(p, opts, (o) => loaderEnvWriteDenialOnce(p, texts, o));
+}
+
+function loaderEnvWriteDenialOnce(p, texts, opts) {
   const c = classifyPath(p, opts);
+  if (c && c.kind === 'unresolved') return UNRESOLVED_MESSAGE;
   if (!c || c.kind !== 'dotenv') return null;
   // An edit that could not be applied to the file as it is: the result is unknown, so the write is refused.
   if (texts && texts.unresolved) {
@@ -1129,7 +1273,12 @@ function dotenvxGetDenial(p) {
  * read, which only gets the read checks.
  */
 function dotenvUnseenWriteDenial(p, texts, opts = {}) {
+  return bothReadings(p, opts, (o) => dotenvUnseenWriteDenialOnce(p, texts, o));
+}
+
+function dotenvUnseenWriteDenialOnce(p, texts, opts) {
   const c = classifyPath(p, opts);
+  if (c && c.kind === 'unresolved') return UNRESOLVED_MESSAGE;
   if (!c || c.kind !== 'dotenv') return null;
   if (texts && texts.complete && !texts.unresolved) return null;
   const base = path.basename(String(p));
@@ -1146,10 +1295,32 @@ function dotenvShellWriteDenial(verdict, p) {
 
 /** Writes are only blocked for zn's own state and the agents' hook and plugin configuration. */
 function writeDenial(p, opts = {}) {
+  return bothReadings(p, opts, (o) => writeDenialOnce(p, o));
+}
+
+function writeDenialOnce(p, opts) {
   const c = classifyPath(p, opts);
   if (c && c.kind === 'zn_state') return vaultMessage(opts);
   if (c && c.kind === 'agent_config') return agentConfigDenial(p, c);
+  if (c && c.kind === 'unresolved') return UNRESOLVED_MESSAGE;
   return null;
+}
+
+/*
+ * A path named in the arguments of an MCP tool: refused when it leads to the zn state folder, a credential file or a private key
+ * file. On Windows the device and drive spellings are read as the drive path they name (\\?\C:\x is C:\x), and a device or volume
+ * path that names no drive is refused, as for the other checks; elsewhere they are ordinary text. The tool's name is not trusted,
+ * so a read and a write are judged the same. A .env file has its own check, and agent configuration is not judged here.
+ */
+function mcpPathDenial(p, opts = {}) {
+  if (typeof p !== 'string' || !p.trim()) return null;
+  const name = p.trim();
+  return bothReadings(name, opts, (o) => {
+    const c = classifyPath(name, o);
+    if (c && c.kind === 'unresolved') return UNRESOLVED_MESSAGE;
+    if (!c || (c.kind !== 'zn_state' && c.kind !== 'credential' && c.kind !== 'keyfile')) return null;
+    return readDenial(name, o);
+  });
 }
 
 /* ------------------- agent memory and instruction files ------------------- */
@@ -1496,6 +1667,8 @@ const DQ_ESCAPABLE = /["\\$`\n]/;
  *        ; & | newline ( ) or end of string)
  *   substitution: true if $( or ` appears inside the first command
  *   words[].text is the word with quotes removed (approximation of bash)
+ *   words[].dollars (only when there is one) lists the offsets in text of each
+ *        unquoted, unescaped $ (an expansion the shell splits into words)
  */
 function scanFirstCommand(cmd, posix = false) {
   const s = String(cmd);
@@ -1554,6 +1727,12 @@ function scanFirstCommand(cmd, posix = false) {
       return { end: i, words, substitution, operator: ch, unterminated: false };
     }
     if (ch === ' ' || ch === '\t') { endWord(); continue; }
+    if (ch === '$') {
+      const at = cur ? cur.text.length : 0;
+      pushChar(ch, i);
+      (cur.dollars || (cur.dollars = [])).push(at);
+      continue;
+    }
     pushChar(ch, i);
   }
   endWord();
@@ -2513,6 +2692,9 @@ function launcherCodes(w, k, name, out) {
   return false;
 }
 
+// The launchers launcherCodes() reads that FALLBACK_LAUNCHERS does not list.
+const BRACE_LAUNCHERS = new Set(['eval', 'iex', 'invoke-expression', 'watch', 'env']);
+
 function codesOfCommand(w, out) {
   for (let j = 1; j < w.length; j++) {
     if (!/^-arg/i.test(w[j - 1].text) || !w[j].text) continue;
@@ -2522,7 +2704,23 @@ function codesOfCommand(w, out) {
   let k = first;
   let resolved = false;
   for (let guard = 0; k >= 0 && k < w.length && guard < 16; guard++) {
-    const name = programName(w[k].text);
+    // A brace list in the launcher or a wrapper is read as the words the shell makes of it ({env,bash} -c is env bash -c).
+    // Too many to list: when an alternative is a launcher or a wrapper, the rest of the command is read as code.
+    const t = w[k].text;
+    if (t.indexOf('{') >= 0 && t.indexOf(',') >= 0) {
+      const alts = braceShellWords(t);
+      if (alts === null) {
+        const names = expandBraces(t, 4096);
+        if (names === null || names.some((a) => BRACE_LAUNCHERS.has(programName(a)) || FALLBACK_LAUNCHERS.has(programName(a)) ||
+          Object.prototype.hasOwnProperty.call(GIT_WRAPPERS, programName(a)))) out.add(w.slice(k).map((x) => x.text).join(' '));
+        break;
+      }
+      if (alts.length !== 1 || alts[0] !== t) {
+        w = w.slice(0, k).concat(alts.map((a) => ({ ...w[k], text: a })), w.slice(k + 1));
+        continue;
+      }
+    }
+    const name = programName(t);
     if (launcherCodes(w, k, name, out)) { resolved = true; break; }
     if (!Object.prototype.hasOwnProperty.call(GIT_WRAPPERS, name)) break;
     k = skipWrapper(w, k, name);
@@ -3133,7 +3331,15 @@ function shellAssignments(cmd, opts) {
 }
 const PRINTF_V_RE = /(^|[\s;&|(){}])printf\s+-v\s+([A-Za-z_][A-Za-z0-9_]{0,63})\s+([^;&|\n]*)/g;
 
+/* The command read as written, then with ${IFS}, $IFS and ${IFS:0:1} read as the spaces they stand for (tee${IFS}~/.zn/config.json). */
 function bashDenialOf(cmd, opts = {}) {
+  const found = bashDenialText(cmd, opts);
+  if (found || typeof cmd !== 'string' || !cmd.includes('IFS')) return found;
+  const folded = require('../destructive').foldIfs(cmd);
+  return folded === cmd ? found : bashDenialText(folded, opts);
+}
+
+function bashDenialText(cmd, opts = {}) {
   if (String(cmd || '').length > SHELL_SCAN_CAP) return TOO_LONG_MESSAGE;
   const admin = adminCommand(cmd);
   if (admin) return adminDenial(admin, opts, cmd);
@@ -3465,9 +3671,10 @@ function bashDenialOf(cmd, opts = {}) {
             'to the model. Give the absolute path of the file, for example `cat /absolute/path/to/config`, or use a cd that zn can follow, ' +
             'for example `cd app && cat config`.';
         }
-        const d = denialOf(cc, text, opts);
+        const d = found.deny || denialOf(cc, text, opts);
         if (/[*?[]/.test(text)) { globDeny = globDeny || d; continue; }
-        return d;
+        // Nothing to refuse for this name: the words after it are still checked.
+        if (d) return d;
       }
     }
     if (!c) {
@@ -3480,6 +3687,8 @@ function bashDenialOf(cmd, opts = {}) {
       continue;
     }
     if (c.kind === 'zn_state') return denialOf(c, text, opts);
+    // A device path that names no drive: refused for a read, a write and a redirection alike (fail closed).
+    if (c.kind === 'unresolved') return UNRESOLVED_MESSAGE;
     if (c.kind === 'agent_config') {
       if (w.redirectTarget || writing) return agentConfigDenial(text, c);
       continue; // reading the settings is allowed
@@ -4428,10 +4637,13 @@ function isGit(head) {
 const GIT_WRAPPERS = {
   sudo: 'ugphCDrtUTR', doas: 'uC', env: 'uCS', command: '', nohup: '', time: 'fo', builtin: '', exec: 'a', nice: 'n', timeout: 'sk',
   xargs: 'IinLPdEsa', setsid: '', ionice: 'cnpPu', stdbuf: 'ioe', busybox: '',
-  chrt: 'TPD', taskset: 'c', chroot: 'ug', runuser: 'ugGsTw', unbuffer: '', strace: 'eopsuEaOSbPIX', ltrace: 'eopsunal', nsenter: 'tSG', flock: 'wE',
+  chrt: 'TPD', taskset: 'c', chroot: 'ug', runuser: 'ugGsw', unbuffer: '', strace: 'eopsuEaOSbPIX', ltrace: 'eopsunal', nsenter: 'tSG', flock: 'wE',
+  unshare: 'RwSG', setpriv: '', prlimit: 'po', numactl: 'NmiCpw', 'systemd-run': 'pEHMuD', pkexec: '', watch: 'n', parallel: 'jnNSaILlCdP',
+  cpulimit: 'lpe', faketime: '', bwrap: '', firejail: '', gosu: '', 'su-exec': '', setarch: '', linux32: '', linux64: '', newgrp: '',
+  'xvfb-run': 'efnpsw', torify: 'aPup', torsocks: 'aPup',
 };
 // Wrappers that take positional arguments before the command: chrt <priority>, taskset <mask> (not with -c), chroot <newroot>, flock <lock>.
-const WRAPPER_POSITIONAL = { chrt: 1, taskset: 1, chroot: 1, flock: 1 };
+const WRAPPER_POSITIONAL = { chrt: 1, taskset: 1, chroot: 1, flock: 1, faketime: 1, gosu: 1, 'su-exec': 1, setarch: 1, newgrp: 1 };
 // Long options of each wrapper that take the next word as their value, from its own manual (--opt=value is one word either way).
 // Per wrapper: a name is read the way that tool reads it, and a long option not listed for the wrapper is a flag (so the chain is
 // unsure and the later words are read as commands too). sudo --shell and --login, nsenter --pid and --user are flags.
@@ -4447,13 +4659,29 @@ const WRAPPER_LONG_VALUE = {
   chrt: new Set(['--sched-runtime', '--sched-period', '--sched-deadline']),
   chroot: new Set(['--userspec', '--groups']),
   runuser: new Set(['--user', '--group', '--supp-group', '--shell', '--command', '--whitelist-environment', '--session-command']),
+  unshare: new Set(['--root', '--wd', '--setuid', '--setgid', '--propagation', '--map-user', '--map-group', '--map-users', '--map-groups', '--monotonic', '--boottime', '--setgroups']),
+  setpriv: new Set(['--reuid', '--regid', '--ruid', '--rgid', '--euid', '--egid', '--groups', '--inh-caps', '--ambient-caps', '--bounding-set', '--securebits', '--pdeathsig', '--selinux-label', '--apparmor-profile', '--landlock-access', '--landlock-rule']),
+  prlimit: new Set(['--pid', '--output']),
+  numactl: new Set(['--cpunodebind', '--cpubind', '--membind', '--interleave', '--preferred', '--physcpubind', '--preferred-many', '--weighted-interleave']),
+  'systemd-run': new Set(['--unit', '--description', '--slice', '--property', '--setenv', '--working-directory', '--uid', '--gid', '--nice', '--on-active', '--on-boot', '--on-startup', '--on-unit-active', '--on-unit-inactive', '--on-calendar', '--timer-property', '--service-type', '--host', '--machine', '--root']),
+  pkexec: new Set(['--user']),
+  watch: new Set(['--interval']),
+  parallel: new Set(['--jobs', '--max-args', '--delimiter', '--arg-file', '--sshlogin', '--colsep', '--results', '--joblog', '--delay', '--timeout', '--retries', '--halt', '--workdir', '--wd', '--tmpdir', '--header', '--sshloginfile', '--slf', '--rpl']),
+  cpulimit: new Set(['--limit', '--pid', '--exe']),
+  bwrap: new Set(['--tmpfs', '--proc', '--dev', '--dir', '--chdir', '--unsetenv', '--uid', '--gid', '--hostname', '--perms', '--size', '--seccomp', '--args', '--sync-fd', '--userns', '--userns2', '--pidns', '--cap-add', '--cap-drop', '--lock-file', '--exec-label', '--file-label', '--block-fd', '--info-fd', '--json-status-fd', '--mqueue', '--remount-ro', '--userns-block-fd', '--add-seccomp-fd', '--tmp-overlay', '--ro-overlay', '--overlay-src']),
+  'xvfb-run': new Set(['--error-file', '--server-num', '--auth-file', '--server-args', '--xauth-protocol', '--wait']),
   flock: new Set(['--timeout', '--wait', '--conflict-exit-code', '--command']),
   nsenter: new Set(['--target', '--setuid', '--setgid']),
+};
+// Long options that take more than one following word (bwrap --bind SRC DEST): the number of words each takes.
+const WRAPPER_LONG_MULTI = {
+  bwrap: { '--bind': 2, '--bind-try': 2, '--ro-bind': 2, '--ro-bind-try': 2, '--dev-bind': 2, '--dev-bind-try': 2, '--symlink': 2, '--file': 2,
+    '--bind-data': 2, '--ro-bind-data': 2, '--setenv': 2, '--chmod': 2, '--overlay': 3 },
 };
 const NO_LONG_VALUE = new Set();
 // A word taken as an option's value that names a program zn reads (rm, sh, find, curl ...) may really be the program, if the
 // option was guessed wrong: the chain is then unsure, so that word and the later ones are read as commands too.
-const SKIPPED_PROGRAM_RE = /^(?:rm|rmdir|del|erase|rd|ri|remove-item|shred|mkfs[a-z0-9.]*|mke2fs|mkswap|wipefs|blkdiscard|dd|find|chmod|chown|chgrp|sh|bash|zsh|dash|ksh|ash|mksh|rbash|su|eval|cmd|pwsh|powershell|python[0-9.]*|perl|ruby|node|curl|wget|iwr|irm|aria2c|fetch)$/i;
+const SKIPPED_PROGRAM_RE = /^(?:rm|rmdir|del|erase|rd|ri|remove-item|shred|mkfs[a-z0-9.]*|mke2fs|mkswap|wipefs|blkdiscard|dd|find|chmod|chown|chgrp|setfacl|chattr|icacls|takeown|sgdisk|fdisk|cfdisk|gdisk|cgdisk|sfdisk|parted|cryptsetup|nvme|diskutil|sh|bash|zsh|dash|ksh|ash|mksh|rbash|fish|csh|tcsh|nu|su|eval|cmd|pwsh|powershell|python[0-9.]*|perl|ruby|node|curl|wget|wget2|iwr|irm|aria2c|fetch|http|https|xh|xhs|lynx|w3m|links|elinks|axel|lwp-request)$/i;
 const skippedIsProgram = (t) => SKIPPED_PROGRAM_RE.test(String(t).replace(/^\(+/, '').split(/[\\/]/).pop());
 // A word in command position that reads like an option value, not a program: a number or duration (10, +5, 1e3),
 // a one-letter mode (stdbuf L), a user:group, a list or a format (%e).
@@ -4479,10 +4707,11 @@ function skipWrapper(words, k, name, info) {
     const t = textAt(k);
     if (t === '--') { k++; break; }
     if (t.startsWith('--') && t.length > 2) {
-      const valued = !t.includes('=') && (WRAPPER_LONG_VALUE[name] || NO_LONG_VALUE).has(t);
+      const multi = (WRAPPER_LONG_MULTI[name] || {})[t] || 0;
+      const valued = !t.includes('=') && (multi > 0 || (WRAPPER_LONG_VALUE[name] || NO_LONG_VALUE).has(t));
       if (!valued && !t.includes('=')) unsure = true;
       if (valued && k + 1 < words.length && skippedIsProgram(textAt(k + 1))) unsure = true;
-      k += valued ? 2 : 1;
+      k += valued ? 1 + (multi || 1) : 1;
       continue;
     }
     if (t.startsWith('-') && t.length > 1) {
@@ -4499,7 +4728,11 @@ function skipWrapper(words, k, name, info) {
   }
   // timeout's first operand is the duration, whatever its spelling (5, 1.5m, inf, 1e3, +5, 0x10): GNU reads it with strtod.
   if (name === 'timeout' && k < words.length) k++;
-  if (WRAPPER_POSITIONAL[name] && k < words.length && !(name === 'taskset' && sawC)) k += WRAPPER_POSITIONAL[name];
+  if (WRAPPER_POSITIONAL[name] && k < words.length && !(name === 'taskset' && sawC)) {
+    // A positional that is a program zn reads (setarch rm -rf DIR: no architecture given) may be the command itself.
+    if (skippedIsProgram(textAt(k))) unsure = true;
+    k += WRAPPER_POSITIONAL[name];
+  }
   if (info && (unsure || (k < words.length && VALUE_LIKE_RE.test(textAt(k))))) info.unsure = true;
   return k;
 }
@@ -4649,10 +4882,16 @@ function cdBasesOf(readings, opts) {
         bases = [...new Set([...bases, ...back])];
         continue;
       }
-      const target = t === '-' ? '-' : expandEnv(expandHome(t, home), env).text;
-      if (target === '-' || /[$`*?[{]/.test(target)) { unknown = true; continue; }
+      const expandedTarget = t === '-' ? '-' : expandEnv(expandHome(t, home), env).text;
+      if (expandedTarget === '-' || /[$`*?[{]/.test(expandedTarget)) { unknown = true; continue; }
+      // A Windows spelling (/c/x, //c/x) is mapped to the drive form first. One that names no drive is a folder zn cannot follow.
+      const spelledTarget = winSpelled(expandedTarget);
+      if (spelledTarget.unresolved) { unknown = true; continue; }
+      // PowerShell and cmd enter `cd /c/x` literally (C:\c\x), Git Bash, Cygwin and WSL as C:\x: both places are bases.
+      const targets = [spelledTarget.text];
+      if (process.platform === 'win32' && spelledTarget.text !== expandedTarget) targets.push(expandedTarget);
       const next = new Set(bases);
-      for (const b of bases) {
+      for (const target of targets) for (const b of bases) {
         const lex = path.resolve(b, target);
         next.add(lex);
         // cd ag, cd -P ag/..: with ag a link into .agents, the real place is the hook folder.
@@ -4690,7 +4929,9 @@ function dotenvElsewhereOf(text, opts, kind = 'dotenv') {
   const home = opts.home || os.homedir();
   const env = opts.env || process.env;
   const expanded = expandEnv(expandHome(text, home), env).text;
-  const missing = !fs.existsSync(resolvedOf(text, opts));
+  const placed = resolvedOrDeny(text, opts);
+  if (placed.deny) return placed.deny;
+  const missing = !fs.existsSync(placed.abs);
   // $DIR/.env with a variable zn does not know, or a path whose start is the output of another command
   // (`cat $(echo app)/.env` leaves the word /.env right after the closing bracket).
   const cmdText = opts.cmdText || '';
@@ -4794,6 +5035,7 @@ function denialOf(c, text, opts) {
   if (c.kind === 'zn_state') return vaultMessage(opts);
   if (c.kind === 'keyfile') return keyFileDenial(text, c, opts);
   if (c.kind === 'dotenv') return readDenial(text, opts);
+  if (c.kind === 'unresolved') return UNRESOLVED_MESSAGE;
   return credentialDenial(text, c);
 }
 
@@ -4990,6 +5232,22 @@ function egressInterpreter(words, k, text, found) {
   found.push({ urls: code.match(EGRESS_URLS_IN_TEXT_RE) || [], parts: [{ where: 'code', text: code }] });
 }
 
+/* Whether a brace word too large to list word by word may still stand for a network program, a wrapper, a keyword or an
+   assignment: each alternative is looked at once (true when even that is too many). */
+function braceMayRequest(t) {
+  const alts = expandBraces(t, 4096);
+  return alts === null || alts.some((a) => {
+    const n = programName(a);
+    return Boolean(egressProgramOf(n)) || ASSIGNMENT_RE.test(a) || EGRESS_KEYWORDS.has(n) || Object.prototype.hasOwnProperty.call(GIT_WRAPPERS, n);
+  });
+}
+
+/* A command with a brace word too large to list that may start a request: the whole command is scanned as what it
+   sends, with no host to allow, so a secret anywhere in it is still found (the shell may send any of its words). */
+function braceOverRequest(cmd) {
+  return { urls: [], parts: [{ where: 'code', text: 'a command whose brace lists make too many words for zn to check' }, { where: 'code', text: String(cmd) }] };
+}
+
 // One reading of the command text: the requests it makes go to `found`. `raw` is the command as written (for heredocs).
 function egressCollectText(raw, text, opts, depth, found) {
   const vars = shellVars.newScope();
@@ -5003,13 +5261,13 @@ function egressCollectText(raw, text, opts, depth, found) {
     // Literal variables assigned earlier on the line are filled in (X=curl; $X ...). A variable an assignment may not have
     // changed (after &&, in an if, ...) holds each of its values: every reading is looked at.
     const readings = shellVars.applyVariants(vars, scan.words.map((w) => w.text), op, 0);
-    // Past the variable limits (too many possible values or combinations) the readings are incomplete: refuse rather
-    // than check only some of them (the same marker as a command too nested to check).
+    // Past the variable limits (too many possible values or combinations, or too much substituted text) the readings are
+    // incomplete: refuse rather than check only some of them (the same marker as a command too nested to check).
     if (vars.overflow) {
-      found.push({ urls: [], parts: [{ where: 'code', text: 'a command whose variables have too many possible values for zn to check' }] });
+      found.push({ urls: [], parts: [{ where: 'code', text: 'a command whose variables have too many possible values or too much text for zn to check' }] });
       return;
     }
-    for (const filled of readings) {
+    readings: for (const filled of readings) {
       let words = scan.words;
       if (filled.length !== words.length || filled.some((t, i) => t !== words[i].text)) words = filled.map((t) => ({ text: t }));
       let k = -1;
@@ -5019,15 +5277,25 @@ function egressCollectText(raw, text, opts, depth, found) {
       let chainAt = -1;
       while (i < words.length) {
         const t = words[i].text;
-        let name = programName(t);
-        // {curl,-H,x,URL} is the words curl -H x URL.
-        if (t.indexOf('{') >= 0 && t.indexOf(',') > 0) {
-          const alts = expandBraces(t);
-          if (alts && alts.length > 1 && egressProgramOf(programName(alts[0]))) {
+        // The shell puts each alternative of a brace list in its place as a word of its own, repeats included:
+        // {curl,-H,x,URL} is curl -H x URL, curl{,} is curl curl, {env,curl} is env curl. Too many words to list are
+        // refused, like too many variable values. An assignment (X={a,b}) is not expanded by the shell.
+        if (t.indexOf('{') >= 0 && t.indexOf(',') >= 0 && !ASSIGNMENT_RE.test(t)) {
+          const alts = braceShellWords(t);
+          if (alts === null) {
+            // Unless none of its alternatives could start a request (echo{,}{,}{,}{,}{,}{,}{,} is only ever echo).
+            if (!braceMayRequest(t)) break;
+            // This command only: the commands after it on the line (and the shell code and substitutions of the text) are
+            // still read, so a secret in a later request is not hidden behind it.
+            found.push(braceOverRequest(rest.slice(0, scan.end)));
+            continue readings;
+          }
+          if (alts.length !== 1 || alts[0] !== t) {
             words = words.slice(0, i).concat(alts.map((a) => ({ text: a })), words.slice(i + 1));
-            name = programName(alts[0]);
+            continue;
           }
         }
+        const name = programName(t);
         prog = egressProgramOf(name);
         if (prog) { k = i; break; }
         if (ASSIGNMENT_RE.test(t) || EGRESS_KEYWORDS.has(name)) { i++; continue; }
@@ -5246,7 +5514,10 @@ function egressLabel(part, start) {
 }
 
 module.exports = {
+  SKIPPED_PROGRAM_RE,
   POLICY_RULES_VERSION,
+  mcpPathDenial,
+  resolvedOf,
   WRAPPER_NAMES: new Set(Object.keys(GIT_WRAPPERS)),
   skipWrapper,
   gitStart,
@@ -5258,6 +5529,7 @@ module.exports = {
   _decodeAnsiC: decodeAnsiC,
   _globClassSource: globClassSource,
   expandBraces,
+  braceWords,
   readDenial,
   writeDenial,
   loaderEnvWriteDenial,
