@@ -924,6 +924,39 @@ impl ZnConfig {
         serde_json::from_str(content).map_err(|e| anyhow!(config_parse_problem(file, content, &e)))
     }
 
+    /// Whether a settings file is there. Looks at the file type without opening
+    /// it, so a named pipe can never make zn wait for input. A link that points
+    /// to nothing and anything that is not a regular file (a folder, a named
+    /// pipe, a device) is an error that says so, instead of being skipped.
+    fn settings_file_present(path: &Path) -> Result<bool> {
+        let shown = crate::user_errors::display_path(path);
+        let link = match std::fs::symlink_metadata(path) {
+            Ok(m) => m,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => {
+                return Err(anyhow!(crate::user_errors::config_unreadable(
+                    &shown,
+                    &e.to_string()
+                )))
+            }
+        };
+        match std::fs::metadata(path) {
+            Ok(m) if m.is_file() => Ok(true),
+            Ok(m) => Err(anyhow!(crate::user_errors::config_not_a_file(
+                &shown,
+                file_kind_name(&m.file_type()),
+                link.file_type().is_symlink()
+            ))),
+            Err(e) if link.file_type().is_symlink() && e.kind() == std::io::ErrorKind::NotFound => {
+                Err(anyhow!(crate::user_errors::config_dangling_link(&shown)))
+            }
+            Err(e) => Err(anyhow!(crate::user_errors::config_unreadable(
+                &shown,
+                &e.to_string()
+            ))),
+        }
+    }
+
     fn read_settings_file(path: &Path) -> Result<String> {
         std::fs::read_to_string(path).map_err(|e| {
             anyhow!(
@@ -959,7 +992,7 @@ impl ZnConfig {
             if !is_json {
                 return Err(anyhow!(crate::user_errors::config_not_json(&shown)));
             }
-            if !p.exists() {
+            if !Self::settings_file_present(p)? {
                 return Err(anyhow!(crate::user_errors::config_missing(&shown)));
             }
             let content = Self::read_settings_file(p)?;
@@ -972,7 +1005,7 @@ impl ZnConfig {
             let mut found = None;
             for option in config_options {
                 let option_path = Path::new(option);
-                if option_path.exists() {
+                if Self::settings_file_present(option_path)? {
                     let shown = crate::user_errors::display_path(option_path);
                     let content = Self::read_settings_file(option_path)?;
                     found = Some(Self::parse_text(&shown, &content)?);
@@ -1586,6 +1619,27 @@ pub fn config_parse_problem(file: &str, content: &str, err: &serde_json::Error) 
         }
         Category::Io => format!("zn could not read the settings file {file}: {err}"),
     }
+}
+
+/// What a path that is not a regular file is, in words for people.
+fn file_kind_name(t: &std::fs::FileType) -> &'static str {
+    if t.is_dir() {
+        return "a folder";
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::FileTypeExt;
+        if t.is_fifo() {
+            return "a named pipe";
+        }
+        if t.is_socket() {
+            return "a socket";
+        }
+        if t.is_char_device() || t.is_block_device() {
+            return "a device";
+        }
+    }
+    "not a regular file"
 }
 
 /// serde's syntax message without its position suffix.
@@ -2344,5 +2398,71 @@ mod kms_type_tests {
                 .to_string();
             assert!(err.contains("kms.key_id"), "{err}");
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod settings_file_type_tests {
+    use super::*;
+
+    fn in_dir(name: &str) -> (tempfile::TempDir, std::path::PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join(name);
+        (dir, p)
+    }
+
+    #[test]
+    fn a_dangling_link_is_refused_not_skipped() {
+        let (dir, link) = in_dir("zn.json");
+        std::os::unix::fs::symlink(dir.path().join("nowhere.json"), &link).unwrap();
+        for result in [
+            ZnConfig::load_with_notices(Some(&link)).map(|_| ()),
+            ZnConfig::settings_file_present(&link).map(|_| ()),
+        ] {
+            let msg = result.expect_err("must refuse").to_string();
+            assert!(
+                msg.contains("symbolic link") && msg.contains("points to nothing"),
+                "{msg}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_named_pipe_is_refused_without_waiting_for_input() {
+        let (_dir, fifo) = in_dir("zn.json");
+        let c = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        let msg = ZnConfig::load_with_notices(Some(&fifo))
+            .expect_err("must refuse")
+            .to_string();
+        assert!(
+            msg.contains("named pipe") && msg.contains("regular file"),
+            "{msg}"
+        );
+    }
+
+    #[test]
+    fn a_folder_named_like_the_settings_file_is_refused() {
+        let (_dir, folder) = in_dir("zn.json");
+        std::fs::create_dir(&folder).unwrap();
+        let msg = ZnConfig::load_with_notices(Some(&folder))
+            .expect_err("must refuse")
+            .to_string();
+        assert!(
+            msg.contains("a folder") && msg.contains("regular file"),
+            "{msg}"
+        );
+    }
+
+    #[test]
+    fn a_missing_file_and_a_link_to_a_real_file_still_work() {
+        let (dir, missing) = in_dir("zn.json");
+        assert!(!ZnConfig::settings_file_present(&missing).unwrap());
+        let real = dir.path().join("real.json");
+        std::fs::write(&real, "{}").unwrap();
+        let link = dir.path().join("link.json");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        assert!(ZnConfig::settings_file_present(&link).unwrap());
+        assert!(ZnConfig::load_with_notices(Some(&link)).is_ok());
     }
 }

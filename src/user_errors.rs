@@ -144,6 +144,33 @@ pub fn config_missing(file: &str) -> String {
     )
 }
 
+/// The settings file is a link that points to nothing.
+pub fn config_dangling_link(file: &str) -> String {
+    format!(
+        "the settings file {file} is a symbolic link that points to nothing, so zn did not start with default settings by mistake. Fix the link so that it points to your settings file, or remove it and create a fresh one with: zn init"
+    )
+}
+
+/// The settings file is not a regular file (a folder, a named pipe, a device).
+pub fn config_not_a_file(file: &str, kind: &str, through_link: bool) -> String {
+    let what = if through_link {
+        format!("a link to {kind}")
+    } else {
+        kind.to_string()
+    };
+    format!(
+        "the settings file {file} is {what}, not a regular file. zn reads settings from a regular JSON file only, and never waits on a pipe. Replace it with a regular file, or create a fresh one with: zn init"
+    )
+}
+
+/// The settings file exists but zn cannot look at it.
+pub fn config_unreadable(file: &str, reason: &str) -> String {
+    format!(
+        "zn could not read the settings file {file}: {}. Check that this user can read the file and its folder.",
+        plain_text(reason)
+    )
+}
+
 /// An explicit `--config` file that is not JSON.
 pub fn config_not_json(file: &str) -> String {
     format!(

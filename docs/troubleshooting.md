@@ -1914,6 +1914,20 @@ Then zn checked the text with the local rules only, on your machine, and the res
 - A message that ends with "More: <https://usezn.com/docs/zn-gate/troubleshooting/>" (a vault that did not start, a damaged vault file, a failed audit log check) points to this page. [Section 5](#5-your-secret-vault-is-locked) covers the vault, and [section 10](#10-the-evidence-log--is-damaged) the logs.
 - A message that ends with "Docs: docs/audit.md" means the [audit page](audit.md): [`docs/audit.md`](https://github.com/usezn/zn/blob/main/docs/audit.md) on GitHub.
 
+## The zn.json settings file is a link to nothing, a folder or a pipe
+
+#### "the settings file `<file>` is a symbolic link that points to nothing"
+
+**What happened:** `zn.json` is a link (shortcut) to a file that is not there. zn stops instead of quietly starting with its default settings, which could leave a protection you set in the file turned off.
+
+**What to do:** fix the link so it points to your settings file, or remove it and create a fresh file with `zn init`. Then start zn again.
+
+#### "the settings file `<file>` is a folder / a named pipe / a device, not a regular file"
+
+**What happened:** something that is not an ordinary file has the name of the settings file. zn reads settings from a regular JSON file only, and it never waits on a named pipe.
+
+**What to do:** replace it with a regular file, or create one with `zn init`. Then start zn again.
+
 ## Also useful
 
 - Your agent blocks every prompt after you upgraded or removed Node.js: see [If your agent blocks every prompt](compat.md#if-your-agent-blocks-every-prompt).
