@@ -51,7 +51,7 @@ _AI = re.ASCII | re.IGNORECASE
 
 _ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 _SHELLS = {"sh", "bash", "zsh", "dash", "ksh", "ash", "mksh", "rbash"}
-_POWERSHELLS = {"pwsh", "powershell"}
+_POWERSHELLS = {"pwsh", "pwsh-preview", "powershell"}
 _DOWNLOADERS = {"curl", "wget", "iwr", "irm", "invoke-webrequest", "invoke-restmethod", "aria2c", "fetch"}
 _RM_HEADS = {"rm", "remove-item", "ri", "del", "erase", "rd", "rmdir"}
 _CMD_HEADS = {"rd", "rmdir", "del", "erase"}
@@ -916,11 +916,18 @@ def _resolve_dots(t: str) -> str:
     return anchor + "/".join(out)
 
 
+_TILDE_USER_RE = re.compile(r"^~([A-Za-z_][A-Za-z0-9_.-]*)(?=/|\Z)")
+
+
 def _dangerous_path(word: str) -> str:
     """'root', 'home' or 'system' for a path this policy protects, else ''."""
     t = re.sub(r"/{2,}", "/", str(word).replace("\\", "/"))
     if not t:
         return ""
+    # ~user is that user's home folder (~root is /root), as ~ is the home folder.
+    tilde = _TILDE_USER_RE.match(t)
+    if tilde:
+        t = ("/root" if tilde.group(1) == "root" else "/home/" + tilde.group(1)) + t[tilde.end():]
     t = _resolve_dots(t)
     for _ in range(4):
         s = re.sub(r"/(?:\*|\.\*|\.|\{\*,\.\*\})?\Z", "", t, count=1)
@@ -1500,10 +1507,31 @@ def _folder_rel(cwd: Any, w: str) -> Any:
     return _folder_walk(cwd, w.rstrip().replace("\\", "/"))
 
 
+_PWD_WORD_RE = re.compile(r"^(?:\$PWD|\$\{PWD\}|~\+)(?=[\\/]|\Z)")
+_OLDPWD_WORD_RE = re.compile(r"^(?:\$OLDPWD|\$\{OLDPWD\}|~-)(?=[\\/]|\Z)")
+_WHOLE_FOLDER_RE = re.compile(r"^[\\/]*(?:\*|\.\*|\.)?[\\/]*\Z")
+
+
+def _named_folder(cwd: Any, w: str) -> Optional[str]:
+    """The working folder written by name ($PWD, ${PWD}, ~+) is the folder the line has reached, so it is read like "."; when
+    that folder is not known the word stays as written (as "." does). The previous folder ($OLDPWD, ~-) is not tracked: the
+    folder itself (or all of it) is read as the root, a path below it stays as written. None when the word is neither."""
+    m = _PWD_WORD_RE.match(w)
+    if m:
+        return _from_cwd(cwd, "." + w[m.end():]) if cwd else None
+    m = _OLDPWD_WORD_RE.match(w)
+    if m:
+        return "/" if _WHOLE_FOLDER_RE.match(w[m.end():]) else None
+    return None
+
+
 def _from_cwd(cwd: Any, word: str) -> str:
     """A word read from the folder cwd: relative words are joined to it, anchored words are kept. Only as many trailing
     segments of the folder as the word's ".." can reach (plus four) are written out: a protected folder is at most three
     segments deep, so the rest cannot change the answer."""
+    named = _named_folder(cwd, word)
+    if named is not None:
+        return named
     if not cwd or not word or _ANCHORED_RE.match(word):
         return word
     if cwd is _CWD_LOST:
@@ -1748,6 +1776,34 @@ def _segment_dir(known: Any, d: Optional[List[str]]) -> Any:
     return _in_dir(known, d) if d else known
 
 
+# PowerShell options that take the next word as their value.
+_PWSH_VALUE_FLAG_RE = re.compile(
+    r"^-(?:executionpolicy|ep|windowstyle|w|inputformat|in|outputformat|o|of|workingdirectory|wd|configurationname|config|settingsfile|custompipename|version|v|psconsolefile)\Z",
+    re.I,
+)
+_PWSH_ENCODED_RE = re.compile(r"^e(?:c|n|nc|nco|ncod|ncode|ncoded|ncodedc\w*)?\Z")
+
+
+def _pwsh_reads_stdin(rest: List[str]) -> bool:
+    """A PowerShell that reads its program from stdin: no -Command, -File or -EncodedCommand with something else after it, no
+    script operand; - (or -Command -, -File -) names stdin."""
+    i = 0
+    while i < len(rest):
+        w = rest[i]
+        if w == "-":
+            return True
+        if not w.startswith("-"):
+            return False
+        name = re.split(r"[:=]", w[1:])[0].lower()
+        inline = bool(re.search(r"[:=]", w))
+        if name and ("command".startswith(name) or "file".startswith(name) or _PWSH_ENCODED_RE.match(name)):
+            return not inline and i + 1 < len(rest) and rest[i + 1] == "-" and not name.startswith("e")
+        if not inline and _PWSH_VALUE_FLAG_RE.match(w):
+            i += 1
+        i += 1
+    return True
+
+
 def _pipe_args(a: List[str], unsure: bool) -> List[str]:
     """The words of a pipeline segment from its program on. When the wrapper chain may not end on the program (unsure) and
     its head is not a downloader, shell or interpreter, the first later word that is one starts it (curl URL | nice --adj 5 sh).
@@ -1764,7 +1820,7 @@ def _pipe_args(a: List[str], unsure: bool) -> List[str]:
 
     def is_prog(w: str) -> bool:
         n = _program_name(w)
-        return n in _DOWNLOADERS or n in _SHELLS or bool(_interpreter_kind(n)) or n in ("tee", "dd")
+        return n in _DOWNLOADERS or n in _SHELLS or n in _POWERSHELLS or bool(_interpreter_kind(n)) or n in ("tee", "dd")
 
     if is_prog(a[0]):
         return a
@@ -1790,6 +1846,10 @@ def _check_pipeline(pipe: List[Tuple[List[str], Optional[str]]], known: Optional
             interp = "" if overflow or any(n in _SHELLS for n in names) else next((k for k in map(_interpreter_kind, names) if k), "")
             if interp:
                 if _reads_script_from_stdin(interp, args[1:]):
+                    return "pipe_to_shell"
+                continue
+            if not overflow and any(n in _POWERSHELLS for n in names):
+                if _pwsh_reads_stdin(args[1:]):
                     return "pipe_to_shell"
                 continue
             if not overflow and not any(n in _SHELLS for n in names):

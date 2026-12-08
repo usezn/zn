@@ -50,7 +50,7 @@ const QUOTE_SCAN_MAX = 20000;
 const ASSIGN_RE = /^[A-Za-z_][A-Za-z0-9_]*=/;
 const shellVars = require('./shell-vars');
 const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'ash', 'mksh', 'rbash']);
-const POWERSHELLS = new Set(['pwsh', 'powershell']);
+const POWERSHELLS = new Set(['pwsh', 'pwsh-preview', 'powershell']);
 const DOWNLOADERS = new Set(['curl', 'wget', 'iwr', 'irm', 'invoke-webrequest', 'invoke-restmethod', 'aria2c', 'fetch']);
 const RM_HEADS = new Set(['rm', 'remove-item', 'ri', 'del', 'erase', 'rd', 'rmdir']);
 const CMD_HEADS = new Set(['rd', 'rmdir', 'del', 'erase']);
@@ -261,11 +261,28 @@ function folderRel(cwd, w) {
   return folderWalk(cwd, String(w).replace(/\s+$/, '').replace(/\\/g, '/'));
 }
 
+const PWD_WORD_RE = /^(?:\$PWD|\$\{PWD\}|~\+)(?=[\\/]|$)/;
+const OLDPWD_WORD_RE = /^(?:\$OLDPWD|\$\{OLDPWD\}|~-)(?=[\\/]|$)/;
+const WHOLE_FOLDER_RE = /^[\\/]*(?:\*|\.\*|\.)?[\\/]*$/;
+
+/* The working folder written by name ($PWD, ${PWD}, ~+) is the folder the line has reached, so it is read like "."; when that
+   folder is not known the word stays as written (as "." does). The previous folder ($OLDPWD, ~-) is not tracked: the folder
+   itself (or all of it) is read as the root, a path below it stays as written. Null when the word is neither. */
+function namedFolder(cwd, w) {
+  let m = PWD_WORD_RE.exec(w);
+  if (m) return cwd ? fromCwd(cwd, '.' + w.slice(m[0].length)) : null;
+  m = OLDPWD_WORD_RE.exec(w);
+  if (m) return WHOLE_FOLDER_RE.test(w.slice(m[0].length)) ? '/' : null;
+  return null;
+}
+
 /* A word read from the folder `cwd`: relative words are joined to it, anchored words are kept. Only as many trailing
    segments of the folder as the word's ".." can reach (plus four) are written out: a protected folder is at most three
    segments deep, so the rest cannot change the answer. */
 function fromCwd(cwd, word) {
   const w = String(word);
+  const named = namedFolder(cwd, w);
+  if (named !== null) return named;
   if (!cwd || !w || ANCHORED_RE.test(w)) return w;
   if (cwd === CWD_LOST) return '/';
   const ups = w.split(/[\\/]/).filter((s) => s === '..').length;
@@ -438,9 +455,14 @@ function resolveDots(t) {
 }
 
 /* The dangerous path a word names, as 'root', 'home' or 'system', or ''. */
+const TILDE_USER_RE = /^~([A-Za-z_][A-Za-z0-9_.-]*)(?=\/|$)/;
+
 function dangerousPath(word) {
   let t = String(word).replace(/\\/g, '/').replace(/\/{2,}/g, '/');
   if (!t) return '';
+  // ~user is that user's home folder (~root is /root), as ~ is the home folder.
+  const tilde = TILDE_USER_RE.exec(t);
+  if (tilde) t = (tilde[1] === 'root' ? '/root' : '/home/' + tilde[1]) + t.slice(tilde[0].length);
   t = resolveDots(t);
   // Trailing "/", "/*", "/.*", "/." and a bare "*" (a PowerShell "~\*" reaches the tokenizer as "~*") name the same folder.
   for (let n = 0; n < 4; n++) {
@@ -935,6 +957,26 @@ function segmentDir(known, dir) {
   return dir === null ? known : inDir(known, dir);
 }
 
+// PowerShell options that take the next word as their value.
+const PWSH_VALUE_FLAG_RE = /^-(?:executionpolicy|ep|windowstyle|w|inputformat|in|outputformat|o|of|workingdirectory|wd|configurationname|config|settingsfile|custompipename|version|v|psconsolefile)$/i;
+
+/* A PowerShell that reads its program from stdin: no -Command, -File or -EncodedCommand with something else after it, no
+   script operand; - (or -Command -, -File -) names stdin. */
+function pwshReadsStdin(rest) {
+  for (let i = 0; i < rest.length; i++) {
+    const w = rest[i];
+    if (w === '-') return true;
+    if (!w.startsWith('-')) return false;
+    const name = w.slice(1).split(/[:=]/)[0].toLowerCase();
+    const inline = /[:=]/.test(w);
+    if (name && ('command'.startsWith(name) || 'file'.startsWith(name) || /^e(?:c|n|nc|nco|ncod|ncode|ncoded|ncodedc\w*)?$/.test(name))) {
+      return !inline && rest[i + 1] === '-' && !/^e/.test(name);
+    }
+    if (!inline && PWSH_VALUE_FLAG_RE.test(w)) i++;
+  }
+  return true;
+}
+
 /* The words of a pipeline segment from its program on. When the wrapper chain may not end on the program (unwrapDir's
    unsure) and its head is not a downloader, shell or interpreter, the first later word that is one starts it
    (curl URL | nice --adj 5 sh). A leading program that is not in the wrapper tables is read the same way as in
@@ -947,7 +989,7 @@ function pipeArgs(un) {
   if (!un.unsure && !unknownLead) return a;
   const isProg = (w) => {
     const n = programName(w);
-    return DOWNLOADERS.has(n) || SHELLS.has(n) || Boolean(interpreterKind(n)) || n === 'tee' || n === 'dd';
+    return DOWNLOADERS.has(n) || SHELLS.has(n) || POWERSHELLS.has(n) || Boolean(interpreterKind(n)) || n === 'tee' || n === 'dd';
   };
   if (isProg(a[0])) return a;
   const j = a.findIndex((w, i) => i > 0 && isProg(w));
@@ -972,6 +1014,10 @@ function checkPipeline(pipe, known = null) {
       const interp = h.overflow || h.names.some((n) => SHELLS.has(n)) ? '' : h.names.map(interpreterKind).find(Boolean);
       if (interp) {
         if (readsScriptFromStdin(interp, h.args.slice(1)) && on('pipe_to_shell')) return 'pipe_to_shell';
+        continue;
+      }
+      if (!h.overflow && h.names.some((n) => POWERSHELLS.has(n))) {
+        if (pwshReadsStdin(h.args.slice(1)) && on('pipe_to_shell')) return 'pipe_to_shell';
         continue;
       }
       if (!h.overflow && !h.names.some((n) => SHELLS.has(n))) continue;

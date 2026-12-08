@@ -1593,7 +1593,7 @@ const DOTENV_METADATA_CMDS = new Set(['touch', 'test', '[', '[[', 'rm', 'rmdir',
   'set-location', 'sl', 'write-output', 'write-host', 'join-path',
   // Commands that only print: they come up inside $( ) in a command that reads the file.
   'date', 'true', 'false', 'whoami', 'hostname', 'uname', 'id', 'basename', 'dirname', 'printf', 'seq', 'expr', 'realpath', 'readlink']);
-const SHELL_HEADS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'fish', 'ash', 'powershell', 'pwsh', 'cmd']);
+const SHELL_HEADS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'fish', 'ash', 'powershell', 'pwsh', 'pwsh-preview', 'cmd']);
 // Programs whose --env-file option only reads the file it names, and the dotenv runners whose -e / -f / --env-file option does.
 // Only the option's value counts as read; the program as a whole is judged as before (node -e can still write .env).
 const ENV_FILE_OPTION_PROGRAMS = new Set(['node', 'nodejs', 'bun', 'deno', 'docker', 'podman', 'docker-compose', 'podman-compose']);
@@ -2200,7 +2200,7 @@ function shellCodesOf(words, out = new Set()) {
 }
 
 // Shells, PowerShell and cmd: when a wrapper chain does not resolve, the first of these words followed by code still counts.
-const FALLBACK_LAUNCHERS = new Set([...SHELL_NAMES, 'busybox', 'pwsh', 'powershell', 'cmd', 'su', 'sg', 'runuser', 'script', 'flock']);
+const FALLBACK_LAUNCHERS = new Set([...SHELL_NAMES, 'busybox', 'pwsh', 'pwsh-preview', 'powershell', 'cmd', 'su', 'sg', 'runuser', 'script', 'flock']);
 // Options of bash and zsh that take a value, which may sit between the shell and -c.
 const SHELL_VALUE_OPTS = new Set(['-O', '+O', '-o', '+o', '--rcfile', '--init-file', '--init-command']);
 const FALLBACK_HEAVY_MAX = 16;
@@ -2236,7 +2236,7 @@ function launcherCodes(w, k, name, out) {
     // runuser -u user -- command goes on through the wrapper chain; the others are done.
     return name !== 'runuser';
   }
-  if (name === 'pwsh' || name === 'powershell') {
+  if (name === 'pwsh' || name === 'pwsh-preview' || name === 'powershell') {
     let first = -1;
     for (let j = k + 1; j < w.length; j++) {
       const t = w[j].text;
@@ -3915,7 +3915,7 @@ function gitObjectDenial(text, opts) {
 // Commands that change the directory the rest of the command runs in.
 const CD_CMDS = new Set(['cd', 'chdir', 'pushd', 'sl', 'set-location', 'push-location']);
 // Interpreters and shells whose code argument can name a file inside quotes or brackets.
-const CODE_CMDS_RE = /^(?:python[0-9.]*|py|node|nodejs|deno|bun|ruby|perl|php|lua|osascript|pwsh|powershell|bash|sh|zsh|dash|ksh|fish|cmd|iex|invoke-expression)(?:\.exe)?$/;
+const CODE_CMDS_RE = /^(?:python[0-9.]*|py|node|nodejs|deno|bun|ruby|perl|php|lua|osascript|pwsh(?:-preview)?|powershell|bash|sh|zsh|dash|ksh|fish|cmd|iex|invoke-expression)(?:\.exe)?$/;
 const CD_BASES_MAX = 16;
 
 function bareHead(h) {
