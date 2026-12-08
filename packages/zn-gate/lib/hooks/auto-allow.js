@@ -186,6 +186,34 @@ function inside(root, p) {
   return p === root || p.startsWith(root.endsWith(path.sep) ? root : root + path.sep);
 }
 
+/** The home folders of the account, as given and with symbolic links followed. Empty when the system reports none. */
+function homeFolders() {
+  const out = [];
+  const add = (h) => {
+    if (typeof h !== 'string' || !h) return;
+    const abs = path.resolve(h);
+    if (!out.includes(abs)) out.push(abs);
+    const real = realOrNull(abs);
+    if (real && !out.includes(real)) out.push(real);
+  };
+  try { add(path.dirname(require('../stats').userHome())); } catch (_) { /* none */ }
+  try { add(require('os').homedir()); } catch (_) { /* none */ }
+  return out;
+}
+
+/**
+ * True when the session folder is the home folder or one of its ancestors (/, /home, ...). From there every secret of the account
+ * is "inside the project", and the name check cannot know them all. Fails closed: when no home folder is known, so it is.
+ */
+function isHomeOrAncestor(cwd) {
+  const homes = homeFolders();
+  if (!homes.length) return true;
+  const roots = [path.resolve(cwd)];
+  const real = realOrNull(cwd);
+  if (real) roots.push(real);
+  return roots.some((r) => homes.some((h) => inside(r, h)));
+}
+
 /** The program name of /bin/<name> or /usr/bin/<name> for a listed program, else null. A bare or quoted name is null. */
 function systemProgram(word) {
   const m = /^\/(?:usr\/)?bin\/([a-z]+)$/.exec(word);
@@ -216,6 +244,8 @@ function isReadOnlyCommand(command, cwd) {
   if (!words || !words.length) return false;
   const program = systemProgram(words[0]);
   if (!program || !trustedBinary(words[0], cwd)) return false;
+  // Folders that hold the whole account are never a project: ask there for everything.
+  if (typeof cwd === 'string' && cwd && isHomeOrAncestor(cwd)) return false;
   const spec = SPECS[program];
   const operands = operandsOf(program, words.slice(1));
   if (!operands || operands.length < spec.min) return false;
