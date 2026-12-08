@@ -182,6 +182,19 @@ function realOrNull(p) {
   try { return fs.realpathSync(p); } catch (_) { return null; }
 }
 
+/** True when some part of the path (inside cwd) is a symbolic link whose target does not exist: it could be created later. */
+function hasDanglingLink(cwd, operand) {
+  let cur = path.resolve(cwd);
+  for (const seg of operand.split('/')) {
+    if (!seg || seg === '.') continue;
+    cur = path.join(cur, seg);
+    let st;
+    try { st = fs.lstatSync(cur); } catch (_) { return false; }
+    if (st.isSymbolicLink() && realOrNull(cur) === null) return true;
+  }
+  return false;
+}
+
 function inside(root, p) {
   return p === root || p.startsWith(root.endsWith(path.sep) ? root : root + path.sep);
 }
@@ -229,11 +242,15 @@ function isReadOnlyCommand(command, cwd) {
     const root = realOrNull(cwd);
     if (!root) return false;
     for (const f of files) {
+      // A link to a file that is not there yet is no "missing file": whatever is put there later would be read.
+      if (hasDanglingLink(cwd, f)) return false;
       const real = realOrNull(path.resolve(cwd, f));
       if (real === null) continue;
       if (!inside(root, real)) return false;
       // A file-reading program gets regular files only: a folder (diff . sub, cat .), a device, a fifo or a socket is a no.
       if (program !== 'ls') { try { if (!fs.statSync(real).isFile()) return false; } catch (_) { return false; } }
+      // A file with more than one hard link may be the same file as a secret that has another name outside this check.
+      try { const st = fs.statSync(real); if (st.isFile() && st.nlink > 1) return false; } catch (_) { return false; }
       const rel = path.relative(root, real);
       if (rel && badName(rel.split(path.sep).join('/'))) return false;
       // The real file behind a symbolic link must be an ordinary name too.
