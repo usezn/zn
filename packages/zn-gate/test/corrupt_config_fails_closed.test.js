@@ -221,3 +221,17 @@ test('check with no settings file prints nothing about settings', (t) => {
   const j = JSON.parse(cli(['check', '--json'], zn, home).out);
   assert.deepEqual(j.settings_file_errors, []);
 });
+
+test('check --hooks and doctor --hooks name a corrupt settings file and exit 1; fine without it', (t) => {
+  const home = tempDir(t, 'zn-cli-hooks-cfg-');
+  const zn = path.join(home, '.zn');
+  const file = put(zn, '[1, 2]');
+  for (const command of ['check', 'doctor']) {
+    const r = cli([command, '--hooks'], zn, home);
+    assert.equal(r.status, 1);
+    assert.ok(r.out.includes(file + ' exists but zn-gate cannot use it'), r.out);
+  }
+  fs.rmSync(file);
+  const ok = cli(['check', '--hooks'], zn, home);
+  assert.ok(!ok.out.includes('cannot use it'));
+});

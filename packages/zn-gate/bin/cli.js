@@ -1527,6 +1527,12 @@ Recent Events (last ${Math.min(options.tail, stats.total)}):
     // Lists the installed hooks and whether each is OK, stale or broken; reads files only.
     const hl = require('../lib/hooks-list');
     process.exitCode = hl.report(hl.listHooks({}));
+    try {
+      // Same settings-file check as `check`: a file that exists but cannot be used makes this exit 1.
+      const bad = require('../lib/user-config').problems();
+      for (const p of bad) process.stdout.write('Settings: ' + p.message + '\n');
+      if (bad.length > 0) { process.stdout.write('\n'); process.exitCode = 1; }
+    } catch (_) { /* the list never fails on this lookup */ }
     return;
   }
 
