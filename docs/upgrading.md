@@ -288,6 +288,16 @@ Before you go back, look up your versions in
 to 1.7.1 in a zn Team organization with Warn rules. For the full removal steps,
 see [Remove zn-gate](uninstall.md).
 
+## Changes that now stop or refuse something
+
+Some changes after 1.18.0 make zn stop or refuse something that an existing setup used to get away with. Nothing here needs action if your setup is healthy. If one of these shows up after you update, find it below: each entry says what you see and the one step to get back to work.
+
+### `zn-gate evidence` and `zn-gate check` refuse an extra argument
+
+**What you see:** `zn-gate evidence` and `zn-gate check` now stop with exit code 2 and one line when you give them an extra argument, for example `zn-gate evidence verify`. Before, the npm package ignored it, and the command ran as if you had not typed it. The Python package already refused it. An unknown option of `evidence`, `check` and `stats` gets the same one-line message in both packages.
+
+**What to do:** remove the extra word (`zn-gate evidence --verify` is the form with the option), or fix the option name the message points at. In a script or a CI job, check that no extra argument is left over from an older version.
+
 ## What each release asks you to do
 
 Versions from 1.8.0 on. "No action" means that updating the package is enough.
