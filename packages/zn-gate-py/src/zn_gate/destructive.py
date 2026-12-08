@@ -85,6 +85,16 @@ def _is_block_device(w: str) -> bool:
         w = _resolve_dots(re.sub(r"/{2,}", "/", w))
     return bool(_BLOCK_DEVICE_RE.match(w))
 
+
+# Programs that print their words or only look at them: a later word that names rm here is text, not a command.
+# (1.18.0 backport: the table the fix reads; same list as in later versions.)
+_TEXT_HEADS = frozenset((
+    "echo", "printf", "cat", "grep", "egrep", "fgrep", "rg", "ag", "man", "which", "whereis", "type", "ls", "head", "tail",
+    "less", "more", "wc", "diff", "sort", "uniq", "tee", "touch", "mkdir", "cp", "mv", "ln", "git", "npm", "npx", "yarn", "pnpm",
+    "pip", "pip3", "cargo", "make", "apt", "apt-get", "dpkg", "brew", "sed", "awk", "test", "[", "read", "alias", "stat", "file",
+    "realpath", "basename", "dirname",
+))
+
 _RC_UNIX_RE = re.compile(
     r"/\.(?:bashrc|bash_profile|bash_login|bash_aliases|profile|zshrc|zprofile|zshenv|zlogin|kshrc|cshrc|tcshrc)\Z"
     r"|/fish/config\.fish\Z|^/etc/(?:profile|bash\.bashrc|zshrc|zsh/zshrc|environment)\Z|^/etc/profile\.d/",
@@ -1740,13 +1750,21 @@ def _segment_dir(known: Any, d: Optional[List[str]]) -> Any:
 
 def _pipe_args(a: List[str], unsure: bool) -> List[str]:
     """The words of a pipeline segment from its program on. When the wrapper chain may not end on the program (unsure) and
-    its head is not a downloader, shell or interpreter, the first later word that is one starts it (curl URL | nice --adj 5 sh)."""
-    if not unsure or len(a) < 2:
+    its head is not a downloader, shell or interpreter, the first later word that is one starts it (curl URL | nice --adj 5 sh).
+    A leading program that is not in the wrapper tables is read the same way as in _check_simple_words (fakeroot curl URL | sh,
+    eval curl URL | sh), unless it only prints or looks at its words."""
+    if len(a) < 2:
+        return a
+    lead = _program_name(a[0])
+    unknown_lead = "{" not in a[0] and "}" not in a[0] and (
+        lead == "eval" or (not _head_is_read(lead) and lead not in _TEXT_HEADS)
+    )
+    if not unsure and not unknown_lead:
         return a
 
     def is_prog(w: str) -> bool:
         n = _program_name(w)
-        return n in _DOWNLOADERS or n in _SHELLS or bool(_interpreter_kind(n))
+        return n in _DOWNLOADERS or n in _SHELLS or bool(_interpreter_kind(n)) or n in ("tee", "dd")
 
     if is_prog(a[0]):
         return a

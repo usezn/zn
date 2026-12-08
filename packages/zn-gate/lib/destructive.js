@@ -69,6 +69,11 @@ const HOME_WORDS = new Set(['~', '$home', '${home}', '$userprofile', '${userprof
 const BLOCK_DEVICE_RE = /^\/dev\/(?:sd[a-z]+\d*|hd[a-z]+\d*|vd[a-z]+\d*|xvd[a-z]+\d*|nvme\d+n\d+(?:p\d+)?|mmcblk\d+(?:p\d+)?|disk\d+(?:s\d+)?|rdisk\d+(?:s\d+)?|md\d+|dm-\d+|mapper\/[A-Za-z0-9._-]+)$/;
 // 1.18.0 backport: the block-device test is the plain pattern (the glob reading came later).
 const isBlockDevice = (w) => BLOCK_DEVICE_RE.test(w.startsWith('/') ? resolveDots(w.replace(/\/{2,}/g, '/')) : w);
+// Programs that print their words or only look at them: a later word that names rm here is text, not a command.
+// (1.18.0 backport: the table the fix reads; same list as in later versions.)
+const TEXT_HEADS = new Set(['echo', 'printf', 'cat', 'grep', 'egrep', 'fgrep', 'rg', 'ag', 'man', 'which', 'whereis', 'type', 'ls', 'head', 'tail',
+  'less', 'more', 'wc', 'diff', 'sort', 'uniq', 'tee', 'touch', 'mkdir', 'cp', 'mv', 'ln', 'git', 'npm', 'npx', 'yarn', 'pnpm', 'pip', 'pip3',
+  'cargo', 'make', 'apt', 'apt-get', 'dpkg', 'brew', 'sed', 'awk', 'test', '[', 'read', 'alias', 'stat', 'file', 'realpath', 'basename', 'dirname']);
 const RC_UNIX_RE = /\/\.(?:bashrc|bash_profile|bash_login|bash_aliases|profile|zshrc|zprofile|zshenv|zlogin|kshrc|cshrc|tcshrc)$|\/fish\/config\.fish$|^\/etc\/(?:profile|bash\.bashrc|zshrc|zsh\/zshrc|environment)$|^\/etc\/profile\.d\//;
 const RC_PS_RE = /^\$profile(?:\.\w+)?$|(?:^|[\\/])(?:microsoft\.powershell_)?profile\.ps1$/i;
 
@@ -932,11 +937,18 @@ function segmentDir(known, dir) {
 
 /* The words of a pipeline segment from its program on. When the wrapper chain may not end on the program (unwrapDir's
    unsure) and its head is not a downloader, shell or interpreter, the first later word that is one starts it
-   (curl URL | nice --adj 5 sh). */
+   (curl URL | nice --adj 5 sh). A leading program that is not in the wrapper tables is read the same way as in
+   checkSimpleWords (fakeroot curl URL | sh, eval curl URL | sh), unless it only prints or looks at its words. */
 function pipeArgs(un) {
   const a = un.args;
-  if (!un.unsure || a.length < 2) return a;
-  const isProg = (w) => { const n = programName(w); return DOWNLOADERS.has(n) || SHELLS.has(n) || Boolean(interpreterKind(n)); };
+  if (a.length < 2) return a;
+  const lead = programName(a[0]);
+  const unknownLead = !/[{}]/.test(a[0]) && (lead === 'eval' || (!headIsRead(lead) && !TEXT_HEADS.has(lead)));
+  if (!un.unsure && !unknownLead) return a;
+  const isProg = (w) => {
+    const n = programName(w);
+    return DOWNLOADERS.has(n) || SHELLS.has(n) || Boolean(interpreterKind(n)) || n === 'tee' || n === 'dd';
+  };
   if (isProg(a[0])) return a;
   const j = a.findIndex((w, i) => i > 0 && isProg(w));
   return j > 0 ? a.slice(j) : a;
