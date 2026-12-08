@@ -445,7 +445,9 @@ function appendChecked(state, event, extra) {
       // The whole chain could not be read: nothing is appended past a log that was not checked.
       // A transient IO error stores no mark; anything else was stored as a tamper finding.
       if (c.readError) throw readRefusal(c.error);
-      if (c.unchecked) throw tamperRefusal(c.error);
+      // Any failed verification (a record changed in the middle with the tail intact, a hole, a bad MAC)
+      // refuses the write; the tamper mark was stored by chainStatus.
+      if (c.unchecked || c.ok === false) throw tamperRefusal(c.error);
     }
   }
   if (state.opts && typeof state.opts._afterChainCheck === 'function') state.opts._afterChainCheck(); // test seam

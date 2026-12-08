@@ -532,3 +532,40 @@ test('append: a failing open for writing refuses the write; a pipe is reported a
     assert.strictEqual(fs.readFileSync(file, 'utf8'), before, 'nothing is written when the open fails (' + code + ')');
   }
 });
+
+test('daemon: a record changed in the middle (tail and checkpoint intact) refuses each mutation and is still reported', async (t) => {
+  const mutations = [
+    ['set existing', (c) => c.setSecret('K1', 'value-' + crypto.randomBytes(8).toString('hex'), { mode: 'env' })],
+    ['set new', (c) => c.setSecret('KNEW', 'value-' + crypto.randomBytes(8).toString('hex'), { mode: 'env' })],
+    ['remove', (c) => c.removeSecret('K2')],
+    ['update meta', (c) => c.updateSecretMeta('K1', { allowCommands: ['curl'] })],
+  ];
+  for (const [label, mutate] of mutations) {
+    const { c, file } = await start(t);
+    const original = 'value-' + crypto.randomBytes(8).toString('hex');
+    await c.setSecret('K1', original, { mode: 'env' });
+    await c.setSecret('K2', 'value-' + crypto.randomBytes(8).toString('hex'), { mode: 'env' });
+    await c.setSecret('K3', 'value-' + crypto.randomBytes(8).toString('hex'), { mode: 'env' });
+    const lines = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean);
+    assert.ok(lines.length >= 4, 'need a middle record');
+    const mid = Math.floor(lines.length / 2);
+    const rec = JSON.parse(lines[mid]);
+    rec.decision = rec.decision === 'allow' ? 'deny' : 'allow';
+    lines[mid] = JSON.stringify(rec);
+    fs.writeFileSync(file, lines.join('\n') + '\n');
+    const before = fs.readFileSync(file, 'utf8');
+    // The tail is untouched: the head check alone passes.
+    assert.strictEqual(audit.checkHead(file, null).ok, true);
+
+    await assert.rejects(mutate(c), /Nothing was written past it/, label);
+
+    assert.strictEqual(fs.readFileSync(file, 'utf8'), before, label + ': no record is appended');
+    const list = await c.listSecrets();
+    assert.deepStrictEqual(list.map((s) => s.name).sort(), ['K1', 'K2', 'K3'], label);
+    assert.deepStrictEqual(list.find((s) => s.name === 'K1').allowCommands, [], label);
+    assert.strictEqual(await c.sameSecretValue('K1', original), true, label + ': the secret is unchanged');
+    const v = await c.auditVerify();
+    assert.strictEqual(v.tampered, true, label + ' ' + JSON.stringify(v));
+    assert.strictEqual(v.ok, false);
+  }
+});
