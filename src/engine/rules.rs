@@ -622,6 +622,53 @@ fn runs_its_arguments(tokens: &[&str]) -> bool {
         )
 }
 
+/// The index of the last token of the one shell word that starts at byte `offset` of `tokens[from]`. The tokens
+/// are the whitespace-split words of the segment, so a quoted string with blanks spans several of them. Quoting
+/// follows the shell: single quotes are literal, double quotes and a bare backslash escape the next character,
+/// and quoted and unquoted parts that touch (`"x"y`, `'a'"b"`) are one word. `None` when a quote is never closed
+/// or there is no word: the caller then exempts nothing.
+fn shell_word_end(tokens: &[&str], from: usize, offset: usize) -> Option<usize> {
+    let mut k = from;
+    let mut quote: Option<char> = None;
+    let mut seen = false;
+    loop {
+        let tok = tokens.get(k)?;
+        let mut chars = tok.get(if k == from { offset } else { 0 }..)?.chars();
+        while let Some(c) = chars.next() {
+            seen = true;
+            match quote {
+                Some('\'') => {
+                    if c == '\'' {
+                        quote = None;
+                    }
+                }
+                Some(q) => {
+                    if c == '\\' {
+                        chars.next();
+                    } else if c == q {
+                        quote = None;
+                    }
+                }
+                None => match c {
+                    '\'' | '"' => quote = Some(c),
+                    // an escaped blank at the end of the token: the word goes on in the next token
+                    '\\' if chars.next().is_none() => quote = Some('\\'),
+                    _ => {}
+                },
+            }
+            if quote == Some('\\') && chars.as_str().is_empty() {
+                break;
+            }
+        }
+        match quote {
+            None => return seen.then_some(k),
+            Some('\\') => quote = None,
+            Some(_) => {}
+        }
+        k += 1;
+    }
+}
+
 /// Which tokens of a segment are exempt text, in the exact places only: the arguments of `echo` and `printf`
 /// (not when the line has a redirection, pipe or `tee`), the one value after `git commit -m/--message/-am` or
 /// `git tag -m`, the one value after `gh --title/-t/--body/-b`. Nothing is exempt when `enabled` is false.
@@ -632,27 +679,11 @@ fn text_exemptions(tokens: &[&str], enabled: bool, redirected: bool) -> Vec<bool
         return exempt;
     }
     let name = command_name(tokens[s].trim_matches(|c| matches!(c, '\'' | '"')));
-    // The one value that follows a message flag: a single word, or a quoted string up to its closing quote.
+    // The one value that follows a message flag: exactly one shell word, with shell quoting rules. An unclosed
+    // quote exempts nothing (the line is read word by word).
     let value_after = |from: usize, exempt: &mut [bool]| {
-        let Some(first) = tokens.get(from) else {
-            return;
-        };
-        let q = first.chars().next().filter(|c| matches!(c, '\'' | '"'));
-        let mut k = from;
-        match q {
-            Some(q) => loop {
-                exempt[k] = true;
-                let closed = if k == from {
-                    first.len() >= 2 && first.ends_with(q)
-                } else {
-                    tokens[k].ends_with(q)
-                };
-                k += 1;
-                if closed || k >= tokens.len() {
-                    break;
-                }
-            },
-            None => exempt[from] = true,
+        if let Some(end) = shell_word_end(tokens, from, 0) {
+            exempt[from..=end].iter_mut().for_each(|e| *e = true);
         }
     };
     match name.as_str() {
@@ -690,19 +721,9 @@ fn text_exemptions(tokens: &[&str], enabled: bool, redirected: bool) -> Vec<bool
                     value_after(j + 1, &mut exempt);
                 } else if let Some(v) = inline.iter().find_map(|p| tok.strip_prefix(p)) {
                     // the value starts inside this token
-                    let q = v.chars().next().filter(|c| matches!(c, '\'' | '"'));
-                    exempt[j] = true;
-                    if let Some(q) = q {
-                        if !(v.len() >= 2 && v.ends_with(q)) {
-                            let mut k = j + 1;
-                            while k < tokens.len() {
-                                exempt[k] = true;
-                                if tokens[k].ends_with(q) {
-                                    break;
-                                }
-                                k += 1;
-                            }
-                        }
+                    let off = tok.len() - v.len();
+                    if let Some(end) = shell_word_end(tokens, j, off) {
+                        exempt[j..=end].iter_mut().for_each(|e| *e = true);
                     }
                 }
                 j += 1;
@@ -2055,6 +2076,82 @@ mod tests {
             "command",
             "the rm tool removes files"
         ));
+    }
+
+    #[test]
+    fn message_value_is_one_shell_word() {
+        for cmd in [
+            r#"git commit -m "x"y reboot "z""#,
+            r#"git commit -m 'a'"b" reboot"#,
+            r#"git commit -m "x reboot"#,
+            r#"git commit -m 'x reboot"#,
+            r#"git commit -m "a \\" reboot"#,
+            r#"git commit -m "a\\" reboot "b""#,
+            r#"git commit -m x\ y reboot"#,
+            r#"git commit -m "" reboot"#,
+            r#"git commit --message="x"y reboot "z""#,
+            r#"git commit --message="x reboot"#,
+            r#"gh pr create --title "x"y reboot "z""#,
+        ] {
+            assert!(command_position_hit(cmd), "{cmd}");
+        }
+        for cmd in [
+            r#"git commit -m "x"y"#,
+            r#"git commit -m 'a'"b c""#,
+            r#"git commit -m "fix \" reboot loop""#,
+            r#"git commit -m 'it'"'"'s a reboot'"#,
+            r#"git commit -m x\ reboot"#,
+            r#"git commit -m "" "#,
+        ] {
+            assert!(!command_position_hit(cmd), "{cmd}");
+        }
+    }
+
+    #[test]
+    fn json_values_keys_and_arrays_reach_the_check_without_exemptions() {
+        // no exemption outside the command field: every one of the words blocks in any other position
+        for word in [
+            "reboot", "shutdown", "halt", "poweroff", "format", "dd", "chmod", "chown", "unlink",
+            "shred", "rmdir",
+        ] {
+            for args in [
+                serde_json::json!({ "note": word }),
+                serde_json::json!({ "note": format!("echo {word}") }),
+                serde_json::json!({ "a": { "b": [format!("git commit -m x; {word}")] } }),
+                serde_json::json!({ "a": [["x", word]] }),
+                serde_json::json!({ "a": [{ "b": word }] }),
+                serde_json::json!({ "a": [1, [word]] }),
+                serde_json::json!([word]),
+                serde_json::json!([{ "k": word }]),
+            ] {
+                let t = args.to_string();
+                assert!(
+                    ManagedRuleset::evaluate(&cfg(), "run_command", &t).is_err(),
+                    "{t}"
+                );
+            }
+        }
+        for t in [
+            r#"{"reboot":1}"#,
+            r#"{"a":{"shutdown":true}}"#,
+            r#"{"a":[{"halt":null}]}"#,
+        ] {
+            assert!(
+                ManagedRuleset::evaluate(&cfg(), "run_command", t).is_err(),
+                "{t}"
+            );
+        }
+        // object keys are not command text; the keys are read by their own check
+        assert!(
+            command_values(r#"{"note":"reboot","n":1,"k":[["x","shutdown"]]}"#)
+                .iter()
+                .all(|(_, exempt)| !exempt)
+        );
+        assert!(command_values(r#"{"cmd":["echo","reboot"]}"#)
+            .iter()
+            .any(|(v, exempt)| v == "echo reboot" && *exempt));
+        assert!(command_value_hit("echo reboot", false));
+        assert!(!command_value_hit("echo reboot", true));
     }
 
     #[test]
