@@ -9,7 +9,10 @@ const assert = require('node:assert/strict');
 const policy = require('../lib/hooks/policy');
 const destructive = require('../lib/destructive');
 
-const opts = () => ({ home: '/home/u', cwd: '/home/u/proj', env: { HOME: '/home/u' }, destructiveRules: destructive.DEFAULT_RULES });
+// A host-absolute home: path.resolve('/home/u') is /home/u on Linux and macOS and <current drive>:\home\u on Windows, where
+// a drive-less '/home/u' would not share a root with the pattern the glob check resolves against the working folder.
+const HOME = require('node:path').resolve('/home/u');
+const opts = () => ({ home: HOME, cwd: require('node:path').join(HOME, 'proj'), env: { HOME }, destructiveRules: destructive.DEFAULT_RULES });
 const denied = (cmd) => Boolean(policy.bashDenial(cmd, opts()));
 
 test('${IFS} and $IFS between words do not hide a write to the vault folder', () => {

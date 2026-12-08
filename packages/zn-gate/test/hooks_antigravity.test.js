@@ -456,7 +456,7 @@ test('a long chain of cd stays linear: it finishes fast and asks past the cap, n
   const t0 = Date.now();
   const many = await shell(chain(40, 'grep -r AWS .'));
   const ms = Date.now() - t0;
-  assert.equal(many.decision, 'force_ask');
+  assert.equal(many.decision, 'force_ask', JSON.stringify(many));
   assert.match(many.reason, /changes folders too many times/);
   assert.ok(ms < budget(1000), 'took ' + ms + ' ms');
   // a chain with a search path that is not a recursive search is not blocked by the cap
@@ -506,7 +506,8 @@ test('a very long line is not allowed unread, and an unknown cd folder or a ~ pa
   // 600 segments before the search: the rest cannot be read in time, so it asks
   const t0 = Date.now();
   const longLine = ':;'.repeat(600) + ' grep -rn AWS config';
-  assert.equal((await shell(longLine)).decision, 'force_ask');
+  const longAnswer = await shell(longLine);
+  assert.equal(longAnswer.decision, 'force_ask', JSON.stringify(longAnswer));
   assert.equal((await shell('cd d0 && '.repeat(260) + 'cd config && grep -rn AWS .')).decision, 'force_ask');
   assert.equal((await shell(':;'.repeat(600))).decision, 'force_ask');
   assert.ok(Date.now() - t0 < budget(1000), 'took ' + (Date.now() - t0) + ' ms');

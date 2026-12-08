@@ -41,8 +41,18 @@ function asWindows(fn) {
 const DRIVE_RE = /^[A-Za-z]:[\\/]/;
 let root = null;
 const originals = {};
+// On a real Windows host the checkout, Node.js and the temp folder have drive paths of their own. Those are real files, not
+// fixtures: they are left alone (compared in one spelling and case), so loading a module while the shim is on still works.
+const spell = (p) => path.resolve(String(p)).replace(/\\/g, '/').toLowerCase();
+const REAL_PREFIXES = [path.join(__dirname, '..', '..', '..'), path.dirname(process.execPath)].map((p) => spell(p) + '/');
+const HOST_IS_WINDOWS = process.platform === 'win32'; // read before asWindows() fakes the platform
+function isReal(p) {
+  if (!HOST_IS_WINDOWS) return false;
+  const s = spell(p) + '/';
+  return s.startsWith(spell(root) + '/') || REAL_PREFIXES.some((r) => s.startsWith(r));
+}
 function mapPath(p) {
-  if (typeof p === 'string' && DRIVE_RE.test(p)) return path.join(root, 'C', p.slice(3).replace(/\\/g, '/'));
+  if (typeof p === 'string' && DRIVE_RE.test(p) && !isReal(p)) return path.join(root, 'C', p.slice(3).replace(/\\/g, '/'));
   return p;
 }
 function shim(name) {
@@ -51,7 +61,9 @@ function shim(name) {
 }
 
 test.before(() => {
-  root = fs.mkdtempSync(path.join(os.tmpdir(), 'zn-dotenv-'));
+  // The canonical path (Windows runners give the temp folder as C:\\Users\\RUNNER~1\\..., and realpath answers C:\\Users\\runneradmin\\...):
+  // every path the policy derives from it, through realpath or not, then starts with the same text.
+  root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'zn-dotenv-')));
   const put = (rel, text) => {
     const full = path.join(root, 'C', rel);
     fs.mkdirSync(path.dirname(full), { recursive: true });

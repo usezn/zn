@@ -22,6 +22,7 @@ const { spawnSync } = require('child_process');
 const launcher = require('../lib/agents/launcher');
 const loaderEnv = require('../lib/loader-env');
 const sl = require('../lib/agents/static-launcher');
+const { shQuote } = require('../lib/shell-quote');
 const { tempDir } = require('./helpers/tmp');
 
 const ROOT = path.resolve(__dirname, '..', '..', '..');
@@ -251,7 +252,9 @@ test('the exec-form entries are recognized as zn\'s and read back by check', (t)
   const cfg = require('../lib/agents/config-file');
   const zc = require('../lib/agents/zcode');
   const zText = zc.commandText({ type: 'process', command: st, args: ['zcode', 'PreToolUse', path.join(hooks, 'zn-hook-zcode.sh'), 'PreToolUse'] });
-  assert.equal(zText, "'" + st + "' zcode PreToolUse '" + path.join(hooks, 'zn-hook-zcode.sh') + "' PreToolUse");
+  // Every path is shQuote()d: a plain '...' word on Linux and macOS, and on Windows one that writes each backslash outside
+  // the single quotes ('C:'"\\"'Users'...), which is how the launcher command reaches Git Bash and PowerShell unchanged.
+  assert.equal(zText, shQuote(st) + ' zcode PreToolUse ' + shQuote(path.join(hooks, 'zn-hook-zcode.sh')) + ' PreToolUse');
   assert.ok(cfg.isOurs(zText, 'zcode'));
   assert.ok(cfg.isOurs([st, 'antigravity', 'PreToolUse', path.join(hooks, 'zn-hook-antigravity.sh'), 'PreToolUse'].join(' '), 'antigravity'));
 });
