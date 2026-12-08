@@ -13,6 +13,7 @@ zn-gate keeps the vault and its settings in a `.zn` folder in your home folder (
 | `evidence.jsonl` | The decision log: what zn-gate allowed or blocked. Check it with `zn-gate evidence --verify`. If it is damaged, you move it aside to `evidence.damaged.jsonl`, see [troubleshooting](troubleshooting.md#10-the-evidence-log--is-damaged). |
 | `~/.zn/vault-backup-<date>` | Encrypted copy of an old vault, made by `zn-gate vault reset`. |
 | `~/.zn/hooks` | A small launcher script, shared by every profile of the same agent. `npm update -g zn-gate` refreshes these launchers by itself (a short install step); a project-local install does not touch them, and neither does an update with `--ignore-scripts`. |
+| `auto-allow.json` | Written only if you turned on the experimental read-only auto-allow for Claude Code: a count of prompts saved per session, nothing else. See [Fewer prompts for read-only commands](auto-allow-read-only.md). |
 | `~/.zn/reach-last.json` | Written only by `reach --remember`. |
 
 More: [uninstall](uninstall.md#4-your-env-files-and-the-vault), [`hooks uninstall`](cli.md#hooks-uninstall).
