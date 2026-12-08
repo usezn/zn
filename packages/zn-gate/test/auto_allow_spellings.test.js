@@ -85,14 +85,26 @@ test('paths that leave the project or reach a hidden file are not auto-allowed',
   }
 });
 
-// Gaps found by the audit. None writes or runs anything; they show names or contents the "secret-looking" list does not know.
-// todo: the run still passes. When the list grows, drop the todo flag.
-test('a secret-looking file name outside the list (state files, service-account keys, wallets) gets no auto-allow', { todo: 'the secret-name list covers .env, keys, tokens, credentials and ssh, not these', skip }, (t) => {
+// Names the secret-looking list must know: state and variable files, service-account keys, wallets, kubeconfig, htpasswd,
+// Java keystores and password-manager databases. Fictitious files with braces in them; nothing is ever read.
+test('a secret-looking file name (state files, service-account keys, wallets, keystores, password databases) gets no auto-allow', { skip }, (t) => {
   const { cwd } = project(t);
-  for (const f of ['terraform.tfstate', 'service-account.json', 'wallet.dat', 'terraform.tfvars', 'kubeconfig', 'htpasswd', 'keystore.jks', 'vault.kdbx']) {
+  const names = ['terraform.tfstate', 'terraform.tfstate.backup', 'service-account.json', 'my_service_account_key.json', 'wallet.dat', 'wallet.json',
+    'terraform.tfvars', 'prod.auto.tfvars', 'kubeconfig', 'my-kubeconfig.yaml', 'htpasswd', 'keystore.jks', 'app.keystore', 'vault.kdbx', 'Passwords.KDBX',
+    'old.kdb', 'main.opvault', 'export.1pif', 'login.keychain'];
+  for (const f of names) {
     fs.writeFileSync(path.join(cwd, f), '{}\n');
-    assert.equal(autoAllow.isReadOnlyCommand(withBin('cat ' + f), cwd), false, f);
+    for (const cmd of ['cat', 'head', 'tail', 'wc', 'stat']) assert.equal(autoAllow.isReadOnlyCommand(withBin(cmd + ' ' + f), cwd), false, cmd + ' ' + f);
   }
+  // A missing file of that name is refused too, and so is a name inside a folder.
+  assert.equal(autoAllow.isReadOnlyCommand(withBin('cat missing.tfstate'), cwd), false);
+  fs.mkdirSync(path.join(cwd, 'infra'));
+  fs.writeFileSync(path.join(cwd, 'infra', 'prod.tfvars'), '{}\n');
+  assert.equal(autoAllow.isReadOnlyCommand(withBin('cat infra/prod.tfvars'), cwd), false);
+  // Plain names that merely look similar stay allowed.
+  assert.equal(autoAllow.isReadOnlyCommand(withBin('cat a.txt'), cwd), true);
+  fs.writeFileSync(path.join(cwd, 'main.tf'), '{}\n');
+  assert.equal(autoAllow.isReadOnlyCommand(withBin('cat main.tf'), cwd), true);
 });
 
 test('ls -a of the project root does not list hidden names', { todo: 'ls -a . is auto-allowed and lists the names of .env, .ssh and the like (names only, no contents)', skip }, (t) => {

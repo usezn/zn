@@ -61,7 +61,7 @@ const BASH_FIELDS = new Set(['command', 'description', 'timeout', 'run_in_backgr
 // A word: bare characters, a '...' without a backslash, or a "..." without $, backtick, backslash or ! (nothing expands).
 const WORD_RE = /(?:[A-Za-z0-9_.\/:@=,%+-]+|'[^'\\\n\r]*'|"[^"\\\n\r$`!]*")+/y;
 const HIDDEN_RE = /(^|[\/=])\.[^\/.]/;
-const SENSITIVE_RE = /secret|credential|passw|token|private|\.pem|\.key|\.p12|\.pfx|id_(?:rsa|dsa|ecdsa|ed25519)|\.ssh|\.aws|\.gnupg|\.npmrc|\.netrc|\.env/i;
+const SENSITIVE_RE = /secret|credential|passw|token|private|\.pem|\.key|\.p12|\.pfx|id_(?:rsa|dsa|ecdsa|ed25519)|\.ssh|\.aws|\.gnupg|\.npmrc|\.netrc|\.env|tfstate|tfvars|service[-_ ]?account|wallet|kubeconfig|\.kube|htpasswd|\.jks|keystore|\.kdbx|\.kdb|\.opvault|\.1pif|\.agilekeychain|\.keychain/i;
 const NUMBER_RE = /^[+-]?[0-9]{1,9}$/;
 const MAX_COMMAND = 2000;
 const MAX_WORDS = 40;
