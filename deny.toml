@@ -26,29 +26,14 @@ allow = [
 ]
 
 # Per-crate exceptions for licences that appear only on these crates in Cargo.lock.
-[[licenses.exceptions]]
-# Unicode data tables, AND-ed with (MIT OR Apache-2.0): needs Unicode-DFS-2016 too.
-name = "finl_unicode"
-version = "1.5.0"
-allow = ["Unicode-DFS-2016"]
-
-[[licenses.exceptions]]
-# Unicode bidi data, AND-ed with MIT: needs Unicode-DFS-2016 too.
-name = "wezterm-bidi"
-version = "0.2.3"
-allow = ["Unicode-DFS-2016"]
-
+# Exceptions for finl_unicode, wezterm-bidi and terminfo were removed: cargo-deny
+# reports them as unmatched on every target graph (host, Linux, Windows x64 and
+# arm64, macOS x64 and arm64), because no crate in the lockfile uses them.
 [[licenses.exceptions]]
 # CC0-1.0 alone (no OR alternative): a public-domain dedication.
 name = "notify"
 version = "6.1.1"
 allow = ["CC0-1.0"]
-
-[[licenses.exceptions]]
-# WTFPL alone (no OR alternative): terminal capability data.
-name = "terminfo"
-version = "0.9.0"
-allow = ["WTFPL"]
 
 [[licenses.exceptions]]
 # CDLA-Permissive-2.0 alone: root certificate data.
@@ -63,16 +48,17 @@ wildcards = "warn"
 highlight = "all"
 # getrandom is pulled in three versions that cannot be unified with a
 # compatible `cargo update`: every parent is already on its latest release.
-#   0.2.17 <- rand_core 0.6 (rand 0.8: tower_governor, tungstenite 0.24)
-#   0.3.4  <- rand_core 0.9 (rand 0.9: candle, opentelemetry_sdk, tokenizers),
-#             ahash 0.8.12, tempfile 3.27.0, tokenizers 0.22.2
+#   0.2.17 <- ring 0.17.14 (used by jsonwebtoken 10.4 and the TLS stack)
+#   0.3.4  <- ahash 0.8.12, governor 0.10.4, rand_core 0.9, tokenizers 0.22.2
+#             and 0.23.2
 #   0.4.3  <- RustCrypto 2026 crates (crypto-common 0.2, password-hash, phc),
-#             rand 0.10, uuid 1.28
-# Unifying them needs a major upgrade of candle/tokenizers/tower_governor
-# upstream, so the two older ones are skipped here.
+#             rand 0.10, tempfile 3.27, uuid 1.29, zip 9.3
+# Unifying them needs a major upgrade of ring, governor or tokenizers upstream,
+# so the two older ones are skipped here. Parents checked with
+# `cargo tree -i getrandom@<version>` on 2026-12-08.
 skip = [
-    { crate = "getrandom@0.2.17", reason = "pulled by rand_core 0.6 (rand 0.8); parents have no release on getrandom 0.4" },
-    { crate = "getrandom@0.3.4", reason = "pulled by rand_core 0.9, ahash and tempfile, all at their latest release; needs upstream bumps" },
+    { crate = "getrandom@0.2.17", reason = "pulled by ring 0.17.14 (and rand_core 0.6); parents have no release on getrandom 0.4" },
+    { crate = "getrandom@0.3.4", reason = "pulled by rand_core 0.9, ahash, governor and tokenizers, all at their latest release; needs upstream bumps" },
 ]
 
 [sources]
