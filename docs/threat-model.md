@@ -21,6 +21,7 @@ sandbox.**
 - [Malicious MCP servers](#malicious-mcp-servers)
 - [Protecting zn's own configuration](#protecting-zns-own-configuration)
 - [Opt-in features that send data or limit traffic](#opt-in-features-that-send-data-or-limit-traffic)
+- [Local-only mode (`ZN_LOCAL_ONLY`)](#local-only-mode-zn_local_only)
 - [Failure behaviour](#failure-behaviour)
 - [Design decisions and known limits](#design-decisions-and-known-limits)
 - [Next steps](#next-steps)
@@ -475,7 +476,7 @@ zn tries to stop the agent from turning zn off, but the boundary is your operati
 
 - **Hook files.** The hooks refuse agent writes to `~/.zn` and to the agents' own hook and plugin settings (see [What zn does not protect against](#what-zn-does-not-protect-against)). The hook launcher in `~/.zn/hooks` also checks a SHA-256 list of the installed package files (the code and JSON under `lib/`, `package.json` and `bin/cli.js`) as the hook loads them. The list does not cover the launcher itself, the Node.js binary, or files the package reads as data or loads with `import()`, and if the list could not be made at install time only the main hook file is checked. The inline PowerShell hooks on Windows check the SHA-256 of the main hook file only (the command line has no room for the list), read once for the check and again by Node.js to run it, and run nothing they find on the PATH: when the recorded Node.js or hook file is gone or changed, the call is blocked until `zn hooks install` runs again. Node.js runs code from its compile cache in place of the source the list checks, so the hook uses the cache only in `~/.zn/cache/compile` of the account's own home (never a folder named by `ZN_HOME`, `HOME` or `NODE_COMPILE_CACHE`, which the launchers remove), and only when that folder and `~/.zn/cache` are yours with mode 0700 and every entry in it is yours and closed to writes by others; otherwise the hook runs without it. Any program running as your user that can write to `~/.zn` can change all of this.
 - **Settings that change during a session (Claude Code).** The `ConfigChange` hook blocks a change to the project settings file when it adds a critical `zn audit` finding, and a skill file that now holds hidden text. A change with a finding below critical (for example a hook that sends each event to a remote address), a change to your local or user settings, a skill file over 1 MiB and `.mcp.json` are not blocked. See [compat.md](compat.md#settings-skills-and-instruction-files-that-change-in-claude-code).
-- **Instruction files.** The `InstructionsLoaded` hook cannot hold a `CLAUDE.md` or rules file back. It only records a notice in the decision log when the file holds text trying to instruct the agent.
+- **Instruction files.** The `InstructionsLoaded` hook cannot hold a `CLAUDE.md` or rules file back. It only records a notice in the decision log when the file holds text trying to instruct the agent. The optional signed-file check (see [Failure behaviour](#failure-behaviour)) only warns as well.
 - **The audit baseline.** `zn audit --approve` records the project's executable configuration (MCP servers, hooks, endpoints, permissions, install scripts) and asks a person to confirm it. Later runs report any change as `ZNA023`. The baseline is checked only when someone runs `zn audit`, and it lives in the zn folder, so an environment that points zn at another folder does not find it.
 
 ## Opt-in features that send data or limit traffic
@@ -486,6 +487,16 @@ Three features are off by default. Each one helps in a narrow case and has limit
 - **Online package check.** In online mode, zn-gate asks the public registry whether a package name exists and when it was first published, so it can flag a made-up name or a very new package. It sends only the package name, and only for a plain install command. It does not look inside the package, a name that exists and is older than the limit passes, and an install it cannot read as a plain install is not looked up. See [Packages your agent installs](package-install-check.md).
 - **`zn run --egress-allow`.** The command can reach only the listed hosts over HTTP(S), through a local proxy. It covers tools that honour the proxy variables. Programs that ignore them, raw sockets, DNS lookups by the program and a command that unsets the variables are not covered, and an allowed host is trusted with whatever is sent to it. See [Keep secrets out of your agent](secrets.md#egress-allowlist-for-zn-run).
 
+## Local-only mode (`ZN_LOCAL_ONLY`)
+
+`ZN_LOCAL_ONLY` (or `--local-only` where a command has it) keeps everything on your machine. It accepts `1`, `true`, `yes` and `on` in any letter case, and a value zn does not understand counts as on, so a typing mistake never sends data. It covers every call to zn cloud, not only the prompt check:
+
+- The cloud check of prompts and of tool output sends nothing, also with `ZN_CLOUD=1` or a saved connection.
+- `zn-gate stats` does not upload shared counts, even when sharing is on.
+- `zn-gate connect` and the team commands `join`, `sync`, `leave` and `status-report` refuse to run and exit with `1`. `zn-gate disconnect` runs only with `--no-revoke`, which removes the local key and makes no request. `zn-gate team status` and the other commands that only read local files still work.
+- A vault that is already unlocked keeps the setting it started with, so its background team sync stops only after you lock and unlock it again with the variable set.
+- **Not covered:** calls that do not go to zn cloud. `zn-gate scan --package` and the online package check (`hooks.packageInstallCheck: "online"`) ask the public package registry for a name, and `ZN_LOCAL_ONLY` does not stop them. On a machine that must make no network call, do not run `scan --package` and leave the package check at `"offline"` or off.
+
 ## Failure behaviour
 
 - **Optional cloud check unavailable** (no connection, timeout, a service error, or a
@@ -493,6 +504,36 @@ Three features are off by default. Each one helps in a narrow case and has limit
   and the result says `fallback: true`. This path does not fail closed.
 - **Optional cloud check answers with an unknown verdict** (neither allow nor block):
   the text is blocked (rule `cloud:unknown-verdict`). This path fails closed.
+- **Signed instruction files (optional, off by default): warns, never blocks.**
+  With `"instructionSignatures": true` under `hooks` in `~/.zn/config.json`,
+  zn warns when `CLAUDE.md`, `AGENTS.md` or an agent memory file has a
+  signature that does not verify, has a signature zn cannot verify (no
+  `cosign` on the PATH, or no key or identity in the config), or changed since
+  zn last looked at it and has no signature. It never blocks anything and the
+  hook still exits with `0`. A file that has a signature but cannot be checked
+  is reported as not verified, never as fine, and a failure inside the check is
+  itself a warning. The warning reaches you where the agent allows it: Codex CLI
+  gets it at session start, Claude Code gets a notice in the decision log
+  (Claude Code discards the output of the hook that reports the file) and the
+  question that zn asks before a write to such a file says that the file will
+  lose its signature. A file seen for the first time only sets the baseline,
+  so a file that was already changed before you turned the check on is not
+  reported. The settings are read from `~/.zn/config.json` only, not from the
+  environment.
+- **The experimental Rust gateway (`zn start`, not released) refuses a call it
+  cannot record.** With `audit.require_write` (on by default, also
+  `ZN_AUDIT_REQUIRE_WRITE`), a tool call that would be forwarded is denied with
+  a JSON-RPC error when its audit record cannot be written, for example when
+  the disk is full or the audit database became read-only. With
+  `audit.require_write` set to `false` the failure is only logged and counted
+  and the call goes ahead without a record. See [Rust gateway](rust-core.md).
+- **Experimental Rust gateway: a split secret is redacted only within one
+  line.** Each JSON-RPC line is scrubbed on its own. A provider key cut in two
+  by a line break, a tab, a quote join or a zero-width character inside one
+  line is redacted. A secret split across two separate lines, for example a key
+  sent in two consecutive notifications, is not recognised, because the gateway
+  keeps nothing of a line after it has written it. A tool that streams a secret
+  in pieces must send it in one message. See [Rust gateway](rust-core.md).
 - **Vault locked:** the hooks still run the scrubber without it. They redact
   patterns, PII and values found in local files with irreversible markers. The
   broker refuses to fill any value.
@@ -521,8 +562,9 @@ Three features are off by default. Each one helps in a narrow case and has limit
   message explains how to reinstall. To let events pass while it is missing,
   set `{"hooks": {"whenUnavailable": "allow"}}` in `~/.zn/config.json` (the
   hooks block the agent's file tools from writing there). The environment
-  variable `ZN_HOOK_FAIL_MODE` can only make this stricter (`closed`); it does
-  not reopen fail-open.
+  variable `ZN_HOOK_FAIL_MODE` can only make this stricter (`closed`):
+  `ZN_HOOK_FAIL_MODE=open` is ignored, because a project can set environment
+  variables for the agent, so the environment can never switch fail-open on.
 - **An event that cannot be read is refused:** when stdin is empty or is not
   JSON, the hook writes the reason to stderr and exits with code 2. Claude Code
   and Codex block the call on exit code 2 before the tool runs. After a tool has

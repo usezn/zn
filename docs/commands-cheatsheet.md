@@ -9,7 +9,7 @@ One page with every `zn-gate` command, its most useful flags and one example. Ev
 | [`init`](cli.md#init) | `--wrap-mcp`, `--dry-run`, `--shadow`, `--revert` | `zn-gate init --wrap-mcp --dry-run` |
 | [`uninstall`](cli.md#uninstall) | `--dry-run` | `zn-gate uninstall --dry-run` |
 | [`check`](cli.md#check) | `--hooks`, `--json` (alias `doctor`) | `zn-gate check --json` |
-| [`status`](cli.md#status) | none | `zn-gate status` |
+| [`status`](cli.md#status) | `--local-only`, `--verbose`, `--key`, `--stage`, `--url` | `zn-gate status` |
 | [`test`](cli.md#test) | none | `zn-gate test` |
 | [`version`](cli.md#version) | `-v`, `-V`, `--version` | `zn-gate version` |
 | [`connect`](cli.md#connect) | `--reconnect` | `zn-gate connect` |
@@ -19,7 +19,7 @@ One page with every `zn-gate` command, its most useful flags and one example. Ev
 
 | Command | Useful flags | Example |
 |---|---|---|
-| [`scan`](cli.md#scan) | `--format text\|json\|github`, `--all`, `--include`, `--exclude`, `--include-home`, `--allow-partial`, `--package` | `zn-gate scan ./docs --format json` |
+| [`scan`](cli.md#scan) | `--format text\|json\|github`, `--all`, `--code`, `--include`, `--exclude`, `--include-home`, `--allow-partial`, `--package` | `zn-gate scan ./docs --format json` |
 | [`audit`](cli.md#audit) | `--format text\|json\|sarif`, `--output`, `--fail-on`, `--agents`, `--include-home`, `--approve` | `zn-gate audit . --fail-on high --agents claude,cursor` |
 | [`reach`](cli.md#reach) | `--json`, `--sarif`, `--fail-on`, `--remember`, `--history`, `--max-seconds` | `zn-gate reach . --fail-on high` |
 | [`analyze`](cli.md#analyze) | `--key`, `--stage`, `--url`, `--long-input`, `--local-only`, `--verbose`, `--json` | `zn-gate analyze "Summarize this file"` |
@@ -71,7 +71,7 @@ Commands that add, change or remove a value need an interactive terminal. A valu
 
 | Command | Useful flags | Example |
 |---|---|---|
-| [`evidence`](cli.md#evidence) | `--verify`, `--ui`, `--port`, `--export`, `--format`, `--output`, `--tail` | `zn-gate evidence --verify` |
+| [`evidence`](cli.md#evidence) (aliases `logs`, `export`) | `--verify`, `--ui`, `--port`, `--export`, `--format`, `--output`, `--manifest`, `--include-preview`, `--tail`, `pack --out DIR` | `zn-gate evidence --verify` |
 | [`why`](cli.md#why) | `<id>` (optional) | `zn-gate why` |
 | [`stats`](cli.md#stats) | `--days`, `--json` | `zn-gate stats --days 30` |
 | [`stats share`](cli.md#stats-share) | `on`, `off`, `status`, `show` | `zn-gate stats share status` |
@@ -98,7 +98,7 @@ Needs the vault unlocked. See [zn Team](team.md).
 | Setting | Effect |
 |---|---|
 | `--help`, `-h` | Print the short help. |
-| `--local-only` | Never use the cloud check. |
+| `--local-only` | Never use the cloud check. The variable `ZN_LOCAL_ONLY=true` does the same for every command that could reach zn cloud, and also stops `connect`, the team commands and the upload of shared stats (they refuse to run, or send nothing). |
 | `--verbose` | Print debug messages to the error output. |
 | `NO_COLOR` | Turn off colors, emoji and box-drawing characters (short ASCII markers such as `[ok]` take their place). |
 | `CI` | Any non-empty value turns off emoji and box-drawing characters too. Colors are not affected. |

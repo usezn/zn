@@ -32,9 +32,15 @@ Short meanings of words used in the zn-gate docs.
 
 **Keychain**: the password store of your operating system.
 
-**Cloud check**: an optional second check, by the Galvanize 3.1 classifier at usezn.com, of the text sent to zn-gate's `analyze_prompt` tool. It is off until you turn it on. Its figures (recall, false positives) describe that classifier, not zn-gate's local rules.
+**Cloud check**: an optional second check, by the Galvanize 3.1 classifier at usezn.com, of the text sent to `zn-gate analyze` or zn-gate's `analyze_prompt` tool (and, with a separate setting, a sample of tool output in Claude Code). It is off until you turn it on. Its figures (recall, false positives) describe that classifier, not zn-gate's local rules.
+
+**Local-only mode** (`ZN_LOCAL_ONLY`): a switch that stops every call to zn cloud: the cloud check, shared stats, `connect` and the team commands. See the [FAQ](faq.md#20-how-do-i-make-sure-nothing-leaves-my-machine).
 
 **Classifier**: a model that sorts text into groups, such as safe or an injection attempt.
+
+**Fail closed / fail open**: what zn does when it cannot decide. Failing closed means it blocks, hides the output or asks; failing open means it lets the action go ahead. zn fails closed by default; the exceptions are listed in the [threat model](threat-model.md#failure-behaviour).
+
+**Instruction file**: a file your agent reads as standing orders in every session, such as `CLAUDE.md`, `AGENTS.md` or an agent memory file. With `hooks.instructionSignatures` turned on, zn warns (it never blocks) when one is unsigned and changed, or its signature does not verify.
 
 **Self-test**: `zn-gate test`. It runs zn-gate's built-in examples. See the [`test` command](cli.md#test).
 

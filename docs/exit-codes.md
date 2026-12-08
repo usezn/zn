@@ -47,6 +47,8 @@ Measured with each agent's own event shape, in a fake home folder, with a blocke
 | Gemini CLI | deny answer (`decision`) | `0` | `2`, deny answer |
 | ZCode | deny answer (`hookSpecificOutput`) | `0` | `2`, nothing on standard output |
 
+The same holds for every other check the hook makes, including the newer refusals of long encoded commands and of recursive deletes run through a versioned interpreter: they are deny answers with exit `0`. The optional signed-instruction-file check (`hooks.instructionSignatures` in `~/.zn/config.json`) never blocks and never changes the exit code: a file that is not signed, or whose signature does not verify, produces a warning (Codex CLI at session start, Claude Code in the decision log) and the hook still exits `0`. See [the threat model](threat-model.md#failure-behaviour).
+
 An allowed action exits with `0` for every agent. An Antigravity event that carries no tool call is answered with a deny and exits with `0`, so for that case too the answer is what blocks the call.
 
 If you read the hook's output in a script or a CI job, check the answer on standard output (for example the `permissionDecision`, `decision`, `permission` or `action` field, as the table shows) and not only the exit code. A `0` can still be a block.
@@ -85,12 +87,12 @@ When the program that `zn run` started ends normally, `zn run` exits with that p
 |---|---|---|
 | `init` | `0`, `1`, `2` | `0` done or already protected; `1` no supported agent found, or the steps were only printed, or (with `--wrap-mcp`) a config could not be changed, or (with `--revert`) a config could not be restored, for example because the disk is full; `2` an unknown argument. |
 | `uninstall` | `0`, `1`, `64`, `77` | `0` removed or nothing to remove; `1` you answered no or a step failed; `64` an unknown option; `77` no interactive terminal or an agent ran it, so nothing changed. |
-| `check` (`doctor`) | `0`, `1` | `0` every agent that is set up is protected; `1` an agent is not protected, or none is set up. |
-| `status` | `0` | Always `0`. |
-| `test` | `0`, `1` | `0` all built-in examples passed; `1` at least one failed. |
+| `check` (`doctor`) | `0`, `1`, `2` | `0` every agent that is set up is protected; `1` an agent is not protected, or none is set up; `2` an unknown option. |
+| `status` | `0`, `2` | `0` done; `2` an unknown option. |
+| `test` | `0`, `1`, `2` | `0` all built-in examples passed; `1` at least one failed; `2` an unknown option. |
 | `version` | `0` | Always `0`. |
-| `connect` | `0`, `1`, `2` | `0` connected or already connected; `1` nothing was saved; `2` the command was used wrongly. |
-| `disconnect` | `0`, `1`, `2` | `0` the local setting was removed or there was nothing to remove; `1` something was not done; `2` the command was used wrongly. |
+| `connect` | `0`, `1`, `2` | `0` connected or already connected; `1` nothing was saved, or `ZN_LOCAL_ONLY` is set (the command refuses to run); `2` the command was used wrongly. |
+| `disconnect` | `0`, `1`, `2` | `0` the local setting was removed or there was nothing to remove; `1` something was not done, or `ZN_LOCAL_ONLY` is set and you did not pass `--no-revoke` (without `--no-revoke` the command could revoke the key online, so it refuses); `2` the command was used wrongly. |
 
 ## Scan and review
 
@@ -112,9 +114,10 @@ When the program that `zn run` started ends normally, `zn run` exits with that p
 | `lock` | `0`, `2` | `0` done, also when the vault was not unlocked; `2` the command was used wrongly. |
 | `vault` and `vault status` | `0`, `2` | `0` done; `2` wrong usage. |
 | `vault log export` | `0`, `1`, `2` | `0` done; `1` error; `2` without `--otlp`. |
-| `vault verify` | `0`, `1`, `2` | `0` the vault audit log is correct; `1` it is broken; `2` wrong usage. |
-| `vault forget` | `1`, `2` | `1` when the vault is not locked; `2` wrong usage. |
+| `vault verify` | `0`, `1`, `2` | `0` the vault audit log is correct; `1` it is broken, or the vault is locked so the log cannot be checked; `2` wrong usage. |
+| `vault forget` | `0`, `1`, `2` | `0` done, or there was no token map for the folder; `1` when the vault is not locked; `2` wrong usage. |
 | `vault reset` | `0`, `1`, `2` | `0` done or there was no vault; `1` refused or cancelled; `2` wrong usage. |
+| `vault purge` | `0`, `1` | `0` deleted; `1` cancelled, or there is no interactive terminal (nothing is deleted). |
 
 ## Agents and MCP servers
 
@@ -140,7 +143,10 @@ When the program that `zn run` started ends normally, `zn run` exits with that p
 | Command | Codes | Meaning |
 |---|---|---|
 | `team` and `team status` | `0`, `1`, `2` | `0` done; `1` an error; `2` wrong usage. |
-| `team sync` | `1` | `1` when the policy is rejected or the machine was removed. |
+| `team join`, `team leave`, `team status-report` | `0`, `1`, `2` | `0` done; `1` an error, for example the vault is locked, or a joined machine has no policy yet; `2` wrong usage, for example no join token. |
+| `team sync` | `0`, `1` | `0` a valid policy was applied and no upload failed; `1` when the policy is rejected, the machine was removed, the vault is locked, or an upload failed. |
+
+With `ZN_LOCAL_ONLY` set, `team join`, `team sync`, `team leave` and `team status-report` do not run: they print that the variable is set and exit `1`. `team status` still works, because it only reads local files. See [the threat model](threat-model.md#local-only-mode-zn_local_only).
 
 ## The Python package
 
@@ -150,11 +156,12 @@ The Python package (`pip install zn-gate`) has a smaller command line than the n
 |---|---|---|
 | `test "<text>"` | `0`, `1` | `0` nothing was flagged; `1` the text was blocked or contains a secret. It does not run the self-test that `test` runs in the npm package. |
 | `analyze "<text>"` | `0`, `2` | `0` the text is allowed; `2` the text is blocked; without a text, `2` (the npm package exits `1`). |
-| `scan [path]` | `0`, `1`, `3` | `0` nothing found; `1` something was found or the path does not exist; `3` no file was read, or a file or folder could not be read (`--allow-partial` accepts the files it could not read; reading no file at all stays `3`). `--no-fail` always exits `0`. |
+| `scan [path]` | `0`, `1`, `3` | `0` nothing found; `1` something was found or the path does not exist; `3` no file was read, or a file or folder could not be read (`--allow-partial` accepts the files it could not read; reading no file at all stays `3`). `--no-fail` exits `0` even when something is found, but not when the path does not exist (that is still `1`). |
 | `evidence` | `0`, `1`, `2` | `0` done; `1` `--verify` found a changed SHA-256 chain or a cut-off last record, an export or a `pack` whose chain does not verify (the file or folder is still written and says so: `Integrity: TAMPERED` for an export, `chain.json` for a pack, the same as the npm package), or the export, the manifest or the pack was not saved (when the log cannot be read, the export and the pack write nothing and say so; when a file cannot be written, a partial pack folder can remain and the message says not to use it); `2` `--output` is the evidence log itself, or a link or hard link to it, or `--format` is not one of the formats listed, or `--manifest` without `--output`, or `--include-preview` with `jsonl` or `csv`, or `FILE.manifest.json` already exists or is a link; for `evidence pack`: `--out` missing, a folder that exists and is not empty (or is not a folder, or is a link, or cannot be read), a bad `--since` or `--until` date, `--since` after `--until`, or a `--format` other than `jsonl` or `ocsf`. |
 | `status` | `0` | Always `0`. |
 | `stats` | `0`, `2` | `0` done; `2` `--days` is out of range (1 to 90). |
-| The other commands on this page | `2` | They exist only in the npm package: the Python package prints a short note that points to it, then exits `2`. `help` does the same. |
+| `check` | `0`, `1` | `0` the Python guard blocked or redacted the built-in fake secret and passed the harmless text; `1` it did not behave as expected, or the check could not run. It covers the Python guard only: for agent hooks, run the npm `check`. |
+| The other commands on this page | `2` | They exist only in the npm package: the Python package prints a short note that points to it, then exits `2`. `help` does the same. (`--help` on such a command prints the note and exits `0`.) |
 
 `version` exits `0` here as in the npm package, and `reach --history` is part of the Python package too (see [reach](reach.md#history-did-your-agents-keep-a-secret-of-yours)). A command neither package knows exits `1`.
 

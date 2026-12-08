@@ -27,6 +27,7 @@ Each question links to its answer further down this page.
 | [Can I remove only one part?](#10-can-i-remove-only-one-part) | Yes. Remove the plugin, one agent's hooks, or the MCP wrapping. |
 | [Where is my data?](#14-where-is-my-data) | On your computer. Only the optional cloud check sends text, and only when you turn it on. |
 | [My agent cannot change a `.env` file from the shell. How do I edit it?](#19-my-agent-cannot-change-a-env-file-from-the-shell-how-do-i-edit-it) | Use the agent's own file tools, or edit it yourself. To load it, use `--env-file` or `dotenv -e`. |
+| [How do I make sure nothing leaves my machine?](#20-how-do-i-make-sure-nothing-leaves-my-machine) | Set `ZN_LOCAL_ONLY=true`. Then no zn cloud call is made. |
 
 ## Update
 
@@ -173,7 +174,7 @@ without internet, leave the cloud check off: with it off, the hooks and
 there: `zn-gate stats share on`, which sends daily counts (off by default), and
 `zn team join`, which uploads audit metadata and, with your consent at join, a short status report (zn-gate version, OS, policy state, which agents have hooks; no paths, no names). See
 [Install on a machine without internet](install-matrix.md#install-on-a-machine-without-internet)
-for the full list and the offline install steps.
+for the full list and the offline install steps. To be sure none of these runs, see [question 20](#20-how-do-i-make-sure-nothing-leaves-my-machine).
 
 ## Hooks
 
@@ -224,3 +225,15 @@ These stay refused when they name a project `.env`:
 - `python3 -m venv .env`. Give the virtual environment another name, for example `python3 -m venv .venv`. This also applies when `.env` is a folder. Listing it, reading it, removing it and running the environment with `source .env/bin/activate` still pass.
 
 Separate from this, a command that reads a `.env` holding plain-text secrets is still blocked: see [section 6 of troubleshooting](troubleshooting.md#6-your-agent-was-blocked-env-holds-plain-text-secrets). More in [the block messages](troubleshooting.md#zn-cannot-tell-whether-this-command-writes-env-so-shell-writes-to-env-files-are-blocked) and the [threat model](threat-model.md).
+
+## Local-only mode
+
+### 20. How do I make sure nothing leaves my machine?
+
+Set `ZN_LOCAL_ONLY=true` (`1`, `yes` and `on` work too, in any letter case) in the environment of the command, or pass `--local-only` to a command that has it. It covers every call to zn cloud, not only the prompt check:
+
+- the cloud check sends nothing, also when `ZN_CLOUD=1` is set or you ran `zn-gate connect`;
+- `zn-gate stats` does not upload shared counts, even when sharing is on;
+- `zn-gate connect`, and the team commands `join`, `sync`, `leave` and `status-report`, refuse to run and exit with `1`; `zn-gate disconnect` runs only with `--no-revoke`.
+
+A value zn does not understand counts as on, so a typing mistake never sends data. A vault that is already unlocked keeps the setting it started with: lock and unlock it again with the variable set. Calls to the public package registry are not zn cloud and are not stopped: do not run `zn-gate scan --package`, and leave `hooks.packageInstallCheck` at `"offline"` or off. See [Example: running offline and with the cloud check off](examples/offline-and-local-only.md) and the [threat model](threat-model.md#local-only-mode-zn_local_only).
