@@ -34,7 +34,7 @@ const e2eSkip = haveBin ? false : 'needs Linux and the launcher built for it (ZN
 // A stub runner: records that it ran and which loader variables reached it, confirms its answer like the real runner, answers nothing.
 const RUNNER = "const fs = require('fs');" +
   "fs.appendFileSync(process.env.ZN_TEST_RAN, 'hook ran ' + process.argv.slice(2).join(' ') + '\\n');" +
-  "fs.writeFileSync(process.env.ZN_TEST_SEEN, JSON.stringify(Object.keys(process.env).filter((k) => require(" + JSON.stringify(path.join(__dirname, '..', 'lib', 'loader-env.js')) + ").isLoaderVar(k))));" +
+  "fs.writeFileSync(process.env.ZN_TEST_SEEN, JSON.stringify(Object.keys(process.env).filter((k) => require(" + JSON.stringify(path.join(__dirname, '..', 'lib', 'loader-env.js')) + ").isHookDropVar(k))));" +
   "if (process.env.ZN_HOOK_ACK) fs.writeFileSync(process.env.ZN_HOOK_ACK, 'ok');\n";
 
 function nativeDirWith(dir, bytes, sha) {
@@ -116,17 +116,19 @@ for (const [id, a] of Object.entries(AGENTS)) {
     });
   }
 
-  test(id + ': with no loader variable the installed hook reaches the hook, with no loader variable left', { skip: e2eSkip }, (t) => {
+  test(id + ': with no loader variable the installed hook reaches the hook, with no loader, shell start or git variable left', { skip: e2eSkip }, (t) => {
     const f = fixture(t);
     const rep = a.install(f);
     assert.ok(!rep.warnings.some((w) => /static hook launcher/.test(w)), rep.warnings.join('\n'));
     const entry = a.entry(f);
     assert.match(typeof entry === 'string' ? entry : entry.exec || entry.command, /\/zn-hook-launcher$|^\S+\/zn-hook-launcher /, 'the entry starts the static launcher');
-    const r = runEntry(entry, f, { LD_LIBRARY_PATH: '/example/lib', ld_preload: '/example/x.so', LD_SHOW_AUXV: '1', NODE_OPTIONS: '--no-warnings' });
+    const r = runEntry(entry, f, { LD_LIBRARY_PATH: '/example/lib', ld_preload: '/example/x.so', LD_SHOW_AUXV: '1', NODE_OPTIONS: '--no-warnings',
+      NODE_COMPILE_CACHE: path.join(f.home, 'planted-cache'), SHELLOPTS: 'braceexpand', PS4: '+ ', 'BASH_FUNC_zn_none%%': '() { :; }', GIT_DIR: '/example/.git', GIT_CONFIG_COUNT: '0', NODE_REDIRECT_WARNINGS: path.join(f.home, 'w.txt') });
     assert.equal(r.status, 0, r.stdout + r.stderr);
     assert.equal(r.stdout, '');
     assert.match(fs.readFileSync(f.ran, 'utf8'), /^hook ran /);
     assert.deepEqual(JSON.parse(fs.readFileSync(f.seen, 'utf8')), []);
+    assert.equal(fs.existsSync(path.join(f.home, 'planted-cache')), false, 'Node.js used the compile cache folder named by the environment');
   });
 }
 
@@ -172,6 +174,14 @@ test('macOS and Windows get no static launcher and no warning about it', () => {
   assert.match(sl.installStatic({ platform: 'linux', arch: 'ia32' }).warning, /no prebuilt launcher is built for ia32 Linux/);
 });
 
+test('launcher.js exports the four text functions and each returns a non-empty string', () => {
+  for (const name of ['loaderText', 'loaderWarnText', 'crashText', 'crashWarnText']) {
+    assert.equal(typeof launcher[name], 'function', name);
+    const text = launcher[name]('zcode');
+    assert.ok(typeof text === 'string' && text.length > 0, name);
+  }
+});
+
 test('the launcher answers with the same texts as the sh launcher, and knows the same loader variables', () => {
   const src = fs.readFileSync(RUST, 'utf8');
   for (const text of [launcher.loaderText(), launcher.loaderWarnText(), launcher.crashText('zcode'), launcher.crashWarnText()]) {
@@ -185,6 +195,8 @@ test('the launcher answers with the same texts as the sh launcher, and knows the
   assert.deepEqual(list('LOADER_PREFIXES'), loaderEnv.LOADER_PREFIXES);
   assert.deepEqual(list('LOADER_NAMES'), loaderEnv.LOADER_NAMES);
   assert.deepEqual(list('LOADER_PRELOAD'), loaderEnv.LOADER_PRELOAD);
+  assert.deepEqual(list('HOOK_PREFIXES'), loaderEnv.HOOK_PREFIXES);
+  assert.deepEqual(list('HOOK_NAMES'), loaderEnv.HOOK_NAMES);
   // The agents and blocking events the launcher answers for are the ones the adapters use.
   assert.deepEqual(sl.STATIC_AGENTS, ['claude-code', 'zcode', 'antigravity']);
   for (const id of ['claude-code', 'zcode', 'antigravity']) {
@@ -233,14 +245,15 @@ test('GitHub Copilot keeps today\'s hook form on Linux (detection only), with no
   assert.throws(() => sl.execParts('/x/zn-hook-launcher', 'copilot', 'preToolUse', '/usr/bin/node'), /no static launcher for copilot/);
 });
 
-test('the exec-form entries are recognized as zn\'s and read back by check', () => {
-  const st = '/home/u/.zn/hooks/zn-hook-launcher';
+test('the exec-form entries are recognized as zn\'s and read back by check', (t) => {
+  const hooks = path.join(tempDir(t, 'zn-exec-form-'), '.zn', 'hooks');
+  const st = path.join(hooks, 'zn-hook-launcher');
   const cfg = require('../lib/agents/config-file');
   const zc = require('../lib/agents/zcode');
-  const zText = zc.commandText({ type: 'process', command: st, args: ['zcode', 'PreToolUse', '/home/u/.zn/hooks/zn-hook-zcode.sh', 'PreToolUse'] });
-  assert.equal(zText, "'" + st + "' zcode PreToolUse '/home/u/.zn/hooks/zn-hook-zcode.sh' PreToolUse");
+  const zText = zc.commandText({ type: 'process', command: st, args: ['zcode', 'PreToolUse', path.join(hooks, 'zn-hook-zcode.sh'), 'PreToolUse'] });
+  assert.equal(zText, "'" + st + "' zcode PreToolUse '" + path.join(hooks, 'zn-hook-zcode.sh') + "' PreToolUse");
   assert.ok(cfg.isOurs(zText, 'zcode'));
-  assert.ok(cfg.isOurs([st, 'antigravity', 'PreToolUse', '/home/u/.zn/hooks/zn-hook-antigravity.sh', 'PreToolUse'].join(' '), 'antigravity'));
+  assert.ok(cfg.isOurs([st, 'antigravity', 'PreToolUse', path.join(hooks, 'zn-hook-antigravity.sh'), 'PreToolUse'].join(' '), 'antigravity'));
 });
 
 test('the package update refresh replaces an installed launcher that differs from the package copy', { skip: e2eSkip }, (t) => {

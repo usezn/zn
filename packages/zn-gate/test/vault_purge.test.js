@@ -124,6 +124,103 @@ test('--yes lets a script purge without a terminal or a phrase', async (t) => {
   assert.match(said.join('\n'), /Purged:/);
 });
 
+test('purge says why no keychain entry was deleted when keychain.json is missing and no backend is given', async (t) => {
+  const s = setup(t);
+  s.fill();
+  fs.unlinkSync(path.join(s.znHome, 'vault', 'keychain.json'));
+  const said = [];
+  assert.equal(await purge.purgeVault({ yes: true }, person({ stdin: { isTTY: false }, out: (l) => said.push(l) })), 0);
+  const text = said.join('\n');
+  assert.match(text, /Purged: \d+ files deleted/);
+  assert.match(text, /Keychain: no keychain\.json in this vault, so no keychain entry was looked for or deleted/);
+  assert.equal(purge.targets({}).files.length, 0);
+});
+
+test('purge: no backend never calls deleteIdentity, whatever keychain.json looked like', async (t) => {
+  const s = setup(t);
+  s.fill();
+  fs.unlinkSync(path.join(s.znHome, 'vault', 'keychain.json'));
+  const orig = keychain.deleteIdentity;
+  let calls = 0;
+  keychain.deleteIdentity = async () => { calls += 1; return { deleted: false, reason: 'stub' }; };
+  t.after(() => { keychain.deleteIdentity = orig; });
+  const said = [];
+  assert.equal(await purge.purgeVault({ yes: true }, person({ stdin: { isTTY: false }, out: (l) => said.push(l) })), 0);
+  assert.equal(calls, 0);
+  assert.match(said.join('\n'), /Keychain: no keychain\.json in this vault, so no keychain entry was looked for/);
+});
+
+test('purge: a damaged keychain.json says the settings could not be read, not that the file is missing', async (t) => {
+  const s = setup(t);
+  s.fill();
+  fs.writeFileSync(path.join(s.znHome, 'vault', 'keychain.json'), '{not json');
+  const orig = keychain.deleteIdentity;
+  let calls = 0;
+  keychain.deleteIdentity = async () => { calls += 1; return { deleted: false, reason: 'stub' }; };
+  const origDetect = keychain.detectBackend;
+  keychain.detectBackend = () => 'passphrase';
+  t.after(() => { keychain.deleteIdentity = orig; keychain.detectBackend = origDetect; });
+  const said = [];
+  assert.equal(await purge.purgeVault({ yes: true }, person({ stdin: { isTTY: false }, out: (l) => said.push(l) })), 0);
+  const text = said.join('\n');
+  assert.equal(calls, 0);
+  assert.match(text, /Keychain: zn could not read the keychain settings/);
+  assert.match(text, /entry may remain/);
+  assert.doesNotMatch(text, /no keychain\.json in this vault/);
+});
+
+test('purge: a deleteIdentity error is reported as removed when the check shows the entry is gone', async (t) => {
+  const s = setup(t);
+  s.fill('macos');
+  const orig = keychain.deleteIdentity;
+  keychain.deleteIdentity = async () => { throw new Error('keychain is locked'); };
+  const native = keychain._native.macos;
+  keychain._native.macos = { load: () => null, remove: () => true };
+  t.after(() => { keychain.deleteIdentity = orig; keychain._native.macos = native; });
+  const said = [];
+  assert.equal(await purge.purgeVault({ yes: true }, person({ stdin: { isTTY: false }, out: (l) => said.push(l) })), 0);
+  const text = said.join('\n');
+  assert.match(text, /Keychain: the macos keychain reported an error \(keychain is locked\), but the vault key entry is gone/);
+  assert.doesNotMatch(text, /could not be removed/);
+});
+
+test('purge: a deleteIdentity error is reported as not removed when the entry is still there', async (t) => {
+  const s = setup(t);
+  s.fill('macos');
+  const orig = keychain.deleteIdentity;
+  keychain.deleteIdentity = async () => { throw new Error('keychain is locked'); };
+  const native = keychain._native.macos;
+  keychain._native.macos = { load: () => 'AGE-SECRET-KEY-1' + 'Q'.repeat(10), remove: () => false };
+  t.after(() => { keychain.deleteIdentity = orig; keychain._native.macos = native; });
+  const said = [];
+  assert.equal(await purge.purgeVault({ yes: true }, person({ stdin: { isTTY: false }, out: (l) => said.push(l) })), 1);
+  assert.match(said.join('\n'), /Keychain: the macos keychain entry could not be removed \(keychain is locked\)/);
+});
+
+test('purge: a deleteIdentity error is reported as unconfirmed when the check itself fails', async (t) => {
+  const s = setup(t);
+  s.fill('macos');
+  const orig = keychain.deleteIdentity;
+  keychain.deleteIdentity = async () => { throw new Error('keychain is locked'); };
+  const native = keychain._native.macos;
+  keychain._native.macos = { load: () => { throw new Error('no access'); }, remove: () => false };
+  t.after(() => { keychain.deleteIdentity = orig; keychain._native.macos = native; });
+  const said = [];
+  assert.equal(await purge.purgeVault({ yes: true }, person({ stdin: { isTTY: false }, out: (l) => said.push(l) })), 1);
+  assert.match(said.join('\n'), /Keychain: zn could not confirm whether the macos keychain entry was removed \(keychain is locked\)/);
+});
+
+test('purge output is unchanged when keychain.json names the backend', async (t) => {
+  const s = setup(t);
+  s.fill();
+  const said = [];
+  assert.equal(await purge.purgeVault({ yes: true }, person({ stdin: { isTTY: false }, out: (l) => said.push(l) })), 0);
+  const text = said.join('\n');
+  assert.match(text, /Purged: \d+ files deleted/);
+  assert.doesNotMatch(text, /Keychain:/);
+  assert.doesNotMatch(text, /no backend given/);
+});
+
 test('with no vault there is nothing to purge', async (t) => {
   setup(t);
   const said = [];

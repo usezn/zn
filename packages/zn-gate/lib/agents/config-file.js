@@ -89,14 +89,33 @@ function hooksOf(data, file) {
 function backup(file) {
   if (!fs.existsSync(file)) return null;
   const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\..+/, '');
-  const dest = file + '.bak-zn-' + stamp;
-  fs.copyFileSync(file, dest);
-  return dest;
+  // A backup never replaces another one: the first keeps the plain name, later ones in the same second get -2, -3, ...
+  for (let n = 1; ; n++) {
+    const dest = file + '.bak-zn-' + stamp + (n === 1 ? '' : '-' + n);
+    try {
+      fs.copyFileSync(file, dest, fs.constants.COPYFILE_EXCL);
+      return dest;
+    } catch (e) {
+      if (e && e.code === 'EEXIST' && n < 1000) continue;
+      throw e;
+    }
+  }
 }
 
 /** Where the config really lives: an existing symlink is followed, so the link itself stays as it is. */
 function realFile(file) {
   try { return fs.realpathSync(file); } catch (_) { return file; }
+}
+
+/**
+ * Project scope only: refuses (code ZN_USAGE) a config path a repository could point elsewhere, before anything is
+ * read, backed up or written. A link, a hard-linked file, a linked folder on the path, or a path that leaves the
+ * project is refused (see lib/project-file.js). User scope is left as it is.
+ */
+function assertProjectPath(file, opts = {}, action, agentId) {
+  if ((opts.scope || 'user') !== 'project') return;
+  const what = action && agentId ? require('../zn-command').znCommand('hooks ' + action + ' ' + agentId + ' --project', { env: opts.env }) : null;
+  require('../project-file').assertProjectFile(file, path.resolve(opts.projectDir || process.cwd()), what);
 }
 
 function writeJson(file, data) {
@@ -156,4 +175,4 @@ function isOurs(command, agentId) {
   return script !== null && re.test(script);
 }
 
-module.exports = { readJson, parseJson, stringifyJson, formatJson, detectStyle, hooksOf, backup, writeJson, quoteArg, runnerPath, hookCommand, hookCommandWindows, isOurs };
+module.exports = { readJson, parseJson, stringifyJson, formatJson, detectStyle, hooksOf, backup, writeJson, assertProjectPath, quoteArg, runnerPath, hookCommand, hookCommandWindows, isOurs };

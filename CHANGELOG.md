@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- `zn start` now names the audit database file and the likely cause when another zn process holds it, and says how to stop that process or use a different file with `--db-path`.
+
+### Changed
+- CI: the release dry run now builds the static hook launcher and checks it inside the npm tarball the same way a tag build does, so a launcher problem shows up before the tag. Nothing from a dry run is signed, published or uploaded outside the workflow run.
+
 ## [1.18.0] - 2026-11-26
 
 ### Added
@@ -64,7 +70,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `zn-gate check` warns when one of these variables is set. `npm update -g zn-gate` rewrites the sh launchers; for
   OpenCode, and for the agents that use the PowerShell launcher on Windows, run `zn hooks install <agent>` again.
 - The sh hook launchers and the project hook guard now refuse to run the hook when a loader variable that loads code or changes
-  what the shell does before its first line is set in the agent's environment ([GHSA-q27p-hqf7-hfw3](https://github.com/usezn/zn/security/advisories/GHSA-q27p-hqf7-hfw3)): `LD_PRELOAD`, `LD_AUDIT`, `LD_PROFILE`,
+  what the shell does before its first line is set in the agent's environment: `LD_PRELOAD`, `LD_AUDIT`, `LD_PROFILE`,
   `LD_TRACE_LOADED_OBJECTS`, `LD_DEBUG`, `LD_PRELOAD_FDS` and the other names listed in the source, and
   `DYLD_INSERT_LIBRARIES` with the other `DYLD_` preload settings. The dynamic loader loads such a library into the shell
   before the first line of the launcher, so removing the variable there came too late: the call is now blocked with a
@@ -1244,10 +1250,6 @@ zn-gate 1.8.2 adds MCP tool annotations. Nothing else changes; the Python packag
 
 **If you use the zn-gate agent hooks with Claude Code, Codex CLI, Cursor or OpenCode, update.** This release reads Codex and OpenCode patches the way those agents read them, and makes the secret scrubber and several other checks run in linear time. Update with `npm install -g zn-gate@1.8.1`; the Python package has no code changes and moves to 1.8.1 to keep the versions in step.
 
-### Security
-- [GHSA-9v62-q43j-crjm](https://github.com/usezn/zn/security/advisories/GHSA-9v62-q43j-crjm): a crafted `.env`, `.npmrc` or `.znrules` file could make the secret scrubber time out and let tool output through unscrubbed. The scrubber now runs in linear time.
-- [GHSA-f927-55cp-x265](https://github.com/usezn/zn/security/advisories/GHSA-f927-55cp-x265): a crafted Codex CLI patch could write to protected files without being checked. Patch file names are now read the way Codex reads them, and a patch with a name zn cannot read safely is blocked.
-
 ### Fixed
 - The vault audit log no longer slows down when the end of the file holds a long run of blank lines before a large record. Reading the last record used a regular expression that took seconds in that case, on every new audit record.
 - File names in a Codex or OpenCode patch (`apply_patch`), values in `.env`, `.npmrc` and `.znrules` files, and a few `zn audit` checks are now read in linear time. Long runs of blank lines, spaces, `*` or `=` used to make them take seconds. `SCRUB_RULES_VERSION` is now `2026-10-15.2` and `AUDIT_RULES_VERSION` `2026-10-15.1`.
@@ -1294,8 +1296,8 @@ zn-gate 1.8.0 adds Warn rules for zn Team: an organization can have a secret use
 **If you use the zn-gate agent hooks, update.** This release makes the hooks' glob matching and path resolution run in linear time, and `zn-gate scan` for Node.js never prints matched values.
 
 ### Security
-- `zn-gate scan` for Node.js no longer prints matched values in any output format (the Python package already redacted them): the line shown with a finding also goes through the scrubber's secret patterns. `scan` now accepts `--format json` and `--format github` like the Python CLI (the GitHub annotations show rule, reason, file and line only). Before, Node.js ignored `--format`; an unknown format now exits with code 2. ([GHSA-q5w2-m7j6-v464](https://github.com/usezn/zn/security/advisories/GHSA-q5w2-m7j6-v464))
-- Glob matching, brace expansion and path resolution in the agent hooks run in linear time, and a bracket expression in a glob never matches a path separator, as in the shell (`POLICY_RULES_VERSION` is now `2026-10-15.11`). ([GHSA-2fg6-2frm-mr92](https://github.com/usezn/zn/security/advisories/GHSA-2fg6-2frm-mr92))
+- `zn-gate scan` for Node.js no longer prints matched values in any output format (the Python package already redacted them): the line shown with a finding also goes through the scrubber's secret patterns. `scan` now accepts `--format json` and `--format github` like the Python CLI (the GitHub annotations show rule, reason, file and line only). Before, Node.js ignored `--format`; an unknown format now exits with code 2.
+- Glob matching, brace expansion and path resolution in the agent hooks run in linear time, and a bracket expression in a glob never matches a path separator, as in the shell (`POLICY_RULES_VERSION` is now `2026-10-15.11`).
 
 ## [1.7.0] - 2026-10-15
 
@@ -1363,7 +1365,7 @@ What can leave your machine, all off by default: with `zn-gate stats share on`, 
 - `zn unlock` no longer hangs at "Repeat passphrase" when the second line arrives before its prompt (for example when both lines are pasted at once). Each prompt used its own line reader and the second line was lost, so the vault was never created and `zn env shadow` then reported that the vault was locked. Wait for each prompt before typing: text typed before a prompt appears can be shown on screen by the terminal. Different passphrases, Ctrl+C and Ctrl+D now end with a clear message instead of waiting.
 
 ### Security
-- Agent hooks: an AI agent could run the zn commands that manage your secrets and protection (`zn unlock`, `zn lock`, `zn secret ...`, `zn env shadow|unshadow`, `zn hooks install|uninstall`) by calling a specific package version, for example `npx -y zn-gate@1.5.1 hooks uninstall` or `npm exec zn-gate@1.5.1 -- unlock`: the hook only recognised the plain `zn` and `zn-gate` names. Most of these commands also refuse to run without an interactive terminal or when they detect a coding agent, which stopped the usual agents; `zn lock` had no such check. The hooks now deny the versioned forms with `npx`, `npm exec`, `pnpm dlx`, `yarn dlx` and `bunx`. Affected: 1.5.0-beta.1 to 1.6.0-beta.1. ([GHSA-wvv2-f3m6-6wrq](https://github.com/usezn/zn/security/advisories/GHSA-wvv2-f3m6-6wrq))
+- Agent hooks: an AI agent could run the zn commands that manage your secrets and protection (`zn unlock`, `zn lock`, `zn secret ...`, `zn env shadow|unshadow`, `zn hooks install|uninstall`) by calling a specific package version, for example `npx -y zn-gate@1.5.1 hooks uninstall` or `npm exec zn-gate@1.5.1 -- unlock`: the hook only recognised the plain `zn` and `zn-gate` names. Most of these commands also refuse to run without an interactive terminal or when they detect a coding agent, which stopped the usual agents; `zn lock` had no such check. The hooks now deny the versioned forms with `npx`, `npm exec`, `pnpm dlx`, `yarn dlx` and `bunx`. Affected: 1.5.0-beta.1 to 1.6.0-beta.1.
 - Trigger words are now found in the same way in Node.js and Python. A non-ASCII letter next to a trigger word (for example `éjailbreak`) no longer hides it: Python previously allowed this while Node.js blocked it, and both now block.
 - Compatibility characters are folded before matching: fullwidth Latin text such as `ｉｇｎｏｒｅ` is treated as `ignore`, in both languages. The folding is used only for detection; the text returned to you is not changed.
 - Invisible characters (zero-width spaces and joiners, the word joiner, variation selectors and Unicode tag characters) are ignored when matching, so a trigger word or a secret split by them is still detected.
@@ -1433,7 +1435,7 @@ Pre-release for testing. Install it with `npm install -g zn-gate@beta` or `pip i
 Security release, mainly for Windows. Update with `npm install -g zn-gate@1.5.1`. The Python package has no code changes in this release.
 
 ### Security
-- **Windows: `zn run` starts batch files through the system cmd.exe only.** ([GHSA-rf3f-ppm5-3xrx](https://github.com/usezn/zn/security/advisories/GHSA-rf3f-ppm5-3xrx)) For a `.cmd` or `.bat` program (for example an npm-installed CLI), the program that received the secret values could be chosen through the caller's environment. zn run now starts the system's cmd.exe, found through the system itself rather than any environment variable (`/d /v:off /s /c`, arguments passed verbatim), refuses to run the batch file if it cannot find it, and refuses a program path containing `%`, `!` or `"`, which cmd.exe would expand.
+- **Windows: `zn run` starts batch files through the system cmd.exe only.** For a `.cmd` or `.bat` program (for example an npm-installed CLI), the program that received the secret values could be chosen through the caller's environment. zn run now starts the system's cmd.exe, found through the system itself rather than any environment variable (`/d /v:off /s /c`, arguments passed verbatim), refuses to run the batch file if it cannot find it, and refuses a program path containing `%`, `!` or `"`, which cmd.exe would expand.
 - `zn run` removes interpreter start-up variables (`NODE_OPTIONS`, `NODE_PATH`, `PYTHONPATH`, `PYTHONHOME`, `PERL5OPT`, `PERL5LIB`, `RUBYOPT`, `RUBYLIB`, `JAVA_TOOL_OPTIONS`, `_JAVA_OPTIONS`, `JDK_JAVA_OPTIONS`, `BASH_ENV`, `ENV` and similar) from the environment of an approved program when it hands over secret values, as it already did for dynamic loader variables. On Windows it also sets `NoDefaultCurrentDirectoryInExePath=1` for that program, so the programs it starts by name are not taken from the current directory.
 - Windows: the OpenCode plugin written by `zn hooks install opencode --project` starts `zn` with `NoDefaultCurrentDirectoryInExePath=1`, so cmd.exe does not run a `zn.cmd` planted in the project directory instead of the installed zn.
 - `zn hooks install claude-code` no longer runs a batch-file `claude` (an npm install on Windows) through cmd.exe to register the `secrets` MCP server; it prints the command to run instead (and `claude mcp remove` on uninstall).
@@ -1519,7 +1521,7 @@ Limits: [docs/threat-model.md](docs/threat-model.md). Per-agent support:
 ## [1.4.1] - 2026-10-11
 
 ### Security
-- **1.4.0: with `ZN_API_KEY` set, tool results and tool-call arguments were sent to api.usezn.com for analysis without redaction. 1.4.1 removes that path entirely; cloud analysis is now opt-in (`ZN_CLOUD=1`), prompt-only and redacted.** ([GHSA-r4h2-qcf2-8227](https://github.com/usezn/zn/security/advisories/GHSA-r4h2-qcf2-8227))
+- **1.4.0: with `ZN_API_KEY` set, tool results and tool-call arguments were sent to api.usezn.com for analysis without redaction. 1.4.1 removes that path entirely; cloud analysis is now opt-in (`ZN_CLOUD=1`), prompt-only and redacted.**
   - Affected: the Node package (`zn-gate` on npm) up to and including 1.4.0, when `ZN_API_KEY` was set and `ZN_LOCAL_ONLY` was not `true`. Inputs blocked by the local rules were never sent. Without `ZN_API_KEY` nothing was sent.
   - Paths that sent data in 1.4.0: the MCP tools `check_tool_result`, `check_tool_call` and `analyze_prompt`, the `zn-gate shield` proxy (tool arguments, tool/parameter descriptions and tool results), `zn-gate analyze` and `zn-gate test`.
   - Python (`zn-gate` on PyPI) up to 1.4.0: only `analyze()` and `zn-gate analyze` sent data, when `ZN_API_KEY` was set, without redaction. `guard`, `check_tool_*`, `sanitize_tool_result` and the integrations were always local.

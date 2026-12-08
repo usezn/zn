@@ -27,7 +27,7 @@ The hooks need zn-gate 1.5 or later from npm (`npm install -g zn-gate`).
 
 | Agent | Install | Verify | Uninstall |
 | - | - | - | - |
-| Claude Code | `claude plugin marketplace add usezn/zn#plugin-v1.18.0`, then `claude plugin install zn-gate@usezn` (or `zn hooks install claude-code`) | `npx -y zn-gate check` | `claude plugin uninstall zn-gate@usezn` (or `zn hooks uninstall claude-code`) |
+| Claude Code | `claude plugin marketplace add usezn/zn#plugin-v1.17.0`, then `claude plugin install zn-gate@usezn` (or `zn hooks install claude-code`) | `npx -y zn-gate check` | `claude plugin uninstall zn-gate@usezn` (or `zn hooks uninstall claude-code`) |
 | Codex CLI | [`zn hooks install codex`](editors/codex.md), then trust it in `/hooks` | `npx -y zn-gate check` | `zn hooks uninstall codex` |
 | OpenCode | `zn hooks install opencode` | `npx -y zn-gate check` (checks zn's rules; the plugin runs inside OpenCode) | `zn hooks uninstall opencode` |
 | [Cursor](editors/cursor.md) | `zn hooks install cursor` | `npx -y zn-gate check` | `zn hooks uninstall cursor` |
@@ -37,6 +37,8 @@ The hooks need zn-gate 1.5 or later from npm (`npm install -g zn-gate`).
 | Gemini CLI (experimental) | `zn hooks install gemini` | `npx -y zn-gate check` | `zn hooks uninstall gemini` |
 
 Add `--project` to the install and uninstall commands to work on one project only; run them from that project's folder (ZCode has no project hooks, so leave it out there). A backup of the settings file is written first. More: [Remove zn-gate](uninstall.md#piece-by-piece). To remove by hand, use the order `npx -y zn-gate uninstall` uses: put back wrapped MCP servers first (`npx -y zn-gate init --revert`, for the agents `init --wrap-mcp` changes: Claude Desktop, Claude Code, Cursor, Codex, OpenCode and Antigravity), then the hooks. Remove the program last, yourself (`npm uninstall -g zn-gate`).
+
+On Linux (x64 and arm64), a user install for Claude Code and ZCode (`zn hooks install claude-code` or `zn hooks install zcode`) starts the hook through a small statically linked launcher, `~/.zn/hooks/zn-hook-launcher`. It runs before any dynamic loader, so `LD_TRACE_LOADED_OBJECTS` or `LD_DEBUG=help` in the agent's environment can no longer make the hook exit before it runs: the launcher blocks the call instead. The install copies the launcher only when its SHA-256 matches, runs it once as a test, and switches the hook to it only when the test passes. When the package has no matching launcher for the machine, or the test run fails, the install keeps the earlier hook and prints a warning that this protection is missing. Project installs (`--project`), other systems and the other agents are not covered; see the [threat model](threat-model.md) for the limits.
 
 ## Agents with MCP only
 

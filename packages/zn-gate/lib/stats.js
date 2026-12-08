@@ -13,6 +13,7 @@
  */
 
 const fs = require('fs');
+const { readRegularText, writeFileAtomic } = require('./safe-write');
 const os = require('os');
 const path = require('path');
 
@@ -100,7 +101,7 @@ function empty() {
 
 function load(file = statsFile()) {
   try {
-    const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const data = JSON.parse(readRegularText(file));
     if (!data || typeof data !== 'object' || typeof data.days !== 'object') return empty();
     if (typeof data.events !== 'object' || !data.events) data.events = {};
     return data;
@@ -115,7 +116,7 @@ function load(file = statsFile()) {
  */
 function keepDamagedCopy(file) {
   let text;
-  try { text = fs.readFileSync(file, 'utf8'); } catch { return; }
+  try { text = readRegularText(file); } catch { return; }
   try {
     const data = JSON.parse(text);
     if (data && typeof data === 'object' && typeof data.days === 'object') return;
@@ -127,13 +128,7 @@ function keepDamagedCopy(file) {
 
 function save(data, file = statsFile()) {
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
-  try {
-    fs.writeFileSync(tmp, JSON.stringify(data), { mode: 0o600 });
-    fs.renameSync(tmp, file);
-  } finally {
-    try { fs.unlinkSync(tmp); } catch { /* renamed: nothing left */ }
-  }
+  writeFileAtomic(file, JSON.stringify(data));
 }
 
 const DAY_MS = 86400000;

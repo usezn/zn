@@ -67,6 +67,7 @@ const fs = require('fs');
 const { fileURLToPath } = require('url');
 const os = require('os');
 const path = require('path');
+const { outsideRel } = require('../path-outside');
 const cfg = require('./config-file');
 const launcher = require('./launcher');
 const { shQuote } = require('../shell-quote');
@@ -286,7 +287,7 @@ function insideFolder(dir, workspace) {
     }
   };
   const rel = path.relative(real(workspace), real(dir));
-  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+  return rel === '' || (!outsideRel(rel));
 }
 
 /** Every line of a task variant: the built lines, run in the task's folder (cd) and, for a custom shell, as launched. */
@@ -437,14 +438,29 @@ const ENDS_IN_DOTENV_RE = /(?:^|[\\/])\.env(?:\.[^\\/\s]*)?$/i;
  * (a server that trims whitespace opens that) and its trimmed lines. Under a file key (everyLine) every nonempty line counts, since a
  * tool may take one name per line (notes, then sub/.env); elsewhere only a line that starts like a path does, the rest is text.
  */
-function pathCandidatesOf(v, everyLine = true) {
-  if (!/[\r\n]/.test(v)) return [v];
+// Line breaks a tool may split names on: CR, LF, and the Unicode line and paragraph separators and NEL.
+const LINE_BREAK_RE = /[\r\n\u2028\u2029\u0085]/;
+const LINE_SPLIT_RE = /\r\n|[\r\n\u2028\u2029\u0085]/;
+// Separators a tool may split a list of names on within one line (pieces): tab, comma and space.
+const NAME_LIST_SPLIT_RE = /[\t, ]+/;
+/**
+ * With pieces (a file key): each piece of a line between tabs, commas or spaces counts as well, so "notes.txt,.env" is seen; the
+ * whole value and each whole line still count (a name may hold spaces).
+ */
+function pathCandidatesOf(v, everyLine = true, pieces = false) {
+  const multi = LINE_BREAK_RE.test(v);
+  if (!multi && !pieces) return [v];
   const out = [];
-  const whole = v.trim();
-  if (whole && !/[\r\n]/.test(whole)) out.push(whole);
-  for (const line of v.split(/\r\n|\r|\n/)) {
+  if (!multi) out.push(v);
+  else {
+    const whole = v.trim();
+    if (whole && !LINE_BREAK_RE.test(whole)) out.push(whole);
+  }
+  for (const line of multi ? v.split(LINE_SPLIT_RE) : [v]) {
     const t = line.trim();
-    if (t && (everyLine || STARTS_LIKE_PATH_RE.test(t))) out.push(t);
+    if (!t) continue;
+    if (multi && (everyLine || STARTS_LIKE_PATH_RE.test(t))) out.push(t);
+    if (pieces) for (const piece of t.split(NAME_LIST_SPLIT_RE)) if (piece && piece !== t) out.push(piece);
   }
   return out;
 }
@@ -457,20 +473,24 @@ function pathsOf(args, opts = {}) {
   // A name like $DIR.env or %DIR%.env (a variable before a dotenv name) counts too.
   // A multi-line value counts when one of its lines starts like a path or it names a dotenv file anywhere (one name per line).
   const pathLike = (v) => /^[~.]|[\\/]/.test(v) || /^[$%!].*\.env(?:\.[A-Za-z0-9_.-]+)?$/i.test(v) ||
-    (/[\r\n]/.test(v) && (/(?:^|[\r\n])[ \t]*[~.]/.test(v) || /\.env/i.test(v)));
+    (LINE_BREAK_RE.test(v) && (/(?:^|[\r\n\u2028\u2029\u0085])[ \t]*[~.]/.test(v) || /\.env/i.test(v)));
   const add = (k, v) => {
     if (typeof v !== 'string' || !v) return;
-    if (/^file:/i.test(v)) {
+    // A file: URI is decoded whole; one that also holds a list or line separator (file:///p/.env,notes.txt) is split as well, so a
+    // name in the list is checked on its own.
+    const uri = /^file:/i.test(v);
+    if (uri) {
       try { out.push(fileURLToPath(localFileUrl(v))); } catch (_) { bad = true; }
-      return;
+      if (!/[\r\n\u2028\u2029\u0085\t, ]/.test(v)) return;
     }
-    if (/url/i.test(k) && !PATH_KEY_RE.test(k)) return;
+    if (!uri && /url/i.test(k) && !PATH_KEY_RE.test(k)) return;
     // A long value is classified like any other (classifyPath reads long input); a value with line breaks is checked by its trimmed
     // whole and each line that starts like a path. Under a key that is not a file key (loose mode) only a candidate that starts
     // like a path counts: prose with a slash somewhere is text, not a name.
-    if (v.length > MAX_PATH_LEN || /[\r\n]/.test(v)) {
-      const fileKey = keyOk(k);
-      for (const x of pathCandidatesOf(v, true)) {
+    const fileKey = keyOk(k);
+    if (uri || v.length > MAX_PATH_LEN || LINE_BREAK_RE.test(v) || (fileKey && /[\t, ]/.test(v))) {
+      for (const x of pathCandidatesOf(v, true, fileKey || uri)) {
+        if (uri && x === v) continue; // the whole URI is already decoded above
         if (!(fileKey || STARTS_LIKE_PATH_RE.test(x) || ENDS_IN_DOTENV_RE.test(x) || /^file:/i.test(x))) continue;
         // A file: URI on a line is decoded like a one-line value; one that cannot be decoded sets bad.
         if (/^file:/i.test(x)) { try { out.push(fileURLToPath(localFileUrl(x))); } catch (_) { bad = true; } } else out.push(x);
@@ -576,12 +596,14 @@ function normalize(raw) {
   }
   const { paths, bad } = pathsOf(args, { loose: !known });
   const input = { path: paths[0], paths, texts: [] };
+  if (WRITE_TOOLS.has(toolName)) input.texts = require('./write-texts').writeTexts(args, ['file_text', 'old_str', 'new_str']);
   const kind = toolName === 'view' ? 'read' : toolName === 'grep' ? 'grep' : WRITE_TOOLS.has(toolName) ? 'write' : null;
   if (kind) {
     const searchDir = kind === 'grep' ? (paths[0] ? path.resolve(cwd, paths[0]) : cwd) : null;
     const e = { ...ev, tool: kind, input: searchDir ? { ...input, scanDir: searchDir } : input };
     if (bad) e.unreadable = unreadable('file address');
     else if (kind !== 'grep' && !paths.length) e.unreadable = unreadable('file');
+    if (e.input.texts && e.input.texts.bad && !e.unreadable) e.unreadable = require('../messages').UNREADABLE_WRITE_TEXT;
     return e;
   }
   if (toolName === 'web_fetch') {
@@ -651,6 +673,7 @@ function stripOurs(data) {
 
 function install(opts = {}) {
   const file = hooksFile(opts);
+  cfg.assertProjectPath(file, opts, 'install', id);
   const project = (opts.scope || 'user') === 'project';
   const data = cfg.readJson(file);
   if (data.version !== undefined && data.version !== 1) throw new Error(file + ' has "version": ' + JSON.stringify(data.version) + ', not 1 (left unchanged)');
@@ -693,6 +716,7 @@ function install(opts = {}) {
 
 function uninstall(opts = {}) {
   const file = hooksFile(opts);
+  cfg.assertProjectPath(file, opts, 'uninstall', id);
   const report = { settings: file, backup: null, removed: 0, warnings: [] };
   if (!fs.existsSync(file)) return report;
   const data = cfg.readJson(file);
@@ -701,7 +725,8 @@ function uninstall(opts = {}) {
   report.backup = cfg.backup(file);
   report.removed = 1;
   const hooksLeft = isObj(data.hooks) ? Object.keys(data.hooks).length : 0;
-  const others = Object.keys(data).filter((k) => k !== 'version' && k !== 'hooks' && k !== 'disableAllHooks');
+  // Only zn's own "version" and "hooks" are not the user's. Any other key, "disableAllHooks" included, was set by the user and keeps the file.
+  const others = Object.keys(data).filter((k) => k !== 'version' && k !== 'hooks');
   if (!hooksLeft && !others.length) {
     fs.unlinkSync(file);
   } else {

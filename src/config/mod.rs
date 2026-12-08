@@ -126,6 +126,23 @@ pub struct ServerConfig {
     #[serde(default = "default_ws_max_frame_bytes")]
     pub ws_max_frame_bytes: usize,
 
+    /// Most WebSocket messages the gateway processes at the same time, across all connections
+    /// (default 16; 0 means the default). The others wait for a free slot.
+    #[serde(default = "default_ws_max_inflight_messages")]
+    pub ws_max_inflight_messages: usize,
+
+    /// Most messages one WebSocket connection may send per second (default 50; 0 means the
+    /// default). A connection over the rate is closed with code 1008.
+    #[serde(default = "default_ws_max_messages_per_second")]
+    pub ws_max_messages_per_second: u32,
+
+    /// Largest JSON-RPC line `zn start` reads on its input, in bytes (default 16 MiB; 0 means the
+    /// default). A longer line is not forwarded: it is dropped and answered with a JSON-RPC error.
+    /// `ZN_STDIN_MAX_LINE_BYTES` overrides it. It does not change the limit on lines read from the
+    /// MCP servers, or the WebSocket limits.
+    #[serde(default = "default_stdin_max_line_bytes")]
+    pub stdin_max_line_bytes: usize,
+
     /// Seconds a management API connection may go without receiving a byte before it is closed
     /// (default 900, 15 minutes; 0 means the default). It ends an SSE stream or WebSocket session
     /// that nobody uses.
@@ -136,6 +153,30 @@ pub struct ServerConfig {
     /// before the connection is closed (default 30; 0 means the default).
     #[serde(default = "default_write_timeout_secs")]
     pub write_timeout_secs: u64,
+
+    /// Seconds a client may take to send a whole request body, counted from the first byte of the
+    /// request body to the last (default 60; 0 means the default). The body idle limit restarts on every
+    /// chunk, so this is the bound for a client that sends one byte at a time.
+    #[serde(default = "default_request_body_timeout_secs")]
+    pub request_body_timeout_secs: u64,
+
+    /// Most connections one client IP address may hold open at once on the management API
+    /// (default 32; 0 means the default). A client at its limit replaces its own oldest idle connection
+    /// or, if all of them are busy, is refused, so it cannot take every slot.
+    #[serde(default = "default_max_connections_per_ip")]
+    pub max_connections_per_ip: usize,
+}
+
+impl ServerConfig {
+    /// The largest stdin line `zn start` reads, in bytes: `stdin_max_line_bytes`, or the default
+    /// when it is 0.
+    pub fn stdin_line_limit(&self) -> usize {
+        if self.stdin_max_line_bytes == 0 {
+            DEFAULT_STDIN_MAX_LINE_BYTES
+        } else {
+            self.stdin_max_line_bytes
+        }
+    }
 }
 
 impl Default for ServerConfig {
@@ -146,8 +187,13 @@ impl Default for ServerConfig {
             channel_capacity: default_channel_capacity(),
             ws_max_message_bytes: default_ws_max_message_bytes(),
             ws_max_frame_bytes: default_ws_max_frame_bytes(),
+            ws_max_inflight_messages: default_ws_max_inflight_messages(),
+            ws_max_messages_per_second: default_ws_max_messages_per_second(),
+            stdin_max_line_bytes: default_stdin_max_line_bytes(),
             session_idle_timeout_secs: default_session_idle_timeout_secs(),
             write_timeout_secs: default_write_timeout_secs(),
+            request_body_timeout_secs: default_request_body_timeout_secs(),
+            max_connections_per_ip: default_max_connections_per_ip(),
         }
     }
 }
@@ -161,11 +207,37 @@ fn default_ws_max_message_bytes() -> usize {
 fn default_ws_max_frame_bytes() -> usize {
     1024 * 1024
 }
+/// Default for `server.ws_max_inflight_messages`.
+pub const DEFAULT_WS_MAX_INFLIGHT_MESSAGES: usize = 16;
+/// Default for `server.ws_max_messages_per_second`.
+pub const DEFAULT_WS_MAX_MESSAGES_PER_SECOND: u32 = 50;
+fn default_ws_max_inflight_messages() -> usize {
+    DEFAULT_WS_MAX_INFLIGHT_MESSAGES
+}
+fn default_ws_max_messages_per_second() -> u32 {
+    DEFAULT_WS_MAX_MESSAGES_PER_SECOND
+}
+/// Default for `server.stdin_max_line_bytes`: 16 MiB. A frame may carry a base64 image, and the
+/// documented behaviour of `zn start` is a limit of 16 MiB, so the default is kept.
+pub const DEFAULT_STDIN_MAX_LINE_BYTES: usize = 16 * 1024 * 1024;
+/// The largest value of `server.stdin_max_line_bytes`: the fixed limit the gateway had before the
+/// setting existed. The memory and the time a line can cost grow with its size, so the limit can be
+/// lowered but not raised.
+pub const MAX_STDIN_MAX_LINE_BYTES: usize = 16 * 1024 * 1024;
+fn default_stdin_max_line_bytes() -> usize {
+    DEFAULT_STDIN_MAX_LINE_BYTES
+}
 fn default_session_idle_timeout_secs() -> u64 {
     900
 }
 fn default_write_timeout_secs() -> u64 {
     30
+}
+fn default_request_body_timeout_secs() -> u64 {
+    60
+}
+fn default_max_connections_per_ip() -> usize {
+    32
 }
 fn default_bind_address() -> String {
     "127.0.0.1".to_string()
@@ -184,11 +256,11 @@ pub struct SecurityConfig {
     #[serde(default)]
     pub allowed_origins: Vec<String>,
 
-    /// Enable rate limiting
+    /// Enable the per-IP request rate limiter of the management API
     #[serde(default = "default_true")]
     pub rate_limit_enabled: bool,
 
-    /// Maximum requests per minute per client
+    /// Requests per minute per client IP address: sets the burst and the refill rate
     #[serde(default = "default_rate_limit")]
     pub rate_limit_per_minute: u32,
 
@@ -316,7 +388,7 @@ fn default_policy_dir() -> String {
 }
 
 /// Audit configuration
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct AuditConfig {
     /// Database file path
     #[serde(default = "default_db_path")]
@@ -341,11 +413,29 @@ pub struct AuditConfig {
     pub store_payloads: bool,
 
     /// Fail closed when the audit record of a call cannot be written: the
-    /// call is denied with a JSON-RPC error. Off by default: a write failure
-    /// is logged and counted (`zn_audit_write_failures_total`) and the call
-    /// goes on.
-    #[serde(default)]
+    /// call is denied with a JSON-RPC error. On by default, so a call is never
+    /// forwarded without its record. Set it to `false` to keep forwarding
+    /// when the audit database cannot be written: the failure is then logged
+    /// and counted (`zn_audit_write_failures_total`) and the call goes on.
+    #[serde(default = "default_require_write")]
     pub require_write: bool,
+}
+
+/// Debug output hides the database encryption key.
+impl std::fmt::Debug for AuditConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AuditConfig")
+            .field("db_path", &self.db_path)
+            .field("max_logs_in_memory", &self.max_logs_in_memory)
+            .field("encryption_enabled", &self.encryption_enabled)
+            .field(
+                "encryption_key",
+                &self.encryption_key.as_ref().map(|_| "<redacted>"),
+            )
+            .field("store_payloads", &self.store_payloads)
+            .field("require_write", &self.require_write)
+            .finish()
+    }
 }
 
 impl Default for AuditConfig {
@@ -356,9 +446,13 @@ impl Default for AuditConfig {
             encryption_enabled: false,
             encryption_key: std::env::var("ZN_DB_KEY").ok(),
             store_payloads: false,
-            require_write: false,
+            require_write: default_require_write(),
         }
     }
+}
+
+fn default_require_write() -> bool {
+    true
 }
 
 fn default_db_path() -> String {
@@ -369,7 +463,7 @@ fn default_max_logs() -> usize {
 }
 
 /// SIEM (External Audit Export) configuration
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub struct SiemConfig {
     /// External SIEM endpoint (HTTP/HTTPS)
     pub endpoint: Option<String>,
@@ -380,6 +474,20 @@ pub struct SiemConfig {
     pub batch_size: usize,
 }
 
+/// Debug output hides the token and everything after the host of the endpoint.
+impl std::fmt::Debug for SiemConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SiemConfig")
+            .field(
+                "endpoint",
+                &self.endpoint.as_deref().map(crate::webhooks::redact_url),
+            )
+            .field("token", &self.token.as_ref().map(|_| "<redacted>"))
+            .field("batch_size", &self.batch_size)
+            .finish()
+    }
+}
+
 fn default_batch_size() -> usize {
     10
 }
@@ -387,7 +495,8 @@ fn default_batch_size() -> usize {
 /// KMS Configuration
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct KmsConfig {
-    /// Type of KMS to use (local, aws, gcp, vaults)
+    /// Type of KMS to use: `local` or `aws` (spaces and capitalisation are
+    /// ignored). Any other value stops the gateway at start-up.
     #[serde(default = "default_kms_type")]
     pub kms_type: String,
     /// Key ID / ARN
@@ -414,6 +523,44 @@ impl Default for KmsConfig {
 
 fn default_kms_type() -> String {
     "local".to_string()
+}
+
+/// The vault that `kms.kms_type` selects.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KmsKind {
+    Local,
+    Aws,
+}
+
+impl KmsConfig {
+    /// The vault kind: only `local` and `aws` are accepted, trimmed and in any
+    /// capitalisation. Anything else (empty, `AWS-KMS`, `aws_kms`, a typo) is an
+    /// error, so an unknown value can never fall back to the local vault.
+    pub fn kind(&self) -> Result<KmsKind> {
+        const KNOWN: [&str; 2] = ["local", "aws"];
+        let value = self.kms_type.trim().to_ascii_lowercase();
+        match value.as_str() {
+            "local" => Ok(KmsKind::Local),
+            "aws" => Ok(KmsKind::Aws),
+            _ => {
+                let hint = KNOWN
+                    .iter()
+                    .find(|k| {
+                        !value.is_empty()
+                            && (edit_distance(&value, k) <= 2
+                                || k.starts_with(value.as_str())
+                                || value.starts_with(**k))
+                    })
+                    .map(|k| format!(" Did you mean \"{k}\"?"))
+                    .unwrap_or_default();
+                Err(anyhow!(
+                    "kms.kms_type (ZN_KMS_TYPE) must be \"local\" or \"aws\", but it is {:?}.{}",
+                    self.kms_type,
+                    hint
+                ))
+            }
+        }
+    }
 }
 
 /// Neural / AI Security configuration
@@ -858,6 +1005,17 @@ impl ZnConfig {
             }
         }
 
+        if let Ok(limit) = std::env::var("ZN_STDIN_MAX_LINE_BYTES") {
+            match limit.trim().parse::<usize>() {
+                Ok(n) => self.server.stdin_max_line_bytes = n,
+                Err(_) => notices.push(format!(
+                    "ZN_STDIN_MAX_LINE_BYTES=\"{}\" is not a whole number of bytes, so the line limit stays at {} bytes.",
+                    limit,
+                    self.server.stdin_line_limit()
+                )),
+            }
+        }
+
         // A blank key (for example `ZN_API_KEY=` from an unset compose
         // variable) counts as not set: it must never match an empty token.
         self.security.api_key = credential_override(
@@ -903,7 +1061,11 @@ impl ZnConfig {
         }
 
         if let Ok(hashes) = std::env::var("ZN_POLICY_HASHES") {
-            self.engine.allowed_policy_hashes = hashes.split(',').map(|s| s.to_string()).collect();
+            self.engine.allowed_policy_hashes = hashes
+                .split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
         }
 
         if let Ok(key) = std::env::var("ZN_SIGNING_PUBLIC_KEY") {
@@ -999,6 +1161,20 @@ impl ZnConfig {
 
     /// Validate configuration
     pub fn validate(&self) -> Result<()> {
+        let kms_kind = self.kms.kind()?;
+        if kms_kind == KmsKind::Aws
+            && self
+                .kms
+                .key_id
+                .as_deref()
+                .map(|k| k.trim().is_empty())
+                .unwrap_or(true)
+        {
+            return Err(anyhow!(
+                "kms.kms_type is \"aws\" but kms.key_id (ZN_KMS_KEY_ID) is not set. Set the KMS key id, or use \"local\"."
+            ));
+        }
+
         if let Some(secret) = &self.security.jwt_secret {
             if secret.len() < MIN_JWT_SECRET_BYTES {
                 return Err(anyhow!(
@@ -1006,6 +1182,14 @@ impl ZnConfig {
                     MIN_JWT_SECRET_BYTES
                 ));
             }
+        }
+
+        if self.server.stdin_max_line_bytes > MAX_STDIN_MAX_LINE_BYTES {
+            return Err(anyhow!(
+                "server.stdin_max_line_bytes (ZN_STDIN_MAX_LINE_BYTES) must be between 0 and {} (16 MiB), but it is {}. The limit can be lowered, not raised.",
+                MAX_STDIN_MAX_LINE_BYTES,
+                self.server.stdin_max_line_bytes
+            ));
         }
 
         if self.security.rate_limit_per_minute < 1 {
@@ -1529,9 +1713,64 @@ mod credential_tests {
             "fake-jwt-secret-0000",
             "fake-ws-token-0000",
         ] {
-            assert!(!out.contains(secret), "{secret} leaked");
+            assert!(
+                !out.contains(secret),
+                "a fake secret leaked into the Debug output"
+            );
         }
         assert!(out.contains("<redacted>"));
+    }
+
+    #[test]
+    fn the_whole_config_debug_hides_every_secret() {
+        let mut c = ZnConfig::default();
+        c.security.api_key = Some("fake-api-key-0000".to_string());
+        c.security.jwt_secret = Some("fake-jwt-secret-0000".to_string());
+        c.security.mcp_ws_token = Some("fake-ws-token-0000".to_string());
+        c.audit.encryption_key = Some("fake-db-key-0000".to_string());
+        c.siem.endpoint = Some("https://siem.example.com/ingest/fake-siem-path".to_string());
+        c.siem.token = Some("fake-siem-token-0000".to_string());
+        c.webhooks = vec![crate::webhooks::WebhookConfig {
+            url: "https://hooks.example.com/services/fake-hook-path?k=fake-hook-query".to_string(),
+            webhook_type: crate::webhooks::WebhookType::Generic,
+            event_filter: vec![],
+            status_filter: vec![],
+            enabled: true,
+        }];
+        let out = format!("{:?} {:#?}", c, c);
+        for secret in [
+            "fake-api-key-0000",
+            "fake-jwt-secret-0000",
+            "fake-ws-token-0000",
+            "fake-db-key-0000",
+            "fake-siem-path",
+            "fake-siem-token-0000",
+            "fake-hook-path",
+            "fake-hook-query",
+        ] {
+            assert!(
+                !out.contains(secret),
+                "a fake secret leaked into the Debug output"
+            );
+        }
+        assert!(out.contains("https://siem.example.com/<redacted>"));
+        assert!(out.contains("https://hooks.example.com/<redacted>"));
+    }
+
+    #[test]
+    fn audit_and_siem_debug_hide_secrets_on_their_own() {
+        let audit = AuditConfig {
+            encryption_key: Some("fake-db-key-1111".to_string()),
+            ..AuditConfig::default()
+        };
+        let siem = SiemConfig {
+            endpoint: None,
+            token: Some("fake-siem-token-1111".to_string()),
+            batch_size: 1,
+        };
+        let out = format!("{:?} {:?}", audit, siem);
+        assert!(!out.contains("fake-db-key-1111"), "{out}");
+        assert!(!out.contains("fake-siem-token-1111"), "{out}");
     }
 }
 
@@ -1830,6 +2069,75 @@ mod parse_message_tests {
 }
 
 #[cfg(test)]
+mod stdin_line_limit_tests {
+    use super::*;
+
+    #[test]
+    fn the_default_is_16_mib_and_zero_means_the_default() {
+        let mut server = ServerConfig::default();
+        assert_eq!(server.stdin_line_limit(), 16 * 1024 * 1024);
+        server.stdin_max_line_bytes = 0;
+        assert_eq!(server.stdin_line_limit(), 16 * 1024 * 1024);
+        server.stdin_max_line_bytes = 4 * 1024 * 1024;
+        assert_eq!(server.stdin_line_limit(), 4 * 1024 * 1024);
+    }
+
+    #[test]
+    fn a_limit_above_16_mib_is_refused_with_the_maximum_in_the_message() {
+        let mut config = ZnConfig::default();
+        config.server.stdin_max_line_bytes = MAX_STDIN_MAX_LINE_BYTES;
+        assert!(config.validate().is_ok());
+        config.server.stdin_max_line_bytes = 4 * 1024 * 1024;
+        assert!(config.validate().is_ok());
+        config.server.stdin_max_line_bytes = 0;
+        assert!(config.validate().is_ok());
+        config.server.stdin_max_line_bytes = MAX_STDIN_MAX_LINE_BYTES + 1;
+        let message = config.validate().unwrap_err().to_string();
+        assert!(
+            message.contains("16777216") && message.contains("ZN_STDIN_MAX_LINE_BYTES"),
+            "{message}"
+        );
+        config.server.stdin_max_line_bytes = usize::MAX;
+        assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn the_limit_can_be_set_in_the_config_file() {
+        let server: ServerConfig =
+            serde_json::from_str(r#"{"stdin_max_line_bytes": 4194304}"#).unwrap();
+        assert_eq!(server.stdin_line_limit(), 4_194_304);
+        let missing: ServerConfig = serde_json::from_str("{}").unwrap();
+        assert_eq!(missing.stdin_line_limit(), 16 * 1024 * 1024);
+    }
+
+    #[test]
+    fn the_variable_overrides_the_file_and_a_bad_value_is_reported() {
+        let _env = crate::test_support::env_lock();
+        let mut config = ZnConfig::default();
+        config.server.stdin_max_line_bytes = 1024;
+        let mut notices = Vec::new();
+        {
+            let _var =
+                crate::test_support::EnvRestore::set("ZN_STDIN_MAX_LINE_BYTES", Some(" 2048 "));
+            config.apply_env_overrides(&mut notices).unwrap();
+        }
+        assert_eq!(config.server.stdin_line_limit(), 2048);
+        assert!(notices.is_empty(), "{notices:?}");
+        {
+            let _var =
+                crate::test_support::EnvRestore::set("ZN_STDIN_MAX_LINE_BYTES", Some("4MiB"));
+            config.apply_env_overrides(&mut notices).unwrap();
+        }
+        assert_eq!(config.server.stdin_line_limit(), 2048);
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        assert!(
+            notices[0].contains("ZN_STDIN_MAX_LINE_BYTES=\"4MiB\""),
+            "{notices:?}"
+        );
+    }
+}
+
+#[cfg(test)]
 mod bool_flag_tests {
     use super::*;
 
@@ -1966,5 +2274,75 @@ mod bool_flag_tests {
             })
             .expect_err("must fail");
         assert!(err.to_string().contains("ZN_NEURAL_BLOCKING"), "{err}");
+    }
+}
+
+#[cfg(test)]
+mod kms_type_tests {
+    use super::*;
+
+    fn kms(kms_type: &str, key_id: Option<&str>) -> ZnConfig {
+        let mut c = ZnConfig::default();
+        c.kms.kms_type = kms_type.to_string();
+        c.kms.key_id = key_id.map(str::to_string);
+        c
+    }
+
+    #[test]
+    fn valid_values_are_trimmed_and_case_insensitive() {
+        for v in [
+            "local", "Local", " LOCAL ", "	local
+",
+        ] {
+            assert_eq!(kms(v, None).kms.kind().unwrap(), KmsKind::Local, "{v:?}");
+        }
+        for v in ["aws", "AWS", " AWS ", "Aws"] {
+            assert_eq!(kms(v, None).kms.kind().unwrap(), KmsKind::Aws, "{v:?}");
+        }
+        assert!(kms(" AWS ", Some("alias/zn")).validate().is_ok());
+        assert!(kms("Local", None).validate().is_ok());
+    }
+
+    #[test]
+    fn unknown_values_are_errors_with_a_suggestion() {
+        for (bad, hint) in [
+            ("AWS-KMS", Some("aws")),
+            ("aws_kms", Some("aws")),
+            ("awss", Some("aws")),
+            ("locall", Some("local")),
+            ("loca", Some("local")),
+            ("gcp", None),
+            ("vault", None),
+        ] {
+            let err = kms(bad, None).validate().expect_err(bad).to_string();
+            assert!(err.contains("kms.kms_type"), "{err}");
+            match hint {
+                Some(h) => assert!(
+                    err.contains(&format!("Did you mean \"{h}\"?")),
+                    "{bad}: {err}"
+                ),
+                None => assert!(!err.contains("Did you mean"), "{bad}: {err}"),
+            }
+        }
+    }
+
+    #[test]
+    fn empty_value_is_an_error() {
+        for bad in ["", "   "] {
+            let err = kms(bad, None).validate().expect_err("empty").to_string();
+            assert!(err.contains("must be"), "{err}");
+            assert!(!err.contains("Did you mean"), "{err}");
+        }
+    }
+
+    #[test]
+    fn aws_without_a_key_id_fails_closed() {
+        for key in [None, Some(""), Some("  ")] {
+            let err = kms("aws", key)
+                .validate()
+                .expect_err("no key id")
+                .to_string();
+            assert!(err.contains("kms.key_id"), "{err}");
+        }
     }
 }

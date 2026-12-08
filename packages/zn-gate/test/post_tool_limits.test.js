@@ -116,7 +116,9 @@ test('an event over the stdin limit that is not a post-tool event is refused', a
     process.stderr.write = write;
     process.exitCode = code;
   }
-  assert.match(err.join(''), /too large/);
+  assert.match(err.join(''), /larger than the 32 MiB zn can check/);
+  assert.doesNotMatch(err.join(''), /hooks install/);
+  assert.match(err.join(''), /Ask for less at once/);
 });
 
 for (const [name, pre, nested] of [
@@ -141,7 +143,9 @@ for (const [name, pre, nested] of [
       process.stdout.write = wout;
       process.exitCode = code;
     }
-    assert.match(err.join(''), /too large/);
+    assert.match(err.join(''), /larger than the 32 MiB zn can check/);
+    assert.doesNotMatch(err.join(''), /hooks install/);
+    assert.match(err.join(''), /Ask for less at once/);
     assert.ok(!out.join('').includes('withheld'));
     assert.ok(!out.join('').includes(nested) || out.join('').includes('deny'));
   });
@@ -170,7 +174,9 @@ for (const [name, pre] of [
       process.stdout.write = wout;
       process.exitCode = code;
     }
-    assert.match(err.join(''), /too large/);
+    assert.match(err.join(''), /larger than the 32 MiB zn can check/);
+  assert.doesNotMatch(err.join(''), /hooks install/);
+  assert.match(err.join(''), /Ask for less at once/);
     assert.ok(!out.join('').includes('withheld'));
   });
 }

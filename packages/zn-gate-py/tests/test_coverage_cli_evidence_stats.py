@@ -431,7 +431,7 @@ def test_cmd_status_local_and_cloud(capsys, monkeypatch):
     monkeypatch.setenv("ZN_LOCAL_ONLY", "true")
     with mock.patch.object(cli, "is_cloud_enabled", return_value=False):
         cli.cmd_status(argparse.Namespace())
-    assert "unused: ZN_LOCAL_ONLY=true overrides ZN_CLOUD=1" in capsys.readouterr().out
+    assert "unused: ZN_LOCAL_ONLY overrides ZN_CLOUD=1" in capsys.readouterr().out
     monkeypatch.delenv("ZN_LOCAL_ONLY")
     with mock.patch.object(cli, "is_cloud_enabled", return_value=True), \
          mock.patch.object(cli, "resolve_endpoint", return_value="https://api.example.invalid/v30"):
@@ -443,7 +443,7 @@ def test_cmd_status_local_and_cloud(capsys, monkeypatch):
 def test_cmd_evidence_verify(capsys):
     with mock.patch.object(cli, "verify_evidence_ledger", return_value={"valid": True, "total": 3}):
         assert cli.cmd_evidence(argparse.Namespace(verify=True)) == 0
-    assert "ALL 3 RECORDS VERIFIED" in capsys.readouterr().out
+    assert "CHAIN INTACT, 3 records" in capsys.readouterr().out
     with mock.patch.object(cli, "verify_evidence_ledger", return_value={"valid": False, "error": "bad link"}):
         assert cli.cmd_evidence(argparse.Namespace(verify=True)) == 1
     assert "Tamper detected: bad link" in capsys.readouterr().err
@@ -580,7 +580,7 @@ def test_get_last_hash_edge_cases(tmp_path):
 
 def test_verify_missing_and_empty(tmp_path):
     assert verify_evidence_ledger(str(tmp_path / "none")) == {
-        "valid": True, "total": 0, "verified": 0, "broken_index": None, "error": None}
+        "valid": True, "total": 0, "verified": 0, "broken_index": None, "error": None, "tip_record_hash": None}
     e = tmp_path / "e"
     e.write_text("")
     assert verify_evidence_ledger(str(e))["total"] == 0
@@ -645,7 +645,8 @@ def test_stats_block_without_rule(tmp_path):
 def test_export_missing_ledger(tmp_path):
     n = str(tmp_path / "none")
     j = export_evidence_ledger(n)
-    assert j == {"content": "", "format": "jsonl", "valid": True, "tip_hash": GENESIS_HASH, "total": 0}
+    assert j == {"content": "", "format": "jsonl", "valid": True, "error": None, "tip_hash": GENESIS_HASH, "total": 0,
+                 "broken_index": None, "tip_record_hash": None, "first_timestamp": None, "last_timestamp": None}
     c = export_evidence_ledger(n, format="CSV")
     assert c["content"].startswith("timestamp,verdict,phase,tool_name") and c["format"] == "csv"
     assert export_evidence_ledger(n, format=None)["format"] == "jsonl"
@@ -658,10 +659,10 @@ def test_export_uses_default_file_when_none_given(tmp_path):
 
 def test_export_jsonl_adds_trailing_newline(tmp_path):
     p = _ledger(tmp_path, 2)
-    with open(p, encoding="utf-8") as f:
-        raw = f.read().rstrip("\n")
-    with open(p, "w", encoding="utf-8") as f:
-        f.write(raw)
+    with open(p, "rb") as f:
+        raw = f.read().decode("utf-8").rstrip("\r\n")
+    with open(p, "wb") as f:
+        f.write(raw.encode("utf-8"))
     r = export_evidence_ledger(p)
     assert r["content"] == raw + "\n" and r["total"] == 2 and r["valid"] is True
     assert r["tip_hash"] == json.loads(raw.splitlines()[-1])["record_hash"]

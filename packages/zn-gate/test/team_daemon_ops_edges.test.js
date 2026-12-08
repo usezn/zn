@@ -100,7 +100,7 @@ test('arguments that are not a join token or a safe address are refused before a
 test('a join the server refuses or cannot answer is reported with its reason and audited', async () => {
   const m = machine();
   cloud.setOrgActive(false);
-  await assert.rejects(m.o.teamJoin({ join_token: cloud.createJoinToken(), api_base: cloud.base }), /join failed \(HTTP 402: This organization has no active Team subscription\)/);
+  await assert.rejects(m.o.teamJoin({ join_token: cloud.createJoinToken(), api_base: cloud.base }), /^Error: join failed: this organization has no active Team subscription, so this machine was not connected\. Next step: ask an admin of your organization to renew or start the Team plan at usezn\.com\/pricing, then run: zn team join <token>\ndetails: HTTP 402: This organization has no active Team subscription$/);
   assert.deepStrictEqual(m.audit.at(-1), { mode: 'set', decision: 'deny', reason: 'team_join_failed' });
   cloud.setOrgActive(true);
   await assert.rejects(m.o.teamJoin({ join_token: 'znj_' + 'Z'.repeat(40), api_base: cloud.base }), /^Error: This join token is expired, already used or not valid, so this machine was not connected\. Ask your organization admin for a new invitation, then run: zn team join <new token>\ndetails: HTTP 403: This join token is invalid, expired or used up$/);
@@ -621,11 +621,13 @@ test('an expired policy held in the vault is shown as expired, restricts, and is
   assert.strictEqual(info.policy.version, 1);
 
   // Strict mode: the deny still applies; a host the policy would open is not offered.
-  const list = await m.o.effectiveList([{ name: 'PROD_DB', allowHosts: ['db.example.com'] }, { name: 'DEV_DB', allowHosts: [] }], 'codex', true);
-  assert.strictEqual(list[0].deny, true);
-  assert.strictEqual(list[0].denyReason, 'policy:org_deny');
-  assert.deepStrictEqual(list[0].orgPolicy, { version: 1, state: 'expired' });
-  assert.strictEqual(list[1].deny, false);
+  for (const agent of ['codex', 'cursor']) {
+    const list = await m.o.effectiveList([{ name: 'PROD_DB', allowHosts: ['db.example.com'] }, { name: 'DEV_DB', allowHosts: [] }], agent, true);
+    assert.strictEqual(list[0].deny, true, agent);
+    assert.strictEqual(list[0].denyReason, 'policy:org_deny');
+    assert.deepStrictEqual(list[0].orgPolicy, { version: 1, state: 'expired' });
+    assert.strictEqual(list[1].deny, false);
+  }
 
   // The stale etag is not sent for an expired policy: the server sends the whole new one.
   cloud.publishPolicy({ rules: [] });
@@ -646,14 +648,16 @@ test('a held policy that does not verify is reported as invalid and blocks every
   assert.strictEqual(info.policy.state, 'invalid');
   assert.strictEqual(info.policy.error, 'bad signature');
   // Strict mode: the tampered copy (its deny was removed) is not trusted; nothing is opened and all is blocked.
-  const list = await m.o.effectiveList([{ name: 'PROD_DB', allowHosts: ['db.example.com'] }, { name: 'DEV_DB', allowHosts: [] }], 'codex', true);
-  for (const e of list) {
-    assert.strictEqual(e.deny, true);
-    assert.strictEqual(e.denyReason, 'policy:org_invalid');
-    assert.strictEqual(e.orgPending, undefined);
-    assert.strictEqual(e.orgPolicy.state, 'invalid');
+  for (const agent of ['codex', 'cursor']) {
+    const list = await m.o.effectiveList([{ name: 'PROD_DB', allowHosts: ['db.example.com'] }, { name: 'DEV_DB', allowHosts: [] }], agent, true);
+    for (const e of list) {
+      assert.strictEqual(e.deny, true, agent);
+      assert.strictEqual(e.denyReason, 'policy:org_invalid');
+      assert.strictEqual(e.orgPending, undefined);
+      assert.strictEqual(e.orgPolicy.state, 'invalid');
+    }
+    assert.deepStrictEqual(list[0].allowHosts, ['db.example.com']);
   }
-  assert.deepStrictEqual(list[0].allowHosts, ['db.example.com']);
   // A valid policy from the server recovers the machine.
   cloud.publishPolicy({ rules: [{ secret: 'PROD_*', agents: ['*'], deny: true }], version: 2 });
   const s = await m.o.teamSync({ upload: false });

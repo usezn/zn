@@ -86,6 +86,7 @@ There is no zn-gate command that backs up its files. A backup is a copy you make
 | `vault-backup-<date>` | Never copy | An encrypted copy of an old vault, made by `zn-gate vault reset`. It holds old secret values. `zn-gate vault purge` removes it. |
 | `run/session.key` and `run/vault.sock` | Never copy | They exist only while the vault is unlocked, and zn-gate removes them when it locks. |
 | `hooks/` | No | Launcher scripts for your agents. `zn-gate hooks install <agent>` creates them. |
+| `projects.json` | No | The project folders where you ran `zn-gate hooks install <agent> --project`, so `zn-gate uninstall` can remove the hooks there. It holds folder names and agent names only. `hooks uninstall --project` removes the entry. |
 | `team.json`, `org-policy.json`, `team-upload.json`, `team-upload.lock` | No | They belong to a computer that joined a zn Team. Remove them with `zn-gate team leave`, not by hand. |
 | `team-notice.json` | No | A record of which team notices were already shown. `zn-gate team leave` does not remove it, and deleting it only lets a notice show again. |
 | `reach-last.json` and `package-registry-cache.json` | No | A small memory of the last `reach --remember` run, and saved package lookups. |
@@ -121,10 +122,11 @@ Every command is run in your own terminal. "None" means no documented command re
 | `stats.json` | zn-gate, when it counts checks | Yes | None. `ZN_STATS=off` stops the counting. |
 | `requests.jsonl` | zn's `secrets_request` tool, when an agent asks for a secret | Yes | None |
 | `package-registry-cache.json` | zn-gate, for package lookups | Yes | None |
+| `projects.json` | zn-gate, when you run `hooks install <agent> --project` | Yes; `zn-gate uninstall` then cannot find those projects | `zn-gate hooks uninstall <agent> --project` removes the entry; `zn-gate uninstall` removes the entries it cleaned |
 | `team.json`, `org-policy.json`, `team-upload.json`, `team-upload.lock` | zn-gate, on a computer that joined a zn Team | No: the hooks read them | `zn-gate team leave` |
 | `team-notice.json` | zn-gate hooks, to remember which team notices were already shown | Yes. Deleting it only lets a notice show again. | None. `zn-gate team leave` does not remove it. |
 | `hooks/` | `zn-gate hooks install <agent>` | Yes, once the hooks are uninstalled | None. `hooks uninstall` leaves it in place. |
-| `~/.zn/cache/compile/` | zn-gate, when a hook runs: Node keeps compiled copies of zn-gate's code there so the next hook starts faster | Yes. It is safe to delete: zn-gate rebuilds it on the next hook call. | None. `zn-gate uninstall` leaves it in place. Set `ZN_NO_COMPILE_CACHE=1` to stop zn-gate from using it. |
+| `~/.zn/cache/compile/` | zn-gate, when a hook runs: Node keeps compiled copies of zn-gate's code there so the next hook starts faster. On Linux and macOS, used only when it and `~/.zn/cache` belong to you and have mode 0700. On Windows the mode is not checked: it is used under your user profile's access rules | Yes. It is safe to delete: zn-gate rebuilds it on the next hook call. | None. `zn-gate uninstall` leaves it in place. Set `ZN_NO_COMPILE_CACHE=1` to stop zn-gate from using it. |
 | `ENVBAK_X<hash>D<stamp>`, an entry inside `vault/secrets.age` | `zn-gate env shadow`, as the encrypted copy of a `.env` file | No: it is not a file, and without it `env unshadow` cannot restore the `.env` file | `zn-gate secret rm NAME`. `zn-gate env unshadow FILE --backup NAME` only restores the file; it does not delete the copy. |
 
 More: [Remove zn-gate](uninstall.md), [CLI reference](cli.md).

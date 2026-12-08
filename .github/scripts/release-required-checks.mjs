@@ -18,6 +18,7 @@
 import { readFileSync, readdirSync, existsSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
+import { stripYamlComment } from './strip-hash-comment.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const DEFAULT_LIST = path.join(here, '..', 'release-required-checks.txt');
@@ -43,6 +44,30 @@ export function parseList(text) {
   return names;
 }
 
+// Single-character escapes of a YAML 1.2 double-quoted scalar.
+const YAML_ESCAPES = {
+  0: '\0', a: '\x07', b: '\b', t: '\t', '\t': '\t', n: '\n', v: '\v', f: '\f', r: '\r', e: '\x1b',
+  ' ': ' ', '"': '"', '/': '/', '\\': '\\', N: '\u0085', _: '\u00a0', L: '\u2028', P: '\u2029',
+};
+
+// The text of a YAML scalar: a quoted scalar loses its quotes. In single quotes '' is one quote. In double
+// quotes the YAML 1.2 escapes are resolved (\\ \" \/ \t \n \r \0 \a \b \e \f \v \N \_ \L \P, \xHH, \uHHHH,
+// \UHHHHHHHH, and a backslash before a space or tab). Anything else (an unknown escape, bad hex digits, a
+// code point above 10FFFF) is a YAML error: it is kept as written, backslash included.
+export function unquoteYaml(v) {
+  if (v.length >= 2 && v[0] === "'" && v.endsWith("'")) return v.slice(1, -1).replace(/''/g, "'");
+  if (v.length >= 2 && v[0] === '"' && v.endsWith('"')) {
+    return v.slice(1, -1).replace(/\\(x[0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4}|U[0-9A-Fa-f]{8}|[\s\S])/g, (all, e) => {
+      if (e.length > 1) {
+        const cp = parseInt(e.slice(1), 16);
+        return cp <= 0x10ffff ? String.fromCodePoint(cp) : all;
+      }
+      return Object.hasOwn(YAML_ESCAPES, e) ? YAML_ESCAPES[e] : all;
+    });
+  }
+  return v;
+}
+
 // Job names found in a workflow file, as written (a name can hold ${{ matrix.x }} expressions).
 // A job without a name is shown in the checks UI under its id.
 export function jobNames(workflowText) {
@@ -58,10 +83,7 @@ export function jobNames(workflowText) {
     if (key) { flush(); job = { id: key[1], name: null }; continue; }
     const name = /^ {4}name:\s*(.+?)\s*$/.exec(line);
     if (name && job && job.name === null) {
-      let v = name[1];
-      if (/^(["']).*\1/.test(v)) v = v.slice(1, v.lastIndexOf(v[0]));
-      else v = v.replace(/\s+#.*$/, '');
-      job.name = v;
+      job.name = unquoteYaml(stripYamlComment(name[1]));
     }
   }
   flush();
