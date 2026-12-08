@@ -1,0 +1,2 @@
+### Fixed
+- The npm package now honours `HTTPS_PROXY` / `https_proxy` and `NO_PROXY` for every HTTPS call (cloud check, `connect`, shared usage counts, `zn team`, registry lookups and `scan --package`), as the Python package does. It opens a `CONNECT` tunnel through an `http://` proxy and still checks the server certificate; `NODE_USE_ENV_PROXY=1` is no longer needed. `ZN_LOCAL_ONLY` still stops the calls before any proxy is contacted.

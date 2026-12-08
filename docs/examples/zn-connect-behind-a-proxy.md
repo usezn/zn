@@ -4,9 +4,9 @@ How to use the optional cloud check ([`zn-gate connect`](../connect.md)) on a ne
 
 The short version, said plainly:
 
-- zn-gate's own code in the npm package does **not** read `HTTPS_PROXY`, `HTTP_PROXY` or `NO_PROXY`. It has no proxy setting of its own.
-- Node.js itself can send requests through a proxy when you start it with `NODE_USE_ENV_PROXY=1`. That is a Node.js feature, not a zn-gate one.
-- The Python package uses Python's standard library, which reads `HTTPS_PROXY` by itself. The Python package has no `connect` command.
+- The npm package reads `HTTPS_PROXY` (or `https_proxy`) and `NO_PROXY` for every HTTPS call it makes: the cloud check, `connect`, shared usage counts, `zn team`, and the registry lookups of `scan --package` and the package checks. It opens a tunnel through the proxy with `CONNECT`; the proxy sees the host name, not the request or the key. No other switch is needed.
+- The Python package uses Python's standard library, which reads the same variables. The Python package has no `connect` command.
+- Only `http://` proxy URLs are supported. Credentials are sent to the proxy only when the proxy URL contains them (`http://user:pass@proxy.example.com:3128`).
 - If the proxy cannot be used, nothing breaks: the local checks keep working and the result says the cloud call did not happen.
 
 Everything here is optional. zn-gate works fully on your computer without the cloud check. See [offline and local only](offline-and-local-only.md).
@@ -15,30 +15,22 @@ Everything here is optional. zn-gate works fully on your computer without the cl
 
 The cloud check talks to one host: `api.usezn.com`, over HTTPS on port 443. `connect` also opens <https://usezn.com/connect/> in your browser, and your browser uses its own proxy settings for that. Ask your network team to allow `api.usezn.com` on port 443 through the proxy. Nothing else is needed.
 
-## Node.js: turn on Node's own proxy support
+## Node.js: set the proxy
 
-Set the proxy and the Node.js switch in the terminal where zn-gate runs. The proxy URL below is made up:
+Set the proxy in the terminal where zn-gate runs. The proxy URL below is made up:
 
 ```bash
 export HTTPS_PROXY=http://proxy.example.com:3128
-export NODE_USE_ENV_PROXY=1
+export NO_PROXY=localhost,.internal.example.com
 ```
 
-An address works the same way: `export HTTPS_PROXY=http://192.0.2.10:3128`.
+An address works the same way: `export HTTPS_PROXY=http://192.0.2.10:3128`. `NO_PROXY` is a comma list of hosts to reach directly: `example.com` also covers its subdomains, and `*` means every host. If `HTTPS_PROXY` is not a usable `http://` URL, the call fails with a plain message and nothing is sent directly. With `ZN_LOCAL_ONLY` set, no call is made, so the proxy is never contacted.
 
-Without `NODE_USE_ENV_PROXY=1`, the variable `HTTPS_PROXY` has no effect on zn-gate: the request goes straight out and a network that blocks direct connections makes it fail. The switch needs a recent Node.js. The [secrets page](../secrets.md) says it was tested on Node.js 22.21 and later 22.x, and on 24.5 and later; run `node --help` and look for `--use-env-proxy` to see whether your version has it.
+Older versions of zn-gate ignored `HTTPS_PROXY` and needed Node.js to be started with `NODE_USE_ENV_PROXY=1`. That is no longer needed (setting it does no harm).
 
 ### What was tested
 
-The request of the cloud check was run three ways, with a listener on `127.0.0.1` standing in for the proxy and the reserved host `example.invalid` in place of the service, so no request reached a real server. Node.js was 24.22.1.
-
-| Run | What the listener saw | `cloud_error` in the result |
-| --- | --- | --- |
-| `HTTPS_PROXY` only | nothing | `getaddrinfo ENOTFOUND example.invalid` (a direct lookup, the proxy was ignored) |
-| `HTTPS_PROXY` and `NODE_USE_ENV_PROXY=1` | `CONNECT example.invalid:443 HTTP/1.1` | `Failed to establish tunnel to example.invalid:443 via http://127.0.0.1:18099: HTTP/1.1 502 Bad Gateway` |
-| Python package, `HTTPS_PROXY` only | `CONNECT example.invalid:443 HTTP/1.1` | `<urlopen error Tunnel connection failed: 502 Bad Gateway>` |
-
-This was run with `zn-gate analyze`. The `connect` command makes its requests with the same Node.js `https` module, but it needs a person at a terminal, so it was not run through a proxy in this test.
+The package's tests run each command against a listener on `127.0.0.1` that stands in for the proxy, with reserved hosts such as `example.invalid` in place of the real services, so no request reaches a real server. The cloud check, `connect`, shared usage counts, `zn team` and `scan --package` each send `CONNECT host:443` to the listener when `HTTPS_PROXY` is set; a host named in `NO_PROXY` does not go through it; and with `ZN_LOCAL_ONLY` the listener sees no connection.
 
 ## A proxy that replaces the certificate
 
@@ -123,9 +115,9 @@ It removes the saved key from this computer and then asks whether to also revoke
 ## If something fails
 
 - **`connect` names an environment variable and saves nothing**: see [the certificate section above](#a-proxy-that-replaces-the-certificate).
-- **`connect` says it could not reach usezn.com**: the request did not get out. For the npm package, check that `NODE_USE_ENV_PROXY=1` is set together with `HTTPS_PROXY`, and that the proxy allows `api.usezn.com` on port 443.
+- **`connect` says it could not reach usezn.com**: the request did not get out. Check that `HTTPS_PROXY` is an `http://` URL, that `api.usezn.com` is not listed in `NO_PROXY` by mistake, and that the proxy allows `api.usezn.com` on port 443.
 - **`fallback: true` in a result**: the cloud call failed and the local rules answered. Read `cloud_error` for the cause.
-- **Your Node.js ignores `NODE_USE_ENV_PROXY`**: it is too old for the switch. Update Node.js, or use the Python package for the cloud check.
+- **The proxy answers with an error to the tunnel request**: zn-gate says so (for example `the proxy refused the tunnel (HTTP 403)`). The proxy must allow `CONNECT` to the host on port 443.
 
 ## More
 

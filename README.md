@@ -334,6 +334,7 @@ We only publish numbers we can reproduce, with the method next to them.
 | `ZN_API_KEY` | unset | API key from [usezn.com/dashboard](https://usezn.com/dashboard/). No effect without `ZN_CLOUD=1`. |
 | `ZN_LOCAL_ONLY` | unset | `true` forces local-only, even with `ZN_CLOUD=1`, and nothing is sent to zn cloud (no shared usage counts, no `zn team` traffic, no `connect`, and `disconnect` only with `--no-revoke`). The one call it does not block is `zn-gate scan --package`, which you run yourself and which reads the public npm registry. Each process reads the switch from its own environment: a vault that is already unlocked keeps the setting it started with, so lock and unlock it again with the switch set to stop its background team sync. |
 | `ZN_STAGE` / `ZN_API_URL` | `v30` | Cloud endpoint selection. |
+| `HTTPS_PROXY` / `NO_PROXY` | unset | The npm package sends its HTTPS calls (cloud check, `connect`, shared counts, `zn team`, `scan --package`) through an `http://` proxy with a `CONNECT` tunnel, and reaches hosts listed in `NO_PROXY` directly. Same as the Python package. |
 
 zn Team: `zn team join <token>` connects a machine to your organization's signed secrets policy and uploads its audit log (metadata only). What the organization can and cannot change on the machine, offline behavior and the OpenTelemetry export (`zn vault log export --otlp`): [docs/team.md](docs/team.md).
 

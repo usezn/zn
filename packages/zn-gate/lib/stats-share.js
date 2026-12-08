@@ -113,8 +113,14 @@ function post(report) {
   return new Promise((resolve) => {
     const body = JSON.stringify(report);
     const u = new URL(ENDPOINT);
+    let agent;
+    try { agent = require('./proxy').agentFor(u); } catch (e) {
+      try { process.stderr.write('zn-gate: ' + e.message + '\n'); } catch (_) { /* stderr closed */ }
+      resolve(false);
+      return;
+    }
     const req = https.request({
-      method: 'POST', hostname: u.hostname, path: u.pathname, port: u.port || 443,
+      method: 'POST', hostname: u.hostname, path: u.pathname, port: u.port || 443, ...(agent ? { agent } : {}),
       headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body), 'user-agent': `zn-gate/${version()}` },
       timeout: 5000,
     }, (res) => { res.resume(); res.on('end', () => resolve(res.statusCode >= 200 && res.statusCode < 300)); });

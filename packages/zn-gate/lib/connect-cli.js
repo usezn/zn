@@ -89,7 +89,9 @@ function request(h, method, path, key, saved) {
     const finish = (v) => { if (!done) { done = true; resolve(v); } };
     let req;
     try {
+      const agent = require('./proxy').agentFor(new URL('https://' + API_HOST + '/'));
       req = h.request({
+        ...(agent ? { agent } : {}),
         hostname: API_HOST,
         port: 443,
         path,

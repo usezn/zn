@@ -56,7 +56,8 @@ function httpsFetch(url, { timeoutMs = TIMEOUT_MS, maxBytes = MAX_BYTES } = {}) 
     if (u.protocol !== 'https:' || !HOSTS.has(u.hostname) || u.username || u.password) { reject(new Error('host not allowed')); return; }
     let done = false;
     const finish = (fn, v) => { if (!done) { done = true; clearTimeout(timer); fn(v); } };
-    const req = https.request(requestOptions(u, timeoutMs), (res) => {
+    const agent = require('./proxy').agentFor(u);
+    const req = https.request({ ...requestOptions(u, timeoutMs), ...(agent ? { agent } : {}) }, (res) => {
       const status = res.statusCode;
       // A redirect is not followed: it has no verdict.
       if (status !== 200 && status !== 404) { res.resume(); finish(resolve, { status, body: '' }); return; }

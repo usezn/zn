@@ -174,6 +174,8 @@ function analyzeCloud(input, apiKey, endpointUrl, timeoutMs = 4000, extra = {}) 
     const postData = JSON.stringify({ input, ...extra });
     const isHttps = url.protocol === 'https:';
     const lib = isHttps ? https : http;
+    let agent;
+    try { agent = isHttps ? require('./proxy').agentFor(url) : undefined; } catch (err) { reject(err); return; }
 
     const req = lib.request(
       url,
@@ -188,6 +190,8 @@ function analyzeCloud(input, apiKey, endpointUrl, timeoutMs = 4000, extra = {}) 
         timeout: timeoutMs,
         // Name resolution ends within the same time (getaddrinfo alone can take 20 s on a silent network).
         lookup: deadlineLookup(timeoutMs),
+        // HTTPS_PROXY / NO_PROXY: a CONNECT tunnel, the certificate is still checked against api.usezn.com.
+        ...(agent ? { agent } : {}),
         // Always verify the certificate: NODE_TLS_REJECT_UNAUTHORIZED=0 must not let the key travel unverified.
         ...(isHttps ? { rejectUnauthorized: true } : {}),
       },

@@ -165,7 +165,7 @@ function createApi(options = {}) {
     base: rawBase,
     token,
     timeoutMs = 10000,
-    fetchImpl = globalThis.fetch,
+    fetchImpl = (url, init) => require('../proxy').proxiedFetch(url, init),
     userAgent = 'zn-gate',
   } = options;
   const base = checkBase(rawBase);

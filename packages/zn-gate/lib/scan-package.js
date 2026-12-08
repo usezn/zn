@@ -128,7 +128,7 @@ async function get(url, what, max, origin) {
   let current = url;
   try {
     for (let hop = 0; ; hop++) {
-      res = await fetch(current, { headers: { accept: 'application/json' }, redirect: 'manual', signal: AbortSignal.timeout(TIMEOUT_MS) });
+      res = await require('./proxy').proxiedFetch(current, { headers: { accept: 'application/json' }, redirect: 'manual', signal: AbortSignal.timeout(TIMEOUT_MS) });
       if (res.status < 300 || res.status > 399 || !res.headers.get('location')) break;
       if (hop >= MAX_REDIRECTS) throw new PackageError('the registry sent too many redirects for ' + what + '. Nothing was scanned.');
       await (res.body ? res.body.cancel().catch(() => {}) : Promise.resolve());
