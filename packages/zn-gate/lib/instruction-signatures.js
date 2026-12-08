@@ -19,7 +19,8 @@
  * signatures itself and adds no dependency: it runs `cosign verify-blob`, but only a cosign it can trust: one in a system
  * folder on PATH (/usr/bin, /bin, /usr/local/bin, /opt/homebrew/bin, /home/linuxbrew/.linuxbrew/bin; on Windows the cosign, Sigstore and Sigstore\cosign folders under Program Files) or the absolute path in
  * "instructionSignatureCosign". A cosign inside the project or the current folder (also through a link), in a relative
- * or world-writable folder, is never run: an untrusted project could ship one. Without a trusted cosign a file that has
+ * or world-writable folder (Windows has no world-writable check: trust there rests on the Program Files folders),
+ * is never run: an untrusted project could ship one. Without a trusted cosign a file that has
  * a signature is reported as not verified ("cosign was not found in a trusted location"), never as fine.
  *
  * The check only warns (it never blocks): a file with a signature that does not verify, a signature zn cannot verify
