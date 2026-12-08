@@ -6,7 +6,11 @@ process.env.ZN_STATS = 'off';
 // Experimental auto-allow of Claude Code PermissionRequest (lib/hooks/auto-allow.js). Static checks only: nothing
 // here runs a command; the commands are text in a fake event.
 
-const test = require('node:test');
+const nodeTest = require('node:test');
+// Auto-allow matches programs only by /bin/<name> or /usr/bin/<name>, which Windows does not have: there it never allows. The suite is
+// skipped on Windows except the last test, which checks that refusal.
+const ON_WINDOWS = process.platform === 'win32';
+const test = (name, fn) => nodeTest(name, { skip: ON_WINDOWS && 'auto-allow is not supported on Windows (no /bin or /usr/bin)' }, fn);
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
@@ -452,4 +456,12 @@ test('hook process: on prints the allow JSON and exits 0; off prints nothing; ga
     const r = run(input, s.home);
     assert.ok(!r.stdout.includes('"behavior":"allow"'), input + ' ' + r.stdout);
   }
+});
+
+nodeTest('Windows: auto-allow never answers, even with the flag on and a program path', { skip: !ON_WINDOWS && 'Windows only' }, async (t) => {
+  const s = setup(t, ON);
+  for (const command of ['/usr/bin/ls', '/bin/ls', '/usr/bin/cat README.md', 'ls']) {
+    assert.equal(await answer(bashRaw(command, s.cwd), s.home), null, command);
+  }
+  assert.equal(counted(s.counter), 0);
 });
