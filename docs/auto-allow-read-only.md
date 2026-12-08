@@ -46,7 +46,7 @@ All of these must be true:
 
 | Program | Options allowed | Needs |
 |---|---|---|
-| `ls` | `-a -A -b -c -d -F -g -h -i -k -l -m -n -o -p -q -r -s -t -u -x -X -1 -C -G -L -H -S -U -v`, `--all`, `--almost-all`, `--human-readable`, `--classify`, `--directory`, `--reverse`, `--size`, `--inode`, `--no-group`, `--numeric-uid-gid`, `--group-directories-first`, `--color` | nothing (lists the current folder) |
+| `ls` | `-b -c -d -F -g -h -i -k -l -m -n -o -p -q -r -s -t -u -x -X -1 -C -G -L -H -S -U -v`, `--human-readable`, `--classify`, `--directory`, `--reverse`, `--size`, `--inode`, `--no-group`, `--numeric-uid-gid`, `--group-directories-first`, `--color` | nothing (lists the current folder). Options that list hidden names (`-a`, `-A`, `--all`, `--almost-all`, also inside a group such as `-la`) always ask |
 | `pwd` | `-L -P` | nothing |
 | `cat` | `-A -b -e -E -n -s -t -T -u -v`, `--number`, `--number-nonblank`, `--show-all`, `--show-ends`, `--show-tabs`, `--squeeze-blank` | at least one file |
 | `head`, `tail` | `-q -v -z`, `-n N`, `-c N`, `-N`, `--quiet`, `--silent`, `--verbose`, `--lines=N`, `--bytes=N` | at least one file |

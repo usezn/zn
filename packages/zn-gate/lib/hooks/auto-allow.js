@@ -33,7 +33,7 @@ const path = require('path');
 // For each program: short flags (no value), short options that take a number, long flags, long options that take a number,
 // and the least number of file names it must be given (so it never reads standard input).
 const SPECS = {
-  ls: { short: 'aAbcdFghiklmnopqrstuxX1CGLHSUv', num: '', long: ['all', 'almost-all', 'human-readable', 'classify', 'directory', 'reverse', 'size', 'inode', 'no-group', 'numeric-uid-gid', 'group-directories-first', 'color'], longNum: [], min: 0 },
+  ls: { short: 'bcdFghiklmnopqrstuxX1CGLHSUv', num: '', long: ['human-readable', 'classify', 'directory', 'reverse', 'size', 'inode', 'no-group', 'numeric-uid-gid', 'group-directories-first', 'color'], longNum: [], min: 0 },
   pwd: { short: 'LP', num: '', long: [], longNum: [], min: 0 },
   cat: { short: 'AbeEnstTuv', num: '', long: ['number', 'number-nonblank', 'show-all', 'show-ends', 'show-tabs', 'squeeze-blank'], longNum: [], min: 1 },
   head: { short: 'qvz', num: 'nc', long: ['quiet', 'silent', 'verbose'], longNum: ['lines', 'bytes'], min: 1, digits: true },

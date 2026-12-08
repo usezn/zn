@@ -63,7 +63,7 @@ const counted = (file) => (fs.existsSync(file) ? Object.values(JSON.parse(fs.rea
 // --- every allow path: one command per allowed program, plus argument and quote shapes ---
 
 const ALLOWED = [
-  'ls', 'ls -la src', 'pwd', 'cat README.md', 'cat src/index.js package.json', 'head -n 20 src/a.js', 'tail -n 5 log.txt',
+  'ls', 'ls -l src', 'pwd', 'cat README.md', 'cat src/index.js package.json', 'head -n 20 src/a.js', 'tail -n 5 log.txt',
   'wc -l src/a.js', 'stat package.json', 'diff a.txt b.txt', 'grep -n TODO src/a.js', 'grep -A2 -m5 TODO src/a.js', 'tail -n +5 log.txt', 'head -5 a.txt', 'grep -n "some text" src/a.js', "grep -n 'a b' src/a.js",
   'egrep -c foo src/a.js', 'fgrep -i needle src/a.js', 'echo hello', 'echo "two words"',
 ];
@@ -128,7 +128,7 @@ for (const [label, config] of [
 ]) {
   test('flag off (' + label + '): never auto-allows and writes no counter', async (t) => {
     const s = setup(t, config);
-    assert.equal(await answer(bash('ls -la', s.cwd), s.home), null);
+    assert.equal(await answer(bash('ls -l', s.cwd), s.home), null);
     assert.equal(fs.existsSync(s.counter), false);
   });
 }
@@ -326,7 +326,7 @@ test('a symlink that leads out of the project, or to a secret, gets no auto-allo
     fs.symlinkSync(path.join(s.cwd, '.env'), path.join(s.cwd, 'innocent.txt'));
     fs.symlinkSync(path.join(s.cwd, 'real.txt'), path.join(s.cwd, 'fine.txt'));
   } catch (e) { t.skip('symlinks are not available: ' + e.code); return; }
-  for (const command of ['cat link.txt', 'head link.txt', 'grep x link.txt', 'ls linkdir', 'ls -la linkdir', 'cat innocent.txt', 'grep API innocent.txt', 'wc -l link.txt', 'diff real.txt link.txt']) {
+  for (const command of ['cat link.txt', 'head link.txt', 'grep x link.txt', 'ls linkdir', 'ls -l linkdir', 'cat innocent.txt', 'grep API innocent.txt', 'wc -l link.txt', 'diff real.txt link.txt']) {
     assert.equal(await answer(bash(command, s.cwd), s.home), null, command);
   }
   assert.deepEqual(await answer(bash('cat fine.txt', s.cwd), s.home), ALLOW);
@@ -334,7 +334,7 @@ test('a symlink that leads out of the project, or to a secret, gets no auto-allo
 
 test('a bare program name gets no auto-allow, whatever the hook can see of PATH', async (t) => {
   const s = setup(t, ON);
-  for (const command of ['ls', 'ls -la', 'pwd', 'cat README.md', 'grep -n x a.js', 'echo hello', 'diff a b', 'stat a', 'head a', 'tail a', 'wc a', 'egrep x a', 'fgrep x a']) {
+  for (const command of ['ls', 'ls -l', 'pwd', 'cat README.md', 'grep -n x a.js', 'echo hello', 'diff a b', 'stat a', 'head a', 'tail a', 'wc a', 'egrep x a', 'fgrep x a']) {
     assert.equal(await answer(bashRaw(command, s.cwd), s.home), null, command);
   }
   assert.equal(counted(s.counter), 0);

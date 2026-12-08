@@ -29,9 +29,9 @@ test('the home folder and its ancestors are never a project; a folder inside the
   stats._useRealHome(() => home);
   t.after(() => stats._useRealHome(null));
   for (const cwd of [home, path.join(base, 'users'), base, path.parse(base).root, home + path.sep]) {
-    for (const c of ['ls', 'pwd', 'echo hi', 'cat notes.txt', 'ls -la']) assert.equal(autoAllow.isReadOnlyCommand(withBin(c), cwd), false, c + ' in ' + cwd);
+    for (const c of ['ls', 'pwd', 'echo hi', 'cat notes.txt', 'ls -l']) assert.equal(autoAllow.isReadOnlyCommand(withBin(c), cwd), false, c + ' in ' + cwd);
   }
-  for (const c of ['ls', 'pwd', 'echo hi', 'cat a.txt', 'ls -la']) assert.equal(autoAllow.isReadOnlyCommand(withBin(c), proj), true, c);
+  for (const c of ['ls', 'pwd', 'echo hi', 'cat a.txt', 'ls -l']) assert.equal(autoAllow.isReadOnlyCommand(withBin(c), proj), true, c);
   // A sibling of the home that is not an ancestor stays a project.
   const other = path.join(base, 'users', 'other');
   fs.mkdirSync(other);
