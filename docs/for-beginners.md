@@ -1,6 +1,6 @@
 # zn-gate for beginners
 
-You have never used a terminal agent, or you have just started. This page explains in plain words what zn-gate does and what it never does. It repeats only what the [architecture page](architecture.md) and the [glossary](glossary.md) already say, so use those for the full detail.
+You have never used a coding agent in a terminal, or you have just started. This page explains in plain words what zn-gate does and what it never does. It repeats only what the [architecture page](architecture.md) and the [glossary](glossary.md) already say. Use those for the full detail. If a word is new to you, look it up in the glossary.
 
 ## Before you begin
 
@@ -11,8 +11,10 @@ You have never used a terminal agent, or you have just started. This page explai
 ## Some words first
 
 - A **coding agent** (Claude Code, Codex CLI, Cursor or OpenCode) is a program that reads your files and runs commands for you.
-- The **terminal** is the window where you type commands. Run zn-gate's setup commands in your own terminal, not through an agent.
+- The **terminal** is the window where you type commands. On Windows, search the Start menu for "PowerShell". On macOS, open the Terminal app. On Linux, open "Terminal" from your apps. Run zn-gate's setup commands in your own terminal, not through an agent.
 - A **secret** is a value that gives access to something, such as an API key, a token or a password.
+- **`npx`** is a tool that comes with Node.js. `npx -y zn-gate ...` downloads zn-gate if needed and runs it, so you do not have to install it first.
+- **Prompt injection** is text that tries to make an agent ignore your instructions. It can hide inside a web page or a file the agent reads. ([Glossary](glossary.md))
 
 > **Plain-words definitions**
 >
@@ -22,7 +24,7 @@ You have never used a terminal agent, or you have just started. This page explai
 
 ## What zn-gate is
 
-zn-gate is a small checkpoint on your own machine. It sits between your agent and everything the agent does not control: your prompts, the files it reads, web pages, and the tools and MCP servers it calls. It runs locally, needs no account, and sends nothing off your machine by default.
+zn-gate is a small checkpoint on your own machine. It sits between your agent and everything the agent does not control: your prompts, the files it reads, web pages, and the tools and MCP servers it calls. (An [MCP server](glossary.md) is a tool your agent can call.) It runs locally, needs no account, and sends nothing off your machine by default.
 
 ## What it does
 
@@ -37,28 +39,31 @@ zn-gate checks three moments of a tool call:
 It also does these things on your machine:
 
 - **Hides secrets.** The agent sees a stand-in called a marker, such as `__ZN_AWS_KEY_1__`. The real value stays in an encrypted **vault** on your machine. `zn run` fills in the value only for a command you approved.
-- **Redacts.** When it recognises a secret or personal data in text, the model sees a marker or `[REDACTED_...]` instead of the value.
+- **Redacts.** To redact is to cover a value up. When zn-gate recognises a secret or personal data in text, the model sees a marker or `[REDACTED_...]` instead of the value.
 - **Blocks some reads.** With hooks installed, it blocks reads of secret files and pasted secrets. A **hook** is a small check your agent runs before or after it reads a file, runs a command or gets your prompt.
 - **Keeps a record.** Each assessment goes to a local decision log, `~/.zn/evidence.jsonl`.
 
 ## What it never does
 
-- It does not send your prompts, files, tool arguments or tool output off your machine by default. Tool arguments and tool descriptions never leave the machine, even with the optional cloud check on. With it on, and only if you also turn that on yourself, the Claude Code hook can send a small sample of web, MCP and shell results, with secrets and email addresses, phone numbers, IBANs and card numbers removed first, to check them for hidden instructions; it is off until you add `"cloudCheckToolOutput": true` under `hooks` in your own `~/.zn/config.json`.
+- It does not send your prompts, files, tool arguments or tool output off your machine by default. Tool arguments and tool descriptions never leave the machine, even with the optional cloud check on.
+  - There is one extra switch. With the cloud check on, and only if you also turn this switch on yourself, the Claude Code hook can send a small sample of web, MCP and shell results to be checked for hidden instructions.
+  - Secrets, email addresses, phone numbers, IBANs and card numbers are removed from that sample first.
+  - The switch is off until you add `"cloudCheckToolOutput": true` under `hooks` in your own `~/.zn/config.json`. That is a text file in the `.zn` folder inside your home folder. It uses JSON, a format of names and values inside curly braces.
 - It does not need an account or an API key for the local checks.
 - It is not a sandbox. It checks what an agent's hooks can see, and it does not stop a program from touching other things.
 - It does not judge whether a shell command or a query is destructive in the tool-call check. That check is text-based.
 - It does not protect everywhere equally. It works where the agent gives it enough information, and [Agent compatibility](compat.md) shows what each agent allows.
-- Its decision log is not tamper-proof. The hash chain detects accidental or partial edits, but someone who can write to the file can recompute it, or cut the end off, and the check still passes. Keep the tip hash that `evidence --verify` prints somewhere else to compare later.
+- Its decision log is not tamper-proof. The [hash chain](glossary.md) detects accidental or partial edits. Each record holds a fingerprint of the one before it. Someone who can write to the file can recompute the chain, or cut the end off, and the check still passes. Keep the tip hash that `evidence --verify` prints somewhere else, so you can compare later. The tip hash is the fingerprint of the last record.
 
 ## The one optional online part
 
-The cloud check is off until you turn it on. It needs both `ZN_CLOUD=1` and `ZN_API_KEY`, or a run of `zn-gate connect`. It only looks at prompts, and the text has recognised secrets removed before it is sent. If the call fails, the local result stands and nothing is blocked because of it. See [Connect](connect.md).
+The cloud check is off until you turn it on. It needs both `ZN_CLOUD=1` and `ZN_API_KEY`, or a run of `zn-gate connect`. (`ZN_CLOUD` and `ZN_API_KEY` are environment variables: named settings that your terminal passes to the programs it starts.) It only looks at prompts, and the text has recognised secrets removed before it is sent. If the call fails, the local result stands and nothing is blocked because of it. See [Connect](connect.md).
 
 ## Your first run: a fake secret gets flagged
 
 You can see zn-gate catch a secret without risking anything. The steps below use a made-up key. Run them in your own terminal, not through your agent.
 
-1. Make a new, empty folder and go into it. `mkdir` fails if the name is already taken, and the `&&` makes `cd` run only after `mkdir` succeeded:
+1. Make a new, empty folder and go into it. `mkdir` makes the folder and `cd` goes into it. `mkdir` fails if the name is already taken, and the `&&` makes `cd` run only after `mkdir` succeeded:
 
    ```bash
    mkdir zn-first-run && cd zn-first-run
@@ -118,19 +123,19 @@ Status       : Move the secrets out of these files (see "Next" for each one)
 - **`Rule: secret:aws_access_key`**: the kind of secret the rule recognises, here an AWS access key.
 - **`Line: AWS_ACCESS_KEY_ID=[REDACTED_AWS_KEY]`**: the line as zn-gate saw it, with the value replaced by `[REDACTED_AWS_KEY]`. zn-gate never prints the value itself, so you can paste this report without leaking it.
 - **`Next:`**: what to do. For a real key, move the value into zn's encrypted vault with the command shown (see [Keep secrets out of your agent](secrets.md)), and replace the key with a new one if the old one was ever shared or committed. This key is fake, so there is nothing to replace.
-- **`Audit Result : FAILED`**: at least one secret was found. The scan stops with exit code `1`, which a script or a CI job reads as "stop and look" (see [exit codes](exit-codes.md)).
+- **`Audit Result : FAILED`**: at least one secret was found. The scan stops with exit code `1`. An [exit code](glossary.md) is the number a command returns when it ends. A script or a CI job (an automatic test run on a code host) reads `1` as "stop and look" (see [exit codes](exit-codes.md)).
 
 The scan only reports. It does not stop your agent. The part that stops an agent from reading a `.env` file is the hook that zn-gate installs for it. [Check that it works](check.md) tests exactly that, and [What the check output means](examples/check-output-explained.md) explains each line of that output.
 
 When you are done, and only if step 1 created the folder without an error, go back up and delete only the test folder you created in step 1 (`cd ..` and then `rm -r zn-first-run`, or `Remove-Item -Recurse zn-first-run` in PowerShell). If you had to pick another name, use that name here.
 
-If you installed zn-gate with `pip` instead of `npx`, run `zn-gate scan .` in place of the command above. The Python package prints a different layout: its report starts with `zn-gate Security Scanner`, has no `Target`, `Scope` or `Files` lines, and lists each finding as `file:line Secret found [rule]` followed by a `Snippet:` line. The rule name and the `Next:` advice are the same, and the Python version has no `--code` option.
+If you installed zn-gate with `pip` instead of `npx`, run `zn-gate scan .` in place of the command above. The Python package prints a different layout. Its report starts with `zn-gate Security Scanner`. It has no `Target`, `Scope` or `Files` lines. It lists each finding as `file:line Secret found [rule]` followed by a `Snippet:` line. The rule name and the `Next:` advice are the same, and the Python version has no `--code` option.
 
 ## If you see this message
 
 These are three messages a new user often meets first. Each one is explained in [Troubleshooting](troubleshooting.md).
 
-- **"zn-gate needs Node.js 18 or later, and this is Node.js v..."**: install the LTS version from [nodejs.org](https://nodejs.org/), open a new terminal, check `node --version`, then run your command again. ([Details](troubleshooting.md#1-nodejs-is-too-old))
+- **"zn-gate needs Node.js 18 or later, and this is Node.js v..."**: install the LTS version (the long-term support one) from [nodejs.org](https://nodejs.org/), open a new terminal, check `node --version`, then run your command again. ([Details](troubleshooting.md#1-nodejs-is-too-old))
 - **"... needs an interactive terminal. Open a terminal window yourself and run it there."**: open a terminal window yourself, not the agent's window, and run the same command there. Nothing was changed. ([Details](troubleshooting.md#4-it-needs-you-at-your-own-terminal))
 - **"Your secret vault is locked."**: run `zn unlock` in your own terminal, then run the command that failed again. ([Details](troubleshooting.md#5-your-secret-vault-is-locked))
 
