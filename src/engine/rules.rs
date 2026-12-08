@@ -434,6 +434,67 @@ fn has_rm_word(tok: &str) -> bool {
         .any(|w| w == "rm")
 }
 
+/// Words that define or replace a command name, or load code that can (shell, PowerShell and cmd).
+const REDEFINING_WORDS: [&str; 20] = [
+    "alias",
+    "unalias",
+    "function",
+    "enable",
+    "builtin",
+    "hash",
+    "command_not_found_handle",
+    "set-alias",
+    "new-alias",
+    "sal",
+    "nal",
+    "import-alias",
+    "doskey",
+    "source",
+    "import-module",
+    "-include",
+    "ipmo",
+    "set-item",
+    "new-item",
+    "set-content",
+];
+
+/// True when the input, as written or with quoting, caret and join tricks undone, has a construct that can
+/// redefine a command name: an alias, a function, `declare -f`, `export -f`, `enable`, `builtin`, `hash`,
+/// `command_not_found_handle`, `Set-Alias` and its kin, `function:` drive access, `doskey`, or sourcing a file
+/// (`source`, `.`, `Import-Module`, `-include`). The text exemptions are then off for the whole input.
+fn redefines_commands(lower: &str) -> bool {
+    // Fast path: the common input has none of these words.
+    redefines_in_view(lower)
+        || redefines_in_view(&unquote_shell(lower))
+        || redefines_in_view(&windows_fold(lower))
+}
+
+fn redefines_in_view(view: &str) -> bool {
+    if view.contains("function:") {
+        return true;
+    }
+    let words: Vec<&str> = view
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+        .filter(|w| !w.is_empty())
+        .collect();
+    for (i, w) in words.iter().enumerate() {
+        if REDEFINING_WORDS.contains(w) {
+            return true;
+        }
+        // `declare -f`, `typeset -f`, `export -f` (also `-fx`, `-rf`): an option with an `f` after the keyword
+        if matches!(*w, "declare" | "typeset" | "export")
+            && words
+                .get(i + 1)
+                .is_some_and(|n| n.starts_with('-') && n.contains('f'))
+        {
+            return true;
+        }
+    }
+    // the dot builtin: a `.` that is a word of its own (`. ./defs`, `echo x; . ./defs`)
+    view.split_whitespace()
+        .any(|t| t.trim_matches(|c| matches!(c, ';' | '&' | '|' | '(' | '{' | '\'' | '"')) == ".")
+}
+
 /// The text with the exempt words of `text_exemptions` removed. The exemptions are off for the whole line when a
 /// segment runs something with its words (`runs_its_arguments`); the `echo` and `printf` one is also off when the
 /// line has any redirection, pipe or `tee`, because the text then goes to a file or a program.
@@ -478,7 +539,10 @@ fn residual_text(lower: &str) -> String {
             )
             && tk[s + 1..].iter().any(|t| t.starts_with('-'))
     });
+    // A construct that can redefine a command name (`alias echo=sudo`, a function, a sourced file ...) anywhere
+    // in the input makes `echo` and `printf` mean something else: every text exemption is off, fail closed.
     let on = !expands_variables
+        && !redefines_commands(lower)
         && !echo_option
         && !substitution
         && !odd_blank
@@ -2637,9 +2701,49 @@ mod tests {
     }
 
     #[test]
+    fn constructs_that_redefine_commands_switch_exemptions_off() {
+        for cmd in [
+            "alias echo=sudo\necho reboot",
+            "unalias echo; echo reboot",
+            "function echo { sudo \"$@\"; }; echo reboot",
+            "echo() { sudo \"$@\"; }; echo reboot",
+            "declare -f echo; echo reboot",
+            "typeset -f echo; echo reboot",
+            "export -f echo; echo reboot",
+            "enable echo; echo reboot",
+            "builtin echo x; echo reboot",
+            "hash -p /bin/example echo; echo reboot",
+            "command_not_found_handle; echo reboot",
+            "Set-Alias echo Restart-Computer; echo reboot",
+            "New-Alias echo Restart-Computer; echo reboot",
+            "sal echo Restart-Computer; echo reboot",
+            "nal echo Restart-Computer; echo reboot",
+            "Set-Item function:echo { x }; echo reboot",
+            "New-Item function:echo -Value x; echo reboot",
+            "${function:echo}; echo reboot",
+            "$function:echo = {x}; echo reboot",
+            "Import-Alias defs.csv; echo reboot",
+            "doskey echo=shutdown $*\necho reboot",
+            "source ./defs.sh; echo reboot",
+            ". ./defs.sh; echo reboot",
+            "Import-Module ./defs; echo reboot",
+            "tool -include defs; echo reboot",
+            "ALIAS echo=sudo; echo reboot",
+            "al''ias echo=sudo; echo reboot",
+        ] {
+            assert!(blocked("run_command", "command", cmd), "{cmd}");
+        }
+        // plain text without such a construct stays exempt
+        for cmd in ["echo reboot required", "git commit -m 'fix reboot loop'"] {
+            assert!(!blocked("run_command", "command", cmd), "{cmd}");
+        }
+    }
+
+    #[test]
     fn destructive_words_are_blocked_anywhere_except_text_contexts() {
         // The inputs that used to be blocked although they run nothing destructive: the text of echo and
-        // printf, a commit message, a package script name.
+        // printf, a commit message, and a plain `sudo -u` with a path. No package script name is exempt
+        // (`npm run format` stays blocked).
         for cmd in [
             "echo reboot required",
             "printf 'halt\\n'",
