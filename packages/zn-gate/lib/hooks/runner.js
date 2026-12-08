@@ -2589,6 +2589,7 @@ async function decidePermission(ev, d, agentId, opts) {
   const clean = Object.keys(pre).every((k) => k === 'decision' || (k === 'stats' && stats && !stats.redacted && !Object.keys(stats.detections || {}).length));
   if (!clean) return none;
   autoAllow.countAllowed(ev.sessionId, autoAllow.znFolder(opts.home));
+  autoAllow.recordAllowed(ev, agentId, opts.home);
   return { decision: 'allow', autoAllow: true };
 }
 
