@@ -1628,6 +1628,18 @@ When a command cannot read or write a file or folder, zn-gate says what is wrong
 
 **What to do:** if the message says "did you mean", use that name. Otherwise compare with the file that `zn init` writes, fix the name, and start zn again.
 
+#### "`<variable>`="`<value>`" is not a valid on/off value, so zn did not start" / "`<variable>`="`<value>`" is not a valid value, so zn did not start: it must be ..."
+
+**What happened:** a `ZN_` setting of your terminal holds something zn cannot read, such as `ZN_PARANOIA_LEVEL=high` or `ZN_NEURAL_ENABLED=maybe`. zn stops instead of guessing, because a mistyped value could silently leave a security setting off. The message names the variable and what it must be: for example "a whole number from 1 to 5", "a decimal number, for example 0.5", or one of 1, 0, true, false, yes, no, on or off (any capitalisation).
+
+**What to do:** correct the value, or leave the variable unset or empty to keep the default, then start zn again. (`ZN_PORT` is the exception: see the next entry.)
+
+#### "zn could not read the settings file `<file>`: it is a folder, not a file" / "... it is not valid UTF-8 text" / "... this user is not allowed to open the file or the folder that holds it"
+
+**What happened:** `--config` points at something zn cannot read as a settings file: a folder, a file that is not UTF-8 text, or a file or folder this user may not open.
+
+**What to do:** point `--config` at the `.json` file itself, save the file as UTF-8 JSON (most editors have a "Save with Encoding" option), or fix the permissions, then start zn again.
+
 #### "ZN_PORT=`<value>` is not a valid port number"
 
 **What happened:** the `ZN_PORT` setting of your terminal is not a number from 0 to 65535, so zn ignored it and used the port from its settings (the message says which).

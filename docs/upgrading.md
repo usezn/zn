@@ -288,6 +288,21 @@ Before you go back, look up your versions in
 to 1.7.1 in a zn Team organization with Warn rules. For the full removal steps,
 see [Remove zn-gate](uninstall.md).
 
+## Changes that now stop or refuse something
+
+Some changes after 1.18.0 make zn stop or refuse something that an existing setup used to get away with. Nothing here needs action if your setup is healthy. If one of these shows up after you update, find it below: each entry says what you see and the one step to get back to work.
+
+### An invalid `ZN_` setting stops `zn start`, and some on/off values now work as written
+
+**What you see:** `zn start` stops with a message that names the variable when a `ZN_` setting holds a value it cannot read: a number that is not a number (`ZN_GAS_LIMIT`, `ZN_MEMORY_LIMIT`, `ZN_TIMEOUT`, `ZN_NEURAL_THRESHOLD`, `ZN_PARANOIA_LEVEL`, `ZN_MIN_SAMPLES`, `ZN_FPR_MARGIN`), or an on/off value that is not one of 1, 0, true, false, yes, no, on or off. Before, zn ignored the value and kept the default. An empty value still keeps the default, and `ZN_PORT` still only gives a notice and keeps the port from your settings.
+
+Three on/off settings also changed how they read their value:
+
+- `ZN_NEURAL_ENABLED=off` (or `no`, `0`) and `ZN_NEAREST_NEIGHBOR_AUDIT=off` (or `no`, `0`) now really switch the check off. Before, only `true` and `false` were read, and these values left the check on.
+- `ZN_KMS_ALLOW_CONFIG_FALLBACK=yes` (or `on`) now switches the fallback to the key in your settings on. Before, only `true` did.
+
+**What to do:** correct the value, or unset the variable, then start zn again (see [Troubleshooting](troubleshooting.md#messages-when-the-gateway-starts-zn-start)). If one of the three settings above holds `off`, `no`, `0`, `yes` or `on` and you did not want the new effect, change it to the value you mean. Check in particular a neural or audit check that you thought was off but ran until now: it will now really be off.
+
 ## What each release asks you to do
 
 Versions from 1.8.0 on. "No action" means that updating the package is enough.
