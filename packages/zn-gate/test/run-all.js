@@ -15,6 +15,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const os = require('os');
 const { spawnSync } = require('child_process');
 
 const root = path.resolve(__dirname, '..');
@@ -72,6 +73,20 @@ function load() {
   return steps;
 }
 
+/*
+ * Every step runs with HOME and USERPROFILE pointing at a folder made for this run, so a test that does not name a home
+ * of its own cannot reach the real ~/.zn (evidence ledger, stats, pins, config). ZN_HOME is left alone: many tests
+ * set or clear it themselves, and the default folder must stay <home>/.zn. A test that needs another value sets it for
+ * its own child.
+ */
+function hermeticEnv(tmpRoot) {
+  const home = path.join(tmpRoot, 'home');
+  fs.mkdirSync(home, { recursive: true });
+  const env = { ...process.env, HOME: home, USERPROFILE: home };
+  delete env.ZN_HOME;
+  return env;
+}
+
 function main() {
   const steps = load();
   if (process.argv.includes('--list')) {
@@ -81,10 +96,16 @@ function main() {
     }
     return 0;
   }
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'zn-test-run-'));
+  const env = hermeticEnv(tmpRoot);
+  try { return runSteps(steps, env); } finally { fs.rmSync(tmpRoot, { recursive: true, force: true }); }
+}
+
+function runSteps(steps, env) {
   let n = 0;
   for (const s of steps) {
     console.log('\n=== ' + s.label + ' ===');
-    const r = spawnSync(process.execPath, s.args, { cwd: root, stdio: 'inherit', shell: false });
+    const r = spawnSync(process.execPath, s.args, { cwd: root, stdio: 'inherit', shell: false, env });
     if (r.error || r.status !== 0) {
       console.error('\nFAILED: ' + s.label + (r.error ? ' (' + r.error.message + ')' : ' (exit ' + (r.status === null ? 'signal ' + r.signal : r.status) + ')'));
       return r.status || 1;

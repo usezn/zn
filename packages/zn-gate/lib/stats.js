@@ -22,6 +22,7 @@ const TYPE_RE = /^[A-Z0-9](?:[A-Z0-9_]{0,62}[A-Z0-9])?$/;
 const NAME_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
 const LAYERS = new Set(['hook', 'shield', 'mcp', 'broker', 'cli']);
 
+/* The one resolver of zn's state folder: ZN_HOME, else <HOME or USERPROFILE>/.zn, read at call time (never cached). */
 function znHome() {
   if (process.env.ZN_HOME) return path.resolve(process.env.ZN_HOME);
   return path.join(os.homedir(), '.zn');

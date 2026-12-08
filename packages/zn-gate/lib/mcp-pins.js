@@ -50,8 +50,7 @@ function accountHome() {
 
 /** ~/.zn as the environment names it ($HOME, ZN_HOME): where pins are kept. */
 function znHome() {
-  if (process.env.ZN_HOME) return path.resolve(process.env.ZN_HOME);
-  return path.join(os.homedir(), '.zn');
+  return require('./stats').znHome();
 }
 
 function pinsDir() {
