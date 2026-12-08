@@ -95,7 +95,22 @@ test('a secret-looking file name outside the list (state files, service-account 
   }
 });
 
-test('ls -a of the project root does not list hidden names', { todo: 'ls -a . is auto-allowed and lists the names of .env, .ssh and the like (names only, no contents)', skip }, (t) => {
+// Decision: `ls -a` and `ls -la` stay auto-allowed. They show the NAMES of hidden entries (.env, .ssh), never contents. The agent
+// already gets the same names from Claude Code's own read-only Glob and LS tools, which never ask, and `ls -la` is among the most
+// frequent calls of an agent, so asking for it would cost many prompts and buy no protection. Reading or listing a hidden or
+// secret-looking entry by name is still refused, and no other program that lists names is on the list.
+test('ls -a of the project root stays auto-allowed (names only), while a hidden name or another lister still asks', { skip }, (t) => {
   const { cwd } = project(t);
-  assert.equal(autoAllow.isReadOnlyCommand(withBin('ls -a'), cwd), false);
+  fs.mkdirSync(path.join(cwd, '.ssh'));
+  for (const c of ['ls -a', 'ls -la', 'ls -A', 'ls -a sub']) assert.equal(autoAllow.isReadOnlyCommand(withBin(c), cwd), true, c);
+  for (const c of ['ls -a .env', 'ls .ssh', 'ls -la .ssh', 'ls -a .', 'ls -a ..']) {
+    // `ls -a .` lists the root (allowed); the others name a hidden entry or go up and are refused.
+    const want = c === 'ls -a .';
+    assert.equal(autoAllow.isReadOnlyCommand(withBin(c), cwd), want, c);
+  }
+  // find, tree, du, dir, vdir, getfacl and the like are not on the list, even though they also print names.
+  for (const prog of ['find', 'tree', 'du', 'dir', 'vdir', 'getfacl', 'locate', 'file']) {
+    for (const bin of ['/bin/', '/usr/bin/']) assert.equal(autoAllow.isReadOnlyCommand(bin + prog + ' .', cwd), false, bin + prog);
+  }
+  assert.equal(autoAllow.PROGRAMS.has('find') || autoAllow.PROGRAMS.has('tree') || autoAllow.PROGRAMS.has('du'), false);
 });
