@@ -1634,9 +1634,9 @@ When a command cannot read or write a file or folder, zn-gate says what is wrong
 
 **What to do:** make a new key with `openssl rand -hex 32`, set it as `ZN_DB_KEY`, and start zn again. If you already have audit records encrypted with the old key, keep the old key until you have read them: a different key cannot open them.
 
-#### "zn did not start: it could not fetch the encryption key from AWS KMS (`<reason>`)"
+#### "zn did not start: it could not fetch the encryption key from AWS KMS: `<reason>`"
 
-**What happened:** zn asked AWS KMS for its encryption key and did not get it. The reason is in the brackets. zn refuses to start with a different key, because records written with the wrong key could not be read later.
+**What happened:** zn asked AWS KMS for its encryption key and did not get it. The reason says what is wrong: zn could not reach AWS KMS (network, proxy, firewall or region), it found no AWS credentials, AWS refused the request, or the key does not exist in that region. zn refuses to start with a different key, because records written with the wrong key could not be read later.
 
 **What to do:** check the AWS credentials of the user that runs zn, the region (set `AWS_REGION`; the current build takes the region from the standard AWS settings) and that `kms.key_id` names a key this user may use. Then start zn again. Only if you accept using the key from your settings file instead, set `kms.allow_config_fallback = true`.
 
@@ -1648,7 +1648,7 @@ When a command cannot read or write a file or folder, zn-gate says what is wrong
 - "that address does not belong to this computer": `server.bind_address` names an address the computer does not have.
 - Any other reason, given in plain words.
 
-(A port that another program already uses has its own message.)
+(A port that another program already uses has its own message. zn checks the address first, before it creates any file, so a start that fails here leaves nothing behind.)
 
 **What to do:** for the first cause, pick a higher port with `--port <number>` or `ZN_PORT`. For the second, set `server.bind_address` in `zn.json` to `127.0.0.1` (this computer only) or to an address the computer has. For the third, check `server.bind_address` and `--port`. Then start zn again.
 
@@ -1660,9 +1660,9 @@ When a command cannot read or write a file or folder, zn-gate says what is wrong
 
 #### "zn cannot create the folder `<path>`, where it keeps `<what>`" / "zn cannot open `<what>` `<path>`" / "zn could not `<step>` `<path>`"
 
-**What happened:** zn could not create or open a folder or file where it keeps its own state. `<what>` tells which one: the model registry (`data/models.db`), the vector memory folder (`data/vectors`), or a small private file such as a key or token that zn saves next to the audit database. The message names the absolute path and the reason, for example "permission denied" or "the disk is read-only".
+**What happened:** zn could not create or open a folder or file where it keeps its own state. `<what>` tells which one: the model registry (`data/models.db`), the vector memory folder (`data/vectors`), or a small private file such as a key or token that zn saves next to the audit database. The message names the absolute path and the reason, for example "permission denied", "the disk is read-only", "a file with that name is in the way" (zn needs a folder there) or "it is a folder, but zn needs a file".
 
-**What to do:** run zn from a folder you own, fix the permissions of the folder named in the message, and check that the disk is not full. For the key and token files, you can also keep the database in another folder with `--db-path`, because those files are saved next to it. Then start zn again.
+**What to do:** if the message says a file or folder of the wrong kind is in the way, move or delete it (or run zn from another folder). Otherwise run zn from a folder you own, fix the permissions of the folder named in the message, and check that the disk is not full. For the key and token files, you can also keep the database in another folder with `--db-path`, because those files are saved next to it. Then start zn again.
 
 #### "zn cannot prepare the tenants table in its database" / "zn cannot read `<something>`: a part of zn crashed earlier in this run and left it locked"
 
@@ -1684,9 +1684,9 @@ When a command cannot read or write a file or folder, zn-gate says what is wrong
 
 #### "ZN_PORT=`<value>` is not a valid port number"
 
-**What happened:** the `ZN_PORT` setting of your terminal is not a number from 0 to 65535, so zn ignored it and used the port from its settings (the message says which).
+**What happened:** the `ZN_PORT` setting of your terminal is not a whole number from 0 to 65535, so zn did not start. It stops, like for an invalid on/off value, because using another port would leave the tools that connect to zn looking in the wrong place.
 
-**What to do:** set `ZN_PORT` to a valid number, or remove it.
+**What to do:** set `ZN_PORT` to a valid number, or remove it (an empty `ZN_PORT` counts as not set). Then start zn again.
 
 #### "MCP server `<name>` was skipped"
 

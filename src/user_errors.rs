@@ -114,6 +114,13 @@ fn io_error_reason(err: &std::io::Error) -> String {
 
 /// A folder where zn keeps its own state cannot be created or used.
 pub fn state_folder_problem(dir: &Path, what: &str, err: &std::io::Error) -> String {
+    if dir.is_file() {
+        return format!(
+            "zn cannot create the folder {}, where it keeps {}: a file with that name is in the way. Move or delete that file, or run zn from another folder.",
+            display_path(dir),
+            what
+        );
+    }
     format!(
         "zn cannot create the folder {}, where it keeps {}: {}. Run zn from a folder you own, or fix the permissions of that folder.",
         display_path(dir),
@@ -125,6 +132,13 @@ pub fn state_folder_problem(dir: &Path, what: &str, err: &std::io::Error) -> Str
 /// A file where zn keeps its own state cannot be opened or prepared. `reason`
 /// is the message of the database library or the file system.
 pub fn state_file_problem(path: &Path, what: &str, reason: &str) -> String {
+    if path.is_dir() {
+        return format!(
+            "zn cannot open {} {}: it is a folder, but zn needs a file there. Move or delete that folder, or run zn from another folder.",
+            what,
+            display_path(path)
+        );
+    }
     format!(
         "zn cannot open {} {}: {}. Run zn from a folder you own, fix the permissions of the file and its folder, and check that the disk is not full.",
         what,
@@ -187,9 +201,29 @@ pub fn vault_key_problem(not_hex: bool, chars: usize) -> String {
 /// The encryption key could not be fetched from AWS KMS.
 pub fn kms_fetch_problem(raw: &str) -> String {
     format!(
-        "zn did not start: it could not fetch the encryption key from AWS KMS ({}). zn refuses to start with a different key. Check the AWS credentials, the region (ZN_KMS_REGION) and that kms.key_id names a key this user can use, or set kms.allow_config_fallback = true to use the key from the settings instead.",
-        plain_text(raw)
+        "zn did not start: it could not fetch the encryption key from AWS KMS: {}. zn refuses to start with a different key. Check the AWS credentials, the region (ZN_KMS_REGION) and that kms.key_id names a key this user can use, or set kms.allow_config_fallback = true to use the key from the settings instead.",
+        kms_reason(raw)
     )
+}
+
+/// What went wrong with a KMS call, in words for people. The AWS library says
+/// only "dispatch failure" when the request never got an answer.
+pub fn kms_reason(raw: &str) -> String {
+    let text = plain_text(raw);
+    let lower = text.to_ascii_lowercase();
+    if lower.contains("credentials") || lower.contains("no providers") {
+        "zn found no usable AWS credentials (check the AWS keys, profile or role this computer uses)".to_string()
+    } else if lower.contains("dispatch failure") {
+        "zn could not reach AWS KMS (check the internet connection, any proxy or firewall, and the region)".to_string()
+    } else if lower.contains("timeout") || lower.contains("timed out") {
+        "AWS KMS did not answer in time (check the internet connection and try again)".to_string()
+    } else if lower.contains("accessdenied") {
+        "AWS refused the request, this user is not allowed to use the key".to_string()
+    } else if lower.contains("notfound") {
+        "AWS says that key does not exist in this region".to_string()
+    } else {
+        text
+    }
 }
 
 /// The Management API cannot listen on its address, for a reason other than a busy port.
@@ -317,10 +351,11 @@ pub fn invalid_bool_env(var: &str, value: &str) -> String {
     )
 }
 
-/// `ZN_PORT` is not a port number, so the port from the settings is kept.
-pub fn invalid_port_env(value: &str, fallback: u16) -> String {
+/// `ZN_PORT` is not a port number: zn stops, like for an invalid on/off value,
+/// because using another port would leave the tools that connect looking in the wrong place.
+pub fn invalid_port_env(value: &str) -> String {
     format!(
-        "ZN_PORT=\"{value}\" is not a valid port number (0-65535), so it was ignored. zn uses port {fallback} instead."
+        "ZN_PORT=\"{value}\" is not a valid port number, so zn did not start: it would otherwise listen on a different port than the one you meant. Use a whole number from 0 to 65535, or leave ZN_PORT unset or empty to use the port from the settings."
     )
 }
 
@@ -478,8 +513,8 @@ mod tests {
         assert!(config_not_json("/w/zn.toml").contains("not a JSON file"));
         let u = unknown_setting("zn.json", "server.prot", Some("server.port"));
         assert!(u.contains("\"server.prot\" was ignored") && u.contains("\"server.port\""));
-        let p = invalid_port_env("abc", 9090);
-        assert!(p.contains("\"abc\"") && p.contains("9090"));
+        let p = invalid_port_env("abc");
+        assert!(p.contains("\"abc\"") && p.contains("did not start"));
     }
 
     #[test]
@@ -580,5 +615,53 @@ mod tests {
         );
         assert!(lock_poisoned("the tenant list").contains("Restart zn"));
         assert!(tenants_table_problem("disk I/O error").contains("--db-path"));
+    }
+
+    #[test]
+    fn kms_reasons_are_plain() {
+        let r = kms_reason("AWS KMS GenerateDataKey error: dispatch failure");
+        assert!(
+            r.contains("could not reach AWS KMS") && !r.contains("dispatch"),
+            "{r}"
+        );
+        let r = kms_reason("AWS KMS Decrypt error: dispatch failure: failed to load credentials");
+        assert!(r.contains("no usable AWS credentials"), "{r}");
+        let r = kms_reason("AWS KMS Decrypt error: service error: AccessDeniedException");
+        assert!(r.contains("not allowed"), "{r}");
+        assert!(kms_reason("AWS KMS Decrypt error: timeout").contains("did not answer in time"));
+        assert_eq!(kms_reason("something else (os error 2)"), "something else");
+        let m = kms_fetch_problem("AWS KMS GenerateDataKey error: dispatch failure");
+        assert!(
+            m.contains("could not reach AWS KMS") && m.contains("kms.key_id"),
+            "{m}"
+        );
+    }
+
+    #[test]
+    fn a_wrong_kind_of_path_gets_its_own_advice() {
+        let dir = tempfile::tempdir().unwrap();
+        let err = std::io::Error::new(ErrorKind::AlreadyExists, "File exists");
+        let file_in_the_way = dir.path().join("vectors");
+        std::fs::write(&file_in_the_way, b"x").unwrap();
+        let m = state_folder_problem(&file_in_the_way, "its vector memory", &err);
+        assert!(m.contains("a file with that name is in the way"), "{m}");
+        assert!(!m.contains("permissions"), "{m}");
+        let folder_in_the_way = dir.path().join("models.db");
+        std::fs::create_dir(&folder_in_the_way).unwrap();
+        let m = state_file_problem(
+            &folder_in_the_way,
+            "its model registry",
+            "unable to open database file",
+        );
+        assert!(m.contains("it is a folder, but zn needs a file"), "{m}");
+        assert!(!m.contains("permissions"), "{m}");
+        // an ordinary failure keeps the permissions advice
+        let missing = dir.path().join("nothing.db");
+        let m = state_file_problem(
+            &missing,
+            "its model registry",
+            "unable to open database file",
+        );
+        assert!(m.contains("fix the permissions"), "{m}");
     }
 }

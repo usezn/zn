@@ -996,12 +996,14 @@ impl ZnConfig {
         }
 
         if let Ok(port) = std::env::var("ZN_PORT") {
-            match port.trim().parse() {
-                Ok(p) => self.server.port = p,
-                Err(_) => notices.push(crate::user_errors::invalid_port_env(
-                    &port,
-                    self.server.port,
-                )),
+            // Like the on/off settings: empty means "not set", anything else
+            // that is not a port stops zn instead of using another port.
+            let trimmed = port.trim();
+            if !trimmed.is_empty() {
+                match trimmed.parse() {
+                    Ok(p) => self.server.port = p,
+                    Err(_) => return Err(anyhow!(crate::user_errors::invalid_port_env(trimmed))),
+                }
             }
         }
 
@@ -2051,20 +2053,41 @@ mod parse_message_tests {
     }
 
     #[test]
-    fn an_invalid_port_variable_is_reported_and_the_port_is_kept() {
+    fn an_invalid_port_variable_stops_zn_like_an_invalid_on_off_value() {
+        let _env = crate::test_support::env_lock();
+        for bad in ["abc", "70000", "-1", "80 80"] {
+            let mut config = ZnConfig::default();
+            config.server.port = 9090;
+            let mut notices = Vec::new();
+            let _port = crate::test_support::EnvRestore::set("ZN_PORT", Some(bad));
+            let err = config
+                .apply_env_overrides(&mut notices)
+                .expect_err("a bad port must stop zn");
+            let msg = err.to_string();
+            assert!(
+                msg.contains(&format!("ZN_PORT=\"{bad}\"")) && msg.contains("did not start"),
+                "{msg}"
+            );
+            assert_eq!(config.server.port, 9090);
+        }
+    }
+
+    #[test]
+    fn an_empty_or_valid_port_variable_does_not_stop_zn() {
         let _env = crate::test_support::env_lock();
         let mut config = ZnConfig::default();
         config.server.port = 9090;
         let mut notices = Vec::new();
-        let _port = crate::test_support::EnvRestore::set("ZN_PORT", Some("abc"));
-        let applied = config.apply_env_overrides(&mut notices);
-        applied.expect("a bad port is only a notice");
+        let _port = crate::test_support::EnvRestore::set("ZN_PORT", Some("   "));
+        config
+            .apply_env_overrides(&mut notices)
+            .expect("blank is unset");
         assert_eq!(config.server.port, 9090);
-        assert_eq!(notices.len(), 1);
-        assert!(
-            notices[0].contains("ZN_PORT=\"abc\"") && notices[0].contains("9090"),
-            "{notices:?}"
-        );
+        let _port2 = crate::test_support::EnvRestore::set("ZN_PORT", Some(" 8081 "));
+        config
+            .apply_env_overrides(&mut notices)
+            .expect("valid port");
+        assert_eq!(config.server.port, 8081);
     }
 }
 

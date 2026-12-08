@@ -86,6 +86,28 @@ impl AwsKmsApi {
     }
 }
 
+/// The error of an AWS call with its causes ("dispatch failure: failed to load
+/// credentials") and, for an answer from KMS, its error code. The SDK's own
+/// text is only "dispatch failure" or "service error".
+fn describe_sdk_error<E>(e: &kms::error::SdkError<E>) -> String
+where
+    E: std::error::Error + kms::error::ProvideErrorMetadata + 'static,
+{
+    if let kms::error::SdkError::ServiceError(s) = e {
+        if let Some(code) = s.err().code() {
+            return format!("service error: {code}");
+        }
+    }
+    let mut text = e.to_string();
+    let mut source = std::error::Error::source(e);
+    while let Some(cause) = source {
+        text.push_str(": ");
+        text.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    text
+}
+
 #[async_trait]
 impl KmsApi for AwsKmsApi {
     async fn generate_data_key(&self, key_id: &str, context: (&str, &str)) -> Result<GeneratedKey> {
@@ -97,7 +119,7 @@ impl KmsApi for AwsKmsApi {
             .encryption_context(context.0, context.1)
             .send()
             .await
-            .map_err(|e| anyhow!("AWS KMS GenerateDataKey error: {}", e))?;
+            .map_err(|e| anyhow!("AWS KMS GenerateDataKey error: {}", describe_sdk_error(&e)))?;
         let plaintext = resp
             .plaintext
             .ok_or_else(|| anyhow!("KMS response missing plaintext key"))?
@@ -127,7 +149,7 @@ impl KmsApi for AwsKmsApi {
             .encryption_context(context.0, context.1)
             .send()
             .await
-            .map_err(|e| anyhow!("AWS KMS Decrypt error: {}", e))?;
+            .map_err(|e| anyhow!("AWS KMS Decrypt error: {}", describe_sdk_error(&e)))?;
         Ok(resp
             .plaintext
             .ok_or_else(|| anyhow!("KMS response missing plaintext key"))?

@@ -434,6 +434,15 @@ async fn start_proxy(args: Args) -> Result<()> {
     // Validate configuration
     zn_config.validate()?;
 
+    // Bind the Management API address first. A port that is taken or an address
+    // that is not usable stops zn here, before it creates the audit database or
+    // the first admin key file, so a failed start leaves nothing behind.
+    let port = zn_config.server.port;
+    let addr = listen_addr(&zn_config.server.bind_address, port);
+    let listener = tokio::net::TcpListener::bind(&addr)
+        .await
+        .map_err(|e| bind_error(&addr, port, &e))?;
+
     // Initialize Prometheus metrics
     if let Err(e) = metrics::init() {
         log::warning(format!("Failed to initialize metrics: {}", e))?;
@@ -712,8 +721,6 @@ async fn start_proxy(args: Args) -> Result<()> {
     });
 
     // Spawn Management API
-    let port = state.config.server.port;
-    let bind_address = state.config.server.bind_address.clone();
     let api_state = state.clone();
 
     // Built before the task starts so a bad value is a normal startup error.
@@ -721,13 +728,6 @@ async fn start_proxy(args: Args) -> Result<()> {
         api_state.config.security.rate_limit_enabled,
         api_state.config.security.rate_limit_per_minute,
     )?;
-
-    // Bound before the task starts, so a port that is taken stops the gateway
-    // with a clear message instead of leaving it running without an API.
-    let addr = listen_addr(&bind_address, port);
-    let listener = tokio::net::TcpListener::bind(&addr)
-        .await
-        .map_err(|e| bind_error(&addr, port, &e))?;
 
     tokio::spawn(async move {
         let allowed_origins = api_state.config.security.allowed_origins.clone();
