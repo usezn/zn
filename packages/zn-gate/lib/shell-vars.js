@@ -29,6 +29,13 @@ function newScope() {
   };
 }
 
+/* A copy of a scope: a child shell starts from what the line had set so far, and what it assigns does not leak back. */
+function cloneScope(scope) {
+  const c = { ...scope, vars: new Map() };
+  for (const [name, alts] of scope.vars) c.vars.set(name, alts.slice());
+  return c;
+}
+
 /* One variable holds a list of the values it may have at this point (null = not known, written as it stands). A plain
    assignment that always runs replaces the list; one that may not run adds to it. */
 function pick(scope, name, chosen) {
@@ -198,4 +205,4 @@ function applyVariants(scope, words, sep, opens = 0) {
   }
 }
 
-module.exports = { newScope, applyVariants, substitute, MAX_ASSIGNMENTS, MAX_VALUE, MAX_EXPANDED, MAX_ALTERNATIVES, MAX_READINGS };
+module.exports = { newScope, cloneScope, applyVariants, substitute, MAX_ASSIGNMENTS, MAX_VALUE, MAX_EXPANDED, MAX_ALTERNATIVES, MAX_READINGS };

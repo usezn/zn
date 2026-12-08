@@ -158,7 +158,8 @@ function segmentsOf(cmd, posix = false) {
     }
     // The text of the command, kept only when it holds a backtick: its substitution starts from the folder reached by then.
     const raw = rest.slice(0, scan.end);
-    const entry = { words: scan.words.map((w) => w.text), sep, raw: raw.includes('`') ? raw : '', opens: 0 };
+    // dq: the text again when it may hold a double-quoted $NAME (read by prefixScope).
+    const entry = { words: scan.words.map((w) => w.text), sep, raw: raw.includes('`') ? raw : '', dq: raw.includes('"') && raw.includes('$') ? raw : '', opens: 0 };
     out.push(entry);
     rest = rest.slice(adv);
     // A pipe continues over a line break, and its target may be a group: curl URL |<nl>sh, curl URL | (sh).
@@ -575,9 +576,20 @@ function substSkipBrace(s, i, nest) {
    them as plain text. This reads the text of each one, so analyze() can check it like a command of its own (the same
    decision applies to the whole line). Returns { bodies, unread }: `bodies` are the texts to check, each led by the
    assignments and cd commands that came before it on the line (a variable set earlier is filled in), and `unread` is
-   true when a substitution is not closed, is nested too deep, or there are more than QS_MAX_BODIES: the line is then
+   true when a substitution is not closed, is nested too deep, or the line has read more than QS_MAX_BODIES bodies or
+   QS_MAX_TEXT characters of them (one budget for the whole command line, nested readings included): the line is then
    refused. */
-const QS_MAX_BODIES = 16;
+const QS_MAX_BODIES = 200; // the same limit as MAX_TICK_READS (backtick bodies read after a changed folder)
+const QS_MAX_TEXT = 256 * 1024; // the same limit as the text a variable substitution may add (shell-vars MAX_EXPANDED)
+// The budget of the command line being checked (set by checkCommand and denial; null = a fresh one per reading).
+let qsBudget = null;
+
+function qsTake(len) {
+  if (!qsBudget) qsBudget = { bodies: 0, chars: 0 };
+  qsBudget.bodies += 1;
+  qsBudget.chars += len;
+  return qsBudget.bodies <= QS_MAX_BODIES && qsBudget.chars <= QS_MAX_TEXT;
+}
 const QS_PRIOR_RE = /^(?:(?:export|declare|local|readonly|typeset)\s+)?[A-Za-z_][A-Za-z0-9_]*=|^cd(?:\s|$)/;
 const QS_HEREDOC_RE = /^[^\n]*?<<(-?)[ \t]*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\2[^\n]*\n/;
 
@@ -622,8 +634,9 @@ function quotedSubstBodies(text) {
     if (ch === '`' && prior.length) {
       const e = substSkipTick(text, i + 1);
       if (e < 0) continue;
-      if (bodies.length >= QS_MAX_BODIES) return { bodies, unread: true };
-      bodies.push(prior.join('; ') + '; ' + text.slice(i + 1, e).replace(/\\([`\\])/g, '$1'));
+      const tb = prior.join('; ') + '; ' + text.slice(i + 1, e).replace(/\\([`\\])/g, '$1');
+      if (!qsTake(tb.length)) return { bodies, unread: true };
+      bodies.push(tb);
       i = e;
       continue;
     }
@@ -636,7 +649,6 @@ function quotedSubstBodies(text) {
       continue;
     }
     if (ch !== '$' || text[i + 1] !== '(' || text[i + 2] === '(') continue;
-    if (bodies.length >= QS_MAX_BODIES) return { bodies, unread: true };
     let end = substSkipParen(text, i + 2, 0);
     let body = end < 0 ? null : text.slice(i + 2, end);
     if (end < 0) {
@@ -645,7 +657,9 @@ function quotedSubstBodies(text) {
       end = h.end;
       body = h.body;
     }
-    bodies.push(prior.length ? prior.join('; ') + '; ' + body : body);
+    const qb = prior.length ? prior.join('; ') + '; ' + body : body;
+    if (!qsTake(qb.length)) return { bodies, unread: true };
+    bodies.push(qb);
     i = end;
   }
   return { bodies, unread: quote !== '' && bodies.length > 0 };
@@ -1159,6 +1173,50 @@ function checkPipelineReadings(pipe, known) {
   return null;
 }
 
+/* The variables a child shell string starts with while it is read (X=~ sh -c 'rm -rf $X'): set only around the
+   checkSimple call of a command that has assignments in front of it, and copied by the checkSegments of that string. */
+let ambientVars = null;
+const PREFIX_WRAPPERS = new Set(['env', 'sudo', 'doas', 'time', 'nohup', 'command', 'exec', 'builtin', 'nice', 'ionice', 'stdbuf']);
+const PREFIX_ASSIGN_RE = /^[A-Za-z_][A-Za-z0-9_]*=/;
+
+/* The names a double-quoted part of the command text refers to: the shell fills those in before the command starts, so an
+   assignment placed in front of the command is not what they read. */
+function doubleQuotedNames(raw) {
+  const names = new Set();
+  let q = '';
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (ch === '\\' && q !== "'") { i++; continue; }
+    if (q === "'") { if (ch === "'") q = ''; continue; }
+    if (ch === '"') { q = q === '"' ? '' : '"'; continue; }
+    if (ch === "'" && q === '') { q = "'"; continue; }
+    if (ch === '$' && q === '"') {
+      const m = /^\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))/.exec(raw.slice(i, i + 80));
+      if (m) names.add(m[1] || m[2]);
+    }
+  }
+  return names;
+}
+
+/* The scope a child shell starts with when the command has assignments in front of it (X=~ sh -c '...', also through env,
+   sudo, time, nohup): the line's variables plus those. Null when there are none to add; OVERFLOW when they pass the
+   assignment limits (the line is refused). */
+function prefixScope(vars, words, raw) {
+  const pairs = [];
+  for (const w of words) {
+    if (PREFIX_ASSIGN_RE.test(w)) pairs.push(w);
+    else if (w.startsWith('-') || PREFIX_WRAPPERS.has(programName(w))) continue;
+    else break;
+  }
+  if (!pairs.length) return null;
+  const skip = raw ? doubleQuotedNames(raw) : new Set();
+  const use = pairs.filter((w) => !skip.has(w.slice(0, w.indexOf('='))));
+  if (!use.length) return null;
+  const scope = shellVars.cloneScope(vars);
+  shellVars.applyVariants(scope, use, ';');
+  return scope.overflow ? OVERFLOW : scope;
+}
+
 /* `cwd0` is the folder a cd or pushd earlier in the same command line moved to (null = unknown). A cd inside a pipeline or a background command runs in a subshell and does not count. */
 function checkSegments(segs, depth, cwd0 = null) {
   let pipe = []; // the commands of the current pipeline: for each, its readings (one per value its variables may hold)
@@ -1166,7 +1224,7 @@ function checkSegments(segs, depth, cwd0 = null) {
   // A ( group runs in a subshell: a cd inside it does not move the folder of what follows the ). Each "(" saves the folder.
   const groups = [];
   let ticks = 0;
-  const vars = shellVars.newScope();
+  const vars = ambientVars ? shellVars.cloneScope(ambientVars) : shellVars.newScope();
   for (let seg of segs) {
     // Literal variables assigned earlier on the line are filled in (X=curl; $X url | sh). A variable an assignment may not
     // have changed (after &&, in an if, ...) holds each of its values, and every reading is checked.
@@ -1175,7 +1233,13 @@ function checkSegments(segs, depth, cwd0 = null) {
     if (seg.sep === '(' && groups.length < MAX_SEGMENTS) groups.push(known);
     const segs1 = readings.map((words) => (words === seg.words ? seg : { ...seg, words }));
     for (const s1 of segs1) {
-      const hit = checkSimple(s1.words, depth, known);
+      // An assignment in front of the command is part of what a child shell it starts reads.
+      const pre = prefixScope(vars, s1.words, seg.dq);
+      if (pre === OVERFLOW) return OVERFLOW;
+      const outer = ambientVars;
+      if (pre) ambientVars = pre;
+      let hit;
+      try { hit = checkSimple(s1.words, depth, known); } finally { ambientVars = outer; }
       if (hit) return hit;
     }
     seg = segs1[0];
@@ -1283,7 +1347,11 @@ const UNICODE_SPACE_RE = /[\u000d\u001c-\u001f\u0085\u00a0\u1680\u180e\u2000-\u2
  */
 function checkCommand(command) {
   if (typeof command === 'string') command = command.replace(UNICODE_SPACE_RE, ' ');
-  const hit = typeof command === 'string' ? analyze(command, 0) : null;
+  let hit = null;
+  if (typeof command === 'string') {
+    qsBudget = { bodies: 0, chars: 0 };
+    try { hit = analyze(command, 0); } finally { qsBudget = null; ambientVars = null; }
+  }
   if (!hit) return { verdict: 'allow', confidence: 1.0, rule: 'none', reason: null, engine: 'oss-local', rules_version: COMMAND_RULES_VERSION };
   return {
     verdict: 'block',
@@ -1301,7 +1369,8 @@ function denial(command, rules) {
   const saved = ENABLED;
   ENABLED = rules ? new Set(rules) : null;
   let hit;
-  try { hit = analyze(command, 0); } finally { ENABLED = saved; }
+  qsBudget = { bodies: 0, chars: 0 };
+  try { hit = analyze(command, 0); } finally { ENABLED = saved; qsBudget = null; ambientVars = null; }
   if (!hit) return null;
   return 'zn blocked this: ' + (REASONS[hit] || OVERFLOW_REASON) + ' (rule: destructive:' + hit + '). ' +
     'Ask the user to confirm before running this command. If they want it, they can run it in their own terminal; do not run it yourself.';

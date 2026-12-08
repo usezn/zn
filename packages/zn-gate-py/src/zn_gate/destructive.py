@@ -338,6 +338,7 @@ class _Segs(List[Any]):
     """The simple commands of a line as (words, sep) pairs; raws holds the text of each one that has a backtick (else '')."""
 
     raws: List[str]
+    dqs: List[str]  # the text again when it may hold a double-quoted $NAME (read by _prefix_scope), else ''
     opens: List[int]
 
 
@@ -348,6 +349,7 @@ def _segments_of(cmd: str, posix: bool = False) -> Tuple[List[Tuple[List[str], O
     rest = re.sub(r"(^|[\s\"'])([A-Za-z]:)\\(?=\s|\Z)", r"\1\2/", rest)
     out = _Segs()
     out.raws = []
+    out.dqs = []
     out.opens = []
     guard = 0
     while rest and guard < _MAX_SEGMENTS:
@@ -365,6 +367,7 @@ def _segments_of(cmd: str, posix: bool = False) -> Tuple[List[Tuple[List[str], O
         out.append((words, sep))
         raw = rest[:end]
         out.raws.append(raw if "`" in raw else "")
+        out.dqs.append(raw if '"' in raw and "$" in raw else "")
         out.opens.append(0)
         rest = rest[adv:]
         if sep in ("|", "|&"):
@@ -445,6 +448,16 @@ class _Vars:
         self.blocks = 0
         self.after_and_or = False
         self.cases = 0
+
+    def copy(self) -> "_Vars":
+        """A copy: a child shell starts from what the line had set so far, and what it assigns does not leak back."""
+        c = _Vars()
+        for name in self.__slots__:
+            if name == "vars":
+                c.vars = {k: list(v) for k, v in self.vars.items()}
+            else:
+                setattr(c, name, getattr(self, name))
+        return c
 
     def substitute(self, word: str, chosen: Optional[Dict[str, Optional[str]]] = None) -> str:
         if not self.vars or "$" not in word:
@@ -708,7 +721,19 @@ def _skip_wrapper(words: List[str], k: int, name: str, info: Optional[Dict[str, 
 _SHELL_KEYWORDS = frozenset(("{", "then", "do", "else", "elif", "if", "while", "until", "!"))
 
 
-_QS_MAX_BODIES = 16
+_QS_MAX_BODIES = 200  # the same limit as _MAX_TICK_READS (backtick bodies read after a changed folder)
+_QS_MAX_TEXT = 256 * 1024  # the same limit as the text a variable substitution may add (_MAX_EXPANDED)
+# The budget of the command line being checked: [bodies, characters] (set by check_command; None = a fresh one per reading).
+_qs_budget: Optional[List[int]] = None
+
+
+def _qs_take(n: int) -> bool:
+    global _qs_budget
+    if _qs_budget is None:
+        _qs_budget = [0, 0]
+    _qs_budget[0] += 1
+    _qs_budget[1] += n
+    return _qs_budget[0] <= _QS_MAX_BODIES and _qs_budget[1] <= _QS_MAX_TEXT
 _QS_PRIOR_RE = re.compile(r"^(?:(?:export|declare|local|readonly|typeset)\s+)?[A-Za-z_][A-Za-z0-9_]*=|^cd(?:\s|\Z)")
 _QS_HEREDOC_RE = re.compile(r"^[^\n]*?<<(-?)[ \t]*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\2[^\n]*\n")
 
@@ -748,8 +773,9 @@ def _quoted_subst_bodies(text: str) -> Tuple[List[str], bool]:
     """Command substitutions written inside double quotes ("$(...)") run their text as commands, but the word scanner
     reads them as plain text. Returns (bodies, unread): `bodies` are the texts to check as commands of their own (the same
     decision applies to the whole line), each led by the assignments and cd commands that came before it on the line (a
-    variable set earlier is filled in); `unread` is True when a substitution is not closed, is nested too deep, or there
-    are more than _QS_MAX_BODIES: the line is then refused."""
+    variable set earlier is filled in); `unread` is True when a substitution is not closed, is nested too deep, or the line
+    has read more than _QS_MAX_BODIES bodies or _QS_MAX_TEXT characters of them (one budget for the whole command line,
+    nested readings included): the line is then refused."""
     bodies: List[str] = []
     prior: List[str] = []
     quote = ""
@@ -771,9 +797,10 @@ def _quoted_subst_bodies(text: str) -> Tuple[List[str], bool]:
             # A `...` body is already read by _analyze(); it is read again here only to carry the assignments that came before it.
             e = _subst_skip_tick(text, i + 1)
             if e >= 0:
-                if len(bodies) >= _QS_MAX_BODIES:
+                tb = "; ".join(prior) + "; " + re.sub(r"\\([`\\])", r"\1", text[i + 1 : e])
+                if not _qs_take(len(tb)):
                     return bodies, True
-                bodies.append("; ".join(prior) + "; " + re.sub(r"\\([`\\])", r"\1", text[i + 1 : e]))
+                bodies.append(tb)
                 i = e
         elif quote == "":
             if ch in ";\n&|":
@@ -782,8 +809,6 @@ def _quoted_subst_bodies(text: str) -> Tuple[List[str], bool]:
                     prior.append(stmt)
                 start = i + 1
         elif ch == "$" and text[i + 1 : i + 2] == "(" and text[i + 2 : i + 3] != "(":
-            if len(bodies) >= _QS_MAX_BODIES:
-                return bodies, True
             end = _subst_skip_paren(text, i + 2, 0)
             body = text[i + 2 : end] if end >= 0 else ""
             if end < 0:
@@ -791,7 +816,10 @@ def _quoted_subst_bodies(text: str) -> Tuple[List[str], bool]:
                 if h is None:
                     return bodies, True
                 end, body = h
-            bodies.append("; ".join(prior) + "; " + body if prior else body)
+            qb = "; ".join(prior) + "; " + body if prior else body
+            if not _qs_take(len(qb)):
+                return bodies, True
+            bodies.append(qb)
             i = end
         i += 1
     return bodies, bool(quote) and bool(bodies)
@@ -2003,6 +2031,63 @@ def _check_pipeline_readings(pipe: List[List[Tuple[List[str], Optional[str]]]], 
     return None
 
 
+# The variables a child shell string starts with while it is read (X=~ sh -c 'rm -rf $X'): set only around the
+# _check_simple call of a command that has assignments in front of it, and copied by the _check_segments of that string.
+_ambient_vars: Optional["_Vars"] = None
+_PREFIX_WRAPPERS = frozenset({"env", "sudo", "doas", "time", "nohup", "command", "exec", "builtin", "nice", "ionice", "stdbuf"})
+_PREFIX_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+_DQ_REF_RE = re.compile(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))")
+
+
+def _double_quoted_names(raw: str) -> set:
+    """The names a double-quoted part of the command text refers to: the shell fills those in before the command starts, so an
+    assignment placed in front of the command is not what they read."""
+    names = set()
+    q = ""
+    i = 0
+    while i < len(raw):
+        ch = raw[i]
+        if ch == "\\" and q != "'":
+            i += 2
+            continue
+        if q == "'":
+            if ch == "'":
+                q = ""
+        elif ch == '"':
+            q = "" if q == '"' else '"'
+        elif ch == "'" and q == "":
+            q = "'"
+        elif ch == "$" and q == '"':
+            m = _DQ_REF_RE.match(raw[i : i + 80])
+            if m:
+                names.add(m.group(1) or m.group(2))
+        i += 1
+    return names
+
+
+def _prefix_scope(var_scope: "_Vars", words: List[str], raw: str) -> Any:
+    """The scope a child shell starts with when the command has assignments in front of it (X=~ sh -c '...', also through
+    env, sudo, time, nohup): the line's variables plus those. None when there are none to add; _OVERFLOW when they pass the
+    assignment limits (the line is refused)."""
+    pairs: List[str] = []
+    for w in words:
+        if _PREFIX_ASSIGN_RE.match(w):
+            pairs.append(w)
+        elif w.startswith("-") or _program_name(w) in _PREFIX_WRAPPERS:
+            continue
+        else:
+            break
+    if not pairs:
+        return None
+    skip = _double_quoted_names(raw) if raw else set()
+    use = [w for w in pairs if w[: w.index("=")] not in skip]
+    if not use:
+        return None
+    scope = var_scope.copy()
+    scope.apply(use, ";", 0)
+    return _OVERFLOW if scope.overflow else scope
+
+
 def _check_segments(
     segs: List[Tuple[List[str], Optional[str]]], depth: int, cwd0: Any = None
 ) -> Optional[str]:
@@ -2014,7 +2099,9 @@ def _check_segments(
     raws = getattr(segs, "raws", None)
     opens = getattr(segs, "opens", None)
     ticks = 0
-    var_scope = _Vars()
+    global _ambient_vars
+    dqs = getattr(segs, "dqs", None)
+    var_scope = _ambient_vars.copy() if _ambient_vars is not None else _Vars()
     for idx, (words0, sep) in enumerate(segs):
         # Literal variables assigned earlier on the line are filled in (X=curl; $X url | sh). A variable an assignment may
         # not have changed (after &&, in an if, ...) holds each of its values, and every reading is checked.
@@ -2024,7 +2111,17 @@ def _check_segments(
         if sep == "(" and len(groups) < _MAX_SEGMENTS:
             groups.append(known)
         for w1 in readings:
-            hit = _check_simple(w1, depth, known)
+            # An assignment in front of the command is part of what a child shell it starts reads.
+            pre = _prefix_scope(var_scope, w1, dqs[idx] if dqs and idx < len(dqs) else "")
+            if pre is _OVERFLOW:
+                return _OVERFLOW
+            outer = _ambient_vars
+            if pre is not None:
+                _ambient_vars = pre
+            try:
+                hit = _check_simple(w1, depth, known)
+            finally:
+                _ambient_vars = outer
             if hit:
                 return hit
         # A command substitution in backticks starts in the folder the line has reached, like $( ) and sh -c. While the folder
@@ -2157,7 +2254,15 @@ def check_command(command: str) -> Assessment:
     """
     if isinstance(command, str):
         command = command.translate(_UNICODE_SPACES)
-    hit = _analyze(command, 0) if isinstance(command, str) else None
+    global _qs_budget, _ambient_vars
+    hit = None
+    if isinstance(command, str):
+        _qs_budget = [0, 0]
+        try:
+            hit = _analyze(command, 0)
+        finally:
+            _qs_budget = None
+            _ambient_vars = None
     if not hit:
         return Assessment(verdict="allow", confidence=1.0, rule="none", reason=None, rules_version=COMMAND_RULES_VERSION)
     return Assessment(
