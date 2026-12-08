@@ -4,6 +4,7 @@ const fs = require('fs');
 const linearRegex = require('./linear-regex');
 const { ZERO_WIDTH_RE, INVISIBLE_ASTRAL_RE, spaceInvisible, spaceInvisibleForMatch } = require('./invisible');
 const path = require('path');
+const { readRegularText } = require('./safe-write');
 const { envFlag } = require('./env-flag');
 
 /**
@@ -583,8 +584,10 @@ function loadCustomConfig(forceReload = false) {
     try {
       let text;
       try {
-        text = fs.readFileSync(file, 'utf8');
+        // Never blocks: a named pipe, socket or device is refused instead of being waited on (lib/safe-write.js).
+        text = readRegularText(file);
       } catch (err) {
+        if (err && err.code === 'ENOTREG') throw new RulesFileError('it is not a regular file, so zn-gate did not read it');
         throw new RulesFileError(`the file cannot be read (${err && err.code ? err.code : 'error'})`);
       }
       if (file.endsWith('.json')) {
