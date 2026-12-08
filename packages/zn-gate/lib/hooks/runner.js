@@ -2575,6 +2575,9 @@ async function decidePermission(ev, d, agentId, opts) {
   const none = { decision: 'allow' };
   if (!autoAllow.enabledIn(readConfig(opts.home).hooks)) return none;
   if (!autoAllow.isSafeCall(ev)) return none;
+  // Startup variables in the agent's own settings (LD_PRELOAD, BASH_ENV ...) would change even a full-path read-only program: ask.
+  const refusal = autoAllow.startupEnvRefusal(ev.cwd, path.dirname(autoAllow.znFolder(opts.home)));
+  if (refusal) return { decision: 'allow', autoAllowRefused: refusal };
   const pre = unreadablePre(ev, agentId) || await decidePre(ev, d, agentId, opts);
   if (!pre || pre.decision !== 'allow') return none;
   const stats = pre.stats;

@@ -200,6 +200,66 @@ function isReadOnlyCommand(command, cwd) {
   return true;
 }
 
+// Variables that change what even a full-path read-only program does: loader and shell startup variables, interpreter startup
+// options, pagers and git configuration injection. A name on this list, or starting with one of the prefixes, in the `env` object of
+// the agent's settings refuses the auto-allow. The values are never judged.
+const STARTUP_ENV_NAMES = new Set([
+  'BASH_ENV', 'ENV', 'PROMPT_COMMAND', 'PS0', 'PS1', 'PS2', 'PS3', 'PS4', 'SHELLOPTS', 'BASHOPTS', 'IFS', 'CDPATH', 'GLOBIGNORE', 'ZDOTDIR',
+  'NODE_OPTIONS', 'PYTHONSTARTUP', 'PYTHONPATH', 'PYTHONHOME', 'PERL5OPT', 'PERL5LIB', 'RUBYOPT', 'RUBYLIB',
+  'GCONV_PATH', 'LOCPATH', 'NLSPATH', 'HOSTALIASES', 'RESOLV_HOST_CONF',
+  'PAGER', 'MANPAGER', 'LESSOPEN', 'LESSCLOSE', 'LESSSECURE',
+  'GIT_EXEC_PATH', 'GIT_PAGER', 'GIT_EDITOR', 'GIT_SSH', 'GIT_SSH_COMMAND', 'GIT_ASKPASS', 'GIT_PROXY_COMMAND', 'GIT_EXTERNAL_DIFF',
+]);
+const STARTUP_ENV_PREFIXES = ['LD_', 'DYLD_', 'GIT_CONFIG', 'BASH_FUNC_'];
+
+/** The first variable name in an `env` object that is on the startup list, or null. */
+function startupEnvName(env) {
+  for (const key of Object.keys(env)) {
+    const k = key.toUpperCase();
+    if (STARTUP_ENV_NAMES.has(k) || STARTUP_ENV_PREFIXES.some((p) => k.startsWith(p))) return key;
+  }
+  return null;
+}
+
+/**
+ * Why auto-allow must not answer, or null. Static reads of the settings files Claude Code takes its `env` from: the account's
+ * (~/.claude/settings.json, or the folder CLAUDE_CONFIG_DIR names) and, in the session folder and every folder above it, .claude/settings.json
+ * and .claude/settings.local.json. A missing file is fine; a file that cannot be read or parsed, or an `env` that is not an object, is a
+ * refusal (fail closed). Nothing is executed.
+ */
+function startupEnvRefusal(cwd, home) {
+  const files = [];
+  const config = process.env.CLAUDE_CONFIG_DIR;
+  if (config) files.push(path.join(config, 'settings.json'));
+  if (home) files.push(path.join(home, '.claude', 'settings.json'));
+  if (typeof cwd === 'string' && cwd) {
+    let dir = path.resolve(cwd);
+    for (let i = 0; i < 64; i++) {
+      files.push(path.join(dir, '.claude', 'settings.json'), path.join(dir, '.claude', 'settings.local.json'));
+      const up = path.dirname(dir);
+      if (up === dir) break;
+      dir = up;
+    }
+  }
+  for (const file of [...new Set(files)]) {
+    let text;
+    try { text = fs.readFileSync(file, 'utf8'); } catch (e) {
+      if (e && (e.code === 'ENOENT' || e.code === 'ENOTDIR')) continue;
+      return 'the agent settings file ' + file + ' could not be read, so zn cannot tell whether it sets startup variables';
+    }
+    let parsed;
+    try { parsed = JSON.parse(text.replace(/^﻿/, '')); } catch (_) {
+      return 'the agent settings file ' + file + ' could not be parsed, so zn cannot tell whether it sets startup variables';
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return 'the agent settings file ' + file + ' is not a JSON object';
+    if (parsed.env === undefined) continue;
+    if (!parsed.env || typeof parsed.env !== 'object' || Array.isArray(parsed.env)) return 'the "env" of the agent settings file ' + file + ' is not an object';
+    const name = startupEnvName(parsed.env);
+    if (name) return 'the agent settings file ' + file + ' sets ' + name + ', which changes how even a read-only program starts';
+  }
+  return null;
+}
+
 /**
  * Whether the event (a normalized Claude Code Bash call, already passed by the zn rules) may be allowed without a prompt.
  * Never throws: a problem is a "no".
@@ -267,4 +327,4 @@ function countAllowed(sessionId, znDir, now = Date.now()) {
   }
 }
 
-module.exports = { PROGRAMS, isReadOnlyCommand, isSafeCall, znFolder, enabledIn, countAllowed, wordsOf };
+module.exports = { PROGRAMS, isReadOnlyCommand, isSafeCall, znFolder, enabledIn, countAllowed, wordsOf, startupEnvRefusal };
