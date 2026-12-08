@@ -500,8 +500,8 @@ function logEvidence(event, filePath = EVIDENCE_FILE, opts = {}) {
     const now = Date.now();
     if (lastWriteWarnAt === null || now - lastWriteWarnAt >= WARN_INTERVAL_MS) {
       lastWriteWarnAt = now;
-      const why = e instanceof EvidenceLockError ? e.message : (e.code || e.message);
-      process.stderr.write(`zn-gate: cannot write to the evidence log ${filePath} (${why}). Events are not being recorded; the log is left as it is.\n`);
+      const f = e instanceof EvidenceLockError ? { why: e.message, next: '' } : require('./errors').writeFailure(e);
+      process.stderr.write(`zn-gate: cannot write to the evidence log ${filePath} (${f.why}). Events are not being recorded; the log is left as it is.${f.next ? ' ' + f.next : ''}\n`);
     }
     return null;
   } finally {

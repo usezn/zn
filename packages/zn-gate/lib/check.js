@@ -1538,9 +1538,15 @@ async function check(opts = {}) {
   const ctx = { home, env, cwd, live: true, dir, envFile: path.join(dir, '.env'), readme: path.join(dir, 'README.txt'), codexPolicy: opts.codexPolicy, claudePolicy: opts.claudePolicy, cursorPolicy: opts.cursorPolicy, geminiSystemFile: opts.geminiSystemFile, nodeVersion: opts.nodeVersion, hookNode: opts.hookNode, pluginNode: opts.pluginNode, hookTimeoutMs: opts.hookTimeoutMs };
   const results = [];
   try {
-    fs.writeFileSync(path.join(dir, '.gitignore'), '.env\n');
-    fs.writeFileSync(ctx.envFile, FAKE_LINE, { mode: 0o600 });
-    fs.writeFileSync(ctx.readme, 'An ordinary file that zn lets your agent read.\n');
+    try {
+      fs.writeFileSync(path.join(dir, '.gitignore'), '.env\n');
+      fs.writeFileSync(ctx.envFile, FAKE_LINE, { mode: 0o600 });
+      fs.writeFileSync(ctx.readme, 'An ordinary file that zn lets your agent read.\n');
+    } catch (err) {
+      const f = require('./errors').writeFailure(err);
+      const e = new Error(`zn-gate: the check could not write its test files in the temporary folder ${os.tmpdir()} (${f.why}).${f.next ? ' ' + f.next : ''}`);
+      throw e;
+    }
     for (const spec of AGENTS) {
       try {
         const r = await checkAgent(spec, ctx);

@@ -1,0 +1,77 @@
+"""A write that fails (file size limit, full disk, no permission) is told in plain words with the next
+step, for the evidence log and for the check's test files. The failure is injected; nothing here fills
+a disk. The npm package says the same (test/write_failures_plain.test.js)."""
+
+import errno
+import os
+
+import pytest
+
+from zn_gate import cli, evidence
+from zn_gate.evidence import log_evidence, write_failure
+
+EVENT = {"agent": "langchain-agent", "tool_name": "bash", "payload": "echo hello", "verdict": "ALLOW"}
+
+
+def test_write_failure_reason_and_next_step():
+    assert write_failure(errno.EFBIG) == (
+        "the file is larger than this system allows",
+        "Raise the file size limit for your account (ulimit -f), then run the command again.",
+    )
+    assert write_failure(errno.ENOSPC)[0] == "the disk is full"
+    assert write_failure(errno.EACCES)[0] == "permission denied"
+    assert write_failure(errno.EROFS)[0] == "the disk is read-only"
+    assert write_failure(errno.EIO, "Input/output error") == ("Input/output error", "")
+
+
+def test_evidence_log_says_why_it_could_not_be_written(tmp_path, monkeypatch, capsys):
+    file = str(tmp_path / "evidence.jsonl")
+    monkeypatch.setattr(evidence, "_last_write_warn", None)
+
+    def fail(*args, **kwargs):
+        raise OSError(errno.EFBIG, "File too large")
+
+    monkeypatch.setattr(evidence, "_open_for_append", fail)
+    assert log_evidence(EVENT, file) is None
+    err = capsys.readouterr().err
+    assert f"cannot write to the evidence log {file} (the file is larger than this system allows)." in err
+    assert "Events are not being recorded; the log is left as it is. Raise the file size limit" in err
+    assert "File too large" not in err
+
+
+def test_check_names_the_temporary_folder_and_next_step(tmp_path, monkeypatch, capsys):
+    real_open = open
+
+    def fake_open(path, *args, **kwargs):
+        if os.path.basename(str(path)) == "fake.env":
+            raise OSError(errno.ENOSPC, "No space left on device", str(path))
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr("builtins.open", fake_open)
+    assert cli.cmd_check(object()) == 1
+    err = capsys.readouterr().err
+    assert "the check could not write its test files in the temporary folder " in err
+    assert "(the disk is full). Free some space, then run the command again." in err
+    assert "ENOSPC" not in err and "No space" not in err
+
+
+def test_check_finds_the_real_reason_behind_no_usable_temporary_directory(tmp_path, monkeypatch, capsys):
+    import tempfile
+
+    def no_temp(*args, **kwargs):
+        raise FileNotFoundError(errno.ENOENT, "No usable temporary directory found in ['/x']")
+
+    real_open = open
+
+    def fake_open(path, *args, **kwargs):
+        if os.path.basename(str(path)).startswith(".zn-gate-probe-"):
+            raise OSError(errno.EFBIG, "File too large", str(path))
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(tempfile, "TemporaryDirectory", no_temp)
+    monkeypatch.setattr("builtins.open", fake_open)
+    monkeypatch.setenv("TMPDIR", str(tmp_path))
+    assert cli.cmd_check(object()) == 1
+    err = capsys.readouterr().err
+    assert f"in the temporary folder {tmp_path} (the file is larger than this system allows)." in err
+    assert "FileNotFoundError" not in err

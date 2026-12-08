@@ -24,7 +24,7 @@ from .rules import SECRET_PATTERNS as _DLP_PATTERNS, redact_secrets as _dlp_reda
 from . import mcp_secrets as _mcp
 from .shell_names import npx_name, zn_gate_name
 from .node_tools import node_available
-from .evidence import verify_evidence_ledger, get_evidence_stats, export_evidence_ledger, recovery_hint, EVIDENCE_FILE
+from .evidence import verify_evidence_ledger, get_evidence_stats, export_evidence_ledger, recovery_hint, write_failure, EVIDENCE_FILE
 from .evidence_timesketch import manifest_text, sha256_file
 from .evidence_pack import PackReadError, check_evidence_pack, pack_target_problem, validate_pack_options, write_evidence_pack
 from .win_path import normalize_win32_spelling
@@ -1126,12 +1126,43 @@ def _check_agent_hint_without_node() -> str:
     )
 
 
+def _check_temp_failure(exc: OSError) -> str:
+    """The plain message for a check that could not write its test files in the temporary folder.
+    Python reports a temporary folder it cannot write to as "No usable temporary directory"
+    (FileNotFoundError), which hides the cause: one small write finds the real reason."""
+    filename = getattr(exc, "filename", None)
+    folder = (
+        os.path.dirname(str(filename)) if filename
+        else os.environ.get("TMPDIR") or os.environ.get("TEMP") or os.environ.get("TMP")
+        or ("/tmp" if os.name != "nt" else os.getcwd())
+    )
+    code, fallback = exc.errno, exc.strerror or str(exc)
+    if str(exc).startswith("[Errno 2] No usable temporary directory"):
+        probe = os.path.join(folder, ".zn-gate-probe-%d" % os.getpid())
+        try:
+            with open(probe, "w", encoding="ascii") as handle:
+                handle.write("x")
+        except OSError as probe_exc:
+            code, fallback = probe_exc.errno, probe_exc.strerror or str(probe_exc)
+        finally:
+            try:
+                os.unlink(probe)
+            except OSError:
+                pass
+    why, nxt = write_failure(code, fallback)
+    return (
+        f"zn-gate: the check could not write its test files in the temporary folder {folder} ({why})."
+        + (f" {nxt}" if nxt else "")
+    )
+
+
 def cmd_check(args: argparse.Namespace) -> int:
     """Run the Python guard on a fake secret and on a benign text, in a temp folder."""
     import tempfile
     from .guard import GuardBlockError
 
     ok = True
+    writing = True
     try:
         with tempfile.TemporaryDirectory(prefix="zn-gate-check-") as tmp:
             secret_file = os.path.join(tmp, "fake.env")
@@ -1141,6 +1172,7 @@ def cmd_check(args: argparse.Namespace) -> int:
                 handle.write(secret_text)
             with open(benign_file, "w", encoding="utf-8") as handle:
                 handle.write(_CHECK_BENIGN_TEXT)
+            writing = False
             reader = _guarded_reader()
 
             # 1. A tool that returns a fake secret: the guard must block or mask it.
@@ -1172,6 +1204,9 @@ def cmd_check(args: argparse.Namespace) -> int:
                     print(f"{_lead(ALERT)}FAIL  benign text: changed by the guard")
                     print("      Next step: report it at https://github.com/usezn/zn/issues (do not paste real secrets).")
     except Exception as exc:
+        if writing and isinstance(exc, OSError):
+            print(_check_temp_failure(exc), file=sys.stderr)
+            return 1
         ok = False
         print(f"{_lead(ALERT)}FAIL  the check could not run: {type(exc).__name__}")
     if ok:

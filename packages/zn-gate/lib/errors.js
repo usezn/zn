@@ -110,4 +110,22 @@ function messageWithUnlockHint(err) {
   return msg.replace(/[.\s]+$/, '') + '; run `' + znCommand('unlock') + '`';
 }
 
-module.exports = { CODES, znError, notImplemented, humanError, messageWithUnlockHint, fsErrorText };
+/* A failed write, in plain words, for the evidence log and the check's test files: why it failed and what to do.
+ * The Python package says the same (zn_gate.evidence.write_failure). Any other code is shown as it is, with no next step. */
+const WRITE_FAILURES = {
+  EFBIG: ['the file is larger than this system allows', 'Raise the file size limit for your account (ulimit -f), then run the command again.'],
+  ENOSPC: ['the disk is full', 'Free some space, then run the command again.'],
+  EDQUOT: ['the disk is full', 'Free some space, then run the command again.'],
+  EACCES: ['permission denied', 'Give your user write access to the folder, then run the command again.'],
+  EPERM: ['permission denied', 'Give your user write access to the folder, then run the command again.'],
+  EROFS: ['the disk is read-only', 'Use a folder on a disk you can write to, then run the command again.'],
+};
+
+function writeFailure(err, platform = process.platform) {
+  const code = fsCodeOf(err, platform);
+  const known = WRITE_FAILURES[code];
+  if (known) return { why: known[0], next: known[1] };
+  return { why: code || String((err && err.message) || err), next: '' };
+}
+
+module.exports = { CODES, znError, notImplemented, humanError, messageWithUnlockHint, fsErrorText, writeFailure };

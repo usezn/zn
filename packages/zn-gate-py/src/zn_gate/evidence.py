@@ -530,15 +530,40 @@ def log_evidence(event: Dict[str, Any], file_path: str = EVIDENCE_FILE,
         now = time.monotonic()
         if _last_write_warn is None or now - _last_write_warn >= WARN_INTERVAL:
             _last_write_warn = now
-            why = str(e) if isinstance(e, EvidenceLockError) else (e.strerror or e)
+            if isinstance(e, EvidenceLockError):
+                why, nxt = str(e), ""
+            else:
+                why, nxt = write_failure(e.errno, e.strerror or str(e))
             sys.stderr.write(
                 f"zn-gate: cannot write to the evidence log {file_path} ({why}). "
-                "Events are not being recorded; the log is left as it is.\n"
+                f"Events are not being recorded; the log is left as it is.{' ' + nxt if nxt else ''}\n"
             )
         return None
     finally:
         if token is not None:
             _release_lock(lock_path, token)
+
+
+_WRITE_FAILURES = {
+    errno.EFBIG: (
+        "the file is larger than this system allows",
+        "Raise the file size limit for your account (ulimit -f), then run the command again.",
+    ),
+    errno.ENOSPC: ("the disk is full", "Free some space, then run the command again."),
+    getattr(errno, "EDQUOT", -1): ("the disk is full", "Free some space, then run the command again."),
+    errno.EACCES: ("permission denied", "Give your user write access to the folder, then run the command again."),
+    errno.EPERM: ("permission denied", "Give your user write access to the folder, then run the command again."),
+    errno.EROFS: ("the disk is read-only", "Use a folder on a disk you can write to, then run the command again."),
+}
+
+
+def write_failure(code: Optional[int], fallback: str = "") -> "tuple[str, str]":
+    """A failed write in plain words: (why, next step). The npm package says the same
+    (writeFailure in lib/errors.js). Any other error keeps its system text and has no next step."""
+    known = _WRITE_FAILURES.get(code) if code is not None else None
+    if known:
+        return known
+    return (fallback or "unknown error", "")
 
 
 def _build_record(event: Dict[str, Any], prev_hash: str) -> Dict[str, Any]:

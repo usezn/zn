@@ -933,9 +933,9 @@ An environment variable can only make it stricter: `ZN_HOOK_FAIL_MODE=closed` ke
 
 ### "zn-gate: cannot write to the evidence log <file> (<reason>). Events are not being recorded; the log is left as it is."
 
-**What it means:** zn cannot write to the evidence log. The reason in brackets says why: a system error code (for example one for permissions or a full disk), `another process is writing to the log`, or `the write lock was taken over`. Checks still run and their results still apply. Only the record of the events is missing. The message appears at most once every five minutes.
+**What it means:** zn cannot write to the evidence log. The reason in brackets says why: `permission denied`, `the disk is full`, `the file is larger than this system allows` (a file size limit, see `ulimit -f`), `the disk is read-only`, `another process is writing to the log`, or `the write lock was taken over`. Checks still run and their results still apply. Only the record of the events is missing. The message appears at most once every five minutes.
 
-**What to do:** for a permission problem, give your user write access to the `.zn` folder. For a full disk, free some space. For `another process is writing to the log`, wait a moment and run the command again. Then run `npx -y zn-gate evidence --verify` to see that the log is intact. The log is left as it is, so nothing is lost from before the failure.
+**What to do:** for a permission problem, give your user write access to the `.zn` folder. For a full disk, free some space. For a file size limit, raise it for your account (`ulimit -f`). The same words appear when `zn-gate check` cannot write its test files in the temporary folder ("the check could not write its test files in the temporary folder <folder> (<reason>)"): free space there or set `TMPDIR` (`TEMP` on Windows) to another folder, then run it again. For `another process is writing to the log`, wait a moment and run the command again. Then run `npx -y zn-gate evidence --verify` to see that the log is intact. The log is left as it is, so nothing is lost from before the failure.
 
 ## 26. An environment flag is set but zn says it is off, and other protected-path wordings
 
