@@ -1,0 +1,15 @@
+{
+  "about": "Shared contract for the command parity tests. packages/zn-gate-py/tests/test_cli_command_parity.py checks that the Python parser and the npm_only_* lists match this file; packages/zn-gate/test/cli_command_parity.test.js reads it. Commands that exist only in the npm package are listed in npm_only_commands (the Python constants NPM_ONLY_COMMANDS and NPM_ONLY_SIMPLE_COMMANDS). npm_only_subcommands lists subcommands that docs/cli.md calls npm-only.",
+  "npm_only_commands": [
+    "audit", "connect", "disconnect", "doctor", "env", "export", "hook", "hooks", "init", "lock",
+    "logs", "mcp", "mcp-shield", "pins", "reach", "report", "run", "secret", "secrets", "secrets-mcp",
+    "shield", "team", "uninstall", "unlock", "vault", "why", "wrap"
+  ],
+  "npm_only_subcommands": [
+    "stats share"
+  ],
+  "python_commands": [
+    "analyze", "check", "evidence", "scan", "stats", "status", "test", "version"
+  ],
+  "python_subcommands": []
+}
