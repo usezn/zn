@@ -53,7 +53,7 @@ npm install -g zn-gate
 zn hooks install cursor
 ```
 
-Then restart Cursor. On Windows, if PowerShell says running scripts is disabled, type `zn.cmd hooks install cursor` instead (not yet verified).
+Then restart Cursor. On Windows, if PowerShell says running scripts is disabled, type `zn.cmd hooks install cursor` instead. That form ran end to end on Windows Server 2022 (PowerShell 5.1) on 27 November 2026 with zn-gate 1.18.0; the Cursor app itself was not run there (see [Cursor](../editors/cursor.md)).
 
 **Verify.** Run this in your own terminal:
 

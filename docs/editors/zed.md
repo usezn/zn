@@ -49,7 +49,7 @@ Set up zn-gate in Zed in two minutes: add it as an MCP server, and what zn-gate 
 
    **OK** means zn protects that agent; **-** means zn is not set up for it or it is not on this machine (the line says which); a line that says **NOT protected** needs the fix it names (see [Check that it works](../check.md)). Zed is not listed, because zn-gate does not install hooks for Zed yet: `check` does not test this setup. To confirm the server itself, see [Verify](#verify).
 
-Status: these steps follow Zed's documentation; not yet verified by us in Zed.
+Status: checked on 8 December 2026 against Zed's current MCP page (<https://zed.dev/docs/ai/mcp>) and the same page in Zed's repository. What was checked: the `context_servers` key with `command`, `args` and `env` for a local server (no other field is required), the **zed: open settings file** action, and **Settings → AI → MCP Servers → Add Server → Add Local Server**; the JSON above parses as valid JSON with only those keys. What was not checked: we did not run this in Zed, so the restart, the tools appearing and the **zed: open log** action in the troubleshooting section are not tested by us (Zed's MCP page does not name a log action).
 
 ## What zn-gate protects in Zed, and what it does not
 
@@ -127,7 +127,7 @@ If Zed lists `zn-gate` as an MCP server but it never starts, or the zn-gate tool
    - **Check:** run `npx -y zn-gate --version`. It must print a line that starts with `zn-gate` and a version number.
    - **Fix:** if it prints an npm error instead, check your connection, VPN or proxy and run it again. Once it prints the version, restart Zed. To stop downloading at each start, run `npm install -g zn-gate`, then use `"command": "zn-gate"` and `"args": ["mcp"]` in the entry. See [Init cannot install zn-gate: no internet connection](../troubleshooting.md#12-init-cannot-install-zn-gate-no-internet-connection).
 
-After the fix, follow [Verify](#verify) to check that the server runs. These checks follow Zed's documentation and were not yet run by us in Zed.
+After the fix, follow [Verify](#verify) to check that the server runs. These checks were not run by us in Zed (see the Status line in Install for what was checked against Zed's documentation).
 
 All messages: [Troubleshooting](../troubleshooting.md).
 

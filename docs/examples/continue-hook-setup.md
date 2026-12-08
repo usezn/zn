@@ -69,9 +69,9 @@ change with each release):
 
 The tool list should show `analyze_prompt`, `check_tool_call`, `check_tool_result`
 and `zn_status`. The outputs on this page come from zn-gate itself and are the
-same whatever client calls it. What we have not yet verified is the Continue
-side: where the tools show up and how Agent mode lists them; see
-[Continue](../editors/continue.md).
+same whatever client calls it. What we did not run is the Continue
+side: where the tools show up and how Agent mode lists them. What we checked
+against Continue's documentation is on the [Continue](../editors/continue.md) page.
 
 ## 4. Check the command line
 

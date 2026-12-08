@@ -26,7 +26,7 @@ Set up zn-gate in JetBrains AI Assistant (IntelliJ IDEA, PyCharm and other JetBr
    Paste it as it is.
 4. Click **OK** and apply the settings.
 
-Status: these steps follow JetBrains AI Assistant's documentation; not yet verified by us in JetBrains AI Assistant.
+Status: checked on 8 December 2026 against JetBrains' current AI Assistant MCP page (<https://www.jetbrains.com/help/ai-assistant/mcp.html>). What was checked: the menu path **Settings | Tools | AI Assistant | Model Context Protocol (MCP)**, the **Add** button and New MCP Server dialog with its JSON field, the `mcpServers` wrapper with `command` and `args` for a local (STDIO) server, and the global or per-project **Server level**; the JSON above parses as valid JSON with only those keys. What was not checked: we did not run this in a JetBrains IDE, so the dialog, applying the settings and the tools appearing in the chat are not tested by us. The page does not mention hooks (we read all of it).
 
 ## What zn-gate protects in JetBrains AI Assistant, and what it does not
 
@@ -46,7 +46,7 @@ We found no agent hooks in AI Assistant's documentation, so zn-gate can only wor
 
 ### Where the configuration lives
 
-Settings → Tools → AI Assistant → Model Context Protocol (MCP), global or per project.
+Settings → Tools → AI Assistant → Model Context Protocol (MCP), global or per project (the **Server level** setting of each server).
 
 ### Check the output of your other MCP servers
 

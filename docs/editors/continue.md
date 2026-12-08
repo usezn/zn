@@ -36,7 +36,7 @@ Set up zn-gate in Continue in two minutes: add it as an MCP server, and what zn-
 
 A complete example with made-up values, and how to check it, is in [Continue setup example](../examples/continue-hook-setup.md).
 
-Status: these steps follow Continue's documentation; not yet verified by us in Continue.
+Status: checked on 8 December 2026 against Continue's current MCP page (<https://docs.continue.dev/customize/deep-dives/mcp>). What was checked: `mcpServers` as a YAML list with `name`, `type: stdio`, `command` and `args`; standalone files in `.continue/mcpServers/` with the `name`, `version` and `schema` lines; and "MCP can only be used in agent mode". The three YAML snippets on this page parse as valid YAML with only those keys. What was not checked: we did not run this in Continue, so how Agent mode lists the tools is not tested by us. The documentation does not say where `config.yaml` is stored (use the settings in the panel as in step 2), and its configuration reference does not list `type`, although the MCP page uses it.
 
 ## What zn-gate protects in Continue, and what it does not
 

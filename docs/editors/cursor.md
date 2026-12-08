@@ -33,7 +33,7 @@ The full table is in [What zn-gate protects in Cursor, and what it does not](#wh
    On a Mac, if you see `EACCES`, follow npm's guide to [fixing permission errors](https://docs.npmjs.com/resolving-eacces-permissions-errors-when-installing-packages-globally/). On Windows, if PowerShell says running scripts is disabled, type `zn.cmd hooks install cursor` instead. That workaround was verified on Windows Server 2022 (PowerShell 5.1, with the execution policy set to Restricted, which is the default on Windows 10 and 11).
 3. **Restart Cursor.**
 
-Status: these steps follow Cursor's documentation; we have not run them end to end in Cursor yet (Cursor has no command-line mode with hooks that we can test automatically). Windows: on 27 November 2026, with zn-gate 1.18.0 and npm 11.20, the install steps (install, hook install, check, unlock, env shadow, uninstall) ran end to end on Windows Server 2022 (PowerShell 5.1) using the `.cmd` forms (`npm.cmd`, `zn.cmd`, `zn-gate.cmd`), and the hooks were run with test events and blocked reads of `.env` files. The Cursor app itself is not yet tested on Windows.
+Status: we have not run these steps end to end in Cursor yet (Cursor has no command-line mode with hooks that we can test automatically). Windows: on 27 November 2026, with zn-gate 1.18.0 and npm 11.20, the install steps (install, hook install, check, unlock, env shadow, uninstall) ran end to end on Windows Server 2022 (PowerShell 5.1) using the `.cmd` forms (`npm.cmd`, `zn.cmd`, `zn-gate.cmd`), and the hooks were run with test events and blocked reads of `.env` files. The Cursor app itself is not yet tested on Windows.
 
 Once it works, Cursor's agent is blocked from reading `.env` files with real values and common credential files (file reads and most shell commands), a secret zn-gate recognizes in your chat message is blocked before it is sent, and secrets it recognizes are removed from MCP tool results.
 
@@ -75,7 +75,7 @@ These limits are stated on this page and in [compat.md](../compat.md):
 
 ### zn-gate as an MCP server
 
-One click (not yet verified): open this link in your browser and Cursor asks you to confirm.
+One click: open this link in your browser and Cursor asks you to confirm. Checked on 8 December 2026: the link has the form `cursor://anysphere.cursor-deeplink/mcp/install?name=NAME&config=BASE64`, and the `config` value decodes to `{"command":"npx","args":["-y","zn-gate","mcp"]}`, the same server as the JSON below. Not checked: opening the link in the Cursor app. Cursor's own documentation pages could not be read on that date (their addresses now redirect to another company's site), so the link format was matched against a third-party page that uses the same scheme, not against Cursor's documentation.
 
 ```text
 cursor://anysphere.cursor-deeplink/mcp/install?name=zn-gate&config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsInpuLWdhdGUiLCJtY3AiXX0%3D

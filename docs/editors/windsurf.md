@@ -5,7 +5,7 @@ Set up zn-gate in Windsurf (Devin Desktop, Cascade) in two minutes: add it as an
 ## Install (no coding needed)
 
 1. **Check that Node.js is installed.** Open a terminal (in most editors: menu **Terminal → New Terminal**; or your computer's Terminal app), type `node --version` and press Enter. If you see a version number, go on. Node.js 22 LTS is recommended; 18 or later works for the hooks and the CLI, and the Claude Code plugin needs 20.19 or later. If you see "command not found", install the **LTS** version from [nodejs.org](https://nodejs.org/) and restart Windsurf.
-2. Open the MCP configuration file: on macOS and Linux `~/.config/devin/mcp_config.json`, on Windows `%APPDATA%\devin\mcp_config.json`. If it does not exist, create it. (`~` is your user folder. Older Windsurf versions used `~/.codeium/windsurf/mcp_config.json`, not verified.)
+2. Open the MCP configuration file: on macOS and Linux `~/.config/devin/mcp_config.json`, on Windows `%APPDATA%\devin\mcp_config.json`. If it does not exist, create it. (`~` is your user folder. To use the server in one project only, put the same JSON in `.devin/mcp_config.json` in that project.)
 3. Paste this:
 
    ```json
@@ -26,7 +26,7 @@ Set up zn-gate in Windsurf (Devin Desktop, Cascade) in two minutes: add it as an
    If the file already has a `"mcpServers"` section, add only the `"zn-gate": {...}` part inside it.
 4. Save the file and refresh the MCP servers in the Cascade panel (or restart the app).
 
-Status: these steps follow Windsurf's documentation; not yet verified by us in Windsurf.
+Status: checked on 8 December 2026 against the current Windsurf (Devin Desktop) documentation (see the links at the end of this page). What was checked: the user-level file path on macOS, Linux and Windows, the project-level path, and the `mcpServers`, `command`, `args` and `env` keys; the JSON above and the wrapper example below parse as valid JSON with only those keys. What was not checked: we did not load the file in the Windsurf app, so the refresh step and the tools appearing in the Cascade panel are not tested by us. The documentation does not state macOS separately (it gives `~/.config/devin/mcp_config.json` and the Windows path). It does not mention the older `~/.codeium/windsurf/mcp_config.json` location.
 
 ## What zn-gate protects in Windsurf, and what it does not
 
@@ -40,7 +40,7 @@ In Windsurf, zn-gate works as an **MCP server**: the agent can ask it to check a
 | Removes secrets from shell output and file contents | **No** |
 | Blocks a secret pasted into the chat | **No** |
 
-Cascade has hooks: `pre_mcp_tool_use`, `pre_run_command` and `pre_read_code` can block an action (exit code 2), but its documentation does not describe a way for hooks to change a tool's output, and zn-gate does not install hooks for Cascade yet. So in Windsurf zn-gate does not block reads of your `.env` or credential files and does not remove secrets from shell output or file contents. If you need that today, use zn-gate with Claude Code, Codex CLI, Cursor or OpenCode: see [compat.md](../compat.md).
+Windsurf has hooks (events such as `PreToolUse` and `PostToolUse`): a hook that exits with code 2 blocks the action, and a `PreToolUse` hook can rewrite a tool's input. Its documentation does not describe a way for hooks to change a tool's output, and zn-gate does not install hooks for Windsurf yet. So in Windsurf zn-gate does not block reads of your `.env` or credential files and does not remove secrets from shell output or file contents. If you need that today, use zn-gate with Claude Code, Codex CLI, Cursor or OpenCode: see [compat.md](../compat.md).
 
 ## Technical reference
 
@@ -105,8 +105,9 @@ All messages: [Troubleshooting](../troubleshooting.md).
 
 ## Windsurf documentation
 
-- MCP in Cascade: <https://docs.devin.ai/desktop/devin-local/customizations>
-- Cascade hooks: <https://docs.devin.ai/desktop/devin-local/customizations>
+- Customizations (config file paths): <https://docs.devin.ai/desktop/devin-local/customizations>
+- MCP configuration (file format): <https://docs.devin.ai/cli/extensibility/mcp/configuration>
+- Hooks (events and exit codes): <https://docs.devin.ai/cli/extensibility/hooks/overview>
 
 ## Related pages
 
