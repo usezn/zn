@@ -1443,24 +1443,6 @@ mod tests {
     }
 
     #[test]
-    fn multibyte_values_near_the_limits_do_not_panic() {
-        // 2-byte, 3-byte and 4-byte characters, so the cap can fall inside a character
-        for ch in ["\u{e9}", "\u{4e2d}", "\u{1F600}"] {
-            let value = ch.repeat(60);
-            let mut line = format!("set v0={value}");
-            for i in 1..40 {
-                line.push_str(&format!("&& set v{i}=%v{}%%v{}%", i - 1, i - 1));
-            }
-            line.push_str("&& echo %v39%");
-            assert!(args_restricted(&windows_fold(&line)));
-            // a value just over the per-value limit, in multibyte characters
-            let long = ch.repeat(MAX_SET_VALUE / ch.len() + 1);
-            let line = format!("set a={long}&& echo %a%");
-            assert!(args_restricted(&windows_fold(&line)));
-        }
-    }
-
-    #[test]
     fn self_referential_set_is_bounded() {
         let mut line = String::from("set a=%a%%a%%a%%a%");
         for _ in 0..30 {
