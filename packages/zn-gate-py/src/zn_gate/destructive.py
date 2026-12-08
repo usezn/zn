@@ -708,6 +708,95 @@ def _skip_wrapper(words: List[str], k: int, name: str, info: Optional[Dict[str, 
 _SHELL_KEYWORDS = frozenset(("{", "then", "do", "else", "elif", "if", "while", "until", "!"))
 
 
+_QS_MAX_BODIES = 16
+_QS_PRIOR_RE = re.compile(r"^(?:(?:export|declare|local|readonly|typeset)\s+)?[A-Za-z_][A-Za-z0-9_]*=|^cd(?:\s|\Z)")
+_QS_HEREDOC_RE = re.compile(r"^[^\n]*?<<(-?)[ \t]*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\2[^\n]*\n")
+
+
+def _qs_heredoc(text: str, at: int) -> Optional[Tuple[int, str]]:
+    """A substitution whose text holds a here-document (git commit -m "$(cat <<'EOF' ... EOF)") has quotes the shell does
+    not read as quotes. Returns (index of the closing parenthesis, the command line that opens the here-document), or None
+    when it is not that shape. With an unquoted terminator word the here-document is itself filled in by the shell, so one
+    that holds $( or a backtick is not read here."""
+    m = _QS_HEREDOC_RE.match(text[at : at + 4096])
+    if not m:
+        return None
+    tag = m.group(3)
+    first = at + len(m.group(0))
+    lines = text[first:].split("\n")
+    off = first
+    found = -1
+    for k, ln in enumerate(lines):
+        line = ln.lstrip("\t") if m.group(1) else ln
+        if line == tag:
+            found = k
+            break
+        off += len(ln) + 1
+    if found < 0:
+        return None
+    content = text[first:off]
+    if not m.group(2) and ("$(" in content or "`" in content):
+        return None
+    after = off + len(lines[found])
+    close = re.match(r"\s*\)", text[after:])
+    if not close:
+        return None
+    return after + len(close.group(0)) - 1, text[at : first - 1]
+
+
+def _quoted_subst_bodies(text: str) -> Tuple[List[str], bool]:
+    """Command substitutions written inside double quotes ("$(...)") run their text as commands, but the word scanner
+    reads them as plain text. Returns (bodies, unread): `bodies` are the texts to check as commands of their own (the same
+    decision applies to the whole line), each led by the assignments and cd commands that came before it on the line (a
+    variable set earlier is filled in); `unread` is True when a substitution is not closed, is nested too deep, or there
+    are more than _QS_MAX_BODIES: the line is then refused."""
+    bodies: List[str] = []
+    prior: List[str] = []
+    quote = ""
+    start = 0
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if quote == "'":
+            if ch == "'":
+                quote = ""
+        elif ch == "\\":
+            i += 1
+        elif ch == '"':
+            quote = "" if quote == '"' else '"'
+        elif ch == "'" and quote == "":
+            quote = "'"
+        elif ch == "`" and prior:
+            # A `...` body is already read by _analyze(); it is read again here only to carry the assignments that came before it.
+            e = _subst_skip_tick(text, i + 1)
+            if e >= 0:
+                if len(bodies) >= _QS_MAX_BODIES:
+                    return bodies, True
+                bodies.append("; ".join(prior) + "; " + re.sub(r"\\([`\\])", r"\1", text[i + 1 : e]))
+                i = e
+        elif quote == "":
+            if ch in ";\n&|":
+                stmt = text[start:i].strip()
+                if stmt and _QS_PRIOR_RE.match(stmt) and "$(" not in stmt and "`" not in stmt:
+                    prior.append(stmt)
+                start = i + 1
+        elif ch == "$" and text[i + 1 : i + 2] == "(" and text[i + 2 : i + 3] != "(":
+            if len(bodies) >= _QS_MAX_BODIES:
+                return bodies, True
+            end = _subst_skip_paren(text, i + 2, 0)
+            body = text[i + 2 : end] if end >= 0 else ""
+            if end < 0:
+                h = _qs_heredoc(text, i + 2)
+                if h is None:
+                    return bodies, True
+                end, body = h
+            bodies.append("; ".join(prior) + "; " + body if prior else body)
+            i = end
+        i += 1
+    return bodies, bool(quote) and bool(bodies)
+
+
 def _backtick_code(text: str) -> str:
     """The text of every unquoted or double-quoted `...` command substitution of a command, joined into one text to be
     read as commands, or "" when there is none. An escaped backtick inside one is a nested substitution."""
@@ -2020,6 +2109,16 @@ def _analyze(cmd: str, depth: int = 0, known: Any = None) -> Optional[str]:
         inner_hit = _analyze(inner, depth + 1, known) if inner else None
         if inner_hit:
             return inner_hit
+    # A command substitution inside double quotes runs its text as commands ("$(rm ...)"): each one is read like a command of its
+    # own, and the same decision applies to the whole line. One that cannot be read (not closed, nested too deep, too many) is refused.
+    if "$(" in text or "`" in text:
+        q_bodies, q_unread = _quoted_subst_bodies(text)
+        if q_unread or (q_bodies and depth >= _MAX_DEPTH):
+            return _OVERFLOW
+        for q_body in q_bodies:
+            q_hit = _analyze(q_body, depth + 1, known)
+            if q_hit:
+                return q_hit
     # POSIX reading: an unquoted backslash escapes the next character and is removed (r\m, cu\rl, .bash\rc). The Windows
     # reading above keeps it as a path separator and runs first, so this one only adds blocks: any rule it hits counts.
     if "\\" in text:

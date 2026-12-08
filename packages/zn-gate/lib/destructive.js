@@ -571,6 +571,86 @@ function substSkipBrace(s, i, nest) {
   return -1;
 }
 
+/* Command substitutions written inside double quotes ("$(...)") run their text as commands, but the word scanner reads
+   them as plain text. This reads the text of each one, so analyze() can check it like a command of its own (the same
+   decision applies to the whole line). Returns { bodies, unread }: `bodies` are the texts to check, each led by the
+   assignments and cd commands that came before it on the line (a variable set earlier is filled in), and `unread` is
+   true when a substitution is not closed, is nested too deep, or there are more than QS_MAX_BODIES: the line is then
+   refused. */
+const QS_MAX_BODIES = 16;
+const QS_PRIOR_RE = /^(?:(?:export|declare|local|readonly|typeset)\s+)?[A-Za-z_][A-Za-z0-9_]*=|^cd(?:\s|$)/;
+const QS_HEREDOC_RE = /^[^\n]*?<<(-?)[ \t]*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\2[^\n]*\n/;
+
+/* A substitution whose text holds a here-document (git commit -m "$(cat <<'EOF' ... EOF)") has quotes the shell does not
+   read as quotes. Returns { end, body } (the index of the closing parenthesis and the command line that opens the
+   here-document), or null when it is not that shape. With an unquoted terminator word the here-document is itself
+   filled in by the shell, so one that holds $( or a backtick is not read here. */
+function qsHeredoc(text, at) {
+  const m = QS_HEREDOC_RE.exec(text.slice(at, at + 4096));
+  if (!m) return null;
+  const tag = m[3];
+  const first = at + m[0].length;
+  const lines = text.slice(first).split('\n');
+  let off = first;
+  let found = -1;
+  for (let k = 0; k < lines.length; k++) {
+    const line = m[1] ? lines[k].replace(/^\t+/, '') : lines[k];
+    if (line === tag) { found = k; break; }
+    off += lines[k].length + 1;
+  }
+  if (found < 0) return null;
+  const content = text.slice(first, off);
+  if (!m[2] && (content.includes('$(') || content.includes('`'))) return null;
+  const after = off + lines[found].length;
+  const close = /^\s*\)/.exec(text.slice(after));
+  if (!close) return null;
+  return { end: after + close[0].length - 1, body: text.slice(at, first - 1) };
+}
+
+function quotedSubstBodies(text) {
+  const bodies = [];
+  const prior = [];
+  let quote = '';
+  let start = 0;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (quote === "'") { if (ch === "'") quote = ''; continue; }
+    if (ch === '\\') { i++; continue; }
+    if (ch === '"') { quote = quote === '"' ? '' : '"'; continue; }
+    if (ch === "'" && quote === '') { quote = "'"; continue; }
+    // A `...` body is already read by analyze(); it is read again here only to carry the assignments that came before it.
+    if (ch === '`' && prior.length) {
+      const e = substSkipTick(text, i + 1);
+      if (e < 0) continue;
+      if (bodies.length >= QS_MAX_BODIES) return { bodies, unread: true };
+      bodies.push(prior.join('; ') + '; ' + text.slice(i + 1, e).replace(/\\([`\\])/g, '$1'));
+      i = e;
+      continue;
+    }
+    if (quote === '') {
+      if (ch === ';' || ch === '\n' || ch === '&' || ch === '|') {
+        const stmt = text.slice(start, i).trim();
+        if (stmt && QS_PRIOR_RE.test(stmt) && !stmt.includes('$(') && !stmt.includes('`')) prior.push(stmt);
+        start = i + 1;
+      }
+      continue;
+    }
+    if (ch !== '$' || text[i + 1] !== '(' || text[i + 2] === '(') continue;
+    if (bodies.length >= QS_MAX_BODIES) return { bodies, unread: true };
+    let end = substSkipParen(text, i + 2, 0);
+    let body = end < 0 ? null : text.slice(i + 2, end);
+    if (end < 0) {
+      const h = qsHeredoc(text, i + 2);
+      if (!h) return { bodies, unread: true };
+      end = h.end;
+      body = h.body;
+    }
+    bodies.push(prior.length ? prior.join('; ') + '; ' + body : body);
+    i = end;
+  }
+  return { bodies, unread: quote !== '' && bodies.length > 0 };
+}
+
 /* The word that starts at i: { end, parts, subst } where parts are { lit } or { sub } (the text of a substitution) in order.
    When a substitution is not closed, its text runs to the end of the line and the word ends there. */
 function substReadWord(s, i, nest) {
@@ -1160,6 +1240,16 @@ function analyze(cmd, depth = 0, known = null) {
     const inner = backtickCode(text);
     const innerHit = inner ? analyze(inner, depth + 1, known) : null;
     if (innerHit) return innerHit;
+  }
+  // A command substitution inside double quotes runs its text as commands ("$(rm ...)"): each one is read like a command of its
+  // own, and the same decision applies to the whole line. One that cannot be read (not closed, nested too deep, too many) is refused.
+  if (text.includes('$(') || text.includes('`')) {
+    const q = quotedSubstBodies(text);
+    if ((q.unread || (q.bodies.length && depth >= MAX_DEPTH)) && (ENABLED === null || ENABLED.size > 0)) return OVERFLOW;
+    for (const body of q.bodies) {
+      const qHit = analyze(body, depth + 1, known);
+      if (qHit) return qHit;
+    }
   }
   // POSIX reading: an unquoted backslash escapes the next character and is removed (r\m, cu\rl, .bash\rc). The Windows
   // reading above keeps it as a path separator and runs first, so this one only adds blocks: any rule it hits counts.
