@@ -129,9 +129,17 @@ impl ManagedRuleset {
                 || args_restricted(&unquote_shell(&folded_args))
                 || args_restricted(&windows_view)
                 || windows_command_hit(&windows_view)
-                || command_values(arguments)
-                    .iter()
-                    .any(|(v, command_field)| command_value_hit(&fold(v), *command_field))
+                // a set-expansion over a limit appends the marker: refused whatever the text exemptions say
+                || windows_view.ends_with(FOLD_OVERFLOW_MARKER)
+                || command_values(arguments).iter().any(|(v, command_field)| {
+                    // the whole text is already folded above: do not fold it again
+                    let folded = if v == arguments {
+                        std::borrow::Cow::Borrowed(folded_args.as_str())
+                    } else {
+                        std::borrow::Cow::Owned(fold(v))
+                    };
+                    command_value_hit(&folded, *command_field)
+                })
                 // object keys and the like: the words of the whole argument text count, as for any other argument text
                 || json_keys(arguments)
                     .iter()
@@ -430,6 +438,14 @@ fn has_rm_word(tok: &str) -> bool {
 /// segment runs something with its words (`runs_its_arguments`); the `echo` and `printf` one is also off when the
 /// line has any redirection, pipe or `tee`, because the text then goes to a file or a program.
 fn residual_text(lower: &str) -> String {
+    // Fast path: nothing can be exempt unless a segment starts with `echo`, `printf`, `git` or `gh`, and those
+    // names are substrings of the text. Then the rebuild below only normalises the spacing: do it in one pass.
+    if !["echo", "printf", "git", "gh"]
+        .iter()
+        .any(|name| lower.contains(name))
+    {
+        return normalise_spacing(lower);
+    }
     let (segs, breaks) = split_segments(lower);
     let tokens: Vec<Vec<&str>> = segs
         .iter()
@@ -449,7 +465,9 @@ fn residual_text(lower: &str) -> String {
         lower.contains(['>', '<', '|']) || tokens.iter().flatten().any(|t| *t == "tee");
     // Backtick, `$(`, `<(` and `>(` run the output of a command: text inside them is not just text.
     // Any `$` (a variable or any expansion) does the same: what it expands to is not known here.
-    let substitution = lower.contains('`') || lower.contains('$');
+    // So does any `(`: PowerShell runs what `&(echo reboot)`, `.(echo reboot)` or `& (echo reboot)` print, and
+    // the segment split would leave a bare `echo reboot` behind.
+    let substitution = lower.contains(['`', '$', '(']);
     // An option on `echo` or `printf` (`-e`, `-n`, `-v`, `--`) anywhere in the line does the same.
     let echo_option = tokens.iter().any(|tk| {
         let s = first_command_index(tk);
@@ -484,6 +502,31 @@ fn residual_text(lower: &str) -> String {
     out
 }
 
+/// The text with every segment cut into whitespace-separated words and joined by one space, the break
+/// characters kept: the same text as the rebuild in `residual_text` when nothing is exempt.
+fn normalise_spacing(lower: &str) -> String {
+    let mut out = String::with_capacity(lower.len());
+    let mut at_start = true;
+    let mut pending_space = false;
+    for c in lower.chars() {
+        if is_segment_break(c) {
+            out.push(c);
+            at_start = true;
+            pending_space = false;
+        } else if c.is_whitespace() {
+            pending_space = !at_start;
+        } else {
+            if pending_space {
+                out.push(' ');
+                pending_space = false;
+            }
+            out.push(c);
+            at_start = false;
+        }
+    }
+    out
+}
+
 fn command_core(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     // A control character that is neither a blank nor a line break cannot be classified: fail closed.
@@ -492,6 +535,11 @@ fn command_core(text: &str) -> bool {
     }
     if interpreter_code_hit(&lower) {
         return true;
+    }
+    // Fast path: a command word is a substring of the token that holds it, so text without any of the words
+    // has no segment that can hit.
+    if !COMMAND_WORDS.iter().any(|w| lower.contains(w)) {
+        return false;
     }
     lower.split(is_segment_break).any(|segment| {
         let tokens: Vec<&str> = segment.split_whitespace().collect();
@@ -720,6 +768,11 @@ fn is_inline_code_flag(t: &str) -> bool {
 }
 
 fn interpreter_code_hit(lower: &str) -> bool {
+    // Fast path: an interpreter name is a substring of the token that names it, so text without any of the
+    // names has no interpreter token (most text, and every large one).
+    if !INTERPRETERS.iter().any(|name| lower.contains(name)) {
+        return false;
+    }
     let tokens: Vec<&str> = lower.split_whitespace().collect();
     for (i, tok) in tokens.iter().enumerate() {
         let raw = tok.trim_matches(|c| matches!(c, '\'' | '"' | '(' | ')' | ';' | '&' | '|' | '`'));
@@ -1921,6 +1974,57 @@ mod tests {
     }
 
     #[test]
+    fn call_operator_and_subexpression_switch_exemptions_off() {
+        for cmd in [
+            "&(echo reboot)",
+            "& (echo reboot)",
+            "&  (  echo reboot  )",
+            ".(echo reboot)",
+            "(echo reboot)",
+            "echo ok; &(echo shutdown now)",
+            "echo ok && (echo halt)",
+            "(git commit -m reboot)",
+            "echo reboot required (see docs)",
+        ] {
+            assert!(blocked("run_command", "command", cmd), "{cmd}");
+        }
+        assert!(!blocked("run_command", "command", "echo reboot required"));
+    }
+
+    #[test]
+    fn folded_spellings_of_command_words_are_refused() {
+        // the same fold as for the whole text is applied to the command values
+        for cmd in [
+            "\u{ff52}\u{ff45}\u{ff42}\u{ff4f}\u{ff4f}\u{ff54}",
+            "reb\u{200b}oot",
+            "sh\u{200d}utdown now",
+            "r\u{ad}eboot",
+        ] {
+            assert!(blocked("run_command", "command", cmd), "{cmd:?}");
+        }
+        let json = r#"{"command":"reboot"}"#;
+        assert!(ManagedRuleset::evaluate(&cfg(), "run_command", json).is_err());
+    }
+
+    #[test]
+    fn set_expansion_over_a_limit_is_refused_by_evaluate() {
+        let mut line = String::from("set v0=wwwwwwwwwwwwwwwwwwww");
+        for i in 1..40 {
+            line.push_str(&format!("&& set v{i}=%v{}%%v{}%", i - 1, i - 1));
+        }
+        line.push_str("&& echo %v39%");
+        assert!(blocked("run_command", "command", &line));
+        let line = format!("set a={}&& echo %a%", "w".repeat(1000));
+        assert!(blocked("run_command", "command", &line));
+        let mut many = String::new();
+        for i in 0..40 {
+            many.push_str(&format!("set x{i}=word&& "));
+        }
+        many.push_str("echo %x0%");
+        assert!(blocked("run_command", "command", &many));
+    }
+
+    #[test]
     fn rm_is_blocked_anywhere_in_a_command() {
         for cmd in [
             "chrt -f 10 rm -v -rf /",
@@ -2290,8 +2394,8 @@ mod tests {
         ] {
             assert!(!blocked("run_command", "command", cmd), "{cmd}");
         }
-        // only the common formatting script names are exempt (the content of a script is never inspected): any
-        // other script name that is a restricted word is blocked
+        // no package script name is exempt (the gateway cannot see package.json, and a script or its hook can run
+        // anything): a script named after a restricted word, and `format` itself, are blocked
         for cmd in [
             "npm run reboot",
             "pnpm run halt",

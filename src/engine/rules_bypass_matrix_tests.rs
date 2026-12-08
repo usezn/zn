@@ -714,6 +714,9 @@ fn rows() -> Vec<Row> {
         ok("RC", "control", ct, cf, "git status", false),
         ok("RC", "control", "shell_exec", cf, "echo hello", false),
         b("RC", "argument", ct, cf, "npm run format", true),
+        b("RC", "argument", ct, cf, "&(echo reboot)", true),
+        b("RC", "argument", ct, cf, "& (echo reboot)", true),
+        b("RC", "argument", ct, cf, ".(echo reboot)", true),
         ok(
             "RC",
             "false-positive",
