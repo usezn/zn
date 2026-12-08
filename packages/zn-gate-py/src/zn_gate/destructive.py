@@ -76,6 +76,12 @@ _BLOCK_DEVICE_RE = re.compile(
     r"^/dev/(?:sd[a-z]+\d*|hd[a-z]+\d*|vd[a-z]+\d*|xvd[a-z]+\d*|nvme\d+n\d+(?:p\d+)?|mmcblk\d+(?:p\d+)?|disk\d+(?:s\d+)?|rdisk\d+(?:s\d+)?|md\d+|dm-\d+|mapper/[A-Za-z0-9._-]+)\Z",
     _A,
 )
+
+
+def _is_block_device(w: str) -> bool:
+    """A block device (1.18.0 backport: the plain pattern; the glob reading came later)."""
+    return bool(_BLOCK_DEVICE_RE.match(w))
+
 _RC_UNIX_RE = re.compile(
     r"/\.(?:bashrc|bash_profile|bash_login|bash_aliases|profile|zshrc|zprofile|zshenv|zlogin|kshrc|cshrc|tcshrc)\Z"
     r"|/fish/config\.fish\Z|^/etc/(?:profile|bash\.bashrc|zshrc|zsh/zshrc|environment)\Z|^/etc/profile\.d/",
@@ -954,6 +960,310 @@ def _operands(args: List[str], head: str) -> List[str]:
     return out
 
 
+# Redirect targets made by a command substitution, read whole.
+# The word scanner ends a word at the first ( or ), so for > $(echo /dev)/sda it sees only the $. These helpers read the
+# target on the raw text instead, to its end: $( ) with nesting, backticks, quotes and ${ } are honoured, and text after
+# the closing parenthesis belongs to the same target. The target is unknown (the substitution decides it), so it is read
+# as every device its text can name: each word of the substitution, with the literal text around it. A substitution
+# that is not closed is read to the end of the line.
+_SUBST_MAX_NEST = 8
+_SUBST_MAX_CANDIDATES = 4096
+_SUBST_WORD_STOP = frozenset(" \t\n\r;&|<>()")
+_SUBST_STRIP_RE = re.compile(r"[`$(){}'\"\\;&|<>]")
+_SUBST_PIECE_SPLIT_RE = re.compile(r"[:=?+%#,]+")
+_SUBST_PIECE_CHARS_RE = re.compile(r"[:=?+%#,]")
+
+
+def _subst_skip_paren(s: str, i: int, nest: int) -> int:
+    """Index of the ) that closes a ( whose body starts at i, or -1 (not closed, or nested too deep to read)."""
+    if nest > _SUBST_MAX_NEST:
+        return -1
+    depth = 1
+    n = len(s)
+    while i < n:
+        c = s[i]
+        if c == "\\":
+            i += 2
+            continue
+        if c == "'":
+            j = s.find("'", i + 1)
+            if j < 0:
+                return -1
+            i = j + 1
+            continue
+        if c == '"':
+            j = _subst_skip_double(s, i + 1, nest + 1)
+            if j < 0:
+                return -1
+            i = j + 1
+            continue
+        if c == "`":
+            j = _subst_skip_tick(s, i + 1)
+            if j < 0:
+                return -1
+            i = j + 1
+            continue
+        if c == "$" and s[i + 1 : i + 2] == "{":
+            j = _subst_skip_brace(s, i + 2, nest + 1)
+            if j < 0:
+                return -1
+            i = j + 1
+            continue
+        if c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return -1
+
+
+def _subst_skip_double(s: str, i: int, nest: int) -> int:
+    """Index of the closing " of a double-quoted string whose body starts at i, or -1."""
+    if nest > _SUBST_MAX_NEST:
+        return -1
+    n = len(s)
+    while i < n:
+        c = s[i]
+        if c == "\\":
+            i += 2
+            continue
+        if c == '"':
+            return i
+        if c == "`":
+            j = _subst_skip_tick(s, i + 1)
+        elif c == "$" and s[i + 1 : i + 2] == "(":
+            j = _subst_skip_paren(s, i + 2, nest + 1)
+        elif c == "$" and s[i + 1 : i + 2] == "{":
+            j = _subst_skip_brace(s, i + 2, nest + 1)
+        else:
+            i += 1
+            continue
+        if j < 0:
+            return -1
+        i = j + 1
+    return -1
+
+
+def _subst_skip_tick(s: str, i: int) -> int:
+    """Index of the closing backtick of a substitution whose body starts at i, or -1."""
+    n = len(s)
+    while i < n:
+        if s[i] == "\\":
+            i += 2
+            continue
+        if s[i] == "`":
+            return i
+        i += 1
+    return -1
+
+
+def _subst_skip_brace(s: str, i: int, nest: int) -> int:
+    """Index of the } that closes a ${ whose body starts at i, or -1."""
+    if nest > _SUBST_MAX_NEST:
+        return -1
+    n = len(s)
+    while i < n:
+        c = s[i]
+        if c == "\\":
+            i += 2
+            continue
+        if c == "}":
+            return i
+        if c == "'":
+            j = s.find("'", i + 1)
+        elif c == '"':
+            j = _subst_skip_double(s, i + 1, nest + 1)
+        elif c == "`":
+            j = _subst_skip_tick(s, i + 1)
+        elif c == "$" and s[i + 1 : i + 2] == "(":
+            j = _subst_skip_paren(s, i + 2, nest + 1)
+        elif c == "$" and s[i + 1 : i + 2] == "{":
+            j = _subst_skip_brace(s, i + 2, nest + 1)
+        else:
+            i += 1
+            continue
+        if j < 0:
+            return -1
+        i = j + 1
+    return -1
+
+
+def _subst_read_word(s: str, i: int, nest: int) -> Tuple[int, List[Tuple[str, str]], bool]:
+    """The word that starts at i: (end, parts, subst). Parts are ("lit", text) or ("sub", text of a substitution) in order.
+    When a substitution is not closed, its text runs to the end of the line and the word ends there."""
+    parts: List[Tuple[str, str]] = []
+    lit: List[str] = []
+    state = {"subst": False}
+    n = len(s)
+
+    def flush() -> None:
+        if lit:
+            parts.append(("lit", "".join(lit)))
+            lit.clear()
+
+    def add_sub(start: int, close: int) -> int:
+        flush()
+        state["subst"] = True
+        parts.append(("sub", s[start:] if close < 0 else s[start:close]))
+        return n if close < 0 else close + 1
+
+    while i < n:
+        c = s[i]
+        if c in _SUBST_WORD_STOP:
+            break
+        if c == "\\":
+            if i + 1 < n:
+                lit.append(s[i + 1])
+            i += 2
+            continue
+        if c == "'":
+            j = s.find("'", i + 1)
+            lit.append(s[i + 1 :] if j < 0 else s[i + 1 : j])
+            i = n if j < 0 else j + 1
+            continue
+        if c == '"':
+            i += 1
+            while i < n and s[i] != '"':
+                d = s[i]
+                if d == "\\":
+                    if i + 1 < n:
+                        lit.append(s[i + 1])
+                    i += 2
+                elif d == "`":
+                    i = add_sub(i + 1, _subst_skip_tick(s, i + 1))
+                elif d == "$" and s[i + 1 : i + 2] == "(":
+                    i = add_sub(i + 2, _subst_skip_paren(s, i + 2, nest + 1))
+                elif d == "$" and s[i + 1 : i + 2] == "{":
+                    i = add_sub(i + 2, _subst_skip_brace(s, i + 2, nest + 1))
+                else:
+                    lit.append(d)
+                    i += 1
+            i += 1
+            continue
+        if c == "`":
+            i = add_sub(i + 1, _subst_skip_tick(s, i + 1))
+        elif c == "$" and s[i + 1 : i + 2] == "(":
+            i = add_sub(i + 2, _subst_skip_paren(s, i + 2, nest + 1))
+        elif c == "$" and s[i + 1 : i + 2] == "{":
+            i = add_sub(i + 2, _subst_skip_brace(s, i + 2, nest + 1))
+        else:
+            lit.append(c)
+            i += 1
+    flush()
+    return min(i, n), parts, state["subst"]
+
+
+def _subst_tokens(text: str) -> List[str]:
+    """The words of a substitution's text. Each blank-separated word is taken with its quotes, $, parentheses, braces and
+    operators removed (/dev)/sda is /dev/sda) and again split at them. A ${name:-default} also gives its parts as words of
+    their own."""
+    out: Dict[str, None] = {}
+
+    def add(w: str) -> None:
+        if not w:
+            return
+        out[w] = None
+        if _SUBST_PIECE_CHARS_RE.search(w):
+            for piece in _SUBST_PIECE_SPLIT_RE.split(w):
+                t = piece.lstrip("-")
+                if t:
+                    out[t] = None
+
+    for raw in text.split():
+        add(_SUBST_STRIP_RE.sub("", raw))
+        for w in _SUBST_STRIP_RE.sub(" ", raw).split():
+            add(w)
+    return list(out)
+
+
+def _subst_candidates(parts: List[Tuple[str, str]]) -> Optional[List[str]]:
+    """Every path a target made of these parts can name: each word of a substitution on its own, and with the literal text
+    before and after it (the other substitutions count as empty). None when there are more than the cap."""
+    lits = [text if kind == "lit" else "" for kind, text in parts]
+    out = {"".join(lits)}
+    for k, (kind, text) in enumerate(parts):
+        if kind != "sub":
+            continue
+        pre = "".join(lits[:k])
+        post = "".join(lits[k + 1 :])
+        for t in _subst_tokens(text):
+            out.add(t)
+            out.add(pre + t + post)
+            if len(out) > _SUBST_MAX_CANDIDATES:
+                return None
+    return list(out)
+
+
+def _subst_redirect_hit(s: str, nest: int = 0) -> str:
+    """'block' when a redirect target made by a substitution can name a block device, 'overflow' when the text is nested or
+    large beyond what is read, else ''. Substitutions are scanned for redirects of their own."""
+    if nest > _SUBST_MAX_NEST:
+        return "block" if any(_is_block_device(t) for t in _subst_tokens(s)) else "overflow"
+    n = len(s)
+    i = 0
+    while i < n:
+        c = s[i]
+        nxt = s[i + 1 : i + 2]
+        if c == "\\":
+            i += 2
+            continue
+        if c == "'":
+            j = s.find("'", i + 1)
+            if j < 0:
+                break
+            i = j + 1
+            continue
+        if c in "<>" and nxt == "(":
+            # A process substitution runs its text as commands.
+            j = _subst_skip_paren(s, i + 2, nest + 1)
+            h = _subst_redirect_hit(s[i + 2 :] if j < 0 else s[i + 2 : j], nest + 1)
+            if h:
+                return h
+            i = n if j < 0 else j + 1
+            continue
+        if c == '"' or c == "`" or (c == "$" and nxt in ("(", "{")):
+            # A quoted string or a substitution outside a redirect target: the substitutions in it are scanned as commands.
+            end, parts, _subst = _subst_read_word(s, i, nest)
+            for kind, text in parts:
+                if kind == "sub":
+                    h = _subst_redirect_hit(text, nest + 1)
+                    if h:
+                        return h
+            i = max(end, i + 1)
+            continue
+        if c == ">":
+            j = i + 1
+            if s[j : j + 1] in (">", "|"):
+                j += 1
+            if s[j : j + 1] == "&":
+                j += 1
+                if re.match(r"[0-9-]", s[j : j + 1]):
+                    i = j
+                    continue
+            while s[j : j + 1] in (" ", "\t"):
+                j += 1
+            end, parts, subst = _subst_read_word(s, j, nest)
+            if subst:
+                for kind, text in parts:
+                    if kind == "sub":
+                        h = _subst_redirect_hit(text, nest + 1)
+                        if h:
+                            return h
+                cands = _subst_candidates(parts)
+                if cands is None:
+                    return "overflow"
+                if any(_is_block_device(t) for t in cands):
+                    return "block"
+                i = end
+                continue
+            i = max(j, i + 1)
+            continue
+        i += 1
+    return ""
+
+
 def _redirect_targets(words: List[str]) -> List[str]:
     out: List[str] = []
     for i, w in enumerate(words):
@@ -1609,6 +1919,16 @@ def _analyze(cmd: str, depth: int = 0, known: Any = None) -> Optional[str]:
         return "pipe_to_shell"
     if _PS_DISK_RE.search(bare):
         return "disk_overwrite"
+    # A redirect whose target is a command substitution is read whole (the word scanner ends a word at its first parenthesis).
+    if ">" in text and ("$(" in text or "`" in text or "${" in text):
+        subst_hit = _subst_redirect_hit(text)
+        if subst_hit == "block":
+            return "disk_overwrite"
+        if subst_hit == "overflow":
+            return _OVERFLOW
+    # Past the nesting limit a backtick substitution is refused, not skipped: its commands would not be checked.
+    if depth >= _MAX_DEPTH and "`" in text and _backtick_code(text):
+        return _OVERFLOW
     segs, truncated = _segments_of(text)
     hit = _check_segments(segs, depth, known)
     if hit:

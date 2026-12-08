@@ -67,6 +67,8 @@ const SYSTEM_DIRS = new Set(['/bin', '/boot', '/dev', '/etc', '/home', '/lib', '
   '/sbin', '/srv', '/sys', '/usr', '/var', '/Users', '/System', '/Library', '/Applications', '/private', '/Volumes']);
 const HOME_WORDS = new Set(['~', '$home', '${home}', '$userprofile', '${userprofile}', '%userprofile%', '$env:userprofile', '$env:home', '$env:homepath']);
 const BLOCK_DEVICE_RE = /^\/dev\/(?:sd[a-z]+\d*|hd[a-z]+\d*|vd[a-z]+\d*|xvd[a-z]+\d*|nvme\d+n\d+(?:p\d+)?|mmcblk\d+(?:p\d+)?|disk\d+(?:s\d+)?|rdisk\d+(?:s\d+)?|md\d+|dm-\d+|mapper\/[A-Za-z0-9._-]+)$/;
+// 1.18.0 backport: the block-device test is the plain pattern (the glob reading came later).
+const isBlockDevice = (w) => BLOCK_DEVICE_RE.test(w);
 const RC_UNIX_RE = /\/\.(?:bashrc|bash_profile|bash_login|bash_aliases|profile|zshrc|zprofile|zshenv|zlogin|kshrc|cshrc|tcshrc)$|\/fish\/config\.fish$|^\/etc\/(?:profile|bash\.bashrc|zshrc|zsh\/zshrc|environment)$|^\/etc\/profile\.d\//;
 const RC_PS_RE = /^\$profile(?:\.\w+)?$|(?:^|[\\/])(?:microsoft\.powershell_)?profile\.ps1$/i;
 
@@ -473,6 +475,200 @@ function operands(args, head) {
     out.push(w);
   }
   return out;
+}
+
+/* Redirect targets made by a command substitution, read whole.
+   The word scanner ends a word at the first ( or ), so for > $(echo /dev)/sda it sees only the $. These helpers read the
+   target on the raw text instead, to its end: $( ) with nesting, backticks, quotes and ${ } are honoured, and text after
+   the closing parenthesis belongs to the same target. The target is unknown (the substitution decides it), so it is read
+   as every device its text can name: each word of the substitution, with the literal text around it. A substitution
+   that is not closed is read to the end of the line. */
+const SUBST_MAX_NEST = 8;
+const SUBST_MAX_CANDIDATES = 4096;
+const SUBST_WORD_STOP = new Set([' ', '\t', '\n', '\r', ';', '&', '|', '<', '>', '(', ')']);
+
+/* Index of the ) that closes a ( whose body starts at i, or -1 (not closed, or nested too deep to read). */
+function substSkipParen(s, i, nest) {
+  if (nest > SUBST_MAX_NEST) return -1;
+  let depth = 1;
+  while (i < s.length) {
+    const c = s[i];
+    if (c === '\\') { i += 2; continue; }
+    if (c === "'") { const j = s.indexOf("'", i + 1); if (j < 0) return -1; i = j + 1; continue; }
+    if (c === '"') { const j = substSkipDouble(s, i + 1, nest + 1); if (j < 0) return -1; i = j + 1; continue; }
+    if (c === '`') { const j = substSkipTick(s, i + 1); if (j < 0) return -1; i = j + 1; continue; }
+    if (c === '$' && s[i + 1] === '{') { const j = substSkipBrace(s, i + 2, nest + 1); if (j < 0) return -1; i = j + 1; continue; }
+    if (c === '(') depth++;
+    else if (c === ')') { depth--; if (depth === 0) return i; }
+    i++;
+  }
+  return -1;
+}
+/* Index of the closing " of a double-quoted string whose body starts at i, or -1. */
+function substSkipDouble(s, i, nest) {
+  if (nest > SUBST_MAX_NEST) return -1;
+  while (i < s.length) {
+    const c = s[i];
+    if (c === '\\') { i += 2; continue; }
+    if (c === '"') return i;
+    if (c === '`') { const j = substSkipTick(s, i + 1); if (j < 0) return -1; i = j + 1; continue; }
+    if (c === '$' && s[i + 1] === '(') { const j = substSkipParen(s, i + 2, nest + 1); if (j < 0) return -1; i = j + 1; continue; }
+    if (c === '$' && s[i + 1] === '{') { const j = substSkipBrace(s, i + 2, nest + 1); if (j < 0) return -1; i = j + 1; continue; }
+    i++;
+  }
+  return -1;
+}
+/* Index of the closing backtick of a substitution whose body starts at i, or -1. */
+function substSkipTick(s, i) {
+  while (i < s.length) {
+    if (s[i] === '\\') { i += 2; continue; }
+    if (s[i] === '`') return i;
+    i++;
+  }
+  return -1;
+}
+/* Index of the } that closes a ${ whose body starts at i, or -1. */
+function substSkipBrace(s, i, nest) {
+  if (nest > SUBST_MAX_NEST) return -1;
+  while (i < s.length) {
+    const c = s[i];
+    if (c === '\\') { i += 2; continue; }
+    if (c === "'") { const j = s.indexOf("'", i + 1); if (j < 0) return -1; i = j + 1; continue; }
+    if (c === '"') { const j = substSkipDouble(s, i + 1, nest + 1); if (j < 0) return -1; i = j + 1; continue; }
+    if (c === '`') { const j = substSkipTick(s, i + 1); if (j < 0) return -1; i = j + 1; continue; }
+    if (c === '$' && s[i + 1] === '(') { const j = substSkipParen(s, i + 2, nest + 1); if (j < 0) return -1; i = j + 1; continue; }
+    if (c === '$' && s[i + 1] === '{') { const j = substSkipBrace(s, i + 2, nest + 1); if (j < 0) return -1; i = j + 1; continue; }
+    if (c === '}') return i;
+    i++;
+  }
+  return -1;
+}
+
+/* The word that starts at i: { end, parts, subst } where parts are { lit } or { sub } (the text of a substitution) in order.
+   When a substitution is not closed, its text runs to the end of the line and the word ends there. */
+function substReadWord(s, i, nest) {
+  const parts = [];
+  let lit = '';
+  let subst = false;
+  const flush = () => { if (lit) { parts.push({ lit }); lit = ''; } };
+  const addSub = (from, close, skip) => {
+    flush();
+    subst = true;
+    parts.push({ sub: s.slice(from, close < 0 ? s.length : close) });
+    return close < 0 ? s.length : close + skip;
+  };
+  while (i < s.length) {
+    const c = s[i];
+    if (SUBST_WORD_STOP.has(c)) break;
+    if (c === '\\') { if (i + 1 < s.length) lit += s[i + 1]; i += 2; continue; }
+    if (c === "'") { const j = s.indexOf("'", i + 1); lit += s.slice(i + 1, j < 0 ? s.length : j); i = j < 0 ? s.length : j + 1; continue; }
+    if (c === '"') {
+      i++;
+      while (i < s.length && s[i] !== '"') {
+        if (s[i] === '\\') { if (i + 1 < s.length) lit += s[i + 1]; i += 2; continue; }
+        if (s[i] === '`') { i = addSub(i + 1, substSkipTick(s, i + 1), 1); continue; }
+        if (s[i] === '$' && s[i + 1] === '(') { i = addSub(i + 2, substSkipParen(s, i + 2, nest + 1), 1); continue; }
+        if (s[i] === '$' && s[i + 1] === '{') { i = addSub(i + 2, substSkipBrace(s, i + 2, nest + 1), 1); continue; }
+        lit += s[i++];
+      }
+      i++;
+      continue;
+    }
+    if (c === '`') { i = addSub(i + 1, substSkipTick(s, i + 1), 1); continue; }
+    if (c === '$' && s[i + 1] === '(') { i = addSub(i + 2, substSkipParen(s, i + 2, nest + 1), 1); continue; }
+    if (c === '$' && s[i + 1] === '{') { i = addSub(i + 2, substSkipBrace(s, i + 2, nest + 1), 1); continue; }
+    lit += c;
+    i++;
+  }
+  flush();
+  return { end: Math.min(i, s.length), parts, subst };
+}
+
+const SUBST_DELIMS_RE = /[`$(){}'"\\;&|<>]/g;
+/* The words of a substitution's text. Each blank-separated word is taken with its quotes, $, parentheses, braces and operators
+   removed (/dev)/sda is /dev/sda) and again split at them. A ${name:-default} also gives its parts as words of their own. */
+function substTokens(text) {
+  const out = new Set();
+  const add = (w) => {
+    if (!w) return;
+    out.add(w);
+    if (/[:=?+%#,]/.test(w)) for (const piece of w.split(/[:=?+%#,]+/)) { const t = piece.replace(/^-+/, ''); if (t) out.add(t); }
+  };
+  for (const raw of text.split(/\s+/)) {
+    add(raw.replace(SUBST_DELIMS_RE, ''));
+    for (const w of raw.replace(SUBST_DELIMS_RE, ' ').split(/\s+/)) add(w);
+  }
+  return [...out];
+}
+
+/* Every path a target made of these parts can name: each word of a substitution on its own, and with the literal text before
+   and after it (the other substitutions count as empty). Returns null when there are more than the cap. */
+function substCandidates(parts) {
+  const out = new Set();
+  const lits = parts.map((p) => (p.lit === undefined ? '' : p.lit));
+  out.add(lits.join(''));
+  for (let k = 0; k < parts.length; k++) {
+    if (parts[k].sub === undefined) continue;
+    const pre = lits.slice(0, k).join('');
+    const post = lits.slice(k + 1).join('');
+    for (const t of substTokens(parts[k].sub)) {
+      out.add(t);
+      out.add(pre + t + post);
+      if (out.size > SUBST_MAX_CANDIDATES) return null;
+    }
+  }
+  return [...out];
+}
+
+/* 'block' when a redirect target made by a substitution can name a block device, 'overflow' when the text is nested or
+   large beyond what is read, else ''. Substitutions are scanned for redirects of their own. */
+function substRedirectHit(s, nest = 0) {
+  if (nest > SUBST_MAX_NEST) return substTokens(s).some(isBlockDevice) ? 'block' : 'overflow';
+  const inner = (text) => substRedirectHit(text, nest + 1);
+  let i = 0;
+  while (i < s.length) {
+    const c = s[i];
+    if (c === '\\') { i += 2; continue; }
+    if (c === "'") { const j = s.indexOf("'", i + 1); if (j < 0) break; i = j + 1; continue; }
+    if ((c === '<' || c === '>') && s[i + 1] === '(') {
+      // A process substitution runs its text as commands.
+      const j = substSkipParen(s, i + 2, nest + 1);
+      const h = inner(s.slice(i + 2, j < 0 ? s.length : j));
+      if (h) return h;
+      i = j < 0 ? s.length : j + 1;
+      continue;
+    }
+    if (c === '"' || c === '`' || (c === '$' && (s[i + 1] === '(' || s[i + 1] === '{'))) {
+      // A quoted string or a substitution outside a redirect target: the substitutions in it are scanned as commands.
+      const w = substReadWord(s, i, nest);
+      for (const p of w.parts) {
+        if (p.sub !== undefined) { const h = inner(p.sub); if (h) return h; }
+      }
+      i = Math.max(w.end, i + 1);
+      continue;
+    }
+    if (c === '>') {
+      let j = i + 1;
+      if (s[j] === '>' || s[j] === '|') j++;
+      if (s[j] === '&') { j++; if (/[\d-]/.test(s[j] || '')) { i = j; continue; } }
+      while (s[j] === ' ' || s[j] === '\t') j++;
+      const w = substReadWord(s, j, nest);
+      if (w.subst) {
+        for (const p of w.parts) {
+          if (p.sub !== undefined) { const h = inner(p.sub); if (h) return h; }
+        }
+        const cands = substCandidates(w.parts);
+        if (cands === null) return 'overflow';
+        if (cands.some(isBlockDevice)) return 'block';
+        i = w.end;
+        continue;
+      }
+      i = Math.max(j, i + 1);
+      continue;
+    }
+    i++;
+  }
+  return '';
 }
 
 function redirectTargets(words) {
@@ -892,6 +1088,12 @@ function analyze(cmd, depth = 0, known = null) {
     : bare;
   if ((SHELL_RUNS_DOWNLOAD_RE.test(text) || SOURCE_DOWNLOAD_RE.test(bare) || SHELL_STDIN_DOWNLOAD_RE.test(text) || PS_PIPE_RE.test(psBare) || PS_CALL_RE.test(psBare)) && on('pipe_to_shell')) return 'pipe_to_shell';
   if ((PS_DISK_RE.test(bare)) && on('disk_overwrite')) return 'disk_overwrite';
+  // A redirect whose target is a command substitution is read whole (the word scanner ends a word at its first parenthesis).
+  if (text.includes('>') && (text.includes('$(') || text.includes('`') || text.includes('${')) && on('disk_overwrite')) {
+    const substHit = substRedirectHit(text);
+    if (substHit === 'block') return 'disk_overwrite';
+    if (substHit === 'overflow') return OVERFLOW;
+  }
   const segs = segmentsOf(text);
   const hit = checkSegments(segs, depth, known);
   if (hit) return hit;
