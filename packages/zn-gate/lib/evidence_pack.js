@@ -21,7 +21,7 @@ const fs = require('fs');
 const { openRegularRead, errText } = require('./safe-write');
 const path = require('path');
 const crypto = require('crypto');
-const { timesketchMicros, ocsfEvent } = require('./evidence_export');
+const { utcDay, ocsfEvent } = require('./evidence_export');
 
 const STRICT_UTF8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
@@ -456,13 +456,14 @@ function writePackFromSnapshot(filePath, outDir, opts, deps, state) {
           rec = undefined;
         }
         const isObj = rec !== null && typeof rec === 'object' && !Array.isArray(rec);
-        const ts = isObj && typeof rec.timestamp === 'string' && timesketchMicros(rec.timestamp) !== '' ? rec.timestamp : null;
+        // The day is the UTC day, also for a time written with an offset.
+        const day = isObj ? utcDay(rec.timestamp) : '';
+        const ts = day !== '' ? rec.timestamp : null;
         let keep;
         if (ts === null) {
           undated++;
           keep = !hasRange;
         } else {
-          const day = ts.slice(0, 10);
           keep = (req.since === null || day >= req.since) && (req.until === null || day <= req.until);
         }
         if (!keep) return;

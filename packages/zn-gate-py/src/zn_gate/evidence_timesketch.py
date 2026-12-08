@@ -62,7 +62,8 @@ TIMESKETCH_CSV_HEADERS = (
 TIMESKETCH_CSV_HEADER_LINE = ",".join(TIMESKETCH_CSV_HEADERS)
 
 _UTC_ISO_RE = re.compile(
-    r"([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(?:\.([0-9]{1,6}))?Z"
+    r"([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(?:\.([0-9]{1,6}))?"
+    r"(?:Z|([+-])([0-9]{2}):([0-9]{2}))"
 )
 _MONTH_DAYS = (31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31)
 _MAX_SAFE_INTEGER = 2 ** 53
@@ -183,9 +184,16 @@ def _days_from_civil(year: int, month: int, day: int) -> int:
     return era * 146097 + doe - 719468
 
 
+_MICROS_PER_DAY = 86400 * 1000000
+_MIN_MICROS = _days_from_civil(0, 1, 1) * _MICROS_PER_DAY
+_MAX_MICROS = (_days_from_civil(9999, 12, 31) + 1) * _MICROS_PER_DAY - 1
+
+
 def timesketch_micros(ts: Any) -> str:
-    """A UTC ISO 8601 time (the form the hook writes) as integer microseconds since the epoch, else ''.
-    The date must exist (no 30 February, no hour 24, no leap second); years 0000-0099 stay as written."""
+    """An RFC 3339 time (Z or a numeric offset) as integer microseconds since the epoch in UTC, else ''.
+    The date must exist (no 30 February, no hour 24, no leap second); years 0000-0099 stay as written.
+    An offset is applied, so 2026-12-08T01:30:00+02:00 is 2026-12-07T23:30:00Z. A result outside the years
+    0000 to 9999 is not a time."""
     m = _UTC_ISO_RE.fullmatch(ts) if isinstance(ts, str) else None
     if m is None:
         return ""
@@ -195,9 +203,35 @@ def timesketch_micros(ts: Any) -> str:
     month_days = 29 if month == 2 and _is_leap(year) else _MONTH_DAYS[month - 1]
     if day < 1 or day > month_days:
         return ""
-    secs = _days_from_civil(year, month, day) * 86400 + hour * 3600 + minute * 60 + second
+    offset_secs = 0
+    if m.group(8) is not None:
+        off_h, off_m = int(m.group(9)), int(m.group(10))
+        if off_h > 23 or off_m > 59:
+            return ""
+        offset_secs = (off_h * 3600 + off_m * 60) * (-1 if m.group(8) == "-" else 1)
+    secs = _days_from_civil(year, month, day) * 86400 + hour * 3600 + minute * 60 + second - offset_secs
     frac = int(m.group(7).ljust(6, "0")) if m.group(7) else 0
-    return str(secs * 1000000 + frac)
+    micros = secs * 1000000 + frac
+    if micros < _MIN_MICROS or micros > _MAX_MICROS:
+        return ""
+    return str(micros)
+
+
+def utc_day(ts: Any) -> str:
+    """The UTC calendar day (YYYY-MM-DD) of a time that timesketch_micros accepts, else ''."""
+    micros = timesketch_micros(ts)
+    if micros == "":
+        return ""
+    z = int(micros) // _MICROS_PER_DAY + 719468
+    era = z // 146097
+    doe = z - era * 146097
+    yoe = (doe - doe // 1460 + doe // 36524 - doe // 146096) // 365
+    doy = doe - (365 * yoe + yoe // 4 - yoe // 100)
+    mp = (5 * doy + 2) // 153
+    day = doy - (153 * mp + 2) // 5 + 1
+    month = mp + 3 if mp < 10 else mp - 9
+    year = yoe + era * 400 + (1 if month <= 2 else 0)
+    return "%04d-%02d-%02d" % (year, month, day)
 
 
 # --------------------------------------------------------------------------- chain check and events

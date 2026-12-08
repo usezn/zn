@@ -4,6 +4,7 @@ package (no Date.UTC), and the JavaScript value rendering matches JSON.stringify
 Only invented values and temporary folders.
 """
 import json
+from pathlib import Path
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -27,7 +28,8 @@ def test_micros_strict_utc_iso_or_empty():
     assert ts.timesketch_micros("2026-11-26T19:30:00.123Z") == str(int(_micros(base)) + 123000)
     assert ts.timesketch_micros("2026-11-26T19:30:00.123456Z") == str(int(_micros(base)) + 123456)
     assert ts.timesketch_micros("2026-11-26 19:30:00") == ""
-    assert ts.timesketch_micros("2026-11-26T19:30:00+01:00") == ""
+    assert ts.timesketch_micros("2026-11-26T19:30:00+01:00") == _micros(datetime(2026, 11, 26, 18, 30, tzinfo=timezone.utc))
+    assert ts.timesketch_micros("2026-11-26T19:30:00 +01:00") == ""
     assert ts.timesketch_micros(None) == ""
     assert ts.timesketch_micros(42) == ""
 
@@ -56,6 +58,23 @@ def test_micros_nonexistent_dates_are_empty_and_odd_years_keep_their_value():
     year1_micros = int(_micros(datetime(1, 3, 1, tzinfo=timezone.utc)))
     assert ts.timesketch_micros("0000-03-01T00:00:00Z") == str(year1_micros - 365 * 86400 * 1000000)
     assert ts.timesketch_micros("9999-12-31T23:59:59Z") == _micros(datetime(9999, 12, 31, 23, 59, 59, tzinfo=timezone.utc))
+
+
+def test_micros_and_utc_day_offsets_match_the_shared_cases():
+    path = Path(__file__).resolve().parents[2] / "zn-gate" / "test" / "fixtures" / "evidence_timestamp_cases.json"
+    for case in json.loads(path.read_text(encoding="utf-8")):
+        got_ts, utc = case["ts"], case["utc"]
+        if utc is None:
+            assert ts.timesketch_micros(got_ts) == "", got_ts
+            assert ts.utc_day(got_ts) == "", got_ts
+        else:
+            assert ts.timesketch_micros(got_ts) != "", got_ts
+            assert ts.timesketch_micros(got_ts) == ts.timesketch_micros(utc), got_ts
+            assert ts.utc_day(got_ts) == utc[:10], got_ts
+    assert ts.utc_day(None) == ""
+    assert ts.utc_day("1969-12-31T23:59:59.999999Z") == "1969-12-31"
+    assert ts.utc_day("0050-01-01T00:00:00Z") == "0050-01-01"
+    assert ts.utc_day("9999-12-31T23:59:59.999999Z") == "9999-12-31"
 
 
 # ------------------------------------------------------------------ JavaScript rendering

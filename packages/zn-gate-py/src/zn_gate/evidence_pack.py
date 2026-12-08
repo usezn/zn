@@ -27,7 +27,7 @@ from .evidence_timesketch import (
     inspect_ledger,
     ledger_snapshot,
     ocsf_event,
-    timesketch_micros,
+    utc_day,
 )
 
 PACK_FILES = ("records.jsonl", "chain.json", "summary.json", "controls.md", "README.txt")
@@ -519,14 +519,13 @@ def write_evidence_pack(file_path: str, out_dir: str, *, since: Optional[str] = 
             rec, parse_error = None, ValueError("invalid UTF-8")
         is_obj = parse_error is None and isinstance(rec, dict)
         obj: Dict[str, Any] = rec if is_obj and isinstance(rec, dict) else {}
-        ts = None
-        if is_obj and isinstance(obj.get("timestamp"), str) and timesketch_micros(obj["timestamp"]) != "":
-            ts = obj["timestamp"]
+        # The day is the UTC day, also for a time written with an offset.
+        day = utc_day(obj.get("timestamp")) if is_obj else ""
+        ts = obj["timestamp"] if day != "" else None
         if ts is None:
             undated += 1
             keep = not has_range
         else:
-            day = ts[:10]
             keep = (since_day is None or day >= since_day) and (until_day is None or day <= until_day)
         if not keep:
             continue

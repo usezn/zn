@@ -399,3 +399,28 @@ test('refused: --out that is a link, even to an empty folder; nothing is written
   assert.match(res.stderr, /is a link; give the real folder\./);
   assert.deepEqual(fs.readdirSync(real), []);
 });
+
+test('range: records written with +00:00 (the Python package) or another offset are dated, by their UTC day', (t) => {
+  const s = setup(t, [
+    rec('2026-11-01T10:00:00.000Z'),
+    rec('2026-11-02T10:00:00.123456+00:00', { agent_environment: 'python-agent' }),
+    rec('2026-11-03T00:30:00+02:00', { agent_environment: 'python-agent' }), // UTC day 2026-11-02
+    rec('2026-11-03T23:30:00-05:00'), // UTC day 2026-11-04
+    rec('2026-11-03T10:00:00+0200'), // not RFC 3339: undated
+    rec('2026-11-03T12:00:00.000Z'),
+  ]);
+  const res = run(s.home, ['pack', '--out', s.out, '--since', '2026-11-02', '--until', '2026-11-03']);
+  assert.equal(res.status, 0, res.stderr);
+  const summary = JSON.parse(readPack(s.out)['summary.json']);
+  assert.equal(summary.records, 3);
+  assert.equal(summary.undated, 1);
+  assert.equal(summary.undated_included, false);
+  assert.equal(summary.first_timestamp, '2026-11-02T10:00:00.123456+00:00');
+  assert.equal(summary.last_timestamp, '2026-11-03T12:00:00.000Z');
+  const all = run(s.home, ['pack', '--out', path.join(s.dir, 'all')]);
+  assert.equal(all.status, 0, all.stderr);
+  assert.equal(JSON.parse(readPack(path.join(s.dir, 'all'))['summary.json']).undated, 1);
+  const last = run(s.home, ['pack', '--out', path.join(s.dir, 'last'), '--since', '2026-11-04', '--until', '2026-11-04']);
+  assert.equal(last.status, 0, last.stderr);
+  assert.equal(JSON.parse(readPack(path.join(s.dir, 'last'))['summary.json']).records, 1);
+});

@@ -446,3 +446,54 @@ def test_pack_stopped_while_writing_says_incomplete(ledger, run, monkeypatch):
     code, cap = run(ledger.out)
     assert code == 1
     assert f"{ledger.out} is incomplete: do not use it." in cap.err and "was not written" not in cap.err
+
+
+def test_range_reads_offset_times_by_their_utc_day(tmp_path, monkeypatch, capsys):
+    log = tmp_path / "evidence.jsonl"
+    _build_ledger(log, [
+        _rec("2026-11-01T10:00:00.000Z"),
+        _rec("2026-11-02T10:00:00.123456+00:00", agent_environment="python-agent"),
+        _rec("2026-11-03T00:30:00+02:00", agent_environment="python-agent"),  # UTC day 2026-11-02
+        _rec("2026-11-03T23:30:00-05:00"),  # UTC day 2026-11-04
+        _rec("2026-11-03T10:00:00+0200"),  # not RFC 3339: undated
+        _rec("2026-11-03T12:00:00.000Z"),
+    ])
+    monkeypatch.setattr(cli, "EVIDENCE_FILE", str(log))
+
+    def pack(name, **kw):
+        args = SimpleNamespace(verify=False, export=False, pack_action="pack", out=str(tmp_path / name),
+                               since=kw.get("since"), until=kw.get("until"), format="jsonl", include_preview=False)
+        assert cli.cmd_evidence(args) == 0
+        capsys.readouterr()
+        return json.loads(_read_pack(tmp_path / name)["summary.json"])
+
+    summary = pack("p1", since="2026-11-02", until="2026-11-03")
+    assert summary["records"] == 3
+    assert summary["undated"] == 1
+    assert summary["undated_included"] is False
+    assert summary["first_timestamp"] == "2026-11-02T10:00:00.123456+00:00"
+    assert summary["last_timestamp"] == "2026-11-03T12:00:00.000Z"
+    assert pack("p2")["undated"] == 1
+    assert pack("p3", since="2026-11-04", until="2026-11-04")["records"] == 1
+
+
+def test_python_writer_uses_z_and_old_plus_zero_records_still_verify(tmp_path, monkeypatch, capsys):
+    log = tmp_path / "evidence.jsonl"
+    # An existing log written by the older Python writer (+00:00), then a record from the current writer.
+    _build_ledger(log, [_rec("2026-11-02T10:00:00.123456+00:00")])
+    old_bytes = log.read_bytes()
+    monkeypatch.setattr(py_ev, "EVIDENCE_FILE", str(log), raising=False)
+    prev = json.loads(old_bytes.splitlines()[-1])["record_hash"]
+    new = py_ev._build_record({"tool_name": "shell", "payload": "x", "verdict": "allow"}, prev)
+    assert new["timestamp"].endswith("Z") and "+00:00" not in new["timestamp"]
+    with open(log, "ab") as f:
+        f.write((py_ev._canonical(new) + "\n").encode("utf-8"))
+    assert log.read_bytes().startswith(old_bytes)
+    res = py_ev.verify_evidence_ledger(str(log))
+    assert res["valid"] is True and res["total"] == 2
+    monkeypatch.setattr(cli, "EVIDENCE_FILE", str(log))
+    args = SimpleNamespace(verify=False, export=False, pack_action="pack", out=str(tmp_path / "p"),
+                           since=new["timestamp"][:10], until=new["timestamp"][:10], format="jsonl", include_preview=False)
+    assert cli.cmd_evidence(args) == 0
+    capsys.readouterr()
+    assert json.loads(_read_pack(tmp_path / "p")["summary.json"])["undated"] == 0

@@ -542,7 +542,9 @@ def log_evidence(event: Dict[str, Any], file_path: str = EVIDENCE_FILE,
 
 
 def _build_record(event: Dict[str, Any], prev_hash: str) -> Dict[str, Any]:
-    timestamp = datetime.now(timezone.utc).isoformat()
+    # A Z, as the Node package writes. Older logs hold +00:00 and both are read; each record's hash is
+    # computed from the text as stored, so no existing record changes.
+    timestamp = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
     record_id = f"ev_{int(time.time() * 1000):x}_{secrets.token_hex(4)}"
 
     # Note: a payload with a lone surrogate hashes as "?" here and as U+FFFD in the Node package,

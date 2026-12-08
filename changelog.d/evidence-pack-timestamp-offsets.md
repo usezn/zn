@@ -1,0 +1,2 @@
+### Fixed
+- `evidence pack --since/--until` and the evidence exports now read times written with an offset such as `+00:00`, which the Python package wrote. Before, those records were counted as undated and left out of a date range, so a pack for a period could miss records. An offset is converted to UTC before the day is chosen. The Python package now writes `Z` for new records, as the Node package does; records already in a log are not changed and still verify.

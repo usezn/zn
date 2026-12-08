@@ -81,7 +81,9 @@ const TIMESKETCH_CSV_HEADERS = [
 const timesketchCsvHeaders = (includePreview) => (includePreview
   ? [...TIMESKETCH_CSV_HEADERS.slice(0, -2), 'zn_payload_preview', ...TIMESKETCH_CSV_HEADERS.slice(-2)]
   : TIMESKETCH_CSV_HEADERS);
-const UTC_ISO_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,6}))?Z$/;
+// RFC 3339: a Z or a numeric offset (+00:00, +02:00, -05:00). The Node writer uses Z, the Python writer
+// wrote +00:00 until it was changed to Z, so both forms are in real logs.
+const UTC_ISO_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,6}))?(?:Z|([+-])(\d{2}):(\d{2}))$/;
 
 const isLeapYear = (y) => (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
 const MONTH_DAYS = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
@@ -96,9 +98,15 @@ function daysFromCivil(y, mo, d) {
   return era * 146097 + doe - 719468;
 }
 
+const MICROS_PER_DAY = 86400n * 1000000n;
+const MIN_MICROS = BigInt(daysFromCivil(0, 1, 1)) * MICROS_PER_DAY;
+const MAX_MICROS = BigInt(daysFromCivil(9999, 12, 31) + 1) * MICROS_PER_DAY - 1n;
+
 /**
- * A UTC ISO 8601 time (the form the hook writes) as integer microseconds since the epoch, else ''.
+ * An RFC 3339 time (Z or a numeric offset) as integer microseconds since the epoch in UTC, else ''.
  * The date must exist (no 30 February, no hour 24, no leap second); years 0000-0099 stay as written.
+ * An offset is applied, so 2026-12-08T01:30:00+02:00 is 2026-12-07T23:30:00Z. A result outside the years
+ * 0000 to 9999 is not a time.
  */
 function timesketchMicros(ts) {
   const m = typeof ts === 'string' ? UTC_ISO_RE.exec(ts) : null;
@@ -107,9 +115,34 @@ function timesketchMicros(ts) {
   if (mo < 1 || mo > 12 || h > 23 || mi > 59 || s > 59) return '';
   const monthDays = mo === 2 && isLeapYear(y) ? 29 : MONTH_DAYS[mo - 1];
   if (d < 1 || d > monthDays) return '';
-  const secs = BigInt(daysFromCivil(y, mo, d)) * 86400n + BigInt(h * 3600 + mi * 60 + s);
+  let offsetSecs = 0n;
+  if (m[8] !== undefined) {
+    const oh = Number(m[9]);
+    const om = Number(m[10]);
+    if (oh > 23 || om > 59) return '';
+    offsetSecs = BigInt((oh * 3600 + om * 60) * (m[8] === '-' ? -1 : 1));
+  }
+  const secs = BigInt(daysFromCivil(y, mo, d)) * 86400n + BigInt(h * 3600 + mi * 60 + s) - offsetSecs;
   const frac = m[7] ? BigInt(m[7].padEnd(6, '0')) : 0n;
-  return (secs * 1000000n + frac).toString();
+  const micros = secs * 1000000n + frac;
+  if (micros < MIN_MICROS || micros > MAX_MICROS) return '';
+  return micros.toString();
+}
+
+/** The UTC calendar day (YYYY-MM-DD) of a time that timesketchMicros accepts, else ''. */
+function utcDay(ts) {
+  const micros = timesketchMicros(ts);
+  if (micros === '') return '';
+  const z = Number((BigInt(micros) - (((BigInt(micros) % MICROS_PER_DAY) + MICROS_PER_DAY) % MICROS_PER_DAY)) / MICROS_PER_DAY) + 719468;
+  const era = Math.floor(z / 146097);
+  const doe = z - era * 146097;
+  const yoe = Math.floor((doe - Math.floor(doe / 1460) + Math.floor(doe / 36524) - Math.floor(doe / 146096)) / 365);
+  const doy = doe - (365 * yoe + Math.floor(yoe / 4) - Math.floor(yoe / 100));
+  const mp = Math.floor((5 * doy + 2) / 153);
+  const day = doy - Math.floor((153 * mp + 2) / 5) + 1;
+  const month = mp < 10 ? mp + 3 : mp - 9;
+  const year = yoe + era * 400 + (month <= 2 ? 1 : 0);
+  return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
 }
 
 const plainText = (v) => (v === undefined || v === null ? '' : typeof v === 'object' ? JSON.stringify(v) : String(v));
@@ -496,6 +529,6 @@ function manifestText({ format, source, res, exportSha256, generator }) {
 }
 
 module.exports = {
-  createExporter, EXPORT_FORMATS, EVENT_FORMATS, timesketchMicros, TIMESKETCH_CSV_HEADERS, sha256File, manifestText,
+  createExporter, EXPORT_FORMATS, EVENT_FORMATS, timesketchMicros, utcDay, TIMESKETCH_CSV_HEADERS, sha256File, manifestText,
   ocsfEvent,
 };

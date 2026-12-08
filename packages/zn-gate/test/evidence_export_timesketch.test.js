@@ -9,7 +9,7 @@ const path = require('path');
 const { PassThrough } = require('stream');
 const { spawnSync } = require('child_process');
 const { logEvidence, writeEvidenceExport } = require('../lib/evidence');
-const { timesketchMicros, TIMESKETCH_CSV_HEADERS } = require('../lib/evidence_export');
+const { timesketchMicros, utcDay, TIMESKETCH_CSV_HEADERS } = require('../lib/evidence_export');
 
 const CLI = path.resolve(__dirname, '..', 'bin', 'cli.js');
 
@@ -129,7 +129,8 @@ test('timesketchMicros: strict UTC ISO 8601 to integer microseconds, anything el
   assert.equal(timesketchMicros('2026-11-26T19:30:00.123Z'), String(Date.UTC(2026, 10, 26, 19, 30, 0) * 1000 + 123000));
   assert.equal(timesketchMicros('2026-11-26T19:30:00.123456Z'), String(Date.UTC(2026, 10, 26, 19, 30, 0) * 1000 + 123456));
   assert.equal(timesketchMicros('2026-11-26 19:30:00'), '');
-  assert.equal(timesketchMicros('2026-11-26T19:30:00+01:00'), '');
+  assert.equal(timesketchMicros('2026-11-26T19:30:00+01:00'), String(Date.UTC(2026, 10, 26, 18, 30, 0) * 1000));
+  assert.equal(timesketchMicros('2026-11-26T19:30:00 +01:00'), '');
   assert.equal(timesketchMicros(null), '');
   assert.equal(timesketchMicros(42), '');
 });
@@ -178,4 +179,22 @@ test('CLI: evidence --export accepts timesketch and timesketch-csv', () => {
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
   }
+});
+
+test('timesketchMicros and utcDay: Z and numeric offsets give the same UTC time (shared cases)', () => {
+  const cases = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'evidence_timestamp_cases.json'), 'utf8'));
+  for (const { ts, utc } of cases) {
+    if (utc === null) {
+      assert.equal(timesketchMicros(ts), '', ts);
+      assert.equal(utcDay(ts), '', ts);
+    } else {
+      assert.notEqual(timesketchMicros(ts), '', ts);
+      assert.equal(timesketchMicros(ts), timesketchMicros(utc), ts);
+      assert.equal(utcDay(ts), utc.slice(0, 10), ts);
+    }
+  }
+  assert.equal(utcDay(null), '');
+  assert.equal(utcDay('1969-12-31T23:59:59.999999Z'), '1969-12-31');
+  assert.equal(utcDay('0050-01-01T00:00:00Z'), '0050-01-01');
+  assert.equal(utcDay('9999-12-31T23:59:59.999999Z'), '9999-12-31');
 });
