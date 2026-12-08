@@ -125,7 +125,7 @@ test('the escape decoding takes time in proportion to a long run of escapes and 
   const start = process.hrtime.bigint();
   run(input);
   const ms = Number(process.hrtime.bigint() - start) / 1e6;
-  assert.ok(ms < budget(5000), 'took ' + ms + ' ms');
+  assert.ok(ms < budget(1000), 'took ' + ms + ' ms');
 });
 
 test('a name built from quoted pieces, a path join or a Bun cache folder is recognised', () => {
