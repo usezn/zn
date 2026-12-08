@@ -38,6 +38,7 @@ All of these must be true:
 - It uses only the options in the table below. Options that take a value accept a plain number only.
 - Every file it names is a path inside your project folder, with no `..`, no leading `/` or `~`, and no hidden or secret-looking name (anything starting with a dot, or containing words such as `secret`, `token`, `password`, `credential`, `private`, `.env`, `.ssh`, `.pem`, `.key`, and also Terraform state and variable files, service-account key files, wallet files, `kubeconfig`, `htpasswd`, Java keystores such as `.jks` and password-manager databases such as `.kdbx`). The real file, after following symbolic links, must also stay inside the project and pass the same name check.
 - The words after `echo` get the same name check, so `echo .env` asks.
+- `cat`, `head`, `tail`, `diff`, `grep`, `egrep` and `fgrep` read only files whose name is known to be ordinary (an allowlist; the secret-looking check above still applies and wins). Allowed: source files (`.js`, `.ts`, `.py`, `.rs`, `.go`, `.java`, `.c`, `.cpp`, `.rb`, `.php`, `.sh`, `.sql`, `.tf` and similar), web files (`.html`, `.css`, `.vue`, `.svg`), text and docs (`.md`, `.txt`, `.rst`, `.diff`, `.patch`), settings files (`.json`, `.yaml`, `.yml`, `.toml`, `.xml`), lockfiles and checksums (`.lock`, `.sum`, `.mod`), and a short list of well-known names with no extension (`README`, `LICENSE`, `CHANGELOG`, `Makefile`, `Dockerfile`, `CODEOWNERS` and a few more). Anything else asks: an unknown or data-like extension (`.log`, `.csv`, `.db`, `.conf`, `.ini`, `.properties`, `.bak`, images, archives), a name with no extension that is not on the list, and a double extension such as `config.json.bak` (only the last part counts). The real file behind a symbolic link must pass the same test. `ls`, `stat` and `wc` show names, sizes and counts, not content, so only the secret-looking check applies to them.
 - Each file given to `cat`, `head`, `tail`, `wc`, `stat`, `diff`, `grep`, `egrep` and `fgrep` is a regular file (not a folder, device or pipe). `ls` may list a folder.
 - zn-gate's own rules pass the call the same way they pass it before it runs (no block, no question, nothing hidden or rewritten).
 - You turned the setting on (see above) and the call has no extra fields such as a sandbox override or background run.
@@ -62,6 +63,7 @@ Example that is allowed: `/usr/bin/grep -n TODO src/app.js`
 |---|---|
 | `ls -la` | A bare program name is never allowed |
 | `/usr/bin/cat .env` | A hidden or secret-looking name |
+| `/usr/bin/cat data.bin`, `/usr/bin/cat app.log`, `/usr/bin/head notes` | A file name that is not on the list of ordinary source, text and project files |
 | `/usr/bin/grep -r TODO .` | A recursive search walks into hidden files and symbolic links |
 | `/usr/bin/grep -f /etc/passwd x a.js` | An option that reads a file, or a path hidden inside an option |
 | `/usr/bin/tail -f app.log` | It follows a file for as long as it grows |

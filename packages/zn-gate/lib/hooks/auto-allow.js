@@ -9,7 +9,8 @@
  *   2. the zn rules passed the call as they do for PreToolUse (no block, no question, no rewrite, no notice), and
  *   3. the call is a single `Bash` command from the short read-only list below, with plain arguments.
  * Anything else (another tool, an unknown program, a pipe, a redirect, a substitution, a quote that could expand, an
- * absolute or parent path, a hidden or secret-looking name, an option that is not on the program's list, a recursive
+ * absolute or parent path, a hidden or secret-looking name, a file that cat, head, tail, diff or grep would read whose name is not a known
+ * ordinary source, text or project file, an option that is not on the program's list, a recursive
  * search, a call that would read standard input or follow a growing file, a path that leads out of the project through
  * a symlink, a file operand that is not a regular file, a bare program name, an extra field in the call, an error) gets
  * no answer, so Claude Code asks as it always does.
@@ -63,6 +64,44 @@ const WORD_RE = /(?:[A-Za-z0-9_.\/:@=,%+-]+|'[^'\\\n\r]*'|"[^"\\\n\r$`!]*")+/y;
 const HIDDEN_RE = /(^|[\/=])\.[^\/.]/;
 const SENSITIVE_RE = /secret|credential|passw|token|private|\.pem|\.key|\.p12|\.pfx|id_(?:rsa|dsa|ecdsa|ed25519)|\.ssh|\.aws|\.gnupg|\.npmrc|\.netrc|\.env|tfstate|tfvars|service[-_ ]?account|wallet|kubeconfig|\.kube|htpasswd|\.jks|keystore|\.kdbx|\.kdb|\.opvault|\.1pif|\.agilekeychain|\.keychain/i;
 const NUMBER_RE = /^[+-]?[0-9]{1,9}$/;
+
+// Allowlist for the programs that read file CONTENT (cat, head, tail, diff, grep, egrep, fgrep). SENSITIVE_RE only knows the names
+// somebody thought of, so a content reader is also limited to names known to be ordinary source, text or project metadata:
+// anything else (an unknown extension, a name with no extension that is not on the short list, a backup or dump, a
+// `.conf`/`.ini`/`.properties`/`.log`/`.csv`/`.db` file, a double extension such as `x.json.bak`) gets no auto-allow and Claude
+// Code asks. Only the last extension counts, so `app.js.enc` is judged as `.enc`. Names that start with a dot never get here:
+// HIDDEN_RE already refuses them, and so it does for any folder on the path that starts with a dot. SENSITIVE_RE stays as a
+// second guard and wins over the allowlist (`secrets.json` still asks). ls, stat, wc, pwd and echo show names or sizes, not
+// content, so only the deny guard applies to them.
+const CONTENT_PROGRAMS = new Set(['cat', 'head', 'tail', 'diff', 'grep', 'egrep', 'fgrep']);
+const ALLOWED_EXTENSIONS = new Set([
+  // source
+  'js', 'mjs', 'cjs', 'jsx', 'ts', 'mts', 'cts', 'tsx', 'py', 'pyi', 'rs', 'go', 'java', 'kt', 'kts', 'scala', 'groovy', 'c', 'h', 'cc', 'cpp', 'cxx', 'hpp', 'hh', 'cs',
+  'fs', 'vb', 'rb', 'php', 'swift', 'dart', 'lua', 'pl', 'pm', 'r', 'jl', 'ex', 'exs', 'erl', 'hs', 'clj', 'zig', 'nim', 'sql', 'sh', 'bash', 'zsh', 'ps1', 'bat', 'cmd',
+  'tf', 'hcl', 'proto', 'graphql', 'gql', 'prisma', 'wasm', 'wat',
+  // web
+  'html', 'htm', 'css', 'scss', 'sass', 'less', 'vue', 'svelte', 'astro', 'svg',
+  // docs and text
+  'md', 'mdx', 'markdown', 'rst', 'txt', 'adoc', 'tex', 'diff', 'patch',
+  // data and config files that hold settings rather than values (a secret-looking name still asks)
+  'json', 'jsonc', 'json5', 'yaml', 'yml', 'toml', 'xml', 'gradle', 'cmake', 'mk',
+  // lockfiles and checksums
+  'lock', 'sum', 'mod',
+]);
+const ALLOWED_BARE_NAMES = new Set([
+  'readme', 'license', 'licence', 'notice', 'copying', 'authors', 'contributors', 'maintainers', 'changelog', 'changes', 'history', 'todo', 'codeowners',
+  'makefile', 'gnumakefile', 'dockerfile', 'containerfile', 'procfile', 'gemfile', 'rakefile', 'justfile', 'brewfile',
+]);
+
+/** True when the last part of a path is a name known to be ordinary source, text or project metadata. */
+function plainFileName(v) {
+  const base = String(v).split('/').pop().toLowerCase();
+  if (!base || base.startsWith('.')) return false;
+  const dot = base.lastIndexOf('.');
+  if (dot === -1) return ALLOWED_BARE_NAMES.has(base);
+  const ext = base.slice(dot + 1);
+  return dot > 0 && ALLOWED_EXTENSIONS.has(ext);
+}
 const MAX_COMMAND = 2000;
 const MAX_WORDS = 40;
 const MAX_SESSIONS = 200;
@@ -184,6 +223,8 @@ function isReadOnlyCommand(command, cwd) {
   if (spec.noPaths || program === 'pwd') return true;
   // grep's first operand is the pattern, not a file.
   const files = /grep$/.test(program) ? operands.slice(1) : operands;
+  const content = CONTENT_PROGRAMS.has(program);
+  if (content && !files.every(plainFileName)) return false;
   if (cwd) {
     const root = realOrNull(cwd);
     if (!root) return false;
@@ -195,6 +236,8 @@ function isReadOnlyCommand(command, cwd) {
       if (program !== 'ls') { try { if (!fs.statSync(real).isFile()) return false; } catch (_) { return false; } }
       const rel = path.relative(root, real);
       if (rel && badName(rel.split(path.sep).join('/'))) return false;
+      // The real file behind a symbolic link must be an ordinary name too.
+      if (content && rel && !plainFileName(rel.split(path.sep).join('/'))) return false;
     }
   }
   return true;
@@ -265,4 +308,4 @@ function countAllowed(sessionId, znDir, now = Date.now()) {
   }
 }
 
-module.exports = { PROGRAMS, isReadOnlyCommand, isSafeCall, znFolder, enabledIn, countAllowed, wordsOf };
+module.exports = { PROGRAMS, plainFileName, isReadOnlyCommand, isSafeCall, znFolder, enabledIn, countAllowed, wordsOf };
