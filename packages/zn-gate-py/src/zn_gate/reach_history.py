@@ -24,6 +24,7 @@ import stat
 import sys
 import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
+from ._paths import outside_rel
 
 VERSION = 1
 DEFAULT_MAX_SECONDS = 120
@@ -161,7 +162,7 @@ def _inside(home: str, absolute: str) -> Optional[List[str]]:
         rel = os.path.relpath(absolute, home)
     except ValueError:
         return None
-    if rel and rel != "." and not rel.startswith("..") and not os.path.isabs(rel):
+    if rel and rel != "." and not outside_rel(rel):
         return rel.split(os.sep)
     return None
 
@@ -663,6 +664,8 @@ def run(args: List[str]) -> int:
                 return usage("--max-seconds must be a whole number from 1 to 3600")
             max_seconds = int(v)
         elif a in ("--json", "--sarif"):
+            if fmt == a[2:]:
+                return usage(a + " was given more than once")
             if fmt != "text":
                 return usage("choose one of --json and --sarif")
             fmt = a[2:]

@@ -145,7 +145,7 @@ test('CLI: a read error stops the export with exit 1 and no success line', (t) =
     assert.equal(r.status, 1, r.stdout + r.stderr);
     assert.doesNotMatch(r.stdout, /Exported|VALID/);
     assert.match(r.stderr, /the export stopped\. Cannot read the evidence log: EIO\./);
-    assert.ok(r.stderr.includes(`${out} is incomplete`), r.stderr);
+    assert.ok(r.stderr.includes(`${out} was not written`), r.stderr);
   }
   const s = runCli(home, ['--export'], { ZN_TEST_EXPORT_FAIL_AT: '0' });
   assert.equal(s.status, 1);
@@ -162,7 +162,7 @@ test('the chain check of the export matches verify, including a cut-off last rec
     cutWithNewline: Buffer.concat([good.subarray(0, good.length - 30), Buffer.from('\n')]),
     garbageMid: Buffer.from(text.replace(/\n/, '\ngarbage\n')),
     badUtf8Mid: Buffer.concat([good.subarray(0, 50), Buffer.from([0xff]), good.subarray(50)]),
-    editedRecord: Buffer.from(text.replace('tool3', 'toolX')),
+    editedRecord: Buffer.from(text.slice(0, text.indexOf('tool3')) + 'toolX' + text.slice(text.indexOf('tool3') + 'tool3'.length)),
     notObject: Buffer.from(text + '[1]\n'),
     blankAndCrlf: Buffer.from('\n  \r\n' + text.replace(/\n/g, '\r\n') + '\n\t\n'),
     empty: Buffer.alloc(0),

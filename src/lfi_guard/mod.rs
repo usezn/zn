@@ -17,18 +17,70 @@ const LFI_PATTERNS: &[&str] = &[
     "/etc/group",
     "/etc/hosts",
     "/proc/self",
+    "/proc/thread-self",
     "/var/log/",
     "C:\\Windows\\",
     "C:/Windows/",
     ".ssh/id_rsa",
     ".ssh/id_dsa",
     ".ssh/authorized_keys",
+    ".ssh/config",
+    ".aws/credentials",
+    "/etc/gshadow",
+    "/etc/sudoers",
     "config.php",
     "wp-config.php",
-    ".env",
     ".git/",
     "htaccess",
 ];
+
+/// Patterns that only count at a word boundary: (needle, the character before must not be a word
+/// character, the character after must not be a word character, skip when `.pub` follows).
+/// ".git" is not ".github" or "repo.git"; ".env" is not ".environment"; "/var/log" is not "/var/login";
+/// a bare private-key name is not its ".pub" file.
+const BOUNDED: &[(&str, bool, bool, bool)] = &[
+    (".git", true, true, false),
+    (".env", false, true, false),
+    ("/var/log", false, true, false),
+    ("id_rsa", true, true, true),
+    ("id_dsa", true, true, true),
+    ("id_ed25519", true, true, true),
+    ("id_ecdsa", true, true, true),
+];
+
+fn is_word(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+/// A BOUNDED pattern, or "/proc/<pid>" (a process directory), in the input.
+fn find_bounded(input: &str) -> Option<String> {
+    let lower = input.to_ascii_lowercase();
+    let b = lower.as_bytes();
+    for &(needle, prev_free, next_free, skip_pub) in BOUNDED {
+        for (idx, _) in lower.match_indices(needle) {
+            let end = idx + needle.len();
+            let prev_ok = !prev_free || idx == 0 || !is_word(b[idx - 1]);
+            let next_ok = !next_free || end >= b.len() || !is_word(b[end]);
+            let pub_ok = !skip_pub || !lower[end..].starts_with(".pub");
+            if prev_ok && next_ok && pub_ok {
+                return Some(needle.to_string());
+            }
+        }
+    }
+    for (idx, _) in lower.match_indices("/..") {
+        // A parent-directory segment at the end of the path ("/etc/x/..") has no "../" after it.
+        let end = idx + 3;
+        if end >= b.len() || !(is_word(b[end]) || b[end] == b'.' || b[end] == b'-') {
+            return Some("/..".to_string());
+        }
+    }
+    for (idx, _) in lower.match_indices("/proc/") {
+        if b.get(idx + 6).is_some_and(|c| c.is_ascii_digit()) {
+            return Some("/proc/<pid>".to_string());
+        }
+    }
+    None
+}
 
 /// Initialize the Aho-Corasick automaton
 fn get_automaton() -> &'static AhoCorasick {
@@ -59,6 +111,12 @@ pub fn detect_lfi(input: &str) -> LfiDetectionResult {
             matched_pattern: Some(LFI_PATTERNS[mat.pattern().as_usize()].to_string()),
         };
     }
+    if let Some(p) = find_bounded(input) {
+        return LfiDetectionResult {
+            is_attack: true,
+            matched_pattern: Some(p),
+        };
+    }
 
     LfiDetectionResult {
         is_attack: false,
@@ -69,7 +127,7 @@ pub fn detect_lfi(input: &str) -> LfiDetectionResult {
 /// Quick check if input contains LFI patterns
 #[inline]
 pub fn contains_lfi(input: &str) -> bool {
-    get_automaton().is_match(input)
+    get_automaton().is_match(input) || find_bounded(input).is_some()
 }
 
 #[cfg(test)]
@@ -128,5 +186,36 @@ mod tests {
         let safe_result = detect_lfi("Hello world");
         assert!(!safe_result.is_attack);
         assert!(safe_result.matched_pattern.is_none());
+    }
+
+    #[test]
+    fn test_boundary_patterns() {
+        assert!(contains_lfi("/srv/app/.git"));
+        assert!(contains_lfi("/srv/app/.env"));
+        assert!(contains_lfi("/srv/app/.env.local"));
+        assert!(contains_lfi("/var/log"));
+        assert!(contains_lfi("/proc/1234/environ"));
+        assert!(contains_lfi("/tmp/zn-test/.."));
+        assert!(!contains_lfi(".github/x"));
+        assert!(!contains_lfi("setup.environment.md"));
+        assert!(!contains_lfi("/var/login"));
+        assert!(!contains_lfi("/proc/cpuinfo"));
+        assert!(!contains_lfi("a..b"));
+    }
+
+    #[test]
+    fn test_key_names_and_credentials() {
+        for p in [
+            "id_ed25519",
+            "id_ecdsa",
+            ".ssh/config",
+            ".aws/credentials",
+            "/etc/gshadow",
+            "/etc/sudoers",
+            "/proc/thread-self/maps",
+        ] {
+            assert!(contains_lfi(p), "{p}");
+        }
+        assert!(!contains_lfi("id_rsa.pub"));
     }
 }

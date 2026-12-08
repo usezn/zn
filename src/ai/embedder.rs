@@ -108,9 +108,11 @@ impl Embedder {
             }
         }
 
-        let tokens = self.tokenizer.encode(text, true).map_err(E::msg)?;
-        let token_ids = Tensor::new(tokens.get_ids(), &self.device)?.unsqueeze(0)?;
-        let token_type_ids = Tensor::new(tokens.get_type_ids(), &self.device)?.unsqueeze(0)?;
+        // The tokenizer truncates to its window after it has read the whole text, so only the start
+        // of a long text that holds the window is tokenized (see `encode_head`).
+        let tokens = head_tokens(&self.tokenizer, text)?;
+        let token_ids = Tensor::new(tokens.ids.as_slice(), &self.device)?.unsqueeze(0)?;
+        let token_type_ids = Tensor::new(tokens.type_ids.as_slice(), &self.device)?.unsqueeze(0)?;
         let embeddings = self
             .model
             .forward(&token_ids, &token_type_ids, None)
@@ -293,6 +295,14 @@ pub fn expand_tilde(p: &str) -> PathBuf {
     PathBuf::from(p)
 }
 
+/// The window of the model is the tokenizer's truncation length, or 512 (the MiniLM length) when the
+/// tokenizer has none. The tokens are cut to it here, so a tokenizer without truncation cannot hand
+/// the model more than it reads.
+fn head_tokens(tokenizer: &Tokenizer, text: &str) -> Result<super::backend::HeadTokens> {
+    let window = tokenizer.get_truncation().map_or(512, |t| t.max_length);
+    super::backend::encode_head(tokenizer, text, window)
+}
+
 fn normalize_l2(v: &Tensor) -> candle_core::Result<Tensor> {
     let lens = v.sqr()?.sum_keepdim(1)?.sqrt()?;
     v.broadcast_div(&lens)
@@ -301,16 +311,49 @@ fn normalize_l2(v: &Tensor) -> candle_core::Result<Tensor> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::embedder_or_fail;
     use std::sync::OnceLock;
+
+    fn tokenizer_with_truncation(max_length: Option<usize>) -> Tokenizer {
+        let truncation = match max_length {
+            Some(n) => format!(
+                r#"{{"direction":"Right","max_length":{n},"strategy":"LongestFirst","stride":0}}"#
+            ),
+            None => "null".to_string(),
+        };
+        let json = format!(
+            r#"{{"version":"1.0","truncation":{truncation},"padding":null,"added_tokens":[],"normalizer":null,"pre_tokenizer":{{"type":"Whitespace"}},"post_processor":null,"decoder":null,"model":{{"type":"WordLevel","vocab":{{"[UNK]":0,"hello":1}},"unk_token":"[UNK]"}}}}"#
+        );
+        Tokenizer::from_bytes(json.as_bytes()).unwrap()
+    }
+
+    #[test]
+    fn a_tokenizer_without_truncation_is_cut_to_512_tokens() {
+        let text = "hello ".repeat(20_000);
+        let tokens = head_tokens(&tokenizer_with_truncation(None), &text).unwrap();
+        assert_eq!(tokens.ids.len(), 512);
+        assert_eq!(tokens.type_ids.len(), 512);
+        // A tokenizer with a truncation length keeps that length.
+        let tokens = head_tokens(&tokenizer_with_truncation(Some(128)), &text).unwrap();
+        assert_eq!(tokens.ids.len(), 128);
+        // A text shorter than the window is whole.
+        let tokens = head_tokens(&tokenizer_with_truncation(None), "hello hello").unwrap();
+        assert_eq!(tokens.ids.len(), 2);
+    }
 
     static EMBEDDER: OnceLock<Embedder> = OnceLock::new();
 
+    /// ZN_EMBEDDER_TEST_DIR points at a pre-fetched model (CI). Otherwise the tests share one
+    /// fixed folder under the system temp dir, so the model is downloaded once and reused by
+    /// later runs instead of leaving a new copy behind every time. Downloads are atomic
+    /// (temp file, hash check, rename), so concurrent `cargo test` runs can share it. This is
+    /// test-only code; production cache behaviour is unchanged.
     fn embedder() -> &'static Embedder {
         EMBEDDER.get_or_init(|| {
             let dir = std::env::var("ZN_EMBEDDER_TEST_DIR")
                 .map(PathBuf::from)
-                .unwrap_or_else(|_| std::env::temp_dir().join("zn-phaseA-minilm"));
-            Embedder::new(&dir).expect("model must load")
+                .unwrap_or_else(|_| std::env::temp_dir().join("zn-embedder-test-cache"));
+            embedder_or_fail(&dir, None)
         })
     }
 
@@ -354,9 +397,8 @@ mod tests {
 
     #[test]
     fn test_cache_hit() {
-        let dir = std::env::temp_dir().join("zn-phaseF-cache-test");
-        let _ = std::fs::remove_dir_all(&dir);
-        let e = Embedder::with_cache(&dir, 300).expect("model must load");
+        let dir = tempfile::tempdir().unwrap();
+        let e = embedder_or_fail(dir.path(), Some(300));
 
         let text = "test cache hit";
         let _ = e.embed(text).expect("embed");
@@ -368,13 +410,11 @@ mod tests {
 
     #[test]
     fn test_cache_enabled() {
-        let dir = std::env::temp_dir().join("zn-phaseF-cache-enabled");
-        let _ = std::fs::remove_dir_all(&dir);
-
-        let e_no_cache = Embedder::new(&dir).expect("model must load");
+        let dir = tempfile::tempdir().unwrap();
+        let e_no_cache = embedder_or_fail(dir.path(), None);
         assert!(!e_no_cache.cache_enabled());
 
-        let e_with_cache = Embedder::with_cache(&dir, 300).expect("model must load");
+        let e_with_cache = Embedder::with_cache(dir.path(), 300).expect("model must load");
         assert!(e_with_cache.cache_enabled());
     }
 

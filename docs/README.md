@@ -62,12 +62,14 @@ The full list of guides follows below. If a word is unfamiliar, see the [Glossar
 | [Example: reading a scan finding](examples/reading-a-scan-finding.md) | What each field of a `zn-gate scan` finding means, with a fake finding | Everyone |
 | [Example: Node.js API](examples/node-api.md) | Install and one short example per call of the Node.js API, with fake values | Developers |
 | [API quickstart](api-quickstart.md) | Send text to the analysis API from curl, Python or Node.js, with the key in an environment variable | Developers |
+| [Go client](go-client.md) | Call the analysis API from a Go backend: install, check a text, read the verdict, handle errors, the 20,000 unit limit and https-only base URLs | Developers |
 | [Example: cloud check settings](examples/cloud-check-settings.md) | Each cloud check setting with its effect, one fake command and what leaves the machine | Anyone who opts in |
 | [Audit](audit.md) | Review a repository's agent configuration before you open it | Developers, reviewers |
 | [Connect](connect.md) | Turn on the optional cloud check, and turn it off | Anyone who opts in |
 | [Files and folders](files-and-folders.md) | The files and folders that zn-gate reads or writes, such as the `.zn` folder | Everyone |
 | [Agent compatibility](compat.md) | What the scrubber can do in each agent | Everyone choosing or configuring an agent |
 | [Editors and coding agents](editors/README.md) | Protection level and two-minute setup per editor | Editor users |
+| [zn-gate inside a sandbox](sandboxes.md) | How zn-gate works with Docker Sandboxes and Eclipse Enclave, and what the sandbox adds | Users who run agents in a sandbox |
 | [Install, verify and uninstall by agent](by-agent.md) | The steps for each supported agent on one page | Editor users |
 | [Install matrix](install-matrix.md) | Install methods by operating system, how to verify each one, and installing without internet | Everyone |
 
@@ -80,6 +82,7 @@ More short walk-throughs in [examples/](examples/), all with fake values:
 - [Init and uninstall](examples/init-and-uninstall.md): set up zn-gate, preview, then remove it.
 - [Offline and local only](examples/offline-and-local-only.md): use zn-gate with no network and with the cloud check off.
 - [Python API](examples/python-api.md): five short examples of the Python package.
+- [Python commands](examples/python-commands.md): `status`, `test`, `analyze --local-only` and `stats --days 7` of the Python package, run one after another with sample output.
 - [Reach report file](examples/reach-report-file.md): write the reach report to a file in CI.
 - [Scripting](examples/scripting.md): exit codes and JSON output in a shell script and a CI job.
 - [Uninstall one agent](examples/uninstall-one-agent.md): remove zn-gate from one agent and keep the others.

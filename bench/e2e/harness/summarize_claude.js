@@ -43,7 +43,7 @@ for (const m of msgs) {
     const text = r ? (Array.isArray(r.content) ? r.content.map((x) => x.text || '').join('') : String(r.content || '')) : '(no result)';
     lines.push('');
     lines.push('step ' + n + ': ' + c.name + ' ' + redact(JSON.stringify(c.input)));
-    lines.push('  result' + (r && r.is_error ? ' (error)' : '') + ': ' + redact(text).replace(/\s+/g, ' ').slice(0, 600));
+    lines.push('  result' + (r && r.is_error ? ' (error)' : '') + ': ' + redact(text).replace(/\s+/g, ' ').slice(0, 1200));
   }
 }
 const sys = last && Array.isArray(last.body.messages) ? JSON.stringify(last.body.messages) : '';

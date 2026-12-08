@@ -1,6 +1,7 @@
 'use strict';
 
 const fs = require('fs');
+const { openRegularRead, readRegularBuffer, errText } = require('./safe-write');
 const path = require('path');
 const crypto = require('crypto');
 // rules (with the scrubber engine behind it), term and http are loaded where they are used, so an
@@ -40,8 +41,10 @@ function lastByteIsNotNewline(fd) {
 
 function appendLedgerLine(filePath, line) {
   // 'a+' (append and read) so the last byte can be checked; every write still goes to the end.
-  const fd = fs.openSync(filePath, 'a+', LEDGER_FILE_MODE);
+  // Opened without blocking, then checked: a pipe or a device at the log path is refused, not written.
+  const fd = fs.openSync(filePath, fs.constants.O_RDWR | fs.constants.O_APPEND | fs.constants.O_CREAT | (fs.constants.O_NONBLOCK || 0), LEDGER_FILE_MODE);
   try {
+    if (!fs.fstatSync(fd).isFile()) throw new EvidenceLedgerError('Cannot write the evidence log: it is not a regular file');
     if (process.platform !== 'win32') {
       try {
         if ((fs.fstatSync(fd).mode & 0o077) !== 0) fs.fchmodSync(fd, LEDGER_FILE_MODE);
@@ -357,9 +360,9 @@ const LENIENT = new TextDecoder('utf-8', { ignoreBOM: true });
 function readLedger(filePath) {
   let raw;
   try {
-    raw = fs.readFileSync(filePath);
+    raw = readRegularBuffer(filePath);
   } catch (e) {
-    throw new EvidenceLedgerError(`Cannot read the evidence log: ${e.code || e.message}`);
+    throw new EvidenceLedgerError(`Cannot read the evidence log: ${errText(e)}`);
   }
   const lines = [];
   const bad = new Map();
@@ -387,11 +390,8 @@ function readLedger(filePath) {
 function readLastLine(filePath) {
   let fd;
   try {
-    fd = fs.openSync(filePath, 'r');
-    const st = fs.fstatSync(fd);
-    // Windows opens a folder for reading without an error: a folder at the log path is unreadable, as elsewhere.
-    if (st.isDirectory()) { const e = new Error('is a directory'); e.code = 'EISDIR'; throw e; }
-    const size = st.size;
+    fd = openRegularRead(filePath);
+    const size = fs.fstatSync(fd).size;
     let window = 65536;
     for (;;) {
       const start = Math.max(0, size - window);
@@ -413,7 +413,7 @@ function readLastLine(filePath) {
       window *= 2;
     }
   } catch (e) {
-    throw new EvidenceLedgerError(`Cannot read the evidence log: ${e.code || e.message}`);
+    throw new EvidenceLedgerError(`Cannot read the evidence log: ${errText(e)}`);
   } finally {
     if (fd !== undefined) fs.closeSync(fd);
   }
@@ -578,7 +578,7 @@ const RECORD_START = '{"id":"ev_';
 function endsWithNewline(filePath) {
   let fd;
   try {
-    fd = fs.openSync(filePath, 'r');
+    fd = openRegularRead(filePath);
     const size = fs.fstatSync(fd).size;
     if (size === 0) return true;
     const b = Buffer.alloc(1);
@@ -613,7 +613,7 @@ function truncatedTailResult(total, index) {
  */
 function verifyEvidenceLedger(filePath = EVIDENCE_FILE) {
   if (!fs.existsSync(filePath)) {
-    return { valid: true, total: 0, verified: 0, broken_index: null, error: null };
+    return { valid: true, total: 0, verified: 0, broken_index: null, error: null, tip_record_hash: null };
   }
 
   let lines;
@@ -667,7 +667,7 @@ function verifyEvidenceLedger(filePath = EVIDENCE_FILE) {
     expectedPrevHash = record_hash;
   }
 
-  return { valid: true, total: lines.length, verified: lines.length, broken_index: null, error: null };
+  return { valid: true, total: lines.length, verified: lines.length, broken_index: null, error: null, tip_record_hash: lines.length > 0 ? expectedPrevHash : null };
 }
 
 /**
@@ -794,12 +794,13 @@ function exportEvidenceLedger(filePath = EVIDENCE_FILE, format = 'jsonl') {
  * true) if the output cannot be written. The stream is left open.
  *
  * @param {string} filePath
- * @param {('jsonl'|'csv')} format
+ * @param {('jsonl'|'csv'|'timesketch'|'timesketch-csv')} format
  * @param {import('stream').Writable} out
  */
-async function writeEvidenceExport(filePath, format, out) {
-  const normFormat = (format || 'jsonl').toLowerCase() === 'csv' ? 'csv' : 'jsonl';
-  return exporter.writeExport(filePath, normFormat, out);
+async function writeEvidenceExport(filePath, format, out, opts = {}) {
+  const asked = (format || 'jsonl').toLowerCase();
+  const normFormat = require('./evidence_export').EXPORT_FORMATS.includes(asked) ? asked : 'jsonl';
+  return exporter.writeExport(filePath, normFormat, out, { includePreview: !!opts.includePreview });
 }
 
 /**
@@ -1096,9 +1097,30 @@ const exporter = require('./evidence_export').createExporter({
   EvidenceLedgerError, testHooks,
 });
 
+/**
+ * Writes the evidence pack for auditors into outDir (missing or empty): the records of a date range,
+ * the result of checking the whole chain, a summary, a control map, a manifest and a README.
+ * See evidence_pack.js. Resolves nothing: it returns the result of the write.
+ */
+function writeEvidencePack(outDir, opts = {}, filePath = EVIDENCE_FILE) {
+  return require('./evidence_pack').writeEvidencePack(filePath, outDir, opts, {
+    exporter, EvidenceLedgerError, trimBytes,
+  });
+}
+
+/**
+ * Re-checks a pack folder made by writeEvidencePack (files against the manifest, chain.json against the
+ * records, record hashes where the pack allows it). See evidence_pack.js. Returns the result; it does not throw.
+ */
+function checkEvidencePack(dir) {
+  return require('./evidence_pack').checkEvidencePack(dir, { canonicalForms, trimBytes });
+}
+
 module.exports = {
   logEvidence,
   EvidenceLedgerError,
+  writeEvidencePack,
+  checkEvidencePack,
   recoveryHint,
   getLastHash,
   verifyEvidenceLedger,

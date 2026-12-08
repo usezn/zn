@@ -43,6 +43,17 @@ pub fn apply_limits(
         .max_frame_size(server.ws_max_frame_bytes)
 }
 
+/// The log line for a WebSocket upgrade refused for its Origin.
+pub fn blocked_origin_message(origin: &str) -> String {
+    if origin.is_empty() {
+        return "Blocked Unauthorized WebSocket Origin: (none)".to_string();
+    }
+    format!(
+        "Blocked Unauthorized WebSocket Origin: {}",
+        crate::webhooks::redact_url(origin)
+    )
+}
+
 /// MCP WebSocket handler with security checks
 pub async fn mcp_handler(
     State(state): State<WsState>,
@@ -57,7 +68,7 @@ pub async fn mcp_handler(
         .and_then(|h| h.to_str().ok())
         .unwrap_or("");
     if !shield::McpShield::validate_origin(origin, &state.config.security.allowed_origins) {
-        tracing::warn!("Blocked Unauthorized WebSocket Origin: {}", origin);
+        tracing::warn!("{}", blocked_origin_message(origin));
         return (axum::http::StatusCode::FORBIDDEN, "Origin not allowed").into_response();
     }
 
@@ -425,5 +436,32 @@ mod tests {
         assert!(logs.contains("Invalid or missing token"), "{logs}");
         assert!(!logs.contains(TOKEN), "configured token leaked: {logs}");
         assert!(!logs.contains(wrong), "provided token leaked: {logs}");
+    }
+}
+
+#[cfg(test)]
+mod origin_message_tests {
+    use super::blocked_origin_message;
+
+    #[test]
+    fn blocked_origin_line_keeps_scheme_and_host_only() {
+        let line = blocked_origin_message(
+            "https://fake-user:fake-pass@evil.example.com/fake-origin-token?k=fake-query-secret",
+        );
+        assert_eq!(
+            line,
+            "Blocked Unauthorized WebSocket Origin: https://evil.example.com/<redacted>"
+        );
+        for secret in ["fake-pass", "fake-origin-token", "fake-query-secret"] {
+            assert!(!line.contains(secret), "{line}");
+        }
+    }
+
+    #[test]
+    fn blocked_origin_line_marks_a_missing_origin() {
+        assert_eq!(
+            blocked_origin_message(""),
+            "Blocked Unauthorized WebSocket Origin: (none)"
+        );
     }
 }

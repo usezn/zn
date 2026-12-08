@@ -13,7 +13,7 @@ Set up zn-gate in VS Code with GitHub Copilot agent mode in two minutes: hooks t
    ```
 
    It writes one file, `~/.copilot/hooks/zn-gate.json` (for one project only, run `zn hooks install copilot --project` in the project folder: it writes `.github/hooks/zn-gate.json`). Restart VS Code.
-3. Check it: run `zn-gate check` in the same terminal. The line "GitHub Copilot (VS Code, CLI)" should say it blocked the `.env` file and allowed the ordinary file.
+3. Check it: run `zn-gate check` in the same terminal. The line "GitHub Copilot (CLI experimental, VS Code not tested)" should say it blocked the `.env` file and allowed the ordinary file.
 
 Optional, for the agent's own checks: add zn-gate as an MCP server. Open the Command Palette (**Ctrl+Shift+P**, or **Cmd+Shift+P** on a Mac), type **MCP: Open User Configuration**, press Enter and paste this in the `mcp.json` that opens:
 
@@ -119,6 +119,18 @@ MCP server (optional): restart VS Code, then ask the agent to call `zn_status` (
 ## Uninstall
 
 Run `zn hooks uninstall copilot` (add `--project` if you installed it in a project): it removes `zn-gate.json` and leaves other hooks alone. If you added the MCP server, open the settings file you edited in Install, delete the `zn-gate` entry (and any wrapper you added around another MCP server with `zn-gate shield`, putting back its original command), save the file and restart VS Code. None of this changes your code. To remove the program itself, run `npm uninstall -g zn-gate` if you installed it globally. See [Remove zn-gate](../uninstall.md).
+
+### Undo the VS Code setup, step by step
+
+Run each command yourself, in your own terminal: zn-gate refuses to uninstall when an AI agent or a script runs it. Go in this order, with the MCP entries first, then the hooks, and the program last.
+
+1. **Close VS Code** and make a copy of the MCP settings file you are about to edit.
+2. **Take out the MCP entries you added by hand.** No zn-gate command edits VS Code's MCP settings, so do it yourself in the same file you edited: `mcp.json` (open it with **MCP: Open User Configuration**), or `.mcp.json` / `.vscode/mcp.json` in a project. Delete the `zn-gate` entry, and for each server you wrapped, remove the `npx -y zn-gate shield --` in front of its original command. For the fetch example above, that puts back `"command": "uvx"` with `"args": ["mcp-server-fetch"]`. Skip this step if you only installed the hooks.
+3. **Remove the hooks.** Run `npx -y zn-gate hooks uninstall copilot`. If you installed them for one project, run `npx -y zn-gate hooks uninstall copilot --project` from that project's folder. By hand, delete the file instead: `~/.copilot/hooks/zn-gate.json` (`$COPILOT_HOME/hooks/zn-gate.json` when you set `COPILOT_HOME`), or `.github/hooks/zn-gate.json` in the project. It holds only zn-gate's hooks.
+4. **Remove the program, last.** Run `npm uninstall -g zn-gate`, then `pip uninstall zn-gate` if you also installed the Python package. If you remove the program before the hooks, the hooks stay and your agent tells you that zn-gate is not installed any more; step 3 still works with `npx -y zn-gate` as shown.
+5. **Check that it is off.** Run `npx -y zn-gate check`. It says which part, if any, is still set up. Then restart VS Code.
+
+To remove everything in one step instead, run `npx -y zn-gate uninstall` (preview it first with `npx -y zn-gate uninstall --dry-run`). It does not edit VS Code's MCP settings, so step 2 is still yours to do. If you ran `env shadow`, put your `.env` values back before you delete the vault: see [Your `.env` files and the vault](../uninstall.md#4-your-env-files-and-the-vault). The full list of files is in [Files zn-gate writes in each editor](remove-by-hand.md#github-copilot-cli-experimental-vs-code-not-tested).
 
 ## Troubleshooting
 

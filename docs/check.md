@@ -32,7 +32,7 @@ zn-gate makes a temporary folder with two files: a `.env` file that holds a fake
 
 ## What check writes to the decision log
 
-The test requests go through the real zn hooks, so they are recorded like any other decision. For each agent whose hook runs, the blocked request for the fake `.env` file is added to your local decision log (`evidence.jsonl` in the `.zn` folder, or in the folder `ZN_HOME` names). The request for the ordinary file is allowed and is not logged. There are eight supported agents, so one `zn-gate check` can add up to eight records, one per agent whose hook ran. They show the agent, the `read` tool and the verdict `block`.
+The test requests go through the real zn hooks, so they are recorded like any other decision. For each agent whose hook runs, the blocked request for the fake `.env` file is added to your local decision log (`evidence.jsonl` in the `.zn` folder, or in the folder `ZN_HOME` names). The request for the ordinary file is allowed and is not logged. There are eight agents with hooks (six supported, two experimental), so one `zn-gate check` can add up to eight records, one per agent whose hook ran. They show the agent, the `read` tool and the verdict `block`.
 
 - **They stay on your machine.** Like the rest of the log, they are never sent anywhere.
 - **They look like real blocks.** zn does not mark them as test records, and the preview in the record holds only the event and the tool, not the folder or the fake key. You can tell them apart by their time: they are written within a few seconds of each other, at the moment you ran the check.
@@ -268,11 +268,11 @@ A line that starts with `X` and says **NOT protected** gives one reason and one 
 
   ```text
   the zn-gate plugin starts its PreToolUse hook with `sh` by name, so a program or script in a relative or empty PATH entry, or in the folder the agent runs in, could run in its place and skip zn
-  update the plugin: run `claude plugin marketplace remove usezn`, `claude plugin marketplace add usezn/zn#v<version>` and `claude plugin install zn-gate@usezn` in your own terminal; if `zn-gate check` still reports this, use zn's hooks instead: run `npm install -g zn-gate`, then `zn hooks install claude-code`, then `claude plugin disable zn-gate@usezn`, all in your own terminal, then run `zn-gate check` again
+  update the plugin: run `claude plugin marketplace remove usezn`, `claude plugin marketplace add usezn/zn#plugin-v1.17.0` and `claude plugin install zn-gate@usezn` in your own terminal; if `zn-gate check` still reports this, use zn's hooks instead: run `npm install -g zn-gate`, then `zn hooks install claude-code`, then `claude plugin disable zn-gate@usezn`, all in your own terminal, then run `zn-gate check` again
   update the plugin: install the zn-gate plugin again in ZCode (Settings, Plugins), then run `zn-gate check` again
   ```
 
-  The agent looks a bare program name up on its own PATH before zn's hook runs, so zn cannot clean that lookup. `zn-gate check` reads the plugin's `hooks/hooks.json` and accepts only the form zn's plugins use: a system shell by its full path (`/bin/sh`, `/bin/bash`, `/bin/dash` or the same under `/usr/bin`), with no option, nothing in front and no `*`, `?` or `[`, running a script that is a file inside the plugin folder (links are followed, so a link out of the folder does not count). Anything else is reported, and the hook is not run: a program by name, `env` or another program that starts the next one, code given inline (`sh -c`, `node -e`), a script outside the plugin folder or a relative one, a `NAME=value` in front, or a shell command line with `;`, `&`, `|`, `<`, `>` or a command substitution. On Windows, a Claude Code hook must also say `"shell": "bash"`. For ZCode, install the plugin again (Settings, Plugins). For Claude Code, update the plugin (`claude plugin marketplace remove usezn`, `claude plugin marketplace add usezn/zn#v<version>`, `claude plugin install zn-gate@usezn`; since zn-gate 1.14.0 it starts its hooks with `/bin/sh`), or use zn's hooks.
+  The agent looks a bare program name up on its own PATH before zn's hook runs, so zn cannot clean that lookup. `zn-gate check` reads the plugin's `hooks/hooks.json` and accepts only the form zn's plugins use: a system shell by its full path (`/bin/sh`, `/bin/bash`, `/bin/dash` or the same under `/usr/bin`), with no option, nothing in front and no `*`, `?` or `[`, running a script that is a file inside the plugin folder (links are followed, so a link out of the folder does not count). Anything else is reported, and the hook is not run: a program by name, `env` or another program that starts the next one, code given inline (`sh -c`, `node -e`), a script outside the plugin folder or a relative one, a `NAME=value` in front, or a shell command line with `;`, `&`, `|`, `<`, `>` or a command substitution. On Windows, a Claude Code hook must also say `"shell": "bash"`. For ZCode, install the plugin again (Settings, Plugins). For Claude Code, update the plugin (`claude plugin marketplace remove usezn`, `claude plugin marketplace add usezn/zn#plugin-v1.17.0`, `claude plugin install zn-gate@usezn`; since zn-gate 1.14.0 it starts its hooks with `/bin/sh`), or use zn's hooks.
 
 - **The ZCode plugin's hook program is not on this computer.**
 
@@ -310,6 +310,14 @@ A line that starts with `X` and says **NOT protected** gives one reason and one 
 
   A Codex CLI or Claude Code hook calls a small script that `zn hooks install <agent>` writes under `~/.zn/hooks`. If the script was deleted or edited, run `zn hooks install <agent>` again.
 
+- **The static launcher program of the hook is gone (Linux).**
+
+  ```text
+  its hook cannot start: its launcher program (<path>) is missing
+  ```
+
+  On Linux, the Claude Code and ZCode hooks start a small program, `~/.zn/hooks/zn-hook-launcher`, that `zn hooks install <agent>` copies there. If it was deleted or is no longer executable, the agent cannot start the hook: run `zn hooks install <agent>` again.
+
 - **Antigravity runs the hook command without a shell, and the launcher path is in quotes.**
 
   ```text
@@ -332,7 +340,7 @@ A line that starts with `X` and says **NOT protected** gives one reason and one 
   its hook cannot start: Antigravity runs the command without a shell, split on spaces, so this one (<command>) is cut in the wrong place and never runs
   ```
 
-  Antigravity starts a hook by splitting the command on spaces, with no shell and no quotes, so a launcher path with a space in it (for example under `/Users/Jose Perez`) never starts. `zn hooks install antigravity` now refuses to write such a command. Choose a folder whose path has no spaces and run `ZN_HOOK_DIR=<that folder> zn hooks install antigravity` in your own terminal; the fix line says the same: if the path of your home folder has a space, choose a folder with no spaces and run `ZN_HOOK_DIR=<that folder> zn hooks install antigravity` in your own terminal; otherwise install zn-gate again and run `zn hooks install antigravity`.
+  Antigravity starts a hook by splitting the command on spaces, with no shell and no quotes, so a launcher path with a space in it (for example under `/Users/Example User`) never starts. `zn hooks install antigravity` now refuses to write such a command. Choose a folder whose path has no spaces and run `ZN_HOOK_DIR=<that folder> zn hooks install antigravity` in your own terminal; the fix line says the same: if the path of your home folder has a space, choose a folder with no spaces and run `ZN_HOOK_DIR=<that folder> zn hooks install antigravity` in your own terminal; otherwise install zn-gate again and run `zn hooks install antigravity`.
 
 - **The hook calls `zn`, and `zn` is not installed.**
 

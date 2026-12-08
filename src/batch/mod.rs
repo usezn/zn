@@ -154,7 +154,12 @@ impl BatchPipeline {
                     let pipeline = BatchPipeline::new(config.clone(), embedder.clone());
                     if let Ok(results) = pipeline.process_batch_with_items(items).await {
                         for (text, embedding) in results {
-                            tracing::info!("Batch processed: {} -> {} dims", text, embedding.len());
+                            // The text can hold anything the user typed: log its size only.
+                            tracing::debug!(
+                                "Batch item processed: {} chars -> {} dims",
+                                text.chars().count(),
+                                embedding.len()
+                            );
                         }
                     }
                     last_process = Instant::now();
@@ -333,9 +338,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_batch_pipeline_with_embedder() {
-        let dir = std::env::temp_dir().join("zn-phaseF-batch-test");
-        let _ = std::fs::remove_dir_all(&dir);
-        let embedder = Embedder::with_cache(&dir, 300).expect("model must load");
+        let dir = tempfile::tempdir().unwrap();
+        let embedder = crate::test_support::embedder_or_fail(dir.path(), Some(300));
         let embedder = Arc::new(embedder);
 
         let config = BatchConfig {

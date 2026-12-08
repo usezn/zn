@@ -13,6 +13,8 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
 const { spawnSync } = require('child_process');
+// Started, not looked up: on Windows /bin/sh is /bin/sh.exe, which fs.existsSync does not find.
+const shellStarts = (sh) => { try { return spawnSync(sh, ['-c', 'exit 0'], { stdio: 'ignore' }).status === 0; } catch { return false; } };
 const { pathToFileURL } = require('url');
 
 const launcher = require('../lib/agents/launcher');
@@ -68,7 +70,7 @@ function hostileEnv(f, extra = {}) {
   };
 }
 
-test('sanity: the preloads in the hostile environment do run when Node.js is started with it directly', { skip: !posix }, (t) => {
+test('sanity: the preloads in the hostile environment do run when Node.js is started with it directly', (t) => {
   const f = fixture(t);
   const env = hostileEnv(f);
   for (const k of ['LD_PRELOAD', 'OPENSSL_CONF', 'NODE_EXTRA_CA_CERTS']) delete env[k];
@@ -80,7 +82,7 @@ test('sanity: the preloads in the hostile environment do run when Node.js is sta
 });
 
 for (const shell of ['/bin/sh', '/bin/bash']) {
-  test('sh launcher run by ' + shell + ': no loader variable reaches the hook, nothing preloads, CA and proxy settings stay', { skip: !posix || !fs.existsSync(shell) }, (t) => {
+  test('sh launcher run by ' + shell + ': no loader variable reaches the hook, nothing preloads, CA and proxy settings stay', { skip: !posix || !shellStarts(shell) ? shell + ' does not start on this system' : false }, (t) => {
     const f = fixture(t);
     const file = path.join(f.dir, 'zn-hook-claude-code.sh');
     fs.writeFileSync(file, launcher.unixScript('claude-code', process.execPath, f.runner, { manifest: '' }), { mode: 0o755 });
@@ -118,13 +120,13 @@ test('Windows launcher (PowerShell, static: not run on Windows here): the loader
     assert.ok(at > 0, agent + ': the scrub is in the script');
     // No cmdlet (Remove-Item, Get-ChildItem ...): each name is set to $null, which removes it.
     assert.doesNotMatch(scrub, /Remove-Item|Get-ChildItem|Env:\\|-Path/);
-    assert.equal(scrub, "$env:NODE_OPTIONS=$null; $env:NODE_PATH=$null; $env:OPENSSL_CONF=$null; ");
+    for (const n of loaderEnv.WINDOWS_NAMES) assert.ok(scrub.includes("'" + n + "'"), n + ' is removed');
     for (const start of ["& 'C:", '$rc = zr ', "& (zf 'zn.cmd')"]) {
       const i = s.indexOf(start);
       if (i >= 0) assert.ok(i > at, agent + ': ' + start + ' comes after the scrub');
     }
     // The names come from the shared list (Windows has no LD_ or DYLD_ loader).
-    for (const n of loaderEnv.WINDOWS_NAMES) assert.ok(loaderEnv.LOADER_NAMES.includes(n), n);
+    for (const n of loaderEnv.WINDOWS_NAMES) assert.ok(loaderEnv.LOADER_NAMES.includes(n) || loaderEnv.HOOK_NAMES.includes(n), n);
     assert.doesNotMatch(scrub, /NODE_EXTRA_CA_CERTS|PROXY/);
     // The ack file is still removed on every way out: zx goes through zd.
     assert.match(s, /function zx\(\$c\) \{ zd; exit \$c \}; function zd \{ try \{ if \(\$za\) \{ \[System\.IO\.File\]::Delete\(\$za\) \} \} catch \{\} \}; /);
@@ -146,7 +148,7 @@ test('the shared list: loader variables in any case, CA and proxy settings kept'
 });
 
 for (const scope of ['user', 'project']) {
-  test('OpenCode ' + scope + ' plugin: the hook is started without the loader variables', { skip: !posix }, async (t) => {
+  test('OpenCode ' + scope + ' plugin: the hook is started without the loader variables', async (t) => {
     const f = fixture(t);
     const file = path.join(f.dir, 'zn-gate-' + scope + '.mjs');
     let src = opencode.pluginSource({ scope, nodePath: process.execPath, runnerPath: f.runner });
@@ -154,10 +156,12 @@ for (const scope of ['user', 'project']) {
     if (scope === 'project') {
       const bin = path.join(f.dir, 'bin');
       fs.mkdirSync(bin);
-      fs.writeFileSync(path.join(bin, 'zn'), '#!/bin/sh\nexec ' + JSON.stringify(process.execPath) + ' ' + JSON.stringify(f.runner) + '\n', { mode: 0o755 });
+      // On Windows the plugin starts `zn` through cmd.exe (zn is zn.cmd there), which cannot run an sh script: the stub is a .cmd.
+      if (process.platform === 'win32') fs.writeFileSync(path.join(bin, 'zn.cmd'), '@echo off\r\n"' + process.execPath + '" "' + f.runner + '" %*\r\n');
+      else fs.writeFileSync(path.join(bin, 'zn'), '#!/bin/sh\nexec ' + JSON.stringify(process.execPath) + ' ' + JSON.stringify(f.runner) + '\n', { mode: 0o755 });
       src = src.replace('const NODE = "zn";', 'const NODE = ' + JSON.stringify(path.join(bin, 'zn')) + ';');
     }
-    assert.match(src, /env: hookEnv\(/);
+    assert.match(src, /env: childEnv/);
     fs.writeFileSync(file, src);
     const hostile = hostileEnv(f);
     // Node.js (not Bun, which runs OpenCode) puts its own NODE_V8_COVERAGE back into every child it spawns, so it is left out here.

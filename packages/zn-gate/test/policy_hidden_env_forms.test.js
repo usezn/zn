@@ -6,6 +6,7 @@
 
 const { test, after } = require('node:test');
 const assert = require('node:assert/strict');
+const { assertLinear } = require('./helpers/time_ratio');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -168,12 +169,10 @@ test('the plain forms still behave as before', () => {
 
 test('a long run of carets or expansions costs time in proportion to its length', () => {
   const { opts } = project();
-  for (const text of ['type ' + '^'.repeat(20000) + '.env', 'cat ' + '${E}'.repeat(5000) + 'notes.md', 'cat .e' + '$()'.repeat(5000) + 'nv']) {
-    const t0 = process.hrtime.bigint();
-    asPlatform('win32', () => policy.bashDenial(text, opts));
-    const ms = Number(process.hrtime.bigint() - t0) / 1e6;
-    assert.ok(ms < 5000, 'took ' + ms + ' ms');
-  }
+  const run = (text) => asPlatform('win32', () => policy.bashDenial(text, opts));
+  assertLinear(run, (n) => 'type ' + '^'.repeat(n) + '.env', 20000, 'carets');
+  assertLinear(run, (n) => 'cat ' + '${E}'.repeat(n) + 'notes.md', 5000, 'expansions');
+  assertLinear(run, (n) => 'cat .e' + '$()'.repeat(n) + 'nv', 5000, 'empty substitutions');
 });
 
 test('cmd substring and replacement modifiers inside a name: refused on Windows and wherever cmd is named', () => {
@@ -336,11 +335,13 @@ test('a piece an unquoted expansion cuts off is also read as a glob, as the shel
   asPlatform('linux', () => {
     for (const c of ['cat a${IFS}.e*', 'cat a${IFS}.en?', 'cat a${IFS}.en[v]', 'cat a${IFS}?env', 'cat a${IFS}.e?v', 'cat a${IFS}.??v',
       'cat a${IFS}.[e]nv', 'cat a${X}.e*', 'cat a${X}.en?', 'cat a${X}.en[v]', 'cat a${X}?env', 'cat a$IFS.e*', 'cat a${IFS}.e*${Y}',
-      'cat a${IFS}.e*.example${IFS}x', 'cat ~/.ssh/a${IFS}id_*', 'cat a${IFS}id_r?a', 'cat a${IFS}id_[r]sa', 'cat a${IFS}.env*']) {
+      'cat a${IFS}.e*.example${IFS}x', 'cat ~/.ssh/a${IFS}id_*', 'cat a${IFS}id_r?a', 'cat a${IFS}id_[r]sa', 'cat a${IFS}.env*',
+      // ${IFS} is the separator, so this is `cat a *`: a bare * is refused like it is without the variable.
+      'cat a${IFS}*']) {
       assert.match(policy.bashDenial(c, opts) || '', /was not read because|\.env|credential|SSH|private key|protected/i, c);
     }
     // One word, no split: a quoted expansion keeps its glob with the rest of the word, which starts with other text.
-    for (const c of ['cat "a${IFS}".en?', 'cat a"${IFS}".e*', 'cat "a${IFS}".e*', 'cat ${DIR}/*.md', 'cat a${IFS}*.md', 'cat a${IFS}*',
+    for (const c of ['cat "a${IFS}".en?', 'cat a"${IFS}".e*', 'cat "a${IFS}".e*', 'cat ${DIR}/*.md', 'cat a${IFS}*.md',
       'cat a${IFS}n?tes.md', 'cat a${IFS}[a-c]*.txt', 'cat a${IFS}.e*.example', 'cat ${DIR}/*.json']) {
       assert.equal(policy.bashDenial(c, opts), null, c);
     }

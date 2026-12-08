@@ -2,21 +2,28 @@
 //!
 //! `AsyncBufReadExt::lines` keeps reading until it finds a newline, so a peer that never sends one makes
 //! the process buffer without a bound. `read_line_bounded` keeps at most `max` bytes: a longer line is
-//! skipped as it streams past (nothing beyond the limit is stored) and reported as `TooLong`.
+//! skipped as it streams past (nothing beyond the limit is stored, except its first `HEAD_BYTES`, which
+//! are kept so the request id can still be answered) and reported as `TooLong`.
 
 use tokio::io::{self, AsyncBufRead, AsyncBufReadExt};
 
-/// Largest stdin JSON-RPC line the gateway accepts, in bytes. A frame may carry a base64 image, so the
-/// limit is well above the 1 MiB WebSocket message limit.
+/// Default for the largest stdin JSON-RPC line the gateway accepts, in bytes (`server.stdin_max_line_bytes`
+/// and `ZN_STDIN_MAX_LINE_BYTES` change it). A frame may carry a base64 image, so the limit is well above
+/// the 1 MiB WebSocket message limit.
 pub const MAX_STDIN_LINE_BYTES: usize = 16 * 1024 * 1024;
+
+/// How many leading bytes of an oversized line are kept. The same window the Node gateway reads for the
+/// id of a message it refuses (`headBytes` in its line reader).
+pub const HEAD_BYTES: usize = 4096;
 
 /// What `read_line_bounded` found.
 #[derive(Debug, PartialEq, Eq)]
 pub enum BoundedLine {
     /// A complete line, without its line ending.
     Line(String),
-    /// The line was longer than the limit. It has been read to its end and dropped.
-    TooLong,
+    /// The line was longer than the limit. It has been read to its end and dropped; the field holds its
+    /// first `HEAD_BYTES` bytes (fewer if the line is shorter), for `oversize_reply`.
+    TooLong(Vec<u8>),
     /// The input ended before any byte of a new line.
     Eof,
 }
@@ -27,6 +34,7 @@ pub async fn read_line_bounded<R: AsyncBufRead + Unpin>(
     max: usize,
 ) -> io::Result<BoundedLine> {
     let mut line: Vec<u8> = Vec::new();
+    let mut head: Vec<u8> = Vec::new();
     let mut too_long = false;
     let mut any = false;
     loop {
@@ -39,12 +47,17 @@ pub async fn read_line_bounded<R: AsyncBufRead + Unpin>(
             Some(i) => (i, true),
             None => (chunk.len(), false),
         };
+        let body = &chunk[..take];
+        if head.len() < HEAD_BYTES {
+            let room = HEAD_BYTES - head.len();
+            head.extend_from_slice(&body[..body.len().min(room)]);
+        }
         if !too_long {
             if line.len() + take > max {
                 too_long = true;
                 line = Vec::new();
             } else {
-                line.extend_from_slice(&chunk[..take]);
+                line.extend_from_slice(body);
             }
         }
         reader.consume(if done { take + 1 } else { take });
@@ -56,7 +69,7 @@ pub async fn read_line_bounded<R: AsyncBufRead + Unpin>(
         return Ok(BoundedLine::Eof);
     }
     if too_long {
-        return Ok(BoundedLine::TooLong);
+        return Ok(BoundedLine::TooLong(head));
     }
     if line.last() == Some(&b'\r') {
         line.pop();
@@ -66,10 +79,135 @@ pub async fn read_line_bounded<R: AsyncBufRead + Unpin>(
     ))
 }
 
+/// The JSON-RPC error line for a request line over the limit. `head` is the start of that line (the
+/// `TooLong` field). Like the Node gateway, the reply carries the request's top-level `id` when it can be
+/// read from `head` (a string or a number) and `null` when it cannot. Code and text match the Node
+/// gateway's refusal of an oversized client message.
+pub fn oversize_reply(head: &[u8], max: usize) -> String {
+    let id = top_level_id(head).unwrap_or(serde_json::Value::Null);
+    serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "error": {
+            "code": -32600,
+            "message": format!(
+                "[zn-gate] Invalid request: the message is larger than {}.",
+                size_label(max)
+            ),
+        },
+    })
+    .to_string()
+}
+
+/// A size for a message: whole MiB, else whole KiB, else bytes.
+fn size_label(bytes: usize) -> String {
+    const MIB: usize = 1024 * 1024;
+    if bytes >= MIB && bytes / MIB * MIB == bytes {
+        format!("{} MiB", bytes / MIB)
+    } else if bytes >= 1024 && bytes / 1024 * 1024 == bytes {
+        format!("{} KiB", bytes / 1024)
+    } else {
+        format!("{bytes} bytes")
+    }
+}
+
+/// The first top-level `"id"` member of a JSON object text that is cut off after `head`, when its value is
+/// a string or a number. Keys and values inside nested objects and arrays are skipped. A value that runs
+/// to the end of `head` is not trusted (it may be cut), so it gives None.
+fn top_level_id(head: &[u8]) -> Option<serde_json::Value> {
+    let n = head.len();
+    let mut depth: i32 = 0;
+    let mut i = 0;
+    while i < n {
+        match head[i] {
+            b'"' => {
+                let end = string_end(head, i)?;
+                if depth == 1 && &head[i + 1..end] == b"id" {
+                    let k = skip_ws(head, end + 1);
+                    if head.get(k) == Some(&b':') {
+                        if let Some(v) = id_value(head, skip_ws(head, k + 1)) {
+                            return Some(v);
+                        }
+                    }
+                }
+                i = end + 1;
+                continue;
+            }
+            b'{' | b'[' => depth += 1,
+            b'}' | b']' => depth -= 1,
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+/// The value at `k` when it is a complete string or number. None for anything else.
+fn id_value(head: &[u8], k: usize) -> Option<serde_json::Value> {
+    if head.get(k) == Some(&b'"') {
+        let end = string_end(head, k)?;
+        return serde_json::from_slice::<String>(&head[k..=end])
+            .ok()
+            .map(serde_json::Value::String);
+    }
+    let mut e = k;
+    while e < head.len() && matches!(head[e], b'0'..=b'9' | b'-' | b'+' | b'.' | b'e' | b'E') {
+        e += 1;
+    }
+    if e == head.len() {
+        // The number may run on past the head.
+        return None;
+    }
+    match serde_json::from_slice::<serde_json::Value>(&head[k..e]) {
+        Ok(v) if v.is_number() => Some(v),
+        _ => None,
+    }
+}
+
+/// Index of the closing quote of the string that opens at `start`, or None when the text ends first.
+fn string_end(buf: &[u8], start: usize) -> Option<usize> {
+    let mut j = start + 1;
+    while j < buf.len() && buf[j] != b'"' {
+        if buf[j] == b'\\' {
+            j += 1;
+        }
+        j += 1;
+    }
+    (j < buf.len()).then_some(j)
+}
+
+fn skip_ws(buf: &[u8], mut k: usize) -> usize {
+    while k < buf.len() && matches!(buf[k], b' ' | b'\t' | b'\n' | b'\r') {
+        k += 1;
+    }
+    k
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, BufReader};
+
+    fn reply_of(head: &[u8]) -> serde_json::Value {
+        serde_json::from_str(&oversize_reply(head, MAX_STDIN_LINE_BYTES)).unwrap()
+    }
+
+    #[test]
+    fn the_reply_names_a_configured_limit() {
+        for (max, label) in [
+            (16 * 1024 * 1024, "16 MiB"),
+            (4 * 1024 * 1024, "4 MiB"),
+            (512 * 1024, "512 KiB"),
+            (1000, "1000 bytes"),
+        ] {
+            let reply: serde_json::Value =
+                serde_json::from_str(&oversize_reply(b"{\"id\":1,", max)).unwrap();
+            assert_eq!(
+                reply["error"]["message"],
+                format!("[zn-gate] Invalid request: the message is larger than {label}.")
+            );
+        }
+    }
 
     #[tokio::test]
     async fn reads_lines_and_eof() {
@@ -99,10 +237,10 @@ mod tests {
             read_line_bounded(&mut r, 4).await.unwrap(),
             BoundedLine::Line("abcd".into())
         );
-        assert_eq!(
+        assert!(matches!(
             read_line_bounded(&mut r, 4).await.unwrap(),
-            BoundedLine::TooLong
-        );
+            BoundedLine::TooLong(_)
+        ));
         assert_eq!(
             read_line_bounded(&mut r, 4).await.unwrap(),
             BoundedLine::Line("ok".into())
@@ -116,10 +254,10 @@ mod tests {
         let huge = tokio::io::repeat(b'a').take(64 * 1024 * 1024);
         let stream = huge.chain(&b"\n{\"id\":1}\n"[..]);
         let mut r = BufReader::with_capacity(4096, stream);
-        assert_eq!(
+        assert!(matches!(
             read_line_bounded(&mut r, 1024).await.unwrap(),
-            BoundedLine::TooLong
-        );
+            BoundedLine::TooLong(_)
+        ));
         assert_eq!(
             read_line_bounded(&mut r, 1024).await.unwrap(),
             BoundedLine::Line("{\"id\":1}".into())
@@ -133,13 +271,90 @@ mod tests {
     #[tokio::test]
     async fn an_oversized_last_line_without_newline_is_too_long() {
         let mut r = BufReader::new(&b"abcdefgh"[..]);
-        assert_eq!(
+        assert!(matches!(
             read_line_bounded(&mut r, 4).await.unwrap(),
-            BoundedLine::TooLong
-        );
+            BoundedLine::TooLong(_)
+        ));
         assert_eq!(
             read_line_bounded(&mut r, 4).await.unwrap(),
             BoundedLine::Eof
         );
+    }
+
+    /// An oversized tools/call with an id gets an error reply carrying that id, and the next request on
+    /// the same stream is still read.
+    #[tokio::test]
+    async fn oversized_request_gets_an_error_reply_with_its_id() {
+        let text = "a".repeat(64 * 1024);
+        let frame = format!(
+            "{{\"jsonrpc\":\"2.0\",\"id\":\"req-42\",\"method\":\"tools/call\",\"params\":{{\"name\":\"analyze_prompt\",\"arguments\":{{\"text\":\"{text}\"}}}}}}\n{{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"ping\"}}\n"
+        );
+        let mut r = BufReader::new(frame.as_bytes());
+        let head = match read_line_bounded(&mut r, 1024).await.unwrap() {
+            BoundedLine::TooLong(head) => head,
+            other => panic!("expected TooLong, got {other:?}"),
+        };
+        let reply = reply_of(&head);
+        assert_eq!(reply["id"], "req-42");
+        assert_eq!(reply["error"]["code"], -32600);
+        assert_eq!(
+            reply["error"]["message"],
+            "[zn-gate] Invalid request: the message is larger than 16 MiB."
+        );
+        assert_eq!(
+            read_line_bounded(&mut r, 1024).await.unwrap(),
+            BoundedLine::Line("{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"ping\"}".into())
+        );
+    }
+
+    #[tokio::test]
+    async fn numeric_id_is_echoed() {
+        let frame = format!(
+            "{{\"id\": 15, \"method\":\"tools/call\",\"params\":{{\"x\":\"{}\"}}}}",
+            "b".repeat(300)
+        );
+        let mut r = BufReader::new(frame.as_bytes());
+        let head = match read_line_bounded(&mut r, 100).await.unwrap() {
+            BoundedLine::TooLong(head) => head,
+            other => panic!("expected TooLong, got {other:?}"),
+        };
+        assert_eq!(reply_of(&head)["id"], 15);
+    }
+
+    #[test]
+    fn id_inside_a_nested_object_is_not_used() {
+        let head = br#"{"method":"tools/call","params":{"id":"nested"},"id":3,"x":"yyyy"#;
+        assert_eq!(reply_of(head)["id"], 3);
+        let nested_only = br#"{"params":{"id":"nested"},"x":"yyyy"#;
+        assert_eq!(reply_of(nested_only)["id"], serde_json::Value::Null);
+    }
+
+    #[test]
+    fn id_that_is_not_a_string_or_number_or_is_cut_off_gives_null() {
+        assert_eq!(
+            reply_of(br#"{"id":null,"method":"x"#)["id"],
+            serde_json::Value::Null
+        );
+        assert_eq!(
+            reply_of(br#"{"id":{"a":1},"method":"x"#)["id"],
+            serde_json::Value::Null
+        );
+        assert_eq!(
+            reply_of(br#"{"method":"tools/call","id":"abc"#)["id"],
+            serde_json::Value::Null
+        );
+        assert_eq!(
+            reply_of(br#"{"method":"tools/call","id":12"#)["id"],
+            serde_json::Value::Null
+        );
+        assert_eq!(reply_of(b"not json at all")["id"], serde_json::Value::Null);
+    }
+
+    #[test]
+    fn reply_is_a_json_rpc_error_without_id_for_a_frame_with_no_id() {
+        let reply = reply_of(br#"{"jsonrpc":"2.0","method":"notifications/x"#);
+        assert_eq!(reply["jsonrpc"], "2.0");
+        assert_eq!(reply["id"], serde_json::Value::Null);
+        assert_eq!(reply["error"]["code"], -32600);
     }
 }

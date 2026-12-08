@@ -19,6 +19,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { outsideRel } = require('../path-outside');
 
 const VERSION = 1;
 const DEFAULT_MAX_SECONDS = 120;
@@ -152,7 +153,7 @@ function configDir(agent, home, env) {
   if (named && typeof named === 'string') {
     const abs = path.resolve(named);
     const rel = path.relative(home, abs);
-    if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) return { parts: rel.split(path.sep) };
+    if (rel && !outsideRel(rel)) return { parts: rel.split(path.sep) };
     return { abs };
   }
   return { parts: agent.defaultDir };
@@ -160,7 +161,7 @@ function configDir(agent, home, env) {
 
 function display(home, abs) {
   const rel = path.relative(home, abs);
-  if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) return clean('~/' + rel.split(path.sep).join('/'));
+  if (rel && !outsideRel(rel)) return clean('~/' + rel.split(path.sep).join('/'));
   return clean(abs);
 }
 

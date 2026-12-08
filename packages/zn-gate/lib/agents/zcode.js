@@ -235,7 +235,7 @@ function normalize(raw) {
     // Only an exact tool of zn's server counts (a server named secrets_ or secrets__x parses as server secrets).
     const ours = require('../broker/secrets-tools').isSecretsToolName(mcp[2]) ? znMcpServerIsOurs(mcp[1]) : null;
     const e = { ...ev, tool: 'mcp', mcp: { server: mcp[1], tool: mcp[2], ...(ours ? { ours } : {}) }, input: { args: rawInput === undefined || rawInput === null ? {} : rawInput, paths: mp.paths, texts: [] } };
-    if (mp.bad) e.unreadable = 'zn: could not read a file address in this call, so zn cannot check it.';
+    if (mp.bad) e.unreadable = require('../messages').UNREADABLE_FILE_ADDRESS;
     return e;
   }
   if (SHELL_TOOLS.has(toolName)) {
@@ -265,8 +265,9 @@ function normalize(raw) {
   const file = firstString(args, FILE_KEYS);
   const kind = READ_TOOLS.has(toolName) ? 'read' : WRITE_TOOLS.has(toolName) ? 'write' : EDIT_TOOLS.has(toolName) ? 'edit' : null;
   if (kind) {
-    const e = { ...ev, tool: kind, input: { path: file, paths: file ? [file] : [], texts: [] } };
+    const e = { ...ev, tool: kind, input: { path: file, paths: file ? [file] : [], texts: kind === 'read' ? [] : require('./write-texts').writeTexts(args, ['content', 'old_string', 'new_string']) } };
     if (!file) e.unreadable = 'zn: could not read the file this call uses, so zn cannot check it. Name the file explicitly.';
+    if (e.input.texts && e.input.texts.bad && !e.unreadable) e.unreadable = require('../messages').UNREADABLE_WRITE_TEXT;
     return e;
   }
   // Any other tool (one zn does not know): commands and files in its nested arguments, within bounds, get the shell,
@@ -284,12 +285,12 @@ function normalize(raw) {
   if (scanned && scanned.command !== undefined) {
     // The command is judged as a shell line, and the files the call also names keep their read and write checks.
     const e = { ...ev, tool: 'bash', input: { command: scanned.command, alsoPaths: NAMES_ONLY_TOOLS.has(toolName) ? [] : paths, texts: [] } };
-    if (bad && !NAMES_ONLY_TOOLS.has(toolName)) e.unreadable = 'zn: could not read a file address in this call, so zn cannot check it.';
+    if (bad && !NAMES_ONLY_TOOLS.has(toolName)) e.unreadable = require('../messages').UNREADABLE_FILE_ADDRESS;
     return e;
   }
   if (!NAMES_ONLY_TOOLS.has(toolName) && (paths.length || bad)) {
     const e = { ...ev, tool: 'fileaccess', input: { path: paths[0], paths, texts: [] } };
-    if (bad) e.unreadable = 'zn: could not read a file address in this call, so zn cannot check it.';
+    if (bad) e.unreadable = require('../messages').UNREADABLE_FILE_ADDRESS;
     return e;
   }
   return { ...ev, tool: toolName.toLowerCase(), input: { texts: [] } };
@@ -370,6 +371,7 @@ function processParts(h) {
 function commandText(h) {
   const parts = processParts(h);
   if (!parts) return h && typeof h.command === 'string' ? h.command : '';
+  if (require('./static-launcher').isStaticLauncher(parts[0])) return require('./static-launcher').execText(parts);
   if (/(^|[\\/])zn-hook-[a-z-]+\.sh$/.test(parts[0])) return shQuote(parts[0]) + (parts.length > 1 ? ' ' + parts.slice(1).join(' ') : '');
   return parts.join(' ');
 }
@@ -393,7 +395,7 @@ function stripOurs(groups) {
  * call run when a hook cannot start, so a Node.js that has gone away must block (exit 2) instead. On Windows the
  * same three steps are an inline PowerShell script. A command given by the caller keeps the plain command.
  */
-function handlerFor(opts = {}) {
+function handlerFor(opts = {}, notes = []) {
   const base = { timeoutMs: ENTRY_TIMEOUT_MS, statusMessage: HOOK_STATUS };
   if (opts.command) return () => ({ type: 'command', command: opts.command, ...base });
   const platform = opts.platform || process.platform;
@@ -408,6 +410,10 @@ function handlerFor(opts = {}) {
     };
   }
   const file = launcher.writeLauncher(id, node, runner, { ...opts, deadlineS: LAUNCHER_DEADLINE_S });
+  // Linux: the static launcher first (see static-launcher.js), which starts the launcher script with no loader variable left.
+  const sl = require('./static-launcher');
+  const st = sl.useStatic(opts, notes, id);
+  if (st) return (event) => ({ type: 'process', command: st, args: sl.execParts(st, id, event, portablePath(file, platform), [event]).slice(1), ...base });
   return (event) => ({ type: 'process', command: portablePath(file, platform), args: [event], ...base });
 }
 
@@ -511,7 +517,9 @@ function install(opts = {}) {
   const { hooks, events } = hooksTree(data, file);
   const servers = mcpServers(data, file, false);
   const report = { settings: file, backup: null, warnings: [] };
-  const ours = hookGroups(handlerFor(opts));
+  const notes = [];
+  const ours = hookGroups(handlerFor(opts, notes));
+  report.warnings.push(...notes);
   const wasOff = hooks.enabled !== true;
   const previousEnabled = hooks.enabled;
   const userHooks = wasOff ? userHookNames(events) : [];

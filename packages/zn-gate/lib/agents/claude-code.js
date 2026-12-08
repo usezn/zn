@@ -63,6 +63,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { outsideRel } = require('../path-outside');
 // Loaded on first use: the hook does not run `claude` and child_process costs a few milliseconds to load.
 let spawnSyncLazy = null;
 function spawnSync(...args) {
@@ -75,7 +76,7 @@ const { shQuote, portablePath } = require('../shell-quote');
 const { claudeCodePolicyWarnings, managedDir } = require('./managed-policy');
 const cfg = require('./config-file');
 const { configParseError } = require('../config-parse');
-const { hooksOf } = cfg;
+const { hooksOf, backup } = cfg;
 const launcher = require('./launcher');
 const { isSecretsToolName } = require('../broker/secrets-tools');
 
@@ -90,6 +91,8 @@ const HOOK_TIMEOUT_S = 15;
 // Older versions wrote the paths in double quotes; both forms are ours.
 // zn's launcher script (lib/agents/launcher.js) is ours too: '<dir>/zn-hook-claude-code.sh' <Event>
 const OUR_COMMAND_RE = /(\bhook claude-code|hooks[\\/]runner\.js["']? claude-code|zn-hook-claude-code\.sh["']? [A-Za-z]+)\s*$/;
+// A hook in exec form (command + args: the static launcher on Linux, see static-launcher.js) read as one command line.
+const entryText = (h) => (h && typeof h.command === 'string' ? (Array.isArray(h.args) ? require('./static-launcher').execText([h.command, ...h.args.map(String)]) : h.command) : '');
 const MCP_SERVER_NAME = 'secrets';
 // `claude mcp` is a CLI that zn runs at install and uninstall: a CLI that never answers must not hang the command.
 const CLAUDE_MCP_TIMEOUT_MS = 30000;
@@ -156,8 +159,15 @@ function unknownToolEvent(base, toolName, ti) {
   if (patch !== undefined) return { ...base, tool: 'write', toolName, input: patchInput(patch) };
   const cmd = firstString(ti, COMMAND_KEYS) !== undefined ? firstString(ti, COMMAND_KEYS) : nestedCommand(ti, base.cwd);
   if (cmd === null) return { ...base, tool: 'bash', toolName, input: { texts: [] } };
-  if (cmd !== undefined) return { ...base, tool: 'bash', toolName, input: { command: cmd, texts: [] } };
-  const { paths, bad } = pathsOf(ti);
+  if (cmd !== undefined) {
+    // The files the call also names keep their read and write checks (a .env write among them is judged on what the call writes); an
+    // address zn cannot read refuses the call.
+    const named = pathsOf(ti, { loose: true });
+    if (named.bad) return { ...base, tool: 'write', toolName, input: { paths: named.paths, unparsed: true, texts: [] } };
+    return { ...base, tool: 'bash', toolName, input: { command: cmd, alsoPaths: named.paths, texts: [] } };
+  }
+  // A path under any key counts (src, dst, from, to, nested objects), in every node; arguments nested deeper than zn reads are refused.
+  const { paths, bad } = pathsOf(ti, { loose: true });
   if (bad) return { ...base, tool: 'write', toolName, input: { paths, unparsed: true, texts: [] } };
   if (paths.length) return { ...base, tool: 'fileaccess', toolName, input: { path: paths[0], paths, texts: [] } };
   return null;
@@ -166,13 +176,14 @@ function unknownToolEvent(base, toolName, ti) {
 function normalize(raw) {
   if (!raw || typeof raw !== 'object') return null;
   const name = raw.hook_event_name;
-  const event = name === 'PreToolUse' ? 'pre_tool'
+  // PermissionRequest (Claude Code is about to ask the person) is read like PreToolUse; only the experimental auto-allow answers it.
+  const event = name === 'PreToolUse' || name === 'PermissionRequest' ? 'pre_tool'
     : name === 'PostToolUse' ? 'post_tool'
       : name === 'UserPromptSubmit' ? 'user_prompt'
         : name === 'UserPromptExpansion' ? 'prompt_expansion'
           : name === 'ConfigChange' ? 'config_change'
             : name === 'InstructionsLoaded' ? 'instructions_loaded' : null;
-  const base = { event, cwd: raw.cwd || process.cwd(), sessionId: raw.session_id || null, raw };
+  const base = { event, permissionRequest: name === 'PermissionRequest', cwd: raw.cwd || process.cwd(), sessionId: raw.session_id || null, raw };
   // A configuration file changed during the session (source: user_settings, project_settings, local_settings, policy_settings,
   // skills), or an instruction file (CLAUDE.md, .claude/rules/*.md) was loaded into context. Neither carries a tool.
   if (event === 'config_change') return { ...base, tool: null, input: { texts: [] }, configSource: typeof raw.source === 'string' ? raw.source : '', filePath: typeof raw.file_path === 'string' ? raw.file_path : '' };
@@ -228,6 +239,12 @@ function buildUpdatedInput(ev, upd) {
 function respond(d) {
   const ev = d && d.event;
   if (!ev || !ev.event) return null;
+  // PermissionRequest: the one answer zn gives is an allow for a call its auto-allow marked safe. Never a deny, a rewrite or a notice:
+  // no answer leaves the question to the person.
+  if (ev.permissionRequest) {
+    return d.autoAllow === true && d.decision === 'allow'
+      ? { hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: { behavior: 'allow' } } } : null;
+  }
   const out = respondInner(d, ev);
   // systemMessage: a notice shown to the user (not to the model). It can stand alone, on an allow that has nothing else to say.
   if (out && d.userMessage) out.systemMessage = d.userMessage;
@@ -366,15 +383,10 @@ function objectField(data, key, file) {
 function assertMcpFile(opts = {}) {
   if (opts.mcp === false || (opts.scope || 'user') !== 'project') return;
   const file = path.join(path.resolve(opts.projectDir || process.cwd()), '.mcp.json');
-  if (fs.existsSync(file)) objectField(readJson(file), 'mcpServers', file);
-}
-
-function backup(file) {
-  if (!fs.existsSync(file)) return null;
-  const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\..+/, '');
-  const dest = file + '.bak-zn-' + stamp;
-  fs.copyFileSync(file, dest);
-  return dest;
+  if (!fs.existsSync(file)) return;
+  const s = objectField(readJson(file), 'mcpServers', file)[MCP_SERVER_NAME];
+  // Uninstall would remove zn's server from it: the same project-file rule as the settings file.
+  if (s && isZnSecretsServer(s)) cfg.assertProjectPath(file, opts, 'uninstall', id);
 }
 
 function stripOurs(groups) {
@@ -382,15 +394,19 @@ function stripOurs(groups) {
   const out = [];
   for (const g of groups) {
     if (!g || !Array.isArray(g.hooks)) { out.push(g); continue; }
-    const hooks = g.hooks.filter((h) => !(h && typeof h.command === 'string' && (OUR_COMMAND_RE.test(h.command) || launcher.isProjectGuard(h.command, id))));
+    const hooks = g.hooks.filter((h) => !(h && typeof h.command === 'string' && (OUR_COMMAND_RE.test(entryText(h)) || launcher.isProjectGuard(h.command, id))));
     if (hooks.length) out.push({ ...g, hooks });
   }
   return out;
 }
 
-// command: one command for every event, or a function of the event name (the launcher needs it).
-function ourHooks(command) {
-  const h = (event) => ({ type: 'command', command: typeof command === 'function' ? command(event) : command, timeout: HOOK_TIMEOUT_S });
+// command: one command for every event, or a function of the event name (the launcher needs it) that returns the command, or
+// {command, args} for the exec form (no shell).
+function ourHooks(command, extra = {}) {
+  const h = (event) => {
+    const c = typeof command === 'function' ? command(event) : command;
+    return { type: 'command', ...(typeof c === 'string' ? { command: c } : c), timeout: HOOK_TIMEOUT_S };
+  };
   return {
     // A hook that cannot start or times out blocks the call (Claude Code 2.1.295 and later; earlier
     // versions ignore the field, and the launcher covers them).
@@ -405,6 +421,9 @@ function ourHooks(command) {
     // context (only recorded). Neither has onFailure: a hook that cannot run leaves the session as it was.
     ConfigChange: { hooks: [h('ConfigChange')] },
     InstructionsLoaded: { hooks: [h('InstructionsLoaded')] },
+    // Experimental auto-allow (off by default): registered only when the account turned it on. With no onFailure, a hook that fails
+    // leaves the question to the person.
+    ...(extra.autoAllow ? { PermissionRequest: { matcher: '^Bash$', hooks: [h('PermissionRequest')] } } : {}),
   };
 }
 
@@ -414,13 +433,18 @@ function ourHooks(command) {
  * a project install (the file is shared, an absolute path is not) runs `zn` from the PATH inside a start guard that blocks the same
  * way; a command given by the caller keeps the plain command. Claude Code runs hooks with sh (Git Bash on Windows), so the same script serves Windows.
  */
-function commandFor(opts = {}) {
+function commandFor(opts = {}, notes = []) {
   if (opts.command) return hookCommand(opts);
   // A project install names `zn` on the PATH inside zn's own start guard (launcher.projectShCommand): a missing zn or Node.js blocks.
   if ((opts.scope || 'user') === 'project') return (event) => launcher.projectShCommand(id, event);
   const node = opts.nodePath || process.execPath;
   const runner = opts.runnerPath || runnerPath();
   const file = launcher.writeLauncher(id, node, runner, { ...opts, deadlineS: launcher.launcherDeadlineS(HOOK_TIMEOUT_S), deadlineSoft: true });
+  // Linux: the static launcher in exec form (`args`: Claude Code starts it with no shell), so no dynamic loader runs before zn can
+  // refuse a loader variable (see static-launcher.js). Elsewhere, or when it cannot be set up, the launcher script as before.
+  const sl = require('./static-launcher');
+  const st = sl.useStatic(opts, notes, id);
+  if (st) return (event) => ({ command: st, args: sl.execParts(st, id, event, file, [event]).slice(1) });
   return (event) => launcher.launcherCommand(file, event, opts.platform);
 }
 
@@ -446,6 +470,11 @@ function removeProjectMcp(opts, report) {
       return;
     }
     if (isBareZnSecrets(servers[MCP_SERVER_NAME])) {
+      const problem = require('../project-file').projectFileProblem(file, path.resolve(opts.projectDir || process.cwd()));
+      if (problem) {
+        report.warnings.push(problem.message + ', so ' + file + ' was left as it is (zn only edits a plain file inside the project); ' + PROJECT_MCP_NOTE);
+        return;
+      }
       report.mcpBackup = backup(file);
       delete servers[MCP_SERVER_NAME];
       writeFileAtomic(file, cfg.stringifyJson(data), 0o644);
@@ -505,13 +534,21 @@ function znOnPath(opts = {}) {
  */
 function install(opts = {}) {
   const file = settingsFile(opts);
+  cfg.assertProjectPath(file, opts, 'install', id);
   const data = readJson(file);
   const report = { settings: file, backup: backup(file), warnings: [] };
   data.hooks = hooksOf(data, file);
-  const ours = ourHooks(commandFor(opts));
+  const notes = [];
+  const autoAllow = opts.autoAllow !== undefined ? opts.autoAllow === true : require('../hooks/auto-allow').enabledIn(require('../hooks/runner').readConfig(opts.home).hooks);
+  const ours = ourHooks(commandFor(opts, notes), { autoAllow });
+  report.warnings.push(...notes);
   for (const [event, group] of Object.entries(ours)) {
     data.hooks[event] = stripOurs(data.hooks[event]);
     data.hooks[event].push(group);
+  }
+  if (!ours.PermissionRequest && data.hooks.PermissionRequest !== undefined) {
+    const kept = stripOurs(data.hooks.PermissionRequest);
+    if (kept.length) data.hooks.PermissionRequest = kept; else delete data.hooks.PermissionRequest;
   }
   fs.mkdirSync(path.dirname(file), { recursive: true });
   writeFileAtomic(file, cfg.stringifyJson(data), 0o644);
@@ -535,6 +572,7 @@ function install(opts = {}) {
 
 function uninstall(opts = {}) {
   const file = settingsFile(opts);
+  cfg.assertProjectPath(file, opts, 'uninstall', id);
   const report = { settings: file, backup: null, removed: 0, warnings: [] };
   assertMcpFile(opts);
   if (fs.existsSync(file)) {
@@ -818,7 +856,7 @@ function launcherEnvIsClean(s, opts, files) {
   const win = process.platform === 'win32';
   const places = require('../exe').projectPlaces(opts.cwd || process.cwd(), opts.env || process.env, win);
   const exe = require('../exe');
-  const inside = (p, d) => { const rel = path.relative(d, p); return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel)); };
+  const inside = (p, d) => { const rel = path.relative(d, p); return rel === '' || (!outsideRel(rel)); };
   if (files.some((f) => exe.inPlaces(f, places) || places.some((d) => inside(realOf(f) || path.resolve(f), d)))) return false;
   // Nothing in the entry may change what that Node.js loads: no NODE_OPTIONS or NODE_PATH, no LD_PRELOAD, LD_AUDIT, LD_LIBRARY_PATH, DYLD_* or OPENSSL_CONF (they load code into any program), and no folder to run in
   // that is inside the project.

@@ -94,6 +94,31 @@ test('config-file: backup of a missing file is null; of an existing file is a co
   assert.equal(text(dest), '{"keep":true}');
 });
 
+test('config-file: two backups in the same second keep both copies', (t) => {
+  const h = fakeHome(t);
+  const file = path.join(h, 'settings.json');
+  write(file, '{"original":true}');
+  const first = cfg.backup(file);
+  write(file, '{"original":true,"with":"hooks","more":"content"}');
+  const second = cfg.backup(file);
+  const third = cfg.backup(file);
+  assert.equal(new Set([first, second, third]).size, 3);
+  assert.equal(text(first), '{"original":true}');
+  assert.equal(text(second), '{"original":true,"with":"hooks","more":"content"}');
+  assert.match(path.basename(first), /^settings\.json\.bak-zn-\d{8}T\d{6}$/);
+});
+
+test('config-file: backup does not fail when the first backup is read-only', (t) => {
+  const h = fakeHome(t);
+  const file = path.join(h, 'settings.json');
+  write(file, '{"a":1}');
+  const first = cfg.backup(file);
+  fs.chmodSync(first, 0o444);
+  const second = cfg.backup(file);
+  assert.notEqual(first, second);
+  assert.equal(text(first), '{"a":1}');
+});
+
 test('config-file: writeJson creates the folder and ends the file with a newline', (t) => {
   const h = fakeHome(t);
   const file = path.join(h, 'new', 'deep', 'config.json');
@@ -293,8 +318,34 @@ test('claude-code: the managed policy is reported on install when present, and n
   assert.ok(present.warnings.some((w) => /turns off all hooks \(disableAllHooks\)/.test(w)));
 
   const h2 = fakeHome(t);
-  const absent = claude.install(opts(h2, { managedDir: path.join(h2, 'no-policy') }));
+  const absent = claude.install(opts(h2, { managedDir: path.join(h2, 'no-policy'), nativeDir: launcherNativeDir(h2) }));
   assert.deepEqual(absent.warnings, []);
+});
+
+// The static launcher (Linux only) is set up from nativeDir, so these tests do not depend on the copy of zn-gate that runs them.
+// The fake launcher is a small script with the SHA-256 that nativeDir records: it answers the install's test run the way the real one does.
+function launcherNativeDir(home) {
+  const key = process.platform === 'linux' && process.arch === 'arm64' ? 'linux-arm64' : 'linux-x64';
+  const dir = path.join(home, 'native');
+  const bytes = "#!/bin/sh\necho 'zn: its hook failed, so this was blocked' >&2\nexit 2\n";
+  write(path.join(dir, key, 'zn-hook-launcher'), bytes);
+  fs.chmodSync(path.join(dir, key, 'zn-hook-launcher'), 0o755);
+  write(path.join(dir, 'hook-launcher.json'), JSON.stringify({ [key]: require('crypto').createHash('sha256').update(bytes).digest('hex') }));
+  return dir;
+}
+
+test('claude-code: with no launcher in nativeDir, Linux gets exactly the static launcher warning and other systems none', (t) => {
+  const h = fakeHome(t);
+  const r = claude.install(opts(h, { managedDir: path.join(h, 'no-policy'), nativeDir: path.join(h, 'empty-native') }));
+  if (process.platform !== 'linux' || (process.arch !== 'x64' && process.arch !== 'arm64')) {
+    assert.deepEqual(r.warnings, []);
+    return;
+  }
+  assert.equal(r.warnings.length, 1, JSON.stringify(r.warnings));
+  assert.equal(r.warnings[0],
+    'zn could not set up its static hook launcher on this machine (this copy of zn-gate has no prebuilt launcher list), so the hook starts as before, through a dynamically linked program: ' +
+    'a loader variable in the agent\'s environment (LD_TRACE_LOADED_OBJECTS, or LD_DEBUG with help) can still stop the hook before it runs and let the call through. ' +
+    'Install zn-gate again from npm (npm install -g zn-gate) and run this command again to get it.');
 });
 
 /* ------------------------------- managed-policy ------------------------------- */
@@ -492,4 +543,20 @@ test('claude-code: uninstall stops a claude mcp remove that does not answer, and
   assert.ok(Date.now() - started < 10000);
   assert.ok(r.warnings.some((w) => /`claude mcp remove` did not answer within 0\.3 seconds/.test(w)
     && /claude mcp remove --scope user secrets/.test(w)));
+});
+
+test('claude-code: a second install keeps the first backup and writes the second one with a -2 suffix', (t) => {
+  // Pin the clock so both backups share one timestamp: the second must get the -2 suffix.
+  t.mock.method(Date.prototype, 'toISOString', () => '2026-01-02T03:04:05.000Z');
+  const h = fakeHome(t);
+  const file = path.join(h, '.claude', 'settings.json');
+  write(file, '{"original":true}');
+  const first = claude.install(opts(h));
+  const afterFirst = text(file);
+  const second = claude.install(opts(h));
+  assert.equal(path.basename(first.backup), 'settings.json.bak-zn-20260102T030405');
+  assert.equal(path.basename(second.backup), 'settings.json.bak-zn-20260102T030405-2');
+  assert.equal(text(first.backup), '{"original":true}');
+  assert.equal(text(second.backup), afterFirst);
+  assert.notEqual(text(second.backup), text(first.backup));
 });

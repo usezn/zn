@@ -28,6 +28,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { readRegularText } = require('./read-regular');
 const { spawnSync } = require('child_process');
 const { nodeAdvice } = require('./node-support');
 const VERSION = require('../package.json').version;
@@ -104,7 +105,7 @@ function pluginNodeProblem(st) {
 const AGENTS = [
   {
     id: 'claude-code', name: 'Claude Code', event: 'PreToolUse', tool: 'Read',
-    fix: 'install the zn-gate plugin (needs internet): `claude plugin marketplace add usezn/zn#v' + VERSION + '`, then `claude plugin install zn-gate@usezn`',
+    fix: 'install the zn-gate plugin (needs internet): `claude plugin marketplace add usezn/zn#plugin-v' + VERSION + '`, then `claude plugin install zn-gate@usezn`',
     file: (a, o) => a.settingsFile(o), project: (dir) => path.join(dir, '.claude', 'settings.json'),
     request: (dir, file) => ({ hook_event_name: 'PreToolUse', session_id: 'zn-check', cwd: dir, tool_name: 'Read', tool_input: { file_path: file } }),
   },
@@ -133,7 +134,7 @@ const AGENTS = [
     request: (dir, file) => ({ conversationId: 'zn-check', workspacePaths: [dir], toolCall: { name: 'view_file', args: { AbsolutePath: file } }, stepIdx: 0 }),
   },
   {
-    id: 'copilot', name: 'GitHub Copilot (VS Code, CLI)', event: 'preToolUse', tool: 'view',
+    id: 'copilot', name: 'GitHub Copilot (CLI experimental, VS Code not tested)', event: 'preToolUse', tool: 'view',
     fix: 'run `zn hooks install copilot` in your own terminal',
     file: (a, o) => a.hooksFile(o), project: (dir) => path.join(dir, '.github', 'hooks', 'zn-gate.json'),
     request: (dir, file) => ({ sessionId: 'zn-check', timestamp: 0, cwd: dir, toolName: 'view', toolArgs: { path: file } }),
@@ -155,7 +156,7 @@ const AGENTS = [
 
 function readJson(file) {
   try {
-    return JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
+    return JSON.parse(readRegularText(file).replace(/^\uFEFF/, ''));
   } catch (err) {
     return null;
   }
@@ -194,7 +195,8 @@ function hookEntries(tree, agentId, opts = {}) {
         for (const h of Array.isArray(g.hooks) ? g.hooks : []) {
           // Codex on Windows runs commandWindows (command_windows in TOML), not command.
           const win = agentId === 'codex' && process.platform === 'win32' && h ? (typeof h.commandWindows === 'string' ? h.commandWindows : h.command_windows) : null;
-          const text = agentId === 'zcode' ? require('./agents/zcode').commandText(h) : typeof win === 'string' ? win : h && typeof h.command === 'string' ? h.command : '';
+          // Claude Code's exec form (command + args) is read as one command line.
+          const text = agentId === 'zcode' ? require('./agents/zcode').commandText(h) : typeof win === 'string' ? win : h && typeof h.command === 'string' ? (Array.isArray(h.args) ? require('./agents/static-launcher').execText([h.command, ...h.args.map(String)]) : h.command) : '';
           if (text) out.push({ event, matcher: g.matcher, command: text, onFailure: h.onFailure, async: h.async, ...extra });
         }
       }
@@ -235,10 +237,17 @@ function antigravityOtherHooks(files) {
 }
 
 /* A zn hook command: {node, runner} (run directly), {onPath} (`zn hook <agent>`) or null. */
-function parseCommand(command, agentId) {
+function parseCommand(command, agentId, platform = process.platform) {
   const { _internal: audit } = require('./audit');
   const launcher = require('./agents/launcher');
   const c = require('./shell-quote').readableWindowsCommand(String(command).trim());
+  // The static launcher in front of the hook (agents/static-launcher.js): '<dir>/zn-hook-launcher' <agent> <Event> <hook command>.
+  // The rest is read as the hook command it starts; the launcher path is kept so that check can see that it is there.
+  const sm = new RegExp("^('?)(" + audit.SAFE_ABS + "/zn-hook-launcher)\\1 " + agentId + ' ([A-Za-z]+) (.+)$').exec(c);
+  if (sm) {
+    const inner = parseCommand(sm[4], agentId, platform);
+    return inner ? { ...inner, staticLauncher: sm[2], ...(inner.raw !== undefined ? { raw: c } : {}) } : null;
+  }
   // zn's launcher script (lib/agents/launcher.js): '<dir>/zn-hook-<agent>.sh' <Event>. It names the Node.js and
   // runner it was installed with in ZN_NODE=... and ZN_RUNNER=... lines.
   // Antigravity runs the command split on spaces with no shell, so zn writes the path unquoted there (an older
@@ -251,7 +260,7 @@ function parseCommand(command, agentId) {
     lm.raw = c;
     let text = '';
     const extra = agentId === 'antigravity' ? { quoted: lm.quoted, raw: lm.raw } : {};
-    try { text = fs.readFileSync(lm[1], 'utf8'); } catch (err) { return { launcher: lm[1], event: lm[2], unreadable: true, ...extra }; }
+    try { text = readRegularText(lm[1]); } catch (err) { return { launcher: lm[1], event: lm[2], unreadable: true, ...extra }; }
     const n = new RegExp("^ZN_NODE='(" + audit.SAFE_ABS + ")'$", 'm').exec(text);
     const r = new RegExp("^ZN_RUNNER='(" + audit.SAFE_ABS + ")'$", 'm').exec(text);
     if (!n || !r) return { launcher: lm[1], event: lm[2], unreadable: true, ...extra };
@@ -268,22 +277,37 @@ function parseCommand(command, agentId) {
     // Both the current script and the one written by earlier versions (no progress line, unconditional exit).
     // the current script (no cmdlet: zf and [System.IO.File]::Exists) is read as the older Test-Path form below
     // The ack file of the current script (zk, zx, zd) is read as the plain exit of the older one.
-    const wsOld = ws.replace(/\$za = \$null;.*?(?=function zf\()/s, '')
+    // The current script holds the node and runner paths once ($zn, $zj), its answer text in $zr, and a .NET profiler check: put
+    // the paths back where the older form had them and drop the rest, then read it as before.
+    const zp = /\$zn='([^']+)'; \$zj='([^']+)'; /.exec(ws);
+    // Since the runner check, the script also holds the runner's SHA-256 ($zz) and the zh function that compares it, and looks nothing
+    // up on the PATH (no zf): both are dropped here, so the rest reads as before.
+    const wsNew = !zp ? ws : ws.replace(zp[0], '')
+      .replace(/\$zz='[0-9a-f]*'; function zh \{[^\n]*?catch \{ \$false \} \}; /, '')
+      .replace(' -and [System.IO.File]::Exists($zj) -and (zh))', ' -and [System.IO.File]::Exists($zj))')
+      .replace(/\$zr='[^']*'; if \(\$env:COR_ENABLE_PROFILING -eq '1'\) \{ \$zt=9; \$zr='[^']*' \}; /, '')
+      .replace('if (!$zt -and [System.IO.File]::Exists($zn) -and [System.IO.File]::Exists($zj))', () => "if ([System.IO.File]::Exists('" + zp[1] + "') -and [System.IO.File]::Exists('" + zp[2] + "'))")
+      .replace(/& \$zn \$zj ([a-z-]+); /, (m0, a) => "& '" + zp[1] + "' '" + zp[2] + "' " + a + '; ')
+      .replace(/zr \('"' \+ \$zn \+ '"'\) \('"' \+ \$zj \+ '" ([a-z-]+)'\)/, (m0, a) => "zr '\"" + zp[1] + "\"' '\"" + zp[2] + "\" " + a + "'");
+    const wsOld = wsNew.replace(/\$za = \$null;.*?(?=\$env:NoDefaultCurrentDirectoryInExePath = '1'; |function zf\()/s, '')
       .replace(/if \(\(\$LASTEXITCODE -eq 0 -and \(zk\)\) -or \$LASTEXITCODE -eq 2\) \{ zx (0|\$LASTEXITCODE) \}/g, 'if ($LASTEXITCODE -eq 0 -or $LASTEXITCODE -eq 2) { exit $1 }')
       .replace(/if \(\(\$rc -eq 0 -and \(zk\)\) -or \$rc -eq 2\) \{ zx (0|\$rc) \}/g, 'if ($rc -eq 0 -or $rc -eq 2) { exit $1 }')
       .replace(/zd; /g, '')
       .replace(/(?:\$env:NoDefaultCurrentDirectoryInExePath = '1'; \$env:PATH = [^\n]*?-join ';'; )?function zf\(\$x\) \{[^\n]*?return \$null \}; /, '')
+      .replace(/^((?:\$ProgressPreference='SilentlyContinue'; \$zt=0; )?)\$env:NoDefaultCurrentDirectoryInExePath = '1'; \$env:PATH = [^\n]*?-join ';'; /, '$1')
       // ZCode's launcher runs the hook as a child with a deadline (zr, launcher.windowsScript with deadlineS): read it as the plain `& node runner agent; if (...) { exit ... }` step.
       .replace(/function zr\(\$f, \$a\) \{[^\n]*?return \$rc \}; /, '')
       .replace(/\$rc = zr '"([^'"]+)"' '"([^'"]+)" ([a-z-]+)'; if \(\$rc -eq 0 -or \$rc -eq 2\) \{ exit \$rc \}/, (m0, n, r, a) => "& '" + n + "' '" + r + "' " + a + '; if ($LASTEXITCODE -eq 0 -or $LASTEXITCODE -eq 2) { exit $LASTEXITCODE }')
       .replace(/\[System\.IO\.File\]::Exists\('([^']+)'\)/g, "(Test-Path -LiteralPath '$1')");
     const wm = /^(?:\$ProgressPreference='SilentlyContinue'; \$zt=0; )?if \(\(Test-Path -LiteralPath '([^']+)'\) -and \(Test-Path -LiteralPath '([^']+)'\)\) \{ (?:\$zt=1; )?& '[^']+' '[^']+' ([a-z-]+); (?:if \(\$LASTEXITCODE -eq 0 -or \$LASTEXITCODE -eq 2\) \{ exit (?:\$LASTEXITCODE|0) \}|exit \$LASTEXITCODE) \}; .* # zn hook ([a-z-]+)$/s.exec(wsOld);
     // winScript is the PowerShell text itself: c may be its readable -Command form, which is not base64.
-    if (wm && wm[3] === agentId && wm[4] === agentId) return { winScript: ws, node: wm[1], runner: wm[2] };
+    // sha: the runner's SHA-256 recorded by a script that checks it (and runs nothing from the PATH); absent in an older script.
+    const zz = zp && /\$zz='([0-9a-f]*)'; function zh \{/.exec(ws);
+    if (wm && wm[3] === agentId && wm[4] === agentId) return { winScript: ws, node: wm[1], runner: wm[2], ...(zz ? { sha: zz[1] } : {}) };
   }
   // The project hook (shared file): `zn` on the PATH inside zn's own guard (launcher.projectShCommand / projectWindowsScript).
   // Only the exact guard this version writes counts as guarded; a guard-looking command that differs is reported as modified.
-  if (launcher.isProjectGuardExact(c, agentId) || (ws && launcher.isProjectWindowsScriptExact(ws, agentId))) return { onPath: true, guarded: true };
+  if (launcher.isProjectGuardExact(c, agentId, platform) || (ws && launcher.isProjectWindowsScriptExact(ws, agentId))) return { onPath: true, guarded: true };
   if (launcher.isProjectGuard(c, agentId) || (ws && launcher.isProjectWindowsScript(ws, agentId))) return { onPath: true, guarded: true, modified: true };
   if (!c.endsWith(' ' + agentId) && !c.endsWith(' ' + agentId + '"')) return null;
   if (audit.OUR_HOOKS[0].test(c)) return { onPath: true };
@@ -342,9 +366,10 @@ function spawnHook(file, args, input, env, cwd, timeout = HOOK_TIMEOUT_MS) {
   return { ran: true, decision: decisionOf(r.stdout, r.status), stdout: r.stdout, status: r.status };
 }
 
-// How to move the Claude Code plugin to this release. The marketplace is added at a release tag, so `claude plugin update`
-// keeps the plugin that tag holds: the marketplace is removed and added again at the new tag.
-const PLUGIN_UPDATE_STEPS = 'run `claude plugin marketplace remove usezn`, `claude plugin marketplace add usezn/zn#v' + VERSION + '` and `claude plugin install zn-gate@usezn` in your own terminal';
+// How to move the Claude Code plugin to this release: remove the usezn marketplace, add it again at the plugin tag of this
+// release and install the plugin. These steps work however the marketplace was added before. Why a plugin tag and not the
+// release tag: see MARKETPLACE_REF in init-guide.js.
+const PLUGIN_UPDATE_STEPS = 'run `claude plugin marketplace remove usezn`, `claude plugin marketplace add usezn/zn#plugin-v' + VERSION + '` and `claude plugin install zn-gate@usezn` in your own terminal';
 const PLUGIN_UPDATE_NOTE = (installed) => 'the zn-gate plugin is version ' + installed + ' and this zn-gate is ' + VERSION + '; the plugin does not update by itself, so ' + PLUGIN_UPDATE_STEPS;
 
 /* Whether version `a` is older than `b` (numbers before any "-" are compared, so 1.15.0-rc.1 and 1.15.0 count as the same
@@ -392,7 +417,7 @@ function pluginVersionNote(root, own = require('../package.json').version) {
   const both = 'the zn-gate plugin is version ' + v + ' and the zn-gate command is ' + own;
   if (/-/.test(own)) return both;
   if (require('./init-guide')._internal.cmp(v, own) < 0) {
-    return both + ', so Claude Code\'s tool calls are protected by the rules of zn-gate ' + v + '. To match them, ' + PLUGIN_UPDATE_STEPS.replace('usezn/zn#v' + VERSION, 'usezn/zn#v' + own) + ' and start a new Claude Code session';
+    return both + ', so Claude Code\'s tool calls are protected by the rules of zn-gate ' + v + '. To match them, ' + PLUGIN_UPDATE_STEPS.replace('usezn/zn#plugin-v' + VERSION, 'usezn/zn#plugin-v' + own) + ' and start a new Claude Code session';
   }
   return both + ', so this check runs older rules than the plugin. To match them, run `npm install -g zn-gate@latest` (or `npx -y zn-gate@latest check`) in your own terminal';
 }
@@ -709,7 +734,7 @@ function isBackground(e) {
 function codexBackgroundFile(codexHome, hooksFile) {
   const trees = [[hooksFile, readJson(hooksFile)]];
   try {
-    trees.push([path.join(codexHome, 'config.toml'), require('./audit/parse').parseToml(fs.readFileSync(path.join(codexHome, 'config.toml'), 'utf8')).data]);
+    trees.push([path.join(codexHome, 'config.toml'), require('./audit/parse').parseToml(readRegularText(path.join(codexHome, 'config.toml'))).data]);
   } catch (_) { /* no config.toml, or one zn cannot read: nothing to say here */ }
   for (const [file, tree] of trees) {
     const hit = hookEntries(tree, 'codex').find((e) => isBackground(e) && parseCommand(e.command, 'codex'));
@@ -730,7 +755,7 @@ function samePath(a, b) {
 function codexHookSwitchedOff(codexHome, files) {
   let state;
   try {
-    const data = require('./audit/parse').parseToml(fs.readFileSync(path.join(codexHome, 'config.toml'), 'utf8')).data;
+    const data = require('./audit/parse').parseToml(readRegularText(path.join(codexHome, 'config.toml'))).data;
     state = data && data.hooks && data.hooks.state;
   } catch (_) { return null; /* no config.toml, or one zn cannot read: nothing to say here */ }
   if (!state || typeof state !== 'object') return null;
@@ -741,7 +766,7 @@ function codexHookSwitchedOff(codexHome, files) {
     if (!m) continue;
     const src = files.find((f) => samePath(f, m[1]));
     if (!src) continue;
-    const tree = src.endsWith('.toml') ? (() => { try { return require('./audit/parse').parseToml(fs.readFileSync(src, 'utf8')).data; } catch (_) { return null; } })() : readJson(src);
+    const tree = src.endsWith('.toml') ? (() => { try { return require('./audit/parse').parseToml(readRegularText(src)).data; } catch (_) { return null; } })() : readJson(src);
     const hooks = tree && typeof tree.hooks === 'object' && tree.hooks ? tree.hooks : {};
     const event = Object.keys(hooks).find((e) => e.replace(/([a-z])([A-Z])/g, '$1_$2').toLowerCase() === m[2]);
     const group = event && Array.isArray(hooks[event]) ? hooks[event][Number(m[3])] : null;
@@ -796,7 +821,7 @@ function olderRunnerVersion(runner) {
     let version = '';
     for (let dir = path.dirname(real(runner)), i = 0; i < 6; i++, dir = path.dirname(dir)) {
       let pkg = null;
-      try { pkg = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')); } catch (err) { /* not here */ }
+      try { pkg = JSON.parse(readRegularText(path.join(dir, 'package.json'))); } catch (err) { /* not here */ }
       if (pkg && pkg.name === 'zn-gate') { version = typeof pkg.version === 'string' ? pkg.version : ''; break; }
     }
     if (!/^\d+\.\d+\.\d+/.test(version)) return '';
@@ -865,14 +890,20 @@ function cliHooks(spec, ctx, userFile, given) {
       return out;
     }
   }
+  if (cmd && cmd.staticLauncher && !(() => { try { const st = fs.statSync(cmd.staticLauncher); return st.isFile() && (st.mode & 0o111) !== 0; } catch (err) { return false; } })()) {
+    out.problem = 'its hook cannot start: its launcher program (' + cmd.staticLauncher + ') is missing';
+    out.fix = REINSTALL(spec.id);
+    return out;
+  }
   if (cmd.launcher || cmd.winScript) {
     // The launcher runs the Node.js it was installed with, else `zn` from the PATH, else it blocks (see launcher.js).
     const isFile = (f) => { try { return fs.statSync(f).isFile(); } catch (err) { return false; } };
     const recorded = !cmd.unreadable && isFile(cmd.node) && isFile(cmd.runner);
-    // Only the PowerShell script of Windows still falls back to `zn` on the PATH; the sh launcher runs nothing it has not verified.
-    const viaPath = Boolean(cmd.winScript) && !recorded && !cmd.unreadable && Boolean(znOnPath(ctx.env) && onAbsPath('node', ctx.env));
-    // The sh launcher runs the runner only if it still has the SHA-256 recorded at install time.
-    const runnerChanged = recorded && !cmd.winScript && typeof cmd.sha === 'string' && require('./agents/launcher').runnerSha(cmd.runner) !== cmd.sha;
+    // Only the PowerShell script of Windows written by an older zn-gate (no recorded SHA-256) still falls back to `zn` on the PATH; the
+    // sh launcher and the current PowerShell script run nothing they have not verified.
+    const viaPath = Boolean(cmd.winScript) && typeof cmd.sha !== 'string' && !recorded && !cmd.unreadable && Boolean(znOnPath(ctx.env) && onAbsPath('node', ctx.env));
+    // Both launchers run the runner only if it still has the SHA-256 recorded at install time.
+    const runnerChanged = recorded && typeof cmd.sha === 'string' && require('./agents/launcher').runnerSha(cmd.runner) !== cmd.sha;
     // The files of the package the launcher recorded: the hook reads (and checks) only the ones it loads, this reads them all.
     const files = recorded && !cmd.winScript && !runnerChanged ? packageFilesState(cmd) : null;
     if (spec.id === 'antigravity' && cmd.quoted && !cmd.winScript) {
@@ -903,7 +934,8 @@ function cliHooks(spec, ctx, userFile, given) {
       const exe = require('./exe');
       const run = cmd.winScript ? { file: exe.systemPowerShell(), args: ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(cmd.winScript, 'utf16le').toString('base64')] }
         : spec.id === 'antigravity' && process.platform !== 'win32' ? { file: exe.findProgram(cmd.raw.split(' ')[0], ctx.env || process.env), args: cmd.raw.split(' ').slice(1) } // as Antigravity runs it: split on spaces, no shell
-          : process.platform === 'win32' ? { file: gitBash(ctx.env || process.env), args: [cmd.launcher, cmd.event] } : { file: cmd.launcher, args: [cmd.event] };
+          : process.platform === 'win32' ? { file: gitBash(ctx.env || process.env), args: [cmd.launcher, cmd.event] }
+            : cmd.staticLauncher ? { file: cmd.staticLauncher, args: [spec.id, cmd.event, cmd.launcher, cmd.event] } : { file: cmd.launcher, args: [cmd.event] };
       // The system PowerShell, and sh (Git Bash) from the absolute PATH entries only; without one the live test is skipped.
       if (run.file) out.live = { ...run, env: ctx.env && ctx.env.PATH ? { PATH: ctx.env.PATH } : {} };
       else out.notes.push('the program that runs the hook was not found, so the hook was not run here; zn\'s rules were checked directly');
@@ -1174,7 +1206,7 @@ async function checkAgent(spec, ctx) {
   }
   if (!installed && spec.id === 'opencode') {
     let src = '';
-    try { src = fs.readFileSync(userFile, 'utf8'); } catch (err) { src = ''; }
+    try { src = readRegularText(userFile); } catch (err) { src = ''; }
     installed = /\/zn-gate\/lib\/hooks\/runner\.js"|"hook", "opencode"/.test(src);
     res.where = userFile;
     // The plugin is zn's own hook for OpenCode: `uninstall` reads this to find and remove it.
@@ -1307,7 +1339,7 @@ async function checkAgent(spec, ctx) {
     // Copilot's harness also reads the Claude Code hooks of the project, and runs every hook it finds: zn would check each call twice.
     const claudeFile = claudeProjectHooksFile(ctx.cwd);
     if (claudeFile) {
-      res.notes.push('zn is also set up for Claude Code in ' + claudeFile + ', and Copilot (VS Code and Copilot CLI) reads that file too whenever it holds zn hooks, with no setting needed, so every call can be checked twice (same answer, double the time). Keep the Copilot hook: if you do not use Claude Code in this project, run `zn hooks uninstall claude-code --project` in your own terminal; if you do, leave both in place (the only cost is time). Do not remove the Copilot hook, because it is the one that checks Copilot\'s own tool names');
+      res.notes.push('zn is also set up for Claude Code in ' + claudeFile + ', and GitHub Copilot reads that file too whenever it holds zn hooks, with no setting needed (Copilot CLI, which is experimental, and VS Code and the GitHub Copilot app, which use the same hooks), so every call can be checked twice (same answer, double the time). Keep the Copilot hook: if you do not use Claude Code in this project, run `zn hooks uninstall claude-code --project` in your own terminal; if you do, leave both in place (the only cost is time). Do not remove the Copilot hook, because it is the one that checks Copilot\'s own tool names');
     }
   }
   if (spec.id === 'antigravity' && installed && res.where === userFile) {
@@ -1468,6 +1500,20 @@ function loaderWarnings(env) {
 }
 
 /**
+ * Removes the test folder. On Windows a process that was just stopped (or a virus scanner) can still hold it for a
+ * moment: retry a few times, then leave it. It holds only the fake key, and the report says it was not deleted.
+ * Any other error is still thrown.
+ */
+function removeTestFolder(dir) {
+  try {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  } catch (err) {
+    if (process.platform === 'win32' && err && (err.code === 'EBUSY' || err.code === 'EPERM' || err.code === 'ENOTEMPTY')) return;
+    throw err;
+  }
+}
+
+/**
  * check({home, env, cwd, live}) -> {results, removed, warnings}. Never throws for one agent.
  * With live: false only the setup is read: no test folder, no rules run, no hook started
  * (each result then has checked: false, and "protected" means set up with no problem found).
@@ -1505,7 +1551,7 @@ async function check(opts = {}) {
       }
     }
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    removeTestFolder(dir);
   }
   return { results, removed: !fs.existsSync(dir), warnings: [...nodeWarnings(opts, env), ...loaderWarnings(env)] };
 }
@@ -1631,4 +1677,4 @@ function toJson({ results, removed, warnings }, opts = {}) {
   };
 }
 
-module.exports = { check, report, toJson, exitCodeOf, FAKE_LINE, AGENTS, _internal: { cliHooks, loaderWarnings, PLUGIN_UPDATE_NOTE, olderVersion, pluginManifest, zcodeRelevant, spawnHook, runLive, gitBash, PLUGIN_NODE_MIN, pluginNodeOk, pluginNodeMessage, pluginNodeStatus, pluginNodeProblem, resolveHookNode, hookEntries, matcherCovers, parseCommand, decisionOf, claudePlugin, claudePluginRootProblem, claudePreToolProblem, claudePreHook, claudePluginRun, cursorZnPlugin, CLAUDE_PRE_COMMAND, CLAUDE_CHECK_COMMAND, ZCODE_PRE_WORDS, pluginVersionNote } };
+module.exports = { check, report, toJson, exitCodeOf, FAKE_LINE, AGENTS, _internal: { removeTestFolder, cliHooks, loaderWarnings, PLUGIN_UPDATE_NOTE, olderVersion, pluginManifest, zcodeRelevant, spawnHook, runLive, gitBash, PLUGIN_NODE_MIN, pluginNodeOk, pluginNodeMessage, pluginNodeStatus, pluginNodeProblem, resolveHookNode, hookEntries, matcherCovers, parseCommand, decisionOf, claudePlugin, claudePluginRootProblem, claudePreToolProblem, claudePreHook, claudePluginRun, cursorZnPlugin, CLAUDE_PRE_COMMAND, CLAUDE_CHECK_COMMAND, ZCODE_PRE_WORDS, pluginVersionNote } };

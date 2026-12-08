@@ -24,6 +24,7 @@ const changes = require('./changes');
 const { createApi, checkBase } = require('./api');
 const { uploadPending } = require('./upload');
 const { syncOutcome } = require('./sync-outcome');
+const statusReport = require('./status-report');
 const { CODES, znError } = require('../errors');
 const messages = require('../messages');
 const { INVISIBLE_ANY_RE } = require('../vault/confirm');
@@ -36,6 +37,9 @@ const NAME_RE = /^[A-Z][A-Z0-9_]{0,63}$/;
 const ALERT_EVERY_MS = 6 * 3600 * 1000; // a sync that keeps failing leaves one local alert every 6 hours
 const REVOCATION_GIVE_UP_MS = 30 * 24 * 3600 * 1000; // a revocation the server never confirms is dropped after 30 days
 const MAX_PENDING_REVOCATIONS = 8;
+const STATUS_UNSUPPORTED_RETRY_MS = 24 * 3600 * 1000; // a server without the status endpoint is asked again after a day (or with a new zn-gate version)
+// What the status report holds, in the words of the join dialog and of the one-time acceptance.
+const STATUS_REPORT_TEXT = 'zn-gate version, OS, the version and state of the organization policy (active, expired, refused or none), and which agents have zn hooks (ok, stale or broken). No paths, no names. Sent after each sync, every 15 minutes while the vault is unlocked.';
 
 const osName = () => (['linux', 'darwin', 'win32'].includes(process.platform) ? process.platform : 'other');
 /* Text from the server shown in dialogs and in `zn team status`: printable only (same invisible set as the dialogs). */
@@ -136,6 +140,12 @@ function makeTeamOps(ctx) {
     return ['teamFile', 'policyFile', 'uploadState', 'uploadLock'].map((k) => f[k]).filter((file) => !policy.removeFile(file));
   }
 
+  /* When the server last said this organization has no active Team subscription (null: it did not, or answered fine since). */
+  function inactiveSince(t) {
+    const s = t && t.subscription_inactive;
+    return s && typeof s === 'object' && typeof s.seen_at === 'string' && Number.isFinite(Date.parse(s.seen_at)) ? printable(s.seen_at, 40) : null;
+  }
+
   /* The last sync result as `zn team status` shows it: printable text only. */
   function lastSyncOf(t) {
     const l = t.last_sync;
@@ -145,6 +155,83 @@ function makeTeamOps(ctx) {
       last_ok_at: typeof l.last_ok_at === 'string' ? l.last_ok_at : null,
       problems: Array.isArray(l.problems) ? l.problems.map((p) => printable(String(p), 200)).filter(Boolean) : [],
     };
+  }
+
+  /*
+   * The status report as `zn team status` shows it: whether it is on, and the exact body and time of the last attempt.
+   * It is on only when the person accepted it (the join dialog, or `zn team status-report accept` on a machine that
+   * joined before status reports existed); a record without the flag never sends.
+   */
+  function statusReportView(t) {
+    const sr = t.status_report && typeof t.status_report === 'object' ? t.status_report : null;
+    const on = Boolean(sr && sr.accepted === true);
+    const l = on && sr.last && typeof sr.last === 'object' ? sr.last : null;
+    const body = l && statusReport.isAllowedBody(l.body) ? l.body : null;
+    return {
+      on,
+      accepted_at: on ? printable(sr.accepted_at, 40) || null : null,
+      via: on && (sr.via === 'join' || sr.via === 'accept') ? sr.via : null,
+      last: l ? { at: printable(l.at, 40) || null, ok: l.ok === true, body, error: l.ok === true ? null : printable(l.error, 200) || null, last_ok_at: printable(l.last_ok_at, 40) || null } : null,
+      unsupported: Boolean(on && sr.unsupported && Number.isFinite(Date.parse(sr.unsupported.at))),
+    };
+  }
+
+  /*
+   * Send the status report once, after the policy step of a sync. Only for the membership that ran the sync and only
+   * with the acceptance flag; never throws and never changes what the sync reports. The last attempt (exact body,
+   * time, result) is kept in the vault for `zn team status`. A server without the endpoint (404/405) is asked
+   * again after a day or with a new zn-gate version, not at every sync.
+   */
+  async function sendStatusReport(snap, api) {
+    try {
+      const cur = await team();
+      if (!sameMembership(cur, snap)) return;
+      const sr = cur.status_report;
+      if (!sr || sr.accepted !== true) return;
+      const un = sr.unsupported;
+      if (un && un.version === VERSION && Date.now() - Date.parse(un.at) < STATUS_UNSUPPORTED_RETRY_MS) return;
+      const st = await policyState();
+      let hooks = null;
+      try { hooks = (ctx.listHooks || require('../hooks-list').listHooks)({}); } catch (err) { hooks = null; /* no hook information: the report goes without agents */ }
+      const body = statusReport.buildStatusBody({ version: VERSION, os: osName(), policyState: st.state, policyVersion: st.version, hooks });
+      if (!body || !statusReport.isAllowedBody(body)) return;
+      if (isClosed()) return;
+      // Consent can be withdrawn (stop, leave, removal) while the body was built: look again right before sending.
+      const again = await team();
+      if (!sameMembership(again, snap) || !again.status_report || again.status_report.accepted !== true) return;
+      const r = await api.reportStatus(body);
+      const at = new Date().toISOString();
+      await updateTeam((tt) => {
+        const prev = tt.status_report && typeof tt.status_report === 'object' ? tt.status_report : null;
+        if (!prev || prev.accepted !== true) return; // stopped meanwhile: nothing is written
+        const last = { at, ok: r.done === true, body, last_ok_at: r.done === true ? at : (prev.last && prev.last.last_ok_at) || null };
+        if (!r.done) last.error = printable(r.error, 200) || 'unknown';
+        prev.last = last;
+        if (r.unsupported) prev.unsupported = { at, version: VERSION }; else delete prev.unsupported;
+      }, snap);
+    } catch (err) { /* a status report never fails a sync */ }
+  }
+
+  /*
+   * One last report before `status-report stop` turns the report off, so the organization has the current state at the
+   * moment it goes quiet. The body keeps the closed schema of every other report (no new field or word); a failure
+   * never blocks the stop (it is the person's decision). Returns {sent, error}.
+   */
+  async function sendFinalStatusReport(snap) {
+    try {
+      const st = await policyState();
+      let hooks = null;
+      try { hooks = (ctx.listHooks || require('../hooks-list').listHooks)({}); } catch (err) { hooks = null; }
+      const body = statusReport.buildStatusBody({ version: VERSION, os: osName(), policyState: st.state, policyVersion: st.version, hooks });
+      if (!body || !statusReport.isAllowedBody(body)) return { sent: false, error: 'no report could be built' };
+      // The confirmation can take a while: a leave, a rejoin or a withdrawn consent in between means nothing is sent.
+      const cur = await team();
+      if (!sameMembership(cur, snap) || !cur.status_report || cur.status_report.accepted !== true) return { sent: false, error: 'the membership changed before the report was sent' };
+      const r = await apiFor(cur).reportStatus(body);
+      return r.done === true ? { sent: true } : { sent: false, error: printable(r.error, 200) || 'unknown' };
+    } catch (err) {
+      return { sent: false, error: 'the final report could not be sent' };
+    }
   }
 
   /* What a new policy has to beat: the version held and its canonical digest (same version, other content = refused). */
@@ -326,7 +413,7 @@ function makeTeamOps(ctx) {
       if (!pv.ok && (pv.reason === 'invalid' || pv.reason === 'no_subscription')) {
         writeAudit({ mode: 'set', decision: 'deny', reason: 'team_join_failed' });
         throw znError(CODES.POLICY_DENIED, pv.reason === 'invalid' ? messages.TEAM_JOIN_TOKEN_REJECTED
-          : messages.teamJoinFailed('this organization has no active Team subscription'));
+          : messages.teamJoinNoSubscription());
       }
       const previewOrg = pv.ok ? printable(pv.org_name, 100) || null : null;
       const previewBy = pv.ok ? printable(pv.invited_by, 60) || null : null;
@@ -357,6 +444,7 @@ function makeTeamOps(ctx) {
           ['Server', host],
           ['Join token', 'ends in ' + joinToken.slice(-6) + ' (check it against the one your administrator sent you)'],
           ['Shares', shares],
+          ['Status', STATUS_REPORT_TEXT],
           ['Applies', "the organization's signed policy for secrets (it can restrict; a new host for a secret asks you first)"],
         ],
         footer: 'If you did not just run `zn team join` yourself with a token from your administrator, choose Deny.',
@@ -387,6 +475,7 @@ function makeTeamOps(ctx) {
         writeAudit({ mode: 'set', decision: 'deny', reason: 'team_join_failed' });
         // The user can only get a new invitation (rejected token) or fix the connection: say that, with the technical cause on a details line.
         if (err && [401, 403, 404, 410].includes(err.status)) throw znError(CODES.POLICY_DENIED, messages.teamJoinTokenRejected(why));
+        if (err && err.status === 402) throw znError(CODES.POLICY_DENIED, messages.teamJoinNoSubscription(why));
         if (err && (err.code === 'ZN_TEAM_NETWORK' || err.code === 'ZN_TEAM_TIMEOUT')) throw znError(CODES.POLICY_DENIED, messages.teamJoinNoNetwork(why));
         throw znError(CODES.POLICY_DENIED, messages.teamJoinFailed(why));
       }
@@ -411,6 +500,8 @@ function makeTeamOps(ctx) {
           // Records up to this sequence number are never uploaded (0: everything may be).
           upload_after_seq: afterSeq,
           upload_history: history,
+          // The join dialog listed the status report: that is the consent for it (see ops.teamStatusReport for older joins).
+          status_report: { accepted: true, accepted_at: new Date().toISOString(), via: 'join' },
         };
         writeAudit({ mode: 'set', decision: 'allow', reason: current ? 'team_rejoined' : 'team_joined' });
         await state.saveSecrets();
@@ -487,6 +578,56 @@ function makeTeamOps(ctx) {
       return res.out;
     },
 
+    /**
+     * teamStatusReport({action}) -> {on, org, ...}. For a machine that joined before status reports existed (the join
+     * dialog now lists them, which covers a new join): `accept` turns the report on after a dialog on the vault's own
+     * channel, once; `stop` turns it off again after the same kind of dialog (an injected agent must not be able to
+     * silence the report before it breaks the hooks), and sends one last report first so the organization sees the
+     * current state. Without the acceptance nothing is sent.
+     */
+    async teamStatusReport(args) {
+      const action = args && typeof args === 'object' ? args.action : undefined;
+      if (action !== 'accept' && action !== 'stop') throw znError(CODES.POLICY_DENIED, messages.TEAM_INVALID_REQUEST);
+      const t = await team();
+      if (!t) throw znError(CODES.NOT_FOUND, 'this machine is not in an organization (zn team join <token>)');
+      const snap = membership(t); // taken before any confirmation: what the person confirmed is this membership
+      const orgLabel = t.org_name ? t.org_name + ' (' + t.org + ')' : t.org;
+      if (action === 'accept') {
+        if (t.status_report && t.status_report.accepted === true) return { on: true, already: true, org: t.org, org_name: t.org_name || null };
+        await confirmOutOfBand({
+          kind: 'team',
+          title: 'send a status report to organization ' + t.org + '?',
+          warnings: [],
+          fields: [
+            ['Organization', orgLabel],
+            ['Server', new URL(t.api_base).host],
+            ['Sends', STATUS_REPORT_TEXT],
+            ['Stop', 'run `zn team status-report stop`, or `zn team leave`'],
+          ],
+          footer: 'If you did not just run `zn team status-report accept` yourself, choose Deny.',
+        }, { mode: 'set', reason: 'team_status_report' });
+      }
+      let finalReport = null;
+      if (action === 'stop') {
+        if (!(t.status_report && t.status_report.accepted === true)) return { on: false, already: true, org: t.org, org_name: t.org_name || null };
+        await confirmOutOfBand({
+          kind: 'team',
+          title: 'stop the status report to organization ' + t.org + '?',
+          warnings: ['Your administrators will no longer see the state of zn-gate on this machine, and will see it stop reporting.'],
+          fields: [['Organization', orgLabel]],
+          footer: 'If you did not just run `zn team status-report stop` yourself, choose Deny.',
+        }, { mode: 'set', reason: 'team_status_report_stop' });
+        finalReport = await sendFinalStatusReport(snap);
+      }
+      const r = await updateTeam((tt) => {
+        if (action === 'accept') tt.status_report = { accepted: true, accepted_at: new Date().toISOString(), via: 'accept' };
+        else delete tt.status_report;
+        writeAudit({ mode: 'set', decision: 'allow', reason: action === 'accept' ? 'team_status_report_on' : 'team_status_report_off' });
+      }, snap);
+      if (!r) throw znError(CODES.POLICY_DENIED, 'the organization membership changed meanwhile; run the command again');
+      return { on: action === 'accept', org: t.org, org_name: t.org_name || null, ...(finalReport ? { final_report: finalReport } : {}) };
+    },
+
     /** teamInfo() -> what `zn team status` shows. Never the token. */
     async teamInfo() {
       const t = await team();
@@ -507,11 +648,13 @@ function makeTeamOps(ctx) {
         policy: {
           state: st.state, version: st.version || null, expires_at: st.expires_at || null, fetched_at: st.fetched_at || null, error: st.error || null,
           change: changes.cleanChange(t.policy && t.policy.change),
+          subscription_inactive_at: inactiveSince(t),
         },
         // The join is pending until a valid policy has been applied.
         join_pending: st.state === 'none' || st.state === 'invalid',
         upload_after_seq: Number.isInteger(t.upload_after_seq) ? t.upload_after_seq : 0,
         last_sync: lastSyncOf(t),
+        status_report: statusReportView(t),
         ...(pendingList(secrets0).length ? { revocations: revocationsView(secrets0) } : {}),
         ...(dropped ? { revocations_dropped: dropped } : {}),
       };
@@ -574,6 +717,8 @@ function makeTeamOps(ctx) {
       try {
         const r = await api.getPolicy({ etag: held.state === 'active' ? held.etag : undefined });
         if (isClosed()) return { policy: { status: 'stopped' }, upload: null };
+        // A server answer that is not a 402: the organization has an active subscription again (or still has one).
+        if (t.subscription_inactive && !(await updateTeam((tt) => { delete tt.subscription_inactive; }, snap))) return stale();
         // The answer belongs to the membership that asked; if this machine left, rejoined or changed token meanwhile, drop it.
         if (!(await isCurrent())) return stale();
         if (r.status === 304) {
@@ -624,7 +769,15 @@ function makeTeamOps(ctx) {
         }
         if (t.revoked_at) await updateTeam((tt) => { tt.revoked_at = null; }, snap);
       } catch (err) {
-        if (err && err.status === 401) {
+        if (err && err.status === 402) {
+          // The organization has no active Team subscription. Never read as "no restrictions": the policy held keeps
+          // applying until it expires, then strict mode, exactly as when the server cannot be reached. The time is
+          // remembered (not a secret) so `zn team status` and the block messages can say why.
+          if (!(await isCurrent())) return stale();
+          const seen = new Date().toISOString();
+          if (!(await updateTeam((tt) => { tt.subscription_inactive = { seen_at: seen }; }, snap))) return stale();
+          out.policy = { status: 'no_subscription' };
+        } else if (err && err.status === 401) {
           if (!(await isCurrent())) return stale();
           out.policy = { status: 'revoked' };
           if (!t.revoked_at) await updateTeam((tt) => { tt.revoked_at = new Date().toISOString(); }, snap);
@@ -636,6 +789,10 @@ function makeTeamOps(ctx) {
       // Keep the readable copy in line with the vault (it may have been edited or deleted), only while this is still
       // the membership that started the sync. A copy that cannot be written fails the sync.
       if (!(await ensureCopies(snap, true))) return stale();
+      // The status report follows the policy step and does not depend on the audit upload. Not when the policy step
+      // found the machine removed or the server unreachable (the report would only time out too).
+      // No report when the machine is cut off or the organization has no active subscription (402): nothing to report to.
+      if (!['revoked', 'offline', 'no_subscription'].includes(out.policy.status) && !isClosed()) await sendStatusReport(snap, api);
       if (a.upload !== false && out.policy.status !== 'revoked' && !isClosed()) {
         const f = files();
         // The log is checked before anything leaves the machine; one that does not verify is never sent.
@@ -713,7 +870,7 @@ function makeTeamOps(ctx) {
           warn: eff.warn === true,
           warnReason: eff.warn ? printable(eff.warnReason, 200) || undefined : undefined,
           orgPending: eff.pending.length ? eff.pending : undefined,
-          orgPolicy: { version: st.version, state: st.state },
+          orgPolicy: Object.assign({ version: st.version, state: st.state }, inactiveSince(t) ? { subscription_inactive: true } : {}),
         });
       });
     },

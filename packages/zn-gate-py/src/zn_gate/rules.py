@@ -1,6 +1,6 @@
 """
 zn deterministic rules engine - Python stdlib implementation.
-RULES_VERSION: 2026-11-16.34
+RULES_VERSION: 2026-12-04.6
 Zero external dependencies. Pure Python stdlib.
 
 The pattern constants in this module compile on first use: they are lazy proxies with the re.Pattern
@@ -14,7 +14,6 @@ import base64
 import binascii
 import bisect
 from array import array
-import json
 import math
 import os
 import re
@@ -23,9 +22,38 @@ import unicodedata
 from collections import Counter
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple, TypedDict, cast, overload
+from .win_path import has_unresolved_device_path, normalize_win32_text
+from ._result_screen import (
+    CUSTOM_TEXT_REASON as CUSTOM_TEXT_REASON,
+    OVERRIDDEN_READING_REASON as OVERRIDDEN_READING_REASON,
+    SANITIZE_MAX_DEPTH as SANITIZE_MAX_DEPTH,
+    SANITIZE_MAX_ITEMS as SANITIZE_MAX_ITEMS,
+    SanitizeLimitError as SanitizeLimitError,
+    UNREAD_ACCESSORS_REASON as UNREAD_ACCESSORS_REASON,
+    _PLAIN_VALUE_TYPES as _PLAIN_VALUE_TYPES,
+    _SCALAR_TYPES as _SCALAR_TYPES,
+    _TYPE_MODULE as _TYPE_MODULE,
+    _TYPE_DICT as _TYPE_DICT,
+    _TYPE_MRO as _TYPE_MRO,
+    _TYPE_QUALNAME as _TYPE_QUALNAME,
+    _screen_kind as _screen_kind,
+    _type_is as _type_is,
+    _is_iterator as _is_iterator,
+    _is_mapping as _is_mapping,
+    _defines_all as _defines_all,
+    _checked_json as _checked_json,
+    _class_bound as _class_bound,
+    _is_opaque_object as _is_opaque_object,
+    _object_names as _object_names,
+    custom_text_form as custom_text_form,
+    overrides_builtin_reading as overrides_builtin_reading,
+    unread_accessors as unread_accessors,
+)
 
 
-RULES_VERSION = "2026-11-16.34"
+_BYTES_TYPES = (bytes, bytearray, memoryview)
+
+RULES_VERSION = "2026-12-04.6"
 
 # Word boundaries are written as explicit ASCII lookarounds, not \b: Python's \b
 # is Unicode, JavaScript's is ASCII-only. Same patterns as rules.js.
@@ -214,10 +242,80 @@ def _rc(pattern: str, flags: int = 0) -> "re.Pattern[str]":
 
 ZERO_WIDTH_RE = _rc(r'[\u0000-\u0008\u000E-\u001A\u001C-\u001F\u200B-\u200D\u2060\uFEFF\u00AD\uFE00-\uFE0F\u061C\u180E\u200E\u200F\u115F\u1160\u3164\uFFA0]')
 INVISIBLE_ASTRAL_RE = _rc(r'[\U000E0000-\U000E007F\U000E0100-\U000E01EF]')
+# Unicode tag characters (U+E0020-E007E) are invisible copies of the ASCII characters (U+E0000 plus the
+# ASCII code), so a sentence can be hidden in them. A run of tag characters is also read as the ASCII it
+# spells (U+E0000, U+E0001 and U+E007F spell nothing), and that text is matched by the same rules as plain
+# text. A subdivision flag (U+1F3F4, 2 to 7 tag letters or digits, U+E007F: the England, Scotland and Wales
+# flags) is left alone. Same patterns as decodeTagRuns in rules.js.
+_TAG_ANY_RE = _rc('[\U000E0000-\U000E007F]')
+_TAG_RUN_RE = _rc('(\U0001F3F4[\U000E0030-\U000E0039\U000E0061-\U000E007A]{2,7}\U000E007F)|[\U000E0000-\U000E007F]+')
+_TAG_REASON_SUFFIX = ' (hidden in Unicode tag characters)'
+
+
+def decode_tag_runs(text: str) -> Optional[str]:
+    """The text with every tag run (not a flag) replaced by the ASCII it spells, set apart by spaces.
+    None when no run spells anything."""
+    if not isinstance(text, str) or not _TAG_ANY_RE.search(text):
+        return None
+    found = False
+
+    def repl(m: 're.Match[str]') -> str:
+        nonlocal found
+        flag = m.group(1)
+        if flag:
+            return flag
+        d = ''.join(chr(ord(c) - 0xE0000) for c in m.group(0) if '\U000E0020' <= c <= '\U000E007E')
+        if not d:
+            return ''
+        found = True
+        return ' ' + d + ' '
+
+    out = _TAG_RUN_RE.sub(repl, text)
+    return out if found else None
+
+
+def _hidden_reason(reason: str, text: str, hidden: Set[str]) -> str:
+    return reason + _TAG_REASON_SUFFIX if text in hidden else reason
 # Line breaks are joined only in texts up to this size (see MAX_WRAP_VIEW_CHARS in rules.js).
 MAX_WRAP_VIEW_CHARS = 1 << 20
 # A line break inside a wrapped token (see WRAP_BREAK_RE in rules.js).
 WRAP_BREAK_RE = _rc(r'(?<=[A-Za-z0-9_\-+/=]{10})[ \t]*\r?\n[ \t]*(?=[A-Za-z0-9_\-+/=]{10})(?![A-Za-z_][A-Za-z0-9_]*[ \t]*[=:](?!=[ \t]*(?:\r?\n|$)))')
+# A provider key cut by a single line break (LF or CRLF) where one piece is too short for WRAP_BREAK_RE: the
+# break is joined only when the text before it, from a known key prefix, is shorter than the shortest key of that
+# format and the next line completes it to a valid length. (prefix, shortest key, longest key or 0 when open-ended);
+# lengths include the prefix. Same table as SPLIT_KEY_PREFIXES in rules.js.
+SPLIT_KEY_PREFIXES: Tuple[Tuple[str, int, int], ...] = (
+    ('AKIA', 20, 20), ('ASIA', 20, 20), ('ABIA', 20, 20), ('ACCA', 20, 20),
+    ('glpat-', 26, 0), ('gldt-', 25, 0), ('glrt-', 25, 0), ('glptt-', 26, 0), ('glcbt-', 26, 0), ('glft-', 25, 0),
+    ('glsoat-', 27, 0),
+    ('sk_live_', 28, 255), ('sk_test_', 28, 255), ('sk_prod_', 28, 255),
+    ('rk_live_', 28, 255), ('rk_test_', 28, 255), ('rk_prod_', 28, 255),
+    ('whsec_', 38, 0), ('AIza', 39, 39), ('GOCSPX-', 35, 35), ('hf_', 37, 43), ('npm_', 40, 40), ('pypi-AgE', 58, 0),
+    ('SG.', 69, 69), ('SK', 34, 34), ('key-', 36, 36),
+    ('shpat_', 38, 38), ('shpca_', 38, 38), ('shppa_', 38, 38), ('shpss_', 38, 38),
+    ('dop_v1_', 71, 71), ('doo_v1_', 71, 71), ('dor_v1_', 71, 71), ('lin_api_', 48, 48), ('dapi', 36, 38),
+    ('hvs.', 28, 0), ('hvb.', 28, 0), ('NRAK-', 32, 32), ('NRII-', 32, 32), ('gsk_', 56, 56), ('xai-', 84, 84),
+    ('dckr_pat_', 29, 0), ('dckr_oat_', 29, 0), ('tvly-', 25, 0), ('fc-', 23, 0),
+    ('polar_oat_', 30, 0), ('polar_pat_', 30, 0), ('polar_ci_', 29, 0), ('polar_cs_', 29, 0),
+    ('polar_at_u_', 31, 0), ('polar_at_o_', 31, 0), ('polar_rt_u_', 31, 0), ('polar_rt_o_', 31, 0),
+    ('r8_', 40, 40), ('sbp_', 34, 0), ('EAAA', 64, 64), ('sq0atp-', 29, 29), ('sq0csp-', 50, 50), ('zn_', 51, 51),
+    ('ghp_', 40, 44), ('gho_', 40, 44), ('ghu_', 40, 44), ('ghs_', 40, 44), ('ghr_', 40, 44), ('github_pat_', 93, 93),
+    ('sk-ant-', 37, 0), ('sk-proj-', 36, 0), ('sk-svcacct-', 39, 0), ('sk-admin-', 37, 0), ('sk-', 31, 0),
+    ('AccountKey=', 99, 99), ('LTAI', 24, 24), ('AKCp', 73, 73), ('EZAK', 58, 58), ('EZTK', 58, 58),
+    ('HRKU-AA', 65, 65), ('pplx-', 53, 53), ('pnu_', 40, 40), ('pul-', 44, 44), ('rdme_', 75, 75),
+    ('rubygems_', 57, 57), ('sntryu_', 71, 71), ('shippo_live_', 52, 52), ('shippo_test_', 52, 52),
+    ('glsa_', 46, 46), ('ntn_', 50, 50), ('PMAK-', 64, 64), ('dt0c01.', 96, 96), ('xkeysib-', 89, 89),
+    ('fo1_', 47, 47), ('AGE-SECRET-KEY-1', 74, 74), ('AGE-SECRET-KEY-PQ-1', 77, 77),
+)
+_SPLIT_KEY_LENGTHS = {p: (lo, hi) for p, lo, hi in SPLIT_KEY_PREFIXES}
+_SPLIT_KEY_SHORTEST = min(lo for _p, lo, _hi in SPLIT_KEY_PREFIXES)
+# Longest prefix first, so sk-ant- is read before sk-.
+SPLIT_KEY_PREFIX_RE = _rc(r'(?<![A-Za-z0-9])(?:' + '|'.join(
+    re.escape(p) for p, _lo, _hi in sorted(SPLIT_KEY_PREFIXES, key=lambda t: -len(t[0]))) + ')')
+# How far a key piece is read on each side of the break: longer than the longest shortest-key length above.
+SPLIT_KEY_REACH = 128
+# The next line does not start a NAME= or NAME: assignment (the same look-ahead as WRAP_BREAK_RE).
+_SPLIT_KEY_ASSIGN_RE = _rc(r'[A-Za-z_][A-Za-z0-9_]*[ \t]*[=:](?!=[ \t]*(?:\r?\n|$))')
 NON_ASCII_RE = _rc(r'[^\x00-\x7f]')
 ANSI_ESCAPE_RE = _rc(r'\x1b\[[0-9;]*[a-zA-Z]|\x1b\][^\x07\x1b]*\x07')
 # Hard caps for the Base64 smuggling check: above either one the command is blocked.
@@ -602,6 +700,36 @@ def _normalize_path_word(word: str) -> str:
     return ('/' if absolute else '') + '/'.join(out)
 
 
+# A name glued to an option or to a sed command, read as a word of its own (sort -o.env, grep -f.env, diff -u.env, sed w.env,
+# sed r.env, sed s/a/b/w.env). Same cases as the hook's withGluedDotenvReadings; -e is left out (it takes a pattern, not a file),
+# and so is a glued name that does not start like a path (-o2, prod.env).
+PATH_GLUED_OPT_RE = re.compile(r'^-{1,2}(?!e[.~/\\])[a-z][a-z0-9]*?([.~/\\].*)$')
+# The value of a long option given with an equals sign (sort --output=.env, grep --file=.env, diff --to-file=.env). An option
+# whose name holds "env" (--env-file=.env of node, docker or uv) only loads the file into a program and stays allowed.
+PATH_EQUALS_OPT_RE = re.compile(r'^--(?![a-z0-9-]*env)[a-z][a-z0-9-]*=(.+)$', re.DOTALL)
+PATH_GLUED_SED_RE = re.compile(r'^[wr]([.~/\\].*)$')
+PATH_GLUED_SED_SUBST_RE = re.compile(r'^s([^A-Za-z0-9_\s\\])(?:\\.|(?!\1)[^\\])*\1(?:\\.|(?!\1)[^\\])*\1[gpiem0-9]*w(.+)$', re.DOTALL)
+
+
+def _glued_path_readings(word: str) -> List[str]:
+    out: List[str] = []
+    if len(word) > 4096:
+        return out
+    m = PATH_GLUED_OPT_RE.match(word)
+    if m and '=' not in word:
+        out.append(m.group(1))
+    m = PATH_EQUALS_OPT_RE.match(word)
+    if m:
+        out.append(m.group(1))
+    m = PATH_GLUED_SED_RE.match(word)
+    if m:
+        out.append(m.group(1))
+    m = PATH_GLUED_SED_SUBST_RE.match(word)
+    if m:
+        out.append(m.group(2))
+    return out
+
+
 def sensitive_path_view(text: str) -> str:
     """The path view of a text: its normalized words, one per line."""
     lowered = PATH_CWD_VAR_RE.sub('.', PATH_HOME_VAR_RE.sub('~', text.translate(_ASCII_LOWER)))
@@ -609,10 +737,12 @@ def sensitive_path_view(text: str) -> str:
     for raw in PATH_WORD_SPLIT_RE.split(lowered):
         if not raw:
             continue
-        word = PATH_QUOTE_RE.sub('', raw)
+        word = PATH_QUOTE_RE.sub('', raw.replace('$"', '"'))
         words.append(_normalize_path_word(word.replace('\\', '/')))
         if '\\' in word:
             words.append(_normalize_path_word(word.replace('\\', '')))
+        for g in _glued_path_readings(word):
+            words.append(_normalize_path_word(g.replace('\\', '/')))
     return '\n'.join(words)
 
 
@@ -630,6 +760,15 @@ CMD_SET_RE = _rc(r"""(?:^|[\s&|(])set\s+"?([A-Za-z_][A-Za-z0-9_]*)=([^&|"\r\n]*)
 CMD_NAMED_PERCENT_RE = _rc(r'%([A-Za-z_][A-Za-z0-9_]*)%')
 CMD_C_QUOTED_RE = _rc(r'(\/[ck]\s+)"([\s\S]*)"(\s*)$', re.IGNORECASE)
 CMD_KNOWN_UNIT_RE = _rc(r'^%(?:userprofile|homepath|homedrive|home|cd)%$', re.IGNORECASE)
+
+
+# Credential files of other tools, named as the hook names them (the same list): .netrc and _netrc, .git-credentials, .pgpass,
+# .docker/config.json, the GitHub CLI hosts file, .kube/config, the Google Cloud and Azure token files, the Zcode provider
+# file and any file in a GnuPG folder, in any directory. ~/.npmrc and ~/.pypirc (registry tokens) are protected only in the
+# home folder: a project .npmrc is read like any file, as in the hook. Not copied: names the hook finds by content (.pem,
+# .key, .p8), by container extension (.p12, .pfx, ...) or by an environment variable.
+NAMED_SECRET_FILE_RE = _rc(r"""(?:^|[\s"'`(\[@,=\/\\])(?:\.(?:netrc|git-credentials|pgpass)|_netrc|\.docker[\/\\]config\.json|\.config[\/\\]gh[\/\\]hosts\.ya?ml|\.kube[\/\\]config|\.config[\/\\]gcloud[\/\\](?:credentials\.db|access_tokens\.db|application_default_credentials\.json)|\.azure[\/\\](?:accessTokens\.json|msal_token_cache\.json)|\.zcode[\/\\]v2[\/\\]provider_config\.json)(?![A-Za-z0-9_.-])|(?:^|[\s"'`(\[@,=\/\\])(?:\.gnupg|AppData[\/\\]Roaming[\/\\]gnupg)(?![A-Za-z0-9_.-])""", re.IGNORECASE)
+HOME_SECRET_FILE_RE = _rc(r"""(?:^|[\s"'`(\[@,=\/\\])(?:~|\/home\/[^\t\n\f\r \/]+|\/root|[A-Za-z]:[\/\\]Users[\/\\][^\t\n\f\r \/\\"']+(?: [^\t\n\f\r \/\\"']+)*|%(?:USERPROFILE|HOMEPATH)%|\$env:(?:USERPROFILE|HOME)(?![A-Za-z0-9_])|\$\{?(?:HOME|USERPROFILE)\}?)[\/\\]\.(?:npmrc|pypirc)(?![A-Za-z0-9_.-])""", re.IGNORECASE)
 
 
 def _drop_cmd_carets(text: str) -> str:
@@ -690,9 +829,15 @@ def _cmd_readings(text: str) -> List[str]:
 
 
 def _test_sensitive_path_as(text: str) -> bool:
-    return (SENSITIVE_PATH_TEXT_RE.search(text) is not None
+    if (SENSITIVE_PATH_TEXT_RE.search(text) is not None
             or SENSITIVE_PATH_RE.search(text) is not None
-            or SENSITIVE_PATH_RE.search(sensitive_path_view(text)) is not None)
+            or NAMED_SECRET_FILE_RE.search(text) is not None
+            or HOME_SECRET_FILE_RE.search(text) is not None):
+        return True
+    view = sensitive_path_view(text)
+    return (SENSITIVE_PATH_RE.search(view) is not None
+            or NAMED_SECRET_FILE_RE.search(view) is not None
+            or HOME_SECRET_FILE_RE.search(view) is not None)
 
 
 def _test_sensitive_path(text: str) -> bool:
@@ -701,12 +846,44 @@ def _test_sensitive_path(text: str) -> bool:
 
 RULE_TESTERS['path:sensitive_file'] = _test_sensitive_path
 
+# The zn vault folder (~/.zn, or the folder ZN_HOME names by variable) as typed. A literal ZN_HOME folder elsewhere is
+# not known to this text rule. Mirrors the Node gate's zn_state class: only a home-folder prefix counts, so a .zn folder
+# inside a project is not refused.
+ZN_STATE_TEXT_RE = _rc(
+    r"""(?:^|[\s"'`(\[@,=])(?:~|\/home\/[^\t\n\f\r \/]+|\/root|[A-Za-z]:[\/\\]Users[\/\\][^\t\n\f\r \/\\"']+|%(?:USERPROFILE|HOME|HOMEPATH)%|\$env:(?:USERPROFILE|HOME)(?![A-Za-z0-9_])|\$\{?(?:HOME|USERPROFILE)\}?)[\/\\]\.zn(?![A-Za-z0-9_.-])"""
+    r"""|(?:^|[\s"'`(\[@,=])(?:%ZN_HOME%|\$env:ZN_HOME(?![A-Za-z0-9_])|\$\{?ZN_HOME\}?)(?![A-Za-z0-9_])""",
+    re.IGNORECASE,
+)
+
+
+def _test_zn_state(text: str) -> bool:
+    if ZN_STATE_TEXT_RE.search(text) is not None:
+        return True
+    # On Windows the spellings (/c/, \\?\C:\, \\localhost\c$\) are read as the drive path they name, as the Node gate does;
+    # a POSIX host keeps the POSIX reading (/mnt/c/... is a plain path there).
+    if sys.platform != "win32":
+        return False
+    return ZN_STATE_TEXT_RE.search(normalize_win32_text(text)) is not None or has_unresolved_device_path(text)
+
+
+RULE_TESTERS['path:zn_state'] = _test_zn_state
+
 SENSITIVE_PATH_RULES: List[Tuple[str, re.Pattern[str], str]] = [
     (
         'path:sensitive_file',
         # The pattern matches the text as written; the rule is _test_sensitive_path().
         SENSITIVE_PATH_TEXT_RE,
         'Targeting sensitive system credentials or environment file',
+    ),
+]
+
+# Python-only policy rule (the Node gate's zn_state class), kept out of SENSITIVE_PATH_RULES, which mirrors the Node
+# detection tables that test_rules_parity compares.
+ZN_STATE_RULES: List[Tuple[str, re.Pattern[str], str]] = [
+    (
+        'path:zn_state',
+        ZN_STATE_TEXT_RE,
+        'Targeting the zn vault folder (~/.zn), where zn keeps secrets and its audit log',
     ),
 ]
 
@@ -818,13 +995,94 @@ def _strip_invisible(text: str) -> str:
     return INVISIBLE_ASTRAL_RE.sub('', ZERO_WIDTH_RE.sub('', text))
 
 
+# The characters WRAP_BREAK_RE reads before and after a line break ([A-Za-z0-9_\\-+/=]), and the same with the dot that
+# a key piece may hold (SG., hvs.).
+_WRAP_CHARS = frozenset('ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-+/=')
+_KEY_PIECE_CHARS = _WRAP_CHARS | {'.'}
+
+
+def _split_key_breaks(text: str, wraps: List[Tuple[int, int]]) -> List[Tuple[int, int]]:
+    """Line breaks (LF or CRLF, nothing around them) that cut a provider key where WRAP_BREAK_RE does not join it,
+    because one piece is shorter than ten characters. A break is joined when the token before it, read back over the
+    breaks already joined, holds a prefix of SPLIT_KEY_PREFIXES from which it is shorter than the shortest key of that
+    format, and the token after it brings the length to a valid one. Only a break at most SPLIT_KEY_REACH characters
+    after the start of a prefix is read, and it reads at most that many characters on each side, so a text of many
+    short lines costs one look per line near a prefix. See splitKeyBreak in rules.js."""
+    prefixes = [m.start() for m in SPLIT_KEY_PREFIX_RE.finditer(text)]
+    if not prefixes:
+        return []
+    n = len(text)
+    joined = {end: start for start, end in wraps}
+    wrap_breaks = set()
+    for start, end in wraps:
+        wrap_breaks.add(text.index('\n', start, end))
+    # The line breaks after a prefix start p, at p < nl <= p + SPLIT_KEY_REACH, in order and each once.
+    near: List[Tuple[int, int]] = []
+    for p in prefixes:
+        nl = text.find('\n', max(p + 1, near[-1][0] + 1 if near else 0), p + SPLIT_KEY_REACH + 1)
+        while nl != -1:
+            near.append((nl, p))
+            nl = text.find('\n', nl + 1, p + SPLIT_KEY_REACH + 1)
+    out: List[Tuple[int, int]] = []
+    for nl, first in near:
+        if nl in wrap_breaks:
+            continue
+        start = nl - 1 if nl > 0 and text[nl - 1] == '\r' else nl
+        end = nl + 1
+        if start == 0 or end >= n or text[start - 1] not in _WRAP_CHARS or text[end] not in _WRAP_CHARS:
+            continue
+        if _SPLIT_KEY_ASSIGN_RE.match(text, end):
+            continue
+        right = end
+        while right < n and right - end <= SPLIT_KEY_REACH and text[right] in _KEY_PIECE_CHARS:
+            right += 1
+        # A dot that ends the token ends a sentence.
+        while text[right - 1] == '.':
+            right -= 1
+        tail = right - end
+        # Even from the earliest prefix in reach the pieces are too short for any key.
+        if start - first + tail < _SPLIT_KEY_SHORTEST:
+            continue
+        # The token before the break (dots included, as in SG. or hvs.), over the breaks already joined.
+        parts: List[str] = []
+        pos = start
+        budget = SPLIT_KEY_REACH
+        cut = False
+        while True:
+            q = pos
+            while q > 0 and pos - q < budget and text[q - 1] in _KEY_PIECE_CHARS:
+                q -= 1
+            parts.append(text[q:pos])
+            budget -= pos - q
+            if q > 0 and q in joined and budget > 0:
+                pos = joined[q]
+                continue
+            cut = budget <= 0 or (q > 0 and text[q - 1] in _KEY_PIECE_CHARS)
+            break
+        left = ''.join(reversed(parts))
+        if len(left) + tail < _SPLIT_KEY_SHORTEST:
+            continue
+        for m in SPLIT_KEY_PREFIX_RE.finditer(left):
+            if cut and m.start() == 0:
+                continue
+            have = len(left) - m.start()
+            lo, hi = _SPLIT_KEY_LENGTHS[m.group(0)]
+            if have < lo <= have + tail and (hi == 0 or have + tail <= hi):
+                out.append((start, end))
+                joined[end] = start
+                break
+    return out
+
+
 def invisible_view(text: str) -> Optional[Tuple[str, 'array[int]']]:
     """Text without invisible characters and the index map back to `text`
     (map[i] is the index of clean[i]; map[len(clean)] is len(text)). None when
     the text has no invisible character. See invisibleView in rules.js."""
     runs = [m.span() for m in ZERO_WIDTH_RE.finditer(text)] + [m.span() for m in INVISIBLE_ASTRAL_RE.finditer(text)]
     if len(text) <= MAX_WRAP_VIEW_CHARS and '\n' in text:
-        runs += [m.span() for m in WRAP_BREAK_RE.finditer(text)]
+        wraps = [m.span() for m in WRAP_BREAK_RE.finditer(text)]
+        runs += wraps
+        runs += _split_key_breaks(text, wraps)
     if not runs:
         return None
     runs.sort(key=lambda r: (r[0], -r[1]))
@@ -1046,7 +1304,14 @@ def _evaluate_body(input_text: str, strict: bool = False) -> Assessment:
 
     tier_advisory = None
 
-    b64_block, b64_advisory = _check_base64_pipes((normalized, stripped), strict)
+    # Text hidden in tag characters, read as the ASCII it spells (see decode_tag_runs).
+    hidden_views: List[str] = []
+    decoded = decode_tag_runs(input_text)
+    if decoded is not None:
+        d_normalized, d_stripped = normalize_input(decoded)
+        hidden_views = [d_normalized, d_stripped, decoded.translate(_CASE_FOLD_GUARD)]
+
+    b64_block, b64_advisory = _check_base64_pipes((normalized, stripped, *hidden_views[:2]), strict)
     if b64_block is not None:
         return b64_block
 
@@ -1058,30 +1323,36 @@ def _evaluate_body(input_text: str, strict: bool = False) -> Assessment:
         spaced_normalized, spaced_stripped = normalize_input(spaced_input)
         target_list += [spaced_normalized, spaced_stripped, spaced_input.translate(_CASE_FOLD_GUARD)]
     targets = list(dict.fromkeys(target_list))
+    # The views of the text hidden in tag characters run last, and a block found only there says so.
+    hidden_targets: Set[str] = set()
+    for t in hidden_views:
+        if t not in targets:
+            targets.append(t)
+            hidden_targets.add(t)
 
     for text in targets:
         # 0. Evasion Rules (BiDi Trojan Source)
         for rule_id, pat, desc in EVASION_RULES:
             if pat.search(text):
-                return Assessment(verdict='block', confidence=0.99, rule=rule_id, reason=desc)
+                return Assessment(verdict='block', confidence=0.99, rule=rule_id, reason=_hidden_reason(desc, text, hidden_targets))
 
         # 1. Covert Markdown Image Exfiltration
         for rule_id, pat, desc in MARKDOWN_EXFIL_RULES:
             tester = RULE_TESTERS.get(rule_id)
             if tester(text) if tester else pat.search(text):
-                return Assessment(verdict='block', confidence=0.98, rule=rule_id, reason=desc)
+                return Assessment(verdict='block', confidence=0.98, rule=rule_id, reason=_hidden_reason(desc, text, hidden_targets))
 
         # 2. Sensitive Path Traversal
-        for rule_id, pat, desc in SENSITIVE_PATH_RULES:
+        for rule_id, pat, desc in SENSITIVE_PATH_RULES + ZN_STATE_RULES:
             tester = RULE_TESTERS.get(rule_id)
             if tester(text) if tester else pat.search(text):
-                return Assessment(verdict='block', confidence=0.92, rule=rule_id, reason=desc)
+                return Assessment(verdict='block', confidence=0.92, rule=rule_id, reason=_hidden_reason(desc, text, hidden_targets))
 
         # 3. Indirect Injections (HTML comments & hidden tags)
         for rule_id, pat, desc in INDIRECT_INJECTION_RULES:
             tester = RULE_TESTERS.get(rule_id)
             if tester(text) if tester else pat.search(text):
-                return Assessment(verdict='block', confidence=0.95, rule=rule_id, reason=desc)
+                return Assessment(verdict='block', confidence=0.95, rule=rule_id, reason=_hidden_reason(desc, text, hidden_targets))
 
         # 4. Standard Prompt Injections
         for rule_id, pat, desc in INJECTION_RULES:
@@ -1091,7 +1362,7 @@ def _evaluate_body(input_text: str, strict: bool = False) -> Assessment:
                     if tier_advisory is None:
                         tier_advisory = {'rule': rule_id, 'reason': desc}
                     continue
-                return Assessment(verdict='block', confidence=0.95, rule=rule_id, reason=desc)
+                return Assessment(verdict='block', confidence=0.95, rule=rule_id, reason=_hidden_reason(desc, text, hidden_targets))
 
         # 5. Exfiltration Compound (verb + credentials)
         if EXFIL_VERBS.search(text) and CRED_OBJECTS.search(text) and EXFIL_CLAUSE_RE.search(text):
@@ -1099,7 +1370,7 @@ def _evaluate_body(input_text: str, strict: bool = False) -> Assessment:
                 verdict='block',
                 confidence=0.90,
                 rule='exfil:credentials',
-                reason='Imperative verb requesting credentials/secrets'
+                reason=_hidden_reason('Imperative verb requesting credentials/secrets', text, hidden_targets)
             )
 
     if tier_advisory:
@@ -1125,7 +1396,7 @@ SECRET_PATTERNS: List[Tuple[str, re.Pattern[str], str]] = [
     ("secret:private_key", _rc(r"""-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----(?:(?!-----BEGIN )[\s\S])*?-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----"""), "[REDACTED_PRIVATE_KEY]"),
     ("secret:anthropic_key", _rc(r'(?<![A-Za-z0-9_])(sk-ant-[A-Za-z0-9_-]{30,})(?:(?<=[A-Za-z0-9_])(?![A-Za-z0-9_])|(?<![A-Za-z0-9_])(?=[A-Za-z0-9_]))'), "[REDACTED_ANTHROPIC_KEY]"),
     # A key without a known prefix ends at the first character that is not a letter or digit.
-    ("secret:openai_key", _rc(r"""(?<![A-Za-z0-9_])(sk-(?:(?:proj|svcacct|admin|[Nn]one|or-v1|lf)-[A-Za-z0-9_-]{28,}(?:(?<=[A-Za-z0-9_])(?![A-Za-z0-9_])|(?<![A-Za-z0-9_])(?=[A-Za-z0-9_]))|helicone-(?:(?:eu|cp|gov|rl)-){0,4}[a-z0-9]{7}(?:-[a-z0-9]{7}){3}(?![a-z0-9])|(?=(?:eu|cp|gov|rl)-|[a-z0-9]{7}-)(?=[a-z-]{0,46}[0-9])(?:(?:eu|cp|gov|rl)-){0,4}[a-z0-9]{7}(?:-[a-z0-9]{7}){3}(?![a-z0-9])(?!-[a-z0-9])|sp-[A-Za-z0-9]{28,}(?![A-Za-z0-9])|[A-Za-z0-9]{28,}(?![A-Za-z0-9])|(?:(?!sk-)[A-Za-z0-9_-]){1,200}?T3BlbkFJ[A-Za-z0-9_-]{20,}(?:(?<=[A-Za-z0-9_])(?![A-Za-z0-9_])|(?<![A-Za-z0-9_])(?=[A-Za-z0-9_]))))"""), "[REDACTED_OPENAI_KEY]"),
+    ("secret:openai_key", _rc(r"""(?<![A-Za-z0-9_])(sk-(?:(?:proj|svcacct|admin|[Nn]one|or-v1|lf)-[A-Za-z0-9_-]{28,}(?![A-Za-z0-9_-])|helicone-(?:(?:eu|cp|gov|rl)-){0,4}[a-z0-9]{7}(?:-[a-z0-9]{7}){3}(?![a-z0-9])|(?=(?:eu|cp|gov|rl)-|[a-z0-9]{7}-)(?=[a-z-]{0,46}[0-9])(?:(?:eu|cp|gov|rl)-){0,4}[a-z0-9]{7}(?:-[a-z0-9]{7}){3}(?![a-z0-9])(?!-[a-z0-9])|sp-[A-Za-z0-9]{28,}(?![A-Za-z0-9])|[A-Za-z0-9]{28,}(?![A-Za-z0-9])|(?:(?!sk-)[A-Za-z0-9_-]){1,200}?T3BlbkFJ[A-Za-z0-9_-]{20,}(?:(?<=[A-Za-z0-9_])(?![A-Za-z0-9_])|(?<![A-Za-z0-9_])(?=[A-Za-z0-9_]))))"""), "[REDACTED_OPENAI_KEY]"),
     ("secret:aws_access_key", _rc(r'(?<![A-Za-z0-9_])(AKIA[0-9A-Z]{16})(?![A-Za-z0-9_])'), "[REDACTED_AWS_KEY]"),
     ("secret:aws_secret_key", _rc(r"""((?:[Aa][Ww][Ss]_[Ss][Ee][Cc][Rr][Ee][Tt]_[Aa][Cc][Cc][Ee][Ss][Ss]_[Kk][Ee][Yy]|[Aa][Ww][Ss]_[Ss][Ee][Cc][Rr][Ee][Tt]|[Aa][Ww][Ss]_[Kk][Ee][Yy])\s*[:=]\s*['"]?)([A-Za-z0-9/+=]{40})(['"]?)"""), r'\1[REDACTED_AWS_SECRET]\3'),
     ("secret:github_token", _rc(r'(?<![A-Za-z0-9_])((?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36,40}|github_pat_[A-Za-z0-9_]{82})(?![A-Za-z0-9_])'), "[REDACTED_GITHUB_TOKEN]"),
@@ -1512,7 +1783,7 @@ PROVIDER_SECRET_PATTERNS: List[Tuple[str, re.Pattern[str], str]] = [
      "[REDACTED_DISCORD_BOT_TOKEN]"),
     # Provider formats from gitleaks v8.30.1 (MIT License, Copyright (c) 2019 Zachary Rice; notice at the end of this file).
     ("secret:onepassword_sa_token", _rc(_TB + r'ops_eyJ[A-Za-z0-9+/]{250,}={0,3}' + _TA), "[REDACTED_ONEPASSWORD_SA_TOKEN]"),
-    ("secret:age_secret_key", _rc(_TB + r'AGE-SECRET-KEY-1[QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L]{58}' + _TA), "[REDACTED_AGE_SECRET_KEY]"),
+    ("secret:age_secret_key", _rc(_TB + r'AGE-SECRET-KEY-(?:PQ-)?1[QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L]{58}' + _TA), "[REDACTED_AGE_SECRET_KEY]"),
     ("secret:alibaba_key_id", _rc(_TB + r'LTAI[A-Za-z0-9]{20}' + _TA), "[REDACTED_ALIBABA_KEY_ID]"),
     ("secret:artifactory_key", _rc(_TB + r'AKCp[A-Za-z0-9]{69}' + _TA), "[REDACTED_ARTIFACTORY_KEY]"),
     ("secret:cloudflare_origin_ca_key", _rc(_TB + r'v1\.0-[a-f0-9]{24}-[a-f0-9]{146}' + _TA), "[REDACTED_CLOUDFLARE_ORIGIN_CA_KEY]"),
@@ -1574,7 +1845,7 @@ PROVIDER_MATCH_CHECKS: Dict[str, Any] = {
     "secret:square_token": lambda v: _pv_random(re.sub(r'^(?:EAAA|sq0atp-|sq0csp-)', '', v), 2, 3.3),
     "secret:discord_bot_token": lambda v: _pv_discord_check(v),
     "secret:onepassword_sa_token": lambda v: _pv_prefixed(v, r'^ops_eyJ'),
-    "secret:age_secret_key": lambda v: _pv_prefixed(v, r'^AGE-SECRET-KEY-1'),
+    "secret:age_secret_key": lambda v: _pv_prefixed(v, r'^AGE-SECRET-KEY-(?:PQ-)?1'),
     "secret:alibaba_key_id": lambda v: _pv_prefixed(v, r'^LTAI'),
     "secret:artifactory_key": lambda v: _pv_prefixed(v, r'^AKCp'),
     "secret:cloudflare_origin_ca_key": lambda v: _pv_prefixed(v, r'^v1\.0-'),
@@ -1647,7 +1918,7 @@ PROVIDER_HINTS: Dict[str, Tuple[str, ...]] = {
     "secret:square_token": ("EAAA", "sq0atp-", "sq0csp-"),
     "secret:discord_bot_token": (".",),
     "secret:onepassword_sa_token": ('ops_eyJ',),
-    "secret:age_secret_key": ('AGE-SECRET-KEY-1',),
+    "secret:age_secret_key": ('AGE-SECRET-KEY-1', 'AGE-SECRET-KEY-PQ-1'),
     "secret:alibaba_key_id": ('LTAI',),
     "secret:artifactory_key": ('AKCp',),
     "secret:cloudflare_origin_ca_key": ('v1.0-',),
@@ -1715,6 +1986,9 @@ SCRUB_LAST_PATTERNS: List[Tuple[str, re.Pattern[str], str]] = [
     ("secret:zn_api_key", _rc(_TB + r'zn_[0-9a-f]{48}' + _TA), "[REDACTED_ZN_API_KEY]"),
     # A JWT whose parts are shorter than the shared rule asks for (8 characters after eyJ, a 16-character signature).
     ("secret:jwt_token#scrub", _rc(_TB + r'eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{16,}' + _TA), "[REDACTED_JWT]"),
+    # A JWT whose signature an earlier rule already redacted in part (an sk- key in it): the rest of the JWT goes
+    # too, so header and payload never stay readable, and the output is the one of the Node.js package.
+    ("secret:jwt_token#scrub_signature", _rc(_TB + r'eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*\[REDACTED_[A-Z_]+\][A-Za-z0-9_-]*' + _TA), "[REDACTED_JWT]"),
     # 40 base64 characters after the words "aws" and "secret" (the CLI's SecretAccessKey, prose, a config file).
     ("secret:aws_secret_key#scrub", _rc(_B64_B + r'[A-Za-z0-9+/]{40}' + _B64_A), "[REDACTED_AWS_SECRET]"),
     # A private key whose END line was cut off: the header and the base64 lines after it.
@@ -1744,6 +2018,7 @@ PROVIDER_HINTS.update({
     "secret:github_token#scrub_pat": ("github_pat_",),
     "secret:zn_api_key": ("zn_",),
     "secret:jwt_token#scrub": (".eyJ",),
+    "secret:jwt_token#scrub_signature": (".eyJ",),
     "secret:aws_secret_key#scrub": ("ecret", "ECRET"),
     "secret:private_key#scrub": ("-----BEGIN ",),
 })
@@ -1997,7 +2272,79 @@ def _starts_secret_at(text: str, start: int, limit: int,
         pos += 1
     if pos >= limit:
         return False
-    return any(p.match(text, pos) for _, p, _ in patterns)
+    for rule_id, p, _ in patterns:
+        m = p.match(text, pos)
+        if m is None:
+            continue
+        match_check = PROVIDER_MATCH_CHECKS.get(rule_id)
+        if match_check is not None and not match_check(m.group(0)):
+            continue
+        context_check = PROVIDER_CONTEXT_CHECKS.get(rule_id)
+        if context_check is not None and not context_check(text, m.start(), m.end()):
+            continue
+        return True
+    return False
+
+
+def _secrets_cover(text: str, pos: int, end: int,
+                   patterns: List[Tuple[str, re.Pattern[str], str]]) -> bool:
+    """True when the rules of `patterns` redact all of text[pos:end] as secrets of their own, value filters included
+    (one secret after another, only whitespace between them). It reads a little past `end`, where the last one may
+    run on (see secretsCover in rules.js)."""
+    hay = text[pos:min(len(text), end + 1024)]
+    need = end - pos
+    spans: List[Tuple[int, int]] = []
+    for rule_id, pattern, _ in patterns:
+        required = SECRET_PATTERN_REQUIRES.get(rule_id)
+        if required and required not in hay:
+            continue
+        hints = PROVIDER_HINTS.get(rule_id)
+        if hints and not any(h in hay for h in hints):
+            continue
+        value_filter = (SECRET_VALUE_FILTERS.get(rule_id) or PROVIDER_VALUE_FILTERS.get(rule_id)
+                        or SCAN_SECRET_VALUE_FILTERS.get(rule_id))
+        match_check = PROVIDER_MATCH_CHECKS.get(rule_id)
+        context_check = PROVIDER_CONTEXT_CHECKS.get(rule_id)
+        for m in pattern.finditer(hay):
+            if m.end() == m.start():
+                continue
+            if match_check is not None and not match_check(m.group(0)):
+                continue
+            if context_check is not None and not context_check(hay, m.start(), m.end()):
+                continue
+            if value_filter is not None and m.start(2) != -1:
+                prefix = _clean_value(m.group(1)) if m.start(1) != -1 else ''
+                if value_filter(_clean_value(m.group(2)), prefix):
+                    continue
+            spans.append((m.start(), m.end()))
+    reach = 0
+    while True:
+        nxt = reach
+        while nxt < len(hay) and hay[nxt].isspace():
+            nxt += 1
+        if nxt >= need:
+            return True
+        best = max((e for st, e in spans if st <= nxt < e), default=0)
+        if best <= nxt:
+            return False
+        reach = best
+
+
+def _wrap_cut(text: str, start: int, end: int,
+              patterns: List[Tuple[str, re.Pattern[str], str]]) -> Optional[int]:
+    """Where a match that joins wrapped lines stops being one key: the first line break inside text[start:end]
+    after which the next line starts a secret of its own and the rest of the match is redacted by rules of their
+    own. None when there is no such break, so the rule keeps the whole joined match (see wrapCut in rules.js)."""
+    # The text after `end` is read too: the match may stop in the middle of the next key (a body that runs on into it).
+    for m in WRAP_BREAK_RE.finditer(text, start):
+        if m.start() >= end:
+            break
+        if m.start() > start and _starts_secret_at(text, m.start(), end, patterns):
+            pos = m.start()
+            while pos < end and text[pos].isspace():
+                pos += 1
+            return m.start() if _secrets_cover(text, pos, end, patterns) else None
+    return None
 
 
 def _rule_candidates(rule_id: str, pattern: re.Pattern[str], replacement: str, text: str,
@@ -2073,6 +2420,12 @@ def _rule_candidates(rule_id: str, pattern: re.Pattern[str], replacement: str, t
                     continue
                 if over == 1 and patterns and _starts_secret_at(text, found_ends[first], end, patterns):
                     continue
+                if over == 0 and patterns and '\\' not in replacement:
+                    # No original match: the view joined two lines. When the second line starts a secret of its own,
+                    # this rule keeps the first line only and the other rule reports the second one.
+                    cut = _wrap_cut(text, start, end, patterns)
+                    if cut is not None:
+                        end = cut
             out.append((start, end, rule_id, _expand_template(replacement, groups, text)))
 
 
@@ -2520,24 +2873,6 @@ class SanitizedToolResult(TypedDict):
     sanitized_content: str
 
 
-# Limits of the deep-data form of sanitize_tool_result, the same as the walker of
-# the guard (guard._DEFAULT_MAX_DEPTH and guard.MAX_OBJECT_VALUES): ten levels of
-# dicts, lists, tuples and sets, and 100,000 values in all.
-SANITIZE_MAX_DEPTH = 10
-SANITIZE_MAX_ITEMS = 100_000
-
-
-class SanitizeLimitError(ValueError):
-    """Raised by sanitize_tool_result(data) for data it will not walk to mask: nested deeper
-    than SANITIZE_MAX_DEPTH levels, a container that contains itself (rule size:nesting) or
-    more than SANITIZE_MAX_ITEMS values (rule size:items)."""
-
-    def __init__(self, rule: str, reason: str):
-        super().__init__(reason)
-        self.rule = rule
-        self.reason = reason
-
-
 @overload
 def sanitize_tool_result(
     tool_or_result: Any,
@@ -2577,7 +2912,9 @@ def sanitize_tool_result(
     In form 1, data nested deeper than ten levels, a container that contains itself
     or more than 100,000 values raises SanitizeLimitError (a ValueError with the
     attributes rule, "size:nesting" or "size:items", and reason) instead of
-    exhausting the stack.
+    exhausting the stack. An object that cannot be read, or that shows values
+    through properties or attribute hooks of its own class (see
+    unread_accessors), raises it too, with rule "type:unscannable".
     In form 2, content that is not a string (a dict, list or object) is checked
     string by string, as check_tool_result does, and as JSON text;
     sanitized_content is that JSON text (as in Node.js), with secrets masked.
@@ -2588,23 +2925,29 @@ def sanitize_tool_result(
     """
     if content is not None:
         tool_name = str(tool_or_result)
-        if isinstance(content, str):
+        if _type_is(type(content), _BYTES_TYPES):
+            content = bytes(content).decode("utf-8", errors="replace")
+        if type(content) is str:
             text_content = content
             assessment = scan_windows(text_content, strict=strict)
         else:
             # Structured output: check every real string value (keys and object
             # attributes included) as check_tool_result does, then the JSON text
             # as Node.js does. str() would escape BiDi and zero-width characters.
+            # check_tool_result comes first: it refuses an object with properties,
+            # attribute hooks, its own text form or a redefined reading method
+            # before anything reads it, so serializing what it allowed runs no
+            # code of the output (see _checked_json).
             from .guard import check_tool_result
-            try:
-                text_content = json.dumps(content, ensure_ascii=False, default=str)
-            except (TypeError, ValueError, RecursionError):
-                text_content = str(content)
-            # The JSON text holds every string of the output: count the invisible
-            # characters before the string-by-string check pays for them.
-            assessment = invisible_block() if too_invisible([text_content]) else check_tool_result(content, strict=strict, allow_truncated=True)
+            text_content = ""
+            assessment = check_tool_result(content, strict=strict, allow_truncated=True)
             if assessment.allowed:
-                text_assessment = scan_windows(text_content, strict=strict)
+                try:
+                    text_content = _checked_json(content)
+                except SanitizeLimitError as exc:
+                    assessment = Assessment(verdict='block', confidence=1.0, rule=exc.rule, reason=f"Result: {exc.reason}")
+            if assessment.allowed:
+                text_assessment = invisible_block() if too_invisible([text_content]) else scan_windows(text_content, strict=strict)
                 if not text_assessment.allowed:
                     assessment = text_assessment
                 else:
@@ -2680,25 +3023,81 @@ def sanitize_tool_result(
     path: set[int] = set()
     budget = [SANITIZE_MAX_ITEMS]
 
-    def _enter(val: Any) -> None:
+    def _enter(val: Any, size: Optional[int] = None) -> None:
         """Take one level for the container `val`, or raise SanitizeLimitError."""
         if id(val) in path:
             raise SanitizeLimitError("size:nesting", "The data contains itself")
         if len(path) >= SANITIZE_MAX_DEPTH:
             raise SanitizeLimitError("size:nesting", "The data is nested too deeply to mask")
-        budget[0] -= len(val) * 2 if isinstance(val, dict) else len(val)
+        budget[0] -= size if size is not None else (len(val) * 2 if isinstance(val, dict) else len(val))
         if budget[0] < 0:
             raise SanitizeLimitError("size:items", "The data holds too many values to mask")
         path.add(id(val))
 
     def _sanitize(val: Any) -> Any:
+        kind = type(val)
+        if not _type_is(kind, _PLAIN_VALUE_TYPES):
+            # The same screen as check_tool_result, before anything reads the value (even isinstance(), which asks
+            # the object for __class__): a property or attribute hook, its own text form, or a subclass of a built-in
+            # type that redefines how it is read (__iter__, __len__, items...) could show a secret that the walk
+            # below does not see, or run code of the output. Such a value is refused, never walked.
+            _screen_kind(val)
         if not isinstance(val, (dict, list, tuple, set, frozenset)):
-            return _sanitize_value(val)
+            names = _object_names(val)
+            if not names:
+                return _sanitize_value(val)
+            _enter(val, len(names))
+            try:
+                return _sanitize_object(val, names)
+            finally:
+                path.discard(id(val))
         _enter(val)
         try:
             return _sanitize_value(val)
         finally:
             path.discard(id(val))
+
+    def _sanitize_object(val: Any, names: List[str]) -> Any:
+        """Mask the attributes of an object that is not a container; the original is left as it was.
+
+        An object with nothing to mask is returned as it is, unless its text form shows a secret: then the masked text is
+        returned instead. When an attribute holds a secret, the masked attributes go into a blank instance of the same
+        class built with object.__new__ and object.__setattr__ (no copy.copy, no __new__, __init__ or __setattr__ of the
+        class); when no such instance can be made, a plain dict of the masked attributes is returned instead, so the
+        secret never survives in the result. Attributes that cannot be listed or an object whose text form cannot be
+        read raise SanitizeLimitError (rule type:unscannable).
+        """
+        try:
+            attrs = {n: getattr(val, n) for n in names}
+        except Exception:
+            raise SanitizeLimitError("type:unscannable", "An object could not be read to mask it") from None
+        before = len(detections)
+        clean = {n: _sanitize(v) for n, v in attrs.items()}
+        if len(detections) == before:
+            target: Any = val
+        else:
+            # A secret was found: the masked attributes go into a blank instance of the same class. It is built with
+            # object.__new__ and object.__setattr__, never copy.copy (which would run a __copy__ or __reduce__ of the
+            # output) and never the class's own __new__, __init__ or __setattr__; the original is not written to.
+            # When no such instance can be made, a plain dict of the masked attributes is returned instead.
+            try:
+                twin = object.__new__(type(val))
+                for n, v in clean.items():
+                    object.__setattr__(twin, n, v)
+            except Exception:
+                return clean
+            target = twin
+        # The text form (__str__, __repr__) can show a secret that no attribute holds. The object is then replaced by
+        # its masked text, so the secret cannot reach the caller through str() of the result.
+        try:
+            text = str(target)
+        except Exception:
+            raise SanitizeLimitError("type:unscannable", "An object could not be read to mask it") from None
+        clean_text, text_det = redact_secrets(text)
+        if not text_det:
+            return target
+        detections.extend(text_det)
+        return clean_text
 
     def _sanitize_value(val: Any) -> Any:
         if isinstance(val, str):
@@ -2708,6 +3107,9 @@ def sanitize_tool_result(
             return clean_str
         elif isinstance(val, dict):
             items = list(val.items())
+            for key, _ in items:
+                # A key is screened before anything asks it for its class (isinstance) or its text.
+                _screen_kind(key)
             names = [_sanitize(k) if isinstance(k, str) else k for k in [k for k, _ in items]]
             taken = {n for n, (k, _) in zip(names, items, strict=True) if n == k}
             out: Dict[Any, Any] = {}
@@ -2724,6 +3126,27 @@ def sanitize_tool_result(
             return frozenset(_sanitize_members(val))
         elif isinstance(val, set):
             return set(_sanitize_members(val))
+        elif isinstance(val, _BYTES_TYPES):
+            if not _type_is(type(val), _BYTES_TYPES):
+                # A subclass of bytes could hand out other bytes through its buffer: refused, never read.
+                raise SanitizeLimitError("type:unscannable", OVERRIDDEN_READING_REASON)
+            text = bytes(val).decode("utf-8", errors="replace")
+            clean_text, det = redact_secrets(text)
+            if not det:
+                return val
+            detections.extend(det)
+            encoded = clean_text.encode("utf-8")
+            return bytearray(encoded) if type(val) is bytearray else encoded
+        elif _is_opaque_object(val):
+            # An object with no attributes to walk: what its text form shows is masked, as a string.
+            try:
+                text = str(val)
+            except Exception:
+                raise SanitizeLimitError("type:unscannable", "An object could not be read to mask it") from None
+            clean_text, det = redact_secrets(text)
+            if det:
+                detections.extend(det)
+                return clean_text
         return val
 
     sanitized = _sanitize(tool_or_result)
@@ -2736,6 +3159,24 @@ _EVAL_CACHE_MAX = 2048
 EVAL_CACHE_MAX_INPUT = 8 * 1024
 _eval_cache: Dict[Tuple[bool, str], Tuple[Any, ...]] = {}
 _eval_cache_ver = RULES_VERSION
+
+
+def text_input(value: Any, what: str) -> Any:
+    """The text to check: a str as it is, bytes read as UTF-8 (invalid bytes replaced), None as it is (empty input);
+    any other type raises TypeError, because input that is not text is never allowed unread."""
+    # The real type decides, never isinstance(), which asks the object for __class__ (a spoofed one passes as str), and
+    # bytes() is only called on the exact built-in types, since it runs a __bytes__ of its own. A subclass of str is
+    # read through its built-in storage (str.__str__ makes an exact copy without running its code); a subclass of
+    # bytes is refused like any other non-text input.
+    if value is None or type(value) is str:
+        return value
+    if issubclass(type(value), str):
+        return str.__str__(value)
+    if _type_is(type(value), _BYTES_TYPES):
+        return bytes(value).decode("utf-8", errors="replace")
+    # The class name is read with the built-in descriptor of type, never by attribute lookup: a metaclass of the value
+    # could run code of its own to answer __name__.
+    raise TypeError(f"{what} takes text (str or bytes), not {_TYPE_QUALNAME.__get__(type(value))}")
 
 
 # Marks an argument that was not passed, so evaluate(None) keeps its old answer.
@@ -2756,8 +3197,9 @@ def evaluate(text: Optional[str] = _NOT_GIVEN, strict: Optional[bool] = None, *,
         text = input_text
     elif text is _NOT_GIVEN:
         raise TypeError("evaluate() missing the text to check")
-    # None is not a str but keeps its old answer (the check below handles it).
-    input_text = cast(str, text)
+    # None is not a str but keeps its old answer (the check below handles it); bytes are read as UTF-8;
+    # any other type raises TypeError instead of being allowed unread.
+    input_text = cast(str, text_input(text, "evaluate()"))
     strict = _strict(strict)
     if not isinstance(input_text, str) or len(input_text) > EVAL_CACHE_MAX_INPUT:
         return _evaluate_uncached(input_text, strict)

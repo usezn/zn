@@ -51,7 +51,9 @@ env:
 
 jobs:
   test-node:
-    name: Node.js ${{ matrix.node-version }} tests & benchmarks
+    name: Node.js full-matrix tests & benchmarks
+    # No matrix value in the name: GitHub adds the values in parentheses to each job that runs, and a job skipped by
+    # its if is listed under this plain name (a name with ${{ matrix.* }} is shown unexpanded when the job is skipped).
     # Node.js 20.x and 26.x, not required, in the full matrix only. The required Node.js 22.x check is the job
     # below, outside the matrix, so that its name is literal. Draft pull requests skip this job; marking the
     # pull request ready for review runs it.
@@ -97,6 +99,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # The static hook launcher (tools/hook-launcher), so its end-to-end tests run here instead of being skipped.
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: 1.99.0
+          targets: x86_64-unknown-linux-musl
+      - name: Build the static hook launcher for the tests
+        run: |
+          set -euo pipefail
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/hook-launcher"
+          cargo +1.99.0 test --locked --manifest-path tools/hook-launcher/Cargo.toml
+          cargo +1.99.0 build --locked --release --target x86_64-unknown-linux-musl --manifest-path tools/hook-launcher/Cargo.toml
+          echo "ZN_TEST_HOOK_LAUNCHER=$CARGO_TARGET_DIR/x86_64-unknown-linux-musl/release/zn-hook-launcher" >> "$GITHUB_ENV"
       - uses: ./.github/actions/node-tests
         with:
           node-version: 22.x
@@ -239,7 +253,9 @@ jobs:
         run: python bench/bench_python.py
 
   test-python:
-    name: Python ${{ matrix.python-version }} tests & benchmarks (${{ matrix.os }})
+    name: Python full-matrix tests & benchmarks
+    # No matrix value in the name: GitHub adds the values in parentheses to each job that runs, and a job skipped by
+    # its if is listed under this plain name (a name with ${{ matrix.* }} is shown unexpanded when the job is skipped).
     # Every entry except the required Python 3.12 on Ubuntu, which is the job below, outside the matrix so that its
     # name is literal. Draft pull requests skip this job; marking the pull request ready for review runs it.
     if: ${{ (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || github.base_ref == 'main' || startsWith(github.base_ref, 'release/') || github.event.merge_group.base_ref == 'refs/heads/main' || startsWith(github.event.merge_group.base_ref, 'refs/heads/release/') || contains(github.event.pull_request.labels.*.name, 'full-ci')) }}
@@ -699,3 +715,46 @@ jobs:
           fi
           go vet ./...
           go test -race -count=1 ./...
+
+  # Opens one issue when a scheduled run of this workflow fails or a job is cancelled (a timeout cancels a job without
+  # failing it), or adds a comment to the open one, so a failure that only shows in the Actions tab is still seen. It
+  # uses the run's own token (issues: write on this job only) and no secrets, and it needs no checkout: gh reads the
+  # repository name from GH_REPO. Pushes, pull requests and the merge queue show a failure on the commit or the pull request.
+  alert-on-scheduled-failure:
+    name: open or update the scheduled failure issue
+    if: always() && github.repository == 'usezn/zn' && github.event_name == 'schedule' && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
+    needs: [test-node, test-node-22, test-node-18, test-node-24, test-python-312, test-python, python-warnings, python-coverage, lint, pack-node, build-python, go]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      ISSUE_TITLE: zn CI scheduled run failed
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - name: Harden the runner (egress audit)
+        uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
+        with:
+          egress-policy: audit
+      - name: Open or update the failure issue
+        shell: bash
+        run: |
+          set -euo pipefail
+          number="$(gh issue list --state open --limit 100 --json number,title --jq '.[] | select(.title == "zn CI scheduled run failed") | .number' | head -n 1)"
+          cat > "$RUNNER_TEMP/body.md" <<BODY
+          The scheduled run of the "zn CI" workflow failed: ${RUN_URL}
+
+          Open the run to see the job that failed or was cancelled. A job that was cancelled hit its time limit or lost its runner:
+          run the workflow again before looking for a cause in the code.
+
+          This issue stays open until someone closes it. Each later failed scheduled run adds a comment with its link.
+          BODY
+          if [ -n "$number" ]; then
+            gh issue comment "$number" --body-file "$RUNNER_TEMP/body.md"
+            echo "Commented on issue #$number"
+          else
+            gh issue create --title "$ISSUE_TITLE" --body-file "$RUNNER_TEMP/body.md"
+          fi

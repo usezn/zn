@@ -25,7 +25,7 @@ https://api.usezn.com/v30/analyze
 The request has:
 
 - the header `Content-Type: application/json`;
-- the header `Authorization: Bearer <your key>`;
+- the header `Authorization: Bearer <your API key>`;
 - a JSON body with one field, `input`, which holds the text to check.
 
 ## 3. The response
@@ -66,16 +66,25 @@ API_URL = "https://api.usezn.com/v30/analyze"
 def explain_error(error):
     """Print what an HTTP error from the API means, then stop."""
     try:
-        detail = json.loads(error.read().decode("utf-8")).get("error", "")
+        body = json.loads(error.read().decode("utf-8"))
     except (ValueError, AttributeError):
-        detail = ""
+        body = {}
+    if not isinstance(body, dict):
+        body = {}
+    detail = body.get("error", "")
+    code = body.get("code", "")
     if error.code == 401:
         raise SystemExit("The API did not accept ZN_API_KEY. Check that the key is current.")
     if error.code == 402:
         raise SystemExit(f"No plan quota or credits are left. Check your plan or quota at https://usezn.com/pricing/. {detail}")
+    if error.code == 403 and code == "account_banned":
+        raise SystemExit("This account has been suspended. Do not retry. Contact security@usezn.com from your account email.")
+    if error.code == 429 and code == "rate_limited":
+        wait = error.headers.get("Retry-After", "60")
+        raise SystemExit(f"{detail} Wait {wait} seconds, then send the request again.")
     if error.code == 429:
         reset = error.headers.get("Retry-After")
-        wait = f" The quota resets in {reset} seconds." if reset else ""
+        wait = f" The monthly quota resets in {reset} seconds." if reset else ""
         raise SystemExit(f"{detail}{wait} Waiting and retrying the same request will not help.")
     raise SystemExit(f"The API answered with HTTP {error.code}. {detail}")
 
@@ -115,11 +124,14 @@ const API_URL = 'https://api.usezn.com/v30/analyze';
 
 async function explainError(response) {
   let detail = '';
+  let code = '';
   try {
     const body = await response.json();
     detail = body.error ?? '';
+    code = body.code ?? '';
   } catch {
     detail = '';
+    code = '';
   }
   if (response.status === 401) {
     throw new Error('The API did not accept ZN_API_KEY. Check that the key is current.');
@@ -127,9 +139,16 @@ async function explainError(response) {
   if (response.status === 402) {
     throw new Error(`No plan quota or credits are left. Check your plan or quota at https://usezn.com/pricing/. ${detail}`);
   }
+  if (response.status === 403 && code === 'account_banned') {
+    throw new Error('This account has been suspended. Do not retry. Contact security@usezn.com from your account email.');
+  }
+  if (response.status === 429 && code === 'rate_limited') {
+    const wait = response.headers.get('Retry-After') ?? '60';
+    throw new Error(`${detail} Wait ${wait} seconds, then send the request again.`);
+  }
   if (response.status === 429) {
     const reset = response.headers.get('Retry-After');
-    const wait = reset ? ` The quota resets in ${reset} seconds.` : '';
+    const wait = reset ? ` The monthly quota resets in ${reset} seconds.` : '';
     throw new Error(`${detail}${wait} Waiting and retrying the same request will not help.`);
   }
   throw new Error(`The API answered with HTTP ${response.status}. ${detail}`);
@@ -175,15 +194,19 @@ A path that does not exist returns `404` with `{"message": "Not Found"}` from th
 |---|---|---|---|
 | 400 | `missing_input` | The body has no `input` field, or `input` is empty or not a string. | Send `input` as a non-empty string. |
 | 400 | `input_too_long` | `input` is longer than 20,000 characters. | Split the text into shorter parts and send each part. |
+| 400 | `invalid_json` | The body is not valid JSON. | Send the body again as valid JSON. |
 | 401 | `invalid_api_key` | The key is missing, wrong or revoked. | Check `ZN_API_KEY`. If the key was revoked, create a new one on the [connect page](https://usezn.com/connect/). |
 | 402 | `TRIAL_ENDED` | The account has no plan quota and no prepaid credits left to use. | Check your plan, or add credits, on the [pricing page](https://usezn.com/pricing/). Retrying will not help until then. |
-| 403 | none | This endpoint does not return 403. | If you get a 403, check that the URL matches the one in this guide. |
+| 403 | `account_banned` | The account was suspended. Its key gets this answer instead of `401`. | Do not retry. Contact <security@usezn.com> from your account email. |
+| 403 | `model_not_in_plan` | The `model` you asked for is not in your plan. The body lists the models your plan allows in `allowed_models`. | Leave `model` out to use your plan's default model, or pick one from `allowed_models`. |
+| 429 | `rate_limited` | Too many requests for this account in one minute, over the per-minute limit of its plan. The body has `retry_after`, the same number of seconds as the `Retry-After` header. | Wait that many seconds, then send the request again. This is not the monthly quota. |
 | 429 | `MONTHLY_LIMIT_REACHED` or `INSUFFICIENT_QUOTA` | The monthly quota is used up. `INSUFFICIENT_QUOTA` means this input needs more calls than are left this month. | Retrying the same request will not help. The `Retry-After` header gives the seconds until the quota resets at the start of next month. Wait for the reset or check your plan. With `INSUFFICIENT_QUOTA`, a shorter input may still pass. |
-| 500 | `analysis_failed` | The service could not complete the analysis. A body that is not valid JSON also gets this response. | Send valid JSON. If the body is valid, try again later. |
+| 500 | `analysis_failed` | The service could not complete the analysis. | Try again later. |
 
-The Python and Node.js examples above stop on 401, 402 and 429 with a message that says what to do. They do not retry: `Retry-After` on a 429 is the time until the monthly quota resets, so waiting for it and retrying once would not succeed.
+The Python and Node.js examples above stop on 401, 402, 403 and 429 with a message that says what to do. They do not retry on their own. On a 429, read `code` before you choose the next step. For `rate_limited`, wait the `Retry-After` seconds and send the request again. For `MONTHLY_LIMIT_REACHED` or `INSUFFICIENT_QUOTA`, `Retry-After` is the time until the monthly quota resets, so retrying sooner will not succeed.
 
 ## Next steps
 
 - [API reference](api-reference.md): the Node.js and Python functions, their options and their return values.
+- [Go client](go-client.md): call the same API from a Go backend, with typed errors and a check of the input size.
 - [Example: using zn-gate from Node.js](examples/node-api.md): one short example per call of the Node.js package.

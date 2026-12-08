@@ -51,6 +51,7 @@ const { warnNotice, WARN_REASON } = require('../team/effective');
 /* The vault's resolve-policy answer version this engine understands. */
 const RESOLVE_POLICY = 1;
 const { invisibleView } = require('../rules');
+const { monotonicNow, isFresh } = require('../monotonic');
 // normalize.js is loaded on first use. A text with no candidate (a %XX, '' or "") has no decoded view, which is what
 // normalisedView returns for it, so such a text never loads the module. NORM_CANDIDATE must stay equal to CANDIDATE_RE
 // in normalize.js (a test compares the two); this copy has no `g` flag, so it keeps no state between calls.
@@ -157,6 +158,40 @@ function resolveOverlaps(spans) {
   return out;
 }
 
+/* A pattern span found on the text without its wrapped line breaks (invisibleView joins them) that runs over a
+ * secret the direct scan found on its own, one line further down, is the end of the first line only: two keys on
+ * adjacent lines are two detections. The span is cut at that line break; the other key is reported by the direct
+ * scan, so nothing is left unredacted. `direct` is in order, as scanText returns it. */
+function cutAtOwnSecret(s, direct, text) {
+  if (s.source !== 'pattern' || s.end <= s.start) return s;
+  let lo = 0;
+  let hi = direct.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (direct[mid].start <= s.start) lo = mid + 1; else hi = mid;
+  }
+  for (let i = lo; i < direct.length && direct[i].start < s.end; i++) {
+    const d = direct[i];
+    if (d.source !== 'pattern') continue;
+    let cut = d.start;
+    while (cut > s.start && /\s/.test(text[cut - 1])) cut--;
+    if (cut > s.start && text.slice(cut, d.start).includes('\n')) {
+      // The rest of the span must be covered by secrets the direct scan found, one after another; if a filter
+      // rejected part of it, the span stays whole and redacts it.
+      let reach = d.end;
+      for (let j = i + 1; reach < s.end; j++) {
+        let nxt = reach;
+        while (nxt < s.end && /\s/.test(text[nxt])) nxt++;
+        if (nxt >= s.end) break;
+        if (j >= direct.length || direct[j].start > nxt) return s;
+        if (direct[j].source === 'pattern' && direct[j].end > reach) reach = direct[j].end;
+      }
+      return { ...s, end: cut };
+    }
+  }
+  return s;
+}
+
 /**
  * scan(text, ctx) -> Span[]. Synchronous and pure: it never calls the vault.
  * The exact-value layer only sees what the caller already resolved in
@@ -179,11 +214,11 @@ function scan(text, ctx) {
   if (!view && !norm) return direct;
   let all = direct;
   if (view) {
-    all = all.concat(scanText(view.clean, c).map((s) => ({
+    all = all.concat(scanText(view.clean, c).map((s) => cutAtOwnSecret({
       ...s,
       start: view.map[s.start],
       end: s.end > s.start ? view.map[s.end - 1] + 1 : view.map[s.start],
-    })));
+    }, direct, text)));
   }
   // Shell-split quotes and percent-encoding: scanned as one decoded view; a
   // span covers the whole original word or encoded value.
@@ -288,9 +323,9 @@ function projectDir(ctx) {
 function localEntries(ctx) {
   const cwd = projectDir(ctx);
   const key = [cwd || '', ctx.home || '', ctx.exactFiles === false ? 'env' : 'all', ctx.env ? 'custom' : 'process'].join('\0');
-  const now = Date.now();
+  const now = monotonicNow();
   const hit = localCache.get(key);
-  if (hit && hit.env === (ctx.env || process.env) && now - hit.at < CACHE_TTL_MS) return hit.entries;
+  if (hit && hit.env === (ctx.env || process.env) && isFresh(hit.at, CACHE_TTL_MS, now)) return hit.entries;
   const entries = collectSources({ env: ctx.env, cwd, home: ctx.home, files: ctx.exactFiles !== false });
   localCache.set(key, { at: now, entries, env: ctx.env || process.env });
   return entries;
@@ -318,9 +353,9 @@ async function vaultEntries(ctx) {
   let perVault = vaultCache.get(vault);
   if (!perVault) { perVault = new Map(); vaultCache.set(vault, perVault); }
   const project = String(ctx.project || '');
-  const now = Date.now();
+  const now = monotonicNow();
   const hit = perVault.get(project);
-  if (hit && now - hit.at < CACHE_TTL_MS) return hit;
+  if (hit && isFresh(hit.at, CACHE_TTL_MS, now)) return hit;
   const legacy = async () => {
     const list = await vault.exactValues(project);
     return Object.assign({}, none, { at: now, locked: false, entries: (Array.isArray(list) ? list : []).map((e) => Object.assign({}, e, { vault: true })) });

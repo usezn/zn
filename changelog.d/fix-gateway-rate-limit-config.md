@@ -1,0 +1,2 @@
+### Fixed
+- Experimental Rust gateway (not distributed): `security.rate_limit_per_minute` only set the burst size while requests were refilled at a fixed one per second, and `security.rate_limit_enabled` was ignored by the management API. The limit now sets both the burst and the refill rate (one request every 60000 / limit milliseconds), and `rate_limit_enabled = false` turns the limiter off. The limiter keeps one bucket per client IP address and runs before authentication, so clients that share an address (for example behind a proxy) share a bucket.
