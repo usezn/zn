@@ -924,13 +924,21 @@ impl ZnConfig {
         serde_json::from_str(content).map_err(|e| anyhow!(config_parse_problem(file, content, &e)))
     }
 
+    /// Reads a settings file as text. A byte order mark at the start (U+FEFF, which
+    /// Windows editors and PowerShell add when they save "UTF-8") is dropped: it is
+    /// invisible in an editor and not part of the JSON, and the Node.js readers of
+    /// zn already skip it, so a file that works there works here.
     fn read_settings_file(path: &Path) -> Result<String> {
-        std::fs::read_to_string(path).map_err(|e| {
+        let text = std::fs::read_to_string(path).map_err(|e| {
             anyhow!(
                 "zn could not read the settings file {}: {}. Check that the file exists and that this user can read it.",
                 crate::user_errors::display_path(path),
                 crate::user_errors::plain_text(&e.to_string())
             )
+        })?;
+        Ok(match text.strip_prefix('\u{feff}') {
+            Some(rest) => rest.to_string(),
+            None => text,
         })
     }
 
@@ -2344,5 +2352,38 @@ mod kms_type_tests {
                 .to_string();
             assert!(err.contains("kms.key_id"), "{err}");
         }
+    }
+}
+
+#[cfg(test)]
+mod settings_file_bom_tests {
+    use super::*;
+
+    #[test]
+    fn a_byte_order_mark_at_the_start_is_accepted() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("zn.json");
+        std::fs::write(&file, "\u{feff}{\"server\": {\"port\": 8123}}").unwrap();
+        let (config, _) = ZnConfig::load_with_notices(Some(&file)).expect("BOM is accepted");
+        assert_eq!(config.server.port, 8123);
+    }
+
+    #[test]
+    fn a_syntax_error_after_a_byte_order_mark_points_at_the_real_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("zn.json");
+        std::fs::write(&file, "\u{feff}{\"server\": {\"port\": 8123,}}").unwrap();
+        let msg = ZnConfig::load_with_notices(Some(&file))
+            .expect_err("trailing comma")
+            .to_string();
+        assert!(msg.contains("line 1, column 26"), "{msg}");
+    }
+
+    #[test]
+    fn a_file_without_a_mark_is_read_as_before() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("zn.json");
+        std::fs::write(&file, "{}").unwrap();
+        assert_eq!(ZnConfig::read_settings_file(&file).unwrap(), "{}");
     }
 }

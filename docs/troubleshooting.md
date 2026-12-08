@@ -545,6 +545,10 @@ The shield sits between your agent and an MCP server (see [shield](shield.md)). 
 
 **What to do:** restart your agent so that it starts the server again. If the server stops at once, run its command in your own terminal to see its error.
 
+## zn.json starts with a byte order mark
+
+Some Windows editors and PowerShell save "UTF-8" files with an invisible byte order mark (BOM) at the start. zn accepts it: it ignores the mark and reads the rest of the file as usual, so there is nothing to fix. A line and column in an error message count from the first visible character.
+
 ## 20. zn will not write an agent config: symlink, hard link, unreadable or not valid JSON
 
 When you run `zn-gate init`, `init --shadow` or `init --wrap-mcp`, zn changes an agent's configuration file only when it can do so safely. If it cannot, it skips that file and says so. The line looks like this, with the file and the reason after it:
