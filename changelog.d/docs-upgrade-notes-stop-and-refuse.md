@@ -1,0 +1,2 @@
+### Changed
+- The upgrade guide now has a section for the changes after 1.18.0 that stop or refuse something an existing setup used to get away with (audit records that cannot be written, `ZN_LOCAL_ONLY`, signed policies, the neural check, `kms.kms_type`, `https://` URLs, links in project hooks, `evidence` paths and wording, broken custom rules, stricter command checks), each with what you see and the one step to get back to work.

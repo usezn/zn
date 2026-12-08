@@ -288,6 +288,86 @@ Before you go back, look up your versions in
 to 1.7.1 in a zn Team organization with Warn rules. For the full removal steps,
 see [Remove zn-gate](uninstall.md).
 
+## Changes that now stop or refuse something
+
+Some changes after 1.18.0 make zn stop or refuse something that an existing setup used to get away with. Nothing here needs action if your setup is healthy. If one of these shows up after you update, find it below: each entry says what you see and the one step to get back to work.
+
+### `zn start` stops a tool call when the audit record cannot be written
+
+**What you see:** a tool call is stopped instead of passed on when zn cannot write its audit record, for example because the disk is full or the audit database became read-only after zn started. Before, zn passed the call on and only logged the failure.
+
+**What to do:** fix the cause: free disk space, or make the audit database file and its folder writable (see [Troubleshooting](troubleshooting.md#messages-when-the-gateway-starts-zn-start)). Only if you accept calls that run without an audit record, set `audit.require_write` to `false` in `zn.json`, or set `ZN_AUDIT_REQUIRE_WRITE=0`, to get the earlier behavior back.
+
+### `ZN_LOCAL_ONLY` now covers every call to zn cloud
+
+**What you see:** while `ZN_LOCAL_ONLY` is set, `zn-gate team join`, `sync`, `leave`, `status-report` and `connect` refuse to run and exit with a non-zero code, `disconnect` runs only with `--no-revoke`, and the shared usage counts are not uploaded. Before, the switch stopped only text analysis. `zn-gate scan --package`, which reads the public npm registry, is the one command it does not block.
+
+**What to do:** unset `ZN_LOCAL_ONLY` for the command that needs zn cloud. A vault that is already unlocked keeps the setting it started with, so run `zn lock` and `zn unlock` again with the switch set the way you want it.
+
+### `zn analyze` and `zn mcp` refuse to start when a signing key is set and no policy loads
+
+**What you see:** with a signing key or a list of allowed policy hashes set, `zn analyze` and `zn mcp` now stop at start-up when no policy can be loaded, as `zn start` already did. Before, they started without any policy.
+
+**What to do:** check that the policy files are in the policy folder and that their signatures match the key or the hashes. If you do not use signed policies, unset the signing key and the allowed hashes.
+
+### `zn analyze` answers "block" when the neural check cannot run
+
+**What you see:** when the neural or fusion check that your settings turn on cannot run (the model failed to load, `ZN_FAST_BOOT` is set, or the check failed), `zn analyze` prints a result with a `degraded` field and a block with the rule `check_unavailable`, writes a message to stderr and exits with code 2. The `analyze_prompt` tool of `zn mcp` returns an error result. Before, the result was a plain allow and the missing check left no trace.
+
+**What to do:** fix what keeps the check from running (the model file, memory, or remove `ZN_FAST_BOOT`, which is for tests only). To run without the neural check on purpose, turn it off in your settings.
+
+### `zn analyze` blocks text over 4 MiB
+
+**What you see:** `zn analyze` checks text up to 4 MiB in full (the limit was 64 KiB). A longer text gets the block verdict `size:oversize` and exit code 2. The `analyze_prompt` tool answers it with an error result.
+
+**What to do:** send the text in smaller pieces.
+
+### An unknown `kms.kms_type` stops `zn start`
+
+**What you see:** only `local` and `aws` are accepted for `kms.kms_type` (capitals and spaces around the value are ignored). Anything else, such as `AWS-KMS` or `aws_kms`, and an empty value, stops zn at start-up with a message that suggests the closest valid value. `kms.kms_type = "aws"` without `kms.key_id` stops it too. Before, zn quietly used the local vault or the key from your settings.
+
+**What to do:** set `kms.kms_type` to `local` or `aws`, and give `kms.key_id` when you use `aws`.
+
+### The Node.js cloud client refuses a URL that is not `https://`
+
+**What you see:** a `ZN_API_URL` or `--url` that does not start with `https://` is refused before anything is sent, so an API key cannot travel in clear text. `http://` is accepted only for `localhost`, `127.0.0.1` and `::1`. The call then falls back to the local rules like any other cloud error.
+
+**What to do:** use an `https://` address.
+
+### `zn hooks install --project` refuses links outside the project
+
+**What you see:** `zn hooks install --project` and `zn hooks uninstall --project` stop with exit code 64 when an agent's project settings file is a symbolic link or has other hard links, when a folder on its path is a link, or when the path leaves the project. Nothing is read, backed up or written. Before, zn followed the link.
+
+**What to do:** replace the link with a regular file inside the project, or move the real file into the project, and run the command again.
+
+### `evidence` refuses to overwrite or follow some paths, and the verify wording changed
+
+**What you see:**
+
+- `evidence --export --output FILE` refuses a symbolic link (or Windows junction) at that path with exit code 2. A regular file there is still replaced.
+- `evidence --export --manifest` refuses, with exit code 2, when `FILE.manifest.json` already exists or is a link, and writes nothing.
+- `evidence pack --out` refuses a link or a folder that cannot be read with exit code 2.
+- `evidence --verify` no longer prints "ALL SHA-256 HASHES VERIFIED (IMMUTABLE)". It prints "CHAIN INTACT" with the number of records and the tip hash. A script that looks for the old text will stop matching.
+
+**What to do:** give a path that is not a link, or move or delete the old manifest first. In a script, test the exit code, not the text. Keep the tip hash and the record count somewhere else and compare them later: the chain proves that no record was changed in the middle, not that the log was not cut short.
+
+### A broken custom rules file is no longer treated as "clean"
+
+**What you see:** when the project rules file (`zn.config.json` or `.znrules`) cannot be read or holds an invalid pattern, zn no longer treats tool output as clean. The agent is told that the custom patterns were not checked, and zn prints one line on stderr. Commands were already blocked in that case.
+
+**What to do:** fix the file.
+
+### Some commands and calls that passed before are now blocked
+
+**What you see:** the checks are stricter in several places, so an action your agent ran before can now be blocked with a plain message that names the reason:
+
+- a shell command nested more than three levels deep, or a command whose variables could not be filled in within the size limit;
+- a recursive delete run through an interpreter with a versioned name (`python3.11.2`, `node22`), and the `.env` file and zn state folder in more spellings (glued names, Windows and Git Bash paths, paths read after `cd`);
+- an MCP tool call whose arguments name the zn state folder, a credential file or a private key;
+- a web fetch whose URL has a part over 1 MB, because zn cannot check it all.
+
+**What to do:** read the message: it says what zn could not check. Ask your agent to do it in a simpler way (a flatter command, a plain path, a shorter URL). If the action is yours to take, run it in your own terminal. See [Troubleshooting](troubleshooting.md#block-and-warn-reasons-by-family).
+
 ## What each release asks you to do
 
 Versions from 1.8.0 on. "No action" means that updating the package is enough.
