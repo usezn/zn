@@ -111,6 +111,21 @@ function load(file = statsFile()) {
 }
 
 /**
+ * The state of the stats file: 'missing' (no file yet: a new install), 'damaged' (the file is empty, not JSON, not in
+ * the stats shape, or cannot be read) or 'ok'. Read-only and never throws; load() keeps its own fallback.
+ */
+function fileState(file = statsFile()) {
+  let data;
+  try {
+    data = JSON.parse(readRegularText(file));
+  } catch (e) {
+    return e && e.code === 'ENOENT' ? 'missing' : 'damaged';
+  }
+  const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+  return isObj(data) && isObj(data.days) ? 'ok' : 'damaged';
+}
+
+/**
  * A stats file that cannot be read is replaced by a fresh one on the next write. Keep the first unreadable copy
  * next to it (stats.damaged.json) so the history is not lost without a trace. Best effort, never throws.
  */
@@ -284,5 +299,5 @@ function topRules({ days = TOP_RULES_DAYS, limit = TOP_RULES_LIMIT, now = new Da
     .map(([id, count]) => ({ id, name: TOP_RULE_NAME, count }));
 }
 
-module.exports = { topRules, TOP_RULES_DAYS, znHome, userHome, _useRealHome, record, recordEvent, summary, load, statsFile, enabled, normType, normName, today, KEEP_DAYS, known,
+module.exports = { fileState, topRules, TOP_RULES_DAYS, znHome, userHome, _useRealHome, record, recordEvent, summary, load, statsFile, enabled, normType, normName, today, KEEP_DAYS, known,
   percentile, latencySummary, latencyReport, LATENCY_KEEP };

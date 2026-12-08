@@ -42,6 +42,21 @@ def load(path: Optional[str] = None) -> Dict[str, Any]:
     return {"version": 1, "days": {}, "events": {}}
 
 
+DAMAGED_MESSAGE = "zn-gate stats: stats file is damaged: {}. Move it away and zn-gate starts a new one.\n"
+
+
+def state(path: Optional[str] = None) -> str:
+    # 'missing' (no file yet: a new install), 'damaged' (empty, not JSON, not the stats shape, or unreadable) or 'ok'.
+    try:
+        with open(path or stats_file(), "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except FileNotFoundError:
+        return "missing"
+    except (OSError, ValueError):
+        return "damaged"
+    return "ok" if isinstance(data, dict) and isinstance(data.get("days"), dict) else "damaged"
+
+
 def _num(v: Any) -> int:
     try:
         n = int(v or 0)

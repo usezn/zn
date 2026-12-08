@@ -44,3 +44,28 @@ def test_cli_stats_json(tmp_path, monkeypatch):
     env = dict(os.environ, PYTHONPATH=str(SRC) + os.pathsep + os.environ.get("PYTHONPATH", ""))
     out = subprocess.run([sys.executable, "-m", "zn_gate.cli", "stats", "--json"], capture_output=True, text=True, check=True, env=env).stdout
     assert json.loads(out)["total"]["checked"] == 2
+
+
+def run_stats_cli(tmp_path, *args):
+    env = dict(os.environ, ZN_HOME=str(tmp_path), PYTHONPATH=str(SRC) + os.pathsep + os.environ.get("PYTHONPATH", ""))
+    return subprocess.run([sys.executable, "-m", "zn_gate.cli", "stats", *args], capture_output=True, text=True, env=env)
+
+
+def test_missing_stats_file_is_not_damaged(tmp_path):
+    assert stats.state(str(tmp_path / "stats.json")) == "missing"
+    r = run_stats_cli(tmp_path)
+    assert r.returncode == 0
+    assert "Nothing recorded yet" in r.stdout
+
+
+def test_damaged_stats_file_is_reported_with_its_path(tmp_path):
+    path = str(tmp_path / "stats.json")
+    want = "zn-gate stats: stats file is damaged: {}. Move it away and zn-gate starts a new one.\n".format(path)
+    for content in ["", "{}", "not json", "[]", '{"days": []}', '{"days": null}']:
+        (tmp_path / "stats.json").write_text(content)
+        assert stats.state(path) == "damaged", content
+        for args in ([], ["--json"]):
+            r = run_stats_cli(tmp_path, *args)
+            assert r.returncode == 1, (content, args)
+            assert r.stdout == "", (content, args)
+            assert r.stderr == want, (content, args)

@@ -698,7 +698,7 @@ zn-gate stats [--days 30] [--json]
 zn-gate stats share on|off|status|show
 ```
 
-What zn-gate did on this machine: local counts for the last `--days` days (1 to 90, default 30). Exit codes: `0` done, `2` wrong usage.
+What zn-gate did on this machine: local counts for the last `--days` days (1 to 90, default 30). Exit codes: `0` done, `1` the stats file is damaged (it is empty, not JSON or not in the stats shape): the message gives its path and the next step, `2` wrong usage. A stats file that does not exist yet is not damaged: the output says `Nothing recorded yet`.
 
 `stats` also prints a `Top rules` block: the five detector ids that matched most often, each with its count. It covers the last 7 days, or the last `--days` days when you pass `--days`. Only detector ids, the generic label `Built-in detector` and counts are shown, never values, paths or command text, and nothing new is stored. A line below the block names the most frequent id. The npm package adds `zn why`, which explains your last block. The Python package points to the [troubleshooting page](https://usezn.com/docs/zn-gate/troubleshooting/) instead, because `why` is only in the npm package. The block is left out when nothing matched in the window.
 

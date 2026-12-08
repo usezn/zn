@@ -65,13 +65,18 @@ test('with no stats file the summary says nothing is recorded yet', async () => 
   assert.doesNotMatch(r.out, /events checked/);
 });
 
-test('an empty or damaged stats file is treated like no data', async () => {
-  for (const content of ['', '{}', 'not json', '[]']) {
-    reset();
-    fs.writeFileSync(stats.statsFile(), content);
-    const r = await run([]);
-    assert.equal(r.code, 0, JSON.stringify(content));
-    assert.match(r.out, /Nothing recorded yet/);
+test('a damaged stats file is reported with its path and exits 1, never shown as nothing recorded', async () => {
+  const file = stats.statsFile();
+  const want = `zn-gate stats: stats file is damaged: ${file}. Move it away and zn-gate starts a new one.\n`;
+  for (const content of ['', '{}', 'not json', '[]', '{"days":[]}', '{"days":null}']) {
+    for (const args of [[], ['--json']]) {
+      reset();
+      fs.writeFileSync(file, content);
+      const r = await run(args);
+      assert.equal(r.code, 1, JSON.stringify(content));
+      assert.equal(r.out, '', JSON.stringify(content));
+      assert.equal(r.err, want, JSON.stringify(content));
+    }
   }
 });
 
