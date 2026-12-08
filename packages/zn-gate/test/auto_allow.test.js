@@ -500,7 +500,7 @@ test('evidence: a refused or asked call writes no record from auto-allow', async
   assert.deepEqual(evidenceLines(off), []);
 });
 
-test('evidence: the record goes to the folder ZN_HOME names and keeps the chain on a second call', async (t) => {
+test('evidence: a second allowed call is chained to the first record', async (t) => {
   const s = setup(t, ON);
   await answer(bash('pwd', s.cwd), s.home);
   await answer(bash('ls', s.cwd), s.home);
