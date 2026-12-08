@@ -206,6 +206,8 @@ function isReadOnlyCommand(command, cwd) {
  */
 function isSafeCall(ev) {
   try {
+    // Programs are trusted only by their /bin or /usr/bin path, which Windows does not have: never an allow there.
+    if (process.platform === 'win32') return false;
     if (!ev || ev.tool !== 'bash' || ev.toolName !== 'Bash' || !ev.input) return false;
     const ti = ev.raw && ev.raw.tool_input;
     if (!ti || typeof ti !== 'object' || Array.isArray(ti)) return false;

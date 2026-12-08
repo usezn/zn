@@ -7,7 +7,8 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const os = require('os');
 const policy = require('../lib/hooks/policy');
-const { cpuNow, cpuMsSince, cpuBudget } = require('./helpers/time_budget');
+const { budget } = require('./helpers/time_budget');
+const { assertLinear } = require('./helpers/time_ratio');
 
 const opts = { home: os.homedir(), cwd: process.cwd(), env: {} };
 const denied = (c) => policy.bashDenial(c, opts);
@@ -109,13 +110,15 @@ test('escapes split by shell quotes or a line continuation, and shell-only escap
   for (const c of cmds) assert.ok(denied(c), 'not refused: ' + c);
 });
 
-test('the escape decoding is fast on a long run of escapes and ignores impossible code points', () => {
-  const start = cpuNow();
-  denied('node -e "require(\'' + '\\x2f'.repeat(15000) + 'x\').loadStoredKey()"');
-  denied('node -e "require(\'' + '\\u{110000}\\u{ffffff}'.repeat(3000) + '\').loadStoredKey()"');
-  denied('node -e "require(\'' + '\\x"'.repeat(20000) + 'x\').loadStoredKey()"');
-  const ms = cpuMsSince(start);
-  assert.ok(ms < cpuBudget(1000), 'took ' + ms + ' ms CPU');
+// An absolute time limit failed on a slow, contended runner for work that is quick on an idle machine:
+// the check is that 4x the escapes cost about 4x the CPU, not a number of milliseconds.
+test('the escape decoding takes time in proportion to a long run of escapes and ignores impossible code points', () => {
+  const build = (k) => [
+    'node -e "require(\'' + '\\x2f'.repeat(k) + 'x\').loadStoredKey()"',
+    'node -e "require(\'' + '\\u{110000}\\u{ffffff}'.repeat(Math.ceil(k / 5)) + '\').loadStoredKey()"',
+    'node -e "require(\'' + '\\x"'.repeat(Math.ceil((k * 4) / 3)) + 'x\').loadStoredKey()"',
+  ];
+  assertLinear((cmds) => { for (const c of cmds) denied(c); }, build, 15000, 'long runs of escapes');
 });
 
 test('a name built from quoted pieces, a path join or a Bun cache folder is recognised', () => {
@@ -149,15 +152,15 @@ test('joined pieces of other modules and look-alike names stay allowed', () => {
 });
 
 test('the join and version patterns stay linear on long adversarial lines', () => {
-  const start = cpuNow();
+  const start = process.hrtime.bigint();
   denied('node -e "require(' + "'" + ' '.repeat(40000) + "x')" + '.loadStoredKey()"');
   denied('node -e "require(' + "' + ' + '".repeat(15000) + ').loadStoredKey()"');
   denied('node -e "require(' + "', '".repeat(15000) + ').loadStoredKey()"');
   denied('node -e "require(\'zn-gate' + '@a'.repeat(15000) + '/lib/clien\').loadStoredKey()"');
   denied('node -e "require(' + "'zn-gate@'".repeat(8000) + ').loadStoredKey()"');
   denied('node -e "require(\'' + "'   ".repeat(12000) + '\').loadStoredKey()"');
-  const ms = cpuMsSince(start);
-  assert.ok(ms < cpuBudget(1500), 'took ' + ms + ' ms CPU');
+  const ms = Number(process.hrtime.bigint() - start) / 1e6;
+  assert.ok(ms < budget(1500), 'took ' + ms + ' ms');
 });
 
 test('joins with escaped quotes, line breaks, .concat, join(empty), shell-decoded quotes and a Deno cache folder are recognised', () => {
@@ -185,13 +188,13 @@ test('joins with escaped quotes, line breaks, .concat, join(empty), shell-decode
 test('the new join patterns stay linear on long adversarial lines', () => {
   const NL = String.fromCharCode(10);
   const BS = String.fromCharCode(92);
-  const start = cpuNow();
+  const start = process.hrtime.bigint();
   denied('node -e "require(' + ("'" + NL).repeat(30000) + ').loadStoredKey()"');
   denied('node -e "require(' + (BS + '" ' + BS).repeat(20000) + ').loadStoredKey()"');
   denied('node -e "require(' + "'.concat(".repeat(15000) + ').loadStoredKey()"');
   denied('node -e "require(' + ("'" + BS + NL + ' ').repeat(15000) + ').loadStoredKey()"');
   denied('node -e "require(\'zn-gate/1' + '/2'.repeat(15000) + '/lib/clien\').loadStoredKey()"');
   denied("printf '" + (BS + 'x27 + ').repeat(15000) + "' | node");
-  const ms = cpuMsSince(start);
-  assert.ok(ms < cpuBudget(1500), 'took ' + ms + ' ms CPU');
+  const ms = Number(process.hrtime.bigint() - start) / 1e6;
+  assert.ok(ms < budget(1500), 'took ' + ms + ' ms');
 });
