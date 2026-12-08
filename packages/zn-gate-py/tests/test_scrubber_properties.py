@@ -154,6 +154,17 @@ def test_several_fake_keys_in_one_text_are_all_redacted(picks, data, pre, post):
     assert len(found) >= len(keys), [d["rule"] for d in found]
 
 
+def test_keys_on_adjacent_lines_report_one_detection_per_secret():
+    # Two different fake secrets on adjacent lines (an OpenAI-style key, then a PyPI-style key)
+    # are two detections, one per secret, and no text of either survives.
+    first = "sk-proj-" + MARKER + "0" * 28
+    second = "pypi-AgE" + MARKER + "0" * 19 + "111122233445566778899BCDFGHNOQR"
+    for sep in ("\n", "\r\n", " \n", "\n\n", " "):
+        out, found = R.redact_secrets(first + sep + second)
+        assert first not in out and second not in out and MARKER not in out, out
+        assert len(found) == 2, [d["rule"] for d in found]
+
+
 @SETTINGS
 @given(prefix=st.sampled_from(["ASIA", "ABIA", "ACCA"]), data=st.data(), pre=WORD, post=WORD)
 def test_aws_session_key_id_with_example_suffix_is_redacted(prefix, data, pre, post):

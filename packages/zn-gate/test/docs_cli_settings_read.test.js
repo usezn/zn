@@ -16,6 +16,11 @@ const cliDoc = path.join(repo, 'docs', 'cli.md');
 // The settings this test was written for. The parser must find each of them in the tables.
 const EXPECTED = ['ZN_CLOUD', 'ZN_LOCAL_ONLY', 'ZN_STAGE', 'ZN_API_URL', 'ZN_STATS', 'ZN_VERBOSE', 'NO_COLOR'];
 
+/** docs/cli.md with LF line breaks: a Windows checkout may turn them into CRLF, and the parser looks for \n. */
+function readCliDoc() {
+  return fs.readFileSync(cliDoc, 'utf8').replace(/\r\n/g, '\n');
+}
+
 /** The text of the "## Settings" section, up to its "### All environment variables" part. */
 function settingsSection(md) {
   const start = md.indexOf('\n## Settings\n');
@@ -90,12 +95,12 @@ test('the scanner counts reads and ignores comments, strings and assignments', (
 });
 
 test('the Settings tables of docs/cli.md list the expected variables', { skip: !present && 'docs/cli.md not found' }, () => {
-  const names = documentedVariables(settingsSection(fs.readFileSync(cliDoc, 'utf8')));
+  const names = documentedVariables(settingsSection(readCliDoc()));
   for (const name of EXPECTED) assert.ok(names.includes(name), name + ' is listed in the Settings tables of docs/cli.md');
 });
 
 test('every variable in the Settings tables of docs/cli.md is read by code under lib/ or bin/', { skip: !present && 'docs/cli.md not found' }, () => {
-  const names = documentedVariables(settingsSection(fs.readFileSync(cliDoc, 'utf8')));
+  const names = documentedVariables(settingsSection(readCliDoc()));
   const sources = codeSources();
   const missing = names.filter((name) => !sources.some(({ src }) => readsVariable(src, name)));
   assert.deepEqual(missing, [], 'documented in docs/cli.md Settings but not read under lib/ or bin/: ' + missing.join(', '));
