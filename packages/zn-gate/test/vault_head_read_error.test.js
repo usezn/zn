@@ -281,11 +281,40 @@ test('daemon: a start refused for a transient read error writes nothing and keep
 test('daemon: a garbage last line still stores the tamper mark', async (t) => {
   const { c, file } = await start(t);
   fs.appendFileSync(file, '{"not json\n');
-  try { await c.setSecret('K2', 'value-' + crypto.randomBytes(8).toString('hex'), { mode: 'env' }); } catch (e) { /* may be refused */ }
+  const before = fs.readFileSync(file, 'utf8');
+  await assert.rejects(c.setSecret('K2', 'value-' + crypto.randomBytes(8).toString('hex'), { mode: 'env' }), /Nothing was written past it/);
+  assert.strictEqual(fs.readFileSync(file, 'utf8'), before, 'nothing is appended');
+  assert.ok(!(await c.listSecrets()).some((s) => s.name === 'K2'), 'the refused secret is not kept');
   const v = await c.auditVerify();
   assert.strictEqual(v.ok, false);
   assert.strictEqual(v.tampered, true, JSON.stringify(v));
 });
+
+/* The last record is changed but is still a valid record, or the last line is gone: the head
+ * check fails, the mark is stored and the write is refused with nothing appended. */
+const HEAD_CHANGES = [
+  ['a different MAC', (lines) => { const r = JSON.parse(lines[lines.length - 1]); r.mac = (r.mac[0] === 'a' ? 'b' : 'a') + r.mac.slice(1); lines[lines.length - 1] = JSON.stringify(r); return lines; }],
+  ['a different seq', (lines) => { const r = JSON.parse(lines[lines.length - 1]); r.seq += 1; lines[lines.length - 1] = JSON.stringify(r); return lines; }],
+  ['the last line removed', (lines) => lines.slice(0, -1)],
+];
+
+for (const [name, change] of HEAD_CHANGES) {
+  test('daemon: a last record with ' + name + ' refuses the write, appends nothing and stores the mark', async (t) => {
+    const { c, file } = await start(t);
+    await c.setSecret('K9', 'value-' + crypto.randomBytes(8).toString('hex'), { mode: 'env' });
+    const lines = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean);
+    assert.ok(lines.length >= 2);
+    fs.writeFileSync(file, change(lines).join('\n') + '\n');
+    const before = fs.readFileSync(file);
+    const original = 'value-' + crypto.randomBytes(8).toString('hex');
+    await assert.rejects(c.setSecret('K9', original, { mode: 'env' }), /Nothing was written past it/);
+    assert.ok(fs.readFileSync(file).equals(before), 'the audit file is byte-identical');
+    assert.strictEqual(await c.sameSecretValue('K9', original), false, 'the secret is unchanged');
+    const v = await c.auditVerify();
+    assert.strictEqual(v.ok, false);
+    assert.strictEqual(v.tampered, true, JSON.stringify(v));
+  });
+}
 
 test('isReadError: only transient file system read codes are read errors', () => {
   for (const code of ['EIO', 'EMFILE', 'ENFILE', 'EAGAIN', 'EBUSY']) {
@@ -345,11 +374,12 @@ for (const [name, line] of BAD_LAST_LINES) {
     const { c, file } = await start(t);
     fs.appendFileSync(file, line);
     const before = fs.readFileSync(file, 'utf8');
-    try { await c.setSecret('K2', 'value-' + crypto.randomBytes(8).toString('hex'), { mode: 'env' }); } catch (e) { /* may be refused */ }
+    await assert.rejects(c.setSecret('K2', 'value-' + crypto.randomBytes(8).toString('hex'), { mode: 'env' }), /Nothing was written past it/);
+    assert.strictEqual(fs.readFileSync(file, 'utf8'), before, 'nothing is appended');
+    assert.ok(!(await c.listSecrets()).some((s) => s.name === 'K2'), 'the refused secret is not kept');
     const v = await c.auditVerify();
     assert.strictEqual(v.ok, false);
     assert.strictEqual(v.tampered, true, JSON.stringify(v));
-    assert.ok(fs.readFileSync(file, 'utf8').startsWith(before), 'the log is not rewritten');
   });
 }
 

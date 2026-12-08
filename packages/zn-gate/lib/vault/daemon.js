@@ -439,8 +439,12 @@ function appendChecked(state, event, extra) {
     const h = audit.checkHead(file, secrets.auditHead);
     // A transient read error is not tampering: store no mark, but write nothing past a head that was not checked.
     if (h.readError) throw readRefusal(readErrorText(h.error));
-    if (!h.ok) recordTamper(state, h.reason, h.found);
-    else {
+    // A failed head check (last record changed, replaced, or removed) is a finding: store the mark and refuse the write.
+    if (!h.ok) {
+      recordTamper(state, h.reason, h.found);
+      throw tamperRefusal('the audit log was changed behind the vault: ' + h.reason);
+    }
+    {
       const c = chainStatus(state);
       // The whole chain could not be read: nothing is appended past a log that was not checked.
       // A transient IO error stores no mark; anything else was stored as a tamper finding.
