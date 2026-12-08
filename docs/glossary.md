@@ -120,6 +120,24 @@ Short meanings of words used in the zn-gate docs.
 
 **Stats**: local counts of what zn-gate did on your machine (`stats`). They are not sent unless you turn on `stats share`. See the [`stats` command](cli.md#stats).
 
+**LTS** (long-term support): the Node.js version meant for everyday use, which gets fixes for years. On [nodejs.org](https://nodejs.org/), download the one marked LTS.
+
+**npm and `npx`**: npm downloads and installs programs written for Node.js, such as zn-gate, from an online catalog called the registry. `npx` runs one without installing it for good.
+
+**Environment variable**: a named setting your terminal hands to the programs it starts, for example `ZN_STRICT=1`. It lasts for that terminal window unless you save it in a settings file.
+
+**Flag** (or option): an extra word after a command that starts with `-` or `--` and changes how the command works, such as `--dry-run`.
+
+**Fail-closed and fail-open**: what zn does when it cannot check something. Fail-closed (the normal way) blocks the action. Fail-open lets it through and says so.
+
+**Daemon**: a small program that keeps running in the background. The vault has one, so that `unlock` can stay open for a while.
+
+**Symlink and hard link**: a second name that points to another file. zn refuses to change an agent's settings file through one, because it could change a different file by mistake.
+
+**TLS certificate**: the proof a website shows that it is the real one, so that data sent to it is private. Company networks sometimes add their own certificate, and then zn needs to be told to trust it.
+
+**p50 and p95**: how long something takes. p50 is the usual time: half of the calls were faster. p95 is a slow one: 95 of every 100 calls were faster.
+
 ## Worked examples
 
 These examples show terms from this page. The values are fake.

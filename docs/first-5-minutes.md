@@ -63,7 +63,7 @@ The test folder was deleted.
 Decision time per tool call: no data yet. It is measured on each tool call your agent makes through zn.
 ```
 
-The `Decision time per tool call` line is the time zn takes to decide each tool call your agent makes on this machine, as the p50 and p95 of the calls it has measured recently. It says `no data yet` until zn has checked a tool call. [What you will see](check.md#what-you-will-see) explains it.
+The `Decision time per tool call` line is the time zn takes to decide each tool call your agent makes on this machine, as the p50 and p95 of the calls it has measured recently (p50 is the usual time: half the calls were faster; p95 is a slow one: 95 of every 100 calls were faster). It says `no data yet` until zn has checked a tool call. [What you will see](check.md#what-you-will-see) explains it.
 
 `OK` means that agent is protected. A line that starts with `-` means zn is not set up for that agent, or the agent is not on your machine. A line with `NOT protected` says why and what to run. More in [check.md](check.md).
 
@@ -187,7 +187,7 @@ On Windows, zn prints the `.cmd` form in its own messages, so copy the command i
 - `init` only prints steps and changes nothing: an AI agent or a script ran it. Run it yourself in your own terminal.
 - `check` says `NOT protected`: the line says what to run.
 - zn blocked something you need: use `npx -y zn-gate env shadow .env` for secrets, or ask in [Discussions](https://github.com/usezn/zn/discussions).
-- Another message? The [troubleshooting guide](troubleshooting.md) explains the eighteen most common ones.
+- Another message? The [troubleshooting guide](troubleshooting.md) explains the most common ones, one numbered section each.
 
 ## Remove zn-gate
 

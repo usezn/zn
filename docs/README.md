@@ -38,13 +38,12 @@ The full list of guides follows below. If a word is unfamiliar, see the [Glossar
 | [Remove zn-gate](uninstall.md) | Uninstall in one step or piece by piece, run from your own terminal | Everyone |
 | [First project walkthrough](examples/first-project-walkthrough.md) | One example project from install to uninstall, with fake values | Newcomers |
 | [Example: Python package first run](examples/python-only-first-run.md) | From `pip install zn-gate` to a blocked fake secret, without Node.js | Python developers |
-| [Install matrix](install-matrix.md) | Install methods by operating system, with the command that verifies each one | Everyone |
+| [Install matrix](install-matrix.md) | Install methods by operating system, how to verify each one, and installing without internet | Everyone |
 | [Command line reference](cli.md) | Every command, option and exit code | Everyone |
 | [Exit codes](exit-codes.md) | The exit code of every command, on one page | Everyone |
 | [Command cheat sheet](commands-cheatsheet.md) | Every command, its main flags and one example, on one page | Everyone |
 | [First 5 minutes checklist](first-5-minutes-checklist.md) | A printable version of the numbered steps in First 5 minutes | Everyone |
-| [FAQ: update and remove](faq.md) | Short answers to common questions about updating and removing zn-gate | Everyone |
-| [Files and folders](files-and-folders.md) | The files and folders the commands read or write | Everyone |
+| [Files and folders](files-and-folders.md) | The files and folders that zn-gate reads or writes, such as the `.zn` folder | Everyone |
 | [Examples](examples/README.md) | Worked examples, in alphabetical order, with made-up values | Everyone |
 
 ## Everyday use
@@ -54,7 +53,7 @@ The full list of guides follows below. If a word is unfamiliar, see the [Glossar
 | [Destructive commands](destructive-commands.md) | Refuses commands that wipe a machine (on by default), and more, such as a download run unread, if you turn them on | Everyone |
 | [Packages your agent installs](package-install-check.md) | Optional and off by default: asks you before an agent installs a package whose name looks like a well-known one, or (online mode) does not exist or is brand new. Never blocks | Everyone |
 | [Network requests that carry personal data](egress-check.md) | Asks you before an agent sends your email address, phone number or a literal secret in a curl, wget, WebFetch or MCP request | Everyone |
-| [Protect MCP servers](shield.md) | Wrap an MCP server with the shield, shadow mode and tool pins | Everyone who uses MCP servers |
+| [Protect MCP servers](shield.md) | Put the shield between your agent and an MCP server (a tool your agent connects to), try it in watch-only mode first, and get told when a tool changes | Everyone who uses MCP servers |
 | [Reach](reach.md) | What the coding agents on your machine can reach (secrets by name, credential files, MCP servers) | Everyone |
 | [Report](report.md) | A weekly summary of what zn-gate blocked and hid | Everyone |
 | [Examples: stats and report](examples/stats-and-report.md) | Worked examples of `stats` and `report` with sample output | Everyone |
@@ -66,12 +65,10 @@ The full list of guides follows below. If a word is unfamiliar, see the [Glossar
 | [Example: cloud check settings](examples/cloud-check-settings.md) | Each cloud check setting with its effect, one fake command and what leaves the machine | Anyone who opts in |
 | [Audit](audit.md) | Review a repository's agent configuration before you open it | Developers, reviewers |
 | [Connect](connect.md) | Turn on the optional cloud check, and turn it off | Anyone who opts in |
-| [Files and folders](files-and-folders.md) | The files and folders that zn-gate reads or writes, such as the `.zn` folder | Everyone |
 | [Agent compatibility](compat.md) | What the scrubber can do in each agent | Everyone choosing or configuring an agent |
 | [Editors and coding agents](editors/README.md) | Protection level and two-minute setup per editor | Editor users |
 | [zn-gate inside a sandbox](sandboxes.md) | How zn-gate works with Docker Sandboxes and Eclipse Enclave, and what the sandbox adds | Users who run agents in a sandbox |
 | [Install, verify and uninstall by agent](by-agent.md) | The steps for each supported agent on one page | Editor users |
-| [Install matrix](install-matrix.md) | Install methods by operating system, how to verify each one, and installing without internet | Everyone |
 
 ## Worked examples
 
@@ -106,13 +103,13 @@ More short walk-throughs in [examples/](examples/), all with fake values:
 | [Architecture](architecture.md) | The three checks, the local engine and how zn-gate attaches to an agent | Developers, security reviewers |
 | [Threat model](threat-model.md) | What the scrubber and broker protect against, and what they do not | Security reviewers |
 | [What runs locally and what goes to the API](local-checks-and-api-data.md) | Which checks run on your computer, when the optional cloud check is called, the exact request it sends, and how to keep everything local | Everyone |
-| [Hardware-backed vault key (proposal)](hardware-backed-vault-key.md) | An idea for tying the vault key to a security key, TPM or Secure Enclave; not built | Security reviewers |
+| [Hardware-backed vault key (proposal)](hardware-backed-vault-key.md) | An idea for locking the vault key to a security key or to the secure chip in your computer (TPM or Secure Enclave); not built | Security reviewers |
 | [OWASP mapping](owasp-mapping.md) | Which zn-gate rules and features touch each category of the OWASP LLM and MCP Top 10, what is not covered, and the agent CVEs that `zn audit` reports | Security reviewers |
 | [Performance](performance.md) | How long the agent hooks take, with the script to reproduce it | Developers |
 | [API reference](api-reference.md) | Node.js and Python functions | Developers |
 | [API data handling](api-data-handling.md) | What the analysis API keeps, for how long, and how to delete it | Developers, security reviewers |
-| [Verify a release](verify-release.md) | Check signatures and build provenance of a download | Security-minded users |
-| [Rust gateway (legacy)](rust-core.md) | The original gateway in `src/`, not released | Contributors |
+| [Verify a release](verify-release.md) | Check that a download is genuine and was built from the public code (signatures and build provenance) | Security-minded users |
+| [Rust gateway (legacy)](rust-core.md) | The original server version of zn-gate in `src/`, kept for contributors and not released | Contributors |
 
 ## Security advisories
 
