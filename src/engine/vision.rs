@@ -229,8 +229,8 @@ fn strip_jpeg_metadata(data: &[u8]) -> Vec<u8> {
             break;
         }
         let seg_len = u16::from_be_bytes([data[i + 2], data[i + 3]]) as usize;
-        let total = 2 + seg_len;
-        if i + total > data.len() {
+        let total = seg_len.saturating_add(2);
+        if i.saturating_add(total) > data.len() {
             out.extend_from_slice(&data[i..]);
             break;
         }
@@ -260,8 +260,8 @@ fn strip_png_metadata(data: &[u8]) -> Vec<u8> {
     while i + 12 <= data.len() {
         let len = u32::from_be_bytes([data[i], data[i + 1], data[i + 2], data[i + 3]]) as usize;
         let kind = &data[i + 4..i + 8];
-        let total = 12 + len;
-        if i + total > data.len() {
+        let total = len.saturating_add(12);
+        if i.saturating_add(total) > data.len() {
             out.extend_from_slice(&data[i..]);
             break;
         }
