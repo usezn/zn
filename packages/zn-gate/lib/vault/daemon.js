@@ -431,10 +431,15 @@ function codeSuffix(err) {
  * record in the file before the daemon appends, and the whole chain must
  * verify (a change in the middle of the log is not seen by the head alone);
  * if not, the checkpoint stays and the tamper mark is stored. */
-function appendChecked(state, event, extra) {
+function appendChecked(state, event, extra, cfg) {
   const secrets = state.secrets;
   if (!secrets) throw znError(CODES.LOCKED, 'vault locked');
   const file = state.paths.auditFile;
+  // refuseMarked (the shutdown record): a log that already carries a tamper mark failed a check, so nothing
+  // is appended past it. The mark stays in secrets.age until the user accepts the log on purpose.
+  if (secrets.auditTamper && cfg && cfg.refuseMarked) {
+    throw tamperRefusal('the audit log was changed behind the vault (noticed ' + secrets.auditTamper.at + '): ' + secrets.auditTamper.reason);
+  }
   if (!secrets.auditTamper) {
     const h = audit.checkHead(file, secrets.auditHead);
     // A transient read error is not tampering: store no mark, but write nothing past a head that was not checked.
@@ -1240,8 +1245,8 @@ async function serve(opts) {
       await state.serial(async () => {
         if (state.secrets) {
           try {
-            // Nothing is appended past a head that was not checked.
-            if (!noRecord) appendChecked(state, { mode: reason === 'lock' ? 'lock' : 'expire', decision: 'allow', reason }, {});
+            // Nothing is appended past a head that was not checked or a log that failed a check (marked).
+            if (!noRecord) appendChecked(state, { mode: reason === 'lock' ? 'lock' : 'expire', decision: 'allow', reason }, {}, { refuseMarked: true });
           } finally {
             // A refused start changed nothing that must be kept: secrets.age is left as it was loaded
             // (the audit checkpoint and any tail adoption are worked out again from the log at the next start).
