@@ -18,9 +18,11 @@ on:
 permissions:
   contents: read
 
+# One run at a time per branch (a manual run) or per pull request, which a new push replaces. The group used to end in
+# the run id, which is different for every run, so nothing was ever serialised.
 concurrency:
-  group: gateway-smoke-${{ github.run_id }}
-  cancel-in-progress: false
+  group: gateway-smoke-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   # Debug info is the largest part of target/ and nothing in this job reads it.
