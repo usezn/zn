@@ -27,12 +27,12 @@ import base64
 import re
 import sys
 import threading
-from typing import Any, Dict, FrozenSet, List, NamedTuple, Optional, Pattern, Tuple
+from typing import Any, Dict, FrozenSet, List, NamedTuple, Optional, Pattern, Set, Tuple
 
 from .rules import Assessment
 from .win_path import drop_streams_and_dots, normalize_win32_spelling
 
-COMMAND_RULES_VERSION = "2026-12-04.4"
+COMMAND_RULES_VERSION = "2026-12-06.2"
 
 _REASONS = {
     "rm_root_home": "it deletes the home folder, the filesystem root or a system folder, recursively",
@@ -165,9 +165,9 @@ _SHELL_STDIN_DOWNLOAD_RE = re.compile(
 )
 # After a pipe the next command may follow a line break or be a group: curl URL |<nl>sh, curl URL | (sh).
 _PIPE_LEAD_RE = re.compile(r"(?:\s|\()+", _A)
-_PS_PIPE_RE = re.compile(
-    r"\b(?:iwr|irm|invoke-webrequest|invoke-restmethod|curl|wget)\b[^|;\n]{0,300}\|\s*(?:iex|invoke-expression)\b"
-    r"|\bdownloadstring\([^)]{0,300}\)\s*\|\s*(?:iex|invoke-expression)\b",
+# A PowerShell download piped to iex: iwr URL | iex, (New-Object Net.WebClient).DownloadString(URL) | iex. See _ps_download_to_iex.
+_PS_DL_START_RE = re.compile(
+    r"\b(?:iwr|irm|invoke-webrequest|invoke-restmethod|curl|wget)\b|\bdownloadstring\(",
     _AI,
 )
 _PS_CALL_RE = re.compile(
@@ -181,12 +181,9 @@ _PS_LINE_TICK_RE = re.compile(r"`\r?\n")
 _PS_NEXT_PIPE_RE = re.compile(r"\r?\n[ \t]*\|")
 _PS_DISK_RE = re.compile(r"(?:^|[\s;&|(])(?:format-volume|clear-disk)\b", _AI)
 _PS_WRITERS = frozenset(("add-content", "set-content", "out-file", "ac", "sc"))
-# A download, then more stages, then iex somewhere in a later stage: iwr URL | % { iex $_ }, irm URL | Out-String | iex.
-# The iex must start a command (after a pipe, brace, parenthesis, & or ;), so a word such as `grep iex` does not count.
-_PS_MULTI_PIPE_RE = re.compile(
-    r"\b(?:iwr|irm|invoke-webrequest|invoke-restmethod|curl|wget)\b[^|;\n]{0,300}\|[^;\n]{0,200}?[|{(&]\s*(?:&\s*)?(?:iex|invoke-expression)\b",
-    _AI,
-)
+# The stage that runs the download: iex right after the pipe (| iex) or in a later stage (| % { iex $_ }, | Out-String | iex).
+# The iex must start a command (after a pipe, brace, parenthesis or &), so a word such as `grep iex` does not count.
+_PS_IEX_STAGE_RE = re.compile(r"[|{(&]\s*(?:&\s*)?(?:iex|invoke-expression)\b", _AI)
 # A PowerShell download in the same command as the Add-Content / Set-Content / Out-File that writes it.
 _PS_DL_WORD_RE = re.compile(
     r"(?:^|[\s(|;{])(?:iwr|irm|invoke-webrequest|invoke-restmethod|curl|wget)\b|\bdownloadstring\s*\(|\bnew-object\s+(?:system\.)?net\.webclient\b",
@@ -212,7 +209,8 @@ _IFS_REF_RE = re.compile(r"\$\{IFS(?:[:%#/^,][^}\n]{0,32})?\}|\$IFS(?![A-Za-z0-9
 # Code an interpreter runs from its command line (python -c, node -e, perl -e, ruby -e) and a download piped into one.
 # The option patterns are linear: an option word that may say "no program from stdin" has at most 32 letters on
 # each side of its key letter. A longer word is not taken as such an option, so a pipe into it stays blocked.
-_INTERPRETER_RE = re.compile(r"^(?:py|python(?:[23](?:\.\d+)?)?|pypy3?|node(?:js)?|perl|ruby)\Z", _A)
+# A name may carry any version suffix (python4, pypy2, python3.11.2, node22.1.0, nodejs18, perl5.36.0, ruby3.2.2).
+_INTERPRETER_RE = re.compile(r"^(?:py|python|pypy|node|nodejs|perl|ruby)(?:\d+(?:\.\d+){0,5})?\Z", _A)
 class _InterpSpec(NamedTuple):
     """How one interpreter family takes code and options on its command line."""
 
@@ -273,7 +271,17 @@ _OI_HOME_RE = re.compile(
     _A,
 )
 _OI_AFTER_HOME_RE = re.compile(r"^\s{0,20}(?:[,)}\]]|\Z)", _A)
-_OI_LITERAL_RE = re.compile(r"""^[rRbBuUfF]{0,2}(['"`])((?:[^'"`\\\r\n]|\\.){0,200})\1""", _A)
+_OI_LITERAL_RE = re.compile(r"""^[rRbBuUfF]{0,2}(['"`])((?:[^'"`\\\r\n]|\\.)*)\1""", _A)
+# A literal that is still open where the text read ends (no closing quote, quote or line break before it).
+_OI_OPEN_LITERAL_RE = re.compile(r"""^[rRbBuUfF]{0,2}['"`](?:[^'"`\\\r\n]|\\.)*\\?\Z""", _A)
+# How much code after a delete call is read; a path literal still open past it is refused.
+_OI_WINDOW = 8192
+# A later keyword argument that names the path: rmtree(ignore_errors=True, path='/etc'). Looked for up to the first ), ; or
+# line break and within this many characters.
+_OI_KWARG_RE = re.compile(r",\s?(?:path|dirname|dir)\s?=(?!=)", _A)
+_OI_KWARG_END_RE = re.compile(r"[);\n]")
+_OI_KWARG_SPAN = 512
+_OI_WS_RE = re.compile(r"\s+")
 _OI_ENV_HOME_RE = re.compile(r"""\$ENV\{['"]?HOME['"]?\}|\$\{?HOME\}?|%USERPROFILE%""", _AI)
 
 _ANSI_C_RE = re.compile(r"\$'((?:[^'\\]|\\[\s\S])*)'")
@@ -396,14 +404,20 @@ def _program_name(text: str) -> str:
     return re.sub(r"\.exe\Z", "", name)
 
 
-def _scan_first(s: str, posix: bool = False) -> Tuple[int, List[str], Optional[str]]:
-    """The first simple command of s, like scanFirstCommand in lib/hooks/policy.js (backslash read as a Windows path separator)."""
+def _scan_first(
+    s: str, posix: bool = False, dollars: Optional[List[Optional[List[int]]]] = None
+) -> Tuple[int, List[str], Optional[str]]:
+    """The first simple command of s, like scanFirstCommand in lib/hooks/policy.js (backslash read as a Windows path separator).
+    When dollars is given, one entry is added per word: the offsets in the word of each unquoted, unescaped $ (None if none)."""
     words: List[str] = []
     cur: Optional[List[str]] = None
+    cur_d: Optional[List[int]] = None
     quote: Optional[str] = None
     i = 0
     n = len(s)
     raw_gt = -1  # index of the last unquoted, unescaped '>' that went into the word
+    backtick = False  # inside `...`: a > belongs to the inner command and does not split the word
+    brace = 0  # inside ${...}: a > is part of the expansion
     while i < n:
         ch = s[i]
         if quote == "'":
@@ -458,6 +472,8 @@ def _scan_first(s: str, posix: bool = False) -> Tuple[int, List[str], Optional[s
         if ch == "`" or (ch == "$" and i + 1 < n and s[i + 1] == "("):
             if cur is None:
                 cur = []
+            if ch == "`":
+                backtick = not backtick
             cur.append(ch)
             i += 1
             continue
@@ -470,21 +486,44 @@ def _scan_first(s: str, posix: bool = False) -> Tuple[int, List[str], Optional[s
         if ch in ";&|\n()":
             if cur is not None:
                 words.append("".join(cur))
+                if dollars is not None:
+                    dollars.append(cur_d)
             return i, words, ch
         if ch in " \t":
             if cur is not None:
                 words.append("".join(cur))
+                if dollars is not None:
+                    dollars.append(cur_d)
                 cur = None
+                cur_d = None
             i += 1
             continue
         if cur is None:
             cur = []
+        # An unquoted > after other text starts a redirect of its own (echo x>/dev/sda is the word x and the redirect
+        # >/dev/sda). A file descriptor in front (2>) stays with it, and so does a > that follows another > (>>).
+        if ch == "}" and brace > 0:
+            brace -= 1
+        if ch == "$" and s.startswith("${", i):
+            brace += 1
+        if ch == ">" and not backtick and not brace and not re.match(r"^\d*>*\Z", "".join(cur)) and not s.startswith(">(", i):
+            words.append("".join(cur))
+            if dollars is not None:
+                dollars.append(cur_d)
+            cur = []
+            cur_d = None
+        if ch == "$":
+            if cur_d is None:
+                cur_d = []
+            cur_d.append(len(cur))
         cur.append(ch)
         if ch == ">":
             raw_gt = i
         i += 1
     if cur is not None:
         words.append("".join(cur))
+        if dollars is not None:
+            dollars.append(cur_d)
     return n, words, None
 
 
@@ -515,6 +554,7 @@ class _Segs(List[Any]):
 
     raws: List[str]
     opens: List[int]
+    dollars: List[Optional[List[Optional[List[int]]]]]
 
 
 def _segments_of(cmd: str, posix: bool = False) -> Tuple[List[Tuple[List[str], Optional[str]]], bool]:
@@ -525,10 +565,12 @@ def _segments_of(cmd: str, posix: bool = False) -> Tuple[List[Tuple[List[str], O
     out = _Segs()
     out.raws = []
     out.opens = []
+    out.dollars = []
     guard = 0
     while rest and guard < _MAX_SEGMENTS:
         guard += 1
-        end, words, sep = _scan_first(rest, posix)
+        marks: List[Optional[List[int]]] = []
+        end, words, sep = _scan_first(rest, posix, marks)
         adv = end + 1
         if sep in ("|", "&"):
             nxt = rest[end + 1] if end + 1 < len(rest) else ""
@@ -539,6 +581,10 @@ def _segments_of(cmd: str, posix: bool = False) -> Tuple[List[Tuple[List[str], O
                 sep = "|&"
                 adv += 1
         out.append((words, sep))
+        if len(marks) != len(words):
+            # One entry per word: a list out of step would shift every offset, so the line is refused (_analyze_line).
+            raise ValueError("dollars list out of step with the words")
+        out.dollars.append(marks if any(marks) else None)
         raw = rest[:end]
         out.raws.append(raw if "`" in raw or ("$(" in raw and '"' in raw) else "")
         out.opens.append(0)
@@ -559,15 +605,20 @@ def _is_pipe(sep: Optional[str]) -> bool:
 
 # Literal variables assigned earlier on the same command line (X=curl; $X URL | sh, S=sh; curl URL | $S,
 # T=~/.bashrc; curl URL >> $T, export X=curl). Nothing is evaluated: a value is text copied from an earlier assignment,
-# and a variable not assigned on the line stays as it is. Linear and capped.
+# and a variable not assigned on the line stays as it is. Linear and capped: once the substitutions have added more
+# text than _MAX_EXPANDED, a known variable is no longer filled in and the scope overflows, so the line is refused
+# instead of checked with a target it can no longer see (X=/etc; rm -rf $X after a long value used many times).
 _MAX_ASSIGNMENTS = 256  # one more and the line is refused
-_MAX_VALUE = 8192  # a longer value is not kept (the variable stays unknown)
-_MAX_EXPANDED = 256 * 1024  # total text added by substitutions; past it the rest stays unresolved
+# A longer value is not kept; the variable is marked too long, and a command that uses it refuses the line.
+_MAX_VALUE = 64 * 1024
+_MAX_EXPANDED = 256 * 1024  # total text added by substitutions; past it the scope overflows (the line is refused)
 _MAX_ALTERNATIVES = 16  # values one variable may hold at once; one more and the line is refused
 _MAX_READINGS = 64  # readings of one command (every combination of its variables' values); past it the line is refused
 _MAX_PIPE_READINGS = 64  # combinations of readings checked for one pipeline; past it the line is refused
 _VAR_ASSIGN_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=([\s\S]*)\Z")
 _VAR_REF_RE = re.compile(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))")
+# The blanks an unquoted expansion is split on (the default IFS).
+_IFS_SPLIT_RE = re.compile(r"[ \t\n]+")
 _VAR_SOLE_REF_RE = re.compile(r"^\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))\Z")
 _DECLARERS = frozenset(("export", "declare", "typeset", "readonly", "local"))
 
@@ -607,6 +658,7 @@ class _Vars:
 
     __slots__ = (
         "vars", "assignments", "expanded", "overflow", "has_multi", "parens", "braces", "blocks", "after_and_or", "cases",
+        "too_long",
     )
 
     def __init__(self) -> None:
@@ -615,6 +667,8 @@ class _Vars:
         self.expanded = 0
         self.overflow = False
         self.has_multi = False
+        # Variables that may hold a value longer than _MAX_VALUE: any use of one sets overflow (the line is refused).
+        self.too_long: Set[str] = set()
         # Where the line has got to: inside a ( ) group, a { } group or an if/while/for/case block, or right after && or ||.
         self.parens = 0
         self.braces = 0
@@ -623,11 +677,14 @@ class _Vars:
         self.cases = 0
 
     def substitute(self, word: str, chosen: Optional[Dict[str, Optional[str]]] = None) -> str:
-        if not self.vars or "$" not in word:
+        if (not self.vars and not self.too_long) or "$" not in word:
             return word
 
         def fill(m: "re.Match[str]") -> str:
             name = m.group(1) or m.group(2)
+            if name in self.too_long:
+                self.overflow = True
+                return m.group(0)
             alts = self.vars.get(name)
             if alts is None:
                 return m.group(0)
@@ -635,11 +692,54 @@ class _Vars:
             if v is None:
                 return m.group(0)
             self.expanded += len(v)
-            return m.group(0) if self.expanded > _MAX_EXPANDED else v
+            if self.expanded <= _MAX_EXPANDED:
+                return v
+            # The reference stays as written, so what the command acts on is unknown: refuse rather than read it as a literal.
+            self.overflow = True
+            return m.group(0)
 
         return _VAR_REF_RE.sub(fill, word)
 
-    def _readings(self, words: List[str]) -> List[List[str]]:
+    def _fields(self, word: str, dollars: List[int], chosen: Optional[Dict[str, Optional[str]]]) -> List[str]:
+        """The words an argument becomes once its variables are filled in. The value of an unquoted reference (its $ is
+        in dollars) is split on blanks (space, tab, line break: the default IFS), as the shell does; the literal text of
+        the word and a quoted reference ("$X") are not. Empty words are dropped, as an unquoted empty expansion is."""
+        unquoted = set(dollars)
+        fields: List[str] = []
+        cur: List[str] = []  # the pieces of the word being built (joined once: linear in the word)
+        pos = 0
+        for m in _VAR_REF_RE.finditer(word):
+            cur.append(word[pos:m.start()])
+            pos = m.end()
+            val = self.substitute(m.group(0), chosen)
+            if m.start() not in unquoted or val == m.group(0):
+                cur.append(val)
+                continue
+            pieces = _IFS_SPLIT_RE.split(val)
+            cur.append(pieces[0])
+            for piece in pieces[1:]:
+                fields.append("".join(cur))
+                cur = [piece]
+        cur.append(word[pos:])
+        fields.append("".join(cur))
+        return [f for f in fields if f]
+
+    @staticmethod
+    def _assignment_words(words: List[str]) -> Set[int]:
+        """The words that are assignments (X=$Y): the shell does not split their value. They lead the command, or follow
+        a declaration builtin (export X=$Y)."""
+        out: Set[int] = set()
+        i = 0
+        while i < len(words) and words[i] in _BEFORE_ASSIGN:
+            i += 1
+        while i < len(words) and _VAR_ASSIGN_RE.match(words[i]):
+            out.add(i)
+            i += 1
+        if i < len(words) and words[i] in _DECLARERS:
+            out.update(j for j in range(i + 1, len(words)) if _VAR_ASSIGN_RE.match(words[j]))
+        return out
+
+    def _readings(self, words: List[str], dollars: Optional[List[Optional[List[int]]]] = None) -> List[List[str]]:
         """One word list for each combination of the values the variables of the command may hold."""
         names: List[str] = []
         if self.has_multi:
@@ -664,14 +764,24 @@ class _Vars:
         outs: List[List[str]] = []
         keys = set()
         idx = [0] * len(names)
+        active = bool(self.vars or self.too_long)
+        no_split = self._assignment_words(words) if active and dollars and any(dollars) else set()
         for _ in range(total):
             chosen = {n: self.vars[n][idx[i]] for i, n in enumerate(names)} if names else None
-            out = [self.substitute(w, chosen) for w in words] if self.vars else words
-            # A command word that is just a variable ($X url, | $S) is split on blanks, as an unquoted expansion is.
-            if self.vars and words:
-                sole = _VAR_SOLE_REF_RE.match(words[0])
-                if sole and (sole.group(1) or sole.group(2)) in self.vars:
-                    out = out[0].split() + out[1:]
+            out = words
+            if active:
+                out = []
+                for i, w in enumerate(words):
+                    d = dollars[i] if dollars and i < len(dollars) else None
+                    sole = _VAR_SOLE_REF_RE.match(w) if i == 0 else None
+                    if sole and (sole.group(1) or sole.group(2)) in self.vars:
+                        # A command word that is just a variable ($X url, | $S, also "$X") is split on blanks.
+                        out.extend(self.substitute(w, chosen).split())
+                    elif d and i not in no_split:
+                        # An unquoted variable in an argument is split on blanks: X="/tmp /etc"; rm -rf $X is two paths.
+                        out.extend(self._fields(w, d, chosen))
+                    else:
+                        out.append(self.substitute(w, chosen))
             key = "\0".join(out) if total > 1 else ""
             if key not in keys:
                 keys.add(key)
@@ -703,6 +813,12 @@ class _Vars:
         return pairs
 
     def _record(self, name: str, values: List[str], conditional: bool) -> None:
+        # A value too long to keep is not dropped silently: the name is marked, and any later use of it refuses the line.
+        # An assignment that always runs and keeps every value clears the mark.
+        if any(len(v) > _MAX_VALUE for v in values):
+            self.too_long.add(name)
+        elif not conditional:
+            self.too_long.discard(name)
         alts: List[Optional[str]] = []
         for v in values:
             v2: Optional[str] = None if len(v) > _MAX_VALUE else v
@@ -754,8 +870,10 @@ class _Vars:
             self.parens = max(0, self.parens - 1)
         self.after_and_or = sep in ("&&", "||")
 
-    def _read_and_record(self, words: List[str], sep: Optional[str], conditional: bool) -> List[List[str]]:
-        outs = self._readings(words)
+    def _read_and_record(
+        self, words: List[str], sep: Optional[str], conditional: bool, dollars: Optional[List[Optional[List[int]]]] = None
+    ) -> List[List[str]]:
+        outs = self._readings(words, dollars)
         # An assignment in a pipe or a background command runs in a subshell: the rest of the line does not see it.
         if sep in ("|", "|&", "&"):
             return outs
@@ -780,7 +898,9 @@ class _Vars:
             self._record(n, values, conditional)
         return outs
 
-    def apply(self, words: List[str], sep: Optional[str], opens: int = 0) -> List[List[str]]:
+    def apply(
+        self, words: List[str], sep: Optional[str], opens: int = 0, dollars: Optional[List[Optional[List[int]]]] = None
+    ) -> List[List[str]]:
         """The readings of one simple command with the known variables filled in (one word list for each value its
         variables may hold; the first is the one when every variable has a single value), and any assignment it makes
         recorded. An assignment in a pipe or a background command runs in a subshell and is not recorded."""
@@ -789,7 +909,7 @@ class _Vars:
         conditional = (self.after_and_or or self.parens > 0 or self.braces > 0 or self.blocks > 0 or opens_here
                        or sep == "(" or opens > 0)
         try:
-            return self._read_and_record(words, sep, conditional)
+            return self._read_and_record(words, sep, conditional, dollars)
         finally:
             self._track(words, sep, opens)
 
@@ -799,11 +919,14 @@ class _Vars:
 _WRAPPERS = {
     "sudo": "ugphCDrtUTR", "doas": "uC", "env": "uCS", "command": "", "nohup": "", "time": "fo", "builtin": "", "exec": "a",
     "nice": "n", "timeout": "sk", "xargs": "IinLPdEsa", "setsid": "", "ionice": "cnpPu", "stdbuf": "ioe", "busybox": "",
-    "chrt": "TPD", "taskset": "c", "chroot": "ug", "runuser": "ugGsTw", "unbuffer": "", "strace": "eopsuEaOSbPIX",
+    "chrt": "TPD", "taskset": "c", "chroot": "ug", "runuser": "ugGsw", "unbuffer": "", "strace": "eopsuEaOSbPIX",
     "ltrace": "eopsunal", "nsenter": "tSG", "flock": "wE",
+    "unshare": "RwSG", "setpriv": "", "prlimit": "po", "numactl": "NmiCpw", "systemd-run": "pEHMuD", "pkexec": "", "watch": "n",
+    "parallel": "jnNSaILlCdP", "cpulimit": "lpe", "faketime": "", "bwrap": "", "firejail": "", "gosu": "", "su-exec": "",
+    "setarch": "", "linux32": "", "linux64": "", "newgrp": "", "xvfb-run": "efnpsw", "torify": "aPup", "torsocks": "aPup",
 }
 # Wrappers that take positional arguments before the command: chrt <priority>, taskset <mask> (not with -c), chroot <newroot>, flock <lock>.
-_WRAPPER_POSITIONAL = {"chrt": 1, "taskset": 1, "chroot": 1, "flock": 1}
+_WRAPPER_POSITIONAL = {"chrt": 1, "taskset": 1, "chroot": 1, "flock": 1, "faketime": 1, "gosu": 1, "su-exec": 1, "setarch": 1, "newgrp": 1}
 # Long options of each wrapper that take the next word as their value, from its own manual (--opt=value is one word either way).
 # Per wrapper, as in the Node policy: a long option not listed for the wrapper is a flag (so the chain is unsure and the later
 # words are read as commands too). sudo --shell and --login, nsenter --pid and --user are flags.
@@ -819,8 +942,24 @@ _WRAPPER_LONG_VALUE = {
     "chrt": frozenset(("--sched-runtime", "--sched-period", "--sched-deadline",)),
     "chroot": frozenset(("--userspec", "--groups",)),
     "runuser": frozenset(("--user", "--group", "--supp-group", "--shell", "--command", "--whitelist-environment", "--session-command",)),
+    "unshare": frozenset(("--root", "--wd", "--setuid", "--setgid", "--propagation", "--map-user", "--map-group", "--map-users", "--map-groups", "--monotonic", "--boottime", "--setgroups",)),
+    "setpriv": frozenset(("--reuid", "--regid", "--ruid", "--rgid", "--euid", "--egid", "--groups", "--inh-caps", "--ambient-caps", "--bounding-set", "--securebits", "--pdeathsig", "--selinux-label", "--apparmor-profile", "--landlock-access", "--landlock-rule",)),
+    "prlimit": frozenset(("--pid", "--output",)),
+    "numactl": frozenset(("--cpunodebind", "--cpubind", "--membind", "--interleave", "--preferred", "--physcpubind", "--preferred-many", "--weighted-interleave",)),
+    "systemd-run": frozenset(("--unit", "--description", "--slice", "--property", "--setenv", "--working-directory", "--uid", "--gid", "--nice", "--on-active", "--on-boot", "--on-startup", "--on-unit-active", "--on-unit-inactive", "--on-calendar", "--timer-property", "--service-type", "--host", "--machine", "--root",)),
+    "pkexec": frozenset(("--user",)),
+    "watch": frozenset(("--interval",)),
+    "parallel": frozenset(("--jobs", "--max-args", "--delimiter", "--arg-file", "--sshlogin", "--colsep", "--results", "--joblog", "--delay", "--timeout", "--retries", "--halt", "--workdir", "--wd", "--tmpdir", "--header", "--sshloginfile", "--slf", "--rpl",)),
+    "cpulimit": frozenset(("--limit", "--pid", "--exe",)),
+    "bwrap": frozenset(("--tmpfs", "--proc", "--dev", "--dir", "--chdir", "--unsetenv", "--uid", "--gid", "--hostname", "--perms", "--size", "--seccomp", "--args", "--sync-fd", "--userns", "--userns2", "--pidns", "--cap-add", "--cap-drop", "--lock-file", "--exec-label", "--file-label", "--block-fd", "--info-fd", "--json-status-fd", "--mqueue", "--remount-ro", "--userns-block-fd", "--add-seccomp-fd", "--tmp-overlay", "--ro-overlay", "--overlay-src",)),
+    "xvfb-run": frozenset(("--error-file", "--server-num", "--auth-file", "--server-args", "--xauth-protocol", "--wait",)),
     "flock": frozenset(("--timeout", "--wait", "--conflict-exit-code", "--command",)),
     "nsenter": frozenset(("--target", "--setuid", "--setgid",)),
+}
+# Long options that take more than one following word (bwrap --bind SRC DEST): the number of words each takes.
+_WRAPPER_LONG_MULTI = {
+    "bwrap": {"--bind": 2, "--bind-try": 2, "--ro-bind": 2, "--ro-bind-try": 2, "--dev-bind": 2, "--dev-bind-try": 2, "--symlink": 2,
+              "--file": 2, "--bind-data": 2, "--ro-bind-data": 2, "--setenv": 2, "--chmod": 2, "--overlay": 3},
 }
 # A word taken as an option's value that names a program zn reads (rm, sh, find, curl ...) may really be the program, if the
 # option was guessed wrong: the chain is then unsure, so that word and the later ones are read as commands too.
@@ -849,12 +988,13 @@ def _skip_wrapper(words: List[str], k: int, name: str, info: Optional[Dict[str, 
             k += 1
             break
         if t.startswith("--") and len(t) > 2:
-            valued = "=" not in t and t in _WRAPPER_LONG_VALUE.get(name, ())
+            multi = _WRAPPER_LONG_MULTI.get(name, {}).get(t, 0)
+            valued = "=" not in t and (multi > 0 or t in _WRAPPER_LONG_VALUE.get(name, ()))
             if not valued and "=" not in t:
                 unsure = True
             if valued and k + 1 < len(words) and _skipped_is_program(words[k + 1]):
                 unsure = True
-            k += 2 if valued else 1
+            k += 1 + (multi or 1) if valued else 1
             continue
         if t.startswith("-") and len(t) > 1:
             if t == "-c":
@@ -874,6 +1014,9 @@ def _skip_wrapper(words: List[str], k: int, name: str, info: Optional[Dict[str, 
     if name == "timeout" and k < len(words):
         k += 1
     if name in _WRAPPER_POSITIONAL and k < len(words) and not (name == "taskset" and saw_c):
+        # A positional that is a program zn reads (setarch rm -rf DIR: no architecture given) may be the command itself.
+        if _skipped_is_program(words[k]):
+            unsure = True
         k += _WRAPPER_POSITIONAL[name]
     if info is not None and (unsure or (k < len(words) and _VALUE_LIKE_RE.search(words[k]))):
         info["unsure"] = True
@@ -1070,10 +1213,73 @@ def _add_dir(dirs: List[str], w: Optional[str]) -> None:
 
 
 # Programs that only run another command: more than 32 of them in a row is refused, not read.
+# Programs that run a command given as a string, the way sh -c does: runuser -c, flock -c, script -c, su --command=, sg GROUP CMD.
+_CMD_STRING_LAUNCHERS = frozenset(("runuser", "flock", "script", "sg", "su"))
+_CMD_CLUSTER_RE = re.compile(r"^-[A-Za-z]*c[A-Za-z]*\Z")
+# Programs that run the words after their options as a command line (watch, parallel up to its ::: list).
+_CMD_JOIN_LAUNCHERS = frozenset(("watch", "parallel"))
+# Programs that print their words or only look at them: a later word that names rm here is text, not a command.
+_TEXT_HEADS = frozenset((
+    "echo", "printf", "cat", "grep", "egrep", "fgrep", "rg", "ag", "man", "which", "whereis", "type", "ls", "head", "tail",
+    "less", "more", "wc", "diff", "sort", "uniq", "tee", "touch", "mkdir", "cp", "mv", "ln", "git", "npm", "npx", "yarn", "pnpm",
+    "pip", "pip3", "cargo", "make", "apt", "apt-get", "dpkg", "brew", "sed", "awk", "test", "[", "read", "alias", "stat", "file",
+    "realpath", "basename", "dirname",
+))
+
+
+def _launcher_strings(args: List[str], i: int, name: str) -> List[str]:
+    """The command strings that the launcher at args[i] runs (name = its program name)."""
+    out: List[str] = []
+
+    def add(s: Optional[str]) -> None:
+        if isinstance(s, str) and s.strip() != "":
+            out.append(s)
+
+    if name == "sg":
+        # sg [-] GROUP [[-c] COMMAND]
+        j = i + 1
+        if j < len(args) and args[j] == "-":
+            j += 1
+        j += 1
+        if j < len(args) and args[j] == "-c":
+            j += 1
+        if j < len(args):
+            add(" ".join(args[j:]))
+        return out
+    positional = 0
+    j = i + 1
+    while j < len(args):
+        t = args[j]
+        if t == "--":
+            break
+        if t.startswith("--command="):
+            add(t[10:])
+        elif t.startswith("--session-command="):
+            add(t[18:])
+        elif t in ("--command", "--session-command"):
+            add(args[j + 1] if j + 1 < len(args) else None)
+            j += 1
+        elif t.startswith("--"):
+            if name == "flock" and t in ("--timeout", "--wait", "--conflict-exit-code"):
+                j += 1
+        elif len(t) > 1 and t.startswith("-"):
+            if _CMD_CLUSTER_RE.match(t):
+                add(args[j + 1] if j + 1 < len(args) else None)
+                j += 1
+            elif name == "flock" and t in ("-w", "-E"):
+                j += 1
+        elif name == "flock":
+            positional += 1
+            if positional >= 2:
+                break
+        j += 1
+    return out
+
+
 _WRAPPER_CAP_NAMES = frozenset(("sudo", "doas", "env", "command", "exec", "nohup", "time", "builtin", "setsid", "nice", "ionice", "timeout"))
 
 
-def _unwrap_dir(args: List[str]) -> Tuple[List[str], List[str], bool, List[str], bool, List[str], List[str]]:
+def _unwrap_dir(args: List[str]) -> Tuple[List[str], List[str], bool, List[str], bool, List[str], List[str], List[str]]:
     """The words of a command after wrappers that only run it (sudo, env, VAR=x, nohup, nice, time ...) and shell
     keywords, with the words of the env -C / --chdir and sudo -D / --chdir options and whether more wrappers than can be
     followed were met (the line is then refused), the strings of env -S / --split-string, and whether the chain may not
@@ -1087,6 +1293,8 @@ def _unwrap_dir(args: List[str]) -> Tuple[List[str], List[str], bool, List[str],
     split_end = -1
     overflow = False
     chain = {"unsure": False}
+    # Command strings of launchers (runuser -c, flock -c, script -c, su --command=, sg GROUP CMD, watch CMD): read as sh -c strings.
+    strings: List[str] = []
     # Where the first wrapper starts: when the chain is unsure, the words it skipped as option values are read as commands too.
     first = -1
     while i < len(args):
@@ -1149,11 +1357,20 @@ def _unwrap_dir(args: List[str]) -> Tuple[List[str], List[str], bool, List[str],
                     split_end = i
             continue
         # Every other wrapper of the shared list (nohup, nice, ionice, timeout, stdbuf, command, exec, xargs, busybox ...).
+        if name in _CMD_STRING_LAUNCHERS:
+            strings.extend(_launcher_strings(args, i, name))
         if name in _WRAPPERS:
             i = _skip_wrapper(args, i, name, chain)
+            if name in _CMD_JOIN_LAUNCHERS and i < len(args):
+                end = len(args)
+                if name == "parallel":
+                    end = next((x for x in range(i, len(args)) if re.match(r"^:::?:?\Z", args[x])), len(args))
+                if end > i:
+                    strings.append(" ".join(args[i:end]))
             continue
         break
-    return args[i:], chdir, overflow, splits, chain["unsure"], (args[first:] if first >= 0 else args), (args[split_end:] if split_end >= 0 else [])
+    return (args[i:], chdir, overflow, splits, chain["unsure"], (args[first:] if first >= 0 else args),
+            (args[split_end:] if split_end >= 0 else []), strings)
 
 
 _ENV_LONG = ("ignore-environment", "null", "unset", "chdir", "split-string", "argv0", "debug", "default-signal",
@@ -1316,14 +1533,24 @@ def _operands(args: List[str], head: str) -> List[str]:
 
 def _redirect_targets(words: List[str]) -> List[str]:
     out: List[str] = []
+    # A target made by a backtick substitution is not known: every word from it to the end of the command is read with its
+    # backticks removed, so `echo /dev/sda` is the device it names.
+    def substituted(start: int) -> None:
+        if "`" not in words[start]:
+            return
+        for k in range(start, len(words)):
+            out.append(words[k].replace("`", ""))
+
     for i, w in enumerate(words):
         if re.match(r"^\d*>>?\|?\Z", w, _A):
             if i + 1 < len(words):
                 out.append(words[i + 1])
+                substituted(i + 1)
             continue
         m = re.match(r"^\d*>>?\|?(.+)\Z", w, _A | re.S)
         if m:
             out.append(m.group(1))
+            substituted(i)
     return out
 
 
@@ -1340,7 +1567,10 @@ def _interpreter_kind(head: str) -> str:
         return ""
     if head.startswith("py"):
         return "py"
-    return "node" if head.startswith("node") else head
+    for kind in ("node", "perl", "ruby"):
+        if head.startswith(kind):
+            return kind
+    return head
 
 
 def _interpreter_code(kind: str, rest: List[str]) -> List[str]:
@@ -1356,49 +1586,75 @@ def _interpreter_code(kind: str, rest: List[str]) -> List[str]:
             if i + 1 < len(rest):
                 out.append(rest[i + 1])
             i += 2
-            if kind in ("py", "node"):
+            # Python takes one -c; whatever follows is the argument list of that code. Node and the others read every code argument.
+            if kind == "py":
                 break
             continue
         m = _NODE_EVAL_EQ_RE.match(w) if kind == "node" else None
         if m:
             out.append(m.group(1))
-            break
+            i += 1
+            continue
         if w in spec.skip:
             i += 1
         i += 1
     return out
 
 
-def _protected_argument(tail: str) -> bool:
-    """True when the first argument of a delete call names the home folder, the root or a system folder."""
+def _protected_argument(tail: str, cut: bool = False) -> Optional[str]:
+    """rm_root_home when the first argument of a delete call names the home folder, the root or a system folder; the
+    overflow refusal when it is a literal still open where the text read ends (cut: the code goes on past the tail)."""
     t = re.sub(r"^\s{0,20}", "", tail, count=1, flags=_A)
     wrap = _OI_PATH_WRAP_RE.match(t)
     if wrap:
         t = t[wrap.end():]
     home = _OI_HOME_RE.match(t)
     if home:
-        return bool(_OI_AFTER_HOME_RE.match(t[home.end():]))
+        return "rm_root_home" if _OI_AFTER_HOME_RE.match(t[home.end():]) else None
     lit = _OI_LITERAL_RE.match(t)
     if lit is None:
-        return False
-    return bool(_dangerous_path(_OI_ENV_HOME_RE.sub("~", lit.group(2))))
+        return _OVERFLOW if cut and _OI_OPEN_LITERAL_RE.match(t) else None
+    return "rm_root_home" if _dangerous_path(_OI_ENV_HOME_RE.sub("~", lit.group(2))) else None
 
 
-def _code_deletes_protected(code: str) -> bool:
-    """True when interpreter code calls a recursive delete on the home folder, the root or a system folder."""
+def _delete_target(tail: str, cut: bool) -> Optional[str]:
+    """The first argument of a delete call, then a path= keyword argument after other keyword arguments."""
+    hit = _protected_argument(tail, cut)
+    if hit:
+        return hit
+    span = tail[:_OI_KWARG_SPAN]
+    end = _OI_KWARG_END_RE.search(span)
+    for k in _OI_KWARG_RE.finditer(span, 0, end.start() if end else len(span)):
+        hit = _protected_argument(tail[k.end():], cut)
+        if hit:
+            return hit
+    return None
+
+
+def _one_space(m: "re.Match[str]") -> str:
+    return "\n" if "\n" in m.group(0) or "\r" in m.group(0) else " "
+
+
+def _code_deletes_protected(code: str) -> Optional[str]:
+    """rm_root_home when interpreter code calls a recursive delete on the home folder, the root or a system folder; the
+    overflow refusal when its path literal is longer than the text read."""
+    # Each run of whitespace reads as one space (or one line break), so no amount of padding moves the path out of reach.
+    code = _OI_WS_RE.sub(_one_space, code)
     for m in _OI_CALL_RE.finditer(code):
         name = m.group(1)
         if name in _OI_NEEDS_PAREN and not m.group(2):
             continue
-        tail = code[m.end():m.end() + 300]
-        if name in _OI_NEEDS_RECURSIVE and not _OI_RECURSIVE_RE.search(tail):
-            continue
-        if _protected_argument(tail):
-            return True
+        tail = code[m.end():m.end() + _OI_WINDOW]
+        hit = _delete_target(tail, m.end() + _OI_WINDOW < len(code))
+        if hit == _OVERFLOW:
+            return hit
+        if hit and (name not in _OI_NEEDS_RECURSIVE or ("recursive" in tail and _OI_RECURSIVE_RE.search(tail))):
+            return hit
     for m in _OI_GLOB_RE.finditer(code):
-        if _protected_argument(code[m.end():m.end() + 300]):
-            return True
-    return False
+        hit = _protected_argument(code[m.end():m.end() + _OI_WINDOW], m.end() + _OI_WINDOW < len(code))
+        if hit:
+            return hit
+    return None
 
 
 def _reads_script_from_stdin(kind: str, rest: List[str]) -> bool:
@@ -1637,24 +1893,57 @@ def _analyze_line(command: str) -> Optional[str]:
     # Set when a command of the line has a word that cannot be listed and may run a program these rules read: a line no
     # rule names is then refused instead of allowed.
     _BRACE.unlisted = False
+    _BRACE.shell = {}
     try:
         hit = _analyze(command, 0)
         return hit if hit or not _BRACE.unlisted else _OVERFLOW
-    except _BraceBudget:
+    except Exception:  # _BraceBudget, or any other failure: the line was not fully read, so it is refused, never allowed
         return _OVERFLOW
     finally:
         _BRACE.seen = None
+        _BRACE.shell = None
+
+
+# _flat_brace_words() when the words the shell makes of a command are too many to list.
+_BRACE_OVER: List[str] = []
 
 
 def _flat_brace_words(words: List[str]) -> Optional[List[str]]:
-    """The words of a command with every brace list put in place as separate words, or None when it has none or too many."""
+    """The words of a command as the shell runs it: every brace list put in place as separate words, in the shell's order
+    and with repeats ({curl,-o,F,URL} is curl -o F URL, rm{,} -rf / is rm rm -rf /, env{,} rm is env env rm). None when it
+    has none or when that changes nothing; _BRACE_OVER when a word holds a brace list and there are too many."""
     if not any("{" in w for w in words):
         return None
-    alts = [_brace_alts_wide(w) for w in words]
-    if any(a is None for a in alts):
+    flat: List[str] = []
+    listed = False  # some word holds a brace list (a plain "{" keyword does not)
+    for w in words:
+        lst = _shell_brace_words(w)
+        if lst is None:
+            return _BRACE_OVER
+        if lst != [w]:
+            listed = True
+        if len(flat) <= _MAX_BRACE_WORDS:
+            flat.extend(lst)
+    if not listed:
         return None
-    flat = [x for a in alts for x in a]  # type: ignore[union-attr]
-    return flat if len(words) < len(flat) <= _MAX_BRACE_WORDS else None
+    return _BRACE_OVER if len(flat) > _MAX_BRACE_WORDS else flat
+
+
+def _shell_brace_words(w: str) -> Optional[List[str]]:
+    """The words the shell makes of one word (an empty one is dropped), listed once per line and counted in the line's budget."""
+    if "{" not in w:
+        return [w]
+    cache: Optional[Dict[str, Optional[List[str]]]] = getattr(_BRACE, "shell", None)
+    if cache is not None and w in cache:
+        return cache[w]
+    # The empty words the shell drops are left out before the limit is applied ({,}{,}{,}{,}{,}{,}{,} rm is rm).
+    out = _brace_words(_SEQ_RE.sub(_expand_seq, str(w)), _MAX_BRACE_WORDS, drop_empty=True)
+    _BRACE.work = getattr(_BRACE, "work", 0) + (len(out) if out is not None else 0)
+    if _BRACE.work > _MAX_BRACE_WORK:
+        raise _BraceBudget()
+    if cache is not None:
+        cache[w] = out
+    return out
 
 
 def _check_simple(words: List[str], depth: int, known: Any = None, rc: int = 0) -> Optional[str]:
@@ -1701,7 +1990,7 @@ def _check_simple(words: List[str], depth: int, known: Any = None, rc: int = 0) 
 
 
 def _check_simple_words(words: List[str], depth: int, known: Any = None, rc: int = 0) -> Optional[str]:
-    args, chdir, overflow, splits, unsure, chain_words, split_tail = _unwrap_dir(words)
+    args, chdir, overflow, splits, unsure, chain_words, split_tail, strings = _unwrap_dir(words)
     if overflow:
         return _OVERFLOW
     if chdir:
@@ -1721,10 +2010,24 @@ def _check_simple_words(words: List[str], depth: int, known: Any = None, rc: int
         hit = _analyze("env " + text + " " + tail, depth + 1, known, rc=rc)
         if hit:
             return hit
+    # runuser -c "CMD", flock LOCK -c "CMD", script -c "CMD", su --command=CMD, sg GROUP "CMD", watch "CMD": read like sh -c strings.
+    if strings and depth >= _MAX_DEPTH:
+        return _OVERFLOW
+    for s in strings:
+        sh = _analyze(s, depth + 1, known, rc=rc)
+        if sh:
+            return sh
     if not args:
         return None
     hit = _check_head(args, depth, known, rc)
-    if hit or not unsure:
+    if hit:
+        return hit
+    # A program zn does not know, followed by a program it reads: it may be a wrapper that is not in the tables, so the later
+    # words are read as commands too (unless the leading program only prints or looks at its words, like echo or grep).
+    lead = _program_name(args[0])
+    if not unsure and len(args) > 1 and not re.search(r"[{}]", args[0]) and not _head_is_read(lead) and lead not in _TEXT_HEADS:
+        return _check_later_heads(args, depth, known, rc)
+    if not unsure:
         return hit
     # From the first wrapper on, so a word skipped as an option's value is read as a possible command as well.
     return _check_later_heads(chain_words, depth, known, rc)
@@ -1748,9 +2051,13 @@ def _is_encoded_command_flag(w: str) -> bool:
     return f == "ec" or "encodedcommand".startswith(f)
 
 
+# The longest -EncodedCommand value that is decoded; a longer one is refused (pwsh on Linux or macOS takes about 128 KB).
+_ENCODED_MAX = 100000
+
+
 def _decode_encoded_command(b64: str) -> Optional[str]:
     """The PowerShell text of an -EncodedCommand value (base64 of UTF-16LE), or None when it is not base64."""
-    if not re.match(r"^[A-Za-z0-9+/]{4,}={0,2}\Z", b64) or len(b64) > 100000:
+    if not re.match(r"^[A-Za-z0-9+/]{4,}={0,2}\Z", b64) or len(b64) > _ENCODED_MAX:
         return None
     s = b64.rstrip("=")
     try:
@@ -1869,6 +2176,9 @@ def _check_head(args: List[str], depth: int, known: Any, rc: int = 0) -> Optiona
             # -EncodedCommand, any prefix of it from -e (-en, -enc...) and -ec, also with a slash: the program is base64 of UTF-16LE text.
             e = next((j for j, w in enumerate(rest) if _is_encoded_command_flag(w)), -1)
             if e >= 0 and e + 1 < len(rest):
+                # A value too long to decode is refused, not skipped: its program would not be read.
+                if len(rest[e + 1]) > _ENCODED_MAX:
+                    return _OVERFLOW
                 code = _decode_encoded_command(rest[e + 1])
     elif head == "cmd":
         k = next((j for j, w in enumerate(rest) if re.match(r"^/[ck]\Z", w, re.I)), -1)
@@ -1895,8 +2205,10 @@ def _check_head(args: List[str], depth: int, known: Any, rc: int = 0) -> Optiona
     # The code is a download in a substitution: python3 -c "$(curl URL)" runs what was downloaded.
     if kind and any(re.match(r"^\s*(?:\$\(|`)", c) and _DOWNLOAD_SUBST_RE.search(c) for c in _interpreter_code(kind, rest)):
         return "pipe_to_shell"
-    if kind and any(_code_deletes_protected(c) for c in _interpreter_code(kind, rest)):
-        return "rm_root_home"
+    for c in _interpreter_code(kind, rest) if kind else []:
+        hit = _code_deletes_protected(c)
+        if hit:
+            return hit
 
     if head in _RM_HEADS:
         if any(_recursive_flag(w, head) for w in rest) and any(_dangerous_path(_from_cwd(known, w)) for w in _operands(rest, head)):
@@ -2066,6 +2378,21 @@ def _out_flag(w: str) -> bool:
     )
 
 
+def _download_targets(words: List[str]) -> List[str]:
+    """The files a downloader saves to: the word after an output flag, or the value glued to it (-o/tmp/x, -so/tmp/x, --output=/tmp/x)."""
+    out: List[str] = []
+    for i, w in enumerate(words):
+        if i > 0 and _out_flag(words[i - 1]):
+            out.append(w)
+            continue
+        m = re.match(r"^(?:--output(?:-document)?|-outf?(?:i(?:l(?:e)?)?)?)[=:](.*)\Z", w, _A | re.S | re.I) or re.match(
+            r"^-[A-Za-z]*?[oO](.+)\Z", w, _A | re.S
+        )
+        if m:
+            out.append(m.group(1))
+    return out
+
+
 # The first comma is matched by [^{},]*, so the pattern has one way to match and cannot backtrack.
 _BRACE_RE = re.compile(r"\{([^{},]*,[^{}]*)\}")
 
@@ -2095,6 +2422,75 @@ def _expand_braces(s: str, limit: int = 64, depth: int = 0) -> Optional[List[str
             if x not in out:  # the outer list repeats its other alternatives for each inner one
                 out.append(x)
     return out
+
+
+def _brace_group(s: str) -> Optional[Tuple[int, int, List[int]]]:
+    """The brace list the shell expands first in a word: the leftmost "{" whose matching "}" holds a comma at its own level
+    ({a,b{c,d}} is one list of a and b{c,d}; the "{" of x{y is a plain character). None when there is none. One pass."""
+    opened: List[Tuple[int, List[int]]] = []
+    best: Optional[Tuple[int, int, List[int]]] = None
+    for k, c in enumerate(s):
+        if c == "{":
+            opened.append((k, []))
+        elif c == "," and opened:
+            opened[-1][1].append(k)
+        elif c == "}" and opened:
+            at, commas = opened.pop()
+            if commas and (best is None or at < best[0]):
+                best = (at, k, commas)
+            # Every list still to come starts after this one.
+            if best is not None and not opened:
+                break
+    return best
+
+
+def _brace_words(s: str, limit: int = 64, depth: int = 0, drop_empty: bool = False,
+                 steps: Optional[List[int]] = None) -> Optional[List[str]]:
+    """The words the shell makes of a word with brace lists, in its order and with repeats (curl{,} -> curl, curl;
+    {a,b{c,d}} -> a, bc, bd; {,x} -> '', x). _expand_braces lists each alternative once, which is right for a path a rule
+    matches but not for the words a command runs. None when there are more than `limit` words. With `drop_empty`, the
+    empty words the shell drops are left out before the limit is applied ({,}{,}{,}{,}{,}{,}{,} is no word at all)."""
+    if steps is None:
+        steps = [0]
+    if drop_empty and depth == 0 and _brace_all_empty(s):
+        return []
+    g = _brace_group(s)
+    if g is None:
+        # Every word made counts, kept or dropped, so lists of empty words cannot add up to unbounded work.
+        steps[0] += 1
+        if steps[0] > _BRACE_WORD_STEPS:
+            return None
+        return [] if drop_empty and s == "" else [s]
+    if depth >= _BRACE_MAX_DEPTH:
+        return None
+    at, end, commas = g
+    cuts = [at] + commas + [end]
+    out: List[str] = []
+    for n in range(len(cuts) - 1):
+        alt = s[cuts[n] + 1:cuts[n + 1]]
+        rest = _brace_words(s[:at] + alt + s[end + 1:], limit, depth + 1, drop_empty, steps)
+        if rest is None or len(out) + len(rest) > limit:
+            return None
+        out.extend(rest)
+    return out
+
+
+# Most words _brace_words() makes of one word, the dropped empty ones included.
+_BRACE_WORD_STEPS = 4096
+_BRACE_EMPTY_LIST_RE = re.compile(r"\{,+\}")
+_BRACE_ONLY_RE = re.compile(r"[{},]+")
+
+
+def _brace_all_empty(s: str) -> bool:
+    """Whether every word the shell makes of this one is empty: it is only brace lists of nothing ({,}, {,,}, {{,},}), at
+    any depth. Such a word is dropped whole, however many lists it has."""
+    if not _BRACE_ONLY_RE.fullmatch(s):
+        return False
+    prev = None
+    while prev != s:
+        prev = s
+        s = _BRACE_EMPTY_LIST_RE.sub("", s)
+    return s == ""
 
 
 _SEQ_RE = re.compile(r"\{(?:([A-Za-z])\.\.([A-Za-z])|(\d{1,2})\.\.(\d{1,2}))\}")
@@ -2164,7 +2560,7 @@ def _check_pipeline(
 ) -> Optional[str]:
     heads = []
     for words, _sep in pipe:
-        a, d, _ovf, _spl, unsure, _all, _tail = _unwrap_dir(_strip_redirects(words))
+        a, d, _ovf, _spl, unsure, _all, _tail, _strs = _unwrap_dir(_strip_redirects(words))
         a = _pipe_args(a, unsure)
         alts = _brace_alts(a[0]) if a else [""]
         names = [_program_name(x) for x in (alts if alts is not None else [str(a[0])])]
@@ -2227,11 +2623,21 @@ def _check_pipeline(
         for t in _redirect_targets(words):
             if _is_block_device(t):
                 return "disk_overwrite"
+    # A download saved straight onto a block device: curl -o /dev/sda, curl -o/dev/sda, wget -O/dev/sda, --output=/dev/sda.
+    for (words, _sep), h in zip(pipe, heads, strict=True):
+        if any(n in _DOWNLOADERS for n in h[2]):
+            for t in _download_targets(words):
+                if _is_block_device(t):
+                    return "disk_overwrite"
     return None
 
 
 # Most backtick substitutions read from a changed folder in one command line; past it the line is refused.
 _MAX_TICK_READS = 200
+
+
+class _PrintedTooLong(Exception):
+    """The text a printf prints is longer than the checks read: the line is refused."""
 
 
 def _printed_text(words: List[str]) -> Optional[str]:
@@ -2259,21 +2665,30 @@ def _printed_text(words: List[str]) -> Optional[str]:
     args = rest[1:]
     if "%" not in fmt:
         return unescape(fmt)
-    # The format is used again until the arguments are used up, as printf does.
-    out = ""
+    # The format is used again until the arguments are used up, as printf does. No argument is dropped: past _MAX_CHARS of
+    # printed text the line is refused (_PrintedTooLong), not cut.
+    out: List[str] = []
+    size = 0
     n = 0
-    for _ in range(32):
-        def take(_m: "re.Match[str]") -> str:
-            nonlocal n
-            if n < len(args):
-                n += 1
-                return args[n - 1]
-            return ""
 
-        out += re.sub(r"%[-+ #0-9.]*[sbqdi]", take, fmt).replace("%%", "%")
-        if n >= len(args):
+    def take(_m: "re.Match[str]") -> str:
+        nonlocal n
+        if n < len(args):
+            n += 1
+            return args[n - 1]
+        return ""
+
+    while True:
+        before = n
+        piece = re.sub(r"%[-+ #0-9.]*[sbqdi]", take, fmt).replace("%%", "%")
+        size += len(piece)
+        if size > _MAX_CHARS:
+            raise _PrintedTooLong()
+        out.append(piece)
+        # A format with no conversion uses no argument: printf prints it once.
+        if n >= len(args) or n == before:
             break
-    return unescape(out)
+    return unescape("".join(out))
 
 
 def _reads_program_from_stdin(words: List[str]) -> bool:
@@ -2293,7 +2708,10 @@ def _check_printed_to_shell(pipe: List[List[Tuple[List[str], Optional[str]]]], d
     for j in range(1, len(pipe)):
         if not _reads_program_from_stdin(pipe[j][0][0]):
             continue
-        text = _printed_text(pipe[j - 1][0][0])
+        try:
+            text = _printed_text(pipe[j - 1][0][0])
+        except _PrintedTooLong:
+            return _OVERFLOW
         if text is None or text.strip() == "":
             continue
         if _DOWNLOAD_SUBST_RE.search(text):
@@ -2360,16 +2778,26 @@ def _check_segments(
     groups: List[Any] = []
     raws = getattr(segs, "raws", None)
     opens = getattr(segs, "opens", None)
+    dollars = getattr(segs, "dollars", None)
     ticks = 0
     var_scope = _Vars()
     for idx, (words0, sep) in enumerate(segs):
         # Literal variables assigned earlier on the line are filled in (X=curl; $X url | sh). A variable an assignment may
         # not have changed (after &&, in an if, ...) holds each of its values, and every reading is checked.
-        readings = var_scope.apply(words0, sep, opens[idx] if opens else 0)
+        readings = var_scope.apply(words0, sep, opens[idx] if opens else 0, dollars[idx] if dollars else None)
         if var_scope.overflow:
             return _OVERFLOW
         # A brace list in a word is also read the way the shell expands it: each alternative a word of its own ({curl,-o,F,URL}).
-        flats = [f for f in (_flat_brace_words(w) for w in readings) if f is not None]
+        # When there are too many words to list, a command that may run a program these rules read is refused (unless a rule
+        # names it first), not read only as written.
+        unlisted = False
+        flats = []
+        for w in readings:
+            f = _flat_brace_words(w)
+            if f is _BRACE_OVER:
+                unlisted = unlisted or _brace_words_read(w)
+            elif f is not None:
+                flats.append(f)
         if flats:
             readings = list(readings) + flats
         if sep == "(" and len(groups) < _MAX_SEGMENTS:
@@ -2378,6 +2806,8 @@ def _check_segments(
             hit = _check_simple(w1, depth, known, rc)
             if hit:
                 return hit
+        if unlisted:
+            return _OVERFLOW
         # A command substitution in backticks starts in the folder the line has reached, like $( ) and sh -c. While the folder
         # is still the one the line started in, the whole-line reading in _analyze() has already covered it.
         if raws and raws[idx] and known is not cwd0 and depth < _MAX_DEPTH:
@@ -2430,6 +2860,54 @@ def _check_segments(
     return _check_pipeline_readings(pipe, known, rc) if pipe else None
 
 
+def _ps_statements(text: str) -> List[str]:
+    """Cut at ; and line breaks, but not inside quotes or parentheses (a URL such as ?x=1;y=2 in DownloadString('...')).
+    An unbalanced quote or parenthesis only merges statements, which can block more, never less."""
+    out: List[str] = []
+    depth = 0
+    quote = ""
+    start = 0
+    for i, c in enumerate(text):
+        if quote:
+            if c == quote:
+                quote = ""
+            continue
+        if c in ("'", '"'):
+            quote = c
+        elif c == "(":
+            depth += 1
+        elif c == ")":
+            if depth > 0:
+                depth -= 1
+        elif c in (";", "\n") and depth == 0:
+            # A line break right after a pipe (spaces, tabs or \r in between) continues the pipeline: PowerShell reads the next line as its next stage.
+            if c == "\n":
+                j = i - 1
+                while j >= start and text[j] in " \t\r":
+                    j -= 1
+                if j >= start and text[j] == "|":
+                    continue
+            out.append(text[start:i])
+            start = i + 1
+    out.append(text[start:])
+    return out
+
+
+def _ps_download_to_iex(text: str) -> bool:
+    """A PowerShell download whose output a later stage of the same pipeline runs with iex (iwr URL | iex,
+    irm URL | Out-String | iex, iwr URL | % { iex $_ }). Read one statement at a time (the text is cut at ; and line
+    breaks outside quotes and parentheses): the first download of the statement, then its first pipe, then an iex that starts a command after it. There
+    is no limit on how far apart they are, and every step is one linear scan."""
+    for stmt in _ps_statements(text):
+        m = _PS_DL_START_RE.search(stmt)
+        if not m:
+            continue
+        p = stmt.find("|", m.end())
+        if p >= 0 and _PS_IEX_STAGE_RE.search(stmt, p):
+            return True
+    return False
+
+
 def _analyze(cmd: str, depth: int = 0, known: Any = None, requoted: bool = False, rc: int = 0) -> Optional[str]:
     """The line, then each other reading of it (${IFS} as a space, cmd carets removed): a reading only adds blocks."""
     hit = _analyze_text(cmd, depth, known, requoted, rc)
@@ -2472,8 +2950,7 @@ def _analyze_text(cmd: str, depth: int = 0, known: Any = None, requoted: bool = 
         or _SOURCE_DOWNLOAD_RE.search(bare)
         or _SHELL_STDIN_DOWNLOAD_RE.search(text)
         or _SHELL_HEREDOC_DOWNLOAD_RE.search(text)
-        or _PS_PIPE_RE.search(ps_bare)
-        or _PS_MULTI_PIPE_RE.search(ps_bare)
+        or _ps_download_to_iex(ps_bare)
         or _PS_CALL_RE.search(ps_bare)
     ):
         return "pipe_to_shell"

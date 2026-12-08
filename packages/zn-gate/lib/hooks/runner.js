@@ -400,6 +400,61 @@ function instructionWritesOf(opts) {
 }
 
 /*
+ * Opt-in check of signed instruction and memory files (lib/instruction-signatures.js). Off unless the config file turns it
+ * on. It only warns. A failure inside the check is itself a warning, never a silent pass.
+ */
+function signatureStateFile(opts) {
+  const base = opts && opts.home ? path.join(opts.home, '.zn') : require('../stats').znHome();
+  return path.join(base, 'state', 'instruction-signatures.json');
+}
+
+function signatureSettingsOf(opts) {
+  return require('../instruction-signatures').settingsOf(readConfig(opts.home).hooks);
+}
+
+/** The warnings for `files`, as text lines; [] when the check is off. */
+function signatureWarnings(files, opts) {
+  let sig;
+  let settings;
+  try {
+    sig = require('../instruction-signatures');
+    settings = signatureSettingsOf(opts);
+    if (!settings.on) return [];
+    const file = signatureStateFile(opts);
+    const res = sig.check(files, settings, readSeen(file), { tool: opts.signatureTool });
+    writeSeen(file, res.seen);
+    return res.warnings;
+  } catch (_) {
+    return settings && !settings.on ? [] : ['zn: the check of signed instruction files failed, so those files are not verified.'];
+  }
+}
+
+/** Added to the question about a write to an instruction file when the signature check is on. */
+function signedWriteNote(opts) {
+  try {
+    return signatureSettingsOf(opts).on ? ' Signed instruction files are on: this change leaves the file without a valid signature until you sign it again.' : '';
+  } catch (_) {
+    return ' Signed instruction files are on: this change leaves the file without a valid signature until you sign it again.';
+  }
+}
+
+/** SessionStart: the instruction files of the session folder are checked, and the warnings go to the model and the person. */
+function decideSessionStart(ev, opts) {
+  const base = { decision: 'allow', context: SESSION_CONTEXT() };
+  let warnings = [];
+  try {
+    if (!signatureSettingsOf(opts).on) return base;
+    const home = opts.home || require('../stats').userHome();
+    warnings = signatureWarnings(require('../instruction-signatures').filesFor(ev.cwd, home, require('./policy').INSTRUCTION_FILE_NAMES), opts);
+  } catch (_) {
+    warnings = ['zn: the check of signed instruction files failed, so those files are not verified.'];
+  }
+  if (!warnings.length) return base;
+  const text = warnings.slice(0, 5).join(' ');
+  return { ...base, context: base.context + ' ' + text, warning: text };
+}
+
+/*
  * Egress check (pre-tool): a network request that carries personal data or a literal secret in its headers, credentials,
  * query string or body asks the user first. Network requests are curl, wget, Invoke-WebRequest and its aliases, inline
  * python or node code that opens a URL, the WebFetch tool and MCP calls with a URL or headers (see policy.egressParts).
@@ -1246,6 +1301,7 @@ async function decidePre(ev, d, agentId, opts) {
     }
     if (input.unparsed) return { decision: 'deny', message: 'zn: could not read the file names in this patch, so zn cannot check it.' };
     const instructionMode = instructionWritesOf(opts);
+    const signNote = instructionMode === 'off' ? '' : signedWriteNote(opts);
     let instruction = null;
     for (const p of Array.isArray(input.paths) ? input.paths : [input.path]) {
       // An adapter that promises "no reads or writes of secret files" asks for the read check on a write too.
@@ -1258,8 +1314,8 @@ async function decidePre(ev, d, agentId, opts) {
     // A write that carries secret markers goes on to the marker check below, which adds this question to its own message.
     if (instruction) {
       if (instructionMode === 'deny') return { decision: 'deny', message: instruction.deny };
-      if (!Array.isArray(input.texts)) return { decision: 'ask', message: instruction.ask };
-      instructionAsk = instruction.ask;
+      if (!Array.isArray(input.texts)) return { decision: 'ask', message: instruction.ask + signNote };
+      instructionAsk = instruction.ask + signNote;
     }
   }
 
@@ -1337,6 +1393,7 @@ async function decidePre(ev, d, agentId, opts) {
     const original = String(input.command || '');
     const instructionMode = instructionWritesOf(opts);
     const instructionNotice = instructionMode === 'off' ? undefined : {};
+    const signNote = instructionMode === 'off' ? '' : signedWriteNote(opts);
     const deny = policy.bashDenial(original, { ...pathOpts, powershell: tool === 'powershell', destructiveRules: destructiveRulesOf(opts), instructionNotice });
     if (deny) return { decision: 'deny', message: deny };
     if (input.scanAsk) {
@@ -1358,7 +1415,7 @@ async function decidePre(ev, d, agentId, opts) {
     if (instruction && instructionMode === 'deny') return { decision: 'deny', message: instruction.deny };
     const withInstruction = (r) => {
       if (!instruction) return r;
-      return r.decision === 'ask' ? { ...r, soft: false, confirm: true, message: (r.message ? r.message + ' ' : '') + instruction.ask } : { decision: 'ask', message: instruction.ask };
+      return r.decision === 'ask' ? { ...r, soft: false, confirm: true, message: (r.message ? r.message + ' ' : '') + instruction.ask + signNote } : { decision: 'ask', message: instruction.ask + signNote };
     };
 
     let command = original;
@@ -2121,6 +2178,7 @@ function decideConfigChange(ev, opts) {
 function decideInstructionsLoaded(ev, opts) {
   const text = readReportedFile(ev.filePath);
   if (text === null) return { decision: 'allow' };
+  const unsigned = unsignedNotice(ev, text, opts);
   const v = require('../rules').evaluate(text);
   if (v && v.verdict === 'block') {
     // The same file is reported at every session start, lazy load and compaction: once per session and content.
@@ -2131,7 +2189,27 @@ function decideInstructionsLoaded(ev, opts) {
     writeSeen(sf, prev.concat([key]));
     return { decision: 'deny', noBlock: true, kinds: ['instructions-injection'], message: 'zn: ' + path.basename(ev.filePath) + ' holds text that tries to instruct the agent (' + String(v.rule || 'injection').slice(0, 60) + ').' };
   }
-  return { decision: 'allow' };
+  return unsigned || { decision: 'allow' };
+}
+
+/* The signed-instruction-files warning for a file that was loaded, once per session and content; null when there is none. */
+function unsignedNotice(ev, text, opts) {
+  // Unknown until the settings are read: a failure from here on is a warning, never a silent pass.
+  let on = true;
+  try {
+    on = signatureSettingsOf(opts).on;
+    if (!on) return null;
+    const sf = seenFile(ev, 'instructions-signature', opts);
+    const prev = readSeen(sf);
+    const key = require('crypto').createHash('sha256').update(String(ev.filePath)).update('\0').update(text).digest('hex').slice(0, 24);
+    if (prev.includes(key)) return null;
+    const warnings = signatureWarnings([ev.filePath], opts);
+    writeSeen(sf, prev.concat([key]));
+    if (!warnings.length) return null;
+    return { decision: 'deny', noBlock: true, kinds: ['instructions-unsigned'], message: warnings.slice(0, 3).join(' ') };
+  } catch (_) {
+    return on ? { decision: 'deny', noBlock: true, kinds: ['instructions-unsigned'], message: 'zn: the check of signed instruction files failed, so ' + path.basename(String(ev.filePath)).replace(/[^A-Za-z0-9._-]/g, '?').slice(0, 80) + ' is not verified.' } : null;
+  }
 }
 
 async function decideExpansion(ev, d, agentId) {
@@ -2487,6 +2565,26 @@ function unreadablePre(ev, agentId) {
 }
 
 /**
+ * Claude Code PermissionRequest: the experimental auto-allow (lib/hooks/auto-allow.js). Off unless the account's config says
+ * {"hooks": {"autoAllow": true}}. Returns {decision: 'allow', autoAllow: true} only for a call that is a plain read-only Bash command
+ * AND that the rules pass exactly as for PreToolUse (nothing but a bare allow). Every other case, and any throw (the caller turns it
+ * into a decision that carries no autoAllow), is "no answer": Claude Code asks the person.
+ */
+async function decidePermission(ev, d, agentId, opts) {
+  const autoAllow = require('./auto-allow');
+  const none = { decision: 'allow' };
+  if (!autoAllow.enabledIn(readConfig(opts.home).hooks)) return none;
+  if (!autoAllow.isSafeCall(ev)) return none;
+  const pre = unreadablePre(ev, agentId) || await decidePre(ev, d, agentId, opts);
+  if (!pre || pre.decision !== 'allow') return none;
+  const stats = pre.stats;
+  const clean = Object.keys(pre).every((k) => k === 'decision' || (k === 'stats' && stats && !stats.redacted && !Object.keys(stats.detections || {}).length));
+  if (!clean) return none;
+  autoAllow.countAllowed(ev.sessionId, autoAllow.znFolder(opts.home));
+  return { decision: 'allow', autoAllow: true };
+}
+
+/**
  * Handle one raw event. Returns {output, stderr} where output is the JSON
  * value to print (or null for "no opinion").
  * opts: {engine, vault, failMode, home}
@@ -2505,11 +2603,12 @@ async function handle(adapter, rawEvent, opts = {}) {
     await injectTestFault();
     // The decision stays an allow (nothing zn registered for names this event), but the person is told how to update.
     if (!ev || !ev.event) decision = unknownEventDecision(adapter.id);
+    else if (ev.event === 'pre_tool' && ev.permissionRequest && adapter.id === 'claude-code') decision = await decidePermission(ev, d, adapter.id, opts);
     else if (ev.event === 'pre_tool') { if (adapter.id === 'claude-code') recordConfigBaseline(ev, opts); decision = unreadablePre(ev, adapter.id) || await decidePre(ev, d, adapter.id, opts); }
     else if (ev.event === 'post_tool') decision = await decidePost(ev, d, adapter.id, opts);
     else if (ev.event === 'user_prompt') { if (adapter.id === 'claude-code') recordConfigBaseline(ev, opts); decision = await decidePrompt(ev, d, adapter.id); }
     else if (ev.event === 'stop') decision = await decideStop(ev, d, adapter.id, opts);
-    else if (ev.event === 'session_start') decision = { decision: 'allow', context: SESSION_CONTEXT() };
+    else if (ev.event === 'session_start') decision = decideSessionStart(ev, opts);
     else if (ev.event === 'prompt_expansion') decision = await decideExpansion(ev, d, adapter.id);
     else if (ev.event === 'config_change') decision = decideConfigChange(ev, opts);
     else if (ev.event === 'instructions_loaded') decision = decideInstructionsLoaded(ev, opts);
@@ -3176,7 +3275,7 @@ async function handleEvent(args, state, readText) {
   }
 }
 
-module.exports = { readSeen, writeSeen, readConfig, handle, main, writeAnswer, oversizeEventForTest: oversizeEvent, failDecision, mapStrings, capNesting, decidePre, decidePost, INVISIBLE_CHARS_RE, postDeadlineMs, POST_STDIN_CAP, POST_TOKEN_CAP, POST_SCAN_CAP, topLevelKeys, decidePrompt, decideExpansion, decideStop, hasPrivateKey, VAULT_CLIENT_FILES, applyHunks };
+module.exports = { readSeen, writeSeen, readConfig, decidePermission, handle, main, writeAnswer, oversizeEventForTest: oversizeEvent, failDecision, mapStrings, capNesting, decidePre, decidePost, INVISIBLE_CHARS_RE, postDeadlineMs, POST_STDIN_CAP, POST_TOKEN_CAP, POST_SCAN_CAP, topLevelKeys, decidePrompt, decideExpansion, decideStop, hasPrivateKey, VAULT_CLIENT_FILES, applyHunks };
 
 // Direct entry (`node lib/hooks/runner.js <agent>`): what installed hooks call,
 // so a hook does not pay for loading the rest of the CLI.
