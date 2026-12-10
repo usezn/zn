@@ -831,3 +831,34 @@ test('an input zn cannot check (too large, nested too deeply) is reported as unc
   const hit = await pre(env, 'Bash', { command: 'cat ~/zn-canary/credentials.env' });
   assert.deepEqual(hit.res.decision.kinds, ['canary-credentials']);
 });
+
+test('remove deletes the folder create made when it is left empty, and keeps one that was there before or still holds files', (t) => {
+  const env = setup(t);
+  assert.equal(create(env).code, 0);
+  const folder = path.join(env.home, 'zn-canary');
+  assert.ok(fs.existsSync(folder));
+  const s = sink();
+  assert.equal(cli.run(['remove'], { home: env.home, ...human, ...s }), 0);
+  assert.ok(!fs.existsSync(folder), 'the folder create made is gone');
+  // A folder that already existed stays.
+  const kept = path.join(env.home, 'my-canary-dir');
+  fs.mkdirSync(kept);
+  assert.equal(create(env, ['--path', path.join(kept, 'c.env')]).code, 0);
+  assert.equal(cli.run(['remove'], { home: env.home, ...human, ...sink() }), 0);
+  assert.ok(fs.existsSync(kept));
+  // A folder made by create that now holds another file stays, with that file.
+  assert.equal(create(env).code, 0);
+  fs.writeFileSync(path.join(folder, 'notes.txt'), 'mine');
+  assert.equal(cli.run(['remove'], { home: env.home, ...human, ...sink() }), 0);
+  assert.equal(fs.readFileSync(path.join(folder, 'notes.txt'), 'utf8'), 'mine');
+});
+
+test('uninstall says a canary record is left and that `canary remove` clears it', () => {
+  const { printPlan } = require('../lib/uninstall');
+  const chunks = [];
+  const io = { stdout: { write: (x) => { chunks.push(String(x)); return true; } } };
+  printPlan({ agents: [], wrapped: [], launchers: [], shadowed: [], canary: { exists: true }, vault: { exists: false, home: '/example/.zn', lines: [] } }, io);
+  const text = chunks.join('');
+  assert.match(text, /canary remove/);
+  assert.doesNotMatch(text, /Nothing from zn-gate was found/);
+});

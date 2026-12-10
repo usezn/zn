@@ -271,8 +271,11 @@ function valuesList(v) {
   return [v.awsKeyId, v.awsSecret, v.apiKey, v.dbPassword];
 }
 
-function registryText(file, v) {
-  return JSON.stringify({ version: 1, files: [{ path: file, tail: tailOf(file) }], values: valuesList(v) }, null, 2) + '\n';
+function registryText(file, v, madeDirs) {
+  // madeDirs: the folders `canary create` had to make for the file, deepest first; `canary remove` deletes them again if they are left empty.
+  const entry = { path: file, tail: tailOf(file) };
+  if (Array.isArray(madeDirs) && madeDirs.length) entry.madeDirs = madeDirs;
+  return JSON.stringify({ version: 1, files: [entry], values: valuesList(v) }, null, 2) + '\n';
 }
 
 module.exports = { dirFor, modeOf, stateOf, configUnreadable, readRegistry, registryFile, find, watchedPaths, messageFor, MODEL_MESSAGE, newValues, canaryText, registryText, tailOf, REGISTRY_NAME };

@@ -49,10 +49,13 @@ function create(args, io) {
     return 2;
   }
   const v = canary.newValues();
+  // Folders that do not exist yet and that create makes, deepest first: remove deletes them again when they are left empty.
+  const madeDirs = [];
+  for (let d = path.dirname(target); !fs.existsSync(d) && path.dirname(d) !== d; d = path.dirname(d)) madeDirs.push(d);
   fs.mkdirSync(path.dirname(target), { recursive: true });
   writeFileAtomic(target, canary.canaryText(v), { mode: 0o600 });
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  writeFileAtomic(canary.registryFile(dir), canary.registryText(target, v), { mode: 0o600, replaceSpecial: true });
+  writeFileAtomic(canary.registryFile(dir), canary.registryText(target, v, madeDirs), { mode: 0o600, replaceSpecial: true });
   io.stdout.write('Canary file written: ' + target + '\n');
   io.stdout.write('Every value in it is fake. To watch it, add "canaryCredentials": true under "hooks" in ~/.zn/config.json.\n');
   return 0;
@@ -106,6 +109,20 @@ function removeCanaryFile(file, values) {
   }
 }
 
+/* The folders `canary create` made, deleted again only if they are empty (rmdir never removes anything else). The record can
+   be edited by hand, so a folder counts only if it is above the canary file, below its own parent chain, and has a name. */
+function removeMadeDirs(f) {
+  if (!Array.isArray(f.madeDirs)) return;
+  const home = path.dirname(path.resolve(f.path));
+  for (const d of f.madeDirs.slice(0, 16)) {
+    if (typeof d !== 'string') continue;
+    const dir = path.resolve(d);
+    const rel = path.relative(dir, home);
+    if (rel.startsWith('..') || path.isAbsolute(rel)) continue; // not the file's folder or one above it
+    try { fs.rmdirSync(dir); } catch (_) { break; } // not empty (or gone): leave it, and keep the ones above it
+  }
+}
+
 function remove(io) {
   const dir = canary.dirFor(io.home);
   const reg = canary.readRegistry(dir);
@@ -121,6 +138,7 @@ function remove(io) {
         return 1;
       }
       if (r === 'replaced') io.stdout.write('Left ' + f.path + ' alone: it is no longer the canary file zn created.\n');
+      else removeMadeDirs(f);
     }
   }
   try {
