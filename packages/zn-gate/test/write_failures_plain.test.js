@@ -77,3 +77,29 @@ test('check names the temporary folder and the next step when its test files can
     fs.writeFileSync = realWrite;
   }
 });
+
+test('a file size limit on Windows does not mention ulimit', () => {
+  const r = writeFailure(fsFailure('EFBIG'), 'win32');
+  assert.equal(r.why, 'the file is larger than this system allows');
+  assert.doesNotMatch(r.next, /ulimit/);
+  assert.match(r.next, /ZN_HOME/);
+  assert.match(writeFailure(fsFailure('EFBIG'), 'linux').next, /ulimit -f/);
+});
+
+test('check says why when the temporary folder cannot be created', async () => {
+  const realMkdtemp = fs.mkdtempSync;
+  const { check } = require('../lib/check');
+  try {
+    fs.mkdtempSync = function (p, ...rest) {
+      if (String(p).includes('zn-check-')) throw fsFailure('ENOSPC');
+      return realMkdtemp.call(this, p, ...rest);
+    };
+    await assert.rejects(() => check({}), (e) => {
+      assert.ok(e.message.includes(`the check could not write its test files in the temporary folder ${os.tmpdir()} (the disk is full).`), e.message);
+      assert.doesNotMatch(e.message, /ENOSPC/);
+      return true;
+    });
+  } finally {
+    fs.mkdtempSync = realMkdtemp;
+  }
+});

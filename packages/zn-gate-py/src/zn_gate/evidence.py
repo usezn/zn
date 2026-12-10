@@ -557,11 +557,20 @@ _WRITE_FAILURES = {
 }
 
 
-def write_failure(code: Optional[int], fallback: str = "") -> "tuple[str, str]":
+_WINDOWS_EFBIG_NEXT = (
+    "The drive or its file system has reached a file size limit. Free space on the drive, "
+    "or keep the zn folder on another drive with ZN_HOME, then run the command again."
+)
+
+
+def write_failure(code: Optional[int], fallback: str = "", platform: Optional[str] = None) -> "tuple[str, str]":
     """A failed write in plain words: (why, next step). The npm package says the same
-    (writeFailure in lib/errors.js). Any other error keeps its system text and has no next step."""
+    (writeFailure in lib/errors.js). Any other error keeps its system text and has no next step.
+    ulimit does not exist on Windows, so there a file size limit gets advice that fits the drive."""
     known = _WRITE_FAILURES.get(code) if code is not None else None
     if known:
+        if code == errno.EFBIG and (platform or sys.platform) == "win32":
+            return (known[0], _WINDOWS_EFBIG_NEXT)
         return known
     return (fallback or "unknown error", "")
 

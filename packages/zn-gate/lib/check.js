@@ -1534,7 +1534,13 @@ async function check(opts = {}) {
     }
     return { results, removed: true, warnings: [...nodeWarnings(opts, env), ...loaderWarnings(env)] };
   }
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zn-check-'));
+  let dir;
+  try {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zn-check-'));
+  } catch (err) {
+    const f = require('./errors').writeFailure(err);
+    throw new Error(`zn-gate: the check could not write its test files in the temporary folder ${os.tmpdir()} (${f.why}).${f.next ? ' ' + f.next : ''}`);
+  }
   const ctx = { home, env, cwd, live: true, dir, envFile: path.join(dir, '.env'), readme: path.join(dir, 'README.txt'), codexPolicy: opts.codexPolicy, claudePolicy: opts.claudePolicy, cursorPolicy: opts.cursorPolicy, geminiSystemFile: opts.geminiSystemFile, nodeVersion: opts.nodeVersion, hookNode: opts.hookNode, pluginNode: opts.pluginNode, hookTimeoutMs: opts.hookTimeoutMs };
   const results = [];
   try {

@@ -126,3 +126,10 @@ def test_check_probe_is_removed_after_a_successful_write(tmp_path, monkeypatch, 
     assert not os.path.exists(created[0])
     assert "the check could not write its test files in the temporary folder" in message
 
+
+def test_file_size_limit_on_windows_does_not_mention_ulimit():
+    why, nxt = write_failure(errno.EFBIG, platform="win32")
+    assert why == "the file is larger than this system allows"
+    assert "ulimit" not in nxt
+    assert "ZN_HOME" in nxt
+    assert "ulimit" in write_failure(errno.EFBIG, platform="linux")[1]

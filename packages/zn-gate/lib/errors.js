@@ -121,9 +121,13 @@ const WRITE_FAILURES = {
   EROFS: ['the disk is read-only', 'Use a folder on a disk you can write to, then run the command again.'],
 };
 
+const WINDOWS_EFBIG_NEXT = 'The drive or its file system has reached a file size limit. Free space on the drive, or keep the zn folder on another drive with ZN_HOME, then run the command again.';
+
 function writeFailure(err, platform = process.platform) {
   const code = fsCodeOf(err, platform);
   const known = WRITE_FAILURES[code];
+  // ulimit does not exist on Windows: there the limit is the drive or file system, so the advice is another folder.
+  if (code === 'EFBIG' && platform === 'win32') return { why: known[0], next: WINDOWS_EFBIG_NEXT };
   if (known) return { why: known[0], next: known[1] };
   return { why: code || String((err && err.message) || err), next: '' };
 }
