@@ -71,7 +71,7 @@ Each refusal below writes one `TOOL_CALL` record with the status `DENIED`, the t
 - An image whose embedded text matches a visual guard rule holds `ocr_veto:<rule>`; an image that fails the size, count or format checks holds `vision_budget:<check>` or `vision_sanitize:<check>`.
 - A call to a critical tool that waits for multi-sig approval holds `consensus_required`.
 
-Secret values in these fields are replaced, and the payload is stored only when `audit.store_payloads` is on, exactly as for any other record. Calls that are allowed write no refusal record. If the record cannot be written (see below), the call is still refused, the failure is logged and counted, and no row exists for it.
+Secret values in these fields are replaced, and the payload is stored only when `audit.store_payloads` is on, exactly as for any other record. Calls that are allowed write no refusal record. If the record cannot be written, the call is still refused, the error is logged and counted in `zn_audit_write_failures_total` (see [Audit payloads](#audit-payloads)), and no row exists for it.
 
 ## Audit payloads
 
