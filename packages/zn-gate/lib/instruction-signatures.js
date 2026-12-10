@@ -20,7 +20,9 @@
  * folder on PATH (/usr/bin, /bin, /usr/local/bin, /opt/homebrew/bin, /home/linuxbrew/.linuxbrew/bin; on Windows the cosign, Sigstore and Sigstore\cosign folders under Program Files) or the absolute path in
  * "instructionSignatureCosign". A cosign inside the project or the current folder (also through a link), in a relative
  * or world-writable folder (Windows has no world-writable check: trust there rests on the Program Files folders),
- * is never run: an untrusted project could ship one. Without a trusted cosign a file that has
+ * is never run: an untrusted project could ship one. A cosign found on PATH is also skipped when the current account
+ * can change it or any folder above it (a Homebrew install in a folder the user owns): an agent running as that user
+ * could replace it. Such a cosign runs only when the user names it in "instructionSignatureCosign". Without a trusted cosign a file that has
  * a signature is reported as not verified ("cosign was not found in a trusted location"), never as fine.
  *
  * The check only warns (it never blocks): a file with a signature that does not verify, a signature zn cannot verify
@@ -120,6 +122,8 @@ function trustedProgram(file, projectDirs) {
  * are never used: a project can hold a fake `cosign`, and finding it must not run it.
  */
 function findCosign(pathEnv, opts = {}) {
+  // The first path the current account can write among the program and the folders above it (see exe.writableBy).
+  const writableBy = typeof opts.writableBy === 'function' ? opts.writableBy : require('./exe').writableBy;
   const projectDirs = [...(Array.isArray(opts.projectDirs) ? opts.projectDirs : []), process.cwd()];
   if (typeof opts.configured === 'string' && path.isAbsolute(opts.configured)) {
     return trustedProgram(opts.configured, projectDirs);
@@ -133,7 +137,8 @@ function findCosign(pathEnv, opts = {}) {
     if (!rd || !trusted.includes(rd)) continue;
     for (const n of names) {
       const p = trustedProgram(path.join(d, n), projectDirs);
-      if (p) return p;
+      // A cosign this account can replace is not taken from PATH: only an explicit "instructionSignatureCosign" runs it.
+      if (p && !writableBy(p)) return p;
     }
   }
   return null;
@@ -180,7 +185,7 @@ function statusOf(file, settings, deps = {}) {
   else args.push('--certificate-identity', settings.identity, '--certificate-oidc-issuer', settings.issuer);
   if (settings.offline) args.push('--insecure-ignore-tlog=true');
   args.push('--', file);
-  const tool = deps.tool !== undefined ? deps.tool : findCosign(deps.pathEnv, { trustedDirs: deps.trustedDirs, projectDirs: [deps.projectDir], configured: settings.cosign });
+  const tool = deps.tool !== undefined ? deps.tool : findCosign(deps.pathEnv, { trustedDirs: deps.trustedDirs, projectDirs: [deps.projectDir], configured: settings.cosign, writableBy: deps.writableBy });
   if (!tool) return 'no_tool';
   let r;
   try {

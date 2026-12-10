@@ -224,11 +224,32 @@ test('InstructionsLoaded with the check off allows, as before', async (t) => {
   assert.equal((await loaded(env, path.join(env.proj, 'CLAUDE.md'))).decision.decision, 'allow');
 });
 
+test('a cosign on PATH that this account can change is not run; naming it in the settings runs it', { skip: !posix }, (t) => {
+  // A Homebrew-style install in a folder the user owns: in a trusted folder, but an agent running as the user could replace it.
+  const bin = tempDir(t, 'zn-brew-');
+  fakeCosign(bin);
+  const real = fs.realpathSync(path.join(bin, 'cosign'));
+  if (typeof process.getuid === 'function' && process.getuid() !== 0) {
+    assert.equal(sig.findCosign(bin, { trustedDirs: [bin] }), null, 'the real writable check refuses a folder this account owns');
+  }
+  assert.equal(sig.findCosign(bin, { trustedDirs: [bin], writableBy: (p) => p }), null);
+  assert.equal(sig.findCosign(bin, { trustedDirs: [bin], writableBy: () => null }), real);
+  // The user names it: explicit trust, still outside the project.
+  assert.equal(sig.findCosign(bin, { trustedDirs: [], configured: path.join(bin, 'cosign') }), real);
+  // A PATH with a writable copy first and a safe one after uses the safe one.
+  const safe = tempDir(t, 'zn-sys-');
+  fakeCosign(safe);
+  const both = bin + path.delimiter + safe;
+  const onlySafe = (p) => (p.startsWith(fs.realpathSync(safe)) ? null : p);
+  assert.equal(sig.findCosign(both, { trustedDirs: [bin, safe], writableBy: onlySafe }), fs.realpathSync(path.join(safe, 'cosign')));
+});
+
 test('cosign is only taken from a trusted, absolute PATH folder', { skip: !posix }, (t) => {
   const dir = tempDir(t, 'zn-path-');
   fakeCosign(dir);
   const real = fs.realpathSync(dir);
-  assert.equal(sig.findCosign(dir, { trustedDirs: [dir] }), path.join(real, 'cosign'));
+  const writableBy = () => null; // a temporary folder is ours: treat it as a system folder in these lookups
+  assert.equal(sig.findCosign(dir, { trustedDirs: [dir], writableBy }), path.join(real, 'cosign'));
   assert.equal(sig.findCosign(dir), null, 'a folder that is not a system folder is not trusted');
   assert.equal(sig.findCosign('.', { trustedDirs: ['.'] }), null);
   assert.equal(sig.findCosign('relative/bin', { trustedDirs: ['relative/bin'] }), null);
@@ -269,7 +290,7 @@ test('a link from a trusted folder into the project is rejected, a world-writabl
   fs.chmodSync(open, 0o777);
   assert.equal(sig.findCosign(open, { trustedDirs: [open], projectDirs: [proj] }), null);
   fs.chmodSync(open, 0o755);
-  assert.ok(sig.findCosign(open, { trustedDirs: [open], projectDirs: [proj] }));
+  assert.ok(sig.findCosign(open, { trustedDirs: [open], projectDirs: [proj], writableBy: () => null }));
 });
 
 test('a cosign named in the user config is used when it is outside the project, and refused inside it', { skip: !posix }, (t) => {
