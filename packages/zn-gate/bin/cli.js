@@ -24,11 +24,14 @@
 // Later writes are dropped quietly and the command finishes with the exit status it would have had.
 // Any other stdout error is still thrown, as before.
 let stdoutClosed = false;
+// Set while 'evidence --export' writes to stdout: that command reports a failed write itself, in one line.
+let stdoutExportActive = false;
 process.stdout.on('error', (err) => {
   if (err && (err.code === 'EPIPE' || (stdoutClosed && err.code === 'ERR_STREAM_DESTROYED'))) {
     stdoutClosed = true;
     return;
   }
+  if (stdoutExportActive) return;
   throw err;
 });
 
@@ -1599,6 +1602,7 @@ ${ruleLine(process.env, 60)}\n`);
         }
       }
       let res;
+      stdoutExportActive = out === process.stdout;
       try {
         res = await writeEvidenceExport(EVIDENCE_FILE, format, out, { includePreview: options.includePreview });
         if (out !== process.stdout) {
@@ -1614,7 +1618,11 @@ ${ruleLine(process.env, 60)}\n`);
         if (out !== process.stdout) out.destroy();
         if (outTmp) discardExportOutput(outTmp);
         const incomplete = options.output ? ` ${options.output} was not written.` : '';
-        if (err && err.writeError) {
+        if (err && err.writeError && !options.output) {
+          // The reader closed the pipe (for example | head): stop quietly with the usual status for that, 128 + SIGPIPE.
+          if (err.code === 'EPIPE') { process.exitCode = 141; return; }
+          process.stderr.write('zn-gate: the export was not saved. ' + (fsErrorText(err, 'the output') || humanError(err)) + '\n');
+        } else if (err && err.writeError) {
           process.stderr.write((fsErrorText(err, options.output) || humanError(err)) + incomplete + '\n');
         } else {
           process.stderr.write(`zn-gate: the export stopped. ${err.message}.${incomplete}\n`);

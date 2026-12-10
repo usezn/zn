@@ -778,6 +778,16 @@ def _print_report(fmt: str, scanned: int, skipped: List[Dict[str, str]], all_vio
             print()
 
 
+def _drop_stdout() -> None:
+    """Points stdout at the null device after a failed write, so the buffered rest is never flushed again."""
+    try:
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(devnull, sys.stdout.fileno())
+        os.close(devnull)
+    except (OSError, ValueError, AttributeError):
+        pass
+
+
 def _fs_error_text(err: OSError, path: object) -> str:
     """A file system error in plain words, with the next step (same wording as the Node CLI's fsErrorText)."""
     p = str(path)
@@ -1021,13 +1031,23 @@ def cmd_evidence(args: argparse.Namespace) -> int:
             # ledger has no records); print() would add a blank line, which
             # Node's process.stdout.write does not. Bytes go out as they are,
             # so Windows does not turn \n into \r\n (the npm package writes \n).
-            raw_stdout = getattr(sys.stdout, "buffer", None)
-            if raw_stdout is None:
-                sys.stdout.write(out_content)
-            else:
-                sys.stdout.flush()
-                raw_stdout.write(out_content.encode("utf-8", errors="replace"))
-                raw_stdout.flush()
+            try:
+                raw_stdout = getattr(sys.stdout, "buffer", None)
+                if raw_stdout is None:
+                    sys.stdout.write(out_content)
+                    sys.stdout.flush()
+                else:
+                    sys.stdout.flush()
+                    raw_stdout.write(out_content.encode("utf-8", errors="replace"))
+                    raw_stdout.flush()
+            except OSError as err:
+                # The unsent rest is dropped, so closing the stream at exit does not fail a second time.
+                _drop_stdout()
+                if isinstance(err, BrokenPipeError) or err.errno == errno.EPIPE:
+                    # The reader closed the pipe (for example | head): stop quietly, 128 + SIGPIPE, as the npm package does.
+                    return 141
+                print(f"zn-gate: the export was not saved. {_fs_error_text(err, 'the output')}", file=sys.stderr)
+                return 1
         if not res.get("total") and res.get("valid"):
             print("Note: there are no evidence records yet, so the export is empty. "
                   "Run a check first, for example: zn-gate test \"some text\", then export again.", file=sys.stderr)
