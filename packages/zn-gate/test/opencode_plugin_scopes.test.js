@@ -23,7 +23,11 @@ test('pluginPath: a relative project folder is resolved against the current dire
   assert.ok(path.isAbsolute(file));
 });
 
-test('pluginPath: no project folder means the current directory', () => {
+test('pluginPath: no project folder means the current directory (outside a git repository)', (t) => {
+  const dir = tempDir(t, 'zn-oc-cwd-');
+  const old = process.cwd();
+  process.chdir(dir);
+  t.after(() => process.chdir(old));
   const expected = path.join(path.resolve(process.cwd()), '.opencode', 'plugins', 'zn-gate.js');
   assert.equal(opencode.pluginPath({ scope: 'project' }), expected);
   assert.equal(opencode.pluginPath({ scope: 'project', projectDir: '' }), expected);

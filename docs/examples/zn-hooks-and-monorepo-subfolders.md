@@ -36,7 +36,7 @@ Claude Code (user): ~/.claude/settings.json
 
 This is a real run with the six hook lines cut to one and the folder names shortened.
 
-## 2. `--project` uses the folder you are in
+## 2. `--project` uses the repository root
 
 ```bash
 cd my-repo/packages/app
@@ -44,21 +44,17 @@ zn hooks install claude-code --project
 ```
 
 ```text
-Installed zn hooks for claude-code in my-repo/packages/app/.claude/settings.json
+Project folder: my-repo (the repository root; you are in my-repo/packages/app)
+Installed zn hooks for claude-code in my-repo/.claude/settings.json
 ```
 
-The project file goes into the **current folder**, not into the top of the repository: zn does not walk up to `.git` for this. The same command run from `my-repo` writes `my-repo/.claude/settings.json` instead. After both runs the repository holds two separate files:
+The project file goes into the **repository root**, the nearest folder above you that holds `.git`, because that is where an agent started at the top of the repository reads it. The same command run from `my-repo` gives the same file, and zn prints the `Project folder:` line only when the folder differs from the one you are in. Outside a git repository the current folder is used. A git work tree and a submodule have their own `.git`, so each one is its own project root. To use another folder, add `--project-dir <folder>`.
 
-```text
-my-repo/.claude/settings.json
-my-repo/packages/app/.claude/settings.json
-```
+For the other agents the file has a different name (see the table in [install and uninstall the hooks of one agent](hooks-install-and-uninstall.md#2-or-install-them-for-one-project-only)), but the rule is the same.
 
-For the other agents the file has a different name (see the table in [install and uninstall the hooks of one agent](hooks-install-and-uninstall.md#2-or-install-them-for-one-project-only)), but the rule is the same: the folder you ran the command in.
+## 3. `check --hooks` reads the project folder of the repository you are in
 
-## 3. `check --hooks` reads one project folder: the one you run it in
-
-The project hooks of section 2 are in `packages/app`. Look from there:
+The project hooks of section 2 are in `my-repo`. Look from `packages/app`:
 
 ```bash
 cd my-repo/packages/app
@@ -66,26 +62,15 @@ zn check --hooks
 ```
 
 ```text
-Claude Code (project): my-repo/packages/app/.claude/settings.json
+Claude Code (project): my-repo/.claude/settings.json
   OK     PreToolUse [...]  zn PowerShell hook script
   ...
 6 OK, 0 stale, 0 broken.
 ```
 
-Now look from the sibling folder `packages/lib`, or from the top of the repository:
+The same list appears from `my-repo/packages/lib` and from the top of the repository, because they are the same project. `check --hooks` reads your user settings and the project settings of the repository root, and nothing else. "None found" says there is no zn hook in those two places. It does not tell you whether an agent opened in that folder also reads a settings file from a parent folder: that is decided by the agent, so read its own documentation, and keep the hooks where you know they are read.
 
-```bash
-cd my-repo/packages/lib
-zn check --hooks
-```
-
-```text
-  None found. To set zn up, run `npx -y zn-gate init` in your own terminal.
-```
-
-Both places print that line. `check --hooks` reads your user settings and the project settings of the folder it runs in, and nothing else: no parent folder and no sibling folder. "None found" says there is no zn hook in those two places. It does not tell you whether an agent opened in that folder also reads a settings file from a parent folder: that is decided by the agent, so read its own documentation, and keep the hooks where you know they are read.
-
-When a hook in a project file is not `OK`, the `Fix:` line gives the command, with `--project`. Run it from the folder that holds the file.
+When a hook in a project file is not `OK`, the `Fix:` line gives the command, with `--project`. Run it from anywhere inside the same repository.
 
 ## 4. Remove them from the same folder
 
@@ -95,11 +80,12 @@ zn hooks uninstall claude-code --project
 ```
 
 ```text
-Removed zn hooks for claude-code in my-repo/packages/app/.claude/settings.json
-  backup: my-repo/packages/app/.claude/settings.json.bak-zn-<date>
+Project folder: my-repo (the repository root; you are in my-repo/packages/app)
+Removed zn hooks for claude-code in my-repo/.claude/settings.json
+  backup: my-repo/.claude/settings.json.bak-zn-<date>
 ```
 
-Only that file changes. The file `my-repo/.claude/settings.json` stays until you run the same command from `my-repo`.
+Only that file changes. Hooks that an older zn-gate wrote into `my-repo/packages/app/.claude/settings.json` stay there: remove them with `zn hooks uninstall claude-code --project --project-dir my-repo/packages/app`.
 
 ## 5. Where other project settings are read from
 

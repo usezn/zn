@@ -1955,7 +1955,7 @@ You ran `zn hooks install <agent>` (or the plugin is installed), but your agent 
 
 2. **Restart the agent.** An agent reads its hook settings when a session starts, and a session that is already running keeps the hooks it started with. Close it and start a new session. Codex needs one more step: open Codex and approve the hooks in `/hooks`, because until you do Codex does not run them (see [Codex asks you to trust the hooks again](editors/codex.md#codex-asks-you-to-trust-the-hooks-again)).
 
-3. **Check that you installed them for the folder you work in.** A user install covers every project. An install with `--project` covers only the project folder where you ran it, and `check --hooks` lists project hooks only for the folder you run it from. Run it from the project that your agent opened. Run from another folder, it finds nothing:
+3. **Check that you installed them for the folder you work in.** A user install covers every project. An install with `--project` covers only the project (the repository root of the folder where you ran it), and `check --hooks` lists project hooks only for the repository you run it in. Run it from the project that your agent opened. Run from another repository, it finds nothing:
 
    ```text
    zn hooks installed on this machine (nothing was run or changed):

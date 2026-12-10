@@ -87,4 +87,14 @@ function assertProjectFile(file, root, what) {
   throw err;
 }
 
-module.exports = { projectFileProblem, assertProjectFile, realOrNull, isInside };
+/**
+ * The folder project-scope settings belong to: opts.projectDir when it is given, otherwise the repository root of the
+ * current folder (the nearest ancestor holding .git, a file or a folder), otherwise the current folder.
+ */
+function projectRoot(opts) {
+  const o = opts || {};
+  if (o.projectDir) return path.resolve(o.projectDir);
+  return require('./deps').findProjectRoot(process.cwd());
+}
+
+module.exports = { projectRoot, projectFileProblem, assertProjectFile, realOrNull, isInside };

@@ -317,7 +317,7 @@ function configDir(opts = {}) {
 }
 
 function settingsFile(opts = {}) {
-  if ((opts.scope || 'user') === 'project') return path.join(path.resolve(opts.projectDir || process.cwd()), '.claude', 'settings.json');
+  if ((opts.scope || 'user') === 'project') return path.join(require('../project-file').projectRoot(opts), '.claude', 'settings.json');
   return path.join(configDir(opts), 'settings.json');
 }
 
@@ -382,7 +382,7 @@ function objectField(data, key, file) {
 /* Uninstall checks the project .mcp.json before anything is changed, so a refusal leaves both files as they were. */
 function assertMcpFile(opts = {}) {
   if (opts.mcp === false || (opts.scope || 'user') !== 'project') return;
-  const file = path.join(path.resolve(opts.projectDir || process.cwd()), '.mcp.json');
+  const file = path.join(require('../project-file').projectRoot(opts), '.mcp.json');
   if (!fs.existsSync(file)) return;
   const s = objectField(readJson(file), 'mcpServers', file)[MCP_SERVER_NAME];
   // Uninstall would remove zn's server from it: the same project-file rule as the settings file.
@@ -458,7 +458,7 @@ const PROJECT_MCP_NOTE = 'a project install adds no MCP server: to use zn\'s sec
  * name up on the PATH it was started with, where a folder of the project can come first. The server an earlier
  * zn-gate wrote there (the bare `zn secrets-mcp`) is removed, with a backup. */
 function removeProjectMcp(opts, report) {
-  const file = path.join(path.resolve(opts.projectDir || process.cwd()), '.mcp.json');
+  const file = path.join(require('../project-file').projectRoot(opts), '.mcp.json');
   if (fs.existsSync(file)) {
     let data;
     let servers;
@@ -470,7 +470,7 @@ function removeProjectMcp(opts, report) {
       return;
     }
     if (isBareZnSecrets(servers[MCP_SERVER_NAME])) {
-      const problem = require('../project-file').projectFileProblem(file, path.resolve(opts.projectDir || process.cwd()));
+      const problem = require('../project-file').projectFileProblem(file, require('../project-file').projectRoot(opts));
       if (problem) {
         report.warnings.push(problem.message + ', so ' + file + ' was left as it is (zn only edits a plain file inside the project); ' + PROJECT_MCP_NOTE);
         return;
@@ -598,7 +598,7 @@ function uninstall(opts = {}) {
   }
   if (opts.mcp !== false) {
     if ((opts.scope || 'user') === 'project') {
-      const mcpFile = path.join(path.resolve(opts.projectDir || process.cwd()), '.mcp.json');
+      const mcpFile = path.join(require('../project-file').projectRoot(opts), '.mcp.json');
       if (fs.existsSync(mcpFile)) {
         const data = readJson(mcpFile);
         const s = objectField(data, 'mcpServers', mcpFile)[MCP_SERVER_NAME];

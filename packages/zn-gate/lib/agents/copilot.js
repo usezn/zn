@@ -651,7 +651,7 @@ function copilotHome(opts = {}) {
 }
 
 function hooksFile(opts = {}) {
-  if ((opts.scope || 'user') === 'project') return path.join(path.resolve(opts.projectDir || process.cwd()), '.github', 'hooks', FILE_NAME);
+  if ((opts.scope || 'user') === 'project') return path.join(require('../project-file').projectRoot(opts), '.github', 'hooks', FILE_NAME);
   return path.join(copilotHome(opts), 'hooks', FILE_NAME);
 }
 

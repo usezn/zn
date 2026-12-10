@@ -1296,7 +1296,7 @@ async function checkAgent(spec, ctx) {
       p = require('./agents/managed-policy').geminiPolicyWarnings({
         files: [
           { file: userFile, label: 'your Gemini CLI settings' },
-          { file: spec.project(ctx.cwd), label: 'this folder\'s Gemini CLI settings' },
+          { file: spec.project(projectRootOf(ctx.cwd)), label: 'this folder\'s Gemini CLI settings' },
           { file: ctx.geminiSystemFile || adapter.systemSettingsFile(), label: 'the system Gemini CLI settings' },
         ],
       });
@@ -1322,7 +1322,7 @@ async function checkAgent(spec, ctx) {
     // Codex runs every PreToolUse hook at the same time, each with the original call: another tool's hook can
     // change a call after zn checked it, or answer an approval prompt. zn cannot see what that hook does.
     let other = null;
-    try { other = require('./codex-other-hooks').findOtherHooks(path.dirname(userFile), ctx.cwd); } catch (_) { other = null; }
+    try { other = require('./codex-other-hooks').findOtherHooks(path.dirname(userFile), projectRootOf(ctx.cwd)); } catch (_) { other = null; }
     if (other && other.tooLarge) {
       res.problem = 'zn could not check ' + other.file + ' for another hook that runs before Codex calls: the file is larger than 256 KB, so zn did not read it';
       res.fix = 'make that file smaller, or move its hooks out of it, then run `zn-gate check` again';
@@ -1337,7 +1337,7 @@ async function checkAgent(spec, ctx) {
     if (off.problem) { res.problem = off.problem; res.fix = off.fix; }
     res.notes.push(...off.notes);
     // Copilot's harness also reads the Claude Code hooks of the project, and runs every hook it finds: zn would check each call twice.
-    const claudeFile = claudeProjectHooksFile(ctx.cwd);
+    const claudeFile = claudeProjectHooksFile(projectRootOf(ctx.cwd));
     if (claudeFile) {
       res.notes.push('zn is also set up for Claude Code in ' + claudeFile + ', and GitHub Copilot reads that file too whenever it holds zn hooks, with no setting needed (Copilot CLI, which is experimental, and VS Code and the GitHub Copilot app, which use the same hooks), so every call can be checked twice (same answer, double the time). Keep the Copilot hook: if you do not use Claude Code in this project, run `zn hooks uninstall claude-code --project` in your own terminal; if you do, leave both in place (the only cost is time). Do not remove the Copilot hook, because it is the one that checks Copilot\'s own tool names');
     }
@@ -1345,7 +1345,7 @@ async function checkAgent(spec, ctx) {
   if (spec.id === 'antigravity' && installed && res.where === userFile) {
     // Antigravity says what "allow" means ("delegating to the next hook or default policy") but not in which order hooks
     // run or which answer wins, so another enabled PreToolUse hook is something zn cannot see through.
-    const others = antigravityOtherHooks([userFile, spec.project(ctx.cwd)]);
+    const others = antigravityOtherHooks([userFile, spec.project(projectRootOf(ctx.cwd))]);
     if (others.length) {
       const first = others[0];
       res.notes.push('another Antigravity hook also runs before tool calls (' + JSON.stringify(first.name) + ' in ' + first.file + (others.length > 1 ? ', and ' + (others.length - 1) + ' more' : '') + '). Antigravity does not document in which order hooks run or which answer wins, so zn cannot tell whether its deny holds against it; review that hook, or turn it off with "enabled": false');
@@ -1355,7 +1355,7 @@ async function checkAgent(spec, ctx) {
   if (spec.id === 'opencode' && installed) res.notes.push('zn\'s rules were checked; its plugin runs inside OpenCode, so it was not started here');
 
   // The project file can be anyone's repository: read only a regular file, and only so much of it.
-  const projFile = spec.project(ctx.cwd);
+  const projFile = spec.project(projectRootOf(ctx.cwd));
   const projText = path.resolve(projFile) !== path.resolve(userFile) ? require('./audit')._internal.readBounded(projFile, 256 * 1024, false).text : null;
   const projBare = bareProjectHook(spec, projText);
   const BARE_FIX = 'run `zn hooks install ' + spec.id + ' --project` again in that project (it writes the guarded command)';

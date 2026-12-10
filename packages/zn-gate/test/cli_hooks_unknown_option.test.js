@@ -19,7 +19,7 @@ test('hooks with an unknown option names it, lists the valid ones and exits 64',
   const r = run(['hooks', 'install', 'claude-code', '--bogus']);
   assert.strictEqual(r.status, 64);
   assert.match(r.stderr, /unknown option "--bogus"/);
-  assert.match(r.stderr, /--project and --no-mcp/);
+  assert.match(r.stderr, /--project, --project-dir and --no-mcp/);
   assert.doesNotMatch(r.stderr, /needs a value/);
 });
 

@@ -506,7 +506,7 @@ function configDir(opts = {}) {
 }
 
 function pluginPath(opts = {}) {
-  if ((opts.scope || 'user') === 'project') return path.join(path.resolve(opts.projectDir || process.cwd()), '.opencode', 'plugins', PLUGIN_FILE);
+  if ((opts.scope || 'user') === 'project') return path.join(require('../project-file').projectRoot(opts), '.opencode', 'plugins', PLUGIN_FILE);
   return path.join(configDir(opts), 'plugins', PLUGIN_FILE);
 }
 

@@ -522,16 +522,16 @@ async function auditChain() {
 /* ------------------------------ hooks ------------------------------ */
 
 function hooksUsage() {
-  return 'usage: zn hooks install|uninstall ' + require('../agents').listAdapters().join('|') + ' [--project] [--no-mcp]';
+  return 'usage: zn hooks install|uninstall ' + require('../agents').listAdapters().join('|') + ' [--project] [--project-dir DIR] [--no-mcp]';
 }
 
-const HOOKS_OPTIONS = ['--project', '--no-mcp'];
+const HOOKS_OPTIONS = ['--project', '--project-dir', '--no-mcp'];
 
 async function hooks(args, io) {
   // Checked before parseFlags, which would read an unknown option as one that needs a value.
   for (const a of args) {
     if (a.startsWith('-') && !HOOKS_OPTIONS.includes(a.split('=')[0])) {
-      throw deps.znError('ZN_USAGE', 'unknown option "' + a.slice(0, 40) + '". The options of zn hooks are ' + HOOKS_OPTIONS.join(' and ') + '.');
+      throw deps.znError('ZN_USAGE', 'unknown option "' + a.slice(0, 40) + '". The options of zn hooks are ' + HOOKS_OPTIONS.slice(0, -1).join(', ') + ' and ' + HOOKS_OPTIONS[HOOKS_OPTIONS.length - 1] + '.');
     }
   }
   const { flags, positional } = parseFlags(args, { bool: ['project', 'no-mcp'] });
@@ -544,7 +544,9 @@ async function hooks(args, io) {
   if (unsupported) throw deps.znError('ZN_USAGE', unsupported);
   needHuman(io, 'zn hooks ' + action);
   const adapter = require('../agents').getAdapter(agentId);
-  const opts = { scope: flags.project ? 'project' : 'user', projectDir: io.cwd, home: io.home, env: io.env, mcp: !flags['no-mcp'], selfCheck: true };
+  // Project settings belong to the repository root, where the agent reads them, not to the folder you happen to be in.
+  const projectDir = flags['project-dir'] ? require('path').resolve(io.cwd, String(flags['project-dir'])) : deps.findProjectRoot(io.cwd);
+  const opts = { scope: flags.project ? 'project' : 'user', projectDir, home: io.home, env: io.env, mcp: !flags['no-mcp'], selfCheck: true };
   if (action === 'install' && typeof adapter.settingsFile === 'function') {
     // A settings file that is a link to nothing would be replaced by a plain file, and the person would lose the link.
     const file = adapter.settingsFile(opts);
@@ -562,7 +564,7 @@ async function hooks(args, io) {
   if (opts.scope === 'project' && adapter.id !== 'zcode') {
     const reg = require('../project-registry');
     if (action === 'install') {
-      const rec = reg.tryAdd(io.cwd, adapter.id, { home: io.home, env: io.env });
+      const rec = reg.tryAdd(projectDir, adapter.id, { home: io.home, env: io.env });
       if (!rec.ok) {
         // The install worked, so it stays a success; but `zn-gate uninstall` cannot find this project without the record.
         const file = reg.registryFile({ home: io.home, env: io.env });
@@ -572,7 +574,10 @@ async function hooks(args, io) {
         registryWarning = 'zn could not record this project (' + why + '), so `zn-gate uninstall` will not find it. ' +
           'To remove these hooks later, run `' + require('../zn-command').znCommand('hooks uninstall ' + adapter.id + ' --project') + '` in this folder.';
       }
-    } else reg.remove(io.cwd, adapter.id, { home: io.home, env: io.env });
+    } else reg.remove(projectDir, adapter.id, { home: io.home, env: io.env });
+  }
+  if (opts.scope === 'project' && require('path').resolve(projectDir) !== require('path').resolve(io.cwd)) {
+    out(io, 'Project folder: ' + projectDir + (flags['project-dir'] ? ' (from --project-dir)' : ' (the repository root; you are in ' + io.cwd + ')'));
   }
   out(io, (action === 'install' ? 'Installed' : 'Removed') + ' zn hooks for ' + adapter.id + ' in ' + report.settings);
   if (report.backup) out(io, '  backup: ' + report.backup);
@@ -594,6 +599,8 @@ const HELP = {
     '  install     add the hooks (and the secrets MCP server unless --no-mcp)',
     '  uninstall   remove them',
     '  --project   change the settings of this project instead of your user settings',
+    '              (the project is the repository root, found from the current folder; outside a git repository it is the current folder)',
+    '  --project-dir DIR   use DIR as the project folder instead',
     '  --no-mcp    do not add the secrets MCP server',
   ],
   'secret': [

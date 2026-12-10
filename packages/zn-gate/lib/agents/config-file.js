@@ -115,7 +115,7 @@ function realFile(file) {
 function assertProjectPath(file, opts = {}, action, agentId) {
   if ((opts.scope || 'user') !== 'project') return;
   const what = action && agentId ? require('../zn-command').znCommand('hooks ' + action + ' ' + agentId + ' --project', { env: opts.env }) : null;
-  require('../project-file').assertProjectFile(file, path.resolve(opts.projectDir || process.cwd()), what);
+  require('../project-file').assertProjectFile(file, require('../project-file').projectRoot(opts), what);
 }
 
 function writeJson(file, data) {

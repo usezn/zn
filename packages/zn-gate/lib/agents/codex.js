@@ -342,7 +342,7 @@ function codexHome(opts = {}) {
 }
 
 function hooksFile(opts = {}) {
-  if ((opts.scope || 'user') === 'project') return path.join(path.resolve(opts.projectDir || process.cwd()), '.codex', 'hooks.json');
+  if ((opts.scope || 'user') === 'project') return path.join(require('../project-file').projectRoot(opts), '.codex', 'hooks.json');
   return path.join(codexHome(opts), 'hooks.json');
 }
 

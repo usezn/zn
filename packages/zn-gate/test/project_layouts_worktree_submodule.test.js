@@ -118,15 +118,117 @@ test('two work trees of one repository append to one evidence log and one stats 
   assert.ok(checked >= 4 || Object.keys(stats.days).length > 0, 'stats are kept once per account, not per work tree');
 });
 
-// Finding WT-2: `zn hooks install --project` (and uninstall, list) use the current folder, not the repository root, so
-// run from packages/a it puts .claude/settings.json in packages/a, where the agent started at the root does not look.
-test('project-scope hook settings are written at the repository root when run from a package folder', { skip: !hasGit, todo: 'WT-2' }, (t) => {
+// Finding WT-2 (fixed): `zn hooks install --project` (and uninstall, list) used the current folder, not the repository
+// root, so run from packages/a it put .claude/settings.json in packages/a, where the agent started at the root does not
+// look. The project is now the repository root; --project-dir names another folder; outside a repository nothing changes.
+const { dispatch } = require('../lib/broker/cli');
+const hooksList = require('../lib/hooks-list');
+
+function hermetic(L) {
+  const home = path.join(L.base, 'home');
+  fs.mkdirSync(home, { recursive: true });
+  return { home, env: { HOME: home, USERPROFILE: home, ZN_HOME: path.join(home, '.zn'), PATH: process.env.PATH } };
+}
+
+async function runHooks(L, from, args) {
+  const h = hermetic(L);
+  let stdout = '';
+  let stderr = '';
+  const code = await dispatch('hooks', args, {
+    human: true, cwd: from, home: h.home, env: h.env,
+    stdout: { write: (x) => { stdout += x; } }, stderr: { write: (x) => { stderr += x; } },
+  });
+  return { code, stdout, stderr, home: h.home, env: h.env };
+}
+
+const settingsAt = (dir) => path.join(dir, '.claude', 'settings.json');
+
+test('project-scope hook settings are written at the repository root when run from a package folder', { skip: !hasGit }, (t) => {
   const L = layouts(t);
   const claude = require('../lib/agents/claude-code');
   const old = process.cwd();
   process.chdir(L.pkgA);
   try {
     assert.equal(claude.settingsFile({ scope: 'project' }), path.join(L.repo, '.claude', 'settings.json'));
+    // An explicit projectDir still wins.
+    assert.equal(claude.settingsFile({ scope: 'project', projectDir: L.pkgA }), settingsAt(L.pkgA));
+  } finally {
+    process.chdir(old);
+  }
+});
+
+test('hooks install, list and uninstall --project from a monorepo package folder use the repository root', { skip: !hasGit }, async (t) => {
+  const L = layouts(t);
+  const inst = await runHooks(L, path.join(L.pkgA, 'src'), ['install', 'claude-code', '--project']);
+  assert.equal(inst.code, 0, inst.stderr + inst.stdout);
+  assert.ok(fs.existsSync(settingsAt(L.repo)), 'written at the repository root');
+  assert.ok(!fs.existsSync(path.join(L.pkgA, 'src', '.claude')) && !fs.existsSync(path.join(L.pkgA, '.claude')), 'not in the folder it ran in');
+  assert.ok(inst.stdout.includes('Project folder: ' + L.repo), inst.stdout);
+  const listed = hooksList.listHooks({ home: inst.home, env: inst.env, cwd: L.pkgA });
+  const files = listed.agents.flatMap((a) => a.files.filter((f) => f.scope === 'project').map((f) => f.file));
+  assert.deepEqual(files.map((f) => path.resolve(f)), [settingsAt(L.repo)], 'list finds the root file from the package folder');
+  const un = await runHooks(L, L.pkgA, ['uninstall', 'claude-code', '--project']);
+  assert.equal(un.code, 0, un.stderr);
+  assert.ok(!/zn-hook|PreToolUse/.test(fs.existsSync(settingsAt(L.repo)) ? fs.readFileSync(settingsAt(L.repo), 'utf8') : ''), 'removed from the root file');
+});
+
+test('hooks --project in a git work tree uses the work tree root, not the main checkout', { skip: !hasGit }, async (t) => {
+  const L = layouts(t);
+  const r = await runHooks(L, L.wtPkgA, ['install', 'claude-code', '--project']);
+  assert.equal(r.code, 0, r.stderr);
+  assert.ok(fs.existsSync(settingsAt(L.wt)));
+  assert.ok(!fs.existsSync(settingsAt(L.repo)));
+  assert.ok(r.stdout.includes('Project folder: ' + L.wt));
+});
+
+test('hooks --project in a submodule uses the submodule folder: it is its own repository root, as for the vault key and the project places', { skip: !hasGit }, async (t) => {
+  const L = layouts(t);
+  const r = await runHooks(L, path.join(L.sub, 'src'), ['install', 'claude-code', '--project']);
+  assert.equal(r.code, 0, r.stderr);
+  assert.ok(fs.existsSync(settingsAt(L.sub)), 'the submodule has its own .git, so it is the project root');
+  assert.ok(!fs.existsSync(settingsAt(L.repo)));
+});
+
+test('hooks --project-dir wins over the repository root', { skip: !hasGit }, async (t) => {
+  const L = layouts(t);
+  const r = await runHooks(L, L.pkgA, ['install', 'claude-code', '--project', '--project-dir', L.pkgA]);
+  assert.equal(r.code, 0, r.stderr);
+  assert.ok(fs.existsSync(settingsAt(L.pkgA)));
+  assert.ok(!fs.existsSync(settingsAt(L.repo)));
+  assert.ok(!r.stdout.includes('Project folder:'), 'same as the current folder: nothing to say');
+  const other = await runHooks(L, L.pkgA, ['install', 'claude-code', '--project', '--project-dir=' + L.wt]);
+  assert.equal(other.code, 0, other.stderr);
+  assert.ok(fs.existsSync(settingsAt(L.wt)));
+  assert.ok(other.stdout.includes('Project folder: ' + L.wt + ' (from --project-dir)'));
+});
+
+test('hooks --project outside a git repository keeps the current folder', { skip: !hasGit }, async (t) => {
+  const base = tempDir(t, 'zn-layout-nogit-');
+  const dir = path.join(base, 'plain', 'sub');
+  fs.mkdirSync(dir, { recursive: true });
+  const L = { base };
+  const r = await runHooks(L, dir, ['install', 'claude-code', '--project']);
+  assert.equal(r.code, 0, r.stderr);
+  assert.ok(fs.existsSync(settingsAt(dir)));
+  assert.ok(!r.stdout.includes('Project folder:'));
+});
+
+test('every project-scope adapter resolves the repository root from a package folder', { skip: !hasGit }, (t) => {
+  const L = layouts(t);
+  const { listAdapters, getAdapter } = require('../lib/agents');
+  const old = process.cwd();
+  process.chdir(L.pkgA);
+  try {
+    let n = 0;
+    for (const id of listAdapters()) {
+      const a = getAdapter(id);
+      const fn = a.settingsFile || a.hooksFile || a.pluginPath;
+      if (typeof fn !== 'function' || id === 'zcode') continue;
+      const f = fn({ scope: 'project' });
+      assert.ok(f.startsWith(L.repo + path.sep) && !f.startsWith(L.pkgA + path.sep), id + ': ' + f);
+      n++;
+    }
+    assert.ok(n >= 7, 'checked ' + n + ' adapters');
   } finally {
     process.chdir(old);
   }

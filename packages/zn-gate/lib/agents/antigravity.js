@@ -389,7 +389,7 @@ function respond(d) {
 /* ------------------------ install / uninstall ---------------------- */
 
 function hooksFile(opts = {}) {
-  if ((opts.scope || 'user') === 'project') return path.join(path.resolve(opts.projectDir || process.cwd()), '.agents', 'hooks.json');
+  if ((opts.scope || 'user') === 'project') return path.join(require('../project-file').projectRoot(opts), '.agents', 'hooks.json');
   return path.join(opts.home || os.homedir(), '.gemini', 'config', 'hooks.json');
 }
 

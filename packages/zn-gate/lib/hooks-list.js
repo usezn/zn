@@ -127,7 +127,7 @@ function listHooks(opts = {}) {
     try {
       const adapter = getAdapter(spec.id);
       const seen = new Set();
-      for (const [file, scope] of [[spec.file(adapter, { home, env }), 'user'], [spec.project(cwd), 'project']]) {
+      for (const [file, scope] of [[spec.file(adapter, { home, env }), 'user'], [spec.project(require('./deps').findProjectRoot(cwd)), 'project']]) {
         const key = path.resolve(file);
         if (seen.has(key)) continue;
         seen.add(key);

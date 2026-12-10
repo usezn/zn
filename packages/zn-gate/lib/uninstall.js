@@ -130,6 +130,7 @@ async function plan(opts = {}) {
   const home = opts.home || require('os').homedir();
   const env = opts.env || process.env;
   const cwd = opts.cwd || process.cwd();
+  const projectRoot = require('./deps').findProjectRoot(cwd);
   const zc = require('./check');
   const { getAdapter } = require('./agents');
   // Setup only: nothing is run, and the Node.js version the plugin needs is not asked here.
@@ -146,7 +147,7 @@ async function plan(opts = {}) {
       const p = zc._internal.claudePlugin(home, env);
       if (p.root) a.plugin = p.root;
     }
-    a.projectHooks = projectHooks(spec, cwd, userFile);
+    a.projectHooks = projectHooks(spec, projectRoot, userFile);
     if (a.userHooks || a.projectHooks || a.plugin) agents.push(a);
   }
   // Launcher scripts that zn wrote for hooks: listed for every agent, also when its hooks are already gone.
@@ -167,7 +168,7 @@ async function plan(opts = {}) {
   const store = require('./vault/store');
   const purge = require('./vault/purge');
   const found = purge.targets(vaultOpts);
-  const recorded = recordedProjects({ home, env, cwd });
+  const recorded = recordedProjects({ home, env, cwd: projectRoot });
   return {
     agents,
     otherProjects: recorded.others,
@@ -346,9 +347,9 @@ async function run(args, io) {
       for (const scope of ['user', 'project']) {
         if (!(scope === 'user' ? a.userHooks : a.projectHooks)) continue;
         try {
-          const rep = adapter.uninstall({ scope, projectDir: io.cwd, home: io.home, env: io.env, mcp: true, removeLauncher: false });
+          const rep = adapter.uninstall({ scope, projectDir: require('./deps').findProjectRoot(io.cwd), home: io.home, env: io.env, mcp: true, removeLauncher: false });
           out(io, '  ' + a.name + ': removed zn\'s hooks (' + scope + ') in ' + rep.settings + (rep.backup ? ' (copy saved: ' + rep.backup + ')' : ''));
-          if (scope === 'project') forgetProjects([{ dir: io.cwd, agent: a.id }]);
+          if (scope === 'project') forgetProjects([{ dir: require('./deps').findProjectRoot(io.cwd), agent: a.id }]);
         } catch (err) {
           out(io, '  ' + a.name + ': could not remove the ' + scope + ' hooks: ' + (err && err.message ? err.message : err));
           failed++;
@@ -402,7 +403,7 @@ async function run(args, io) {
         // Every AGENTS entry has file() and project(); a missing or failing one keeps the launcher (fail safe).
         let files;
         try {
-          files = [spec.file(getAdapter(l.id), { home: io.home, env: io.env }), spec.project(io.cwd)];
+          files = [spec.file(getAdapter(l.id), { home: io.home, env: io.env }), spec.project(require('./deps').findProjectRoot(io.cwd))];
         } catch (_) {
           files = null;
         }

@@ -568,11 +568,11 @@ Prints that a shared team vault is planned and not available, and counts the req
 ### `hooks`
 
 ```text
-zn-gate hooks install <agent> [--project] [--no-mcp]
-zn-gate hooks uninstall <agent> [--project] [--no-mcp]
+zn-gate hooks install <agent> [--project] [--project-dir DIR] [--no-mcp]
+zn-gate hooks uninstall <agent> [--project] [--project-dir DIR] [--no-mcp]
 ```
 
-Adds or removes the zn hooks of a coding agent (to remove zn-gate completely, use [`uninstall`](#uninstall)). Remove the hooks before you remove the program with `npm uninstall -g zn-gate`. `<agent>` is `claude-code`, `codex`, `cursor`, `opencode`, `antigravity`, `zcode`, `gemini` or `copilot` (`claude` is accepted for `claude-code`, `gemini-cli` for `gemini`). `--project` changes the settings of the current project instead of your user settings. `--no-mcp` leaves the `secrets` MCP server out. It needs an interactive terminal. An agent that is not in that list or a misspelled name is refused first, with the supported names, and exit code 64.
+Adds or removes the zn hooks of a coding agent (to remove zn-gate completely, use [`uninstall`](#uninstall)). Remove the hooks before you remove the program with `npm uninstall -g zn-gate`. `<agent>` is `claude-code`, `codex`, `cursor`, `opencode`, `antigravity`, `zcode`, `gemini` or `copilot` (`claude` is accepted for `claude-code`, `gemini-cli` for `gemini`). `--project` changes the settings of the current project instead of your user settings. The project is the repository root: the nearest folder above you (or the one you are in) that holds `.git`, a folder or a file, so a git work tree and a submodule each count as their own project. Outside a git repository it is the current folder. When that is not the folder you are in, the command prints a `Project folder:` line with the folder it used. `--project-dir DIR` uses DIR instead. `--no-mcp` leaves the `secrets` MCP server out. It needs an interactive terminal. An agent that is not in that list or a misspelled name is refused first, with the supported names, and exit code 64.
 
 #### `hooks install`
 
