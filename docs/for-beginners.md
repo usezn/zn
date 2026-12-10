@@ -18,7 +18,7 @@ You have never used a terminal agent, or you have just started. This page explai
 >
 > - **Hook**: a small check that your agent runs before or after it reads a file, runs a command or gets your prompt. zn-gate uses hooks to block or redact. ([Glossary](glossary.md))
 > - **Vault**: an encrypted store on your machine where zn-gate keeps the real values of your secrets. Your agent sees only a stand-in marker. ([Glossary](glossary.md))
-> - **Ledger**: the local record of what zn-gate allowed or blocked, also called the decision log or evidence log. It is a file on your machine, `~/.zn/evidence.jsonl`, and `zn-gate evidence --verify` checks that nobody changed it by accident. ([Glossary](glossary.md))
+> - **Decision log**: the local record of what zn-gate allowed or blocked, also called the evidence log or ledger. It is a file on your machine, `~/.zn/evidence.jsonl`, and `zn-gate evidence --verify` checks that nobody changed it by accident. ([Glossary](glossary.md))
 
 ## What zn-gate is
 

@@ -30,7 +30,7 @@ zn-gate why
 With no id, `zn-gate why` explains the last block in plain words: what
 was stopped, which rule fired, why that matters, and the one command you can
 run in your own terminal to go on, when such a command exists. It only reads
-the local evidence log: it changes nothing and uses no network. To see the
+the local decision log: it changes nothing and uses no network. To see the
 log itself:
 
 ```sh

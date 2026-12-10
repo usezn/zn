@@ -2,7 +2,7 @@
 
 A worked example of what to do after zn-gate stops your agent: read the explanation from `zn why`, then run the one command it gives you, in your own terminal. All names, ids and values below are made up. For every option and exit code of `why`, see the [command line reference](../cli.md#why).
 
-`zn why` only reads your local evidence log. It changes nothing and uses no network.
+`zn why` only reads your local decision log. It changes nothing and uses no network.
 
 ## When there is a command, and when there is not
 

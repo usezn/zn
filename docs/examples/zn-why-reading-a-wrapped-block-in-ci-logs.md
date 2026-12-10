@@ -81,7 +81,7 @@ Look the rule name up on the [troubleshooting page](../troubleshooting.md#block-
 
 ## Why `zn why` says less than the log
 
-The message in the log names the rule. The record in the evidence log, which `zn why` reads, keeps only the group of checks. If you have the evidence log of the job (see the next section), `zn why` shows this for the last block (the time and the id come from a separate test run, so they do not match the log above):
+The message in the log names the rule. The record in the decision log, which `zn why` reads, keeps only the group of checks. If you have the decision log of the job (see the next section), `zn why` shows this for the last block (the time and the id come from a separate test run, so they do not match the log above):
 
 ```text
 zn blocked this at 2026-11-11T11:50:30.613Z (UTC).
@@ -93,9 +93,9 @@ zn blocked this at 2026-11-11T11:50:30.613Z (UTC).
 
 The rest of the output says that the log does not keep which check fired, and points to the message the agent received. So for a block of the hook, the job log is where the specific reason is. Keep it.
 
-## Read the evidence log of a job
+## Read the decision log of a job
 
-`zn why` reads the evidence log of the machine where it runs, so it has nothing to show for a block that happened on a runner that is gone. If you want to look a block up afterwards, set [`ZN_HOME`](../cli.md#all-environment-variables) for the job to a folder in the workspace. It is the folder for zn's own files, and `evidence.jsonl` is one of them. Keep that one file as a job artifact. Then, on your own computer, put the downloaded file in a folder named `zn-evidence` in your current folder:
+`zn why` reads the decision log of the machine where it runs, so it has nothing to show for a block that happened on a runner that is gone. If you want to look a block up afterwards, set [`ZN_HOME`](../cli.md#all-environment-variables) for the job to a folder in the workspace. It is the folder for zn's own files, and `evidence.jsonl` is one of them. Keep that one file as a job artifact. Then, on your own computer, put the downloaded file in a folder named `zn-evidence` in your current folder:
 
 ```bash
 ZN_HOME=./zn-evidence zn why

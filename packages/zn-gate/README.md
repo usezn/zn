@@ -339,7 +339,7 @@ If both files exist, zn-gate reads `.znrules` and ignores `zn.config.json`.
 
 If the file cannot be read, is not valid JSON, has the wrong shape, or holds a pattern that zn-gate does not accept, zn-gate applies none of its custom rules. It blocks every shield and guard check that uses them until the file is fixed. The shell hook is not affected.
 
-The shield prints the rule name `custom:invalid_rules` on stderr. The reason, with the file name, the line or entry, and the problem, goes to the evidence log (`zn-gate evidence`). In your code, the `GuardBlockError` message carries the same reason. `zn-gate check` lists every error and exits with code 1.
+The shield prints the rule name `custom:invalid_rules` on stderr. The reason, with the file name, the line or entry, and the problem, goes to the decision log (`zn-gate evidence`). In your code, the `GuardBlockError` message carries the same reason. `zn-gate check` lists every error and exits with code 1.
 
 ### Example
 

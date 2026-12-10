@@ -50,7 +50,7 @@ The code examples that run with zn-gate, with the command to run each one, are i
 - [check-output-explained.md](check-output-explained.md): a sample `zn-gate check` output, explained line by line.
 - [doctor-before-asking-for-help.md](doctor-before-asking-for-help.md): the commands to run in your own terminal, and paste, before you ask for help.
 - [egress-check.md](egress-check.md): a short walk-through of the egress check with fake hosts.
-- [evidence-example.md](evidence-example.md): the local evidence log, and what `zn-gate evidence` prints.
+- [evidence-example.md](evidence-example.md): the local decision log (`evidence.jsonl`), and what `zn-gate evidence` prints.
 - [evidence-verify-after-restore.md](evidence-verify-after-restore.md): check that a decision log you brought to a new computer arrived whole and unchanged.
 - [first-block-vs-allow-decision.md](first-block-vs-allow-decision.md): what to do the first time zn-gate blocks a command of your agent, and when to change the settings instead.
 - [mcp-pin-review-checklist.md](mcp-pin-review-checklist.md): what to compare in a changed MCP tool before you approve it with `pins approve`.

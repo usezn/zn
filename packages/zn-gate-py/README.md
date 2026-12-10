@@ -307,7 +307,7 @@ Records go to `~/.zn/evidence.jsonl`, hash-chained with SHA-256, with a secret-r
 zn-gate scan ./prompts          # audit prompts, skills and configs (exit 1 on findings)
 zn-gate analyze "some prompt"   # local check; cloud only with ZN_CLOUD=1 + key
 zn-gate test "some text"        # check one text against the rules (exit 1 if flagged)
-zn-gate evidence --verify       # check the local evidence log
+zn-gate evidence --verify       # check the local decision log
 zn-gate evidence --export       # export it (also --format jsonl|csv|timesketch|timesketch-csv|ocsf, --output FILE, --manifest, --include-preview)
 zn-gate evidence pack --out DIR # write an evidence pack for auditors (also --check DIR, --since YYYY-MM-DD, --until YYYY-MM-DD, --include-preview)
 zn-gate stats --days 7          # local counts of what zn-gate did (also --json)
@@ -341,7 +341,7 @@ We only publish numbers we can reproduce, with the method next to them.
 - `ZN_BLOCK_TRUNCATED`: `1` keeps a tool result too large to scan in full blocked (rule `size:truncated`), even when `ZN_ALLOW_TRUNCATED=1` is set. Any other value leaves it off and logs a warning (logger `zn_gate`) naming the accepted values.
 - `ZN_ALLOW_TRUNCATED`: `1` lets a tool result over 4 MB through, marked `truncated`, instead of blocking it. This weakens protection: the part of the output past the limit is never checked, so use it only for a tool you trust. It has no effect on arguments, which are always blocked over 4 MB.
 - `ZN_VERBOSE`: `1` (or `DEBUG=zn`) prints technical detail on the error output.
-- `ZN_HOME`: folder used instead of `~/.zn`. The Python package reads the usage counts there (`zn-gate stats`), written by the npm package, and keeps the evidence ledger there. In the npm package it also covers the secret request list, and a `config.json` there can only add protection to the hook settings of your account's `~/.zn/config.json`; the signed instruction files settings are read only from the account's `~/.zn/config.json`.
+- `ZN_HOME`: folder used instead of `~/.zn`. The Python package reads the usage counts there (`zn-gate stats`), written by the npm package, and keeps the decision log there. In the npm package it also covers the secret request list, and a `config.json` there can only add protection to the hook settings of your account's `~/.zn/config.json`; the signed instruction files settings are read only from the account's `~/.zn/config.json`.
 - Project files: this package does not read `.znrules` or `zn.config.json`. Custom rules and the `strict` setting in those files apply only to the npm package (its CLI, agent hooks and Node.js library). In Python, turn strict mode on with `strict=True` or `ZN_STRICT=1`.
 - `ZN_STAGE` / `ZN_API_URL`: cloud endpoint selection.
 - Signed instruction files: the opt-in check of signed `CLAUDE.md`, `AGENTS.md` and agent memory files is part of the npm package only (set in `~/.zn/config.json`); this package does not run it. See [Signed instruction files](https://github.com/usezn/zn/blob/main/docs/signed-instruction-files.md).

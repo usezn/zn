@@ -25,7 +25,7 @@ The message does not show a rule id. The decision log names the group of checks 
 
 ## Where the block is logged
 
-zn-gate writes every block to the local evidence log, `evidence.jsonl`, in the .zn folder of your home folder (or in the folder that ZN_HOME names). Each line is one record. Each record stores the hash of the record before it, so a changed line breaks the chain. This is the record for the block above (the id, times and hashes come from that test run):
+zn-gate writes every block to the local decision log, `evidence.jsonl`, in the .zn folder of your home folder (or in the folder that ZN_HOME names). Each line is one record. Each record stores the hash of the record before it, so a changed line breaks the chain. This is the record for the block above (the id, times and hashes come from that test run):
 
 ```json
 {

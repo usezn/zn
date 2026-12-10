@@ -26,7 +26,7 @@ The secrets did not reach the agent: zn stopped the call before it ran. This is 
 
 ## What you run: `zn why`
 
-[`why`](../cli.md#why) explains, in plain words, the last block in the local evidence log. Run it in your own terminal, not through your agent. If you did not install zn-gate with `npm install -g zn-gate`, put `npx -y zn-gate` where the commands below say `zn`.
+[`why`](../cli.md#why) explains, in plain words, the last block in the local decision log (`evidence.jsonl`). Run it in your own terminal, not through your agent. If you did not install zn-gate with `npm install -g zn-gate`, put `npx -y zn-gate` where the commands below say `zn`.
 
 ```bash
 zn why
@@ -50,7 +50,7 @@ Missing from the log: which check of the hook fired.
 ## Reading the output
 
 - `zn blocked this at ... (UTC).` — zn stopped the call, and when.
-- `Record:` the id of this block in the evidence log; `zn-gate evidence --export` writes every record out, and `zn why <id>` explains a record you pick instead of the last one.
+- `Record:` the id of this block in the decision log; `zn-gate evidence --export` writes every record out, and `zn why <id>` explains a record you pick instead of the last one.
 - `What:` the kind of event, the tool and the agent that made the call.
 - `Preview:` the short preview the log holds about the call, with secrets removed. Here it is only the shape of the event: the event name, the tool and the kinds of secret the command carried (an empty list here — the command text carried no value; the block is about the file it names). The log never stores a secret value, a path, a command or prompt text.
 - `Rule:` which check fired: one of the checks of the zn hooks, before the agent ran the tool. The log does not keep which check inside the hook fired, and `zn why` says so instead of guessing.

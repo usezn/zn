@@ -103,7 +103,7 @@ Every `ZN_` variable you can set, with its default and the package that reads it
 
 | Variable | Default | What it does | Package |
 |---|---|---|---|
-| `ZN_HOME` | `~/.zn` | Folder for zn's own files: stats, the evidence log, pins and hook launchers. | Both |
+| `ZN_HOME` | `~/.zn` | Folder for zn's own files: stats, the decision log (`evidence.jsonl`), pins and hook launchers. | Both |
 | `ZN_CLOUD=1` | Off | Turns the optional cloud check on. | Both |
 | `ZN_API_KEY` | None | API key for the cloud check. Used only when the cloud check is on. | Both |
 | `ZN_LOCAL_ONLY=true` | Off | Never uses the cloud, even when `ZN_CLOUD=1` is set. | Both |
