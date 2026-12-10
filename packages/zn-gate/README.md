@@ -265,7 +265,7 @@ If the cloud call fails (no connection, a timeout, an error from the service, or
 
 ## Performance (local rules engine, no network)
 
-Measured 2026-10-11 on a 2-vCPU Intel Xeon Platinum 8259CL (AWS), Node 24, zn-gate 1.4.1, uncached inputs. p50 is the median of 3 runs; p99 is the worst of 3 runs.
+Measured on 2026-10-11 with zn-gate 1.4.1 (not re-measured for the current 1.18.0 release) on a 2-vCPU Intel Xeon Platinum 8259CL (AWS), Node 24, uncached inputs. p50 is the median of 3 runs; p99 is the worst of 3 runs.
 
 | Input size | `evaluate()` p50 | `evaluate()` p99 | `check_tool_result` p50 | `check_tool_result` p99 |
 |---|---|---|---|---|
