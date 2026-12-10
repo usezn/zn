@@ -257,16 +257,36 @@ async fn main() -> Result<()> {
         },
         Some(Commands::Init) => {
             let init_path = std::path::Path::new("zn.json");
-            // Never replace a settings file the user may have edited.
-            if std::fs::symlink_metadata(init_path).is_ok() {
-                return Err(anyhow!(zn::user_errors::init_file_exists("zn.json")));
-            }
-            ZnConfig::write_init_file(init_path).map_err(|e| {
+            // Never replace a settings file the user may have edited: create it only if it is new.
+            let json = serde_json::to_string_pretty(&ZnConfig::init_template()).map_err(|e| {
                 anyhow!(zn::user_errors::init_write_problem(
                     "zn.json",
-                    &format!("{e:#}")
+                    &e.to_string()
                 ))
             })?;
+            match zn::private_file::create_private_file_new(init_path, json.as_bytes()) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    // Keep the owner-only guarantee for a file that already exists, without touching its content.
+                    #[cfg(unix)]
+                    if let Ok(meta) = std::fs::symlink_metadata(init_path) {
+                        use std::os::unix::fs::PermissionsExt;
+                        if meta.is_file() && meta.permissions().mode() & 0o077 != 0 {
+                            let _ = std::fs::set_permissions(
+                                init_path,
+                                std::fs::Permissions::from_mode(0o600),
+                            );
+                        }
+                    }
+                    return Err(anyhow!(zn::user_errors::init_file_exists("zn.json")));
+                }
+                Err(e) => {
+                    return Err(anyhow!(zn::user_errors::init_write_problem(
+                        "zn.json",
+                        &format!("{e:#}")
+                    )));
+                }
+            }
             log::success("Initialized zn.json with default secure configuration.")?;
             note(
                 "Next Steps",
@@ -1692,7 +1712,14 @@ async fn run_mcp(config_path: Option<&std::path::Path>) -> Result<()> {
     let running = ZnMcpServer { pipeline }
         .serve(rmcp::transport::io::stdio())
         .await
-        .map_err(|e| anyhow!("{} ({e})", zn::user_errors::mcp_needs_client()))?;
+        .map_err(|e| {
+            // The client went away before finishing the handshake (closed stdin): hint only.
+            if e.to_string().to_lowercase().contains("connection closed") {
+                anyhow!(zn::user_errors::mcp_needs_client())
+            } else {
+                anyhow!("MCP server stopped: {e}")
+            }
+        })?;
     running.waiting().await?;
     Ok(())
 }
