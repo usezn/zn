@@ -22,14 +22,14 @@ zn-gate report
 ```
 
 ```text
-zn-gate report: 2026-10-11 to 2026-10-17 (this computer only; nothing was sent)
+zn-gate report: 2026-10-11 to 2026-10-17 (UTC days, this computer only; nothing was sent)
 
   Blocked actions   : 12  (claude-code 9, cursor 3)
   Secrets hidden    : 31  (AWS_KEY 14, DB_PASSWORD 8, GITHUB_TOKEN 6)
   New MCP servers   : 1  (npx @modelcontextprotocol/server-github)
   Tools changed, waiting for your approval: 1  (run: zn-gate pins)
 
-  Busiest day: 2026-10-14 (9 blocked)
+  Busiest day: 2026-10-14 (UTC, 9 blocked)
 
 This report was built from files on your computer. Nothing left it.
 ```
@@ -48,7 +48,7 @@ zn-gate stats
 ```
 
 ```text
-zn-gate on this machine, last 30 days (counting since 2026-10-02):
+zn-gate on this machine, last 30 days (counting since 2026-10-02, UTC):
 
   412 events checked (prompts, tool calls and tool results)
   12 blocked (a secret file read, a pasted secret, a prompt injection or a risky call)

@@ -41,7 +41,7 @@ zn stats
 ```
 
 ```text
-zn-gate on this machine, last 30 days (counting since 2026-11-11):
+zn-gate on this machine, last 30 days (counting since 2026-11-11, UTC):
 
   5 events checked (prompts, tool calls and tool results)
   4 blocked (a secret file read, a pasted secret, a prompt injection or a risky call)
@@ -67,13 +67,13 @@ zn report --since 1d
 ```
 
 ```text
-zn-gate report: 2026-11-11 to 2026-11-11 (this computer only; nothing was sent)
+zn-gate report: 2026-11-11 to 2026-11-11 (UTC days, this computer only; nothing was sent)
 
   Blocked actions   : 4  (claude-code 4)
   Secrets hidden    : 1  (AWS_KEY 1)
   New MCP servers   : 0  (only servers wrapped by zn-gate are listed)
 
-  Busiest day: 2026-11-11 (4 blocked)
+  Busiest day: 2026-11-11 (UTC, 4 blocked)
 
 This report was built from files on your computer. Nothing left it.
 ```

@@ -63,7 +63,7 @@ test('a normal week: counts, agents, secret types, new servers, pending, busiest
   assert.match(out, /Secrets hidden\s+: 31\s+\(AWS_KEY 14, DB_PASSWORD 8, GITHUB_TOKEN 6, OTHER 3\)/);
   assert.match(out, /New MCP servers\s+: 1\s+\(node my-mcp\.js\)/);
   assert.match(out, /waiting for your approval: 1/);
-  assert.match(out, /Busiest day: 2026-10-14 \(9 blocked\)/);
+  assert.match(out, /Busiest day: 2026-10-14 \(UTC, 9 blocked\)/);
   assert.match(out, /Nothing left it/);
   assert.match(out, /Teams can see this for everyone in one place: usezn\.com\/team  \(hide this line: zn-gate report --no-team-line\)/);
 });

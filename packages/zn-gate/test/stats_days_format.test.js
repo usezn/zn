@@ -94,7 +94,7 @@ test('text summary: totals, types and agents with fake data', async () => {
   stats.record({ layer: 'hook', agent: 'agent-a', checked: 1200, blocked: 3, redacted: 7, warned: 2, detections: { AWS_KEY: 4, GITHUB_TOKEN: 6 } }, { now });
   stats.record({ layer: 'mcp', agent: 'agent-b', checked: 10 }, { now });
   const out = await text(['--days', '7']);
-  assert.match(out, /^zn-gate on this machine, last 7 days \(counting since \d{4}-\d{2}-\d{2}\):\n\n/);
+  assert.match(out, /^zn-gate on this machine, last 7 days \(counting since \d{4}-\d{2}-\d{2}, UTC\):\n\n/);
   assert.match(out, /1,?210 events checked/);
   assert.match(out, /\n  3 blocked /);
   assert.match(out, /\n  7 secret values replaced before the model saw them\n/);

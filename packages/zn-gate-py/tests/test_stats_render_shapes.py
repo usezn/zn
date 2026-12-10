@@ -48,7 +48,7 @@ def test_one_day_window_has_one_line_per_counter(home):
     text = stats.render(stats.summary(days=1, now=TODAY))
     check_shape(text)
     lines = text.splitlines()
-    assert lines[0] == "zn-gate on this machine, last 1 day (counting since 2026-10-14):"
+    assert lines[0] == "zn-gate on this machine, last 1 day (counting since 2026-10-14, UTC):"
     for needle in ("1,234 events checked", "5 blocked", "7 secret values replaced", "2 warnings"):
         assert sum(l.startswith("  " + needle) for l in lines) == 1
 
@@ -59,7 +59,7 @@ def test_long_period_keeps_lines_clean(home):
     s = stats.summary(days=365, now=TODAY)
     text = stats.render(s)
     check_shape(text)
-    assert "last 365 days (counting since 2025-10-15):" in text.splitlines()[0]
+    assert "last 365 days (counting since 2025-10-15, UTC):" in text.splitlines()[0]
     assert "{:,} events checked".format(1234 * 365) in text
     assert sum("events checked" in l for l in text.splitlines()) == 1
 

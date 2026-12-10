@@ -11,14 +11,14 @@ npx -y zn-gate report
 ```
 
 ```text
-zn-gate report: 2026-11-05 to 2026-11-11 (this computer only; nothing was sent)
+zn-gate report: 2026-11-05 to 2026-11-11 (UTC days, this computer only; nothing was sent)
 
   Blocked actions   : 10  (claude-code 7, cursor 3)
   Secrets hidden    : 15  (AWS_KEY 10, GITHUB_TOKEN 3, DB_PASSWORD 2)
   New MCP servers   : 1  (npx @example/notes-server@1.0.0)
   Tools changed, waiting for your approval: 1  (run: zn-gate pins)
 
-  Busiest day: 2026-11-09 (5 blocked)
+  Busiest day: 2026-11-09 (UTC, 5 blocked)
 
 This report was built from files on your computer. Nothing left it.
 Teams can see this for everyone in one place: usezn.com/team  (hide this line: zn-gate report --no-team-line)
@@ -105,7 +105,7 @@ The JSON has the same content as the text, plus the exact time each new server w
 On a computer where zn-gate has not checked anything yet, the report says so instead of showing numbers:
 
 ```text
-zn-gate report: 2026-11-05 to 2026-11-11 (this computer only; nothing was sent)
+zn-gate report: 2026-11-05 to 2026-11-11 (UTC days, this computer only; nothing was sent)
 
   Nothing to report yet. zn-gate counts once it checks something (agent hooks, MCP tools or wrapped MCP servers).
 ```

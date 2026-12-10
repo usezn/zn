@@ -61,7 +61,7 @@ The command cannot tell a person from a program that drives a terminal, such as 
 
 ## What is sent, and when
 
-- Once sharing is on, `zn-gate stats` sends one report per complete day that has not been sent yet (never today), at most the last 3 days, to the address shown by `show`. The text output then prints `Shared pseudonymous counts for <day>.` for each day sent.
+- Once sharing is on, `zn-gate stats` sends one report per complete day that has not been sent yet (never today), at most the last 3 days, to the address shown by `show`. The text output then prints `Shared pseudonymous counts for <day> (UTC).` for each day sent.
 - A report holds a random installation id, the day, the zn-gate version, the operating system, the major version of Node.js, the agent and the part of zn-gate used most that day (hook, shield, MCP, broker or command line), and the number of detections per built-in type, such as `AWS_KEY` or `EMAIL`. The agent is a known agent name or `other`. Detection types that are not built-in are counted as `OTHER`.
 - The request also carries what any HTTPS request does: your IP address, and a User-Agent of `zn-gate/<version>`.
 - It never holds secret values, prompts, variable or secret names, file names, paths, repository names, hosts or emails.

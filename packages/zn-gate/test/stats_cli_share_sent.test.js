@@ -78,8 +78,8 @@ test('mixed success and failure reports only the day that was sent', async () =>
   setup();
   stub({ [D1]: 'status' });
   const r = await run([]);
-  assert.ok(r.out.includes(`Shared pseudonymous counts for ${D2}.`));
-  assert.ok(!r.out.includes(`Shared pseudonymous counts for ${D1}.`));
+  assert.ok(r.out.includes(`Shared pseudonymous counts for ${D2} (UTC).`));
+  assert.ok(!r.out.includes(`Shared pseudonymous counts for ${D1} (UTC).`));
   assert.match(r.out, /1 day\(s\) could not be shared/);
   setup();
   stub({ [D1]: 'status' });

@@ -26,7 +26,7 @@ zn stats
 ```
 
 ```text
-zn-gate on this machine, last 30 days (counting since 2026-11-11):
+zn-gate on this machine, last 30 days (counting since 2026-11-11, UTC):
 
   3 events checked (prompts, tool calls and tool results)
   2 blocked (a secret file read, a pasted secret, a prompt injection or a risky call)
@@ -56,7 +56,7 @@ zn stats
 ```
 
 ```text
-zn-gate on this machine, last 30 days (counting since 2026-11-11):
+zn-gate on this machine, last 30 days (counting since 2026-11-11, UTC):
 
   3 events checked (prompts, tool calls and tool results)
   2 blocked (a secret file read, a pasted secret, a prompt injection or a risky call)

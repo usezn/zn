@@ -710,7 +710,7 @@ With `--json`, the output is one JSON object with the same counts and these extr
 - `sent_days`: the days whose counts were really uploaded during this run. It is `[]` when sharing is off or nothing was pending.
 - `send_failed`: the number of days whose upload failed during this run. They are tried again the next time you run `stats`.
 
-When sharing is on, `stats` sends each complete day (every day before today) that has not been sent yet. The text output prints `Shared pseudonymous counts for <day>.` only for the days in `sent_days`, and it prints `<n> day(s) could not be shared; they will be tried next time.` when `send_failed` is more than `0`.
+When sharing is on, `stats` sends each complete day (every day before today) that has not been sent yet. The text output prints `Shared pseudonymous counts for <day> (UTC).` only for the days in `sent_days`, and it prints `<n> day(s) could not be shared; they will be tried next time.` when `send_failed` is more than `0`.
 
 #### `stats share`
 

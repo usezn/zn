@@ -233,7 +233,7 @@ function run(args, out = (s) => process.stdout.write(s), { now = new Date(), err
 
   const team = o.teamLine && !inTeam() ? TEAM_LINE + '\n' : '';
   const off = stats.enabled() ? '' : '\nCounting is off on this computer (ZN_STATS=off), so these numbers may be incomplete.\n';
-  const title = `zn-gate report: ${r.since} to ${r.until} (this computer only; nothing was sent)\n\n`;
+  const title = `zn-gate report: ${r.since} to ${r.until} (UTC days, this computer only; nothing was sent)\n\n`;
   const empty = !r.checked && !r.blocked && !r.redacted && !r.warned && !r.newServers.length && !r.pending;
   if (empty && off) {
     out(title + '  Counting is off on this computer (ZN_STATS=off), so there are no numbers to show.\n\n' + team);
@@ -254,7 +254,7 @@ function run(args, out = (s) => process.stdout.write(s), { now = new Date(), err
     out('  New MCP servers   : 0  (only servers wrapped by zn-gate are listed)\n');
   }
   if (r.pending) out(`  Tools changed, waiting for your approval: ${fmt(r.pending)}  (run: zn-gate pins)\n`);
-  if (r.busiest) out(`\n  Busiest day: ${r.busiest.day} (${fmt(r.busiest.blocked)} blocked)\n`);
+  if (r.busiest) out(`\n  Busiest day: ${r.busiest.day} (UTC, ${fmt(r.busiest.blocked)} blocked)\n`);
   out(off + '\nThis report was built from files on your computer. Nothing left it.\n' + team);
   return 0;
 }

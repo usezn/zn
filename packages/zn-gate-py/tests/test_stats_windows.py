@@ -79,4 +79,4 @@ def test_very_large_counter_is_summed_and_grouped(home):
     assert s["total"]["checked"] == 2 * big
     text = stats.render(s)
     assert "200,000,000,000,000,000,000 events checked" in text
-    assert "last 7 days (counting since %s):" % offset(1) in text
+    assert "last 7 days (counting since %s, UTC):" % offset(1) in text

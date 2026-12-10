@@ -54,7 +54,7 @@ function printTopRules(rules, days, out) {
 function printSummary(s, out, top) {
   const topRules = top && Array.isArray(top.rules) ? top.rules : [];
   const t = s.total;
-  out(`zn-gate on this machine, last ${s.days} day${s.days === 1 ? '' : 's'}` + (s.since ? ` (counting since ${s.since})` : '') + ':\n\n');
+  out(`zn-gate on this machine, last ${s.days} day${s.days === 1 ? '' : 's'}` + (s.since ? ` (counting since ${s.since}, UTC)` : '') + ':\n\n');
   if (!t.checked && !t.blocked && !t.redacted && !t.warned) {
     out('  Nothing recorded yet. Counts start once zn-gate checks something (hooks, MCP tools or wrapped servers).\n');
   } else {
@@ -138,7 +138,7 @@ async function run(args, out = (s) => process.stdout.write(s), { confirm = confi
   } else {
     printSummary(s, out, top);
     if (res.skipped === 'local-only') out('  Sharing is on, but ZN_LOCAL_ONLY is set, so nothing was sent.\n');
-    for (const d of sentDays) out(`  Shared pseudonymous counts for ${d}.\n`);
+    for (const d of sentDays) out(`  Shared pseudonymous counts for ${d} (UTC).\n`);
     if (res.failed) out(`  ${res.failed} day(s) could not be shared; they will be tried next time.\n`);
   }
   return 0;

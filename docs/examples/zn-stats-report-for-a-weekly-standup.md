@@ -13,13 +13,13 @@ zn-gate report --since 7d --json
 For the example, a throwaway home folder got eight made-up events: two reads of a `.env` file, one `cat .env`, three reads of an ordinary file, and two prompts that held a made-up AWS key. zn-gate stopped the five that touched the `.env` file or held the key. The text form of the report for those events:
 
 ```text
-zn-gate report: 2026-11-05 to 2026-11-11 (this computer only; nothing was sent)
+zn-gate report: 2026-11-05 to 2026-11-11 (UTC days, this computer only; nothing was sent)
 
   Blocked actions   : 5  (claude-code 5)
   Secrets hidden    : 2  (AWS_KEY 2)
   New MCP servers   : 0  (only servers wrapped by zn-gate are listed)
 
-  Busiest day: 2026-11-11 (5 blocked)
+  Busiest day: 2026-11-11 (UTC, 5 blocked)
 
 This report was built from files on your computer. Nothing left it.
 ```

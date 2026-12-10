@@ -122,7 +122,7 @@ def test_render_groups_thousands(home):
 def test_render_day_wording_and_warning_line(home):
     write_home(home, {"2026-10-14": {"hook:a": entry(checked=1)}})
     one = stats.render(stats.summary(days=1, now=TODAY))
-    assert "last 1 day (counting since 2026-10-14):" in one
+    assert "last 1 day (counting since 2026-10-14, UTC):" in one
     assert "warnings" not in one
     many = stats.render(stats.summary(days=5, now=TODAY))
     assert "last 5 days" in many
