@@ -23,9 +23,15 @@ pub struct ModelRegistry {
 
 impl ModelRegistry {
     pub fn new(path: &str) -> Result<Self> {
-        if let Some(parent) = Path::new(path).parent() {
-            std::fs::create_dir_all(parent).ok();
+        // The registry lists the models zn loads: only the current user may change it.
+        if let Some(parent) = Path::new(path)
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+        {
+            crate::private_file::create_owner_only_dir(parent).ok();
         }
+        crate::private_file::prepare_owner_only_db(Path::new(path))
+            .context("protect model registry")?;
         let conn = Connection::open(path).context("open model registry")?;
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS models (
@@ -168,6 +174,38 @@ mod tests {
         assert_eq!(reg.entries(None).unwrap().len(), 2);
         // newest first
         assert_eq!(reg.entries(None).unwrap()[0].id, b.id);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn registry_file_and_new_folder_are_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let root = std::env::temp_dir().join(format!("zn-reg-private-{}", std::process::id()));
+        let data = root.join("data");
+        let db = data.join("models.db");
+        let reg = ModelRegistry::new(db.to_str().unwrap()).unwrap();
+        reg.register(&entry("a")).unwrap();
+        assert_eq!(mode(&data), 0o700);
+        assert_eq!(mode(&db), 0o600);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_older_readable_registry_is_restricted_on_open() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("zn-reg-old-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("models.db");
+        std::fs::write(&db, b"").unwrap();
+        std::fs::set_permissions(&db, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o775)).unwrap();
+        ModelRegistry::new(db.to_str().unwrap()).unwrap();
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&db), 0o600);
+        assert_eq!(mode(&dir), 0o700);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

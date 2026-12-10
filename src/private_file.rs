@@ -147,6 +147,61 @@ pub fn verify_private(path: &Path) -> io::Result<()> {
     open_private(path).map(|_| ())
 }
 
+/// Create `dir` and its missing parents owner-only (mode 0700 on Unix). A folder that exists, is owned by the current
+/// user and can be used by group or others is changed to 0700. Other systems keep the access list the folder inherits.
+pub fn create_owner_only_dir(dir: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)?;
+        let meta = fs::symlink_metadata(dir)?;
+        // SAFETY: geteuid has no preconditions and cannot fail.
+        let mine = meta.uid() == unsafe { libc::geteuid() };
+        if meta.is_dir() && mine && meta.mode() & 0o077 != 0 {
+            fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+        }
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        fs::create_dir_all(dir)
+    }
+}
+
+/// Make the SQLite database at `path` owner-only before SQLite opens it: a new one is created empty with
+/// [`create_private_file_new`] (an empty file is a valid empty database), an existing regular file of the current user that
+/// group or others can access is changed to 0600 on Unix. Other systems keep the inherited access list.
+pub fn prepare_owner_only_db(path: &Path) -> io::Result<()> {
+    match create_private_file_new(path, b"") {
+        Ok(()) => return Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+        // A missing or read-only folder is reported by SQLite itself.
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
+            ) =>
+        {
+            return Ok(())
+        }
+        Err(e) => return Err(e),
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let meta = fs::symlink_metadata(path)?;
+        // SAFETY: geteuid has no preconditions and cannot fail.
+        let mine = meta.uid() == unsafe { libc::geteuid() };
+        if meta.is_file() && mine && meta.mode() & 0o077 != 0 {
+            fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+        }
+    }
+    Ok(())
+}
+
 /// Remove `.zn-private-*.tmp` files in `dir` that are more than an hour old
 /// (left behind by a process that died while writing). Only regular files with
 /// the exact name shape of this module are touched. Returns how many were

@@ -1,0 +1,2 @@
+### Security
+- The Rust gateway built from `src/` (not part of the npm, PyPI or plugin releases) now creates the model folder (`~/.zn/models` and the folder of each model) with mode 0700 and the model registry `data/models.db` with mode 0600 on Unix. Before, they used the default permissions of the account (755 or 775 for the folders, 644 for the file), so with a group-writable folder another account could replace or delete the model files, which are checked by hash only when they are downloaded. Folders and files from an earlier version are restricted at the next start.

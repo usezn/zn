@@ -173,6 +173,25 @@ fn file_matches(path: &Path, expected: &str) -> bool {
     hex::encode(hasher.finalize()).eq_ignore_ascii_case(expected)
 }
 
+/// Create the model folder owner-only (0700 on Unix; a folder that exists is tightened), so
+/// another account cannot replace or delete the model files, which are checked by hash only
+/// when they are downloaded. The default `<home>/.zn/models` folder above it gets the same.
+fn create_model_dir(dir: &Path) -> std::io::Result<()> {
+    use crate::private_file::create_owner_only_dir;
+    create_owner_only_dir(dir)?;
+    if let Some(parent) = dir.parent() {
+        let is_zn_models = parent.file_name().is_some_and(|n| n == "models")
+            && parent
+                .parent()
+                .and_then(|p| p.file_name())
+                .is_some_and(|n| n == ".zn");
+        if is_zn_models {
+            create_owner_only_dir(parent)?;
+        }
+    }
+    Ok(())
+}
+
 /// True if every file exists and matches its pinned hash.
 fn all_valid(files: &[(&str, &str)], dir: &Path) -> bool {
     files
@@ -201,7 +220,7 @@ fn ensure_model_from(
     if all_valid(files, dir) {
         return Ok(dir.to_path_buf());
     }
-    std::fs::create_dir_all(dir)?;
+    create_model_dir(dir)?;
     let base = endpoint.trim_end_matches('/');
     let mut jobs: Vec<(String, &str, &str)> = Vec::new();
     for (name, sha) in files {
@@ -608,5 +627,36 @@ mod tests {
             assert_eq!(sha.len(), 64);
             assert!(sha.bytes().all(|c| c.is_ascii_hexdigit()));
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn model_folders_are_owner_only_and_an_older_open_one_is_tightened() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let root = tempfile::tempdir().unwrap();
+        let models = root.path().join(".zn").join("models");
+        let dir = models.join("all-MiniLM-L6-v2");
+        create_model_dir(&dir).unwrap();
+        assert_eq!(mode(&models), 0o700);
+        assert_eq!(mode(&dir), 0o700);
+        std::fs::set_permissions(&models, std::fs::Permissions::from_mode(0o775)).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o775)).unwrap();
+        create_model_dir(&dir).unwrap();
+        assert_eq!(mode(&models), 0o700);
+        assert_eq!(mode(&dir), 0o700);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_is_not_the_zn_models_folder_keeps_its_parent_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let shared = root.path().join("shared");
+        std::fs::create_dir(&shared).unwrap();
+        std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o775)).unwrap();
+        create_model_dir(&shared.join("model")).unwrap();
+        let mode = std::fs::metadata(&shared).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o775);
     }
 }
