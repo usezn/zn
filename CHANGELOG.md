@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- `zn-gate audit` now reports folders more than 64 levels deep as not checked (ZNA020, high) instead of skipping them without a word, so an agent file hidden below that depth can no longer make a run look clean.
 - `zn start` now names the audit database file and the likely cause when another zn process holds it, and says how to stop that process or use a different file with `--db-path`.
 
 ### Changed

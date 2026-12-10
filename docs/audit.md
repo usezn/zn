@@ -93,6 +93,8 @@ silently:
   nothing after the first 1 MiB is reported as clean;
 - the scan stops after 50,000 directory entries or 120 seconds, and says so
   with a ZNA020 high finding (so the run fails at the default threshold);
+- folders more than 64 levels deep are not read, and the scan says so with a
+  ZNA020 high finding naming the folder where it stopped;
 - FIFOs, devices and sockets are never opened;
 - a committed root `.env` that sets `CODEX_HOME` or `CLAUDE_CONFIG_DIR` to a
   directory inside the repository makes zn audit read the configs there too;

@@ -1350,6 +1350,7 @@ function walk(root, deadline, maxEntries, noPrune) {
   const skippedDirs = [];
   let entries = 0;
   let truncated = null;
+  let depthCut = null;
   let realRoot = root;
   try { realRoot = fs.realpathSync(root); } catch (_) { /* keep */ }
   const visitedReal = new Set([realRoot]);
@@ -1390,7 +1391,8 @@ function walk(root, deadline, maxEntries, noPrune) {
         } else if (st.isDirectory()) {
           const ext = EXTENSION_DIRS.find(([re]) => re.test(r.toLowerCase()));
           if (ext) extDirs.push({ rel: r, abs, agent: ext[1], what: ext[2] });
-          if (depth < MAX_DEPTH && !visitedReal.has(real)) { visitedReal.add(real); visit(real, r, depth + 1, true); }
+          if (depth >= MAX_DEPTH) { if (!depthCut) depthCut = r; }
+          else if (!visitedReal.has(real)) { visitedReal.add(real); visit(real, r, depth + 1, true); }
         } else if (st.isFile() && asFile) {
           files.push(Object.assign({ abs: real, rel: r, display: r, scope: 'project' }, asFile));
         }
@@ -1408,12 +1410,17 @@ function walk(root, deadline, maxEntries, noPrune) {
         const ext = EXTENSION_DIRS.find(([re]) => re.test(r.toLowerCase()));
         if (ext) extDirs.push({ rel: r, abs, agent: ext[1], what: ext[2] });
         if (depth < MAX_DEPTH) visit(abs, r, depth + 1, agentHere);
+        else if (!depthCut) depthCut = r;
       } else if (d.isFile()) {
         addFile(abs, r, !rel);
       }
     }
   }
   visit(root, '', 0, false);
+  // Folders below the depth limit are never read: say so, so a deep folder cannot hide an agent file in silence.
+  if (depthCut) {
+    unchecked.push({ file: depthCut, agent: 'any', severity: 'high', detail: 'zn audit does not read folders deeper than ' + MAX_DEPTH + ' levels (stopped at ' + depthCut + '); agent files below that point were not checked.' });
+  }
   return { files, extDirs, unchecked, truncated, entries, skippedDirs };
 }
 
