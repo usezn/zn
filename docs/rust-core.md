@@ -286,6 +286,8 @@ curl -H "X-API-Key: $ZN_API_KEY" http://127.0.0.1:9090/api/v1/health
 
 `0.0.0.0` is the address inside the container. `-p 127.0.0.1:9090:9090` publishes the port on this machine's loopback only; leave out `127.0.0.1:` and every machine that can reach the host can reach the gateway.
 
+For Kubernetes and Docker Compose files that run the same image as a service, see [run the Rust gateway in Kubernetes or Docker Compose](examples/gateway-kubernetes-and-compose.md).
+
 ## KMS key and the config fallback
 
 When `kms.key_id` (or `ZN_KMS_KEY_ID`) is set, the gateway takes the audit database key from the KMS. If that key cannot be fetched, the gateway now refuses to start with a clear error instead of quietly using the key from the config.
