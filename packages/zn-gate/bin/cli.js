@@ -44,12 +44,16 @@ const { startMcpShield } = require('../lib/shield');
 const { configureEnvironments } = require('../lib/init');
 const { verifyEvidenceLedger, getEvidenceStats, writeEvidenceExport, writeEvidencePack, checkEvidencePack, startEvidenceUi, recoveryHint, EVIDENCE_FILE } = require('../lib/evidence');
 
-// `evidence pack --check DIR`: re-check a finished pack (see checkEvidencePack). Exit 1 when it does not match.
-function runEvidencePackCheck(dir) {
-  const res = checkEvidencePack(dir);
+// `evidence pack --check DIR`: re-check a finished pack (see checkEvidencePack). Exit 1 when it does not match (3 if ML-DSA-65 verifier unavailable, 2 on invalid args).
+function runEvidencePackCheck(dir, options = {}) {
+  const res = checkEvidencePack(dir, {
+    keyDir: options.keyDir || null,
+    expectKey: options.expectKey || null,
+    requireSignature: Boolean(options.requireSignature),
+  });
   if (!res.ok) {
     process.stderr.write(`zn-gate: the pack in ${dir} does NOT check out:\n${res.problems.map((p) => `  - ${p}`).join('\n')}\n`);
-    process.exitCode = 1;
+    process.exitCode = res.exitCode || 1;
     return;
   }
   const lines = [`Pack files match manifest.json (${dir}).`];
@@ -58,6 +62,11 @@ function runEvidencePackCheck(dir) {
   lines.push(`Records in the log when the pack was made: ${res.log_records === null ? 'unknown' : res.log_records}`);
   lines.push(`Tip hash when the pack was made: ${res.tip_record_hash === null ? '(none)' : res.tip_record_hash}`);
   lines.push(`manifest.json sha256: ${res.manifest_sha256}`);
+  if (res.signature && res.signature.present) {
+    lines.push(`Signature: ${res.signature.statusText}`);
+  } else {
+    lines.push('Signature: UNSIGNED (no checkpoint.sig.json in this pack).');
+  }
   lines.push('Compare the tip hash and the record count with "zn-gate evidence --verify" on the live log, and keep them (and the manifest sha256) somewhere else.');
   lines.push('This check does not show that the log was not cut short or rewritten as a whole, or that the whole folder was not replaced.');
   process.stdout.write(lines.join('\n') + '\n');
@@ -72,7 +81,7 @@ function runEvidencePack(options) {
       process.exitCode = 2;
       return;
     }
-    runEvidencePackCheck(options.packCheck);
+    runEvidencePackCheck(options.packCheck, options);
     return;
   }
   const pack = require('../lib/evidence_pack');
@@ -100,6 +109,7 @@ function runEvidencePack(options) {
     res = writeEvidencePack(options.packOut, {
       since: req.since, until: req.until, format: req.format, includePreview: options.includePreview,
       generator: `zn-gate ${VERSION}`,
+      keyDir: options.keyDir || undefined,
     });
   } catch (err) {
     process.stderr.write(pack.packStoppedMessage(err, options.packOut) + '\n');
@@ -111,6 +121,11 @@ function runEvidencePack(options) {
       ? `chain intact (${res.total} records in the log, tip ${res.tip_record_hash || 'none'}). `
         + 'Intact means no record was changed or removed in the middle; it does not show the log was not cut short or rewritten as a whole.\n'
       : 'chain NOT INTACT.\n'));
+  if (res.signature && res.signature.signed) {
+    process.stdout.write(`Signed with hybrid Ed25519 + ML-DSA-65 key (fingerprint: ${res.signature.key_fingerprint}).\n`);
+  } else if (res.signature && res.signature.note) {
+    process.stdout.write(`${res.signature.note}\n`);
+  }
   if (!res.valid) {
     process.stderr.write(`Tamper detected: ${res.error}\n${recoveryHint()}\n`);
     process.exitCode = 1;
@@ -1219,7 +1234,7 @@ function expandEqualsOptions(command, args) {
 // the options the command takes are listed. -h, --help, -V and --version are handled by the general code, so they pass.
 const GLOBAL_OPTIONS = ['-h', '--help', '-V', '--version'];
 const STATUS_OPTIONS = ['--key', '--stage', '--url', '--local-only', '--verbose'];
-const EVIDENCE_VALUE_OPTIONS = ['--format', '--output', '--port', '--tail', '--out', '--check', '--since', '--until'];
+const EVIDENCE_VALUE_OPTIONS = ['--format', '--output', '--port', '--tail', '--out', '--check', '--since', '--until', '--anchor', '--key-dir', '--expect-key'];
 // True when the path exists as anything, a dangling link included (existsSync follows links).
 // --output never writes through a link: a symlink, a Windows junction or another reparse point is refused.
 function linkRefusal(p) {
@@ -1274,7 +1289,7 @@ function lstatExists(p) {
   try { fs.lstatSync(p); return true; } catch { return false; }
 }
 
-const EVIDENCE_OPTIONS = ['--verify', '--ui', '--export', '--manifest', '--include-preview', ...EVIDENCE_VALUE_OPTIONS];
+const EVIDENCE_OPTIONS = ['--verify', '--ui', '--export', '--manifest', '--include-preview', '--require-checkpoints', '--require-signature', '--rotate', '--print', ...EVIDENCE_VALUE_OPTIONS];
 
 function fixedOptionProblem(label, args, accepted, valueOptions = [], start = 1) {
   for (let i = start; i < args.length; i++) {
@@ -1393,6 +1408,13 @@ async function main() {
     shadow: args.includes('--shadow'),
     revert: args.includes('--revert'),
     verify: args.includes('--verify'),
+    requireCheckpoints: args.includes('--require-checkpoints'),
+    requireSignature: args.includes('--require-signature'),
+    rotate: args.includes('--rotate'),
+    print: args.includes('--print'),
+    anchor: null,
+    keyDir: null,
+    expectKey: null,
     export: args.includes('--export'),
     manifest: args.includes('--manifest'),
     includePreview: args.includes('--include-preview'),
@@ -1434,6 +1456,12 @@ async function main() {
       options.packSince = args[++i];
     } else if (args[i] === '--until' && args[i + 1]) {
       options.packUntil = args[++i];
+    } else if (args[i] === '--anchor' && args[i + 1]) {
+      options.anchor = args[++i];
+    } else if (args[i] === '--key-dir' && args[i + 1]) {
+      options.keyDir = args[++i];
+    } else if (args[i] === '--expect-key' && args[i + 1]) {
+      options.expectKey = args[++i];
     } else if (args[i] === '--include' && args[i + 1]) {
       options.include = args[++i];
     } else if (args[i] === '--exclude' && args[i + 1]) {
@@ -1539,6 +1567,66 @@ ${ruleLine(process.env, 60)}\n`);
 
   if (command === 'evidence' && args[1] === 'pack') {
     runEvidencePack(options);
+    return;
+  }
+
+  if (command === 'evidence' && args[1] === 'keygen') {
+    const ck = require('../lib/evidence_checkpoints');
+    const res = options.rotate
+      ? ck.rotateKeys({ ledgerPath: EVIDENCE_FILE, keyDir: options.keyDir || undefined, verifyLedgerFn: verifyEvidenceLedger })
+      : ck.keygen({ ledgerPath: EVIDENCE_FILE, keyDir: options.keyDir || undefined, verifyLedgerFn: verifyEvidenceLedger });
+    if (res.exitCode !== 0) {
+      process.stderr.write(`zn-gate: ${res.error}\n`);
+      process.exitCode = res.exitCode;
+      return;
+    }
+    if (options.rotate) {
+      process.stdout.write(`Rotated hybrid Ed25519 + ML-DSA-65 checkpoint keys.\n`);
+      process.stdout.write(`  New Key Fingerprint : ${res.key_fingerprint}\n`);
+      process.stdout.write(`  New Key ID          : ${res.key_id}\n`);
+      process.stdout.write(`  Next Step           : Save this fingerprint off-host and update any --expect-key record.\n`);
+    } else {
+      process.stdout.write(`Generated hybrid Ed25519 + ML-DSA-65 checkpoint keys in ${res.key_dir}.\n`);
+      process.stdout.write(`  Key Fingerprint : ${res.key_fingerprint}\n`);
+      process.stdout.write(`  Key ID          : ${res.key_id}\n`);
+      if (res.initial_checkpoint) {
+        process.stdout.write(`  Initial Checkpoint : record_count=${res.initial_checkpoint.record_count} hash=${res.initial_checkpoint.checkpoint_hash}\n`);
+      } else if (res.note) {
+        process.stdout.write(`  Note            : ${res.note}\n`);
+      }
+      process.stdout.write(`  Save this 64-hex key fingerprint outside this machine to detect whole-log rewrite or truncation.\n`);
+    }
+    return;
+  }
+
+  if (command === 'evidence' && args[1] === 'checkpoint') {
+    const ck = require('../lib/evidence_checkpoints');
+    if (options.print) {
+      const res = ck.verifyCheckpoints({
+        ledgerPath: EVIDENCE_FILE,
+        keyDir: options.keyDir || undefined,
+        verifyLedgerFn: verifyEvidenceLedger,
+        requireCheckpoints: true,
+      });
+      if (res.exitCode !== 0) {
+        process.stderr.write(`zn-gate: ${res.error}\n`);
+        process.exitCode = res.exitCode;
+        return;
+      }
+      process.stdout.write(res.latest_line + '\n');
+      process.stderr.write(`key_fingerprint=${res.key_fingerprint} record_count=${res.latest_record_count} checkpoint_hash=${res.latest_checkpoint_hash}\n`);
+      return;
+    }
+    const res = ck.createCheckpoint({ ledgerPath: EVIDENCE_FILE, keyDir: options.keyDir || undefined, verifyLedgerFn: verifyEvidenceLedger });
+    if (res.exitCode !== 0) {
+      process.stderr.write(`zn-gate: ${res.error}\n`);
+      process.exitCode = res.exitCode;
+      return;
+    }
+    process.stdout.write(`Signed hybrid Ed25519 + ML-DSA-65 checkpoint written.\n`);
+    process.stdout.write(`  Record Count    : ${res.checkpoint.record_count}\n`);
+    process.stdout.write(`  Checkpoint Hash : ${res.checkpoint.checkpoint_hash}\n`);
+    process.stdout.write(`  Key Fingerprint : ${res.checkpoint.key_fingerprint}\n`);
     return;
   }
 
@@ -1657,6 +1745,20 @@ ${ruleLine(process.env, 60)}\n`);
     }
 
     if (options.verify) {
+      const ck = require('../lib/evidence_checkpoints');
+      const ckRes = ck.verifyCheckpoints({
+        ledgerPath: EVIDENCE_FILE,
+        keyDir: options.keyDir || undefined,
+        verifyLedgerFn: verifyEvidenceLedger,
+        requireCheckpoints: options.requireCheckpoints,
+        anchor: options.anchor,
+        expectKey: options.expectKey,
+      });
+      if (ckRes.exitCode === 2 || ckRes.exitCode === 3) {
+        process.stderr.write(`zn-gate: ${ckRes.error}\n`);
+        process.exitCode = ckRes.exitCode;
+        return;
+      }
       const verification = verifyEvidenceLedger();
       let integrity;
       if (verification.valid) {
@@ -1679,7 +1781,22 @@ ${verification.valid ? `  Tip Hash      : ${verification.tip_record_hash || '(no
           ? `The first ${verification.verified} records verified; the last line is incomplete (cut off by a crash, or removed by someone). ${recoveryHint()}`
           : recoveryHint();
         process.stdout.write(`  Details: ${verification.error}\n  ${next}\n\n`);
-        process.exit(1);
+        process.exitCode = 1;
+        return;
+      }
+      if (ckRes.exitCode !== 0) {
+        process.stderr.write(`zn-gate: checkpoint verification FAILED: ${ckRes.error}\n`);
+        process.exitCode = ckRes.exitCode;
+        return;
+      }
+      if (ckRes.hasCheckpoints) {
+        process.stdout.write(`  Checkpoints   : ${ckRes.verified_count} verified (latest record_count=${ckRes.latest_record_count}, timestamp_utc=${ckRes.latest_timestamp_utc})\n`);
+        process.stdout.write(`  Signer Key    : ${ckRes.key_fingerprint}\n`);
+        process.stdout.write(`  Scope Note    : Hybrid Ed25519 + ML-DSA-65 (FIPS 204) signatures over the ledger chain head; timestamps are local clock (not a trusted TSA) and keys are local. Compare against an off-host anchor to detect whole-log rewrite or truncation.\n`);
+        if (ckRes.rotation_notice) process.stdout.write(`  Notice        : ${ckRes.rotation_notice}\n`);
+        if (ckRes.tail_warning) process.stderr.write(`  ${ckRes.tail_warning}\n`);
+      } else {
+        process.stdout.write(`  Checkpoints   : ${ckRes.message}\n`);
       }
       return;
     }

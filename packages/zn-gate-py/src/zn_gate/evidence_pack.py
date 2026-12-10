@@ -206,7 +206,7 @@ def _sha256_file(path: str) -> str:
     return h.hexdigest()
 
 
-def check_evidence_pack(pack_dir: str) -> Dict[str, Any]:
+def check_evidence_pack(pack_dir: str, *, key_dir: Optional[str] = None, expect_key: Optional[str] = None, require_signature: bool = False, default_zn_dir: Optional[str] = None) -> Dict[str, Any]:
     """Re-checks a finished pack folder, without the log: every file against manifest.json (sha256 and
     size, and no file the manifest does not list), chain.json against the records file, and, when the
     records keep their payload_preview (--include-preview), the hash of each record from its content and
@@ -271,7 +271,7 @@ def check_evidence_pack(pack_dir: str) -> Dict[str, Any]:
     except OSError:
         names = []
     for n in names:
-        if n != "manifest.json" and n not in listed:
+        if n != "manifest.json" and n != "checkpoint.sig.json" and n not in listed:
             problems.append(f"{_shown(n)} is in the folder but not in manifest.json")
     records_listed = [n for n in _RECORDS_FILES if n in listed]
     records_name = records_listed[0] if records_listed else None
@@ -374,6 +374,23 @@ def check_evidence_pack(pack_dir: str) -> Dict[str, Any]:
             if gaps > 0:
                 notes.append(f"{gaps} place(s) where the records are not consecutive in the log "
                              "(a date range or undated records): the link there is not checked")
+    if not problems:
+        from . import evidence_checkpoints as _ck
+        from .evidence import ZN_DIR as _DEFAULT_ZN_DIR
+        sig_res = _ck.verify_evidence_pack_signature(
+            pack_dir=pack_dir,
+            manifest_sha256=out["manifest_sha256"],
+            chain_records=out["log_records"],
+            chain_tip_record_hash=out["tip_record_hash"],
+            default_zn_dir=default_zn_dir or _DEFAULT_ZN_DIR,
+            key_dir=key_dir,
+            expect_key=expect_key,
+            require_signature=require_signature,
+        )
+        out["signature"] = sig_res
+        if sig_res["exit_code"] != 0:
+            out["exit_code"] = sig_res["exit_code"]
+            problems.append(sig_res["error"])
     out["ok"] = not problems
     return out
 
@@ -445,7 +462,7 @@ def _write_new(path: str, data: bytes) -> Dict[str, Any]:
 
 def write_evidence_pack(file_path: str, out_dir: str, *, since: Optional[str] = None, until: Optional[str] = None,
                         fmt: str = "jsonl", include_preview: bool = False, generator: str = "",
-                        now: Optional[datetime] = None) -> Dict[str, Any]:
+                        now: Optional[datetime] = None, key_dir: Optional[str] = None) -> Dict[str, Any]:
     """Writes the pack into out_dir (missing or empty; see pack_target_problem). Returns
     {valid, total, records, undated, files, error}. Raises PackReadError when the log cannot be read.
     A chain that does not verify is reported, not raised: the pack is still written."""
@@ -592,6 +609,16 @@ def write_evidence_pack(file_path: str, out_dir: str, *, since: Optional[str] = 
         "files": files,
     }
     # Written last: its presence means every file above was written.
-    _write_new(os.path.join(out_dir, "manifest.json"), (_json_js(manifest) + "\n").encode("utf-8"))
+    manifest_meta = _write_new(os.path.join(out_dir, "manifest.json"), (_json_js(manifest) + "\n").encode("utf-8"))
+    from . import evidence_checkpoints as _ck
+    sig_res = _ck.sign_evidence_pack(
+        out_dir=out_dir,
+        manifest_sha256=manifest_meta["sha256"],
+        chain_records=chain["records"],
+        chain_tip_record_hash=chain["tip_record_hash"],
+        key_dir=key_dir or _ck.default_key_dir(os.path.dirname(file_path)),
+        now=current,
+    )
     return {"valid": check["valid"] is True, "total": check["total"], "records": included,
-            "undated": undated, "files": files, "error": chain["error"], "tip_record_hash": chain["tip_record_hash"]}
+            "undated": undated, "files": files, "error": chain["error"], "tip_record_hash": chain["tip_record_hash"],
+            "signature": sig_res}

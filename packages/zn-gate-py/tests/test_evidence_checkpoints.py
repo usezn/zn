@@ -1,0 +1,288 @@
+"""Tests for hybrid Ed25519 + ML-DSA-65 signed evidence checkpoints and cross-runtime Node/Python interop."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from zn_gate import cli, evidence, evidence_checkpoints as ck, evidence_pack
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+NODE_CLI = REPO_ROOT / "packages" / "zn-gate" / "bin" / "cli.js"
+VECTORS_PATH = REPO_ROOT / "packages" / "zn-gate" / "test" / "fixtures" / "checkpoint-vectors.json"
+
+
+def _make_ledger(dir_path: Path, count: int = 3) -> str:
+    ledger = str(dir_path / "evidence.jsonl")
+    for i in range(count):
+        evidence.log_evidence(
+            {"agent": "py-agent", "action": "tool_call", "verdict": "allow", "payload": f"py-event-{i}"},
+            file_path=ledger,
+        )
+    return ledger
+
+
+def _flip_first_bit_b64(b64: str) -> str:
+    raw = bytearray(base64.b64decode(b64))
+    raw[0] ^= 0x01
+    return base64.b64encode(bytes(raw)).decode("ascii")
+
+
+def test_shared_fixed_vectors() -> None:
+    vec = json.loads(VECTORS_PATH.read_text(encoding="utf-8"))
+    ed_der = ck.decode_canonical_pem(vec["ed25519_spki_pem"], "PUBLIC KEY", ck.ED25519_SPKI_LEN)
+    ml_der = ck.decode_canonical_pem(vec["ml_dsa_65_spki_pem"], "PUBLIC KEY", ck.MLDSA65_SPKI_LEN)
+    assert ed_der is not None and ml_der is not None
+    assert ck.compute_key_fingerprint(ed_der, ml_der) == vec["key_fingerprint"]
+    assert ck.key_id_from_fingerprint(vec["key_fingerprint"]) == vec["key_id"]
+
+    assert ck.canonical_json(vec["checkpoint"]["body"]) == vec["checkpoint"]["canonical_body"]
+    ck_in = ck.checkpoint_signing_input(vec["checkpoint"]["body"])
+    assert hashlib.sha256(ck_in).hexdigest() == vec["checkpoint"]["signing_input_sha256"]
+    parsed_ck = ck.parse_and_validate_checkpoint_line(vec["checkpoint"]["canonical_line"])
+    assert parsed_ck["ok"], parsed_ck.get("error")
+
+    assert ck.canonical_json(vec["pack_sig"]["body"]) == vec["pack_sig"]["canonical_body"]
+    pk_in = ck.pack_signing_input(vec["pack_sig"]["body"])
+    assert hashlib.sha256(pk_in).hexdigest() == vec["pack_sig"]["signing_input_sha256"]
+    parsed_pk = ck.parse_and_validate_pack_sig(vec["pack_sig"]["canonical_line"] + "\n")
+    assert parsed_pk["ok"], parsed_pk.get("error")
+
+    backend = ck.probe_backend()
+    if backend["available"]:
+        assert ck.verify_hybrid(
+            parsed_ck["signing_input"],
+            vec["ed25519_spki_pem"],
+            vec["ml_dsa_65_spki_pem"],
+            parsed_ck["ed_sig"],
+            parsed_ck["ml_sig"],
+            backend,
+        )
+        bad_ml = bytearray(parsed_ck["ml_sig"])
+        bad_ml[0] ^= 0x01
+        assert not ck.verify_hybrid(
+            parsed_ck["signing_input"],
+            vec["ed25519_spki_pem"],
+            vec["ml_dsa_65_spki_pem"],
+            parsed_ck["ed_sig"],
+            bytes(bad_ml),
+            backend,
+        )
+        assert ck.verify_hybrid(
+            parsed_pk["signing_input"],
+            vec["ed25519_spki_pem"],
+            vec["ml_dsa_65_spki_pem"],
+            parsed_pk["ed_sig"],
+            parsed_pk["ml_sig"],
+            backend,
+        )
+
+
+def test_strict_validators_conditions_3_and_4() -> None:
+    vec = json.loads(VECTORS_PATH.read_text(encoding="utf-8"))
+
+    # non-canonical PEM (CRLF, missing trailing LF, bad line wrapping)
+    assert ck.decode_canonical_pem(vec["ed25519_spki_pem"].replace("\n", "\r\n"), "PUBLIC KEY", ck.ED25519_SPKI_LEN) is None
+    assert ck.decode_canonical_pem(vec["ed25519_spki_pem"].rstrip("\n"), "PUBLIC KEY", ck.ED25519_SPKI_LEN) is None
+    ml_body = "".join(vec["ml_dsa_65_spki_pem"].splitlines()[1:-1])
+    bad_wrap = f"-----BEGIN PUBLIC KEY-----\n{ml_body}\n-----END PUBLIC KEY-----\n"
+    assert ck.decode_canonical_pem(bad_wrap, "PUBLIC KEY", ck.MLDSA65_SPKI_LEN) is None
+
+    # non-canonical base64 (non-zero trailing padding bits)
+    ed64 = b"\x41" * 64
+    canon_b64 = base64.b64encode(ed64).decode("ascii")
+    assert ck.decode_canonical_base64(canon_b64, 64) == ed64
+    idx = canon_b64.index("=") - 1
+    alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    non_canon = canon_b64[:idx] + alpha[(alpha.index(canon_b64[idx]) + 1) % 64] + canon_b64[idx + 1 :]
+    assert base64.b64decode(non_canon) == ed64
+    assert ck.decode_canonical_base64(non_canon, 64) is None
+
+    # Strict calendar dates (re.fullmatch rejects trailing newline)
+    assert ck.is_valid_utc_timestamp("2026-12-10T07:00:00Z")
+    assert ck.is_valid_utc_timestamp("2024-02-29T23:59:59Z")
+    assert not ck.is_valid_utc_timestamp("2026-02-29T00:00:00Z")
+    assert not ck.is_valid_utc_timestamp("2026-99-01T00:00:00Z")
+    assert not ck.is_valid_utc_timestamp("2026-12-10T07:00:00Z\n")
+
+    # Round-trip rejects extra spaces, 1.0, duplicate keys, unknown field, > 2^53 - 1
+    line = vec["checkpoint"]["canonical_line"]
+    assert not ck.parse_and_validate_checkpoint_line(line.replace(":", ": ", 1))["ok"]
+    assert not ck.parse_and_validate_checkpoint_line(line.replace('"version":1', '"version":1.0'))["ok"]
+    assert not ck.parse_and_validate_checkpoint_line(line.replace('"version":1', '"version":1,"version":1'))["ok"]
+    assert not ck.parse_and_validate_checkpoint_line(line.replace('"version":1', '"extra":1,"version":1'))["ok"]
+    assert not ck.parse_and_validate_checkpoint_line(line.replace('"record_count":42', '"record_count":9007199254740992'))["ok"]
+
+
+def test_keygen_verify_tamper_anchor_and_exit_3(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    if not ck.probe_backend()["available"]:
+        pytest.skip("OpenSSL 3.5+ ML-DSA-65 unavailable")
+    ledger = _make_ledger(tmp_path, 3)
+    key_dir = str(tmp_path / "keys")
+    sidecar = str(tmp_path / ck.SIDECAR_NAME)
+
+    # Missing backend -> exit 3 without touching disk
+    monkeypatch.setenv("ZN_TEST_DISABLE_MLDSA", "1")
+    r3 = ck.keygen(ledger_path=ledger, verify_ledger_fn=evidence.verify_evidence_ledger, key_dir=key_dir, sidecar_path=sidecar)
+    assert r3["exit_code"] == 3
+    assert not os.path.exists(key_dir)
+    monkeypatch.delenv("ZN_TEST_DISABLE_MLDSA")
+
+    kg = ck.keygen(ledger_path=ledger, verify_ledger_fn=evidence.verify_evidence_ledger, key_dir=key_dir, sidecar_path=sidecar)
+    assert kg["exit_code"] == 0, kg.get("error")
+    assert kg["initial_checkpoint"]["record_count"] == 3
+
+    v1 = ck.verify_checkpoints(
+        ledger_path=ledger,
+        verify_ledger_fn=evidence.verify_evidence_ledger,
+        sidecar_path=sidecar,
+        key_dir=key_dir,
+        expect_key=kg["key_fingerprint"],
+    )
+    assert v1["exit_code"] == 0, v1.get("error")
+
+    # Anchor file + inline anchor
+    anchor_file = tmp_path / "anchor.jsonl"
+    anchor_file.write_text(v1["latest_line"] + "\n", encoding="utf-8")
+    assert ck.verify_checkpoints(
+        ledger_path=ledger,
+        verify_ledger_fn=evidence.verify_evidence_ledger,
+        sidecar_path=sidecar,
+        key_dir=key_dir,
+        anchor=str(anchor_file),
+    )["exit_code"] == 0
+
+    # Ledger rewrite with intact sidecar -> caught unconditionally by step 8f
+    orig_ledger = Path(ledger).read_text(encoding="utf-8")
+    os.unlink(ledger)
+    _make_ledger(tmp_path, 3)
+    v_rew = ck.verify_checkpoints(
+        ledger_path=ledger,
+        verify_ledger_fn=evidence.verify_evidence_ledger,
+        sidecar_path=sidecar,
+        key_dir=key_dir,
+    )
+    assert v_rew["exit_code"] == 1
+    assert "tip_record_hash does not match ledger record" in v_rew["error"]
+    Path(ledger).write_text(orig_ledger, encoding="utf-8")
+
+    # Truncated-tail recovery procedure
+    with open(sidecar, "a", encoding="utf-8") as fh:
+        fh.write('{"algorithm":"ed25519+ml-dsa-65","cut')
+    v_trunc = ck.verify_checkpoints(
+        ledger_path=ledger,
+        verify_ledger_fn=evidence.verify_evidence_ledger,
+        sidecar_path=sidecar,
+        key_dir=key_dir,
+    )
+    assert v_trunc["exit_code"] == 1
+    assert v_trunc.get("truncated_tail") is True
+    assert "Recovery procedure:" in v_trunc["error"]
+    assert "keygen --rotate" in v_trunc["error"]
+
+
+def test_rotation_handoff_and_partial_step4_recovery(tmp_path: Path) -> None:
+    backend = ck.probe_backend()
+    if not backend["available"]:
+        pytest.skip("OpenSSL 3.5+ ML-DSA-65 unavailable")
+    ledger = _make_ledger(tmp_path, 3)
+    key_dir = str(tmp_path / "keys")
+    sidecar = str(tmp_path / ck.SIDECAR_NAME)
+
+    kg = ck.keygen(ledger_path=ledger, verify_ledger_fn=evidence.verify_evidence_ledger, key_dir=key_dir, sidecar_path=sidecar)
+    assert kg["exit_code"] == 0
+    k1_fp = kg["key_fingerprint"]
+
+    # Crash after Step 2 (handoff written, K1 still active)
+    stop2 = ck.rotate_keys(
+        ledger_path=ledger,
+        verify_ledger_fn=evidence.verify_evidence_ledger,
+        key_dir=key_dir,
+        sidecar_path=sidecar,
+        _stop_after_step=2,
+    )
+    assert stop2["exit_code"] == 0
+    k2_fp = stop2["pending_fingerprint"]
+
+    # refuse signing after terminal handoff
+    refused = ck.create_checkpoint(ledger_path=ledger, verify_ledger_fn=evidence.verify_evidence_ledger, key_dir=key_dir, sidecar_path=sidecar)
+    assert refused["exit_code"] == 1
+    assert "incomplete key rotation" in refused["error"].lower()
+
+    # simulate partial Step 4 (archive K1, replace 2 of 4 files)
+    k1_pub = ck.load_trusted_key_map(key_dir)[k1_fp]
+    tdir = Path(key_dir) / "trusted" / k1_pub["key_id"]
+    tdir.mkdir(parents=True, exist_ok=True)
+    (tdir / "ed25519.pub").write_text(k1_pub["ed_pub_pem"], encoding="utf-8")
+    (tdir / "mldsa65.pub").write_text(k1_pub["mldsa_pub_pem"], encoding="utf-8")
+    os.replace(os.path.join(key_dir, ck.PENDING_FILES["ed_priv"]), os.path.join(key_dir, ck.KEY_FILES["ed_priv"]))
+    os.replace(os.path.join(key_dir, ck.PENDING_FILES["ed_pub"]), os.path.join(key_dir, ck.KEY_FILES["ed_pub"]))
+
+    with pytest.raises(ValueError):
+        ck.load_verified_active_key_pair(key_dir, backend)
+
+    resumed = ck.rotate_keys(ledger_path=ledger, verify_ledger_fn=evidence.verify_evidence_ledger, key_dir=key_dir, sidecar_path=sidecar)
+    assert resumed["exit_code"] == 0, resumed.get("error")
+    assert resumed["resumed"] is True
+    assert resumed["key_fingerprint"] == k2_fp
+
+    ver = ck.verify_checkpoints(
+        ledger_path=ledger,
+        verify_ledger_fn=evidence.verify_evidence_ledger,
+        sidecar_path=sidecar,
+        key_dir=key_dir,
+        expect_key=k1_fp,
+    )
+    assert ver["exit_code"] == 0, ver.get("error")
+    assert k2_fp in (ver.get("rotation_notice") or "")
+
+
+def test_cross_runtime_node_and_python_interop(tmp_path: Path) -> None:
+    if not ck.probe_backend()["available"]:
+        pytest.skip("OpenSSL 3.5+ ML-DSA-65 unavailable")
+    node_bin = shutil.which("node")
+    if not node_bin or not NODE_CLI.exists():
+        pytest.skip("Node CLI unavailable")
+
+    zn_home = tmp_path / "zn-home"
+    zn_home.mkdir(mode=0o700)
+    ledger = _make_ledger(zn_home, 2)
+    env = {**os.environ, "ZN_HOME": str(zn_home), "ZN_STATS": "off"}
+
+    # 1. Node generates keys and initial checkpoint + signed pack
+    p_kg = subprocess.run([node_bin, str(NODE_CLI), "evidence", "keygen"], env=env, capture_output=True, text=True, check=False)
+    assert p_kg.returncode == 0, p_kg.stderr
+    pack_node = str(tmp_path / "pack-from-node")
+    p_pk = subprocess.run([node_bin, str(NODE_CLI), "evidence", "pack", "--out", pack_node], env=env, capture_output=True, text=True, check=False)
+    assert p_pk.returncode == 0, p_pk.stderr
+
+    # 2. Python verifies Node's checkpoints AND Node's signed pack
+    key_dir = str(zn_home / "keys")
+    v_py = ck.verify_checkpoints(ledger_path=ledger, verify_ledger_fn=evidence.verify_evidence_ledger, key_dir=key_dir, require_checkpoints=True)
+    assert v_py["exit_code"] == 0, v_py.get("error")
+    chk_py = evidence_pack.check_evidence_pack(pack_node, key_dir=key_dir, require_signature=True, default_zn_dir=str(zn_home))
+    assert chk_py["ok"], chk_py["problems"]
+
+    # 3. Python appends a record and signs the next checkpoint using Node-generated PKCS#8 keys, plus writes a Python-signed pack
+    evidence.log_evidence({"agent": "py", "action": "tool_call", "verdict": "allow", "payload": "after-node"}, file_path=ledger)
+    c_py = ck.create_checkpoint(ledger_path=ledger, verify_ledger_fn=evidence.verify_evidence_ledger, key_dir=key_dir)
+    assert c_py["exit_code"] == 0, c_py.get("error")
+    pack_py = str(tmp_path / "pack-from-py")
+    pk_py = evidence_pack.write_evidence_pack(ledger, pack_py, generator="zn-gate-py test", key_dir=key_dir)
+    assert pk_py["signature"]["signed"] is True
+
+    # 4. Node verifies the mixed-runtime sidecar (2 checkpoints: Node + Python) AND Python's signed pack
+    p_ver = subprocess.run([node_bin, str(NODE_CLI), "evidence", "--verify", "--require-checkpoints"], env=env, capture_output=True, text=True, check=False)
+    assert p_ver.returncode == 0, p_ver.stderr
+    assert "2 verified" in p_ver.stdout
+    p_chk = subprocess.run([node_bin, str(NODE_CLI), "evidence", "pack", "--check", pack_py, "--require-signature"], env=env, capture_output=True, text=True, check=False)
+    assert p_chk.returncode == 0, p_chk.stderr
+    assert "SIGNED (trusted key" in p_chk.stdout

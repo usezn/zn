@@ -494,6 +494,37 @@ function logEvidence(event, filePath = EVIDENCE_FILE, opts = {}) {
     // hash read above may be out of date: write nothing rather than fork the chain.
     if (!ownsLock(lockPath, token)) throw new EvidenceLockError('the write lock was taken over');
     appendLedgerLine(filePath, JSON.stringify(finalRecord) + '\n');
+    if (token !== null) { releaseLock(lockPath, token); token = null; }
+    if (opts.noAutoCheckpoint !== true) {
+      const ck = require('./evidence_checkpoints');
+      let intervalRecords = opts.checkpointIntervalRecords;
+      let intervalSeconds = opts.checkpointIntervalSeconds;
+      if (intervalRecords === undefined || intervalSeconds === undefined) {
+        try {
+          const cfgPath = path.join(path.dirname(filePath), 'config.json');
+          if (fs.existsSync(cfgPath)) {
+            const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+            const evCfg = cfg && typeof cfg.evidence === 'object' ? cfg.evidence : null;
+            if (evCfg) {
+              if (intervalRecords === undefined && Number.isInteger(evCfg.checkpointIntervalRecords) && evCfg.checkpointIntervalRecords >= 1) {
+                intervalRecords = evCfg.checkpointIntervalRecords;
+              }
+              if (intervalSeconds === undefined && Number.isInteger(evCfg.checkpointIntervalSeconds) && evCfg.checkpointIntervalSeconds >= 1) {
+                intervalSeconds = evCfg.checkpointIntervalSeconds;
+              }
+            }
+          }
+        } catch (_) { /* ignore malformed config in fail-open hook path */ }
+      }
+      ck.maybeAutoCheckpoint({
+        ledgerPath: filePath,
+        tipRecordHash: finalRecord.record_hash,
+        intervalRecords: intervalRecords || ck.DEFAULT_INTERVAL_RECORDS,
+        intervalSeconds: intervalSeconds || ck.DEFAULT_INTERVAL_SECONDS,
+        keyDir: opts.keyDir,
+        sidecarPath: opts.sidecarPath,
+      });
+    }
     return finalRecord;
   } catch (e) {
     // A log problem (no permission, a full disk, a busy lock) must never break the caller.
@@ -1112,8 +1143,8 @@ function writeEvidencePack(outDir, opts = {}, filePath = EVIDENCE_FILE) {
  * Re-checks a pack folder made by writeEvidencePack (files against the manifest, chain.json against the
  * records, record hashes where the pack allows it). See evidence_pack.js. Returns the result; it does not throw.
  */
-function checkEvidencePack(dir) {
-  return require('./evidence_pack').checkEvidencePack(dir, { canonicalForms, trimBytes });
+function checkEvidencePack(dir, opts = {}) {
+  return require('./evidence_pack').checkEvidencePack(dir, { canonicalForms, trimBytes }, opts);
 }
 
 module.exports = {
