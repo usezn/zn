@@ -84,3 +84,13 @@ test('a closed pipe ends quietly with 141', { skip: (process.platform === 'win32
   assert.match(r.stdout, /rc=141/, r.stdout + r.stderr);
   assert.equal(r.stderr, '');
 });
+
+test('a stdout error after the export is not swallowed (the export-only handler is reset)', { skip: process.platform === 'win32' && 'needs posix paths' }, (t) => {
+  const l = ledger(t, 3);
+  const pre = path.join(l.home, 'late-stdout-error.js');
+  fs.writeFileSync(pre, "process.on('beforeExit', () => { const e = new Error('late stdout failure'); e.code = 'EIO'; process.stdout.emit('error', e); });\n");
+  const r = spawnSync(process.execPath, ['-r', pre, CLI, 'evidence', '--export'], { env: env(l), encoding: 'utf8' });
+  assert.match(r.stdout, /example_tool_2/);
+  assert.notEqual(r.status, 0, 'the late error must not be swallowed');
+  assert.match(r.stderr, /late stdout failure/);
+});

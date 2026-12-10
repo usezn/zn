@@ -1640,6 +1640,8 @@ ${ruleLine(process.env, 60)}\n`);
         }
         process.exitCode = 1;
         return;
+      } finally {
+        stdoutExportActive = false;
       }
       if (!res.valid) process.stderr.write(`Tamper detected: ${res.error}\n${recoveryHint()}\n`);
       if (options.output) {
