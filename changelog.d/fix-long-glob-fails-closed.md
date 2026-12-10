@@ -1,0 +1,2 @@
+### Security
+- The destructive-command check no longer treats a very long shell glob as matching nothing. A glob too long to expand exactly is treated as possibly matching a protected path (system folders, disk devices, shell startup files), so its verdict is at least as strict as the same glob written short. It can block where the short form would not, for example a long bracket class. Both the npm and the Python packages.

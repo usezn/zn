@@ -27,12 +27,12 @@ import base64
 import re
 import sys
 import threading
-from typing import Any, Dict, FrozenSet, List, NamedTuple, Optional, Pattern, Set, Tuple
+from typing import Any, Callable, Dict, FrozenSet, List, NamedTuple, Optional, Pattern, Set, Tuple
 
 from .rules import Assessment
 from .win_path import drop_streams_and_dots, normalize_win32_spelling
 
-COMMAND_RULES_VERSION = "2026-12-06.2"
+COMMAND_RULES_VERSION = "2026-12-06.3"
 
 _REASONS = {
     "rm_root_home": "it deletes the home folder, the filesystem root or a system folder, recursively",
@@ -299,7 +299,8 @@ _GLOB_CHARS_RE = re.compile(r"[*?\[]")
 
 
 def _glob_regex(pattern: str) -> "Optional[Pattern[str]]":
-    """A shell glob as a regular expression (* and ? stay inside one path segment, [..] is a class), or None when it is too long."""
+    """A shell glob as a regular expression (* and ? stay inside one path segment, [..] is a class), or None when it is too long
+    or cannot be turned into one. Callers do not read None as "no match": they use _glob_tester, which falls back to a looser test."""
     if len(pattern) > 200:
         return None
     src: List[str] = []
@@ -338,12 +339,58 @@ def _glob_regex(pattern: str) -> "Optional[Pattern[str]]":
         return None
 
 
+def _literal_slashes(pattern: str) -> int:
+    """The slashes a glob can name: a bracket class never matches a slash (nor does * or ?), so only the slashes outside
+    classes count. An unclosed [ is a literal, as in _glob_regex."""
+    # Linear: a class that closes is jumped over, and once no ] is left after a [ no later [ can close either, so the
+    # position of the last ] decides that without scanning (a word of many unclosed [ costs time in proportion to its length).
+    last_close = pattern.rfind("]")
+    n = 0
+    i = 0
+    while i < len(pattern):
+        c = pattern[i]
+        if c == "[":
+            j = i + 1
+            if j < len(pattern) and pattern[j] in "!^":
+                j += 1
+            if j < len(pattern) and pattern[j] == "]":
+                j += 1
+            if j <= last_close:
+                i = pattern.find("]", j) + 1
+                continue
+        elif c == "/":
+            n += 1
+        i += 1
+    return n
+
+
+def _glob_tester(pattern: str) -> "Callable[[str], bool]":
+    """A test for "the glob could name this text". When the glob has no regular expression (too long, or odd), it fails closed:
+    the text only has to start with the literal part before the first glob character and end with the literal part after
+    the last one, and have as many slashes (a glob character never stands for a slash). That answers yes wherever the shell
+    could expand the glob to the text, and sometimes where it could not, never the other way."""
+    rx = _glob_regex(pattern)
+    if rx is not None:
+        return lambda s: rx.match(s) is not None
+    m = _GLOB_CHARS_RE.search(pattern)
+    if m is None:
+        return lambda s: s == pattern
+    k = m.start()
+    e = len(pattern)
+    while e > k + 1 and pattern[e - 1] not in "*?[]":
+        e -= 1
+    head = pattern[:k]
+    tail = pattern[e:]
+    slashes = _literal_slashes(pattern)
+    return lambda s: len(s) >= len(head) + len(tail) and s.startswith(head) and s.endswith(tail) and s.count("/") == slashes
+
+
 def _glob_could_match(pattern: str, samples: List[str]) -> bool:
     """True when the glob could name one of `samples` (the shell expands it to every match, so any of them may be hit)."""
     if not _GLOB_CHARS_RE.search(pattern):
         return False
-    rx = _glob_regex(pattern)
-    return rx is not None and any(rx.match(s) for s in samples)
+    test = _glob_tester(pattern)
+    return any(test(s) for s in samples)
 
 
 _BLOCK_SAMPLES = ["/dev/" + n for n in (
@@ -2361,13 +2408,11 @@ def _rc_glob_matches(w: str) -> bool:
     last = str(w).replace("\\", "/").split("/")[-1]
     if not _GLOB_CHARS_RE.search(last) or len(re.sub(r"[*?\[\]]", "", last)) < 1:
         return False
-    rx = _glob_regex(last)
-    if rx is None:
-        return False
-    if last[0] == "." and any(rx.match(n) for n in _RC_GLOB_NAMES):
+    test = _glob_tester(last)
+    if last[0] == "." and any(test(n) for n in _RC_GLOB_NAMES):
         return True
     # The key file of ssh is a startup file only in a .ssh folder.
-    return bool(re.search(r"(?:^|/)\.ssh/[^/]*\Z", str(w).replace("\\", "/"))) and bool(rx.match("authorized_keys") or rx.match("authorized_keys2"))
+    return bool(re.search(r"(?:^|/)\.ssh/[^/]*\Z", str(w).replace("\\", "/"))) and (test("authorized_keys") or test("authorized_keys2"))
 
 
 def _out_flag(w: str) -> bool:
