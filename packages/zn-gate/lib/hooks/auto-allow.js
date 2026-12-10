@@ -62,7 +62,7 @@ const BASH_FIELDS = new Set(['command', 'description', 'timeout', 'run_in_backgr
 // A word: bare characters, a '...' without a backslash, or a "..." without $, backtick, backslash or ! (nothing expands).
 const WORD_RE = /(?:[A-Za-z0-9_.\/:@=,%+-]+|'[^'\\\n\r]*'|"[^"\\\n\r$`!]*")+/y;
 const HIDDEN_RE = /(^|[\/=])\.[^\/.]/;
-const SENSITIVE_RE = /secret|credential|passw|token|private|\.pem|\.key|\.p12|\.pfx|id_(?:rsa|dsa|ecdsa|ed25519)|\.ssh|\.aws|\.gnupg|\.npmrc|\.netrc|\.env|tfstate|tfvars|service[-_ ]?account|wallet|kubeconfig|\.kube|htpasswd|\.jks|keystore|\.kdbx|\.kdb|\.opvault|\.1pif|\.agilekeychain|\.keychain/i;
+const SENSITIVE_RE = /secret|credential|passw|token|private|\.pem|\.key|\.p12|\.pfx|id_(?:rsa|dsa|ecdsa|ed25519)|\.ssh|\.aws|\.gnupg|\.npmrc|\.netrc|\.env|tfstate|tfvars|service[-_ ]?account|adminsdk|key[^\/]*\.(?:json|jsonc|json5|ya?ml|toml|xml)$|wallet|kubeconfig|\.kube|htpasswd|\.jks|keystore|\.kdbx|\.kdb|\.opvault|\.1pif|\.agilekeychain|\.keychain/i;
 const NUMBER_RE = /^[+-]?[0-9]{1,9}$/;
 
 // Allowlist for the programs that read file CONTENT (cat, head, tail, diff, grep, egrep, fgrep). SENSITIVE_RE only knows the names
@@ -83,8 +83,8 @@ const ALLOWED_EXTENSIONS = new Set([
   'html', 'htm', 'css', 'scss', 'sass', 'less', 'vue', 'svelte', 'astro', 'svg',
   // docs and text
   'md', 'mdx', 'markdown', 'rst', 'txt', 'adoc', 'tex', 'diff', 'patch',
-  // data and config files that hold settings rather than values (a secret-looking name still asks)
-  'json', 'jsonc', 'json5', 'yaml', 'yml', 'toml', 'xml', 'gradle', 'cmake', 'mk',
+  // build files (a secret-looking name still asks)
+  'gradle', 'cmake', 'mk',
   // lockfiles and checksums
   'lock', 'sum', 'mod',
 ]);
@@ -93,6 +93,16 @@ const ALLOWED_BARE_NAMES = new Set([
   'makefile', 'gnumakefile', 'dockerfile', 'containerfile', 'procfile', 'gemfile', 'rakefile', 'justfile', 'brewfile',
 ]);
 
+// Settings-style files (json, yaml, toml, xml...) are where service-account keys, cloud credentials and app secrets usually live under
+// any name at all (`my-project-firebase-adminsdk-abc12.json`), so a content reader gets them only under these well-known project
+// file names. Any other file with one of these extensions asks. Short on purpose: each name is a standard tool manifest or config.
+const CONFIG_EXTENSIONS = new Set(['json', 'jsonc', 'json5', 'yaml', 'yml', 'toml', 'xml']);
+const SAFE_CONFIG_NAMES = new Set([
+  'package.json', 'package-lock.json', 'npm-shrinkwrap.json', 'composer.json', 'deno.json', 'deno.jsonc', 'jsconfig.json', 'turbo.json', 'renovate.json',
+  'cargo.toml', 'pyproject.toml', 'rustfmt.toml', 'pnpm-workspace.yaml',
+  'pom.xml', 'mkdocs.yml',
+]);
+const SAFE_CONFIG_RE = /^tsconfig(?:\.[a-z0-9-]+)?\.json$/;
 /** True when the last part of a path is a name known to be ordinary source, text or project metadata. */
 function plainFileName(v) {
   const base = String(v).split('/').pop().toLowerCase();
@@ -100,6 +110,7 @@ function plainFileName(v) {
   const dot = base.lastIndexOf('.');
   if (dot === -1) return ALLOWED_BARE_NAMES.has(base);
   const ext = base.slice(dot + 1);
+  if (CONFIG_EXTENSIONS.has(ext)) return dot > 0 && (SAFE_CONFIG_NAMES.has(base) || SAFE_CONFIG_RE.test(base));
   return dot > 0 && ALLOWED_EXTENSIONS.has(ext);
 }
 const MAX_COMMAND = 2000;
