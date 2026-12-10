@@ -5,12 +5,12 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thanks for the report. For a question or an idea, use [GitHub Discussions](https://github.com/usezn/zn/discussions) instead. If you found a security problem, do not open an issue: follow the [security policy](https://github.com/usezn/zn/security/policy).
+        Thanks for the report. For a question or an idea, use [GitHub Discussions](https://github.com/usezn/zn/discussions) instead. If you found a security problem, do not open an issue: [report it privately](https://github.com/usezn/zn/security/advisories/new), as the [security policy](https://github.com/usezn/zn/security/policy) describes. Do not paste API keys, tokens, passwords or the content of files such as `.env`: replace them with a placeholder first.
   - type: input
     id: version
     attributes:
       label: zn-gate version
-      description: Run `npx -y zn-gate --version` (npm) or `zn-gate --version` if it is installed.
+      description: Run `npx -y zn-gate --version` (npm) or `zn-gate --version` if it is installed. For the Python package, run `zn-gate status`.
       placeholder: "for example 1.13.0"
     validations:
       required: true
@@ -78,11 +78,20 @@ body:
     validations:
       required: true
   - type: textarea
+    id: diagnostics
+    attributes:
+      label: Output of zn-gate check --json and zn-gate status
+      description: |
+        Run `npx -y zn-gate check --json` and `npx -y zn-gate status` in your own terminal and paste both outputs. The check output holds no secret values and shows your home folder as `~`. If you only use the Python package, paste the output of `zn-gate status` instead. Read the output once before you post it.
+      render: shell
+    validations:
+      required: true
+  - type: textarea
     id: logs
     attributes:
-      label: Output and logs
+      label: Other output and error text
       description: |
-        The output of `npx -y zn-gate doctor` and any error text help a lot. Remove API keys, tokens, passwords and personal data before you paste. Never paste a key or the content of a `.env` file.
+        The error message you saw helps a lot. Remove API keys, tokens, passwords and personal data before you paste. Never paste a key or the content of a `.env` file. Output other than `check --json` can show your user name in a file path: replace it with a placeholder.
       render: shell
   - type: checkboxes
     id: checks

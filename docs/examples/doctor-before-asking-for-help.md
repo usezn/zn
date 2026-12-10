@@ -38,7 +38,7 @@ Add the message you saw, your operating system, and what you did before it appea
 
 ## Leave secrets out of what you paste
 
-`zn-gate check` runs with a fake key in a temporary folder and `zn-gate check --json` has no secret values, so their output is safe to paste. Everything else you send follows one rule: leave out any secret. Read the text once more and take out anything that looks like a key, a token or a passphrase before you post it.
+`zn-gate check` runs with a fake key in a temporary folder and `zn-gate check --json` has no secret values, so neither prints a secret. Only the JSON output writes your home folder as `~`: the plain text of `zn-gate check` can show a full path with your user name, so read it once and replace that part before you paste. Everything else you send follows one rule: leave out any secret. Read the text once more and take out anything that looks like a key, a token or a passphrase before you post it.
 
 ## Related
 

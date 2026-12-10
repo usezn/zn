@@ -5,7 +5,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        For open questions and early ideas, start a thread in [GitHub Discussions](https://github.com/usezn/zn/discussions). Open an issue when you can describe the problem and the change you propose.
+        For open questions and early ideas, start a thread in [GitHub Discussions](https://github.com/usezn/zn/discussions). Open an issue when you can describe the problem and the change you propose. If you found a security problem, do not open an issue: [report it privately](https://github.com/usezn/zn/security/advisories/new), as the [security policy](https://github.com/usezn/zn/security/policy) describes. Do not paste API keys, tokens, passwords or the content of files such as `.env`: replace them with a placeholder first.
   - type: textarea
     id: problem
     attributes:
@@ -41,8 +41,24 @@ body:
         - Not applicable
     validations:
       required: true
+  - type: input
+    id: version
+    attributes:
+      label: zn-gate version
+      description: Run `npx -y zn-gate --version` (npm) or `zn-gate --version` if it is installed. Leave it empty if you have not installed zn-gate yet.
+      placeholder: "for example 1.18.0"
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - macOS
+        - Linux
+        - Windows
+        - Other
+        - Not applicable
   - type: textarea
     id: context
     attributes:
       label: Additional context
-      description: Links or examples. Do not paste secrets or personal data.
+      description: Links or examples. Do not paste secrets, file contents or personal data.
