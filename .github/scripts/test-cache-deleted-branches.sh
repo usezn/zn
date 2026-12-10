@@ -37,6 +37,20 @@ check "main and next are kept even if the branch list lacks them" "$work/only-li
 check "an empty branch list lists nothing" "$work/empty.txt" "" \
   "$(row 1 refs/heads/feature/gone 100)"
 
+# Failure modes of the branch list: a list that cannot be trusted must list nothing (fail closed).
+printf '\n\n  \n' > "$work/blank.txt"
+printf 'feature/live\r\nmain\r\n' > "$work/crlf.txt"
+check "a branch list with only blank lines lists nothing" "$work/blank.txt" "" \
+  "$(row 1 refs/heads/feature/live 100)" "$(row 2 refs/heads/feature/gone 100)"
+check "a missing branch list file lists nothing" "$work/does-not-exist.txt" "" \
+  "$(row 1 refs/heads/feature/gone 100)"
+check "a branch list with CRLF line endings does not list live branches" "$work/crlf.txt" "2" \
+  "$(row 1 refs/heads/feature/live 100)" "$(row 2 refs/heads/feature/gone 100)"
+check "an empty cache list lists nothing" "$work/branches.txt" ""
+check "rows without a ref column are ignored" "$work/branches.txt" "" \
+  "1${t}k1"
+if bash "$script" < /dev/null > /dev/null 2>&1; then echo "FAIL missing argument must fail"; fails=$((fails + 1)); else echo "ok   missing argument fails"; fi
+
 # Output columns: id, ref, size.
 out="$(row 7 refs/heads/gone 4096 | bash "$script" "$work/branches.txt")"
 if [ "$out" = "7${t}refs/heads/gone${t}4096" ]; then echo "ok   output columns"; else echo "FAIL output columns: [$out]"; fails=$((fails + 1)); fi

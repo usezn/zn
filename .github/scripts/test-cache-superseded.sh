@@ -46,5 +46,30 @@ check "other keys are ignored" "" \
   "1${t}node-cache-macOS-arm64-npm-abc${t}$main${t}100${t}2026-10-01T00:00:00Z" \
   "2${t}node-cache-macOS-arm64-npm-def${t}$main${t}100${t}2026-10-02T00:00:00Z"
 
+check "input order does not change the result" "1" \
+  "2${t}v0-rust-check-Linux-x64-bbbbbbbb-22222222${t}$main${t}100${t}2026-10-02T00:00:00Z" \
+  "1${t}v0-rust-check-Linux-x64-aaaaaaaa-11111111${t}$main${t}100${t}2026-10-01T00:00:00Z"
+check "the same family with three lock hashes keeps only the newest" "1 2" \
+  "1${t}v0-rust-check-Linux-x64-aaaaaaaa-11111111${t}$main${t}100${t}2026-10-01T00:00:00Z" \
+  "2${t}v0-rust-check-Linux-x64-aaaaaaaa-22222222${t}$main${t}100${t}2026-10-02T00:00:00Z" \
+  "3${t}v0-rust-check-Linux-x64-aaaaaaaa-33333333${t}$main${t}100${t}2026-10-03T00:00:00Z"
+check "different os or arch is a different family" "" \
+  "1${t}v0-rust-check-Linux-x64-aaaaaaaa-11111111${t}$main${t}100${t}2026-10-01T00:00:00Z" \
+  "2${t}v0-rust-check-Linux-arm64-aaaaaaaa-22222222${t}$main${t}100${t}2026-10-02T00:00:00Z"
+check "a single cache is never superseded" "" \
+  "1${t}v0-rust-check-Linux-x64-aaaaaaaa-11111111${t}$main${t}100${t}2026-10-01T00:00:00Z"
+check "a CodeQL database of another language is not superseded by a newer one" "" \
+  "1${t}codeql-overlay-base-database-1-c801913f1ee29663-javascript-2.27.3-$sha1-40000000001-1${t}$main${t}100${t}2026-10-01T00:00:00Z" \
+  "2${t}codeql-overlay-base-database-1-c801913f1ee29663-python-2.27.3-$sha2-40000000002-1${t}$main${t}100${t}2026-10-03T00:00:00Z"
+check "a CodeQL key that does not match the pattern is ignored" "" \
+  "1${t}codeql-overlay-base-database-1-c801913f1ee29663-javascript-2.27.3-short-1-1${t}$main${t}100${t}2026-10-01T00:00:00Z" \
+  "2${t}codeql-overlay-base-database-1-c801913f1ee29663-javascript-2.27.3-short-2-1${t}$main${t}100${t}2026-10-02T00:00:00Z"
+check "an empty cache list lists nothing" ""
+check "rows with too few columns are ignored" "" "1${t}v0-rust-check-Linux-x64-aaaaaaaa-11111111"
+check "a rust key too short to have a family is not mixed with others" "" \
+  "1${t}v0-rust-x${t}$main${t}100${t}2026-10-01T00:00:00Z"
+out="$(printf '1\tv0-rust-check-Linux-x64-aaaaaaaa-11111111\t%s\t4096\t2026-10-01T00:00:00Z\n2\tv0-rust-check-Linux-x64-bbbbbbbb-22222222\t%s\t100\t2026-10-02T00:00:00Z\n' "$main" "$main" | bash "$script")"
+if [ "$out" = "1${t}v0-rust-check-Linux-x64-aaaaaaaa-11111111${t}4096" ]; then echo "ok   output columns"; else echo "FAIL output columns: [$out]"; fails=$((fails + 1)); fi
+
 if [ "$fails" -gt 0 ]; then echo "$fails failed"; exit 1; fi
 echo "all passed"
