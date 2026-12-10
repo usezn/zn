@@ -90,7 +90,7 @@ def _label(v: Any) -> str:
 TOP_RULES_DAYS = 7
 TOP_RULES_LIMIT = 5
 GENERIC_RULE_NAME = "Built-in detector"
-WHY_HINT = "To understand a block, see https://usezn.com/docs/zn-gate/troubleshooting/"
+WHY_HINT = "To understand a block, see https://usezn.com/docs/zn-gate/troubleshooting/#block-and-warn-reasons-by-family"
 # The same shape the npm package accepts for a detector id (lib/stats.js TYPE_RE): upper case, digits, underscores.
 DETECTOR_ID_RE = re.compile(r"[A-Z0-9](?:[A-Z0-9_]{0,62}[A-Z0-9])?")
 

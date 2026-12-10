@@ -61,9 +61,9 @@ test('keychainLostKey is a save problem whose detail is verbose only', () => {
 
 test('vault process messages', () => {
   assert.match(m.vaultStartTimeout(),
-    re('The vault did not start in time\\. Run `@ZN@ lock`, then `@ZN@ unlock` again\\. More: https://usezn\\.com/docs/zn-gate/troubleshooting/'));
+    re('The vault did not start in time\\. Run `@ZN@ lock`, then `@ZN@ unlock` again\\. More: https://usezn\\.com/docs/zn-gate/troubleshooting/#5-your-secret-vault-is-locked'));
   assert.match(m.vaultStartExited(3, QUIET),
-    re('The vault stopped while it was starting\\. Run `@ZN@ unlock` again\\. More: https://usezn\\.com/docs/zn-gate/troubleshooting/'));
+    re('The vault stopped while it was starting\\. Run `@ZN@ unlock` again\\. More: https://usezn\\.com/docs/zn-gate/troubleshooting/#5-your-secret-vault-is-locked'));
   assert.ok(m.vaultStartExited(3, VERBOSE).endsWith(' Detail: exit code 3.'));
   assert.match(m.vaultNotAnswering('fake detail', QUIET), re('The vault is not answering\\. Run `@ZN@ lock`, then `@ZN@ unlock`\\.'));
   assert.ok(m.vaultNotAnswering('fake detail', VERBOSE).endsWith(' Detail: fake detail.'));
@@ -73,7 +73,7 @@ test('vault process messages', () => {
 
 test('auditFailed names the record and says not to edit the log', () => {
   const text = m.auditFailed(42, 'fake error', QUIET);
-  assert.equal(text, 'The audit log did not pass its check (at record 42). Do not delete or edit it: it is the proof of what happened. More: ' + m.TROUBLESHOOTING_URL);
+  assert.equal(text, 'The audit log did not pass its check (at record 42). Do not delete or edit it: it is the proof of what happened. More: ' + m.TROUBLESHOOTING_AUDIT_URL);
   assert.ok(m.auditFailed(42, 'fake error', VERBOSE).endsWith(' Detail: fake error.'));
 });
 
@@ -124,7 +124,7 @@ test('vaultDamaged names the file, the reset command and the troubleshooting pag
   const file = path.join(os.tmpdir(), 'example-project', 'vault.json');
   const text = m.vaultDamaged(file, 'is not valid JSON', 'fake parse error', QUIET);
   assert.ok(text.startsWith('Your vault file ' + file + ' is not valid JSON. zn did not change it and will not start a new vault over it. '));
-  assert.match(text, winRe(/Restore it from a backup\. With no backup, run `(zn|npx -y zn-gate@\S+) vault reset`: it sets the old vault aside and starts empty, so the secrets saved in it are lost\. More: https:\/\/usezn\.com\/docs\/zn-gate\/troubleshooting\/$/));
+  assert.match(text, winRe(/Restore it from a backup\. With no backup, run `(zn|npx -y zn-gate@\S+) vault reset`: it sets the old vault aside and starts empty, so the secrets saved in it are lost\. More: https:\/\/usezn\.com\/docs\/zn-gate\/troubleshooting\/#5-your-secret-vault-is-locked$/));
   assert.ok(!text.includes('fake parse error'));
   const verbose = m.vaultDamaged(file, 'is not valid JSON', 'x'.repeat(200), VERBOSE);
   assert.ok(verbose.endsWith(' Detail: ' + 'x'.repeat(120) + '.'));

@@ -1911,7 +1911,7 @@ Then zn checked the text with the local rules only, on your machine, and the res
 
 ### Where a message points you
 
-- A message that ends with "More: <https://usezn.com/docs/zn-gate/troubleshooting/>" (a vault that did not start, a damaged vault file, a failed audit log check) points to this page. [Section 5](#5-your-secret-vault-is-locked) covers the vault, and [section 10](#10-the-evidence-log--is-damaged) the logs.
+- A message that ends with "More: <https://usezn.com/docs/zn-gate/troubleshooting/>" and a section name after `#` (a vault that did not start, a damaged vault file, a failed audit log check) points to the section of this page that explains it: [section 5](#5-your-secret-vault-is-locked) for the vault, and [the audit log check](#the-audit-log-did-not-pass-its-check) for a failed vault audit log check. [Section 10](#10-the-evidence-log--is-damaged) covers the decision log.
 - A message that ends with "Docs: docs/audit.md" means the [audit page](audit.md): [`docs/audit.md`](https://github.com/usezn/zn/blob/main/docs/audit.md) on GitHub.
 
 ## Also useful

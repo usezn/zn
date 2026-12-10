@@ -41,7 +41,7 @@ With the vault locked, verify cannot check anything. It says so and exits 1:
 To see a failure, one record of a throwaway log was edited by hand. The check then prints:
 
 ```text
-The audit log did not pass its check (at record 1). Do not delete or edit it: it is the proof of what happened. More: https://usezn.com/docs/zn-gate/troubleshooting/
+The audit log did not pass its check (at record 1). Do not delete or edit it: it is the proof of what happened. More: https://usezn.com/docs/zn-gate/troubleshooting/#the-audit-log-did-not-pass-its-check
 The vault keeps this warning until you look into it. Keep a copy of the audit log as evidence, then, in your own terminal, run `zn-gate vault verify --acknowledge` to accept the log as it is now.
 ```
 

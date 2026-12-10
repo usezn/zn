@@ -10,6 +10,9 @@ An index of the guides in this folder. The main [README](../README.md) is the be
 | Check that I am protected | [Check that it works](check.md) |
 | Keep my API keys and `.env` values away from my agent | [Keep secrets out of your agent](secrets.md) |
 | Set it up for my editor or coding agent | [Editors and coding agents](editors/README.md) or [OpenCode](editors/opencode.md), or [Install, verify and uninstall by agent](by-agent.md) |
+| Report a bug or ask for help | [Before you ask for help](examples/doctor-before-asking-for-help.md), then [GitHub issues](https://github.com/usezn/zn/issues) (see [Where to ask for help](#where-to-ask-for-help)) |
+| Get an API key to call the analysis API | [API quickstart](api-quickstart.md#1-get-an-api-key) |
+| Read the decision log of what zn-gate allowed and blocked | [Example: the decision log](examples/evidence-example.md) and [`evidence` in the command reference](cli.md#evidence) |
 | Understand a word or a message I do not know | [Glossary](glossary.md) and [Troubleshooting](troubleshooting.md) |
 | Look up a command, option or exit code | [Command line reference](cli.md) and [Exit codes](exit-codes.md) |
 | Review a repository's agent settings before I open it | [Audit](audit.md) |
@@ -59,7 +62,7 @@ The full list of guides follows below. If a word is unfamiliar, see the [Glossar
 | [Skip the prompt for read-only commands (experimental)](auto-allow-read-only.md) | Optional and off by default: lets Claude Code run a short list of read-only commands in your project without asking, and shows exactly what still asks | Claude Code users |
 | [Protect MCP servers](shield.md) | Wrap an MCP server with the shield, shadow mode and tool pins | Everyone who uses MCP servers |
 | [Reach](reach.md) | What the coding agents on your machine can reach (secrets by name, credential files, MCP servers) | Everyone |
-| [Report](report.md) | A weekly summary of what zn-gate blocked and hid | Everyone |
+| [Weekly report](report.md) | A weekly summary of what zn-gate blocked and hid | Everyone |
 | [Examples: stats and report](examples/stats-and-report.md) | Worked examples of `stats` and `report` with sample output | Everyone |
 | [Code examples](../examples/README.md) | Index of the 20 runnable examples, with the command to run each one | Developers |
 | [Example: reading a scan finding](examples/reading-a-scan-finding.md) | What each field of a `zn-gate scan` finding means, with a fake finding | Everyone |

@@ -162,11 +162,11 @@ function keychainLostKey(backend, env) {
 }
 
 function vaultStartTimeout() {
-  return 'The vault did not start in time. Run `' + zn('lock') + '`, then `' + zn('unlock') + '` again. More: ' + TROUBLESHOOTING_URL;
+  return 'The vault did not start in time. Run `' + zn('lock') + '`, then `' + zn('unlock') + '` again. More: ' + TROUBLESHOOTING_VAULT_URL;
 }
 
 function vaultStartExited(code, env) {
-  return 'The vault stopped while it was starting. Run `' + zn('unlock') + '` again. More: ' + TROUBLESHOOTING_URL +
+  return 'The vault stopped while it was starting. Run `' + zn('unlock') + '` again. More: ' + TROUBLESHOOTING_VAULT_URL +
     verboseDetail('exit code ' + code, env);
 }
 
@@ -177,7 +177,7 @@ function vaultNotAnswering(detail, env) {
 
 function auditFailed(record, error, env) {
   return 'The audit log did not pass its check (at record ' + record + '). Do not delete or edit it: it is the proof of what happened. ' +
-    'More: ' + TROUBLESHOOTING_URL + verboseDetail(error, env);
+    'More: ' + TROUBLESHOOTING_AUDIT_URL + verboseDetail(error, env);
 }
 
 /* Why a running vault locked itself, in words. */
@@ -275,6 +275,9 @@ function disconnectKeychainLeft(reason, dashboard, canRevoke) {
 /* ------------------------------ damaged vault files ------------------------------ */
 
 const TROUBLESHOOTING_URL = 'https://usezn.com/docs/zn-gate/troubleshooting/';
+/* Section anchors in docs/troubleshooting.md: a message sends the reader to the section that explains it. */
+const TROUBLESHOOTING_VAULT_URL = TROUBLESHOOTING_URL + '#5-your-secret-vault-is-locked';
+const TROUBLESHOOTING_AUDIT_URL = TROUBLESHOOTING_URL + '#the-audit-log-did-not-pass-its-check';
 
 /* One sentence for a vault file that cannot be read: what is damaged, what zn did, the real next step.
  * `detail` (a library message) is shown only with ZN_VERBOSE=1 or DEBUG=zn. */
@@ -283,7 +286,7 @@ function vaultDamaged(file, what, detail, env = process.env) {
   const more = detail && isVerbose(env) ? ' Detail: ' + String(detail).slice(0, 120) + '.' : '';
   return 'Your vault file ' + file + ' ' + what + '. zn did not change it and will not start a new vault over it. ' +
     'Restore it from a backup. With no backup, run `' + znCommand('vault reset') + '`: it sets the old vault aside and starts empty, ' +
-    'so the secrets saved in it are lost. More: ' + TROUBLESHOOTING_URL + more;
+    'so the secrets saved in it are lost. More: ' + TROUBLESHOOTING_VAULT_URL + more;
 }
 
 /* ------------------------------ MCP pins ------------------------------ */
@@ -406,5 +409,5 @@ module.exports = {
   TEAM_INVALID_JOIN_TOKEN, TEAM_INVALID_REQUEST, TEAM_NOTHING_TO_APPROVE, TEAM_NOT_ASKED, TEAM_POLICY_UNVERIFIED, TEAM_INVALID_ORG_KEY,
   teamJoinFailed, teamJoinNoSubscription, TEAM_UPLOAD_NO_SUBSCRIPTION, looksLikeEmailInvite, TEAM_INVITE_NOT_A_JOIN_TOKEN, TEAM_JOIN_TOKEN_REJECTED, teamJoinTokenRejected, teamJoinNoNetwork, TEAM_JOIN_NO_TOKEN, teamJoinNoPolicyYet,
   TEAM_REMOVED, teamSyncNoNetwork, teamSyncInactive, teamPendingKept, TEAM_STRICT_NO_SUBSCRIPTION, teamNotACommand,
-  DISCONNECT_UNLOCK_FIRST, disconnectVaultNotRemoved, disconnectKeychainLeft, TROUBLESHOOTING_URL, vaultDamaged,
+  DISCONNECT_UNLOCK_FIRST, disconnectVaultNotRemoved, disconnectKeychainLeft, TROUBLESHOOTING_URL, TROUBLESHOOTING_VAULT_URL, TROUBLESHOOTING_AUDIT_URL, vaultDamaged,
 };
