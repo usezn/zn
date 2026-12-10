@@ -68,6 +68,8 @@ Every refusal is one `TOOL_CALL` record with the status `DENIED`, the tool name,
 - The loop breaker stopping a repeated call holds `loop_breaker`.
 - A call from a banned agent holds `banned_agent`.
 - A call to a tool of an MCP server that was skipped at start (a policy or pin mismatch) holds `skipped_mcp_server:<server>`.
+- An image whose embedded text matches a visual guard rule holds `ocr_veto:<rule>`; an image that fails the size, count or format checks holds `vision_budget:<check>` or `vision_sanitize:<check>`.
+- A call to a critical tool that waits for multi-sig approval holds `consensus_required`.
 
 Secret values in these fields are replaced, and the payload is stored only when `audit.store_payloads` is on, exactly as for any other record. Calls that are allowed write no refusal record.
 

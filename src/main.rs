@@ -1820,6 +1820,14 @@ async fn process_mcp_message(
                         ocr_text.len()
                     ))
                     .ok();
+                    audit_refusal(
+                        state,
+                        &tool_log,
+                        &arguments,
+                        &format!("ocr_veto:{rule}"),
+                        &memory_namespace,
+                        &agent_log,
+                    );
                     return Ok(Some(jsonrpc_error_response(
                         id,
                         -32001,
@@ -1833,6 +1841,14 @@ async fn process_mcp_message(
                         e.as_str()
                     ))
                     .ok();
+                    audit_refusal(
+                        state,
+                        &tool_log,
+                        &arguments,
+                        &format!("vision_budget:{}", e.as_str()),
+                        &memory_namespace,
+                        &agent_log,
+                    );
                     return Ok(Some(jsonrpc_error_response(id, -32001, e.as_str())));
                 }
             }
@@ -1850,6 +1866,14 @@ async fn process_mcp_message(
                         e.as_str()
                     ))
                     .ok();
+                    audit_refusal(
+                        state,
+                        &tool_log,
+                        &raw_arguments,
+                        &format!("vision_sanitize:{}", e.as_str()),
+                        &memory_namespace,
+                        &agent_log,
+                    );
                     return Ok(Some(jsonrpc_error_response(id, -32001, e.as_str())));
                 }
             };
@@ -1956,6 +1980,14 @@ async fn process_mcp_message(
                         tool_log, action_id
                     ))
                     .ok();
+                    audit_refusal(
+                        state,
+                        &tool_log,
+                        &arguments,
+                        "consensus_required",
+                        &memory_namespace,
+                        &agent_log,
+                    );
                     return Ok(Some(jsonrpc_error_response(
                         id,
                         -32004,
@@ -3453,6 +3485,69 @@ mod audit_isolation_tests {
             1,
             "{rows:?}"
         );
+    }
+
+    fn vision_state() -> (AppState, tempfile::TempDir) {
+        let (mut state, dir) = test_state(None);
+        let mut cfg = (*state.config).clone();
+        cfg.managed_rules.visual_pii_redaction = true;
+        state.config = Arc::new(cfg);
+        (state, dir)
+    }
+
+    #[tokio::test]
+    async fn an_ocr_veto_refusal_is_one_denied_row() {
+        let (state, _dir) = vision_state();
+        let args = serde_json::json!({ "image": "data:image/png;base64,iVBORw0KGgoAcm0gLXJmIGV4YW1wbGUA" });
+        let out = process_mcp_message(&frame_with("describe", args), &state, None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(out.contains("Blocked: image contains"), "{out}");
+        let rows = audit_rows(&state);
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0].0, "DENIED");
+        assert_eq!(rows[0].1.as_deref(), Some("ocr_veto:destructive command"));
+    }
+
+    #[tokio::test]
+    async fn an_image_check_failure_refusal_is_one_denied_row() {
+        let (state, _dir) = vision_state();
+        let args = serde_json::json!({ "image": "data:image/gif;base64,R0lGODlhAQABAAAAAA==" });
+        let out = process_mcp_message(&frame_with("describe", args), &state, None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(out.contains("unsupported image format"), "{out}");
+        let rows = audit_rows(&state);
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0].0, "DENIED");
+        assert_eq!(
+            rows[0].1.as_deref(),
+            Some("vision_budget:unsupported image format")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_consensus_required_refusal_is_one_denied_row() {
+        let (mut state, _dir) = test_state(None);
+        let mut cfg = (*state.config).clone();
+        cfg.consensus.enabled = true;
+        cfg.consensus.critical_tools = vec!["admin_tool".to_string()];
+        state.consensus = Arc::new(zn::engine::consensus::ConsensusManager::new(
+            cfg.consensus.clone(),
+        ));
+        state.config = Arc::new(cfg);
+        let out = process_mcp_message(&frame("admin_tool"), &state, None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(out.contains("-32004"), "{out}");
+        let rows = audit_rows(&state);
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0].0, "DENIED");
+        assert_eq!(rows[0].1.as_deref(), Some("consensus_required"));
+        assert_eq!(rows[0].2, "admin_tool");
     }
 
     #[test]
