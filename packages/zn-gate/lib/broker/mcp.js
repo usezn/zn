@@ -32,6 +32,7 @@ const markers = require('./markers');
 const { createMasker } = require('./mask');
 const { gitStatusOf, realTargetOf } = require('./files');
 const policy = require('../hooks/policy');
+const { znCommand } = require('../zn-command');
 const deps = require('../deps');
 const CLOUD_KEY_SECRET = require('../cloud-key').VAULT_SECRET;
 const { teamStrictNote, pickOpening, warnNotice, WARN_REASON } = require('../team/effective');
@@ -237,7 +238,7 @@ function createSecretsServer(opts = {}) {
       if ((s.mode || 'proxy') !== 'proxy') {
         await audit({ secret: m.name, mode: s.mode, tool: 'mcp:secrets_http_request', argv0: null, host, decision: 'deny', reason: 'mode_not_proxy:' + s.mode });
         return denied(m.marker + ' is in ' + s.mode + ' mode, and secrets_http_request only sends secrets in proxy mode. No request was made. ' +
-          'If the API really needs it, the user can change it in their own terminal: zn secret allow ' + m.name + ' --mode proxy');
+          'If the API really needs it, the user can change it in their own terminal: ' + znCommand('secret allow ' + m.name + ' --mode proxy'));
       }
       if (!markers.hostAllowed(s.allowHosts, host)) {
         await audit({ secret: m.name, mode: s.mode, tool: 'mcp:secrets_http_request', argv0: null, host, decision: 'deny', reason: 'host not in allowHosts' });
@@ -250,7 +251,7 @@ function createSecretsServer(opts = {}) {
         await audit({ secret: m.name, mode: s.mode, tool: 'mcp:secrets_http_request', argv0: null, host, decision: 'deny', reason: 'placement not allowed: ' + outside.join(',') });
         const where = outside.map((p) => (p === 'query' ? 'the URL' : 'the body')).join(' and ');
         return denied(m.marker + ' may only be sent in request headers (' + where + ' is not allowed for this secret). No request was made. ' +
-          'If the API really needs it there, the user can allow it in their own terminal: zn secret allow ' + m.name + ' --in ' + outside.join(' --in '));
+          'If the API really needs it there, the user can allow it in their own terminal: ' + znCommand('secret allow ' + m.name + ' --in ' + outside.join(' --in ')));
       }
     }
     getEngine(); // fail before sending if the response cannot be scrubbed

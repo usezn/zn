@@ -69,6 +69,8 @@ STRIPE_KEY=__ZN_STRIPE_KEY__
 PORT=3000
 ```
 
+`zn-gate scan` treats these markers as references, not as secrets, so a scan of a shadowed `.env` is clean. Only the exact `__ZN_NAME__` form is exempt: a real password in the same place is still reported.
+
 For a connection string with a long password, only the password moves, as
 `NAME_PASSWORD` (here `DATABASE_URL_PASSWORD`). With a short password, the
 whole URL moves to the vault as `DATABASE_URL`, and `.env` keeps

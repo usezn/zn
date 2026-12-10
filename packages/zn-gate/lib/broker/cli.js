@@ -144,8 +144,8 @@ async function secretSet(args, io) {
   const meta = metaFromFlags(flags);
   await vault.setSecret(name, value, meta);
   out(io, 'Stored ' + name + ' (' + meta.mode + ' mode). Agents use it as ' + markers.markerFor(name) + '.');
-  if (meta.mode === 'proxy' && meta.allowHosts.length === 0) out(io, 'Tip: allow a host for secrets_http_request: zn secret allow ' + name + ' --host api.example.com');
-  if (meta.mode === 'env' && meta.allowCommands.length === 0) out(io, 'Tip: allow a command for zn run: zn secret allow ' + name + ' --command psql');
+  if (meta.mode === 'proxy' && meta.allowHosts.length === 0) out(io, 'Tip: allow a host for secrets_http_request: ' + znCommand('secret allow ' + name + ' --host api.example.com'));
+  if (meta.mode === 'env' && meta.allowCommands.length === 0) out(io, 'Tip: allow a command for zn run: ' + znCommand('secret allow ' + name + ' --command psql'));
   return 0;
 }
 
@@ -233,7 +233,7 @@ async function secretApprove(args, io) {
   if (!cur) throw deps.znError('ZN_NOT_FOUND', name + ' is not in the vault');
   const wanted = flags.command.trim().split(/\s+/).join(' ');
   const entry = (cur.allowCommands || []).map((c) => String(c).trim().split(/\s+/).join(' ')).find((c) => c === wanted);
-  if (!entry) throw deps.znError('ZN_POLICY_DENIED', '`' + wanted + '` is not in allowCommands for ' + name + '. First: zn secret allow ' + name + ' --command "' + wanted + '"');
+  if (!entry) throw deps.znError('ZN_POLICY_DENIED', '`' + wanted + '` is not in allowCommands for ' + name + '. First: ' + znCommand('secret allow ' + name + ' --command "' + wanted + '"'));
   commandWarnings(io, name, entry);
   out(io, 'Confirm it in the zn vault prompt (system dialog or the `zn unlock --foreground` terminal).');
   await approvalStore({ vault }).recordApproval(name, entry);
@@ -410,15 +410,15 @@ async function envShadow(args, io) {
   try { mode = fs.statSync(file).mode & 0o777; } catch (_) { /* default */ }
   writeFileAtomic(file, shadowed, mode);
   out(io, 'Shadowed ' + edits.length + ' value(s) in ' + path.basename(file) + '. ' + (plan.skipped.length ? 'The values that moved are in the local vault and the file holds markers in their place; some values were left, see below.' : 'The file now holds only markers; the values are in the local vault.'));
-  out(io, 'Encrypted copy of the original: ' + bak + ' (restore with: zn env unshadow ' + path.relative(io.cwd, file) + ' --backup ' + bak + ')');
+  out(io, 'Encrypted copy of the original: ' + bak + ' (restore with: ' + znCommand('env unshadow ' + path.relative(io.cwd, file) + ' --backup ' + bak) + ')');
   for (const s of plan.notes) out(io, '  note ' + s.key + ': ' + s.why);
   for (const s of plan.skipped) out(io, '  skipped ' + s.key + ': ' + s.why);
   if (plan.skipped.length) out(io, clearTextSummary(plan, file));
   const names = stored.map((s) => s.name).join(',');
   if (!flags.command) {
-    out(io, 'Next: allow the commands that need them, e.g. zn secret allow ' + stored[0].name + ' --command "npm run dev"');
+    out(io, 'Next: allow the commands that need them, e.g. ' + znCommand('secret allow ' + stored[0].name + ' --command "npm run dev"'));
   }
-  out(io, 'Run your app with the real values: zn run --secrets ' + names + ' -- <command>');
+  out(io, 'Run your app with the real values: ' + znCommand('run --secrets ' + names + ' -- <command>'));
   return 0;
 }
 

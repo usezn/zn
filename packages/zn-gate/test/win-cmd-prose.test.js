@@ -34,12 +34,12 @@ test('prose is byte-identical on win32, also with commands in backticks next to 
   }
 });
 
-test('commands inside backticks become zn.cmd, zn-gate.cmd and npx.cmd', () => {
+test('commands inside backticks become zn.cmd and zn-gate.cmd, and npx stays npx', () => {
   assert.equal(
     winCommandText('Run `npx -y zn-gate init`, then `zn hooks install codex` and `zn-gate check`; a zn check runs.', 'win32'),
-    'Run `npx.cmd -y zn-gate init`, then `zn.cmd hooks install codex` and `zn-gate.cmd check`; a zn check runs.'
+    'Run `npx -y zn-gate init`, then `zn.cmd hooks install codex` and `zn-gate.cmd check`; a zn check runs.'
   );
-  assert.equal(winCommandText('`zn.cmd hooks install x` `npx.cmd -y zn-gate init`', 'win32'), '`zn.cmd hooks install x` `npx.cmd -y zn-gate init`');
+  assert.equal(winCommandText('`zn.cmd hooks install x` `npx -y zn-gate init`', 'win32'), '`zn.cmd hooks install x` `npx -y zn-gate init`');
 });
 
 test('manual command lines are rewritten on win32 and left alone elsewhere', () => {
@@ -66,7 +66,7 @@ async function runGuide(t, platform) {
 test('init on win32: manual steps use zn.cmd, the sentences around them do not change', async (t) => {
   const win = await runGuide(t, 'win32');
   assert.match(win, /^ {2}zn\.cmd hooks install codex$/m);
-  assert.match(win, /Then check that it works: `npx\.cmd -y zn-gate check`/);
+  assert.match(win, /Then check that it works: `npx -y zn-gate check`/);
   assert.match(win, /zn-gate init: set up zn for the coding agents on this machine/);
   assert.match(win, /This is not an interactive terminal, so zn only prints the steps\. Nothing was changed\./);
   assert.doesNotMatch(win, /zn-gate\.cmd init: set up/);

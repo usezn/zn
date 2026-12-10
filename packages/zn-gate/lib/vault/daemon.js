@@ -88,8 +88,9 @@ const MASK_MAX_TEXTS = 4096;
 const MASK_MAX_CHARS = 16 * 1024 * 1024;
 const MASK_AUDIT_EVERY_MS = 60 * 1000;
 const SAME_VALUE_PER_MINUTE = 120;
-const BACKUP_REFUSED = 'this is a backup of a .env file: only zn env unshadow can read it, after you confirm. Next step: run zn env unshadow in your own terminal.';
-const PROXY_NOT_RESTORED = 'this secret is in proxy mode, so it is never written into a file or a command. Next step: use the secrets_http_request tool, or ask the user to change its mode in their own terminal (zn secret allow).';
+const zc = (args) => require('../zn-command').znCommand(args);
+const BACKUP_REFUSED = 'this is a backup of a .env file: only zn env unshadow can read it, after you confirm. Next step: run ' + zc('env unshadow') + ' in your own terminal.';
+const PROXY_NOT_RESTORED = 'this secret is in proxy mode, so it is never written into a file or a command. Next step: use the secrets_http_request tool, or ask the user to change its mode in their own terminal (' + zc('secret allow') + ').';
 const BACKUP_NAME_RE = /^ENVBAK_X[0-9A-F]{8}D\d{12}$/;
 /* What this vault does beyond the protocol. resolve-policy: resolve() with
  * {withPolicy: true} applies the organization policy and answers
@@ -506,7 +507,7 @@ function makeOps(state, ctl) {
     // A backup is the whole .env that zn env shadow set aside: only readBackup, which the user confirms, gives it out.
     if (BACKUP_NAME_RE.test(inner)) return refuse('policy:backup', BACKUP_REFUSED);
     if (/_\d+$/.test(inner)) {
-      return refuse('policy:' + purpose + ':detected', 'this request is for a stored secret, not for a value the scrubber found. Next step: store the value with zn secret adopt first.');
+      return refuse('policy:' + purpose + ':detected', 'this request is for a stored secret, not for a value the scrubber found. Next step: store the value with ' + zc('secret adopt') + ' first.');
     }
     const secrets = await state.loadSecrets();
     const s = secrets.secrets[inner];
@@ -533,30 +534,30 @@ function makeOps(state, ctl) {
       }
       const argv = Array.isArray(o.argv) && o.argv.length > 0 && o.argv.length <= 1024 && o.argv.every((a) => typeof a === 'string' && a.length <= 32768) ? o.argv : null;
       const entry = argv ? markers.matchAllowCommands(meta.allowCommands, argv) : null;
-      if (!entry) return refuse('policy:run:command', 'this command is not allowed to use ' + inner + '. Next step: the user can allow it from their own terminal with zn secret allow.');
+      if (!entry) return refuse('policy:run:command', 'this command is not allowed to use ' + inner + '. Next step: the user can allow it from their own terminal with ' + zc('secret allow') + '.');
       const real = o.exe && typeof o.exe === 'object' ? o.exe.real : null;
       const fp = o.exe && typeof o.exe === 'object' ? o.exe.fp : null;
       if (typeof real !== 'string' || !real || real.length > 4096 || !path.isAbsolute(real) || typeof fp !== 'string' || !fp) {
-        return refuse('policy:run:exe', 'zn run did not name the program it opened. Next step: run the command through zn run.');
+        return refuse('policy:run:exe', 'zn run did not name the program it opened. Next step: run the command through ' + zc('run') + '.');
       }
       const approved = await ops.isApproved(project, inner, exe.commandWord(entry).split(/[\\/]/).pop(), exe.approvalPath(real), fp);
-      if (!approved) return refuse('policy:run:not_approved', 'this program is not approved for ' + inner + ' yet. Next step: run it through zn run and confirm it in the zn vault prompt.');
+      if (!approved) return refuse('policy:run:not_approved', 'this program is not approved for ' + inner + ' yet. Next step: run it through ' + zc('run') + ' and confirm it in the zn vault prompt.');
     } else if (purpose === 'render') {
       if (meta.mode !== 'file') return refuse('policy:render:mode', 'secret ' + inner + ' is in ' + (meta.mode || 'proxy') + ' mode; only file-mode secrets are written to disk.');
     } else {
       // Only a secret the user made available to HTTP requests (proxy mode, the default) leaves through this purpose,
       // whatever its allowHosts say: an env or file secret is meant for a local program, not for the network.
       if ((meta.mode || 'proxy') !== 'proxy') {
-        return refuse('policy:http:mode', 'secret ' + inner + ' is in ' + meta.mode + ' mode, so it is never sent over HTTP. Next step: do not use this secret here. If the API really needs it, the user can change its mode in their own terminal with zn secret allow ' + inner + ' --mode proxy.');
+        return refuse('policy:http:mode', 'secret ' + inner + ' is in ' + meta.mode + ' mode, so it is never sent over HTTP. Next step: do not use this secret here. If the API really needs it, the user can change its mode in their own terminal with ' + zc('secret allow ' + inner + ' --mode proxy') + '.');
       }
       const host = typeof o.host === 'string' ? o.host : '';
       if (!markers.hostAllowed(meta.allowHosts, host)) {
-        return refuse('policy:http:host', 'secret ' + inner + ' may not be sent to ' + (host || 'an unnamed host') + '. Next step: the user can allow the host with zn secret allow.' + strictNote);
+        return refuse('policy:http:host', 'secret ' + inner + ' may not be sent to ' + (host || 'an unnamed host') + '. Next step: the user can allow the host with ' + zc('secret allow') + '.' + strictNote);
       }
       const allowIn = Array.isArray(meta.allowIn) ? meta.allowIn : ['header'];
       const where = Array.isArray(o.placements) && o.placements.every((p) => ALLOW_IN.includes(p)) ? o.placements : null;
       if (where === null || where.some((p) => !allowIn.includes(p))) {
-        return refuse('policy:http:placement', 'secret ' + inner + ' may only be sent where its settings allow (' + allowIn.join(', ') + '). Next step: the user can widen it with zn secret allow --in.');
+        return refuse('policy:http:placement', 'secret ' + inner + ' may only be sent where its settings allow (' + allowIn.join(', ') + '). Next step: the user can widen it with ' + zc('secret allow --in') + '.');
       }
     }
     s.lastUsed = new Date().toISOString();
@@ -1111,7 +1112,7 @@ function assertPrivateEndpoint(ep, strict) {
 async function serve(opts) {
   const o = opts || {};
   const meta = keychain.readMeta(o);
-  if (!meta) throw znError(CODES.NOT_FOUND, 'vault not initialised. Next step: run zn unlock once in your own terminal to create the vault, or, if you are an agent, ask the user to do it.');
+  if (!meta) throw znError(CODES.NOT_FOUND, 'vault not initialised. Next step: run ' + zc('unlock') + ' once in your own terminal to create the vault, or, if you are an agent, ask the user to do it.');
   const recipient = await store.recipientOf(o.identity);
   if (recipient !== meta.recipient) throw znError(CODES.LOCKED, 'identity does not match this vault');
   store.ensureLayout(o);
@@ -1349,7 +1350,7 @@ async function unlock(opts) {
   let created = false;
   let identity;
   if (!keychain.readMeta(o)) {
-    if (o.init === false) throw znError(CODES.NOT_FOUND, 'vault not initialised. Next step: run zn unlock once in your own terminal to create the vault, or, if you are an agent, ask the user to do it.');
+    if (o.init === false) throw znError(CODES.NOT_FOUND, 'vault not initialised. Next step: run ' + zc('unlock') + ' once in your own terminal to create the vault, or, if you are an agent, ask the user to do it.');
     identity = (await keychain.initIdentity(o)).identity;
     created = true;
   } else {
@@ -1396,7 +1397,7 @@ async function unlockForeground(opts) {
   let created = false;
   let identity;
   if (!keychain.readMeta(o)) {
-    if (o.init === false) throw znError(CODES.NOT_FOUND, 'vault not initialised. Next step: run zn unlock once in your own terminal to create the vault, or, if you are an agent, ask the user to do it.');
+    if (o.init === false) throw znError(CODES.NOT_FOUND, 'vault not initialised. Next step: run ' + zc('unlock') + ' once in your own terminal to create the vault, or, if you are an agent, ask the user to do it.');
     identity = (await keychain.initIdentity(o)).identity;
     created = true;
   } else {

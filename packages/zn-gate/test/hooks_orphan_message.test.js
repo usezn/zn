@@ -59,7 +59,7 @@ test('orphan hook: the Windows script carries the same text', () => {
   const s = launcher.windowsScript('codex', 'PreToolUse', 'C:/gone/node.exe', 'C:/gone/runner.js');
   assert.ok(s, 'a script is made');
   assert.match(s, /zn-gate is not installed any more/);
-  assert.match(s, /npx.cmd -y zn-gate hooks uninstall codex/);
+  assert.match(s, /npx -y zn-gate hooks uninstall codex/);
   assert.match(s, /install Node\.js again/);
   assert.match(s, /exit 2/);
 });

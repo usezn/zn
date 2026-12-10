@@ -183,11 +183,11 @@ An AI agent is running this, so zn only prints the steps: installing hooks is yo
 Your secret vault is locked. Unlock it in this terminal with: zn unlock. Then run this command again.
 ```
 
-**What it means:** zn keeps the real values of your secrets in an encrypted vault, and the vault is closed. It locks itself after 30 minutes without use, after 8 hours at most, or when you restart your computer. If `zn` is not installed on your computer, the message gives the `npx -y zn-gate@<version> unlock` form instead.
+**What it means:** zn keeps the real values of your secrets in an encrypted vault, and the vault is closed. It locks itself after 30 minutes without use, after 8 hours at most, or when you restart your computer. If you started zn through `npx -y zn-gate ...`, or `zn` is not installed on your computer, the message gives the `npx -y zn-gate@<version> unlock` form instead, and so do the other follow-up commands zn prints. The first time, the same command creates the vault.
 
 **What to do:**
 
-1. Run `zn unlock` in your own terminal. It may ask for a passphrase. Type it yourself: zn never reads it from your agent.
+1. Run `zn unlock` (or the `npx -y zn-gate@<version> unlock` form the message printed) in your own terminal. It may ask for a passphrase. Type it yourself: zn never reads it from your agent.
 2. Run `zn vault status` to see that it says unlocked.
 3. Run the command that failed again.
 

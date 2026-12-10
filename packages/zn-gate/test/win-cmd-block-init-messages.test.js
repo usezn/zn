@@ -37,12 +37,13 @@ test('cliName appends .cmd only on win32', () => {
   asPlatform('linux', () => assert.equal(cliName('zn-gate'), 'zn-gate'));
 });
 
-test('init permission advice names npx.cmd on win32 and npx elsewhere', () => {
+test('init permission advice names npx on win32 and elsewhere', () => {
   const todo = [{ name: 'Claude Code', steps: [{ needsGlobal: true }] }];
   const args = { prefix: '/usr/local', env: {}, todo, shell: '/bin/bash' };
   asPlatform('win32', () => {
     const text = permissionAdvice(args);
-    assert.match(text, /Then open a new terminal and run: npx\.cmd -y zn-gate init/);
+    assert.match(text, /Then open a new terminal and run: npx -y zn-gate init/);
+    assert.doesNotMatch(text, /npx\.cmd/);
   });
   asPlatform('linux', () => {
     const text = permissionAdvice(args);
@@ -51,13 +52,13 @@ test('init permission advice names npx.cmd on win32 and npx elsewhere', () => {
   });
 });
 
-test('admin denial names zn-gate.cmd and npx.cmd on win32', () => {
+test('admin denial names zn-gate.cmd and npx on win32', () => {
   asPlatform('win32', () => {
     const pins = adminDenial('pins approve', { env: noPath });
     assert.match(pins, /run `zn-gate\.cmd pins approve`/);
     const init = adminDenial('init', { env: noPath });
     assert.match(init, /`zn-gate\.cmd init` turns/);
-    assert.match(init, /\(`npx\.cmd -y zn-gate init`\)/);
+    assert.match(init, /\(`npx -y zn-gate init`\)/);
   });
 });
 

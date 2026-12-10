@@ -206,7 +206,7 @@ test('secrets_http_request: markers only in headers unless the secret allows the
     assert.equal(gist.isError, true);
     assert.equal(gist.data.error, 'ZN_POLICY_DENIED');
     assert.match(gist.data.message, /only be sent in request headers/);
-    assert.match(gist.data.message, /zn secret allow GITHUB_TOKEN --in body/);
+    assert.match(gist.data.message, /(zn|zn-gate@\S+) secret allow GITHUB_TOKEN --in body/);
     const q = await call(srv, 'secrets_http_request', { method: 'GET', url: 'http://127.0.0.1:' + port + '/x?access_token=__ZN_GITHUB_TOKEN__' });
     assert.equal(q.isError, true);
     assert.match(q.data.message, /--in query/);

@@ -214,7 +214,7 @@ test('real refusals from the vault code carry a specific next step', async (t) =
   try {
     await assert.rejects(keychain.loadIdentity({}), (e) => {
       assert.equal(e.code, 'ZN_NOT_FOUND');
-      assert.equal(humanError(e, {}), 'Not found: vault not initialised. Next step: run zn unlock once in your own terminal to create it, or, if you are an agent, ask the user to do it.');
+      assert.match(humanError(e, {}), new RegExp('^Not found: vault not initialised\\. Next step: run ' + UNLOCK_RE.source.replace(/ unlock$/, '') + ' unlock once in your own terminal to create it, or, if you are an agent, ask the user to do it\\.$'));
       return true;
     });
     await assert.rejects(keychain.storeIdentity('not-an-identity', { backend: 'passphrase' }), (e) => {

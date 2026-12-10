@@ -312,7 +312,7 @@ async function storeIdentity(identity, opts) {
 async function loadIdentity(opts) {
   const o = opts || {};
   const meta = readMeta(o);
-  if (!meta) throw znError(CODES.NOT_FOUND, 'vault not initialised. Next step: run zn unlock once in your own terminal to create it, or, if you are an agent, ask the user to do it.');
+  if (!meta) throw znError(CODES.NOT_FOUND, 'vault not initialised. Next step: run ' + require('../zn-command').znCommand('unlock') + ' once in your own terminal to create it, or, if you are an agent, ask the user to do it.');
   const backend = o.backend || meta.backend;
   let identity = null;
   if (backend === 'passphrase') {

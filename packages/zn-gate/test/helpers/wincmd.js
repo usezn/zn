@@ -1,6 +1,6 @@
 'use strict';
 /* Expected command text for tests: on Windows the product prints the .cmd
- * forms (`zn.cmd`, `npx.cmd`), elsewhere the plain names. */
+ * forms of zn (`zn.cmd`), elsewhere the plain names; npx is always `npx`. */
 const { cliName, winCommandText, winManualText } = require('../../lib/zn-command');
 
 const escRe = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

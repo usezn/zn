@@ -20,6 +20,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { znCommand } = require('./zn-command');
 
 const USAGE = 'usage: zn-gate uninstall [--dry-run]';
 const PLUGIN_ID = 'zn-gate@usezn';
@@ -234,13 +235,13 @@ function printPlan(p, io) {
   }
   if (p.shadowed.length) {
     out(io, 'Left alone:');
-    for (const f of p.shadowed) out(io, '  - ' + f + ' holds zn markers instead of values. The values are in the vault; run `zn env unshadow` first if you want them back in the file.');
+    for (const f of p.shadowed) out(io, '  - ' + f + ' holds zn markers instead of values. The values are in the vault; run `' + znCommand('env unshadow') + '` first if you want them back in the file.');
   }
 }
 
 /* The manual way to clean one project, while zn-gate is still installed. */
 function manualProject(agent) {
-  return 'To clean it, open a terminal in that folder and run `zn hooks uninstall ' + agent + ' --project`.';
+  return 'To clean it, open a terminal in that folder and run `' + znCommand('hooks uninstall ' + agent + ' --project') + '`.';
 }
 
 /* Where each agent keeps zn's hooks inside a project folder (relative names), for the notice about older installs. */
@@ -273,7 +274,7 @@ async function removeVault(p, io) {
     return 'failed';
   }
   if (await daemon.isRunning(o)) {
-    out(io, 'The vault was kept: it is unlocked. Run `zn lock`, then `zn-gate uninstall` again.');
+    out(io, 'The vault was kept: it is unlocked. Run `' + znCommand('lock') + '`, then `' + znCommand('uninstall') + '` again.');
     return 'failed';
   }
   // Files first, the key last: if a file cannot be removed, the key stays and what is left still opens.

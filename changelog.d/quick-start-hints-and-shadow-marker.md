@@ -1,0 +1,4 @@
+### Fixed
+- When you run zn-gate through `npx -y zn-gate ...`, the follow-up commands it prints (for example the unlock step when the vault is locked, `secret allow` and `env unshadow`) now use the `npx -y zn-gate@<version>` form. Before, they named `zn`, which does not exist in your terminal after an `npx` run.
+- `zn-gate scan` no longer reports the `__ZN_<NAME>__` marker that `env shadow` writes into a database URL as a password, so a shadowed `.env` scans clean. Only that exact marker form is exempt; a real password in a database URL is still reported. The detection rules version is `2026-12-10.1` in both packages.
+- On Windows, the hints zn prints now say `npx -y zn-gate ...`, as in the docs, instead of `npx.cmd`. If PowerShell refuses `npx` because of its execution policy, type `npx.cmd`; `zn` hints still print `zn.cmd`.

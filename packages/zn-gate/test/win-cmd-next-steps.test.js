@@ -20,10 +20,10 @@ function asPlatform(value, fn) {
 
 const noPath = { PATH: '' };
 
-test('cliName: .cmd shims on win32, plain names elsewhere', () => {
+test('cliName: .cmd shims for zn on win32, npx is always npx', () => {
   asPlatform('win32', () => {
     assert.equal(cliName('zn'), 'zn.cmd');
-    assert.equal(cliName('npx'), 'npx.cmd');
+    assert.equal(cliName('npx'), 'npx');
     assert.equal(cliName('zn-gate'), 'zn-gate.cmd');
   });
   asPlatform('linux', () => {
@@ -32,10 +32,10 @@ test('cliName: .cmd shims on win32, plain names elsewhere', () => {
   });
 });
 
-test('znCommand on win32: the npx form uses npx.cmd', () => {
+test('znCommand on win32: the npx form prints npx', () => {
   asPlatform('win32', () => {
-    assert.equal(znCommand('env shadow .env', { env: noPath }), 'npx.cmd -y zn-gate@' + PACKAGE_VERSION + ' env shadow .env');
-    assert.equal(znCommand('', { env: noPath }), 'npx.cmd -y zn-gate@' + PACKAGE_VERSION);
+    assert.equal(znCommand('env shadow .env', { env: noPath }), 'npx -y zn-gate@' + PACKAGE_VERSION + ' env shadow .env');
+    assert.equal(znCommand('', { env: noPath }), 'npx -y zn-gate@' + PACKAGE_VERSION);
   });
 });
 
@@ -46,11 +46,11 @@ test('znCommand on POSIX is unchanged', () => {
   });
 });
 
-test('winCommandText on win32 rewrites zn and npx commands to the .cmd forms', () => {
+test('winCommandText on win32 rewrites zn commands to the .cmd forms and leaves npx', () => {
   asPlatform('win32', () => {
     assert.equal(
       winCommandText('Run `npx -y zn-gate init` in your own terminal, then `zn hooks install codex`.'),
-      'Run `npx.cmd -y zn-gate init` in your own terminal, then `zn.cmd hooks install codex`.'
+      'Run `npx -y zn-gate init` in your own terminal, then `zn.cmd hooks install codex`.'
     );
     assert.equal(
       winCommandText('then run `zn-gate check` again; or `zn env shadow .env`'),
@@ -58,7 +58,7 @@ test('winCommandText on win32 rewrites zn and npx commands to the .cmd forms', (
     );
     assert.equal(
       winCommandText('Ask the user to run `npx -y zn-gate@1.14.1 env shadow .env`'),
-      'Ask the user to run `npx.cmd -y zn-gate@1.14.1 env shadow .env`'
+      'Ask the user to run `npx -y zn-gate@1.14.1 env shadow .env`'
     );
   });
 });

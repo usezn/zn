@@ -3,8 +3,8 @@ import os
 
 
 def npx_name() -> str:
-    """`npx.cmd` on Windows: PowerShell with the default Restricted policy refuses npx.ps1. `npx` elsewhere."""
-    return "npx.cmd" if os.name == "nt" else "npx"
+    """`npx` everywhere: it is the word people type and the one the docs use, so hints print it on Windows too."""
+    return "npx"
 
 
 def zn_name() -> str:

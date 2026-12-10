@@ -155,7 +155,7 @@ function isEvidenceLogFile(output, ledger) {
 }
 const { pruneInfo, SCAN_DIRS } = require('../lib/prune');
 const { safeText } = require('../lib/audit/report');
-const { cliName } = require('../lib/zn-command');
+const { cliName, znCommand } = require('../lib/zn-command');
 // Colors are decided once per run: NO_COLOR, TERM=dumb or a stdout that is not a terminal turn them off.
 const col = styles(process.stdout, process.env);
 
@@ -1839,7 +1839,7 @@ ${sym(process.env, '🛡️', undefined, '  ')}zn-gate Status:
   Active Engine   : ${cloud ? 'Local rules + cloud for analyze_prompt (ZN_CLOUD=1)' : 'Local rules only'}
   Endpoint        : ${cloud ? resolveEndpoint(options, { stored: usesStoredKey(options) }) : 'None (nothing leaves this machine)'}
   API key         : ${hasKey ? 'Set (' + keyWhere + ')' + (cloud ? '' : ' (unused: cloud requires ZN_CLOUD=1)') : 'Not set'}${marker ? `
-  Connected       : yes, key ...${marker.last4 || '????'}${hasKey ? '' : ' (not found in ' + (marker.store === 'vault' ? 'the zn vault: run zn unlock' : 'your system keychain') + '; cloud check falls back to local rules)'}. Turn off: zn-gate disconnect` : ''}
+  Connected       : yes, key ...${marker.last4 || '????'}${hasKey ? '' : ' (not found in ' + (marker.store === 'vault' ? 'the zn vault: run ' + znCommand('unlock') : 'your system keychain') + '; cloud check falls back to local rules)'}. Turn off: zn-gate disconnect` : ''}
   Leaves machine  : ${cloud ? 'analyze_prompt text only, secrets redacted locally first' : 'Nothing'}
 
 `);

@@ -328,10 +328,9 @@ class TestSecretHintNamesPerPlatform(unittest.TestCase):
             return mcp.mcp_next_step("environment variable", "API_KEY")
 
     def _assert_win(self, msg):
-        self.assertIn("run npx.cmd -y zn-gate secret set MCP_API_KEY ", msg)
+        self.assertIn("run npx -y zn-gate secret set MCP_API_KEY ", msg)
         self.assertIn("run zn.cmd secret allow MCP_API_KEY --command <the server's command>, which lets the server receive the value through zn.", msg)
         self.assertIn("in this file, set the server's command to zn (written zn, not zn.cmd: this file is read by the agent, not typed in a terminal) and put run, --secrets, MCP_API_KEY,", msg)
-        self.assertNotIn("run npx -y", msg)
         self.assertNotIn("run zn secret", msg)
         self.assertNotIn("npx.cmd -y zn-gate run", msg)
         self.assertNotIn("command to npx", msg)
