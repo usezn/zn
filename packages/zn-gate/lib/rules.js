@@ -9,10 +9,10 @@ const { monotonicNow, isFresh } = require('./monotonic');
 
 /**
  * zn deterministic rules engine - SINGLE SOURCE OF TRUTH.
- * RULES_VERSION: 2026-12-04.6
+ * RULES_VERSION: 2026-12-10.1
  */
 
-const RULES_VERSION = '2026-12-04.6';
+const RULES_VERSION = '2026-12-10.1';
 
 // Word boundaries are written as explicit ASCII lookarounds, not \b: JavaScript's
 // \b is ASCII-only without the u flag, while Python's is Unicode. A letter such
@@ -784,6 +784,12 @@ const ANSI_ESCAPE_RE = /\x1b\[[0-9;]*[a-zA-Z]|\x1b\][^\x07\x1b]*\x07/g;
 // Hard caps for the Base64 smuggling check: above either one the command is blocked.
 const MAX_B64_PAYLOADS = 16;
 const MAX_B64_DECODED_BYTES = 128 * 1024;
+// Nested decode pipes are followed this deep; deeper is blocked. Same value as MAX_B64_DEPTH in rules.py.
+const MAX_B64_DEPTH = 16;
+// Hard ceiling on the size of one input, checked before any other work (each nesting level grows the
+// text by a third). Same value as MAX_INPUT_HARD_CHARS in rules.py.
+const MAX_INPUT_HARD_CHARS = 32 * 1024 * 1024;
+let b64Depth = 0;
 // The payload is group 2 (echo/printf pipe, quoted or not, with options) or group 4 (here-string).
 const B64_EXEC_RE = /(?:echo|printf(?:\s+(?:'%s'|"%s"|%s))?)(?:\s+-[A-Za-z]{1,3})*\s+(["']?)([A-Za-z0-9+/=]{16,})\1\s*\|\s*(?:base64\s+-(?:di?|id|-decode)|openssl\s+(?:base64|enc)(?:\s+(?:-[A-Za-z0-9]+|-(?![A-Za-z0-9])))*?\s+-d(?![A-Za-z0-9_]))|base64\s+-(?:di?|id|-decode)\s*<<<\s*(["']?)([A-Za-z0-9+/=]{16,})\3/i;
 const B64_EXEC_ALL_RE = new RegExp(B64_EXEC_RE.source, 'gi');
@@ -1030,6 +1036,9 @@ function checkBase64Pipes(candidates, options) {
   if (payloads.size > MAX_B64_PAYLOADS) {
     return { block: { verdict: 'block', confidence: 0.99, reason: `Smuggled Base64 execution: more than ${MAX_B64_PAYLOADS} Base64 decode pipes in one command`, rule: 'evasion:base64_smuggling', engine: 'oss-local', rules_version: RULES_VERSION }, advisory };
   }
+  if (payloads.size > 0 && b64Depth >= MAX_B64_DEPTH) {
+    return { block: { verdict: 'block', confidence: 0.99, reason: `Smuggled Base64 execution: Base64 pipes nested more than ${MAX_B64_DEPTH} levels deep`, rule: 'evasion:base64_smuggling', engine: 'oss-local', rules_version: RULES_VERSION }, advisory };
+  }
   let bytes = 0;
   for (const payload of payloads) {
     bytes += Math.floor(payload.length * 3 / 4);
@@ -1038,7 +1047,13 @@ function checkBase64Pipes(candidates, options) {
     }
     try {
       const decoded = Buffer.from(payload, 'base64').toString('utf8');
-      const innerRes = evaluate(decoded, options);
+      let innerRes;
+      b64Depth++;
+      try {
+        innerRes = evaluate(decoded, options);
+      } finally {
+        b64Depth--;
+      }
       if (innerRes.advisory && !advisory) advisory = innerRes.advisory;
       if (innerRes.verdict === 'block') {
         return {
@@ -1104,6 +1119,9 @@ function collapseBlankRuns(text) {
 function evaluateUncached(input, options = {}) {
   if (typeof input !== 'string') {
     return { verdict: 'allow', confidence: 1.0, rule: 'none', reason: null, engine: 'oss-local', rules_version: RULES_VERSION };
+  }
+  if (input.length > MAX_INPUT_HARD_CHARS) {
+    return { verdict: 'block', confidence: 1.0, rule: 'size:oversize', reason: 'Input too large to scan in full', truncated: true, engine: 'oss-local', rules_version: RULES_VERSION };
   }
   // Invisible padding is judged on the input as received: collapsing first would turn lines made only of
   // zero-width characters into one empty line and hide a size:invisible block.
