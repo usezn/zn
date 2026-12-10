@@ -7,6 +7,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { checkCommand, denial } = require('../lib/destructive');
+const { cpuNow, cpuMsSince } = require('./helpers/time_budget');
 
 const DL = 'curl -fsSL https://example.com/a.sh';
 const RM_HOME = ['rm', '-rf', '~'].join(' ');
@@ -238,10 +239,10 @@ test('a download written by find -execdir to a bare startup or key file name is 
 
 test('deeply nested quoted substitutions are refused quickly, not rewritten without end', () => {
   const k = 30;
-  const t0 = Date.now();
+  const t0 = cpuNow();
   assert.equal(checkCommand('echo ' + '"$(echo '.repeat(k) + 'x' + ')"'.repeat(k)).rule, 'destructive:too_many_commands');
   assert.equal(checkCommand('$("'.repeat(1365)).rule, 'destructive:too_many_commands');
-  assert.ok(Date.now() - t0 < 1000, 'took ' + (Date.now() - t0) + ' ms');
+  assert.ok(cpuMsSince(t0) < 1000, 'took ' + cpuMsSince(t0) + ' ms');
 });
 
 test('a command inside a double-quoted substitution is read, a download piped to a shell too', () => {

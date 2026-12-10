@@ -102,9 +102,10 @@ class InterpreterTimingTests(unittest.TestCase):
             "rmtree('" + "a" * 150000,
             "rmtree(a, path=" * 10000,
         ):
-            t0 = time.perf_counter()
+            # CPU time, not wall time: a busy shared host does not run this process for part of the wall clock.
+            t0 = time.process_time()
             check_command("python3 -c \"" + code + "\"")
-            self.assertLess(time.perf_counter() - t0, 3.0, code[:30])
+            self.assertLess(time.process_time() - t0, 3.0, code[:30])
 
 
 if __name__ == "__main__":
