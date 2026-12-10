@@ -164,3 +164,10 @@ test('analyze --json without text still says it needs text and exits 1', () => {
   assert.strictEqual(r.status, 1, r.stderr);
   assert.match(r.stderr, /provide text/);
 });
+
+test('a leading unknown option is a usage error: exit 2, the option is named', () => {
+  const r = run(['--frobnicate']);
+  assert.strictEqual(r.status, 2, r.stderr);
+  assert.match(r.stderr, /unknown option "--frobnicate"/);
+  assert.doesNotMatch(r.stderr, /Unknown command/);
+});

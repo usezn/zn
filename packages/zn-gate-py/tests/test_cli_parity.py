@@ -32,6 +32,20 @@ def test_version_command_matches_flag(monkeypatch, capsys):
     assert capsys.readouterr().out.strip() == printed
 
 
+def test_version_refuses_an_unknown_option_like_npm(monkeypatch, capsys):
+    assert _run(monkeypatch, "version", "--bogus") == 2
+    out = capsys.readouterr()
+    assert out.out == ""
+    assert 'zn-gate: unknown option "--bogus". zn-gate version takes no options.' in out.err
+
+
+def test_version_still_accepts_version_flags(monkeypatch, capsys):
+    assert _run(monkeypatch, "version", "-V") == 0
+    out = capsys.readouterr()
+    assert out.out.startswith(f"zn-gate {__version__}")
+    assert out.err == ""
+
+
 def test_unknown_command_exits_1(monkeypatch, capsys):
     assert _run(monkeypatch, "bogus") == 1
     err = capsys.readouterr().err
@@ -84,3 +98,10 @@ def test_stats_share_points_to_npm(monkeypatch, capsys, argv):
     assert f"{npx_name()} -y zn-gate stats share" in out.err
     assert "unrecognized arguments" not in out.err
     assert "Traceback" not in out.err
+
+
+def test_leading_unknown_option_exits_2(monkeypatch, capsys):
+    with pytest.raises(SystemExit) as exc:
+        _run(monkeypatch, "--frobnicate")
+    assert exc.value.code == 2
+    assert capsys.readouterr().out == ""

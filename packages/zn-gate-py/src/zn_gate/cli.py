@@ -1376,6 +1376,13 @@ def main() -> int:
         sys.stderr.write(npm_only_simple_message("stats share"))
         return 2
     if first == "version":
+        # Like the npm package: an option the command does not take is refused with exit code 2.
+        # -h, --help, -V and --version are accepted, as in the npm package.
+        for tok in sys.argv[2:]:
+            if tok.startswith("-") and tok not in ("-h", "--help", "-V", "--version"):
+                shown = "".join(c if " " <= c <= "~" else "?" for c in tok)[:40]
+                sys.stderr.write(f'zn-gate: unknown option "{shown}". zn-gate version takes no options.\n')
+                return 2
         print(f"zn-gate {__version__} (rules: {RULES_VERSION})")
         return 0
     parser = build_parser()

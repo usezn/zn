@@ -1892,6 +1892,12 @@ ${sym(process.env, '🛡️', undefined, '  ')}zn-gate Status:
     process.exit(0);
   }
 
+  if (command.startsWith('-')) {
+    // An option the program does not know is a usage error (exit 2), as for the other commands.
+    const shown = command.replace(/[^\x20-\x7e]/g, '?').slice(0, 40);
+    process.stderr.write(`zn-gate: unknown option "${shown}". Run 'zn-gate --help' for usage.\n`);
+    process.exit(2);
+  }
   process.stderr.write(`Unknown command: ${command}\nRun 'zn-gate --help' for usage.\n`);
   process.exit(1);
 }
