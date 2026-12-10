@@ -256,6 +256,9 @@ jobs:
         with:
           packages-dir: dist/
           attestations: true
+          # A re-run after a later failure (npm or the GitHub Release job) finds the files already on PyPI:
+          # skip them instead of failing with a 400, so the run can reach the GitHub Release job.
+          skip-existing: true
 
   publish-npm:
     name: Publish to npm
@@ -621,3 +624,50 @@ jobs:
             --title "zn-gate $NPM_VERSION" \
             --notes-file "$RUNNER_TEMP/notes.md" \
             "${mode[@]}"
+
+  report-failure:
+    name: Report a half-published release
+    needs: [verify, build, publish-pypi, publish-npm, github-release]
+    if: failure() && needs.verify.outputs.dry_run != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      # Read-only: two public registry lookups, no secrets, no notification outside this run. It makes a
+      # half-published release visible (job summary plus a failing annotation) in the run itself.
+      - name: Show which registries have this version
+        env:
+          NPM_VERSION: ${{ needs.verify.outputs.npm_version }}
+          PY_VERSION: ${{ needs.verify.outputs.py_version }}
+          TAG: ${{ needs.verify.outputs.tag }}
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          set -uo pipefail
+          npm_state=unknown
+          pypi_state=unknown
+          if [ -n "$NPM_VERSION" ]; then
+            out="$(curl -sS -m 20 -o /dev/null -w '%{http_code}' "https://registry.npmjs.org/zn-gate/${NPM_VERSION}" || true)"
+            case "$out" in 200) npm_state=published ;; 404) npm_state=missing ;; esac
+          fi
+          if [ -n "$PY_VERSION" ]; then
+            out="$(curl -sS -m 20 -o /dev/null -w '%{http_code}' "https://pypi.org/pypi/zn-gate/${PY_VERSION}/json" || true)"
+            case "$out" in 200) pypi_state=published ;; 404) pypi_state=missing ;; esac
+          fi
+          {
+            echo "## Release ${TAG:-unknown} failed"
+            echo
+            echo "| Registry | Version | State |"
+            echo "| --- | --- | --- |"
+            echo "| npm | ${NPM_VERSION:-unknown} | ${npm_state} |"
+            echo "| PyPI | ${PY_VERSION:-unknown} | ${pypi_state} |"
+            echo
+            echo "Job results: ${RESULTS}"
+            echo
+            echo "Re-running the failed jobs is safe: the npm job does not stage a version that is already live, and the PyPI upload skips files that already exist."
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$npm_state" != "$pypi_state" ] || [ "$npm_state" = unknown ]; then
+            echo "::error title=Release may be half-published::${TAG:-unknown}: npm ${NPM_VERSION:-unknown} is ${npm_state}, PyPI ${PY_VERSION:-unknown} is ${pypi_state}. Check the failed job and re-run it."
+          else
+            echo "::error title=Release failed::${TAG:-unknown}: npm is ${npm_state} and PyPI is ${pypi_state}; a job failed (${RESULTS})."
+          fi
+          exit 1
