@@ -158,7 +158,6 @@ fn derive_key(passphrase: &str, salt: &[u8]) -> Result<[u8; 32]> {
 /// Persistent storage for audit logs with built-in encryption support
 pub struct AuditVault {
     conn: Arc<Mutex<Connection>>,
-    #[allow(dead_code)]
     db_path: String,
     /// Key for payload encryption (AES-256-GCM)
     encryption_key: Option<[u8; 32]>,

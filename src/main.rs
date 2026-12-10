@@ -189,7 +189,6 @@ struct AppState {
     vault: Arc<AuditVault>,
     reputation: Arc<ReputationSystem>,
     engine: Arc<ZnEngine>,
-    #[allow(dead_code)]
     pool: Arc<McpPool>,
     config: Arc<ZnConfig>,
     webhook_tx: tokio::sync::mpsc::Sender<webhooks::AlertPayload>,
