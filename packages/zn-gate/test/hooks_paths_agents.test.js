@@ -135,6 +135,9 @@ test('the agents hook and plugin configuration cannot be written, but can be rea
     path.join(proj, '.claude', 'settings.local.json'),
     path.join(home, '.codex', 'hooks.json'),
     path.join(home, '.cursor', 'hooks.json'),
+    path.join(proj, '.agents', 'mcp_config.json'),
+    path.join(home, '.gemini', 'config', 'mcp_config.json'),
+    path.join(home, '.gemini', 'antigravity', 'mcp_config.json'),
     path.join(proj, 'opencode.json'),
     path.join(home, '.config', 'opencode', 'plugins', 'zn-gate.js'),
     path.join(proj, '.opencode', 'plugins', 'zn-gate.js'),
@@ -151,6 +154,9 @@ test('shell commands cannot write the agents hook configuration', (t) => {
   const opts = { home, cwd: proj, env: {} };
   assert.match(policy.bashDenial('echo {} > ~/.claude/settings.json', opts), /protected/);
   assert.match(policy.bashDenial('sed -i s/a/b/ ~/.cursor/hooks.json', opts), /protected/);
+  assert.match(policy.bashDenial('echo {} > ~/.gemini/config/mcp_config.json', opts), /protected/);
+  assert.match(policy.bashDenial('sed -i s/a/b/ .agents/mcp_config.json', opts), /protected/);
+  assert.equal(policy.bashDenial('cat ~/.gemini/config/mcp_config.json', opts), null, 'reading is allowed');
   assert.match(policy.bashDenial('cat ~/.claude/settings.json > /dev/null; rm ~/.claude/settings.json', opts), /protected/);
   assert.match(policy.bashDenial('python3 -c "open(\'.cursor/hooks.json\',\'w\')"', opts), /protected/);
   assert.equal(policy.bashDenial('cat ~/.claude/settings.json', opts), null, 'reading is allowed');

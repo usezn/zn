@@ -171,6 +171,8 @@ const AGENT_CONFIG_RES = [
   [/(^|\/)\.agents\/hooks\.json$/, 'Antigravity hooks'],
   [/(^|\/)\.gemini\/config\/hooks\.json$/, 'Antigravity hooks'],
   [/(^|\/)\.gemini\/antigravity-cli\/settings\.json$/, 'Antigravity settings and permissions'],
+  [/(^|\/)\.agents\/mcp_config\.json$/, 'Antigravity MCP servers'],
+  [/(^|\/)\.gemini\/(config|antigravity)\/mcp_config\.json$/, 'Antigravity MCP servers'],
   [/(^|\/)\.github\/hooks\/[^/]*\.json$/, 'GitHub Copilot hooks'],
   [/(^|\/)\.github\/copilot\/settings(\.local)?\.json$/, 'GitHub Copilot settings'],
   [/(^|\/)\.copilot\/(hooks\/[^/]*|settings(\.local)?\.json|config\.json)$/, 'GitHub Copilot hooks and settings'],
@@ -1647,7 +1649,7 @@ function envFileValueWords(words, opts) {
   return out;
 }
 
-const AGENT_CONFIG_MENTION_RE = /\.claude\/settings|\.codex\/|\.cursor\/hooks|\.gemini\/config\/hooks|\.copilot\/(?:hooks|settings|config)|\.github\/hooks|\.github\/copilot\/settings|github-copilot\/policy\.d|\.gemini\/settings|gemini-cli\/settings|\.zcode\/(?:cli\/)?config|antigravity-cli\/settings|opencode\.jsonc?|\.opencode\/|\.config\/opencode\//i;
+const AGENT_CONFIG_MENTION_RE = /\.claude\/settings|\.codex\/|\.cursor\/hooks|\.gemini\/config\/hooks|\.copilot\/(?:hooks|settings|config)|\.github\/hooks|\.github\/copilot\/settings|github-copilot\/policy\.d|\.gemini\/settings|gemini-cli\/settings|\.zcode\/(?:cli\/)?config|antigravity-cli\/settings|\.gemini\/(?:config|antigravity)\/mcp_config|\.agents\/mcp_config|opencode\.jsonc?|\.opencode\/|\.config\/opencode\//i;
 // .agents is shared with other tools (Codex reads .agents/skills; Antigravity keeps rules and workflows there), so
 // only the folder itself, its hooks file, globs or ".." inside it, and changing into it count as touching the hook.
 // Written as three linear pieces (the one pattern it replaces retried the whole rest of a word at every `.agents/` in it):
