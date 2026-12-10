@@ -762,6 +762,10 @@ pub struct CachingConfig {
     /// Cache Time-To-Live (seconds), from 0 to `MAX_CACHE_TTL_SECONDS` (one year)
     #[serde(default = "default_ttl")]
     pub ttl_seconds: u64,
+    /// Most results kept at once. When the cache is full, expired results go
+    /// first and then the oldest ones. Must be at least 1.
+    #[serde(default = "default_cache_max_entries")]
+    pub max_entries: usize,
 }
 
 impl Default for CachingConfig {
@@ -769,12 +773,20 @@ impl Default for CachingConfig {
         Self {
             enabled: false,
             ttl_seconds: 300, // 5 minutes
+            max_entries: DEFAULT_CACHE_MAX_ENTRIES,
         }
     }
 }
 
 fn default_ttl() -> u64 {
     300
+}
+
+/// Default for `caching.max_entries`.
+pub const DEFAULT_CACHE_MAX_ENTRIES: usize = 1000;
+
+fn default_cache_max_entries() -> usize {
+    DEFAULT_CACHE_MAX_ENTRIES
 }
 
 /// Consensus Authorization Configuration (M-of-N)
@@ -1205,6 +1217,13 @@ impl ZnConfig {
                 "caching.ttl_seconds must be between 0 and {} (one year), but it is {}",
                 MAX_CACHE_TTL_SECONDS,
                 self.caching.ttl_seconds
+            ));
+        }
+
+        if self.caching.max_entries < 1 {
+            return Err(anyhow!(
+                "caching.max_entries must be at least 1, but it is {}",
+                self.caching.max_entries
             ));
         }
 

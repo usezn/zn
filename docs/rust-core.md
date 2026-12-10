@@ -187,6 +187,10 @@ Uploads are written to a temporary file and renamed into place, so the watcher n
 
 **Upgrading:** policies uploaded with an earlier version are in `./policies` and are no longer loaded. Move the `.wasm` files, with their `.wasm.sig` / `.wasm.pqs` signatures if you use them, to `engine.policy_dir` before you start the new version, for example `mv policies/*.wasm* policies_bin/`.
 
+## Tool result cache limits
+
+When `caching.enabled` is `true`, the gateway keeps tool results for `caching.ttl_seconds`. The cache also holds at most `caching.max_entries` results (default 1000, at least 1). When it is full, a new result pushes out the oldest one, and expired results are removed on insert, so results that are never asked for again do not pile up. The cache is off by default.
+
 ## Vector memory limits
 
 The vector memory keeps at most 10,000 rows per agent, 25,000 per namespace and 100,000 per file. Set `ZN_MEMORY_MAX_AGENT_ROWS`, `ZN_MEMORY_MAX_NAMESPACE_ROWS` and `ZN_MEMORY_MAX_TOTAL_ROWS` to change them. When the file is full, the oldest rows of the namespace furthest above its fair share (the file limit divided by the namespaces that have rows) are deleted, so a namespace within its share keeps its rows and a new one can always store.

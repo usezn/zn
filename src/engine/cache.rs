@@ -1,6 +1,11 @@
 use crate::config::CachingConfig;
 use dashmap::DashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
+
+/// Expired results are swept out after this many inserts, even when the cache
+/// is not full, so keys that are never read again do not stay forever.
+const SWEEP_EVERY_INSERTS: usize = 64;
 
 struct CacheEntry {
     result: String,
@@ -12,6 +17,7 @@ pub struct ResultCache {
     /// agent_id:tool:args_hash -> Result
     cache: DashMap<String, CacheEntry>,
     config: CachingConfig,
+    inserts: AtomicUsize,
 }
 
 impl ResultCache {
@@ -19,6 +25,25 @@ impl ResultCache {
         Self {
             cache: DashMap::new(),
             config,
+            inserts: AtomicUsize::new(0),
+        }
+    }
+
+    /// Remove every expired entry. Runs on insert, not on a timer.
+    fn sweep_expired(&self) {
+        let now = Instant::now();
+        self.cache.retain(|_, e| e.expiry > now);
+    }
+
+    /// Drop the entry that expires first (the oldest, since the lifetime is fixed).
+    fn evict_oldest(&self) {
+        let oldest = self
+            .cache
+            .iter()
+            .min_by_key(|e| e.value().expiry)
+            .map(|e| e.key().clone());
+        if let Some(k) = oldest {
+            self.cache.remove(&k);
         }
     }
 
@@ -53,6 +78,15 @@ impl ResultCache {
         let expiry = now
             .checked_add(Duration::from_secs(self.config.ttl_seconds))
             .unwrap_or(now);
+        let n = self.inserts.fetch_add(1, Ordering::Relaxed) + 1;
+        let max = self.config.max_entries.max(1);
+        let is_new = !self.cache.contains_key(&key);
+        if n.is_multiple_of(SWEEP_EVERY_INSERTS) || (is_new && self.cache.len() >= max) {
+            self.sweep_expired();
+        }
+        while is_new && self.cache.len() >= max {
+            self.evict_oldest();
+        }
         self.cache.insert(key, CacheEntry { result, expiry });
     }
 
@@ -74,10 +108,49 @@ mod tests {
     use std::sync::Arc;
 
     fn cache(enabled: bool, ttl_seconds: u64) -> ResultCache {
+        cache_with_max(enabled, ttl_seconds, 1000)
+    }
+
+    fn cache_with_max(enabled: bool, ttl_seconds: u64, max_entries: usize) -> ResultCache {
         ResultCache::new(CachingConfig {
             enabled,
             ttl_seconds,
+            max_entries,
         })
+    }
+
+    #[test]
+    fn inserts_beyond_the_cap_keep_the_size_at_the_cap() {
+        let c = cache_with_max(true, 60, 5);
+        for i in 0..50 {
+            c.set("a", "t", &format!("{i}"), "v".to_string());
+            assert!(c.cache.len() <= 5);
+        }
+        assert_eq!(c.cache.len(), 5);
+        // The newest result is always kept.
+        assert!(c.get("a", "t", "49").is_some());
+    }
+
+    #[test]
+    fn overwriting_a_key_at_the_cap_does_not_evict() {
+        let c = cache_with_max(true, 60, 2);
+        c.set("a", "t", "1", "x".to_string());
+        c.set("a", "t", "2", "y".to_string());
+        c.set("a", "t", "2", "z".to_string());
+        assert_eq!(c.cache.len(), 2);
+        assert!(c.get("a", "t", "1").is_some());
+    }
+
+    #[test]
+    fn expired_keys_are_removed_without_being_read() {
+        let c = cache_with_max(true, 0, 10_000);
+        for i in 0..(SWEEP_EVERY_INSERTS - 1) {
+            c.set("a", "t", &format!("{i}"), "v".to_string());
+        }
+        assert_eq!(c.cache.len(), SWEEP_EVERY_INSERTS - 1);
+        // This insert triggers the sweep; every earlier entry is expired.
+        c.set("a", "t", "last", "v".to_string());
+        assert!(c.cache.len() <= 1, "len = {}", c.cache.len());
     }
 
     #[test]
