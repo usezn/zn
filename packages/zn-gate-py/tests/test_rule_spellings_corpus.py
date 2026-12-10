@@ -3,7 +3,7 @@
 The corpus is packages/zn-gate/test/fixtures/rule_spellings_corpus.json. `expect` is what a POSIX shell really does
 with the text. Cases the Python rules do not catch yet are listed in KNOWN_GAPS and run as xfail (non-strict): they stay
 visible, and a fix shows up as XPASS. The egress cases (a request that carries a secret) exist in the Node hooks only,
-so they are skipped here. Only fake example.com URLs and fake paths.
+so they are skipped here (the .env upload cases, egress-dotenv-*, included: the Python package has no hook that reads the working directory or scans a request for secrets, so there is nothing to run them against). Only fake example.com URLs and fake paths.
 ZN_CORPUS_REPORT=<file.json> writes the verdict of every case (id -> verdict).
 """
 import json
