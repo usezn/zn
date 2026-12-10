@@ -52,6 +52,37 @@ fn invalid_policy_name_error() -> anyhow::Error {
     )
 }
 
+/// Largest policy file zn loads (32 MiB). A real policy is a few kilobytes up to a few
+/// megabytes; the cap only stops a huge file from being read into memory.
+pub const MAX_POLICY_FILE_BYTES: u64 = 32 * 1024 * 1024;
+
+/// Read a policy file, refusing one over `limit` bytes. The size is checked before the read, and the
+/// read itself stops one byte past the limit, so a file that grows in between cannot go over it.
+fn read_policy_bounded(path: &Path, limit: u64) -> Result<Vec<u8>> {
+    use std::io::Read;
+    let too_large = || {
+        let file = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        anyhow!(crate::user_errors::policy_file_too_large(&file, limit))
+    };
+    let unreadable = |e: std::io::Error| anyhow!("Failed to read policy file {:?}: {}", path, e);
+    let file = std::fs::File::open(path).map_err(unreadable)?;
+    let len = file.metadata().map_err(unreadable)?.len();
+    if len > limit {
+        return Err(too_large());
+    }
+    let mut bytes = Vec::new();
+    file.take(limit + 1)
+        .read_to_end(&mut bytes)
+        .map_err(unreadable)?;
+    if bytes.len() as u64 > limit {
+        return Err(too_large());
+    }
+    Ok(bytes)
+}
+
 /// Path of the `<name>.wasm` file of a policy inside `dir`, for the
 /// management API's upload endpoint.
 ///
@@ -393,8 +424,7 @@ impl ZnEngine {
             .ok_or_else(|| anyhow!("Invalid policy filename"))?
             .to_string();
 
-        let bytes = std::fs::read(path)
-            .map_err(|e| anyhow!("Failed to read policy file {:?}: {}", path, e))?;
+        let bytes = read_policy_bounded(path, MAX_POLICY_FILE_BYTES)?;
 
         // Verify integrity before loading
         self.verify_policy_integrity(&bytes, path)?;
@@ -1210,6 +1240,38 @@ mod tests {
 
         let err = e.register_policy_from_file(Path::new("/")).unwrap_err();
         assert!(err.to_string().contains("Invalid policy filename"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_oversize_policy_file_is_refused_and_the_old_policy_stays() {
+        let e = engine();
+        let dir = temp_dir("oversize");
+        let path = dir.join("big.wasm");
+        std::fs::write(&path, simple_policy("(i32.const 1)")).unwrap();
+        e.register_policy_from_file(&path).unwrap();
+        // A sparse file one byte over the limit: nothing close to that is allocated or written.
+        let f = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        f.set_len(MAX_POLICY_FILE_BYTES + 1).unwrap();
+        drop(f);
+        let err = e.register_policy_from_file(&path).unwrap_err();
+        let text = err.to_string();
+        assert!(
+            text.contains("big.wasm") && text.contains("32 MiB limit"),
+            "{text}"
+        );
+        assert!(e._has_policy("big"), "the previous policy must stay loaded");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_bounded_read_stops_at_the_limit() {
+        let dir = temp_dir("bounded");
+        let path = dir.join("p.wasm");
+        std::fs::write(&path, vec![0u8; 100]).unwrap();
+        assert_eq!(read_policy_bounded(&path, 100).unwrap().len(), 100);
+        let err = read_policy_bounded(&path, 99).unwrap_err();
+        assert!(err.to_string().contains("limit"), "{err}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

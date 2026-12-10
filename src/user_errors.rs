@@ -33,12 +33,20 @@ pub fn plain_text(raw: &str) -> String {
     }
 }
 
+/// What zn was doing to the file or folder when it failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Access {
+    Read,
+    Write,
+}
+
 /// Short reason for the common kinds of file system error.
-pub fn io_reason(kind: ErrorKind) -> Option<&'static str> {
+pub fn io_reason(kind: ErrorKind, access: Access) -> Option<&'static str> {
     match kind {
-        ErrorKind::PermissionDenied => {
-            Some("permission denied, this user is not allowed to write there")
-        }
+        ErrorKind::PermissionDenied => Some(match access {
+            Access::Read => "permission denied, this user is not allowed to read there",
+            Access::Write => "permission denied, this user is not allowed to write there",
+        }),
         ErrorKind::NotFound => Some("a folder on the way to it does not exist"),
         ErrorKind::ReadOnlyFilesystem => Some("the disk is read-only"),
         _ => None,
@@ -51,11 +59,19 @@ pub fn io_kind(err: &anyhow::Error) -> Option<ErrorKind> {
         .find_map(|e| e.downcast_ref::<std::io::Error>().map(|io| io.kind()))
 }
 
-fn reason_of(err: &anyhow::Error) -> String {
-    match io_kind(err).and_then(io_reason) {
+fn reason_of(err: &anyhow::Error, access: Access) -> String {
+    match io_kind(err).and_then(|k| io_reason(k, access)) {
         Some(r) => r.to_string(),
         None => plain_text(&format!("{err:#}")),
     }
+}
+
+/// A policy file is over the size limit and was not loaded.
+pub fn policy_file_too_large(file: &str, limit_bytes: u64) -> String {
+    format!(
+        "the policy file {file} is bigger than the {} MiB limit, so zn did not load it. Use a smaller policy file.",
+        limit_bytes / (1024 * 1024)
+    )
 }
 
 /// The policy folder could not be read or created.
@@ -63,7 +79,7 @@ pub fn policy_folder_problem(dir: &str, err: &anyhow::Error) -> String {
     format!(
         "zn could not prepare its policy folder {}: {}. zn keeps its security policy files there. Run zn from a folder you own, or set \"engine.policy_dir\" in zn.json to a folder you can write to.",
         display_path(Path::new(dir)),
-        reason_of(err)
+        reason_of(err, Access::Write)
     )
 }
 
@@ -79,11 +95,11 @@ pub fn policy_watch_problem(
     if exists {
         format!(
             "zn could not watch its policy folder {shown} for changes: {}. Check that this user can read the folder, or set \"engine.policy_dir\" in zn.json to a different folder.",
-            reason_of(watch_err)
+            reason_of(watch_err, Access::Read)
         )
     } else {
         let why = match load_err {
-            Some(e) => reason_of(e),
+            Some(e) => reason_of(e, Access::Write),
             None => "the folder does not exist".to_string(),
         };
         format!(
@@ -94,7 +110,7 @@ pub fn policy_watch_problem(
 
 /// The data folder (where zn keeps its private reference key) is not usable.
 pub fn data_folder_problem(dir: &Path, err: &std::io::Error) -> String {
-    let reason = match io_reason(err.kind()) {
+    let reason = match io_reason(err.kind(), Access::Write) {
         Some(r) => r.to_string(),
         None => plain_text(&err.to_string()),
     };
@@ -364,5 +380,31 @@ mod tests {
                 .contains("No such file or directory.")
         );
         assert!(mcp_not_forwarded(2).contains("does not forward"));
+    }
+
+    #[test]
+    fn permission_reason_follows_the_action() {
+        let r = io_reason(ErrorKind::PermissionDenied, Access::Read).unwrap();
+        let w = io_reason(ErrorKind::PermissionDenied, Access::Write).unwrap();
+        assert!(r.contains("read") && !r.contains("write"), "{r}");
+        assert!(w.contains("write") && !w.contains("read"), "{w}");
+        assert_eq!(
+            io_reason(ErrorKind::NotFound, Access::Read),
+            io_reason(ErrorKind::NotFound, Access::Write)
+        );
+        let denied = anyhow::Error::new(std::io::Error::from(ErrorKind::PermissionDenied));
+        let watch = policy_watch_problem("/p", true, None, &denied);
+        assert!(
+            watch.contains("not allowed to read") && !watch.contains("write"),
+            "{watch}"
+        );
+        let folder = policy_folder_problem("/p", &denied);
+        assert!(folder.contains("not allowed to write"), "{folder}");
+        let data = data_folder_problem(
+            Path::new("/d"),
+            &std::io::Error::from(ErrorKind::PermissionDenied),
+        );
+        assert!(data.contains("not allowed to write"), "{data}");
+        assert!(policy_file_too_large("a.wasm", 32 * 1024 * 1024).contains("32 MiB"));
     }
 }
