@@ -32,7 +32,7 @@ from typing import Any, Dict, FrozenSet, List, NamedTuple, Optional, Pattern, Se
 from .rules import Assessment
 from .win_path import drop_streams_and_dots, normalize_win32_spelling
 
-COMMAND_RULES_VERSION = "2026-12-06.2"
+COMMAND_RULES_VERSION = "2026-12-10.1"
 
 _REASONS = {
     "rm_root_home": "it deletes the home folder, the filesystem root or a system folder, recursively",
@@ -402,6 +402,117 @@ def _program_name(text: str) -> str:
     name = re.sub(r"^\\+", "", str(text))
     name = re.split(r"[\\/]", name)[-1].lower()
     return re.sub(r"\.exe\Z", "", name)
+
+
+# ONE normalisation for the program name that starts a command or process substitution ($(...), <(...), `...`): quotes
+# ('curl', c"u"rl), ANSI-C quoting ($'curl'), backslashes and line continuations (cu\<newline>rl) are removed, and a glob
+# that could name a downloader (/usr/bin/cu?l) becomes that downloader. The patterns for a shell that reads a substitution
+# then see the plain name. One pass: a word is read for at most _SUBST_WORD_MAX characters and the scan resumes after it,
+# so the cost stays linear in the text.
+_SUBST_START_RE = re.compile(r"\$\(|<\(|`")
+_SUBST_WORD_MAX = 256
+_SUBST_DL_GLOB_NAMES = ["curl", "wget", "xh", "xhs", "http", "https"]
+_SUBST_WORD_END = " \t\n\r);|&<>`"
+
+
+def _subst_word(text: str, start: int) -> "Optional[Tuple[int, str, bool]]":
+    i = start
+    value: List[str] = []
+    glob = False
+    lim = min(len(text), start + _SUBST_WORD_MAX)
+    while i < lim:
+        c = text[i]
+        if c in _SUBST_WORD_END:
+            break
+        if c == "$":
+            if text[i + 1:i + 2] != "'":
+                return None  # $( ) or a variable: the program is not a plain word
+            k = i + 2
+            while k < len(text) and text[k] != "'":
+                k += 2 if text[k] == "\\" else 1
+            if k >= lim:
+                return None
+            dec = _decode_ansi_c(text[i:k + 1])
+            value.append(dec[1:-1].replace("'\\''", "'"))
+            i = k + 1
+        elif c in "'\"":
+            j = text.find(c, i + 1)
+            if j < 0 or j >= lim:
+                return None
+            body = text[i + 1:j]
+            if c == '"' and re.search(r"[$`\\]", body):
+                return None
+            value.append(body)
+            i = j + 1
+        elif c == "\\":
+            if i + 1 >= len(text):
+                return None
+            if text[i + 1] != "\n":
+                value.append(text[i + 1])
+            i += 2
+        else:
+            if c in "*?[":
+                glob = True
+            value.append(c)
+            i += 1
+    if i >= lim and i < len(text) and not re.match(r"[\s);|&<>`]", text[i]):
+        return None
+    return i, "".join(value), glob
+
+
+def _fold_subst_program(text: str) -> str:
+    out: List[str] = []
+    last = 0
+    pos = 0
+    while True:
+        m = _SUBST_START_RE.search(text, pos)
+        if m is None:
+            break
+        i = m.end()
+        while i < len(text) and text[i] in " \t":
+            i += 1
+        w = _subst_word(text, i)
+        pos = m.end()
+        if w is None or w[0] == i:
+            continue
+        end, v, glob = w
+        if glob:
+            slash = v.rfind("/")
+            rx = _glob_regex(v[slash + 1:].lower())
+            hit = None if rx is None else next((n for n in _SUBST_DL_GLOB_NAMES if rx.match(n)), None)
+            if hit is None:
+                continue
+            v = v[:slash + 1] + hit
+        if v == text[i:end] or v == "":
+            continue
+        out.append(text[last:i])
+        out.append(v)
+        last = end
+        pos = end
+    return text if last == 0 else "".join(out) + text[last:]
+
+
+def _subst_download_runs(text: str, bare: str) -> bool:
+    """Whether a shell reads a download from a substitution, in the text as written or with the substitution's program name normalised."""
+    if (
+        _SHELL_RUNS_DOWNLOAD_RE.search(text)
+        or _SOURCE_DOWNLOAD_RE.search(bare)
+        or _SHELL_STDIN_DOWNLOAD_RE.search(text)
+        or _SHELL_HEREDOC_DOWNLOAD_RE.search(text)
+    ):
+        return True
+    if "$(" not in text and "<(" not in text and "`" not in text:
+        return False
+    f = _fold_subst_program(text)
+    if f == text:
+        return False
+    fb = f if len(f) > _QUOTE_SCAN_MAX else _QUOTED_RE.sub("''", f)
+    return bool(
+        _SHELL_RUNS_DOWNLOAD_RE.search(f)
+        or _SOURCE_DOWNLOAD_RE.search(fb)
+        or _SHELL_STDIN_DOWNLOAD_RE.search(f)
+        or _SHELL_HEREDOC_DOWNLOAD_RE.search(f)
+    )
 
 
 def _scan_first(
@@ -2946,10 +3057,7 @@ def _analyze_text(cmd: str, depth: int = 0, known: Any = None, requoted: bool = 
     else:
         ps_bare = bare
     if (
-        _SHELL_RUNS_DOWNLOAD_RE.search(text)
-        or _SOURCE_DOWNLOAD_RE.search(bare)
-        or _SHELL_STDIN_DOWNLOAD_RE.search(text)
-        or _SHELL_HEREDOC_DOWNLOAD_RE.search(text)
+        _subst_download_runs(text, bare)
         or _ps_download_to_iex(ps_bare)
         or _PS_CALL_RE.search(ps_bare)
     ):

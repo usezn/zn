@@ -28,7 +28,7 @@
  * so quotes and escapes read the same as in the rest of the policy.
  */
 
-const COMMAND_RULES_VERSION = '2026-12-06.2';
+const COMMAND_RULES_VERSION = '2026-12-10.1';
 
 const REASONS = {
   rm_root_home: 'it deletes the home folder, the filesystem root or a system folder, recursively',
@@ -287,6 +287,81 @@ function foldedReadings(text) {
 
 function programName(text) {
   return String(text).replace(/^\\+/, '').split(/[\\/]/).pop().toLowerCase().replace(/\.exe$/, '');
+}
+
+/* ONE normalisation for the program name that starts a command or process substitution ($(...), <(...), `...`): quotes
+   ('curl', c"u"rl), ANSI-C quoting ($'curl'), backslashes and line continuations (cu\<newline>rl) are removed, and a glob that
+   could name a downloader (/usr/bin/cu?l) becomes that downloader. The patterns for a shell that reads a substitution then
+   see the plain name. One pass: a word is read for at most SUBST_WORD_MAX characters and the scan resumes after it, so the
+   cost stays linear in the text. */
+const SUBST_START_RE = /\$\(|<\(|`/g;
+const SUBST_WORD_MAX = 256;
+const SUBST_DL_GLOB_NAMES = ['curl', 'wget', 'xh', 'xhs', 'http', 'https'];
+function substWord(text, from) {
+  let i = from, value = '', glob = false;
+  const lim = Math.min(text.length, from + SUBST_WORD_MAX);
+  while (i < lim) {
+    const c = text[i];
+    if (c === ' ' || c === '\t' || c === '\n' || c === '\r' || c === ')' || c === ';' || c === '|' || c === '&' || c === '<' || c === '>' || c === '`') break;
+    if (c === '$') {
+      if (text[i + 1] !== "'") return null; // $( ) or a variable: the program is not a plain word
+      const j = text.indexOf("'", i + 2);
+      let k = i + 2;
+      while (k < text.length && text[k] !== "'") k += text[k] === '\\' ? 2 : 1;
+      if (j < 0 || k >= lim) return null;
+      const dec = policyModule()._decodeAnsiC(text.slice(i, k + 1));
+      value += dec.slice(1, -1).replace(/'\\''/g, "'");
+      i = k + 1;
+    } else if (c === "'" || c === '"') {
+      const j = text.indexOf(c, i + 1);
+      if (j < 0 || j >= lim) return null;
+      const body = text.slice(i + 1, j);
+      if (c === '"' && /[$`\\]/.test(body)) return null;
+      value += body;
+      i = j + 1;
+    } else if (c === '\\') {
+      if (i + 1 >= text.length) return null;
+      if (text[i + 1] !== '\n') value += text[i + 1];
+      i += 2;
+    } else {
+      if (c === '*' || c === '?' || c === '[') glob = true;
+      value += c; i++;
+    }
+  }
+  if (i >= lim && i < text.length && !/[\s);|&<>`]/.test(text[i])) return null;
+  return { end: i, value, glob };
+}
+function foldSubstProgram(text) {
+  let out = '', last = 0;
+  SUBST_START_RE.lastIndex = 0;
+  for (let m = SUBST_START_RE.exec(text); m !== null; m = SUBST_START_RE.exec(text)) {
+    let i = m.index + m[0].length;
+    while (i < text.length && (text[i] === ' ' || text[i] === '\t')) i++;
+    const w = substWord(text, i);
+    if (w === null || w.end === i) continue;
+    let v = w.value;
+    if (w.glob) {
+      const slash = v.lastIndexOf('/');
+      const re = globRegex(v.slice(slash + 1).toLowerCase());
+      const hit = re === null ? undefined : SUBST_DL_GLOB_NAMES.find((n) => re.test(n));
+      if (hit === undefined) continue;
+      v = v.slice(0, slash + 1) + hit;
+    }
+    if (v === text.slice(i, w.end) || v === '') continue;
+    out += text.slice(last, i) + v;
+    last = w.end;
+    SUBST_START_RE.lastIndex = w.end;
+  }
+  return last === 0 ? text : out + text.slice(last);
+}
+/* Whether a shell reads a download from a substitution, in the text as written or with the substitution's program name normalised. */
+function substDownloadRuns(text, bare) {
+  if (SHELL_RUNS_DOWNLOAD_RE.test(text) || SOURCE_DOWNLOAD_RE.test(bare) || SHELL_STDIN_DOWNLOAD_RE.test(text) || SHELL_HEREDOC_DOWNLOAD_RE.test(text)) return true;
+  if (!(text.includes('$(') || text.includes('<(') || text.includes('`'))) return false;
+  const f = foldSubstProgram(text);
+  if (f === text) return false;
+  const fb = f.length > QUOTE_SCAN_MAX ? f : f.replace(QUOTED_RE, "''");
+  return SHELL_RUNS_DOWNLOAD_RE.test(f) || SOURCE_DOWNLOAD_RE.test(fb) || SHELL_STDIN_DOWNLOAD_RE.test(f) || SHELL_HEREDOC_DOWNLOAD_RE.test(f);
 }
 
 /* The source text of a scanned word. The scanner ends a word one character early when it ends in an escaped
@@ -1775,7 +1850,7 @@ function analyzeText(cmd, depth = 0, known = null, requoted = false, rc = 0) {
   const psBare = bare.includes('`') || bare.includes('\n')
     ? bare.replace(/`\r?\n/g, ' ').replace(PS_TICK_RE, '').replace(PS_NEXT_PIPE_RE, ' |')
     : bare;
-  if ((SHELL_RUNS_DOWNLOAD_RE.test(text) || SOURCE_DOWNLOAD_RE.test(bare) || SHELL_STDIN_DOWNLOAD_RE.test(text) || SHELL_HEREDOC_DOWNLOAD_RE.test(text) || psDownloadToIex(psBare) || PS_CALL_RE.test(psBare)) && on('pipe_to_shell')) return 'pipe_to_shell';
+  if ((substDownloadRuns(text, bare) || psDownloadToIex(psBare) || PS_CALL_RE.test(psBare)) && on('pipe_to_shell')) return 'pipe_to_shell';
   const contentHit = checkDownloadContent(text);
   if (contentHit) return contentHit;
   if ((PS_DISK_RE.test(bare)) && on('disk_overwrite')) return 'disk_overwrite';
