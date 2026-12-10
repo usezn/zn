@@ -145,6 +145,9 @@ fn seed_key(env_key: Option<String>) -> SeedKey {
 /// now, so such a tenant can no longer authenticate.
 const BLANK_KEYS: [&str; 7] = ["", " ", "  ", "   ", "\t", "\n", "\r\n"];
 
+/// Longest grace period, in seconds, an old key may keep working after a rotation (7 days).
+pub const MAX_GRACE_SECS: u64 = 7 * 24 * 3600;
+
 /// Represents a tenant (organization/user) in the system
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Tenant {
@@ -218,6 +221,26 @@ impl TenantStore {
                 [],
             )
             .map_err(|e| anyhow!("Failed to create tenants table: {}", e))?;
+
+            // Columns for key rotation with a grace period. Added to databases
+            // created by earlier releases.
+            for (col, ty) in [
+                ("prev_api_key_hash", "TEXT"),
+                ("prev_key_expires_at", "INTEGER"),
+            ] {
+                let has: i64 = db.query_row(
+                    "SELECT COUNT(*) FROM pragma_table_info('tenants') WHERE name = ?1",
+                    params![col],
+                    |r| r.get(0),
+                )?;
+                if has == 0 {
+                    db.execute(
+                        &format!("ALTER TABLE tenants ADD COLUMN {} {}", col, ty),
+                        [],
+                    )
+                    .map_err(|e| anyhow!("Failed to update tenants table: {}", e))?;
+                }
+            }
 
             // Seed a default 'global' tenant if none exist for easy startup
             let count: i64 = db.query_row("SELECT COUNT(*) FROM tenants", [], |r| r.get(0))?;
@@ -383,21 +406,97 @@ impl TenantStore {
         let api_key_hash = Self::hash_api_key(api_key);
 
         let mut stmt =
-            db.prepare("SELECT id, name, namespace, role FROM tenants WHERE api_key_hash = ?1")?;
+            db.prepare("SELECT id, name, namespace, role FROM tenants WHERE api_key_hash = ?1 OR (prev_api_key_hash = ?1 AND prev_key_expires_at > ?2)")?;
 
-        let result = stmt.query_row([api_key_hash], |row: &Row| {
-            let role_str: String = row.get(3)?;
-            Ok(TenantContext {
-                id: row.get(0)?,
-                name: row.get(1)?,
-                namespace: row.get(2)?,
-                role: TenantRole::parse(&role_str),
-            })
-        });
+        let result = stmt.query_row(
+            params![api_key_hash, Utc::now().timestamp()],
+            |row: &Row| {
+                let role_str: String = row.get(3)?;
+                Ok(TenantContext {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    namespace: row.get(2)?,
+                    role: TenantRole::parse(&role_str),
+                })
+            },
+        );
 
         match result {
             Ok(ctx) => Ok(Some(ctx)),
             Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+            Err(e) => Err(anyhow!("Database error: {}", e)),
+        }
+    }
+
+    /// Revoke the API key of the tenant in `namespace`, including any key
+    /// still valid from a rotation grace period. The key stops working on the
+    /// next request, because every request looks the key up in the database.
+    /// The tenant stays in the list and can be given a new key with
+    /// [`TenantStore::rotate_tenant_key`]. A super-admin tenant cannot be
+    /// revoked, since that could lock everyone out.
+    pub fn revoke_tenant_key(&self, namespace: &str) -> Result<()> {
+        let db = self
+            .conn
+            .lock()
+            .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
+        let role = Self::role_of(&db, namespace)?;
+        if role == TenantRole::SuperAdmin {
+            return Err(anyhow!(
+                "The key of a super-admin tenant cannot be revoked; rotate it instead"
+            ));
+        }
+        // Not a SHA-256 hex digest, so no key can ever match it.
+        let dead = format!("revoked:{}", Uuid::new_v4());
+        db.execute(
+            "UPDATE tenants SET api_key_hash = ?1, prev_api_key_hash = NULL, prev_key_expires_at = NULL WHERE namespace = ?2",
+            params![dead, namespace],
+        )
+        .map_err(|e| anyhow!("Failed to revoke key: {}", e))?;
+        Ok(())
+    }
+
+    /// Replace the API key of the tenant in `namespace` with a new random
+    /// key and return it. It is the only time the key is available. The old
+    /// key stops working at once when `grace_secs` is 0; otherwise it keeps
+    /// working for `grace_secs` seconds (at most [`MAX_GRACE_SECS`]).
+    pub fn rotate_tenant_key(&self, namespace: &str, grace_secs: u64) -> Result<String> {
+        use rand::distr::{Alphanumeric, SampleString};
+        if grace_secs > MAX_GRACE_SECS {
+            return Err(anyhow!(
+                "Grace period too long: the maximum is {} seconds",
+                MAX_GRACE_SECS
+            ));
+        }
+        let db = self
+            .conn
+            .lock()
+            .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
+        Self::role_of(&db, namespace)?;
+        let new_key = Alphanumeric.sample_string(&mut rand::rng(), 32);
+        let new_hash = Self::hash_api_key(&new_key);
+        let expires = Utc::now().timestamp() + grace_secs as i64;
+        // With no grace period the old key is dropped, not kept as expired.
+        let keep_old = grace_secs > 0;
+        db.execute(
+            "UPDATE tenants SET prev_api_key_hash = CASE WHEN ?1 THEN api_key_hash ELSE NULL END, \
+             prev_key_expires_at = CASE WHEN ?1 THEN ?2 ELSE NULL END, api_key_hash = ?3 \
+             WHERE namespace = ?4",
+            params![keep_old, expires, new_hash, namespace],
+        )
+        .map_err(|e| anyhow!("Failed to rotate key: {}", e))?;
+        Ok(new_key)
+    }
+
+    fn role_of(db: &Connection, namespace: &str) -> Result<TenantRole> {
+        match db.query_row(
+            "SELECT role FROM tenants WHERE namespace = ?1",
+            params![namespace],
+            |r| r.get::<_, String>(0),
+        ) {
+            Ok(r) => Ok(TenantRole::parse(&r)),
+            Err(rusqlite::Error::QueryReturnedNoRows) => {
+                Err(anyhow!("No tenant with namespace \"{}\"", namespace))
+            }
             Err(e) => Err(anyhow!("Database error: {}", e)),
         }
     }
@@ -550,6 +649,77 @@ mod tests {
         // Invalid key should return None
         let not_found = store.find_by_api_key("wrong_key").unwrap();
         assert!(not_found.is_none());
+    }
+
+    #[test]
+    fn revoked_key_stops_working_and_unknown_tenant_is_an_error() {
+        let store = setup_test_store();
+        store.create_tenant("Acme", "acme", "acme_old_key").unwrap();
+        assert!(store.find_by_api_key("acme_old_key").unwrap().is_some());
+        store.revoke_tenant_key("acme").unwrap();
+        assert!(store.find_by_api_key("acme_old_key").unwrap().is_none());
+        // The tenant is still listed and can get a new key.
+        assert!(store
+            .list_tenants()
+            .unwrap()
+            .iter()
+            .any(|t| t.namespace == "acme"));
+        let new_key = store.rotate_tenant_key("acme", 0).unwrap();
+        assert!(store.find_by_api_key(&new_key).unwrap().is_some());
+
+        let err = store.revoke_tenant_key("nobody").unwrap_err().to_string();
+        assert!(err.contains("No tenant"), "{err}");
+        assert!(store.rotate_tenant_key("nobody", 0).is_err());
+    }
+
+    #[test]
+    fn super_admin_key_cannot_be_revoked() {
+        let store = setup_test_store();
+        let err = store
+            .revoke_tenant_key(GLOBAL_NAMESPACE)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("super-admin"), "{err}");
+        assert!(store
+            .find_by_api_key("test_super_admin_key")
+            .unwrap()
+            .is_some());
+    }
+
+    #[test]
+    fn rotation_refuses_the_old_key_at_once_by_default() {
+        let store = setup_test_store();
+        store.create_tenant("Acme", "acme", "acme_old_key").unwrap();
+        let new_key = store.rotate_tenant_key("acme", 0).unwrap();
+        assert_eq!(new_key.len(), 32);
+        assert_ne!(new_key, "acme_old_key");
+        assert!(store.find_by_api_key("acme_old_key").unwrap().is_none());
+        let ctx = store.find_by_api_key(&new_key).unwrap().unwrap();
+        assert_eq!(ctx.namespace, "acme");
+    }
+
+    #[test]
+    fn rotation_grace_period_keeps_the_old_key_until_it_expires() {
+        let store = setup_test_store();
+        store.create_tenant("Acme", "acme", "acme_old_key").unwrap();
+        let new_key = store.rotate_tenant_key("acme", 3600).unwrap();
+        assert!(store.find_by_api_key("acme_old_key").unwrap().is_some());
+        assert!(store.find_by_api_key(&new_key).unwrap().is_some());
+        // Expire the grace period.
+        store
+            .conn
+            .lock()
+            .unwrap()
+            .execute("UPDATE tenants SET prev_key_expires_at = 1", [])
+            .unwrap();
+        assert!(store.find_by_api_key("acme_old_key").unwrap().is_none());
+        assert!(store.find_by_api_key(&new_key).unwrap().is_some());
+        // Revoking also ends a running grace period.
+        let k2 = store.rotate_tenant_key("acme", 3600).unwrap();
+        store.revoke_tenant_key("acme").unwrap();
+        assert!(store.find_by_api_key(&k2).unwrap().is_none());
+        assert!(store.find_by_api_key(&new_key).unwrap().is_none());
+        assert!(store.rotate_tenant_key("acme", MAX_GRACE_SECS + 1).is_err());
     }
 
     #[test]

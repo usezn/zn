@@ -752,6 +752,14 @@ async fn start_proxy(args: Args) -> Result<()> {
                 "/api/v1/tenants",
                 get(tenants_list_handler).post(tenants_create_handler),
             )
+            .route(
+                "/api/v1/tenants/revoke-key",
+                axum::routing::post(tenants_revoke_key_handler),
+            )
+            .route(
+                "/api/v1/tenants/rotate-key",
+                axum::routing::post(tenants_rotate_key_handler),
+            )
             .route("/api/v1/consensus/pending", get(consensus_list_handler))
             .route(
                 "/api/v1/consensus/sign",
@@ -2565,6 +2573,90 @@ async fn tenants_create_handler(
             axum::response::Json(serde_json::json!({
                 "status": "ok",
                 "message": "Tenant created successfully"
+            })),
+        ),
+        Err(e) => (
+            axum::http::StatusCode::BAD_REQUEST,
+            axum::response::Json(serde_json::json!({
+                "status": "error",
+                "error": e.to_string()
+            })),
+        ),
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct TenantKeyRequest {
+    namespace: String,
+    /// Rotation only: seconds the old key keeps working (default 0 = revoked at once).
+    #[serde(default)]
+    grace_seconds: u64,
+}
+
+/// Revoke a tenant's API key (SuperAdmin only). Takes effect on the next request.
+async fn tenants_revoke_key_handler(
+    State(state): State<AppState>,
+    Extension(tenant): Extension<TenantContext>,
+    axum::Json(payload): axum::Json<TenantKeyRequest>,
+) -> (
+    axum::http::StatusCode,
+    axum::response::Json<serde_json::Value>,
+) {
+    if tenant.role != TenantRole::SuperAdmin {
+        return (
+            axum::http::StatusCode::FORBIDDEN,
+            axum::response::Json(serde_json::json!({
+                "status": "error",
+                "error": "Forbidden: SuperAdmin role required"
+            })),
+        );
+    }
+    match state.tenants.revoke_tenant_key(&payload.namespace) {
+        Ok(()) => (
+            axum::http::StatusCode::OK,
+            axum::response::Json(serde_json::json!({
+                "status": "ok",
+                "message": "Key revoked"
+            })),
+        ),
+        Err(e) => (
+            axum::http::StatusCode::BAD_REQUEST,
+            axum::response::Json(serde_json::json!({
+                "status": "error",
+                "error": e.to_string()
+            })),
+        ),
+    }
+}
+
+/// Rotate a tenant's API key (SuperAdmin only). The new key is in the answer, once.
+async fn tenants_rotate_key_handler(
+    State(state): State<AppState>,
+    Extension(tenant): Extension<TenantContext>,
+    axum::Json(payload): axum::Json<TenantKeyRequest>,
+) -> (
+    axum::http::StatusCode,
+    axum::response::Json<serde_json::Value>,
+) {
+    if tenant.role != TenantRole::SuperAdmin {
+        return (
+            axum::http::StatusCode::FORBIDDEN,
+            axum::response::Json(serde_json::json!({
+                "status": "error",
+                "error": "Forbidden: SuperAdmin role required"
+            })),
+        );
+    }
+    match state
+        .tenants
+        .rotate_tenant_key(&payload.namespace, payload.grace_seconds)
+    {
+        Ok(key) => (
+            axum::http::StatusCode::OK,
+            axum::response::Json(serde_json::json!({
+                "status": "ok",
+                "api_key": key,
+                "grace_seconds": payload.grace_seconds
             })),
         ),
         Err(e) => (

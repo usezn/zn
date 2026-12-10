@@ -145,6 +145,13 @@ A token with a bad signature, another algorithm, past its expiry or before its `
 
 `POST /api/v1/tenants` (super-admin only) answers **403** to other roles and **400** with `{"status":"error","error":...}` when the tenant cannot be created (invalid namespace, blank key, or a name, namespace or key already in use). Earlier versions answered 200 in both cases.
 
+### Revoking and rotating a tenant key
+
+Both calls are super-admin only, take the tenant namespace in a JSON body and answer **403** to other roles and **400** with `{"status":"error","error":...}` for an unknown tenant. Keys are stored as hashes and checked in the database on every request, so a change applies to the next request, with no restart or reload.
+
+- `POST /api/v1/tenants/revoke-key` with `{"namespace":"acme"}`: the key stops working at once, including a key kept alive by a rotation grace period. The tenant stays in the list and can be given a new key by rotating. The key of a super-admin tenant cannot be revoked, so you cannot lock yourself out; rotate it instead.
+- `POST /api/v1/tenants/rotate-key` with `{"namespace":"acme"}` or `{"namespace":"acme","grace_seconds":3600}`: a new random key is returned once in `api_key` and cannot be read again. By default the old key is refused at once. With `grace_seconds` (at most 604800, 7 days) the old key keeps working for that long so clients can switch over.
+
 ### Tenants with a blank key
 
 Earlier versions could seed the default organisation with the hash of an empty key. This happened when `ZN_API_KEY` was set but empty (for example `ZN_API_KEY=` from an unset compose variable).
