@@ -1,6 +1,6 @@
 # Install matrix
 
-Last reviewed: 2026-11-11
+Last reviewed: 2026-12-10
 
 Install methods by operating system, with the command that verifies each one. Everything here is
 taken from [compat.md](compat.md) and [first-5-minutes.md](first-5-minutes.md); read those pages for the full
@@ -23,7 +23,7 @@ Notation used in the tables:
 | `NOT protected` | The output of `check` when the hook did not stop the read of the fake key. See [first-5-minutes.md](first-5-minutes.md#2-check-that-it-worked). |
 | "one end-to-end run" | A single run of the agent itself on Windows Server 2022, not part of CI. See the evidence link in [compat.md](compat.md). |
 | "not tested" | No run was made, so the page makes no claim for it. |
-| "not verified by us" | We have not checked it ourselves; see the Antigravity notes in [compat.md](compat.md). |
+| "checked by hand" | One person ran it on a real machine; there is no automated end-to-end run. See the Antigravity notes in [compat.md](compat.md). |
 | "No separate install steps" | The same commands as in the first table apply on that system. |
 
 ## Install methods and how to verify them
@@ -33,7 +33,7 @@ Notation used in the tables:
 | Guided setup (`init`) | `npx -y zn-gate init` | `npx -y zn-gate check`, then `npx -y zn-gate test` (exits with `0` when all built-in examples pass) |
 | Global program | `npm install -g zn-gate`, then `zn hooks install <agent>` | `zn-gate check` |
 | Python package | `pip install zn-gate` | `zn-gate status` (prints the version, the Python version and whether the optional cloud check is on). The Python package sets up no agent coverage. Its `check` runs only the Python guard self-test (exit `0` when it works, `1` when not); the agent hook check, `npx -y zn-gate check`, needs the npm package and Node.js. |
-| Hooks for one agent | `zn hooks install claude-code`, `codex`, `cursor`, `opencode`, `antigravity`, `copilot`, `zcode` or `gemini` (experimental) | `npx -y zn-gate check` |
+| Hooks for one agent | `zn hooks install claude-code`, `codex`, `cursor`, `opencode`, `antigravity`, `zcode`, `copilot` (CLI experimental) or `gemini` (experimental) | `npx -y zn-gate check` |
 
 `init` ends with the `check` run. `check` makes a temporary folder with a fake key in a `.env` file, asks your
 agent's hook to read it, and deletes the folder. If it says `NOT protected`, see
@@ -43,11 +43,11 @@ agent's hook to read it, and deletes the folder. If it says `NOT protected`, see
 
 | Operating system | What the pages say | Verify with |
 |---|---|---|
-| Windows | Documented per agent in the Windows row of [compat.md](compat.md). Claude Code is supported, including its PowerShell tool (2.1.299 or later). Codex CLI and OpenCode have one end-to-end run each on Windows Server 2022; Cursor: install steps run on Windows Server 2022, the app itself is not tested; Antigravity is not verified by us. | `npx -y zn-gate check`. If PowerShell says "running scripts is disabled on this system", use `npx.cmd -y zn-gate check` |
-| macOS | No separate install steps. The same commands apply; compat.md mentions macOS only for managed settings paths and for how approved programs are started. | `npx -y zn-gate check` |
+| Windows | Documented per agent in the Windows row of [compat.md](compat.md). Claude Code is supported, including its PowerShell tool (2.1.299 or later). Codex CLI and OpenCode have one end-to-end run each on Windows Server 2022; Cursor: install steps run on Windows Server 2022, the app itself is not tested; Antigravity was checked by hand on a real Windows machine (October 2026); the ZCode desktop app and the Gemini CLI hooks were also tested on Windows Server 2022. | `npx -y zn-gate check`. If PowerShell says "running scripts is disabled on this system", use `npx.cmd -y zn-gate check` |
+| macOS | No separate install steps. The same commands apply; compat.md mentions macOS only for managed settings paths and for how approved programs are started, and says that the ZCode desktop app was not tested there. | `npx -y zn-gate check` |
 | Linux | The same commands apply. On Debian or Ubuntu, `sudo apt install nodejs` can install an old Node.js (Ubuntu 22.04 ships version 12): run `node --version` and, if it is older than 18, install a current Node.js from [nodejs.org](https://nodejs.org/) or the NodeSource packages (see [first-5-minutes.md](first-5-minutes.md#before-you-start)). | `npx -y zn-gate check` |
 
-On Linux (x64 and arm64), a user install for Claude Code and ZCode (`zn hooks install claude-code` or `zn hooks install zcode`) starts the hook through a small statically linked launcher, `~/.zn/hooks/zn-hook-launcher`. It runs before any dynamic loader, so `LD_TRACE_LOADED_OBJECTS` or `LD_DEBUG=help` in the agent's environment can no longer make the hook exit before it runs: the launcher blocks the call instead. The install copies the launcher only when its SHA-256 matches, runs it once as a test, and switches the hook to it only when the test passes. When the package has no matching launcher for the machine, or the test run fails, the install keeps the earlier hook and prints a warning that this protection is missing. Project installs (`--project`), other systems and the other agents are not covered; see the [threat model](threat-model.md) for the limits.
+On Linux (x64 and arm64), a user install for Claude Code and ZCode (`zn hooks install claude-code` or `zn hooks install zcode`) starts the hook through a small statically linked launcher, `~/.zn/hooks/zn-hook-launcher`. It runs before any dynamic loader, so a loader variable such as `LD_TRACE_LOADED_OBJECTS`, `LD_DEBUG` or `LD_PRELOAD` in the agent's environment can no longer make the hook exit before it runs: the launcher blocks the call instead. It was checked with a real Claude Code on x86_64 Linux; the arm64 launcher is built but was not run with a real agent. The install copies the launcher only when its SHA-256 matches, runs it once as a test, and switches the hook to it only when the test passes. When the package has no matching launcher for the machine, or the test run fails, the install keeps the earlier hook and prints a warning that this protection is missing. Project installs (`--project`), other systems and the other agents are not covered; see the [threat model](threat-model.md) for the limits.
 
 Node.js 22 LTS is recommended (from [nodejs.org](https://nodejs.org/)). Node.js 18 or later works for the hooks and the CLI; the Claude Code plugin needs 20.19 or later. The npm package declares Node.js 18 or later in the `engines` field of its package.json. Using only the Python package (`pip install zn-gate`, without the hooks) does not need Node.js. Without `npx`, install the LTS version from [nodejs.org](https://nodejs.org/) and open a new terminal.
 
