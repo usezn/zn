@@ -30,7 +30,7 @@ Add a `hooks` object to `~/.zn/config.json`. The smallest setting that checks si
 
 | Key | Values and effect |
 | --- | --- |
-| `instructionSignatures` | `true` or `"warn"` turns the check on. Absent, `false` or `"off"` (in any letter case) leaves it off, as long as the config file itself can be used. Any other value also turns the check on, and zn adds a warning that the setting is not valid, so a setting it cannot read never switches the check off. A config file that exists but cannot be used also turns the check on, with default settings and a warning. |
+| `instructionSignatures` | `true` or `"warn"` turns the check on. Absent, `null`, `false` or `"off"` (in any letter case) leaves it off, as long as the config file, if there is one, can be used. Any other value also turns the check on, and zn adds a warning that the setting is not valid, so a setting it cannot read never switches the check off. A config file that exists but cannot be used also turns the check on, with default settings and a warning. |
 | `instructionSignatureKey` | Absolute path to a cosign public key file that exists. It verifies `<file>.sig` signatures, and Sigstore bundles when no identity is set. A relative path, or a path to a file that does not exist, is not used. |
 | `instructionSignatureIdentity` | Signer identity (an email address or a URI) for keyless verification of Sigstore bundles. It needs `instructionSignatureIssuer` as well. |
 | `instructionSignatureIssuer` | The OpenID Connect issuer URL that matches the identity. |
@@ -38,7 +38,7 @@ Add a `hooks` object to `~/.zn/config.json`. The smallest setting that checks si
 
 A key, identity or issuer that is not a non-empty string under 4096 characters is reported as an invalid setting.
 
-Only an absent `~/.zn/config.json` means the check is off. If the file exists but zn cannot use it (it cannot be read, it is not valid JSON, it is not a JSON object, or its `hooks` setting is not an object), the check turns **on** with its default settings and zn adds a warning, so a damaged config never switches the check off. A leading UTF-8 byte order mark (BOM) in the file is accepted.
+A missing `~/.zn/config.json`, or a valid one where `instructionSignatures` is absent, `null`, `false` or `"off"`, leaves the check off. Only a config that exists but cannot be used forces the check on. If the file exists but zn cannot use it (it cannot be read, it is not valid JSON, it is not a JSON object, or its `hooks` setting is not an object), the check turns **on** with its default settings and zn adds a warning, so a damaged config never switches the check off. A leading UTF-8 byte order mark (BOM) in the file is accepted.
 
 These behaviours apply from the release that ships this change. Earlier releases treated an unusable config as off.
 

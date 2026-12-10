@@ -81,10 +81,33 @@ function insideTree(p, root) {
   }
 }
 
+/** True when `p` is `root` or inside it by its written path alone (no link is followed). */
+function lexicallyInside(p, root) {
+  const rel = path.relative(path.resolve(root), path.resolve(p));
+  return rel === '' || (!rel.startsWith('..' + path.sep) && rel !== '..' && !path.isAbsolute(rel));
+}
+
+/**
+ * True when a candidate program is inside an untrusted root by any route: the path as written (before links are
+ * followed), the PATH folder after links, or the final target of the program.
+ */
+function candidateIsUntrusted(dir, name, roots) {
+  const lexical = path.join(path.resolve(dir), name);
+  const forms = [lexical];
+  try { forms.push(path.join(fs.realpathSync(dir), name)); } catch (_) { return true; }
+  const rootForms = [];
+  for (const r of roots) {
+    rootForms.push(r);
+    try { rootForms.push(fs.realpathSync(r)); } catch (_) { /* the written form still counts */ }
+  }
+  if (forms.some((f) => rootForms.some((r) => lexicallyInside(f, r)))) return true;
+  return roots.some((r) => insideTree(lexical, r));
+}
+
 /**
  * The cosign program on PATH, or null. A program inside one of `untrustedRoots` (the project or session folder, and
- * the folder of the checked file) is never used, even when its folder is on PATH as an absolute entry or is reached
- * through a link: the project is what is being checked, so it cannot supply the verifier.
+ * the folder of the checked file) is never used, whether its path as written, its PATH folder or its final target
+ * (after links) is inside such a folder, even when its folder is on PATH as an absolute entry: the project is what is being checked, so it cannot supply the verifier.
  */
 function findCosign(pathEnv, untrustedRoots) {
   const roots = (Array.isArray(untrustedRoots) ? untrustedRoots : []).filter((r) => typeof r === 'string' && r.length > 0);
@@ -94,7 +117,7 @@ function findCosign(pathEnv, untrustedRoots) {
     if (!path.isAbsolute(d)) continue; // a relative PATH entry is the project folder: never run a program from it
     for (const n of names) {
       const p = path.join(d, n);
-      if (isFile(p) && !roots.some((r) => insideTree(p, r))) return p;
+      if (isFile(p) && !candidateIsUntrusted(d, n, roots)) return p;
     }
   }
   return null;

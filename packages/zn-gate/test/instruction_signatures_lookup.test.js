@@ -95,3 +95,19 @@ test('findCosign: the project root, a subfolder of it and a PATH entry that link
   const settings = { key: null, identity: 'a@example.com', issuer: 'https://issuer.example.com' };
   assert.equal(sig.statusOf(file, settings, { localOnly: false, pathEnv: rootBin, projectDir: project }), 'no_tool');
 });
+
+test('findCosign: a link inside the project that points to a program outside is skipped', { skip: !posix }, (t) => {
+  const d = tempDir(t, 'zn-sig-');
+  const project = path.join(d, 'project');
+  const outside = stubIn(path.join(d, 'system', 'bin'));
+  const bin = path.join(project, 'bin');
+  fs.mkdirSync(bin, { recursive: true });
+  fs.symlinkSync(outside, path.join(bin, 'cosign'));
+  assert.equal(sig.findCosign(bin, [project]), null);
+  // a PATH entry inside the project that is itself a link to a folder outside is skipped too
+  const dirLink = path.join(project, 'sys');
+  fs.symlinkSync(path.dirname(outside), dirLink);
+  assert.equal(sig.findCosign(dirLink, [project]), null);
+  // the same program reached by its own outside path is still used
+  assert.equal(sig.findCosign(bin + path.delimiter + path.dirname(outside), [project]), outside);
+});
