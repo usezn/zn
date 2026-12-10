@@ -774,3 +774,22 @@ test('canary folder: matched by its full path, not by a folder or branch of the 
   assert.deepEqual(canary.find('ls /srv/x/zn-canary', out), { kind: 'file' });
   assert.equal(canary.find('ls ~/zn-canary-notes/zn-canary', out), null);
 });
+
+test('in "ask" mode an agent that cannot ask blocks, shows the person the alert and tells the model only the policy line', async (t) => {
+  const env = setup(t, { canaryCredentials: 'ask' });
+  create(env);
+  const codex = getAdapter('codex');
+  const c = await runner.handle(codex, { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'cat ~/zn-canary/credentials.env' }, cwd: env.proj, session_id: 's' }, opts(env));
+  const co = c.output;
+  assert.equal(co.hookSpecificOutput.permissionDecision, 'deny');
+  assert.match(co.hookSpecificOutput.permissionDecisionReason, /blocked by zn policy/);
+  assert.doesNotMatch(co.hookSpecificOutput.permissionDecisionReason, /canary|HIGH ALERT/i);
+  assert.match(co.systemMessage, /HIGH ALERT/);
+  const gemini = getAdapter('gemini');
+  const g = await runner.handle(gemini, { hook_event_name: 'BeforeTool', tool_name: 'run_shell_command', tool_input: { command: 'cat ~/zn-canary/credentials.env' }, cwd: env.proj, session_id: 's' }, opts(env));
+  const go = g.output;
+  assert.equal(go.decision, 'deny');
+  assert.match(go.reason, /blocked by zn policy/);
+  assert.doesNotMatch(go.reason, /canary|HIGH ALERT/i);
+  assert.match(go.systemMessage, /HIGH ALERT/);
+});

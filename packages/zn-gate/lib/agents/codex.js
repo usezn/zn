@@ -75,7 +75,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const cfg = require('./config-file');
-const { askAsDeny, isPlainAsk } = require('./ask-deny');
+const { askAsDeny, isPlainAsk, askUserAlert } = require('./ask-deny');
 const { whichSync } = require('../broker/markers');
 const launcher = require('./launcher');
 
@@ -296,7 +296,11 @@ function respond(d) {
       out = deny('zn: this command uses a stored secret. Run it through zn instead, exactly like this: zn run -- ' + ev.input.command +
         '  (zn puts the value only into that process, if the user allowed this command for the secret).');
     }
-    else if (isPlainAsk(d)) out = deny(askAsDeny('Codex CLI', d));
+    else if (isPlainAsk(d)) {
+      out = deny(askAsDeny('Codex CLI', d));
+      const alert = askUserAlert(d);
+      if (alert) out.systemMessage = alert; // the person sees the alert; the model reads only the policy line
+    }
     // Restoring detected tokens would need "allow" (skips the user's approval
     // policy) or "ask" (unsupported): stay silent. A question zn wanted to
     // ask is a deny, because Codex hooks cannot ask.

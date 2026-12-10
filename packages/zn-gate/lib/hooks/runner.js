@@ -548,6 +548,12 @@ async function decidePreChecked(ev, d, agentId, opts) {
     const forModel = out.decision === 'deny' ? require('../canary').MODEL_MESSAGE : cd.message;
     if (out.decision === 'deny') out.userMessage = [res && res.userMessage, alert].filter(Boolean).join(' ');
     out.message = canaryFirst ? [forModel, res && res.message].filter(Boolean).join(' ') : [res.message, forModel].filter(Boolean).join(' ');
+    if (out.decision === 'ask') {
+      // An agent that cannot ask turns this into a block: its model must read only the policy line, not the alert.
+      const generic = require('../canary').MODEL_MESSAGE;
+      out.modelMessage = canaryFirst ? [generic, res && res.message].filter(Boolean).join(' ') : [res && res.message, generic].filter(Boolean).join(' ');
+      out.userAlert = cd.message;
+    }
     out.kinds = [...((res && res.kinds) || []), ...cd.kinds];
     const rs = (res && res.stats) || {};
     out.stats = { ...rs, ...cd.stats, detections: { ...(rs.detections || {}), ...cd.stats.detections } };

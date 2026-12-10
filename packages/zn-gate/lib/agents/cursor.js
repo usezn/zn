@@ -50,7 +50,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const cfg = require('./config-file');
-const { askAsDeny, isPlainAsk } = require('./ask-deny');
+const { askAsDeny, isPlainAsk, askUserAlert } = require('./ask-deny');
 const launcher = require('./launcher');
 const { whichSync } = require('../broker/markers');
 
@@ -129,14 +129,14 @@ function respond(d) {
       return { permission: 'deny', user_message: msg, agent_message: msg };
     }
     // Cursor does not enforce "ask" from preToolUse: a question would be dropped, so it becomes a deny.
-    if (isPlainAsk(d)) { const msg = askAsDeny('Cursor', d); return { permission: 'deny', user_message: msg, agent_message: msg }; }
+    if (isPlainAsk(d)) { const msg = askAsDeny('Cursor', d); return { permission: 'deny', user_message: askUserAlert(d) || msg, agent_message: msg }; }
     // No opinion, not "allow": an allow could skip Cursor's own confirmations.
     return null;
   }
   if (h === 'beforeReadFile') {
     if (d.decision === 'deny') return { permission: 'deny', user_message: d.message || 'Blocked by zn' };
     if (!ev.input.path) return { permission: 'deny', user_message: 'zn: could not read the file this call reads, so zn cannot check it.' };
-    if (isPlainAsk(d)) return { permission: 'deny', user_message: askAsDeny('Cursor', d) };
+    if (isPlainAsk(d)) return { permission: 'deny', user_message: askUserAlert(d) || askAsDeny('Cursor', d) };
     return { permission: 'allow' };
   }
   if (h === 'beforeShellExecution') {
@@ -156,7 +156,7 @@ function respond(d) {
   if (h === 'beforeMCPExecution') {
     if (d.decision === 'deny') return { permission: 'deny', user_message: d.message || 'Blocked by zn', agent_message: d.message || 'Blocked by zn' };
     // Cursor does not enforce a hook's "ask" for MCP calls: a question becomes a deny.
-    if (isPlainAsk(d)) { const msg = askAsDeny('Cursor', d); return { permission: 'deny', user_message: msg, agent_message: msg }; }
+    if (isPlainAsk(d)) { const msg = askAsDeny('Cursor', d); return { permission: 'deny', user_message: askUserAlert(d) || msg, agent_message: msg }; }
     return null; // no opinion: Cursor's own MCP approval applies
   }
   if (h === 'postToolUse') {

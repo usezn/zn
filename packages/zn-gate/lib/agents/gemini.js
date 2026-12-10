@@ -42,7 +42,7 @@
  */
 
 const fs = require('fs');
-const { askAsDeny, isPlainAsk } = require('./ask-deny');
+const { askAsDeny, isPlainAsk, askUserAlert } = require('./ask-deny');
 const { fileURLToPath } = require('url');
 const { MAX_NEST_DEPTH, MAX_NEST_NODES } = require('../nest-limits');
 const os = require('os');
@@ -214,7 +214,10 @@ function respond(d) {
   }
   // Gemini CLI hooks cannot ask: a question zn wanted to ask is a deny, not a silent pass.
   if (isPlainAsk(d)) {
-    return deny(askAsDeny('Gemini CLI', d) + (ev.tool === 'grep' ? ' For a search, naming a narrower path avoids the question.' : ''));
+    const out = deny(askAsDeny('Gemini CLI', d) + (ev.tool === 'grep' ? ' For a search, naming a narrower path avoids the question.' : ''));
+    const alert = askUserAlert(d);
+    if (alert) out.systemMessage = alert; // the person sees the alert; the model reads only the policy line
+    return out;
   }
   return null;
 }
