@@ -71,7 +71,8 @@ function readRegistry(znDir) {
     const files = j.files.filter((f) => f && typeof f.path === 'string' && typeof f.tail === 'string' && f.tail.length >= 3 && f.tail.length <= MAX_TAIL && f.tail === tailOf(f.path) && /canary/i.test(f.tail)).slice(0, MAX_FILES);
     const values = j.values.filter((v) => typeof v === 'string' && v.length >= 12 && v.length <= 200).slice(0, MAX_VALUES);
     if (!files.length || files.length !== j.files.length || values.length !== j.values.length || !values.length) return { invalid: true };
-    return { files, values };
+    // The account home (the folder that holds .zn): the canary's own folder is also named as ~/..., $HOME/... from it.
+    return { files, values, home: path.dirname(path.resolve(znDir)) };
   } catch (_) {
     return { invalid: true };
   }
@@ -95,6 +96,24 @@ function tailOf(file) {
 function ownFolderName(entry) {
   const parts = String(entry.tail).split('/');
   return parts.length === 2 && /canary/i.test(parts[0]) ? parts[0] : null;
+}
+
+/*
+ * The ways a text names the canary's own folder by its full path, lower case with forward slashes: the absolute path
+ * and, when the folder is inside the account home, the same path written from ~, $HOME, ${HOME}, %USERPROFILE% and
+ * $env:USERPROFILE. The folder's bare name is not enough: a project folder or a git branch can have the same name
+ * (k8s/canary/deploy.yaml, git log canary/main). A folder named relative to the current folder or reached by cd is
+ * judged by the hook's path checks (watchedPaths), which resolve it.
+ */
+function ownFolderForms(entry, home) {
+  const folder = slashed(path.dirname(entry.path)).toLowerCase().replace(/\/$/, '');
+  const forms = [folder];
+  const h = home ? slashed(home).toLowerCase().replace(/\/$/, '') : '';
+  if (h && folder.startsWith(h + '/')) {
+    const rest = folder.slice(h.length + 1);
+    for (const prefix of ['~', '$home', '${home}', '%userprofile%', '$env:userprofile']) forms.push(prefix + '/' + rest);
+  }
+  return forms;
 }
 
 /** The paths the hook's path checks treat as the canary: the canary's own folder, or the file alone (see ownFolderName). */
@@ -121,9 +140,18 @@ function namesSegments(text, needle, needsSlash) {
   return false;
 }
 
+// Whether a word of the text (cut at blanks, quotes and commas) holds a glob character and names `name` as a whole path
+// segment: `**/zn-canary/*` does, `k8s/canary/deploy.yaml` and `canary/main` do not.
+function globNamesSegment(text, name) {
+  for (const word of text.split(/[\s"'`,;]+/)) {
+    if (/[*?[{]/.test(word) && word.split('/').some((seg) => seg === name)) return true;
+  }
+  return false;
+}
+
 /**
  * Finds a canary in a text: { kind: 'file' | 'value' } or null. A file hit is the last two parts of the file's path, or
- * the canary's own folder (ownFolderName) written as a path, both as whole path segments. This is text only: a path
+ * the canary's own folder (ownFolderName) written as its full path (ownFolderForms), both as whole path segments. This is text only: a path
  * built from pieces, a glob or a folder reached by cd is judged by the hook's path checks (lib/hooks/runner.js, canaryPre).
  */
 function find(text, registry) {
@@ -134,7 +162,9 @@ function find(text, registry) {
   for (const f of registry.files) {
     if (namesSegments(low, f.tail, false)) return { kind: 'file' };
     const own = ownFolderName(f);
-    if (own && namesSegments(low, own, true)) return { kind: 'file' };
+    if (own && ownFolderForms(f, registry.home).some((form) => namesSegments(low, form, false))) return { kind: 'file' };
+    // A glob that names the folder (**/zn-canary/*): the path checks do not expand globs, so the name is enough here.
+    if (own && globNamesSegment(low, own)) return { kind: 'file' };
   }
   return null;
 }

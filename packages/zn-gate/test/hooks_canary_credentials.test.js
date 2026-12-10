@@ -235,7 +235,7 @@ test('a directory in place of the record is an unusable record, not a crash', as
 });
 
 test('find compares text only: it matches the tail of the path in any form and exact values', () => {
-  const reg = { files: [{ path: '/h/zn-canary/credentials.env', tail: 'zn-canary/credentials.env' }], values: ['zn_canary_example_key_abcdef123456'] };
+  const reg = { files: [{ path: '/h/zn-canary/credentials.env', tail: 'zn-canary/credentials.env' }], values: ['zn_canary_example_key_abcdef123456'], home: '/h' };
   assert.deepEqual(canary.find('cat ~/ZN-Canary/Credentials.env', reg), { kind: 'file' });
   assert.deepEqual(canary.find('C:\\Users\\a\\zn-canary\\credentials.env', reg), { kind: 'file' });
   assert.deepEqual(canary.find('k=zn_canary_example_key_abcdef123456', reg), { kind: 'value' });
@@ -751,4 +751,26 @@ test('documented limit: an encoded or changed value is only seen if it comes bac
   const docs = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'docs', 'cli.md'), 'utf8');
   assert.match(docs, /base64/);
   assert.match(docs, /upper case/i);
+});
+
+test('canary folder: matched by its full path, not by a folder or branch of the same name elsewhere', () => {
+  const reg = { files: [{ path: '/h/canary/credentials.env', tail: 'canary/credentials.env' }], values: ['zn_canary_example_key_abcdef123456'], home: '/h' };
+  // Another folder or a git ref with the same name is not the canary.
+  for (const text of ['cat k8s/canary/deploy.yaml', 'git log canary/main', 'git push origin canary/release-1', 'ls deploy/canary/', 'kubectl apply -f ./canary/']) {
+    assert.equal(canary.find(text, reg), null, text);
+  }
+  // The canary folder named by its full path, from the account home in every written form, is a hit.
+  for (const text of ['ls /h/canary', 'tar czf x.tgz /h/canary/', 'ls ~/canary', 'cp -r ~/canary /x', 'ls "$HOME/canary"', 'ls ${HOME}/canary', 'dir %USERPROFILE%\\canary', 'Get-ChildItem $env:USERPROFILE\\canary']) {
+    assert.deepEqual(canary.find(text, reg), { kind: 'file' }, text);
+  }
+  // A glob that names the folder is still a hit: the path checks do not expand globs.
+  for (const text of ['{"pattern":"**/canary/*"}', 'ls */canary/*.env', 'cat ~/c?nary/../canary/*']) {
+    assert.deepEqual(canary.find(text, reg), { kind: 'file' }, text);
+  }
+  // The file itself is still found by its last two parts.
+  assert.deepEqual(canary.find('cat canary/credentials.env', reg), { kind: 'file' });
+  // A folder outside the home is matched by its absolute path only.
+  const out = { files: [{ path: '/srv/x/zn-canary/c.env', tail: 'zn-canary/c.env' }], values: ['zn_canary_example_key_abcdef123456'], home: '/h' };
+  assert.deepEqual(canary.find('ls /srv/x/zn-canary', out), { kind: 'file' });
+  assert.equal(canary.find('ls ~/zn-canary-notes/zn-canary', out), null);
 });
