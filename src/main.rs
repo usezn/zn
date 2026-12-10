@@ -167,7 +167,7 @@ enum Commands {
     },
     /// Initialize zn with a default configuration file (zn.json)
     Init,
-    /// Analyze text for security risks (scoring interface for red-team loop)
+    /// Check text for prompt injection and other security risks; prints a JSON verdict
     Analyze {
         /// Text to analyze (if not provided, reads from stdin)
         #[arg(default_value = "")]
