@@ -18,6 +18,10 @@ on:
     types: [ checks_requested ]
   schedule:
     - cron: "17 6 * * 1" # weekly full run
+    # Every other day only the jobs that save the Rust build caches run (build, test, clippy, fmt and MSRV), so that the
+    # caches of main are rebuilt within a day when rustc or the build environment changes: pull requests and the merge
+    # queue only restore them, and a stale one cost every Rust job a full build until the next Monday run.
+    - cron: "17 6 * * 0,2-6"
   workflow_dispatch:
 
 permissions:
@@ -115,8 +119,9 @@ jobs:
     # and in other pull requests only when they change Rust code or Cargo files, so a pull request into next that
     # changes none does not start a Windows or macOS runner. The merge queue runs only the required checks, so it
     # skips this job. Draft pull requests skip it (through scope).
+    # The daily cache-refresh schedule (every day but Monday) skips it: it saves no cache.
     needs: scope
-    if: github.event_name != 'merge_group' && (needs.scope.outputs.rust == 'true' || (github.event_name == 'pull_request' && (github.base_ref != 'next' || contains(github.event.pull_request.labels.*.name, 'full-ci'))))
+    if: github.event.schedule != '17 6 * * 0,2-6' && github.event_name != 'merge_group' && (needs.scope.outputs.rust == 'true' || (github.event_name == 'pull_request' && (github.base_ref != 'next' || contains(github.event.pull_request.labels.*.name, 'full-ci'))))
     strategy:
       fail-fast: false
       matrix:
