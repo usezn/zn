@@ -52,6 +52,21 @@ fn is_word(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
 }
 
+/// The text after `.env` is a template file name (`.env.example`, `.env.sample`, `.env.template`), which
+/// holds placeholders and is committed on purpose. Not `.env.example.local` or `.env.example.bak`.
+fn is_env_template(rest: &str) -> bool {
+    [".example", ".sample", ".template", ".dist"]
+        .iter()
+        .any(|suffix| {
+            rest.strip_prefix(suffix).is_some_and(|after| {
+                after
+                    .bytes()
+                    .next()
+                    .is_none_or(|c| !(is_word(c) || c == b'.'))
+            })
+        })
+}
+
 /// A BOUNDED pattern, or "/proc/<pid>" (a process directory), in the input.
 fn find_bounded(input: &str) -> Option<String> {
     let lower = input.to_ascii_lowercase();
@@ -62,6 +77,9 @@ fn find_bounded(input: &str) -> Option<String> {
             let prev_ok = !prev_free || idx == 0 || !is_word(b[idx - 1]);
             let next_ok = !next_free || end >= b.len() || !is_word(b[end]);
             let pub_ok = !skip_pub || !lower[end..].starts_with(".pub");
+            if needle == ".env" && is_env_template(&lower[end..]) {
+                continue;
+            }
             if prev_ok && next_ok && pub_ok {
                 return Some(needle.to_string());
             }
@@ -444,6 +462,28 @@ mod tests {
     fn standalone_parent_segments_block() {
         for p in ["..", "..;/x", "\"..\"", "..\u{0}/x", "..\r/x"] {
             assert!(contains_lfi(p), "{p:?}");
+        }
+    }
+
+    #[test]
+    fn env_template_files_are_not_credential_files() {
+        for t in [
+            "cat .env.example",
+            "src/app/.env.sample",
+            "docs/.env.template",
+            "\"path\":\".env.example\"",
+        ] {
+            assert!(!contains_lfi(t), "{t}");
+        }
+        for t in [
+            "cat .env",
+            "cat .env.local",
+            "/srv/app/.env.example.bak",
+            "cat .env.example.local",
+            ".env.examples",
+            ".env.example/../.env",
+        ] {
+            assert!(contains_lfi(t), "{t}");
         }
     }
 }

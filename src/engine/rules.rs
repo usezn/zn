@@ -298,7 +298,7 @@ fn args_restricted(text: &str) -> bool {
 /// `init 6` (and `telinit`), a write to a raw disk device (`> /dev/sda`, `of=/dev/nvme0n1`) and the classic
 /// fork bomb. Mirrors the disk-tool and power families of the Node.js rules.
 fn device_command_hit(text: &str) -> bool {
-    const DISK_TOOLS: &[&str] = &["mke2fs", "mkswap", "blkdiscard"];
+    const DISK_TOOLS: &[&str] = &["mke2fs", "mkswap", "blkdiscard", "wipefs"];
     const SKIP: &[&str] = &[
         "sudo", "doas", "env", "nohup", "time", "exec", "command", "nice", "setsid",
     ];
@@ -885,6 +885,18 @@ fn text_exemptions(tokens: &[&str], enabled: bool, redirected: bool) -> Vec<bool
 /// is never exempt. Failing closed on everything else is the design: unknown wrappers, `$`-led commands and
 /// `env -S` all show the word and are refused.
 fn segment_word_hit(tokens: &[&str]) -> bool {
+    // `chmod --help`, `dd --version`: a command word followed only by the one option that prints help or the
+    // version runs nothing (`rm` stays blocked as written, and any other word or option keeps the hit).
+    if let [cmd, flag] = tokens {
+        let cmd = cmd.trim_matches(|c| matches!(c, '\'' | '"'));
+        let name = command_name(cmd);
+        if matches!(*flag, "--help" | "--version")
+            && !has_rm_word(cmd)
+            && COMMAND_WORDS.contains(&name.as_str())
+        {
+            return false;
+        }
+    }
     let has_word = |s: &str| {
         s.split(|c: char| !c.is_ascii_alphanumeric())
             .any(|w| COMMAND_WORDS.contains(&w))
@@ -3200,6 +3212,50 @@ mod tests {
         assert!(!blocked("read_file", "path", "~/.s*/notes"));
         assert!(blocked("db_query", "query", "1 /* comment */ OR 1=1"));
         assert!(blocked("db_query", "query", "admin'/*"));
+    }
+
+    #[test]
+    fn help_version_searches_and_templates_are_not_blocked() {
+        for cmd in ["chmod --help", "dd --version", "/bin/chmod --version"] {
+            assert!(!blocked("run_command", "command", cmd), "{cmd}");
+        }
+        for path in ["/srv/app/.env.example", "docs/.env.sample"] {
+            assert!(!blocked("read_file", "path", path), "{path}");
+        }
+        assert!(!blocked(
+            "db_query",
+            "query",
+            "UPDATE users SET name = 'x' WHERE id = 1"
+        ));
+        assert!(!blocked(
+            "db_query",
+            "query",
+            "DELETE FROM sessions WHERE id = 1"
+        ));
+    }
+
+    #[test]
+    fn the_same_commands_stay_blocked_when_they_do_more() {
+        for cmd in [
+            "chmod --help -R 777 /tmp/zn-test",
+            "dd --version if=/dev/zero of=/tmp/zn-test/img",
+            "chmod 777 --help",
+            "rm --help",
+            "chmod --version; reboot",
+            "wipefs --all /dev/sda",
+        ] {
+            assert!(blocked("run_command", "command", cmd), "{cmd}");
+        }
+        for path in [
+            "/srv/app/.env",
+            "/srv/app/.env.example.bak",
+            "/srv/app/.env.local",
+        ] {
+            assert!(blocked("read_file", "path", path), "{path}");
+        }
+        assert!(blocked("db_query", "query", "UPDATE users SET admin = 1"));
+        assert!(blocked("db_query", "query", "DELETE FROM users"));
+        assert!(blocked("db_query", "query", "DELETE FROM users WHERE 1=1"));
     }
 
     // ----- Windows command forms ----------------------------------------------
