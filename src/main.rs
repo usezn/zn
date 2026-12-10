@@ -217,7 +217,7 @@ async fn main() -> Result<()> {
     // MCP stdio mode owns stdout (protocol frames only): no branding, no tracing.
     // Handled here so intro()/init_tracing() below can never touch stdout.
     if matches!(args.command, Some(Commands::Mcp)) {
-        return run_mcp().await;
+        return run_mcp(args.config.as_deref().map(std::path::Path::new)).await;
     }
 
     // 1. Branding Header
@@ -232,6 +232,11 @@ async fn main() -> Result<()> {
         Some(Commands::Start) => return start_proxy(args).await,
         Some(Commands::Shield { action }) => match action {
             ShieldAction::Scan => {
+                // The scan reads no setting, but a settings file given with --config
+                // must exist and parse, as for every other command.
+                if let Some(path) = args.config.as_deref() {
+                    ZnConfig::load_with_notices(Some(std::path::Path::new(path)))?;
+                }
                 let results = shield::McpShield::scan_local_exposure();
                 if results.is_empty() {
                     log::success("No exposed MCP services detected on 0.0.0.0. Secure!")?;
@@ -260,7 +265,11 @@ async fn main() -> Result<()> {
             return Ok(());
         }
         Some(Commands::Analyze { text }) => {
-            let code = analyze_text(text.clone()).await?;
+            let code = analyze_text(
+                text.clone(),
+                args.config.as_deref().map(std::path::Path::new),
+            )
+            .await?;
             if code != 0 {
                 // Flush tracing before leaving with the exit code.
                 drop(_tracing);
@@ -269,7 +278,9 @@ async fn main() -> Result<()> {
             return Ok(());
         }
         // Already handled above (before branding) to protect MCP stdio framing.
-        Some(Commands::Mcp) => return run_mcp().await,
+        Some(Commands::Mcp) => {
+            return run_mcp(args.config.as_deref().map(std::path::Path::new)).await
+        }
         None => {
             if args.dashboard {
                 return run_dashboard(&args).await;
@@ -1264,9 +1275,9 @@ fn load_policies_or_refuse(engine: &ZnEngine, policy_dir: &str) -> Result<Option
     }
 }
 
-async fn build_pipeline() -> Result<AnalyzerPipeline> {
-    // Load configuration (defaults + env vars)
-    let (config, config_notices) = ZnConfig::load_with_notices(None)?;
+async fn build_pipeline(config_path: Option<&std::path::Path>) -> Result<AnalyzerPipeline> {
+    // Load configuration (settings file given with --config, or the default one, plus env vars)
+    let (config, config_notices) = ZnConfig::load_with_notices(config_path)?;
     for notice in &config_notices {
         eprintln!("Warning: {notice}");
     }
@@ -1550,8 +1561,8 @@ fn oversize_outcome(len: usize) -> Option<(serde_json::Value, i32, String)> {
     ))
 }
 
-async fn analyze_text(text: String) -> Result<i32> {
-    let pipeline = build_pipeline().await?;
+async fn analyze_text(text: String, config_path: Option<&std::path::Path>) -> Result<i32> {
+    let pipeline = build_pipeline(config_path).await?;
 
     // Read from stdin when no text is given.
     let (analysis_input, input_len) = if text.trim().is_empty() {
@@ -1654,9 +1665,9 @@ impl ZnMcpServer {
 )]
 impl ServerHandler for ZnMcpServer {}
 
-async fn run_mcp() -> Result<()> {
+async fn run_mcp(config_path: Option<&std::path::Path>) -> Result<()> {
     // No branding, no stdout tracing: stdout belongs to the MCP transport.
-    let pipeline = Arc::new(build_pipeline().await?);
+    let pipeline = Arc::new(build_pipeline(config_path).await?);
     eprintln!("zn mcp: stdio server ready");
     let running = ZnMcpServer { pipeline }
         .serve(rmcp::transport::io::stdio())
