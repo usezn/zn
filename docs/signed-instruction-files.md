@@ -70,6 +70,9 @@ Each problem is one line that starts with `zn:`. The file's name is shown as `CL
 | Signature present, no key or identity for it in the settings | `is not verified: it has a signature but no public key or signer identity is set in the zn config, so it is not verified.` |
 | Signature present, file could not be read for verification (for example, a path that is not absolute) | `is not verified: it has a signature but the file could not be read for verification, so it is not verified.` |
 | No signature, and the content changed since zn last looked | `changed since zn last checked it and has no signature.` |
+| No signature, first time zn sees the file, and a public key or signer identity is set | `has no signature, and a public key or signer identity is set, so it is not verified.` |
+| No signature now, and the same file verified when zn last looked | `had a valid signature when zn last checked it and has none now.` |
+| Signature present, and on Windows the only `cosign` on `PATH` is a `.cmd` or `.bat` script | `is not verified: it has a signature but the only cosign zn found on PATH is a .cmd or .bat script, which zn does not run, so it is not verified (put cosign.exe on PATH).` |
 | The config file exists but cannot be used | `zn: the zn config file (~/.zn/config.json) exists but cannot be used (<reason>), so the signed instruction files check runs with its default settings and signatures may not be verified.` The reason is one of `it could not be read`, `it is not valid JSON`, `it is not a JSON object` or `its "hooks" setting is not an object`. |
 | File over 1 MiB | `is not verified: it is larger than 1 MiB, so zn did not check it and it is not verified.` |
 | More than 64 instruction files | `zn: zn checks at most 64 instruction files per run and there are more here, so the rest are not verified.` |
@@ -86,7 +89,7 @@ Where the messages go:
 
 ## First time and changes
 
-The first time zn sees a file, it only records the file. Nothing is reported for an unsigned file it has never seen before.
+The first time zn sees a file, it only records the file. Nothing is reported for an unsigned file it has never seen before, unless a public key or signer identity is set in the settings: then signatures are expected, and an unsigned file is reported the first time zn sees it (once; after that, only a change is reported).
 
 After that, zn records a fingerprint of the path and of the content (the first 16 hex characters of a SHA-256 hash) for every file it checks. If an unsigned file's content is different from the content last recorded for that path, zn reports the change. If the content is the same, nothing is reported.
 
@@ -94,7 +97,7 @@ The fingerprints are kept in `~/.zn/state/instruction-signatures.json` of your a
 
 Limits of this:
 
-- If you delete a signature and leave the file's content unchanged, zn does not report it. The content is the same as the recorded content, so there is no change to report.
+- If you delete the signature of a file that verified and leave its content unchanged, zn reports it once ("had a valid signature when zn last checked it and has none now"). If that file was never verified before, zn has nothing to compare with, so it does not report it.
 - A file that verifies also updates its recorded content, so the next unsigned change after a verified version is reported.
 
 ## Limits
@@ -105,6 +108,9 @@ Limits of this:
 - **Only the files listed above** are checked. Files with other names, and files in other folders, are not.
 - The check **warns only**. It does not stop an agent from reading or changing a file, and it does not undo a change.
 - zn trusts the verifier you have installed. The result is only as strong as cosign's verification and the key or identity you set.
+- **A signature covers the file's content only**, not its name or folder: cosign signs the bytes. A signed file and its signature copied to another name or another project verify there too. Sign each file with a key or identity used only for these files.
+- **No freshness check:** an older version of a file, put back together with its old signature, still verifies. To retire an old version, stop trusting the key or identity that signed it.
+- On Windows, zn runs `cosign.exe` only. A `cosign.cmd` or `cosign.bat` is not run, and a file with a signature is then reported as not verified.
 
 ## Related
 

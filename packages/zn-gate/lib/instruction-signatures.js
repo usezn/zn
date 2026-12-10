@@ -20,9 +20,14 @@
  * file that has a signature is reported as not verified, never as fine.
  *
  * The check only warns (it never blocks): a file with a signature that does not verify, a signature zn cannot verify
- * (no cosign, no key), and a file with no signature that changed since the last time zn looked at it. The first time a
- * file is seen only sets the baseline. A file over 1 MiB and files past the limit of MAX_FILES per run cannot be
- * checked and are reported, never skipped silently.
+ * (no cosign, no key), a file with no signature that changed since the last time zn looked at it, and a file that was
+ * verified last time and has no signature now. The first time a file is seen only sets the baseline, except that an
+ * unsigned file is reported on first sight when a public key or signer identity is set (signatures are expected then).
+ * A file over 1 MiB and files past the limit of MAX_FILES per run cannot be checked and are reported, never skipped
+ * silently.
+ *
+ * Known limits (cosign verify-blob signs bytes only): a signature is not bound to a file name or project, so a signed
+ * file copied to another name verifies there too, and an older signed version of a file still verifies (no freshness).
  */
 
 const fs = require('fs');
@@ -38,6 +43,8 @@ const VERIFY_TIMEOUT_MS = 5000; // one verification
 const TOTAL_BUDGET_MS = 12000; // all verifications of one run: a hook must finish well inside the agent's own limit
 const MAX_FILES = 64;
 const TOO_LARGE = Symbol('too large');
+// Added to a seen entry ("<path hash>:<content hash>") when that content verified, so a signature removed later is reported.
+const SIGNED_MARK = ':s';
 
 /**
  * { on, key, identity, issuer, offline, badConfig, configProblem } from the "hooks" object of the config file.
@@ -139,19 +146,28 @@ function candidateIsUntrusted(dir, name, roots) {
  * the folder of the checked file) is never used, whether its path as written, its PATH folder or its final target
  * (after links) is inside such a folder (a root that is the file system root, the account's home folder or a folder that holds it is ignored, and so is a root that cannot be resolved), even when its folder is on PATH as an absolute entry: the project is what is being checked, so it cannot supply the verifier.
  */
-function findCosign(pathEnv, untrustedRoots) {
+function findCosign(pathEnv, untrustedRoots, platform = process.platform) {
   const home = accountHome();
   const roots = (Array.isArray(untrustedRoots) ? untrustedRoots : []).filter((r) => typeof r === 'string' && r.length > 0 && !tooBroadRoot(r, home));
   const dirs = String(pathEnv === undefined ? process.env.PATH || '' : pathEnv).split(path.delimiter).filter(Boolean);
-  const names = process.platform === 'win32' ? ['cosign.exe', 'cosign.cmd', 'cosign.bat'] : ['cosign'];
-  for (const d of dirs) {
-    if (!path.isAbsolute(d)) continue; // a relative PATH entry is the project folder: never run a program from it
-    for (const n of names) {
-      const p = path.join(d, n);
-      if (isFile(p) && !candidateIsUntrusted(d, n, roots)) return p;
+  // On Windows a cosign.exe anywhere on PATH is preferred: a .cmd or .bat is only returned so that statusOf can say why
+  // it is not run (Node.js does not start those without a shell, and zn never starts one through a shell).
+  const passes = platform === 'win32' ? [['cosign.exe'], ['cosign.cmd', 'cosign.bat']] : [['cosign']];
+  for (const names of passes) {
+    for (const d of dirs) {
+      if (!path.isAbsolute(d)) continue; // a relative PATH entry is the project folder: never run a program from it
+      for (const n of names) {
+        const p = path.join(d, n);
+        if (isFile(p) && !candidateIsUntrusted(d, n, roots)) return p;
+      }
     }
   }
   return null;
+}
+
+/** True when `tool` is a Windows batch script (.cmd or .bat), which zn does not run. */
+function isScriptTool(tool, platform = process.platform) {
+  return platform === 'win32' && /\.(cmd|bat)$/i.test(String(tool));
 }
 
 /** The signature files next to `file`: { bundle, sig } (absolute paths or null). */
@@ -197,6 +213,7 @@ function statusOf(file, settings, deps = {}) {
   args.push('--', file);
   const tool = deps.tool !== undefined ? deps.tool : findCosign(deps.pathEnv, [deps.projectDir, process.cwd(), path.dirname(file)]);
   if (!tool) return 'no_tool';
+  if (isScriptTool(tool, deps.platform)) return 'script_tool';
   let r;
   try {
     r = spawnSync(tool, args, { timeout: timeoutFor(deps), windowsHide: true, stdio: ['ignore', 'ignore', 'ignore'], shell: false, killSignal: 'SIGKILL' });
@@ -236,6 +253,7 @@ function shownName(file) {
 const REASONS = {
   failed: 'its signature does not verify',
   no_tool: 'it has a signature but zn found no `cosign` on PATH to verify it, so it is not verified',
+  script_tool: 'it has a signature but the only `cosign` zn found on PATH is a .cmd or .bat script, which zn does not run, so it is not verified (put cosign.exe on PATH)',
   no_key: 'it has a signature but no public key or signer identity is set in the zn config, so it is not verified',
   local_only: 'it has a signature, and checking it needs the public signature log on the network, which ZN_LOCAL_ONLY does not allow, so it is not verified (set instructionSignatureOffline to true to verify without the log)',
   unreadable: 'it has a signature but the file could not be read for verification, so it is not verified',
@@ -251,6 +269,8 @@ function check(files, settings, seen, deps = {}) {
   if (!settings || !settings.on) return { warnings: [], seen: prev };
   const warnings = [];
   let next = prev.slice();
+  // A key or signer identity is set: signatures are expected, so an unsigned file is reported the first time it is seen.
+  const keySet = Boolean(settings.key || (settings.identity && settings.issuer));
   if (settings.badConfig) {
     warnings.push('zn: the signed instruction files setting in ~/.zn/config.json is not valid (an unknown value, or a key, identity or issuer that is not text), so signatures may not be verified.');
   }
@@ -278,14 +298,18 @@ function check(files, settings, seen, deps = {}) {
       // fine
     } else if (status === 'unsigned') {
       const known = next.filter((e) => e.startsWith(pk + ':'));
-      if (known.length && !known.includes(pk + ':' + content)) {
+      if (!known.length) {
+        if (keySet) warnings.push('zn: ' + name + ' has no signature, and a public key or signer identity is set, so it is not verified.');
+      } else if (known.includes(pk + ':' + content + SIGNED_MARK)) {
+        warnings.push('zn: ' + name + ' had a valid signature when zn last checked it and has none now.');
+      } else if (!known.includes(pk + ':' + content)) {
         warnings.push('zn: ' + name + ' changed since zn last checked it and has no signature.');
       }
     } else {
       warnings.push('zn: ' + name + ' is not verified: ' + REASONS[status] + '.');
     }
     next = next.filter((e) => !e.startsWith(pk + ':'));
-    next.push(pk + ':' + content);
+    next.push(pk + ':' + content + (status === 'verified' ? SIGNED_MARK : ''));
   }
   if (skipped) {
     warnings.push('zn: ' + skipped + (skipped === 1 ? ' instruction file was' : ' instruction files were') + ' not verified: the check ran out of time.');
