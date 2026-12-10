@@ -219,7 +219,9 @@ From the first release after 1.12.0, each release has a
 [CycloneDX](https://cyclonedx.org/) 1.6 SBOM for the npm package
 (`zn-gate-<version>.cdx.json`) and one for the Python package
 (`zn_gate-<pyversion>.cdx.json`; zn-gate has no Python dependencies, so it lists
-only the package itself). Both are attached to the GitHub Release. The release
+only the package itself). The npm SBOM also lists the two prebuilt static launcher
+binaries for Linux (with their SHA-256) and the Rust standard library and musl they
+are linked with. Both are attached to the GitHub Release. The release
 workflow attests each SBOM against the package it describes, so you can check
 that the list was produced by the release build and belongs to the file you
 downloaded.
