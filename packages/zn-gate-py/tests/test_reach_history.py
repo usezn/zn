@@ -332,6 +332,42 @@ def test_json_equals_the_npm_package(machine):
     assert pt == nt
 
 
+def _jumping_wall_clock(monkeypatch, step):
+    """time.time() that moves by `step` seconds on every call (a clock that is set forward or back), while
+    time.monotonic() keeps its real behaviour."""
+    state = {"t": 1_800_000_000.0}
+
+    def fake():
+        state["t"] += step
+        return state["t"]
+    monkeypatch.setattr(reach_history.time, "time", fake)
+
+
+def test_a_wall_clock_set_forward_does_not_end_the_time_budget(machine, monkeypatch):
+    home, env = machine
+    claude_fixture(home)
+    _jumping_wall_clock(monkeypatch, 10 ** 7)
+    r = history(home=home, env=env)
+    assert r["time_limit_hit"] is False
+    assert r["totals"]["files_not_reached"] == 0 and r["incomplete"] == []
+
+
+def test_a_wall_clock_set_back_does_not_make_elapsed_time_negative(machine, monkeypatch):
+    home, env = machine
+    claude_fixture(home)
+    _jumping_wall_clock(monkeypatch, -10 ** 7)
+    r = history(home=home, env=env)
+    assert 0 <= r["elapsed_ms"] < 60_000
+
+
+def test_a_wall_clock_set_back_does_not_stop_the_time_limit_from_firing(machine, monkeypatch):
+    home, env = machine
+    claude_fixture(home)
+    _jumping_wall_clock(monkeypatch, -10 ** 7)
+    r = history(home=home, env=env, _max_ms=-1)
+    assert r["time_limit_hit"] is True and r["totals"]["files_scanned"] == 0
+
+
 def _clock(ok_calls):
     """A fake clock: the first ok_calls reads say 'before the deadline', every later one 'long past it'."""
     state = {"n": 0}

@@ -20,6 +20,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { outsideRel } = require('../path-outside');
+const { monotonicNow } = require('../monotonic');
 
 const VERSION = 1;
 const DEFAULT_MAX_SECONDS = 120;
@@ -319,7 +320,7 @@ function scanLine(engine, line, counts, expired) {
  * chunk that was read (never on the final empty read, so a file read to the end is complete) and between slices
  * of a very long line. `now` is the clock (tests only).
  */
-function scanFile(engine, abs, deadline, now = Date.now) {
+function scanFile(engine, abs, deadline, now = monotonicNow) {
   const counts = {};
   let fd;
   try {
@@ -383,7 +384,7 @@ function history(opts = {}) {
   const home = path.resolve(opts.home || os.homedir());
   const env = opts.env || process.env;
   const maxSeconds = Math.min(MAX_SECONDS_LIMIT, Math.max(1, Number(opts.maxSeconds) || DEFAULT_MAX_SECONDS));
-  const started = Date.now();
+  const started = monotonicNow();
   const deadline = started + (Number.isFinite(opts._maxMs) ? opts._maxMs : maxSeconds * 1000); // _maxMs: tests only
   const limit = Number.isInteger(opts._maxFiles) ? opts._maxFiles : MAX_FILES; // _maxFiles: tests only
   const engine = require('../scrub/engine');
@@ -407,7 +408,7 @@ function history(opts = {}) {
   const byAgent = new Map(agents.map((a) => [a.id, a]));
   for (const f of plan) {
     const shown = display(home, f.abs);
-    if (timeLimitHit || Date.now() > deadline) {
+    if (timeLimitHit || monotonicNow() > deadline) {
       timeLimitHit = true;
       notReached++;
       if (incomplete.length < MAX_LISTED) incomplete.push({ agent: f.agent, file: shown, reason: 'time-limit' });
@@ -445,7 +446,7 @@ function history(opts = {}) {
     },
     time_limit_hit: timeLimitHit,
     max_seconds: maxSeconds,
-    elapsed_ms: Date.now() - started,
+    elapsed_ms: Math.round(monotonicNow() - started),
     notes: [
       'A key listed here may already be rotated. Check before you rotate.',
       'zn-gate cannot see what was already sent to your model provider.',

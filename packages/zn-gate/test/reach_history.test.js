@@ -11,6 +11,7 @@ const fs = require('fs');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const { history, report } = require('../lib/reach/history');
+const { monotonicNow } = require('../lib/monotonic');
 const { tempDir } = require('./helpers/tmp');
 
 const CLI = path.join(__dirname, '..', 'bin', 'cli.js');
@@ -225,6 +226,30 @@ test('the supported agents whose history is not read are listed as not scanned y
   for (const n of ['Gemini CLI', 'Copilot', 'Antigravity', 'ZCode']) assert.match(text, new RegExp(n + ' +not scanned yet'));
 });
 
+// The time budget and elapsed_ms use a clock that only moves forward, so a wall clock that is set forward or back
+// during the run changes neither.
+test('a wall clock set forward does not end the time budget', (t) => {
+  const { home, env } = machine(t);
+  claudeFixture(home);
+  let wall = 1800000000000;
+  t.mock.method(Date, 'now', () => (wall += 1e10));
+  const r = history({ home, env });
+  assert.equal(r.time_limit_hit, false);
+  assert.equal(r.totals.files_not_reached, 0);
+});
+
+test('a wall clock set back neither makes elapsed_ms negative nor stops the time limit', (t) => {
+  const { home, env } = machine(t);
+  claudeFixture(home);
+  let wall = 1800000000000;
+  t.mock.method(Date, 'now', () => (wall -= 1e10));
+  const ok = history({ home, env });
+  assert.ok(ok.elapsed_ms >= 0 && ok.elapsed_ms < 60000);
+  const cut = history({ home, env, _maxMs: -1 });
+  assert.equal(cut.time_limit_hit, true);
+  assert.equal(cut.totals.files_scanned, 0);
+});
+
 test('when the time limit is reached the files not fully scanned are listed', (t) => {
   const { home, env } = machine(t);
   claudeFixture(home);
@@ -343,7 +368,7 @@ function longLineCase(t, pieces) {
   const engine = require('../lib/scrub/engine');
   const { home } = machine(t);
   const abs = put(home, 'long.jsonl', pieces.join('') + '\n');
-  return { r: _internal.scanFile(engine, abs, Date.now() + 600000) };
+  return { r: _internal.scanFile(engine, abs, monotonicNow() + 600000) };
 }
 
 test('a secret across a slice cut of a long line is found exactly once', (t) => {
