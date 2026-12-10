@@ -37,15 +37,24 @@ function asWindows(fn) {
   try { return fn(); } finally { Object.defineProperty(process, 'platform', real); }
 }
 
-// Synthetic C:\ fixture paths map to root/C/... on this host; real host paths (such as Node modules on D:\...) are left alone.
-const FIXTURE_DRIVE_RE = /^[Cc]:[\\/](?:(?:x|clean|lit|c|proj|keys|nowhere|Users[\\/]x)(?:[\\/]|$)|$)/i;
+// Every drive-letter path is mapped to root/<drive>/... on this host, so no test touches the real filesystem. The only paths left
+// alone are the ones the host itself needs to run (the repository, the temp folder and the Node folder, which differ from the
+// synthetic fixtures), and only when the host really is Windows: there a fixture on the same drive must not be confused with them.
+const DRIVE_RE = /^[A-Za-z]:[\\/]/;
+const REAL_WINDOWS_HOST = process.platform === 'win32';
+const HOST_PREFIXES = [path.join(__dirname, '..'), os.tmpdir(), path.dirname(process.execPath)].map((d) => path.resolve(d).toLowerCase());
 let root = null;
 const originals = {};
+function isHostPath(p) {
+  if (!REAL_WINDOWS_HOST) return false;
+  const low = path.resolve(p).toLowerCase();
+  return HOST_PREFIXES.some((d) => low === d || low.startsWith(d + path.sep));
+}
 function mapPath(p) {
-  if (typeof p === 'string' && FIXTURE_DRIVE_RE.test(p) && (!root || !p.startsWith(root))) {
-    return path.join(root, 'C', p.slice(3).replace(/\\/g, '/'));
-  }
-  return p;
+  if (typeof p !== 'string' || !DRIVE_RE.test(p)) return p;
+  if (root && p.startsWith(root)) return p;
+  if (isHostPath(p)) return p;
+  return path.join(root, p[0].toUpperCase(), p.slice(3).replace(/\\/g, '/'));
 }
 function shim(name) {
   originals[name] = fs[name];

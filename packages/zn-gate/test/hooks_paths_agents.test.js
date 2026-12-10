@@ -113,6 +113,10 @@ test('a cd that returns to an earlier folder (cd -, popd) or cannot be followed 
     assert.ok(policy.bashDenial('cd "$X" && cat config.json', dirEnvOpts));
     assert.ok(policy.bashDenial('cd "$X" && cat anything.txt', dirEnvOpts));
     assert.ok(policy.bashDenial('cd "$X" && grep -r AWS .', dirEnvOpts));
+    // Other files under a custom credential folder stay refused after a cd zn cannot follow, whatever their name.
+    for (const f of ['msal_token_cache.json', 'azureProfile.json', 'docker-credential-helper.json', 'plugins/helper.json']) {
+      assert.ok(policy.bashDenial('cd "$X" && cat ' + f, dirEnvOpts), f);
+    }
   }
 });
 
