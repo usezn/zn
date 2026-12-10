@@ -172,6 +172,8 @@ sqlite3 zn.db "UPDATE tenants SET api_key_hash = '$HASH' WHERE id = '<tenant id 
 
 Uploads are written to a temporary file and renamed into place, so the watcher never loads a half-written policy, and a symlink at the target name is refused.
 
+The policy watcher counts the errors the operating system reports about the policy folder and the times it armed the watch again after the folder was replaced. Both are on `/metrics` as `zn_policy_watcher_errors_total` and `zn_policy_watcher_rearms_total`.
+
 **Upgrading:** policies uploaded with an earlier version are in `./policies` and are no longer loaded. Move the `.wasm` files, with their `.wasm.sig` / `.wasm.pqs` signatures if you use them, to `engine.policy_dir` before you start the new version, for example `mv policies/*.wasm* policies_bin/`.
 
 ## Vector memory limits

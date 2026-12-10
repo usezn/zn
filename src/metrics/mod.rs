@@ -113,6 +113,18 @@ lazy_static! {
         "Total number of audit records that could not be written"
     ).expect("Failed to create audit_write_failures metric");
 
+    /// Errors reported by the OS file watcher on the policy folder
+    pub static ref POLICY_WATCHER_ERRORS: IntCounter = IntCounter::new(
+        "zn_policy_watcher_errors_total",
+        "Total number of errors reported by the policy folder watcher"
+    ).expect("Failed to create policy_watcher_errors metric");
+
+    /// Times the watch was armed again after the policy folder was replaced or the watcher failed
+    pub static ref POLICY_WATCHER_REARMS: IntCounter = IntCounter::new(
+        "zn_policy_watcher_rearms_total",
+        "Total number of times the policy folder watch was armed again"
+    ).expect("Failed to create policy_watcher_rearms metric");
+
     /// Neural embedding latency histogram (in seconds)
     pub static ref NEURAL_LATENCY: Histogram = Histogram::with_opts(
         HistogramOpts::new(
@@ -226,6 +238,8 @@ pub fn init() -> Result<(), prometheus::Error> {
     REGISTRY.register(Box::new(PII_DETECTED.clone()))?;
     REGISTRY.register(Box::new(AUDIT_ENTRIES.clone()))?;
     REGISTRY.register(Box::new(AUDIT_WRITE_FAILURES.clone()))?;
+    REGISTRY.register(Box::new(POLICY_WATCHER_ERRORS.clone()))?;
+    REGISTRY.register(Box::new(POLICY_WATCHER_REARMS.clone()))?;
     REGISTRY.register(Box::new(NEURAL_LATENCY.clone()))?;
     REGISTRY.register(Box::new(NEURAL_LATENCY_P95.clone()))?;
     REGISTRY.register(Box::new(NEURAL_LATENCY_P99.clone()))?;

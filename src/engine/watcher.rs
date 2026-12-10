@@ -6,7 +6,6 @@
 use crate::engine::ZnEngine;
 use notify::{Config, Event, RecursiveMode, Watcher};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
 use tracing::{error, info, warn};
@@ -22,8 +21,6 @@ pub struct PolicyWatcher {
     watcher: Arc<Mutex<notify::RecommendedWatcher>>,
     engine: Arc<ZnEngine>,
     policy_dir: PathBuf,
-    errors: Arc<AtomicU64>,
-    rearms: Arc<AtomicU64>,
 }
 
 impl PolicyWatcher {
@@ -61,8 +58,6 @@ impl PolicyWatcher {
             watcher: Arc::new(Mutex::new(watcher)),
             engine,
             policy_dir,
-            errors: Arc::new(AtomicU64::new(0)),
-            rearms: Arc::new(AtomicU64::new(0)),
         };
 
         // Spawn the event handler loop
@@ -71,24 +66,10 @@ impl PolicyWatcher {
         Ok(watcher_instance)
     }
 
-    /// How many errors the OS watcher reported.
-    #[allow(dead_code)]
-    pub fn error_count(&self) -> u64 {
-        self.errors.load(Ordering::SeqCst)
-    }
-
-    /// How many times the watch was armed again on the policy folder.
-    #[allow(dead_code)]
-    pub fn rearm_count(&self) -> u64 {
-        self.rearms.load(Ordering::SeqCst)
-    }
-
     fn spawn_handler(&self, rx: UnboundedReceiver<WatchMsg>) {
         let engine = Arc::clone(&self.engine);
         let watcher = Arc::clone(&self.watcher);
         let policy_dir = self.policy_dir.clone();
-        let errors = Arc::clone(&self.errors);
-        let rearms = Arc::clone(&self.rearms);
 
         tokio::spawn(async move {
             // The channel is async: a blocking `recv()` here would hold a runtime worker for the life
@@ -100,9 +81,9 @@ impl PolicyWatcher {
                 let event = match msg {
                     WatchMsg::Event(event) => event,
                     WatchMsg::Error(e) => {
-                        errors.fetch_add(1, Ordering::SeqCst);
+                        crate::metrics::POLICY_WATCHER_ERRORS.inc();
                         error!("Policy watcher error: {}", e);
-                        rearm(&watcher, &engine, &policy_dir, &rearms);
+                        rearm(&watcher, &engine, &policy_dir);
                         continue;
                     }
                 };
@@ -112,7 +93,7 @@ impl PolicyWatcher {
                 // The folder itself was removed, created or renamed (seen on the folder watch or on
                 // the parent watch): the old watch is stale, arm it again.
                 if event.paths.iter().any(|p| p == &policy_dir) {
-                    rearm(&watcher, &engine, &policy_dir, &rearms);
+                    rearm(&watcher, &engine, &policy_dir);
                     continue;
                 }
                 for path in event.paths {
@@ -165,12 +146,7 @@ fn parent_of(path: &Path) -> Option<PathBuf> {
 /// Watch the policy folder again (it may be a new folder or a new target of a symlink) and load
 /// every policy in it; policies that are no longer there are unloaded (unless it is the last one and
 /// enforcement is configured). If the folder does not exist yet, the parent watch reports its creation.
-fn rearm(
-    watcher: &Mutex<notify::RecommendedWatcher>,
-    engine: &ZnEngine,
-    policy_dir: &Path,
-    rearms: &AtomicU64,
-) {
+fn rearm(watcher: &Mutex<notify::RecommendedWatcher>, engine: &ZnEngine, policy_dir: &Path) {
     {
         let mut w = watcher.lock().unwrap_or_else(|p| p.into_inner());
         let _ = w.unwatch(policy_dir);
@@ -189,7 +165,7 @@ fn rearm(
             return;
         }
     }
-    rearms.fetch_add(1, Ordering::SeqCst);
+    crate::metrics::POLICY_WATCHER_REARMS.inc();
     warn!(
         "Policy folder {:?} was replaced: watching it again and reloading its policies",
         policy_dir
@@ -942,7 +918,8 @@ mod tests {
         std::fs::write(dir.join("b.wasm"), EMPTY_WASM).unwrap();
         let engine = test_engine();
         engine.load_all_policies(&dir).expect("load");
-        let watcher = PolicyWatcher::new(Arc::clone(&engine), &dir).expect("watcher");
+        let rearms_before = crate::metrics::POLICY_WATCHER_REARMS.get();
+        let _watcher = PolicyWatcher::new(Arc::clone(&engine), &dir).expect("watcher");
 
         // Swap the folder by rename: the new one has b and c, not a.
         let fresh = parent.path().join("fresh");
@@ -953,7 +930,8 @@ mod tests {
         std::fs::rename(&fresh, &dir).unwrap();
         wait_until("c loaded from the new folder", || engine._has_policy("c"));
         wait_until("a revoked by the new folder", || !engine._has_policy("a"));
-        assert!(watcher.rearm_count() >= 1);
+        // The counter is process-wide, so only its growth is checked.
+        assert!(crate::metrics::POLICY_WATCHER_REARMS.get() > rearms_before);
 
         // A policy added to the new folder is picked up and one removed is revoked.
         std::fs::write(dir.join("d.wasm"), EMPTY_WASM).unwrap();
