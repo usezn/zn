@@ -149,6 +149,7 @@ The code examples that run with zn-gate, with the command to run each one, are i
 
 ## Scripts, CI and APIs
 
+- [ci-other-systems.md](ci-other-systems.md): scan for secrets in GitLab CI, Jenkins, CircleCI and Bitbucket Pipelines, with one tested recipe each, how the build fails and how to read the report.
 - [ci-secret-scan-gate.md](ci-secret-scan-gate.md): a GitHub Actions job that fails when `zn-gate scan` finds a secret, with the Action and with `npx`.
 - [ci-step-example.md](ci-step-example.md): a fake CI job that runs the audit and reads its exit code.
 - [exit-codes-in-scripts.md](exit-codes-in-scripts.md): one short shell example for each exit code of `check`, `status`, `test` and `evidence --verify`.

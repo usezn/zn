@@ -260,5 +260,6 @@ npx -y zn-gate audit .
 ## Related
 
 - [`zn audit`](audit.md): what it checks and every rule.
+- [GitLab CI, Jenkins, CircleCI and Bitbucket Pipelines](examples/ci-other-systems.md): the secret scan on CI systems other than GitHub.
 - [CI step example](examples/ci-step-example.md): one job that runs the audit and reads its exit code.
 - [Action inputs in the README](../README.md#github-action).

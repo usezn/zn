@@ -129,6 +129,7 @@ Its output `sarif-file` is the path to pass to `github/codeql-action/upload-sari
 ## Related
 
 - [GitHub Action](github-action.md): inputs, outputs, SARIF and code scanning.
+- [GitLab CI, Jenkins, CircleCI and Bitbucket Pipelines](examples/ci-other-systems.md): the secret scan on CI systems other than GitHub.
 - [`zn audit`](audit.md): every rule and how to fix it.
 - [Keep secrets out of your agent](secrets.md): the vault, markers and `zn run`.
 - [Threat model](threat-model.md): what zn-gate protects against and what it does not.
