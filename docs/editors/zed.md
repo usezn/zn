@@ -33,7 +33,7 @@ Set up zn-gate in Zed in two minutes: add it as an MCP server, and what zn-gate 
    npx -y zn-gate check
    ```
 
-   `status` shows the version and whether the optional cloud check is on. `check` prints one line for each supported agent (eight in all), then a closing sentence. An agent that is not installed on your machine is marked **not found on this machine**. The result looks like this for a machine with Claude Code set up and Codex CLI not yet set up (your lines will differ):
+   `status` shows the version and whether the optional cloud check is on. `check` prints one line for each of eight agents (six supported and two experimental), then a closing sentence. An agent that is not installed on your machine is marked **not found on this machine**. The result looks like this for a machine with Claude Code set up and Codex CLI not yet set up (your lines will differ):
 
    ```text
    zn-gate check: does zn stop your coding agent from reading a secret?
@@ -49,7 +49,7 @@ Set up zn-gate in Zed in two minutes: add it as an MCP server, and what zn-gate 
 
    **OK** means zn protects that agent; **-** means zn is not set up for it or it is not on this machine (the line says which); a line that says **NOT protected** needs the fix it names (see [Check that it works](../check.md)). Zed is not listed, because zn-gate does not install hooks for Zed yet: `check` does not test this setup. To confirm the server itself, see [Verify](#verify).
 
-Status: these steps follow Zed's documentation; not yet verified by us in Zed.
+Status: checked on 2026-12-10 against the Zed documentation at zed.dev/docs/ai/mcp: the `context_servers` section with `command`, `args` and `env`, the **zed: open settings file** action and **Settings → AI → MCP Servers → Add Server → Add Local Server** match. The server itself was run with `npx -y zn-gate mcp` and a scripted stdio client: it answered `initialize` and `tools/list` and listed its four tools. Not checked: the server inside Zed, which we have not run.
 
 ## What zn-gate protects in Zed, and what it does not
 
@@ -127,7 +127,7 @@ If Zed lists `zn-gate` as an MCP server but it never starts, or the zn-gate tool
    - **Check:** run `npx -y zn-gate --version`. It must print a line that starts with `zn-gate` and a version number.
    - **Fix:** if it prints an npm error instead, check your connection, VPN or proxy and run it again. Once it prints the version, restart Zed. To stop downloading at each start, run `npm install -g zn-gate`, then use `"command": "zn-gate"` and `"args": ["mcp"]` in the entry. See [Init cannot install zn-gate: no internet connection](../troubleshooting.md#12-init-cannot-install-zn-gate-no-internet-connection).
 
-After the fix, follow [Verify](#verify) to check that the server runs. These checks follow Zed's documentation and were not yet run by us in Zed.
+After the fix, follow [Verify](#verify) to check that the server runs. These checks follow Zed's documentation; we have not run them inside Zed.
 
 All messages: [Troubleshooting](../troubleshooting.md).
 
