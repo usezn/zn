@@ -74,24 +74,6 @@ lazy_static! {
         &["endpoint", "method"]
     ).expect("Failed to create api_latency metric");
 
-    /// API request latency p95 histogram (in seconds)
-    pub static ref API_LATENCY_P95: Histogram = Histogram::with_opts(
-        HistogramOpts::new(
-            "zn_api_request_duration_p95_seconds",
-            "95th percentile API request latency in seconds"
-        )
-        .buckets(vec![0.0001, 0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0])
-    ).expect("Failed to create api_latency_p95 metric");
-
-    /// API request latency p99 histogram (in seconds)
-    pub static ref API_LATENCY_P99: Histogram = Histogram::with_opts(
-        HistogramOpts::new(
-            "zn_api_request_duration_p99_seconds",
-            "99th percentile API request latency in seconds"
-        )
-        .buckets(vec![0.0001, 0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0])
-    ).expect("Failed to create api_latency_p99 metric");
-
     /// PII patterns detected
     pub static ref PII_DETECTED: IntCounterVec = IntCounterVec::new(
         Opts::new("zn_pii_detected_total", "PII patterns detected and scrubbed"),
@@ -118,24 +100,6 @@ lazy_static! {
         )
         .buckets(vec![0.0001, 0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0])
     ).expect("Failed to create neural_latency metric");
-
-    /// Neural embedding latency p95 histogram (in seconds)
-    pub static ref NEURAL_LATENCY_P95: Histogram = Histogram::with_opts(
-        HistogramOpts::new(
-            "zn_neural_latency_p95_seconds",
-            "95th percentile neural embedding latency in seconds"
-        )
-        .buckets(vec![0.0001, 0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0])
-    ).expect("Failed to create neural_latency_p95 metric");
-
-    /// Neural embedding latency p99 histogram (in seconds)
-    pub static ref NEURAL_LATENCY_P99: Histogram = Histogram::with_opts(
-        HistogramOpts::new(
-            "zn_neural_latency_p99_seconds",
-            "99th percentile neural embedding latency in seconds"
-        )
-        .buckets(vec![0.0001, 0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0])
-    ).expect("Failed to create neural_latency_p99 metric");
 
     /// Tool calls blocked by the neural layer (active blocking mode)
     pub static ref NEURAL_BLOCKS: IntCounter = IntCounter::new(
@@ -179,12 +143,6 @@ lazy_static! {
         "Current cache hit rate (hits / (hits + misses))"
     ).expect("Failed to create cache_hit_rate metric");
 
-    /// Throughput: requests per second
-    pub static ref THROUGHPUT_RPS: Gauge = Gauge::new(
-        "zn_throughput_rps",
-        "Current throughput in requests per second"
-    ).expect("Failed to create throughput_rps metric");
-
     /// Batch processing queue size
     pub static ref BATCH_QUEUE_SIZE: IntGauge = IntGauge::new(
         "zn_batch_queue_size",
@@ -218,14 +176,10 @@ pub fn init() -> Result<(), prometheus::Error> {
     REGISTRY.register(Box::new(JSONRPC_REQUESTS.clone()))?;
     REGISTRY.register(Box::new(SSE_CONNECTIONS.clone()))?;
     REGISTRY.register(Box::new(API_LATENCY.clone()))?;
-    REGISTRY.register(Box::new(API_LATENCY_P95.clone()))?;
-    REGISTRY.register(Box::new(API_LATENCY_P99.clone()))?;
     REGISTRY.register(Box::new(PII_DETECTED.clone()))?;
     REGISTRY.register(Box::new(AUDIT_ENTRIES.clone()))?;
     REGISTRY.register(Box::new(AUDIT_WRITE_FAILURES.clone()))?;
     REGISTRY.register(Box::new(NEURAL_LATENCY.clone()))?;
-    REGISTRY.register(Box::new(NEURAL_LATENCY_P95.clone()))?;
-    REGISTRY.register(Box::new(NEURAL_LATENCY_P99.clone()))?;
     REGISTRY.register(Box::new(NEURAL_BLOCKS.clone()))?;
     REGISTRY.register(Box::new(NEURAL_FPR.clone()))?;
     REGISTRY.register(Box::new(CACHE_HITS_TOTAL.clone()))?;
@@ -233,7 +187,6 @@ pub fn init() -> Result<(), prometheus::Error> {
     REGISTRY.register(Box::new(CACHE_EVICTIONS_TOTAL.clone()))?;
     REGISTRY.register(Box::new(CACHE_SIZE.clone()))?;
     REGISTRY.register(Box::new(CACHE_HIT_RATE.clone()))?;
-    REGISTRY.register(Box::new(THROUGHPUT_RPS.clone()))?;
     REGISTRY.register(Box::new(BATCH_QUEUE_SIZE.clone()))?;
     REGISTRY.register(Box::new(BATCH_PROCESSED_TOTAL.clone()))?;
     REGISTRY.register(Box::new(BATCH_DURATION.clone()))?;
@@ -385,16 +338,6 @@ pub fn record_neural_embed(duration_secs: f64) {
     NEURAL_LATENCY.observe(duration_secs);
 }
 
-/// Record neural-layer latency p95
-pub fn record_neural_embed_p95(duration_secs: f64) {
-    NEURAL_LATENCY_P95.observe(duration_secs);
-}
-
-/// Record neural-layer latency p99
-pub fn record_neural_embed_p99(duration_secs: f64) {
-    NEURAL_LATENCY_P99.observe(duration_secs);
-}
-
 /// Record a tool call blocked by the neural layer
 pub fn record_neural_block() {
     NEURAL_BLOCKS.inc();
@@ -408,11 +351,13 @@ pub fn set_neural_fpr(fpr: f64) {
 /// Record a cache hit
 pub fn record_cache_hit() {
     CACHE_HITS_TOTAL.inc();
+    update_cache_hit_rate(CACHE_HITS_TOTAL.get(), CACHE_MISSES_TOTAL.get());
 }
 
 /// Record a cache miss
 pub fn record_cache_miss() {
     CACHE_MISSES_TOTAL.inc();
+    update_cache_hit_rate(CACHE_HITS_TOTAL.get(), CACHE_MISSES_TOTAL.get());
 }
 
 /// Record a cache eviction
@@ -434,11 +379,6 @@ pub fn update_cache_hit_rate(hits: u64, misses: u64) {
     }
 }
 
-/// Record a throughput measurement (requests per second)
-pub fn record_throughput_rps(rps: f64) {
-    THROUGHPUT_RPS.set(rps);
-}
-
 /// Set batch queue size
 pub fn set_batch_queue_size(size: usize) {
     BATCH_QUEUE_SIZE.set(size as i64);
@@ -452,6 +392,48 @@ pub fn record_batch_processed() {
 /// Record batch processing duration
 pub fn record_batch_duration(duration_secs: f64) {
     BATCH_DURATION.observe(duration_secs);
+}
+
+/// HTTP methods kept as the `method` label of the API latency histogram; any other
+/// method is counted as [`OTHER_TOOL_LABEL`].
+pub const KNOWN_HTTP_METHODS: &[&str] =
+    &["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
+
+/// Middleware for the Management API: times each request into `zn_api_request_duration_seconds`.
+/// Add it with `route_layer`, so the `endpoint` label is the route pattern (a fixed set) and a
+/// request for an unknown path is neither timed nor able to add a series.
+pub async fn record_api_latency(
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    let endpoint = request
+        .extensions()
+        .get::<axum::extract::MatchedPath>()
+        .map(|p| p.as_str().to_string())
+        .unwrap_or_else(|| OTHER_TOOL_LABEL.to_string());
+    let method = bounded_label(request.method().as_str(), KNOWN_HTTP_METHODS);
+    let started = std::time::Instant::now();
+    let response = next.run(request).await;
+    API_LATENCY
+        .with_label_values(&[endpoint.as_str(), method])
+        .observe(started.elapsed().as_secs_f64());
+    response
+}
+
+/// Counts an open event stream in `zn_sse_connections_active` until it is dropped.
+pub struct SseGuard(());
+
+impl SseGuard {
+    pub fn open() -> Self {
+        SSE_CONNECTIONS.inc();
+        SseGuard(())
+    }
+}
+
+impl Drop for SseGuard {
+    fn drop(&mut self) {
+        SSE_CONNECTIONS.dec();
+    }
 }
 
 #[cfg(test)]
@@ -484,8 +466,6 @@ mod tests {
     fn test_neural_metrics_registered_and_recorded() {
         ensure_init();
         record_neural_embed(0.004);
-        record_neural_embed_p95(0.005);
-        record_neural_embed_p99(0.006);
         record_neural_block();
         set_neural_fpr(0.014);
         record_cache_hit();
@@ -493,7 +473,6 @@ mod tests {
         record_cache_eviction();
         set_cache_size(100);
         update_cache_hit_rate(100, 20);
-        record_throughput_rps(150.5);
         set_batch_queue_size(10);
         record_batch_processed();
         record_batch_duration(0.05);
@@ -501,14 +480,6 @@ mod tests {
         assert!(
             out.contains("zn_neural_latency_seconds"),
             "latency histogram missing"
-        );
-        assert!(
-            out.contains("zn_neural_latency_p95_seconds"),
-            "p95 latency histogram missing"
-        );
-        assert!(
-            out.contains("zn_neural_latency_p99_seconds"),
-            "p99 latency histogram missing"
         );
         assert!(
             out.contains("zn_neural_blocks_total"),
@@ -527,7 +498,6 @@ mod tests {
         );
         assert!(out.contains("zn_cache_size"), "cache size missing");
         assert!(out.contains("zn_cache_hit_rate"), "cache hit rate missing");
-        assert!(out.contains("zn_throughput_rps"), "throughput missing");
         assert!(
             out.contains("zn_batch_queue_size"),
             "batch queue size missing"

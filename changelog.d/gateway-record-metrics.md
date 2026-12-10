@@ -1,0 +1,2 @@
+### Changed
+- The Rust gateway (experimental and not distributed, you only run it if you build `src/` yourself) now records more of its `/metrics` series while it runs: JSON-RPC requests, policy evaluation time, PII detections, API request latency, open event streams and, when `caching.enabled` is on, cache hits, misses, evictions, size and hit rate. The p95 and p99 histograms and `zn_throughput_rps` were never filled in and are removed; compute those from the histograms and counters in Prometheus.

@@ -56,7 +56,7 @@ Check by hand first with `curl -fsS -H "X-API-Key: $ZN_API_KEY" http://127.0.0.1
 
 The names below are exactly what `/metrics` serves. Every name starts with `zn_`. Before this was fixed, eleven of them were served with the prefix twice, as `zn_zn_...`; if you have queries or alerts on those, rename them.
 
-The last column says whether the gateway records the metric when you run `zn start`. A metric marked "No" is defined and served, but nothing in `src/` outside the metrics module updates it, so it stays at 0 (or empty). Do not alert on it.
+The last column says whether the gateway records the metric when you run `zn start`. A metric marked "No" is defined and served, but nothing that `zn start` runs updates it, so it stays at 0 (or empty). Do not alert on it.
 
 | Metric | Type | Labels | Meaning | Recorded by `zn start` |
 |---|---|---|---|---|
@@ -70,24 +70,19 @@ The last column says whether the gateway records the metric when you run `zn sta
 | `zn_neural_latency_seconds` | histogram | - | Time in the neural layer (embed and classify) per tool call. | Yes |
 | `zn_neural_blocks_total` | counter | - | Tool calls blocked by the neural layer. | Yes |
 | `zn_neural_fpr` | gauge | - | False-positive rate of the serving neural model, from 0 to 1. | Yes |
-| `zn_neural_latency_p95_seconds` | histogram | - | Meant for the 95th percentile of the neural latency. | No |
-| `zn_neural_latency_p99_seconds` | histogram | - | Meant for the 99th percentile of the neural latency. | No |
-| `zn_policy_eval_duration_seconds` | histogram | - | Time spent evaluating WASM policies. | No |
-| `zn_jsonrpc_requests_total` | counter | `method`, `result` | JSON-RPC requests, with both labels limited to a fixed list and `other` for anything else. | No |
-| `zn_sse_connections_active` | gauge | - | Active SSE connections. | No |
-| `zn_api_request_duration_seconds` | histogram | `endpoint`, `method` | Management API request latency. | No |
-| `zn_api_request_duration_p95_seconds` | histogram | - | Meant for the 95th percentile of API latency. | No |
-| `zn_api_request_duration_p99_seconds` | histogram | - | Meant for the 99th percentile of API latency. | No |
-| `zn_pii_detected_total` | counter | `pii_type` | PII patterns detected and scrubbed. | No |
-| `zn_cache_hits_total` | counter | - | Cache hits. | No |
-| `zn_cache_misses_total` | counter | - | Cache misses. | No |
-| `zn_cache_evictions_total` | counter | - | Cache evictions (only the batch module records it). | No |
-| `zn_cache_size` | gauge | - | Current cache size. | No |
-| `zn_cache_hit_rate` | gauge | - | Cache hit rate, from 0 to 1. | No |
-| `zn_throughput_rps` | gauge | - | Throughput in requests per second. | No |
-| `zn_batch_queue_size` | gauge | - | Items waiting in the batch queue (only the batch module records it). | No |
-| `zn_batch_processed_total` | counter | - | Batch items processed (only the batch module records it). | No |
-| `zn_batch_duration_seconds` | histogram | - | Time spent processing batches (only the batch module records it). | No |
+| `zn_policy_eval_duration_seconds` | histogram | - | Time spent evaluating the policy engine for a tool call. | Yes |
+| `zn_jsonrpc_requests_total` | counter | `method`, `result` | JSON-RPC requests, with both labels limited to a fixed list and `other` for anything else. `result` is `ALLOWED` or `DENIED` for a `tools/call`, `OK` for other methods that pass, `ERROR` for a malformed request or a failure. | Yes |
+| `zn_sse_connections_active` | gauge | - | Active SSE connections. | Yes |
+| `zn_api_request_duration_seconds` | histogram | `endpoint`, `method` | Management API request latency. `endpoint` is the route pattern, for example `/api/v1/health`; unknown paths are not timed. | Yes |
+| `zn_pii_detected_total` | counter | `pii_type` | PII patterns detected and scrubbed. | Yes |
+| `zn_cache_hits_total` | counter | - | Cache hits. | Yes, when `caching.enabled` is on |
+| `zn_cache_misses_total` | counter | - | Cache misses. | Yes, when `caching.enabled` is on |
+| `zn_cache_evictions_total` | counter | - | Cache evictions (expired entries removed). | Yes, when `caching.enabled` is on |
+| `zn_cache_size` | gauge | - | Current cache size. | Yes, when `caching.enabled` is on |
+| `zn_cache_hit_rate` | gauge | - | Cache hit rate, from 0 to 1. | Yes, when `caching.enabled` is on |
+| `zn_batch_queue_size` | gauge | - | Items waiting in the batch queue (only the batch library code records it, which `zn start` does not run). | No |
+| `zn_batch_processed_total` | counter | - | Batch items processed (only the batch library code records it, which `zn start` does not run). | No |
+| `zn_batch_duration_seconds` | histogram | - | Time spent processing batches (only the batch library code records it, which `zn start` does not run). | No |
 
 A histogram is served as three kinds of series: `<name>_bucket` (with an `le` label), `<name>_sum` and `<name>_count`. These two queries are a start for a dashboard or an alert:
 

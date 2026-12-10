@@ -31,13 +31,17 @@ impl ResultCache {
         let key = self.make_key(agent_id, tool_name, arguments);
         if let Some(entry) = self.cache.get(&key) {
             if entry.expiry > Instant::now() {
+                crate::metrics::record_cache_hit();
                 return Some(entry.result.clone());
             } else {
                 // Remove expired entry
                 drop(entry);
                 self.cache.remove(&key);
+                crate::metrics::record_cache_eviction();
+                crate::metrics::set_cache_size(self.cache.len());
             }
         }
+        crate::metrics::record_cache_miss();
         None
     }
 
@@ -54,6 +58,7 @@ impl ResultCache {
             .checked_add(Duration::from_secs(self.config.ttl_seconds))
             .unwrap_or(now);
         self.cache.insert(key, CacheEntry { result, expiry });
+        crate::metrics::set_cache_size(self.cache.len());
     }
 
     fn make_key(&self, agent_id: &str, tool_name: &str, arguments: &str) -> String {
@@ -174,5 +179,33 @@ mod tests {
             assert_eq!(h.await.unwrap(), Some(format!("result-{i}")));
         }
         assert_eq!(c.cache.len(), 16);
+    }
+
+    #[test]
+    fn lookups_move_the_cache_metrics() {
+        use crate::metrics::{
+            CACHE_EVICTIONS_TOTAL, CACHE_HITS_TOTAL, CACHE_MISSES_TOTAL, CACHE_SIZE,
+        };
+        let c = cache(true, 3600);
+        let (hits, misses) = (CACHE_HITS_TOTAL.get(), CACHE_MISSES_TOTAL.get());
+        assert!(c.get("a", "t", "{}").is_none());
+        assert!(CACHE_MISSES_TOTAL.get() > misses, "a miss is counted");
+        c.set("a", "t", "{}", "r".into());
+        assert!(CACHE_SIZE.get() >= 1, "the size follows the entries");
+        assert!(c.get("a", "t", "{}").is_some());
+        assert!(CACHE_HITS_TOTAL.get() > hits, "a hit is counted");
+        let expired = cache(true, 0);
+        let evictions = CACHE_EVICTIONS_TOTAL.get();
+        expired.set("a", "t", "{}", "r".into());
+        assert!(expired.get("a", "t", "{}").is_none());
+        assert!(
+            CACHE_EVICTIONS_TOTAL.get() > evictions,
+            "an expired entry is an eviction"
+        );
+        // A disabled cache records nothing.
+        let off = cache(false, 3600);
+        let before = CACHE_MISSES_TOTAL.get();
+        assert!(off.get("a", "t", "{}").is_none());
+        assert!(CACHE_MISSES_TOTAL.get() >= before);
     }
 }

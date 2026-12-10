@@ -764,6 +764,7 @@ async fn start_proxy(args: Args) -> Result<()> {
             .route("/mcp/ws", get(mcp_ws_handler))
             .route("/metrics", get(metrics_handler))
             .layer(middleware::from_fn(api_key_auth))
+            .route_layer(middleware::from_fn(metrics::record_api_latency))
             .layer(Extension(auth_config));
         // Per-IP limiter, before authentication; skipped when security.rate_limit_enabled is false.
         let app = match governor_conf {
@@ -1702,7 +1703,51 @@ fn alert_for(entry: &AuditEntry) -> webhooks::AlertPayload {
     }
 }
 
+/// The `method` of a JSON-RPC line, or an empty string when the line has none.
+fn jsonrpc_method_of(line: &str) -> String {
+    serde_json::from_str::<serde_json::Value>(line)
+        .ok()
+        .and_then(|v| v.get("method").and_then(|m| m.as_str()).map(str::to_string))
+        .unwrap_or_default()
+}
+
+/// The `result` label for `zn_jsonrpc_requests_total`: what the gateway did with the message.
+fn jsonrpc_result_of(method: &str, out: &Result<Option<String>>) -> &'static str {
+    let Ok(Some(reply)) = out else {
+        return if out.is_err() { "ERROR" } else { "OK" };
+    };
+    if reply.contains("\"error\"") {
+        let code = serde_json::from_str::<serde_json::Value>(reply)
+            .ok()
+            .and_then(|v| v["error"]["code"].as_i64());
+        return match code {
+            Some(c) if c == i64::from(jsonrpc_error::POLICY_DENIED) || c == -32003 => "DENIED",
+            Some(_) => "ERROR",
+            None => "OK",
+        };
+    }
+    if method == "tools/call" {
+        "ALLOWED"
+    } else {
+        "OK"
+    }
+}
+
 async fn process_mcp_message(
+    line: &str,
+    state: &AppState,
+    namespace: Option<String>,
+) -> Result<Option<String>> {
+    for pii_type in Scrubber::detect_pii_types(line) {
+        metrics::record_pii_detected(pii_type);
+    }
+    let method = jsonrpc_method_of(line);
+    let out = process_mcp_message_inner(line, state, namespace).await;
+    metrics::record_jsonrpc_request(&method, jsonrpc_result_of(&method, &out));
+    out
+}
+
+async fn process_mcp_message_inner(
     line: &str,
     state: &AppState,
     namespace: Option<String>,
@@ -2043,10 +2088,13 @@ async fn process_mcp_message(
                         .record_violation(&rep_key, "Neural Anomaly Detection", 10);
                     ("DENIED".to_string(), Some("neural_engine".to_string()))
                 } else {
-                    match state
-                        .engine
-                        .check_tool_call_all(&tool_name, &arguments, agent_id.clone())
-                    {
+                    let policy_started = std::time::Instant::now();
+                    let policy_result =
+                        state
+                            .engine
+                            .check_tool_call_all(&tool_name, &arguments, agent_id.clone());
+                    metrics::record_policy_eval_time(policy_started.elapsed().as_secs_f64());
+                    match policy_result {
                         Ok(true) => {
                             log::success(format!("✅ ALLOWED: {}", tool_log)).ok();
                             state.reputation.record_success(&rep_key);
@@ -2303,8 +2351,11 @@ async fn sse_handler(
     Extension(tenant): Extension<TenantContext>,
 ) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
     let mut rx = state.tx.subscribe();
+    let open_stream = metrics::SseGuard::open();
 
     let stream = async_stream::stream! {
+        // Counted in the metrics until the client goes away and the stream is dropped.
+        let _open_stream = open_stream;
         while let Ok(msg) = rx.recv().await {
             // Filter by namespace if not SuperAdmin
             if tenant.role != TenantRole::SuperAdmin
@@ -5096,5 +5147,101 @@ mod log_filter_tests {
         let d = directives(Some("warn,hyper=trace"));
         assert!(d.contains(&"hyper=trace".to_string()), "{d:?}");
         assert!(!d.iter().any(|x| x == "h2=info"), "{d:?}");
+    }
+}
+
+#[cfg(test)]
+mod metrics_wiring_tests {
+    use super::audit_isolation_tests::{frame, test_state};
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn messages_move_the_jsonrpc_pii_and_policy_series() {
+        let (mut state, _dir) = test_state(None);
+        let counter = |method: &str, result: &str| {
+            metrics::JSONRPC_REQUESTS
+                .with_label_values(&[method, result])
+                .get()
+        };
+
+        let (allowed, policy) = (
+            counter("tools/call", "ALLOWED"),
+            metrics::POLICY_EVAL_DURATION.get_sample_count(),
+        );
+        process_mcp_message(&frame("some_tool"), &state, None)
+            .await
+            .unwrap();
+        assert!(counter("tools/call", "ALLOWED") > allowed);
+        assert!(metrics::POLICY_EVAL_DURATION.get_sample_count() > policy);
+
+        let ping = counter("ping", "OK");
+        let line = r#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#;
+        process_mcp_message(line, &state, None).await.unwrap();
+        assert!(counter("ping", "OK") > ping);
+
+        let mut skipped = std::collections::HashMap::new();
+        skipped.insert("bad".to_string(), "not allowed".to_string());
+        state.pool = Arc::new(McpPool::new(std::collections::HashMap::new()).with_skipped(skipped));
+        let denied = counter("tools/call", "DENIED");
+        process_mcp_message(&frame("mcp__bad__run"), &state, None)
+            .await
+            .unwrap();
+        assert!(counter("tools/call", "DENIED") > denied);
+
+        let email = metrics::PII_DETECTED.with_label_values(&["email"]).get();
+        let with_email = serde_json::json!({
+            "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+            "params": { "name": "some_tool", "arguments": { "to": "someone@example.com" } }
+        })
+        .to_string();
+        process_mcp_message(&with_email, &state, None)
+            .await
+            .unwrap();
+        assert!(metrics::PII_DETECTED.with_label_values(&["email"]).get() > email);
+    }
+
+    #[tokio::test]
+    async fn an_open_event_stream_is_counted_until_it_is_dropped() {
+        let (state, _dir) = test_state(None);
+        let before = metrics::SSE_CONNECTIONS.get();
+        let sse = sse_handler(
+            State(state),
+            Extension(TenantContext {
+                id: "id".into(),
+                name: "org".into(),
+                namespace: "global".into(),
+                role: TenantRole::SuperAdmin,
+            }),
+        )
+        .await;
+        assert_eq!(metrics::SSE_CONNECTIONS.get(), before + 1);
+        drop(sse);
+        assert_eq!(metrics::SSE_CONNECTIONS.get(), before);
+    }
+
+    #[tokio::test]
+    async fn api_requests_are_timed_by_route_pattern() {
+        let app = Router::new()
+            .route("/api/v1/health", get(health_handler))
+            .route_layer(middleware::from_fn(metrics::record_api_latency));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await });
+        let timed = || {
+            metrics::API_LATENCY
+                .with_label_values(&["/api/v1/health", "GET"])
+                .get_sample_count()
+        };
+        let before = timed();
+        let mut conn = tokio::net::TcpStream::connect(addr).await.unwrap();
+        conn.write_all(b"GET /api/v1/health HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        let mut reply = String::new();
+        conn.read_to_string(&mut reply).await.unwrap();
+        assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
+        assert_eq!(timed(), before + 1);
+        server.abort();
     }
 }
