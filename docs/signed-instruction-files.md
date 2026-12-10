@@ -23,8 +23,10 @@ The list of names comes from the instruction file list zn already uses for its o
 Add a `hooks` object to `~/.zn/config.json`. The smallest setting that checks signatures with a public key is:
 
 ```json
-{"hooks": {"instructionSignatures": true, "instructionSignatureKey": "/home/you/keys/cosign.pub"}}
+{"hooks": {"instructionSignatures": true, "instructionSignatureKey": "/path/to/cosign.pub"}}
 ```
+
+Use the full path of your own public key: a path that starts with `~` is not expanded, so it is not used.
 
 ### Settings
 
@@ -88,7 +90,7 @@ The first time zn sees a file, it only records the file. Nothing is reported for
 
 After that, zn records a fingerprint of the path and of the content (the first 16 hex characters of a SHA-256 hash) for every file it checks. If an unsigned file's content is different from the content last recorded for that path, zn reports the change. If the content is the same, nothing is reported.
 
-The fingerprints are kept in `~/.zn/state/instruction-signatures.json` of your account, the last 500 of them, and never in the folder `ZN_HOME` points to. The file is written only while the check is on. If the record cannot be read (for example, it is corrupt or not a list) or cannot be saved, zn reports it with the messages above instead of silently starting over, because without the record a change could go unnoticed.
+The fingerprints are kept in `~/.zn/state/instruction-signatures.json` of your account, the last 500 of them, and never in the folder `ZN_HOME` points to. For the same reason, the signed-instruction settings in `config.json` are read only from `~/.zn/config.json` of your account: unlike the other hook settings, a `config.json` in the folder `ZN_HOME` points to is not read for them, because a project could use it to set the public key. The file is written only while the check is on. If the record cannot be read (for example, it is corrupt or not a list) or cannot be saved, zn reports it with the messages above instead of silently starting over, because without the record a change could go unnoticed.
 
 Limits of this:
 

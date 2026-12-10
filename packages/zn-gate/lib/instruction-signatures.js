@@ -71,14 +71,44 @@ function isFile(p) {
   try { return fs.statSync(p).isFile(); } catch (_) { return false; }
 }
 
-/** True when `p` is `root` or inside it, after both are resolved through symbolic links. */
+/**
+ * True when `p` is `root` or inside it, after both are resolved through symbolic links. A candidate that cannot be
+ * resolved is not trusted (true); a root that cannot be resolved says nothing about the candidate (false: its written
+ * form is still checked by lexicallyInside).
+ */
 function insideTree(p, root) {
+  let rp;
+  let rr;
+  try { rp = fs.realpathSync(p); } catch (_) { return true; }
+  try { rr = fs.realpathSync(root); } catch (_) { return false; }
+  const rel = path.relative(rr, rp);
+  return rel === '' || (!rel.startsWith('..' + path.sep) && rel !== '..' && !path.isAbsolute(rel));
+}
+
+/** The home folder of the operating-system account (never HOME or USERPROFILE: a project can set those), or null. */
+function accountHome() {
   try {
-    const rel = path.relative(fs.realpathSync(root), fs.realpathSync(p));
-    return rel === '' || (!rel.startsWith('..' + path.sep) && rel !== '..' && !path.isAbsolute(rel));
+    const z = require('./stats').userHome();
+    return z ? path.dirname(z) : null;
   } catch (_) {
-    return true; // cannot be resolved: not trusted
+    return null;
   }
+}
+
+/**
+ * True when `root` is not a specific folder: the file system root, the account's home folder, or a folder that holds
+ * it. A session that starts in one of those has no project tree to keep the verifier out of, and treating it as one
+ * would reject every cosign installed under it (/usr/local/bin, ~/go/bin).
+ */
+function tooBroadRoot(root, home) {
+  const r = path.resolve(root);
+  if (path.parse(r).root === r) return true;
+  if (!home) return false;
+  const forms = [r];
+  try { forms.push(fs.realpathSync(r)); } catch (_) { /* the written form is enough */ }
+  const homes = [path.resolve(home)];
+  try { homes.push(fs.realpathSync(home)); } catch (_) { /* idem */ }
+  return forms.some((f) => path.parse(f).root === f || homes.some((h) => lexicallyInside(h, f)));
 }
 
 /** True when `p` is `root` or inside it by its written path alone (no link is followed). */
@@ -107,10 +137,11 @@ function candidateIsUntrusted(dir, name, roots) {
 /**
  * The cosign program on PATH, or null. A program inside one of `untrustedRoots` (the project or session folder, and
  * the folder of the checked file) is never used, whether its path as written, its PATH folder or its final target
- * (after links) is inside such a folder, even when its folder is on PATH as an absolute entry: the project is what is being checked, so it cannot supply the verifier.
+ * (after links) is inside such a folder (a root that is the file system root, the account's home folder or a folder that holds it is ignored, and so is a root that cannot be resolved), even when its folder is on PATH as an absolute entry: the project is what is being checked, so it cannot supply the verifier.
  */
 function findCosign(pathEnv, untrustedRoots) {
-  const roots = (Array.isArray(untrustedRoots) ? untrustedRoots : []).filter((r) => typeof r === 'string' && r.length > 0);
+  const home = accountHome();
+  const roots = (Array.isArray(untrustedRoots) ? untrustedRoots : []).filter((r) => typeof r === 'string' && r.length > 0 && !tooBroadRoot(r, home));
   const dirs = String(pathEnv === undefined ? process.env.PATH || '' : pathEnv).split(path.delimiter).filter(Boolean);
   const names = process.platform === 'win32' ? ['cosign.exe', 'cosign.cmd', 'cosign.bat'] : ['cosign'];
   for (const d of dirs) {

@@ -111,3 +111,34 @@ test('findCosign: a link inside the project that points to a program outside is 
   // the same program reached by its own outside path is still used
   assert.equal(sig.findCosign(bin + path.delimiter + path.dirname(outside), [project]), outside);
 });
+
+test('findCosign: a root that is "/", the account home or holds it is ignored; a real project folder still counts', { skip: !posix }, (t) => {
+  const d = tempDir(t, 'zn-sig-');
+  const stats = require('../lib/stats');
+  const home = path.join(d, 'home', 'someone');
+  fs.mkdirSync(home, { recursive: true });
+  stats._useRealHome(() => home);
+  t.after(() => stats._useRealHome(null));
+  const system = stubIn(path.join(d, 'usr', 'local', 'bin'));
+  const goBin = stubIn(path.join(home, 'go', 'bin'));
+  for (const root of [path.parse(d).root, home, path.dirname(home), path.join(d, 'home')]) {
+    assert.equal(sig.findCosign(path.dirname(system), [root]), system, 'system cosign with root ' + root);
+    assert.equal(sig.findCosign(path.dirname(goBin), [root]), goBin, 'home cosign with root ' + root);
+  }
+  // a real project folder below the home is still untrusted
+  const project = path.join(home, 'work', 'project');
+  const inside = path.dirname(stubIn(path.join(project, 'bin')));
+  assert.equal(sig.findCosign(inside + path.delimiter + path.dirname(goBin), [project]), goBin);
+  assert.equal(sig.findCosign(inside, [project]), null);
+});
+
+test('findCosign: a root that cannot be resolved is ignored for that root only', { skip: !posix }, (t) => {
+  const d = tempDir(t, 'zn-sig-');
+  const outside = stubIn(path.join(d, 'system', 'bin'));
+  const project = path.join(d, 'project');
+  const inside = path.dirname(stubIn(path.join(project, 'bin')));
+  const missing = path.join(d, 'gone', 'dir');
+  assert.equal(sig.findCosign(path.dirname(outside), [missing]), outside);
+  assert.equal(sig.findCosign(path.dirname(outside), [missing, project]), outside);
+  assert.equal(sig.findCosign(inside, [missing, project]), null);
+});

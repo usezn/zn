@@ -63,7 +63,9 @@ const STREAM_JS = path.resolve(__dirname, '..', 'scrub', 'stream.js');
 
 function readConfigIn(dir) {
   try {
-    return JSON.parse(fs.readFileSync(path.join(dir, 'config.json'), 'utf8')) || {};
+    let text = fs.readFileSync(path.join(dir, 'config.json'), 'utf8');
+    if (text.charCodeAt(0) === 0xFEFF) text = text.slice(1); // a UTF-8 byte order mark (Windows editors add one) is not part of the JSON
+    return JSON.parse(text) || {};
   } catch (_) {
     return {};
   }

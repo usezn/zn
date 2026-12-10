@@ -190,12 +190,20 @@ test('an absent config file is still "off", and a leading BOM is ignored', { ski
   assert.doesNotMatch(ctx, /cannot be used/);
 });
 
-test('the other hook settings still read a config as before (this fix is only for the signed-instruction check)', async (t) => {
-  // A BOM at the start made the shared reader answer {}: unchanged for the other features.
+test('the other hook settings read a config with a leading BOM too: deny is honoured', async (t) => {
   const env = setup(t, (key) => '\uFEFF' + JSON.stringify({ hooks: { ...HOOKS_ON(key), agentInstructionWrites: 'deny' } }));
   const res = await runner.handle(claude, { hook_event_name: 'PreToolUse', tool_name: 'Write', tool_input: { file_path: path.join(env.proj, 'CLAUDE.md'), content: 'x' }, cwd: env.proj, session_id: 'w' }, opts(env));
   const o = res.output && res.output.hookSpecificOutput;
-  assert.equal(o && o.permissionDecision, 'ask');
+  assert.equal(o && o.permissionDecision, 'deny');
+});
+
+test('a BOM config with the signature setting and a deny setting: both are honoured', { skip: !posix }, async (t) => {
+  const env = setup(t, (key) => '\uFEFF' + JSON.stringify({ hooks: { ...HOOKS_ON(key), agentInstructionWrites: 'deny' } }));
+  put(env, 'CLAUDE.md', 'one\n');
+  put(env, 'CLAUDE.md.sig', 'bad\n');
+  assert.match(await sessionStart(env), /CLAUDE\.md is not verified: its signature does not verify/);
+  const res = await runner.handle(claude, { hook_event_name: 'PreToolUse', tool_name: 'Write', tool_input: { file_path: path.join(env.proj, 'CLAUDE.md'), content: 'x' }, cwd: env.proj, session_id: 'w2' }, opts(env));
+  assert.equal(res.output.hookSpecificOutput.permissionDecision, 'deny');
 });
 
 // ---- 3. files over 1 MiB ----
