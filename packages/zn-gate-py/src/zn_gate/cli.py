@@ -1130,14 +1130,19 @@ def _check_temp_failure(exc: OSError) -> str:
     """The plain message for a check that could not write its test files in the temporary folder.
     Python reports a temporary folder it cannot write to as "No usable temporary directory"
     (FileNotFoundError), which hides the cause: one small write finds the real reason."""
-    filename = getattr(exc, "filename", None)
-    folder = (
-        os.path.dirname(str(filename)) if filename
-        else os.environ.get("TMPDIR") or os.environ.get("TEMP") or os.environ.get("TMP")
-        or ("/tmp" if os.name != "nt" else os.getcwd())
-    )
+    unusable = str(exc).startswith("[Errno 2] No usable temporary directory")
+    if unusable:
+        # tempfile.gettempdir() raises the same error here, so read the variables it would read.
+        folder = (
+            os.environ.get("TMPDIR") or os.environ.get("TEMP") or os.environ.get("TMP")
+            or ("/tmp" if os.name != "nt" else os.getcwd())
+        )
+    else:
+        # Name the temporary folder itself (what Node prints with os.tmpdir()), not the per-run
+        # zn-gate-check-* subfolder in exc.filename, which is already deleted when this prints.
+        folder = tempfile.gettempdir()
     code, fallback = exc.errno, exc.strerror or str(exc)
-    if str(exc).startswith("[Errno 2] No usable temporary directory"):
+    if unusable:
         probe = None
         try:
             fd, probe = tempfile.mkstemp(dir=folder, prefix=".zn-gate-probe-")
@@ -1160,7 +1165,6 @@ def _check_temp_failure(exc: OSError) -> str:
 
 def cmd_check(args: argparse.Namespace) -> int:
     """Run the Python guard on a fake secret and on a benign text, in a temp folder."""
-    import tempfile
     from .guard import GuardBlockError
 
     ok = True

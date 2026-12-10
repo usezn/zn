@@ -47,10 +47,17 @@ def test_check_names_the_temporary_folder_and_next_step(tmp_path, monkeypatch, c
             raise OSError(errno.ENOSPC, "No space left on device", str(path))
         return real_open(path, *args, **kwargs)
 
+    import tempfile
+
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
     monkeypatch.setattr("builtins.open", fake_open)
     assert cli.cmd_check(object()) == 1
     err = capsys.readouterr().err
     assert "the check could not write its test files in the temporary folder " in err
+    # The message names the temporary folder itself (as Node does with os.tmpdir()), not the
+    # per-run zn-gate-check-* subfolder, which is already deleted when it prints.
+    assert f"in the temporary folder {tmp_path} (" in err
+    assert "zn-gate-check-" not in err
     assert "(the disk is full). Free some space, then run the command again." in err
     assert "ENOSPC" not in err and "No space" not in err
 
