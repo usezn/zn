@@ -501,7 +501,9 @@ function logEvidence(event, filePath = EVIDENCE_FILE, opts = {}) {
     if (lastWriteWarnAt === null || now - lastWriteWarnAt >= WARN_INTERVAL_MS) {
       lastWriteWarnAt = now;
       const why = e instanceof EvidenceLockError ? e.message : (e.code || e.message);
-      process.stderr.write(`zn-gate: cannot write to the evidence log ${filePath} (${why}). Events are not being recorded; the log is left as it is.\n`);
+      // On Windows a refused write is often Controlled Folder Access: say so, and what to allow. The decision is unchanged.
+      const cfa = process.platform === 'win32' && (e.code === 'EPERM' || e.code === 'EACCES') ? ' ' + require('./errors').CFA_HINT : '';
+      process.stderr.write(`zn-gate: cannot write to the evidence log ${filePath} (${why}). Events are not being recorded; the log is left as it is.${cfa}\n`);
     }
     return null;
   } finally {

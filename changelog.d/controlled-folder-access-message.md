@@ -1,0 +1,2 @@
+### Fixed
+- On Windows, when a write into zn's own folder is refused, zn now says that Controlled Folder Access in Windows Security may be blocking it and what to do: allow `node.exe` under "Allow an app through Controlled Folder Access", or point `ZN_HOME` at another folder. The evidence log warning carries the same advice. A hook that cannot write there gives the same verdicts as before; a new test checks it. See the troubleshooting page.

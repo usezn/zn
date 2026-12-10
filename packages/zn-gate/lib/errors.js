@@ -41,6 +41,12 @@ const FS_ERRORS = {
   ELOOP: (p) => 'The links in the path ' + p + ' lead in a circle.',
 };
 
+/* On Windows a refused write in zn's own folder is often Controlled Folder Access, a Windows Security setting, not file
+ * permissions: it stops programs it does not know from writing to protected folders. Said as a possibility, with the fix. */
+const CFA_HINT = 'If Windows Security blocked it (Controlled Folder Access), open Windows Security, Virus & threat protection, ' +
+  'Ransomware protection, Allow an app through Controlled Folder Access, and allow node.exe. ' +
+  'Or keep zn\'s files in another folder by setting ZN_HOME to it.';
+
 /* zn writes a file through a temporary one next to it (.name.zn-tmp.<pid>.<time>, .name.<pid>.<hex>.zn-tmp):
  * the message names the file the person knows. */
 function shownPath(p) {
@@ -67,7 +73,8 @@ function fsErrorText(err, file, env = process.env, platform = process.platform) 
   if (platform === 'win32' && shown.length >= 260 && ['ENOENT', 'EINVAL'].includes(code)) code = 'ENAMETOOLONG';
   const make = FS_ERRORS[code];
   if (!make) return null;
-  const text = make(shown, platform);
+  let text = make(shown, platform);
+  if (platform === 'win32' && (code === 'EACCES' || code === 'EPERM')) text += ' ' + CFA_HINT;
   return require('./verbose').isVerbose(env) ? '[' + code + '] ' + text : text;
 }
 
@@ -110,4 +117,4 @@ function messageWithUnlockHint(err) {
   return msg.replace(/[.\s]+$/, '') + '; run `' + znCommand('unlock') + '`';
 }
 
-module.exports = { CODES, znError, notImplemented, humanError, messageWithUnlockHint, fsErrorText };
+module.exports = { CFA_HINT, CODES, znError, notImplemented, humanError, messageWithUnlockHint, fsErrorText };

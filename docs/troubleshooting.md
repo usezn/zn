@@ -49,7 +49,8 @@ Find the command you ran, then the symptom that matches.
   - [Your agent ignores zn's hooks on a managed computer](#9-your-agent-ignores-zns-hooks-on-a-managed-computer)
   - [The Claude Code plugin rejects every call, or its MCP servers show "Failed to connect"](#11-the-claude-code-plugin-rejects-every-call-or-its-mcp-servers-show-failed-to-connect)
   - ["zn: part of zn-gate is missing from this installation"](#zn-part-of-zn-gate-is-missing-from-this-installation--zn-something-went-wrong-inside-the-zn-hook)
-  - [Hooks are installed but your agent shows no zn-gate activity](#hooks-are-installed-but-your-agent-shows-no-zn-gate-activity)
+  - [Windows Security blocks zn from writing its own folder (Controlled Folder Access)](#27-windows-security-blocks-zn-from-writing-its-own-folder-controlled-folder-access)
+- [Hooks are installed but your agent shows no zn-gate activity](#hooks-are-installed-but-your-agent-shows-no-zn-gate-activity)
 - `scan` and `audit`
   - ["Exposed credential detected by DLP filter"](#exposed-credential-detected-by-dlp-filter)
   - ["Unknown command" / "unknown argument" / "Target path does not exist"](#unknown-command--unknown-argument--target-path-does-not-exist----format-for-scan-must-be-text-json-or-github--please-provide-text-to-analyze)
@@ -971,6 +972,18 @@ When a read is refused because the file may hold secrets, the message gives the 
 - "key store, which holds private keys"
 
 A wildcard is refused with a different message, such as "zn: the pattern <pattern> was not read because it is too broad for zn to check ..." or "... because it would also match a .env file ...". The steps are the same: name the files you need, or run the command in your own terminal.
+
+## 27. Windows Security blocks zn from writing its own folder (Controlled Folder Access)
+
+On Windows, the Controlled Folder Access setting of Windows Security can stop programs it does not know from writing to a folder, including the `.zn` folder in your user folder. When that happens, zn says it could not write a file, for example "Your account is not allowed to read or change C:\Users\you\.zn\... If Windows Security blocked it (Controlled Folder Access), open Windows Security ... and allow node.exe", or "cannot write to the evidence log ... Events are not being recorded".
+
+**What it means:** zn could not save its settings, state, counts or evidence there. A hook does not allow more because of it: a call that zn blocks is still blocked and a call it cannot check is still stopped. What you lose is the record: stats and evidence are not saved, and a note of the instruction files zn has seen may not be kept.
+
+**What to do:**
+
+1. Open Windows Security, then Virus & threat protection, Ransomware protection, Manage ransomware protection, "Allow an app through Controlled Folder Access", Add an allowed app. Pick `node.exe` (usually `C:\Program Files\nodejs\node.exe`). The "Protection history" page names the program and the folder that were blocked. Keep Controlled Folder Access on.
+2. Or keep zn's files in another folder that Windows Security does not protect: set `ZN_HOME` to it (for example `setx ZN_HOME C:\zn-data`), open a new terminal, and run `npx -y zn-gate check`.
+3. If it still fails, run `npx -y zn-gate check` and `npx -y zn-gate evidence --verify` to see what zn can reach.
 
 ## Block and warn reasons, by family
 
