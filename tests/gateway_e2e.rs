@@ -671,9 +671,12 @@ fn a_second_gateway_on_the_same_data_folder_is_refused_until_the_first_exits() {
     let mut first = Gateway::start("one-per-folder");
     let dir = first.dir.clone();
     let token = dir.join("zn-mcp-ws-token.txt");
-    if !token.exists() {
-        std::fs::write(&token, "fake-ws-token-0000").unwrap();
+    // The first gateway writes its token file at boot; wait for it, never fake one.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !token.exists() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(100));
     }
+    assert!(token.exists(), "the first gateway did not write {token:?}");
     let before = std::fs::read(&token).unwrap();
 
     let (code, text) = run_start_expecting_exit(&dir, &[("ZN_API_KEY", API_KEY)]);

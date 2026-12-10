@@ -974,7 +974,7 @@ A wildcard is refused with a different message, such as "zn: the pattern <patter
 
 ## 27. zn start stops because another gateway uses the same data folder
 
-### "zn did not start: another zn gateway is already running with the data folder `<folder>`"
+### "zn did not start: another zn gateway is already running with the data folder <folder> (it holds the lock file zn-gateway.lock)."
 
 **What happened:** a second `zn start` found a gateway already running with the same data folder (the folder of the audit database, `audit.db_path`; `zn.db` in the current folder by default). The two would overwrite each other's token files, so a client that reads the token file would get a token the first gateway does not accept. zn stops the second one before it changes anything, so the files of the first gateway stay as they are.
 
