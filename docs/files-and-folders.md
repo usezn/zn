@@ -13,6 +13,8 @@ When the environment variable `ZN_HOME` is set to a folder, zn-gate uses that fo
 | The vault files | Your stored secrets, encrypted. |
 | `audit.jsonl` | The vault audit log: what the vault did (which secret was used, unlock, reset). Never holds secret values. Next to the vault files. Check it with `zn vault verify`; read it with `zn vault log`. |
 | `evidence.jsonl` | The decision log: what zn-gate allowed or blocked. Check it with `zn-gate evidence --verify`. If it is damaged, you move it aside to `evidence.damaged.jsonl`, see [troubleshooting](troubleshooting.md#10-the-evidence-log--is-damaged). |
+| `evidence.jsonl.lock` | A short-lived lock, held only while zn-gate adds a record to `evidence.jsonl`, so two writers cannot add at the same time. It is removed right after the write. A lock left by a process that stopped is cleared by the next writer after about 10 seconds. |
+| `.zn-export-*.tmp` | Not in the `.zn` folder: a temporary file that `zn-gate evidence --export --output FILE` writes next to `FILE`. When the export is complete it replaces `FILE` in one step; if the export fails it is removed and `FILE` is left as it was. |
 | `~/.zn/vault-backup-<date>` | Encrypted copy of an old vault, made by `zn-gate vault reset`. |
 | `~/.zn/hooks` | A small launcher script, shared by every profile of the same agent. `npm update -g zn-gate` refreshes these launchers by itself (a short install step); a project-local install does not touch them, and neither does an update with `--ignore-scripts`. |
 | `auto-allow.json` | Written only if you turned on the experimental read-only auto-allow for Claude Code: a count of prompts saved per session, nothing else. See [Auto-allow: fewer prompts for read-only commands](auto-allow-read-only.md). |
