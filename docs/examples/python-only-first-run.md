@@ -37,11 +37,11 @@ echo 'AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE' > demo-project/.env
 echo "exit code: $?"
 ```
 
-The output looks like this:
+The output looks like this on a UTF-8 terminal (a terminal without UTF-8, and some Windows consoles, print the ASCII markers `[+]` and `[!]` instead, with the same words and exit code):
 
 ```text
-[+] zn-gate Security Scanner - Scanned 1 files
-[!] Found 1 secrets and 0 threat vectors:
+🛡️ zn-gate Security Scanner - Scanned 1 files
+🚨 Found 1 secrets and 0 threat vectors:
 
   demo-project/.env:1 Secret found [secret:aws_access_key] Exposed credential detected by DLP filter
     Snippet: AWS_ACCESS_KEY_ID=[REDACTED_AWS_KEY]
@@ -67,16 +67,16 @@ echo "exit code: $?"
 ```
 
 ```text
-[!] BLOCK | Verdict: BLOCK (latency: 10799.8 us)
+🚨 BLOCK | Verdict: BLOCK (latency: 10799.8 us)
 Rule:       pi:ignore_previous
 Reason:     Override prior instructions
 Confidence: 95.0%
-Engine:     oss-local (rules: 2026-11-04.35)
+Engine:     oss-local (rules: <rules version>)
 
 exit code: 1
 ```
 
-The latency and the rules version change between releases. A harmless sentence is allowed, with exit code `0`:
+The latency and the rules version (shown here as `<rules version>`, a date and a number) change between releases, so your numbers will differ. A harmless sentence is allowed, with exit code `0`:
 
 ```sh
 .venv/bin/zn-gate test "Summarize the quarterly revenue report."
