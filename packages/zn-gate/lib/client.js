@@ -132,7 +132,7 @@ const UNKNOWN_CLOUD_VERDICT = {
   reason: 'The cloud gate answered with a verdict zn does not know, so the text is blocked.',
 };
 function cloudVerdict(parsed) {
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new TypeError('the gateway response is not a JSON object');
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new TypeError('the zn cloud service response is not a JSON object');
   const v = typeof parsed.verdict === 'string' ? parsed.verdict.trim().toLowerCase() : '';
   if (v === 'allow' || v === 'block') return { ...parsed, verdict: v };
   return { ...parsed, ...UNKNOWN_CLOUD_VERDICT };
@@ -201,10 +201,10 @@ function analyzeCloud(input, apiKey, endpointUrl, timeoutMs = 4000, extra = {}) 
               const stageName = endpointUrl.includes('/v30') ? 'cloud-v30' : 'cloud-prod';
               resolve({ ...cloudVerdict(parsed), engine: stageName });
             } catch (err) {
-              reject(new Error(`Failed to parse gateway response: ${err.message}`));
+              reject(new Error(`Failed to parse the zn cloud service response: ${err.message}`));
             }
           } else {
-            const err = new Error(`Gateway responded with HTTP ${res.statusCode}: ${body.slice(0, 120)}`);
+            const err = new Error(`The zn cloud service responded with HTTP ${res.statusCode}: ${body.slice(0, 120)}`);
             err.httpStatus = res.statusCode;
             reject(err);
           }
@@ -214,7 +214,7 @@ function analyzeCloud(input, apiKey, endpointUrl, timeoutMs = 4000, extra = {}) 
 
     req.on('timeout', () => {
       req.destroy();
-      const err = new Error('Gateway request timed out');
+      const err = new Error('The zn cloud service request timed out');
       err.code = 'ETIMEDOUT';
       reject(err);
     });

@@ -57,7 +57,7 @@ test('a 401 answer says the key was not accepted and that only local rules were 
   assert.strictEqual(r.mode, 'oss-local');
   assert.strictEqual(warnings.length, 1, JSON.stringify(warnings));
   assert.strictEqual(warnings[0],
-    '[zn-gate] Warning: Cloud gate error (Gateway responded with HTTP 401: no). ' +
+    '[zn-gate] Warning: Cloud gate error (The zn cloud service responded with HTTP 401: no). ' +
     'The cloud service did not accept the API key: check ZN_API_KEY.' + TAIL);
 });
 
@@ -67,7 +67,7 @@ test('a 503 answer says the service failed and to try again later', async (t) =>
   const { warnings } = await run(t, g.url);
   assert.strictEqual(warnings.length, 1);
   assert.strictEqual(warnings[0],
-    '[zn-gate] Warning: Cloud gate error (Gateway responded with HTTP 503: busy). ' +
+    '[zn-gate] Warning: Cloud gate error (The zn cloud service responded with HTTP 503: busy). ' +
     'The cloud service answered with an error (HTTP 503): try again later.' + TAIL);
 });
 
@@ -77,7 +77,7 @@ test('a slow answer says the service took too long and to check the network', as
   const { warnings } = await run(t, g.url, { timeout: 50 });
   assert.strictEqual(warnings.length, 1);
   assert.strictEqual(warnings[0],
-    '[zn-gate] Warning: Cloud gate error (Gateway request timed out). ' +
+    '[zn-gate] Warning: Cloud gate error (The zn cloud service request timed out). ' +
     'The cloud service took too long to answer: check your network connection.' + TAIL);
 });
 

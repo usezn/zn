@@ -219,7 +219,7 @@ _UNKNOWN_CLOUD_VERDICT: Dict[str, Any] = {
 
 def _cloud_verdict(parsed: Any) -> Dict[str, Any]:
     if not isinstance(parsed, dict):
-        raise TypeError("the gateway response is not a JSON object")
+        raise TypeError("the zn cloud service response is not a JSON object")
     out: Dict[str, Any] = dict(parsed)
     v = out.get("verdict")
     v = v.strip().lower() if isinstance(v, str) else ""
