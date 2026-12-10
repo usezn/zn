@@ -16,6 +16,7 @@ import bisect
 from array import array
 import math
 import os
+import contextvars
 import re
 import sys
 import unicodedata
@@ -327,7 +328,8 @@ MAX_B64_DEPTH = 16
 # grows the text by a third, so a deep chain is also a very large string. Above it the input is
 # blocked at once instead of being scanned (the oversize rule applies above MAX_TOOL_RESULT_SCAN_CHARS).
 MAX_INPUT_HARD_CHARS = 32 * 1024 * 1024
-_b64_depth = 0
+# Per call chain (and per thread): concurrent evaluations never share the nesting count.
+_b64_depth: contextvars.ContextVar[int] = contextvars.ContextVar("zn_b64_depth", default=0)
 # The payload is group 2 (echo/printf pipe, quoted or not, with options) or group 4 (here-string).
 B64_EXEC_RE = _rc(r'''(?:echo|printf(?:\s+(?:'%s'|"%s"|%s))?)(?:\s+-[A-Za-z]{1,3})*\s+(["']?)([A-Za-z0-9+/=]{16,})\1\s*\|\s*(?:base64\s+-(?:di?|id|-decode)|openssl\s+(?:base64|enc)(?:\s+(?:-[A-Za-z0-9]+|-(?![A-Za-z0-9])))*?\s+-d(?![A-Za-z0-9_]))|base64\s+-(?:di?|id|-decode)\s*<<<\s*(["']?)([A-Za-z0-9+/=]{16,})\3''', re.IGNORECASE)
 # Maximal whitespace runs; only runs that contain a line break are joined.
@@ -1242,8 +1244,8 @@ def _check_base64_pipes(candidates: Tuple[str, ...], strict: Optional[bool]) -> 
             rule='evasion:base64_smuggling',
             reason=f'Smuggled Base64 execution: more than {MAX_B64_PAYLOADS} Base64 decode pipes in one command'
         ), advisory
-    global _b64_depth
-    if payloads and _b64_depth >= MAX_B64_DEPTH:
+    depth = _b64_depth.get()
+    if payloads and depth >= MAX_B64_DEPTH:
         return Assessment(
             verdict='block',
             confidence=0.99,
@@ -1262,11 +1264,11 @@ def _check_base64_pipes(candidates: Tuple[str, ...], strict: Optional[bool]) -> 
             ), advisory
         try:
             decoded = _b64_decode_lenient(payload).decode('utf-8', errors='ignore')
-            _b64_depth += 1
+            token = _b64_depth.set(depth + 1)
             try:
                 inner_res = evaluate(decoded, strict=strict)
             finally:
-                _b64_depth -= 1
+                _b64_depth.reset(token)
             if inner_res.advisory and advisory is None:
                 advisory = dict(inner_res.advisory)
             if not inner_res.allowed:

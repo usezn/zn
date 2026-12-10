@@ -48,7 +48,7 @@ class TestBase64Depth(unittest.TestCase):
 
     def test_depth_counter_resets(self):
         R.evaluate(nest(R.MAX_B64_DEPTH + 3, 'echo hello world'))
-        self.assertEqual(R._b64_depth, 0)
+        self.assertEqual(R._b64_depth.get(), 0)
 
     def test_deep_chain_that_hung_returns_fast(self):
         # 60 levels is a string of several GB; the hard size cap blocks it before any scanning.
@@ -63,6 +63,34 @@ class TestBase64Depth(unittest.TestCase):
         with _Limit(15):
             res = R.evaluate(nest(50))
         self.assertEqual(res.verdict, 'block')
+
+
+class TestBase64DepthConcurrency(unittest.TestCase):
+    def test_concurrent_calls_do_not_share_depth(self):
+        import threading
+        deep = nest(40, 'echo hello')
+        shallow = nest(3, 'echo hello')
+        errors = []
+        barrier = threading.Barrier(8)
+
+        def run(text, expect_block):
+            try:
+                barrier.wait()
+                for _ in range(20):
+                    v = R.evaluate(text).verdict
+                    if (v == 'block') != expect_block:
+                        errors.append((expect_block, v))
+            except Exception as e:  # pragma: no cover
+                errors.append(e)
+
+        threads = [threading.Thread(target=run, args=(deep, True)) for _ in range(4)]
+        threads += [threading.Thread(target=run, args=(shallow, False)) for _ in range(4)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(errors, [])
+        self.assertEqual(R._b64_depth.get(), 0)
 
 
 if __name__ == '__main__':
