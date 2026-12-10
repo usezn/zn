@@ -18,17 +18,27 @@ const LEDGER_FILE_MODE = 0o600;
 
 function ensureZnDir(filePath = EVIDENCE_FILE) {
   const dir = path.dirname(filePath);
-  if (!fs.existsSync(dir)) {
-    // mkdir's mode is masked by the umask, and a new folder under a setgid parent (a shared TMPDIR, for one)
-    // inherits the setgid bit. chmod sets the exact mode afterwards, and 0700 clears that bit.
-    fs.mkdirSync(path.dirname(dir), { recursive: true, mode: LEDGER_DIR_MODE });
+  if (fs.existsSync(dir)) return;
+  // Create the missing folders one at a time, top down, so each one this call creates ends 0700. mkdir's mode
+  // is masked by the umask, and a new folder under a setgid parent (a shared TMPDIR, for one) inherits the
+  // setgid bit; chmod sets the exact mode afterwards, and 0700 clears that bit. A folder that already existed
+  // is never touched.
+  const missing = [];
+  let cur = dir;
+  while (cur && !fs.existsSync(cur)) {
+    missing.push(cur);
+    const next = path.dirname(cur);
+    if (next === cur) break;
+    cur = next;
+  }
+  for (const folder of missing.reverse()) {
     try {
-      fs.mkdirSync(dir, { mode: LEDGER_DIR_MODE });
+      fs.mkdirSync(folder, { mode: LEDGER_DIR_MODE });
     } catch (e) {
-      if (e.code === 'EEXIST') return;
+      if (e.code === 'EEXIST') continue;
       throw e;
     }
-    if (process.platform !== 'win32') fs.chmodSync(dir, LEDGER_DIR_MODE);
+    if (process.platform !== 'win32') fs.chmodSync(folder, LEDGER_DIR_MODE);
   }
 }
 
