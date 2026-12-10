@@ -1823,13 +1823,16 @@ Recent Events (last ${Math.min(options.tail, stats.total)}):
   }
 
   if (command === 'status') {
+    // The home folder is written as ~, as in `check --json`, so the output is safe to paste into an issue.
+    const { hideHome } = require('../lib/check');
+    const say = (t) => process.stdout.write(hideHome(t));
     const cloudKey = require('../lib/cloud-key');
     const found = await cloudKey.resolveApiKey(options);
     const marker = cloudKey.readMarker();
     const hasKey = Boolean(found);
     const cloud = isCloudEnabled(options);
     const keyWhere = found ? ({ environment: 'ZN_API_KEY', flag: '--key', keychain: 'saved by zn-gate connect, in your system keychain', vault: 'saved by zn-gate connect, in the zn vault' })[found.source] : null;
-    process.stdout.write(`
+    say(`
 ${sym(process.env, '🛡️', undefined, '  ')}zn-gate Status:
   Package Version : ${VERSION}
   Rules Version   : ${RULES_VERSION} (scrub ${SCRUB_RULES_VERSION}, audit ${AUDIT_RULES_VERSION})
@@ -1854,8 +1857,8 @@ ${sym(process.env, '🛡️', undefined, '  ')}zn-gate Status:
           mcp: Boolean(mcp && JSON.stringify(mcp).includes('secrets-mcp')),
           mcpCommand: mcp && mcp.command ? [mcp.command, ...(Array.isArray(mcp.args) ? mcp.args : [])] : null,
         });
-        for (const n of notes) process.stdout.write('  Claude Code     : ' + n + '\n');
-        if (notes.length) process.stdout.write('\n');
+        for (const n of notes) say('  Claude Code     : ' + n + '\n');
+        if (notes.length) say('\n');
       }
     } catch (_) { /* status never fails on this check */ }
     // zn installed through the organization's managed configuration (read-only).
@@ -1865,26 +1868,26 @@ ${sym(process.env, '🛡️', undefined, '  ')}zn-gate Status:
         let there = false;
         try { there = Boolean(require('../lib/agents').getAdapter(id).detect()); } catch (_) { there = false; }
         const m = there ? mp.managedInstall(id) : null;
-        if (m) process.stdout.write('  ' + label.padEnd(16) + ': zn is installed (managed): ' + m.files.join(', ') + '\n\n');
+        if (m) say('  ' + label.padEnd(16) + ': zn is installed (managed): ' + m.files.join(', ') + '\n\n');
       }
     } catch (_) { /* status never fails on this check */ }
     // Cursor's enterprise hooks.json (read-only).
     try {
       if (require('../lib/agents/cursor').detect()) {
         const notes = require('../lib/agents/managed-policy').cursorPolicyWarnings();
-        for (const n of notes) process.stdout.write('  Cursor          : ' + n + '\n');
-        if (notes.length) process.stdout.write('\n');
+        for (const n of notes) say('  Cursor          : ' + n + '\n');
+        if (notes.length) say('\n');
       }
     } catch (_) { /* status never fails on this check */ }
     // Hooks written by an older zn-gate (read-only, no network; a warning only: it never changes the exit status).
     try {
       const w = require('../lib/hooks-list').staleWarning({});
-      if (w) process.stdout.write(w);
+      if (w) say(w);
     } catch (_) { /* status never fails on this check */ }
     // An end-of-life or unpatched Node.js (a warning only: it never changes the exit status).
     try {
       const adv = require('../lib/node-support').nodeAdvice(process.versions.node);
-      if (adv) process.stdout.write('  Node.js         : ' + adv.message + '\n\n');
+      if (adv) say('  Node.js         : ' + adv.message + '\n\n');
     } catch (_) { /* status never fails on this check */ }
     process.exit(0);
   }

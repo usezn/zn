@@ -16,7 +16,7 @@ Something does not work and you are about to ask in [Discussions](https://github
    npx -y zn-gate check --json
    ```
 
-   Made to paste into a support request: it has no secret values, and it writes your home folder as `~`. The field list is in [Machine-readable output](../check.md#machine-readable-output).
+   Made to paste into a support request: it has no secret values, and it writes your home folder as `~` (the text form of `check` and `status` does the same). The field list is in [Machine-readable output](../check.md#machine-readable-output).
 
 3. **Which version is installed, and is the cloud check on?**
 
@@ -38,7 +38,7 @@ Add the message you saw, your operating system, and what you did before it appea
 
 ## Leave secrets out of what you paste
 
-`zn-gate check` runs with a fake key in a temporary folder and `zn-gate check --json` has no secret values, so their output is safe to paste. Everything else you send follows one rule: leave out any secret. Read the text once more and take out anything that looks like a key, a token or a passphrase before you post it.
+`zn-gate check` runs with a fake key in a temporary folder, `zn-gate check --json` has no secret values, and `check` and `status` write your home folder as `~` in both forms, so their output is safe to paste. Everything else you send follows one rule: leave out any secret. Read the text once more and take out anything that looks like a key, a token or a passphrase before you post it.
 
 ## Related
 

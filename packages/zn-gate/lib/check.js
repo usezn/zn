@@ -1556,11 +1556,29 @@ async function check(opts = {}) {
   return { results, removed: !fs.existsSync(dir), warnings: [...nodeWarnings(opts, env), ...loaderWarnings(env)] };
 }
 
+/**
+ * Replaces the home folder with "~" in a string (both spellings of it when the folder is behind a link). Used by
+ * `check`, `check --json` and `status`, so what a user pastes into an issue does not carry the account name.
+ */
+function hideHome(v, home) {
+  if (typeof v !== 'string') return v;
+  const base = home || os.homedir();
+  let out = v;
+  // Longest first: when one form contains the other (macOS /var/... is /private/var/...), replacing the shorter
+  // one first would leave a mangled path such as '/private~/...'.
+  const forms = [...new Set([base, (() => { try { return fs.realpathSync(base); } catch (_) { return base; } })()])]
+    .sort((a, b) => b.length - a.length);
+  for (const h of forms) {
+    if (h && h.length > 1) out = out.split(h).join('~');
+  }
+  return out;
+}
+
 /** Plain-language report; returns the exit code (0 when every agent set up is protected). */
 function report({ results, removed, warnings }, write) {
   const { winCommandText } = require('./zn-command');
   const out = write || ((s) => process.stdout.write(s));
-  const w = (s) => out(winCommandText(s));
+  const w = (s) => out(winCommandText(hideHome(s)));
   w('\nzn-gate check: does zn stop your coding agent from reading a secret?\n\n');
   w('zn made a test folder with a fake key in a .env file and an ordinary file next to it, then asked\n');
   w('each agent\'s zn hook whether the agent may read them. This is what happened:\n\n');
@@ -1640,18 +1658,7 @@ function exitCodeOf(results) {
  */
 function toJson({ results, removed, warnings }, opts = {}) {
   const home = opts.home || os.homedir();
-  const hide = (v) => {
-    if (typeof v !== 'string') return v;
-    let out = v;
-    // Longest first: when one form contains the other (macOS /var/... is /private/var/...), replacing the shorter
-    // one first would leave a mangled path such as '/private~/...'.
-    const forms = [...new Set([home, (() => { try { return fs.realpathSync(home); } catch (_) { return home; } })()])]
-      .sort((a, b) => b.length - a.length);
-    for (const h of forms) {
-      if (h && h.length > 1) out = out.split(h).join('~');
-    }
-    return out;
-  };
+  const hide = (v) => hideHome(v, home);
   const agents = results.map((r) => ({
     id: r.id,
     name: r.name,
@@ -1677,4 +1684,4 @@ function toJson({ results, removed, warnings }, opts = {}) {
   };
 }
 
-module.exports = { check, report, toJson, exitCodeOf, FAKE_LINE, AGENTS, _internal: { removeTestFolder, cliHooks, loaderWarnings, PLUGIN_UPDATE_NOTE, olderVersion, pluginManifest, zcodeRelevant, spawnHook, runLive, gitBash, PLUGIN_NODE_MIN, pluginNodeOk, pluginNodeMessage, pluginNodeStatus, pluginNodeProblem, resolveHookNode, hookEntries, matcherCovers, parseCommand, decisionOf, claudePlugin, claudePluginRootProblem, claudePreToolProblem, claudePreHook, claudePluginRun, cursorZnPlugin, CLAUDE_PRE_COMMAND, CLAUDE_CHECK_COMMAND, ZCODE_PRE_WORDS, pluginVersionNote } };
+module.exports = { check, report, toJson, hideHome, exitCodeOf, FAKE_LINE, AGENTS, _internal: { removeTestFolder, cliHooks, loaderWarnings, PLUGIN_UPDATE_NOTE, olderVersion, pluginManifest, zcodeRelevant, spawnHook, runLive, gitBash, PLUGIN_NODE_MIN, pluginNodeOk, pluginNodeMessage, pluginNodeStatus, pluginNodeProblem, resolveHookNode, hookEntries, matcherCovers, parseCommand, decisionOf, claudePlugin, claudePluginRootProblem, claudePreToolProblem, claudePreHook, claudePluginRun, cursorZnPlugin, CLAUDE_PRE_COMMAND, CLAUDE_CHECK_COMMAND, ZCODE_PRE_WORDS, pluginVersionNote } };

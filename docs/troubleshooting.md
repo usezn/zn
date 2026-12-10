@@ -22,7 +22,7 @@ Start here if you are not sure the message you met is in this page.
 
 Before you paste zn-gate output into an issue, a discussion or a chat, go through this list. Run every command in your own terminal.
 
-1. **Start with `zn-gate check --json`.** It holds no secret values and writes your home folder as `~`. The [checklist of commands to paste](examples/doctor-before-asking-for-help.md) lists what to run and what each command prints.
+1. **Start with `zn-gate check --json`.** It holds no secret values and writes your home folder as `~`; the text output of `check` and `status` does the same. The [checklist of commands to paste](examples/doctor-before-asking-for-help.md) lists what to run and what each command prints.
 2. **Read `zn why` and `zn evidence` output before you paste it.** A record in the decision log keeps only the first 120 characters of what was checked, with secrets replaced first, and `zn why` removes secrets from that text once more. Redaction works by recognising the format of a secret: a password written in a sentence, or a value zn does not recognise, stays as it is. The full text of a command or a file is not kept, only a SHA-256 hash of it. When you export the log with `zn-gate evidence --export`, paste only the records you need.
 3. **Read `zn audit` output before you paste it.** Each `evidence:` line is cut to 160 characters, secrets in it become `[REDACTED:<TYPE>]`, and every URL is shortened to `scheme://host[:port]`. It still shows file names and lines from your own project, and a password written in prose is not redacted. See [what an audit report shows](audit.md#limitations).
 4. **Never paste these files or values:**
