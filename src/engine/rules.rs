@@ -512,9 +512,11 @@ fn residual_text(lower: &str) -> String {
         .iter()
         .map(|s| s.split_whitespace().collect())
         .collect();
-    // cmd `set name=value` with `%name%` expands before anything runs, and the expansion is capped: the
-    // text exemptions must not hide an over-limit line, so they are off for such lines too.
-    let expands_variables = lower.contains('%') && lower.contains("set ");
+    // cmd expands `%name%` (and `%1`, `%*`, `%~...`) before it parses the line, so a variable set earlier or
+    // inherited from the environment can hold a command separator and a command: `echo reboot %X%` with
+    // X=`x & reboot` runs reboot. Its value is not known here, so any `%` switches the text exemptions off.
+    // This also keeps them from hiding an over-limit `set name=value` expansion.
+    let expands_variables = lower.contains('%');
     // A blank other than a space or a line break (tab, VT, FF, NEL, NBSP ...) in the line is not how a person
     // writes text: the exemptions are off, so `echo ok<TAB>reboot` is read word by word.
     let odd_blank = lower
@@ -2524,6 +2526,29 @@ mod tests {
             assert!(blocked("run_command", "command", cmd), "{cmd}");
         }
         for cmd in ["echo reboot required", "printf 'shutdown in 5'"] {
+            assert!(!blocked("run_command", "command", cmd), "{cmd}");
+        }
+    }
+
+    #[test]
+    fn cmd_percent_variables_switch_exemptions_off() {
+        // An inherited cmd variable is expanded before the line is parsed: with PAYLOAD=`x & reboot`,
+        // `echo reboot %PAYLOAD%` runs reboot. No `set` in the line is needed.
+        for cmd in [
+            "echo reboot %PAYLOAD%",
+            "echo reboot required %X%",
+            "printf 'shutdown in 5' %X%",
+            "echo %X% reboot",
+            "echo reboot %1",
+            "echo reboot %*",
+            "echo reboot %~1",
+            "git commit -m reboot %X%",
+            "gh pr create -t reboot %X%",
+        ] {
+            assert!(blocked("run_command", "command", cmd), "{cmd}");
+        }
+        // Text without a `%` keeps its exemption.
+        for cmd in ["echo reboot required", "git commit -m \"fix reboot\""] {
             assert!(!blocked("run_command", "command", cmd), "{cmd}");
         }
     }
