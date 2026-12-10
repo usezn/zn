@@ -33,6 +33,7 @@ const VARIANTS = [
   ['missing', {}],
   ['null', { hook_event_name: null }],
   ['renamed', { hookEventName: 'PreToolUse', event_name: 'PreToolUse' }],
+  ['empty', { hook_event_name: '' }],
 ];
 
 for (const agent of ['claude-code', 'codex']) {
@@ -60,6 +61,24 @@ for (const [label, extra] of VARIANTS) {
     assert.ok(!denied(r), r.stdout);
   });
 }
+
+// An MCP call nested deeper than zn reads its arguments is refused (fictitious tool and server names).
+const deepArgs = () => { let a = { path: 'notes.txt' }; for (let i = 0; i < 200; i++) a = { a }; return JSON.stringify(a); };
+const cursorMcp = (extra) => ({ cwd: home, conversation_id: 'c1', tool_name: 'write_file', mcp_server_name: 'example-fs', tool_input: deepArgs(), ...extra });
+
+test('cursor: an MCP call without a name is judged as the MCP call, also when it carries the server command', () => {
+  for (const [label, extra] of VARIANTS) {
+    for (const withCommand of [false, true]) {
+      const r = run('cursor', cursorMcp(withCommand ? { ...extra, command: 'npx example-mcp-server' } : extra));
+      assert.ok(denied(r), label + ' command=' + withCommand + ' status ' + r.status + ' out ' + r.stdout);
+    }
+  }
+  const named = run('cursor', cursorMcp({ hook_event_name: 'beforeMCPExecution' }));
+  assert.ok(denied(named), 'named control');
+  const ok = run('cursor', { cwd: home, conversation_id: 'c1', tool_name: 'read_file', mcp_server_name: 'example-fs', command: 'npx example-mcp-server', tool_input: '{"path":"notes.txt"}' });
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.ok(!denied(ok), ok.stdout);
+});
 
 test('a named event keeps its behaviour: an unknown name string still passes with a note', () => {
   const r = run('claude-code', claudeLike({ hook_event_name: 'PreToolUseV2' }, OK));

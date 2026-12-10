@@ -72,11 +72,13 @@ function normalize(raw) {
   if (!raw || typeof raw !== 'object') return null;
   // An event with no readable name (missing, null or renamed) is judged by its shape as the most protective kind: a shell command is
   // checked as beforeShellExecution, an MCP call as beforeMCPExecution, a file read as beforeReadFile, a tool call as preToolUse.
-  const given = typeof raw.hook_event_name === 'string' ? raw.hook_event_name : undefined;
+  // An MCP call is recognised first: its payload may also carry the server's own command, which is not what the call does.
+  // An empty name is no name.
+  const given = typeof raw.hook_event_name === 'string' && raw.hook_event_name !== '' ? raw.hook_event_name : undefined;
   const hasKey = (k) => raw[k] !== undefined && raw[k] !== null;
   const name = given !== undefined ? given
-    : typeof raw.command === 'string' ? 'beforeShellExecution'
-      : hasKey('tool_name') && hasKey('mcp_server_name') ? 'beforeMCPExecution'
+    : hasKey('tool_name') && hasKey('mcp_server_name') ? 'beforeMCPExecution'
+      : typeof raw.command === 'string' ? 'beforeShellExecution'
         : hasKey('tool_name') || hasKey('tool_input') ? 'preToolUse'
           : typeof raw.file_path === 'string' ? 'beforeReadFile'
             : typeof raw.prompt === 'string' ? 'beforeSubmitPrompt' : undefined;
