@@ -112,7 +112,8 @@ async function main(args, ioIn) {
     };
     const text = opts.format === 'json' ? report.toJson(result, meta) : opts.format === 'sarif' ? report.toSarif(result, meta) : report.toText(result, meta);
     if (opts.output) {
-      fs.writeFileSync(path.resolve(io.cwd, opts.output), text, 'utf8');
+      // A new report file is private (0600), like every other file zn writes; an existing file keeps its mode.
+      fs.writeFileSync(path.resolve(io.cwd, opts.output), text, { encoding: 'utf8', mode: 0o600 });
       const s = report.summarize(result, opts.failOn);
       io.stderr.write('zn audit: ' + s.findings + ' finding' + (s.findings === 1 ? '' : 's') + ' written to ' + opts.output + '\n');
     } else {

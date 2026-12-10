@@ -1633,7 +1633,7 @@ ${ruleLine(process.env, 60)}\n`);
           const text = exportLib.manifestText({
             format, source: require('path').basename(EVIDENCE_FILE), res, exportSha256, generator: `zn-gate ${VERSION}`,
           });
-          fs.writeFileSync(`${options.output}.manifest.json`, text, { flag: 'wx' });
+          fs.writeFileSync(`${options.output}.manifest.json`, text, { flag: 'wx', mode: 0o600 });
         } catch (err) {
           if (err && err.code === 'EEXIST') {
             process.stderr.write(`zn-gate: ${options.output}.manifest.json already exists or is a link; --manifest does not overwrite it. Remove it or choose another --output.

@@ -812,7 +812,9 @@ def _write_manifest(output: str, fmt: str, check: Dict[str, Any]) -> int:
     try:
         text = manifest_text(fmt=fmt, source=os.path.basename(EVIDENCE_FILE), check=check,
                              export_sha256=sha256_file(output), generator=f"zn-gate {__version__}")
-        with open(output + ".manifest.json", "x", encoding="utf-8", newline="") as manifest_file:
+        # Created new (O_EXCL) and private (0600), like the export itself.
+        fd = os.open(output + ".manifest.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
+        with open(fd, "w", encoding="utf-8", newline="") as manifest_file:
             manifest_file.write(text)
     except FileExistsError:
         print(f"zn-gate: {output}.manifest.json already exists or is a link; --manifest does not overwrite it. Remove it or choose another --output.", file=sys.stderr)

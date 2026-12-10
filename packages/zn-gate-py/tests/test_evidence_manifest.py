@@ -259,3 +259,16 @@ def test_jsonl_export_reads_only_what_the_chain_check_covered(tmp_path, monkeypa
         if fmt == "jsonl":
             assert res["content"] == original
         log.write_text(original, encoding="utf-8")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="file modes are POSIX only")
+def test_manifest_is_private_under_umask_0(tmp_path):
+    home, _log = _home(tmp_path, RECORDS)
+    out = tmp_path / "export.jsonl"
+    old = os.umask(0)
+    try:
+        r = _run(home, "--output", str(out), "--manifest")
+    finally:
+        os.umask(old)
+    assert r.returncode == 0, r.stderr
+    assert os.stat(str(out) + ".manifest.json").st_mode & 0o777 == 0o600
