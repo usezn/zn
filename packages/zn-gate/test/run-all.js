@@ -24,6 +24,12 @@ const testDir = __dirname;
 // Add a name here with a comment saying why.
 const EXCLUDE = [];
 
+// The two slowest plain-node files. CI sets ZN_SKIP_SLOW_DUPLICATES=1 on every Node.js version except one, so the
+// two files run once per pipeline instead of once per version; without the variable (a local run, the nightly
+// coverage run) every file runs.
+const SLOW_DUPLICATES = ['hooks_supervisor.test.js', 'shield_framing_limits.test.js'];
+const SKIP_SLOW = process.env.ZN_SKIP_SLOW_DUPLICATES === '1';
+
 // Test-looking files that have their own explicit step.
 const EXPLICIT = ['integration/test_agent_workflows.js'];
 const TEST_NAME = /(\.test\.[cm]?js|_test\.js)$/;
@@ -55,13 +61,18 @@ function load() {
   if (dup.length) throw new Error('runner-plain.json lists a file twice: ' + dup.join(', '));
   const bad = EXCLUDE.filter((f) => !fs.existsSync(path.join(testDir, f)));
   if (bad.length) throw new Error('EXCLUDE names missing files: ' + bad.join(', '));
+  const slowMissing = SLOW_DUPLICATES.filter((f) => !plain.includes(f));
+  if (slowMissing.length) throw new Error('SLOW_DUPLICATES names files that are not in runner-plain.json: ' + slowMissing.join(', '));
 
   const discovered = fs.readdirSync(testDir).filter((f) => f.endsWith('.test.js')).sort();
   const harness = discovered.filter((f) => !plain.includes(f) && !EXCLUDE.includes(f));
 
   const rel = (f) => 'test/' + f;
   const steps = [];
-  for (const f of plain) steps.push({ label: rel(f), args: [rel(f)] });
+  for (const f of plain) {
+    if (SKIP_SLOW && SLOW_DUPLICATES.includes(f)) continue;
+    steps.push({ label: rel(f), args: [rel(f)] });
+  }
   if (!harness.length) throw new Error('no test/*.test.js files found for node --test');
   steps.push({ label: 'node --test (' + harness.length + ' files)', args: ['--test', ...harness.map(rel)], files: harness.map(rel) });
   steps.push({ label: 'test/integration/test_agent_workflows.js', args: ['test/integration/test_agent_workflows.js'] });

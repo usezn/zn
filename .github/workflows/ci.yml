@@ -114,6 +114,8 @@ jobs:
       - uses: ./.github/actions/node-tests
         with:
           node-version: 22.x
+          # c8 coverage only in the scheduled and manual runs (the nightly run on next starts one).
+          coverage: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
           full: ${{ (github.event_name != 'pull_request' && github.event_name != 'merge_group') || github.base_ref == 'main' || startsWith(github.base_ref, 'release/') || github.event.merge_group.base_ref == 'refs/heads/main' || startsWith(github.event.merge_group.base_ref, 'refs/heads/release/') || contains(github.event.pull_request.labels.*.name, 'full-ci') }}
 
   test-node-18:
