@@ -986,7 +986,10 @@ async function runScanPackage(args, options) {
   try {
     pkg = await fetchPackageForScan(spec);
   } catch (err) {
-    return fail(err.message);
+    // When a proxy never answers, Node's fetch keeps the socket of the aborted request open, and that keeps the
+    // process alive after the message. Exit once the message is written, so the command never hangs.
+    process.stderr.write('zn-gate scan: ' + err.message + '\n', () => process.exit(2));
+    return 2;
   }
   const label = 'npm ' + pkg.name + '@' + pkg.version;
   try {
@@ -1354,7 +1357,7 @@ async function main() {
     return;
   }
 
-  if (BROKER_COMMANDS.has(args[0]) && (args[0] === 'uninstall' || !(args.length === 2 && (args[1] === '-h' || args[1] === '--help')))) {
+  if (BROKER_COMMANDS.has(args[0]) && (args[0] === 'uninstall' || args[0] === 'hooks' || !(args.length === 2 && (args[1] === '-h' || args[1] === '--help')))) {
     await runBrokerCommand(args[0], args.slice(1));
     return;
   }

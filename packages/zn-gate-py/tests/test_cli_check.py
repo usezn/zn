@@ -94,9 +94,14 @@ class TestCheckCommand(unittest.TestCase):
     def test_writes_only_inside_a_temp_folder(self):
         import os
         import tempfile
-        before = set(os.listdir(tempfile.gettempdir()))
-        run_check()
-        self.assertEqual(set(os.listdir(tempfile.gettempdir())) - before, set())
+        from unittest import mock
+        # A folder made for this test only: other processes on a shared host write to the global temp folder,
+        # so a snapshot of that folder sees their files too.
+        with tempfile.TemporaryDirectory(prefix="zn_check_tmp_") as private, \
+                mock.patch.object(tempfile, "tempdir", private), \
+                mock.patch.dict(os.environ, {"TMPDIR": private}):
+            run_check()
+            self.assertEqual(os.listdir(private), [])
 
     def test_check_is_not_an_npm_only_command(self):
         self.assertNotIn("check", cli.NPM_ONLY_COMMANDS)

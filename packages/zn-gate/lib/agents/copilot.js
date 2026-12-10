@@ -66,6 +66,7 @@
 const fs = require('fs');
 const { fileURLToPath } = require('url');
 const os = require('os');
+const { whichSync } = require('../exe');
 const path = require('path');
 const { outsideRel } = require('../path-outside');
 const cfg = require('./config-file');
@@ -737,6 +738,8 @@ function uninstall(opts = {}) {
 }
 
 function detect(opts = {}) {
+  // The copilot program on PATH counts: its ~/.copilot folder only appears after the first run.
+  if (whichSync('copilot', (opts.env || process.env).PATH || '')) return true;
   return fs.existsSync(copilotHome(opts));
 }
 

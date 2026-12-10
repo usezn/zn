@@ -11,7 +11,8 @@
  *              "instructionSignatureIssuer": "https://issuer.example",
  *              "instructionSignatureOffline": true}}              // do not look the signature up in the public log
  * Any other value of "instructionSignatures" counts as on: a setting that cannot be read is never a way to switch the
- * check off.
+ * check off. The same goes for the config file itself: when it exists but cannot be used (not readable, not JSON, not an
+ * object) the check is on with default settings and says so. Only an absent config file means off.
  *
  * A signature sits next to the file: `<file>.sig` (a detached signature, verified with the key) or `<file>.sigstore.json`
  * / `<file>.bundle` (a Sigstore bundle, verified with the key or with the signer identity). zn does not verify
@@ -20,13 +21,15 @@
  *
  * The check only warns (it never blocks): a file with a signature that does not verify, a signature zn cannot verify
  * (no cosign, no key), and a file with no signature that changed since the last time zn looked at it. The first time a
- * file is seen only sets the baseline.
+ * file is seen only sets the baseline. A file over 1 MiB and files past the limit of MAX_FILES per run cannot be
+ * checked and are reported, never skipped silently.
  */
 
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { spawnSync } = require('child_process');
+const { localOnlyEnv } = require('./env-flag');
 
 const BUNDLE_SUFFIXES = ['.sigstore.json', '.bundle'];
 const SIG_SUFFIX = '.sig';
@@ -34,9 +37,14 @@ const MAX_FILE = 1024 * 1024;
 const VERIFY_TIMEOUT_MS = 5000; // one verification
 const TOTAL_BUDGET_MS = 12000; // all verifications of one run: a hook must finish well inside the agent's own limit
 const MAX_FILES = 64;
+const TOO_LARGE = Symbol('too large');
 
-/** { on, key, identity, issuer, offline, badConfig } from the "hooks" object of the config file. */
-function settingsOf(hooks) {
+/**
+ * { on, key, identity, issuer, offline, badConfig, configProblem } from the "hooks" object of the config file.
+ * `configProblem` is a short text when the config file exists but cannot be used: the check is then on (with whatever
+ * the file does not say left at its default) and reports it.
+ */
+function settingsOf(hooks, configProblem) {
   const h = hooks && typeof hooks === 'object' ? hooks : {};
   const v = h.instructionSignatures;
   const word = typeof v === 'string' ? v.toLowerCase() : null;
@@ -47,8 +55,10 @@ function settingsOf(hooks) {
     if (h[k] !== undefined && str(h[k]) === null) badConfig = true;
   }
   const bad = !off && v !== true && word !== 'warn';
+  const problem = typeof configProblem === 'string' && configProblem ? configProblem : null;
   return {
-    on: !off,
+    on: !off || problem !== null,
+    configProblem: problem,
     key: str(h.instructionSignatureKey),
     identity: str(h.instructionSignatureIdentity),
     issuer: str(h.instructionSignatureIssuer),
@@ -61,15 +71,84 @@ function isFile(p) {
   try { return fs.statSync(p).isFile(); } catch (_) { return false; }
 }
 
-/** The cosign program on PATH, or null. */
-function findCosign(pathEnv) {
+/**
+ * True when `p` is `root` or inside it, after both are resolved through symbolic links. A candidate that cannot be
+ * resolved is not trusted (true); a root that cannot be resolved says nothing about the candidate (false: its written
+ * form is still checked by lexicallyInside).
+ */
+function insideTree(p, root) {
+  let rp;
+  let rr;
+  try { rp = fs.realpathSync(p); } catch (_) { return true; }
+  try { rr = fs.realpathSync(root); } catch (_) { return false; }
+  const rel = path.relative(rr, rp);
+  return rel === '' || (!rel.startsWith('..' + path.sep) && rel !== '..' && !path.isAbsolute(rel));
+}
+
+/** The home folder of the operating-system account (never HOME or USERPROFILE: a project can set those), or null. */
+function accountHome() {
+  try {
+    const z = require('./stats').userHome();
+    return z ? path.dirname(z) : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+/**
+ * True when `root` is not a specific folder: the file system root, the account's home folder, or a folder that holds
+ * it. A session that starts in one of those has no project tree to keep the verifier out of, and treating it as one
+ * would reject every cosign installed under it (/usr/local/bin, ~/go/bin).
+ */
+function tooBroadRoot(root, home) {
+  const r = path.resolve(root);
+  if (path.parse(r).root === r) return true;
+  if (!home) return false;
+  const forms = [r];
+  try { forms.push(fs.realpathSync(r)); } catch (_) { /* the written form is enough */ }
+  const homes = [path.resolve(home)];
+  try { homes.push(fs.realpathSync(home)); } catch (_) { /* idem */ }
+  return forms.some((f) => path.parse(f).root === f || homes.some((h) => lexicallyInside(h, f)));
+}
+
+/** True when `p` is `root` or inside it by its written path alone (no link is followed). */
+function lexicallyInside(p, root) {
+  const rel = path.relative(path.resolve(root), path.resolve(p));
+  return rel === '' || (!rel.startsWith('..' + path.sep) && rel !== '..' && !path.isAbsolute(rel));
+}
+
+/**
+ * True when a candidate program is inside an untrusted root by any route: the path as written (before links are
+ * followed), the PATH folder after links, or the final target of the program.
+ */
+function candidateIsUntrusted(dir, name, roots) {
+  const lexical = path.join(path.resolve(dir), name);
+  const forms = [lexical];
+  try { forms.push(path.join(fs.realpathSync(dir), name)); } catch (_) { return true; }
+  const rootForms = [];
+  for (const r of roots) {
+    rootForms.push(r);
+    try { rootForms.push(fs.realpathSync(r)); } catch (_) { /* the written form still counts */ }
+  }
+  if (forms.some((f) => rootForms.some((r) => lexicallyInside(f, r)))) return true;
+  return roots.some((r) => insideTree(lexical, r));
+}
+
+/**
+ * The cosign program on PATH, or null. A program inside one of `untrustedRoots` (the project or session folder, and
+ * the folder of the checked file) is never used, whether its path as written, its PATH folder or its final target
+ * (after links) is inside such a folder (a root that is the file system root, the account's home folder or a folder that holds it is ignored, and so is a root that cannot be resolved), even when its folder is on PATH as an absolute entry: the project is what is being checked, so it cannot supply the verifier.
+ */
+function findCosign(pathEnv, untrustedRoots) {
+  const home = accountHome();
+  const roots = (Array.isArray(untrustedRoots) ? untrustedRoots : []).filter((r) => typeof r === 'string' && r.length > 0 && !tooBroadRoot(r, home));
   const dirs = String(pathEnv === undefined ? process.env.PATH || '' : pathEnv).split(path.delimiter).filter(Boolean);
   const names = process.platform === 'win32' ? ['cosign.exe', 'cosign.cmd', 'cosign.bat'] : ['cosign'];
   for (const d of dirs) {
     if (!path.isAbsolute(d)) continue; // a relative PATH entry is the project folder: never run a program from it
     for (const n of names) {
       const p = path.join(d, n);
-      if (isFile(p)) return p;
+      if (isFile(p) && !candidateIsUntrusted(d, n, roots)) return p;
     }
   }
   return null;
@@ -99,6 +178,11 @@ function statusOf(file, settings, deps = {}) {
   }
   const keyed = settings.key && path.isAbsolute(settings.key) && isFile(settings.key);
   const keyless = settings.identity && settings.issuer;
+  // ZN_LOCAL_ONLY: cosign looks a signature up in the public transparency log unless told not to. Without the person's
+  // own "instructionSignatureOffline" choice the file is reported as not verified (never as verified without the log
+  // check), and cosign is not started.
+  const localOnly = deps.localOnly !== undefined ? deps.localOnly : localOnlyEnv();
+  if (localOnly && !settings.offline) return 'local_only';
   const args = ['verify-blob'];
   if (bundle) {
     if (!keyed && !keyless) return 'no_key';
@@ -111,11 +195,11 @@ function statusOf(file, settings, deps = {}) {
   else args.push('--certificate-identity', settings.identity, '--certificate-oidc-issuer', settings.issuer);
   if (settings.offline) args.push('--insecure-ignore-tlog=true');
   args.push('--', file);
-  const tool = deps.tool !== undefined ? deps.tool : findCosign(deps.pathEnv);
+  const tool = deps.tool !== undefined ? deps.tool : findCosign(deps.pathEnv, [deps.projectDir, process.cwd(), path.dirname(file)]);
   if (!tool) return 'no_tool';
   let r;
   try {
-    r = spawnSync(tool, args, { timeout: timeoutFor(deps), windowsHide: true, stdio: ['ignore', 'ignore', 'ignore'], shell: false });
+    r = spawnSync(tool, args, { timeout: timeoutFor(deps), windowsHide: true, stdio: ['ignore', 'ignore', 'ignore'], shell: false, killSignal: 'SIGKILL' });
   } catch (_) {
     return 'failed';
   }
@@ -135,7 +219,8 @@ function digest(text) {
 function contentKey(file) {
   try {
     const st = fs.statSync(file);
-    if (!st.isFile() || st.size > MAX_FILE) return null;
+    if (!st.isFile()) return null;
+    if (st.size > MAX_FILE) return TOO_LARGE;
     return digest(fs.readFileSync(file));
   } catch (_) {
     return null;
@@ -152,7 +237,9 @@ const REASONS = {
   failed: 'its signature does not verify',
   no_tool: 'it has a signature but zn found no `cosign` on PATH to verify it, so it is not verified',
   no_key: 'it has a signature but no public key or signer identity is set in the zn config, so it is not verified',
+  local_only: 'it has a signature, and checking it needs the public signature log on the network, which ZN_LOCAL_ONLY does not allow, so it is not verified (set instructionSignatureOffline to true to verify without the log)',
   unreadable: 'it has a signature but the file could not be read for verification, so it is not verified',
+  too_large: 'it is larger than 1 MiB, so zn did not check it and it is not verified',
 };
 
 /**
@@ -169,10 +256,20 @@ function check(files, settings, seen, deps = {}) {
   }
   const clock = typeof deps.now === 'function' ? deps.now : Date.now;
   const deadline = clock() + (typeof deps.budgetMs === 'number' ? deps.budgetMs : TOTAL_BUDGET_MS);
+  if (settings.configProblem) {
+    warnings.push('zn: the zn config file (~/.zn/config.json) exists but cannot be used (' + settings.configProblem + '), so the signed instruction files check runs with its default settings and signatures may not be verified.');
+  }
   let skipped = 0;
+  if (files.length > MAX_FILES) {
+    warnings.push('zn: zn checks at most ' + MAX_FILES + ' instruction files per run and there are more here, so the rest are not verified.');
+  }
   for (const file of files.slice(0, MAX_FILES)) {
     const content = contentKey(file);
     if (content === null) continue;
+    if (content === TOO_LARGE) {
+      warnings.push('zn: ' + shownName(file) + ' is not verified: ' + REASONS.too_large + '.');
+      continue; // the baseline stays as it was
+    }
     if (clock() >= deadline) { skipped += 1; continue; } // out of time: not verified, and the baseline stays as it was
     const pk = digest(path.resolve(file));
     const name = shownName(file);
@@ -202,7 +299,14 @@ function check(files, settings, seen, deps = {}) {
  */
 function filesFor(cwd, home, names) {
   const out = [];
-  const add = (p) => { if (out.length < MAX_FILES && isFile(p) && !out.includes(p)) out.push(p); };
+  // The list may be longer than MAX_FILES, so that check() can say the rest was not verified; it is bounded here.
+  const add = (p) => { if (out.length < MAX_FILES * 4 && isFile(p) && !out.includes(p)) out.push(p); };
+  // The user-level files come first: the folder of a project can hold many memory files, and they must not push these out.
+  if (home) {
+    add(path.join(home, '.claude', 'CLAUDE.md'));
+    add(path.join(home, '.codex', 'AGENTS.md'));
+    add(path.join(home, '.gemini', 'GEMINI.md'));
+  }
   if (typeof cwd === 'string' && path.isAbsolute(cwd)) {
     for (const n of names) add(path.join(cwd, n));
     add(path.join(cwd, '.claude', 'CLAUDE.md'));
@@ -216,11 +320,6 @@ function filesFor(cwd, home, names) {
         }
       } catch (_) { /* no memory folder */ }
     }
-  }
-  if (home) {
-    add(path.join(home, '.claude', 'CLAUDE.md'));
-    add(path.join(home, '.codex', 'AGENTS.md'));
-    add(path.join(home, '.gemini', 'GEMINI.md'));
   }
   return out.filter((p) => !p.endsWith(SIG_SUFFIX) && !BUNDLE_SUFFIXES.some((s) => p.endsWith(s)));
 }

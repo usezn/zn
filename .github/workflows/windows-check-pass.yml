@@ -1,0 +1,110 @@
+# Manual Windows check pass: launcher, hook exit codes, file access lists, junctions, PowerShell wrappers, scan cap.
+name: Windows check pass
+
+# A manual run on the free windows-latest runner that groups the existing Windows-relevant tests by area and
+# prints one "WINCHECK <ROW> PASS|PARTIAL|FAIL" line per area (.github/scripts/windows-check-pass.mjs). The rows
+# map to the table of .github/windows-check-pass/sheet-template.md; the run fills that table in and uploads it
+# with the full log of each row as an artifact.
+#
+# It only runs tests that already exist (windows-paths.yml and windows-hook-guard.yml run most of them on pull
+# requests and nightly); this workflow adds the per-area view and the findings sheet, and reports skipped tests
+# as PARTIAL instead of hiding them. It uses no secrets, only fake values, and writes only to the runner temp
+# folder. Run it from the Actions tab (Run workflow), on any branch.
+on:
+  workflow_dispatch:
+    inputs:
+      row:
+        description: Which area to check
+        required: true
+        default: all
+        type: choice
+        options:
+          - all
+          - LAUNCHER
+          - HOOK-EXIT
+          - VAULT-ACL
+          - LEDGER-ACL
+          - JUNCTION
+          - PS-WRAPPER
+          - SCAN-CAP
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-check-pass-${{ github.run_id }}
+  cancel-in-progress: false
+
+env:
+  NPM_CONFIG_FETCH_RETRIES: "5"
+  NPM_CONFIG_FETCH_RETRY_MINTIMEOUT: "20000"
+  NPM_CONFIG_FETCH_RETRY_MAXTIMEOUT: "120000"
+
+jobs:
+  windows-check-pass:
+    name: Windows check pass
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22.x
+          package-manager-cache: false
+      - name: Test the check pass script
+        run: node --test .github/scripts/windows-check-pass.test.mjs
+      - name: Set up Git Bash for the launcher tests
+        # Same setup as windows-paths.yml: a program started as /bin/sh is looked up in the root of a drive, so
+        # Git for Windows' usr/bin is linked as bin on each drive the tests use, and put on the PATH.
+        shell: pwsh
+        run: |
+          $git = 'C:\Program Files\Git'
+          if (-not (Test-Path "$git\usr\bin\sh.exe")) { throw "Git for Windows is not at $git" }
+          $drives = @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:TEMP, 'C:\') | Where-Object { $_ } | ForEach-Object { Split-Path -Qualifier $_ } | Sort-Object -Unique
+          foreach ($drive in $drives) {
+            if (-not (Test-Path "$drive\bin")) {
+              cmd /c mklink /D "$drive\bin" "$git\usr\bin"
+              if ($LASTEXITCODE -ne 0) { throw "could not link $drive\bin" }
+            }
+          }
+          "Path=$env:Path;$git\usr\bin" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          node -e "const cp = require('child_process'); const ok = (cwd) => cp.spawnSync('/bin/sh', ['-c', 'exit 0'], { cwd }).status === 0; process.exit(ok(process.cwd()) && ok(require('os').tmpdir()) ? 0 : 1)"
+          if ($LASTEXITCODE -ne 0) { throw "/bin/sh does not start from the workspace or the temp folder" }
+      - name: Check that Windows PowerShell 5.1 is the one the tests start
+        shell: powershell
+        run: |
+          if ($PSVersionTable.PSVersion.Major -ne 5) { throw "expected Windows PowerShell 5.1, got $($PSVersionTable.PSVersion)" }
+          $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+          if (-not (Test-Path $ps)) { throw "no powershell.exe at $ps" }
+      - name: Install zn-gate dependencies
+        working-directory: packages/zn-gate
+        run: npm ci --ignore-scripts
+      - name: Run the checks
+        # PowerShell, so that the tests see the Windows tools (whoami, icacls) first. The exit code is kept, and the
+        # next steps run either way so the findings sheet exists even when a row fails.
+        env:
+          ROW: ${{ inputs.row }}
+        run: |
+          node .github/scripts/windows-check-pass.mjs run --row "$env:ROW" --out "$env:RUNNER_TEMP\wincheck" | Tee-Object -FilePath "$env:RUNNER_TEMP\wincheck-lines.txt"
+          exit $LASTEXITCODE
+      - name: Fill in the findings sheet
+        if: ${{ !cancelled() }}
+        run: |
+          if (Test-Path "$env:RUNNER_TEMP\wincheck\results.json") {
+            node .github/scripts/windows-check-pass.mjs report --results "$env:RUNNER_TEMP\wincheck\results.json" --template .github/windows-check-pass/sheet-template.md --out "$env:RUNNER_TEMP\wincheck\findings.md"
+            Get-Content "$env:RUNNER_TEMP\wincheck\findings.md" | Add-Content -Path $env:GITHUB_STEP_SUMMARY
+          } else {
+            "No results were written: the run stopped before the checks." | Add-Content -Path $env:GITHUB_STEP_SUMMARY
+          }
+      - name: Upload the findings and logs
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-check-pass
+          path: |
+            ${{ runner.temp }}/wincheck
+            ${{ runner.temp }}/wincheck-lines.txt
+          if-no-files-found: warn
+          retention-days: 30

@@ -1,6 +1,8 @@
 'use strict';
 
 process.env.ZN_STATS = 'off';
+delete process.env.AZURE_CONFIG_DIR;
+delete process.env.DOCKER_CONFIG;
 
 // Google Antigravity hooks: fixtures follow the documented contract
 // (https://antigravity.google/docs/hooks); there is no Antigravity binary here.

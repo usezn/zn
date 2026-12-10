@@ -44,6 +44,7 @@ The full list of guides follows below. If a word is unfamiliar, see the [Glossar
 | [Command cheat sheet](commands-cheatsheet.md) | Every command, its main flags and one example, on one page | Everyone |
 | [First 5 minutes checklist](first-5-minutes-checklist.md) | A printable version of the numbered steps in First 5 minutes | Everyone |
 | [FAQ: update and remove](faq.md) | Short answers to common questions about updating and removing zn-gate | Everyone |
+| [Auto-allow: fewer prompts for read-only commands](auto-allow-read-only.md) | The experimental, off-by-default setting that lets zn-gate answer "yes" for a few read-only commands in Claude Code: how to turn it on and off, what it allows and never allows | Claude Code users |
 | [Files and folders](files-and-folders.md) | The files and folders the commands read or write | Everyone |
 | [Examples](examples/README.md) | Worked examples, in alphabetical order, with made-up values | Everyone |
 
@@ -54,6 +55,8 @@ The full list of guides follows below. If a word is unfamiliar, see the [Glossar
 | [Destructive commands](destructive-commands.md) | Refuses commands that wipe a machine (on by default), and more, such as a download run unread, if you turn them on | Everyone |
 | [Packages your agent installs](package-install-check.md) | Optional and off by default: asks you before an agent installs a package whose name looks like a well-known one, or (online mode) does not exist or is brand new. Never blocks | Everyone |
 | [Network requests that carry personal data](egress-check.md) | Asks you before an agent sends your email address, phone number or a literal secret in a curl, wget, WebFetch or MCP request | Everyone |
+| [Signed instruction files](signed-instruction-files.md) | Optional and off by default: warns when `CLAUDE.md`, `AGENTS.md` or an agent memory file has a signature that does not verify, or changed without one. Never blocks | Everyone who signs agent instruction files |
+| [Skip the prompt for read-only commands (experimental)](auto-allow-read-only.md) | Optional and off by default: lets Claude Code run a short list of read-only commands in your project without asking, and shows exactly what still asks | Claude Code users |
 | [Protect MCP servers](shield.md) | Wrap an MCP server with the shield, shadow mode and tool pins | Everyone who uses MCP servers |
 | [Reach](reach.md) | What the coding agents on your machine can reach (secrets by name, credential files, MCP servers) | Everyone |
 | [Report](report.md) | A weekly summary of what zn-gate blocked and hid | Everyone |
@@ -80,7 +83,7 @@ More short walk-throughs in [examples/](examples/), all with fake values:
 - [After an upgrade](examples/after-an-upgrade.md): five commands to run after you update zn-gate.
 - [Check output explained](examples/check-output-explained.md): a sample `check` output, line by line.
 - [Init and uninstall](examples/init-and-uninstall.md): set up zn-gate, preview, then remove it.
-- [Offline and local only](examples/offline-and-local-only.md): use zn-gate with no network and with the cloud check off.
+- [Offline and local-only use](examples/offline-and-local-only.md): use zn-gate with no network and with the cloud check off.
 - [Python API](examples/python-api.md): five short examples of the Python package.
 - [Python commands](examples/python-commands.md): `status`, `test`, `analyze --local-only` and `stats --days 7` of the Python package, run one after another with sample output.
 - [Reach report file](examples/reach-report-file.md): write the reach report to a file in CI.
