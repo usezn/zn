@@ -475,7 +475,7 @@ const evidenceLines = (s) => {
 test('evidence: an allowed call writes exactly one record with tool, command, rule, time and project', async (t) => {
   const s = setup(t, ON);
   const before = Date.now();
-  assert.deepEqual(await answer(bash('ls -la', s.cwd), s.home), ALLOW);
+  assert.deepEqual(await answer(bash('ls -l', s.cwd), s.home), ALLOW);
   const recs = evidenceLines(s);
   assert.equal(recs.length, 1);
   const r = recs[0];
@@ -483,7 +483,7 @@ test('evidence: an allowed call writes exactly one record with tool, command, ru
   assert.equal(r.agent_environment, 'claude-code');
   assert.equal(r.verdict, 'allow');
   assert.equal(r.rule, autoAllow.EVIDENCE_RULE);
-  assert.match(r.payload_preview, / -la$/);
+  assert.match(r.payload_preview, / -l$/);
   assert.match(r.reason, /^auto-allowed: /);
   assert.ok(r.reason.includes(s.cwd), 'the project folder is named');
   assert.ok(Date.parse(r.timestamp) >= before - 1000);
