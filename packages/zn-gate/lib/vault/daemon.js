@@ -54,6 +54,15 @@ const DEFAULT_TTL_MS = 8 * 3600 * 1000;
 const DEFAULT_IDLE_MS = 30 * 60 * 1000;
 const DEFAULT_TEAM_SYNC_MS = 15 * 60 * 1000;
 const MAX_LINE = 64 * 1024 * 1024;
+/* Limits before a client has proved the session key. The handshake is two messages of a few hundred bytes, and
+ * only the same OS user can reach the socket, so these only stop a stuck or buggy local process from holding the
+ * daemon: a connection that has not finished the handshake in HANDSHAKE_MS is closed, one that sends more than
+ * MAX_PREAUTH_LINE bytes before it is authenticated is closed, and no more than MAX_PREAUTH_CONNS connections
+ * wait unauthenticated at once (the next one is closed on accept). Authenticated connections keep MAX_LINE and
+ * are not counted. */
+const HANDSHAKE_MS = 5000;
+const MAX_PREAUTH_LINE = 4 * 1024;
+const MAX_PREAUTH_CONNS = 32;
 const MAX_VALUE = 1024 * 1024;
 const MAX_DETECTED_EXACT = 256;
 const TYPE_RE = /^[A-Z0-9](?:[A-Z0-9_]{0,62}[A-Z0-9])?$/;
@@ -1135,6 +1144,10 @@ async function serve(opts) {
   const ctl = { expiresAt: Date.now() + ttlMs, idleMs, shutdown: null, channel, fetchImpl: o.fetchImpl };
   const ops = makeOps(state, ctl);
   const sockets = new Set();
+  // Test hooks: shorter deadline and smaller cap. Production uses the constants above.
+  const handshakeMs = o.handshakeMs || HANDSHAKE_MS;
+  const maxPreAuthConns = o.maxPreAuthConns || MAX_PREAUTH_CONNS;
+  let preAuthConns = 0;
   let closed = false;
   let idleTimer = null;
 
@@ -1194,8 +1207,19 @@ async function serve(opts) {
   ctl.shutdown = shutdown;
 
   function handleConnection(socket) {
+    if (preAuthConns >= maxPreAuthConns) { socket.destroy(); return; }
     sockets.add(socket);
-    socket.on('close', () => sockets.delete(socket));
+    preAuthConns += 1;
+    let counted = true;
+    // Called once, when the handshake completes or the socket closes: frees the slot and stops the deadline.
+    const authenticated = () => {
+      if (!counted) return;
+      counted = false;
+      preAuthConns -= 1;
+      clearTimeout(handshakeTimer);
+    };
+    const handshakeTimer = setTimeout(() => socket.destroy(), handshakeMs);
+    socket.on('close', () => { sockets.delete(socket); authenticated(); });
     socket.on('error', () => {});
     socket.setEncoding('utf8');
     let buf = '';
@@ -1207,7 +1231,7 @@ async function serve(opts) {
 
     socket.on('data', (chunk) => {
       buf += chunk;
-      if (buf.length > MAX_LINE) { socket.destroy(); return; }
+      if (buf.length > (stage === 'ready' ? MAX_LINE : MAX_PREAUTH_LINE)) { socket.destroy(); return; }
       let nl;
       while ((nl = buf.indexOf('\n')) >= 0) {
         const line = buf.slice(0, nl);
@@ -1229,6 +1253,7 @@ async function serve(opts) {
             return;
           }
           stage = 'ready';
+          authenticated();
           if (!closed) bumpIdle();
           send({ ok: true });
           continue;
