@@ -838,10 +838,11 @@ function curlFileOf(value, urlencode) {
 
 /* The files a curl form part reads through its ;headers=@file or ;headers=<file parameter (curl reads the part's extra
    headers from that file and sends them), wherever the parameter stands in the part: after @file, <file, a plain value,
-   ;type= or ;filename=. A quoted file name is read up to its closing quote. */
+   ;type= or ;filename=. A quoted file name is read up to its closing quote. curl matches the parameter name without regard
+   to case (HEADERS=, Headers=), and so does this. */
 function formHeaderFilesOf(text) {
   const out = [];
-  const re = /;\s*headers=([@<])("([^"]*)"?|[^;]*)/g;
+  const re = /;\s*headers=([@<])("([^"]*)"?|[^;]*)/gi;
   let m;
   while ((m = re.exec(String(text)))) {
     let v = m[3] !== undefined ? m[3] : m[2];
