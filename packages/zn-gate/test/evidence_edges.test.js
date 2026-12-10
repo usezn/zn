@@ -69,9 +69,9 @@ test('renderAuditRow - rule falls back to reason, and an empty rule shows a dash
   assert.ok(renderAuditRow({ rule: '', reason: '' }).includes('>-</span>'));
 });
 
-test('renderAuditRow - timestamp is shortened to 19 characters with a space', () => {
+test('renderAuditRow - timestamp is shortened to 19 characters with a space and says UTC', () => {
   const row = renderAuditRow({ timestamp: '2026-01-02T03:04:05.678Z' });
-  assert.ok(row.includes('<td class="mono">2026-01-02 03:04:05</td>'));
+  assert.ok(row.includes('<td class="mono">2026-01-02 03:04:05 UTC</td>'), row);
   assert.ok(renderAuditRow({ timestamp: 'short' }).includes('<td class="mono">short</td>'));
 });
 
