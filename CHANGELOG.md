@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - `evidence export` and `evidence pack` (Python): a failure to write the private copy of the log (a full disk, a file size limit, a read-only zn folder) is now reported as a failure to make the copy, not as a failure to read the log, and `evidence export` works from a read-only zn folder by reading the log in place, as the npm package does. For `evidence export` to standard output (npm and Python), a full disk now gives one plain line and exit code 1 instead of a stack trace, and a closed pipe (for example `| head`) ends quietly with exit code 141.
+- `evidence export` and `evidence pack` (Python) now read the log as a stream instead of loading it whole: a 475 MB log took about 1.7 GB of memory for an export and 2.5 GB for a pack, and now takes a small, flat amount, like the npm package. The files written are byte for byte the same as before.
+- `evidence export` and `evidence pack` (both packages) now remove what a killed run left behind when they next start: full-size copies of the log in the zn `tmp` folder and partial `.zn-export-*.tmp` files next to the output, when they are more than an hour old. They also check the free disk space first (a pack needs about twice the size of the log, an export about the log plus its output) and stop with one plain line if there is not enough, before writing anything.
 - `zn start` now names the audit database file and the likely cause when another zn process holds it, and says how to stop that process or use a different file with `--db-path`.
 
 ### Changed

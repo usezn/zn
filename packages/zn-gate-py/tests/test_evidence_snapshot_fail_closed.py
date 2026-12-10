@@ -90,7 +90,7 @@ def test_cli_refuses_with_exit_1_and_writes_nothing(tmp_path, monkeypatch, capsy
     out = tmp_path / "out.jsonl"
     monkeypatch.setattr(ts, "_same_file", lambda fd, path: False)
     monkeypatch.setattr(cli, "EVIDENCE_FILE", str(p))
-    monkeypatch.setattr(cli, "export_evidence_ledger", lambda format="jsonl": export_evidence_ledger(str(p), format))
+    monkeypatch.setattr(cli, "export_evidence_ledger", lambda format="jsonl", **kw: export_evidence_ledger(str(p), format, **kw))
     args = type("A", (), {"export": True, "format": "jsonl", "output": str(out), "manifest": True})()
     assert cli.cmd_evidence(args) == 1
     assert not out.exists() and not (tmp_path / "out.jsonl.manifest.json").exists()

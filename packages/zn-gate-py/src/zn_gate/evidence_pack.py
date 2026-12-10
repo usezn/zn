@@ -22,11 +22,15 @@ from . import _winacl
 from ._safe_io import open_regular
 from .evidence import EvidenceLedgerError, _canonical_forms
 from .evidence_timesketch import (
+    NotEnoughSpace,
     _json_js,
+    _ledger_chunks,
     _parse_record,
+    check_free_space,
     inspect_ledger,
     ledger_snapshot,
     ocsf_event,
+    reap_stale_work_copies,
     timesketch_micros,
 )
 
@@ -443,41 +447,13 @@ def _write_new(path: str, data: bytes) -> Dict[str, Any]:
     return {"sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data)}
 
 
-def write_evidence_pack(file_path: str, out_dir: str, *, since: Optional[str] = None, until: Optional[str] = None,
-                        fmt: str = "jsonl", include_preview: bool = False, generator: str = "",
-                        now: Optional[datetime] = None) -> Dict[str, Any]:
-    """Writes the pack into out_dir (missing or empty; see pack_target_problem). Returns
-    {valid, total, records, undated, files, error}. Raises PackReadError when the log cannot be read.
-    A chain that does not verify is reported, not raised: the pack is still written."""
-    options, problem = validate_pack_options(since, until, fmt)
-    if problem is not None:
-        raise ValueError(problem)
-    assert options is not None
-    since_day = options["since"]
-    until_day = options["until"]
-    fmt_name = options["format"]
+def _write_pack_records(snapshot: str, check: Dict[str, Any], out_dir: str, *, since_day: Optional[str],
+                        until_day: Optional[str], fmt_name: str, include_preview: bool,
+                        records_name: str) -> Dict[str, Any]:
+    """Makes the pack folder and writes the records file from the private copy of the log, one record at a time
+    (memory does not grow with the log), hashing it as it is written. An error before the folder exists leaves
+    nothing on disk (pack_started False); a later one leaves a partial pack (pack_started True)."""
     has_range = since_day is not None or until_day is not None
-
-    # The same snapshot as the exports (ledger_snapshot): one private copy, and the pack fails closed when the
-    # log is replaced or gets shorter while it is copied. Both passes below read the copy.
-    try:
-        with ledger_snapshot(file_path) as snapshot:
-            check = inspect_ledger(snapshot)
-            if check["read_error"]:
-                raise PackReadError(check["error"])
-            raw = b""
-            if os.path.exists(snapshot):
-                try:
-                    with open(snapshot, "rb") as f:
-                        raw = f.read()
-                except OSError as e:
-                    raise PackReadError(f"Cannot read the evidence log: {e.strerror or e}") from e
-    except EvidenceLedgerError as e:
-        raise PackReadError(str(e)) from e
-    except OSError as e:
-        e.pack_started = False  # type: ignore[attr-defined]  # nothing is on disk yet
-        raise
-
     existed = os.path.isdir(out_dir)
     try:
         os.makedirs(out_dir, mode=0o700, exist_ok=True)
@@ -506,57 +482,128 @@ def write_evidence_pack(file_path: str, out_dir: str, *, since: Optional[str] = 
     verdicts: Dict[str, int] = {}
     agents: Dict[str, int] = {}
     rules: Dict[str, int] = {}
-    records_parts: List[bytes] = []
-    for chunk in raw.split(b"\n"):
-        stripped = chunk.strip(b" \t\r")
-        if not stripped:
-            continue
-        index = chain_index
-        chain_index += 1
-        try:
-            rec, parse_error = _parse_record(stripped.decode("utf-8"))
-        except UnicodeDecodeError:
-            rec, parse_error = None, ValueError("invalid UTF-8")
-        is_obj = parse_error is None and isinstance(rec, dict)
-        obj: Dict[str, Any] = rec if is_obj and isinstance(rec, dict) else {}
-        ts = None
-        if is_obj and isinstance(obj.get("timestamp"), str) and timesketch_micros(obj["timestamp"]) != "":
-            ts = obj["timestamp"]
-        if ts is None:
-            undated += 1
-            keep = not has_range
-        else:
-            day = ts[:10]
-            keep = (since_day is None or day >= since_day) and (until_day is None or day <= until_day)
-        if not keep:
-            continue
-        if fmt_name == "ocsf" and not is_obj:
-            continue
-        # A record is verified when the chain verified up to it: every record before the first break.
-        verified = check["valid"] is True or index < check["broken_index"]
-        records_parts.append(_pack_line(fmt_name, chunk, rec if is_obj else None, include_preview, index, verified))
-        included += 1
-        if ts is not None:
-            if first_ts is None:
-                first_ts = ts
-            last_ts = ts
-        if is_obj:
-            if isinstance(obj.get("verdict"), str):
-                _bump(verdicts, obj["verdict"])
-            if isinstance(obj.get("agent_environment"), str):
-                _bump(agents, obj["agent_environment"])
-            if isinstance(obj.get("rule"), str) and obj["rule"] != "":
-                _bump(rules, obj["rule"])
-            if isinstance(obj.get("record_hash"), str):
-                entry = {"chain_index": index, "record_hash": obj["record_hash"]}
-                if range_first is None:
-                    range_first = entry
-                range_last = entry
+    digest = hashlib.sha256()
+    written = 0
+    try:
+        # 0600 whatever the umask, like the log and export --output.
+        fd = os.open(os.path.join(out_dir, records_name),
+                     os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
+        with os.fdopen(fd, "wb") as out:
+            for chunk in (_ledger_chunks(snapshot) if os.path.exists(snapshot) else ()):
+                stripped = chunk.strip(b" \t\r")
+                if not stripped:
+                    continue
+                index = chain_index
+                chain_index += 1
+                try:
+                    rec, parse_error = _parse_record(stripped.decode("utf-8"))
+                except UnicodeDecodeError:
+                    rec, parse_error = None, ValueError("invalid UTF-8")
+                is_obj = parse_error is None and isinstance(rec, dict)
+                obj: Dict[str, Any] = rec if is_obj and isinstance(rec, dict) else {}
+                ts = None
+                if is_obj and isinstance(obj.get("timestamp"), str) and timesketch_micros(obj["timestamp"]) != "":
+                    ts = obj["timestamp"]
+                if ts is None:
+                    undated += 1
+                    keep = not has_range
+                else:
+                    day = ts[:10]
+                    keep = (since_day is None or day >= since_day) and (until_day is None or day <= until_day)
+                if not keep:
+                    continue
+                if fmt_name == "ocsf" and not is_obj:
+                    continue
+                # A record is verified when the chain verified up to it: every record before the first break.
+                verified = check["valid"] is True or index < check["broken_index"]
+                line = _pack_line(fmt_name, chunk, rec if is_obj else None, include_preview, index, verified)
+                out.write(line)
+                digest.update(line)
+                written += len(line)
+                included += 1
+                if ts is not None:
+                    if first_ts is None:
+                        first_ts = ts
+                    last_ts = ts
+                if is_obj:
+                    if isinstance(obj.get("verdict"), str):
+                        _bump(verdicts, obj["verdict"])
+                    if isinstance(obj.get("agent_environment"), str):
+                        _bump(agents, obj["agent_environment"])
+                    if isinstance(obj.get("rule"), str) and obj["rule"] != "":
+                        _bump(rules, obj["rule"])
+                    if isinstance(obj.get("record_hash"), str):
+                        entry = {"chain_index": index, "record_hash": obj["record_hash"]}
+                        if range_first is None:
+                            range_first = entry
+                        range_last = entry
+    except EvidenceLedgerError as e:
+        err = PackReadError(str(e))
+        err.pack_started = True  # type: ignore[attr-defined]
+        raise err from e
+    except OSError as e:
+        e.pack_started = True  # type: ignore[attr-defined]
+        raise
+    return {"records_entry": {"sha256": digest.hexdigest(), "bytes": written}, "included": included,
+            "undated": undated, "range_first": range_first, "range_last": range_last, "first_ts": first_ts,
+            "last_ts": last_ts, "verdicts": verdicts, "agents": agents, "rules": rules}
 
-    records_data = b"".join(records_parts)
-    files: Dict[str, Any] = {}
+
+def write_evidence_pack(file_path: str, out_dir: str, *, since: Optional[str] = None, until: Optional[str] = None,
+                        fmt: str = "jsonl", include_preview: bool = False, generator: str = "",
+                        now: Optional[datetime] = None, free_space: Any = None) -> Dict[str, Any]:
+    """Writes the pack into out_dir (missing or empty; see pack_target_problem). Returns
+    {valid, total, records, undated, files, error}. Raises PackReadError when the log cannot be read.
+    A chain that does not verify is reported, not raised: the pack is still written."""
+    options, problem = validate_pack_options(since, until, fmt)
+    if problem is not None:
+        raise ValueError(problem)
+    assert options is not None
+    since_day = options["since"]
+    until_day = options["until"]
+    fmt_name = options["format"]
+    has_range = since_day is not None or until_day is not None
+
     records_name = PACK_RECORDS_FILE[fmt_name]
-    files[records_name] = _write_new(os.path.join(out_dir, records_name), records_data)
+    # Stale copies of the log left by a killed run go first, so they do not count against the free space.
+    reap_stale_work_copies(file_path)
+    try:
+        check_free_space(file_path, out_dir, True, free_space, "pack")
+    except NotEnoughSpace as e:
+        err = PackReadError(str(e))
+        err.pack_started = False  # type: ignore[attr-defined]
+        raise err from e
+
+    # The same snapshot as the exports (ledger_snapshot): one private copy, and the pack fails closed when the
+    # log is replaced or gets shorter while it is copied. Both passes (the chain check, then the records) read
+    # the copy, which is removed when the records are written.
+    try:
+        with ledger_snapshot(file_path) as snapshot:
+            check = inspect_ledger(snapshot)
+            if check["read_error"]:
+                raise PackReadError(check["error"])
+            tally = _write_pack_records(snapshot, check, out_dir, since_day=since_day, until_day=until_day,
+                                        fmt_name=fmt_name, include_preview=include_preview,
+                                        records_name=records_name)
+    except PackReadError:
+        raise
+    except EvidenceLedgerError as e:
+        raise PackReadError(str(e)) from e
+    except OSError as e:
+        if not hasattr(e, "pack_started"):
+            e.pack_started = False  # type: ignore[attr-defined]  # nothing is on disk yet
+        raise
+
+    undated = tally["undated"]
+    included = tally["included"]
+    range_first = tally["range_first"]
+    range_last = tally["range_last"]
+    first_ts = tally["first_ts"]
+    last_ts = tally["last_ts"]
+    verdicts = tally["verdicts"]
+    agents = tally["agents"]
+    rules = tally["rules"]
+    files: Dict[str, Any] = {records_name: tally["records_entry"]}
 
     chain = {
         "records": check["total"],

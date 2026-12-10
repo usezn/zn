@@ -231,16 +231,108 @@ function privateWorkDir(logPath, now) {
   } else if ((st.mode & 0o077) !== 0) {
     fs.chmodSync(base, 0o700);
   }
+  reapStaleWorkCopies(logPath, now);
+  return fs.mkdtempSync(path.join(base, 'pack-'));
+}
+
+// Removes pack-* folders in <folder of the log>/tmp that are older than an hour: a full-size copy of the log left
+// by a process that was killed. Never throws. Returns how many were removed.
+function reapStaleWorkCopies(logPath, now) {
+  const base = path.join(path.dirname(path.resolve(logPath)), 'tmp');
   const cutoff = (now === undefined ? Date.now() : now) - STALE_COPY_MS;
-  for (const name of fs.readdirSync(base)) {
+  let removed = 0;
+  let names;
+  try { names = fs.readdirSync(base); } catch { return 0; }
+  for (const name of names) {
     if (!/^pack-/.test(name)) continue;
     const p = path.join(base, name);
     try {
       const s = fs.lstatSync(p);
-      if (s.isDirectory() && !s.isSymbolicLink() && s.mtimeMs < cutoff) fs.rmSync(p, { recursive: true, force: true });
+      if (s.isDirectory() && !s.isSymbolicLink() && s.mtimeMs < cutoff) {
+        fs.rmSync(p, { recursive: true, force: true });
+        if (!lstatExists(p)) removed++;
+      }
     } catch { /* ignore */ }
   }
-  return fs.mkdtempSync(path.join(base, 'pack-'));
+  return removed;
+}
+
+function lstatExists(p) {
+  try { fs.lstatSync(p); return true; } catch { return false; }
+}
+
+// Removes .zn-export-*.tmp files in the folder of an export that are older than an hour: the partial output of an
+// export that was killed. Only plain files that are ours and not links; a fresh one belongs to an export that is
+// still running and stays. Never throws. Returns how many were removed.
+function reapStaleExportTemps(dir, now) {
+  const cutoff = (now === undefined ? Date.now() : now) - STALE_COPY_MS;
+  let removed = 0;
+  let names;
+  try { names = fs.readdirSync(dir); } catch { return 0; }
+  for (const name of names) {
+    if (!(name.startsWith('.zn-export-') && name.endsWith('.tmp'))) continue;
+    const p = path.join(dir, name);
+    try {
+      const s = fs.lstatSync(p);
+      if (!s.isFile() || s.mtimeMs >= cutoff) continue;
+      if (typeof process.getuid === 'function' && s.uid !== process.getuid()) continue;
+      fs.unlinkSync(p);
+      removed++;
+    } catch { /* ignore */ }
+  }
+  return removed;
+}
+
+function freeBytes(p) {
+  if (typeof fs.statfsSync !== 'function') return null;
+  const st = fs.statfsSync(p);
+  return Number(st.bavail) * Number(st.bsize);
+}
+
+function nearestExisting(p) {
+  let cur = path.resolve(p);
+  while (!lstatExists(cur)) {
+    const parent = path.dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
+  }
+  return cur;
+}
+
+const mb = (n) => `${Math.ceil(n / (1024 * 1024))} MB`;
+
+/**
+ * One plain line when the disk cannot hold what is about to be written, else null: a private copy of the log in
+ * zn's own folder (workCopy) and an output about as big as the log in outDir (a pack needs both, so twice the
+ * log; an export streams the log where it is and needs the output only). freeSpace(path) gives the free bytes of
+ * the disk of path (injectable for tests); when the space cannot be read nothing is refused here, the write itself
+ * still fails closed.
+ */
+function freeSpaceProblem(logPath, outDir, opts = {}) {
+  const fn = opts.freeSpace || freeBytes;
+  let size;
+  try { size = fs.statSync(logPath).size; } catch { return null; }
+  if (!(size > 0)) return null;
+  const targets = [];
+  if (opts.workCopy) targets.push(nearestExisting(path.join(path.dirname(path.resolve(logPath)), 'tmp')));
+  if (outDir) targets.push(nearestExisting(outDir));
+  const groups = new Map();
+  for (const t of targets) {
+    let key = t;
+    try { key = String(fs.statSync(t).dev); } catch { /* own group */ }
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(t);
+  }
+  for (const folders of groups.values()) {
+    const need = size * folders.length + 1024 * 1024;
+    let free;
+    try { free = fn(folders[0]); } catch { continue; }
+    if (free === null || free === undefined) continue;
+    if (free < need) {
+      return `Not enough free disk space for the ${opts.what || 'export'}: about ${mb(need)} needed in ${folders[0]}, ${mb(free)} free. Free some space or use another folder`;
+    }
+  }
+  return null;
 }
 
 /**
@@ -369,6 +461,10 @@ function writeEvidencePack(filePath, outDir, opts, deps) {
   const state = { started: false };
   let snap = null;
   try {
+    // Stale copies of a killed run go first, so they do not count against the free space.
+    reapStaleWorkCopies(filePath);
+    const spaceProblem = freeSpaceProblem(filePath, outDir, { workCopy: true, what: 'pack', freeSpace: opts.freeSpace });
+    if (spaceProblem) throw new Error(spaceProblem);
     snap = snapshotLog(filePath, deps.EvidenceLedgerError);
     return writePackFromSnapshot(snap ? snap.path : filePath, outDir, opts, deps, state);
   } catch (e) {
@@ -728,4 +824,4 @@ function packStoppedMessage(err, outDir) {
   return `zn-gate: the pack stopped. ${err.message}. ${outDir} ${state}`;
 }
 
-module.exports = { privateWorkDir, writeEvidencePack, checkEvidencePack, validatePackOptions, packTargetProblem, packStoppedMessage, PACK_FILES, PACK_FORMATS };
+module.exports = { privateWorkDir, reapStaleWorkCopies, reapStaleExportTemps, freeSpaceProblem, writeEvidencePack, checkEvidencePack, validatePackOptions, packTargetProblem, packStoppedMessage, PACK_FILES, PACK_FORMATS };

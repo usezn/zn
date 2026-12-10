@@ -24,8 +24,9 @@ from .rules import SECRET_PATTERNS as _DLP_PATTERNS, redact_secrets as _dlp_reda
 from . import mcp_secrets as _mcp
 from .shell_names import npx_name, zn_gate_name
 from .node_tools import node_available
-from .evidence import verify_evidence_ledger, get_evidence_stats, export_evidence_ledger, recovery_hint, EVIDENCE_FILE
+from .evidence import verify_evidence_ledger, get_evidence_stats, export_evidence_ledger, recovery_hint, EVIDENCE_FILE, EvidenceLedgerError
 from .evidence_timesketch import manifest_text, sha256_file
+from .evidence_timesketch import NotEnoughSpace, check_free_space, reap_stale_export_temps, reap_stale_work_copies
 from .evidence_pack import PackReadError, check_evidence_pack, pack_target_problem, validate_pack_options, write_evidence_pack
 from .win_path import normalize_win32_spelling
 
@@ -851,12 +852,13 @@ def _is_link(path: str) -> bool:
     return stat.S_ISLNK(st.st_mode) or bool(getattr(st, "st_file_attributes", 0) & _WINDOWS_REPARSE_POINT)
 
 
-def _write_export_output(path: str, content: str) -> None:
+def _write_export_output(path: str, content: Any) -> None:
     """Writes content to the --output file without ever opening that path for writing. The export goes to a new
     temporary file in the same folder (created exclusively, owner-only), and the path is then replaced in one atomic
     step. Replacing swaps the directory entry itself: a link planted at the path after any check is replaced, never
     followed, so the file it points to is not touched. A link already at the path is refused first. On any error the
-    temporary file is removed and the path is left as it was. Raises _LinkRefused for a link; other problems raise OSError."""
+    temporary file is removed and the path is left as it was. Raises _LinkRefused for a link; other problems raise OSError.
+    content is the text, or an iterable of text pieces that are written as they come (a large export is never held in memory)."""
     if _is_link(path):
         raise _LinkRefused(path)
     folder = os.path.dirname(os.path.abspath(path))
@@ -864,7 +866,11 @@ def _write_export_output(path: str, content: str) -> None:
     try:
         # newline="" keeps \n on Windows too, as the Node package writes it.
         with os.fdopen(fd, "w", encoding="utf-8", newline="") as out_file:
-            out_file.write(content)
+            if isinstance(content, str):
+                out_file.write(content)
+            else:
+                for piece in content:
+                    out_file.write(piece)
             out_file.flush()
             os.fsync(out_file.fileno())
         os.replace(tmp, path)
@@ -933,8 +939,10 @@ def _run_evidence_pack(args: argparse.Namespace) -> int:
                                   fmt=options["format"], include_preview=bool(getattr(args, "include_preview", False)),
                                   generator=f"zn-gate {__version__}")
     except PackReadError as err:
-        # The log is read before anything is written, so the folder is not created.
-        print(f"zn-gate: the pack stopped. {err}. {out} was not written.", file=sys.stderr)
+        # Usually the log is read before anything is written, so the folder is not created; a read that fails
+        # while the records are being written leaves a partial pack.
+        state = "is incomplete: do not use it." if getattr(err, "pack_started", False) else "was not written."
+        print(f"zn-gate: the pack stopped. {err}. {out} {state}", file=sys.stderr)
         return 1
     except OSError as err:
         # Only an error after the folder was created leaves a partial pack behind.
@@ -951,6 +959,78 @@ def _run_evidence_pack(args: argparse.Namespace) -> int:
         print(f"Tamper detected: {res['error']}\n{recovery_hint()}", file=sys.stderr)
         return 1
     return 0
+
+
+def _pieces_then_close(stream: Any) -> Any:
+    """The pieces of a streamed export; at the end the copy of the log is closed, which fails (EvidenceLedgerError)
+    when the log changed or was replaced while it was read, so that the output is thrown away."""
+    yield from stream.chunks()
+    stream.close()
+
+
+def _finish_evidence_export(args: argparse.Namespace, res: Dict[str, Any], out_content: Any, fmt: str,
+                            manifest: bool) -> int:
+    """Writes the export (to --output or stdout), then the manifest, and gives the exit code."""
+    if res.get("read_error"):
+        # Nothing is written (the npm package may leave a partial file, so it says "incomplete"; here the output is never half a log).
+        not_written = f" {args.output} was not written." if getattr(args, "output", None) else ""
+        print(f"zn-gate: the export stopped. {res.get('error')}.{not_written}", file=sys.stderr)
+        return 1
+    if not res.get("valid"):
+        # Same two lines as the npm package.
+        print(f"Tamper detected: {res.get('error')}", file=sys.stderr)
+        print(recovery_hint(), file=sys.stderr)
+    if getattr(args, "output", None):
+        try:
+            _write_export_output(args.output, out_content)
+        except _LinkRefused:
+            print(_LINK_REFUSAL.format(p=args.output), file=sys.stderr)
+            return 2
+        except EvidenceLedgerError as err:
+            # The log could not be read to the end while it was written out: nothing is kept.
+            print(f"zn-gate: the export stopped. {err}. {args.output} was not written.", file=sys.stderr)
+            return 1
+        except OSError as err:
+            print(f"Error: the export was not saved. {_fs_error_text(err, args.output)}", file=sys.stderr)
+            return 1
+        print(f"Exported {res.get('total')} records to {args.output} (Integrity: {'VALID' if res.get('valid') else 'TAMPERED'}).")
+        if manifest:
+            manifest_code = _write_manifest(args.output, fmt, res)
+            if manifest_code:
+                return manifest_code
+    else:
+        # The content already ends with a newline (or is empty when the
+        # ledger has no records); print() would add a blank line, which
+        # Node's process.stdout.write does not. Bytes go out as they are,
+        # so Windows does not turn \n into \r\n (the npm package writes \n).
+        try:
+            raw_stdout = getattr(sys.stdout, "buffer", None)
+            pieces = [out_content] if isinstance(out_content, str) else out_content
+            if raw_stdout is None:
+                for piece in pieces:
+                    sys.stdout.write(piece)
+                sys.stdout.flush()
+            else:
+                sys.stdout.flush()
+                for piece in pieces:
+                    raw_stdout.write(piece.encode("utf-8", errors="replace"))
+                raw_stdout.flush()
+        except EvidenceLedgerError as err:
+            print(f"zn-gate: the export stopped. {err}.", file=sys.stderr)
+            return 1
+        except OSError as err:
+            # The unsent rest is dropped, so closing the stream at exit does not fail a second time.
+            _drop_stdout()
+            if isinstance(err, BrokenPipeError) or err.errno == errno.EPIPE:
+                # The reader closed the pipe (for example | head): stop quietly, 128 + SIGPIPE, as the npm package does.
+                return 141
+            print(f"zn-gate: the export was not saved. {_fs_error_text(err, 'the output')}", file=sys.stderr)
+            return 1
+    if not res.get("total") and res.get("valid"):
+        print("Note: there are no evidence records yet, so the export is empty. "
+              "Run a check first, for example: zn-gate test \"some text\", then export again.", file=sys.stderr)
+    # A log whose chain does not verify in full is not proof: exit 1, like --verify (the npm package does the same).
+    return 0 if res.get("valid") else 1
 
 
 def cmd_evidence(args: argparse.Namespace) -> int:
@@ -998,61 +1078,29 @@ def cmd_evidence(args: argparse.Namespace) -> int:
         if manifest and (os.path.lexists(args.output + ".manifest.json")):
             print(f"zn-gate: {args.output}.manifest.json already exists or is a link; --manifest does not overwrite it. Remove it or choose another --output.", file=sys.stderr)
             return 2
-        if include_preview:
-            res = export_evidence_ledger(format=fmt, include_preview=True)
-        else:
-            res = export_evidence_ledger(format=fmt)
-        out_content = res.get("content", "")
-        if res.get("read_error"):
-            # Nothing is written (the npm package may leave a partial file, so it says "incomplete"; here the output is never half a log).
+        out_folder = os.path.dirname(os.path.abspath(args.output)) if getattr(args, "output", None) else None
+        # Leftovers of an export or pack that was killed come first (they would count against the free space), then
+        # the disk is checked: the export needs a private copy of the log and an output about as big, so about twice the log.
+        reap_stale_work_copies(EVIDENCE_FILE)
+        if out_folder is not None:
+            reap_stale_export_temps(out_folder)
+        try:
+            check_free_space(EVIDENCE_FILE, out_folder, True, None, "export")
+        except NotEnoughSpace as err:
             not_written = f" {args.output} was not written." if getattr(args, "output", None) else ""
-            print(f"zn-gate: the export stopped. {res.get('error')}.{not_written}", file=sys.stderr)
+            print(f"zn-gate: the export stopped. {err}.{not_written}", file=sys.stderr)
             return 1
-        if not res.get("valid"):
-            # Same two lines as the npm package.
-            print(f"Tamper detected: {res.get('error')}", file=sys.stderr)
-            print(recovery_hint(), file=sys.stderr)
-        if getattr(args, "output", None):
-            try:
-                _write_export_output(args.output, out_content)
-            except _LinkRefused:
-                print(_LINK_REFUSAL.format(p=args.output), file=sys.stderr)
-                return 2
-            except OSError as err:
-                print(f"Error: the export was not saved. {_fs_error_text(err, args.output)}", file=sys.stderr)
-                return 1
-            print(f"Exported {res.get('total')} records to {args.output} (Integrity: {'VALID' if res.get('valid') else 'TAMPERED'}).")
-            if manifest:
-                manifest_code = _write_manifest(args.output, fmt, res)
-                if manifest_code:
-                    return manifest_code
+        if include_preview:
+            res = export_evidence_ledger(format=fmt, include_preview=True, stream=True)
         else:
-            # The content already ends with a newline (or is empty when the
-            # ledger has no records); print() would add a blank line, which
-            # Node's process.stdout.write does not. Bytes go out as they are,
-            # so Windows does not turn \n into \r\n (the npm package writes \n).
-            try:
-                raw_stdout = getattr(sys.stdout, "buffer", None)
-                if raw_stdout is None:
-                    sys.stdout.write(out_content)
-                    sys.stdout.flush()
-                else:
-                    sys.stdout.flush()
-                    raw_stdout.write(out_content.encode("utf-8", errors="replace"))
-                    raw_stdout.flush()
-            except OSError as err:
-                # The unsent rest is dropped, so closing the stream at exit does not fail a second time.
-                _drop_stdout()
-                if isinstance(err, BrokenPipeError) or err.errno == errno.EPIPE:
-                    # The reader closed the pipe (for example | head): stop quietly, 128 + SIGPIPE, as the npm package does.
-                    return 141
-                print(f"zn-gate: the export was not saved. {_fs_error_text(err, 'the output')}", file=sys.stderr)
-                return 1
-        if not res.get("total") and res.get("valid"):
-            print("Note: there are no evidence records yet, so the export is empty. "
-                  "Run a check first, for example: zn-gate test \"some text\", then export again.", file=sys.stderr)
-        # A log whose chain does not verify in full is not proof: exit 1, like --verify (the npm package does the same).
-        return 0 if res.get("valid") else 1
+            res = export_evidence_ledger(format=fmt, stream=True)
+        out_stream = res.get("stream")
+        out_content = _pieces_then_close(out_stream) if out_stream is not None else res.get("content", "")
+        try:
+            return _finish_evidence_export(args, res, out_content, fmt, manifest)
+        finally:
+            if out_stream is not None:
+                out_stream.abort()  # no-op when the export finished and closed it
 
     stats = get_evidence_stats()
     print(f"\n{_lead(SHIELD)}zn Evidence Ledger Stats ({EVIDENCE_FILE})")

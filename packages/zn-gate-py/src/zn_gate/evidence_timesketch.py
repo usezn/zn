@@ -10,6 +10,7 @@ ledger: the value rendering below follows JavaScript's String() and JSON.stringi
 
 from __future__ import annotations
 
+import codecs
 import errno
 import hashlib
 import json
@@ -20,19 +21,19 @@ import shutil
 import stat
 import tempfile
 import time
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from ._safe_io import open_regular
 from .evidence import (
     GENESIS_HASH,
     _RECORD_START,
+    _WS,
     EvidenceLedgerError,
     _canonical_forms,
     _corrupt_result,
     _ends_with_newline,
     _js_number,
-    _read_ledger,
     _truncated_tail_result,
 )
 
@@ -350,7 +351,7 @@ def _read_error_check(message: str) -> Dict[str, Any]:
     """The check result for a log that could not be read to the end: not valid, read_error set."""
     return {"valid": False, "error": message, "broken_index": None, "truncated_tail": False, "total": 0,
             "tip_hash": GENESIS_HASH, "tip_record_hash": None, "first_timestamp": None,
-            "last_timestamp": None, "read_error": True, "rows": [], "parsed": []}
+            "last_timestamp": None, "read_error": True}
 
 
 def _same_file(src_fd: int, file_path: str) -> bool:
@@ -368,20 +369,23 @@ def _same_file(src_fd: int, file_path: str) -> bool:
 _STALE_COPY_SECONDS = 60 * 60
 
 
-def private_work_dir(file_path: str, prefix: str = "pack-", now: Optional[float] = None) -> str:
-    """A new private folder (0700) for a copy of the log, in <folder of the log>/tmp: zn's own folder, never
-    next to a pack folder (which may be synced, shared or in a git tree) and never the system temporary
-    folder. pack-* and zn-export-* folders there that are older than an hour (left by a killed process)
-    are removed first. On Windows the folder is under the user's profile and inherits its permissions."""
-    base = os.path.join(os.path.dirname(os.path.abspath(file_path)), "tmp")
-    os.makedirs(base, mode=0o700, exist_ok=True)
-    st = os.lstat(base)
-    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
-        raise OSError(errno.ENOTDIR, "not a folder", base)
-    if os.name != "nt" and st.st_mode & 0o077:
-        os.chmod(base, 0o700)
+def _work_base(file_path: str) -> str:
+    """zn's own folder for private copies of the log: <folder of the log>/tmp."""
+    return os.path.join(os.path.dirname(os.path.abspath(file_path)), "tmp")
+
+
+def reap_stale_work_copies(file_path: str, now: Optional[float] = None) -> int:
+    """Removes pack-* and zn-export-* folders in <folder of the log>/tmp that are older than an hour (a full-size
+    copy of the log left by a process that was killed). Never raises: a folder that cannot be removed stays.
+    Returns how many were removed."""
+    base = _work_base(file_path)
     cutoff = (time.time() if now is None else now) - _STALE_COPY_SECONDS
-    for name in os.listdir(base):
+    removed = 0
+    try:
+        names = os.listdir(base)
+    except OSError:
+        return 0
+    for name in names:
         if not (name.startswith("pack-") or name.startswith("zn-export-")):
             continue
         p = os.path.join(base, name)
@@ -389,8 +393,111 @@ def private_work_dir(file_path: str, prefix: str = "pack-", now: Optional[float]
             s = os.lstat(p)
             if stat.S_ISDIR(s.st_mode) and s.st_mtime < cutoff:
                 shutil.rmtree(p, ignore_errors=True)
+                removed += 0 if os.path.lexists(p) else 1
         except OSError:
             pass
+    return removed
+
+
+def reap_stale_export_temps(folder: str, now: Optional[float] = None) -> int:
+    """Removes .zn-export-*.tmp files in the folder of an export that are older than an hour (the partial output of
+    an export that was killed). Only plain files that are ours and not links; a fresh one belongs to an export
+    that is still running and stays. Never raises. Returns how many were removed."""
+    cutoff = (time.time() if now is None else now) - _STALE_COPY_SECONDS
+    removed = 0
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return 0
+    for name in names:
+        if not (name.startswith(".zn-export-") and name.endswith(".tmp")):
+            continue
+        p = os.path.join(folder, name)
+        try:
+            s = os.lstat(p)
+            if not stat.S_ISREG(s.st_mode) or s.st_mtime >= cutoff:
+                continue
+            if os.name != "nt" and s.st_uid != os.getuid():
+                continue
+            os.unlink(p)
+            removed += 1
+        except OSError:
+            pass
+    return removed
+
+
+class NotEnoughSpace(Exception):
+    """The disk has too little free space for the copy and the output; the message is one plain line."""
+
+
+def free_space_bytes(path: str) -> int:
+    return shutil.disk_usage(path).free
+
+
+def _nearest_existing(path: str) -> str:
+    p = os.path.abspath(path)
+    while not os.path.exists(p):
+        parent = os.path.dirname(p)
+        if parent == p:
+            break
+        p = parent
+    return p
+
+
+def _mb(n: int) -> str:
+    return f"{-(-n // (1024 * 1024))} MB"
+
+
+def check_free_space(file_path: str, out_folder: Optional[str] = None, work_copy: bool = True,
+                     free_space: Any = None, what: str = "export") -> None:
+    """Refuses to start when the disk cannot hold what is about to be written: a private copy of the log (in zn's
+    own folder) and an output about as big as the log (in out_folder). Both on one disk need twice the log.
+    free_space(path) gives the free bytes of the disk of path (injectable for tests). When the space cannot be
+    read, nothing is refused here: the write itself still fails closed. Raises NotEnoughSpace."""
+    fn = free_space if free_space is not None else free_space_bytes
+    try:
+        size = os.stat(file_path).st_size
+    except OSError:
+        return
+    if size <= 0:
+        return
+    targets = []
+    if work_copy:
+        targets.append(_nearest_existing(_work_base(file_path)))
+    if out_folder is not None:
+        targets.append(_nearest_existing(out_folder))
+    groups: Dict[Any, List[str]] = {}
+    for t in targets:
+        try:
+            key: Any = os.stat(t).st_dev
+        except OSError:
+            key = t
+        groups.setdefault(key, []).append(t)
+    for folders in groups.values():
+        need = size * len(folders) + 1024 * 1024
+        try:
+            free = fn(folders[0])
+        except OSError:
+            continue
+        if free < need:
+            raise NotEnoughSpace(
+                f"Not enough free disk space for the {what}: about {_mb(need)} needed in {folders[0]}, "
+                f"{_mb(free)} free. Free some space or use another folder")
+
+
+def private_work_dir(file_path: str, prefix: str = "pack-", now: Optional[float] = None) -> str:
+    """A new private folder (0700) for a copy of the log, in <folder of the log>/tmp: zn's own folder, never
+    next to a pack folder (which may be synced, shared or in a git tree) and never the system temporary
+    folder. pack-* and zn-export-* folders there that are older than an hour (left by a killed process)
+    are removed first. On Windows the folder is under the user's profile and inherits its permissions."""
+    base = _work_base(file_path)
+    os.makedirs(base, mode=0o700, exist_ok=True)
+    st = os.lstat(base)
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+        raise OSError(errno.ENOTDIR, "not a folder", base)
+    if os.name != "nt" and st.st_mode & 0o077:
+        os.chmod(base, 0o700)
+    reap_stale_work_copies(file_path, now)
     return tempfile.mkdtemp(prefix=prefix, dir=base)
 
 
@@ -466,63 +573,98 @@ def ledger_snapshot(file_path: str, tmp_dir: Optional[str] = None, prefix: str =
             shutil.rmtree(work_dir, ignore_errors=True)
 
 
+def _ledger_chunks(file_path: str) -> Iterator[bytes]:
+    """The lines of the log as raw bytes without their newline (empty ones included), one at a time: the log is
+    never held whole in memory. Raises EvidenceLedgerError when the file cannot be read."""
+    try:
+        f = open_regular(file_path)
+    except OSError as e:
+        raise EvidenceLedgerError(f"Cannot read the evidence log: {e.strerror or e}") from e
+    with f:
+        try:
+            for line in f:
+                yield line[:-1] if line.endswith(b"\n") else line
+        except OSError as e:
+            raise EvidenceLedgerError(f"Cannot read the evidence log: {e.strerror or e}") from e
+
+
+def _ledger_lines(file_path: str) -> Iterator[bytes]:
+    """The non-empty lines of the log, trimmed of spaces, tabs and carriage returns, one at a time."""
+    for chunk in _ledger_chunks(file_path):
+        chunk = chunk.strip(_WS)
+        if chunk:
+            yield chunk
+
+
+def _decode_line(chunk: bytes) -> Tuple[str, Optional[str]]:
+    """The text of a line (undecodable bytes replaced) and, when it is not valid UTF-8, why."""
+    try:
+        return chunk.decode("utf-8"), None
+    except UnicodeDecodeError as e:
+        return chunk.decode("utf-8", errors="replace"), f"Invalid UTF-8 bytes (byte {e.start})"
+
+
+def _verified_at(check: Dict[str, Any], index: int) -> bool:
+    """A record is verified when the chain verified up to and including it."""
+    return check["valid"] is True or (check["broken_index"] is not None and index < check["broken_index"])
+
+
 def inspect_ledger(file_path: str) -> Dict[str, Any]:
-    """Checks the chain line by line, once, for the exports and the manifest. Returns valid, error,
-    broken_index, truncated_tail, total (non-empty lines), tip_hash (the file's last record_hash),
-    tip_record_hash (the last record that verified, or None), first_timestamp and last_timestamp
-    (of the first and last line that is a JSON object), read_error, and rows: (index, record,
-    verified) for every line that is a JSON object."""
+    """Checks the chain line by line, once, for the exports and the manifest, reading the log as a stream (memory
+    does not grow with the log). Returns valid, error, broken_index, truncated_tail, total (non-empty lines),
+    tip_hash (the file's last record_hash), tip_record_hash (the last record that verified, or None),
+    first_timestamp and last_timestamp (of the first and last line that is a JSON object) and read_error."""
     empty: Dict[str, Any] = {"valid": True, "error": None, "broken_index": None, "truncated_tail": False, "total": 0,
              "tip_hash": GENESIS_HASH, "tip_record_hash": None, "first_timestamp": None,
-             "last_timestamp": None, "read_error": False, "rows": [], "parsed": []}
+             "last_timestamp": None, "read_error": False}
     if not os.path.exists(file_path):
         return empty
+    ends_with_newline = _ends_with_newline(file_path)
+    state: Dict[str, Any] = {"prev": GENESIS_HASH, "failure": None, "rows": 0, "first": None, "last": None,
+                             "tip": GENESIS_HASH}
+
+    def scan(index: int, chunk: bytes, is_last: bool) -> None:
+        text, bad = _decode_line(chunk)
+        rec, parse_error = _parse_record(text)
+        is_cut_tail = is_last and text.startswith(_RECORD_START) and not ends_with_newline
+        if state["failure"] is None:
+            state["failure"] = _check_line(index, rec, parse_error, state["prev"], 0, is_cut_tail, bad)
+            if state["failure"] is None:
+                state["prev"] = rec["record_hash"]
+        if parse_error is None and isinstance(rec, dict):
+            ts = rec.get("timestamp") if isinstance(rec.get("timestamp"), str) else None
+            state["rows"] += 1
+            if state["rows"] == 1:
+                state["first"] = ts
+            state["last"] = ts
+        if is_last and parse_error is None and isinstance(rec, dict) and rec.get("record_hash"):
+            state["tip"] = rec["record_hash"]
+
+    total = 0
     try:
-        lines, bad = _read_ledger(file_path)
+        pending: Optional[bytes] = None
+        for chunk in _ledger_lines(file_path):
+            if pending is not None:
+                scan(total - 1, pending, False)
+            pending = chunk
+            total += 1
+        if pending is not None:
+            scan(total - 1, pending, True)
     except EvidenceLedgerError as e:
         return {**empty, "valid": False, "error": str(e), "read_error": True}
 
-    ends_with_newline = _ends_with_newline(file_path)
-    total = len(lines)
-    expected_prev = GENESIS_HASH
-    failure: Optional[Dict[str, Any]] = None
-    rows: List[Tuple[int, Dict[str, Any], bool]] = []
-    parsed: List[Tuple[Any, bool]] = []
-    first_ts: Optional[str] = None
-    last_ts: Optional[str] = None
-    for i, text in enumerate(lines):
-        rec, parse_error = _parse_record(text)
-        parsed.append((rec, parse_error is None))
-        is_cut_tail = i == total - 1 and text.startswith(_RECORD_START) and not ends_with_newline
-        if failure is None:
-            failure = _check_line(i, rec, parse_error, expected_prev, total, is_cut_tail, bad.get(i))
-            if failure is None:
-                expected_prev = rec["record_hash"]
-        if parse_error is None and isinstance(rec, dict):
-            rows.append((i, rec, failure is None))
-            ts = rec.get("timestamp") if isinstance(rec.get("timestamp"), str) else None
-            if len(rows) == 1:
-                first_ts = ts
-            last_ts = ts
-
-    tip_hash = GENESIS_HASH
-    if lines:
-        last, last_error = _parse_record(lines[-1])
-        if last_error is None and isinstance(last, dict) and last.get("record_hash"):
-            tip_hash = last["record_hash"]
+    failure = state["failure"]
     return {
         "valid": failure is None,
         "error": None if failure is None else failure["error"],
         "broken_index": None if failure is None else failure["broken_index"],
         "truncated_tail": bool(failure and failure.get("truncated_tail")),
         "total": total,
-        "tip_hash": tip_hash,
-        "tip_record_hash": None if expected_prev == GENESIS_HASH else expected_prev,
-        "first_timestamp": first_ts,
-        "last_timestamp": last_ts,
+        "tip_hash": state["tip"],
+        "tip_record_hash": None if state["prev"] == GENESIS_HASH else state["prev"],
+        "first_timestamp": state["first"],
+        "last_timestamp": state["last"],
         "read_error": False,
-        "rows": rows,
-        "parsed": parsed,
     }
 
 
@@ -532,29 +674,78 @@ def _manifest_fields(check: Dict[str, Any]) -> Dict[str, Any]:
             "first_timestamp": check["first_timestamp"], "last_timestamp": check["last_timestamp"]}
 
 
-def export_timesketch(file_path: str, fmt: str, include_preview: bool = False) -> Dict[str, Any]:
-    """The whole Timesketch export as one string, with the chain check result (same fields as
-    export_evidence_ledger). Lines that are not JSON objects give no event; a record after a
-    break is written with zn_chain_verified false."""
+class ExportStream:
+    """The export as a sequence of text pieces, read from the private copy of the log one line at a time, so an
+    export of any size needs bounded memory. chunks() gives the pieces; close() ends the read and removes the
+    copy, and raises EvidenceLedgerError when the log changed or was replaced meanwhile (the output must then
+    be thrown away). abort() closes without raising, for a caller that already failed."""
+
+    def __init__(self, stack: ExitStack, pieces: Iterator[str]) -> None:
+        self._stack = stack
+        self._pieces = pieces
+
+    def chunks(self) -> Iterator[str]:
+        return self._pieces
+
+    def close(self) -> None:
+        self._stack.close()
+
+    def abort(self) -> None:
+        try:
+            self._stack.close()
+        except Exception:
+            pass
+
+
+def _timesketch_pieces(snapshot: str, check: Dict[str, Any], fmt: str, include_preview: bool) -> Iterator[str]:
+    if fmt == "timesketch-csv":
+        yield ",".join(timesketch_csv_headers(include_preview)) + "\n"
+    if check["read_error"] or not os.path.exists(snapshot):
+        return
+    for i, chunk in enumerate(_ledger_lines(snapshot)):
+        rec, parse_error = _parse_record(_decode_line(chunk)[0])
+        if parse_error is None and isinstance(rec, dict):
+            yield _event_line(fmt, rec, i, _verified_at(check, i), include_preview) + "\n"
+
+
+def _export(file_path: str, fmt: str, include_preview: bool, stream: bool, plain: bool) -> Dict[str, Any]:
+    stack = ExitStack()
+    handle: Optional[ExportStream] = None
+    content = ""
     try:
-        with ledger_snapshot(file_path, in_place_ok=True) as snapshot:
+        try:
+            snapshot = stack.enter_context(ledger_snapshot(file_path, in_place_ok=True))
             check = inspect_ledger(snapshot)
+            pieces = _plain_pieces(snapshot, check, fmt) if plain else _timesketch_pieces(snapshot, check, fmt, include_preview)
+            if stream and not check["read_error"]:
+                handle = ExportStream(stack.pop_all(), pieces)
+            else:
+                content = "".join(pieces)
+        finally:
+            stack.close()
     except EvidenceLedgerError as e:
         check = _read_error_check(str(e))
-    out: List[str] = []
-    if fmt == "timesketch-csv":
-        out.append(",".join(timesketch_csv_headers(include_preview)) + "\n")
-    for i, rec, verified in check["rows"]:
-        out.append(_event_line(fmt, rec, i, verified, include_preview) + "\n")
+        content = "" if plain or fmt != "timesketch-csv" else ",".join(timesketch_csv_headers(include_preview)) + "\n"
+        handle = None
     result = {
-        "content": "".join(out), "format": fmt, "tip_hash": check["tip_hash"], "total": check["total"],
+        "content": content, "format": fmt, "tip_hash": check["tip_hash"], "total": check["total"],
         "valid": check["valid"], "error": check["error"], **_manifest_fields(check),
     }
-    if check["truncated_tail"]:
+    if check["truncated_tail"] and not plain:  # the plain exports never carried this key
         result["truncated_tail"] = True
     if check["read_error"]:
         result["read_error"] = True
+    if handle is not None:
+        result["stream"] = handle
     return result
+
+
+def export_timesketch(file_path: str, fmt: str, include_preview: bool = False, stream: bool = False) -> Dict[str, Any]:
+    """The Timesketch export, with the chain check result (same fields as export_evidence_ledger). Lines that
+    are not JSON objects give no event; a record after a break is written with zn_chain_verified false.
+    The text is in result["content"], or with stream=True in result["stream"] (see ExportStream), piece by
+    piece, so that a large log does not have to fit in memory."""
+    return _export(file_path, fmt, include_preview, stream, False)
 
 
 PLAIN_CSV_HEADERS = [
@@ -584,42 +775,55 @@ def _csv_row(rec: Any) -> str:
     return ",".join(cells)
 
 
-def _raw_jsonl(file_path: str, check: Dict[str, Any]) -> str:
+def _raw_jsonl_pieces(file_path: str) -> Iterator[str]:
     """The log as it is, decoded (undecodable bytes replaced), with a final newline. Line endings
-    are kept, as the Node package keeps them."""
-    if check["read_error"] or not os.path.exists(file_path):
-        return ""
-    with open_regular(file_path) as f:
-        raw = f.read()
-    text = raw.decode("utf-8", errors="replace")
-    return text if raw.endswith(b"\n") else text + "\n"
-
-
-def export_plain(file_path: str, fmt: str) -> Dict[str, Any]:
-    """The jsonl or csv export, byte for byte what the Node package writes for the same log, with
-    the chain check result. csv gives one row for every line that is a JSON value other than null."""
-    # One copy of the log: the chain check and the raw text read the same bytes.
+    are kept, as the Node package keeps them. Read in blocks."""
+    decoder = codecs.getincrementaldecoder("utf-8")("replace")
+    last = b""
     try:
-        with ledger_snapshot(file_path, in_place_ok=True) as snapshot:
-            check = inspect_ledger(snapshot)
-            if fmt == "csv":
-                out = [",".join(PLAIN_CSV_HEADERS) + "\n"]
-                for rec, ok in check["parsed"]:
-                    if ok and rec is not None:
-                        out.append(_csv_row(rec) + "\n")
-                content = "".join(out)
-            else:
-                content = _raw_jsonl(snapshot, check)
-    except EvidenceLedgerError as e:
-        check = _read_error_check(str(e))
-        content = ""
-    result = {
-        "content": content, "format": fmt, "valid": check["valid"], "error": check["error"],
-        "tip_hash": check["tip_hash"], "total": check["total"], **_manifest_fields(check),
-    }
-    if check["read_error"]:
-        result["read_error"] = True
-    return result
+        f = open_regular(file_path)
+    except OSError as e:
+        raise EvidenceLedgerError(f"Cannot read the evidence log: {e.strerror or e}") from e
+    with f:
+        while True:
+            try:
+                block = f.read(1 << 20)
+            except OSError as e:
+                raise EvidenceLedgerError(f"Cannot read the evidence log: {e.strerror or e}") from e
+            if not block:
+                break
+            last = block[-1:]
+            text = decoder.decode(block)
+            if text:
+                yield text
+    tail = decoder.decode(b"", final=True)
+    if tail:
+        yield tail
+    if last != b"\n":
+        yield "\n"
+
+
+def _plain_pieces(snapshot: str, check: Dict[str, Any], fmt: str) -> Iterator[str]:
+    if fmt == "csv":
+        yield ",".join(PLAIN_CSV_HEADERS) + "\n"
+        if check["read_error"] or not os.path.exists(snapshot):
+            return
+        for chunk in _ledger_lines(snapshot):
+            rec, parse_error = _parse_record(_decode_line(chunk)[0])
+            if parse_error is None and rec is not None:
+                yield _csv_row(rec) + "\n"
+        return
+    if check["read_error"] or not os.path.exists(snapshot):
+        return
+    yield from _raw_jsonl_pieces(snapshot)
+
+
+def export_plain(file_path: str, fmt: str, stream: bool = False) -> Dict[str, Any]:
+    """The jsonl or csv export, byte for byte what the Node package writes for the same log, with
+    the chain check result. csv gives one row for every line that is a JSON value other than null.
+    The text is in result["content"], or with stream=True in result["stream"] (see ExportStream)."""
+    # One copy of the log: the chain check and the text read the same bytes.
+    return _export(file_path, fmt, False, stream, True)
 
 
 def sha256_file(file_path: str) -> str:

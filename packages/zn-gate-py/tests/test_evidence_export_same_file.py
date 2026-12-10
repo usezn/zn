@@ -33,7 +33,7 @@ def run(monkeypatch, capsys):
     def _run(ledger, output, export=None):
         monkeypatch.setattr(cli, "EVIDENCE_FILE", str(ledger))
         monkeypatch.setattr(cli, "export_evidence_ledger",
-                            export or (lambda format="jsonl": export_evidence_ledger(str(ledger), format)))
+                            export or (lambda format="jsonl", **kw: export_evidence_ledger(str(ledger), format, **kw)))
         args = type("A", (), {"export": True, "format": "jsonl", "output": str(output)})()
         code = cli.cmd_evidence(args)
         return code, capsys.readouterr()

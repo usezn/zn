@@ -1587,6 +1587,17 @@ ${ruleLine(process.env, 60)}\n`);
           process.exitCode = 2;
           return;
         }
+        // Leftovers of a pack or export that was killed go first (they would count against the free space); then the
+        // disk is checked: the export is written next to --output and is about as big as the log.
+        const evidencePack = require('../lib/evidence_pack');
+        evidencePack.reapStaleWorkCopies(EVIDENCE_FILE);
+        evidencePack.reapStaleExportTemps(path.dirname(path.resolve(options.output)));
+        const spaceProblem = evidencePack.freeSpaceProblem(EVIDENCE_FILE, path.dirname(path.resolve(options.output)), { what: 'export' });
+        if (spaceProblem) {
+          process.stderr.write(`zn-gate: the export stopped. ${spaceProblem}. ${options.output} was not written.\n`);
+          process.exitCode = 1;
+          return;
+        }
         try {
           const opened = openExportOutput(options.output);
           outTmp = opened.tmp;

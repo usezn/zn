@@ -771,18 +771,20 @@ def get_evidence_stats(file_path: str = EVIDENCE_FILE, limit: int = 50) -> Dict[
 
 
 def export_evidence_ledger(file_path: Optional[str] = None, format: str = "jsonl",
-                           include_preview: bool = False) -> Dict[str, Any]:
+                           include_preview: bool = False, stream: bool = False) -> Dict[str, Any]:
     """
     Exports the evidence ledger into JSONL or CSV with cryptographic verification.
     Suitable for enterprise compliance audits (SOC 2, ISO 27001, EU AI Act Art. 12).
     format 'timesketch' (JSON Lines) and 'timesketch-csv' give Timesketch events, see evidence_timesketch.
+    The text is in result["content"]. With stream=True it is instead in result["stream"] (an ExportStream that
+    gives it piece by piece and must be closed), so a log of any size needs bounded memory.
     """
     target_path = file_path if file_path else EVIDENCE_FILE
     asked = (format or "jsonl").lower()
     if asked in ("timesketch", "timesketch-csv", "ocsf"):
         from .evidence_timesketch import export_timesketch  # local import: that module imports this one
-        return export_timesketch(target_path, asked, include_preview)
+        return export_timesketch(target_path, asked, include_preview, stream)
     norm_format = "csv" if asked == "csv" else "jsonl"
     # Same rendering and chain check as the npm package (lib/evidence_export.js).
     from .evidence_timesketch import export_plain  # local import: that module imports this one
-    return export_plain(target_path, norm_format)
+    return export_plain(target_path, norm_format, stream)
