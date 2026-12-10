@@ -7,6 +7,7 @@ const assert = require('node:assert');
 const crypto = require('crypto');
 const fs = require('fs');
 const http = require('http');
+const net = require('net');
 const os = require('os');
 const path = require('path');
 const zlib = require('zlib');
@@ -646,4 +647,28 @@ test('an extended header with a size or a link target is refused', () => {
     Buffer.alloc(1024),
   ]);
   assert.strictEqual(withPath.files, 1);
+});
+
+// A proxy that accepts the connection and never answers (the request times out after 20 s). With the proxy taken
+// from the environment, the process used to stay alive after the message, so the command never returned.
+test('a proxy that never answers makes scan --package fail and exit', { timeout: 60000 }, async () => {
+  const proxy = net.createServer((sock) => {
+    sock.on('error', () => {});
+    sock.on('data', () => {});
+  });
+  await new Promise((resolve) => proxy.listen(0, '127.0.0.1', resolve));
+  const started = Date.now();
+  try {
+    const res = await runCli(['scan', '--package', 'zn-fixture-clean'], {
+      NODE_USE_ENV_PROXY: '1',
+      HTTPS_PROXY: 'http://127.0.0.1:' + proxy.address().port,
+      HTTP_PROXY: 'http://127.0.0.1:' + proxy.address().port,
+      ZN_NPM_REGISTRY: 'https://registry.example.invalid',
+    });
+    assert.strictEqual(res.status, 2);
+    assert.match(res.stderr, /could not reach the registry/);
+    assert.ok(Date.now() - started < 45000, 'the command took longer than its own timeout');
+  } finally {
+    proxy.close();
+  }
 });
