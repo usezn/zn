@@ -20,7 +20,7 @@ const skip = HAVE_BIN ? false : 'no /bin or /usr/bin programs on this system';
 
 const ALLOWED = ['index.js', 'src/app.ts', 'lib/mod.mjs', 'main.py', 'lib.rs', 'main.go', 'Main.java', 'style.css', 'page.html', 'README.md', 'docs/guide.MD', 'notes.txt',
   'package.json', 'package-lock.json', 'tsconfig.json', 'pnpm-workspace.yaml', 'mkdocs.yml', 'tsconfig.build.json', 'Cargo.toml', 'Cargo.lock', 'yarn.lock', 'go.mod', 'go.sum', 'main.tf', 'build.sh',
-  'query.sql', 'diagram.svg', 'fix.patch', 'LICENSE', 'Makefile', 'Dockerfile', 'CHANGELOG', 'CODEOWNERS', 'CMakeLists.txt'];
+  'diagram.svg', 'fix.patch', 'LICENSE', 'Makefile', 'Dockerfile', 'CHANGELOG', 'CODEOWNERS', 'CMakeLists.txt'];
 const PROMPTED = [
   // unknown or data-like extensions
   'data.bin', 'dump.sql.gz', 'app.log', 'export.csv', 'cache.db', 'store.sqlite', 'notes.docx', 'photo.png', 'archive.zip', 'thing.xyz', 'server.conf', 'settings.ini',
@@ -86,7 +86,7 @@ test('typical repository: how many of a project file list would still be read wi
   const repo = ['README.md', 'LICENSE', 'package.json', 'package-lock.json', 'tsconfig.json', 'src/index.ts', 'src/util.ts', 'src/util.test.ts', 'src/styles.css', 'public/index.html',
     'public/logo.png', 'public/favicon.ico', 'docs/guide.md', 'scripts/build.sh', 'Makefile', 'Dockerfile', 'mkdocs.yml', 'migrations/001.sql', 'data/seed.csv', 'logs/app.log'];
   const prompts = repo.filter((n) => !autoAllow.plainFileName(n));
-  assert.deepEqual(prompts, ['public/logo.png', 'public/favicon.ico', 'data/seed.csv', 'logs/app.log']);
+  assert.deepEqual(prompts, ['public/logo.png', 'public/favicon.ico', 'migrations/001.sql', 'data/seed.csv', 'logs/app.log']);
 });
 
 test('a Firebase service-account key and any other settings-style file ask for cat, head, tail and grep; known manifests stay allowed', { skip }, (t) => {
@@ -95,4 +95,20 @@ test('a Firebase service-account key and any other settings-style file ask for c
     for (const prog of ['cat', 'head', 'tail', 'grep -n x']) assert.equal(autoAllow.isReadOnlyCommand(withBin(prog + ' ' + n), cwd), false, prog + ' ' + n);
   }
   for (const c of ['cat package.json', 'head tsconfig.json', 'grep -n name package.json', 'tail Cargo.toml']) assert.equal(autoAllow.isReadOnlyCommand(withBin(c), cwd), true, c);
+});
+
+test('credential, config and dump file names ask for cat, head, tail and grep; ordinary source and docs stay allowed', { skip }, (t) => {
+  const cwd = tempDir(t, 'zn-allow-');
+  fs.mkdirSync(path.join(cwd, 'config'));
+  fs.mkdirSync(path.join(cwd, 'src'));
+  const ask = ['config/database.yml', 'application-prod.yml', 'appsettings.Production.json', 'local.settings.json', 'wp-config.php', 'ormconfig.json', 'oauth.json',
+    'gcp-key.json', 'firebase-adminsdk-x.json', 'deploy_rsa', 'authorized_keys', 'pgpass.txt', 'my.p8', 'AuthKey_ABC123.p8', 'logins.json', 'kubeconfig',
+    'terraform.tfstate', 'service-account.json', 'dump.sqlite', 'backup.sql', 'my.cnf', 'htpasswd.txt', 'db_dump.sql', 'nightly-backup.tar', 'data.sql.gz',
+    'schema.sql', 'config.php', 'settings.php', 'local.php', 'parameters.php', 'database.php', 'config.local.php'];
+  const allow = ['README.md', 'src/app.js', 'package.json', 'index.php', 'src/Controller.php'];
+  for (const n of ask.concat(allow)) fs.writeFileSync(path.join(cwd, n), 'x\n');
+  for (const n of ask) {
+    for (const prog of ['cat', 'head', 'tail', 'grep -n x']) assert.equal(autoAllow.isReadOnlyCommand(withBin(prog + ' ' + n), cwd), false, prog + ' ' + n);
+  }
+  for (const n of allow) assert.equal(autoAllow.isReadOnlyCommand(withBin('cat ' + n), cwd), true, n);
 });

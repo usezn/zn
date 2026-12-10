@@ -62,7 +62,7 @@ const BASH_FIELDS = new Set(['command', 'description', 'timeout', 'run_in_backgr
 // A word: bare characters, a '...' without a backslash, or a "..." without $, backtick, backslash or ! (nothing expands).
 const WORD_RE = /(?:[A-Za-z0-9_.\/:@=,%+-]+|'[^'\\\n\r]*'|"[^"\\\n\r$`!]*")+/y;
 const HIDDEN_RE = /(^|[\/=])\.[^\/.]/;
-const SENSITIVE_RE = /secret|credential|passw|token|private|\.pem|\.key|\.p12|\.pfx|id_(?:rsa|dsa|ecdsa|ed25519)|\.ssh|\.aws|\.gnupg|\.npmrc|\.netrc|\.env|tfstate|tfvars|service[-_ ]?account|adminsdk|key[^\/]*\.(?:json|jsonc|json5|ya?ml|toml|xml)$|wallet|kubeconfig|\.kube|htpasswd|\.jks|keystore|\.kdbx|\.kdb|\.opvault|\.1pif|\.agilekeychain|\.keychain/i;
+const SENSITIVE_RE = /secret|credential|passw|token|private|\.pem|\.key|\.p12|\.pfx|id_(?:rsa|dsa|ecdsa|ed25519)|\.ssh|\.aws|\.gnupg|\.npmrc|\.netrc|\.env|tfstate|tfvars|service[-_ ]?account|adminsdk|key[^\/]*\.(?:json|jsonc|json5|ya?ml|toml|xml)$|wallet|kubeconfig|\.kube|htpasswd|wp-config|pgpass|my\.cnf|dump|backup|\.sql\.gz|\.jks|keystore|\.kdbx|\.kdb|\.opvault|\.1pif|\.agilekeychain|\.keychain/i;
 const NUMBER_RE = /^[+-]?[0-9]{1,9}$/;
 
 // Allowlist for the programs that read file CONTENT (cat, head, tail, diff, grep, egrep, fgrep). SENSITIVE_RE only knows the names
@@ -77,7 +77,7 @@ const CONTENT_PROGRAMS = new Set(['cat', 'head', 'tail', 'diff', 'grep', 'egrep'
 const ALLOWED_EXTENSIONS = new Set([
   // source
   'js', 'mjs', 'cjs', 'jsx', 'ts', 'mts', 'cts', 'tsx', 'py', 'pyi', 'rs', 'go', 'java', 'kt', 'kts', 'scala', 'groovy', 'c', 'h', 'cc', 'cpp', 'cxx', 'hpp', 'hh', 'cs',
-  'fs', 'vb', 'rb', 'php', 'swift', 'dart', 'lua', 'pl', 'pm', 'r', 'jl', 'ex', 'exs', 'erl', 'hs', 'clj', 'zig', 'nim', 'sql', 'sh', 'bash', 'zsh', 'ps1', 'bat', 'cmd',
+  'fs', 'vb', 'rb', 'php', 'swift', 'dart', 'lua', 'pl', 'pm', 'r', 'jl', 'ex', 'exs', 'erl', 'hs', 'clj', 'zig', 'nim', 'sh', 'bash', 'zsh', 'ps1', 'bat', 'cmd',
   'tf', 'hcl', 'proto', 'graphql', 'gql', 'prisma', 'wasm', 'wat',
   // web
   'html', 'htm', 'css', 'scss', 'sass', 'less', 'vue', 'svelte', 'astro', 'svg',
@@ -102,6 +102,8 @@ const SAFE_CONFIG_NAMES = new Set([
   'cargo.toml', 'pyproject.toml', 'rustfmt.toml', 'pnpm-workspace.yaml',
   'pom.xml', 'mkdocs.yml',
 ]);
+// Framework settings files in PHP hold database passwords; ordinary .php source stays allowed.
+const PHP_CONFIG_RE = /^(?:config|configuration|settings|local|parameters|database|db|env|app|secrets?)(?:[._-][a-z0-9._-]*)?\.php$/;
 const SAFE_CONFIG_RE = /^tsconfig(?:\.[a-z0-9-]+)?\.json$/;
 /** True when the last part of a path is a name known to be ordinary source, text or project metadata. */
 function plainFileName(v) {
@@ -111,6 +113,7 @@ function plainFileName(v) {
   if (dot === -1) return ALLOWED_BARE_NAMES.has(base);
   const ext = base.slice(dot + 1);
   if (CONFIG_EXTENSIONS.has(ext)) return dot > 0 && (SAFE_CONFIG_NAMES.has(base) || SAFE_CONFIG_RE.test(base));
+  if (ext === 'php' && PHP_CONFIG_RE.test(base)) return false;
   return dot > 0 && ALLOWED_EXTENSIONS.has(ext);
 }
 const MAX_COMMAND = 2000;
