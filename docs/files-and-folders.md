@@ -133,3 +133,27 @@ Every command is run in your own terminal. "None" means no documented command re
 | `ENVBAK_X<hash>D<stamp>`, an entry inside `vault/secrets.age` | `zn-gate env shadow`, as the encrypted copy of a `.env` file | No: it is not a file, and without it `env unshadow` cannot restore the `.env` file | `zn-gate secret rm NAME`. `zn-gate env unshadow FILE --backup NAME` only restores the file; it does not delete the copy. |
 
 More: [Remove zn-gate](uninstall.md), [CLI reference](cli.md).
+
+## Windows blocks a change in Documents or Desktop
+
+**What you see:** on Windows, a change that your agent or a zn-gate command makes in a folder such as Documents or Desktop fails, and Windows Security shows the notification "Unauthorized changes blocked". In a test on Windows Server 2022, Windows Defender recorded event 1123 (blocked by Controlled folder access) when `powershell.exe` tried to create a folder under `%USERPROFILE%\Documents`. No threat was detected and nothing was quarantined.
+
+**Cause:** Controlled folder access is a Windows Security ransomware protection. When it is on, only apps that Windows trusts or that you allowed can change files in the protected folders (Documents, Pictures, Videos, Music, Favorites and Desktop by default). The program that runs your agent's commands is not on that list by default, so Windows blocks it. This is Windows working as designed, not a fault in zn-gate.
+
+**What to do:**
+
+1. Open Windows Security, then Virus & threat protection.
+2. Under Ransomware protection, choose Manage ransomware protection.
+3. Under Controlled folder access, choose Allow an app through Controlled folder access.
+4. Choose Add an allowed app, then pick the program that your agent runs, for example `node.exe`, `python.exe` or `powershell.exe`. If the block was just shown, it may be listed under Recently blocked apps.
+5. Run the command again.
+
+If you prefer not to allow a program, keep your projects outside the protected folders, for example in `C:\dev\my-project`.
+
+Do not turn Controlled folder access or Windows Security off to get past this. The steps above keep the protection on.
+
+**Folders zn-gate writes to:** `%USERPROFILE%\.zn`; `%APPDATA%\npm` when you install with `npm install -g`; `%APPDATA%\Python` when you install the Python package with `pip install --user`; and your project folder, for local settings. These are the folders we expect zn-gate to use on Windows; we have not yet measured them with Controlled folder access on. If a block names another folder, allow the program that Windows names in the notification.
+
+**If Windows flags a zn-gate file by mistake:** keep protection on and report it to Microsoft as a false positive at the [Microsoft Security Intelligence file submission page](https://www.microsoft.com/en-us/wdsi/filesubmission). Microsoft explains the setting in [Protect important folders with controlled folder access](https://learn.microsoft.com/en-us/defender-endpoint/controlled-folders).
+
+See also: [troubleshooting](troubleshooting.md#also-useful).
