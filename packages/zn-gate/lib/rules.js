@@ -9,10 +9,10 @@ const { monotonicNow, isFresh } = require('./monotonic');
 
 /**
  * zn deterministic rules engine - SINGLE SOURCE OF TRUTH.
- * RULES_VERSION: 2026-12-04.6
+ * RULES_VERSION: 2026-12-10.1
  */
 
-const RULES_VERSION = '2026-12-04.6';
+const RULES_VERSION = '2026-12-10.1';
 
 // Word boundaries are written as explicit ASCII lookarounds, not \b: JavaScript's
 // \b is ASCII-only without the u flag, while Python's is Unicode. A letter such
@@ -509,6 +509,40 @@ const SENSITIVE_PATH_RULES = [
     description: 'Targeting sensitive system credentials or environment file',
   },
 ];
+
+// The zn vault folder (~/.zn, or the folder ZN_HOME names). The agent hooks already refuse it (class zn_state in
+// hooks/policy.js); the library refuses it the same way, by asking the hook's own path classifier about each word of
+// the text, so the two cannot drift apart. policy.js requires this file back, so it is loaded on first use.
+const ZN_STATE_HINT_RE = /\.zn|zn_home/i;
+const ZN_STATE_WORD_SPLIT_RE = /[\s"'`;&|<>(),]+/;
+const ZN_STATE_MAX_WORDS = 4096;
+let policyForZnState = null;
+function testZnState(text, options) {
+  if (text.length > MAX_SCAN_CHARS || !ZN_STATE_HINT_RE.test(text)) return false;
+  if (policyForZnState === null) policyForZnState = require('./hooks/policy');
+  const ctx = {};
+  if (options && options.home) ctx.home = options.home;
+  if (options && options.env) ctx.env = options.env;
+  if (options && options.cwd) ctx.cwd = options.cwd;
+  const words = text.split(ZN_STATE_WORD_SPLIT_RE);
+  const n = Math.min(words.length, ZN_STATE_MAX_WORDS);
+  for (let i = 0; i < n; i++) {
+    const w = words[i];
+    if (!ZN_STATE_HINT_RE.test(w)) continue;
+    const eq = w.indexOf('=');
+    for (const cand of eq > 0 ? [w, w.slice(eq + 1)] : [w]) {
+      let c = null;
+      try { c = policyForZnState.classifyWord(cand, ctx); } catch (_) { c = null; }
+      if (c && c.kind === 'zn_state') return true;
+    }
+  }
+  return false;
+}
+
+const ZN_STATE_RULE = {
+  id: 'path:zn_state',
+  description: 'Targeting the zn vault folder (~/.zn), where zn keeps secrets and its audit log',
+};
 
 // Markdown image exfiltration: ![alt](http(s)://host/...?key=value ...).
 // MD_IMAGE_RE always matches from "![" and consumes the alt text and the URL
@@ -1167,6 +1201,11 @@ function evaluateUncached(input, options = {}) {
       if (rule.test ? rule.test(text) : rule.pattern.test(text)) {
         return { verdict: 'block', confidence: 0.92, reason: hiddenReason(rule.description, text, hiddenTargets), rule: rule.id, engine: 'oss-local', rules_version: RULES_VERSION };
       }
+    }
+
+    // 2b. The zn vault folder, as the agent hooks refuse it
+    if (testZnState(text, options)) {
+      return { verdict: 'block', confidence: 0.92, reason: hiddenReason(ZN_STATE_RULE.description, text, hiddenTargets), rule: ZN_STATE_RULE.id, engine: 'oss-local', rules_version: RULES_VERSION };
     }
 
     // 3. Indirect Injection Rules (HTML comments / hidden elements)
@@ -2212,7 +2251,8 @@ const EVAL_CACHE_MAX = 2048;
 const EVAL_CACHE_MAX_INPUT = 8 * 1024;
 const evalCache = new Map();
 function evaluate(input, options = {}) {
-  if (typeof input !== 'string' || input.length > EVAL_CACHE_MAX_INPUT) return evaluateUncached(input, options);
+  // A call that names its own home folder, environment or folder (zn vault check) is not cached: the answer depends on them.
+  if (typeof input !== 'string' || input.length > EVAL_CACHE_MAX_INPUT || options.home || options.env || options.cwd) return evaluateUncached(input, options);
   const cfg = loadCustomConfig();
   const strict = strictMode(options, cfg);
   const hit = evalCache.get(input);
