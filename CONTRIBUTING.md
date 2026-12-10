@@ -320,6 +320,10 @@ This repository contains no translated documentation: its pages are written in E
 
 [docs/glossary.md](docs/glossary.md) explains the terms the docs use.
 
+## Code of Conduct
+
+Everyone who takes part in the project follows the [Code of Conduct](CODE_OF_CONDUCT.md). For where to ask a question, see [SUPPORT.md](SUPPORT.md).
+
 ## Security Vulnerability Reporting
 
 If you find a security vulnerability, please do NOT open a public issue, a pull request or a discussion. Follow our [Security Policy](SECURITY.md) and report it privately: preferably with [GitHub private vulnerability reporting](https://github.com/usezn/zn/security/advisories/new), or by email to `security@usezn.com`.

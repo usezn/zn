@@ -531,6 +531,7 @@ Releases published by the release workflow, starting with the first one after 1.
 - **Before you open an issue**, read [Troubleshooting](docs/troubleshooting.md), [Before you ask for help](docs/examples/doctor-before-asking-for-help.md) (the commands to run and paste) and the [FAQ](#faq).
 - **[Issues](https://github.com/usezn/zn/issues)**: reproducible bugs and concrete feature requests.
 - **Security vulnerabilities**: do not post them in Discussions or Issues. Report them privately as described in [SECURITY.md](SECURITY.md).
+- **More detail**: [SUPPORT.md](SUPPORT.md) lists where each kind of question goes, and everyone takes part under the [Code of Conduct](CODE_OF_CONDUCT.md). To cite zn-gate, see [CITATION.cff](CITATION.cff).
 
 ## Contributing
 
