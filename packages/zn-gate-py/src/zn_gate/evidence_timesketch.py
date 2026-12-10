@@ -116,7 +116,13 @@ def _json_js(value: Any) -> str:
     if value is False:
         return "false"
     if isinstance(value, int):
-        return str(value)
+        # JavaScript has only doubles: JSON.parse reads an integer beyond 2**53 as the nearest double.
+        if -_MAX_SAFE_INTEGER <= value <= _MAX_SAFE_INTEGER:
+            return str(value)
+        try:
+            return _number_text(float(value))
+        except OverflowError:
+            return "null"
     if isinstance(value, float):
         return "null" if not math.isfinite(value) else _number_text(value)
     if isinstance(value, str):

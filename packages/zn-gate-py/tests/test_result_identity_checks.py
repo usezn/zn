@@ -142,7 +142,7 @@ def test_structured_sanitize_still_writes_trusted_text_forms():
     text = out["sanitized_content"]
     assert "Row(name='hello', when=datetime.date(2026, 1, 2))" in text
     assert "{'a'}" in text
-    assert '["x", "y"]' in text
+    assert '["x","y"]' in text
 
 
 def test_structured_sanitize_with_keys_json_cannot_write_still_works():

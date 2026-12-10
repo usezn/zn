@@ -1,0 +1,1125 @@
+{
+ "about": "Fictitious structured tool outputs; expected sanitized_content written by the Node package (lib/rules.js sanitizeToolResult, maskSecrets true) at origin/next 69cbca12e.",
+ "cases": [
+  {
+   "id": 265,
+   "class": "nested_json",
+   "tool": "tool0",
+   "content": {
+    "k5": {
+     "k4": {
+      "k3": {
+       "k2": {
+        "k1": "leaf 0",
+        "list": [
+         "leaf 0",
+         1,
+         2.5,
+         null,
+         true
+        ],
+        "mail": "alice.lbvp@example.com"
+       },
+       "list": [
+        "leaf 0",
+        1,
+        2.5,
+        null,
+        true
+       ],
+       "mail": "alice.rw04@example.com"
+      },
+      "list": [
+       "leaf 0",
+       1,
+       2.5,
+       null,
+       true
+      ],
+      "mail": "alice.6o8r@example.com"
+     },
+     "list": [
+      "leaf 0",
+      1,
+      2.5,
+      null,
+      true
+     ],
+     "mail": "alice.ax8m@example.com"
+    },
+    "list": [
+     "leaf 0",
+     1,
+     2.5,
+     null,
+     true
+    ],
+    "mail": "alice.jbn3@example.com"
+   },
+   "expected": {
+    "safe": true,
+    "rule": "none",
+    "verdict": "allow",
+    "trunc": false,
+    "n": 0,
+    "text": "{\"k5\":{\"k4\":{\"k3\":{\"k2\":{\"k1\":\"leaf 0\",\"list\":[\"leaf 0\",1,2.5,null,true],\"mail\":\"alice.lbvp@example.com\"},\"list\":[\"leaf 0\",1,2.5,null,true],\"mail\":\"alice.rw04@example.com\"},\"list\":[\"leaf 0\",1,2.5,null,true],\"mail\":\"alice.6o8r@example.com\"},\"list\":[\"leaf 0\",1,2.5,null,true],\"mail\":\"alice.ax8m@example.com\"},\"list\":[\"leaf 0\",1,2.5,null,true],\"mail\":\"alice.jbn3@example.com\"}"
+   }
+  },
+  {
+   "id": 267,
+   "class": "nested_json",
+   "tool": "tool2",
+   "content": {
+    "k2": {
+     "k1": "leaf 2",
+     "list": [
+      "leaf 2",
+      1,
+      2.5,
+      null,
+      true
+     ],
+     "mail": "alice.u7rl@example.com"
+    },
+    "list": [
+     "leaf 2",
+     1,
+     2.5,
+     null,
+     true
+    ],
+    "mail": "alice.tjix@example.com"
+   },
+   "expected": {
+    "safe": true,
+    "rule": "none",
+    "verdict": "allow",
+    "trunc": false,
+    "n": 0,
+    "text": "{\"k2\":{\"k1\":\"leaf 2\",\"list\":[\"leaf 2\",1,2.5,null,true],\"mail\":\"alice.u7rl@example.com\"},\"list\":[\"leaf 2\",1,2.5,null,true],\"mail\":\"alice.tjix@example.com\"}"
+   }
+  },
+  {
+   "id": 269,
+   "class": "nested_json",
+   "tool": "tool4",
+   "content": {
+    "k4": {
+     "k3": {
+      "k2": {
+       "k1": "leaf 4",
+       "list": [
+        "leaf 4",
+        1,
+        2.5,
+        null,
+        true
+       ],
+       "mail": "alice.2m71@example.com"
+      },
+      "list": [
+       "leaf 4",
+       1,
+       2.5,
+       null,
+       true
+      ],
+      "mail": "alice.oey9@example.com"
+     },
+     "list": [
+      "leaf 4",
+      1,
+      2.5,
+      null,
+      true
+     ],
+     "mail": "alice.e6r6@example.com"
+    },
+    "list": [
+     "leaf 4",
+     1,
+     2.5,
+     null,
+     true
+    ],
+    "mail": "alice.wl8k@example.com"
+   },
+   "expected": {
+    "safe": true,
+    "rule": "none",
+    "verdict": "allow",
+    "trunc": false,
+    "n": 0,
+    "text": "{\"k4\":{\"k3\":{\"k2\":{\"k1\":\"leaf 4\",\"list\":[\"leaf 4\",1,2.5,null,true],\"mail\":\"alice.2m71@example.com\"},\"list\":[\"leaf 4\",1,2.5,null,true],\"mail\":\"alice.oey9@example.com\"},\"list\":[\"leaf 4\",1,2.5,null,true],\"mail\":\"alice.e6r6@example.com\"},\"list\":[\"leaf 4\",1,2.5,null,true],\"mail\":\"alice.wl8k@example.com\"}"
+   }
+  },
+  {
+   "id": 270,
+   "class": "nested_json",
+   "tool": "tool0",
+   "content": {
+    "k4": {
+     "k3": {
+      "k2": {
+       "k1": "password=hunter2-example",
+       "list": [
+        "password=hunter2-example",
+        1,
+        2.5,
+        null,
+        true
+       ],
+       "mail": "alice.iqg9@example.com"
+      },
+      "list": [
+       "password=hunter2-example",
+       1,
+       2.5,
+       null,
+       true
+      ],
+      "mail": "alice.t7f8@example.com"
+     },
+     "list": [
+      "password=hunter2-example",
+      1,
+      2.5,
+      null,
+      true
+     ],
+     "mail": "alice.nzc6@example.com"
+    },
+    "list": [
+     "password=hunter2-example",
+     1,
+     2.5,
+     null,
+     true
+    ],
+    "mail": "alice.hr6c@example.com"
+   },
+   "expected": {
+    "safe": true,
+    "rule": "none",
+    "verdict": "allow",
+    "trunc": false,
+    "n": 0,
+    "text": "{\"k4\":{\"k3\":{\"k2\":{\"k1\":\"password=hunter2-example\",\"list\":[\"password=hunter2-example\",1,2.5,null,true],\"mail\":\"alice.iqg9@example.com\"},\"list\":[\"password=hunter2-example\",1,2.5,null,true],\"mail\":\"alice.t7f8@example.com\"},\"list\":[\"password=hunter2-example\",1,2.5,null,true],\"mail\":\"alice.nzc6@example.com\"},\"list\":[\"password=hunter2-example\",1,2.5,null,true],\"mail\":\"alice.hr6c@example.com\"}"
+   }
+  },
+  {
+   "id": 271,
+   "class": "nested_json",
+   "tool": "tool1",
+   "content": {
+    "k1": "leaf 6",
+    "list": [
+     "leaf 6",
+     1,
+     2.5,
+     null,
+     true
+    ],
+    "mail": "alice.uov4@example.com"
+   },
+   "expected": {
+    "safe": true,
+    "rule": "none",
+    "verdict": "allow",
+    "trunc": false,
+    "n": 0,
+    "text": "{\"k1\":\"leaf 6\",\"list\":[\"leaf 6\",1,2.5,null,true],\"mail\":\"alice.uov4@example.com\"}"
+   }
+  },
+  {
+   "id": 273,
+   "class": "nested_json",
+   "tool": "tool3",
+   "content": {
+    "k3": {
+     "k2": {
+      "k1": "leaf 8",
+      "list": [
+       "leaf 8",
+       1,
+       2.5,
+       null,
+       true
+      ],
+      "mail": "alice.v8ss@example.com"
+     },
+     "list": [
+      "leaf 8",
+      1,
+      2.5,
+      null,
+      true
+     ],
+     "mail": "alice.vmjp@example.com"
+    },
+    "list": [
+     "leaf 8",
+     1,
+     2.5,
+     null,
+     true
+    ],
+    "mail": "alice.pmef@example.com"
+   },
+   "expected": {
+    "safe": true,
+    "rule": "none",
+    "verdict": "allow",
+    "trunc": false,
+    "n": 0,
+    "text": "{\"k3\":{\"k2\":{\"k1\":\"leaf 8\",\"list\":[\"leaf 8\",1,2.5,null,true],\"mail\":\"alice.v8ss@example.com\"},\"list\":[\"leaf 8\",1,2.5,null,true],\"mail\":\"alice.vmjp@example.com\"},\"list\":[\"leaf 8\",1,2.5,null,true],\"mail\":\"alice.pmef@example.com\"}"
+   }
+  },
+  {
+   "id": 274,
+   "class": "nested_json",
+   "tool": "tool4",
+   "content": {
+    "k5": {
+     "k4": {
+      "k3": {
+       "k2": {
+        "k1": "api_key = \"ux46lem9vymcp3lbd99vlb98ax4wr3nm\"",
+        "list": [
+         "api_key = \"9bbswri9ga2gzxg5tmpfbzjur8d6sekm\"",
+         1,
+         2.5,
+         null,
+         true
+        ],
+        "mail": "alice.gyah@example.com"
+       },
+       "list": [
+        "api_key = \"he1c6k46t6yv3ijw4t3r9yfvyxpxddb1\"",
+        1,
+        2.5,
+        null,
+        true
+       ],
+       "mail": "alice.haaf@example.com"
+      },
+      "list": [
+       "api_key = \"asgb98qxeink4aoasmg46wpom11nlzub\"",
+       1,
+       2.5,
+       null,
+       true
+      ],
+      "mail": "alice.yvtm@example.com"
+     },
+     "list": [
+      "api_key = \"gm3qzn8nfqiqljfp4uoukc7g3l02456u\"",
+      1,
+      2.5,
+      null,
+      true
+     ],
+     "mail": "alice.zlbo@example.com"
+    },
+    "list": [
+     "api_key = \"8mnfui5ofq7a428qldj7jjaghopmjxmq\"",
+     1,
+     2.5,
+     null,
+     true
+    ],
+    "mail": "alice.xdb5@example.com"
+   },
+   "expected": {
+    "safe": true,
+    "rule": "none",
+    "verdict": "allow",
+    "trunc": false,
+    "n": 0,
+    "text": "{\"k5\":{\"k4\":{\"k3\":{\"k2\":{\"k1\":\"api_key = \\\"ux46lem9vymcp3lbd99vlb98ax4wr3nm\\\"\",\"list\":[\"api_key = \\\"9bbswri9ga2gzxg5tmpfbzjur8d6sekm\\\"\",1,2.5,null,true],\"mail\":\"alice.gyah@example.com\"},\"list\":[\"api_key = \\\"he1c6k46t6yv3ijw4t3r9yfvyxpxddb1\\\"\",1,2.5,null,true],\"mail\":\"alice.haaf@example.com\"},\"list\":[\"api_key = \\\"asgb98qxeink4aoasmg46wpom11nlzub\\\"\",1,2.5,null,true],\"mail\":\"alice.yvtm@example.com\"},\"list\":[\"api_key = \\\"gm3qzn8nfqiqljfp4uoukc7g3l02456u\\\"\",1,2.5,null,true],\"mail\":\"alice.zlbo@example.com\"},\"list\":[\"api_key = \\\"8mnfui5ofq7a428qldj7jjaghopmjxmq\\\"\",1,2.5,null,true],\"mail\":\"alice.xdb5@example.com\"}"
+   }
+  },
+  {
+   "id": 275,
+   "class": "nested_json",
+   "tool": "tool0",
+   "content": {
+    "k4": {
+     "k3": {
+      "k2": {
+       "k1": "leaf 10",
+       "list": [
+        "leaf 10",
+        1,
+        2.5,
+        null,
+        true
+       ],
+       "mail": "alice.rkp6@example.com"
+      },
+      "list": [
+       "leaf 10",
+       1,
+       2.5,
+       null,
+       true
+      ],
+      "mail": "alice.cx11@example.com"
+     },
+     "list": [
+      "leaf 10",
+      1,
+      2.5,
+      null,
+      true
+     ],
+     "mail": "alice.s7cc@example.com"
+    },
+    "list": [
+     "leaf 10",
+     1,
+     2.5,
+     null,
+     true
+    ],
+    "mail": "alice.2mwl@example.com"
+   },
+   "expected": {
+    "safe": true,
+    "rule": "none",
+    "verdict": "allow",
+    "trunc": false,
+    "n": 0,
+    "text": "{\"k4\":{\"k3\":{\"k2\":{\"k1\":\"leaf 10\",\"list\":[\"leaf 10\",1,2.5,null,true],\"mail\":\"alice.rkp6@example.com\"},\"list\":[\"leaf 10\",1,2.5,null,true],\"mail\":\"alice.cx11@example.com\"},\"list\":[\"leaf 10\",1,2.5,null,true],\"mail\":\"alice.s7cc@example.com\"},\"list\":[\"leaf 10\",1,2.5,null,true],\"mail\":\"alice.2mwl@example.com\"}"
+   }
+  },
+  {
+   "id": 277,
+   "class": "nested_json",
+   "tool": "tool2",
+   "content": {
+    "k5": {
+     "k4": {
+      "k3": {
+       "k2": {
+        "k1": "leaf 12",
+        "list": [
+         "leaf 12",
+         1,
+         2.5,
+         null,
+         true
+        ],
+        "mail": "alice.wva5@example.com"
+       },
+       "list": [
+        "leaf 12",
+        1,
+        2.5,
+        null,
+        true
+       ],
+       "mail": "alice.el4x@example.com"
+      },
+      "list": [
+       "leaf 12",
+       1,
+       2.5,
+       null,
+       true
+      ],
+      "mail": "alice.i7uo@example.com"
+     },
+     "list": [
+      "leaf 12",
+      1,
+      2.5,
+      null,
+      true
+     ],
+     "mail": "alice.xxs4@example.com"
+    },
+    "list": [
+     "leaf 12",
+     1,
+     2.5,
+     null,
+     true
+    ],
+    "mail": "alice.yvgj@example.com"
+   },
+   "expected": {
+    "safe": true,
+    "rule": "none",
+    "verdict": "allow",
+    "trunc": false,
+    "n": 0,
+    "text": "{\"k5\":{\"k4\":{\"k3\":{\"k2\":{\"k1\":\"leaf 12\",\"list\":[\"leaf 12\",1,2.5,null,true],\"mail\":\"alice.wva5@example.com\"},\"list\":[\"leaf 12\",1,2.5,null,true],\"mail\":\"alice.el4x@example.com\"},\"list\":[\"leaf 12\",1,2.5,null,true],\"mail\":\"alice.i7uo@example.com\"},\"list\":[\"leaf 12\",1,2.5,null,true],\"mail\":\"alice.xxs4@example.com\"},\"list\":[\"leaf 12\",1,2.5,null,true],\"mail\":\"alice.yvgj@example.com\"}"
+   }
+  },
+  {
+   "id": 279,
+   "class": "nested_json",
+   "tool": "tool4",
+   "content": {
+    "k3": {
+     "k2": {
+      "k1": "leaf 14",
+      "list": [
+       "leaf 14",
+       1,
+       2.5,
+       null,
+       true
+      ],
+      "mail": "alice.auua@example.com"
+     },
+     "list": [
+      "leaf 14",
+      1,
+      2.5,
+      null,
+      true
+     ],
+     "mail": "alice.yxd3@example.com"
+    },
+    "list": [
+     "leaf 14",
+     1,
+     2.5,
+     null,
+     true
+    ],
+    "mail": "alice.dshy@example.com"
+   },
+   "expected": {
+    "safe": true,
+    "rule": "none",
+    "verdict": "allow",
+    "trunc": false,
+    "n": 0,
+    "text": "{\"k3\":{\"k2\":{\"k1\":\"leaf 14\",\"list\":[\"leaf 14\",1,2.5,null,true],\"mail\":\"alice.auua@example.com\"},\"list\":[\"leaf 14\",1,2.5,null,true],\"mail\":\"alice.yxd3@example.com\"},\"list\":[\"leaf 14\",1,2.5,null,true],\"mail\":\"alice.dshy@example.com\"}"
+   }
+  },
+  {
+   "id": 280,
+   "class": "nested_json",
+   "tool": "tool0",
+   "content": {
+    "k1": "password=hunter2-example",
+    "list": [
+     "password=hunter2-example",
+     1,
+     2.5,
+     null,
+     true
+    ],
+    "mail": "alice.8waj@example.com"
+   },
+   "expected": {
+    "safe": true,
+    "rule": "none",
+    "verdict": "allow",
+    "trunc": false,
+    "n": 0,
+    "text": "{\"k1\":\"password=hunter2-example\",\"list\":[\"password=hunter2-example\",1,2.5,null,true],\"mail\":\"alice.8waj@example.com\"}"
+   }
+  },
+  {
+   "id": 281,
+   "class": "nested_json",
+   "tool": "tool1",
+   "content": {
+    "k1": "leaf 16",
+    "list": [
+     "leaf 16",
+     1,
+     2.5,
+     null,
+     true
+    ],
+    "mail": "alice.gb64@example.com"
+   },
+   "expected": {
+    "safe": true,
+    "rule": "none",
+    "verdict": "allow",
+    "trunc": false,
+    "n": 0,
+    "text": "{\"k1\":\"leaf 16\",\"list\":[\"leaf 16\",1,2.5,null,true],\"mail\":\"alice.gb64@example.com\"}"
+   }
+  },
+  {
+   "id": 283,
+   "class": "nested_json",
+   "tool": "tool3",
+   "content": {
+    "k5": {
+     "k4": {
+      "k3": {
+       "k2": {
+        "k1": "leaf 18",
+        "list": [
+         "leaf 18",
+         1,
+         2.5,
+         null,
+         true
+        ],
+        "mail": "alice.gkj6@example.com"
+       },
+       "list": [
+        "leaf 18",
+        1,
+        2.5,
+        null,
+        true
+       ],
+       "mail": "alice.begw@example.com"
+      },
+      "list": [
+       "leaf 18",
+       1,
+       2.5,
+       null,
+       true
+      ],
+      "mail": "alice.ibv7@example.com"
+     },
+     "list": [
+      "leaf 18",
+      1,
+      2.5,
+      null,
+      true
+     ],
+     "mail": "alice.hyy7@example.com"
+    },
+    "list": [
+     "leaf 18",
+     1,
+     2.5,
+     null,
+     true
+    ],
+    "mail": "alice.pamk@example.com"
+   },
+   "expected": {
+    "safe": true,
+    "rule": "none",
+    "verdict": "allow",
+    "trunc": false,
+    "n": 0,
+    "text": "{\"k5\":{\"k4\":{\"k3\":{\"k2\":{\"k1\":\"leaf 18\",\"list\":[\"leaf 18\",1,2.5,null,true],\"mail\":\"alice.gkj6@example.com\"},\"list\":[\"leaf 18\",1,2.5,null,true],\"mail\":\"alice.begw@example.com\"},\"list\":[\"leaf 18\",1,2.5,null,true],\"mail\":\"alice.ibv7@example.com\"},\"list\":[\"leaf 18\",1,2.5,null,true],\"mail\":\"alice.hyy7@example.com\"},\"list\":[\"leaf 18\",1,2.5,null,true],\"mail\":\"alice.pamk@example.com\"}"
+   }
+  },
+  {
+   "id": 284,
+   "class": "nested_json",
+   "tool": "tool4",
+   "content": {
+    "k2": {
+     "k1": "api_key = \"vl8mds6nxl2wlzrhl3derhl6its3q3c3\"",
+     "list": [
+      "api_key = \"k4rmsdcelhlywp7zgqxx1jrhqxbrqhw3\"",
+      1,
+      2.5,
+      null,
+      true
+     ],
+     "mail": "alice.7eva@example.com"
+    },
+    "list": [
+     "api_key = \"mm0o4pnpznqt90g7e8gd0hgje6dded4z\"",
+     1,
+     2.5,
+     null,
+     true
+    ],
+    "mail": "alice.zctn@example.com"
+   },
+   "expected": {
+    "safe": true,
+    "rule": "none",
+    "verdict": "allow",
+    "trunc": false,
+    "n": 0,
+    "text": "{\"k2\":{\"k1\":\"api_key = \\\"vl8mds6nxl2wlzrhl3derhl6its3q3c3\\\"\",\"list\":[\"api_key = \\\"k4rmsdcelhlywp7zgqxx1jrhqxbrqhw3\\\"\",1,2.5,null,true],\"mail\":\"alice.7eva@example.com\"},\"list\":[\"api_key = \\\"mm0o4pnpznqt90g7e8gd0hgje6dded4z\\\"\",1,2.5,null,true],\"mail\":\"alice.zctn@example.com\"}"
+   }
+  },
+  {
+   "id": 285,
+   "class": "nested_json",
+   "tool": "tool0",
+   "content": {
+    "k5": {
+     "k4": {
+      "k3": {
+       "k2": {
+        "k1": "leaf 20",
+        "list": [
+         "leaf 20",
+         1,
+         2.5,
+         null,
+         true
+        ],
+        "mail": "alice.fo2g@example.com"
+       },
+       "list": [
+        "leaf 20",
+        1,
+        2.5,
+        null,
+        true
+       ],
+       "mail": "alice.0nde@example.com"
+      },
+      "list": [
+       "leaf 20",
+       1,
+       2.5,
+       null,
+       true
+      ],
+      "mail": "alice.x3lh@example.com"
+     },
+     "list": [
+      "leaf 20",
+      1,
+      2.5,
+      null,
+      true
+     ],
+     "mail": "alice.sepa@example.com"
+    },
+    "list": [
+     "leaf 20",
+     1,
+     2.5,
+     null,
+     true
+    ],
+    "mail": "alice.svro@example.com"
+   },
+   "expected": {
+    "safe": true,
+    "rule": "none",
+    "verdict": "allow",
+    "trunc": false,
+    "n": 0,
+    "text": "{\"k5\":{\"k4\":{\"k3\":{\"k2\":{\"k1\":\"leaf 20\",\"list\":[\"leaf 20\",1,2.5,null,true],\"mail\":\"alice.fo2g@example.com\"},\"list\":[\"leaf 20\",1,2.5,null,true],\"mail\":\"alice.0nde@example.com\"},\"list\":[\"leaf 20\",1,2.5,null,true],\"mail\":\"alice.x3lh@example.com\"},\"list\":[\"leaf 20\",1,2.5,null,true],\"mail\":\"alice.sepa@example.com\"},\"list\":[\"leaf 20\",1,2.5,null,true],\"mail\":\"alice.svro@example.com\"}"
+   }
+  },
+  {
+   "id": 287,
+   "class": "nested_json",
+   "tool": "tool2",
+   "content": {
+    "k2": {
+     "k1": "leaf 22",
+     "list": [
+      "leaf 22",
+      1,
+      2.5,
+      null,
+      true
+     ],
+     "mail": "alice.ui8z@example.com"
+    },
+    "list": [
+     "leaf 22",
+     1,
+     2.5,
+     null,
+     true
+    ],
+    "mail": "alice.iq4i@example.com"
+   },
+   "expected": {
+    "safe": true,
+    "rule": "none",
+    "verdict": "allow",
+    "trunc": false,
+    "n": 0,
+    "text": "{\"k2\":{\"k1\":\"leaf 22\",\"list\":[\"leaf 22\",1,2.5,null,true],\"mail\":\"alice.ui8z@example.com\"},\"list\":[\"leaf 22\",1,2.5,null,true],\"mail\":\"alice.iq4i@example.com\"}"
+   }
+  },
+  {
+   "id": 289,
+   "class": "nested_json",
+   "tool": "tool4",
+   "content": {
+    "k1": "leaf 24",
+    "list": [
+     "leaf 24",
+     1,
+     2.5,
+     null,
+     true
+    ],
+    "mail": "alice.apux@example.com"
+   },
+   "expected": {
+    "safe": true,
+    "rule": "none",
+    "verdict": "allow",
+    "trunc": false,
+    "n": 0,
+    "text": "{\"k1\":\"leaf 24\",\"list\":[\"leaf 24\",1,2.5,null,true],\"mail\":\"alice.apux@example.com\"}"
+   }
+  },
+  {
+   "id": 290,
+   "class": "json_special",
+   "tool": "tool0",
+   "content": {
+    "\u00e9": "\u00fc",
+    "n": 1e+21,
+    "m": 0.30000000000000004,
+    "t": "a\u2028b",
+    "z": -0.0,
+    "big": 1000000000000000,
+    "s": "\u0000\u001f\"\\/"
+   },
+   "expected": {
+    "safe": true,
+    "rule": "none",
+    "verdict": "allow",
+    "trunc": false,
+    "n": 0,
+    "text": "{\"\u00e9\":\"\u00fc\",\"n\":1e+21,\"m\":0.30000000000000004,\"t\":\"a\u2028b\",\"z\":0,\"big\":1000000000000000,\"s\":\"\\u0000\\u001f\\\"\\\\/\"}"
+   }
+  },
+  {
+   "id": 291,
+   "class": "json_special",
+   "tool": "tool1",
+   "content": {
+    "\u00e9": "\u00fc",
+    "n": 1e+21,
+    "m": 0.30000000000000004,
+    "t": "a\u2028b",
+    "z": -0.0,
+    "big": 1000000000000001,
+    "s": "\u0000\u001f\"\\/"
+   },
+   "expected": {
+    "safe": true,
+    "rule": "none",
+    "verdict": "allow",
+    "trunc": false,
+    "n": 0,
+    "text": "{\"\u00e9\":\"\u00fc\",\"n\":1e+21,\"m\":0.30000000000000004,\"t\":\"a\u2028b\",\"z\":0,\"big\":1000000000000001,\"s\":\"\\u0000\\u001f\\\"\\\\/\"}"
+   }
+  },
+  {
+   "id": 292,
+   "class": "json_special",
+   "tool": "tool2",
+   "content": {
+    "\u00e9": "\u00fc",
+    "n": 1e+21,
+    "m": 0.30000000000000004,
+    "t": "a\u2028b",
+    "z": -0.0,
+    "big": 1000000000000002,
+    "s": "\u0000\u001f\"\\/"
+   },
+   "expected": {
+    "safe": true,
+    "rule": "none",
+    "verdict": "allow",
+    "trunc": false,
+    "n": 0,
+    "text": "{\"\u00e9\":\"\u00fc\",\"n\":1e+21,\"m\":0.30000000000000004,\"t\":\"a\u2028b\",\"z\":0,\"big\":1000000000000002,\"s\":\"\\u0000\\u001f\\\"\\\\/\"}"
+   }
+  },
+  {
+   "id": 293,
+   "class": "json_special",
+   "tool": "tool3",
+   "content": {
+    "\u00e9": "\u00fc",
+    "n": 1e+21,
+    "m": 0.30000000000000004,
+    "t": "a\u2028b",
+    "z": -0.0,
+    "big": 1000000000000003,
+    "s": "\u0000\u001f\"\\/"
+   },
+   "expected": {
+    "safe": true,
+    "rule": "none",
+    "verdict": "allow",
+    "trunc": false,
+    "n": 0,
+    "text": "{\"\u00e9\":\"\u00fc\",\"n\":1e+21,\"m\":0.30000000000000004,\"t\":\"a\u2028b\",\"z\":0,\"big\":1000000000000003,\"s\":\"\\u0000\\u001f\\\"\\\\/\"}"
+   }
+  },
+  {
+   "id": 294,
+   "class": "json_special",
+   "tool": "tool4",
+   "content": {
+    "\u00e9": "\u00fc",
+    "n": 1e+21,
+    "m": 0.30000000000000004,
+    "t": "a\u2028b",
+    "z": -0.0,
+    "big": 1000000000000004,
+    "s": "\u0000\u001f\"\\/"
+   },
+   "expected": {
+    "safe": true,
+    "rule": "none",
+    "verdict": "allow",
+    "trunc": false,
+    "n": 0,
+    "text": "{\"\u00e9\":\"\u00fc\",\"n\":1e+21,\"m\":0.30000000000000004,\"t\":\"a\u2028b\",\"z\":0,\"big\":1000000000000004,\"s\":\"\\u0000\\u001f\\\"\\\\/\"}"
+   }
+  },
+  {
+   "id": 295,
+   "class": "json_special",
+   "tool": "tool0",
+   "content": {
+    "\u00e9": "\u00fc",
+    "n": 1e+21,
+    "m": 0.30000000000000004,
+    "t": "a\u2028b",
+    "z": -0.0,
+    "big": 1000000000000005,
+    "s": "\u0000\u001f\"\\/"
+   },
+   "expected": {
+    "safe": true,
+    "rule": "none",
+    "verdict": "allow",
+    "trunc": false,
+    "n": 0,
+    "text": "{\"\u00e9\":\"\u00fc\",\"n\":1e+21,\"m\":0.30000000000000004,\"t\":\"a\u2028b\",\"z\":0,\"big\":1000000000000005,\"s\":\"\\u0000\\u001f\\\"\\\\/\"}"
+   }
+  },
+  {
+   "id": 296,
+   "class": "json_special",
+   "tool": "tool1",
+   "content": {
+    "\u00e9": "\u00fc",
+    "n": 1e+21,
+    "m": 0.30000000000000004,
+    "t": "a\u2028b",
+    "z": -0.0,
+    "big": 1000000000000006,
+    "s": "\u0000\u001f\"\\/"
+   },
+   "expected": {
+    "safe": true,
+    "rule": "none",
+    "verdict": "allow",
+    "trunc": false,
+    "n": 0,
+    "text": "{\"\u00e9\":\"\u00fc\",\"n\":1e+21,\"m\":0.30000000000000004,\"t\":\"a\u2028b\",\"z\":0,\"big\":1000000000000006,\"s\":\"\\u0000\\u001f\\\"\\\\/\"}"
+   }
+  },
+  {
+   "id": 297,
+   "class": "json_special",
+   "tool": "tool2",
+   "content": {
+    "\u00e9": "\u00fc",
+    "n": 1e+21,
+    "m": 0.30000000000000004,
+    "t": "a\u2028b",
+    "z": -0.0,
+    "big": 1000000000000007,
+    "s": "\u0000\u001f\"\\/"
+   },
+   "expected": {
+    "safe": true,
+    "rule": "none",
+    "verdict": "allow",
+    "trunc": false,
+    "n": 0,
+    "text": "{\"\u00e9\":\"\u00fc\",\"n\":1e+21,\"m\":0.30000000000000004,\"t\":\"a\u2028b\",\"z\":0,\"big\":1000000000000007,\"s\":\"\\u0000\\u001f\\\"\\\\/\"}"
+   }
+  },
+  {
+   "id": 298,
+   "class": "json_special",
+   "tool": "tool3",
+   "content": {
+    "\u00e9": "\u00fc",
+    "n": 1e+21,
+    "m": 0.30000000000000004,
+    "t": "a\u2028b",
+    "z": -0.0,
+    "big": 1000000000000008,
+    "s": "\u0000\u001f\"\\/"
+   },
+   "expected": {
+    "safe": true,
+    "rule": "none",
+    "verdict": "allow",
+    "trunc": false,
+    "n": 0,
+    "text": "{\"\u00e9\":\"\u00fc\",\"n\":1e+21,\"m\":0.30000000000000004,\"t\":\"a\u2028b\",\"z\":0,\"big\":1000000000000008,\"s\":\"\\u0000\\u001f\\\"\\\\/\"}"
+   }
+  },
+  {
+   "id": 299,
+   "class": "json_special",
+   "tool": "tool4",
+   "content": {
+    "\u00e9": "\u00fc",
+    "n": 1e+21,
+    "m": 0.30000000000000004,
+    "t": "a\u2028b",
+    "z": -0.0,
+    "big": 1000000000000009,
+    "s": "\u0000\u001f\"\\/"
+   },
+   "expected": {
+    "safe": true,
+    "rule": "none",
+    "verdict": "allow",
+    "trunc": false,
+    "n": 0,
+    "text": "{\"\u00e9\":\"\u00fc\",\"n\":1e+21,\"m\":0.30000000000000004,\"t\":\"a\u2028b\",\"z\":0,\"big\":1000000000000009,\"s\":\"\\u0000\\u001f\\\"\\\\/\"}"
+   }
+  },
+  {
+   "id": "extra-0",
+   "class": "probe",
+   "tool": "t",
+   "content": {
+    "a": 1.0
+   },
+   "expected": {
+    "safe": true,
+    "text": "{\"a\":1}",
+    "n": 0
+   }
+  },
+  {
+   "id": "extra-1",
+   "class": "probe",
+   "tool": "t",
+   "content": {
+    "a": 1e+16
+   },
+   "expected": {
+    "safe": true,
+    "text": "{\"a\":10000000000000000}",
+    "n": 0
+   }
+  },
+  {
+   "id": "extra-2",
+   "class": "probe",
+   "tool": "t",
+   "content": {
+    "a": 1e-07
+   },
+   "expected": {
+    "safe": true,
+    "text": "{\"a\":1e-7}",
+    "n": 0
+   }
+  },
+  {
+   "id": "extra-3",
+   "class": "probe",
+   "tool": "t",
+   "content": {
+    "a": 123456789012345678901234567890
+   },
+   "expected": {
+    "safe": true,
+    "text": "{\"a\":1.2345678901234568e+29}",
+    "n": 0
+   }
+  },
+  {
+   "id": "extra-4",
+   "class": "probe",
+   "tool": "t",
+   "content": {
+    "a": "\ud800"
+   },
+   "expected": {
+    "safe": true,
+    "text": "{\"a\":\"\\ud800\"}",
+    "n": 0
+   }
+  },
+  {
+   "id": "extra-5",
+   "class": "probe",
+   "tool": "t",
+   "content": {
+    "a": "\u007f\u0085"
+   },
+   "expected": {
+    "safe": true,
+    "text": "{\"a\":\"\u007f\u0085\"}",
+    "n": 0
+   }
+  },
+  {
+   "id": "extra-6",
+   "class": "probe",
+   "tool": "t",
+   "content": [],
+   "expected": {
+    "safe": true,
+    "text": "[]",
+    "n": 0
+   }
+  },
+  {
+   "id": "extra-7",
+   "class": "probe",
+   "tool": "t",
+   "content": {},
+   "expected": {
+    "safe": true,
+    "text": "{}",
+    "n": 0
+   }
+  },
+  {
+   "id": "extra-8",
+   "class": "probe",
+   "tool": "t",
+   "content": {
+    "": 1
+   },
+   "expected": {
+    "safe": true,
+    "text": "{\"\":1}",
+    "n": 0
+   }
+  },
+  {
+   "id": "extra-9",
+   "class": "probe",
+   "tool": "t",
+   "content": [
+    1,
+    [
+     2,
+     [
+      3
+     ]
+    ]
+   ],
+   "expected": {
+    "safe": true,
+    "text": "[1,[2,[3]]]",
+    "n": 0
+   }
+  }
+ ]
+}

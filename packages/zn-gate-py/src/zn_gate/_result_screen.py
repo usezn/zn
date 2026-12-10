@@ -612,16 +612,36 @@ def _checked_text(val: Any) -> str:
     return str(val)
 
 
+_PLAIN_JSON_TYPES = frozenset({str, int, float, bool, type(None)})
+
+
+def _is_plain_json(val: Any) -> bool:
+    """True when val holds only dicts with str keys, lists and the scalar types, all of exact type. A subclass
+    could run its own code while it is read, so it is not plain."""
+    kind = type(val)
+    if kind is dict:
+        return all(type(key) is str and _is_plain_json(item) for key, item in val.items())
+    if kind is list:
+        return all(_is_plain_json(item) for item in val)
+    return kind in _PLAIN_JSON_TYPES
+
+
 def _checked_json(content: Any) -> str:
     """The JSON text of a tool output that check_tool_result allowed, as Node.js writes it. Every value its text
     shows is screened first (_screen_text_graph), so no __str__, __repr__ or reading method of the output's own
-    classes runs: such an output raises SanitizeLimitError (rule type:unscannable) instead. A value json cannot
-    write is written as its str() (_checked_text); a container that contains itself or keys json cannot write give
-    str() of the whole output."""
+    classes runs: such an output raises SanitizeLimitError (rule type:unscannable) instead. Plain JSON values are
+    written by the same routine the Timesketch export uses (JSON.stringify rules: compact separators, JavaScript
+    number forms, key order, lone surrogates escaped). Other values use json with compact separators, and a value
+    json cannot write is written as its str() (_checked_text); a container that contains itself or keys json cannot
+    write give str() of the whole output."""
     _screen_text_graph(content)
     try:
-        return json.dumps(content, ensure_ascii=False, default=_checked_text)
+        if _is_plain_json(content):
+            from .evidence_timesketch import _json_js
+
+            return _json_js(content)
+        return json.dumps(content, ensure_ascii=False, default=_checked_text, separators=(",", ":"))
     except SanitizeLimitError:
         raise
-    except (TypeError, ValueError, RecursionError):
+    except (TypeError, ValueError, RecursionError, OverflowError):
         return str(content)

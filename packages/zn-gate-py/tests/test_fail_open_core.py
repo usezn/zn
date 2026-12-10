@@ -222,7 +222,7 @@ class TestSanitizeStructured(unittest.TestCase):
         out = sanitize_tool_result("t", {"page": "result é", "key": FAKE_KEY})
         self.assertTrue(out["safe_to_ingest"])
         self.assertNotIn(FAKE_KEY, out["sanitized_content"])
-        self.assertIn('"page": "result é"', out["sanitized_content"])
+        self.assertIn('"page":"result é"', out["sanitized_content"])
         self.assertEqual(out["secrets_redacted"], 1)
 
     def test_unserialisable_content_still_checked(self):
