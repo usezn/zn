@@ -44,7 +44,7 @@ The full list of guides follows below. If a word is unfamiliar, see the [Glossar
 | [Command cheat sheet](commands-cheatsheet.md) | Every command, its main flags and one example, on one page | Everyone |
 | [First 5 minutes checklist](first-5-minutes-checklist.md) | A printable version of the numbered steps in First 5 minutes | Everyone |
 | [FAQ: update and remove](faq.md) | Short answers to common questions about updating and removing zn-gate | Everyone |
-| [Fewer prompts for read-only commands](auto-allow-read-only.md) | The experimental, off-by-default setting that lets zn-gate answer "yes" for a few read-only commands in Claude Code: how to turn it on and off, what it allows and never allows | Claude Code users |
+| [Auto-allow: fewer prompts for read-only commands](auto-allow-read-only.md) | The experimental, off-by-default setting that lets zn-gate answer "yes" for a few read-only commands in Claude Code: how to turn it on and off, what it allows and never allows | Claude Code users |
 | [Files and folders](files-and-folders.md) | The files and folders the commands read or write | Everyone |
 | [Examples](examples/README.md) | Worked examples, in alphabetical order, with made-up values | Everyone |
 
@@ -83,7 +83,7 @@ More short walk-throughs in [examples/](examples/), all with fake values:
 - [After an upgrade](examples/after-an-upgrade.md): five commands to run after you update zn-gate.
 - [Check output explained](examples/check-output-explained.md): a sample `check` output, line by line.
 - [Init and uninstall](examples/init-and-uninstall.md): set up zn-gate, preview, then remove it.
-- [Offline and local only](examples/offline-and-local-only.md): use zn-gate with no network and with the cloud check off.
+- [Offline and local-only use](examples/offline-and-local-only.md): use zn-gate with no network and with the cloud check off.
 - [Python API](examples/python-api.md): five short examples of the Python package.
 - [Python commands](examples/python-commands.md): `status`, `test`, `analyze --local-only` and `stats --days 7` of the Python package, run one after another with sample output.
 - [Reach report file](examples/reach-report-file.md): write the reach report to a file in CI.

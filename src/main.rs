@@ -175,6 +175,27 @@ enum Commands {
     },
     /// Run as a native MCP stdio server exposing prompt-security tools
     Mcp,
+    /// Tools for the audit database
+    Audit {
+        #[command(subcommand)]
+        action: AuditAction,
+    },
+}
+
+#[derive(clap::Subcommand, Debug)]
+enum AuditAction {
+    /// Check the hash chain of the audit database. Detects an edited row or one removed in the
+    /// middle. Does not detect removed newest rows, a rewritten chain or a deleted file, unless
+    /// you compare with a tip you saved elsewhere (--expect or --anchor-file).
+    Verify {
+        /// A tip hash and chained-row count saved earlier; fails when the database does not hold
+        /// that row
+        #[arg(long, num_args = 2, value_names = ["TIP", "ROWS"], conflicts_with = "anchor_file")]
+        expect: Option<Vec<String>>,
+        /// File whose first line is the saved `anchor: <tip> <rows>` line
+        #[arg(long, value_name = "FILE")]
+        anchor_file: Option<String>,
+    },
 }
 
 #[derive(clap::Subcommand, Debug)]
@@ -218,6 +239,12 @@ async fn main() -> Result<()> {
     // Handled here so intro()/init_tracing() below can never touch stdout.
     if matches!(args.command, Some(Commands::Mcp)) {
         return run_mcp(args.config.as_deref().map(std::path::Path::new)).await;
+    }
+
+    // `audit verify` prints a plain report (and sets the exit code), so it runs before the
+    // branding header and tracing.
+    if let Some(Commands::Audit { action }) = &args.command {
+        return run_audit(&args, action);
     }
 
     // 1. Branding Header
@@ -311,6 +338,8 @@ async fn main() -> Result<()> {
         Some(Commands::Mcp) => {
             return run_mcp(args.config.as_deref().map(std::path::Path::new)).await
         }
+        // Already handled above (before branding).
+        Some(Commands::Audit { action }) => return run_audit(&args, action),
         None => {
             if args.dashboard {
                 return run_dashboard(&args).await;
@@ -326,6 +355,37 @@ async fn main() -> Result<()> {
         }
     }
 
+    Ok(())
+}
+
+/// `zn audit verify`: check the hash chain of the audit database and exit `0` when it is intact,
+/// `1` when it is not (or the check could not run), `3` when it is intact but the key did not match.
+fn run_audit(args: &Args, action: &AuditAction) -> Result<()> {
+    let AuditAction::Verify {
+        expect,
+        anchor_file,
+    } = action;
+    let (config, _) = ZnConfig::load_with_notices(args.config.as_ref().map(std::path::Path::new))?;
+    let db_path = args
+        .db_path
+        .clone()
+        .unwrap_or_else(|| config.audit.db_path.clone());
+    // `ZN_DB_KEY` reaches `audit.encryption_key` through the config, as for `zn start`. A key that
+    // comes from a KMS cannot be fetched here, so the payloads of such a database are not checked.
+    let passphrase = if config.kms.key_id.is_some() {
+        None
+    } else {
+        config.audit.encryption_key.as_deref()
+    };
+    let code = zn::audit::chain::run_verify(
+        &db_path,
+        passphrase,
+        expect.as_deref(),
+        anchor_file.as_deref(),
+    )?;
+    if code != 0 {
+        std::process::exit(code);
+    }
     Ok(())
 }
 
@@ -470,6 +530,11 @@ async fn start_proxy(args: Args) -> Result<()> {
     // Validate configuration
     zn_config.validate()?;
 
+    // One gateway per data folder: a second start on the same folder would
+    // rewrite the token file the first one printed. Taken before anything is
+    // created or changed, and held until this process ends.
+    let _gateway_lock = zn::gateway_lock::acquire(&zn_config.audit.db_path)?;
+
     // Initialize Prometheus metrics
     if let Err(e) = metrics::init() {
         log::warning(format!("Failed to initialize metrics: {}", e))?;
@@ -584,6 +649,17 @@ async fn start_proxy(args: Args) -> Result<()> {
         AuditVault::new(&zn_config.audit.db_path, db_key.as_deref())?
             .with_payload_storage(zn_config.audit.store_payloads),
     );
+
+    // Check the audit hash chain in the background; a broken chain is a warning, never a reason to
+    // refuse to start.
+    {
+        // The path the vault was opened with, after the `--db-path` override.
+        let path = vault.db_path().to_string();
+        let key = db_key.clone();
+        tokio::task::spawn_blocking(move || {
+            zn::audit::chain::warn_if_broken(&path, key.as_deref())
+        });
+    }
 
     // Initialize Tenant Store
     // A generated SuperAdmin key is written next to the audit database,

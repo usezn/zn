@@ -101,6 +101,23 @@ test('a cd that returns to an earlier folder (cd -, popd) or cannot be followed 
     'pushd src; popd; cat config.json', 'cd ~/.kube; cd /tmp; cd -; ls', 'cd - && cat notes.txt']) {
     assert.equal(policy.bashDenial(cmd, envOpts), null, cmd);
   }
+  // Directory credential variables (AZURE_CONFIG_DIR, DOCKER_CONFIG): both a known cd into them and an opaque
+  // cd that might resolve into them fail closed for arbitrary-name reads and recursive searches.
+  for (const dirEnvOpts of [
+    { home, cwd: proj, env: { HOME: home, AZURE_CONFIG_DIR: path.join(home, 'az-cfg'), DOCKER_CONFIG: path.join(home, 'dk-cfg') } },
+    { home, cwd: proj, env: { HOME: home, AZURE_CONFIG_DIR: path.join(home, '.azure'), DOCKER_CONFIG: path.join(home, '.docker') } },
+  ]) {
+    assert.ok(policy.bashDenial('cd "$AZURE_CONFIG_DIR" && cat anything.txt', dirEnvOpts));
+    assert.ok(policy.bashDenial('cd "$DOCKER_CONFIG" && cat anything.txt', dirEnvOpts));
+    assert.ok(policy.bashDenial('cd "$X" && cat accessTokens.json', dirEnvOpts));
+    assert.ok(policy.bashDenial('cd "$X" && cat config.json', dirEnvOpts));
+    assert.ok(policy.bashDenial('cd "$X" && cat anything.txt', dirEnvOpts));
+    assert.ok(policy.bashDenial('cd "$X" && grep -r AWS .', dirEnvOpts));
+    // Other files under a custom credential folder stay refused after a cd zn cannot follow, whatever their name.
+    for (const f of ['msal_token_cache.json', 'azureProfile.json', 'docker-credential-helper.json', 'plugins/helper.json']) {
+      assert.ok(policy.bashDenial('cd "$X" && cat ' + f, dirEnvOpts), f);
+    }
+  }
 });
 
 test('a bare config read after a cd zn cannot follow says why it was refused and how to go on', (t) => {

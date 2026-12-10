@@ -9,6 +9,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 
 const { checkCommand } = require('../lib/destructive');
+const { cpuNow, cpuMsSince } = require('./helpers/time_budget');
 
 const wrap = (cmd, levels, shell = 'sh') => {
   let s = cmd;
@@ -40,13 +41,13 @@ test('nesting past the limit is refused, not skipped', () => {
 test('cost stays bounded near the scan cap: the limit finishes, one level more is refused at once', () => {
   // Each level is read twice, so the work doubles per level.
   const payload = 'echo ' + '"a" '.repeat(20) + 'word '.repeat(12000);
-  let t0 = Date.now();
+  let t0 = cpuNow();
   assert.equal(checkCommand(wrap(payload, 3)).verdict, 'allow');
-  assert.ok(Date.now() - t0 < 3000, 'three levels took ' + (Date.now() - t0) + ' ms');
-  t0 = Date.now();
+  assert.ok(cpuMsSince(t0) < 3000, 'three levels took ' + cpuMsSince(t0) + ' ms');
+  t0 = cpuNow();
   const r = checkCommand(wrap('echo ' + 'word '.repeat(30000), 4));
   assert.equal(r.rule, 'destructive:too_many_commands');
-  assert.ok(Date.now() - t0 < 3000, 'four levels took ' + (Date.now() - t0) + ' ms');
+  assert.ok(cpuMsSince(t0) < 3000, 'four levels took ' + cpuMsSince(t0) + ' ms');
 });
 
 test('an unmatched or empty backtick past the depth limit is refused, not read as a crash', () => {
