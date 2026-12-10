@@ -15,8 +15,7 @@ lazy_static! {
 
     /// Total tool calls processed
     pub static ref TOOL_CALLS_TOTAL: IntCounterVec = IntCounterVec::new(
-        Opts::new("zn_tool_calls_total", "Total number of tool calls processed")
-            .namespace("zn"),
+        Opts::new("zn_tool_calls_total", "Total number of tool calls processed"),
         &["tool_name", "status"]
     ).expect("Failed to create tool_calls_total metric");
 
@@ -49,14 +48,13 @@ lazy_static! {
         HistogramOpts::new(
             "zn_policy_eval_duration_seconds",
             "Time spent evaluating WASM policies"
-        ).namespace("zn")
+        )
         .buckets(vec![0.0001, 0.0005, 0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1.0])
     ).expect("Failed to create policy_eval_duration metric");
 
     /// JSON-RPC requests total
     pub static ref JSONRPC_REQUESTS: IntCounterVec = IntCounterVec::new(
-        Opts::new("zn_jsonrpc_requests_total", "Total JSON-RPC requests processed")
-            .namespace("zn"),
+        Opts::new("zn_jsonrpc_requests_total", "Total JSON-RPC requests processed"),
         &["method", "result"]
     ).expect("Failed to create jsonrpc_requests metric");
 
@@ -71,7 +69,7 @@ lazy_static! {
         HistogramOpts::new(
             "zn_api_request_duration_seconds",
             "API request latency in seconds"
-        ).namespace("zn")
+        )
         .buckets(vec![0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0]),
         &["endpoint", "method"]
     ).expect("Failed to create api_latency metric");
@@ -81,7 +79,7 @@ lazy_static! {
         HistogramOpts::new(
             "zn_api_request_duration_p95_seconds",
             "95th percentile API request latency in seconds"
-        ).namespace("zn")
+        )
         .buckets(vec![0.0001, 0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0])
     ).expect("Failed to create api_latency_p95 metric");
 
@@ -90,14 +88,13 @@ lazy_static! {
         HistogramOpts::new(
             "zn_api_request_duration_p99_seconds",
             "99th percentile API request latency in seconds"
-        ).namespace("zn")
+        )
         .buckets(vec![0.0001, 0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0])
     ).expect("Failed to create api_latency_p99 metric");
 
     /// PII patterns detected
     pub static ref PII_DETECTED: IntCounterVec = IntCounterVec::new(
-        Opts::new("zn_pii_detected_total", "PII patterns detected and scrubbed")
-            .namespace("zn"),
+        Opts::new("zn_pii_detected_total", "PII patterns detected and scrubbed"),
         &["pii_type"]
     ).expect("Failed to create pii_detected metric");
 
@@ -118,7 +115,7 @@ lazy_static! {
         HistogramOpts::new(
             "zn_neural_latency_seconds",
             "Time spent in the neural layer (embed + classify) per tool call"
-        ).namespace("zn")
+        )
         .buckets(vec![0.0001, 0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0])
     ).expect("Failed to create neural_latency metric");
 
@@ -127,7 +124,7 @@ lazy_static! {
         HistogramOpts::new(
             "zn_neural_latency_p95_seconds",
             "95th percentile neural embedding latency in seconds"
-        ).namespace("zn")
+        )
         .buckets(vec![0.0001, 0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0])
     ).expect("Failed to create neural_latency_p95 metric");
 
@@ -136,7 +133,7 @@ lazy_static! {
         HistogramOpts::new(
             "zn_neural_latency_p99_seconds",
             "99th percentile neural embedding latency in seconds"
-        ).namespace("zn")
+        )
         .buckets(vec![0.0001, 0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0])
     ).expect("Failed to create neural_latency_p99 metric");
 
@@ -205,7 +202,7 @@ lazy_static! {
         HistogramOpts::new(
             "zn_batch_duration_seconds",
             "Time spent processing batches"
-        ).namespace("zn")
+        )
         .buckets(vec![0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0])
     ).expect("Failed to create batch_duration metric");
 }
@@ -461,6 +458,15 @@ pub fn record_batch_duration(duration_secs: f64) {
 mod tests {
     use super::*;
 
+    /// The registry is global: register the metrics once for all tests.
+    fn ensure_init() {
+        use std::sync::Once;
+        static INIT: Once = Once::new();
+        INIT.call_once(|| {
+            init().expect("metrics init");
+        });
+    }
+
     #[test]
     fn test_record_tool_call() {
         record_tool_call("test_tool", "ALLOWED");
@@ -476,11 +482,7 @@ mod tests {
 
     #[test]
     fn test_neural_metrics_registered_and_recorded() {
-        use std::sync::Once;
-        static INIT: Once = Once::new();
-        INIT.call_once(|| {
-            init().expect("metrics init");
-        });
+        ensure_init();
         record_neural_embed(0.004);
         record_neural_embed_p95(0.005);
         record_neural_embed_p99(0.006);
@@ -593,5 +595,40 @@ mod tests {
             "tools/call"
         );
         assert_eq!(bounded_label("x", KNOWN_JSONRPC_METHODS), OTHER_TOOL_LABEL);
+    }
+
+    #[test]
+    fn exposed_names_have_the_prefix_once() {
+        ensure_init();
+        // Labelled series only appear once they have a sample.
+        record_tool_call("read_file", "ALLOWED");
+        record_jsonrpc_request("tools/call", "OK");
+        record_pii_detected("email");
+        API_LATENCY
+            .with_label_values(&["/health", "GET"])
+            .observe(0.01);
+        record_neural_embed(0.004);
+        record_policy_eval_time(0.001);
+        record_batch_duration(0.05);
+        let names: Vec<String> = REGISTRY
+            .gather()
+            .iter()
+            .map(|f| f.name().to_string())
+            .collect();
+        for name in &names {
+            assert!(name.starts_with("zn_"), "{name} lacks the zn_ prefix");
+            assert!(!name.starts_with("zn_zn_"), "{name} repeats the prefix");
+        }
+        for expected in [
+            "zn_tool_calls_total",
+            "zn_jsonrpc_requests_total",
+            "zn_pii_detected_total",
+            "zn_api_request_duration_seconds",
+            "zn_neural_latency_seconds",
+            "zn_policy_eval_duration_seconds",
+            "zn_batch_duration_seconds",
+        ] {
+            assert!(names.iter().any(|n| n == expected), "{expected} missing");
+        }
     }
 }

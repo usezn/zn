@@ -54,31 +54,31 @@ Check by hand first with `curl -fsS -H "X-API-Key: $ZN_API_KEY" http://127.0.0.1
 
 ### The metric names
 
-The names below are exactly what `/metrics` serves. Eleven of them start with `zn_zn_`: the code gives them the name `zn_...` and also the namespace `zn`, and the Prometheus library joins the two without removing the repeat. Use the names as written here in queries and alerts.
+The names below are exactly what `/metrics` serves. Every name starts with `zn_`. Before this was fixed, eleven of them were served with the prefix twice, as `zn_zn_...`; if you have queries or alerts on those, rename them.
 
 The last column says whether the gateway records the metric when you run `zn start`. A metric marked "No" is defined and served, but nothing in `src/` outside the metrics module updates it, so it stays at 0 (or empty). Do not alert on it.
 
 | Metric | Type | Labels | Meaning | Recorded by `zn start` |
 |---|---|---|---|---|
-| `zn_zn_tool_calls_total` | counter | `tool_name`, `status` | Tool calls processed. `status` is `ALLOWED` or `DENIED`. `tool_name` is the tool's name for 30 well-known tool names and `other` for every other name. | Yes |
+| `zn_tool_calls_total` | counter | `tool_name`, `status` | Tool calls processed. `status` is `ALLOWED` or `DENIED`. `tool_name` is the tool's name for 30 well-known tool names and `other` for every other name. | Yes |
 | `zn_tool_calls_allowed_total` | counter | - | Tool calls allowed. | Yes |
 | `zn_tool_calls_denied_total` | counter | - | Tool calls denied. | Yes |
 | `zn_sql_injection_blocked_total` | counter | - | SQL injection attempts blocked. | Yes |
 | `zn_prompt_injection_blocked_total` | counter | - | Prompt injection attempts blocked. | Yes |
 | `zn_audit_entries_total` | counter | - | Audit records created. | Yes |
 | `zn_audit_write_failures_total` | counter | - | Audit records that could not be written (see [Audit payloads](rust-core.md#audit-payloads)). A value above 0 means calls are being denied, or forwarded without a record if `audit.require_write` is off. Alert on any increase. | Yes |
-| `zn_zn_neural_latency_seconds` | histogram | - | Time in the neural layer (embed and classify) per tool call. | Yes |
+| `zn_neural_latency_seconds` | histogram | - | Time in the neural layer (embed and classify) per tool call. | Yes |
 | `zn_neural_blocks_total` | counter | - | Tool calls blocked by the neural layer. | Yes |
 | `zn_neural_fpr` | gauge | - | False-positive rate of the serving neural model, from 0 to 1. | Yes |
-| `zn_zn_neural_latency_p95_seconds` | histogram | - | Meant for the 95th percentile of the neural latency. | No |
-| `zn_zn_neural_latency_p99_seconds` | histogram | - | Meant for the 99th percentile of the neural latency. | No |
-| `zn_zn_policy_eval_duration_seconds` | histogram | - | Time spent evaluating WASM policies. | No |
-| `zn_zn_jsonrpc_requests_total` | counter | `method`, `result` | JSON-RPC requests, with both labels limited to a fixed list and `other` for anything else. | No |
+| `zn_neural_latency_p95_seconds` | histogram | - | Meant for the 95th percentile of the neural latency. | No |
+| `zn_neural_latency_p99_seconds` | histogram | - | Meant for the 99th percentile of the neural latency. | No |
+| `zn_policy_eval_duration_seconds` | histogram | - | Time spent evaluating WASM policies. | No |
+| `zn_jsonrpc_requests_total` | counter | `method`, `result` | JSON-RPC requests, with both labels limited to a fixed list and `other` for anything else. | No |
 | `zn_sse_connections_active` | gauge | - | Active SSE connections. | No |
-| `zn_zn_api_request_duration_seconds` | histogram | `endpoint`, `method` | Management API request latency. | No |
-| `zn_zn_api_request_duration_p95_seconds` | histogram | - | Meant for the 95th percentile of API latency. | No |
-| `zn_zn_api_request_duration_p99_seconds` | histogram | - | Meant for the 99th percentile of API latency. | No |
-| `zn_zn_pii_detected_total` | counter | `pii_type` | PII patterns detected and scrubbed. | No |
+| `zn_api_request_duration_seconds` | histogram | `endpoint`, `method` | Management API request latency. | No |
+| `zn_api_request_duration_p95_seconds` | histogram | - | Meant for the 95th percentile of API latency. | No |
+| `zn_api_request_duration_p99_seconds` | histogram | - | Meant for the 99th percentile of API latency. | No |
+| `zn_pii_detected_total` | counter | `pii_type` | PII patterns detected and scrubbed. | No |
 | `zn_cache_hits_total` | counter | - | Cache hits. | No |
 | `zn_cache_misses_total` | counter | - | Cache misses. | No |
 | `zn_cache_evictions_total` | counter | - | Cache evictions (only the batch module records it). | No |
@@ -87,12 +87,12 @@ The last column says whether the gateway records the metric when you run `zn sta
 | `zn_throughput_rps` | gauge | - | Throughput in requests per second. | No |
 | `zn_batch_queue_size` | gauge | - | Items waiting in the batch queue (only the batch module records it). | No |
 | `zn_batch_processed_total` | counter | - | Batch items processed (only the batch module records it). | No |
-| `zn_zn_batch_duration_seconds` | histogram | - | Time spent processing batches (only the batch module records it). | No |
+| `zn_batch_duration_seconds` | histogram | - | Time spent processing batches (only the batch module records it). | No |
 
 A histogram is served as three kinds of series: `<name>_bucket` (with an `le` label), `<name>_sum` and `<name>_count`. These two queries are a start for a dashboard or an alert:
 
 ```text
-rate(zn_zn_tool_calls_total{status="DENIED"}[5m])
+rate(zn_tool_calls_total{status="DENIED"}[5m])
 increase(zn_audit_write_failures_total[5m]) > 0
 ```
 
