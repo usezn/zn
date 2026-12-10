@@ -58,8 +58,40 @@ fn reason_of(err: &anyhow::Error) -> String {
     }
 }
 
+/// What is in the way when a path is the wrong kind: a file where zn needs a
+/// folder (the path itself, or a folder on the way to it), or a folder where zn
+/// needs a file. Returns the path in the way and what it is.
+fn wrong_kind(path: &Path, want_folder: bool) -> Option<(PathBuf, &'static str)> {
+    if let Ok(meta) = std::fs::metadata(path) {
+        if want_folder && !meta.is_dir() {
+            return Some((path.to_path_buf(), "a file"));
+        }
+        if !want_folder && meta.is_dir() {
+            return Some((path.to_path_buf(), "a folder"));
+        }
+    }
+    path.ancestors()
+        .skip(1)
+        .filter(|a| !a.as_os_str().is_empty())
+        .find(|a| std::fs::metadata(a).map(|m| !m.is_dir()).unwrap_or(false))
+        .map(|a| (a.to_path_buf(), "a file"))
+}
+
+/// The one wording for a path that is the wrong kind, or `None` when it is not.
+pub fn wrong_kind_message(path: &Path, want_folder: bool) -> Option<String> {
+    let (blocked, is) = wrong_kind(path, want_folder)?;
+    let needs = if is == "a file" { "a folder" } else { "a file" };
+    Some(format!(
+        "zn cannot use {}: it is {is}, but zn needs {needs} there. Rename or move it, or run zn from another folder.",
+        display_path(&blocked)
+    ))
+}
+
 /// The policy folder could not be read or created.
 pub fn policy_folder_problem(dir: &str, err: &anyhow::Error) -> String {
+    if let Some(m) = wrong_kind_message(Path::new(dir), true) {
+        return m;
+    }
     format!(
         "zn could not prepare its policy folder {}: {}. zn keeps its security policy files there. Run zn from a folder you own, or set \"engine.policy_dir\" in zn.json to a folder you can write to.",
         display_path(Path::new(dir)),
@@ -94,6 +126,9 @@ pub fn policy_watch_problem(
 
 /// The data folder (where zn keeps its private reference key) is not usable.
 pub fn data_folder_problem(dir: &Path, err: &std::io::Error) -> String {
+    if let Some(m) = wrong_kind_message(dir, true) {
+        return m;
+    }
     let reason = match io_reason(err.kind()) {
         Some(r) => r.to_string(),
         None => plain_text(&err.to_string()),
@@ -114,6 +149,9 @@ fn io_error_reason(err: &std::io::Error) -> String {
 
 /// A folder where zn keeps its own state cannot be created or used.
 pub fn state_folder_problem(dir: &Path, what: &str, err: &std::io::Error) -> String {
+    if let Some(m) = wrong_kind_message(dir, true) {
+        return m;
+    }
     format!(
         "zn cannot create the folder {}, where it keeps {}: {}. Run zn from a folder you own, or fix the permissions of that folder.",
         display_path(dir),
@@ -125,6 +163,9 @@ pub fn state_folder_problem(dir: &Path, what: &str, err: &std::io::Error) -> Str
 /// A file where zn keeps its own state cannot be opened or prepared. `reason`
 /// is the message of the database library or the file system.
 pub fn state_file_problem(path: &Path, what: &str, reason: &str) -> String {
+    if let Some(m) = wrong_kind_message(path, false) {
+        return m;
+    }
     format!(
         "zn cannot open {} {}: {}. Run zn from a folder you own, fix the permissions of the file and its folder, and check that the disk is not full.",
         what,
@@ -136,6 +177,9 @@ pub fn state_file_problem(path: &Path, what: &str, reason: &str) -> String {
 /// A small private file (a key or token) could not be written. `step` is a
 /// verb phrase such as "create the folder for".
 pub fn private_file_problem(step: &str, path: &Path, err: &std::io::Error) -> String {
+    if let Some(m) = wrong_kind_message(path, step.starts_with("create the folder")) {
+        return m;
+    }
     format!(
         "zn could not {step} {}: {}. Run zn from a folder you own, fix the permissions of that folder, or keep the database in another folder with --db-path (this file is saved next to it).",
         display_path(path),
@@ -244,6 +288,9 @@ pub fn otlp_problem(raw: &str, endpoints: &[String]) -> String {
 /// The audit database could not be opened or written. `raw` is the message of
 /// the database library and `probe` is what the file system says about the file.
 pub fn audit_db_problem(db_path: &str, raw: &str, probe: Option<ErrorKind>) -> String {
+    if let Some(m) = wrong_kind_message(Path::new(db_path), false) {
+        return m;
+    }
     let shown = display_path(Path::new(db_path));
     let parent = Path::new(&shown)
         .parent()
@@ -317,10 +364,10 @@ pub fn invalid_bool_env(var: &str, value: &str) -> String {
     )
 }
 
-/// `ZN_PORT` is not a port number, so the port from the settings is kept.
-pub fn invalid_port_env(value: &str, fallback: u16) -> String {
+/// `ZN_PORT` is not a port number: zn stops instead of listening on another port.
+pub fn invalid_port_env(value: &str) -> String {
     format!(
-        "ZN_PORT=\"{value}\" is not a valid port number (0-65535), so it was ignored. zn uses port {fallback} instead."
+        "ZN_PORT=\"{value}\" is not a valid port number, so zn did not start: it would listen on a port you did not ask for. Use a whole number from 0 to 65535, or leave ZN_PORT unset or empty to keep the port from the settings (9090 by default)."
     )
 }
 
@@ -472,14 +519,74 @@ mod tests {
     }
 
     #[test]
+    fn a_path_of_the_wrong_kind_has_one_wording_everywhere() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a-file");
+        std::fs::write(&file, "x").unwrap();
+        let folder = dir.path().join("a-folder");
+        std::fs::create_dir(&folder).unwrap();
+        let io_err = std::io::Error::from(ErrorKind::AlreadyExists);
+
+        // A file where a folder is needed, and a folder where a file is needed.
+        let want_folder = state_folder_problem(&file, "its vector memory", &io_err);
+        let under_file = state_file_problem(&file.join("models.db"), "its model registry", "x");
+        let want_file = state_file_problem(
+            &folder,
+            "its model registry",
+            "unable to open database file",
+        );
+        let data = data_folder_problem(&file, &io_err);
+        let policy = policy_folder_problem(file.to_str().unwrap(), &anyhow!("x"));
+        let key_dir = private_file_problem("create the folder", &file, &io_err);
+        let key_file = private_file_problem("create the file", &folder, &io_err);
+        let audit = audit_db_problem(
+            folder.to_str().unwrap(),
+            "unable to open database file",
+            None,
+        );
+
+        for (msg, name, is, needs) in [
+            (&want_folder, "a-file", "a file", "a folder"),
+            (&under_file, "a-file", "a file", "a folder"),
+            (&want_file, "a-folder", "a folder", "a file"),
+            (&data, "a-file", "a file", "a folder"),
+            (&policy, "a-file", "a file", "a folder"),
+            (&key_dir, "a-file", "a file", "a folder"),
+            (&key_file, "a-folder", "a folder", "a file"),
+            (&audit, "a-folder", "a folder", "a file"),
+        ] {
+            assert!(
+                msg.contains(&format!("it is {is}, but zn needs {needs} there")),
+                "{msg}"
+            );
+            assert!(
+                msg.starts_with("zn cannot use ") && msg.contains(name),
+                "{msg}"
+            );
+            assert!(
+                !msg.contains("permissions") && !msg.contains("os error"),
+                "{msg}"
+            );
+        }
+        // The same words, not a different sentence per caller.
+        assert_eq!(
+            want_folder.replace(file.to_str().unwrap(), "P"),
+            data.replace(file.to_str().unwrap(), "P")
+        );
+        // A path that is the right kind keeps the old message.
+        let ok = state_folder_problem(&folder, "its vector memory", &io_err);
+        assert!(ok.starts_with("zn cannot create the folder"), "{ok}");
+    }
+
+    #[test]
     fn settings_file_messages_say_what_to_do() {
         assert!(config_missing("/w/nope.json").contains("does not exist"));
         assert!(config_missing("/w/nope.json").contains("zn init"));
         assert!(config_not_json("/w/zn.toml").contains("not a JSON file"));
         let u = unknown_setting("zn.json", "server.prot", Some("server.port"));
         assert!(u.contains("\"server.prot\" was ignored") && u.contains("\"server.port\""));
-        let p = invalid_port_env("abc", 9090);
-        assert!(p.contains("\"abc\"") && p.contains("9090"));
+        let p = invalid_port_env("abc");
+        assert!(p.contains("\"abc\"") && p.contains("did not start") && p.contains("65535"));
     }
 
     #[test]

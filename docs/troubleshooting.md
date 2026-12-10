@@ -1642,6 +1642,8 @@ When a command cannot read or write a file or folder, zn-gate says what is wrong
 
 #### "zn cannot listen on `<address>`"
 
+zn checks the address and port first, before it creates the audit database, the first admin key file or the `data` folder, so a start that fails here leaves nothing behind on disk.
+
 **What happened:** zn could not open its Management API on that address. The message gives one of three causes:
 
 - "this user is not allowed to use port `<n>`": ports below 1024 need extra rights.
@@ -1657,6 +1659,12 @@ When a command cannot read or write a file or folder, zn-gate says what is wrong
 **What happened:** zn sends traces to an OpenTelemetry collector, and the address it was given could not be used.
 
 **What to do:** check that `ZN_OTLP_ENDPOINT` is a full URL, such as `https://otel.example.com:4318`. To turn trace export off, unset `ZN_OTLP_ENDPOINT` and the `OTEL_EXPORTER_OTLP_*` variables.
+
+#### "zn cannot use `<path>`: it is a file, but zn needs a folder there" / "it is a folder, but zn needs a file there"
+
+**What happened:** something is in the way at that path. zn needs a folder (for example `data` or `data/vectors`) and found a file, or it needs a file (for example `data/models.db`) and found a folder. The message gives the same words for every folder and file zn keeps at start-up.
+
+**What to do:** rename or move what is at that path, or run zn from another folder. Then start zn again. The permissions are not the problem here.
 
 #### "zn cannot create the folder `<path>`, where it keeps `<what>`" / "zn cannot open `<what>` `<path>`" / "zn could not `<step>` `<path>`"
 
@@ -1684,9 +1692,9 @@ When a command cannot read or write a file or folder, zn-gate says what is wrong
 
 #### "ZN_PORT=`<value>` is not a valid port number"
 
-**What happened:** the `ZN_PORT` setting of your terminal is not a number from 0 to 65535, so zn ignored it and used the port from its settings (the message says which).
+**What happened:** the `ZN_PORT` setting of your terminal is not a whole number from 0 to 65535. zn does not start, the same way it does not start for a mistyped on/off value such as `ZN_NEURAL_BLOCKING=maybe`, so it never listens on a port you did not ask for.
 
-**What to do:** set `ZN_PORT` to a valid number, or remove it.
+**What to do:** set `ZN_PORT` to a valid number, or remove it (an empty `ZN_PORT` counts as not set). Then start zn again.
 
 #### "MCP server `<name>` was skipped"
 

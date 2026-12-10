@@ -737,9 +737,8 @@ mod startup_problem_tests {
             .unwrap_err()
             .to_string();
         assert!(
-            err.contains("create the folder")
-                && err.contains("not-a-folder")
-                && err.contains("--db-path"),
+            err.contains("not-a-folder")
+                && err.contains("it is a file, but zn needs a folder there"),
             "{err}"
         );
         assert!(!err.contains("os error") && !err.contains("\\\\"), "{err}");

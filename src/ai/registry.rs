@@ -206,8 +206,7 @@ mod startup_problem_tests {
             .to_string();
         assert!(
             err.contains("not-a-folder")
-                && err.contains("model registry")
-                && err.contains("Run zn from a folder you own"),
+                && err.contains("it is a file, but zn needs a folder there"),
             "{err}"
         );
         assert!(!err.contains("os error"), "{err}");

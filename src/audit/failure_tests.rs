@@ -103,7 +103,10 @@ fn opening_a_directory_as_the_database_fails_with_a_named_error() {
     let dir = format!("test_audit_failure_dir_{}", Uuid::new_v4());
     fs::create_dir(&dir).unwrap();
     let err = err_of(AuditVault::new(&dir, None));
-    assert!(err.contains("could not open its audit database"), "{err}");
+    assert!(
+        err.contains("it is a folder, but zn needs a file there") && err.contains(&dir),
+        "{err}"
+    );
     fs::remove_dir(&dir).ok();
 }
 
