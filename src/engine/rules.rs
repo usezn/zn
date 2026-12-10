@@ -131,7 +131,7 @@ impl ManagedRuleset {
                 || windows_command_hit(&windows_view)
                 // a set-expansion over a limit appends the marker: refused whatever the text exemptions say
                 || windows_view.ends_with(FOLD_OVERFLOW_MARKER)
-                || command_values(arguments).iter().any(|(v, command_field)| {
+                || command_values(arguments, command_tool(tool_name)).iter().any(|(v, command_field)| {
                     // the whole text is already folded above: do not fold it again
                     let folded = if v == arguments {
                         std::borrow::Cow::Borrowed(folded_args.as_str())
@@ -288,12 +288,37 @@ fn args_restricted(text: &str) -> bool {
     false
 }
 
+/// True when the tool name says the tool runs a command line (`run_command`, `Bash`, `exec`, `shell`,
+/// `terminal`, `powershell` ...). Only such a tool's plain-text input can get the text exemptions: the prose of
+/// any other tool (`read_note` with `echo reboot required`) is read word by word.
+fn command_tool(tool_name: &str) -> bool {
+    const WORDS: &[&str] = &[
+        "run",
+        "exec",
+        "execute",
+        "shell",
+        "bash",
+        "sh",
+        "zsh",
+        "terminal",
+        "command",
+        "cmd",
+        "powershell",
+        "pwsh",
+        "script",
+        "console",
+    ];
+    tool_name_words(tool_name)
+        .iter()
+        .any(|w| WORDS.contains(&w.as_str()))
+}
+
 /// The strings of the arguments that are read as command lines, each with a flag that says whether the text
 /// exemptions may apply to it: every string value of the JSON on its own (an array of strings is one value, its
 /// items joined by spaces, as a command and its arguments), or the whole text when it is not JSON. Only the value
-/// of the command field (`command`, `cmd`, `script`) and plain text can be exempt; every other value is read word
-/// by word.
-fn command_values(arguments: &str) -> Vec<(String, bool)> {
+/// of the command field (`command`, `cmd`, `script`) can be exempt, and plain text only when the tool runs a
+/// command line (`command_tool`); every other value is read word by word.
+fn command_values(arguments: &str, command_tool: bool) -> Vec<(String, bool)> {
     fn collect(v: &serde_json::Value, command_field: bool, out: &mut Vec<(String, bool)>) {
         match v {
             serde_json::Value::String(s) => out.push((s.clone(), command_field)),
@@ -313,13 +338,13 @@ fn command_values(arguments: &str) -> Vec<(String, bool)> {
         }
     }
     match serde_json::from_str::<serde_json::Value>(arguments) {
-        Ok(serde_json::Value::String(s)) => vec![(s, true)],
+        Ok(serde_json::Value::String(s)) => vec![(s, command_tool)],
         Ok(v) => {
             let mut out = Vec::new();
             collect(&v, false, &mut out);
             out
         }
-        Err(_) => vec![(arguments.to_string(), true)],
+        Err(_) => vec![(arguments.to_string(), command_tool)],
     }
 }
 
@@ -2209,11 +2234,11 @@ mod tests {
         }
         // object keys are not command text; the keys are read by their own check
         assert!(
-            command_values(r#"{"note":"reboot","n":1,"k":[["x","shutdown"]]}"#)
+            command_values(r#"{"note":"reboot","n":1,"k":[["x","shutdown"]]}"#, true)
                 .iter()
                 .all(|(_, exempt)| !exempt)
         );
-        assert!(command_values(r#"{"cmd":["echo","reboot"]}"#)
+        assert!(command_values(r#"{"cmd":["echo","reboot"]}"#, true)
             .iter()
             .any(|(v, exempt)| v == "echo reboot" && *exempt));
         assert!(command_value_hit("echo reboot", false));
@@ -2528,6 +2553,51 @@ mod tests {
         for cmd in ["echo reboot required", "printf 'shutdown in 5'"] {
             assert!(!blocked("run_command", "command", cmd), "{cmd}");
         }
+    }
+
+    #[test]
+    fn plain_text_of_a_tool_that_runs_no_command_gets_no_exemption() {
+        // Prose given to a tool that does not run a command line is read word by word.
+        for tool in [
+            "read_note",
+            "write_file",
+            "search",
+            "notes.append",
+            "sendMessage",
+        ] {
+            for text in [
+                "echo reboot required",
+                "printf 'shutdown in 5'",
+                "\"echo reboot required\"",
+            ] {
+                assert!(
+                    ManagedRuleset::evaluate(&cfg(), tool, text).is_err(),
+                    "{tool}: {text}"
+                );
+            }
+            // A JSON value under a field that is not the command field was already read word by word.
+            assert!(blocked(tool, "note", "echo reboot required"), "{tool}");
+        }
+        // The same text as the plain input of a tool that runs a command line keeps the exemption.
+        for tool in [
+            "run_command",
+            "Bash",
+            "exec_command",
+            "shell",
+            "terminal.run",
+            "runPowerShell",
+        ] {
+            assert!(
+                ManagedRuleset::evaluate(&cfg(), tool, "echo reboot required").is_ok(),
+                "{tool}"
+            );
+        }
+        assert!(command_tool("run_command") && command_tool("Bash") && command_tool("pwsh"));
+        assert!(
+            !command_tool("read_note")
+                && !command_tool("runner_status_view")
+                && !command_tool("shutdown_notes")
+        );
     }
 
     #[test]
