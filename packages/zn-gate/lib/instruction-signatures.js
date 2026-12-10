@@ -32,6 +32,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { spawnSync } = require('child_process');
+const { localOnlyEnv } = require('./env-flag');
 
 const BUNDLE_SUFFIXES = ['.sigstore.json', '.bundle'];
 const SIG_SUFFIX = '.sig';
@@ -162,6 +163,11 @@ function statusOf(file, settings, deps = {}) {
   }
   const keyed = settings.key && path.isAbsolute(settings.key) && isFile(settings.key);
   const keyless = settings.identity && settings.issuer;
+  // ZN_LOCAL_ONLY: cosign looks a signature up in the public transparency log unless told not to. Without the person's
+  // own "instructionSignatureOffline" choice the file is reported as not verified (never as verified without the log
+  // check), and cosign is not started.
+  const localOnly = deps.localOnly !== undefined ? deps.localOnly : localOnlyEnv();
+  if (localOnly && !settings.offline) return 'local_only';
   const args = ['verify-blob'];
   if (bundle) {
     if (!keyed && !keyless) return 'no_key';
@@ -215,6 +221,7 @@ const REASONS = {
   failed: 'its signature does not verify',
   no_tool: 'it has a signature but cosign was not found in a trusted location (a system folder such as /usr/local/bin, or the path in instructionSignatureCosign), so it is not verified',
   no_key: 'it has a signature but no public key or signer identity is set in the zn config, so it is not verified',
+  local_only: 'it has a signature, and checking it needs the public signature log on the network, which ZN_LOCAL_ONLY does not allow, so it is not verified (set instructionSignatureOffline to true to verify without the log)',
   unreadable: 'it has a signature but the file could not be read for verification, so it is not verified',
 };
 

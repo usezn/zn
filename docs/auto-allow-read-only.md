@@ -1,0 +1,115 @@
+# Fewer prompts for read-only commands in Claude Code (experimental)
+
+Claude Code asks you before it runs a shell command. For a command that only looks at your files, such as listing a folder or printing a file, the question can feel like noise. This optional, **experimental** setting lets zn-gate answer "yes" for a small set of commands that only read, inside your project, so you are asked less. **It is off by default.** Nothing changes until you turn it on yourself.
+
+## What you need to know first
+
+- It works in **Claude Code only**, on macOS and Linux. It never allows anything on Windows.
+- It is **off by default**, and only you can turn it on, from your own settings file. A project, an environment variable or the agent cannot turn it on.
+- It only ever says "yes" to the commands listed below. For every other command, nothing changes: Claude Code asks you as it always does.
+- It never says "no" and never changes a command. Blocking is still done by zn-gate's normal rules, which run first.
+- It needs zn's hooks (`zn hooks install claude-code`). The plugin alone does not register it.
+
+## Turn it on
+
+1. Open `~/.zn/config.json` in your home folder. If the file does not exist yet, create it. There is no command for this; you edit the file yourself.
+2. Add the setting. If the file already has other settings, keep them and add `hooks` next to them:
+
+   ```json
+   {"hooks": {"autoAllow": true}}
+   ```
+
+   Only the exact value `true` turns it on.
+3. Run the install step again, so Claude Code is told to ask zn-gate:
+
+   ```bash
+   zn hooks install claude-code
+   ```
+
+4. Start a new Claude Code session.
+
+zn-gate reads this setting only from the `.zn` folder in your own home folder. Pointing `ZN_HOME` or `HOME` somewhere else, or putting a `config.json` in a project, does not turn it on.
+
+## Turn it off, or undo it
+
+1. In `~/.zn/config.json`, set the value to `false` (or delete the `autoAllow` line):
+
+   ```json
+   {"hooks": {"autoAllow": false}}
+   ```
+
+2. Run `zn hooks install claude-code` again. This removes the extra hook zn-gate added, and leaves any hook of your own alone.
+3. Start a new Claude Code session.
+
+To remove zn-gate completely, see [Remove zn-gate](uninstall.md). The counter file described below is only a small file in your `.zn` folder; you can delete it at any time.
+
+## What it allows
+
+The command must be one plain call of one of these programs, written with its **full system path** (`/bin/ls` or `/usr/bin/ls`, not just `ls`):
+
+| Program | What it does | Notes |
+|---|---|---|
+| `ls`, `pwd` | List a folder, show the current folder | |
+| `cat`, `head`, `tail` | Print a file, or its first or last lines | needs at least one file |
+| `wc`, `stat` | Count lines or words, show file details | needs at least one file |
+| `diff` | Compare two files | needs two files |
+| `grep`, `egrep`, `fgrep` | Search for text in the files you name | the search text, then at least one file |
+| `echo` | Print the words given | |
+
+Each program accepts only a short list of display options, such as `-l`, `-n` or `-5`. An option that takes a value accepts only a plain number. The call must also pass zn-gate's normal rules with nothing to report, exactly as it does before any command.
+
+For example, `/bin/ls`, `/bin/cat README.md` and `/usr/bin/grep -n hello README.md` are allowed without a question.
+
+## What it never allows
+
+In all of these cases Claude Code asks you as usual:
+
+- **Any other program**, any other tool (editing files, web access, MCP tools) and any command that is not one plain call.
+- **A program written without its full path**, such as `ls`. zn-gate cannot see which program a bare name would run on your machine, so it does not guess. The program file must also be outside your project folder.
+- **Pipes, redirects, `&&`, `;`, `$(...)`, backticks, wildcards and similar.** The words must be plain, with no expansion.
+- **Searching through folders or reading from elsewhere:** no recursive search (`grep -r`), no patterns or file names given through an option, and nothing that waits for input or follows a file as it grows.
+- **Files outside the project folder:** absolute paths, `~`, and `..`.
+- **Links that lead out of the project.** zn-gate follows each file name to the real file. If the link points outside the project, or to a file with a protected name, it does not answer yes and Claude Code asks you.
+- **Hidden files and secret-looking names:** anything starting with a dot (such as `.env` or `.ssh`), and names that contain words such as `secret`, `token`, `password`, `credential`, `private`, `.pem` or `.key`.
+- **Folders, devices and other special files** given to a program that reads files (`ls` may list a folder).
+- **Background runs, and calls with extra fields** that Claude Code does not normally send.
+- **Anything unexpected.** If zn-gate hits an error, or cannot tell, it does not answer yes and Claude Code asks you.
+
+If the zn-gate rules would block, warn about or rewrite the call, it does not answer yes either: the normal result applies.
+
+## See what it allowed
+
+zn-gate keeps a small local counter of how many prompts it saved, in `auto-allow.json` in the same `.zn` folder as your `config.json`:
+
+```bash
+cat ~/.zn/auto-allow.json
+```
+
+The file holds, for each session, a number and the time of the last allowed call. For example:
+
+```json
+{"sessions":{"34655f39a6569d58":{"n":4,"last":1796754730941}}}
+```
+
+The session is shown as a short hash, and the file keeps the 200 newest sessions. It never holds a command, a file name or a file's content, and nothing is sent anywhere. `ZN_STATS=off` turns the counting off; it does not change the answer. The normal zn-gate check of the same call still runs and is counted in `zn-gate stats` like any other tool call.
+
+## Known limits
+
+This is experimental. Read these before you turn it on:
+
+- **Run Claude Code from your project folder.** "Inside the project" means inside the folder the session was started in. If you start a session in your home folder or another broad folder, ordinary files there count as part of the project. A file name is the only content check: a file with a harmless name that holds something private can still be read without a question.
+- **Names, not contents.** The rules above judge names. A secret kept in a file whose name does not look secret (for example a config file with a plain name) can be printed. zn-gate's normal output scrubbing still replaces the secret shapes it knows, but that is a separate layer.
+- **Hard links and links created after the check.** A hard link inside the project to a file outside it looks like an ordinary file. A link that does not exist yet when the command is checked is not followed.
+- **The check and the run are two moments.** Files can change in between.
+- **Settings that change how programs start.** Variables such as `LD_PRELOAD` set through the agent's own settings still apply to the full-path program. zn-gate does not check them.
+- **macOS and Windows.** On Linux, `/bin` and `/usr/bin` both work. On macOS a program is allowed only if the full path you write exists there, and on Windows nothing is allowed.
+- **Claude Code only.** The other agents are not affected by this setting.
+
+If any of these does not fit how you work, leave the setting off. Nothing else in zn-gate depends on it.
+
+## Related
+
+- [Why was this blocked?](why-was-this-blocked.md)
+- [Files and folders](files-and-folders.md)
+- [Install, verify and uninstall by agent](by-agent.md)
+- [Threat model](threat-model.md)
