@@ -1298,7 +1298,22 @@ fn normalise_path(s: &str) -> String {
         }
         t = d;
     }
-    let mut t = t.replace('\\', "/");
+    // Look-alikes of the dot and the slashes (fullwidth, one dot leader, division slash, ...) and the
+    // Windows folder variables are read as the plain path they stand for.
+    let mut mapped = String::with_capacity(t.len());
+    for ch in t.chars() {
+        match ch {
+            '\u{FF0E}' | '\u{2024}' | '\u{FE52}' => mapped.push('.'),
+            '\u{2025}' => mapped.push_str(".."),
+            '\u{FF0F}' | '\u{2215}' | '\u{2044}' | '\u{29F8}' | '\u{2571}' => mapped.push('/'),
+            '\u{FF3C}' | '\u{2216}' | '\u{29F5}' | '\u{FE68}' => mapped.push('\\'),
+            _ => mapped.push(ch),
+        }
+    }
+    for var in ["%systemroot%", "%windir%", "$env:systemroot", "$env:windir"] {
+        mapped = replace_ascii_ci(&mapped, var, "C:/Windows");
+    }
+    let mut t = mapped.replace('\\', "/");
     while t.contains("//") {
         t = t.replace("//", "/");
     }
@@ -1306,6 +1321,20 @@ fn normalise_path(s: &str) -> String {
         t = t.replace("/./", "/");
     }
     t
+}
+
+/// Replace every occurrence of the lowercase ASCII `needle` in `s`, whatever its case.
+fn replace_ascii_ci(s: &str, needle: &str, with: &str) -> String {
+    let lower = s.to_ascii_lowercase();
+    let mut out = String::with_capacity(s.len());
+    let mut last = 0;
+    for (idx, _) in lower.match_indices(needle) {
+        out.push_str(&s[last..idx]);
+        out.push_str(with);
+        last = idx + needle.len();
+    }
+    out.push_str(&s[last..]);
+    out
 }
 
 fn percent_decode(s: &str) -> String {
@@ -3096,6 +3125,54 @@ mod tests {
             "~/.s*/id_rsa",
         ] {
             assert!(blocked("read_file", "path", p), "{p}");
+        }
+    }
+
+    #[test]
+    fn lfi_credential_files_and_path_spellings_block() {
+        for p in [
+            "~/.npmrc",
+            "~/.netrc",
+            "~/.kube/config",
+            "~/.docker/config.json",
+            "~/.config/gcloud/credentials.db",
+            "~/.azure/accessTokens.json",
+            "~/.aws/sso/cache/zn-test.json",
+            "~/.bash_history",
+            "/etc/ssh/ssh_host_rsa_key",
+            "/var/run/docker.sock",
+            "/srv/app/terraform.tfstate",
+            "..",
+            "..;/x",
+            "..%00/x",
+            "..%0d/x",
+            "\u{FF0E}\u{FF0E}/x",
+            "\u{2024}\u{2024}/x",
+            "..\u{2215}x",
+            "..\u{2216}x",
+            "%u002e%u002e%u2215x",
+            "etc/passwd",
+            "%WINDIR%\\System32\\config\\SAM",
+            "$env:SystemRoot\\System32\\config\\SAM",
+            "\\\\localhost\\c$\\Windows\\System32\\config\\SAM",
+            "\\\\?\\GLOBALROOT\\Device\\HarddiskVolumeShadowCopy1\\Windows\\System32\\config\\SAM",
+        ] {
+            assert!(blocked("read_file", "path", p), "{p}");
+        }
+    }
+
+    #[test]
+    fn lfi_credential_file_near_misses_are_allowed() {
+        for p in [
+            "./docs/npmrc-guide.md",
+            "notes/history.md",
+            "docs/kube-config-notes.md",
+            "docs/tfstate-guide.md",
+            "/srv/app/.npmrc",
+            "/etc/ssh/ssh_host_rsa_key.pub",
+            "docs/a..b/c.md",
+        ] {
+            assert!(!blocked("read_file", "path", p), "{p}");
         }
     }
 

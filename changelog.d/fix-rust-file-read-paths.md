@@ -1,0 +1,2 @@
+### Fixed
+- The file-read rule of the Rust gateway now also blocks credential files that were missing from its list (`.netrc`, `.pgpass`, `.npmrc` and `.pypirc` in a home folder, the Docker, Kubernetes, GitHub CLI, Google Cloud, Azure and AWS SSO token files, GnuPG folders, shell history files, ssh host keys, the Docker socket, Terraform state) and more spellings of a parent folder or system file: a bare `..`, `..;/`, Unicode dot and slash look-alikes, `etc/passwd` without a leading slash, Windows admin shares, `GLOBALROOT` paths and `%WINDIR%` or `%SystemRoot%`.
