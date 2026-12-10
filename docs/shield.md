@@ -82,7 +82,7 @@ Review what the shield found with:
 npx -y zn-gate evidence --tail 20
 ```
 
-When the log looks right, run `init --wrap-mcp` (or remove `--shadow` from the command) to enforce.
+When the log looks right, enforce: run `init --revert` and then `init --wrap-mcp` (`init --wrap-mcp` alone leaves an entry that already has `--shadow` unchanged), or remove `--shadow` from the wrapped command by hand.
 
 ## Tool pinning
 

@@ -44,6 +44,11 @@ zn-gate scan .
 The text report for this folder (example output):
 
 ```text
+[+]  zn-gate Static Security Audit
+Target  : /home/you/example-project
+Scope   : Prompt templates, docs, configs (use --code to scan source)
+Files   : 2 file(s) queued for audit
+
 Findings (1):
   ✖ settings.txt:2 Secret found
     Rule: secret:aws_access_key (Exposed credential detected by DLP filter)
@@ -117,7 +122,7 @@ Status       : No files were read: this is not a clean result
 
 Two options change the exit code:
 
-- `--allow-partial` exits `0` even when some files or folders were not read; they are still listed in the report. It does not apply when no file was read at all. In the Node version, put the path before the options (`scan ./docs --allow-partial`); `scan --allow-partial ./docs` scans the current folder.
+- `--allow-partial` exits `0` even when some files or folders were not read; they are still listed in the report. It does not apply when no file was read at all.
 - The Python package also has `--no-fail`, which always exits `0`.
 
 ## `--format github` for CI

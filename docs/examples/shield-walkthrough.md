@@ -88,13 +88,14 @@ Approval is your decision, not the decision of your agent: the command needs an 
 
 ## 6. Switch to enforce
 
-When the log looks right, switch to enforce:
+When the log looks right, switch to enforce. `init --wrap-mcp` does not change an entry that is already wrapped, so it reports `already_shielded` and leaves `--shadow` in place. Put the original files back first, then wrap again without `--shadow`:
 
 ```bash
+npx -y zn-gate init --revert
 npx -y zn-gate init --wrap-mcp
 ```
 
-Or remove `--shadow` from the wrapped command yourself if you wrapped the server by hand. The shield then acts on what it finds:
+`init --revert` restores every MCP config file that zn wrapped, not only this server, so wrap the others again in the same run. You can also remove `--shadow` from the wrapped command by hand in the agent's config file. The shield then acts on what it finds:
 
 - Tool and parameter descriptions that carry hidden instructions are neutralized before the agent reads them.
 - A tool call whose arguments carry an injection is refused and never reaches the server.
