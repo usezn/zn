@@ -48,6 +48,7 @@ The code examples that run with zn-gate, with the command to run each one, are i
 - [audit-report-to-file.md](audit-report-to-file.md): save the audit report to a file in text, JSON or SARIF, and compare two runs.
 - [block-message-anatomy.md](block-message-anatomy.md): one real block message, explained part by part.
 - [check-output-explained.md](check-output-explained.md): a sample `zn-gate check` output, explained line by line.
+- [devcontainer.md](devcontainer.md): install zn-gate in a dev container or Codespaces, add the hooks, and what a rebuild keeps and loses.
 - [doctor-before-asking-for-help.md](doctor-before-asking-for-help.md): the commands to run in your own terminal, and paste, before you ask for help.
 - [egress-check.md](egress-check.md): a short walk-through of the egress check with fake hosts.
 - [evidence-example.md](evidence-example.md): the local evidence log, and what `zn-gate evidence` prints.
