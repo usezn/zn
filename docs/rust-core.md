@@ -271,6 +271,8 @@ docker run --rm -i -p 127.0.0.1:9090:9090 -e ZN_API_KEY -v "$PWD/zn.json:/data/z
 curl -H "X-API-Key: $ZN_API_KEY" http://127.0.0.1:9090/api/v1/health
 ```
 
+For health checks, the metrics that `/metrics` serves, the data folders, backup and upgrade, see the [operations guide](gateway-operations.md).
+
 `0.0.0.0` is the address inside the container. `-p 127.0.0.1:9090:9090` publishes the port on this machine's loopback only; leave out `127.0.0.1:` and every machine that can reach the host can reach the gateway.
 
 ## KMS key and the config fallback

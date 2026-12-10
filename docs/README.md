@@ -115,6 +115,7 @@ More short walk-throughs in [examples/](examples/), all with fake values:
 | [API data handling](api-data-handling.md) | What the analysis API keeps, for how long, and how to delete it | Developers, security reviewers |
 | [Verify a release](verify-release.md) | Check signatures and build provenance of a download | Security-minded users |
 | [Rust gateway (legacy)](rust-core.md) | The original gateway in `src/`, not released | Contributors |
+| [Rust gateway operations guide](gateway-operations.md) | Health check, every metric on `/metrics`, scraping, data folders, backup and upgrade of the unreleased gateway | Contributors |
 
 ## Security advisories
 
