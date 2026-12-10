@@ -20,7 +20,7 @@
 
 ## Install
 
-Install it in a virtual environment. Many recent Linux systems, and Homebrew's Python on macOS, refuse `pip install` outside one, with an "externally-managed-environment" error. On Debian and Ubuntu, `python3 -m venv` also needs the `python3-venv` package first: `sudo apt update && sudo apt install python3-venv`.
+Install it in a virtual environment. Many recent Linux systems, and Homebrew's Python on macOS, refuse `pip install` outside one, with an "externally-managed-environment" error. On Debian and Ubuntu, install `python3-venv` and `python3-pip` first: `sudo apt update && sudo apt install python3-venv python3-pip`. Then run the steps below.
 
 ```bash
 python3 -m venv .venv
@@ -65,7 +65,7 @@ Inside an environment you already use (your project's virtualenv, Poetry, uv), `
 - `pip` or `zn-gate` is "not recognized" on Windows: use `py -m pip install zn-gate` and `py -m zn_gate scan .`.
 - `pip: command not found` or `No module named pip`: this system has no pip for its Python. Use the virtual environment or pipx steps above.
 - `zn-gate: command not found` after a virtual environment install: run `.venv/bin/zn-gate scan .`, or run `source .venv/bin/activate` first.
-- `python3 -m venv` fails on Debian or Ubuntu: run `sudo apt update && sudo apt install python3-venv`.
+- `python3 -m venv` fails on Debian or Ubuntu: run `sudo apt update && sudo apt install python3-venv python3-pip`.
 - Python says it cannot find `zn_gate`: run your script with the Python of that environment (`.venv/bin/python`; Windows: `.venv\Scripts\python`).
 - Legitimate content is blocked: use `on_block="return"` with a fallback while you evaluate it.
 - You use Claude Code, Codex CLI, Cursor, OpenCode, Antigravity, ZCode desktop app or the experimental Gemini CLI and Copilot CLI: this package does not protect them. Run `npx -y zn-gate init` in your own terminal instead.

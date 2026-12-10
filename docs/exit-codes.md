@@ -85,12 +85,30 @@ When the program that `zn run` started ends normally, `zn run` exits with that p
 |---|---|---|
 | `init` | `0`, `1`, `2` | `0` done or already protected; `1` no supported agent found, or the steps were only printed, or (with `--wrap-mcp`) a config could not be changed, or (with `--revert`) a config could not be restored, for example because the disk is full; `2` an unknown argument. |
 | `uninstall` | `0`, `1`, `64`, `77` | `0` removed or nothing to remove; `1` you answered no or a step failed; `64` an unknown option; `77` no interactive terminal or an agent ran it, so nothing changed. |
-| `check` (`doctor`) | `0`, `1` | `0` every agent that is set up is protected; `1` an agent is not protected, or none is set up. |
+| `check` (`doctor`) | `0`, `1` | `0` every agent that is set up is protected; `1` an agent is not protected, or none is set up (no supported coding agent is installed: see [No coding agent installed](#no-coding-agent-installed)). |
 | `status` | `0` | Always `0`. |
 | `test` | `0`, `1` | `0` all built-in examples passed; `1` at least one failed. |
 | `version` | `0` | Always `0`. |
 | `connect` | `0`, `1`, `2` | `0` connected or already connected; `1` nothing was saved; `2` the command was used wrongly. |
 | `disconnect` | `0`, `1`, `2` | `0` the local setting was removed or there was nothing to remove; `1` something was not done; `2` the command was used wrongly. |
+
+## No coding agent installed
+
+zn-gate protects coding agents. If none of the supported ones is installed on the machine (Claude Code, Codex CLI, Cursor, OpenCode, Antigravity, ZCode desktop app), `check` and `init` do not pass: both exit with `1`. In that case neither command changes anything.
+
+What you see:
+
+- `npx -y zn-gate check` prints "No supported coding agent was found on this machine (...), so there is nothing to check.", then "Install one, then run `npx -y zn-gate init`." It exits with `1`.
+- `npx -y zn-gate init` prints "No supported coding agent was found (...). Nothing was changed.", then "Install one, then run `npx -y zn-gate init` again." It exits with `1`.
+- `npx -y zn-gate reach` prints "No supported coding agent was found on this machine, and nothing here needs fixing." It only reports, so it exits with `0`.
+
+What to do:
+
+1. Install one of the supported agents. Then run `npx -y zn-gate init` in your own terminal, and `npx -y zn-gate check` after it.
+2. For another editor, see [the install guide](https://usezn.com/docs/install).
+3. If you do not use one of these agents, there is no agent here for zn-gate to protect. The `scan` command still works without one: `npx -y zn-gate scan .`
+
+The Python package's `check` only tests its own guard on a fake secret. It does not look for coding agents, so it never prints this message.
 
 ## Scan and review
 
