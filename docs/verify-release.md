@@ -215,7 +215,7 @@ Tags up to 1.11.x are not signed.
 
 ## 7. SBOM (software bill of materials)
 
-From the first release after 1.12.0, each release has a
+From 1.14.1 on, each release has a
 [CycloneDX](https://cyclonedx.org/) 1.6 SBOM for the npm package
 (`zn-gate-<version>.cdx.json`) and one for the Python package
 (`zn_gate-<pyversion>.cdx.json`; zn-gate has no Python dependencies, so it lists
@@ -228,10 +228,10 @@ With the GitHub CLI 2.49 or later, for the npm package (use the `.whl` or
 `.tar.gz` file for the Python one):
 
 ```sh
-gh attestation verify zn-gate-1.12.0.tgz \
+gh attestation verify zn-gate-1.14.1.tgz \
   --repo usezn/zn \
   --signer-workflow usezn/zn/.github/workflows/build-release.yml \
-  --source-ref refs/tags/v1.12.0 \
+  --source-ref refs/tags/v1.14.1 \
   --predicate-type https://cyclonedx.org/bom
 ```
 
@@ -239,15 +239,15 @@ To see that the attested SBOM is the file attached to the release, print the
 attested document and compare it with the downloaded one:
 
 ```sh
-gh attestation verify zn-gate-1.12.0.tgz \
+gh attestation verify zn-gate-1.14.1.tgz \
   --repo usezn/zn \
   --predicate-type https://cyclonedx.org/bom \
   --format json --jq '.[].verificationResult.statement.predicate' > attested.cdx.json
-diff <(jq -S . attested.cdx.json) <(jq -S . zn-gate-1.12.0.cdx.json) && echo "same SBOM"
+diff <(jq -S . attested.cdx.json) <(jq -S . zn-gate-1.14.1.cdx.json) && echo "same SBOM"
 ```
 
 The SBOM files also have build provenance attestations and Sigstore bundles
-(steps 2 and 3), so `gh attestation verify zn-gate-1.12.0.cdx.json --repo usezn/zn`
+(steps 2 and 3), so `gh attestation verify zn-gate-1.14.1.cdx.json --repo usezn/zn`
 works on them too.
 
 ## What this does and does not prove
