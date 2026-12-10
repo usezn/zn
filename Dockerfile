@@ -25,14 +25,20 @@ FROM rust:1-bookworm@sha256:9181b56c2a21ab1d5e73cffe04fc762426d30aa7fac3c91141dd
 # candle-onnx's build script (prost-build) compiles the ONNX protobuf schema;
 # Debian bookworm's protobuf-compiler (3.21) is older than the tested version.
 ARG PROTOC_VERSION=29.3
-# SHA-256 of protoc-29.3-linux-x86_64.zip (same value as .github/actions/setup-protoc). The build fails closed
-# on a mismatch, so changing PROTOC_VERSION also needs the new checksum (--build-arg PROTOC_SHA256=...).
+# SHA-256 of protoc-29.3-linux-x86_64.zip (same value as .github/actions/setup-protoc) and of
+# protoc-29.3-linux-aarch_64.zip, for a native arm64 build. The build fails closed on a mismatch, so changing
+# PROTOC_VERSION also needs the new checksums (--build-arg PROTOC_SHA256=... / PROTOC_SHA256_AARCH64=...).
 ARG PROTOC_SHA256=3e866620c5be27664f3d2fa2d656b5f3e09b5152b42f1bedbf427b333e90021a
+ARG PROTOC_SHA256_AARCH64=6427349140e01f06e049e707a58709a4f221ae73ab9a0425bc4a00c8d0e1ab32
 RUN apt-get update && apt-get install -y --no-install-recommends curl unzip ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
-    && if [ "$(uname -m)" != "x86_64" ]; then echo "protoc pin is for linux-x86_64; build on an x86_64 host" >&2; exit 1; fi \
-    && curl -fsSL --retry 3 "https://github.com/protocolbuffers/protobuf/releases/download/v${PROTOC_VERSION}/protoc-${PROTOC_VERSION}-linux-x86_64.zip" -o /tmp/protoc.zip \
-    && echo "${PROTOC_SHA256}  /tmp/protoc.zip" | sha256sum -c - \
+    && case "$(uname -m)" in \
+         x86_64) protoc_arch=x86_64; protoc_sha="${PROTOC_SHA256}" ;; \
+         aarch64) protoc_arch=aarch_64; protoc_sha="${PROTOC_SHA256_AARCH64}" ;; \
+         *) echo "no protoc pin for $(uname -m); build on an x86_64 or aarch64 host" >&2; exit 1 ;; \
+       esac \
+    && curl -fsSL --retry 3 "https://github.com/protocolbuffers/protobuf/releases/download/v${PROTOC_VERSION}/protoc-${PROTOC_VERSION}-linux-${protoc_arch}.zip" -o /tmp/protoc.zip \
+    && echo "${protoc_sha}  /tmp/protoc.zip" | sha256sum -c - \
     && unzip -q /tmp/protoc.zip -d /usr/local && rm /tmp/protoc.zip
 ENV PROTOC=/usr/local/bin/protoc
 ENV PROTOC_INCLUDE=/usr/local/include
