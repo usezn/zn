@@ -78,7 +78,7 @@ Because something was found, this run exits with `1`.
 
 Findings win: when something was found the exit code is `1`, whether or not anything was skipped. One example per code, with `$?` read on the same line:
 
-Exit `1` — the first scan above found the fake key. (`echo $?` is for Bash; in Windows PowerShell run `zn-gate scan .; $LASTEXITCODE`, and in Command Prompt `zn-gate scan . & echo %ERRORLEVEL%`. The same goes for the three commands below.)
+Exit `1` — the first scan above found the fake key. (`echo $?` is for Bash; in Windows PowerShell run `zn-gate scan .; $LASTEXITCODE`, and in Command Prompt run `zn-gate scan .`, then on the next line `echo %ERRORLEVEL%`. The same goes for the three commands below.)
 
 ```bash
 zn-gate scan .; echo $?
