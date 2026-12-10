@@ -19,9 +19,12 @@ test('findCosign: relative and empty PATH entries are skipped, so a project cann
   const bin = path.join(d, 'bin');
   fs.mkdirSync(bin);
   fs.writeFileSync(path.join(bin, 'cosign'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-  assert.equal(sig.findCosign(['relative/bin', '', 'bin'].join(path.delimiter)), null);
-  assert.equal(sig.findCosign(path.join(d, 'nothing') + path.delimiter + bin), path.join(bin, 'cosign'));
-  assert.equal(sig.findCosign(''), null);
+  const trustedDirs = [bin];
+  assert.equal(sig.findCosign(['relative/bin', '', 'bin'].join(path.delimiter), { trustedDirs }), null);
+  // An absolute folder is used only when it is a trusted one: a temporary folder on PATH is not.
+  assert.equal(sig.findCosign(path.join(d, 'nothing') + path.delimiter + bin), null);
+  assert.equal(sig.findCosign(path.join(d, 'nothing') + path.delimiter + bin, { trustedDirs }), path.join(bin, 'cosign'));
+  assert.equal(sig.findCosign('', { trustedDirs }), null);
 });
 
 test('statusOf: unsigned, relative path and oversized file are never "verified"', { skip: !posix }, (t) => {
