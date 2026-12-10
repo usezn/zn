@@ -876,6 +876,8 @@ _ENV_FLAG_WARNED: Set[Tuple[str, str]] = set()
 def env_flag(name: str) -> bool:
     """True when the hardening flag `name` (ZN_STRICT, ZN_BLOCK_TRUNCATED, ZN_ALLOW_TRUNCATED) is set to "1", the only value that turns it
     on. Any other value (true, yes, on...) leaves it off, so it is said once in the log rather than ignored silently."""
+    from ._env_names import warn_env_once
+    warn_env_once()
     value = os.environ.get(name)
     if value == "1":
         return True

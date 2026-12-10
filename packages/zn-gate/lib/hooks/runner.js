@@ -63,7 +63,9 @@ const STREAM_JS = path.resolve(__dirname, '..', 'scrub', 'stream.js');
 /*
  * A settings file that is not there means defaults. One that is there but cannot be used (broken JSON, empty, not an
  * object, not readable) never becomes {}: that would silently turn off what the person tightened. The hooks then use
- * the strictest settings (STRICT_HOOKS) and say so on stderr on every call.
+ * the strictest settings (STRICT_HOOKS) and say so on stderr on every call. In a usable file, every key zn does not
+ * read or value it does not understand is said once on stderr (lib/config-keys.js) instead of being dropped silently,
+ * and a typo never lowers protection.
  */
 const configWarned = new Set();
 function readConfigIn(dir) {
@@ -76,7 +78,11 @@ function readConfigIn(dir) {
     }
     return { hooks: Object.assign({}, userConfig.STRICT_HOOKS) };
   }
-  return r.data;
+  if (r.state !== 'ok') return r.data;
+  const keys = require('../config-keys');
+  const checked = keys.check(r.data);
+  keys.say(checked.notes);
+  return checked.cfg;
 }
 
 /*

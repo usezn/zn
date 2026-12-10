@@ -1454,3 +1454,24 @@ Use `~/.bashrc` instead of `~/.zshrc` if you use bash. Then open a new terminal 
 If `zn-gate init` cannot reach the npm registry, it says "no internet connection: npm could not reach the registry" and what to do next, instead of a message about permissions. Check your connection (and any proxy or VPN), then run `npx -y zn-gate init` again. The npm install step gives up after about 30 seconds and never waits more than 3 minutes. On Windows it also stops npm itself, so nothing goes on installing in the background. A real permission error still gets the advice above.
 
 **To see the technical detail of an error:** run the command again with `ZN_VERBOSE=1`, or set `DEBUG=zn` (also `zn*`, `zn:*`, `zn-gate` or `zn-gate:*`, alone or in a comma-separated list). Other `DEBUG` values, such as `DEBUG=*`, do not change what zn prints. The Node.js and Python packages follow the same rule.
+
+### "zn: ~/.zn/config.json: ... is not a setting zn reads" (and other notes about your settings)
+
+**What it means:** zn read `~/.zn/config.json` and found a key it does not read, a value it does not understand, a key written twice, or a file it cannot read. zn ignores a key or value it cannot read, and the default applies, so a misspelled setting would otherwise do nothing and say nothing. The note names the setting and, when it is close to a real one, says "Did you mean ...". Each note appears once per process on stderr, and `zn-gate check` lists them all under "Settings". The notes never change the exit code of `check`.
+
+What zn does with each case:
+
+| Case | What zn does |
+|---|---|
+| A key it does not know, such as `hooks.agentInstructionWrite` or `hook` instead of `hooks` | Ignores it, so the default applies, and names the closest valid key |
+| A value of the wrong type or an unknown word, such as `"egressCheck": "denny"` | Uses the default (never a setting that turns a check off) and names the accepted words |
+| The text `"true"` in quotes for `strict` or `blockDestructiveCommands` | Reads it as `true`, because it adds protection, and tells you to write `true` without quotes |
+| A list in `blockDestructiveCommands` with a name that is not a rule | Keeps the default rules (`rm_root_home`, `disk_overwrite`) on, besides the valid names in the list |
+| A key written twice in one object | Uses the last one, as JSON readers do, and says so |
+| A file that is not valid JSON (comments and trailing commas are not allowed), empty, or not an object | Applies none of its settings: the hooks use their strictest settings until the file is fixed, and say so |
+| A `ZN_` variable one letter away from (two for a long name) one zn reads, such as `ZN_LOCALONLY` | Has no effect, and names the variable you probably meant |
+| `ZN_CLOUD` set to anything but `1`, or `ZN_STATS` set to anything but `off` | Reads it as before (cloud check off, counters on) and says which value counts |
+
+**What to do:** correct the name or the value the note gives, then run `zn-gate check` again.
+
+`zn-gate check` also looks at the project rules file `zn.config.json` in the folder where you run it: a key that zn does not read, such as `forbiddenPath` for `forbiddenPaths`, is listed under "Project rules" with the closest key, because the protection you meant is not on. A key written twice is listed too. zn reads `.znrules` first, and then it does not read `zn.config.json` at all.

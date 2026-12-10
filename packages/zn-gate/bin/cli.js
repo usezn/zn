@@ -1574,6 +1574,25 @@ Recent Events (last ${Math.min(options.tail, stats.total)}):
       }
     } catch (_) { /* the check never fails on the rules file */ }
     try {
+      // Keys of zn.config.json that zn does not read: a misspelled protection key would leave that protection off. Never changes the exit code.
+      const rf = require('../lib/config-keys').inspectRulesFile(process.cwd());
+      if (rf.notes.length > 0) {
+        process.stdout.write('Project rules: ' + rf.file + ' has settings zn does not use, so each is ignored:\n');
+        for (const w of rf.notes.slice(0, 20)) process.stdout.write('  - ' + w + '\n');
+        process.stdout.write('\n');
+      }
+    } catch (_) { /* the check never fails on the rules file */ }
+    try {
+      // Keys and values of ~/.zn/config.json that zn does not read or understand, and misspelled ZN_ variables. Never changes the exit code.
+      const ck = require('../lib/config-keys');
+      const found = ck.inspectUserConfig();
+      if (found.length > 0) {
+        process.stdout.write('Settings: ' + found.length + ' thing' + (found.length > 1 ? 's' : '') + ' to fix in your configuration (each one is ignored until it is fixed):\n');
+        for (const n of found.slice(0, 20)) process.stdout.write('  - ' + n + '\n');
+        process.stdout.write('\n');
+      }
+    } catch (_) { /* the check never fails on the settings file */ }
+    try {
       // One line on hook health from the same helper as `check --hooks`; it never changes the exit code.
       const hl = require('../lib/hooks-list');
       const line = hl.summaryLine(hl.listHooks({}));
