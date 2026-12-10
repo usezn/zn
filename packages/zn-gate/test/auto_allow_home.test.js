@@ -50,3 +50,16 @@ test('a symbolic link to the home folder is the home folder', { skip }, (t) => {
   t.after(() => stats._useRealHome(null));
   assert.equal(autoAllow.isReadOnlyCommand(withBin('cat notes.txt'), link), false);
 });
+
+test('the account home is the folder above stats.userHome(), even when os.homedir() differs', { skip }, (t) => {
+  const base = tempDir(t, 'zn-home-');
+  const home = path.join(base, 'acct');
+  fs.mkdirSync(home);
+  fs.writeFileSync(path.join(home, 'notes.txt'), 'x\n');
+  stats._useRealHome(() => home);
+  t.after(() => stats._useRealHome(null));
+  // userHome() is <home>/.zn, so the home folder is its parent, not its grandparent.
+  assert.equal(path.dirname(stats.userHome()), path.resolve(home));
+  assert.notEqual(path.resolve(require('os').homedir()), path.resolve(home));
+  assert.equal(autoAllow.isReadOnlyCommand(withBin('cat notes.txt'), home), false);
+});
