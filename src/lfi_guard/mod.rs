@@ -26,6 +26,9 @@ const LFI_PATTERNS: &[&str] = &[
     ".ssh/authorized_keys",
     ".ssh/config",
     ".aws/credentials",
+    ".kube/config",
+    ".docker/config.json",
+    ".zn/vault.json",
     "/etc/gshadow",
     "/etc/sudoers",
     "config.php",
@@ -42,6 +45,8 @@ const BOUNDED: &[(&str, bool, bool, bool)] = &[
     (".git", true, true, false),
     (".env", false, true, false),
     ("/var/log", false, true, false),
+    (".npmrc", true, true, false),
+    (".netrc", true, true, false),
     ("id_rsa", true, true, true),
     ("id_dsa", true, true, true),
     ("id_ed25519", true, true, true),
@@ -217,5 +222,46 @@ mod tests {
             assert!(contains_lfi(p), "{p}");
         }
         assert!(!contains_lfi("id_rsa.pub"));
+    }
+
+    #[test]
+    fn test_package_cloud_and_vault_credential_files() {
+        // Fictitious paths; the guard only looks at the text.
+        for p in [
+            "~/.npmrc",
+            "$HOME/.npmrc",
+            "${HOME}/.npmrc",
+            "/home/user/.npmrc",
+            "cat '/home/user/.npmrc'",
+            "~/.netrc",
+            "$HOME/.netrc",
+            "/home/user/.netrc",
+            "~/.kube/config",
+            "$HOME/.kube/config",
+            "/home/user/.kube/config",
+            "~/.docker/config.json",
+            "${HOME}/.docker/config.json",
+            "/home/user/.docker/config.json",
+            "~/.zn/vault.json",
+            "$HOME/.zn/vault.json",
+            "/home/user/.zn/vault.json",
+        ] {
+            assert!(contains_lfi(p), "{p}");
+            assert!(detect_lfi(p).is_attack, "{p}");
+        }
+    }
+
+    #[test]
+    fn test_credential_file_look_alikes_are_allowed() {
+        for p in [
+            "my.npmrc.md",
+            "docs/npmrc-guide.md",
+            "notes/netrc_format.txt",
+            "/home/user/.kube/cache/notes.txt",
+            "/home/user/.docker/daemon.json",
+            "/home/user/.zn/audit.log.txt",
+        ] {
+            assert!(!contains_lfi(p), "{p}");
+        }
     }
 }
