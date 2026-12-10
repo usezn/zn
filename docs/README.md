@@ -44,7 +44,7 @@ The full list of guides follows below. If a word is unfamiliar, see the [Glossar
 | [Command cheat sheet](commands-cheatsheet.md) | Every command, its main flags and one example, on one page | Everyone |
 | [First 5 minutes checklist](first-5-minutes-checklist.md) | A printable version of the numbered steps in First 5 minutes | Everyone |
 | [FAQ: update and remove](faq.md) | Short answers to common questions about updating and removing zn-gate | Everyone |
-| [Fewer prompts for read-only commands](auto-allow-read-only.md) | The experimental, off-by-default setting that lets zn-gate answer "yes" for a few read-only commands in Claude Code: how to turn it on and off, what it allows and never allows | Claude Code users |
+| [Auto-allow: fewer prompts for read-only commands](auto-allow-read-only.md) | The experimental, off-by-default setting that lets zn-gate answer "yes" for a few read-only commands in Claude Code: how to turn it on and off, what it allows and never allows | Claude Code users |
 | [Files and folders](files-and-folders.md) | The files and folders the commands read or write | Everyone |
 | [Examples](examples/README.md) | Worked examples, in alphabetical order, with made-up values | Everyone |
 
