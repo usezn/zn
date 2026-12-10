@@ -30,7 +30,7 @@ const { znCommand, cliName } = require('../zn-command');
 // Version of the policy rules (credential paths, zn home, secret commands,
 // command wrapping). Bump it when a rule changes; see CONTRIBUTING.md.
 const shellVars = require('../shell-vars');
-const POLICY_RULES_VERSION = '2026-12-10.50';
+const POLICY_RULES_VERSION = '2026-12-10.51';
 
 /* ------------------------------ paths ------------------------------ */
 
@@ -4307,6 +4307,29 @@ function credentialFolderOf(word) {
   const m = CREDENTIAL_FOLDER_RE.exec(w);
   return m ? '~/' + m[1] : '';
 }
+/* The first credential folder one simple command names: a word that names it, or a word relative to the folder an option like
+   tar -C / --directory changes to (tar -C /home/me -czf - .ssh, tar --directory=/home/me/.ssh -czf - .). '' when none. */
+function credentialFolderOfCommand(words) {
+  let base = '';
+  for (let i = 0; i < words.length; i++) {
+    const w = String(words[i]);
+    let dir = null;
+    if (w === '-C' || w === '--directory') dir = i + 1 < words.length ? String(words[++i]) : '';
+    else if (w.startsWith('--directory=')) dir = w.slice(12);
+    else if (w.length > 2 && w.startsWith('-C') && w[2] !== '-') dir = w.slice(2);
+    if (dir !== null) {
+      base = dir.replace(/\/+$/, '');
+      const f = credentialFolderOf(base);
+      if (f) return f;
+      continue;
+    }
+    let f = credentialFolderOf(w);
+    if (!f && base && w[0] !== '-' && w[0] !== '/' && w[0] !== '~' && w[0] !== '$') f = credentialFolderOf(base + '/' + w.replace(/^(?:\.\/)+/, ''));
+    if (f) return f;
+  }
+  return '';
+}
+const GROUP_DEPTH_MAX = 64;
 /* The names under which a program reads its standard input as a file. */
 const STDIN_FILE_NAMES = new Set(['-', '/dev/stdin', '/dev/fd/0', '/proc/self/fd/0']);
 /* curl options that can read their value from a file, and the short spellings of them. upload-file names the file itself
@@ -4370,15 +4393,39 @@ function egressCollectText(raw, text, opts, depth, found) {
   egressPowerShell(text, opts.powershell === true, found);
   let rest = text;
   let guard = 0;
-  let pipeWords = []; // the words of the commands piped into the one being read
+  let pipeFolder = ''; // the first credential folder the commands piped into the one being read take files from
+  const groups = []; // the open groups ( ... ) and { ... }: the folder each reads, and the one piped into it
+  let tooDeep = 0; // the open groups past the depth limit
+  let closedGroup = ''; // the folder the group a ")" just closed read: a pipe right after it carries it
   while (rest.length && guard++ < SIMPLE_COMMANDS_MAX) {
     const scan = scanFirstCommand(rest, false);
     let op = scan.operator;
     if ((op === '&' || op === '|') && rest[scan.end + 1] === op) op += op;
     // |& is a pipe that also carries standard error: the & belongs to the operator, not to the next command.
     const pipeAmp = op === '|' && rest[scan.end + 1] === '&';
-    const pipedIn = pipeWords;
-    pipeWords = op === '|' ? pipeWords.concat(scan.words.map((w) => w.text)) : [];
+    const scanWords = scan.words.map((w) => w.text);
+    // A group is one stage of the pipe: a "(" or a "{" word opens one, a ")" or a "}" word closes it, and a pipe after it
+    // carries what any command inside it read ({ tar czf - ~/.ssh; } | curl -T - URL).
+    const inGroup = groups.length ? groups[groups.length - 1] : null;
+    const pipedIn = pipeFolder || (inGroup ? inGroup.piped : '');
+    const here = credentialFolderOfCommand(scanWords);
+    let carried = here || closedGroup;
+    closedGroup = '';
+    let opens = 0;
+    while (scanWords[opens] === '{') opens++;
+    if (op === '(' && !scan.substitution) opens++;
+    // Groups nested deeper than GROUP_DEPTH_MAX are counted, and read as part of the innermost one kept.
+    for (let n = 0; n < opens; n++) { if (groups.length < GROUP_DEPTH_MAX) groups.push({ read: '', piped: pipedIn }); else tooDeep++; }
+    if (groups.length && !groups[groups.length - 1].read) groups[groups.length - 1].read = here;
+    const closesBrace = scanWords[0] === '}' && groups.length > 0;
+    if (closesBrace || (op === ')' && !scan.substitution && groups.length > 0)) {
+      const g = tooDeep > 0 ? groups[groups.length - 1] : groups.pop();
+      if (tooDeep > 0) tooDeep--;
+      else if (groups.length && !groups[groups.length - 1].read) groups[groups.length - 1].read = g.read;
+      // What was piped into the group may come out of it again (cat x | { gzip; } | curl -T - URL).
+      if (closesBrace) carried = carried || g.read || g.piped; else closedGroup = g.read || g.piped;
+    }
+    pipeFolder = op === '|' ? pipeFolder || carried : (op === '(' ? pipeFolder : '');
     // Literal variables assigned earlier on the line are filled in (X=curl; $X ...). A variable an assignment may not have
     // changed (after &&, in an if, ...) holds each of its values: every reading is looked at.
     const readings = shellVars.applyVariants(vars, scan.words.map((w) => w.text), op, 0);
@@ -4428,11 +4475,8 @@ function egressCollectText(raw, text, opts, depth, found) {
         else if (!(opts.powershell === true && !/\.exe$/i.test(words[k].text))) {
           const args = words.slice(k + 1).map((w) => w.text);
           const r = egressOptions(args, prog === 'curl' ? CURL_OPTIONS : WGET_OPTIONS);
-          // A body read from standard input of a pipe that starts with a credential folder (tar czf - ~/.ssh | curl -T - URL).
-          if (pipedIn.length && (prog === 'curl' ? curlSendsStdin(args) : wgetSendsStdin(args))) {
-            const folder = pipedIn.map(credentialFolderOf).find(Boolean);
-            if (folder) r.parts.push({ where: 'body', text: '', credentialFolder: folder });
-          }
+          // A body read from standard input of a pipe that starts with a credential folder (tar czf - ~/.ssh | curl -T - URL, { tar czf - ~/.ssh; } | curl -T - URL).
+          if (pipedIn && (prog === 'curl' ? curlSendsStdin(args) : wgetSendsStdin(args))) r.parts.push({ where: 'body', text: '', credentialFolder: pipedIn });
           if (r.parts.length) found.push(r);
         }
       }
