@@ -321,6 +321,13 @@ ANSI_ESCAPE_RE = _rc(r'\x1b\[[0-9;]*[a-zA-Z]|\x1b\][^\x07\x1b]*\x07')
 # Hard caps for the Base64 smuggling check: above either one the command is blocked.
 MAX_B64_PAYLOADS = 16
 MAX_B64_DECODED_BYTES = 128 * 1024
+# Nested decode pipes (a pipe inside a decoded pipe) are followed this deep; deeper is blocked.
+MAX_B64_DEPTH = 16
+# Hard ceiling on the size of one input, checked before any other work: each level of nesting
+# grows the text by a third, so a deep chain is also a very large string. Above it the input is
+# blocked at once instead of being scanned (the oversize rule applies above MAX_TOOL_RESULT_SCAN_CHARS).
+MAX_INPUT_HARD_CHARS = 32 * 1024 * 1024
+_b64_depth = 0
 # The payload is group 2 (echo/printf pipe, quoted or not, with options) or group 4 (here-string).
 B64_EXEC_RE = _rc(r'''(?:echo|printf(?:\s+(?:'%s'|"%s"|%s))?)(?:\s+-[A-Za-z]{1,3})*\s+(["']?)([A-Za-z0-9+/=]{16,})\1\s*\|\s*(?:base64\s+-(?:di?|id|-decode)|openssl\s+(?:base64|enc)(?:\s+(?:-[A-Za-z0-9]+|-(?![A-Za-z0-9])))*?\s+-d(?![A-Za-z0-9_]))|base64\s+-(?:di?|id|-decode)\s*<<<\s*(["']?)([A-Za-z0-9+/=]{16,})\3''', re.IGNORECASE)
 # Maximal whitespace runs; only runs that contain a line break are joined.
@@ -1235,6 +1242,14 @@ def _check_base64_pipes(candidates: Tuple[str, ...], strict: Optional[bool]) -> 
             rule='evasion:base64_smuggling',
             reason=f'Smuggled Base64 execution: more than {MAX_B64_PAYLOADS} Base64 decode pipes in one command'
         ), advisory
+    global _b64_depth
+    if payloads and _b64_depth >= MAX_B64_DEPTH:
+        return Assessment(
+            verdict='block',
+            confidence=0.99,
+            rule='evasion:base64_smuggling',
+            reason=f'Smuggled Base64 execution: Base64 pipes nested more than {MAX_B64_DEPTH} levels deep'
+        ), advisory
     total = 0
     for payload in payloads:
         total += len(payload) * 3 // 4
@@ -1247,7 +1262,11 @@ def _check_base64_pipes(candidates: Tuple[str, ...], strict: Optional[bool]) -> 
             ), advisory
         try:
             decoded = _b64_decode_lenient(payload).decode('utf-8', errors='ignore')
-            inner_res = evaluate(decoded, strict=strict)
+            _b64_depth += 1
+            try:
+                inner_res = evaluate(decoded, strict=strict)
+            finally:
+                _b64_depth -= 1
             if inner_res.advisory and advisory is None:
                 advisory = dict(inner_res.advisory)
             if not inner_res.allowed:
@@ -1289,6 +1308,9 @@ def _evaluate_uncached(input_text: str, strict: bool = False) -> Assessment:
 
 
 def _evaluate_body(input_text: str, strict: bool = False) -> Assessment:
+    if isinstance(input_text, str) and len(input_text) > MAX_INPUT_HARD_CHARS:
+        return Assessment(verdict='block', confidence=1.0, rule='size:oversize',
+                          reason='Input too large to scan in full', truncated=True)
     if not isinstance(input_text, str) or not input_text.strip():
         return Assessment(verdict='allow', confidence=1.0, rule='none', reason=None)
     # Invisible padding is judged on the input as received (see evaluateUncached in rules.js).
