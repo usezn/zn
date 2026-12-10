@@ -32,7 +32,7 @@ from typing import Any, Dict, FrozenSet, List, NamedTuple, Optional, Pattern, Se
 from .rules import Assessment
 from .win_path import drop_streams_and_dots, normalize_win32_spelling
 
-COMMAND_RULES_VERSION = "2026-12-10.1"
+COMMAND_RULES_VERSION = "2026-12-10.2"
 
 _REASONS = {
     "rm_root_home": "it deletes the home folder, the filesystem root or a system folder, recursively",
@@ -402,6 +402,96 @@ def _program_name(text: str) -> str:
     name = re.sub(r"^\\+", "", str(text))
     name = re.split(r"[\\/]", name)[-1].lower()
     return re.sub(r"\.exe\Z", "", name)
+
+
+# The names a program word that is a glob in its last segment (cu?l, s[h], ba*) could stand for: the downloaders, shells and
+# interpreters these rules read, checked by name only. The disk is never read, so the answer does not depend on what is
+# installed. DECISION: a glob in command position that could be a download or a shell next to a pipe-to-shell or startup-file
+# download shape is read as that program (fails closed: ask), instead of being expanded against the file system.
+_GLOB_PROGRAM_NAMES = sorted(set(_DOWNLOADERS) | set(_SHELLS) | {"python", "python3", "node", "nodejs", "perl", "ruby", "py"})
+
+
+def _glob_program_names(word: str) -> List[str]:
+    last = re.split(r"[\\/]", str(word))[-1]
+    if not _GLOB_CHARS_RE.search(last):
+        return []
+    rx = _glob_regex(last.lower())
+    return [] if rx is None else [n for n in _GLOB_PROGRAM_NAMES if rx.match(n)]
+
+
+# A $( ) that is the whole program word of a command ($(echo curl) -fsSL URL | sh, curl URL | $(echo sh)) is replaced by one
+# placeholder word, and the line is read again (see _analyze_text): the scanner reads $( as a group, so the command that
+# follows would otherwise have no program. The program is then unknown, so it is read as any program.
+_SUBST_PROGRAM = "zn-subst-program"
+
+
+def _substitution_program(word: str, rest: List[str]) -> bool:
+    w = str(word)
+    if w == _SUBST_PROGRAM:
+        return True
+    # A word that opens a backtick substitution (`echo curl` or `date`): it closes in this word or in a later word of the command.
+    # A lone backtick before a letter is PowerShell's escape (`ConvertFrom-Json), not a substitution.
+    return w.startswith("`") and ((len(w) > 1 and w.endswith("`")) or any("`" in str(x) for x in rest))
+
+
+# All the substitutions of a line together are read for at most four times its length (a run of unclosed $( would read to the
+# end of the line from each one); a line past that is refused.
+
+
+def _paren_end(text: str, start: int, budget: List[int]) -> int:
+    """The index of the ) that closes a $( opened just before `start`, counting parentheses outside quotes; -1 when
+    unbalanced."""
+    depth = 1
+    quote = ""
+    i = start
+    n = len(text)
+    stop = n
+    while i < stop:
+        budget[0] += 1
+        c = text[i]
+        if quote:
+            if c == quote:
+                quote = ""
+            elif c == "\\" and quote == '"':
+                i += 1
+        elif c in "'\"":
+            quote = c
+        elif c == "\\":
+            i += 1
+        elif c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return -1
+
+
+def _fold_command_subst(text: str) -> "Optional[str]":
+    budget = [0]
+    out: List[str] = []
+    last = 0
+    idx = text.find("$(")
+    while idx >= 0:
+        j = idx - 1
+        while j >= 0 and text[j] in " \t":
+            j -= 1
+        end = -1
+        if j < 0 or text[j] in ";|&\n({":
+            end = _paren_end(text, idx + 2, budget)
+            if budget[0] > 4 * len(text) + 1024:
+                return None  # too long to read: the caller refuses the line
+            if end >= 0 and end + 1 < len(text) and not re.match(r"[\s;|&)]", text[end + 1]):
+                end = -1
+        if end >= 0:
+            out.append(text[last:idx])
+            out.append(_SUBST_PROGRAM)
+            last = end + 1
+            idx = text.find("$(", last)
+        else:
+            idx = text.find("$(", idx + 2)
+    return text if last == 0 else "".join(out) + text[last:]
 
 
 # ONE normalisation for the program name that starts a command or process substitution ($(...), <(...), `...`): quotes
@@ -2674,8 +2764,15 @@ def _check_pipeline(
         a, d, _ovf, _spl, unsure, _all, _tail, _strs = _unwrap_dir(_strip_redirects(words))
         a = _pipe_args(a, unsure)
         alts = _brace_alts(a[0]) if a else [""]
-        names = [_program_name(x) for x in (alts if alts is not None else [str(a[0])])]
-        heads.append((a, names[0], names, alts is None, _segment_dir(known, d)))
+        words_alt = alts if alts is not None else [str(a[0])]
+        names = [_program_name(x) for x in words_alt]
+        # A glob in the program word may name a downloader or a shell (see _glob_program_names); a substitution makes it unknown.
+        for x in words_alt:
+            for g in _glob_program_names(x):
+                if g not in names:
+                    names.append(g)
+        unknown = alts is None or (len(a) > 0 and _substitution_program(a[0], a[1:]))
+        heads.append((a, names[0], names, unknown, _segment_dir(known, d)))
     if any(h[4] is _CWD_OVERFLOW for h in heads):
         return _OVERFLOW
     first_dl = next((j for j, h in enumerate(heads) if h[3] or any(n in _DOWNLOADERS for n in h[2])), -1)
@@ -3096,6 +3193,16 @@ def _analyze_text(cmd: str, depth: int = 0, known: Any = None, requoted: bool = 
         posix_hit = _check_segments(_segments_of(text, True)[0], depth, known, rc)
         if posix_hit:
             return posix_hit
+    # A command substitution as the program of a command ($(echo curl) URL | sh): read again with the program as a placeholder
+    # that stands for any program. Like the readings below, this one only adds blocks, for the two download rules.
+    if "$(" in text:
+        folded = _fold_command_subst(text)
+        if folded is None:
+            return _OVERFLOW
+        if folded != text:
+            subst_hit = _analyze(folded, depth, known, True, rc)
+            if subst_hit in ("pipe_to_shell", "rc_download"):
+                return subst_hit
     # ANSI-C quoting: bash reads $'\x63url' as curl. The words are decoded the way bash does, then read again; as above,
     # this reading only adds a block, and only for the rules that name a program, a file or a path ($'\x73h',
     # $'.bash\x72c', $'\x72m' -rf $'\x7e').

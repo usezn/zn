@@ -28,7 +28,7 @@
  * so quotes and escapes read the same as in the rest of the policy.
  */
 
-const COMMAND_RULES_VERSION = '2026-12-10.1';
+const COMMAND_RULES_VERSION = '2026-12-10.2';
 
 const REASONS = {
   rm_root_home: 'it deletes the home folder, the filesystem root or a system folder, recursively',
@@ -287,6 +287,66 @@ function foldedReadings(text) {
 
 function programName(text) {
   return String(text).replace(/^\\+/, '').split(/[\\/]/).pop().toLowerCase().replace(/\.exe$/, '');
+}
+
+/* The names a program word that is a glob in its last segment (cu?l, s[h], ba*) could stand for: the downloaders, shells and
+   interpreters these rules read, checked by name only. The disk is never read, so the answer does not depend on what is
+   installed. DECISION: a glob in command position that could be a download or a shell next to a pipe-to-shell or startup-file
+   download shape is read as that program (fails closed: ask), instead of being expanded against the file system. */
+const GLOB_PROGRAM_NAMES = [...new Set([...DOWNLOADERS, ...SHELLS, 'python', 'python3', 'node', 'nodejs', 'perl', 'ruby', 'py'])];
+function globProgramNames(word) {
+  const last = String(word).split(/[\\/]/).pop();
+  if (!GLOB_CHARS_RE.test(last)) return [];
+  const re = globRegex(last.toLowerCase());
+  return re === null ? [] : GLOB_PROGRAM_NAMES.filter((n) => re.test(n));
+}
+/* A program word that holds a command substitution ($(echo curl), `echo curl`): the program is whatever that prints, which is not
+   known, so the word is read as any program (the pipeline rules treat it as a match). */
+function substitutionProgram(word, rest) {
+  const w = String(word);
+  if (w === SUBST_PROGRAM) return true;
+  // A word that opens a backtick substitution (`echo curl` or `date`): it closes in this word or in a later word of the command.
+  // A lone backtick before a letter is PowerShell's escape (`ConvertFrom-Json), not a substitution.
+  return w.startsWith('`') && (w.length > 1 && w.endsWith('`') || rest.some((x) => String(x).includes('`')));
+}
+/* A $( ) that is the whole program word of a command ($(echo curl) -fsSL URL | sh, curl URL | $(echo sh)) is replaced by one
+   placeholder word, and the line is read again (see analyzeText): the scanner reads $( as a group, so the command that follows
+   would otherwise have no program. The closing ) is found by counting parentheses outside quotes; an unbalanced one leaves the
+   text alone. One pass, resuming after each substitution, so the cost is linear. */
+const SUBST_PROGRAM = 'zn-subst-program';
+// All the substitutions of a line together are read for at most four times its length (a run of unclosed $( would read to the
+// end of the line from each one); a line past that is refused.
+function parenEnd(text, from, budget) {
+  let depth = 1, quote = '';
+  const stop = text.length;
+  for (let i = from; i < stop; i++) {
+    budget.used++;
+    const c = text[i];
+    if (quote) { if (c === quote) quote = ''; else if (c === '\\' && quote === '"') i++; continue; }
+    if (c === "'" || c === '"') quote = c;
+    else if (c === '\\') i++;
+    else if (c === '(') depth++;
+    else if (c === ')' && --depth === 0) return i;
+  }
+  return -1;
+}
+function foldCommandSubst(text) {
+  const budget = { used: 0 };
+  let out = '', last = 0;
+  let idx = text.indexOf('$(');
+  while (idx >= 0) {
+    let j = idx - 1;
+    while (j >= 0 && (text[j] === ' ' || text[j] === '\t')) j--;
+    let end = -1;
+    if (j < 0 || ';|&\n({'.includes(text[j])) {
+      end = parenEnd(text, idx + 2, budget);
+      if (budget.used > 4 * text.length + 1024) return null; // too long to read: the caller refuses the line
+      if (end >= 0 && end + 1 < text.length && !/[\s;|&)]/.test(text[end + 1])) end = -1;
+    }
+    if (end >= 0) { out += text.slice(last, idx) + SUBST_PROGRAM; last = end + 1; idx = text.indexOf('$(', last); }
+    else idx = text.indexOf('$(', idx + 2);
+  }
+  return last === 0 ? text : out + text.slice(last);
 }
 
 /* ONE normalisation for the program name that starts a command or process substitution ($(...), <(...), `...`): quotes
@@ -1574,7 +1634,9 @@ function checkPipeline(pipe, known = null, rc = 0) {
     const a = pipeArgs(un);
     const alts = a.length ? braceAlts(a[0]) : [''];
     const names = (alts || [String(a[0])]).map(programName);
-    return { args: a, head: names[0], names, overflow: alts === null, dir: segmentDir(known, un.dir) };
+    // A glob in the program word may name a downloader or a shell (see globProgramNames); a substitution makes it unknown.
+    for (const x of alts || [String(a[0])]) for (const g of globProgramNames(x)) if (!names.includes(g)) names.push(g);
+    return { args: a, head: names[0], names, overflow: alts === null || (a.length > 0 && substitutionProgram(a[0], a.slice(1))), dir: segmentDir(known, un.dir) };
   });
   if (heads.some((h) => h.dir === CWD_OVERFLOW)) return OVERFLOW;
   const firstDl = heads.findIndex((h) => h.overflow || h.names.some((n) => DOWNLOADERS.has(n)));
@@ -1878,6 +1940,16 @@ function analyzeText(cmd, depth = 0, known = null, requoted = false, rc = 0) {
   if (text.includes('\\')) {
     const posixHit = checkSegments(segmentsOf(text, true), depth, known, rc);
     if (posixHit) return posixHit;
+  }
+  // A command substitution as the program of a command ($(echo curl) URL | sh): read again with the program as a placeholder
+  // that stands for any program. Like the readings below, this one only adds blocks, for the two download rules.
+  if (text.includes('$(')) {
+    const folded = foldCommandSubst(text);
+    if (folded === null) return ENABLED === null || ENABLED.size > 0 ? OVERFLOW : null;
+    if (folded !== text) {
+      const substHit = analyze(folded, depth, known, true, rc);
+      if (substHit === 'pipe_to_shell' || substHit === 'rc_download') return substHit;
+    }
   }
   // ANSI-C quoting: bash reads $'\x63url' as curl. The words are decoded the way bash does, then read again; as above,
   // this reading only adds a block, and only for the rules that name a program, a file or a path ($'\x73h',

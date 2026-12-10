@@ -20,10 +20,10 @@ with open(_PATH, encoding='utf-8') as fh:
     CASES = [c for c in json.load(fh) if c['kind'] == 'destructive']
 
 KNOWN_GAPS = {
-    'pts-prog-008', 'pts-prog-010', 'pts-prog-011', 'pts-shell-010', 'pts-shell-022',
     
-    'rc-prog-008',
-    'rc-prog-010', 'rc-prog-011', 'rc-target-011', 'rc-target-012', 'rc-target-025',
+    
+    
+    'rc-target-011', 'rc-target-012', 'rc-target-025',
 }
 
 REPORT = {}
