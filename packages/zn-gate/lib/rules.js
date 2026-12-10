@@ -605,7 +605,7 @@ function readStrict(value, next) {
 
 function checkUnknownKeys(parsed, next) {
   for (const key of Object.keys(parsed)) {
-    if (RULE_FILE_KEYS.includes(key)) continue;
+    if (RULE_FILE_KEYS.includes(key) || key === '$schema') continue; // $schema is for editors only
     const near = closestRuleKey(key);
     if (near) {
       next.errors.push(`"${key}" is not a setting zn reads; did you mean "${near}"`);

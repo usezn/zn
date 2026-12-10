@@ -90,3 +90,12 @@ test('wrong types of the list keys still block (not treated as absent)', () => {
     assert.ok(rules.loadCustomConfig(true).errors.length > 0);
   });
 });
+
+test('a top-level $schema key is accepted silently: no notice, no block', () => {
+  inProject('{"$schema":"https://usezn.com/schemas/zn.config.schema.json","strict":true}', (said) => {
+    const cfg = rules.loadCustomConfig(true);
+    assert.deepEqual(cfg.errors, []);
+    assert.equal(cfg.strict, true);
+    assert.deepEqual(said, []);
+  });
+});
