@@ -4,6 +4,7 @@
 //! Supports Slack, Discord, and generic webhook endpoints.
 
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::mpsc;
 use tracing::{error, info, warn};
 
@@ -346,10 +347,32 @@ impl WebhookManager {
     }
 }
 
-/// Send an alert without blocking
-pub async fn send_alert(tx: &mpsc::Sender<AlertPayload>, alert: AlertPayload) {
-    if tx.send(alert).await.is_err() {
-        warn!("Failed to queue webhook alert - channel full or closed");
+/// True while the queue is full and a warning for this burst has been logged.
+static QUEUE_FULL_LOGGED: AtomicBool = AtomicBool::new(false);
+
+/// Queue an alert without waiting and without spawning a task. When the queue
+/// is full (a slow or down webhook) the alert is dropped and counted in
+/// `zn_webhook_alerts_dropped_total`; one warning is logged per burst of drops
+/// and it never contains the alert. Returns `true` when the alert was queued.
+pub fn send_alert(tx: &mpsc::Sender<AlertPayload>, alert: AlertPayload) -> bool {
+    match tx.try_send(alert) {
+        Ok(()) => {
+            QUEUE_FULL_LOGGED.store(false, Ordering::Relaxed);
+            true
+        }
+        Err(mpsc::error::TrySendError::Full(_)) => {
+            crate::metrics::record_webhook_alert_dropped();
+            if !QUEUE_FULL_LOGGED.swap(true, Ordering::Relaxed) {
+                warn!(
+                    "Webhook alert queue is full: dropping alerts until it drains (see zn_webhook_alerts_dropped_total)"
+                );
+            }
+            false
+        }
+        Err(mpsc::error::TrySendError::Closed(_)) => {
+            warn!("Failed to queue webhook alert - dispatcher stopped");
+            false
+        }
     }
 }
 
@@ -698,8 +721,8 @@ mod tests {
         let tx = mgr.sender();
         let handle = tokio::spawn(mgr.run(rx));
 
-        send_alert(&tx, alert("ALLOWED")).await;
-        send_alert(&tx, alert("DENIED")).await;
+        send_alert(&tx, alert("ALLOWED"));
+        send_alert(&tx, alert("DENIED"));
         wait_for(&all_bodies, 2).await;
         wait_for(&denied_bodies, 1).await;
 
@@ -716,7 +739,7 @@ mod tests {
     #[tokio::test]
     async fn test_send_alert_queues_on_open_channel() {
         let (tx, mut rx) = mpsc::channel(1);
-        send_alert(&tx, alert("DENIED")).await;
+        send_alert(&tx, alert("DENIED"));
         assert_eq!(rx.recv().await.unwrap().status, "DENIED");
     }
 
@@ -724,20 +747,25 @@ mod tests {
     async fn test_send_alert_with_closed_channel_does_not_panic() {
         let (tx, rx) = mpsc::channel(1);
         drop(rx);
-        send_alert(&tx, alert("DENIED")).await;
+        send_alert(&tx, alert("DENIED"));
     }
 
     #[tokio::test]
-    async fn test_send_alert_waits_when_channel_is_full() {
+    async fn test_send_alert_drops_and_counts_when_channel_is_full() {
         let (tx, mut rx) = mpsc::channel(1);
-        send_alert(&tx, alert("FIRST")).await;
-        let tx2 = tx.clone();
-        let pending = tokio::spawn(async move { send_alert(&tx2, alert("SECOND")).await });
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        assert!(!pending.is_finished(), "second send blocks while full");
+        assert!(send_alert(&tx, alert("FIRST")));
+        let before = crate::metrics::WEBHOOK_ALERTS_DROPPED.get();
+        // Many more alerts than the queue holds: none waits, none is parked.
+        for _ in 0..50 {
+            assert!(!send_alert(&tx, alert("LATER")));
+        }
+        assert!(crate::metrics::WEBHOOK_ALERTS_DROPPED.get() >= before + 50);
+        assert_eq!(tx.capacity(), 0, "the queue did not grow");
         assert_eq!(rx.recv().await.unwrap().status, "FIRST");
-        pending.await.unwrap();
-        assert_eq!(rx.recv().await.unwrap().status, "SECOND");
+        assert!(rx.try_recv().is_err(), "dropped alerts are not queued");
+        // Room again: queueing works.
+        assert!(send_alert(&tx, alert("AFTER")));
+        assert_eq!(rx.recv().await.unwrap().status, "AFTER");
     }
 
     #[test]

@@ -187,6 +187,10 @@ Uploads are written to a temporary file and renamed into place, so the watcher n
 
 **Upgrading:** policies uploaded with an earlier version are in `./policies` and are no longer loaded. Move the `.wasm` files, with their `.wasm.sig` / `.wasm.pqs` signatures if you use them, to `engine.policy_dir` before you start the new version, for example `mv policies/*.wasm* policies_bin/`.
 
+## Webhook alert queue
+
+Alerts for refused calls go into a queue of 100 that the webhook sender empties one alert at a time. When a webhook is slow or down and the queue is full, new alerts are dropped instead of waiting, so memory stays flat. Each drop is counted in the `zn_webhook_alerts_dropped_total` metric, and the log gets one warning per burst of drops, with no alert content. The audit database still records every refusal.
+
 ## Vector memory limits
 
 The vector memory keeps at most 10,000 rows per agent, 25,000 per namespace and 100,000 per file. Set `ZN_MEMORY_MAX_AGENT_ROWS`, `ZN_MEMORY_MAX_NAMESPACE_ROWS` and `ZN_MEMORY_MAX_TOTAL_ROWS` to change them. When the file is full, the oldest rows of the namespace furthest above its fair share (the file limit divided by the namespaces that have rows) are deleted, so a namespace within its share keeps its rows and a new one can always store.

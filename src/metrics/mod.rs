@@ -113,6 +113,12 @@ lazy_static! {
         "Total number of audit records that could not be written"
     ).expect("Failed to create audit_write_failures metric");
 
+    /// Webhook alerts dropped because the alert queue was full
+    pub static ref WEBHOOK_ALERTS_DROPPED: IntCounter = IntCounter::new(
+        "zn_webhook_alerts_dropped_total",
+        "Total number of webhook alerts dropped because the alert queue was full"
+    ).expect("Failed to create webhook_alerts_dropped metric");
+
     /// Neural embedding latency histogram (in seconds)
     pub static ref NEURAL_LATENCY: Histogram = Histogram::with_opts(
         HistogramOpts::new(
@@ -226,6 +232,7 @@ pub fn init() -> Result<(), prometheus::Error> {
     REGISTRY.register(Box::new(PII_DETECTED.clone()))?;
     REGISTRY.register(Box::new(AUDIT_ENTRIES.clone()))?;
     REGISTRY.register(Box::new(AUDIT_WRITE_FAILURES.clone()))?;
+    REGISTRY.register(Box::new(WEBHOOK_ALERTS_DROPPED.clone()))?;
     REGISTRY.register(Box::new(NEURAL_LATENCY.clone()))?;
     REGISTRY.register(Box::new(NEURAL_LATENCY_P95.clone()))?;
     REGISTRY.register(Box::new(NEURAL_LATENCY_P99.clone()))?;
@@ -381,6 +388,11 @@ pub fn record_audit_entry() {
 /// Count an audit record that could not be written
 pub fn record_audit_write_failure() {
     AUDIT_WRITE_FAILURES.inc();
+}
+
+/// Count a webhook alert dropped because the alert queue was full
+pub fn record_webhook_alert_dropped() {
+    WEBHOOK_ALERTS_DROPPED.inc();
 }
 
 /// Record neural-layer latency (embed + classify) for one tool call
