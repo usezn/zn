@@ -682,7 +682,7 @@ fn a_damaged_tail_does_not_stop_logging_and_is_reported() {
 }
 
 #[test]
-fn a_removed_last_row_hash_that_is_null_is_reported_without_stopping_logging() {
+fn a_removed_hash_on_the_last_chained_row_starts_a_new_segment() {
     let d = dir();
     let p = db_in(&d);
     let v = AuditVault::new(&p, None).unwrap();
@@ -691,9 +691,43 @@ fn a_removed_last_row_hash_that_is_null_is_reported_without_stopping_logging() {
         .execute("UPDATE audit_logs SET row_hash = NULL WHERE rowid = 4", [])
         .unwrap();
     fill(&v, 2);
+    let n: i64 = open(&p)
+        .query_row(
+            "SELECT COUNT(*) FROM audit_logs WHERE event = 'CHAIN_BREAK'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(n, 1, "a CHAIN_BREAK row is written");
     let r = check(&p);
-    assert!(r.broken.is_some());
+    assert_eq!(r.broken.clone().expect("reported").rowid, 4);
     assert!(!r.is_ok());
+    assert_eq!(r.breaks, 1);
+    // Rows 1-3, then the segment that starts at the CHAIN_BREAK row (1 + 2 new rows) verifies.
+    assert_eq!(r.chained, 3 + 1 + 2, "{r:?}");
+    assert_eq!(r.unverified, 1);
+    // A later write adds no second marker.
+    fill(&v, 1);
+    assert_eq!(check(&p).breaks, 1);
+}
+
+#[test]
+fn old_unchained_rows_still_get_a_chain_start_not_a_break() {
+    let d = dir();
+    let p = db_in(&d);
+    old_database(&p, 2);
+    let v = AuditVault::new(&p, None).unwrap();
+    fill(&v, 2);
+    let r = check(&p);
+    assert!(r.is_ok(), "{r:?}");
+    let n: i64 = open(&p)
+        .query_row(
+            "SELECT COUNT(*) FROM audit_logs WHERE event = 'CHAIN_BREAK'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(n, 0);
 }
 
 #[test]

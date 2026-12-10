@@ -199,33 +199,45 @@ fn insert_marker(conn: &Connection, prev: &[u8; 32], event: &str, note: &str) ->
 ///
 /// Both run inside the caller's transaction.
 pub(super) fn tail(conn: &Connection) -> Result<[u8; 32]> {
+    // The actual final row decides, not the newest row that has a hash: a hash that was removed
+    // from the last chained row must not let the next write chain onto an earlier row.
     let last: Option<rusqlite::types::Value> = match conn.query_row(
-        "SELECT row_hash FROM audit_logs WHERE row_hash IS NOT NULL ORDER BY rowid DESC LIMIT 1",
+        "SELECT row_hash FROM audit_logs ORDER BY rowid DESC LIMIT 1",
         [],
         |r| r.get(0),
     ) {
         Ok(v) => Some(v),
-        Err(rusqlite::Error::QueryReturnedNoRows) => None,
+        Err(rusqlite::Error::QueryReturnedNoRows) => return Ok(GENESIS),
         Err(e) => return Err(e.into()),
     };
-    if let Some(rusqlite::types::Value::Blob(b)) = &last {
-        if let Ok(h) = <[u8; 32]>::try_from(b.as_slice()) {
-            return Ok(h);
+    match last {
+        Some(rusqlite::types::Value::Blob(b)) => {
+            if let Ok(h) = <[u8; 32]>::try_from(b.as_slice()) {
+                return Ok(h);
+            }
         }
-    }
-    if last.is_none() {
-        let unchained: i64 = conn.query_row("SELECT COUNT(*) FROM audit_logs", [], |r| r.get(0))?;
-        if unchained == 0 {
-            return Ok(GENESIS);
+        Some(rusqlite::types::Value::Null) | None => {
+            // No hash on the final row. Without any chained row this is a database from before
+            // the chain existed; with one, a hash was removed (or an older version wrote a row).
+            let chained: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM audit_logs WHERE row_hash IS NOT NULL",
+                [],
+                |r| r.get(0),
+            )?;
+            if chained == 0 {
+                let unchained: i64 =
+                    conn.query_row("SELECT COUNT(*) FROM audit_logs", [], |r| r.get(0))?;
+                return insert_marker(
+                    conn,
+                    &GENESIS,
+                    CHAIN_START_EVENT,
+                    &format!("{CHAIN_START_KEY}{unchained}"),
+                );
+            }
         }
-        return insert_marker(
-            conn,
-            &GENESIS,
-            CHAIN_START_EVENT,
-            &format!("{CHAIN_START_KEY}{unchained}"),
-        );
+        Some(_) => {}
     }
-    warn!("The last audit hash is damaged; a new chain segment is started.");
+    warn!("The last audit hash is missing or damaged; a new chain segment is started.");
     insert_marker(conn, &GENESIS, CHAIN_BREAK_EVENT, "damaged_tail")
 }
 
