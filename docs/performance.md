@@ -12,6 +12,7 @@ latency budget that checks it. Every one is a command-line flag of the `node ben
 | Setting | Default | What it changes | Details |
 |---|---|---|---|
 | `--runs N` (`hook_latency_matrix.js`) | `40` | How many times each case is timed, after one warm-up run. | [How it is measured](#how-it-is-measured) |
+| `--memory` (`hook_latency_matrix.js`) | off | Linux only: also prints the peak memory of every case and of two 99 KB commands, the largest of `--memory-runs N` runs (default `5`). | [Memory](#memory) |
 | `--json FILE` (`hook_latency_matrix.js`) | none | Also writes the results of the run to this file, which the budget check and `--update-baseline` read. | [The budget in CI](#the-budget-in-ci) |
 | `--baseline FILE` (`hook_latency_matrix.js`) | none | Compares the run with a baseline file and fails if a case is too slow. Without it, the run only prints the table. | [The budget in CI](#the-budget-in-ci) |
 | `--max-increase X` (`hook_latency_matrix.js`) | `0.2` (20 %) | How far above its baseline one case may be before the run fails. The Windows job uses `0.35`. | [The budget in CI](#the-budget-in-ci) |
@@ -96,6 +97,29 @@ most of that difference, not all of it.
 breakdown of where the time goes.
 
 OpenCode is not in the table: its zn plugin runs inside the OpenCode process, so no hook process is started.
+
+## Memory
+
+`node bench/hook_latency_matrix.js --memory` starts each case a few more times under `/usr/bin/time` and prints
+the peak resident memory (RSS) of the hook process, in MB. It needs Linux and is off by default, so the
+timings and the budget in CI are not affected. It adds two commands of 99 KB, just under the 100 KB size limit
+above which the hook blocks a command: one made of many words and one of many commands separated by `;`.
+
+One run on Linux (8 vCPU, Node.js 24, a quiet machine, largest of 5 runs per case); other machines and Node.js
+versions will differ by a few MB:
+
+| Event | Peak memory |
+|---|---|
+| PreToolUse, shell command | 63 MB |
+| PostToolUse, 1 KB | 65 to 67 MB |
+| PostToolUse, 100 KB | 66 to 68 MB |
+| PostToolUse, 100 KB with 2 secrets | 68 to 70 MB |
+| PostToolUse, 1000 KB | 70 to 72 MB |
+| PreToolUse, 99 KB command (words) | 118 MB |
+| PreToolUse, 99 KB command (semicolons) | 135 MB |
+
+Large outputs add only a few MB, but a command close to the size limit costs about twice the memory of a small one. This was measured on Linux only; Windows and
+macOS were not measured.
 
 ## How to read these numbers
 

@@ -8,7 +8,7 @@
  * numbers do not depend on a background process.
  *
  *   node bench/hook_latency_matrix.js [--runs 40] [--json out.json] [--baseline file] [--max-increase 0.2]
- *                                     [--root dir] [--keep-samples]
+ *                                     [--root dir] [--keep-samples] [--memory] [--memory-runs 5]
  *
  * --root measures the hook code of another checkout of this repository (the base commit, in
  * bench/hook_latency_ab.js) with this script, so both sides run the same benchmark. --keep-samples
@@ -19,6 +19,11 @@
  * committed baseline (--baseline), which cancels most of the speed difference
  * between machines, and fails when a case is more than --max-increase slower.
  * Fake values are generated at run time; a case fails if one of them comes back.
+ *
+ * --memory is opt-in and Linux only (it needs /usr/bin/time): it adds the commands just under the 100 KB
+ * size cap (99 KB, as many words and as many semicolon-separated commands) and reports the peak resident
+ * set (RSS, the largest of --memory-runs runs, default 5) of every case. The timing table, the JSON
+ * report and the baseline comparison are not changed by it.
  */
 
 const fs = require('fs');
@@ -40,6 +45,8 @@ const RUNS = Number(arg('--runs', 40));
 const JSON_OUT = arg('--json', null);
 const BASELINE = arg('--baseline', null);
 const MAX_INCREASE = Number(arg('--max-increase', 0.2));
+const MEMORY = process.argv.includes('--memory');
+const MEMORY_RUNS = Number(arg('--memory-runs', 5));
 
 const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'zn-hookmatrix-'));
 // The compile cache lives in ~/.zn/cache/compile of the account's own home, and only where ~/.zn already exists, as it does for every
@@ -83,6 +90,46 @@ function cases() {
     out.push(['cursor', 'postToolUse MCP ' + label, { conversation_id: 'bench', generation_id: 'g', hook_event_name: 'postToolUse', tool_name: 'MCP:get_file', tool_input: {}, tool_output: JSON.stringify({ content: [{ type: 'text', text }] }) }]);
   }
   return out;
+}
+
+/* Commands of 99 KB, just under the size cap of the hook: one with many words, one with many ';'-separated commands. */
+function nearLimitCases() {
+  const pre = { session_id: 'bench', cwd: HOME, tool_use_id: 't' };
+  const words = 'echo ' + 'word '.repeat(Math.floor((99 * 1024 - 5) / 5));
+  const semis = 'echo a; '.repeat(Math.floor((99 * 1024) / 8)).slice(0, 99 * 1024);
+  const out = [];
+  for (const [label, command] of [['99 KB command (words)', words], ['99 KB command (semicolons)', semis]]) {
+    out.push(['claude-code', 'PreToolUse Bash ' + label, { ...pre, hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command } }]);
+  }
+  return out;
+}
+
+/* Peak RSS in MB of one hook run, from `/usr/bin/time -f %M` (kilobytes, last line of stderr). */
+function peakRss(agent, event) {
+  return new Promise((resolve, reject) => {
+    const child = spawn('/usr/bin/time', ['-f', '%M', process.execPath, RUNNER, agent], { env: ENV, cwd: HOME, stdio: ['pipe', 'pipe', 'pipe'] });
+    let err = '';
+    child.stderr.on('data', (d) => { err += d; });
+    child.stdout.resume();
+    child.on('error', reject);
+    child.on('close', () => {
+      const kb = Number(err.trim().split('\n').pop());
+      if (!Number.isFinite(kb)) reject(new Error('could not read the peak memory from /usr/bin/time: ' + err.slice(-200)));
+      else resolve(kb / 1024);
+    });
+    child.stdin.end(JSON.stringify(event));
+  });
+}
+
+async function memoryReport(list) {
+  if (process.platform !== 'linux' || !fs.existsSync('/usr/bin/time')) throw new Error('--memory needs Linux and /usr/bin/time');
+  console.log('\nPeak memory (RSS, MB), largest of ' + MEMORY_RUNS + ' runs, ' + process.platform + ' ' + os.release());
+  console.log('| agent | case | peak RSS |\n|---|---|---|');
+  for (const [agent, label, event] of [...list, ...nearLimitCases()]) {
+    let peak = 0;
+    for (let i = 0; i < MEMORY_RUNS; i++) peak = Math.max(peak, await peakRss(agent, event));
+    console.log('| ' + agent + ' | ' + label + ' | ' + peak.toFixed(1) + ' |');
+  }
 }
 
 function once(agent, event) {
@@ -164,6 +211,7 @@ async function main() {
   console.log('| agent | case | p50 | p95 | p95 / node start-up |\n|---|---|---|---|---|');
   for (const r of results) console.log('| ' + r.agent + ' | ' + r.case + ' | ' + r.p50 + ' | ' + r.p95 + ' | ' + r.ratio + ' |');
   if (JSON_OUT) fs.writeFileSync(JSON_OUT, JSON.stringify(report, null, 2) + '\n');
+  if (MEMORY) await memoryReport(list);
   if (!BASELINE) fs.rmSync(HOME, { recursive: true, force: true });
   if (BASELINE) {
     const gate = require('./hook_latency_gate');
