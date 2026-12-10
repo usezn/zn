@@ -30,6 +30,8 @@ const SLOT_WAIT: Duration = Duration::from_secs(30);
 pub struct WsLimits {
     inflight: Arc<Semaphore>,
     per_second: u32,
+    /// Time source for the rate buckets; tests swap it for a frozen one.
+    clock: fn() -> Instant,
 }
 
 impl WsLimits {
@@ -50,6 +52,7 @@ impl WsLimits {
         Self {
             inflight: Arc::new(Semaphore::new(max_inflight)),
             per_second,
+            clock: Instant::now,
         }
     }
 
@@ -62,7 +65,7 @@ impl WsLimits {
 
     /// A fresh rate bucket for one connection.
     pub fn connection_rate(&self) -> MessageRate {
-        MessageRate::new(self.per_second)
+        MessageRate::with_clock(self.per_second, self.clock)
     }
 
     /// Wait for a processing slot. `None` when none frees up in time.
@@ -84,20 +87,26 @@ impl WsLimits {
 pub struct MessageRate {
     per_second: f64,
     state: Mutex<(f64, Instant)>,
+    clock: fn() -> Instant,
 }
 
 impl MessageRate {
     pub fn new(per_second: u32) -> Self {
+        Self::with_clock(per_second, Instant::now)
+    }
+
+    fn with_clock(per_second: u32, clock: fn() -> Instant) -> Self {
         let cap = per_second.max(1) as f64;
         Self {
             per_second: cap,
-            state: Mutex::new((cap, Instant::now())),
+            state: Mutex::new((cap, clock())),
+            clock,
         }
     }
 
     /// Take one token; false when the connection is over its rate.
     pub fn allow(&self) -> bool {
-        self.allow_at(Instant::now())
+        self.allow_at((self.clock)())
     }
 
     fn allow_at(&self, now: Instant) -> bool {
@@ -178,6 +187,19 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A clock that never advances, so a bucket never refills during a test.
+    fn frozen_clock() -> Instant {
+        static T0: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+        *T0.get_or_init(Instant::now)
+    }
+
+    /// Limits whose rate buckets only ever hold the initial burst.
+    fn frozen_limits(max_inflight: usize, per_second: u32) -> WsLimits {
+        let mut limits = WsLimits::new(max_inflight, per_second);
+        limits.clock = frozen_clock;
+        limits
+    }
 
     #[test]
     fn rate_allows_a_burst_then_refuses_then_refills() {
@@ -265,7 +287,7 @@ mod tests {
     #[tokio::test]
     async fn a_connection_over_its_rate_is_closed_with_1008() {
         let (now, peak) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
-        let url = spawn(WsLimits::new(8, 3), now, peak).await;
+        let url = spawn(frozen_limits(8, 3), now, peak).await;
         let (mut ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
         for i in 0..10 {
             if ws.send(ClientMessage::text(format!("m{i}"))).await.is_err() {
@@ -294,7 +316,7 @@ mod tests {
     #[tokio::test]
     async fn binary_frames_count_against_the_rate() {
         let (now, peak) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
-        let url = spawn(WsLimits::new(8, 3), now, peak).await;
+        let url = spawn(frozen_limits(8, 3), now, peak).await;
         let (mut ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
         for _ in 0..10 {
             if ws.send(ClientMessage::binary(vec![0u8; 16])).await.is_err() {
@@ -323,7 +345,7 @@ mod tests {
     #[tokio::test]
     async fn a_ping_flood_is_closed_but_normal_keep_alive_is_not() {
         let (now, peak) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
-        let url = spawn(WsLimits::new(8, 3), now, peak).await;
+        let url = spawn(frozen_limits(8, 3), now, peak).await;
         let (mut ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
         // A couple of pings within the burst keep the connection open and still get text through.
         ws.send(ClientMessage::Ping(vec![1].into())).await.unwrap();
@@ -361,7 +383,7 @@ mod tests {
     #[tokio::test]
     async fn an_unsolicited_pong_flood_is_closed_with_1008() {
         let (now, peak) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
-        let url = spawn(WsLimits::new(8, 3), now, peak).await;
+        let url = spawn(frozen_limits(8, 3), now, peak).await;
         let (mut ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
         for _ in 0..10 {
             if ws.send(ClientMessage::Pong(vec![0].into())).await.is_err() {
