@@ -119,7 +119,29 @@ test('safe-write: appendLineSafe creates a new file with 0600 and appends to it'
   assert.equal(fs.statSync(f).mode & 0o777, 0o600);
 });
 
-// known gap (TODO): the EFOREIGN branch (a file of another user) needs a second account or root and is not covered here.
+test('safe-write: appendLineSafe refuses a file of another user, writing nothing, and says so in plain words', { skip: !posix }, (t) => {
+  const d = tempDir(t, 'zn-safew-');
+  const f = path.join(d, 'log');
+  fs.writeFileSync(f, 'keep\n');
+  // Stub the owner seam: the file is owned by the current user, but the current user is reported as someone else.
+  // No second account, no chown and no root are needed.
+  const realGetuid = process.getuid;
+  process.getuid = () => realGetuid() + 1;
+  try {
+    let err;
+    try { sw.appendLineSafe(f, 'x\n'); } catch (e) { err = e; }
+    assert.ok(err, 'the append must be refused');
+    assert.equal(err.code, 'EFOREIGN');
+    assert.equal(err.message, `${f} belongs to another user, so zn-gate did not write it.`);
+    assert.equal(fs.readFileSync(f, 'utf8'), 'keep\n', 'nothing is written');
+  } finally {
+    process.getuid = realGetuid;
+  }
+  // Control: with the real owner the same file is appended to, so the refusal above came from the stub alone.
+  sw.appendLineSafe(f, 'two\n');
+  assert.equal(fs.readFileSync(f, 'utf8'), 'keep\ntwo\n');
+});
+
 
 test('auto-allow: option forms outside the per-program list are not auto-allowed', { skip: !posix }, (t) => {
   const d = tempDir(t, 'zn-autoallow-');
