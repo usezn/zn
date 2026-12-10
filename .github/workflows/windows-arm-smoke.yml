@@ -1,0 +1,136 @@
+# Manual smoke of zn-gate on Windows on ARM (the free windows-11-arm runner): npm package, Python wheel and the path code.
+name: Windows on ARM smoke
+
+# Run by hand only (workflow_dispatch). It never runs on pushes or pull requests, so it adds no minutes to normal
+# work, and it is not a required check; make it one only after it has been green for a week of manual runs.
+# Windows on ARM is what Copilot+ PCs and Surface devices run, and the Linux arm64 jobs do not cover it.
+# The runner is free for public repositories.
+#
+# What it covers, in the order of the jobs:
+# - npm: builds the tarball, installs it in an empty project, runs the CLI self-test, sends the installed CLI's
+#   hook entry point one blocked and one allowed Claude Code event, and lists what `zn-gate check --json` reports for
+#   each coding agent (none are installed on the runner, so each shows as not found). `hooks install` and `init` need
+#   an interactive terminal and are not run here.
+# - Node.js unit tests that touch Windows paths, program lookup and the hook launchers. The launcher tests need a POSIX
+#   sh and are skipped when none starts; this job does not link Git for Windows' sh the way windows-paths.yml does.
+# - Python: builds the wheel, installs it in a fresh environment, and runs the CLI version, one blocked and one
+#   allowed tool call.
+# A failing step is a finding about Windows on ARM, not necessarily a bug in the check itself. Each step runs even
+# when an earlier one failed, so one run lists everything that breaks. The step summary says which architecture ran.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # Retry npm and pip downloads instead of failing a run on one network error.
+  NPM_CONFIG_FETCH_RETRIES: "5"
+  NPM_CONFIG_FETCH_RETRY_MINTIMEOUT: "20000"
+  NPM_CONFIG_FETCH_RETRY_MAXTIMEOUT: "120000"
+  PIP_RETRIES: "5"
+  PIP_TIMEOUT: "60"
+
+jobs:
+  npm-package:
+    name: Windows on ARM (npm package and Node.js tests)
+    runs-on: windows-11-arm
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22.x
+          package-manager-cache: false
+      - name: Show the platform
+        run: |
+          node -p "'Node.js ' + process.version + ' on ' + process.platform + '/' + process.arch" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "Windows on ARM smoke: if the line above does not say arm64, this run did not test Windows on ARM." >> "$GITHUB_STEP_SUMMARY"
+      - name: Install dependencies (bundled into the tarball)
+        working-directory: packages/zn-gate
+        run: npm ci --ignore-scripts
+      - name: Pack
+        working-directory: packages/zn-gate
+        run: |
+          mkdir -p "$RUNNER_TEMP/pack"
+          npm pack --json --pack-destination "$RUNNER_TEMP/pack" > "$RUNNER_TEMP/pack/pack.json"
+      - name: Install the tarball in an empty project (offline)
+        if: ${{ !cancelled() }}
+        run: | # zizmor: ignore[adhoc-packages] the tarball just built by this job is installed offline
+          mkdir -p "$RUNNER_TEMP/smoke"
+          cd "$RUNNER_TEMP/smoke"
+          npm init -y > /dev/null
+          npm install --offline --no-audit --no-fund "$RUNNER_TEMP"/pack/zn-gate-*.tgz
+      - name: Run the installed CLI and its self-test
+        if: ${{ !cancelled() }}
+        working-directory: ${{ runner.temp }}/smoke
+        run: |
+          npx --no-install zn-gate --version
+          npx --no-install zn-gate test
+      - name: Send the hook a blocked and an allowed event
+        if: ${{ !cancelled() }}
+        working-directory: ${{ runner.temp }}/smoke
+        env:
+          ZN_GATE_CLI: ${{ runner.temp }}/smoke/node_modules/zn-gate/bin/cli.js
+        run: node "$GITHUB_WORKSPACE/.github/scripts/hook-smoke.js"
+      - name: Report which coding agents the check finds
+        if: ${{ !cancelled() }}
+        working-directory: ${{ runner.temp }}/smoke
+        run: |
+          home="$RUNNER_TEMP/arm-home"
+          mkdir -p "$home"
+          export HOME="$home" USERPROFILE="$home" CLAUDE_CONFIG_DIR="$home/.claude"
+          {
+            echo '### Agents reported by zn-gate check on Windows on ARM'
+            echo '```json'
+            npx --no-install zn-gate check --json || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Node.js unit tests for paths, program lookup and launchers
+        if: ${{ !cancelled() }}
+        working-directory: packages/zn-gate
+        run: node --test test/*paths*.test.js test/exe_*.test.js test/*launcher*.test.js
+
+  python-wheel:
+    name: Windows on ARM (Python wheel)
+    runs-on: windows-11-arm
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+      - name: Show the platform
+        run: |
+          python -c "import platform, sys; print('Python ' + sys.version.split()[0] + ' on ' + platform.system() + '/' + platform.machine())" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Build the wheel
+        run: |
+          python -m pip install --disable-pip-version-check --no-cache-dir --require-hashes --no-deps --requirement .github/pip-bootstrap-requirements.txt
+          python -m pip install --require-hashes -r .github/release-requirements.txt
+          python -m build --no-isolation --wheel packages/zn-gate-py --outdir "$RUNNER_TEMP/dist"
+      - name: Install the wheel in a fresh environment and run it
+        if: ${{ !cancelled() }}
+        run: |
+          python -m venv "$RUNNER_TEMP/venv"
+          venv_python="$RUNNER_TEMP/venv/Scripts/python.exe"
+          "$venv_python" -m pip install --no-deps "$RUNNER_TEMP"/dist/zn_gate-*.whl
+          "$RUNNER_TEMP/venv/Scripts/zn-gate.exe" --version
+          "$venv_python" - <<'PY'
+          from zn_gate.guard import check_tool_call
+          blocked = check_tool_call("Bash", {"command": "cat ~/.aws/credentials"})
+          allowed = check_tool_call("Bash", {"command": "npm test"})
+          print("blocked call:", blocked.verdict, "| allowed call:", allowed.verdict)
+          assert blocked.verdict == "block", blocked
+          assert allowed.verdict == "allow", allowed
+          PY
