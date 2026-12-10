@@ -60,8 +60,12 @@ reads after the check, files you can write) are listed in
 `node plugins/tools/test-launch.js` tests the launcher,
 `node plugins/tools/test-pin-commit.js` tests how the plugin repository workflows find the
 commit that pinned the plugin, and
-`node plugins/tools/bench-launch.js packages/zn-gate` measures its cost per
-hook call.
+`node plugins/tools/bench-launch.js packages/zn-gate [runs]` measures its cost per
+hook call (the package's dependencies must be installed first, for example with
+`npm ci --ignore-scripts` in `packages/zn-gate`; `runs` defaults to 15). The other
+checks that CI runs from the repository root are `test-build-plugin-repo.js`,
+`test-zcode-plugin.js`, `test-claude-plugin-hooks.js` and `test-check-plugins.js`, all in
+`plugins/tools/`.
 
 ## Install
 
@@ -179,7 +183,9 @@ npm's own integrity check of the tarball, not on the plugin's file digests.
    install instructions. `packages/zn-gate/server.json` changes with the npm
    package version, not with the plugin pin.
 4. Run `node plugins/tools/check-plugins.js --release`; it must print OK. CI
-   runs the same check on release tags and on `main`.
+   runs the same check on `main`, and with `--release --pre-tag` on the release
+   pull request and the release tag, where the lock file may still be on the
+   previous published release.
 5. Tag the release. Release tags must be protected by a repository ruleset
    that blocks updates and deletion of `v*` tags; never move or reuse a tag.
 6. After the pin commit is merged into `main`, create the tag `plugin-vX.Y.Z`
