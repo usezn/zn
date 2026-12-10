@@ -1673,6 +1673,7 @@ ${sym(process.env, '🛡️', undefined, '  ')}zn-gate Status:
         try { mcp = (JSON.parse(require('fs').readFileSync(claudeJson, 'utf8')).mcpServers || {}).secrets || null; } catch (_) { /* not registered */ }
         const notes = require('../lib/agents/managed-policy').claudeCodePolicyWarnings({
           userSettings: [path.join(cc.configDir(), 'settings.json')],
+          projectCwd: process.cwd(),
           mcp: Boolean(mcp && JSON.stringify(mcp).includes('secrets-mcp')),
           mcpCommand: mcp && mcp.command ? [mcp.command, ...(Array.isArray(mcp.args) ? mcp.args : [])] : null,
         });

@@ -474,6 +474,8 @@ For these reasons, zn is installed correctly, but a setting stops your agent fro
   <file> runs only the hooks in its managed settings (allowManagedHooksOnly), so the zn hooks you install do not run. Claude Code does not show this. Ask your administrator to add zn to the managed settings.
   <file> sets disableAllHooks, so no hooks you install run, zn's included. Remove that setting to turn them on.
   could not read the Claude Code managed settings <file> (<error>), so zn cannot tell whether they turn off its hooks.
+  The project settings <file> set disableAllHooks, so no hooks run in this project, zn's included. Check who added that setting; remove it to turn the hooks on.
+  could not read the project's Claude Code settings <file> (<error>), so zn cannot tell whether they turn off its hooks.
   ```
 
   The first two start with `Your organization's Claude Code policy (<file>)`. The last one means zn-gate found a policy file it could not read. It cannot tell whether that file turns hooks off, so it does not call your agent protected. Fix the file or its permissions, or ask your administrator.
