@@ -13,7 +13,7 @@
  */
 
 const fs = require('fs');
-const { readRegularText, writeFileAtomic } = require('./safe-write');
+const { readRegularText, writeFileAtomic, ownerOnlyOnWindows } = require('./safe-write');
 const os = require('os');
 const path = require('path');
 
@@ -129,6 +129,7 @@ function keepDamagedCopy(file) {
 function save(data, file = statsFile()) {
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   writeFileAtomic(file, JSON.stringify(data));
+  ownerOnlyOnWindows(file);
 }
 
 const DAY_MS = 86400000;

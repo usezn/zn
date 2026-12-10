@@ -23,7 +23,7 @@
  */
 
 const fs = require('fs');
-const { readRegularText, writeFileAtomic } = require('./safe-write');
+const { readRegularText, writeFileAtomic, ownerOnlyOnWindows } = require('./safe-write');
 const path = require('path');
 
 const KEY_RE = /^[A-Za-z0-9._-]{16,256}$/;
@@ -137,6 +137,7 @@ function writeConfig(cfg) {
   const file = configFile();
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   writeFileAtomic(file, JSON.stringify(cfg, null, 2) + '\n');
+  ownerOnlyOnWindows(file);
 }
 
 /** {store, connectedAt, last4} when `connect` stored a key, else null. Never the key. */

@@ -132,4 +132,16 @@ function appendLineSafe(file, text, opts) {
   }
 }
 
-module.exports = { openRegularRead, readRegularBuffer, readRegularText, errText, writeFileAtomic, appendLineSafe, checkDestination };
+/**
+ * ownerOnlyOnWindows(file)
+ * On Windows a file takes the access list of its folder, which for a ZN_HOME outside the profile (C:\zn) can let every local
+ * user read it, and the mode of a write is ignored. This sets the explicit owner-only list that the vault and the evidence pack
+ * use (lib/vault/winacl.js) on one file and reads it back. Does nothing on other systems. Throws if the list cannot be set;
+ * callers of these state files already treat a failed write as best effort. The check is made once per process and file.
+ */
+function ownerOnlyOnWindows(file) {
+  if (process.platform !== 'win32') return;
+  require('./vault/winacl').ensurePrivate(file, { dir: false });
+}
+
+module.exports = { ownerOnlyOnWindows, openRegularRead, readRegularBuffer, readRegularText, errText, writeFileAtomic, appendLineSafe, checkDestination };

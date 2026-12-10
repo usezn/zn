@@ -1,7 +1,7 @@
 'use strict';
 
 const fs = require('fs');
-const { openRegularRead, readRegularBuffer, errText } = require('./safe-write');
+const { openRegularRead, readRegularBuffer, errText, ownerOnlyOnWindows } = require('./safe-write');
 const path = require('path');
 const crypto = require('crypto');
 // rules (with the scrubber engine behind it), term and http are loaded where they are used, so an
@@ -54,8 +54,11 @@ function appendLedgerLine(filePath, line) {
     }
     // Without this, a record appended to a ledger that lacks its final newline would join the
     // previous line and verify would report Malformed JSON.
+    // A log that is empty was just created: on Windows it still has the access list of its folder, so set the owner-only list once.
+    const created = fs.fstatSync(fd).size === 0;
     if (lastByteIsNotNewline(fd)) fs.writeSync(fd, '\n', null, 'utf8');
     fs.writeSync(fd, line, null, 'utf8');
+    if (created) ownerOnlyOnWindows(filePath);
   } finally {
     fs.closeSync(fd);
   }
