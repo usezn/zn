@@ -43,6 +43,8 @@ Everything runs on your machine; no account or API key is needed. Node.js 22 LTS
 
 No internet on this computer? See [Install on a machine without internet](docs/install-matrix.md#install-on-a-machine-without-internet).
 
+**Already installed? Upgrade with one command.** `npm install -g zn-gate` for the npm package, `pip install -U zn-gate` for the Python package; then run `zn-gate check`. If you only run `npx -y zn-gate ...`, there is nothing to update. What else a release may ask for is in [Upgrading zn-gate](docs/upgrading.md).
+
 **On Alpine Linux, install Node.js with the package manager.** The Node.js builds on nodejs.org do not run on Alpine, so run `apk add nodejs npm` instead. Use Alpine 3.21 or later: 3.21 and 3.22 ship Node.js 22, 3.23 and later ship Node.js 24. Alpine 3.20 ships Node.js 20.15, which is too old for the Claude Code plugin. The `npm` package is in the community repository, so if `npm` is not found, make sure the community repository is listed in `/etc/apk/repositories`.
 
 > **Windows PowerShell:** if a command says "running scripts is disabled on this system", run `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` once in PowerShell, or use `npx.cmd` in place of `npx` (or run the commands in Command Prompt). This relaxes a PowerShell protection for your user account: scripts downloaded from the internet must be signed, and local scripts run. Using the `.cmd` forms (`npx.cmd`, `zn.cmd`) avoids changing it. More in [troubleshooting](docs/troubleshooting.md#3-running-scripts-is-disabled-on-this-system-windows).
@@ -203,6 +205,7 @@ It reads Claude Desktop, Claude Code (`~/.claude.json`), Cursor (`~/.cursor/mcp.
 - [Glossary: words you do not know](docs/glossary.md)
 - [API quickstart](docs/api-quickstart.md)
 - [Troubleshooting](docs/troubleshooting.md)
+- [Upgrading](docs/upgrading.md)
 - [Uninstall](docs/uninstall.md)
 - [What each piece does](#what-each-piece-does)
 - [Configuration](#configuration)
