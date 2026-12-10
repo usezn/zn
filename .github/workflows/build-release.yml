@@ -139,6 +139,11 @@ jobs:
     name: Build the static hook launcher
     needs: resolve
     runs-on: ubuntu-latest
+    outputs:
+      rust_version: ${{ steps.rustc.outputs.version }}
+    env:
+      # The one place the launcher toolchain is pinned: the install, the build and the SBOM version all use it.
+      RUST_TOOLCHAIN: 1.99.0
     timeout-minutes: 15
     permissions:
       contents: read
@@ -164,7 +169,7 @@ jobs:
           [ "$head" = "$RESOLVED_SHA" ] || { echo "::error::checked out $head, but the tag resolves to $RESOLVED_SHA"; exit 1; }
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
-          toolchain: 1.99.0
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
           targets: x86_64-unknown-linux-musl,aarch64-unknown-linux-musl
       - name: Build the static hook launcher
         env:
@@ -174,7 +179,7 @@ jobs:
           export CARGO_TARGET_DIR="$RUNNER_TEMP/hook-launcher"
           export RUSTFLAGS="--remap-path-prefix=$GITHUB_WORKSPACE=/build"
           for t in x86_64 aarch64; do
-            cargo +1.99.0 build --locked --release --target "$t-unknown-linux-musl" --manifest-path tools/hook-launcher/Cargo.toml
+            cargo "+$RUST_TOOLCHAIN" build --locked --release --target "$t-unknown-linux-musl" --manifest-path tools/hook-launcher/Cargo.toml
           done
           N="$RUNNER_TEMP/native"
           mkdir -p "$N/linux-x64" "$N/linux-arm64"
@@ -187,6 +192,14 @@ jobs:
           # The x64 launcher must give its own fail-closed answer before it ships: no hook program, so exit 2.
           rc=0; "$N/linux-x64/zn-hook-launcher" zcode PreToolUse /nonexistent 2>/dev/null || rc=$?
           test "$rc" = 2
+      # The SBOM records the compiler that built the launchers, read from the toolchain itself.
+      - name: Record the Rust version
+        id: rustc
+        run: |
+          set -euo pipefail
+          v="$(rustc "+$RUST_TOOLCHAIN" --version | cut -d' ' -f2)"
+          [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::unexpected rustc version: $v"; exit 1; }
+          echo "version=$v" >> "$GITHUB_OUTPUT"
       - name: Upload the static hook launcher
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -342,6 +355,7 @@ jobs:
           npm ci --ignore-scripts --prefix "$RUNNER_TEMP/sbom-npm"
       - name: Write the CycloneDX SBOMs
         env:
+          RUST_VERSION: ${{ needs.hook-launcher.outputs.rust_version }}
           NPM_VERSION: ${{ inputs.npm_version }}
           PY_VERSION: ${{ inputs.py_version }}
         run: |
@@ -359,6 +373,8 @@ jobs:
           "$RUNNER_TEMP/sbom-venv/bin/cyclonedx-py" environment "$RUNNER_TEMP/sbom-target" \
             --pyproject packages/zn-gate-py/pyproject.toml --mc-type library --sv 1.6 --of JSON \
             --output-reproducible -o "$sbom/zn_gate-${PY_VERSION}.cdx.json"
+          # cyclonedx-npm lists JavaScript dependencies only: add the prebuilt launcher binaries and what they are linked with.
+          node .release-tools/.github/scripts/add-sbom-launchers.js "$sbom/zn-gate-${NPM_VERSION}.cdx.json" packages/zn-gate/lib/native "$RUST_VERSION" --require-all
           # Reproducible CycloneDX output has no serialNumber, which GitHub attestations require:
           # add one derived from the package, version and artifact hash (same build, same SBOM).
           node .release-tools/.github/scripts/sbom-serial.js "$sbom/zn-gate-${NPM_VERSION}.cdx.json" "$RUNNER_TEMP/release/zn-gate-${NPM_VERSION}.tgz"

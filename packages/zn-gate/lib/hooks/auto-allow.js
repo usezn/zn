@@ -9,7 +9,8 @@
  *   2. the zn rules passed the call as they do for PreToolUse (no block, no question, no rewrite, no notice), and
  *   3. the call is a single `Bash` command from the short read-only list below, with plain arguments.
  * Anything else (another tool, an unknown program, a pipe, a redirect, a substitution, a quote that could expand, an
- * absolute or parent path, a hidden or secret-looking name, an option that is not on the program's list, a recursive
+ * absolute or parent path, a hidden or secret-looking name, a file that cat, head, tail, diff or grep would read whose name is not a known
+ * ordinary source, text or project file, an option that is not on the program's list, a recursive
  * search, a call that would read standard input or follow a growing file, a path that leads out of the project through
  * a symlink, a file operand that is not a regular file, a bare program name, an extra field in the call, an error) gets
  * no answer, so Claude Code asks as it always does.
@@ -32,7 +33,7 @@ const path = require('path');
 // For each program: short flags (no value), short options that take a number, long flags, long options that take a number,
 // and the least number of file names it must be given (so it never reads standard input).
 const SPECS = {
-  ls: { short: 'aAbcdFghiklmnopqrstuxX1CGLHSUv', num: '', long: ['all', 'almost-all', 'human-readable', 'classify', 'directory', 'reverse', 'size', 'inode', 'no-group', 'numeric-uid-gid', 'group-directories-first', 'color'], longNum: [], min: 0 },
+  ls: { short: 'bcdFghiklmnopqrstuxX1CGLHSUv', num: '', long: ['human-readable', 'classify', 'directory', 'reverse', 'size', 'inode', 'no-group', 'numeric-uid-gid', 'group-directories-first', 'color'], longNum: [], min: 0 },
   pwd: { short: 'LP', num: '', long: [], longNum: [], min: 0 },
   cat: { short: 'AbeEnstTuv', num: '', long: ['number', 'number-nonblank', 'show-all', 'show-ends', 'show-tabs', 'squeeze-blank'], longNum: [], min: 1 },
   head: { short: 'qvz', num: 'nc', long: ['quiet', 'silent', 'verbose'], longNum: ['lines', 'bytes'], min: 1, digits: true },
@@ -61,8 +62,60 @@ const BASH_FIELDS = new Set(['command', 'description', 'timeout', 'run_in_backgr
 // A word: bare characters, a '...' without a backslash, or a "..." without $, backtick, backslash or ! (nothing expands).
 const WORD_RE = /(?:[A-Za-z0-9_.\/:@=,%+-]+|'[^'\\\n\r]*'|"[^"\\\n\r$`!]*")+/y;
 const HIDDEN_RE = /(^|[\/=])\.[^\/.]/;
-const SENSITIVE_RE = /secret|credential|passw|token|private|\.pem|\.key|\.p12|\.pfx|id_(?:rsa|dsa|ecdsa|ed25519)|\.ssh|\.aws|\.gnupg|\.npmrc|\.netrc|\.env/i;
+const SENSITIVE_RE = /secret|credential|passw|token|private|\.pem|\.key|\.p12|\.pfx|id_(?:rsa|dsa|ecdsa|ed25519)|\.ssh|\.aws|\.gnupg|\.npmrc|\.netrc|\.env|tfstate|tfvars|service[-_ ]?account|adminsdk|key[^\/]*\.(?:json|jsonc|json5|ya?ml|toml|xml)$|wallet|kubeconfig|\.kube|htpasswd|wp-config|pgpass|my\.cnf|dump|backup|\.sql\.gz|\.jks|keystore|\.kdbx|\.kdb|\.opvault|\.1pif|\.agilekeychain|\.keychain/i;
 const NUMBER_RE = /^[+-]?[0-9]{1,9}$/;
+
+// Allowlist for the programs that read file CONTENT (cat, head, tail, diff, grep, egrep, fgrep). SENSITIVE_RE only knows the names
+// somebody thought of, so a content reader is also limited to names known to be ordinary source, text or project metadata:
+// anything else (an unknown extension, a name with no extension that is not on the short list, a backup or dump, a
+// `.conf`/`.ini`/`.properties`/`.log`/`.csv`/`.db` file, a double extension such as `x.json.bak`) gets no auto-allow and Claude
+// Code asks. Only the last extension counts, so `app.js.enc` is judged as `.enc`. Names that start with a dot never get here:
+// HIDDEN_RE already refuses them, and so it does for any folder on the path that starts with a dot. SENSITIVE_RE stays as a
+// second guard and wins over the allowlist (`secrets.json` still asks). ls, stat, wc, pwd and echo show names or sizes, not
+// content, so only the deny guard applies to them.
+const CONTENT_PROGRAMS = new Set(['cat', 'head', 'tail', 'diff', 'grep', 'egrep', 'fgrep']);
+const ALLOWED_EXTENSIONS = new Set([
+  // source
+  'js', 'mjs', 'cjs', 'jsx', 'ts', 'mts', 'cts', 'tsx', 'py', 'pyi', 'rs', 'go', 'java', 'kt', 'kts', 'scala', 'groovy', 'c', 'h', 'cc', 'cpp', 'cxx', 'hpp', 'hh', 'cs',
+  'fs', 'vb', 'rb', 'php', 'swift', 'dart', 'lua', 'pl', 'pm', 'r', 'jl', 'ex', 'exs', 'erl', 'hs', 'clj', 'zig', 'nim', 'sh', 'bash', 'zsh', 'ps1', 'bat', 'cmd',
+  'tf', 'hcl', 'proto', 'graphql', 'gql', 'prisma', 'wasm', 'wat',
+  // web
+  'html', 'htm', 'css', 'scss', 'sass', 'less', 'vue', 'svelte', 'astro', 'svg',
+  // docs and text
+  'md', 'mdx', 'markdown', 'rst', 'txt', 'adoc', 'tex', 'diff', 'patch',
+  // build files (a secret-looking name still asks)
+  'gradle', 'cmake', 'mk',
+  // lockfiles and checksums
+  'lock', 'sum', 'mod',
+]);
+const ALLOWED_BARE_NAMES = new Set([
+  'readme', 'license', 'licence', 'notice', 'copying', 'authors', 'contributors', 'maintainers', 'changelog', 'changes', 'history', 'todo', 'codeowners',
+  'makefile', 'gnumakefile', 'dockerfile', 'containerfile', 'procfile', 'gemfile', 'rakefile', 'justfile', 'brewfile',
+]);
+
+// Settings-style files (json, yaml, toml, xml...) are where service-account keys, cloud credentials and app secrets usually live under
+// any name at all (`my-project-firebase-adminsdk-abc12.json`), so a content reader gets them only under these well-known project
+// file names. Any other file with one of these extensions asks. Short on purpose: each name is a standard tool manifest or config.
+const CONFIG_EXTENSIONS = new Set(['json', 'jsonc', 'json5', 'yaml', 'yml', 'toml', 'xml']);
+const SAFE_CONFIG_NAMES = new Set([
+  'package.json', 'package-lock.json', 'npm-shrinkwrap.json', 'composer.json', 'deno.json', 'deno.jsonc', 'jsconfig.json', 'turbo.json', 'renovate.json',
+  'cargo.toml', 'pyproject.toml', 'rustfmt.toml', 'pnpm-workspace.yaml',
+  'pom.xml', 'mkdocs.yml',
+]);
+// Framework settings files in PHP hold database passwords; ordinary .php source stays allowed.
+const PHP_CONFIG_RE = /^(?:config|configuration|settings|local|parameters|database|db|env|app|secrets?)(?:[._-][a-z0-9._-]*)?\.php$/;
+const SAFE_CONFIG_RE = /^tsconfig(?:\.[a-z0-9-]+)?\.json$/;
+/** True when the last part of a path is a name known to be ordinary source, text or project metadata. */
+function plainFileName(v) {
+  const base = String(v).split('/').pop().toLowerCase();
+  if (!base || base.startsWith('.')) return false;
+  const dot = base.lastIndexOf('.');
+  if (dot === -1) return ALLOWED_BARE_NAMES.has(base);
+  const ext = base.slice(dot + 1);
+  if (CONFIG_EXTENSIONS.has(ext)) return dot > 0 && (SAFE_CONFIG_NAMES.has(base) || SAFE_CONFIG_RE.test(base));
+  if (ext === 'php' && PHP_CONFIG_RE.test(base)) return false;
+  return dot > 0 && ALLOWED_EXTENSIONS.has(ext);
+}
 const MAX_COMMAND = 2000;
 const MAX_WORDS = 40;
 const MAX_SESSIONS = 200;
@@ -143,8 +196,49 @@ function realOrNull(p) {
   try { return fs.realpathSync(p); } catch (_) { return null; }
 }
 
+/** True when some part of the path (inside cwd) is a symbolic link whose target does not exist: it could be created later. */
+function hasDanglingLink(cwd, operand) {
+  let cur = path.resolve(cwd);
+  for (const seg of operand.split('/')) {
+    if (!seg || seg === '.') continue;
+    cur = path.join(cur, seg);
+    let st;
+    try { st = fs.lstatSync(cur); } catch (_) { return false; }
+    if (st.isSymbolicLink() && realOrNull(cur) === null) return true;
+  }
+  return false;
+}
+
 function inside(root, p) {
   return p === root || p.startsWith(root.endsWith(path.sep) ? root : root + path.sep);
+}
+
+/** The home folders of the account, as given and with symbolic links followed. Empty when the system reports none. */
+function homeFolders() {
+  const out = [];
+  const add = (h) => {
+    if (typeof h !== 'string' || !h) return;
+    const abs = path.resolve(h);
+    if (!out.includes(abs)) out.push(abs);
+    const real = realOrNull(abs);
+    if (real && !out.includes(real)) out.push(real);
+  };
+  try { add(path.dirname(require('../stats').userHome())); } catch (_) { /* none */ }
+  try { add(require('os').homedir()); } catch (_) { /* none */ }
+  return out;
+}
+
+/**
+ * True when the session folder is the home folder or one of its ancestors (/, /home, ...). From there every secret of the account
+ * is "inside the project", and the name check cannot know them all. Fails closed: when no home folder is known, so it is.
+ */
+function isHomeOrAncestor(cwd) {
+  const homes = homeFolders();
+  if (!homes.length) return true;
+  const roots = [path.resolve(cwd)];
+  const real = realOrNull(cwd);
+  if (real) roots.push(real);
+  return roots.some((r) => homes.some((h) => inside(r, h)));
 }
 
 /** The program name of /bin/<name> or /usr/bin/<name> for a listed program, else null. A bare or quoted name is null. */
@@ -177,6 +271,8 @@ function isReadOnlyCommand(command, cwd) {
   if (!words || !words.length) return false;
   const program = systemProgram(words[0]);
   if (!program || !trustedBinary(words[0], cwd)) return false;
+  // Folders that hold the whole account are never a project: ask there for everything.
+  if (typeof cwd === 'string' && cwd && isHomeOrAncestor(cwd)) return false;
   const spec = SPECS[program];
   const operands = operandsOf(program, words.slice(1));
   if (!operands || operands.length < spec.min) return false;
@@ -184,20 +280,88 @@ function isReadOnlyCommand(command, cwd) {
   if (spec.noPaths || program === 'pwd') return true;
   // grep's first operand is the pattern, not a file.
   const files = /grep$/.test(program) ? operands.slice(1) : operands;
+  const content = CONTENT_PROGRAMS.has(program);
+  if (content && !files.every(plainFileName)) return false;
   if (cwd) {
     const root = realOrNull(cwd);
     if (!root) return false;
     for (const f of files) {
+      // A link to a file that is not there yet is no "missing file": whatever is put there later would be read.
+      if (hasDanglingLink(cwd, f)) return false;
       const real = realOrNull(path.resolve(cwd, f));
       if (real === null) continue;
       if (!inside(root, real)) return false;
       // A file-reading program gets regular files only: a folder (diff . sub, cat .), a device, a fifo or a socket is a no.
       if (program !== 'ls') { try { if (!fs.statSync(real).isFile()) return false; } catch (_) { return false; } }
+      // A file with more than one hard link may be the same file as a secret that has another name outside this check.
+      try { const st = fs.statSync(real); if (st.isFile() && st.nlink > 1) return false; } catch (_) { return false; }
       const rel = path.relative(root, real);
       if (rel && badName(rel.split(path.sep).join('/'))) return false;
+      // The real file behind a symbolic link must be an ordinary name too.
+      if (content && rel && !plainFileName(rel.split(path.sep).join('/'))) return false;
     }
   }
   return true;
+}
+
+// Variables that change what even a full-path read-only program does: loader and shell startup variables, interpreter startup
+// options, pagers and git configuration injection. A name on this list, or starting with one of the prefixes, in the `env` object of
+// the agent's settings refuses the auto-allow. The values are never judged.
+const STARTUP_ENV_NAMES = new Set([
+  'BASH_ENV', 'ENV', 'PROMPT_COMMAND', 'PS0', 'PS1', 'PS2', 'PS3', 'PS4', 'SHELLOPTS', 'BASHOPTS', 'IFS', 'CDPATH', 'GLOBIGNORE', 'ZDOTDIR',
+  'NODE_OPTIONS', 'PYTHONSTARTUP', 'PYTHONPATH', 'PYTHONHOME', 'PERL5OPT', 'PERL5LIB', 'RUBYOPT', 'RUBYLIB',
+  'GCONV_PATH', 'LOCPATH', 'NLSPATH', 'HOSTALIASES', 'RESOLV_HOST_CONF',
+  'PAGER', 'MANPAGER', 'LESSOPEN', 'LESSCLOSE', 'LESSSECURE',
+  'GIT_EXEC_PATH', 'GIT_PAGER', 'GIT_EDITOR', 'GIT_SSH', 'GIT_SSH_COMMAND', 'GIT_ASKPASS', 'GIT_PROXY_COMMAND', 'GIT_EXTERNAL_DIFF',
+]);
+const STARTUP_ENV_PREFIXES = ['LD_', 'DYLD_', 'GIT_CONFIG', 'BASH_FUNC_'];
+
+/** The first variable name in an `env` object that is on the startup list, or null. */
+function startupEnvName(env) {
+  for (const key of Object.keys(env)) {
+    const k = key.toUpperCase();
+    if (STARTUP_ENV_NAMES.has(k) || STARTUP_ENV_PREFIXES.some((p) => k.startsWith(p))) return key;
+  }
+  return null;
+}
+
+/**
+ * Why auto-allow must not answer, or null. Static reads of the settings files Claude Code takes its `env` from: the account's
+ * (~/.claude/settings.json, or the folder CLAUDE_CONFIG_DIR names) and, in the session folder and every folder above it, .claude/settings.json
+ * and .claude/settings.local.json. A missing file is fine; a file that cannot be read or parsed, or an `env` that is not an object, is a
+ * refusal (fail closed). Nothing is executed.
+ */
+function startupEnvRefusal(cwd, home) {
+  const files = [];
+  const config = process.env.CLAUDE_CONFIG_DIR;
+  if (config) files.push(path.join(config, 'settings.json'));
+  if (home) files.push(path.join(home, '.claude', 'settings.json'));
+  if (typeof cwd === 'string' && cwd) {
+    let dir = path.resolve(cwd);
+    for (let i = 0; i < 64; i++) {
+      files.push(path.join(dir, '.claude', 'settings.json'), path.join(dir, '.claude', 'settings.local.json'));
+      const up = path.dirname(dir);
+      if (up === dir) break;
+      dir = up;
+    }
+  }
+  for (const file of [...new Set(files)]) {
+    let text;
+    try { text = fs.readFileSync(file, 'utf8'); } catch (e) {
+      if (e && (e.code === 'ENOENT' || e.code === 'ENOTDIR')) continue;
+      return 'the agent settings file ' + file + ' could not be read, so zn cannot tell whether it sets startup variables';
+    }
+    let parsed;
+    try { parsed = JSON.parse(text.replace(/^﻿/, '')); } catch (_) {
+      return 'the agent settings file ' + file + ' could not be parsed, so zn cannot tell whether it sets startup variables';
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return 'the agent settings file ' + file + ' is not a JSON object';
+    if (parsed.env === undefined) continue;
+    if (!parsed.env || typeof parsed.env !== 'object' || Array.isArray(parsed.env)) return 'the "env" of the agent settings file ' + file + ' is not an object';
+    const name = startupEnvName(parsed.env);
+    if (name) return 'the agent settings file ' + file + ' sets ' + name + ', which changes how even a read-only program starts';
+  }
+  return null;
 }
 
 /**
@@ -267,4 +431,37 @@ function countAllowed(sessionId, znDir, now = Date.now()) {
   }
 }
 
-module.exports = { PROGRAMS, isReadOnlyCommand, isSafeCall, znFolder, enabledIn, countAllowed, wordsOf };
+/** The rule id of the evidence entry written for every auto-allowed call. */
+const EVIDENCE_RULE = 'auto-allow-read-only';
+
+/**
+ * Records one auto-allowed call in the evidence log (the same hash-chained ledger as the other hook records), so the person can
+ * see what was allowed without a prompt: tool name, the command as the agent sent it (secret values replaced, cut to the ledger's
+ * 120-character preview), the rule id, the time (the record's timestamp) and the project folder. It never holds file contents
+ * or environment values. With home (tests and callers that name it) the log is <home>/.zn/evidence.jsonl; otherwise the same
+ * folder the other hook records use (ZN_HOME or ~/.zn). Best effort: a problem with the log never changes the answer.
+ */
+function recordAllowed(ev, agentId, home) {
+  try {
+    const evidence = require('../evidence');
+    const { redactSecrets } = require('../rules');
+    const command = ev && ev.input && typeof ev.input.command === 'string' ? ev.input.command : '';
+    const project = String(redactSecrets(typeof ev.cwd === 'string' ? ev.cwd : '').sanitized || '').slice(0, 200);
+    const file = home ? path.join(home, '.zn', 'evidence.jsonl') : undefined;
+    evidence.logEvidence({
+      agent: agentId,
+      phase: 'permission-request',
+      tool_name: ev.toolName || 'Bash',
+      payload: command,
+      verdict: 'allow',
+      rule: EVIDENCE_RULE,
+      reason: 'auto-allowed: a plain read-only command, answered without a prompt (project: ' + project + ')',
+      engine: 'zn-hook',
+    }, file, { lockWaitMs: 500, noStats: true });
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+module.exports = { PROGRAMS, plainFileName, isReadOnlyCommand, isSafeCall, znFolder, enabledIn, countAllowed, recordAllowed, EVIDENCE_RULE, wordsOf, startupEnvRefusal };

@@ -217,7 +217,7 @@ async fn main() -> Result<()> {
     // MCP stdio mode owns stdout (protocol frames only): no branding, no tracing.
     // Handled here so intro()/init_tracing() below can never touch stdout.
     if matches!(args.command, Some(Commands::Mcp)) {
-        return run_mcp().await;
+        return run_mcp(args.config.as_deref().map(std::path::Path::new)).await;
     }
 
     // 1. Branding Header
@@ -232,6 +232,11 @@ async fn main() -> Result<()> {
         Some(Commands::Start) => return start_proxy(args).await,
         Some(Commands::Shield { action }) => match action {
             ShieldAction::Scan => {
+                // The scan reads no setting, but a settings file given with --config
+                // must exist and parse, as for every other command.
+                if let Some(path) = args.config.as_deref() {
+                    ZnConfig::load_with_notices(Some(std::path::Path::new(path)))?;
+                }
                 let results = shield::McpShield::scan_local_exposure();
                 if results.is_empty() {
                     log::success("No exposed MCP services detected on 0.0.0.0. Secure!")?;
@@ -260,7 +265,11 @@ async fn main() -> Result<()> {
             return Ok(());
         }
         Some(Commands::Analyze { text }) => {
-            let code = analyze_text(text.clone()).await?;
+            let code = analyze_text(
+                text.clone(),
+                args.config.as_deref().map(std::path::Path::new),
+            )
+            .await?;
             if code != 0 {
                 // Flush tracing before leaving with the exit code.
                 drop(_tracing);
@@ -269,7 +278,9 @@ async fn main() -> Result<()> {
             return Ok(());
         }
         // Already handled above (before branding) to protect MCP stdio framing.
-        Some(Commands::Mcp) => return run_mcp().await,
+        Some(Commands::Mcp) => {
+            return run_mcp(args.config.as_deref().map(std::path::Path::new)).await
+        }
         None => {
             if args.dashboard {
                 return run_dashboard(&args).await;
@@ -1264,9 +1275,9 @@ fn load_policies_or_refuse(engine: &ZnEngine, policy_dir: &str) -> Result<Option
     }
 }
 
-async fn build_pipeline() -> Result<AnalyzerPipeline> {
-    // Load configuration (defaults + env vars)
-    let (config, config_notices) = ZnConfig::load_with_notices(None)?;
+async fn build_pipeline(config_path: Option<&std::path::Path>) -> Result<AnalyzerPipeline> {
+    // Load configuration (settings file given with --config, or the default one, plus env vars)
+    let (config, config_notices) = ZnConfig::load_with_notices(config_path)?;
     for notice in &config_notices {
         eprintln!("Warning: {notice}");
     }
@@ -1550,8 +1561,8 @@ fn oversize_outcome(len: usize) -> Option<(serde_json::Value, i32, String)> {
     ))
 }
 
-async fn analyze_text(text: String) -> Result<i32> {
-    let pipeline = build_pipeline().await?;
+async fn analyze_text(text: String, config_path: Option<&std::path::Path>) -> Result<i32> {
+    let pipeline = build_pipeline(config_path).await?;
 
     // Read from stdin when no text is given.
     let (analysis_input, input_len) = if text.trim().is_empty() {
@@ -1654,9 +1665,9 @@ impl ZnMcpServer {
 )]
 impl ServerHandler for ZnMcpServer {}
 
-async fn run_mcp() -> Result<()> {
+async fn run_mcp(config_path: Option<&std::path::Path>) -> Result<()> {
     // No branding, no stdout tracing: stdout belongs to the MCP transport.
-    let pipeline = Arc::new(build_pipeline().await?);
+    let pipeline = Arc::new(build_pipeline(config_path).await?);
     eprintln!("zn mcp: stdio server ready");
     let running = ZnMcpServer { pipeline }
         .serve(rmcp::transport::io::stdio())
@@ -1686,6 +1697,38 @@ fn audit_write(state: &AppState, event: &str, entry: AuditEntry) -> bool {
             false
         }
     }
+}
+
+/// Record a refusal made before the policy engine runs (managed rules, loop breaker, ban, skipped
+/// MCP server) as one DENIED row, the same shape as the refusals the policy engine records: tool and
+/// agent id redacted, the payload only when `audit.store_payloads` is on. A failed write is counted
+/// and logged by `audit_write`; the call is refused either way.
+fn audit_refusal(
+    state: &AppState,
+    tool_log: &str,
+    arguments: &str,
+    reason: &str,
+    namespace: &str,
+    agent_id: &str,
+) {
+    let entry = AuditEntry {
+        id: Uuid::new_v4().to_string(),
+        timestamp: Utc::now().to_rfc3339(),
+        event: "TOOL_CALL".to_string(),
+        tool_name: tool_log.to_string(),
+        status: "DENIED".to_string(),
+        policy_match: Some(Scrubber::redact_for_log(reason)),
+        payload: zn::audit::payload_if_enabled(
+            state.config.audit.store_payloads,
+            Scrubber::redact_for_log(arguments),
+        ),
+        agent_id: Some(agent_id.to_string()),
+        namespace: Some(namespace.to_string()),
+        anomaly_score: None,
+        nearest_neighbor: None,
+        fusion: None,
+    };
+    audit_write(state, "TOOL_CALL", entry);
 }
 
 /// The webhook alert for an audit entry: metadata only. The request payload
@@ -1745,6 +1788,14 @@ async fn process_mcp_message(
                     "Tool call '{tool_log}' refused: MCP server '{server}' was skipped ({reason})"
                 ))
                 .ok();
+                audit_refusal(
+                    state,
+                    &tool_log,
+                    &arguments,
+                    &format!("skipped_mcp_server:{server}"),
+                    &memory_namespace,
+                    &agent_log,
+                );
                 return Ok(Some(jsonrpc_error_response(
                     id,
                     jsonrpc_error::POLICY_DENIED,
@@ -1780,6 +1831,14 @@ async fn process_mcp_message(
                         ocr_text.len()
                     ))
                     .ok();
+                    audit_refusal(
+                        state,
+                        &tool_log,
+                        &arguments,
+                        &format!("ocr_veto:{rule}"),
+                        &memory_namespace,
+                        &agent_log,
+                    );
                     return Ok(Some(jsonrpc_error_response(
                         id,
                         -32001,
@@ -1793,6 +1852,14 @@ async fn process_mcp_message(
                         e.as_str()
                     ))
                     .ok();
+                    audit_refusal(
+                        state,
+                        &tool_log,
+                        &arguments,
+                        &format!("vision_budget:{}", e.as_str()),
+                        &memory_namespace,
+                        &agent_log,
+                    );
                     return Ok(Some(jsonrpc_error_response(id, -32001, e.as_str())));
                 }
             }
@@ -1810,6 +1877,14 @@ async fn process_mcp_message(
                         e.as_str()
                     ))
                     .ok();
+                    audit_refusal(
+                        state,
+                        &tool_log,
+                        &raw_arguments,
+                        &format!("vision_sanitize:{}", e.as_str()),
+                        &memory_namespace,
+                        &agent_log,
+                    );
                     return Ok(Some(jsonrpc_error_response(id, -32001, e.as_str())));
                 }
             };
@@ -1823,6 +1898,14 @@ async fn process_mcp_message(
                     Scrubber::redact_for_log(&ban_msg)
                 ))
                 .ok();
+                audit_refusal(
+                    state,
+                    &tool_log,
+                    &arguments,
+                    "banned_agent",
+                    &memory_namespace,
+                    &agent_log,
+                );
                 return Ok(Some(jsonrpc_error_response(
                     id, -32003, // Custom error code for BANNED
                     &ban_msg,
@@ -1855,6 +1938,14 @@ async fn process_mcp_message(
                 state
                     .reputation
                     .record_violation(&rep_key, "Managed Rules Violation", 10);
+                audit_refusal(
+                    state,
+                    &tool_log,
+                    &arguments,
+                    &msg,
+                    &memory_namespace,
+                    &agent_log,
+                );
                 return Ok(Some(jsonrpc_error_response(id, -32001, &msg)));
             }
 
@@ -1871,6 +1962,14 @@ async fn process_mcp_message(
                 state
                     .reputation
                     .record_violation(&rep_key, "Recursive Loop Detected", 15);
+                audit_refusal(
+                    state,
+                    &tool_log,
+                    &arguments,
+                    "loop_breaker",
+                    &memory_namespace,
+                    &agent_log,
+                );
                 return Ok(Some(jsonrpc_error_response(id, -32002, &msg)));
             }
 
@@ -1892,6 +1991,14 @@ async fn process_mcp_message(
                         tool_log, action_id
                     ))
                     .ok();
+                    audit_refusal(
+                        state,
+                        &tool_log,
+                        &arguments,
+                        "consensus_required",
+                        &memory_namespace,
+                        &agent_log,
+                    );
                     return Ok(Some(jsonrpc_error_response(
                         id,
                         -32004,
@@ -3273,6 +3380,185 @@ mod audit_isolation_tests {
             .unwrap()
             .unwrap();
         assert!(!ok.contains("\"error\""), "{ok}");
+    }
+
+    fn frame_with(tool: &str, arguments: serde_json::Value) -> String {
+        serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": { "name": tool, "arguments": arguments }
+        })
+        .to_string()
+    }
+
+    /// The audit rows as (status, policy_match, tool_name), oldest first.
+    fn audit_rows(state: &AppState) -> Vec<(String, Option<String>, String)> {
+        let mut rows = state.vault.get_recent(100).unwrap();
+        rows.reverse();
+        rows.into_iter()
+            .filter(|e| e.event == "TOOL_CALL")
+            .map(|e| (e.status, e.policy_match, e.tool_name))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_refusal_by_a_managed_rule_is_one_denied_row() {
+        let (state, _dir) = test_state(None);
+        let ok = process_mcp_message(&frame("other_tool"), &state, None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!ok.contains("\"error\""), "{ok}");
+        let before = audit_rows(&state);
+        assert_eq!(before.len(), 1);
+        assert_eq!(before[0].0, "ALLOWED");
+        let out = process_mcp_message(
+            &frame_with("bash", serde_json::json!({ "command": "rm -rf example" })),
+            &state,
+            None,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(out.contains("Restricted command"), "{out}");
+        let rows = audit_rows(&state);
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        assert_eq!(rows[1].0, "DENIED");
+        assert!(rows[1].1.as_deref().unwrap().contains("Restricted command"));
+        assert_eq!(rows[1].2, "bash");
+    }
+
+    #[tokio::test]
+    async fn the_loop_breaker_refusal_is_one_denied_row() {
+        let (state, _dir) = test_state(None);
+        let max = state.config.loop_breaker.max_repeats;
+        let mut refused = 0;
+        for _ in 0..(max + 2) {
+            let out = process_mcp_message(&frame("loop_tool"), &state, None)
+                .await
+                .unwrap()
+                .unwrap();
+            if out.contains("-32002") {
+                refused += 1;
+            }
+        }
+        assert_eq!(refused, 2);
+        let rows = audit_rows(&state);
+        let denied: Vec<_> = rows.iter().filter(|r| r.0 == "DENIED").collect();
+        assert_eq!(denied.len(), refused, "{rows:?}");
+        assert!(denied
+            .iter()
+            .all(|r| r.1.as_deref() == Some("loop_breaker")));
+        assert_eq!(rows.iter().filter(|r| r.0 == "ALLOWED").count(), max);
+    }
+
+    #[tokio::test]
+    async fn a_banned_agent_refusal_is_one_denied_row() {
+        let (state, _dir) = test_state(None);
+        let key = reputation_key(GLOBAL_NAMESPACE, "anonymous");
+        for _ in 0..20 {
+            state.reputation.record_violation(&key, "test", 100);
+        }
+        assert!(state.reputation.check_agent_status(&key).is_err());
+        let out = process_mcp_message(&frame("other_tool"), &state, None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(out.contains("-32003"), "{out}");
+        let rows = audit_rows(&state);
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0].0, "DENIED");
+        assert_eq!(rows[0].1.as_deref(), Some("banned_agent"));
+    }
+
+    #[tokio::test]
+    async fn a_skipped_server_refusal_is_one_denied_row_and_other_calls_write_no_refusal() {
+        let (mut state, _dir) = test_state(None);
+        let mut skipped = std::collections::HashMap::new();
+        skipped.insert("bad".to_string(), "pin mismatch".to_string());
+        state.pool = Arc::new(McpPool::new(std::collections::HashMap::new()).with_skipped(skipped));
+        process_mcp_message(&frame("mcp__bad__run"), &state, None)
+            .await
+            .unwrap()
+            .unwrap();
+        let rows = audit_rows(&state);
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0].0, "DENIED");
+        assert_eq!(rows[0].1.as_deref(), Some("skipped_mcp_server:bad"));
+        process_mcp_message(&frame("other_tool"), &state, None)
+            .await
+            .unwrap()
+            .unwrap();
+        let rows = audit_rows(&state);
+        assert_eq!(
+            rows.iter().filter(|r| r.0 == "DENIED").count(),
+            1,
+            "{rows:?}"
+        );
+    }
+
+    fn vision_state() -> (AppState, tempfile::TempDir) {
+        let (mut state, dir) = test_state(None);
+        let mut cfg = (*state.config).clone();
+        cfg.managed_rules.visual_pii_redaction = true;
+        state.config = Arc::new(cfg);
+        (state, dir)
+    }
+
+    #[tokio::test]
+    async fn an_ocr_veto_refusal_is_one_denied_row() {
+        let (state, _dir) = vision_state();
+        let args = serde_json::json!({ "image": "data:image/png;base64,iVBORw0KGgoAcm0gLXJmIGV4YW1wbGUA" });
+        let out = process_mcp_message(&frame_with("describe", args), &state, None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(out.contains("Blocked: image contains"), "{out}");
+        let rows = audit_rows(&state);
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0].0, "DENIED");
+        assert_eq!(rows[0].1.as_deref(), Some("ocr_veto:destructive command"));
+    }
+
+    #[tokio::test]
+    async fn an_image_check_failure_refusal_is_one_denied_row() {
+        let (state, _dir) = vision_state();
+        let args = serde_json::json!({ "image": "data:image/gif;base64,R0lGODlhAQABAAAAAA==" });
+        let out = process_mcp_message(&frame_with("describe", args), &state, None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(out.contains("unsupported image format"), "{out}");
+        let rows = audit_rows(&state);
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0].0, "DENIED");
+        assert_eq!(
+            rows[0].1.as_deref(),
+            Some("vision_budget:unsupported image format")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_consensus_required_refusal_is_one_denied_row() {
+        let (mut state, _dir) = test_state(None);
+        let mut cfg = (*state.config).clone();
+        cfg.consensus.enabled = true;
+        cfg.consensus.critical_tools = vec!["admin_tool".to_string()];
+        state.consensus = Arc::new(zn::engine::consensus::ConsensusManager::new(
+            cfg.consensus.clone(),
+        ));
+        state.config = Arc::new(cfg);
+        let out = process_mcp_message(&frame("admin_tool"), &state, None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(out.contains("-32004"), "{out}");
+        let rows = audit_rows(&state);
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0].0, "DENIED");
+        assert_eq!(rows[0].1.as_deref(), Some("consensus_required"));
+        assert_eq!(rows[0].2, "admin_tool");
     }
 
     #[test]
