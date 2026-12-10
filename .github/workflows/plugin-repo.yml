@@ -223,7 +223,10 @@ jobs:
         run: |
           set -euo pipefail
           # The token is passed for this push only; it is never written to the clone's configuration.
-          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          basic="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          # The token is masked in the log; its base64 form is a new string, so it is masked too.
+          echo "::add-mask::$basic"
+          auth="AUTHORIZATION: basic $basic"
           git -C plugin -c http.extraheader="$auth" push --quiet origin "release/$VERSION"
           gh pr create --repo usezn/zn-gate-plugin --base main --head "release/$VERSION" \
             --title "zn-gate $VERSION" \
@@ -504,7 +507,10 @@ jobs:
           SOURCE: ${{ steps.version.outputs.source }}
         run: |
           set -euo pipefail
-          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          basic="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          # The token is masked in the log; its base64 form is a new string, so it is masked too.
+          echo "::add-mask::$basic"
+          auth="AUTHORIZATION: basic $basic"
           git -C plugin -c http.extraheader="$auth" push --quiet origin "release/$VERSION"
           gh pr create --repo "$ZCODE_REPO" --base main --head "release/$VERSION" \
             --title "zn-gate $VERSION" \
