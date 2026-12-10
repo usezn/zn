@@ -44,10 +44,10 @@ Location: ~/.zn/vault
 The second pane sees the unlocked vault without a passphrase. Commands such as `zn-gate secret list` work there too. If you run `unlock` again, it says so and does nothing:
 
 ```text
-[zn] The vault is already unlocked, so there is nothing to do. To unlock it again, run `zn-gate lock` in your own terminal first.
+The vault is already unlocked, so there is nothing to do. To unlock it again, run `zn-gate lock` in your own terminal first.
 ```
 
-The exit code of that second `unlock` is `1`.
+The exit code of that second `unlock` is `0`: nothing is wrong. If the running vault comes from an older zn-gate (you updated while it was unlocked), `unlock` stops it and starts a new one instead, after your passphrase or the keychain confirms it is you.
 
 ## Close the first pane
 

@@ -201,7 +201,20 @@ async function runningStatus(clientFactory) {
 /** A running vault started by an older zn-gate (it does not check the organization policy on restores, or still
  *  hands out values without a context: zn unlock restarts it). */
 function isOutdatedVault(s) {
-  return Boolean(s) && !(Array.isArray(s.features) && s.features.includes(RESOLVE_POLICY_FEATURE) && s.features.includes(CAPABILITIES_FEATURE));
+  if (!s) return false;
+  if (!(Array.isArray(s.features) && s.features.includes(RESOLVE_POLICY_FEATURE) && s.features.includes(CAPABILITIES_FEATURE))) return true;
+  return versionOlder(s.version, require('../../package.json').version);
+}
+
+/* Whether version `a` is lower than `b` (major.minor.patch; a pre-release tag is ignored). A version that is missing or
+   cannot be read is never "older", so an unusual status never makes zn restart a vault. */
+function versionOlder(a, b) {
+  const parse = (v) => { const m = /^(\d{1,6})\.(\d{1,6})\.(\d{1,6})(?:[-+].*)?$/.exec(String(v || '')); return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null; };
+  const x = parse(a);
+  const y = parse(b);
+  if (!x || !y) return false;
+  for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] < y[i];
+  return false;
 }
 
 /* Is the process still there? EPERM means it exists but is not ours to signal. */
@@ -226,7 +239,7 @@ async function restartIfOutdated(deps) {
   const s = await runningStatus(d.clientFactory);
   if (!isOutdatedVault(s)) return false;
   if (d.verify) await d.verify();
-  (d.out || out)('The running vault is from an older zn-gate; restarting it.');
+  (d.out || out)('The running vault is from an older zn-gate' + (s.version ? ' (' + s.version + ')' : '') + '; restarting it.');
   const pid = Number.isSafeInteger(s.pid) && s.pid > 0 ? s.pid : null;
   await (d.lock || daemon.lock)({});
   const alive = d.isAlive || pidAlive;
@@ -272,7 +285,12 @@ async function unlockCmd(args, deps) {
   if (agent) throw new Error(messages.agentRefusal(znCommand('unlock'), agent));
   // Already unlocked: say so before anything is asked. An outdated vault still goes on to the restart below.
   const running = await runningStatus(d.clientFactory);
-  if (running && !isOutdatedVault(running)) throw new Error(messages.vaultAlreadyUnlocked());
+  // A current vault is left alone: that is a success. `--foreground` wanted a vault in this terminal, so it still refuses.
+  if (running && !isOutdatedVault(running)) {
+    if (args.includes('--foreground')) throw new Error(messages.vaultAlreadyUnlocked());
+    out(messages.vaultAlreadyUnlocked());
+    return 0;
+  }
   const meta = keychain.readMeta({});
   const backend = asked || (meta && meta.backend) || keychain.detectBackend();
   opts.backend = backend;

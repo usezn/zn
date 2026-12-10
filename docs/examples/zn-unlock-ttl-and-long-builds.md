@@ -36,7 +36,7 @@ npx -y zn-gate vault status
 Vault: unlocked (backend passphrase, locks after 120 min idle, or at 19:13 (in 6 h) at the latest, zn-gate 1.18.0)
 ```
 
-(A second line names the folder of the vault and is left out here.) You cannot change the limits of a vault that is already open. A second `unlock` stops with `The vault is already unlocked, so there is nothing to do.` and exit code `1`. Run `lock` first, then unlock again with the new values.
+(A second line names the folder of the vault and is left out here.) You cannot change the limits of a vault that is already open. A second `unlock` prints `The vault is already unlocked, so there is nothing to do.` and exits with `0`, without asking for the passphrase (a vault from an older zn-gate is restarted instead). Run `lock` first, then unlock again with the new values.
 
 ## What happens to a command that is already running
 

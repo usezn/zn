@@ -108,7 +108,7 @@ When the program that `zn run` started ends normally, `zn run` exits with that p
 |---|---|---|
 | `secret`, `env`, `hooks`, `vault log` | `0`, `1`, `64`, `77` | `0` done; `1` another error; `64` wrong usage; `77` refused on purpose (`secret get` always exits `77`). |
 | `run` | the code of your command, `1`, `64`, `77`, `127` | Your command's own code; `1` another error; `64` wrong usage; `77` not allowed or not approved; `127` the program was not found. |
-| `unlock` | `0`, `1`, `2` | `0` unlocked; `1` an error, for example the vault could not be opened; `2` the command was used wrongly. |
+| `unlock` | `0`, `1`, `2` | `0` unlocked, or already unlocked by this version of zn-gate (nothing to do); `1` an error, also `unlock --foreground` when the vault is already unlocked, for example the vault could not be opened; `2` the command was used wrongly. |
 | `lock` | `0`, `2` | `0` done, also when the vault was not unlocked; `2` the command was used wrongly. |
 | `vault` and `vault status` | `0`, `2` | `0` done; `2` wrong usage. |
 | `vault log export` | `0`, `1`, `2` | `0` done; `1` error; `2` without `--otlp`. |

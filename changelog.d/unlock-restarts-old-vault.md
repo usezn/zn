@@ -1,0 +1,2 @@
+### Fixed
+- `zn unlock` now restarts a running vault that comes from an older zn-gate, also when it only differs in version, so an update takes effect without a separate `zn lock`. On a vault that is already unlocked by the same version, `zn unlock` prints that there is nothing to do and exits with `0` instead of `1` (`unlock --foreground` still refuses). `zn vault status` flags a vault from an older version as outdated.

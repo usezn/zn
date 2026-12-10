@@ -1752,7 +1752,7 @@ The vault being locked, damaged or refusing a keychain are in [section 5](#5-you
 
 #### "The vault is already unlocked"
 
-**What happened:** you ran `zn unlock` while the vault is open. There is nothing to do.
+**What happened:** you ran `zn unlock` while the vault is open. There is nothing to do, and the command exits with `0`. (`zn unlock --foreground` refuses with this message and exits with `1`.) If the open vault comes from an older zn-gate, `zn unlock` restarts it instead.
 
 **What to do:** nothing. To unlock it again, run `zn lock` in your own terminal first.
 
