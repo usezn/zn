@@ -27,6 +27,7 @@ Each question links to its answer further down this page.
 | [Can I remove only one part?](#10-can-i-remove-only-one-part) | Yes. Remove the plugin, one agent's hooks, or the MCP wrapping. |
 | [Where is my data?](#14-where-is-my-data) | On your computer. Only the optional cloud check sends text, and only when you turn it on. |
 | [My agent cannot change a `.env` file from the shell. How do I edit it?](#19-my-agent-cannot-change-a-env-file-from-the-shell-how-do-i-edit-it) | Use the agent's own file tools, or edit it yourself. To load it, use `--env-file` or `dotenv -e`. |
+| [How do I keep zn-gate's files in another folder?](#20-how-do-i-keep-zn-gates-files-in-another-folder) | Set `ZN_HOME` to a full path. Files already in `~/.zn` are not moved. |
 
 ## Update
 
@@ -312,3 +313,26 @@ These stay refused when they name a project `.env`:
 - `python3 -m venv .env`. Give the virtual environment another name, for example `python3 -m venv .venv`. This also applies when `.env` is a folder. Listing it, reading it, removing it and running the environment with `source .env/bin/activate` still pass.
 
 Separate from this, a command that reads a `.env` holding plain-text secrets is still blocked: see [section 6 of troubleshooting](troubleshooting.md#6-your-agent-was-blocked-env-holds-plain-text-secrets). More in [the block messages](troubleshooting.md#zn-cannot-tell-whether-this-command-writes-env-so-shell-writes-to-env-files-are-blocked) and the [threat model](threat-model.md).
+
+## Where zn-gate keeps its files
+
+### 20. How do I keep zn-gate's files in another folder?
+
+Set the `ZN_HOME` environment variable to the folder you want, as a full path, before you start zn-gate or your agent. A relative path is read from the folder you run zn-gate in, so it can point somewhere else next time.
+
+In Bash or Zsh, for the current shell (add the line to your shell profile, for example `~/.bashrc` or `~/.zshrc`, to keep it):
+
+```bash
+export ZN_HOME="$HOME/zn-state"
+```
+
+In PowerShell, for the current session, and then for your user account in new terminals:
+
+```powershell
+$env:ZN_HOME = Join-Path $HOME 'zn-state'
+[Environment]::SetEnvironmentVariable('ZN_HOME', (Join-Path $HOME 'zn-state'), 'User')
+```
+
+Start your agent from a terminal where `ZN_HOME` is set, so its hooks use the same folder. On Windows, choose a folder on a local NTFS drive, see [the vault message on Windows](troubleshooting.md#zn-could-not-make-the-vault-private-to-your-windows-account).
+
+zn-gate does not move the files that are already in `~/.zn`. It starts with an empty folder at the new place, and the old files stay where they are. A few settings and records are always read from `~/.zn` in your own home folder, whatever `ZN_HOME` says. [Files and folders](files-and-folders.md) lists what is in the folder, and the `ZN_HOME` row in [All environment variables](cli.md#all-environment-variables) shows what it changes.
