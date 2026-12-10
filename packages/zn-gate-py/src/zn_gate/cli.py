@@ -1291,7 +1291,7 @@ def build_parser() -> argparse.ArgumentParser:
     analyze_parser.add_argument("--key", help="API key for zn Cloud Gate")
     analyze_parser.add_argument("--stage", default="v30", help="Cloud gate stage (default: v30)")
     analyze_parser.add_argument("--url", help="Custom API endpoint URL")
-    analyze_parser.add_argument("--local-only", action="store_true", help="Force local deterministic rules only")
+    analyze_parser.add_argument("--local-only", action="store_true", help="Never use the cloud, even if ZN_CLOUD=1 is set")
     analyze_parser.add_argument("--long-input", choices=["windows", "off"], help="Long texts sent to the cloud: overlapping 512-token windows (default) or the first 512 tokens only")
     analyze_parser.add_argument("--json", action="store_true", help="Output as JSON (the only output format; accepted so existing scripts keep working)")
 
