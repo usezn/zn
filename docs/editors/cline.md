@@ -36,7 +36,7 @@ You need three things:
    If the file already has a `"mcpServers"` section, add only the `"zn-gate": {...}` part inside it.
 4. Save the file. The `zn-gate` server appears in Cline's list of MCP servers.
 
-Status: these steps follow Cline's documentation; not yet verified by us in Cline.
+Status: checked on 2026-12-10 against the Cline documentation at docs.cline.bot/mcp/mcp-overview: the `mcpServers` section, the `command`, `args`, `disabled` and `autoApprove` keys, and the settings file opened from the extension match. The server itself was run with `npx -y zn-gate mcp` and a scripted stdio client: it answered `initialize` and `tools/list` and listed its four tools. Not checked: the Cline panel steps, and the server inside Cline, which we have not run.
 
 ## What zn-gate protects in Cline, and what it does not
 

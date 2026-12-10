@@ -13,11 +13,11 @@ zn-gate protects most where an agent lets it hook into its own tools: there it c
 | [GitHub Copilot (CLI experimental, VS Code not tested)](vscode.md) | `zn hooks install copilot` | Yes | Yes (read-type and shell tools) | Only servers you wrap | No | Documented for VS Code, not tested in the app; run end to end with Copilot CLI 1.0.98 |
 | [Google Antigravity](antigravity.md) | `zn hooks install antigravity` | Yes | **No** (Antigravity hooks cannot rewrite output) | Only servers you wrap | No | Formats checked; hand-tested on Windows; no automated end-to-end run |
 | [ZCode desktop app](zcode.md) | `zn hooks install zcode` | Yes | **No** (ZCode hooks cannot rewrite tool output; zn adds a notice) | Only servers you wrap | Yes (blocked, not cleaned) | Tested end to end on the official ZCode desktop app 3.16.3 on Linux x64 (October 2026). The same checks passed on Windows x64 (Windows Server 2022, same app version), for an administrator and for a standard user, through the agent the app ships; the Windows app window itself was not driven. macOS was not tested. |
-| [Windsurf (Devin Desktop)](windsurf.md) | MCP server | No | No | Only servers you wrap | No | Not yet verified |
-| [Cline](cline.md) | MCP server | No | No | Only servers you wrap | No | Not yet verified |
+| [Windsurf (Devin Desktop)](windsurf.md) | MCP server | No | No | Only servers you wrap | No | Config and server checked; not run in the editor |
+| [Cline](cline.md) | MCP server | No | No | Only servers you wrap | No | Config and server checked; not run in the editor |
 | [Zed](zed.md) | MCP server | No | No | Only servers you wrap | No | Not yet verified |
 | [JetBrains AI Assistant](jetbrains.md) | MCP server | No | No | Only servers you wrap | No | Not yet verified |
-| [Continue](continue.md) | MCP server | No | No | Only servers you wrap | No | Not yet verified |
+| [Continue](continue.md) | MCP server | No | No | Only servers you wrap | No | Config and server checked; not run in the editor |
 
 "Only servers you wrap" means that the results of the MCP servers you start through `zn-gate shield` are checked; each page shows how. The hooks need zn-gate 1.5 or later from npm (`npm install -g zn-gate`). Per-agent details for the hooks: [compat.md](../compat.md).
 

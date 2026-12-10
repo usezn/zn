@@ -26,7 +26,7 @@ Set up zn-gate in Windsurf (Devin Desktop, Cascade) in two minutes: add it as an
    If the file already has a `"mcpServers"` section, add only the `"zn-gate": {...}` part inside it.
 4. Save the file and refresh the MCP servers in the Cascade panel (or restart the app).
 
-Status: these steps follow Windsurf's documentation; not yet verified by us in Windsurf.
+Status: checked on 2026-12-10 against the Windsurf (Devin Desktop) documentation at docs.devin.ai/desktop/devin-local/customizations: the user file `~/.config/devin/mcp_config.json` and the `stdio` transport match. The server itself was run with `npx -y zn-gate mcp` and a scripted stdio client: it answered `initialize` and `tools/list` and listed its four tools. Not checked: the `mcpServers` key name and the Windows path (that page shows neither), and the server inside Windsurf, which we have not run.
 
 ## What zn-gate protects in Windsurf, and what it does not
 

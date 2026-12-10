@@ -36,7 +36,7 @@ Set up zn-gate in Continue in two minutes: add it as an MCP server, and what zn-
 
 A complete example with made-up values, and how to check it, is in [Continue setup example](../examples/continue-hook-setup.md).
 
-Status: these steps follow Continue's documentation; not yet verified by us in Continue.
+Status: checked on 2026-12-10 against the Continue documentation at docs.continue.dev/customize/deep-dives/mcp: the `mcpServers` list, `type: stdio`, `command` and `args`, the `.continue/mcpServers/` folder, and the `name`, `version` and `schema` lines of standalone files match. The server itself was run with `npx -y zn-gate mcp` and a scripted stdio client: it answered `initialize` and `tools/list` and listed its four tools. Not checked: the server inside Continue, which we have not run.
 
 ## What zn-gate protects in Continue, and what it does not
 
