@@ -63,6 +63,7 @@ In a pipeline, branch on the exit code and not on the text a command prints. The
 | The command was used wrongly | `2`, or `64` for `run`, `secret`, `env`, `hooks` and `vault log` | most commands |
 | The command needs a person at a terminal | `77` for `uninstall`, `hooks install` and `hooks uninstall`, `2` for `pins` | a pipeline has no interactive terminal, so do not run these there |
 | A scan was not complete | `3` | `scan` |
+| The command runs until you stop it | no code of its own | `mcp`, `secrets-mcp`, `shield` and `evidence --ui` are servers or wrappers: do not start them in a pipeline without a way to stop them. With no input left on a closed standard input, `mcp` and `secrets-mcp` end with `0`. `unlock --passphrase-stdin` reads until the pipe is closed, so close it (`printf '%s' "$PASS" \| zn-gate unlock --passphrase-stdin`) |
 | The program that `run` should start was not found | `127` | `run` |
 | `run` was stopped by a signal | `130` after `SIGINT`, `143` after any other signal | `run` |
 

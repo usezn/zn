@@ -1351,6 +1351,24 @@ def known_commands(parser: argparse.ArgumentParser) -> frozenset[str]:
 
 
 def main() -> int:
+    """Run the command. A reader that closes the pipe early (`zn-gate scan . | head`) is not an error to shout about."""
+    try:
+        try:
+            code = _run()
+        finally:
+            sys.stdout.flush()  # a reader that left shows up here when the output was buffered
+        return code
+    except BrokenPipeError:
+        # Point the rest of the output (the flush at exit) at the null device, so Python
+        # does not print a traceback or "Exception ignored" for it, and fail with 1.
+        try:
+            os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        except (OSError, ValueError):
+            pass
+        return 1
+
+
+def _run() -> int:
     _configure_output_streams()
     first = sys.argv[1] if len(sys.argv) > 1 else None
     if first == "reach" and any(a in ("--history", "-h", "--help") or a.startswith("--max-seconds") for a in sys.argv[2:]):

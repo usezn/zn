@@ -63,7 +63,7 @@ class TestMainExitCodes(unittest.TestCase):
 
 @unittest.skipIf(os.name == "nt", "closed pipe behaviour is checked on POSIX")
 class TestClosedStandardOutput(unittest.TestCase):
-    def test_closed_stdout_ends_the_process_with_a_failure_and_no_hang(self):
+    def test_closed_stdout_ends_the_process_with_a_failure_and_no_traceback(self):
         for args in (["--help"], [], ["version"]):
             with self.subTest(args=args):
                 proc = subprocess.Popen(
@@ -78,7 +78,9 @@ class TestClosedStandardOutput(unittest.TestCase):
                 proc.stderr.close()
                 code = proc.wait(timeout=60)
                 self.assertNotEqual(code, 0)
-                self.assertIn(b"BrokenPipeError", err)
+                self.assertEqual(code, 1)
+                self.assertNotIn(b"Traceback", err)
+                self.assertNotIn(b"Exception ignored", err)
 
 
 if __name__ == "__main__":
