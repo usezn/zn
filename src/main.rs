@@ -212,7 +212,12 @@ async fn main() -> Result<()> {
     // The key flags are global, so every command accepts them. Refuse them
     // here, before any command runs (the mcp path returns early), unless the
     // command actually uses a key.
-    reject_unused_key_flags(&args)?;
+    if let Err(e) = reject_unused_key_flags(&args) {
+        // A flag the command does not take is a usage error: exit 2, like clap's own.
+        <Args as clap::CommandFactory>::command()
+            .error(clap::error::ErrorKind::ArgumentConflict, e.to_string())
+            .exit();
+    }
 
     // MCP stdio mode owns stdout (protocol frames only): no branding, no tracing.
     // Handled here so intro()/init_tracing() below can never touch stdout.
@@ -1519,6 +1524,8 @@ impl AnalyzerPipeline {
 /// Exit code of `zn analyze` when a check turned on in the configuration could
 /// not run (the same code as a blocked action).
 const EXIT_CHECK_UNAVAILABLE: i32 = 2;
+/// Exit code of a command that could not do its job (docs/exit-codes.md).
+const EXIT_ERROR: i32 = 1;
 
 /// Exit code and stderr message for a verdict, or `None` when `zn analyze`
 /// exits normally (an allow, or any block that is not the fail-closed one).
@@ -1562,8 +1569,6 @@ fn oversize_outcome(len: usize) -> Option<(serde_json::Value, i32, String)> {
 }
 
 async fn analyze_text(text: String, config_path: Option<&std::path::Path>) -> Result<i32> {
-    let pipeline = build_pipeline(config_path).await?;
-
     // Read from stdin when no text is given.
     let (analysis_input, input_len) = if text.trim().is_empty() {
         let bytes = read_analyze_input(io::stdin()).await?;
@@ -1585,6 +1590,14 @@ async fn analyze_text(text: String, config_path: Option<&std::path::Path>) -> Re
         eprintln!("Error: {message}");
         return Ok(code);
     }
+    // Nothing to check is an error (exit 1), never an allow.
+    if analysis_input.trim().is_empty() {
+        eprintln!(
+            "Error: no text to analyze. Give the text as an argument or send it on standard input."
+        );
+        return Ok(EXIT_ERROR);
+    }
+    let pipeline = build_pipeline(config_path).await?;
     let output = pipeline.evaluate(analysis_input.trim()).await;
 
     println!("{}", serde_json::to_string(&output)?);
@@ -1592,6 +1605,11 @@ async fn analyze_text(text: String, config_path: Option<&std::path::Path>) -> Re
     if let Some((code, message)) = fail_closed_exit(&output) {
         eprintln!("Error: {message}");
         return Ok(code);
+    }
+
+    // A block by a rule exits with the code of a blocked action; the JSON verdict is unchanged.
+    if output["verdict"] == "block" {
+        return Ok(EXIT_CHECK_UNAVAILABLE);
     }
 
     Ok(0)
