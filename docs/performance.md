@@ -121,6 +121,8 @@ versions will differ by a few MB:
 Large outputs add only a few MB, but a command close to the size limit costs about twice the memory of a small one. This was measured on Linux only; Windows and
 macOS were not measured.
 
+The memory budget of 80 MiB is for normal commands, which stay well under it (about 63 MB here). The 99 KB commands go over it (118 MB and 135 MB).
+
 ## How to read these numbers
 
 - **Agent** is the coding agent that starts the hook: Claude Code, Codex CLI or Cursor.
