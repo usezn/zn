@@ -116,7 +116,10 @@ impl BatchPipeline {
                         }
                     }
                     Err(e) => {
-                        tracing::error!("Failed to embed text: {}", e);
+                        tracing::error!(
+                            "zn could not analyze this text with the AI model ({}).",
+                            crate::user_errors::plain_text(&e.to_string())
+                        );
                     }
                 }
             }
@@ -200,7 +203,10 @@ impl BatchPipeline {
                         }
                     }
                     Err(e) => {
-                        tracing::error!("Failed to embed text: {}", e);
+                        tracing::error!(
+                            "zn could not analyze this text with the AI model ({}).",
+                            crate::user_errors::plain_text(&e.to_string())
+                        );
                     }
                 }
             }

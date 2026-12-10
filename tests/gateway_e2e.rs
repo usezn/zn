@@ -421,7 +421,10 @@ fn a_denied_tool_call_gets_a_jsonrpc_error_and_never_reaches_the_upstream() {
     assert_eq!(error["id"], json!(7));
     assert_eq!(error["error"]["code"], json!(-32001), "{error}");
     let message = error["error"]["message"].as_str().unwrap_or_default();
-    assert!(message.contains("Restricted command"), "{error}");
+    assert!(
+        message.contains("runs a command your policy does not allow"),
+        "{error}"
+    );
 
     // The gateway handles frames in order, so once the sentinel is out, the denied call is
     // either already forwarded or never will be.

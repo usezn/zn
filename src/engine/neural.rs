@@ -45,7 +45,7 @@ impl NeuralEngine {
                 Ok(engine) => {
                     if drift_warn {
                         warn!(
-                            "FUSION: int8 ONNX carries ~1e-2..8e-2 score drift vs py calibration"
+                            "The AI model is using its compressed file (model_int8.onnx), so its scores can differ slightly from the full model (model.onnx)."
                         );
                     }
                     return Ok(engine);
@@ -54,14 +54,14 @@ impl NeuralEngine {
             }
         }
         Err(last_err.map_or_else(
-            || anyhow!("no model.onnx / model_int8.onnx in {:?}", model_dir),
-            |(w, e)| e.context(format!("{w} unusable in candle-onnx")),
+            || anyhow!("The AI model files are missing from {} (expected model.onnx and head.json). Reinstall zn or download the model again.", crate::user_errors::display_path(model_dir)),
+            |(w, e)| e.context(format!("the AI model file {w} could not be loaded")),
         ))
     }
 
     fn try_weights(model_dir: &std::path::Path, weights: &'static str) -> Result<Self> {
         let model = OnnxModel::open(model_dir, weights)?;
-        let head = Head::load(model_dir)?.ok_or_else(|| anyhow!("missing head.json"))?;
+        let head = Head::load(model_dir)?.ok_or_else(|| anyhow!("The AI model folder has no head.json file. Reinstall zn or download the model again."))?;
         let engine = Self {
             model,
             head,
@@ -100,11 +100,14 @@ pub fn shared_engine(cfg: &FusionConfig) -> Option<Arc<NeuralEngine>> {
         .get_or_init(|| {
             match NeuralEngine::new(&crate::ai::embedder::expand_tilde(&cfg.model_path)) {
                 Ok(e) => {
-                    info!("FUSION: neural camera loaded (model_id={})", cfg.model_id);
+                    info!("The AI model is loaded (model_id={}).", cfg.model_id);
                     Some(Arc::new(e))
                 }
                 Err(e) => {
-                    warn!("FUSION DISABLED: cannot load model: {e}");
+                    warn!(
+                        "The AI model could not be loaded ({}). zn is using the rule checks only.",
+                        crate::user_errors::plain_text(&format!("{e:#}"))
+                    );
                     None
                 }
             }
@@ -169,7 +172,10 @@ fn decide_with_score(
         Err(e) => {
             // Inference hiccup: this call falls back to the rules gate and the
             // caller is told, so it can refuse instead of reporting a plain allow.
-            warn!("FUSION: scoring failed, degrading to rules gate: {e}");
+            warn!(
+                "The AI check failed for this call ({}). zn used the rule checks only for it.",
+                crate::user_errors::plain_text(&format!("{e:#}"))
+            );
             return (
                 rules_hit,
                 None,
@@ -509,7 +515,7 @@ mod tests {
     fn neural_new_without_any_weights_reports_missing_files() {
         let dir = tempfile::tempdir().unwrap();
         let err = NeuralEngine::new(dir.path()).err().expect("must fail");
-        assert!(err.to_string().contains("no model.onnx"), "{err}");
+        assert!(err.to_string().contains("model files are missing"), "{err}");
     }
 
     #[test]
@@ -517,7 +523,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("model.onnx"), b"\xff\xff not an onnx file").unwrap();
         let err = NeuralEngine::new(dir.path()).err().expect("must fail");
-        assert!(err.to_string().contains("model.onnx unusable"), "{err}");
+        assert!(
+            err.to_string()
+                .contains("model file model.onnx could not be loaded"),
+            "{err}"
+        );
     }
 
     #[test]
@@ -527,7 +537,8 @@ mod tests {
         std::fs::write(dir.path().join("model_int8.onnx"), b"\xff\xff").unwrap();
         let err = NeuralEngine::new(dir.path()).err().expect("must fail");
         assert!(
-            err.to_string().contains("model_int8.onnx unusable"),
+            err.to_string()
+                .contains("model file model_int8.onnx could not be loaded"),
             "{err}"
         );
     }
@@ -538,7 +549,7 @@ mod tests {
         let err = NeuralEngine::try_weights(dir.path(), "model.onnx")
             .err()
             .expect("must fail");
-        assert!(err.to_string().contains("missing head.json"), "{err}");
+        assert!(err.to_string().contains("no head.json file"), "{err}");
     }
 
     #[test]

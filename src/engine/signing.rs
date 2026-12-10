@@ -31,10 +31,10 @@ impl PolicyVerifier {
         pq_key_hex: Option<&str>,
     ) -> Result<Self> {
         let public_key = if let Some(hex) = public_key_hex {
-            let bytes = hex::decode(hex).map_err(|e| anyhow!("Invalid public key hex: {}", e))?;
+            let bytes = hex::decode(hex).map_err(|_| anyhow!("The policy signing key (ZN_SIGNING_PUBLIC_KEY) is not valid: it must be 64 characters (0-9 and a-f). Check the value you copied."))?;
             let key_bytes: [u8; 32] = bytes
                 .try_into()
-                .map_err(|_| anyhow!("Public key must be 32 bytes"))?;
+                .map_err(|_| anyhow!("The policy signing key (ZN_SIGNING_PUBLIC_KEY) is not valid: it must be 64 characters (0-9 and a-f)."))?;
             Some(VerifyingKey::from_bytes(&key_bytes)?)
         } else {
             None
@@ -44,11 +44,11 @@ impl PolicyVerifier {
         // signed with it fail, because their signatures cannot be decoded as ML-DSA-65.
         let pq_public_key = if let Some(hex) = pq_key_hex {
             let bytes =
-                hex::decode(hex).map_err(|e| anyhow!("Invalid PQ public key hex: {}", e))?;
+                hex::decode(hex).map_err(|_| anyhow!("The post-quantum policy signing key (ZN_PQ_PUBLIC_KEY) is not valid: it must use only the characters 0-9 and a-f."))?;
             let encoded =
                 EncodedVerifyingKey::<MlDsa65>::try_from(bytes.as_slice()).map_err(|_| {
                     anyhow!(
-                        "Invalid PQ public key: an ML-DSA-65 public key is {} bytes, got {}",
+                        "The post-quantum policy signing key (ZN_PQ_PUBLIC_KEY) is not valid: ML-DSA-65 keys are {} bytes, this one has {}.",
                         EncodedVerifyingKey::<MlDsa65>::default().len(),
                         bytes.len()
                     )
@@ -76,21 +76,32 @@ impl PolicyVerifier {
         if let Some(pk) = &self.public_key {
             let sig_path = wasm_path.with_extension("wasm.sig");
             if !sig_path.exists() {
-                return Err(anyhow!("Missing required signature file: {:?}", sig_path));
+                return Err(anyhow!(
+                    "The policy file {} has no signature file ({}), so zn did not load it. Add the signature file or remove the signing key setting.",
+                    crate::user_errors::display_path(wasm_path),
+                    crate::user_errors::display_path(&sig_path)
+                ));
             }
 
-            let sig_b64 = std::fs::read_to_string(&sig_path)
-                .map_err(|e| anyhow!("Failed to read signature file: {}", e))?;
+            let sig_b64 = std::fs::read_to_string(&sig_path).map_err(|e| {
+                anyhow!(
+                    "zn could not read the policy signature file: {}",
+                    crate::user_errors::plain_text(&e.to_string())
+                )
+            })?;
 
             let sig_bytes = general_purpose::STANDARD
                 .decode(sig_b64.trim())
-                .map_err(|e| anyhow!("Invalid signature base64: {}", e))?;
+                .map_err(|_| anyhow!("The policy signature is damaged (it cannot be read). Sign the policy file again."))?;
 
-            let signature = Signature::from_slice(&sig_bytes)
-                .map_err(|e| anyhow!("Invalid signature format: {}", e))?;
+            let signature = Signature::from_slice(&sig_bytes).map_err(|_| {
+                anyhow!(
+                    "The policy signature is damaged (wrong format). Sign the policy file again."
+                )
+            })?;
 
             pk.verify(wasm_bytes, &signature)
-                .map_err(|_| anyhow!("Classic signature mismatch for policy"))?;
+                .map_err(|_| anyhow!("The policy signature does not match the policy file, so zn did not load it. Sign the file again or use the matching signing key."))?;
 
             info!("Classic signature (Ed25519) verified for {:?}", wasm_path);
             verified_at_least_one = true;
@@ -102,23 +113,28 @@ impl PolicyVerifier {
             if !sig_path.exists() {
                 // If PQ key is configured, PQ signature is MANDATORY
                 return Err(anyhow!(
-                    "Post-Quantum signature REQUIRED but missing: {:?}",
-                    sig_path
+                    "The policy file {} needs a second (post-quantum) signature and has none ({}). Add the signature file or remove ZN_PQ_PUBLIC_KEY.",
+                    crate::user_errors::display_path(wasm_path),
+                    crate::user_errors::display_path(&sig_path)
                 ));
             }
 
-            let sig_b64 = std::fs::read_to_string(&sig_path)
-                .map_err(|e| anyhow!("Failed to read PQ signature file: {}", e))?;
+            let sig_b64 = std::fs::read_to_string(&sig_path).map_err(|e| {
+                anyhow!(
+                    "zn could not read the post-quantum signature file: {}",
+                    crate::user_errors::plain_text(&e.to_string())
+                )
+            })?;
 
             let sig_bytes = general_purpose::STANDARD
                 .decode(sig_b64.trim())
-                .map_err(|e| anyhow!("Invalid PQ signature base64: {}", e))?;
+                .map_err(|_| anyhow!("The post-quantum policy signature is damaged (it cannot be read). Sign the policy file again."))?;
 
             let signature = ml_dsa::Signature::<MlDsa65>::try_from(sig_bytes.as_slice())
-                .map_err(|_| anyhow!("Invalid PQ signature format"))?;
+                .map_err(|_| anyhow!("The post-quantum policy signature is damaged (wrong format). Sign the policy file again."))?;
 
             ml_dsa::Verifier::verify(pq_pk, wasm_bytes, &signature)
-                .map_err(|_| anyhow!("Post-Quantum signature mismatch for policy"))?;
+                .map_err(|_| anyhow!("The post-quantum policy signature does not match the policy file, so zn did not load it. Sign the file again or use the matching key."))?;
 
             info!(
                 "Post-Quantum signature (ML-DSA-65) verified for {:?}",
@@ -129,7 +145,7 @@ impl PolicyVerifier {
 
         if !verified_at_least_one && (self.public_key.is_some() || self.pq_public_key.is_some()) {
             return Err(anyhow!(
-                "Policy signatures configured but verification failed"
+                "zn could not verify the signature of this policy file, so it did not load it. Check the policy signing key settings."
             ));
         }
 
@@ -409,13 +425,13 @@ mod tests {
 
     #[test]
     fn key_errors_name_the_problem() {
-        assert!(error_of(PolicyVerifier::with_keys(Some("zz"), None))
-            .contains("Invalid public key hex"));
-        assert!(error_of(PolicyVerifier::with_keys(Some("00"), None)).contains("32 bytes"));
-        assert!(error_of(PolicyVerifier::with_keys(None, Some("zz")))
-            .contains("Invalid PQ public key hex"));
+        assert!(
+            error_of(PolicyVerifier::with_keys(Some("zz"), None)).contains("ZN_SIGNING_PUBLIC_KEY")
+        );
+        assert!(error_of(PolicyVerifier::with_keys(Some("00"), None)).contains("64 characters"));
+        assert!(error_of(PolicyVerifier::with_keys(None, Some("zz"))).contains("ZN_PQ_PUBLIC_KEY"));
         let msg = error_of(PolicyVerifier::with_keys(None, Some("00")));
-        assert!(msg.contains("ML-DSA-65") && msg.contains("got 1"), "{msg}");
+        assert!(msg.contains("ML-DSA-65") && msg.contains("has 1"), "{msg}");
     }
 
     #[test]
@@ -438,25 +454,30 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let wasm = policy_with_signature(dir.path(), None);
-        assert!(message_of(dir.path(), &wasm, MESSAGE).contains("Missing required signature file"));
+        assert!(message_of(dir.path(), &wasm, MESSAGE).contains("has no signature file"));
 
         let dir = tempfile::tempdir().unwrap();
         let wasm = policy_with_signature(dir.path(), Some("***not base64***"));
-        assert!(message_of(dir.path(), &wasm, MESSAGE).contains("Invalid signature base64"));
+        assert!(message_of(dir.path(), &wasm, MESSAGE)
+            .contains("signature is damaged (it cannot be read)"));
 
         let dir = tempfile::tempdir().unwrap();
         let wasm = policy_with_signature(dir.path(), Some("AAAA"));
-        assert!(message_of(dir.path(), &wasm, MESSAGE).contains("Invalid signature format"));
+        assert!(
+            message_of(dir.path(), &wasm, MESSAGE).contains("signature is damaged (wrong format)")
+        );
 
         let dir = tempfile::tempdir().unwrap();
         let wasm = policy_with_signature(dir.path(), Some(SIGNATURE_B64));
-        assert!(message_of(dir.path(), &wasm, &[0x73]).contains("Classic signature mismatch"));
+        assert!(message_of(dir.path(), &wasm, &[0x73])
+            .contains("signature does not match the policy file"));
 
         // A signature path that cannot be read as a file (here a directory).
         let dir = tempfile::tempdir().unwrap();
         let wasm = policy_with_signature(dir.path(), None);
         std::fs::create_dir(dir.path().join("policy.wasm.sig")).unwrap();
-        assert!(message_of(dir.path(), &wasm, MESSAGE).contains("Failed to read signature file"));
+        assert!(message_of(dir.path(), &wasm, MESSAGE)
+            .contains("could not read the policy signature file"));
     }
 
     #[test]
@@ -467,26 +488,41 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let wasm = pq_policy(dir.path(), MESSAGE, None);
         let msg = verifier.verify(MESSAGE, &wasm).unwrap_err().to_string();
-        assert!(msg.contains("REQUIRED but missing"), "{msg}");
+        assert!(
+            msg.contains("needs a second (post-quantum) signature"),
+            "{msg}"
+        );
 
         std::fs::write(dir.path().join("policy.wasm.pqs"), "***not base64***").unwrap();
         let msg = verifier.verify(MESSAGE, &wasm).unwrap_err().to_string();
-        assert!(msg.contains("Invalid PQ signature base64"), "{msg}");
+        assert!(
+            msg.contains("policy signature is damaged (it cannot be read)"),
+            "{msg}"
+        );
 
         let wasm = pq_policy(dir.path(), MESSAGE, Some(&[1u8, 2, 3]));
         let msg = verifier.verify(MESSAGE, &wasm).unwrap_err().to_string();
-        assert!(msg.contains("Invalid PQ signature format"), "{msg}");
+        assert!(
+            msg.contains("policy signature is damaged (wrong format)"),
+            "{msg}"
+        );
 
         let good = ml_dsa_sign(&sk, MESSAGE);
         let wasm = pq_policy(dir.path(), MESSAGE, Some(&good));
         verifier.verify(MESSAGE, &wasm).unwrap();
         let msg = verifier.verify(&[0x73], &wasm).unwrap_err().to_string();
-        assert!(msg.contains("Post-Quantum signature mismatch"), "{msg}");
+        assert!(
+            msg.contains("signature does not match the policy file"),
+            "{msg}"
+        );
 
         std::fs::remove_file(dir.path().join("policy.wasm.pqs")).unwrap();
         std::fs::create_dir(dir.path().join("policy.wasm.pqs")).unwrap();
         let msg = verifier.verify(MESSAGE, &wasm).unwrap_err().to_string();
-        assert!(msg.contains("Failed to read PQ signature file"), "{msg}");
+        assert!(
+            msg.contains("could not read the post-quantum signature file"),
+            "{msg}"
+        );
     }
 
     #[test]

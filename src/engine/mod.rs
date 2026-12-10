@@ -63,19 +63,34 @@ pub fn policy_file_path(dir: impl AsRef<Path>, name: &str) -> Result<PathBuf> {
         return Err(invalid_policy_name_error());
     }
     let dir = dir.as_ref();
-    std::fs::create_dir_all(dir)
-        .map_err(|e| anyhow!("Failed to create policy directory {:?}: {}", dir, e))?;
-    let base = dir
-        .canonicalize()
-        .map_err(|e| anyhow!("Failed to resolve policy directory {:?}: {}", dir, e))?;
+    std::fs::create_dir_all(dir).map_err(|e| {
+        anyhow!(
+            "zn could not create the policy folder {}: {}",
+            crate::user_errors::display_path(dir),
+            crate::user_errors::plain_text(&e.to_string())
+        )
+    })?;
+    let base = dir.canonicalize().map_err(|e| {
+        anyhow!(
+            "zn could not open the policy folder {}: {}",
+            crate::user_errors::display_path(dir),
+            crate::user_errors::plain_text(&e.to_string())
+        )
+    })?;
     let path = base.join(format!("{}.wasm", name));
     let resolved = match path.canonicalize() {
         Ok(p) => p,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => path.clone(),
-        Err(e) => return Err(anyhow!("Failed to resolve policy file {:?}: {}", path, e)),
+        Err(e) => {
+            return Err(anyhow!(
+                "zn could not open the policy file {}: {}",
+                crate::user_errors::display_path(&path),
+                crate::user_errors::plain_text(&e.to_string())
+            ))
+        }
     };
     if resolved.parent() != Some(base.as_path()) || !resolved.starts_with(&base) {
-        return Err(anyhow!("Policy file must be inside the policy directory"));
+        return Err(anyhow!("The policy file must be inside the policy folder."));
     }
     Ok(path)
 }
@@ -104,29 +119,49 @@ pub fn remove_policy_file(dir: impl AsRef<Path>, name: &str) -> Result<bool> {
         }
     };
     let wanted = std::ffi::OsString::from(format!("{}.wasm", name));
-    let entries = std::fs::read_dir(&base)
-        .map_err(|e| anyhow!("Failed to list policy directory {:?}: {}", base, e))?;
+    let entries = std::fs::read_dir(&base).map_err(|e| {
+        anyhow!(
+            "zn could not list the policy folder {}: {}",
+            crate::user_errors::display_path(&base),
+            crate::user_errors::plain_text(&e.to_string())
+        )
+    })?;
     for entry in entries {
-        let entry =
-            entry.map_err(|e| anyhow!("Failed to list policy directory {:?}: {}", base, e))?;
+        let entry = entry.map_err(|e| {
+            anyhow!(
+                "zn could not list the policy folder {}: {}",
+                crate::user_errors::display_path(&base),
+                crate::user_errors::plain_text(&e.to_string())
+            )
+        })?;
         if entry.file_name() != wanted {
             continue;
         }
         let path = entry.path();
         if path.parent() != Some(base.as_path()) {
-            return Err(anyhow!("Policy file must be inside the policy directory"));
+            return Err(anyhow!("The policy file must be inside the policy folder."));
         }
         // symlink_metadata never follows a symlink, so a link (even a
         // dangling one) is seen as a link and refused.
-        let meta = std::fs::symlink_metadata(&path)
-            .map_err(|e| anyhow!("Failed to read policy file {:?}: {}", path, e))?;
+        let meta = std::fs::symlink_metadata(&path).map_err(|e| {
+            anyhow!(
+                "zn could not read the policy file {}: {}",
+                crate::user_errors::display_path(&path),
+                crate::user_errors::plain_text(&e.to_string())
+            )
+        })?;
         if meta.file_type().is_symlink() {
-            return Err(anyhow!("Policy file {:?} is a symlink", path));
+            return Err(anyhow!("zn only loads policy files that are real files, not links: {} is a link. Replace it with a copy of the file.", crate::user_errors::display_path(&path)));
         }
         if !meta.is_file() {
-            return Err(anyhow!("Policy file {:?} is not a regular file", path));
+            return Err(anyhow!("zn only loads policy files that are real files: {} is not one. Replace it with a copy of the file.", crate::user_errors::display_path(&path)));
         }
-        std::fs::remove_file(&path).map_err(|e| anyhow!("Failed to delete policy file: {}", e))?;
+        std::fs::remove_file(&path).map_err(|e| {
+            anyhow!(
+                "zn could not delete the policy file: {}",
+                crate::user_errors::plain_text(&e.to_string())
+            )
+        })?;
         return Ok(true);
     }
     Ok(false)
@@ -393,8 +428,13 @@ impl ZnEngine {
             .ok_or_else(|| anyhow!("Invalid policy filename"))?
             .to_string();
 
-        let bytes = std::fs::read(path)
-            .map_err(|e| anyhow!("Failed to read policy file {:?}: {}", path, e))?;
+        let bytes = std::fs::read(path).map_err(|e| {
+            anyhow!(
+                "zn could not read the policy file {}: {}",
+                crate::user_errors::display_path(path),
+                crate::user_errors::plain_text(&e.to_string())
+            )
+        })?;
 
         // Verify integrity before loading
         self.verify_policy_integrity(&bytes, path)?;
@@ -402,8 +442,13 @@ impl ZnEngine {
         // Verify cryptographic signature if public key is configured
         self.verifier.verify(&bytes, path)?;
 
-        let module = Module::new(&self.engine, bytes)
-            .map_err(|e| anyhow!("Failed to compile WASM policy {:?}: {}", path, e))?;
+        let module = Module::new(&self.engine, bytes).map_err(|e| {
+            anyhow!(
+                "zn could not load the policy program {}: {}",
+                crate::user_errors::display_path(path),
+                crate::user_errors::plain_text(&e.to_string())
+            )
+        })?;
 
         self.policies.insert(name.clone(), Arc::new(module));
         info!("Registered policy: {}", name);
@@ -429,10 +474,13 @@ impl ZnEngine {
 
         let mut module = None;
         self.verifier.verify_then_write(bytes, path, |b| {
-            module = Some(
-                Module::new(&self.engine, b)
-                    .map_err(|e| anyhow!("Failed to compile WASM policy {:?}: {}", path, e))?,
-            );
+            module = Some(Module::new(&self.engine, b).map_err(|e| {
+                anyhow!(
+                    "zn could not load the policy program {}: {}",
+                    crate::user_errors::display_path(path),
+                    crate::user_errors::plain_text(&e.to_string())
+                )
+            })?);
             Ok(())
         })?;
 
@@ -627,8 +675,13 @@ impl ZnEngine {
             }
         }
 
-        Module::new(&self.engine, bytes)
-            .map_err(|e| anyhow!("Failed to compile WASM policy '{}': {}", name, e))
+        Module::new(&self.engine, bytes).map_err(|e| {
+            anyhow!(
+                "zn could not load the policy program '{}': {}",
+                name,
+                crate::user_errors::plain_text(&e.to_string())
+            )
+        })
     }
 
     /// Check a tool call against a loaded policy module with optional agent identity
@@ -1200,12 +1253,14 @@ mod tests {
         let err = e
             .register_policy_from_file(dir.join("missing.wasm"))
             .unwrap_err();
-        assert!(err.to_string().contains("Failed to read policy file"));
+        assert!(err.to_string().contains("could not read the policy file"));
 
         let bad = dir.join("bad.wasm");
         std::fs::write(&bad, b"not a wasm module").unwrap();
         let err = e.register_policy_from_file(&bad).unwrap_err();
-        assert!(err.to_string().contains("Failed to compile WASM policy"));
+        assert!(err
+            .to_string()
+            .contains("could not load the policy program"));
         assert_eq!(e.policy_count(), 0);
 
         let err = e.register_policy_from_file(Path::new("/")).unwrap_err();
@@ -1417,7 +1472,7 @@ mod tests {
             .expect_err("not a module")
             .to_string();
         assert!(
-            msg.contains("'broken'") && msg.contains("Failed to compile"),
+            msg.contains("'broken'") && msg.contains("could not load the policy program"),
             "{msg}"
         );
     }

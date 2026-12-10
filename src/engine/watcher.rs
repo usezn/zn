@@ -51,8 +51,8 @@ impl PolicyWatcher {
         if let Some(parent) = parent_of(&policy_dir) {
             if let Err(e) = watcher.watch(&parent, RecursiveMode::NonRecursive) {
                 warn!(
-                    "Cannot watch {:?}: replacing the policy folder will not be noticed: {}",
-                    parent, e
+                    "zn cannot watch the folder {}, so replacing the policy folder will not be noticed until a restart: {}",
+                    crate::user_errors::display_path(&parent), crate::user_errors::plain_text(&e.to_string())
                 );
             }
         }
@@ -101,7 +101,7 @@ impl PolicyWatcher {
                     WatchMsg::Event(event) => event,
                     WatchMsg::Error(e) => {
                         errors.fetch_add(1, Ordering::SeqCst);
-                        error!("Policy watcher error: {}", e);
+                        error!("zn lost track of the policy folder ({}); it will try to watch it again.", crate::user_errors::plain_text(&e.to_string()));
                         rearm(&watcher, &engine, &policy_dir, &rearms);
                         continue;
                     }
@@ -176,23 +176,23 @@ fn rearm(
         let _ = w.unwatch(policy_dir);
         if !policy_dir.is_dir() {
             warn!(
-                "Policy folder {:?} is missing; waiting for it to be created",
-                policy_dir
+                "The policy folder {} is missing. zn is waiting for it to be created.",
+                crate::user_errors::display_path(policy_dir)
             );
             return;
         }
         if let Err(e) = w.watch(policy_dir, RecursiveMode::NonRecursive) {
             error!(
-                "Cannot watch the policy folder {:?} again: {}",
-                policy_dir, e
+                "zn cannot watch the policy folder {} again, so edits will only apply after a restart: {}",
+                crate::user_errors::display_path(policy_dir), crate::user_errors::plain_text(&e.to_string())
             );
             return;
         }
     }
     rearms.fetch_add(1, Ordering::SeqCst);
     warn!(
-        "Policy folder {:?} was replaced: watching it again and reloading its policies",
-        policy_dir
+        "The policy folder {} was replaced. zn is watching it again and reloading its policies.",
+        crate::user_errors::display_path(policy_dir)
     );
     resync(engine, policy_dir);
 }
@@ -246,8 +246,9 @@ fn resync_with(
         Ok(paths) => paths,
         Err(e) => {
             error!(
-                "Cannot list or inspect the policy folder {:?}: {}. Keeping the loaded policies",
-                dir, e
+                "zn cannot read the policy folder {}: {}. It keeps the policies already loaded.",
+                crate::user_errors::display_path(dir),
+                crate::user_errors::plain_text(&format!("{e:#}"))
             );
             return;
         }
@@ -260,8 +261,9 @@ fn resync_with(
             }
             if let Err(e) = engine.register_policy_from_file(&path) {
                 error!(
-                    "Failed to reload policy {:?}: {}. Keeping the loaded policy",
-                    path, e
+                    "zn could not reload the policy {}: {}. It keeps the policy already loaded.",
+                    crate::user_errors::display_path(&path),
+                    crate::user_errors::plain_text(&format!("{e:#}"))
                 );
             }
         }
@@ -314,8 +316,9 @@ async fn reload(engine: &Arc<ZnEngine>, path: &std::path::Path, signature_event:
     if let Err(e) = engine.register_policy_from_file(path) {
         // The previously verified policy stays loaded: a new module replaces it only when it verifies.
         error!(
-            "Failed to reload policy {:?}: {}. Keeping the loaded policy",
-            path, e
+            "zn could not reload the policy {}: {}. It keeps the policy already loaded.",
+            crate::user_errors::display_path(path),
+            crate::user_errors::plain_text(&format!("{e:#}"))
         );
         if signature_event && engine.policy_enforcement_configured() {
             // Do not unload at once: the matching `.wasm` may still be on its way. Re-verify after a
@@ -341,8 +344,9 @@ fn recheck_after_grace(engine: &ZnEngine, path: &std::path::Path) {
         Ok(()) => info!("Policy {:?} verifies again after the grace period", path),
         Err(e) => {
             error!(
-                "Policy {:?} still does not verify after the grace period: {}",
-                path, e
+                "The policy {} still does not verify after the grace period: {}",
+                crate::user_errors::display_path(path),
+                crate::user_errors::plain_text(&format!("{e:#}"))
             );
             if let Some(name) = path.file_stem().and_then(|s| s.to_str()) {
                 engine.unregister_policy_unless_last_because(

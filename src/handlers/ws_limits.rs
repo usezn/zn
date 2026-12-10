@@ -154,7 +154,7 @@ where
         };
         if close.is_some() || permit.is_none() {
             let (code, reason) = close.unwrap_or((CLOSE_TRY_AGAIN_LATER, BUSY_REASON));
-            tracing::warn!("WS connection closed: {}", reason);
+            tracing::warn!("zn closed a client connection: {}.", reason);
             let _ = sender
                 .send(Message::Close(Some(CloseFrame {
                     code,
@@ -168,7 +168,10 @@ where
         drop(permit);
         if let Some(response) = reply {
             if let Err(e) = sender.send(Message::Text(response.into())).await {
-                tracing::error!("WS send error: {}", e);
+                tracing::error!(
+                    "The connection to the client was lost while zn was replying ({}).",
+                    crate::user_errors::plain_text(&e.to_string())
+                );
                 break;
             }
         }

@@ -113,7 +113,7 @@ impl McpConnection {
                     }
                     Err(e) => {
                         if attempts >= max_attempts {
-                            error!(mcp = %name, "Failed to connect after {} attempts: {}", max_attempts, e);
+                            error!(mcp = %name, "zn could not connect to the MCP server after {} attempts ({}). Check that the server is running and its address is right.", max_attempts, crate::user_errors::plain_text(&e.to_string()));
                             return Err(anyhow!(crate::user_errors::mcp_not_reached(
                                 name,
                                 url,
@@ -121,7 +121,7 @@ impl McpConnection {
                                 &e.to_string()
                             )));
                         }
-                        warn!(mcp = %name, "Connection failed: {}. Retrying in {:?}...", e, delay);
+                        warn!(mcp = %name, "zn could not connect to the MCP server ({}). Trying again in {:?}.", crate::user_errors::plain_text(&e.to_string()), delay);
                         tokio::time::sleep(delay).await;
                         delay *= 2;
                     }
@@ -152,7 +152,7 @@ impl McpConnection {
                 if Self::is_safe_env_var(key) {
                     cmd.env(key, value);
                 } else {
-                    warn!("Skipping potentially dangerous env var: {}", key);
+                    warn!("zn does not pass the setting {} to the MCP server because it could change how programs load code.", key);
                 }
             }
 
@@ -167,11 +167,11 @@ impl McpConnection {
             let stdin = child
                 .stdin
                 .take()
-                .ok_or_else(|| anyhow!("Failed to capture stdin"))?;
+                .ok_or_else(|| anyhow!("zn could not talk to the MCP server (it closed its input). Check that its command starts on its own."))?;
             let stdout = child
                 .stdout
                 .take()
-                .ok_or_else(|| anyhow!("Failed to capture stdout"))?;
+                .ok_or_else(|| anyhow!("zn could not talk to the MCP server (it closed its output). Check that its command starts on its own."))?;
 
             Ok(Self::Stdio {
                 name: name.to_string(),
@@ -181,7 +181,7 @@ impl McpConnection {
             })
         } else {
             Err(anyhow!(
-                "MCP config for '{}' must have either 'command' or 'url'",
+                "The MCP server '{}' needs a \"command\" or a \"url\" in its config.",
                 name
             ))
         }
@@ -208,7 +208,9 @@ impl McpConnection {
                         _ => continue,
                     }
                 }
-                Err(anyhow!("WebSocket closed without response"))
+                Err(anyhow!(
+                    "The MCP server closed the connection without answering."
+                ))
             }
         }
     }
@@ -484,7 +486,10 @@ impl McpPool {
 
                 if let Some(ref cmd) = command {
                     if validate_command(cmd).is_err() {
-                        warn!("Skipping MCP server '{}': command not allowed", name);
+                        warn!(
+                            "zn skipped the MCP server '{}' because its command is not allowed.",
+                            name
+                        );
                         notices.push(crate::user_errors::mcp_command_not_allowed(
                             name,
                             cmd,
@@ -545,7 +550,7 @@ impl McpPool {
         let config = self
             .configs
             .get(name)
-            .ok_or_else(|| anyhow!("Unknown MCP server: {}", name))?
+            .ok_or_else(|| anyhow!("zn does not know an MCP server called '{}'. Check its name in your MCP config file.", name))?
             .clone();
 
         // Short critical section: only fetch or create this server's slot.

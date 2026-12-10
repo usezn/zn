@@ -46,10 +46,10 @@ pub fn apply_limits(
 /// The log line for a WebSocket upgrade refused for its Origin.
 pub fn blocked_origin_message(origin: &str) -> String {
     if origin.is_empty() {
-        return "Blocked Unauthorized WebSocket Origin: (none)".to_string();
+        return "zn blocked a connection that sent no website address (Origin). If it is expected, add its address to security.allowed_origins in zn.json.".to_string();
     }
     format!(
-        "Blocked Unauthorized WebSocket Origin: {}",
+        "zn blocked a connection from a website it does not allow: {}. If you trust it, add its address to security.allowed_origins in zn.json.",
         crate::webhooks::redact_url(origin)
     )
 }
@@ -69,7 +69,10 @@ pub async fn mcp_handler(
         .unwrap_or("");
     if !shield::McpShield::validate_origin(origin, &state.config.security.allowed_origins) {
         tracing::warn!("{}", blocked_origin_message(origin));
-        return (axum::http::StatusCode::FORBIDDEN, "Origin not allowed").into_response();
+        return (
+            axum::http::StatusCode::FORBIDDEN,
+            "This connection comes from a website zn does not allow. Add its address to security.allowed_origins in zn.json.",
+        ).into_response();
     }
 
     // 2. Token-Based Auth (Optional additional check)
@@ -84,7 +87,7 @@ pub async fn mcp_handler(
         state.config.security.mcp_ws_token.as_deref(),
         provided_token.as_deref(),
     ) {
-        tracing::warn!("Blocked Unauthorized WebSocket Connection: Invalid or missing token");
+        tracing::warn!("zn blocked a connection because its security token is missing or wrong.");
         return (
             axum::http::StatusCode::UNAUTHORIZED,
             "Invalid security token",
@@ -115,7 +118,10 @@ async fn handle_socket(socket: axum::extract::ws::WebSocket, _state: WsState, _n
             .to_string();
 
             if let Err(e) = sender.send(Message::Text(response.into())).await {
-                tracing::error!("WS send error: {}", e);
+                tracing::error!(
+                    "The connection to the client was lost while zn was replying ({}).",
+                    crate::user_errors::plain_text(&e.to_string())
+                );
                 break;
             }
         }
@@ -433,7 +439,7 @@ mod tests {
         );
         assert_eq!(status, 401);
         let logs = String::from_utf8_lossy(&buf.0.lock().unwrap()).to_string();
-        assert!(logs.contains("Invalid or missing token"), "{logs}");
+        assert!(logs.contains("missing or wrong"), "{logs}");
         assert!(!logs.contains(TOKEN), "configured token leaked: {logs}");
         assert!(!logs.contains(wrong), "provided token leaked: {logs}");
     }
@@ -450,7 +456,7 @@ mod origin_message_tests {
         );
         assert_eq!(
             line,
-            "Blocked Unauthorized WebSocket Origin: https://evil.example.com/<redacted>"
+            "zn blocked a connection from a website it does not allow: https://evil.example.com/<redacted>. If you trust it, add its address to security.allowed_origins in zn.json."
         );
         for secret in ["fake-pass", "fake-origin-token", "fake-query-secret"] {
             assert!(!line.contains(secret), "{line}");
@@ -461,7 +467,7 @@ mod origin_message_tests {
     fn blocked_origin_line_marks_a_missing_origin() {
         assert_eq!(
             blocked_origin_message(""),
-            "Blocked Unauthorized WebSocket Origin: (none)"
+            "zn blocked a connection that sent no website address (Origin). If it is expected, add its address to security.allowed_origins in zn.json."
         );
     }
 }

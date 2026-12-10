@@ -128,8 +128,8 @@ impl ReputationSystem {
                 if let Some(ban_end) = entry.banned_until {
                     if Utc::now() < ban_end {
                         return Err(format!(
-                            "Agent BANNED active defense system until {}",
-                            ban_end
+                            "This agent is blocked until {} because it triggered several security rules. Wait until then, or ask the admin to lift the block.",
+                            ban_end.format("%Y-%m-%d %H:%M UTC")
                         ));
                     }
                 }
@@ -139,7 +139,7 @@ impl ReputationSystem {
             let now = Utc::now();
             if scores.values().all(|v| v.has_active_ban(now)) {
                 return Err(
-                    "Agent registry is full of active bans; new agents are refused for now"
+                    "zn is already blocking too many agents, so it cannot accept a new one right now. Try again later or ask the admin."
                         .to_string(),
                 );
             }
@@ -327,7 +327,10 @@ mod tests {
         assert_eq!(s.status, AgentStatus::Banned);
         assert!(s.banned_until.is_some());
         let err = sys.check_agent_status("agent-1").unwrap_err();
-        assert!(err.contains("BANNED"), "unexpected message: {err}");
+        assert!(
+            err.contains("This agent is blocked until"),
+            "unexpected message: {err}"
+        );
     }
 
     #[test]

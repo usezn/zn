@@ -473,7 +473,7 @@ pub async fn serve_limited(listener: TcpListener, app: Router, limits: ServeLimi
             Ok(accepted) => accepted,
             Err(e) => {
                 // Usually out of file descriptors: back off instead of spinning.
-                tracing::warn!("Management API accept failed: {}", e);
+                tracing::warn!("zn could not accept a connection to the Management API ({}). If it repeats, restart zn.", crate::user_errors::plain_text(&e.to_string()));
                 sleep(Duration::from_millis(500)).await;
                 continue;
             }

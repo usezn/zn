@@ -37,13 +37,16 @@ impl LocalVault {
         let key = match encryption_key {
             None => None,
             Some(k) => {
-                let bytes = hex::decode(&k).map_err(|_| anyhow!("Vault key is not valid hex"))?;
+                let bytes = hex::decode(&k).map_err(|_| {
+                    anyhow!(
+                        "The encryption key (ZN_DB_KEY) must use only the characters 0-9 and a-f."
+                    )
+                })?;
                 if bytes.len() != LOCAL_KEY_LEN {
                     return Err(anyhow!(
-                        "Vault key must be {} bytes ({} hex characters), got {} bytes",
-                        LOCAL_KEY_LEN,
+                        "The encryption key (ZN_DB_KEY) must be {} characters (0-9 and a-f), it has {}.",
                         LOCAL_KEY_LEN * 2,
-                        bytes.len()
+                        bytes.len() * 2
                     ));
                 }
                 Some(bytes)
@@ -60,12 +63,12 @@ impl SecretVault for LocalVault {
     async fn get_encryption_key(&self, _key_id: &str) -> Result<Vec<u8>> {
         self.encryption_key
             .clone()
-            .ok_or_else(|| anyhow!("Encryption key not configured in local vault"))
+            .ok_or_else(|| anyhow!("No encryption key is set. Set ZN_DB_KEY."))
     }
 
     async fn sign_data(&self, _key_id: &str, _data: &[u8]) -> Result<Vec<u8>> {
         Err(anyhow!(
-            "Asymmetric signing not yet implemented for local vault"
+            "This feature needs AWS KMS. Set kms.kms_type to \"aws\" in zn.json."
         ))
     }
 }
@@ -122,14 +125,14 @@ mod tests {
     async fn local_vault_without_key_errors() {
         let vault = LocalVault::new(None).unwrap();
         let err = vault.get_encryption_key("k").await.unwrap_err();
-        assert!(err.to_string().contains("not configured"));
+        assert!(err.to_string().contains("No encryption key is set"));
     }
 
     #[test]
     fn local_vault_invalid_hex_is_rejected() {
         for bad in ["not-hex", "zz", "abc", "0g", " 00"] {
             let err = LocalVault::new(Some(bad.to_string())).err().unwrap();
-            assert!(err.to_string().contains("not valid hex"), "{bad:?}");
+            assert!(err.to_string().contains("0-9 and a-f"), "{bad:?}");
         }
     }
 
@@ -142,7 +145,7 @@ mod tests {
     #[test]
     fn local_vault_empty_string_is_rejected() {
         let err = LocalVault::new(Some(String::new())).err().unwrap();
-        assert!(err.to_string().contains("32 bytes"));
+        assert!(err.to_string().contains("64 characters"));
     }
 
     #[test]
@@ -179,7 +182,7 @@ mod tests {
         let without_key = LocalVault::new(None).unwrap();
         for vault in [&with_key, &without_key] {
             let err = vault.sign_data("k", b"data").await.unwrap_err();
-            assert!(err.to_string().contains("not yet implemented"));
+            assert!(err.to_string().contains("needs AWS KMS"));
             assert!(vault.sign_data("k", b"").await.is_err());
         }
     }

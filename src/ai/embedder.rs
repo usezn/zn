@@ -278,7 +278,7 @@ async fn download_file(
     let actual = hex::encode(hasher.finalize());
     if !actual.eq_ignore_ascii_case(expected_sha256) {
         // `tmp` is dropped here, which deletes the partial file.
-        anyhow::bail!("{name}: SHA-256 mismatch (expected {expected_sha256}, got {actual})");
+        anyhow::bail!("The downloaded model file {name} is damaged or was changed (its checksum differs: expected {expected_sha256}, got {actual}). Delete it and run again to download it again.");
     }
     tmp.persist(dir.join(name)).map_err(|e| e.error)?;
     Ok(())
@@ -518,7 +518,7 @@ mod tests {
         let files = [("a.json", expected.as_str())];
         let dir = tempfile::tempdir().unwrap();
         let err = ensure_model_from(&base, "owner/model", REV, &files, dir.path()).unwrap_err();
-        assert!(err.to_string().contains("mismatch"), "{err}");
+        assert!(err.to_string().contains("checksum differs"), "{err}");
         assert!(
             leftovers(dir.path()).is_empty(),
             "{:?}",
@@ -582,7 +582,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("a.json"), b"corrupted").unwrap();
         let err = ensure_model_from(&base, "owner/model", REV, &files, dir.path()).unwrap_err();
-        assert!(err.to_string().contains("mismatch"), "{err}");
+        assert!(err.to_string().contains("checksum differs"), "{err}");
         assert!(leftovers(dir.path()).is_empty());
     }
 

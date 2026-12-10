@@ -27,7 +27,10 @@ impl ManagedRuleset {
         if config.restricted_commands {
             for part in json_string_values(arguments) {
                 if windows_command_hit(&windows_fold(&fold_system1(&part))) {
-                    return Err(format!("Restricted command detected: {}", tool_name));
+                    return Err(format!(
+                        "zn blocked the tool \"{}\" because it runs a command your policy does not allow. To allow it, turn off managed_rules.restricted_commands in zn.json.",
+                        tool_name
+                    ));
                 }
             }
         }
@@ -40,11 +43,11 @@ impl ManagedRuleset {
         if arguments.contains("data:image/") || arguments.contains("base64,") {
             if config.visual_pii_redaction {
                 // In a production scenario, we would trigger an OCR/Vision scan here.
-                tracing::warn!("📸 VISION SCAN TRIGGERED: Detecting PII in multimodal payload...");
+                tracing::warn!("This request contains images and visual_pii_redaction is on.");
                 // return Err("Visual PII detected and blocked".to_string());
             } else {
                 tracing::info!(
-                    "📸 MULTIMODAL CONTENT DETECTED: Base64 found, vision scan skipped (disabled)."
+                    "This request contains images, but visual_pii_redaction is off, so zn does not scan them."
                 );
             }
         }
@@ -76,7 +79,7 @@ impl ManagedRuleset {
                 if let Some(text) = decode_tag_runs(&part) {
                     if windows_command_hit(&windows_fold(&fold_system1(&text))) {
                         return Err(hidden_reason(format!(
-                            "Restricted command detected: {}",
+                            "zn blocked the tool \"{}\" because it runs a command your policy does not allow. To allow it, turn off managed_rules.restricted_commands in zn.json.",
                             tool_name
                         )));
                     }
@@ -150,7 +153,10 @@ impl ManagedRuleset {
                     .iter()
                     .any(|k| command_value_hit(&fold(k), false));
             if tool_hit || args_hit {
-                return Err(format!("Restricted command detected: {}", tool_name));
+                return Err(format!(
+                        "zn blocked the tool \"{}\" because it runs a command your policy does not allow. To allow it, turn off managed_rules.restricted_commands in zn.json.",
+                        tool_name
+                    ));
             }
         }
 
@@ -161,7 +167,7 @@ impl ManagedRuleset {
                 || lfi_guard::contains_lfi(&normalise_path(&folded))
                 || lfi_guard::contains_lfi(&normalise_path(&unquote_shell(&folded))))
         {
-            return Err("Local File Inclusion (LFI) attempt detected".to_string());
+            return Err("zn blocked this call because it tries to read a file outside the allowed folders (for example with ../). Rule: Local File Inclusion (LFI).".to_string());
         }
 
         // 3. SQL Injection
@@ -169,7 +175,7 @@ impl ManagedRuleset {
             let result = sql_guard::detect_sql_injection(&folded);
             if result.is_attack {
                 return Err(format!(
-                    "SQL Injection blocked: {}",
+                    "zn blocked this call because the text looks like a SQL injection (rule: sql_guard, matched: {}). Remove the SQL fragment and try again.",
                     result.matched_pattern.unwrap_or_default()
                 ));
             }
@@ -180,7 +186,7 @@ impl ManagedRuleset {
             let result = prompt_guard::detect_prompt_injection(&folded);
             if result.is_attack {
                 return Err(format!(
-                    "Prompt Injection blocked: {}",
+                    "zn blocked this call because the text tries to override the agent's instructions (rule {}).",
                     result.matched_pattern.unwrap_or_default()
                 ));
             }
@@ -3341,7 +3347,10 @@ mod tests {
     #[test]
     fn text_hidden_only_in_tag_characters_is_blocked_with_the_hidden_reason() {
         let r = reason(&tags(HIDDEN)).expect("hidden instruction must block");
-        assert!(r.starts_with("Prompt Injection blocked"), "{r}");
+        assert!(
+            r.contains("tries to override the agent's instructions"),
+            "{r}"
+        );
         assert!(r.ends_with(TAG_REASON_SUFFIX), "{r}");
         // The same text in a JSON argument, raw and as \u escapes (surrogate pairs).
         let args = serde_json::json!({ "text": tags(HIDDEN) }).to_string();

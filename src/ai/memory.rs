@@ -240,8 +240,8 @@ impl VectorMemory {
         let version: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         if version > SCHEMA_VERSION {
             return Err(anyhow!(
-                "{} has schema version {}, this build supports up to {}",
-                path.display(),
+                "The memory file {} was made by a newer zn (version {}; this zn supports up to {}). Update zn.",
+                crate::user_errors::display_path(path),
                 version,
                 SCHEMA_VERSION
             ));
@@ -277,7 +277,7 @@ impl VectorMemory {
                 })?;
             if busy != 0 || log != done {
                 return Err(anyhow!(
-                    "log checkpoint incomplete (busy {busy}, log {log}, done {done}); retrying on the next open"
+                    "The memory file is busy and could not be tidied up yet (busy {busy}, log {log}, done {done}); zn will retry the next time it opens it."
                 ));
             }
             conn.execute_batch("PRAGMA user_version = 3;")?;
@@ -314,7 +314,7 @@ impl VectorMemory {
         )?;
         if left != 0 {
             return Err(anyhow!(
-                "{left} vector rows still hold text after the cleanup"
+                "{left} saved memory entries still hold plain text after the cleanup."
             ));
         }
         Ok(())
@@ -458,13 +458,15 @@ impl VectorMemory {
     fn check_vector(&self, vector: &[f32]) -> Result<()> {
         if vector.len() != self.dim as usize {
             return Err(anyhow!(
-                "vector has {} dimensions, memory expects {}",
+                "The saved memory is for another AI model (it uses {} numbers per entry, this model needs {}). Delete the data/vectors folder to rebuild it.",
                 vector.len(),
                 self.dim
             ));
         }
         if !vector.iter().all(|v| v.is_finite()) {
-            return Err(anyhow!("vector contains NaN or infinite values"));
+            return Err(anyhow!(
+                "The AI model produced values zn cannot store, so this entry was skipped."
+            ));
         }
         Ok(())
     }
@@ -681,16 +683,16 @@ impl FailureLog {
     fn report(&self, op: &str, err: &anyhow::Error) {
         match self.warn_now(Instant::now()) {
             Some(0) => tracing::warn!(
-                "Vector memory {} failed (further failures in the next {} s are logged at debug level): {:#}",
+                "zn could not use its vector memory ({}: {:#}). Repeats are hidden for {} seconds.",
                 op,
-                WARN_INTERVAL.as_secs(),
-                err
+                err,
+                WARN_INTERVAL.as_secs()
             ),
             Some(n) => tracing::warn!(
-                "Vector memory {} failed ({} earlier failures were logged at debug level): {:#}",
+                "zn could not use its vector memory ({}: {:#}). {} earlier failures were hidden.",
                 op,
-                n,
-                err
+                err,
+                n
             ),
             None => tracing::debug!("Vector memory {} failed: {:#}", op, err),
         }
@@ -1521,15 +1523,15 @@ mod tests {
         let dir = temp_dir("errmsg");
         let m = VectorMemory::new(dir.to_str().unwrap(), 3, "m");
         let e = m.store(NS, "a", "x", &[1.0, 2.0]).await.unwrap_err();
-        assert!(e.to_string().contains("2 dimensions"), "{e}");
-        assert!(e.to_string().contains("expects 3"), "{e}");
+        assert!(e.to_string().contains("uses 2 numbers"), "{e}");
+        assert!(e.to_string().contains("needs 3"), "{e}");
         let e = m.search(NS, "a", &[], 1).await.unwrap_err();
-        assert!(e.to_string().contains("0 dimensions"), "{e}");
+        assert!(e.to_string().contains("uses 0 numbers"), "{e}");
         let e = m
             .store(NS, "a", "x", &[0.0, f32::NEG_INFINITY, 0.0])
             .await
             .unwrap_err();
-        assert!(e.to_string().contains("NaN or infinite"), "{e}");
+        assert!(e.to_string().contains("values zn cannot store"), "{e}");
         assert!(!gave_up(&e));
         // Rejected input never creates the file.
         assert!(!m.db_path().exists());

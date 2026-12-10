@@ -689,8 +689,8 @@ async fn start_proxy(args: Args) -> Result<()> {
 
     let pool = McpPool::auto_discover().unwrap_or_else(|e| {
         tracing::warn!(
-            "Failed to auto-discover MCP servers: {}. Using empty pool.",
-            e
+            "zn did not find any MCP servers to protect ({}). Add them to your MCP config file.",
+            zn::user_errors::plain_text(&format!("{e:#}"))
         );
         McpPool::new(std::collections::HashMap::new())
     });
@@ -1331,8 +1331,9 @@ async fn build_pipeline_from(config: ZnConfig) -> Result<AnalyzerPipeline> {
     // that cannot load its policies is not run quietly in one command and refused in another.
     if let Some(e) = load_policies_or_refuse(&engine, policy_dir)? {
         eprintln!(
-            "Warning: Failed to load policies from {}: {}",
-            policy_dir, e
+            "Warning: zn could not load the policy files from {}: {}",
+            policy_dir,
+            zn::user_errors::plain_text(&format!("{e:#}"))
         );
     }
     // The engine is dropped here: the analyze path evaluates via
@@ -1362,8 +1363,8 @@ async fn build_pipeline_from(config: ZnConfig) -> Result<AnalyzerPipeline> {
             Ok(b) => Arc::new(b),
             Err(e) => {
                 eprintln!(
-                    "Warning: Neural model failed to load: {}. Running in fallback mode.",
-                    e
+                    "Warning: the AI model could not be loaded ({}). zn is using the rule checks only.",
+                    zn::user_errors::plain_text(&format!("{e:#}"))
                 );
                 neural_unavailable =
                     Some("neural backend unavailable: model failed to load".to_string());
@@ -1457,7 +1458,10 @@ impl AnalyzerPipeline {
                     Ok(v) => Some(v),
                     Err(e) => {
                         if self.config.neural.enabled {
-                            eprintln!("Warning: neural embedding failed: {e}");
+                            eprintln!(
+                                "Warning: the AI check could not read this text ({}).",
+                                zn::user_errors::plain_text(&format!("{e:#}"))
+                            );
                             degraded.push("neural inference error: embedding failed".to_string());
                         }
                         None
@@ -1470,7 +1474,10 @@ impl AnalyzerPipeline {
                     Ok(p) => p,
                     Err(e) => {
                         if self.config.neural.enabled {
-                            eprintln!("Warning: neural classifier failed: {e}");
+                            eprintln!(
+                                "Warning: the AI check could not classify this text ({}).",
+                                zn::user_errors::plain_text(&format!("{e:#}"))
+                            );
                             degraded.push("neural inference error: classifier failed".to_string());
                         }
                         None
@@ -1488,7 +1495,10 @@ impl AnalyzerPipeline {
                     Ok(r) => r.first().map(|(t, d)| (t.clone(), *d)),
                     Err(e) => {
                         if self.config.neural.enabled {
-                            eprintln!("Warning: neural memory search failed: {e}");
+                            eprintln!(
+                                "Warning: the AI memory search failed ({}).",
+                                zn::user_errors::plain_text(&format!("{e:#}"))
+                            );
                             degraded
                                 .push("neural inference error: memory search failed".to_string());
                         }
@@ -1717,7 +1727,10 @@ async fn run_mcp(config_path: Option<&std::path::Path>) -> Result<()> {
             if e.to_string().to_lowercase().contains("connection closed") {
                 anyhow!(zn::user_errors::mcp_needs_client())
             } else {
-                anyhow!("MCP server stopped: {e}")
+                anyhow!(
+                    "zn mcp stopped: {}. Restart your agent.",
+                    zn::user_errors::plain_text(&format!("{e:#}"))
+                )
             }
         })?;
     running.waiting().await?;
@@ -1890,7 +1903,7 @@ async fn process_mcp_message(
                     return Ok(Some(jsonrpc_error_response(
                         id,
                         -32001,
-                        &format!("Blocked: image contains {rule} text"),
+                        &format!("zn blocked this call because the text zn read inside the image matches the security rule \"{rule}\". Remove the image or the sensitive text."),
                     )));
                 }
                 Ok(None) => {}
@@ -1908,7 +1921,7 @@ async fn process_mcp_message(
                         &memory_namespace,
                         &agent_log,
                     );
-                    return Ok(Some(jsonrpc_error_response(id, -32001, e.as_str())));
+                    return Ok(Some(jsonrpc_error_response(id, -32001, e.plain())));
                 }
             }
 
@@ -1933,7 +1946,7 @@ async fn process_mcp_message(
                         &memory_namespace,
                         &agent_log,
                     );
-                    return Ok(Some(jsonrpc_error_response(id, -32001, e.as_str())));
+                    return Ok(Some(jsonrpc_error_response(id, -32001, e.plain())));
                 }
             };
 
@@ -2051,7 +2064,7 @@ async fn process_mcp_message(
                         id,
                         -32004,
                         &format!(
-                            "Action '{}' requires multi-sig consensus. Correlation ID: {}",
+                            "The action \"{}\" needs approval from more than one person before it runs. Share this reference with the approvers: {}.",
                             tool_name, action_id
                         ),
                     )));
@@ -2362,11 +2375,14 @@ async fn process_mcp_message(
 
                 let message = if entry.policy_match.as_deref() == Some(NEURAL_ERROR_MATCH) {
                     format!(
-                        "Tool call '{}' denied: the neural check could not run and neural.active_blocking is on",
+                        "Tool call \"{}\" denied: the AI check could not run, and zn is set to block when it cannot (neural.active_blocking). Set it to false to allow calls when the check is down.",
                         tool_name
                     )
                 } else {
-                    format!("Tool call '{}' denied by security policy", tool_name)
+                    format!(
+                        "Tool call \"{}\" denied by security policy. See the audit log (zn audit) or ask the admin for the reason.",
+                        tool_name
+                    )
                 };
                 Ok(Some(jsonrpc_error_response(
                     id,
@@ -2401,7 +2417,10 @@ async fn mcp_ws_handler(
         .unwrap_or("");
     if !shield::McpShield::validate_origin(origin, &state.config.security.allowed_origins) {
         log::warning(zn::handlers::websocket::blocked_origin_message(origin)).ok();
-        return (axum::http::StatusCode::FORBIDDEN, "Origin not allowed").into_response();
+        return (
+            axum::http::StatusCode::FORBIDDEN,
+            "This connection comes from a website zn does not allow. Add its address to security.allowed_origins in zn.json.",
+        ).into_response();
     }
 
     // 2. Token-Based Auth (Optional fallback/additional check, but TenantContext is primary now)
@@ -2417,7 +2436,8 @@ async fn mcp_ws_handler(
         state.config.security.mcp_ws_token.as_deref(),
         provided_token.as_deref(),
     ) {
-        log::warning("Blocked Unauthorized WebSocket Connection: Invalid or missing token").ok();
+        log::warning("zn blocked a connection because its security token is missing or wrong.")
+            .ok();
         return (
             axum::http::StatusCode::UNAUTHORIZED,
             "Invalid security token",
@@ -2444,7 +2464,10 @@ async fn handle_ws_socket(
             match process_mcp_message(&text, &state, Some(namespace)).await {
                 Ok(response) => response,
                 Err(e) => {
-                    tracing::error!("WS processing error: {}", e);
+                    tracing::error!(
+                        "zn could not process a message from the client ({}).",
+                        zn::user_errors::plain_text(&format!("{e:#}"))
+                    );
                     None
                 }
             }
@@ -2555,7 +2578,7 @@ async fn policies_handler(
     if tenant.role != TenantRole::SuperAdmin {
         return axum::response::Json(serde_json::json!({
             "status": "error",
-            "error": "Forbidden: SuperAdmin role required"
+            "error": "Your key is not allowed to do this. Use the SuperAdmin key (the one in zn-superadmin-key.txt)."
         }));
     }
     let policies = state.engine.list_policies();
@@ -2575,7 +2598,7 @@ async fn policies_upload_handler(
     if tenant.role != TenantRole::SuperAdmin {
         return axum::response::Json(serde_json::json!({
             "status": "error",
-            "error": "Forbidden: SuperAdmin role required"
+            "error": "Your key is not allowed to do this. Use the SuperAdmin key (the one in zn-superadmin-key.txt)."
         }));
     }
     while let Some(field) = multipart.next_field().await.unwrap_or(None) {
@@ -2587,7 +2610,7 @@ async fn policies_upload_handler(
             let Some(policy_name) = file_name.strip_suffix(".wasm") else {
                 return axum::response::Json(serde_json::json!({
                     "status": "error",
-                    "error": "Only .wasm files are allowed"
+                    "error": "Only policy files ending in .wasm can be uploaded."
                 }));
             };
             // The file name comes from the client: it must be a plain policy
@@ -2632,7 +2655,7 @@ async fn policies_upload_handler(
 
     axum::response::Json(serde_json::json!({
         "status": "error",
-        "error": "No file uploaded"
+        "error": "No file was sent. Attach a policy file in the \"file\" field."
     }))
 }
 
@@ -2650,7 +2673,7 @@ async fn policies_delete_handler(
     if tenant.role != TenantRole::SuperAdmin {
         return axum::response::Json(serde_json::json!({
             "status": "error",
-            "error": "Forbidden: SuperAdmin role required"
+            "error": "Your key is not allowed to do this. Use the SuperAdmin key (the one in zn-superadmin-key.txt)."
         }));
     }
     // The name comes from the client: it must be a plain policy name. The
@@ -2706,7 +2729,7 @@ async fn tenants_create_handler(
             axum::http::StatusCode::FORBIDDEN,
             axum::response::Json(serde_json::json!({
                 "status": "error",
-                "error": "Forbidden: SuperAdmin role required"
+                "error": "Your key is not allowed to do this. Use the SuperAdmin key (the one in zn-superadmin-key.txt)."
             })),
         );
     }
@@ -2740,7 +2763,7 @@ async fn tenants_list_handler(
     if tenant.role != TenantRole::SuperAdmin {
         return axum::response::Json(serde_json::json!({
             "status": "error",
-            "error": "Forbidden: SuperAdmin role required"
+            "error": "Your key is not allowed to do this. Use the SuperAdmin key (the one in zn-superadmin-key.txt)."
         }));
     }
 
@@ -2890,9 +2913,12 @@ fn init_tracing() -> Result<TracingGuard> {
     if let Ok(base) = std::env::var("ZN_OTLP_ENDPOINT") {
         exporter = exporter.with_endpoint(format!("{}/v1/traces", base.trim_end_matches('/')));
     }
-    let exporter = exporter
-        .build()
-        .map_err(|e| anyhow!("Failed to initialize OTLP exporter: {}", e))?;
+    let exporter = exporter.build().map_err(|e| {
+        anyhow!(
+            "zn could not start telemetry export ({}). Check ZN_OTLP_ENDPOINT, or unset it.",
+            zn::user_errors::plain_text(&e.to_string())
+        )
+    })?;
     let provider = SdkTracerProvider::builder()
         .with_batch_exporter(exporter)
         .with_resource(
@@ -2925,7 +2951,7 @@ async fn consensus_list_handler(
     if tenant.role != TenantRole::SuperAdmin {
         return axum::response::Json(serde_json::json!({
             "status": "error",
-            "error": "Forbidden: SuperAdmin role required"
+            "error": "Your key is not allowed to do this. Use the SuperAdmin key (the one in zn-superadmin-key.txt)."
         }));
     }
     let pending = state.consensus.list_pending();
@@ -2950,7 +2976,7 @@ async fn consensus_sign_handler(
     if tenant.role != TenantRole::SuperAdmin {
         return axum::response::Json(serde_json::json!({
             "status": "error",
-            "error": "Forbidden: SuperAdmin role required"
+            "error": "Your key is not allowed to do this. Use the SuperAdmin key (the one in zn-superadmin-key.txt)."
         }));
     }
     use zn::engine::consensus::WitnessType;
@@ -2983,7 +3009,7 @@ async fn consensus_deny_handler(
     if tenant.role != TenantRole::SuperAdmin {
         return axum::response::Json(serde_json::json!({
             "status": "error",
-            "error": "Forbidden: SuperAdmin role required"
+            "error": "Your key is not allowed to do this. Use the SuperAdmin key (the one in zn-superadmin-key.txt)."
         }));
     }
     match state
@@ -3469,11 +3495,18 @@ mod audit_isolation_tests {
         .await
         .unwrap()
         .unwrap();
-        assert!(out.contains("Restricted command"), "{out}");
+        assert!(
+            out.contains("runs a command your policy does not allow"),
+            "{out}"
+        );
         let rows = audit_rows(&state);
         assert_eq!(rows.len(), 2, "{rows:?}");
         assert_eq!(rows[1].0, "DENIED");
-        assert!(rows[1].1.as_deref().unwrap().contains("Restricted command"));
+        assert!(rows[1]
+            .1
+            .as_deref()
+            .unwrap()
+            .contains("runs a command your policy does not allow"));
         assert_eq!(rows[1].2, "bash");
     }
 
@@ -3562,7 +3595,7 @@ mod audit_isolation_tests {
             .await
             .unwrap()
             .unwrap();
-        assert!(out.contains("Blocked: image contains"), "{out}");
+        assert!(out.contains("matches the security rule"), "{out}");
         let rows = audit_rows(&state);
         assert_eq!(rows.len(), 1, "{rows:?}");
         assert_eq!(rows[0].0, "DENIED");
@@ -3577,7 +3610,7 @@ mod audit_isolation_tests {
             .await
             .unwrap()
             .unwrap();
-        assert!(out.contains("unsupported image format"), "{out}");
+        assert!(out.contains("cannot read this image format"), "{out}");
         let rows = audit_rows(&state);
         assert_eq!(rows.len(), 1, "{rows:?}");
         assert_eq!(rows[0].0, "DENIED");
@@ -4887,10 +4920,7 @@ mod fail_closed_tests {
     async fn a_failing_embedding_denies_the_call_when_neural_blocking_is_on() {
         let (state, _dir) = neural_state(true, true);
         let v = reply(&state, None, &frame("read_notes")).await;
-        assert!(
-            error_message(&v).contains("neural check could not run"),
-            "{v}"
-        );
+        assert!(error_message(&v).contains("AI check could not run"), "{v}");
         let rows = state.vault.get_recent(10).unwrap();
         assert_eq!(rows[0].status, "DENIED");
         assert_eq!(rows[0].policy_match.as_deref(), Some(NEURAL_ERROR_MATCH));
@@ -4900,10 +4930,7 @@ mod fail_closed_tests {
     async fn a_failing_classifier_denies_the_call_when_neural_blocking_is_on() {
         let (state, _dir) = neural_state(true, false);
         let v = reply(&state, None, &frame("read_notes")).await;
-        assert!(
-            error_message(&v).contains("neural check could not run"),
-            "{v}"
-        );
+        assert!(error_message(&v).contains("AI check could not run"), "{v}");
     }
 
     #[tokio::test]

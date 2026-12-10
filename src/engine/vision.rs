@@ -48,6 +48,25 @@ pub enum VisionError {
 }
 
 impl VisionError {
+    /// The same problem in plain words, for the person or agent that sent the image. `as_str` stays
+    /// the stable text that audit codes are built from.
+    pub fn plain(self) -> &'static str {
+        match self {
+            VisionError::Base64TooLong | VisionError::DecodedTooLarge => {
+                "The image is too large for zn to check. Send a smaller image."
+            }
+            VisionError::TooManyImages => {
+                "There are too many images in this request. Send fewer images."
+            }
+            VisionError::UnsupportedFormat => {
+                "zn cannot read this image format. Remove the image or use a common format such as PNG or JPEG."
+            }
+            VisionError::ParseTimeout => {
+                "The image took too long to read. Send a smaller image."
+            }
+        }
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             VisionError::Base64TooLong => "image base64 exceeds budget",
@@ -133,10 +152,7 @@ impl VisionEngine {
         out.push_str(&arguments[last_end..]);
 
         if count > 0 {
-            warn!(
-                "MULTIMODAL SANITIZATION COMPLETE: {} images cleaned of metadata.",
-                count
-            );
+            warn!("zn removed hidden data (metadata) from {} images.", count);
         }
         Ok(out)
     }
@@ -290,14 +306,14 @@ fn strip_png_metadata(data: &[u8]) -> Vec<u8> {
 fn extract_text_from_image(data: &[u8], img_type: &str) -> Option<String> {
     // Fail closed if tesseract is not available
     if !tesseract_available() {
-        info!("VISION OCR: tesseract not available, falling back to ASCII extraction");
+        info!("The text-reading program (tesseract) is not installed, so zn cannot read text inside images. Install it to check images.");
         return None;
     }
 
     // Fail closed if image is over budget
     if data.len() > MAX_DECODED_BYTES {
         info!(
-            "VISION OCR: image exceeds budget ({} > {}), skipping OCR",
+            "The image is too large to read text from ({} > {} bytes), so zn skipped it.",
             data.len(),
             MAX_DECODED_BYTES
         );
@@ -306,7 +322,10 @@ fn extract_text_from_image(data: &[u8], img_type: &str) -> Option<String> {
 
     // Only process JPEG/PNG (known types)
     if img_type != "JPEG" && img_type != "PNG" {
-        info!("VISION OCR: unsupported format {}, skipping OCR", img_type);
+        info!(
+            "zn cannot read text inside {} images, so it skipped this one.",
+            img_type
+        );
         return None;
     }
 
@@ -349,7 +368,7 @@ fn run_ocr(
     let work_dir = match dir_builder.tempdir() {
         Ok(d) => d,
         Err(e) => {
-            warn!("VISION OCR: failed to create temp directory: {}", e);
+            warn!("zn could not create a working folder to read text inside an image ({}). The image was not read.", crate::user_errors::plain_text(&e.to_string()));
             return None;
         }
     };
@@ -363,12 +382,12 @@ fn run_ocr(
     {
         Ok(f) => f,
         Err(e) => {
-            warn!("VISION OCR: failed to create temp input: {}", e);
+            warn!("zn could not create a working file to read text inside an image ({}). The image was not read.", crate::user_errors::plain_text(&e.to_string()));
             return None;
         }
     };
     if let Err(e) = input.write_all(data).and_then(|_| input.flush()) {
-        warn!("VISION OCR: failed to write temp input: {}", e);
+        warn!("zn could not write a working file to read text inside an image ({}). The image was not read.", crate::user_errors::plain_text(&e.to_string()));
         return None;
     }
 
@@ -387,14 +406,14 @@ fn run_ocr(
     {
         Ok(c) => c,
         Err(e) => {
-            warn!("VISION OCR: tesseract command failed: {}", e);
+            warn!("zn could not start the text-reading program (tesseract): {}. Text inside images is not read until it is installed.", crate::user_errors::plain_text(&e.to_string()));
             return None;
         }
     };
 
     let Some(status) = wait_with_timeout(&mut child, timeout) else {
         warn!(
-            "VISION OCR: tesseract did not finish within {:?}, killed",
+            "The text-reading program (tesseract) did not finish within {:?} and was stopped.",
             timeout
         );
         return None;
@@ -402,7 +421,7 @@ fn run_ocr(
 
     // Check if tesseract succeeded
     if !status.success() {
-        warn!("VISION OCR: tesseract exited with status: {}", status);
+        warn!("The text-reading program (tesseract) stopped with an error ({}), so the image was not read.", status);
         return None;
     }
 
@@ -410,7 +429,10 @@ fn run_ocr(
     let ocr_text = match std::fs::read_to_string(output_base.with_extension("txt")) {
         Ok(text) => text,
         Err(e) => {
-            warn!("VISION OCR: failed to read tesseract output: {}", e);
+            warn!(
+                "zn could not read the result of the text-reading program (tesseract): {}",
+                crate::user_errors::plain_text(&e.to_string())
+            );
             return None;
         }
     };

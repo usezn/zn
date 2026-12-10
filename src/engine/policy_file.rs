@@ -15,15 +15,21 @@ pub fn write_policy_file(path: &Path, data: &[u8]) -> Result<()> {
 
     if let Ok(meta) = std::fs::symlink_metadata(path) {
         if meta.file_type().is_symlink() {
-            return Err(anyhow!("Policy file {:?} is a symlink", path));
+            return Err(anyhow!("zn only loads policy files that are real files, not links: {} is a link. Replace it with a copy of the file.", crate::user_errors::display_path(path)));
         }
     }
-    let dir = path
-        .parent()
-        .ok_or_else(|| anyhow!("Policy file {:?} has no directory", path))?;
-    let file_name = path
-        .file_name()
-        .ok_or_else(|| anyhow!("Policy file {:?} has no name", path))?;
+    let dir = path.parent().ok_or_else(|| {
+        anyhow!(
+            "The policy file {} has no folder, so zn cannot save it.",
+            crate::user_errors::display_path(path)
+        )
+    })?;
+    let file_name = path.file_name().ok_or_else(|| {
+        anyhow!(
+            "The policy file {} has no name, so zn cannot save it.",
+            crate::user_errors::display_path(path)
+        )
+    })?;
     let nonce = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
@@ -38,16 +44,27 @@ pub fn write_policy_file(path: &Path, data: &[u8]) -> Result<()> {
         .write(true)
         .create_new(true)
         .open(&tmp)
-        .map_err(|e| anyhow!("Failed to create a temporary policy file: {}", e))?;
+        .map_err(|e| {
+            anyhow!(
+                "zn could not create a working copy of the policy file: {}",
+                crate::user_errors::plain_text(&e.to_string())
+            )
+        })?;
     if let Err(e) = file.write_all(data).and_then(|_| file.sync_all()) {
         drop(file);
         let _ = std::fs::remove_file(&tmp);
-        return Err(anyhow!("Failed to write policy file: {}", e));
+        return Err(anyhow!(
+            "zn could not write the policy file: {}",
+            crate::user_errors::plain_text(&e.to_string())
+        ));
     }
     drop(file);
     if let Err(e) = std::fs::rename(&tmp, path) {
         let _ = std::fs::remove_file(&tmp);
-        return Err(anyhow!("Failed to save policy file: {}", e));
+        return Err(anyhow!(
+            "zn could not save the policy file: {}",
+            crate::user_errors::plain_text(&e.to_string())
+        ));
     }
     Ok(())
 }

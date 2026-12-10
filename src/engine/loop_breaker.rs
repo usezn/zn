@@ -127,9 +127,10 @@ impl LoopBreaker {
 
         if repeats >= self.config.max_repeats {
             return Err(format!(
-                "Recursive loop detected: Tool '{}' called {} times with identical arguments in {}s",
+                "The tool \"{}\" was called {} times with the same input in {} seconds, so zn stopped it as a probable loop. Change the input or wait {} seconds.",
                 shown_tool_name(tool_name),
                 repeats + 1,
+                self.config.window_seconds,
                 self.config.window_seconds
             ));
         }
@@ -137,7 +138,7 @@ impl LoopBreaker {
         // Fail safe: never forget a call that is still inside the window to make room.
         if agent_history.total_entries() >= max_entries {
             return Err(format!(
-                "Recursive loop protection: more than {max_entries} distinct calls in {}s from one agent",
+                "This agent made more than {max_entries} different calls in {} seconds, so zn paused it. Wait a moment and try again.",
                 self.config.window_seconds
             ));
         }
@@ -169,7 +170,7 @@ impl LoopBreaker {
                 "loop breaker: {MAX_TRACKED_AGENTS} agents are active within the window, refusing a new agent"
             );
             return Err(format!(
-                "Recursive loop protection: more than {MAX_TRACKED_AGENTS} agents active in {}s",
+                "More than {MAX_TRACKED_AGENTS} agents were active in {} seconds, so zn cannot accept another one yet. Try again shortly.",
                 self.config.window_seconds
             ));
         }
@@ -323,7 +324,7 @@ mod tests {
         let err = lb.check_and_record("agent-1", "shell", "{}").unwrap_err();
         assert_eq!(
             err,
-            "Recursive loop detected: Tool 'shell' called 4 times with identical arguments in 60s"
+            "The tool \"shell\" was called 4 times with the same input in 60 seconds, so zn stopped it as a probable loop. Change the input or wait 60 seconds."
         );
     }
 

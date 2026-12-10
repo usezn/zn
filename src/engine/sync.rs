@@ -166,7 +166,7 @@ impl ConfigSync {
             .await?;
 
         if !response.status().is_success() {
-            return Err(anyhow!("Fetch failed: HTTP {}", response.status()));
+            return Err(anyhow!("Could not download the policy update (the server answered {}). Check the policy update address and try again.", response.status()));
         }
 
         let config: ZnConfig = response.json().await?;

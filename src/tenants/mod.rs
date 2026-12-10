@@ -103,13 +103,24 @@ pub fn generate_ws_token_file(db_path: impl AsRef<Path>, token: &str) -> Result<
 /// followed.
 pub fn write_seed_key_file(path: &Path, key: &str) -> Result<()> {
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
-        std::fs::create_dir_all(dir)
-            .map_err(|e| anyhow!("Failed to create directory {:?}: {}", dir, e))?;
+        std::fs::create_dir_all(dir).map_err(|e| {
+            anyhow!(
+                "zn could not create the folder {} for the SuperAdmin key file: {}",
+                crate::user_errors::display_path(dir),
+                crate::user_errors::plain_text(&e.to_string())
+            )
+        })?;
     }
     match std::fs::remove_file(path) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(anyhow!("Failed to replace {:?}: {}", path, e)),
+        Err(e) => {
+            return Err(anyhow!(
+                "zn could not replace the SuperAdmin key file {}: {}",
+                crate::user_errors::display_path(path),
+                crate::user_errors::plain_text(&e.to_string())
+            ))
+        }
     }
     let mut opts = std::fs::OpenOptions::new();
     opts.write(true).create_new(true);
@@ -118,12 +129,22 @@ pub fn write_seed_key_file(path: &Path, key: &str) -> Result<()> {
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o600);
     }
-    let mut file = opts
-        .open(path)
-        .map_err(|e| anyhow!("Failed to create {:?}: {}", path, e))?;
+    let mut file = opts.open(path).map_err(|e| {
+        anyhow!(
+            "zn could not create the SuperAdmin key file {}: {}",
+            crate::user_errors::display_path(path),
+            crate::user_errors::plain_text(&e.to_string())
+        )
+    })?;
     writeln!(file, "{}", key)
         .and_then(|_| file.sync_all())
-        .map_err(|e| anyhow!("Failed to write {:?}: {}", path, e))?;
+        .map_err(|e| {
+            anyhow!(
+                "zn could not write the SuperAdmin key file {}: {}",
+                crate::user_errors::display_path(path),
+                crate::user_errors::plain_text(&e.to_string())
+            )
+        })?;
     Ok(())
 }
 
@@ -204,7 +225,7 @@ impl TenantStore {
         seed_key_file: Option<&Path>,
     ) -> Result<Self> {
         {
-            let db = conn.lock().map_err(|e| anyhow!("Lock poisoned: {}", e))?;
+            let db = conn.lock().map_err(|_| anyhow!("zn hit an internal error and stopped this request. Restart zn; if it repeats, report it."))?;
 
             db.execute(
                 "CREATE TABLE IF NOT EXISTS tenants (
@@ -217,7 +238,12 @@ impl TenantStore {
                 )",
                 [],
             )
-            .map_err(|e| anyhow!("Failed to create tenants table: {}", e))?;
+            .map_err(|e| {
+                anyhow!(
+                    "zn could not prepare the tenant list: {}",
+                    crate::user_errors::plain_text(&e.to_string())
+                )
+            })?;
 
             // Seed a default 'global' tenant if none exist for easy startup
             let count: i64 = db.query_row("SELECT COUNT(*) FROM tenants", [], |r| r.get(0))?;
@@ -272,13 +298,11 @@ impl TenantStore {
                 Ok(tenants) => {
                     for (id, name, namespace) in tenants {
                         tracing::warn!(
-                            "Tenant '{}' (namespace '{}', id {}) has a blank API key, stored by an \
-                             older release. Blank keys are refused, so it cannot authenticate. \
-                             Give it a new key: UPDATE tenants SET api_key_hash = '<SHA-256 hex \
-                             of the new key>' WHERE id = '{}'; (see docs/rust-core.md)",
+                            "Tenant '{}' (namespace '{}', id {}) has no API key (it was created by an \
+                             older release), so it cannot sign in. Create a new key for it; \
+                             the steps are in docs/rust-core.md.",
                             name,
                             namespace,
-                            id,
                             id
                         );
                     }
@@ -316,7 +340,7 @@ impl TenantStore {
     pub fn create_tenant(&self, name: &str, namespace: &str, api_key: &str) -> Result<()> {
         if !valid_tenant_namespace(namespace) {
             return Err(anyhow!(
-                "Invalid namespace: it must be 1-128 bytes without whitespace or control characters, and \"{}\" is reserved",
+                "The namespace must be 1 to 128 characters with no spaces, and \"{}\" is reserved.",
                 GLOBAL_NAMESPACE
             ));
         }
@@ -326,7 +350,7 @@ impl TenantStore {
         let db = self
             .conn
             .lock()
-            .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
+            .map_err(|_| anyhow!("zn hit an internal error and stopped this request. Restart zn; if it repeats, report it."))?;
 
         let id = Uuid::new_v4().to_string();
         let api_key_hash = Self::hash_api_key(api_key);
@@ -335,7 +359,7 @@ impl TenantStore {
         db.execute(
             "INSERT INTO tenants (id, name, namespace, api_key_hash, role, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![id, name, namespace, api_key_hash, "user", created_at],
-        ).map_err(|e| anyhow!("Failed to create tenant: {}", e))?;
+        ).map_err(|e| anyhow!("zn could not save the tenant: {}", crate::user_errors::plain_text(&e.to_string())))?;
 
         Ok(())
     }
@@ -345,7 +369,7 @@ impl TenantStore {
         let db = self
             .conn
             .lock()
-            .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
+            .map_err(|_| anyhow!("zn hit an internal error and stopped this request. Restart zn; if it repeats, report it."))?;
 
         let mut stmt = db.prepare(
             "SELECT id, name, namespace, role, created_at FROM tenants ORDER BY created_at DESC",
@@ -379,7 +403,7 @@ impl TenantStore {
         let db = self
             .conn
             .lock()
-            .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
+            .map_err(|_| anyhow!("zn hit an internal error and stopped this request. Restart zn; if it repeats, report it."))?;
         let api_key_hash = Self::hash_api_key(api_key);
 
         let mut stmt =
@@ -398,7 +422,10 @@ impl TenantStore {
         match result {
             Ok(ctx) => Ok(Some(ctx)),
             Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
-            Err(e) => Err(anyhow!("Database error: {}", e)),
+            Err(e) => Err(anyhow!(
+                "zn could not read the tenant list: {}",
+                crate::user_errors::plain_text(&e.to_string())
+            )),
         }
     }
 

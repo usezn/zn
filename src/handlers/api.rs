@@ -109,7 +109,7 @@ pub async fn policies_list(
     if tenant.role != TenantRole::SuperAdmin {
         return Json(json!({
             "status": "error",
-            "error": "Forbidden: SuperAdmin role required"
+            "error": "Your key is not allowed to do this. Use the SuperAdmin key (the one in zn-superadmin-key.txt)."
         }));
     }
 
@@ -145,7 +145,7 @@ pub async fn tenants_create(
             StatusCode::FORBIDDEN,
             Json(json!({
                 "status": "error",
-                "error": "Forbidden: SuperAdmin role required"
+                "error": "Your key is not allowed to do this. Use the SuperAdmin key (the one in zn-superadmin-key.txt)."
             })),
         );
     }
@@ -179,7 +179,7 @@ pub async fn tenants_list(
     if tenant.role != TenantRole::SuperAdmin {
         return Json(json!({
             "status": "error",
-            "error": "Forbidden: SuperAdmin role required"
+            "error": "Your key is not allowed to do this. Use the SuperAdmin key (the one in zn-superadmin-key.txt)."
         }));
     }
 
@@ -208,7 +208,7 @@ pub async fn consensus_list(
     if tenant.role != TenantRole::SuperAdmin {
         return Json(json!({
             "status": "error",
-            "error": "Forbidden: SuperAdmin role required"
+            "error": "Your key is not allowed to do this. Use the SuperAdmin key (the one in zn-superadmin-key.txt)."
         }));
     }
 
@@ -235,7 +235,7 @@ pub async fn consensus_sign(
     if tenant.role != TenantRole::SuperAdmin {
         return Json(json!({
             "status": "error",
-            "error": "Forbidden: SuperAdmin role required"
+            "error": "Your key is not allowed to do this. Use the SuperAdmin key (the one in zn-superadmin-key.txt)."
         }));
     }
 
@@ -269,7 +269,7 @@ pub async fn consensus_deny(
     if tenant.role != TenantRole::SuperAdmin {
         return Json(json!({
             "status": "error",
-            "error": "Forbidden: SuperAdmin role required"
+            "error": "Your key is not allowed to do this. Use the SuperAdmin key (the one in zn-superadmin-key.txt)."
         }));
     }
 
@@ -345,7 +345,7 @@ mod tests {
         // Regular non-admin tenant MUST be forbidden
         let res = policies_list(State(state.clone()), Extension(user_tenant())).await;
         assert_eq!(res.0["status"], "error");
-        assert_eq!(res.0["error"], "Forbidden: SuperAdmin role required");
+        assert_eq!(res.0["error"], "Your key is not allowed to do this. Use the SuperAdmin key (the one in zn-superadmin-key.txt).");
 
         // SuperAdmin MUST be authorized
         let res_admin = policies_list(State(state), Extension(super_admin_tenant())).await;
@@ -358,7 +358,7 @@ mod tests {
         // Regular non-admin tenant MUST be forbidden
         let res = consensus_list(State(state.clone()), Extension(user_tenant())).await;
         assert_eq!(res.0["status"], "error");
-        assert_eq!(res.0["error"], "Forbidden: SuperAdmin role required");
+        assert_eq!(res.0["error"], "Your key is not allowed to do this. Use the SuperAdmin key (the one in zn-superadmin-key.txt).");
 
         // SuperAdmin MUST be authorized
         let res_admin = consensus_list(State(state), Extension(super_admin_tenant())).await;
@@ -375,7 +375,7 @@ mod tests {
         // Regular non-admin tenant MUST be forbidden from signing
         let res = consensus_sign(State(state), Extension(user_tenant()), payload).await;
         assert_eq!(res.0["status"], "error");
-        assert_eq!(res.0["error"], "Forbidden: SuperAdmin role required");
+        assert_eq!(res.0["error"], "Your key is not allowed to do this. Use the SuperAdmin key (the one in zn-superadmin-key.txt).");
     }
 
     #[tokio::test]
@@ -396,7 +396,7 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::FORBIDDEN);
-        assert_eq!(body.0["error"], "Forbidden: SuperAdmin role required");
+        assert_eq!(body.0["error"], "Your key is not allowed to do this. Use the SuperAdmin key (the one in zn-superadmin-key.txt).");
 
         let (status, body) = tenants_create(
             State(state.clone()),
@@ -429,6 +429,6 @@ mod tests {
         // Regular non-admin tenant MUST be forbidden from denying
         let res = consensus_deny(State(state), Extension(user_tenant()), payload).await;
         assert_eq!(res.0["status"], "error");
-        assert_eq!(res.0["error"], "Forbidden: SuperAdmin role required");
+        assert_eq!(res.0["error"], "Your key is not allowed to do this. Use the SuperAdmin key (the one in zn-superadmin-key.txt).");
     }
 }

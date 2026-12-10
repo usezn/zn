@@ -93,7 +93,7 @@ impl DropTracker {
     }
 
     fn record(&mut self, dropped: usize) {
-        self.record_with(dropped, "SIEM export buffer full: dropped {} oldest events");
+        self.record_with(dropped, "{} audit records could not be sent to your log system and were dropped because its buffer is full. Check the connection to it.");
     }
 
     /// `template` holds one `{}` for the number of events not yet reported.
@@ -109,7 +109,7 @@ impl DropTracker {
         };
         if due {
             warn!(
-                "{} ({} dropped in total)",
+                "{} ({} so far)",
                 template.replacen("{}", &self.unreported.to_string(), 1),
                 self.total
             );
@@ -273,7 +273,7 @@ async fn pump(
                 if held > 0 && held + size > MAX_QUEUE_BYTES {
                     drops.lock().unwrap().record_with(
                         1,
-                        "SIEM export queue over its byte cap: dropped {} new events",
+                        "{} new audit records were dropped because the queue to your log system is full. Check the connection to it.",
                     );
                     continue;
                 }
@@ -285,7 +285,7 @@ async fn pump(
                         drops
                             .lock()
                             .unwrap()
-                            .record_with(1, "SIEM export queue full: dropped {} new events");
+                            .record_with(1, "{} new audit records were dropped because the queue to your log system is full. Check the connection to it.");
                     }
                     Err(mpsc::error::TrySendError::Closed(_)) => break,
                 }
@@ -367,7 +367,7 @@ impl SiemExporter {
                             if pushed.rejected {
                                 drops.record_with(
                                     1,
-                                    "SIEM export: dropped {} events larger than the buffer byte cap",
+                                    "{} audit records were dropped because they are too large to send to your log system.",
                                 );
                             }
                             drop(drops);

@@ -97,14 +97,19 @@ impl KmsApi for AwsKmsApi {
             .encryption_context(context.0, context.1)
             .send()
             .await
-            .map_err(|e| anyhow!("AWS KMS GenerateDataKey error: {}", e))?;
+            .map_err(|e| {
+                anyhow!(
+                    "zn could not get a new encryption key from AWS KMS ({}). Check the AWS credentials, the region and the network.",
+                    crate::user_errors::plain_text(&e.to_string())
+                )
+            })?;
         let plaintext = resp
             .plaintext
-            .ok_or_else(|| anyhow!("KMS response missing plaintext key"))?
+            .ok_or_else(|| anyhow!("AWS KMS answered without the key zn asked for. Check the key id (kms.key_id) and its permissions in AWS."))?
             .into_inner();
         let ciphertext = resp
             .ciphertext_blob
-            .ok_or_else(|| anyhow!("KMS response missing encrypted key"))?
+            .ok_or_else(|| anyhow!("AWS KMS answered without the key zn asked for. Check the key id (kms.key_id) and its permissions in AWS."))?
             .into_inner();
         Ok(GeneratedKey {
             plaintext,
@@ -127,10 +132,15 @@ impl KmsApi for AwsKmsApi {
             .encryption_context(context.0, context.1)
             .send()
             .await
-            .map_err(|e| anyhow!("AWS KMS Decrypt error: {}", e))?;
+            .map_err(|e| {
+                anyhow!(
+                    "zn could not decrypt its encryption key with AWS KMS ({}). Check the AWS credentials, the region and the network.",
+                    crate::user_errors::plain_text(&e.to_string())
+                )
+            })?;
         Ok(resp
             .plaintext
-            .ok_or_else(|| anyhow!("KMS response missing plaintext key"))?
+            .ok_or_else(|| anyhow!("AWS KMS answered without the key zn asked for. Check the key id (kms.key_id) and its permissions in AWS."))?
             .into_inner())
     }
 
@@ -144,10 +154,15 @@ impl KmsApi for AwsKmsApi {
             .signing_algorithm(kms::types::SigningAlgorithmSpec::RsassaPssSha256)
             .send()
             .await
-            .map_err(|e| anyhow!("AWS KMS signing error: {}", e))?;
+            .map_err(|e| {
+                anyhow!(
+                    "zn could not sign with AWS KMS ({}). Check the AWS credentials, the region and the network.",
+                    crate::user_errors::plain_text(&e.to_string())
+                )
+            })?;
         Ok(resp
             .signature
-            .ok_or_else(|| anyhow!("KMS response missing signature"))?
+            .ok_or_else(|| anyhow!("AWS KMS answered without a signature. Check the key id (kms.key_id) and its permissions in AWS."))?
             .into_inner())
     }
 }
@@ -211,7 +226,7 @@ impl AwsKmsVault {
 fn check_len(key: &[u8]) -> Result<()> {
     if key.len() != DATA_KEY_LEN {
         return Err(anyhow!(
-            "KMS returned a data key of {} bytes, expected {}",
+            "AWS KMS returned a key of the wrong size ({} bytes, zn needs {}). Check that kms.key_id points to a normal symmetric key.",
             key.len(),
             DATA_KEY_LEN
         ));
@@ -254,9 +269,9 @@ impl SecretVault for AwsKmsVault {
             }
             Err(e) => {
                 return Err(anyhow!(
-                    "Cannot read the KMS data key file {:?}: {}",
-                    path,
-                    e
+                    "zn cannot read the file with its saved encryption key ({}): {}. Check that this user can read it.",
+                    crate::user_errors::display_path(path),
+                    crate::user_errors::plain_text(&e.to_string())
                 ))
             }
         };
@@ -266,16 +281,16 @@ impl SecretVault for AwsKmsVault {
             Err(why) => {
                 if self.recover_new_key {
                     tracing::warn!(
-                        "KMS data key file {:?} is damaged ({}); creating a new key because {} is set",
-                        path,
+                        "The file with the saved encryption key ({}) is damaged ({}); creating a new key because {} is set",
+                        crate::user_errors::display_path(path),
                         why,
                         RECOVER_ENV
                     );
                     return self.create_and_persist(key_id, true).await;
                 }
                 return Err(anyhow!(
-                    "The KMS data key file {:?} is damaged ({}). Refusing to start with a new key. {}",
-                    path,
+                    "The file with the saved encryption key ({}) is damaged ({}). zn will not start with a new key. {}",
+                    crate::user_errors::display_path(path),
                     why,
                     recovery_hint()
                 ));
@@ -291,10 +306,10 @@ impl SecretVault for AwsKmsVault {
                 return self.create_and_persist(key_id, true).await;
             }
             return Err(anyhow!(
-                "kms.key_id does not match the key that protects {:?} (stored: {}, configured: {}). \
-                 Refusing to start: a new key would make earlier audit records unreadable. \
+                "kms.key_id does not match the key that protects {} (stored: {}, configured: {}). \
+                 zn will not start: a new key would make earlier audit records unreadable. \
                  Set kms.key_id back to the stored value. {}",
-                path,
+                crate::user_errors::display_path(path),
                 state.key_id,
                 key_id,
                 recovery_hint()
@@ -320,11 +335,11 @@ impl SecretVault for AwsKmsVault {
                     return self.create_and_persist(key_id, true).await;
                 }
                 Err(anyhow!(
-                    "KMS could not decrypt the stored data key in {:?}: {}. \
-                     Refusing to start with a new key. Check the AWS credentials, the region and the \
+                    "AWS KMS could not decrypt the saved encryption key in {} ({}). \
+                     zn will not start with a new key. Check the AWS credentials, the region and the \
                      permissions on the KMS key, then retry. {}",
-                    path,
-                    e,
+                    crate::user_errors::display_path(path),
+                    crate::user_errors::plain_text(&e.to_string()),
                     recovery_hint()
                 ))
             }
@@ -346,8 +361,13 @@ fn write_state(path: &Path, state: &DataKeyState, overwrite: bool) -> Result<()>
         .filter(|d| !d.as_os_str().is_empty())
         .map(Path::to_path_buf)
         .unwrap_or_else(|| PathBuf::from("."));
-    std::fs::create_dir_all(&dir)
-        .map_err(|e| anyhow!("Failed to create directory {:?}: {}", dir, e))?;
+    std::fs::create_dir_all(&dir).map_err(|e| {
+        anyhow!(
+            "zn could not create the folder {} for its saved encryption key: {}",
+            crate::user_errors::display_path(&dir),
+            crate::user_errors::plain_text(&e.to_string())
+        )
+    })?;
     let tmp = dir.join(format!(
         ".{}.{}.tmp",
         DATA_KEY_FILE_NAME,
@@ -364,19 +384,33 @@ fn write_state(path: &Path, state: &DataKeyState, overwrite: bool) -> Result<()>
     let mut body = serde_json::to_vec_pretty(state)?;
     body.push(b'\n');
     let result = (|| -> Result<()> {
-        let mut f = opts
-            .open(&tmp)
-            .map_err(|e| anyhow!("Failed to create {:?}: {}", tmp, e))?;
-        f.write_all(&body)
-            .and_then(|_| f.sync_all())
-            .map_err(|e| anyhow!("Failed to write {:?}: {}", tmp, e))?;
+        let mut f = opts.open(&tmp).map_err(|e| {
+            anyhow!(
+                "zn could not create the temporary file {} for its saved encryption key: {}",
+                crate::user_errors::display_path(&tmp),
+                crate::user_errors::plain_text(&e.to_string())
+            )
+        })?;
+        f.write_all(&body).and_then(|_| f.sync_all()).map_err(|e| {
+            anyhow!(
+                "zn could not write the temporary file {} for its saved encryption key: {}",
+                crate::user_errors::display_path(&tmp),
+                crate::user_errors::plain_text(&e.to_string())
+            )
+        })?;
         if overwrite {
             std::fs::rename(&tmp, path)
         } else {
             // Fails if the file appeared in the meantime.
             std::fs::hard_link(&tmp, path)
         }
-        .map_err(|e| anyhow!("Failed to save the KMS data key file {:?}: {}", path, e))?;
+        .map_err(|e| {
+            anyhow!(
+                "zn could not save its encryption key file {}: {}",
+                crate::user_errors::display_path(path),
+                crate::user_errors::plain_text(&e.to_string())
+            )
+        })?;
         #[cfg(unix)]
         if let Ok(d) = std::fs::File::open(&dir) {
             let _ = d.sync_all();

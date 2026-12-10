@@ -64,7 +64,7 @@ The other columns (time, event, tool name, status, policy match, agent id, names
 
 Each refusal below writes one `TOOL_CALL` record with the status `DENIED`, the tool name, the agent, the namespace and the time. The `policy_match` column says why:
 
-- A refusal by the managed rules holds the reason of the rule (for example `Restricted command detected: bash`).
+- A refusal by the managed rules holds the reason of the rule (for example `zn blocked the tool "bash" because it runs a command your policy does not allow ...`).
 - The loop breaker stopping a repeated call holds `loop_breaker`.
 - A call from a banned agent holds `banned_agent`.
 - A call to a tool of an MCP server that was skipped at start (a policy or pin mismatch) holds `skipped_mcp_server:<server>`.

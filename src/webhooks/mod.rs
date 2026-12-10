@@ -349,7 +349,7 @@ impl WebhookManager {
 /// Send an alert without blocking
 pub async fn send_alert(tx: &mpsc::Sender<AlertPayload>, alert: AlertPayload) {
     if tx.send(alert).await.is_err() {
-        warn!("Failed to queue webhook alert - channel full or closed");
+        warn!("A webhook alert was dropped because too many alerts are waiting. Check that the webhook address can be reached.");
     }
 }
 
