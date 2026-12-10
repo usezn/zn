@@ -5,7 +5,8 @@ process.env.ZN_STATS = 'off';
 // `evidence --export` to standard output: a full disk gives one plain line and exit 1; a closed pipe
 // (for example | head) ends quietly with 141 and no stack trace. An export works from a read-only zn
 // folder, and a pack that cannot make its private copy says it is the copy, not the log, that failed.
-// The same behaviour and wording as the Python package.
+// The same wording as the Python package. One difference: from a read-only zn folder npm still exports
+// (one read of the log through a single open file), while Python, which works on a private copy, stops with exit 1.
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
