@@ -315,23 +315,31 @@ function collectSources(opts) {
  * Order: raw first; then base64 (padded), base64 unpadded, base64url,
  * hex lower, hex upper, URL-encoded.
  */
-function variants(value) {
-  const out = [value];
+function variantsWithKinds(value) {
   const buf = Buffer.from(value, 'utf8');
   const b64 = buf.toString('base64');
-  out.push(b64, trimTrailing(b64, '='), buf.toString('base64url'));
   const hex = buf.toString('hex');
-  out.push(hex, hex.toUpperCase());
-  out.push(encodeURIComponent(value));
+  const all = [
+    [value, 'raw'],
+    [b64, 'b64'],
+    [trimTrailing(b64, '='), 'b64'],
+    [buf.toString('base64url'), 'b64url'],
+    [hex, 'hex'],
+    [hex.toUpperCase(), 'hex'],
+    [encodeURIComponent(value), 'url'],
+  ];
   const seen = new Set();
-  return out.filter((v) => {
+  // The kind travels with each text, so de-duplication never shifts labels.
+  return all.filter(([v]) => {
     if (v.length < MIN_LENGTH || seen.has(v)) return false;
     seen.add(v);
     return true;
-  });
+  }).map(([text, kind]) => ({ text, kind }));
 }
 
-const VARIANT_KINDS = ['raw', 'b64', 'b64', 'b64url', 'hex', 'hex', 'url'];
+function variants(value) {
+  return variantsWithKinds(value).map((v) => v.text);
+}
 
 /* ------------------------------------------------------------------ */
 /* Aho-Corasick                                                        */
@@ -357,14 +365,36 @@ class AhoCorasick {
     this.prefixLengths = [];
     this.needles = [];
     const prefixes = [];
+    // Needles that share the same first AC_PREFIX units form one group. A
+    // prefix hit is confirmed by hashing the candidate substring per distinct
+    // length, not by testing every needle of the group one by one.
+    const groupOf = new Map();
+    this.groups = [];
+    this.groupOfNeedle = [];
     for (const n of needles || []) {
       if (!n || typeof n.text !== 'string' || n.text.length === 0) continue;
       const plen = Math.min(n.text.length, AC_PREFIX);
-      prefixes.push(n.text.slice(0, plen));
+      const prefix = n.text.slice(0, plen);
+      const idx = this.payloads.length;
+      let gi = groupOf.get(prefix);
+      if (gi === undefined) {
+        gi = this.groups.length;
+        groupOf.set(prefix, gi);
+        this.groups.push({ plen, byLen: new Map(), all: [] });
+        prefixes.push(prefix);
+      }
+      const g = this.groups[gi];
+      let m = g.byLen.get(n.text.length);
+      if (!m) { m = new Map(); g.byLen.set(n.text.length, m); }
+      let list = m.get(n.text);
+      if (!list) { list = []; m.set(n.text, list); }
+      list.push(idx);
+      g.all.push(idx);
       this.payloads.push(n.payload);
       this.lengths.push(n.text.length);
       this.prefixLengths.push(plen);
       this.needles.push(n.text);
+      this.groupOfNeedle.push(gi);
     }
     this._compile(prefixes);
   }
@@ -399,7 +429,7 @@ class AhoCorasick {
         }
         node = nxt;
       }
-      (out[node] || (out[node] = [])).push(idx);
+      (out[node] || (out[node] = [])).push(idx); // idx = group id
     });
 
     // Dense transitions with failure links folded in (BFS order).
@@ -440,11 +470,15 @@ class AhoCorasick {
       state = delta[state * A + classOf[text.charCodeAt(i)]];
       const o = out[state];
       if (o === null || o === undefined) continue;
-      for (const idx of o) {
-        const start = i + 1 - this.prefixLengths[idx];
-        const len = this.lengths[idx];
-        if (len > this.prefixLengths[idx] && !text.startsWith(this.needles[idx], start)) continue;
-        hits.push({ start, end: start + len, payload: this.payloads[idx] });
+      for (const gi of o) {
+        const g = this.groups[gi];
+        const start = i + 1 - g.plen;
+        for (const [len, byText] of g.byLen) {
+          if (start + len > text.length) continue;
+          const list = byText.get(len === g.plen ? text.slice(start, i + 1) : text.substr(start, len));
+          if (!list) continue;
+          for (const idx of list) hits.push({ start, end: start + len, payload: this.payloads[idx] });
+        }
       }
     }
     return hits;
@@ -460,7 +494,7 @@ class AhoCorasick {
       state = delta[state * A + classOf[text.charCodeAt(i)]];
       const o = out[state];
       if (o === null || o === undefined) continue;
-      for (const idx of o) seen.add(this.payloads[idx]);
+      for (const gi of o) for (const idx of this.groups[gi].all) seen.add(this.payloads[idx]);
     }
     return seen;
   }
@@ -475,7 +509,8 @@ class AhoCorasick {
  * Spans: {start, end, type, source: 'exact', name, vault?, variant}
  */
 function buildMatcher(entries) {
-  const needles = [];
+  // One needle per distinct text; every name that holds it is kept in order.
+  const byText = new Map();
   // Values stored by older versions that are shorter than MIN_LENGTH (new ones
   // are refused). They are compared exactly: only a string that is the value
   // itself (ignoring surrounding whitespace) matches, never a part of a word.
@@ -492,14 +527,20 @@ function buildMatcher(entries) {
     const raw = typeof e.value === 'string' ? e.value : (Array.isArray(e.values) ? e.values[0] : null);
     if (typeof raw !== 'string' || raw.length < MIN_LENGTH) continue;
     const list = Array.isArray(e.values) ? e.values : variants(e.value);
+    const kindOf = new Map(variantsWithKinds(raw).map((v) => [v.text, v.kind]));
     list.forEach((text, i) => {
       if (typeof text !== 'string' || text.length < MIN_LENGTH) return;
-      needles.push({
-        text,
-        payload: { type: e.type || 'SECRET', name: e.name, vault: !!e.vault, variant: i === 0 ? 'raw' : (VARIANT_KINDS[i] || 'enc') },
-      });
+      const variant = i === 0 ? 'raw' : (kindOf.get(text) || 'enc');
+      const prev = byText.get(text);
+      if (!prev) {
+        byText.set(text, { text, payload: { type: e.type || 'SECRET', name: e.name, names: [e.name], vault: !!e.vault, variant } });
+        return;
+      }
+      if (e.vault) prev.payload.vault = true;
+      if (e.name !== undefined && !prev.payload.names.includes(e.name)) prev.payload.names.push(e.name);
     });
   }
+  const needles = Array.from(byText.values());
   const ac = new AhoCorasick(needles);
   return {
     size: needles.length,
@@ -508,6 +549,7 @@ function buildMatcher(entries) {
       const found = ac.find(text).map((h) => {
         const span = { start: h.start, end: h.end, type: h.payload.type, source: 'exact', name: h.payload.name, variant: h.payload.variant };
         if (h.payload.vault) span.vault = true;
+        if (h.payload.names.length > 1) span.names = h.payload.names.slice();
         return span;
       });
       if (shorts.size > 0 && text.length < 256) {
@@ -542,6 +584,7 @@ module.exports = {
   AC_PREFIX,
   collectSources,
   variants,
+  variantsWithKinds,
   buildMatcher,
   isSensitiveName,
   looksNonSecret,

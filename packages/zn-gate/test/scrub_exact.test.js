@@ -125,4 +125,47 @@ test('values shorter than 8 characters are never searched', () => {
   assert.strictEqual(m.size, 0);
 });
 
+test('many values sharing a long prefix scan in near-linear time', () => {
+  const header = 'example-token-header-0123456789-abcdef-'; // 39 chars, shared
+  const entries = [];
+  for (let i = 0; i < 10000; i++) entries.push({ name: 'V' + i, type: 'SECRET', value: header + String(i).padStart(8, 'x') });
+  const m = X.buildMatcher(entries);
+  let text = '';
+  while (text.length < 100000) text += 'filler ' + header + 'nomatch00 ';
+  text += ' ' + header + String(777).padStart(8, 'x');
+  const t0 = Date.now();
+  const spans = m.find(text);
+  const ms = Date.now() - t0;
+  assert.strictEqual(spans.filter((s) => s.name === 'V777' && s.variant === 'raw').length, 1);
+  assert.ok(ms < 1500, 'scan took ' + ms + ' ms');
+});
+
+test('variant label stays right when encodings collapse', () => {
+  // Digit-only text: upper and lower hex are identical, so one hex needle is dropped.
+  const value = '12345678';
+  const vs = X.variantsWithKinds(value);
+  const hex = Buffer.from(value).toString('hex');
+  assert.strictEqual(vs.find((v) => v.text === hex).kind, 'hex');
+  const m = X.buildMatcher([{ name: 'N', type: 'SECRET', value }]);
+  const spans = m.find('a ' + hex + ' b');
+  assert.strictEqual(spans.length, 1);
+  assert.strictEqual(spans[0].variant, 'hex');
+  // Same through precomputed values (vault path).
+  const m2 = X.buildMatcher([{ name: 'N', type: 'SECRET', values: X.variants(value), vault: true }]);
+  assert.strictEqual(m2.find(hex)[0].variant, 'hex');
+  const url = X.buildMatcher([{ name: 'N', type: 'SECRET', value: 'abcdefgh' }]);
+  assert.strictEqual(url.find('abcdefgh')[0].variant, 'raw');
+});
+
+test('one value under many names gives one span per occurrence with all names', () => {
+  const entries = [];
+  for (let i = 0; i < 50; i++) entries.push({ name: 'NAME_' + i, type: 'SECRET', value: 'example-shared-value-1234' });
+  const m = X.buildMatcher(entries);
+  const spans = m.find('x example-shared-value-1234 y example-shared-value-1234');
+  assert.strictEqual(spans.length, 2);
+  assert.strictEqual(spans[0].name, 'NAME_0');
+  assert.strictEqual(spans[0].names.length, 50);
+  assert.strictEqual(m.size, X.variants("example-shared-value-1234").length);
+});
+
 if (require.main === module) run('scrub exact values');
