@@ -28,30 +28,64 @@ pub struct GatewayLock {
     _file: File,
 }
 
-/// True only for the forms SQLite opens as an in-memory database: the exact name
-/// `:memory:`, an empty name, and a `file:` URI with `mode=memory` or the
-/// `file::memory:` name. A file whose name merely starts with a colon is a real file.
-fn is_in_memory(db_path: &str) -> bool {
+/// The database a path names once SQLite URIs are resolved: `None` for an in-memory
+/// database (the empty name, `:memory:`, `file::memory:` or any `mode=memory` URI),
+/// otherwise the real file path. A `file:` URI loses its scheme, authority, query and
+/// fragment and is percent-decoded as SQLite does; any other name is a plain path, so
+/// a file whose name merely starts with a colon is a real file.
+fn database_path(db_path: &str) -> Option<String> {
     if db_path.is_empty() || db_path == ":memory:" {
-        return true;
+        return None;
     }
-    match db_path.strip_prefix("file:") {
-        Some(rest) => {
-            let (name, query) = rest.split_once('?').unwrap_or((rest, ""));
-            name == ":memory:" || query.split('&').any(|kv| kv == "mode=memory")
+    let Some(rest) = db_path.strip_prefix("file:") else {
+        return Some(db_path.to_string());
+    };
+    let rest = rest.split('#').next().unwrap_or("");
+    let (name, query) = rest.split_once('?').unwrap_or((rest, ""));
+    if query.split('&').any(|kv| kv == "mode=memory") {
+        return None;
+    }
+    // file:///abs and file://localhost/abs carry an authority; file:rel and file:/abs do not
+    let name = match name.strip_prefix("//") {
+        Some(after) => after.find('/').map_or("", |i| &after[i..]),
+        None => name,
+    };
+    let name = percent_decode(name);
+    if name.is_empty() || name == ":memory:" {
+        return None;
+    }
+    Some(name)
+}
+
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if let Some(v) = s
+                .get(i + 1..i + 3)
+                .and_then(|h| u8::from_str_radix(h, 16).ok())
+            {
+                out.push(v);
+                i += 3;
+                continue;
+            }
         }
-        None => false,
+        out.push(bytes[i]);
+        i += 1;
     }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// Takes the lock for the data folder of `db_path`. Fails with a message that
 /// says what is wrong and what to do when another gateway holds it.
 pub fn acquire(db_path: &str) -> Result<Option<GatewayLock>> {
     // An in-memory database has no folder to protect.
-    if is_in_memory(db_path) {
+    let Some(real_path) = database_path(db_path) else {
         return Ok(None);
-    }
-    let file_path = lock_file_for(db_path);
+    };
+    let file_path = lock_file_for(&real_path);
     if let Some(dir) = file_path.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir)
             .map_err(|e| anyhow!(crate::user_errors::data_folder_problem(dir, &e)))?;
@@ -146,6 +180,35 @@ mod tests {
         ] {
             assert!(acquire(form).unwrap().is_none(), "{form}");
         }
-        assert!(!is_in_memory(":audit.db") && !is_in_memory("file:zn.db"));
+        assert_eq!(database_path(":audit.db").as_deref(), Some(":audit.db"));
+    }
+
+    #[test]
+    fn file_uris_lock_the_real_data_folder() {
+        assert_eq!(
+            database_path("file:data/zn.db?cache=shared").as_deref(),
+            Some("data/zn.db")
+        );
+        assert_eq!(
+            database_path("file:///abs/zn.db").as_deref(),
+            Some("/abs/zn.db")
+        );
+        assert_eq!(
+            database_path("file://localhost/abs/z%20n.db#x").as_deref(),
+            Some("/abs/z n.db")
+        );
+        assert_eq!(
+            database_path("file:/abs/zn.db").as_deref(),
+            Some("/abs/zn.db")
+        );
+        assert!(database_path("file::memory:?cache=shared").is_none());
+        assert!(database_path("file:x?mode=memory").is_none());
+        // the URI form and the plain path of one folder block each other, with no stray folder
+        let dir = tempfile::tempdir().unwrap();
+        let plain = dir.path().join("zn.db").to_string_lossy().to_string();
+        let uri = format!("file:{}?cache=shared", plain.replace('\\', "/"));
+        let _first = acquire(&plain).unwrap().expect("lock");
+        assert!(acquire(&uri).is_err());
+        assert!(!std::path::Path::new("file:data").exists());
     }
 }
