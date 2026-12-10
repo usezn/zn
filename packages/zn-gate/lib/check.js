@@ -515,6 +515,28 @@ function projectRootOf(cwd) {
   }
 }
 
+/* Folders of the repository below its root (from `cwd` up, and the ones `zn hooks install --project` recorded) where
+   an older zn-gate left this agent's project hooks: since the project folder is the repository root, `hooks list` and
+   `hooks uninstall` no longer look there, and an agent started at the root does not read them. */
+function oldPackageHooks(spec, cwd, root, ctx) {
+  const dirs = [];
+  let cur = path.resolve(cwd);
+  while (cur !== root && isInside(cur, root, false)) { dirs.push(cur); const up = path.dirname(cur); if (up === cur) break; cur = up; }
+  try {
+    for (const e of require('./project-registry').list({ home: ctx.home, env: ctx.env })) {
+      if (e.agent === spec.id && isInside(path.resolve(e.dir), root, false)) dirs.push(path.resolve(e.dir));
+    }
+  } catch (_) { /* no list: the folders above the current one are still looked at */ }
+  const found = [];
+  for (const dir of new Set(dirs)) {
+    let file;
+    try { file = spec.project(dir); } catch (_) { continue; }
+    const text = require('./audit')._internal.readBounded(file, 256 * 1024, false).text;
+    if (text && projectHookOurs(spec, text)) found.push({ dir, file });
+  }
+  return found;
+}
+
 /* Why the plugin folder `root` from installed_plugins.json is not one zn-gate check may start code from, or ''.
    installed_plugins.json is a plain file that can name any folder, so its launcher is run only when the real path of
    the folder is inside a folder where Claude Code itself installs plugins (plugins under its configuration folder, or
@@ -1363,6 +1385,12 @@ async function checkAgent(spec, ctx) {
   const MOD_MSG = 'the zn hook in ' + projFile + ' was modified (it is not the guard zn writes); run `zn hooks install ' + spec.id + ' --project` again in that project';
   if (installed && projModified) res.notes.push(MOD_MSG);
   if (installed && projBare) res.notes.push('the hook in ' + projFile + ' is a bare `zn hook ' + spec.id + '`: where zn or Node.js cannot start, ' + spec.name + ' runs the call unchecked there; ' + BARE_FIX);
+
+  for (const old of oldPackageHooks(spec, ctx.cwd, projectRootOf(ctx.cwd), ctx)) {
+    if (path.resolve(old.file) === path.resolve(userFile) || path.resolve(old.file) === path.resolve(projFile)) continue;
+    const quoted = /[\s"']/.test(old.dir) ? '"' + old.dir.replace(/"/g, '') + '"' : old.dir;
+    res.notes.push('zn\'s ' + spec.name + ' hooks are also in ' + old.file + ', where an older zn-gate wrote them; ' + spec.name + ' started at the repository root does not read that file, and `zn hooks list` and `zn hooks uninstall` no longer look in that folder. Remove them with `zn hooks uninstall ' + spec.id + ' --project --project-dir ' + quoted + '`, and run `zn hooks install ' + spec.id + ' --project` at the repository root if you want them there');
+  }
 
   if (cursorPlugin && !installed) {
     // The plugin alone: Cursor is not protected, and nothing of the plugin is run here.

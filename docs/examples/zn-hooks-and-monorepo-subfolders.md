@@ -85,7 +85,7 @@ Removed zn hooks for claude-code in my-repo/.claude/settings.json
   backup: my-repo/.claude/settings.json.bak-zn-<date>
 ```
 
-Only that file changes. Hooks that an older zn-gate wrote into `my-repo/packages/app/.claude/settings.json` stay there: remove them with `zn hooks uninstall claude-code --project --project-dir my-repo/packages/app`.
+Only that file changes. Hooks that an older zn-gate wrote into `my-repo/packages/app/.claude/settings.json` stay there: remove them with `zn hooks uninstall claude-code --project --project-dir my-repo/packages/app`. `zn check` finds them for you: it lists each such file and prints the exact `--project-dir` command that removes it.
 
 ## 5. Where other project settings are read from
 
