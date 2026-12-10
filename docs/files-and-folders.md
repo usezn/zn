@@ -13,6 +13,7 @@ zn-gate keeps the vault and its settings in a `.zn` folder in your home folder (
 | `evidence.jsonl` | The decision log: what zn-gate allowed or blocked. Check it with `zn-gate evidence --verify`. If it is damaged, you move it aside to `evidence.damaged.jsonl`, see [troubleshooting](troubleshooting.md#10-the-evidence-log--is-damaged). |
 | `~/.zn/vault-backup-<date>` | Encrypted copy of an old vault, made by `zn-gate vault reset`. |
 | `~/.zn/hooks` | A small launcher script, shared by every profile of the same agent. `npm update -g zn-gate` refreshes these launchers by itself (a short install step); a project-local install does not touch them, and neither does an update with `--ignore-scripts`. |
+| `auto-allow.json` | Written only if you turned on the experimental read-only auto-allow for Claude Code: a count of prompts saved per session, nothing else. See [Fewer prompts for read-only commands](auto-allow-read-only.md). |
 | `~/.zn/reach-last.json` | Written only by `reach --remember`. |
 
 More: [uninstall](uninstall.md#4-your-env-files-and-the-vault), [`hooks uninstall`](cli.md#hooks-uninstall).
@@ -80,6 +81,7 @@ There is no zn-gate command that backs up its files. A backup is a copy you make
 | `evidence.jsonl` | Yes, if you want the history | The decision log: what zn-gate allowed or blocked. It is not needed to protect a new computer. |
 | `audit.jsonl` | Optional, for the record | The vault audit log. It holds no secret values. Do not edit it by hand: each line is chained to the one before, and `zn-gate vault verify` checks the chain. |
 | `stats.json` | Optional | Counts per day, with no values. |
+| `auto-allow.json` | No | Only if you turned on the [experimental auto-allow](auto-allow-read-only.md): how many prompts were skipped per session, with no commands. |
 | Your `.env` files | Yes, as your own files, but see the note below | After `env shadow` they hold markers, and the values are in the vault. Before `env shadow`, they hold the real values. |
 | The vault files (`vault/secrets.age`, and one `vault/<32 hex characters>.age` per project) | Do not rely on a copy | They are encrypted, but the key is not in them: it is in your system keychain, or behind a passphrase. A copied folder does not move your secrets. Store each secret again on the new computer, or keep the values in your password manager. |
 | `vault/identity.age`, `vault/keychain.json` | Never copy | `identity.age` is the vault key (protected by a passphrase), and it exists only on a computer with no system keychain. `keychain.json` holds the vault settings. Do not move or delete either by hand: the vault cannot be opened without `identity.age`. |
@@ -120,6 +122,7 @@ Every command is run in your own terminal. "None" means no documented command re
 | `run/session.key` and `run/vault.sock` | zn-gate, while the vault is unlocked | Only while the vault is locked | `zn-gate lock` (zn-gate removes them itself) |
 | `config.json` | zn-gate, for your settings and the cloud key marker | Yes; it resets your settings and loses no secret | `zn-gate disconnect` removes the cloud key and its marker in this file, and nothing else |
 | `stats.json` | zn-gate, when it counts checks | Yes | None. `ZN_STATS=off` stops the counting. |
+| `auto-allow.json` | zn-gate, when the experimental [auto-allow](auto-allow-read-only.md) skips a prompt | Yes | None. It only holds prompt counts. `ZN_STATS=off` stops the counting. |
 | `requests.jsonl` | zn's `secrets_request` tool, when an agent asks for a secret | Yes | None |
 | `package-registry-cache.json` | zn-gate, for package lookups | Yes | None |
 | `projects.json` | zn-gate, when you run `hooks install <agent> --project` | Yes; `zn-gate uninstall` then cannot find those projects | `zn-gate hooks uninstall <agent> --project` removes the entry; `zn-gate uninstall` removes the entries it cleaned |

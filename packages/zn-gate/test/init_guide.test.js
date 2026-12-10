@@ -487,6 +487,9 @@ test('plan: zn rules that do not block .env get the zn-gate repair, never the pl
   runner.handle = async () => ({ decision: { decision: 'allow' } });
   t.after(() => { runner.handle = real; });
   const m = withBash(machine(t, ['claude-code']));
+  // The live check starts the plugin hook through Git Bash with this PATH: it needs the Node.js running this test, or the plugin
+  // itself looks broken and the plan offers to install it again before the rules are judged.
+  if (WIN) m.env.PATH = path.dirname(process.execPath);
   pluginIn(m.home);
   const { items } = await plan({ ...m, claude: path.resolve('/opt/bin/claude'), temporary: false });
   const cc = items.find((i) => i.id === 'claude-code');
