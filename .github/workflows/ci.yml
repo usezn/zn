@@ -6,7 +6,7 @@ name: zn CI
 # Python 3.12) are skipped there, which counts as passed, and run in the merge queue, or on the pull request
 # when it has the full-ci label. The other required checks (leak bench,
 # scrubber + vault, Public facts, and build, test, clippy, fmt) come from other workflows. The Python 3.14
-# warnings job is not required. The full matrix (Node.js 18.x, 20.x, 22.x, 24.x and 26.x; Python 3.10 to 3.14,
+# warnings job is not required. The full matrix (Node.js 18.x, 20.x, 22.x, 24.x and 26.x; Python 3.10 to 3.15,
 # Windows and macOS) runs on pull requests into main and release branches, on pushes to main and release
 # branches, on the daily schedule, on manual runs, and on any pull request labelled full-ci. Pushes to next do not
 # run this workflow: next gets the full matrix once a night (nightly-next.yml starts a manual run on it). The only
@@ -271,6 +271,7 @@ jobs:
           - {os: ubuntu-latest, python-version: "3.11"}
           - {os: ubuntu-latest, python-version: "3.13"}
           - {os: ubuntu-latest, python-version: "3.14"}
+          - {os: ubuntu-latest, python-version: "3.15"}
           - {os: windows-latest, python-version: "3.12"}
           - {os: macos-latest, python-version: "3.12"}
     defaults:
