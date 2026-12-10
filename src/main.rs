@@ -776,13 +776,24 @@ async fn start_proxy(args: Args) -> Result<()> {
                 axum::routing::post(consensus_deny_handler),
             )
             .route("/mcp/ws", get(mcp_ws_handler))
-            .route("/metrics", get(metrics_handler))
-            .layer(middleware::from_fn(api_key_auth))
-            .layer(Extension(auth_config));
-        // Per-IP limiter, before authentication; skipped when security.rate_limit_enabled is false.
+            .route("/metrics", get(metrics_handler));
+        // Limiters, skipped when security.rate_limit_enabled is false: a per-principal budget for
+        // authenticated requests, inside authentication, and a small per-IP budget for requests
+        // that fail authentication, outside it (see src/rate_limit.rs).
         let app = match governor_conf {
-            Some(conf) => app.layer(GovernorLayer::new(std::sync::Arc::new(conf))),
-            None => app,
+            Some(conf) => {
+                let conf = std::sync::Arc::new(conf);
+                app.layer(GovernorLayer::new(std::sync::Arc::clone(conf.keyed())))
+                    .layer(middleware::from_fn(api_key_auth))
+                    .layer(Extension(auth_config))
+                    .layer(middleware::from_fn_with_state(
+                        conf,
+                        zn::rate_limit::failed_auth_limit,
+                    ))
+            }
+            None => app
+                .layer(middleware::from_fn(api_key_auth))
+                .layer(Extension(auth_config)),
         };
         let app = app.layer(cors).with_state(api_state);
 
