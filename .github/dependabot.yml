@@ -28,6 +28,22 @@ updates:
         update-types: [minor, patch]
 
 
+  - package-ecosystem: cargo
+    directory: "/tools/hook-launcher"
+    target-branch: next
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+      semver-major-days: 14
+      semver-minor-days: 7
+      semver-patch-days: 3
+    open-pull-requests-limit: 5
+    groups:
+      cargo-hook-launcher:
+        patterns: ["*"]
+        update-types: [minor, patch]
+
   - package-ecosystem: npm
     directory: "/.github/markdownlint"
     target-branch: next
