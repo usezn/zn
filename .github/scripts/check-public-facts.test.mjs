@@ -683,3 +683,13 @@ test('a marketplace description that drifts from the shared one is reported', ()
   const errs = check(facts, Object.keys(files), (f) => files[f]);
   assert.match(errs.join('\n'), /b\/m\.json/);
 });
+
+test('the repository facts cover the MCP Registry entry and the changelog date matches the tag', () => {
+  const facts = JSON.parse(readFileSync(new URL('../public-facts.json', import.meta.url), 'utf8'));
+  const ids = facts.fields.map((f) => f.id);
+  for (const id of ['MCP Registry package', 'MCP Registry package type', 'repository URL', 'cloud check is off by default (MCP Registry)']) assert.ok(ids.includes(id), id);
+  const changelog = readFileSync(new URL('../../CHANGELOG.md', import.meta.url), 'utf8');
+  assert.match(changelog, /^## \[1\.14\.0\] - 2026-10-27$/m);
+  const security = readFileSync(new URL('../../SECURITY.md', import.meta.url), 'utf8');
+  assert.doesNotMatch(security, /GHSA-xxxx/);
+});

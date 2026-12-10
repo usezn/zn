@@ -366,6 +366,62 @@
           "json": "plugins.0.name"
         }
       ]
+    },
+    {
+      "id": "MCP Registry package",
+      "value": "zn-gate",
+      "files": [
+        {
+          "file": "packages/zn-gate/server.json",
+          "json": "packages.0.identifier"
+        },
+        {
+          "file": "packages/zn-gate/package.json",
+          "json": "name"
+        }
+      ]
+    },
+    {
+      "id": "MCP Registry package type",
+      "value": "npm",
+      "files": [
+        {
+          "file": "packages/zn-gate/server.json",
+          "json": "packages.0.registryType"
+        }
+      ]
+    },
+    {
+      "id": "repository URL",
+      "value": "https://github.com/usezn/zn",
+      "files": [
+        {
+          "file": "packages/zn-gate/server.json",
+          "json": "repository.url"
+        },
+        {
+          "file": "plugins/zn-gate/plugin.json",
+          "json": "repository"
+        },
+        {
+          "file": "plugins/zn-gate/.claude-plugin/plugin.json",
+          "json": "repository"
+        },
+        {
+          "file": "plugins/zcode/.zcode-plugin/plugin.json",
+          "json": "repository"
+        }
+      ]
+    },
+    {
+      "id": "cloud check is off by default (MCP Registry)",
+      "value": "Set to 1 to let prompt analysis also query the optional cloud classifier. Off by default.",
+      "files": [
+        {
+          "file": "packages/zn-gate/server.json",
+          "json": "packages.0.environmentVariables.1.description"
+        }
+      ]
     }
   ],
   "pluginVersion": {
