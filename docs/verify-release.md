@@ -267,8 +267,8 @@ diff <(jq -S . attested.cdx.json) <(jq -S . zn-gate-1.12.0.cdx.json) && echo "sa
 In Windows PowerShell, `>` writes a UTF-16 file, so let Command Prompt write the file, then compare (no output from `Compare-Object` means the two are the same; `jq` must be installed):
 
 ```powershell
-cmd /c "gh attestation verify zn-gate-1.12.0.tgz --repo usezn/zn --predicate-type https://cyclonedx.org/bom --format json --jq .[].verificationResult.statement.predicate > attested.cdx.json"
-Compare-Object (jq -S . attested.cdx.json) (jq -S . zn-gate-1.12.0.cdx.json)
+cmd /c "gh attestation verify zn-gate-1.14.1.tgz --repo usezn/zn --predicate-type https://cyclonedx.org/bom --format json --jq .[].verificationResult.statement.predicate > attested.cdx.json"
+Compare-Object (jq -S . attested.cdx.json) (jq -S . zn-gate-1.14.1.cdx.json)
 ```
 
 The SBOM files also have build provenance attestations and Sigstore bundles
