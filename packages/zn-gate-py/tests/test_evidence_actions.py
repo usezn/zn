@@ -143,8 +143,11 @@ def test_csv_export_headers_and_formula_injection_protection(tmp_path):
     rows = list(csv.DictReader(io.StringIO(res["content"])))
     assert len(rows) == 3
     assert list(rows[0].keys()) == ea.ACTION_CSV_HEADERS
-    # Formula-like reason must be neutralized with leading single quote.
-    assert rows[2]["reason"].startswith("'=CMD")
+    # Free-form reason is omitted by default (only included with include_preview=True).
+    assert "reason" not in rows[0]
+    res_prev = ea.export_agent_actions(ledger, format="csv", include_preview=True)
+    prev_rows = list(csv.DictReader(io.StringIO(res_prev["content"])))
+    assert prev_rows[2]["reason"].startswith("'=CMD")
     assert rows[0]["agent"] == "claude-code"
     assert rows[0]["action"] == "Bash"
     assert rows[0]["outcome"] == "blocked"
@@ -382,3 +385,62 @@ def test_ed25519_sign_and_verify_with_openssl(tmp_path):
         "--sign-key", str(pub_pem),
     )
     assert ver_bad.returncode == 1
+
+
+def test_default_export_omits_free_form_reason_with_secret_or_prompt(tmp_path):
+    from zn_gate import evidence
+    from zn_gate.evidence_actions import export_agent_actions
+
+    secret_marker = "sk-live-fake-secret-value-99999"
+    ledger = str(tmp_path / "evidence.jsonl")
+    evidence.log_evidence(
+        {
+            "agent_environment": "claude-code",
+            "tool_name": "Read",
+            "verdict": "block",
+            "rule": "dotenv_read",
+            "reason": f"Matched prompt containing {secret_marker}",
+            "payload": secret_marker,
+        },
+        file_path=ledger,
+    )
+    res_json = export_agent_actions(ledger, format="json")
+    assert secret_marker not in res_json["content"]
+    doc = json.loads(res_json["content"])
+    assert "reason" not in doc["actions"][0]
+    res_csv = export_agent_actions(ledger, format="csv")
+    assert secret_marker not in res_csv["content"]
+
+
+def test_csv_formula_guard_neutralizes_leading_whitespace():
+    from zn_gate.evidence_timesketch import csv_cell
+
+    for payload in (" =CMD|'calc'!A0", "   +1+1", " -2+3", "  @SUM(A1)", "\t=1+1", " \n=HYPERLINK()"):
+        cell = csv_cell(payload)
+        assert cell.startswith(chr(34) + chr(39)), f"expected leading apostrophe for {payload!r}, got {cell!r}"
+
+
+def test_export_respects_max_rows_bound_on_large_ledger(tmp_path):
+    from zn_gate import evidence
+    from zn_gate.evidence_actions import export_agent_actions
+
+    ledger = str(tmp_path / "evidence.jsonl")
+    for _ in range(120):
+        evidence.log_evidence(
+            {
+                "agent_environment": "codex",
+                "tool_name": "Bash",
+                "verdict": "allow",
+                "payload": "ls",
+            },
+            file_path=ledger,
+        )
+    res = export_agent_actions(ledger, format="json", max_rows=25)
+    assert res["total"] == 25
+    assert res["matched_records"] == 120
+    assert res["truncated"] is True
+    doc = json.loads(res["content"])
+    assert len(doc["actions"]) == 25
+    assert doc["ledger"]["truncated"] is True
+    assert doc["ledger"]["matched_records"] == 120
+    assert doc["by_agent"]["codex"]["total"] == 120

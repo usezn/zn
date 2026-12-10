@@ -18,6 +18,8 @@ Cyber insurance underwriting questionnaires and compliance platforms (such as Va
 
 ## Generating a Signed Export
 
+> **Package requirement:** `zn-gate evidence actions` currently requires the Python package (`pip install zn-gate`). Parity in the npm CLI (`packages/zn-gate`) is not yet available and is tracked as a follow-up.
+
 Export a per-agent, per-action JSON report (for compliance APIs or programmatic review) with a detached signature:
 
 ```bash

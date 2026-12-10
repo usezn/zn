@@ -47,6 +47,7 @@ MIN_HMAC_KEY_BYTES = 32
 MAX_KEY_FILE_BYTES = 65536
 MAX_SIG_FILE_BYTES = 1024 * 1024
 OPENSSL_TIMEOUT_S = 5.0
+DEFAULT_MAX_ROWS = 50_000
 
 ACTION_CSV_HEADERS = [
     "event_id",
@@ -57,7 +58,6 @@ ACTION_CSV_HEADERS = [
     "verdict",
     "outcome",
     "rule",
-    "reason",
     "engine",
     "payload_sha256",
     "record_hash",
@@ -155,7 +155,7 @@ def validate_action_export_options(
 
 
 def _csv_headers(include_preview: bool) -> List[str]:
-    return ACTION_CSV_HEADERS + (["payload_preview"] if include_preview else [])
+    return ACTION_CSV_HEADERS + (["reason", "payload_preview"] if include_preview else [])
 
 
 def _render_csv(rows: List[Dict[str, Any]], include_preview: bool) -> str:
@@ -194,6 +194,7 @@ def export_agent_actions(
     include_preview: bool = False,
     generator: str = "zn-gate-py",
     now: Optional[datetime] = None,
+    max_rows: int = DEFAULT_MAX_ROWS,
 ) -> Dict[str, Any]:
     """
     Export per-agent, per-action evidence records from the ledger as JSON or CSV.
@@ -237,9 +238,13 @@ def export_agent_actions(
             "by_agent": {},
         }
 
+    if not isinstance(max_rows, int) or isinstance(max_rows, bool) or max_rows < 1:
+        raise ValueError("max_rows must be a positive integer.")
     rows: List[Dict[str, Any]] = []
     by_agent_raw: Dict[str, Dict[str, Any]] = {}
     undated_skipped = 0
+    matched_records = 0
+    truncated = False
     first_ts: Optional[str] = None
     last_ts: Optional[str] = None
 
@@ -276,7 +281,6 @@ def export_agent_actions(
             "verdict": verdict,
             "outcome": outcome,
             "rule": _str_field(rec.get("rule")),
-            "reason": _str_field(rec.get("reason")),
             "engine": _str_field(rec.get("engine")),
             "payload_sha256": _str_field(rec.get("payload_sha256")),
             "record_hash": _str_field(rec.get("record_hash")),
@@ -285,9 +289,14 @@ def export_agent_actions(
             "chain_verified": bool(verified),
         }
         if include_preview:
+            entry["reason"] = _str_field(rec.get("reason"))
             entry["payload_preview"] = _str_field(rec.get("payload_preview"))
 
-        rows.append(entry)
+        matched_records += 1
+        if len(rows) < max_rows:
+            rows.append(entry)
+        else:
+            truncated = True
         if ts:
             if first_ts is None:
                 first_ts = ts
@@ -321,7 +330,10 @@ def export_agent_actions(
             "filters": {"agent": agent, "action": action},
             "ledger": {
                 "total_records": check["total"],
+                "matched_records": matched_records,
                 "exported_records": len(rows),
+                "max_rows": max_rows,
+                "truncated": truncated,
                 "undated_skipped": undated_skipped,
                 "chain_verified": chain_verified,
                 "chain_break_index": break_index,
@@ -342,6 +354,9 @@ def export_agent_actions(
         "read_error": False,
         "error": check["error"],
         "total": len(rows),
+        "matched_records": matched_records,
+        "max_rows": max_rows,
+        "truncated": truncated,
         "ledger_total": check["total"],
         "undated_skipped": undated_skipped,
         "broken_index": break_index,
