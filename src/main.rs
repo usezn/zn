@@ -175,6 +175,8 @@ enum Commands {
     },
     /// Run as a native MCP stdio server exposing prompt-security tools
     Mcp,
+    /// Check that the local gateway answers (exit 0) or not (exit 1); for container health checks
+    Healthcheck,
 }
 
 #[derive(clap::Subcommand, Debug)]
@@ -218,6 +220,14 @@ async fn main() -> Result<()> {
     // Handled here so intro()/init_tracing() below can never touch stdout.
     if matches!(args.command, Some(Commands::Mcp)) {
         return run_mcp().await;
+    }
+
+    // Container health probe: prints nothing on success and never touches the API key.
+    if matches!(args.command, Some(Commands::Healthcheck)) {
+        let (config, _notices) =
+            ZnConfig::load_with_notices(args.config.as_ref().map(std::path::Path::new))?;
+        let port = args.port.unwrap_or(config.server.port);
+        std::process::exit(zn::healthcheck::run(&config.server.bind_address, port));
     }
 
     // 1. Branding Header
@@ -270,6 +280,7 @@ async fn main() -> Result<()> {
         }
         // Already handled above (before branding) to protect MCP stdio framing.
         Some(Commands::Mcp) => return run_mcp().await,
+        Some(Commands::Healthcheck) => unreachable!("handled before the branding header"),
         None => {
             if args.dashboard {
                 return run_dashboard(&args).await;

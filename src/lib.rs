@@ -12,6 +12,7 @@ pub mod config;
 pub mod crypto;
 pub mod engine;
 pub mod handlers;
+pub mod healthcheck;
 pub mod http_limits;
 pub mod jsonrpc;
 pub mod lfi_guard;

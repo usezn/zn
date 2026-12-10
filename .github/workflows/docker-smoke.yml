@@ -39,7 +39,7 @@ concurrency:
 
 jobs:
   image:
-    name: Docker image (build, non-root, analyze smoke)
+    name: Docker image (build, non-root, analyze smoke, health)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -99,6 +99,31 @@ jobs:
           echo "exit code: $rc"
           echo "$out"
           printf '%s\n' "$out" | grep -Eq '"verdict": ?"block"' || { echo "::error::injection phrase was not blocked"; exit 1; }
+      - name: Container becomes healthy (zn healthcheck)
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The gateway reads stdin, so keep it open with -i. A key is set on purpose: the probe must report the
+          # server alive from the 401 it gets without sending one. The interval is shortened to keep the job quick.
+          cid="$(docker run -d -i --read-only --tmpfs /data:uid=65532,gid=65532 --tmpfs /home/nonroot:uid=65532,gid=65532 \
+            --cap-drop ALL --security-opt no-new-privileges -e ZN_FAST_BOOT=1 -e ZN_API_KEY=ci-smoke-key-not-secret \
+            --health-interval 3s --health-timeout 5s --health-start-period 5s --health-retries 5 "$IMAGE" start)"
+          trap 'docker logs "$cid" 2>&1 | tail -n 40 || true; docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
+          declared="$(docker image inspect --format '{{json .Config.Healthcheck.Test}}' "$IMAGE")"
+          echo "declared health check: $declared"
+          [ "$declared" = '["CMD","/zn","healthcheck"]' ] || { echo "::error::image does not declare the zn healthcheck"; exit 1; }
+          status=none
+          for _ in $(seq 1 30); do
+            status="$(docker inspect --format '{{.State.Health.Status}}' "$cid")"
+            echo "health: $status"
+            [ "$status" = healthy ] && break
+            sleep 2
+          done
+          [ "$status" = healthy ] || { echo "::error::container did not become healthy within 60 s (last status: $status)"; exit 1; }
+          # With nothing listening (port 9 in a throwaway container) the probe must exit 1.
+          rc=0
+          docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges -e ZN_PORT=9 "$IMAGE" healthcheck >/dev/null 2>&1 || rc=$?
+          [ "$rc" = 1 ] || { echo "::error::healthcheck exit code with nothing listening was $rc, expected 1"; exit 1; }
 
   # Opens (or comments on) one issue when a scheduled run fails or is cancelled, so a failure that only shows in the
   # Actions tab is still seen. It uses the run's own token (issues: write on this job only) and no secrets, and it

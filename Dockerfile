@@ -63,4 +63,10 @@ COPY --from=builder --chown=65532:65532 /data-empty /data
 WORKDIR /data
 USER 65532:65532
 
+# Liveness probe for Docker and Compose (Kubernetes ignores HEALTHCHECK: use an exec probe running the same
+# command). The image has no shell or curl, so the binary probes itself: `zn healthcheck` connects to the
+# configured address and port with no API key and exits 0 when the server answers. It reads the same
+# /data/zn.json and ZN_PORT as `zn start`, needs no write access and works with --read-only.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 CMD ["/zn", "healthcheck"]
+
 ENTRYPOINT ["/zn"]
