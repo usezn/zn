@@ -147,6 +147,60 @@ pub fn verify_private(path: &Path) -> io::Result<()> {
     open_private(path).map(|_| ())
 }
 
+/// Create `dir` and any missing parent folders. On Unix they are created with mode `0700`
+/// (the umask can only remove bits, never add them); an existing folder keeps its mode.
+/// Elsewhere this is `create_dir_all`.
+pub fn create_private_dir_all(dir: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)
+    }
+    #[cfg(not(unix))]
+    {
+        fs::create_dir_all(dir)
+    }
+}
+
+/// Call before SQLite opens a database file. SQLite creates it with `0666` minus the
+/// umask, and its `-wal` and `-shm` files copy that mode, so on a shared machine the
+/// audit log or the vector memory could be readable by other users. On Unix this creates
+/// the file empty with mode `0600` when it is missing, and removes group and other access
+/// from an existing file. Best effort: a file system without Unix modes is left as it is.
+/// `:memory:` and `file:` URIs are skipped.
+pub fn prepare_private_database(path: &str) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        if path.is_empty() || path == ":memory:" || path.starts_with("file:") {
+            return;
+        }
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)
+        {
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                if let Ok(meta) = fs::symlink_metadata(path) {
+                    if meta.is_file() && meta.permissions().mode() & 0o077 != 0 {
+                        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+                    }
+                }
+            }
+            Err(_) => {}
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+    }
+}
+
 /// Remove `.zn-private-*.tmp` files in `dir` that are more than an hour old
 /// (left behind by a process that died while writing). Only regular files with
 /// the exact name shape of this module are touched. Returns how many were
@@ -825,6 +879,61 @@ mod tests {
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .filter(|n| n.starts_with(".zn-private-"))
             .collect()
+    }
+
+    /// Runs `f` with the umask set to 0, the most permissive one, and restores it.
+    #[cfg(unix)]
+    fn with_umask_zero<T>(f: impl FnOnce() -> T) -> T {
+        let old = unsafe { libc::umask(0) };
+        let out = f();
+        unsafe { libc::umask(old) };
+        out
+    }
+
+    #[cfg(unix)]
+    fn mode_of(path: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        // Mask 0o777: a setgid parent folder shows up as 0o2700 and is still private.
+        fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn private_dirs_and_database_files_ignore_the_umask() {
+        let dir = tempfile::tempdir().unwrap();
+        let nested = dir.path().join("data").join("vectors");
+        let db = nested.join("memory.sqlite3");
+        with_umask_zero(|| {
+            create_private_dir_all(&nested).unwrap();
+            prepare_private_database(db.to_str().unwrap());
+        });
+        assert_eq!(mode_of(&nested), 0o700);
+        assert_eq!(mode_of(nested.parent().unwrap()), 0o700);
+        assert_eq!(mode_of(&db), 0o600);
+        // SQLite copies the mode of the database file to its -wal and -shm files.
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        conn.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE t(a); INSERT INTO t VALUES (1);")
+            .unwrap();
+        for suffix in ["-wal", "-shm"] {
+            let side = PathBuf::from(format!("{}{suffix}", db.display()));
+            assert_eq!(mode_of(&side), 0o600, "{suffix}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_existing_open_database_file_is_closed_to_others() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("zn.db");
+        fs::write(&db, b"").unwrap();
+        fs::set_permissions(&db, fs::Permissions::from_mode(0o644)).unwrap();
+        prepare_private_database(db.to_str().unwrap());
+        assert_eq!(mode_of(&db), 0o600);
+        // not created for in-memory databases and URIs
+        prepare_private_database(":memory:");
+        prepare_private_database("file:x?mode=memory");
+        assert!(!Path::new(":memory:").exists());
     }
 
     #[test]

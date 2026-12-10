@@ -525,7 +525,7 @@ function install(opts = {}) {
   if (fs.existsSync(file) && !fs.readFileSync(file, 'utf8').startsWith(PLUGIN_MARK)) {
     throw new Error(file + ' exists and was not written by zn; left unchanged');
   }
-  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o755 });
   writeFileAtomic(file, pluginSource(opts), 0o644);
   if (opts.mcp !== false) {
     // A project's opencode.json is shared: the hint names zn on the PATH, never the paths of this machine.

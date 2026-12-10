@@ -635,7 +635,7 @@ async fn start_proxy(args: Args) -> Result<()> {
 
     // Initialize Neural Memory (SQLite)
     let vector_db_path = "data/vectors";
-    std::fs::create_dir_all(vector_db_path).ok();
+    zn::private_file::create_private_dir_all(std::path::Path::new(vector_db_path)).ok();
     let memory = Arc::new(
         zn::ai::VectorMemory::new(
             vector_db_path,
@@ -1338,7 +1338,7 @@ async fn build_pipeline_from(config: ZnConfig) -> Result<AnalyzerPipeline> {
 
     // Initialize vector memory
     let vector_db_path = "data/vectors";
-    std::fs::create_dir_all(vector_db_path).ok();
+    zn::private_file::create_private_dir_all(std::path::Path::new(vector_db_path)).ok();
     let memory = Arc::new(
         zn::ai::VectorMemory::new(
             vector_db_path,

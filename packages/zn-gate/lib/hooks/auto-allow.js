@@ -423,7 +423,7 @@ function countAllowed(sessionId, znDir, now = Date.now()) {
       keys.sort((a, b) => (data.sessions[a].last || 0) - (data.sessions[b].last || 0));
       for (const k of keys.slice(0, keys.length - MAX_SESSIONS)) delete data.sessions[k];
     }
-    fs.mkdirSync(dir, { recursive: true });
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     require('../broker/files').writeFileAtomic(file, JSON.stringify(data), 0o600);
     return true;
   } catch (_) {

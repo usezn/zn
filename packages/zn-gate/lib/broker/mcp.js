@@ -340,7 +340,7 @@ function createSecretsServer(opts = {}) {
    */
   function openRenderTarget(out, exists, approvedAt) {
     try {
-      fs.mkdirSync(path.dirname(out), { recursive: true });
+      fs.mkdirSync(path.dirname(out), { recursive: true, mode: 0o755 });
     } catch (err) {
       return { refused: 'cannot create the directory for ' + out + ' (' + err.code + '); nothing was written' };
     }

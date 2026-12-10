@@ -474,7 +474,7 @@ function readEnabledState(opts, file) {
 
 function writeEnabledState(opts, file, previous) {
   const f = enabledStateFile(opts);
-  fs.mkdirSync(path.dirname(f), { recursive: true });
+  fs.mkdirSync(path.dirname(f), { recursive: true, mode: 0o700 });
   writeFileAtomic(f, JSON.stringify({ file, previous }) + '\n', 0o600);
 }
 

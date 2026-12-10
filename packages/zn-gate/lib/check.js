@@ -1462,6 +1462,28 @@ async function checkAgent(spec, ctx) {
   return res;
 }
 
+/* Warning when the folder zn keeps its state in (evidence log, stats, vault, hook launchers) or one of its files can be reached by
+   other users of this machine, or belongs to another user. POSIX only; it never changes what is protected or the exit code. */
+function permissionWarnings(opts, env) {
+  const out = [];
+  if (process.platform === 'win32') return out;
+  try {
+    const base = env.ZN_HOME ? path.resolve(env.ZN_HOME) : path.join(opts.home || os.homedir(), '.zn');
+    const me = typeof process.getuid === 'function' ? process.getuid() : null;
+    // [path, group/other bits that must be clear, what the fix is]
+    const items = [[base, 0o077, 700], [path.join(base, 'vault'), 0o077, 700], [path.join(base, 'run'), 0o077, 700], [path.join(base, 'hooks'), 0o022, 755],
+      [path.join(base, 'evidence.jsonl'), 0o077, 600], [path.join(base, 'stats.json'), 0o077, 600]];
+    for (const [p, bits, fix] of items) {
+      let st;
+      try { st = fs.lstatSync(p); } catch (_) { continue; }
+      if (st.isSymbolicLink()) continue;
+      if (me !== null && st.uid !== me) out.push(p + ' belongs to another user of this machine. zn-gate keeps its state in your own folder: set ZN_HOME to a folder you own.');
+      else if ((st.mode & bits) !== 0) out.push(p + ' can be reached by other users of this machine (mode ' + (st.mode & 0o777).toString(8) + '). Close it with: chmod ' + fix + ' ' + p);
+    }
+  } catch (_) { /* a check that cannot look says nothing */ }
+  return out;
+}
+
 /* Warnings about the Node.js that runs zn-gate and the one the plugin's hooks will run on (end-of-life, or below the
    patched release of its line). They never change what is protected or the exit code. */
 function nodeWarnings(opts, env) {
@@ -1532,7 +1554,7 @@ async function check(opts = {}) {
         results.push({ id: spec.id, name: spec.name, fix: spec.fix, state: 'not-protected', problem: 'zn could not read its setup: ' + oneLine(err && err.message, 200), notes: [], checked: false });
       }
     }
-    return { results, removed: true, warnings: [...nodeWarnings(opts, env), ...loaderWarnings(env)] };
+    return { results, removed: true, warnings: [...nodeWarnings(opts, env), ...loaderWarnings(env), ...permissionWarnings({ ...opts, home }, env)] };
   }
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zn-check-'));
   const ctx = { home, env, cwd, live: true, dir, envFile: path.join(dir, '.env'), readme: path.join(dir, 'README.txt'), codexPolicy: opts.codexPolicy, claudePolicy: opts.claudePolicy, cursorPolicy: opts.cursorPolicy, geminiSystemFile: opts.geminiSystemFile, nodeVersion: opts.nodeVersion, hookNode: opts.hookNode, pluginNode: opts.pluginNode, hookTimeoutMs: opts.hookTimeoutMs };
@@ -1553,7 +1575,7 @@ async function check(opts = {}) {
   } finally {
     removeTestFolder(dir);
   }
-  return { results, removed: !fs.existsSync(dir), warnings: [...nodeWarnings(opts, env), ...loaderWarnings(env)] };
+  return { results, removed: !fs.existsSync(dir), warnings: [...nodeWarnings(opts, env), ...loaderWarnings(env), ...permissionWarnings({ ...opts, home }, env)] };
 }
 
 /** Plain-language report; returns the exit code (0 when every agent set up is protected). */

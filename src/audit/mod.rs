@@ -241,6 +241,7 @@ impl AuditVault {
     fn open_vault(db_path: &str, encryption_key: Option<&str>) -> Result<Self> {
         info!("Initializing AuditVault at: {}", db_path);
 
+        crate::private_file::prepare_private_database(db_path);
         let mut conn = Connection::open(db_path)
             .map_err(|e| anyhow!(audit_open_problem(db_path, &e.to_string())))?;
 
@@ -2529,6 +2530,20 @@ mod tests {
         let path = dir.path().join("audit.db");
         let vault = AuditVault::new(path.to_str().unwrap(), None).unwrap();
         (dir, vault)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_audit_database_is_private_to_its_owner() {
+        use std::os::unix::fs::PermissionsExt;
+        let (dir, vault) = scratch_vault();
+        drop(vault);
+        let mode = std::fs::metadata(dir.path().join("audit.db"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600, "mode {mode:o}");
     }
 
     #[test]

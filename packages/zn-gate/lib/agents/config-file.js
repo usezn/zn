@@ -120,7 +120,8 @@ function assertProjectPath(file, opts = {}, action, agentId) {
 
 function writeJson(file, data) {
   const target = realFile(file);
-  fs.mkdirSync(path.dirname(target), { recursive: true });
+  // 0755 at most, whatever the umask: a folder another user could write into would let them replace the hook config
+  fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o755 });
   const mode = fs.existsSync(target) ? fs.statSync(target).mode & 0o777 : 0o644;
   writeFileAtomic(target, stringifyJson(data), mode);
 }

@@ -1126,6 +1126,37 @@ def _check_agent_hint_without_node() -> str:
     )
 
 
+def _state_permission_warnings() -> list:
+    """Warnings when zn's state folder (evidence log, stats, vault, hook launchers) or a file in it can be reached by other
+    users of this machine, or belongs to another user. POSIX only; they never change what the check reports or its exit code."""
+    out: list = []
+    if os.name != "posix":
+        return out
+    try:
+        from .stats import zn_home
+
+        base = zn_home()
+        me = os.getuid()
+        # (path, group/other bits that must be clear, chmod value that fixes it)
+        items = [(base, 0o077, "700"), (os.path.join(base, "vault"), 0o077, "700"), (os.path.join(base, "run"), 0o077, "700"),
+                 (os.path.join(base, "hooks"), 0o022, "755"),
+                 (os.path.join(base, "evidence.jsonl"), 0o077, "600"), (os.path.join(base, "stats.json"), 0o077, "600")]
+        for path, bits, fix in items:
+            try:
+                st = os.lstat(path)
+            except OSError:
+                continue
+            if stat.S_ISLNK(st.st_mode):
+                continue
+            if st.st_uid != me:
+                out.append(f"{path} belongs to another user of this machine. zn-gate keeps its state in your own folder: set ZN_HOME to a folder you own.")
+            elif st.st_mode & bits:
+                out.append(f"{path} can be reached by other users of this machine (mode {st.st_mode & 0o777:o}). Close it with: chmod {fix} {path}")
+    except Exception:
+        pass  # a check that cannot look says nothing
+    return out
+
+
 def cmd_check(args: argparse.Namespace) -> int:
     """Run the Python guard on a fake secret and on a benign text, in a temp folder."""
     import tempfile
@@ -1174,6 +1205,8 @@ def cmd_check(args: argparse.Namespace) -> int:
     except Exception as exc:
         ok = False
         print(f"{_lead(ALERT)}FAIL  the check could not run: {type(exc).__name__}")
+    for warning in _state_permission_warnings():
+        print(f"Warning: {warning}")
     if ok:
         print("OK: the Python guard works. Nothing was sent and nothing was written outside a temporary folder.")
         if node_available():

@@ -223,7 +223,10 @@ impl VectorMemory {
     /// Opens the database and brings its schema to `SCHEMA_VERSION`.
     fn open(path: &Path, busy_timeout: Duration) -> Result<Connection> {
         if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
+            crate::private_file::create_private_dir_all(dir)?;
+        }
+        if let Some(p) = path.to_str() {
+            crate::private_file::prepare_private_database(p);
         }
         let mut conn = Connection::open(path)?;
         conn.busy_timeout(busy_timeout)?;

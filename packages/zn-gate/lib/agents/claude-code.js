@@ -550,7 +550,7 @@ function install(opts = {}) {
     const kept = stripOurs(data.hooks.PermissionRequest);
     if (kept.length) data.hooks.PermissionRequest = kept; else delete data.hooks.PermissionRequest;
   }
-  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o755 });
   writeFileAtomic(file, cfg.stringifyJson(data), 0o644);
   if (opts.mcp !== false) installMcp(opts, report);
   if (!opts.command && (opts.scope || 'user') === 'project' && !znOnPath(opts)) {
