@@ -1002,7 +1002,13 @@ def _check_base64_pipes(candidates: Tuple[str, ...], strict: Optional[bool]) -> 
                     reason=f'Smuggled Base64 execution: {inner_res.reason or inner_res.rule}'
                 ), advisory
         except Exception:
-            pass
+            # The decoded content could not be inspected: fail closed.
+            return Assessment(
+                verdict='block',
+                confidence=0.99,
+                rule='evasion:base64_smuggling',
+                reason='Smuggled Base64 execution: the decoded content could not be inspected'
+            ), advisory
     return None, advisory
 
 

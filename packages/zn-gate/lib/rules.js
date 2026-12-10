@@ -931,7 +931,11 @@ function checkBase64Pipes(candidates, options) {
         };
       }
     } catch (e) {
-      // ignore invalid base64
+      // The decoded content could not be inspected: fail closed.
+      return {
+        block: { verdict: 'block', confidence: 0.99, reason: 'Smuggled Base64 execution: the decoded content could not be inspected', rule: 'evasion:base64_smuggling', engine: 'oss-local', rules_version: RULES_VERSION },
+        advisory,
+      };
     }
   }
   return { block: null, advisory };

@@ -85,5 +85,23 @@ class TestBase64Pipes(unittest.TestCase):
         self.assertEqual(res.rule, 'evasion:base64_smuggling')
 
 
+class TestBase64InnerError(unittest.TestCase):
+    def test_inner_evaluate_error_blocks(self):
+        from unittest import mock
+
+        def boom(text, *a, **k):
+            raise RuntimeError('inner failure')
+
+        with mock.patch.object(R, 'evaluate', boom):
+            res = R._check_base64_pipes((pipe(HARMLESS) + ' | sh',), None)[0]
+        self.assertIsNotNone(res)
+        self.assertEqual(res.verdict, 'block')
+        self.assertEqual(res.rule, 'evasion:base64_smuggling')
+        self.assertIn('could not be inspected', res.reason)
+
+    def test_benign_pipe_unchanged(self):
+        self.assertEqual(R.evaluate(pipe(HARMLESS) + ' | sh').verdict, 'allow')
+
+
 if __name__ == '__main__':
     unittest.main()
