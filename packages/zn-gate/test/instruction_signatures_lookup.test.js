@@ -74,3 +74,24 @@ test('check: the warning says the file is not verified when only a project cosig
   assert.equal(res.warnings.length, 1);
   assert.match(res.warnings[0], /AGENTS\.md is not verified/);
 });
+
+test('findCosign: the project root, a subfolder of it and a PATH entry that links to it are all skipped', { skip: !posix }, (t) => {
+  const d = tempDir(t, 'zn-sig-');
+  const project = path.join(d, 'project');
+  const rootBin = path.dirname(stubIn(project));
+  const subBin = path.dirname(stubIn(path.join(project, 'a', 'b')));
+  const linkToProject = path.join(d, 'link-to-project');
+  fs.symlinkSync(project, linkToProject);
+  const outside = stubIn(path.join(d, 'system'));
+  for (const entry of [rootBin, subBin, linkToProject, path.join(linkToProject, 'a', 'b')]) {
+    assert.equal(sig.findCosign(entry, [project]), null, entry);
+  }
+  assert.equal(sig.findCosign([rootBin, subBin, linkToProject, path.dirname(outside)].join(path.delimiter), [project]), outside);
+  // the checked file sits in a subfolder: the session folder (not that subfolder) is what excludes the root cosign
+  const file = path.join(project, 'docs', 'AGENTS.md');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, 'rules');
+  fs.writeFileSync(file + '.bundle', 'x');
+  const settings = { key: null, identity: 'a@example.com', issuer: 'https://issuer.example.com' };
+  assert.equal(sig.statusOf(file, settings, { localOnly: false, pathEnv: rootBin, projectDir: project }), 'no_tool');
+});
