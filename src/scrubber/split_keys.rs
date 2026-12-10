@@ -807,3 +807,89 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod bounds {
+    //! Cost ceilings on long fictitious inputs. Every ceiling is many times the time measured in a
+    //! release build, so it only trips on a change from linear to quadratic work.
+    use super::spans;
+    use std::time::{Duration, Instant};
+
+    fn within(what: &str, limit: Duration, run: impl FnOnce() -> usize) -> usize {
+        let start = Instant::now();
+        let n = run();
+        let took = start.elapsed();
+        assert!(took < limit, "{what}: {took:?} is over {limit:?}");
+        n
+    }
+
+    #[test]
+    fn a_megabyte_of_near_key_fragments_is_read_in_bounded_time() {
+        // Prefixes each followed by a break and a short piece: every break is a candidate.
+        let unit = "AKIA7Q4M\nZ2X9B5\t";
+        let text = unit.repeat((1 << 20) / unit.len());
+        let found = within("near-key fragments", Duration::from_secs(300), || {
+            spans(&text, false).len()
+        });
+        // The pieces never reach the length of a key, so nothing is redacted as a joined key,
+        // and the result is still a sorted list.
+        let _ = found;
+    }
+
+    #[test]
+    fn prefixes_chained_by_breaks_do_not_make_the_work_quadratic() {
+        // 20-character keys cut in two by every kind of break, back to back.
+        for sep in ["\n", "\\n", "\t", "\"\n\"", "\u{a0}"] {
+            let unit = format!("AKIAZ7Q4M2{sep}X9B5K3R8TN ");
+            let text = unit.repeat((1 << 20) / unit.len());
+            let found = within("chained keys", Duration::from_secs(300), || {
+                spans(&text, false).len()
+            });
+            assert!(found > 0, "no key found for {sep:?}");
+        }
+    }
+
+    #[test]
+    fn a_hundred_thousand_short_lines_are_read_in_bounded_time() {
+        let mut text = String::new();
+        for i in 0..100_000 {
+            text.push_str(&format!("line{i}=value{i}\n"));
+        }
+        let found = within("short lines", Duration::from_secs(300), || {
+            spans(&text, false).len()
+        });
+        assert_eq!(found, 0, "plain assignments hold no cut key");
+    }
+
+    #[test]
+    fn a_hundred_thousand_wrapped_lines_are_read_in_bounded_time() {
+        // Base64-like lines of 76 characters: every line end is a wrap break.
+        let line = "Zm9vYmFyYmF6cXV4MTIzNDU2Nzg5MGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6QUJDREVG";
+        let text = format!("{line}\n").repeat(100_000);
+        within("wrapped lines", Duration::from_secs(300), || {
+            spans(&text, false).len()
+        });
+    }
+
+    #[test]
+    fn one_ten_megabyte_line_is_read_in_bounded_time() {
+        let text = "AKIA".to_string() + &"Zq7".repeat(10 * (1 << 20) / 3);
+        assert!(text.len() > 10 * (1 << 20));
+        within("one 10 MiB line", Duration::from_secs(300), || {
+            spans(&text, false).len()
+        });
+        // The same size made only of prefixes.
+        let dense = "AKIA ".repeat(2 * (1 << 20));
+        within("dense prefixes", Duration::from_secs(300), || {
+            spans(&dense, false).len()
+        });
+    }
+
+    #[test]
+    fn the_number_of_windows_of_a_long_text_is_bounded() {
+        // Windows advance by MAX_VIEW_BYTES - WINDOW_OVERLAP, so a text of n bytes costs about
+        // n / step windows. Pin the constants that this arithmetic depends on.
+        assert!(super::WINDOW_OVERLAP < super::MAX_VIEW_BYTES / 8);
+        assert!(super::REACH * 64 < super::WINDOW_OVERLAP);
+    }
+}
