@@ -4435,12 +4435,25 @@ function moveFolder(place, change) {
   return '';
 }
 const GROUP_DEPTH_MAX = 64;
-/* The agent's folder as the folder checks write it (~ for the home folder), or '' when the hook did not pass an absolute one. */
+/* The agent's folder as the folder checks write it (~ for the home folder), or '' when the hook did not pass an absolute one.
+   Windows folders count too: a drive letter (C:/Users/me, with either slash), a share (//server/share) or either behind the
+   long-path prefix. They are compared with the home folder without regard to case, and a drive letter outside it is dropped,
+   the way the folder checks write paths (C:/Users/other/.ssh is read as /Users/other/.ssh). */
+function windowsFolderOf(p) {
+  const s = p.replace(/\\/g, '/');
+  const m = /^\/\/[?.]\/(UNC\/)?(.*)$/i.exec(s);
+  if (!m) return s;
+  return m[1] ? '//' + m[2] : m[2];
+}
 function agentFolderOf(opts) {
-  let c = typeof opts.cwd === 'string' ? opts.cwd.replace(/\\/g, '/') : '';
-  if (!c.startsWith('/')) return '';
-  const home = typeof opts.home === 'string' ? opts.home.replace(/\\/g, '/').replace(/\/+$/, '') : '';
-  if (home && (c === home || c.startsWith(home + '/'))) c = '~' + c.slice(home.length);
+  let c = typeof opts.cwd === 'string' ? windowsFolderOf(opts.cwd) : '';
+  const drive = /^[A-Za-z]:\//.test(c);
+  const windows = drive || c.startsWith('//');
+  if (!c.startsWith('/') && !drive) return '';
+  const home = typeof opts.home === 'string' ? windowsFolderOf(opts.home).replace(/\/+$/, '') : '';
+  const same = (a, b) => (windows ? a.toLowerCase() === b.toLowerCase() : a === b);
+  if (home && (same(c, home) || same(c.slice(0, home.length + 1), home + '/'))) c = '~' + c.slice(home.length);
+  else if (drive) c = c.slice(2);
   return folderPathOf(c);
 }
 // An if, while, until, for or select block is one stage of a pipe, like a { } group: what is piped into it reaches every
