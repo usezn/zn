@@ -107,7 +107,7 @@ An audit database created by an earlier release used a data key that was never s
 
 ## Post-quantum policy signatures
 
-A policy can carry a post-quantum signature next to its Ed25519 one (`.wasm.pqs`, base64). When `ZN_PQ_PUBLIC_KEY` is set (hex), that signature is required.
+A policy can carry a post-quantum signature next to its Ed25519 one (`.wasm.pqs`, base64). When `ZN_PQ_PUBLIC_KEY` is set (hex), that signature is required, and policy enforcement is on as with `ZN_SIGNING_PUBLIC_KEY`: the gateway refuses to start if a policy fails to load or if none loads.
 
 From the release after 1.11.0 it is ML-DSA-65 (FIPS 204), verified with the RustCrypto `ml-dsa` crate. To sign a policy:
 

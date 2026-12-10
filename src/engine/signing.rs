@@ -68,6 +68,12 @@ impl PolicyVerifier {
         })
     }
 
+    /// True when a verification key is set (Ed25519, ML-DSA-65 or both): every policy must then carry a
+    /// valid signature, so policy enforcement is on.
+    pub fn has_key(&self) -> bool {
+        self.public_key.is_some() || self.pq_public_key.is_some()
+    }
+
     /// Verify a policy signature (Classic and/or PQ)
     pub fn verify(&self, wasm_bytes: &[u8], wasm_path: &Path) -> Result<()> {
         let mut verified_at_least_one = false;

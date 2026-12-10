@@ -443,11 +443,25 @@ impl ZnEngine {
         Ok(())
     }
 
-    /// True when the settings ask for policy enforcement: a signing key, or a list of allowed policy
-    /// hashes. In that case a gateway without its policies must not run (or must block), because an
-    /// empty policy set would allow everything the operator asked to have checked.
+    /// True when the settings ask for policy enforcement: a signing key (Ed25519, or ML-DSA-65 from
+    /// `ZN_PQ_PUBLIC_KEY`), or a list of allowed policy hashes. In that case a gateway without its
+    /// policies must not run (or must block), because an empty policy set would allow everything the
+    /// operator asked to have checked. The keys are read from the verifier, so a key it checks
+    /// signatures with always counts here too.
     pub fn policy_enforcement_configured(&self) -> bool {
-        self.config.signing_public_key.is_some() || !self.config.allowed_hashes.is_empty()
+        self.verifier.has_key() || !self.config.allowed_hashes.is_empty()
+    }
+
+    /// An engine whose verifier also has an ML-DSA-65 key, without reading `ZN_PQ_PUBLIC_KEY`
+    /// (tests run in parallel and must not set process environment variables).
+    #[cfg(test)]
+    pub(crate) fn new_with_pq_key(config: ZnEngineConfig, pq_public_key_hex: &str) -> Result<Self> {
+        let mut engine = Self::new(config)?;
+        engine.verifier = signing::PolicyVerifier::with_keys(
+            engine.config.signing_public_key.as_deref(),
+            Some(pq_public_key_hex),
+        )?;
+        Ok(engine)
     }
 
     /// Registered policy count
@@ -587,7 +601,8 @@ impl ZnEngine {
     ) -> Result<bool> {
         if self.policies.is_empty() {
             if self.policy_enforcement_configured() {
-                // Enforcement was asked for (signing key or allowed hashes) but nothing is loaded:
+                // Enforcement was asked for (a signing key, classic or post-quantum, or allowed hashes)
+                // but nothing is loaded:
                 // an error, which the caller turns into a block, never an allow.
                 return Err(anyhow!(
                     "no policy is loaded, but policy enforcement is configured"

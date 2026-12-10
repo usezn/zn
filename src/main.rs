@@ -1270,7 +1270,7 @@ fn oversize_verdict() -> serde_json::Value {
 fn load_policies_or_refuse(engine: &ZnEngine, policy_dir: &str) -> Result<Option<anyhow::Error>> {
     match engine.load_all_policies(policy_dir) {
         Ok(()) => Ok(None),
-        Err(e) if engine.policy_enforcement_configured() => Err(anyhow!("zn did not start. {e}. Fix or remove the policy files, or remove engine.signing_public_key and engine.allowed_policy_hashes (ZN_SIGNING_PUBLIC_KEY, ZN_POLICY_HASHES) if you do not use signed policies.")),
+        Err(e) if engine.policy_enforcement_configured() => Err(anyhow!("zn did not start. {e}. Fix or remove the policy files, or remove engine.signing_public_key and engine.allowed_policy_hashes (ZN_SIGNING_PUBLIC_KEY, ZN_POLICY_HASHES) and ZN_PQ_PUBLIC_KEY if you do not use signed policies.")),
         Err(e) => Ok(Some(e)),
     }
 }

@@ -257,3 +257,78 @@ fn a_refused_delete_does_not_touch_the_file_and_an_open_engine_may_delete_the_la
     assert!(!dir.path().join("p.wasm").exists());
     assert_eq!(open.policy_count(), 0);
 }
+
+// ---- post-quantum key only (ZN_PQ_PUBLIC_KEY): the same enforcement as the other key sources ----
+
+/// An ML-DSA-65 public key in hex, from a fixed seed (a test key, not used anywhere else).
+fn pq_public_key_hex() -> String {
+    use ml_dsa::Keypair;
+    let sk = ml_dsa::SigningKey::<ml_dsa::MlDsa65>::from_seed(&ml_dsa::Seed::from([9u8; 32]));
+    hex::encode(sk.verifying_key().encode().as_slice())
+}
+
+fn engine_with_pq(allowed_hashes: Vec<String>, signing_public_key: Option<String>) -> ZnEngine {
+    ZnEngine::new_with_pq_key(
+        ZnEngineConfig {
+            gas_limit: 1_000_000,
+            memory_limit: 10 * 1024 * 1024,
+            timeout_ms: 200,
+            allowed_hashes,
+            signing_public_key,
+        },
+        &pq_public_key_hex(),
+    )
+    .expect("engine")
+}
+
+#[test]
+fn pq_key_only_counts_as_enforcement() {
+    assert!(engine_with_pq(vec![], None).policy_enforcement_configured());
+}
+
+#[test]
+fn pq_key_only_with_no_policy_stops_startup() {
+    let dir = dir_with(&[]);
+    let e = engine_with_pq(vec![], None);
+    let msg = load_error(&e, &dir);
+    assert!(msg.contains("no policy was loaded"), "{msg}");
+}
+
+#[test]
+fn pq_key_only_with_an_unsigned_policy_stops_startup_and_is_named() {
+    let dir = dir_with(&[("p.wasm", EMPTY_MODULE)]);
+    let e = engine_with_pq(vec![], None);
+    let msg = load_error(&e, &dir);
+    assert!(msg.contains("p.wasm"), "{msg}");
+    assert_eq!(e.policy_count(), 0);
+}
+
+#[test]
+fn pq_key_only_with_no_policy_blocks_tool_calls() {
+    let e = engine_with_pq(vec![], None);
+    assert!(e.check_tool_call_all("read_file", "{}", None).is_err());
+}
+
+#[test]
+fn classic_and_pq_keys_together_still_count_as_enforcement() {
+    let e = engine_with_pq(vec![], Some(FAKE_HASH_HEX.to_string()));
+    assert!(e.policy_enforcement_configured());
+    let dir = dir_with(&[]);
+    load_error(&e, &dir);
+}
+
+#[test]
+fn classic_key_only_still_counts_as_enforcement() {
+    assert!(engine(vec![], Some(FAKE_HASH_HEX.to_string())).policy_enforcement_configured());
+}
+
+#[test]
+fn no_key_and_no_hashes_is_still_not_enforcement() {
+    let e = engine(vec![], None);
+    assert!(!e.policy_enforcement_configured());
+    let dir = dir_with(&[]);
+    e.load_all_policies(dir.path()).expect("load returns Ok");
+    assert!(e
+        .check_tool_call_all("read_file", "{}", None)
+        .expect("allowed"));
+}
