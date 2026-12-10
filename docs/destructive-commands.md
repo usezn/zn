@@ -30,7 +30,7 @@ In your own code, call the function directly. Calling it is the opt-in: it alway
 - Node.js: `checkCommand(command)` from `zn-gate/lib/client`
 - Python: `check_command(command)` from `zn_gate`
 
-Both return the same result as `evaluate`, with a rule such as `destructive:rm_root_home`. See the [API reference](api-reference.md). The settings above apply to the agent hooks only.
+Both return the same result as `evaluate`, with a rule such as `destructive:rm_root_home`. See the [API reference](api-reference.md). The settings above apply to the agent hooks only. For the other checks that only the hooks do, see [What the library does not check](api-reference.md#what-the-library-does-not-check).
 
 ## What it blocks
 

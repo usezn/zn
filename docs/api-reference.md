@@ -6,6 +6,7 @@ A live check of the API and any published incident notes are on the [status page
 
 ## Table of contents
 
+- [What the library does not check](#what-the-library-does-not-check)
 - [Node.js (`zn-gate`)](#nodejs-zn-gate)
   - [`evaluate(text, options)`](#evaluatetext-options)
   - [`analyze(text, options)`](#analyzetext-options)
@@ -109,6 +110,22 @@ Python (`zn-gate`):
 | [`call_api(prompt, options=None, context=None)`](#call_apiprompt-optionsnone-contextnone---dict) | `dict`: `{ output, tokenUsage, cost, cached, metadata }` |
 
 `GuardBlockError`, `ZnGuardCallbackHandler` and `ZnLlamaGuard` are classes, and `guarded_tool` and `guard_pydantic_ai_toolset` wrap your tools; see their sections for what they do.
+
+## What the library does not check
+
+The agent hooks and the library run the same text rules, but the hooks do more. They see the whole action (the tool, the file path, the shell command) and they run inside the agent. The library functions only read the text you pass to them, so these checks are not in `evaluate`, `checkToolCall`, `check_tool_call`, `guardTool` or `@guard`. If you use the library, do them yourself:
+
+- **File paths.** The hooks decide whether a file may be read or written from its real path: they resolve `~`, relative paths, the current folder and symlinks. The library only matches secret-file names as text in the arguments (such as `~/.ssh/id_rsa`). It does not open or resolve a path.
+- **Shell commands.** `checkToolCall` and `check_tool_call` do not understand shell syntax, so a call such as `rm -rf ~/` passes. Call `checkCommand` (Node.js) or `check_command` (Python) on the command text before you run it. It applies all six destructive-command rules, while the hooks apply only two by default (see [Destructive commands](destructive-commands.md)).
+- **zn's own folder and agent settings.** The hooks refuse agent writes to `~/.zn`, to the agent's hook and plugin settings, and to loader variables such as `LD_PRELOAD`. The Node.js library does not check these. The Python package has a text rule for `~/.zn` only.
+- **`.env` files.** The hooks refuse a write to an `.env` file when zn cannot see what is written, and they check `.env` paths. The library does neither.
+- **MCP tool arguments that name paths.** The hooks check the paths in an MCP tool call. The library reads the strings as text only.
+- **Package installs.** The optional package install check (`npm install`, `pip install` and similar) runs in the hooks only.
+- **Memory and instruction files.** The notice about writes to `CLAUDE.md`, `AGENTS.md` and `MEMORY.md`, the check of signed instruction files, and the checks of changed settings and loaded instruction files run in the hooks only.
+- **Commands for the user only.** The hooks treat `zn-gate connect` and `zn-gate disconnect` as commands only you may run. The library has no such rule.
+- **Output notes and the secrets broker.** The note the hooks add to the output of a web fetch, an MCP call or a shell command (Claude Code only), and the secrets broker (`zn run`), are not part of the library. To check tool output in your own code, use `checkToolResult`, `sanitizeToolResult` or `check_tool_result`.
+
+Custom rules from `.znrules` and `zn.config.json` apply the other way round: the Node.js library and the shield use them, the hooks do not, and the Python package does not read those files. See [Where custom rules apply](../packages/zn-gate/README.md#where-custom-rules-apply). For what the hooks cover, see [Architecture](architecture.md) and the [threat model](threat-model.md).
 
 ## Node.js (`zn-gate`)
 
