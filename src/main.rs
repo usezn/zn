@@ -51,6 +51,26 @@ const MAX_AGENT_ID_CHARS: usize = 128;
 /// Policy match of a call denied because the neural check could not run while it blocks.
 const NEURAL_ERROR_MATCH: &str = "neural_engine_error";
 
+/// Reads `ZN_FAST_BOOT`. `1`, `true`, `yes` and `on` ask for fast boot; `0`, `false`, `no`, `off` and an
+/// empty value leave it off (a person who writes `ZN_FAST_BOOT=0` does not get the neural check turned off).
+/// Any other word is an error at start, so a typo never changes what runs.
+fn parse_fast_boot(raw: Option<&str>) -> Result<bool> {
+    let Some(raw) = raw else { return Ok(false) };
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" | "on" => Ok(true),
+        "" | "0" | "false" | "no" | "off" => Ok(false),
+        _ => Err(anyhow!(
+            "ZN_FAST_BOOT must be 1 or 0 (true, false, yes, no, on and off also work), not a different word, so zn did not start."
+        )),
+    }
+}
+
+/// Whether fast boot is on. A word `parse_fast_boot` refuses counts as off here (the start refuses it first),
+/// so a stray value never replaces the neural model.
+fn fast_boot_requested() -> bool {
+    parse_fast_boot(std::env::var("ZN_FAST_BOOT").ok().as_deref()).unwrap_or(false)
+}
+
 /// `ZN_FAST_BOOT` (tests and smoke runs) does not load the neural model. With neural blocking on that
 /// would silently turn a protection off, so zn refuses to start; otherwise it says so at start.
 fn apply_fast_boot(config: &mut ZnConfig) -> Result<String> {
@@ -422,7 +442,7 @@ async fn start_proxy(args: Args) -> Result<()> {
 
     // Fast boot (tests/smoke): skip neural scoring and model loading entirely.
     // Note: model_path is still used by registry/canary bookkeeping.
-    if std::env::var("ZN_FAST_BOOT").is_ok() {
+    if parse_fast_boot(std::env::var("ZN_FAST_BOOT").ok().as_deref())? {
         log::warning(apply_fast_boot(&mut zn_config)?)?;
     }
 
@@ -580,7 +600,7 @@ async fn start_proxy(args: Args) -> Result<()> {
 
     // Initialize Neural Core
     log::info("🧠 Initializing Neural Core (Candle)...")?;
-    let fast_boot = std::env::var("ZN_FAST_BOOT").is_ok();
+    let fast_boot = fast_boot_requested();
     let model_dir = std::env::var("ZN_NEURAL_MODEL_PATH")
         .map(PathBuf::from)
         .unwrap_or_else(|_| zn::ai::embedder::expand_tilde(&zn_config.neural.model_path));
@@ -1299,7 +1319,7 @@ async fn build_pipeline_from(config: ZnConfig) -> Result<AnalyzerPipeline> {
     // grows policy checks.
 
     // Initialize neural backend (fast boot if model unavailable)
-    let fast_boot = std::env::var("ZN_FAST_BOOT").is_ok();
+    let fast_boot = fast_boot_requested();
     let model_dir = std::env::var("ZN_NEURAL_MODEL_PATH")
         .map(PathBuf::from)
         .unwrap_or_else(|_| zn::ai::embedder::expand_tilde(&config.neural.model_path));
@@ -4577,6 +4597,34 @@ mod fail_closed_tests {
         let (state, _dir) = neural_state(false, true);
         let v = reply(&state, None, &frame("read_notes")).await;
         assert!(v.get("error").is_none(), "{v}");
+    }
+
+    #[test]
+    fn fast_boot_value_zero_does_not_turn_the_neural_check_off() {
+        for off in [
+            None,
+            Some(""),
+            Some(" "),
+            Some("0"),
+            Some("false"),
+            Some("No"),
+            Some("OFF"),
+        ] {
+            assert!(
+                !parse_fast_boot(off).expect("accepted"),
+                "{off:?} must leave fast boot off"
+            );
+        }
+        for on in ["1", "true", "YES", " on "] {
+            assert!(
+                parse_fast_boot(Some(on)).expect("accepted"),
+                "{on:?} must turn fast boot on"
+            );
+        }
+        for junk in ["2", "maybe", "of", "tru"] {
+            let err = parse_fast_boot(Some(junk)).expect_err("a stray word is refused");
+            assert!(err.to_string().contains("ZN_FAST_BOOT"), "{err}");
+        }
     }
 
     #[test]

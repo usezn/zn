@@ -210,7 +210,7 @@ When a check that is turned on in the configuration (`neural.enabled`, `fusion.e
 
 To avoid the download:
 
-- `ZN_FAST_BOOT=1` (any value): the gateway does not load the model and runs with a stub. The neural check is off, and the gateway says so when it starts. With `neural.active_blocking` on (and `guardrails.alert_only` off) the gateway does not start, because the check that should block would be missing. For tests only.
+- `ZN_FAST_BOOT=1` (`1`, `true`, `yes` or `on`; `0`, `false`, `no`, `off` or empty leave it off, and any other word stops the gateway at start): the gateway does not load the model and runs with a stub. The neural check is off, and the gateway says so when it starts. With `neural.active_blocking` on (and `guardrails.alert_only` off) the gateway does not start, because the check that should block would be missing. For tests only.
 - `"neural": {"enabled": false}` in `zn.json`: the model is not loaded and the neural check is off.
 - `ZN_NEURAL_MODEL_PATH=/path/to/folder` (or `neural.model_path` in `zn.json`): the gateway loads the model from that folder. Nothing is downloaded if the three files there match their hashes, so a local copy must be byte-identical.
 - `HF_ENDPOINT=<your-mirror-url>`: the gateway downloads from that server instead of huggingface.co. The server must serve the same paths, `<endpoint>/sentence-transformers/all-MiniLM-L6-v2/resolve/<commit>/<file>`.
