@@ -47,7 +47,9 @@ const errors = [];
 const required = ['package.json', 'README.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md', pkg.main];
 if (pkg.types) required.push(pkg.types);
 else errors.push('package.json has no "types" field');
-for (const target of new Set(Object.values(pkg.bin || {}))) required.push(target);
+// A string bin is shorthand for one target, keyed by the package name.
+const bins = typeof pkg.bin === 'string' ? { [pkg.name]: pkg.bin } : (pkg.bin || {});
+for (const target of new Set(Object.values(bins))) required.push(target);
 for (const f of required) {
   const p = f.replace(/^\.\//, '');
   if (!has.has(p)) errors.push(`missing required file: ${p}`);

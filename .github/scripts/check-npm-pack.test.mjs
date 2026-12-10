@@ -241,9 +241,30 @@ test('pack output that is not JSON fails closed', () => {
   assert.notEqual(r.status, 0);
 });
 
-test('a bin written as a string shorthand is read as one target', { todo: 'known bug: Object.values() on a string bin splits it into characters, so a valid package fails with "missing required file: ."' }, () => {
+test('a bin written as a string shorthand is read as one target', () => {
   const r = run(packJson(), packageDir({ pkg: { bin: './bin/cli.js' } }));
   assert.equal(r.status, 0, r.stderr);
+});
+
+test('a string bin whose file is missing from the tarball is reported by its path', () => {
+  const files = [...OWN, ...BUNDLED].filter((f) => f !== 'bin/cli.js');
+  const r = run(packJson({ files }), packageDir({ pkg: { bin: './bin/cli.js' } }));
+  assert.equal(r.status, 1);
+  assert.ok(r.stderr.includes('error: missing required file: bin/cli.js'), r.stderr);
+  assert.ok(!r.stderr.includes('missing required file: .'), r.stderr);
+});
+
+test('an object bin with two targets, both in the tarball, passes', () => {
+  const files = [...OWN, ...BUNDLED, 'bin/lint.js'];
+  const r = run(packJson({ files }), packageDir({ pkg: { bin: { 'zn-gate': './bin/cli.js', 'zn-gate-lint': './bin/lint.js' } } }));
+  assert.equal(r.status, 0, r.stderr);
+});
+
+test('mixed case: an object bin reports only the target that is missing', () => {
+  const r = run(packJson(), packageDir({ pkg: { bin: { 'zn-gate': './bin/cli.js', 'zn-gate-lint': './bin/lint.js' } } }));
+  assert.equal(r.status, 1);
+  assert.ok(r.stderr.includes('error: missing required file: bin/lint.js'), r.stderr);
+  assert.ok(!r.stderr.includes('missing required file: bin/cli.js'), r.stderr);
 });
 
 test('a tarball with the static hook launcher needs the Rust standard library and musl libc notices', () => {
