@@ -133,6 +133,21 @@ function assignmentsOf(out) {
   return pairs;
 }
 
+/* For `for X in a b c` (or select): the variable and the literal words of its list; null when the command is not a loop
+   header or no word of the list is a literal. A word with $, a command substitution, a glob, a brace list or another
+   expansion in it is left out: the variable then stays as written for it, as before. */
+const LOOP_NONLITERAL_RE = /[$`*?[\]{}()<>|&;!\\]/;
+function loopValues(out) {
+  let i = 0;
+  while (i < out.length && BEFORE_ASSIGN.has(out[i])) i++;
+  if (i + 3 > out.length || (out[i] !== 'for' && out[i] !== 'select') || out[i + 2] !== 'in') return null;
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(out[i + 1])) return null;
+  // Past the number of values one variable may hold the rest does not matter: record() refuses the line.
+  const seen = new Set();
+  for (let j = i + 3; j < out.length && seen.size <= MAX_ALTERNATIVES; j++) if (out[j] && !LOOP_NONLITERAL_RE.test(out[j])) seen.add(out[j]);
+  return seen.size ? [out[i + 1], Array.from(seen)] : null;
+}
+
 const unique = (list) => Array.from(new Set(list));
 
 function record(scope, name, values, conditional) {
@@ -173,10 +188,20 @@ function readAndRecord(scope, words, sep, conditional) {
   // An assignment in a pipe or a background command runs in a subshell: the rest of the line does not see it.
   if (sep === '|' || sep === '|&' || sep === '&') return outs;
   const lists = [];
+  const loops = new Map();
   for (let k = 0; k < outs.length; k++) {
     outs[k] = joinBackticks(outs[k]);
     const pairs = assignmentsOf(outs[k]);
-    if (pairs) lists.push(pairs);
+    if (pairs) { lists.push(pairs); continue; }
+    const lv = loopValues(outs[k]);
+    if (lv) loops.set(lv[0], (loops.get(lv[0]) || []).concat(lv[1]));
+  }
+  if (loops.size) {
+    // The loop variable holds each literal of its list inside the body: every reading of the body is checked. (It may
+    // also keep an earlier value if the list is empty, so it is recorded as conditional.)
+    scope.assignments += loops.size;
+    if (scope.assignments > MAX_ASSIGNMENTS) { scope.overflow = true; return outs; }
+    for (const [n, values] of loops) record(scope, n, values, true);
   }
   if (!lists.length) return outs;
   scope.assignments += Math.max(...lists.map((l) => l.length));

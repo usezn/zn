@@ -426,6 +426,10 @@ _OPENER_WORDS = frozenset(("then", "else", "elif", "do", "function"))
 _BEFORE_ASSIGN = frozenset(("if", "then", "else", "elif", "while", "until", "do", "!", "{", "time"))
 
 
+# A loop-list word that is not a plain literal: a variable or substitution, a glob, a brace list, a group, a redirect.
+_LOOP_NONLITERAL_RE = re.compile(r"[$`*?\[\]{}()<>|&;!\\]")
+
+
 class _Vars:
     """Literal variables assigned earlier on the line. One variable holds the list of values it may have at this point
     (None = not known, written as it stands). A plain assignment that always runs replaces the list; one that may not
@@ -539,6 +543,28 @@ class _Vars:
             pairs.append((m.group(1), m.group(2)))
         return pairs
 
+    @staticmethod
+    def _loop_values(out: List[str]) -> Optional[Tuple[str, List[str]]]:
+        """For `for X in a b c` (or select), the variable and the literal words of its list; None when the command is
+        not a loop header or no word of the list is a literal. A word with $, a command substitution, a glob, a brace
+        list or another expansion in it is left out: the variable then stays as written for it, as before."""
+        i = 0
+        while i < len(out) and out[i] in _BEFORE_ASSIGN:
+            i += 1
+        if i + 3 > len(out) or out[i] not in ("for", "select") or out[i + 2] != "in":
+            return None
+        if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*\Z", out[i + 1]):
+            return None
+        # Past the number of values one variable may hold the rest does not matter: _record refuses the line.
+        seen: Dict[str, None] = {}
+        for w in out[i + 3:]:
+            if w and w not in seen and not _LOOP_NONLITERAL_RE.search(w):
+                seen[w] = None
+                if len(seen) > _MAX_ALTERNATIVES:
+                    break
+        vals = list(seen)
+        return (out[i + 1], vals) if vals else None
+
     def _record(self, name: str, values: List[str], conditional: bool) -> None:
         alts: List[Optional[str]] = []
         for v in values:
@@ -597,11 +623,25 @@ class _Vars:
         if sep in ("|", "|&", "&"):
             return outs
         lists = []
+        loops: Dict[str, List[str]] = {}
         for k in range(len(outs)):
             outs[k] = _join_backticks(outs[k])
             pairs = self._assignments_of(outs[k])
             if pairs:
                 lists.append(pairs)
+            else:
+                lv = self._loop_values(outs[k])
+                if lv:
+                    loops.setdefault(lv[0], []).extend(lv[1])
+        if loops:
+            # The loop variable holds each literal of its list inside the body: every reading of the body is checked.
+            # (The variable may also keep an earlier value if the list is empty, so it is recorded as conditional.)
+            self.assignments += len(loops)
+            if self.assignments > _MAX_ASSIGNMENTS:
+                self.overflow = True
+                return outs
+            for n, values in loops.items():
+                self._record(n, values, True)
         if not lists:
             return outs
         self.assignments += max(len(pairs) for pairs in lists)
