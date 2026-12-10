@@ -1,0 +1,16 @@
+{
+  "version_const": "COMMAND_RULES_VERSION",
+  "version": "2026-12-10.2",
+  "ids": [
+    "DEFAULT_RULES",
+    "RULES",
+    "checkCommand",
+    "denial",
+    "foldIfs",
+    "withPlatform"
+  ],
+  "sha256": {
+    "lib/destructive.js": "9b53aea3c08a6d7e8a6b98bddcd139014673ea596c2fc6cab31751df3c9eeb0b",
+    "lib/win-path.js": "5899804dd433687d715c6df7971f7d6022581f0b766a33149d0b8fa3c124215d"
+  }
+}

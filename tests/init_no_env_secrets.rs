@@ -51,7 +51,7 @@ fn init_writes_no_environment_secrets() {
 
 #[cfg(unix)]
 #[test]
-fn init_creates_zn_json_owner_only_and_tightens_an_existing_file() {
+fn init_creates_zn_json_owner_only() {
     use std::os::unix::fs::PermissionsExt;
     let dir = workdir("init-mode");
     run_init(&dir);
@@ -59,9 +59,20 @@ fn init_creates_zn_json_owner_only_and_tightens_an_existing_file() {
     let file = dir.join("zn.json");
     assert_eq!(mode(&file), 0o600);
 
+    // An existing file is never overwritten, but it is tightened to owner-only.
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
-    run_init(&dir);
+    let before = std::fs::read_to_string(&file).unwrap();
+    let status = Command::new(env!("CARGO_BIN_EXE_zn"))
+        .arg("init")
+        .current_dir(&dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .expect("run zn init");
+    assert!(!status.success());
     assert_eq!(mode(&file), 0o600);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -116,12 +127,20 @@ fn init_refuses_a_non_regular_zn_json() {
 
 #[cfg(unix)]
 #[test]
-fn init_replaces_an_existing_zn_json_atomically_without_leftovers() {
+fn init_leaves_an_existing_zn_json_alone_without_leftovers() {
     let dir = workdir("init-replace");
     std::fs::write(dir.join("zn.json"), "{\"old\":true}").unwrap();
-    run_init(&dir);
+    let status = Command::new(env!("CARGO_BIN_EXE_zn"))
+        .arg("init")
+        .current_dir(&dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .expect("run zn init");
+    assert!(!status.success());
     let text = std::fs::read_to_string(dir.join("zn.json")).unwrap();
-    assert!(!text.contains("\"old\""));
+    assert_eq!(text, "{\"old\":true}");
     let tmp = std::fs::read_dir(&dir)
         .unwrap()
         .filter(|e| {
@@ -133,5 +152,21 @@ fn init_replaces_an_existing_zn_json_atomically_without_leftovers() {
         })
         .count();
     assert_eq!(tmp, 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn mcp_with_closed_stdin_prints_the_client_hint_only() {
+    let dir = workdir("mcp-closed-stdin");
+    let out = Command::new(env!("CARGO_BIN_EXE_zn"))
+        .arg("mcp")
+        .current_dir(&dir)
+        .stdin(Stdio::null())
+        .output()
+        .expect("run zn mcp");
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr).to_lowercase();
+    assert!(err.contains("started by an mcp client"), "{err}");
+    assert!(!err.contains("connection closed"), "{err}");
     let _ = std::fs::remove_dir_all(&dir);
 }

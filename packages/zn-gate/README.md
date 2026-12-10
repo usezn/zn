@@ -350,6 +350,10 @@ ZZ-PROJECT-[0-9]{4}
 
 With this file, a tool call whose arguments contain `ZZ-PROJECT-4821` is blocked by the shield or the guard, with the rule `custom:banned_pattern`. Upper case and lower case both match. A call with the text `list the files in src` is allowed.
 
+### Signed instruction files
+
+An opt-in check, off by default, that warns when `CLAUDE.md`, `AGENTS.md` or an agent memory file has a signature that does not verify, or changed without one. It never blocks. Set `hooks.instructionSignatures` in `~/.zn/config.json`. See [Signed instruction files](https://github.com/usezn/zn/blob/main/docs/signed-instruction-files.md).
+
 ### Local decision log
 
 `zn-gate shield` appends every decision to `~/.zn/evidence.jsonl` as a hash-chained (SHA-256) record with a secret-redacted preview. It detects accidental or partial edits. It is not tamper-proof against someone with write access to the file, who can recompute the whole chain. `zn-gate evidence --verify` prints the tip hash: keep it, with the record count, somewhere else, because an intact chain does not show that the log was not cut short or rewritten as a whole.
