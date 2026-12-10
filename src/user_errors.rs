@@ -381,11 +381,9 @@ mod tests {
 
     #[test]
     fn gateway_already_running_names_the_folder_and_the_way_out() {
-        let m = gateway_already_running(Path::new("/srv/example/zn-gateway.lock"));
+        let m = gateway_already_running(Path::new("data/zn-gateway.lock"));
         assert!(
-            m.contains("/srv/example")
-                && m.contains("Stop the other gateway")
-                && m.contains("--db-path"),
+            m.contains("data") && m.contains("Stop the other gateway") && m.contains("--db-path"),
             "{m}"
         );
     }

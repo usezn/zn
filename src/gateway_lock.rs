@@ -28,11 +28,27 @@ pub struct GatewayLock {
     _file: File,
 }
 
+/// True only for the forms SQLite opens as an in-memory database: the exact name
+/// `:memory:`, an empty name, and a `file:` URI with `mode=memory` or the
+/// `file::memory:` name. A file whose name merely starts with a colon is a real file.
+fn is_in_memory(db_path: &str) -> bool {
+    if db_path.is_empty() || db_path == ":memory:" {
+        return true;
+    }
+    match db_path.strip_prefix("file:") {
+        Some(rest) => {
+            let (name, query) = rest.split_once('?').unwrap_or((rest, ""));
+            name == ":memory:" || query.split('&').any(|kv| kv == "mode=memory")
+        }
+        None => false,
+    }
+}
+
 /// Takes the lock for the data folder of `db_path`. Fails with a message that
 /// says what is wrong and what to do when another gateway holds it.
 pub fn acquire(db_path: &str) -> Result<Option<GatewayLock>> {
     // An in-memory database has no folder to protect.
-    if db_path.is_empty() || db_path.starts_with(':') || db_path.starts_with("file::memory:") {
+    if is_in_memory(db_path) {
         return Ok(None);
     }
     let file_path = lock_file_for(db_path);
@@ -114,5 +130,22 @@ mod tests {
     #[test]
     fn an_in_memory_database_takes_no_lock() {
         assert!(acquire(":memory:").unwrap().is_none());
+    }
+
+    #[test]
+    fn a_file_name_that_starts_with_a_colon_is_locked() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join(":audit.db").to_string_lossy().to_string();
+        let first = acquire(&db).unwrap().expect("a real file takes the lock");
+        assert!(acquire(&db).is_err());
+        drop(first);
+        for form in [
+            ":memory:",
+            "file::memory:",
+            "file:x?mode=memory&cache=shared",
+        ] {
+            assert!(acquire(form).unwrap().is_none(), "{form}");
+        }
+        assert!(!is_in_memory(":audit.db") && !is_in_memory("file:zn.db"));
     }
 }
