@@ -429,8 +429,12 @@ def _scan_file(file_path: Path, shown: Optional[str] = None, mcp_only: bool = Fa
     return violations
 
 
-def _home_mcp_files() -> List[Path]:
-    """The user's own MCP configuration files that exist on this computer."""
+def _home_mcp_files(skipped: Optional[List[Dict[str, str]]] = None) -> List[Path]:
+    """The user's own MCP configuration files that exist on this computer.
+
+    A file whose link points outside the home folder (or cannot be followed) is not read; when `skipped` is given
+    it is listed there with the reason, so the scan does not report it as clean.
+    """
     home = Path.home()
     xdg = Path(os.environ.get("XDG_CONFIG_HOME") or (home / ".config"))
     codex_home = Path(os.environ.get("CODEX_HOME") or (home / ".codex"))
@@ -463,9 +467,17 @@ def _home_mcp_files() -> List[Path]:
             try:
                 c.resolve().relative_to(real_home)
             except ValueError:
+                if skipped is not None and os.path.lexists(c):
+                    skipped.append({"file": _home_display(c), "reason": "skipped: link points outside your home folder"})
+                continue
+            except (OSError, RuntimeError):
+                if skipped is not None and os.path.lexists(c):
+                    skipped.append({"file": _home_display(c), "reason": "skipped: link cannot be resolved"})
                 continue
             if c.is_file():
                 out.append(c)
+            elif skipped is not None and c.is_symlink():
+                skipped.append({"file": _home_display(c), "reason": "skipped: link cannot be resolved"})
         except OSError:
             continue
     return out
@@ -603,10 +615,11 @@ def cmd_scan(args: argparse.Namespace) -> int:
                     files_to_scan.append(p)
 
     home_files = set()
+    home_skipped: List[Dict[str, str]] = []
     mcp_only_files = set()
     if getattr(args, "include_home", False):
         queued = {str(f.resolve()) for f in files_to_scan}
-        for hf in _home_mcp_files():
+        for hf in _home_mcp_files(home_skipped):
             home_files.add(str(hf))
             if str(hf.resolve()) in queued:
                 continue
@@ -618,7 +631,7 @@ def cmd_scan(args: argparse.Namespace) -> int:
                 pass
 
     all_violations: List[Dict[str, Any]] = []
-    skipped: List[Dict[str, str]] = []
+    skipped: List[Dict[str, str]] = list(home_skipped)
     scanned = 0
     for fp in files_to_scan:
         shown = _home_display(fp) if str(fp) in home_files else str(fp)
