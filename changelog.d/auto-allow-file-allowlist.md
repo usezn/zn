@@ -1,0 +1,2 @@
+### Changed
+- The experimental read-only auto-allow for Claude Code now reads file content (`cat`, `head`, `tail`, `diff`, `grep`) only from files with a known ordinary name or extension (source, text, docs, settings files, lockfiles). Any other name, such as `.log`, `.csv`, `.db` or `.conf`, asks as before; so does a name with no extension unless it is a well-known one such as `README`, `LICENSE`, `Makefile` or `Dockerfile`. The secret-looking name check still applies and wins.
