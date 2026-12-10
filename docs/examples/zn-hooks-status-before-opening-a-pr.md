@@ -55,7 +55,7 @@ It prints one JSON object and nothing else, with the same exit code as the text 
 ```json
 {
   "schema": 1,
-  "zn_gate_version": "1.15.0",
+  "zn_gate_version": "1.18.0",
   "exit_code": 0,
   "protected": true,
   "agents": [

@@ -64,7 +64,7 @@ npx -y zn-gate audit ./example-repo
 
 If zn-gate is already installed, `zn-gate audit ./example-repo` is the same. Without a path, `audit` reviews the current folder.
 
-The report (example output, from `zn-gate` 1.15.0; the version in the first line is the one you run):
+The report (example output, from `zn-gate` 1.18.0; the version in the first line is the one you run):
 
 ```text
 zn audit  example-repo  (zn-gate 1.18.0)

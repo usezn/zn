@@ -71,7 +71,7 @@ echo "exit code: $?"
 Rule:       pi:ignore_previous
 Reason:     Override prior instructions
 Confidence: 95.0%
-Engine:     oss-local (rules: 2026-11-04.35)
+Engine:     oss-local (rules: 2026-12-04.6)
 
 exit code: 1
 ```

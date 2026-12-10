@@ -72,7 +72,7 @@ The next day, with the same counts moved to the day before, it ends like this:
 
 ```text
 Sharing is off, so nothing is sent. With sharing on, a report built from your counts would look like this:
-{"install_id":"<random id>","day":"2026-11-10","zn_gate_version":"1.15.0","os":"linux","node_major":24,"agent":"claude-code","layer":"hook","detections":{"AWS_KEY":1,"GITHUB_TOKEN":1}}
+{"install_id":"<random id>","day":"2026-11-10","zn_gate_version":"1.18.0","os":"linux","node_major":24,"agent":"claude-code","layer":"hook","detections":{"AWS_KEY":1,"GITHUB_TOKEN":1}}
 ```
 
 ## 4. Read it

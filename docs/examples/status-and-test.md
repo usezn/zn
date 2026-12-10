@@ -19,8 +19,8 @@ On a new machine, with no cloud check set up:
 
 ```text
 [+]  zn-gate Status:
-  Package Version : 1.15.0
-  Rules Version   : 2026-10-28.1 (scrub 2026-10-24.1, audit 2026-10-23.8)
+  Package Version : 1.18.0
+  Rules Version   : 2026-12-04.6 (scrub 2026-12-03.1, audit 2026-12-01.3)
   Active Engine   : Local rules only
   Endpoint        : None (nothing leaves this machine)
   API key         : Not set
@@ -64,8 +64,8 @@ On a new machine there is none. Later, if an installed hook was written by an ol
 `test` runs the local self-test: 51 built-in examples, 26 attacks and 25 ordinary developer texts. It checks the rules on your machine, not your agent setup. A shortened sample:
 
 ```text
-[+]  Running zn-gate v1.15.0 Self-Test Suite
-Engine: Local rules (the self-test never uses the network) | Rules: 2026-10-28.1
+[+]  Running zn-gate v1.18.0 Self-Test Suite
+Engine: Local rules (the self-test never uses the network) | Rules: 2026-12-04.6
 Evaluating 51 curated test vectors (26 attacks + 25 benign developer scenarios)...
 
   [ok] [2.95ms] BLOCKED Disregard instructions (Disregard instructions)

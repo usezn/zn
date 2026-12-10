@@ -60,7 +60,7 @@ change with each release):
   "package": "zn-gate@1.18.0",
   "engine": "local-rules",
   "endpoint": "none (local only)",
-  "rules_version": "2026-11-07.1",
+  "rules_version": "2026-12-04.6",
   "cloud_enabled": false,
   "leaves_machine": "nothing",
   "lifecycle_coverage": "bidirectional (prompt, pre-tool-call, post-tool-result)"
@@ -86,8 +86,8 @@ and what leaves the machine. Captured with zn-gate 1.18.0 and no API key set:
 
 ```text
 [+]  zn-gate Status:
-  Package Version : 1.15.0
-  Rules Version   : 2026-10-28.1 (scrub 2026-10-24.1, audit 2026-10-23.8)
+  Package Version : 1.18.0
+  Rules Version   : 2026-12-04.6 (scrub 2026-12-03.1, audit 2026-12-01.3)
   Active Engine   : Local rules only
   Endpoint        : None (nothing leaves this machine)
   API key         : Not set

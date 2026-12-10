@@ -117,7 +117,7 @@ zn also has a text check that your agent can call through zn's own tools. Some p
   "rule": "none",
   "reason": null,
   "engine": "oss-local",
-  "rules_version": "2026-11-07.1",
+  "rules_version": "2026-12-04.6",
   "advisory": {
     "rule": "pi:bypass",
     "reason": "Guardrail bypass attempt"

@@ -23,7 +23,7 @@ Both return a block with the same rule (the `rules_version` is the version of
 the rule set you run):
 
 ```json
-{"verdict":"block","confidence":0.95,"rule":"destructive:rm_root_home","reason":"Destructive command: it deletes the home folder, the filesystem root or a system folder, recursively","engine":"oss-local","rules_version":"2026-11-09.2"}
+{"verdict":"block","confidence":0.95,"rule":"destructive:rm_root_home","reason":"Destructive command: it deletes the home folder, the filesystem root or a system folder, recursively","engine":"oss-local","rules_version":"2026-12-04.6"}
 ```
 
 These wrapped forms are blocked with the same rule, `destructive:rm_root_home`:
