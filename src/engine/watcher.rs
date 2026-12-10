@@ -6,10 +6,21 @@
 use crate::engine::ZnEngine;
 use notify::{Config, Event, RecursiveMode, Watcher};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
+use tokio::sync::mpsc::{channel, error::TrySendError, Receiver, Sender};
 use tracing::{error, info, warn};
+
+/// How many watcher messages can wait for the handler. When it is full, further messages are dropped and
+/// the handler loads the whole policy folder again, so nothing is lost and memory stays bounded.
+const WATCH_QUEUE: usize = 64;
+
+/// Queue a message without blocking the OS watcher thread; if the queue is full, flag an overflow.
+fn offer(tx: &Sender<WatchMsg>, overflow: &AtomicBool, msg: WatchMsg) {
+    if let Err(TrySendError::Full(_)) = tx.try_send(msg) {
+        overflow.store(true, Ordering::SeqCst);
+    }
+}
 
 /// What the OS watcher reports to the handler loop.
 enum WatchMsg {
@@ -34,14 +45,14 @@ impl PolicyWatcher {
     /// so the watcher is armed again on the new folder and every policy in it is loaded again.
     pub fn new(engine: Arc<ZnEngine>, policy_dir: impl Into<PathBuf>) -> anyhow::Result<Self> {
         let policy_dir = policy_dir.into();
-        let (tx, rx) = unbounded_channel();
+        let (tx, rx) = channel(WATCH_QUEUE);
+        let overflow = Arc::new(AtomicBool::new(false));
+        let overflow_tx = Arc::clone(&overflow);
 
         let mut watcher = notify::RecommendedWatcher::new(
-            move |res: notify::Result<Event>| {
-                let _ = match res {
-                    Ok(event) => tx.send(WatchMsg::Event(event)),
-                    Err(e) => tx.send(WatchMsg::Error(e.to_string())),
-                };
+            move |res: notify::Result<Event>| match res {
+                Ok(event) => offer(&tx, &overflow_tx, WatchMsg::Event(event)),
+                Err(e) => offer(&tx, &overflow_tx, WatchMsg::Error(e.to_string())),
             },
             Config::default(),
         )?;
@@ -66,7 +77,7 @@ impl PolicyWatcher {
         };
 
         // Spawn the event handler loop
-        watcher_instance.spawn_handler(rx);
+        watcher_instance.spawn_handler(rx, overflow);
 
         Ok(watcher_instance)
     }
@@ -83,7 +94,7 @@ impl PolicyWatcher {
         self.rearms.load(Ordering::SeqCst)
     }
 
-    fn spawn_handler(&self, rx: UnboundedReceiver<WatchMsg>) {
+    fn spawn_handler(&self, rx: Receiver<WatchMsg>, overflow: Arc<AtomicBool>) {
         let engine = Arc::clone(&self.engine);
         let watcher = Arc::clone(&self.watcher);
         let policy_dir = self.policy_dir.clone();
@@ -97,6 +108,11 @@ impl PolicyWatcher {
             info!("Policy watcher started. Monitoring for changes...");
 
             while let Some(msg) = rx.recv().await {
+                // Messages were dropped because the queue was full: load the whole folder again.
+                if overflow.swap(false, Ordering::SeqCst) {
+                    warn!("Policy watcher queue was full: reloading every policy in the folder");
+                    resync(&engine, &policy_dir);
+                }
                 let event = match msg {
                     WatchMsg::Event(event) => event,
                     WatchMsg::Error(e) => {
@@ -1007,5 +1023,27 @@ mod tests {
         wait_until("a revoked", || !engine._has_policy("a"));
         std::fs::write(two.join("c.wasm"), EMPTY_WASM).unwrap();
         wait_until("c loaded", || engine._has_policy("c"));
+    }
+}
+
+#[cfg(test)]
+mod queue_tests {
+    use super::*;
+
+    #[test]
+    fn a_full_queue_drops_messages_and_flags_the_overflow() {
+        let (tx, mut rx) = channel(WATCH_QUEUE);
+        let overflow = AtomicBool::new(false);
+        for _ in 0..WATCH_QUEUE {
+            offer(&tx, &overflow, WatchMsg::Error("x".into()));
+        }
+        assert!(!overflow.load(Ordering::SeqCst));
+        offer(&tx, &overflow, WatchMsg::Error("x".into()));
+        assert!(overflow.load(Ordering::SeqCst));
+        let mut n = 0;
+        while rx.try_recv().is_ok() {
+            n += 1;
+        }
+        assert_eq!(n, WATCH_QUEUE);
     }
 }

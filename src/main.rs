@@ -723,6 +723,9 @@ async fn start_proxy(args: Args) -> Result<()> {
         api_state.config.security.rate_limit_enabled,
         api_state.config.security.rate_limit_per_minute,
     )?;
+    if let Some(conf) = &governor_conf {
+        zn::rate_limit::spawn_cleanup(conf);
+    }
 
     // Bound before the task starts, so a port that is taken stops the gateway
     // with a clear message instead of leaving it running without an API.

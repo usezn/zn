@@ -48,6 +48,10 @@ Only then does it write the file. It writes to a temporary file in the policy di
 
 Known limits that remain, because the gateway is not distributed: bans and the loop breaker follow the agent id that the message gives, inside its namespace, so a client that changes its agent id on every call starts each time with a clean record (the fixed rules and policies still check every call; give each client its own namespace to keep it apart); the OCR check of images uses a fixed list of phrases and recognises only `data:image/...;base64,` images; the audit vault and the loop breaker have no size or age limit; and the management API has no TLS of its own (it listens on `127.0.0.1`; outside loopback, put it behind a TLS proxy).
 
+## Small limits in the gateway
+
+A policy can keep state between calls, but only a little: up to 1024 entries, with keys of at most 256 bytes and values of at most 64 KiB. A policy that asks for a longer key or value, or for a new entry when the store is full, stops with an error and the call is refused (it fails closed); nothing is allocated for the oversized request. The policy folder watcher keeps at most 64 pending change notices; if more arrive at once, it loads every policy in the folder again instead of queueing them. The per-address rate limiter forgets addresses that have been idle for a while, once a minute.
+
 ## Audit vault
 
 The audit log is a SQLite database. Its path is `audit.db_path` (default `zn.db`, relative to the working directory) and its records are in the `audit_logs` table. It is not the encrypted `age` vault of the Node.js package and the gateway does not write an `audit.jsonl` file.

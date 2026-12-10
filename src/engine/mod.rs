@@ -193,6 +193,11 @@ pub struct ZnEngine {
     pub(crate) kept_last_refusals: std::sync::atomic::AtomicUsize,
 }
 
+/// Policy state limits: entries, key size and value size. Policies are untrusted guest code.
+const MAX_STATE_ENTRIES: usize = 1024;
+const MAX_STATE_KEY_BYTES: usize = 256;
+const MAX_STATE_VALUE_BYTES: usize = 64 * 1024;
+
 impl ZnEngine {
     /// Create a new ZnEngine with the given configuration
     pub fn new(mut config: ZnEngineConfig) -> Result<Self> {
@@ -231,11 +236,25 @@ impl ZnEngine {
                   k_ptr: u32,
                   k_len: u32,
                   v_ptr: u32,
-                  v_len: u32| {
+                  v_len: u32|
+                  -> wasmtime::Result<()> {
                 let memory = match caller.get_export("memory") {
                     Some(Extern::Memory(m)) => m,
-                    _ => return,
+                    _ => return Ok(()),
                 };
+
+                // The lengths come from the guest: refuse them before anything is allocated, so a
+                // policy cannot make the host reserve gigabytes. The trap fails the policy call closed.
+                if k_len as usize > MAX_STATE_KEY_BYTES {
+                    wasmtime::bail!(
+                        "policy state key is {k_len} bytes; the limit is {MAX_STATE_KEY_BYTES}"
+                    );
+                }
+                if v_len as usize > MAX_STATE_VALUE_BYTES {
+                    wasmtime::bail!(
+                        "policy state value is {v_len} bytes; the limit is {MAX_STATE_VALUE_BYTES}"
+                    );
+                }
 
                 let mut key_buf = vec![0u8; k_len as usize];
                 let mut val_buf = vec![0u8; v_len as usize];
@@ -246,9 +265,16 @@ impl ZnEngine {
                     if let (Ok(key), Ok(val)) =
                         (String::from_utf8(key_buf), String::from_utf8(val_buf))
                     {
-                        caller.data().state_store.insert(key, val);
+                        let store = &caller.data().state_store;
+                        if store.len() >= MAX_STATE_ENTRIES && !store.contains_key(&key) {
+                            wasmtime::bail!(
+                                "policy state is full ({MAX_STATE_ENTRIES} entries); the new key was refused"
+                            );
+                        }
+                        store.insert(key, val);
                     }
                 }
+                Ok(())
             },
         )?;
 
@@ -267,6 +293,9 @@ impl ZnEngine {
                     _ => return 0,
                 };
 
+                if k_len as usize > MAX_STATE_KEY_BYTES {
+                    return 0;
+                }
                 let mut key_buf = vec![0u8; k_len as usize];
                 if memory.read(&caller, k_ptr as usize, &mut key_buf).is_err() {
                     return 0;
@@ -976,6 +1005,57 @@ mod tests {
         assert!(!e
             .check_tool_call(&m, "t", "{}", Some("longer-agent".to_string()))
             .unwrap());
+    }
+
+    #[test]
+    fn state_refuses_guest_lengths_above_the_limits() {
+        let e = engine();
+        // Value length of 4 GiB - 1 and a key above the key limit: both fail the call, none allocates.
+        let big_value = module_of(
+            &e,
+            &simple_policy(
+                "(call $set (i32.const 2048) (i32.const 1) (i32.const 2049) (i32.const -1))
+                 (i32.const 1)",
+            ),
+        );
+        assert!(e.check_tool_call(&big_value, "t", "{}", None).is_err());
+        let big_key = module_of(
+            &e,
+            &simple_policy(
+                "(call $set (i32.const 2048) (i32.const 300) (i32.const 2049) (i32.const 1))
+                 (i32.const 1)",
+            ),
+        );
+        assert!(e.check_tool_call(&big_key, "t", "{}", None).is_err());
+    }
+
+    #[test]
+    fn state_refuses_new_keys_when_full_but_updates_old_ones() {
+        let e = engine();
+        for i in 0..MAX_STATE_ENTRIES {
+            e.state_store.insert(format!("k{i}"), "v".to_string());
+        }
+        // The one-byte key is new: refused.
+        let new_key = module_of(
+            &e,
+            &simple_policy(
+                "(call $set (i32.const 2048) (i32.const 1) (i32.const 2049) (i32.const 1))
+                 (i32.const 1)",
+            ),
+        );
+        assert!(e.check_tool_call(&new_key, "t", "{}", None).is_err());
+        assert_eq!(e.state_store.len(), MAX_STATE_ENTRIES);
+        // An existing key can still be updated.
+        e.state_store.insert("k".to_string(), "v".to_string());
+        e.state_store.remove("k0");
+        let update = module_of(
+            &e,
+            &simple_policy(
+                "(call $set (i32.const 2048) (i32.const 1) (i32.const 2049) (i32.const 1))
+                 (i32.const 1)",
+            ),
+        );
+        assert!(e.check_tool_call(&update, "t", "{}", None).unwrap());
     }
 
     #[test]

@@ -45,6 +45,32 @@ pub fn build(enabled: bool, per_minute: u32) -> Result<Option<ApiRateLimitConfig
         })
 }
 
+/// How often keys of idle addresses are dropped from the limiter.
+pub const CLEANUP_INTERVAL: Duration = Duration::from_secs(60);
+
+/// Drops the buckets of addresses that have been idle long enough to be full again, so the
+/// per-address table does not grow with every address ever seen. Returns how many remain.
+pub fn cleanup(config: &ApiRateLimitConfig) -> usize {
+    let limiter = config.limiter();
+    limiter.retain_recent();
+    limiter.shrink_to_fit();
+    limiter.len()
+}
+
+/// Runs [`cleanup`] on a timer for the life of the process. Needs a Tokio runtime.
+pub fn spawn_cleanup(config: &ApiRateLimitConfig) {
+    let limiter = config.limiter().clone();
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(CLEANUP_INTERVAL);
+        tick.tick().await;
+        loop {
+            tick.tick().await;
+            limiter.retain_recent();
+            limiter.shrink_to_fit();
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -104,6 +130,25 @@ mod tests {
         // Another address has its own bucket.
         let other = "192.0.2.2".parse::<std::net::IpAddr>().unwrap();
         assert!(config.limiter().check_key(&other).is_ok());
+    }
+
+    #[test]
+    fn cleanup_drops_idle_addresses_and_keeps_active_ones() {
+        // One slot every 100 ms.
+        let config = build(true, 600).unwrap().unwrap();
+        for i in 0..50u8 {
+            let ip = format!("192.0.2.{i}").parse::<std::net::IpAddr>().unwrap();
+            assert!(config.limiter().check_key(&ip).is_ok());
+        }
+        assert_eq!(config.limiter().len(), 50);
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let busy = "198.51.100.1".parse::<std::net::IpAddr>().unwrap();
+        for _ in 0..600 {
+            assert!(config.limiter().check_key(&busy).is_ok());
+        }
+        assert_eq!(cleanup(&config), 1);
+        // The busy address keeps its used-up bucket.
+        assert!(config.limiter().check_key(&busy).is_err());
     }
 
     #[test]
