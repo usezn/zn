@@ -146,7 +146,7 @@ Wrap any MCP server with the `shield` proxy, try it in shadow mode first, and re
 
 **Python: for agents you build yourself** (rules engine and secret redaction for LangChain, CrewAI, LlamaIndex or plain tool calling). It does not protect Claude Code, Codex, Cursor or other coding agents. Install it in a virtual environment; many recent Linux systems, and Homebrew's Python on macOS, refuse `pip install` outside one ("externally-managed-environment"):
 
-On Debian and Ubuntu, `python3 -m venv` needs the `python3-venv` package first: `sudo apt update && sudo apt install python3-venv`.
+On Debian and Ubuntu, install `python3-venv` and `python3-pip` first: `sudo apt update && sudo apt install python3-venv python3-pip`. Then run the steps below.
 
 ```bash
 python3 -m venv .venv
