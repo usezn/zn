@@ -78,36 +78,30 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// The lock file for `db_path` and whether the database is in memory. An in-memory
-/// database has no file, but the token and seed files still land where the same path
-/// would put them (the current folder for `:memory:`), so that folder is locked instead.
-/// `None` when that folder does not exist: nothing is written there either.
-fn lock_path_for(db_path: &str) -> Option<(PathBuf, bool)> {
+/// The lock file for `db_path`. An in-memory database has no file, but the token and
+/// seed files still land where the same path would put them (the current folder for
+/// `:memory:`), so that folder is locked instead, before any of them is written.
+fn lock_path_for(db_path: &str) -> PathBuf {
     match database_path(db_path) {
-        Some(real_path) => Some((lock_file_for(&real_path), false)),
-        None => {
-            let file_path = lock_file_for(db_path);
-            match file_path.parent().filter(|d| !d.as_os_str().is_empty()) {
-                Some(dir) if !dir.is_dir() => None,
-                _ => Some((file_path, true)),
-            }
-        }
+        Some(real_path) => lock_file_for(&real_path),
+        None => lock_file_for(db_path),
     }
 }
 
 /// Takes the lock for the data folder of `db_path`. Fails with a message that
 /// says what is wrong and what to do when another gateway holds it.
 pub fn acquire(db_path: &str) -> Result<Option<GatewayLock>> {
-    let Some((file_path, in_memory)) = lock_path_for(db_path) else {
-        return Ok(None);
-    };
-    if !in_memory {
-        if let Some(dir) = file_path.parent().filter(|d| !d.as_os_str().is_empty()) {
-            std::fs::create_dir_all(dir)
-                .map_err(|e| anyhow!(crate::user_errors::data_folder_problem(dir, &e)))?;
-        }
+    lock_folder(&lock_path_for(db_path)).map(Some)
+}
+
+/// Creates the folder of `file_path` when it is missing (as the token writer would) and
+/// locks it, so the lock is held before anything is written there.
+fn lock_folder(file_path: &Path) -> Result<GatewayLock> {
+    if let Some(dir) = file_path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir)
+            .map_err(|e| anyhow!(crate::user_errors::data_folder_problem(dir, &e)))?;
     }
-    lock_at(&file_path).map(Some)
+    lock_at(file_path)
 }
 
 fn lock_at(file_path: &Path) -> Result<GatewayLock> {
@@ -186,8 +180,7 @@ mod tests {
     fn a_second_in_memory_start_in_the_same_folder_is_refused() {
         // the lock sits in the folder where the token file lands for in-memory paths
         for form in [":memory:", "file::memory:", "file:x?mode=memory"] {
-            let (lock, in_memory) = lock_path_for(form).expect(form);
-            assert!(in_memory, "{form}");
+            let lock = lock_path_for(form);
             assert_eq!(
                 lock.parent(),
                 crate::tenants::ws_token_file_for(form).parent(),
@@ -206,9 +199,17 @@ mod tests {
             "fake-ws-token-0000"
         );
         drop(first);
-        // a folder that does not exist holds no token file, so nothing is locked or created
-        assert!(lock_path_for("file:no-such-folder-zn/x?mode=memory").is_none());
-        assert!(!Path::new("no-such-folder-zn").exists());
+        // a folder that does not exist yet is created and locked before any token is written
+        let fresh = dir.path().join("not-yet").join(LOCK_FILE_NAME);
+        let first = lock_folder(&fresh).unwrap();
+        let token = dir.path().join("not-yet").join("zn-mcp-ws-token.txt");
+        std::fs::write(&token, "fake-ws-token-1111").unwrap();
+        assert!(lock_folder(&fresh).is_err());
+        assert_eq!(
+            std::fs::read_to_string(&token).unwrap(),
+            "fake-ws-token-1111"
+        );
+        drop(first);
     }
 
     #[test]
