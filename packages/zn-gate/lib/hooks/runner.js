@@ -518,7 +518,7 @@ async function canaryOutput(ev, opts) {
     const hit = capped.cut > 0 ? { kind: 'deep' } : st.canary.find(strings.join('\n'), st.registry);
     if (!hit || hit.kind === 'file') return null; // a file name in an output is not a hit; a value, or a text too large to check, is
     const message = st.canary.messageFor(hit, 'this tool output');
-    if (st.mode === 'ask') return { note: message };
+    if (st.mode === 'ask') return { note: message, canaryHit: true };
     return { deny: canaryDecision({ ...st, mode: 'deny' }, hit, 'this tool output') };
   } catch (_) {
     return { note: CANARY_SCAN_FAILED };
@@ -553,6 +553,7 @@ async function decidePreChecked(ev, d, agentId, opts) {
       const generic = require('../canary').MODEL_MESSAGE;
       out.modelMessage = canaryFirst ? [generic, res && res.message].filter(Boolean).join(' ') : [res && res.message, generic].filter(Boolean).join(' ');
       out.userAlert = cd.message;
+      if (cd.decision === 'ask') out.canaryAsk = 'call'; // recorded in the evidence ledger (recordEvidence)
     }
     out.kinds = [...((res && res.kinds) || []), ...cd.kinds];
     const rs = (res && res.stats) || {};
@@ -1968,6 +1969,7 @@ async function decidePost(ev, d, agentId, opts = {}) {
   if (hit && hit.deny) return hit.deny;
   const res = await decidePostChecks(ev, d, agentId, opts);
   if (hit && hit.note && res) res.userMessage = res.userMessage ? res.userMessage + ' ' + hit.note : hit.note;
+  if (hit && hit.canaryHit && res) res.canaryAsk = 'output';
   return res;
 }
 
@@ -2863,6 +2865,7 @@ function recordEvidence(agentId, ev, decision, opts = {}) {
     if (!ev || !ev.event || !decision || ev.permissionRequest) return;
     if (Array.isArray(decision.packageCheck) && decision.packageCheck.length) recordPackageCheck(agentId, ev, decision.packageCheck, opts);
     const denied = decision.decision === 'deny' && !decision.failClosed;
+    if (decision.canaryAsk && !denied) recordCanaryAsk(agentId, ev, decision.canaryAsk, opts);
     const stats = decision.stats || {};
     const redacted = ev.event === 'post_tool' && decision.decision === 'allow' && stats.redacted > 0;
     if (!denied && !redacted) return;
@@ -2888,6 +2891,31 @@ function recordEvidence(agentId, ev, decision, opts = {}) {
     }, file, { lockWaitMs: 500, noStats: true, _plainPreview: true });
   } catch (e) {
     try { process.stderr.write('zn-gate: could not record the block in the evidence log (' + (e && e.code || 'error') + ').' + String.fromCharCode(10)); } catch (_) { /* nothing more to do */ }
+  }
+}
+
+/*
+ * A canary hit that only asked the person (call) or only showed a notice (output) blocks nothing, so it is not in the
+ * block records above. It gets its own record, with the kind and nothing else: no canary value, no path. A problem with
+ * the ledger never changes the decision.
+ */
+function recordCanaryAsk(agentId, ev, where, opts) {
+  try {
+    const evidence = require('../evidence');
+    const file = opts.home ? path.join(opts.home, '.zn', 'evidence.jsonl') : undefined;
+    const output = where === 'output';
+    evidence.logEvidence({
+      agent: agentId,
+      phase: output ? 'tool-result' : 'hook-' + ev.event,
+      tool_name: ev.tool || ev.event,
+      payload: JSON.stringify({ event: ev.event, tool: ev.tool || null, kinds: ['canary-credentials'] }),
+      verdict: 'ask',
+      rule: 'hook-' + ev.event + (output ? '-canary-notice' : '-canary-ask'),
+      reason: output ? 'secret kinds: canary-credentials (the person was shown a notice; the output was not withheld)' : 'secret kinds: canary-credentials (the person was asked)',
+      engine: 'zn-hook',
+    }, file, { lockWaitMs: 500, noStats: true, _plainPreview: true });
+  } catch (e) {
+    /* the decision is already made */
   }
 }
 

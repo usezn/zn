@@ -793,3 +793,24 @@ test('in "ask" mode an agent that cannot ask blocks, shows the person the alert 
   assert.doesNotMatch(go.reason, /canary|HIGH ALERT/i);
   assert.match(go.systemMessage, /HIGH ALERT/);
 });
+
+test('in "ask" mode a hit on a call and a notice on an output are each recorded once, with the kind and no value or path', async (t) => {
+  const env = setup(t, { canaryCredentials: 'ask' });
+  create(env);
+  const value = valuesOf(env)[0];
+  const logFile = path.join(env.home, '.zn', 'evidence.jsonl');
+  const lines = () => (fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8').split('\n').filter(Boolean) : []);
+  const r = await pre(env, 'Bash', { command: 'cat ~/zn-canary/credentials.env' });
+  assert.equal(r.decision, 'ask');
+  assert.equal(lines().length, 1);
+  await post(env, 'Grep', { pattern: 'x' }, value);
+  const all = lines();
+  assert.equal(all.length, 2);
+  for (const line of all) {
+    const rec = JSON.parse(line);
+    assert.equal(rec.verdict, 'ask');
+    assert.match(line, /canary-credentials/);
+    assert.ok(!line.includes(value), 'no canary value in the ledger');
+    assert.ok(!/zn-canary|credentials\.env/.test(line), 'no canary path in the ledger');
+  }
+});
