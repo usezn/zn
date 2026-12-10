@@ -104,6 +104,10 @@ Short meanings of words used in the zn-gate docs.
 
 **OTLP** (OpenTelemetry): a standard format for sending logs to monitoring tools. `vault log export --otlp` writes the vault audit log in it.
 
+**OCSF** (Open Cybersecurity Schema Framework): a standard format for security events that many SIEM tools can read. `evidence --export --format ocsf` writes the decision log in it, one event per record. See the [`evidence` command](cli.md#evidence).
+
+**Timesketch**: an open source tool for looking at events on a timeline. `evidence --export --format timesketch` (JSON Lines) or `--format timesketch-csv` writes the decision log so that Timesketch can import it. See the [`evidence` command](cli.md#evidence).
+
 **Sandbox**: a closed space that stops a program from touching anything outside it. zn-gate is not one: it checks what an agent's hooks can see.
 
 **Best effort**: it works where the agent gives zn-gate enough information to act, and not everywhere. The [compatibility table](compat.md) marks these cases.
