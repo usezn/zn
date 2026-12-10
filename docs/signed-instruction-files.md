@@ -53,7 +53,7 @@ A signature sits next to the file it covers:
 
 If a file has both a bundle and a `.sig`, zn checks the bundle only. The `.sigstore.json` name is looked for before `.bundle`.
 
-zn does not verify signatures itself, and it adds no dependency. It runs `cosign verify-blob` when it finds `cosign` on your `PATH`. Only absolute folders on `PATH` are searched, so a `cosign` in the project folder is never run. A signature is accepted when cosign exits with status 0. Any other result counts as "does not verify", including a cosign that cannot be started or that runs past the time limit. What counts as a valid signature is decided by cosign. Create signatures with cosign; zn does not sign files.
+zn does not verify signatures itself, and it adds no dependency. It runs `cosign verify-blob` when it finds `cosign` on your `PATH`. Only absolute folders on `PATH` are searched, and a `cosign` inside the session folder or the folder of the checked file (also when reached through a link) is never run: zn looks for another one further along `PATH`. A signature is accepted when cosign exits with status 0. Any other result counts as "does not verify", including a cosign that cannot be started or that runs past the time limit. What counts as a valid signature is decided by cosign. Create signatures with cosign; zn does not sign files.
 
 Without cosign, a file that has a signature is reported as not verified. It is never reported as fine.
 
