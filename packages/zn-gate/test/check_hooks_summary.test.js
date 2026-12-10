@@ -59,7 +59,7 @@ test('one stale hook: the line says 1 stale, both for check and doctor, and uses
   for (const cmd of ['check', 'doctor']) {
     const out = lines(runCheck(s, cmd).stdout);
     assert.equal(out.length, 1);
-    assert.match(out[0], /^Hooks: 0 OK, 1 stale, 0 broken\. /);
+    assert.match(out[0], /^Hooks: 0 OK, 1 stale, 0 broken, \d+ missing\. /);
   }
 });
 

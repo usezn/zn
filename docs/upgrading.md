@@ -62,7 +62,9 @@ zn hooks install claude-code   # or codex, cursor, opencode
 
 Running it again is safe: it updates zn's own entries and leaves the rest of
 your settings alone. From 1.13.0, `zn-gate check` also tells you when the Claude Code hooks it
-finds lack a hook that your zn-gate has.
+finds lack a hook that your zn-gate has. After 1.18.0, the hook count of `zn-gate check` and `zn-gate check --hooks` also has a `missing` number for every agent
+whose hooks lack an event that your zn-gate installs (Claude Code, Codex CLI and Cursor), with the
+`zn hooks install <agent>` command that adds it.
 
 Other cases:
 
@@ -295,6 +297,7 @@ For the full list of changes, see the [changelog](../CHANGELOG.md).
 
 | Version | Date | What to do |
 |---|---|---|
+| 1.16.0 | 2026-11-16 | If you installed Claude Code hooks with `zn hooks install claude-code` on 1.15 or older, run it again: 1.16.0 added the `ConfigChange` and `InstructionsLoaded` hooks, and without the new install your setup keeps only the older four. Up to 1.18.0, `zn-gate check` does not say they are missing; later releases count them as `missing` and names the command. |
 | 1.14.0 | 2026-10-27 | A CI job or pre-commit hook that runs `zn-gate scan` can now exit `3` when a file was skipped (for example a JSON or Markdown file of 2 MiB or more) or when no file was read. Pass `--allow-partial` to accept skipped files (an empty scan still exits `3`); in the GitHub Action set `allow-partial: true`, and in pre-commit add `args: [--allow-partial]` to the `zn-gate-scan` hook. |
 | 1.14.0 | 2026-10-27 | **A secret marker in a command's arguments is now refused**, because arguments are visible to other processes and to command-line logs. Before: `psql "postgres://user:__ZN_DB_PASSWORD__@db/app"`. After: `zn secret set PGPASSWORD --command psql`, then `zn run --secrets PGPASSWORD -- psql "postgres://user@db/app"`, where psql reads the variable itself. A secret kept for a program or a file (`env` or `file` mode) is no longer sent by `secrets_http_request`: run `zn secret allow NAME --mode proxy` if an API needs it. Approvals saved by earlier versions do not carry over: the first time a command uses a secret after you update, zn asks you to approve it again. A vault that is already unlocked while you update is restarted by `zn unlock`. |
 | 1.13.0 | 2026-10-19 | If you installed Claude Code hooks with `zn hooks install claude-code`, run it again to add the hook that checks what a typed skill or command expands into (`zn-gate check` tells you; the plugin has it already). On a Node.js older than 20.12, `zn-gate init` sets up hooks instead of the plugin; if you have the plugin there, `check` gives the way out. In a GitHub workflow that uses the Action without `version`, set `version` to choose what runs: the 1.12.0 Action defaulted to 1.10.0. |

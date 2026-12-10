@@ -381,6 +381,11 @@ function hookGroups(handler) {
   };
 }
 
+/** The events `install` writes hooks for (the same list, from hookGroups). */
+function expectedEvents() {
+  return Object.keys(hookGroups('zn'));
+}
+
 /**
  * The hook handler for each event. A user install goes through zn's launcher
  * (lib/agents/launcher.js) so that a Node.js that has gone away blocks instead
@@ -492,6 +497,7 @@ module.exports = {
   HOOK_TIMEOUT_S,
   HOOK_STATUS,
   hookGroups,
+  expectedEvents,
   hooksFile,
   patchFiles,
   patchScan,

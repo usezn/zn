@@ -112,7 +112,7 @@ test('a config file that is not valid JSON is BROKEN; a zn-looking entry in a wr
 
   fs.mkdirSync(path.join(s.home, '.cursor'), { recursive: true });
   fs.writeFileSync(path.join(s.home, '.cursor', 'hooks.json'), JSON.stringify({ version: 1, hooks: { beforeReadFile: [{ command: '/odd path/zn-hook-cursor.sh beforeReadFile' }] } }));
-  const c = rowsOf(list(s), 'cursor');
+  const c = rowsOf(list(s), 'cursor').filter((r) => r.status !== 'MISSING');
   assert.equal(c.length, 1);
   assert.equal(c[0].status, 'BROKEN');
   assert.match(c[0].reason, /exact form/);

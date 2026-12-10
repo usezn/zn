@@ -1,0 +1,2 @@
+### Fixed
+- `zn-gate check` and `zn-gate check --hooks` now report a hook event that your zn-gate installs but the agent's settings lack, for example the `ConfigChange` and `InstructionsLoaded` hooks of Claude Code after an upgrade from 1.15 or older. They count it as `missing` and name the command that adds it (`zn hooks install <agent>`); `check --hooks` exits `1`, as it does for a stale hook. Claude Code, Codex CLI and Cursor are compared against the events the installer writes.

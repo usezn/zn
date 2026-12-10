@@ -290,6 +290,7 @@ module.exports = {
   respond,
   capabilities: { ask: 'shell', rewriteInput: false, rewriteOutput: 'mcp' },
   EVENTS,
+  expectedEvents: () => EVENTS.slice(),
   FAIL_CLOSED,
   hookEntries,
   hooksFile,

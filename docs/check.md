@@ -168,20 +168,21 @@ How to read it:
 - The first line of each block names the agent, whether the hook is in your user settings (`user`) or in the project settings (`project`), and the settings file it was read from.
 - Each hook gets one line: its status (`OK`, `STALE` or `BROKEN`), the event (`PreToolUse`), the matcher in brackets (the pattern of tool names the hook applies to), and the command the agent runs.
 - A line that is not `OK` is followed by the reason and the `Fix:` line. Run the fix in your own terminal, then run `zn-gate check --hooks` again.
-- The last line before the tip counts the hooks: `X OK, Y stale, Z broken.` Here one hook is stale and one is broken, so the exit code is `1`.
+- The last line before the tip counts the hooks: `X OK, Y stale, Z broken.` (`, N missing` is added when a hook is missing). Here one hook is stale and one is broken, so the exit code is `1`.
 - A healthy hook has the same layout with `OK` at the start and no reason lines.
 
 - **OK**: the hook points at files that exist, and its launcher is the one this zn-gate writes.
+- **MISSING**: the settings file has zn hooks for this agent, but not one that this zn-gate installs for it (for example the `ConfigChange` hook of Claude Code, added in 1.16.0, after an upgrade that did not rewrite the hooks). Run the fix, `zn hooks install <agent>`. Claude Code, Codex CLI and Cursor are compared this way.
 - **STALE**: the hook still works but was written by an older zn-gate, or runs an older copy of it. Run the fix to bring it up to date.
 - **BROKEN**: the hook cannot run, is turned off, is written twice for the same event, points at a file or Node.js that is gone, or is in a settings file zn cannot read (for example, one that is not valid JSON). Run the fix; if the settings file is not valid JSON, repair it first. If you no longer want zn for that agent, run `zn hooks uninstall <agent>` instead.
 
-Plain `zn-gate check` (without `--hooks`) ends with one line about the same hooks, and prints it only when at least one hook is installed. It does not change the exit code of `check`.
+Plain `zn-gate check` (without `--hooks`) ends with one line about the same hooks, and prints it only when at least one hook is installed. It does not change the exit code of `check`. When hooks are missing, it ends with `, N missing` and names the command that adds them.
 
 ```text
 Hooks: 3 OK, 1 stale, 0 broken. Run zn-gate check --hooks for details.
 ```
 
-The exit code of `check --hooks` is `0` when every hook is OK (or none is set up) and `1` when any is stale or broken. For a test that zn really blocks a secret, run `zn-gate check` without `--hooks`.
+The exit code of `check --hooks` is `0` when every hook is OK (or none is set up) and `1` when any is stale, broken or missing. For a test that zn really blocks a secret, run `zn-gate check` without `--hooks`.
 
 ### When to run it
 

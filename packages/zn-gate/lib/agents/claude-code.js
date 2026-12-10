@@ -427,6 +427,13 @@ function ourHooks(command, extra = {}) {
   };
 }
 
+/** The events `install` writes hooks for (the same list, from ourHooks), so `check` can tell what an older install lacks. */
+function expectedEvents(opts = {}) {
+  let autoAllow = false;
+  try { autoAllow = require('../hooks/auto-allow').enabledIn(require('../hooks/runner').readConfig(opts.home).hooks); } catch (_) { /* off */ }
+  return Object.keys(ourHooks('zn', { autoAllow }));
+}
+
 /**
  * The hook command for each event. A user install goes through zn's launcher so that a Node.js that has gone
  * away blocks instead of letting Claude Code run the call unchecked (exit 127 is a non-blocking error);
@@ -892,4 +899,5 @@ module.exports = {
   configDir,
   hookCommand,
   ourHooks,
+  expectedEvents,
 };

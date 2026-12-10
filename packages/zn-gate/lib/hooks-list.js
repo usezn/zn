@@ -121,7 +121,7 @@ function listHooks(opts = {}) {
   const cwd = opts.cwd || process.cwd();
   const ctx = { home, env, cwd, live: false, dir: cwd, cliHooks: check._internal.cliHooks };
   const agents = [];
-  const counts = { ok: 0, stale: 0, broken: 0 };
+  const counts = { ok: 0, stale: 0, broken: 0, missing: 0 };
   for (const spec of check.AGENTS) {
     const entry = { id: spec.id, name: spec.name, files: [] };
     try {
@@ -138,6 +138,13 @@ function listHooks(opts = {}) {
         else if (spec.id === 'opencode') rows = opencodeRows(file, scope, read.text);
         else rows = jsonFileRows(spec, ctx, file, scope, read.text);
         if (!rows.length) continue;
+        if (spec.id !== 'opencode' && typeof adapter.expectedEvents === 'function' && rows.some((r) => r.event !== '-')) {
+          // Events this zn-gate installs that the file does not hold (a hook added by a release after the install).
+          const have = new Set(rows.map((r) => r.event));
+          for (const event of adapter.expectedEvents({ home, env })) {
+            if (!have.has(event)) rows.push({ event, matcher: undefined, command: '', status: 'MISSING', reason: 'this zn-gate also installs a ' + event + ' hook for ' + spec.name + ', and it is not set up here', scope });
+          }
+        }
         for (const r of rows) {
           r.fix = fixFor(spec.id, scope);
           counts[r.status.toLowerCase()]++;
@@ -169,7 +176,7 @@ function report({ agents, counts }, write) {
       const why = new Map();
       for (const r of f.rows) {
         const what = (r.event + (r.matcher ? ' [' + r.matcher + ']' : '')).trim();
-        w('  ' + r.status.padEnd(6) + ' ' + what + (r.command ? '  ' + shorten(r.command) : '') + '\n');
+        w('  ' + r.status.padEnd(7) + ' ' + what + (r.command ? '  ' + shorten(r.command) : '') + '\n');
         if (r.status !== 'OK' && !why.has(r.status + r.reason)) why.set(r.status + r.reason, r);
       }
       // One explanation per distinct problem, not one per event.
@@ -179,10 +186,10 @@ function report({ agents, counts }, write) {
       }
     }
   }
-  w('\n' + counts.ok + ' OK, ' + counts.stale + ' stale, ' + counts.broken + ' broken.\n');
-  if (counts.stale || counts.broken) w('To remove the hooks of an agent instead, run `zn hooks uninstall <agent>`.\n');
+  w('\n' + counts.ok + ' OK, ' + counts.stale + ' stale, ' + counts.broken + ' broken' + (counts.missing ? ', ' + counts.missing + ' missing' : '') + '.\n');
+  if (counts.stale || counts.broken || counts.missing) w('To remove the hooks of an agent instead, run `zn hooks uninstall <agent>`.\n');
   w('\n');
-  return counts.stale || counts.broken ? 1 : 0;
+  return counts.stale || counts.broken || counts.missing ? 1 : 0;
 }
 
 /**
@@ -211,7 +218,11 @@ function staleWarning(opts = {}) {
  */
 function summaryLine({ agents, counts }) {
   if (!agents.length) return '';
-  return 'Hooks: ' + counts.ok + ' OK, ' + counts.stale + ' stale, ' + counts.broken + ' broken. Run zn-gate check --hooks for details.';
+  const line = 'Hooks: ' + counts.ok + ' OK, ' + counts.stale + ' stale, ' + counts.broken + ' broken' + (counts.missing ? ', ' + counts.missing + ' missing' : '') + '.';
+  if (!counts.missing) return line + ' Run zn-gate check --hooks for details.';
+  const fixes = [];
+  for (const a of agents) for (const f of a.files) for (const r of f.rows) if (r.status === 'MISSING' && !fixes.includes(r.fix)) fixes.push(r.fix);
+  return line + ' To add the missing hooks, run ' + fixes.map((x) => '`' + x + '`').join(' and ') + ' in your own terminal; zn-gate check --hooks lists them.';
 }
 
 module.exports = { listHooks, report, staleWarning, summaryLine };
