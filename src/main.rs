@@ -166,7 +166,11 @@ enum Commands {
         action: ShieldAction,
     },
     /// Initialize zn with a default configuration file (zn.json)
-    Init,
+    Init {
+        /// Replace an existing zn.json with the default settings
+        #[arg(long)]
+        force: bool,
+    },
     /// Analyze text for security risks (scoring interface for red-team loop)
     Analyze {
         /// Text to analyze (if not provided, reads from stdin)
@@ -255,8 +259,8 @@ async fn main() -> Result<()> {
                 return Ok(());
             }
         },
-        Some(Commands::Init) => {
-            ZnConfig::write_init_file(std::path::Path::new("zn.json"))?;
+        Some(Commands::Init { force }) => {
+            ZnConfig::write_init_file(std::path::Path::new("zn.json"), *force)?;
             log::success("Initialized zn.json with default secure configuration.")?;
             note(
                 "Next Steps",

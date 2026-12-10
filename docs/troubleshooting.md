@@ -1596,7 +1596,7 @@ When a command cannot read or write a file or folder, zn-gate says what is wrong
 
 ### Messages when the gateway starts (`zn start`)
 
-`zn start` runs the zn gateway, which reads tool calls on its input and checks them. Most of these messages stop it before it starts and name the setting that fixes the problem. Settings live in `zn.json`; `zn init` writes a settings file that lists every setting zn knows.
+`zn start` runs the zn gateway, which reads tool calls on its input and checks them. Most of these messages stop it before it starts and name the setting that fixes the problem. Settings live in `zn.json`; `zn init` writes a settings file that lists every setting zn knows. If `zn.json` already exists, `zn init` keeps it, says so and exits with `1`; run `zn init --force` to replace it with the defaults.
 
 #### "zn could not prepare its policy folder" / "zn could not watch its policy folder" / "zn cannot start: its policy folder ... does not exist and could not be created"
 

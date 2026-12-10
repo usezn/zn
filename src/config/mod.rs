@@ -895,9 +895,29 @@ impl ZnConfig {
         Self::default().without_env_values()
     }
 
-    /// Write `init_template()` to `path` as JSON, owner-only on Unix.
-    pub fn write_init_file(path: &Path) -> Result<()> {
-        Self::write_private_json(path, &Self::init_template())
+    /// Write `init_template()` to `path` as JSON, owner-only on Unix. An
+    /// existing file (or a link at `path`) is kept and reported as an error
+    /// unless `force` is set; without `force` the file is created in one step
+    /// that fails if the target appears meanwhile.
+    pub fn write_init_file(path: &Path, force: bool) -> Result<()> {
+        if force {
+            return Self::write_private_json(path, &Self::init_template());
+        }
+        let exists_msg = || {
+            anyhow!(
+                "{} already exists, so zn left it unchanged. Run `zn init --force` to replace it with the default settings.",
+                crate::user_errors::display_path(path)
+            )
+        };
+        if std::fs::symlink_metadata(path).is_ok() {
+            return Err(exists_msg());
+        }
+        let json = serde_json::to_string_pretty(&Self::init_template())?;
+        match crate::private_file::create_private_file_new(path, json.as_bytes()) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(exists_msg()),
+            Err(e) => Err(anyhow!("cannot write {}: {e}", path.display())),
+        }
     }
 
     /// Write `config` to `path` as pretty JSON through `write_private_file`.

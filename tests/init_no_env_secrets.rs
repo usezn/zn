@@ -22,8 +22,13 @@ const FAKE: [(&str, &str); 7] = [
 ];
 
 fn run_init(dir: &PathBuf) {
+    run_init_args(dir, &[]);
+}
+
+fn run_init_args(dir: &PathBuf, extra: &[&str]) {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_zn"));
     cmd.arg("init")
+        .args(extra)
         .current_dir(dir)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -60,7 +65,7 @@ fn init_creates_zn_json_owner_only_and_tightens_an_existing_file() {
     assert_eq!(mode(&file), 0o600);
 
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
-    run_init(&dir);
+    run_init_args(&dir, &["--force"]);
     assert_eq!(mode(&file), 0o600);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -119,7 +124,7 @@ fn init_refuses_a_non_regular_zn_json() {
 fn init_replaces_an_existing_zn_json_atomically_without_leftovers() {
     let dir = workdir("init-replace");
     std::fs::write(dir.join("zn.json"), "{\"old\":true}").unwrap();
-    run_init(&dir);
+    run_init_args(&dir, &["--force"]);
     let text = std::fs::read_to_string(dir.join("zn.json")).unwrap();
     assert!(!text.contains("\"old\""));
     let tmp = std::fs::read_dir(&dir)
@@ -133,5 +138,44 @@ fn init_replaces_an_existing_zn_json_atomically_without_leftovers() {
         })
         .count();
     assert_eq!(tmp, 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn init_output(dir: &PathBuf, extra: &[&str]) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_zn"))
+        .arg("init")
+        .args(extra)
+        .current_dir(dir)
+        .stdin(Stdio::null())
+        .output()
+        .expect("run zn init")
+}
+
+#[test]
+fn second_init_keeps_a_customised_zn_json_and_exits_1() {
+    let dir = workdir("init-keeps");
+    run_init(&dir);
+    let file = dir.join("zn.json");
+    std::fs::write(&file, "{\"custom\":true}").unwrap();
+    let out = init_output(&dir, &[]);
+    assert_eq!(out.status.code(), Some(1));
+    let text =
+        String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
+    assert!(text.contains("zn.json already exists"), "message: {text}");
+    assert!(text.contains("--force"), "message: {text}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "{\"custom\":true}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn init_force_replaces_a_customised_zn_json() {
+    let dir = workdir("init-force");
+    let file = dir.join("zn.json");
+    std::fs::write(&file, "{\"custom\":true}").unwrap();
+    let out = init_output(&dir, &["--force"]);
+    assert_eq!(out.status.code(), Some(0));
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(!text.contains("custom"));
+    let _: zn::config::ZnConfig = serde_json::from_str(&text).expect("default settings");
     let _ = std::fs::remove_dir_all(&dir);
 }
