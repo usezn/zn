@@ -179,3 +179,9 @@ test('CLI: evidence --export accepts timesketch and timesketch-csv', () => {
     fs.rmSync(home, { recursive: true, force: true });
   }
 });
+
+test('timesketch-csv: a pre-1970 timestamp stays a number, formulas stay guarded', () => {
+  const { csvCell, timesketchMicros: micros } = require('../lib/evidence_export');
+  assert.equal(csvCell(micros('1969-12-31T23:59:59.5Z')), '"-500000"');
+  assert.equal(csvCell('=1+1'), `"'=1+1"`);
+});

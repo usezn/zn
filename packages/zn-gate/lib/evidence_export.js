@@ -31,7 +31,8 @@ const CSV_HEADER_LINE = CSV_HEADERS.join(',');
 // A cell that starts with = + - @ (or a tab or carriage return) is read as a formula by spreadsheet
 // programs: a single quote in front keeps it as text.
 function csvCell(val) {
-  const text = /^[=+\-@\t\r]/.test(val) ? "'" + val : val;
+  // A pure number (a pre-1970 timestamp, -500000) is not a formula: it stays a number.
+  const text = /^[=+\-@\t\r]/.test(val) && !/^-?[0-9]+(\.[0-9]+)?$/.test(val) ? "'" + val : val;
   return `"${text.replace(/"/g, '""')}"`;
 }
 
@@ -497,5 +498,6 @@ function manifestText({ format, source, res, exportSha256, generator }) {
 
 module.exports = {
   createExporter, EXPORT_FORMATS, EVENT_FORMATS, timesketchMicros, TIMESKETCH_CSV_HEADERS, sha256File, manifestText,
+  csvCell,
   ocsfEvent,
 };

@@ -69,6 +69,7 @@ _MAX_SAFE_INTEGER = 2 ** 53
 _ARRAY_INDEX_RE = re.compile(r"(?:0|[1-9][0-9]*)")
 _LONE_SURROGATE_RE = re.compile("[\ud800-\udfff]")
 _JSON_ESCAPES = {'"': '\\"', "\\": "\\\\", "\b": "\\b", "\f": "\\f", "\n": "\\n", "\r": "\\r", "\t": "\\t"}
+_PURE_NUMBER_RE = re.compile(r"-?[0-9]+(?:\.[0-9]+)?")
 
 
 # --------------------------------------------------------------------------- JavaScript values
@@ -327,8 +328,9 @@ def ocsf_event(rec: Dict[str, Any], index: int, verified: bool, include_preview:
 
 def csv_cell(val: str) -> str:
     """A quoted csv cell. One that starts with = + - @ (or a tab or carriage return) is read as a
-    formula by spreadsheet programs: a single quote in front keeps it as text (csvCell in the Node package)."""
-    if val[:1] in ("=", "+", "-", "@", "\t", "\r"):
+    formula by spreadsheet programs: a single quote in front keeps it as text (csvCell in the Node package).
+    A pure number such as a pre-1970 timestamp (-500000) is not a formula and is left as it is."""
+    if val[:1] in ("=", "+", "-", "@", "\t", "\r") and not _PURE_NUMBER_RE.fullmatch(val):
         val = "'" + val
     return '"' + val.replace('"', '""') + '"'
 
