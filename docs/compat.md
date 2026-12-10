@@ -19,6 +19,15 @@ The table lists each agent zn-gate supports and what was checked for it in the l
 
 For Claude Code, Codex CLI and Cursor, the 1.17.0 clean-install release check installed zn's hooks on a clean Linux machine and piped blocked event payloads to the installed hook commands on stdin. No agent is started in that check, so the agent version column says "Hook command only" until a run with the real agent is recorded. End-to-end runs with the real agent CLIs are in [`bench/e2e/`](../bench/e2e/).
 
+## Runtime versions
+
+The minimum runtime each package declares:
+
+| Package | Runtime | Minimum version | Declared in |
+|---|---|---|---|
+| zn-gate (npm) | Node.js | 18 | `engines.node` in [`packages/zn-gate/package.json`](../packages/zn-gate/package.json) |
+| zn-gate (PyPI) | Python | 3.10 | `requires-python` in [`packages/zn-gate-py/pyproject.toml`](../packages/zn-gate-py/pyproject.toml) |
+
 ## Limits at a glance
 
 - An event zn cannot read is refused, except the Codex `Stop` event, which is never blocked.
