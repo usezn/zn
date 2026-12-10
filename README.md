@@ -108,6 +108,8 @@ Already ran `zn hooks install claude-code` before? Run `zn hooks uninstall claud
 
 Start a new Claude Code session. Claude Code is then blocked from reading `.env` files with real values and credential files, secrets in what its tools return are replaced with markers or redacted before the model sees them, a secret pasted into a prompt is blocked. The plugin adds no MCP server since version 1.14.0: for the `secrets` server, run `zn hooks install claude-code` instead of the plugin. Not covered: Claude Code sessions in the cloud, Cowork and chat. Details: [plugins/zn-gate](plugins/zn-gate/README.md).
 
+**Optional, experimental: fewer prompts in Claude Code.** Off by default. Lets zn-gate answer "yes" for a few plain read-only commands inside your project. How to turn it on and off, and exactly what it allows and never allows: [docs/auto-allow-read-only.md](docs/auto-allow-read-only.md).
+
 **Codex CLI, Cursor or OpenCode: the hooks.**
 
 ```bash
@@ -337,7 +339,7 @@ zn Team: `zn team join <token>` connects a machine to your organization's signed
 
 Custom rules: add banned patterns and forbidden paths in `.znrules` or `zn.config.json` at your project root ([example](packages/zn-gate/README.md#custom-rules-znrules-or-znconfigjson)).
 
-Signed instruction files: an opt-in check that warns when `CLAUDE.md`, `AGENTS.md` or an agent memory file has a signature that does not verify, or changed without one. Set `hooks.instructionSignatures` in `~/.zn/config.json`. See [Signed instruction and memory files](docs/signed-instruction-files.md).
+Signed instruction files: an opt-in check that warns when `CLAUDE.md`, `AGENTS.md` or an agent memory file has a signature that does not verify, or changed without one. Set `hooks.instructionSignatures` in `~/.zn/config.json`. See [Signed instruction files](docs/signed-instruction-files.md).
 
 Decision log: `zn-gate shield` appends each decision to `~/.zn/evidence.jsonl` as a hash-chained (SHA-256) record with a redacted preview. It detects accidental or partial edits; it is not tamper-proof against someone with write access to the file. Check it with `npx -y zn-gate evidence --verify`, which prints the tip hash: keep it, with the record count, somewhere else, because an intact chain does not show that the log was not cut short or rewritten as a whole. The agent hooks add to the same log when they block something or hide a secret in a tool result: it records the agent, the kind of event, a rule name and the kinds of secret, never a secret value, a command, a file path or your prompt.
 

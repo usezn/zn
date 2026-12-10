@@ -21,6 +21,7 @@ sandbox.**
 - [Malicious MCP servers](#malicious-mcp-servers)
 - [Protecting zn's own configuration](#protecting-zns-own-configuration)
 - [Opt-in features that send data or limit traffic](#opt-in-features-that-send-data-or-limit-traffic)
+- [Experimental read-only auto-allow (Claude Code)](#experimental-read-only-auto-allow-claude-code)
 - [Failure behaviour](#failure-behaviour)
 - [Design decisions and known limits](#design-decisions-and-known-limits)
 - [Next steps](#next-steps)
@@ -487,6 +488,18 @@ Three features are off by default. Each one helps in a narrow case and has limit
 - **Online package check.** In online mode, zn-gate asks the public registry whether a package name exists and when it was first published, so it can flag a made-up name or a very new package. It sends only the package name, and only for a plain install command. It does not look inside the package, a name that exists and is older than the limit passes, and an install it cannot read as a plain install is not looked up. See [Packages your agent installs](package-install-check.md).
 - **`zn run --egress-allow`.** The command can reach only the listed hosts over HTTP(S), through a local proxy. It covers tools that honour the proxy variables. Programs that ignore them, raw sockets, DNS lookups by the program and a command that unsets the variables are not covered, and an allowed host is trusted with whatever is sent to it. See [Keep secrets out of your agent](secrets.md#egress-allowlist-for-zn-run).
 
+## Experimental read-only auto-allow (Claude Code)
+
+An optional setting lets zn-gate answer "yes" to a small set of Bash commands that only read inside your project, so Claude Code asks you less. See [Fewer prompts for read-only commands](auto-allow-read-only.md) for the full list.
+
+- **What it covers.** Plain calls of `ls`, `pwd`, `cat`, `head`, `tail`, `wc`, `stat`, `diff`, `grep`, `egrep`, `fgrep` and `echo`, written with their full system path, on macOS and Linux, in Claude Code only. It is off by default and only `hooks.autoAllow: true` in your own `~/.zn/config.json` turns it on; a project file, an environment variable or the agent cannot.
+- **What it does not do.** It never blocks and never changes a command, and it never skips zn-gate's normal `PreToolUse` checks: the call must pass them with nothing to report before any "yes" is given. What a command prints is still scrubbed by the `PostToolUse` hook as usual.
+- **Known limits.**
+  - Content readers (`cat`, `head`, `tail`, `diff`, `grep`, `egrep`, `fgrep`) read only files with an ordinary name or extension. Names that look like credentials, keys, settings, dumps or backups ask, but the check judges names, not contents: a secret in a file with a harmless name can be printed.
+  - `ls` shows names and sizes without reading content, so only the protected-name check applies to it.
+  - A hard link inside the project to a file outside it asks, because that file has more than one link. A link created or changed between the check and the run is not seen: low risk.
+  - A session started in your home folder or a folder above it asks for everything.
+
 ## Failure behaviour
 
 - **Optional cloud check unavailable** (no connection, timeout, a service error, or a
@@ -557,6 +570,7 @@ Three features are off by default. Each one helps in a narrow case and has limit
   `node_modules` folder, and trusts nothing it cannot resolve. The comparison is by path text after the links are followed, so a program
   reached through an 8.3 short name of the project folder is not recognised as inside it. A user install (`zn hooks install <agent>` without `--project`) names its
   Node.js and runner by full path and is not affected.
+- **Auto-allow refuses when the agent's settings set startup variables.** The experimental auto-allow of read-only `Bash` commands runs a program by its full system path, but a variable such as `LD_PRELOAD`, `BASH_ENV` or `NODE_OPTIONS` in the `env` of the account's or the project's Claude Code settings would still change how that program starts. When any of those settings files (the account's, and `.claude/settings.json` and `.claude/settings.local.json` in the session folder or above it) names such a variable, or cannot be read or parsed, zn gives no answer and Claude Code asks as it always does. The values are not judged.
 - **A preloaded library cannot be undone by the hook (accepted limit).** `LD_PRELOAD`, `LD_AUDIT`, `DYLD_INSERT_LIBRARIES` and the
   other loader variables listed in `lib/loader-env.js` make the dynamic loader load a library into the shell that runs a hook
   launcher before its first line, so the launcher cannot remove them in time. When one of them is set the launcher, and the

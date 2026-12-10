@@ -1,4 +1,4 @@
-# Signed instruction and memory files
+# Signed instruction files
 
 Agents read some files as standing instructions: `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, the Claude Code memory files and a few others. Anyone who can change one of them can change how the agent behaves, and the change is easy to miss.
 
