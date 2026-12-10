@@ -556,6 +556,7 @@ Three features are off by default. Each one helps in a narrow case and has limit
   `node_modules` folder, and trusts nothing it cannot resolve. The comparison is by path text after the links are followed, so a program
   reached through an 8.3 short name of the project folder is not recognised as inside it. A user install (`zn hooks install <agent>` without `--project`) names its
   Node.js and runner by full path and is not affected.
+- **Auto-allow refuses when the agent's settings set startup variables.** The experimental auto-allow of read-only `Bash` commands runs a program by its full system path, but a variable such as `LD_PRELOAD`, `BASH_ENV` or `NODE_OPTIONS` in the `env` of the account's or the project's Claude Code settings would still change how that program starts. When any of those settings files (the account's, and `.claude/settings.json` and `.claude/settings.local.json` in the session folder or above it) names such a variable, or cannot be read or parsed, zn gives no answer and Claude Code asks as it always does. The values are not judged.
 - **A preloaded library cannot be undone by the hook (accepted limit).** `LD_PRELOAD`, `LD_AUDIT`, `DYLD_INSERT_LIBRARIES` and the
   other loader variables listed in `lib/loader-env.js` make the dynamic loader load a library into the shell that runs a hook
   launcher before its first line, so the launcher cannot remove them in time. When one of them is set the launcher, and the
