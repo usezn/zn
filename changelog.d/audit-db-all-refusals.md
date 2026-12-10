@@ -1,0 +1,2 @@
+### Added
+- The audit database now records every refusal the Rust gateway makes, not only those of the policy engine: a call refused by the managed rules, a repeated call stopped by the loop breaker, a call from a banned agent and a call to a tool of a skipped MCP server are each one `DENIED` record with the reason, the tool, the agent, the namespace and the time. Secret values are replaced as before, and calls that are allowed write no refusal record.
