@@ -6,7 +6,11 @@ process.env.ZN_STATS = 'off';
 // Experimental auto-allow of Claude Code PermissionRequest (lib/hooks/auto-allow.js). Static checks only: nothing
 // here runs a command; the commands are text in a fake event.
 
-const test = require('node:test');
+const nodeTest = require('node:test');
+// Auto-allow matches programs only by /bin/<name> or /usr/bin/<name>, which Windows does not have: there it never allows. The suite is
+// skipped on Windows except the last test, which checks that refusal.
+const ON_WINDOWS = process.platform === 'win32';
+const test = (name, fn) => nodeTest(name, { skip: ON_WINDOWS && 'auto-allow is not supported on Windows (no /bin or /usr/bin)' }, fn);
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
@@ -48,7 +52,9 @@ function permission(tool_name, tool_input, cwd, session = 'sess-1') {
 // The program is allowed only by its full system path (see the module header). The tests write the bare name and this puts the path
 // in front; bashRaw sends the command as written.
 const BIN = fs.existsSync('/usr/bin/ls') ? '/usr/bin/' : '/bin/';
-const absolute = (command) => command.replace(/^(ls|pwd|cat|head|tail|wc|stat|diff|grep|egrep|fgrep|echo)(?=[ \t]|$)/, BIN + '$1');
+// macOS keeps ls, cat, pwd and echo in /bin but head, tail, wc, stat, diff and grep in /usr/bin: take the folder where the program really is.
+const binOf = (name) => [BIN, '/usr/bin/', '/bin/'].find((d) => fs.existsSync(d + name)) || BIN;
+const absolute = (command) => command.replace(/^(ls|pwd|cat|head|tail|wc|stat|diff|grep|egrep|fgrep|echo)(?=[ \t]|$)/, (_, name) => binOf(name) + name);
 const bashRaw = (command, cwd, session) => permission('Bash', { command, description: 'x' }, cwd, session);
 const bash = (command, cwd, session) => bashRaw(absolute(command), cwd, session);
 
@@ -63,7 +69,7 @@ const counted = (file) => (fs.existsSync(file) ? Object.values(JSON.parse(fs.rea
 // --- every allow path: one command per allowed program, plus argument and quote shapes ---
 
 const ALLOWED = [
-  'ls', 'ls -la src', 'pwd', 'cat README.md', 'cat src/index.js package.json', 'head -n 20 src/a.js', 'tail -n 5 log.txt',
+  'ls', 'ls -l src', 'pwd', 'cat README.md', 'cat src/index.js package.json', 'head -n 20 src/a.js', 'tail -n 5 log.txt',
   'wc -l src/a.js', 'stat package.json', 'diff a.txt b.txt', 'grep -n TODO src/a.js', 'grep -A2 -m5 TODO src/a.js', 'tail -n +5 log.txt', 'head -5 a.txt', 'grep -n "some text" src/a.js', "grep -n 'a b' src/a.js",
   'egrep -c foo src/a.js', 'fgrep -i needle src/a.js', 'echo hello', 'echo "two words"',
 ];
@@ -128,7 +134,7 @@ for (const [label, config] of [
 ]) {
   test('flag off (' + label + '): never auto-allows and writes no counter', async (t) => {
     const s = setup(t, config);
-    assert.equal(await answer(bash('ls -la', s.cwd), s.home), null);
+    assert.equal(await answer(bash('ls -l', s.cwd), s.home), null);
     assert.equal(fs.existsSync(s.counter), false);
   });
 }
@@ -326,7 +332,7 @@ test('a symlink that leads out of the project, or to a secret, gets no auto-allo
     fs.symlinkSync(path.join(s.cwd, '.env'), path.join(s.cwd, 'innocent.txt'));
     fs.symlinkSync(path.join(s.cwd, 'real.txt'), path.join(s.cwd, 'fine.txt'));
   } catch (e) { t.skip('symlinks are not available: ' + e.code); return; }
-  for (const command of ['cat link.txt', 'head link.txt', 'grep x link.txt', 'ls linkdir', 'ls -la linkdir', 'cat innocent.txt', 'grep API innocent.txt', 'wc -l link.txt', 'diff real.txt link.txt']) {
+  for (const command of ['cat link.txt', 'head link.txt', 'grep x link.txt', 'ls linkdir', 'ls -l linkdir', 'cat innocent.txt', 'grep API innocent.txt', 'wc -l link.txt', 'diff real.txt link.txt']) {
     assert.equal(await answer(bash(command, s.cwd), s.home), null, command);
   }
   assert.deepEqual(await answer(bash('cat fine.txt', s.cwd), s.home), ALLOW);
@@ -334,7 +340,7 @@ test('a symlink that leads out of the project, or to a secret, gets no auto-allo
 
 test('a bare program name gets no auto-allow, whatever the hook can see of PATH', async (t) => {
   const s = setup(t, ON);
-  for (const command of ['ls', 'ls -la', 'pwd', 'cat README.md', 'grep -n x a.js', 'echo hello', 'diff a b', 'stat a', 'head a', 'tail a', 'wc a', 'egrep x a', 'fgrep x a']) {
+  for (const command of ['ls', 'ls -l', 'pwd', 'cat README.md', 'grep -n x a.js', 'echo hello', 'diff a b', 'stat a', 'head a', 'tail a', 'wc a', 'egrep x a', 'fgrep x a']) {
     assert.equal(await answer(bashRaw(command, s.cwd), s.home), null, command);
   }
   assert.equal(counted(s.counter), 0);
@@ -450,4 +456,77 @@ test('hook process: on prints the allow JSON and exits 0; off prints nothing; ga
     const r = run(input, s.home);
     assert.ok(!r.stdout.includes('"behavior":"allow"'), input + ' ' + r.stdout);
   }
+});
+
+nodeTest('Windows: auto-allow never answers, even with the flag on and a program path', { skip: !ON_WINDOWS && 'Windows only' }, async (t) => {
+  const s = setup(t, ON);
+  for (const command of ['/usr/bin/ls', '/bin/ls', '/usr/bin/cat README.md', 'ls']) {
+    assert.equal(await answer(bashRaw(command, s.cwd), s.home), null, command);
+  }
+  assert.equal(counted(s.counter), 0);
+});
+
+// Evidence: every auto-allowed call is one record of the evidence log, and nothing else from auto-allow is.
+const evidenceLines = (s) => {
+  const f = path.join(s.home, '.zn', 'evidence.jsonl');
+  return fs.existsSync(f) ? fs.readFileSync(f, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
+};
+
+test('evidence: an allowed call writes exactly one record with tool, command, rule, time and project', async (t) => {
+  const s = setup(t, ON);
+  const before = Date.now();
+  assert.deepEqual(await answer(bash('ls -l', s.cwd), s.home), ALLOW);
+  const recs = evidenceLines(s);
+  assert.equal(recs.length, 1);
+  const r = recs[0];
+  assert.equal(r.tool_name, 'Bash');
+  assert.equal(r.agent_environment, 'claude-code');
+  assert.equal(r.verdict, 'allow');
+  assert.equal(r.rule, autoAllow.EVIDENCE_RULE);
+  assert.match(r.payload_preview, / -l$/);
+  assert.match(r.reason, /^auto-allowed: /);
+  assert.ok(r.reason.includes(s.cwd), 'the project folder is named');
+  assert.ok(Date.parse(r.timestamp) >= before - 1000);
+  assert.equal(require('../lib/evidence').verifyEvidenceLedger(path.join(s.home, '.zn', 'evidence.jsonl')).valid, true);
+});
+
+test('evidence: a refused or asked call writes no record from auto-allow', async (t) => {
+  const s = setup(t, ON);
+  for (const command of ['ls | sh', 'cat .env', 'rm -rf x']) assert.equal(await answer(bash(command, s.cwd), s.home), null, command);
+  assert.equal(await answer(permission('Read', { file_path: path.join(s.cwd, 'x') }, s.cwd), s.home), null);
+  assert.deepEqual(evidenceLines(s), []);
+  const off = setup(t);
+  assert.equal(await answer(bash('ls', off.cwd), off.home), null);
+  assert.deepEqual(evidenceLines(off), []);
+});
+
+test('evidence: a second allowed call is chained to the first record', async (t) => {
+  const s = setup(t, ON);
+  await answer(bash('pwd', s.cwd), s.home);
+  await answer(bash('ls', s.cwd), s.home);
+  const recs = evidenceLines(s);
+  assert.equal(recs.length, 2);
+  assert.equal(recs[1].prev_hash, recs[0].record_hash);
+});
+
+test('evidence: a secret in the command, and file contents, never reach the record', (t) => {
+  const s = setup(t, ON);
+  fs.writeFileSync(path.join(s.cwd, 'notes.txt'), 'file-body-marker-12345\n');
+  const fake = 'sk-' + '0'.repeat(40);
+  const ev = { tool: 'bash', toolName: 'Bash', cwd: s.cwd, input: { command: '/bin/echo ' + fake } };
+  assert.equal(autoAllow.recordAllowed(ev, 'claude-code', s.home), true);
+  assert.equal(autoAllow.recordAllowed({ tool: 'bash', toolName: 'Bash', cwd: s.cwd, input: { command: '/bin/cat ' + path.join(s.cwd, 'notes.txt') } }, 'claude-code', s.home), true);
+  const text = fs.readFileSync(path.join(s.home, '.zn', 'evidence.jsonl'), 'utf8');
+  assert.ok(!text.includes(fake), 'the key is not in the log');
+  assert.ok(!text.includes('file-body-marker'), 'no file content');
+  assert.equal(evidenceLines(s).length, 2);
+  const long = { tool: 'bash', toolName: 'Bash', cwd: s.cwd, input: { command: '/bin/echo ' + 'a'.repeat(500) } };
+  autoAllow.recordAllowed(long, 'claude-code', s.home);
+  assert.ok(evidenceLines(s)[2].payload_preview.length <= 120);
+});
+
+test('evidence: a log that cannot be written never changes the answer', async (t) => {
+  const s = setup(t, ON);
+  fs.mkdirSync(path.join(s.home, '.zn', 'evidence.jsonl'));
+  assert.deepEqual(await answer(bash('ls', s.cwd), s.home), ALLOW);
 });

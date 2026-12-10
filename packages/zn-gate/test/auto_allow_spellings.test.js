@@ -31,7 +31,7 @@ const skip = HAVE_BIN ? false : 'no /bin or /usr/bin programs on this system';
 
 test('plain read-only spellings are auto-allowed', { skip }, (t) => {
   const { cwd } = project(t);
-  for (const c of ['ls -la', 'ls --all sub', 'ls --color', 'cat -A a.txt', 'cat --show-all a.txt', 'head -n5 a.txt', 'head -qn1 a.txt b.txt', 'head --lines=5 a.txt',
+  for (const c of ['ls -l', 'ls -l sub', 'ls --color', 'cat -A a.txt', 'cat --show-all a.txt', 'head -n5 a.txt', 'head -qn1 a.txt b.txt', 'head --lines=5 a.txt',
     'tail -n +2 a.txt', 'wc -L a.txt', 'stat -L a.txt', 'diff -U3 a.txt b.txt', 'diff --unified=3 a.txt b.txt', 'grep -iA2 hello a.txt', 'grep --max-count=1 hello a.txt',
     'echo -n hi', "ls 'a.txt'", 'ls "a.txt"', 'ls\ta.txt', 'cat sub/./c.txt']) {
     assert.equal(autoAllow.isReadOnlyCommand(withBin(c), cwd), true, c);
@@ -107,7 +107,10 @@ test('a secret-looking file name (state files, service-account keys, wallets, ke
   assert.equal(autoAllow.isReadOnlyCommand(withBin('cat main.tf'), cwd), true);
 });
 
-test('ls -a of the project root does not list hidden names', { todo: 'ls -a . is auto-allowed and lists the names of .env, .ssh and the like (names only, no contents)', skip }, (t) => {
+test('ls never lists hidden names: -a, -A and --all, alone or in a cluster, ask', { skip }, (t) => {
   const { cwd } = project(t);
-  assert.equal(autoAllow.isReadOnlyCommand(withBin('ls -a'), cwd), false);
+  for (const c of ['ls -a', 'ls -A', 'ls --all', 'ls --almost-all', 'ls -la', 'ls -al', 'ls -lA', 'ls -Al', 'ls -lah', 'ls -1a', 'ls -a sub', 'ls -a .', 'ls -l -a', 'ls -l --all']) {
+    assert.equal(autoAllow.isReadOnlyCommand(withBin(c), cwd), false, c);
+  }
+  for (const c of ['ls -l', 'ls -lh', 'ls -1', 'ls sub']) assert.equal(autoAllow.isReadOnlyCommand(withBin(c), cwd), true, c);
 });
