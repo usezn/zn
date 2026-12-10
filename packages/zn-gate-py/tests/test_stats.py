@@ -61,7 +61,8 @@ def test_missing_stats_file_is_not_damaged(tmp_path):
 def test_damaged_stats_file_is_reported_with_its_path(tmp_path):
     path = str(tmp_path / "stats.json")
     want = "zn-gate stats: stats file is damaged: {}. Move it away and zn-gate starts a new one.\n".format(path)
-    for content in ["", "{}", "not json", "[]", '{"days": []}', '{"days": null}']:
+    for content in ["", "{}", "not json", "[]", '{"days": []}', '{"days": null}',
+                    '{"days": {}, "events": 1}', '{"days": {}, "events": []}', '{"days": {}, "events": "x"}']:
         (tmp_path / "stats.json").write_text(content)
         assert stats.state(path) == "damaged", content
         for args in ([], ["--json"]):

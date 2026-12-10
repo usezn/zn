@@ -54,7 +54,10 @@ def state(path: Optional[str] = None) -> str:
         return "missing"
     except (OSError, ValueError):
         return "damaged"
-    return "ok" if isinstance(data, dict) and isinstance(data.get("days"), dict) else "damaged"
+    if not (isinstance(data, dict) and isinstance(data.get("days"), dict)):
+        return "damaged"
+    # events is optional, but when present it must be a mapping (the npm package checks the same).
+    return "ok" if data.get("events") is None or isinstance(data.get("events"), dict) else "damaged"
 
 
 def _num(v: Any) -> int:

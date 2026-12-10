@@ -68,7 +68,8 @@ test('with no stats file the summary says nothing is recorded yet', async () => 
 test('a damaged stats file is reported with its path and exits 1, never shown as nothing recorded', async () => {
   const file = stats.statsFile();
   const want = `zn-gate stats: stats file is damaged: ${file}. Move it away and zn-gate starts a new one.\n`;
-  for (const content of ['', '{}', 'not json', '[]', '{"days":[]}', '{"days":null}']) {
+  for (const content of ['', '{}', 'not json', '[]', '{"days":[]}', '{"days":null}',
+    '{"days":{},"events":1}', '{"days":{},"events":[]}', '{"days":{},"events":"x"}']) {
     for (const args of [[], ['--json']]) {
       reset();
       fs.writeFileSync(file, content);

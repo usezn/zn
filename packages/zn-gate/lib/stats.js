@@ -122,7 +122,9 @@ function fileState(file = statsFile()) {
     return e && e.code === 'ENOENT' ? 'missing' : 'damaged';
   }
   const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
-  return isObj(data) && isObj(data.days) ? 'ok' : 'damaged';
+  if (!isObj(data) || !isObj(data.days)) return 'damaged';
+  // events is optional, but when present it must be a mapping (the Python package checks the same).
+  return data.events == null || isObj(data.events) ? 'ok' : 'damaged';
 }
 
 /**
