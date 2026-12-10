@@ -343,7 +343,7 @@ def test_cli_refuses_symlink_output_and_verify_target(tmp_path):
 
 @pytest.mark.skipif(shutil.which("openssl") is None, reason="openssl not on PATH")
 def test_ed25519_sign_and_verify_with_openssl(tmp_path):
-    ledger = _seed_ledger(tmp_path / "evidence.jsonl")
+    _seed_ledger(tmp_path / "evidence.jsonl")
     priv_pem = tmp_path / "ed25519.priv.pem"
     pub_pem = tmp_path / "ed25519.pub.pem"
     subprocess.run(["openssl", "genpkey", "-algorithm", "ED25519", "-out", str(priv_pem)], check=True)
