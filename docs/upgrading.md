@@ -20,10 +20,15 @@ The hook launchers of `zn hooks install` keep the SHA-256 of zn-gate's hook
 runner, and of every other zn-gate file the hook loads (the code and data under
 `lib/`, `package.json` and `bin/cli.js`), and run a file only while it matches.
 A file that changed, that the launcher does not list, or that lies outside the
-package stops the hook with the same block as a changed runner. `npm update -g
-zn-gate` rewrites the launchers by itself (an install step of the package). If
-your update does not run install scripts, the launchers are not refreshed, and
-what happens depends on how you installed zn-gate:
+package stops the hook with the same block as a changed runner. The package
+rewrites the launchers in its install step, but only when the package manager
+runs that step. If your update does not run install scripts, the launchers are
+not refreshed, and what happens depends on how you installed zn-gate:
+
+- **npm 11 and later** run a package's install scripts only when you allow them,
+  so `npm install -g zn-gate` can print a warning that names zn-gate's
+  `postinstall` and not run it. Run `zn hooks install <agent>` again for each
+  agent after the update, then `zn-gate check`.
 
 - **pnpm** (`pnpm add -g zn-gate@<newer>`) skips install scripts. The old
   version's folder stays on disk, so the hooks keep working but run the runner
@@ -43,7 +48,7 @@ that fixes it.
 
 | Method | Command | Then |
 |---|---|---|
-| npm (global install) | `npm install -g zn-gate` | Run `zn-gate check`. |
+| npm (global install) | `npm install -g zn-gate` | Run `zn hooks install <agent>` for each agent you set up, then `zn-gate check`. |
 | pip (Python package) | `pip install -U zn-gate` | Run `zn-gate check`. |
 | npx | `npx -y zn-gate ...` | Nothing to update. |
 | Claude Code plugin | `/plugin` inside Claude Code, or `claude plugin update zn-gate@usezn` in your terminal | Start a new Claude Code session. |
