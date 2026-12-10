@@ -19,7 +19,16 @@ const LEDGER_FILE_MODE = 0o600;
 function ensureZnDir(filePath = EVIDENCE_FILE) {
   const dir = path.dirname(filePath);
   if (!fs.existsSync(dir)) {
-    fs.mkdirSync(dir, { recursive: true, mode: LEDGER_DIR_MODE });
+    // mkdir's mode is masked by the umask, and a new folder under a setgid parent (a shared TMPDIR, for one)
+    // inherits the setgid bit. chmod sets the exact mode afterwards, and 0700 clears that bit.
+    fs.mkdirSync(path.dirname(dir), { recursive: true });
+    try {
+      fs.mkdirSync(dir, { mode: LEDGER_DIR_MODE });
+    } catch (e) {
+      if (e.code === 'EEXIST') return;
+      throw e;
+    }
+    if (process.platform !== 'win32') fs.chmodSync(dir, LEDGER_DIR_MODE);
   }
 }
 

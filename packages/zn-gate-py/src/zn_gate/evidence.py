@@ -35,9 +35,19 @@ GENESIS_HASH = "0" * 64
 
 def _ensure_dir(file_path: str) -> None:
     # The ledger directory is private to the user (POSIX; the mode is ignored on Windows).
+    # mkdir's mode is masked by the umask, and a new folder under a setgid parent (a shared TMPDIR, for one)
+    # inherits the setgid bit. chmod sets the exact mode afterwards, and 0700 clears that bit.
     dirname = os.path.dirname(file_path)
     if dirname and not os.path.exists(dirname):
-        os.makedirs(dirname, mode=0o700, exist_ok=True)
+        parent = os.path.dirname(dirname)
+        if parent and not os.path.exists(parent):
+            os.makedirs(parent, exist_ok=True)
+        try:
+            os.mkdir(dirname, 0o700)
+        except FileExistsError:
+            return
+        if os.name == "posix":
+            os.chmod(dirname, 0o700)
 
 
 def _open_for_append(file_path: str) -> TextIO:
