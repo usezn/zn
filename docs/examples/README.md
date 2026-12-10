@@ -2,6 +2,8 @@
 
 Worked examples, grouped by topic. Each group is in alphabetical order. All values in them are made up.
 
+Commands are written for Bash. On Windows, run them in Git Bash or WSL, or use the PowerShell form where a page gives one (in PowerShell the exit code of the last command is `$LASTEXITCODE`, not `$?`).
+
 The code examples that run with zn-gate, with the command to run each one, are indexed in [examples/README.md](../../examples/README.md).
 
 ## Setting up, upgrading and removing

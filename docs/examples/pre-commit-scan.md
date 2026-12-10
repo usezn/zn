@@ -67,7 +67,7 @@ exit 0
 exit 0
 ```
 
-Then make it executable:
+Then make it executable (on Windows, Git for Windows runs hooks with its own Bash, so this step is not needed there):
 
 ```bash
 chmod +x .git/hooks/pre-commit

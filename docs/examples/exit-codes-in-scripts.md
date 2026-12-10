@@ -11,6 +11,8 @@ The examples use POSIX `sh`. The paths and the messages the scripts print are ma
 - `0`: every agent that is set up is protected.
 - `1`: an agent is not protected, none is set up, or the project rules have errors.
 
+The scripts on this page are for `sh`. On Windows, run them in Git Bash or WSL. In PowerShell, the exit code of the last command is `$LASTEXITCODE` (`$?` is only `True` or `False`).
+
 ```sh
 #!/bin/sh
 zn-gate check
