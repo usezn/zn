@@ -489,9 +489,11 @@ mod boundary_tests {
 
     #[test]
     fn from_server_passes_both_limits_and_zero_means_default() {
-        let mut cfg = crate::config::ServerConfig::default();
-        cfg.ws_max_inflight_messages = 3;
-        cfg.ws_max_messages_per_second = 7;
+        let mut cfg = crate::config::ServerConfig {
+            ws_max_inflight_messages: 3,
+            ws_max_messages_per_second: 7,
+            ..Default::default()
+        };
         let l = WsLimits::from_server(&cfg);
         assert_eq!(l.available(), 3);
         assert_eq!(l.per_second, 7);
