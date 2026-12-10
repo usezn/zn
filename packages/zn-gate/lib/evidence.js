@@ -21,7 +21,7 @@ function ensureZnDir(filePath = EVIDENCE_FILE) {
   if (!fs.existsSync(dir)) {
     // mkdir's mode is masked by the umask, and a new folder under a setgid parent (a shared TMPDIR, for one)
     // inherits the setgid bit. chmod sets the exact mode afterwards, and 0700 clears that bit.
-    fs.mkdirSync(path.dirname(dir), { recursive: true });
+    fs.mkdirSync(path.dirname(dir), { recursive: true, mode: LEDGER_DIR_MODE });
     try {
       fs.mkdirSync(dir, { mode: LEDGER_DIR_MODE });
     } catch (e) {

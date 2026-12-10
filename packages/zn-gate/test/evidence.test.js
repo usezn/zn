@@ -217,6 +217,19 @@ test('evidence ledger - directory is 0700 and file is 0600 on POSIX', { skip: pr
   }
 });
 
+test('evidence ledger - a new parent folder is created 0700 on POSIX', { skip: process.platform === 'win32' }, () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zn-ev-parent-'));
+  const parent = path.join(tmpDir, 'newparent');
+  const ledger = path.join(parent, 'zn', 'evidence.jsonl');
+  try {
+    logEvidence({ agent: 'mode-test', payload: 'ok', verdict: 'allow' }, ledger);
+    assert.equal(fs.statSync(parent).mode & 0o777, 0o700);
+    assert.equal(fs.statSync(path.dirname(ledger)).mode & 0o777, 0o700);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
 test('escapeHtml - escapes an ampersand', () => {
   assert.equal(escapeHtml('a & b'), 'a &amp; b');
 });
