@@ -21,6 +21,7 @@ sandbox.**
 - [Malicious MCP servers](#malicious-mcp-servers)
 - [Protecting zn's own configuration](#protecting-zns-own-configuration)
 - [Opt-in features that send data or limit traffic](#opt-in-features-that-send-data-or-limit-traffic)
+- [Experimental read-only auto-allow (Claude Code)](#experimental-read-only-auto-allow-claude-code)
 - [Failure behaviour](#failure-behaviour)
 - [Design decisions and known limits](#design-decisions-and-known-limits)
 - [Next steps](#next-steps)
@@ -485,6 +486,18 @@ Three features are off by default. Each one helps in a narrow case and has limit
 - **Cloud check of tool output (Claude Code).** After `zn-gate connect` and `hooks.cloudCheckToolOutput: true` in your own `~/.zn/config.json`, a sample of each web, MCP and shell result (at most 16 KiB: the first 12 KiB and the last 4 KiB) goes to `api.usezn.com` to look for hidden instructions aimed at the agent. It protects against instructions the local rules miss. It does not see the middle of a long result, it never blocks or changes the output (it only adds a note), and a failed call adds nothing. Secrets zn-gate detects and listed personal data are replaced before sending, but names, postal addresses, IP addresses, usernames and secrets it does not recognize are sent as written. See [What runs locally and what goes to the API](local-checks-and-api-data.md).
 - **Online package check.** In online mode, zn-gate asks the public registry whether a package name exists and when it was first published, so it can flag a made-up name or a very new package. It sends only the package name, and only for a plain install command. It does not look inside the package, a name that exists and is older than the limit passes, and an install it cannot read as a plain install is not looked up. See [Packages your agent installs](package-install-check.md).
 - **`zn run --egress-allow`.** The command can reach only the listed hosts over HTTP(S), through a local proxy. It covers tools that honour the proxy variables. Programs that ignore them, raw sockets, DNS lookups by the program and a command that unsets the variables are not covered, and an allowed host is trusted with whatever is sent to it. See [Keep secrets out of your agent](secrets.md#egress-allowlist-for-zn-run).
+
+## Experimental read-only auto-allow (Claude Code)
+
+An optional setting lets zn-gate answer "yes" to a small set of Bash commands that only read inside your project, so Claude Code asks you less. See [Fewer prompts for read-only commands](auto-allow-read-only.md) for the full list.
+
+- **What it covers.** Plain calls of `ls`, `pwd`, `cat`, `head`, `tail`, `wc`, `stat`, `diff`, `grep` and `echo`, written with their full system path, on macOS and Linux, in Claude Code only. It is off by default and only `hooks.autoAllow: true` in your own `~/.zn/config.json` turns it on; a project file, an environment variable or the agent cannot.
+- **What it does not do.** It never blocks and never changes a command, and it never skips zn-gate's normal `PreToolUse` checks: the call must pass them with nothing to report before any "yes" is given. What a command prints is still scrubbed by the `PostToolUse` hook as usual.
+- **Known limits.**
+  - Content readers (`cat`, `head`, `tail`, `diff`, `grep`) read only files with an ordinary name or extension. Names that look like credentials, keys, settings, dumps or backups ask, but the check judges names, not contents: a secret in a file with a harmless name can be printed.
+  - `ls` shows names and sizes without reading content, so only the protected-name check applies to it.
+  - A hard link inside the project to a file outside it looks like an ordinary file, and a link created between the check and the run is not followed. Both are low risk.
+  - A session started in your home folder or a folder above it asks for everything.
 
 ## Failure behaviour
 
