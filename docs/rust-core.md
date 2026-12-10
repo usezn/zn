@@ -302,7 +302,7 @@ The gateway logs to stderr at the level `RUST_LOG` names (`info` when unset). Th
 
 ## Other environment variables
 
-These variables have no section of their own above. Each one overrides the matching setting in `zn.json`. An unset variable keeps the value from the file, or the default. A value the gateway cannot read is ignored in most cases, and the file value or the default stays.
+These variables have no section of their own above. Each one overrides the matching setting in `zn.json`. An unset variable keeps the value from the file, or the default. A value the gateway cannot read is ignored in most cases, and the file value or the default stays; the gateway says so in a warning at start. A `ZN_` name that is one letter away from (two for a long name) a variable in this page (a typo such as `ZN_API_KY`) is not read either: the gateway warns, and it refuses to start when the name you probably meant controls a protection.
 
 | Variable | Default | What it does | Valid values |
 |---|---|---|---|

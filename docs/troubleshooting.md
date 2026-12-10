@@ -1628,6 +1628,20 @@ When a command cannot read or write a file or folder, zn-gate says what is wrong
 
 **What to do:** if the message says "did you mean", use that name. Otherwise compare with the file that `zn init` writes, fix the name, and start zn again.
 
+A misspelt top-level `environment` is refused too: it would keep the development defaults on a gateway meant to run as production.
+
+#### "zn did not start: the environment variable `<name>` is not one zn reads" / "The environment variable `<name>` is not one zn reads, so it has no effect"
+
+**What happened:** a `ZN_` variable in your terminal is one letter away from (two for a long name) a variable zn reads, usually a typo. zn ignores variables it does not know, so the setting you meant would stay at its default without a word. When the variable you probably meant controls a protection (an API key, a JWT secret, allowed origins, policy hashes, the signing key, the database key, the audit and guardrail flags, neural blocking, the neural threshold, the paranoia level, the KMS type or key, or `ZN_ENV`), zn does not start. For any other variable it starts and shows the warning. Names that are nothing like a known variable, and the `_TEST_` variables of the test suites, are left alone.
+
+**What to do:** rename the variable to the name in the message, or remove it, and start zn again.
+
+#### "ZN_GAS_LIMIT=`<value>` is not a whole number" (and the same for the other `ZN_` settings)
+
+**What happened:** the value of a `ZN_` setting cannot be read: a number that is not a number (`ZN_GAS_LIMIT`, `ZN_MEMORY_LIMIT`, `ZN_TIMEOUT`, `ZN_MIN_SAMPLES`, `ZN_NEURAL_THRESHOLD`, `ZN_FPR_MARGIN`, `ZN_PARANOIA_LEVEL`), a `true`/`false` that is neither (`ZN_NEURAL_ENABLED`, `ZN_NEAREST_NEIGHBOR_AUDIT`, in lower case), or `ZN_KMS_ALLOW_CONFIG_FALLBACK` set to something other than `1`, `true`, `0` or `false`. The setting keeps its value from the file or its default, as it always did; zn now says so. A `ZN_PARANOIA_LEVEL` outside 1 to 5 is set to the nearest end of the range, and the warning says which.
+
+**What to do:** set the value the message asks for, or remove the variable.
+
 #### "ZN_PORT=`<value>` is not a valid port number"
 
 **What happened:** the `ZN_PORT` setting of your terminal is not a number from 0 to 65535, so zn ignored it and used the port from its settings (the message says which).

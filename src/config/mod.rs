@@ -1134,6 +1134,17 @@ impl ZnConfig {
             self.guardrails.nearest_neighbor_audit = nn_audit.parse().unwrap_or(true);
         }
 
+        notices.extend(env_value_notices(&|var| {
+            std::env::var_os(var).map(|v| v.to_string_lossy().into_owned())
+        }));
+        let (name_notices, refusals) = env_name_problems(
+            std::env::vars_os().map(|(name, _)| name.to_string_lossy().into_owned()),
+        );
+        if let Some(first) = refusals.into_iter().next() {
+            return Err(anyhow!(first));
+        }
+        notices.extend(name_notices);
+
         self.apply_security_flags(&|var| {
             std::env::var_os(var).map(|v| v.to_string_lossy().into_owned())
         })?;
@@ -1287,6 +1298,226 @@ fn bool_env(var: &str, get: &dyn Fn(&str) -> Option<String>) -> Result<Option<bo
         Some(raw) => parse_bool_flag(var, &raw),
         None => Ok(None),
     }
+}
+
+/// The `ZN_` variables the gateway reads, and the ones the npm and Python packages read (one shell can start both).
+const KNOWN_ENV_VARS: &[&str] = &[
+    "ZN_ALLOWED_ORIGINS",
+    "ZN_API_KEY",
+    "ZN_API_URL",
+    "ZN_AUDIT_REQUIRE_WRITE",
+    "ZN_AUDIT_STORE_PAYLOADS",
+    "ZN_DB_KEY",
+    "ZN_DB_PATH",
+    "ZN_ENV",
+    "ZN_FAST_BOOT",
+    "ZN_FPR_MARGIN",
+    "ZN_GAS_LIMIT",
+    "ZN_GUARDRAILS_ALERT_ONLY",
+    "ZN_JWT_SECRET",
+    "ZN_KMS_ALLOW_CONFIG_FALLBACK",
+    "ZN_KMS_KEY_ID",
+    "ZN_KMS_RECOVER_NEW_DATA_KEY",
+    "ZN_KMS_REGION",
+    "ZN_KMS_TYPE",
+    "ZN_MCP_WS_TOKEN",
+    "ZN_MEMORY_LIMIT",
+    "ZN_MEMORY_MAX_AGENT_ROWS",
+    "ZN_MEMORY_MAX_NAMESPACE_ROWS",
+    "ZN_MEMORY_MAX_TOTAL_ROWS",
+    "ZN_MIN_SAMPLES",
+    "ZN_NAMESPACE",
+    "ZN_NEAREST_NEIGHBOR_AUDIT",
+    "ZN_NEURAL_BLOCKING",
+    "ZN_NEURAL_ENABLED",
+    "ZN_NEURAL_MODEL_PATH",
+    "ZN_NEURAL_THRESHOLD",
+    "ZN_OTLP_ENDPOINT",
+    "ZN_PARANOIA_LEVEL",
+    "ZN_POLICY_HASHES",
+    "ZN_PORT",
+    "ZN_PQ_PUBLIC_KEY",
+    "ZN_SIEM_ENDPOINT",
+    "ZN_SIEM_TOKEN",
+    "ZN_SIGNING_PUBLIC_KEY",
+    "ZN_STDIN_MAX_LINE_BYTES",
+    "ZN_TIMEOUT",
+    // Read by the npm and Python packages, or set by zn for its own processes.
+    "ZN_HOME",
+    "ZN_STAGE",
+    "ZN_CLOUD",
+    "ZN_CLOUD_API_KEY",
+    "ZN_LOCAL_ONLY",
+    "ZN_LONG_INPUT",
+    "ZN_STATS",
+    "ZN_STRICT",
+    "ZN_VERBOSE",
+    "ZN_BLOCK_TRUNCATED",
+    "ZN_ALLOW_TRUNCATED",
+    "ZN_HOOK_FAIL_MODE",
+    "ZN_PACKAGE_CHECK",
+    "ZN_EGRESS_CHECK",
+    "ZN_BLOCK_DESTRUCTIVE",
+    "ZN_MCP_PINNING",
+    "ZN_NO_SECURE_STORE",
+    "ZN_NPM_REGISTRY",
+    "ZN_HOOK_VAULT_WAIT_MS",
+    "ZN_HOOK_DIR",
+    "ZN_KEYCHAIN_SERVICE",
+    "ZN_KEYCHAIN_PATH",
+    "ZN_KEYCHAIN_BACKEND",
+    "ZN_TEAM_JOIN_TOKEN",
+    "ZN_TEAM_TIMEOUT",
+    "ZN_TEAM_NETWORK",
+    "ZN_NO_COMPILE_CACHE",
+    "ZN_SHIELD_LIMITS",
+    "ZN_AGENT",
+    "ZN_HOOK_EVENT",
+    "ZN_HOOK_ACK",
+    "ZN_RUNNER",
+    "ZN_NODE",
+    "ZN_LOADER",
+];
+
+/// The variables whose absence leaves a protection off or weaker. A misspelling of one of these
+/// stops the gateway from starting; a misspelling of any other only gets a warning.
+const PROTECTION_ENV_VARS: &[&str] = &[
+    "ZN_ALLOWED_ORIGINS",
+    "ZN_API_KEY",
+    "ZN_AUDIT_REQUIRE_WRITE",
+    "ZN_AUDIT_STORE_PAYLOADS",
+    "ZN_DB_KEY",
+    "ZN_ENV",
+    "ZN_FPR_MARGIN",
+    "ZN_GUARDRAILS_ALERT_ONLY",
+    "ZN_JWT_SECRET",
+    "ZN_KMS_KEY_ID",
+    "ZN_KMS_TYPE",
+    "ZN_MCP_WS_TOKEN",
+    "ZN_MIN_SAMPLES",
+    "ZN_NEAREST_NEIGHBOR_AUDIT",
+    "ZN_NEURAL_BLOCKING",
+    "ZN_NEURAL_ENABLED",
+    "ZN_NEURAL_THRESHOLD",
+    "ZN_PARANOIA_LEVEL",
+    "ZN_POLICY_HASHES",
+    "ZN_PQ_PUBLIC_KEY",
+    "ZN_SIGNING_PUBLIC_KEY",
+];
+
+/// `ZN_` names in `names` that are one edit away from a variable zn reads (two for a long name), as (warnings, refusals).
+/// A name that is far from every known one is not touched (other tools may use the `ZN_` prefix), and
+/// neither are the `_TEST_` variables of the test suites.
+fn env_name_problems<I: IntoIterator<Item = String>>(names: I) -> (Vec<String>, Vec<String>) {
+    let mut notices = Vec::new();
+    let mut refusals = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for name in names {
+        let upper = name.to_uppercase();
+        if !upper.starts_with("ZN_") || upper.contains("_TEST_") || !seen.insert(upper.clone()) {
+            continue;
+        }
+        // Windows looks variables up without regard to case, so only the letters count there.
+        let known_here = if cfg!(windows) {
+            KNOWN_ENV_VARS.contains(&upper.as_str())
+        } else {
+            KNOWN_ENV_VARS.contains(&name.as_str())
+        };
+        if known_here {
+            continue;
+        }
+        // Other tools use the `ZN_` prefix, so only one edit away counts, or two edits for a long name
+        // (a swapped pair of letters).
+        let mut best: Option<(usize, &str)> = None;
+        for known in KNOWN_ENV_VARS {
+            let d = edit_distance(&upper, known);
+            let close = d <= 1 || (d == 2 && known.len() >= 12);
+            if close && best.map(|(bd, _)| d < bd).unwrap_or(true) {
+                best = Some((d, known));
+            }
+        }
+        let Some((_, near)) = best else { continue };
+        let shown: String = name.chars().take(60).collect();
+        if PROTECTION_ENV_VARS.contains(&near) {
+            refusals.push(format!(
+                "zn did not start: the environment variable {shown} is not one zn reads, and it looks like a misspelling of {near}, which controls a protection, so the protection would stay at its default without a word. Rename it to {near}, or remove it."
+            ));
+        } else {
+            notices.push(format!(
+                "The environment variable {shown} is not one zn reads, so it has no effect. Did you mean {near}?"
+            ));
+        }
+    }
+    (notices, refusals)
+}
+
+/// Warnings for `ZN_` values that the overrides above read as "not set" without a word: a number
+/// that is not a number, a true/false that is neither, a paranoia level outside 1 to 5. The setting
+/// keeps its value from the file or its default, as before.
+fn env_value_notices(get: &dyn Fn(&str) -> Option<String>) -> Vec<String> {
+    let mut out = Vec::new();
+    let shown = |v: &str| -> String { v.chars().take(20).collect() };
+    let value = |var: &str| get(var).filter(|v| !v.trim().is_empty());
+    for var in [
+        "ZN_GAS_LIMIT",
+        "ZN_MEMORY_LIMIT",
+        "ZN_TIMEOUT",
+        "ZN_MIN_SAMPLES",
+    ] {
+        if let Some(v) = value(var) {
+            if v.parse::<u64>().is_err() {
+                out.push(format!(
+                    "{var}=\"{}\" is not a whole number, so it is ignored and the setting keeps its value from the file or its default.",
+                    shown(&v)
+                ));
+            }
+        }
+    }
+    for var in ["ZN_NEURAL_THRESHOLD", "ZN_FPR_MARGIN"] {
+        if let Some(v) = value(var) {
+            if v.parse::<f64>().is_err() {
+                out.push(format!(
+                    "{var}=\"{}\" is not a number, so it is ignored and the setting keeps its value from the file or its default.",
+                    shown(&v)
+                ));
+            }
+        }
+    }
+    if let Some(v) = value("ZN_PARANOIA_LEVEL") {
+        match v.parse::<u8>() {
+            Err(_) => out.push(format!(
+                "ZN_PARANOIA_LEVEL=\"{}\" is not a whole number from 1 to 5, so it is ignored and the paranoia level keeps its value from the file or its default.",
+                shown(&v)
+            )),
+            Ok(n) if !(1..=5).contains(&n) => out.push(format!(
+                "ZN_PARANOIA_LEVEL={n} is outside 1 to 5, so the paranoia level is set to {}.",
+                n.clamp(1, 5)
+            )),
+            Ok(_) => {}
+        }
+    }
+    for var in ["ZN_NEURAL_ENABLED", "ZN_NEAREST_NEIGHBOR_AUDIT"] {
+        if let Some(v) = value(var) {
+            if v.parse::<bool>().is_err() {
+                out.push(format!(
+                    "{var}=\"{}\" is not true or false (in lower case), so it is ignored and the check stays on.",
+                    shown(&v)
+                ));
+            }
+        }
+    }
+    if let Some(v) = value("ZN_KMS_ALLOW_CONFIG_FALLBACK") {
+        if !matches!(
+            v.as_str(),
+            "1" | "true" | "TRUE" | "True" | "0" | "false" | "FALSE" | "False"
+        ) {
+            out.push(format!(
+                "ZN_KMS_ALLOW_CONFIG_FALLBACK=\"{}\" is not read as on (use 1 or true), so the fallback stays off.",
+                shown(&v)
+            ));
+        }
+    }
+    out
 }
 
 /// Plain wording for a value of the wrong type: serde's `u16` becomes
@@ -1524,10 +1755,15 @@ fn is_security_setting(path: &str) -> bool {
         Some((section, _)) => PROTECTION_SECTIONS.contains(&section),
         None => {
             let name = path.to_lowercase();
-            PROTECTION_SECTIONS.iter().any(|s| {
-                let limit = if s.chars().count() <= 4 { 1 } else { 2 };
-                edit_distance(&name, s) <= limit
-            })
+            // `environment` is not a section, but a misspelt one ("envronment") would keep the
+            // development defaults on a gateway meant to run as production.
+            PROTECTION_SECTIONS
+                .iter()
+                .chain(std::iter::once(&"environment"))
+                .any(|s| {
+                    let limit = if s.chars().count() <= 4 { 1 } else { 2 };
+                    edit_distance(&name, s) <= limit
+                })
         }
     }
 }
@@ -2344,5 +2580,155 @@ mod kms_type_tests {
                 .to_string();
             assert!(err.contains("kms.key_id"), "{err}");
         }
+    }
+}
+
+#[cfg(test)]
+mod unknown_names_tests {
+    use super::*;
+
+    fn names(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn a_misspelt_protection_variable_stops_the_gateway_from_starting() {
+        for (typo, wanted) in [
+            ("ZN_API_KY", "ZN_API_KEY"),
+            ("ZN_NEURAL_BLCKING", "ZN_NEURAL_BLOCKING"),
+            ("ZN_POLICY_HSHES", "ZN_POLICY_HASHES"),
+            ("ZN_DB_KY", "ZN_DB_KEY"),
+            ("ZN_AUDIT_REQUIRE_WRIT", "ZN_AUDIT_REQUIRE_WRITE"),
+            ("ZN_PARANOIA_LVL", "ZN_PARANOIA_LEVEL"),
+            ("zn_api_key", "ZN_API_KEY"),
+        ] {
+            let (notices, refusals) = env_name_problems(names(&[typo]));
+            if cfg!(windows) && typo == "zn_api_key" {
+                continue; // Windows reads the lower-case name as the real one
+            }
+            assert!(notices.is_empty(), "{typo}: {notices:?}");
+            assert_eq!(refusals.len(), 1, "{typo}: {refusals:?}");
+            assert!(refusals[0].starts_with("zn did not start"), "{refusals:?}");
+            assert!(
+                refusals[0].contains(&format!("Rename it to {wanted}")),
+                "{refusals:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_misspelt_other_variable_is_only_a_warning() {
+        let (notices, refusals) = env_name_problems(names(&["ZN_LOCALONLY", "ZN_BLOCK_TRUNCATE"]));
+        assert!(refusals.is_empty(), "{refusals:?}");
+        assert_eq!(notices.len(), 2, "{notices:?}");
+        assert!(
+            notices[0].contains("ZN_LOCALONLY is not one zn reads"),
+            "{notices:?}"
+        );
+        assert!(
+            notices[0].contains("Did you mean ZN_LOCAL_ONLY?"),
+            "{notices:?}"
+        );
+        assert!(
+            notices[1].contains("Did you mean ZN_BLOCK_TRUNCATED?"),
+            "{notices:?}"
+        );
+    }
+
+    #[test]
+    fn known_far_foreign_and_test_names_are_left_alone() {
+        let every_known: Vec<String> = KNOWN_ENV_VARS.iter().map(|s| s.to_string()).collect();
+        let (notices, refusals) = env_name_problems(every_known);
+        assert!(
+            notices.is_empty() && refusals.is_empty(),
+            "{notices:?} {refusals:?}"
+        );
+        let (notices, refusals) = env_name_problems(names(&[
+            "PATH",
+            "ZN_SOMETHING_ELSE_ENTIRELY",
+            "ZN_ONNX_TEST_DIR",
+            "ZNX_API_KEY",
+            "ZN_PORT_",
+        ]));
+        // ZN_PORT_ is one edit from ZN_PORT: the only name here that looks like a typo.
+        assert!(refusals.is_empty(), "{refusals:?}");
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        assert!(notices[0].contains("Did you mean ZN_PORT?"), "{notices:?}");
+    }
+
+    #[test]
+    fn every_protection_variable_is_a_known_variable() {
+        for v in PROTECTION_ENV_VARS {
+            assert!(KNOWN_ENV_VARS.contains(v), "{v}");
+        }
+    }
+
+    #[test]
+    fn values_that_were_ignored_in_silence_now_get_a_warning() {
+        let env: std::collections::HashMap<&str, &str> = [
+            ("ZN_GAS_LIMIT", "lots"),
+            ("ZN_TIMEOUT", "5s"),
+            ("ZN_NEURAL_THRESHOLD", "high"),
+            ("ZN_PARANOIA_LEVEL", "0"),
+            ("ZN_NEURAL_ENABLED", "off"),
+            ("ZN_NEAREST_NEIGHBOR_AUDIT", "False"),
+            ("ZN_KMS_ALLOW_CONFIG_FALLBACK", "yes"),
+        ]
+        .into_iter()
+        .collect();
+        let notices = env_value_notices(&|v| env.get(v).map(|s| s.to_string()));
+        let all = notices.join("\n");
+        assert_eq!(notices.len(), 7, "{all}");
+        assert!(
+            all.contains("ZN_GAS_LIMIT=\"lots\" is not a whole number"),
+            "{all}"
+        );
+        assert!(
+            all.contains("ZN_TIMEOUT=\"5s\" is not a whole number"),
+            "{all}"
+        );
+        assert!(
+            all.contains("ZN_NEURAL_THRESHOLD=\"high\" is not a number"),
+            "{all}"
+        );
+        assert!(
+            all.contains(
+                "ZN_PARANOIA_LEVEL=0 is outside 1 to 5, so the paranoia level is set to 1"
+            ),
+            "{all}"
+        );
+        assert!(all.contains("ZN_NEURAL_ENABLED=\"off\" is not true or false (in lower case), so it is ignored and the check stays on"), "{all}");
+        assert!(all.contains("ZN_NEAREST_NEIGHBOR_AUDIT=\"False\""), "{all}");
+        assert!(
+            all.contains("ZN_KMS_ALLOW_CONFIG_FALLBACK=\"yes\""),
+            "{all}"
+        );
+    }
+
+    #[test]
+    fn good_empty_and_unset_values_get_no_warning() {
+        let env: std::collections::HashMap<&str, &str> = [
+            ("ZN_GAS_LIMIT", "1000"),
+            ("ZN_MEMORY_LIMIT", ""),
+            ("ZN_NEURAL_THRESHOLD", "0.5"),
+            ("ZN_PARANOIA_LEVEL", "3"),
+            ("ZN_NEURAL_ENABLED", "true"),
+            ("ZN_KMS_ALLOW_CONFIG_FALLBACK", "1"),
+        ]
+        .into_iter()
+        .collect();
+        assert!(env_value_notices(&|v| env.get(v).map(|s| s.to_string())).is_empty());
+    }
+
+    #[test]
+    fn a_misspelt_environment_key_in_the_file_is_refused() {
+        let err = checked_setting_notices("zn.json", "{\"envronment\": \"production\"}")
+            .expect_err("a misspelt environment key must be refused");
+        let msg = err.to_string();
+        assert!(msg.contains("envronment"), "{msg}");
+        assert!(msg.contains("environment"), "{msg}");
+        // An unrelated top-level key stays a warning.
+        let notices = checked_setting_notices("zn.json", "{\"flavour\": 1}").expect("warning only");
+        assert_eq!(notices.len(), 1);
     }
 }
