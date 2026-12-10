@@ -9,7 +9,7 @@ description = "The local security layer for Python AI agents (LangChain, CrewAI,
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"
-license-files = ["LICENSE"]
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
 authors = [
     { name = "usezn", email = "admin@usezn.com" }
 ]
