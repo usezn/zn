@@ -114,7 +114,10 @@ impl ManagedRuleset {
         // tools "transform_data" or "addItem".
         if config.restricted_commands {
             let folded_tool = fold(tool_name);
-            let folded_args = fold(arguments);
+            // A Unicode line or paragraph separator ends a line for the Node.js rules: read it as a line break
+            // (the two characters `\n`, so JSON text stays valid) instead of the plain space `fold` makes of it.
+            let separated = arguments.replace(['\u{2028}', '\u{2029}'], "\\n");
+            let folded_args = fold(&separated);
             // Each part of the tool name is checked whole (lowercased, so
             // "ShutDown" and "chMod" count) and split on camelCase.
             let tool_hit = folded_tool
@@ -127,13 +130,15 @@ impl ManagedRuleset {
             let windows_view = windows_fold(&folded_args);
             let args_hit = args_restricted(&folded_args)
                 || args_restricted(&unquote_shell(&folded_args))
+                || device_command_hit(&folded_args)
+                || device_command_hit(&unquote_shell(&folded_args))
                 || args_restricted(&windows_view)
                 || windows_command_hit(&windows_view)
                 // a set-expansion over a limit appends the marker: refused whatever the text exemptions say
                 || windows_view.ends_with(FOLD_OVERFLOW_MARKER)
-                || command_values(arguments, command_tool(tool_name)).iter().any(|(v, command_field)| {
+                || command_values(&separated, command_tool(tool_name)).iter().any(|(v, command_field)| {
                     // the whole text is already folded above: do not fold it again
-                    let folded = if v == arguments {
+                    let folded = if *v == separated {
                         std::borrow::Cow::Borrowed(folded_args.as_str())
                     } else {
                         std::borrow::Cow::Owned(fold(v))
@@ -286,6 +291,56 @@ fn args_restricted(text: &str) -> bool {
         }
     }
     false
+}
+
+/// Disk and power commands that are blocked only where a command starts, so a word in a search or a manual
+/// page stays allowed (`grep mkswap notes.txt`, `man init`): `mke2fs`, `mkswap`, `blkdiscard`, `init 0` and
+/// `init 6` (and `telinit`), a write to a raw disk device (`> /dev/sda`, `of=/dev/nvme0n1`) and the classic
+/// fork bomb. Mirrors the disk-tool and power families of the Node.js rules.
+fn device_command_hit(text: &str) -> bool {
+    const DISK_TOOLS: &[&str] = &["mke2fs", "mkswap", "blkdiscard"];
+    const SKIP: &[&str] = &[
+        "sudo", "doas", "env", "nohup", "time", "exec", "command", "nice", "setsid",
+    ];
+    const DEVICES: &[&str] = &[
+        "sd", "hd", "vd", "xvd", "nvme", "mmcblk", "disk", "dm-", "md",
+    ];
+    let lower = text.to_ascii_lowercase();
+    let compact: String = lower.chars().filter(|c| !c.is_whitespace()).collect();
+    if compact.contains(":(){:|:&};:") {
+        return true;
+    }
+    // a raw disk device as the target of a redirection or of `of=`
+    for marker in [">", "of="] {
+        for (i, _) in lower.match_indices(marker) {
+            let rest = lower[i + marker.len()..].trim_start();
+            if let Some(dev) = rest.strip_prefix("/dev/") {
+                if DEVICES.iter().any(|p| dev.starts_with(p)) {
+                    return true;
+                }
+            }
+        }
+    }
+    lower.split(is_segment_break).any(|segment| {
+        let tokens: Vec<&str> = segment.split_whitespace().collect();
+        let mut i = first_command_index(&tokens);
+        while i < tokens.len()
+            && (SKIP.contains(&command_name(tokens[i]).as_str()) || tokens[i].starts_with('-'))
+        {
+            i += 1;
+        }
+        let Some(tok) = tokens.get(i) else {
+            return false;
+        };
+        let name = command_name(tok);
+        if DISK_TOOLS.contains(&name.as_str()) {
+            return true;
+        }
+        matches!(name.as_str(), "init" | "telinit")
+            && tokens
+                .get(i + 1)
+                .is_some_and(|t| matches!(t.trim_matches(|c| matches!(c, '\'' | '"')), "0" | "6"))
+    })
 }
 
 /// True when the tool name says the tool runs a command line (`run_command`, `Bash`, `exec`, `shell`,
