@@ -123,6 +123,7 @@ const isBlockVerdict = (v) => typeof v === 'string' && v.toLowerCase() === 'bloc
 const { SCRUB_RULES_VERSION } = require('../lib/scrub/patterns');
 const { AUDIT_RULES_VERSION } = require('../lib/audit/rules');
 const { styles, sym, ruleLine } = require('../lib/term');
+const { createScanProgress } = require('../lib/scan-progress');
 const mcpSecrets = require('../lib/mcp-secrets');
 const { fsErrorText, humanError } = require('../lib/errors');
 
@@ -703,6 +704,8 @@ async function handleScan(targetPath, options) {
     process.exit(2);
   }
 
+  const progress = createScanProgress();
+  progress.searching();
   const files = scanDirectory(resolved, options.includeCode, options);
   // Files of a package that could not be unpacked (scan --package) are part of the skipped ones.
   for (const s of options.extraSkipped || []) files.skipped.push(s);
@@ -737,7 +740,9 @@ Files   : ${files.length} file(s) queued for audit\n
   // Queued files that turn out not to be read (binary .key files, read errors).
   let notRead = 0;
 
+  let fileIdx = 0;
   for (const filePath of files) {
+    progress.update(fileIdx++, files.length, totalFindings);
     const relPath = displayPath(filePath, homeFiles);
     let content = '';
     let mcpFound = [];
@@ -850,6 +855,7 @@ Files   : ${files.length} file(s) queued for audit\n
     }
   }
 
+  progress.finish(files.length - notRead, totalFindings);
   const totalSecrets = findings.filter((f) => f.type === 'secret_leak').length;
   const totalThreats = totalFindings - totalSecrets;
   // An empty or partial result is not a clean one. Findings exit 1; otherwise a

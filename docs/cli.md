@@ -261,6 +261,7 @@ Looks through prompt templates, markdown, skills and configs for injection traps
 
 - `--format`: `text` (default), `json`, or `github` (workflow annotations for CI). The Node and Python versions take the same values. `scan` has no SARIF output; in the npm package, `zn-gate audit --format sarif` covers agent configs and `zn-gate reach --sarif` covers what an agent can reach. Any other value exits `2`.
 - `--all` (or `--code`): include source code files.
+- Progress: on a terminal, a long scan prints one line on standard error that counts the files scanned and the findings so far (`Scanning: 1200 of 4500 files, 3 finding(s)`), and ends with `Scanned 4500 file(s), 3 finding(s) in 12.3 s`. Standard output, `--format json` and `--format github`, and the exit codes do not change. Nothing is printed when standard error is not a terminal (a pipe, a file or a CI log) or `TERM=dumb`. Both packages use the same words.
 - `--include`: more file extensions to scan.
 - `--exclude`: more folders to skip.
 - `--include-home`: also check your own MCP configs for passwords and keys written in plain text.

@@ -28,6 +28,7 @@ from .evidence import verify_evidence_ledger, get_evidence_stats, export_evidenc
 from .evidence_timesketch import manifest_text, sha256_file
 from .evidence_pack import PackReadError, check_evidence_pack, pack_target_problem, validate_pack_options, write_evidence_pack
 from .win_path import normalize_win32_spelling
+from .scan_progress import ScanProgress
 
 
 # The cloud client loads urllib, http.client and ssl. These wrappers import it
@@ -583,6 +584,8 @@ def cmd_scan(args: argparse.Namespace) -> int:
         print(f"Error: target path not found: {target_path}. Check the spelling and the folder you run zn-gate from, then try again.", file=sys.stderr)
         return 1
 
+    progress = ScanProgress()
+    progress.searching()
     files_to_scan: List[Path] = []
     skip_dirs = _SCAN_SKIP_DIRS
     user_excluded = set()
@@ -661,7 +664,8 @@ def cmd_scan(args: argparse.Namespace) -> int:
     all_violations: List[Dict[str, Any]] = []
     skipped: List[Dict[str, str]] = list(linked_env)
     scanned = 0
-    for fp in files_to_scan:
+    for index, fp in enumerate(files_to_scan):
+        progress.update(index, len(files_to_scan), len(all_violations))
         shown = _home_display(fp) if str(fp) in home_files else str(fp)
         reason = _skip_reason(fp, str(fp) in mcp_only_files, str(fp) in home_files or str(fp) == root_file)
         if reason:
@@ -677,6 +681,7 @@ def cmd_scan(args: argparse.Namespace) -> int:
         else:
             scanned += 1
 
+    progress.finish(scanned, len(all_violations))
     allow_partial = bool(getattr(args, "allow_partial", False))
     unread_dirs = sum(1 for d in skipped_dirs if d.get("reason") == "cannot be read")
     _print_report(getattr(args, "format", "text"), scanned, skipped, all_violations, skipped_dirs, str(args.path), allow_partial=allow_partial)
