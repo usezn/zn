@@ -256,7 +256,37 @@ async fn main() -> Result<()> {
             }
         },
         Some(Commands::Init) => {
-            ZnConfig::write_init_file(std::path::Path::new("zn.json"))?;
+            let init_path = std::path::Path::new("zn.json");
+            // Never replace a settings file the user may have edited: create it only if it is new.
+            let json = serde_json::to_string_pretty(&ZnConfig::init_template()).map_err(|e| {
+                anyhow!(zn::user_errors::init_write_problem(
+                    "zn.json",
+                    &e.to_string()
+                ))
+            })?;
+            match zn::private_file::create_private_file_new(init_path, json.as_bytes()) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    // Keep the owner-only guarantee for a file that already exists, without touching its content.
+                    #[cfg(unix)]
+                    if let Ok(meta) = std::fs::symlink_metadata(init_path) {
+                        use std::os::unix::fs::PermissionsExt;
+                        if meta.is_file() && meta.permissions().mode() & 0o077 != 0 {
+                            let _ = std::fs::set_permissions(
+                                init_path,
+                                std::fs::Permissions::from_mode(0o600),
+                            );
+                        }
+                    }
+                    return Err(anyhow!(zn::user_errors::init_file_exists("zn.json")));
+                }
+                Err(e) => {
+                    return Err(anyhow!(zn::user_errors::init_write_problem(
+                        "zn.json",
+                        &format!("{e:#}")
+                    )));
+                }
+            }
             log::success("Initialized zn.json with default secure configuration.")?;
             note(
                 "Next Steps",
@@ -1571,12 +1601,18 @@ async fn analyze_text(text: String, config_path: Option<&std::path::Path>) -> Re
 
     // Read from stdin when no text is given.
     let (analysis_input, input_len) = if text.trim().is_empty() {
-        let bytes = read_analyze_input(io::stdin()).await?;
+        let bytes = read_analyze_input(io::stdin())
+            .await
+            .map_err(|e| anyhow!(zn::user_errors::analyze_stdin_unreadable(&e.to_string())))?;
         let len = bytes.len();
         if len > ANALYZE_MAX_BYTES {
             (String::new(), len)
         } else {
-            (String::from_utf8(bytes)?, len)
+            (
+                String::from_utf8(bytes)
+                    .map_err(|_| anyhow!(zn::user_errors::analyze_input_not_text()))?,
+                len,
+            )
         }
     } else {
         let len = text.len();
@@ -1672,11 +1708,23 @@ impl ServerHandler for ZnMcpServer {}
 
 async fn run_mcp(config_path: Option<&std::path::Path>) -> Result<()> {
     // No branding, no stdout tracing: stdout belongs to the MCP transport.
+    // Run by hand in a terminal nothing can ever send the first message.
+    if std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+        return Err(anyhow!(zn::user_errors::mcp_needs_client()));
+    }
     let pipeline = Arc::new(build_pipeline(config_path).await?);
     eprintln!("zn mcp: stdio server ready");
     let running = ZnMcpServer { pipeline }
         .serve(rmcp::transport::io::stdio())
-        .await?;
+        .await
+        .map_err(|e| {
+            // The client went away before finishing the handshake (closed stdin): hint only.
+            if e.to_string().to_lowercase().contains("connection closed") {
+                anyhow!(zn::user_errors::mcp_needs_client())
+            } else {
+                anyhow!("MCP server stopped: {e}")
+            }
+        })?;
     running.waiting().await?;
     Ok(())
 }
