@@ -28,4 +28,17 @@ function askUserAlert(d) {
   return d && d.modelMessage && typeof d.userAlert === 'string' && d.userAlert ? d.userAlert : undefined;
 }
 
-module.exports = { askAsDeny, isPlainAsk, askUserAlert };
+/**
+ * On a deny, what only the person should read besides the reason the model gets: d.userMessage when it says something
+ * the reason does not (a canary block tells the model only the policy line and keeps the alert for the person).
+ */
+function denyUserAlert(d) {
+  return d && typeof d.userMessage === 'string' && d.userMessage && d.userMessage !== d.message ? d.userMessage : undefined;
+}
+
+/** The text shown to the person on a deny: the reason, then the alert meant only for them. */
+function denyUserText(d) {
+  return [(d && d.message) || 'Blocked by zn', denyUserAlert(d)].filter(Boolean).join(' ');
+}
+
+module.exports = { askAsDeny, isPlainAsk, askUserAlert, denyUserAlert, denyUserText };

@@ -23,7 +23,8 @@ test('findCosign: relative and empty PATH entries are skipped, so a project cann
   assert.equal(sig.findCosign(['relative/bin', '', 'bin'].join(path.delimiter), { trustedDirs }), null);
   // An absolute folder is used only when it is a trusted one: a temporary folder on PATH is not.
   assert.equal(sig.findCosign(path.join(d, 'nothing') + path.delimiter + bin), null);
-  assert.equal(sig.findCosign(path.join(d, 'nothing') + path.delimiter + bin, { trustedDirs }), path.join(bin, 'cosign'));
+  // findCosign returns the real path (macOS temp folders sit behind a link).
+  assert.equal(sig.findCosign(path.join(d, 'nothing') + path.delimiter + bin, { trustedDirs }), fs.realpathSync(path.join(bin, 'cosign')));
   assert.equal(sig.findCosign('', { trustedDirs }), null);
 });
 

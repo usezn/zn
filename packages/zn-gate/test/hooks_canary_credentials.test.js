@@ -794,6 +794,27 @@ test('in "ask" mode an agent that cannot ask blocks, shows the person the alert 
   assert.match(go.systemMessage, /HIGH ALERT/);
 });
 
+test('in block mode Codex CLI, Gemini CLI and Cursor show the person the alert and tell the model only the policy line', async (t) => {
+  const env = setup(t, { canaryCredentials: true });
+  create(env);
+  const cmd = 'cat ~/zn-canary/credentials.env';
+  const c = (await runner.handle(getAdapter('codex'), { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: cmd }, cwd: env.proj, session_id: 's' }, opts(env))).output;
+  assert.equal(c.hookSpecificOutput.permissionDecision, 'deny');
+  assert.doesNotMatch(c.hookSpecificOutput.permissionDecisionReason, /canary|HIGH ALERT/i);
+  assert.match(c.systemMessage, /HIGH ALERT/);
+  const g = (await runner.handle(getAdapter('gemini'), { hook_event_name: 'BeforeTool', tool_name: 'run_shell_command', tool_input: { command: cmd }, cwd: env.proj, session_id: 's' }, opts(env))).output;
+  assert.equal(g.decision, 'deny');
+  assert.doesNotMatch(g.reason, /canary|HIGH ALERT/i);
+  assert.match(g.systemMessage, /HIGH ALERT/);
+  const u = (await runner.handle(getAdapter('cursor'), { hook_event_name: 'beforeShellExecution', command: cmd, cwd: env.proj, conversation_id: 's' }, opts(env))).output;
+  assert.equal(u.permission, 'deny');
+  assert.doesNotMatch(u.agent_message, /canary|HIGH ALERT/i);
+  assert.match(u.user_message, /HIGH ALERT/);
+  // A plain deny with no separate alert keeps its reason for the person, unchanged.
+  const plain = (await runner.handle(getAdapter('codex'), { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'ls' }, cwd: env.proj, session_id: 's' }, opts(env))).output;
+  assert.ok(!plain || !plain.systemMessage);
+});
+
 test('in "ask" mode a hit on a call and a notice on an output are each recorded once, with the kind and no value or path', async (t) => {
   const env = setup(t, { canaryCredentials: 'ask' });
   create(env);

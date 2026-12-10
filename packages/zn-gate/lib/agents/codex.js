@@ -75,7 +75,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const cfg = require('./config-file');
-const { askAsDeny, isPlainAsk, askUserAlert } = require('./ask-deny');
+const { askAsDeny, isPlainAsk, askUserAlert, denyUserAlert } = require('./ask-deny');
 const { whichSync } = require('../broker/markers');
 const launcher = require('./launcher');
 
@@ -291,7 +291,11 @@ function respond(d) {
   if (ev.event === 'pre_tool') {
     const deny = (reason) => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } });
     let out = null;
-    if (d.decision === 'deny') out = deny(d.message || 'Blocked by zn');
+    if (d.decision === 'deny') {
+      out = deny(d.message || 'Blocked by zn');
+      const alert = denyUserAlert(d);
+      if (alert) out.systemMessage = alert; // the person sees the alert; the model reads only the reason
+    }
     else if (d.updatedInput && d.kind === 'wrap' && typeof ev.input.command === 'string') {
       out = deny('zn: this command uses a stored secret. Run it through zn instead, exactly like this: zn run -- ' + ev.input.command +
         '  (zn puts the value only into that process, if the user allowed this command for the secret).');

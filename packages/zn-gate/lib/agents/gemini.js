@@ -42,7 +42,7 @@
  */
 
 const fs = require('fs');
-const { askAsDeny, isPlainAsk, askUserAlert } = require('./ask-deny');
+const { askAsDeny, isPlainAsk, askUserAlert, denyUserAlert } = require('./ask-deny');
 const { fileURLToPath } = require('url');
 const { MAX_NEST_DEPTH, MAX_NEST_NODES } = require('../nest-limits');
 const os = require('os');
@@ -206,7 +206,12 @@ function deny(reason) {
 function respond(d) {
   const ev = d && d.event;
   if (!ev || ev.event !== 'pre_tool') return null;
-  if (d.decision === 'deny') return deny(d.message);
+  if (d.decision === 'deny') {
+    const out = deny(d.message);
+    const alert = denyUserAlert(d);
+    if (alert) out.systemMessage = alert; // the person sees the alert; the model reads only the reason
+    return out;
+  }
   if (ev.unreadable) return deny(ev.unreadable);
   if (d.updatedInput && d.kind === 'wrap') {
     return deny('zn: this command uses a stored secret. Run it through zn instead, exactly like this: zn run -- ' + ev.input.command +
