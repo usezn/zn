@@ -325,6 +325,8 @@ zn-gate pins approve "$SERVER"
 zn-gate pins approve --all
 ```
 
+In Windows PowerShell, set the variable with a dollar sign: `$SERVER = 'paste-the-server-key-here'`, then `zn-gate pins approve $SERVER`.
+
 `pins` lists the MCP servers that `shield` has pinned and any tools that changed. `pins approve` accepts the changes. Approving is for you: it needs an interactive terminal, asks you to type the server key again, and refuses to run under an AI agent.
 
 Exit codes: `0` done, `2` wrong usage, no terminal, an agent running it, or the approval was not confirmed.
@@ -336,6 +338,8 @@ SERVER='paste-the-server-key-here'
 zn-gate pins approve "$SERVER"
 zn-gate pins approve --all
 ```
+
+In Windows PowerShell, set the variable with a dollar sign: `$SERVER = 'paste-the-server-key-here'`, then `zn-gate pins approve $SERVER`.
 
 Accepts the changed or new tools of one server, or of every server with `--all`.
 
@@ -793,7 +797,7 @@ zn-gate team join -
 # or --include-history to also send the audit records written before you joined
 ```
 
-The three forms: `zn team join <token>`, `zn team join -` and `ZN_TEAM_JOIN_TOKEN=... zn team join`. Where the join token comes from: an argument (`team join <token>`), standard input (`team join -`, reads one line) or the `ZN_TEAM_JOIN_TOKEN` environment variable. An argument wins over the environment variable; `-` means standard input. A token typed as an argument stays in your shell history and is visible in the process list, so zn prints a one-line note when you do that. The token is never printed.
+The three forms: `zn team join <token>`, `zn team join -` and `ZN_TEAM_JOIN_TOKEN=... zn team join` (in Windows PowerShell, run `$env:ZN_TEAM_JOIN_TOKEN = '...'` and then `zn team join`; in Command Prompt, `set ZN_TEAM_JOIN_TOKEN=...` and then `zn team join`). Where the join token comes from: an argument (`team join <token>`), standard input (`team join -`, reads one line) or the `ZN_TEAM_JOIN_TOKEN` environment variable. An argument wins over the environment variable; `-` means standard input. A token typed as an argument stays in your shell history and is visible in the process list, so zn prints a one-line note when you do that. The token is never printed.
 
 Connects this machine to your organization with the join token your admin gave you. It exits `0` only after the organization's first valid policy has been downloaded and applied. If that fails (offline, the policy is refused, or no policy is published yet) it exits `1`; the machine stays registered, `team status` shows the join as pending, and `team sync` finishes it. If your admin has not published a policy yet, it says so and that this is expected: no restrictions apply until one exists, and zn checks again by itself. A join with no token, a token that is expired or already used, and no network each say what happened and the command to run next; the HTTP status or internal code is shown only with `ZN_VERBOSE=1`. Only the audit records written from the join on are uploaded; `--include-history` adds the earlier ones, and only at the first join of an installation.
 

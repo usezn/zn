@@ -31,7 +31,7 @@ Before you paste zn-gate output into an issue, a discussion or a chat, go throug
    - your zn API key (`zn_` followed by 48 characters), the value of `ZN_API_KEY` or `--key`, and a team join token (`znj_...`).
 
    The [list of files and folders](files-and-folders.md#who-creates-each-one-and-how-to-remove-it) says what each file in `~/.zn` is.
-5. **Look over verbose output.** `ZN_VERBOSE=1` and `DEBUG=zn` add technical details of errors. Read them like the rest, and leave out paths or names you would not share.
+5. **Look over verbose output.** `ZN_VERBOSE=1` and `DEBUG=zn` add technical details of errors. Read them like the rest, and leave out paths or names you would not share. To set one for a single command: in Bash, put it before the command (`ZN_VERBOSE=1 zn unlock`); in Windows PowerShell, run `$env:ZN_VERBOSE = '1'` first and `Remove-Item Env:ZN_VERBOSE` afterwards; in Command Prompt, run `set ZN_VERBOSE=1` first and `set ZN_VERBOSE=` afterwards.
 6. **If a secret went into a post, treat it as leaked.** Replace the secret first, then remove the post. You can revoke a zn API key at <https://usezn.com/api-keys/>.
 
 ## Symptoms by command

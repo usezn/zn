@@ -24,8 +24,16 @@ Install it in a virtual environment. Many recent Linux systems, and Homebrew's P
 
 ```bash
 python3 -m venv .venv
-.venv/bin/pip install zn-gate      # Windows: .venv\Scripts\pip install zn-gate
-.venv/bin/zn-gate scan .           # Windows: .venv\Scripts\zn-gate scan .
+.venv/bin/pip install zn-gate
+.venv/bin/zn-gate scan .
+```
+
+In Windows PowerShell or Command Prompt, use `py` and the `Scripts` folder instead (`python3` and `.venv/bin` do not exist there):
+
+```powershell
+py -m venv .venv
+.venv\Scripts\pip install zn-gate
+.venv\Scripts\zn-gate scan .
 ```
 
 `zn-gate` is installed inside the environment, so run it as shown, or run `source .venv/bin/activate` once in each terminal and then `zn-gate scan .` (Windows: `.venv\Scripts\activate`).

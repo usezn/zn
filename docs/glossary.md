@@ -155,6 +155,8 @@ npx -y zn-gate check
 echo $?
 ```
 
+In Windows PowerShell, `$?` is `True` or `False`, not the number: run `echo $LASTEXITCODE` instead. In Command Prompt, run `echo %ERRORLEVEL%`.
+
 The check prints one line for each agent, such as `OK Claude Code  blocked the .env file and allowed the ordinary file.` It exits with `0` only when every agent that is set up for your user is protected. See [Check that it works](check.md).
 
 For setup steps, start with the [README](../README.md#install).

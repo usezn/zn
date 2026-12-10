@@ -150,8 +150,16 @@ On Debian and Ubuntu, install `python3-venv` and `python3-pip` first: `sudo apt 
 
 ```bash
 python3 -m venv .venv
-.venv/bin/pip install zn-gate      # Windows: .venv\Scripts\pip install zn-gate
-.venv/bin/zn-gate scan .           # Windows: .venv\Scripts\zn-gate scan .
+.venv/bin/pip install zn-gate
+.venv/bin/zn-gate scan .
+```
+
+In Windows PowerShell or Command Prompt, use the same steps with `py` and the `Scripts` folder (`python3` and `.venv/bin` do not exist there):
+
+```powershell
+py -m venv .venv
+.venv\Scripts\pip install zn-gate
+.venv\Scripts\zn-gate scan .
 ```
 
 `zn-gate` is installed inside the environment, so run it as shown, or run `source .venv/bin/activate` once in each terminal and then `zn-gate scan .` (Windows: `.venv\Scripts\activate`).
@@ -251,11 +259,19 @@ printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"c
   | npx -y zn-gate@latest mcp
 ```
 
+In Windows PowerShell, `printf` and the backslash line break do not exist. Use one line with `npx.cmd`:
+
+```powershell
+'{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"check_tool_result","arguments":{"tool_name":"read_file","content":"AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE\nDATABASE_URL=postgres://app:hunter2@db:5432/main"}}}' | npx.cmd -y zn-gate@latest mcp
+```
+
 Python equivalent:
 
 ```bash
 .venv/bin/python -c "from zn_gate import sanitize_tool_result as s; print(s('read_file', 'AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE')['sanitized_content'])"
 ```
+
+On Windows, run `.venv\Scripts\python` with the same `-c` text.
 
 ## What each piece does
 

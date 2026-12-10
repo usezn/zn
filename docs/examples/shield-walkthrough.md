@@ -82,6 +82,8 @@ SERVER='paste-the-server-key-here'
 npx -y zn-gate pins approve "$SERVER"
 ```
 
+In Windows PowerShell, use `$SERVER = 'paste-the-server-key-here'` and then `npx.cmd -y zn-gate pins approve $SERVER`.
+
 Use the key that `pins` prints. zn-gate asks you to type the server key again before it approves; if what you typed does not match, nothing changes and you can run the command again. After approval the changed tools are pinned as the shield last saw them, and they work again the next time the agent lists the tools of the server.
 
 Approval is your decision, not the decision of your agent: the command needs an interactive terminal and is refused when an AI agent runs it. To approve every server with pending changes at once, use `npx -y zn-gate pins approve --all`.

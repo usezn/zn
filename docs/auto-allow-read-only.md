@@ -89,6 +89,8 @@ zn-gate keeps a small local counter of how many prompts it saved, in `auto-allow
 cat ~/.zn/auto-allow.json
 ```
 
+In Windows PowerShell, use `Get-Content "$HOME\.zn\auto-allow.json"`. In Command Prompt, use `type "%USERPROFILE%\.zn\auto-allow.json"`.
+
 The file holds, for each session, a number and the time of the last allowed call. For example:
 
 ```json

@@ -90,11 +90,11 @@ This is a summary of the sections below. Each command is run in your own termina
 
 ## What stays after uninstall
 
-`zn-gate uninstall` removes the hooks, the plugin and the launcher scripts, and keeps the rest. These are what stays, and how to remove each one by hand:
+`zn-gate uninstall` removes the hooks, the plugin and the launcher scripts, and keeps the rest. These are what stays, and how to remove each one by hand. On Windows, `~` means your user folder, so `~/.zn` is `C:\Users\<you>\.zn`. On Windows, the hooks that zn writes for Codex CLI, Cursor, Gemini CLI and Antigravity are inline PowerShell commands, so there is no launcher script for them in `~/.zn/hooks`:
 
-- **Compile cache** (`~/.zn/cache/compile/`). Compiled copies of zn-gate's code, which make the hooks start faster. Safe to delete: zn-gate rebuilds it on the next hook call. Remove it with `rm -rf ~/.zn/cache/compile`.
-- **Decision log** (`~/.zn/evidence.jsonl`). What zn-gate allowed or blocked. Kept on purpose. Remove it with `rm ~/.zn/evidence.jsonl` if you do not need that history; it cannot be recovered afterwards.
-- **Empty launcher folder** (`~/.zn/hooks`). The launcher scripts are removed, but the folder stays. Remove it with `rmdir ~/.zn/hooks`, which works only when the folder is empty.
+- **Compile cache** (`~/.zn/cache/compile/`). Compiled copies of zn-gate's code, which make the hooks start faster. Safe to delete: zn-gate rebuilds it on the next hook call. Remove it with `rm -rf ~/.zn/cache/compile` (in Windows PowerShell: `Remove-Item -Recurse -Force -LiteralPath (Join-Path $HOME '.zn\cache\compile')`; `rm -rf` does not work there).
+- **Decision log** (`~/.zn/evidence.jsonl`). What zn-gate allowed or blocked. Kept on purpose. Remove it with `rm ~/.zn/evidence.jsonl` if you do not need that history (in Windows PowerShell: `Remove-Item -LiteralPath (Join-Path $HOME '.zn\evidence.jsonl')`); it cannot be recovered afterwards.
+- **Empty launcher folder** (`~/.zn/hooks`). The launcher scripts are removed, but the folder stays. Remove it with `rmdir ~/.zn/hooks`, which works only when the folder is empty (in Windows PowerShell: `Remove-Item -LiteralPath (Join-Path $HOME '.zn\hooks')`; it asks before it removes a folder that still has files, so answer No).
 - **Empty hooks files.** Codex CLI keeps `~/.codex/hooks.json` (or the file in the folder that `CODEX_HOME` names), which holds `{}` when it had nothing else in it. Cursor keeps `~/.cursor/hooks.json` with an empty `"hooks": {}` entry. Google Antigravity deletes its file when nothing else is in it. Empty hooks files do nothing; delete them by hand if you want them gone.
 - **Settings backups** (`*.bak-zn-<time>`, for example `hooks.json.bak-zn-20261111T101010`). A copy of each settings file, written in the same folder before uninstall changed it. Do not copy one back unless you want the hooks back, because it still has them. Remove them by hand when you no longer need them.
 

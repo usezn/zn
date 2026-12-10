@@ -37,7 +37,9 @@ exactly as the agent does, and times it until the process exits:
   could not check the output, or if a case with secrets has no zn marker in place of them.
 
 ```bash
-cd packages/zn-gate && npm ci --ignore-scripts && cd ../..
+cd packages/zn-gate
+npm ci --ignore-scripts
+cd ../..
 node bench/hook_latency_matrix.js --runs 40
 ```
 
@@ -49,7 +51,9 @@ and each result is also given as its p95 divided by that start-up time.
 Use the two commands from [How it is measured](#how-it-is-measured), from the root of a clone of the repository:
 
 ```bash
-cd packages/zn-gate && npm ci --ignore-scripts && cd ../..
+cd packages/zn-gate
+npm ci --ignore-scripts
+cd ../..
 node bench/hook_latency_matrix.js --runs 40
 ```
 

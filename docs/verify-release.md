@@ -91,6 +91,8 @@ to a prerelease.
 In the examples below, replace `v1.12.0` / `1.12.0` with the version you are
 checking, and `build-release.yml` with `release.yml` for a version up to 1.11.x.
 
+The blocks are written for Bash. On Windows, the simplest way is Git Bash (it comes with Git for Windows): every command below runs there as printed. In Windows PowerShell or Command Prompt, write each command on one line (delete the backslash at the end of each line and join the lines with a space), and use the PowerShell forms given under steps 1, 4 and 7.
+
 ## 1. Checksums
 
 Download the files and `SHA256SUMS` from the
@@ -99,6 +101,13 @@ Download the files and `SHA256SUMS` from the
 ```sh
 sha256sum --ignore-missing -c SHA256SUMS      # Linux
 shasum -a 256 --ignore-missing -c SHA256SUMS  # macOS
+```
+
+In Windows PowerShell, print the hash of each file and the line for it in `SHA256SUMS`, and check that the two hashes are the same (letter case does not matter):
+
+```powershell
+Get-FileHash .\zn-gate-1.12.0.tgz -Algorithm SHA256
+Select-String -Path SHA256SUMS -Pattern 'zn-gate-1.12.0.tgz'
 ```
 
 Checksums only prove the files match `SHA256SUMS`. Check the signature on
@@ -181,6 +190,15 @@ openssl dgst -sha512 -binary zn-gate-1.5.0.tgz | openssl base64 -A
 The first command prints `sha512-` followed by the same text the second one
 prints.
 
+In Windows PowerShell (no `openssl` needed):
+
+```powershell
+npm.cmd view zn-gate@1.5.0 dist.integrity
+$f = [IO.File]::OpenRead((Resolve-Path .\zn-gate-1.5.0.tgz).Path)
+[Convert]::ToBase64String([Security.Cryptography.SHA512]::Create().ComputeHash($f))
+$f.Dispose()
+```
+
 ## 5. PyPI
 
 Each file on [pypi.org/project/zn-gate](https://pypi.org/project/zn-gate/)
@@ -244,6 +262,13 @@ gh attestation verify zn-gate-1.12.0.tgz \
   --predicate-type https://cyclonedx.org/bom \
   --format json --jq '.[].verificationResult.statement.predicate' > attested.cdx.json
 diff <(jq -S . attested.cdx.json) <(jq -S . zn-gate-1.12.0.cdx.json) && echo "same SBOM"
+```
+
+In Windows PowerShell, `>` writes a UTF-16 file, so let Command Prompt write the file, then compare (no output from `Compare-Object` means the two are the same; `jq` must be installed):
+
+```powershell
+cmd /c "gh attestation verify zn-gate-1.12.0.tgz --repo usezn/zn --predicate-type https://cyclonedx.org/bom --format json --jq .[].verificationResult.statement.predicate > attested.cdx.json"
+Compare-Object (jq -S . attested.cdx.json) (jq -S . zn-gate-1.12.0.cdx.json)
 ```
 
 The SBOM files also have build provenance attestations and Sigstore bundles

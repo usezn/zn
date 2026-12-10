@@ -122,7 +122,14 @@ In Codex, approve the new hooks with `/hooks`. In Cursor, shell output and file 
 
 ```bash
 python3 -m venv .venv
-.venv/bin/pip install zn-gate      # Windows: .venv\Scripts\pip install zn-gate
+.venv/bin/pip install zn-gate
+```
+
+In Windows PowerShell or Command Prompt, use `py` and the `Scripts` folder instead (`python3` and `.venv/bin` do not exist there):
+
+```powershell
+py -m venv .venv
+.venv\Scripts\pip install zn-gate
 ```
 
 **zn-gate as an MCP server only** (the agent calls it when it decides to; not automatic protection):
@@ -206,6 +213,12 @@ This runs the local self-test (51 curated vectors: 26 attacks, 25 benign) and sh
 ```bash
 printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"check_tool_result","arguments":{"tool_name":"read_file","content":"AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE\nDATABASE_URL=postgres://app:hunter2@db:5432/main"}}}' \
   | npx -y zn-gate@latest mcp
+```
+
+In Windows PowerShell, `printf` and the backslash line break do not exist. Use one line with `npx.cmd`:
+
+```powershell
+'{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"check_tool_result","arguments":{"tool_name":"read_file","content":"AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE\nDATABASE_URL=postgres://app:hunter2@db:5432/main"}}}' | npx.cmd -y zn-gate@latest mcp
 ```
 
 Example: [protect the tools of a Vercel AI SDK agent](https://github.com/usezn/zn/tree/main/examples/vercel-ai-sdk).
