@@ -72,7 +72,7 @@ What goes where on your machine, and what can leave it:
 ## Key Architectural Principles
 
 1. **Minimal Dependencies:**
-   `zn-gate-py` (PyPI) uses the Python standard library only. `zn-gate` (npm) has no runtime dependencies except `age-encryption` (and its `@noble`/`@scure` dependencies) for the secret vault, bundled in the npm package at the versions pinned in `package-lock.json`. No native compilation.
+   `zn-gate-py` (PyPI) uses the Python standard library only. `zn-gate` (npm) has no runtime dependencies except `age-encryption` (and its `@noble`/`@scure` dependencies) for the secret vault, bundled in the npm package at the versions pinned in `package-lock.json`. Installing never compiles anything: the npm package includes small prebuilt static launcher binaries for Linux x64 and arm64 that start the hook quickly, and everything else is JavaScript.
 
 2. **Deterministic Local Fast Path:**
    Local evaluation uses compiled regular expressions, homoglyph normalization, and a 2048-entry LRU cache. Measured latencies by input size, with hardware and the script to reproduce them, are in the [npm package README](../packages/zn-gate/README.md#performance-local-rules-engine-no-network).
