@@ -45,6 +45,16 @@ A saved key is only ever sent to <https://api.usezn.com>. `--url` and `ZN_API_UR
 - `zn-gate disconnect` removes the key from this computer and turns the cloud check off. If a key is saved, it then asks whether to also revoke it on usezn.com, so it stops working everywhere; the default is no, and only an explicit yes sends anything (one request to <https://api.usezn.com> with the key, over the same checked connection `connect` uses). The local copy is removed even if the revoke request fails. If it fails, the command says so and points you to <https://usezn.com/api-keys/>, where you can revoke the key yourself. `zn-gate disconnect --revoke` skips the question and `--no-revoke` never revokes and makes no network call. Like `connect`, the command only runs in your own terminal: with no terminal, or from an AI agent, it refuses and changes nothing, so nothing is revoked. If the system keychain cannot be reached, zn still removes its own connect setting and says so, and tells you to delete the item named `zn-cloud` in your keychain app and to revoke the key at <https://usezn.com/api-keys/>. If the key is kept in the zn vault and the vault is locked, nothing is removed: run `zn unlock` and then `zn-gate disconnect` again.
 - A key in `--key` or `ZN_API_KEY` is used instead of the saved one. `ZN_LOCAL_ONLY=true` or `--local-only` turns the cloud check off even when connected.
 
+## Plain output in CI logs
+
+`zn-gate connect` and `zn-gate disconnect` only run in your own terminal, but commands such as `zn-gate status` and `zn-gate analyze` also run in CI pipelines. Set `NO_COLOR=1` to turn off ANSI color codes, emoji and box-drawing characters, so CI logs and saved terminal transcripts hold plain ASCII text without escape sequences:
+
+```bash
+NO_COLOR=1 npx -y zn-gate status
+```
+
+Any non-empty value of `NO_COLOR` works, and `TERM=dumb` does the same. A set `CI` variable already turns off emoji and box-drawing characters, but not colors. See [Settings at a glance](cli.md#settings-at-a-glance) for details.
+
 ## If something fails
 
 - **It refuses to run**: it only runs in a terminal you type in. Open your own terminal and run it there, not through an AI agent or a script.
