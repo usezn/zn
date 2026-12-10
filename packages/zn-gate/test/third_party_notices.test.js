@@ -44,3 +44,37 @@ test('the files list of package.json includes the notices file', () => {
   assert.ok(pkg.files.includes('THIRD_PARTY_NOTICES.md'));
   assert.ok(fs.existsSync(path.join(root, 'THIRD_PARTY_NOTICES.md')));
 });
+
+// Walk the runtime closure of package.json dependencies through the lockfile
+// (Node resolution: nested node_modules first, then parents) and require every
+// resolved name@version to appear in the notices table.
+test('every runtime dependency in package-lock.json is listed in the notices', () => {
+  const lock = JSON.parse(fs.readFileSync(path.join(root, 'package-lock.json'), 'utf8'));
+  const pk = lock.packages;
+  const seen = new Map();
+  function resolve(from, name) {
+    let base = from;
+    for (;;) {
+      const key = (base ? base + '/' : '') + 'node_modules/' + name;
+      if (pk[key]) return key;
+      if (!base) return null;
+      const i = base.lastIndexOf('/node_modules/');
+      base = i === -1 ? '' : base.slice(0, i);
+    }
+  }
+  function walk(from, deps) {
+    for (const name of Object.keys(deps || {})) {
+      const key = resolve(from, name);
+      assert.ok(key, name + ' is not resolvable in package-lock.json');
+      if (seen.has(key)) continue;
+      seen.set(key, name + '@' + pk[key].version);
+      walk(key, pk[key].dependencies);
+    }
+  }
+  walk('', pkg.dependencies);
+  assert.ok(seen.size > 0);
+  const listed = new Set(tableRows(notices).map((r) => r.name + '@' + r.version));
+  for (const id of seen.values()) {
+    assert.ok(listed.has(id), id + ' is a runtime dependency but is missing from THIRD_PARTY_NOTICES.md');
+  }
+});
