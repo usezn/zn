@@ -654,6 +654,13 @@ pub struct FusionConfig {
     /// Model version id; must match the exported score fixture's `model_id`.
     #[serde(default = "default_fusion_model_id")]
     pub model_id: String,
+
+    /// Pinned SHA-256 of the model files, by file name (`model.onnx` or `model_int8.onnx`,
+    /// `tokenizer.json`, `config.json`, `head.json`). When set, every file read must be listed and
+    /// must match, or the model is not loaded and fusion degrades to the rules gate. Empty: the files
+    /// are used as they are (a warning is logged).
+    #[serde(default)]
+    pub file_sha256: std::collections::BTreeMap<String, String>,
 }
 
 impl Default for FusionConfig {
@@ -663,6 +670,7 @@ impl Default for FusionConfig {
             tau: default_fusion_tau(),
             model_path: default_fusion_model_path(),
             model_id: default_fusion_model_id(),
+            file_sha256: Default::default(),
         }
     }
 }

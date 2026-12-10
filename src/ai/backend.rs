@@ -8,9 +8,11 @@
 use anyhow::{Error as E, Result};
 use candle_core::{Device, Tensor};
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::path::Path;
 use tokenizers::Tokenizer;
+use tracing::warn;
 
 /// Optional linear attack/benign head: `logit = w . v + b`.
 #[derive(Debug, Clone, Deserialize)]
@@ -20,14 +22,115 @@ pub struct Head {
     pub threshold: f32,
 }
 
+/// Expected SHA-256 of model files, by file name (`head.json`, `model.onnx`, `tokenizer.json`, ...).
+///
+/// With no pin at all the files are read as they are (the caller says so in the log). With at least one pin
+/// the check is strict: every file that is read must have a pin and must match it, and a file that does
+/// not is an error, so a changed `head.json` or `model.onnx` cannot change a verdict.
+#[derive(Debug, Clone, Default)]
+pub struct ModelPins(HashMap<String, String>);
+
+impl ModelPins {
+    pub fn new<I, K, V>(pins: I) -> Self
+    where
+        I: IntoIterator<Item = (K, V)>,
+        K: Into<String>,
+        V: Into<String>,
+    {
+        Self(
+            pins.into_iter()
+                .map(|(k, v)| (k.into(), v.into().to_ascii_lowercase()))
+                .collect(),
+        )
+    }
+
+    /// True when no file is pinned.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Check `bytes`, read from `name`, against the pin.
+    fn verify(&self, name: &str, bytes: &[u8]) -> Result<()> {
+        if self.0.is_empty() {
+            return Ok(());
+        }
+        self.verify_digest(name, hex::encode(Sha256::digest(bytes)))
+    }
+
+    /// Fails closed, with a clear log line, when the file has no pin or its digest differs.
+    fn verify_digest(&self, name: &str, actual: String) -> Result<()> {
+        let Some(expected) = self.0.get(name) else {
+            warn!("MODEL FILE REFUSED: {name} has no pinned SHA-256 and file pinning is on");
+            anyhow::bail!(
+                "{name}: no pinned SHA-256 (file pinning is on and this file is not pinned)"
+            );
+        };
+        if actual != *expected {
+            warn!(
+                "MODEL FILE REFUSED: {name} SHA-256 mismatch (expected {expected}, got {actual})"
+            );
+            anyhow::bail!("{name}: SHA-256 mismatch (expected {expected}, got {actual})");
+        }
+        Ok(())
+    }
+
+    /// Hash `dir/name` as a stream and check it against the pin.
+    fn verify_file(&self, dir: &Path, name: &str) -> Result<()> {
+        if self.0.is_empty() {
+            return Ok(());
+        }
+        use std::io::Read;
+        let mut f = std::fs::File::open(dir.join(name))?;
+        let mut hasher = Sha256::new();
+        let mut buf = vec![0u8; 64 * 1024];
+        loop {
+            let n = f.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buf[..n]);
+        }
+        self.verify_digest(name, hex::encode(hasher.finalize()))
+    }
+
+    /// Read `dir/name` once and check the bytes that were read, so what is checked is what is used.
+    fn read(&self, dir: &Path, name: &str) -> Result<Vec<u8>> {
+        let bytes = std::fs::read(dir.join(name))?;
+        self.verify(name, &bytes)?;
+        Ok(bytes)
+    }
+}
+
 impl Head {
     pub fn load(model_dir: &Path) -> Result<Option<Self>> {
+        Self::load_pinned(model_dir, &ModelPins::default())
+    }
+
+    /// Like `load`, but `head.json` must match its pin when there are pins. A missing file is logged.
+    pub fn load_pinned(model_dir: &Path, pins: &ModelPins) -> Result<Option<Self>> {
         let p = model_dir.join("head.json");
         if !p.exists() {
+            warn!(
+                "head.json not found in {}: no classifier head, classify() returns no probability",
+                model_dir.display()
+            );
             return Ok(None);
         }
-        let h: Head = serde_json::from_str(&std::fs::read_to_string(p)?)?;
+        let bytes = pins.read(model_dir, "head.json")?;
+        let h: Head = serde_json::from_slice(&bytes)?;
         Ok(Some(h))
+    }
+
+    /// Reject a head whose weights do not have the length of the vectors it scores.
+    pub fn check_dim(&self, dim: usize) -> Result<()> {
+        if self.weights.len() != dim {
+            anyhow::bail!(
+                "head.json has {} weights but the vectors have {} values",
+                self.weights.len(),
+                dim
+            );
+        }
+        Ok(())
     }
 
     pub fn probability(&self, v: &[f32]) -> f32 {
@@ -173,7 +276,13 @@ impl super::ModelBackend for CandleBert {
         Ok(v)
     }
     fn classify(&self, v: &[f32]) -> Result<Option<f32>> {
-        Ok(self.head.as_ref().map(|h| h.probability(v)))
+        match self.head.as_ref() {
+            Some(h) => {
+                h.check_dim(v.len())?;
+                Ok(Some(h.probability(v)))
+            }
+            None => Ok(None),
+        }
     }
     fn name(&self) -> &str {
         &self.name
@@ -205,11 +314,25 @@ impl OnnxModel {
 
     /// Alternate weights file (e.g. the int8 re-export used by the fusion gate).
     pub fn open(model_dir: &Path, weights: &str) -> Result<Self> {
+        Self::open_pinned(model_dir, weights, &ModelPins::default())
+    }
+
+    /// Like `open`, but every file read (weights, `tokenizer.json`, `config.json`, `head.json`) is checked
+    /// against its pinned SHA-256 before it is used, and a mismatch is an error.
+    pub fn open_pinned(model_dir: &Path, weights: &str, pins: &ModelPins) -> Result<Self> {
+        // candle-onnx only reads from a path, so the weights are hashed first and then loaded by path.
+        pins.verify_file(model_dir, weights)?;
         let proto = candle_onnx::read_file(model_dir.join(weights))?;
-        let tokenizer = Tokenizer::from_file(model_dir.join("tokenizer.json")).map_err(E::msg)?;
-        let seq = if model_dir.join("config.json").exists() {
-            let c: serde_json::Value =
-                serde_json::from_str(&std::fs::read_to_string(model_dir.join("config.json"))?)?;
+        let tokenizer_bytes = pins.read(model_dir, "tokenizer.json")?;
+        let tokenizer = Tokenizer::from_bytes(&tokenizer_bytes).map_err(E::msg)?;
+        let config: Option<serde_json::Value> = if model_dir.join("config.json").exists() {
+            Some(serde_json::from_slice(
+                &pins.read(model_dir, "config.json")?,
+            )?)
+        } else {
+            None
+        };
+        let seq = if let Some(c) = &config {
             c.get("zn_onnx_seq")
                 .and_then(|v| v.as_u64())
                 .map(|v| v as usize)
@@ -217,9 +340,7 @@ impl OnnxModel {
         } else {
             DEFAULT_SEQ
         };
-        let dim = if model_dir.join("config.json").exists() {
-            let c: serde_json::Value =
-                serde_json::from_str(&std::fs::read_to_string(model_dir.join("config.json"))?)?;
+        let dim = if let Some(c) = &config {
             c.get("hidden_size")
                 .and_then(|v| v.as_u64())
                 .map(|v| v as usize)
@@ -235,11 +356,15 @@ impl OnnxModel {
             .get_padding()
             .map(|p| p.pad_id as i64)
             .unwrap_or(0);
+        let head = Head::load_pinned(model_dir, pins)?;
+        if let Some(h) = &head {
+            h.check_dim(dim)?;
+        }
         Ok(Self {
             model: proto,
             tokenizer,
             device: Device::Cpu,
-            head: Head::load(model_dir)?,
+            head,
             name,
             dim,
             seq,
@@ -322,7 +447,13 @@ impl super::ModelBackend for OnnxModel {
         self.embed(text)
     }
     fn classify(&self, v: &[f32]) -> Result<Option<f32>> {
-        Ok(self.head.as_ref().map(|h| h.probability(v)))
+        match self.head.as_ref() {
+            Some(h) => {
+                h.check_dim(v.len())?;
+                Ok(Some(h.probability(v)))
+            }
+            None => Ok(None),
+        }
     }
     fn name(&self) -> &str {
         &self.name
@@ -868,6 +999,7 @@ mod tests {
     #[test]
     fn onnx_head_json_turns_classify_into_a_probability() {
         let dir = stub_model_dir(None);
+        std::fs::write(dir.path().join("config.json"), r#"{"hidden_size":2}"#).unwrap();
         std::fs::write(
             dir.path().join("head.json"),
             r#"{"weights":[1.0,1.0],"bias":0.0,"threshold":0.5}"#,
@@ -889,5 +1021,138 @@ mod tests {
         assert!(m.embed("hello").is_err());
         assert!(m.embed_masked("hello").is_err());
         assert!(m.embed("").is_err());
+    }
+
+    // ----- pinned files and head length ---------------------------------------
+
+    fn sha(path: &Path) -> String {
+        hex::encode(Sha256::digest(std::fs::read(path).unwrap()))
+    }
+
+    /// A stub dir with all four files and a pin for each.
+    fn pinned_dir() -> (tempfile::TempDir, ModelPins) {
+        let dir = stub_model_dir(None);
+        std::fs::write(
+            dir.path().join("config.json"),
+            r#"{"zn_onnx_seq":4,"hidden_size":2}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("head.json"),
+            r#"{"weights":[1.0,1.0],"bias":0.0,"threshold":0.5}"#,
+        )
+        .unwrap();
+        let pins = ModelPins::new(
+            ["model.onnx", "tokenizer.json", "config.json", "head.json"]
+                .map(|n| (n, sha(&dir.path().join(n)))),
+        );
+        (dir, pins)
+    }
+
+    fn pinned_err(dir: &Path, pins: &ModelPins) -> String {
+        match OnnxModel::open_pinned(dir, "model.onnx", pins) {
+            Ok(_) => panic!("expected the pinned load to fail"),
+            Err(e) => format!("{e:#}"),
+        }
+    }
+
+    #[test]
+    fn pinned_files_that_match_load() {
+        let (dir, pins) = pinned_dir();
+        let m = OnnxModel::open_pinned(dir.path(), "model.onnx", &pins).expect("pinned load");
+        assert_eq!(m.dim(), 2);
+        assert!(m.head.is_some());
+    }
+
+    #[test]
+    fn a_changed_file_is_refused_whichever_file_it_is() {
+        for name in ["model.onnx", "tokenizer.json", "config.json", "head.json"] {
+            let (dir, pins) = pinned_dir();
+            let path = dir.path().join(name);
+            let mut bytes = std::fs::read(&path).unwrap();
+            bytes.extend_from_slice(b" ");
+            std::fs::write(&path, bytes).unwrap();
+            let err = pinned_err(dir.path(), &pins);
+            assert!(
+                err.contains(name) && err.contains("mismatch"),
+                "{name}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_swapped_head_cannot_change_the_scores() {
+        let (dir, pins) = pinned_dir();
+        std::fs::write(
+            dir.path().join("head.json"),
+            r#"{"weights":[-9.0,-9.0],"bias":-9.0,"threshold":0.5}"#,
+        )
+        .unwrap();
+        assert!(pinned_err(dir.path(), &pins).contains("head.json"));
+        assert!(Head::load_pinned(dir.path(), &pins).is_err());
+    }
+
+    #[test]
+    fn with_pins_on_a_file_without_a_pin_is_refused() {
+        let (dir, _) = pinned_dir();
+        let pins = ModelPins::new([("model.onnx", sha(&dir.path().join("model.onnx")))]);
+        let err = pinned_err(dir.path(), &pins);
+        assert!(
+            err.contains("tokenizer.json") && err.contains("no pinned"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn pins_are_matched_ignoring_the_case_of_the_hex() {
+        let (dir, _) = pinned_dir();
+        let pins = ModelPins::new(
+            ["model.onnx", "tokenizer.json", "config.json", "head.json"]
+                .map(|n| (n, sha(&dir.path().join(n)).to_ascii_uppercase())),
+        );
+        assert!(OnnxModel::open_pinned(dir.path(), "model.onnx", &pins).is_ok());
+    }
+
+    #[test]
+    fn no_pins_means_the_files_are_used_as_found() {
+        let (dir, _) = pinned_dir();
+        assert!(ModelPins::default().is_empty());
+        assert!(OnnxModel::open_pinned(dir.path(), "model.onnx", &ModelPins::default()).is_ok());
+    }
+
+    #[test]
+    fn a_head_with_the_wrong_number_of_weights_is_rejected() {
+        let dir = stub_model_dir(None);
+        std::fs::write(dir.path().join("config.json"), r#"{"hidden_size":3}"#).unwrap();
+        std::fs::write(
+            dir.path().join("head.json"),
+            r#"{"weights":[1.0,1.0],"bias":0.0,"threshold":0.5}"#,
+        )
+        .unwrap();
+        let err = load_err(dir.path());
+        assert!(
+            err.contains("2 weights") && err.contains("3 values"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn classify_rejects_a_vector_of_another_length_than_the_head() {
+        let h = Head {
+            weights: vec![1.0, 1.0],
+            bias: 0.0,
+            threshold: 0.5,
+        };
+        assert!(h.check_dim(2).is_ok());
+        assert!(h.check_dim(3).is_err());
+        let dir = stub_model_dir(None);
+        std::fs::write(dir.path().join("config.json"), r#"{"hidden_size":2}"#).unwrap();
+        std::fs::write(
+            dir.path().join("head.json"),
+            r#"{"weights":[1.0,1.0],"bias":0.0,"threshold":0.5}"#,
+        )
+        .unwrap();
+        let m = OnnxModel::new(dir.path()).unwrap();
+        assert!(m.classify(&[0.0, 0.0, 0.0]).is_err());
     }
 }

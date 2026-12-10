@@ -12,7 +12,7 @@
 //! `ml/eval.py --export-scores` fixture, which is what the offline tau policy
 //! and the parity test compare against.
 
-use crate::ai::{Head, OnnxModel};
+use crate::ai::{Head, ModelPins, OnnxModel};
 use crate::config::FusionConfig;
 use anyhow::{anyhow, Result};
 use std::sync::{Arc, OnceLock};
@@ -36,12 +36,17 @@ impl NeuralEngine {
     /// candle-onnx 0.9.2 cannot evaluate. Upgrade path: per-channel
     /// calibrated int8 that passes the parity gate, then prefer it for size.
     pub fn new(model_dir: &std::path::Path) -> Result<Self> {
+        Self::new_pinned(model_dir, &ModelPins::default())
+    }
+
+    /// Like `new`, but each file is checked against `pins` before it is used (see `ModelPins`).
+    pub fn new_pinned(model_dir: &std::path::Path, pins: &ModelPins) -> Result<Self> {
         let mut last_err = None;
         for (weights, drift_warn) in [("model.onnx", false), ("model_int8.onnx", true)] {
             if !model_dir.join(weights).exists() {
                 continue;
             }
-            match Self::try_weights(model_dir, weights) {
+            match Self::try_weights(model_dir, weights, pins) {
                 Ok(engine) => {
                     if drift_warn {
                         warn!(
@@ -59,9 +64,14 @@ impl NeuralEngine {
         ))
     }
 
-    fn try_weights(model_dir: &std::path::Path, weights: &'static str) -> Result<Self> {
-        let model = OnnxModel::open(model_dir, weights)?;
-        let head = Head::load(model_dir)?.ok_or_else(|| anyhow!("missing head.json"))?;
+    fn try_weights(
+        model_dir: &std::path::Path,
+        weights: &'static str,
+        pins: &ModelPins,
+    ) -> Result<Self> {
+        let model = OnnxModel::open_pinned(model_dir, weights, pins)?;
+        let head =
+            Head::load_pinned(model_dir, pins)?.ok_or_else(|| anyhow!("missing head.json"))?;
         let engine = Self {
             model,
             head,
@@ -98,7 +108,11 @@ pub fn shared_engine(cfg: &FusionConfig) -> Option<Arc<NeuralEngine>> {
     }
     FUSION_ENGINE
         .get_or_init(|| {
-            match NeuralEngine::new(&crate::ai::embedder::expand_tilde(&cfg.model_path)) {
+            let pins = ModelPins::new(cfg.file_sha256.clone());
+            if pins.is_empty() {
+                warn!("FUSION: model files are not pinned (fusion.file_sha256 is empty): they are used as found in the model folder");
+            }
+            match NeuralEngine::new_pinned(&crate::ai::embedder::expand_tilde(&cfg.model_path), &pins) {
                 Ok(e) => {
                     info!("FUSION: neural camera loaded (model_id={})", cfg.model_id);
                     Some(Arc::new(e))
@@ -535,7 +549,7 @@ mod tests {
     #[test]
     fn neural_try_weights_without_head_is_an_error() {
         let dir = fake_model_dir(&["model.onnx"], false);
-        let err = NeuralEngine::try_weights(dir.path(), "model.onnx")
+        let err = NeuralEngine::try_weights(dir.path(), "model.onnx", &ModelPins::default())
             .err()
             .expect("must fail");
         assert!(err.to_string().contains("missing head.json"), "{err}");
@@ -545,7 +559,9 @@ mod tests {
     fn neural_try_weights_without_tokenizer_is_an_error() {
         let dir = fake_model_dir(&["model.onnx"], true);
         std::fs::remove_file(dir.path().join("tokenizer.json")).unwrap();
-        assert!(NeuralEngine::try_weights(dir.path(), "model.onnx").is_err());
+        assert!(
+            NeuralEngine::try_weights(dir.path(), "model.onnx", &ModelPins::default()).is_err()
+        );
     }
 
     #[test]
@@ -602,6 +618,7 @@ mod tests {
             model_path: dir.to_string_lossy().to_string(),
             model_id: "fake-model".to_string(),
             tau,
+            file_sha256: Default::default(),
         };
         // The fake model scores every input sigmoid(2.0) = 0.8808.
         let expected = 0.880_797_f32;

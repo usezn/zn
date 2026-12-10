@@ -5,7 +5,7 @@ pub mod memory;
 pub mod registry;
 
 // Re-export key types
-pub use backend::{CandleBert, FastBootBackend, Head, OnnxModel};
+pub use backend::{CandleBert, FastBootBackend, Head, ModelPins, OnnxModel};
 pub use canary::{CanaryDeployer, CanaryStats};
 pub use embedder::{Embedder, Embedding};
 pub use memory::{MemoryError, VectorMemory};
