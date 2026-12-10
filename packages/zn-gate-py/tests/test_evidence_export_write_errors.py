@@ -8,7 +8,6 @@ Only temporary folders and invented values.
 import errno
 import os
 import shutil
-import stat
 import subprocess
 import sys
 
