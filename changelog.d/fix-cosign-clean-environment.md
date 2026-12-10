@@ -1,0 +1,2 @@
+### Security
+- The signed instruction files check starts `cosign` with a minimal environment: only `PATH`, the proxy and TLS CA settings, the locale and the variables Windows needs to start a program. Trust root, transparency log and certificate settings (`COSIGN_*`, `SIGSTORE_*`, `TUF_*`) that the agent environment carries no longer reach it, and on Linux and macOS `HOME` comes from the account, so a project cannot point `cosign` at another trust root.

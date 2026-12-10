@@ -29,6 +29,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { spawnSync } = require('child_process');
+const os = require('os');
 const { localOnlyEnv } = require('./env-flag');
 
 const BUNDLE_SUFFIXES = ['.sigstore.json', '.bundle'];
@@ -199,11 +200,46 @@ function statusOf(file, settings, deps = {}) {
   if (!tool) return 'no_tool';
   let r;
   try {
-    r = spawnSync(tool, args, { timeout: timeoutFor(deps), windowsHide: true, stdio: ['ignore', 'ignore', 'ignore'], shell: false, killSignal: 'SIGKILL' });
+    r = spawnSync(tool, args, { env: cosignEnv(deps.env), timeout: timeoutFor(deps), windowsHide: true, stdio: ['ignore', 'ignore', 'ignore'], shell: false, killSignal: 'SIGKILL' });
   } catch (_) {
     return 'failed';
   }
   return r && !r.error && r.status === 0 ? 'verified' : 'failed';
+}
+
+// The only variables cosign gets. A project can set environment variables for the agent, and cosign reads its trust
+// root, transparency log and certificate settings from the environment (COSIGN_*, SIGSTORE_*, TUF_ROOT) and its cached
+// trust root from the home folder: none of those may come from the agent. PATH, the proxy and the TLS CA settings only
+// decide how cosign reaches the network; the signed trust root still decides what it accepts.
+const COSIGN_ENV_KEEP = new Set([
+  'PATH', 'HTTPS_PROXY', 'HTTP_PROXY', 'NO_PROXY', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'LANG', 'LC_ALL',
+  // Windows needs these to start a program and to find the user profile.
+  'SYSTEMROOT', 'WINDIR', 'SYSTEMDRIVE', 'COMSPEC', 'PATHEXT', 'TEMP', 'TMP', 'USERPROFILE', 'LOCALAPPDATA', 'APPDATA',
+]);
+
+/**
+ * The environment for the cosign child: the allowlisted variables from `env` (the agent environment by default) and
+ * HOME from the account database on POSIX, so a HOME set by a project cannot point cosign at another trust root cache.
+ */
+function cosignEnv(env) {
+  const src = env || process.env;
+  const out = {};
+  for (const key of Object.keys(src)) {
+    const upper = key.toUpperCase();
+    if (!COSIGN_ENV_KEEP.has(upper) || typeof src[key] !== 'string') continue;
+    if (process.platform !== 'win32' && upper !== key && upper !== 'HTTPS_PROXY' && upper !== 'HTTP_PROXY' && upper !== 'NO_PROXY') continue;
+    out[key] = src[key];
+  }
+  if (process.platform !== 'win32') {
+    let home = null;
+    try {
+      home = os.userInfo().homedir;
+    } catch (_) {
+      home = null;
+    }
+    if (home) out.HOME = home;
+  }
+  return out;
 }
 
 function timeoutFor(deps) {
@@ -324,4 +360,4 @@ function filesFor(cwd, home, names) {
   return out.filter((p) => !p.endsWith(SIG_SUFFIX) && !BUNDLE_SUFFIXES.some((s) => p.endsWith(s)));
 }
 
-module.exports = { settingsOf, findCosign, statusOf, check, filesFor };
+module.exports = { settingsOf, findCosign, statusOf, check, filesFor, cosignEnv };
