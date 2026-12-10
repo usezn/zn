@@ -3404,7 +3404,9 @@ mod audit_isolation_tests {
         let rows = audit_rows(&state);
         let denied: Vec<_> = rows.iter().filter(|r| r.0 == "DENIED").collect();
         assert_eq!(denied.len(), refused, "{rows:?}");
-        assert!(denied.iter().all(|r| r.1.as_deref() == Some("loop_breaker")));
+        assert!(denied
+            .iter()
+            .all(|r| r.1.as_deref() == Some("loop_breaker")));
         assert_eq!(rows.iter().filter(|r| r.0 == "ALLOWED").count(), max);
     }
 
@@ -3446,7 +3448,11 @@ mod audit_isolation_tests {
             .unwrap()
             .unwrap();
         let rows = audit_rows(&state);
-        assert_eq!(rows.iter().filter(|r| r.0 == "DENIED").count(), 1, "{rows:?}");
+        assert_eq!(
+            rows.iter().filter(|r| r.0 == "DENIED").count(),
+            1,
+            "{rows:?}"
+        );
     }
 
     #[test]
