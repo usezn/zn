@@ -1,4 +1,4 @@
-# Fewer prompts for read-only commands in Claude Code (experimental)
+# Auto-allow: fewer prompts for read-only commands (experimental)
 
 Claude Code asks you before it runs a shell command. For a command that only looks at your files, such as listing a folder or printing a file, the question can feel like noise. This optional, **experimental** setting lets zn-gate answer "yes" for a small set of commands that only read, inside your project, so you are asked less. **It is off by default.** Nothing changes until you turn it on yourself.
 
