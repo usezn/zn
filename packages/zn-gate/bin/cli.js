@@ -986,7 +986,10 @@ async function runScanPackage(args, options) {
   try {
     pkg = await fetchPackageForScan(spec);
   } catch (err) {
-    return fail(err.message);
+    // When a proxy never answers, Node's fetch keeps the socket of the aborted request open, and that keeps the
+    // process alive after the message. Exit once the message is written, so the command never hangs.
+    process.stderr.write('zn-gate scan: ' + err.message + '\n', () => process.exit(2));
+    return 2;
   }
   const label = 'npm ' + pkg.name + '@' + pkg.version;
   try {
