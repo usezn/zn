@@ -358,6 +358,8 @@ jobs:
           "$RUNNER_TEMP/sbom-venv/bin/cyclonedx-py" environment "$RUNNER_TEMP/sbom-target" \
             --pyproject packages/zn-gate-py/pyproject.toml --mc-type library --sv 1.6 --of JSON \
             --output-reproducible -o "$sbom/zn_gate-${PY_VERSION}.cdx.json"
+          # cyclonedx-npm lists JavaScript dependencies only: add the prebuilt launcher binaries and what they are linked with.
+          node .release-tools/.github/scripts/add-sbom-launchers.js "$sbom/zn-gate-${NPM_VERSION}.cdx.json" packages/zn-gate/lib/native 1.99.0
           # Reproducible CycloneDX output has no serialNumber, which GitHub attestations require:
           # add one derived from the package, version and artifact hash (same build, same SBOM).
           node .release-tools/.github/scripts/sbom-serial.js "$sbom/zn-gate-${NPM_VERSION}.cdx.json" "$RUNNER_TEMP/release/zn-gate-${NPM_VERSION}.tgz"
