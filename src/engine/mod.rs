@@ -393,8 +393,24 @@ impl ZnEngine {
             .ok_or_else(|| anyhow!("Invalid policy filename"))?
             .to_string();
 
-        let bytes = std::fs::read(path)
-            .map_err(|e| anyhow!("Failed to read policy file {:?}: {}", path, e))?;
+        // Only a regular file is read: a named pipe or device given a policy name would block the read
+        // forever, and a folder or a link to nothing has no policy in it.
+        let kind_problem = match std::fs::metadata(path) {
+            Ok(m) if m.is_file() => None,
+            Ok(m) if m.is_dir() => Some("it is a folder, not a file".to_string()),
+            Ok(_) => Some("it is not a regular file".to_string()),
+            Err(e) => Some(crate::user_errors::plain_text(&e.to_string())),
+        };
+        if let Some(why) = kind_problem {
+            return Err(anyhow!("Failed to read policy file {:?}: {}", path, why));
+        }
+        let bytes = std::fs::read(path).map_err(|e| {
+            anyhow!(
+                "Failed to read policy file {:?}: {}",
+                path,
+                crate::user_errors::plain_text(&e.to_string())
+            )
+        })?;
 
         // Verify integrity before loading
         self.verify_policy_integrity(&bytes, path)?;
@@ -463,13 +479,37 @@ impl ZnEngine {
     /// only logged, and an empty folder is a valid setup.
     pub fn load_all_policies(&self, dir: impl AsRef<Path>) -> Result<()> {
         let dir = dir.as_ref();
-        if !dir.exists() {
-            std::fs::create_dir_all(dir)?;
+        match std::fs::metadata(dir) {
+            Ok(m) if m.is_dir() => {}
+            Ok(_) => {
+                return Err(anyhow!(
+                    "the policy folder {} is a file, not a folder",
+                    dir.display()
+                ))
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if std::fs::symlink_metadata(dir).is_ok() {
+                    return Err(anyhow!(
+                        "the policy folder {} is a link to a place that does not exist",
+                        dir.display()
+                    ));
+                }
+                std::fs::create_dir_all(dir)?;
+            }
+            Err(e) => return Err(e.into()),
         }
 
         let mut failed: Vec<String> = Vec::new();
         for entry in walkdir::WalkDir::new(dir).max_depth(1) {
-            let entry = entry?;
+            let entry = entry.map_err(|e| {
+                let why = match e.io_error().map(|i| i.kind()) {
+                    Some(std::io::ErrorKind::PermissionDenied) => {
+                        "permission denied, this user is not allowed to read it".to_string()
+                    }
+                    _ => crate::user_errors::plain_text(&e.to_string()),
+                };
+                anyhow!("cannot read the policy folder {}: {}", dir.display(), why)
+            })?;
             let path = entry.path();
             if path.extension().is_some_and(|ext| ext == "wasm") {
                 if let Err(e) = self.register_policy_from_file(path) {
@@ -1210,6 +1250,70 @@ mod tests {
 
         let err = e.register_policy_from_file(Path::new("/")).unwrap_err();
         assert!(err.to_string().contains("Invalid policy filename"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn load_all_policies_refuses_a_file_or_dangling_link_as_the_folder_in_plain_words() {
+        let e = engine();
+        let root = temp_dir("load-badfolder");
+        let file = root.join("pol");
+        std::fs::write(&file, b"hi").unwrap();
+        let msg = e.load_all_policies(&file).unwrap_err().to_string();
+        assert!(msg.contains("is a file, not a folder"), "{msg}");
+        #[cfg(unix)]
+        {
+            let link = root.join("link");
+            std::os::unix::fs::symlink(root.join("nowhere"), &link).unwrap();
+            let msg = e.load_all_policies(&link).unwrap_err().to_string();
+            assert!(msg.contains("does not exist"), "{msg}");
+            assert!(!msg.contains("os error"), "{msg}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn register_policy_from_file_refuses_folders_and_dangling_links_in_plain_words() {
+        let e = engine();
+        let dir = temp_dir("register-kinds");
+        std::fs::create_dir_all(dir.join("a.wasm")).unwrap();
+        let msg = e
+            .register_policy_from_file(dir.join("a.wasm"))
+            .unwrap_err()
+            .to_string();
+        assert!(msg.contains("it is a folder, not a file"), "{msg}");
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(dir.join("nowhere"), dir.join("b.wasm")).unwrap();
+            let msg = e
+                .register_policy_from_file(dir.join("b.wasm"))
+                .unwrap_err()
+                .to_string();
+            assert!(!msg.contains("os error"), "{msg}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A named pipe with a policy name must be refused, not read: reading it would block start-up forever.
+    #[cfg(unix)]
+    #[test]
+    fn register_policy_from_file_does_not_block_on_a_named_pipe() {
+        let e = engine();
+        let dir = temp_dir("register-fifo");
+        let fifo = dir.join("pipe.wasm");
+        let c = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let e = Arc::new(e);
+        let e2 = Arc::clone(&e);
+        let f2 = fifo.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(e2.register_policy_from_file(&f2));
+        });
+        let res = rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("reading a named pipe policy blocked");
+        assert!(res.unwrap_err().to_string().contains("not a regular file"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
