@@ -1138,17 +1138,19 @@ def _check_temp_failure(exc: OSError) -> str:
     )
     code, fallback = exc.errno, exc.strerror or str(exc)
     if str(exc).startswith("[Errno 2] No usable temporary directory"):
-        probe = os.path.join(folder, ".zn-gate-probe-%d" % os.getpid())
+        probe = None
         try:
-            with open(probe, "w", encoding="ascii") as handle:
+            fd, probe = tempfile.mkstemp(dir=folder, prefix=".zn-gate-probe-")
+            with os.fdopen(fd, "w", encoding="ascii") as handle:
                 handle.write("x")
         except OSError as probe_exc:
             code, fallback = probe_exc.errno, probe_exc.strerror or str(probe_exc)
         finally:
-            try:
-                os.unlink(probe)
-            except OSError:
-                pass
+            if probe is not None:
+                try:
+                    os.unlink(probe)
+                except OSError:
+                    pass
     why, nxt = write_failure(code, fallback)
     return (
         f"zn-gate: the check could not write its test files in the temporary folder {folder} ({why})."

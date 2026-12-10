@@ -61,17 +61,68 @@ def test_check_finds_the_real_reason_behind_no_usable_temporary_directory(tmp_pa
     def no_temp(*args, **kwargs):
         raise FileNotFoundError(errno.ENOENT, "No usable temporary directory found in ['/x']")
 
-    real_open = open
-
-    def fake_open(path, *args, **kwargs):
-        if os.path.basename(str(path)).startswith(".zn-gate-probe-"):
-            raise OSError(errno.EFBIG, "File too large", str(path))
-        return real_open(path, *args, **kwargs)
+    def fake_mkstemp(*args, **kwargs):
+        raise OSError(errno.EFBIG, "File too large", str(kwargs.get("dir")))
 
     monkeypatch.setattr(tempfile, "TemporaryDirectory", no_temp)
-    monkeypatch.setattr("builtins.open", fake_open)
+    monkeypatch.setattr(tempfile, "mkstemp", fake_mkstemp)
     monkeypatch.setenv("TMPDIR", str(tmp_path))
     assert cli.cmd_check(object()) == 1
     err = capsys.readouterr().err
     assert f"in the temporary folder {tmp_path} (the file is larger than this system allows)." in err
     assert "FileNotFoundError" not in err
+
+
+def _no_temp_dir(monkeypatch, tmp_path):
+    import tempfile
+
+    def no_temp(*args, **kwargs):
+        raise FileNotFoundError(errno.ENOENT, "No usable temporary directory found in ['/x']")
+
+    monkeypatch.setattr(tempfile, "TemporaryDirectory", no_temp)
+    monkeypatch.setenv("TMPDIR", str(tmp_path))
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlinks need privileges on Windows")
+def test_check_probe_leaves_a_planted_predictable_path_untouched(tmp_path, monkeypatch, capsys):
+    victim = tmp_path / "victim.txt"
+    victim.write_text("keep me", encoding="ascii")
+    planted_link = tmp_path / (".zn-gate-probe-%d" % os.getpid())
+    planted_link.symlink_to(victim)
+    _no_temp_dir(monkeypatch, tmp_path)
+    cli.cmd_check(object())
+    capsys.readouterr()
+    assert victim.read_text(encoding="ascii") == "keep me"
+    assert planted_link.is_symlink()
+
+
+def test_check_probe_leaves_a_planted_file_untouched(tmp_path, monkeypatch, capsys):
+    planted = tmp_path / (".zn-gate-probe-%d" % os.getpid())
+    planted.write_text("keep me", encoding="ascii")
+    _no_temp_dir(monkeypatch, tmp_path)
+    cli.cmd_check(object())
+    capsys.readouterr()
+    assert planted.read_text(encoding="ascii") == "keep me"
+
+
+def test_check_probe_is_removed_after_a_successful_write(tmp_path, monkeypatch, capsys):
+    import tempfile
+
+    created = []
+    real_mkstemp = tempfile.mkstemp
+
+    def spy(*args, **kwargs):
+        fd, path = real_mkstemp(*args, **kwargs)
+        created.append(path)
+        return fd, path
+
+    monkeypatch.setattr(tempfile, "mkstemp", spy)
+    _no_temp_dir(monkeypatch, tmp_path)
+    exc = FileNotFoundError(errno.ENOENT, "No usable temporary directory found in ['/x']")
+    message = cli._check_temp_failure(exc)
+    assert len(created) == 1
+    assert os.path.dirname(created[0]) == str(tmp_path)
+    assert os.path.basename(created[0]).startswith(".zn-gate-probe-")
+    assert not os.path.exists(created[0])
+    assert "the check could not write its test files in the temporary folder" in message
+
