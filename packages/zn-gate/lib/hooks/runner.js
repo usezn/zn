@@ -465,9 +465,12 @@ function canaryPre(ev, opts) {
    that zn's policy blocked it (canary.MODEL_MESSAGE), so it learns nothing about the canary; the alert goes to the person. */
 function canaryDecision(st, hit, where) {
   const alert = st.canary.messageFor(hit, where);
-  const stats = { detections: { CANARY_CREDENTIALS: 1 } };
-  if (st.mode === 'ask') return { decision: 'ask', message: alert, kinds: ['canary-credentials'], stats };
-  return { decision: 'deny', message: st.canary.MODEL_MESSAGE, userMessage: alert, kinds: ['canary-credentials'], stats };
+  // A call or output zn could not check (too large, unreadable, nested too deeply) is not a canary hit: its own kind, so the stats and the evidence do not say a canary was touched.
+  const unchecked = hit && (hit.kind === 'oversize' || hit.kind === 'unscannable' || hit.kind === 'deep');
+  const kind = unchecked ? 'canary-unchecked' : 'canary-credentials';
+  const stats = { detections: { [unchecked ? 'CANARY_UNCHECKED' : 'CANARY_CREDENTIALS']: 1 } };
+  if (st.mode === 'ask') return { decision: 'ask', message: alert, kinds: [kind], stats };
+  return { decision: 'deny', message: st.canary.MODEL_MESSAGE, userMessage: alert, kinds: [kind], stats };
 }
 
 /*
@@ -518,7 +521,7 @@ async function canaryOutput(ev, opts) {
     const hit = capped.cut > 0 ? { kind: 'deep' } : st.canary.find(strings.join('\n'), st.registry);
     if (!hit || hit.kind === 'file') return null; // a file name in an output is not a hit; a value, or a text too large to check, is
     const message = st.canary.messageFor(hit, 'this tool output');
-    if (st.mode === 'ask') return { note: message, canaryHit: true };
+    if (st.mode === 'ask') return { note: message, canaryHit: true, canaryKind: ['oversize', 'unscannable', 'deep'].includes(hit.kind) ? 'canary-unchecked' : 'canary-credentials' };
     return { deny: canaryDecision({ ...st, mode: 'deny' }, hit, 'this tool output') };
   } catch (_) {
     return { note: CANARY_SCAN_FAILED };
@@ -553,7 +556,7 @@ async function decidePreChecked(ev, d, agentId, opts) {
       const generic = require('../canary').MODEL_MESSAGE;
       out.modelMessage = canaryFirst ? [generic, res && res.message].filter(Boolean).join(' ') : [res && res.message, generic].filter(Boolean).join(' ');
       out.userAlert = cd.message;
-      if (cd.decision === 'ask') out.canaryAsk = 'call'; // recorded in the evidence ledger (recordEvidence)
+      if (cd.decision === 'ask') { out.canaryAsk = 'call'; out.canaryKind = cd.kinds[0]; } // recorded in the evidence ledger (recordEvidence)
     }
     out.kinds = [...((res && res.kinds) || []), ...cd.kinds];
     const rs = (res && res.stats) || {};
@@ -1969,7 +1972,7 @@ async function decidePost(ev, d, agentId, opts = {}) {
   if (hit && hit.deny) return hit.deny;
   const res = await decidePostChecks(ev, d, agentId, opts);
   if (hit && hit.note && res) res.userMessage = res.userMessage ? res.userMessage + ' ' + hit.note : hit.note;
-  if (hit && hit.canaryHit && res) res.canaryAsk = 'output';
+  if (hit && hit.canaryHit && res) { res.canaryAsk = 'output'; res.canaryKind = hit.canaryKind; }
   return res;
 }
 
@@ -2865,7 +2868,7 @@ function recordEvidence(agentId, ev, decision, opts = {}) {
     if (!ev || !ev.event || !decision || ev.permissionRequest) return;
     if (Array.isArray(decision.packageCheck) && decision.packageCheck.length) recordPackageCheck(agentId, ev, decision.packageCheck, opts);
     const denied = decision.decision === 'deny' && !decision.failClosed;
-    if (decision.canaryAsk && !denied) recordCanaryAsk(agentId, ev, decision.canaryAsk, opts);
+    if (decision.canaryAsk && !denied) recordCanaryAsk(agentId, ev, decision.canaryAsk, opts, decision.canaryKind);
     const stats = decision.stats || {};
     const redacted = ev.event === 'post_tool' && decision.decision === 'allow' && stats.redacted > 0;
     if (!denied && !redacted) return;
@@ -2899,19 +2902,20 @@ function recordEvidence(agentId, ev, decision, opts = {}) {
  * block records above. It gets its own record, with the kind and nothing else: no canary value, no path. A problem with
  * the ledger never changes the decision.
  */
-function recordCanaryAsk(agentId, ev, where, opts) {
+function recordCanaryAsk(agentId, ev, where, opts, canaryKind) {
   try {
     const evidence = require('../evidence');
     const file = opts.home ? path.join(opts.home, '.zn', 'evidence.jsonl') : undefined;
     const output = where === 'output';
+    const kind = canaryKind || 'canary-credentials';
     evidence.logEvidence({
       agent: agentId,
       phase: output ? 'tool-result' : 'hook-' + ev.event,
       tool_name: ev.tool || ev.event,
-      payload: JSON.stringify({ event: ev.event, tool: ev.tool || null, kinds: ['canary-credentials'] }),
+      payload: JSON.stringify({ event: ev.event, tool: ev.tool || null, kinds: [kind] }),
       verdict: 'ask',
       rule: 'hook-' + ev.event + (output ? '-canary-notice' : '-canary-ask'),
-      reason: output ? 'secret kinds: canary-credentials (the person was shown a notice; the output was not withheld)' : 'secret kinds: canary-credentials (the person was asked)',
+      reason: output ? 'secret kinds: ' + kind + ' (the person was shown a notice; the output was not withheld)' : 'secret kinds: ' + kind + ' (the person was asked)',
       engine: 'zn-hook',
     }, file, { lockWaitMs: 500, noStats: true, _plainPreview: true });
   } catch (e) {

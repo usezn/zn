@@ -814,3 +814,20 @@ test('in "ask" mode a hit on a call and a notice on an output are each recorded 
     assert.ok(!/zn-canary|credentials\.env/.test(line), 'no canary path in the ledger');
   }
 });
+
+test('an input zn cannot check (too large, nested too deeply) is reported as unchecked, not as a canary hit, in stats and evidence', async (t) => {
+  const env = setup(t, { canaryCredentials: true });
+  create(env);
+  const r = await pre(env, 'Bash', { command: 'a'.repeat(33 * 1024 * 1024) });
+  assert.equal(r.decision, 'deny');
+  assert.deepEqual(r.res.decision.kinds, ['canary-unchecked']);
+  assert.deepEqual(Object.keys(r.res.decision.stats.detections), ['CANARY_UNCHECKED']);
+  const bad = await pre(env, 'Bash', { command: 'ls', extra: 10n });
+  assert.deepEqual(bad.res.decision.kinds, ['canary-unchecked']);
+  const log = fs.readFileSync(path.join(env.home, '.zn', 'evidence.jsonl'), 'utf8');
+  assert.match(log, /canary-unchecked/);
+  assert.doesNotMatch(log, /canary-credentials|CANARY_CREDENTIALS/);
+  // A real hit keeps its own kind.
+  const hit = await pre(env, 'Bash', { command: 'cat ~/zn-canary/credentials.env' });
+  assert.deepEqual(hit.res.decision.kinds, ['canary-credentials']);
+});
