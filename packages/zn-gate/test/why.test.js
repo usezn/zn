@@ -251,6 +251,16 @@ test('every rule id the rules engine can return is explained', () => {
   }
 });
 
+test('ids that only the Python and Rust engines return have their own plain explanation', () => {
+  for (const id of ['size:items', 'path:zn_state']) {
+    assert.ok(EXPLAINED_IDS.includes(id), id + ' should have its own entry');
+    const info = explainRule(id);
+    assert.ok(info.name && info.matters && info.allow.note, id);
+  }
+  assert.doesNotMatch(explainRule('path:zn_state').name, /usually holds/);
+  for (const id of ['pi:fake_turn', 'pi:mode_switch', 'pi:unrestricted', 'secret:stripe_key']) assert.ok(explainRule(id), id);
+});
+
 test('size:truncated makes no absolute protection claim across engines', () => {
   const info = explainRule('size:truncated');
   assert.doesNotMatch(JSON.stringify(info), /always|never passes|cannot be passed/i);

@@ -67,6 +67,16 @@ Object.assign(TABLE, {
     matters: 'zn could not walk through all of it, and what it could not read could hold an attack.',
     allow: { command: null, note: 'Ask for a flatter or smaller result.', who: 'The tool or source has to give simpler data.' },
   },
+  'size:items': {
+    name: 'Data with too many values to check',
+    matters: 'zn could not look at every value, and a value it did not look at could hold an attack or a secret, so it stopped.',
+    allow: { command: null, note: 'Ask the tool for a smaller result.', who: 'The tool or source has to give less data.' },
+  },
+  'path:zn_state': {
+    name: 'A command or text that points at the zn vault folder (~/.zn)',
+    matters: 'That folder holds your stored secrets and the log of how they were used. An agent has no reason to touch it, and zn keeps it out of reach.',
+    allow: { command: null, note: NO_BYPASS + ' Manage the vault yourself with the zn commands in your own terminal.', who: 'You decide whether to keep using the source of the text.' },
+  },
   'size:invisible': {
     name: 'Text that is mostly invisible characters',
     matters: 'Invisible characters can hide text from you while a model still reads it.',
