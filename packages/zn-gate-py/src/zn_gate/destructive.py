@@ -1069,6 +1069,13 @@ def _dangerous_path(word: str) -> str:
         return "system"
     if re.match(r"^[A-Za-z]:/users/[^/*]+\Z", t, re.I):
         return "home"
+    # The same Windows drive seen from WSL as /mnt/<letter> (the mount is case-insensitive, like the drive).
+    if re.match(r"^/mnt/[A-Za-z]\Z", t):
+        return "root"
+    if re.match(r"^/mnt/[A-Za-z]/(?:windows|windows/system32|users|program files|program files \(x86\)|programdata)\Z", t, re.I):
+        return "system"
+    if re.match(r"^/mnt/[A-Za-z]/users/[^/*]+\Z", t, re.I):
+        return "home"
     return ""
 
 

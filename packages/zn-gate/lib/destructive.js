@@ -481,6 +481,10 @@ function dangerousPath(word) {
   if (/^[A-Za-z]:$/.test(t)) return 'root';
   if (/^[A-Za-z]:\/(?:windows|windows\/system32|users|program files|program files \(x86\)|programdata)$/i.test(t)) return 'system';
   if (/^[A-Za-z]:\/users\/[^/*]+$/i.test(t)) return 'home';
+  // The same Windows drive seen from WSL as /mnt/<letter> (the mount is case-insensitive, like the drive).
+  if (/^\/mnt\/[A-Za-z]$/.test(t)) return 'root';
+  if (/^\/mnt\/[A-Za-z]\/(?:windows|windows\/system32|users|program files|program files \(x86\)|programdata)$/i.test(t)) return 'system';
+  if (/^\/mnt\/[A-Za-z]\/users\/[^/*]+$/i.test(t)) return 'home';
   return '';
 }
 
