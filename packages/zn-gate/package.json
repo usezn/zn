@@ -47,6 +47,7 @@
   "files": [
     "bin/",
     "lib/",
+    "schemas/",
     "README.md",
     "LICENSE",
     "THIRD_PARTY_NOTICES.md",

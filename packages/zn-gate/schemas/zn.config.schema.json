@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://usezn.com/schemas/zn.config.schema.json",
+  "title": "zn-gate project rules (zn.config.json)",
+  "description": "Custom rules for one project. Put the file at the project root. If a .znrules file exists, zn-gate reads that one and ignores this file. Only the npm package reads it.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {
+      "description": "Address of this schema, so an editor can validate the file and complete its keys. zn-gate ignores it.",
+      "type": "string"
+    },
+    "bannedPatterns": {
+      "description": "Patterns that block a shield or guard check when they match, ignoring case. Only literals, classes, groups, alternation and the quantifiers ? * + {n,m} are accepted (counts up to 100).",
+      "type": "array",
+      "maxItems": 100,
+      "items": { "type": "string", "minLength": 1, "maxLength": 500 }
+    },
+    "forbiddenPaths": {
+      "description": "Paths that a tool call may not touch.",
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "strict": {
+      "description": "Turn strict mode on for this project.",
+      "type": "boolean"
+    }
+  }
+}

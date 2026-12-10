@@ -183,11 +183,14 @@ for the time it gave.
 The policy lists rules for secrets by **name** (for example `PROD_*`), never
 by value:
 
+<!-- zn-schema: org-policy.rules -->
 ```jsonl
 { "secret": "PROD_*", "agents": ["*"], "deny": true, "reason": "No production credentials in AI agents" }
 { "secret": "STRIPE_KEY", "agents": ["claude-code"], "allowHosts": ["api.stripe.com"] }
 { "secret": "STAGING_*", "agents": ["*"], "warn": true, "reason": "Staging credentials need review" }
 ```
+
+The schema of the policy, for editors and for your own tooling, is [`org-policy.schema.json`](https://usezn.com/schemas/org-policy.schema.json). It covers the shape only: zn-gate itself checks the signature, the expiry and the version order.
 
 zn-gate applies a downloaded policy only if:
 

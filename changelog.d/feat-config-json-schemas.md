@@ -1,0 +1,2 @@
+### Added
+- JSON Schemas for `zn.config.json` and for the Team organization policy ship in the npm package (`schemas/`). Add a `$schema` line to `zn.config.json` and your editor checks the file and completes its keys; the schemas are also at https://usezn.com/schemas/zn.config.schema.json and https://usezn.com/schemas/org-policy.schema.json. A test keeps them in step with the code that reads those files.

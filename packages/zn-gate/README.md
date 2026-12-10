@@ -317,6 +317,20 @@ path:/etc/secrets
 CONFIDENTIAL_INTERNAL_PROJECT_[A-Z0-9]+
 ```
 
+`zn.config.json` holds the same rules as JSON:
+
+<!-- zn-schema: zn.config.json -->
+```json
+{
+  "$schema": "https://usezn.com/schemas/zn.config.schema.json",
+  "bannedPatterns": ["CONFIDENTIAL_INTERNAL_PROJECT_[A-Z0-9]+"],
+  "forbiddenPaths": [".env.production", "/etc/secrets"],
+  "strict": false
+}
+```
+
+The optional `$schema` line lets your editor check the file and complete its keys (the schema is also in this package, as `schemas/zn.config.schema.json`). zn-gate ignores the line. The schema flags a key that zn-gate does not read, such as a misspelled `forbiddenPaths`.
+
 Each non-comment line is a pattern (matched without regard to case) unless it starts with `path:`, `secret:` or is the word `strict`. In `zn.config.json` the same patterns go in `bannedPatterns` and the paths in `forbiddenPaths`.
 
 These files are read by this npm package (the CLI, the shield and the Node.js library). The agent hooks use them only for the Claude Code output note described below. The Python package does not read them: there, use `strict=True` or `ZN_STRICT=1`. Where the rules apply, and what an invalid file does, is set out in [Where custom rules apply](#where-custom-rules-apply).
