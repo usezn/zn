@@ -45,6 +45,10 @@ pub enum ActionStatus {
     Expired,
 }
 
+/// Correlation id returned when the pending list is full. It is never stored,
+/// so it cannot be signed or approved; the call is refused.
+pub const PENDING_LIMIT_ID: &str = "pending-limit-reached";
+
 /// M-of-N Consensus Manager
 pub struct ConsensusManager {
     /// Pending actions: action_id -> Action
@@ -117,6 +121,18 @@ impl ConsensusManager {
 
         if !is_critical {
             return None;
+        }
+
+        // Cap on pending actions. Expired ones were purged above; if still
+        // full, fail closed: return a correlation id that is not stored, so the
+        // caller refuses the call and nobody can approve it.
+        let max = if self.config.max_pending == 0 {
+            1000
+        } else {
+            self.config.max_pending
+        };
+        if self.pending.len() >= max {
+            return Some(PENDING_LIMIT_ID.to_string());
         }
 
         let args_hash = self.compute_hash(arguments);
@@ -371,6 +387,48 @@ mod tests {
         let fresh = propose(&mgr, "delete_file", "{}");
         assert_eq!(mgr.pending.len(), 1);
         assert_eq!(mgr.get_status(&fresh), Some(ActionStatus::Pending));
+    }
+
+    fn manager_capped(max: usize, ttl: u64) -> (ConsensusManager, Arc<Mutex<DateTime<Utc>>>) {
+        let now = Arc::new(Mutex::new(Utc::now()));
+        let handle = now.clone();
+        let mgr = ConsensusManager::with_clock(
+            ConsensusConfig {
+                enabled: true,
+                critical_tools: vec!["delete_file".to_string()],
+                pending_ttl_secs: ttl,
+                max_pending: max,
+                ..Default::default()
+            },
+            Arc::new(move || *handle.lock().unwrap()),
+        );
+        (mgr, now)
+    }
+
+    #[test]
+    fn at_the_cap_a_new_action_is_refused() {
+        let (mgr, _now) = manager_capped(3, 900);
+        for _ in 0..3 {
+            let id = propose(&mgr, "delete_file", "{}");
+            assert_ne!(id, PENDING_LIMIT_ID);
+        }
+        let refused = propose(&mgr, "delete_file", "{}");
+        assert_eq!(refused, PENDING_LIMIT_ID);
+        assert_eq!(mgr.pending.len(), 3);
+        assert!(mgr.get_status(&refused).is_none());
+        assert!(mgr.sign_action(&refused, WitnessType::NeuralJudge).is_err());
+    }
+
+    #[test]
+    fn expired_entries_free_room_at_the_cap() {
+        let (mgr, now) = manager_capped(3, 60);
+        for _ in 0..3 {
+            propose(&mgr, "delete_file", "{}");
+        }
+        advance(&now, 61);
+        let fresh = propose(&mgr, "delete_file", "{}");
+        assert_ne!(fresh, PENDING_LIMIT_ID);
+        assert_eq!(mgr.pending.len(), 1);
     }
 
     #[test]

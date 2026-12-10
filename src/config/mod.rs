@@ -796,6 +796,11 @@ pub struct ConsensusConfig {
     /// longer be approved and is removed. 0 means the default.
     #[serde(default = "default_pending_ttl_secs")]
     pub pending_ttl_secs: u64,
+    /// Most proposed actions kept at once (default 1000). When full, expired
+    /// ones are dropped first; if it is still full, a new critical call is
+    /// refused. 0 means the default.
+    #[serde(default = "default_max_pending")]
+    pub max_pending: usize,
 }
 
 impl Default for ConsensusConfig {
@@ -806,12 +811,17 @@ impl Default for ConsensusConfig {
             required_signatures: 2,
             neural_as_witness: true,
             pending_ttl_secs: default_pending_ttl_secs(),
+            max_pending: default_max_pending(),
         }
     }
 }
 
 fn default_pending_ttl_secs() -> u64 {
     900
+}
+
+fn default_max_pending() -> usize {
+    1000
 }
 
 fn default_m() -> u32 {
