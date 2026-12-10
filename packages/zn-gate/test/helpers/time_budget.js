@@ -34,6 +34,10 @@ function budget(limitMs) {
 // Time a check hook gets to start on a slow Windows runner (the same hook took 3-8 s on Linux and 16-27 s on windows-latest, over the 15 s default); undefined elsewhere, so the product default applies.
 const hookTimeoutMs = () => (process.platform === 'win32' ? 60000 : undefined);
 
+// cpuNow / cpuMsSince / cpuBudget below measure CPU time through process.cpuUsage(), which is what the
+// destructive-command timing tests use on shared hosts: wall time also counts the moments the host does not run
+// the process, CPU time does not.
+
 // CPU time of this process (user + system), for the tests that bound a linear-time check. Wall time also
 // counts the moments a busy shared runner does not run the process at all, which no code change causes;
 // CPU time leaves them out, and a check that became quadratic still burns the CPU, so the limit still

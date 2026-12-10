@@ -1,0 +1,2 @@
+### Fixed
+- `zn-gate init` and `zn-gate check` now find GitHub Copilot CLI when its `copilot` program is installed, even before its `~/.copilot` folder exists (the folder only appears after the first run); before, `init` said "not found" and exited with an error. When no agent is found, the message now names every supported agent (it left out Gemini CLI and GitHub Copilot), built from the same list `zn hooks install` uses.
