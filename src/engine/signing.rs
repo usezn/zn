@@ -18,6 +18,20 @@ pub struct PolicyVerifier {
     pq_public_key: Option<ml_dsa::VerifyingKey<MlDsa65>>,
 }
 
+/// Read a signature file. Only a regular file is read: a named pipe would block start-up forever.
+fn read_signature_file(path: &Path, what: &str) -> Result<String> {
+    let plain = |e: &dyn std::fmt::Display| crate::user_errors::plain_text(&e.to_string());
+    match std::fs::metadata(path) {
+        Ok(m) if m.is_file() => {}
+        Ok(m) if m.is_dir() => {
+            return Err(anyhow!("Failed to read {what}: it is a folder, not a file"))
+        }
+        Ok(_) => return Err(anyhow!("Failed to read {what}: it is not a regular file")),
+        Err(e) => return Err(anyhow!("Failed to read {what}: {}", plain(&e))),
+    }
+    std::fs::read_to_string(path).map_err(|e| anyhow!("Failed to read {what}: {}", plain(&e)))
+}
+
 impl PolicyVerifier {
     /// Create a new PolicyVerifier with an optional classic key; the PQ key comes from ZN_PQ_PUBLIC_KEY
     pub fn new(public_key_hex: Option<&str>) -> Result<Self> {
@@ -79,8 +93,7 @@ impl PolicyVerifier {
                 return Err(anyhow!("Missing required signature file: {:?}", sig_path));
             }
 
-            let sig_b64 = std::fs::read_to_string(&sig_path)
-                .map_err(|e| anyhow!("Failed to read signature file: {}", e))?;
+            let sig_b64 = read_signature_file(&sig_path, "signature file")?;
 
             let sig_bytes = general_purpose::STANDARD
                 .decode(sig_b64.trim())
@@ -107,8 +120,7 @@ impl PolicyVerifier {
                 ));
             }
 
-            let sig_b64 = std::fs::read_to_string(&sig_path)
-                .map_err(|e| anyhow!("Failed to read PQ signature file: {}", e))?;
+            let sig_b64 = read_signature_file(&sig_path, "PQ signature file")?;
 
             let sig_bytes = general_purpose::STANDARD
                 .decode(sig_b64.trim())
@@ -457,6 +469,24 @@ mod tests {
         let wasm = policy_with_signature(dir.path(), None);
         std::fs::create_dir(dir.path().join("policy.wasm.sig")).unwrap();
         assert!(message_of(dir.path(), &wasm, MESSAGE).contains("Failed to read signature file"));
+    }
+
+    /// A named pipe in place of a signature file must be refused, not read (reading blocks forever).
+    #[cfg(unix)]
+    #[test]
+    fn a_named_pipe_signature_file_is_refused_without_blocking() {
+        let dir = tempfile::tempdir().unwrap();
+        let fifo = dir.path().join("policy.wasm.sig");
+        let c = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(super::read_signature_file(&fifo, "signature file"));
+        });
+        let res = rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("reading a named pipe signature blocked");
+        assert!(res.unwrap_err().to_string().contains("not a regular file"));
     }
 
     #[test]
