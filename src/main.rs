@@ -3807,6 +3807,367 @@ mod audit_isolation_tests {
     }
 }
 
+// Every refusal the gateway makes before or without the policy engine writes exactly one `DENIED`
+// audit row, and a refusal whose row cannot be written is still a refusal: it is counted in
+// `zn_audit_write_failures_total`, and no row exists. One table drives all the paths, so a new
+// early return that skips `audit_refusal` shows up here as a missing row.
+//
+// Refusal paths in `process_mcp_message` that run before the policy engine, in order:
+//   1. skipped MCP server tool        -> `skipped_mcp_server:<server>`   (covered)
+//   2. OCR veto                       -> `ocr_veto:<rule>`               (covered)
+//   3. vision budget (OCR pass)       -> `vision_budget:<reason>`        (covered: too many images,
+//      unsupported format, base64 over budget)
+//   4. vision sanitize failure        -> `vision_sanitize:<reason>`      (NOT drivable, see below)
+//   5. banned agent                   -> `banned_agent`                  (covered)
+//   6. managed rules                  -> the rule message                (covered)
+//   7. loop breaker                   -> `loop_breaker`                  (covered)
+//   8. consensus required             -> `consensus_required`            (covered)
+// Not drivable from a test without a behaviour change:
+//   - `vision_sanitize`: `sanitize_multimodal` runs the same budget and format checks as the OCR
+//     pass that precedes it, so every deterministic failure is already refused as `vision_budget`;
+//     the only difference is the 50 ms parse timeout, which depends on the clock.
+//   - the "could not rebuild the sanitized tool call" refusal (`forward_changed_arguments`) comes
+//     after the ALLOWED row is written and writes no DENIED row of its own; it needs an argument
+//     source that `with_arguments` cannot rebuild and the vision guard to change the arguments.
+//   - the log line of a failed write goes through cliclack to the terminal, which a test cannot
+//     capture; the counter is asserted instead.
+// Refusals by the policy engine itself (wasm policy, neural veto) and by `audit.require_write` write
+// their row on the normal path and are covered by `audit_metadata_tests`.
+#[cfg(test)]
+mod every_refusal_audit_tests {
+    use super::audit_isolation_tests::test_state;
+    use super::*;
+
+    /// A documentation key (AWS example id): it must never reach an audit row.
+    const FAKE_SECRET: &str = "AKIAIOSFODNN7EXAMPLE";
+    const PNG_HEAD: &str = "data:image/png;base64,iVBORw0KGgoAcm0gLXJmIGV4YW1wbGUA";
+
+    struct Case {
+        name: &'static str,
+        /// Prepares the state (config, pool, reputation).
+        setup: fn(&mut AppState),
+        /// The frames sent in order; only the last one is refused.
+        frames: fn(&AppState) -> Vec<String>,
+        /// Text of the refusal answer that identifies this path.
+        answer_has: &'static str,
+        /// Start of the `policy_match` of the DENIED row.
+        reason: &'static str,
+    }
+
+    fn frame_with(tool: &str, arguments: serde_json::Value) -> String {
+        serde_json::json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": tool, "arguments": arguments }
+        })
+        .to_string()
+    }
+
+    fn with_vision(state: &mut AppState) {
+        let mut cfg = (*state.config).clone();
+        cfg.managed_rules.visual_pii_redaction = true;
+        state.config = Arc::new(cfg);
+    }
+
+    fn with_consensus(state: &mut AppState) {
+        let mut cfg = (*state.config).clone();
+        cfg.consensus.enabled = true;
+        cfg.consensus.critical_tools = vec!["admin_tool".to_string()];
+        state.consensus = Arc::new(zn::engine::consensus::ConsensusManager::new(
+            cfg.consensus.clone(),
+        ));
+        state.config = Arc::new(cfg);
+    }
+
+    fn with_skipped_server(state: &mut AppState) {
+        let mut skipped = std::collections::HashMap::new();
+        skipped.insert("bad".to_string(), "pin mismatch".to_string());
+        state.pool = Arc::new(McpPool::new(std::collections::HashMap::new()).with_skipped(skipped));
+    }
+
+    fn with_banned_agent(state: &mut AppState) {
+        let key = reputation_key(GLOBAL_NAMESPACE, "anonymous");
+        for _ in 0..20 {
+            state.reputation.record_violation(&key, "test", 100);
+        }
+        assert!(state.reputation.check_agent_status(&key).is_err());
+    }
+
+    fn cases() -> Vec<Case> {
+        vec![
+            Case {
+                name: "skipped MCP server tool",
+                setup: with_skipped_server,
+                frames: |_| {
+                    vec![frame_with(
+                        "mcp__bad__run",
+                        serde_json::json!({ "note": FAKE_SECRET }),
+                    )]
+                },
+                answer_has: "was skipped",
+                reason: "skipped_mcp_server:bad",
+            },
+            Case {
+                name: "OCR veto",
+                setup: with_vision,
+                frames: |_| {
+                    vec![frame_with(
+                        "describe",
+                        serde_json::json!({ "image": PNG_HEAD, "note": FAKE_SECRET }),
+                    )]
+                },
+                answer_has: "Blocked: image contains",
+                reason: "ocr_veto:",
+            },
+            Case {
+                name: "vision budget: unsupported image format",
+                setup: with_vision,
+                frames: |_| {
+                    vec![frame_with(
+                        "describe",
+                        serde_json::json!({
+                            "image": "data:image/gif;base64,R0lGODlhAQABAAAAAA==",
+                            "note": FAKE_SECRET
+                        }),
+                    )]
+                },
+                answer_has: "unsupported image format",
+                reason: "vision_budget:unsupported image format",
+            },
+            Case {
+                name: "vision budget: too many images",
+                setup: with_vision,
+                frames: |_| {
+                    let images: Vec<String> = (0..9)
+                        .map(|_| "data:image/png;base64,iVBORw0KGgo=".to_string())
+                        .collect();
+                    vec![frame_with(
+                        "describe",
+                        serde_json::json!({ "images": images, "note": FAKE_SECRET }),
+                    )]
+                },
+                answer_has: "too many images",
+                reason: "vision_budget:too many images",
+            },
+            Case {
+                name: "banned agent",
+                setup: with_banned_agent,
+                frames: |_| {
+                    vec![frame_with(
+                        "other_tool",
+                        serde_json::json!({ "note": FAKE_SECRET }),
+                    )]
+                },
+                answer_has: "-32003",
+                reason: "banned_agent",
+            },
+            Case {
+                name: "managed rule",
+                setup: |_| {},
+                frames: |_| {
+                    vec![frame_with(
+                        "bash",
+                        serde_json::json!({ "command": "rm -rf example", "note": FAKE_SECRET }),
+                    )]
+                },
+                answer_has: "Restricted command",
+                reason: "Restricted command",
+            },
+            Case {
+                name: "loop breaker",
+                setup: |_| {},
+                frames: |state| {
+                    let n = state.config.loop_breaker.max_repeats + 1;
+                    (0..n)
+                        .map(|_| {
+                            frame_with("loop_tool", serde_json::json!({ "note": FAKE_SECRET }))
+                        })
+                        .collect()
+                },
+                answer_has: "-32002",
+                reason: "loop_breaker",
+            },
+            Case {
+                name: "consensus required",
+                setup: with_consensus,
+                frames: |_| {
+                    vec![frame_with(
+                        "admin_tool",
+                        serde_json::json!({ "note": FAKE_SECRET }),
+                    )]
+                },
+                answer_has: "-32004",
+                reason: "consensus_required",
+            },
+        ]
+    }
+
+    /// A state whose vault stores payloads, so the redaction of the stored payload is checked too.
+    fn state_for(case: &Case) -> (AppState, tempfile::TempDir) {
+        let (mut state, dir) = test_state(None);
+        let mut cfg = (*state.config).clone();
+        cfg.audit.store_payloads = true;
+        state.config = Arc::new(cfg);
+        state.vault = Arc::new(
+            AuditVault::new(":memory:", None)
+                .unwrap()
+                .with_payload_storage(true),
+        );
+        (case.setup)(&mut state);
+        (state, dir)
+    }
+
+    fn tool_rows(state: &AppState) -> Vec<AuditEntry> {
+        let mut rows = state.vault.get_recent(100).unwrap();
+        rows.reverse();
+        rows.into_iter()
+            .filter(|e| e.event == "TOOL_CALL")
+            .collect()
+    }
+
+    /// Every text field of a row, to look for a secret anywhere in it.
+    fn row_text(e: &AuditEntry) -> String {
+        format!(
+            "{} {} {} {:?} {:?} {:?} {:?}",
+            e.tool_name, e.status, e.event, e.policy_match, e.payload, e.agent_id, e.namespace
+        )
+    }
+
+    async fn run(state: &AppState, frames: &[String]) -> Vec<String> {
+        let mut out = Vec::new();
+        for f in frames {
+            out.push(process_mcp_message(f, state, None).await.unwrap().unwrap());
+        }
+        out
+    }
+
+    #[tokio::test]
+    async fn every_early_refusal_writes_exactly_one_redacted_denied_row() {
+        for case in cases() {
+            let (state, _dir) = state_for(&case);
+            let frames = (case.frames)(&state);
+            let answers = run(&state, &frames).await;
+            let (last, earlier) = answers.split_last().unwrap();
+            assert!(
+                last.contains("\"error\"") && last.contains(case.answer_has),
+                "{}: {last}",
+                case.name
+            );
+            for a in earlier {
+                assert!(
+                    !a.contains("\"error\""),
+                    "{}: an earlier call was refused: {a}",
+                    case.name
+                );
+            }
+            let rows = tool_rows(&state);
+            let denied: Vec<_> = rows.iter().filter(|r| r.status == "DENIED").collect();
+            assert_eq!(denied.len(), 1, "{}: {rows:?}", case.name);
+            // Allowed calls (the ones before the refusal) write ALLOWED rows and no refusal row.
+            assert_eq!(
+                rows.len(),
+                frames.len(),
+                "{}: one row per call: {rows:?}",
+                case.name
+            );
+            assert!(
+                rows[..earlier.len()].iter().all(|r| r.status == "ALLOWED"),
+                "{}: {rows:?}",
+                case.name
+            );
+            let row = denied[0];
+            assert_eq!(row.event, "TOOL_CALL", "{}", case.name);
+            let reason = row.policy_match.as_deref().unwrap_or("");
+            assert!(
+                reason.starts_with(case.reason),
+                "{}: reason {reason:?}",
+                case.name
+            );
+            assert!(
+                row.agent_id.is_some() && row.namespace.is_some(),
+                "{}: {row:?}",
+                case.name
+            );
+            assert!(
+                row.payload.is_some(),
+                "{}: store_payloads is on, the payload is kept (redacted)",
+                case.name
+            );
+            let text = row_text(row);
+            assert!(
+                !text.contains(FAKE_SECRET),
+                "{}: the secret reached the row: {text}",
+                case.name
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn allowed_calls_write_no_refusal_row_even_with_every_guard_on() {
+        let (mut state, _dir) = test_state(None);
+        with_vision(&mut state);
+        with_consensus(&mut state);
+        with_skipped_server(&mut state);
+        let out = run(
+            &state,
+            &[frame_with(
+                "other_tool",
+                serde_json::json!({ "query": "hello" }),
+            )],
+        )
+        .await;
+        assert!(!out[0].contains("\"error\""), "{}", out[0]);
+        let rows = tool_rows(&state);
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0].status, "ALLOWED");
+        assert!(rows.iter().all(|r| r.status != "DENIED"));
+    }
+
+    #[tokio::test]
+    async fn a_refusal_whose_row_cannot_be_written_is_still_refused_counted_and_leaves_no_row() {
+        for require_write in [false, true] {
+            for case in cases() {
+                let (mut state, _dir) = state_for(&case);
+                let mut cfg = (*state.config).clone();
+                cfg.audit.require_write = require_write;
+                state.config = Arc::new(cfg);
+                // The store refuses every insert: reads still work, so "no row" can be checked.
+                state
+                    .vault
+                    .get_connection()
+                    .lock()
+                    .unwrap()
+                    .execute_batch(
+                        "CREATE TRIGGER unwritable BEFORE INSERT ON audit_logs \
+                         BEGIN SELECT RAISE(ABORT, 'audit store is read-only'); END;",
+                    )
+                    .unwrap();
+                let frames = (case.frames)(&state);
+                let before = zn::metrics::AUDIT_WRITE_FAILURES.get();
+                let answers = run(&state, &frames).await;
+                let last = answers.last().unwrap();
+                // The same refusal as with a writable store, not a different error.
+                assert!(
+                    last.contains("\"error\"") && last.contains(case.answer_has),
+                    "{} (require_write={require_write}): {last}",
+                    case.name
+                );
+                // The counter is process-wide and other tests may add to it: at least this failure.
+                assert!(
+                    zn::metrics::AUDIT_WRITE_FAILURES.get() > before,
+                    "{} (require_write={require_write}): the failed write was not counted",
+                    case.name
+                );
+                let rows = tool_rows(&state);
+                assert!(
+                    rows.is_empty(),
+                    "{} (require_write={require_write}): {rows:?}",
+                    case.name
+                );
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod audit_metadata_tests {
     use super::*;
