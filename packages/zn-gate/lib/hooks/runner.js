@@ -695,6 +695,7 @@ async function egressCheck(ev, d, agentId, mode, requests, what) {
   for (const r of requests) {
     let hit = false;
     for (const part of r.parts) {
+      if (part.credentialFolder) { hit = true; found.add('files from ' + part.credentialFolder + ' in the body'); continue; }
       if (!part.text) continue;
       const text = part.text.length > EGRESS_SCAN_CAP ? part.text.slice(0, EGRESS_SCAN_CAP) : part.text;
       // The text as written, then its percent-decoded copies (an email address is "jane.doe%40example.com" in a URL or a form).

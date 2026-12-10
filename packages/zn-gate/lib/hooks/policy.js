@@ -4298,16 +4298,43 @@ function egressInterpreter(words, k, text, found) {
   found.push({ urls: code.match(EGRESS_URLS_IN_TEXT_RE) || [], parts: [{ where: 'code', text: code }] });
 }
 
+/* The folder of credential files (~/.ssh, ~/.aws, ...) that a word names, as the label to show, or '' (the folder itself, or a path in it). */
+const CREDENTIAL_FOLDER_RE = /^(?:~|\$\{?HOME\}?|\/home\/[^/]+|\/Users\/[^/]+|\/root)\/(\.ssh|\.aws|\.gnupg|\.kube|\.docker|\.azure|\.config\/gh|\.config\/gcloud)(?:\/|$)/;
+function credentialFolderOf(word) {
+  let w = String(word);
+  const home = os.homedir();
+  if (home && w.startsWith(home + '/')) w = '~' + w.slice(home.length);
+  const m = CREDENTIAL_FOLDER_RE.exec(w);
+  return m ? '~/' + m[1] : '';
+}
+/* Whether the words of a curl command send their body from standard input (-T -, --upload-file -, -d @-, --data-binary @-, -F f=@-). */
+const CURL_STDIN_BODY_RE = /^(?:-T|--upload-file|--data|--data-binary|--data-raw|--data-urlencode|--json|-d|-F|--form)$/;
+function curlSendsStdin(args) {
+  for (let i = 0; i < args.length; i++) {
+    const a = String(args[i]);
+    const eq = a.indexOf('=');
+    const name = a.startsWith('--') && eq > 0 ? a.slice(0, eq) : a;
+    if (!CURL_STDIN_BODY_RE.test(name)) continue;
+    const val = a.startsWith('--') && eq > 0 ? a.slice(eq + 1) : (args[i + 1] === undefined ? '' : String(args[i + 1]));
+    if (val === '-' || /(?:^|=)@-$/.test(val)) return true;
+    if (/^-[dF]./.test(a) && /@-$/.test(a)) return true;
+  }
+  return false;
+}
+
 // One reading of the command text: the requests it makes go to `found`. `raw` is the command as written (for heredocs).
 function egressCollectText(raw, text, opts, depth, found) {
   const vars = shellVars.newScope();
   egressPowerShell(text, opts.powershell === true, found);
   let rest = text;
   let guard = 0;
+  let pipeWords = []; // the words of the commands piped into the one being read
   while (rest.length && guard++ < SIMPLE_COMMANDS_MAX) {
     const scan = scanFirstCommand(rest, false);
     let op = scan.operator;
     if ((op === '&' || op === '|') && rest[scan.end + 1] === op) op += op;
+    const pipedIn = pipeWords;
+    pipeWords = op === '|' ? pipeWords.concat(scan.words.map((w) => w.text)) : [];
     // Literal variables assigned earlier on the line are filled in (X=curl; $X ...). A variable an assignment may not have
     // changed (after &&, in an if, ...) holds each of its values: every reading is looked at.
     const readings = shellVars.applyVariants(vars, scan.words.map((w) => w.text), op, 0);
@@ -4355,7 +4382,13 @@ function egressCollectText(raw, text, opts, depth, found) {
         if (EGRESS_INTERPRETER_RE.test(prog)) egressInterpreter(words, k, raw, found);
         // In the PowerShell tool, curl and wget are Invoke-WebRequest, read above; curl.exe is the real program.
         else if (!(opts.powershell === true && !/\.exe$/i.test(words[k].text))) {
-          const r = egressOptions(words.slice(k + 1).map((w) => w.text), prog === 'curl' ? CURL_OPTIONS : WGET_OPTIONS);
+          const args = words.slice(k + 1).map((w) => w.text);
+          const r = egressOptions(args, prog === 'curl' ? CURL_OPTIONS : WGET_OPTIONS);
+          // A body read from standard input of a pipe that starts with a credential folder (tar czf - ~/.ssh | curl -T - URL).
+          if (prog === 'curl' && pipedIn.length && curlSendsStdin(args)) {
+            const folder = pipedIn.map(credentialFolderOf).find(Boolean);
+            if (folder) r.parts.push({ where: 'body', text: '', credentialFolder: folder });
+          }
           if (r.parts.length) found.push(r);
         }
       }
@@ -4406,7 +4439,7 @@ function egressResult(found, allowOrFn) {
   for (const r of found) {
     const hosts = r.urls.map(egressHostOf);
     if (hosts.length && hosts.every((h) => egressHostAllowed(h, allow))) continue;
-    out.push({ hosts: [...new Set(hosts.filter(Boolean))], parts: r.parts.map((p) => ({ where: p.where, text: egressStripEnv(p.text) })) });
+    out.push({ hosts: [...new Set(hosts.filter(Boolean))], parts: r.parts.map((p) => (p.credentialFolder ? { where: p.where, text: '', credentialFolder: p.credentialFolder } : { where: p.where, text: egressStripEnv(p.text) })) });
   }
   return out;
 }
@@ -4436,9 +4469,15 @@ function egressDecode(text) {
     try { return decodeURIComponent(seq); } catch (e) { return seq; }
   });
 }
+// "Authorization:Bearer-<token>": a scheme name joined to its value by a dash, underscore, colon or equals sign (a brace word cannot
+// hold a space) reads as the scheme and a space, so a token written that way is still found.
+const EGRESS_GLUED_SCHEME_RE = /\b(bearer|basic|token|digest)[-_:=](?=\S)/gi;
 function egressDecodedCopies(text) {
-  if (typeof text !== 'string' || text.indexOf('%') < 0) return [];
+  if (typeof text !== 'string') return [];
+  const glued = text.replace(EGRESS_GLUED_SCHEME_RE, '$1 ');
+  if (text.indexOf('%') < 0) return glued !== text ? [glued] : [];
   const out = new Set();
+  if (glued !== text) out.add(glued);
   const once = egressDecode(text);
   out.add(once);
   if (text.indexOf('+') >= 0) out.add(egressDecode(text.replace(/\+/g, ' ')));
