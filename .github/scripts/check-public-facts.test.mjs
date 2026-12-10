@@ -664,3 +664,22 @@ test('publishedVersions: asks the public registry from a neutral directory with 
     }
   }
 });
+
+test('the repository facts cover the PyPI README and every plugin manifest', () => {
+  const facts = JSON.parse(readFileSync(new URL('../public-facts.json', import.meta.url), 'utf8'));
+  const textFiles = facts.text.flatMap((t) => t.files);
+  assert.ok(textFiles.includes('packages/zn-gate-py/README.md'));
+  const fieldFiles = (id) => facts.fields.find((f) => f.id === id).files.map((f) => f.file);
+  for (const f of ['plugins/zn-gate/plugin.json', 'plugins/zn-gate/.claude-plugin/plugin.json', 'plugins/zcode/.zcode-plugin/plugin.json']) {
+    assert.ok(fieldFiles('license').includes(f), f + ' licence');
+    assert.ok(fieldFiles('plugin name').includes(f), f + ' name');
+  }
+  for (const f of ['.claude-plugin/marketplace.json', 'plugins/zcode/marketplace.json']) assert.ok(fieldFiles('marketplace description').includes(f));
+});
+
+test('a marketplace description that drifts from the shared one is reported', () => {
+  const facts = { ...FACTS, fields: [{ id: 'marketplace description', value: 'A', files: [{ file: 'a/m.json', json: 'description' }, { file: 'b/m.json', json: 'description' }] }] };
+  const files = { ...GOOD, 'a/m.json': JSON.stringify({ description: 'A' }), 'b/m.json': JSON.stringify({ description: 'B' }) };
+  const errs = check(facts, Object.keys(files), (f) => files[f]);
+  assert.match(errs.join('\n'), /b\/m\.json/);
+});
