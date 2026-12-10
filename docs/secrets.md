@@ -351,7 +351,8 @@ lookup, and zn logs the refused host and port (never the body or headers).
   filter the address a listed name resolves to. CONNECT tunnels carry the
   client's own TLS server name and cannot be inspected.
 - `--egress-allow` is not the `hooks.egressAllowHosts` setting, which lists
-  hosts exempt from the personal-data check of the egress hook.
+  hosts exempt from the personal-data check of the egress hook. For the other
+  lists that are called allowlists, see [Allowlists](allowlists.md).
 - It does not cover programs that ignore the variables, raw sockets, DNS
   lookups made by the program itself, or a command that unsets the variables.
   It is a guard for well-behaved tools, not a sandbox.

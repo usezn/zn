@@ -11,6 +11,7 @@ An index of the guides in this folder. The main [README](../README.md) is the be
 | Keep my API keys and `.env` values away from my agent | [Keep secrets out of your agent](secrets.md) |
 | Set it up for my editor or coding agent | [Editors and coding agents](editors/README.md) or [OpenCode](editors/opencode.md), or [Install, verify and uninstall by agent](by-agent.md) |
 | Understand a word or a message I do not know | [Glossary](glossary.md) and [Troubleshooting](troubleshooting.md) |
+| Find the right allowlist to edit | [Allowlists](allowlists.md) |
 | Look up a command, option or exit code | [Command line reference](cli.md) and [Exit codes](exit-codes.md) |
 | Review a repository's agent settings before I open it | [Audit](audit.md) |
 | Stop a coding agent in CI from exposing secrets | [Coding agents in CI](agents-in-ci.md) and the [GitHub Action](github-action.md) |
@@ -33,6 +34,7 @@ The full list of guides follows below. If a word is unfamiliar, see the [Glossar
 | [Troubleshooting](troubleshooting.md) | The messages people meet first, and what to do for each | Everyone |
 | [Why was this blocked?](why-was-this-blocked.md) | Five common blocks, what each message means and how to go on safely | Everyone |
 | [Glossary](glossary.md) | Short meanings of words used in these docs | Newcomers |
+| [Allowlists](allowlists.md) | The four lists called allowlist: secrets, `zn run` egress, package check, MCP servers | Everyone |
 | [FAQ: update and remove zn-gate](faq.md) | Short answers to common questions about updating and removing zn-gate | Everyone |
 | [Upgrading](upgrading.md) | What to do when you update zn-gate | Everyone |
 | [Remove zn-gate](uninstall.md) | Uninstall in one step or piece by piece, run from your own terminal | Everyone |

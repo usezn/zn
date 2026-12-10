@@ -389,7 +389,7 @@ Aliases: `secret remove`.
 zn-gate secret allow NAME [--host api.example.com] [--command psql] [--in header|query|body] [--mode proxy|env|file] [--replace]
 ```
 
-Adds allowed hosts or commands to a secret. At least one option is needed. `--replace` swaps the lists instead of adding to them. The change is confirmed in the vault prompt.
+Adds allowed hosts or commands to a secret (one of several lists called allowlists: see [Allowlists](allowlists.md)). At least one option is needed. `--replace` swaps the lists instead of adding to them. The change is confirmed in the vault prompt.
 
 #### `secret approve`
 

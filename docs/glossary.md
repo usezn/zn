@@ -54,6 +54,8 @@ Short meanings of words used in the zn-gate docs.
 
 **Allowed hosts and commands**: the policy of a secret. It lists the hosts and commands that may use the secret. Any other use is refused.
 
+**Allowlist**: a list of things that are let through. zn-gate has several, and they are edited in different places: see [Allowlists](allowlists.md).
+
 **Token map**: the list of which marker stands for which value in one project. `vault forget` removes it.
 
 **Passphrase**: the password that protects your vault. If you lose it, `vault reset` is the way out: it starts a new, empty vault.

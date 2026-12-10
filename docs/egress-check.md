@@ -71,7 +71,7 @@ Set `hooks.egressCheck` in `~/.zn/config.json`:
 {"hooks": {"egressCheck": "deny"}}
 ```
 
-To skip hosts you trust, list them in `hooks.egressAllowHosts`. An entry is a host name (`api.example.com`) or a suffix with a star (`*.example.org`, which matches `svc.example.org` but not `example.org` itself):
+To skip hosts you trust, list them in `hooks.egressAllowHosts` (this is not the `--egress-allow` list of `zn run`; see [Allowlists](allowlists.md)). An entry is a host name (`api.example.com`) or a suffix with a star (`*.example.org`, which matches `svc.example.org` but not `example.org` itself):
 
 ```json
 {"hooks": {"egressAllowHosts": ["api.example.com", "*.example.org"]}}

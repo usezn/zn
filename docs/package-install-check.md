@@ -82,6 +82,8 @@ This never blocks a command by itself. Agents that cannot show a question (Codex
 
 ## Allow a name
 
+This is one of several lists called allowlists; see [Allowlists](allowlists.md) for the others.
+
 List names that should never be questioned in `hooks.packageInstallAllow`. An entry is a package name (`my-tool`), and `@scope/*` covers a whole npm scope. PyPI names are compared after PyPI's own normalisation.
 
 ```json
