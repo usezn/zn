@@ -4541,10 +4541,10 @@ function egressCollectText(raw, text, opts, depth, found) {
     // Literal variables assigned earlier on the line are filled in (X=curl; $X ...). A variable an assignment may not have
     // changed (after &&, in an if, ...) holds each of its values: every reading is looked at.
     const readings = shellVars.applyVariants(vars, scan.words.map((w) => w.text), op, 0);
-    // Past the variable limits (too many possible values or combinations) the readings are incomplete: refuse rather
-    // than check only some of them (the same marker as a command too nested to check).
+    // Past the variable limits (too many possible values or combinations, or too much substituted text) the readings are
+    // incomplete: refuse rather than check only some of them (the same marker as a command too nested to check).
     if (vars.overflow) {
-      found.push({ urls: [], parts: [{ where: 'code', text: 'a command whose variables have too many possible values for zn to check' }] });
+      found.push({ urls: [], parts: [{ where: 'code', text: 'a command whose variables have too many possible values or too much text for zn to check' }] });
       return;
     }
     for (const filled of readings) {
