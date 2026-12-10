@@ -19,16 +19,16 @@ const withBin = (c) => c.replace(/^(ls|pwd|cat|head|tail|wc|stat|diff|grep|egrep
 const skip = HAVE_BIN ? false : 'no /bin or /usr/bin programs on this system';
 
 const ALLOWED = ['index.js', 'src/app.ts', 'lib/mod.mjs', 'main.py', 'lib.rs', 'main.go', 'Main.java', 'style.css', 'page.html', 'README.md', 'docs/guide.MD', 'notes.txt',
-  'package.json', 'package-lock.json', 'tsconfig.json', 'config.yaml', 'ci.yml', 'Cargo.toml', 'Cargo.lock', 'yarn.lock', 'go.mod', 'go.sum', 'main.tf', 'build.sh',
+  'package.json', 'package-lock.json', 'tsconfig.json', 'pnpm-workspace.yaml', 'docker-compose.yml', 'tsconfig.build.json', 'Cargo.toml', 'Cargo.lock', 'yarn.lock', 'go.mod', 'go.sum', 'main.tf', 'build.sh',
   'query.sql', 'diagram.svg', 'fix.patch', 'LICENSE', 'Makefile', 'Dockerfile', 'CHANGELOG', 'CODEOWNERS', 'CMakeLists.txt'];
 const PROMPTED = [
   // unknown or data-like extensions
   'data.bin', 'dump.sql.gz', 'app.log', 'export.csv', 'cache.db', 'store.sqlite', 'notes.docx', 'photo.png', 'archive.zip', 'thing.xyz', 'server.conf', 'settings.ini',
-  'app.properties', 'app.cfg', 'build.out', 'x.tmp', 'old.bak', 'config.json.bak', 'app.js.enc', 'settings.json~', 'a.js.', 'a.js:stream',
+  'app.properties', 'app.cfg', 'build.out', 'x.tmp', 'old.bak', 'config.json.bak', 'app.js.enc', 'settings.json~', 'config.json', 'settings.yaml', 'app.toml', 'config.xml', 'my-project-firebase-adminsdk-abc12.json', 'gcp-sa.json', 'ci.yml', 'a.js.', 'a.js:stream',
   // no extension and not on the short list
   'a', 'notes', 'config', 'build', 'Dockerfile.prod', 'README.old', 'LICENSE.private',
   // a secret-looking name still wins over a good extension
-  'secrets.json', 'my-token.txt', 'password.md', 'credentials.yaml', 'private.ts', 'terraform.tfvars', 'service-account.json', 'kubeconfig.yaml', 'wallet.json',
+  'secrets.json', 'my-token.txt', 'password.md', 'credentials.yaml', 'firebase-adminsdk-x.json', 'serviceaccount.json', 'api-key.json', 'monkey.json', 'private.ts', 'terraform.tfvars', 'service-account.json', 'kubeconfig.yaml', 'wallet.json',
 ];
 
 test('the allowlist names the ordinary files and refuses everything else', () => {
@@ -84,7 +84,15 @@ test('ls, stat, wc, pwd and echo show names or sizes, not content: the allowlist
 test('typical repository: how many of a project file list would still be read without a prompt', { skip }, () => {
   // A representative list of an ordinary repository (fictitious names).
   const repo = ['README.md', 'LICENSE', 'package.json', 'package-lock.json', 'tsconfig.json', 'src/index.ts', 'src/util.ts', 'src/util.test.ts', 'src/styles.css', 'public/index.html',
-    'public/logo.png', 'public/favicon.ico', 'docs/guide.md', 'scripts/build.sh', 'Makefile', 'Dockerfile', 'config/app.yaml', 'migrations/001.sql', 'data/seed.csv', 'logs/app.log'];
+    'public/logo.png', 'public/favicon.ico', 'docs/guide.md', 'scripts/build.sh', 'Makefile', 'Dockerfile', 'docker-compose.yml', 'migrations/001.sql', 'data/seed.csv', 'logs/app.log'];
   const prompts = repo.filter((n) => !autoAllow.plainFileName(n));
   assert.deepEqual(prompts, ['public/logo.png', 'public/favicon.ico', 'data/seed.csv', 'logs/app.log']);
+});
+
+test('a Firebase service-account key and any other settings-style file ask for cat, head, tail and grep; known manifests stay allowed', { skip }, (t) => {
+  const cwd = tempDir(t, 'zn-allow-');
+  for (const n of ['my-project-firebase-adminsdk-abc12.json', 'config.json', 'app-key.json']) {
+    for (const prog of ['cat', 'head', 'tail', 'grep -n x']) assert.equal(autoAllow.isReadOnlyCommand(withBin(prog + ' ' + n), cwd), false, prog + ' ' + n);
+  }
+  for (const c of ['cat package.json', 'head tsconfig.json', 'grep -n name package.json', 'tail Cargo.toml']) assert.equal(autoAllow.isReadOnlyCommand(withBin(c), cwd), true, c);
 });
