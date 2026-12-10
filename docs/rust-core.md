@@ -60,6 +60,24 @@ The database file is not encrypted as a whole. Only the `payload` column is encr
 
 The other columns (time, event, tool name, status, policy match, agent id, namespace, anomaly score, the `nearest_neighbor` reference and the fusion evidence) are plain text in the file. Keep the file private even when payloads are encrypted.
 
+## Tamper evidence for the audit database
+
+Every row the gateway writes to `audit_logs` carries a hash that covers the row's fixed columns (id, time, event, tool, status, policy, agent, namespace) and the hash of the row before it, in insert order. The hash and the row are written in one transaction, so two gateways on one database keep a single chain. A stored payload also has a hash of its redacted text: a plain SHA-256 when the database has no key, and an HMAC under a key derived from the audit key when it has one, so a short command cannot be guessed from the hash. The columns that upgrades and cleanups rewrite (the encrypted payload, the nearest neighbour, the fusion evidence, the anomaly score) are not part of the row hash.
+
+```
+zn audit verify
+zn audit verify --expect <tip> <rows>
+zn audit verify --anchor-file <file>
+```
+
+`zn audit verify` reads the database at `--db-path` (or `audit.db_path`, default `zn.db`) without changing it, and exits `0` when the chain is intact and `1` when it is broken, when a saved tip does not match, or when the check cannot run (for example the file is missing). It prints how many rows are in the chain and how many were written before the chain existed, where the chain breaks if it does, the tip hash with the row count, and a line to save. Set `ZN_DB_KEY` to the key of an encrypted database to compare its payloads with their hashes too; without it the chain is still checked and the encrypted payloads are reported as not checked.
+
+What it finds: a row that was edited, a row removed or inserted in the middle, a payload that was changed (with the key), and old rows removed after the upgrade.
+
+What it does **not** find: removed newest rows, a chain rewritten from the start by someone who can write the folder, and a deleted or replaced database file. Anyone who can write the data folder can do those three and leave a chain that verifies. To catch them, save the line `zn audit verify` prints (`anchor: <tip> <rows>`) somewhere the agent cannot write (another machine, a note, a git commit) and check it later with `--expect` or `--anchor-file`. The saved row count can be older than the current one: the check finds the row at that position and compares its hash. Nothing in the gateway keeps that copy for you, and it is not shared with the evidence log of `zn-gate`.
+
+Rows written before the upgrade have no hash. They stay unprotected, are counted separately, and the first chained row after the upgrade is a `CHAIN_START` row that records how many of them there were, so removing some of them later is found too. A version that does not chain, started on the same database, writes rows without a hash; they show up as a break. When the gateway starts it checks the chain in the background and logs a warning when it is broken; it never refuses to start because of it. A broken chain shows that something changed the database. It does not say who, or what the original row said.
+
 ## Refusals in the audit database
 
 Each refusal below writes one `TOOL_CALL` record with the status `DENIED`, the tool name, the agent, the namespace and the time. The `policy_match` column says why:
