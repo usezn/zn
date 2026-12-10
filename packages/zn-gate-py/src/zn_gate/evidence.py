@@ -38,16 +38,25 @@ def _ensure_dir(file_path: str) -> None:
     # mkdir's mode is masked by the umask, and a new folder under a setgid parent (a shared TMPDIR, for one)
     # inherits the setgid bit. chmod sets the exact mode afterwards, and 0700 clears that bit.
     dirname = os.path.dirname(file_path)
-    if dirname and not os.path.exists(dirname):
-        parent = os.path.dirname(dirname)
-        if parent and not os.path.exists(parent):
-            os.makedirs(parent, exist_ok=True)
+    if not dirname or os.path.exists(dirname):
+        return
+    # Create the missing folders one at a time, top down, so each one this call creates ends 0700.
+    # A folder that already existed is never touched.
+    missing = []
+    cur = dirname
+    while cur and not os.path.exists(cur):
+        missing.append(cur)
+        nxt = os.path.dirname(cur)
+        if nxt == cur:
+            break
+        cur = nxt
+    for folder in reversed(missing):
         try:
-            os.mkdir(dirname, 0o700)
+            os.mkdir(folder, 0o700)
         except FileExistsError:
-            return
+            continue
         if os.name == "posix":
-            os.chmod(dirname, 0o700)
+            os.chmod(folder, 0o700)
 
 
 def _open_for_append(file_path: str) -> TextIO:
