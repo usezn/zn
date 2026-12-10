@@ -1,6 +1,6 @@
 # Signed instruction files
 
-Agents read some files as standing instructions: `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, the Claude Code memory files and a few others. Anyone who can change one of them can change how the agent behaves, and the change is easy to miss.
+Agents read some files as standing instructions: `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, the Claude Code memory files and a few others. Anyone who can change one of them can change how the agent behaves, and the change can go unnoticed.
 
 zn-gate can check these files. For each one it looks for a signature next to the file, verifies it with [cosign](https://docs.sigstore.dev/cosign/overview/), and warns you when the file has a signature that does not verify, a signature zn cannot verify, or a change with no signature.
 
