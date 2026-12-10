@@ -1,2 +1,2 @@
-### Fixed
+### Security
 - The destructive-command check reads Unicode white space the same way in the Node.js and Python packages. Before, a no-break, en, em, thin or ideographic space, a line or paragraph separator, a byte order mark or a carriage return next to a pipe, a redirect or an argument could make one package allow a command the other blocked (for example a PowerShell download piped to `iex`). Both packages now fold these characters to a plain space before reading a command, so the safer reading wins and a shared test table keeps them equal.
