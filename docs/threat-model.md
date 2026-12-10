@@ -496,7 +496,7 @@ An optional setting lets zn-gate answer "yes" to a small set of Bash commands th
 - **Known limits.**
   - Content readers (`cat`, `head`, `tail`, `diff`, `grep`, `egrep`, `fgrep`) read only files with an ordinary name or extension. Names that look like credentials, keys, settings, dumps or backups ask, but the check judges names, not contents: a secret in a file with a harmless name can be printed.
   - `ls` shows names and sizes without reading content, so only the protected-name check applies to it.
-  - A hard link inside the project to a file outside it looks like an ordinary file, and a link created between the check and the run is not followed. Both are low risk.
+  - A hard link inside the project to a file outside it asks, because that file has more than one link. A link created or changed between the check and the run is not seen: low risk.
   - A session started in your home folder or a folder above it asks for everything.
 
 ## Failure behaviour
