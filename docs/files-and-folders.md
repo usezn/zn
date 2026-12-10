@@ -122,7 +122,7 @@ Every command is run in your own terminal. "None" means no documented command re
 | `run/session.key` and `run/vault.sock` | zn-gate, while the vault is unlocked | Only while the vault is locked | `zn-gate lock` (zn-gate removes them itself) |
 | `config.json` | zn-gate, for your settings and the cloud key marker | Yes; it resets your settings and loses no secret | `zn-gate disconnect` removes the cloud key and its marker in this file, and nothing else |
 | `stats.json` | zn-gate, when it counts checks | Yes | None. `ZN_STATS=off` stops the counting. |
-| `auto-allow.json` | zn-gate, when the experimental [auto-allow](auto-allow-read-only.md) skips a prompt | No | Turn the setting off and delete the file. `ZN_STATS=off` stops the counting. |
+| `auto-allow.json` | zn-gate, when the experimental [auto-allow](auto-allow-read-only.md) skips a prompt | Yes | None. It only holds prompt counts. `ZN_STATS=off` stops the counting. |
 | `requests.jsonl` | zn's `secrets_request` tool, when an agent asks for a secret | Yes | None |
 | `package-registry-cache.json` | zn-gate, for package lookups | Yes | None |
 | `projects.json` | zn-gate, when you run `hooks install <agent> --project` | Yes; `zn-gate uninstall` then cannot find those projects | `zn-gate hooks uninstall <agent> --project` removes the entry; `zn-gate uninstall` removes the entries it cleaned |

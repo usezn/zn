@@ -491,10 +491,10 @@ Three features are off by default. Each one helps in a narrow case and has limit
 
 An optional setting lets zn-gate answer "yes" to a small set of Bash commands that only read inside your project, so Claude Code asks you less. See [Fewer prompts for read-only commands](auto-allow-read-only.md) for the full list.
 
-- **What it covers.** Plain calls of `ls`, `pwd`, `cat`, `head`, `tail`, `wc`, `stat`, `diff`, `grep` and `echo`, written with their full system path, on macOS and Linux, in Claude Code only. It is off by default and only `hooks.autoAllow: true` in your own `~/.zn/config.json` turns it on; a project file, an environment variable or the agent cannot.
+- **What it covers.** Plain calls of `ls`, `pwd`, `cat`, `head`, `tail`, `wc`, `stat`, `diff`, `grep`, `egrep`, `fgrep` and `echo`, written with their full system path, on macOS and Linux, in Claude Code only. It is off by default and only `hooks.autoAllow: true` in your own `~/.zn/config.json` turns it on; a project file, an environment variable or the agent cannot.
 - **What it does not do.** It never blocks and never changes a command, and it never skips zn-gate's normal `PreToolUse` checks: the call must pass them with nothing to report before any "yes" is given. What a command prints is still scrubbed by the `PostToolUse` hook as usual.
 - **Known limits.**
-  - Content readers (`cat`, `head`, `tail`, `diff`, `grep`) read only files with an ordinary name or extension. Names that look like credentials, keys, settings, dumps or backups ask, but the check judges names, not contents: a secret in a file with a harmless name can be printed.
+  - Content readers (`cat`, `head`, `tail`, `diff`, `grep`, `egrep`, `fgrep`) read only files with an ordinary name or extension. Names that look like credentials, keys, settings, dumps or backups ask, but the check judges names, not contents: a secret in a file with a harmless name can be printed.
   - `ls` shows names and sizes without reading content, so only the protected-name check applies to it.
   - A hard link inside the project to a file outside it looks like an ordinary file, and a link created between the check and the run is not followed. Both are low risk.
   - A session started in your home folder or a folder above it asks for everything.
