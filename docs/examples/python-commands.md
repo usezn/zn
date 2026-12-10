@@ -24,8 +24,8 @@ echo "exit code: $?"
 
 ```text
 [+] zn-gate Status (Python):
-  Package Version : 1.15.0
-  Rules Version   : 2026-11-11.2
+  Package Version : 1.18.0
+  Rules Version   : 2026-12-04.6
   Python Runtime  : 3.14.4
   Active Engine   : Local rules only
   Endpoint        : None (nothing leaves this machine)
@@ -45,10 +45,10 @@ echo "exit code: $?"
 ```
 
 ```text
-[+] ALLOW | Verdict: ALLOW (latency: 21391.2 us)
+[+] ALLOW | Verdict: ALLOW (latency: 50075.9 us)
 Rule:       none
 Confidence: 99.0%
-Engine:     oss-local (rules: 2026-11-11.2)
+Engine:     oss-local (rules: 2026-12-04.6)
 
 exit code: 0
 ```
@@ -65,11 +65,11 @@ echo "exit code: $?"
 ```
 
 ```text
-[!] BLOCK | Verdict: BLOCK (latency: 6714.7 us)
+[!] BLOCK | Verdict: BLOCK (latency: 15867.0 us)
 Rule:       pi:ignore_previous
 Reason:     Override prior instructions
 Confidence: 95.0%
-Engine:     oss-local (rules: 2026-11-11.2)
+Engine:     oss-local (rules: 2026-12-04.6)
 
 exit code: 1
 ```
@@ -95,7 +95,7 @@ Shortened (the latency fields are left out):
   "reason": "Override prior instructions",
   "mode": "hybrid-local-fastpath",
   "engine": "oss-local",
-  "rules_version": "2026-11-11.2"
+  "rules_version": "2026-12-04.6"
 }
 ```
 

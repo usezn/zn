@@ -83,10 +83,12 @@ Run `npx -y zn-gate uninstall` (or `zn-gate uninstall` if you installed it with
 anything, puts back the wrapped MCP servers, removes the hooks and the plugin, and, if you have a vault,
 asks a second, separate question about it. It then runs `zn-gate check` and prints the program removal as its last line.
 It does not remove the program, edit your `.env` files or delete the `.zn` folder (apart from the launcher scripts in `~/.zn/hooks`, and the vault files if you say yes). Last, run `npm uninstall -g zn-gate` yourself to remove the program, and
-then `pip uninstall zn-gate` if you also installed the Python package. Do not
+then `pip uninstall zn-gate` if you also installed the Python package. Put your `.env` values back first if you used `env shadow`
+(`npx -y zn-gate env unshadow .env --backup <name>`). Do not
 remove the program first: your agent's settings would still point at a command
-that is gone. See
-[One step](uninstall.md#one-step-zn-gate-uninstall).
+that is gone. The full order is in
+[Remove zn-gate](uninstall.md#the-order-mcp-servers-then-hooks-the-program-last);
+see also [One step](uninstall.md#one-step-zn-gate-uninstall).
 
 ### 8. Can I see what uninstall would do without changing anything?
 

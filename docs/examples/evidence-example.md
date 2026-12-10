@@ -14,15 +14,17 @@ See what zn-gate decided recently, and check that nobody changed the record afte
 zn-gate evidence
 ```
 
+The output below is shown as plain text, as it appears when the output is not a terminal: on a terminal that shows symbols, the first line starts with a shield symbol and the lines are drawn with box characters.
+
 ```text
-🛡️  zn Evidence Ledger Stats (~/.zn/evidence.jsonl)
-───────────────────────────────────────────────────
+[+]  zn Evidence Ledger Stats (~/.zn/evidence.jsonl)
+---------------------------------------------------
   Total Events  : 8
   Blocked Drops : 8
   Allowed Passes: 0
   Shadow Alerts : 0
   Integrity     : VALID
-───────────────────────────────────────────────────
+---------------------------------------------------
 Recent Events (last 8):
   06:37:52 [BLOCK] tool=read rule=hook-pre_tool-policy hash=9063c01163...
   06:37:52 [BLOCK] tool=read rule=hook-pre_tool-policy hash=f669b80bd3...

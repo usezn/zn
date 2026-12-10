@@ -117,9 +117,10 @@ Next: [10. Uninstall](#10-uninstall).
 
 1. Run `zn-gate uninstall --dry-run` to see the plan. Nothing changes.
 2. Run `zn-gate uninstall` and confirm in your terminal. The vault stays unless you answer yes to the separate question about it.
-3. Run `npm uninstall -g zn-gate` to remove the program itself.
+3. If you ran `env shadow`, put your `.env` values back with `zn-gate env unshadow .env --backup <name>` before you answer yes to the vault question.
+4. Run `npm uninstall -g zn-gate` to remove the program itself, and `pip uninstall zn-gate` if you also installed the Python package. Do this last.
 
-Full page: [Remove zn-gate](uninstall.md).
+Full page, with the whole order: [Remove zn-gate](uninstall.md#the-order-mcp-servers-then-hooks-the-program-last).
 
 Next: [11. Pin an MCP server](#11-pin-an-mcp-server).
 

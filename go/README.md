@@ -10,7 +10,7 @@ The zn Cloud API is optional. This client is for Go backends (for example on AWS
 go get github.com/usezn/zn/go
 ```
 
-Create an API key in the [dashboard](https://usezn.com/dashboard/) and keep it server-side, for example in an environment variable or your secret store. The client sends it only as a bearer token to the API and never logs it.
+Create an analysis-only API key on the [connect page](https://usezn.com/connect/) and keep it server-side, for example in an environment variable or your secret store. The client sends it only as a bearer token to the API and never logs it.
 
 ## Example: check a tool result before the model reads it
 
