@@ -18,18 +18,61 @@ pub struct PolicyVerifier {
     pq_public_key: Option<ml_dsa::VerifyingKey<MlDsa65>>,
 }
 
-/// Read a signature file. Only a regular file is read: a named pipe would block start-up forever.
-fn read_signature_file(path: &Path, what: &str) -> Result<String> {
-    let plain = |e: &dyn std::fmt::Display| crate::user_errors::plain_text(&e.to_string());
-    match std::fs::metadata(path) {
-        Ok(m) if m.is_file() => {}
-        Ok(m) if m.is_dir() => {
-            return Err(anyhow!("Failed to read {what}: it is a folder, not a file"))
-        }
-        Ok(_) => return Err(anyhow!("Failed to read {what}: it is not a regular file")),
-        Err(e) => return Err(anyhow!("Failed to read {what}: {}", plain(&e))),
+/// Largest policy file read (WASM) and largest signature file read.
+pub(crate) const MAX_POLICY_FILE_BYTES: u64 = 256 * 1024 * 1024;
+pub(crate) const MAX_SIGNATURE_FILE_BYTES: u64 = 1024 * 1024;
+
+/// Read a regular file in one go: the path is opened once, without following a symbolic link and
+/// without blocking on a named pipe, the opened handle is checked to be a regular file within `cap`
+/// bytes, and the bytes are read from that same handle. Nothing about the path is trusted between
+/// the check and the read, so the file cannot be swapped in between. The error is a plain reason.
+pub(crate) fn read_regular_file_capped(
+    path: &Path,
+    cap: u64,
+) -> std::result::Result<Vec<u8>, String> {
+    use std::io::Read;
+    let plain = |e: &std::io::Error| crate::user_errors::plain_text(&e.to_string());
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC);
     }
-    std::fs::read_to_string(path).map_err(|e| anyhow!("Failed to read {what}: {}", plain(&e)))
+    let file = opts.open(path).map_err(|e| {
+        #[cfg(unix)]
+        if e.raw_os_error() == Some(libc::ELOOP) {
+            return "it is a symbolic link, not a regular file".to_string();
+        }
+        plain(&e)
+    })?;
+    let meta = file.metadata().map_err(|e| plain(&e))?;
+    if meta.is_dir() {
+        return Err("it is a folder, not a file".to_string());
+    }
+    if !meta.is_file() {
+        return Err("it is not a regular file".to_string());
+    }
+    if meta.len() > cap {
+        return Err(format!("it is larger than {cap} bytes"));
+    }
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    // A regular file never returns EAGAIN, so O_NONBLOCK needs no clearing; `take` bounds a file
+    // that grows while it is read.
+    file.take(cap + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| plain(&e))?;
+    if bytes.len() as u64 > cap {
+        return Err(format!("it is larger than {cap} bytes"));
+    }
+    Ok(bytes)
+}
+
+/// Read a signature file as text (see `read_regular_file_capped`).
+fn read_signature_file(path: &Path, what: &str) -> Result<String> {
+    let bytes = read_regular_file_capped(path, MAX_SIGNATURE_FILE_BYTES)
+        .map_err(|why| anyhow!("Failed to read {what}: {why}"))?;
+    String::from_utf8(bytes).map_err(|_| anyhow!("Failed to read {what}: it is not valid text"))
 }
 
 impl PolicyVerifier {
@@ -487,6 +530,48 @@ mod tests {
             .recv_timeout(std::time::Duration::from_secs(10))
             .expect("reading a named pipe signature blocked");
         assert!(res.unwrap_err().to_string().contains("not a regular file"));
+    }
+
+    #[cfg(unix)]
+    fn mkfifo(path: &Path) {
+        let c = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+    }
+
+    /// The single-open read: regular files pass; links, pipes, folders and oversized files are refused.
+    #[test]
+    fn read_regular_file_capped_checks_the_opened_handle() {
+        let dir = tempfile::tempdir().unwrap();
+        let ok = dir.path().join("ok");
+        std::fs::write(&ok, b"hello").unwrap();
+        assert_eq!(super::read_regular_file_capped(&ok, 5).unwrap(), b"hello");
+        let err = super::read_regular_file_capped(&ok, 4).unwrap_err();
+        assert!(err.contains("larger than 4 bytes"), "{err}");
+        let err = super::read_regular_file_capped(dir.path(), 100).unwrap_err();
+        assert!(err.contains("it is a folder, not a file"), "{err}");
+        let err = super::read_regular_file_capped(&dir.path().join("nope"), 100).unwrap_err();
+        assert!(!err.contains("os error"), "{err}");
+        #[cfg(unix)]
+        {
+            let link = dir.path().join("link");
+            std::os::unix::fs::symlink(&ok, &link).unwrap();
+            let err = super::read_regular_file_capped(&link, 100).unwrap_err();
+            assert!(err.contains("symbolic link"), "{err}");
+            let dangling = dir.path().join("dangling");
+            std::os::unix::fs::symlink(dir.path().join("nowhere"), &dangling).unwrap();
+            let err = super::read_regular_file_capped(&dangling, 100).unwrap_err();
+            assert!(!err.contains("os error"), "{err}");
+            let fifo = dir.path().join("pipe");
+            mkfifo(&fifo);
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = tx.send(super::read_regular_file_capped(&fifo, 100));
+            });
+            let res = rx
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .expect("reading a named pipe blocked");
+            assert!(res.unwrap_err().contains("not a regular file"));
+        }
     }
 
     #[test]

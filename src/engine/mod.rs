@@ -393,24 +393,10 @@ impl ZnEngine {
             .ok_or_else(|| anyhow!("Invalid policy filename"))?
             .to_string();
 
-        // Only a regular file is read: a named pipe or device given a policy name would block the read
-        // forever, and a folder or a link to nothing has no policy in it.
-        let kind_problem = match std::fs::metadata(path) {
-            Ok(m) if m.is_file() => None,
-            Ok(m) if m.is_dir() => Some("it is a folder, not a file".to_string()),
-            Ok(_) => Some("it is not a regular file".to_string()),
-            Err(e) => Some(crate::user_errors::plain_text(&e.to_string())),
-        };
-        if let Some(why) = kind_problem {
-            return Err(anyhow!("Failed to read policy file {:?}: {}", path, why));
-        }
-        let bytes = std::fs::read(path).map_err(|e| {
-            anyhow!(
-                "Failed to read policy file {:?}: {}",
-                path,
-                crate::user_errors::plain_text(&e.to_string())
-            )
-        })?;
+        // One open, no symbolic link followed, no blocking on a named pipe: the opened handle is checked
+        // to be a regular file and read, so the file cannot be swapped between the check and the read.
+        let bytes = signing::read_regular_file_capped(path, signing::MAX_POLICY_FILE_BYTES)
+            .map_err(|why| anyhow!("Failed to read policy file {:?}: {}", path, why))?;
 
         // Verify integrity before loading
         self.verify_policy_integrity(&bytes, path)?;
