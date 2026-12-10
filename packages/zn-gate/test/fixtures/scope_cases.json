@@ -1,5 +1,5 @@
 {
-  "comment": "Variables set earlier on the line are filled in inside backtick and double-quoted $( ) bodies, and an assignment in front of a command (X=~ sh -c '...', also through env, sudo, time, nohup, eval) is part of what the child shell string reads. Read by test/destructive_variable_scope.test.js and the Python test_destructive_variable_scope.py. Only text is checked, nothing is run. Example paths and example.com only.",
+  "comment": "Variables set earlier on the line are filled in inside backtick and double-quoted $( ) bodies, and an assignment in front of a command (X=~ sh -c '...', also through env, sudo, time, nohup, eval) is part of what the child shell string reads, also the program a find -exec, -execdir, -ok or -okdir runs. Read by test/destructive_variable_scope.test.js and the Python test_destructive_variable_scope.py. Only text is checked, nothing is run. Example paths and example.com only.",
   "cases": [
     { "cmd": "X=~; echo \"$(rm -rf $X)\"", "rule": "rm_root_home" },
     { "cmd": "X=~; echo `rm -rf $X`", "rule": "rm_root_home" },
@@ -45,6 +45,13 @@
     { "cmd": "NODE_ENV=production node app.js", "rule": "allow" },
     { "cmd": "CI=1 npm test", "rule": "allow" },
     { "cmd": "DEBUG=1 bash -c 'echo $DEBUG'", "rule": "allow" },
+    { "cmd": "find . -exec sh -c 'rm -rf ~' \\;", "rule": "rm_root_home" },
+    { "cmd": "X=~ find . -execdir bash -c 'rm -rf $X' {} +", "rule": "rm_root_home" },
+    { "cmd": "X=~ find . -ok sh -c 'rm -rf \"$X\"' \\;", "rule": "rm_root_home" },
+    { "cmd": "find . -exec rm -rf ~ \\;", "rule": "rm_root_home" },
+    { "cmd": "X=build find . -name '*.o' -exec sh -c 'rm -f \"$1\"' _ {} \\;", "rule": "allow" },
+    { "cmd": "X=/tmp/example find . -exec sh -c 'rm -rf $X' \\;", "rule": "allow" },
+    { "cmd": "find . -type f -exec sh -c 'echo \"$1\"' _ {} +", "rule": "allow" },
     { "cmd": "X=~ true; sh -c 'rm -rf $X'", "rule": "allow" }
   ]
 }

@@ -962,6 +962,21 @@ function checkHead(args, depth, known) {
     for (const w of rest.slice(first)) { if (w.startsWith('-') || w === '(' || w === '!') break; paths.push(w); }
     // After a cd to a protected folder, a find with no path starts at ".".
     if (known && !paths.length) paths.push('.');
+    // The program each -exec, -execdir, -ok or -okdir runs is a command of its own (find . -exec sh -c '...' \;): read it
+    // like one, with the assignments in front of find. -execdir and -okdir run it in the folder of each file.
+    let execs = 0;
+    for (let j = 0; j < rest.length; j++) {
+      const action = rest[j];
+      if (!/^-(?:exec|execdir|ok|okdir)$/.test(action)) continue;
+      let e = j + 1;
+      while (e < rest.length && rest[e] !== ';' && !(rest[e] === '+' && rest[e - 1] === '{}')) e++;
+      const sub = rest.slice(j + 1, e);
+      j = e;
+      if (!sub.length || depth >= MAX_DEPTH) continue;
+      if (++execs > LATER_HEADS_MAX) return OVERFLOW;
+      const hit = checkSimple(sub, depth + 1, action.endsWith('dir') ? null : known);
+      if (hit) return hit;
+    }
     // -execdir, -ok and -okdir run the program like -exec does (in the folder of each file, or after a prompt).
     const del = rest.includes('-delete') || rest.some((w, i) => /^-(?:exec|execdir|ok|okdir)$/.test(w) && /^(?:rm|shred)$/.test(programName(rest[i + 1] || '')));
     // With a test (-name, -type, -mtime ...) find removes only some files; with none it removes everything below the path.

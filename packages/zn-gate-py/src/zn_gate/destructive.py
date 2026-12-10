@@ -1769,6 +1769,28 @@ def _check_head(args: List[str], depth: int, known: Any) -> Optional[str]:
         # After a cd to a protected folder, a find with no path starts at ".".
         if known and not paths:
             paths.append(".")
+        # The program each -exec, -execdir, -ok or -okdir runs is a command of its own (find . -exec sh -c '...' \;): read it
+        # like one, with the assignments in front of find. -execdir and -okdir run it in the folder of each file.
+        execs = 0
+        j = 0
+        while j < len(rest):
+            action = rest[j]
+            if not re.match(r"^-(?:exec|execdir|ok|okdir)\Z", action):
+                j += 1
+                continue
+            e = j + 1
+            while e < len(rest) and rest[e] != ";" and not (rest[e] == "+" and rest[e - 1] == "{}"):
+                e += 1
+            sub = rest[j + 1:e]
+            j = e + 1
+            if not sub or depth >= _MAX_DEPTH:
+                continue
+            execs += 1
+            if execs > _LATER_HEADS_MAX:
+                return _OVERFLOW
+            hit = _check_simple(sub, depth + 1, None if action.endswith("dir") else known)
+            if hit:
+                return hit
         # -execdir, -ok and -okdir run the program like -exec does (in the folder of each file, or after a prompt).
         delete = "-delete" in rest or any(
             re.match(r"^-(?:exec|execdir|ok|okdir)\Z", w)
