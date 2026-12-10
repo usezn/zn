@@ -165,6 +165,14 @@ pub struct ServerConfig {
     /// or, if all of them are busy, is refused, so it cannot take every slot.
     #[serde(default = "default_max_connections_per_ip")]
     pub max_connections_per_ip: usize,
+
+    /// Extra `Host` header names the management API and the MCP WebSocket accept, for a gateway
+    /// reached by a name (for example `gw.example.test`). Without this list they accept the
+    /// loopback names (`localhost`, `127.0.0.1`, `::1`) when `bind_address` is loopback or
+    /// `0.0.0.0`/`::`, and only `bind_address` itself when it is any other address. The port is not
+    /// compared. A request with any other `Host` gets 421, before the API key is looked at.
+    #[serde(default)]
+    pub allowed_hosts: Vec<String>,
 }
 
 impl ServerConfig {
@@ -194,6 +202,7 @@ impl Default for ServerConfig {
             write_timeout_secs: default_write_timeout_secs(),
             request_body_timeout_secs: default_request_body_timeout_secs(),
             max_connections_per_ip: default_max_connections_per_ip(),
+            allowed_hosts: Vec::new(),
         }
     }
 }

@@ -781,6 +781,16 @@ async fn start_proxy(args: Args) -> Result<()> {
             Some(conf) => app.layer(GovernorLayer::new(std::sync::Arc::new(conf))),
             None => app,
         };
+        // Host check, before the limiter and the key: a request under a name that is not the
+        // gateway's own (DNS rebinding) is refused with 421.
+        let host_guard = Arc::new(zn::host_guard::HostGuard::new(
+            &api_state.config.server.bind_address,
+            &api_state.config.server.allowed_hosts,
+        ));
+        let app = app.layer(middleware::from_fn_with_state(
+            host_guard,
+            zn::host_guard::host_guard,
+        ));
         let app = app.layer(cors).with_state(api_state);
 
         log::info(format!("🛰️ Management API listening on {}", addr)).ok();
