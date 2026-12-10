@@ -32,7 +32,7 @@ const { znCommand, cliName } = require('../zn-command');
 // command wrapping). Bump it when a rule changes; see CONTRIBUTING.md.
 const shellVars = require('../shell-vars');
 const { normalizeWin32Spelling } = require('../win-path');
-const POLICY_RULES_VERSION = '2026-12-06.2';
+const POLICY_RULES_VERSION = '2026-12-08.1';
 
 /* ------------------------------ paths ------------------------------ */
 
@@ -409,7 +409,12 @@ function contextOf(opts = {}) {
   const env = opts.env || process.env;
   // zn's own folder when ZN_HOME moves it: protected like ~/.zn (the default folder is always protected as well).
   const znHome = env.ZN_HOME ? path.resolve(env.ZN_HOME) : null;
-  return { home, cwd, env, znHome, creds: credentialEnvPaths(env, home, cwd), agent: agentContext(home, cwd, env) };
+  const creds = credentialEnvPaths(env, home, cwd);
+  // Folders the caller adds for one check, read like a credential folder (the canary folder: lib/canary.js, runner canaryPre).
+  for (const d of Array.isArray(opts.extraCredentialDirs) ? opts.extraCredentialDirs : []) {
+    for (const k of keysOf(path.resolve(cwd, expandHome(String(d), home)))) if (!creds.dirs.includes(k)) creds.dirs.push(k);
+  }
+  return { home, cwd, env, znHome, creds, agent: agentContext(home, cwd, env) };
 }
 
 /**
@@ -2336,7 +2341,7 @@ function hasNetworkSignals(cmd) {
 }
 
 // The program is zn, zn-gate (also with a version: npx -y zn-gate@1.6.0, pnpm dlx zn-gate@latest) or the bin file.
-const ZN_ADMIN_RE = /(^|[\s;&|(`$'"\\\/])((?:zn|zn-gate(?:@[^\s"'`;&|]+)?|cli\.js))(\.cmd|\.js|\.ps1)?["']?\s+(?:--\s+)?(secret\s+(set|get|rm|remove|import|adopt|approve|allow|reveal|link)|env\s+(shadow|unshadow)|unlock|lock|uninstall|vault\s+(?:reset|purge)|connect|disconnect|hooks\s+(install|uninstall)|init(?![^\n;&|#`$()'"<>\\]{0,512}[ \t]--(?:wrap-mcp|dry-run|revert|shadow)(?=[ \t\n]|$))|stats(?:\s+(?:-{1,2}[^\s-]\S*|\d+))*\s+share\s+on|["']?pins["']?\s+["']?approve|audit\b[^\n;&|]{0,512}?[ \t]--approve)\b/i;
+const ZN_ADMIN_RE = /(^|[\s;&|(`$'"\\\/])((?:zn|zn-gate(?:@[^\s"'`;&|]+)?|cli\.js))(\.cmd|\.js|\.ps1)?["']?\s+(?:--\s+)?(secret\s+(set|get|rm|remove|import|adopt|approve|allow|reveal|link)|env\s+(shadow|unshadow)|unlock|lock|uninstall|vault\s+(?:reset|purge)|canary\s+(?:create|remove|status)|connect|disconnect|hooks\s+(install|uninstall)|init(?![^\n;&|#`$()'"<>\\]{0,512}[ \t]--(?:wrap-mcp|dry-run|revert|shadow)(?=[ \t\n]|$))|stats(?:\s+(?:-{1,2}[^\s-]\S*|\d+))*\s+share\s+on|["']?pins["']?\s+["']?approve|audit\b[^\n;&|]{0,512}?[ \t]--approve)\b/i;
 
 // `npm exec` (and `npm x`) keeps the options after the package for itself unless a `--` comes first, so
 // `npm exec zn-gate init --dry-run` runs the guided init: the options do not count there. Checked per simple
@@ -5011,6 +5016,9 @@ function adminDenial(admin, opts = {}, cmd = '') {
   }
   if (/^hooks/i.test(admin)) {
     return 'zn blocked this: `' + znCommand(admin, opts) + '` turns zn\'s protection on or off for a coding agent, which is the user\'s decision. ' + run(full);
+  }
+  if (/^canary /i.test(admin)) {
+    return 'zn blocked this: `' + znCommand(admin, opts) + '` sets up, shows or removes a check that only the user manages, so an agent may not run it. ' + run(admin);
   }
   if (/^vault reset$/i.test(admin)) {
     return 'zn blocked this: `' + znCommand(admin, opts) + '` replaces the secret vault with an empty one, which is the user\'s decision. ' + run(admin);

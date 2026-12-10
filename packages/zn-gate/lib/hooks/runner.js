@@ -400,6 +400,175 @@ function instructionWritesOf(opts) {
 }
 
 /*
+ * Opt-in canary credentials (lib/canary.js): off unless the config file turns it on. A call that names the canary file or
+ * carries one of its fake values is a high alert (a block; "ask" in the config asks instead), and so is an output that
+ * holds one. A canary record that cannot be read is a note to the user, never a silent pass.
+ */
+const CANARY_UNREADABLE = 'zn: the canary credentials record cannot be read, so the canary files are not being watched. Run `zn-gate canary status`.';
+const CANARY_SCAN_FAILED = 'zn: the canary credentials check could not scan this tool output, so it was not checked for canary values. Run `zn-gate canary status`.';
+const CANARY_CONFIG_UNREADABLE = 'zn: the zn config file cannot be read, so the canary credentials check is treated as on and asks. Fix ~/.zn/config.json or run `zn-gate canary status`.';
+
+/*
+ * null when the check is off, or on with no canary set up (the record is missing: nothing to check, no notice). With it on:
+ * { canary, mode, registry }; a record that exists but cannot be read is { invalid: true } so the person gets a notice. A config file that cannot be read while a canary record exists turns
+ * the check on in "ask" mode with a notice, so breaking the config never switches the check off silently.
+ */
+function canaryState(opts) {
+  try {
+    const canary = require('../canary');
+    const dir = canary.dirFor(opts.home);
+    const s = canary.stateOf(dir, () => canary.readRegistry(dir));
+    if (s.mode === 'off') return null;
+    const registry = canary.readRegistry(dir);
+    if (registry === null) return null; // no record (none created, or it was removed): no canary to check and nothing to report
+    const mode = s.mode;
+    const broken = s.broken;
+    const note = broken ? CANARY_CONFIG_UNREADABLE : CANARY_UNREADABLE;
+    return { canary, mode, note, broken, registry };
+  } catch (_) {
+    return { canary: null, mode: 'deny', note: CANARY_UNREADABLE, registry: { invalid: true } };
+  }
+}
+
+/** { decision } for a tool call that touches a canary, { note } when the record is unusable, null otherwise. */
+function canaryPre(ev, opts) {
+  const st = canaryState(opts);
+  if (!st || !st.registry) return null;
+  if (st.registry.invalid) return { note: st.note };
+  // Each form of the call (the parsed input and the raw tool input, when it differs) is scanned on its own, so the size
+  // limit applies to one form of the call and a clean call is never counted twice.
+  const texts = [];
+  let unscannable = false; // an input that cannot be serialized (cyclic, nested too deep) cannot be checked: it is a hit
+  try {
+    const inputText = JSON.stringify(ev.input === undefined ? null : ev.input);
+    texts.push(inputText);
+    const raw = ev.raw && typeof ev.raw === 'object' ? (ev.raw.tool_input || ev.raw.args || ev.raw.arguments) : null;
+    if (raw) {
+      const rawText = JSON.stringify(raw);
+      if (rawText !== inputText) texts.push(rawText);
+    }
+  } catch (_) { unscannable = true; }
+  let hit = null;
+  try {
+    for (const text of texts) {
+      hit = st.canary.find(text, st.registry);
+      if (hit) break;
+    }
+    if (!hit && !unscannable && canaryPathHit(ev, st, opts)) hit = { kind: 'file' };
+  } catch (_) { hit = { kind: 'unscannable' }; } // a scan that fails cannot clear the call, and the other checks still run
+  if (!hit && unscannable) hit = { kind: 'unscannable' };
+  if (!hit) return st.broken ? { note: st.note } : null;
+  return { decision: canaryDecision(st, hit, 'this call') };
+}
+
+/* A canary hit as a decision. In "ask" mode the alert is the question the person sees. On a block the AI model only reads
+   that zn's policy blocked it (canary.MODEL_MESSAGE), so it learns nothing about the canary; the alert goes to the person. */
+function canaryDecision(st, hit, where) {
+  const alert = st.canary.messageFor(hit, where);
+  // A call or output zn could not check (too large, unreadable, nested too deeply) is not a canary hit: its own kind, so the stats and the evidence do not say a canary was touched.
+  const unchecked = hit && (hit.kind === 'oversize' || hit.kind === 'unscannable' || hit.kind === 'deep');
+  const kind = unchecked ? 'canary-unchecked' : 'canary-credentials';
+  const stats = { detections: { [unchecked ? 'CANARY_UNCHECKED' : 'CANARY_CREDENTIALS']: 1 } };
+  if (st.mode === 'ask') return { decision: 'ask', message: alert, kinds: [kind], stats };
+  return { decision: 'deny', message: st.canary.MODEL_MESSAGE, userMessage: alert, kinds: [kind], stats };
+}
+
+/*
+ * The hook's own path checks, run a second time with the canary's paths (canary.watchedPaths: its own folder, or the file
+ * alone) read as a credential folder. They already take out quotes, follow cd, expand globs and see recursive reads,
+ * archives and copies of a folder, so a call that only this second run refuses reaches the canary. A call the first run
+ * already refuses is left to that check.
+ */
+function canaryPathHit(ev, st, opts) {
+  const extra = st.canary.watchedPaths(st.registry);
+  if (!extra.length) return false;
+  const input = ev.input || {};
+  const base = { cwd: ev.cwd, home: opts.home };
+  const withCanary = { ...base, extraCredentialDirs: extra };
+  if (SHELL_TOOLS.has(ev.tool) && typeof input.command === 'string') {
+    const ps = ev.tool === 'powershell';
+    if (policy.bashDenial(input.command, { ...withCanary, powershell: ps }) && !policy.bashDenial(input.command, { ...base, powershell: ps })) return true;
+  }
+  const paths = [];
+  for (const k of ['paths', 'alsoPaths', 'scanDirs']) if (Array.isArray(input[k])) paths.push(...input[k]);
+  for (const k of ['path', 'scanDir']) if (typeof input[k] === 'string') paths.push(input[k]);
+  const ti = ev.raw && typeof ev.raw === 'object' && ev.raw.tool_input && typeof ev.raw.tool_input === 'object' ? ev.raw.tool_input : {};
+  if (ev.tool === 'glob' && typeof ti.pattern === 'string') paths.push(path.join(typeof input.path === 'string' ? input.path : String(ev.cwd || '.'), ti.pattern));
+  const isCred = (p, o) => { const c = policy.classifyWord(p, o); return !!(c && c.kind === 'credential'); };
+  for (const p of paths) {
+    if (typeof p !== 'string' || !p) continue;
+    if (policy.readDenial(p, withCanary) && !policy.readDenial(p, base)) return true;
+    // A glob (the Glob tool's pattern) is expanded where it points, as for a glob in a command.
+    if (isCred(p, withCanary) && !isCred(p, base)) return true;
+  }
+  return false;
+}
+
+/*
+ * For a tool output that holds a canary value: { deny } in block mode, { note } in "ask" mode (an output is never asked about),
+ * else null. With the check off nothing is walked, and a failure here is never allowed to skip the other output checks.
+ */
+async function canaryOutput(ev, opts) {
+  try {
+    if (ev.output === undefined || ev.output === null) return null;
+    const st = canaryState(opts);
+    if (!st) return null;
+    if (!st.canary || !st.registry || st.registry.invalid) return { note: st.note };
+    const strings = [];
+    const capped = capNesting(ev.output);
+    await mapStrings(capped.value, async (x) => { strings.push(x); return x; });
+    // Output nested too deep was cut before the scan, so it cannot be checked: it counts as a hit, like an oversize text.
+    const hit = capped.cut > 0 ? { kind: 'deep' } : st.canary.find(strings.join('\n'), st.registry);
+    if (!hit || hit.kind === 'file') return null; // a file name in an output is not a hit; a value, or a text too large to check, is
+    const message = st.canary.messageFor(hit, 'this tool output');
+    if (st.mode === 'ask') return { note: message, canaryHit: true, canaryKind: ['oversize', 'unscannable', 'deep'].includes(hit.kind) ? 'canary-unchecked' : 'canary-credentials' };
+    return { deny: canaryDecision({ ...st, mode: 'deny' }, hit, 'this tool output') };
+  } catch (_) {
+    return { note: CANARY_SCAN_FAILED };
+  }
+}
+
+const DECISION_RANK = { allow: 0, ask: 1, deny: 2 };
+
+/* The canary check and the existing checks both run. The result is the existing one (its rewrite, notices and records are
+ * kept) with the stricter decision of the two, the messages joined and the canary alert counted, so a canary never lowers
+ * a block and never drops a rewrite. */
+async function decidePreChecked(ev, d, agentId, opts) {
+  const c = canaryPre(ev, opts);
+  const res = await decidePre(ev, d, agentId, opts);
+  if (c && c.decision) {
+    const cd = c.decision;
+    const rank = (x) => DECISION_RANK[(x && x.decision) || 'allow'] || 0;
+    const canaryFirst = rank(cd) >= rank(res);
+    const out = { ...res };
+    if (rank(cd) > rank(res)) {
+      out.decision = cd.decision;
+      delete out.soft;
+    }
+    if (out.decision === 'deny') delete out.updatedInput; // a rewrite can hold a restored secret: never kept on a block
+    // On a block the model reads only the policy line and the person gets the alert; an "ask" shows the alert to the person.
+    const alert = cd.userMessage || cd.message;
+    const forModel = out.decision === 'deny' ? require('../canary').MODEL_MESSAGE : cd.message;
+    if (out.decision === 'deny') out.userMessage = [res && res.userMessage, alert].filter(Boolean).join(' ');
+    out.message = canaryFirst ? [forModel, res && res.message].filter(Boolean).join(' ') : [res.message, forModel].filter(Boolean).join(' ');
+    if (out.decision === 'ask') {
+      // An agent that cannot ask turns this into a block: its model must read only the policy line, not the alert.
+      const generic = require('../canary').MODEL_MESSAGE;
+      out.modelMessage = canaryFirst ? [generic, res && res.message].filter(Boolean).join(' ') : [res && res.message, generic].filter(Boolean).join(' ');
+      out.userAlert = cd.message;
+      if (cd.decision === 'ask') { out.canaryAsk = 'call'; out.canaryKind = cd.kinds[0]; } // recorded in the evidence ledger (recordEvidence)
+    }
+    out.kinds = [...((res && res.kinds) || []), ...cd.kinds];
+    const rs = (res && res.stats) || {};
+    out.stats = { ...rs, ...cd.stats, detections: { ...(rs.detections || {}), ...cd.stats.detections } };
+    return out;
+  }
+  // A record that cannot be read: the call is decided as before and the person is told the canaries are not watched.
+  if (c && c.note && res && !res.userMessage) res.userMessage = c.note;
+  return res;
+}
+
+/*
  * Opt-in check of signed instruction and memory files (lib/instruction-signatures.js). Off unless the config file turns it
  * on. It only warns. A failure inside the check is itself a warning, never a silent pass.
  */
@@ -413,7 +582,7 @@ function signatureSettingsOf(opts) {
 }
 
 /** The warnings for `files`, as text lines; [] when the check is off. */
-function signatureWarnings(files, opts) {
+function signatureWarnings(files, opts, cwd) {
   let sig;
   let settings;
   try {
@@ -421,7 +590,7 @@ function signatureWarnings(files, opts) {
     settings = signatureSettingsOf(opts);
     if (!settings.on) return [];
     const file = signatureStateFile(opts);
-    const res = sig.check(files, settings, readSeen(file), { tool: opts.signatureTool });
+    const res = sig.check(files, settings, readSeen(file), { tool: opts.signatureTool, projectDir: cwd, trustedDirs: opts.signatureTrustedDirs });
     writeSeen(file, res.seen);
     return res.warnings;
   } catch (_) {
@@ -445,7 +614,7 @@ function decideSessionStart(ev, opts) {
   try {
     if (!signatureSettingsOf(opts).on) return base;
     const home = opts.home || require('../stats').userHome();
-    warnings = signatureWarnings(require('../instruction-signatures').filesFor(ev.cwd, home, require('./policy').INSTRUCTION_FILE_NAMES), opts);
+    warnings = signatureWarnings(require('../instruction-signatures').filesFor(ev.cwd, home, require('./policy').INSTRUCTION_FILE_NAMES), opts, ev.cwd);
   } catch (_) {
     warnings = ['zn: the check of signed instruction files failed, so those files are not verified.'];
   }
@@ -1797,7 +1966,17 @@ function raceDeadline(promise, at) {
   return Promise.race([promise, late]).finally(() => clearTimeout(timer));
 }
 
+/* A canary value in an output: block mode withholds the output, "ask" mode adds a note and every other output check still runs. */
 async function decidePost(ev, d, agentId, opts = {}) {
+  const hit = await canaryOutput(ev, opts);
+  if (hit && hit.deny) return hit.deny;
+  const res = await decidePostChecks(ev, d, agentId, opts);
+  if (hit && hit.note && res) res.userMessage = res.userMessage ? res.userMessage + ' ' + hit.note : hit.note;
+  if (hit && hit.canaryHit && res) { res.canaryAsk = 'output'; res.canaryKind = hit.canaryKind; }
+  return res;
+}
+
+async function decidePostChecks(ev, d, agentId, opts = {}) {
   if (!POST_TOOLS.has(ev.tool)) return { decision: 'allow' };
   if (agentId === 'codex' && ev.tool === 'bash') {
     // Codex runs every PreToolUse hook at once with the original call, so another tool's hook can change the
@@ -2203,7 +2382,7 @@ function unsignedNotice(ev, text, opts) {
     const prev = readSeen(sf);
     const key = require('crypto').createHash('sha256').update(String(ev.filePath)).update('\0').update(text).digest('hex').slice(0, 24);
     if (prev.includes(key)) return null;
-    const warnings = signatureWarnings([ev.filePath], opts);
+    const warnings = signatureWarnings([ev.filePath], opts, ev.cwd);
     writeSeen(sf, prev.concat([key]));
     if (!warnings.length) return null;
     return { decision: 'deny', noBlock: true, kinds: ['instructions-unsigned'], message: warnings.slice(0, 3).join(' ') };
@@ -2583,7 +2762,7 @@ async function decidePermission(ev, d, agentId, opts) {
   // Startup variables in the agent's own settings (LD_PRELOAD, BASH_ENV ...) would change even a full-path read-only program: ask.
   const refusal = autoAllow.startupEnvRefusal(ev.cwd, settingsHome(opts));
   if (refusal) return { decision: 'allow', autoAllowRefused: refusal };
-  const pre = unreadablePre(ev, agentId) || await decidePre(ev, d, agentId, opts);
+  const pre = unreadablePre(ev, agentId) || await decidePreChecked(ev, d, agentId, opts);
   if (!pre || pre.decision !== 'allow') return none;
   const stats = pre.stats;
   const clean = Object.keys(pre).every((k) => k === 'decision' || (k === 'stats' && stats && !stats.redacted && !Object.keys(stats.detections || {}).length));
@@ -2613,7 +2792,7 @@ async function handle(adapter, rawEvent, opts = {}) {
     // The decision stays an allow (nothing zn registered for names this event), but the person is told how to update.
     if (!ev || !ev.event) decision = unknownEventDecision(adapter.id);
     else if (ev.event === 'pre_tool' && ev.permissionRequest && adapter.id === 'claude-code') decision = await decidePermission(ev, d, adapter.id, opts);
-    else if (ev.event === 'pre_tool') { if (adapter.id === 'claude-code') recordConfigBaseline(ev, opts); decision = unreadablePre(ev, adapter.id) || await decidePre(ev, d, adapter.id, opts); }
+    else if (ev.event === 'pre_tool') { if (adapter.id === 'claude-code') recordConfigBaseline(ev, opts); decision = unreadablePre(ev, adapter.id) || await decidePreChecked(ev, d, adapter.id, opts); }
     else if (ev.event === 'post_tool') decision = await decidePost(ev, d, adapter.id, opts);
     else if (ev.event === 'user_prompt') { if (adapter.id === 'claude-code') recordConfigBaseline(ev, opts); decision = await decidePrompt(ev, d, adapter.id); }
     else if (ev.event === 'stop') decision = await decideStop(ev, d, adapter.id, opts);
@@ -2689,6 +2868,7 @@ function recordEvidence(agentId, ev, decision, opts = {}) {
     if (!ev || !ev.event || !decision || ev.permissionRequest) return;
     if (Array.isArray(decision.packageCheck) && decision.packageCheck.length) recordPackageCheck(agentId, ev, decision.packageCheck, opts);
     const denied = decision.decision === 'deny' && !decision.failClosed;
+    if (decision.canaryAsk && !denied) recordCanaryAsk(agentId, ev, decision.canaryAsk, opts, decision.canaryKind);
     const stats = decision.stats || {};
     const redacted = ev.event === 'post_tool' && decision.decision === 'allow' && stats.redacted > 0;
     if (!denied && !redacted) return;
@@ -2714,6 +2894,32 @@ function recordEvidence(agentId, ev, decision, opts = {}) {
     }, file, { lockWaitMs: 500, noStats: true, _plainPreview: true });
   } catch (e) {
     try { process.stderr.write('zn-gate: could not record the block in the evidence log (' + (e && e.code || 'error') + ').' + String.fromCharCode(10)); } catch (_) { /* nothing more to do */ }
+  }
+}
+
+/*
+ * A canary hit that only asked the person (call) or only showed a notice (output) blocks nothing, so it is not in the
+ * block records above. It gets its own record, with the kind and nothing else: no canary value, no path. A problem with
+ * the ledger never changes the decision.
+ */
+function recordCanaryAsk(agentId, ev, where, opts, canaryKind) {
+  try {
+    const evidence = require('../evidence');
+    const file = opts.home ? path.join(opts.home, '.zn', 'evidence.jsonl') : undefined;
+    const output = where === 'output';
+    const kind = canaryKind || 'canary-credentials';
+    evidence.logEvidence({
+      agent: agentId,
+      phase: output ? 'tool-result' : 'hook-' + ev.event,
+      tool_name: ev.tool || ev.event,
+      payload: JSON.stringify({ event: ev.event, tool: ev.tool || null, kinds: [kind] }),
+      verdict: 'ask',
+      rule: 'hook-' + ev.event + (output ? '-canary-notice' : '-canary-ask'),
+      reason: output ? 'secret kinds: ' + kind + ' (the person was shown a notice; the output was not withheld)' : 'secret kinds: ' + kind + ' (the person was asked)',
+      engine: 'zn-hook',
+    }, file, { lockWaitMs: 500, noStats: true, _plainPreview: true });
+  } catch (e) {
+    /* the decision is already made */
   }
 }
 

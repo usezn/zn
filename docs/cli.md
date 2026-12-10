@@ -17,6 +17,7 @@ Every command of the `zn-gate` program, with its options and exit codes. For a f
 - [`reach`](#reach)
 - [`analyze`](#analyze)
 - [`pins`](#pins)
+- [`canary`](#canary)
 - [`secret`](#secret)
 - [`env`](#env)
 - [`run`](#run)
@@ -338,6 +339,37 @@ zn-gate pins approve --all
 ```
 
 Accepts the changed or new tools of one server, or of every server with `--all`.
+
+### `canary`
+
+```bash
+zn-gate canary create
+zn-gate canary status
+zn-gate canary remove
+```
+
+Opt-in canary credentials. `canary create` writes a file of obviously fake keys (default `~/zn-canary/credentials.env`, or another path with `--path`, where the file name or its parent folder must contain `canary`) and remembers it. Nothing uses those keys, so when `"canaryCredentials": true` is set under `hooks` in `~/.zn/config.json`, a command, tool or MCP call that reads the canary file or carries one of its values is blocked and recorded as a high alert, and a tool output that holds a value is withheld. When zn blocks, the AI agent is only told that zn's policy blocked the call; the high alert is shown to you.
+
+Run these commands yourself, in your own terminal. An AI agent cannot run them: the hook blocks `canary create`, `canary status` and `canary remove` in every spelling (`zn`, `zn-gate`, `npx`, the path of the program, with variables in front or quotes inside), and the commands themselves refuse to run when they detect an agent, as the vault commands do. Otherwise an agent could switch the canary credentials off with `remove`, learn where it is with `status`, or put it where it likes with `create`.
+
+Canary credentials are npm only: the Python package has no `canary` command and does not check for it.
+
+What zn catches before the call runs:
+
+- the file's path, written with `~`, `$HOME`, `%USERPROFILE%`, backslashes or any letter case;
+- the canary's own folder (the default `~/zn-canary`, or any folder whose name contains `canary` that you passed to `--path`) and everything in it, written as a path or reached with `cd`, a glob (`cat ~/zn-canary/*`, `cat ~/zn-can*/cred*`), quotes inside the name (`credent""ials.env`), a link made from inside the folder, a recursive read (`grep -r`, `find ... -exec cat`), an archive or a copy of the folder (`tar`, `zip`, `cp -r`), or a listing (`ls ~/zn-canary`);
+- with `--path` in an ordinary folder (for example a project), only the file itself: the rest of that folder stays usable;
+- one of the fake values, written as it is.
+
+Names are matched as whole path parts, so `~/zn-canary-notes`, `my-zn-canary` or `credentials.env.bak` in another folder are not the canary file.
+
+What zn only catches after the call, in the tool output: a fake value that comes back as it is (for example a recursive search started above the canary folder, such as `grep -r KEY ~`, or a folder given with `tar -C`). In block mode the output is withheld; in `"ask"` mode the agent still receives it and you see a notice.
+
+What zn does not catch: a value the command changes before it comes back, for example encoded with base64 or turned to upper case, and a path or a value built from pieces zn cannot work out (a variable set by an earlier command, a script file). Canary credentials are a tripwire for an agent that goes looking for secrets, not a wall. `"canaryCredentials": "ask"` asks instead of blocking a call; in an agent that cannot show a question (Codex CLI, Gemini CLI, Cursor, OpenCode) the call is blocked instead, and the agent is only told that zn's policy blocked it; the alert that names the canary is never given to the model (Codex CLI, Gemini CLI and Cursor show it to you; OpenCode shows only the policy line). In that mode a tool output that holds a value is not withheld, the person only sees a notice. zn checks up to 32 MiB (33,554,432 characters) of one call or one tool output. For a call the count is of the call written as JSON, so quotes and backslashes count double; for an output it is the text strings of the output joined together. Anything larger, a call that cannot be written as JSON (cyclic or nested too deeply) and an output nested too deeply to read in full all count as a hit, because they cannot be checked; stats and the evidence log report them as `canary-unchecked`, not as a canary hit. If zn cannot scan an output at all, it shows a notice. Nothing is sent anywhere. With the check on but no canary created (or after `canary remove`), there is nothing to check and zn shows no notice; a record that exists but cannot be read gives a notice on every call and output until you run `canary remove` and `canary create`. `canary status` shows the file and whether the check is on; `canary remove` deletes the file only if it is still the one zn created (a file that replaced it is left alone), then the folder `canary create` made for it if that folder is empty, then the record; if a delete fails the record is kept and it exits with `1`.
+
+`zn-gate uninstall` does not remove the canary file or its record: run `zn-gate canary remove` first, and uninstall tells you when a record is still there.
+
+Exit codes: `0` done, `1` the command was run from an AI agent, `status` found a record it cannot read or `remove` could not delete, `2` wrong usage, a name without `canary`, or a file that already exists.
 
 ## Secrets and the vault
 

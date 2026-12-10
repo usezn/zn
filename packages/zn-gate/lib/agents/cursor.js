@@ -50,7 +50,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const cfg = require('./config-file');
-const { askAsDeny, isPlainAsk } = require('./ask-deny');
+const { askAsDeny, isPlainAsk, askUserAlert, denyUserText } = require('./ask-deny');
 const launcher = require('./launcher');
 const { whichSync } = require('../broker/markers');
 
@@ -122,25 +122,25 @@ function respond(d) {
   if (!ev || !ev.event) return null;
   const h = ev.hookEvent;
   if (h === 'preToolUse') {
-    if (d.decision === 'deny') return { permission: 'deny', user_message: d.message || 'Blocked by zn', agent_message: d.message || 'Blocked by zn' };
+    if (d.decision === 'deny') return { permission: 'deny', user_message: denyUserText(d), agent_message: d.message || 'Blocked by zn' };
     if (ev.unreadable) return { permission: 'deny', user_message: ev.unreadable, agent_message: ev.unreadable };
     if (ev.tool === 'write' && !ev.input.path) {
       const msg = 'zn: could not read the file this call writes, so zn cannot check it. Name the file explicitly.';
       return { permission: 'deny', user_message: msg, agent_message: msg };
     }
     // Cursor does not enforce "ask" from preToolUse: a question would be dropped, so it becomes a deny.
-    if (isPlainAsk(d)) { const msg = askAsDeny('Cursor', d); return { permission: 'deny', user_message: msg, agent_message: msg }; }
+    if (isPlainAsk(d)) { const msg = askAsDeny('Cursor', d); return { permission: 'deny', user_message: askUserAlert(d) || msg, agent_message: msg }; }
     // No opinion, not "allow": an allow could skip Cursor's own confirmations.
     return null;
   }
   if (h === 'beforeReadFile') {
-    if (d.decision === 'deny') return { permission: 'deny', user_message: d.message || 'Blocked by zn' };
+    if (d.decision === 'deny') return { permission: 'deny', user_message: denyUserText(d) };
     if (!ev.input.path) return { permission: 'deny', user_message: 'zn: could not read the file this call reads, so zn cannot check it.' };
-    if (isPlainAsk(d)) return { permission: 'deny', user_message: askAsDeny('Cursor', d) };
+    if (isPlainAsk(d)) return { permission: 'deny', user_message: askUserAlert(d) || askAsDeny('Cursor', d) };
     return { permission: 'allow' };
   }
   if (h === 'beforeShellExecution') {
-    if (d.decision === 'deny') return { permission: 'deny', user_message: d.message || 'Blocked by zn', agent_message: d.message || 'Blocked by zn' };
+    if (d.decision === 'deny') return { permission: 'deny', user_message: denyUserText(d), agent_message: d.message || 'Blocked by zn' };
     if (d.updatedInput && d.kind === 'wrap') {
       const msg = 'zn: this command uses a stored secret. Run it through zn instead, exactly like this: zn run -- ' + ev.input.command +
         '  (zn puts the value only into that process, if the user allowed this command for the secret).';
@@ -150,13 +150,13 @@ function respond(d) {
     return null; // no opinion: Cursor's own approval settings apply
   }
   if (h === 'beforeSubmitPrompt') {
-    if (d.decision === 'deny') return { continue: false, user_message: d.message || 'Blocked by zn' };
+    if (d.decision === 'deny') return { continue: false, user_message: denyUserText(d) };
     return { continue: true };
   }
   if (h === 'beforeMCPExecution') {
-    if (d.decision === 'deny') return { permission: 'deny', user_message: d.message || 'Blocked by zn', agent_message: d.message || 'Blocked by zn' };
+    if (d.decision === 'deny') return { permission: 'deny', user_message: denyUserText(d), agent_message: d.message || 'Blocked by zn' };
     // Cursor does not enforce a hook's "ask" for MCP calls: a question becomes a deny.
-    if (isPlainAsk(d)) { const msg = askAsDeny('Cursor', d); return { permission: 'deny', user_message: msg, agent_message: msg }; }
+    if (isPlainAsk(d)) { const msg = askAsDeny('Cursor', d); return { permission: 'deny', user_message: askUserAlert(d) || msg, agent_message: msg }; }
     return null; // no opinion: Cursor's own MCP approval applies
   }
   if (h === 'postToolUse') {
