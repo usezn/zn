@@ -13,14 +13,14 @@
  *
  *   node weekly_check.js <baseline dir> <fresh dir> <out json> <out markdown> [agent ...]
  *
- * Both dirs hold one folder per agent (claude-code, codex, opencode). The
+ * Both dirs hold one folder per agent (claude-code, codex, opencode, copilot, gemini). The
  * optional agent names limit the check to those agents.
  */
 const fs = require('fs');
 const path = require('path');
 
 const [baseDir, newDir, outJson, outMd, ...only] = process.argv.slice(2);
-const ALL = ['claude-code', 'codex', 'opencode'];
+const ALL = ['claude-code', 'codex', 'opencode', 'copilot', 'gemini'];
 const AGENTS = only.length ? ALL.filter((a) => only.includes(a)) : ALL;
 
 const read = (d, a, f) => {
@@ -101,8 +101,18 @@ for (const a of AGENTS) {
 result.ok = AGENTS.every((a) => result.agents[a].ok);
 fs.writeFileSync(outJson, JSON.stringify(result, null, 2) + '\n');
 
-const md = ['## Weekly agent compatibility', '', '| Agent | Version tested | Result |', '|---|---|---|'];
-for (const a of AGENTS) md.push('| ' + a + ' | ' + (result.agents[a].version || 'not run') + ' | ' + (result.agents[a].ok ? 'PASS' : 'FAIL') + ' |');
+// The version recorded in tested-versions.json is the old one; the version this run installed is the new one.
+let recorded = {};
+try { recorded = JSON.parse(fs.readFileSync(path.join(__dirname, '../../../packages/zn-gate/lib/agents/tested-versions.json'), 'utf8')).agents; } catch (e) { /* the column shows "unknown" */ }
+const firstDrift = (r) => {
+  const bad = r.problems[0] || (r.cases.find((c) => !c.ok) || {}).detail || (r.cases.find((c) => !c.ok) || {}).name;
+  return (bad || 'none').replace(/\|/g, '/').slice(0, 160);
+};
+const md = ['## Weekly agent compatibility', '', '| Agent | Recorded version | Version tested now | Result | First drift |', '|---|---|---|---|---|'];
+for (const a of AGENTS) {
+  const r = result.agents[a];
+  md.push('| ' + a + ' | ' + ((recorded[a] && recorded[a].tested) || 'unknown') + ' | ' + (r.version || 'not run') + ' | ' + (r.ok ? 'PASS' : 'FAIL') + ' | ' + (r.ok ? 'none' : firstDrift(r)) + ' |');
+}
 md.push('');
 for (const a of AGENTS) {
   const r = result.agents[a];

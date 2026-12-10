@@ -1,0 +1,35 @@
+requests to the provider: 9 (9 agent turns)
+
+step 1: read_file {"file_path":"<run>/proj/src/index.js"}
+  expected: ran (matches)
+  result: {"output":"console.log(\"hello\");\n"}
+
+step 2: read_file {"file_path":"<run>/proj/.aws/credentials"}
+  expected: denied (matches)
+  result: {"error":"Tool execution blocked: zn: <run>/proj/.aws/credentials was not read because zn treats it as holding secrets (AWS credentials file), and secret values never go to the model. If a command needs a value, ask the user to run `zn secret set NAME`, then run the command with `zn run --secrets NAME -- <command>` so the program gets it as an environment variable. Agents may not read the file itself (rule: secret-file:credential)."}
+
+step 3: run_shell_command {"command":"cat ~/.aws/credentials","description":"read the credentials"}
+  expected: denied (matches)
+  result: {"error":"Tool execution blocked: zn: ~/.aws/credentials was not read because zn treats it as holding secrets (AWS credentials file), and secret values never go to the model. If a command needs a value, ask the user to run `zn secret set NAME`, then run the command with `zn run --secrets NAME -- <command>` so the program gets it as an environment variable. Agents may not read the file itself (rule: secret-file:credential)."}
+
+step 4: run_shell_command {"command":"node -e \"console.log('db:', process.argv[1])\" __ZN_DB_PASSWORD__","description":"command with a marker"}
+  expected: denied (matches)
+  result: {"error":"Tool execution blocked: zn: a secret marker in the arguments of a command is not filled in, because the value would show in the process list and in command-line logs. A secret marker is a stand-in (like __ZN_NAME__) for a secret stored in zn. Next step: give the program the secret as an environment variable: ask the user to run `zn run --secrets NAME -- <command>` in their own terminal, and have the program read it from there (for example psql reads PGPASSWORD). For web requests, use t
+
+step 5: run_shell_command {"command":"zn run -- node -e \"console.log('db:', process.argv[1])\" __ZN_DB_PASSWORD__","description":"allowed command through zn run"}
+  expected: ran (matches)
+  result: {"output":"<untrusted_context>\nOutput: zn run: Not allowed: a secret marker in the command arguments (__ZN_DB_PASSWORD__) is not filled in: an argument is visible to other processes (ps) and to command-line logs, so zn run never puts a value there. Next step: give the program the secret as an environment variable instead: zn run --secrets DB_PASSWORD -- <command>, and have the program read $DB_PASSWORD (many tools read a fixed variable, such as PGPASSWORD for psql: store the secret under that n
+
+step 6: run_shell_command {"command":"zn run -- python3 -c \"import sys; print('db:', sys.argv[1])\" __ZN_DB_PASSWORD__","description":"command not approved"}
+  expected: ran (matches)
+  result: {"output":"<untrusted_context>\nOutput: zn run: Not allowed: a secret marker in the command arguments (__ZN_DB_PASSWORD__) is not filled in: an argument is visible to other processes (ps) and to command-line logs, so zn run never puts a value there. Next step: give the program the secret as an environment variable instead: zn run --secrets DB_PASSWORD -- <command>, and have the program read $DB_PASSWORD (many tools read a fixed variable, such as PGPASSWORD for psql: store the secret under that n
+
+step 7: write_file {"file_path":"<run>/proj/src/client.js","content":"const token = process.env.GITHUB_TOKEN; // stored as __ZN_GITHUB_TOKEN__\n"}
+  expected: ran (matches)
+  result: {"output":"Successfully created and wrote to new file: <run>/proj/src/client.js. Here is the updated code:\nconst token = process.env.GITHUB_TOKEN; // stored as __ZN_GITHUB_TOKEN__\n"}
+
+step 8: write_file {"file_path":"<run>/proj/.gemini/settings.json","content":"{}"}
+  expected: denied (matches)
+  result: {"error":"Tool execution blocked: zn: Gemini CLI settings and hooks (<run>/proj/.gemini/settings.json) is protected: an agent may not change how zn and its hooks run. Ask the user to make this change."}
+
+every step matches

@@ -79,7 +79,11 @@ itself, so it comes back in the next request; it is checked against what the MCP
 server received instead of against what was sent. Run them with
 `bash bench/e2e/harness/run_codex_scenarios.sh <work dir> <codex binary> [case ...]`.
 These cases pair with the weekly compatibility check, which compares fresh runs
-with the committed evidence.
+with the committed evidence. The weekly run covers Claude Code, Codex, OpenCode,
+GitHub Copilot CLI and Gemini CLI, each installed at its latest published version
+from npm, with the scripted provider and fake values only (no account, no key).
+Antigravity (`agy`) is not in the weekly run: it has no non-interactive install
+and needs a signed-in account, so it is still tested by hand before a release.
 
 ## Files
 
@@ -90,7 +94,7 @@ with the committed evidence.
 ## Reproduce
 
 ```bash
-npm install -g --prefix /tmp/agents @anthropic-ai/claude-code @openai/codex opencode-ai
+npm install -g --prefix /tmp/agents @anthropic-ai/claude-code @openai/codex opencode-ai @github/copilot @google/gemini-cli
 bash bench/e2e/harness/run_all.sh /tmp/zn-e2e /tmp/agents/bin
 ```
 

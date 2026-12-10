@@ -2,10 +2,12 @@
 name: Weekly agent compatibility
 
 # Once a week (and on demand), runs the end-to-end scenario in bench/e2e with the latest published Claude
-# Code, Codex and OpenCode against the scripted provider on 127.0.0.1 (no account, no API key, fake values),
+# Code, Codex, OpenCode, GitHub Copilot CLI and Gemini CLI against the scripted provider on 127.0.0.1 (no account, no API key, fake values),
 # with the zn-gate package built from this repository's next branch. It fails when what an agent hands the
 # hooks, or what the hooks hand back, no longer matches the committed evidence in bench/e2e/<agent>/, or
 # when a fake secret value shows up in anything sent to the provider.
+# Antigravity (agy) is not part of the run: it has no non-interactive install from an official source and needs a
+# signed-in account, so it stays a manual check before a release (see bench/e2e/README.md).
 # The agent job runs on Ubuntu. The clean-install jobs at the end (pack, Windows, macOS) install the zn-gate
 # npm tarball and Python wheel built from this commit on fresh runners, with no cache, and run the same
 # doctor and test commands as the Linux clean install: a few minutes of Actions time per week.
@@ -22,9 +24,9 @@ on:
   workflow_dispatch:
     inputs:
       agents:
-        description: 'Agents to run, space separated (default: all three)'
+        description: 'Agents to run, space separated (default: all five)'
         required: false
-        default: 'claude-code codex opencode'
+        default: 'claude-code codex opencode copilot gemini'
 
 permissions:
   contents: read
@@ -48,9 +50,9 @@ jobs:
     name: agent compatibility (latest CLIs, node 22)
     if: github.repository == 'usezn/zn'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     env:
-      AGENTS: ${{ github.event.inputs.agents || 'claude-code codex opencode' }}
+      AGENTS: ${{ github.event.inputs.agents || 'claude-code codex opencode copilot gemini' }}
     steps:
       - name: Harden the runner (egress audit)
         uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
@@ -78,6 +80,8 @@ jobs:
               claude-code) pkgs+=(@anthropic-ai/claude-code@latest) ;;
               codex) pkgs+=(@openai/codex@latest) ;;
               opencode) pkgs+=(opencode-ai@latest) ;;
+              copilot) pkgs+=(@github/copilot@latest) ;;
+              gemini) pkgs+=(@google/gemini-cli@latest) ;;
               *) echo "unknown agent: $a" >&2; exit 1 ;;
             esac
           done
@@ -87,9 +91,9 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/baseline"
-          for a in claude-code codex opencode; do cp -r "bench/e2e/$a" "$RUNNER_TEMP/baseline/$a"; done
+          for a in claude-code codex opencode copilot gemini; do cp -r "bench/e2e/$a" "$RUNNER_TEMP/baseline/$a"; done
           # Drop the committed copies so an agent that does not run cannot pass on old evidence.
-          for a in claude-code codex opencode; do rm -rf "bench/e2e/$a"; done
+          for a in claude-code codex opencode copilot gemini; do rm -rf "bench/e2e/$a"; done
       - name: Run the scenario on each agent
         run: |
           set -euo pipefail
@@ -116,12 +120,12 @@ jobs:
           {
             echo "zn-gate built from: $(git rev-parse HEAD)"
             echo "node: $(node -v)"
-            for a in claude codex opencode; do
+            for a in claude codex opencode copilot gemini; do
               if [ -x "$RUNNER_TEMP/agents/bin/$a" ]; then echo "$a: $("$RUNNER_TEMP/agents/bin/$a" --version 2>&1 | head -1)"; fi
             done
           } > "$RUNNER_TEMP/report/versions.txt"
           { echo; echo '### Versions'; echo '```'; cat "$RUNNER_TEMP/report/versions.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-          cp -r bench/e2e/claude-code bench/e2e/codex bench/e2e/opencode "$RUNNER_TEMP/report/" 2>/dev/null || true
+          cp -r bench/e2e/claude-code bench/e2e/codex bench/e2e/opencode bench/e2e/copilot bench/e2e/gemini "$RUNNER_TEMP/report/" 2>/dev/null || true
       - name: Upload the summary
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -1,0 +1,3 @@
+date: 2026-12-10T09:27Z
+host: Linux 7.0.0-1018-aws, node v24.22.1
+agent version: 0.73.0

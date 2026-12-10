@@ -6,7 +6,7 @@
 #   confirmations.jsonl  what the vault asked the user out of band, and the answer
 #   exit-codes.txt
 #
-#   bash bench/e2e/harness/run_all.sh <work dir> [bin dir with claude/codex/opencode]
+#   bash bench/e2e/harness/run_all.sh <work dir> [bin dir with claude/codex/opencode/copilot/gemini]
 set -uo pipefail
 ROOT=$(cd "$(dirname "$0")/../../.." && pwd)
 PKG=$ROOT/packages/zn-gate
@@ -56,6 +56,23 @@ if [ -n "$O" ]; then
   evidence opencode "$R" summarize_openai.js "$R/out/requests.jsonl" -- "$R/home/.local/share/opencode" "$R/out/opencode_stdout.txt" "$R/out/opencode_stderr.txt"
   echo "agent version: $("$O" --version)" >> "$EV/opencode/run.txt"
 fi
+P=$(find_bin copilot)
+if [ -n "$P" ]; then
+  bash "$H/run_copilot.sh" "$PKG" "$WORK/copilot" "$P" >/dev/null
+  R=$WORK/copilot
+  evidence copilot "$R" summarize_openai.js "$R/out/requests.jsonl" -- "$R/out/transcripts" "$R/out/copilot_stdout.txt" "$R/out/copilot_stderr.txt"
+  echo "agent version: $("$P" --version | head -n 1)" >> "$EV/copilot/run.txt"
+fi
+
+G=$(find_bin gemini)
+if [ -n "$G" ]; then
+  # Current Gemini CLI releases reject the "gateway" auth type the script used before; an API key (a fake one) is enough.
+  GEMINI_E2E_AUTH=${GEMINI_E2E_AUTH:-gemini-api-key} bash "$H/run_gemini.sh" "$PKG" "$WORK/gemini" "$G" >/dev/null
+  R=$WORK/gemini
+  evidence gemini "$R" summarize_gemini.js "$R/out/requests.jsonl" -- "$R/out/transcripts" "$R/out/gemini_stdout.txt" "$R/out/gemini_stderr.txt"
+  echo "agent version: $("$G" --version | head -n 1)" >> "$EV/gemini/run.txt"
+fi
+
 cat "$EV"/*/leak-check.txt
 # Paths of this checkout are not evidence.
 sed -i "s#$ROOT#<repo>#g" "$EV"/*/*.txt "$EV"/*/*.jsonl 2>/dev/null || true
