@@ -205,7 +205,14 @@ function secretsServerCommand(env, cwd) {
 
 function normalize(raw) {
   if (!raw || typeof raw !== 'object') return null;
-  const name = raw.hook_event_name;
+  // An event with no readable name (the field is missing, null or renamed) is not ignored: a payload that carries a tool call is
+  // judged as the most protective kind, PreToolUse (PostToolUse when it has a result), and one that carries a prompt as a prompt.
+  // Otherwise a call would run unchecked on any install that does not name its hook (project installs, plugin hooks).
+  const has = (k) => raw[k] !== undefined && raw[k] !== null;
+  const inferred = typeof raw.hook_event_name === 'string' ? undefined
+    : has('tool_name') || has('tool_input') ? (has('tool_response') ? 'PostToolUse' : 'PreToolUse')
+      : typeof raw.prompt === 'string' ? 'UserPromptSubmit' : undefined;
+  const name = typeof raw.hook_event_name === 'string' ? raw.hook_event_name : inferred;
   const event = name === 'PreToolUse' || name === 'PermissionRequest' ? 'pre_tool' : name === 'PostToolUse' ? 'post_tool' : name === 'UserPromptSubmit' ? 'user_prompt' : name === 'Stop' ? 'stop' : name === 'SessionStart' || name === 'SubagentStart' ? 'session_start' : null;
   // PermissionRequest is checked by the same policy as PreToolUse; respond() answers it with deny only.
   const base = { event, permissionRequest: name === 'PermissionRequest', cwd: raw.cwd || process.cwd(), sessionId: raw.session_id || null, raw };

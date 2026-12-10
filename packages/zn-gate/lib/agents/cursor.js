@@ -70,7 +70,16 @@ function parseMaybeJson(s) {
 
 function normalize(raw) {
   if (!raw || typeof raw !== 'object') return null;
-  const name = raw.hook_event_name;
+  // An event with no readable name (missing, null or renamed) is judged by its shape as the most protective kind: a shell command is
+  // checked as beforeShellExecution, an MCP call as beforeMCPExecution, a file read as beforeReadFile, a tool call as preToolUse.
+  const given = typeof raw.hook_event_name === 'string' ? raw.hook_event_name : undefined;
+  const hasKey = (k) => raw[k] !== undefined && raw[k] !== null;
+  const name = given !== undefined ? given
+    : typeof raw.command === 'string' ? 'beforeShellExecution'
+      : hasKey('tool_name') && hasKey('mcp_server_name') ? 'beforeMCPExecution'
+        : hasKey('tool_name') || hasKey('tool_input') ? 'preToolUse'
+          : typeof raw.file_path === 'string' ? 'beforeReadFile'
+            : typeof raw.prompt === 'string' ? 'beforeSubmitPrompt' : undefined;
   const cwd = raw.cwd || (Array.isArray(raw.workspace_roots) && raw.workspace_roots[0]) || process.cwd();
   const base = { cwd, sessionId: raw.conversation_id || null, raw, hookEvent: name };
   if (name === 'beforeReadFile') return { ...base, event: 'pre_tool', tool: 'read', toolName: 'Read', input: { path: raw.file_path, texts: [] } };
