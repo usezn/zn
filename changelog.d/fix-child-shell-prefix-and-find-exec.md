@@ -1,0 +1,2 @@
+### Fixed
+- The command check reads an assignment written in front of a command (also through `env`, `sudo`, `time`, `nohup` and `eval`) as part of what a child shell string started by that command reads, and checks the program that each `find -exec`, `-execdir`, `-ok` and `-okdir` runs as a command of its own. Double-quoted substitutions share one reading budget per command line (200 substitutions, 256 KiB of text, nested ones included); a line past it is refused.
