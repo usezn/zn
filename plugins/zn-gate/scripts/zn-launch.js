@@ -4,16 +4,9 @@
 /**
  * zn-gate plugin launcher.
  *
- * Every hook and MCP server of this plugin goes through this file:
+ * Every hook of this plugin goes through this file:
  *
  *   node zn-launch.js hook <agent>     agent hook (event JSON on stdin)
- *   node zn-launch.js secrets-mcp      the "secrets" MCP server (stdio)
- *   node zn-launch.js zn-gate-mcp [claude-code]
- *                                     the "zn-gate" MCP server (stdio): local
- *                                     rules only, unless started for Claude Code
- *                                     with the plugin's api_key option set; then
- *                                     analyze_prompt text (secrets redacted) also
- *                                     goes to api.usezn.com
  *   node zn-launch.js check [agent]    report the installation status; never blocks
  *
  * It does not download, install or update anything. Claude Code installs
@@ -26,14 +19,14 @@
  *     files listed in zn-gate.lock.json: no extra file or directory, no
  *     symbolic link, nothing missing, every file with the SHA-256 digest of
  *     the published release;
- *  3. loads zn-gate's hook runner or MCP server from the bytes it just
+ *  3. loads zn-gate's hook runner from the bytes it just
  *     verified, held in memory, with a module loader that resolves only
  *     within the verified file set. Nothing zn-gate loads in this process is
  *     read from disk again after the check.
  *
  * Any failure, including an exception thrown by zn-gate itself or an exit
  * code other than 0 or 2, refuses the hook event with a message that says how
- * to fix it, and keeps the MCP server from starting. A tool call or prompt is
+ * to fix it, A tool call or prompt is
  * refused with exit code 2; tool output is replaced by a "withheld" note in
  * the agent's own format, because on exit 2 Claude Code and Codex still pass
  * the original output to the model (see refusalFor). The user can let hook events pass instead
@@ -68,7 +61,7 @@ const vm = require('vm');
 const LOCK_FILE = path.join(__dirname, 'zn-gate.lock.json');
 // vm.constants.USE_MAIN_CONTEXT_DEFAULT_LOADER: Node.js 20.12 / 21.7 and later,
 // marked experimental in Node's documentation. Without it the launcher
-// refuses to run (hooks exit 2, the MCP server does not start) rather than
+// refuses to run (hooks exit 2) rather than
 // load zn-gate another way. The locked dependencies (@noble/*) declare Node.js
 // 20.19 or later, so that is the floor on the 20 line, and it is tested with
 // that exact version in .github/workflows/plugins.yml.
@@ -359,17 +352,13 @@ const isBuiltin = Module.isBuiltin || ((id) => Module.builtinModules.includes(St
  * run. require() calls inside a CommonJS module loaded this way go through
  * the same hooks.
  *
- * On older Node.js versions, the long-running MCP servers use module.register
- * instead (it starts a loader thread, about 100 ms, too slow for every hook):
- * the same resolve check, and every loaded file is read in the hook, compared
- * with its SHA-256 and served from those bytes. createRequire() is not hooked
- * there. Hooks on those versions rely on the release build, which checks that
- * every import of the shipped files resolves inside the package and refuses
- * createRequire.
+ * On older Node.js versions there is no hook for this: hooks rely on the
+ * release build, which checks that every import of the shipped files
+ * resolves inside the package and refuses createRequire.
  */
-function guardModules(dir, files, lock, longRunning) {
+function guardModules(dir, files) {
   const mod = require('module');
-  const { fileURLToPath, pathToFileURL } = require('url');
+  const { fileURLToPath } = require('url');
   const root = path.resolve(dir);
   const relOf = (url) => {
     if (typeof url !== 'string' || !url.startsWith('file:')) return null;
@@ -397,45 +386,7 @@ function guardModules(dir, files, lock, longRunning) {
     });
     return 'sync';
   }
-  if (!longRunning || typeof mod.register !== 'function') return 'none';
-  const hooks = [
-    "import { fileURLToPath } from 'node:url';",
-    "import { readFileSync } from 'node:fs';",
-    "import { createHash } from 'node:crypto';",
-    "import path from 'node:path';",
-    'let root, digests;',
-    'export async function initialize(data) { root = data.root; digests = new Map(Object.entries(data.digests)); }',
-    'function relOf(url) {',
-    "  if (!url.startsWith('file:')) return null;",
-    '  const rel = path.relative(root, fileURLToPath(url));',
-    "  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return null;",
-    "  return rel.split(path.sep).join('/');",
-    '}',
-    "function refuse(url) { throw new Error('zn plugin: refusing to load ' + url + ': it is not one of the verified zn-gate files'); }",
-    'export async function resolve(specifier, context, nextResolve) {',
-    '  const r = await nextResolve(specifier, context);',
-    "  if (!r.url.startsWith('node:') && !digests.has(relOf(r.url))) refuse(r.url);",
-    '  return r;',
-    '}',
-    'export async function load(url, context, nextLoad) {',
-    '  const r = await nextLoad(url, context);',
-    "  if (url.startsWith('node:')) return r;",
-    '  const rel = relOf(url);',
-    '  if (!digests.has(rel)) refuse(url);',
-    '  // CommonJS comes back without source: read it here, so it is checked and its',
-    '  // require() calls go through these hooks too.',
-    '  const source = r.source == null ? readFileSync(fileURLToPath(url)) : r.source;',
-    "  if (createHash('sha256').update(source).digest('hex') !== digests.get(rel)) {",
-    "    throw new Error('zn plugin: ' + rel + ' was changed after it was checked');",
-    '  }',
-    '  return { ...r, source };',
-    '}',
-  ].join('\n');
-  mod.register('data:text/javascript,' + encodeURIComponent(hooks), {
-    parentURL: pathToFileURL(__filename),
-    data: { root, digests: lock.files },
-  });
-  return 'thread';
+  return 'none';
 }
 
 /**
@@ -898,7 +849,7 @@ function runHook(agent) {
     // The check reads the files at the same time (see READ_CONCURRENCY); the hook answers after it, as before.
     verifyAsync(lock).then((res) => {
       if (res.error) return refuseHook(res.error);
-      guardModules(res.dir, res.files, lock, false);
+      guardModules(res.dir, res.files);
       const runner = makeLoader(res.dir, res.files).load('lib/hooks/runner.js');
       // The runner reads the event from (the replacement) stdin and writes its answer.
       return Promise.resolve(runner.main([agent])).catch((err) => {
@@ -910,67 +861,6 @@ function runHook(agent) {
   } catch (err) {
     refuseHook('zn-gate failed to load (' + ((err && err.message) || String(err)) + ').');
   }
-}
-
-function runMcp() {
-  const fail = (msg) => {
-    process.stderr.write('zn plugin: ' + msg + '\n');
-    process.exit(1);
-  };
-  process.on('uncaughtException', (err) => fail('zn-gate failed (' + ((err && err.message) || String(err)) + ')'));
-  process.on('unhandledRejection', (err) => fail('zn-gate failed (' + ((err && err.message) || String(err)) + ')'));
-  const lock = loadLock();
-  const res = verify(lock);
-  if (res.error) return fail(res.error);
-  guardModules(res.dir, res.files, lock, true);
-  makeLoader(res.dir, res.files).load('lib/broker/mcp.js').startSecretsMcp();
-}
-
-/**
- * The plugin's optional zn API key: the "api_key" plugin option, which
- * Claude Code passes to the "zn-gate" MCP server as ZN_PLUGIN_API_KEY. An
- * option left empty, or not expanded by the agent, is not a key.
- */
-function pluginApiKey(env) {
-  const k = String(env.ZN_PLUGIN_API_KEY || '').trim();
-  return /^[A-Za-z0-9._-]{16,256}$/.test(k) ? k : null;
-}
-
-/**
- * Only the plugin option turns on the cloud classifier: ZN_CLOUD, ZN_API_KEY,
- * ZN_API_URL and ZN_STAGE from the environment the agent was started with are
- * dropped, so the key can only go to the default zn endpoint. Without a key,
- * local rules only.
- */
-function znGateMcpEnv(env, agent) {
-  // Only Claude Code passes the option (from .mcp.json); in other agents the
-  // server inherits the user's environment, so the variable is not trusted.
-  const key = agent === 'claude-code' ? pluginApiKey(env) : null;
-  for (const name of ['ZN_PLUGIN_API_KEY', 'ZN_API_KEY', 'ZN_CLOUD', 'ZN_API_URL', 'ZN_STAGE', 'ZN_LOCAL_ONLY']) delete env[name];
-  if (key) {
-    env.ZN_API_KEY = key;
-    env.ZN_CLOUD = '1';
-    // The key is sent as a bearer token: certificate checks stay on.
-    delete env.NODE_TLS_REJECT_UNAUTHORIZED;
-  } else {
-    env.ZN_LOCAL_ONLY = 'true';
-  }
-  return { cloud: Boolean(key) };
-}
-
-function runZnGateMcp(agent) {
-  const fail = (msg) => {
-    process.stderr.write('zn plugin: ' + msg + '\n');
-    process.exit(1);
-  };
-  process.on('uncaughtException', (err) => fail('zn-gate failed (' + ((err && err.message) || String(err)) + ')'));
-  process.on('unhandledRejection', (err) => fail('zn-gate failed (' + ((err && err.message) || String(err)) + ')'));
-  const { cloud } = znGateMcpEnv(process.env, agent);
-  const lock = loadLock();
-  const res = verify(lock);
-  if (res.error) return fail(res.error);
-  guardModules(res.dir, res.files, lock, true);
-  makeLoader(res.dir, res.files).load('lib/mcp.js').startMcpServer({ localOnly: !cloud });
 }
 
 /* Hooks that `zn hooks install` wrote into the agent's own settings run too. */
@@ -1010,13 +900,11 @@ function runCheck(agent) {
 function main(argv) {
   const [mode, agent] = argv;
   if (mode === 'hook') return runHook(agent);
-  if (mode === 'secrets-mcp') return runMcp();
-  if (mode === 'zn-gate-mcp') return runZnGateMcp(agent);
   if (mode === 'check') return runCheck(agent || '');
-  process.stderr.write('usage: zn-launch.js hook <' + [...SUPPORTED_AGENTS].join('|') + '> | secrets-mcp | zn-gate-mcp | check [agent]\n');
+  process.stderr.write('usage: zn-launch.js hook <' + [...SUPPORTED_AGENTS].join('|') + '> | check [agent]\n');
   process.exitCode = 1;
 }
 
-module.exports = { verify, verifyAsync, loadLock, makeLoader, readVerified, readVerifiedAsync, znGateMcpEnv, guardModules };
+module.exports = { verify, verifyAsync, loadLock, makeLoader, readVerified, readVerifiedAsync, guardModules };
 
 if (require.main === module) main(process.argv.slice(2));

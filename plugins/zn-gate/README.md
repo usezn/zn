@@ -123,6 +123,23 @@ secret values in tool output with tokens, block prompts that contain a
 secret) is described in [docs/secrets.md](https://github.com/usezn/zn/blob/v1.17.0/docs/secrets.md),
 and what each agent allows in [docs/compat.md](https://github.com/usezn/zn/blob/v1.17.0/docs/compat.md).
 
+## Check the installation
+
+`node scripts/zn-launch.js check [agent]` runs the same verification as a hook
+(steps 1 to 3 above) without handling any event. It never blocks and always
+exits 0. When everything is in place it prints nothing. Otherwise it prints one
+message that says what is wrong and how to fix it: the `zn-gate` release is not
+installed or is another version, a file differs from the lock file, or zn hooks
+are also installed in your Claude Code settings so every event is checked twice.
+With `claude-code` the message is printed as a `systemMessage` JSON object (the
+plugin's session start runs `check claude-code`); with any other agent, or none,
+it is printed as plain text on stderr. For example, with no zn-gate installed:
+
+```text
+$ node scripts/zn-launch.js check codex
+zn plugin: zn-gate 1.17.0 is not installed (not in the plugin folder, and no zn-gate executable on PATH). In Claude Code, the plugin installs it: make sure npm is on your PATH, then run claude plugin marketplace remove usezn, claude plugin marketplace add usezn/zn#plugin-v1.17.0 and claude plugin install zn-gate@usezn, and start a new session. In other agents, install the pinned release with: npm install -g zn-gate@1.17.0 && npm audit signatures (see the plugin README).
+```
+
 ## Limits
 
 The plugin reduces what a prompt-injected agent can do through its own tools.

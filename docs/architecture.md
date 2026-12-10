@@ -61,7 +61,7 @@ Where each check sits in a tool call, as an MCP server or as the `shield` proxy 
 
 What goes where on your machine, and what can leave it:
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="diagrams/data-flow-animated-dark.svg"><img alt="Flow diagram. The agent, zn-gate and the tools or MCP servers run on your machine, and tool calls and prompts go through zn-gate. Tool output comes back redacted. Nothing leaves the machine by default. Only with ZN_CLOUD=1 and ZN_API_KEY set (or the Claude Code plugin's API key option), prompts with detected secrets removed go to api.usezn.com, the Galvanize 3.1 classifier." src="diagrams/data-flow-animated-light.svg" width="800"></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="diagrams/data-flow-animated-dark.svg"><img alt="Flow diagram. The agent, zn-gate and the tools or MCP servers run on your machine, and tool calls and prompts go through zn-gate. Tool output comes back redacted. Nothing leaves the machine by default. Only with ZN_CLOUD=1 and ZN_API_KEY set, prompts with detected secrets removed go to api.usezn.com, the Galvanize 3.1 classifier." src="diagrams/data-flow-animated-light.svg" width="800"></picture>
 
 **How to read this diagram**
 

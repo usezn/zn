@@ -49,6 +49,7 @@ const SOURCES = {
     "  if (s.includes('throw')) throw new Error('runner exploded');",
     "  if (s.includes('echo-exit1')) { process.stdout.write(s); process.exit(1); }",
     "  if (s.includes('reject')) { Promise.reject(new Error('stray rejection')); await new Promise((r) => setTimeout(r, 50)); }",
+    "  if (s.includes('\"import\"')) { try { const m = await import(process.env.ZN_TEST_IMPORT); process.stdout.write('LOADED ' + m.name); } catch (err) { process.stdout.write('REFUSED ' + err.message); } return; }",
     "  if (s.includes('escape')) { const o = await import('outside-dep'); process.stdout.write('LOADED ' + o.name); return; }",
     "  if (s.includes('dataurl')) { await import('data:text/javascript,export const x = 1'); process.stdout.write('LOADED data'); return; }",
     "  if (s.includes('tamper')) {",
@@ -63,15 +64,6 @@ const SOURCES = {
   ].join('\n'),
   'lib/hooks/policy.js': "exports.name = 'policy';\n",
   'lib/data.json': '{"name": "data"}\n',
-  'lib/broker/mcp.js': [
-    'exports.startSecretsMcp = async () => {',
-    "  if (!process.env.ZN_TEST_IMPORT) return process.stdout.write('mcp');",
-    "  try { const m = await import(process.env.ZN_TEST_IMPORT); process.stdout.write('LOADED ' + m.name); }",
-    "  catch (err) { process.stdout.write('REFUSED ' + err.message); }",
-    '};',
-    '',
-  ].join('\n'),
-  'lib/mcp.js': "exports.startMcpServer = (o) => process.stdout.write(['zn-gate-mcp', process.env.ZN_LOCAL_ONLY, o && o.localOnly, process.env.ZN_CLOUD || '-', process.env.ZN_API_KEY || '-', process.env.ZN_API_URL || '-', process.env.ZN_PLUGIN_API_KEY || '-'].join(' '));\n",
   'node_modules/dep/package.json': '{"name": "dep", "main": "main.js"}\n',
   'node_modules/dep/main.js': "exports.name = 'dep';\n",
   'node_modules/esm-dep/package.json': '{"name": "esm-dep", "type": "module", "exports": "./index.js"}\n',
@@ -133,12 +125,6 @@ try {
     assert.strictEqual(r.stdout, 'ran codex policy dep data esm {"x":1}');
   });
 
-  test('secrets-mcp starts the MCP server of the verified package', () => {
-    const r = run(['secrets-mcp']);
-    assert.strictEqual(r.status, 0, r.stderr);
-    assert.strictEqual(r.stdout, 'mcp');
-  });
-
   test('missing package fails closed with exit 2', () => {
     refused(run(['hook', 'claude-code'], undefined, { path: path.join(tmp, 'empty-bin') }), /not installed/);
   });
@@ -178,7 +164,7 @@ try {
   test('a changed locked file is refused', () => {
     fs.appendFileSync(path.join(pkgDir, 'lib', 'hooks', 'policy.js'), '// changed\n');
     refused(run(['hook', 'claude-code']), /lib\/hooks\/policy\.js was changed/);
-    assert.notStrictEqual(run(['secrets-mcp']).status, 0);
+    assert.notStrictEqual(run(['hook', 'claude-code'], '{}').status, 0);
     installPackage();
   });
 
@@ -520,34 +506,6 @@ try {
     assert.match(r.stdout, /^ran codex/);
   });
 
-  test('zn-gate-mcp ignores ZN_CLOUD and ZN_API_KEY from the environment: local rules only', () => {
-    const r = run(['zn-gate-mcp'], undefined, { env: { ZN_CLOUD: '1', ZN_API_KEY: 'zn_fakekeyfakekeyfake1', ZN_LOCAL_ONLY: 'false' } });
-    assert.strictEqual(r.status, 0, r.stderr);
-    assert.strictEqual(r.stdout, 'zn-gate-mcp true true - - - -');
-  });
-
-  test('zn-gate-mcp stays local when the plugin key option is empty or not expanded', () => {
-    for (const v of ['', '   ', '${user_config.api_key}', 'short']) {
-      const r = run(['zn-gate-mcp'], undefined, { env: { ZN_PLUGIN_API_KEY: v } });
-      assert.strictEqual(r.status, 0, r.stderr);
-      assert.strictEqual(r.stdout, 'zn-gate-mcp true true - - - -', JSON.stringify(v));
-    }
-  });
-
-  test('zn-gate-mcp uses the plugin key option for the cloud, on the default endpoint only', () => {
-    const r = run(['zn-gate-mcp', 'claude-code'], undefined, { env: { ZN_PLUGIN_API_KEY: 'zn_pluginkeypluginkey1', ZN_API_KEY: 'zn_envkeyenvkeyenvkey1', ZN_API_URL: 'https://example.invalid/x', ZN_STAGE: 'dev', ZN_LOCAL_ONLY: 'true', NODE_TLS_REJECT_UNAUTHORIZED: '0' } });
-    assert.strictEqual(r.status, 0, r.stderr);
-    assert.strictEqual(r.stdout, 'zn-gate-mcp  false 1 zn_pluginkeypluginkey1 - -');
-  });
-
-  test('zn-gate-mcp ignores ZN_PLUGIN_API_KEY unless started for Claude Code', () => {
-    for (const args of [['zn-gate-mcp'], ['zn-gate-mcp', 'cursor']]) {
-      const r = run(args, undefined, { env: { ZN_PLUGIN_API_KEY: 'zn_pluginkeypluginkey1' } });
-      assert.strictEqual(r.status, 0, r.stderr);
-      assert.strictEqual(r.stdout, 'zn-gate-mcp true true - - - -', args.join(' '));
-    }
-  });
-
   test('a bundled plugin uses only its own vendor/zn-gate copy', () => {
     const vendor = path.join(tmp, 'plugin-test', 'vendor', 'zn-gate');
     for (const [rel, text] of Object.entries(SOURCES)) write(path.join(vendor, ...rel.split('/')), text);
@@ -595,9 +553,6 @@ try {
       for (const bundled of ['node_modules/zn-gate', 'vendor\\zn-gate', './vendor/zn-gate', null]) {
         setLock({ package: 'zn-gate', version: '9.9.9', files, bundled });
         refused(run(['hook', 'codex'], '{}'), /lock file/);
-        const mcp = run(['secrets-mcp']);
-        assert.strictEqual(mcp.status, 1, mcp.stdout);
-        assert.match(mcp.stderr, /lock file/);
       }
     } finally {
       setLock({ package: 'zn-gate', version: '9.9.9', files });
@@ -627,27 +582,24 @@ try {
     }
   });
 
-  test('modules Node loads stay inside the verified files, in both guard modes', () => {
+  test('modules Node loads stay inside the verified files', () => {
+    if (typeof require('module').registerHooks !== 'function') {
+      process.stdout.write('# skip: module.registerHooks is not available on ' + process.version + '\n');
+      return;
+    }
     const nm = path.dirname(pkgDir);
     write(path.join(nm, 'outside-dep', 'package.json'), '{"name": "outside-dep", "type": "module", "exports": "./index.js"}\n');
     write(path.join(nm, 'outside-dep', 'index.js'), "export const name = 'outside';\n");
     write(path.join(nm, 'outside-cjs', 'package.json'), '{"name": "outside-cjs", "main": "index.js"}\n');
     write(path.join(nm, 'outside-cjs', 'index.js'), "exports.name = 'outside-cjs';\n");
-    // Without module.registerHooks, as on Node.js before 22.15: the MCP servers use module.register.
-    const preload = path.join(tmp, 'no-register-hooks.js');
-    write(preload, "require('module').registerHooks = undefined;\n");
-    const modes = [['default', {}], ['thread', { NODE_OPTIONS: '--require ' + JSON.stringify(preload) }]];
     try {
-      for (const [mode, env] of modes) {
-        if (mode === 'default' && typeof require('module').registerHooks !== 'function') continue;
-        for (const name of ['outside-dep', 'cjs-dep']) {
-          const r = run(['secrets-mcp'], undefined, { env: { ...env, ZN_TEST_IMPORT: name } });
-          assert.strictEqual(r.status, 0, r.stderr);
-          assert.match(r.stdout, /^REFUSED zn plugin: refusing to load .*outside-(dep|cjs).*not one of the verified zn-gate files/, mode + ' ' + name);
-        }
-        const ok = run(['secrets-mcp'], undefined, { env: { ...env, ZN_TEST_IMPORT: 'esm-dep' } });
-        assert.strictEqual(ok.stdout, 'LOADED esm', mode);
+      for (const name of ['outside-dep', 'cjs-dep']) {
+        const r = run(['hook', 'codex'], '{"import":1}', { env: { ZN_TEST_IMPORT: name } });
+        assert.strictEqual(r.status, 0, r.stderr);
+        assert.match(r.stdout, /^REFUSED zn plugin: refusing to load .*outside-(dep|cjs).*not one of the verified zn-gate files/, name);
       }
+      const ok = run(['hook', 'codex'], '{"import":1}', { env: { ZN_TEST_IMPORT: 'esm-dep' } });
+      assert.strictEqual(ok.stdout, 'LOADED esm');
     } finally {
       for (const d of ['outside-dep', 'outside-cjs']) fs.rmSync(path.join(nm, d), { recursive: true, force: true });
     }

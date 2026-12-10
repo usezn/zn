@@ -38,6 +38,8 @@ possible:
   and every install instruction name zn-gate 1.17.0. There is no `@latest` and
   no version range, and the plugin itself runs no package launcher such as
   `npx`.
+- **Check without a hook.** `node scripts/zn-launch.js check [agent]` runs the same check
+  and prints what is wrong; it never blocks (see the plugin README).
 - **Checked on every call.** Wherever it was installed, `scripts/zn-launch.js`
   requires the package to hold exactly the files in `scripts/zn-gate.lock.json` (generated
   from the published npm tarball after checking the registry's sha512
