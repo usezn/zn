@@ -490,7 +490,7 @@ Three features are off by default. Each one helps in a narrow case and has limit
 
 ## Experimental read-only auto-allow (Claude Code)
 
-An optional setting lets zn-gate answer "yes" to a small set of Bash commands that only read inside your project, so Claude Code asks you less. See [Fewer prompts for read-only commands](auto-allow-read-only.md) for the full list.
+An optional setting lets zn-gate answer "yes" to a small set of Bash commands that only read inside your project, so Claude Code asks you less. See [Auto-allow: fewer prompts for read-only commands](auto-allow-read-only.md) for the full list.
 
 - **What it covers.** Plain calls of `ls`, `pwd`, `cat`, `head`, `tail`, `wc`, `stat`, `diff`, `grep`, `egrep`, `fgrep` and `echo`, written with their full system path, on macOS and Linux, in Claude Code only. It is off by default and only `hooks.autoAllow: true` in your own `~/.zn/config.json` turns it on; a project file, an environment variable or the agent cannot.
 - **What it does not do.** It never blocks and never changes a command, and it never skips zn-gate's normal `PreToolUse` checks: the call must pass them with nothing to report before any "yes" is given. What a command prints is still scrubbed by the `PostToolUse` hook as usual.
