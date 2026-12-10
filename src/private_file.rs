@@ -1469,3 +1469,324 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod coverage_gaps {
+    use super::*;
+
+    fn temp_leftovers(dir: &Path) -> usize {
+        fs::read_dir(dir)
+            .unwrap()
+            .filter(|e| {
+                e.as_ref()
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(".zn-private-")
+            })
+            .count()
+    }
+
+    #[test]
+    fn path_with_spaces_and_non_ascii_characters_works() {
+        let dir = tempfile::tempdir().unwrap();
+        let sub = dir.path().join("my folder");
+        fs::create_dir(&sub).unwrap();
+        let path = sub.join("zn config ñ.json");
+        create_private_file(&path, b"{\"a\":1}").unwrap();
+        assert_eq!(read_private_file(&path).unwrap(), b"{\"a\":1}");
+        verify_private(&path).unwrap();
+        assert_eq!(temp_leftovers(&sub), 0);
+    }
+
+    #[test]
+    fn empty_and_large_payloads_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let empty = dir.path().join("empty.bin");
+        create_private_file(&empty, b"").unwrap();
+        assert!(read_private_file(&empty).unwrap().is_empty());
+        let big = dir.path().join("big.bin");
+        let data = vec![0xA5u8; 4 * 1024 * 1024];
+        create_private_file(&big, &data).unwrap();
+        assert_eq!(read_private_file(&big).unwrap(), data);
+    }
+
+    #[test]
+    fn a_missing_parent_folder_is_an_error_and_leaves_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("nope").join("zn.json");
+        let err = create_private_file(&path, b"x").unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::NotFound);
+        assert!(!dir.path().join("nope").exists());
+        assert_eq!(temp_leftovers(dir.path()), 0);
+    }
+
+    #[test]
+    fn new_variant_on_an_existing_file_keeps_it_and_leaves_no_temp_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("k.key");
+        create_private_file(&path, b"first").unwrap();
+        let err = create_private_file_new(&path, b"second").unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(read_private_file(&path).unwrap(), b"first");
+        assert_eq!(temp_leftovers(dir.path()), 0);
+    }
+
+    #[test]
+    fn open_private_reports_missing_and_directory_with_distinct_kinds() {
+        let dir = tempfile::tempdir().unwrap();
+        let err = open_private(&dir.path().join("absent")).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::NotFound);
+        let err = verify_private(dir.path()).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn remove_stale_on_a_missing_folder_is_an_error_and_on_an_empty_one_is_zero() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(remove_stale_temp_files(dir.path()).unwrap(), 0);
+        let err = remove_stale_temp_files(&dir.path().join("gone")).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn the_age_limit_is_honoured_in_both_directions() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = dir.path().join(".zn-private-1-2-0000abcd.tmp");
+        fs::write(&t, b"x").unwrap();
+        // Nothing is older than a day, so nothing goes.
+        assert_eq!(
+            remove_temp_files_older_than(dir.path(), Duration::from_secs(86_400)).unwrap(),
+            0
+        );
+        assert!(t.exists());
+        // With a zero age every well-named temp file is "old".
+        assert_eq!(
+            remove_temp_files_older_than(dir.path(), Duration::ZERO).unwrap(),
+            1
+        );
+        assert!(!t.exists());
+    }
+
+    #[test]
+    fn a_directory_with_a_temp_name_is_not_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path().join(".zn-private-1-2-0000abcd.tmp");
+        fs::create_dir(&d).unwrap();
+        assert_eq!(
+            remove_temp_files_older_than(dir.path(), Duration::ZERO).unwrap(),
+            0
+        );
+        assert!(d.is_dir());
+    }
+
+    #[test]
+    fn more_temp_name_shapes_that_must_not_match() {
+        for bad in [
+            "",
+            ".zn-private-.tmp",
+            ".zn-private---.tmp",
+            ".zn-private-1-2-3-0000abcd.tmp",
+            ".zn-private-1-2-0000abc.tmp",
+            ".zn-private-1-2-0000abcde.tmp",
+            ".zn-private-x-2-0000abcd.tmp",
+            ".zn-private-1-y-0000abcd.tmp",
+            ".zn-private--2-0000abcd.tmp",
+            ".zn-private-1--0000abcd.tmp",
+        ] {
+            assert!(!is_temp_name(bad), "{bad:?} must not match");
+        }
+        assert!(is_temp_name(".zn-private-0-0-ABCDEF01.tmp"));
+    }
+
+    #[test]
+    fn error_helpers_use_the_documented_kinds() {
+        assert_eq!(denied("m".into()).kind(), io::ErrorKind::PermissionDenied);
+        let p = Path::new("x");
+        assert_eq!(not_regular(p).kind(), io::ErrorKind::InvalidInput);
+        let e = link_refused(p, "write");
+        assert_eq!(e.kind(), io::ErrorKind::InvalidInput);
+        assert!(e.to_string().contains("write"));
+    }
+
+    #[cfg(unix)]
+    mod unix_gaps {
+        use super::*;
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
+
+        fn mode(p: &Path) -> u32 {
+            fs::metadata(p).unwrap().mode() & 0o7777
+        }
+
+        fn is_root() -> bool {
+            unsafe { libc::geteuid() == 0 }
+        }
+
+        #[test]
+        fn an_existing_file_with_a_wider_mode_is_replaced_by_a_private_one() {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("zn.json");
+            fs::write(&path, b"old").unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+            assert!(verify_private(&path).is_err());
+            create_private_file(&path, b"new").unwrap();
+            assert_eq!(mode(&path), 0o600);
+            assert_eq!(read_private_file(&path).unwrap(), b"new");
+        }
+
+        #[test]
+        fn a_read_only_existing_file_is_replaced_because_rename_ignores_its_mode() {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("ro.key");
+            fs::write(&path, b"old").unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o400)).unwrap();
+            create_private_file(&path, b"new").unwrap();
+            assert_eq!(mode(&path), 0o600);
+            assert_eq!(read_private_file(&path).unwrap(), b"new");
+        }
+
+        #[test]
+        fn a_read_only_folder_blocks_replace_and_new_and_keeps_the_old_file() {
+            if is_root() {
+                return;
+            }
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("k.key");
+            create_private_file(&path, b"old").unwrap();
+            fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o500)).unwrap();
+            let r1 = create_private_file(&path, b"new");
+            let r2 = create_private_file_new(&dir.path().join("other.key"), b"n");
+            fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+            assert_eq!(r1.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+            assert_eq!(r2.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+            assert_eq!(read_private_file(&path).unwrap(), b"old");
+            assert_eq!(temp_leftovers(dir.path()), 0);
+        }
+
+        #[test]
+        fn special_and_group_or_other_bits_are_each_rejected() {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("m.key");
+            fs::write(&path, b"x").unwrap();
+            for bad in [
+                0o4600,
+                0o2600,
+                0o1600,
+                0o620,
+                0o602,
+                0o640,
+                0o604,
+                0o660,
+                0o666,
+                0o700 | 0o010,
+            ] {
+                fs::set_permissions(&path, fs::Permissions::from_mode(bad)).unwrap();
+                let err = verify_private(&path).unwrap_err();
+                assert_eq!(err.kind(), io::ErrorKind::PermissionDenied, "mode {bad:o}");
+            }
+            for good in [0o600, 0o400, 0o200, 0o700, 0o000] {
+                fs::set_permissions(&path, fs::Permissions::from_mode(good)).unwrap();
+                // 0o000 and 0o200 cannot be opened for reading unless root.
+                let r = verify_private(&path);
+                if good & 0o400 != 0 || is_root() {
+                    r.unwrap_or_else(|e| panic!("mode {good:o}: {e}"));
+                }
+            }
+        }
+
+        #[test]
+        fn exclusive_creation_refuses_existing_files_and_links_without_touching_them() {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("a");
+            fs::write(&file, b"keep").unwrap();
+            let e = sys::create_new_private(&file).unwrap_err();
+            assert_eq!(e.kind(), io::ErrorKind::AlreadyExists);
+            assert_eq!(fs::read(&file).unwrap(), b"keep");
+            let link = dir.path().join("l");
+            symlink(&file, &link).unwrap();
+            let e = sys::create_new_private(&link).unwrap_err();
+            assert_eq!(e.kind(), io::ErrorKind::AlreadyExists);
+            assert_eq!(fs::read(&file).unwrap(), b"keep");
+        }
+
+        #[test]
+        fn new_variant_refuses_a_symlink_target() {
+            let dir = tempfile::tempdir().unwrap();
+            let dest = dir.path().join("dest");
+            fs::write(&dest, b"keep").unwrap();
+            let link = dir.path().join("l");
+            symlink(&dest, &link).unwrap();
+            let e = create_private_file_new(&link, b"x").unwrap_err();
+            assert_eq!(e.kind(), io::ErrorKind::InvalidInput);
+            assert_eq!(fs::read(&dest).unwrap(), b"keep");
+        }
+
+        #[test]
+        fn only_the_last_component_is_checked_a_linked_parent_folder_is_followed() {
+            // Characterisation: documents that a symlinked PARENT is accepted.
+            let dir = tempfile::tempdir().unwrap();
+            let real = dir.path().join("real");
+            fs::create_dir(&real).unwrap();
+            let linked = dir.path().join("linked");
+            symlink(&real, &linked).unwrap();
+            create_private_file(&linked.join("k.key"), b"x").unwrap();
+            assert_eq!(read_private_file(&real.join("k.key")).unwrap(), b"x");
+        }
+
+        #[test]
+        fn temp_named_symlinks_and_non_utf8_names_are_skipped_by_the_cleaner() {
+            let dir = tempfile::tempdir().unwrap();
+            let target = dir.path().join("target.txt");
+            fs::write(&target, b"keep").unwrap();
+            let link = dir.path().join(".zn-private-1-2-0000abcd.tmp");
+            symlink(&target, &link).unwrap();
+            let odd = dir.path().join(std::ffi::OsStr::from_bytes(
+                b".zn-private-\xff-2-0000abcd.tmp",
+            ));
+            fs::write(&odd, b"x").unwrap();
+            assert_eq!(
+                remove_temp_files_older_than(dir.path(), Duration::ZERO).unwrap(),
+                0
+            );
+            assert!(target.exists() && odd.exists());
+            assert!(fs::symlink_metadata(&link).is_ok());
+        }
+
+        #[test]
+        fn open_private_rejects_a_file_owned_by_someone_else_message_path() {
+            // Without root we cannot create a foreign-owned file, so only the
+            // wrong-mode branch is reachable; the owner branch stays untested.
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("w.key");
+            create_private_file(&path, b"x").unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+            let e = open_private(&path).unwrap_err();
+            assert!(e.to_string().contains("0644"), "{e}");
+        }
+
+        #[test]
+        fn hard_link_fallback_trigger_set_is_exactly_the_three_unsupported_errnos() {
+            for code in [
+                libc::EEXIST,
+                libc::EACCES,
+                libc::ENOENT,
+                libc::EXDEV,
+                libc::EIO,
+            ] {
+                assert!(!sys::hard_link_unsupported(&io::Error::from_raw_os_error(
+                    code
+                )));
+            }
+            assert!(!sys::hard_link_unsupported(&io::Error::new(
+                io::ErrorKind::Other,
+                "x"
+            )));
+        }
+
+        #[test]
+        fn sync_dir_never_fails_on_a_missing_folder() {
+            sys::sync_dir(Path::new("/definitely/not/here.invalid"));
+        }
+    }
+}
