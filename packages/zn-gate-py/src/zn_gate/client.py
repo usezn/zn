@@ -194,7 +194,10 @@ def analyze_cloud(
     timeout: float = 4.0,
     long_input: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Sends a payload to the zn cloud gate (stdlib urllib). Secrets are always redacted first."""
+    """Sends a payload to the zn cloud gate (stdlib urllib). Secrets are always redacted first.
+    With ZN_LOCAL_ONLY on it raises ValueError before anything is sent."""
+    if local_only_env():
+        raise ValueError("local-only mode is on (ZN_LOCAL_ONLY), so nothing was sent to the cloud")
     endpoint = endpoint_url or DEFAULT_ENDPOINT
     redacted, _ = redact_secrets(input_text)
     body: Dict[str, Any] = {"input": redacted}
