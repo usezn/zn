@@ -572,6 +572,43 @@ def scan_target_text(text: str) -> Optional[str]:
     return None if unresolved else spelled
 
 
+# A folder with this many files or more is read by several processes: the rule checks cost about 0.1 ms a line
+# in Python, so one process takes minutes on a large tree. Smaller scans stay in one process (no start-up cost).
+_PARALLEL_MIN_FILES = 1000
+_PARALLEL_CHUNK = 64
+
+
+def _scan_task(task: Any) -> Any:
+    """One queued file: (shown name, why it was not read or None, findings). Runs in a worker process too."""
+    fp, shown, mcp_only, follow = task
+    reason = _skip_reason(fp, mcp_only, follow)
+    if reason:
+        return shown, reason, []
+    return shown, None, _scan_file(fp, shown, mcp_only)
+
+
+def _scan_workers() -> int:
+    try:
+        n = len(os.sched_getaffinity(0))  # type: ignore[attr-defined]
+    except (AttributeError, OSError):
+        n = os.cpu_count() or 1
+    return max(1, min(n, 8))
+
+
+def _scan_outcomes(tasks: List[Any]) -> List[Any]:
+    """The result of each queued file, in queue order, so the report is the same with one process or several."""
+    workers = _scan_workers()
+    if len(tasks) >= _PARALLEL_MIN_FILES and workers > 1:
+        try:
+            import multiprocessing
+            from concurrent.futures import ProcessPoolExecutor
+            with ProcessPoolExecutor(max_workers=workers, mp_context=multiprocessing.get_context("spawn")) as pool:
+                return list(pool.map(_scan_task, tasks, chunksize=_PARALLEL_CHUNK))
+        except Exception:
+            pass  # no worker processes here (a restricted host): read the files in this process
+    return [_scan_task(t) for t in tasks]
+
+
 def cmd_scan(args: argparse.Namespace) -> int:
     spelled_target = scan_target_text(args.path)
     if spelled_target is None:
@@ -661,13 +698,12 @@ def cmd_scan(args: argparse.Namespace) -> int:
     all_violations: List[Dict[str, Any]] = []
     skipped: List[Dict[str, str]] = list(linked_env)
     scanned = 0
-    for fp in files_to_scan:
-        shown = _home_display(fp) if str(fp) in home_files else str(fp)
-        reason = _skip_reason(fp, str(fp) in mcp_only_files, str(fp) in home_files or str(fp) == root_file)
+    tasks = [(fp, _home_display(fp) if str(fp) in home_files else str(fp), str(fp) in mcp_only_files,
+              str(fp) in home_files or str(fp) == root_file) for fp in files_to_scan]
+    for shown, reason, found in _scan_outcomes(tasks):
         if reason:
             skipped.append({"file": shown, "reason": reason})
             continue
-        found = _scan_file(fp, shown, str(fp) in mcp_only_files)
         # A file that hit the time limit was not fully read: it is listed as not fully scanned (exit 3 unless
         # --allow-partial accepts it), never counted as a clean file or reported as a threat.
         limits = [v for v in found if v.get("type") == "limit"]
