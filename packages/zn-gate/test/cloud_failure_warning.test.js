@@ -71,6 +71,24 @@ test('a 503 answer says the service failed and to try again later', async (t) =>
     'The cloud service answered with an error (HTTP 503): try again later.' + TAIL);
 });
 
+for (const [status, body, expected] of [
+  [402, '{"code":"TRIAL_ENDED"}', 'The cloud service refused the request because the plan has no quota or credits left (HTTP 402): trying again will not help, check your plan.'],
+  [429, '{"code":"rate_limited","retry_after":30}', 'The cloud service says there were too many requests this minute (HTTP 429): wait a minute and try again.'],
+  [429, '{"code":"MONTHLY_LIMIT_REACHED","scope":"org"}', 'The monthly quota of this plan is used up (HTTP 429): trying again will not help until it resets, check your plan.'],
+  [429, '{"code":"INSUFFICIENT_QUOTA"}', 'The monthly quota of this plan is used up (HTTP 429): trying again will not help until it resets, check your plan.'],
+  [429, 'busy', 'The cloud service refused the request (HTTP 429): either the per-minute limit or the monthly quota was reached, and if it repeats after a minute, check your plan.'],
+  [429, '{"code":"<b>x</b>"}', 'The cloud service refused the request (HTTP 429): either the per-minute limit or the monthly quota was reached, and if it repeats after a minute, check your plan.'],
+]) {
+  test(`a ${status} answer (${body.slice(0, 30)}) says what the plan or quota means, not to try again later`, async (t) => {
+    const g = await server((req, res) => { req.resume(); req.on('end', () => { res.statusCode = status; res.end(body); }); });
+    t.after(() => closeServer(g.srv));
+    const { warnings } = await run(t, g.url);
+    assert.strictEqual(warnings.length, 1);
+    assert.ok(warnings[0].includes(' ' + expected + TAIL), warnings[0]);
+    assert.ok(!warnings[0].includes('try again later'), warnings[0]);
+  });
+}
+
 test('a slow answer says the service took too long and to check the network', async (t) => {
   const g = await server(() => { /* never answers */ });
   t.after(() => closeServer(g.srv));
@@ -96,6 +114,8 @@ test('the warning wording matches the Python package', (t) => {
   const text = fs.readFileSync(py, 'utf8');
   const phrases = [
     'The cloud service did not accept the API key: check ZN_API_KEY.',
+    'trying again will not help, check your plan.',
+    'wait a minute and try again.',
     'The cloud service answered with an error (HTTP ',
     'try again later.',
     'The cloud service took too long to answer: check your network connection.',

@@ -262,11 +262,44 @@ def analyze_cloud(
         return parsed
 
 
+def _api_error_code(exc: "urllib.error.HTTPError") -> Optional[str]:
+    """The "code" field of an API error body (for example rate_limited), or None. Only a short plain word is kept.
+    The body is read once and remembered on the error, so a closed response still answers."""
+    if hasattr(exc, "_zn_api_code"):
+        return getattr(exc, "_zn_api_code")
+    code: Optional[str] = None
+    try:
+        parsed = json.loads(exc.read(4096).decode("utf-8", "replace"))
+        value = parsed.get("code") if isinstance(parsed, dict) else None
+        if isinstance(value, str) and re.fullmatch(r"[A-Za-z_]{1,40}", value):
+            code = value
+    except Exception:
+        code = None
+    try:
+        setattr(exc, "_zn_api_code", code)
+    except Exception:
+        pass
+    return code
+
+
 def cloud_error_hint(exc: BaseException) -> str:
     """One plain sentence on what a failed cloud call means and what to do."""
     if isinstance(exc, urllib.error.HTTPError):
         if exc.code in (401, 403):
             return "The cloud service did not accept the API key: check ZN_API_KEY."
+        # 402 and 429 are about the plan or the quota: the same request will not pass by waiting, except the per-minute limit.
+        if exc.code == 402:
+            return ("The cloud service refused the request because the plan has no quota or credits left (HTTP 402): "
+                    "trying again will not help, check your plan.")
+        if exc.code == 429:
+            code = _api_error_code(exc)
+            if code == "rate_limited":
+                return "The cloud service says there were too many requests this minute (HTTP 429): wait a minute and try again."
+            if code in ("MONTHLY_LIMIT_REACHED", "INSUFFICIENT_QUOTA"):
+                return ("The monthly quota of this plan is used up (HTTP 429): "
+                        "trying again will not help until it resets, check your plan.")
+            return ("The cloud service refused the request (HTTP 429): either the per-minute limit or the monthly quota "
+                    "was reached, and if it repeats after a minute, check your plan.")
         return f"The cloud service answered with an error (HTTP {exc.code}): try again later."
     reason = getattr(exc, "reason", exc)
     if isinstance(exc, TimeoutError) or isinstance(reason, TimeoutError) or "timed out" in str(exc):
@@ -353,7 +386,8 @@ def analyze(
         return cloud_res
     except Exception as exc:
         if isinstance(exc, urllib.error.HTTPError):
-            # An HTTP error carries the open response: close it now instead of leaving the socket to the GC.
+            # Read the error code first (the hint needs it), then close the open response instead of leaving the socket to the GC.
+            _api_error_code(exc)
             exc.close()
         if is_verbose():
             import sys

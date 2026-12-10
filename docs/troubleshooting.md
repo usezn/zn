@@ -1903,11 +1903,15 @@ This also appears for `ZN_BLOCK_TRUNCATED`.
 - "The cloud service did not accept the API key: check ZN_API_KEY." (HTTP 401 or 403)
 - "The cloud service took too long to answer: check your network connection."
 - "The cloud service could not be reached: check your network connection and ZN_API_URL."
-- "The cloud service answered with an error (HTTP `<code>`): try again later."
+- "The cloud service refused the request because the plan has no quota or credits left (HTTP 402): trying again will not help, check your plan."
+- "The cloud service says there were too many requests this minute (HTTP 429): wait a minute and try again." This is the per-minute limit of your plan.
+- "The monthly quota of this plan is used up (HTTP 429): trying again will not help until it resets, check your plan."
+- "The cloud service refused the request (HTTP 429): either the per-minute limit or the monthly quota was reached, and if it repeats after a minute, check your plan." This is shown when the answer does not say which one.
+- "The cloud service answered with an error (HTTP `<code>`): try again later." (any other code, such as 500 or 503)
 
 Then zn checked the text with the local rules only, on your machine, and the result has `"mode": "oss-local-fallback"`.
 
-**What to do:** for an invalid key, check `ZN_API_KEY`. For a timeout or a connection error, check your connection and `ZN_API_URL` if you set it. For any other error, try again later.
+**What to do:** for an invalid key, check `ZN_API_KEY`. For a timeout or a connection error, check your connection and `ZN_API_URL` if you set it. For a monthly quota that is used up, or a plan with no quota or credits left (HTTP 402 and 429), waiting does not help: it resets at the start of next month, or check your plan on the [pricing page](https://usezn.com/pricing/). For the per-minute limit, wait a minute. For any other error, try again later.
 
 ### Where a message points you
 

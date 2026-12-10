@@ -113,10 +113,25 @@ function longInputMode(options = {}) {
   return ['off', 'none', 'truncate', '0', 'false', 'no'].includes(v) ? 'off' : 'windows';
 }
 
+// The "code" field of an API error body (for example rate_limited), or null. Only a short plain word is kept.
+function apiErrorCode(body) {
+  try {
+    const code = JSON.parse(body).code;
+    return typeof code === 'string' && /^[A-Za-z_]{1,40}$/.test(code) ? code : null;
+  } catch (_) { return null; }
+}
+
 // One plain sentence on what a failed cloud call means and what to do (same wording as zn-gate-py).
 function cloudErrorHint(err) {
   if (err && err.httpStatus) {
     if (err.httpStatus === 401 || err.httpStatus === 403) return 'The cloud service did not accept the API key: check ZN_API_KEY.';
+    // 402 and 429 are about the plan or the quota: the same request will not pass by waiting, except the per-minute limit.
+    if (err.httpStatus === 402) return 'The cloud service refused the request because the plan has no quota or credits left (HTTP 402): trying again will not help, check your plan.';
+    if (err.httpStatus === 429) {
+      if (err.apiCode === 'rate_limited') return 'The cloud service says there were too many requests this minute (HTTP 429): wait a minute and try again.';
+      if (err.apiCode === 'MONTHLY_LIMIT_REACHED' || err.apiCode === 'INSUFFICIENT_QUOTA') return 'The monthly quota of this plan is used up (HTTP 429): trying again will not help until it resets, check your plan.';
+      return 'The cloud service refused the request (HTTP 429): either the per-minute limit or the monthly quota was reached, and if it repeats after a minute, check your plan.';
+    }
     return `The cloud service answered with an error (HTTP ${err.httpStatus}): try again later.`;
   }
   if (err && err.code === 'ETIMEDOUT') return 'The cloud service took too long to answer: check your network connection.';
@@ -206,6 +221,7 @@ function analyzeCloud(input, apiKey, endpointUrl, timeoutMs = 4000, extra = {}) 
           } else {
             const err = new Error(`Gateway responded with HTTP ${res.statusCode}: ${body.slice(0, 120)}`);
             err.httpStatus = res.statusCode;
+            err.apiCode = apiErrorCode(body);
             reject(err);
           }
         });
