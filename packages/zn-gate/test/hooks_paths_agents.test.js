@@ -101,8 +101,8 @@ test('a cd that returns to an earlier folder (cd -, popd) or cannot be followed 
     'pushd src; popd; cat config.json', 'cd ~/.kube; cd /tmp; cd -; ls', 'cd - && cat notes.txt']) {
     assert.equal(policy.bashDenial(cmd, envOpts), null, cmd);
   }
-  // Directory credential variables (AZURE_CONFIG_DIR, DOCKER_CONFIG): a known cd into them still denies any file,
-  // while an unknown cd only denies known credential file names, not arbitrary words such as README.md or grep patterns.
+  // Directory credential variables (AZURE_CONFIG_DIR, DOCKER_CONFIG): both a known cd into them and an opaque
+  // cd that might resolve into them fail closed for arbitrary-name reads and recursive searches.
   for (const dirEnvOpts of [
     { home, cwd: proj, env: { HOME: home, AZURE_CONFIG_DIR: path.join(home, 'az-cfg'), DOCKER_CONFIG: path.join(home, 'dk-cfg') } },
     { home, cwd: proj, env: { HOME: home, AZURE_CONFIG_DIR: path.join(home, '.azure'), DOCKER_CONFIG: path.join(home, '.docker') } },
@@ -111,8 +111,8 @@ test('a cd that returns to an earlier folder (cd -, popd) or cannot be followed 
     assert.ok(policy.bashDenial('cd "$DOCKER_CONFIG" && cat anything.txt', dirEnvOpts));
     assert.ok(policy.bashDenial('cd "$X" && cat accessTokens.json', dirEnvOpts));
     assert.ok(policy.bashDenial('cd "$X" && cat config.json', dirEnvOpts));
-    assert.equal(policy.bashDenial('cd "$X" && cat README.md', dirEnvOpts), null);
-    assert.equal(policy.bashDenial('cd "$X" && grep -r AWS .', dirEnvOpts), null);
+    assert.ok(policy.bashDenial('cd "$X" && cat anything.txt', dirEnvOpts));
+    assert.ok(policy.bashDenial('cd "$X" && grep -r AWS .', dirEnvOpts));
   }
 });
 
