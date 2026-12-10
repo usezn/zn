@@ -446,7 +446,7 @@ function signatureSettingsOf(opts) {
 }
 
 /** The warnings for `files`, as text lines; [] when the check is off. */
-function signatureWarnings(files, opts) {
+function signatureWarnings(files, opts, projectDir) {
   let sig;
   let settings;
   try {
@@ -455,7 +455,7 @@ function signatureWarnings(files, opts) {
     if (!settings.on) return [];
     const file = signatureStateFile(opts);
     const state = readSeenState(file);
-    const res = sig.check(files, settings, state.list, { tool: opts.signatureTool });
+    const res = sig.check(files, settings, state.list, { tool: opts.signatureTool, projectDir });
     const saved = writeSeenChecked(file, res.seen);
     const out = res.warnings.slice();
     // Without the record every file looks new, so a change would pass: say so instead of starting over silently.
@@ -492,7 +492,7 @@ function decideSessionStart(ev, opts) {
     // userHome() is the account's .zn folder; the user-level instruction files sit in the account home above it.
     const znDir = opts.home ? null : require('../stats').userHome();
     const home = opts.home || (znDir ? path.dirname(znDir) : null);
-    warnings = signatureWarnings(require('../instruction-signatures').filesFor(ev.cwd, home, require('./policy').INSTRUCTION_FILE_NAMES), opts);
+    warnings = signatureWarnings(require('../instruction-signatures').filesFor(ev.cwd, home, require('./policy').INSTRUCTION_FILE_NAMES), opts, ev.cwd);
   } catch (_) {
     warnings = ['zn: the check of signed instruction files failed, so those files are not verified.'];
   }
@@ -2282,7 +2282,7 @@ function unsignedNotice(ev, text, opts) {
     }
     const key = hash.digest('hex').slice(0, 24);
     if (prev.includes(key)) return null;
-    const warnings = signatureWarnings([ev.filePath], opts);
+    const warnings = signatureWarnings([ev.filePath], opts, ev.cwd);
     writeSeen(sf, prev.concat([key]));
     if (!warnings.length) return null;
     return { decision: 'deny', noBlock: true, kinds: ['instructions-unsigned'], message: joinWarnings(warnings, 3) };

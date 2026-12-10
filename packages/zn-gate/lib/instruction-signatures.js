@@ -71,15 +71,30 @@ function isFile(p) {
   try { return fs.statSync(p).isFile(); } catch (_) { return false; }
 }
 
-/** The cosign program on PATH, or null. */
-function findCosign(pathEnv) {
+/** True when `p` is `root` or inside it, after both are resolved through symbolic links. */
+function insideTree(p, root) {
+  try {
+    const rel = path.relative(fs.realpathSync(root), fs.realpathSync(p));
+    return rel === '' || (!rel.startsWith('..' + path.sep) && rel !== '..' && !path.isAbsolute(rel));
+  } catch (_) {
+    return true; // cannot be resolved: not trusted
+  }
+}
+
+/**
+ * The cosign program on PATH, or null. A program inside one of `untrustedRoots` (the project or session folder, and
+ * the folder of the checked file) is never used, even when its folder is on PATH as an absolute entry or is reached
+ * through a link: the project is what is being checked, so it cannot supply the verifier.
+ */
+function findCosign(pathEnv, untrustedRoots) {
+  const roots = (Array.isArray(untrustedRoots) ? untrustedRoots : []).filter((r) => typeof r === 'string' && r.length > 0);
   const dirs = String(pathEnv === undefined ? process.env.PATH || '' : pathEnv).split(path.delimiter).filter(Boolean);
   const names = process.platform === 'win32' ? ['cosign.exe', 'cosign.cmd', 'cosign.bat'] : ['cosign'];
   for (const d of dirs) {
     if (!path.isAbsolute(d)) continue; // a relative PATH entry is the project folder: never run a program from it
     for (const n of names) {
       const p = path.join(d, n);
-      if (isFile(p)) return p;
+      if (isFile(p) && !roots.some((r) => insideTree(p, r))) return p;
     }
   }
   return null;
@@ -126,7 +141,7 @@ function statusOf(file, settings, deps = {}) {
   else args.push('--certificate-identity', settings.identity, '--certificate-oidc-issuer', settings.issuer);
   if (settings.offline) args.push('--insecure-ignore-tlog=true');
   args.push('--', file);
-  const tool = deps.tool !== undefined ? deps.tool : findCosign(deps.pathEnv);
+  const tool = deps.tool !== undefined ? deps.tool : findCosign(deps.pathEnv, [deps.projectDir, process.cwd(), path.dirname(file)]);
   if (!tool) return 'no_tool';
   let r;
   try {

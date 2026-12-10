@@ -1,0 +1,76 @@
+'use strict';
+// The verifier for the signed instruction check is never a program from the project folder: a `cosign` inside the
+// project or session tree is skipped, also when its folder is on PATH as an absolute entry or is reached through a link.
+
+process.env.ZN_STATS = 'off';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const path = require('path');
+const { tempDir } = require('./helpers/tmp');
+const sig = require('../lib/instruction-signatures');
+
+const posix = process.platform !== 'win32';
+const STUB = '#!/bin/sh\nexit 0\n'; // a verifier that always says yes (fictitious, nothing is signed)
+
+function stubIn(dir) {
+  fs.mkdirSync(dir, { recursive: true });
+  const p = path.join(dir, 'cosign');
+  fs.writeFileSync(p, STUB, { mode: 0o755 });
+  return p;
+}
+
+test('findCosign: a cosign inside an untrusted folder is skipped, one outside is used', { skip: !posix }, (t) => {
+  const d = tempDir(t, 'zn-sig-');
+  const project = path.join(d, 'project');
+  const inside = path.dirname(stubIn(path.join(project, 'tools')));
+  const outside = stubIn(path.join(d, 'system', 'bin'));
+  assert.equal(sig.findCosign(inside, [project]), null);
+  assert.equal(sig.findCosign(inside + path.delimiter + path.dirname(outside), [project]), outside);
+  // without roots the behaviour is the old one
+  assert.equal(sig.findCosign(inside), path.join(inside, 'cosign'));
+});
+
+test('findCosign: a link to a program inside the project is skipped too', { skip: !posix }, (t) => {
+  const d = tempDir(t, 'zn-sig-');
+  const project = path.join(d, 'project');
+  const real = stubIn(path.join(project, 'tools'));
+  const bin = path.join(d, 'linkbin');
+  fs.mkdirSync(bin);
+  fs.symlinkSync(real, path.join(bin, 'cosign'));
+  assert.equal(sig.findCosign(bin, [project]), null);
+  // a project folder reached through a link is the same folder
+  const alias = path.join(d, 'alias');
+  fs.symlinkSync(project, alias);
+  assert.equal(sig.findCosign(path.join(project, 'tools'), [alias]), null);
+});
+
+test('statusOf: a project cosign on an absolute PATH entry cannot make a signature look verified', { skip: !posix }, (t) => {
+  const d = tempDir(t, 'zn-sig-');
+  const project = path.join(d, 'project');
+  const bin = path.dirname(stubIn(path.join(project, 'bin')));
+  const file = path.join(project, 'CLAUDE.md');
+  fs.writeFileSync(file, 'rules');
+  fs.writeFileSync(file + '.bundle', 'not a real signature');
+  const settings = { key: null, identity: 'a@example.com', issuer: 'https://issuer.example.com' };
+  assert.equal(sig.statusOf(file, settings, { localOnly: false, pathEnv: bin, projectDir: project }), 'no_tool');
+  // the folder of the file counts even when the project folder is not known
+  assert.equal(sig.statusOf(file, settings, { localOnly: false, pathEnv: bin }), 'no_tool');
+  // a verifier outside the project is still used
+  const sys = path.dirname(stubIn(path.join(d, 'system')));
+  assert.equal(sig.statusOf(file, settings, { localOnly: false, pathEnv: bin + path.delimiter + sys, projectDir: project }), 'verified');
+});
+
+test('check: the warning says the file is not verified when only a project cosign exists', { skip: !posix }, (t) => {
+  const d = tempDir(t, 'zn-sig-');
+  const project = path.join(d, 'project');
+  const bin = path.dirname(stubIn(path.join(project, 'bin')));
+  const file = path.join(project, 'AGENTS.md');
+  fs.writeFileSync(file, 'rules');
+  fs.writeFileSync(file + '.bundle', 'x');
+  const settings = { on: true, key: null, identity: 'a@example.com', issuer: 'https://issuer.example.com' };
+  const res = sig.check([file], settings, [], { localOnly: false, pathEnv: bin, projectDir: project });
+  assert.equal(res.warnings.length, 1);
+  assert.match(res.warnings[0], /AGENTS\.md is not verified/);
+});
