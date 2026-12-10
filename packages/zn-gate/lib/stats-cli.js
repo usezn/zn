@@ -11,6 +11,7 @@
 
 const stats = require('./stats');
 const share = require('./stats-share');
+const { wrapText } = require('./term');
 
 const LAYER_NAMES = { hook: 'agent hooks', shield: 'shield (wrapped MCP servers)', mcp: 'MCP tools', broker: 'secrets broker', cli: 'command line' };
 
@@ -86,7 +87,7 @@ function explainShare(out) {
   out(`Where: ${share.ENDPOINT}.\n`);
 }
 
-async function run(args, out = (s) => process.stdout.write(s), { confirm = confirmInTerminal, err = (s) => process.stderr.write(s) } = {}) {
+async function run(args, out = (s) => process.stdout.write(wrapText(s)), { confirm = confirmInTerminal, err = (s) => process.stderr.write(s) } = {}) {
   const o = parse(args);
   if (o.bad) { err(USAGE); return 2; }
   if (o.rest[0] === 'share') {

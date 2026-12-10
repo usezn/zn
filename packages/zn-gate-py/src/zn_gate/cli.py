@@ -28,6 +28,7 @@ from .evidence import verify_evidence_ledger, get_evidence_stats, export_evidenc
 from .evidence_timesketch import manifest_text, sha256_file
 from .evidence_pack import PackReadError, check_evidence_pack, pack_target_problem, validate_pack_options, write_evidence_pack
 from .win_path import normalize_win32_spelling
+from .termwrap import keep as _keep, wrap_text as _wrap_text
 
 
 # The cloud client loads urllib, http.client and ssl. These wrappers import it
@@ -199,6 +200,11 @@ def _icon(symbol: str, stream: Any = None) -> str:
         return symbol
     except (UnicodeError, LookupError):
         return _ASCII_MARKERS.get(symbol, "")
+
+
+def _wprint(text: str = "") -> None:
+    """print() for human-readable text: long lines wrap to the terminal width, only on a terminal."""
+    print(_wrap_text(text, sys.stdout))
 
 
 def _lead(symbol: str, stream: Any = None) -> str:
@@ -738,44 +744,44 @@ def _print_report(fmt: str, scanned: int, skipped: List[Dict[str, str]], all_vio
             **({"warning": nothing} if nothing else {}),
         }, indent=2))
     else:
-        print(f"\n{_lead(SHIELD)}zn-gate Security Scanner - Scanned {scanned} files")
+        _wprint(f"\n{_lead(SHIELD)}zn-gate Security Scanner - Scanned {scanned} files")
         if nothing:
-            print(f"{_lead(ALERT)}{_safe_text(nothing)}")
+            _wprint(f"{_lead(ALERT)}{_safe_text(nothing)}")
         if skipped:
-            print(f"Not scanned ({len(skipped)}):")
+            _wprint(f"Not scanned ({len(skipped)}):")
             for s in skipped[:20]:
-                print(f"  {_safe_text(s['file'])} ({_safe_text(s['reason'])})")
+                _wprint(f"  {_keep(_safe_text(s['file']))} ({_safe_text(s['reason'])})")
             if len(skipped) > 20:
-                print(f"  ... and {len(skipped) - 20} more")
+                _wprint(f"  ... and {len(skipped) - 20} more")
         if skipped_dirs:
-            print(f"Directories not scanned ({len(skipped_dirs)}):")
+            _wprint(f"Directories not scanned ({len(skipped_dirs)}):")
             for sd in skipped_dirs[:20]:
-                print(f"  {_safe_text(sd['dir'])} ({_safe_text(sd['reason'])})")
+                _wprint(f"  {_keep(_safe_text(sd['dir']))} ({_safe_text(sd['reason'])})")
             if len(skipped_dirs) > 20:
-                print(f"  ... and {len(skipped_dirs) - 20} more")
+                _wprint(f"  ... and {len(skipped_dirs) - 20} more")
         if any(r.get("reason") == "cannot be read" for r in [*skipped, *skipped_dirs]):
-            print("Next step: give your account read access to the items marked 'cannot be read' "
+            _wprint("Next step: give your account read access to the items marked 'cannot be read' "
                   "(or leave them out of the scan), then scan again.")
         if not all_violations and nothing:
-            print()
+            _wprint()
             return
         if not all_violations and incomplete:
             if allow_partial:
-                print(f"{_lead(ALERT)}No threats found in the files that were read. Partial coverage accepted with --allow-partial ({incomplete_note}).\n")
+                _wprint(f"{_lead(ALERT)}No threats found in the files that were read. Partial coverage accepted with --allow-partial ({incomplete_note}).\n")
             else:
-                print(f"{_lead(ALERT)}No threats found in the files that were read, but the scan is incomplete ({incomplete_note}). Exit code 3; use --allow-partial to accept.\n")
+                _wprint(f"{_lead(ALERT)}No threats found in the files that were read, but the scan is incomplete ({incomplete_note}). Exit code 3; use --allow-partial to accept.\n")
             return
         if not all_violations:
-            print(f"{_lead(CHECK)}All scanned prompts, tool definitions, and files are clean!\n")
+            _wprint(f"{_lead(CHECK)}All scanned prompts, tool definitions, and files are clean!\n")
             return
-        print(f"{_lead(ALERT)}Found {leak_count} secrets and {other_count} threat vectors:\n")
+        _wprint(f"{_lead(ALERT)}Found {leak_count} secrets and {other_count} threat vectors:\n")
         for v in all_violations:
             label = "Secret found" if v.get("type") == "secret_leak" else "Threat"
-            print(f"  {_safe_text(v['file'])}:{v['line']} {label} [{v['rule']}] {_safe_text(v['reason'])}")
-            print(f"    Snippet: {_safe_text(v['content'])}")
+            _wprint(f"  {_keep(_safe_text(v['file']))}:{v['line']} {label} [{v['rule']}] {_safe_text(v['reason'])}")
+            _wprint(f"    Snippet: {_safe_text(v['content'])}")
             if v.get("next_step"):
-                print(f"    {v['next_step']}")
-            print()
+                _wprint(f"    {v['next_step']}")
+            _wprint()
 
 
 def _fs_error_text(err: OSError, path: object) -> str:
@@ -1147,41 +1153,41 @@ def cmd_check(args: argparse.Namespace) -> int:
             try:
                 got = reader(secret_file)
             except GuardBlockError:
-                print(f"{_lead(CHECK)}PASS  fake secret: blocked by the guard (rule: {_check_rule_ids(secret_text)})")
+                _wprint(f"{_lead(CHECK)}PASS  fake secret: blocked by the guard (rule: {_check_rule_ids(secret_text)})")
             else:
                 shown = _check_redacted(str(got))
                 if _CHECK_FAKE_SECRET in str(got):
                     ok = False
-                    print(f"{_lead(ALERT)}FAIL  fake secret: the guard let it through. Rule that should have fired: {_check_rule_ids(secret_text)}. Result (redacted): {shown}")
-                    print("      Next step: reinstall with pip install -U zn-gate and run this check again.")
+                    _wprint(f"{_lead(ALERT)}FAIL  fake secret: the guard let it through. Rule that should have fired: {_check_rule_ids(secret_text)}. Result (redacted): {shown}")
+                    _wprint("      Next step: reinstall with pip install -U zn-gate and run this check again.")
                 else:
-                    print(f"{_lead(CHECK)}PASS  fake secret: redacted -> {shown} (rule: {_check_rule_ids(secret_text)})")
+                    _wprint(f"{_lead(CHECK)}PASS  fake secret: redacted -> {shown} (rule: {_check_rule_ids(secret_text)})")
 
             # 2. A harmless text: the guard must pass it unchanged.
             try:
                 got = reader(benign_file)
             except GuardBlockError as exc:
                 ok = False
-                print(f"{_lead(ALERT)}FAIL  benign text: blocked by mistake ({exc.assessment.rule})")
-                print("      Next step: report it at https://github.com/usezn/zn/issues (do not paste real secrets).")
+                _wprint(f"{_lead(ALERT)}FAIL  benign text: blocked by mistake ({exc.assessment.rule})")
+                _wprint("      Next step: report it at https://github.com/usezn/zn/issues (do not paste real secrets).")
             else:
                 if got == _CHECK_BENIGN_TEXT:
-                    print(f"{_lead(CHECK)}PASS  benign text: passed unchanged")
+                    _wprint(f"{_lead(CHECK)}PASS  benign text: passed unchanged")
                 else:
                     ok = False
-                    print(f"{_lead(ALERT)}FAIL  benign text: changed by the guard")
-                    print("      Next step: report it at https://github.com/usezn/zn/issues (do not paste real secrets).")
+                    _wprint(f"{_lead(ALERT)}FAIL  benign text: changed by the guard")
+                    _wprint("      Next step: report it at https://github.com/usezn/zn/issues (do not paste real secrets).")
     except Exception as exc:
         ok = False
-        print(f"{_lead(ALERT)}FAIL  the check could not run: {type(exc).__name__}")
+        _wprint(f"{_lead(ALERT)}FAIL  the check could not run: {type(exc).__name__}")
     if ok:
-        print("OK: the Python guard works. Nothing was sent and nothing was written outside a temporary folder.")
+        _wprint("OK: the Python guard works. Nothing was sent and nothing was written outside a temporary folder.")
         if node_available():
-            print(f"This covers the Python guard only. For agent hooks (Claude Code, Codex, Cursor...) run: {npx_name()} -y zn-gate check")
+            _wprint(f"This covers the Python guard only. For agent hooks (Claude Code, Codex, Cursor...) run: {npx_name()} -y zn-gate check")
         else:
-            print(_check_agent_hint_without_node())
+            _wprint(_check_agent_hint_without_node())
         return 0
-    print("NOT OK: the Python guard did not behave as expected.")
+    _wprint("NOT OK: the Python guard did not behave as expected.")
     return 1
 
 
@@ -1198,7 +1204,7 @@ def cmd_stats(args) -> int:
     if args.json:
         print(json.dumps({**s, "top_rules_days": top["days"], "top_rules": top["rules"]}, indent=2))
     else:
-        sys.stdout.write(_stats.render(s, top))
+        sys.stdout.write(_wrap_text(_stats.render(s, top), sys.stdout))
     return 0
 
 

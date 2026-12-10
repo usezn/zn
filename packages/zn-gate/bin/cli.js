@@ -122,7 +122,7 @@ const { evaluate, redactSecrets, redactScanSecrets, redactScanRules, SECRET_PATT
 const isBlockVerdict = (v) => typeof v === 'string' && v.toLowerCase() === 'block';
 const { SCRUB_RULES_VERSION } = require('../lib/scrub/patterns');
 const { AUDIT_RULES_VERSION } = require('../lib/audit/rules');
-const { styles, sym, ruleLine } = require('../lib/term');
+const { styles, sym, ruleLine, keep, wrapText } = require('../lib/term');
 const mcpSecrets = require('../lib/mcp-secrets');
 const { fsErrorText, humanError } = require('../lib/errors');
 
@@ -309,8 +309,19 @@ const TEST_VECTORS = [
   { type: 'benign', text: 'query GetUserProfile($id: ID!) { user(id: $id) { name email avatar preferences { theme } } }', label: 'GraphQL query document' },
 ];
 
+// Continuation lines of a command (indented under its text) join the line above when the help is wrapped.
+const softWrapped = (text) => {
+  let described = false;
+  return text.split('\n').map((line, i, all) => {
+    const continuation = / {20,}\S/.test(line.slice(0, 22)) && /^ {20,}\S/.test(line);
+    const next = all[i + 1] !== undefined && /^ {20,}\S/.test(all[i + 1]);
+    if (!continuation) described = /\S {2,}\S/.test(line);
+    return described && next ? line + '\uE001' : line;
+  }).join('\n');
+};
+
 function printHelp() {
-  process.stdout.write(`
+  process.stdout.write(wrapText(softWrapped(`
 ${sym(process.env, '🛡️', undefined, '  ')}zn-gate v${VERSION} - Zero-Trust Security Gate for AI Agents & MCP
 
 USAGE:
@@ -478,7 +489,7 @@ EXAMPLES:
   npx -y zn-gate evidence --ui
 
 Learn more & documentation at https://usezn.com | GitHub: https://github.com/usezn/zn
-`);
+`)));
 }
 
 async function runTestSuite(options) {
@@ -723,14 +734,14 @@ async function handleScan(targetPath, options) {
       else files.skipped.push({ file: f, reason: '64 MiB or larger' });
     }
   }
-  if (format === 'text') process.stdout.write(`
+  if (format === 'text') process.stdout.write(wrapText(`
 ${sym(process.env, '🛡️', undefined, '  ')}zn-gate Static Security Audit
-Target  : ${safeText(options.targetLabel || resolved)}
+Target  : ${keep(safeText(options.targetLabel || resolved))}
 Scope   : ${options.includeCode ? 'All files (prompts + code)' : 'Prompt templates, docs, configs (use --code to scan source)'}
 Files   : ${files.length} file(s) queued for audit\n
-`);
+`));
   // Notes that are not findings (what npm would run for a package), before the result.
-  if (format === 'text' && options.notes && options.notes.length) process.stdout.write(options.notes.join('\n') + '\n\n');
+  if (format === 'text' && options.notes && options.notes.length) process.stdout.write(wrapText(options.notes.join('\n') + '\n\n'));
 
   let totalFindings = 0;
   const findings = [];
@@ -912,15 +923,15 @@ Files   : ${files.length} file(s) queued for audit\n
     return;
   }
 
-  if (files.length - notRead === 0) process.stdout.write(`${sym(process.env, '!', col.yellow)}${col.yellow(safeText(nothingScanned))}\n\n`);
+  if (files.length - notRead === 0) process.stdout.write(wrapText(`${sym(process.env, '!', col.yellow)}${col.yellow(safeText(nothingScanned))}\n\n`));
   if (findings.length > 0) {
     process.stdout.write(`Findings (${findings.length}):\n`);
     for (const f of findings) {
       const label = f.type === 'secret_leak' ? 'Secret found' : 'Threat';
-      process.stdout.write(`  ${sym(process.env, '✖', col.red)}${safeText(f.file)}:${f.line} ${label}\n`);
-      process.stdout.write(`    ${col.gray('Rule:')} ${f.rule} (${f.reason || 'Security threat detected'})\n`);
-      process.stdout.write(`    ${col.gray('Line:')} ${f.sample}\n`);
-      if (f.next_step) process.stdout.write(`    ${f.next_step}\n`);
+      process.stdout.write(wrapText(`  ${sym(process.env, '✖', col.red)}${keep(safeText(f.file))}:${f.line} ${label}\n`));
+      process.stdout.write(wrapText(`    ${col.gray('Rule:')} ${f.rule} (${f.reason || 'Security threat detected'})\n`));
+      process.stdout.write(wrapText(`    ${col.gray('Line:')} ${f.sample}\n`));
+      if (f.next_step) process.stdout.write(wrapText(`    ${f.next_step}\n`));
       process.stdout.write('\n');
     }
   }
@@ -932,23 +943,23 @@ Files   : ${files.length} file(s) queued for audit\n
   if (totalThreats) status = 'Review and neutralize detected vectors';
   else if (totalSecrets) status = 'Move the secrets out of these files (see "Next" for each one)';
   else if (incomplete && files.length - notRead > 0) status = options.allowPartial ? `Partial coverage accepted with --allow-partial (${incompleteNote})` : `Incomplete: ${incompleteNote}. Exit code 3${options.noPrune ? '' : '; use --allow-partial to accept'}`;
-  process.stdout.write(`
+  process.stdout.write(wrapText(`
 ${ruleLine(process.env, 77)}
 Audit Result : ${totalFindings === 0 ? (files.length - notRead === 0 ? col.yellow('NOTHING SCANNED') : incomplete ? col.yellow(options.allowPartial ? 'PASSED - NO THREATS DETECTED (PARTIAL COVERAGE)' : 'INCOMPLETE - SOME FILES WERE NOT READ') : col.green('PASSED - NO THREATS DETECTED')) : col.red(`FAILED - ${resultParts.join(', ')}`)}
 Files Scanned: ${files.length - notRead}
 Files Skipped: ${files.skipped.length}${files.skipped.length ? ' (not read: see below)' : ''}
 Status       : ${status}
 ${ruleLine(process.env, 77)}\n
-`);
+`));
   if (files.skipped.length) {
     process.stdout.write(`Not scanned (${files.skipped.length}):\n`);
-    for (const s of files.skipped.slice(0, 20)) process.stdout.write(`  ${safeText(displayPath(s.file, homeFiles))} (${safeText(s.reason)})\n`);
+    for (const s of files.skipped.slice(0, 20)) process.stdout.write(wrapText(`  ${keep(safeText(displayPath(s.file, homeFiles)))} (${safeText(s.reason)})\n`));
     if (files.skipped.length > 20) process.stdout.write(`  ... and ${files.skipped.length - 20} more\n`);
     process.stdout.write('\n');
   }
   if (files.skippedDirs.length) {
     process.stdout.write(`Directories not scanned (${files.skippedDirs.length}):\n`);
-    for (const s of files.skippedDirs.slice(0, 20)) process.stdout.write(`  ${safeText(displayPath(s.dir, homeFiles))} (${safeText(s.reason)})\n`);
+    for (const s of files.skippedDirs.slice(0, 20)) process.stdout.write(wrapText(`  ${keep(safeText(displayPath(s.dir, homeFiles)))} (${safeText(s.reason)})\n`));
     if (files.skippedDirs.length > 20) process.stdout.write(`  ... and ${files.skippedDirs.length - 20} more\n`);
     process.stdout.write('\n');
   }
@@ -1760,7 +1771,7 @@ Recent Events (last ${Math.min(options.tail, stats.total)}):
       return;
     }
     process.exitCode = zc.report(await zc.check({}));
-    process.stdout.write('\n' + require('../lib/stats').latencyReport({ off: !statsWereOn }) + '\n');
+    process.stdout.write(wrapText('\n' + require('../lib/stats').latencyReport({ off: !statsWereOn }) + '\n'));
     try {
       const cfg = require('../lib/rules').loadCustomConfig(true);
       if (cfg.errors.length > 0) {
@@ -1829,7 +1840,7 @@ Recent Events (last ${Math.min(options.tail, stats.total)}):
     const hasKey = Boolean(found);
     const cloud = isCloudEnabled(options);
     const keyWhere = found ? ({ environment: 'ZN_API_KEY', flag: '--key', keychain: 'saved by zn-gate connect, in your system keychain', vault: 'saved by zn-gate connect, in the zn vault' })[found.source] : null;
-    process.stdout.write(`
+    process.stdout.write(wrapText(`
 ${sym(process.env, '🛡️', undefined, '  ')}zn-gate Status:
   Package Version : ${VERSION}
   Rules Version   : ${RULES_VERSION} (scrub ${SCRUB_RULES_VERSION}, audit ${AUDIT_RULES_VERSION})
@@ -1839,7 +1850,7 @@ ${sym(process.env, '🛡️', undefined, '  ')}zn-gate Status:
   Connected       : yes, key ...${marker.last4 || '????'}${hasKey ? '' : ' (not found in ' + (marker.store === 'vault' ? 'the zn vault: run zn unlock' : 'your system keychain') + '; cloud check falls back to local rules)'}. Turn off: zn-gate disconnect` : ''}
   Leaves machine  : ${cloud ? 'analyze_prompt text only, secrets redacted locally first' : 'Nothing'}
 
-`);
+`));
     // Claude Code settings that stop zn's hooks or its MCP server (read-only).
     try {
       const cc = require('../lib/agents/claude-code');

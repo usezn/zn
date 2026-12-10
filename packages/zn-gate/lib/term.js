@@ -69,7 +69,71 @@ function sym(env, ch, style, gap = ' ', stream = process.stdout) {
  * `stream` is the stream the line is written to (process.stdout by default).
  */
 function ruleLine(env, width, stream = process.stdout) {
+  // On a terminal narrower than the rule, the rule shrinks to fit (never below 40).
+  const cols = stream && stream.isTTY === true ? Number(stream.columns) : 0;
+  if (cols > 0 && cols < width) width = Math.max(MIN_WIDTH, cols);
   return (symbolsEnabled(env, stream) ? '─' : '-').repeat(width);
 }
 
-module.exports = { plainText, colorEnabled, symbolsEnabled, styles, sym, ruleLine };
+const MIN_WIDTH = 40;
+const KEEP = '\uE000'; // stands for a space that wrapText must not break at
+const SOFT = '\uE001'; // before a newline: wrapText joins the two lines with a space, elsewhere it is dropped
+const ANSI_RE = /\x1b\[[0-9;]*m/g;
+const COMMAND_RE = /(?<=\brun )(?:npx|npm|uvx|pipx|pip3?|python3?|zn-gate)(?: [^ ]+)*?(?= to | and | or | in | then |[.,;:](?: |$)|$)/g;
+
+/** Keep a path or command on one line: wrapText never breaks at the spaces in it. */
+function keep(s) {
+  return String(s).replace(/ /g, KEEP);
+}
+
+function visibleLength(s) {
+  return s.replace(ANSI_RE, '').length;
+}
+
+function wrapLine(line, width) {
+  const plain = line.split(KEEP).join(' ');
+  if (visibleLength(plain) <= width) return plain;
+  const text = line.replace(/`[^`]*`/g, (m) => m.split(' ').join(KEEP)).replace(COMMAND_RE, (m) => m.split(' ').join(KEEP));
+  const indent = /^ */.exec(text)[0].length;
+  // A hanging indent: continuation lines start where the text after the first
+  // wide gap starts ("  scan <path>      Recursively audit..."), else at the indent.
+  const gap = /^ *\S+(?: \S+)*? {2,}(?=\S)/.exec(text);
+  const head = gap && gap[0].length <= Math.floor(width / 2) ? gap[0].length : indent;
+  const hang = head;
+  const words = text.slice(head).split(' ').filter((w) => w !== '');
+  const lines = [];
+  let cur = text.slice(0, head);
+  let empty = true;
+  for (const w of words) {
+    const word = w.split(KEEP).join(' ');
+    // A word that cannot fit even on a fresh line (a long path) stays where it is.
+    if (!empty && visibleLength(cur) + 1 + visibleLength(word) > width && hang + visibleLength(word) <= width) {
+      lines.push(cur);
+      cur = ' '.repeat(hang);
+      empty = true;
+    }
+    cur += (empty ? '' : ' ') + word;
+    empty = false;
+  }
+  lines.push(cur);
+  return lines.join('\n');
+}
+
+/**
+ * Wrap the long lines of human-readable text to the width of the terminal, only
+ * when the stream is a terminal that reports its width (never narrower than 40
+ * columns). Lines that fit, and everything written to a pipe or file, are left
+ * exactly as they are. Continuation lines keep the indent of the line, or line
+ * up with its text after a wide gap. Words are never split, so a path or URL stays
+ * whole; text between backticks and a command that follows "run" stays on one
+ * line, and so does anything passed through keep(). Never use it on JSON.
+ */
+function wrapText(text, stream = process.stdout) {
+  const cols = stream && stream.isTTY === true ? Number(stream.columns) : 0;
+  const s = String(text);
+  if (!(cols > 0)) return s.split(KEEP).join(' ').split(SOFT).join('');
+  const width = Math.max(MIN_WIDTH, cols);
+  return s.replace(/\uE001\n */g, ' ').split('\n').map((l) => wrapLine(l, width)).join('\n');
+}
+
+module.exports = { plainText, colorEnabled, symbolsEnabled, styles, sym, ruleLine, keep, wrapText, SOFT };
