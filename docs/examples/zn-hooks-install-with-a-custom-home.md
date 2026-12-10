@@ -85,6 +85,8 @@ Both runs exit with 0. After the first, `stats.json` and a small `cache` folder 
 
 Hook settings that turn a check off, relax it or turn on a network lookup (for example `egressCheck: "off"` or `packageInstallCheck: "online"`) are read only from `~/.zn/config.json` in your operating-system account's home folder. A `config.json` in the folder `ZN_HOME` names can only add protection, because a project can set `ZN_HOME` for the agent.
 
+For the same reason, hooks, the output scrubber, `zn run` and the secrets MCP server always use the secret vault in `~/.zn` in your operating-system account's home folder. `ZN_HOME` moves the vault only for the commands you run in your own terminal (`zn unlock`, `zn secret ...`, `zn vault ...`). When the agent's `ZN_HOME` names another folder, a hook prints one line saying which vault it uses; unlock that vault with `zn unlock` in a terminal without `ZN_HOME`.
+
 ## 6. Clean up
 
 ```bash

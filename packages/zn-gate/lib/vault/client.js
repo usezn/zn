@@ -44,7 +44,8 @@
  *       secrets_render_file when the output is not a new file inside the
  *       project: waits for the user to confirm it on the daemon's channel.
  *
- * Extras: status(), isUnlocked(), lock(), auditVerify(), createClient({home}), close().
+ * Extras: status(), isUnlocked(), lock(), auditVerify(), createClient({home}), close(),
+ * accountClient() (the account's own ~/.zn whatever ZN_HOME says; hooks, scrubber and broker use it).
  *
  * The connection authenticates both ways with the session key in
  * ~/.zn/run/session.key: the client checks the daemon's proof before it
@@ -332,6 +333,40 @@ class VaultClient {
   }
 }
 
+/*
+ * The account's own zn folder: .zn in the home directory of the operating-system account (stats.userHome, from
+ * os.userInfo()), which HOME, USERPROFILE and ZN_HOME cannot move. os.homedir() only when the system reports no account
+ * home (some containers). The same folder lib/broker/approval-channel.js asks.
+ */
+function accountHome() {
+  const own = require('../stats').userHome();
+  return own || path.join(require('os').homedir(), '.zn');
+}
+
+let ignoredNoted = false;
+
+/*
+ * The client for the agent's side: hooks, the output scrubber, `zn run` and the MCP server. A project can set ZN_HOME
+ * (and HOME) for the agent, and the session key that authenticates the daemon is read from that same folder, so a
+ * daemon started in a folder the project names would pass the handshake. These callers always talk to the vault of
+ * the account's own ~/.zn. ZN_HOME still moves the vault for the commands the person runs in a terminal (zn unlock,
+ * zn secret ..., zn vault ...): those use createClient({}). When the folder the environment names is another one, one
+ * plain line says so on stderr, once per process; nothing is printed otherwise.
+ */
+function accountClient(opts = {}) {
+  const own = accountHome();
+  const named = store.paths({}).home;
+  if (path.resolve(named) !== path.resolve(own) && !ignoredNoted) {
+    ignoredNoted = true;
+    const err = opts.stderr || process.stderr;
+    try {
+      err.write('zn: agent hooks and the broker use the vault in ' + own + ', not the folder ZN_HOME or HOME names (' + named +
+        '). Unlock the vault there with `' + require('../zn-command').znCommand('unlock') + '` in a terminal without ZN_HOME.\n');
+    } catch (_) { /* stderr closed: the line is only a hint */ }
+  }
+  return new VaultClient({ home: own });
+}
+
 /* Default client: one shared connection per process, ZN_HOME read on first use. */
 let defaultClient = null;
 function client() {
@@ -386,6 +421,9 @@ module.exports = {
   auditVerify: () => client().auditVerify(),
   close: () => { if (defaultClient) defaultClient.close(); defaultClient = null; },
   createClient: (opts) => new VaultClient(opts),
+  accountClient,
+  accountHome,
+  _resetIgnoredNote: () => { ignoredNoted = false; },
   resolveExecutable,
   VaultClient,
   endpoint,
