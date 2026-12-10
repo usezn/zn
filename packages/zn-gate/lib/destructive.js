@@ -1290,6 +1290,52 @@ function checkSegments(segs, depth, cwd0 = null) {
   return pipe.length ? checkPipelineReadings(pipe, known) : null;
 }
 
+// The most process substitutions with a brace list that one line may hold; past it the line is refused, not read.
+const MAX_PROC_SUBST_READS = 16;
+const MAX_PROC_SUBST_WORDS = 256;
+/* The words the shell makes of the words of a command: every brace list put in place as separate words (empty ones dropped).
+   null when no word holds a brace list; 'over' when a list has too many alternatives or the result has too many words. */
+function flatBraceWords(words) {
+  if (!words.some((w) => w.includes('{'))) return null;
+  const flat = [];
+  let listed = false;
+  for (const w of words) {
+    const alts = braceAlts(w);
+    if (alts === null) return 'over';
+    if (alts.length !== 1 || alts[0] !== w) listed = true;
+    for (const x of alts) if (x !== '') flat.push(x);
+    if (flat.length > MAX_PROC_SUBST_WORDS) return 'over';
+  }
+  return listed ? flat : null;
+}
+/* A script read from a process substitution is read after the shell expands its brace lists: sh <(c{u,}rl URL) and
+   sh <({curl,-s,URL}) are sh <(curl crl URL) and sh <(curl -s URL). Each substitution body is put back as the words
+   the shell makes of it and the line is read again by the two patterns that take a script from a substitution. */
+function procSubstBraceHit(text) {
+  if (!text.includes('<(') || !text.includes('{')) return null;
+  let from = 0;
+  let reads = 0;
+  for (;;) {
+    const at = text.indexOf('<(', from);
+    if (at < 0) return null;
+    from = at + 2;
+    let depth = 1;
+    let end = from;
+    for (; end < text.length && depth > 0; end++) {
+      if (text[end] === '(') depth++;
+      else if (text[end] === ')') depth--;
+    }
+    const body = depth === 0 ? text.slice(from, end - 1) : text.slice(from);
+    if (!body.includes('{')) continue;
+    if (++reads > MAX_PROC_SUBST_READS) return ENABLED === null || ENABLED.size > 0 ? OVERFLOW : null;
+    const flat = flatBraceWords(body.split(/\s+/).filter(Boolean));
+    if (flat === null) continue;
+    if (flat === 'over') return ENABLED === null || ENABLED.size > 0 ? OVERFLOW : null;
+    const read = text.slice(0, at) + '<(' + flat.join(' ') + (depth === 0 ? ')' : '') + text.slice(end);
+    if ((SOURCE_DOWNLOAD_RE.test(read) || SHELL_STDIN_DOWNLOAD_RE.test(read)) && on('pipe_to_shell')) return 'pipe_to_shell';
+  }
+}
+
 function analyze(cmd, depth = 0, known = null) {
   const text = String(cmd);
   if (text.length > MAX_CHARS) return ENABLED === null || ENABLED.size > 0 ? OVERFLOW : null;
@@ -1304,6 +1350,8 @@ function analyze(cmd, depth = 0, known = null) {
     ? bare.replace(/`\r?\n/g, ' ').replace(PS_TICK_RE, '').replace(PS_NEXT_PIPE_RE, ' |')
     : bare;
   if ((SHELL_RUNS_DOWNLOAD_RE.test(text) || SOURCE_DOWNLOAD_RE.test(bare) || SHELL_STDIN_DOWNLOAD_RE.test(text) || PS_PIPE_RE.test(psBare) || PS_CALL_RE.test(psBare)) && on('pipe_to_shell')) return 'pipe_to_shell';
+  const braceSubstHit = procSubstBraceHit(text);
+  if (braceSubstHit) return braceSubstHit;
   if ((PS_DISK_RE.test(bare)) && on('disk_overwrite')) return 'disk_overwrite';
   // A redirect whose target is a command substitution is read whole (the word scanner ends a word at its first parenthesis).
   if (text.includes('>') && (text.includes('$(') || text.includes('`') || text.includes('${')) && on('disk_overwrite')) {

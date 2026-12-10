@@ -2185,6 +2185,69 @@ def _check_segments(
     return _check_pipeline_readings(pipe, known) if pipe else None
 
 
+# The most process substitutions with a brace list that one line may hold; past it the line is refused, not read.
+_MAX_PROC_SUBST_READS = 16
+_MAX_PROC_SUBST_WORDS = 256
+_PROC_SUBST_OVER: List[str] = []
+
+
+def _flat_brace_words(words: List[str]) -> Optional[List[str]]:
+    """The words the shell makes of the words of a command: every brace list put in place as separate words (empty ones
+    dropped). None when no word holds a brace list; _PROC_SUBST_OVER when a list has too many alternatives or the result
+    has too many words."""
+    if not any("{" in w for w in words):
+        return None
+    flat: List[str] = []
+    listed = False
+    for w in words:
+        alts = _brace_alts(w)
+        if alts is None:
+            return _PROC_SUBST_OVER
+        if len(alts) != 1 or alts[0] != w:
+            listed = True
+        flat.extend(x for x in alts if x != "")
+        if len(flat) > _MAX_PROC_SUBST_WORDS:
+            return _PROC_SUBST_OVER
+    return flat if listed else None
+
+
+def _proc_subst_brace_hit(text: str) -> Optional[str]:
+    """A script read from a process substitution is read after the shell expands its brace lists: sh <(c{u,}rl URL) and
+    sh <({curl,-s,URL}) are sh <(curl crl URL) and sh <(curl -s URL). Each substitution body is put back as the words
+    the shell makes of it and the line is read again by the two patterns that take a script from a substitution."""
+    if "<(" not in text or "{" not in text:
+        return None
+    start = 0
+    reads = 0
+    while True:
+        at = text.find("<(", start)
+        if at < 0:
+            return None
+        start = at + 2
+        depth = 1
+        end = start
+        while end < len(text) and depth > 0:
+            if text[end] == "(":
+                depth += 1
+            elif text[end] == ")":
+                depth -= 1
+            end += 1
+        body = text[start:end - 1] if depth == 0 else text[start:]
+        if "{" not in body:
+            continue
+        reads += 1
+        if reads > _MAX_PROC_SUBST_READS:
+            return _OVERFLOW
+        flat = _flat_brace_words(body.split())
+        if flat is None:
+            continue
+        if flat is _PROC_SUBST_OVER:
+            return _OVERFLOW
+        read = text[:at] + "<(" + " ".join(flat) + (")" if depth == 0 else "") + text[end:]
+        if _SOURCE_DOWNLOAD_RE.search(read) or _SHELL_STDIN_DOWNLOAD_RE.search(read):
+            return "pipe_to_shell"
+
+
 def _analyze(cmd: str, depth: int = 0, known: Any = None) -> Optional[str]:
     text = str(cmd)
     if len(text) > _MAX_CHARS:
@@ -2206,6 +2269,9 @@ def _analyze(cmd: str, depth: int = 0, known: Any = None) -> Optional[str]:
         or _PS_CALL_RE.search(ps_bare)
     ):
         return "pipe_to_shell"
+    brace_subst_hit = _proc_subst_brace_hit(text)
+    if brace_subst_hit:
+        return brace_subst_hit
     if _PS_DISK_RE.search(bare):
         return "disk_overwrite"
     # A redirect whose target is a command substitution is read whole (the word scanner ends a word at its first parenthesis).
