@@ -224,6 +224,11 @@ pub const DEFAULT_STDIN_MAX_LINE_BYTES: usize = 16 * 1024 * 1024;
 /// setting existed. The memory and the time a line can cost grow with its size, so the limit can be
 /// lowered but not raised.
 pub const MAX_STDIN_MAX_LINE_BYTES: usize = 16 * 1024 * 1024;
+
+/// Most messages `server.ws_max_inflight_messages` may allow at once. The limit is a tokio
+/// semaphore, which panics above `usize::MAX >> 3` permits; this is far below that and far above
+/// any real use.
+pub const MAX_WS_MAX_INFLIGHT_MESSAGES: usize = 100_000;
 fn default_stdin_max_line_bytes() -> usize {
     DEFAULT_STDIN_MAX_LINE_BYTES
 }
@@ -1192,6 +1197,24 @@ impl ZnConfig {
             ));
         }
 
+        if self.server.ws_max_inflight_messages > MAX_WS_MAX_INFLIGHT_MESSAGES {
+            return Err(anyhow!(
+                "server.ws_max_inflight_messages must be between 0 and {} (0 means the default), but it is {}.",
+                MAX_WS_MAX_INFLIGHT_MESSAGES,
+                self.server.ws_max_inflight_messages
+            ));
+        }
+
+        if self.loop_breaker.enabled
+            && (self.loop_breaker.max_repeats < 1 || self.loop_breaker.window_seconds < 1)
+        {
+            return Err(anyhow!(
+                "loop_breaker.max_repeats and loop_breaker.window_seconds must be at least 1 (they are {} and {}). To turn the loop breaker off, set loop_breaker.enabled to false.",
+                self.loop_breaker.max_repeats,
+                self.loop_breaker.window_seconds
+            ));
+        }
+
         if self.security.rate_limit_per_minute < 1 {
             return Err(anyhow!(
                 "security.rate_limit_per_minute must be at least 1 (allowed range: 1 to {}), but it is {}.",
@@ -2099,6 +2122,45 @@ mod stdin_line_limit_tests {
         );
         config.server.stdin_max_line_bytes = usize::MAX;
         assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn ws_inflight_boundary_limit_minus_one_limit_and_plus_one() {
+        let mut config = ZnConfig::default();
+        for ok in [
+            0,
+            1,
+            MAX_WS_MAX_INFLIGHT_MESSAGES - 1,
+            MAX_WS_MAX_INFLIGHT_MESSAGES,
+        ] {
+            config.server.ws_max_inflight_messages = ok;
+            assert!(config.validate().is_ok(), "{ok}");
+        }
+        for bad in [
+            MAX_WS_MAX_INFLIGHT_MESSAGES + 1,
+            usize::MAX >> 3,
+            usize::MAX,
+        ] {
+            config.server.ws_max_inflight_messages = bad;
+            let message = config.validate().unwrap_err().to_string();
+            assert!(message.contains("ws_max_inflight_messages"), "{message}");
+        }
+    }
+
+    #[test]
+    fn loop_breaker_zero_settings_are_refused_unless_it_is_disabled() {
+        let mut config = ZnConfig::default();
+        config.loop_breaker.max_repeats = 1;
+        config.loop_breaker.window_seconds = 1;
+        assert!(config.validate().is_ok());
+        config.loop_breaker.max_repeats = 0;
+        assert!(config.validate().is_err());
+        config.loop_breaker.max_repeats = 1;
+        config.loop_breaker.window_seconds = 0;
+        let message = config.validate().unwrap_err().to_string();
+        assert!(message.contains("loop_breaker.enabled"), "{message}");
+        config.loop_breaker.enabled = false;
+        assert!(config.validate().is_ok());
     }
 
     #[test]

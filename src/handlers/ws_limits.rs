@@ -40,7 +40,9 @@ impl WsLimits {
         let max_inflight = if max_inflight == 0 {
             crate::config::DEFAULT_WS_MAX_INFLIGHT_MESSAGES
         } else {
-            max_inflight
+            // The semaphore panics above its own maximum; config validation rejects such a
+            // value, and this keeps any other caller from panicking.
+            max_inflight.min(crate::config::MAX_WS_MAX_INFLIGHT_MESSAGES)
         };
         let per_second = if per_second == 0 {
             crate::config::DEFAULT_WS_MAX_MESSAGES_PER_SECOND
@@ -402,5 +404,134 @@ mod tests {
         }
         let peak = peak.load(Ordering::SeqCst);
         assert!((1..=2).contains(&peak), "peak concurrency was {peak}");
+    }
+}
+
+#[cfg(test)]
+mod boundary_tests {
+    use super::*;
+
+    #[test]
+    fn a_rate_of_one_allows_one_message_and_the_next_only_after_a_full_second() {
+        let r = MessageRate::new(1);
+        let t0 = Instant::now();
+        assert!(r.allow_at(t0));
+        assert!(!r.allow_at(t0));
+        assert!(!r.allow_at(t0 + Duration::from_millis(999)));
+        assert!(r.allow_at(t0 + Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn a_rate_of_zero_is_clamped_to_one_in_the_bucket() {
+        let r = MessageRate::new(0);
+        let t0 = Instant::now();
+        assert!(r.allow_at(t0));
+        assert!(!r.allow_at(t0));
+    }
+
+    #[test]
+    fn burst_boundary_limit_minus_one_limit_and_plus_one() {
+        for n in [2u32, 5, 100] {
+            let r = MessageRate::new(n);
+            let t0 = Instant::now();
+            for i in 0..n - 1 {
+                assert!(r.allow_at(t0), "n={n}: {i}");
+            }
+            assert!(r.allow_at(t0), "n={n}: the n-th message passes");
+            assert!(!r.allow_at(t0), "n={n}: the n+1-th is refused");
+        }
+    }
+
+    #[test]
+    fn the_largest_rate_does_not_overflow_or_panic() {
+        let r = MessageRate::new(u32::MAX);
+        let t0 = Instant::now();
+        for _ in 0..1000 {
+            assert!(r.allow_at(t0));
+        }
+        assert!(r.allow_at(t0 + Duration::from_secs(3600)));
+    }
+
+    #[test]
+    fn refill_is_exact_at_one_token_and_partial_tokens_are_kept() {
+        let r = MessageRate::new(4);
+        let t0 = Instant::now();
+        for _ in 0..4 {
+            assert!(r.allow_at(t0));
+        }
+        assert!(!r.allow_at(t0 + Duration::from_millis(100))); // 0.4
+        assert!(!r.allow_at(t0 + Duration::from_millis(200))); // 0.8
+        assert!(r.allow_at(t0 + Duration::from_millis(300))); // 1.2, leaves 0.2
+        assert!(!r.allow_at(t0 + Duration::from_millis(300)));
+        assert!(!r.allow_at(t0 + Duration::from_millis(450))); // 0.2 + 0.6 = 0.8
+        assert!(r.allow_at(t0 + Duration::from_millis(500))); // 1.0
+    }
+
+    #[test]
+    fn a_clock_that_goes_back_neither_panics_nor_grants_tokens() {
+        let r = MessageRate::new(2);
+        let t0 = Instant::now();
+        let earlier = t0.checked_sub(Duration::from_secs(10)).expect("offset");
+        assert!(r.allow_at(t0));
+        assert!(r.allow_at(t0));
+        assert!(!r.allow_at(earlier));
+    }
+
+    #[test]
+    fn rate_buckets_are_independent_per_connection() {
+        let l = WsLimits::new(1, 2);
+        let a = l.connection_rate();
+        let b = l.connection_rate();
+        assert!(a.allow() && a.allow());
+        assert!(!a.allow());
+        assert!(b.allow());
+    }
+
+    #[test]
+    fn from_server_passes_both_limits_and_zero_means_default() {
+        let mut cfg = crate::config::ServerConfig::default();
+        cfg.ws_max_inflight_messages = 3;
+        cfg.ws_max_messages_per_second = 7;
+        let l = WsLimits::from_server(&cfg);
+        assert_eq!(l.available(), 3);
+        assert_eq!(l.per_second, 7);
+        cfg.ws_max_inflight_messages = 0;
+        cfg.ws_max_messages_per_second = 0;
+        let l = WsLimits::from_server(&cfg);
+        assert_eq!(
+            l.available(),
+            crate::config::DEFAULT_WS_MAX_INFLIGHT_MESSAGES
+        );
+    }
+
+    #[tokio::test]
+    async fn one_slot_boundary_second_acquire_waits_and_a_released_slot_is_reusable() {
+        let l = WsLimits::new(1, 10);
+        let p = l.acquire().await.expect("first slot");
+        assert_eq!(l.available(), 0);
+        let l2 = l.clone();
+        let second = tokio::spawn(async move { l2.acquire().await.is_some() });
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert!(!second.is_finished());
+        drop(p);
+        assert!(second.await.unwrap());
+        assert_eq!(l.available(), 1);
+    }
+
+    #[test]
+    fn a_slot_count_above_the_semaphore_maximum_is_clamped_and_does_not_panic() {
+        let l = WsLimits::new(usize::MAX, 10);
+        assert_eq!(l.available(), crate::config::MAX_WS_MAX_INFLIGHT_MESSAGES);
+        let l = WsLimits::new(crate::config::MAX_WS_MAX_INFLIGHT_MESSAGES, 10);
+        assert_eq!(l.available(), crate::config::MAX_WS_MAX_INFLIGHT_MESSAGES);
+    }
+
+    #[test]
+    fn the_close_codes_and_reasons_are_the_documented_ones() {
+        assert_eq!(CLOSE_RATE_LIMITED, 1008);
+        assert_eq!(CLOSE_TRY_AGAIN_LATER, 1013);
+        assert_eq!(RATE_LIMITED_REASON, "message rate limit exceeded");
+        assert_eq!(BUSY_REASON, "gateway busy, try again later");
+        assert!(RATE_LIMITED_REASON.len() <= 123 && BUSY_REASON.len() <= 123);
     }
 }

@@ -53,7 +53,13 @@ pub async fn read_line_bounded<R: AsyncBufRead + Unpin>(
             head.extend_from_slice(&body[..body.len().min(room)]);
         }
         if !too_long {
-            if line.len() + take > max {
+            // The carriage return of a CRLF ending is part of the ending, not of the line.
+            let counted = if done && body.last() == Some(&b'\r') {
+                take - 1
+            } else {
+                take
+            };
+            if line.len() + counted > max {
                 too_long = true;
                 line = Vec::new();
             } else {
@@ -356,5 +362,161 @@ mod tests {
         assert_eq!(reply["jsonrpc"], "2.0");
         assert_eq!(reply["id"], serde_json::Value::Null);
         assert_eq!(reply["error"]["code"], -32600);
+    }
+}
+
+#[cfg(test)]
+mod boundary_tests {
+    use super::*;
+    use tokio::io::BufReader;
+
+    async fn read(input: &[u8], max: usize, cap: usize) -> BoundedLine {
+        let mut r = BufReader::with_capacity(cap, input);
+        read_line_bounded(&mut r, max).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn limit_minus_one_limit_and_plus_one_across_buffer_sizes() {
+        for cap in [1usize, 3, 4, 5, 4096] {
+            for max in [1usize, 4, 9] {
+                let mk = |n: usize| {
+                    let mut v = "a".repeat(n).into_bytes();
+                    v.push(b'\n');
+                    v
+                };
+                assert_eq!(
+                    read(&mk(max - 1), max, cap).await,
+                    BoundedLine::Line("a".repeat(max - 1)),
+                    "cap {cap} max {max}"
+                );
+                assert_eq!(
+                    read(&mk(max), max, cap).await,
+                    BoundedLine::Line("a".repeat(max)),
+                    "cap {cap} max {max}"
+                );
+                assert!(
+                    matches!(read(&mk(max + 1), max, cap).await, BoundedLine::TooLong(_)),
+                    "cap {cap} max {max}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_limit_of_zero_accepts_only_empty_lines() {
+        assert_eq!(read(b"\n", 0, 8).await, BoundedLine::Line(String::new()));
+        assert!(matches!(read(b"a\n", 0, 8).await, BoundedLine::TooLong(_)));
+        assert_eq!(read(b"", 0, 8).await, BoundedLine::Eof);
+    }
+
+    #[tokio::test]
+    async fn the_largest_limit_never_overflows_and_keeps_everything() {
+        assert_eq!(
+            read(b"abc\n", usize::MAX, 2).await,
+            BoundedLine::Line("abc".into())
+        );
+    }
+
+    #[tokio::test]
+    async fn a_lone_newline_is_an_empty_line_and_not_eof() {
+        assert_eq!(read(b"\n", 4, 8).await, BoundedLine::Line(String::new()));
+        assert_eq!(read(b"\r\n", 4, 8).await, BoundedLine::Line(String::new()));
+    }
+
+    #[tokio::test]
+    async fn the_carriage_return_of_a_crlf_ending_does_not_count_against_the_limit() {
+        // The line ending is not counted, so a line of exactly `max` bytes is kept with LF or CRLF.
+        // One byte more is refused either way.
+        assert_eq!(
+            read(b"abcd\n", 4, 8).await,
+            BoundedLine::Line("abcd".into())
+        );
+        assert_eq!(
+            read(
+                b"abcd
+", 4, 8
+            )
+            .await,
+            BoundedLine::Line("abcd".into())
+        );
+        assert!(matches!(
+            read(
+                b"abcde
+", 4, 8
+            )
+            .await,
+            BoundedLine::TooLong(_)
+        ));
+        assert_eq!(
+            read(b"abc\r\n", 4, 8).await,
+            BoundedLine::Line("abc".into())
+        );
+    }
+
+    #[tokio::test]
+    async fn only_one_trailing_carriage_return_is_removed() {
+        assert_eq!(
+            read(b"ab\r\r\n", 8, 8).await,
+            BoundedLine::Line("ab\r".into())
+        );
+    }
+
+    #[tokio::test]
+    async fn invalid_utf8_is_replaced_not_refused() {
+        assert_eq!(
+            read(b"a\xffb\n", 8, 8).await,
+            BoundedLine::Line("a\u{fffd}b".into())
+        );
+    }
+
+    #[tokio::test]
+    async fn the_kept_head_is_exactly_head_bytes_for_long_lines_and_whole_for_short_ones() {
+        for cap in [7usize, 4096, 65536] {
+            for n in [HEAD_BYTES - 1, HEAD_BYTES, HEAD_BYTES + 1, 3 * HEAD_BYTES] {
+                let mut input = vec![b'x'; n];
+                input.push(b'\n');
+                match read(&input, 10, cap).await {
+                    BoundedLine::TooLong(head) => {
+                        assert_eq!(head.len(), n.min(HEAD_BYTES), "cap {cap} n {n}");
+                        assert!(head.iter().all(|b| *b == b'x'));
+                    }
+                    other => panic!("expected TooLong, got {other:?}"),
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn the_input_ending_right_after_a_line_at_the_limit_keeps_the_line() {
+        assert_eq!(read(b"abcd", 4, 3).await, BoundedLine::Line("abcd".into()));
+        assert!(matches!(
+            read(b"abcde", 4, 3).await,
+            BoundedLine::TooLong(_)
+        ));
+    }
+
+    #[tokio::test]
+    async fn after_an_oversized_line_the_next_line_is_intact_at_every_buffer_size() {
+        for cap in [1usize, 2, 5, 4096] {
+            let mut r = BufReader::with_capacity(cap, &b"aaaaaaaaaa\nok\n"[..]);
+            assert!(matches!(
+                read_line_bounded(&mut r, 3).await.unwrap(),
+                BoundedLine::TooLong(_)
+            ));
+            assert_eq!(
+                read_line_bounded(&mut r, 3).await.unwrap(),
+                BoundedLine::Line("ok".into())
+            );
+        }
+    }
+
+    #[test]
+    fn size_label_boundaries() {
+        assert_eq!(size_label(0), "0 bytes");
+        assert_eq!(size_label(1023), "1023 bytes");
+        assert_eq!(size_label(1024), "1 KiB");
+        assert_eq!(size_label(1024 * 1024 - 1024), "1023 KiB");
+        assert_eq!(size_label(1024 * 1024 - 1), "1048575 bytes");
+        assert_eq!(size_label(1024 * 1024), "1 MiB");
     }
 }

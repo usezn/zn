@@ -66,7 +66,16 @@ pub struct LoopBreaker {
 }
 
 impl LoopBreaker {
-    pub fn new(config: LoopBreakerConfig) -> Self {
+    pub fn new(mut config: LoopBreakerConfig) -> Self {
+        // Config validation rejects zero; this keeps any other caller from refusing every call
+        // (max_repeats 0) or from never counting a repeat (window 0).
+        if config.enabled && (config.max_repeats < 1 || config.window_seconds < 1) {
+            tracing::warn!(
+                "loop breaker: max_repeats and window_seconds must be at least 1; using at least 1"
+            );
+        }
+        config.max_repeats = config.max_repeats.max(1);
+        config.window_seconds = config.window_seconds.max(1);
         Self {
             history: DashMap::new(),
             config,
@@ -533,5 +542,225 @@ mod tests {
                 .is_ok());
         }
         assert!(lb.check_and_record("a", "shell", "{}").is_err());
+    }
+}
+
+#[cfg(test)]
+mod boundary_tests {
+    use super::*;
+
+    fn breaker(max_repeats: usize) -> LoopBreaker {
+        LoopBreaker::new(LoopBreakerConfig {
+            enabled: true,
+            max_repeats,
+            window_seconds: 60,
+        })
+    }
+
+    fn age(lb: &LoopBreaker, agent: &str, secs: u64) {
+        let old = Instant::now()
+            .checked_sub(Duration::from_secs(secs))
+            .expect("instant should support the offset");
+        if let Some(mut h) = lb.history.get_mut(&agent_key(agent)) {
+            for times in h.actions.values_mut() {
+                for t in times.iter_mut() {
+                    *t = old;
+                }
+            }
+            h.last_seen = Some(old);
+        }
+    }
+
+    #[test]
+    fn max_repeats_zero_is_raised_to_one_and_does_not_refuse_the_first_call() {
+        let lb = breaker(0);
+        assert!(lb.check_and_record("a", "shell", "{}").is_ok());
+        let err = lb.check_and_record("a", "shell", "{}").unwrap_err();
+        assert!(err.contains("Recursive loop detected"), "{err}");
+        assert_eq!(lb.history.get(&agent_key("a")).unwrap().total_entries(), 1);
+    }
+
+    #[test]
+    fn window_zero_is_raised_to_one_second_and_still_counts_repeats() {
+        let lb = LoopBreaker::new(LoopBreakerConfig {
+            enabled: true,
+            max_repeats: 2,
+            window_seconds: 0,
+        });
+        for _ in 0..2 {
+            assert!(lb.check_and_record("a", "shell", "{}").is_ok());
+        }
+        assert!(lb.check_and_record("a", "shell", "{}").is_err());
+    }
+
+    #[test]
+    fn a_disabled_breaker_ignores_zero_settings() {
+        let lb = LoopBreaker::new(LoopBreakerConfig {
+            enabled: false,
+            max_repeats: 0,
+            window_seconds: 0,
+        });
+        for _ in 0..10 {
+            assert!(lb.check_and_record("a", "shell", "{}").is_ok());
+        }
+    }
+
+    #[test]
+    fn max_repeats_boundary_limit_minus_one_limit_and_plus_one() {
+        for limit in [1usize, 2, 3, 10] {
+            let lb = breaker(limit);
+            for i in 0..limit {
+                assert!(
+                    lb.check_and_record("a", "shell", "{}").is_ok(),
+                    "limit {limit}: call {i} must pass"
+                );
+            }
+            let err = lb.check_and_record("a", "shell", "{}").unwrap_err();
+            assert!(
+                err.contains(&format!("called {} times", limit + 1)),
+                "limit {limit}: {err}"
+            );
+            // Still refused, and still not recorded.
+            assert!(lb.check_and_record("a", "shell", "{}").is_err());
+            assert_eq!(
+                lb.history.get(&agent_key("a")).unwrap().total_entries(),
+                limit
+            );
+        }
+    }
+
+    #[test]
+    fn max_repeats_around_the_per_agent_cap_is_a_loop_error_not_a_cap_error() {
+        // The cap is raised to max_repeats + 1, so a loop is always reported as a loop.
+        for limit in [
+            MAX_ACTIONS_PER_AGENT - 1,
+            MAX_ACTIONS_PER_AGENT,
+            MAX_ACTIONS_PER_AGENT + 1,
+        ] {
+            let lb = breaker(limit);
+            for _ in 0..limit {
+                assert!(lb.check_and_record("a", "shell", "{}").is_ok());
+            }
+            let err = lb.check_and_record("a", "shell", "{}").unwrap_err();
+            assert!(
+                err.contains("Recursive loop detected"),
+                "limit {limit}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_huge_max_repeats_does_not_overflow() {
+        let lb = breaker(usize::MAX);
+        for _ in 0..1000 {
+            assert!(lb.check_and_record("a", "shell", "{}").is_ok());
+        }
+    }
+
+    #[test]
+    fn distinct_call_cap_boundary_limit_minus_one_limit_and_plus_one() {
+        let lb = breaker(3);
+        let call = |i: usize| lb.check_and_record("a", "shell", &format!("{{\"n\":{i}}}"));
+        for i in 0..MAX_ACTIONS_PER_AGENT - 1 {
+            assert!(call(i).is_ok());
+        }
+        // The call that makes the total exactly the cap is still accepted.
+        assert!(call(MAX_ACTIONS_PER_AGENT - 1).is_ok());
+        let err = call(MAX_ACTIONS_PER_AGENT).unwrap_err();
+        assert!(
+            err.contains(&format!("more than {MAX_ACTIONS_PER_AGENT} distinct calls")),
+            "{err}"
+        );
+        // A repeat of a call already held is refused too (the cap is on entries, not on
+        // distinct calls): what the caller sees is the cap message, not the loop message.
+        let err = call(0).unwrap_err();
+        assert!(err.contains("distinct calls"), "{err}");
+    }
+
+    #[test]
+    fn the_agent_cap_boundary_limit_minus_one_limit_and_plus_one() {
+        let lb = breaker(3);
+        for i in 0..MAX_TRACKED_AGENTS - 1 {
+            assert!(lb.check_and_record(&format!("g{i}"), "t", "{}").is_ok());
+        }
+        assert_eq!(lb.history.len(), MAX_TRACKED_AGENTS - 1);
+        // The one that fills the map is accepted.
+        assert!(lb.check_and_record("last", "t", "{}").is_ok());
+        assert_eq!(lb.history.len(), MAX_TRACKED_AGENTS);
+        // One more is refused with the agent count in the message.
+        let err = lb.check_and_record("over", "t", "{}").unwrap_err();
+        assert!(
+            err.contains(&format!("more than {MAX_TRACKED_AGENTS} agents")),
+            "{err}"
+        );
+        // Known agents keep working at the cap.
+        assert!(lb.check_and_record("g0", "t", "{\"x\":1}").is_ok());
+        assert_eq!(lb.history.len(), MAX_TRACKED_AGENTS);
+    }
+
+    #[test]
+    fn many_distinct_agents_each_hold_their_own_entries_and_total_state_is_bounded() {
+        let lb = breaker(3);
+        for i in 0..MAX_TRACKED_AGENTS {
+            for j in 0..4 {
+                let _ = lb.check_and_record(&format!("g{i}"), "t", &format!("{{\"j\":{j}}}"));
+            }
+        }
+        let total: usize = lb.history.iter().map(|h| h.total_entries()).sum();
+        assert_eq!(lb.history.len(), MAX_TRACKED_AGENTS);
+        assert_eq!(total, MAX_TRACKED_AGENTS * 4);
+        assert!(total <= MAX_TRACKED_AGENTS * MAX_ACTIONS_PER_AGENT);
+    }
+
+    #[test]
+    fn entries_inside_the_window_are_kept_and_outside_it_are_dropped() {
+        let lb = breaker(1);
+        assert!(lb.check_and_record("a", "t", "{}").is_ok());
+        age(&lb, "a", 59);
+        assert!(
+            lb.check_and_record("a", "t", "{}").is_err(),
+            "59 s is inside 60 s"
+        );
+        age(&lb, "a", 61);
+        assert!(
+            lb.check_and_record("a", "t", "{}").is_ok(),
+            "61 s is outside 60 s"
+        );
+    }
+
+    #[test]
+    fn the_idle_sweep_runs_on_the_1024th_call_and_not_before() {
+        let lb = breaker(3);
+        assert!(lb.check_and_record("idle", "t", "{}").is_ok()); // call 1
+        age(&lb, "idle", 120);
+        for i in 0..(SWEEP_EVERY_CALLS - 2) {
+            // calls 2 ..= 1023, all on one other agent
+            let _ = lb.check_and_record("busy", "t", &format!("{{\"i\":{i}}}"));
+        }
+        assert_eq!(lb.calls.load(Ordering::Relaxed), SWEEP_EVERY_CALLS - 1);
+        assert!(lb.history.contains_key(&agent_key("idle")));
+        let _ = lb.check_and_record("busy", "t", "{\"last\":1}"); // call 1024
+        assert!(!lb.history.contains_key(&agent_key("idle")));
+        assert!(lb.history.contains_key(&agent_key("busy")));
+    }
+
+    #[test]
+    fn tool_name_shown_boundary_128_whole_and_129_cut() {
+        let at = "t".repeat(MAX_TOOL_NAME_SHOWN);
+        assert_eq!(shown_tool_name(&at), at);
+        let over = "t".repeat(MAX_TOOL_NAME_SHOWN + 1);
+        assert_eq!(shown_tool_name(&over), format!("{at}..."));
+        assert_eq!(shown_tool_name(""), "");
+        // Counted in characters, so a multi-byte name is not cut inside a character.
+        let wide = "é".repeat(MAX_TOOL_NAME_SHOWN);
+        assert_eq!(shown_tool_name(&wide), wide);
+    }
+
+    #[test]
+    fn empty_agent_id_tool_and_arguments_are_ordinary_values() {
+        let lb = breaker(1);
+        assert!(lb.check_and_record("", "", "").is_ok());
+        assert!(lb.check_and_record("", "", "").is_err());
+        assert!(lb.check_and_record("x", "", "").is_ok());
     }
 }
