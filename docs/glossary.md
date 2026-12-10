@@ -120,6 +120,12 @@ Short meanings of words used in the zn-gate docs.
 
 **Evidence** (`evidence`): the local hash-chained log of what zn-gate decided. `--verify` checks the chain. See the [`evidence` command](cli.md#evidence).
 
+**Evidence pack** (`evidence pack`): a folder for an auditor with the decision log records of a period, the result of checking the whole log, a summary, a control map and a `manifest.json` with the SHA-256 of each file. Nothing is uploaded. `zn-gate evidence pack --check DIR` checks a finished pack again. See [Evidence pack for auditors](cli.md#evidence-pack-for-auditors).
+
+**Tip hash**: the hash of the last record in the decision log. `zn-gate evidence --verify` and `zn-gate evidence pack --check` print it with the record count. Keep both somewhere else, such as another machine, and compare them later to see whether the log was cut short or replaced as a whole.
+
+**`ZN_HOME`**: an environment variable that names the folder for zn's own files, such as the evidence log, stats, pins and hook launchers. When it is not set, the folder is `~/.zn`. See [Files and folders](files-and-folders.md) and the [environment variables](cli.md#all-environment-variables).
+
 **Stats**: local counts of what zn-gate did on your machine (`stats`). They are not sent unless you turn on `stats share`. See the [`stats` command](cli.md#stats).
 
 **Auto-allow** (`hooks.autoAllow`): an experimental, opt-in setting for Claude Code. With it on, zn-gate answers "allow" for a plain read-only `Bash` command that its rules also pass, so Claude Code skips its own permission prompt for that call. It is off by default, and anything it does not recognize still asks. Do not confuse it with the allow verdict of a normal check.
