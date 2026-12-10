@@ -65,7 +65,7 @@ for (const platform of ['win32', 'linux']) {
     } finally { h.done(); }
   });
 
-  test('config.json (cloud key setting) gets the owner-only list only on Windows (' + platform + ')', () => {
+  test('config.json (cloud key setting) that exists already is not set again (' + platform + ')', () => {
     const h = tmpHome();
     try {
       withPlatform(platform, (calls) => {
@@ -73,7 +73,7 @@ for (const platform of ['win32', 'linux']) {
         fs.writeFileSync(file, JSON.stringify({ cloud: { store: 'vault', last4: 'abcd' }, other: 1 }));
         cloudKey.forgetMarker();
         assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { other: 1 });
-        assert.deepEqual(calls.map((c) => c.target), expected ? [file] : []);
+        assert.deepEqual(calls, []); // the file existed already: the list is set when a file is created
       });
     } finally { h.done(); }
   });
@@ -101,6 +101,19 @@ test('a failure of the helper does not break the evidence log or the stats', () 
       const log = path.join(h.home, 'evidence.jsonl');
       assert.doesNotThrow(() => logEvidence({ agent: 'codex', tool_name: 'Bash', verdict: 'allow', rule: 'R1' }, log, { noStats: true }));
       assert.doesNotThrow(() => stats.record({ layer: 'hook', agent: 'codex', checked: 1 }));
+    });
+  } finally { h.done(); }
+});
+
+test('a second write of stats.json or config.json does not call the helper again (only a new file does)', () => {
+  const h = tmpHome();
+  try {
+    withPlatform('win32', (calls) => {
+      stats.record({ layer: 'hook', agent: 'codex', checked: 1 });
+      stats.record({ layer: 'hook', agent: 'codex', checked: 1 });
+      statsShare.setShare(true);
+      statsShare.setShare(false);
+      assert.deepEqual(calls.map((c) => path.basename(c.target)).sort(), ['config.json', 'stats.json']);
     });
   } finally { h.done(); }
 });

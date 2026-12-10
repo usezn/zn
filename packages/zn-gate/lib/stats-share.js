@@ -39,8 +39,9 @@ function readConfig() {
 function writeConfig(cfg) {
   const file = configFile();
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  const existed = fs.existsSync(file);
   writeFileAtomic(file, JSON.stringify(cfg, null, 2) + '\n');
-  ownerOnlyOnWindows(file);
+  if (!existed) ownerOnlyOnWindows(file);
 }
 
 function status() {

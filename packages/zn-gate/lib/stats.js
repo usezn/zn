@@ -128,8 +128,9 @@ function keepDamagedCopy(file) {
 
 function save(data, file = statsFile()) {
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  const existed = fs.existsSync(file);
   writeFileAtomic(file, JSON.stringify(data));
-  ownerOnlyOnWindows(file);
+  if (!existed) ownerOnlyOnWindows(file);
 }
 
 const DAY_MS = 86400000;
