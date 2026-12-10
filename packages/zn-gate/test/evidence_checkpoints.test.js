@@ -440,3 +440,56 @@ test('CLI end-to-end: keygen, checkpoint --print, --verify --anchor --expect-key
   const verOpenssl = runCli(['evidence', '--verify', '--require-checkpoints', '--anchor', anchorFile], { ZN_HOME: home, ZN_TEST_FORCE_OPENSSL: '1' });
   assert.equal(verOpenssl.status, 0, verOpenssl.stderr);
 });
+
+test('hardening: non-LF valid JSON tail, tampered earlier sidecar refused by checkpoint, and owner-only key permissions', (t) => {
+  const backend = ck.probeBackend({ allowSubprocess: true });
+  if (!backend.available) {
+    t.skip('ML-DSA-65 backend unavailable');
+    return;
+  }
+  const dir = tempDir(t, 'zn-ck-hard-');
+  const ledgerPath = makeLedger(dir, 3);
+  const keyDir = path.join(dir, 'keys');
+  const sidecarPath = path.join(dir, ck.SIDECAR_NAME);
+  assert.equal(ck.keygen({ ledgerPath, keyDir, sidecarPath, verifyLedgerFn: evidence.verifyEvidenceLedger }).exitCode, 0);
+
+  // 1. Valid JSON tail missing LF must be classified as truncated_tail and refused by createCheckpoint
+  const origSidecar = fs.readFileSync(sidecarPath, 'utf8');
+  fs.writeFileSync(sidecarPath, origSidecar.trimEnd(), 'utf8');
+  const vNoLf = ck.verifyCheckpoints({ ledgerPath, sidecarPath, keyDir, verifyLedgerFn: evidence.verifyEvidenceLedger });
+  assert.equal(vNoLf.exitCode, 1);
+  assert.equal(vNoLf.truncated_tail, true);
+  assert.equal(ck.createCheckpoint({ ledgerPath, keyDir, sidecarPath, verifyLedgerFn: evidence.verifyEvidenceLedger }).exitCode, 1);
+  fs.writeFileSync(sidecarPath, origSidecar, 'utf8');
+
+  // 2. Append a second checkpoint, tamper the FIRST checkpoint's signature -> createCheckpoint must refuse
+  evidence.logEvidence({ agent: 'a', action: 'b', verdict: 'allow', payload: 'extra' }, ledgerPath, { noStats: true, noAutoCheckpoint: true, _plainPreview: true });
+  assert.equal(ck.createCheckpoint({ ledgerPath, keyDir, sidecarPath, verifyLedgerFn: evidence.verifyEvidenceLedger }).exitCode, 0);
+  const lines = fs.readFileSync(sidecarPath, 'utf8').trim().split('\n');
+  assert.equal(lines.length, 2);
+  const firstObj = JSON.parse(lines[0]);
+  const tamperedFirst = { ...firstObj, signatures: { ...firstObj.signatures, ed25519: flipFirstBitB64(firstObj.signatures.ed25519) } };
+  fs.writeFileSync(sidecarPath, [ck.canonicalJson(tamperedFirst), lines[1]].join('\n') + '\n', 'utf8');
+  const ckRefused = ck.createCheckpoint({ ledgerPath, keyDir, sidecarPath, verifyLedgerFn: evidence.verifyEvidenceLedger });
+  assert.equal(ckRefused.exitCode, 1);
+  assert.equal(fs.readFileSync(sidecarPath, 'utf8').trim().split('\n').length, 2);
+  fs.writeFileSync(sidecarPath, lines.join('\n') + '\n', 'utf8');
+
+  // 3. Loosened private key or key directory permissions must be refused before signing (POSIX)
+  if (process.platform !== 'win32') {
+    const edPriv = path.join(keyDir, ck.KEY_FILES.edPriv);
+    fs.chmodSync(edPriv, 0o644);
+    try {
+      assert.throws(() => ck.loadVerifiedActiveKeyPair(keyDir, backend), /overly permissive/);
+      assert.equal(ck.createCheckpoint({ ledgerPath, keyDir, sidecarPath, verifyLedgerFn: evidence.verifyEvidenceLedger }).exitCode, 1);
+    } finally {
+      fs.chmodSync(edPriv, 0o600);
+    }
+    fs.chmodSync(keyDir, 0o755);
+    try {
+      assert.throws(() => ck.loadVerifiedActiveKeyPair(keyDir, backend), /overly permissive/);
+    } finally {
+      fs.chmodSync(keyDir, 0o700);
+    }
+  }
+});

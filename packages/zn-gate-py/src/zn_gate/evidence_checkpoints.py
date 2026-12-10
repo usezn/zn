@@ -331,10 +331,35 @@ def write_file_exclusive(path: str | Path, content: str | bytes, mode: int = FIL
         os.close(fd)
 
 
+def assert_owner_only_access(target_path: str | Path, *, is_dir: bool = False) -> None:
+    st = os.lstat(target_path)
+    if stat.S_ISLNK(st.st_mode):
+        raise ValueError(f"Refused symlink: {target_path}")
+    if is_dir and not stat.S_ISDIR(st.st_mode):
+        raise ValueError(f"Refused non-directory: {target_path}")
+    if not is_dir and not stat.S_ISREG(st.st_mode):
+        raise ValueError(f"Refused non-regular file: {target_path}")
+    kind = "key directory" if is_dir else "private key"
+    if os.name != "nt":
+        if hasattr(os, "getuid") and st.st_uid != os.getuid():
+            raise ValueError(f"Refused {kind} not owned by current user: {target_path}")
+        if (st.st_mode & 0o077) != 0:
+            raise ValueError(f"Refused {kind} with overly permissive mode {oct(st.st_mode & 0o777)}: {target_path}")
+    else:
+        try:
+            proc = subprocess.run(["icacls", str(target_path)], capture_output=True, text=True, timeout=OPENSSL_TIMEOUT_S, check=False)
+            if proc.returncode == 0 and re.search(r"\b(?:Everyone|BUILTIN\\Users|Authenticated Users)\b", proc.stdout, re.I):
+                raise ValueError(f"Refused {kind} with shared Windows ACL: {target_path}")
+        except ValueError:
+            raise
+        except Exception:
+            pass
+
+
 def append_line_fsync(path: str | Path, line: str) -> None:
     if os.path.exists(path):
         assert_regular_no_symlink(path)
-    flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
+    flags = os.O_RDWR | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
     fd = os.open(path, flags, FILE_MODE)
     try:
         st = os.fstat(fd)
@@ -345,7 +370,13 @@ def append_line_fsync(path: str | Path, line: str) -> None:
                 os.fchmod(fd, FILE_MODE)
             except OSError:
                 pass
-        data = (line if line.endswith("\n") else line + "\n").encode("utf-8")
+        prefix = ""
+        if st.st_size > 0:
+            os.lseek(fd, st.st_size - 1, os.SEEK_SET)
+            if os.read(fd, 1) != b"\n":
+                prefix = "\n"
+            os.lseek(fd, 0, os.SEEK_END)
+        data = (prefix + (line if line.endswith("\n") else line + "\n")).encode("utf-8")
         view = memoryview(data)
         while view:
             n = os.write(fd, view)
@@ -620,12 +651,15 @@ def load_pub_pair_from_files(ed_pub_path: str, mldsa_pub_path: str) -> dict[str,
 def load_verified_active_key_pair(key_dir: str, backend: dict[str, Any], *, allow_pending: bool = False) -> dict[str, Any]:
     if not allow_pending and any(os.path.exists(os.path.join(key_dir, f)) for f in PENDING_FILES.values()):
         raise ValueError(f'Incomplete key rotation (pending-* files present in {key_dir}); run "zn-gate evidence keygen --rotate" to finish rotation')
+    assert_owner_only_access(key_dir, is_dir=True)
     if not has_all_active_key_files(key_dir):
         raise ValueError(f"Incomplete active checkpoint key set in {key_dir}")
     ed_priv = os.path.join(key_dir, KEY_FILES["ed_priv"])
     ed_pub = os.path.join(key_dir, KEY_FILES["ed_pub"])
     ml_priv = os.path.join(key_dir, KEY_FILES["mldsa_priv"])
     ml_pub = os.path.join(key_dir, KEY_FILES["mldsa_pub"])
+    assert_owner_only_access(ed_priv, is_dir=False)
+    assert_owner_only_access(ml_priv, is_dir=False)
     pub = load_pub_pair_from_files(ed_pub, ml_pub)
     derived_ed = derive_spki_der_from_priv_file(ed_priv, backend)
     derived_ml = derive_spki_der_from_priv_file(ml_priv, backend)
@@ -827,10 +861,7 @@ def read_sidecar_lines(sidecar_path: str) -> dict[str, Any]:
     ends_with_lf = raw.endswith("\n")
     parts = raw[:-1].split("\n") if ends_with_lf else raw.split("\n")
     if not ends_with_lf and parts:
-        try:
-            json.loads(parts[-1])
-        except Exception:
-            return {"exists": True, "lines": parts[:-1], "truncated_tail": True}
+        return {"exists": True, "lines": parts[:-1], "truncated_tail": True}
     return {"exists": True, "lines": parts, "truncated_tail": False}
 
 
@@ -1196,6 +1227,10 @@ def create_checkpoint(
             return {"exit_code": 1, "error": f"Cannot checkpoint damaged ledger: {ledger['error']}"}
         if ledger["total"] == 0:
             return {"exit_code": 1, "error": "Cannot checkpoint an empty ledger."}
+        if os.path.exists(s_path) and os.lstat(s_path).st_size > 0:
+            pre = verify_checkpoints(ledger_path=ledger_path, verify_ledger_fn=verify_ledger_fn, sidecar_path=s_path, key_dir=k_dir)
+            if pre["exit_code"] != 0:
+                return {"exit_code": pre["exit_code"], "error": f"Cannot checkpoint: existing checkpoints failed verification ({pre['error']})."}
         try:
             res = _build_and_append_checkpoint(
                 sidecar_path=s_path,

@@ -285,3 +285,50 @@ def test_cross_runtime_node_and_python_interop(tmp_path: Path) -> None:
     p_chk = subprocess.run([node_bin, str(NODE_CLI), "evidence", "pack", "--check", pack_py, "--require-signature"], env=env, capture_output=True, text=True, check=False)
     assert p_chk.returncode == 0, p_chk.stderr
     assert "SIGNED (trusted key" in p_chk.stdout
+
+
+def test_hardening_non_lf_tail_tampered_earlier_sidecar_and_key_perms(tmp_path: Path) -> None:
+    backend = ck.probe_backend()
+    if not backend["available"]:
+        pytest.skip("OpenSSL 3.5+ ML-DSA-65 unavailable")
+    ledger = _make_ledger(tmp_path, 3)
+    key_dir = str(tmp_path / "keys")
+    sidecar = str(tmp_path / ck.SIDECAR_NAME)
+    assert ck.keygen(ledger_path=ledger, verify_ledger_fn=evidence.verify_evidence_ledger, key_dir=key_dir, sidecar_path=sidecar)["exit_code"] == 0
+
+    # 1. Valid JSON tail missing LF is classified as truncated_tail and refused by create_checkpoint
+    orig = Path(sidecar).read_text(encoding="utf-8")
+    Path(sidecar).write_text(orig.rstrip("\n"), encoding="utf-8")
+    v_nolf = ck.verify_checkpoints(ledger_path=ledger, verify_ledger_fn=evidence.verify_evidence_ledger, sidecar_path=sidecar, key_dir=key_dir)
+    assert v_nolf["exit_code"] == 1 and v_nolf.get("truncated_tail") is True
+    assert ck.create_checkpoint(ledger_path=ledger, verify_ledger_fn=evidence.verify_evidence_ledger, key_dir=key_dir, sidecar_path=sidecar)["exit_code"] == 1
+    Path(sidecar).write_text(orig, encoding="utf-8")
+
+    # 2. Tamper earlier sidecar line -> create_checkpoint refuses and does not append
+    evidence.log_evidence({"agent": "py", "action": "tool_call", "verdict": "allow", "payload": "more"}, file_path=ledger)
+    assert ck.create_checkpoint(ledger_path=ledger, verify_ledger_fn=evidence.verify_evidence_ledger, key_dir=key_dir, sidecar_path=sidecar)["exit_code"] == 0
+    lines = Path(sidecar).read_text(encoding="utf-8").strip().split("\n")
+    assert len(lines) == 2
+    first = json.loads(lines[0])
+    first["signatures"]["ed25519"] = _flip_first_bit_b64(first["signatures"]["ed25519"])
+    Path(sidecar).write_text("\n".join([ck.canonical_json(first), lines[1]]) + "\n", encoding="utf-8")
+    assert ck.create_checkpoint(ledger_path=ledger, verify_ledger_fn=evidence.verify_evidence_ledger, key_dir=key_dir, sidecar_path=sidecar)["exit_code"] == 1
+    assert len(Path(sidecar).read_text(encoding="utf-8").strip().split("\n")) == 2
+    Path(sidecar).write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    # 3. Loosened private key or key directory permissions refused before signing (POSIX)
+    if os.name != "nt":
+        ed_priv = os.path.join(key_dir, ck.KEY_FILES["ed_priv"])
+        os.chmod(ed_priv, 0o644)
+        try:
+            with pytest.raises(ValueError, match="overly permissive"):
+                ck.load_verified_active_key_pair(key_dir, backend)
+            assert ck.create_checkpoint(ledger_path=ledger, verify_ledger_fn=evidence.verify_evidence_ledger, key_dir=key_dir, sidecar_path=sidecar)["exit_code"] == 1
+        finally:
+            os.chmod(ed_priv, 0o600)
+        os.chmod(key_dir, 0o755)
+        try:
+            with pytest.raises(ValueError, match="overly permissive"):
+                ck.load_verified_active_key_pair(key_dir, backend)
+        finally:
+            os.chmod(key_dir, 0o700)

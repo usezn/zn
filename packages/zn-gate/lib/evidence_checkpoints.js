@@ -314,9 +314,34 @@ function writeFileExclusive(filePath, content, mode = FILE_MODE) {
   }
 }
 
+function assertOwnerOnlyAccess(targetPath, { isDir = false } = {}) {
+  const st = fs.lstatSync(targetPath);
+  if (st.isSymbolicLink()) throw new Error(`Refused symlink: ${targetPath}`);
+  if (isDir ? !st.isDirectory() : !st.isFile()) {
+    throw new Error(`Refused unexpected file type: ${targetPath}`);
+  }
+  if (process.platform !== 'win32') {
+    if (typeof process.getuid === 'function' && st.uid !== process.getuid()) {
+      throw new Error(`Refused ${isDir ? 'key directory' : 'private key'} not owned by current user: ${targetPath}`);
+    }
+    if ((st.mode & 0o077) !== 0) {
+      throw new Error(`Refused ${isDir ? 'key directory' : 'private key'} with overly permissive mode ${(st.mode & 0o777).toString(8)}: ${targetPath}`);
+    }
+  } else {
+    try {
+      const out = execFileSync('icacls', [targetPath], { encoding: 'utf8', timeout: OPENSSL_TIMEOUT_MS, windowsHide: true });
+      if (/\b(?:Everyone|BUILTIN\\Users|Authenticated Users)\b/i.test(out)) {
+        throw new Error(`Refused ${isDir ? 'key directory' : 'private key'} with shared Windows ACL: ${targetPath}`);
+      }
+    } catch (e) {
+      if (e && /Refused/.test(e.message)) throw e;
+    }
+  }
+}
+
 function appendLineFsync(filePath, line) {
   if (fs.existsSync(filePath)) assertRegularNoSymlink(filePath);
-  const flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_APPEND | (fs.constants.O_NOFOLLOW || 0);
+  const flags = fs.constants.O_RDWR | fs.constants.O_CREAT | fs.constants.O_APPEND | (fs.constants.O_NOFOLLOW || 0);
   const fd = fs.openSync(filePath, flags, FILE_MODE);
   try {
     const st = fs.fstatSync(fd);
@@ -324,7 +349,13 @@ function appendLineFsync(filePath, line) {
     if (process.platform !== 'win32') {
       try { fs.fchmodSync(fd, FILE_MODE); } catch (_) { /* best effort */ }
     }
-    const buf = Buffer.from(line.endsWith('\n') ? line : line + '\n', 'utf8');
+    let prefix = '';
+    if (st.size > 0) {
+      const lastByte = Buffer.alloc(1);
+      fs.readSync(fd, lastByte, 0, 1, st.size - 1);
+      if (lastByte[0] !== 0x0a) prefix = '\n';
+    }
+    const buf = Buffer.from(prefix + (line.endsWith('\n') ? line : line + '\n'), 'utf8');
     fs.writeSync(fd, buf, 0, buf.length);
     fs.fsyncSync(fd);
   } finally {
@@ -657,6 +688,7 @@ function loadVerifiedActiveKeyPair(keyDir, backend, { allowPending = false } = {
   if (!allowPending && Object.values(PENDING_FILES).some((f) => fs.existsSync(path.join(keyDir, f)))) {
     throw new Error(`Incomplete key rotation (pending-* files present in ${keyDir}); run "zn-gate evidence keygen --rotate" to finish rotation`);
   }
+  assertOwnerOnlyAccess(keyDir, { isDir: true });
   const edPrivPath = path.join(keyDir, KEY_FILES.edPriv);
   const edPubPath = path.join(keyDir, KEY_FILES.edPub);
   const mldsaPrivPath = path.join(keyDir, KEY_FILES.mldsaPriv);
@@ -664,6 +696,8 @@ function loadVerifiedActiveKeyPair(keyDir, backend, { allowPending = false } = {
   if (!hasAllActiveKeyFiles(keyDir)) {
     throw new Error(`Incomplete active checkpoint key set in ${keyDir}`);
   }
+  assertOwnerOnlyAccess(edPrivPath, { isDir: false });
+  assertOwnerOnlyAccess(mldsaPrivPath, { isDir: false });
   const pub = loadPubPairFromFiles(edPubPath, mldsaPubPath);
   const derivedEd = deriveSpkiDerFromPrivFile(edPrivPath, backend);
   const derivedMl = deriveSpkiDerFromPrivFile(mldsaPrivPath, backend);
@@ -884,12 +918,7 @@ function readSidecarLines(sidecarPath) {
   const endsWithLf = raw.endsWith('\n');
   const rawParts = endsWithLf ? raw.slice(0, -1).split('\n') : raw.split('\n');
   if (!endsWithLf && rawParts.length > 0) {
-    const last = rawParts[rawParts.length - 1];
-    try {
-      JSON.parse(last);
-    } catch (_) {
-      return { exists: true, lines: rawParts.slice(0, -1), truncatedTail: true };
-    }
+    return { exists: true, lines: rawParts.slice(0, -1), truncatedTail: true };
   }
   return { exists: true, lines: rawParts, truncatedTail: false };
 }
@@ -1248,6 +1277,12 @@ function createCheckpoint({ ledgerPath, keyDir, sidecarPath, verifyLedgerFn, now
     const ledger = collectLedgerState(ledgerPath, verifyLedgerFn);
     if (!ledger.valid) return { exitCode: 1, error: `Cannot checkpoint damaged ledger: ${ledger.error}` };
     if (ledger.total === 0) return { exitCode: 1, error: 'Cannot checkpoint an empty ledger.' };
+    if (fs.existsSync(sPath) && fs.lstatSync(sPath).size > 0) {
+      const preCheck = verifyCheckpoints({ ledgerPath, sidecarPath: sPath, keyDir: kDir, verifyLedgerFn });
+      if (preCheck.exitCode !== 0) {
+        return { exitCode: preCheck.exitCode, error: `Cannot checkpoint: existing checkpoints failed verification (${preCheck.error}).` };
+      }
+    }
     try {
       const res = buildAndAppendCheckpoint({
         ledgerPath,
