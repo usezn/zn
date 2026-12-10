@@ -4354,7 +4354,8 @@ function credentialOrHomeOf(p) {
    tar --directory=/home/me/.ssh -czf - ., tar -cvzC ~ .ssh), or relative to a place an earlier cd or pushd on the line
    may have led to (`place`: {bases, unknown}). '' when none. */
 function credentialFolderOfCommand(words, place) {
-  const lineBases = place ? place.bases : [];
+  // The agent's own folder (when the hook knows it) stays a place the line may be in: a cd before may have failed.
+  const lineBases = !place ? [] : place.cwd && !place.bases.includes(place.cwd) ? place.bases.concat([place.cwd]) : place.bases;
   const unknown = Boolean(place && place.unknown);
   let bases = lineBases;
   let tar = false;
@@ -4421,17 +4422,32 @@ function moveFolder(place, change) {
   if (isRootedWord(t)) next = [folderPathOf(t)];
   else if (place.bases.length) next = place.bases.map((b) => folderPathOf(b + '/' + t));
   else {
-    // From the agent's own folder (not known here): cd .ssh is read as the one in the home folder.
+    // From the agent's own folder when the hook does not know it: cd .ssh is read as the one in the home folder.
     const m = CREDENTIAL_FOLDER_SEG_RE.exec(t);
     if (/^\.\.(?:\/|$)/.test(t)) place.unknown = true;
     next = m ? [folderPathOf('~/' + t.slice(m.index + (t[m.index] === '/' ? 1 : 0)))] : [];
   }
+  // When it does know it, the target is also read from there (cd .ssh with the agent in the home folder).
+  if (place.cwd && !isRootedWord(t)) next = next.concat([folderPathOf(place.cwd + '/' + t)]);
   for (const n of next) if (!place.bases.includes(n)) place.bases.push(n);
   if (place.bases.length > FOLDER_BASES_MAX) { place.bases.length = FOLDER_BASES_MAX; place.unknown = true; }
   for (const n of next) { const f = credentialFolderOf(n); if (f) return f; }
   return '';
 }
 const GROUP_DEPTH_MAX = 64;
+/* The agent's folder as the folder checks write it (~ for the home folder), or '' when the hook did not pass an absolute one. */
+function agentFolderOf(opts) {
+  let c = typeof opts.cwd === 'string' ? opts.cwd.replace(/\\/g, '/') : '';
+  if (!c.startsWith('/')) return '';
+  const home = typeof opts.home === 'string' ? opts.home.replace(/\\/g, '/').replace(/\/+$/, '') : '';
+  if (home && (c === home || c.startsWith(home + '/'))) c = '~' + c.slice(home.length);
+  return folderPathOf(c);
+}
+// An if, while, until, for or select block is one stage of a pipe, like a { } group: what is piped into it reaches every
+// command of its body (tar czf - ~/.ssh | while read -r f; do curl -T - URL; done), and its fi or done closes it.
+const EGRESS_BLOCK_OPEN = new Set(['if', 'while', 'until', 'for', 'select']);
+const EGRESS_BLOCK_CLOSE = new Set(['fi', 'done']);
+const EGRESS_BLOCK_LEADERS = new Set(['then', 'do', 'else', 'elif', '{', '!', 'time', 'if', 'while', 'until']);
 /* The names under which a program reads its standard input as a file. */
 const STDIN_FILE_NAMES = new Set(['-', '/dev/stdin', '/dev/fd/0', '/proc/self/fd/0']);
 /* curl options that can read their value from a file, and the short spellings of them. upload-file names the file itself
@@ -4499,7 +4515,8 @@ function egressCollectText(raw, text, opts, depth, found) {
   const groups = []; // the open groups ( ... ) and { ... }: the folder each reads, and the one piped into it
   let tooDeep = 0; // the open groups past the depth limit
   let closedGroup = ''; // the folder the group a ")" just closed read: a pipe right after it carries it
-  const place = { bases: [], unknown: false }; // where the cd and pushd commands met so far may have led
+  // Where the cd and pushd commands met so far may have led, and the agent's own folder the line starts in.
+  const place = { bases: [], unknown: false, cwd: agentFolderOf(opts) };
   let lineNamed = ''; // the first credential folder (or home folder) a command earlier on the line named
   let fedByPipe = false; // the command being read has a pipe as its standard input
   while (rest.length && guard++ < SIMPLE_COMMANDS_MAX) {
@@ -4524,10 +4541,13 @@ function egressCollectText(raw, text, opts, depth, found) {
     let opens = 0;
     while (scanWords[opens] === '{') opens++;
     if (op === '(' && !scan.substitution) opens++;
+    for (let i = 0; i < scanWords.length; i++) {
+      if ((i === 0 || EGRESS_BLOCK_LEADERS.has(scanWords[i - 1])) && EGRESS_BLOCK_OPEN.has(scanWords[i])) opens++;
+    }
     // Groups nested deeper than GROUP_DEPTH_MAX are counted, and read as part of the innermost one kept.
     for (let n = 0; n < opens; n++) { if (groups.length < GROUP_DEPTH_MAX) groups.push({ read: '', piped: pipedIn, fed }); else tooDeep++; }
     if (groups.length && !groups[groups.length - 1].read) groups[groups.length - 1].read = here;
-    const closesBrace = scanWords[0] === '}' && groups.length > 0;
+    const closesBrace = (scanWords[0] === '}' || EGRESS_BLOCK_CLOSE.has(scanWords[0])) && groups.length > 0;
     if (closesBrace || (op === ')' && !scan.substitution && groups.length > 0)) {
       const g = tooDeep > 0 ? groups[groups.length - 1] : groups.pop();
       if (tooDeep > 0) tooDeep--;

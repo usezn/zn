@@ -1284,7 +1284,7 @@ async function decidePre(ev, d, agentId, opts) {
 
     const egressMode = egressModeOf(opts);
     const egress = egressMode === 'off' ? null
-      : await egressCheck(ev, d, agentId, egressMode, policy.egressParts(original, { powershell: tool === 'powershell', allow: () => egressAllowOf(opts) }), 'command');
+      : await egressCheck(ev, d, agentId, egressMode, policy.egressParts(original, { powershell: tool === 'powershell', cwd: ev.cwd, home: opts.home || require('os').homedir(), allow: () => egressAllowOf(opts) }), 'command');
     if (egress && egress.decision === 'deny') return egress;
     // The command writes a file the agent reads as standing instructions: ask (a deny in strict mode).
     const instruction = instructionNotice && instructionNotice.hit;
