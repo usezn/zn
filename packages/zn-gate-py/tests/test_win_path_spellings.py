@@ -191,7 +191,7 @@ def test_over_bound_parent_segments_are_refused_by_evaluate():
 def test_posix_host_keeps_the_posix_reading_of_windows_mount_paths(monkeypatch):
     # Other user names than the Windows cases above: evaluate() remembers the verdict for a text.
     monkeypatch.setattr(sys, "platform", "linux")
-    assert not blocked("cat /mnt/c/Users/pposix/.zn/config.json")
+    assert blocked("cat /mnt/c/Users/pposix/.zn/config.json")  # WSL: the Windows home is reached through /mnt/c
     assert not blocked("cat /c/Users/pposix/.zn/config.json")
     assert not blocked("cat C:/Users/pposix/p/a/../../.zn/config.json")
 

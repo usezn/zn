@@ -1,6 +1,6 @@
 """
 zn deterministic rules engine - Python stdlib implementation.
-RULES_VERSION: 2026-12-04.6
+RULES_VERSION: 2026-12-10.1
 Zero external dependencies. Pure Python stdlib.
 
 The pattern constants in this module compile on first use: they are lazy proxies with the re.Pattern
@@ -53,7 +53,7 @@ from ._result_screen import (
 
 _BYTES_TYPES = (bytes, bytearray, memoryview)
 
-RULES_VERSION = "2026-12-04.6"
+RULES_VERSION = "2026-12-10.1"
 
 # Word boundaries are written as explicit ASCII lookarounds, not \b: Python's \b
 # is Unicode, JavaScript's is ASCII-only. Same patterns as rules.js.
@@ -768,7 +768,7 @@ CMD_KNOWN_UNIT_RE = _rc(r'^%(?:userprofile|homepath|homedrive|home|cd)%$', re.IG
 # home folder: a project .npmrc is read like any file, as in the hook. Not copied: names the hook finds by content (.pem,
 # .key, .p8), by container extension (.p12, .pfx, ...) or by an environment variable.
 NAMED_SECRET_FILE_RE = _rc(r"""(?:^|[\s"'`(\[@,=\/\\])(?:\.(?:netrc|git-credentials|pgpass)|_netrc|\.docker[\/\\]config\.json|\.config[\/\\]gh[\/\\]hosts\.ya?ml|\.kube[\/\\]config|\.config[\/\\]gcloud[\/\\](?:credentials\.db|access_tokens\.db|application_default_credentials\.json)|\.azure[\/\\](?:accessTokens\.json|msal_token_cache\.json)|\.zcode[\/\\]v2[\/\\]provider_config\.json)(?![A-Za-z0-9_.-])|(?:^|[\s"'`(\[@,=\/\\])(?:\.gnupg|AppData[\/\\]Roaming[\/\\]gnupg)(?![A-Za-z0-9_.-])""", re.IGNORECASE)
-HOME_SECRET_FILE_RE = _rc(r"""(?:^|[\s"'`(\[@,=\/\\])(?:~|\/home\/[^\t\n\f\r \/]+|\/root|[A-Za-z]:[\/\\]Users[\/\\][^\t\n\f\r \/\\"']+(?: [^\t\n\f\r \/\\"']+)*|%(?:USERPROFILE|HOMEPATH)%|\$env:(?:USERPROFILE|HOME)(?![A-Za-z0-9_])|\$\{?(?:HOME|USERPROFILE)\}?)[\/\\]\.(?:npmrc|pypirc)(?![A-Za-z0-9_.-])""", re.IGNORECASE)
+HOME_SECRET_FILE_RE = _rc(r"""(?:^|[\s"'`(\[@,=\/\\])(?:~|\/home\/[^\t\n\f\r \/]+|\/root|\/mnt\/[A-Za-z]\/Users\/[^\t\n\f\r \/]+|[A-Za-z]:[\/\\]Users[\/\\][^\t\n\f\r \/\\"']+(?: [^\t\n\f\r \/\\"']+)*|%(?:USERPROFILE|HOMEPATH)%|\$env:(?:USERPROFILE|HOME)(?![A-Za-z0-9_])|\$\{?(?:HOME|USERPROFILE)\}?)[\/\\]\.(?:npmrc|pypirc)(?![A-Za-z0-9_.-])""", re.IGNORECASE)
 
 
 def _drop_cmd_carets(text: str) -> str:
@@ -850,7 +850,7 @@ RULE_TESTERS['path:sensitive_file'] = _test_sensitive_path
 # not known to this text rule. Mirrors the Node gate's zn_state class: only a home-folder prefix counts, so a .zn folder
 # inside a project is not refused.
 ZN_STATE_TEXT_RE = _rc(
-    r"""(?:^|[\s"'`(\[@,=])(?:~|\/home\/[^\t\n\f\r \/]+|\/root|[A-Za-z]:[\/\\]Users[\/\\][^\t\n\f\r \/\\"']+|%(?:USERPROFILE|HOME|HOMEPATH)%|\$env:(?:USERPROFILE|HOME)(?![A-Za-z0-9_])|\$\{?(?:HOME|USERPROFILE)\}?)[\/\\]\.zn(?![A-Za-z0-9_.-])"""
+    r"""(?:^|[\s"'`(\[@,=])(?:~|\/home\/[^\t\n\f\r \/]+|\/root|\/mnt\/[A-Za-z]\/Users\/[^\t\n\f\r \/]+|[\\\/]{2}wsl(?:\$|\.localhost)[\\\/][^\\\/\s]+[\\\/](?:home[\\\/][^\t\n\f\r \\\/]+|root)|[A-Za-z]:[\/\\]Users[\/\\][^\t\n\f\r \/\\"']+|%(?:USERPROFILE|HOME|HOMEPATH)%|\$env:(?:USERPROFILE|HOME)(?![A-Za-z0-9_])|\$\{?(?:HOME|USERPROFILE)\}?)[\/\\]\.zn(?![A-Za-z0-9_.-])"""
     r"""|(?:^|[\s"'`(\[@,=])(?:%ZN_HOME%|\$env:ZN_HOME(?![A-Za-z0-9_])|\$\{?ZN_HOME\}?)(?![A-Za-z0-9_])""",
     re.IGNORECASE,
 )
