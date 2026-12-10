@@ -60,6 +60,7 @@ A command that succeeds exits with `0`. The other codes depend on the command an
 | `64` | Wrong usage, for the secrets commands (`secret`, `env`, `hooks`, `vault log`, `run`). |
 | `77` | zn refused on purpose, for example to print a secret value, or to run a command you have not allowed. |
 | `127` | `run` could not find the program you asked it to start. |
+| `141` | The output pipe was closed before `evidence export` finished writing to standard output (for example `\| head`). |
 
 The commands that start a long-running server (`mcp`, `shield`, `secrets-mcp`) exit when the server stops. A hook (`hook`) blocks an action with the agent's deny answer on standard output and exits `0`; it exits `2` only when it cannot read the event. Read the answer, not only the exit code: see [Hooks](exit-codes.md#hooks-read-the-answer-not-only-the-exit-code).
 
