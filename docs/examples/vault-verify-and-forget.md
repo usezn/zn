@@ -57,7 +57,7 @@ Exports and the log view refuse to run while the warning stands. For example, `z
 
 ## Forget a project
 
-When zn-gate hides secrets from an agent, it keeps a token map for each project: the list of which marker stands for which value (see the [glossary](../glossary.md)). `vault forget` deletes the stored map of one project. Give it a folder, or run it inside the project to use the current folder.
+When zn-gate hides secrets from an agent, it keeps a token map for each project: the list of which marker stands for which value (see the [glossary](../glossary.md)). All work trees of one Git repository share one map; a submodule has its own. `vault forget` deletes the stored map of one project. Give it a folder, or run it inside the project to use the current folder.
 
 The vault must be locked, because the running vault may hold the project in memory. With the vault unlocked the command refuses and exits 1:
 

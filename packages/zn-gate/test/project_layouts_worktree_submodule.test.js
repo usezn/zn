@@ -57,13 +57,11 @@ test('project root in a plain repo, a monorepo package, a work tree and a submod
   if (copy) for (const [from, want] of cases) assert.equal(copy(from), want);
 });
 
-test('a work tree and a submodule have their own vault project key, not the parent repository one', { skip: !hasGit }, (t) => {
+test('a submodule has its own vault project key, a work tree shares the one of its repository', { skip: !hasGit }, (t) => {
   const L = layouts(t);
   const key = (d) => store.projectKey(findProjectRoot(d));
   assert.equal(key(L.pkgA), key(L.repo), 'a package folder shares the repository key');
-  // Finding WT-1: the token map is keyed by the path of the work tree root, so the same repository in a second
-  // work tree starts with an empty token map. Recorded as the current behaviour.
-  assert.notEqual(key(L.wt), key(L.repo));
+  assert.equal(key(L.wt), key(L.repo), 'work trees of one repository share the key of the main checkout');
   assert.notEqual(key(L.sub), key(L.repo));
 });
 
@@ -116,6 +114,64 @@ test('two work trees of one repository append to one evidence log and one stats 
   const stats = JSON.parse(fs.readFileSync(path.join(zhome, 'stats.json'), 'utf8'));
   const checked = Object.values(stats.days).reduce((n, d) => n + Object.values(d).reduce((m, x) => m + ((x && x.checked) || 0), 0), 0);
   assert.ok(checked >= 4 || Object.keys(stats.days).length > 0, 'stats are kept once per account, not per work tree');
+});
+
+// Linked work trees of one repository share one token map; submodules and plain repositories keep their own.
+test('every work tree of one repository shares the token map of the main checkout', { skip: !hasGit }, (t) => {
+  const L = layouts(t);
+  assert.equal(store.projectKey(L.wt), store.projectKey(L.repo));
+  assert.equal(store.projectKey(findProjectRoot(L.wtPkgA)), store.projectKey(L.repo));
+  assert.equal(store.projectFile(L.wt, { home: L.base }), store.projectFile(L.repo, { home: L.base }));
+  assert.notEqual(store.projectKey(L.wt), store.projectKey(L.sub), 'a submodule is another repository');
+});
+
+test('a submodule keeps its own token map, also inside a work tree', { skip: !hasGit }, (t) => {
+  const L = layouts(t);
+  assert.notEqual(store.projectKey(L.sub), store.projectKey(L.repo));
+  assert.notEqual(store.projectKey(L.wtSub), store.projectKey(L.repo));
+  assert.notEqual(store.projectKey(L.wtSub), store.projectKey(L.sub));
+});
+
+test('a plain repository keeps exactly the key it always had', { skip: !hasGit }, (t) => {
+  const L = layouts(t);
+  const legacy = (p) => require('crypto').createHash('sha256').update('zn-project-v1\0' + store.normalizeProject(p))
+    .digest('hex').slice(0, 32);
+  for (const p of [L.repo, L.sub, L.base, 'some-id', path.join(L.base, 'does-not-exist')]) {
+    assert.equal(store.projectKey(p), legacy(p), p);
+  }
+  assert.equal(store.projectKey(L.repo), legacy(L.repo));
+});
+
+test('a forged .git file cannot point a folder at another repository token map', { skip: !hasGit }, (t) => {
+  const L = layouts(t);
+  const legacy = (p) => require('crypto').createHash('sha256').update('zn-project-v1\0' + store.normalizeProject(p))
+    .digest('hex').slice(0, 32);
+  const other = path.join(L.base, 'other');
+  fs.mkdirSync(other);
+  fs.writeFileSync(path.join(other, 'a.txt'), 'a');
+  git(other, 'init', '-q', '-b', 'main');
+  git(other, 'add', '-A');
+  git(other, 'commit', '-q', '-m', 'x');
+  const otherWt = path.join(L.base, 'other-wt');
+  git(other, 'worktree', 'add', '-q', '-b', 'f', otherWt);
+  const entry = fs.readdirSync(path.join(other, '.git', 'worktrees'))[0];
+  const targets = [
+    path.join(other, '.git'), // the common dir itself
+    path.join(other, '.git', 'worktrees', entry), // a real worktree entry that points back at another folder
+    path.join(L.repo, '.git', 'modules', 'vendor', 'lib'), // a submodule git dir
+  ];
+  for (const [i, target] of targets.entries()) {
+    const forged = path.join(L.base, 'forged' + i);
+    fs.mkdirSync(forged);
+    fs.writeFileSync(path.join(forged, '.git'), 'gitdir: ' + target + '\n');
+    assert.equal(store.projectKey(forged), legacy(forged), 'forged ' + i);
+    assert.notEqual(store.projectKey(forged), store.projectKey(other));
+  }
+  // Garbage in the .git file also falls back.
+  const odd = path.join(L.base, 'odd');
+  fs.mkdirSync(odd);
+  fs.writeFileSync(path.join(odd, '.git'), '\u0000\u0001 not a pointer');
+  assert.equal(store.projectKey(odd), legacy(odd));
 });
 
 // Finding WT-2: `zn hooks install --project` (and uninstall, list) use the current folder, not the repository root, so

@@ -70,9 +70,63 @@ function normalizeProject(project) {
   return p;
 }
 
+function readSmall(file) {
+  try {
+    const st = fs.statSync(file);
+    if (!st.isFile() || st.size > 4096) return null;
+    return fs.readFileSync(file, 'utf8');
+  } catch (e) { return null; }
+}
+
+function realDir(p) {
+  try { const r = fs.realpathSync(p); return fs.statSync(r).isDirectory() ? r : null; } catch (e) { return null; }
+}
+
+/**
+ * When `root` is a linked git work tree, the folder of the repository it belongs to (the main checkout), so every
+ * work tree of one repository shares one token map. Returns null for anything else (plain repository, submodule,
+ * odd or unreadable files), and the caller then keeps the key of the folder itself.
+ *
+ * The key must not be steerable to another repository's map by a crafted .git file inside the project, so the
+ * link is checked in both directions, like git does: the .git file points at <common>/worktrees/<name>, that
+ * folder has a commondir that resolves to <common>, <common> is a real repository (HEAD and objects/), and
+ * <common>/worktrees/<name>/gitdir points back at this very .git file. A forged .git file cannot satisfy the last
+ * check without writing inside the other repository. A submodule gitdir (.git/modules/<name>) has no
+ * commondir and no back pointer in a worktrees folder, so it keeps its own map. Git files are read directly.
+ */
+function worktreeMainRoot(root) {
+  try {
+    const dotGit = path.join(root, '.git');
+    const st = fs.lstatSync(dotGit);
+    if (!st.isFile()) return null;
+    const m = /^gitdir:[ \t]*(.+?)[ \t]*\r?\n?$/.exec(readSmall(dotGit) || '');
+    if (!m) return null;
+    const gitdir = realDir(path.resolve(root, m[1]));
+    if (!gitdir || path.basename(path.dirname(gitdir)) !== 'worktrees') return null;
+    const cd = readSmall(path.join(gitdir, 'commondir'));
+    if (!cd) return null;
+    const common = realDir(path.resolve(gitdir, cd.trim()));
+    if (!common || common !== realDir(path.dirname(path.dirname(gitdir)))) return null;
+    if (!fs.statSync(path.join(common, 'HEAD')).isFile() || !fs.statSync(path.join(common, 'objects')).isDirectory()) return null;
+    const back = readSmall(path.join(gitdir, 'gitdir'));
+    if (!back) return null;
+    const backFile = fs.realpathSync(path.resolve(gitdir, back.trim()));
+    if (backFile !== path.join(fs.realpathSync(root), '.git')) return null;
+    // A normal repository keeps its git folder as <main checkout>/.git; a bare one is keyed by the folder itself.
+    return path.basename(common) === '.git' ? path.dirname(common) : common;
+  } catch (e) {
+    return null;
+  }
+}
+
 /** Stable, non-reversible file key for a project (hash of its path or id). */
 function projectKey(project) {
-  return crypto.createHash('sha256').update('zn-project-v1\0' + normalizeProject(project)).digest('hex').slice(0, 32);
+  let p = normalizeProject(project);
+  if (path.isAbsolute(p)) {
+    const main = worktreeMainRoot(path.resolve(String(project)));
+    if (main) p = normalizeProject(main);
+  }
+  return crypto.createHash('sha256').update('zn-project-v1\0' + p).digest('hex').slice(0, 32);
 }
 
 function projectFile(project, opts) {
