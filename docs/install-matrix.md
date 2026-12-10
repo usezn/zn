@@ -35,6 +35,8 @@ Notation used in the tables:
 | Python package | `pip install zn-gate` | `zn-gate status` (prints the version, the Python version and whether the optional cloud check is on). The Python package sets up no agent coverage. Its `check` runs only the Python guard self-test (exit `0` when it works, `1` when not); the agent hook check, `npx -y zn-gate check`, needs the npm package and Node.js. |
 | Hooks for one agent | `zn hooks install claude-code`, `codex`, `cursor`, `opencode`, `antigravity`, `copilot`, `zcode` or `gemini` (experimental) | `npx -y zn-gate check` |
 
+`zn hooks install` and `zn hooks uninstall` need an interactive terminal: run them yourself in a terminal window, not through your agent or a script. Without one they stop with exit code `77` and change nothing. The agents they accept are `claude-code`, `codex`, `cursor`, `opencode`, `antigravity`, `copilot`, `gemini` and `zcode`. For machines you do not sit at, see [Deploy zn-gate's hooks to every machine](team.md#deploy-zn-gates-hooks-to-every-machine-managed-settings).
+
 `init` ends with the `check` run. `check` makes a temporary folder with a fake key in a `.env` file, asks your
 agent's hook to read it, and deletes the folder. If it says `NOT protected`, see
 [first-5-minutes.md](first-5-minutes.md#2-check-that-it-worked).

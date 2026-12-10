@@ -590,7 +590,7 @@ async function hooks(args, io) {
 const HELP = {
   'hooks': [
     hooksUsage(),
-    'Adds the zn hooks to a coding agent, or removes them again.',
+    'Adds the zn hooks to a coding agent, or removes them again. It needs an interactive terminal: run it yourself, not through an agent or a script.',
     '  install     add the hooks (and the secrets MCP server unless --no-mcp)',
     '  uninstall   remove them',
     '  --project   change the settings of this project instead of your user settings',
