@@ -4307,17 +4307,59 @@ function credentialFolderOf(word) {
   const m = CREDENTIAL_FOLDER_RE.exec(w);
   return m ? '~/' + m[1] : '';
 }
-/* Whether the words of a curl command send their body from standard input (-T -, --upload-file -, -d @-, --data-binary @-, -F f=@-). */
-const CURL_STDIN_BODY_RE = /^(?:-T|--upload-file|--data|--data-binary|--data-raw|--data-urlencode|--json|-d|-F|--form)$/;
+/* The names under which a program reads its standard input as a file. */
+const STDIN_FILE_NAMES = new Set(['-', '/dev/stdin', '/dev/fd/0', '/proc/self/fd/0']);
+/* curl options that can read their value from a file, and the short spellings of them. upload-file names the file itself
+   ('.' is standard input too); form takes name=@file or name=<file (then ;type=...); the others take @file or name@file. */
+const CURL_STDIN_LONG = new Set(['upload-file', 'data', 'data-ascii', 'data-binary', 'data-raw', 'data-urlencode', 'json', 'form', 'url-query', 'variable']);
+const CURL_STDIN_SHORT = { T: 'upload-file', d: 'data', F: 'form' };
+function curlValueReadsStdin(name, value) {
+  const v = String(value === undefined ? '' : value);
+  let file = null;
+  if (name === 'upload-file') file = v === '.' ? '-' : v;
+  else if (name === 'form') {
+    const m = /^[^=]*=[@<](.*)$/.exec(v);
+    if (m) file = m[1].startsWith('"') ? m[1].slice(1).split('"')[0] : m[1].split(';')[0];
+  } else if (v.indexOf('@') >= 0) file = v.slice(v.indexOf('@') + 1);
+  return file !== null && STDIN_FILE_NAMES.has(file);
+}
+/* Whether the words of a curl command send a body read from standard input: -T -, -T-, --upload-file -, -d @-, -d@-,
+   --data-ascii @-, --data-urlencode name@-, --json @-, -F f=@-, -F 'f=<-', and the same with /dev/stdin. Short options are
+   read as curl reads them: several in one word (-sST-), the value glued to the option or in the next word. */
 function curlSendsStdin(args) {
   for (let i = 0; i < args.length; i++) {
     const a = String(args[i]);
-    const eq = a.indexOf('=');
-    const name = a.startsWith('--') && eq > 0 ? a.slice(0, eq) : a;
-    if (!CURL_STDIN_BODY_RE.test(name)) continue;
-    const val = a.startsWith('--') && eq > 0 ? a.slice(eq + 1) : (args[i + 1] === undefined ? '' : String(args[i + 1]));
-    if (val === '-' || /(?:^|=)@-$/.test(val)) return true;
-    if (/^-[dF]./.test(a) && /@-$/.test(a)) return true;
+    if (a === '--') break;
+    if (a.startsWith('--')) {
+      const eq = a.indexOf('=');
+      const name = (eq > 0 ? a.slice(2, eq) : a.slice(2)).toLowerCase();
+      const takes = CURL_STDIN_LONG.has(name) || Object.prototype.hasOwnProperty.call(CURL_OPTIONS.long, name) || CURL_OPTIONS.skip.has(name);
+      if (!takes) continue;
+      const value = eq > 0 ? a.slice(eq + 1) : args[++i];
+      if (CURL_STDIN_LONG.has(name) && curlValueReadsStdin(name, value)) return true;
+      continue;
+    }
+    if (a[0] !== '-' || a.length < 2) continue;
+    for (let j = 1; j < a.length; j++) {
+      const c = a[j];
+      const own = Object.prototype.hasOwnProperty.call(CURL_STDIN_SHORT, c);
+      if (!own && !Object.prototype.hasOwnProperty.call(CURL_OPTIONS.short, c) && !CURL_OPTIONS.shortSkip.has(c)) continue;
+      const value = j + 1 < a.length ? a.slice(j + 1) : args[++i];
+      if (own && curlValueReadsStdin(CURL_STDIN_SHORT[c], value)) return true;
+      break;
+    }
+  }
+  return false;
+}
+/* The same for wget: --post-file and --body-file name the file the body is read from. */
+function wgetSendsStdin(args) {
+  for (let i = 0; i < args.length; i++) {
+    const a = String(args[i]);
+    if (a === '--') break;
+    const m = /^--(post-file|body-file)(?:=(.*))?$/.exec(a);
+    if (!m) continue;
+    const value = m[2] !== undefined ? m[2] : args[++i];
+    if (STDIN_FILE_NAMES.has(String(value === undefined ? '' : value))) return true;
   }
   return false;
 }
@@ -4333,6 +4375,8 @@ function egressCollectText(raw, text, opts, depth, found) {
     const scan = scanFirstCommand(rest, false);
     let op = scan.operator;
     if ((op === '&' || op === '|') && rest[scan.end + 1] === op) op += op;
+    // |& is a pipe that also carries standard error: the & belongs to the operator, not to the next command.
+    const pipeAmp = op === '|' && rest[scan.end + 1] === '&';
     const pipedIn = pipeWords;
     pipeWords = op === '|' ? pipeWords.concat(scan.words.map((w) => w.text)) : [];
     // Literal variables assigned earlier on the line are filled in (X=curl; $X ...). A variable an assignment may not have
@@ -4385,7 +4429,7 @@ function egressCollectText(raw, text, opts, depth, found) {
           const args = words.slice(k + 1).map((w) => w.text);
           const r = egressOptions(args, prog === 'curl' ? CURL_OPTIONS : WGET_OPTIONS);
           // A body read from standard input of a pipe that starts with a credential folder (tar czf - ~/.ssh | curl -T - URL).
-          if (prog === 'curl' && pipedIn.length && curlSendsStdin(args)) {
+          if (pipedIn.length && (prog === 'curl' ? curlSendsStdin(args) : wgetSendsStdin(args))) {
             const folder = pipedIn.map(credentialFolderOf).find(Boolean);
             if (folder) r.parts.push({ where: 'body', text: '', credentialFolder: folder });
           }
@@ -4393,7 +4437,7 @@ function egressCollectText(raw, text, opts, depth, found) {
         }
       }
     }
-    rest = rest.slice(scan.end + 1);
+    rest = rest.slice(scan.end + (pipeAmp ? 2 : 1));
   }
   if (depth >= SHELL_CODE_DEPTH) return;
   // sh -c "curl ...": the code of a shell inside the command is a command of its own.
