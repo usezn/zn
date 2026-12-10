@@ -19,6 +19,7 @@ include = [
     "/README.md",
     "/LICENSE",
     "/THIRD_PARTY_NOTICES.md",
+    "/THIRD_PARTY_NOTICES-rust.md",
     "/src/**",
     "/tests/**",
     "/packages/zn-gate/test/fixtures/benign_phrases.json",

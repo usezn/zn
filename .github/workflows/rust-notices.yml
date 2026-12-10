@@ -1,0 +1,62 @@
+# Fails a pull request when Cargo.lock changed but THIRD_PARTY_NOTICES-rust.md was not regenerated.
+name: Rust notices
+
+# Regenerates THIRD_PARTY_NOTICES-rust.md with scripts/gen-rust-notices.py and compares it with the committed file.
+# The job runs on every pull request and merge queue group, with no paths filter, so it can become a required check;
+# its first step passes at once when no Rust dependency file, the generator or the notices changed.
+on:
+  push:
+    branches: [main, next]
+    paths: ["Cargo.lock", "Cargo.toml", "deny.toml", "scripts/gen-rust-notices.py", "THIRD_PARTY_NOTICES-rust.md", ".github/workflows/rust-notices.yml"]
+  pull_request:
+    branches: [main, next, 'release/**']
+  merge_group:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rust-notices-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  rust-notices:
+    name: rust notices up to date
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Harden the runner (egress audit)
+        uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Decide whether the Rust dependencies changed
+        id: scope
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+        # Outside pull requests and the merge queue, and whenever the changed files cannot be listed, the check runs.
+        run: |
+          set -uo pipefail
+          out() { echo "check=$1"; echo "check=$1" >> "$GITHUB_OUTPUT"; exit 0; }
+          case "$EVENT_NAME" in pull_request|merge_group) ;; *) out true ;; esac
+          [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]] || out true
+          git fetch --no-tags --depth=1 origin "$BASE_SHA" >/dev/null 2>&1 || out true
+          files="$(git diff --no-renames --name-only "$BASE_SHA" HEAD 2>/dev/null)" || out true
+          if grep -qxE 'Cargo\.lock|(.*/)?Cargo\.toml|deny\.toml|scripts/gen-rust-notices\.py|scripts/test-gen-rust-notices\.py|THIRD_PARTY_NOTICES-rust\.md|\.github/workflows/rust-notices\.yml' <<< "$files"; then out true; fi
+          echo "No Rust dependency file changed: nothing to check for this change."
+          out false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        if: steps.scope.outputs.check == 'true'
+        with:
+          toolchain: 1.99.0
+      - name: Test the generator
+        if: steps.scope.outputs.check == 'true'
+        run: python3 scripts/test-gen-rust-notices.py
+      - name: Check the notices are up to date
+        if: steps.scope.outputs.check == 'true'
+        run: python3 scripts/gen-rust-notices.py --check

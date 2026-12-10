@@ -4,6 +4,8 @@ This repository does not distribute the third-party models or datasets listed be
 
 ## Rust crate (`src/`)
 
+The Rust crates the `zn` crate links, with their licences and licence texts, are listed in [THIRD_PARTY_NOTICES-rust.md](THIRD_PARTY_NOTICES-rust.md), generated from `Cargo.lock` by `scripts/gen-rust-notices.py`.
+
 ### all-MiniLM-L6-v2 (downloaded at runtime)
 
 - Model: `sentence-transformers/all-MiniLM-L6-v2`
