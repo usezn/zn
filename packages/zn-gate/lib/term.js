@@ -4,7 +4,8 @@
 // Colors are used only when stdout is a terminal and the environment does not
 // ask for plain text: NO_COLOR set to any non-empty value (no-color.org) or
 // TERM=dumb. Emoji and box-drawing symbols are used only on a terminal that
-// is not asked for plain text and not in CI (CI set to any non-empty value).
+// is not asked for plain text, not in CI (CI set to any non-empty value) and
+// whose locale is not C, POSIX or a non-UTF-8 charset.
 // Everywhere else each symbol becomes a short ASCII marker such as "[ok]" or
 // "[!]", so pipes and logs never receive characters outside printable ASCII.
 // The status words (ALLOWED, BLOCKED, FAILED, ...) carry the meaning in every mode.
@@ -26,6 +27,21 @@ function plainText(env) {
   return Boolean(env && (env.NO_COLOR || env.TERM === 'dumb'));
 }
 
+/**
+ * True unless the locale says the terminal is not UTF-8: LC_ALL, else LC_CTYPE,
+ * else LANG (the first one set and not empty) is C or POSIX, or names a charset
+ * other than UTF-8 (for example en_US.ISO-8859-1). With none set, or a name
+ * without a charset, symbols stay on.
+ */
+function utf8Locale(env) {
+  const e = env || {};
+  const v = String(e.LC_ALL || e.LC_CTYPE || e.LANG || '').trim();
+  if (!v) return true;
+  if (/^(c|posix)$/i.test(v)) return false;
+  const m = /\.([^@]+)/.exec(v);
+  return !m || /^utf-?8$/i.test(m[1]);
+}
+
 /** True when this stream may get colors: a terminal, and no request for plain text. */
 function colorEnabled(stream, env) {
   return !plainText(env) && Boolean(stream) && stream.isTTY === true;
@@ -36,7 +52,7 @@ function colorEnabled(stream, env) {
  * request for plain text, and not a CI run. Defaults to process.stdout.
  */
 function symbolsEnabled(env, stream = process.stdout) {
-  return colorEnabled(stream, env) && !(env && env.CI);
+  return colorEnabled(stream, env) && !(env && env.CI) && utf8Locale(env);
 }
 
 /** Color functions for one output: t.red('x') is colored only when colorEnabled says so. */
@@ -72,4 +88,4 @@ function ruleLine(env, width, stream = process.stdout) {
   return (symbolsEnabled(env, stream) ? '─' : '-').repeat(width);
 }
 
-module.exports = { plainText, colorEnabled, symbolsEnabled, styles, sym, ruleLine };
+module.exports = { plainText, colorEnabled, symbolsEnabled, utf8Locale, styles, sym, ruleLine };

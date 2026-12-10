@@ -182,6 +182,25 @@ def _is_terminal(stream: Any) -> bool:
         return False
 
 
+def _utf8_locale() -> bool:
+    """False when the locale says the terminal is not UTF-8: LC_ALL, else LC_CTYPE, else LANG
+    (the first one set and not empty) is C or POSIX, or names a charset other than UTF-8.
+    With none set, or a name without a charset, symbols stay on. Same rule as the npm package."""
+    env = os.environ
+    value = (env.get("LC_ALL") or env.get("LC_CTYPE") or env.get("LANG") or "").strip()
+    if (not env.get("LC_ALL") and value == "C.UTF-8"
+            and (env.get("LANG") or "").strip().upper() in ("C", "POSIX")):
+        # Python itself sets LC_CTYPE=C.UTF-8 when it starts in the C locale (PEP 538): that is
+        # not a choice of the person, so the locale they run in is still C.
+        return False
+    if not value:
+        return True
+    if value.upper() in ("C", "POSIX"):
+        return False
+    match = re.search(r"\.([^@]+)", value)
+    return match is None or re.fullmatch(r"utf-?8", match.group(1), re.IGNORECASE) is not None
+
+
 def _icon(symbol: str, stream: Any = None) -> str:
     """Return `symbol` where symbols are on, else its plain ASCII marker ('' if it has none).
 
@@ -191,7 +210,7 @@ def _icon(symbol: str, stream: Any = None) -> str:
     lines. It defaults to sys.stdout.
     """
     stream = stream if stream is not None else sys.stdout
-    if _plain_text() or os.environ.get("CI") or not _is_terminal(stream):
+    if _plain_text() or os.environ.get("CI") or not _utf8_locale() or not _is_terminal(stream):
         return _ASCII_MARKERS.get(symbol, "")
     encoding = getattr(stream, "encoding", None) or "utf-8"
     try:
