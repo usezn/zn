@@ -24,17 +24,39 @@ class TestLedgerModes(unittest.TestCase):
     def _log(self):
         log_evidence({"agent": "mode-test", "payload": "ok", "verdict": "allow"}, file_path=self.ledger)
 
+    def _with_umask(self, mask):
+        # The result must not depend on the process umask, so each check sets a permissive one itself.
+        old = os.umask(mask)
+        try:
+            shutil.rmtree(self.tmp, ignore_errors=True)
+            os.makedirs(self.tmp, exist_ok=True)
+            self._log()
+            return (stat.S_IMODE(os.stat(self.ledger_dir).st_mode) & 0o777,
+                    stat.S_IMODE(os.stat(self.ledger).st_mode) & 0o777)
+        finally:
+            os.umask(old)
+
     def test_new_directory_is_0700_and_new_file_is_0600(self):
-        self._log()
-        self.assertEqual(stat.S_IMODE(os.stat(self.ledger_dir).st_mode), 0o700)
-        self.assertEqual(stat.S_IMODE(os.stat(self.ledger).st_mode), 0o600)
+        # Compare permission bits only: a new folder can inherit the setgid bit from its parent.
+        for mask in (0o022, 0o000, 0o077):
+            with self.subTest(umask=oct(mask)):
+                dir_mode, file_mode = self._with_umask(mask)
+                self.assertEqual(dir_mode, 0o700)
+                self.assertEqual(file_mode, 0o600)
 
     def test_existing_world_readable_ledger_is_restricted_on_the_next_write(self):
-        self._log()
-        os.chmod(self.ledger, 0o644)
-        self._log()
-        self.assertEqual(stat.S_IMODE(os.stat(self.ledger).st_mode), 0o600)
-        self.assertTrue(verify_evidence_ledger(self.ledger)["valid"])
+        for mask in (0o022, 0o000):
+            with self.subTest(umask=oct(mask)):
+                old = os.umask(mask)
+                try:
+                    shutil.rmtree(self.tmp, ignore_errors=True)
+                    self._log()
+                    os.chmod(self.ledger, 0o644)
+                    self._log()
+                finally:
+                    os.umask(old)
+                self.assertEqual(stat.S_IMODE(os.stat(self.ledger).st_mode) & 0o777, 0o600)
+                self.assertTrue(verify_evidence_ledger(self.ledger)["valid"])
 
 
 class TestLedgerPreview(unittest.TestCase):
