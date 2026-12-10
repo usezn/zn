@@ -62,6 +62,34 @@ function managedSources(dir) {
   return out;
 }
 
+/* Problems with the managed folder itself: a drop-in folder that cannot be listed, or files anyone can change. */
+function managedFolderProblems(dir, platform) {
+  const out = [];
+  const dropDir = path.join(dir, 'managed-settings.d');
+  const cannotRead = (code) => 'could not read the Claude Code managed settings folder ' + dropDir + ' (' + code + '), so zn cannot tell whether its files turn off hooks.';
+  let st = null;
+  try { st = fs.statSync(dropDir); } catch (err) {
+    if (err.code !== 'ENOENT' && err.code !== 'ENOTDIR') out.push(cannotRead(err.code || err.message));
+  }
+  let names = [];
+  if (st && !st.isDirectory()) {
+    out.push('the Claude Code managed settings path ' + dropDir + ' is not a folder, so zn cannot tell whether its files turn off hooks.');
+  } else if (st) {
+    try { names = fs.readdirSync(dropDir); } catch (err) { out.push(cannotRead(err.code || err.message)); }
+  }
+  if (platform === 'win32') return out;
+  const targets = [dir, dropDir, path.join(dir, 'managed-settings.json'), path.join(dir, 'managed-mcp.json')];
+  for (const n of names) if (n.endsWith('.json')) targets.push(path.join(dropDir, n));
+  for (const f of targets) {
+    let m = null;
+    try { m = fs.statSync(f); } catch (_) { continue; }
+    if (m.mode & 0o002) {
+      out.push('the Claude Code managed settings ' + (m.isDirectory() ? 'folder ' : 'file ') + f + ' can be changed by any user, so anyone on this machine could turn off zn\'s hooks. Ask your administrator to restrict it to administrators.');
+    }
+  }
+  return out;
+}
+
 function hasOurHook(data) {
   const hooks = data && data.hooks;
   if (!hooks || typeof hooks !== 'object') return false;
@@ -111,6 +139,7 @@ function claudeCodePolicyWarnings(opts = {}) {
   const cmd = Array.isArray(opts.mcpCommand) ? opts.mcpCommand : null;
   const warnings = [];
   const managed = managedSources(dir);
+  warnings.push(...managedFolderProblems(dir, opts.platform || process.platform));
   for (const s of managed.filter((x) => x.error)) {
     warnings.push('could not read the Claude Code managed settings ' + s.file + ' (' + s.error + '), so zn cannot tell whether they turn off its hooks.');
   }
