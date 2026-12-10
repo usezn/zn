@@ -94,6 +94,9 @@ export function analyzeLocal(input: string, options?: EvaluateOptions): AnalyzeR
  */
 export function checkToolResult(toolName: string, content: unknown, options?: SanitizeToolResultOptions): Promise<CheckedToolResult>;
 
+/** Checks a shell command with the same rules as the agent hooks (all six destructive-command rules). Same result shape as evaluate(). */
+export function checkCommand(command: string): Assessment;
+
 /** "windows" (default) or "off", from options.longInput or ZN_LONG_INPUT. */
 export function longInputMode(options?: Pick<AnalyzeOptions, 'longInput'>): LongInputMode;
 

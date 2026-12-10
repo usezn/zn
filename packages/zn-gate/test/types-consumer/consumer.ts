@@ -4,7 +4,7 @@
 import {
   analyze, analyzeLocal, checkToolResult, longInputMode, isCloudEnabled, usesStoredKey, usableApiKey,
   resolveEndpoint, LONG_INPUT_MIN_CHARS, evaluate, RULES_VERSION, sanitizeToolResult, redactSecrets,
-  logEvidence, verifyEvidenceLedger, checkToolCall, guardTool, GuardBlockError,
+  logEvidence, verifyEvidenceLedger, checkToolCall, guardTool, GuardBlockError, checkCommand,
 } from '../..';
 import type {
   Assessment, Advisory, EvaluateOptions, SanitizeToolResultOptions, SecretDetection, RedactResult,
@@ -51,6 +51,7 @@ async function main(): Promise<void> {
 
   // rules
   const ev: Assessment = evaluate('x', { strict: true });
+  const cmd: Assessment = checkCommand('npm test');
   const verdict: 'allow' | 'block' = ev.verdict;
   const adv: Advisory | null | undefined = ev.advisory;
   const eo: EvaluateOptions = {};
@@ -106,7 +107,7 @@ async function main(): Promise<void> {
   }
   const made: Error = new BlockError2(call, 'tool', { args: [] });
 
-  void [mode, wins, loc, reason, lim, min, cloud, key, url, verdict, adv, red, det, rep, deep, rv, radv, reo, rsd, rso, sanitized2,
+  void [cmd, mode, wins, loc, reason, lim, min, cloud, key, url, verdict, adv, red, det, rep, deep, rv, radv, reo, rsd, rso, sanitized2,
     rec, rec2, ver2, broken, call2, base2, onBlock2, sv, av, made];
 }
 void main;

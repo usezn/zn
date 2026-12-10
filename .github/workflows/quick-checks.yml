@@ -460,6 +460,15 @@ jobs:
           mkdir -p "$RUNNER_TEMP/pack"
           npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP/pack"
           ls -l "$RUNNER_TEMP/pack"
+      - name: Package lint - type declarations
+        if: ${{ !cancelled() && steps.scope.outputs.packagelint == 'true' }}
+        # Compiles a strict consumer project against lib/*.d.ts (CommonJS and ESM resolution), and fails when a declared name is
+        # missing at runtime or a public export of lib/client.js is missing from the declarations. Uses the dependencies
+        # installed by the pack step above (typescript is a dev dependency only).
+        working-directory: packages/zn-gate
+        run: >-
+          node --test test/types.test.js test/types-guard.test.js test/types-consumer.test.js
+          test/dts_exports.test.js test/dts_runtime_exports.test.js test/declarations_match_exports.test.js
       - name: Package lint - publint
         if: ${{ !cancelled() && steps.scope.outputs.packagelint == 'true' }}
         # --strict also fails on warnings, not only errors.
