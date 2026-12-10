@@ -5,7 +5,8 @@
 // with, would be missing from the SBOM. This adds each launcher found in the native
 // folder (type "file", with its SHA-256) plus the two statically linked libraries.
 //
-// Usage: node add-sbom-launchers.js <sbom.cdx.json> <native-dir> [rust-version]
+// Usage: node add-sbom-launchers.js <sbom.cdx.json> <native-dir> <rust-version> [--require-all]
+//   --require-all: fail unless both launchers are present (release builds).
 'use strict';
 
 const crypto = require('node:crypto');
@@ -20,12 +21,17 @@ function sha256File(file) {
 }
 
 // Returns the bom with the launcher, Rust std and musl components appended. Throws when
-// no launcher is found, so a release never writes an SBOM that silently omits them.
-function addLaunchers(bom, nativeDir, rustVersion) {
+// no launcher is found, or, with requireAll, when either platform is missing, so a release
+// never writes an SBOM that silently omits them.
+function addLaunchers(bom, nativeDir, rustVersion, requireAll = false) {
+  if (!/^\d+\.\d+\.\d+$/.test(rustVersion || '')) throw new Error(`a Rust version like 1.2.3 is needed, got "${rustVersion || ''}"`);
   const main = bom.metadata && bom.metadata.component;
-  if (!main || !main.version) throw new Error('metadata.component name and version are needed');
+  if (!main || !main.name || !main.version) throw new Error('metadata.component name and version are needed');
   const licenses = main.licenses && main.licenses.length > 0 ? main.licenses : [{ license: { id: 'MIT' } }];
   const found = PLATFORMS.filter((p) => fs.existsSync(path.join(nativeDir, p, LAUNCHER)));
+  if (requireAll && found.length !== PLATFORMS.length) {
+    throw new Error(`missing ${LAUNCHER} for ${PLATFORMS.filter((p) => !found.includes(p)).join(', ')} under ${nativeDir}`);
+  }
   if (found.length === 0) throw new Error(`no ${LAUNCHER} found under ${nativeDir}`);
   const added = found.map((p) => ({
     type: 'application',
@@ -41,21 +47,23 @@ function addLaunchers(bom, nativeDir, rustVersion) {
     ],
   }));
   const std = { type: 'library', 'bom-ref': 'rust-std', name: 'rust-std', description: 'Rust standard library, statically linked into the launcher binaries', licenses: [{ expression: 'MIT OR Apache-2.0' }] };
-  if (rustVersion) std.version = rustVersion;
+  std.version = rustVersion;
   const musl = { type: 'library', 'bom-ref': 'musl-libc', name: 'musl', description: 'musl C library, statically linked into the launcher binaries', licenses: [{ license: { id: 'MIT' } }] };
   return { ...bom, components: [...(bom.components || []), ...added, std, musl] };
 }
 
 function main() {
-  const [file, nativeDir, rustVersion] = process.argv.slice(2);
-  if (!file || !nativeDir) {
-    console.error('usage: add-sbom-launchers.js <sbom.cdx.json> <native-dir> [rust-version]');
+  const args = process.argv.slice(2);
+  const requireAll = args.includes('--require-all');
+  const [file, nativeDir, rustVersion] = args.filter((a) => a !== '--require-all');
+  if (!file || !nativeDir || !rustVersion) {
+    console.error('usage: add-sbom-launchers.js <sbom.cdx.json> <native-dir> <rust-version> [--require-all]');
     process.exit(2);
   }
   const text = fs.readFileSync(file, 'utf8');
   let out;
   try {
-    out = addLaunchers(JSON.parse(text), nativeDir, rustVersion);
+    out = addLaunchers(JSON.parse(text), nativeDir, rustVersion, requireAll);
   } catch (err) {
     console.error(`::error::${file}: ${err.message}`);
     process.exit(1);
