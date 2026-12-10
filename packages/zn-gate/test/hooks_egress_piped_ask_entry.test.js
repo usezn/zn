@@ -35,6 +35,7 @@ const VERDICT = {
   cursor: (o) => o.permission,
   gemini: (o) => o.decision,
   opencode: (o) => o.action,
+  antigravity: (o) => o.decision,
 };
 const claude = (mode) => (command) => ({ hook_event_name: 'PreToolUse', session_id: 's', permission_mode: mode, tool_name: 'Bash', tool_input: { command }, tool_use_id: 't', cwd: CWD });
 const CASES = [
@@ -48,6 +49,8 @@ const CASES = [
   ['Cursor shell', 'cursor', (command) => ({ hook_event_name: 'beforeShellExecution', command, cwd: CWD }), 'ask'],
   ['ZCode', 'zcode', (command) => ({ hook_event_name: 'PreToolUse', session_id: 's', cwd: CWD, tool_name: 'Bash', tool_input: { command } }), 'ask'],
   ['Copilot CLI', 'copilot', (command) => ({ hook_event_name: 'preToolUse', toolName: 'bash', toolArgs: { command }, cwd: CWD }), 'ask'],
+  // Antigravity gets force_ask, its own way to ask the person.
+  ['Antigravity', 'antigravity', (command) => ({ conversationId: 'c', workspacePaths: [CWD], toolCall: { name: 'run_command', args: { CommandLine: command, Cwd: CWD } }, stepIdx: 1 }), 'force_ask'],
 ];
 
 for (const [label, id, mk, want] of CASES) {
