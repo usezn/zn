@@ -51,16 +51,12 @@ fn init_writes_no_environment_secrets() {
 
 #[cfg(unix)]
 #[test]
-fn init_creates_zn_json_owner_only_and_tightens_an_existing_file() {
+fn init_creates_zn_json_owner_only() {
     use std::os::unix::fs::PermissionsExt;
     let dir = workdir("init-mode");
     run_init(&dir);
     let mode = |p: &PathBuf| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
     let file = dir.join("zn.json");
-    assert_eq!(mode(&file), 0o600);
-
-    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
-    run_init(&dir);
     assert_eq!(mode(&file), 0o600);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -116,12 +112,20 @@ fn init_refuses_a_non_regular_zn_json() {
 
 #[cfg(unix)]
 #[test]
-fn init_replaces_an_existing_zn_json_atomically_without_leftovers() {
+fn init_leaves_an_existing_zn_json_alone_without_leftovers() {
     let dir = workdir("init-replace");
     std::fs::write(dir.join("zn.json"), "{\"old\":true}").unwrap();
-    run_init(&dir);
+    let status = Command::new(env!("CARGO_BIN_EXE_zn"))
+        .arg("init")
+        .current_dir(&dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .expect("run zn init");
+    assert!(!status.success());
     let text = std::fs::read_to_string(dir.join("zn.json")).unwrap();
-    assert!(!text.contains("\"old\""));
+    assert_eq!(text, "{\"old\":true}");
     let tmp = std::fs::read_dir(&dir)
         .unwrap()
         .filter(|e| {

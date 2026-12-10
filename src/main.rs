@@ -251,7 +251,17 @@ async fn main() -> Result<()> {
             }
         },
         Some(Commands::Init) => {
-            ZnConfig::write_init_file(std::path::Path::new("zn.json"))?;
+            let init_path = std::path::Path::new("zn.json");
+            // Never replace a settings file the user may have edited.
+            if std::fs::symlink_metadata(init_path).is_ok() {
+                return Err(anyhow!(zn::user_errors::init_file_exists("zn.json")));
+            }
+            ZnConfig::write_init_file(init_path).map_err(|e| {
+                anyhow!(zn::user_errors::init_write_problem(
+                    "zn.json",
+                    &format!("{e:#}")
+                ))
+            })?;
             log::success("Initialized zn.json with default secure configuration.")?;
             note(
                 "Next Steps",
@@ -1555,12 +1565,18 @@ async fn analyze_text(text: String) -> Result<i32> {
 
     // Read from stdin when no text is given.
     let (analysis_input, input_len) = if text.trim().is_empty() {
-        let bytes = read_analyze_input(io::stdin()).await?;
+        let bytes = read_analyze_input(io::stdin())
+            .await
+            .map_err(|e| anyhow!(zn::user_errors::analyze_stdin_unreadable(&e.to_string())))?;
         let len = bytes.len();
         if len > ANALYZE_MAX_BYTES {
             (String::new(), len)
         } else {
-            (String::from_utf8(bytes)?, len)
+            (
+                String::from_utf8(bytes)
+                    .map_err(|_| anyhow!(zn::user_errors::analyze_input_not_text()))?,
+                len,
+            )
         }
     } else {
         let len = text.len();
@@ -1656,11 +1672,16 @@ impl ServerHandler for ZnMcpServer {}
 
 async fn run_mcp() -> Result<()> {
     // No branding, no stdout tracing: stdout belongs to the MCP transport.
+    // Run by hand in a terminal nothing can ever send the first message.
+    if std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+        return Err(anyhow!(zn::user_errors::mcp_needs_client()));
+    }
     let pipeline = Arc::new(build_pipeline().await?);
     eprintln!("zn mcp: stdio server ready");
     let running = ZnMcpServer { pipeline }
         .serve(rmcp::transport::io::stdio())
-        .await?;
+        .await
+        .map_err(|e| anyhow!("{} ({e})", zn::user_errors::mcp_needs_client()))?;
     running.waiting().await?;
     Ok(())
 }

@@ -202,6 +202,8 @@ A search runs on the request path, so it is tried once and gives up after one se
 
 `zn start` loads a sentence embedding model for its neural check. If the folder `~/.zn/models/all-MiniLM-L6-v2` does not hold it yet, the gateway downloads `sentence-transformers/all-MiniLM-L6-v2` (about 90 MB) from `https://huggingface.co` into that folder on the first start. `zn analyze` and `zn mcp` load the same model. The download is pinned to one commit of the model repository (`1110a243fdf4706b3f48f1d95db1a4f5529b4d41`, set in `src/ai/embedder.rs`). The files `config.json`, `tokenizer.json` and `model.safetensors` must match their SHA-256 hashes; a file that does not match is deleted and downloaded again. If the download fails, the gateway stops at start-up.
 
+`zn init` writes a default `zn.json` in the current folder. If that file already exists, `zn init` stops with a message and exit code `1` and leaves the file as it is; delete or rename it first to get a fresh one. `zn mcp` is started by an MCP client (your coding agent) over standard input and output, with the command `zn mcp` in the agent's MCP server settings; run by hand in a terminal, or with its input closed, it says so and exits with `1`. When `zn analyze` cannot read its input (standard input is a folder, or the input is not valid UTF-8 text), it prints one plain line and exits with `1`.
+
 ### Result of `zn analyze` and the `analyze_prompt` tool
 
 Both print one JSON object: `{"verdict": "allow"|"block", "rule": <name or null>, "score": <0 to 1>}`, plus `fusion` when the fusion check blocked.
