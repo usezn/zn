@@ -484,7 +484,7 @@ def _ed25519_sign(message: bytes, key_path: str) -> Tuple[str, str]:
     pem = _read_key_file(key_path)
     try:
         from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey  # type: ignore[import-not-found]
-        from cryptography.hazmat.primitives.serialization import (
+        from cryptography.hazmat.primitives.serialization import (  # type: ignore[import-not-found]
             Encoding,
             PublicFormat,
             load_pem_private_key,
@@ -550,11 +550,11 @@ def _ed25519_verify(message: bytes, sig_b64u: str, expected_kid: str, key_path: 
     is_private = b"PRIVATE KEY" in pem
 
     try:
-        from cryptography.hazmat.primitives.asymmetric.ed25519 import (  # type: ignore[import-not-found]
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import (
             Ed25519PrivateKey,
             Ed25519PublicKey,
         )
-        from cryptography.hazmat.primitives.serialization import (
+        from cryptography.hazmat.primitives.serialization import (  # type: ignore[import-not-found]
             Encoding,
             PublicFormat,
             load_pem_private_key,
