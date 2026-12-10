@@ -394,7 +394,14 @@ _MAX_VALUE = 8192  # a longer value is not kept (the variable stays unknown)
 _MAX_EXPANDED = 256 * 1024  # total text added by substitutions; past it the scope overflows (the line is refused)
 _MAX_ALTERNATIVES = 16  # values one variable may hold at once; one more and the line is refused
 _MAX_READINGS = 64  # readings of one command (every combination of its variables' values); past it the line is refused
-_MAX_PIPE_READINGS = 64  # combinations of readings checked for one pipeline; past it the line is refused
+# A for/select loop over a list of plain words: every word is checked on its own, so a long list of harmless words is read
+# in full instead of being refused at _MAX_ALTERNATIVES. Past these (distinct words of one list, plus the value the
+# variable may keep; readings of one command whose several-valued variables all come from such lists) the line is refused.
+_MAX_LOOP_ALTERNATIVES = 256
+_MAX_LOOP_READINGS = 256
+# Combinations of readings checked for one pipeline; past it the line is refused. As large as the readings one command
+# over a loop list may have (_MAX_LOOP_READINGS), so such a command is not refused here instead.
+_MAX_PIPE_READINGS = 256
 _VAR_ASSIGN_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=([\s\S]*)\Z")
 _VAR_REF_RE = re.compile(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))")
 _VAR_SOLE_REF_RE = re.compile(r"^\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))\Z")
@@ -440,6 +447,7 @@ class _Vars:
 
     __slots__ = (
         "vars", "assignments", "expanded", "overflow", "has_multi", "parens", "braces", "blocks", "after_and_or", "cases",
+        "loop_vars",
     )
 
     def __init__(self) -> None:
@@ -448,6 +456,8 @@ class _Vars:
         self.expanded = 0
         self.overflow = False
         self.has_multi = False
+        # The variables whose values come from the word list of a for/select loop (see _MAX_LOOP_ALTERNATIVES).
+        self.loop_vars: set = set()
         # Where the line has got to: inside a ( ) group, a { } group or an if/while/for/case block, or right after && or ||.
         self.parens = 0
         self.braces = 0
@@ -461,6 +471,8 @@ class _Vars:
         for name in self.__slots__:
             if name == "vars":
                 c.vars = {k: list(v) for k, v in self.vars.items()}
+            elif name == "loop_vars":
+                c.loop_vars = set(self.loop_vars)
             else:
                 setattr(c, name, getattr(self, name))
         return c
@@ -501,9 +513,10 @@ class _Vars:
                         seen.add(n)
                         names.append(n)
         total = 1
+        cap = _MAX_LOOP_READINGS if names and all(n in self.loop_vars for n in names) else _MAX_READINGS
         for n in names:
             total *= len(self.vars[n])
-            if total > _MAX_READINGS:
+            if total > cap:
                 self.overflow = True
                 total = 1
                 names = []
@@ -561,17 +574,18 @@ class _Vars:
             return None
         if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*\Z", out[i + 1]):
             return None
-        # Past the number of values one variable may hold the rest does not matter: _record refuses the line.
+        # Every word counts, harmless or not: past the number of values a loop variable may hold the rest does not
+        # matter, _record refuses the line.
         seen: Dict[str, None] = {}
         for w in out[i + 3:]:
             if w and w not in seen and not _LOOP_NONLITERAL_RE.search(w):
                 seen[w] = None
-                if len(seen) > _MAX_ALTERNATIVES:
+                if len(seen) > _MAX_LOOP_ALTERNATIVES:
                     break
         vals = list(seen)
         return (out[i + 1], vals) if vals else None
 
-    def _record(self, name: str, values: List[str], conditional: bool) -> None:
+    def _record(self, name: str, values: List[str], conditional: bool, loop: bool = False) -> None:
         alts: List[Optional[str]] = []
         for v in values:
             v2: Optional[str] = None if len(v) > _MAX_VALUE else v
@@ -583,10 +597,18 @@ class _Vars:
                 if alt not in merged:
                     merged.append(alt)
             alts = merged
+        # A loop variable (and a later assignment that may not run, which adds to it) keeps the larger cap of a loop list;
+        # a plain assignment that always runs replaces it with an ordinary value.
+        from_loop = loop or (conditional and name in self.loop_vars)
+        if from_loop:
+            self.loop_vars.add(name)
+        else:
+            self.loop_vars.discard(name)
         if all(v is None for v in alts):
             self.vars.pop(name, None)
+            self.loop_vars.discard(name)
             return
-        if len(alts) > _MAX_ALTERNATIVES:
+        if len(alts) > (_MAX_LOOP_ALTERNATIVES if from_loop else _MAX_ALTERNATIVES):
             self.overflow = True
             return
         self.vars[name] = alts
@@ -647,7 +669,7 @@ class _Vars:
                 self.overflow = True
                 return outs
             for n, values in loops.items():
-                self._record(n, values, True)
+                self._record(n, values, True, True)
         if not lists:
             return outs
         self.assignments += max(len(pairs) for pairs in lists)

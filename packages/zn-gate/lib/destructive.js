@@ -1173,8 +1173,9 @@ function on(rule) { return ENABLED === null || ENABLED.has(rule); }
 // Most backtick substitutions read from a changed folder in one command line; past it the line is refused.
 const MAX_TICK_READS = 200;
 
-// Most combinations of readings checked for one pipeline; past it the line is refused.
-const MAX_PIPE_READINGS = 64;
+// Most combinations of readings checked for one pipeline; past it the line is refused. As large as the readings one
+// command over a loop list may have (shell-vars MAX_LOOP_READINGS), so such a command is not refused here instead.
+const MAX_PIPE_READINGS = 256;
 
 /* A pipeline whose commands each have several readings is checked once for every combination. */
 function checkPipelineReadings(pipe, known) {
