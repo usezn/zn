@@ -8,12 +8,11 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
 
-from zn_gate import cli, evidence, evidence_checkpoints as ck, evidence_pack
+from zn_gate import evidence, evidence_checkpoints as ck, evidence_pack
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 NODE_CLI = REPO_ROOT / "packages" / "zn-gate" / "bin" / "cli.js"
