@@ -99,7 +99,7 @@ const ALLOWED_BARE_NAMES = new Set([
 const CONFIG_EXTENSIONS = new Set(['json', 'jsonc', 'json5', 'yaml', 'yml', 'toml', 'xml']);
 const SAFE_CONFIG_NAMES = new Set([
   'package.json', 'package-lock.json', 'npm-shrinkwrap.json', 'composer.json', 'deno.json', 'deno.jsonc', 'jsconfig.json', 'turbo.json', 'renovate.json',
-  'cargo.toml', 'pyproject.toml', 'rustfmt.toml', 'pnpm-workspace.yaml', 'docker-compose.yml', 'docker-compose.yaml', 'compose.yml', 'compose.yaml',
+  'cargo.toml', 'pyproject.toml', 'rustfmt.toml', 'pnpm-workspace.yaml',
   'pom.xml', 'mkdocs.yml',
 ]);
 const SAFE_CONFIG_RE = /^tsconfig(?:\.[a-z0-9-]+)?\.json$/;
