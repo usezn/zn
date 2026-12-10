@@ -102,7 +102,7 @@ Find the command you ran, then the symptom that matches.
 - [An environment flag is set but zn says it is off, and other protected-path wordings](#26-an-environment-flag-is-set-but-zn-says-it-is-off-and-other-protected-path-wordings)
 - [Hooks are installed but your agent shows no zn-gate activity](#hooks-are-installed-but-your-agent-shows-no-zn-gate-activity)
 - ["`zn unlock` fails on a computer with no keychain"](#zn-unlock-fails-on-a-computer-with-no-keychain)
-- [Messages from commands you run yourself](#messages-from-commands-you-run-yourself): files and folders; the gateway; `zn team`; vault commands; `connect` and `disconnect`; the Python package
+- [Messages from commands you run yourself](#messages-from-commands-you-run-yourself): files and folders; hooks and agents; the gateway; `zn team`; vault commands; `connect` and `disconnect`; the Python package
 - [Also useful](#also-useful): TLS certificates and trust stores; npm EACCES
 
 ## Which command first?
@@ -873,6 +873,18 @@ Two more messages are not about flags. `zn-gate reach: <folder> is not a folder`
 
 This is not a refusal of the flags. It is the result of the check: the files of the pack do not match its `manifest.json`, and the lines after the message say which. Do not use that pack as evidence. Keep the original, and write a new pack from the log with `zn-gate evidence pack --out <new folder>`.
 
+### "zn-gate: the pack stopped. `<reason>`. `<folder>` was not written." / "... is incomplete: do not use it."
+
+**What it means:** `evidence pack` could not finish. This is a failure while reading the log or writing the files, not a mistake in the flags. The reason is a short plain sentence (a file that could not be read, a full disk, a missing permission). The end of the line tells you what is left in the folder: `was not written` means nothing was created, and `is incomplete: do not use it` means the folder was created and holds part of the pack.
+
+**What to do:** fix what the reason names (see [Messages about files and folders](#messages-about-files-and-folders) for the wording of disk and permission problems), delete the incomplete folder yourself, and run `zn-gate evidence pack --out <new folder>` again. A pack has a `manifest.json` that is written last: a folder without it is incomplete, and `zn-gate evidence pack --check <folder>` says so. The exit code is `1`.
+
+### "zn-gate: the manifest was not written. `<reason>`"
+
+**What it means:** `evidence export --manifest --output FILE` writes the export first and then a `FILE.manifest.json` next to it. The export was written and the manifest could not be (a full disk or a folder you cannot write to, for example). The export file is still there; only the summary is missing. The exit code is `1`.
+
+**What to do:** fix what the reason names and run the same export again. If `FILE.manifest.json` already exists or is a link, the message is a different one: "... already exists or is a link; --manifest does not overwrite it" (exit code `2`). Remove that file or choose another `--output`.
+
 ## 25. zn says it could not check the last answer, passed an event through (fail-open), or could not record a block
 
 zn checks what your agent does and what it writes. Normally, when zn cannot check something, it blocks the action or withholds the output. This is called fail-closed. The opposite, fail-open, lets the action pass without a check. Fail-open happens in two cases:
@@ -1594,6 +1606,26 @@ When a command cannot read or write a file or folder, zn-gate says what is wrong
 
 **What to do:** move the folder to a shorter path, or choose another path without circular links, then run the command again.
 
+### Messages about hooks and agents
+
+#### "zn will not keep its hook launcher in `<folder>`: `<why>`"
+
+**What happened:** `zn hooks install` (and `init`) for Claude Code, Codex, Cursor, Gemini CLI, Antigravity and ZCode writes a small launcher script that your agent runs on every tool call. If someone else could replace that script, they could run commands as you. So zn first checks the folder that holds it (`~/.zn/hooks`, or the folder in `ZN_HOOK_DIR`) and refuses one it cannot trust. The words after the folder say why: it is a link, it is not a folder, it belongs to another user, other users can write to it (the message shows the mode), a folder above it is a link or can be written by others, or the folder cannot be created. On Windows the reasons are about links, junctions, synced folders (OneDrive) and who can change the folder (only you, SYSTEM, Administrators and TrustedInstaller may). Nothing was installed.
+
+**What to do:** follow the step in the message. If you set `ZN_HOOK_DIR`, the simplest fix is to unset it, so that zn uses `~/.zn/hooks`. Otherwise choose a folder that you own, whose path has no link, and where every folder above it belongs to you or to root and cannot be written by anyone else. `/tmp` and shared folders do not qualify, even with the sticky bit. If the message says a folder can be written by others and it is yours, `chmod g-w,o-w <folder>` closes it. Then run `zn hooks install <agent>` again.
+
+#### "could not make the folder private (`<why>`)"
+
+**What happened:** this is the Windows side of the message above. zn creates the launcher folder so that only your Windows account can use it, and Windows did not let it set those permissions. The text in brackets is either `unexpected account id` or the reason the system PowerShell gave (or its exit code).
+
+**What to do:** unset `ZN_HOOK_DIR` so that zn uses the `.zn\hooks` folder in your home folder, or point it to a folder on a local NTFS drive where your account can change permissions. Check that Windows PowerShell starts in your own terminal, then run `zn hooks install <agent>` again. Run it with `ZN_VERBOSE=1` for more detail.
+
+#### `unknown agent "<name>"`
+
+**What happened:** the name you gave is not an agent zn knows. `zn hooks install` and `zn hooks uninstall` print `unknown agent "<name>".`, suggest the nearest name when there is one (`Did you mean "<name>"?`) and list the supported agents. `zn-gate audit --agents` prints `unknown agent "<name>" (known: ..., all)`. The hook entry point itself (`zn-gate hook <agent>`, which your agent calls) exits with `1` for an agent it does not know. Nothing was changed.
+
+**What to do:** use one of the names in the list. Capital letters do not matter. If the name came from a hook command that an agent runs, the hook was written for an agent name that is not in this version of zn-gate: run `zn hooks install <agent>` again with the right name, and update zn-gate if the agent is new.
+
 ### Messages when the gateway starts (`zn start`)
 
 `zn start` runs the zn gateway, which reads tool calls on its input and checks them. Most of these messages stop it before it starts and name the setting that fixes the problem. Settings live in `zn.json`; `zn init` writes a settings file that lists every setting zn knows.
@@ -1854,6 +1886,18 @@ The problems with the key you paste are in [section 7](#7-zn-gate-connect-does-n
 
 **What to do:** check your internet connection and run `zn-gate disconnect --revoke` again, or revoke the key on the dashboard shown in the message.
 
+#### "[zn-gate] Connected, but the saved key is not readable (or does not match the marker), so prompts are checked locally only. Run zn-gate status."
+
+**What happened:** `zn-gate connect` left its setting on, but zn cannot read the key it saved right now. The usual causes are a locked vault, an empty or locked system keychain, or a setting that does not match the saved key. zn does not fall back to a key in `ZN_API_KEY` in this case, and it sends nothing to the cloud. Prompts are checked with the local rules on your machine. The result carries `fallback: true` and `cloud_error: "no API key available (run zn-gate status)"`. The line is printed once per run.
+
+**What to do:** run `zn-gate status` to see where zn looks for the key. If the vault is locked, run `zn unlock`. If the key is gone or does not match, run `zn-gate connect --reconnect` to replace it. If you no longer want the cloud check, run `zn-gate disconnect`.
+
+#### "[zn-gate] Warning: the cloud model was unavailable, so this verdict comes from the cloud gate fallback rules, not from its model."
+
+**What happened:** `zn-gate analyze` reached the cloud service, but the service could not reach its own model, so it answered from its rules alone. The result is marked `"degraded": true` with `"degraded_reason": "model unavailable, rules only"`. This is not a failure of your key or your connection, and it is not the local fallback: the verdict still came from the cloud service, but not from its model.
+
+**What to do:** nothing is needed to keep working. The verdict comes from rules only, so run the same text again a little later if it matters. If it keeps happening, check the [status page](https://usezn.com/status/?utm_source=github&utm_medium=docs&utm_campaign=status). The same warning is printed by the Python package.
+
 ### Messages from the Python package
 
 The `zn-gate` command of the Python package protects agents you build yourself. Some commands live only in the npm package.
@@ -1863,6 +1907,12 @@ The `zn-gate` command of the Python package protects agents you build yourself. 
 **What happened:** you ran a command that only the npm package has, such as `init`, `hooks`, `report`, `connect` or `disconnect`. Nothing was changed. The message prints the command that works.
 
 **What to do:** run it with Node.js 18 or later, for example `npx -y zn-gate init`. To see the help of the npm package, run `npx -y zn-gate --help`.
+
+#### "no usable API key (16 to 256 letters, digits, dot, underscore or dash)"
+
+**What happened:** you turned on the cloud check in the Python package (`ZN_CLOUD=1` with a key in `ZN_API_KEY` or the `api_key` argument), but the key does not have the shape of an API key: it is empty after trimming spaces, shorter than 16 or longer than 256 characters, or it holds a character other than letters, digits, dot, underscore and dash (a quote, a space inside the key or a line break from a bad paste, for example). zn does not send it. The text was checked with the local rules, and the result has `"mode": "oss-local-fallback"`, `"fallback": true` and this sentence as `cloud_error`. With `ZN_VERBOSE=1` it is also printed as "Cloud gate error (no usable API key ...)". The key is never shown in the message. If you call the function that talks to the cloud directly (`analyze_cloud`), it raises `ValueError` with this text.
+
+**What to do:** copy the key again from your dashboard, without quotes or spaces around it, and set it again: `export ZN_API_KEY=...` (macOS or Linux) or `$env:ZN_API_KEY = "..."` (Windows PowerShell). The Node.js package does not count a key of the wrong shape as an opt-in: it stays on the local rules.
 
 #### "Error: target path not found"
 
