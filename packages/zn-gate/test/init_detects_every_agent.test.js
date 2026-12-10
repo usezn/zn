@@ -19,7 +19,8 @@ function tempDir(t, prefix) {
   return d;
 }
 
-// The program each agent runs as. Antigravity is found by its folder only (see below).
+// The program each agent runs as (every adapter but Antigravity looks for it on PATH first, then for its folder; ZCode's program is zcode).
+// Antigravity is found by its folder only (see below).
 const PROGRAM = { 'claude-code': 'claude', codex: 'codex', cursor: 'cursor', opencode: 'opencode', copilot: 'copilot', gemini: 'gemini', zcode: 'zcode' };
 
 /* A PATH folder holding an executable stub for one program (named the three ways Windows may look for it). */
@@ -66,7 +67,7 @@ for (const id of AGENT_IDS.filter((i) => PROGRAM[i])) {
   test('plan: ' + id + ' alone on PATH is found, with a step to set it up', async (t) => {
     const m = emptyMachine(t);
     const env = { HOME: m.home, PATH: binWith(t, PROGRAM[id]) };
-    const { items } = await plan({ ...m, env, claude: path.resolve('/opt/bin/claude'), temporary: false });
+    const { items } = await plan({ ...m, env, claude: id === 'claude-code' ? path.resolve('/opt/bin/claude') : null, temporary: false });
     assert.deepEqual(items.filter((i) => i.found).map((i) => i.id), [id]);
     assert.ok(items.find((i) => i.id === id).steps.length > 0);
   });
