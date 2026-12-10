@@ -3,7 +3,7 @@
 // cyclonedx-npm lists the JavaScript dependencies only, so the two launcher binaries
 // that ship in lib/native, and the Rust standard library and musl libc they are linked
 // with, would be missing from the SBOM. This adds each launcher found in the native
-// folder (type "file", with its SHA-256) plus the two statically linked libraries.
+// folder (type "application", with its SHA-256) plus the two statically linked libraries.
 //
 // Usage: node add-sbom-launchers.js <sbom.cdx.json> <native-dir> <rust-version> [--require-all]
 //   --require-all: fail unless both launchers are present (release builds).
