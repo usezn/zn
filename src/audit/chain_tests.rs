@@ -550,24 +550,92 @@ fn an_encrypted_payload_is_covered_by_an_hmac_and_checked_with_the_key() {
 }
 
 #[test]
-fn rewriting_the_encrypted_payload_for_a_key_upgrade_keeps_the_chain_valid() {
+fn the_neighbour_cleanup_is_recorded_in_the_chain() {
     let d = dir();
     let p = db_in(&d);
-    let v = AuditVault::new(&p, Some("example-passphrase")).unwrap();
+    let key = Some("example-passphrase");
+    let v = AuditVault::new(&p, key).unwrap();
     v.log(AuditEntry::new("TOOL_CALL", "t", "ALLOWED").with_payload("ls ./example"))
         .unwrap();
-    // The neighbour cleanup clears the payload column of NEAREST_NEIGHBOR rows.
+    v.log(AuditEntry::new("NEAREST_NEIGHBOR", "t", "AUDIT").with_payload("close text one"))
+        .unwrap();
+    v.log(AuditEntry::new("NEAREST_NEIGHBOR", "t", "AUDIT").with_payload("close text two"))
+        .unwrap();
+    drop(v);
+    // The next start clears the payloads of neighbour rows and writes a PAYLOAD_CLEANUP row.
+    let _v = AuditVault::new(&p, key).unwrap();
+    let c = open(&p);
+    let left: i64 = c
+        .query_row(
+            "SELECT COUNT(*) FROM audit_logs WHERE event = 'NEAREST_NEIGHBOR' AND payload IS NOT NULL",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(left, 0);
+    let note: String = c
+        .query_row(
+            "SELECT policy_match FROM audit_logs WHERE event = 'PAYLOAD_CLEANUP'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(note.starts_with("cleared=2;"), "{note}");
+    let r = chain::verify_path(&p, key, None).unwrap();
+    assert!(r.is_ok(), "{r:?}");
+    assert_eq!(r.payload_mismatches, 0);
+}
+
+#[test]
+fn a_neighbour_payload_removed_without_a_cleanup_row_is_found() {
+    let d = dir();
+    let p = db_in(&d);
+    let v = AuditVault::new(&p, None).unwrap();
     v.log(AuditEntry::new("NEAREST_NEIGHBOR", "t", "AUDIT").with_payload("close text"))
         .unwrap();
+    fill(&v, 2);
     open(&p)
         .execute(
             "UPDATE audit_logs SET payload = NULL WHERE event = 'NEAREST_NEIGHBOR'",
             [],
         )
         .unwrap();
-    let r = chain::verify_path(&p, Some("example-passphrase"), None).unwrap();
-    assert!(r.is_ok(), "{r:?}");
-    // The same on any other event is a finding.
+    let r = check(&p);
+    assert!(r.broken.is_none(), "the chain itself is intact");
+    assert_eq!(r.payload_mismatches, 1);
+    assert!(!r.is_ok());
+}
+
+#[test]
+fn an_extra_payload_removed_before_a_cleanup_is_found() {
+    let d = dir();
+    let p = db_in(&d);
+    let v = AuditVault::new(&p, None).unwrap();
+    v.log(AuditEntry::new("NEAREST_NEIGHBOR", "t", "AUDIT").with_payload("close one"))
+        .unwrap();
+    v.log(AuditEntry::new("NEAREST_NEIGHBOR", "t", "AUDIT").with_payload("close two"))
+        .unwrap();
+    drop(v);
+    // Someone clears the first row, then the start-up cleanup records only the second one.
+    open(&p)
+        .execute(
+            "UPDATE audit_logs SET payload = NULL WHERE rowid = (SELECT MIN(rowid) FROM audit_logs)",
+            [],
+        )
+        .unwrap();
+    let _v = AuditVault::new(&p, None).unwrap();
+    let r = check(&p);
+    assert!(r.payload_mismatches >= 1, "{r:?}");
+    assert!(!r.is_ok());
+}
+
+#[test]
+fn a_payload_cleared_on_any_other_event_is_found() {
+    let d = dir();
+    let p = db_in(&d);
+    let v = AuditVault::new(&p, Some("example-passphrase")).unwrap();
+    v.log(AuditEntry::new("TOOL_CALL", "t", "ALLOWED").with_payload("ls ./example"))
+        .unwrap();
     open(&p)
         .execute(
             "UPDATE audit_logs SET payload = NULL WHERE event = 'TOOL_CALL'",
@@ -576,6 +644,123 @@ fn rewriting_the_encrypted_payload_for_a_key_upgrade_keeps_the_chain_valid() {
         .unwrap();
     let r = chain::verify_path(&p, Some("example-passphrase"), None).unwrap();
     assert_eq!(r.payload_mismatches, 1);
+}
+
+#[test]
+fn a_damaged_tail_does_not_stop_logging_and_is_reported() {
+    for damage in [
+        "UPDATE audit_logs SET row_hash = 'not a hash' WHERE rowid = 5",
+        "UPDATE audit_logs SET row_hash = zeroblob(7) WHERE rowid = 5",
+    ] {
+        let d = dir();
+        let p = db_in(&d);
+        let v = AuditVault::new(&p, None).unwrap();
+        fill(&v, 5);
+        open(&p).execute(damage, []).unwrap();
+        // Logging keeps working: a new segment starts with a CHAIN_BREAK row.
+        fill(&v, 3);
+        let r = check(&p);
+        let b = r.broken.clone().expect("the damaged row is reported");
+        assert_eq!(b.rowid, 5, "{damage}");
+        assert!(!r.is_ok());
+        assert_eq!(r.breaks, 1);
+        // The row after the break is the CHAIN_BREAK row and the 3 new rows verify.
+        assert_eq!(r.chained, 4 + 1 + 3, "{r:?}");
+        assert_eq!(r.unverified, 1);
+        let n: i64 = open(&p)
+            .query_row(
+                "SELECT COUNT(*) FROM audit_logs WHERE event = 'CHAIN_BREAK'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(n, 1);
+        // Another write adds no second marker.
+        fill(&v, 1);
+        assert_eq!(check(&p).breaks, 1);
+    }
+}
+
+#[test]
+fn a_removed_last_row_hash_that_is_null_is_reported_without_stopping_logging() {
+    let d = dir();
+    let p = db_in(&d);
+    let v = AuditVault::new(&p, None).unwrap();
+    fill(&v, 4);
+    open(&p)
+        .execute("UPDATE audit_logs SET row_hash = NULL WHERE rowid = 4", [])
+        .unwrap();
+    fill(&v, 2);
+    let r = check(&p);
+    assert!(r.broken.is_some());
+    assert!(!r.is_ok());
+}
+
+#[test]
+fn the_payload_hash_covers_the_redacted_text_that_is_stored() {
+    let d = dir();
+    let p = db_in(&d);
+    let v = AuditVault::new(&p, None).unwrap();
+    let raw = "config key AKIAIOSFODNN7EXAMPLE";
+    v.log(AuditEntry::new("TOOL_CALL", "t", "ALLOWED").with_payload(raw))
+        .unwrap();
+    let (stored, hash): (String, Vec<u8>) = open(&p)
+        .query_row("SELECT payload, payload_sha256 FROM audit_logs", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    assert!(!stored.contains("AKIAIOSFODNN7EXAMPLE"), "{stored}");
+    assert_eq!(hash, Sha256Of::hash(&stored));
+    assert_ne!(
+        hash,
+        Sha256Of::hash(raw),
+        "the hash of the unredacted text must not be kept"
+    );
+    let r = check(&p);
+    assert!(r.is_ok(), "{r:?}");
+    assert_eq!(r.payloads_checked, 1);
+}
+
+#[test]
+fn a_wrong_key_is_not_a_clean_exit() {
+    let d = dir();
+    let p = db_in(&d);
+    let v = AuditVault::new(&p, Some("example-passphrase")).unwrap();
+    v.log(AuditEntry::new("TOOL_CALL", "t", "ALLOWED").with_payload("ls ./example"))
+        .unwrap();
+    let r = chain::verify_path(&p, Some("another-passphrase"), None).unwrap();
+    assert_eq!(r.key, KeyState::Wrong);
+    assert!(!r.is_ok());
+    assert_eq!(r.exit_code(), 3);
+    assert_eq!(
+        chain::run_verify(&p, Some("another-passphrase"), None, None).unwrap(),
+        3
+    );
+    // A real finding still wins over the key message.
+    open(&p)
+        .execute("UPDATE audit_logs SET tool_name = 'edited'", [])
+        .unwrap();
+    assert_eq!(
+        chain::run_verify(&p, Some("another-passphrase"), None, None).unwrap(),
+        1
+    );
+}
+
+#[test]
+fn an_edited_unencrypted_payload_that_starts_with_v2_is_found() {
+    let d = dir();
+    let p = db_in(&d);
+    let v = AuditVault::new(&p, None).unwrap();
+    v.log(AuditEntry::new("TOOL_CALL", "t", "ALLOWED").with_payload("v2:looks:encrypted"))
+        .unwrap();
+    assert!(check(&p).is_ok());
+    open(&p)
+        .execute("UPDATE audit_logs SET payload = 'v2:something:else'", [])
+        .unwrap();
+    let r = check(&p);
+    assert_eq!(r.payload_mismatches, 1);
+    assert_eq!(r.payloads_unchecked, 0);
+    assert!(!r.is_ok());
 }
 
 #[test]

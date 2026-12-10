@@ -481,15 +481,25 @@ impl AuditVault {
             .as_deref()
             .map(crate::scrubber::Scrubber::redact_for_log);
 
-        // Encrypt payload if key is available; drop it when storage is off.
-        let payload = if !self.store_payloads {
-            None
-        } else if let (Some(key_bytes), Some(p_raw)) = (&self.encryption_key, &entry.payload) {
-            let encoded = encrypt_payload(key_bytes, &entry.id, entry.namespace.as_deref(), p_raw)?;
-            Some(encoded)
+        // The one text that is stored (already redacted) is both encrypted and hashed, so the hash
+        // always covers exactly what the row holds. It is dropped when storage is off.
+        let stored_plain: Option<&str> = if self.store_payloads {
+            entry.payload.as_deref()
         } else {
-            entry.payload.clone()
+            None
         };
+        let payload = match (&self.encryption_key, stored_plain) {
+            (Some(key_bytes), Some(p)) => Some(encrypt_payload(
+                key_bytes,
+                &entry.id,
+                entry.namespace.as_deref(),
+                p,
+            )?),
+            (None, Some(p)) => Some(p.to_string()),
+            (_, None) => None,
+        };
+        let payload_sha256 =
+            stored_plain.map(|p| chain::payload_digest(self.encryption_key.as_ref(), p));
 
         let nearest_neighbor = entry.nearest_neighbor.clone();
         let fusion = entry
@@ -498,11 +508,6 @@ impl AuditVault {
             .map(serde_json::to_string)
             .transpose()
             .map_err(|e| anyhow!("Fusion evidence serialization failed: {}", e))?;
-        // The payload hash covers the redacted plain text, taken before encryption.
-        let payload_sha256 = match (&entry.payload, self.store_payloads) {
-            (Some(p), true) => Some(chain::payload_digest(self.encryption_key.as_ref(), p)),
-            _ => None,
-        };
         // The write lock is taken before the last hash is read, so two processes cannot chain
         // onto the same row; the hash and the row commit together.
         let written = chain::begin(&conn).and_then(|()| {
@@ -1190,10 +1195,16 @@ fn scrub_legacy_neighbours(conn: &mut Connection) -> Result<usize> {
     // A NEAREST_NEIGHBOR row never keeps a payload: the reference is in
     // `nearest_neighbor`, and an old payload held the text of the neighbour
     // (also when that column is empty or already a reference).
+    let cleared_ids = chain::chained_neighbour_payload_ids(&tx)?;
     changed += tx.execute(
         "UPDATE audit_logs SET payload = NULL WHERE event = 'NEAREST_NEIGHBOR' AND payload IS NOT NULL",
         [],
     )?;
+    // The clearing of payloads of chained rows is written to the chain, so a verifier can tell it
+    // from a payload that someone removed.
+    if !cleared_ids.is_empty() {
+        chain::record_cleanup(&tx, &cleared_ids)?;
+    }
     // Nothing in clear may remain; otherwise the whole cleanup is undone.
     let payloads_left: i64 = tx.query_row(
         "SELECT COUNT(*) FROM audit_logs WHERE event = 'NEAREST_NEIGHBOR' AND payload IS NOT NULL",

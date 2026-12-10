@@ -13,11 +13,17 @@
 //! separately; the first chained row after an upgrade is a `CHAIN_START` row that records how many
 //! of them there were.
 //!
+//! A damaged hash at the end of the chain (an edited or removed row) never stops the gateway from
+//! logging: the next write starts a new segment with a `CHAIN_BREAK` row, and `zn audit verify`
+//! reports the break and then checks the new segment.
+//!
 //! The columns `payload`, `nearest_neighbor`, `fusion` and `anomaly_score` are not hashed, because
-//! upgrades and cleanups legitimately rewrite them. The payload is covered by `payload_sha256`,
-//! the hash of the redacted plain text taken when the row is written: a plain SHA-256 when the
-//! database has no key, and an HMAC under a key derived from the audit key when it has one (so a
-//! short, guessable command cannot be confirmed from the hash alone).
+//! upgrades and cleanups legitimately rewrite them. The stored payload is covered by
+//! `payload_sha256`, the hash of the redacted plain text that is stored (before encryption): a plain
+//! SHA-256 when the database has no key, and an HMAC under a key derived from the audit key when it
+//! has one (so a short, guessable command cannot be confirmed from the hash alone). The one
+//! legitimate payload removal, the clearing of `NEAREST_NEIGHBOR` payloads at start, is written to
+//! the chain as a `PAYLOAD_CLEANUP` row that names the rows it cleared.
 
 use anyhow::{anyhow, Result};
 use rusqlite::{types::ValueRef, Connection, OpenFlags};
@@ -29,7 +35,12 @@ const PAYLOAD_KEY_LABEL: &[u8] = b"zn-audit-payload-hash-v1";
 const GENESIS: [u8; 32] = [0u8; 32];
 /// Event of the row that starts a chain on a database that already held rows.
 pub const CHAIN_START_EVENT: &str = "CHAIN_START";
+/// Event of the row that starts a new segment after a damaged tail.
+pub const CHAIN_BREAK_EVENT: &str = "CHAIN_BREAK";
+/// Event of the row that records the clearing of `NEAREST_NEIGHBOR` payloads.
+pub const PAYLOAD_CLEANUP_EVENT: &str = "PAYLOAD_CLEANUP";
 const CHAIN_START_KEY: &str = "unchained_rows=";
+const NEIGHBOUR_EVENT: &str = "NEAREST_NEIGHBOR";
 /// Most payload findings listed; the count is always complete.
 const MAX_LISTED: usize = 20;
 
@@ -68,8 +79,8 @@ fn hmac_sha256(key: &[u8], msg: &[u8]) -> [u8; 32] {
     out
 }
 
-/// Hash of a payload's redacted plain text: SHA-256 without a key, HMAC with a key derived from the
-/// audit key when there is one.
+/// Hash of the stored payload text: SHA-256 without a key, HMAC with a key derived from the audit
+/// key when there is one.
 pub(super) fn payload_digest(key: Option<&[u8; 32]>, plaintext: &str) -> [u8; 32] {
     match key {
         None => {
@@ -155,57 +166,101 @@ pub(super) fn rollback(conn: &Connection) {
     let _ = conn.execute_batch("ROLLBACK");
 }
 
-/// The hash the next row chains onto. On a database that holds rows but no chain yet, this writes
-/// the `CHAIN_START` row first (inside the caller's transaction).
-pub(super) fn tail(conn: &Connection) -> Result<[u8; 32]> {
-    let last: Option<Vec<u8>> = conn
-        .query_row(
-            "SELECT row_hash FROM audit_logs WHERE row_hash IS NOT NULL ORDER BY rowid DESC LIMIT 1",
-            [],
-            |r| r.get(0),
-        )
-        .map(Some)
-        .or_else(|e| match e {
-            rusqlite::Error::QueryReturnedNoRows => Ok(None),
-            other => Err(other),
-        })?;
-    if let Some(h) = last {
-        return <[u8; 32]>::try_from(h.as_slice())
-            .map_err(|_| anyhow!("The last audit row has a damaged hash"));
-    }
-    let unchained: i64 = conn.query_row("SELECT COUNT(*) FROM audit_logs", [], |r| r.get(0))?;
-    if unchained == 0 {
-        return Ok(GENESIS);
-    }
+/// Write a marker row (no payload) onto `prev` and return its hash.
+fn insert_marker(conn: &Connection, prev: &[u8; 32], event: &str, note: &str) -> Result<[u8; 32]> {
     let id = uuid::Uuid::new_v4().to_string();
     let timestamp = chrono::Utc::now().to_rfc3339();
-    let note = format!("{CHAIN_START_KEY}{unchained}");
     let fields = RowFields {
         id: &id,
         timestamp: &timestamp,
-        event: CHAIN_START_EVENT,
+        event,
         tool_name: "audit",
         status: "INFO",
-        policy_match: Some(&note),
+        policy_match: Some(note),
         agent_id: None,
         namespace: None,
         payload_sha256: None,
     };
-    let hash = row_digest(&GENESIS, &fields);
+    let hash = row_digest(prev, &fields);
     conn.execute(
         "INSERT INTO audit_logs (id, timestamp, event, tool_name, status, policy_match, row_hash)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-        rusqlite::params![
-            id,
-            timestamp,
-            CHAIN_START_EVENT,
-            "audit",
-            "INFO",
-            note,
-            &hash[..]
-        ],
+        rusqlite::params![id, timestamp, event, "audit", "INFO", note, &hash[..]],
     )?;
     Ok(hash)
+}
+
+/// The hash the next row chains onto.
+///
+/// - On a database that holds rows but no chain yet, this writes the `CHAIN_START` row first.
+/// - When the last hash is damaged (the wrong size or type, so a row at the end was edited or its
+///   hash removed), this writes a `CHAIN_BREAK` row that starts a new segment, so one damaged row
+///   never stops the gateway from logging. `zn audit verify` reports the break.
+///
+/// Both run inside the caller's transaction.
+pub(super) fn tail(conn: &Connection) -> Result<[u8; 32]> {
+    let last: Option<rusqlite::types::Value> = match conn.query_row(
+        "SELECT row_hash FROM audit_logs WHERE row_hash IS NOT NULL ORDER BY rowid DESC LIMIT 1",
+        [],
+        |r| r.get(0),
+    ) {
+        Ok(v) => Some(v),
+        Err(rusqlite::Error::QueryReturnedNoRows) => None,
+        Err(e) => return Err(e.into()),
+    };
+    if let Some(rusqlite::types::Value::Blob(b)) = &last {
+        if let Ok(h) = <[u8; 32]>::try_from(b.as_slice()) {
+            return Ok(h);
+        }
+    }
+    if last.is_none() {
+        let unchained: i64 = conn.query_row("SELECT COUNT(*) FROM audit_logs", [], |r| r.get(0))?;
+        if unchained == 0 {
+            return Ok(GENESIS);
+        }
+        return insert_marker(
+            conn,
+            &GENESIS,
+            CHAIN_START_EVENT,
+            &format!("{CHAIN_START_KEY}{unchained}"),
+        );
+    }
+    warn!("The last audit hash is damaged; a new chain segment is started.");
+    insert_marker(conn, &GENESIS, CHAIN_BREAK_EVENT, "damaged_tail")
+}
+
+/// Ids of the chained `NEAREST_NEIGHBOR` rows that still hold a payload, sorted. The start-up
+/// cleanup clears these payloads, and records it with `record_cleanup`.
+pub(super) fn chained_neighbour_payload_ids(conn: &Connection) -> Result<Vec<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT id FROM audit_logs WHERE event = 'NEAREST_NEIGHBOR' AND payload IS NOT NULL
+         AND payload_sha256 IS NOT NULL AND row_hash IS NOT NULL ORDER BY id",
+    )?;
+    let ids = stmt
+        .query_map([], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(ids)
+}
+
+fn ids_digest(sorted_ids: &[String]) -> String {
+    let mut h = Sha256::new();
+    for id in sorted_ids {
+        h.update((id.len() as u64).to_be_bytes());
+        h.update(id.as_bytes());
+    }
+    hex::encode(h.finalize())
+}
+
+/// Write the `PAYLOAD_CLEANUP` row for the payloads just cleared (inside the caller's transaction).
+pub(super) fn record_cleanup(conn: &Connection, sorted_ids: &[String]) -> Result<()> {
+    let prev = tail(conn)?;
+    let note = format!(
+        "cleared={};ids_sha256={}",
+        sorted_ids.len(),
+        ids_digest(sorted_ids)
+    );
+    insert_marker(conn, &prev, PAYLOAD_CLEANUP_EVENT, &note)?;
+    Ok(())
 }
 
 /// A tip hash and a chained-row count saved earlier.
@@ -282,7 +337,12 @@ pub struct ChainReport {
     pub unchained: u64,
     pub chained: u64,
     pub tip: Option<[u8; 32]>,
+    /// The first place the chain stops verifying.
     pub broken: Option<Break>,
+    /// How many places the chain stops verifying (a new segment starts after each damaged tail).
+    pub breaks: u64,
+    /// Rows from a break up to the start of the next segment, which could not be checked.
+    pub unverified: u64,
     pub payloads_checked: u64,
     /// Encrypted payloads that could not be compared (no usable key).
     pub payloads_unchecked: u64,
@@ -294,10 +354,37 @@ pub struct ChainReport {
 }
 
 impl ChainReport {
+    /// `0` intact, `1` a finding (a break, a changed payload, a saved tip that does not match),
+    /// `3` the chain is intact but the key did not match, so encrypted payloads were not checked.
+    pub fn exit_code(&self) -> i32 {
+        if self.broken.is_some()
+            || self.payload_mismatches > 0
+            || !matches!(self.anchor, AnchorCheck::NotGiven | AnchorCheck::Match)
+        {
+            1
+        } else if self.key == KeyState::Wrong {
+            3
+        } else {
+            0
+        }
+    }
+
     pub fn is_ok(&self) -> bool {
-        self.broken.is_none()
-            && self.payload_mismatches == 0
-            && matches!(self.anchor, AnchorCheck::NotGiven | AnchorCheck::Match)
+        self.exit_code() == 0
+    }
+
+    fn mismatch(&mut self, id: &str) {
+        self.payload_mismatches += 1;
+        if self.payload_mismatch_ids.len() < MAX_LISTED {
+            self.payload_mismatch_ids.push(id.to_string());
+        }
+    }
+
+    fn note_break(&mut self, b: Break) {
+        self.breaks += 1;
+        if self.broken.is_none() {
+            self.broken = Some(b);
+        }
     }
 }
 
@@ -349,6 +436,18 @@ fn as_digest(b: &Option<Vec<u8>>) -> Result<Option<[u8; 32]>, ()> {
     }
 }
 
+/// Whether the database was set up with an encryption key (the vault refuses to open such a
+/// database without it).
+fn is_encrypted(conn: &Connection) -> bool {
+    conn.query_row(
+        "SELECT COUNT(*) FROM metadata WHERE key IN ('key_check', 'derivation_salt')",
+        [],
+        |r| r.get::<_, i64>(0),
+    )
+    .map(|n| n > 0)
+    .unwrap_or(false)
+}
+
 /// Check the chain of an open database, in `rowid` order. `key` is the derived audit key, used only
 /// to compare encrypted payloads with their hashes.
 pub fn verify_connection(
@@ -363,6 +462,8 @@ pub fn verify_connection(
         chained: 0,
         tip: None,
         broken: None,
+        breaks: 0,
+        unverified: 0,
         payloads_checked: 0,
         payloads_unchecked: 0,
         payload_mismatches: 0,
@@ -389,6 +490,7 @@ pub fn verify_connection(
         }
         return Ok(rep);
     }
+    let encrypted = is_encrypted(conn);
 
     let mut stmt = conn.prepare(
         "SELECT rowid, id, timestamp, event, tool_name, status, policy_match, agent_id, namespace,
@@ -398,19 +500,27 @@ pub fn verify_connection(
     let mut rows = stmt.query([])?;
     let mut prev = GENESIS;
     let mut started = false;
+    let mut in_break = false;
     let mut anchor_hash: Option<[u8; 32]> = None;
     let mut reached_anchor = false;
+    // Chained NEAREST_NEIGHBOR rows seen without a payload, until a PAYLOAD_CLEANUP row accounts
+    // for them.
+    let mut cleared: Vec<String> = Vec::new();
 
     while let Some(raw) = rows.next()? {
         let r = match read_row(raw) {
             Ok(r) => r,
             Err(e) => {
-                rep.broken = Some(Break {
-                    rowid: raw.get::<_, i64>(0).unwrap_or(0),
-                    id: String::new(),
-                    reason: format!("a row cannot be read ({e})"),
-                });
-                break;
+                if !in_break {
+                    rep.note_break(Break {
+                        rowid: raw.get::<_, i64>(0).unwrap_or(0),
+                        id: String::new(),
+                        reason: format!("a row cannot be read ({e})"),
+                    });
+                    in_break = true;
+                }
+                rep.unverified += 1;
+                continue;
             }
         };
         let broke = |reason: &str| Break {
@@ -418,22 +528,30 @@ pub fn verify_connection(
             id: r.id.clone(),
             reason: reason.to_string(),
         };
-        let Some(stored) = &r.row_hash else {
-            if started {
-                rep.broken = Some(broke(
+        let Some(stored_bytes) = &r.row_hash else {
+            if in_break {
+                rep.unverified += 1;
+            } else if started {
+                rep.note_break(broke(
                     "this row has no hash inside the chain (written by an older version, or its hash was removed)",
                 ));
-                break;
+                in_break = true;
+                rep.unverified += 1;
+            } else {
+                rep.unchained += 1;
             }
-            rep.unchained += 1;
             continue;
         };
         let (Ok(stored), Ok(psha)) = (
-            <[u8; 32]>::try_from(stored.as_slice()),
+            <[u8; 32]>::try_from(stored_bytes.as_slice()),
             as_digest(&r.payload_sha256),
         ) else {
-            rep.broken = Some(broke("a stored hash is damaged"));
-            break;
+            if !in_break {
+                rep.note_break(broke("a stored hash is damaged"));
+                in_break = true;
+            }
+            rep.unverified += 1;
+            continue;
         };
         let fields = RowFields {
             id: &r.id,
@@ -446,12 +564,23 @@ pub fn verify_connection(
             namespace: r.namespace.as_deref(),
             payload_sha256: psha,
         };
-        if row_digest(&prev, &fields) != stored {
-            rep.broken = Some(broke(
-                "this row was changed, or a row before it was removed, inserted or changed",
-            ));
-            break;
+        // After a break only a CHAIN_BREAK row that starts from the genesis resumes the check.
+        let good = if in_break {
+            r.event == CHAIN_BREAK_EVENT && row_digest(&GENESIS, &fields) == stored
+        } else {
+            row_digest(&prev, &fields) == stored
+        };
+        if !good {
+            if !in_break {
+                rep.note_break(broke(
+                    "this row was changed, or a row before it was removed, inserted or changed",
+                ));
+                in_break = true;
+            }
+            rep.unverified += 1;
+            continue;
         }
+        in_break = false;
         if !started {
             started = true;
             if r.event == CHAIN_START_EVENT {
@@ -461,12 +590,11 @@ pub fn verify_connection(
                     .and_then(|p| p.strip_prefix(CHAIN_START_KEY))
                     .and_then(|n| n.parse::<u64>().ok());
                 if recorded != Some(rep.unchained) {
-                    rep.broken = Some(broke(&format!(
+                    rep.note_break(broke(&format!(
                         "the chain start records {} earlier rows but {} are present",
                         recorded.map_or("an unreadable number of".to_string(), |n| n.to_string()),
                         rep.unchained
                     )));
-                    break;
                 }
             }
         }
@@ -479,7 +607,15 @@ pub fn verify_connection(
                 reached_anchor = true;
             }
         }
-        check_payload(&r, psha, key, &mut rep);
+        if r.event == PAYLOAD_CLEANUP_EVENT {
+            check_cleanup(&r, &mut cleared, &mut rep);
+        }
+        check_payload(&r, psha, key, encrypted, &mut cleared, &mut rep);
+    }
+
+    // Payloads removed from neighbour rows that no cleanup row accounts for.
+    for id in std::mem::take(&mut cleared) {
+        rep.mismatch(&id);
     }
 
     if let Some(a) = anchor {
@@ -501,53 +637,66 @@ pub fn verify_connection(
     Ok(rep)
 }
 
+/// A `PAYLOAD_CLEANUP` row must name exactly the neighbour rows seen without a payload before it.
+fn check_cleanup(r: &RowData, cleared: &mut Vec<String>, rep: &mut ChainReport) {
+    let mut ids = std::mem::take(cleared);
+    ids.sort();
+    let expected = format!("cleared={};ids_sha256={}", ids.len(), ids_digest(&ids));
+    if r.policy_match.as_deref() != Some(expected.as_str()) {
+        if ids.is_empty() {
+            rep.mismatch(&r.id);
+        }
+        for id in ids {
+            rep.mismatch(&id);
+        }
+    }
+}
+
 /// Compare a row's stored payload with `payload_sha256` (which the row hash already vouches for).
 fn check_payload(
     r: &RowData,
     psha: Option<[u8; 32]>,
     key: Option<&[u8; 32]>,
+    encrypted: bool,
+    cleared: &mut Vec<String>,
     rep: &mut ChainReport,
 ) {
-    let mismatch = |rep: &mut ChainReport| {
-        rep.payload_mismatches += 1;
-        if rep.payload_mismatch_ids.len() < MAX_LISTED {
-            rep.payload_mismatch_ids.push(r.id.clone());
-        }
-    };
     match (r.payload.as_deref(), psha) {
         (None, None) => {}
-        // The neighbour cleanup clears this column on purpose.
         (None, Some(_)) => {
-            if r.event != "NEAREST_NEIGHBOR" {
-                mismatch(rep);
+            if r.event == NEIGHBOUR_EVENT {
+                // The start-up cleanup clears these; a PAYLOAD_CLEANUP row must account for it.
+                cleared.push(r.id.clone());
+            } else {
+                rep.mismatch(&r.id);
             }
         }
-        (Some(_), None) => mismatch(rep),
+        (Some(_), None) => rep.mismatch(&r.id),
         (Some(stored), Some(want)) => {
-            let plain = if stored.starts_with(super::V2_PREFIX) {
+            let matches_plain = payload_digest(None, stored) == want
+                || key.is_some_and(|k| payload_digest(Some(k), stored) == want);
+            if matches_plain {
+                rep.payloads_checked += 1;
+            } else if encrypted && stored.starts_with(super::V2_PREFIX) {
+                // A record of an encrypted database: compare its plain text, which needs the key.
                 match key {
-                    None => {
-                        rep.payloads_unchecked += 1;
-                        return;
-                    }
+                    None => rep.payloads_unchecked += 1,
                     Some(k) => {
                         match super::decrypt_payload(k, &r.id, r.namespace.as_deref(), stored) {
-                            Some(p) => p,
-                            None => {
-                                mismatch(rep);
-                                return;
+                            Some(plain)
+                                if payload_digest(Some(k), &plain) == want
+                                    || payload_digest(None, &plain) == want =>
+                            {
+                                rep.payloads_checked += 1;
                             }
+                            _ => rep.mismatch(&r.id),
                         }
                     }
                 }
             } else {
-                stored.to_string()
-            };
-            rep.payloads_checked += 1;
-            let ok = payload_digest(None, &plain) == want
-                || key.is_some_and(|k| payload_digest(Some(k), &plain) == want);
-            if !ok {
-                mismatch(rep);
+                // A database without a key stores plain text: it must match its hash, whatever
+                // the text starts with.
+                rep.mismatch(&r.id);
             }
         }
     }
@@ -618,10 +767,21 @@ pub fn render(path: &str, rep: &ChainReport) -> String {
         None => {
             out.push_str("Chain: none yet (no row has been written by a version that chains)\n")
         }
-        Some(b) => out.push_str(&format!(
-            "Chain: BROKEN at database row {} (id {}): {}\n",
-            b.rowid, b.id, b.reason
-        )),
+        Some(b) => {
+            out.push_str(&format!(
+                "Chain: BROKEN at database row {} (id {}): {}\n",
+                b.rowid, b.id, b.reason
+            ));
+            if rep.breaks > 1 {
+                out.push_str(&format!("Places where the chain breaks: {}\n", rep.breaks));
+            }
+            if rep.unverified > 0 {
+                out.push_str(&format!(
+                    "Rows that could not be checked because of the break: {}\n",
+                    rep.unverified
+                ));
+            }
+        }
     }
     if rep.payloads_checked + rep.payloads_unchecked + rep.payload_mismatches > 0 {
         out.push_str(&format!(
@@ -629,19 +789,21 @@ pub fn render(path: &str, rep: &ChainReport) -> String {
             rep.payloads_checked, rep.payload_mismatches, rep.payloads_unchecked
         ));
         if rep.payloads_unchecked > 0 {
-            out.push_str(" (encrypted; set ZN_DB_KEY to check them)");
+            out.push_str(
+                " (encrypted; they can be checked with the key in ZN_DB_KEY, not with a key from a KMS)",
+            );
         }
         out.push('\n');
         if !rep.payload_mismatch_ids.is_empty() {
             out.push_str(&format!(
-                "Payload changed in rows with id: {}\n",
+                "Payload changed or removed in rows with id: {}\n",
                 rep.payload_mismatch_ids.join(", ")
             ));
         }
     }
     if rep.key == KeyState::Wrong {
         out.push_str(
-            "The key does not match this database: encrypted payloads were not checked.\n",
+            "The key does not match this database: encrypted payloads were not checked (exit code 3 when nothing else is wrong).\n",
         );
     }
     match &rep.anchor {
@@ -678,8 +840,8 @@ pub fn render(path: &str, rep: &ChainReport) -> String {
     out
 }
 
-/// Run `zn audit verify`: print the report, return the exit code (0 intact, 1 a finding or an
-/// error that stops the check).
+/// Run `zn audit verify`: print the report, return the exit code (`0` intact, `1` a finding or an
+/// error that stops the check, `3` intact but the key did not match).
 pub fn run_verify(
     path: &str,
     passphrase: Option<&str>,
@@ -702,7 +864,7 @@ pub fn run_verify(
     };
     let rep = verify_path(path, passphrase, anchor.as_ref())?;
     print!("{}", render(path, &rep));
-    Ok(if rep.is_ok() { 0 } else { 1 })
+    Ok(rep.exit_code())
 }
 
 /// At gateway start: check the chain and log a warning when it is broken. Never an error and never
@@ -714,6 +876,9 @@ pub fn warn_if_broken(path: &str, passphrase: Option<&str>) {
                 "Audit chain checked: {} chained rows, {} earlier rows not covered",
                 rep.chained, rep.unchained
             );
+        }
+        Ok(rep) if rep.exit_code() == 3 => {
+            warn!("The audit chain verifies, but the key does not match the database, so encrypted payloads were not checked.");
         }
         Ok(rep) => {
             let place = rep

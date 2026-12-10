@@ -329,7 +329,7 @@ async fn main() -> Result<()> {
 }
 
 /// `zn audit verify`: check the hash chain of the audit database and exit `0` when it is intact,
-/// `1` when it is not (or the check could not run).
+/// `1` when it is not (or the check could not run), `3` when it is intact but the key did not match.
 fn run_audit(args: &Args, action: &AuditAction) -> Result<()> {
     let AuditAction::Verify {
         expect,
@@ -340,9 +340,16 @@ fn run_audit(args: &Args, action: &AuditAction) -> Result<()> {
         .db_path
         .clone()
         .unwrap_or_else(|| config.audit.db_path.clone());
+    // `ZN_DB_KEY` reaches `audit.encryption_key` through the config, as for `zn start`. A key that
+    // comes from a KMS cannot be fetched here, so the payloads of such a database are not checked.
+    let passphrase = if config.kms.key_id.is_some() {
+        None
+    } else {
+        config.audit.encryption_key.as_deref()
+    };
     let code = zn::audit::chain::run_verify(
         &db_path,
-        config.audit.encryption_key.as_deref(),
+        passphrase,
         expect.as_deref(),
         anchor_file.as_deref(),
     )?;
@@ -611,7 +618,8 @@ async fn start_proxy(args: Args) -> Result<()> {
     // Check the audit hash chain in the background; a broken chain is a warning, never a reason to
     // refuse to start.
     {
-        let path = zn_config.audit.db_path.clone();
+        // The path the vault was opened with, after the `--db-path` override.
+        let path = vault.db_path().to_string();
         let key = db_key.clone();
         tokio::task::spawn_blocking(move || {
             zn::audit::chain::warn_if_broken(&path, key.as_deref())
