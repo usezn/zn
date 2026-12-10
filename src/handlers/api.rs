@@ -19,6 +19,21 @@ pub struct ApiState {
     pub consensus: Arc<crate::engine::consensus::ConsensusManager>,
 }
 
+/// What a SuperAdmin-only handler returns: the JSON body, or a refusal with its HTTP status.
+pub type ApiResult = Result<Json<Value>, (StatusCode, Json<Value>)>;
+
+/// The refusal for a role that may not use a SuperAdmin-only route: HTTP 403 with the same body as
+/// `tenants_create`, so a client that reads only the status code does not take it for success.
+fn forbidden_superadmin() -> (StatusCode, Json<Value>) {
+    (
+        StatusCode::FORBIDDEN,
+        Json(json!({
+            "status": "error",
+            "error": "Forbidden: SuperAdmin role required"
+        })),
+    )
+}
+
 // ============================================
 // Health & Status
 // ============================================
@@ -105,20 +120,17 @@ pub async fn logs(
 pub async fn policies_list(
     State(state): State<ApiState>,
     Extension(tenant): Extension<TenantContext>,
-) -> Json<Value> {
+) -> ApiResult {
     if tenant.role != TenantRole::SuperAdmin {
-        return Json(json!({
-            "status": "error",
-            "error": "Forbidden: SuperAdmin role required"
-        }));
+        return Err(forbidden_superadmin());
     }
 
     let policies = state.engine.list_policies();
-    Json(json!({
+    Ok(Json(json!({
         "status": "ok",
         "count": policies.len(),
         "entries": policies
-    }))
+    })))
 }
 
 // ============================================
@@ -175,24 +187,21 @@ pub async fn tenants_create(
 pub async fn tenants_list(
     State(state): State<ApiState>,
     Extension(tenant): Extension<TenantContext>,
-) -> Json<Value> {
+) -> ApiResult {
     if tenant.role != TenantRole::SuperAdmin {
-        return Json(json!({
-            "status": "error",
-            "error": "Forbidden: SuperAdmin role required"
-        }));
+        return Err(forbidden_superadmin());
     }
 
     match state.tenants.list_tenants() {
-        Ok(tenants) => Json(json!({
+        Ok(tenants) => Ok(Json(json!({
             "status": "ok",
             "count": tenants.len(),
             "tenants": tenants
-        })),
-        Err(e) => Json(json!({
+        }))),
+        Err(e) => Ok(Json(json!({
             "status": "error",
             "error": e.to_string()
-        })),
+        }))),
     }
 }
 
@@ -204,20 +213,17 @@ pub async fn tenants_list(
 pub async fn consensus_list(
     State(state): State<ApiState>,
     Extension(tenant): Extension<TenantContext>,
-) -> Json<Value> {
+) -> ApiResult {
     if tenant.role != TenantRole::SuperAdmin {
-        return Json(json!({
-            "status": "error",
-            "error": "Forbidden: SuperAdmin role required"
-        }));
+        return Err(forbidden_superadmin());
     }
 
     let pending = state.consensus.list_pending();
-    Json(json!({
+    Ok(Json(json!({
         "status": "ok",
         "count": pending.len(),
         "entries": pending
-    }))
+    })))
 }
 
 #[derive(serde::Deserialize)]
@@ -231,26 +237,23 @@ pub async fn consensus_sign(
     State(state): State<ApiState>,
     Extension(tenant): Extension<TenantContext>,
     axum::Json(payload): axum::Json<SignRequest>,
-) -> Json<Value> {
+) -> ApiResult {
     if tenant.role != TenantRole::SuperAdmin {
-        return Json(json!({
-            "status": "error",
-            "error": "Forbidden: SuperAdmin role required"
-        }));
+        return Err(forbidden_superadmin());
     }
 
     use crate::engine::consensus::WitnessType;
 
     let witness = WitnessType::HumanAdmin(tenant.name);
     match state.consensus.sign_action(&payload.action_id, witness) {
-        Ok(status) => Json(json!({
+        Ok(status) => Ok(Json(json!({
             "status": "ok",
             "action_status": status
-        })),
-        Err(e) => Json(json!({
+        }))),
+        Err(e) => Ok(Json(json!({
             "status": "error",
             "error": e
-        })),
+        }))),
     }
 }
 
@@ -265,26 +268,23 @@ pub async fn consensus_deny(
     State(state): State<ApiState>,
     Extension(tenant): Extension<TenantContext>,
     axum::Json(payload): axum::Json<DenyRequest>,
-) -> Json<Value> {
+) -> ApiResult {
     if tenant.role != TenantRole::SuperAdmin {
-        return Json(json!({
-            "status": "error",
-            "error": "Forbidden: SuperAdmin role required"
-        }));
+        return Err(forbidden_superadmin());
     }
 
     match state
         .consensus
         .deny_action(&payload.action_id, &payload.reason)
     {
-        Ok(_) => Json(json!({
+        Ok(_) => Ok(Json(json!({
             "status": "ok",
             "message": "Action denied"
-        })),
-        Err(e) => Json(json!({
+        }))),
+        Err(e) => Ok(Json(json!({
             "status": "error",
             "error": e
-        })),
+        }))),
     }
 }
 
@@ -343,12 +343,17 @@ mod tests {
     async fn test_policies_list_authorization() {
         let state = setup_test_state();
         // Regular non-admin tenant MUST be forbidden
-        let res = policies_list(State(state.clone()), Extension(user_tenant())).await;
-        assert_eq!(res.0["status"], "error");
-        assert_eq!(res.0["error"], "Forbidden: SuperAdmin role required");
+        let (status, body) = policies_list(State(state.clone()), Extension(user_tenant()))
+            .await
+            .unwrap_err();
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(body.0["status"], "error");
+        assert_eq!(body.0["error"], "Forbidden: SuperAdmin role required");
 
         // SuperAdmin MUST be authorized
-        let res_admin = policies_list(State(state), Extension(super_admin_tenant())).await;
+        let res_admin = policies_list(State(state), Extension(super_admin_tenant()))
+            .await
+            .unwrap();
         assert_eq!(res_admin.0["status"], "ok");
     }
 
@@ -356,12 +361,17 @@ mod tests {
     async fn test_consensus_list_authorization() {
         let state = setup_test_state();
         // Regular non-admin tenant MUST be forbidden
-        let res = consensus_list(State(state.clone()), Extension(user_tenant())).await;
-        assert_eq!(res.0["status"], "error");
-        assert_eq!(res.0["error"], "Forbidden: SuperAdmin role required");
+        let (status, body) = consensus_list(State(state.clone()), Extension(user_tenant()))
+            .await
+            .unwrap_err();
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(body.0["status"], "error");
+        assert_eq!(body.0["error"], "Forbidden: SuperAdmin role required");
 
         // SuperAdmin MUST be authorized
-        let res_admin = consensus_list(State(state), Extension(super_admin_tenant())).await;
+        let res_admin = consensus_list(State(state), Extension(super_admin_tenant()))
+            .await
+            .unwrap();
         assert_eq!(res_admin.0["status"], "ok");
     }
 
@@ -373,9 +383,12 @@ mod tests {
             witness_name: None,
         });
         // Regular non-admin tenant MUST be forbidden from signing
-        let res = consensus_sign(State(state), Extension(user_tenant()), payload).await;
-        assert_eq!(res.0["status"], "error");
-        assert_eq!(res.0["error"], "Forbidden: SuperAdmin role required");
+        let (status, body) = consensus_sign(State(state), Extension(user_tenant()), payload)
+            .await
+            .unwrap_err();
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(body.0["status"], "error");
+        assert_eq!(body.0["error"], "Forbidden: SuperAdmin role required");
     }
 
     #[tokio::test]
@@ -427,8 +440,26 @@ mod tests {
             reason: "malicious denial attempt".to_string(),
         });
         // Regular non-admin tenant MUST be forbidden from denying
-        let res = consensus_deny(State(state), Extension(user_tenant()), payload).await;
-        assert_eq!(res.0["status"], "error");
-        assert_eq!(res.0["error"], "Forbidden: SuperAdmin role required");
+        let (status, body) = consensus_deny(State(state), Extension(user_tenant()), payload)
+            .await
+            .unwrap_err();
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(body.0["status"], "error");
+        assert_eq!(body.0["error"], "Forbidden: SuperAdmin role required");
+    }
+
+    #[tokio::test]
+    async fn test_tenants_list_authorization() {
+        let state = setup_test_state();
+        let (status, body) = tenants_list(State(state.clone()), Extension(user_tenant()))
+            .await
+            .unwrap_err();
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(body.0["error"], "Forbidden: SuperAdmin role required");
+
+        let res_admin = tenants_list(State(state), Extension(super_admin_tenant()))
+            .await
+            .unwrap();
+        assert_eq!(res_admin.0["status"], "ok");
     }
 }

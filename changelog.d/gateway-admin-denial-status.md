@@ -1,0 +1,2 @@
+### Fixed
+- The Rust gateway's management API now answers HTTP 403 when a tenant key without the SuperAdmin role calls a SuperAdmin-only route (policies, tenants list, consensus list, sign and deny). Before, these routes answered 200 with an error in the body, so a client that checks only the status code read the refusal as success. Nothing was ever allowed: the refusal and its message are unchanged.

@@ -2499,17 +2499,42 @@ async fn logs_handler(
     }
 }
 
-/// List active policies endpoint (SuperAdmin only)
-async fn policies_handler(
-    State(state): State<AppState>,
-    Extension(tenant): Extension<TenantContext>,
-) -> axum::response::Json<serde_json::Value> {
-    if tenant.role != TenantRole::SuperAdmin {
-        return axum::response::Json(serde_json::json!({
+/// The answer for a role that is not allowed to use a SuperAdmin-only route: HTTP 403 with the same
+/// body shape as the other refusals, so a client that reads only the status code does not take it for success.
+fn forbidden_superadmin() -> (
+    axum::http::StatusCode,
+    axum::response::Json<serde_json::Value>,
+) {
+    (
+        axum::http::StatusCode::FORBIDDEN,
+        axum::response::Json(serde_json::json!({
             "status": "error",
             "error": "Forbidden: SuperAdmin role required"
-        }));
+        })),
+    )
+}
+
+/// List active policies endpoint (SuperAdmin only)
+async fn policies_handler(
+    state: State<AppState>,
+    tenant: Extension<TenantContext>,
+) -> (
+    axum::http::StatusCode,
+    axum::response::Json<serde_json::Value>,
+) {
+    if tenant.0.role != TenantRole::SuperAdmin {
+        return forbidden_superadmin();
     }
+    (
+        axum::http::StatusCode::OK,
+        policies_handler_inner(state, tenant).await,
+    )
+}
+
+async fn policies_handler_inner(
+    State(state): State<AppState>,
+    _tenant: Extension<TenantContext>,
+) -> axum::response::Json<serde_json::Value> {
     let policies = state.engine.list_policies();
     axum::response::Json(serde_json::json!({
         "status": "ok",
@@ -2520,16 +2545,27 @@ async fn policies_handler(
 
 /// Upload new policy endpoint (SuperAdmin only)
 async fn policies_upload_handler(
+    state: State<AppState>,
+    tenant: Extension<TenantContext>,
+    multipart: Multipart,
+) -> (
+    axum::http::StatusCode,
+    axum::response::Json<serde_json::Value>,
+) {
+    if tenant.0.role != TenantRole::SuperAdmin {
+        return forbidden_superadmin();
+    }
+    (
+        axum::http::StatusCode::OK,
+        policies_upload_handler_inner(state, tenant, multipart).await,
+    )
+}
+
+async fn policies_upload_handler_inner(
     State(state): State<AppState>,
-    Extension(tenant): Extension<TenantContext>,
+    _tenant: Extension<TenantContext>,
     mut multipart: Multipart,
 ) -> axum::response::Json<serde_json::Value> {
-    if tenant.role != TenantRole::SuperAdmin {
-        return axum::response::Json(serde_json::json!({
-            "status": "error",
-            "error": "Forbidden: SuperAdmin role required"
-        }));
-    }
     while let Some(field) = multipart.next_field().await.unwrap_or(None) {
         let name = field.name().unwrap_or("").to_string();
         if name == "file" {
@@ -2595,16 +2631,27 @@ struct DeletePolicyRequest {
 
 /// Delete policy endpoint (SuperAdmin only)
 async fn policies_delete_handler(
+    state: State<AppState>,
+    tenant: Extension<TenantContext>,
+    payload: axum::Json<DeletePolicyRequest>,
+) -> (
+    axum::http::StatusCode,
+    axum::response::Json<serde_json::Value>,
+) {
+    if tenant.0.role != TenantRole::SuperAdmin {
+        return forbidden_superadmin();
+    }
+    (
+        axum::http::StatusCode::OK,
+        policies_delete_handler_inner(state, tenant, payload).await,
+    )
+}
+
+async fn policies_delete_handler_inner(
     State(state): State<AppState>,
-    Extension(tenant): Extension<TenantContext>,
+    _tenant: Extension<TenantContext>,
     axum::Json(payload): axum::Json<DeletePolicyRequest>,
 ) -> axum::response::Json<serde_json::Value> {
-    if tenant.role != TenantRole::SuperAdmin {
-        return axum::response::Json(serde_json::json!({
-            "status": "error",
-            "error": "Forbidden: SuperAdmin role required"
-        }));
-    }
     // The name comes from the client: it must be a plain policy name. The
     // file to delete is the matching entry of a listing of the policy
     // directory, never a path built from the name. A missing file is not an
@@ -2686,16 +2733,25 @@ async fn tenants_create_handler(
 
 /// List all tenants (SuperAdmin only)
 async fn tenants_list_handler(
-    State(state): State<AppState>,
-    Extension(tenant): Extension<TenantContext>,
-) -> axum::response::Json<serde_json::Value> {
-    if tenant.role != TenantRole::SuperAdmin {
-        return axum::response::Json(serde_json::json!({
-            "status": "error",
-            "error": "Forbidden: SuperAdmin role required"
-        }));
+    state: State<AppState>,
+    tenant: Extension<TenantContext>,
+) -> (
+    axum::http::StatusCode,
+    axum::response::Json<serde_json::Value>,
+) {
+    if tenant.0.role != TenantRole::SuperAdmin {
+        return forbidden_superadmin();
     }
+    (
+        axum::http::StatusCode::OK,
+        tenants_list_handler_inner(state, tenant).await,
+    )
+}
 
+async fn tenants_list_handler_inner(
+    State(state): State<AppState>,
+    _tenant: Extension<TenantContext>,
+) -> axum::response::Json<serde_json::Value> {
     match state.tenants.list_tenants() {
         Ok(tenants) => axum::response::Json(serde_json::json!({
             "status": "ok",
@@ -2871,15 +2927,25 @@ fn init_tracing() -> Result<TracingGuard> {
 
 /// List pending authorizations for consensus (SuperAdmin only)
 async fn consensus_list_handler(
-    State(state): State<AppState>,
-    Extension(tenant): Extension<TenantContext>,
-) -> axum::response::Json<serde_json::Value> {
-    if tenant.role != TenantRole::SuperAdmin {
-        return axum::response::Json(serde_json::json!({
-            "status": "error",
-            "error": "Forbidden: SuperAdmin role required"
-        }));
+    state: State<AppState>,
+    tenant: Extension<TenantContext>,
+) -> (
+    axum::http::StatusCode,
+    axum::response::Json<serde_json::Value>,
+) {
+    if tenant.0.role != TenantRole::SuperAdmin {
+        return forbidden_superadmin();
     }
+    (
+        axum::http::StatusCode::OK,
+        consensus_list_handler_inner(state, tenant).await,
+    )
+}
+
+async fn consensus_list_handler_inner(
+    State(state): State<AppState>,
+    _tenant: Extension<TenantContext>,
+) -> axum::response::Json<serde_json::Value> {
     let pending = state.consensus.list_pending();
     axum::response::Json(serde_json::json!({
         "status": "ok",
@@ -2895,16 +2961,27 @@ struct SignRequest {
 
 /// Sign a pending action (M-of-N Approval, SuperAdmin only)
 async fn consensus_sign_handler(
+    state: State<AppState>,
+    tenant: Extension<TenantContext>,
+    payload: axum::Json<SignRequest>,
+) -> (
+    axum::http::StatusCode,
+    axum::response::Json<serde_json::Value>,
+) {
+    if tenant.0.role != TenantRole::SuperAdmin {
+        return forbidden_superadmin();
+    }
+    (
+        axum::http::StatusCode::OK,
+        consensus_sign_handler_inner(state, tenant, payload).await,
+    )
+}
+
+async fn consensus_sign_handler_inner(
     State(state): State<AppState>,
     Extension(tenant): Extension<TenantContext>,
     axum::Json(payload): axum::Json<SignRequest>,
 ) -> axum::response::Json<serde_json::Value> {
-    if tenant.role != TenantRole::SuperAdmin {
-        return axum::response::Json(serde_json::json!({
-            "status": "error",
-            "error": "Forbidden: SuperAdmin role required"
-        }));
-    }
     use zn::engine::consensus::WitnessType;
 
     let witness = WitnessType::HumanAdmin(tenant.name);
@@ -2928,16 +3005,27 @@ struct DenyRequest {
 
 /// Deny a pending action (SuperAdmin only)
 async fn consensus_deny_handler(
+    state: State<AppState>,
+    tenant: Extension<TenantContext>,
+    payload: axum::Json<DenyRequest>,
+) -> (
+    axum::http::StatusCode,
+    axum::response::Json<serde_json::Value>,
+) {
+    if tenant.0.role != TenantRole::SuperAdmin {
+        return forbidden_superadmin();
+    }
+    (
+        axum::http::StatusCode::OK,
+        consensus_deny_handler_inner(state, tenant, payload).await,
+    )
+}
+
+async fn consensus_deny_handler_inner(
     State(state): State<AppState>,
-    Extension(tenant): Extension<TenantContext>,
+    _tenant: Extension<TenantContext>,
     axum::Json(payload): axum::Json<DenyRequest>,
 ) -> axum::response::Json<serde_json::Value> {
-    if tenant.role != TenantRole::SuperAdmin {
-        return axum::response::Json(serde_json::json!({
-            "status": "error",
-            "error": "Forbidden: SuperAdmin role required"
-        }));
-    }
     match state
         .consensus
         .deny_action(&payload.action_id, &payload.reason)
@@ -3647,12 +3735,12 @@ mod audit_isolation_tests {
             )
         };
 
-        let ok = call("one").await.0;
+        let ok = call("one").await.1 .0;
         assert_eq!(ok["status"], "ok", "{ok}");
         assert!(!policies.join("one.wasm").exists());
         assert!(!state.engine._has_policy("one"));
 
-        let refused = call("two").await.0;
+        let refused = call("two").await.1 .0;
         assert_eq!(refused["status"], "error", "{refused}");
         assert!(
             refused["error"].as_str().unwrap().contains("last"),
@@ -3660,6 +3748,67 @@ mod audit_isolation_tests {
         );
         assert!(policies.join("two.wasm").exists(), "the file stays");
         assert!(state.engine._has_policy("two"));
+    }
+
+    #[tokio::test]
+    async fn superadmin_only_handlers_answer_403_to_other_roles() {
+        use axum::http::StatusCode;
+        use axum::{extract::State, Extension, Json};
+        let (state, _dir) = test_state(None);
+        let denied = |(status, body): (StatusCode, Json<serde_json::Value>)| {
+            assert_eq!(status, StatusCode::FORBIDDEN);
+            assert_eq!(body.0["status"], "error");
+            assert_eq!(body.0["error"], "Forbidden: SuperAdmin role required");
+        };
+        let allowed = |(status, body): (StatusCode, Json<serde_json::Value>)| {
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(body.0["status"], "ok", "{}", body.0);
+        };
+        let user = || Extension(tenant("u", TenantRole::User));
+        let admin = || Extension(tenant("a", TenantRole::SuperAdmin));
+
+        denied(policies_handler(State(state.clone()), user()).await);
+        allowed(policies_handler(State(state.clone()), admin()).await);
+
+        denied(tenants_list_handler(State(state.clone()), user()).await);
+        allowed(tenants_list_handler(State(state.clone()), admin()).await);
+
+        denied(consensus_list_handler(State(state.clone()), user()).await);
+        allowed(consensus_list_handler(State(state.clone()), admin()).await);
+
+        let sign = || {
+            Json(SignRequest {
+                action_id: "act-1".to_string(),
+            })
+        };
+        denied(consensus_sign_handler(State(state.clone()), user(), sign()).await);
+        let (status, body) = consensus_sign_handler(State(state.clone()), admin(), sign()).await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "an unknown action is a body error, as before"
+        );
+        assert_eq!(body.0["status"], "error");
+
+        let deny = || {
+            Json(DenyRequest {
+                action_id: "act-1".to_string(),
+                reason: "test".to_string(),
+            })
+        };
+        denied(consensus_deny_handler(State(state.clone()), user(), deny()).await);
+        let (status, body) = consensus_deny_handler(State(state.clone()), admin(), deny()).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body.0["status"], "error");
+
+        let delete = || {
+            Json(DeletePolicyRequest {
+                name: "nothing".to_string(),
+            })
+        };
+        denied(policies_delete_handler(State(state.clone()), user(), delete()).await);
+        let (status, _) = policies_delete_handler(State(state.clone()), admin(), delete()).await;
+        assert_eq!(status, StatusCode::OK);
     }
 
     fn tenant(namespace: &str, role: TenantRole) -> TenantContext {
