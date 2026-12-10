@@ -71,15 +71,15 @@ plugin; for the other agents, first install zn-gate as shown above. Then:
 ### Claude Code
 
 ```bash
-claude plugin marketplace add usezn/zn#plugin-v1.17.0
+claude plugin marketplace add usezn/zn#plugin-v1.18.0
 claude plugin install zn-gate@usezn
 ```
 
 Leave auto-update off for this marketplace (the default). It is added at the
-plugin tag `plugin-v1.17.0`, which is created on the commit that pins zn-gate 1.17.0
+plugin tag `plugin-v1.18.0`, which is created on the commit that pins zn-gate 1.18.0
 and never moves, so `claude plugin update` keeps that release: to upgrade, run
 `claude plugin marketplace remove usezn`, then
-`claude plugin marketplace add usezn/zn#plugin-v1.17.0` (the newest plugin tag) and
+`claude plugin marketplace add usezn/zn#plugin-v1.18.0` (the newest plugin tag) and
 `claude plugin install zn-gate@usezn`, which also installs the newly pinned
 zn-gate. If you installed hooks before with
 `zn hooks install claude-code`, remove them: `zn hooks uninstall claude-code`.
@@ -87,7 +87,7 @@ zn-gate. If you installed hooks before with
 ### Codex
 
 ```bash
-codex plugin marketplace add usezn/zn --ref plugin-v1.17.0
+codex plugin marketplace add usezn/zn --ref plugin-v1.18.0
 ```
 
 Install `zn-gate` from the `usezn` marketplace with `/plugins`. That adds the
@@ -124,7 +124,7 @@ Hook scripts run on your machine: installing the plugin on the web does not inst
 Plugins with lifecycle hooks are not eligible for OpenAI's public plugin
 directory ([plugin packaging guide](https://developers.openai.com/codex/plugins/build)),
 so zn-gate's Codex plugin is distributed through the repository marketplace
-(`codex plugin marketplace add usezn/zn --ref plugin-v1.17.0`).
+(`codex plugin marketplace add usezn/zn --ref plugin-v1.18.0`).
 
 ### Cursor
 

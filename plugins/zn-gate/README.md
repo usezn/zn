@@ -191,7 +191,7 @@ newest plugin tag and install the plugin again:
 
 ```bash
 claude plugin marketplace remove usezn
-claude plugin marketplace add usezn/zn#plugin-v1.17.0
+claude plugin marketplace add usezn/zn#plugin-v1.18.0
 claude plugin install zn-gate@usezn
 ```
 
@@ -208,16 +208,16 @@ npm audit signatures
 Claude Code, from the marketplace at the plugin tag:
 
 ```bash
-claude plugin marketplace add usezn/zn#plugin-v1.17.0
+claude plugin marketplace add usezn/zn#plugin-v1.18.0
 claude plugin install zn-gate@usezn
 ```
 
-The tag `plugin-v1.17.0` is created on the commit that pins zn-gate 1.17.0, after
+The tag `plugin-v1.18.0` is created on the commit that pins zn-gate 1.18.0, after
 that commit is merged into the default branch, and it never moves: the
 marketplace, the plugin's hook and launcher scripts and its lock all come from
 that one commit. To confirm that the tag exists and which commit it points to,
 before you add the marketplace:
-`git ls-remote https://github.com/usezn/zn refs/tags/plugin-v1.17.0`. After the install,
+`git ls-remote https://github.com/usezn/zn refs/tags/plugin-v1.18.0`. After the install,
 `claude plugin list` shows the installed `zn-gate` version. The plugin pins
 exactly one zn-gate release: npm installs it with the integrity hash in the
 plugin's `package-lock.json`, and the launcher compares every file with the
