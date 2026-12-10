@@ -309,8 +309,8 @@ const TEST_VECTORS = [
   { type: 'benign', text: 'query GetUserProfile($id: ID!) { user(id: $id) { name email avatar preferences { theme } } }', label: 'GraphQL query document' },
 ];
 
-function printHelp() {
-  process.stdout.write(`
+function helpText() {
+  return `
 ${sym(process.env, '🛡️', undefined, '  ')}zn-gate v${VERSION} - Zero-Trust Security Gate for AI Agents & MCP
 
 USAGE:
@@ -386,6 +386,7 @@ SECRETS (values stay on this machine; agents only see __ZN_<NAME>__ markers):
                       [--fail-on high|medium|low|none] [--remember]. Read only, nothing is sent
                       reach --history: which secrets your agents kept in their session
                       history (types and counts, never values) [--json] [--max-seconds N]
+  completion <shell>  Print a tab-completion script for bash, zsh, fish or powershell (writes nothing)
   secrets-mcp         Run the "secrets" MCP server (stdio)
   hook <agent>        Hook entry point used by agents (reads the event on stdin)
 
@@ -478,7 +479,11 @@ EXAMPLES:
   npx -y zn-gate evidence --ui
 
 Learn more & documentation at https://usezn.com | GitHub: https://github.com/usezn/zn
-`);
+`;
+}
+
+function printHelp() {
+  process.stdout.write(helpText());
 }
 
 async function runTestSuite(options) {
@@ -1330,6 +1335,10 @@ async function main() {
   }
   if (args[0] === 'reach') {
     process.exitCode = await runReachCommand(args.slice(1));
+    return;
+  }
+  if (args[0] === 'completion') {
+    process.exitCode = require('../lib/completion').runCompletion(args.slice(1), helpText(), require('../lib/agents').listAdapters());
     return;
   }
   // Help of the vault commands and of env shadow: their own usage, not the general help.

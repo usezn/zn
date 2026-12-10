@@ -26,6 +26,7 @@ Every command of the `zn-gate` program, with its options and exit codes. For a f
 - [`hooks`](#hooks)
 - [`hook`](#hook)
 - [`secrets-mcp`](#secrets-mcp)
+- [`completion`](#completion)
 - [`mcp`](#mcp)
 - [`shield`](#shield)
 - [`evidence`](#evidence)
@@ -606,6 +607,23 @@ zn-gate secrets-mcp [--agent <id>]
 
 Runs the `secrets` MCP server over standard input and output. Agents start it from their config; it never returns a secret value.
 
+### `completion`
+
+```text
+zn-gate completion <bash|zsh|fish|powershell>
+```
+
+Prints a tab-completion script for your shell to the screen. It writes no file and changes nothing. The script completes the commands, their subcommands and flags, and the agent names for `hooks install` and `hooks uninstall`. It is built from the same list as `zn-gate --help`, so it always matches the version you run. Exit `0`; `2` if the shell is missing or not one of the four.
+
+| Shell | One-time setup |
+|---|---|
+| bash | add `source <(zn-gate completion bash)` to `~/.bashrc` |
+| zsh | `zn-gate completion zsh > "${fpath[1]}/_zn_gate"` (any folder on your `fpath`), then start a new shell |
+| fish | `zn-gate completion fish > ~/.config/fish/completions/zn-gate.fish` |
+| PowerShell | add `zn-gate completion powershell \| Out-String \| Invoke-Expression` to your `$PROFILE` |
+
+The scripts work for both `zn-gate` and `zn`. The Python package has no `completion` command: it points to the npm package.
+
 ## MCP servers
 
 ### `mcp`
@@ -850,7 +868,7 @@ For administrators. Prints the managed configuration files you deploy with MDM o
 | `stats` | `--days N`, `--json` | Local counts for the last `N` days (1 to 90, default 30). There is no `stats share`. Exit `0`, or `2` if `--days` is out of range. |
 | `check` | none | Runs the Python guard on a built-in fake secret and on a harmless text, in a temporary folder, and prints `PASS` or `FAIL` for each. Exit `0` only if the secret is blocked or redacted and the harmless text passes, `1` otherwise. Nothing is sent and the fake secret is never printed in full. It covers the Python guard only: for agent hooks (Claude Code, Codex, Cursor and others) run `npx -y zn-gate check`. |
 
-The other commands on this page are only in the npm package. In the Python package they print a short note and exit `2`: `init`, `doctor`, `audit`, `hooks`, `run`, `secret`, `env`, `vault`, `unlock`, `lock`, `pins`, `mcp`, `shield`, `team`, `logs` and `export` point to `npx -y zn-gate init`, and `report`, `why`, `connect` and `disconnect` point to `npx -y zn-gate <command>`. `reach` is in the npm package too, except `reach --history`, which the Python package has as well (see [reach](reach.md#history-did-your-agents-keep-a-secret-of-yours)). A command neither package knows exits `1`. To use the optional cloud check from Python, set `ZN_CLOUD=1` and `ZN_API_KEY` (or pass `--key` to `analyze`) instead of running `connect`.
+The other commands on this page are only in the npm package. In the Python package they print a short note and exit `2`: `init`, `doctor`, `audit`, `hooks`, `run`, `secret`, `env`, `vault`, `unlock`, `lock`, `pins`, `mcp`, `shield`, `team`, `logs` and `export` point to `npx -y zn-gate init`, and `report`, `why`, `connect`, `disconnect` and `completion` point to `npx -y zn-gate <command>`. `reach` is in the npm package too, except `reach --history`, which the Python package has as well (see [reach](reach.md#history-did-your-agents-keep-a-secret-of-yours)). A command neither package knows exits `1`. To use the optional cloud check from Python, set `ZN_CLOUD=1` and `ZN_API_KEY` (or pass `--key` to `analyze`) instead of running `connect`.
 
 ## JSON output
 
