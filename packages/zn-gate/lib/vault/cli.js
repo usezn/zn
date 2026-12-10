@@ -56,7 +56,9 @@ function untilText(iso, now) {
   const clock = pad(at.getHours()) + ':' + pad(at.getMinutes());
   const minutes = Math.max(0, Math.round((at.getTime() - nowMs) / 60000));
   const left = minutes < 90 ? 'in ' + Math.max(1, minutes) + ' min' : 'in ' + Math.round(minutes / 60) + ' h';
-  return (sameDay ? '' : 'tomorrow ') + clock + ' (' + left + ')';
+  let zone = '';
+  try { zone = new Intl.DateTimeFormat('en-US', { timeZoneName: 'short' }).formatToParts(at).find((x) => x.type === 'timeZoneName').value; } catch { /* no zone name: the bare time */ }
+  return (sameDay ? '' : 'tomorrow ') + clock + (zone ? ' ' + zone : '') + ' (' + left + ')';
 }
 
 function parseDuration(s, fallback) {

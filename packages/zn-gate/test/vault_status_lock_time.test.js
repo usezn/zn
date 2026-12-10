@@ -9,7 +9,7 @@ const HOUR = 3600 * 1000;
 test('lockWhenText names both the idle limit and the latest lock time', () => {
   const now = Date.UTC(2026, 0, 1, 12, 0);
   const text = lockWhenText(30 * 60000, new Date(now + 8 * HOUR).toISOString(), now);
-  assert.match(text, /^locks after 30 min idle, or at (tomorrow )?\d\d:\d\d \(in 8 h\) at the latest$/);
+  assert.match(text, /^locks after 30 min idle, or at (tomorrow )?\d\d:\d\d (UTC|GMT[+-]\d{1,2}(:\d\d)?) \(in 8 h\) at the latest$/);
 });
 
 test('zn vault status explains the idle lock and the maximum session, not just "expires"', () => {

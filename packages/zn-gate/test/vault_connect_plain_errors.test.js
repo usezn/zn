@@ -133,12 +133,15 @@ test('with zn on PATH the short form is used', { skip: process.platform === 'win
 
 /* ------------------------------- local times ------------------------------- */
 
+// The zone name (UTC, GMT+2...) depends on the machine; the clock part is what these cases check.
+const noZone = (t) => t.replace(/ (UTC|GMT[+-]\d{1,2}(:\d\d)?)/, '');
+
 test('untilText: a local clock time with the time left, and "tomorrow" past midnight', () => {
   const now = new Date(2026, 9, 20, 10, 0, 0).getTime();
-  assert.equal(untilText(new Date(2026, 9, 20, 18, 0, 0).toISOString(), now), '18:00 (in 8 h)');
-  assert.equal(untilText(new Date(2026, 9, 20, 10, 40, 0).toISOString(), now), '10:40 (in 40 min)');
-  assert.equal(untilText(new Date(2026, 9, 21, 2, 15, 0).toISOString(), now), 'tomorrow 02:15 (in 16 h)');
-  assert.equal(untilText(new Date(2026, 9, 20, 10, 0, 20).toISOString(), now), '10:00 (in 1 min)');
+  assert.equal(noZone(untilText(new Date(2026, 9, 20, 18, 0, 0).toISOString(), now)), '18:00 (in 8 h)');
+  assert.equal(noZone(untilText(new Date(2026, 9, 20, 10, 40, 0).toISOString(), now)), '10:40 (in 40 min)');
+  assert.equal(noZone(untilText(new Date(2026, 9, 21, 2, 15, 0).toISOString(), now)), 'tomorrow 02:15 (in 16 h)');
+  assert.equal(noZone(untilText(new Date(2026, 9, 20, 10, 0, 20).toISOString(), now)), '10:00 (in 1 min)');
   assert.equal(untilText('T', now), 'T', 'a value that is not a date is returned as it is');
   assert.doesNotMatch(untilText(new Date(2026, 9, 20, 18, 0, 0).toISOString(), now), /Z|T\d/, 'never the ISO form');
 });

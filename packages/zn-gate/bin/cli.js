@@ -1702,7 +1702,7 @@ Recent Events (last ${Math.min(options.tail, stats.total)}):
       for (const rec of stats.recent.slice(-options.tail)) {
         const isBlock = isBlockVerdict(rec.verdict);
         const vTag = isBlock ? col.red('BLOCK') : (String(rec.verdict).toLowerCase() === 'shadow' ? col.yellow('SHADOW') : col.green('ALLOW'));
-        process.stdout.write(`  ${(rec.timestamp || '').slice(11, 19)} [${vTag}] tool=${rec.tool_name || 'call'} rule=${rec.rule || 'none'} hash=${(rec.record_hash || '').slice(0, 10)}...\n`);
+        process.stdout.write(`  ${(rec.timestamp || '').slice(11, 19)} UTC [${vTag}] tool=${rec.tool_name || 'call'} rule=${rec.rule || 'none'} hash=${(rec.record_hash || '').slice(0, 10)}...\n`);
       }
       process.stdout.write(`\nTip: Run 'zn-gate evidence --ui' to open interactive dashboard.\n\n`);
     }
