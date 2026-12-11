@@ -32,7 +32,7 @@ const { znCommand, cliName } = require('../zn-command');
 // command wrapping). Bump it when a rule changes; see CONTRIBUTING.md.
 const shellVars = require('../shell-vars');
 const { normalizeWin32Spelling } = require('../win-path');
-const POLICY_RULES_VERSION = '2026-12-10.3';
+const POLICY_RULES_VERSION = '2026-12-11.1';
 
 /* ------------------------------ paths ------------------------------ */
 
@@ -550,11 +550,20 @@ function cdCredentialOperand(w, text, afterCdKeys) {
   return cdReadCmds.has(head) || (w.git && /^(?:show|cat-file|diff|log|grep|blame|apply|archive)$/.test(String(w.sub || '')));
 }
 
+// A Linux home of WSL as Windows reaches it through the WSL file share: //wsl$/<distro>/home/<name>,
+// //wsl.localhost/<distro>/home/<name>, or .../root, after slash() and keyOf(). The shell readings take the first
+// backslash of a leading \\ as an escape, and PowerShell and cmd do not: \wsl$\... then resolves on the current
+// drive (<drive>:/wsl$/...), which is read as the share too, as win-path.js reads \localhost\c$.
+const WSL_SHARE_HOME_RE = /^(?:\/\/|[a-z]:\/)wsl(?:\$|\.localhost)\/[^/]+\/(?:home\/[^/]+|root)(?=\/|$)/i;
 function classifyResolved(abs, ctx) {
   const { home, creds, agent } = ctx;
   const s = keyOf(slash(abs));
   const h = keyOf(slash(path.resolve(home)));
-  const homes = agent.homes || [h];
+  // A Linux home of WSL reached from Windows through the WSL file share is a home too: its .zn, agent plugins,
+  // plugin state and registry tokens are protected like those of the home folder.
+  const shareHome = WSL_SHARE_HOME_RE.exec(s);
+  const homes = shareHome ? (agent.homes || [h]).concat(shareHome[0]) : (agent.homes || [h]);
+  const tokenHomes = shareHome ? [h, shareHome[0]] : [h];
   for (const h of homes) {
     const prefix = h.endsWith('/') ? h : h + '/';          // a home of "/" is its own prefix
     if (s === prefix + '.zn' || s.startsWith(prefix + '.zn/')) return { kind: 'zn_state', reason: 'zn keeps its vault and audit log in ~/.zn' };
@@ -593,7 +602,7 @@ function classifyResolved(abs, ctx) {
   for (const d of creds.dirs) if (s === d || s.startsWith(d + '/')) return { kind: 'credential', reason: 'a directory named by a credential environment variable' };
   for (const [re, reason] of CREDENTIAL_RES) if (ci(re).test(s)) return { kind: 'credential', reason };
   if (ci(GNUPG_DIR_RE).test(s)) return { kind: 'credential', reason: GNUPG_DIR_REASON };
-  if (s === h + '/.npmrc' || s === h + '/.pypirc') return { kind: 'credential', reason: 'package registry token' };
+  if (tokenHomes.some((x) => s === x + '/.npmrc' || s === x + '/.pypirc')) return { kind: 'credential', reason: 'package registry token' };
   // With "\" a separator too, so a Windows spelling names the same file on every platform.
   const base = path.basename(s);
   if (ci(DOTENV_BASENAME_RE).test(base) && !ci(DOTENV_SAFE_RE).test(base)) return { kind: 'dotenv', reason: '.env file' };
