@@ -408,8 +408,9 @@ function contextOf(opts = {}) {
  * Classify a resolved absolute path. `ctx` comes from contextOf.
  */
 /* The protected class of a path relative to a home folder (.zn, the plugin folders and the plugin state), or null. */
-function homeRelClass(rel) {
-  const r = String(rel).replace(/^(?:\.\/)+/, '').replace(/\/+$/, '');
+function homeRelClass(rel, fold) {
+  const r0 = String(rel).replace(/^(?:\.\/)+/, '').replace(/\/+$/, '');
+  const r = fold ? r0.toLowerCase() : r0;
   if (ci(/^\.zn(\/|$)/).test(r)) return { kind: 'zn_state', reason: 'zn keeps its vault and audit log in ~/.zn' };
   for (const [re, reason] of HOME_PLUGIN_RES) if (ci(re).test(r)) return { kind: 'agent_config', reason };
   return null;
@@ -465,10 +466,17 @@ function classifyResolved(abs, ctx) {
   // <drive>:/home/u or <drive>:/mnt/c/Users/u: also a home.
   const wslPosix = process.platform === 'win32' ? /^[a-z]:\/(?:home\/[^/]+|root|mnt\/[a-z]\/users\/[^/]+)(?=\/|$)/i.exec(s) : null;
   const otherHomes = [wslHome, wslPosix].filter(Boolean).map((m) => m[0]);
+  // A Windows drive mounted in WSL (/mnt/c) ignores case like Windows, also when the hooks run on Linux: below such a
+  // home, names are compared without regard to case (.ZN, .NPMRC and .Claude name .zn, .npmrc and .claude).
+  const mntHome = !!wslHome && wslHome[0][0] === '/';
+  const fold = (x) => (mntHome ? x.toLowerCase() : x);
+  const cis = (re) => (mntHome && !re.flags.includes('i') ? new RegExp(re.source, re.flags + 'i') : ci(re));
+  const fs0 = fold(s);
   const homes = (agent.homes || [h]).concat(otherHomes);
   for (const h of homes) {
     const prefix = h.endsWith('/') ? h : h + '/';          // a home of "/" is its own prefix
-    if (s === prefix + '.zn' || s.startsWith(prefix + '.zn/')) return { kind: 'zn_state', reason: 'zn keeps its vault and audit log in ~/.zn' };
+    const fp = fold(prefix);
+    if (fs0 === fp + '.zn' || fs0.startsWith(fp + '.zn/')) return { kind: 'zn_state', reason: 'zn keeps its vault and audit log in ~/.zn' };
   }
   // A ZN_HOME that moves zn's folder elsewhere. A value that is a home folder or a drive root is not taken: it would
   // protect the whole home folder.
@@ -479,11 +487,12 @@ function classifyResolved(abs, ctx) {
     const wide = zh === '' || zh === fsRoot || homes.some((x) => x.replace(/\/+$/, '') === zh);
     if (!wide && (s === zh || s.startsWith(zh + '/'))) return { kind: 'zn_state', reason: 'zn keeps its vault and audit log in ZN_HOME' };
   }
-  for (const [re, reason] of AGENT_CONFIG_RES) if (ci(re).test(s)) return { kind: 'agent_config', reason };
+  for (const [re, reason] of AGENT_CONFIG_RES) if (cis(re).test(s)) return { kind: 'agent_config', reason };
   for (const h of homes) {
     const prefix = h.endsWith('/') ? h : h + '/';
-    if (!s.startsWith(prefix)) continue;
-    const c = homeRelClass(s.slice(prefix.length));
+    const fp = fold(prefix);
+    if (!fs0.startsWith(fp)) continue;
+    const c = homeRelClass(fs0.slice(fp.length), mntHome);
     if (c) return c;
   }
   // The directory itself (`cd ~/.claude`, `mv ~/.codex`, `rm -r ~/.cursor`) and the files directly in it.
@@ -504,13 +513,13 @@ function classifyResolved(abs, ctx) {
   if (s.endsWith('.pub')) return null;
   if (creds.files.has(s)) return { kind: 'credential', reason: 'a file named by a credential environment variable' };
   for (const d of creds.dirs) if (s === d || s.startsWith(d + '/')) return { kind: 'credential', reason: 'a directory named by a credential environment variable' };
-  for (const [re, reason] of CREDENTIAL_RES) if (ci(re).test(s)) return { kind: 'credential', reason };
-  if (ci(GNUPG_DIR_RE).test(s)) return { kind: 'credential', reason: GNUPG_DIR_REASON };
-  if (homes.some((x) => s === x + '/.npmrc' || s === x + '/.pypirc')) return { kind: 'credential', reason: 'package registry token' };
+  for (const [re, reason] of CREDENTIAL_RES) if (cis(re).test(s)) return { kind: 'credential', reason };
+  if (cis(GNUPG_DIR_RE).test(s)) return { kind: 'credential', reason: GNUPG_DIR_REASON };
+  if (homes.some((x) => fs0 === fold(x) + '/.npmrc' || fs0 === fold(x) + '/.pypirc')) return { kind: 'credential', reason: 'package registry token' };
   // With "\" a separator too, so a Windows spelling names the same file on every platform.
   const base = path.basename(s);
-  if (ci(DOTENV_BASENAME_RE).test(base) && !ci(DOTENV_SAFE_RE).test(base)) return { kind: 'dotenv', reason: '.env file' };
-  if (ci(SSH_KEY_BASENAME_RE).test(base)) return { kind: 'credential', reason: 'SSH private key' };
+  if (cis(DOTENV_BASENAME_RE).test(base) && !cis(DOTENV_SAFE_RE).test(base)) return { kind: 'dotenv', reason: '.env file' };
+  if (cis(SSH_KEY_BASENAME_RE).test(base)) return { kind: 'credential', reason: 'SSH private key' };
   if (KEY_CONTAINER_RE.test(base)) return { kind: 'credential', reason: 'key store, which holds private keys' };
   if (KEY_FILE_RE.test(base)) return { kind: 'keyfile', reason: 'a private key file' };
   return null;

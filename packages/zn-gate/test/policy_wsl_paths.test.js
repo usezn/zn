@@ -153,3 +153,42 @@ test('WSL (a): a project under C: or a WSL project folder is not refused', () =>
     assert.ok(!win.writeDenial('\\\\wsl$\\Ubuntu\\home\\pposix\\proj\\.zn\\notes.txt', W));
   });
 });
+
+// (b) The mounted Windows drive ignores case, so a protected name spelled in another case below the Windows home names
+// the same file, also when the hooks run on Linux. A native Linux home keeps its case-sensitive names.
+const MNT_CASE_HOMES = ['/mnt/c/Users/alice', '/mnt/d/users/ALICE'];
+
+test('WSL (b): protected names in another case are refused below the Windows home', () => {
+  for (const h of MNT_CASE_HOMES) {
+    for (const rel of ['/.ZN/config.json', '/.Zn/vault/secrets.age', '/.ZN', '/.NPMRC', '/.PyPiRc', '/.SSH/id_rsa', '/.AWS/credentials']) {
+      assert.ok(linux.readDenial(h + rel, L), 'read allowed: ' + h + rel);
+    }
+    for (const rel of [
+      '/.ZN/config.json', '/.ZN',
+      // Plugin folders and plugin state.
+      '/.Claude/Plugins/x/a.js', '/.CODEX/plugins/x/a.js', '/.Cursor/PLUGINS/x/a.js', '/.Gemini/Config/config.json', '/.ZCODE',
+      // Agent configuration folders and the files directly in them.
+      '/.Claude/settings.json', '/.CLAUDE', '/.Codex/config.toml', '/.CURSOR/hooks.json', '/.OpenCode/opencode.json',
+      '/.OPENCODE', '/.Config/OpenCode/x.json', '/.CONFIG', '/.Config/OPENCODE',
+    ]) {
+      assert.ok(linux.writeDenial(h + rel, L), 'write allowed: ' + h + rel);
+    }
+    for (const c of ['cat ' + h + '/.ZN/vault/secrets.age', 'cat ' + h + '/.NPMRC']) assert.ok(linux.bashDenial(c, L), 'allowed: ' + c);
+  }
+});
+
+test('WSL (b): case-insensitive names stay limited to the Windows home', () => {
+  for (const h of MNT_CASE_HOMES) {
+    assert.ok(!linux.readDenial(h + '/Notes.TXT', L));
+    assert.ok(!linux.writeDenial(h + '/Notes.TXT', L));
+    assert.ok(!linux.readDenial(h + '/Proj/.NPMRC', L));
+    assert.ok(!linux.writeDenial(h + '/src/app/.ZN/notes.txt', L));
+    assert.ok(!linux.writeDenial(h + '/src/app/.Claude/plugins/x/a.js', L));
+  }
+  assert.ok(!linux.readDenial('/mnt/c/src/app/.NPMRC', L));
+  assert.ok(!linux.writeDenial('/mnt/c/src/app/.ZN/x', L));
+  assert.ok(!linux.readDenial('/mnt/c/data/Users/alice/.NPMRC', L));
+  // A native Linux home is case-sensitive: .ZN and .NPMRC are other files there.
+  assert.ok(!linux.readDenial('/home/pposix/.ZN/x', L));
+  assert.ok(!linux.readDenial('/home/pposix/.NPMRC', L));
+});
