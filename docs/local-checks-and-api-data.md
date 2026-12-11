@@ -145,6 +145,7 @@ These checks read the text they are given. They do not see everything an agent d
 ## See also
 
 - [Architecture](architecture.md): the three checks and the local engine
+- [API data handling](api-data-handling.md): what the API keeps from each request, for how long, and how to delete it
 - [Turn on the optional cloud check](connect.md)
 - [Example: the cloud check settings](examples/cloud-check-settings.md)
 - [Example: running offline and with the cloud check off](examples/offline-and-local-only.md)

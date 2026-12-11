@@ -1,6 +1,6 @@
 # API data handling
 
-This page says what the zn analysis API keeps for each request, how long it is kept, and how you delete it. It covers the API at `api.usezn.com`, the MCP tool that calls it and the dashboard that shows your usage. It does not cover what zn-gate checks on your own computer, which never leaves your machine unless you turn on the cloud check. The full privacy policy is at [usezn.com/privacy](https://usezn.com/privacy/).
+This page says what the zn analysis API keeps for each request, how long it is kept, and how you delete it. It covers the API at `api.usezn.com`, the MCP tool that calls it and the dashboard that shows your usage. It does not cover what zn-gate checks on your own computer, which never leaves your machine unless you turn on the cloud check. The full privacy policy is at [usezn.com/privacy](https://usezn.com/privacy/). For what zn-gate checks on your computer and the exact request the cloud check sends, see [What runs locally and what goes to the API](local-checks-and-api-data.md).
 
 ## Summary
 
@@ -44,8 +44,8 @@ For each request the API keeps a usage row: your account, the date and time, the
 
 ### Logs
 
-- **Application logs** record the request status (all errors and a sample of successful calls), the first 8 characters of the API key, the response time and, for analysis calls, the length of the input. They never contain input text. They are kept for 14 days for the analysis endpoints and for 90 days for the MCP and key-management endpoints.
-- **Gateway access logs** record the time, route, status, response time and the source IP address of each request. They are kept for 30 days for the analysis endpoint, the MCP endpoint and the usage-statistics endpoint, and for 14 days for the other routes.
+- **Application logs** record the request status (all errors and a sample of successful calls), the first 8 characters of the API key, the response time and, for analysis calls, the length of the input. They never contain input text. They are kept for the periods shown for application logs in the summary table above.
+- **Gateway access logs** record the time, route, status, response time and the source IP address of each request. They are kept for the periods shown for gateway access logs in the summary table above.
 
 ### API keys and account
 
@@ -60,6 +60,41 @@ zn-gate can send a daily count report to the API, but only if you turn that on. 
 ### Teams
 
 Teams features are described in the [privacy policy](https://usezn.com/privacy/).
+
+## Example: one cloud check
+
+This walk-through follows one made-up command with the cloud check on. The key and the email address are fictional. The account is not in Contributor Mode.
+
+```bash
+ZN_CLOUD=1 ZN_API_KEY=example-fake-key zn-gate analyze "Summarize the release notes for jane.doe@example.com."
+```
+
+**On your computer, before anything is sent.** The local rules check the text first. They do not block it, so zn-gate calls the cloud check. Any secret zn-gate detects would be replaced with a marker such as `[REDACTED_AWS_KEY]` first; this text has none. Personal data is not removed on this path, so the email address stays as written.
+
+**What is sent.** One HTTPS `POST` to `api.usezn.com`:
+
+```http
+POST https://api.usezn.com/v30/analyze
+Content-Type: application/json
+Authorization: Bearer <your API key>
+User-Agent: zn-gate/<version> (mcp-client)
+
+{"input":"Summarize the release notes for jane.doe@example.com."}
+```
+
+The request carries no tool name, no file path, no agent name and no decision log. The key is sent only in the `Authorization` header.
+
+**What the API keeps from this request.**
+
+- The input text: not kept, because this account is not in Contributor Mode. It is analyzed in memory and not written to the database or the logs.
+- One evidence record, for 90 days: the evidence ID, the verdict, the confidence and the rule, a SHA-256 hash of the input and its size, the first 12 characters of the key and a one-way identifier of it, the endpoint, and the client name and version. It holds no input text, no raw User-Agent header, no IP address and not the key itself.
+- One usage row, until your account is deleted: the time, the evidence ID, whether the request was allowed or blocked, your plan tier and the response time.
+- Application logs: the request status (errors and a sample of successful calls), the first 8 characters of the key, the response time and the length of the input, kept for the period in the summary table above.
+- The gateway access log: the time, route, status, response time and the source IP address, kept for the period in the summary table above.
+
+**What stays on your computer.** The local rules check and its result, the rest of your files and commands, and your settings. The result of `zn-gate analyze` is not written to the decision log.
+
+If the local rules had blocked the text, or if `ZN_LOCAL_ONLY=true` were set, nothing would be sent and the API would keep nothing for this check.
 
 ## How to delete your data
 

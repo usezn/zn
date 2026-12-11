@@ -15,8 +15,29 @@ zn-gate keeps the vault and its settings in a `.zn` folder in your home folder (
 | `~/.zn/hooks` | A small launcher script, shared by every profile of the same agent. `npm update -g zn-gate` refreshes these launchers by itself (a short install step); a project-local install does not touch them, and neither does an update with `--ignore-scripts`. |
 | `auto-allow.json` | Written only if you turned on the experimental read-only auto-allow for Claude Code: a count of prompts saved per session, nothing else. See [Auto-allow: fewer prompts for read-only commands](auto-allow-read-only.md). |
 | `~/.zn/reach-last.json` | Written only by `reach --remember`. |
+| `~/.zn/stats.json` | Local counts of what zn-gate did, shown by `stats`. See [`stats`](#stats). |
+| `~/.zn/config.json` | Your settings. The `stats` entry in it holds the stats sharing setting. See [`stats`](#stats). |
 
 More: [uninstall](uninstall.md#4-your-env-files-and-the-vault), [`hooks uninstall`](cli.md#hooks-uninstall).
+
+### Example: a `.zn` folder after setup
+
+This is an example only. Your folder can hold fewer or more files, depending on the steps you ran (for example, `vault/` appears once you store a secret, and `hooks/` once you install the hooks of an agent). Each line names a file from this page and what it is.
+
+```text
+~/.zn/
+  config.json        your settings, with a marker for the cloud key, never the key
+  evidence.jsonl     the decision log: what zn-gate allowed or blocked
+  audit.jsonl        the vault audit log, with no secret values
+  stats.json         counts of checks per day, with no values
+  hooks/             launcher scripts that your agents run
+  vault/
+    secrets.age      your stored secrets, encrypted
+    identity.age     the vault key, only with a passphrase and no system keychain
+    keychain.json    the vault settings
+```
+
+To see which of these files `zn-gate uninstall` removes and which stay, read [Remove zn-gate](uninstall.md#what-stays-after-uninstall).
 
 ## `reach`
 
@@ -28,6 +49,42 @@ More: [uninstall](uninstall.md#4-your-env-files-and-the-vault), [`hooks uninstal
 - It writes no file, except with `--remember`. Then it writes one small file, `~/.zn/reach-last.json` (or `reach-last.json` in the folder that `ZN_HOME` names). It holds counts and a date for each folder, under a hash of the folder path, so it has no path, file name or value.
 
 More: [reach](reach.md).
+
+## `stats`
+
+zn-gate counts what it does on this machine and keeps the counts in two places. Both are in the `.zn` folder, or in the folder that `ZN_HOME` names.
+
+### `~/.zn/stats.json`
+
+- It holds counts only, per day, per part of zn-gate (hook, shield, MCP, broker or command line) and per agent: checks, blocks, warnings, redactions and the number of secrets found per built-in type. A type zn-gate does not know is counted as `OTHER`, so no name you chose is stored.
+- It also holds a count of a few local events, such as a request for a planned feature, and the decision time of the last 100 tool calls, in milliseconds.
+- It never holds values, prompts, paths, file names or hosts. Only your account can read it.
+- Days older than 90 days are dropped when a new count is written.
+- Nothing in it is sent anywhere, unless you turn on sharing (below).
+
+To stop the counting, set `ZN_STATS=off`. To remove the counts, delete the file by hand: no command removes it, and zn-gate starts a new one at the next count unless `ZN_STATS=off` is set.
+
+### The sharing setting in `~/.zn/config.json`
+
+Sharing of pseudonymous daily counts is off by default. `zn-gate stats share on` turns it on, after you confirm, and stores the setting under `stats` in `config.json`, the same file that holds your other settings:
+
+```json
+{
+  "stats": {
+    "share": true,
+    "install_id": "00000000-0000-4000-8000-000000000000",
+    "sent_until": "2026-01-02"
+  }
+}
+```
+
+- `share`: whether sharing is on.
+- `install_id`: a random id sent with each report. A new one is made each time you turn sharing on, so reports sent before are not linked to the new ones.
+- `sent_until`: the first day not yet sent. Days before it are not sent again.
+
+To turn sharing off, run `zn-gate stats share off`. It sets `share` to `false` and removes `install_id`. `zn-gate stats share status` says whether sharing is on. Do not delete `config.json` only to stop sharing: it also holds your other settings and the cloud key marker. `zn-gate stats share show` shows exactly what would be sent, and where.
+
+More: [`stats` in the CLI reference](cli.md#stats), [`stats share`](cli.md#stats-share), [What runs locally and what goes to the API](local-checks-and-api-data.md#other-connections-and-what-they-send).
 
 ## `.env` files
 
@@ -120,7 +177,7 @@ Every command is run in your own terminal. "None" means no documented command re
 | `vault/identity.age` | zn-gate, on a computer with no system keychain | No: the vault cannot be opened without it | `zn-gate vault purge` |
 | `vault/keychain.json` | zn-gate, when the vault is created | No | `zn-gate vault purge` |
 | `run/session.key` and `run/vault.sock` | zn-gate, while the vault is unlocked | Only while the vault is locked | `zn-gate lock` (zn-gate removes them itself) |
-| `config.json` | zn-gate, for your settings and the cloud key marker | Yes; it resets your settings and loses no secret | `zn-gate disconnect` removes the cloud key and its marker in this file, and nothing else |
+| `config.json` | zn-gate, for your settings and the cloud key marker | Yes; it resets your settings and loses no secret | `zn-gate disconnect` removes the cloud key and its marker in this file, and nothing else. `zn-gate stats share off` turns stats sharing off in this file. |
 | `stats.json` | zn-gate, when it counts checks | Yes | None. `ZN_STATS=off` stops the counting. |
 | `auto-allow.json` | zn-gate, when the experimental [auto-allow](auto-allow-read-only.md) skips a prompt | Yes | None. It only holds prompt counts. `ZN_STATS=off` stops the counting. |
 | `requests.jsonl` | zn's `secrets_request` tool, when an agent asks for a secret | Yes | None |

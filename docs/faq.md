@@ -37,6 +37,31 @@ package. Then run `zn-gate check`: every agent that is set up should say **OK**.
 If you only ever run `npx -y zn-gate ...`, there is nothing to update.
 See [the short version](upgrading.md#the-short-version).
 
+Example: update the npm package, then check. Here Claude Code is set up and
+Codex CLI is not; the lines you see depend on the agents on your machine.
+
+```bash
+npm install -g zn-gate
+zn-gate check
+```
+
+Expected output (shortened):
+
+```text
+zn-gate check: does zn stop your coding agent from reading a secret?
+
+  OK Claude Code  blocked the .env file and allowed the ordinary file. Your agent would be told:
+     "zn: ..."
+  -  Codex CLI    zn is not set up for this agent. To protect it, run `zn hooks install codex` in your own terminal.
+  ...
+
+Your agent cannot read secret files such as .env through these tools. Nothing was sent anywhere.
+```
+
+**OK** means zn protects that agent; **-** means zn is not set up for it, and
+the line gives the command that sets it up. See
+[What you will see](check.md#what-you-will-see).
+
 ### 2. Do I have to do anything besides updating the package?
 
 Most releases need nothing more. Look up your old and new versions in
@@ -74,6 +99,26 @@ the command that fixes it. Usually that is `npm install -g zn-gate`, then
 `zn hooks install <agent>`. See
 [Node.js was upgraded, moved or removed](upgrading.md#nodejs-was-upgraded-moved-or-removed-nvm-fnm-homebrew).
 
+Example: after the Node.js that the hook used was removed, the agent's line in
+`npx -y zn-gate check` says **NOT protected** and gives this reason, with the
+old path filled in:
+
+```text
+its hook cannot start: its Node.js (<path>) is no longer there
+```
+
+The repair, run in your own terminal, with the agent's name such as
+`claude-code` or `codex`:
+
+```bash
+npm install -g zn-gate
+zn hooks install claude-code
+npx -y zn-gate check
+```
+
+The agent's line then starts with **OK** again. Every reason and its repair is
+in [What each NOT protected line means](check.md#what-each-not-protected-line-means).
+
 ## Uninstall
 
 ### 7. How do I remove zn-gate completely?
@@ -92,6 +137,23 @@ that is gone. See
 
 Yes. Add `--dry-run`: `npx -y zn-gate uninstall --dry-run`.
 
+`--dry-run` is the one form that also works without an interactive terminal,
+because it only prints the list. Without it, uninstall run by an agent or a
+script changes nothing and stops:
+
+```bash
+npx -y zn-gate uninstall
+```
+
+Expected output, with exit code `77`:
+
+```text
+zn uninstall: Not allowed: zn-gate uninstall needs an interactive terminal. Open a terminal window yourself and run it there.
+```
+
+See [Common mistakes](uninstall.md#common-mistakes) and
+[exit codes](exit-codes.md#set-up-and-check).
+
 ### 9. Does uninstall delete my vault or change my `.env` files?
 
 It keeps your vault unless you answer yes to a second, separate question (the
@@ -102,13 +164,18 @@ first with `npx -y zn-gate env unshadow .env --backup <name>`. See
 
 ### 10. Can I remove only one part?
 
-Yes. Go in this order, with the wrapped MCP servers first and the program last.
-Put back wrapped MCP servers with `npx -y zn-gate init --revert` (a saved copy
-put back after the hooks are removed could bring back zn's `secrets` server),
-then remove the hooks of one agent with `npx -y zn-gate hooks uninstall <agent>`,
-then the Claude Code plugin with `claude plugin uninstall zn-gate@usezn`. Remove the program (`npm uninstall -g zn-gate`,
-then `pip uninstall zn-gate`) only when everything else is gone. Afterwards, run
-`npx -y zn-gate check` to see what is left. See
+Yes. Go in this order, with the wrapped MCP servers first and the program last:
+
+1. Put back wrapped MCP servers with `npx -y zn-gate init --revert`.
+2. Remove the hooks of one agent with `npx -y zn-gate hooks uninstall <agent>`.
+3. Remove the Claude Code plugin with `claude plugin uninstall zn-gate@usezn`.
+4. Remove the program (`npm uninstall -g zn-gate`, then `pip uninstall zn-gate`)
+   only when everything else is gone.
+
+The MCP servers come first for a reason. A saved copy put back after the hooks
+are removed could bring back zn's `secrets` server.
+
+Afterwards, run `npx -y zn-gate check` to see what is left. See
 [Piece by piece](uninstall.md#piece-by-piece).
 
 ### 11. In which order should I remove zn-gate?
@@ -143,7 +210,18 @@ own machine. `npx -y zn-gate check` also shows the decision time on your machine
 
 ### 14. Where is my data?
 
-The check runs locally on your machine unless you turn on the optional cloud check. With it on, the text of `analyze_prompt` and `zn-gate analyze` calls is sent, after zn-gate removed the secrets it detects. Tool output is sent only if you ran `zn-gate connect` and also set `hooks.cloudCheckToolOutput: true` in your own `~/.zn/config.json`. That setting is off by default, also for users who already connected; otherwise nothing from tool output is sent. See [What leaves your machine](../README.md#what-leaves-your-machine) for the full list, and [Turn on the optional cloud check](connect.md) to turn it on or off.
+The check runs locally on your machine unless you turn on the optional cloud check.
+
+With the cloud check on, the text of `analyze_prompt` and `zn-gate analyze` calls is sent. zn-gate first removes the secrets it detects.
+
+Tool output is sent only if both of these are true:
+
+- you ran `zn-gate connect`, and
+- you also set `hooks.cloudCheckToolOutput: true` in your own `~/.zn/config.json`.
+
+That setting is off by default, also for users who already connected. Otherwise nothing from tool output is sent.
+
+See [What leaves your machine](../README.md#what-leaves-your-machine) for the full list, and [Turn on the optional cloud check](connect.md) to turn it on or off.
 
 ## Commands that never need the network
 
