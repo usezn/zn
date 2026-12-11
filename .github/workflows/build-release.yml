@@ -167,7 +167,7 @@ jobs:
           [ "$GITHUB_EVENT_NAME" != push ] || [ "$GITHUB_REF" = "refs/tags/$TAG" ] || { echo "::error::the run was started by $GITHUB_REF, not by the tag $TAG"; exit 1; }
           head="$(git rev-parse HEAD)"
           [ "$head" = "$RESOLVED_SHA" ] || { echo "::error::checked out $head, but the tag resolves to $RESOLVED_SHA"; exit 1; }
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           targets: x86_64-unknown-linux-musl,aarch64-unknown-linux-musl
