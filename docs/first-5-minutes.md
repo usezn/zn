@@ -169,7 +169,8 @@ On Debian or Ubuntu Linux, `sudo apt install nodejs` can install an old Node.js 
 
 ```bash
 sudo apt-get install -y curl
-curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
+tmp="$(mktemp -d)" && curl -fsSL https://deb.nodesource.com/setup_22.x -o "$tmp/nodesource_setup.sh"
+sudo -E bash "$tmp/nodesource_setup.sh" && rm -rf "$tmp"
 sudo apt-get install -y nodejs
 node --version
 ```
