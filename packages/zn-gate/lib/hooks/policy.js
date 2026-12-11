@@ -32,7 +32,7 @@ const { znCommand, cliName } = require('../zn-command');
 // command wrapping). Bump it when a rule changes; see CONTRIBUTING.md.
 const shellVars = require('../shell-vars');
 const { normalizeWin32Spelling } = require('../win-path');
-const POLICY_RULES_VERSION = '2026-12-11.2';
+const POLICY_RULES_VERSION = '2026-12-11.3';
 
 /* ------------------------------ paths ------------------------------ */
 
@@ -468,6 +468,8 @@ const CD_READ_KINDS = new Set(['credential', 'zn_state', 'keyfile']);
 // The files zn keeps in its own folder, as named when a cd zn cannot follow may lead there.
 const ZN_STATE_NAME_RE = /^(?:\.\/)*(?:config\.(?:json|toml)|vault[^/]*|identity\.age|audit[^/]*|keychain[^/]*|key_scope[^/]*|config-approval[^/]*)$/i;
 const CRED_HOME_DIRS = ['.aws', '.ssh', '.docker', '.kube', '.config/gh', '.config/gcloud', '.azure'];
+// The registry token files kept in the home folder itself, as named when a cd zn cannot follow may lead there.
+const HOME_TOKEN_NAME_RE = /^(?:\.\/)*\.(?:npmrc|pypirc)$/i;
 function credentialAfterCd(text, opts) {
   const bases = opts.cdBases;
   const t = slash(text);
@@ -510,6 +512,7 @@ function credentialAfterCd(text, opts) {
     }
   }
   const guesses = CRED_HOME_DIRS.map((d) => path.join(home, d));
+  if (HOME_TOKEN_NAME_RE.test(t)) guesses.push(home);
   const creds = contextOf(opts).creds;
   for (const f of creds.files) guesses.push(path.dirname(f));
   for (const d of creds.dirs) guesses.push(d);
@@ -4839,6 +4842,20 @@ function bareHead(h) {
   return String(h || '').replace(/^\(+/, '');
 }
 
+/* On Windows the `$` of a share name is part of the name, not a variable: the drive share of this machine
+   (\\localhost\c$\..., which the Windows spelling maps to the drive path) and the WSL file share (\\wsl$\...), in either
+   separator and also with the one leading separator the Windows reading of an unquoted word keeps. Those `$` are taken
+   out before a cd target is checked for a variable. A drive share of another machine and any other `$` ($VAR, ${...},
+   $(...)) still make the target one zn cannot follow. */
+const SHARE_DOLLAR_RE = /^([\\/]{1,2})(?:(wsl)\$(?=[\\/]|$)|([^\\/$`]+[\\/][A-Za-z])\$(?=[\\/]|$))/i;
+function withoutShareDollar(target) {
+  if (process.platform !== 'win32') return target;
+  return target.replace(SHARE_DOLLAR_RE, (m, lead, wsl, drive) => {
+    if (wsl) return lead + wsl;
+    return /^[A-Za-z]:/.test(winSpelled(target).text) ? lead + drive : m;
+  });
+}
+
 /* The directories a relative path in the command may be read from: the working directory and every place a cd in it
    may lead to (a cd that fails leaves the command where it was, so earlier places stay). `unknown` is set when a cd goes
    somewhere zn cannot follow (cd -, cd $DIR, cd $(...)); `moved` when the command has any cd at all. */
@@ -4895,7 +4912,7 @@ function cdBasesOf(readings, opts) {
         continue;
       }
       const expandedTarget = t === '-' ? '-' : expandEnv(expandHome(t, home), env).text;
-      if (expandedTarget === '-' || /[$`*?[{]/.test(expandedTarget)) { unknown = true; continue; }
+      if (expandedTarget === '-' || /[$`*?[{]/.test(withoutShareDollar(expandedTarget))) { unknown = true; continue; }
       // A Windows spelling (/c/x, //c/x) is mapped to the drive form first. One that names no drive is a folder zn cannot follow.
       const spelledTarget = winSpelled(expandedTarget);
       if (spelledTarget.unresolved) { unknown = true; continue; }
