@@ -1,8 +1,9 @@
 """Windows spellings of a drive path, mapped to the drive form before a rule classifies them.
 
 Git Bash (/c/...), Cygwin (/cygdrive/c/...), WSL (/mnt/c/...), a doubled slash (//c/...), the extended-length and
-device prefixes (\\\\?\\C:\\..., \\\\.\\C:\\...) and the UNC administrative share (\\\\localhost\\c$\\...) name the same
-place as C:\\... . The Node gate maps them the same way in lib/win-path.js; keep the two in step.
+device prefixes (\\\\?\\C:\\..., \\\\.\\C:\\...), the object-manager prefix (\\??\\C:\\...) and the UNC
+administrative share (\\\\localhost\\c$\\...) name the same place as C:\\... . The Node gate maps them the
+same way in lib/win-path.js; keep the two in step.
 """
 
 from __future__ import annotations
@@ -12,15 +13,16 @@ from typing import List, Tuple
 
 # A device path starts with two separators. One separator is read as a device before `?` (a shell that unquotes
 # \\?\C:\x leaves \?\C:\x) and before `.` followed by a device name; `/./src` and `\.\x` are ordinary paths.
+# The object-manager prefix \??\ is read like \\?\: \??\C:\x is C:\x and \??\UNC\... is a share.
 _DEV_NAMES = r"(?:(?:PhysicalDrive|Harddisk|CdRom|Tape|COM|LPT)\d+|Volume\{|(?:GLOBALROOT|pipe|mailslot|CON|PRN|AUX|NUL)(?=[\\/]|$))"
-_DEV_PREFIX = r"(?:[\\/]{1,2}\?|[\\/]{2}\.|[\\/]{1,2}\.(?=[\\/]" + _DEV_NAMES + r"))[\\/]"
+_DEV_PREFIX = r"(?:[\\/]{1,2}\?\??|[\\/]{2}\.|[\\/]{1,2}\.(?=[\\/]" + _DEV_NAMES + r"))[\\/]"
 _DEVICE_RE = re.compile("^" + _DEV_PREFIX, re.IGNORECASE)
 _DEVICE_DRIVE_RE = re.compile(
-    r"^(?:[\\/]{1,2}\?|[\\/]{2}\.)[\\/](?:UNC[\\/](?:localhost|127\.0\.0\.1)[\\/]([A-Za-z])\$|([A-Za-z]:))(?=[\\/]|$)",
+    r"^(?:[\\/]{1,2}\?\??|[\\/]{2}\.)[\\/](?:UNC[\\/](?:localhost|127\.0\.0\.1)[\\/]([A-Za-z])\$|([A-Za-z]:))(?=[\\/]|$)",
     re.IGNORECASE,
 )
 _PS_VARIABLE_RE = re.compile(r"^\$(?:env:)?[A-Za-z_][A-Za-z0-9_]*[*?]*\Z", re.IGNORECASE)
-_PLAIN_DEVICE_RE = re.compile(r"^[\\/]{2}[?.][\\/](?:CON|PRN|AUX|NUL)\Z", re.IGNORECASE)
+_PLAIN_DEVICE_RE = re.compile(r"^(?:[\\/]{2}[?.]|[\\/]\?\?)[\\/](?:CON|PRN|AUX|NUL)\Z", re.IGNORECASE)
 _ADMIN_SHARE_RE = re.compile(r"^[\\/]{1,2}(?:localhost|127\.0\.0\.1)[\\/]([A-Za-z])\$(?=[\\/]|$)", re.IGNORECASE)
 _DOUBLE_LETTER_RE = re.compile(r"^[\\/]{2}([A-Za-z])(?=[\\/]|$)")
 _MOUNT_RE = re.compile(r"^[\\/](?:cygdrive|mnt)[\\/]([A-Za-z])(?=[\\/]|$)", re.IGNORECASE)
@@ -75,7 +77,7 @@ def drop_streams_and_dots(text: str) -> str:
 
 # A spelling inside a text (a command, a tool argument): the same mapping at each word that starts a path.
 _TEXT_DEVICE_DRIVE_RE = re.compile(
-    r"(?<![^\s\"'`=(\[@,])(?:[\\/]{1,2}\?|[\\/]{2}\.)[\\/](?:UNC[\\/](?:localhost|127\.0\.0\.1)[\\/]([A-Za-z])\$|([A-Za-z]:))(?=[\\/]|$|[\s\"'])",
+    r"(?<![^\s\"'`=(\[@,])(?:[\\/]{1,2}\?\??|[\\/]{2}\.)[\\/](?:UNC[\\/](?:localhost|127\.0\.0\.1)[\\/]([A-Za-z])\$|([A-Za-z]:))(?=[\\/]|$|[\s\"'])",
     re.IGNORECASE,
 )
 _TEXT_ADMIN_RE = re.compile(

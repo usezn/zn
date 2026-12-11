@@ -32,7 +32,7 @@ const { znCommand, cliName } = require('../zn-command');
 // command wrapping). Bump it when a rule changes; see CONTRIBUTING.md.
 const shellVars = require('../shell-vars');
 const { normalizeWin32Spelling } = require('../win-path');
-const POLICY_RULES_VERSION = '2026-12-11.1';
+const POLICY_RULES_VERSION = '2026-12-11.2';
 
 /* ------------------------------ paths ------------------------------ */
 
@@ -1667,6 +1667,8 @@ function instructionWriteInPatch(cmd, opts) {
 
 // Characters a backslash escapes in bash, outside and inside double quotes.
 const ESCAPABLE = /[\\"'`$ \t;&|()<>\n#*?[\]{}~]/;
+// The object-manager prefix of a Windows path (\??\C:\x): in the Windows reading its backslash is a separator.
+const NT_PREFIX_AT_RE = /^\\\?\?[\\/]/;
 const DQ_ESCAPABLE = /["\\$`\n]/;
 
 /**
@@ -1719,6 +1721,7 @@ function scanFirstCommand(cmd, posix = false) {
       // separator (C:\Users\me\.aws\credentials), and the escape would eat it.
       // bashDenial scans both readings (posix: every backslash escapes).
       if (!posix && !ESCAPABLE.test(s[i + 1])) { pushChar(ch, i); continue; }
+      if (!posix && NT_PREFIX_AT_RE.test(s.slice(i, i + 4))) { pushChar(ch, i); continue; }
       pushChar(s[i + 1], i);
       i++;
       continue;

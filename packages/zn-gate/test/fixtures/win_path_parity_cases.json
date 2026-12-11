@@ -143,6 +143,22 @@
     [
       "proj/c",
       "proj/c"
+    ],
+    [
+      "\\??\\C:\\Users\\x",
+      "C:\\Users\\x"
+    ],
+    [
+      "/??/C:/Users/x",
+      "C:/Users/x"
+    ],
+    [
+      "\\??\\c:",
+      "c:/"
+    ],
+    [
+      "\\??\\UNC\\localhost\\c$\\Users\\x",
+      "c:\\Users\\x"
     ]
   ],
   "device": [
@@ -189,6 +205,18 @@
     [
       "/./nul",
       true
+    ],
+    [
+      "\\??\\UNC\\wsl$\\Ubuntu\\home\\x",
+      true
+    ],
+    [
+      "\\??\\Volume{x}\\a",
+      true
+    ],
+    [
+      "\\??\\C:\\x",
+      false
     ]
   ],
   "not_device": [
