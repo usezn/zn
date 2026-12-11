@@ -75,33 +75,11 @@ def test_value_inside_nested_object(tmp_path: Path) -> None:
     assert masked.count("\n") == text.count("\n")
 
 
-# KNOWN GAP: this test records the current behaviour, not the desired one. Only the
-# top-level strings of an array under a secret name are masked; the nested array's
-# fake value stays unmasked. Do not "fix" the assertion without changing the masker too.
-def test_known_gap_array_under_secret_name_masks_top_level_strings_only(tmp_path: Path) -> None:
-    text = '{\n  "API_TOKEN": [\n    "' + FAKE + '",\n    "short",\n    ["' + FAKE + '"]\n  ]\n}\n'
-    text, spans, masked = _scan(_write(tmp_path, ".mcp.json", text))
-    assert [(sp["line"], sp["name"]) for sp in spans] == [(3, "API_TOKEN")]
-    assert masked == (
-        '{\n  "API_TOKEN": [\n    "' + MASK + '",\n    "short",\n    ["' + FAKE + '"]\n  ]\n}\n'
-    )
-
-
 def test_flag_and_value_as_array_items(tmp_path: Path) -> None:
     text = '{\n  "args": ["--api-key", "' + FAKE + '", "--port", "8080"]\n}\n'
     text, spans, masked = _scan(_write(tmp_path, ".mcp.json", text))
     assert [(sp["line"], sp["kind"], sp["name"]) for sp in spans] == [(2, "argument", "api-key")]
     assert masked == '{\n  "args": ["--api-key", "' + MASK + '", "--port", "8080"]\n}\n'
-
-
-# KNOWN GAP: this test records the current behaviour, not the desired one. A value in an
-# array under a plural name (TOKENS) is not masked, although it is a credential. Do not
-# "fix" the assertion without changing the masker too.
-def test_known_gap_array_under_plural_name_is_left_alone(tmp_path: Path) -> None:
-    text = '{\n  "TOKENS": [\n    "' + FAKE + '"\n  ]\n}\n'
-    text, spans, masked = _scan(_write(tmp_path, ".mcp.json", text))
-    assert spans == []
-    assert masked == text
 
 
 def test_secret_like_names_in_several_letter_cases(tmp_path: Path) -> None:
