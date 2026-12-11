@@ -32,7 +32,7 @@ const { znCommand, cliName } = require('../zn-command');
 // command wrapping). Bump it when a rule changes; see CONTRIBUTING.md.
 const shellVars = require('../shell-vars');
 const { normalizeWin32Spelling } = require('../win-path');
-const POLICY_RULES_VERSION = '2026-12-10.3';
+const POLICY_RULES_VERSION = '2026-12-11.4';
 
 /* ------------------------------ paths ------------------------------ */
 
@@ -985,6 +985,7 @@ function globClass(word, opts = {}) {
   // pattern is refused as too broad instead of being checked.
   if (alts.length * word.length > GLOB_WORK_MAX) return { kind: 'credential', reason: 'a pattern too broad to check' };
   let keyHit = null;
+  let agentHit = null;
   const examples = [...GLOB_EXAMPLES.map((e) => path.resolve(ctx.home, e)), ...PROJECT_EXAMPLES.map((e) => path.resolve(ctx.cwd, e))];
   for (const alt of alts) {
     const e = expandEnv(expandHome(alt, ctx.home), ctx.env);
@@ -995,6 +996,10 @@ function globClass(word, opts = {}) {
     if (!opts.skipDotenv && keyOf(path.posix.basename(abs)).startsWith('.env')) return { kind: 'credential', reason: 'a pattern that matches a .env file' };
     const re = globRegExp(keyOf(abs));
     if (re.impossible) continue;
+    // Agent configuration may be read, so it does not stop the search for a credential the pattern also matches.
+    const anchored = globAnchorClass(abs, ctx, opts);
+    if (anchored && anchored.kind !== 'agent_config') return anchored;
+    if (anchored) agentHit = agentHit || anchored;
     for (const ex of examples) {
       const c = classifyResolved(ex, ctx);
       if (c && !(opts.skipDotenv && c.kind === 'dotenv') && re.test(keyOf(slash(ex)))) {
@@ -1014,7 +1019,85 @@ function globClass(word, opts = {}) {
       }
     }
   }
-  return keyHit;
+  return keyHit || agentHit;
+}
+
+// Folders (and files) the policy protects, relative to a home folder and to the project. A pattern whose leading names
+// match one of them through a wildcard in a folder name names a path inside it, so it is judged as that path, as if
+// written out, even when nothing is on the disk yet.
+const GLOB_ANCHOR_HOME = ['.zn', '.claude', '.codex', '.cursor', '.opencode', '.config', '.config/opencode', '.config/opencode/plugins',
+  '.config/opencode/plugin', '.opencode/plugins', '.opencode/plugin', '.agents', '.copilot', '.copilot/hooks', '.github', '.github/hooks',
+  '.github/copilot', '.gemini', '.gemini/config', '.gemini/antigravity-cli', '.zcode', '.zcode/cli', '.zcode/v2', '.gnupg',
+  'AppData/Roaming/gnupg', '.aws', '.ssh', '.docker', '.kube', '.config/gh', '.config/gcloud', '.azure', '.claude/plugins',
+  '.codex/plugins', '.cursor/plugins', '.zcode/cli/plugins', '.gemini/config/plugins', '.gemini/antigravity-cli/plugins'];
+const GLOB_ANCHOR_PROJECT = ['.claude', '.codex', '.cursor', '.cursor/rules', '.opencode', '.opencode/plugins', '.opencode/plugin', '.agents',
+  '.agents/plugins', '.github', '.github/hooks', '.github/copilot', '.gemini', '.copilot', '.copilot/hooks'];
+// Most nested folder names a pattern is followed through (each level fills in one more protected folder).
+const GLOB_ANCHOR_DEPTH = 4;
+const GLOB_ANCHORS = new WeakMap();
+function globAnchorsOf(ctx) {
+  let v = GLOB_ANCHORS.get(ctx);
+  if (v) return v;
+  // key -> whether the entry itself is protected (a file, or plugin state): a pattern may name it, not only a path inside it.
+  const out = new Map();
+  const add = (k, self = false) => {
+    if (!k) return;
+    const key = keyOf(String(k)).replace(/\/+$/, '');
+    out.set(key, out.get(key) || self);
+  };
+  const homes = (ctx.agent && ctx.agent.homes) || [keyOf(slash(path.resolve(ctx.home)))];
+  for (const h of homes) for (const r of GLOB_ANCHOR_HOME) add(h.replace(/\/+$/, '') + '/' + r);
+  for (const r of GLOB_ANCHOR_PROJECT) add(slash(path.resolve(ctx.cwd, r)));
+  if (ctx.agent) {
+    for (const d of ctx.agent.dirs) add(d);
+    for (const d of ctx.agent.roots) add(d);
+    for (const d of ctx.agent.plugins || []) add(d);
+    for (const f of ctx.agent.files || []) add(f, true);
+    for (const f of ctx.agent.state || []) add(f, true);
+  }
+  if (ctx.znHome) add(slash(ctx.znHome));
+  if (ctx.creds) {
+    for (const d of ctx.creds.dirs) add(d);
+    for (const f of ctx.creds.files) add(f, true);
+  }
+  v = [...out.keys()].filter((k) => k && !GLOB_RE.test(k)).map((k) => ({ key: k, segs: k.split('/'), self: out.get(k) }));
+  GLOB_ANCHORS.set(ctx, v);
+  return v;
+}
+
+/**
+ * The class of a protected path that a pattern names through a wildcard in one of its folder names, or null. The
+ * folder names the wildcard matches are filled in from the protected folders above, and the path is classified as if
+ * written out (a key file or a .env file is left to the checks that read their content).
+ */
+function globAnchorClass(abs, ctx, opts, depth = 0) {
+  const key = keyOf(String(abs));
+  if (depth > GLOB_ANCHOR_DEPTH || !GLOB_RE.test(key)) return null;
+  const segs = key.split('/');
+  // The names before the first wildcard must be the anchor's own names: only the rest is matched as a pattern.
+  let first = 0;
+  while (first < segs.length && !GLOB_RE.test(segs[first])) first++;
+  for (const a of globAnchorsOf(ctx)) {
+    // A folder counts only when the pattern goes on inside it: a project pattern such as * names the folders next to
+    // .claude as much as .claude itself, and listing them is allowed.
+    if (a.segs.length > segs.length || (a.segs.length === segs.length && !a.self)) continue;
+    if (a.segs.length <= first) continue;
+    let same = true;
+    for (let k = 0; k < first && same; k++) same = a.segs[k] === segs[k];
+    if (!same) continue;
+    const head = segs.slice(0, a.segs.length);
+    const re = globRegExp(head.join('/'));
+    if (re.impossible || !re.test(a.key)) continue;
+    // A bare * stands for every name in a folder (a shell leaves out the ones that start with a dot): it is not read
+    // as naming a dot folder here, the examples and the disk check judge it.
+    let bare = false;
+    for (let k = first; k < a.segs.length && !bare; k++) bare = a.segs[k].startsWith('.') && /^\*+$/.test(segs[k]);
+    if (bare) continue;
+    const filled = [a.key, ...segs.slice(a.segs.length)].join('/');
+    const c = globAnchorClass(filled, ctx, opts, depth + 1) || classifyResolved(filled, ctx);
+    if (c && c.kind !== 'keyfile' && c.kind !== 'dotenv') return c;
+  }
+  return null;
 }
 
 /**
@@ -1137,7 +1220,13 @@ function readHead(abs, max) {
 
 /* A .pem, .key or .p8 file: refused when it holds a private key, allowed when it is a certificate or a public key. */
 function keyFileDenial(p, c, opts) {
-  if (GLOB_RE.test(p)) return keyFileGlobDenial(p, c, opts);
+  if (GLOB_RE.test(p)) {
+    // A wildcard in a folder name can put the file inside a protected folder (a keyring, ~/.zn): judged as that path.
+    const g = globClass(p, opts);
+    if (g && g.kind === 'zn_state') return vaultMessage(opts);
+    if (g && g.kind === 'credential') return credentialDenial(p, g);
+    return keyFileGlobDenial(p, c, opts);
+  }
   const r = resolvedOrDeny(p, opts);
   if (r.deny) return r.deny;
   const text = readHead(r.abs, KEY_SCAN_BYTES);
@@ -1659,6 +1748,12 @@ function instructionWriteInPatch(cmd, opts) {
 // Characters a backslash escapes in bash, outside and inside double quotes.
 const ESCAPABLE = /[\\"'`$ \t;&|()<>\n#*?[\]{}~]/;
 const DQ_ESCAPABLE = /["\\$`\n]/;
+// The wildcard and brace characters a backslash may stand before as a path separator (WIN_SEPARATOR_READING).
+const WILDCARD_AFTER_SEPARATOR = /[*?[\]{}~]/;
+// A reading of the command in which every backslash outside quotes that stands before a letter, a dot or a wildcard
+// character is a path separator, the way PowerShell and Windows programs read it. Passed as `posix`.
+const WIN_SEPARATOR_READING = 'win-separator';
+const WIN_SEPARATOR_BEFORE_WILDCARD_RE = /\\[*?[\]{}~]/;
 
 /**
  * Split a shell command into top-level words of its first simple command.
@@ -1671,6 +1766,8 @@ const DQ_ESCAPABLE = /["\\$`\n]/;
  *        unquoted, unescaped $ (an expansion the shell splits into words)
  */
 function scanFirstCommand(cmd, posix = false) {
+  const winSep = posix === WIN_SEPARATOR_READING;
+  if (winSep) posix = false;
   const s = String(cmd);
   const words = [];
   let i = 0;
@@ -1710,6 +1807,9 @@ function scanFirstCommand(cmd, posix = false) {
       // separator (C:\Users\me\.aws\credentials), and the escape would eat it.
       // bashDenial scans both readings (posix: every backslash escapes).
       if (!posix && !ESCAPABLE.test(s[i + 1])) { pushChar(ch, i); continue; }
+      // In the Windows separator reading, before a wildcard character too (C:\Users\me\*.txt, dir\[a]b.txt): PowerShell
+      // reads the backslash as the separator and still expands the wildcard.
+      if (winSep && WILDCARD_AFTER_SEPARATOR.test(s[i + 1])) { pushChar(ch, i); continue; }
       pushChar(s[i + 1], i);
       i++;
       continue;
@@ -3383,6 +3483,11 @@ function bashDenialText(cmd, opts = {}) {
   // Bash $'...' quoting spells characters as escapes ($'\x2eenv' is .env), and $"..." is a plain "...":
   // a fourth reading with them decoded.
   if (/\$['"]/.test(text)) readings.push(allWords(decodeAnsiC(text), true));
+  // On Windows (and for the PowerShell tool) a backslash before a wildcard character is a path separator, and the
+  // wildcard is still expanded: one more reading with it kept as one. A word protected there is refused too.
+  if ((process.platform === 'win32' || opts.powershell === true) && WIN_SEPARATOR_BEFORE_WILDCARD_RE.test(text)) {
+    readings.push(allWords(text, WIN_SEPARATOR_READING));
+  }
   // And with the expansions that leave nothing (or a fixed word) taken out, the cmd variable units taken out, and cmd.exe's carets removed
   // after that (cmd expands % before it reads carets). The first two do not depend on the environment the hook sees.
   {
