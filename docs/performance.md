@@ -172,7 +172,10 @@ Some limits are in the code and cannot be changed:
   `zn reach` runs its audit with a 2.5-second budget.
 - Each agent sets the time limit for its hooks when the hooks are installed:
   15 seconds for Claude Code, Gemini, Copilot and Antigravity, 20 seconds for
-  OpenCode, and 30 seconds for Codex CLI, Cursor and ZCode.
+  OpenCode, and 30 seconds for Codex CLI and Cursor. ZCode is different: its
+  hooks get a 300-second limit, zn's check has 30 seconds to answer once it
+  starts, and if a hook has not started after 120 seconds, the launcher blocks
+  it by itself.
 
 ## Next steps
 

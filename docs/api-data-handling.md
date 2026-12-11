@@ -44,8 +44,8 @@ For each request the API keeps a usage row: your account, the date and time, the
 
 ### Logs
 
-- **Application logs** record the request status (all errors and a sample of successful calls), the first 8 characters of the API key, the response time and, for analysis calls, the length of the input. They never contain input text. They are kept for 14 days for the analysis endpoints and for 90 days for the MCP and key-management endpoints.
-- **Gateway access logs** record the time, route, status, response time and the source IP address of each request. They are kept for 30 days for the analysis endpoint, the MCP endpoint and the usage-statistics endpoint, and for 14 days for the other routes.
+- **Application logs** record the request status (all errors and a sample of successful calls), the first 8 characters of the API key, the response time and, for analysis calls, the length of the input. They never contain input text. They are kept for the periods shown for application logs in the summary table above.
+- **Gateway access logs** record the time, route, status, response time and the source IP address of each request. They are kept for the periods shown for gateway access logs in the summary table above.
 
 ### API keys and account
 
@@ -86,13 +86,13 @@ The request carries no tool name, no file path, no agent name and no decision lo
 
 **What the API keeps from this request.**
 
-- The input text: not kept. It is analyzed in memory and not written to the database or the logs.
+- The input text: not kept, because this account is not in Contributor Mode. It is analyzed in memory and not written to the database or the logs.
 - One evidence record, for 90 days: the evidence ID, the verdict, the confidence and the rule, a SHA-256 hash of the input and its size, the first 12 characters of the key and a one-way identifier of it, the endpoint, and the client name and version. It holds no input text, no raw User-Agent header, no IP address and not the key itself.
 - One usage row, until your account is deleted: the time, the evidence ID, whether the request was allowed or blocked, your plan tier and the response time.
-- Application logs, for 14 days: the request status (errors and a sample of successful calls), the first 8 characters of the key, the response time and the length of the input.
-- The gateway access log, for 30 days: the time, route, status, response time and the source IP address.
+- Application logs: the request status (errors and a sample of successful calls), the first 8 characters of the key, the response time and the length of the input, kept for the period in the summary table above.
+- The gateway access log: the time, route, status, response time and the source IP address, kept for the period in the summary table above.
 
-**What stays on your computer.** The local rules check and its result, the rest of your files and commands, and your settings. The result of `zn-gate analyze` is not written to the decision log. The local stats counter records the check as counts only.
+**What stays on your computer.** The local rules check and its result, the rest of your files and commands, and your settings. The result of `zn-gate analyze` is not written to the decision log.
 
 If the local rules had blocked the text, or if `ZN_LOCAL_ONLY=true` were set, nothing would be sent and the API would keep nothing for this check.
 

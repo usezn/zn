@@ -22,10 +22,10 @@ More: [uninstall](uninstall.md#4-your-env-files-and-the-vault), [`hooks uninstal
 
 ### Example: a `.zn` folder after setup
 
-This is an example only. The user name `example-user` is made up, and your folder can hold fewer or more files, depending on the steps you ran (for example, `vault/` appears once you store a secret, and `hooks/` once you install the hooks of an agent). Each line names a file from this page and what it is.
+This is an example only. Your folder can hold fewer or more files, depending on the steps you ran (for example, `vault/` appears once you store a secret, and `hooks/` once you install the hooks of an agent). Each line names a file from this page and what it is.
 
 ```text
-/home/example-user/.zn/
+~/.zn/
   config.json        your settings, with a marker for the cloud key, never the key
   evidence.jsonl     the decision log: what zn-gate allowed or blocked
   audit.jsonl        the vault audit log, with no secret values
@@ -33,6 +33,7 @@ This is an example only. The user name `example-user` is made up, and your folde
   hooks/             launcher scripts that your agents run
   vault/
     secrets.age      your stored secrets, encrypted
+    identity.age     the vault key, only with a passphrase and no system keychain
     keychain.json    the vault settings
 ```
 
