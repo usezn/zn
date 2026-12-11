@@ -96,6 +96,8 @@ Short meanings of words used in the zn-gate docs.
 
 **`zn audit`**: a command that reviews the agent configuration of a repository before you open it. It has nothing to do with the vault audit log. See [Audit](audit.md) and the [`audit` command](cli.md#audit).
 
+**Reach** (`reach`): a command that shows what your coding agents can reach: secrets (names only), credential files and MCP servers. It is read only, and nothing is sent. See [zn-gate reach](reach.md).
+
 **Hash chain**: a way to make a log tamper-evident. Each record includes a fingerprint of the one before it, so a changed or deleted record breaks the chain. `vault verify` checks the vault audit log and `evidence --verify` checks the decision log.
 
 **SARIF**: a standard JSON format for reports of findings, which code hosts and CI tools can show.
