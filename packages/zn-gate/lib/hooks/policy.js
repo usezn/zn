@@ -72,12 +72,18 @@ function slash(p) {
 // Windows long-path and device-path forms name the same file as the plain path: \\?\C:\x and \\.\C:\x are C:\x, and
 // \\?\UNC\host\share\x is \\host\share\x (also when written with "/"). On win32 they are read as the plain path before
 // a path is classified, so each form gets the verdict of the plain path. Other device paths are left as written.
-const LONG_UNC_RE = /^([\\/])[\\/][?.][\\/]unc(?=[\\/])/i;
-const LONG_DRIVE_RE = /^[\\/]{2}[?.][\\/](?=[A-Za-z]:)/;
+// The NT object-manager prefix \??\ is read the same way: \??\C:\x is C:\x and \??\UNC\host\share\x is \\host\share\x.
+const LONG_UNC_RE = /^([\\/])(?:[\\/][?.]|\?\?)[\\/]unc(?=[\\/])/i;
+const LONG_DRIVE_RE = /^(?:[\\/]{2}[?.]|[\\/]\?\?)[\\/](?=[A-Za-z]:)/;
+// A shell reading of an unquoted \\?\ or \??\ takes the first backslash as an escape and keeps \?\ or ??\: read the same
+// way. A "?" cannot be part of a Windows name, so no real file is read differently.
+const SHORT_UNC_RE = /^(?:[\\/]\?|\?\?)[\\/]unc(?=[\\/])/i;
+const SHORT_DRIVE_RE = /^(?:[\\/]\?|\?\?)[\\/](?=[A-Za-z]:)/;
 function plainLongPath(p) {
   if (process.platform !== 'win32' || typeof p !== 'string') return p;
   if (LONG_UNC_RE.test(p)) return p.replace(LONG_UNC_RE, '$1');
-  return p.replace(LONG_DRIVE_RE, '');
+  if (SHORT_UNC_RE.test(p)) return p.replace(SHORT_UNC_RE, '\\');
+  return p.replace(LONG_DRIVE_RE, '').replace(SHORT_DRIVE_RE, '');
 }
 
 const DOTENV_BASENAME_RE = /^\.env(\.[A-Za-z0-9_.-]+)?$/;
