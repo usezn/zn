@@ -75,10 +75,10 @@ function slash(p) {
 // The NT object-manager prefix \??\ is read the same way: \??\C:\x is C:\x and \??\UNC\host\share\x is \\host\share\x.
 const LONG_UNC_RE = /^([\\/])(?:[\\/][?.]|\?\?)[\\/]unc(?=[\\/])/i;
 const LONG_DRIVE_RE = /^(?:[\\/]{2}[?.]|[\\/]\?\?)[\\/](?=[A-Za-z]:)/;
-// A shell reading of an unquoted \\?\ or \??\ takes the first backslash as an escape and keeps \?\ or ??\: read the same
-// way. A "?" cannot be part of a Windows name, so no real file is read differently.
+// A shell reading of an unquoted \\?\, \\.\ or \??\ takes the first backslash as an escape and keeps \?\, \.\ or ??\: read
+// the same way. A "?" cannot be part of a Windows name, nor a ":" after a "." folder, so no real file is read differently.
 const SHORT_UNC_RE = /^(?:[\\/]\?|\?\?)[\\/]unc(?=[\\/])/i;
-const SHORT_DRIVE_RE = /^(?:[\\/]\?|\?\?)[\\/](?=[A-Za-z]:)/;
+const SHORT_DRIVE_RE = /^(?:[\\/][?.]|\?\?)[\\/](?=[A-Za-z]:)/;
 function plainLongPath(p) {
   if (process.platform !== 'win32' || typeof p !== 'string') return p;
   if (LONG_UNC_RE.test(p)) return p.replace(LONG_UNC_RE, '$1');

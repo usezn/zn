@@ -112,6 +112,17 @@ test('the shell sees the long-path form like the plain path', () => {
   assert.equal(sh('cat //?/C:/Users/alice/proj/notes.txt'), sh('cat C:/Users/alice/proj/notes.txt'));
 });
 
+test('an unquoted device-path form in a shell command is read like the plain path', () => {
+  for (const ps of [false, true]) {
+    const sh = (c) => asWindows(() => !!win.bashDenial(c, { ...W, powershell: ps }));
+    for (const c of ['Get-Content \\\\.\\C:\\Users\\alice\\.zn\\vault.age', 'Get-Content \\\\.\\C:\\Users\\alice\\.npmrc',
+      'Set-Content \\\\.\\C:\\Users\\alice\\.claude\\plugins\\x\\hooks.json x', 'cat \\\\.\\C:\\Users\\alice\\.zn\\config.json']) {
+      assert.ok(sh(c), c);
+    }
+    assert.equal(sh('Get-Content \\\\.\\C:\\Users\\alice\\proj\\notes.txt'), false);
+  }
+});
+
 test('long-path forms are only read on Windows', () => {
   // On Linux "\\?\C:\..." is an ordinary relative name, as is "C:\...": both keep the same verdict as before.
   const L = { cwd: '/home/pposix/proj', home: '/home/pposix', env: {} };
