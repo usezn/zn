@@ -69,6 +69,17 @@ function slash(p) {
   return String(p).replace(/\\/g, '/');
 }
 
+// Windows long-path and device-path forms name the same file as the plain path: \\?\C:\x and \\.\C:\x are C:\x, and
+// \\?\UNC\host\share\x is \\host\share\x (also when written with "/"). On win32 they are read as the plain path before
+// a path is classified, so each form gets the verdict of the plain path. Other device paths are left as written.
+const LONG_UNC_RE = /^([\\/])[\\/][?.][\\/]unc(?=[\\/])/i;
+const LONG_DRIVE_RE = /^[\\/]{2}[?.][\\/](?=[A-Za-z]:)/;
+function plainLongPath(p) {
+  if (process.platform !== 'win32' || typeof p !== 'string') return p;
+  if (LONG_UNC_RE.test(p)) return p.replace(LONG_UNC_RE, '$1');
+  return p.replace(LONG_DRIVE_RE, '');
+}
+
 const DOTENV_BASENAME_RE = /^\.env(\.[A-Za-z0-9_.-]+)?$/;
 const DOTENV_SAFE_RE = /\.(example|sample|template)$/i;
 // Private keys kept outside ~/.ssh, for example in a project: an SSH key name is one wherever it is;
@@ -457,7 +468,7 @@ const WSL_AGENT_DIR_RE = /^(?:\.claude|\.codex|\.cursor|\.opencode|\.config(?:\/
 const WSL_AGENT_FILE_RE = /^(?:\.claude|\.codex|\.cursor|\.opencode|\.config\/opencode)\/[^/]+$/i;
 function classifyResolved(abs, ctx) {
   const { home, creds, agent } = ctx;
-  const s = keyOf(slash(abs));
+  const s = keyOf(slash(plainLongPath(abs)));
   const h = keyOf(slash(path.resolve(home)));
   // A Windows home seen from WSL (/mnt/c/Users/<name>) or a WSL home seen from Windows (\\wsl$\<distro>\home\<name>) is a
   // home too: its .zn, agent settings, plugins and registry tokens are protected.
@@ -529,7 +540,7 @@ function classifyResolved(abs, ctx) {
 function resolvedOf(p, opts = {}) {
   const home = opts.home || os.homedir();
   const cwd = opts.cwd || process.cwd();
-  return path.resolve(cwd, stripStreams(expandEnv(expandHome(p, home), opts.env || process.env).text));
+  return path.resolve(cwd, stripStreams(plainLongPath(expandEnv(expandHome(p, home), opts.env || process.env).text)));
 }
 
 /**
@@ -571,7 +582,7 @@ function classifyPath(p, opts = {}) {
   if (expanded.agentVar) {
     return { kind: 'agent_config', reason: 'the path comes from $' + expanded.agentVar + ', the agent configuration location' };
   }
-  expanded.text = stripStreams(expanded.text);
+  expanded.text = stripStreams(plainLongPath(expanded.text));
   // %D%.env, !D!.env, $D.env: a variable zn cannot expand right before the .env name (dotenvElsewhereOf refuses it).
   const lastName = expanded.text.split(/[\\/]/).pop();
   if (VAR_BEFORE_DOTENV_RE.test(lastName) && !ci(DOTENV_SAFE_RE).test(lastName)) return { kind: 'dotenv', reason: '.env file' };
@@ -817,7 +828,7 @@ function globClass(word, opts = {}) {
     const e = expandEnv(expandHome(alt, ctx.home), ctx.env);
     if (e.credentialVar) return { kind: 'credential', reason: 'a pattern built from $' + e.credentialVar };
     if (e.agentVar) return { kind: 'agent_config', reason: 'a pattern built from $' + e.agentVar };
-    const abs = slash(path.resolve(ctx.cwd, e.text));
+    const abs = slash(path.resolve(ctx.cwd, plainLongPath(e.text)));
     // Any pattern whose last name starts with .env names a .env file.
     if (!opts.skipDotenv && keyOf(path.posix.basename(abs)).startsWith('.env')) return { kind: 'credential', reason: 'a pattern that matches a .env file' };
     const re = globRegExp(keyOf(abs));
@@ -974,7 +985,7 @@ function keyFileGlobDenial(p, c, opts) {
   if (alts.length * p.length > GLOB_WORK_MAX) return credentialDenial(p, broad);
   for (const alt of alts) {
     if (overBudget(opts.budget, 1)) return TOO_SLOW_MESSAGE;
-    const abs = slash(path.resolve(opts.cwd || ctx.cwd, expandEnv(expandHome(alt, ctx.home), opts.env || ctx.env).text));
+    const abs = slash(path.resolve(opts.cwd || ctx.cwd, plainLongPath(expandEnv(expandHome(alt, ctx.home), opts.env || ctx.env).text)));
     const hits = globOnDisk(abs, opts.budget);
     if (hits === 'too-slow') return TOO_SLOW_MESSAGE;
     if (hits === 'too-broad') return credentialDenial(p, broad);
@@ -1186,7 +1197,7 @@ function isInstructionPath(p, opts = {}) {
   const expanded = expandEnv(expandHome(p, ctx.home), ctx.env);
   // Windows drops trailing dots and spaces (and a stream suffix) from every name, so `AGENTS.md.` opens AGENTS.md:
   // the same normalization as classifyPath, on the text, so it also holds for a file that does not exist yet.
-  expanded.text = stripStreams(expanded.text);
+  expanded.text = stripStreams(plainLongPath(expanded.text));
   const abs = path.resolve(ctx.cwd, expanded.text);
   const candidates = new Set([abs, ...targetsOf(abs)]);
   const physical = physicalDotDot(expanded.text, ctx.cwd);
