@@ -29,6 +29,22 @@ class TestLedgerModes(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(os.stat(self.ledger_dir).st_mode), 0o700)
         self.assertEqual(stat.S_IMODE(os.stat(self.ledger).st_mode), 0o600)
 
+    def test_new_parent_directories_are_0700(self):
+        parent = os.path.join(self.tmp, "newparent")
+        ledger = os.path.join(parent, "zn", "evidence.jsonl")
+        log_evidence({"agent": "mode-test", "payload": "ok", "verdict": "allow"}, file_path=ledger)
+        self.assertEqual(stat.S_IMODE(os.stat(parent).st_mode), 0o700)
+        self.assertEqual(stat.S_IMODE(os.stat(os.path.dirname(ledger)).st_mode), 0o700)
+
+    def test_existing_parent_directory_mode_is_left_alone(self):
+        parent = os.path.join(self.tmp, "shared")
+        os.mkdir(parent, 0o755)
+        os.chmod(parent, 0o755)
+        ledger = os.path.join(parent, "zn", "evidence.jsonl")
+        log_evidence({"agent": "mode-test", "payload": "ok", "verdict": "allow"}, file_path=ledger)
+        self.assertEqual(stat.S_IMODE(os.stat(parent).st_mode), 0o755)
+        self.assertEqual(stat.S_IMODE(os.stat(os.path.dirname(ledger)).st_mode), 0o700)
+
     def test_existing_world_readable_ledger_is_restricted_on_the_next_write(self):
         self._log()
         os.chmod(self.ledger, 0o644)

@@ -60,6 +60,41 @@ The database file is not encrypted as a whole. Only the `payload` column is encr
 
 The other columns (time, event, tool name, status, policy match, agent id, namespace, anomaly score, the `nearest_neighbor` reference and the fusion evidence) are plain text in the file. Keep the file private even when payloads are encrypted.
 
+## Tamper evidence for the audit database
+
+Every row the gateway writes to `audit_logs` carries a hash that covers the row's fixed columns (id, time, event, tool, status, policy, agent, namespace) and the hash of the row before it, in insert order. The hash and the row are written in one transaction, so two gateways on one database keep a single chain. A stored payload also has a hash of its redacted text: a plain SHA-256 when the database has no key, and an HMAC under a key derived from the audit key when it has one, so a short command cannot be guessed from the hash. The columns that upgrades and cleanups rewrite (the encrypted payload, the nearest neighbour, the fusion evidence, the anomaly score) are not part of the row hash.
+
+```
+zn audit verify
+zn audit verify --expect <tip> <rows>
+zn audit verify --anchor-file <file>
+```
+
+`zn audit verify` reads the database at `--db-path` (or `audit.db_path`, default `zn.db`) without changing it, and exits `0` when the chain is intact, `1` when it is broken, when a payload does not match its hash, when a saved tip does not match, or when the check cannot run (for example the file is missing), and `3` when the chain is intact but the key you gave does not match the database, so the encrypted payloads were not checked. It prints how many rows are in the chain and how many were written before the chain existed, where the chain breaks if it does, the tip hash with the row count, and a line to save. Set `ZN_DB_KEY` to the key of an encrypted database to compare its payloads with their hashes too (it reaches the command through the same setting as for `zn start`); without it the chain is still checked and the encrypted payloads are reported as not checked. A key that comes from a KMS (`kms.key_id`) is not fetched by this command, so the payloads of such a database are reported as not checked. In a database that has an encryption key, an edited payload that is stored in plain text and starts with `v2:` cannot be told from an encrypted record without the key; give the key to check it. In a database without a key every payload is plain text and is always compared with its hash.
+
+What it finds: a row that was edited, a row removed or inserted in the middle, a payload that was changed (with the key), and old rows removed after the upgrade.
+
+What it does **not** find: removed newest rows, a chain rewritten from the start by someone who can write the folder, and a deleted or replaced database file. Anyone who can write the data folder can do those three and leave a chain that verifies. To catch them, save the line `zn audit verify` prints (`anchor: <tip> <rows>`) somewhere the agent cannot write (another machine, a note, a git commit) and check it later with `--expect` or `--anchor-file`. The saved row count can be older than the current one: the check finds the row at that position and compares its hash. Nothing in the gateway keeps that copy for you, and it is not shared with the evidence log of `zn-gate`.
+
+Rows written before the upgrade have no hash. They stay unprotected, are counted separately, and the first chained row after the upgrade is a `CHAIN_START` row that records how many of them there were, so removing some of them later is found too. A version that does not chain, started on the same database, writes rows without a hash; they show up as a break. The hash of a payload covers the redacted text that the row stores, before encryption; the text before redaction is never hashed. The one legitimate removal of a payload is the clearing of `NEAREST_NEIGHBOR` payloads at start: the gateway writes a `PAYLOAD_CLEANUP` row to the chain that names the rows it cleared, and `zn audit verify` reports a payload that was removed from any other row, or from a neighbour row that no cleanup row accounts for. A residual limit: the cleanup row names the rows by a hash of their ids, so someone who can rewrite the whole chain can still record a cleanup that never happened.
+
+If the last hash of the chain is damaged (a row at the end was edited, or its hash was removed or replaced), the gateway still writes its audit records: the next write starts a new segment with a `CHAIN_BREAK` row, and `zn audit verify` reports the break (and how many rows it could not check) and then checks the new segment. What happens to a tool call when its audit record cannot be written is not changed by this: by default the call is denied, and with `audit.require_write = false` it goes ahead and the failure is logged and counted (see "Audit payloads" below).
+
+When the gateway starts it checks the chain in the background and logs a warning when it is broken; it never refuses to start because of it. A broken chain shows that something changed the database. It does not say who, or what the original row said.
+
+## Refusals in the audit database
+
+Each refusal below writes one `TOOL_CALL` record with the status `DENIED`, the tool name, the agent, the namespace and the time. The `policy_match` column says why:
+
+- A refusal by the managed rules holds the reason of the rule (for example `Restricted command detected: bash`).
+- The loop breaker stopping a repeated call holds `loop_breaker`.
+- A call from a banned agent holds `banned_agent`.
+- A call to a tool of an MCP server that was skipped at start (a policy or pin mismatch) holds `skipped_mcp_server:<server>`.
+- An image whose embedded text matches a visual guard rule holds `ocr_veto:<rule>`; an image that fails the size, count or format checks holds `vision_budget:<check>` or `vision_sanitize:<check>`.
+- A call to a critical tool that waits for multi-sig approval holds `consensus_required`.
+
+Secret values in these fields are replaced, and the payload is stored only when `audit.store_payloads` is on, exactly as for any other record. Calls that are allowed write no refusal record. If the record cannot be written, the call is still refused, the error is logged and counted in `zn_audit_write_failures_total` (see [Audit payloads](#audit-payloads)), and no row exists for it.
+
 ## Audit payloads
 
 By default the audit database keeps only metadata for each call: event, time, tool name, status, matched policy, agent and namespace. The request payload is not stored. To keep payloads, set `audit.store_payloads = true` (or `ZN_AUDIT_STORE_PAYLOADS=1`); this needs an encryption key (`ZN_DB_KEY`, or a KMS key) in every environment, and the gateway refuses to start without one. Payloads are scrubbed before they are written. Records written by earlier versions stay readable.
@@ -201,6 +236,8 @@ A search runs on the request path, so it is tried once and gives up after one se
 ## Model download on first start
 
 `zn start` loads a sentence embedding model for its neural check. If the folder `~/.zn/models/all-MiniLM-L6-v2` does not hold it yet, the gateway downloads `sentence-transformers/all-MiniLM-L6-v2` (about 90 MB) from `https://huggingface.co` into that folder on the first start. `zn analyze` and `zn mcp` load the same model. The download is pinned to one commit of the model repository (`1110a243fdf4706b3f48f1d95db1a4f5529b4d41`, set in `src/ai/embedder.rs`). The files `config.json`, `tokenizer.json` and `model.safetensors` must match their SHA-256 hashes; a file that does not match is deleted and downloaded again. If the download fails, the gateway stops at start-up.
+
+`zn init` writes a default `zn.json` in the current folder. If that file already exists, `zn init` stops with a message and exit code `1` and leaves the file as it is; delete or rename it first to get a fresh one. `zn mcp` is started by an MCP client (your coding agent) over standard input and output, with the command `zn mcp` in the agent's MCP server settings; run by hand in a terminal, or with its input closed, it says so and exits with `1`. When `zn analyze` cannot read its input (standard input is a folder, or the input is not valid UTF-8 text), it prints one plain line and exits with `1`.
 
 ### Result of `zn analyze` and the `analyze_prompt` tool
 

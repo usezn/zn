@@ -31,7 +31,7 @@ The cloud check runs only when all of these are true:
 1. The text is checked by `analyze_prompt` or by `zn-gate analyze`. No other check calls it: tool-call arguments and tool descriptions never reach it. Tool output reaches the service only through the separate opt-in path described in [Other connections](#other-connections-and-what-they-send).
 2. The local rules did not already block the text. A text the local rules block is never sent.
 3. The cloud check is on. It is on when you set `ZN_CLOUD=1` together with an API key (`ZN_API_KEY` or `--key`), or when you have run `zn-gate connect` and the saved key can be read. An API key alone does nothing.
-4. The local-only override is not set. `ZN_LOCAL_ONLY=true` or `--local-only` turns the cloud check off, even when `ZN_CLOUD=1` is set or zn-gate is connected.
+4. [Local-only mode](glossary.md) is off. `ZN_LOCAL_ONLY=true` or `--local-only` turns the cloud check off, even when `ZN_CLOUD=1` is set or zn-gate is connected.
 
 If the cloud call fails (no connection, a timeout, an error from the service, or a saved key that cannot be read), the local rules decide alone and the result says `fallback: true`. The wait is 4 seconds, or 12 seconds for a long text in the default windows mode. The check does not fail closed: a prompt the local rules allow goes through. One exception: if the service answers with a verdict that is neither allow nor block, the text is blocked (rule `cloud:unknown-verdict`).
 
@@ -120,7 +120,7 @@ The cloud check receives only what is listed under [What the request contains](#
 The default is local. To keep it that way:
 
 1. **Do not set `ZN_CLOUD=1`**, and do not run `zn-gate connect`. `ZN_API_KEY` alone enables nothing.
-2. **To force local-only use**, set `ZN_LOCAL_ONLY=true` or pass `--local-only`. This overrides `ZN_CLOUD=1` and a connected key.
+2. **To turn on local-only mode**, set `ZN_LOCAL_ONLY=true` or pass `--local-only`. This overrides `ZN_CLOUD=1` and a connected key.
 3. **Check the state** with `npx -y zn-gate status`. It shows the active detection engine and whether the optional cloud check is on.
 4. **Keep usage statistics sharing off.** Check it with `npx -y zn-gate stats share status`.
 5. **Do not join a zn Team organization** unless your organization asks you to.
