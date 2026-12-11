@@ -9,10 +9,10 @@ const { envFlag } = require('./env-flag');
 
 /**
  * zn deterministic rules engine - SINGLE SOURCE OF TRUTH.
- * RULES_VERSION: 2026-12-11.57
+ * RULES_VERSION: 2026-12-11.58
  */
 
-const RULES_VERSION = '2026-12-11.57';
+const RULES_VERSION = '2026-12-11.58';
 
 // Word boundaries are written as explicit ASCII lookarounds, not \b: JavaScript's
 // \b is ASCII-only without the u flag, while Python's is Unicode. A letter such
