@@ -24,9 +24,11 @@ On Debian or Ubuntu, the `nodejs` package from `apt` can be very old (Ubuntu 22.
 
 ```bash
 sudo apt-get install -y curl
-tmp="$(mktemp -d)" && curl -fsSL https://deb.nodesource.com/setup_22.x -o "$tmp/nodesource_setup.sh"
-sudo -E bash "$tmp/nodesource_setup.sh" && rm -rf "$tmp"
-sudo apt-get install -y nodejs
+tmp="$(mktemp -d)" &&
+  curl -fsSL https://deb.nodesource.com/setup_22.x -o "$tmp/nodesource_setup.sh" &&
+  sudo -E bash "$tmp/nodesource_setup.sh" &&
+  sudo apt-get install -y nodejs
+rm -rf "$tmp"
 node --version
 ```
 
