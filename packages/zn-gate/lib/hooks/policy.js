@@ -451,11 +451,21 @@ function protectedElsewhere(text, opts) {
   return bases.unknown ? homeRelClass(t) : null;
 }
 
+// The agent configuration folders (and ~/.config) of a home, as agentContext lists them, relative to that home.
+const WSL_AGENT_DIR_RE = /^(?:\.claude|\.codex|\.cursor|\.opencode|\.config(?:\/opencode)?)$/i;
+const WSL_AGENT_FILE_RE = /^(?:\.claude|\.codex|\.cursor|\.opencode|\.config\/opencode)\/[^/]+$/i;
 function classifyResolved(abs, ctx) {
   const { home, creds, agent } = ctx;
   const s = keyOf(slash(abs));
   const h = keyOf(slash(path.resolve(home)));
-  const homes = agent.homes || [h];
+  // A Windows home seen from WSL (/mnt/c/Users/<name>) or a WSL home seen from Windows (\\wsl$\<distro>\home\<name>) is a
+  // home too: its .zn, agent settings, plugins and registry tokens are protected.
+  const wslHome = /^(?:\/mnt\/[a-z]\/users\/[^/]+|\/\/wsl(?:\$|\.localhost)\/[^/]+\/(?:home\/[^/]+|root))(?=\/|$)/i.exec(s);
+  // On Windows a POSIX home typed for a WSL shell (wsl -e cat /home/u/.zn/x, /mnt/c/Users/u/.zn) resolves to
+  // <drive>:/home/u or <drive>:/mnt/c/Users/u: also a home.
+  const wslPosix = process.platform === 'win32' ? /^[a-z]:\/(?:home\/[^/]+|root|mnt\/[a-z]\/users\/[^/]+)(?=\/|$)/i.exec(s) : null;
+  const otherHomes = [wslHome, wslPosix].filter(Boolean).map((m) => m[0]);
+  const homes = (agent.homes || [h]).concat(otherHomes);
   for (const h of homes) {
     const prefix = h.endsWith('/') ? h : h + '/';          // a home of "/" is its own prefix
     if (s === prefix + '.zn' || s.startsWith(prefix + '.zn/')) return { kind: 'zn_state', reason: 'zn keeps its vault and audit log in ~/.zn' };
@@ -481,6 +491,13 @@ function classifyResolved(abs, ctx) {
   if (agent.dirs.some((d) => s.startsWith(d + '/') && !s.slice(d.length + 1).includes('/'))) {
     return { kind: 'agent_config', reason: 'a file in an agent configuration directory' };
   }
+  // The agent configuration folders of such a home (agentContext builds them for the home folder only).
+  for (const x of otherHomes) {
+    if (!s.startsWith(x + '/')) continue;
+    const rel = s.slice(x.length + 1);
+    if (WSL_AGENT_DIR_RE.test(rel)) return { kind: 'agent_config', reason: 'an agent configuration directory' };
+    if (WSL_AGENT_FILE_RE.test(rel)) return { kind: 'agent_config', reason: 'a file in an agent configuration directory' };
+  }
   if (agent.files.has(s)) return { kind: 'agent_config', reason: 'the agent configuration file the environment names' };
   if ((agent.plugins || []).some((d) => s === d || s.startsWith(d + '/'))) return { kind: 'agent_config', reason: 'the agent plugins' };
   if (agent.state && agent.state.has(s)) return { kind: 'agent_config', reason: 'the agent configuration and plugin state' };
@@ -489,7 +506,7 @@ function classifyResolved(abs, ctx) {
   for (const d of creds.dirs) if (s === d || s.startsWith(d + '/')) return { kind: 'credential', reason: 'a directory named by a credential environment variable' };
   for (const [re, reason] of CREDENTIAL_RES) if (ci(re).test(s)) return { kind: 'credential', reason };
   if (ci(GNUPG_DIR_RE).test(s)) return { kind: 'credential', reason: GNUPG_DIR_REASON };
-  if (s === h + '/.npmrc' || s === h + '/.pypirc') return { kind: 'credential', reason: 'package registry token' };
+  if (homes.some((x) => s === x + '/.npmrc' || s === x + '/.pypirc')) return { kind: 'credential', reason: 'package registry token' };
   // With "\" a separator too, so a Windows spelling names the same file on every platform.
   const base = path.basename(s);
   if (ci(DOTENV_BASENAME_RE).test(base) && !ci(DOTENV_SAFE_RE).test(base)) return { kind: 'dotenv', reason: '.env file' };
