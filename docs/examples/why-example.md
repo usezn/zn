@@ -76,3 +76,9 @@ zn why: no record with the id "ev_example_0000" in the evidence log.
 ```
 
 Both end with exit code `1`. More than one id is wrong usage and ends with exit code `2`. A clear explanation ends with exit code `0`.
+
+## More
+
+- [`why` in the CLI reference](../cli.md#why)
+- [Exit codes](../exit-codes.md)
+- [Example: one blocked command, from the agent to `zn why`](why-blocked-walkthrough.md)
