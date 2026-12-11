@@ -472,9 +472,22 @@ function protectedElsewhere(text, opts) {
 // The agent configuration folders (and ~/.config) of a home, as agentContext lists them, relative to that home.
 const WSL_AGENT_DIR_RE = /^(?:\.claude|\.codex|\.cursor|\.opencode|\.config(?:\/opencode)?)$/i;
 const WSL_AGENT_FILE_RE = /^(?:\.claude|\.codex|\.cursor|\.opencode|\.config\/opencode)\/[^/]+$/i;
+// On Windows a shell reading of an unquoted \\wsl$\..., \\wsl.localhost\... or \\localhost\c$\... takes the first
+// backslash as an escape, and the rest (\wsl$\..., \localhost\c$\...) resolves on the current drive. That resolution
+// (<drive>:/wsl$/..., <drive>:/localhost/c$/...) names the same place as the share, and the administrative share of a
+// drive (//localhost/c$, //127.0.0.1/c$) names the drive itself, so both are read as the path they lead to.
+const DRIVE_WSL_SHARE_RE = /^[a-z]:\/(wsl(?:\$|\.localhost)\/)/i;
+const ADMIN_SHARE_KEY_RE = /^(?:\/\/|[a-z]:\/)(?:localhost|127\.0\.0\.1)\/([a-z])\$(?=\/|$)/i;
+function shareKeyOf(s) {
+  if (process.platform !== 'win32') return s;
+  const a = ADMIN_SHARE_KEY_RE.exec(s);
+  if (a) return a[1] + ':' + (s.length === a[0].length ? '/' : s.slice(a[0].length));
+  return s.replace(DRIVE_WSL_SHARE_RE, '//$1');
+}
+
 function classifyResolved(abs, ctx) {
   const { home, creds, agent } = ctx;
-  const s = keyOf(slash(plainLongPath(abs)));
+  const s = shareKeyOf(keyOf(slash(plainLongPath(abs))));
   const h = keyOf(slash(path.resolve(home)));
   // A Windows home seen from WSL (/mnt/c/Users/<name>) or a WSL home seen from Windows (\\wsl$\<distro>\home\<name>) is a
   // home too: its .zn, agent settings, plugins and registry tokens are protected.

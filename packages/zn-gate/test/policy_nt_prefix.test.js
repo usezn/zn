@@ -53,7 +53,7 @@ const HOME_PROTECTED = [
   ['read', 'C:\\Users\\alice\\.ssh\\id_rsa'],
 ];
 const SHARE_PROTECTED = [];
-for (const h of ['\\\\wsl$\\Ubuntu\\home\\pposix', '\\\\wsl.localhost\\Ubuntu\\root']) {
+for (const h of ['\\\\wsl$\\Ubuntu\\home\\pposix', '\\\\wsl.localhost\\Ubuntu\\root', '\\\\localhost\\c$\\Users\\alice']) {
   SHARE_PROTECTED.push(
     ['read', h + '\\.zn\\config.json'],
     ['write', h + '\\.zn\\config.json'],
@@ -69,7 +69,7 @@ test('the NT prefix of a Windows home path is refused like the plain path', () =
   }
 });
 
-test('the NT prefix of a WSL home is refused like the plain share path', () => {
+test('the NT prefix of a WSL home or an administrative share is refused like the plain share path', () => {
   for (const [op, plain] of SHARE_PROTECTED) {
     assert.ok(denied(op, plain), op + ' of the plain path allowed: ' + plain);
     for (const p of uncForms(plain)) assert.ok(denied(op, p), op + ' allowed: ' + p);
@@ -92,6 +92,7 @@ test('the NT prefix of ordinary files keeps the verdict of the plain path', () =
     ['read', '\\\\wsl$\\Ubuntu\\home\\pposix\\proj\\notes.txt'],
     ['write', '\\\\wsl$\\Ubuntu\\home\\pposix\\proj\\notes.txt'],
     ['read', '\\\\fileserver\\team\\docs\\notes.txt'],
+    ['read', '\\\\localhost\\c$\\src\\app\\notes.txt'],
   ];
   for (const [op, plain] of share) {
     const want = denied(op, plain);
