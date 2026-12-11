@@ -32,7 +32,7 @@ const { znCommand, cliName } = require('../zn-command');
 // command wrapping). Bump it when a rule changes; see CONTRIBUTING.md.
 const shellVars = require('../shell-vars');
 const { normalizeWin32Spelling } = require('../win-path');
-const POLICY_RULES_VERSION = '2026-12-11.3';
+const POLICY_RULES_VERSION = '2026-12-11.4';
 
 /* ------------------------------ paths ------------------------------ */
 
@@ -620,14 +620,14 @@ function classifyResolved(abs, ctx) {
 // opts.literal asks for the other reading: the text as a native tool opens it (/c/x/.env is C:\c\x\.env), not as Git Bash,
 // Cygwin or WSL map it. A tool path is judged under both readings (bothReadings); shell words get the mapped one first.
 function winSpelled(text, opts) {
-  return process.platform === 'win32' && !(opts && opts.literal) ? normalizeWin32Spelling(text) : { text, unresolved: false };
+  return process.platform === 'win32' && !(opts && opts.literal) ? normalizeWin32Spelling(text, opts && opts.env) : { text, unresolved: false };
 }
 
 /** Runs `check(opts)` under the mapped reading of `p`, then under the literal one when the two differ; the first refusal wins. */
 function bothReadings(p, opts, check) {
   const mapped = check(opts);
   if (mapped) return mapped;
-  if (process.platform !== 'win32' || typeof p !== 'string' || normalizeWin32Spelling(p).text === p) return mapped;
+  if (process.platform !== 'win32' || typeof p !== 'string' || normalizeWin32Spelling(p, opts && opts.env).text === p) return mapped;
   return check({ ...opts, literal: true });
 }
 const UNRESOLVED_MESSAGE = 'zn blocked this: the path is a Windows device or volume path that does not name a drive, so zn cannot tell whether it is ~/.zn or a protected file. ' +

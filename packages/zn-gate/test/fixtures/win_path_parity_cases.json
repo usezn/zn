@@ -159,6 +159,70 @@
     [
       "\\??\\UNC\\localhost\\c$\\Users\\x",
       "c:\\Users\\x"
+    ],
+    [
+      "\\\\127.0.0.2\\c$\\Users\\x",
+      "c:\\Users\\x"
+    ],
+    [
+      "\\\\127.1.2.3\\C$\\x",
+      "C:\\x"
+    ],
+    [
+      "\\\\0--1.ipv6-literal.net\\c$\\Users\\x",
+      "c:\\Users\\x"
+    ],
+    [
+      "//--1.ipv6-literal.net/c$/Users/x",
+      "c:/Users/x"
+    ],
+    [
+      "\\\\0-0-0-0-0-0-0-1.ipv6-literal.net\\c$\\x",
+      "c:\\x"
+    ],
+    [
+      "\\\\0--1s1.ipv6-literal.net\\c$\\x",
+      "c:\\x"
+    ],
+    [
+      "\\\\0--1.IPV6-LITERAL.NET\\c$\\x",
+      "c:\\x"
+    ],
+    [
+      "\\\\?\\UNC\\127.0.0.2\\c$\\Users\\x",
+      "c:\\Users\\x"
+    ],
+    [
+      "\\\\127.0.0.9\\d$",
+      "d:/"
+    ],
+    [
+      "\\\\fileserver\\c$\\Users\\x",
+      "\\\\fileserver\\c$\\Users\\x"
+    ],
+    [
+      "\\\\128.0.0.1\\c$\\Users\\x",
+      "\\\\128.0.0.1\\c$\\Users\\x"
+    ],
+    [
+      "\\\\198.51.100.7\\c$\\Users\\x",
+      "\\\\198.51.100.7\\c$\\Users\\x"
+    ],
+    [
+      "\\\\2001-db8--1.ipv6-literal.net\\c$\\Users\\x",
+      "\\\\2001-db8--1.ipv6-literal.net\\c$\\Users\\x"
+    ],
+    [
+      "\\\\0--2.ipv6-literal.net\\c$\\Users\\x",
+      "\\\\0--2.ipv6-literal.net\\c$\\Users\\x"
+    ],
+    [
+      "\\\\127.0.0\\c$\\Users\\x",
+      "\\\\127.0.0\\c$\\Users\\x"
+    ],
+    [
+      "\\\\x.ipv6-literal.net\\c$\\Users\\x",
+      "\\\\x.ipv6-literal.net\\c$\\Users\\x"
     ]
   ],
   "device": [
@@ -216,6 +280,14 @@
     ],
     [
       "\\??\\C:\\x",
+      false
+    ],
+    [
+      "\\\\?\\UNC\\fileserver\\c$\\x",
+      true
+    ],
+    [
+      "\\\\?\\UNC\\0--1.ipv6-literal.net\\c$\\x",
       false
     ]
   ],
