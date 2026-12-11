@@ -177,7 +177,7 @@ test('WSL (b): protected names in another case are refused below the Windows hom
   }
 });
 
-test('WSL (b): case-insensitive names stay limited to the Windows home', () => {
+test('WSL (b): outside a home folder, case-insensitive names do not protect other files', () => {
   for (const h of MNT_CASE_HOMES) {
     assert.ok(!linux.readDenial(h + '/Notes.TXT', L));
     assert.ok(!linux.writeDenial(h + '/Notes.TXT', L));
@@ -188,7 +188,8 @@ test('WSL (b): case-insensitive names stay limited to the Windows home', () => {
   assert.ok(!linux.readDenial('/mnt/c/src/app/.NPMRC', L));
   assert.ok(!linux.writeDenial('/mnt/c/src/app/.ZN/x', L));
   assert.ok(!linux.readDenial('/mnt/c/data/Users/alice/.NPMRC', L));
-  // A native Linux home is case-sensitive: .ZN and .NPMRC are other files there.
-  assert.ok(!linux.readDenial('/home/pposix/.ZN/x', L));
-  assert.ok(!linux.readDenial('/home/pposix/.NPMRC', L));
+  // Protected names are matched without regard to case on every platform, so in a native Linux home .ZN and .NPMRC are
+  // refused too (the folder may sit on a case-insensitive mount).
+  assert.ok(linux.readDenial('/home/pposix/.ZN/x', L));
+  assert.ok(linux.readDenial('/home/pposix/.NPMRC', L));
 });
