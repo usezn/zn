@@ -36,7 +36,7 @@ function asWindows(fn) {
 }
 
 const B = '\\';
-const W = { cwd: 'C:' + B + 'Users' + B + 'alice' + B + 'proj', home: 'C:' + B + 'Users' + B + 'alice', env: {} };
+const W = { cwd: 'C:' + B + 'Users' + B + 'alice' + B + 'proj', home: 'C:' + B + 'Users' + B + 'alice', env: { COMPUTERNAME: 'WS-ALICE01' } };
 const shell = (c) => asWindows(() => win.bashDenial(c, W));
 const pwsh = (c) => asWindows(() => win.bashDenial(c, { ...W, powershell: true }));
 
@@ -73,8 +73,28 @@ test('project files and a sibling repository read after a cd keep their verdict 
   });
 });
 
-test('a $ that ends a share name is part of the name: the cd is followed, not taken for a variable', () => {
-  // The same file through a share on another machine is not the home folder: its name is judged as written.
+test('the $ of a drive share of this machine or of the WSL share is part of the name: the cd is followed', () => {
+  const local = ['localhost', '127.0.0.1', '127.8.9.10', 'devbox-7', 'WS-ALICE01', '--1.ipv6-literal.net'];
+  for (const host of local) for (const lead of [B + B, '//', B]) {
+    const sep = lead[0];
+    const where = lead + host + sep + 'c$' + sep + 'Users' + sep + 'alice';
+    for (const f of ['.npmrc', '.pypirc', '.zn' + B + 'config.json']) {
+      assert.ok(shell('cd ' + where + ' && cat ' + f), where + ' ' + f);
+      assert.ok(pwsh('Set-Location ' + where + '; Get-Content ' + f), where + ' ' + f);
+    }
+    assert.equal(shell('cd ' + where + B + 'proj && cat README.md'), null, where);
+  }
+  assert.ok(shell('cd ' + B + B + 'wsl$' + B + 'Ubuntu' + B + 'home' + B + 'pposix && cat .npmrc'));
+  assert.ok(shell('cd //wsl$/Ubuntu/home/pposix && cat .pypirc'));
+});
+
+test('a drive share of another machine and a real variable stay folders zn cannot follow', () => {
+  // Not followed as a folder: the names a cd zn cannot follow may reach are refused (the zn folder, registry tokens) ...
+  for (const where of [B + B + 'fileserver' + B + 'c$' + B + 'Users' + B + 'alice', '//10.0.0.5/c$/Users/alice', B + 'fileserver' + B + 'd$' + B + 'x']) {
+    for (const f of ['.npmrc', '.pypirc', '.zn' + B + 'config.json', '.zn/config.json']) assert.ok(shell('cd ' + where + ' && cat ' + f), where + ' ' + f);
+    // ... and other files keep their verdict.
+    assert.equal(shell('cd ' + where + ' && cat README.md'), null, where);
+  }
   assert.equal(shell('cd ' + B + B + 'fileserver' + B + 'c$' + B + 'build && cat README.md'), null);
   assert.ok(shell('cd ' + B + B + 'localhost' + B + 'c$' + B + 'Users' + B + 'alice && cat .npmrc'));
   // A real variable is still a folder zn cannot follow: a registry token name read after it is refused.

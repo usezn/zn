@@ -486,6 +486,8 @@ const CD_READ_KINDS = new Set(['credential', 'zn_state', 'keyfile']);
 // The files zn keeps in its own folder, as named when a cd zn cannot follow may lead there.
 const ZN_STATE_NAME_RE = /^(?:\.\/)*(?:config\.(?:json|toml)|vault[^/]*|identity\.age|audit[^/]*|keychain[^/]*|key_scope[^/]*|config-approval[^/]*)$/i;
 const CRED_HOME_DIRS = ['.aws', '.ssh', '.docker', '.kube', '.config/gh', '.config/gcloud', '.azure'];
+// The registry token files kept in the home folder itself, as named when a cd zn cannot follow may lead there.
+const HOME_TOKEN_NAME_RE = /^(?:\.\/)*\.(?:npmrc|pypirc)$/i;
 function credentialAfterCd(text, opts) {
   const bases = opts.cdBases;
   const t = slash(text);
@@ -512,8 +514,9 @@ function credentialAfterCd(text, opts) {
     }
     return { cls: c, viaUnknown: false };
   }
-  // A cd zn cannot follow (cd $DIR, cd "$(dirname ...)") may lead to the home folder, into any credential folder of it or into the
-  // folder of a file a credential environment variable names, so the name is judged there too, a bare config or config.json included.
+  // A cd zn cannot follow (cd $DIR, cd "$(dirname ...)") may lead into any credential folder of the home folder, to the home folder
+  // itself (.npmrc, .pypirc) or into the folder of a file a credential environment variable names, so the name is judged there too,
+  // a bare config or config.json included.
   if (!bases.unknown) return null;
   // The same cd may also lead to zn's own folder (config.json, vault.age), or to the home folder (.zn/config.json, .npmrc).
   const own = homeRelClass(t);
@@ -527,7 +530,8 @@ function credentialAfterCd(text, opts) {
       if (c && c.kind === 'zn_state') return { cls: c, viaUnknown: true };
     }
   }
-  const guesses = [home].concat(CRED_HOME_DIRS.map((d) => path.join(home, d)));
+  const guesses = CRED_HOME_DIRS.map((d) => path.join(home, d));
+  if (HOME_TOKEN_NAME_RE.test(t)) guesses.push(home);
   const creds = contextOf(opts).creds;
   for (const f of creds.files) guesses.push(path.dirname(f));
   for (const d of creds.dirs) guesses.push(d);
@@ -4123,9 +4127,19 @@ const CD_CMDS = new Set(['cd', 'chdir', 'pushd', 'sl', 'set-location', 'push-loc
 // Interpreters and shells whose code argument can name a file inside quotes or brackets.
 const CODE_CMDS_RE = /^(?:python[0-9.]*|py|node|nodejs|deno|bun|ruby|perl|php|lua|osascript|pwsh(?:-preview)?|powershell|bash|sh|zsh|dash|ksh|fish|cmd|iex|invoke-expression)(?:\.exe)?$/;
 const CD_BASES_MAX = 16;
-// The share name that ends with $ at the start of a network path, also as a shell reading leaves it (one leading slash) or as it
-// resolves on the current drive: \\host\c$, //host/c$, \\wsl$, \host\c$, C:/wsl$, C:/host/c$. $1 is the path without that $.
-const SHARE_NAME_DOLLAR_RE = /^((?:[\\/]{1,2}|[A-Za-z]:[\\/])(?:[^\\/$`]+[\\/])?[^\\/$`]+)\$(?=[\\/]|$)/;
+/* On Windows the `$` of a share name is part of the name, not a variable: the drive share of this machine (\\localhost\c$\...,
+   \\127.0.0.1\c$\..., its own name or the ::1 literal; thisMachine) and the WSL file share (\\wsl$\...), in either separator and
+   also with the one leading separator the Windows reading of an unquoted word keeps. Those `$` are taken out before a cd target
+   is checked for a variable. A drive share of another machine and any other `$` ($VAR, ${...}, $(...)) still make the target
+   one zn cannot follow. */
+const SHARE_DOLLAR_RE = /^([\\/]{1,2})(?:(wsl)\$(?=[\\/]|$)|([^\\/$`]+)([\\/])([A-Za-z])\$(?=[\\/]|$))/i;
+function withoutShareDollar(target, env) {
+  if (process.platform !== 'win32') return target;
+  return target.replace(SHARE_DOLLAR_RE, (m, lead, wsl, host, sep, drive) => {
+    if (wsl) return lead + wsl;
+    return thisMachine(host, env) ? lead + host + sep + drive : m;
+  });
+}
 
 function bareHead(h) {
   return String(h || '').replace(/^\(+/, '');
@@ -4187,9 +4201,9 @@ function cdBasesOf(readings, opts) {
         continue;
       }
       const target = t === '-' ? '-' : expandEnv(expandHome(t, home), env).text;
-      // The $ that ends the share name of a network path (c$ of \\localhost\c$, wsl$ of \\wsl$) is part of the name, not a
-      // variable: such a cd is followed, so the place it leads to is judged. Any other $ is a folder zn cannot follow.
-      if (target === '-' || /[$`*?[{]/.test(target.replace(SHARE_NAME_DOLLAR_RE, '$1'))) { unknown = true; continue; }
+      // The $ of a local share name (c$ of \\localhost\c$, wsl$ of \\wsl$) is part of the name (withoutShareDollar): such a cd is
+      // followed, so the place it leads to is judged. Any other $ is a folder zn cannot follow.
+      if (target === '-' || /[$`*?[{]/.test(withoutShareDollar(target, env))) { unknown = true; continue; }
       const next = new Set(bases);
       for (const b of bases) {
         const lex = path.resolve(b, target);
