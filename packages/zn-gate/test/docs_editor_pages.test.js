@@ -37,9 +37,9 @@ const SHARED_SECTIONS = [
 
 // Sections that only some pages have today. They are left out before the comparison.
 const EXTRA_SECTIONS = {
-  'cline.md': ['What you need'],
+  'cline.md': ['Before you start'],
   'continue.md': ['Where next'],
-  'cursor.md': ['Known limits'],
+  'cursor.md': ['At a glance', 'Known limits'],
   'jetbrains.md': ['Keep reading'],
   'vscode.md': ['Questions people ask', 'Related pages'],
   'windsurf.md': ['Related pages'],

@@ -84,10 +84,10 @@ test('the Unix launcher maps the CHANGED_RC status to the changed branch', (t) =
 
 test('unsafeDirMessage puts the reason and the fix in order, each once', () => {
   const opts = { fs: { lstatSync() { throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); } }, env: {}, user: 'example' };
-  const msg = launcher.unsafeDirMessage('/srv/example/hooks', 'other users can write to it (mode 777)', 'To close it, run `chmod g-w,o-w /srv/example/hooks`.', opts);
-  assert.ok(msg.startsWith('zn will not keep its hook launcher in /srv/example/hooks: other users can write to it (mode 777). '));
+  const msg = launcher.unsafeDirMessage('/example/hooks', 'other users can write to it (mode 777)', 'To close it, run `chmod g-w,o-w /example/hooks`.', opts);
+  assert.ok(msg.startsWith('zn will not keep its hook launcher in /example/hooks: other users can write to it (mode 777). '));
   const why = msg.indexOf('The launcher runs on every tool call');
-  const fix = msg.indexOf('To close it, run `chmod g-w,o-w /srv/example/hooks`. ');
+  const fix = msg.indexOf('To close it, run `chmod g-w,o-w /example/hooks`. ');
   const rules = msg.indexOf('Use a folder that you own');
   assert.ok(why > 0 && fix > why && rules > fix);
   assert.equal(msg.split('To close it').length, 2);
@@ -97,9 +97,9 @@ test('unsafeDirMessage puts the reason and the fix in order, each once', () => {
 
 test('unsafeDirMessage treats an empty fix as no fix and gives the same text for the same input', () => {
   const opts = { fs: { lstatSync() { throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); } }, env: {}, user: 'example' };
-  const a = launcher.unsafeDirMessage('/srv/example', 'it is a link', '', opts);
-  const b = launcher.unsafeDirMessage('/srv/example', 'it is a link', undefined, opts);
+  const a = launcher.unsafeDirMessage('/example', 'it is a link', '', opts);
+  const b = launcher.unsafeDirMessage('/example', 'it is a link', undefined, opts);
   assert.equal(a, b);
   assert.ok(a.includes('could run commands as you. Use a folder that you own'));
-  assert.equal(launcher.unsafeDirMessage('/srv/example', 'it is a link', '', opts), a);
+  assert.equal(launcher.unsafeDirMessage('/example', 'it is a link', '', opts), a);
 });

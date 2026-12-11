@@ -154,7 +154,7 @@ The whole-run check (10 %) is the same on both. The summary of each run has one 
 
 Each agent call starts the hook as a new process, so most of the hook's own time goes to compiling the same
 JavaScript again. The compile cache of Node.js keeps the compiled code on disk and reuses it, so the second
-and later calls start faster. The [Results](#results) above were measured with it on.
+and later calls start faster.
 
 - **Where it lives:** `~/.zn/cache/compile/`, a folder that only your user owns and can write. It is never
   shared with other users. If the folder belongs to someone else, is a link, or other users can write to it,

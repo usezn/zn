@@ -142,6 +142,6 @@ Sharing of pseudonymous daily counts is optional and off by default. Only you ca
 3. Run `zn-gate stats share on` to turn sharing on. It explains what would be shared and asks you to confirm. It exits `1` if you do not confirm.
 4. Run `zn-gate stats share off` to turn sharing off again.
 
-When sharing is on, `zn-gate stats` sends each complete day that has not been sent yet.
+When sharing is on, `zn-gate stats` sends each complete day that has not been sent yet, from the last 3 days at most.
 
 Full page: [`stats share`](cli.md#stats-share) in the reference.

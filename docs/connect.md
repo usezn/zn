@@ -62,8 +62,8 @@ These are the same exit codes as in the command reference for [`connect`](cli.md
 | Code | Meaning |
 |---|---|
 | `0` | Connected, or already connected. |
-| `1` | Nothing was saved: you said no, cancelled, the key was not accepted, the key could not be checked or stored, or there is no terminal. |
-| `2` | The command was used wrongly: an option it does not know, or the key on the command line. |
+| `1` | Nothing was saved: you said no, cancelled, the key was not accepted, the key could not be checked or stored, or there is no terminal, or `ZN_LOCAL_ONLY` is set. |
+| `2` | The command was used wrongly: an argument it does not know (only `--reconnect` is accepted), or the key on the command line. |
 
 `zn-gate disconnect`:
 

@@ -4,9 +4,9 @@ On this page:
 
 - [Hardening (October 2026)](#hardening-october-2026)
 - [AWS KMS data key](#aws-kms-data-key)
-- [Management API](#management-api-authentication)
+- [Management API authentication](#management-api-authentication)
 - [Vector memory limits](#vector-memory-limits)
-- [Building from source](#build-it-yourself)
+- [Build it yourself](#build-it-yourself)
 
 ## In one minute
 
