@@ -1,6 +1,6 @@
 {
   "version_const": "SCRUB_RULES_VERSION",
-  "version": "2026-12-10.55",
+  "version": "2026-12-11.56",
   "ids": [
     "AGE_SECRET_KEY",
     "ALIBABA_KEY_ID",
@@ -98,7 +98,7 @@
     "exact.variants"
   ],
   "sha256": {
-    "lib/scrub/patterns.js": "492696e05ed3976893304e80a17ff4111da2235f02885c207f88d96f1d13af48",
+    "lib/scrub/patterns.js": "259d2c74d5a7dce38ec787eababd7d2aa00fda733c18552874ef30762d81fa5f",
     "lib/scrub/exact.js": "35ce2f7e1b00674239163cc7c58b0fc50915962508312c0f9c78c6ff76888a6a"
   }
 }
