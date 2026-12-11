@@ -175,7 +175,7 @@ def build(work):
     npm_src = work / "zn-gate-src"
     shutil.copytree(ROOT / "packages" / "zn-gate", npm_src, ignore=shutil.ignore_patterns("node_modules"))
     subprocess.run(["npm", "ci", "--omit=dev", "--no-audit", "--no-fund"], cwd=npm_src, check=True, timeout=STEP_TIMEOUT)
-    packed = subprocess.run(["npm", "pack", "--silent", "--pack-destination", str(work)], cwd=npm_src, check=True,
+    packed = subprocess.run(["npm", "pack", "--silent", "--ignore-scripts", "--pack-destination", str(work)], cwd=npm_src, check=True,
                             capture_output=True, text=True, timeout=STEP_TIMEOUT).stdout.strip().splitlines()[-1]
     project = work / "project"
     project.mkdir()
