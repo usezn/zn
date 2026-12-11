@@ -72,7 +72,7 @@ The other columns (time, event, tool name, status, policy match, agent id, names
 
 Every row the gateway writes to `audit_logs` carries a hash that covers the row's fixed columns (id, time, event, tool, status, policy, agent, namespace) and the hash of the row before it, in insert order. The hash and the row are written in one transaction, so two gateways on one database keep a single chain. A stored payload also has a hash of its redacted text: a plain SHA-256 when the database has no key, and an HMAC under a key derived from the audit key when it has one, so a short command cannot be guessed from the hash. The columns that upgrades and cleanups rewrite (the encrypted payload, the nearest neighbour, the fusion evidence, the anomaly score) are not part of the row hash.
 
-```bash
+```text
 zn audit verify
 zn audit verify --expect <tip> <rows>
 zn audit verify --anchor-file <file>
