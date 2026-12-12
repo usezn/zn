@@ -1,7 +1,0 @@
-### Security
-- A list of destructive-command rule names in `hooks.blockDestructiveCommands` that holds a name that is not a rule (a typo such as `rm_root_hom`) no longer leaves fewer rules on than the default. Before, a list of only misspelled names turned every destructive-command rule off, so `rm -rf ~` was allowed without a word. Now the default rules stay on besides the valid names, and the note names the closest valid rule.
-
-### Fixed
-- `zn-gate check` and the hooks now say when `~/.zn/config.json` holds something zn does not read: a misspelled key (`hooks.agentInstructionWrite`, `hook` instead of `hooks`, `strcit`), a value it does not understand, a key written twice, or a file that is not valid JSON. The note names the closest valid setting, appears once per process on stderr, and a value of the wrong type never turns a check off. The text `"true"` in quotes for `strict` or `blockDestructiveCommands` is read as `true`. Before, all of these were dropped in silence.
-- `zn-gate check` lists the keys of the project rules file `zn.config.json` that zn does not read, with the closest valid key (`forbiddenPath` for `forbiddenPaths`). Before, a misspelled key left its protection off without a word.
-- Both packages name a `ZN_` environment variable that is one letter away from (two for a long name) one they read (`ZN_LOCALONLY` for `ZN_LOCAL_ONLY`), and a `ZN_CLOUD` or `ZN_STATS` value that is not read as on or off. The Python `analyze()` names a misspelled option such as `local_onlyy`.

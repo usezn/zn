@@ -1,2 +1,0 @@
-### Security
-- A misspelled setting in a project's `zn.config.json` (for example `forbidenPaths`, `bannedPattern` or `strcit`) is no longer ignored in silence, which left that protection off. The rules now block until the file is fixed and the message names the closest valid key; the text `"true"` for `strict` is read as true, other values that are not true or false are refused, and any other unknown key is reported once on stderr.
