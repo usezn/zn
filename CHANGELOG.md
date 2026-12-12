@@ -58,7 +58,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with a harmless body stay allowed; a longer list is refused rather than read in part. A loop over a list that is not
   plain words (a command substitution, a glob, a variable) is read as before, and loops over harmless folders stay
   allowed.
-- GHSA-PENDING-26: `zn-gate scan` (npm and Python) and `zn audit` now find and mask every credential in an MCP configuration under a
+- `zn-gate scan` (npm and Python) and `zn audit` now find and mask every credential in an MCP configuration under a
   secret name that holds an array: each string of the array, the strings of nested arrays and the values of objects
   inside it. Secret names in the plural, such as `API_KEYS`, are read as secret names too; counters such as `max_tokens`
   are not.
