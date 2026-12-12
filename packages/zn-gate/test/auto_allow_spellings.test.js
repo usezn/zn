@@ -15,7 +15,9 @@ const { tempDir } = require('./helpers/tmp');
 
 const BIN = fs.existsSync('/usr/bin/ls') ? '/usr/bin/' : '/bin/';
 const HAVE_BIN = fs.existsSync(BIN + 'ls');
-const withBin = (c) => c.replace(/^(ls|pwd|cat|head|tail|wc|stat|diff|grep|egrep|fgrep|echo)(?=[ \t]|$)/, BIN + '$1');
+// Per program: on macOS ls and cat are in /bin, but head, tail, diff, wc and stat only in /usr/bin.
+const binOf = (name) => [BIN, '/usr/bin/', '/bin/'].find((d) => fs.existsSync(d + name)) || BIN;
+const withBin = (c) => c.replace(/^(ls|pwd|cat|head|tail|wc|stat|diff|grep|egrep|fgrep|echo)(?=[ \t]|$)/, (p) => binOf(p) + p);
 
 function project(t) {
   const base = tempDir(t, 'zn-spell-');
