@@ -210,3 +210,44 @@ scan:
 - `2` means the command itself was used wrongly, for example an unknown option or a `--format` that is not `text`, `json` or `github`. It goes to the last branch (`*`), which exits with the same code, so `make` stops with `Error 2`. Fix the line, not the project. A code that `zn-gate` does not use, such as `127` from the shell when `zn-gate` is not on your PATH, goes to the same branch.
 
 Inside a Makefile every `$` is written `$$`, and each line of the recipe except the last (`esac`) ends with a backslash, so the whole `case` runs in one shell. See [Scan and review](#scan-and-review) for the codes of the other commands.
+
+## Branching on the exit code of check
+
+`zn-gate check` exits with `0` or `1` (see [Set up and check](#set-up-and-check)). A script can test that code before it starts an agent, instead of reading the text that `check` prints. In a POSIX shell:
+
+```sh
+#!/bin/sh
+zn-gate check
+code=$?
+
+case "$code" in
+  0) echo "check: every agent that is set up is protected" ;;
+  1) echo "check: an agent is not protected, or none is set up" >&2
+     echo "Run zn-gate check in your own terminal to see what to fix." >&2
+     exit 1 ;;
+  *) echo "check: unexpected exit code $code" >&2
+     exit "$code" ;;
+esac
+```
+
+The same in PowerShell, where `$LASTEXITCODE` holds the exit code of the last program:
+
+```powershell
+zn-gate check
+$code = $LASTEXITCODE
+
+switch ($code) {
+  0 { Write-Output "check: every agent that is set up is protected" }
+  1 {
+    Write-Error "check: an agent is not protected, or none is set up" -ErrorAction Continue
+    Write-Error "Run zn-gate check in your own terminal to see what to fix." -ErrorAction Continue
+    exit 1
+  }
+  default {
+    Write-Error "check: unexpected exit code $code" -ErrorAction Continue
+    exit $code
+  }
+}
+```
+
+Both snippets stop the script on `1`. Any other code is not one that `check` uses, so the snippets pass it on unchanged.

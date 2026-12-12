@@ -4,6 +4,22 @@
 command you allowed still holds the value: scope it, and turn on your agent's
 sandbox.**
 
+## How to read this page
+
+Pick the line that matches what you came for:
+
+- **Understand the limits:** read
+  [What zn does not protect against](#what-zn-does-not-protect-against), then
+  [Design decisions and known limits](#design-decisions-and-known-limits).
+- **Check a claim:** find the scenario in the table under
+  [What zn protects against](#what-zn-protects-against), and see
+  [Failure behaviour](#failure-behaviour) for what happens when a part of zn
+  fails.
+- **Report a problem:** to see what was blocked and why, read
+  [Where do I see what was blocked?](faq.md#18-where-do-i-see-what-was-blocked)
+  in the FAQ. Report a security vulnerability privately, as described in
+  [SECURITY.md](../SECURITY.md#reporting-a-vulnerability).
+
 ## On this page
 
 - [What zn protects against](#what-zn-protects-against)
