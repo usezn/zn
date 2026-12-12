@@ -1434,6 +1434,8 @@ function checkCommand(command) {
 /** The deny message for the agent hooks, or null. */
 function denial(command, rules) {
   if (typeof command !== 'string') return null;
+  // The agent hooks read the same white space as checkCommand: the same set is folded to a plain space first.
+  command = command.replace(UNICODE_SPACE_RE, ' ');
   const saved = ENABLED;
   ENABLED = rules ? new Set(rules) : null;
   let hit;
