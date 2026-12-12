@@ -43,6 +43,7 @@ scope ci-scope.sh true  "docs/team.md (read by a test) runs" docs/team.md
 scope ci-scope.sh true  "docs/check.md (read by a test) runs" docs/check.md
 scope ci-scope.sh true  "docs/audit.md (read by a test) runs" docs/audit.md
 scope ci-scope.sh true  "docs file read by a test plus an unread one runs" docs/glossary.md docs/cli.md
+scope ci-scope.sh true  "an editor page (read by a test) runs" docs/editors/zed.md
 scope ci-scope.sh false "Rust-only change skips the Node and Python jobs" src/main.rs Cargo.lock
 scope ci-scope.sh true  "package change runs" packages/zn-gate/lib/x.js
 scope ci-scope.sh true  "Go change runs" go/client.go
@@ -87,6 +88,21 @@ n=$((n + 1))
 if [ "$(EVENT_NAME=push bash "$scripts/ci-scope.sh")" = "run=true" ] && [ "$(EVENT_NAME=push bash "$scripts/rust-scope.sh")" = "rust=true" ]; then
   echo "ok   push events always run"
 else echo "FAIL push events always run"; fails=$((fails + 1)); fi
+
+# A new page under docs/ (also in a folder) runs the checks (the index test reads every page).
+for newpage in docs/brand-new-page.md docs/editors/brand-new.md docs/examples/brand-new.md; do
+  n=$((n + 1))
+  repo="$work/newpage$n"
+  git init -q "$repo"
+  got="$(
+    cd "$repo" \
+      && git config user.email t@example.invalid && git config user.name t && git remote add origin "$repo" \
+      && mkdir -p docs && echo base > docs/glossary.md && git add -A && git commit -q -m base \
+      && base="$(git rev-parse HEAD)" && mkdir -p "$(dirname "$newpage")" && echo new > "$newpage" && git add -A && git commit -q -m change \
+      && EVENT_NAME=pull_request BASE_SHA="$base" FULL=false bash "$scripts/ci-scope.sh" | grep -E '^run='
+  )"
+  if [ "$got" = "run=true" ]; then echo "ok   a new page $newpage runs"; else echo "FAIL a new page $newpage runs: got $got"; fails=$((fails + 1)); fi
+done
 
 # Completeness: every docs/*.md path a test mentions must be treated as code by ci-scope.sh, or be listed
 # here as a mention that reads nothing (a path inside a fixture or command string, or a comment).
