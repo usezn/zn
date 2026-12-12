@@ -326,9 +326,10 @@ def ocsf_event(rec: Dict[str, Any], index: int, verified: bool, include_preview:
 
 
 def csv_cell(val: str) -> str:
-    """A quoted csv cell. One that starts with = + - @ (or a tab or carriage return) is read as a
-    formula by spreadsheet programs: a single quote in front keeps it as text (csvCell in the Node package)."""
-    if val[:1] in ("=", "+", "-", "@", "\t", "\r"):
+    """A quoted csv cell. One that starts with = + - @ (or a tab or carriage return, or leading
+    whitespace followed by = + - @) is read as a formula by spreadsheet programs: a single quote
+    in front keeps it as text (csvCell in the Node package)."""
+    if val[:1] in ("=", "+", "-", "@", "\t", "\r") or val.lstrip(" \t\r\n")[:1] in ("=", "+", "-", "@"):
         val = "'" + val
     return '"' + val.replace('"', '""') + '"'
 

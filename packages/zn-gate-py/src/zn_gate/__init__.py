@@ -17,6 +17,7 @@ if TYPE_CHECKING:
     from .guard import guard, check_tool_call, check_tool_result, GuardBlockError
     from .destructive import check_command
     from .evidence import log_evidence, verify_evidence_ledger, get_evidence_stats, export_evidence_ledger, GENESIS_HASH
+    from .evidence_actions import export_agent_actions, sign_export_bytes, verify_export_signature
     from .client import analyze, analyze_cloud, is_cloud_enabled, resolve_endpoint
 
 # Public names that live in submodules, mapped to the submodule that defines
@@ -35,6 +36,9 @@ _LAZY: Dict[str, str] = {
     "get_evidence_stats": "evidence",
     "export_evidence_ledger": "evidence",
     "GENESIS_HASH": "evidence",
+    "export_agent_actions": "evidence_actions",
+    "sign_export_bytes": "evidence_actions",
+    "verify_export_signature": "evidence_actions",
     "analyze": "client",
     "analyze_cloud": "client",
     "is_cloud_enabled": "client",
@@ -87,6 +91,9 @@ __all__ = [
     "get_evidence_stats",
     "export_evidence_ledger",
     "GENESIS_HASH",
+    "export_agent_actions",
+    "sign_export_bytes",
+    "verify_export_signature",
     "RULES_VERSION",
     "__version__",
 ]
