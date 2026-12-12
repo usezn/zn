@@ -92,7 +92,7 @@ A `tools/list` request (`{"jsonrpc":"2.0","id":4,"method":"tools/list"}`) answer
 
 ### The unknown tool answer (`"id":3`)
 
-`example_missing_tool` is not one of the four tools, so the answer is an `error` instead of a `result`. The code is `-32602` for MCP version 2025-06-18 and later, and `-32601` for older versions. The server keeps running.
+`example_missing_tool` is not one of the four tools, so the answer is an `error` instead of a `result`. The code is `-32602` for MCP version 2025-06-18 and later, and `-32601` for older versions or for a call made before `initialize`. The server keeps running.
 
 ### `[zn-gate] JSON-RPC parse error: ...` and the `Parse error` answer
 

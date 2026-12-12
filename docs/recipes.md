@@ -150,7 +150,7 @@ Full page: [`stats share`](cli.md#stats-share) in the reference.
 ## 13. Find out why something was blocked
 
 1. In your own terminal, run `zn-gate why`. It explains the last block: what was stopped, which rule fired and why that matters.
-2. To explain an older block, run `zn-gate evidence --export`, copy the `id` field of the record you want, and run `zn-gate why <id>` with that id.
+2. To explain an older block, run `zn-gate evidence --export` (the default JSONL format: each line is a record, and the CSV format has no `id` field), copy the `id` field of the record you want, and run `zn-gate why <id>` with that id.
 3. If the output names a command to go on, run it in your own terminal, not through your agent. A rule that cannot be bypassed says so and who decides.
 
 The command only reads the local decision log. It changes nothing and sends nothing.
