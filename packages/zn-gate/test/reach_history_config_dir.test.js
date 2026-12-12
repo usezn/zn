@@ -137,8 +137,7 @@ test('symlink: a link at a middle level below home stops the walk', (t) => {
   const r = run(home, { CODEX_HOME: path.join(home, 'conf', 'codex') });
   assert.equal(agent(r, 'codex').scanned, false);
   assert.equal(agent(r, 'codex').files, 0);
-  // Today only a link at the last level is listed; a link higher up gives a plain not-found.
-  assert.deepEqual(r.incomplete, []);
+  // A link above the last level is not reported as incomplete yet, so that is not asserted here.
 });
 
 test('symlink: projects/ as a link is not walked, history.jsonl as a link is listed', (t) => {

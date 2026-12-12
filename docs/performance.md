@@ -156,12 +156,14 @@ Each agent call starts the hook as a new process, so most of the hook's own time
 JavaScript again. The compile cache of Node.js keeps the compiled code on disk and reuses it, so the second
 and later calls start faster.
 
-- **Where it lives:** `~/.zn/cache/compile/`, a folder that only your user owns and can write. It is never
-  shared with other users. If the folder belongs to someone else, is a link, or other users can write to it,
-  zn skips the cache and the hook runs as before, only without the speed-up.
+- **Where it lives:** `~/.zn/cache/compile/` in your own home folder (a folder named by `ZN_HOME` is not
+  used for it), a folder that only your user owns and can write. It is used with Node.js 22.1 or later. If the
+  folder belongs to someone else, is a link, or other users can write to it, zn skips the cache and the hook
+  runs as before, only without the speed-up. On Windows the owner and mode are not checked; your profile's
+  access rules apply.
 - **It is never required:** if the cache cannot be used, the hook works the same. The folder is safe to
   delete; it is filled again on the next hook call. See [files-and-folders.md](files-and-folders.md).
-- **Turn it off:** set `ZN_NO_COMPILE_CACHE=1`. Each call then compiles zn's code again and starts more slowly.
+- **Turn it off:** set `ZN_NO_COMPILE_CACHE=1` (any non-empty value works). Each call then compiles zn's code again and starts more slowly.
 
 ## Which settings change what
 

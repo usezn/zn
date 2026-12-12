@@ -4,6 +4,7 @@ You use an AI coding agent (Claude Code, Codex CLI, Cursor, OpenCode, Antigravit
 
 On this page:
 
+- [The three commands](#the-three-commands)
 - [Before you start](#before-you-start)
 - [1. Install](#1-install)
 - [2. Check that it worked](#2-check-that-it-worked)

@@ -29,6 +29,13 @@ files="$(git diff --no-renames --name-only "$BASE_SHA" HEAD 2>/dev/null)" || out
 [ -n "$files" ] || out true
 
 needed=false
+# A new page under docs/ must be linked from the docs index (docs_index_covers_pages.test.js reads every page).
+added="$(git diff --no-renames --diff-filter=A --name-only "$BASE_SHA" HEAD 2>/dev/null)" || out true
+while IFS= read -r f; do
+  case "$f" in
+    docs/*.md) needed=true; echo "needs the checks (a new docs page): $f"; break ;;
+  esac
+done <<< "$added"
 # SCOPE=core (scrubber and leak bench): examples and other workflows' files do not need these checks;
 # OWN names the calling workflow file, which always does.
 if [ "${SCOPE:-}" = "core" ]; then
@@ -48,6 +55,7 @@ while IFS= read -r f; do
     packages/*|plugins/*|go/*|skill/*|bench/*|action.yml|.github/*) needed=true; echo "needs the checks: $f"; break ;;
     # Documentation files a test reads. Keep in step with the tests: test-ci-scope.sh fails when a
     # test mentions a docs file that is not listed here.
+    docs/editors/*.md) needed=true; echo "needs the checks (a test reads it): $f"; break ;;
     docs/README.md|docs/api-reference.md|docs/audit.md|docs/by-agent.md|docs/check.md|docs/cli.md|docs/commands-cheatsheet.md|docs/compat.md|docs/team.md) needed=true; echo "needs the checks (a test reads it): $f"; break ;;
     docs/*|*.md|LICENSE|NOTICE|assets/*) ;;   # documentation
     src/*|Cargo.toml|Cargo.lock|.cargo/*|build.rs) ;;   # Rust gateway
