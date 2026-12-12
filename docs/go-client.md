@@ -152,3 +152,35 @@ The client sends the input text, plus the `long_input`, `threshold` and `mode` o
 - [API quickstart](api-quickstart.md): the same request from curl, Python or Node.js.
 - [API reference](api-reference.md): the Node.js and Python functions.
 - [README of the Go client](https://github.com/usezn/zn/blob/main/go/README.md): options such as `Threshold`, `Monitor` and `NoStore`, timeouts and every result field.
+
+## Troubleshooting
+
+### The module does not download behind a corporate proxy
+
+`go get` fetches modules through the Go module proxy named in `GOPROXY`. Check the current value first:
+
+```sh
+go env GOPROXY
+```
+
+The default is `https://proxy.golang.org,direct`. If your network blocks that host, your company usually runs its own module mirror. Point Go at it, for example:
+
+```sh
+go env -w GOPROXY=https://goproxy.example.com,direct
+```
+
+Replace `https://goproxy.example.com` with the mirror your company gives you. To set it for one command only, use `GOPROXY=https://goproxy.example.com,direct go get github.com/usezn/zn/go`. If your network only allows outbound traffic through an HTTP proxy, set `HTTPS_PROXY` to that proxy before you run `go get`.
+
+### A checksum mismatch stops the download
+
+Go checks every module against `go.sum` and the checksum database named in `GOSUMDB`. A `checksum mismatch` or `SECURITY ERROR` message means the downloaded code is not the code that was published. Do not turn the check off with `GOSUMDB=off`, `GONOSUMDB` or `GOPRIVATE` to get past it. Run `go clean -modcache` and try again, and if the error stays, ask the team that runs your module mirror to check it.
+
+### Check which version is installed
+
+From your module's directory, run:
+
+```sh
+go list -m github.com/usezn/zn/go
+```
+
+It prints the module path and the version your build uses. Add `-u` (`go list -m -u github.com/usezn/zn/go`) to also see whether a newer version exists.

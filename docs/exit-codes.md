@@ -189,7 +189,7 @@ With `fail-on-threat: 'false'` the exit codes stay `0`, so do not use these outp
 
 ## Reading exit codes in a Makefile
 
-`make` stops a target at the first command that exits with a non-zero code, and it does not say which code it was. To react to a code, save it with `$$?` and read it in the same shell command. This target treats the three non-zero codes of `scan` differently:
+`make` stops a target at the first command that exits with a non-zero code. It prints the code in its error line (for example `Error 3`), but it stops in the same way for every non-zero code, so it cannot act differently on each one. To react to a code, save it with `$$?` and read it in the same shell command. This target gives `1` and `3` their own message, and passes any other non-zero code on:
 
 <!-- markdownlint-disable MD010 -->
 ```make
@@ -206,10 +206,10 @@ scan:
 
 - `0` means nothing was found and everything that matched was read, so the target passes.
 - `1` means the scan found something (or the path does not exist). Fix the findings.
-- `3` means no file was read, or a file or folder that should have been read was not. This is not a clean result. Fix the cause, or add `--allow-partial` to the `zn-gate scan` line if you accept the skipped files; with that flag a scan that found nothing exits `0`.
-- `2` means the command itself was used wrongly, for example an unknown option or a `--format` that is not `text`, `json` or `github`. Fix the line, not the project.
+- `3` means no file was read, or a file or folder that should have been read was not. This is not a clean result. Fix the cause, or add `--allow-partial` to the `zn-gate scan` line if you accept the skipped files; with that flag a scan that read at least one file and found nothing exits `0`, but a scan that read no file still exits `3`.
+- `2` means the command itself was used wrongly, for example an unknown option or a `--format` that is not `text`, `json` or `github`. It goes to the last branch (`*`), which exits with the same code, so `make` stops with `Error 2`. Fix the line, not the project. A code that `zn-gate` does not use, such as `127` from the shell when `zn-gate` is not on your PATH, goes to the same branch.
 
-Inside a Makefile every `$` is written `$$`, and each line of the recipe ends with a backslash so the whole `case` runs in one shell. See [Scan and review](#scan-and-review) for the codes of the other commands.
+Inside a Makefile every `$` is written `$$`, and each line of the recipe except the last (`esac`) ends with a backslash, so the whole `case` runs in one shell. See [Scan and review](#scan-and-review) for the codes of the other commands.
 
 ## Branching on the exit code of check
 

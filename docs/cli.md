@@ -303,10 +303,16 @@ zn-gate reach --history [--json] [--max-seconds N]
 
 Shows what your coding agents can reach from a folder: secrets (names only), credential files and MCP servers. Read only, nothing is sent. [What it shows](reach.md). With `--history` it instead scans the local session histories of Claude Code and Codex for secrets they kept, and prints agent, file, secret type, count and the action to take, never a value. [History](reach.md#history-did-your-agents-keep-a-secret-of-yours).
 
-- `--fail-on`: default `none`, so it is a report.
+- `path`: the folder to check. Defaults to the current folder.
+- `--json`: print the report as JSON.
+- `--sarif`: print the report as SARIF for code scanning. Use only one of `--json` and `--sarif`.
+- `--fail-on high|medium|low|none`: exit `1` when a finding of at least this severity is found. Default `none`, so it is a report. Any other value exits `2`.
 - `--remember`: keep this run's counts for the next run.
+- `--history`: scan the session histories of your agents instead of a folder. It takes only `--json` and `--max-seconds`.
+- `--max-seconds N`: time limit for `--history`, a whole number from 1 to 3600 (default 120). It goes only with `--history`.
+- `-h`, `--help`: show the usage.
 
-Exit codes: `0` done, `1` findings meet `--fail-on`, `2` wrong usage or a failure (so CI can tell it from findings).
+Exit codes: `0` done (with `--history`, also when secrets were found), `1` findings meet `--fail-on`, `2` wrong usage or a failure (so CI can tell it from findings).
 
 ### `analyze`
 

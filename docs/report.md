@@ -47,14 +47,38 @@ If zn-gate has not checked anything yet, it says so and shows no numbers. Counts
 | `--json` | Off (prints the text summary) | `zn-gate report --json` |
 | `--no-team-line` | Off (the closing line about zn Team is shown, unless this computer has joined a Team) | `zn-gate report --no-team-line` |
 
+### Save the report to a file and read it later
+
+`report` prints to the screen and does not write a file itself. To keep a copy, send the output to a file with your shell, then open that file whenever you want:
+
+```bash
+# Save the last 30 days, without the closing line about zn Team
+zn-gate report --since 30d --no-team-line > zn-report.txt
+
+# Later: read the saved copy
+cat zn-report.txt
+```
+
+Output sent to a file is plain printable ASCII, without emoji or box-drawing characters (see [Settings](cli.md#settings)), so the saved copy opens in any text editor.
+
+For a copy that a script reads later, save the JSON form instead:
+
+```bash
+zn-gate report --since 30d --json > zn-report.json
+```
+
+The saved file shows the numbers from the moment you ran the command. Run `zn-gate report` again for current numbers.
+
 ## Your data stays here
 
 The report only reads two things that zn-gate already keeps on your computer: the counts in `~/.zn/stats.json` and the list of protected MCP servers. It writes no files, opens no network connection and needs no account. It never prints prompts, file contents, folder names or the names of your secrets; a server is shown only by its name (the program and the package or script file), never by its arguments.
 
 Sharing counts with zn is a separate choice that is off unless you turn it on (`zn-gate stats share status`).
 
-## Next steps
+## See also
 
-- [CLI reference](cli.md): see every command and option, including the ones that read the same counts.
+- [`report` in the CLI reference](cli.md#report): the command's options and exit codes (`0` done, `2` wrong usage).
 - [Stats and report example](examples/stats-and-report.md): follow a full run and see what the output means.
+- [What leaves your machine](../README.md#what-leaves-your-machine): what zn-gate sends off your computer (nothing by default).
+- [CLI reference](cli.md): see every command and option, including the ones that read the same counts.
 - [Recipes](recipes.md): copy short answers for common tasks.
