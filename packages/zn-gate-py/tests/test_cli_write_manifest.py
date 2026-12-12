@@ -49,16 +49,25 @@ def test_existing_manifest_is_not_overwritten_and_returns_2(tmp_path, capsys):
 
 
 def test_write_error_returns_1_with_plain_message(tmp_path, capsys, monkeypatch):
+    # _write_manifest creates the file with open(path, "x", ...) (cli.py), so that is the call to fail.
     out = _export(tmp_path)
     real_open = builtins.open
+    manifest_opens = []
 
     def failing_open(path, *args, **kwargs):
         if str(path).endswith(".manifest.json"):
+            mode = args[0] if args else kwargs.get("mode")
+            manifest_opens.append(mode)
             raise OSError("simulated write failure")
         return real_open(path, *args, **kwargs)
 
     monkeypatch.setattr(builtins, "open", failing_open)
     assert cli._write_manifest(out, "jsonl", CHECK) == 1
+    monkeypatch.undo()
+    # The simulated failure really fired, on the exclusive-create open of the manifest.
+    assert manifest_opens == ["x"]
     err = capsys.readouterr().err
     assert "zn-gate: the manifest was not written." in err
+    assert "simulated write failure" in err
+    assert "already exists" not in err
     assert not (tmp_path / "export.jsonl.manifest.json").exists()
