@@ -3166,7 +3166,27 @@ function shellAssignments(cmd, opts) {
   return { env: Object.keys(out).length ? out : null, unknown };
 }
 
+/* The command with the Unicode white space of the command check (UNICODE_SPACE_RE in lib/destructive.js) folded to a
+   plain space, or null when it has none. PowerShell splits words on most of those characters, so a word written with
+   one is still read as two words there. The quick test keeps lib/destructive.js unloaded for plain ASCII commands. */
+const MAYBE_UNICODE_SPACE_RE = /[\r\u001c-\u001f\u0080-\uffff]/;
+function foldedSpaces(cmd) {
+  if (typeof cmd !== 'string' || !MAYBE_UNICODE_SPACE_RE.test(cmd)) return null;
+  const folded = cmd.replace(require('../destructive').UNICODE_SPACE_RE, ' ');
+  return folded === cmd ? null : folded;
+}
+
+/* The admin, keychain, protected path, secret file and destructive checks read the command as written and, when it
+   holds Unicode white space, read the folded copy as well: either reading can deny, so the fold only adds denials and
+   a command with plain spaces is read exactly as before. */
 function bashDenialOf(cmd, opts = {}) {
+  const deny = bashDenialRead(cmd, opts);
+  if (deny) return deny;
+  const folded = foldedSpaces(cmd);
+  return folded === null ? null : bashDenialRead(folded, opts);
+}
+
+function bashDenialRead(cmd, opts = {}) {
   if (String(cmd || '').length > SHELL_SCAN_CAP) return TOO_LONG_MESSAGE;
   const admin = adminCommand(cmd);
   if (admin) return adminDenial(admin, opts, cmd);
@@ -5044,6 +5064,15 @@ function egressResult(found, allowOrFn) {
  */
 function egressParts(cmd, opts = {}) {
   const raw = String(cmd || '');
+  const parts = egressPartsRead(raw, opts);
+  // The same added reading as bashDenialOf: with Unicode white space, the folded copy is read as well.
+  const folded = foldedSpaces(raw);
+  if (folded === null) return parts;
+  const seen = new Set(parts.map((p) => JSON.stringify(p)));
+  return parts.concat(egressPartsRead(folded, opts).filter((p) => !seen.has(JSON.stringify(p))));
+}
+
+function egressPartsRead(raw, opts) {
   if (!raw || raw.length > SHELL_SCAN_CAP) return [];
   if (!/curl|wget|invoke-|iwr|irm|python|py\b|node|deno|bun|https?:\/\/|\$|`|[?*{]/i.test(raw)) return [];
   return egressResult(egressCollect(raw, Object.assign({}, opts), 0), opts.allow);
