@@ -102,6 +102,28 @@ A block tells you two things: the command did not run, and which rule matched. U
 
 If the command was what you meant, the agent will ask you to confirm; run it yourself in a terminal. If the command was a mistake, tell the agent what you actually want. If a rule blocks work you do often, see [Change the settings](#change-the-settings). For commands the check does not cover, see [What it does not do](#what-it-does-not-do).
 
+## Example
+
+Your agent works in a temporary folder, `/tmp/zn-example`, and wants to clear it. It asks to run this command, which names the home folder by mistake instead of the temporary folder:
+
+```text
+cd /tmp/zn-example && rm -rf ~
+```
+
+The command does not run. The agent sees this message:
+
+```text
+zn blocked this: it deletes the home folder, the filesystem root or a system folder, recursively. Ask the user to confirm before running this command. If they want it, they can run it in their own terminal; do not run it yourself.
+```
+
+What to do next:
+
+1. If you meant the command, check its exact target first, then run it yourself in your own terminal. zn-gate does not run it for your agent.
+2. If you did not mean it, ask your agent for a narrower command that names only the one folder or file it needs to change, here a folder inside `/tmp/zn-example`.
+3. Do not reword the command to get past the block. Ask the agent to stop and tell you what it was trying to do.
+
+The message and the steps come from [Why was this blocked?](why-was-this-blocked.md#3-a-command-was-blocked-as-destructive).
+
 ## If it blocks a command you want
 
 Run the command yourself in a terminal. The check applies to agents only. If a rule gets in your way often, turn that rule (or the whole check) off with the settings above.

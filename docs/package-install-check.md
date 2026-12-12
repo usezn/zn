@@ -32,6 +32,27 @@ Set `hooks.packageInstallCheck` in `~/.zn/config.json`:
 
 The environment variable `ZN_PACKAGE_CHECK=offline` turns on the offline mode for one shell. The environment can only add the offline mode: `ZN_PACKAGE_CHECK=online` is read as `offline`, and `ZN_PACKAGE_CHECK=off` does not turn off what the config file turned on. A project an agent works in can set environment variables, so it must not be able to make zn-gate contact a registry. Only your config file turns the online mode on (this assumes a project an agent works in does not set `ZN_HOME`, the variable that moves zn-gate's config folder).
 
+## Compare the modes
+
+| Mode | What it does with a new package | What you see |
+| --- | --- | --- |
+| off (the default) | Nothing: your agent's hooks behave exactly as without it | No question |
+| offline | Compares the name with a list of well-known package names that ships with zn-gate. Nothing is sent anywhere. It cannot tell if a name exists | A question when the name looks like a well-known one |
+| online | The same, and asks the public registry whether the name exists and when it was first published | A question when the name looks like a well-known one, does not exist, or was first published less than 14 days ago |
+
+Sample output for `npm install lodahs` in each mode:
+
+- **off**: no question. The command runs as without the check.
+- **offline**: your agent asks:
+
+  > zn: this command installs a package that needs a second look: npm package `lodahs` looks like the well-known `lodash` (did you mean `lodash`?). Names that copy popular packages are used to spread malware, and an agent can make up a name that does not exist. Approve it only if this is the package you want. To stop this question for a name, add it to hooks.packageInstallAllow in ~/.zn/config.json.
+
+- **online**: the same question as in offline mode. A name that looks like a well-known one is never looked up, so nothing is sent to the registry for `lodahs`:
+
+  > zn: this command installs a package that needs a second look: npm package `lodahs` looks like the well-known `lodash` (did you mean `lodash`?). Names that copy popular packages are used to spread malware, and an agent can make up a name that does not exist. Approve it only if this is the package you want. To stop this question for a name, add it to hooks.packageInstallAllow in ~/.zn/config.json.
+
+See [What you see](#what-you-see) for how agents handle the question, and the [walkthrough](examples/package-install-check-walkthrough.md) for the same example step by step.
+
 ## What is checked
 
 Commands that install packages by name, in Bash or PowerShell, also behind `sudo`, `env`, `cd x &&` and `sh -c "..."`:

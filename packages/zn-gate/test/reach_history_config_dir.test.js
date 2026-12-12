@@ -137,7 +137,20 @@ test('symlink: a link at a middle level below home stops the walk', (t) => {
   const r = run(home, { CODEX_HOME: path.join(home, 'conf', 'codex') });
   assert.equal(agent(r, 'codex').scanned, false);
   assert.equal(agent(r, 'codex').files, 0);
-  // A link above the last level is not reported as incomplete yet, so that is not asserted here.
+  // The link is listed where the walk stopped, not the folder below it.
+  assert.deepEqual(r.incomplete, [{ agent: 'codex', file: '~/conf', reason: 'symlink' }]);
+});
+
+test('symlink: a link two levels down below home is listed at that level', (t) => {
+  const home = tempDir(t, 'zn-cfg-home-');
+  const elsewhere = tempDir(t, 'zn-cfg-target-');
+  put(elsewhere, 'codex/history.jsonl');
+  fs.mkdirSync(path.join(home, 'a'));
+  if (!linkDir(elsewhere, path.join(home, 'a', 'conf'))) return t.skip('links are not available here');
+  const r = run(home, { CODEX_HOME: path.join(home, 'a', 'conf', 'codex') });
+  assert.equal(agent(r, 'codex').scanned, false);
+  assert.equal(agent(r, 'codex').files, 0);
+  assert.deepEqual(r.incomplete, [{ agent: 'codex', file: '~/a/conf', reason: 'symlink' }]);
 });
 
 test('symlink: projects/ as a link is not walked, history.jsonl as a link is listed', (t) => {

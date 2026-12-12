@@ -18,7 +18,7 @@ zn-gate runs its checks on your computer. Two optional features send text to the
 | Tool-result check (`check_tool_result`) | After a tool runs, before the model sees the output | Yes | This check sends nothing. A sample of the output is sent only by the opt-in cloud check of tool output in Claude Code (see [Other connections](#other-connections-and-what-they-send)). |
 | Command and request check (Bash, PowerShell, WebFetch and MCP calls) | Before the agent runs a command that makes a network request | Yes, it asks | [Network requests that carry personal data](egress-check.md) |
 | Destructive commands | Before the agent runs a shell command | Two rules are on | [Destructive commands](destructive-commands.md) |
-| Package names | Before the agent installs a package | Off | [Packages your agent installs](package-install-check.md). Its offline mode does not use the network. Its online mode looks up the package name at the public registries (see below). |
+| Package names | Before the agent installs a package | Off | [Packages your agent installs](package-install-check.md). Its offline mode does not use the network. Its online mode looks up the package name at the public registries ([see below](#other-connections-and-what-they-send)). |
 | Secret vault and markers | When a secret is used | Yes, local | [Keep secrets out of your agent](secrets.md) |
 | MCP shield and tool pins | When an MCP server is used | Yes, local | [Protect MCP servers](shield.md) |
 
