@@ -34,9 +34,14 @@ def test_home_variables_fold_to_tilde(fake_home, text, expected):
 
 
 def test_home_written_in_full_is_not_folded(fake_home):
-    lowered = fake_home.lower()
-    assert sensitive_path_view(fake_home + "/.ssh/id_rsa") == lowered + "/.ssh/id_rsa"
-    assert sensitive_path_view(fake_home + "/./x/../.env") == lowered + "/.env"
+    # On Windows the temporary home has backslashes: the view then adds a second line
+    # with the backslashes removed, so compare the first line only.
+    lowered = fake_home.lower().replace("\\", "/")
+    for text, expected in ((fake_home + "/.ssh/id_rsa", lowered + "/.ssh/id_rsa"),
+                           (fake_home + "/./x/../.env", lowered + "/.env")):
+        view = sensitive_path_view(text)
+        assert view.split("\n")[0] == expected
+        assert "~" not in view
 
 
 @pytest.mark.parametrize("text, expected", [
