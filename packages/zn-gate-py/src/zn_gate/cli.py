@@ -876,13 +876,18 @@ def _is_evidence_log(output: str, ledger: str) -> bool:
         return False
 
 
-def _run_evidence_pack_check(pack_dir: str) -> int:
-    """`evidence pack --check DIR`: re-check a finished pack (see check_evidence_pack). Exit 1 when it does not match."""
-    res = check_evidence_pack(pack_dir)
+def _run_evidence_pack_check(pack_dir: str, args: Optional[argparse.Namespace] = None) -> int:
+    """`evidence pack --check DIR`: re-check a finished pack (see check_evidence_pack). Exit 1 when it does not match (3 if ML-DSA-65 verifier unavailable, 2 on invalid args)."""
+    res = check_evidence_pack(
+        pack_dir,
+        key_dir=getattr(args, "key_dir", None) if args is not None else None,
+        expect_key=getattr(args, "expect_key", None) if args is not None else None,
+        require_signature=bool(getattr(args, "require_signature", False)) if args is not None else False,
+    )
     if not res["ok"]:
         problems = "\n".join(f"  - {p}" for p in res["problems"])
         print(f"zn-gate: the pack in {pack_dir} does NOT check out:\n{problems}", file=sys.stderr)
-        return 1
+        return int(res.get("exit_code") or 1)
     lines = [f"Pack files match manifest.json ({pack_dir})."]
     if res["recomputed"] > 0:
         lines.append(f"Record hashes recomputed from the pack: {res['recomputed']}.")
@@ -890,6 +895,11 @@ def _run_evidence_pack_check(pack_dir: str) -> int:
     lines.append(f"Records in the log when the pack was made: {'unknown' if res['log_records'] is None else res['log_records']}")
     lines.append(f"Tip hash when the pack was made: {'(none)' if res['tip_record_hash'] is None else res['tip_record_hash']}")
     lines.append(f"manifest.json sha256: {res['manifest_sha256']}")
+    sig = res.get("signature")
+    if sig and sig.get("present"):
+        lines.append(f"Signature: {sig['status_text']}")
+    else:
+        lines.append("Signature: UNSIGNED (no checkpoint.sig.json in this pack).")
     lines.append('Compare the tip hash and the record count with "zn-gate evidence --verify" on the live log, and keep them (and the manifest sha256) somewhere else.')
     lines.append("This check does not show that the log was not cut short or rewritten as a whole, or that the whole folder was not replaced.")
     print("\n".join(lines))
@@ -904,7 +914,7 @@ def _run_evidence_pack(args: argparse.Namespace) -> int:
         if getattr(args, "out", None):
             print("zn-gate: evidence pack --check DIR re-checks a finished pack and cannot be used with --out. Use one or the other.", file=sys.stderr)
             return 2
-        return _run_evidence_pack_check(check_dir)
+        return _run_evidence_pack_check(check_dir, args)
     options, problem = validate_pack_options(getattr(args, "since", None), getattr(args, "until", None), args.format)
     if problem is not None:
         print(problem, file=sys.stderr)
@@ -921,7 +931,7 @@ def _run_evidence_pack(args: argparse.Namespace) -> int:
     try:
         res = write_evidence_pack(EVIDENCE_FILE, out, since=options["since"], until=options["until"],
                                   fmt=options["format"], include_preview=bool(getattr(args, "include_preview", False)),
-                                  generator=f"zn-gate {__version__}")
+                                  generator=f"zn-gate {__version__}", key_dir=getattr(args, "key_dir", None))
     except PackReadError as err:
         # The log is read before anything is written, so the folder is not created.
         print(f"zn-gate: the pack stopped. {err}. {out} was not written.", file=sys.stderr)
@@ -937,6 +947,11 @@ def _run_evidence_pack(args: argparse.Namespace) -> int:
     else:
         tail = "chain NOT INTACT."
     print(f"Pack written to {out}: {res['records']} records in the period, {res['undated']} undated, {tail}")
+    sig = res.get("signature")
+    if sig and sig.get("signed"):
+        print(f"Signed with hybrid Ed25519 + ML-DSA-65 key (fingerprint: {sig['key_fingerprint']}).")
+    elif sig and sig.get("note"):
+        print(sig["note"])
     if not res["valid"]:
         print(f"Tamper detected: {res['error']}\n{recovery_hint()}", file=sys.stderr)
         return 1
@@ -949,14 +964,107 @@ def cmd_evidence(args: argparse.Namespace) -> int:
         return 2
     if getattr(args, "pack_action", None) == "pack":
         return _run_evidence_pack(args)
+    if getattr(args, "pack_action", None) == "keygen":
+        from . import evidence_checkpoints as _ck
+        if getattr(args, "rotate", False):
+            res = _ck.rotate_keys(
+                ledger_path=EVIDENCE_FILE,
+                verify_ledger_fn=verify_evidence_ledger,
+                key_dir=getattr(args, "key_dir", None),
+            )
+            if res["exit_code"] != 0:
+                print(f"zn-gate: {res['error']}", file=sys.stderr)
+                return int(res["exit_code"])
+            print("Rotated hybrid Ed25519 + ML-DSA-65 checkpoint keys.")
+            print(f"  New Key Fingerprint : {res['key_fingerprint']}")
+            print(f"  New Key ID          : {res['key_id']}")
+            print("  Next Step           : Save this fingerprint off-host and update any --expect-key record.")
+            return 0
+        res = _ck.keygen(
+            ledger_path=EVIDENCE_FILE,
+            verify_ledger_fn=verify_evidence_ledger,
+            key_dir=getattr(args, "key_dir", None),
+        )
+        if res["exit_code"] != 0:
+            print(f"zn-gate: {res['error']}", file=sys.stderr)
+            return int(res["exit_code"])
+        print(f"Generated hybrid Ed25519 + ML-DSA-65 checkpoint keys in {res['key_dir']}.")
+        print(f"  Key Fingerprint : {res['key_fingerprint']}")
+        print(f"  Key ID          : {res['key_id']}")
+        if res.get("initial_checkpoint"):
+            ic = res["initial_checkpoint"]
+            print(f"  Initial Checkpoint : record_count={ic['record_count']} hash={ic['checkpoint_hash']}")
+        elif res.get("note"):
+            print(f"  Note            : {res['note']}")
+        print("  Save this 64-hex key fingerprint outside this machine to detect whole-log rewrite or truncation.")
+        return 0
+    if getattr(args, "pack_action", None) == "checkpoint":
+        from . import evidence_checkpoints as _ck
+        if getattr(args, "print_latest", False):
+            res = _ck.verify_checkpoints(
+                ledger_path=EVIDENCE_FILE,
+                verify_ledger_fn=verify_evidence_ledger,
+                key_dir=getattr(args, "key_dir", None),
+                require_checkpoints=True,
+            )
+            if res["exit_code"] != 0:
+                print(f"zn-gate: {res['error']}", file=sys.stderr)
+                return int(res["exit_code"])
+            print(res["latest_line"])
+            print(
+                f"key_fingerprint={res['key_fingerprint']} record_count={res['latest_record_count']} "
+                f"checkpoint_hash={res['latest_checkpoint_hash']}",
+                file=sys.stderr,
+            )
+            return 0
+        res = _ck.create_checkpoint(
+            ledger_path=EVIDENCE_FILE,
+            verify_ledger_fn=verify_evidence_ledger,
+            key_dir=getattr(args, "key_dir", None),
+        )
+        if res["exit_code"] != 0:
+            print(f"zn-gate: {res['error']}", file=sys.stderr)
+            return int(res["exit_code"])
+        ck = res["checkpoint"]
+        print("Signed hybrid Ed25519 + ML-DSA-65 checkpoint written.")
+        print(f"  Record Count    : {ck['record_count']}")
+        print(f"  Checkpoint Hash : {ck['checkpoint_hash']}")
+        print(f"  Key Fingerprint : {ck['key_fingerprint']}")
+        return 0
     if getattr(args, "verify", False):
+        from . import evidence_checkpoints as _ck
+        ck_res = _ck.verify_checkpoints(
+            ledger_path=EVIDENCE_FILE,
+            verify_ledger_fn=verify_evidence_ledger,
+            key_dir=getattr(args, "key_dir", None),
+            require_checkpoints=bool(getattr(args, "require_checkpoints", False)),
+            anchor=getattr(args, "anchor", None),
+            expect_key=getattr(args, "expect_key", None),
+        )
+        if ck_res["exit_code"] in (2, 3):
+            print(f"zn-gate: {ck_res['error']}", file=sys.stderr)
+            return int(ck_res["exit_code"])
         res = verify_evidence_ledger()
         if res.get("valid"):
             tip = res.get("tip_record_hash") or "(none: the log is empty)"
             print(f"\n{_lead(LOCK)}Cryptographic Evidence Ledger: CHAIN INTACT, {res.get('total', 0)} records (no record was changed or removed in the middle)")
             print(f"  Tip Hash : {tip}")
             print("  Note     : This does not prove the log was not cut short or rewritten as a whole. "
-                  "Keep the record count and the tip hash somewhere else and compare them later.\n")
+                  "Keep the record count and the tip hash somewhere else and compare them later.")
+            if ck_res["exit_code"] != 0:
+                print(f"zn-gate: checkpoint verification FAILED: {ck_res['error']}", file=sys.stderr)
+                return int(ck_res["exit_code"])
+            if ck_res.get("has_checkpoints"):
+                print(f"  Checkpoints : {ck_res['verified_count']} verified (latest record_count={ck_res['latest_record_count']}, timestamp_utc={ck_res['latest_timestamp_utc']})")
+                print(f"  Signer Key  : {ck_res['key_fingerprint']}")
+                print("  Scope Note  : Hybrid Ed25519 + ML-DSA-65 (FIPS 204) signatures over the ledger chain head; timestamps are local clock (not a trusted TSA) and keys are local. Compare against an off-host anchor to detect whole-log rewrite or truncation.")
+                if ck_res.get("rotation_notice"):
+                    print(f"  Notice      : {ck_res['rotation_notice']}")
+                if ck_res.get("tail_warning"):
+                    print(f"  {ck_res['tail_warning']}", file=sys.stderr)
+            else:
+                print(f"  Checkpoints : {ck_res['message']}")
+            print()
             return 0
         else:
             if res.get("truncated_tail"):
@@ -1317,8 +1425,19 @@ def build_parser() -> argparse.ArgumentParser:
                            help="With --output: also write FILE.manifest.json (what was exported, and whether the chain verified)")
     ev_parser.add_argument("--include-preview", action="store_true",
                            help="With --format timesketch, timesketch-csv or ocsf: add the payload preview as zn_payload_preview (with pack: keep payload_preview in the records)")
-    ev_parser.add_argument("pack_action", nargs="?", choices=["pack"],
-                           help="pack: write an evidence pack for auditors into --out DIR (a new or empty folder)")
+    ev_parser.add_argument("pack_action", nargs="?", choices=["pack", "keygen", "checkpoint"],
+                           help="pack: write/check an evidence pack; keygen: generate or rotate hybrid checkpoint keys; checkpoint: sign or print a checkpoint")
+    ev_parser.add_argument("--require-checkpoints", action="store_true",
+                           help="With --verify: fail if no signed checkpoints exist")
+    ev_parser.add_argument("--require-signature", action="store_true",
+                           help="With pack --check: fail unless checkpoint.sig.json verifies against a trusted key")
+    ev_parser.add_argument("--rotate", action="store_true",
+                           help="With keygen: crash-safe chained key rotation")
+    ev_parser.add_argument("--print", dest="print_latest", action="store_true",
+                           help="With checkpoint: print the latest verified canonical checkpoint line")
+    ev_parser.add_argument("--anchor", help="With --verify: off-host checkpoint file or <64-hex>:<record_count> anchor")
+    ev_parser.add_argument("--key-dir", help="Custom checkpoint keys directory (default: ~/.zn/keys)")
+    ev_parser.add_argument("--expect-key", help="Expected 64-hex key fingerprint (follows rotation handoffs on --verify)")
     ev_parser.add_argument("--out", help="With pack: the folder to write (must be new or empty)")
     ev_parser.add_argument("--check", help="With pack: re-check a finished pack folder (files against manifest.json, record hashes where possible) and print its tip hash")
     ev_parser.add_argument("--since", help="With pack: first UTC day to include, YYYY-MM-DD (inclusive)")

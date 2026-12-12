@@ -1,0 +1,2 @@
+### Added
+- Hybrid Ed25519 + ML-DSA-65 (FIPS 204) signed checkpoints for the evidence ledger and evidence packs in both `zn-gate` (Node.js) and `zn-gate-py` (Python): `evidence keygen [--rotate]`, `evidence checkpoint [--print]`, `evidence --verify [--require-checkpoints] [--anchor <file|hash:count>] [--key-dir DIR] [--expect-key <64-hex>]`, and signed `checkpoint.sig.json` verification in `evidence pack --out/--check [--require-signature]`.

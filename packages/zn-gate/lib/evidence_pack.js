@@ -361,7 +361,8 @@ function writeEvidencePack(filePath, outDir, opts, deps) {
   let snap = null;
   try {
     snap = snapshotLog(filePath, deps.EvidenceLedgerError);
-    return writePackFromSnapshot(snap ? snap.path : filePath, outDir, opts, deps, state);
+    const effOpts = { ...opts, keyDir: opts.keyDir || require("./evidence_checkpoints").defaultKeyDir(path.dirname(filePath)) };
+    return writePackFromSnapshot(snap ? snap.path : filePath, outDir, effOpts, deps, state);
   } catch (e) {
     if (e !== null && typeof e === 'object') e.packStarted = state.started;
     throw e;
@@ -530,9 +531,18 @@ function writePackFromSnapshot(filePath, outDir, opts, deps, state) {
     files,
   };
   // Written last: its presence means every file above was written.
-  write('manifest.json', Buffer.from(JSON.stringify(manifest) + '\n', 'utf8'));
+  const manifestMeta = write('manifest.json', Buffer.from(JSON.stringify(manifest) + '\n', 'utf8'));
+  const ck = require('./evidence_checkpoints');
+  const signature = ck.signEvidencePack({
+    outDir,
+    manifestSha256: manifestMeta.sha256,
+    chainRecords: chain.records,
+    chainTipRecordHash: chain.tip_record_hash,
+    keyDir: opts.keyDir || ck.defaultKeyDir(path.dirname(filePath)),
+    now,
+  });
 
-  return { valid: res.valid === true, total: res.total, records: included, undated, files, error: chain.error, tip_record_hash: chain.tip_record_hash };
+  return { valid: res.valid === true, total: res.total, records: included, undated, files, error: chain.error, tip_record_hash: chain.tip_record_hash, signature };
 }
 
 const RECORDS_FILES = ['records.jsonl', 'records.ocsf.jsonl'];
@@ -562,7 +572,7 @@ function sha256FileSync(p) {
  * as a whole, nor that the folder was not replaced as a whole (the manifest is not signed): compare
  * tip_record_hash with the live log, and keep manifest_sha256 elsewhere.
  */
-function checkEvidencePack(dir, deps) {
+function checkEvidencePack(dir, deps, opts = {}) {
   const problems = [];
   const notes = [];
   const out = { ok: false, problems, notes, manifest_sha256: null, tip_record_hash: null, log_records: null, recomputed: 0, last_record_hash: null };
@@ -623,7 +633,7 @@ function checkEvidencePack(dir, deps) {
   let names = [];
   try { names = fs.readdirSync(dir); } catch { /* reported above */ }
   for (const n of names) {
-    if (n !== 'manifest.json' && !listed.has(n)) problems.push(`${shown(n)} is in the folder but not in manifest.json`);
+    if (n !== 'manifest.json' && n !== 'checkpoint.sig.json' && !listed.has(n)) problems.push(`${shown(n)} is in the folder but not in manifest.json`);
   }
   const recordsListed = RECORDS_FILES.filter((n) => listed.has(n));
   const recordsName = recordsListed[0];
@@ -704,6 +714,23 @@ function checkEvidencePack(dir, deps) {
         prev = recordHash;
       }
       if (gaps > 0) notes.push(`${gaps} place(s) where the records are not consecutive in the log (a date range or undated records): the link there is not checked`);
+    }
+  }
+  if (problems.length === 0) {
+    const ck = require('./evidence_checkpoints');
+    const sigRes = ck.verifyEvidencePackSignature({
+      packDir: dir,
+      manifestSha256: out.manifest_sha256,
+      chainRecords: out.log_records,
+      chainTipRecordHash: out.tip_record_hash,
+      keyDir: opts.keyDir || null,
+      expectKey: opts.expectKey || null,
+      requireSignature: Boolean(opts.requireSignature),
+    });
+    out.signature = sigRes;
+    if (sigRes.exitCode !== 0) {
+      out.exitCode = sigRes.exitCode;
+      problems.push(sigRes.error);
     }
   }
   out.ok = problems.length === 0;
