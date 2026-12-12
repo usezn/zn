@@ -73,6 +73,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   there as when the full path is given, also after a `cd` through a drive share of this machine or the WSL file share.
   After a `cd` that zn cannot follow, the names of the registry token files, the credential files and zn's own folder
   are refused too. Protected names are now matched without regard to case on every platform.
+  On Linux, a file in the home folder whose name differs from a protected name only in case (for example `.ZN` or
+  `.NPMRC`) is now refused where it was allowed before.
 - `zn-gate scan` (Python) now reads `.env` files whatever the case of the name and reports a linked `.env` as not read.
 - GHSA-PENDING-16: The destructive-command check reads Unicode white space the same way in the Node.js and Python packages. Before, a no-break, en, em, thin or ideographic space, a line or paragraph separator, a byte order mark or a carriage return next to a pipe, a redirect or an argument could make one package allow a command the other blocked (for example a PowerShell download piped to `iex`). Both packages now fold these characters to a plain space before reading a command, so the safer reading wins and a shared test table keeps them equal.
 - GHSA-PENDING-17: The command check now reads a download piped to a shell, and a download written to a shell startup file, through a leading program that is not in the wrapper tables (for example `fakeroot`, `proxychains`, `valgrind`, `eval`, `doppler run`), the same way it already reads `rm`, `dd` and `chmod` behind such a program.
