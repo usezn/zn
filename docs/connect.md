@@ -80,7 +80,7 @@ These are the same exit codes as in the command reference for [`connect`](cli.md
 | Code | Meaning |
 |---|---|
 | `0` | The local setting was removed, or there was nothing to remove. |
-| `1` | Something was not done: no terminal, the vault is locked, or a revoke you asked for did not happen. |
+| `1` | Something was not done: no terminal, the vault is locked, a revoke you asked for did not happen, or `ZN_LOCAL_ONLY` is set and the key would have to be revoked. |
 | `2` | The command was used wrongly. |
 
 ## Common messages
