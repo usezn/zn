@@ -310,10 +310,15 @@ function snapshotLog(filePath, EvidenceLedgerError) {
     try {
       dir = privateWorkDir(filePath);
     } catch (e) {
-      throw new EvidenceLedgerError(`Cannot read the evidence log: cannot make a private folder for the copy (${e.code || e.message})`);
+      throw new EvidenceLedgerError(`Cannot make a private copy of the evidence log: ${e.code || e.message}`);
     }
     const copy = path.join(dir, 'evidence.jsonl');
-    const out = fs.openSync(copy, 'wx', 0o600);
+    let out;
+    try {
+      out = fs.openSync(copy, 'wx', 0o600);
+    } catch (e) {
+      throw new EvidenceLedgerError(`Cannot make a private copy of the evidence log: ${e.code || e.message}`);
+    }
     try {
       let st;
       try {
@@ -333,7 +338,11 @@ function snapshotLog(filePath, EvidenceLedgerError) {
           throw new EvidenceLedgerError(`Cannot read the evidence log: ${e.code || e.message}`);
         }
         if (n === 0) throw new EvidenceLedgerError('Cannot read the evidence log: the log got shorter while it was read');
-        fs.writeSync(out, buf, 0, n);
+        try {
+          fs.writeSync(out, buf, 0, n);
+        } catch (e) {
+          throw new EvidenceLedgerError(`Cannot make a private copy of the evidence log: ${e.code || e.message}`);
+        }
         pos += n;
       }
     } finally {

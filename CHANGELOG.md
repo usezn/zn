@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- `evidence export` and `evidence pack` (Python): a failure to write the private copy of the log (a full disk, a file size limit, a read-only zn folder) is now reported as a failure to make the copy, not as a failure to read the log. Python never reads the live log in place, so from a read-only zn folder its `evidence export` stops with that message and exit code 1. The npm package still exports there: it reads the log once through a single open file, up to the size it had when opened, so the chain check and the exported records come from the same bytes. For `evidence export` to standard output (npm and Python), a full disk now gives one plain line and exit code 1 instead of a stack trace, and a closed pipe (for example `| head`) ends quietly with exit code 141.
 - `zn start` now names the audit database file and the likely cause when another zn process holds it, and says how to stop that process or use a different file with `--db-path`.
 
 ### Changed
