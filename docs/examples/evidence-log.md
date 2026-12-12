@@ -49,8 +49,6 @@ For a spreadsheet, choose CSV with `--format`:
 zn-gate evidence --export --format csv --output ~/zn-export/evidence.csv
 ```
 
-`zn-gate export` is the same as `zn-gate evidence --export`: `zn-gate export --output ~/zn-export/evidence.jsonl` writes the same file as the first export.
-
 Leave out `--output` to print the records on the screen instead.
 
 What to know about the export:
@@ -64,7 +62,7 @@ More formats (`timesketch`, `timesketch-csv` and `ocsf`) and the `--manifest` an
 
 ## With the Python package
 
-The Python package has `evidence` with `--verify`, `--export`, `--format` and `--output`, but no `--tail` and no `logs` or `export` alias. Use `zn-gate evidence --export` instead of `zn-gate export` there. See [the Python package](../cli.md#the-python-package) for the other differences.
+The Python package has `evidence` with `--verify`, `--export`, `--format` and `--output`, but no `--tail` and no `logs` alias. Use `zn-gate evidence --export` there, as on this page. See [the Python package](../cli.md#the-python-package) for the other differences.
 
 ## See also
 
