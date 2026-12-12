@@ -38,8 +38,8 @@ In PowerShell, run `Get-Content requests.jsonl | zn-gate mcp` and then `$LASTEXI
 
 ```text
 [zn-gate] MCP server listening on stdio (engine: local only)...
-{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"zn-gate","version":"1.16.0"}}}
-{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"{\n  \"package\": \"zn-gate@1.16.0\",\n  \"engine\": \"local-rules\",\n  \"endpoint\": \"none (local only)\",\n  \"rules_version\": \"2026-11-16.34\",\n  \"cloud_enabled\": false,\n  \"leaves_machine\": \"nothing\",\n  \"lifecycle_coverage\": \"bidirectional (prompt, pre-tool-call, post-tool-result)\"\n}"}]}}
+{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"zn-gate","version":"1.18.0"}}}
+{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"{\n  \"package\": \"zn-gate@1.18.0\",\n  \"engine\": \"local-rules\",\n  \"endpoint\": \"none (local only)\",\n  \"rules_version\": \"2026-11-16.34\",\n  \"cloud_enabled\": false,\n  \"leaves_machine\": \"nothing\",\n  \"lifecycle_coverage\": \"bidirectional (prompt, pre-tool-call, post-tool-result)\"\n}"}]}}
 {"jsonrpc":"2.0","id":3,"error":{"code":-32602,"message":"Method or tool 'example_missing_tool' not found"}}
 [zn-gate] JSON-RPC parse error: Unexpected token 'o', "not json" is not valid JSON
 {"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error","data":"Unexpected token 'o', \"not json\" is not valid JSON"}}
@@ -72,7 +72,7 @@ The second request has no `id`. It is a notification: the agent says it is ready
 
 ```json
 {
-  "package": "zn-gate@1.16.0",
+  "package": "zn-gate@1.18.0",
   "engine": "local-rules",
   "endpoint": "none (local only)",
   "rules_version": "2026-11-16.34",
