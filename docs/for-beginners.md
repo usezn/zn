@@ -134,9 +134,11 @@ These are three messages a new user often meets first. Each one is explained in 
 - **"... needs an interactive terminal. Open a terminal window yourself and run it there."**: open a terminal window yourself, not the agent's window, and run the same command there. Nothing was changed. ([Details](troubleshooting.md#4-it-needs-you-at-your-own-terminal))
 - **"Your secret vault is locked."**: run `zn unlock` in your own terminal, then run the command that failed again. ([Details](troubleshooting.md#5-your-secret-vault-is-locked))
 
-## Where to go next
+## Next steps
 
 1. [First 5 minutes](first-5-minutes.md): install zn-gate and see it work.
 2. [Check that it works](check.md): confirm your agent is protected.
 3. [Keep secrets out of your agent](secrets.md): the vault and markers in practice.
-4. [Architecture](architecture.md) and [threat model](threat-model.md): the full picture.
+4. [Glossary](glossary.md): short meanings of the words used in these docs.
+5. [FAQ](faq.md): short answers about updating, running and removing zn-gate.
+6. [Architecture](architecture.md) and [threat model](threat-model.md): the full picture.

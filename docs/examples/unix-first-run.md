@@ -65,7 +65,7 @@ This table uses only [Files and folders zn-gate reads or writes](../files-and-fo
 | 5. `check` | Not listed. |
 | 6. Fix the Node.js version for Claude Code | Not listed. |
 | 7. `status` and `test` | Not listed. |
-| 8. `env shadow .env` | The values move into the vault in the `.zn` folder (`~/.zn`), markers stay in `.env`, and an encrypted copy of the original is made. The command prints its name. |
+| 8. `env shadow .env` | The values move into the vault in the `.zn` folder (`~/.zn`) and markers stay in `.env`. An encrypted copy of the original `.env` is stored in the vault too, under the name the command prints (`ENVBAK_X...`). |
 | 9. Ask in Discussions | Not listed. |
 
 ## More
