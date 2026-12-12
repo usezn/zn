@@ -318,3 +318,40 @@ def test_backslash_star_reaches_the_rules_as_a_variable_followed_by_a_star():
     _end, words, _sep = _scan_first(r"Remove-Item -Recurse -Force $env:USERPROFILE\*")
     assert words[-1] == "$env:USERPROFILE*"
     assert drop_streams_and_dots("$env:USERPROFILE*") == "$env:USERPROFILE*"
+
+
+@pytest.mark.parametrize(
+    "word,want",
+    [
+        (r"C:\example\project\notes.txt:extra", r"C:\example\project\notes.txt"),
+        (r"C:\example\project\notes.txt:extra:$DATA", r"C:\example\project\notes.txt"),
+        (r"C:\example\data:extra\notes.txt", r"C:\example\data\notes.txt"),
+        ("example/project/notes.txt:extra", "example/project/notes.txt"),
+    ],
+)
+def test_named_stream_suffix_is_dropped(word, want):
+    assert drop_streams_and_dots(word) == want
+
+
+@pytest.mark.parametrize(
+    "word",
+    [r"C:\example\project\notes.txt", "C:/example/project/notes.txt", r"example\project\notes.txt", "C:"],
+)
+def test_plain_path_is_unchanged_by_drop_streams_and_dots(word):
+    assert drop_streams_and_dots(word) == word
+
+
+@pytest.mark.parametrize(
+    "text",
+    [r"type \\.\PhysicalDrive0", r"copy C:\example\a.txt \\?\Volume{0d1e}\example\a.txt", "cat //./PhysicalDrive1"],
+)
+def test_device_path_inside_a_text_is_reported(text):
+    assert has_unresolved_device_path(text) is True
+
+
+@pytest.mark.parametrize(
+    "text",
+    [r"type C:\example\project\notes.txt", r"type \\?\C:\example\notes.txt", "cat example/project/notes.txt", ""],
+)
+def test_text_without_a_device_path_is_not_reported(text):
+    assert has_unresolved_device_path(text) is False

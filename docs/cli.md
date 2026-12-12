@@ -626,6 +626,8 @@ Runs zn-gate as an MCP server (stdio) with the tools `analyze_prompt`, `check_to
 
 Exit codes: it runs until its input is closed, then exits `0`.
 
+For a run by hand with each line of its answers explained, see [reading the output of zn-gate mcp](examples/zn-mcp-reading-the-output.md).
+
 ### `shield`
 
 ```text

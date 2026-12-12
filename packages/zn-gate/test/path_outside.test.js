@@ -55,3 +55,13 @@ test('home config files outside the home folder show their absolute path on Wind
   const inside = list.find((r) => r.kind === 'claude-settings');
   assert.equal(inside.display, '~/.claude/settings.json');
 });
+
+test('outsideRel with Windows path rules: direct relative strings', () => {
+  const w = path.win32;
+  for (const rel of ['..', '..\\x', '..\\..\\x', 'C:\\example\\elsewhere', 'D:\\cfg']) {
+    assert.equal(outsideRel(rel, w), true, rel);
+  }
+  for (const rel of ['..cache', '..foo\\bar', '...', 'x\\..y', '']) {
+    assert.equal(outsideRel(rel, w), false, rel);
+  }
+});
