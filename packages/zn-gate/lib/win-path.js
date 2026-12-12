@@ -18,6 +18,7 @@ const ADMIN_SHARE_RE = /^[\\/]{1,2}(?:localhost|127\.0\.0\.1)[\\/]([A-Za-z])\$(?
 const DOUBLE_LETTER_RE = /^[\\/]{2}([A-Za-z])(?=[\\/]|$)/;
 const MOUNT_RE = /^[\\/](?:cygdrive|mnt)[\\/]([A-Za-z])(?=[\\/]|$)/i;
 const MSYS_RE = /^[\\/]([A-Za-z])(?=[\\/]|$)/;
+const SHORT_DEVICE_DRIVE_RE = /^[\\/]\.[\\/][A-Za-z]:(?=[\\/]|$)/;
 
 // A bare drive (/c, //c, \\localhost\c$) names the drive root, not the current folder of that drive: `X:` becomes `X:/`.
 function withRoot(drive, rest) {
@@ -26,6 +27,9 @@ function withRoot(drive, rest) {
 
 function normalizeWin32Spelling(text) {
   if (typeof text !== 'string' || !text) return { text, unresolved: false };
+  // A shell reading of an unquoted \\.\C:\x takes the first backslash as an escape and leaves \.\C:\x: read as the
+  // device path. A ":" cannot follow a "." folder in a Windows name, so no real file is read differently.
+  if (SHORT_DEVICE_DRIVE_RE.test(text)) text = text[0] + text;
   if (DEVICE_RE.test(text)) {
     const m = DEVICE_DRIVE_RE.exec(text);
     // The console and null devices (\\.\NUL) hold no data and name no volume: not a path to refuse.

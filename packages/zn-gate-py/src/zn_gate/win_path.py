@@ -25,6 +25,9 @@ _ADMIN_SHARE_RE = re.compile(r"^[\\/]{1,2}(?:localhost|127\.0\.0\.1)[\\/]([A-Za-
 _DOUBLE_LETTER_RE = re.compile(r"^[\\/]{2}([A-Za-z])(?=[\\/]|$)")
 _MOUNT_RE = re.compile(r"^[\\/](?:cygdrive|mnt)[\\/]([A-Za-z])(?=[\\/]|$)", re.IGNORECASE)
 _MSYS_RE = re.compile(r"^[\\/]([A-Za-z])(?=[\\/]|$)")
+# A shell reading of an unquoted \\.\C:\x takes the first backslash as an escape and leaves \.\C:\x: read as the
+# device path. A ":" cannot follow a "." folder in a Windows name, so no real file is read differently.
+_SHORT_DEVICE_DRIVE_RE = re.compile(r"^[\\/]\.[\\/][A-Za-z]:(?=[\\/]|$)")
 
 
 def normalize_win32_spelling(text: str) -> Tuple[str, bool]:
@@ -32,6 +35,8 @@ def normalize_win32_spelling(text: str) -> Tuple[str, bool]:
     (\\\\?\\Volume{...}\\, \\\\.\\PhysicalDrive0): what it names cannot be read from the text, so the caller refuses it."""
     if not text:
         return text, False
+    if _SHORT_DEVICE_DRIVE_RE.match(text):
+        text = text[0] + text
     if _DEVICE_RE.match(text):
         m = _DEVICE_DRIVE_RE.match(text)
         if not m:

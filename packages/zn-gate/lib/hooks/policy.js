@@ -32,7 +32,7 @@ const { znCommand, cliName } = require('../zn-command');
 // command wrapping). Bump it when a rule changes; see CONTRIBUTING.md.
 const shellVars = require('../shell-vars');
 const { normalizeWin32Spelling } = require('../win-path');
-const POLICY_RULES_VERSION = '2026-12-11.4';
+const POLICY_RULES_VERSION = '2026-12-11.5';
 
 /* ------------------------------ paths ------------------------------ */
 
@@ -991,7 +991,12 @@ function globClass(word, opts = {}) {
     const e = expandEnv(expandHome(alt, ctx.home), ctx.env);
     if (e.credentialVar) return { kind: 'credential', reason: 'a pattern built from $' + e.credentialVar };
     if (e.agentVar) return { kind: 'agent_config', reason: 'a pattern built from $' + e.agentVar };
-    const abs = slash(path.resolve(ctx.cwd, e.text));
+    // A Windows spelling of a drive path (long-path, device-path or administrative-share prefix) is mapped to the
+    // drive form first, so the pattern is matched against the protected folders the way the written-out path is.
+    // One that names no drive is refused by classifyPath before a pattern is read.
+    const spelled = winSpelled(e.text, opts);
+    if (spelled.unresolved) continue;
+    const abs = slash(path.resolve(ctx.cwd, spelled.text));
     // Any pattern whose last name starts with .env names a .env file.
     if (!opts.skipDotenv && keyOf(path.posix.basename(abs)).startsWith('.env')) return { kind: 'credential', reason: 'a pattern that matches a .env file' };
     const re = globRegExp(keyOf(abs));

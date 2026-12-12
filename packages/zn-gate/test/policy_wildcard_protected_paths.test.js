@@ -109,3 +109,28 @@ test('wildcards in the project and in ordinary home folders stay allowed', () =>
   for (const c of WIN_SHELL_ALLOW) assert.equal(winShell(c), 'allow', c);
   for (const c of POSIX_ALLOW) assert.equal(posixShell(c), 'allow', c);
 });
+
+test('wildcards through a long path, a device path or an administrative share of this machine are judged like the drive path', () => {
+  const homes = [['\\\\?\\C:\\Users\\alice', '\\'], ['\\\\.\\C:\\Users\\alice', '\\'], ['\\\\localhost\\C$\\Users\\alice', '\\'],
+    ['\\\\127.0.0.1\\c$\\Users\\alice', '\\'], ['//localhost/c$/Users/alice', '/'], ['//?/C:/Users/alice', '/']];
+  const quoted = homes.map(([h, sep]) => ["'" + h, sep]);
+  const quote = (spell) => (home, rel) => spell(home, rel) + "'";
+  checkPairs(WRITES, homes, PS_WRITERS.slice(0, 3), ps, winSpell);
+  checkPairs(READS, homes, PS_READERS.slice(0, 3), ps, winSpell);
+  checkPairs(WRITES, quoted, PS_WRITERS.slice(0, 3), ps, quote(winSpell));
+  checkPairs(READS, quoted, PS_READERS.slice(0, 3), ps, quote(winSpell));
+  for (const c of ['gc \\\\?\\C:\\Users\\alice\\proj\\src\\*.js', 'gc \\\\localhost\\C$\\Users\\alice\\Documents\\*.txt',
+    'Get-Content \\\\127.0.0.1\\c$\\Users\\alice\\proj\\src\\?pp.js', 'gc \\\\.\\C:\\Users\\alice\\proj\\*.md',
+    'Set-Content -Path \\\\?\\C:\\Users\\alice\\proj\\out\\*.log -Value x', 'gc //localhost/c$/Users/alice/Documents/*/report.txt',
+    'Add-Content \\\\localhost\\c$\\Users\\alice\\proj\\logs\\*.log x']) {
+    assert.equal(ps(c), 'allow', c);
+  }
+});
+
+test('an unquoted device-path prefix for a drive is read as the drive path', () => {
+  const plain = ['Get-Content \\\\.\\C:\\Users\\alice\\.zn\\config.json', 'type \\\\.\\C:\\Users\\alice\\.npmrc',
+    'Add-Content \\\\.\\C:\\Users\\alice\\.claude\\plugins\\p\\hooks.json x', 'Set-Content \\\\.\\C:\\Users\\alice\\.zn\\vault.age x',
+    'echo x > \\\\.\\C:\\Users\\alice\\.cursor\\plugins\\a.js'];
+  for (const c of plain) assert.equal(ps(c), 'deny', c);
+  for (const c of ['gc \\\\.\\C:\\Users\\alice\\proj\\README.md', 'gc .\\src\\app.js', 'gc \\.\\src\\app.js']) assert.equal(ps(c), 'allow', c);
+});
