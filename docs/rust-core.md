@@ -368,3 +368,8 @@ These variables have no section of their own above. Each one overrides the match
 | `ZN_SIGNING_PUBLIC_KEY` | Not set | Ed25519 public key that policy signatures are checked against. Setting it turns on policy enforcement, as `ZN_POLICY_HASHES` does: a policy must carry a valid signature from this key, and the gateway refuses to start if no policy loads. | 64 hex characters (32 bytes). |
 | `ZN_STDIN_MAX_LINE_BYTES` | `16777216` | Largest JSON-RPC line `zn start` reads on its input, in bytes. A longer line is dropped and answered with an error. It overrides `server.stdin_max_line_bytes`. | A whole number of bytes, at most `16777216`. `0` means the default. A value that is not a number is ignored with a notice. A value above the maximum is refused at start. |
 | `ZN_TIMEOUT` | `1000` | Time limit for one policy check, in milliseconds. The limit is counted in steps of 100 ms, so it is rounded down to a multiple of 100, with a minimum of 100. | A whole number of milliseconds. |
+
+## Next steps
+
+- [Destructive commands](destructive-commands.md): the `zn-gate` check to use instead of the gateway's restricted-command rule, with the six rules and how to turn each one on or off.
+- [Exit codes](exit-codes.md): the exit code of every `zn-gate` command, which differ from the codes `zn analyze` uses here.
