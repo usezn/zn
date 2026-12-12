@@ -157,7 +157,7 @@ JavaScript again. The compile cache of Node.js keeps the compiled code on disk a
 and later calls start faster.
 
 - **Where it lives:** `~/.zn/cache/compile/` in your own home folder (a folder named by `ZN_HOME` is not
-  used for it), a folder that only your user owns and can write. It is used with Node.js 22.1 or later. If the
+  used for it), a folder that only your user owns and can write. It is used with Node.js 22.8 or later (older versions run without it). If the
   folder belongs to someone else, is a link, or other users can write to it, zn skips the cache and the hook
   runs as before, only without the speed-up. On Windows the owner and mode are not checked; your profile's
   access rules apply.
