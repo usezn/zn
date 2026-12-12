@@ -3,7 +3,7 @@ import os
 
 import pytest
 
-from zn_gate.reach_history import AGENTS, config_dir, real_dir_below
+from zn_gate.reach_history import AGENTS, collect, config_dir, first_link_below, real_dir_below
 
 CLAUDE = AGENTS[0]
 CODEX = AGENTS[1]
@@ -154,3 +154,33 @@ def test_a_link_inside_home_is_not_followed_by_the_parts(home, tmp_path):
     parts, absolute = config_dir(CLAUDE, home, {"CLAUDE_CONFIG_DIR": os.path.join(home, "cfg")})
     assert (parts, absolute) == (["cfg"], None)
     assert real_dir_below(home, parts) is None
+
+
+# first_link_below and collect
+
+@needs_symlink
+def test_first_link_below_reports_a_link_in_the_middle(home, tmp_path):
+    outside = tmp_path / "elsewhere"
+    (outside / "b").mkdir(parents=True)
+    os.makedirs(os.path.join(home, "a"))
+    link(outside, os.path.join(home, "a", "conf"))
+    assert first_link_below(home, ["a", "conf", "b"]) == os.path.join(home, "a", "conf")
+
+
+@needs_symlink
+def test_collect_lists_a_link_in_the_middle_and_does_not_follow_it(home, tmp_path):
+    outside = tmp_path / "elsewhere"
+    (outside / "codex").mkdir(parents=True)
+    (outside / "codex" / "history.jsonl").write_text('{"type": "user"}\n')
+    link(outside, os.path.join(home, "conf"))
+    skipped = []
+    base, files = collect(CODEX, home, {"CODEX_HOME": os.path.join(home, "conf", "codex")}, skipped, 100)
+    assert base is None
+    assert files == []
+    assert skipped == [{"agent": "codex", "file": "~/conf", "reason": "symlink"}]
+
+
+def test_collect_with_a_missing_middle_level_lists_nothing(home):
+    skipped = []
+    base, files = collect(CODEX, home, {"CODEX_HOME": os.path.join(home, "conf", "codex")}, skipped, 100)
+    assert (base, files, skipped) == (None, [], [])
