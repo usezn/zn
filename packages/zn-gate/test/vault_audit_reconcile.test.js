@@ -82,7 +82,7 @@ test('unlocked: a cut tail followed by an ordinary audit event is still reported
   for (let i = 0; i < 4; i++) await h.set(i);
   assert.strictEqual((await h.c.auditVerify()).ok, true);
   h.cut(2);
-  await h.set(20);
+  await assert.rejects(h.set(20), /Nothing was written past it/);
   const r = await h.c.auditVerify();
   assert.strictEqual(r.ok, false, JSON.stringify(r));
   assert.strictEqual(r.tampered, true);
@@ -98,6 +98,7 @@ test('a cut followed by enough new records to reach the old length is reported b
   for (let i = 0; i < 3; i++) await h.set(i);
   const before = h.lines().length;
   h.cut(2);
+  await assert.rejects(h.set(29), /Nothing was written past it/);
   for (let i = 0; i < 6; i++) await h.set(30 + i);
   assert.ok(h.lines().length >= before);
   const r = await h.c.auditVerify();
@@ -110,7 +111,7 @@ test('the checkpoint is not moved to a forged tail', async (t) => {
   for (let i = 0; i < 4; i++) await h.set(i);
   const head = h.lines().length;
   h.cut(2);
-  await h.set(40);
+  await assert.rejects(h.set(40), /Nothing was written past it/);
   await h.lock();
   // The vault still expects the original last record, whatever the log now ends with.
   await h.unlock();
@@ -123,7 +124,7 @@ test('acknowledge: only after confirmation, it accepts the log as it is and leav
   const h = await harness(t);
   for (let i = 0; i < 4; i++) await h.set(i);
   h.cut(2);
-  await h.set(50);
+  await assert.rejects(h.set(50), /Nothing was written past it/);
   assert.strictEqual((await h.c.auditVerify()).ok, false);
   h.setAnswer(false);
   await assert.rejects(() => h.c.auditAcknowledge(), /declined/);
@@ -146,7 +147,7 @@ test('acknowledge refuses when the chain itself is broken', async (t) => {
   const h = await harness(t);
   for (let i = 0; i < 4; i++) await h.set(i);
   h.cut(1);
-  await h.set(60);
+  await assert.rejects(h.set(60), /Nothing was written past it/);
   const lines = h.lines();
   const rec = JSON.parse(lines[1]);
   rec.decision = 'deny';

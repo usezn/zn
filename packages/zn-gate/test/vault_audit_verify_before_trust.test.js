@@ -96,7 +96,7 @@ test('a record changed in the middle, then an ordinary write: the live daemon ma
   const h = await harness(t);
   const good = h.text();
   h.editMiddle();
-  await h.set(70);
+  await assert.rejects(h.set(70), /Nothing was written past it/); // refused, the mark is stored
   // Put the log back the way it was (plus nothing): only a stored mark can still report it.
   fs.writeFileSync(h.file(), good);
   const v = await h.c.auditVerify();

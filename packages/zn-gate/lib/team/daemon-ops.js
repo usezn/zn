@@ -490,6 +490,8 @@ function makeTeamOps(ctx) {
       }
       return state.serial(async () => {
         const s = await state.loadSecrets();
+        // The audit record comes first: a refused append leaves the vault as it was.
+        writeAudit({ mode: 'set', decision: 'allow', reason: current ? 'team_rejoined' : 'team_joined' });
         s.teamGen = (Number.isInteger(s.teamGen) ? s.teamGen : 0) + 1;
         s.team = {
           gen: s.teamGen,
@@ -503,7 +505,6 @@ function makeTeamOps(ctx) {
           // The join dialog listed the status report: that is the consent for it (see ops.teamStatusReport for older joins).
           status_report: { accepted: true, accepted_at: new Date().toISOString(), via: 'join' },
         };
-        writeAudit({ mode: 'set', decision: 'allow', reason: current ? 'team_rejoined' : 'team_joined' });
         await state.saveSecrets();
         markMembership(s.team.org);
         mirror(s.team);
@@ -539,11 +540,12 @@ function makeTeamOps(ctx) {
         const s = await state.loadSecrets();
         if (!s.team) return { left: null, pending_files: removeLocalCopies() };
         if (!sameMembership(s.team, snap)) throw znError(CODES.POLICY_DENIED, 'the organization membership changed while leaving; run `zn team leave` again');
+        // The audit record comes first: a refused append leaves the vault as it was.
+        writeAudit({ mode: 'remove', decision: 'allow', reason: 'team_left' });
         delete s.team;
         markMembership(null);
         s.teamGen = (Number.isInteger(s.teamGen) ? s.teamGen : 0) + 1;
         delete s.orgApprovals;
-        writeAudit({ mode: 'remove', decision: 'allow', reason: 'team_left' });
         let revocation = { status: 'done', reason: told.done ? told.reason : null };
         let rec = null;
         if (!told.done) {
@@ -620,9 +622,10 @@ function makeTeamOps(ctx) {
         finalReport = await sendFinalStatusReport(snap);
       }
       const r = await updateTeam((tt) => {
+        // The audit record comes first: a refused append leaves the vault as it was.
+        writeAudit({ mode: 'set', decision: 'allow', reason: action === 'accept' ? 'team_status_report_on' : 'team_status_report_off' });
         if (action === 'accept') tt.status_report = { accepted: true, accepted_at: new Date().toISOString(), via: 'accept' };
         else delete tt.status_report;
-        writeAudit({ mode: 'set', decision: 'allow', reason: action === 'accept' ? 'team_status_report_on' : 'team_status_report_off' });
       }, snap);
       if (!r) throw znError(CODES.POLICY_DENIED, 'the organization membership changed meanwhile; run the command again');
       return { on: action === 'accept', org: t.org, org_name: t.org_name || null, ...(finalReport ? { final_report: finalReport } : {}) };
@@ -840,9 +843,10 @@ function makeTeamOps(ctx) {
       }, { secret: name, mode: 'set', reason: 'org_open' });
       return state.serial(async () => {
         const s = await state.loadSecrets();
+        // The audit record comes first: a refused append leaves the vault as it was.
+        writeAudit({ secret: name, mode: 'set', decision: 'ask:yes', reason: 'org_open_host' });
         if (!s.orgApprovals || typeof s.orgApprovals !== 'object') s.orgApprovals = {};
         s.orgApprovals[approvalKey(t.org, name, kind, value)] = { ts: new Date().toISOString(), version: st.version };
-        writeAudit({ secret: name, mode: 'set', decision: 'ask:yes', reason: 'org_open_host' });
         await state.saveSecrets();
         return true;
       });

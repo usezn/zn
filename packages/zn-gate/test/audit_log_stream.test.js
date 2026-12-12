@@ -148,7 +148,7 @@ test('a log that cannot be read is an error from verify and upload, not a findin
   assert.strictEqual(r.pending, -1);
 });
 
-test('daemon: a read error is reported as a read error and stores no tamper mark', async (t) => {
+test('daemon: a transient read error is reported as a read error and stores no tamper mark', async (t) => {
   const keychain = require('../lib/vault/keychain');
   const daemon = require('../lib/vault/daemon');
   const clientMod = require('../lib/vault/client');
@@ -166,7 +166,8 @@ test('daemon: a read error is reported as a read error and stores no tamper mark
   const realOpen = fs.openSync;
   fs.openSync = function patched(p, flags, ...rest) {
     if (typeof p === 'string' && path.resolve(p) === path.resolve(file) && (flags === 'r' || flags === (fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK || 0)))) {
-      const e = new Error('EACCES: permission denied, open'); e.code = 'EACCES'; throw e;
+      // A transient IO error (a permission change on the log is a tamper finding, see vault_head_read_error).
+      const e = new Error('EIO: i/o error, open'); e.code = 'EIO'; throw e;
     }
     return realOpen.call(this, p, flags, ...rest);
   };
