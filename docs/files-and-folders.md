@@ -6,11 +6,15 @@ A short list of the files and folders that the commands below touch, taken from 
 
 zn-gate keeps the vault and its settings in a `.zn` folder in your home folder (`~/.zn`).
 
+When the environment variable `ZN_HOME` is set to a folder, zn-gate uses that folder instead of `~/.zn`, in both the npm and the Python package. A relative path is taken from the folder you run the command in. An empty `ZN_HOME` counts as not set. The paths on this page that start with `~/.zn` then start with that folder: for example `~/.zn/hooks` becomes `$ZN_HOME/hooks`. `ZN_HOME` moves only zn-gate's own files, not the settings of your agents. One exception: the hooks still read their settings from `~/.zn/config.json` in your operating-system account's home folder, and a `config.json` in the `ZN_HOME` folder can only add protection. See [all environment variables](cli.md#all-environment-variables).
+
 | Path | What it is |
 | --- | --- |
 | The vault files | Your stored secrets, encrypted. |
 | `audit.jsonl` | The vault audit log: what the vault did (which secret was used, unlock, reset). Never holds secret values. Next to the vault files. Check it with `zn vault verify`; read it with `zn vault log`. |
 | `evidence.jsonl` | The decision log: what zn-gate allowed or blocked. Check it with `zn-gate evidence --verify`. If it is damaged, you move it aside to `evidence.damaged.jsonl`, see [troubleshooting](troubleshooting.md#10-the-evidence-log--is-damaged). |
+| `evidence.jsonl.lock` | A short-lived lock, held only while zn-gate adds a record to `evidence.jsonl`, so two writers cannot add at the same time. It is removed right after the write. A lock left by a process that stopped is cleared by the next writer after about 10 seconds. |
+| `.zn-export-*.tmp` | Not in the `.zn` folder: a temporary file that `zn-gate evidence --export --output FILE` writes next to `FILE`. When the export is complete it replaces `FILE` in one step; if the export fails it is removed and `FILE` is left as it was. |
 | `~/.zn/vault-backup-<date>` | Encrypted copy of an old vault, made by `zn-gate vault reset`. |
 | `~/.zn/hooks` | A small launcher script, shared by every profile of the same agent. `npm update -g zn-gate` refreshes these launchers by itself (a short install step); a project-local install does not touch them, and neither does an update with `--ignore-scripts`. |
 | `auto-allow.json` | Written only if you turned on the experimental read-only auto-allow for Claude Code: a count of prompts saved per session, nothing else. See [Auto-allow: fewer prompts for read-only commands](auto-allow-read-only.md). |
@@ -46,7 +50,7 @@ To see which of these files `zn-gate uninstall` removes and which stay, read [Re
 - It reads the `.env` files of the folder you point at (not its sub-folders): files named `.env` or `.env.<name>`, up to 256 KB each. Example files such as `.env.example` are skipped. Only the names of the secrets are reported, never the values.
 - It checks that a fixed list of credential files in your home folder exist (for example `~/.aws/credentials`, `~/.netrc`, `~/.kube/config`). It runs `stat` and does not read them.
 - It reads agent settings in your home folder and in the folder you check.
-- It writes no file, except with `--remember`. Then it writes one small file, `~/.zn/reach-last.json` (or `reach-last.json` in the folder that `ZN_HOME` names). It holds counts and a date for each folder, under a hash of the folder path, so it has no path, file name or value.
+- It writes no file, except with `--remember`. Then it writes one small file, `~/.zn/reach-last.json` (or `reach-last.json` in the folder that `ZN_HOME` names). It holds counts and a date for each folder, under a hash of the folder path, so it has no path, file name or value. It first writes a temporary file next to it, `reach-last.json.<16 hex characters>.tmp`, and renames it to `reach-last.json`; if the write fails, the temporary file is deleted.
 
 More: [reach](reach.md).
 
@@ -123,6 +127,7 @@ The folder each command writes in. zn-gate keeps its own files in the `.zn` fold
 | `init` | The folders of the agent settings and configs it changes | With `--wrap-mcp`, the wrapped MCP configs and a saved copy of each, written first. The guided setup asks before each step; without a terminal, or when an AI agent runs it, it only prints the steps and changes nothing. |
 | `secret` | The `.zn` folder | The vault files: `vault/secrets.age` when you store a secret, and one `vault/<32 hex characters>.age` per project it detects values in. |
 | `evidence` | The file you name with `--export --output` | The decision log records, as `jsonl` or `csv`. The log itself, `evidence.jsonl`, stays in the `.zn` folder. |
+| `reach` | The `.zn` folder, or the folder `ZN_HOME` names | `reach-last.json`, only with `--remember`. Without it, `reach` writes no file. |
 | `stats` | The `.zn` folder | `stats.json`, when it counts checks. |
 | `team` | The `.zn` folder | The team files: `team.json`, `org-policy.json`, `team-upload.json`, `team-notice.json`. |
 

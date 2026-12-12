@@ -140,8 +140,16 @@ Install the LTS version from https://nodejs.org/ (or run: nvm install --lts), th
 **What to do:**
 
 1. Install the LTS version from [nodejs.org](https://nodejs.org/), or run `nvm install --lts` if you use nvm.
-2. Open a new terminal and check with `node --version`. It must say 18 or higher.
+2. Open a new terminal and check with `node --version`. It must say 18 or higher. For security, use the latest patch of a supported line: 22.23.4, 24.22.1, 26.12.1 or later.
 3. Run your command again.
+
+zn-gate runs on Node.js 18 and 20, but both are end-of-life and get no security fixes. On those versions, or on a supported line (22, 24 or 26) below its patched release, `zn-gate check` and `zn-gate status` print a warning such as:
+
+```text
+Warning: Node.js 20.19.0 is end-of-life and no longer gets security fixes. Update to Node.js 22.23.4 or later (the patched releases are 22.23.4, 24.22.1, 26.12.1): https://nodejs.org/en/blog/vulnerability/october-2026-security-releases
+```
+
+The warning never blocks a command or changes its exit code. Odd-numbered lines, such as 23 or 25, get no warning. To make it go away, update Node.js as in step 1.
 
 ## 2. `npx: command not found`
 
@@ -293,6 +301,8 @@ More in [compat](compat.md).
 ```text
 zn-gate: the evidence log <path> is damaged (<reason>) Events are not being recorded. Run 'zn-gate evidence --verify' for details. To start a new log and keep the old file for review, move it aside (mv "<path>" "<folder>/evidence.damaged.jsonl"); the next event starts a new chain.
 ```
+
+In the Python package the reason is followed by a full stop: `is damaged (<reason>). Events are not being recorded.`
 
 **What it means:** zn-gate keeps a log of what it decided. Each line is linked to the one before, so a line that was edited, cut off or half written breaks the chain. zn does not repair a log: it stops writing to it so it never hides the damage. Your protection keeps working. Only the record stops.
 
