@@ -29,6 +29,7 @@ Every command of the `zn-gate` program, with its options and exit codes. For a f
 - [`mcp`](#mcp)
 - [`shield`](#shield)
 - [`evidence`](#evidence)
+  - [`evidence pack`](#evidence-pack-for-auditors)
 - [`why`](#why)
 - [`stats`](#stats)
 - [`report`](#report)

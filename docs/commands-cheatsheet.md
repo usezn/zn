@@ -72,7 +72,8 @@ Commands that add, change or remove a value need an interactive terminal. A valu
 
 | Command | Useful flags | Example |
 |---|---|---|
-| [`evidence`](cli.md#evidence) | `--verify`, `--ui`, `--port`, `--export`, `--format`, `--output`, `--tail` | `zn-gate evidence --verify` |
+| [`evidence`](cli.md#evidence) | `--verify`, `--ui`, `--port`, `--export`, `--format`, `--output`, `--manifest`, `--include-preview`, `--tail` | `zn-gate evidence --verify` |
+| [`evidence pack`](cli.md#evidence-pack-for-auditors) | `--out DIR`, `--format jsonl\|ocsf`, `--since`, `--until`, `--include-preview`, `--check DIR` | `zn-gate evidence pack --out DIR` |
 | [`why`](cli.md#why) | `<id>` (optional) | `zn-gate why` |
 | [`stats`](cli.md#stats) | `--days`, `--json` | `zn-gate stats --days 30` |
 | [`stats share`](cli.md#stats-share) | `on`, `off`, `status`, `show` | `zn-gate stats share status` |
