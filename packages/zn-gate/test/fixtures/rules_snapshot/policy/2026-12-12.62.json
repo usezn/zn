@@ -1,6 +1,6 @@
 {
   "version_const": "POLICY_RULES_VERSION",
-  "version": "2026-12-11.61",
+  "version": "2026-12-12.62",
   "ids": [
     "INSTRUCTION_FILE_NAMES",
     "SHELL_SCAN_CAP",
@@ -36,13 +36,13 @@
     "writeDenial"
   ],
   "sha256": {
-    "lib/hooks/policy.js": "f5742d184b4e35df517facb77f0aa0212d55cd876a966230ceb8c7a4cb9025cf",
+    "lib/hooks/policy.js": "7c5467809debfdd44fa8487373451b545033247455986e5ac36f1164155e64ac",
     "lib/hooks/curl-files.js": "248439b64c81d61cfd8de08e65182eedbb4b8ba8f9fbe248ac592625455ac7ed",
     "lib/broker/files.js": "f74250b2509bc7451865279da3daff9b1be5e0697cb7d275f0b0871b35b0893d",
     "lib/broker/markers.js": "bf01a06b547629804c504e37a2c6126330ab729bed51ec460bfca4036c1a0b3b",
     "lib/broker/dotenv.js": "e6ae0b84799952f72a342f697dc357b128b5d5e2a0b1a82d500515fdc6395ebf",
     "lib/shell-quote.js": "91cf4832cf68d4a367854f0c6e982c349afad2934e634f743d33aaf7c71c7471",
-    "lib/destructive.js": "e90ded49d856b6335b1d8b05cea4bd957bb2e1758f9410f43ccd769b2aadc9c1",
+    "lib/destructive.js": "05261279417415af4095ed6be8d46d026e2052a5bc0c77e9e8ea540edd4191f4",
     "lib/shell-vars.js": "748fe63b007c63608198231779b6d943fb9dec2cd916114280e23efc0f3f5939",
     "lib/loader-env.js": "d0323e1611b096f73f2a9b6ccd252522662ef5733bd3188036fcc8d889e6efcd"
   }

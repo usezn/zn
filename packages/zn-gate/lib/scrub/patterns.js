@@ -28,7 +28,7 @@
 
 // Version of the type catalogue (secret and PII patterns, validators). Bump it
 // when a pattern, validator or type name changes; see CONTRIBUTING.md.
-const SCRUB_RULES_VERSION = '2026-12-11.61';
+const SCRUB_RULES_VERSION = '2026-12-12.62';
 
 /* ------------------------------------------------------------------ */
 /* Helpers                                                             */
