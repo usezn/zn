@@ -1192,6 +1192,10 @@ def cmd_stats(args) -> int:
         sys.stderr.write("zn-gate stats: --days must be between 1 and {}\n".format(_stats.KEEP_DAYS))
         return 2
     days = args.days
+    path = _stats.stats_file()
+    if _stats.state(path) == "damaged":
+        sys.stderr.write(_stats.DAMAGED_MESSAGE.format(path))
+        return 1
     s = _stats.summary(days=days)
     top_days = days if given else _stats.TOP_RULES_DAYS
     top = {"days": top_days, "rules": _stats.top_rules(days=top_days)}

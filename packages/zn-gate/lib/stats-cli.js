@@ -127,6 +127,11 @@ async function run(args, out = (s) => process.stdout.write(s), { confirm = confi
     err('Usage: zn-gate stats share on|off|status|show\n');
     return 2;
   }
+  const file = stats.statsFile();
+  if (stats.fileState(file) === 'damaged') {
+    err(`zn-gate stats: stats file is damaged: ${file}. Move it away and zn-gate starts a new one.\n`);
+    return 1;
+  }
   const s = stats.summary({ days: o.days });
   const topDays = o.daysGiven ? o.days : stats.TOP_RULES_DAYS;
   const top = { days: topDays, rules: stats.topRules({ days: topDays }) };
