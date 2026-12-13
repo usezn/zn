@@ -23,7 +23,7 @@ jobs:
         uses: usezn/zn@16706dd973e6f523f9a6e87df1942ae1cf4814ce # v1.18.0
         with:
           version: '1.18.0'
-          package-sha256: 'f1d3edf8597cc9b6c3ffe0e096cb1fe6f2f2f493ec01ccfe2288848eb25d7ea4'
+          package-sha256: 'f7c5cc14db99c7b54d8c151afda6ae500a8dc6b3bc6648ea1dd79c2af03412ef'
           path: '.'
           fail-on-threat: 'true'
           format: 'github'
