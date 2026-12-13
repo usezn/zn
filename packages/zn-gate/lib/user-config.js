@@ -7,7 +7,6 @@
  * that make a decision use STRICT_HOOKS instead; commands that write the file refuse to overwrite it.
  */
 
-const fs = require('fs');
 const path = require('path');
 const { readRegularText } = require('./safe-write');
 

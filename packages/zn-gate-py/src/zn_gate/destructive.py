@@ -24,7 +24,7 @@ The Node.js and Python versions give the same answer on the shared test corpus
 from __future__ import annotations
 
 import re
-from typing import Any, Dict, FrozenSet, List, NamedTuple, Optional, Pattern, Tuple
+from typing import Any, Dict, FrozenSet, List, NamedTuple, Optional, Pattern, Set, Tuple
 
 from .rules import Assessment
 
@@ -457,7 +457,7 @@ class _Vars:
         self.overflow = False
         self.has_multi = False
         # The variables whose values come from the word list of a for/select loop (see _MAX_LOOP_ALTERNATIVES).
-        self.loop_vars: set = set()
+        self.loop_vars: Set[str] = set()
         # Where the line has got to: inside a ( ) group, a { } group or an if/while/for/case block, or right after && or ||.
         self.parens = 0
         self.braces = 0
@@ -2136,7 +2136,7 @@ _PREFIX_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 _DQ_REF_RE = re.compile(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))")
 
 
-def _double_quoted_names(raw: str) -> set:
+def _double_quoted_names(raw: str) -> Set[str]:
     """The names a double-quoted part of the command text refers to: the shell fills those in before the command starts, so an
     assignment placed in front of the command is not what they read."""
     names = set()
@@ -2210,7 +2210,7 @@ def _check_segments(
         for w1 in readings:
             # An assignment in front of the command is part of what a child shell it starts reads.
             pre = _prefix_scope(var_scope, w1, dqs[idx] if dqs and idx < len(dqs) else "")
-            if pre is _OVERFLOW:
+            if isinstance(pre, str):  # _OVERFLOW
                 return _OVERFLOW
             outer = _ambient_vars
             if pre is not None:

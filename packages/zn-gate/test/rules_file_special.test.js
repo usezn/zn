@@ -6,13 +6,11 @@ process.env.ZN_STATS = 'off';
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('fs');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const { tempDir } = require('./helpers/tmp');
 
 const RULES = path.join(__dirname, '..', 'lib', 'rules.js');
-const EXACT = path.join(__dirname, '..', 'lib', 'scrub', 'exact.js');
 
 const mkfifo = process.platform === 'win32' ? null : spawnSync('mkfifo', ['--version']).error ? null : 'mkfifo';
 const skip = mkfifo ? false : 'mkfifo is not available';
