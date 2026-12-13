@@ -13,7 +13,7 @@ const path = require('path');
 const { pathToFileURL } = require('url');
 const { tempDir } = require('./helpers/tmp');
 
-const skip = { skip: process.platform === 'win32' };
+const skip = { skip: process.platform === 'win32' && 'the fake zn and node are POSIX sh scripts' };
 
 function plant(dir, marker) {
   fs.mkdirSync(dir, { recursive: true });
