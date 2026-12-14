@@ -105,6 +105,19 @@ pub fn data_folder_problem(dir: &Path, err: &std::io::Error) -> String {
     )
 }
 
+/// Another zn gateway already uses the data folder: stop, instead of rewriting its token file.
+pub fn gateway_already_running(lock_file: &Path) -> String {
+    let folder = lock_file
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .map(display_path)
+        .unwrap_or_else(|| display_path(Path::new(".")));
+    format!(
+        "zn did not start: another zn gateway is already running with the data folder {folder} (it holds the lock file {}). Two gateways on one folder would overwrite each other's token file. Stop the other gateway, or start this one from another folder or with a --db-path in a folder of its own.",
+        crate::gateway_lock::LOCK_FILE_NAME
+    )
+}
+
 /// The audit database could not be opened or written. `raw` is the message of
 /// the database library and `probe` is what the file system says about the file.
 pub fn audit_db_problem(db_path: &str, raw: &str, probe: Option<ErrorKind>) -> String {
@@ -241,6 +254,54 @@ pub fn mcp_not_forwarded(count: usize) -> String {
     )
 }
 
+/// `zn init` found a settings file already in the folder and leaves it alone.
+pub fn init_file_exists(path: &str) -> String {
+    format!(
+        "zn init did not run: {} already exists and zn does not overwrite it. Open it to review your settings, or delete or rename it and run zn init again to get a fresh default file.",
+        display_path(Path::new(path))
+    )
+}
+
+/// `zn init` could not write the settings file. `raw` is the text of the error.
+pub fn init_write_problem(path: &str, raw: &str) -> String {
+    let shown = display_path(Path::new(path));
+    let lower = raw.to_lowercase();
+    let reason = if lower.contains("permission denied") {
+        "permission denied, this user is not allowed to write in this folder".to_string()
+    } else if lower.contains("read-only file system") {
+        "the disk is read-only".to_string()
+    } else if lower.contains("no space left") {
+        "the disk is full".to_string()
+    } else {
+        plain_text(raw.rsplit(": ").next().unwrap_or(raw))
+    };
+    format!(
+        "zn init could not write {shown}: {reason}. Run zn init in a folder you own, or fix the folder permissions."
+    )
+}
+
+/// `zn analyze` could not read the text from standard input.
+pub fn analyze_stdin_unreadable(raw: &str) -> String {
+    let reason = if raw.to_lowercase().contains("is a directory") {
+        "standard input is a folder, not text".to_string()
+    } else {
+        plain_text(raw)
+    };
+    format!(
+        "zn analyze could not read the text to check: {reason}. Pass the text as an argument, or pipe it in (for example: echo \"text\" | zn analyze)."
+    )
+}
+
+/// The input of `zn analyze` is not valid UTF-8 text.
+pub fn analyze_input_not_text() -> String {
+    "zn analyze can only check text, and its input is not valid UTF-8 text (it looks like a binary file). Pass the text as an argument, or pipe in a text file.".to_string()
+}
+
+/// `zn mcp` was started by hand or its client closed the connection too early.
+pub fn mcp_needs_client() -> String {
+    "zn mcp is meant to be started by an MCP client (your coding agent), which talks to it over standard input and output, not run by hand in a terminal. Add it to the agent's MCP server settings with the command \"zn mcp\" (see docs/rust-core.md).".to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -364,5 +425,30 @@ mod tests {
                 .contains("No such file or directory.")
         );
         assert!(mcp_not_forwarded(2).contains("does not forward"));
+    }
+
+    #[test]
+    fn gateway_already_running_names_the_folder_and_the_way_out() {
+        let m = gateway_already_running(Path::new("data/zn-gateway.lock"));
+        assert!(
+            m.contains("data") && m.contains("Stop the other gateway") && m.contains("--db-path"),
+            "{m}"
+        );
+    }
+
+    #[test]
+    fn init_analyze_and_mcp_messages_are_plain() {
+        let e = init_file_exists("/w/zn.json");
+        assert!(e.contains("/w/zn.json") && e.contains("already exists"));
+        assert!(e.contains("does not overwrite"));
+        let p = init_write_problem(
+            "/w/zn.json",
+            "cannot write /w/zn.json: Permission denied (os error 13)",
+        );
+        assert!(p.contains("permission denied") && !p.contains("os error"));
+        assert!(analyze_stdin_unreadable("Is a directory (os error 21)").contains("a folder"));
+        assert!(!analyze_stdin_unreadable("Is a directory (os error 21)").contains("os error"));
+        assert!(analyze_input_not_text().contains("UTF-8"));
+        assert!(mcp_needs_client().contains("MCP client"));
     }
 }

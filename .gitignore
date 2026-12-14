@@ -62,3 +62,5 @@ leak_bench_results.json
 # The static hook launcher binaries are built by the release workflow, never committed.
 /packages/zn-gate/lib/native/
 /tools/hook-launcher/target/
+
+zn-gateway.lock

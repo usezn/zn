@@ -77,7 +77,7 @@ function time(label, args, input) {
 }
 
 try {
-  const pack = spawnSync('npm', ['pack', '--json', '--pack-destination', tmp], { cwd: src, encoding: 'utf8', shell: process.platform === 'win32' });
+  const pack = spawnSync('npm', ['pack', '--json', '--ignore-scripts', '--pack-destination', tmp], { cwd: src, encoding: 'utf8', shell: process.platform === 'win32' });
   if (pack.status !== 0) throw new Error('npm pack failed: ' + pack.stderr);
   const tgz = path.join(tmp, JSON.parse(pack.stdout)[0].filename);
   const pkgDir = path.join(tmp, 'prefix', 'zn-gate');

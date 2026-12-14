@@ -175,7 +175,7 @@ test('pack --check: a date range still passes; chain.json counts must match the 
   assert.match(r.stderr, /has 3 records but chain\.json says 99/);
 });
 
-test('pack files are 0600 and the folder 0700 even with umask 0 and for a folder that already exists', { skip: !POSIX }, (t) => {
+test('pack files are 0600 and the folder 0700 even with umask 0 and for a folder that already exists', { skip: !POSIX && 'POSIX file and folder modes (0600/0700)' }, (t) => {
   const s = setup(t);
   const old = process.umask(0);
   try {
@@ -282,7 +282,7 @@ test('pack --check: a manifest.json with bytes that are not valid UTF-8 is unrea
   assert.equal(res.manifest_sha256, null);
 });
 
-test('a pack into an existing folder that is open to others and cannot be closed is refused and writes nothing', { skip: !POSIX }, (t) => {
+test('a pack into an existing folder that is open to others and cannot be closed is refused and writes nothing', { skip: !POSIX && 'POSIX folder modes (0700)' }, (t) => {
   const s = setup(t);
   fs.mkdirSync(s.out);
   fs.chmodSync(s.out, 0o755);

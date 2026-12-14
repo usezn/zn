@@ -2,6 +2,18 @@
 
 zn-gate stops some actions before they run. When it does, it prints a message, either to your AI agent or to your terminal. This page covers five of those messages. For each one it shows the message as zn-gate prints it, what caused it, and how to go on safely.
 
+Find the start of your message in the left column, then open the section on the right.
+
+| The message starts with | Section |
+| --- | --- |
+| `zn: .env holds plain-text secrets.` | [1. `.env` holds plain-text secrets](#1-env-holds-plain-text-secrets) |
+| `zn: ~/.aws/credentials was not read because` | [2. A file was not read because it holds secrets](#2-a-file-was-not-read-because-it-holds-secrets) |
+| `zn blocked this:` | [3. A command was blocked as destructive](#3-a-command-was-blocked-as-destructive) |
+| `zn: this command would send` | [4. A request would send personal data or a secret away](#4-a-request-would-send-personal-data-or-a-secret-away) |
+| `zn: this command is too long for zn to check` | [5. The command is too long to check](#5-the-command-is-too-long-to-check) |
+
+In section 2, `~/.aws/credentials` is an example: your message shows the path your agent asked for.
+
 Each block is safe to meet. In the first three cases and the last one, the command did not run or the file was not read, so nothing reached the AI model or changed on your computer. In case 4, the request is held until you decide. If you approve it, the data does leave your computer.
 
 We chose these five because each one covers a different kind of protection, and each has its own entry in the [troubleshooting guide](troubleshooting.md), the [destructive commands](destructive-commands.md) guide or the [network check](egress-check.md) guide. zn-gate does not collect usage counts, so this page does not say how often each block happens.

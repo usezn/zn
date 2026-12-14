@@ -2,6 +2,9 @@
 import unittest
 from unittest import mock
 
+import pytest
+
+from zn_gate import shell_names
 from zn_gate.cli import npm_only_message
 from zn_gate.shell_names import npx_name
 
@@ -69,6 +72,39 @@ class TestShellNames(unittest.TestCase):
             msg = cli.npm_only_simple_message("connect")
         self.assertIn("  npx.cmd -y zn-gate connect", msg)
         self.assertIn("  zn-gate.cmd connect", msg)
+
+
+_NAME_FUNCTIONS = (
+    ("npx_name", "npx"),
+    ("zn_name", "zn"),
+    ("zn_gate_name", "zn-gate"),
+)
+
+
+@pytest.mark.parametrize("func_name,plain", _NAME_FUNCTIONS)
+def test_windows_form_is_the_plain_name_plus_cmd(monkeypatch, func_name, plain):
+    monkeypatch.setattr(shell_names.os, "name", "nt")
+    assert getattr(shell_names, func_name)() == plain + ".cmd"
+
+
+@pytest.mark.parametrize("os_name", ["posix", "java"])
+@pytest.mark.parametrize("func_name,plain", _NAME_FUNCTIONS)
+def test_every_other_system_gets_the_plain_name(monkeypatch, func_name, plain, os_name):
+    monkeypatch.setattr(shell_names.os, "name", os_name)
+    name = getattr(shell_names, func_name)()
+    assert name == plain
+    assert not name.endswith((".cmd", ".ps1", ".exe"))
+
+
+@pytest.mark.parametrize("func_name,plain", _NAME_FUNCTIONS)
+def test_name_follows_the_platform_on_each_call(monkeypatch, func_name, plain):
+    func = getattr(shell_names, func_name)
+    monkeypatch.setattr(shell_names.os, "name", "nt")
+    assert func() == plain + ".cmd"
+    monkeypatch.setattr(shell_names.os, "name", "posix")
+    assert func() == plain
+    monkeypatch.setattr(shell_names.os, "name", "nt")
+    assert func() == plain + ".cmd"
 
 
 if __name__ == "__main__":
