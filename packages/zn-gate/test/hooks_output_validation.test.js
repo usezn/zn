@@ -490,6 +490,25 @@ test('posix launcher (no mktemp): a TERM after the fallback step never removes a
   assert.equal(fs.readFileSync(path.join(tmp, left[0]), 'utf8'), 'keep');
 });
 
+test('posix launcher (no mktemp): an empty file of ours already at the first name is never adopted, and a TERM leaves it in place', { skip: !posix }, (t) => {
+  for (const term of [false, true]) {
+    const tmp = tempDir(t, 'zn-ov-clean-inject-empty-');
+    const file = noMktempScript(t, GOOD);
+    if (term) {
+      const src = fs.readFileSync(file, 'utf8');
+      assert.equal(src.split(CREATE).length, 2);
+      fs.writeFileSync(file, src.split(CREATE).join(CREATE + '; [ "$1" = out ] && kill -TERM $$'), { mode: 0o755 });
+    }
+    const r = runPlanted(file, tmp, '[ "$n" = out ] && : > "$TMPDIR/zn-$n.$$.1"');
+    const left = zfiles(tmp);
+    assert.equal(left.length, 1, JSON.stringify(left));
+    assert.match(left[0], /^zn-out\.\d+\.1$/);
+    assert.equal(fs.readFileSync(path.join(tmp, left[0]), 'utf8'), '', 'the planted file was written to');
+    if (term) assert.equal(r.status, 2, r.stderr);
+    else assert.deepEqual(JSON.parse(r.stdout), { hookSpecificOutput: { permissionDecision: 'deny' } });
+  }
+});
+
 test('posix launcher with a deadline and an empty PATH still runs the hook (its private files do not depend on the PATH)', { skip: !posix }, (t) => {
   const tmp = tempDir(t, 'zn-ov-clean-strict-');
   const file = writeScript(t, 'zcode', GOOD, { deadlineS: 5 });
