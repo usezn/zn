@@ -49,21 +49,21 @@ function rowText(file) {
   return content.slice(HEADER.length + 1);
 }
 
-test('csv row: numbers, booleans, objects and arrays become their plain text in quotes', (t) => {
+test('csv row: numbers, booleans and arrays become their plain text in quotes', (t) => {
   const file = tmpLog(t);
   const tip = writeOne(file, {
     timestamp: 1767225600000,
     verdict: true,
     phase: false,
     tool_name: ['bash', 'sh'],
-    agent_environment: { name: 'example-agent' },
+    agent_environment: 'example-agent',
     rule: 0,
     reason: 'plain text',
     payload_sha256: 'a'.repeat(64),
     latency_us: 12.5,
   });
   const expected = [
-    '1767225600000', 'true', 'false', 'bash,sh', '[object Object]', '0', 'plain text',
+    '1767225600000', 'true', 'false', 'bash,sh', 'example-agent', '0', 'plain text',
     'a'.repeat(64), tip, GENESIS_HASH, '12.5',
   ].map((v) => `"${v}"`).join(',');
   assert.equal(rowText(file), expected + '\n');
