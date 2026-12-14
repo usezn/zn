@@ -12,6 +12,10 @@ const { tempDir } = require('./helpers/tmp');
 const sig = require('../lib/instruction-signatures');
 
 const posix = process.platform !== 'win32';
+// macOS has no /bin/true or /bin/false (they are in /usr/bin), so take whichever exists.
+const pick = (name) => ['/bin/' + name, '/usr/bin/' + name].find((p) => fs.existsSync(p)) || '/bin/' + name;
+const TRUE_BIN = pick('true');
+const FALSE_BIN = pick('false');
 const KEYED = { key: null, identity: 'a@example.com', issuer: 'https://issuer.example.com' };
 
 test('findCosign: relative and empty PATH entries are skipped, so a project cannot supply the verifier', { skip: !posix }, (t) => {
@@ -28,16 +32,16 @@ test('statusOf: unsigned, relative path and oversized file are never "verified"'
   const d = tempDir(t, 'zn-sig-');
   const file = path.join(d, 'CLAUDE.md');
   fs.writeFileSync(file, 'rules');
-  assert.equal(sig.statusOf(file, KEYED, { tool: '/bin/true' }), 'unsigned');
+  assert.equal(sig.statusOf(file, KEYED, { tool: TRUE_BIN }), 'unsigned');
   fs.writeFileSync(file + '.bundle', 'x');
   // a signature that a verifier that always says yes would accept: still refused for a relative path
   const rel = path.relative(process.cwd(), file);
-  assert.equal(sig.statusOf(rel, KEYED, { tool: '/bin/true' }), 'unreadable');
+  assert.equal(sig.statusOf(rel, KEYED, { tool: TRUE_BIN }), 'unreadable');
   // a folder where the file should be
   const dir = path.join(d, 'folder.md');
   fs.mkdirSync(dir);
   fs.writeFileSync(dir + '.bundle', 'x');
-  assert.equal(sig.statusOf(dir, KEYED, { tool: '/bin/true' }), 'unreadable');
+  assert.equal(sig.statusOf(dir, KEYED, { tool: TRUE_BIN }), 'unreadable');
   // no verifier found: "no_tool", not "verified"
   assert.equal(sig.statusOf(file, KEYED, { tool: null }), 'no_tool');
 });
@@ -48,8 +52,8 @@ test('statusOf: a verifier that cannot be started or that fails is "failed"', { 
   fs.writeFileSync(file, 'rules');
   fs.writeFileSync(file + '.bundle', 'x');
   assert.equal(sig.statusOf(file, KEYED, { tool: path.join(d, 'does-not-exist') }), 'failed');
-  assert.equal(sig.statusOf(file, KEYED, { tool: '/bin/false' }), 'failed');
+  assert.equal(sig.statusOf(file, KEYED, { tool: FALSE_BIN }), 'failed');
   // a tool name that spawnSync rejects (NUL byte) throws synchronously: still "failed"
   assert.equal(sig.statusOf(file, KEYED, { tool: 'bad\0name' }), 'failed');
-  assert.equal(sig.statusOf(file, KEYED, { tool: '/bin/true' }), 'verified');
+  assert.equal(sig.statusOf(file, KEYED, { tool: TRUE_BIN }), 'verified');
 });

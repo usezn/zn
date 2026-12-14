@@ -86,12 +86,30 @@ When the program that `zn run` started ends normally, `zn run` exits with that p
 |---|---|---|
 | `init` | `0`, `1`, `2` | `0` done or already protected; `1` no supported agent found, or the steps were only printed, or (with `--wrap-mcp`) a config could not be changed, or (with `--revert`) a config could not be restored, for example because the disk is full; `2` an unknown argument. |
 | `uninstall` | `0`, `1`, `64`, `77` | `0` removed or nothing to remove; `1` you answered no or a step failed; `64` an unknown option; `77` no interactive terminal or an agent ran it, so nothing changed. |
-| `check` (`doctor`) | `0`, `1` | `0` every agent that is set up is protected; `1` an agent is not protected, or none is set up. |
+| `check` (`doctor`) | `0`, `1` | `0` every agent that is set up is protected; `1` an agent is not protected, or none is set up (no supported coding agent is installed: see [No coding agent installed](#no-coding-agent-installed)). |
 | `status` | `0` | Always `0`. |
 | `test` | `0`, `1` | `0` all built-in examples passed; `1` at least one failed. |
 | `version` | `0` | Always `0`. |
 | `connect` | `0`, `1`, `2` | `0` connected or already connected; `1` nothing was saved; `2` the command was used wrongly. |
 | `disconnect` | `0`, `1`, `2` | `0` the local setting was removed or there was nothing to remove; `1` something was not done; `2` the command was used wrongly. |
+
+## No coding agent installed
+
+zn-gate protects coding agents. If none of the supported ones is installed on the machine (Claude Code, Codex CLI, Cursor, OpenCode, Antigravity, ZCode desktop app), `check` and `init` do not pass: both exit with `1`. In that case neither command changes anything.
+
+What you see:
+
+- `npx -y zn-gate check` prints "No supported coding agent was found on this machine (...), so there is nothing to check.", then "Install one, then run `npx -y zn-gate init`." It exits with `1`.
+- `npx -y zn-gate init` prints "No supported coding agent was found (...). Nothing was changed.", then "Install one, then run `npx -y zn-gate init` again." It exits with `1`.
+- `npx -y zn-gate reach` prints "No supported coding agent was found on this machine, and nothing here needs fixing." It only reports, so it exits with `0`.
+
+What to do:
+
+1. Install one of the supported agents. Then run `npx -y zn-gate init` in your own terminal, and `npx -y zn-gate check` after it.
+2. For another editor, see [the install guide](https://usezn.com/docs/install).
+3. If you do not use one of these agents, there is no agent here for zn-gate to protect. The `scan` command still works without one: `npx -y zn-gate scan .`
+
+The Python package's `check` only tests its own guard on a fake secret. It does not look for coding agents, so it never prints this message.
 
 ## Scan and review
 
@@ -172,7 +190,7 @@ With `fail-on-threat: 'false'` the exit codes stay `0`, so do not use these outp
 
 ## Reading exit codes in a Makefile
 
-`make` stops a target at the first command that exits with a non-zero code, and it does not say which code it was. To react to a code, save it with `$$?` and read it in the same shell command. This target treats the three non-zero codes of `scan` differently:
+`make` stops a target at the first command that exits with a non-zero code. It prints the code in its error line (for example `Error 3`), but it stops in the same way for every non-zero code, so it cannot act differently on each one. To react to a code, save it with `$$?` and read it in the same shell command. This target gives `1` and `3` their own message, and passes any other non-zero code on:
 
 <!-- markdownlint-disable MD010 -->
 ```make
@@ -189,7 +207,48 @@ scan:
 
 - `0` means nothing was found and everything that matched was read, so the target passes.
 - `1` means the scan found something (or the path does not exist). Fix the findings.
-- `3` means no file was read, or a file or folder that should have been read was not. This is not a clean result. Fix the cause, or add `--allow-partial` to the `zn-gate scan` line if you accept the skipped files; with that flag a scan that found nothing exits `0`.
-- `2` means the command itself was used wrongly, for example an unknown option or a `--format` that is not `text`, `json` or `github`. Fix the line, not the project.
+- `3` means no file was read, or a file or folder that should have been read was not. This is not a clean result. Fix the cause, or add `--allow-partial` to the `zn-gate scan` line if you accept the skipped files; with that flag a scan that read at least one file and found nothing exits `0`, but a scan that read no file still exits `3`.
+- `2` means the command itself was used wrongly, for example an unknown option or a `--format` that is not `text`, `json` or `github`. It goes to the last branch (`*`), which exits with the same code, so `make` stops with `Error 2`. Fix the line, not the project. A code that `zn-gate` does not use, such as `127` from the shell when `zn-gate` is not on your PATH, goes to the same branch.
 
-Inside a Makefile every `$` is written `$$`, and each line of the recipe ends with a backslash so the whole `case` runs in one shell. See [Scan and review](#scan-and-review) for the codes of the other commands.
+Inside a Makefile every `$` is written `$$`, and each line of the recipe except the last (`esac`) ends with a backslash, so the whole `case` runs in one shell. See [Scan and review](#scan-and-review) for the codes of the other commands.
+
+## Branching on the exit code of check
+
+`zn-gate check` exits with `0` or `1` (see [Set up and check](#set-up-and-check)). A script can test that code before it starts an agent, instead of reading the text that `check` prints. In a POSIX shell:
+
+```sh
+#!/bin/sh
+zn-gate check
+code=$?
+
+case "$code" in
+  0) echo "check: every agent that is set up is protected" ;;
+  1) echo "check: an agent is not protected, or none is set up" >&2
+     echo "Run zn-gate check in your own terminal to see what to fix." >&2
+     exit 1 ;;
+  *) echo "check: unexpected exit code $code" >&2
+     exit "$code" ;;
+esac
+```
+
+The same in PowerShell, where `$LASTEXITCODE` holds the exit code of the last program:
+
+```powershell
+zn-gate check
+$code = $LASTEXITCODE
+
+switch ($code) {
+  0 { Write-Output "check: every agent that is set up is protected" }
+  1 {
+    Write-Error "check: an agent is not protected, or none is set up" -ErrorAction Continue
+    Write-Error "Run zn-gate check in your own terminal to see what to fix." -ErrorAction Continue
+    exit 1
+  }
+  default {
+    Write-Error "check: unexpected exit code $code" -ErrorAction Continue
+    exit $code
+  }
+}
+```
+
+Both snippets stop the script on `1`. Any other code is not one that `check` uses, so the snippets pass it on unchanged.

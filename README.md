@@ -39,7 +39,21 @@
 
 ## Install
 
-Everything runs on your machine; no account or API key is needed. Node.js 22 LTS is recommended (from [nodejs.org](https://nodejs.org/)). Node.js 18 or later works for the hooks and the CLI; the Claude Code plugin needs 20.19 or later. For security, use the latest patch of a supported Node.js line (22.23.4, 24.22.1, 26.12.1 or later): Node.js 18 and 20 are end-of-life and get no security fixes, even though zn-gate still runs on them. On Debian or Ubuntu, `sudo apt install nodejs` can install an old Node.js (Ubuntu 22.04 ships version 12): run `node --version` and, if it is older than 18, install a current Node.js from [nodejs.org](https://nodejs.org/) or the NodeSource packages (steps in [docs/first-5-minutes.md](docs/first-5-minutes.md#before-you-start)). With a Node.js older than 18, the `zn-gate` and `zn` commands stop and say how to install it.
+Everything runs on your machine; no account or API key is needed. Node.js 22 LTS is recommended (from [nodejs.org](https://nodejs.org/)). Node.js 18 or later works for the hooks and the CLI; the Claude Code plugin needs 20.19 or later. For security, use the latest patch of a supported Node.js line (22.23.4, 24.22.1, 26.12.1 or later): Node.js 18 and 20 are end-of-life and get no security fixes, even though zn-gate still runs on them. With a Node.js older than 18, the `zn-gate` and `zn` commands stop and say how to install it.
+
+On Debian or Ubuntu, the `nodejs` package from `apt` can be very old (Ubuntu 22.04 ships Node.js 12). Run `node --version`. If it is older than 18 or missing, install Node.js 22 LTS with the NodeSource packages, following their [official instructions](https://github.com/nodesource/distributions):
+
+```bash
+sudo apt-get install -y curl
+tmp="$(mktemp -d)" &&
+  curl -fsSL https://deb.nodesource.com/setup_22.x -o "$tmp/nodesource_setup.sh" &&
+  sudo -E bash "$tmp/nodesource_setup.sh" &&
+  sudo apt-get install -y nodejs
+rm -rf "$tmp"
+node --version
+```
+
+`node --version` should now print `v22`. On other systems, see [nodejs.org](https://nodejs.org/en/download).
 
 No internet on this computer? See [Install on a machine without internet](docs/install-matrix.md#install-on-a-machine-without-internet).
 
@@ -117,6 +131,8 @@ npm install -g zn-gate
 zn hooks install codex           # or: cursor, opencode
 ```
 
+Run `zn hooks install` in your own terminal window, not through your agent: it needs an interactive terminal. The agents it accepts are claude-code, codex, cursor, opencode, antigravity, copilot, gemini and zcode.
+
 If npm prints an `install-scripts` warning about zn-gate's postinstall step, a first install can ignore it: that step only refreshes the hook launchers of an earlier install, and there is nothing to refresh yet. If npm does not run the step when you update (`npm update -g zn-gate`), run `zn hooks install <agent>` again (`zn-gate check` lists any hook that needs it), or install with `npm install -g --allow-scripts=zn-gate` so the step runs.
 
 If `npm install -g` fails with `EACCES` (common with Node.js from your Linux distribution, such as `dnf` or `apk`, and with Node.js from nodejs.org on macOS), do not use `sudo`. Give npm a folder in your home directory, then run the install again:
@@ -146,7 +162,7 @@ Wrap any MCP server with the `shield` proxy, try it in shadow mode first, and re
 
 **Python: for agents you build yourself** (rules engine and secret redaction for LangChain, CrewAI, LlamaIndex or plain tool calling). It does not protect Claude Code, Codex, Cursor or other coding agents. Install it in a virtual environment; many recent Linux systems, and Homebrew's Python on macOS, refuse `pip install` outside one ("externally-managed-environment"):
 
-On Debian and Ubuntu, `python3 -m venv` needs the `python3-venv` package first: `sudo apt update && sudo apt install python3-venv`.
+On Debian and Ubuntu, install `python3-venv` and `python3-pip` first: `sudo apt update && sudo apt install python3-venv python3-pip`. Then run the steps below.
 
 ```bash
 python3 -m venv .venv
@@ -338,6 +354,8 @@ We only publish numbers we can reproduce, with the method next to them.
 zn Team: `zn team join <token>` connects a machine to your organization's signed secrets policy and uploads its audit log (metadata only). What the organization can and cannot change on the machine, offline behavior and the OpenTelemetry export (`zn vault log export --otlp`): [docs/team.md](docs/team.md).
 
 Custom rules: add banned patterns and forbidden paths in `.znrules` or `zn.config.json` at your project root ([example](packages/zn-gate/README.md#custom-rules-znrules-or-znconfigjson)).
+
+Signed instruction files: an opt-in check that warns when `CLAUDE.md`, `AGENTS.md` or an agent memory file has a signature that does not verify, or changed without one. Set `hooks.instructionSignatures` in `~/.zn/config.json`. See [Signed instruction files](docs/signed-instruction-files.md).
 
 Decision log: `zn-gate shield` appends each decision to `~/.zn/evidence.jsonl` as a hash-chained (SHA-256) record with a redacted preview. It detects accidental or partial edits; it is not tamper-proof against someone with write access to the file. Check it with `npx -y zn-gate evidence --verify`, which prints the tip hash: keep it, with the record count, somewhere else, because an intact chain does not show that the log was not cut short or rewritten as a whole. The agent hooks add to the same log when they block something or hide a secret in a tool result: it records the agent, the kind of event, a rule name and the kinds of secret, never a secret value, a command, a file path or your prompt.
 

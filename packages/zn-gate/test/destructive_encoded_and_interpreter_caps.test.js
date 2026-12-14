@@ -10,7 +10,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 
 const { checkCommand } = require('../lib/destructive');
-const { budget } = require('./helpers/time_budget');
+const { budget, cpuNow, cpuMsSince } = require('./helpers/time_budget');
 
 const RM_BLOCK = ['block', 'destructive:rm_root_home'];
 const OVERFLOW = ['block', 'destructive:too_many_commands'];
@@ -106,9 +106,10 @@ test('many delete calls stay fast', () => {
     "rmtree('" + 'a'.repeat(150000),
     'rmtree(a, path='.repeat(10000),
   ]) {
-    const t0 = process.hrtime.bigint();
+    // CPU time, not wall time: a busy shared host does not run this process for part of the wall clock.
+    const t0 = cpuNow();
     checkCommand('python3 -c "' + code + '"');
-    const ms = Number(process.hrtime.bigint() - t0) / 1e6;
+    const ms = cpuMsSince(t0);
     assert.ok(ms < budget(1500), 'slow (' + ms.toFixed(0) + ' ms): ' + code.slice(0, 30));
   }
 });

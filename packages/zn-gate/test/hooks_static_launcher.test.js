@@ -251,7 +251,10 @@ test('the exec-form entries are recognized as zn\'s and read back by check', (t)
   const cfg = require('../lib/agents/config-file');
   const zc = require('../lib/agents/zcode');
   const zText = zc.commandText({ type: 'process', command: st, args: ['zcode', 'PreToolUse', path.join(hooks, 'zn-hook-zcode.sh'), 'PreToolUse'] });
-  assert.equal(zText, "'" + st + "' zcode PreToolUse '" + path.join(hooks, 'zn-hook-zcode.sh') + "' PreToolUse");
+  // An independent expectation (not the production shQuote): a POSIX path is single-quoted as is; on Windows each backslash is
+  // written outside the quotes as '"\\"', so a path built with backslashes is spelled out literally here.
+  const lit = (v) => "'" + (process.platform === 'win32' ? v.replace(/\\/g, "'\"\\\\\"'") : v) + "'";
+  assert.equal(zText, lit(st) + ' zcode PreToolUse ' + lit(path.join(hooks, 'zn-hook-zcode.sh')) + ' PreToolUse');
   assert.ok(cfg.isOurs(zText, 'zcode'));
   assert.ok(cfg.isOurs([st, 'antigravity', 'PreToolUse', path.join(hooks, 'zn-hook-antigravity.sh'), 'PreToolUse'].join(' '), 'antigravity'));
 });

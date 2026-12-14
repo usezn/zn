@@ -438,6 +438,25 @@ test('posix launcher, no deadline: a TERM while the hook runs answers with the b
   assert.deepEqual(zfiles(tmp), []);
 });
 
+// A TERM at the exact moments around making the private output file (injected into the script with kill): the launcher
+// answers with the block and leaves no private file, whether the signal comes before or after zn_mk hands the name over.
+for (const [where, from, to] of [
+  ['after mktemp returns, inside zn_mk', '"$ZN_M" "${TMPDIR:-/tmp}/zn-$1.XXXXXX" 2>/dev/null) && break;', '"$ZN_M" "${TMPDIR:-/tmp}/zn-$1.XXXXXX" 2>/dev/null) && { [ "$1" = out ] && kill -TERM $$; break; };'],
+  ['after zn_mk, before ZN_OF holds the name', 'zn_mk out; ZN_OF=$ZN_MK', 'zn_mk out; kill -TERM $$; ZN_OF=$ZN_MK'],
+  ['after ZN_OF holds the name', 'zn_mk out; ZN_OF=$ZN_MK', 'zn_mk out; ZN_OF=$ZN_MK; kill -TERM $$'],
+]) {
+  test('posix launcher, no deadline: a TERM ' + where + ' answers with the block and leaves no private file', { skip: !posix }, (t) => {
+    const tmp = tempDir(t, 'zn-ov-clean-inject-');
+    const file = writeScript(t, 'claude-code', GOOD);
+    const src = fs.readFileSync(file, 'utf8');
+    assert.equal(src.split(from).length, 2, 'injection point found once: ' + from);
+    fs.writeFileSync(file, src.split(from).join(to), { mode: 0o755 });
+    const r = spawnSync('/bin/sh', [file, 'PreToolUse'], { input: '{}', encoding: 'utf8', timeout: 20000, env: { PATH: '', HOME: '/nonexistent', TMPDIR: tmp } });
+    assert.equal(r.status, 2, r.stderr);
+    assert.deepEqual(zfiles(tmp), []);
+  });
+}
+
 test('posix launcher with a deadline and an empty PATH still runs the hook (its private files do not depend on the PATH)', { skip: !posix }, (t) => {
   const tmp = tempDir(t, 'zn-ov-clean-strict-');
   const file = writeScript(t, 'zcode', GOOD, { deadlineS: 5 });
