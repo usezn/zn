@@ -115,6 +115,6 @@ All messages: [Troubleshooting](../troubleshooting.md).
 
 ## Where next
 
-- [By agent](../by-agent.md): what zn-gate covers in each agent, to compare Continue with the others.
-- [Check that it works](../check.md): what `zn-gate check` tests, and what it does not test for Continue.
-- [Remove zn-gate](../uninstall.md): how to uninstall.
+- [By agent](../by-agent.md): the install, verify and uninstall steps for each agent, including Continue.
+- [Check that it works](../check.md): what `zn-gate check` tests in agents with hooks; it does not test the Continue setup on this page.
+- [Remove zn-gate](../uninstall.md): how to remove zn-gate in one step or piece by piece.

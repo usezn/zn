@@ -1,5 +1,13 @@
 # Rust gateway (legacy, not released)
 
+On this page:
+
+- [Hardening (October 2026)](#hardening-october-2026)
+- [AWS KMS data key](#aws-kms-data-key)
+- [Management API authentication](#management-api-authentication)
+- [Vector memory limits](#vector-memory-limits)
+- [Build it yourself](#build-it-yourself)
+
 ## In one minute
 
 The Rust gateway in the root `src/` directory is an older, experimental program that is not released: `npx zn-gate`, `npm install zn-gate`, `pip install zn-gate` and the agent plugin do not contain or start it. You only run it if you build `src/` yourself. It serves a management API and an MCP proxy on `localhost:9090`, checks tool calls with its rules, and keeps an audit log in SQLite that stores only metadata unless you turn payloads on (`audit.store_payloads`, off by default). Nothing in its source names `api.usezn.com`. Its restricted-command rule matches a short list of whole words in the arguments (`rm`, `dd`, `format`, `mkfs`, `chmod`, `chown`, `shutdown`, `reboot`; a tool name also matches a few joined forms such as `rmrf` or `rimraf`), so it misses many destructive shell commands, such as a download piped into a shell. To protect an agent, use `zn-gate`.
@@ -59,6 +67,28 @@ The database file is not encrypted as a whole. Only the `payload` column is encr
 - A key check is stored in the database. A wrong key is refused before anything is written.
 
 The other columns (time, event, tool name, status, policy match, agent id, namespace, anomaly score, the `nearest_neighbor` reference and the fusion evidence) are plain text in the file. Keep the file private even when payloads are encrypted.
+
+## Tamper evidence for the audit database
+
+Every row the gateway writes to `audit_logs` carries a hash that covers the row's fixed columns (id, time, event, tool, status, policy, agent, namespace) and the hash of the row before it, in insert order. The hash and the row are written in one transaction, so two gateways on one database keep a single chain. A stored payload also has a hash of its redacted text: a plain SHA-256 when the database has no key, and an HMAC under a key derived from the audit key when it has one, so a short command cannot be guessed from the hash. The columns that upgrades and cleanups rewrite (the encrypted payload, the nearest neighbour, the fusion evidence, the anomaly score) are not part of the row hash.
+
+```text
+zn audit verify
+zn audit verify --expect <tip> <rows>
+zn audit verify --anchor-file <file>
+```
+
+`zn audit verify` reads the database at `--db-path` (or `audit.db_path`, default `zn.db`) without changing it, and exits `0` when the chain is intact, `1` when it is broken, when a payload does not match its hash, when a saved tip does not match, or when the check cannot run (for example the file is missing), and `3` when the chain is intact but the key you gave does not match the database, so the encrypted payloads were not checked. It prints how many rows are in the chain and how many were written before the chain existed, where the chain breaks if it does, the tip hash with the row count, and a line to save. Set `ZN_DB_KEY` to the key of an encrypted database to compare its payloads with their hashes too (it reaches the command through the same setting as for `zn start`); without it the chain is still checked and the encrypted payloads are reported as not checked. A key that comes from a KMS (`kms.key_id`) is not fetched by this command, so the payloads of such a database are reported as not checked. In a database that has an encryption key, an edited payload that is stored in plain text and starts with `v2:` cannot be told from an encrypted record without the key; give the key to check it. In a database without a key every payload is plain text and is always compared with its hash.
+
+What it finds: a row that was edited, a row removed or inserted in the middle, a payload that was changed (with the key), and old rows removed after the upgrade.
+
+What it does **not** find: removed newest rows, a chain rewritten from the start by someone who can write the folder, and a deleted or replaced database file. Anyone who can write the data folder can do those three and leave a chain that verifies. To catch them, save the line `zn audit verify` prints (`anchor: <tip> <rows>`) somewhere the agent cannot write (another machine, a note, a git commit) and check it later with `--expect` or `--anchor-file`. The saved row count can be older than the current one: the check finds the row at that position and compares its hash. Nothing in the gateway keeps that copy for you, and it is not shared with the evidence log of `zn-gate`.
+
+Rows written before the upgrade have no hash. They stay unprotected, are counted separately, and the first chained row after the upgrade is a `CHAIN_START` row that records how many of them there were, so removing some of them later is found too. A version that does not chain, started on the same database, writes rows without a hash; they show up as a break. The hash of a payload covers the redacted text that the row stores, before encryption; the text before redaction is never hashed. The one legitimate removal of a payload is the clearing of `NEAREST_NEIGHBOR` payloads at start: the gateway writes a `PAYLOAD_CLEANUP` row to the chain that names the rows it cleared, and `zn audit verify` reports a payload that was removed from any other row, or from a neighbour row that no cleanup row accounts for. A residual limit: the cleanup row names the rows by a hash of their ids, so someone who can rewrite the whole chain can still record a cleanup that never happened.
+
+If the last hash of the chain is damaged (a row at the end was edited, or its hash was removed or replaced), the gateway still writes its audit records: the next write starts a new segment with a `CHAIN_BREAK` row, and `zn audit verify` reports the break (and how many rows it could not check) and then checks the new segment. What happens to a tool call when its audit record cannot be written is not changed by this: by default the call is denied, and with `audit.require_write = false` it goes ahead and the failure is logged and counted (see "Audit payloads" below).
+
+When the gateway starts it checks the chain in the background and logs a warning when it is broken; it never refuses to start because of it. A broken chain shows that something changed the database. It does not say who, or what the original row said.
 
 ## Refusals in the audit database
 
@@ -338,3 +368,8 @@ These variables have no section of their own above. Each one overrides the match
 | `ZN_SIGNING_PUBLIC_KEY` | Not set | Ed25519 public key that policy signatures are checked against. Setting it turns on policy enforcement, as `ZN_POLICY_HASHES` does: a policy must carry a valid signature from this key, and the gateway refuses to start if no policy loads. | 64 hex characters (32 bytes). |
 | `ZN_STDIN_MAX_LINE_BYTES` | `16777216` | Largest JSON-RPC line `zn start` reads on its input, in bytes. A longer line is dropped and answered with an error. It overrides `server.stdin_max_line_bytes`. | A whole number of bytes, at most `16777216`. `0` means the default. A value that is not a number is ignored with a notice. A value above the maximum is refused at start. |
 | `ZN_TIMEOUT` | `1000` | Time limit for one policy check, in milliseconds. The limit is counted in steps of 100 ms, so it is rounded down to a multiple of 100, with a minimum of 100. | A whole number of milliseconds. |
+
+## Next steps
+
+- [Destructive commands](destructive-commands.md): the `zn-gate` check to use instead of the gateway's restricted-command rule, with the six rules and how to turn each one on or off.
+- [Exit codes](exit-codes.md): the exit code of every `zn-gate` command, which differ from the codes `zn analyze` uses here.

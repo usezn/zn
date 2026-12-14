@@ -150,6 +150,21 @@ block a merge. Its per-case margin is 35 % instead of 20 %: Windows runners come
 their timings vary about twice as much as on Linux, and with 20 % runs failed often with no code change.
 The whole-run check (10 %) is the same on both. The summary of each run has one table with the Linux and Windows numbers side by side.
 
+## The compile cache
+
+Each agent call starts the hook as a new process, so most of the hook's own time goes to compiling the same
+JavaScript again. The compile cache of Node.js keeps the compiled code on disk and reuses it, so the second
+and later calls start faster.
+
+- **Where it lives:** `~/.zn/cache/compile/` in your own home folder (a folder named by `ZN_HOME` is not
+  used for it), a folder that only your user owns and can write. It is used with Node.js 22.8 or later (older versions run without it). If the
+  folder belongs to someone else, is a link, or other users can write to it, zn skips the cache and the hook
+  runs as before, only without the speed-up. On Windows the owner and mode are not checked; your profile's
+  access rules apply.
+- **It is never required:** if the cache cannot be used, the hook works the same. The folder is safe to
+  delete; it is filled again on the next hook call. See [files-and-folders.md](files-and-folders.md).
+- **Turn it off:** set `ZN_NO_COMPILE_CACHE=1` (any non-empty value works). Each call then compiles zn's code again and starts more slowly.
+
 ## Which settings change what
 
 Most of the time goes to starting Node.js, so few settings change speed. This
@@ -172,4 +187,12 @@ Some limits are in the code and cannot be changed:
   `zn reach` runs its audit with a 2.5-second budget.
 - Each agent sets the time limit for its hooks when the hooks are installed:
   15 seconds for Claude Code, Gemini, Copilot and Antigravity, 20 seconds for
-  OpenCode, and 30 seconds for Codex CLI, Cursor and ZCode.
+  OpenCode, and 30 seconds for Codex CLI and Cursor. ZCode is different: its
+  hooks get a 300-second limit, zn's check has 30 seconds to answer once it
+  starts, and if a hook has not started after 120 seconds, the launcher blocks
+  it by itself.
+
+## Next steps
+
+- [Agent compatibility](compat.md): which agents were tested in the last release and the limits of each one.
+- [FAQ](faq.md): short answers on updating, running and removing zn-gate, including whether it slows your agent down.
