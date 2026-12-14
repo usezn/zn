@@ -1174,7 +1174,7 @@ def rotate_keys(
                         os.path.join(k_dir, KEY_FILES["ed_pub"]),
                         os.path.join(k_dir, KEY_FILES["mldsa_pub"]),
                     )
-                    if active_pub["key_fingerprint"] == last["key_fingerprint"]:
+                    if last is not None and active_pub["key_fingerprint"] == last["key_fingerprint"]:
                         _archive_pub_pair(k_dir, active_pub)
                 except Exception:
                     pass

@@ -5,11 +5,13 @@
 ## What a signed checkpoint proves — and what it does not
 
 **What it proves:**
+
 - Whoever held both local private keys (Ed25519 and ML-DSA-65) signed that the ledger chain had `record_count` records ending at `tip_record_hash`.
 - Both signatures must verify (AND-combiner).
 - When compared against a checkpoint or 64-hex key fingerprint saved outside the machine (`--anchor`, `--key-dir`, `--expect-key`), it detects whole-log rewrite, truncation below the anchored record count, and rollback to an earlier checkpoint.
 
 **What it does not prove:**
+
 - **Not a trusted timestamp:** `timestamp_utc` comes from the local system clock, not a third-party timestamping authority.
 - **The signer is the audited party:** Keys stay local (`~/.zn/keys/` or `$ZN_HOME/keys/`) and are never sent anywhere. Anyone who holds the local private keys can rewrite the ledger and re-sign it with backdated timestamps unless checkpoints and key fingerprints are copied off-host.
 - **Uncheckpointed tail:** Records appended after the last checkpoint are not covered until the next checkpoint is written.
