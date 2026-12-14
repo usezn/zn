@@ -120,13 +120,13 @@ We gratefully acknowledge independent security researchers who have helped prote
 | **2026-10** | [SEC-2026-03](https://usezn.com/security/) | Incomplete session revocation on password change (CWE-613 follow-up) | **[Akshay Gore](https://www.linkedin.com/in/akshay-gore-512737345/)** |
 | **2026-10** | [SEC-2026-04](https://usezn.com/security/) | Session termination flow hardening (logout redirects & error handling) | **Sudarshan Dhanvai** |
 
-**Who is listed.** A report received on or after 14 December 2026 is listed here when it meets all of these conditions:
+**Who is listed.** A report received on or after 18 December 2026 is listed here when it meets all of these conditions:
 
 * It is valid and in scope (see [Out of scope](#out-of-scope)).
 * It shows a security impact we can reproduce: on confidentiality, integrity or availability, or a security control of zn that does not work as its documentation says.
 * Its severity is Medium or higher (CVSS 3.1 base score of 4.0 or more).
 
-Informational reports and hardening suggestions without a demonstrated impact are thanked in the changelog and the release notes, not here. Entries listed before 14 December 2026 stay as they are.
+Informational reports and hardening suggestions without a demonstrated impact are thanked in the changelog and the release notes, not here. Entries listed before 18 December 2026 stay as they are.
 
 ---
 
