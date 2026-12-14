@@ -96,6 +96,8 @@ Short meanings of words used in the zn-gate docs.
 
 **`zn audit`**: a command that reviews the agent configuration of a repository before you open it. It has nothing to do with the vault audit log. See [Audit](audit.md) and the [`audit` command](cli.md#audit).
 
+**Reach** (`reach`): a command that shows what your coding agents can reach: secrets (names only), credential files and MCP servers. It is read only, and nothing is sent. See [zn-gate reach](reach.md).
+
 **Hash chain**: a way to make a log tamper-evident. Each record includes a fingerprint of the one before it, so a changed or deleted record breaks the chain. `vault verify` checks the vault audit log and `evidence --verify` checks the decision log.
 
 **SARIF**: a standard JSON format for reports of findings, which code hosts and CI tools can show.
@@ -117,6 +119,12 @@ Short meanings of words used in the zn-gate docs.
 **Fail on** (`--fail-on`): the lowest severity of a finding that makes `audit` or `reach` exit with `1`. For `audit` it is `low`, `medium`, `high` (default), `critical` or `none`; for `reach` the default is `none`, so it is a report. See the [command list](cli.md).
 
 **Evidence** (`evidence`): the local hash-chained log of what zn-gate decided. `--verify` checks the chain. See the [`evidence` command](cli.md#evidence).
+
+**Evidence pack** (`evidence pack`): a folder for an auditor with the decision log records of a period, the result of checking the whole log, a summary, a control map and a `manifest.json` with the SHA-256 of each file. Nothing is uploaded. `zn-gate evidence pack --check DIR` checks a finished pack again. See [Evidence pack for auditors](cli.md#evidence-pack-for-auditors).
+
+**Tip hash**: the hash of the last record in the decision log. `zn-gate evidence --verify` and `zn-gate evidence pack --check` print it with the record count. Keep both somewhere else, such as another machine, and compare them later to see whether the log was cut short or replaced as a whole.
+
+**`ZN_HOME`**: an environment variable that names the folder for zn's own files, such as the evidence log, stats, pins and hook launchers. When it is not set, the folder is `~/.zn`. See [Files and folders](files-and-folders.md) and the [environment variables](cli.md#all-environment-variables).
 
 **Stats**: local counts of what zn-gate did on your machine (`stats`). They are not sent unless you turn on `stats share`. See the [`stats` command](cli.md#stats).
 
@@ -150,7 +158,7 @@ STRIPE_KEY=__ZN_STRIPE_KEY__
 PORT=3000
 ```
 
-`zn env unshadow` restores the original from the encrypted copy. See [Secrets](secrets.md#2-move-your-env-values-into-the-vault).
+`zn env unshadow .env --backup <name>` restores the original from the encrypted copy (`zn env shadow` prints the name). See [Secrets](secrets.md#2-move-your-env-values-into-the-vault).
 
 **Dry run.** Add `--dry-run` to see what a command would change. For example, `zn-gate uninstall --dry-run` prints the plan (each agent, with the file paths) and changes nothing. Run the command again without `--dry-run` to do it. See the [command line reference](cli.md#uninstall).
 

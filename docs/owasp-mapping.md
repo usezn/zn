@@ -11,6 +11,17 @@ The two lists:
 
 Rule ids such as `ZNA011` are the ids of [`zn audit`](audit.md#rules). Rule names such as `rm_root_home` are the rules of [destructive commands](destructive-commands.md).
 
+## How to read this table
+
+Each row has three parts. **Category** is the OWASP id and name. **What zn-gate has for it** names the features that touch the category, with a link to the page that describes each one; "None" means no feature does. **Not covered** names the gaps you still have to handle in another way. Read both columns together: a row with text in the middle column is still partial.
+
+These pages explain what the rows rely on:
+
+- [Command line reference](cli.md): every command a row names, such as [`zn audit`](cli.md#audit), [`zn reach`](cli.md#reach), [`zn run`](cli.md#run) and [`zn secret`](cli.md#secret), with its options.
+- [Check that it works](check.md): the rows that rely on the hooks apply only to an agent that `zn-gate check` reports as protected ([What each NOT protected line means](check.md#what-each-not-protected-line-means)).
+- [Files that hold secrets](secrets.md#files-that-hold-secrets-and-how-to-remove-each-one): where the vault, the audit log and the other stored credentials live, for the rows on secrets and logs (LLM02, LLM06, MCP01, MCP08).
+- [Packages your agent installs](package-install-check.md): the optional check of package names, off by default. It reads names only, so read its [limits](package-install-check.md#limits) next to the supply chain rows (LLM03, MCP04).
+
 ## OWASP Top 10 for LLM Applications 2025
 
 | Category | What zn-gate has for it | Not covered |
