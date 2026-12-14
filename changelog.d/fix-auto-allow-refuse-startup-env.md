@@ -1,0 +1,2 @@
+### Security
+- Experimental auto-allow of read-only `Bash` commands: it no longer answers when the agent's settings (the account's `~/.claude/settings.json`, or `.claude/settings.json` and `.claude/settings.local.json` in the project) set a loader or shell startup variable in `env` (`LD_*`, `DYLD_*`, `BASH_ENV`, `ENV`, `PROMPT_COMMAND`, `NODE_OPTIONS`, `GIT_CONFIG_*` and similar), or when one of those files cannot be parsed. Claude Code asks as before.

@@ -140,8 +140,16 @@ Install the LTS version from https://nodejs.org/ (or run: nvm install --lts), th
 **What to do:**
 
 1. Install the LTS version from [nodejs.org](https://nodejs.org/), or run `nvm install --lts` if you use nvm.
-2. Open a new terminal and check with `node --version`. It must say 18 or higher.
+2. Open a new terminal and check with `node --version`. It must say 18 or higher. For security, use the latest patch of a supported line: 22.23.4, 24.22.1, 26.12.1 or later.
 3. Run your command again.
+
+zn-gate runs on Node.js 18 and 20, but both are end-of-life and get no security fixes. On those versions, or on a supported line (22, 24 or 26) below its patched release, `zn-gate check` and `zn-gate status` print a warning such as:
+
+```text
+Warning: Node.js 20.19.0 is end-of-life and no longer gets security fixes. Update to Node.js 22.23.4 or later (the patched releases are 22.23.4, 24.22.1, 26.12.1): https://nodejs.org/en/blog/vulnerability/october-2026-security-releases
+```
+
+The warning never blocks a command or changes its exit code. Odd-numbered lines, such as 23 or 25, get no warning. To make it go away, update Node.js as in step 1.
 
 ## 2. `npx: command not found`
 
@@ -193,13 +201,29 @@ Your secret vault is locked. Unlock it in this terminal with: zn unlock. Then ru
 
 More in [secrets](secrets.md). If it asks for a terminal to enter the passphrase and you have none (for example over SSH), see "If something fails" there.
 
-**If the passphrase is right but the vault will not open:** `zn unlock` says so when the vault file is damaged or the system keychain refuses. It then names the damaged file and tells you to restore it from a backup first. Do not run `zn vault reset` before you try that: it would delete values that may still be fine. Run `zn vault verify` to see whether the vault files are intact, restore the vault folder from a backup if you have one, or sign in to the user account that created the vault. With no backup, `zn vault reset` is the way out: it sets the old vault aside and starts empty, so the values saved in it are lost. If a keychain is the cause, the message names it.
+**If the passphrase is right but the vault will not open:** `zn unlock` says so when the vault file is damaged or the system keychain refuses. It then names the damaged file and tells you to restore it from a backup first.
+
+Do not run `zn vault reset` before you try that: it would delete values that may still be fine. Instead:
+
+- Run `zn vault verify` to see whether the vault files are intact.
+- Restore the vault folder from a backup if you have one.
+- Or sign in to the user account that created the vault.
+
+With no backup, `zn vault reset` is the way out. It sets the old vault aside and starts empty, so the values saved in it are lost.
+
+If a keychain is the cause, the message names it.
 
 **If the keychain refuses:** `unlock` names the one your computer uses and one next step. On macOS, choose Allow in the Keychain window, or open Keychain Access and allow zn to use the item `zn-vault`. On Windows, check that Credential Manager works for your account (open it from the Start menu). On Linux, make sure your keyring is unlocked by logging in to your desktop session; if the `secret-tool` program is missing, install the `libsecret-tools` package (for example `sudo apt install libsecret-tools`). When the vault is being created, you can use a passphrase instead: `zn unlock --backend passphrase`. For the technical code that the keychain returned, run the command again with `ZN_VERBOSE=1`.
 
 **If the vault does not answer:** `The vault is not answering` means the vault is slow or was left over from a crash. Run `zn lock`, then `zn unlock`. If `unlock` says the vault did not start in time or stopped while starting, run it again; if it keeps happening, restart your computer and open an issue with the output of `ZN_VERBOSE=1 zn unlock`.
 
-**If `zn vault verify` says the vault audit log did not pass its check:** do not delete or edit the log. It is the record of what the vault did, and a change to it is what the check finds. Keep a copy of `~/.zn/audit.jsonl`, then open an issue; `zn vault verify` with `ZN_VERBOSE=1` prints the reason. If the message says the log "was changed behind the vault", and you have looked into it (for example you know a disk problem or a restore cut the log), run `zn vault verify --acknowledge` in your own terminal to accept the log as it is now; the warning stays in the log. If it says the log "does not verify on its own", the chain itself is broken and cannot be accepted.
+**If `zn vault verify` says the vault audit log did not pass its check:** do not delete or edit the log. It is the record of what the vault did, and a change to it is what the check finds.
+
+Keep a copy of `~/.zn/audit.jsonl`, then open an issue. `zn vault verify` with `ZN_VERBOSE=1` prints the reason.
+
+If the message says the log "was changed behind the vault", first look into it. For example, you may know that a disk problem or a restore cut the log. Then run `zn vault verify --acknowledge` in your own terminal to accept the log as it is now. The warning stays in the log.
+
+If it says the log "does not verify on its own", the chain itself is broken and cannot be accepted.
 
 For the other messages of `zn unlock`, `zn lock` and `zn vault forget` (cancelled prompts, passphrases that do not match, `--ttl` and `--idle`, the clipboard), see [Messages from the vault commands](#messages-from-the-vault-commands-zn-unlock-zn-lock-zn-vault-forget).
 
@@ -293,6 +317,8 @@ More in [compat](compat.md).
 ```text
 zn-gate: the evidence log <path> is damaged (<reason>) Events are not being recorded. Run 'zn-gate evidence --verify' for details. To start a new log and keep the old file for review, move it aside (mv "<path>" "<folder>/evidence.damaged.jsonl"); the next event starts a new chain.
 ```
+
+In the Python package the reason is followed by a full stop: `is damaged (<reason>). Events are not being recorded.`
 
 **What it means:** zn-gate keeps a log of what it decided. Each line is linked to the one before, so a line that was edited, cut off or half written breaks the chain. zn does not repair a log: it stops writing to it so it never hides the damage. Your protection keeps working. Only the record stops.
 
@@ -495,7 +521,19 @@ The shield sits between your agent and an MCP server (see [shield](shield.md)). 
 [zn-shield BLOCKED TOOL] Tool '...' has an input schema too deep or too large for zn-gate to check (limit: 32 levels or 5000 entries)...
 ```
 
-**What it means:** there are two modes. In normal mode, a message that cannot be checked is refused or dropped, and the line starts with `[zn-shield BLOCKED ...]`. In shadow mode (`--shadow`), the shield only watches and records: it does not remove or change what it can read. A message it cannot check is passed on unchecked, and the line starts with `[zn-shield]` and says "shadow mode passes it on unchecked". A shadow line therefore means that the message was not checked. It does not mean it was blocked. Two cases are refused even in shadow mode, because the shield cannot hold them in memory to check them: a message from your agent that is over a size limit (see "A message from the client was not sent" below), and a line from the server that is over 64 MiB. In the current version, the line the shield prints for that server line wrongly says "shadow mode passes it on unchecked": the line is in fact dropped and the agent gets no answer for it, so treat it as dropped.
+**What it means:** there are two modes.
+
+- In normal mode, a message that cannot be checked is refused or dropped, and the line starts with `[zn-shield BLOCKED ...]`.
+- In shadow mode (`--shadow`), the shield only watches and records: it does not remove or change what it can read. A message it cannot check is passed on unchecked, and the line starts with `[zn-shield]` and says "shadow mode passes it on unchecked".
+
+A shadow line therefore means that the message was not checked. It does not mean it was blocked.
+
+Two cases are refused even in shadow mode, because the shield cannot hold them in memory to check them:
+
+- a message from your agent that is over a size limit (see "A message from the client was not sent" below);
+- a line from the server that is over 64 MiB.
+
+In the current version, the line the shield prints for that server line wrongly says "shadow mode passes it on unchecked". The line is in fact dropped and the agent gets no answer for it, so treat it as dropped.
 
 ### "shadow mode passes it on unchecked"
 
@@ -535,7 +573,15 @@ The shield sits between your agent and an MCP server (see [shield](shield.md)). 
 
 ### "has an input schema too deep or too large" (or "output schema")
 
-**What it means:** a tool's schema (the description of its arguments or results) is nested more than 32 levels or has more than 5000 entries, so zn cannot check it. These limits are about one tool's schema. The limits for messages are the ones above, and the 5000-item limit is for the length of a list. The tool is not passed on as it is: zn replaces its description with a notice, and empties its schema, so your agent cannot call it with arguments. A schema with a name or key that carries an injection gets the same treatment with `has an input schema with a name, key or other schema string that carries a prompt injection`. In shadow mode the tool stays as the server sent it, so the words "not passed on" do not apply there; the line is only a report.
+**What it means:** a tool's schema (the description of its arguments or results) is nested more than 32 levels or has more than 5000 entries, so zn cannot check it.
+
+These limits are about one tool's schema. The limits for messages are the ones above, and the 5000-item limit is for the length of a list.
+
+The tool is not passed on as it is. zn replaces its description with a notice, and empties its schema, so your agent cannot call it with arguments.
+
+A schema with a name or key that carries an injection gets the same treatment with `has an input schema with a name, key or other schema string that carries a prompt injection`.
+
+In shadow mode the tool stays as the server sent it, so the words "not passed on" do not apply there. The line is only a report.
 
 **What to do:** ask the server's maintainers for a simpler schema. Until then, the tool is not usable through zn in normal mode.
 
@@ -972,6 +1018,14 @@ When a read is refused because the file may hold secrets, the message gives the 
 
 A wildcard is refused with a different message, such as "zn: the pattern <pattern> was not read because it is too broad for zn to check ..." or "... because it would also match a .env file ...". The steps are the same: name the files you need, or run the command in your own terminal.
 
+## 27. zn start stops because another gateway uses the same data folder
+
+### "zn did not start: another zn gateway is already running with the data folder <folder> (it holds the lock file zn-gateway.lock)."
+
+**What happened:** a second `zn start` found a gateway already running with the same data folder (the folder of the audit database, `audit.db_path`; `zn.db` in the current folder by default). The two would overwrite each other's token files, so a client that reads the token file would get a token the first gateway does not accept. zn stops the second one before it changes anything, so the files of the first gateway stay as they are.
+
+**What to do:** stop the other gateway, or start this one from another folder, or with a `--db-path` in a folder of its own (a different file name in the same folder is not enough). If no other zn is running, the lock is already gone: the system frees it when a process ends, even after a crash.
+
 ## Block and warn reasons, by family
 
 Past the numbered messages above, zn-gate prints more short messages when it stops or questions something. This part explains each one in the same three steps: what happened, whether it is safe, and what to do. A message that starts with `zn:` or `zn blocked this:` came from zn's hooks. Your agent reads it first, and you often see it in your agent's window. Quotes below give the start of each message. A part in angle brackets, such as `<file>`, is a blank that zn fills in.
@@ -1361,7 +1415,16 @@ zn: could not read the tool name of this call, so zn cannot check it and blocked
 zn: <agent> sent an event zn does not know, so zn cannot check it and blocked it. This usually means <agent> changed the format of the data it sends to zn, and this version of zn-gate does not know it yet. Ask the user to update zn-gate with `npm install -g zn-gate@latest` and then run `zn hooks install <agent>`.
 ```
 
-**What happened:** your agent was updated and now sends zn information in a new shape (a renamed field, a new event name, a different tool name). The installed zn-gate is older than the agent, so it cannot read it. A call whose tool or command zn cannot read is blocked. So is an event zn does not know, or one wrapped in a shape zn does not know, when it reaches a hook that can block (a tool call before it runs, or a prompt) in Claude Code, Codex CLI, ZCode and Cursor; the second message shows it. In Gemini CLI and Antigravity, zn's only hook runs before a tool call: a call there whose tool or command zn cannot read was already blocked, and an event with another name is let through with a note. On hooks that cannot block (for example a tool result), and in GitHub Copilot CLI and OpenCode, such an event is still let through unchecked with a note on the hook's error output (some agents show it only in verbose mode). Hooks installed by an older zn-gate keep that behavior until you run `zn hooks install <agent>` again.
+**What happened:** your agent was updated and now sends zn information in a new shape (a renamed field, a new event name, a different tool name). The installed zn-gate is older than the agent, so it cannot read it.
+
+What zn does then depends on the agent and the hook:
+
+- A call whose tool or command zn cannot read is blocked.
+- In Claude Code, Codex CLI, ZCode and Cursor, an event zn does not know, or one wrapped in a shape zn does not know, is also blocked when it reaches a hook that can block (a tool call before it runs, or a prompt). The second message shows it.
+- In Gemini CLI and Antigravity, zn's only hook runs before a tool call. A call there whose tool or command zn cannot read was already blocked, and an event with another name is let through with a note.
+- On hooks that cannot block (for example a tool result), and in GitHub Copilot CLI and OpenCode, such an event is still let through unchecked with a note on the hook's error output. Some agents show it only in verbose mode.
+
+Hooks installed by an older zn-gate keep that behavior until you run `zn hooks install <agent>` again.
 
 **Is it safe?** A blocked call was not run. An event that was let through with a note was not checked, so update zn-gate soon.
 

@@ -234,7 +234,7 @@ If you are already connected, it says so and changes nothing. `--reconnect` repl
 
 Problems are printed on the error output, in plain words with one next step. If usezn.com cannot be reached (no internet connection) or is not answering, nothing is saved and the message tells you to check your connection or try again in a few minutes. If a setting of your terminal could change how the key travels (for example `NODE_OPTIONS`), the message names it and says how to remove it. If the computer has no system keychain and the vault is locked, the message tells you to run `unlock` first and then `connect` again.
 
-Exit codes: `0` connected (or already connected), `1` nothing was saved (you said no, cancelled, the key was not accepted, the key could not be checked or stored, or there is no terminal), `2` the command was used wrongly (an option it does not know, or the key on the command line).
+Exit codes: `0` connected (or already connected), `1` nothing was saved (you said no, cancelled, the key was not accepted, the key could not be checked or stored, or there is no terminal, or `ZN_LOCAL_ONLY` is set), `2` the command was used wrongly (an option it does not know, or the key on the command line).
 
 ### `disconnect`
 
@@ -246,7 +246,7 @@ Turns the cloud check off and removes the saved key from this computer. Unless y
 
 It always removes zn's own connect setting, so `connect` no longer says you are connected. If the system keychain cannot be reached, zn says so, and tells you to delete the item named `zn-cloud` in your keychain app and to revoke the key at [the API keys page](https://usezn.com/api-keys/). That case still exits `0`. If the key is kept in the zn vault and the vault is locked, nothing is removed: unlock the vault and run the command again.
 
-Exit codes: `0` the local setting was removed (or there was nothing to remove), `1` something was not done (no terminal, the vault is locked, a revoke you asked for did not happen), `2` the command was used wrongly.
+Exit codes: `0` the local setting was removed (or there was nothing to remove), `1` something was not done (no terminal, the vault is locked, a revoke you asked for did not happen, or `ZN_LOCAL_ONLY` is set and the key would have to be revoked), `2` the command was used wrongly.
 
 ## Scan and review
 
@@ -303,10 +303,16 @@ zn-gate reach --history [--json] [--max-seconds N]
 
 Shows what your coding agents can reach from a folder: secrets (names only), credential files and MCP servers. Read only, nothing is sent. [What it shows](reach.md). With `--history` it instead scans the local session histories of Claude Code and Codex for secrets they kept, and prints agent, file, secret type, count and the action to take, never a value. [History](reach.md#history-did-your-agents-keep-a-secret-of-yours).
 
-- `--fail-on`: default `none`, so it is a report.
+- `path`: the folder to check. Defaults to the current folder.
+- `--json`: print the report as JSON.
+- `--sarif`: print the report as SARIF for code scanning. Use only one of `--json` and `--sarif`.
+- `--fail-on high|medium|low|none`: exit `1` when a finding of at least this severity is found. Default `none`, so it is a report. Any other value exits `2`.
 - `--remember`: keep this run's counts for the next run.
+- `--history`: scan the session histories of your agents instead of a folder. It takes only `--json` and `--max-seconds`.
+- `--max-seconds N`: time limit for `--history`, a whole number from 1 to 3600 (default 120). It goes only with `--history`.
+- `-h`, `--help`: show the usage.
 
-Exit codes: `0` done, `1` findings meet `--fail-on`, `2` wrong usage or a failure (so CI can tell it from findings).
+Exit codes: `0` done (with `--history`, also when secrets were found), `1` findings meet `--fail-on`, `2` wrong usage or a failure (so CI can tell it from findings).
 
 ### `analyze`
 
@@ -590,6 +596,8 @@ zn-gate hooks uninstall claude-code --project
 
 Removes them again. The small launcher script under `~/.zn/hooks` is shared by every profile of the same agent on your machine (for example two Claude Code profiles with different `CLAUDE_CONFIG_DIR` folders), so `hooks uninstall` leaves it in place: deleting it would stop the hooks of the other profiles. [`uninstall`](#uninstall) removes it, and `zn-gate check` reports a hook whose launcher is missing.
 
+The signed instruction file check is set in `~/.zn/config.json`, not with these commands. See [Signed instruction files](signed-instruction-files.md).
+
 ### `hook`
 
 ```text
@@ -617,6 +625,8 @@ zn-gate mcp
 Runs zn-gate as an MCP server (stdio) with the tools `analyze_prompt`, `check_tool_call`, `check_tool_result` and `zn_status` (reports the detection engine, the rules version and whether anything leaves the computer).
 
 Exit codes: it runs until its input is closed, then exits `0`.
+
+For a run by hand with each line of its answers explained, see [reading the output of zn-gate mcp](examples/zn-mcp-reading-the-output.md).
 
 ### `shield`
 

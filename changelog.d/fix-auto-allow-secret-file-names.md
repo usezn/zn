@@ -1,0 +1,2 @@
+### Fixed
+- The experimental read-only auto-allow no longer skips the permission prompt for `cat`, `head`, `tail`, `wc` or `stat` of a file whose name suggests a secret and was not on its list yet: Terraform state and variable files (`*.tfstate`, `*.tfvars`), service-account key files, wallet files, `kubeconfig`, `htpasswd`, Java keystores (`*.jks`, `*.keystore`) and password-manager databases (`*.kdbx`, `*.kdb`, `*.opvault`, `*.1pif`, `*.keychain`). These now ask as before.

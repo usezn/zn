@@ -12,6 +12,9 @@ On this page:
 
 - [What it does](#what-it-does)
 - [What you will see](#what-you-will-see)
+- [Machine-readable output](#machine-readable-output)
+- [Agent versions](#agent-versions)
+- [List every installed hook](#list-every-installed-hook)
 - [What each NOT protected line means](#what-each-not-protected-line-means)
 - [Reading the Active Engine line](#reading-the-active-engine-line)
 - [If something fails](#if-something-fails)
@@ -73,7 +76,7 @@ Your agent cannot read secret files such as .env through these tools. Nothing wa
 
 For the full explanation of each line, read the list above and the rest of this page.
 
-`zn-gate check` exits with 0 only when every agent that is set up for your user is protected.
+`zn-gate check` exits with 0 only when every agent that is set up for your user is protected. If no supported coding agent is installed, it says so and exits with `1`: see [No coding agent installed](exit-codes.md#no-coding-agent-installed).
 
 ## Machine-readable output
 

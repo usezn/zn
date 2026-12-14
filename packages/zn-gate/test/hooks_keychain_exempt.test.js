@@ -7,7 +7,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const os = require('os');
 const policy = require('../lib/hooks/policy');
-const { budget } = require('./helpers/time_budget');
+const { cpuBudget, cpuNow, cpuMsSince } = require('./helpers/time_budget');
 const { assertLinear } = require('./helpers/time_ratio');
 
 const opts = { home: os.homedir(), cwd: process.cwd(), env: {} };
@@ -118,7 +118,15 @@ test('the escape decoding takes time in proportion to a long run of escapes and 
     'node -e "require(\'' + '\\u{110000}\\u{ffffff}'.repeat(Math.ceil(k / 5)) + '\').loadStoredKey()"',
     'node -e "require(\'' + '\\x"'.repeat(Math.ceil((k * 4) / 3)) + 'x\').loadStoredKey()"',
   ];
-  assertLinear((cmds) => { for (const c of cmds) denied(c); }, build, 15000, 'long runs of escapes');
+  const run = (cmds) => { for (const c of cmds) denied(c); };
+  assertLinear(run, build, 15000, 'long runs of escapes');
+  // The ratio alone would pass a decoder that is uniformly slow, so the full-size input also has an absolute ceiling.
+  // It is measured in CPU time, which leaves out the moments a busy shared runner does not run the process at all.
+  const input = build(15000);
+  const start = cpuNow();
+  run(input);
+  const ms = cpuMsSince(start);
+  assert.ok(ms < cpuBudget(1000), 'took ' + ms + ' ms of CPU');
 });
 
 test('a name built from quoted pieces, a path join or a Bun cache folder is recognised', () => {
@@ -152,15 +160,16 @@ test('joined pieces of other modules and look-alike names stay allowed', () => {
 });
 
 test('the join and version patterns stay linear on long adversarial lines', () => {
-  const start = process.hrtime.bigint();
+  // CPU time, not wall time: a busy shared runner can pause the process without any change in the code.
+  const start = cpuNow();
   denied('node -e "require(' + "'" + ' '.repeat(40000) + "x')" + '.loadStoredKey()"');
   denied('node -e "require(' + "' + ' + '".repeat(15000) + ').loadStoredKey()"');
   denied('node -e "require(' + "', '".repeat(15000) + ').loadStoredKey()"');
   denied('node -e "require(\'zn-gate' + '@a'.repeat(15000) + '/lib/clien\').loadStoredKey()"');
   denied('node -e "require(' + "'zn-gate@'".repeat(8000) + ').loadStoredKey()"');
   denied('node -e "require(\'' + "'   ".repeat(12000) + '\').loadStoredKey()"');
-  const ms = Number(process.hrtime.bigint() - start) / 1e6;
-  assert.ok(ms < budget(1500), 'took ' + ms + ' ms');
+  const ms = cpuMsSince(start);
+  assert.ok(ms < cpuBudget(1500), 'took ' + ms + ' ms of CPU');
 });
 
 test('joins with escaped quotes, line breaks, .concat, join(empty), shell-decoded quotes and a Deno cache folder are recognised', () => {
@@ -188,13 +197,14 @@ test('joins with escaped quotes, line breaks, .concat, join(empty), shell-decode
 test('the new join patterns stay linear on long adversarial lines', () => {
   const NL = String.fromCharCode(10);
   const BS = String.fromCharCode(92);
-  const start = process.hrtime.bigint();
+  // CPU time, not wall time: a busy shared runner can pause the process without any change in the code.
+  const start = cpuNow();
   denied('node -e "require(' + ("'" + NL).repeat(30000) + ').loadStoredKey()"');
   denied('node -e "require(' + (BS + '" ' + BS).repeat(20000) + ').loadStoredKey()"');
   denied('node -e "require(' + "'.concat(".repeat(15000) + ').loadStoredKey()"');
   denied('node -e "require(' + ("'" + BS + NL + ' ').repeat(15000) + ').loadStoredKey()"');
   denied('node -e "require(\'zn-gate/1' + '/2'.repeat(15000) + '/lib/clien\').loadStoredKey()"');
   denied("printf '" + (BS + 'x27 + ').repeat(15000) + "' | node");
-  const ms = Number(process.hrtime.bigint() - start) / 1e6;
-  assert.ok(ms < budget(1500), 'took ' + ms + ' ms');
+  const ms = cpuMsSince(start);
+  assert.ok(ms < cpuBudget(1500), 'took ' + ms + ' ms of CPU');
 });

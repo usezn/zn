@@ -14,6 +14,8 @@ A script should test the exit code, not search the text. The codes differ a litt
 
 `scan` also exits `3` when the coverage is incomplete. An empty folder is not a clean result: it exits `3` and the JSON has a `warning` field ("No files were scanned"), so a job cannot pass on a scan that read nothing. The same code means some files or folders were skipped; see [scan](../cli.md#scan).
 
+To branch on the exit code of `zn-gate check` from a POSIX shell or from PowerShell, see [Branching on the exit code of check](../exit-codes.md#branching-on-the-exit-code-of-check).
+
 ## Shell script: check a text before using it
 
 `analyze` checks a piece of text for prompt injection, runs locally by default, and prints JSON. The `verdict` field is `allow` or `block`; a block also gives a `reason`. An `allow` can carry an `advisory` (a warning that did not stop anything).

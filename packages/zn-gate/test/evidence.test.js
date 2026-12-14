@@ -217,6 +217,38 @@ test('evidence ledger - directory is 0700 and file is 0600 on POSIX', { skip: pr
   }
 });
 
+test('evidence ledger - a new parent folder is created 0700 on POSIX', { skip: process.platform === 'win32' }, () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zn-ev-parent-'));
+  const parent = path.join(tmpDir, 'newparent');
+  const ledger = path.join(parent, 'zn', 'evidence.jsonl');
+  try {
+    logEvidence({ agent: 'mode-test', payload: 'ok', verdict: 'allow' }, ledger);
+    assert.equal(fs.statSync(parent).mode & 0o7777, 0o700);
+    assert.equal(fs.statSync(path.dirname(ledger)).mode & 0o7777, 0o700);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('evidence ledger - a new parent folder under a setgid folder is exactly 0700', { skip: process.platform === 'win32' }, (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zn-ev-setgid-'));
+  try {
+    fs.chmodSync(tmpDir, 0o2755);
+    if ((fs.statSync(tmpDir).mode & 0o2000) === 0) {
+      t.skip('this platform does not keep the setgid bit on a folder');
+      return;
+    }
+    const parent = path.join(tmpDir, 'newparent');
+    const ledger = path.join(parent, 'zn', 'evidence.jsonl');
+    logEvidence({ agent: 'mode-test', payload: 'ok', verdict: 'allow' }, ledger);
+    assert.equal(fs.statSync(parent).mode & 0o7777, 0o700);
+    assert.equal(fs.statSync(path.dirname(ledger)).mode & 0o7777, 0o700);
+    assert.equal(fs.statSync(tmpDir).mode & 0o7777, 0o2755);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
 test('escapeHtml - escapes an ampersand', () => {
   assert.equal(escapeHtml('a & b'), 'a &amp; b');
 });
