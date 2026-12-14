@@ -13,7 +13,9 @@ const path = require('path');
 const { pathToFileURL } = require('url');
 const { tempDir } = require('./helpers/tmp');
 
-const skip = { skip: process.platform === 'win32' };
+// These run real programs: the planted and the real zn are #!/bin/sh scripts, which Windows cannot start. The same
+// PATH logic is checked on win32 with a pretend platform at the end of this file.
+const skip = { skip: process.platform === 'win32' && 'the fake zn and node are #!/bin/sh scripts (the win32 PATH logic is covered with a pretend platform below)' };
 
 function plant(dir, marker) {
   fs.mkdirSync(dir, { recursive: true });
@@ -116,4 +118,57 @@ test('win32 PATH entries inside the project are dropped, whatever their case or 
   // The folder given by OpenCode and the git work tree count too.
   assert.deepEqual(run('C:\\Work\\Proj\\bin;' + tools, 'C:\\Work', 'C:\\Work\\Proj'), [tools]);
   assert.deepEqual(run('C:\\Work\\Proj\\bin;' + tools, 'C:\\Work'), ['C:\\Work\\Proj\\bin', tools].filter((x) => x === tools));
+});
+
+// A pretend win32 machine for projectEnv: `dirs` are the folders that exist, `files` the zn programs, `git` the folders
+// that hold a .git, and `links` maps a link to the folder it points to. Paths compare without case, either slash.
+function win32ProjectEnv({ dirs, files = [], git = [], links = {} }) {
+  const src = require('../lib/agents/opencode').pluginSource({ scope: 'project' });
+  const a = src.indexOf('function projectEnv(');
+  const b = src.indexOf('\n}\n', a) + 3;
+  assert.ok(a > 0 && b > a);
+  const projectEnv = new Function('process', 'existsSync', 'realpathSync', 'homedir', src.slice(a, b) + '\nreturn projectEnv;');
+  const key = (p) => p.replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
+  const real = (p) => {
+    const k = key(p);
+    for (const [l, to] of Object.entries(links)) if (key(l) === k) return to;
+    if ([...dirs, ...files].some((d) => key(d) === k)) return p.replace(/\//g, '\\').replace(/\\+$/, '');
+    throw new Error('ENOENT');
+  };
+  const exists = (p) => {
+    const k = key(p);
+    if (files.some((f) => key(f) === k)) return true;
+    return k.endsWith('\\.git') && git.some((g) => key(g) === k.slice(0, -5));
+  };
+  return (PATH, cwd, dir) => {
+    const proc = { platform: 'win32', env: { Path: PATH }, cwd: () => cwd };
+    return projectEnv(proc, exists, real, () => 'C:\\Users\\Me')(dir).PATH.split(';').filter(Boolean);
+  };
+}
+
+const WIN_DIRS = ['C:\\Users\\Me', 'C:\\Tools', 'C:\\Work', 'C:\\Work\\Proj', 'C:\\Work\\Proj\\bin', 'C:\\Work\\Proj\\sub',
+  'C:\\Work\\Proj\\sub\\deeper', 'C:\\Work\\Proj\\sub\\tools', 'C:\\Other'];
+const WIN_FILES = ['C:\\Tools\\zn.cmd', 'C:\\Work\\Proj\\bin\\zn.cmd', 'C:\\Work\\Proj\\sub\\tools\\zn.cmd'];
+
+test('win32: the git work tree around the folder OpenCode runs in counts as the project', () => {
+  const tools = 'C:\\Tools';
+  const withGit = win32ProjectEnv({ dirs: WIN_DIRS, files: WIN_FILES, git: ['C:\\Work\\Proj'] });
+  const deep = 'C:\\Work\\Proj\\sub\\deeper';
+  for (const bad of ['C:\\Work\\Proj\\bin', 'c:/work/proj/BIN/', 'C:\\Work\\Proj\\sub\\tools', 'C:\\Work\\Proj']) {
+    assert.deepEqual(withGit(bad + ';' + tools, deep), [tools], JSON.stringify(bad));
+  }
+  // The folder OpenCode names can differ from the process folder: its work tree counts too.
+  assert.deepEqual(withGit('C:\\Work\\Proj\\bin;' + tools, 'C:\\Other', deep), [tools]);
+  // Without a .git, only the folder itself is the project: a sibling folder of the work tree is kept.
+  const noGit = win32ProjectEnv({ dirs: WIN_DIRS, files: WIN_FILES });
+  assert.deepEqual(noGit('C:\\Work\\Proj\\bin;' + tools, deep), ['C:\\Work\\Proj\\bin', tools]);
+});
+
+test('win32: with only project entries left the PATH is empty, so zn is not found and the call is blocked', () => {
+  const run = win32ProjectEnv({ dirs: WIN_DIRS, files: WIN_FILES, git: ['C:\\Work\\Proj'], links: { 'C:\\Link': 'C:\\Work\\Proj\\bin' } });
+  for (const PATH of ['C:\\Work\\Proj\\bin', 'C:\\Work\\Proj;bin;.;', 'C:\\Link;C:\\Work\\Proj\\sub\\tools', '']) {
+    assert.deepEqual(run(PATH, 'C:\\Work\\Proj\\sub\\deeper'), [], JSON.stringify(PATH));
+  }
+  // A process folder that cannot be read trusts nothing, not even a folder outside the project.
+  assert.deepEqual(run('C:\\Tools', 'C:\\Gone'), []);
 });
