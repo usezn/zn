@@ -47,11 +47,14 @@ test('a pattern read after a cd is refused when it matches a private key there, 
 
 test('a pattern read after a cd that reaches a private key through a link is refused', (t) => {
   const { keys, opts } = layout(t);
-  // Windows needs Developer Mode or an elevated shell to make links: skip only when making them fails.
+  // Windows needs Developer Mode or an elevated shell to make links: skip only there, and only for that error.
   try {
     fs.symlinkSync(path.join(keys, 'server.pem'), path.join(keys, 'privlink'), 'file');
     fs.symlinkSync(path.join(keys, 'public.pem'), path.join(keys, 'publink'), 'file');
-  } catch (e) { t.skip('symbolic links are not available: ' + e.code); return; }
+  } catch (e) {
+    if (process.platform !== 'win32' || e.code !== 'EPERM') throw e;
+    t.skip('making a symbolic link needs Developer Mode or an elevated shell on Windows (EPERM)'); return;
+  }
   assert.ok(policy.bashDenial('cat ~/keys/priv*', opts), 'cat ~/keys/priv*');
   for (const cmd of ['cd ~/keys && cat priv*', 'cd ~/keys; cat priv*', 'cd ~/keys && cat ./priv*', 'cd ~/keys && cat privlin?',
     'cd ~/keys && cat [p]rivlink', 'cd ~/keys && cat pr[!x]vlink', 'cd ~/keys && cat priv* && cat README.md']) {

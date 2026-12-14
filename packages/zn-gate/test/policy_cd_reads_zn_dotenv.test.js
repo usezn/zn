@@ -66,11 +66,14 @@ test('a link to a key file read after a cd is judged by the file it points to, a
   const { home, opts } = layout(t);
   const keys = path.join(home, 'keys');
   fs.writeFileSync(path.join(keys, 'public.pem'), '-----BEGIN ' + 'CERTIFICATE-----\nZmFrZQ==\n-----END ' + 'CERTIFICATE-----\n');
-  // Windows needs Developer Mode or an elevated shell to make links: skip only when making them fails.
+  // Windows needs Developer Mode or an elevated shell to make links: skip only there, and only for that error.
   try {
     fs.symlinkSync(path.join(keys, 'server.pem'), path.join(keys, 'privlink'), 'file');
     fs.symlinkSync(path.join(keys, 'public.pem'), path.join(keys, 'publink'), 'file');
-  } catch (e) { t.skip('symbolic links are not available: ' + e.code); return; }
+  } catch (e) {
+    if (process.platform !== 'win32' || e.code !== 'EPERM') throw e;
+    t.skip('making a symbolic link needs Developer Mode or an elevated shell on Windows (EPERM)'); return;
+  }
   fs.mkdirSync(path.join(home, '.aws'), { recursive: true });
   fs.writeFileSync(path.join(home, '.aws', 'credentials'), '[default]\naws_access_key_id = AKIAEXAMPLEFAKEKEY00\n');
   for (const cmd of ['cd ~/keys && cat privlink', 'cd ~/keys && cat publink && cat ~/.aws/credentials',
