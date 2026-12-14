@@ -72,7 +72,7 @@ function enableIn(home) {
   return JSON.parse(res.stdout.trim());
 }
 
-test('the compile cache lives under ~/.zn, closed to other users', { skip: process.platform === 'win32' }, () => {
+test('the compile cache lives under ~/.zn, closed to other users', { skip: process.platform === 'win32' && 'POSIX folder modes (0700)' }, () => {
   const home = path.join(tmp(), 'zhome');
   fs.mkdirSync(home, { mode: 0o700 });
   const dir = enableIn(home);

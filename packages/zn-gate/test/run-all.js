@@ -81,6 +81,14 @@ function main() {
     }
     return 0;
   }
+  // The vault tests need the bundled age-encryption package. Without `npm ci` about
+  // 30 tests in 8 files fail with unrelated-looking errors; say the cause once instead.
+  try {
+    require.resolve('age-encryption', { paths: [root] });
+  } catch (_) {
+    console.error('run-all: the age-encryption package is missing, so the vault tests cannot run. Run `npm ci` in ' + root + ' first.');
+    return 1;
+  }
   let n = 0;
   for (const s of steps) {
     console.log('\n=== ' + s.label + ' ===');

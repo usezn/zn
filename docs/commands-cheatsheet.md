@@ -62,6 +62,7 @@ Commands that add, change or remove a value need an interactive terminal. A valu
 |---|---|---|
 | [`hooks install`](cli.md#hooks-install) | `--project`, `--no-mcp` | `zn-gate hooks install claude-code --project` |
 | [`hooks uninstall`](cli.md#hooks-uninstall) | `--project`, `--no-mcp` | `zn-gate hooks uninstall claude-code --project` |
+| [`hooks install`](cli.md#hooks-install) after setting `hooks.autoAllow` | none | [Skip the prompt for read-only commands](auto-allow-read-only.md) |
 | [`hook`](cli.md#hook) | none (the agents call it, you do not) | `zn-gate hook <agent>` |
 | [`secrets-mcp`](cli.md#secrets-mcp) | `--agent` | `zn-gate secrets-mcp --agent claude-code` |
 | [`mcp`](cli.md#mcp) | none | `zn-gate mcp` |

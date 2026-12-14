@@ -665,3 +665,49 @@ fn logs_and_audit_rows_never_hold_secrets_and_stdout_has_no_logs() {
     );
     assert!(stray.is_empty(), "log text on stdout: {stray}");
 }
+
+#[test]
+fn a_second_gateway_on_the_same_data_folder_is_refused_until_the_first_exits() {
+    let mut first = Gateway::start("one-per-folder");
+    let dir = first.dir.clone();
+    let token = dir.join("zn-mcp-ws-token.txt");
+    // The first gateway writes its token file at boot; wait for it, never fake one.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !token.exists() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(100));
+    }
+    assert!(token.exists(), "the first gateway did not write {token:?}");
+    let before = std::fs::read(&token).unwrap();
+
+    let (code, text) = run_start_expecting_exit(&dir, &[("ZN_API_KEY", API_KEY)]);
+    assert!(
+        matches!(code, Some(c) if c != 0),
+        "second start must exit non-zero: {code:?} {text}"
+    );
+    assert!(
+        text.contains("another zn gateway is already running"),
+        "{text}"
+    );
+    assert_eq!(
+        std::fs::read(&token).unwrap(),
+        before,
+        "the refused start changed the token file"
+    );
+
+    // Once the first gateway is gone the OS frees the lock and a new one can start.
+    let _ = first.child.kill();
+    let _ = first.child.wait();
+    first.dir = PathBuf::new(); // keep the folder for the second start
+    drop(first);
+    for attempt in 1..=PORT_ATTEMPTS {
+        let mut second = Gateway::launch(&dir, |_| {}, &[]);
+        match second.wait_until_ready() {
+            Ok(()) => return,
+            Err(e) if attempt < PORT_ATTEMPTS => {
+                eprintln!("zn lost its port at boot (attempt {attempt}): {e}");
+                second.dir = PathBuf::new();
+            }
+            Err(e) => panic!("zn lost its port {PORT_ATTEMPTS} times: {e}"),
+        }
+    }
+}

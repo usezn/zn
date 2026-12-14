@@ -36,7 +36,15 @@ The hooks need zn-gate 1.5 or later from npm (`npm install -g zn-gate`).
 | [ZCode desktop app](editors/zcode.md) | `zn hooks install zcode` | `npx -y zn-gate check` | `zn hooks uninstall zcode` |
 | Gemini CLI (experimental) | `zn hooks install gemini` | `npx -y zn-gate check` | `zn hooks uninstall gemini` |
 
-Add `--project` to the install and uninstall commands to work on one project only; run them from that project's folder (ZCode has no project hooks, so leave it out there). A backup of the settings file is written first. More: [Remove zn-gate](uninstall.md#piece-by-piece). To remove by hand, use the order `npx -y zn-gate uninstall` uses: put back wrapped MCP servers first (`npx -y zn-gate init --revert`, for the agents `init --wrap-mcp` changes: Claude Desktop, Claude Code, Cursor, Codex, OpenCode and Antigravity), then the hooks. Remove the program last, yourself (`npm uninstall -g zn-gate`).
+To work on one project only, add `--project` to the install and uninstall commands. Run them from that project's folder. ZCode has no project hooks, so leave `--project` out there.
+
+A backup of the settings file is written first. More: [Remove zn-gate](uninstall.md#piece-by-piece).
+
+To remove by hand, use the order `npx -y zn-gate uninstall` uses:
+
+1. Put back wrapped MCP servers first (`npx -y zn-gate init --revert`). This is for the agents `init --wrap-mcp` changes: Claude Desktop, Claude Code, Cursor, Codex, OpenCode and Antigravity.
+2. Then remove the hooks.
+3. Remove the program last, yourself (`npm uninstall -g zn-gate`).
 
 On Linux (x64 and arm64), a user install for Claude Code and ZCode (`zn hooks install claude-code` or `zn hooks install zcode`) starts the hook through a small statically linked launcher, `~/.zn/hooks/zn-hook-launcher`. It runs before any dynamic loader, so `LD_TRACE_LOADED_OBJECTS` or `LD_DEBUG=help` in the agent's environment can no longer make the hook exit before it runs: the launcher blocks the call instead. The install copies the launcher only when its SHA-256 matches, runs it once as a test, and switches the hook to it only when the test passes. When the package has no matching launcher for the machine, or the test run fails, the install keeps the earlier hook and prints a warning that this protection is missing. Project installs (`--project`), other systems and the other agents are not covered; see the [threat model](threat-model.md) for the limits.
 
