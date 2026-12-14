@@ -14,10 +14,14 @@ EVENT = {"agent": "langchain-agent", "tool_name": "bash", "payload": "echo hello
 
 
 def test_write_failure_reason_and_next_step():
-    assert write_failure(errno.EFBIG) == (
+    assert write_failure(errno.EFBIG, platform="linux") == (
         "the file is larger than this system allows",
         "Raise the file size limit for your account (ulimit -f), then run the command again.",
     )
+    # ulimit does not exist on Windows: the next step there is about the drive.
+    why, step = write_failure(errno.EFBIG, platform="win32")
+    assert why == "the file is larger than this system allows"
+    assert "ulimit" not in step and "ZN_HOME" in step
     assert write_failure(errno.ENOSPC)[0] == "the disk is full"
     assert write_failure(errno.EACCES)[0] == "permission denied"
     assert write_failure(errno.EROFS)[0] == "the disk is read-only"
@@ -35,7 +39,8 @@ def test_evidence_log_says_why_it_could_not_be_written(tmp_path, monkeypatch, ca
     assert log_evidence(EVENT, file) is None
     err = capsys.readouterr().err
     assert f"cannot write to the evidence log {file} (the file is larger than this system allows)." in err
-    assert "Events are not being recorded; the log is left as it is. Raise the file size limit" in err
+    # The next step is the one for this system (ulimit -f off Windows, the drive on Windows).
+    assert "Events are not being recorded; the log is left as it is. " + write_failure(errno.EFBIG)[1] in err
     assert "File too large" not in err
 
 
