@@ -38,6 +38,7 @@
   "types": "lib/client.d.ts",
   "scripts": {
     "postinstall": "node lib/agents/refresh.js",
+    "prepack": "node ../../.github/scripts/check-bundled-deps.js .",
     "test": "node test/run-all.js",
     "check:rules": "node --test test/rules_snapshot.test.js"
   },

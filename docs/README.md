@@ -13,6 +13,7 @@ An index of the guides in this folder. The main [README](../README.md) is the be
 | Understand a word or a message I do not know | [Glossary](glossary.md) and [Troubleshooting](troubleshooting.md) |
 | Look up a command, option or exit code | [Command line reference](cli.md) and [Exit codes](exit-codes.md) |
 | Review a repository's agent settings before I open it | [Audit](audit.md) |
+| See what my coding agents can reach, or what zn-gate did this week | [zn-gate reach](reach.md) and [See what zn-gate did this week](report.md) |
 | Stop a coding agent in CI from exposing secrets | [Coding agents in CI](agents-in-ci.md) and the [GitHub Action](github-action.md) |
 | Set a shared policy for my team | [zn Team](team.md) and the [Team quick guide](team-quick-guide.md) |
 | Update or remove zn-gate | [Upgrading](upgrading.md) and [Remove zn-gate](uninstall.md) |
@@ -58,8 +59,8 @@ The full list of guides follows below. If a word is unfamiliar, see the [Glossar
 | [Signed instruction files](signed-instruction-files.md) | Optional and off by default: warns when `CLAUDE.md`, `AGENTS.md` or an agent memory file has a signature that does not verify, or changed without one. Never blocks | Everyone who signs agent instruction files |
 | [Skip the prompt for read-only commands (experimental)](auto-allow-read-only.md) | Optional and off by default: lets Claude Code run a short list of read-only commands in your project without asking, and shows exactly what still asks | Claude Code users |
 | [Protect MCP servers](shield.md) | Wrap an MCP server with the shield, shadow mode and tool pins | Everyone who uses MCP servers |
-| [Reach](reach.md) | What the coding agents on your machine can reach (secrets by name, credential files, MCP servers) | Everyone |
-| [Report](report.md) | A weekly summary of what zn-gate blocked and hid | Everyone |
+| [zn-gate reach](reach.md) | A read-only view of what the coding agents on your machine can reach (secrets by name, credential files, MCP servers), with the command that fixes each finding | Everyone |
+| [See what zn-gate did this week](report.md) | A summary of the last 7 days on this computer: blocked actions, hidden secrets, new MCP servers and changed tools | Everyone |
 | [Examples: stats and report](examples/stats-and-report.md) | Worked examples of `stats` and `report` with sample output | Everyone |
 | [Code examples](../examples/README.md) | Index of the 20 runnable examples, with the command to run each one | Developers |
 | [Example: reading a scan finding](examples/reading-a-scan-finding.md) | What each field of a `zn-gate scan` finding means, with a fake finding | Everyone |

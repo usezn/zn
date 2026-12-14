@@ -1,5 +1,13 @@
 # Rust gateway (legacy, not released)
 
+On this page:
+
+- [Hardening (October 2026)](#hardening-october-2026)
+- [AWS KMS data key](#aws-kms-data-key)
+- [Management API authentication](#management-api-authentication)
+- [Vector memory limits](#vector-memory-limits)
+- [Build it yourself](#build-it-yourself)
+
 ## In one minute
 
 The Rust gateway in the root `src/` directory is an older, experimental program that is not released: `npx zn-gate`, `npm install zn-gate`, `pip install zn-gate` and the agent plugin do not contain or start it. You only run it if you build `src/` yourself. It serves a management API and an MCP proxy on `localhost:9090`, checks tool calls with its rules, and keeps an audit log in SQLite that stores only metadata unless you turn payloads on (`audit.store_payloads`, off by default). Nothing in its source names `api.usezn.com`. Its restricted-command rule matches a short list of whole words in the arguments (`rm`, `dd`, `format`, `mkfs`, `chmod`, `chown`, `shutdown`, `reboot`; a tool name also matches a few joined forms such as `rmrf` or `rimraf`), so it misses many destructive shell commands, such as a download piped into a shell. To protect an agent, use `zn-gate`.
@@ -64,7 +72,7 @@ The other columns (time, event, tool name, status, policy match, agent id, names
 
 Every row the gateway writes to `audit_logs` carries a hash that covers the row's fixed columns (id, time, event, tool, status, policy, agent, namespace) and the hash of the row before it, in insert order. The hash and the row are written in one transaction, so two gateways on one database keep a single chain. A stored payload also has a hash of its redacted text: a plain SHA-256 when the database has no key, and an HMAC under a key derived from the audit key when it has one, so a short command cannot be guessed from the hash. The columns that upgrades and cleanups rewrite (the encrypted payload, the nearest neighbour, the fusion evidence, the anomaly score) are not part of the row hash.
 
-```
+```text
 zn audit verify
 zn audit verify --expect <tip> <rows>
 zn audit verify --anchor-file <file>
@@ -360,3 +368,8 @@ These variables have no section of their own above. Each one overrides the match
 | `ZN_SIGNING_PUBLIC_KEY` | Not set | Ed25519 public key that policy signatures are checked against. Setting it turns on policy enforcement, as `ZN_POLICY_HASHES` does: a policy must carry a valid signature from this key, and the gateway refuses to start if no policy loads. | 64 hex characters (32 bytes). |
 | `ZN_STDIN_MAX_LINE_BYTES` | `16777216` | Largest JSON-RPC line `zn start` reads on its input, in bytes. A longer line is dropped and answered with an error. It overrides `server.stdin_max_line_bytes`. | A whole number of bytes, at most `16777216`. `0` means the default. A value that is not a number is ignored with a notice. A value above the maximum is refused at start. |
 | `ZN_TIMEOUT` | `1000` | Time limit for one policy check, in milliseconds. The limit is counted in steps of 100 ms, so it is rounded down to a multiple of 100, with a minimum of 100. | A whole number of milliseconds. |
+
+## Next steps
+
+- [Destructive commands](destructive-commands.md): the `zn-gate` check to use instead of the gateway's restricted-command rule, with the six rules and how to turn each one on or off.
+- [Exit codes](exit-codes.md): the exit code of every `zn-gate` command, which differ from the codes `zn analyze` uses here.

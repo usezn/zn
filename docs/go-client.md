@@ -48,6 +48,27 @@ func safeToRead(ctx context.Context, toolResult string) bool {
 
 `NewClient(key)` creates a client. `Analyze(ctx, text)` sends the text and returns a result. `res.Verdict` is `allow` or `block`.
 
+### What you will see
+
+An allowed text prints nothing, and `safeToRead` returns true:
+
+```text
+```
+
+A blocked text prints one line with the verdict, the rule and the evidence id, in that order, and `safeToRead` returns false. The rule name depends on what matched; `example-rule` and `ev_example_0001` here are placeholders:
+
+```text
+not allowed, failing closed: block example-rule ev_example_0001
+```
+
+The same line, with `allow` as the verdict, appears when only part of a long input was checked (see [Read the verdict](#3-read-the-verdict)).
+
+When zn cannot answer, the code prints the error instead and also returns false. For example, with an invalid API key:
+
+```text
+zn could not answer, failing closed: zn: API error 401: Invalid API key
+```
+
 ## 3. Read the verdict
 
 - `res.Blocked()` is true when the verdict is `block`.
@@ -98,6 +119,16 @@ for _, piece := range zn.SplitForAnalyze(longText, 0) {
 }
 ```
 
+To check that nothing is lost, join the pieces with an empty separator and compare the result with the original text:
+
+```go
+longText := strings.Repeat("A sample paragraph of text.\n\n", 2000) // 58,000 units
+pieces := zn.SplitForAnalyze(longText, 0)
+fmt.Println(len(pieces) > 1, strings.Join(pieces, "") == longText)
+```
+
+This prints `true true`: the text is split into more than one piece, and the joined pieces are equal to the original text.
+
 One call covers up to 2,000 characters of input, and each further 1,000 characters (or part of them) is one more call. `res.BilledCalls` says how many calls a request used.
 
 ## 6. Base URL: https only
@@ -121,3 +152,35 @@ The client sends the input text, plus the `long_input`, `threshold` and `mode` o
 - [API quickstart](api-quickstart.md): the same request from curl, Python or Node.js.
 - [API reference](api-reference.md): the Node.js and Python functions.
 - [README of the Go client](https://github.com/usezn/zn/blob/main/go/README.md): options such as `Threshold`, `Monitor` and `NoStore`, timeouts and every result field.
+
+## Troubleshooting
+
+### The module does not download behind a corporate proxy
+
+`go get` fetches modules through the Go module proxy named in `GOPROXY`. Check the current value first:
+
+```sh
+go env GOPROXY
+```
+
+The default is `https://proxy.golang.org,direct`. If your network blocks that host, your company usually runs its own module mirror. Point Go at it, for example:
+
+```sh
+go env -w GOPROXY=https://goproxy.example.com,direct
+```
+
+Replace `https://goproxy.example.com` with the mirror your company gives you. To set it for one command only, use `GOPROXY=https://goproxy.example.com,direct go get github.com/usezn/zn/go`. If your network only allows outbound traffic through an HTTP proxy, set `HTTPS_PROXY` to that proxy before you run `go get`.
+
+### A checksum mismatch stops the download
+
+Go checks every module against `go.sum` and the checksum database named in `GOSUMDB`. A `checksum mismatch` or `SECURITY ERROR` message means the downloaded code is not the code that was published. Do not turn the check off with `GOSUMDB=off`, `GONOSUMDB` or `GOPRIVATE` to get past it. Run `go clean -modcache` and try again, and if the error stays, ask the team that runs your module mirror to check it.
+
+### Check which version is installed
+
+From your module's directory, run:
+
+```sh
+go list -m github.com/usezn/zn/go
+```
+
+It prints the module path and the version your build uses. Add `-u` (`go list -m -u github.com/usezn/zn/go`) to also see whether a newer version exists.
