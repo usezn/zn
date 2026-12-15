@@ -59,6 +59,7 @@ An export lists at most 50,000 action rows by default. The per-agent counts in t
 
 - the JSON `ledger` block has `"truncated": true`, `matched_records`, `exported_records`, `max_rows` and a `truncation_notice`; a CSV ends with a last row whose first cell starts with `TRUNCATED:`;
 - the signed statement records `truncated`, `matched_records` and `max_rows`, so a partial export cannot pass as a complete one;
+- `first_timestamp` and `last_timestamp` (in the JSON `ledger` block and the signed statement) describe only the rows that are in the export, while `matched_first_timestamp` and `matched_last_timestamp` give the span of every matching record, so the two spans differ when rows were cut off;
 - the command prints a warning on stderr and exits `3` (after writing the file and signature, so you can inspect them).
 
 Raise the cap with `--max-rows N` (a whole number, 1 or more), or narrow the period with `--since` and `--until`:

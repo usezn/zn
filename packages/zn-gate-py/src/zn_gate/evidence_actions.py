@@ -249,6 +249,8 @@ def export_agent_actions(
             "tip_record_hash": None,
             "first_timestamp": None,
             "last_timestamp": None,
+            "matched_first_timestamp": None,
+            "matched_last_timestamp": None,
             "exported_at": exported_at,
             "generator": generator,
             "period": {"since": since_day, "until": until_day},
@@ -265,6 +267,8 @@ def export_agent_actions(
     truncated = False
     first_ts: Optional[str] = None
     last_ts: Optional[str] = None
+    matched_first_ts: Optional[str] = None
+    matched_last_ts: Optional[str] = None
 
     for index, rec, verified in check["rows"]:
         ts_raw = rec.get("timestamp")
@@ -311,14 +315,20 @@ def export_agent_actions(
             entry["payload_preview"] = _str_field(rec.get("payload_preview"))
 
         matched_records += 1
-        if len(rows) < max_rows:
+        exported = len(rows) < max_rows
+        if exported:
             rows.append(entry)
         else:
             truncated = True
         if ts:
-            if first_ts is None:
-                first_ts = ts
-            last_ts = ts
+            # first/last describe the rows that are in the export; matched_* cover every match.
+            if matched_first_ts is None:
+                matched_first_ts = ts
+            matched_last_ts = ts
+            if exported:
+                if first_ts is None:
+                    first_ts = ts
+                last_ts = ts
 
         agent_bucket = by_agent_raw.get(agent_name)
         if agent_bucket is None:
@@ -360,6 +370,8 @@ def export_agent_actions(
                 "tip_record_hash": check["tip_record_hash"],
                 "first_timestamp": first_ts,
                 "last_timestamp": last_ts,
+                "matched_first_timestamp": matched_first_ts,
+                "matched_last_timestamp": matched_last_ts,
             },
             "by_agent": by_agent,
             "actions": rows,
@@ -383,6 +395,8 @@ def export_agent_actions(
         "tip_record_hash": check["tip_record_hash"],
         "first_timestamp": first_ts,
         "last_timestamp": last_ts,
+        "matched_first_timestamp": matched_first_ts,
+        "matched_last_timestamp": matched_last_ts,
         "exported_at": exported_at,
         "generator": generator,
         "period": {"since": since_day, "until": until_day},
@@ -712,6 +726,8 @@ def build_export_statement(export_result: Dict[str, Any], export_bytes: bytes) -
         "tip_record_hash": export_result["tip_record_hash"],
         "first_timestamp": export_result["first_timestamp"],
         "last_timestamp": export_result["last_timestamp"],
+        "matched_first_timestamp": export_result["matched_first_timestamp"],
+        "matched_last_timestamp": export_result["matched_last_timestamp"],
         "period": export_result["period"],
         "filters": export_result["filters"],
         "exported_at": export_result["exported_at"],

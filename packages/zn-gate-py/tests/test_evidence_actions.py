@@ -689,3 +689,22 @@ def test_windows_key_made_by_a_racing_process_is_acl_checked_before_it_is_read(t
             ea.load_or_create_hmac_key(str(key))
     finally:
         trust._reset_windows_acl_test_hooks()
+
+
+def test_truncated_export_timestamps_describe_the_exported_rows(tmp_path):
+    ledger = _write_dated_chain(
+        tmp_path / "evidence.jsonl",
+        [{"timestamp": f"2026-10-0{n}T10:00:00Z"} for n in range(1, 7)],
+    )
+    full = ea.export_agent_actions(ledger, format="json")
+    rows = json.loads(full["content"])["actions"]
+    cut = ea.export_agent_actions(ledger, format="json", max_rows=2)
+    assert cut["truncated"] is True
+    doc = json.loads(cut["content"])["ledger"]
+    ts = [r["timestamp"] for r in rows]
+    assert doc["first_timestamp"] == ts[0] and doc["last_timestamp"] == ts[1]
+    assert doc["matched_first_timestamp"] == ts[0] and doc["matched_last_timestamp"] == ts[-1]
+    assert cut["last_timestamp"] == ts[1] and cut["matched_last_timestamp"] == ts[-1]
+    st = ea.build_export_statement(cut, cut["content"].encode("utf-8"))
+    assert st["last_timestamp"] == ts[1] and st["matched_last_timestamp"] == ts[-1]
+    assert full["last_timestamp"] == full["matched_last_timestamp"] == ts[-1]
