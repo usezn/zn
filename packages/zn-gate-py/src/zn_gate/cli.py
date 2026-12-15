@@ -985,6 +985,19 @@ def _write_sig_file(sig_path: str, text: str) -> None:
         raise
 
 
+EXIT_EXPORT_TRUNCATED = 3
+
+
+def _positive_int(text: str) -> int:
+    try:
+        value = int(text)
+    except (TypeError, ValueError):
+        raise argparse.ArgumentTypeError(f"{text!r} is not a whole number")
+    if value < 1:
+        raise argparse.ArgumentTypeError("must be 1 or more")
+    return value
+
+
 def _run_evidence_actions(args: argparse.Namespace) -> int:
     """`evidence actions`: signed per-agent, per-action export (JSON or CSV) and offline verification."""
     verify_target = getattr(args, "verify_export", None)
@@ -1000,6 +1013,13 @@ def _run_evidence_actions(args: argparse.Namespace) -> int:
                 f"Export signature VALID ({res['alg']}, kid {res['kid']}): "
                 f"{res['records']} records ({res['export_format']}), file hash and ledger chain verified."
             )
+            if res.get("truncated"):
+                print(
+                    f"zn-gate: this export is INCOMPLETE: it lists {res['records']} of "
+                    f"{res.get('matched_records')} matching records. Export again with a higher --max-rows.",
+                    file=sys.stderr,
+                )
+                return EXIT_EXPORT_TRUNCATED
             return 0
         print(f"zn-gate: export verification FAILED: {res['error']}", file=sys.stderr)
         return 1
@@ -1014,6 +1034,7 @@ def _run_evidence_actions(args: argparse.Namespace) -> int:
     agent = getattr(args, "agent", None)
     action = getattr(args, "action", None)
     include_preview = bool(getattr(args, "include_preview", False))
+    max_rows = getattr(args, "max_rows", None)
 
     if sign and not output:
         print("zn-gate: --sign needs --output FILE (writes FILE.sig.json alongside the export).", file=sys.stderr)
@@ -1043,6 +1064,7 @@ def _run_evidence_actions(args: argparse.Namespace) -> int:
             until=until,
             include_preview=include_preview,
             generator=f"zn-gate-py {__version__}",
+            **({"max_rows": max_rows} if max_rows is not None else {}),
         )
     except ExportOptionError as err:
         print(f"zn-gate: {err}", file=sys.stderr)
@@ -1113,7 +1135,17 @@ def _run_evidence_actions(args: argparse.Namespace) -> int:
             raw_stdout.write(out_bytes)
             raw_stdout.flush()
 
-    return 0 if res.get("valid") else 1
+    if not res.get("valid"):
+        return 1
+    if res.get("truncated"):
+        print(
+            f"zn-gate: the export is INCOMPLETE. It lists {res['total']} of {res['matched_records']} matching "
+            f"records because of the {res['max_rows']}-row cap. Narrow the period with --since/--until or "
+            "raise the cap with --max-rows N, then export again.",
+            file=sys.stderr,
+        )
+        return EXIT_EXPORT_TRUNCATED
+    return 0
 
 
 def cmd_evidence(args: argparse.Namespace) -> int:
@@ -1122,6 +1154,9 @@ def cmd_evidence(args: argparse.Namespace) -> int:
         return 2
     if getattr(args, "verify_export", None) and getattr(args, "pack_action", None) != "actions":
         print("zn-gate: --verify-export FILE works only with evidence actions: zn-gate evidence actions --verify-export FILE.", file=sys.stderr)
+        return 2
+    if getattr(args, "max_rows", None) is not None and getattr(args, "pack_action", None) != "actions":
+        print("zn-gate: --max-rows works only with evidence actions: zn-gate evidence actions --max-rows N.", file=sys.stderr)
         return 2
     if getattr(args, "pack_action", None) == "pack":
         return _run_evidence_pack(args)
@@ -1508,6 +1543,8 @@ def build_parser() -> argparse.ArgumentParser:
     ev_parser.add_argument("--check", help="With pack: re-check a finished pack folder (files against manifest.json, record hashes where possible) and print its tip hash")
     ev_parser.add_argument("--since", help="With pack or actions: first UTC day to include, YYYY-MM-DD (inclusive)")
     ev_parser.add_argument("--until", help="With pack or actions: last UTC day to include, YYYY-MM-DD (inclusive)")
+    ev_parser.add_argument("--max-rows", type=_positive_int, default=None, metavar="N",
+                           help="With actions: most action rows to export (default 50000). A cut-off export is marked TRUNCATED and exits 3")
     ev_parser.add_argument("--agent", help="With actions: filter to one agent name")
     ev_parser.add_argument("--action", help="With actions: filter to one action (tool) name")
     ev_parser.add_argument("--sign", action="store_true", help="With actions and --output FILE: write a detached cryptographic signature to FILE.sig.json")

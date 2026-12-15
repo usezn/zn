@@ -428,7 +428,7 @@ def test_export_respects_max_rows_bound_on_large_ledger(tmp_path):
     for _ in range(120):
         evidence.log_evidence(
             {
-                "agent_environment": "codex",
+                "agent_environment": "example-agent",
                 "tool_name": "Bash",
                 "verdict": "allow",
                 "payload": "ls",
@@ -443,4 +443,205 @@ def test_export_respects_max_rows_bound_on_large_ledger(tmp_path):
     assert len(doc["actions"]) == 25
     assert doc["ledger"]["truncated"] is True
     assert doc["ledger"]["matched_records"] == 120
-    assert doc["by_agent"]["codex"]["total"] == 120
+    assert doc["by_agent"]["example-agent"]["total"] == 120
+
+
+def _seed_many(tmp_path, n):
+    from zn_gate import evidence
+
+    ledger = str(tmp_path / "evidence.jsonl")
+    for _ in range(n):
+        evidence.log_evidence(
+            {"agent_environment": "example-agent", "tool_name": "Bash", "verdict": "allow", "payload": "ls"},
+            file_path=ledger,
+        )
+    return ledger
+
+
+@pytest.mark.parametrize("fmt", ["json", "csv"])
+def test_truncated_export_is_marked_signed_and_reported_on_verify(tmp_path, fmt):
+    ledger = _seed_many(tmp_path, 12)
+    key_path = tmp_path / "signing.key"
+    key_path.write_text("0123456789abcdef" * 4 + "\n", encoding="utf-8")
+    res = ea.export_agent_actions(ledger, format=fmt, max_rows=5)
+    assert res["truncated"] is True
+    if fmt == "csv":
+        last = list(csv.reader(io.StringIO(res["content"])))[-1]
+        assert last[0].startswith("TRUNCATED:")
+        assert "5 of 12" in last[0]
+    else:
+        doc = json.loads(res["content"])
+        assert doc["ledger"]["truncation_notice"].startswith("TRUNCATED:")
+    raw = res["content"].encode("utf-8")
+    env = ea.sign_export_bytes(res, raw, alg="hmac-sha256", key_path=str(key_path))
+    st = env["statement"]
+    assert st["truncated"] is True and st["matched_records"] == 12 and st["records"] == 5
+    out_file = tmp_path / f"a.{fmt}"
+    out_file.write_bytes(raw)
+    sig_file = tmp_path / f"a.{fmt}.sig.json"
+    sig_file.write_text(ea.signature_envelope_text(env), encoding="utf-8")
+    ver = ea.verify_export_signature(str(out_file), str(sig_file), key_path=str(key_path))
+    assert ver["valid"] is True
+    assert ver["truncated"] is True
+    assert ver["matched_records"] == 12
+
+
+def test_complete_export_has_no_truncation_marker(tmp_path):
+    ledger = _seed_many(tmp_path, 3)
+    res = ea.export_agent_actions(ledger, format="csv", max_rows=10)
+    assert res["truncated"] is False
+    assert "TRUNCATED" not in res["content"]
+
+
+def test_statement_without_truncated_flag_fails_verification(tmp_path):
+    ledger = _seed_many(tmp_path, 2)
+    key_path = tmp_path / "signing.key"
+    key_path.write_text("0123456789abcdef" * 4 + "\n", encoding="utf-8")
+    res = ea.export_agent_actions(ledger, format="json")
+    raw = res["content"].encode("utf-8")
+    statement = ea.build_export_statement(res, raw)
+    del statement["truncated"]
+    key = ea.load_or_create_hmac_key(str(key_path), create=False)
+    import hashlib
+    import hmac as _hmac
+
+    sig = _hmac.new(key, ea._canonical_json(statement), hashlib.sha256).hexdigest()
+    env = {"statement": statement, "signature": {"alg": "HMAC-SHA256", "kid": ea.hmac_kid(key), "sig": sig}}
+    out_file = tmp_path / "a.json"
+    out_file.write_bytes(raw)
+    sig_file = tmp_path / "a.json.sig.json"
+    sig_file.write_text(json.dumps(env), encoding="utf-8")
+    ver = ea.verify_export_signature(str(out_file), str(sig_file), key_path=str(key_path))
+    assert ver["valid"] is False
+    assert "complete" in ver["error"]
+
+
+def test_cli_truncated_export_warns_and_exits_3_and_max_rows_raises_cap(tmp_path):
+    _seed_many(tmp_path, 8)
+    out = tmp_path / "t.csv"
+    cut = _run_cli(tmp_path, "evidence", "actions", "--format", "csv", "--max-rows", "3", "--output", str(out), "--sign")
+    assert cut.returncode == 3, cut.stderr
+    assert "INCOMPLETE" in cut.stderr and "3 of 8" in cut.stderr
+    assert out.exists() and (tmp_path / "t.csv.sig.json").exists()
+    ver = _run_cli(tmp_path, "evidence", "actions", "--verify-export", str(out))
+    assert ver.returncode == 3
+    assert "INCOMPLETE" in ver.stderr
+
+    out2 = tmp_path / "full.csv"
+    full = _run_cli(tmp_path, "evidence", "actions", "--format", "csv", "--max-rows", "8", "--output", str(out2), "--sign")
+    assert full.returncode == 0, full.stderr
+    ver2 = _run_cli(tmp_path, "evidence", "actions", "--verify-export", str(out2))
+    assert ver2.returncode == 0, ver2.stderr
+
+
+def test_cli_max_rows_validation(tmp_path):
+    _seed_many(tmp_path, 1)
+    for bad in ("0", "-2", "abc"):
+        r = _run_cli(tmp_path, "evidence", "actions", "--max-rows", bad)
+        assert r.returncode == 2, (bad, r.stderr)
+    r = _run_cli(tmp_path, "evidence", "--export", "--max-rows", "5")
+    assert r.returncode == 2
+    assert "--max-rows works only with evidence actions" in r.stderr
+
+
+def test_openssl_lookup_skips_a_planted_path_binary(tmp_path, monkeypatch):
+    if os.name != "posix":
+        pytest.skip("POSIX permission model")
+    plant = tmp_path / "bin"
+    plant.mkdir()
+    fake = plant / "openssl"
+    fake.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", str(plant))
+    assert ea._find_openssl() != str(fake)
+    # A user-owned binary is never trusted, even when it is the only one on PATH.
+    from zn_gate import evidence_trust as trust
+
+    assert trust.is_trusted_openssl_binary(str(fake)) is False
+
+
+def test_openssl_trust_refuses_batch_wrappers_and_relative_paths_on_windows():
+    from zn_gate import evidence_trust as trust
+
+    trust._set_windows_acl_test_hooks(platform="nt")
+    try:
+        assert trust.is_trusted_openssl_binary(r"C:\tools\openssl.cmd") is False
+        assert trust.is_trusted_openssl_binary(r"C:\tools\openssl.bat") is False
+        assert trust.is_trusted_openssl_binary("openssl.exe") is False
+    finally:
+        trust._reset_windows_acl_test_hooks()
+
+
+OWNER_SID = "S-1-5-21-111-222-333-1001"
+OWNER_ONLY = "D:PAI(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;" + OWNER_SID + ")"
+SHARED = OWNER_ONLY + "(A;;FR;;;BU)"
+
+
+def _win_hooks(trust, sddl_for):
+    trust._set_windows_acl_test_hooks(
+        platform="nt",
+        user_sid=lambda: OWNER_SID,
+        read_sddl=sddl_for,
+        set_dir_acl=lambda d, sid: None,
+    )
+
+
+def test_windows_existing_hmac_key_with_shared_acl_is_refused(tmp_path):
+    from zn_gate import evidence_trust as trust
+
+    key = tmp_path / "k.key"
+    key.write_text("0123456789abcdef" * 4 + "\n", encoding="utf-8")
+    _win_hooks(trust, lambda p: SHARED if p == str(key) else OWNER_ONLY)
+    try:
+        with pytest.raises(ea.ExportSignError, match="Windows ACL"):
+            ea.load_or_create_hmac_key(str(key), create=False)
+    finally:
+        trust._reset_windows_acl_test_hooks()
+
+
+def test_windows_hmac_key_in_shared_folder_is_refused_and_owner_only_key_is_used(tmp_path):
+    from zn_gate import evidence_trust as trust
+
+    key = tmp_path / "k.key"
+    key.write_text("0123456789abcdef" * 4 + "\n", encoding="utf-8")
+    _win_hooks(trust, lambda p: SHARED if p == str(tmp_path) else OWNER_ONLY)
+    try:
+        with pytest.raises(ea.ExportSignError, match="Windows ACL"):
+            ea.load_or_create_hmac_key(str(key), create=False)
+        _win_hooks(trust, lambda p: OWNER_ONLY)
+        assert len(ea.load_or_create_hmac_key(str(key), create=False)) == 32
+    finally:
+        trust._reset_windows_acl_test_hooks()
+
+
+def test_windows_new_hmac_key_checks_acl_and_is_removed_when_unsafe(tmp_path):
+    from zn_gate import evidence_trust as trust
+
+    key = tmp_path / "newdir" / "k.key"
+    calls = []
+    trust._set_windows_acl_test_hooks(
+        platform="nt",
+        user_sid=lambda: OWNER_SID,
+        read_sddl=lambda p: OWNER_ONLY,
+        set_dir_acl=lambda d, sid: calls.append(d),
+    )
+    try:
+        ea.load_or_create_hmac_key(str(key))
+        assert calls == [str(tmp_path / "newdir")]
+        assert key.exists()
+        key.unlink()
+        _win_hooks(trust, lambda p: SHARED if p == str(key) else OWNER_ONLY)
+        with pytest.raises(ea.ExportSignError):
+            ea.load_or_create_hmac_key(str(key))
+        assert not key.exists()
+    finally:
+        trust._reset_windows_acl_test_hooks()
+
+
+def test_signed_csv_cli_round_trip_records_completeness_in_the_statement(tmp_path):
+    _seed_many(tmp_path, 4)
+    out = tmp_path / "c.csv"
+    r = _run_cli(tmp_path, "evidence", "actions", "--format", "csv", "--output", str(out), "--sign")
+    assert r.returncode == 0, r.stderr
+    st = json.loads((tmp_path / "c.csv.sig.json").read_text(encoding="utf-8"))["statement"]
+    assert st["truncated"] is False and st["matched_records"] == 4 and st["records"] == 4

@@ -7,8 +7,10 @@ grouped and summarized by agent and action (tool_name), plus a detached cryptogr
 file (<output>.sig.json) that can be verified offline.
 
 Zero external dependencies: HMAC-SHA256 uses Python's standard library (hmac, hashlib, secrets).
-Optional asymmetric Ed25519 signing/verification uses `cryptography` when installed or `openssl`
-from an absolute PATH directory; if neither is available, Ed25519 operations fail closed.
+Optional asymmetric Ed25519 signing/verification uses `cryptography` when installed or a trusted
+`openssl` binary (one that no ordinary account can change, and never a .cmd or .bat wrapper); if
+neither is available, Ed25519 operations fail closed. On Windows the HMAC signing key and its
+folder must be readable only by the current account, SYSTEM and Administrators.
 """
 
 from __future__ import annotations
@@ -29,6 +31,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from ._safe_io import open_regular
 from .evidence import EVIDENCE_FILE, EvidenceLedgerError
+from . import evidence_trust as _trust
 from .evidence_pack import parse_day
 from .evidence_timesketch import (
     _read_error_check,
@@ -158,11 +161,26 @@ def _csv_headers(include_preview: bool) -> List[str]:
     return ACTION_CSV_HEADERS + (["reason", "payload_preview"] if include_preview else [])
 
 
-def _render_csv(rows: List[Dict[str, Any]], include_preview: bool) -> str:
+def _truncation_notice(exported: int, matched: int, max_rows: int) -> str:
+    return (
+        f"TRUNCATED: this export lists {exported} of {matched} matching records "
+        f"(row cap {max_rows}). It is not a complete export."
+    )
+
+
+def _render_csv(
+    rows: List[Dict[str, Any]],
+    include_preview: bool,
+    truncation: Optional[str] = None,
+) -> str:
     headers = _csv_headers(include_preview)
     out = [",".join(headers) + "\n"]
     for row in rows:
         cells = [csv_cell(_str_field(row.get(h))) for h in headers]
+        out.append(",".join(cells) + "\n")
+    if truncation:
+        # A last row that cannot be mistaken for an action: the first cell says TRUNCATED.
+        cells = [csv_cell(truncation)] + [csv_cell("") for _ in headers[1:]]
         out.append(",".join(cells) + "\n")
     return "".join(out)
 
@@ -319,7 +337,8 @@ def export_agent_actions(
     break_index = None if chain_verified else check["broken_index"]
 
     if norm_fmt == "csv":
-        content = _render_csv(rows, include_preview)
+        notice = _truncation_notice(len(rows), matched_records, max_rows) if truncated else None
+        content = _render_csv(rows, include_preview, notice)
     else:
         doc = {
             "schema_version": SCHEMA_VERSION,
@@ -334,6 +353,7 @@ def export_agent_actions(
                 "exported_records": len(rows),
                 "max_rows": max_rows,
                 "truncated": truncated,
+                "truncation_notice": _truncation_notice(len(rows), matched_records, max_rows) if truncated else None,
                 "undated_skipped": undated_skipped,
                 "chain_verified": chain_verified,
                 "chain_break_index": break_index,
@@ -404,15 +424,38 @@ def _decode_hmac_key(raw: bytes) -> bytes:
     raise ExportSignError(f"HMAC signing key must be at least {MIN_HMAC_KEY_BYTES} bytes (256 bits).")
 
 
+def _assert_key_private(key_path: str) -> None:
+    """Windows only: the key file and its folder must grant access to no one but the current
+    account, SYSTEM and Administrators. Fails closed. POSIX keys keep the 0600 mode check made
+    by the OS at creation."""
+    if not _trust._is_windows():
+        return
+    try:
+        _trust.assert_owner_only_access(key_path, is_dir=False)
+        parent = os.path.dirname(os.path.abspath(key_path))
+        _trust.assert_owner_only_access(parent, is_dir=True)
+    except ValueError as e:
+        raise ExportSignError(str(e)) from e
+    except OSError as e:
+        raise ExportSignError(f"Cannot check the access to the signing key {key_path}: {e.strerror or e}") from e
+
+
 def load_or_create_hmac_key(key_path: str, *, create: bool = True) -> bytes:
     """Load an HMAC-SHA256 key from key_path, or generate a 256-bit key atomically (0600) if missing."""
     if os.path.lexists(key_path):
+        _assert_key_private(key_path)
         return _decode_hmac_key(_read_key_file(key_path))
     if not create:
         raise ExportSignError(f"Signing key not found: {key_path}")
     parent = os.path.dirname(key_path)
     if parent:
+        made_parent = not os.path.isdir(parent)
         os.makedirs(parent, mode=0o700, exist_ok=True)
+        if made_parent and _trust._is_windows():
+            try:
+                _trust.secure_private_key_dir(parent)
+            except ValueError as e:
+                raise ExportSignError(str(e)) from e
     key_bytes = secrets.token_bytes(32)
     payload = (key_bytes.hex() + "\n").encode("ascii")
     flags = (
@@ -434,6 +477,14 @@ def load_or_create_hmac_key(key_path: str, *, create: bool = True) -> bytes:
         os.write(fd, payload)
     finally:
         os.close(fd)
+    try:
+        _assert_key_private(key_path)
+    except ExportSignError:
+        try:
+            os.unlink(key_path)
+        except OSError:
+            pass
+        raise
     return key_bytes
 
 
@@ -442,19 +493,33 @@ def hmac_kid(key_bytes: bytes) -> str:
 
 
 def _find_openssl() -> Optional[str]:
-    """Locate openssl only in absolute PATH directories (never a relative directory)."""
-    path_env = os.environ.get("PATH", "")
-    names = ("openssl.exe", "openssl.cmd", "openssl.bat") if os.name == "nt" else ("openssl",)
-    for d in path_env.split(os.pathsep):
-        if not d or not os.path.isabs(d):
+    """Locate a trusted openssl: well-known system folders first, then absolute PATH directories.
+
+    The binary is handed the private key path, so it is used only when no ordinary account can
+    change it (see evidence_trust.is_trusted_openssl_binary); a planted binary earlier on PATH is
+    skipped. Windows accepts openssl.exe only, never a .cmd or .bat wrapper."""
+    if os.name == "nt":
+        name = "openssl.exe"
+        known = [r"C:\Program Files\OpenSSL-Win64\bin\openssl.exe", r"C:\Program Files\Git\usr\bin\openssl.exe"]
+    else:
+        name = "openssl"
+        known = ["/usr/bin/openssl", "/usr/local/bin/openssl", "/opt/homebrew/bin/openssl"]
+    candidates = list(known)
+    for d in os.environ.get("PATH", "").split(os.pathsep):
+        if d and os.path.isabs(d):
+            candidates.append(os.path.join(d, name))
+    seen = set()
+    for cand in candidates:
+        if cand in seen:
             continue
-        for name in names:
-            cand = os.path.join(d, name)
-            try:
-                if stat.S_ISREG(os.stat(cand).st_mode) and os.access(cand, os.X_OK):
-                    return cand
-            except OSError:
+        seen.add(cand)
+        try:
+            if not stat.S_ISREG(os.stat(cand).st_mode) or not os.access(cand, os.X_OK):
                 continue
+        except OSError:
+            continue
+        if _trust.is_trusted_openssl_binary(cand):
+            return cand
     return None
 
 
@@ -504,7 +569,7 @@ def _ed25519_sign(message: bytes, key_path: str) -> Tuple[str, str]:
 
     openssl = _find_openssl()
     if not openssl:
-        raise ExportSignError("Ed25519 signing requires the 'cryptography' package or 'openssl' on PATH.")
+        raise ExportSignError("Ed25519 signing requires the 'cryptography' package or a trusted 'openssl' binary.")
     tmp_dir = tempfile.mkdtemp(prefix="zn-ed25519-")
     try:
         if os.name == "posix":
@@ -582,7 +647,7 @@ def _ed25519_verify(message: bytes, sig_b64u: str, expected_kid: str, key_path: 
 
     openssl = _find_openssl()
     if not openssl:
-        raise ExportSignError("Ed25519 verification requires the 'cryptography' package or 'openssl' on PATH.")
+        raise ExportSignError("Ed25519 verification requires the 'cryptography' package or a trusted 'openssl' binary.")
     tmp_dir = tempfile.mkdtemp(prefix="zn-ed25519-")
     try:
         if os.name == "posix":
@@ -629,6 +694,9 @@ def build_export_statement(export_result: Dict[str, Any], export_bytes: bytes) -
         "export_format": export_result["export_format"],
         "export_sha256": hashlib.sha256(export_bytes).hexdigest(),
         "records": export_result["total"],
+        "matched_records": export_result["matched_records"],
+        "max_rows": export_result["max_rows"],
+        "truncated": export_result["truncated"] is True,
         "ledger_total": export_result["ledger_total"],
         "chain_verified": export_result["valid"] is True,
         "chain_break_index": export_result["broken_index"],
@@ -700,7 +768,8 @@ def verify_export_signature(
     """
     def _fail(msg: str, *, sig_ok: bool = False, hash_ok: bool = False, chain_ok: bool = False,
               alg: Optional[str] = None, kid: Optional[str] = None,
-              records: Optional[int] = None, export_format: Optional[str] = None) -> Dict[str, Any]:
+              records: Optional[int] = None, export_format: Optional[str] = None,
+              truncated: Optional[bool] = None, matched_records: Optional[int] = None) -> Dict[str, Any]:
         return {
             "valid": False,
             "signature_valid": sig_ok,
@@ -710,6 +779,8 @@ def verify_export_signature(
             "kid": kid,
             "records": records,
             "export_format": export_format,
+            "truncated": truncated,
+            "matched_records": matched_records,
             "error": msg,
         }
 
@@ -801,6 +872,13 @@ def verify_export_signature(
             "Signature is valid, but the underlying evidence ledger chain did not verify when exported.",
             sig_ok=True, hash_ok=True, chain_ok=False, alg=alg, kid=kid, records=records, export_format=export_format,
         )
+    truncated = statement.get("truncated")
+    matched = statement.get("matched_records") if isinstance(statement.get("matched_records"), int) else None
+    if not isinstance(truncated, bool):
+        return _fail(
+            "The signed statement does not say whether the export is complete (missing 'truncated').",
+            sig_ok=True, hash_ok=True, chain_ok=True, alg=alg, kid=kid, records=records, export_format=export_format,
+        )
     return {
         "valid": True,
         "signature_valid": True,
@@ -810,5 +888,7 @@ def verify_export_signature(
         "kid": kid,
         "records": records,
         "export_format": export_format,
+        "truncated": truncated,
+        "matched_records": matched,
         "error": None,
     }
