@@ -451,11 +451,18 @@ def load_or_create_hmac_key(key_path: str, *, create: bool = True) -> bytes:
     if parent:
         made_parent = not os.path.isdir(parent)
         os.makedirs(parent, mode=0o700, exist_ok=True)
-        if made_parent and _trust._is_windows():
+        if _trust._is_windows():
+            # Before any key is written: a new folder is made owner-only, an existing one must
+            # already be (the check refuses a shared or permissive folder).
             try:
-                _trust.secure_private_key_dir(parent)
+                if made_parent:
+                    _trust.secure_private_key_dir(parent)
+                else:
+                    _trust.assert_owner_only_access(os.path.abspath(parent), is_dir=True)
             except ValueError as e:
                 raise ExportSignError(str(e)) from e
+            except OSError as e:
+                raise ExportSignError(f"Cannot check the access to {parent}: {e.strerror or e}") from e
     key_bytes = secrets.token_bytes(32)
     payload = (key_bytes.hex() + "\n").encode("ascii")
     flags = (
@@ -468,6 +475,8 @@ def load_or_create_hmac_key(key_path: str, *, create: bool = True) -> bytes:
     try:
         fd = os.open(key_path, flags, 0o600)
     except FileExistsError:
+        # Another process made the key first: check the folder and the file before reading it.
+        _assert_key_private(key_path)
         return _decode_hmac_key(_read_key_file(key_path))
     except OSError as e:
         raise ExportSignError(f"Cannot create signing key {key_path}: {e.strerror or e}") from e

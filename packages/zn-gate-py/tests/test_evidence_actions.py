@@ -653,3 +653,39 @@ def test_windows_owner_rights_and_creator_owner_entries_are_accepted():
     sddl = "D:PAI(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;OW)(A;;FA;;;CO)(A;;FA;;;" + OWNER_SID + ")"
     assert trust.sddl_owner_only_violation(sddl, OWNER_SID) is None
     assert trust.sddl_owner_only_violation(sddl + "(A;;FR;;;WD)", OWNER_SID) == "WD"
+
+
+def test_windows_existing_shared_parent_is_refused_before_a_key_is_created(tmp_path):
+    from zn_gate import evidence_trust as trust
+
+    key = tmp_path / "k.key"
+    _win_hooks(trust, lambda p: SHARED if p == str(tmp_path) else OWNER_ONLY)
+    try:
+        with pytest.raises(ea.ExportSignError, match="Windows ACL"):
+            ea.load_or_create_hmac_key(str(key))
+        assert not key.exists()
+    finally:
+        trust._reset_windows_acl_test_hooks()
+
+
+def test_windows_key_made_by_a_racing_process_is_acl_checked_before_it_is_read(tmp_path, monkeypatch):
+    from zn_gate import evidence_trust as trust
+
+    key = tmp_path / "k.key"
+    real_lexists = os.path.lexists
+    state = {"first": True}
+
+    def lexists(p):
+        if str(p) == str(key) and state["first"]:
+            state["first"] = False
+            key.write_text("0123456789abcdef" * 4 + "\n", encoding="utf-8")  # appears after the first look
+            return False
+        return real_lexists(p)
+
+    monkeypatch.setattr(ea.os.path, "lexists", lexists)
+    _win_hooks(trust, lambda p: SHARED if p == str(key) else OWNER_ONLY)
+    try:
+        with pytest.raises(ea.ExportSignError, match="Windows ACL"):
+            ea.load_or_create_hmac_key(str(key))
+    finally:
+        trust._reset_windows_acl_test_hooks()
