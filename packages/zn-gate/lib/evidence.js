@@ -535,9 +535,15 @@ function logEvidence(event, filePath = EVIDENCE_FILE, opts = {}) {
           }
         } catch (_) { /* ignore malformed config in fail-open hook path */ }
       }
+      // _beforeAutoCheckpoint is a test-only hook (internal): it lets a test append another
+      // record after the write lock is released and before the checkpoint is signed.
+      if (typeof opts._beforeAutoCheckpoint === 'function') opts._beforeAutoCheckpoint();
+      // The checkpoint takes record_count and tip_record_hash from its own verified read of the
+      // ledger (not from finalRecord), so a record appended meanwhile cannot pair a count with
+      // the wrong tip.
       ck.maybeAutoCheckpoint({
         ledgerPath: filePath,
-        tipRecordHash: finalRecord.record_hash,
+        verifyLedgerFn: verifyEvidenceLedger,
         intervalRecords: intervalRecords || ck.DEFAULT_INTERVAL_RECORDS,
         intervalSeconds: intervalSeconds || ck.DEFAULT_INTERVAL_SECONDS,
         keyDir: opts.keyDir,

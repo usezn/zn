@@ -23,6 +23,7 @@ const PACK_SIG_NAME = 'checkpoint.sig.json';
 const DEFAULT_INTERVAL_RECORDS = 100;
 const DEFAULT_INTERVAL_SECONDS = 3600;
 const OPENSSL_TIMEOUT_MS = 1000;
+const WIN_TOOL_TIMEOUT_MS = 5000;
 const WARN_INTERVAL_MS = 5 * 60 * 1000;
 
 const HEX64_RE = /^[0-9a-f]{64}$/;
@@ -320,7 +321,7 @@ function assertOwnerOnlyAccess(targetPath, { isDir = false } = {}) {
   if (isDir ? !st.isDirectory() : !st.isFile()) {
     throw new Error(`Refused unexpected file type: ${targetPath}`);
   }
-  if (process.platform !== 'win32') {
+  if (!isWindowsPlatform()) {
     if (typeof process.getuid === 'function' && st.uid !== process.getuid()) {
       throw new Error(`Refused ${isDir ? 'key directory' : 'private key'} not owned by current user: ${targetPath}`);
     }
@@ -328,15 +329,168 @@ function assertOwnerOnlyAccess(targetPath, { isDir = false } = {}) {
       throw new Error(`Refused ${isDir ? 'key directory' : 'private key'} with overly permissive mode ${(st.mode & 0o777).toString(8)}: ${targetPath}`);
     }
   } else {
+    // Fail closed: if the ACL cannot be read and checked, the key is not used.
+    const label = isDir ? 'key directory' : 'private key';
+    let sddl;
+    let userSid;
     try {
-      const out = execFileSync('icacls', [targetPath], { encoding: 'utf8', timeout: OPENSSL_TIMEOUT_MS, windowsHide: true });
-      if (/\b(?:Everyone|BUILTIN\\Users|Authenticated Users)\b/i.test(out)) {
-        throw new Error(`Refused ${isDir ? 'key directory' : 'private key'} with shared Windows ACL: ${targetPath}`);
-      }
+      userSid = currentWindowsUserSid();
+      sddl = readWindowsSddl(targetPath);
     } catch (e) {
-      if (e && /Refused/.test(e.message)) throw e;
+      throw new Error(`Refused ${label}: its Windows ACL could not be checked (${e.message}): ${targetPath}`);
+    }
+    let offender;
+    try {
+      offender = sddlOwnerOnlyViolation(sddl, userSid);
+    } catch (e) {
+      throw new Error(`Refused ${label}: its Windows ACL could not be parsed (${e.message}): ${targetPath}`);
+    }
+    if (offender !== null) {
+      throw new Error(`Refused ${label} with a Windows ACL that grants access to ${offender}: ${targetPath}`);
     }
   }
+}
+
+/* ---------------- Windows ACL Checks (SDDL) ---------------- */
+
+const SID_SYSTEM = 'S-1-5-18';
+const SID_ADMINISTRATORS = 'S-1-5-32-544';
+const SID_TRUSTED_INSTALLER = 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464';
+const SDDL_SID_ALIASES = { SY: SID_SYSTEM, BA: SID_ADMINISTRATORS };
+const SDDL_RIGHTS = {
+  GA: 0x10000000, GR: 0x80000000, GW: 0x40000000, GX: 0x20000000,
+  RC: 0x20000, SD: 0x10000, WD: 0x40000, WO: 0x80000,
+  CC: 0x1, DC: 0x2, LC: 0x4, SW: 0x8, RP: 0x10, WP: 0x20, DT: 0x40, LO: 0x80, CR: 0x100,
+  FA: 0x1f01ff, FR: 0x120089, FW: 0x120116, FX: 0x1200a0,
+  KA: 0xf003f, KR: 0x20019, KW: 0x20006, KX: 0x20019,
+};
+// Rights that let a principal change a file's content, or replace, rename or re-permission it.
+const FILE_WRITE_RIGHTS = 0x2 | 0x4 | 0x10000 | 0x40000 | 0x80000 | 0x2000000 | 0x10000000 | 0x40000000;
+// Rights on a directory that let a principal remove, rename or re-permission what it holds.
+const DIR_WRITE_RIGHTS = 0x40 | 0x10000 | 0x40000 | 0x80000 | 0x2000000 | 0x10000000 | 0x40000000;
+const DENY_ACE_TYPES = new Set(['D', 'OD', 'XD']);
+
+const _winHooks = { platform: null, readSddl: null, userSid: null };
+let _cachedWinUserSid = null;
+function _setWindowsAclTestHooks(hooks) {
+  Object.assign(_winHooks, hooks || {});
+  _cachedWinUserSid = null;
+}
+function _resetWindowsAclTestHooks() {
+  _winHooks.platform = null;
+  _winHooks.readSddl = null;
+  _winHooks.userSid = null;
+  _cachedWinUserSid = null;
+}
+function isWindowsPlatform() {
+  return (_winHooks.platform || process.platform) === 'win32';
+}
+
+function windowsSystemTool(exeName) {
+  const sysRoot = process.env.SystemRoot && path.win32.isAbsolute(process.env.SystemRoot) ? process.env.SystemRoot : 'C:\\Windows';
+  return path.win32.join(sysRoot, 'System32', exeName);
+}
+
+function currentWindowsUserSid() {
+  if (typeof _winHooks.userSid === 'function') return _winHooks.userSid();
+  if (_cachedWinUserSid) return _cachedWinUserSid;
+  const out = execFileSync(windowsSystemTool('whoami.exe'), ['/user', '/fo', 'csv', '/nh'], {
+    encoding: 'utf8',
+    timeout: WIN_TOOL_TIMEOUT_MS,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    windowsHide: true,
+  });
+  const m = /"(S-1-[0-9]+(?:-[0-9]+)+)"\s*$/m.exec(out);
+  if (!m) throw new Error('could not read the current account SID');
+  _cachedWinUserSid = m[1];
+  return _cachedWinUserSid;
+}
+
+function decodeToolText(buf) {
+  if (buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe) return buf.slice(2).toString('utf16le');
+  if (buf.length >= 2 && buf[1] === 0x00) return buf.toString('utf16le');
+  return buf.toString('utf8');
+}
+
+// Returns the SDDL DACL string of one file or directory (icacls /save), or throws.
+function readWindowsSddl(targetPath) {
+  if (typeof _winHooks.readSddl === 'function') return _winHooks.readSddl(targetPath);
+  return withPrivateTempDir((tmp) => {
+    const outFile = path.join(tmp, 'acl.txt');
+    execFileSync(windowsSystemTool('icacls.exe'), [targetPath, '/save', outFile, '/q'], {
+      timeout: WIN_TOOL_TIMEOUT_MS,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
+    });
+    const text = decodeToolText(fs.readFileSync(outFile));
+    const lines = text.split(/\r?\n/).filter((l) => l.length > 0);
+    const sddl = lines.find((l, i) => i > 0 && /^(?:O:|G:|D:)/.test(l));
+    if (!sddl) throw new Error('icacls returned no security descriptor');
+    return sddl;
+  });
+}
+
+function parseSddlRights(rights) {
+  if (/^0x[0-9a-f]+$/i.test(rights)) return Number.parseInt(rights.slice(2), 16);
+  if (rights.length === 0 || rights.length % 2 !== 0) return 0xffffffff;
+  let mask = 0;
+  for (let i = 0; i < rights.length; i += 2) {
+    const v = SDDL_RIGHTS[rights.slice(i, i + 2).toUpperCase()];
+    if (v === undefined) return 0xffffffff; // unknown right: assume the worst
+    mask = (mask | v) >>> 0;
+  }
+  return mask >>> 0;
+}
+
+/**
+ * Parses the DACL of an SDDL string into [{ type, flags, inheritOnly, rights, sid }]. Throws when
+ * there is no DACL, the DACL is null (no access control) or an entry cannot be read.
+ */
+function parseSddlDacl(sddl) {
+  if (typeof sddl !== 'string') throw new Error('no security descriptor');
+  const m = /^(?:O:(?:[A-Z]{2}|S-[0-9-]+))?(?:G:(?:[A-Z]{2}|S-[0-9-]+))?D:([A-Z_]*)((?:\([^()]*\))*)/.exec(sddl.trim());
+  if (!m) throw new Error('the security descriptor has no DACL');
+  if (m[1].includes('NO_ACCESS_CONTROL')) throw new Error('the DACL is null (no access control)');
+  const aces = [];
+  const re = /\(([^()]*)\)/g;
+  let a;
+  while ((a = re.exec(m[2])) !== null) {
+    const f = a[1].split(';');
+    if (f.length < 6) throw new Error(`unreadable ACL entry (${a[1]})`);
+    const type = f[0].toUpperCase();
+    const flags = f[1].toUpperCase();
+    const flagTokens = flags.match(/.{1,2}/g) || [];
+    const sidRaw = f[5].toUpperCase();
+    const sid = SDDL_SID_ALIASES[sidRaw] || sidRaw;
+    aces.push({ type, flags, inheritOnly: flagTokens.includes('IO'), rights: parseSddlRights(f[2]), sid });
+  }
+  return aces;
+}
+
+// Owner-only rule for key files and the key directory: every entry that grants access to this
+// object must be for the current account, SYSTEM or Administrators. Returns the first other
+// principal found, or null.
+function sddlOwnerOnlyViolation(sddl, userSid) {
+  if (typeof userSid !== 'string' || !/^S-1-[0-9-]+$/.test(userSid)) throw new Error('no current account SID');
+  const allowed = new Set([userSid.toUpperCase(), SID_SYSTEM, SID_ADMINISTRATORS]);
+  for (const ace of parseSddlDacl(sddl)) {
+    if (DENY_ACE_TYPES.has(ace.type) || ace.inheritOnly) continue;
+    if (!allowed.has(ace.sid)) return ace.sid;
+  }
+  return null;
+}
+
+// Returns the first principal other than SYSTEM, Administrators or TrustedInstaller that can
+// modify or replace this object, or null.
+function sddlWriteByUntrustedPrincipal(sddl, { isDir = false } = {}) {
+  const trusted = new Set([SID_SYSTEM, SID_ADMINISTRATORS, SID_TRUSTED_INSTALLER]);
+  const mask = isDir ? DIR_WRITE_RIGHTS : FILE_WRITE_RIGHTS;
+  for (const ace of parseSddlDacl(sddl)) {
+    if (DENY_ACE_TYPES.has(ace.type) || ace.inheritOnly) continue;
+    if (trusted.has(ace.sid)) continue;
+    if ((ace.rights & mask) !== 0) return ace.sid;
+  }
+  return null;
 }
 
 function appendLineFsync(filePath, line) {
@@ -363,13 +517,17 @@ function appendLineFsync(filePath, line) {
   }
 }
 
-function withSidecarLock(sidecarPath, fn) {
+// waitMs: how long to wait for a busy lock (0 = one attempt). onBusy: if given, its result is
+// returned when the lock stays busy, instead of an error.
+function withSidecarLock(sidecarPath, fn, { waitMs = 5000, onBusy = null } = {}) {
   const lockPath = sidecarPath + '.lock';
   ensurePrivateDir(path.dirname(sidecarPath));
   const token = `${process.pid}-${Date.now()}-${crypto.randomBytes(6).toString('hex')}`;
-  const deadline = Date.now() + 5000;
+  const deadline = Date.now() + Math.max(0, waitMs);
   let acquired = false;
-  while (Date.now() < deadline) {
+  let first = true;
+  while (first || Date.now() < deadline) {
+    first = false;
     try {
       const fd = fs.openSync(lockPath, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, FILE_MODE);
       try {
@@ -390,10 +548,13 @@ function withSidecarLock(sidecarPath, fn) {
       } catch (_) {
         continue;
       }
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+      if (Date.now() < deadline) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
     }
   }
-  if (!acquired) throw new Error(`Could not acquire checkpoint lock: ${lockPath}`);
+  if (!acquired) {
+    if (typeof onBusy === 'function') return onBusy();
+    throw new Error(`Could not acquire checkpoint lock: ${lockPath}`);
+  }
   try {
     return fn();
   } finally {
@@ -442,16 +603,68 @@ function findAbsoluteOpensslCandidates() {
     add(process.env.ZN_OPENSSL_BIN);
     return candidates;
   }
-  const defaults = process.platform === 'win32'
+  // Every candidate, the override included, must also pass isTrustedOpensslBinary.
+  const defaults = isWindowsPlatform()
     ? ['C:\\Program Files\\OpenSSL-Win64\\bin\\openssl.exe', 'C:\\Program Files\\Git\\usr\\bin\\openssl.exe']
     : ['/usr/bin/openssl', '/usr/local/bin/openssl', '/opt/homebrew/bin/openssl'];
   for (const d of defaults) add(d);
   const pathEnv = process.env.PATH || '';
-  const exeName = process.platform === 'win32' ? 'openssl.exe' : 'openssl';
+  const exeName = isWindowsPlatform() ? 'openssl.exe' : 'openssl';
   for (const dir of pathEnv.split(path.delimiter)) {
     if (dir && path.isAbsolute(dir)) add(path.join(dir, exeName));
   }
   return candidates;
+}
+
+function pathChain(p) {
+  const chain = [];
+  let cur = path.dirname(p);
+  for (;;) {
+    chain.push(cur);
+    const up = path.dirname(cur);
+    if (up === cur) break;
+    cur = up;
+  }
+  return chain;
+}
+
+/**
+ * A signature is only as trustworthy as the verifier binary, so an OpenSSL binary is used only
+ * when no ordinary account can change it. POSIX: the binary (after resolving links) and every
+ * directory above it, and above the path that was given, are owned by root and not writable by
+ * group or others. Windows: only an absolute *.exe (never .cmd or .bat) that no principal other
+ * than SYSTEM, Administrators or TrustedInstaller can modify or replace, nor any folder above it.
+ * Any error means not trusted.
+ */
+function isTrustedOpensslBinary(bin) {
+  try {
+    if (typeof bin !== 'string' || bin.length === 0) return false;
+    if (isWindowsPlatform()) {
+      if (!path.win32.isAbsolute(bin) || !/\.exe$/i.test(bin)) return false;
+      const st = fs.lstatSync(bin);
+      if (st.isSymbolicLink() || !st.isFile()) return false;
+      if (sddlWriteByUntrustedPrincipal(readWindowsSddl(bin), { isDir: false }) !== null) return false;
+      for (const dir of pathChain(bin)) {
+        if (sddlWriteByUntrustedPrincipal(readWindowsSddl(dir), { isDir: true }) !== null) return false;
+      }
+      return true;
+    }
+    if (!path.isAbsolute(bin)) return false;
+    const real = fs.realpathSync(bin);
+    const st = fs.statSync(real);
+    if (!st.isFile()) return false;
+    const rootOwnedNotShared = (s) => s.uid === 0 && (s.mode & 0o022) === 0;
+    if (!rootOwnedNotShared(st)) return false;
+    const lst = fs.lstatSync(bin);
+    if (lst.isSymbolicLink() && !rootOwnedNotShared(lst)) return false;
+    for (const dir of new Set([...pathChain(bin), ...pathChain(real)])) {
+      const ds = fs.statSync(dir);
+      if (!ds.isDirectory() || !rootOwnedNotShared(ds)) return false;
+    }
+    return true;
+  } catch (_) {
+    return false;
+  }
 }
 
 function probeOpensslMldsa() {
@@ -460,6 +673,7 @@ function probeOpensslMldsa() {
   for (const bin of findAbsoluteOpensslCandidates()) {
     try {
       if (!fs.existsSync(bin)) continue;
+      if (!isTrustedOpensslBinary(bin)) continue;
       const out = execFileSync(bin, ['list', '-signature-algorithms'], {
         encoding: 'utf8',
         timeout: OPENSSL_TIMEOUT_MS,
@@ -1305,14 +1519,31 @@ function _resetAutoBackoff() {
   _lastAutoFailAt = null;
 }
 
+function autoCheckpointDue(last, total, intervalRecords, intervalSeconds, nowMs) {
+  if (!last) return total >= intervalRecords;
+  const deltaRecords = total - last.record_count;
+  if (deltaRecords <= 0) return false;
+  if (deltaRecords >= intervalRecords) return true;
+  const lastMs = Date.parse(last.timestamp_utc);
+  const deltaSec = Number.isFinite(lastMs) ? (nowMs - lastMs) / 1000 : Infinity;
+  return deltaSec >= intervalSeconds;
+}
+
 /**
  * Automatic interval checkpointing for logEvidence.
- * Fail-open: never throws, never spawns subprocesses (native node:crypto only),
- * backs off both warnings and signing attempts for WARN_INTERVAL_MS on failure.
+ * Fail-open for the caller: it never throws. On any failure it signs nothing, prints a
+ * rate-limited warning and backs off signing attempts for WARN_INTERVAL_MS. It signs only with
+ * the native node:crypto backend (it never starts OpenSSL). On Windows, checking the key ACLs
+ * runs whoami and icacls (only when a checkpoint is due). It never waits for the sidecar lock:
+ * if another process holds it, this checkpoint is skipped and a later record retries.
+ * Before signing, like createCheckpoint, it verifies the ledger hash chain and every existing
+ * checkpoint, and it takes record_count and tip_record_hash from the same verified read of the
+ * ledger, so a record appended by another writer in the meantime cannot pair a count with the
+ * wrong tip. A damaged ledger or sidecar is never signed over.
  */
 function maybeAutoCheckpoint({
   ledgerPath,
-  tipRecordHash,
+  verifyLedgerFn,
   intervalRecords = DEFAULT_INTERVAL_RECORDS,
   intervalSeconds = DEFAULT_INTERVAL_SECONDS,
   nowMs = Date.now(),
@@ -1321,6 +1552,8 @@ function maybeAutoCheckpoint({
 }) {
   try {
     if (_lastAutoFailAt !== null && nowMs - _lastAutoFailAt < WARN_INTERVAL_MS) return null;
+    // Without a ledger verifier nothing can be checked, so nothing is signed.
+    if (typeof verifyLedgerFn !== 'function') return null;
     const kDir = keyDir || defaultKeyDir(path.dirname(ledgerPath));
     if (!hasAllActiveKeyFiles(kDir)) return null;
     const backend = probeBackend({ allowSubprocess: false });
@@ -1329,36 +1562,52 @@ function maybeAutoCheckpoint({
     const sPath = sidecarPath || defaultSidecarPath(ledgerPath);
     return withSidecarLock(sPath, () => {
       const last = readLastSidecarRecord(sPath);
-      const raw = readRegularUtf8(ledgerPath);
-      let total = 0;
-      for (let i = 0; i < raw.length; i++) if (raw.charCodeAt(i) === 10) total++;
-      if (raw.length > 0 && raw.charCodeAt(raw.length - 1) !== 10) total++;
-      if (total < 1) return null;
 
-      let due = false;
-      if (!last) {
-        due = total >= intervalRecords;
-      } else {
-        const deltaRecords = total - last.record_count;
-        const lastMs = Date.parse(last.timestamp_utc);
-        const deltaSec = Number.isFinite(lastMs) ? (nowMs - lastMs) / 1000 : Infinity;
-        if (deltaRecords >= intervalRecords || (deltaRecords > 0 && deltaSec >= intervalSeconds)) {
-          due = true;
+      // Cheap pre-check on the raw line count, so most calls stop here without a full verify.
+      // This count is only used to decide whether to look closer; it is never signed.
+      const raw = readRegularUtf8(ledgerPath);
+      let approxTotal = 0;
+      for (let i = 0; i < raw.length; i++) if (raw.charCodeAt(i) === 10) approxTotal++;
+      if (raw.length > 0 && raw.charCodeAt(raw.length - 1) !== 10) approxTotal++;
+      if (approxTotal < 1) return null;
+      if (!autoCheckpointDue(last, approxTotal, intervalRecords, intervalSeconds, nowMs)) return null;
+
+      // Full verification before signing. record_count and tip_record_hash both come from one
+      // verifyLedgerFn result, i.e. one read of the ledger.
+      let total;
+      let tip;
+      if (last) {
+        const pre = verifyCheckpoints({ ledgerPath, sidecarPath: sPath, keyDir: kDir, verifyLedgerFn, intervalRecords });
+        if (pre.exitCode !== 0) {
+          throw new Error(`existing checkpoints or the ledger failed verification: ${pre.error}`);
         }
+        if (pre.hasCheckpoints !== true || pre.latest_checkpoint_hash !== last.checkpoint_hash) {
+          throw new Error('the checkpoint sidecar changed during verification');
+        }
+        total = pre.total;
+        tip = pre.tip_record_hash;
+      } else {
+        const ledger = verifyLedgerFn(ledgerPath);
+        if (!ledger || ledger.valid !== true) {
+          throw new Error(`the evidence ledger failed verification: ${ledger && ledger.error}`);
+        }
+        total = ledger.total;
+        tip = ledger.tip_record_hash;
       }
-      if (!due) return null;
+      if (!Number.isInteger(total) || total < 1 || typeof tip !== 'string' || !HEX64_RE.test(tip)) return null;
+      if (!autoCheckpointDue(last, total, intervalRecords, intervalSeconds, nowMs)) return null;
 
       const res = buildAndAppendCheckpoint({
         ledgerPath,
         sidecarPath: sPath,
         keyDir: kDir,
         recordCount: total,
-        tipRecordHash,
+        tipRecordHash: tip,
         backend,
         now: new Date(nowMs),
       });
       return res.record;
-    });
+    }, { waitMs: 0, onBusy: () => null });
   } catch (e) {
     if (_lastAutoFailAt === null || nowMs - _lastAutoFailAt >= WARN_INTERVAL_MS) {
       _lastAutoFailAt = nowMs;
@@ -1817,6 +2066,13 @@ module.exports = {
   checkpointSigningInput,
   packSigningInput,
   probeBackend,
+  isTrustedOpensslBinary,
+  parseSddlDacl,
+  sddlOwnerOnlyViolation,
+  sddlWriteByUntrustedPrincipal,
+  assertOwnerOnlyAccess,
+  _setWindowsAclTestHooks,
+  _resetWindowsAclTestHooks,
   _resetBackendCache,
   _resetAutoBackoff,
   generateHybridKeyPair,

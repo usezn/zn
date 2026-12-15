@@ -278,7 +278,7 @@ test('rotation, terminal handoff enforcement, and crash recovery including parti
   ck._resetAutoBackoff();
   const autoRes = ck.maybeAutoCheckpoint({
     ledgerPath,
-    tipRecordHash: evidence.verifyEvidenceLedger(ledgerPath).tip_record_hash,
+    verifyLedgerFn: evidence.verifyEvidenceLedger,
     intervalRecords: 1,
     keyDir,
     sidecarPath,
@@ -343,7 +343,23 @@ test('evidence pack signing and verification (trusted, embedded-only, --require-
   assert.equal(chkEmbOk.ok, true);
   assert.match(chkEmbOk.signature.statusText, /embedded key only/);
 
-  // Tamper manifest.json after signing -> fails
+  // No --key-dir: the local key folder under ZN_HOME is used (znHome from stats.js). It returns a result, not a throw.
+  const savedZnHome = process.env.ZN_HOME;
+  try {
+    process.env.ZN_HOME = dir; // dir/keys is the key folder created above
+    const chkHome = evidence.checkEvidencePack(packDir);
+    assert.equal(chkHome.ok, true, JSON.stringify(chkHome.problems));
+    assert.match(chkHome.signature.statusText, /SIGNED \(trusted key/);
+    process.env.ZN_HOME = path.join(dir, 'no-such-home');
+    const chkNoHome = evidence.checkEvidencePack(packDir, { requireSignature: true });
+    assert.equal(chkNoHome.ok, false);
+    assert.equal(chkNoHome.exitCode, 1);
+  } finally {
+    if (savedZnHome === undefined) delete process.env.ZN_HOME;
+    else process.env.ZN_HOME = savedZnHome;
+  }
+
+  // Tamper checkpoint.sig.json (flip one bit of the ML-DSA-65 signature) -> fails
   const sigPath = path.join(packDir, ck.PACK_SIG_NAME);
   const origSig = fs.readFileSync(sigPath, 'utf8');
   const sigObj = JSON.parse(origSig);
@@ -352,6 +368,21 @@ test('evidence pack signing and verification (trusted, embedded-only, --require-
   const chkTamper = evidence.checkEvidencePack(packDir, { keyDir });
   assert.equal(chkTamper.ok, false);
   assert.equal(chkTamper.exitCode, 1);
+
+  // Restore the signature: the pack verifies again
+  fs.writeFileSync(sigPath, origSig, 'utf8');
+  const chkRestored = evidence.checkEvidencePack(packDir, { keyDir, requireSignature: true });
+  assert.equal(chkRestored.ok, true, JSON.stringify(chkRestored.problems));
+
+  // Tamper manifest.json after signing (every listed file still matches it) -> fails on manifest_sha256
+  const manifestPath = path.join(packDir, 'manifest.json');
+  const manifestObj = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  manifestObj.tampered_after_signing = true;
+  fs.writeFileSync(manifestPath, JSON.stringify(manifestObj, null, 2) + '\n', 'utf8');
+  const chkManifest = evidence.checkEvidencePack(packDir, { keyDir });
+  assert.equal(chkManifest.ok, false);
+  assert.equal(chkManifest.exitCode, 1);
+  assert.match(JSON.stringify(chkManifest), /manifest_sha256 does not match manifest\.json/);
 });
 
 /* ---------------- 6. Hook Auto-Checkpointing, Backoff, File Safety & Truncated Tail ---------------- */
@@ -397,6 +428,264 @@ test('auto-checkpointing in logEvidence, symlink refusal, and truncated-tail rec
     const vSym = ck.verifyCheckpoints({ ledgerPath, sidecarPath: symSidecar, keyDir, verifyLedgerFn: evidence.verifyEvidenceLedger });
     assert.equal(vSym.exitCode, 1);
     assert.match(vSym.error, /Refused symlink/);
+  }
+});
+
+test('auto-checkpoint: count and tip from one verified read; nothing signed over a tampered ledger or sidecar', (t) => {
+  const backend = ck.probeBackend({ allowSubprocess: false });
+  if (!backend.available) {
+    t.skip('Native node:crypto ML-DSA-65 unavailable');
+    return;
+  }
+  const verifyLedgerFn = evidence.verifyEvidenceLedger;
+  const sidecarLines = (p) => (fs.existsSync(p) ? fs.readFileSync(p, 'utf8').split('\n').filter((l) => l.length > 0) : []);
+  const log = (ledgerPath, keyDir, sidecarPath, payload, extra = {}) => evidence.logEvidence(
+    { agent: 'a', action: 'b', verdict: 'allow', payload },
+    ledgerPath,
+    { noStats: true, _plainPreview: true, checkpointIntervalRecords: 1, keyDir, sidecarPath, ...extra },
+  );
+  const setup = (prefix, records) => {
+    const dir = tempDir(t, prefix);
+    const ledgerPath = records > 0 ? makeLedger(dir, records) : path.join(dir, 'evidence.jsonl');
+    const keyDir = path.join(dir, 'keys');
+    const sidecarPath = path.join(dir, ck.SIDECAR_NAME);
+    const kg = ck.keygen({ ledgerPath, keyDir, sidecarPath, verifyLedgerFn });
+    assert.equal(kg.exitCode, 0, kg.error);
+    return { dir, ledgerPath, keyDir, sidecarPath };
+  };
+  const tamperLedgerRecord = (ledgerPath, index) => {
+    const lines = fs.readFileSync(ledgerPath, 'utf8').split('\n').filter((l) => l.length > 0);
+    const rec = JSON.parse(lines[index]);
+    rec.payload_preview = 'changed after the fact';
+    lines[index] = JSON.stringify(rec);
+    fs.writeFileSync(ledgerPath, lines.join('\n') + '\n', 'utf8');
+  };
+
+  // 1. Another writer appends between our write and the checkpoint: the signed pair must be
+  //    (record_count, tip) of one ledger read, never (N+1, hash of record N).
+  {
+    const s = setup('zn-ck-race-', 0);
+    ck._resetAutoBackoff();
+    let other = null;
+    const mine = log(s.ledgerPath, s.keyDir, s.sidecarPath, 'mine', {
+      _beforeAutoCheckpoint: () => {
+        other = log(s.ledgerPath, s.keyDir, s.sidecarPath, 'other writer', { noAutoCheckpoint: true });
+      },
+    });
+    assert.ok(mine && other);
+    const lines = sidecarLines(s.sidecarPath);
+    assert.equal(lines.length, 1);
+    const cp = JSON.parse(lines[0]);
+    assert.equal(cp.record_count, 2);
+    assert.equal(cp.tip_record_hash, other.record_hash);
+    assert.notEqual(cp.tip_record_hash, mine.record_hash);
+    const v = ck.verifyCheckpoints({ ledgerPath: s.ledgerPath, sidecarPath: s.sidecarPath, keyDir: s.keyDir, verifyLedgerFn });
+    assert.equal(v.exitCode, 0, v.error);
+    // Later checkpoints keep verifying.
+    ck._resetAutoBackoff();
+    log(s.ledgerPath, s.keyDir, s.sidecarPath, 'next');
+    const v2 = ck.verifyCheckpoints({ ledgerPath: s.ledgerPath, sidecarPath: s.sidecarPath, keyDir: s.keyDir, verifyLedgerFn });
+    assert.equal(v2.exitCode, 0, v2.error);
+    assert.equal(v2.verified_count, 2);
+    assert.equal(v2.latest_record_count, 3);
+  }
+
+  // 2. Tampered ledger, no checkpoint yet -> no checkpoint is signed.
+  {
+    const s = setup('zn-ck-tamper-ledger-first-', 0);
+    makeLedger(s.dir, 2);
+    tamperLedgerRecord(s.ledgerPath, 0);
+    ck._resetAutoBackoff();
+    assert.ok(log(s.ledgerPath, s.keyDir, s.sidecarPath, 'after tamper'));
+    assert.equal(sidecarLines(s.sidecarPath).length, 0);
+  }
+
+  // 3. Tampered ledger with existing checkpoints -> no new checkpoint.
+  {
+    const s = setup('zn-ck-tamper-ledger-', 2);
+    const before = sidecarLines(s.sidecarPath);
+    assert.equal(before.length, 1);
+    tamperLedgerRecord(s.ledgerPath, 0);
+    ck._resetAutoBackoff();
+    assert.ok(log(s.ledgerPath, s.keyDir, s.sidecarPath, 'after tamper'));
+    assert.deepEqual(sidecarLines(s.sidecarPath), before);
+  }
+
+  // 4. Tampered earlier sidecar line -> no new checkpoint (and the hook path still logs).
+  {
+    const s = setup('zn-ck-tamper-sidecar-', 2);
+    const lines = sidecarLines(s.sidecarPath);
+    assert.equal(lines.length, 1);
+    const cp = JSON.parse(lines[0]);
+    cp.timestamp_utc = cp.timestamp_utc.startsWith('2000') ? '2001-01-01T00:00:00Z' : '2000-01-01T00:00:00Z';
+    const tampered = ck.canonicalJson(cp);
+    fs.writeFileSync(s.sidecarPath, tampered + '\n', 'utf8');
+    ck._resetAutoBackoff();
+    const rec = log(s.ledgerPath, s.keyDir, s.sidecarPath, 'after sidecar tamper');
+    assert.ok(rec);
+    assert.deepEqual(sidecarLines(s.sidecarPath), [tampered]);
+    assert.equal(verifyLedgerFn(s.ledgerPath).total, 3);
+  }
+
+  // 5. Tampered earlier (not last) sidecar line -> full sidecar verification refuses to sign.
+  {
+    const s = setup('zn-ck-tamper-sidecar-early-', 2);
+    ck._resetAutoBackoff();
+    log(s.ledgerPath, s.keyDir, s.sidecarPath, 'second checkpoint');
+    const lines = sidecarLines(s.sidecarPath);
+    assert.equal(lines.length, 2);
+    const cp = JSON.parse(lines[0]);
+    cp.timestamp_utc = cp.timestamp_utc.startsWith('2000') ? '2001-01-01T00:00:00Z' : '2000-01-01T00:00:00Z';
+    const tampered = [ck.canonicalJson(cp), lines[1]];
+    fs.writeFileSync(s.sidecarPath, tampered.join('\n') + '\n', 'utf8');
+    ck._resetAutoBackoff();
+    assert.ok(log(s.ledgerPath, s.keyDir, s.sidecarPath, 'after early sidecar tamper'));
+    assert.deepEqual(sidecarLines(s.sidecarPath), tampered);
+  }
+  ck._resetAutoBackoff();
+});
+
+test('auto-checkpoint never waits for a busy sidecar lock: it skips and a later record retries', (t) => {
+  const backend = ck.probeBackend({ allowSubprocess: false });
+  if (!backend.available) {
+    t.skip('Native node:crypto ML-DSA-65 unavailable');
+    return;
+  }
+  const dir = tempDir(t, 'zn-ck-busy-');
+  const ledgerPath = path.join(dir, 'evidence.jsonl');
+  const keyDir = path.join(dir, 'keys');
+  const sidecarPath = path.join(dir, ck.SIDECAR_NAME);
+  assert.equal(ck.keygen({ ledgerPath, keyDir, sidecarPath, verifyLedgerFn: evidence.verifyEvidenceLedger }).exitCode, 0);
+  const opts = { noStats: true, _plainPreview: true, checkpointIntervalRecords: 1, keyDir, sidecarPath };
+  const lockPath = sidecarPath + '.lock';
+  fs.writeFileSync(lockPath, 'held by another process', { mode: 0o600 });
+  ck._resetAutoBackoff();
+  const started = Date.now();
+  const rec = evidence.logEvidence({ agent: 'a', action: 'b', verdict: 'allow', payload: 'busy' }, ledgerPath, opts);
+  assert.ok(rec);
+  assert.ok(Date.now() - started < 2000, 'the hook path waited for the sidecar lock');
+  assert.equal(fs.existsSync(sidecarPath) ? fs.readFileSync(sidecarPath, 'utf8').length : 0, 0);
+  fs.unlinkSync(lockPath);
+  // No back-off after a busy lock: the next record checkpoints.
+  evidence.logEvidence({ agent: 'a', action: 'b', verdict: 'allow', payload: 'free' }, ledgerPath, opts);
+  const v = ck.verifyCheckpoints({ ledgerPath, sidecarPath, keyDir, verifyLedgerFn: evidence.verifyEvidenceLedger });
+  assert.equal(v.exitCode, 0, v.error);
+  assert.equal(v.latest_record_count, 2);
+});
+
+test('Windows key ACL: only the current account, SYSTEM and Administrators; fail closed when it cannot be read', (t) => {
+  const user = 'S-1-5-21-1111-2222-3333-1001';
+  const other = 'S-1-5-21-1111-2222-3333-1002';
+  assert.equal(ck.sddlOwnerOnlyViolation(`D:PAI(A;;FA;;;${user})(A;;FA;;;SY)(A;;FA;;;BA)`, user), null);
+  assert.equal(ck.sddlOwnerOnlyViolation(`O:${user}G:SYD:PAI(A;;FA;;;${user})(A;;FA;;;SY)`, user), null);
+  assert.equal(ck.sddlOwnerOnlyViolation(`O:BAG:SYD:PAI(A;;FA;;;${user})(A;;FR;;;${other})`, user), other);
+  // Inherit-only entries do not apply to the object itself; deny entries never grant.
+  assert.equal(ck.sddlOwnerOnlyViolation(`D:AI(A;ID;FA;;;${user})(A;OICIIOID;GA;;;CO)(D;;FA;;;WD)`, user), null);
+  // A named other account, even read-only, is refused; so are shared groups.
+  assert.equal(ck.sddlOwnerOnlyViolation(`D:PAI(A;;FA;;;${user})(A;;FR;;;${other})`, user), other);
+  assert.equal(ck.sddlOwnerOnlyViolation(`D:PAI(A;;FA;;;${user})(A;;0x1200a9;;;BU)`, user), 'BU');
+  assert.equal(ck.sddlOwnerOnlyViolation(`D:PAI(A;;FA;;;${user})(A;;FR;;;WD)`, user), 'WD');
+  assert.equal(ck.sddlOwnerOnlyViolation(`D:PAI(A;;FA;;;${user})(A;;FA;;;AU)`, user), 'AU');
+  assert.throws(() => ck.sddlOwnerOnlyViolation('D:NO_ACCESS_CONTROL', user));
+  assert.throws(() => ck.sddlOwnerOnlyViolation('O:BAG:SY', user));
+  assert.throws(() => ck.sddlOwnerOnlyViolation(`D:PAI(A;;FA)`, user));
+
+  const dir = tempDir(t, 'zn-ck-winacl-');
+  const keyFile = path.join(dir, 'k.key');
+  fs.writeFileSync(keyFile, 'x', { mode: 0o600 });
+  t.after(() => ck._resetWindowsAclTestHooks());
+  const goodSddl = `D:PAI(A;;FA;;;${user})(A;;FA;;;SY)(A;;FA;;;BA)`;
+
+  ck._setWindowsAclTestHooks({ platform: 'win32', userSid: () => user, readSddl: () => goodSddl });
+  assert.doesNotThrow(() => ck.assertOwnerOnlyAccess(keyFile));
+
+  ck._setWindowsAclTestHooks({ readSddl: () => `${goodSddl.replace('D:PAI', 'D:PAI')}(A;;FR;;;${other})` });
+  assert.throws(() => ck.assertOwnerOnlyAccess(keyFile), new RegExp(`grants access to ${other}`));
+
+  ck._setWindowsAclTestHooks({ readSddl: () => { throw new Error('Command failed: icacls.exe (exit code 5)'); } });
+  assert.throws(() => ck.assertOwnerOnlyAccess(keyFile), /could not be checked/);
+
+  ck._setWindowsAclTestHooks({ readSddl: () => { const e = new Error('spawnSync icacls.exe ETIMEDOUT'); e.code = 'ETIMEDOUT'; throw e; } });
+  assert.throws(() => ck.assertOwnerOnlyAccess(keyFile), /could not be checked/);
+
+  ck._setWindowsAclTestHooks({ readSddl: () => goodSddl, userSid: () => { throw new Error('whoami failed'); } });
+  assert.throws(() => ck.assertOwnerOnlyAccess(keyFile), /could not be checked/);
+
+  ck._setWindowsAclTestHooks({ readSddl: () => 'garbage', userSid: () => user });
+  assert.throws(() => ck.assertOwnerOnlyAccess(keyFile), /could not be parsed/);
+  ck._resetWindowsAclTestHooks();
+});
+
+test('OpenSSL trust: only binaries ordinary accounts cannot change; a planted openssl never verifies', (t) => {
+  // Windows rules, checked with mocked access lists.
+  const progFiles = 'D:PAI(A;;FA;;;S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464)(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1200a9;;;BU)(A;OICIIO;GA;;;CO)(A;;0x1200a9;;;S-1-15-2-1)';
+  assert.equal(ck.sddlWriteByUntrustedPrincipal(progFiles, { isDir: false }), null);
+  assert.equal(ck.sddlWriteByUntrustedPrincipal(progFiles, { isDir: true }), null);
+  assert.equal(ck.sddlWriteByUntrustedPrincipal('D:PAI(A;;FA;;;SY)(A;;0x1301bf;;;BU)', { isDir: false }), 'BU');
+  assert.equal(ck.sddlWriteByUntrustedPrincipal('D:PAI(A;;FA;;;SY)(A;;FA;;;S-1-5-21-1-2-3-1001)', { isDir: false }), 'S-1-5-21-1-2-3-1001');
+  assert.equal(ck.sddlWriteByUntrustedPrincipal('D:PAI(A;;FA;;;SY)(A;;0x4;;;AU)', { isDir: true }), null); // create folders only
+  assert.equal(ck.sddlWriteByUntrustedPrincipal('D:PAI(A;;FA;;;SY)(A;;DT;;;AU)', { isDir: true }), 'AU');
+  assert.equal(ck.sddlWriteByUntrustedPrincipal('D:PAI(A;;FA;;;SY)(A;;ZZ;;;BU)', { isDir: false }), 'BU'); // unknown right = worst case
+  t.after(() => ck._resetWindowsAclTestHooks());
+  ck._setWindowsAclTestHooks({ platform: 'win32', readSddl: () => progFiles });
+  assert.equal(ck.isTrustedOpensslBinary('C:\\Tools\\openssl.cmd'), false);
+  assert.equal(ck.isTrustedOpensslBinary('C:\\Tools\\openssl.bat'), false);
+  assert.equal(ck.isTrustedOpensslBinary('openssl.exe'), false);
+  ck._resetWindowsAclTestHooks();
+
+  if (process.platform === 'win32') return; // POSIX ownership rules below
+  const dir = tempDir(t, 'zn-ck-fakessl-');
+  const binDir = path.join(dir, 'bin');
+  fs.mkdirSync(binDir, { mode: 0o700 });
+  const fake = path.join(binDir, 'openssl');
+  // A fake verifier that claims ML-DSA-65 support and accepts every signature.
+  fs.writeFileSync(fake, '#!/bin/sh\necho ML-DSA-65\nexit 0\n', { mode: 0o755 });
+  assert.equal(ck.isTrustedOpensslBinary(fake), false);
+  assert.equal(ck.isTrustedOpensslBinary('openssl'), false);
+
+  const saved = { PATH: process.env.PATH, ZN_OPENSSL_BIN: process.env.ZN_OPENSSL_BIN, ZN_TEST_FORCE_OPENSSL: process.env.ZN_TEST_FORCE_OPENSSL };
+  t.after(() => {
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    ck._resetBackendCache();
+  });
+
+  // A signed ledger with one flipped signature bit.
+  const nativeOk = ck.probeBackend({ allowSubprocess: false }).available;
+  let ledgerPath;
+  let keyDir;
+  let sidecarPath;
+  if (nativeOk) {
+    ledgerPath = makeLedger(dir, 2);
+    keyDir = path.join(dir, 'keys');
+    sidecarPath = path.join(dir, ck.SIDECAR_NAME);
+    assert.equal(ck.keygen({ ledgerPath, keyDir, sidecarPath, verifyLedgerFn: evidence.verifyEvidenceLedger }).exitCode, 0);
+    const cp = JSON.parse(fs.readFileSync(sidecarPath, 'utf8').trim());
+    cp.signatures.ml_dsa_65 = flipFirstBitB64(cp.signatures.ml_dsa_65);
+    fs.writeFileSync(sidecarPath, ck.canonicalJson(cp) + '\n', 'utf8');
+  }
+
+  process.env.ZN_TEST_FORCE_OPENSSL = '1';
+  // 1. Planted earlier on PATH: never chosen.
+  delete process.env.ZN_OPENSSL_BIN;
+  process.env.PATH = binDir + path.delimiter + (saved.PATH || '');
+  ck._resetBackendCache();
+  const b1 = ck.probeBackend({ allowSubprocess: true });
+  assert.notEqual(b1.openssl, fake);
+  if (nativeOk) {
+    const v = ck.verifyCheckpoints({ ledgerPath, sidecarPath, keyDir, verifyLedgerFn: evidence.verifyEvidenceLedger });
+    assert.notEqual(v.exitCode, 0);
+  }
+  // 2. Named by ZN_OPENSSL_BIN: refused, so no verifier at all (exit 3), never a pass.
+  process.env.ZN_OPENSSL_BIN = fake;
+  ck._resetBackendCache();
+  const b2 = ck.probeBackend({ allowSubprocess: true });
+  assert.equal(b2.available, false);
+  if (nativeOk) {
+    const v = ck.verifyCheckpoints({ ledgerPath, sidecarPath, keyDir, verifyLedgerFn: evidence.verifyEvidenceLedger });
+    assert.equal(v.exitCode, 3);
   }
 });
 

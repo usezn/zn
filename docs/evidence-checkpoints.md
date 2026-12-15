@@ -1,6 +1,8 @@
 # Signed Evidence Ledger Checkpoints (Ed25519 + ML-DSA-65)
 
-`zn-gate` supports optional hybrid Ed25519 + ML-DSA-65 (FIPS 204) signatures over the evidence ledger chain head at intervals and in evidence packs, verified by `zn-gate evidence --verify` and `zn-gate evidence pack --check DIR`.
+`zn-gate` supports optional hybrid Ed25519 + ML-DSA-65 (FIPS 204) signatures over the evidence ledger chain head (checkpoints) and in evidence packs, verified by `zn-gate evidence --verify` and `zn-gate evidence pack --check DIR`.
+
+Checkpoints are written by `zn-gate evidence keygen`, `zn-gate evidence checkpoint` and key rotation in both packages. Only the Node.js package (`zn-gate` on npm) also writes them automatically at intervals while it records events; the Python package (`zn-gate-py`) does not, so with it run `zn-gate evidence checkpoint` yourself (for example from a scheduled task). See [Automatic checkpoints](#automatic-checkpoints-nodejs-only).
 
 ## What a signed checkpoint proves — and what it does not
 
@@ -36,6 +38,26 @@ zn-gate evidence pack --out ./audit-pack
 zn-gate evidence pack --check ./audit-pack --require-signature --expect-key <64-hex-key-fingerprint>
 ```
 
+## Automatic checkpoints (Node.js only)
+
+Once keys exist, the Node.js package signs a new checkpoint while it records an event when either:
+
+- `evidence.checkpointIntervalRecords` records (default `100`) were added since the last checkpoint, or
+- at least one record was added and `evidence.checkpointIntervalSeconds` seconds (default `3600`) have passed since the last checkpoint.
+
+Set them in `config.json` next to the ledger (`~/.zn/config.json`, or `$ZN_HOME/config.json`); each must be a whole number of 1 or more, and any other value uses the default:
+
+```json
+{
+  "evidence": {
+    "checkpointIntervalRecords": 100,
+    "checkpointIntervalSeconds": 3600
+  }
+}
+```
+
+Before it signs, it verifies the whole ledger hash chain and every existing checkpoint, the same checks as `zn-gate evidence checkpoint`, and the signed record count and tip come from that one verified read. If anything fails, it signs nothing, prints a warning (at most every 5 minutes) and goes on recording events; run `zn-gate evidence --verify` to see why. It never waits for another process that is writing a checkpoint: that record is skipped and a later one retries. It only uses ML-DSA-65 built into Node.js (OpenSSL 3.5 or later); it never starts an `openssl` program.
+
 ## Key rotation and suspected key compromise
 
 - **Planned rotation:** Run `zn-gate evidence keygen --rotate`. The command persists the new key pair to `pending-*` files first, signs a terminal handoff checkpoint with the old key, archives the old public keys under `trusted/<key_id>/`, installs the new key pair (removing the old private keys), and signs the first checkpoint with the new key. If interrupted mid-rotation, re-run `zn-gate evidence keygen --rotate` to resume or cleanly restart.
@@ -56,4 +78,17 @@ If `~/.zn/evidence.checkpoints.jsonl` ends with an incomplete line (for example 
 - `0`: Verified OK.
 - `1`: Verification failed (tamper, broken chain, invalid signature, anchor mismatch, missing required checkpoints/signature, untrusted signer under `--require-signature`, active keys with missing sidecar, or truncated tail).
 - `2`: Invalid CLI arguments.
-- `3`: ML-DSA-65 runtime backend unavailable (requires Node.js with OpenSSL 3.5+ ML-DSA-65 support or an OpenSSL 3.5+ CLI binary on `PATH`).
+- `3`: ML-DSA-65 is not available. The Node.js package needs Node.js built with OpenSSL 3.5 or later, or a trusted OpenSSL 3.5+ `openssl` program; the Python package always needs a trusted OpenSSL 3.5+ `openssl` program.
+
+## Which `openssl` program is trusted
+
+A signature check is only as good as the program that runs it, so an `openssl` program is used only when ordinary accounts cannot change it:
+
+- Linux and macOS: the program, after following links, and every folder above it must be owned by root and not writable by group or others (for example `/usr/bin/openssl`). A copy installed by your own account, such as a Homebrew install owned by you, is not used.
+- Windows: only an `openssl.exe` (never `.cmd` or `.bat`) that only SYSTEM, Administrators or TrustedInstaller can change, in a folder they alone can change (for example under `C:\Program Files`).
+
+`ZN_OPENSSL_BIN` and the folders on `PATH` are only looked at for such programs; any other is skipped.
+
+## Private key permissions
+
+Keys are refused unless only your account can read them. Linux and macOS: the key folder and private key files must be owned by you, with no access for group or others (`0700` and `0600`). Windows: their access list may only grant access to your account, SYSTEM and Administrators; if the access list cannot be read, the key is refused.

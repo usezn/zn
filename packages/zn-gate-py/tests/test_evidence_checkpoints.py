@@ -332,3 +332,128 @@ def test_hardening_non_lf_tail_tampered_earlier_sidecar_and_key_perms(tmp_path: 
                 ck.load_verified_active_key_pair(key_dir, backend)
         finally:
             os.chmod(key_dir, 0o700)
+
+
+USER_SID = "S-1-5-21-1111-2222-3333-1001"
+OTHER_SID = "S-1-5-21-1111-2222-3333-1002"
+GOOD_SDDL = f"D:PAI(A;;FA;;;{USER_SID})(A;;FA;;;SY)(A;;FA;;;BA)"
+PROGRAM_FILES_SDDL = (
+    "D:PAI(A;;FA;;;S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464)(A;;FA;;;SY)(A;;FA;;;BA)"
+    "(A;;0x1200a9;;;BU)(A;OICIIO;GA;;;CO)(A;;0x1200a9;;;S-1-15-2-1)"
+)
+
+
+@pytest.fixture
+def win_hooks():
+    yield ck._set_windows_acl_test_hooks
+    ck._reset_windows_acl_test_hooks()
+
+
+def test_windows_key_acl_owner_only_and_fail_closed(tmp_path: Path, win_hooks) -> None:
+    v = ck.sddl_owner_only_violation
+    assert v(GOOD_SDDL, USER_SID) is None
+    assert v(f"O:{USER_SID}G:SYD:PAI(A;;FA;;;{USER_SID})(A;;FA;;;SY)", USER_SID) is None
+    # Inherit-only entries do not apply to the object itself; deny entries never grant.
+    assert v(f"D:AI(A;ID;FA;;;{USER_SID})(A;OICIIOID;GA;;;CO)(D;;FA;;;WD)", USER_SID) is None
+    # A named other account, even read-only, is refused; so are shared groups.
+    assert v(f"D:PAI(A;;FA;;;{USER_SID})(A;;FR;;;{OTHER_SID})", USER_SID) == OTHER_SID
+    assert v(f"O:BAG:SYD:PAI(A;;FA;;;{USER_SID})(A;;FR;;;{OTHER_SID})", USER_SID) == OTHER_SID
+    assert v(f"D:PAI(A;;FA;;;{USER_SID})(A;;0x1200a9;;;BU)", USER_SID) == "BU"
+    assert v(f"D:PAI(A;;FA;;;{USER_SID})(A;;FR;;;WD)", USER_SID) == "WD"
+    assert v(f"D:PAI(A;;FA;;;{USER_SID})(A;;FA;;;AU)", USER_SID) == "AU"
+    for bad in ("D:NO_ACCESS_CONTROL", "O:BAG:SY", "D:PAI(A;;FA)"):
+        with pytest.raises(ValueError):
+            v(bad, USER_SID)
+
+    key_file = tmp_path / "k.key"
+    key_file.write_text("x", encoding="utf-8")
+    os.chmod(key_file, 0o600)
+
+    win_hooks(platform="nt", user_sid=lambda: USER_SID, read_sddl=lambda _p: GOOD_SDDL)
+    ck.assert_owner_only_access(key_file)
+
+    win_hooks(read_sddl=lambda _p: GOOD_SDDL + f"(A;;FR;;;{OTHER_SID})")
+    with pytest.raises(ValueError, match=f"grants access to {OTHER_SID}"):
+        ck.assert_owner_only_access(key_file)
+
+    def icacls_fails(_p: str) -> str:
+        raise subprocess.CalledProcessError(5, "icacls.exe")
+
+    def icacls_times_out(_p: str) -> str:
+        raise subprocess.TimeoutExpired("icacls.exe", 5)
+
+    for reader in (icacls_fails, icacls_times_out):
+        win_hooks(read_sddl=reader)
+        with pytest.raises(ValueError, match="could not be checked"):
+            ck.assert_owner_only_access(key_file)
+
+    def whoami_fails() -> str:
+        raise RuntimeError("whoami failed")
+
+    win_hooks(read_sddl=lambda _p: GOOD_SDDL, user_sid=whoami_fails)
+    with pytest.raises(ValueError, match="could not be checked"):
+        ck.assert_owner_only_access(key_file)
+
+    win_hooks(read_sddl=lambda _p: "garbage", user_sid=lambda: USER_SID)
+    with pytest.raises(ValueError, match="could not be parsed"):
+        ck.assert_owner_only_access(key_file)
+
+
+def test_openssl_trust_planted_binary_never_verifies(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, win_hooks) -> None:
+    w = ck.sddl_write_by_untrusted_principal
+    assert w(PROGRAM_FILES_SDDL, is_dir=False) is None
+    assert w(PROGRAM_FILES_SDDL, is_dir=True) is None
+    assert w("D:PAI(A;;FA;;;SY)(A;;0x1301bf;;;BU)", is_dir=False) == "BU"
+    assert w("D:PAI(A;;FA;;;SY)(A;;FA;;;S-1-5-21-1-2-3-1001)", is_dir=False) == "S-1-5-21-1-2-3-1001"
+    assert w("D:PAI(A;;FA;;;SY)(A;;0x4;;;AU)", is_dir=True) is None  # create folders only
+    assert w("D:PAI(A;;FA;;;SY)(A;;DT;;;AU)", is_dir=True) == "AU"
+    assert w("D:PAI(A;;FA;;;SY)(A;;ZZ;;;BU)", is_dir=False) == "BU"  # unknown right = worst case
+    win_hooks(platform="nt", read_sddl=lambda _p: PROGRAM_FILES_SDDL)
+    assert ck.is_trusted_openssl_binary(r"C:\Tools\openssl.cmd") is False
+    assert ck.is_trusted_openssl_binary(r"C:\Tools\openssl.bat") is False
+    assert ck.is_trusted_openssl_binary("openssl.exe") is False
+    ck._reset_windows_acl_test_hooks()
+
+    if os.name == "nt":
+        return  # POSIX ownership rules below
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(mode=0o700)
+    fake = bin_dir / "openssl"
+    # A fake verifier that claims ML-DSA-65 support and accepts every signature.
+    fake.write_text("#!/bin/sh\necho ML-DSA-65\nexit 0\n", encoding="utf-8")
+    os.chmod(fake, 0o755)
+    assert ck.is_trusted_openssl_binary(str(fake)) is False
+    assert ck.is_trusted_openssl_binary("openssl") is False
+
+    monkeypatch.delenv("ZN_OPENSSL_BIN", raising=False)
+    ck._reset_backend_cache()
+    real_ok = ck.probe_backend()["available"]
+    ledger = key_dir = sidecar = None
+    if real_ok:
+        ledger = _make_ledger(tmp_path, 2)
+        key_dir = str(tmp_path / "keys")
+        sidecar = str(tmp_path / ck.SIDECAR_NAME)
+        kg = ck.keygen(ledger_path=ledger, verify_ledger_fn=evidence.verify_evidence_ledger, key_dir=key_dir, sidecar_path=sidecar)
+        assert kg["exit_code"] == 0, kg.get("error")
+        cp = json.loads(Path(sidecar).read_text(encoding="utf-8").strip())
+        cp["signatures"]["ml_dsa_65"] = _flip_first_bit_b64(cp["signatures"]["ml_dsa_65"])
+        Path(sidecar).write_text(ck.canonical_json(cp) + "\n", encoding="utf-8")
+
+    try:
+        # 1. Planted earlier on PATH: never chosen.
+        monkeypatch.setenv("PATH", str(bin_dir) + os.pathsep + os.environ.get("PATH", ""))
+        ck._reset_backend_cache()
+        assert ck.probe_backend().get("openssl") != str(fake)
+        if real_ok:
+            res = ck.verify_checkpoints(ledger_path=ledger, sidecar_path=sidecar, key_dir=key_dir, verify_ledger_fn=evidence.verify_evidence_ledger)
+            assert res["exit_code"] != 0
+        # 2. Named by ZN_OPENSSL_BIN: refused, so no verifier at all (exit 3), never a pass.
+        monkeypatch.setenv("ZN_OPENSSL_BIN", str(fake))
+        ck._reset_backend_cache()
+        assert ck.probe_backend()["available"] is False
+        if real_ok:
+            res = ck.verify_checkpoints(ledger_path=ledger, sidecar_path=sidecar, key_dir=key_dir, verify_ledger_fn=evidence.verify_evidence_ledger)
+            assert res["exit_code"] == 3
+    finally:
+        monkeypatch.undo()
+        ck._reset_backend_cache()

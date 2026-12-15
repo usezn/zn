@@ -7,6 +7,7 @@ import calendar
 import datetime as _dt
 import hashlib
 import json
+import ntpath
 import os
 import re
 import secrets
@@ -36,6 +37,7 @@ PACK_SIG_NAME = "checkpoint.sig.json"
 DEFAULT_INTERVAL_RECORDS = 100
 DEFAULT_INTERVAL_SECONDS = 3600
 OPENSSL_TIMEOUT_S = 1.0
+WIN_TOOL_TIMEOUT_S = 5.0
 
 HEX64_RE = re.compile(r"[0-9a-f]{64}")
 UTC_TS_RE = re.compile(r"(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})Z")
@@ -340,20 +342,196 @@ def assert_owner_only_access(target_path: str | Path, *, is_dir: bool = False) -
     if not is_dir and not stat.S_ISREG(st.st_mode):
         raise ValueError(f"Refused non-regular file: {target_path}")
     kind = "key directory" if is_dir else "private key"
-    if os.name != "nt":
+    if not _is_windows():
         if hasattr(os, "getuid") and st.st_uid != os.getuid():
             raise ValueError(f"Refused {kind} not owned by current user: {target_path}")
         if (st.st_mode & 0o077) != 0:
             raise ValueError(f"Refused {kind} with overly permissive mode {oct(st.st_mode & 0o777)}: {target_path}")
     else:
+        # Fail closed: if the ACL cannot be read and checked, the key is not used.
         try:
-            proc = subprocess.run(["icacls", str(target_path)], capture_output=True, text=True, timeout=OPENSSL_TIMEOUT_S, check=False)
-            if proc.returncode == 0 and re.search(r"\b(?:Everyone|BUILTIN\\Users|Authenticated Users)\b", proc.stdout, re.I):
-                raise ValueError(f"Refused {kind} with shared Windows ACL: {target_path}")
-        except ValueError:
-            raise
-        except Exception:
-            pass
+            user_sid = _current_windows_user_sid()
+            sddl = _read_windows_sddl(str(target_path))
+        except Exception as e:  # noqa: BLE001 - any failure refuses the key
+            raise ValueError(f"Refused {kind}: its Windows ACL could not be checked ({e}): {target_path}") from None
+        try:
+            offender = sddl_owner_only_violation(sddl, user_sid)
+        except ValueError as e:
+            raise ValueError(f"Refused {kind}: its Windows ACL could not be parsed ({e}): {target_path}") from None
+        if offender is not None:
+            raise ValueError(f"Refused {kind} with a Windows ACL that grants access to {offender}: {target_path}")
+
+
+# ---------------- Windows ACL checks (SDDL) ----------------
+
+SID_SYSTEM = "S-1-5-18"
+SID_ADMINISTRATORS = "S-1-5-32-544"
+SID_TRUSTED_INSTALLER = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"
+_SDDL_SID_ALIASES = {"SY": SID_SYSTEM, "BA": SID_ADMINISTRATORS}
+_SDDL_RIGHTS = {
+    "GA": 0x10000000, "GR": 0x80000000, "GW": 0x40000000, "GX": 0x20000000,
+    "RC": 0x20000, "SD": 0x10000, "WD": 0x40000, "WO": 0x80000,
+    "CC": 0x1, "DC": 0x2, "LC": 0x4, "SW": 0x8, "RP": 0x10, "WP": 0x20, "DT": 0x40, "LO": 0x80, "CR": 0x100,
+    "FA": 0x1F01FF, "FR": 0x120089, "FW": 0x120116, "FX": 0x1200A0,
+    "KA": 0xF003F, "KR": 0x20019, "KW": 0x20006, "KX": 0x20019,
+}
+# Rights that let a principal change a file's content, or replace, rename or re-permission it.
+_FILE_WRITE_RIGHTS = 0x2 | 0x4 | 0x10000 | 0x40000 | 0x80000 | 0x2000000 | 0x10000000 | 0x40000000
+# Rights on a directory that let a principal remove, rename or re-permission what it holds.
+_DIR_WRITE_RIGHTS = 0x40 | 0x10000 | 0x40000 | 0x80000 | 0x2000000 | 0x10000000 | 0x40000000
+_DENY_ACE_TYPES = {"D", "OD", "XD"}
+_SDDL_RE = re.compile(r"^(?:O:(?:[A-Z]{2}|S-[0-9-]+))?(?:G:(?:[A-Z]{2}|S-[0-9-]+))?D:([A-Z_]*)((?:\([^()]*\))*)")
+_ACE_RE = re.compile(r"\(([^()]*)\)")
+
+# Test hooks (internal): platform override, SDDL reader and current-account SID.
+_WIN_HOOKS: dict[str, Any] = {"platform": None, "read_sddl": None, "user_sid": None}
+_cached_win_user_sid: str | None = None
+
+
+def _set_windows_acl_test_hooks(**hooks: Any) -> None:
+    global _cached_win_user_sid
+    _WIN_HOOKS.update(hooks)
+    _cached_win_user_sid = None
+
+
+def _reset_windows_acl_test_hooks() -> None:
+    global _cached_win_user_sid
+    _WIN_HOOKS.update({"platform": None, "read_sddl": None, "user_sid": None})
+    _cached_win_user_sid = None
+
+
+def _is_windows() -> bool:
+    plat = _WIN_HOOKS.get("platform")
+    if plat is not None:
+        return plat == "nt"
+    return os.name == "nt"
+
+
+def _windows_system_tool(exe_name: str) -> str:
+    sys_root = os.environ.get("SystemRoot") or ""
+    if not ntpath.isabs(sys_root):
+        sys_root = "C:\\Windows"
+    return ntpath.join(sys_root, "System32", exe_name)
+
+
+def _current_windows_user_sid() -> str:
+    global _cached_win_user_sid
+    hook = _WIN_HOOKS.get("user_sid")
+    if callable(hook):
+        return hook()
+    if _cached_win_user_sid:
+        return _cached_win_user_sid
+    proc = subprocess.run(
+        [_windows_system_tool("whoami.exe"), "/user", "/fo", "csv", "/nh"],
+        capture_output=True, text=True, timeout=WIN_TOOL_TIMEOUT_S, check=True,
+    )
+    m = re.search(r'"(S-1-[0-9]+(?:-[0-9]+)+)"\s*$', proc.stdout, re.M)
+    if not m:
+        raise RuntimeError("could not read the current account SID")
+    _cached_win_user_sid = m.group(1)
+    return _cached_win_user_sid
+
+
+def _decode_tool_text(data: bytes) -> str:
+    if data[:2] == b"\xff\xfe":
+        return data[2:].decode("utf-16-le")
+    if len(data) >= 2 and data[1] == 0:
+        return data.decode("utf-16-le")
+    return data.decode("utf-8")
+
+
+def _read_windows_sddl(target_path: str) -> str:
+    """Returns the SDDL DACL string of one file or directory (icacls /save), or raises."""
+    hook = _WIN_HOOKS.get("read_sddl")
+    if callable(hook):
+        return hook(target_path)
+    tmp = _make_private_tempdir()
+    try:
+        out_file = os.path.join(tmp, "acl.txt")
+        subprocess.run(
+            [_windows_system_tool("icacls.exe"), target_path, "/save", out_file, "/q"],
+            capture_output=True, timeout=WIN_TOOL_TIMEOUT_S, check=True,
+        )
+        with open(out_file, "rb") as f:
+            text = _decode_tool_text(f.read())
+        lines = [ln for ln in re.split(r"\r?\n", text) if ln]
+        for i, ln in enumerate(lines):
+            if i > 0 and re.match(r"^(?:O:|G:|D:)", ln):
+                return ln
+        raise RuntimeError("icacls returned no security descriptor")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _parse_sddl_rights(rights: str) -> int:
+    if re.fullmatch(r"0x[0-9a-fA-F]+", rights):
+        return int(rights, 16)
+    if not rights or len(rights) % 2 != 0:
+        return 0xFFFFFFFF
+    mask = 0
+    for i in range(0, len(rights), 2):
+        v = _SDDL_RIGHTS.get(rights[i:i + 2].upper())
+        if v is None:
+            return 0xFFFFFFFF  # unknown right: assume the worst
+        mask |= v
+    return mask
+
+
+def parse_sddl_dacl(sddl: Any) -> list[dict[str, Any]]:
+    """Parses the DACL of an SDDL string. Raises ValueError when there is no DACL, the DACL is
+    null (no access control) or an entry cannot be read."""
+    if not isinstance(sddl, str):
+        raise ValueError("no security descriptor")
+    m = _SDDL_RE.match(sddl.strip())
+    if not m:
+        raise ValueError("the security descriptor has no DACL")
+    if "NO_ACCESS_CONTROL" in m.group(1):
+        raise ValueError("the DACL is null (no access control)")
+    aces = []
+    for a in _ACE_RE.finditer(m.group(2)):
+        f = a.group(1).split(";")
+        if len(f) < 6:
+            raise ValueError(f"unreadable ACL entry ({a.group(1)})")
+        flags = f[1].upper()
+        flag_tokens = [flags[i:i + 2] for i in range(0, len(flags), 2)]
+        sid_raw = f[5].upper()
+        aces.append({
+            "type": f[0].upper(),
+            "inherit_only": "IO" in flag_tokens,
+            "rights": _parse_sddl_rights(f[2]),
+            "sid": _SDDL_SID_ALIASES.get(sid_raw, sid_raw),
+        })
+    return aces
+
+
+def sddl_owner_only_violation(sddl: Any, user_sid: Any) -> str | None:
+    """Owner-only rule for key files and the key directory: every entry that grants access to
+    this object must be for the current account, SYSTEM or Administrators. Returns the first other
+    principal found, or None."""
+    if not isinstance(user_sid, str) or not re.fullmatch(r"S-1-[0-9-]+", user_sid):
+        raise ValueError("no current account SID")
+    allowed = {user_sid.upper(), SID_SYSTEM, SID_ADMINISTRATORS}
+    for ace in parse_sddl_dacl(sddl):
+        if ace["type"] in _DENY_ACE_TYPES or ace["inherit_only"]:
+            continue
+        if ace["sid"] not in allowed:
+            return ace["sid"]
+    return None
+
+
+def sddl_write_by_untrusted_principal(sddl: Any, *, is_dir: bool = False) -> str | None:
+    """Returns the first principal other than SYSTEM, Administrators or TrustedInstaller that can
+    modify or replace this object, or None."""
+    trusted = {SID_SYSTEM, SID_ADMINISTRATORS, SID_TRUSTED_INSTALLER}
+    mask = _DIR_WRITE_RIGHTS if is_dir else _FILE_WRITE_RIGHTS
+    for ace in parse_sddl_dacl(sddl):
+        if ace["type"] in _DENY_ACE_TYPES or ace["inherit_only"]:
+            continue
+        if ace["sid"] in trusted:
+            continue
+        if ace["rights"] & mask:
+            return ace["sid"]
+    return None
 
 
 def append_line_fsync(path: str | Path, line: str) -> None:
@@ -451,18 +629,75 @@ def _find_absolute_openssl_candidates() -> list[str]:
         add(override)
         return candidates
 
+    # Every candidate, the override included, must also pass is_trusted_openssl_binary.
     defaults = (
         [r"C:\Program Files\OpenSSL-Win64\bin\openssl.exe", r"C:\Program Files\Git\usr\bin\openssl.exe"]
-        if os.name == "nt"
+        if _is_windows()
         else ["/usr/bin/openssl", "/usr/local/bin/openssl", "/opt/homebrew/bin/openssl"]
     )
     for d in defaults:
         add(d)
-    exe = "openssl.exe" if os.name == "nt" else "openssl"
+    exe = "openssl.exe" if _is_windows() else "openssl"
     for d in os.environ.get("PATH", "").split(os.pathsep):
         if d and os.path.isabs(d):
             add(os.path.join(d, exe))
     return candidates
+
+
+def _path_chain(p: str, mod: Any = os.path) -> list[str]:
+    chain = []
+    cur = mod.dirname(p)
+    while True:
+        chain.append(cur)
+        up = mod.dirname(cur)
+        if up == cur:
+            break
+        cur = up
+    return chain
+
+
+def is_trusted_openssl_binary(bin_path: Any) -> bool:
+    """A signature is only as trustworthy as the verifier binary, so an OpenSSL binary is used only
+    when no ordinary account can change it. POSIX: the binary (after resolving links) and every
+    directory above it, and above the path that was given, are owned by root and not writable by
+    group or others. Windows: only an absolute *.exe (never .cmd or .bat) that no principal other
+    than SYSTEM, Administrators or TrustedInstaller can modify or replace, nor any folder above it.
+    Any error means not trusted."""
+    try:
+        if not isinstance(bin_path, str) or not bin_path:
+            return False
+        if _is_windows():
+            if not ntpath.isabs(bin_path) or not bin_path.lower().endswith(".exe"):
+                return False
+            st = os.lstat(bin_path)
+            if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+                return False
+            if sddl_write_by_untrusted_principal(_read_windows_sddl(bin_path), is_dir=False) is not None:
+                return False
+            for d in _path_chain(bin_path, ntpath):
+                if sddl_write_by_untrusted_principal(_read_windows_sddl(d), is_dir=True) is not None:
+                    return False
+            return True
+        if not os.path.isabs(bin_path):
+            return False
+
+        def root_owned_not_shared(s: os.stat_result) -> bool:
+            return s.st_uid == 0 and (s.st_mode & 0o022) == 0
+
+        real = os.path.realpath(bin_path)
+        st = os.stat(real)
+        if not stat.S_ISREG(st.st_mode) or not root_owned_not_shared(st):
+            return False
+        lst = os.lstat(bin_path)
+        if stat.S_ISLNK(lst.st_mode) and not root_owned_not_shared(lst):
+            return False
+        for d in dict.fromkeys(_path_chain(bin_path) + _path_chain(real)):
+            ds = os.stat(d)
+            if not stat.S_ISDIR(ds.st_mode) or not root_owned_not_shared(ds):
+                return False
+        return True
+    except Exception:  # noqa: BLE001 - any error means not trusted
+        return False
 
 
 def probe_backend() -> dict[str, Any]:
@@ -475,6 +710,8 @@ def probe_backend() -> dict[str, Any]:
         return {"available": False, "mode": "none", "openssl": None}
     for bin_path in _find_absolute_openssl_candidates():
         if not os.path.exists(bin_path):
+            continue
+        if not is_trusted_openssl_binary(bin_path):
             continue
         try:
             proc = subprocess.run(
