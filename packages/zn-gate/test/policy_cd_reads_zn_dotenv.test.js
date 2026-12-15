@@ -63,12 +63,17 @@ test('a .env or key file read after a cd is judged like the same read without a 
 });
 
 test('a link to a key file read after a cd is judged by the file it points to, and the words after it are still checked', (t) => {
-  if (REAL_WIN) { t.skip('symbolic links need extra rights on Windows'); return; }
   const { home, opts } = layout(t);
   const keys = path.join(home, 'keys');
   fs.writeFileSync(path.join(keys, 'public.pem'), '-----BEGIN ' + 'CERTIFICATE-----\nZmFrZQ==\n-----END ' + 'CERTIFICATE-----\n');
-  fs.symlinkSync(path.join(keys, 'server.pem'), path.join(keys, 'privlink'));
-  fs.symlinkSync(path.join(keys, 'public.pem'), path.join(keys, 'publink'));
+  // Windows needs Developer Mode or an elevated shell to make links: skip only there, and only for that error.
+  try {
+    fs.symlinkSync(path.join(keys, 'server.pem'), path.join(keys, 'privlink'), 'file');
+    fs.symlinkSync(path.join(keys, 'public.pem'), path.join(keys, 'publink'), 'file');
+  } catch (e) {
+    if (process.platform !== 'win32' || e.code !== 'EPERM') throw e;
+    t.skip('making a symbolic link needs Developer Mode or an elevated shell on Windows (EPERM)'); return;
+  }
   fs.mkdirSync(path.join(home, '.aws'), { recursive: true });
   fs.writeFileSync(path.join(home, '.aws', 'credentials'), '[default]\naws_access_key_id = AKIAEXAMPLEFAKEKEY00\n');
   for (const cmd of ['cd ~/keys && cat privlink', 'cd ~/keys && cat publink && cat ~/.aws/credentials',
