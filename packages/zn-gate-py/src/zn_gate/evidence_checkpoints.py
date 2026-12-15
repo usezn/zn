@@ -9,6 +9,7 @@ import hashlib
 import json
 import ntpath
 import os
+import shlex
 import re
 import secrets
 import shutil
@@ -965,13 +966,42 @@ def load_verified_active_key_pair(key_dir: str, backend: dict[str, Any], *, allo
     return {**pub, "ed_priv_path": ed_priv, "ed_pub_path": ed_pub, "mldsa_priv_path": ml_priv, "mldsa_pub_path": ml_pub}
 
 
-def load_trusted_key_map(key_dir: str) -> dict[str, dict[str, Any]]:
+def refuse_shared_key_path(target: str, *, is_dir: bool = True) -> None:
+    """Refuses a key folder or public key file that another account could change: another account could swap the
+    keys a check trusts. POSIX: the owner must be the current user and group and others must not have write access
+    (lstat, so a link is judged as itself, not its target). Windows has no owner or mode to read this way: the key
+    folder keygen creates already gets an owner-only access list (secure_private_key_dir), and other folders are not
+    checked here."""
+    if _is_windows() or not hasattr(os, "geteuid"):
+        return
+    st = os.lstat(target)
+    what = "folder" if is_dir else "file"
+    quoted = shlex.quote(target)
+    if st.st_uid != os.geteuid():
+        fix = f"sudo chown -R \"$(id -un)\" {quoted}" if is_dir else f"sudo chown \"$(id -un)\" {quoted}"
+        raise ValueError(f"Refused key {what} {target}: it belongs to another user, who could change the keys it "
+                         f"trusts. If it is yours, take it over with: {fix}")
+    if st.st_mode & 0o022:
+        raise ValueError(f"Refused key {what} {target}: other users can write to it (mode {st.st_mode & 0o777:o}), "
+                         f"so they could change the keys it trusts. Fix it with: chmod go-w {quoted}")
+
+
+def load_trusted_key_map(key_dir: str, zn_dir: str | None = None) -> dict[str, dict[str, Any]]:
+    """The public keys a check trusts: the active pair in key_dir and every pair under key_dir/trusted.
+    zn_dir is the zn state folder when key_dir is its default keys folder; it is checked too, because whoever can
+    write to it can replace the keys folder."""
     key_map: dict[str, dict[str, Any]] = {}
     if not os.path.exists(key_dir):
         return key_map
+    if zn_dir is not None and os.path.lexists(zn_dir):
+        zst = os.lstat(zn_dir)
+        if stat.S_ISLNK(zst.st_mode) or not stat.S_ISDIR(zst.st_mode):
+            raise ValueError(f"Refused non-directory or symlink zn folder: {zn_dir}")
+        refuse_shared_key_path(zn_dir)
     st = os.lstat(key_dir)
     if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
         raise ValueError(f"Refused non-directory or symlink key dir: {key_dir}")
+    refuse_shared_key_path(key_dir)
     ed_pub = os.path.join(key_dir, KEY_FILES["ed_pub"])
     ml_pub = os.path.join(key_dir, KEY_FILES["mldsa_pub"])
     has_ed = os.path.exists(ed_pub)
@@ -979,6 +1009,8 @@ def load_trusted_key_map(key_dir: str) -> dict[str, dict[str, Any]]:
     if has_ed != has_ml:
         raise ValueError(f"Incomplete active public key pair in {key_dir}")
     if has_ed and has_ml:
+        refuse_shared_key_path(ed_pub, is_dir=False)
+        refuse_shared_key_path(ml_pub, is_dir=False)
         pair = load_pub_pair_from_files(ed_pub, ml_pub)
         key_map[pair["key_fingerprint"]] = pair
     trusted_root = os.path.join(key_dir, "trusted")
@@ -986,12 +1018,19 @@ def load_trusted_key_map(key_dir: str) -> dict[str, dict[str, Any]]:
         tst = os.lstat(trusted_root)
         if stat.S_ISLNK(tst.st_mode) or not stat.S_ISDIR(tst.st_mode):
             raise ValueError(f"Refused non-directory or symlink at {trusted_root}")
+        refuse_shared_key_path(trusted_root)
         for entry in os.listdir(trusted_root):
             sub = os.path.join(trusted_root, entry)
             sst = os.lstat(sub)
             if stat.S_ISLNK(sst.st_mode) or not stat.S_ISDIR(sst.st_mode):
                 raise ValueError(f"Refused non-directory or symlink in trusted keys: {sub}")
-            pair = load_pub_pair_from_files(os.path.join(sub, "ed25519.pub"), os.path.join(sub, "mldsa65.pub"))
+            refuse_shared_key_path(sub)
+            sub_ed = os.path.join(sub, "ed25519.pub")
+            sub_ml = os.path.join(sub, "mldsa65.pub")
+            for f in (sub_ed, sub_ml):
+                if os.path.lexists(f):
+                    refuse_shared_key_path(f, is_dir=False)
+            pair = load_pub_pair_from_files(sub_ed, sub_ml)
             if entry != pair["key_id"]:
                 raise ValueError(f"Trusted key folder {entry} does not match recomputed key_id {pair['key_id']}")
             key_map[pair["key_fingerprint"]] = pair
@@ -1695,7 +1734,7 @@ def verify_checkpoints(
 
     # Step 5: Load trusted public keys.
     try:
-        key_map = load_trusted_key_map(k_dir)
+        key_map = load_trusted_key_map(k_dir, None if key_dir else os.path.dirname(k_dir))
     except Exception as e:
         return {"exit_code": 1, "error": str(e)}
 
@@ -1966,7 +2005,7 @@ def verify_evidence_pack_signature(
     eff_key_dir = key_dir or default_key_dir(default_zn_dir)
     if os.path.exists(eff_key_dir):
         try:
-            key_map = load_trusted_key_map(eff_key_dir)
+            key_map = load_trusted_key_map(eff_key_dir, None if key_dir else os.path.dirname(eff_key_dir))
         except Exception as e:
             return {"exit_code": 1, "present": True, "error": str(e)}
         local = key_map.get(obj["key_fingerprint"])
