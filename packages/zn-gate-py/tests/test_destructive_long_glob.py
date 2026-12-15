@@ -72,3 +72,28 @@ def test_closed_classes_holding_slashes_are_not_counted(n):
     pad = "x" * n
     assert verdict_of(RM + " /[[[e/" + pad + "]tc") == ("block", "destructive:rm_root_home")
     assert verdict_of(RM + " /[e/" + pad + "]tc/[[[") == ("allow", "none")
+
+
+def stars(n):
+    return "**/" * n
+
+
+# With globstar a ** component stands for zero or more folders, so a long glob of them can still name a protected folder.
+@pytest.mark.parametrize("n", [70, 200, 2000])
+@pytest.mark.parametrize("tail", ["etc", "usr", "?tc"])
+def test_long_globstar_glob_naming_a_system_folder_is_blocked(n, tail):
+    assert verdict_of(RM + " /" + stars(n) + tail) == ("block", "destructive:rm_root_home")
+
+
+@pytest.mark.parametrize("n", [70, 500])
+def test_long_globstar_glob_mixed_with_star_and_question_mark_is_blocked(n):
+    assert verdict_of(RM + " /" + stars(n) + "e?c") == ("block", "destructive:rm_root_home")
+    assert verdict_of(RM + " /" + stars(n) + "*tc") == ("block", "destructive:rm_root_home")
+    assert verdict_of(RM + " /" + stars(n) + "u[s]*") == ("block", "destructive:rm_root_home")
+
+
+@pytest.mark.parametrize("n", [70, 500])
+def test_long_globstar_glob_without_protected_target_is_allowed(n):
+    assert verdict_of(RM + " /" + stars(n) + "*/" + stars(n) + "zzz") == ("allow", "none")
+    assert verdict_of(RM + " ./" + stars(n) + "build") == ("allow", "none")
+    assert verdict_of(RM + " /home/user/project/" + stars(n) + "zzz") == ("allow", "none")

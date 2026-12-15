@@ -32,7 +32,7 @@ from typing import Any, Callable, Dict, FrozenSet, List, NamedTuple, Optional, P
 from .rules import Assessment
 from .win_path import drop_streams_and_dots, normalize_win32_spelling
 
-COMMAND_RULES_VERSION = "2026-12-14.1"
+COMMAND_RULES_VERSION = "2026-12-14.2"
 
 _REASONS = {
     "rm_root_home": "it deletes the home folder, the filesystem root or a system folder, recursively",
@@ -339,13 +339,16 @@ def _glob_regex(pattern: str) -> "Optional[Pattern[str]]":
         return None
 
 
-def _literal_slashes(pattern: str) -> int:
-    """The slashes a glob can name: a bracket class never matches a slash (nor does * or ?), so only the slashes outside
-    classes count. An unclosed [ is a literal, as in _glob_regex."""
+def _glob_shape(pattern: str) -> "Tuple[int, int]":
+    """The slashes a glob can name, and how many of its path components are a bare ** (with globstar such a component
+    stands for zero or more folders, so it can also take away slashes). A bracket class never matches a slash (nor does *
+    or ?), so only the slashes outside classes count. An unclosed [ is a literal, as in _glob_regex."""
     # Linear: a class that closes is jumped over, and once no ] is left after a [ no later [ can close either, so the
     # position of the last ] decides that without scanning (a word of many unclosed [ costs time in proportion to its length).
     last_close = pattern.rfind("]")
-    n = 0
+    slashes = 0
+    globstars = 0
+    stars = 0  # length of the run of * that fills the component so far; -1 once anything else is in it
     i = 0
     while i < len(pattern):
         c = pattern[i]
@@ -355,20 +358,35 @@ def _literal_slashes(pattern: str) -> int:
                 j += 1
             if j < len(pattern) and pattern[j] == "]":
                 j += 1
+            stars = -1
             if j <= last_close:
                 i = pattern.find("]", j) + 1
                 continue
         elif c == "/":
-            n += 1
+            slashes += 1
+            if stars >= 2:
+                globstars += 1
+            stars = 0
+        elif c == "*":
+            if stars >= 0:
+                stars += 1
+        else:
+            stars = -1
         i += 1
-    return n
+    if stars >= 2:
+        globstars += 1
+    return slashes, globstars
 
 
 def _glob_tester(pattern: str) -> "Callable[[str], bool]":
     """A test for "the glob could name this text". When the glob has no regular expression (too long, or odd), it fails closed:
     the text only has to start with the literal part before the first glob character and end with the literal part after
-    the last one, and have as many slashes (a glob character never stands for a slash). That answers yes wherever the shell
-    could expand the glob to the text, and sometimes where it could not, never the other way."""
+    the last one, and have as many slashes (a glob character never stands for a slash). A bare ** component may stand for
+    zero or more folders (globstar), so when the glob has some the text only needs at least the slashes of the glob without
+    them: with k of them a glob of k ** components and etc can name /etc. A removed component can also make the literal
+    start and end overlap (the slash before etc is both), so the length check only applies without them.
+    That answers yes wherever the shell could expand the glob to the
+    text, and sometimes where it could not, never the other way."""
     rx = _glob_regex(pattern)
     if rx is not None:
         return lambda s: rx.match(s) is not None
@@ -381,8 +399,14 @@ def _glob_tester(pattern: str) -> "Callable[[str], bool]":
         e -= 1
     head = pattern[:k]
     tail = pattern[e:]
-    slashes = _literal_slashes(pattern)
-    return lambda s: len(s) >= len(head) + len(tail) and s.startswith(head) and s.endswith(tail) and s.count("/") == slashes
+    slashes, globstars = _glob_shape(pattern)
+    least = slashes - globstars
+    if globstars:
+        count_ok = lambda n: n >= least
+    else:
+        count_ok = lambda n: n == slashes
+    room = 0 if globstars else len(head) + len(tail)
+    return lambda s: len(s) >= room and s.startswith(head) and s.endswith(tail) and count_ok(s.count("/"))
 
 
 def _glob_could_match(pattern: str, samples: List[str]) -> bool:

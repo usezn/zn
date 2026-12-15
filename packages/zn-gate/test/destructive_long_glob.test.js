@@ -77,3 +77,30 @@ test('closed classes holding slashes are not counted, slashes around them are', 
     assert.deepEqual(verdictOf(RM + ' /[e/' + pad + ']tc/[[['), ['allow', 'none']);
   }
 });
+
+// With globstar a ** component stands for zero or more folders, so a long glob of them can still name a protected folder.
+const STARS = (n) => '**/'.repeat(n);
+
+test('a long glob of ** components that expands to a system folder is blocked', () => {
+  for (const n of [70, 200, 2000]) {
+    assert.deepEqual(verdictOf(RM + ' /' + STARS(n) + 'etc'), ['block', 'destructive:rm_root_home'], 'zero ' + n);
+    assert.deepEqual(verdictOf(RM + ' /' + STARS(n) + 'usr'), ['block', 'destructive:rm_root_home'], 'usr ' + n);
+    assert.deepEqual(verdictOf(RM + ' /' + STARS(n) + '?tc'), ['block', 'destructive:rm_root_home'], 'class ' + n);
+  }
+});
+
+test('a long glob of ** components mixed with * and ? still blocks', () => {
+  for (const n of [70, 500]) {
+    assert.deepEqual(verdictOf(RM + ' /' + STARS(n) + 'e?c'), ['block', 'destructive:rm_root_home'], 'question ' + n);
+    assert.deepEqual(verdictOf(RM + ' /' + STARS(n) + '*tc'), ['block', 'destructive:rm_root_home'], 'star ' + n);
+    assert.deepEqual(verdictOf(RM + ' /' + STARS(n) + 'u[s]*'), ['block', 'destructive:rm_root_home'], 'class ' + n);
+  }
+});
+
+test('a long glob of ** components that cannot name a protected folder is allowed', () => {
+  for (const n of [70, 500]) {
+    assert.deepEqual(verdictOf(RM + ' /' + STARS(n) + '*/' + STARS(n) + 'zzz'), ['allow', 'none'], 'control3 ' + n);
+    assert.deepEqual(verdictOf(RM + ' ./' + STARS(n) + 'build'), ['allow', 'none'], 'control ' + n);
+    assert.deepEqual(verdictOf(RM + ' /home/user/project/' + STARS(n) + 'zzz'), ['allow', 'none'], 'control2 ' + n);
+  }
+});
