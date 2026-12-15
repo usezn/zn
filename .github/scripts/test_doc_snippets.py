@@ -222,6 +222,34 @@ def test_list_fails_with_file_and_line_on_a_marker_error(tmp_path):
     assert "::error::README.md:3: snippet-test marker is not followed by a code block" in result.stdout
 
 
+def test_unclosed_fence_is_an_error_with_file_and_line(tmp_path, monkeypatch):
+    monkeypatch.setattr(DS, "ROOT", tmp_path)
+    doc = tmp_path / "README.md"
+    doc.write_text("intro\n\n~~~bash\necho one\n\nmore prose\n" + marked("py", "print(2)"), encoding="utf-8")
+    blocks, errors = DS.parse(doc)
+    assert errors == ["README.md:3: code fence is never closed"]
+    assert len(blocks) == 1 and blocks[0]["marked"] is False
+
+
+def test_marked_unclosed_fence_is_never_run(tmp_path, monkeypatch):
+    monkeypatch.setattr(DS, "ROOT", tmp_path)
+    doc = tmp_path / "README.md"
+    doc.write_text("<!-- snippet-test -->\n" + F3 + "bash\ntrue\nthe rest of the page is prose\n", encoding="utf-8")
+    blocks, errors = DS.parse(doc)
+    assert errors == ["README.md:2: code fence is never closed"]
+    assert blocks[0]["marked"] is False
+
+
+def test_list_and_run_fail_on_an_unclosed_fence(tmp_path):
+    root = make_repo(tmp_path, {"docs/guide.md": "# Guide\n\n" + F3 + "sh\nls\n"})
+    listed = run_cli(root, "list")
+    assert listed.returncode == 1
+    assert "::error::docs/guide.md:3: code fence is never closed" in listed.stdout
+    ran = run_cli(root, "run")
+    assert ran.returncode == 1
+    assert "Build the packages" not in ran.stdout
+
+
 def test_run_stops_before_building_when_a_marker_is_broken(tmp_path):
     root = make_repo(tmp_path, {"README.md": "<!-- snippet-test -->\nprose\n"})
     result = run_cli(root, "run")

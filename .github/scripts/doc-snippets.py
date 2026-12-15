@@ -65,9 +65,13 @@ def parse(path):
             while j < len(lines) and not is_close(lines[j], fence.group(2)):
                 body.append(lines[j])
                 j += 1
+            closed = j < len(lines)
+            if not closed:
+                # an unclosed fence would hide every later fence and marker, and a marked one would run prose as code
+                errors.append(f"{rel}:{i + 1}: code fence is never closed")
             indent = len(fence.group(1))
             code = "\n".join(b[indent:] if b[:indent].strip() == "" else b for b in body) + "\n"
-            blocks.append({"file": rel, "line": i + 1, "lang": lang, "code": code, "marked": pending is not None})
+            blocks.append({"file": rel, "line": i + 1, "lang": lang, "code": code, "marked": pending is not None and closed})
             if pending is not None and lang not in LANGS:
                 errors.append(f"{rel}:{pending}: snippet-test marker on a '{lang}' block; only javascript, python and bash can run")
             pending = None
