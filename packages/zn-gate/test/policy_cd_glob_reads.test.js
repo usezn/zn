@@ -12,7 +12,6 @@ const path = require('node:path');
 const policy = require('../lib/hooks/policy');
 const { tempDir } = require('./helpers/tmp');
 
-const REAL_WIN = process.platform === 'win32';
 const FAKE_PRIVATE = '-----BEGIN ' + 'PRIVATE KEY-----\nRkFLRS1LRVktRk9SLVRFU1RT\n-----END ' + 'PRIVATE KEY-----\n';
 const FAKE_CERT = '-----BEGIN ' + 'CERTIFICATE-----\nRkFLRS1DRVJULUZPUi1URVNUUw==\n-----END ' + 'CERTIFICATE-----\n';
 
@@ -47,10 +46,15 @@ test('a pattern read after a cd is refused when it matches a private key there, 
 });
 
 test('a pattern read after a cd that reaches a private key through a link is refused', (t) => {
-  if (REAL_WIN) { t.skip('symbolic links need extra rights on Windows'); return; }
   const { keys, opts } = layout(t);
-  fs.symlinkSync(path.join(keys, 'server.pem'), path.join(keys, 'privlink'));
-  fs.symlinkSync(path.join(keys, 'public.pem'), path.join(keys, 'publink'));
+  // Windows needs Developer Mode or an elevated shell to make links: skip only there, and only for that error.
+  try {
+    fs.symlinkSync(path.join(keys, 'server.pem'), path.join(keys, 'privlink'), 'file');
+    fs.symlinkSync(path.join(keys, 'public.pem'), path.join(keys, 'publink'), 'file');
+  } catch (e) {
+    if (process.platform !== 'win32' || e.code !== 'EPERM') throw e;
+    t.skip('making a symbolic link needs Developer Mode or an elevated shell on Windows (EPERM)'); return;
+  }
   assert.ok(policy.bashDenial('cat ~/keys/priv*', opts), 'cat ~/keys/priv*');
   for (const cmd of ['cd ~/keys && cat priv*', 'cd ~/keys; cat priv*', 'cd ~/keys && cat ./priv*', 'cd ~/keys && cat privlin?',
     'cd ~/keys && cat [p]rivlink', 'cd ~/keys && cat pr[!x]vlink', 'cd ~/keys && cat priv* && cat README.md']) {
