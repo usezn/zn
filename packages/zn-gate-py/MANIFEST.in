@@ -2,4 +2,5 @@
 # secrets on purpose, which secret scanners flag in a published archive); run it from the git tag.
 prune tests
 prune typing_check
+prune src/zn_gate.egg-info
 global-exclude *.py[cod] __pycache__
