@@ -34,7 +34,7 @@ The request of the cloud check was run three ways, with a listener on `127.0.0.1
 
 | Run | What the listener saw | `cloud_error` in the result |
 | --- | --- | --- |
-| `HTTPS_PROXY` only | nothing | `getaddrinfo ENOTFOUND example.invalid` (a direct lookup, the proxy was ignored) |
+| `HTTPS_PROXY` only | nothing | `queryA ENOTFOUND example.invalid` (a direct lookup, the proxy was ignored) |
 | `HTTPS_PROXY` and `NODE_USE_ENV_PROXY=1` | `CONNECT example.invalid:443 HTTP/1.1` | `Failed to establish tunnel to example.invalid:443 via http://127.0.0.1:18099: HTTP/1.1 502 Bad Gateway` |
 | Python package, `HTTPS_PROXY` only | `CONNECT example.invalid:443 HTTP/1.1` | `<urlopen error Tunnel connection failed: 502 Bad Gateway>` |
 
@@ -87,21 +87,21 @@ Python uses your operating system's certificate list, and follows `SSL_CERT_FILE
 
 `zn-gate status` only reads settings, so it does not show a failure. It shows whether the cloud check is on, the endpoint, and where the key comes from. See the [command reference](../cli.md#status).
 
-A failed call shows up in the result of the check itself. In `zn-gate analyze` the JSON says `"fallback": true` and `"mode": "oss-local"`, and `cloud_error` holds the text of the error:
+A failed call shows up in the result of the check itself. In `zn-gate analyze` the JSON says `"fallback": true`, and `cloud_error` holds the text of the error. The npm package shows `"mode": "oss-local"` (below); the Python package shows `"mode": "oss-local-fallback"`:
 
 ```json
 {
   "verdict": "allow",
   "mode": "oss-local",
   "fallback": true,
-  "cloud_error": "getaddrinfo ENOTFOUND example.invalid"
+  "cloud_error": "queryA ENOTFOUND example.invalid"
 }
 ```
 
-The text of `cloud_error` is the error Node.js or Python reported, so it changes with the cause: a name that cannot be found, a refused tunnel, a timeout. The text was checked by the local rules alone. Nothing is blocked because the cloud call failed. With `ZN_VERBOSE=1` the Node.js package also prints a warning on the error output:
+The text of `cloud_error` is the error Node.js or Python reported, so it changes with the cause: a name that cannot be found, a refused tunnel, a timeout. The text was checked by the local rules alone. Nothing is blocked because the cloud call failed. With `ZN_VERBOSE=1` both packages also print a warning on the error output; this is the Node.js one:
 
 ```text
-[zn-gate] Warning: Cloud gate error (getaddrinfo ENOTFOUND example.invalid). The cloud service could not be reached: check your network connection and ZN_API_URL. The local rules were used instead, so the text was checked on this machine only.
+[zn-gate] Warning: Cloud gate error (queryA ENOTFOUND example.invalid). The cloud service could not be reached: check your network connection and ZN_API_URL. The local rules were used instead, so the text was checked on this machine only.
 ```
 
 The check waits 4 seconds for an answer, and 12 seconds for a text of more than 1,000 characters. `connect` waits 8 seconds. When `connect` cannot reach the service, it saves nothing and prints:
@@ -118,7 +118,7 @@ If the proxy cannot be made to work, turn the cloud check off for a run with `--
 zn-gate disconnect
 ```
 
-It removes the saved key from this computer and then asks whether to also revoke it on usezn.com. Over a proxy that blocks `api.usezn.com`, that question can fail; the local copy is removed either way. See [connect](../connect.md#see-and-change-the-state).
+It removes the saved key from this computer and then asks whether to also revoke it on usezn.com. Over a proxy that blocks `api.usezn.com`, the revoke request can fail; the local copy is removed either way. See [connect](../connect.md#see-and-change-the-state).
 
 ## If something fails
 

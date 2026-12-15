@@ -45,7 +45,7 @@ zn-gate evidence pack --check ./audit-pack --require-signature --expect-key <64-
 - If the ledger has records, the first checkpoint covers all of them.
 - If the ledger is empty or does not exist yet, it signs a genesis checkpoint with `record_count` `0`. It covers no records; it starts the checkpoint chain, so that `zn-gate evidence --verify` passes on an untampered ledger from the start.
 
-Records added after the latest checkpoint are not covered until the next checkpoint, but they do not make `--verify` fail; it prints a warning when more than `evidence.checkpointIntervalRecords` (default `100`) of them are not covered. Because keygen always writes a first checkpoint, active keys with no checkpoint file (or an empty one) mean the file was removed, and `--verify` exits `1`. If you removed it on purpose, run `zn-gate evidence checkpoint` to start a new checkpoint chain.
+Records added after the latest checkpoint are not covered until the next checkpoint, but they do not make `--verify` fail; it prints a warning when more than 100 of them are not covered (this number is fixed and does not follow `evidence.checkpointIntervalRecords`). Because keygen always writes a first checkpoint, active keys with no checkpoint file (or an empty one) mean the file was removed, and `--verify` exits `1`. If you removed it on purpose, run `zn-gate evidence checkpoint` to start a new checkpoint chain.
 
 After keygen, the Node.js package signs later checkpoints automatically (see below). The Python package does not: run `zn-gate evidence checkpoint` yourself, for example from a scheduled task.
 
@@ -58,7 +58,7 @@ Once keygen has signed the first checkpoint, the Node.js package signs a new che
 
 Both are counted from the latest checkpoint, including the genesis checkpoint keygen signs over an empty ledger. If there is no checkpoint at all, nothing is signed automatically: the checkpoint file was removed, and only `zn-gate evidence checkpoint` starts a new chain.
 
-Set them in `config.json` next to the ledger (`~/.zn/config.json`, or `$ZN_HOME/config.json`); each must be a whole number of 1 or more, and any other value uses the default:
+In the Node.js package, set them in `config.json` next to the ledger (`~/.zn/config.json`, or `$ZN_HOME/config.json`); the Python package does not read them; each must be a whole number of 1 or more, and any other value uses the default:
 
 ```json
 {

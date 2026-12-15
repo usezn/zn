@@ -1,0 +1,2 @@
+### Fixed
+- The editor pages for VS Code, Antigravity and ZCode now match their vendors' current documentation: which MCP file VS Code opens and which one the Copilot agent reads, the current Antigravity MCP file path, and ZCode's documented hook failure behaviour. The proxy example shows the real DNS error text and the Python result mode, and the evidence checkpoints page says that the uncovered-records warning threshold is fixed at 100 and that the checkpoint settings apply to the Node.js package only.

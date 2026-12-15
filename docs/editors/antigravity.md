@@ -20,7 +20,7 @@ Set up zn-gate in Google Antigravity: install its hooks and add it as an MCP ser
 ## Install (no coding needed)
 
 1. **Check that Node.js is installed.** Open a terminal (in most editors: menu **Terminal → New Terminal**; or your computer's Terminal app), type `node --version` and press Enter. If you see a version number, go on. Node.js 22 LTS is recommended; 18 or later works for the hooks and the CLI, and the Claude Code plugin needs 20.19 or later. If you see "command not found", install the **LTS** version from [nodejs.org](https://nodejs.org/) and restart Antigravity.
-2. At the top of the agent panel, open the **…** menu → **MCP Servers** → **Manage MCP Servers** → **View raw config**. (This is the file `~/.gemini/antigravity/mcp_config.json`, or `~/.gemini/config/mcp_config.json` in some versions, where `~` is your user folder, for example `C:\Users\you` on Windows.)
+2. At the top of the agent panel, open the **…** menu → **MCP Servers** → **Manage MCP Servers** → **View raw config**. (This is the file `~/.gemini/config/mcp_config.json` (older versions used `~/.gemini/antigravity/mcp_config.json`), where `~` is your user folder, for example `C:\Users\you` on Windows.)
 3. Paste this:
 
    ```json
@@ -106,7 +106,7 @@ The MCP server (Install above) is not automatic protection: the agent decides wh
 
 ### Where the configuration lives
 
-All projects: `~/.gemini/antigravity/mcp_config.json` (or `~/.gemini/config/mcp_config.json` in some versions). One project: `.agents/mcp_config.json`. `npx -y zn-gate init --wrap-mcp` wraps the servers in the all-projects file for you, or wrap them by hand as below.
+All projects: `~/.gemini/config/mcp_config.json` (older versions used `~/.gemini/antigravity/mcp_config.json`). One project: `.agents/mcp_config.json`. `npx -y zn-gate init --wrap-mcp` wraps the servers in the all-projects file for you, or wrap them by hand as below.
 
 ### Check the output of your other MCP servers
 

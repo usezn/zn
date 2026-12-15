@@ -15,7 +15,7 @@ Set up zn-gate in VS Code with GitHub Copilot agent mode in two minutes: hooks t
    It writes one file, `~/.copilot/hooks/zn-gate.json` (for one project only, run `zn hooks install copilot --project` in the project folder: it writes `.github/hooks/zn-gate.json`). Restart VS Code.
 3. Check it: run `zn-gate check` in the same terminal. The line "GitHub Copilot (CLI experimental, VS Code not tested)" should say it blocked the `.env` file and allowed the ordinary file.
 
-Optional, for the agent's own checks: add zn-gate as an MCP server. Open the Command Palette (**Ctrl+Shift+P**, or **Cmd+Shift+P** on a Mac), type **MCP: Open User Configuration**, press Enter and paste this in the `mcp.json` that opens:
+Optional, for the agent's own checks: add zn-gate as an MCP server. Open the Command Palette (**Ctrl+Shift+P**, or **Cmd+Shift+P** on a Mac), type **MCP: Open User Configuration**, press Enter and paste this in the `mcp.json` that opens (VS Code's own profile file; for the Copilot user file see [Where the configuration lives](#where-the-configuration-lives) below):
 
 ```json
 {
@@ -59,7 +59,7 @@ All read 2026-10-30; VS Code's hooks are in Preview and may change.
 - Where it loads hooks from: "User hook files in `~/.copilot/hooks/`, or `$COPILOT_HOME/hooks/` when `COPILOT_HOME` is set" and "`.github/hooks/*.json` at the repository root" (section "Choose a hook source").
 - The file: `"version": 1`, a `"hooks"` object, entries with `"type": "command"`, `bash` / `powershell` commands and `timeoutSec` (section "Configure commands and event data"). Events `preToolUse` and `postToolUse` receive `toolName` and `toolArgs`; a `preToolUse` answer of `permissionDecision: "deny"` blocks the call.
 - Timeouts "fall through to normal permissions", while a command `preToolUse` error denies the call (section "Decisions and failures"; GitHub's reference says "Timeouts are fail-open for every event": <https://docs.github.com/en/copilot/reference/hooks-reference>). That is why zn blocks by itself before the timeout.
-- "Command-hook output is ignored for `userPromptSubmitted`" (section "Events and payloads"): a hook cannot block a typed prompt.
+- GitHub's hooks reference says "Command and HTTP config-file userPromptSubmitted hooks have their output dropped" (<https://docs.github.com/en/copilot/reference/hooks-reference>), so zn does not rely on a hook to block a typed prompt. VS Code's page says a hook "can also block a submitted prompt"; we have not seen that happen.
 - The Copilot harness also reads the repository's `.claude/settings.json` and `.claude/settings.local.json` with no setting needed, and "Applicable hooks from multiple sources run together" (section "Choose a hook source"); GitHub's reference says "Cross-tool `.claude/settings.json` and `.claude/settings.local.json` files in the repository are also read" (<https://docs.github.com/en/copilot/reference/hooks-reference>). The setting `chat.useClaudeHooks` ("Claude settings files require `chat.useClaudeHooks`") is described in the section on the older **Local** harness, which zn does not document. See the next section.
 
 zn-gate has not run inside the VS Code app: the sections above are what the documentation promises, not something we saw happen in VS Code.
@@ -83,7 +83,7 @@ Run `zn hooks uninstall copilot` for the hooks. For the MCP server, delete the `
 
 ### Where the configuration lives
 
-User: **MCP: Open User Configuration**. One project: `.mcp.json` at the project root (top-level key `mcpServers`), which VS Code now recommends; `.vscode/mcp.json` (top-level key `servers`) still works.
+User: **MCP: Open User Configuration** opens VS Code's own profile `mcp.json` (top-level key `servers`). The Copilot user file is a different one, `~/.copilot/mcp-config.json` (top-level key `mcpServers`), which you reach with **MCP: Add Server** and then **Copilot Global**. One project: `.mcp.json` at the project root (top-level key `mcpServers`), which VS Code offers when the experimental setting `chat.mcp.workspaceRootConfig.enabled` is on; `.vscode/mcp.json` (top-level key `servers`) is the format of VS Code's older Local harness, which VS Code does not recommend for new setups.
 
 ### Check the output of your other MCP servers
 
