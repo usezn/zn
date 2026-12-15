@@ -782,6 +782,9 @@ def _fs_error_text(err: OSError, path: object) -> str:
     """A file system error in plain words, with the next step (same wording as the Node CLI's fsErrorText)."""
     p = str(path)
     code = errno.errorcode.get(err.errno or 0, "")
+    # On Windows, errno.EDQUOT, ELOOP and a few others are the Winsock codes, named WSAEDQUOT, WSAELOOP, ...
+    if code.startswith("WSAE"):
+        code = code[3:]
     if code in ("EACCES", "EPERM"):
         return (f"Your account is not allowed to read or change {p}. "
                 "Check who owns it and its permissions, then try again.")
