@@ -60,6 +60,8 @@ def test_empty_relative_path_keeps_the_current_folder(tmp_path):
 
 
 def test_empty_word_is_an_anchor_with_no_segments():
+    # An empty word is an "other" anchor, never the root "/": a ".." above an "other" anchor is unknown (None),
+    # which the callers treat as a folder they cannot place. folderOf in the Node.js package gives the same.
     for word in ("", "   "):
         f = d._folder_of(word)
         assert isinstance(f, d._Folder)
