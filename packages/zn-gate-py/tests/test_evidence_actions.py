@@ -344,7 +344,17 @@ def test_cli_refuses_symlink_output_and_verify_target(tmp_path):
     assert "symbolic link" in ver["error"]
 
 
-@pytest.mark.skipif(shutil.which("openssl") is None, reason="openssl not on PATH")
+def _no_trusted_openssl():
+    # The signer only runs an openssl that no ordinary account can change (CI runners often
+    # have one that fails that test); the key files below are made with whatever is on PATH.
+    try:
+        import cryptography  # noqa: F401
+        return False
+    except ImportError:
+        return shutil.which("openssl") is None or ea._find_openssl() is None
+
+
+@pytest.mark.skipif(_no_trusted_openssl(), reason="no trusted openssl or cryptography package")
 def test_ed25519_sign_and_verify_with_openssl(tmp_path):
     _seed_ledger(tmp_path / "evidence.jsonl")
     priv_pem = tmp_path / "ed25519.priv.pem"

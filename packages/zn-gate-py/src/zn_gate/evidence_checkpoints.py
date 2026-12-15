@@ -443,7 +443,7 @@ def _reset_windows_acl_test_hooks() -> None:
 def _is_windows() -> bool:
     plat = _WIN_HOOKS.get("platform")
     if plat is not None:
-        return plat == "nt"
+        return bool(plat == "nt")
     return os.name == "nt"
 
 
@@ -458,7 +458,7 @@ def _current_windows_user_sid() -> str:
     global _cached_win_user_sid
     hook = _WIN_HOOKS.get("user_sid")
     if callable(hook):
-        return hook()
+        return str(hook())
     if _cached_win_user_sid:
         return _cached_win_user_sid
     proc = subprocess.run(
@@ -484,7 +484,7 @@ def _read_windows_sddl(target_path: str) -> str:
     """Returns the SDDL DACL string of one file or directory (icacls /save), or raises."""
     hook = _WIN_HOOKS.get("read_sddl")
     if callable(hook):
-        return hook(target_path)
+        return str(hook(target_path))
     tmp = _make_private_tempdir()
     try:
         out_file = os.path.join(tmp, "acl.txt")
@@ -571,7 +571,7 @@ def sddl_owner_only_violation(sddl: Any, user_sid: Any) -> str | None:
         if ace["type"] in _DENY_ACE_TYPES or ace["inherit_only"]:
             continue
         if ace["sid"] not in allowed:
-            return ace["sid"]
+            return str(ace["sid"])
     return None
 
 
@@ -586,7 +586,7 @@ def sddl_write_by_untrusted_principal(sddl: Any, *, is_dir: bool = False) -> str
         if ace["sid"] in trusted:
             continue
         if ace["rights"] & mask:
-            return ace["sid"]
+            return str(ace["sid"])
     return None
 
 
@@ -1179,7 +1179,8 @@ def _read_last_sidecar_record(sidecar_path: str) -> dict[str, Any] | None:
     parsed = parse_and_validate_checkpoint_line(data["lines"][-1])
     if not parsed["ok"]:
         raise ValueError(f"Corrupt last checkpoint line: {parsed['error']}")
-    return parsed["obj"]
+    obj: dict[str, Any] = parsed["obj"]
+    return obj
 
 
 # ---------------- Signing Checkpoints ----------------
@@ -1550,7 +1551,8 @@ def rotate_keys(
             "checkpoint": init_k2["record"],
         }
 
-    return _with_sidecar_lock(s_path, _run)
+    result: dict[str, Any] = _with_sidecar_lock(s_path, _run)
+    return result
 
 
 def create_checkpoint(
@@ -1592,7 +1594,8 @@ def create_checkpoint(
         except Exception as e:
             return {"exit_code": 1, "error": str(e)}
 
-    return _with_sidecar_lock(s_path, _run)
+    result: dict[str, Any] = _with_sidecar_lock(s_path, _run)
+    return result
 
 
 # ---------------- Step-by-Step Verification Algorithm (§5) ----------------
