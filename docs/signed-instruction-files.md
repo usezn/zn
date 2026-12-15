@@ -36,9 +36,10 @@ Use the full path of your own public key: a path that starts with `~` is not exp
 | `instructionSignatureKey` | Absolute path to a cosign public key file that exists. It verifies `<file>.sig` signatures, and Sigstore bundles when no identity is set. A relative path, or a path to a file that does not exist, is not used. |
 | `instructionSignatureIdentity` | Signer identity (an email address or a URI) for keyless verification of Sigstore bundles. It needs `instructionSignatureIssuer` as well. |
 | `instructionSignatureIssuer` | The OpenID Connect issuer URL that matches the identity. |
+| `instructionSignatureCosign` | Absolute path to the `cosign` program to run. Use it for a `cosign` that is not in a system folder, for example one in `~/go/bin` or in a Homebrew folder your account owns. When it is set, `PATH` is not searched. The program is still not run when it sits inside the project or session folder or the folder of the checked file (also through a link), or in a world-writable folder. |
 | `instructionSignatureOffline` | `true` tells cosign not to check the public transparency log (cosign's `--insecure-ignore-tlog=true`). |
 
-A key, identity or issuer that is not a non-empty string under 4096 characters is reported as an invalid setting.
+A key, identity, issuer or cosign path that is not a non-empty string under 4096 characters is reported as an invalid setting.
 
 A missing `~/.zn/config.json`, or a valid one where `instructionSignatures` is absent, `null`, `false` or `"off"`, leaves the check off. Only a config that exists but cannot be used forces the check on. If the file exists but zn cannot use it (it cannot be read, it is not valid JSON, it is not a JSON object, or its `hooks` setting is not an object), the check turns **on** with its default settings and zn adds a warning, so a damaged config never switches the check off. A leading UTF-8 byte order mark (BOM) in the file is accepted.
 
@@ -55,7 +56,12 @@ A signature sits next to the file it covers:
 
 If a file has both a bundle and a `.sig`, zn checks the bundle only. The `.sigstore.json` name is looked for before `.bundle`.
 
-zn does not verify signatures itself, and it adds no dependency. It runs `cosign verify-blob` when it finds `cosign` on your `PATH`. Only absolute folders on `PATH` are searched, and a `cosign` inside the project or session folder, a subfolder of it, or the folder of the checked file, also when reached through a link, is skipped: zn looks for another one further along `PATH`. There is one exception: a folder that is the file system root, your account's home folder or a folder above the home folder is not used for this rule, because every `cosign` installed under it (for example `/usr/local/bin` or `~/go/bin`) would otherwise be skipped and no `cosign` could ever be found. This applies to each of the three folders, so the folder of the checked file is not excluded either when it is one of those; in those cases a `cosign` under that folder can be run. A signature is accepted when cosign exits with status 0. Any other result counts as "does not verify", including a cosign that cannot be started or that runs past the time limit. What counts as a valid signature is decided by cosign. Create signatures with cosign; zn does not sign files.
+zn does not verify signatures itself, and it adds no dependency. It runs `cosign verify-blob`, but only a `cosign` from a trusted location:
+
+- **A system folder on your `PATH`**: `/usr/bin`, `/bin`, `/usr/local/bin`, `/opt/homebrew/bin` and `/home/linuxbrew/.linuxbrew/bin`; on Windows, the `cosign`, `Sigstore` and `Sigstore\cosign` folders under Program Files (named by the `ProgramFiles`, `ProgramW6432` and `ProgramFiles(x86)` environment variables). Other folders on `PATH`, and relative folders, are not searched. A `cosign` in one of these folders that your own account can change, or that sits under a folder it can change (for example a Homebrew install in a folder you own), is skipped too, because an agent running as you could replace it.
+- **The path in `instructionSignatureCosign`**. A `cosign` in a user folder, such as `~/go/bin`, is only run when you name it there. When this setting is set, `PATH` is not searched.
+
+Either way, a `cosign` inside the project or session folder, a subfolder of it, or the folder of the checked file is never run, also when it is reached through a link or when a link there points to a program elsewhere, and on Linux and macOS neither is one in a world-writable folder. A folder that is the file system root, your account's home folder or a folder above the home folder does not count as a project folder for this rule, so a `cosign` named in `instructionSignatureCosign` under your home folder can still be run when a session starts there. A signature is accepted when cosign exits with status 0. Any other result counts as "does not verify", including a cosign that cannot be started or that runs past the time limit. What counts as a valid signature is decided by cosign. Create signatures with cosign; zn does not sign files.
 
 Without cosign, a file that has a signature is reported as not verified. It is never reported as fine.
 
@@ -66,7 +72,7 @@ Each problem is one line that starts with `zn:`. The file's name is shown as `CL
 | Situation | Message (after the file name) |
 | --- | --- |
 | Signature does not verify | `is not verified: its signature does not verify.` |
-| Signature present, no cosign on `PATH` | `is not verified: it has a signature but zn found no cosign on PATH to verify it, so it is not verified.` |
+| Signature present, no cosign in a trusted location | `is not verified: it has a signature but cosign was not found in a trusted location (a system folder such as /usr/local/bin, or the path in instructionSignatureCosign), so it is not verified.` |
 | Signature present, no key or identity for it in the settings | `is not verified: it has a signature but no public key or signer identity is set in the zn config, so it is not verified.` |
 | Signature present, file could not be read for verification (for example, a path that is not absolute) | `is not verified: it has a signature but the file could not be read for verification, so it is not verified.` |
 | No signature, and the content changed since zn last looked | `changed since zn last checked it and has no signature.` |

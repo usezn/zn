@@ -47,7 +47,7 @@ def test_removed_record_in_three_record_ledger_fails_verify_cli(tmp_path, monkey
         f.write(b"\n".join(lines) + b"\n")
     res = verify_evidence_ledger(p)
     assert res["valid"] is False
-    monkeypatch.setattr(cli, "verify_evidence_ledger", lambda: verify_evidence_ledger(p))
+    monkeypatch.setattr(cli, "verify_evidence_ledger", lambda *_a, **_k: verify_evidence_ledger(p))
     code = cli.cmd_evidence(type("A", (), {"verify": True})())
     assert code != 0
     assert "Broken chain link at line 2" in capsys.readouterr().err
