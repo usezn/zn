@@ -3,9 +3,8 @@
  * Cursor and Antigravity config files: what install and uninstall do to a file the user already owns.
  * Covers what test/hooks_install_uninstall_roundtrip.test.js does not: a config that did not exist before,
  * the backup taken before the first write, edits the user makes after the install, keys zn does not know,
- * values of an unexpected shape, and an uninstall with nothing of zn's in the file.
- * Every path is inside temporary folders; no real user config is read. Tests that document a real bug are
- * skipped with the finding id (see docs of the audit).
+ * values of an unexpected shape, and an uninstall with nothing of zn's in the file, and the folders an install creates.
+ * Every path is inside temporary folders; no real user config is read.
  */
 process.env.ZN_STATS = 'off';
 
@@ -168,7 +167,7 @@ for (const id of ['cursor', 'antigravity']) {
   });
 }
 
-test('cursor: a hooks event the user set to an empty list is not removed by an uninstall with nothing of zn\'s', { skip: 'finding CA-1: uninstall drops a user\'s empty event list and rewrites the file' }, (t) => {
+test('cursor: a hooks event the user set to an empty list is not removed by an uninstall with nothing of zn\'s', (t) => {
   const m = machine(t);
   const file = fileOf(m, 'cursor');
   const original = JSON.stringify({ version: 1, hooks: { stop: [], afterFileEdit: [{ command: USER_CMD }] } }, null, 2) + '\n';
@@ -178,7 +177,7 @@ test('cursor: a hooks event the user set to an empty list is not removed by an u
   assert.equal(fs.readFileSync(file, 'utf8'), original);
 });
 
-test('cursor: an event holding something that is not a list is refused, not overwritten by the install', { skip: 'finding CA-2: install replaces a non-list event value with zn\'s list' }, (t) => {
+test('cursor: an event holding something that is not a list is refused, not overwritten by the install', (t) => {
   const m = machine(t);
   const file = fileOf(m, 'cursor');
   const original = JSON.stringify({ version: 1, hooks: { beforeShellExecution: { command: USER_CMD } } }, null, 2) + '\n';
@@ -187,16 +186,16 @@ test('cursor: an event holding something that is not a list is refused, not over
   assert.equal(fs.readFileSync(file, 'utf8'), original);
 });
 
-test('cursor: an uninstall does not delete an event value that is not a list', { skip: 'finding CA-2: uninstall deletes a non-list event value' }, (t) => {
+test('cursor: an uninstall does not delete an event value that is not a list', (t) => {
   const m = machine(t);
   const file = fileOf(m, 'cursor');
   const original = JSON.stringify({ version: 1, hooks: { beforeShellExecution: { command: USER_CMD } } }, null, 2) + '\n';
   seed(file, original);
-  call(m, 'cursor', 'uninstall');
+  assert.throws(() => call(m, 'cursor', 'uninstall'), /must be a list/);
   assert.equal(fs.readFileSync(file, 'utf8'), original);
 });
 
-test('cursor: a config that did not exist comes back as no file after install and uninstall', { skip: 'finding CA-3: uninstall leaves {"version":1,"hooks":{}} where there was no file' }, (t) => {
+test('cursor: a config that did not exist comes back as no file after install and uninstall', (t) => {
   const m = machine(t);
   const before = snapshot(m);
   call(m, 'cursor', 'install');
@@ -204,7 +203,7 @@ test('cursor: a config that did not exist comes back as no file after install an
   assert.deepEqual(snapshot(m), before);
 });
 
-test('antigravity: a config that did not exist comes back as no file and no folders after install and uninstall', { skip: 'finding CA-4: uninstall deletes the file but leaves the folders it created' }, (t) => {
+test('antigravity: a config that did not exist comes back as no file and no folders after install and uninstall', (t) => {
   const m = machine(t);
   const before = snapshot(m);
   call(m, 'antigravity', 'install');
@@ -262,4 +261,52 @@ test('cursor: a user\'s edit of zn\'s own timeout is replaced on a second instal
   call(m, 'cursor', 'install');
   const after = JSON.parse(fs.readFileSync(file, 'utf8'));
   assert.equal(after.hooks.beforeShellExecution.length, 1);
+});
+
+test('cursor: a hooks.json that existed before is kept (not deleted) when its only content is the empty shell', (t) => {
+  const m = machine(t);
+  const file = fileOf(m, 'cursor');
+  const original = JSON.stringify({ version: 1, hooks: {} }, null, 2) + '\n';
+  seed(file, original);
+  call(m, 'cursor', 'install');
+  call(m, 'cursor', 'uninstall');
+  assert.ok(fs.existsSync(file));
+});
+
+test('cursor and antigravity: folders that existed before the install stay, even when empty', (t) => {
+  for (const id of ['cursor', 'antigravity']) {
+    const m = machine(t);
+    fs.mkdirSync(path.dirname(fileOf(m, id)), { recursive: true });
+    call(m, id, 'install');
+    call(m, id, 'uninstall');
+    assert.ok(fs.existsSync(path.dirname(fileOf(m, id))), id);
+  }
+});
+
+test('cursor: a file that gained user content after the install is kept with the folders around it', (t) => {
+  const m = machine(t);
+  const file = fileOf(m, 'cursor');
+  call(m, 'cursor', 'install');
+  const doc = JSON.parse(fs.readFileSync(file, 'utf8'));
+  doc.hooks.stop = [{ command: 'echo late-user-hook' }];
+  fs.writeFileSync(file, JSON.stringify(doc, null, 2) + '\n');
+  call(m, 'cursor', 'uninstall');
+  assert.match(fs.readFileSync(file, 'utf8'), /late-user-hook/);
+});
+
+test('antigravity: after install and uninstall on a bare machine detect() is false again', (t) => {
+  const m = machine(t);
+  call(m, 'antigravity', 'install');
+  call(m, 'antigravity', 'uninstall');
+  assert.equal(getAdapter('antigravity').detect({ home: m.home, env: m.env }), false);
+});
+
+test('cursor: an event that is not a list is refused by uninstall too, and the file is left alone', (t) => {
+  const m = machine(t);
+  const file = fileOf(m, 'cursor');
+  const original = JSON.stringify({ version: 1, hooks: { preToolUse: 'x' } }, null, 2) + '\n';
+  seed(file, original);
+  assert.throws(() => call(m, 'cursor', 'uninstall'), /must be a list.*left unchanged/);
+  assert.equal(fs.readFileSync(file, 'utf8'), original);
+  assert.equal(backups(file).length, 0);
 });
