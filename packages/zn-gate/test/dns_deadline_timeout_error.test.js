@@ -43,14 +43,19 @@ test('a short deadline gives the timeout message and code', async () => {
   assertTimeoutError(await run(lk, HOST), HOST);
 });
 
-test('a long deadline gives the same message and code', async (t) => {
-  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+test('a long deadline gives the same message and code', (t) => {
+  // The hosts file is read synchronously, so the deadline timer is armed before lk returns.
+  // setTimeout is replaced to catch that timer and fire it by hand (mock timers differ across Node versions).
+  const armed = [];
+  t.mock.method(global, 'setTimeout', (fn, ms) => { armed.push({ fn, ms }); return armed.length; });
+  t.mock.method(global, 'clearTimeout', () => {});
   const lk = deadlineLookup(60000, { Resolver: silentResolver(), hostsFile: '/nonexistent', lookup: noFallback });
   let err = null;
   lk(HOST, {}, (e) => { err = e; });
-  t.mock.timers.tick(59999);
+  assert.strictEqual(armed.length, 1, 'one deadline timer');
+  assert.strictEqual(armed[0].ms, 60000);
   assert.strictEqual(err, null, 'no error before the deadline');
-  t.mock.timers.tick(1);
+  armed[0].fn();
   assertTimeoutError(err, HOST);
 });
 

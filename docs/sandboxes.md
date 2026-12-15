@@ -111,7 +111,7 @@ Docker's [install page](https://docs.docker.com/ai/sandboxes/install/) lists Ubu
 
    > **Not verified end to end.** Installing zn-gate on the host was checked: `zn-gate analyze` blocks a sensitive-file sample. These three commands, run inside a sandbox, have not been run end to end yet. Run `zn-gate check` in the sandbox yourself before you trust it.
 
-1. **Pick a network policy** that covers the registries your project needs, for example `sbx policy allow network registry.npmjs.org`. `Locked Down` starts without the Balanced baseline, but an agent kit can still add its own network allow rules, so it is not guaranteed to reach only the hosts you list. Before you rely on a strict allowlist, check the effective policy with `sbx policy ls` (it needs the Docker sign-in). For example, to start from the Balanced preset, allow the npm registry and then list the rules that apply:
+1. **Pick a network policy** that covers the registries your project needs, for example `sbx policy allow network registry.npmjs.org`. `Locked Down` starts without the Balanced baseline, but an agent kit can still add its own network allow rules, so it is not guaranteed to reach only the hosts you list. Before you rely on a strict allowlist, check the effective policy with `sbx policy ls` (it needs the Docker sign-in). For example, to start from the Balanced preset with `sbx policy init balanced` (the command listed under **Checked** at the top of this page; it needs no sign-in), allow the npm registry and then list the rules that apply:
 
    ```bash
    sbx policy init balanced

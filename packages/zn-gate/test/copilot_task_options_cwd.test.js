@@ -88,7 +88,7 @@ test('${userHome} and ${env:HOME} in a cwd are the HOME folder', (t) => {
   assert.equal(scan({ cwd: '${userHome}' }, ws).bad, true);
 });
 
-test('a platform override cwd replaces the base cwd', (t) => {
+test('with a platform override cwd, the scan checks the line in both the base cwd and the override cwd', (t) => {
   const ws = tempDir(t, 'zn-task-opts-');
   const r = copilot.commandScan(task({ cwd: 'a' }, { linux: { options: { cwd: 'b' } } }), ws);
   assert.equal(r.bad, false);
