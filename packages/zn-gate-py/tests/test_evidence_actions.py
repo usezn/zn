@@ -344,23 +344,43 @@ def test_cli_refuses_symlink_output_and_verify_target(tmp_path):
     assert "symbolic link" in ver["error"]
 
 
-def _no_trusted_openssl():
-    # The signer only runs an openssl that no ordinary account can change (CI runners often
-    # have one that fails that test); the key files below are made with whatever is on PATH.
+def _have_cryptography():
     try:
         import cryptography  # noqa: F401
-        return False
+        return True
     except ImportError:
-        return shutil.which("openssl") is None or ea._find_openssl() is None
+        return False
 
 
-@pytest.mark.skipif(_no_trusted_openssl(), reason="no trusted openssl or cryptography package")
+def _no_ed25519_backend():
+    # Key files are made with `cryptography` when it is installed; otherwise the openssl command
+    # makes them and the signer needs an openssl that no ordinary account can change.
+    if _have_cryptography():
+        return False
+    return shutil.which("openssl") is None or ea._find_openssl() is None
+
+
+def _make_ed25519_pair(priv_pem, pub_pem):
+    if _have_cryptography():
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        from cryptography.hazmat.primitives.serialization import (
+            Encoding, NoEncryption, PrivateFormat, PublicFormat,
+        )
+
+        key = Ed25519PrivateKey.generate()
+        priv_pem.write_bytes(key.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()))
+        pub_pem.write_bytes(key.public_key().public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo))
+        return
+    subprocess.run(["openssl", "genpkey", "-algorithm", "ED25519", "-out", str(priv_pem)], check=True)
+    subprocess.run(["openssl", "pkey", "-in", str(priv_pem), "-pubout", "-out", str(pub_pem)], check=True)
+
+
+@pytest.mark.skipif(_no_ed25519_backend(), reason="no trusted openssl or cryptography package")
 def test_ed25519_sign_and_verify_with_openssl(tmp_path):
     _seed_ledger(tmp_path / "evidence.jsonl")
     priv_pem = tmp_path / "ed25519.priv.pem"
     pub_pem = tmp_path / "ed25519.pub.pem"
-    subprocess.run(["openssl", "genpkey", "-algorithm", "ED25519", "-out", str(priv_pem)], check=True)
-    subprocess.run(["openssl", "pkey", "-in", str(priv_pem), "-pubout", "-out", str(pub_pem)], check=True)
+    _make_ed25519_pair(priv_pem, pub_pem)
 
     out_json = tmp_path / "signed_ed25519.json"
     exp = _run_cli(
