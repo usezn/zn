@@ -97,3 +97,19 @@ def test_long_globstar_glob_without_protected_target_is_allowed(n):
     assert verdict_of(RM + " /" + stars(n) + "*/" + stars(n) + "zzz") == ("allow", "none")
     assert verdict_of(RM + " ./" + stars(n) + "build") == ("allow", "none")
     assert verdict_of(RM + " /home/user/project/" + stars(n) + "zzz") == ("allow", "none")
+
+
+# The short form (under 200 characters) goes through the regular expression: a ** component stands for zero or more folders there too.
+@pytest.mark.parametrize("g", ["/**/etc", "/**/**/etc", "/**/**/**/usr", "/**/?tc", "/**/e*", "/**/[e]tc", "/etc/**", "/**/etc/**", "/home/**", "/**/**"])
+def test_short_globstar_glob_naming_a_system_folder_is_blocked(g):
+    assert verdict_of(RM + " " + g) == ("block", "destructive:rm_root_home")
+
+
+def test_short_globstar_glob_in_the_middle_keeps_the_verdict_of_the_plain_path():
+    assert verdict_of(RM + " /usr/**/bin") == verdict_of(RM + " /usr/bin")
+    assert verdict_of(RM + " /usr/**/**/bin") == verdict_of(RM + " /usr/bin")
+
+
+@pytest.mark.parametrize("g", ["./**/build", "/home/user/project/**/zzz", "/**/*/zzz", "./build/**", "/tmp/**/x"])
+def test_short_globstar_glob_without_protected_target_is_allowed(g):
+    assert verdict_of(RM + " " + g) == ("allow", "none")

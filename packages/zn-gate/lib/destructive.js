@@ -221,11 +221,28 @@ function policyModule() {
 /* A shell glob as a regular expression (* and ? stay inside one path segment, [..] is a class), or null when it is too long
    or cannot be turned into one. Callers do not read null as "no match": they use globTester, which falls back to a looser test. */
 const GLOB_CHARS_RE = /[*?[]/;
+const GLOBSTAR_SRC = '(?:[^/]*\\/)*';
 function globRegex(pattern) {
   if (pattern.length > 200) return null;
   let src = '';
   for (let i = 0; i < pattern.length; i++) {
     const c = pattern[i];
+    if (c === '*') {
+      // A bare ** component is a globstar: it stands for zero or more folders, so /**/etc can be /etc and /usr/** can be /usr.
+      let k = i;
+      while (pattern[k] === '*') k++;
+      if (k - i >= 2 && (i === 0 || pattern[i - 1] === '/') && pattern[k] === '/') {
+        if (!src.endsWith(GLOBSTAR_SRC)) src += GLOBSTAR_SRC;
+        i = k;
+        continue;
+      }
+      if (k - i >= 2 && i > 0 && pattern[i - 1] === '/' && k === pattern.length) {
+        if (src.endsWith('\\/')) src = src.slice(0, -2) + '(?:\\/.*)?';
+        else if (src.endsWith('/')) src = src.slice(0, -1) + '(?:/.*)?';
+        else src += '.*';
+        break;
+      }
+    }
     if (c === '*') { if (!src.endsWith('[^/]*')) src += '[^/]*'; }
     else if (c === '?') src += '[^/]';
     else if (c === '[') {

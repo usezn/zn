@@ -104,3 +104,20 @@ test('a long glob of ** components that cannot name a protected folder is allowe
     assert.deepEqual(verdictOf(RM + ' /home/user/project/' + STARS(n) + 'zzz'), ['allow', 'none'], 'control2 ' + n);
   }
 });
+
+// The short form (under 200 characters) goes through the regular expression: a ** component stands for zero or more folders there too.
+test('a short glob with a ** component that expands to a system folder is blocked', () => {
+  const blocked = ['/**/etc', '/**/**/etc', '/**/**/**/usr', '/**/?tc', '/**/e*', '/**/[e]tc', '/etc/**', '/**/etc/**', '/home/**', '/**/**'];
+  for (const g of blocked) assert.deepEqual(verdictOf(RM + ' ' + g), ['block', 'destructive:rm_root_home'], g);
+});
+
+test('a short glob with a ** component and a protected target in the middle keeps the verdict of the plain path', () => {
+  assert.deepEqual(verdictOf(RM + ' /usr/**/bin'), verdictOf(RM + ' /usr/bin'));
+  assert.deepEqual(verdictOf(RM + ' /usr/**/**/bin'), verdictOf(RM + ' /usr/bin'));
+});
+
+test('a short glob with a ** component that cannot name a protected folder is allowed', () => {
+  for (const g of ['./**/build', '/home/user/project/**/zzz', '/**/*/zzz', './build/**', '/tmp/**/x']) {
+    assert.deepEqual(verdictOf(RM + ' ' + g), ['allow', 'none'], g);
+  }
+});

@@ -298,6 +298,9 @@ _DQ_ESCAPABLE = set('"\\$`\n')
 _GLOB_CHARS_RE = re.compile(r"[*?\[]")
 
 
+_GLOBSTAR_SRC = "(?:[^/]*/)*"
+
+
 def _glob_regex(pattern: str) -> "Optional[Pattern[str]]":
     """A shell glob as a regular expression (* and ? stay inside one path segment, [..] is a class), or None when it is too long
     or cannot be turned into one. Callers do not read None as "no match": they use _glob_tester, which falls back to a looser test."""
@@ -308,6 +311,22 @@ def _glob_regex(pattern: str) -> "Optional[Pattern[str]]":
     n = len(pattern)
     while i < n:
         c = pattern[i]
+        if c == "*":
+            # A bare ** component is a globstar: it stands for zero or more folders, so /**/etc can be /etc and /usr/** can be /usr.
+            k = i
+            while k < n and pattern[k] == "*":
+                k += 1
+            if k - i >= 2 and (i == 0 or pattern[i - 1] == "/") and k < n and pattern[k] == "/":
+                if not (src and src[-1] == _GLOBSTAR_SRC):
+                    src.append(_GLOBSTAR_SRC)
+                i = k + 1
+                continue
+            if k - i >= 2 and i > 0 and pattern[i - 1] == "/" and k == n:
+                if src and src[-1] == "/":
+                    src[-1] = "(?:/.*)?"
+                else:
+                    src.append(".*")
+                break
         if c == "*":
             if not (src and src[-1] == "[^/]*"):
                 src.append("[^/]*")
