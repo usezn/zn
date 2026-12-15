@@ -782,6 +782,9 @@ def _fs_error_text(err: OSError, path: object) -> str:
     """A file system error in plain words, with the next step (same wording as the Node CLI's fsErrorText)."""
     p = str(path)
     code = errno.errorcode.get(err.errno or 0, "")
+    # On Windows, errno.EDQUOT, ELOOP and a few others are the Winsock codes, named WSAEDQUOT, WSAELOOP, ...
+    if code.startswith("WSAE"):
+        code = code[3:]
     if code in ("EACCES", "EPERM"):
         return (f"Your account is not allowed to read or change {p}. "
                 "Check who owns it and its permissions, then try again.")
@@ -1300,6 +1303,10 @@ def cmd_stats(args) -> int:
         sys.stderr.write("zn-gate stats: --days must be between 1 and {}\n".format(_stats.KEEP_DAYS))
         return 2
     days = args.days
+    path = _stats.stats_file()
+    if _stats.state(path) == "damaged":
+        sys.stderr.write(_stats.DAMAGED_MESSAGE.format(path))
+        return 1
     s = _stats.summary(days=days)
     top_days = days if given else _stats.TOP_RULES_DAYS
     top = {"days": top_days, "rules": _stats.top_rules(days=top_days)}
