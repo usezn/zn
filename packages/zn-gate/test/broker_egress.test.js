@@ -110,6 +110,29 @@ test('parseAllowList: exact hosts, optional port, bad entries refused', () => {
   }
 });
 
+test('parseEntry: host, host with port, and IPv6 in brackets with or without a port', () => {
+  assert.deepEqual(egress.parseEntry('example.com'), { host: 'example.com', port: null });
+  assert.deepEqual(egress.parseEntry('example.com:443'), { host: 'example.com', port: 443 });
+  assert.deepEqual(egress.parseEntry('192.0.2.10:80'), { host: '192.0.2.10', port: 80 });
+  assert.deepEqual(egress.parseEntry('[2001:db8::1]'), { host: '2001:db8::1', port: null });
+  assert.deepEqual(egress.parseEntry('[2001:db8::1]:8443'), { host: '2001:db8::1', port: 8443 });
+  assert.deepEqual(egress.parseEntry('example.com:1'), { host: 'example.com', port: 1 });
+  assert.deepEqual(egress.parseEntry('example.com:65535'), { host: 'example.com', port: 65535 });
+});
+
+test('parseEntry: port 0, a port above 65535, a port with letters and an empty entry are refused', () => {
+  const bad = [
+    'example.com:0', '192.0.2.10:0', '[2001:db8::1]:0',
+    'example.com:65536', '192.0.2.10:99999', '[2001:db8::1]:65536',
+    'example.com:80abc', '192.0.2.10:80abc', '[2001:db8::1]:80abc',
+    '', '   ',
+  ];
+  for (const entry of bad) {
+    assert.throws(() => egress.parseEntry(entry), (err) => err.code === 'ZN_USAGE' && /invalid --egress-allow entry/.test(err.message),
+      'refuse ' + JSON.stringify(entry));
+  }
+});
+
 test('isAllowed matches the exact host and the port only when one is listed', () => {
   const list = egress.parseAllowList('api.example.com,svc.example.org:8443');
   assert.equal(egress.isAllowed(list, 'api.example.com', 443), true);

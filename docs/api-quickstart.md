@@ -40,7 +40,19 @@ A successful request returns a JSON object. These fields are part of the respons
 | `reason` | string or null | A short explanation, when there is one. |
 | `rules_version` | string | The version of the rules that were applied. |
 
-The service may return more fields. Read only the ones you need.
+A successful response for benign text looks like this. The values are examples only:
+
+```json
+{
+  "verdict": "allow",
+  "confidence": 0.98,
+  "rule": "none",
+  "reason": null,
+  "rules_version": "2026-01-01.1"
+}
+```
+
+The service may return more fields than the ones in this example. Read only the ones you need.
 
 ## 4. curl
 

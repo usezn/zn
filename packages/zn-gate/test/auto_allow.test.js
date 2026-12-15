@@ -69,7 +69,7 @@ const counted = (file) => (fs.existsSync(file) ? Object.values(JSON.parse(fs.rea
 // --- every allow path: one command per allowed program, plus argument and quote shapes ---
 
 const ALLOWED = [
-  'ls', 'ls -la src', 'pwd', 'cat README.md', 'cat src/index.js package.json', 'head -n 20 src/a.js', 'tail -n 5 log.txt',
+  'ls', 'ls -l src', 'pwd', 'cat README.md', 'cat src/index.js package.json', 'head -n 20 src/a.js', 'tail -n 5 log.txt',
   'wc -l src/a.js', 'stat package.json', 'diff a.txt b.txt', 'grep -n TODO src/a.js', 'grep -A2 -m5 TODO src/a.js', 'tail -n +5 log.txt', 'head -5 a.txt', 'grep -n "some text" src/a.js', "grep -n 'a b' src/a.js",
   'egrep -c foo src/a.js', 'fgrep -i needle src/a.js', 'echo hello', 'echo "two words"',
 ];
@@ -134,7 +134,7 @@ for (const [label, config] of [
 ]) {
   test('flag off (' + label + '): never auto-allows and writes no counter', async (t) => {
     const s = setup(t, config);
-    assert.equal(await answer(bash('ls -la', s.cwd), s.home), null);
+    assert.equal(await answer(bash('ls -l', s.cwd), s.home), null);
     assert.equal(fs.existsSync(s.counter), false);
   });
 }
@@ -311,13 +311,13 @@ test('a folder, a fifo or a device as a file operand gets no auto-allow, while l
   const s = setup(t, ON);
   fs.mkdirSync(path.join(s.cwd, 'sub'));
   fs.writeFileSync(path.join(s.cwd, 'sub', 'a.txt'), 'x\n');
-  fs.writeFileSync(path.join(s.cwd, 'a'), 'x\n');
-  fs.writeFileSync(path.join(s.cwd, 'b'), 'x\n');
-  const refused = ['diff . sub', 'diff a sub/', 'diff a sub', 'diff sub sub', 'cat .', 'cat sub', 'cat sub/', 'wc -l sub', 'wc .', 'head sub', 'tail sub', 'stat .', 'grep x .', 'grep x sub', 'cat /dev/null'];
-  if (spawnSync('mkfifo', [path.join(s.cwd, 'pipe')]).status === 0) refused.push('cat pipe', 'diff a pipe', 'wc -c pipe');
+  fs.writeFileSync(path.join(s.cwd, 'a.txt'), 'x\n');
+  fs.writeFileSync(path.join(s.cwd, 'b.txt'), 'x\n');
+  const refused = ['diff . sub', 'diff a.txt sub/', 'diff a.txt sub', 'diff sub sub', 'cat .', 'cat sub', 'cat sub/', 'wc -l sub', 'wc .', 'head sub', 'tail sub', 'stat .', 'grep x .', 'grep x sub', 'cat /dev/null'];
+  if (spawnSync('mkfifo', [path.join(s.cwd, 'pipe')]).status === 0) refused.push('cat pipe', 'diff a.txt pipe', 'wc -c pipe');
   for (const command of refused) assert.equal(await answer(bash(command, s.cwd), s.home), null, command);
   assert.deepEqual(await answer(bash('ls sub', s.cwd), s.home), ALLOW);
-  assert.deepEqual(await answer(bash('diff a b', s.cwd), s.home), ALLOW);
+  assert.deepEqual(await answer(bash('diff a.txt b.txt', s.cwd), s.home), ALLOW);
 });
 
 test('a symlink that leads out of the project, or to a secret, gets no auto-allow', async (t) => {
@@ -332,7 +332,7 @@ test('a symlink that leads out of the project, or to a secret, gets no auto-allo
     fs.symlinkSync(path.join(s.cwd, '.env'), path.join(s.cwd, 'innocent.txt'));
     fs.symlinkSync(path.join(s.cwd, 'real.txt'), path.join(s.cwd, 'fine.txt'));
   } catch (e) { t.skip('symlinks are not available: ' + e.code); return; }
-  for (const command of ['cat link.txt', 'head link.txt', 'grep x link.txt', 'ls linkdir', 'ls -la linkdir', 'cat innocent.txt', 'grep API innocent.txt', 'wc -l link.txt', 'diff real.txt link.txt']) {
+  for (const command of ['cat link.txt', 'head link.txt', 'grep x link.txt', 'ls linkdir', 'ls -l linkdir', 'cat innocent.txt', 'grep API innocent.txt', 'wc -l link.txt', 'diff real.txt link.txt']) {
     assert.equal(await answer(bash(command, s.cwd), s.home), null, command);
   }
   assert.deepEqual(await answer(bash('cat fine.txt', s.cwd), s.home), ALLOW);
@@ -340,7 +340,7 @@ test('a symlink that leads out of the project, or to a secret, gets no auto-allo
 
 test('a bare program name gets no auto-allow, whatever the hook can see of PATH', async (t) => {
   const s = setup(t, ON);
-  for (const command of ['ls', 'ls -la', 'pwd', 'cat README.md', 'grep -n x a.js', 'echo hello', 'diff a b', 'stat a', 'head a', 'tail a', 'wc a', 'egrep x a', 'fgrep x a']) {
+  for (const command of ['ls', 'ls -l', 'pwd', 'cat README.md', 'grep -n x a.js', 'echo hello', 'diff a b', 'stat a', 'head a', 'tail a', 'wc a', 'egrep x a', 'fgrep x a']) {
     assert.equal(await answer(bashRaw(command, s.cwd), s.home), null, command);
   }
   assert.equal(counted(s.counter), 0);
@@ -475,7 +475,7 @@ const evidenceLines = (s) => {
 test('evidence: an allowed call writes exactly one record with tool, command, rule, time and project', async (t) => {
   const s = setup(t, ON);
   const before = Date.now();
-  assert.deepEqual(await answer(bash('ls -la', s.cwd), s.home), ALLOW);
+  assert.deepEqual(await answer(bash('ls -l', s.cwd), s.home), ALLOW);
   const recs = evidenceLines(s);
   assert.equal(recs.length, 1);
   const r = recs[0];
@@ -483,7 +483,7 @@ test('evidence: an allowed call writes exactly one record with tool, command, ru
   assert.equal(r.agent_environment, 'claude-code');
   assert.equal(r.verdict, 'allow');
   assert.equal(r.rule, autoAllow.EVIDENCE_RULE);
-  assert.match(r.payload_preview, / -la$/);
+  assert.match(r.payload_preview, / -l$/);
   assert.match(r.reason, /^auto-allowed: /);
   assert.ok(r.reason.includes(s.cwd), 'the project folder is named');
   assert.ok(Date.parse(r.timestamp) >= before - 1000);

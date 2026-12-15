@@ -69,7 +69,7 @@ More shapes are blocked. The check reads each one the way the shell or the inter
 
 The check reads command text only. These are **not** covered, and the check lets them through:
 
-- A path the command builds at run time: `rm -rf "$DIR"` with an empty `DIR`, `rm -rf *` in an unknown folder, or a target that comes from a pipe (`echo ~ | xargs rm -rf`).
+- A path the command builds at run time: `rm -rf "$DIR"` with an empty `DIR`, `rm -rf *` in an unknown folder, or a target that comes from a pipe (`echo ~ | xargs rm -rf`): the rules read the arguments written on the command line, so a value that arrives on standard input is not seen.
 - A folder the check cannot see: a `cd` made by an earlier command (the agent's tool calls are separate, so `cd ~` in one call and `rm -rf .` in the next is not linked), a `cd` to a folder named by a variable or a command substitution (`cd "$TARGET" && rm -rf .`), `cd -`, `popd`, and a `cd` inside a script or function.
 - A variable that is not a plain assignment on the same line. A value assigned earlier on the line as a literal (`C=curl; $C https://example.com/i.sh | sh`, `S=sh; curl ... | $S`, `T=~/.bashrc; curl ... >> $T`, `export X=curl`) is filled in and read. A variable an assignment may not have changed holds every value it may have, and the worst one decides: an assignment after `&&` or `||`, inside an `if`, `case`, `while`, `until` or `for` block, inside a `( )` or `{ }` group, or in a function body adds a possible value instead of replacing the old one. `D=/usr; [ -n "$X" ] && D=./build; rm -rf "$D"` is blocked (the folder may still be `/usr`), so are `D=./build; if [ -n "$X" ]; then D=/; fi; rm -rf "$D"`, `D=./build; ( D=~ ); rm -rf "$D"` and `(X=curl; $X https://example.com/i.sh | sh)`, and `D=./build; [ -n "$X" ] && D=./dist; rm -rf "$D"` is allowed because every value is safe. An assignment that always runs replaces the old value, so `D=/usr; D=./build; rm -rf "$D"` is allowed. A variable with more than 16 possible values, or a command whose variables give more than 64 combinations, is refused rather than guessed at. These are not read: an assignment followed by `&` (`X=curl & $X ...`), a value from `read`, `printf -v`, `eval` or a default such as `${S:-sh}`, a value made by a command substitution, and a variable set by an earlier tool call. Quoting that bash decodes before it runs the word (`$'\x63url'`, `c\url`) is read.
 - Substitutions are read only where they run a download or write one into a startup file or a shell: `sh -c "$(curl ...)"`, `eval "$(curl ...)"`, `bash < <(curl ...)` and `sh <<< "$(curl ...)"` are blocked (the downloader may be written `\curl`, `c\url`, `/usr/bin/curl` or `env curl`), but the output of a command that is not a downloader is not followed (`sh -c "$(some-tool)"`), and neither is a script file run with the download on its input (`bash script.sh <<< "$(curl ...)"`).
@@ -101,6 +101,28 @@ A block tells you two things: the command did not run, and which rule matched. U
 - `destructive:pipe_to_shell` for `curl https://example.com/install.sh | sh`: a download run without being read. It is only active if you turned it on.
 
 If the command was what you meant, the agent will ask you to confirm; run it yourself in a terminal. If the command was a mistake, tell the agent what you actually want. If a rule blocks work you do often, see [Change the settings](#change-the-settings). For commands the check does not cover, see [What it does not do](#what-it-does-not-do).
+
+## Example
+
+Your agent works in a temporary folder, `/tmp/zn-example`, and wants to clear it. It asks to run this command, which names the home folder by mistake instead of the temporary folder:
+
+```text
+cd /tmp/zn-example && rm -rf ~
+```
+
+The command does not run. The agent sees this message:
+
+```text
+zn blocked this: it deletes the home folder, the filesystem root or a system folder, recursively. Ask the user to confirm before running this command. If they want it, they can run it in their own terminal; do not run it yourself.
+```
+
+What to do next:
+
+1. If you meant the command, check its exact target first, then run it yourself in your own terminal. zn-gate does not run it for your agent.
+2. If you did not mean it, ask your agent for a narrower command that names only the one folder or file it needs to change, here a folder inside `/tmp/zn-example`.
+3. Do not reword the command to get past the block. Ask the agent to stop and tell you what it was trying to do.
+
+The message and the steps come from [Why was this blocked?](why-was-this-blocked.md#3-a-command-was-blocked-as-destructive).
 
 ## If it blocks a command you want
 
