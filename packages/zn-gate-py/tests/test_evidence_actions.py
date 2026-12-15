@@ -652,4 +652,4 @@ def test_windows_owner_rights_and_creator_owner_entries_are_accepted():
 
     sddl = "D:PAI(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;OW)(A;;FA;;;CO)(A;;FA;;;" + OWNER_SID + ")"
     assert trust.sddl_owner_only_violation(sddl, OWNER_SID) is None
-    assert trust.sddl_owner_only_violation(sddl + "(A;;FR;;;WD)", OWNER_SID) == "S-1-1-0"
+    assert trust.sddl_owner_only_violation(sddl + "(A;;FR;;;WD)", OWNER_SID) == "WD"
