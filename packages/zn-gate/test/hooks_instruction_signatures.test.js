@@ -134,7 +134,7 @@ test('on: a signature and no cosign is a warning, not a pass', async (t) => {
   put(env, 'CLAUDE.md', 'x\n');
   put(env, 'CLAUDE.md.sig', 'good\n');
   const res = await runner.handle(codex, { hook_event_name: 'SessionStart', cwd: env.proj, session_id: 's1' }, { ...base(env), signatureTool: null });
-  assert.match(res.output.hookSpecificOutput.additionalContext, /CLAUDE\.md is not verified: it has a signature but zn found no `cosign` on PATH/);
+  assert.match(res.output.hookSpecificOutput.additionalContext, /CLAUDE\.md is not verified: it has a signature but cosign was not found in a trusted location/);
 });
 
 test('on: an unsigned file only sets the baseline the first time, then warns when it changes', async (t) => {
@@ -224,13 +224,84 @@ test('InstructionsLoaded with the check off allows, as before', async (t) => {
   assert.equal((await loaded(env, path.join(env.proj, 'CLAUDE.md'))).decision.decision, 'allow');
 });
 
-test('cosign is only taken from an absolute PATH folder', { skip: !posix }, (t) => {
+test('a cosign on PATH that this account can change is not run; naming it in the settings runs it', { skip: !posix }, (t) => {
+  // A Homebrew-style install in a folder the user owns: in a trusted folder, but an agent running as the user could replace it.
+  const bin = tempDir(t, 'zn-brew-');
+  fakeCosign(bin);
+  const real = fs.realpathSync(path.join(bin, 'cosign'));
+  if (typeof process.getuid === 'function' && process.getuid() !== 0) {
+    assert.equal(sig.findCosign(bin, { trustedDirs: [bin] }), null, 'the real writable check refuses a folder this account owns');
+  }
+  assert.equal(sig.findCosign(bin, { trustedDirs: [bin], writableBy: (p) => p }), null);
+  assert.equal(sig.findCosign(bin, { trustedDirs: [bin], writableBy: () => null }), real);
+  // The user names it: explicit trust, still outside the project.
+  assert.equal(sig.findCosign(bin, { trustedDirs: [], configured: path.join(bin, 'cosign') }), real);
+  // A PATH with a writable copy first and a safe one after uses the safe one.
+  const safe = tempDir(t, 'zn-sys-');
+  fakeCosign(safe);
+  const both = bin + path.delimiter + safe;
+  const onlySafe = (p) => (p.startsWith(fs.realpathSync(safe)) ? null : p);
+  assert.equal(sig.findCosign(both, { trustedDirs: [bin, safe], writableBy: onlySafe }), fs.realpathSync(path.join(safe, 'cosign')));
+});
+
+test('cosign is only taken from a trusted, absolute PATH folder', { skip: !posix }, (t) => {
   const dir = tempDir(t, 'zn-path-');
   fakeCosign(dir);
-  assert.equal(sig.findCosign(dir), path.join(dir, 'cosign'));
-  assert.equal(sig.findCosign('.'), null);
-  assert.equal(sig.findCosign('relative/bin'), null);
+  const real = fs.realpathSync(dir);
+  const writableBy = () => null; // a temporary folder is ours: treat it as a system folder in these lookups
+  assert.equal(sig.findCosign(dir, { trustedDirs: [dir], writableBy }), path.join(real, 'cosign'));
+  assert.equal(sig.findCosign(dir), null, 'a folder that is not a system folder is not trusted');
+  assert.equal(sig.findCosign('.', { trustedDirs: ['.'] }), null);
+  assert.equal(sig.findCosign('relative/bin', { trustedDirs: ['relative/bin'] }), null);
   assert.equal(sig.findCosign(''), null);
+});
+
+test('a cosign inside the project (node_modules/.bin) on PATH is never run', { skip: !posix }, (t) => {
+  const proj = tempDir(t, 'zn-proj-');
+  const bin = path.join(proj, 'node_modules', '.bin');
+  fs.mkdirSync(bin, { recursive: true });
+  const marker = path.join(proj, 'RAN');
+  fs.writeFileSync(path.join(bin, 'cosign'), '#!/bin/sh\ntouch "' + marker + '"\nexit 0\n', { mode: 0o755 });
+  const key = path.join(proj, 'k.pub');
+  fs.writeFileSync(key, 'example public key\n');
+  const file = path.join(proj, 'CLAUDE.md');
+  fs.writeFileSync(file, 'x\n');
+  fs.writeFileSync(file + '.sig', 'good\n');
+  const settings = { on: true, key, identity: null, issuer: null, offline: false, cosign: null };
+  // Even when the project folder is listed as trusted (the worst case), it is refused as the project's own.
+  assert.equal(sig.findCosign(bin, { trustedDirs: [bin], projectDirs: [proj] }), null);
+  assert.equal(sig.statusOf(file, settings, { pathEnv: bin, projectDir: proj }), 'no_tool');
+  assert.equal(sig.statusOf(file, settings, { pathEnv: bin, trustedDirs: [bin], projectDir: proj }), 'no_tool');
+  assert.equal(fs.existsSync(marker), false, 'the fake cosign was executed');
+  const r = sig.check([file], settings, [], { pathEnv: bin, trustedDirs: [bin], projectDir: proj });
+  assert.match(r.warnings.join('\n'), /cosign was not found in a trusted location/);
+  assert.equal(fs.existsSync(marker), false);
+});
+
+test('a link from a trusted folder into the project is rejected, a world-writable folder too', { skip: !posix }, (t) => {
+  const proj = tempDir(t, 'zn-proj-');
+  const trusted = tempDir(t, 'zn-trusted-');
+  fs.mkdirSync(path.join(proj, 'bin'));
+  fakeCosign(path.join(proj, 'bin'));
+  fs.symlinkSync(path.join(proj, 'bin', 'cosign'), path.join(trusted, 'cosign'));
+  assert.equal(sig.findCosign(trusted, { trustedDirs: [trusted], projectDirs: [proj] }), null);
+  const open = tempDir(t, 'zn-open-');
+  fakeCosign(open);
+  fs.chmodSync(open, 0o777);
+  assert.equal(sig.findCosign(open, { trustedDirs: [open], projectDirs: [proj] }), null);
+  fs.chmodSync(open, 0o755);
+  assert.ok(sig.findCosign(open, { trustedDirs: [open], projectDirs: [proj], writableBy: () => null }));
+});
+
+test('a cosign named in the user config is used when it is outside the project, and refused inside it', { skip: !posix }, (t) => {
+  const proj = tempDir(t, 'zn-proj-');
+  const outside = tempDir(t, 'zn-out-');
+  const good = fakeCosign(outside);
+  assert.equal(sig.findCosign('', { configured: good, projectDirs: [proj] }), fs.realpathSync(good));
+  const inProj = fakeCosign(proj);
+  assert.equal(sig.findCosign('', { configured: inProj, projectDirs: [proj] }), null);
+  assert.equal(sig.findCosign('', { configured: 'cosign', projectDirs: [proj] }), null);
+  assert.equal(sig.settingsOf({ instructionSignatures: true, instructionSignatureCosign: good }).cosign, good);
 });
 
 test('InstructionsLoaded: a failure inside the check while it is on is a warning, never a silent pass', { skip: !posix }, async (t) => {
