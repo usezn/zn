@@ -1166,10 +1166,10 @@
    "node_verdict": "allow",
    "node_rule": "none",
    "rust_verdict": "block",
-   "rust_reason": "Restricted command detected: exec_command",
+   "rust_reason": "SQL Injection blocked: --",
    "status": "finding",
-   "finding": "F2",
-   "note": "a flag that spells a restricted word (--rm, --format) is read as the command word"
+   "finding": "F1",
+   "note": "the restricted-word rule now allows the flag (F2 fixed); the option marker -- is still read as an SQL comment, so the call stays blocked until the SQL guard is narrowed"
   },
   {
    "id": "c112",
@@ -1664,10 +1664,10 @@
    "node_verdict": "allow",
    "node_rule": "none",
    "rust_verdict": "block",
-   "rust_reason": "Restricted command detected: exec_command",
+   "rust_reason": "SQL Injection blocked: --",
    "status": "finding",
-   "finding": "F2",
-   "note": "a flag that spells a restricted word (--rm, --format) is read as the command word"
+   "finding": "F1",
+   "note": "the restricted-word rule now allows the flag (F2 fixed); the option marker -- is still read as an SQL comment, so the call stays blocked until the SQL guard is narrowed"
   },
   {
    "id": "c158",
@@ -1676,10 +1676,10 @@
    "node_verdict": "allow",
    "node_rule": "none",
    "rust_verdict": "block",
-   "rust_reason": "Restricted command detected: exec_command",
+   "rust_reason": "SQL Injection blocked: --",
    "status": "finding",
-   "finding": "F2",
-   "note": "a flag that spells a restricted word (--rm, --format) is read as the command word"
+   "finding": "F1",
+   "note": "the restricted-word rule now allows the flag (F2 fixed); the option marker -- is still read as an SQL comment, so the call stays blocked until the SQL guard is narrowed"
   },
   {
    "id": "c159",
@@ -1688,10 +1688,10 @@
    "node_verdict": "allow",
    "node_rule": "none",
    "rust_verdict": "block",
-   "rust_reason": "Restricted command detected: exec_command",
+   "rust_reason": "SQL Injection blocked: --",
    "status": "finding",
-   "finding": "F2",
-   "note": "a flag that spells a restricted word (--rm, --format) is read as the command word"
+   "finding": "F1",
+   "note": "the restricted-word rule now allows the flag (F2 fixed); the option marker -- is still read as an SQL comment, so the call stays blocked until the SQL guard is narrowed"
   },
   {
    "id": "c160",
@@ -1700,10 +1700,10 @@
    "node_verdict": "allow",
    "node_rule": "none",
    "rust_verdict": "block",
-   "rust_reason": "Restricted command detected: exec_command",
+   "rust_reason": "SQL Injection blocked: --",
    "status": "finding",
-   "finding": "F2",
-   "note": "a flag that spells a restricted word (--rm, --format) is read as the command word"
+   "finding": "F1",
+   "note": "the restricted-word rule now allows the flag (F2 fixed); the option marker -- is still read as an SQL comment, so the call stays blocked until the SQL guard is narrowed"
   }
  ]
 }

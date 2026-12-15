@@ -834,7 +834,17 @@ fn segment_word_hit(tokens: &[&str]) -> bool {
         s.split(|c: char| !c.is_ascii_alphanumeric())
             .any(|w| COMMAND_WORDS.contains(&w))
     };
+    // After a bare `--` the words belong to the program that is run (`npm run build -- --format x`), so a long
+    // option there is read like any other word. Before it, a long option is not a command: `--rm` and `--format`
+    // name a flag, so only the value after `=` is read (`--command=rm`).
+    let mut after_separator = false;
     tokens.iter().any(|tok| {
+        if *tok == "--" {
+            after_separator = true;
+        }
+        if !after_separator && tok.starts_with("--") {
+            return tok.split_once('=').is_some_and(|(_, v)| has_word(v));
+        }
         has_word(tok)
             // a word glued to a one-letter option: `env -Srm -rf /`
             || (tok.starts_with('-') && !tok.starts_with("--") && tok.get(2..).is_some_and(has_word))
@@ -1628,6 +1638,28 @@ mod tests {
         assert!(ManagedRuleset::evaluate(&cfg(), "exec_command", "sudo rm -rf /tmp/x").is_err());
         assert!(ManagedRuleset::evaluate(&cfg(), "exec_command", "RM -rf /").is_err());
         assert!(ManagedRuleset::evaluate(&cfg(), "exec_command", "shutdown now").is_err());
+    }
+
+    #[test]
+    fn test_long_option_spelled_like_a_restricted_word_is_not_the_command() {
+        // `--` is read as a SQL comment marker in a full call, so these are checked on the matcher
+        for ok in [
+            "docker run --rm example/app:dev",
+            "docker ps --format \"{{.ID}}\"",
+            "git log --format=%h",
+            "docker run -it --rm -v /src:/src example/builder make",
+        ] {
+            assert!(!command_position_hit(ok), "{ok}");
+        }
+        for bad in [
+            "rm -rf /tmp/x --verbose",
+            "sudo --chdir=/etc rm -rf .",
+            "env --split-string=rm -rf /tmp/x",
+            "docker run --rm example/app && rm -rf /tmp/x",
+            "npm run build -- --format x",
+        ] {
+            assert!(command_position_hit(bad), "{bad}");
+        }
     }
 
     #[test]
