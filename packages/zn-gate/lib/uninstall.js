@@ -176,14 +176,24 @@ async function plan(opts = {}) {
     forget: recorded.forget,
     wrapped: wrappedConfigs(opts.envList),
     shadowed: shadowedFiles(cwd),
+    canary: canaryRecorded(vaultOpts, opts, home),
     vault: { exists: found.files.length > 0, home: store.paths(vaultOpts).home, lines: purge.describe(found, vaultOpts) },
     vaultOpts,
     launchers,
   };
 }
 
+/* Whether a canary credentials record exists. Uninstall leaves it (and its file) alone: `canary remove` needs the program. */
+function canaryRecorded(vaultOpts, opts, home) {
+  try {
+    const canary = require('./canary');
+    const reg = canary.readRegistry(opts.home ? canary.dirFor(home) : canary.dirFor());
+    return { exists: reg !== null };
+  } catch (_) { return { exists: false }; }
+}
+
 function isEmpty(p) {
-  return !p.agents.length && !(p.otherProjects || []).length && !(p.unreachable || []).length && !(p.unchecked || []).length && !p.wrapped.length && !p.launchers.length && !p.vault.exists && !p.shadowed.length;
+  return !p.agents.length && !(p.otherProjects || []).length && !(p.unreachable || []).length && !(p.unchecked || []).length && !p.wrapped.length && !p.launchers.length && !p.vault.exists && !p.shadowed.length && !(p.canary && p.canary.exists);
 }
 
 function printPlan(p, io) {
@@ -231,6 +241,10 @@ function printPlan(p, io) {
     out(io, '  The vault in ' + p.vault.home + ': your stored secrets. Deleting it cannot be undone.');
     out(io, '  If you say yes, all of this is deleted:');
     for (const l of p.vault.lines) out(io, '    - ' + l);
+  }
+  if (p.canary && p.canary.exists) {
+    out(io, 'Not removed by uninstall:');
+    out(io, '  - the canary credentials file and its record. Run `zn-gate canary remove` first (it needs zn-gate), or the file stays where it is.');
   }
   if (p.shadowed.length) {
     out(io, 'Left alone:');
