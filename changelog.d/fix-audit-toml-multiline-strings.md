@@ -1,0 +1,3 @@
+### Fixed
+- `zn audit` reads the escapes in a TOML multi-line string (`\u0063`, `\U00000063`, `\r`, `\b`, `\f`) the way it reads them in a single-line string, so a command written with escapes is checked as the command Codex runs. An escaped quote before the closing quotes no longer ends the string early, an unknown escape such as `\q` is refused, and a backslash at the end of a single-line string is refused instead of read as a line break.
+- `zn-gate check` now says so when the Codex `config.toml` is there but cannot be parsed, instead of skipping it: the check cannot tell whether that file switches a hook off.

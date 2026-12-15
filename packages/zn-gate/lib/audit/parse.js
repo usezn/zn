@@ -122,28 +122,37 @@ function parseToml(text) {
     skipComment();
     if (i < n && s[i] !== '\n' && s[i] !== '\r') fail('unexpected text after value');
   }
+  /* One TOML 1.0 escape: s[i] is the backslash. Single-line and multi-line basic strings share it. */
+  function escapeAt() {
+    const e = s[i + 1];
+    i += 2;
+    switch (e) {
+      case 'b': return '\b';
+      case 't': return '\t';
+      case 'n': return '\n';
+      case 'f': return '\f';
+      case 'r': return '\r';
+      case '"': return '"';
+      case '\\': return '\\';
+      case 'u':
+      case 'U': {
+        const len = e === 'u' ? 4 : 8;
+        const hex = s.slice(i, i + len);
+        if (!/^[0-9A-Fa-f]+$/.test(hex) || hex.length !== len) fail('bad unicode escape');
+        const cp = parseInt(hex, 16);
+        if (cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) fail('bad unicode escape');
+        i += len;
+        return String.fromCodePoint(cp);
+      }
+      default: return fail('invalid escape \\' + (e === undefined ? '' : JSON.stringify(e).slice(1, -1)));
+    }
+  }
   function basicString() {
     i++; // opening quote
     let out = '';
     while (i < n && s[i] !== '"') {
       if (s[i] === '\n') fail('newline in string');
-      if (s[i] === '\\') {
-        const e = s[i + 1];
-        i += 2;
-        if (e === 'n') out += '\n';
-        else if (e === 't') out += '\t';
-        else if (e === 'r') out += '\r';
-        else if (e === 'b') out += '\b';
-        else if (e === 'f') out += '\f';
-        else if (e === 'u' || e === 'U') {
-          const len = e === 'u' ? 4 : 8;
-          const hex = s.slice(i, i + len);
-          if (!/^[0-9A-Fa-f]+$/.test(hex) || hex.length !== len) fail('bad unicode escape');
-          out += String.fromCodePoint(parseInt(hex, 16));
-          i += len;
-        } else out += e;
-        continue;
-      }
+      if (s[i] === '\\') { out += escapeAt(); continue; }
       out += s[i++];
     }
     if (s[i] !== '"') fail('unterminated string');
@@ -159,20 +168,48 @@ function parseToml(text) {
     i = end + 1;
     return out;
   }
+  /* A multi-line string, read one character at a time: an escaped quote never starts the closing delimiter,
+     and one or two quotes may sit right before it ("""a""""). */
   function multiline(quote) {
+    const q = quote[0];
+    const basic = q === '"';
     i += 3;
     if (s[i] === '\r' && s[i + 1] === '\n') { i += 2; line++; } else if (s[i] === '\n') { i++; line++; }
-    let end = s.indexOf(quote, i);
-    if (end < 0) fail('unterminated multi-line string');
-    // Up to two quotes may sit right before the closing delimiter ("""a"""").
-    for (let extra = 0; extra < 2 && s[end + 3] === quote[0]; extra++) end++;
-    let body = s.slice(i, end);
-    line += (body.match(/\n/g) || []).length;
-    i = end + 3;
-    if (quote === '"""') {
-      body = body.replace(/\\\r?\n\s*/g, '').replace(/\\(["\\nt])/g, (m, c) => (c === 'n' ? '\n' : c === 't' ? '\t' : c));
+    let out = '';
+    for (;;) {
+      if (i >= n) fail('unterminated multi-line string');
+      const c = s[i];
+      if (c === q) {
+        let k = 0;
+        while (s[i + k] === q) k++;
+        if (k >= 3) {
+          if (k > 5) fail('too many quotes at the end of a multi-line string');
+          i += k;
+          return out + q.repeat(k - 3);
+        }
+        out += q.repeat(k);
+        i += k;
+        continue;
+      }
+      if (c === '\n') { line++; out += c; i++; continue; }
+      if (basic && c === '\\') {
+        let j = i + 1;
+        while (s[j] === ' ' || s[j] === '\t') j++;
+        if (s[j] === '\n' || (s[j] === '\r' && s[j + 1] === '\n')) {
+          // A backslash ending a line drops the line break and the white space that follows.
+          i = j;
+          while (i < n) {
+            if (s[i] === ' ' || s[i] === '\t') i++;
+            else if (s[i] === '\n') { line++; i++; } else if (s[i] === '\r' && s[i + 1] === '\n') { line++; i += 2; } else break;
+          }
+          continue;
+        }
+        out += escapeAt();
+        continue;
+      }
+      out += c;
+      i++;
     }
-    return body;
   }
   function key() {
     const parts = [];

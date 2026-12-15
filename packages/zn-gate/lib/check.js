@@ -730,12 +730,21 @@ function isBackground(e) {
   return e.async === true || e.async === 'true';
 }
 
+/* A Codex config file that is there but cannot be read or parsed is a note on the check: zn cannot tell whether it
+   switches a hook off, so it says so instead of staying silent. A missing file is normal. */
+function noteUnreadable(notes, file, err) {
+  if (!Array.isArray(notes) || (err && (err.code === 'ENOENT' || err.code === 'ENOTDIR'))) return;
+  const why = err && err.code ? err.code : 'it is not valid TOML' + (err && err.line ? ' (line ' + err.line + ')' : '');
+  const msg = 'could not read ' + file + ' (' + why + '), so zn cannot tell whether it switches a hook off';
+  if (!notes.includes(msg)) notes.push(msg);
+}
+
 /* The first file that sets one of zn's Codex hooks to run in the background: the Codex home's hooks.json and config.toml. */
-function codexBackgroundFile(codexHome, hooksFile) {
+function codexBackgroundFile(codexHome, hooksFile, notes) {
   const trees = [[hooksFile, readJson(hooksFile)]];
   try {
     trees.push([path.join(codexHome, 'config.toml'), require('./audit/parse').parseToml(readRegularText(path.join(codexHome, 'config.toml'))).data]);
-  } catch (_) { /* no config.toml, or one zn cannot read: nothing to say here */ }
+  } catch (err) { noteUnreadable(notes, path.join(codexHome, 'config.toml'), err); }
   for (const [file, tree] of trees) {
     const hit = hookEntries(tree, 'codex').find((e) => isBackground(e) && parseCommand(e.command, 'codex'));
     if (hit) return { file, event: hit.event };
@@ -752,12 +761,12 @@ function samePath(a, b) {
 }
 
 /* The first of zn's Codex hooks (in the files given) that the user's config.toml switches off with hooks.state; null if none. */
-function codexHookSwitchedOff(codexHome, files) {
+function codexHookSwitchedOff(codexHome, files, notes) {
   let state;
   try {
     const data = require('./audit/parse').parseToml(readRegularText(path.join(codexHome, 'config.toml'))).data;
     state = data && data.hooks && data.hooks.state;
-  } catch (_) { return null; /* no config.toml, or one zn cannot read: nothing to say here */ }
+  } catch (err) { noteUnreadable(notes, path.join(codexHome, 'config.toml'), err); return null; }
   if (!state || typeof state !== 'object') return null;
   const { isOurs } = require('./agents/config-file');
   for (const [key, st] of Object.entries(state)) {
@@ -766,7 +775,7 @@ function codexHookSwitchedOff(codexHome, files) {
     if (!m) continue;
     const src = files.find((f) => samePath(f, m[1]));
     if (!src) continue;
-    const tree = src.endsWith('.toml') ? (() => { try { return require('./audit/parse').parseToml(readRegularText(src)).data; } catch (_) { return null; } })() : readJson(src);
+    const tree = src.endsWith('.toml') ? (() => { try { return require('./audit/parse').parseToml(readRegularText(src)).data; } catch (err) { noteUnreadable(notes, src, err); return null; } })() : readJson(src);
     const hooks = tree && typeof tree.hooks === 'object' && tree.hooks ? tree.hooks : {};
     const event = Object.keys(hooks).find((e) => e.replace(/([a-z])([A-Z])/g, '$1_$2').toLowerCase() === m[2]);
     const group = event && Array.isArray(hooks[event]) ? hooks[event][Number(m[3])] : null;
@@ -1271,7 +1280,7 @@ async function checkAgent(spec, ctx) {
   }
   if (spec.id === 'codex' && installed && !res.problem && res.where === userFile) {
     // A hook Codex runs in the background cannot block a call or change a result, so it protects nothing.
-    const bg = codexBackgroundFile(path.dirname(userFile), userFile);
+    const bg = codexBackgroundFile(path.dirname(userFile), userFile, res.notes);
     if (bg) {
       res.problem = 'zn\'s ' + bg.event + ' hook runs in the background (async) in ' + bg.file + ', and a background hook cannot block anything, so zn does not protect Codex';
       res.fix = 'remove `async` from zn\'s hooks in that file, or run `zn hooks install codex` again, then run `zn-gate check` again';
@@ -1279,7 +1288,7 @@ async function checkAgent(spec, ctx) {
   }
   if (spec.id === 'codex' && installed && !res.problem && res.where === userFile) {
     // [hooks.state] in the user's config.toml can switch one hook off: Codex then skips it without a word.
-    const off = codexHookSwitchedOff(path.dirname(userFile), [userFile, path.join(path.dirname(userFile), 'config.toml')]);
+    const off = codexHookSwitchedOff(path.dirname(userFile), [userFile, path.join(path.dirname(userFile), 'config.toml')], res.notes);
     if (off) {
       res.problem = 'zn\'s ' + off.event + ' hook is switched off in ' + off.file + ' ([hooks.state] enabled = false), so Codex skips it and zn does not protect Codex';
       res.fix = 'delete that [hooks.state] entry, or turn zn\'s hook back on in `/hooks` in Codex, then run `zn-gate check` again';
