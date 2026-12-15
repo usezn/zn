@@ -438,11 +438,47 @@ def _decode_hmac_key(raw: bytes) -> bytes:
     raise ExportSignError(f"HMAC signing key must be at least {MIN_HMAC_KEY_BYTES} bytes (256 bits).")
 
 
+def _assert_posix_key_private(key_path: str) -> None:
+    """POSIX: an existing key must be a regular file owned by the current user with no group or
+    other permission bits, in a folder that is owned by the current user and that group and others
+    cannot write to. An existing key is never changed silently."""
+    if not hasattr(os, "geteuid"):
+        return
+    euid = os.geteuid()
+    try:
+        st = os.lstat(key_path)
+        if stat.S_ISLNK(st.st_mode):
+            raise ExportSignError(f"Refused signing key that is a symbolic link: {key_path}")
+        if not stat.S_ISREG(st.st_mode):
+            raise ExportSignError(f"Refused signing key that is not a regular file: {key_path}")
+        if st.st_uid != euid:
+            raise ExportSignError(f"Refused signing key not owned by the current user: {key_path}")
+        if st.st_mode & 0o077:
+            raise ExportSignError(
+                f"The signing key {key_path} can be read by other accounts (mode {oct(st.st_mode & 0o777)}). "
+                f"Run: chmod 600 {key_path}"
+            )
+        parent = os.path.dirname(os.path.abspath(key_path))
+        pst = os.lstat(parent)
+        if stat.S_ISLNK(pst.st_mode) or not stat.S_ISDIR(pst.st_mode):
+            raise ExportSignError(f"Refused signing key folder that is not a plain folder: {parent}")
+        if pst.st_uid != euid:
+            raise ExportSignError(f"Refused signing key folder not owned by the current user: {parent}")
+        if pst.st_mode & 0o022:
+            raise ExportSignError(
+                f"The folder {parent} can be changed by other accounts (mode {oct(pst.st_mode & 0o777)}), "
+                f"so the signing key in it could be replaced. Run: chmod go-w {parent}"
+            )
+    except OSError as e:
+        raise ExportSignError(f"Cannot check the access to the signing key {key_path}: {e.strerror or e}") from e
+
+
 def _assert_key_private(key_path: str) -> None:
     """Windows only: the key file and its folder must grant access to no one but the current
     account, SYSTEM and Administrators. Fails closed. POSIX keys keep the 0600 mode check made
     by the OS at creation."""
     if not _trust._is_windows():
+        _assert_posix_key_private(key_path)
         return
     try:
         _trust.assert_owner_only_access(key_path, is_dir=False)

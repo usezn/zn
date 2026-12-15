@@ -180,6 +180,7 @@ def test_hmac_sign_and_verify_json_and_csv(tmp_path):
     ledger = _seed_ledger(tmp_path / "evidence.jsonl")
     key_path = tmp_path / "signing.key"
     key_path.write_text("0123456789abcdef" * 4 + "\n", encoding="utf-8")
+    key_path.chmod(0o600)
 
     for fmt in ("json", "csv"):
         res = ea.export_agent_actions(ledger, format=fmt)
@@ -205,6 +206,8 @@ def test_verify_detects_modified_export_and_modified_statement_and_wrong_key(tmp
     key2 = tmp_path / "k2.key"
     key1.write_text("a" * 64 + "\n", encoding="utf-8")
     key2.write_text("b" * 64 + "\n", encoding="utf-8")
+    key1.chmod(0o600)
+    key2.chmod(0o600)
 
     res = ea.export_agent_actions(ledger, format="json")
     out_file = tmp_path / "actions.json"
@@ -239,6 +242,7 @@ def test_verify_detects_modified_export_and_modified_statement_and_wrong_key(tmp
 def test_short_hmac_key_rejected(tmp_path):
     short_key = tmp_path / "short.key"
     short_key.write_text("too-short", encoding="utf-8")
+    short_key.chmod(0o600)
     with pytest.raises(ea.ExportSignError):
         ea.load_or_create_hmac_key(str(short_key), create=False)
 
@@ -493,6 +497,7 @@ def test_truncated_export_is_marked_signed_and_reported_on_verify(tmp_path, fmt)
     ledger = _seed_many(tmp_path, 12)
     key_path = tmp_path / "signing.key"
     key_path.write_text("0123456789abcdef" * 4 + "\n", encoding="utf-8")
+    key_path.chmod(0o600)
     res = ea.export_agent_actions(ledger, format=fmt, max_rows=5)
     assert res["truncated"] is True
     if fmt == "csv":
@@ -527,6 +532,7 @@ def test_statement_without_truncated_flag_fails_verification(tmp_path):
     ledger = _seed_many(tmp_path, 2)
     key_path = tmp_path / "signing.key"
     key_path.write_text("0123456789abcdef" * 4 + "\n", encoding="utf-8")
+    key_path.chmod(0o600)
     res = ea.export_agent_actions(ledger, format="json")
     raw = res["content"].encode("utf-8")
     statement = ea.build_export_statement(res, raw)
@@ -738,3 +744,45 @@ def test_truncated_export_timestamps_describe_the_exported_rows(tmp_path):
     st = ea.build_export_statement(cut, cut["content"].encode("utf-8"))
     assert st["last_timestamp"] == ts[1] and st["matched_last_timestamp"] == ts[-1]
     assert full["last_timestamp"] == full["matched_last_timestamp"] == ts[-1]
+
+
+def _posix_key(tmp_path, mode=0o600):
+    key = tmp_path / "keys" / "k.key"
+    key.parent.mkdir(mode=0o700)
+    key.write_text("0123456789abcdef" * 4 + "\n", encoding="utf-8")
+    key.chmod(mode)
+    return key
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX permission model")
+def test_posix_good_key_works_and_permissive_keys_are_refused_not_changed(tmp_path):
+    key = _posix_key(tmp_path)
+    assert len(ea.load_or_create_hmac_key(str(key), create=False)) == 32
+    for mode in (0o644, 0o640, 0o604, 0o660):
+        key.chmod(mode)
+        with pytest.raises(ea.ExportSignError, match="chmod 600"):
+            ea.load_or_create_hmac_key(str(key), create=False)
+        with pytest.raises(ea.ExportSignError, match="chmod 600"):
+            ea.load_or_create_hmac_key(str(key))
+        assert stat.S_IMODE(key.stat().st_mode) == mode
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX permission model")
+def test_posix_key_owned_by_another_user_symlink_and_open_folder_are_refused(tmp_path, monkeypatch):
+    key = _posix_key(tmp_path)
+    real_euid = os.geteuid()
+    monkeypatch.setattr(ea.os, "geteuid", lambda: real_euid + 1)
+    with pytest.raises(ea.ExportSignError, match="not owned"):
+        ea.load_or_create_hmac_key(str(key), create=False)
+    monkeypatch.undo()
+
+    link = tmp_path / "keys" / "link.key"
+    link.symlink_to(key)
+    with pytest.raises(ea.ExportSignError, match="symbolic link"):
+        ea.load_or_create_hmac_key(str(link), create=False)
+
+    key.parent.chmod(0o777)
+    with pytest.raises(ea.ExportSignError, match="chmod go-w"):
+        ea.load_or_create_hmac_key(str(key), create=False)
+    key.parent.chmod(0o755)  # readable by others but not writable: the key itself is private
+    assert len(ea.load_or_create_hmac_key(str(key), create=False)) == 32
