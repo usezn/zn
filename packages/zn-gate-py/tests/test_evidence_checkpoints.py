@@ -457,3 +457,147 @@ def test_openssl_trust_planted_binary_never_verifies(tmp_path: Path, monkeypatch
     finally:
         monkeypatch.undo()
         ck._reset_backend_cache()
+
+
+def test_keygen_on_empty_ledger_signs_genesis_and_deleted_sidecar_is_detected(tmp_path: Path) -> None:
+    if not ck.probe_backend()["available"]:
+        pytest.skip("OpenSSL 3.5+ ML-DSA-65 unavailable")
+    ledger = str(tmp_path / "evidence.jsonl")
+    key_dir = str(tmp_path / "keys")
+    sidecar = str(tmp_path / ck.SIDECAR_NAME)
+    kg = ck.keygen(ledger_path=ledger, verify_ledger_fn=evidence.verify_evidence_ledger, key_dir=key_dir, sidecar_path=sidecar)
+    assert kg["exit_code"] == 0
+    assert kg["initial_checkpoint"]["record_count"] == 0
+    assert kg["initial_checkpoint"]["tip_record_hash"] == ck.GENESIS_HASH
+    assert "does not sign checkpoints automatically" in kg["note"]
+
+    def verify() -> dict:
+        return ck.verify_checkpoints(ledger_path=ledger, sidecar_path=sidecar, key_dir=key_dir, verify_ledger_fn=evidence.verify_evidence_ledger)
+
+    # Untampered ledger with records but no checkpoint over them yet: --verify passes.
+    assert verify()["exit_code"] == 0
+    _make_ledger(tmp_path, 5)
+    res = verify()
+    assert res["exit_code"] == 0, res.get("error")
+    assert res["latest_record_count"] == 0
+    c = ck.create_checkpoint(ledger_path=ledger, verify_ledger_fn=evidence.verify_evidence_ledger, key_dir=key_dir, sidecar_path=sidecar)
+    assert c["exit_code"] == 0
+    res = verify()
+    assert res["exit_code"] == 0, res.get("error")
+    assert (res["verified_count"], res["latest_record_count"]) == (2, 5)
+
+    # Deleting the checkpoint file is still detected.
+    os.unlink(sidecar)
+    res = verify()
+    assert res["exit_code"] == 1
+    assert "no checkpoints exist" in res["error"]
+
+    # A genesis line must be first, bind to the empty chain and carry no handoff.
+    line = dict(kg["initial_checkpoint"])
+    assert ck.parse_and_validate_checkpoint_line(ck.canonical_json(line))["ok"] is True
+    for field, value in (("tip_record_hash", "1" * 64), ("prev_checkpoint_hash", "1" * 64), ("next_key_fingerprint", "2" * 64)):
+        bad = dict(line, **{field: value})
+        assert ck.parse_and_validate_checkpoint_line(ck.canonical_json(bad))["ok"] is False
+
+
+def test_collect_ledger_state_never_falls_back_to_another_ledger(tmp_path: Path) -> None:
+    ledger = _make_ledger(tmp_path, 2)
+    calls: list[tuple] = []
+
+    def raises_type_error(*args: object) -> dict:
+        calls.append(args)
+        raise TypeError("malformed record")
+
+    with pytest.raises(TypeError, match="malformed record"):
+        ck._collect_ledger_state(ledger, raises_type_error)
+    assert calls == [(ledger,)]  # called once, with the given path only
+
+    def default_ledger_only() -> dict:  # a verifier that cannot take the path
+        return {"valid": True, "total": 0, "tip_record_hash": ck.GENESIS_HASH}
+
+    with pytest.raises(TypeError):
+        ck._collect_ledger_state(ledger, default_ledger_only)  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        ck.verify_checkpoints(ledger_path=ledger, verify_ledger_fn=raises_type_error)
+
+
+def test_windows_keygen_and_rotation_set_and_check_owner_only_acl(tmp_path: Path, win_hooks) -> None:
+    if not ck.probe_backend()["available"]:  # caches the backend before the platform is mocked
+        pytest.skip("OpenSSL 3.5+ ML-DSA-65 unavailable")
+    good = f"D:PAI(A;OICI;FA;;;{USER_SID})"
+    inherited_permissive = f"D:AI(A;ID;FA;;;{USER_SID})(A;OICIID;0x1200a9;;;BU)"
+    verify_fn = evidence.verify_evidence_ledger
+
+    def key_files(k: str) -> list[str]:
+        return sorted(f for f in os.listdir(k) if f.endswith((".key", ".pub"))) if os.path.isdir(k) else []
+
+    def paths(name: str, records: int = 0) -> tuple[str, str, str]:
+        d = tmp_path / name
+        d.mkdir()
+        ledger = _make_ledger(d, records) if records else str(d / "evidence.jsonl")
+        return ledger, str(d / "keys"), str(d / ck.SIDECAR_NAME)
+
+    # 1. A permissive inherited ACL that icacls did not fix -> refused, nothing kept.
+    ledger, key_dir, sidecar = paths("inherit")
+    calls: list[tuple[str, str]] = []
+    win_hooks(platform="nt", user_sid=lambda: USER_SID, set_dir_acl=lambda p, sid: calls.append((p, sid)), read_sddl=lambda _p: inherited_permissive)
+    kg = ck.keygen(ledger_path=ledger, verify_ledger_fn=verify_fn, key_dir=key_dir, sidecar_path=sidecar)
+    assert kg["exit_code"] == 1
+    assert "grants access to BU" in kg["error"]
+    assert calls == [(key_dir, USER_SID)]
+    assert key_files(key_dir) == []
+    assert not os.path.exists(sidecar)
+    ck._reset_windows_acl_test_hooks()
+
+    # 2. icacls fails -> refused before any key is written.
+    ledger, key_dir, sidecar = paths("icacls-fails")
+
+    def icacls_fails(_p: str, _sid: str) -> None:
+        raise subprocess.CalledProcessError(5, "icacls.exe")
+
+    win_hooks(platform="nt", user_sid=lambda: USER_SID, set_dir_acl=icacls_fails, read_sddl=lambda _p: good)
+    kg = ck.keygen(ledger_path=ledger, verify_ledger_fn=verify_fn, key_dir=key_dir, sidecar_path=sidecar)
+    assert kg["exit_code"] == 1
+    assert "owner-only Windows ACL could not be set" in kg["error"]
+    assert key_files(key_dir) == []
+    ck._reset_windows_acl_test_hooks()
+
+    # 3. Folder ACL fine but a private key file ends up readable by others -> every written file removed.
+    ledger, key_dir, sidecar = paths("file-acl")
+    win_hooks(
+        platform="nt", user_sid=lambda: USER_SID, set_dir_acl=lambda _p, _s: None,
+        read_sddl=lambda p: inherited_permissive if p.endswith(".key") else good,
+    )
+    kg = ck.keygen(ledger_path=ledger, verify_ledger_fn=verify_fn, key_dir=key_dir, sidecar_path=sidecar)
+    assert kg["exit_code"] == 1
+    assert "private key with a Windows ACL that grants access to BU" in kg["error"]
+    assert key_files(key_dir) == []
+    ck._reset_windows_acl_test_hooks()
+
+    # 4. icacls replaces the inherited ACL -> keys kept and the first checkpoint signed.
+    ledger, key_dir, sidecar = paths("ok", records=2)
+    applied = {"v": False}
+
+    def set_acl(_p: str, _s: str) -> None:
+        applied["v"] = True
+
+    win_hooks(
+        platform="nt", user_sid=lambda: USER_SID, set_dir_acl=set_acl,
+        read_sddl=lambda p: good if applied["v"] and "pending-" not in p else inherited_permissive,
+    )
+    kg = ck.keygen(ledger_path=ledger, verify_ledger_fn=verify_fn, key_dir=key_dir, sidecar_path=sidecar)
+    assert kg["exit_code"] == 0, kg.get("error")
+    assert kg["initial_checkpoint"]["record_count"] == 2
+    assert len(key_files(key_dir)) == 4
+
+    # 5. Rotation: a new pending private key with a permissive ACL -> aborted, pending files removed,
+    #    active keys and checkpoints untouched.
+    with open(sidecar, encoding="utf-8") as f:
+        sidecar_before = f.read()
+    files_before = key_files(key_dir)
+    rot = ck.rotate_keys(ledger_path=ledger, verify_ledger_fn=verify_fn, key_dir=key_dir, sidecar_path=sidecar)
+    assert rot["exit_code"] == 1
+    assert "Key rotation aborted" in rot["error"]
+    assert key_files(key_dir) == files_before
+    with open(sidecar, encoding="utf-8") as f:
+        assert f.read() == sidecar_before

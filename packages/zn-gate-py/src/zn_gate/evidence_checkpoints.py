@@ -362,6 +362,46 @@ def assert_owner_only_access(target_path: str | Path, *, is_dir: bool = False) -
             raise ValueError(f"Refused {kind} with a Windows ACL that grants access to {offender}: {target_path}")
 
 
+def secure_private_key_dir(dir_path: str | Path) -> None:
+    """Makes the key directory private before any private key is written to it, then checks it.
+
+    Windows: removes inherited entries and grants the current account full control (inherited by
+    new files) with icacls, then checks the resulting ACL with the same rule as key loading.
+    POSIX: ensure_private_dir already set mode 0700; the owner and mode are checked here.
+    Raises ValueError when the directory cannot be made private (fail closed).
+    """
+    if _is_windows():
+        try:
+            user_sid = _current_windows_user_sid()
+            _set_windows_owner_only_dir_acl(str(dir_path), user_sid)
+        except Exception as e:  # noqa: BLE001 - any failure refuses the directory
+            raise ValueError(f"Refused key directory: an owner-only Windows ACL could not be set ({e}): {dir_path}") from None
+    assert_owner_only_access(dir_path, is_dir=True)
+
+
+def _write_key_files_checked(dir_path: str, files: list[tuple[str, str, bool]]) -> None:
+    """Writes (name, content, is_private) key files into a directory secured by
+    secure_private_key_dir, then checks each private key file's access. On any failure every file
+    written by this call is removed and the error is raised, so no private key is left behind with
+    unchecked access."""
+    written: list[str] = []
+    try:
+        for name, content, _is_private in files:
+            p = os.path.join(dir_path, name)
+            write_file_exclusive(p, content, FILE_MODE)
+            written.append(p)
+        for name, _content, is_private in files:
+            if is_private:
+                assert_owner_only_access(os.path.join(dir_path, name), is_dir=False)
+    except BaseException:
+        for p in written:
+            try:
+                os.unlink(p)
+            except OSError:
+                pass
+        raise
+
+
 # ---------------- Windows ACL checks (SDDL) ----------------
 
 SID_SYSTEM = "S-1-5-18"
@@ -384,7 +424,7 @@ _SDDL_RE = re.compile(r"^(?:O:(?:[A-Z]{2}|S-[0-9-]+))?(?:G:(?:[A-Z]{2}|S-[0-9-]+
 _ACE_RE = re.compile(r"\(([^()]*)\)")
 
 # Test hooks (internal): platform override, SDDL reader and current-account SID.
-_WIN_HOOKS: dict[str, Any] = {"platform": None, "read_sddl": None, "user_sid": None}
+_WIN_HOOKS: dict[str, Any] = {"platform": None, "read_sddl": None, "user_sid": None, "set_dir_acl": None}
 _cached_win_user_sid: str | None = None
 
 
@@ -396,7 +436,7 @@ def _set_windows_acl_test_hooks(**hooks: Any) -> None:
 
 def _reset_windows_acl_test_hooks() -> None:
     global _cached_win_user_sid
-    _WIN_HOOKS.update({"platform": None, "read_sddl": None, "user_sid": None})
+    _WIN_HOOKS.update({"platform": None, "read_sddl": None, "user_sid": None, "set_dir_acl": None})
     _cached_win_user_sid = None
 
 
@@ -461,6 +501,22 @@ def _read_windows_sddl(target_path: str) -> str:
         raise RuntimeError("icacls returned no security descriptor")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _set_windows_owner_only_dir_acl(dir_path: str, user_sid: str) -> None:
+    """Replaces a directory's ACL with one entry: full control for user_sid, inherited by new files
+    and subfolders. Explicit entries for other accounts are not removed here; the caller's ACL check
+    refuses them."""
+    hook = _WIN_HOOKS.get("set_dir_acl")
+    if callable(hook):
+        hook(dir_path, user_sid)
+        return
+    if not isinstance(user_sid, str) or not re.fullmatch(r"S-1-[0-9-]+", user_sid):
+        raise RuntimeError("no current account SID")
+    subprocess.run(
+        [_windows_system_tool("icacls.exe"), dir_path, "/inheritance:r", "/grant:r", f"*{user_sid}:(OI)(CI)F", "/q"],
+        capture_output=True, timeout=WIN_TOOL_TIMEOUT_S, check=True,
+    )
 
 
 def _parse_sddl_rights(rights: str) -> int:
@@ -968,12 +1024,20 @@ def parse_and_validate_checkpoint_line(raw_line: str) -> dict[str, Any]:
             return {"ok": False, "error": "Invalid next_key_fingerprint"}
     if not isinstance(obj["prev_checkpoint_hash"], str) or not HEX64_RE.fullmatch(obj["prev_checkpoint_hash"]):
         return {"ok": False, "error": "Invalid prev_checkpoint_hash"}
-    if not _is_strict_int(obj["record_count"]) or obj["record_count"] < 1 or obj["record_count"] > MAX_SAFE_INT:
+    if not _is_strict_int(obj["record_count"]) or obj["record_count"] < 0 or obj["record_count"] > MAX_SAFE_INT:
         return {"ok": False, "error": "Invalid record_count"}
     if not is_valid_utc_timestamp(obj["timestamp_utc"]):
         return {"ok": False, "error": "Invalid timestamp_utc"}
     if not isinstance(obj["tip_record_hash"], str) or not HEX64_RE.fullmatch(obj["tip_record_hash"]):
         return {"ok": False, "error": "Invalid tip_record_hash"}
+    # record_count 0 is only valid as the genesis checkpoint that keygen signs over an empty ledger:
+    # first in the chain, empty-ledger tip, no key handoff.
+    if obj["record_count"] == 0 and (
+        obj["tip_record_hash"] != GENESIS_HASH
+        or obj["prev_checkpoint_hash"] != GENESIS_HASH
+        or obj["next_key_fingerprint"] is not None
+    ):
+        return {"ok": False, "error": "Invalid genesis checkpoint (record_count 0)"}
     if not isinstance(obj["checkpoint_hash"], str) or not HEX64_RE.fullmatch(obj["checkpoint_hash"]):
         return {"ok": False, "error": "Invalid checkpoint_hash"}
     if not _has_exact_keys(obj["signatures"], ("ed25519", "ml_dsa_65")):
@@ -1131,13 +1195,19 @@ def _build_and_append_checkpoint(
     next_key_fingerprint: str | None = None,
     now: _dt.datetime | None = None,
     skip_handoff_guard: bool = False,
+    allow_genesis: bool = False,
 ) -> dict[str, Any]:
-    if not _is_strict_int(record_count) or record_count < 1 or record_count > MAX_SAFE_INT:
+    is_genesis = allow_genesis and record_count == 0 and _is_strict_int(record_count)
+    if not _is_strict_int(record_count) or (record_count < 1 and not is_genesis) or record_count > MAX_SAFE_INT:
         raise ValueError("Cannot sign checkpoint for empty ledger")
     if not HEX64_RE.fullmatch(tip_record_hash):
         raise ValueError("Invalid tip_record_hash")
+    if is_genesis and (tip_record_hash != GENESIS_HASH or next_key_fingerprint is not None):
+        raise ValueError("Invalid genesis checkpoint")
     active = load_verified_active_key_pair(key_dir, backend, allow_pending=(next_key_fingerprint is not None))
     last = _read_last_sidecar_record(sidecar_path)
+    if is_genesis and last is not None:
+        raise ValueError("A genesis checkpoint can only start a new checkpoint chain")
 
     # Terminal handoff guard: refuse signing after a terminal handoff by the active key.
     if not skip_handoff_guard and last is not None and last["next_key_fingerprint"] is not None and last["key_fingerprint"] == active["key_fingerprint"]:
@@ -1171,10 +1241,9 @@ def _build_and_append_checkpoint(
 
 
 def _collect_ledger_state(ledger_path: str, verify_ledger_fn: Callable[..., dict[str, Any]]) -> dict[str, Any]:
-    try:
-        res = verify_ledger_fn(ledger_path)
-    except TypeError:
-        res = verify_ledger_fn()
+    # Always verify the given ledger_path. Any error from the verifier propagates (fail closed);
+    # never retry without the path, which could verify a different (default) ledger.
+    res = verify_ledger_fn(ledger_path)
     if not res.get("valid"):
         return {
             "valid": False,
@@ -1211,7 +1280,12 @@ def keygen(
     if not backend["available"]:
         return {
             "exit_code": 3,
-            "error": "ML-DSA-65 signing is not available in this runtime (requires an OpenSSL 3.5+ CLI binary on PATH). No files were modified.",
+            "error": (
+                "ML-DSA-65 signing is not available in this runtime (requires a trusted OpenSSL 3.5+ openssl program: "
+                "one ordinary accounts cannot change, such as a root-owned binary that is not group- or world-writable, "
+                "or on Windows one whose ACL lets only SYSTEM, Administrators or TrustedInstaller change it; "
+                "an openssl owned by your own account is not used). No files were modified."
+            ),
         }
     k_dir = key_dir or default_key_dir(os.path.dirname(ledger_path))
     s_path = sidecar_path or default_sidecar_path(ledger_path)
@@ -1222,32 +1296,63 @@ def keygen(
             "error": f'Checkpoint keys already exist in {k_dir}. Use "zn-gate evidence keygen --rotate" to rotate keys.',
         }
     kp = generate_hybrid_key_pair(backend)
-    write_file_exclusive(os.path.join(k_dir, KEY_FILES["ed_priv"]), kp["ed_priv_pem"], FILE_MODE)
-    write_file_exclusive(os.path.join(k_dir, KEY_FILES["ed_pub"]), kp["ed_pub_pem"], FILE_MODE)
-    write_file_exclusive(os.path.join(k_dir, KEY_FILES["mldsa_priv"]), kp["mldsa_priv_pem"], FILE_MODE)
-    write_file_exclusive(os.path.join(k_dir, KEY_FILES["mldsa_pub"]), kp["mldsa_pub_pem"], FILE_MODE)
+    try:
+        secure_private_key_dir(k_dir)
+        _write_key_files_checked(k_dir, [
+            (KEY_FILES["ed_priv"], kp["ed_priv_pem"], True),
+            (KEY_FILES["ed_pub"], kp["ed_pub_pem"], False),
+            (KEY_FILES["mldsa_priv"], kp["mldsa_priv_pem"], True),
+            (KEY_FILES["mldsa_pub"], kp["mldsa_pub_pem"], False),
+        ])
+    except (OSError, ValueError) as e:
+        return {"exit_code": 1, "error": f"{e}. No keys were kept."}
 
+    # The first checkpoint is always signed here: over the current tip when the ledger has records,
+    # or a genesis checkpoint (record_count 0) when it is empty or missing. So once keys exist the
+    # checkpoint file is never legitimately empty, and a deleted checkpoint file is still detected.
     initial_ck = None
     note = None
-    if os.path.exists(ledger_path):
-        ledger = _collect_ledger_state(ledger_path, verify_ledger_fn)
-        if ledger["valid"] and ledger["total"] > 0:
-            def _write_init() -> dict[str, Any]:
-                return _build_and_append_checkpoint(
-                    sidecar_path=s_path,
-                    key_dir=k_dir,
-                    record_count=ledger["total"],
-                    tip_record_hash=ledger["tip_record_hash"],
-                    backend=backend,
-                    now=now,
-                )
-            initial_ck = _with_sidecar_lock(s_path, _write_init)
-        elif ledger["valid"] and ledger["total"] == 0:
-            note = 'Ledger is empty; the first checkpoint will be written once records exist (or via "zn-gate evidence checkpoint").'
+    empty_note = (
+        "Ledger is empty; signed a genesis checkpoint (record_count 0). The Python package does not sign "
+        'checkpoints automatically: run "zn-gate evidence checkpoint" after recording events '
+        "(for example from a scheduled task)."
+    )
+    ledger_exists = os.path.exists(ledger_path)
+    ledger = _collect_ledger_state(ledger_path, verify_ledger_fn) if ledger_exists else None
+    if ledger is not None and ledger["valid"] and ledger["total"] > 0:
+        def _write_init() -> dict[str, Any]:
+            return _build_and_append_checkpoint(
+                sidecar_path=s_path,
+                key_dir=k_dir,
+                record_count=ledger["total"],
+                tip_record_hash=ledger["tip_record_hash"],
+                backend=backend,
+                now=now,
+            )
+        initial_ck = _with_sidecar_lock(s_path, _write_init)
+    elif ledger is None or (ledger["valid"] and ledger["total"] == 0):
+        def _write_genesis() -> dict[str, Any] | None:
+            if _read_last_sidecar_record(s_path) is not None:
+                return None
+            return _build_and_append_checkpoint(
+                sidecar_path=s_path,
+                key_dir=k_dir,
+                record_count=0,
+                tip_record_hash=GENESIS_HASH,
+                backend=backend,
+                now=now,
+                allow_genesis=True,
+            )
+        initial_ck = _with_sidecar_lock(s_path, _write_genesis)
+        if initial_ck is None:
+            note = (
+                f"Ledger is empty but {s_path} already holds checkpoints; no genesis checkpoint was written. "
+                "Move that file aside to start a new checkpoint chain."
+            )
         else:
-            note = f"Ledger could not be verified ({ledger['error']}); no initial checkpoint was written."
+            note = empty_note
     else:
-        note = 'Ledger is empty; the first checkpoint will be written once records exist (or via "zn-gate evidence checkpoint").'
+        note = f"Ledger could not be verified ({ledger['error']}); no initial checkpoint was written."
 
     return {
         "exit_code": 0,
@@ -1382,10 +1487,16 @@ def rotate_keys(
                     return {"exit_code": pre["exit_code"], "error": f"Cannot rotate keys: existing checkpoints failed verification ({pre['error']})."}
             k1 = load_verified_active_key_pair(k_dir, backend)
             k2 = generate_hybrid_key_pair(backend)
-            write_file_exclusive(os.path.join(k_dir, PENDING_FILES["ed_priv"]), k2["ed_priv_pem"], FILE_MODE)
-            write_file_exclusive(os.path.join(k_dir, PENDING_FILES["ed_pub"]), k2["ed_pub_pem"], FILE_MODE)
-            write_file_exclusive(os.path.join(k_dir, PENDING_FILES["mldsa_priv"]), k2["mldsa_priv_pem"], FILE_MODE)
-            write_file_exclusive(os.path.join(k_dir, PENDING_FILES["mldsa_pub"]), k2["mldsa_pub_pem"], FILE_MODE)
+            try:
+                secure_private_key_dir(k_dir)
+                _write_key_files_checked(k_dir, [
+                    (PENDING_FILES["ed_priv"], k2["ed_priv_pem"], True),
+                    (PENDING_FILES["ed_pub"], k2["ed_pub_pem"], False),
+                    (PENDING_FILES["mldsa_priv"], k2["mldsa_priv_pem"], True),
+                    (PENDING_FILES["mldsa_pub"], k2["mldsa_pub_pem"], False),
+                ])
+            except (OSError, ValueError) as e:
+                return {"exit_code": 1, "error": f"Key rotation aborted before any change to the checkpoints: {e}"}
             if _stop_after_step == 1:
                 return {"exit_code": 0, "stopped_after_step": 1, "pending_fingerprint": k2["key_fingerprint"]}
 
@@ -1557,10 +1668,14 @@ def verify_checkpoints(
     if not has_sidecar:
         if require_checkpoints or parsed_anchor or expect_key:
             return {"exit_code": 1, "error": f"No signed checkpoints found at {s_path}, but checkpoints were required."}
-        if has_active_keys and total > 0:
+        if has_active_keys:
             return {
                 "exit_code": 1,
-                "error": f'Active checkpoint keys exist in {k_dir} but no checkpoints exist at {s_path}. Run "zn-gate evidence checkpoint" if keys were just created.',
+                "error": (
+                    f"Active checkpoint keys exist in {k_dir} but no checkpoints exist at {s_path}. "
+                    '"zn-gate evidence keygen" always signs a first checkpoint, so the checkpoint file was removed or emptied. '
+                    'If you know why, run "zn-gate evidence checkpoint" to start a new checkpoint chain.'
+                ),
             }
         return {
             "exit_code": 0,
@@ -1595,7 +1710,7 @@ def verify_checkpoints(
     # Step 7: Initialize state.
     expected_prev = GENESIS_HASH
     prev_count = 0
-    prev_tip: str | None = None
+    prev_tip: str | None = GENESIS_HASH  # the empty ledger's tip, so a genesis first line passes (e)
     current_fp: str | None = None
     retired: set[str] = set()
     pending_handoff: str | None = None
@@ -1616,7 +1731,12 @@ def verify_checkpoints(
             return {"exit_code": 1, "error": f"Checkpoint line {i + 1}: record_count ({obj['record_count']}) decreased below previous ({prev_count})"}
         if obj["record_count"] == prev_count and obj["tip_record_hash"] != prev_tip:
             return {"exit_code": 1, "error": f"Checkpoint line {i + 1}: same record_count ({obj['record_count']}) with different tip_record_hash"}
-        if record_hashes[obj["record_count"] - 1] != obj["tip_record_hash"]:
+        # A genesis checkpoint (record_count 0, signed by keygen over an empty ledger) binds to the
+        # empty chain and may only be the first line. Never index record_hashes[-1] for it.
+        if obj["record_count"] == 0:
+            if i != 0 or obj["tip_record_hash"] != GENESIS_HASH:
+                return {"exit_code": 1, "error": f"Checkpoint line {i + 1}: a genesis checkpoint (record_count 0) may only start the chain"}
+        elif record_hashes[obj["record_count"] - 1] != obj["tip_record_hash"]:
             return {"exit_code": 1, "error": f"Checkpoint line {i + 1}: tip_record_hash does not match ledger record #{obj['record_count']}"}
 
         pub_pair = key_map.get(obj["key_fingerprint"])

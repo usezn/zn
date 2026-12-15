@@ -399,6 +399,12 @@ test('auto-checkpointing in logEvidence, symlink refusal, and truncated-tail rec
   const sidecarPath = path.join(dir, ck.SIDECAR_NAME);
   const kg = ck.keygen({ ledgerPath, keyDir, sidecarPath, verifyLedgerFn: evidence.verifyEvidenceLedger });
   assert.equal(kg.exitCode, 0);
+  // keygen on an empty ledger signs a genesis checkpoint, so --verify passes before any record.
+  assert.equal(kg.initial_checkpoint.record_count, 0);
+  assert.match(kg.note, /genesis checkpoint/);
+  const vEmpty = ck.verifyCheckpoints({ ledgerPath, sidecarPath, keyDir, verifyLedgerFn: evidence.verifyEvidenceLedger });
+  assert.equal(vEmpty.exitCode, 0, vEmpty.error);
+  assert.equal(vEmpty.latest_record_count, 0);
 
   // Append 3 records with checkpointIntervalRecords=3 -> auto-checkpoint fires on 3rd record
   for (let i = 0; i < 3; i++) {
@@ -410,7 +416,7 @@ test('auto-checkpointing in logEvidence, symlink refusal, and truncated-tail rec
   }
   const vAuto = ck.verifyCheckpoints({ ledgerPath, sidecarPath, keyDir, verifyLedgerFn: evidence.verifyEvidenceLedger });
   assert.equal(vAuto.exitCode, 0, vAuto.error);
-  assert.equal(vAuto.verified_count, 1);
+  assert.equal(vAuto.verified_count, 2);
   assert.equal(vAuto.latest_record_count, 3);
 
   // truncated-tail sidecar reports truncated_tail=true and recovery procedure including mid-handoff
@@ -474,8 +480,8 @@ test('auto-checkpoint: count and tip from one verified read; nothing signed over
     });
     assert.ok(mine && other);
     const lines = sidecarLines(s.sidecarPath);
-    assert.equal(lines.length, 1);
-    const cp = JSON.parse(lines[0]);
+    assert.equal(lines.length, 2); // genesis + this one
+    const cp = JSON.parse(lines[1]);
     assert.equal(cp.record_count, 2);
     assert.equal(cp.tip_record_hash, other.record_hash);
     assert.notEqual(cp.tip_record_hash, mine.record_hash);
@@ -486,18 +492,32 @@ test('auto-checkpoint: count and tip from one verified read; nothing signed over
     log(s.ledgerPath, s.keyDir, s.sidecarPath, 'next');
     const v2 = ck.verifyCheckpoints({ ledgerPath: s.ledgerPath, sidecarPath: s.sidecarPath, keyDir: s.keyDir, verifyLedgerFn });
     assert.equal(v2.exitCode, 0, v2.error);
-    assert.equal(v2.verified_count, 2);
+    assert.equal(v2.verified_count, 3);
     assert.equal(v2.latest_record_count, 3);
   }
 
-  // 2. Tampered ledger, no checkpoint yet -> no checkpoint is signed.
+  // 2. Tampered ledger, only the genesis checkpoint yet -> no checkpoint is signed.
   {
     const s = setup('zn-ck-tamper-ledger-first-', 0);
     makeLedger(s.dir, 2);
     tamperLedgerRecord(s.ledgerPath, 0);
     ck._resetAutoBackoff();
     assert.ok(log(s.ledgerPath, s.keyDir, s.sidecarPath, 'after tamper'));
+    assert.equal(sidecarLines(s.sidecarPath).length, 1);
+    assert.equal(JSON.parse(sidecarLines(s.sidecarPath)[0]).record_count, 0);
+  }
+
+  // 2b. Checkpoint file deleted after keygen -> the hook path never starts a new chain over it,
+  //     and --verify reports the deletion.
+  {
+    const s = setup('zn-ck-deleted-sidecar-', 0);
+    fs.unlinkSync(s.sidecarPath);
+    ck._resetAutoBackoff();
+    for (let i = 0; i < 3; i++) assert.ok(log(s.ledgerPath, s.keyDir, s.sidecarPath, `after delete ${i}`));
     assert.equal(sidecarLines(s.sidecarPath).length, 0);
+    const v = ck.verifyCheckpoints({ ledgerPath: s.ledgerPath, sidecarPath: s.sidecarPath, keyDir: s.keyDir, verifyLedgerFn });
+    assert.equal(v.exitCode, 1);
+    assert.match(v.error, /no checkpoints exist/);
   }
 
   // 3. Tampered ledger with existing checkpoints -> no new checkpoint.
@@ -564,7 +584,8 @@ test('auto-checkpoint never waits for a busy sidecar lock: it skips and a later 
   const rec = evidence.logEvidence({ agent: 'a', action: 'b', verdict: 'allow', payload: 'busy' }, ledgerPath, opts);
   assert.ok(rec);
   assert.ok(Date.now() - started < 2000, 'the hook path waited for the sidecar lock');
-  assert.equal(fs.existsSync(sidecarPath) ? fs.readFileSync(sidecarPath, 'utf8').length : 0, 0);
+  // Only keygen's genesis checkpoint is there.
+  assert.equal(fs.readFileSync(sidecarPath, 'utf8').split('\n').filter((l) => l.length > 0).length, 1);
   fs.unlinkSync(lockPath);
   // No back-off after a busy lock: the next record checkpoints.
   evidence.logEvidence({ agent: 'a', action: 'b', verdict: 'allow', payload: 'free' }, ledgerPath, opts);
@@ -614,6 +635,103 @@ test('Windows key ACL: only the current account, SYSTEM and Administrators; fail
   ck._setWindowsAclTestHooks({ readSddl: () => 'garbage', userSid: () => user });
   assert.throws(() => ck.assertOwnerOnlyAccess(keyFile), /could not be parsed/);
   ck._resetWindowsAclTestHooks();
+});
+
+test('Windows keygen and rotation: owner-only ACL set and checked before keys are kept; refusal removes what was written', (t) => {
+  const backend = ck.probeBackend({ allowSubprocess: false });
+  if (!backend.available) {
+    t.skip('Native node:crypto ML-DSA-65 unavailable');
+    return;
+  }
+  const user = 'S-1-5-21-1111-2222-3333-1001';
+  const goodSddl = `D:PAI(A;OICI;FA;;;${user})`;
+  const inheritedPermissive = `D:AI(A;ID;FA;;;${user})(A;OICIID;0x1200a9;;;BU)`;
+  const verifyLedgerFn = evidence.verifyEvidenceLedger;
+  const keyFiles = (keyDir) => (fs.existsSync(keyDir) ? fs.readdirSync(keyDir).filter((f) => /\.(key|pub)$/.test(f)) : []);
+  t.after(() => ck._resetWindowsAclTestHooks());
+  const setup = (prefix, records = 0) => {
+    const dir = tempDir(t, prefix);
+    const ledgerPath = records > 0 ? makeLedger(dir, records) : path.join(dir, 'evidence.jsonl');
+    return { dir, ledgerPath, keyDir: path.join(dir, 'keys'), sidecarPath: path.join(dir, ck.SIDECAR_NAME) };
+  };
+
+  // 1. A permissive inherited ACL that icacls did not fix -> refused, nothing kept.
+  {
+    const s = setup('zn-ck-win-inherit-');
+    const calls = [];
+    ck._setWindowsAclTestHooks({
+      platform: 'win32',
+      userSid: () => user,
+      setDirAcl: (p, sid) => { calls.push([p, sid]); },
+      readSddl: () => inheritedPermissive,
+    });
+    const kg = ck.keygen({ ledgerPath: s.ledgerPath, keyDir: s.keyDir, sidecarPath: s.sidecarPath, verifyLedgerFn });
+    assert.equal(kg.exitCode, 1);
+    assert.match(kg.error, /grants access to BU/);
+    assert.deepEqual(calls, [[s.keyDir, user]]);
+    assert.deepEqual(keyFiles(s.keyDir), []);
+    assert.equal(fs.existsSync(s.sidecarPath), false);
+    ck._resetWindowsAclTestHooks();
+  }
+
+  // 2. icacls fails -> refused before any key is written.
+  {
+    const s = setup('zn-ck-win-icacls-fail-');
+    ck._setWindowsAclTestHooks({
+      platform: 'win32',
+      userSid: () => user,
+      setDirAcl: () => { throw new Error('Command failed: icacls.exe (exit code 5)'); },
+      readSddl: () => goodSddl,
+    });
+    const kg = ck.keygen({ ledgerPath: s.ledgerPath, keyDir: s.keyDir, sidecarPath: s.sidecarPath, verifyLedgerFn });
+    assert.equal(kg.exitCode, 1);
+    assert.match(kg.error, /owner-only Windows ACL could not be set/);
+    assert.deepEqual(keyFiles(s.keyDir), []);
+    ck._resetWindowsAclTestHooks();
+  }
+
+  // 3. Folder ACL fine but a private key file ends up readable by others -> every written file removed.
+  {
+    const s = setup('zn-ck-win-file-acl-');
+    ck._setWindowsAclTestHooks({
+      platform: 'win32',
+      userSid: () => user,
+      setDirAcl: () => {},
+      readSddl: (p) => (p.endsWith('.key') ? inheritedPermissive : goodSddl),
+    });
+    const kg = ck.keygen({ ledgerPath: s.ledgerPath, keyDir: s.keyDir, sidecarPath: s.sidecarPath, verifyLedgerFn });
+    assert.equal(kg.exitCode, 1);
+    assert.match(kg.error, /private key with a Windows ACL that grants access to BU/);
+    assert.deepEqual(keyFiles(s.keyDir), []);
+    ck._resetWindowsAclTestHooks();
+  }
+
+  // 4. icacls replaces the inherited ACL -> keys kept, genesis checkpoint signed.
+  {
+    const s = setup('zn-ck-win-ok-', 2);
+    let applied = false;
+    ck._setWindowsAclTestHooks({
+      platform: 'win32',
+      userSid: () => user,
+      setDirAcl: () => { applied = true; },
+      readSddl: (p) => (applied && !p.includes('pending-') ? goodSddl : inheritedPermissive),
+    });
+    const kg = ck.keygen({ ledgerPath: s.ledgerPath, keyDir: s.keyDir, sidecarPath: s.sidecarPath, verifyLedgerFn });
+    assert.equal(kg.exitCode, 0, kg.error);
+    assert.equal(kg.initial_checkpoint.record_count, 2);
+    assert.equal(keyFiles(s.keyDir).length, 4);
+
+    // 5. Rotation: a new pending private key with a permissive ACL -> aborted, pending files
+    //    removed, active keys and checkpoints untouched.
+    const sidecarBefore = fs.readFileSync(s.sidecarPath, 'utf8');
+    const filesBefore = keyFiles(s.keyDir).sort();
+    const rot = ck.rotateKeys({ ledgerPath: s.ledgerPath, keyDir: s.keyDir, sidecarPath: s.sidecarPath, verifyLedgerFn });
+    assert.equal(rot.exitCode, 1);
+    assert.match(rot.error, /Key rotation aborted/);
+    assert.deepEqual(keyFiles(s.keyDir).sort(), filesBefore);
+    assert.equal(fs.readFileSync(s.sidecarPath, 'utf8'), sidecarBefore);
+    ck._resetWindowsAclTestHooks();
+  }
 });
 
 test('OpenSSL trust: only binaries ordinary accounts cannot change; a planted openssl never verifies', (t) => {

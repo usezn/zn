@@ -22,7 +22,7 @@ Checkpoints are written by `zn-gate evidence keygen`, `zn-gate evidence checkpoi
 ## Quick start
 
 ```bash
-# 1. Generate local hybrid Ed25519 + ML-DSA-65 keys (and sign the initial checkpoint if the ledger is non-empty)
+# 1. Generate local hybrid Ed25519 + ML-DSA-65 keys and sign the first checkpoint
 zn-gate evidence keygen
 
 # 2. Save the printed 64-hex key fingerprint and latest checkpoint line outside the machine
@@ -38,12 +38,25 @@ zn-gate evidence pack --out ./audit-pack
 zn-gate evidence pack --check ./audit-pack --require-signature --expect-key <64-hex-key-fingerprint>
 ```
 
+## The first checkpoint
+
+`zn-gate evidence keygen` always signs the first checkpoint, in both packages:
+
+- If the ledger has records, the first checkpoint covers all of them.
+- If the ledger is empty or does not exist yet, it signs a genesis checkpoint with `record_count` `0`. It covers no records; it starts the checkpoint chain, so that `zn-gate evidence --verify` passes on an untampered ledger from the start.
+
+Records added after the latest checkpoint are not covered until the next checkpoint, but they do not make `--verify` fail; it prints a warning when more than `evidence.checkpointIntervalRecords` (default `100`) of them are not covered. Because keygen always writes a first checkpoint, active keys with no checkpoint file (or an empty one) mean the file was removed, and `--verify` exits `1`. If you removed it on purpose, run `zn-gate evidence checkpoint` to start a new checkpoint chain.
+
+After keygen, the Node.js package signs later checkpoints automatically (see below). The Python package does not: run `zn-gate evidence checkpoint` yourself, for example from a scheduled task.
+
 ## Automatic checkpoints (Node.js only)
 
-Once keys exist, the Node.js package signs a new checkpoint while it records an event when either:
+Once keygen has signed the first checkpoint, the Node.js package signs a new checkpoint while it records an event when either:
 
 - `evidence.checkpointIntervalRecords` records (default `100`) were added since the last checkpoint, or
 - at least one record was added and `evidence.checkpointIntervalSeconds` seconds (default `3600`) have passed since the last checkpoint.
+
+Both are counted from the latest checkpoint, including the genesis checkpoint keygen signs over an empty ledger. If there is no checkpoint at all, nothing is signed automatically: the checkpoint file was removed, and only `zn-gate evidence checkpoint` starts a new chain.
 
 Set them in `config.json` next to the ledger (`~/.zn/config.json`, or `$ZN_HOME/config.json`); each must be a whole number of 1 or more, and any other value uses the default:
 
@@ -76,7 +89,7 @@ If `~/.zn/evidence.checkpoints.jsonl` ends with an incomplete line (for example 
 ## Exit codes
 
 - `0`: Verified OK.
-- `1`: Verification failed (tamper, broken chain, invalid signature, anchor mismatch, missing required checkpoints/signature, untrusted signer under `--require-signature`, active keys with missing sidecar, or truncated tail).
+- `1`: Verification failed (tamper, broken chain, invalid signature, anchor mismatch, missing required checkpoints/signature, untrusted signer under `--require-signature`, active keys with a missing or empty checkpoint file, or truncated tail). `keygen` also exits `1` when the key folder or a private key file cannot be made private.
 - `2`: Invalid CLI arguments.
 - `3`: ML-DSA-65 is not available. The Node.js package needs Node.js built with OpenSSL 3.5 or later, or a trusted OpenSSL 3.5+ `openssl` program; the Python package always needs a trusted OpenSSL 3.5+ `openssl` program.
 
@@ -92,3 +105,5 @@ A signature check is only as good as the program that runs it, so an `openssl` p
 ## Private key permissions
 
 Keys are refused unless only your account can read them. Linux and macOS: the key folder and private key files must be owned by you, with no access for group or others (`0700` and `0600`). Windows: their access list may only grant access to your account, SYSTEM and Administrators; if the access list cannot be read, the key is refused.
+
+When `zn-gate evidence keygen` (or `--rotate`) writes keys, it first makes the key folder private: on Windows it removes inherited access entries and grants full control to your account only (with `icacls`), then checks the result with the rule above. After writing, it checks each private key file the same way. If any step fails, it removes the files it wrote and exits `1`. If the folder has explicit access entries for other accounts, keygen refuses it: use a new folder, or remove those entries first.

@@ -351,6 +351,51 @@ function assertOwnerOnlyAccess(targetPath, { isDir = false } = {}) {
   }
 }
 
+/**
+ * Makes the key directory private before any private key is written to it, then checks it.
+ * Windows: removes inherited entries and grants the current account full control (inherited by
+ * new files) with icacls, then checks the resulting ACL with the same rule as key loading.
+ * POSIX: ensurePrivateDir already set mode 0700; the owner and mode are checked here.
+ * Throws when the directory cannot be made private (fail closed).
+ */
+function securePrivateKeyDir(dirPath) {
+  if (isWindowsPlatform()) {
+    try {
+      const userSid = currentWindowsUserSid();
+      setWindowsOwnerOnlyDirAcl(dirPath, userSid);
+    } catch (e) {
+      throw new Error(`Refused key directory: an owner-only Windows ACL could not be set (${e.message}): ${dirPath}`);
+    }
+  }
+  assertOwnerOnlyAccess(dirPath, { isDir: true });
+}
+
+/**
+ * Writes private and public key files into a directory secured by securePrivateKeyDir, then checks
+ * each private key file's access. On any failure, every file written by this call is removed and
+ * the error is thrown, so no private key is left behind with unchecked access.
+ * files: [{ name, content, isPrivate }]
+ */
+function writeKeyFilesChecked(dirPath, files) {
+  const written = [];
+  try {
+    for (const f of files) {
+      const p = path.join(dirPath, f.name);
+      writeFileExclusive(p, f.content, FILE_MODE);
+      written.push(p);
+    }
+    for (const f of files) {
+      if (f.isPrivate) assertOwnerOnlyAccess(path.join(dirPath, f.name), { isDir: false });
+    }
+  } catch (e) {
+    for (const p of written) {
+      try { fs.unlinkSync(p); } catch (_) { /* best effort */ }
+    }
+    throw e;
+  }
+  return written;
+}
+
 /* ---------------- Windows ACL Checks (SDDL) ---------------- */
 
 const SID_SYSTEM = 'S-1-5-18';
@@ -370,7 +415,7 @@ const FILE_WRITE_RIGHTS = 0x2 | 0x4 | 0x10000 | 0x40000 | 0x80000 | 0x2000000 | 
 const DIR_WRITE_RIGHTS = 0x40 | 0x10000 | 0x40000 | 0x80000 | 0x2000000 | 0x10000000 | 0x40000000;
 const DENY_ACE_TYPES = new Set(['D', 'OD', 'XD']);
 
-const _winHooks = { platform: null, readSddl: null, userSid: null };
+const _winHooks = { platform: null, readSddl: null, userSid: null, setDirAcl: null };
 let _cachedWinUserSid = null;
 function _setWindowsAclTestHooks(hooks) {
   Object.assign(_winHooks, hooks || {});
@@ -380,6 +425,7 @@ function _resetWindowsAclTestHooks() {
   _winHooks.platform = null;
   _winHooks.readSddl = null;
   _winHooks.userSid = null;
+  _winHooks.setDirAcl = null;
   _cachedWinUserSid = null;
 }
 function isWindowsPlatform() {
@@ -428,6 +474,20 @@ function readWindowsSddl(targetPath) {
     if (!sddl) throw new Error('icacls returned no security descriptor');
     return sddl;
   });
+}
+
+// Replaces a directory's ACL with one entry: full control for userSid, inherited by new files and
+// subfolders. Explicit entries for other accounts are not removed here; the caller's ACL check
+// refuses them.
+function setWindowsOwnerOnlyDirAcl(dirPath, userSid) {
+  if (typeof _winHooks.setDirAcl === 'function') return _winHooks.setDirAcl(dirPath, userSid);
+  if (typeof userSid !== 'string' || !/^S-1-[0-9-]+$/.test(userSid)) throw new Error('no current account SID');
+  execFileSync(windowsSystemTool('icacls.exe'), [dirPath, '/inheritance:r', '/grant:r', `*${userSid}:(OI)(CI)F`, '/q'], {
+    timeout: WIN_TOOL_TIMEOUT_MS,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    windowsHide: true,
+  });
+  return undefined;
 }
 
 function parseSddlRights(rights) {
@@ -997,7 +1057,7 @@ function parseAndValidateCheckpointLine(rawLine) {
   if (typeof obj.prev_checkpoint_hash !== 'string' || !HEX64_RE.test(obj.prev_checkpoint_hash)) {
     return { ok: false, error: 'Invalid prev_checkpoint_hash' };
   }
-  if (typeof obj.record_count !== 'number' || !Number.isInteger(obj.record_count) || obj.record_count < 1 || obj.record_count > MAX_SAFE_INT) {
+  if (typeof obj.record_count !== 'number' || !Number.isInteger(obj.record_count) || obj.record_count < 0 || obj.record_count > MAX_SAFE_INT) {
     return { ok: false, error: 'Invalid record_count' };
   }
   if (!isValidUtcTimestamp(obj.timestamp_utc)) {
@@ -1005,6 +1065,11 @@ function parseAndValidateCheckpointLine(rawLine) {
   }
   if (typeof obj.tip_record_hash !== 'string' || !HEX64_RE.test(obj.tip_record_hash)) {
     return { ok: false, error: 'Invalid tip_record_hash' };
+  }
+  // record_count 0 is only valid as the genesis checkpoint that keygen signs over an empty ledger:
+  // first in the chain, empty-ledger tip, no key handoff.
+  if (obj.record_count === 0 && (obj.tip_record_hash !== GENESIS_HASH || obj.prev_checkpoint_hash !== GENESIS_HASH || obj.next_key_fingerprint !== null)) {
+    return { ok: false, error: 'Invalid genesis checkpoint (record_count 0)' };
   }
   if (typeof obj.checkpoint_hash !== 'string' || !HEX64_RE.test(obj.checkpoint_hash)) {
     return { ok: false, error: 'Invalid checkpoint_hash' };
@@ -1162,15 +1227,23 @@ function buildAndAppendCheckpoint({
   backend,
   now = new Date(),
   skipHandoffGuard = false,
+  allowGenesis = false,
 }) {
-  if (!Number.isInteger(recordCount) || recordCount < 1 || recordCount > MAX_SAFE_INT) {
+  const isGenesis = allowGenesis && recordCount === 0;
+  if (!Number.isInteger(recordCount) || (recordCount < 1 && !isGenesis) || recordCount > MAX_SAFE_INT) {
     throw new Error('Cannot sign checkpoint for empty ledger');
   }
   if (!HEX64_RE.test(tipRecordHash)) {
     throw new Error('Invalid tip_record_hash');
   }
+  if (isGenesis && (tipRecordHash !== GENESIS_HASH || nextKeyFingerprint !== null)) {
+    throw new Error('Invalid genesis checkpoint');
+  }
   const active = loadVerifiedActiveKeyPair(keyDir, backend, { allowPending: nextKeyFingerprint !== null });
   const last = readLastSidecarRecord(sidecarPath);
+  if (isGenesis && last) {
+    throw new Error('A genesis checkpoint can only start a new checkpoint chain');
+  }
 
   // Terminal handoff guard: refuse signing after a terminal handoff by the active key.
   if (!skipHandoffGuard && last && last.next_key_fingerprint !== null && last.key_fingerprint === active.key_fingerprint) {
@@ -1223,7 +1296,7 @@ function keygen({ ledgerPath, keyDir, sidecarPath, verifyLedgerFn, now = new Dat
   if (!backend.available) {
     return {
       exitCode: 3,
-      error: 'ML-DSA-65 signing is not available in this runtime (requires Node.js with OpenSSL 3.5+ ML-DSA-65 support or an OpenSSL 3.5+ CLI binary on PATH). No files were modified.',
+      error: 'ML-DSA-65 signing is not available in this runtime (requires Node.js built with OpenSSL 3.5+ ML-DSA-65 support, or a trusted OpenSSL 3.5+ openssl program: one ordinary accounts cannot change, such as a root-owned binary that is not group- or world-writable, or on Windows one whose ACL lets only SYSTEM, Administrators or TrustedInstaller change it; an openssl owned by your own account is not used). No files were modified.',
     };
   }
   const kDir = keyDir || defaultKeyDir(path.dirname(ledgerPath));
@@ -1236,34 +1309,60 @@ function keygen({ ledgerPath, keyDir, sidecarPath, verifyLedgerFn, now = new Dat
     };
   }
   const kp = generateHybridKeyPair(backend);
-  writeFileExclusive(path.join(kDir, KEY_FILES.edPriv), kp.edPrivPem, FILE_MODE);
-  writeFileExclusive(path.join(kDir, KEY_FILES.edPub), kp.edPubPem, FILE_MODE);
-  writeFileExclusive(path.join(kDir, KEY_FILES.mldsaPriv), kp.mldsaPrivPem, FILE_MODE);
-  writeFileExclusive(path.join(kDir, KEY_FILES.mldsaPub), kp.mldsaPubPem, FILE_MODE);
+  try {
+    securePrivateKeyDir(kDir);
+    writeKeyFilesChecked(kDir, [
+      { name: KEY_FILES.edPriv, content: kp.edPrivPem, isPrivate: true },
+      { name: KEY_FILES.edPub, content: kp.edPubPem, isPrivate: false },
+      { name: KEY_FILES.mldsaPriv, content: kp.mldsaPrivPem, isPrivate: true },
+      { name: KEY_FILES.mldsaPub, content: kp.mldsaPubPem, isPrivate: false },
+    ]);
+  } catch (e) {
+    return { exitCode: 1, error: `${e.message}. No keys were kept.` };
+  }
 
+  // The first checkpoint is always signed here: over the current tip when the ledger has records,
+  // or a genesis checkpoint (record_count 0) when it is empty or missing. So once keys exist the
+  // checkpoint file is never legitimately empty, and a deleted checkpoint file is still detected.
   let initialCheckpoint = null;
   let ledgerNote = null;
-  if (verifyLedgerFn && fs.existsSync(ledgerPath)) {
-    const ledger = collectLedgerState(ledgerPath, verifyLedgerFn);
-    if (ledger.valid && ledger.total > 0) {
-      withSidecarLock(sPath, () => {
-        initialCheckpoint = buildAndAppendCheckpoint({
-          ledgerPath,
-          sidecarPath: sPath,
-          keyDir: kDir,
-          recordCount: ledger.total,
-          tipRecordHash: ledger.tip_record_hash,
-          backend,
-          now,
-        });
+  const emptyNote = 'Ledger is empty; signed a genesis checkpoint (record_count 0). Later checkpoints are signed automatically while events are recorded (settings evidence.checkpointIntervalRecords and evidence.checkpointIntervalSeconds), or with "zn-gate evidence checkpoint".';
+  const ledgerExists = fs.existsSync(ledgerPath);
+  const ledger = verifyLedgerFn && ledgerExists ? collectLedgerState(ledgerPath, verifyLedgerFn) : null;
+  if (ledger && ledger.valid && ledger.total > 0) {
+    withSidecarLock(sPath, () => {
+      initialCheckpoint = buildAndAppendCheckpoint({
+        ledgerPath,
+        sidecarPath: sPath,
+        keyDir: kDir,
+        recordCount: ledger.total,
+        tipRecordHash: ledger.tip_record_hash,
+        backend,
+        now,
       });
-    } else if (ledger.valid && ledger.total === 0) {
-      ledgerNote = 'Ledger is empty; the first checkpoint will be written once records exist (or via "zn-gate evidence checkpoint").';
-    } else {
-      ledgerNote = `Ledger could not be verified (${ledger.error}); no initial checkpoint was written.`;
-    }
+    });
+  } else if (!ledgerExists || (ledger && ledger.valid && ledger.total === 0)) {
+    withSidecarLock(sPath, () => {
+      if (readLastSidecarRecord(sPath)) {
+        ledgerNote = `Ledger is empty but ${sPath} already holds checkpoints; no genesis checkpoint was written. Move that file aside to start a new checkpoint chain.`;
+        return;
+      }
+      initialCheckpoint = buildAndAppendCheckpoint({
+        ledgerPath,
+        sidecarPath: sPath,
+        keyDir: kDir,
+        recordCount: 0,
+        tipRecordHash: GENESIS_HASH,
+        backend,
+        now,
+        allowGenesis: true,
+      });
+      ledgerNote = emptyNote;
+    });
+  } else if (ledger) {
+    ledgerNote = `Ledger could not be verified (${ledger.error}); no initial checkpoint was written.`;
   } else {
-    ledgerNote = 'Ledger is empty; the first checkpoint will be written once records exist (or via "zn-gate evidence checkpoint").';
+    ledgerNote = 'No ledger verifier was available; no initial checkpoint was written.';
   }
 
   return {
@@ -1410,10 +1509,17 @@ function rotateKeys({ ledgerPath, keyDir, sidecarPath, verifyLedgerFn, now = new
       const k1 = loadVerifiedActiveKeyPair(kDir, backend);
       // Step 1: persist K2 to pending-* first (never memory-only).
       const k2 = generateHybridKeyPair(backend);
-      writeFileExclusive(path.join(kDir, PENDING_FILES.edPriv), k2.edPrivPem, FILE_MODE);
-      writeFileExclusive(path.join(kDir, PENDING_FILES.edPub), k2.edPubPem, FILE_MODE);
-      writeFileExclusive(path.join(kDir, PENDING_FILES.mldsaPriv), k2.mldsaPrivPem, FILE_MODE);
-      writeFileExclusive(path.join(kDir, PENDING_FILES.mldsaPub), k2.mldsaPubPem, FILE_MODE);
+      try {
+        securePrivateKeyDir(kDir);
+        writeKeyFilesChecked(kDir, [
+          { name: PENDING_FILES.edPriv, content: k2.edPrivPem, isPrivate: true },
+          { name: PENDING_FILES.edPub, content: k2.edPubPem, isPrivate: false },
+          { name: PENDING_FILES.mldsaPriv, content: k2.mldsaPrivPem, isPrivate: true },
+          { name: PENDING_FILES.mldsaPub, content: k2.mldsaPubPem, isPrivate: false },
+        ]);
+      } catch (e) {
+        return { exitCode: 1, error: `Key rotation aborted before any change to the checkpoints: ${e.message}` };
+      }
       if (_stopAfterStep === 1) return { exitCode: 0, stoppedAfterStep: 1, pending_fingerprint: k2.key_fingerprint };
 
       // Step 2: terminal handoff signed by K1.
@@ -1519,8 +1625,11 @@ function _resetAutoBackoff() {
   _lastAutoFailAt = null;
 }
 
+// With no checkpoint at all nothing is due: keygen always signs the first checkpoint, so an empty
+// checkpoint file next to active keys means it was removed, and signing a fresh chain here would
+// hide that. Only "zn-gate evidence checkpoint" starts a new chain.
 function autoCheckpointDue(last, total, intervalRecords, intervalSeconds, nowMs) {
-  if (!last) return total >= intervalRecords;
+  if (!last) return false;
   const deltaRecords = total - last.record_count;
   if (deltaRecords <= 0) return false;
   if (deltaRecords >= intervalRecords) return true;
@@ -1562,6 +1671,10 @@ function maybeAutoCheckpoint({
     const sPath = sidecarPath || defaultSidecarPath(ledgerPath);
     return withSidecarLock(sPath, () => {
       const last = readLastSidecarRecord(sPath);
+      if (!last) {
+        // keygen always signs the first checkpoint; see autoCheckpointDue.
+        throw new Error('active checkpoint keys exist but the checkpoint file is empty or missing; run "zn-gate evidence --verify"');
+      }
 
       // Cheap pre-check on the raw line count, so most calls stop here without a full verify.
       // This count is only used to decide whether to look closer; it is never signed.
@@ -1574,26 +1687,15 @@ function maybeAutoCheckpoint({
 
       // Full verification before signing. record_count and tip_record_hash both come from one
       // verifyLedgerFn result, i.e. one read of the ledger.
-      let total;
-      let tip;
-      if (last) {
-        const pre = verifyCheckpoints({ ledgerPath, sidecarPath: sPath, keyDir: kDir, verifyLedgerFn, intervalRecords });
-        if (pre.exitCode !== 0) {
-          throw new Error(`existing checkpoints or the ledger failed verification: ${pre.error}`);
-        }
-        if (pre.hasCheckpoints !== true || pre.latest_checkpoint_hash !== last.checkpoint_hash) {
-          throw new Error('the checkpoint sidecar changed during verification');
-        }
-        total = pre.total;
-        tip = pre.tip_record_hash;
-      } else {
-        const ledger = verifyLedgerFn(ledgerPath);
-        if (!ledger || ledger.valid !== true) {
-          throw new Error(`the evidence ledger failed verification: ${ledger && ledger.error}`);
-        }
-        total = ledger.total;
-        tip = ledger.tip_record_hash;
+      const pre = verifyCheckpoints({ ledgerPath, sidecarPath: sPath, keyDir: kDir, verifyLedgerFn, intervalRecords });
+      if (pre.exitCode !== 0) {
+        throw new Error(`existing checkpoints or the ledger failed verification: ${pre.error}`);
       }
+      if (pre.hasCheckpoints !== true || pre.latest_checkpoint_hash !== last.checkpoint_hash) {
+        throw new Error('the checkpoint sidecar changed during verification');
+      }
+      const total = pre.total;
+      const tip = pre.tip_record_hash;
       if (!Number.isInteger(total) || total < 1 || typeof tip !== 'string' || !HEX64_RE.test(tip)) return null;
       if (!autoCheckpointDue(last, total, intervalRecords, intervalSeconds, nowMs)) return null;
 
@@ -1690,10 +1792,10 @@ function verifyCheckpoints({
     if (requireCheckpoints || parsedAnchor || expectKey) {
       return { exitCode: 1, error: `No signed checkpoints found at ${sPath}, but checkpoints were required.` };
     }
-    if (hasActiveKeys && total > 0) {
+    if (hasActiveKeys) {
       return {
         exitCode: 1,
-        error: `Active checkpoint keys exist in ${kDir} but no checkpoints exist at ${sPath}. Run "zn-gate evidence checkpoint" if keys were just created.`,
+        error: `Active checkpoint keys exist in ${kDir} but no checkpoints exist at ${sPath}. "zn-gate evidence keygen" always signs a first checkpoint, so the checkpoint file was removed or emptied. If you know why, run "zn-gate evidence checkpoint" to start a new checkpoint chain.`,
       };
     }
     return {
@@ -1734,7 +1836,7 @@ function verifyCheckpoints({
   // Step 7: Initialize state.
   let expectedPrev = GENESIS_HASH;
   let prevCount = 0;
-  let prevTip = null;
+  let prevTip = GENESIS_HASH; // the empty ledger's tip, so a genesis first line passes (e)
   let currentFp = null;
   const retired = new Set();
   let pendingHandoff = null;
@@ -1763,8 +1865,13 @@ function verifyCheckpoints({
     if (obj.record_count === prevCount && obj.tip_record_hash !== prevTip) {
       return { exitCode: 1, error: `Checkpoint line ${i + 1}: same record_count (${obj.record_count}) with different tip_record_hash` };
     }
-    // (f): Unconditional ledger binding.
-    if (recordHashes[obj.record_count - 1] !== obj.tip_record_hash) {
+    // (f): Unconditional ledger binding. A genesis checkpoint (record_count 0, signed by keygen over
+    // an empty ledger) binds to the empty chain and may only be the first line.
+    if (obj.record_count === 0) {
+      if (i !== 0 || obj.tip_record_hash !== GENESIS_HASH) {
+        return { exitCode: 1, error: `Checkpoint line ${i + 1}: a genesis checkpoint (record_count 0) may only start the chain` };
+      }
+    } else if (recordHashes[obj.record_count - 1] !== obj.tip_record_hash) {
       return { exitCode: 1, error: `Checkpoint line ${i + 1}: tip_record_hash does not match ledger record #${obj.record_count}` };
     }
     // (g): Key resolution & monotonic rotation.
@@ -2071,6 +2178,7 @@ module.exports = {
   sddlOwnerOnlyViolation,
   sddlWriteByUntrustedPrincipal,
   assertOwnerOnlyAccess,
+  securePrivateKeyDir,
   _setWindowsAclTestHooks,
   _resetWindowsAclTestHooks,
   _resetBackendCache,

@@ -34,7 +34,7 @@ def _ledger(tmp_path, kind):
 @pytest.fixture
 def run(monkeypatch, capsys):
     def _run(path, **kw):
-        monkeypatch.setattr(cli, "verify_evidence_ledger", lambda: verify_evidence_ledger(path))
+        monkeypatch.setattr(cli, "verify_evidence_ledger", lambda *_a, **_k: verify_evidence_ledger(path))
         monkeypatch.setattr(cli, "export_evidence_ledger",
                             lambda format="jsonl": export_evidence_ledger(path, format))
         args = type("A", (), kw)()
