@@ -1173,6 +1173,25 @@ def cmd_evidence(args: argparse.Namespace) -> int:
     if getattr(args, "max_rows", None) is not None and getattr(args, "pack_action", None) != "actions":
         print("zn-gate: --max-rows works only with evidence actions: zn-gate evidence actions --max-rows N.", file=sys.stderr)
         return 2
+    if getattr(args, "pack_action", None) != "actions":
+        # Flags that only mean something for evidence actions: refuse them elsewhere, only when passed.
+        passed = [
+            flag for flag, given in (
+                ("--sign", bool(getattr(args, "sign", False))),
+                ("--sign-alg", getattr(args, "sign_alg", None) not in (None, "hmac-sha256")),
+                ("--sign-key", getattr(args, "sign_key", None) is not None),
+                ("--signature", getattr(args, "signature", None) is not None),
+                ("--agent", getattr(args, "agent", None) is not None),
+                ("--action", getattr(args, "action", None) is not None),
+            ) if given
+        ]
+        if passed:
+            print(
+                f"zn-gate: {passed[0]} works only with evidence actions: zn-gate evidence actions {passed[0]} ... "
+                "Nothing was exported.",
+                file=sys.stderr,
+            )
+            return 2
     if getattr(args, "pack_action", None) == "pack":
         return _run_evidence_pack(args)
     if getattr(args, "pack_action", None) == "actions":

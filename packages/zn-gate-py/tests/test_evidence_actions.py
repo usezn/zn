@@ -786,3 +786,26 @@ def test_posix_key_owned_by_another_user_symlink_and_open_folder_are_refused(tmp
         ea.load_or_create_hmac_key(str(key), create=False)
     key.parent.chmod(0o755)  # readable by others but not writable: the key itself is private
     assert len(ea.load_or_create_hmac_key(str(key), create=False)) == 32
+
+
+@pytest.mark.parametrize("flags", [
+    ["--sign"],
+    ["--sign-alg", "ed25519"],
+    ["--sign-key", "k.key"],
+    ["--signature", "x.sig.json"],
+    ["--agent", "cursor"],
+    ["--action", "Bash"],
+])
+def test_actions_only_flags_are_refused_outside_evidence_actions(tmp_path, flags):
+    _seed_many(tmp_path, 2)
+    for base in (["evidence", "--export", "--output", str(tmp_path / "f.jsonl")], ["evidence", "pack", "--out", str(tmp_path / "p")]):
+        r = _run_cli(tmp_path, *base, *flags)
+        assert r.returncode == 2, (base, flags, r.stderr)
+        assert f"{flags[0]} works only with evidence actions" in r.stderr
+    assert not (tmp_path / "f.jsonl").exists() and not (tmp_path / "p").exists()
+
+
+def test_plain_export_without_actions_flags_still_works(tmp_path):
+    _seed_many(tmp_path, 2)
+    r = _run_cli(tmp_path, "evidence", "--export", "--output", str(tmp_path / "f.jsonl"))
+    assert r.returncode == 0, r.stderr
