@@ -79,13 +79,25 @@ Docker's [install page](https://docs.docker.com/ai/sandboxes/install/) lists Ubu
 
    The name is what the later commands use, so keep it the same in each one. Without `--name`, `sbx` picks a name for you: run `sbx ls` to see it. To use another folder, replace `.` with its path. Add `--no-input` to skip prompts in scripts. `sbx run --name my-project claude` also works and starts the agent right away. The first run pulls the agent image. Your project folder is mounted into the sandbox.
 
+   For example, to list your sandboxes, create one for another folder without prompts, or create one and start the agent in one step:
+
+   ```bash
+   sbx ls
+   sbx create --name my-project --no-input claude /path/to/my-project
+   sbx run --name my-project claude
+   ```
+
 1. **Open a shell in the sandbox:**
 
    ```bash
    sbx exec -it my-project bash
    ```
 
-   For a root shell, or a root command, add `-u root`: `sbx exec -u root my-project <command>`. This command was checked against `sbx` v0.55.0.
+   For a root shell, or a root command, add `-u root`: `sbx exec -u root my-project <command>`. This command was checked against `sbx` v0.55.0. For example, to run one command as root:
+
+   ```bash
+   sbx exec -u root my-project whoami
+   ```
 
 1. **Install zn-gate inside the sandbox**, before the agent does any work. In that shell, run:
 
@@ -99,21 +111,52 @@ Docker's [install page](https://docs.docker.com/ai/sandboxes/install/) lists Ubu
 
    > **Not verified end to end.** Installing zn-gate on the host was checked: `zn-gate analyze` blocks a sensitive-file sample. These three commands, run inside a sandbox, have not been run end to end yet. Run `zn-gate check` in the sandbox yourself before you trust it.
 
-1. **Pick a network policy** that covers the registries your project needs, for example `sbx policy allow network registry.npmjs.org`. `Locked Down` starts without the Balanced baseline, but an agent kit can still add its own network allow rules, so it is not guaranteed to reach only the hosts you list. Before you rely on a strict allowlist, check the effective policy with `sbx policy ls` (it needs the Docker sign-in).
+1. **Pick a network policy** that covers the registries your project needs, for example `sbx policy allow network registry.npmjs.org`. `Locked Down` starts without the Balanced baseline, but an agent kit can still add its own network allow rules, so it is not guaranteed to reach only the hosts you list. Before you rely on a strict allowlist, check the effective policy with `sbx policy ls` (it needs the Docker sign-in). For example, to start from the Balanced preset with `sbx policy init balanced` (the command listed under **Checked** at the top of this page; it needs no sign-in), allow the npm registry and then list the rules that apply:
 
-To undo: remove the hooks inside the sandbox with `zn-gate hooks uninstall claude-code`, or remove the sandbox with `sbx rm <name>`, which deletes everything inside it, including the decision log. Export the log first with `zn-gate evidence --export --output <file>` if you want to keep it (see [`evidence`](cli.md#evidence)).
+   ```bash
+   sbx policy init balanced
+   sbx policy allow network registry.npmjs.org
+   sbx policy ls
+   ```
+
+To undo: remove the hooks inside the sandbox with `zn-gate hooks uninstall claude-code`, or remove the sandbox with `sbx rm <name>`, which deletes everything inside it, including the decision log. Export the log first with `zn-gate evidence --export --output <file>` if you want to keep it (see [`evidence`](cli.md#evidence)). For example, inside the sandbox, write the export to a folder that stays on your host, such as the mounted project folder:
+
+```bash
+zn-gate hooks uninstall claude-code
+zn-gate evidence --export --output /path/to/my-project/zn-evidence.jsonl
+```
+
+Then, on your host, remove the sandbox:
+
+```bash
+sbx rm my-project
+```
 
 ## Set up Eclipse Enclave
 
 Eclipse's [getting started page](https://enclave.eclipse.dev/docs/getting-started) lists Linux, macOS and Windows through WSL2. Enclave uses Docker as its container backend and needs Git, because it runs inside a git repository.
 
-1. **Install Enclave** with the package for your system, as the getting-started page describes, then run `enclave` once inside a git repository and choose the agent (Claude Code is built in).
+1. **Install Enclave** with the package for your system, as the getting-started page describes, then run `enclave` once inside a git repository and choose the agent (Claude Code is built in):
 
-1. **Keep the zn-gate settings inside the container.** Enclave can copy a short list of files from your host `~/.claude` folder into the container, including `settings.json`. zn-gate's hooks use paths on your host, and those paths may not exist in the container, so do not rely on the copy. Put the Claude Code settings for the container in `~/.config/enclave/tools/claude/settings.json`, which the page says becomes `~/.claude/settings.json` inside the container.
+   ```bash
+   cd /path/to/my-repo
+   enclave
+   ```
+
+1. **Keep the zn-gate settings inside the container.** Enclave can copy a short list of files from your host `~/.claude` folder into the container, including `settings.json`. zn-gate's hooks use paths on your host, and those paths may not exist in the container, so do not rely on the copy. Put the Claude Code settings for the container in `~/.config/enclave/tools/claude/settings.json`, which the page says becomes `~/.claude/settings.json` inside the container. For example, from a settings file you prepared for the container:
+
+   ```bash
+   mkdir -p ~/.config/enclave/tools/claude
+   cp /path/to/container-settings.json ~/.config/enclave/tools/claude/settings.json
+   ```
 
    > **Not verified.** Enclave's pages do not say how zn-gate itself gets into the container image, and this setup has not been run end to end. Do not treat an Enclave session as protected by zn-gate until you have confirmed it with `zn-gate check` inside the container.
 
-1. **Limit the network** to the hosts the project needs with `enclave --allow-domain <domain>` or the `allow_domains` key in the project configuration. Enclave's configuration page says the project file lives outside the repository, so a repository cannot widen its own allowlist.
+1. **Limit the network** to the hosts the project needs with `enclave --allow-domain <domain>` or the `allow_domains` key in the project configuration. Enclave's configuration page says the project file lives outside the repository, so a repository cannot widen its own allowlist. For example, to start a session that allows the npm registry:
+
+   ```bash
+   enclave --allow-domain registry.npmjs.org
+   ```
 
 Enclave's QEMU backend is experimental and runs without network restrictions. Do not use it with zn-gate as a network boundary.
 
