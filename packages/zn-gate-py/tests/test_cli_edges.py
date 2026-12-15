@@ -67,6 +67,18 @@ def test_export_replace_error_is_explained_in_plain_words(tmp_path, export, monk
     assert not out.exists() and _temp_files(tmp_path) == []
 
 
+@pytest.mark.parametrize("name,text", [
+    ("WSAEDQUOT", "Your disk quota is used up, so {p} cannot be written. Free some space, then try again."),
+    ("WSAELOOP", "The links in the path {p} lead in a circle. Choose another path, then try again."),
+    ("WSAENAMETOOLONG", "The path {p} is too long. Choose a shorter path, then try again."),
+])
+def test_windows_winsock_error_names_get_the_same_text(tmp_path, monkeypatch, name, text):
+    # On Windows, errno.errorcode names these codes WSAE...: they must read like their POSIX names.
+    out = tmp_path / "export.jsonl"
+    monkeypatch.setattr(cli.errno, "errorcode", {10069: name})
+    assert cli._fs_error_text(OSError(10069, "x"), out) == text.format(p=out)
+
+
 def test_export_error_without_errno_falls_back_to_the_error_text(tmp_path, export, monkeypatch):
     out = tmp_path / "export.jsonl"
 
