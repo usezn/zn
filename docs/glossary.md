@@ -128,6 +128,8 @@ Short meanings of words used in the zn-gate docs.
 
 **Stats**: local counts of what zn-gate did on your machine (`stats`). They are not sent unless you turn on `stats share`. See the [`stats` command](cli.md#stats).
 
+**Canary credentials** (`canary`): opt-in fake keys in a file that zn-gate watches. Nothing uses those keys, so a command, tool or MCP call that reads the canary file or carries one of its values is blocked and raises a high alert. The file itself is called the canary file. The feature is npm only. See the [`canary` command](cli.md#canary).
+
 **Auto-allow** (`hooks.autoAllow`): an experimental, opt-in setting for Claude Code. With it on, zn-gate answers "allow" for a plain read-only `Bash` command that its rules also pass, so Claude Code skips its own permission prompt for that call. It is off by default, and anything it does not recognize still asks. Do not confuse it with the allow verdict of a normal check.
 
 **Signed instruction files** (`hooks.instructionSignatures`): an opt-in check of the files an agent loads as instructions or memory, such as `CLAUDE.md`, `AGENTS.md` and agent memory files. It warns when a file has a signature that does not verify, has a signature zn-gate cannot verify, or changed since zn-gate last looked at it and has no signature. Signatures are checked with `cosign`. It is off by default. The check includes memory files, and the name stays "signed instruction files".
