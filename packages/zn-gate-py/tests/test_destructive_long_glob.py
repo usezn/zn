@@ -36,7 +36,7 @@ def test_long_bracket_glob_naming_a_startup_file_is_blocked(n):
 CASES = [
     lambda p: "ls /[" + p + "]tc",
     lambda p: RM + " ./build/[" + p + "]",
-    lambda p: RM + " /home/user/project/build/[" + p + "]",
+    lambda p: RM + " /example/project/build/[" + p + "]",
     lambda p: RM + " /[" + p.replace("a", "e") + "]tc/[" + p + "]",
     lambda p: DD + " of=./disk/[" + p + "].img",
     lambda p: DL + " ./notes/[" + p + "].txt",
@@ -96,7 +96,7 @@ def test_long_globstar_glob_mixed_with_star_and_question_mark_is_blocked(n):
 def test_long_globstar_glob_without_protected_target_is_allowed(n):
     assert verdict_of(RM + " /" + stars(n) + "*/" + stars(n) + "zzz") == ("allow", "none")
     assert verdict_of(RM + " ./" + stars(n) + "build") == ("allow", "none")
-    assert verdict_of(RM + " /home/user/project/" + stars(n) + "zzz") == ("allow", "none")
+    assert verdict_of(RM + " /example/project/" + stars(n) + "zzz") == ("allow", "none")
 
 
 # The short form (under 200 characters) goes through the regular expression: a ** component stands for zero or more folders there too.
@@ -110,6 +110,6 @@ def test_short_globstar_glob_in_the_middle_keeps_the_verdict_of_the_plain_path()
     assert verdict_of(RM + " /usr/**/**/bin") == verdict_of(RM + " /usr/bin")
 
 
-@pytest.mark.parametrize("g", ["./**/build", "/home/user/project/**/zzz", "/**/*/zzz", "./build/**", "/tmp/**/x"])
+@pytest.mark.parametrize("g", ["./**/build", "/example/project/**/zzz", "/**/*/zzz", "./build/**", "/tmp/**/x"])
 def test_short_globstar_glob_without_protected_target_is_allowed(g):
     assert verdict_of(RM + " " + g) == ("allow", "none")

@@ -39,7 +39,7 @@ test('long globs that cannot name a protected target keep the verdict of their s
   const cases = [
     (p) => 'ls /[' + p + ']tc',
     (p) => RM + ' ./build/[' + p + ']',
-    (p) => RM + ' /home/user/project/build/[' + p + ']',
+    (p) => RM + ' /example/project/build/[' + p + ']',
     (p) => RM + ' /[' + p.replace(/a/g, 'e') + ']tc/[' + p + ']',
     (p) => DD + ' of=./disk/[' + p + '].img',
     (p) => DL + ' ./notes/[' + p + '].txt',
@@ -101,7 +101,7 @@ test('a long glob of ** components that cannot name a protected folder is allowe
   for (const n of [70, 500]) {
     assert.deepEqual(verdictOf(RM + ' /' + STARS(n) + '*/' + STARS(n) + 'zzz'), ['allow', 'none'], 'control3 ' + n);
     assert.deepEqual(verdictOf(RM + ' ./' + STARS(n) + 'build'), ['allow', 'none'], 'control ' + n);
-    assert.deepEqual(verdictOf(RM + ' /home/user/project/' + STARS(n) + 'zzz'), ['allow', 'none'], 'control2 ' + n);
+    assert.deepEqual(verdictOf(RM + ' /example/project/' + STARS(n) + 'zzz'), ['allow', 'none'], 'control2 ' + n);
   }
 });
 
@@ -117,7 +117,7 @@ test('a short glob with a ** component and a protected target in the middle keep
 });
 
 test('a short glob with a ** component that cannot name a protected folder is allowed', () => {
-  for (const g of ['./**/build', '/home/user/project/**/zzz', '/**/*/zzz', './build/**', '/tmp/**/x']) {
+  for (const g of ['./**/build', '/example/project/**/zzz', '/**/*/zzz', './build/**', '/tmp/**/x']) {
     assert.deepEqual(verdictOf(RM + ' ' + g), ['allow', 'none'], g);
   }
 });
