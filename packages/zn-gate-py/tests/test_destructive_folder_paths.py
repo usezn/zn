@@ -8,6 +8,8 @@ def _text(f):
 
 
 def test_trailing_separator_names_the_same_folder(tmp_path):
+    # _folder_of (and folderOf in the Node.js package) reads a backslash as a folder separator on every system,
+    # so a Windows spelling of a path names the same folder; this pins that on purpose.
     base = tmp_path.as_posix()
     plain = d._folder_of(base + "/work")
     for word in (base + "/work/", base + "/work//", (base + "/work/").replace("/", "\\")):
@@ -44,7 +46,7 @@ def test_relative_path_from_an_unknown_folder_stays_unknown():
 
 
 def test_relative_path_cannot_climb_above_the_root():
-    cwd = d._folder_of("/srv/app")
+    cwd = d._folder_of("/opt/example/app")
     f = d._folder_rel(cwd, "../../../..")
     assert (f.kind, f.n) == ("root", 0)
     assert _text(f) == ""

@@ -99,7 +99,7 @@ The file holds, for each session, a number and the time of the last allowed call
 
 The session is shown as a short hash, and the file keeps the 200 newest sessions. It never holds a command, a file name or a file's content, and nothing is sent anywhere. `ZN_STATS=off` turns the counting off; it does not change the answer. The normal zn-gate check of the same call still runs and is counted in `zn-gate stats` like any other tool call.
 
-Each call allowed without a question is also written as one record in zn-gate's local evidence log, with the rule `auto-allow-read-only`. The record holds the tool, the command as the agent sent it (with secret values replaced, and cut to a short preview), the time and the project folder; never a file's content. A call that is not allowed writes nothing there. To see the newest records:
+Each call allowed without a question is also written as one record in zn-gate's local evidence log, with the rule `auto-allow-read-only`. The record holds the tool, the command as the agent sent it (with secret values replaced, and cut to a short preview), the time and the project folder; never a file's content. The auto-allow step writes no record for a call it does not allow. To see the newest records:
 
 ```bash
 zn-gate evidence
