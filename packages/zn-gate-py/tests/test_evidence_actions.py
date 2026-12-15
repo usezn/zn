@@ -645,3 +645,11 @@ def test_signed_csv_cli_round_trip_records_completeness_in_the_statement(tmp_pat
     assert r.returncode == 0, r.stderr
     st = json.loads((tmp_path / "c.csv.sig.json").read_text(encoding="utf-8"))["statement"]
     assert st["truncated"] is False and st["matched_records"] == 4 and st["records"] == 4
+
+
+def test_windows_owner_rights_and_creator_owner_entries_are_accepted():
+    from zn_gate import evidence_trust as trust
+
+    sddl = "D:PAI(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;OW)(A;;FA;;;CO)(A;;FA;;;" + OWNER_SID + ")"
+    assert trust.sddl_owner_only_violation(sddl, OWNER_SID) is None
+    assert trust.sddl_owner_only_violation(sddl + "(A;;FR;;;WD)", OWNER_SID) == "S-1-1-0"

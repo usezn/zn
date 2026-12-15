@@ -18,11 +18,13 @@ from typing import Any
 
 SID_SYSTEM = "S-1-5-18"
 SID_ADMINISTRATORS = "S-1-5-32-544"
+SID_OWNER_RIGHTS = "S-1-3-4"
+SID_CREATOR_OWNER = "S-1-3-0"
 SID_TRUSTED_INSTALLER = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"
 WIN_TOOL_TIMEOUT_S = 5.0
 DIR_MODE = 0o700
 
-_SDDL_SID_ALIASES = {"SY": SID_SYSTEM, "BA": SID_ADMINISTRATORS}
+_SDDL_SID_ALIASES = {"SY": SID_SYSTEM, "BA": SID_ADMINISTRATORS, "OW": SID_OWNER_RIGHTS, "CO": SID_CREATOR_OWNER}
 _SDDL_RIGHTS = {
     "GA": 0x10000000, "GR": 0x80000000, "GW": 0x40000000, "GX": 0x20000000,
     "RC": 0x20000, "SD": 0x10000, "WD": 0x40000, "WO": 0x80000,
@@ -115,7 +117,7 @@ def _reset_windows_acl_test_hooks() -> None:
 def _is_windows() -> bool:
     plat = _WIN_HOOKS.get("platform")
     if plat is not None:
-        return plat == "nt"
+        return bool(plat == "nt")
     return os.name == "nt"
 
 
@@ -130,7 +132,7 @@ def _current_windows_user_sid() -> str:
     global _cached_win_user_sid
     hook = _WIN_HOOKS.get("user_sid")
     if callable(hook):
-        return hook()
+        return str(hook())
     if _cached_win_user_sid:
         return _cached_win_user_sid
     proc = subprocess.run(
@@ -156,7 +158,7 @@ def _read_windows_sddl(target_path: str) -> str:
     """Returns the SDDL DACL string of one file or directory (icacls /save), or raises."""
     hook = _WIN_HOOKS.get("read_sddl")
     if callable(hook):
-        return hook(target_path)
+        return str(hook(target_path))
     tmp = _make_private_tempdir()
     try:
         out_file = os.path.join(tmp, "acl.txt")
@@ -238,12 +240,13 @@ def sddl_owner_only_violation(sddl: Any, user_sid: Any) -> str | None:
     principal found, or None."""
     if not isinstance(user_sid, str) or not re.fullmatch(r"S-1-[0-9-]+", user_sid):
         raise ValueError("no current account SID")
-    allowed = {user_sid.upper(), SID_SYSTEM, SID_ADMINISTRATORS}
+    # Owner Rights and Creator Owner only ever stand for the object's owner.
+    allowed = {user_sid.upper(), SID_SYSTEM, SID_ADMINISTRATORS, SID_OWNER_RIGHTS, SID_CREATOR_OWNER}
     for ace in parse_sddl_dacl(sddl):
         if ace["type"] in _DENY_ACE_TYPES or ace["inherit_only"]:
             continue
         if ace["sid"] not in allowed:
-            return ace["sid"]
+            return str(ace["sid"])
     return None
 
 
@@ -258,7 +261,7 @@ def sddl_write_by_untrusted_principal(sddl: Any, *, is_dir: bool = False) -> str
         if ace["sid"] in trusted:
             continue
         if ace["rights"] & mask:
-            return ace["sid"]
+            return str(ace["sid"])
     return None
 
 
