@@ -163,7 +163,7 @@ def test_unreadable_log_fails_closed(tmp_path, monkeypatch, capsys):
 
 def test_cli_verify_reports_tamper_and_exits_nonzero(tmp_path, monkeypatch, capsys):
     p, _ = _corrupt_end(tmp_path)
-    monkeypatch.setattr(cli, "verify_evidence_ledger", lambda: verify_evidence_ledger(p))
+    monkeypatch.setattr(cli, "verify_evidence_ledger", lambda *_a, **_k: verify_evidence_ledger(p))
     code = cli.cmd_evidence(type("A", (), {"verify": True})())
     assert code != 0
     assert "Tamper detected" in capsys.readouterr().err
@@ -243,7 +243,7 @@ def test_crlf_and_padding_with_ascii_whitespace_stay_valid(tmp_path):
 def test_recovery_hint_names_the_move_and_the_cli_prints_it(tmp_path, monkeypatch, capsys):
     p, _ = _corrupt_end(tmp_path)
     assert "evidence.damaged.jsonl" in evidence.recovery_hint(p)
-    monkeypatch.setattr(cli, "verify_evidence_ledger", lambda: verify_evidence_ledger(p))
+    monkeypatch.setattr(cli, "verify_evidence_ledger", lambda *_a, **_k: verify_evidence_ledger(p))
     monkeypatch.setattr(cli, "recovery_hint", lambda: evidence.recovery_hint(p))
     cli.cmd_evidence(type("A", (), {"verify": True})())
     assert "evidence.damaged.jsonl" in capsys.readouterr().err
