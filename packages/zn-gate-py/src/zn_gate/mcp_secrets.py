@@ -52,10 +52,13 @@ def normalize_name(name: str) -> str:
 
 
 _SECRET_NAME = re.compile(
-    r"(?:^|_)(?:token|secret|pwd|passphrase|api_?key|access_?key|private_?key|secret_?key|auth_?key|auth|credentials?|bearer|pat)$|passw(?:or)?d$")
-_KEY_NAME = re.compile(r"_key$")
+    r"(?:^|_)(?:(?:token|secret|pwd|passphrase|api_?key|access_?key|private_?key|secret_?key|auth_?key)s?|auth|credentials?|bearer|pat)$|passw(?:or)?ds?$")
+# Counters and limits that end in "_tokens" are not credentials.
+_NOT_A_CREDENTIAL_TOKENS = re.compile(
+    r"(?:^|_)(?:max|min|total|num|count|prompt|completion|input|output|context|stop|cached|reasoning)_tokens$")
+_KEY_NAME = re.compile(r"_keys?$")
 _NOT_A_CREDENTIAL_KEY = re.compile(
-    r"(?:^|_)(?:public|pub|primary|foreign|sort|cache|partition|hash|shard|route|lookup|translation|object|storage|ssh)_key$")
+    r"(?:^|_)(?:public|pub|primary|foreign|sort|cache|partition|hash|shard|route|lookup|translation|object|storage|ssh)_keys?$")
 _HEADER_NAMES = {"authorization", "proxy_authorization", "x_api_key", "x_auth_token", "x_access_token", "cookie"}
 _GENERIC_WORDS = {"x", "access", "api", "auth", "authorization", "bearer", "client", "cookie", "credential",
                   "credentials", "key", "pat", "password", "private", "proxy", "secret", "session", "token", "user"}
@@ -68,9 +71,11 @@ _MIN_VALUE = 6
 def is_secret_name(norm: str) -> bool:
     if not norm:
         return False
+    if _NOT_A_CREDENTIAL_TOKENS.search(norm):
+        return False
     if norm in _HEADER_NAMES or _SECRET_NAME.search(norm):
         return True
-    return bool(_KEY_NAME.search(norm)) and norm != "key" and not _NOT_A_CREDENTIAL_KEY.search(norm)
+    return bool(_KEY_NAME.search(norm)) and norm not in ("key", "keys") and not _NOT_A_CREDENTIAL_KEY.search(norm)
 
 
 def _holds_credential(value: str, with_scheme: bool) -> bool:
@@ -203,7 +208,7 @@ class _Nest:
         self.lines = 0
 
 
-def _follow_nest(line: str, toks: List[_Token], nest: _Nest, ctx: Dict[int, Tuple[str, int, str]]) -> None:
+def _follow_nest(line: str, toks: List[_Token], nest: _Nest, ctx: Dict[int, Tuple[str, int, str, bool]]) -> None:
     """Follows the braces and brackets of an object or array under a secret-named key
     across lines. Fills ``ctx`` (index -> (top, depth, name)) for what sits inside it on this line."""
     opens: Dict[int, str] = {}
@@ -220,7 +225,7 @@ def _follow_nest(line: str, toks: List[_Token], nest: _Nest, ctx: Dict[int, Tupl
         c = line[i]
         active = bool(nest.stack)
         if active:
-            ctx[i] = (nest.stack[-1], len(nest.stack), nest.name)
+            ctx[i] = (nest.stack[-1], len(nest.stack), nest.name, all(b == "[" for b in nest.stack))
         if c == '"' or c == "'":
             j = i + 1
             while j < n and line[j] != c:
@@ -289,12 +294,12 @@ def find_mcp_config_secret_spans(text: str, file: str = "") -> List[McpSpan]:
 
     def add(kind: str, name: str, s: int, e: int, silent: bool = False) -> None:
         key = (cur["ln"], kind, name)
-        if key in seen:
-            return
+        # A second value under the same name on the same line is masked but not reported again.
+        again = key in seen
         seen.add(key)
         item: McpSpan = {"line": cur["ln"], "kind": kind, "name": _safe_name(name),
                                    "start": cur["start"] + s, "end": cur["start"] + e}
-        if silent:
+        if silent or again:
             item["silent"] = True  # masked for the other rules, never reported
         found.append(item)
 
@@ -317,7 +322,7 @@ def find_mcp_config_secret_spans(text: str, file: str = "") -> List[McpSpan]:
         toks = _tokenize(line)
         had_pending = pending[0] is not None
         used_pending = False
-        ctx: Dict[int, Tuple[str, int, str]] = {}
+        ctx: Dict[int, Tuple[str, int, str, bool]] = {}
         _follow_nest(line, toks, nest, ctx)
         t = 0
         while t < len(toks):
@@ -328,7 +333,7 @@ def find_mcp_config_secret_spans(text: str, file: str = "") -> List[McpSpan]:
             if in_nest is not None:
                 # Inside an object or array under a secret-named key: a string under a value-like
                 # key, or an item of that array.
-                top, depth, nest_name = in_nest
+                top, depth, nest_name, only_arrays = in_nest
                 if tok.sep:
                     if (nxt is not None and nxt.is_str and nxt.start == tok.value_at
                             and not is_secret_name(normalize_name(tok.text))
@@ -336,7 +341,7 @@ def find_mcp_config_secret_spans(text: str, file: str = "") -> List[McpSpan]:
                         _pair(nest_name, nxt.text, nxt.start + 1, add, own_login)
                         t += 1
                         continue
-                elif tok.is_str and top == "[" and depth == 1 and pending[0] is None:
+                elif tok.is_str and top == "[" and only_arrays and pending[0] is None:
                     _pair(nest_name, tok.text, tok.start + 1, add, own_login)
             if tok.sep:
                 # A key. Its value is the string that follows it.

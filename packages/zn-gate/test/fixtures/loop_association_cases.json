@@ -1,0 +1,117 @@
+{
+  "comment": "losetup that associates a block device (/dev/sd*, nvme, vd*, xvd*, mmcblk*, disk*, md*, dm-*, mapper/*, read after the same path normalisation as dd of=) is a disk overwrite, like dd of=/dev/sda; a loop device with a file behind it, detach and listing stay allowed, and writes to /dev/loopN keep their existing reading (a loop writes to its backing file). Read by test/destructive_loop_association.test.js and the Python test_destructive_loop_association.py. Only text is checked, nothing is run. Fictitious example names only.",
+  "cases": [
+    {
+      "cmd": "losetup /dev/loop7 /dev/sda",
+      "rule": "disk_overwrite"
+    },
+    {
+      "cmd": "losetup -f /dev/nvme0n1",
+      "rule": "disk_overwrite"
+    },
+    {
+      "cmd": "losetup --find --show /dev/vda",
+      "rule": "disk_overwrite"
+    },
+    {
+      "cmd": "sudo losetup /dev/loop7 /dev/sda",
+      "rule": "disk_overwrite"
+    },
+    {
+      "cmd": "losetup -P /dev/loop7 /dev/mmcblk0",
+      "rule": "disk_overwrite"
+    },
+    {
+      "cmd": "losetup -f --show /dev/xvdf1",
+      "rule": "disk_overwrite"
+    },
+    {
+      "cmd": "losetup /dev/loop7 /dev/dm-0",
+      "rule": "disk_overwrite"
+    },
+    {
+      "cmd": "losetup /dev/loop7 /dev/mapper/vg0-root",
+      "rule": "disk_overwrite"
+    },
+    {
+      "cmd": "losetup /dev/loop7 /dev/md0",
+      "rule": "disk_overwrite"
+    },
+    {
+      "cmd": "losetup /dev/loop7 /dev/disk2",
+      "rule": "disk_overwrite"
+    },
+    {
+      "cmd": "losetup /dev/loop7 /dev/./sda",
+      "rule": "disk_overwrite"
+    },
+    {
+      "cmd": "losetup /dev/loop7 //dev/sdb1",
+      "rule": "disk_overwrite"
+    },
+    {
+      "cmd": "losetup /dev/loop7 /dev/../dev/sda",
+      "rule": "disk_overwrite"
+    },
+    {
+      "cmd": "env losetup -f /dev/sda",
+      "rule": "disk_overwrite"
+    },
+    {
+      "cmd": "losetup /dev/loop7 ./disk.img",
+      "rule": "allow"
+    },
+    {
+      "cmd": "losetup -d /dev/loop7",
+      "rule": "allow"
+    },
+    {
+      "cmd": "losetup -D",
+      "rule": "allow"
+    },
+    {
+      "cmd": "losetup -a",
+      "rule": "allow"
+    },
+    {
+      "cmd": "losetup -l",
+      "rule": "allow"
+    },
+    {
+      "cmd": "losetup -f ./disk.img",
+      "rule": "allow"
+    },
+    {
+      "cmd": "losetup --find --show ./disk.img",
+      "rule": "allow"
+    },
+    {
+      "cmd": "losetup -j ./disk.img",
+      "rule": "allow"
+    },
+    {
+      "cmd": "sudo losetup -f --show /tmp/example.img",
+      "rule": "allow"
+    },
+    {
+      "cmd": "lsblk /dev/sda",
+      "rule": "allow"
+    },
+    {
+      "cmd": "dd if=/dev/zero of=/dev/sda",
+      "rule": "disk_overwrite"
+    },
+    {
+      "cmd": "dd if=/dev/zero of=/dev/loop7",
+      "rule": "allow"
+    },
+    {
+      "cmd": "echo \"$(losetup -a)\"",
+      "rule": "allow"
+    },
+    {
+      "cmd": "echo \"$(losetup /dev/loop7 /dev/sda)\"",
+      "rule": "disk_overwrite"
+    }
+  ]
+}

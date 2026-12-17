@@ -139,6 +139,20 @@ pub fn config_missing(file: &str) -> String {
     )
 }
 
+/// A settings file that is a link to nothing: zn does not start with defaults in its place.
+pub fn config_dangling_link(file: &str) -> String {
+    format!(
+        "the settings file {file} is a link that points to nothing, so zn did not start. Fix the link, or remove it to use the default settings."
+    )
+}
+
+/// A settings file that is a folder, pipe, socket or device.
+pub fn config_not_regular(file: &str) -> String {
+    format!(
+        "the settings file {file} is not a regular file, so zn did not start. Replace it with a settings file, or remove it to use the default settings."
+    )
+}
+
 /// An explicit `--config` file that is not JSON.
 pub fn config_not_json(file: &str) -> String {
     format!(

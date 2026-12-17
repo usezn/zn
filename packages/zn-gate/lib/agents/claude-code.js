@@ -174,7 +174,16 @@ function unknownToolEvent(base, toolName, ti) {
 
 function normalize(raw) {
   if (!raw || typeof raw !== 'object') return null;
-  const name = raw.hook_event_name;
+  // An event with no readable name (the field is missing, null or renamed) is not ignored: a payload that carries a tool call is
+  // judged as the most protective kind, PreToolUse (PostToolUse when it has a result), and one that carries a prompt as a prompt.
+  // Otherwise a call would run unchecked on any install that does not name its hook (project installs, plugin hooks).
+  // An empty name is no name.
+  const named = typeof raw.hook_event_name === 'string' && raw.hook_event_name !== '';
+  const has = (k) => raw[k] !== undefined && raw[k] !== null;
+  const inferred = named ? undefined
+    : has('tool_name') || has('tool_input') ? (has('tool_response') ? 'PostToolUse' : 'PreToolUse')
+      : typeof raw.prompt === 'string' ? 'UserPromptSubmit' : undefined;
+  const name = named ? raw.hook_event_name : inferred;
   const event = name === 'PreToolUse' ? 'pre_tool'
     : name === 'PostToolUse' ? 'post_tool'
       : name === 'UserPromptSubmit' ? 'user_prompt'

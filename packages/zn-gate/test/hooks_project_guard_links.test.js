@@ -128,7 +128,7 @@ test('OpenCode project plugin: a PATH folder linked into node_modules/.bin, or h
   fs.symlinkSync(cli, path.join(good, 'zn'));
   const src = opencode.pluginSource({ scope: 'project' });
   assert.match(src, /import \{ existsSync, realpathSync \} from "node:fs";/);
-  const m = src.match(/function projectEnv\(\) \{[\s\S]*?\n\}\n/)[0];
+  const m = src.match(/function projectEnv\(dir\) \{[\s\S]*?\n\}\n/)[0];
   const env = new Function('process', 'realpathSync', 'existsSync', 'homedir', m + '; return projectEnv();')(
     { platform: 'linux', cwd: () => l.proj, env: { PATH: [outside, tools, good, '/usr/bin'].join(':') } },
     fs.realpathSync, fs.existsSync, () => '/nonexistent-home');

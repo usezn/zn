@@ -64,6 +64,23 @@ class TestLocalOnly(unittest.TestCase):
             raw_up.assert_not_called()
             any_open.assert_not_called()
 
+    def test_analyze_cloud_refuses_under_local_only(self):
+        from zn_gate import client
+        os.environ["ZN_LOCAL_ONLY"] = "1"
+        with mock.patch("zn_gate.client._open") as up, mock.patch("urllib.request.urlopen") as raw_up:
+            with self.assertRaises(ValueError) as cm:
+                client.analyze_cloud("hello", FAKE_KEY, "https://api.example.test/v30/analyze")
+            self.assertIn("local-only", str(cm.exception))
+            up.assert_not_called()
+            raw_up.assert_not_called()
+
+    def test_analyze_cloud_sends_once_when_local_only_is_off(self):
+        from zn_gate import client
+        with mock.patch("zn_gate.client._open", return_value=_FakeResp()) as up:
+            res = client.analyze_cloud("hello", FAKE_KEY, "https://api.example.test/v30/analyze")
+            self.assertEqual(res["verdict"], "allow")
+            self.assertEqual(up.call_count, 1)
+
     def test_zn_cloud_upload_is_redacted(self):
         os.environ.update(ZN_API_KEY=FAKE_KEY, ZN_CLOUD="1")
         with mock.patch("zn_gate.client._open", return_value=_FakeResp()) as up, mock.patch("urllib.request.urlopen") as raw_up:
@@ -87,6 +104,46 @@ class TestLocalOnly(unittest.TestCase):
             up.assert_not_called()
             raw_up.assert_not_called()
             any_open.assert_not_called()
+
+
+class LocalOnlyTruthyValuesTest(unittest.TestCase):
+    def _env(self, value):
+        env = {k: v for k, v in os.environ.items() if k not in ZN_VARS}
+        env.update({"ZN_API_KEY": FAKE_KEY, "ZN_CLOUD": "1"})
+        if value is not None:
+            env["ZN_LOCAL_ONLY"] = value
+        return mock.patch.dict(os.environ, env, clear=True)
+
+    def test_truthy_spellings_keep_everything_local(self):
+        for value in ("1", "true", "TRUE", "yes", "On", " yes "):
+            with self._env(value):
+                self.assertFalse(is_cloud_enabled(), value)
+
+    def test_falsy_spellings_leave_cloud_on(self):
+        for value in (None, "", "0", "false", "No", "off"):
+            with self._env(value):
+                self.assertTrue(is_cloud_enabled(), repr(value))
+
+    def test_unrecognised_value_warns_once_and_stays_local(self):
+        from zn_gate import client
+        client._LOCAL_ONLY_WARNED.clear()
+        with self._env("maybe"):
+            with self.assertLogs("zn_gate", level="WARNING") as cm:
+                self.assertFalse(is_cloud_enabled())
+                self.assertFalse(is_cloud_enabled())
+        self.assertEqual(len(cm.output), 1)
+        self.assertIn("ZN_LOCAL_ONLY", cm.output[0])
+
+    def test_warning_never_echoes_the_raw_value(self):
+        from zn_gate import client
+        client._LOCAL_ONLY_WARNED.clear()
+        secret = "sk-test-" + "example-0000"
+        with self._env(secret):
+            with self.assertLogs("zn_gate", level="WARNING") as cm:
+                self.assertFalse(is_cloud_enabled())
+        self.assertNotIn("sk-test", cm.output[0])
+        self.assertNotIn("example-0000", cm.output[0])
+        self.assertIn("ZN_LOCAL_ONLY", cm.output[0])
 
 
 if __name__ == "__main__":

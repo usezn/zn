@@ -60,12 +60,29 @@ const POST_TOOLS = new Set(['read', 'bash', 'powershell', 'monitor', 'grep', 'ls
 const SHELL_TOOLS = new Set(['bash', 'powershell']);
 const STREAM_JS = path.resolve(__dirname, '..', 'scrub', 'stream.js');
 
+/*
+ * A settings file that is not there means defaults. One that is there but cannot be used (broken JSON, empty, not an
+ * object, not readable) never becomes {}: that would silently turn off what the person tightened. The hooks then use
+ * the strictest settings (STRICT_HOOKS) and say so on stderr on every call. In a usable file, every key zn does not
+ * read or value it does not understand is said once on stderr (lib/config-keys.js) instead of being dropped silently,
+ * and a typo never lowers protection.
+ */
+const configWarned = new Set();
 function readConfigIn(dir) {
-  try {
-    return JSON.parse(fs.readFileSync(path.join(dir, 'config.json'), 'utf8')) || {};
-  } catch (_) {
-    return {};
+  const userConfig = require('../user-config');
+  const r = userConfig.loadConfigFile(path.join(dir, 'config.json'));
+  if (r.state === 'corrupt') {
+    if (!configWarned.has(r.file)) {
+      configWarned.add(r.file);
+      try { process.stderr.write('zn hook: ' + userConfig.message(r.file, r.reason) + '\n'); } catch (_) { /* a closed stderr must not change a verdict */ }
+    }
+    return { hooks: Object.assign({}, userConfig.STRICT_HOOKS) };
   }
+  if (r.state !== 'ok') return r.data;
+  const keys = require('../config-keys');
+  const checked = keys.check(r.data);
+  keys.say(checked.notes);
+  return checked.cfg;
 }
 
 /*
@@ -684,6 +701,7 @@ async function egressCheck(ev, d, agentId, mode, requests, what) {
   for (const r of requests) {
     let hit = false;
     for (const part of r.parts) {
+      if (part.credentialFolder) { hit = true; found.add('files from ' + part.credentialFolder + ' in the body'); continue; }
       if (!part.text) continue;
       const text = part.text.length > EGRESS_SCAN_CAP ? part.text.slice(0, EGRESS_SCAN_CAP) : part.text;
       // The text as written, then its percent-decoded copies (an email address is "jane.doe%40example.com" in a URL or a form).
@@ -1266,7 +1284,7 @@ async function decidePre(ev, d, agentId, opts) {
 
     const egressMode = egressModeOf(opts);
     const egress = egressMode === 'off' ? null
-      : await egressCheck(ev, d, agentId, egressMode, policy.egressParts(original, { powershell: tool === 'powershell', allow: () => egressAllowOf(opts) }), 'command');
+      : await egressCheck(ev, d, agentId, egressMode, policy.egressParts(original, { powershell: tool === 'powershell', cwd: ev.cwd, home: opts.home || require('os').homedir(), allow: () => egressAllowOf(opts) }), 'command');
     if (egress && egress.decision === 'deny') return egress;
     // The command writes a file the agent reads as standing instructions: ask (a deny in strict mode).
     const instruction = instructionNotice && instructionNotice.hit;

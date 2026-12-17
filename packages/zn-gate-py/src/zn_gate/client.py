@@ -4,7 +4,7 @@ opinion for prompt analysis. Pure Python stdlib. Zero external dependencies.
 
 Data-flow contract (since 1.4.1): `analyze()` only contacts the network when the
 user explicitly opted in with BOTH `ZN_API_KEY` and `ZN_CLOUD=1` (and
-`ZN_LOCAL_ONLY` is not "true"). Secrets are redacted locally with
+`ZN_LOCAL_ONLY` is not a truthy value such as 1 or true). Secrets are redacted locally with
 `redact_secrets()` before the request is built. Tool results and tool-call
 arguments (guard, integrations, sanitize_tool_result) are always local.
 """
@@ -114,11 +114,37 @@ def resolve_endpoint(options: Optional[Dict[str, Any]] = None) -> str:
     return DEFAULT_ENDPOINT
 
 
+_LOCAL_ONLY_WARNED: "set[str]" = set()
+
+
+def local_only_env() -> bool:
+    """ZN_LOCAL_ONLY is a privacy switch: 1, true, yes, on (any case) turn it on; 0, false, no, off, empty or unset
+    leave it off. Any other value is not understood: it is logged once and treated as ON, so nothing leaves the
+    machine by guesswork. Same rule as localOnlyEnv in the Node package."""
+    from ._env_names import warn_env_once
+    warn_env_once()
+    raw = os.environ.get("ZN_LOCAL_ONLY")
+    if raw is None:
+        return False
+    v = raw.strip().lower()
+    if v in ("", "0", "false", "no", "off"):
+        return False
+    if v in ("1", "true", "yes", "on"):
+        return True
+    if raw not in _LOCAL_ONLY_WARNED:
+        _LOCAL_ONLY_WARNED.add(raw)
+        import logging
+        logging.getLogger("zn_gate").warning(
+            "zn_gate: ZN_LOCAL_ONLY is set to a value that is not understood (use 1, true, yes or on), "
+            "so it is treated as on: nothing leaves this machine")
+    return True
+
+
 def is_cloud_enabled(api_key: Optional[str] = None, local_only: bool = False) -> bool:
     """True only if the user opted in: an API key AND ZN_CLOUD=1, and no local-only override."""
     key = api_key or os.environ.get("ZN_API_KEY")
     opted_in = os.environ.get("ZN_CLOUD") == "1"
-    force_local = local_only or os.environ.get("ZN_LOCAL_ONLY") == "true"
+    force_local = local_only or local_only_env()
     return bool(key) and opted_in and not force_local
 
 
@@ -168,7 +194,10 @@ def analyze_cloud(
     timeout: float = 4.0,
     long_input: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Sends a payload to the zn cloud gate (stdlib urllib). Secrets are always redacted first."""
+    """Sends a payload to the zn cloud gate (stdlib urllib). Secrets are always redacted first.
+    With ZN_LOCAL_ONLY on it raises ValueError before anything is sent."""
+    if local_only_env():
+        raise ValueError("local-only mode is on (ZN_LOCAL_ONLY), so nothing was sent to the cloud")
     endpoint = endpoint_url or DEFAULT_ENDPOINT
     redacted, _ = redact_secrets(input_text)
     body: Dict[str, Any] = {"input": redacted}
@@ -229,6 +258,9 @@ def analyze(
     redacted locally, also sent to the zn cloud gate. Otherwise nothing leaves the machine.
     """
     key = api_key or os.environ.get("ZN_API_KEY")
+    if kwargs:
+        from ._env_names import warn_options
+        warn_options(kwargs)
 
     # 1. Local fast path (no network)
     local_eval = evaluate(input_text)

@@ -699,10 +699,10 @@ function managedFor(agentId, ctx) {
 }
 
 /* Hook policy warnings for Claude Code (managed settings, disableAllHooks), as `zn-gate status` shows. */
-function claudePolicy(home, env, opts) {
+function claudePolicy(home, env, opts, cwd) {
   try {
     const cc = require('./agents').getAdapter('claude-code');
-    const w = require('./agents/managed-policy').claudeCodePolicyWarnings({ ...(opts || {}), userSettings: [cc.settingsFile({ home, env })], mcp: false });
+    const w = require('./agents/managed-policy').claudeCodePolicyWarnings({ ...(opts || {}), userSettings: [cc.settingsFile({ home, env })], projectCwd: cwd, mcp: false });
     return w.filter((x) => /hooks/i.test(x));
   } catch (err) {
     return [];
@@ -1230,7 +1230,7 @@ async function checkAgent(spec, ctx) {
     if (!hasExpansion) res.notes.push('its hooks lack the newer prompt-expansion check (for typed skills and commands); run `zn hooks install claude-code` again to add it');
   }
   if (spec.id === 'claude-code' && installed && (!res.problem || res.pluginFault)) {
-    const p = claudePolicy(ctx.home, ctx.env, ctx.claudePolicy);
+    const p = claudePolicy(ctx.home, ctx.env, ctx.claudePolicy, ctx.cwd);
     // A Claude Code setting stops every hook, the plugin's and zn's own alike: that setting is the fix, not either set.
     if (p.length) {
       res.problem = bare(oneLine(p[0], 300));
@@ -1632,7 +1632,8 @@ function toJson({ results, removed, warnings }, opts = {}) {
     notes: (r.notes || []).map(hide),
     checked: r.checked !== false,
   }));
-  const exitCode = exitCodeOf(results) || ((opts.rulesErrors || []).length ? 1 : 0);
+  const configProblems = (opts.configProblems || []).map((p) => hide(p.message));
+  const exitCode = exitCodeOf(results) || ((opts.rulesErrors || []).length || configProblems.length ? 1 : 0);
   return {
     schema: 1,
     zn_gate_version: opts.version || null,
@@ -1642,6 +1643,7 @@ function toJson({ results, removed, warnings }, opts = {}) {
     agents,
     warnings: (warnings || []).map(hide),
     project_rules_errors: (opts.rulesErrors || []).map(hide),
+    settings_file_errors: configProblems,
     test_folder_removed: !!removed,
   };
 }

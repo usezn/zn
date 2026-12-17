@@ -38,9 +38,28 @@ function lastByteIsNotNewline(fd) {
   return last[0] !== 0x0a;
 }
 
+function symlinkError(filePath) {
+  return new Error(`${filePath} is a symbolic link, and zn does not write the evidence log through a link. Remove the link and zn creates a regular log there`);
+}
+
+// Early, friendly check; the O_NOFOLLOW open in appendLedgerLine is what actually enforces it.
+function refuseSymlinkedLog(filePath) {
+  let st = null;
+  try { st = fs.lstatSync(filePath); } catch { /* missing: created later */ }
+  if (st && st.isSymbolicLink()) throw symlinkError(filePath);
+}
+
 function appendLedgerLine(filePath, line) {
   // 'a+' (append and read) so the last byte can be checked; every write still goes to the end.
-  const fd = fs.openSync(filePath, 'a+', LEDGER_FILE_MODE);
+  // O_NOFOLLOW (Linux, macOS): a symlink planted at the log path is refused, not followed. Windows has no
+  // such flag (the constant is undefined there), so the open stays as it was.
+  let fd;
+  try {
+    fd = fs.openSync(filePath, fs.constants.O_RDWR | fs.constants.O_APPEND | fs.constants.O_CREAT | (fs.constants.O_NOFOLLOW || 0), LEDGER_FILE_MODE);
+  } catch (e) {
+    if (e && (e.code === 'ELOOP' || e.code === 'EMLINK')) throw symlinkError(filePath);
+    throw e;
+  }
   try {
     if (process.platform !== 'win32') {
       try {
@@ -475,6 +494,7 @@ function logEvidence(event, filePath = EVIDENCE_FILE, opts = {}) {
   try {
     ensureZnDir(filePath);
     token = acquireLock(lockPath, opts.lockWaitMs);
+    refuseSymlinkedLog(filePath);
     let prevHash;
     try {
       prevHash = getLastHash(filePath);

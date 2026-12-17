@@ -38,12 +38,33 @@ def _ensure_dir(file_path: str) -> None:
         os.makedirs(dirname, mode=0o700, exist_ok=True)
 
 
+def _symlink_error(file_path: str) -> OSError:
+    return OSError(
+        errno.ELOOP,
+        f"{file_path} is a symbolic link, and zn does not write the evidence log through a link. "
+        "Remove the link and zn creates a regular log there",
+    )
+
+
+def _refuse_symlinked_log(file_path: str) -> None:
+    """Early, friendly check; the O_NOFOLLOW open in _open_for_append is what enforces it."""
+    if os.path.islink(file_path):
+        raise _symlink_error(file_path)
+
+
 def _open_for_append(file_path: str) -> TextIO:
     """Opens the ledger for appending. New files are created 0600 and an existing
     file that is readable by others is restricted to 0600 (POSIX only). If the file is
     not empty and its last byte is not a newline, a newline is written first so the next
     record starts its own line (the caller holds the write lock)."""
-    fd = os.open(file_path, os.O_RDWR | os.O_APPEND | os.O_CREAT, 0o600)
+    # O_NOFOLLOW (Linux, macOS): a symlink planted at the log path is refused, not followed. Windows has no
+    # such flag (getattr gives 0 there), so the open stays as it was.
+    try:
+        fd = os.open(file_path, os.O_RDWR | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    except OSError as e:
+        if e.errno in (errno.ELOOP, getattr(errno, "EMLINK", -1)):
+            raise _symlink_error(file_path) from None
+        raise
     try:
         st = os.fstat(fd)
         if os.name == "posix" and st.st_mode & 0o077:
@@ -499,6 +520,7 @@ def log_evidence(event: Dict[str, Any], file_path: str = EVIDENCE_FILE,
     try:
         _ensure_dir(file_path)
         token = _acquire_lock(lock_path, lock_wait)
+        _refuse_symlinked_log(file_path)
         try:
             prev_hash = get_last_hash(file_path)
         except EvidenceLedgerError as e:

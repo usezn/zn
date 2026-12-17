@@ -39,6 +39,11 @@ def is_cloud_enabled(*args: Any, **kwargs: Any) -> Any:
     return _is_cloud_enabled(*args, **kwargs)
 
 
+def _local_only_env() -> bool:
+    from .client import local_only_env
+    return local_only_env()
+
+
 def resolve_endpoint(*args: Any, **kwargs: Any) -> Any:
     from .client import resolve_endpoint as _resolve_endpoint
     return _resolve_endpoint(*args, **kwargs)
@@ -424,8 +429,12 @@ def _scan_file(file_path: Path, shown: Optional[str] = None, mcp_only: bool = Fa
     return violations
 
 
-def _home_mcp_files() -> List[Path]:
-    """The user's own MCP configuration files that exist on this computer."""
+def _home_mcp_files(skipped: Optional[List[Dict[str, str]]] = None) -> List[Path]:
+    """The user's own MCP configuration files that exist on this computer.
+
+    A file whose link points outside the home folder (or cannot be followed) is not read; when `skipped` is given
+    it is listed there with the reason, so the scan does not report it as clean.
+    """
     home = Path.home()
     xdg = Path(os.environ.get("XDG_CONFIG_HOME") or (home / ".config"))
     codex_home = Path(os.environ.get("CODEX_HOME") or (home / ".codex"))
@@ -458,9 +467,17 @@ def _home_mcp_files() -> List[Path]:
             try:
                 c.resolve().relative_to(real_home)
             except ValueError:
+                if skipped is not None and os.path.lexists(c):
+                    skipped.append({"file": _home_display(c), "reason": "skipped: link points outside your home folder"})
+                continue
+            except (OSError, RuntimeError):
+                if skipped is not None and os.path.lexists(c):
+                    skipped.append({"file": _home_display(c), "reason": "skipped: link cannot be resolved"})
                 continue
             if c.is_file():
                 out.append(c)
+            elif skipped is not None and c.is_symlink():
+                skipped.append({"file": _home_display(c), "reason": "skipped: link cannot be resolved"})
         except OSError:
             continue
     return out
@@ -545,6 +562,7 @@ def cmd_scan(args: argparse.Namespace) -> int:
     skip_dirs = _SCAN_SKIP_DIRS
     user_excluded = set()
     skipped_dirs: List[Dict[str, str]] = []
+    linked_env: List[Dict[str, str]] = []
 
     if getattr(args, "exclude", None):
         for ed in args.exclude.split(","):
@@ -591,17 +609,21 @@ def cmd_scan(args: argparse.Namespace) -> int:
             dirs[:] = kept
             for f in files:
                 p = Path(root) / f
-                # A link found inside the folder is not followed and not a skipped file.
+                # A link found inside the folder is not followed. A linked .env is reported (its target may hold secrets and
+                # was not read); any other link is not a skipped file.
                 if p.is_symlink():
+                    if p.name.lower().startswith(".env"):
+                        linked_env.append({"file": str(p), "reason": "link not followed"})
                     continue
-                if p.suffix.lower() in valid_exts or p.name.startswith(".env") or p.name in _KEY_FILE_NAMES:
+                if p.suffix.lower() in valid_exts or p.name.lower().startswith(".env") or p.name in _KEY_FILE_NAMES:
                     files_to_scan.append(p)
 
     home_files = set()
+    home_skipped: List[Dict[str, str]] = []
     mcp_only_files = set()
     if getattr(args, "include_home", False):
         queued = {str(f.resolve()) for f in files_to_scan}
-        for hf in _home_mcp_files():
+        for hf in _home_mcp_files(home_skipped):
             home_files.add(str(hf))
             if str(hf.resolve()) in queued:
                 continue
@@ -613,7 +635,7 @@ def cmd_scan(args: argparse.Namespace) -> int:
                 pass
 
     all_violations: List[Dict[str, Any]] = []
-    skipped: List[Dict[str, str]] = []
+    skipped: List[Dict[str, str]] = list(home_skipped) + list(linked_env)
     scanned = 0
     for fp in files_to_scan:
         shown = _home_display(fp) if str(fp) in home_files else str(fp)
@@ -833,8 +855,8 @@ def cmd_status(args: argparse.Namespace) -> int:
         key_line = 'Not set'
     elif cloud:
         key_line = 'Set'
-    elif os.environ.get('ZN_LOCAL_ONLY') == 'true':
-        key_line = 'Set (unused: ZN_LOCAL_ONLY=true overrides ZN_CLOUD=1)'
+    elif _local_only_env():
+        key_line = 'Set (unused: ZN_LOCAL_ONLY overrides ZN_CLOUD=1)'
     else:
         key_line = 'Set (unused: cloud requires ZN_CLOUD=1)'
     print(f"  API key         : {key_line}")

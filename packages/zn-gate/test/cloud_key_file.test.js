@@ -91,7 +91,7 @@ test('writing the marker keeps other settings in the file', async () => {
   });
 });
 
-test('malformed file: treated as no marker and replaced on the next save', async () => {
+test('malformed file: treated as no marker, and the next save refuses to replace it', async () => {
   await withTempHome(async (home, file) => {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     for (const bad of ['{not json', '', 'null', '[]', '"text"', '{"cloud":"x"}', '{"cloud":{"store":"file"}}']) {
@@ -100,8 +100,13 @@ test('malformed file: treated as no marker and replaced on the next save', async
       assert.equal(cloudKey.isConnected(), false);
       assert.equal(await cloudKey.loadStoredKey(), null);
     }
+    // A settings file that cannot be used is never replaced by a save: the key is not stored and the file stays as it is.
     fs.writeFileSync(file, '{not json');
     cloudKey._use(fakeKeychain());
+    await assert.rejects(() => cloudKey.saveKey(FAKE_KEY), (e) => e.code === 'ZN_CONFIG_CORRUPT');
+    assert.equal(fs.readFileSync(file, 'utf8'), '{not json');
+    // A missing file is fine.
+    fs.rmSync(file);
     await cloudKey.saveKey(FAKE_KEY);
     assert.equal(cloudKey.readMarker().store, 'keychain');
   });

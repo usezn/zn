@@ -1253,7 +1253,7 @@ async function main() {
     apiKey: process.env.ZN_API_KEY,
     stage: process.env.ZN_STAGE || 'v30',
     apiUrl: process.env.ZN_API_URL,
-    localOnly: process.env.ZN_LOCAL_ONLY === 'true',
+    localOnly: require('../lib/env-flag').localOnlyEnv(),
     dryRun: args.includes('--dry-run'),
     shadow: args.includes('--shadow'),
     revert: args.includes('--revert'),
@@ -1527,6 +1527,12 @@ Recent Events (last ${Math.min(options.tail, stats.total)}):
     // Lists the installed hooks and whether each is OK, stale or broken; reads files only.
     const hl = require('../lib/hooks-list');
     process.exitCode = hl.report(hl.listHooks({}));
+    try {
+      // Same settings-file check as `check`: a file that exists but cannot be used makes this exit 1.
+      const bad = require('../lib/user-config').problems();
+      for (const p of bad) process.stdout.write('Settings: ' + p.message + '\n');
+      if (bad.length > 0) { process.stdout.write('\n'); process.exitCode = 1; }
+    } catch (_) { /* the list never fails on this lookup */ }
     return;
   }
 
@@ -1544,12 +1550,19 @@ Recent Events (last ${Math.min(options.tail, stats.total)}):
       const data = await zc.check({});
       let rulesErrors = [];
       try { rulesErrors = require('../lib/rules').loadCustomConfig(true).errors.map(String); } catch (_) { /* never fails on the rules file */ }
-      const out = zc.toJson(data, { version: require('../package.json').version, rulesErrors });
+      const configProblems = require('../lib/user-config').problems();
+      const out = zc.toJson(data, { version: require('../package.json').version, rulesErrors, configProblems });
       process.stdout.write(JSON.stringify(out, null, 2) + '\n');
       process.exitCode = out.exit_code;
       return;
     }
     process.exitCode = zc.report(await zc.check({}));
+    try {
+      // A settings file that exists but cannot be used: the hooks run with their strictest settings, so say so and fail.
+      const bad = require('../lib/user-config').problems();
+      for (const p of bad) process.stdout.write('Settings: ' + p.message + '\n');
+      if (bad.length > 0) { process.stdout.write('\n'); process.exitCode = 1; }
+    } catch (_) { /* the check never fails on this lookup */ }
     process.stdout.write('\n' + require('../lib/stats').latencyReport({ off: !statsWereOn }) + '\n');
     try {
       const cfg = require('../lib/rules').loadCustomConfig(true);
@@ -1560,6 +1573,25 @@ Recent Events (last ${Math.min(options.tail, stats.total)}):
         process.exitCode = 1;
       }
     } catch (_) { /* the check never fails on the rules file */ }
+    try {
+      // Keys of zn.config.json that zn does not read: a misspelled protection key would leave that protection off. Never changes the exit code.
+      const rf = require('../lib/config-keys').inspectRulesFile(process.cwd());
+      if (rf.notes.length > 0) {
+        process.stdout.write('Project rules: ' + rf.file + ' has settings zn does not use, so each is ignored:\n');
+        for (const w of rf.notes.slice(0, 20)) process.stdout.write('  - ' + w + '\n');
+        process.stdout.write('\n');
+      }
+    } catch (_) { /* the check never fails on the rules file */ }
+    try {
+      // Keys and values of ~/.zn/config.json that zn does not read or understand, and misspelled ZN_ variables. Never changes the exit code.
+      const ck = require('../lib/config-keys');
+      const found = ck.inspectUserConfig();
+      if (found.length > 0) {
+        process.stdout.write('Settings: ' + found.length + ' thing' + (found.length > 1 ? 's' : '') + ' to fix in your configuration (each one is ignored until it is fixed):\n');
+        for (const n of found.slice(0, 20)) process.stdout.write('  - ' + n + '\n');
+        process.stdout.write('\n');
+      }
+    } catch (_) { /* the check never fails on the settings file */ }
     try {
       // One line on hook health from the same helper as `check --hooks`; it never changes the exit code.
       const hl = require('../lib/hooks-list');
@@ -1641,6 +1673,7 @@ ${sym(process.env, '🛡️', undefined, '  ')}zn-gate Status:
         try { mcp = (JSON.parse(require('fs').readFileSync(claudeJson, 'utf8')).mcpServers || {}).secrets || null; } catch (_) { /* not registered */ }
         const notes = require('../lib/agents/managed-policy').claudeCodePolicyWarnings({
           userSettings: [path.join(cc.configDir(), 'settings.json')],
+          projectCwd: process.cwd(),
           mcp: Boolean(mcp && JSON.stringify(mcp).includes('secrets-mcp')),
           mcpCommand: mcp && mcp.command ? [mcp.command, ...(Array.isArray(mcp.args) ? mcp.args : [])] : null,
         });
