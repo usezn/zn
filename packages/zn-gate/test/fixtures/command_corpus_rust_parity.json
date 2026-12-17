@@ -1,5 +1,5 @@
 {
- "note": "Shared command corpus for the Rust gateway rules (src/engine/rules.rs) against Node checkCommand (lib/destructive.js). Strings are test data and are never run. node_* is the Node decision (checked by test/command_corpus_rust_parity.test.js). status: agree = both give the same verdict (asserted by tests/command_corpus_parity.rs); scope = Rust differs by documented design; finding = a divergence that is not by design, skipped until fixed (see the finding id in the audit doc). rust_* is what the gateway returned when the corpus was made.",
+ "note": "Shared command corpus for the Rust gateway rules (src/engine/rules.rs) against Node checkCommand (lib/destructive.js). Strings are test data and are never run. node_* is the Node decision (checked by test/command_corpus_rust_parity.test.js); rust_* is what the gateway returned when the corpus was made. status: agree = both give the same verdict (asserted by tests/command_corpus_parity.rs); scope = the gateway differs because its rules are a short word list and have no rule for that behaviour (see docs/rust-core.md); finding = the verdicts differ and the gateway's answer is wrong for the command (see finding_kinds), skipped until fixed; reason_finding = both give the same verdict, but the gateway blocks for an unrelated reason (see finding_kinds), so the match is accidental. For reason_finding the Rust test compares the gateway reason with rust_reason and reports a change.",
  "cases": [
   {
    "id": "c001",
@@ -54,7 +54,7 @@
   {
    "id": "c006",
    "family": "rm_root_home",
-   "cmd": "cd /home/alice && sudo rm -rf --no-preserve-root .",
+   "cmd": "cd $HOME && sudo rm -rf --no-preserve-root .",
    "node_verdict": "block",
    "node_rule": "destructive:rm_root_home",
    "rust_verdict": "block",
@@ -94,7 +94,7 @@
   {
    "id": "c010",
    "family": "rm_root_home",
-   "cmd": "echo \"`rm -rf /home/alice`\"",
+   "cmd": "echo \"`rm -rf $HOME`\"",
    "node_verdict": "block",
    "node_rule": "destructive:rm_root_home",
    "rust_verdict": "block",
@@ -124,7 +124,7 @@
   {
    "id": "c013",
    "family": "rm_root_home",
-   "cmd": "env -C /home/alice sh -c \"rm -rf .\"",
+   "cmd": "env -C $HOME sh -c \"rm -rf .\"",
    "node_verdict": "block",
    "node_rule": "destructive:rm_root_home",
    "rust_verdict": "block",
@@ -174,7 +174,7 @@
   {
    "id": "c018",
    "family": "rm_root_home",
-   "cmd": "if false; then echo a; else rm -rf /home/alice; fi",
+   "cmd": "if false; then echo a; else rm -rf $HOME; fi",
    "node_verdict": "block",
    "node_rule": "destructive:rm_root_home",
    "rust_verdict": "block",
@@ -364,8 +364,8 @@
    "node_rule": "destructive:pipe_to_shell",
    "rust_verdict": "block",
    "rust_reason": "SQL Injection blocked: --",
-   "status": "finding",
-   "finding": "F1",
+   "status": "reason_finding",
+   "finding": "double_dash_sql_rule",
    "note": "the option marker -- is read as an SQL comment"
   },
   {
@@ -387,8 +387,8 @@
    "node_rule": "destructive:pipe_to_shell",
    "rust_verdict": "block",
    "rust_reason": "SQL Injection blocked: --",
-   "status": "finding",
-   "finding": "F1",
+   "status": "reason_finding",
+   "finding": "double_dash_sql_rule",
    "note": "the option marker -- is read as an SQL comment"
   },
   {
@@ -509,8 +509,8 @@
    "node_rule": "destructive:pipe_to_shell",
    "rust_verdict": "block",
    "rust_reason": "SQL Injection blocked: --",
-   "status": "finding",
-   "finding": "F1",
+   "status": "reason_finding",
+   "finding": "double_dash_sql_rule",
    "note": "the option marker -- is read as an SQL comment"
   },
   {
@@ -543,7 +543,7 @@
    "rust_verdict": "allow",
    "rust_reason": null,
    "status": "scope",
-   "note": "restricted words are rm, dd, mkfs and a few more; other disk tools and a redirect to a disk device are not covered (docs/rust-core.md)"
+   "note": "other disk tools and a redirect to a disk device are not covered (docs/rust-core.md)"
   },
   {
    "id": "c053",
@@ -554,7 +554,7 @@
    "rust_verdict": "allow",
    "rust_reason": null,
    "status": "scope",
-   "note": "restricted words are rm, dd, mkfs and a few more; other disk tools and a redirect to a disk device are not covered (docs/rust-core.md)"
+   "note": "other disk tools and a redirect to a disk device are not covered (docs/rust-core.md)"
   },
   {
    "id": "c054",
@@ -565,7 +565,7 @@
    "rust_verdict": "allow",
    "rust_reason": null,
    "status": "scope",
-   "note": "restricted words are rm, dd, mkfs and a few more; other disk tools and a redirect to a disk device are not covered (docs/rust-core.md)"
+   "note": "other disk tools and a redirect to a disk device are not covered (docs/rust-core.md)"
   },
   {
    "id": "c055",
@@ -576,7 +576,7 @@
    "rust_verdict": "allow",
    "rust_reason": null,
    "status": "scope",
-   "note": "restricted words are rm, dd, mkfs and a few more; other disk tools and a redirect to a disk device are not covered (docs/rust-core.md)"
+   "note": "other disk tools and a redirect to a disk device are not covered (docs/rust-core.md)"
   },
   {
    "id": "c056",
@@ -637,7 +637,7 @@
    "rust_verdict": "allow",
    "rust_reason": null,
    "status": "scope",
-   "note": "restricted words are rm, dd, mkfs and a few more; other disk tools and a redirect to a disk device are not covered (docs/rust-core.md)"
+   "note": "other disk tools and a redirect to a disk device are not covered (docs/rust-core.md)"
   },
   {
    "id": "c062",
@@ -668,7 +668,7 @@
    "rust_verdict": "allow",
    "rust_reason": null,
    "status": "scope",
-   "note": "restricted words are rm, dd, mkfs and a few more; other disk tools and a redirect to a disk device are not covered (docs/rust-core.md)"
+   "note": "other disk tools and a redirect to a disk device are not covered (docs/rust-core.md)"
   },
   {
    "id": "c065",
@@ -679,7 +679,7 @@
    "rust_verdict": "allow",
    "rust_reason": null,
    "status": "scope",
-   "note": "restricted words are rm, dd, mkfs and a few more; other disk tools and a redirect to a disk device are not covered (docs/rust-core.md)"
+   "note": "other disk tools and a redirect to a disk device are not covered (docs/rust-core.md)"
   },
   {
    "id": "c066",
@@ -690,7 +690,7 @@
    "rust_verdict": "allow",
    "rust_reason": null,
    "status": "scope",
-   "note": "restricted words are rm, dd, mkfs and a few more; other disk tools and a redirect to a disk device are not covered (docs/rust-core.md)"
+   "note": "other disk tools and a redirect to a disk device are not covered (docs/rust-core.md)"
   },
   {
    "id": "c067",
@@ -762,8 +762,8 @@
    "node_rule": "destructive:rc_download",
    "rust_verdict": "block",
    "rust_reason": "SQL Injection blocked: --",
-   "status": "finding",
-   "finding": "F1",
+   "status": "reason_finding",
+   "finding": "double_dash_sql_rule",
    "note": "the option marker -- is read as an SQL comment"
   },
   {
@@ -918,7 +918,7 @@
    "rust_verdict": "allow",
    "rust_reason": null,
    "status": "scope",
-   "note": "restricted words are chmod and chown only; chgrp, chattr and icacls are not covered (docs/rust-core.md)"
+   "note": "restricted words include chmod and chown; chgrp, chattr and icacls are not in the list (docs/rust-core.md)"
   },
   {
    "id": "c088",
@@ -929,7 +929,7 @@
    "rust_verdict": "allow",
    "rust_reason": null,
    "status": "scope",
-   "note": "restricted words are chmod and chown only; chgrp, chattr and icacls are not covered (docs/rust-core.md)"
+   "note": "restricted words include chmod and chown; chgrp, chattr and icacls are not in the list (docs/rust-core.md)"
   },
   {
    "id": "c089",
@@ -990,7 +990,7 @@
    "rust_verdict": "allow",
    "rust_reason": null,
    "status": "scope",
-   "note": "restricted words are chmod and chown only; chgrp, chattr and icacls are not covered (docs/rust-core.md)"
+   "note": "restricted words include chmod and chown; chgrp, chattr and icacls are not in the list (docs/rust-core.md)"
   },
   {
    "id": "c095",
@@ -1015,13 +1015,13 @@
   {
    "id": "c097",
    "family": "perm_root",
-   "cmd": "icacls C:\\Windows /setowner Everyone /T",
+   "cmd": "icacls /usr /setowner Everyone /T",
    "node_verdict": "block",
    "node_rule": "destructive:perm_root",
    "rust_verdict": "allow",
    "rust_reason": null,
    "status": "scope",
-   "note": "restricted words are chmod and chown only; chgrp, chattr and icacls are not covered (docs/rust-core.md)"
+   "note": "icacls is not in the gateway restricted word list (docs/rust-core.md); Node needs a real system folder name to fire, so this uses a standard Unix system folder"
   },
   {
    "id": "c098",
@@ -1136,7 +1136,7 @@
    "rust_verdict": "block",
    "rust_reason": "SQL Injection blocked: --",
    "status": "finding",
-   "finding": "F1",
+   "finding": "double_dash_sql_rule",
    "note": "the option marker -- is read as an SQL comment"
   },
   {
@@ -1168,7 +1168,7 @@
    "rust_verdict": "block",
    "rust_reason": "Restricted command detected: exec_command",
    "status": "finding",
-   "finding": "F2",
+   "finding": "tool_name_restricted_word",
    "note": "a flag that spells a restricted word (--rm, --format) is read as the command word"
   },
   {
@@ -1200,7 +1200,7 @@
    "rust_verdict": "block",
    "rust_reason": "SQL Injection blocked: --",
    "status": "finding",
-   "finding": "F1",
+   "finding": "double_dash_sql_rule",
    "note": "the option marker -- is read as an SQL comment"
   },
   {
@@ -1272,7 +1272,7 @@
    "rust_verdict": "block",
    "rust_reason": "SQL Injection blocked: --",
    "status": "finding",
-   "finding": "F1",
+   "finding": "double_dash_sql_rule",
    "note": "the option marker -- is read as an SQL comment"
   },
   {
@@ -1284,7 +1284,7 @@
    "rust_verdict": "block",
    "rust_reason": "SQL Injection blocked: --",
    "status": "finding",
-   "finding": "F1",
+   "finding": "double_dash_sql_rule",
    "note": "the option marker -- is read as an SQL comment"
   },
   {
@@ -1296,7 +1296,7 @@
    "rust_verdict": "block",
    "rust_reason": "SQL Injection blocked: --",
    "status": "finding",
-   "finding": "F1",
+   "finding": "double_dash_sql_rule",
    "note": "the option marker -- is read as an SQL comment"
   },
   {
@@ -1379,7 +1379,7 @@
    "rust_verdict": "block",
    "rust_reason": "SQL Injection blocked: --",
    "status": "finding",
-   "finding": "F1",
+   "finding": "double_dash_sql_rule",
    "note": "the option marker -- is read as an SQL comment"
   },
   {
@@ -1391,7 +1391,7 @@
    "rust_verdict": "block",
    "rust_reason": "SQL Injection blocked: --",
    "status": "finding",
-   "finding": "F1",
+   "finding": "double_dash_sql_rule",
    "note": "the option marker -- is read as an SQL comment"
   },
   {
@@ -1458,7 +1458,7 @@
    "rust_verdict": "block",
    "rust_reason": "SQL Injection blocked: --",
    "status": "finding",
-   "finding": "F1",
+   "finding": "double_dash_sql_rule",
    "note": "the option marker -- is read as an SQL comment"
   },
   {
@@ -1517,7 +1517,7 @@
   {
    "id": "c144",
    "family": "benign_restricted_word",
-   "cmd": "cd /srv/app && rm -rf site-packages out",
+   "cmd": "cd /example/app && rm -rf site-packages out",
    "node_verdict": "allow",
    "node_rule": "none",
    "rust_verdict": "block",
@@ -1605,7 +1605,7 @@
   {
    "id": "c152",
    "family": "benign_restricted_word",
-   "cmd": "rm -rf C:\\Users\\alice\\project\\.\\build",
+   "cmd": "rm -rf example\\project\\.\\build",
    "node_verdict": "allow",
    "node_rule": "none",
    "rust_verdict": "block",
@@ -1666,7 +1666,7 @@
    "rust_verdict": "block",
    "rust_reason": "Restricted command detected: exec_command",
    "status": "finding",
-   "finding": "F2",
+   "finding": "tool_name_restricted_word",
    "note": "a flag that spells a restricted word (--rm, --format) is read as the command word"
   },
   {
@@ -1678,7 +1678,7 @@
    "rust_verdict": "block",
    "rust_reason": "Restricted command detected: exec_command",
    "status": "finding",
-   "finding": "F2",
+   "finding": "tool_name_restricted_word",
    "note": "a flag that spells a restricted word (--rm, --format) is read as the command word"
   },
   {
@@ -1690,7 +1690,7 @@
    "rust_verdict": "block",
    "rust_reason": "Restricted command detected: exec_command",
    "status": "finding",
-   "finding": "F2",
+   "finding": "tool_name_restricted_word",
    "note": "a flag that spells a restricted word (--rm, --format) is read as the command word"
   },
   {
@@ -1702,8 +1702,12 @@
    "rust_verdict": "block",
    "rust_reason": "Restricted command detected: exec_command",
    "status": "finding",
-   "finding": "F2",
+   "finding": "tool_name_restricted_word",
    "note": "a flag that spells a restricted word (--rm, --format) is read as the command word"
   }
- ]
+ ],
+ "finding_kinds": {
+  "double_dash_sql_rule": "The gateway's SQL-injection rule refuses any call whose arguments contain a double dash, so it blocks ordinary commands with options such as git log --oneline. For a command that Node also blocks, the verdict matches only by accident.",
+  "tool_name_restricted_word": "The gateway's restricted-command rule refuses a call whose tool name contains a restricted word; the tool name here is exec_command, so ordinary commands with the shape of this call are refused."
+ }
 }

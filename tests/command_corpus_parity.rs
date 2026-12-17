@@ -2,15 +2,18 @@
 //!
 //! The corpus is `packages/zn-gate/test/fixtures/command_corpus_rust_parity.json`: about 160 shell command
 //! strings (fictional paths and hosts, never run) with the Node decision of each. The gateway is evaluated on
-//! the arguments of an `exec_command` call, `{"command": "<cmd>"}`. Only verdicts are compared: the gateway
-//! has no rule ids, and its reasons name the tool, not the rule.
+//! the arguments of an `exec_command` call, `{"command": "<cmd>"}`. Verdicts are compared; the gateway has no
+//! rule ids, so the only other thing checked is its reason text, for `reason_finding` cases.
 //!
 //! Each case has a status:
 //! - `agree`: both give the same verdict. Asserted here.
-//! - `scope`: the gateway differs by design (its rules are a short word list, see docs/rust-core.md).
-//!   Not asserted.
-//! - `finding`: a divergence that is not by design. Skipped until fixed, so CI stays green; the finding id
-//!   points at the audit write-up and the board task. A case that no longer diverges is listed in the output.
+//! - `scope`: the gateway differs because its rules are a short word list with no rule for that behaviour
+//!   (see docs/rust-core.md). Not asserted.
+//! - `finding`: the verdicts differ and the gateway is wrong for the command. Skipped until fixed, so CI stays
+//!   green; `finding` names the kind (described under `finding_kinds` in the corpus). A case whose verdict now
+//!   matches is listed in the output.
+//! - `reason_finding`: the verdicts match, but the gateway blocks for an unrelated reason (the match is
+//!   accidental). The gateway reason is compared with `rust_reason`; a change is listed in the output.
 //!
 //! The Node side of the table is kept fresh by `test/command_corpus_rust_parity.test.js`.
 
@@ -28,11 +31,12 @@ fn corpus() -> Vec<Value> {
     doc["cases"].as_array().expect("cases").clone()
 }
 
-fn rust_verdict(cmd: &str) -> &'static str {
+/// The gateway decision for a command: `("allow", "")` or `("block", <reason>)`.
+fn rust_decision(cmd: &str) -> (&'static str, String) {
     let args = serde_json::json!({ "command": cmd }).to_string();
     match ManagedRuleset::evaluate(&ManagedRulesConfig::default(), "exec_command", &args) {
-        Ok(()) => "allow",
-        Err(_) => "block",
+        Ok(()) => ("allow", String::new()),
+        Err(reason) => ("block", reason),
     }
 }
 
@@ -49,7 +53,7 @@ fn corpus_is_well_formed() {
         );
         match c["status"].as_str().unwrap() {
             "agree" | "scope" => {}
-            "finding" => assert!(
+            "finding" | "reason_finding" => assert!(
                 c["finding"].as_str().is_some(),
                 "finding without id: {}",
                 c["id"]
@@ -63,15 +67,19 @@ fn corpus_is_well_formed() {
 fn rust_gateway_agrees_with_node_where_it_should() {
     let mut wrong = Vec::new();
     let mut fixed = Vec::new();
+    let mut reason_changed = Vec::new();
     for c in corpus() {
         let cmd = c["cmd"].as_str().unwrap();
         let node = c["node_verdict"].as_str().unwrap();
-        let rust = rust_verdict(cmd);
+        let (rust, reason) = rust_decision(cmd);
         match c["status"].as_str().unwrap() {
             "agree" if rust != node => {
                 wrong.push(format!("{} {:?}: node {node}, rust {rust}", c["id"], cmd));
             }
             "finding" if rust == node => fixed.push(format!("{} ({})", c["id"], c["finding"])),
+            "reason_finding" if rust != node || reason != c["rust_reason"].as_str().unwrap() => {
+                reason_changed.push(format!("{} (node {node}, rust {rust}: {reason})", c["id"]));
+            }
             _ => {}
         }
     }
@@ -79,6 +87,12 @@ fn rust_gateway_agrees_with_node_where_it_should() {
         eprintln!(
             "findings that no longer diverge, mark them agree: {}",
             fixed.join(", ")
+        );
+    }
+    if !reason_changed.is_empty() {
+        eprintln!(
+            "reason findings whose gateway answer changed, re-check them: {}",
+            reason_changed.join(", ")
         );
     }
     assert!(

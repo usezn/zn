@@ -26,12 +26,15 @@ test('the Rust parity corpus holds the current Node decision of every command', 
   assert.deepEqual(stale, [], 'the corpus is stale; update the node_* fields and re-check the Rust status of these cases');
 });
 
-test('every case has a status, and a finding carries its id', () => {
+test('every case has a status, and a finding names its kind', () => {
   const ids = new Set();
   for (const c of doc.cases) {
     assert.ok(!ids.has(c.id), `duplicate id ${c.id}`);
     ids.add(c.id);
-    assert.ok(['agree', 'scope', 'finding'].includes(c.status), c.id);
-    if (c.status === 'finding') assert.match(c.finding, /^F\d+$/, c.id);
+    assert.ok(['agree', 'scope', 'finding', 'reason_finding'].includes(c.status), c.id);
+    if (c.status === 'finding' || c.status === 'reason_finding') {
+      assert.ok(Object.hasOwn(doc.finding_kinds, c.finding), c.id);
+    }
+    if (c.status === 'reason_finding') assert.equal(c.node_verdict, c.rust_verdict, c.id);
   }
 });
