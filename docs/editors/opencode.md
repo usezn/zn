@@ -1,5 +1,7 @@
 # OpenCode
 
+> **OpenCode 2.x is not covered yet.** The plugin zn-gate installs is written for OpenCode 1.x. OpenCode's migration guide says "V1 plugin implementations do not run in V2" (<https://opencode.ai/docs/build/plugins/migrate-v1>), and our run on OpenCode 2.6.1 (17 December 2026) agrees: OpenCode logged `failed to load plugin ... Plugin must export a default definition with an id and an effect or setup function`, and raw fake secret values reached the model provider. On 2.x, zn-gate's checks for OpenCode do not run. The last version we tested with the plugin working is 1.19.3. The sections below describe OpenCode 1.x.
+
 Set up zn-gate in OpenCode in two minutes, then the technical details: the plugin that runs zn's checks inside OpenCode, what it does with tool calls, tool results and chat messages, and what OpenCode does not let zn-gate cover.
 
 ## Install (no coding needed)
@@ -15,7 +17,7 @@ Set up zn-gate in OpenCode in two minutes, then the technical details: the plugi
 
    The hooks need zn-gate 1.5 or later from npm. On a Mac, if you see `EACCES`, follow npm's guide to [fixing permission errors](https://docs.npmjs.com/resolving-eacces-permissions-errors-when-installing-packages-globally/). On Windows, if PowerShell says running scripts is disabled, see [the PowerShell message](../troubleshooting.md#3-running-scripts-is-disabled-on-this-system-windows).
 
-   The install writes the plugin file `~/.config/opencode/plugins/zn-gate.js` (all your projects), or `.opencode/plugins/zn-gate.js` in one project when you run `zn hooks install opencode --project` from that project's folder. A plugin file that is there already and was not written by zn is left unchanged. The install also prints an optional hint: to let OpenCode use the secrets kept in zn's vault, add the `secrets` MCP server under `mcp` in your own `~/.config/opencode/opencode.json`. zn lets that server's calls carry secret markers only when the server is defined there (or in the file `OPENCODE_CONFIG` names, outside the project) and its command launches the `bin/cli.js` of this same zn-gate installation; a `secrets` server defined in a project's `opencode.json` or in `OPENCODE_CONFIG_CONTENT`, or one that runs another copy of zn-gate, is checked like any other MCP server, and a project file that uses the name also withdraws the trust from your own entry. A project plugin calls `zn` from the `PATH`, so everyone who uses the project needs zn on their `PATH`.
+   The install writes the plugin file `~/.config/opencode/plugins/zn-gate.js` (all your projects), or `.opencode/plugins/zn-gate.js` in one project when you run `zn hooks install opencode --project` from that project's folder. A plugin file that is there already and was not written by zn is left unchanged. The install also prints an optional hint: to let OpenCode use the secrets kept in zn's vault, add the `secrets` MCP server in your own `~/.config/opencode/opencode.json`: directly under `mcp` in OpenCode 1.x (`"mcp": { "secrets": { ... } }`), or under `mcp.servers` in OpenCode 2.x (`"mcp": { "servers": { "secrets": { ... } } }`). OpenCode's own page says "To configure a server by hand, give it a unique name under `mcp.servers`" and "V2 does not place server names directly under `mcp`" (<https://opencode.ai/docs/mcp-servers>). zn-gate reads both shapes everywhere it looks at OpenCode's MCP servers: the check on MCP tool calls, `zn audit` and its baseline. zn lets that server's calls carry secret markers only when the server is defined there (or in the file `OPENCODE_CONFIG` names, outside the project) and its command launches the `bin/cli.js` of this same zn-gate installation; a `secrets` server defined in a project's `opencode.json` or in `OPENCODE_CONFIG_CONTENT`, or one that runs another copy of zn-gate, is checked like any other MCP server, and a project file that uses the name also withdraws the trust from your own entry. A project plugin calls `zn` from the `PATH`, so everyone who uses the project needs zn on their `PATH`.
 
 3. **Restart OpenCode.** OpenCode loads the plugin files in the plugins folder when it starts.
 
@@ -41,7 +43,7 @@ To undo it: `zn hooks uninstall opencode`.
 
 **Not covered:** zn never restores detected values into the arguments of a call, because OpenCode keeps the arguments it ran with in the session, where the model can read them. Live output that OpenCode stores while a command runs stays in its local database, out of the hook's reach. And as in every agent: a secret printed by a shell command, or written in a file the agent reads that is not blocked, reaches the model. Keep secrets in zn-gate's vault (`zn unlock`, then `zn env shadow .env`) so your files hold markers instead of real values: see [Scrubber](https://usezn.com/docs/zn-gate/scrubber/). Hooks are a guardrail, not a sandbox.
 
-The OpenCode desktop app has not been tested end to end yet; the CLI has. Details and how each agent compares: [compat.md](../compat.md).
+The OpenCode desktop app has not been tested end to end yet; the CLI has (1.x only: see the note at the top). Details and how each agent compares: [compat.md](../compat.md).
 
 ## Technical reference
 
@@ -73,7 +75,7 @@ In our end-to-end run on Windows Server 2022 with OpenCode 1.19.3, with PowerShe
 
 Run `npx -y zn-gate check` in your own terminal. It makes a temporary folder with a fake `.env` file and an ordinary file, asks zn's hook to let the agent read each one, and reports whether the hook blocked the `.env` file and allowed the other. Nothing is sent over the network and no setting changes. See [Check that it works](../check.md).
 
-For OpenCode, this checks zn's rules — the hook runner the plugin drives. The plugin itself runs inside OpenCode, and `zn-gate check` does not open OpenCode or start a session. If OpenCode is installed, check only runs `opencode --version` to read its version, and prints that version in its report. We ran OpenCode end to end with the agent itself, with 0 secret values sent to the model provider; OpenCode 1.19.3 also ran end to end on Windows Server 2022. See [Agent compatibility](../compat.md).
+For OpenCode, this checks zn's rules — the hook runner the plugin drives. The plugin itself runs inside OpenCode, and `zn-gate check` does not open OpenCode or start a session. If OpenCode is installed, check only runs `opencode --version` to read its version, and prints that version in its report. We ran OpenCode 1.x end to end with the agent itself, with 0 secret values sent to the model provider; OpenCode 1.19.3 also ran end to end on Windows Server 2022. The same run on OpenCode 2.6.1 (headless, on a throw-away Linux machine, against a scripted provider with fake values) did not pass: the plugin was not loaded, so values reached the provider. See [Agent compatibility](../compat.md).
 
 ## Uninstall
 
@@ -94,6 +96,17 @@ If you installed the plugin for one project only, add `--project` and run it fro
 
 All messages: [Troubleshooting](../troubleshooting.md).
 
+## OpenCode 2.x
+
+- **Last tested with the plugin working:** OpenCode 1.19.3 (and an end-to-end run on 1.19.5, October 2026).
+- **Run on OpenCode 2.6.1, 17 December 2026** (installed with OpenCode's own installer, `curl -fsSL https://opencode.ai/v2/install | bash`, on Ubuntu 24.04; no real key or model; headless): OpenCode loaded `~/.config/opencode/plugins/zn-gate.js` and refused it: `failed to load plugin ... Plugin must export a default definition with an id and an effect or setup function`. With no plugin running, the scripted task sent 2 fake cloud keys and a pasted fake key to the provider unchanged.
+- **Why:** OpenCode 2.x defines plugins with `Plugin.define({ id, setup(ctx) })` and hooks such as `ctx.tool.hook("execute.before", ...)`; its migration guide says "V1 plugin implementations do not run in V2" and that the hook shape is not translated automatically (<https://opencode.ai/docs/build/plugins/migrate-v1>). zn-gate's plugin is a V1 plugin.
+- **What this means for you:** on OpenCode 2.x, `zn hooks install opencode` writes a plugin that OpenCode does not run, so zn-gate gives no protection there. Stay on OpenCode 1.x for now, or keep secrets out of the agent's reach another way (`zn env shadow .env`, a vault) and treat OpenCode 2.x as unprotected. Support for 2.x needs the plugin to be written again for the new API; it is not done yet.
+- **What does work with 2.x files:** `zn audit` and `zn scan` read OpenCode 2.x configuration: MCP servers under `mcp.servers` are checked like the 1.x ones.
+- **Also changed in 2.x (seen in our run):** the file-read tool takes `path` where 1.x took `filePath`, the command tool is called `shell` (1.x: `bash`). The plugin would need to follow these names too.
+
 ## OpenCode documentation
 
-- Plugins: <https://opencode.ai/docs/plugins>
+- Plugins: <https://opencode.ai/docs/plugins> and, for OpenCode 2.x, <https://opencode.ai/docs/build/plugins>
+- Plugins written for OpenCode 1.x: <https://opencode.ai/docs/build/plugins/migrate-v1>
+- MCP servers: <https://opencode.ai/docs/mcp-servers>

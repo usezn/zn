@@ -115,16 +115,20 @@ function insideProject(root, file) {
  * ok is false when a file that exists cannot be read or parsed (or a config variable is not valid JSON): nothing is
  * then trusted as zn's own server. A missing file is normal. */
 function readMcpServers(root, env) {
-  const { parseJsonc } = require('../audit/parse');
+  const { parseJsonc, openCodeMcp } = require('../audit/parse');
   const servers = new Map();
   let ok = true;
   const take = (data, user) => {
-    const m = data && typeof data === 'object' && data.mcp && typeof data.mcp === 'object' && !Array.isArray(data.mcp) ? data.mcp : null;
-    if (!m) return;
-    for (const name of Object.keys(m)) {
-      const key = mcpSafeName(name);
-      if (!servers.has(key)) servers.set(key, []);
-      servers.get(key).push({ cfg: m[name], user });
+    const raw = data && typeof data === 'object' && data.mcp && typeof data.mcp === 'object' && !Array.isArray(data.mcp) ? data.mcp : null;
+    if (!raw) return;
+    // OpenCode 1.x: server names directly under "mcp"; 2.x: under "mcp.servers". Both are read.
+    const { flat, nested } = openCodeMcp(raw);
+    for (const m of nested ? [flat, nested] : [flat]) {
+      for (const name of Object.keys(m)) {
+        const key = mcpSafeName(name);
+        if (!servers.has(key)) servers.set(key, []);
+        servers.get(key).push({ cfg: m[name], user });
+      }
     }
   };
   const start = path.resolve(root);
@@ -536,7 +540,7 @@ function install(opts = {}) {
       : [(opts.nodePath || process.execPath).replace(/\\/g, '/'), cli, 'secrets-mcp', '--agent', 'opencode'];
     report.warnings.push('optional: to let OpenCode use the secrets kept in zn\'s vault, add the "secrets" MCP server to ' +
       (project ? 'your own opencode.json, ~/.config/opencode/opencode.json (zn does not trust a "secrets" server that a project defines)' : 'opencode.json') +
-      ' under "mcp": "secrets": ' + JSON.stringify({ type: 'local', command }));
+      ' under "mcp" (OpenCode 1.x) or under "mcp" > "servers" (OpenCode 2.x), as "secrets": ' + JSON.stringify({ type: 'local', command }));
   }
   return report;
 }

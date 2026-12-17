@@ -300,4 +300,19 @@ function parseToml(text) {
   return { data: root, lines };
 }
 
-module.exports = { parseJsonc, parseToml, stripJsonc };
+/* The MCP part of an OpenCode configuration. OpenCode 1.x puts the server names directly under "mcp"; OpenCode 2.x puts
+ * them under "mcp.servers". Returns { flat, nested }: flat holds the 1.x entries (every key but a "servers" that holds
+ * servers), nested holds the 2.x object, or null. A 1.x server that happens to be named "servers" has a type, command or
+ * url of its own, and stays in flat. */
+function openCodeMcp(mcp) {
+  const isObj = (v) => v && typeof v === 'object' && !Array.isArray(v);
+  if (!isObj(mcp)) return { flat: {}, nested: null };
+  const s = mcp.servers;
+  const asServer = isObj(s) && (typeof s.type === 'string' || typeof s.command === 'string' || Array.isArray(s.command) || typeof s.url === 'string');
+  if (!isObj(s) || asServer) return { flat: mcp, nested: null };
+  const flat = {};
+  for (const k of Object.keys(mcp)) if (k !== 'servers') flat[k] = mcp[k];
+  return { flat, nested: s };
+}
+
+module.exports = { parseJsonc, parseToml, stripJsonc, openCodeMcp };
