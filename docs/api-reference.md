@@ -44,6 +44,9 @@ A live check of the API and any published incident notes are on the [status page
   - [`verify_evidence_ledger(file_path: str = EVIDENCE_FILE) -> dict`](#verify_evidence_ledgerfile_path-str--evidence_file---dict)
   - [`get_evidence_stats(file_path: str = EVIDENCE_FILE, limit: int = 50) -> dict`](#get_evidence_statsfile_path-str--evidence_file-limit-int--50---dict)
   - [`export_evidence_ledger(file_path: str | None = None, format: str = 'jsonl') -> dict`](#export_evidence_ledgerfile_path-str--none--none-format-str--jsonl---dict)
+  - [`export_agent_actions(file_path: str | None = None, *, format: str = 'json', agent: str | None = None, action: str | None = None, since: str | None = None, until: str | None = None, include_preview: bool = False, max_rows: int = 50000) -> dict`](#export_agent_actionsfile_path-str--none--none--format-str--json-agent-str--none--none-action-str--none--none-since-str--none--none-until-str--none--none-include_preview-bool--false-max_rows-int--50000---dict)
+  - [`sign_export_bytes(export_result: dict, export_bytes: bytes, *, alg: str = 'hmac-sha256', key_path: str | None = None) -> dict`](#sign_export_bytesexport_result-dict-export_bytes-bytes--alg-str--hmac-sha256-key_path-str--none--none---dict)
+  - [`verify_export_signature(export_path: str, sig_path: str, *, key_path: str | None = None) -> dict`](#verify_export_signatureexport_path-str-sig_path-str--key_path-str--none--none---dict)
   - [Constants (Python)](#constants-python)
   - [Warnings the Python package logs](#warnings-the-python-package-logs)
   - [Framework integrations (`zn_gate.integrations`)](#framework-integrations-zn_gateintegrations)
@@ -103,6 +106,9 @@ Python (`zn-gate`):
 | [`verify_evidence_ledger(file_path=EVIDENCE_FILE)`](#verify_evidence_ledgerfile_path-str--evidence_file---dict) | `dict`: `{'valid', 'total', 'verified', 'broken_index', 'error'}` |
 | [`get_evidence_stats(file_path=EVIDENCE_FILE, limit=50)`](#get_evidence_statsfile_path-str--evidence_file-limit-int--50---dict) | `dict`: `{ total, blocks, allows, shadows, valid, error, top_rules, top_tools, recent }` |
 | [`export_evidence_ledger(file_path=None, format='jsonl')`](#export_evidence_ledgerfile_path-str--none--none-format-str--jsonl---dict) | `dict`: `{ content, format, valid, tip_hash, total }`, plus `error` for a damaged log |
+| [`export_agent_actions(file_path=None, format='json', ...)`](#export_agent_actionsfile_path-str--none--none--format-str--json-agent-str--none--none-action-str--none--none-since-str--none--none-until-str--none--none-include_preview-bool--false-max_rows-int--50000---dict) | `dict`: `{ content, format, valid, truncated, total, matched_records, tip_record_hash, period, filters, by_agent, ... }`, plus `error` |
+| [`sign_export_bytes(export_result, export_bytes, alg='hmac-sha256')`](#sign_export_bytesexport_result-dict-export_bytes-bytes--alg-str--hmac-sha256-key_path-str--none--none---dict) | `dict`: `{ schema_version, statement, signature }` (the `.sig.json` content) |
+| [`verify_export_signature(export_path, sig_path)`](#verify_export_signatureexport_path-str-sig_path-str--key_path-str--none--none---dict) | `dict`: `{ valid, signature_valid, hash_valid, chain_verified, alg, kid, records, error, ... }` |
 | [`guard_langchain_tool(tool, ...)`](#guard_langchain_tooltool-on_blockraise-mask_secretstrue-check_resulttrue-block_truncatedfalse-fallbacknone) | A new LangChain tool with the same name, description and arguments |
 | [`adk_tool_callbacks(...)`](#adk_tool_callbackson_blockreturn-mask_secretstrue-check_resulttrue-block_truncatedfalse-fallbacknone) | `(before_tool_callback, after_tool_callback)` |
 | [`openai_agents_tool_guardrails(...)`](#openai_agents_tool_guardrailson_blockreturn-mask_secretstrue-check_resulttrue-block_truncatedfalse-fallbacknone) | `(tool_input_guardrails, tool_output_guardrails)` |
@@ -262,6 +268,7 @@ from zn_gate import evaluate, guard, check_tool_call, check_tool_result, redact_
 from zn_gate import analyze, log_evidence, verify_evidence_ledger, check_command
 from zn_gate import GuardBlockError, normalize_input, analyze_cloud, is_cloud_enabled, resolve_endpoint
 from zn_gate import get_evidence_stats, export_evidence_ledger
+from zn_gate import export_agent_actions, sign_export_bytes, verify_export_signature
 # The submodules work too: zn_gate.rules, zn_gate.client, zn_gate.evidence
 # Framework integrations live in zn_gate.integrations (see below)
 ```
@@ -376,6 +383,25 @@ except GuardBlockError as e:
 - Exports the decision log as JSON lines or CSV, together with the result of the chain check. `file_path` defaults to `~/.zn/evidence.jsonl`; `format` is `'jsonl'` (default) or `'csv'` (any other value gives `'jsonl'`).
 - Returns `{ content, format, valid, tip_hash, total }`, plus `error` when the log is damaged. `tip_hash` is the `record_hash` of the last record, or `GENESIS_HASH` for an empty log.
 - The Node module `zn-gate/lib/evidence` also exports `exportEvidenceLedger`, but it is not typed and not part of the documented Node API.
+
+### `export_agent_actions(file_path: str | None = None, *, format: str = 'json', agent: str | None = None, action: str | None = None, since: str | None = None, until: str | None = None, include_preview: bool = False, max_rows: int = 50000) -> dict`
+
+- Exports the decision log grouped per agent and per action, as JSON or CSV (`format` is `'json'` or `'csv'`), for an audit window or an incident. `since` and `until` are UTC days (`YYYY-MM-DD`); `agent` and `action` keep only the matching records. `file_path` defaults to `~/.zn/evidence.jsonl`.
+- `payload_preview` is left out unless `include_preview=True`; `payload_sha256` is always there, so an auditor can match an event without reading the raw text.
+- Reads one snapshot of the log, so the chain check and the exported rows cover the same bytes. Returns `{ content, format, export_format, valid, read_error, error, total, matched_records, max_rows, truncated, ledger_total, undated_skipped, broken_index, tip_record_hash, first_timestamp, last_timestamp, matched_first_timestamp, matched_last_timestamp, exported_at, generator, period, filters, by_agent }`. `valid` is the result of the chain check, and `truncated` is `True` when more than `max_rows` records matched. A log that cannot be read gives `read_error: True`, an empty `content` and the reason in `error`.
+- An unknown `format` or a bad `since`/`until` raises `ExportOptionError` (a `ValueError`); a `max_rows` below 1 raises `ValueError`.
+- Python only for now: the npm package has no equivalent yet. The same export is `zn-gate evidence actions` in the command line of the Python package.
+
+### `sign_export_bytes(export_result: dict, export_bytes: bytes, *, alg: str = 'hmac-sha256', key_path: str | None = None) -> dict`
+
+- Signs an export: `export_result` is the dict `export_agent_actions` returned and `export_bytes` the exact bytes written to the file. Returns the detached signature envelope `{ schema_version, statement, signature }`, to save next to the file as `<file>.sig.json`. The statement covers the file's SHA-256, the record count, the tip hash and the chain check.
+- `alg` is `'hmac-sha256'` (default) or `'ed25519'`. Without `key_path`, HMAC uses `export-signing.key` in the zn folder (`~/.zn`, or the folder `ZN_HOME` names) and creates it on first use. Ed25519 needs `key_path`, a PEM private key.
+- A key that is a link, is not a regular file, is not owned by the current account or can be read by other accounts is refused. Signing errors raise `ExportSignError`.
+
+### `verify_export_signature(export_path: str, sig_path: str, *, key_path: str | None = None) -> dict`
+
+- Checks an export file against its `.sig.json`. `key_path` is the HMAC key (default: the same `export-signing.key`) or, for Ed25519, the trusted PEM public key, which is required.
+- Returns `{ valid, signature_valid, hash_valid, chain_verified, alg, kid, records, export_format, truncated, matched_records, error }`. Fails closed: `valid` is `False`, with the reason in `error`, when a file cannot be read or is a link, the envelope is malformed, the file hash or the signature does not match, the trusted key is missing, or the chain of the exported log was not verified.
 
 ### Constants (Python)
 
