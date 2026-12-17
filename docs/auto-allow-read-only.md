@@ -7,7 +7,7 @@ Claude Code asks you before it runs a shell command. For a command that only loo
 - It works in **Claude Code only**, on macOS and Linux. It never allows anything on Windows.
 - It is **off by default**, and only you can turn it on, from your own settings file. A project, an environment variable or the agent cannot turn it on.
 - It only ever says "yes" to the commands listed below. For every other command, nothing changes: Claude Code asks you as it always does.
-- It never says "no" and never changes a command. Blocking is still done by zn-gate's normal rules, which run first.
+- Its only answer is "yes". It never changes a command and never turns a question into a refusal: when the call is not one it knows is safe, Claude Code asks you as it always does. Blocking is still done by zn-gate's normal rules, which run first. The one case that ends in a block is a request zn-gate cannot read at all (see [When zn-gate cannot decide](#when-zn-gate-cannot-decide)).
 - It needs zn's hooks (`zn hooks install claude-code`). The plugin alone does not register it.
 
 ## Turn it on
@@ -77,13 +77,26 @@ In all of these cases Claude Code asks you as usual:
 - **Hidden files and secret-looking names:** anything starting with a dot (such as `.env` or `.ssh`), and names that contain words such as `secret`, `token`, `password`, `credential`, `private`, `.pem` or `.key`, and also Terraform state and variable files, service-account key files, wallet files, `kubeconfig`, `htpasswd`, Java keystores such as `.jks` and password-manager databases such as `.kdbx`. Names that contain `wp-config`, `pgpass`, `my.cnf`, `dump` or `backup` (including `.sql.gz`) ask as well.
 - **Folders, devices and other special files** given to a program that reads files (`ls` may list a folder).
 - **Background runs, and calls with extra fields** that Claude Code does not normally send.
-- **Anything unexpected.** If zn-gate hits an error, or cannot tell, it does not answer yes and Claude Code asks you.
+- **Startup variables in the agent's settings.** zn-gate reads the `env` of the settings files Claude Code takes its variables from: `~/.claude/settings.json` (or the folder `CLAUDE_CONFIG_DIR` names), and `.claude/settings.json` and `.claude/settings.local.json` in the project folder and in every folder above it. If one of them sets a variable that changes how even a full-path program starts, it asks. The names checked are the loader variables (`LD_...`, `DYLD_...`), shell startup variables (`BASH_ENV`, `ENV`, `PROMPT_COMMAND`, `PS0` to `PS4`, `SHELLOPTS`, `BASHOPTS`, `IFS`, `CDPATH`, `GLOBIGNORE`, `ZDOTDIR`, `BASH_FUNC_...`), interpreter startup variables (`NODE_OPTIONS`, `PYTHONSTARTUP`, `PYTHONPATH`, `PYTHONHOME`, `PERL5OPT`, `PERL5LIB`, `RUBYOPT`, `RUBYLIB`), a few library and lookup paths (`GCONV_PATH`, `LOCPATH`, `NLSPATH`, `HOSTALIASES`, `RESOLV_HOST_CONF`), pager variables (`PAGER`, `MANPAGER`, `LESSOPEN`, `LESSCLOSE`, `LESSSECURE`) and Git variables that run a program or inject settings (`GIT_CONFIG...`, `GIT_EXEC_PATH`, `GIT_PAGER`, `GIT_EDITOR`, `GIT_SSH`, `GIT_SSH_COMMAND`, `GIT_ASKPASS`, `GIT_PROXY_COMMAND`, `GIT_EXTERNAL_DIFF`). The values are never judged. A settings file that cannot be read or parsed, that is not a JSON object, or whose `env` is not an object, asks too. A file that does not exist is fine.
+- **Anything unexpected.** If zn-gate hits an error, or cannot tell, it does not answer yes and Claude Code asks you. The cases that are not obvious are listed next.
+
+## When zn-gate cannot decide
+
+These are the cases where something is missing, broken or unreadable. None of them ever turns into a "yes".
+
+- **Your `config.json` is empty, is not valid JSON, is not an object, is a folder or cannot be read.** zn-gate treats it as if auto-allow were off, so Claude Code asks. Only the exact value `true` turns it on.
+- **An empty command, or one longer than 2000 characters or with more than 40 words.** It asks.
+- **`hooks.whenUnavailable` set to `"allow"`.** That setting lets other zn-gate checks pass when zn-gate cannot run. It never makes auto-allow say yes: the call simply gets no answer from zn-gate and Claude Code asks.
+- **No project folder or no session id in the request.** Without a project folder, zn-gate uses the folder its own hook process runs in, and the usual checks on that folder apply. Without a session id, the call is counted under `unknown`.
+- **A request zn-gate cannot read, or a check that does not finish in time.** This is the one case that ends in a block, not a question: an empty input, an input that is not valid JSON or not a JSON object, or a check that runs out of time. zn-gate then writes a short message and ends with exit status 2, the status a hook uses to refuse the request. With `hooks.whenUnavailable` set to `"allow"`, these cases pass without an answer instead, so Claude Code asks.
 
 If the zn-gate rules would block, warn about or rewrite the call, it does not answer yes either: the normal result applies.
 
 ## See what it allowed
 
-zn-gate keeps a small local counter of how many prompts it saved, in `auto-allow.json` in the same `.zn` folder as your `config.json`:
+Each call it allows also tries to add one record to the evidence log (`evidence.jsonl`, the same hash-chained log the other hook records use, in your `.zn` folder or in the folder `ZN_HOME` names). The record holds the tool name, the command as the agent sent it with secret values replaced and cut to a short preview, the rule `auto-allow-read-only`, the time and the project folder. It never holds file contents or environment values, and a call that is not allowed writes nothing. If the record cannot be written (for example the log is damaged or the disk is full), zn-gate prints a warning and the call is still allowed, so it can happen without a record.
+
+zn-gate also keeps a small local counter of how many prompts it saved, in `auto-allow.json` in the same `.zn` folder as your `config.json`:
 
 ```bash
 cat ~/.zn/auto-allow.json
@@ -95,7 +108,7 @@ The file holds, for each session, a number and the time of the last allowed call
 {"sessions":{"34655f39a6569d58":{"n":4,"last":1796754730941}}}
 ```
 
-The session is shown as a short hash, and the file keeps the 200 newest sessions. It never holds a command, a file name or a file's content, and nothing is sent anywhere. `ZN_STATS=off` turns the counting off; it does not change the answer. The normal zn-gate check of the same call still runs and is counted in `zn-gate stats` like any other tool call.
+The session is shown as a short hash, and the file keeps the 200 newest sessions. It never holds a command, a file name or a file's content, and nothing is sent anywhere. `ZN_STATS=off` turns the counting off. A counter that cannot be read or written never changes the answer. The normal zn-gate check of the same call still runs and is counted in `zn-gate stats` like any other tool call.
 
 ## Known limits
 
@@ -105,7 +118,7 @@ This is experimental. Read these before you turn it on:
 - **Names, not contents.** The rules above judge names. A secret kept in a file whose name does not look secret (for example a config file with a plain name) can be printed. zn-gate's normal output scrubbing still replaces the secret shapes it knows, but that is a separate layer.
 - **Links created after the check.** A link that is created between the check and the run is not seen by the check.
 - **The check and the run are two moments.** Files can change in between.
-- **Settings that change how programs start.** Variables such as `LD_PRELOAD` set through the agent's own settings still apply to the full-path program. zn-gate does not check them.
+- **Startup variables are checked by name, and only in the agent's settings files.** A variable that is not on the list above, or that comes from somewhere else (your shell, your system), is not checked and still applies to the full-path program.
 - **macOS and Windows.** On Linux, `/bin` and `/usr/bin` both work. On macOS a program is allowed only if the full path you write exists there, and on Windows nothing is allowed.
 - **Claude Code only.** The other agents are not affected by this setting.
 

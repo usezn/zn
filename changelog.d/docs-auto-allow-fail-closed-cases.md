@@ -1,0 +1,2 @@
+### Changed
+- The auto-allow guide now matches what the code does: it no longer says auto-allow "never says no" (an input zn-gate cannot read, or a check that runs out of time, ends with exit status 2), it lists the startup variables that are checked in the agent's settings, and it describes what happens when the config, the agent settings, the command or the evidence log are missing, empty or unreadable.
