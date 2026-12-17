@@ -3327,6 +3327,9 @@ function armAntigravityFailClosed(agentId, raw) {
  * (ZN_HOOK_ACK is set) it is 1, which the launcher treats as a failure and answers with its own block for that agent; when the
  * hook is called directly it is 2 (the documented block) for the events that block by exit code, and 1 otherwise. On a clean
  * run the launcher is told so through the ack file (see ackDone): a status 0 with no ack is not accepted by the launcher.
+ * Antigravity is the exception to "a block": it ignores a hook that exits non-zero, and a deny can only be read from stdout, so
+ * when stdout cannot be written there is no channel left that Antigravity documents as a block. The status stays non-zero (never a
+ * false 0 that would say the answer arrived); in that rare case Antigravity may let the call run (see docs/compat.md).
  */
 function failedWriteCode(state) {
   if (process.env.ZN_HOOK_ACK) return 1;
@@ -3410,6 +3413,8 @@ function writeAllSync(fd, text) {
 
 // The answer of the supervisor: what the event gets when it cannot be checked in time.
 function supervisorAnswer(agentId, adapter, text) {
+  // Test-only (inert unless ZN_TEST_HOOK_FAULTS=1): makes the answer throw, before or after it wrote its refusal.
+  if (process.env.ZN_TEST_HOOK_FAULTS === '1' && process.env.ZN_TEST_SUPERVISOR_THROW === 'before') throw new Error('test fault');
   const keys = topLevelKeys(text) || {};
   const name = keys.hook_event_name;
   if ((agentId === 'codex' || agentId === 'zcode') && typeof name === 'string' && codexDenyFor(name, '', agentId)) {
@@ -3419,6 +3424,7 @@ function supervisorAnswer(agentId, adapter, text) {
     return;
   }
   oversizeEvent(agentId, adapter, text, SUPERVISOR_REASON);
+  if (process.env.ZN_TEST_HOOK_FAULTS === '1' && process.env.ZN_TEST_SUPERVISOR_THROW === 'after') throw new Error('test fault');
 }
 
 // The package files under lib/ that loading the vault client reads (client.js and what it requires when it loads). Keep in step with
@@ -3467,9 +3473,19 @@ function armSupervisor(agentId, state) {
     if (done) return;
     done = true;
     // The answer must be out before the process ends: plain synchronous writes, whatever the stream.
-    process.stdout.write = (chunk, enc, cb) => { if (!writeAllSync(1, chunk)) state.stdoutFailed = true; (typeof enc === 'function' ? enc : cb || (() => {}))(); return true; };
+    // `wrote` is true once anything went to stdout from here on: the catch below must not add a second document to it.
+    let wrote = false;
+    process.stdout.write = (chunk, enc, cb) => { if (chunk && chunk.length) wrote = true; if (!writeAllSync(1, chunk)) state.stdoutFailed = true; (typeof enc === 'function' ? enc : cb || (() => {}))(); return true; };
     process.stderr.write = (chunk, enc, cb) => { writeAllSync(2, chunk); (typeof enc === 'function' ? enc : cb || (() => {}))(); return true; };
-    try { supervisorAnswer(agentId, adapter, stdinText); } catch (_) { writeAllSync(2, 'zn hook: ' + SUPERVISOR_REASON + ', so this was blocked.' + String.fromCharCode(10)); if (agentId === 'antigravity') writeAllSync(1, JSON.stringify({ decision: 'deny', reason: ANTIGRAVITY_FAIL_REASON })); process.exitCode = refusalExitCode(agentId); }
+    try { supervisorAnswer(agentId, adapter, stdinText); } catch (_) {
+      writeAllSync(2, 'zn hook: ' + SUPERVISOR_REASON + ', so this was blocked.' + String.fromCharCode(10));
+      // Antigravity reads stdout as ONE JSON document and ignores a hook whose stdout is not valid JSON (the call then runs), so
+      // the deny goes out only when nothing was written yet. What supervisorAnswer wrote before it threw is one complete refusal
+      // (refuseInput prints a single JSON in a single write), so another document would turn a valid deny into invalid output.
+      // The write goes through the replaced stdout.write above, so a failed write also sets state.stdoutFailed.
+      if (agentId === 'antigravity' && !wrote) process.stdout.write(JSON.stringify({ decision: 'deny', reason: ANTIGRAVITY_FAIL_REASON }));
+      process.exitCode = refusalExitCode(agentId);
+    }
     // Under a launcher the answer counts only with the ack, and a failed write is never a status 0.
     if (state.stdoutFailed) process.exitCode = failedWriteCode(state); else ackDone(state);
     process.exit(process.exitCode || 0);

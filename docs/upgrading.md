@@ -160,9 +160,11 @@ installs, and the plugins keep a plain command. Agent by agent:
   have not repeated them. With a user install, the launcher answers a deny with the repair step
   and exit 0, the form the documentation asks of a safety gate. A
   project install wraps `zn hook antigravity` in a one-line guard (`sh -c`, PowerShell on
-  Windows), so a missing `zn` or `node` ends in that deny too. Only hooks installed
+  Windows), so a missing `zn` or `node` ends in that deny too, with exit 0 (tested on macOS and
+  Linux; the PowerShell guard is not run in our tests). Only hooks installed
   by an older zn-gate keep the plain command: for those, zn-gate cannot promise
-  anything (the call may be blocked with no message from zn, or run). Not tested: a hook
+  anything (the call may be blocked with no message from zn, or run). If zn cannot write
+  to stdout at all, no deny can be sent and Antigravity may let the call run. Not tested: a hook
   that runs past its time limit.
 - **ZCode**: ZCode's documentation says exit code 2 or a deny answer blocks and any
   other non-zero exit code fails the hook recoverably; it does not say what happens

@@ -147,7 +147,7 @@ project). It adds a hook that runs before each tool call.
   zn therefore answers every refusal of its own (an unreadable event, an internal error, a check that
   runs out of time) with the deny printed and exit 0, which is the form the documentation asks for. If the Node.js
   zn was installed with is gone, zn's launcher script answers a deny with the
-  repair step instead, also with exit 0 (see [compat.md](compat.md)).
+  repair step instead, also with exit 0 (see [compat.md](compat.md)). This is checked in tests on macOS and Linux (the runner, the launcher script and the project guard); the Windows PowerShell scripts are written to exit 0 in the same way, but our tests do not run them. If zn cannot write its answer to stdout at all (for example the agent closed the pipe), no deny can be sent: zn then exits non-zero, and by the documentation Antigravity may let the call run, because it has no other block that zn could use.
 - **Which configuration files the agent cannot edit:** the rule described
   under "What zn does not protect against" (the hooks refuse writes to the
   agents' hook and plugin settings) covers three Antigravity files:
