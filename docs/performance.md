@@ -20,7 +20,8 @@ latency budget that checks it. Every one is a command-line flag of the `node ben
 | `--update-baseline` (`hook_latency_gate.js`) | off | Writes the median ratio of the reports you give as the new baseline instead of comparing. | [The budget in CI](#the-budget-in-ci) |
 
 The limit for the whole run, the median of all cases at most 10 % above the baseline, is fixed in the gate
-script and has no flag.
+script and has no flag. The defaults in the table are the ones in the usage comment at the top of
+`bench/hook_latency_matrix.js` and `bench/hook_latency_gate.js`.
 
 ## How it is measured
 
