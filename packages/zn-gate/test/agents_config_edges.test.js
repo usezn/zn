@@ -460,7 +460,7 @@ test('cursor: on win32 each hook runs through powershell.exe, and uninstall find
     for (const e of entries) assert.match(e.command, /^C:\/Windows\/System32\/WindowsPowerShell\/v1\.0\/powershell\.exe /);
   }
   assert.equal(cursor.uninstall(win).removed, 1);
-  assert.deepEqual(json(file).hooks, {});
+  assert.equal(fs.existsSync(file), false); // the install created the file and nothing else is in it
 });
 
 test('cursor: an event name it does not know is not a hook event', () => {
