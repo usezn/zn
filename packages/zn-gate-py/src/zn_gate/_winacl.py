@@ -162,6 +162,15 @@ def problems(sddl: str, user_sid: str) -> List[str]:
     return out
 
 
+def owner_problems(sddl: str, user_sid: str) -> List[str]:
+    """Problem with the owner of a file's SDDL (not the current account, SYSTEM or Administrators); empty when fine."""
+    owner = _parse_sddl(sddl)["owner"]
+    me = _norm(user_sid)
+    if not owner:
+        return ["owner is unknown"]
+    return [] if _norm(owner, me) in (me, SYSTEM_SID, ADMINS_SID) else ["owner is " + owner]
+
+
 def _current_user_sid(tools: Tools) -> str:
     if not tools.powershell:
         raise _fail("the pack folder", "the system PowerShell was not found")

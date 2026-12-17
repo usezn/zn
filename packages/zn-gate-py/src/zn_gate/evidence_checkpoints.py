@@ -21,6 +21,8 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
+from . import _winacl
+
 ALGORITHM = "ed25519+ml-dsa-65"
 ED25519_SPKI_LEN = 44
 MLDSA65_SPKI_LEN = 1974
@@ -38,7 +40,6 @@ PACK_SIG_NAME = "checkpoint.sig.json"
 DEFAULT_INTERVAL_RECORDS = 100
 DEFAULT_INTERVAL_SECONDS = 3600
 OPENSSL_TIMEOUT_S = 1.0
-WIN_TOOL_TIMEOUT_S = 5.0
 
 HEX64_RE = re.compile(r"[0-9a-f]{64}")
 UTC_TS_RE = re.compile(r"(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})Z")
@@ -361,6 +362,11 @@ def assert_owner_only_access(target_path: str | Path, *, is_dir: bool = False) -
             raise ValueError(f"Refused {kind}: its Windows ACL could not be parsed ({e}): {target_path}") from None
         if offender is not None:
             raise ValueError(f"Refused {kind} with a Windows ACL that grants access to {offender}: {target_path}")
+        # The owner can always change the ACL: it must be the current account, SYSTEM or Administrators. A key
+        # directory must also be cut off from its parent's permissions and hold no inherited entry.
+        issues = _winacl.problems(sddl, user_sid) if is_dir else _winacl.owner_problems(sddl, user_sid)
+        if issues:
+            raise ValueError(f"Refused {kind} with an unsafe Windows ACL ({'; '.join(issues[:2])}): {target_path}")
 
 
 def secure_private_key_dir(dir_path: str | Path) -> None:
@@ -448,13 +454,6 @@ def _is_windows() -> bool:
     return os.name == "nt"
 
 
-def _windows_system_tool(exe_name: str) -> str:
-    sys_root = os.environ.get("SystemRoot") or ""
-    if not ntpath.isabs(sys_root):
-        sys_root = "C:\\Windows"
-    return ntpath.join(sys_root, "System32", exe_name)
-
-
 def _current_windows_user_sid() -> str:
     global _cached_win_user_sid
     hook = _WIN_HOOKS.get("user_sid")
@@ -462,62 +461,32 @@ def _current_windows_user_sid() -> str:
         return hook()
     if _cached_win_user_sid:
         return _cached_win_user_sid
-    proc = subprocess.run(
-        [_windows_system_tool("whoami.exe"), "/user", "/fo", "csv", "/nh"],
-        capture_output=True, text=True, timeout=WIN_TOOL_TIMEOUT_S, check=True,
-    )
-    m = re.search(r'"(S-1-[0-9]+(?:-[0-9]+)+)"\s*$', proc.stdout, re.M)
-    if not m:
-        raise RuntimeError("could not read the current account SID")
-    _cached_win_user_sid = m.group(1)
+    _cached_win_user_sid = _winacl._current_user_sid(_winacl.Tools())
     return _cached_win_user_sid
 
 
-def _decode_tool_text(data: bytes) -> str:
-    if data[:2] == b"\xff\xfe":
-        return data[2:].decode("utf-16-le")
-    if len(data) >= 2 and data[1] == 0:
-        return data.decode("utf-16-le")
-    return data.decode("utf-8")
-
-
 def _read_windows_sddl(target_path: str) -> str:
-    """Returns the SDDL DACL string of one file or directory (icacls /save), or raises."""
+    """Returns the SDDL (owner, group and DACL) of one file or directory, or raises.
+
+    Read with the system PowerShell that _winacl takes from the kernel's SystemRoot link, never from the
+    SystemRoot environment variable; icacls /save does not return the owner.
+    """
     hook = _WIN_HOOKS.get("read_sddl")
     if callable(hook):
         return hook(target_path)
-    tmp = _make_private_tempdir()
-    try:
-        out_file = os.path.join(tmp, "acl.txt")
-        subprocess.run(
-            [_windows_system_tool("icacls.exe"), target_path, "/save", out_file, "/q"],
-            capture_output=True, timeout=WIN_TOOL_TIMEOUT_S, check=True,
-        )
-        with open(out_file, "rb") as f:
-            text = _decode_tool_text(f.read())
-        lines = [ln for ln in re.split(r"\r?\n", text) if ln]
-        for i, ln in enumerate(lines):
-            if i > 0 and re.match(r"^(?:O:|G:|D:)", ln):
-                return ln
-        raise RuntimeError("icacls returned no security descriptor")
-    finally:
-        shutil.rmtree(tmp, ignore_errors=True)
+    return _winacl._read_sddl(target_path, _winacl.Tools())
 
 
 def _set_windows_owner_only_dir_acl(dir_path: str, user_sid: str) -> None:
-    """Replaces a directory's ACL with one entry: full control for user_sid, inherited by new files
-    and subfolders. Explicit entries for other accounts are not removed here; the caller's ACL check
-    refuses them."""
+    """Replaces a directory's ACL with one protected entry: full control for user_sid, inherited by new
+    files and subfolders (system PowerShell from the kernel link, see _winacl)."""
     hook = _WIN_HOOKS.get("set_dir_acl")
     if callable(hook):
         hook(dir_path, user_sid)
         return
     if not isinstance(user_sid, str) or not re.fullmatch(r"S-1-[0-9-]+", user_sid):
         raise RuntimeError("no current account SID")
-    subprocess.run(
-        [_windows_system_tool("icacls.exe"), dir_path, "/inheritance:r", "/grant:r", f"*{user_sid}:(OI)(CI)F", "/q"],
-        capture_output=True, timeout=WIN_TOOL_TIMEOUT_S, check=True,
-    )
+    _winacl._apply(dir_path, user_sid, _winacl.Tools())
 
 
 def _parse_sddl_rights(rights: str) -> int:

@@ -336,7 +336,7 @@ def test_hardening_non_lf_tail_tampered_earlier_sidecar_and_key_perms(tmp_path: 
 
 USER_SID = "S-1-5-21-1111-2222-3333-1001"
 OTHER_SID = "S-1-5-21-1111-2222-3333-1002"
-GOOD_SDDL = f"D:PAI(A;;FA;;;{USER_SID})(A;;FA;;;SY)(A;;FA;;;BA)"
+GOOD_SDDL = f"O:{USER_SID}G:SYD:PAI(A;;FA;;;{USER_SID})(A;;FA;;;SY)(A;;FA;;;BA)"
 PROGRAM_FILES_SDDL = (
     "D:PAI(A;;FA;;;S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464)(A;;FA;;;SY)(A;;FA;;;BA)"
     "(A;;0x1200a9;;;BU)(A;OICIIO;GA;;;CO)(A;;0x1200a9;;;S-1-15-2-1)"
@@ -397,6 +397,77 @@ def test_windows_key_acl_owner_only_and_fail_closed(tmp_path: Path, win_hooks) -
     win_hooks(read_sddl=lambda _p: "garbage", user_sid=lambda: USER_SID)
     with pytest.raises(ValueError, match="could not be parsed"):
         ck.assert_owner_only_access(key_file)
+
+
+OWNER_PREFIX = f"O:{USER_SID}G:SY"
+DIR_SDDL = f"{OWNER_PREFIX}D:PAI(A;OICI;FA;;;{USER_SID})"
+
+
+def test_windows_key_acl_refuses_foreign_owner_and_inheritance(tmp_path: Path, win_hooks) -> None:
+    key_file = tmp_path / "k.key"
+    key_file.write_text("x", encoding="utf-8")
+    os.chmod(key_file, 0o600)
+    key_dir = tmp_path / "keys"
+    key_dir.mkdir()
+    win_hooks(platform="nt", user_sid=lambda: USER_SID)
+
+    def check(sddl: str, target: Path, is_dir: bool) -> None:
+        win_hooks(read_sddl=lambda _p: sddl)
+        ck.assert_owner_only_access(target, is_dir=is_dir)
+
+    # Clean: owner is the account, SYSTEM or Administrators.
+    for owner in (USER_SID, "SY", "BA"):
+        check(f"O:{owner}G:SYD:PAI(A;;FA;;;{USER_SID})", key_file, False)
+    check(DIR_SDDL, key_dir, True)
+    # A key file inside a private folder carries inherited entries for trusted accounts: fine.
+    check(f"{OWNER_PREFIX}D:AI(A;ID;FA;;;{USER_SID})(A;ID;FA;;;SY)", key_file, False)
+
+    # Owner is another account (it can rewrite the ACL), unknown, or missing from the descriptor.
+    for owner_part in (f"O:{OTHER_SID}G:SY", "O:BUG:SY", ""):
+        for target, is_dir in ((key_file, False), (key_dir, True)):
+            with pytest.raises(ValueError, match="unsafe Windows ACL"):
+                check(f"{owner_part}D:PAI(A;;FA;;;{USER_SID})", target, is_dir)
+
+    # A key folder that inherits from its parent, or holds an inherited entry, is refused.
+    with pytest.raises(ValueError, match="inherits permissions"):
+        check(f"{OWNER_PREFIX}D:AI(A;OICI;FA;;;{USER_SID})", key_dir, True)
+    with pytest.raises(ValueError, match="inherited entry"):
+        check(f"{OWNER_PREFIX}D:PAI(A;OICIID;FA;;;{USER_SID})(A;OICI;FA;;;SY)", key_dir, True)
+    # An inherited broad grant is refused on files and folders.
+    for target, is_dir in ((key_file, False), (key_dir, True)):
+        with pytest.raises(ValueError, match="grants access to WD"):
+            check(f"{OWNER_PREFIX}D:AI(A;ID;FA;;;{USER_SID})(A;OICIID;FR;;;WD)", target, is_dir)
+
+
+def test_windows_key_acl_tools_ignore_systemroot_variable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, win_hooks) -> None:
+    ps = "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"
+    evil = "C:\\attacker\\fake"
+    monkeypatch.setenv("SystemRoot", evil)
+    monkeypatch.setenv("windir", evil)
+    monkeypatch.setattr(evidence_pack._winacl, "system_powershell", lambda: ps)
+    calls: list[tuple[str, list[str], dict[str, str]]] = []
+
+    def fake_run(file: str, args: list[str], env: dict[str, str]) -> dict:
+        calls.append((file, args, env))
+        if "GetCurrent()" in " ".join(args):
+            return {"status": 0, "stdout": USER_SID, "stderr": ""}
+        if "GetSecurityDescriptorSddlForm" in " ".join(args):
+            return {"status": 0, "stdout": DIR_SDDL, "stderr": ""}
+        return {"status": 0, "stdout": "", "stderr": ""}
+
+    monkeypatch.setattr(evidence_pack._winacl, "_default_run", fake_run)
+
+    def no_subprocess(*_a, **_k):
+        raise AssertionError("no system tool may be started from the SystemRoot variable")
+
+    monkeypatch.setattr(ck.subprocess, "run", no_subprocess)
+    key_dir = tmp_path / "keys"
+    key_dir.mkdir()
+    win_hooks(platform="nt")  # real SID and SDDL readers, only the platform is mocked
+    ck.secure_private_key_dir(key_dir)
+    assert len(calls) == 3  # account SID, set the ACL, read it back
+    assert all(file == ps for file, _a, _e in calls)
+    assert not any(evil in file or evil in " ".join(args) for file, args, _e in calls)
 
 
 def test_openssl_trust_planted_binary_never_verifies(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, win_hooks) -> None:
@@ -524,7 +595,7 @@ def test_collect_ledger_state_never_falls_back_to_another_ledger(tmp_path: Path)
 def test_windows_keygen_and_rotation_set_and_check_owner_only_acl(tmp_path: Path, win_hooks) -> None:
     if not ck.probe_backend()["available"]:  # caches the backend before the platform is mocked
         pytest.skip("OpenSSL 3.5+ ML-DSA-65 unavailable")
-    good = f"D:PAI(A;OICI;FA;;;{USER_SID})"
+    good = f"O:{USER_SID}G:SYD:PAI(A;OICI;FA;;;{USER_SID})"
     inherited_permissive = f"D:AI(A;ID;FA;;;{USER_SID})(A;OICIID;0x1200a9;;;BU)"
     verify_fn = evidence.verify_evidence_ledger
 
