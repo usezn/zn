@@ -43,4 +43,5 @@ def test_taken_over_lock_writes_nothing(tmp_path, capsys, monkeypatch):
     monkeypatch.setattr(evidence, "_owns_lock", lambda lock_path, token: False)
     assert log_evidence({"payload": "x"}, file_path=p) is None
     assert "the write lock was taken over" in capsys.readouterr().err
-    assert not os.path.exists(p)
+    # No record was written. The ledger is opened before the lock check, so an empty file may exist.
+    assert not os.path.exists(p) or os.path.getsize(p) == 0

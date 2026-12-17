@@ -59,11 +59,11 @@ def _ensure_dir(file_path: str) -> None:
             os.chmod(folder, 0o700)
 
 
-def _open_for_append(file_path: str) -> TextIO:
-    """Opens the ledger for appending. New files are created 0600 and an existing
-    file that is readable by others is restricted to 0600 (POSIX only). If the file is
-    not empty and its last byte is not a newline, a newline is written first so the next
-    record starts its own line (the caller holds the write lock)."""
+def _open_ledger_fd(file_path: str) -> int:
+    """Opens the ledger once for reading and appending (O_APPEND: every write lands at the end) and
+    returns the descriptor. New files are created 0600 and an existing file that is readable by
+    others is restricted to 0600 (POSIX only), through the descriptor. A pipe or a device at the
+    path is refused, not written. The caller closes the descriptor."""
     # O_BINARY (Windows only): no \n -> \r\n translation, so the ledger and its exports are the same bytes everywhere.
     # O_NONBLOCK, then a check: a pipe or a device at the log path is refused, not written.
     fd = os.open(file_path, os.O_RDWR | os.O_APPEND | os.O_CREAT | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0), 0o600)
@@ -73,6 +73,20 @@ def _open_for_append(file_path: str) -> TextIO:
             raise EvidenceLedgerError("Cannot write the evidence log: it is not a regular file")
         if os.name == "posix" and st.st_mode & 0o077:
             os.fchmod(fd, 0o600)
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def _open_for_append(file_path: str) -> TextIO:
+    """Opens the ledger for appending. New files are created 0600 and an existing
+    file that is readable by others is restricted to 0600 (POSIX only). If the file is
+    not empty and its last byte is not a newline, a newline is written first so the next
+    record starts its own line (the caller holds the write lock)."""
+    fd = _open_ledger_fd(file_path)
+    try:
+        st = os.fstat(fd)
         if st.st_size > 0:
             os.lseek(fd, st.st_size - 1, os.SEEK_SET)
             if os.read(fd, 1) != b"\n":
@@ -135,21 +149,38 @@ def _read_last_line(file_path: str) -> Optional[bytes]:
     reading only the end of the file."""
     try:
         with open_regular(file_path) as f:
-            size = f.seek(0, os.SEEK_END)
-            window = 65536
-            while True:
-                start = max(0, size - window)
-                f.seek(start)
-                buf = f.read(size - start).rstrip(b" \t\r\n")
-                if buf:
-                    nl = buf.rfind(b"\n")
-                    if nl >= 0 or start == 0:
-                        return buf[nl + 1:].strip(_WS)
-                elif start == 0:
-                    return None
-                window *= 2
+            return _last_line_of_fd(f.fileno())
     except OSError as e:
         raise EvidenceLedgerError(f"Cannot read the evidence log: {e.strerror or e}") from e
+
+
+def _read_exact(fd: int, offset: int, length: int) -> bytes:
+    os.lseek(fd, offset, os.SEEK_SET)
+    chunks: List[bytes] = []
+    while length > 0:
+        part = os.read(fd, length)
+        if not part:
+            break
+        chunks.append(part)
+        length -= len(part)
+    return b"".join(chunks)
+
+
+def _last_line_of_fd(fd: int) -> Optional[bytes]:
+    """The last non-empty line of the file behind an open descriptor (None for an empty or
+    whitespace-only file). Raises OSError."""
+    size = os.fstat(fd).st_size
+    window = 65536
+    while True:
+        start = max(0, size - window)
+        buf = _read_exact(fd, start, size - start).rstrip(b" \t\r\n")
+        if buf:
+            nl = buf.rfind(b"\n")
+            if nl >= 0 or start == 0:
+                return buf[nl + 1:].strip(_WS)
+        elif start == 0:
+            return None
+        window *= 2
 
 
 def _corrupt_result(total: int, index: int, error: str) -> Dict[str, Any]:
@@ -163,7 +194,35 @@ def get_last_hash(file_path: str = EVIDENCE_FILE) -> str:
     silently restart the chain. Damage earlier in the file is for verify_evidence_ledger to find."""
     if not os.path.exists(file_path):
         return GENESIS_HASH
-    last = _read_last_line(file_path)
+    return _hash_of_last_line(_read_last_line(file_path))
+
+
+def _last_hash_of_fd(fd: int) -> str:
+    """get_last_hash for a ledger that is already open: reads through the same descriptor the
+    record is then appended to, so the file read and the file written cannot be two different
+    files (a path swapped in between)."""
+    try:
+        last = _last_line_of_fd(fd)
+    except OSError as e:
+        raise EvidenceLedgerError(f"Cannot read the evidence log: {e.strerror or e}") from e
+    return _hash_of_last_line(last)
+
+
+def _append_line_fd(fd: int, line: str) -> None:
+    """Appends one line through the open descriptor. If the file is not empty and its last byte is
+    not a newline, the newline goes out in the same write, so the record starts its own line."""
+    size = os.fstat(fd).st_size
+    prefix = b""
+    if size > 0:
+        os.lseek(fd, size - 1, os.SEEK_SET)
+        if os.read(fd, 1) != b"\n":
+            prefix = b"\n"
+    view = memoryview(prefix + line.encode("utf-8"))
+    while view:  # O_APPEND: every write lands at the end of the file
+        view = view[os.write(fd, view):]
+
+
+def _hash_of_last_line(last: Optional[bytes]) -> str:
     if last is None:
         return GENESIS_HASH
     try:
@@ -204,10 +263,12 @@ def _read_lock_token(lock_path: str) -> Optional[str]:
         return None
 
 
-def _acquire_lock(lock_path: str, wait: float = LOCK_WAIT) -> str:
+def _acquire_lock(lock_path: str, wait: float = LOCK_WAIT, stale_after: Optional[float] = None) -> str:
     """Takes the lock and returns this writer's token (pid + random bytes), which is written into
     the lock file. The token lets a writer tell its own lock from one taken over after it was
-    considered stale: it only releases, and only appends, while the file still holds its token."""
+    considered stale: it only releases, and only appends, while the file still holds its token.
+    stale_after: seconds after which a lock counts as stale (default LOCK_STALE); the checkpoint
+    sidecar lock uses a longer window because its holder does more work."""
     # NaN, infinity or a negative wait would never time out (or time out at once): use the default.
     if not (isinstance(wait, (int, float)) and not isinstance(wait, bool)
             and math.isfinite(wait) and wait >= 0):
@@ -253,13 +314,17 @@ def _acquire_lock(lock_path: str, wait: float = LOCK_WAIT) -> str:
         stale = False
         try:
             # abs(): a lock dated in the future (clock moved back) is stale too.
-            stale = abs(time.time() - os.stat(lock_path).st_mtime) > LOCK_STALE
+            stale = abs(time.time() - os.stat(lock_path).st_mtime) > _stale_window(stale_after)
         except OSError:
             pass  # gone or unreadable: wait a moment and try again
-        if stale and _break_stale_lock(lock_path, token):
+        if stale and _break_stale_lock(lock_path, token, stale_after):
             continue
         time.sleep(delay + random.random() * delay)
         delay = min(delay * 2, 0.05)
+
+
+def _stale_window(stale_after: Optional[float]) -> float:
+    return LOCK_STALE if stale_after is None else stale_after
 
 
 # Test seams: they let a test run code between two steps of the break protocol.
@@ -277,19 +342,19 @@ def _release_mutex(mutex: str, token: str) -> None:
             pass
 
 
-def _reclaim_stale_mutex(mutex: str, token: str) -> None:
+def _reclaim_stale_mutex(mutex: str, token: str, stale_after: Optional[float] = None) -> None:
     """A mutex older than the stale window belongs to a breaker that died. Move it aside first
     (never delete by the shared path: a new mutex may have been created since we looked), and put
     it back with link() if what we moved turns out to be fresh."""
     try:
-        if abs(time.time() - os.stat(mutex).st_mtime) <= LOCK_STALE:
+        if abs(time.time() - os.stat(mutex).st_mtime) <= _stale_window(stale_after):
             return
         if _test_hooks.get("before_mutex_reclaim"):
             _test_hooks["before_mutex_reclaim"](mutex)
         aside = f"{mutex}-reclaim-{token.replace(':', '-')}"
         os.rename(mutex, aside)
         try:
-            fresh = abs(time.time() - os.stat(aside).st_mtime) <= LOCK_STALE
+            fresh = abs(time.time() - os.stat(aside).st_mtime) <= _stale_window(stale_after)
         except OSError:
             fresh = False
         if fresh:
@@ -305,7 +370,7 @@ def _reclaim_stale_mutex(mutex: str, token: str) -> None:
         pass  # gone or busy: wait and retry
 
 
-def _break_stale_lock(lock_path: str, token: str) -> bool:
+def _break_stale_lock(lock_path: str, token: str, stale_after: Optional[float] = None) -> bool:
     """Breaks a stale lock. Breakers take a short-lived `<log>.lock.break` mutex first and judge the
     lock stale again inside it: without it, a breaker that judged the old lock stale could rename
     away a fresh lock another writer had just created, and that writer would then see its lock
@@ -315,7 +380,7 @@ def _break_stale_lock(lock_path: str, token: str) -> bool:
         fd = os.open(mutex, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     except OSError:
         # Another breaker is working. A mutex left by a dead process is removed after a while.
-        _reclaim_stale_mutex(mutex, token)
+        _reclaim_stale_mutex(mutex, token, stale_after)
         return False
     try:
         os.write(fd, token.encode("utf-8"))
@@ -338,7 +403,7 @@ def _break_stale_lock(lock_path: str, token: str) -> bool:
         # the stale file still exists, so what is judged stale here is still the stale file.
         stale = False
         try:
-            stale = abs(time.time() - os.stat(lock_path).st_mtime) > LOCK_STALE
+            stale = abs(time.time() - os.stat(lock_path).st_mtime) > _stale_window(stale_after)
         except OSError:
             pass  # gone
         if not stale:
@@ -352,7 +417,7 @@ def _break_stale_lock(lock_path: str, token: str) -> bool:
         # Defense in depth: if what we moved is not stale after all, put it back with link()
         # (atomic, fails if a lock exists again) before deleting our copy.
         try:
-            fresh = abs(time.time() - os.stat(aside).st_mtime) <= LOCK_STALE
+            fresh = abs(time.time() - os.stat(aside).st_mtime) <= _stale_window(stale_after)
         except OSError:
             fresh = False
         if fresh:
@@ -364,7 +429,7 @@ def _break_stale_lock(lock_path: str, token: str) -> bool:
             os.unlink(aside)
         except OSError:
             pass
-        _sweep_stale_leftovers(lock_path)
+        _sweep_stale_leftovers(lock_path, stale_after)
         return True
     finally:
         if _test_hooks.get("before_mutex_release"):
@@ -372,7 +437,7 @@ def _break_stale_lock(lock_path: str, token: str) -> bool:
         _release_mutex(mutex, token)
 
 
-def _sweep_stale_leftovers(lock_path: str) -> None:
+def _sweep_stale_leftovers(lock_path: str, stale_after: Optional[float] = None) -> None:
     """Leftovers `<log>.lock.stale-*` only exist when a process died between renaming a stale lock
     and deleting it. Remove a few old ones after a stale lock was broken; errors are ignored."""
     try:
@@ -387,7 +452,7 @@ def _sweep_stale_leftovers(lock_path: str) -> None:
                 break
             try:
                 p = os.path.join(directory, name)
-                if abs(time.time() - os.stat(p).st_mtime) > LOCK_STALE:
+                if abs(time.time() - os.stat(p).st_mtime) > _stale_window(stale_after):
                     os.unlink(p)
             except OSError:
                 pass
@@ -524,25 +589,31 @@ def log_evidence(event: Dict[str, Any], file_path: str = EVIDENCE_FILE,
     try:
         _ensure_dir(file_path)
         token = _acquire_lock(lock_path, lock_wait)
+        # One descriptor for the whole step: the last hash is read from it and the record is
+        # appended to it. With two opens of the path, a file swapped in between would take the
+        # record while the hash came from the other file, and verify would report a broken chain.
+        fd = _open_ledger_fd(file_path)
         try:
-            prev_hash = get_last_hash(file_path)
-        except EvidenceLedgerError as e:
-            now = time.monotonic()
-            if _last_warn is None or now - _last_warn >= WARN_INTERVAL:
-                _last_warn = now
-                sys.stderr.write(
-                    f"zn-gate: the evidence log {file_path} is damaged ({e}). "
-                    "Events are not being recorded. Run 'zn-gate evidence --verify' for details. "
-                    f"{recovery_hint(file_path)}\n"
-                )
-            return None
-        final_record = _build_record(event, prev_hash)
-        # Still our lock? If it was taken over (this process was stalled for over 10 s) the last
-        # hash read above may be out of date: write nothing rather than fork the chain.
-        if not _owns_lock(lock_path, token):
-            raise EvidenceLockError("the write lock was taken over")
-        with _open_for_append(file_path) as f:
-            f.write(_canonical(final_record) + "\n")
+            try:
+                prev_hash = _last_hash_of_fd(fd)
+            except EvidenceLedgerError as e:
+                now = time.monotonic()
+                if _last_warn is None or now - _last_warn >= WARN_INTERVAL:
+                    _last_warn = now
+                    sys.stderr.write(
+                        f"zn-gate: the evidence log {file_path} is damaged ({e}). "
+                        "Events are not being recorded. Run 'zn-gate evidence --verify' for details. "
+                        f"{recovery_hint(file_path)}\n"
+                    )
+                return None
+            final_record = _build_record(event, prev_hash)
+            # Still our lock? If it was taken over (this process was stalled for over 10 s) the last
+            # hash read above may be out of date: write nothing rather than fork the chain.
+            if not _owns_lock(lock_path, token):
+                raise EvidenceLockError("the write lock was taken over")
+            _append_line_fd(fd, _canonical(final_record) + "\n")
+        finally:
+            os.close(fd)
         return final_record
     except (OSError, EvidenceLockError) as e:
         # A log problem (no permission, a full disk, a busy lock) must never break the caller.
