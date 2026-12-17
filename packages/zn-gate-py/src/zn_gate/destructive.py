@@ -420,10 +420,8 @@ def _glob_tester(pattern: str) -> "Callable[[str], bool]":
     tail = pattern[e:]
     slashes, globstars = _glob_shape(pattern)
     least = slashes - globstars
-    if globstars:
-        count_ok = lambda n: n >= least
-    else:
-        count_ok = lambda n: n == slashes
+    def count_ok(n: int) -> bool:
+        return n >= least if globstars else n == slashes
     room = 0 if globstars else len(head) + len(tail)
     return lambda s: len(s) >= room and s.startswith(head) and s.endswith(tail) and count_ok(s.count("/"))
 
