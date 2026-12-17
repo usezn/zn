@@ -53,7 +53,8 @@ function runner(t, agent, extraEnv, guardMs = 25000) {
 }
 
 function assertBlocked(agent, r) {
-  assert.equal(r.status, 2, agent + ': ' + JSON.stringify(r));
+  // Antigravity ignores a hook that exits non-zero, so its refusal is the deny JSON with exit 0; the others block by exit 2.
+  assert.equal(r.status, agent === 'antigravity' ? 0 : 2, agent + ': ' + JSON.stringify(r));
   const all = r.stdout + r.stderr;
   if (agent === 'codex' || agent === 'zcode') assert.equal(JSON.parse(r.stdout).hookSpecificOutput.permissionDecision, 'deny');
   else if (agent === 'cursor') assert.equal(JSON.parse(r.stdout).permission, 'deny');
@@ -79,6 +80,29 @@ for (const agent of Object.keys(PRE)) {
     if (agent === 'codex' || agent === 'zcode') { assert.equal(r.status, 2, JSON.stringify(r)); assert.match(r.stderr, /blocked/); } else assertBlocked(agent, r);
   });
 }
+
+// The supervisor's own answer can fail (test fault ZN_TEST_SUPERVISOR_THROW). Antigravity ignores a hook that exits non-zero or whose
+// stdout is not one valid JSON document, so the deny must be exactly one document with exit 0, and never a second one after output.
+test('antigravity: if the supervisor answer fails before it wrote anything, stdout is one deny JSON and the exit is 0', async (t) => {
+  const { child, done } = runner(t, 'antigravity', { ZN_TEST_HOOK_DEADLINE_MS: '500', ZN_TEST_SUPERVISOR_THROW: 'before' });
+  child.stdin.write(JSON.stringify(PRE.antigravity)); // stdin stays open
+  const r = await done;
+  assert.equal(r.status, 0, JSON.stringify(r));
+  const o = JSON.parse(r.stdout); // throws on two documents or a fragment
+  assert.equal(o.decision, 'deny');
+  assert.ok(o.reason && o.reason.length > 10);
+  assert.match(r.stderr, /blocked/);
+});
+
+test('antigravity: if the supervisor answer fails after it wrote its deny, no second document is added', async (t) => {
+  const { child, done } = runner(t, 'antigravity', { ZN_TEST_HOOK_DEADLINE_MS: '500', ZN_TEST_SUPERVISOR_THROW: 'after' });
+  child.stdin.write(JSON.stringify(PRE.antigravity));
+  const r = await done;
+  assert.equal(r.status, 0, JSON.stringify(r));
+  const o = JSON.parse(r.stdout); // one document only
+  assert.equal(o.decision, 'deny');
+  assert.equal(r.stdout.trim().split('\n').length, 1, r.stdout);
+});
 
 test('claude-code: a Stop event on a stdin that never ends is only warned about, never exit 2', async (t) => {
   const { child, done } = runner(t, 'claude-code', { ZN_TEST_HOOK_DEADLINE_MS: '500' });
