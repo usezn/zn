@@ -988,3 +988,81 @@ def test_windows_key_under_a_writable_grandparent_is_refused(tmp_path):
             ea.load_or_create_hmac_key(str(key), create=False)
     finally:
         trust._reset_windows_acl_test_hooks()
+
+
+def _make_key_under(base):
+    keys = base / "keys"
+    keys.mkdir(parents=True, mode=0o700)
+    key = keys / "k.key"
+    key.write_text("0123456789abcdef" * 4 + "\n")
+    key.chmod(0o600)
+    return key
+
+
+@pytest.mark.skipif(os.name != "posix" or not hasattr(os, "geteuid") or os.geteuid() == 0, reason="POSIX permission model, non-root")
+def test_key_path_through_a_symlink_in_a_writable_folder_is_refused(tmp_path):
+    real = tmp_path / "real"
+    real.mkdir(mode=0o755)
+    _make_key_under(real)
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    (shared / "link").symlink_to(real)
+    # The link is ours and sits in a stable folder: accepted.
+    shared.chmod(0o755)
+    ea._assert_key_private(str(shared / "link" / "keys" / "k.key"))
+    # The folder holding the link can be changed by others (not sticky): refused.
+    shared.chmod(0o777)
+    with pytest.raises(ea.ExportSignError, match="symbolic link"):
+        ea._assert_key_private(str(shared / "link" / "keys" / "k.key"))
+    shared.chmod(0o755)
+
+
+@pytest.mark.skipif(os.name != "posix" or not hasattr(os, "geteuid"), reason="POSIX permission model")
+def test_key_path_through_a_symlink_of_another_owner_is_refused(tmp_path, monkeypatch):
+    real = tmp_path / "real"
+    real.mkdir(mode=0o755)
+    _make_key_under(real)
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    link = shared / "link"
+    link.symlink_to(real)
+    shared.chmod(0o1777)  # sticky: fine for our own link
+    ea._assert_key_private(str(link / "keys" / "k.key"))
+    real_lstat = os.lstat
+    me = os.geteuid()
+
+    def fake_lstat(path, *a, **kw):
+        st = real_lstat(path, *a, **kw)
+        if os.fspath(path) == str(link):
+            return os.stat_result((st.st_mode, st.st_ino, st.st_dev, st.st_nlink, me + 12345, st.st_gid,
+                                   st.st_size, int(st.st_atime), int(st.st_mtime), int(st.st_ctime)))
+        return st
+
+    monkeypatch.setattr(ea.os, "lstat", fake_lstat)
+    with pytest.raises(ea.ExportSignError, match="owned by another account"):
+        ea._assert_key_private(str(link / "keys" / "k.key"))
+    shared.chmod(0o755)
+
+
+def test_windows_key_path_through_a_junction_checks_the_real_folders_too(tmp_path, monkeypatch):
+    from zn_gate import evidence_trust as trust
+
+    real = tmp_path / "real" / "keys"
+    real.mkdir(parents=True)
+    key = real / "k.key"
+    key.write_text("0123456789abcdef" * 4 + "\n", encoding="utf-8")
+    alias = tmp_path / "alias"  # stands for a junction that points at tmp_path/real
+    real_realpath = os.path.realpath
+    monkeypatch.setattr(
+        trust.os.path, "realpath",
+        lambda p, *a, **k: str(tmp_path / "real" / "keys") if str(p) == str(alias / "keys") else real_realpath(p, *a, **k),
+    )
+    writable = OWNER_ONLY + "(A;;0x40;;;BU)"
+    try:
+        _win_hooks(trust, lambda p: writable if p == str(tmp_path / "real") else OWNER_ONLY)
+        with pytest.raises(ValueError, match="replace or rename"):
+            trust.assert_ancestors_not_replaceable_windows(str(alias / "keys"))
+        _win_hooks(trust, lambda p: OWNER_ONLY)
+        trust.assert_ancestors_not_replaceable_windows(str(alias / "keys"))
+    finally:
+        trust._reset_windows_acl_test_hooks()

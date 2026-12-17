@@ -442,6 +442,34 @@ def _decode_hmac_key(raw: bytes) -> bytes:
     raise ExportSignError(f"HMAC signing key must be at least {MIN_HMAC_KEY_BYTES} bytes (256 bits).")
 
 
+def _assert_posix_symlinked_ancestors(key_dir: str, euid: int) -> None:
+    """POSIX: walks the path as written (not resolved). A link in it is a place another account
+    could re-point after the checks, so each link must belong to root or the current user, and the
+    folder that holds it must pass the same stability rule as the folders above the key."""
+    p = os.path.dirname(os.path.abspath(key_dir))
+    while True:
+        up = os.path.dirname(p)
+        if up == p:
+            return
+        lst = os.lstat(p)
+        if stat.S_ISLNK(lst.st_mode):
+            if lst.st_uid not in (0, euid):
+                raise ExportSignError(
+                    f"Refused signing key path through a symbolic link owned by another account: {p}"
+                )
+            hst = os.stat(up)
+            if hst.st_uid not in (0, euid) or (
+                hst.st_mode & 0o022
+                and not (hst.st_mode & stat.S_ISVTX and lst.st_uid in (0, euid))
+            ):
+                raise ExportSignError(
+                    f"The signing key path goes through the symbolic link {p}, which sits in a folder "
+                    f"other accounts could change ({up}, mode {oct(hst.st_mode & 0o7777)}), so they could "
+                    f"re-point it at another key. Use the real path, or keep the link under a folder you control."
+                )
+        p = up
+
+
 def _assert_posix_ancestors_stable(key_dir: str, euid: int) -> None:
     """POSIX: every folder above the key folder must be owned by root or the current user and not
     writable by group or others, so nobody else can rename the key folder away and put another one
@@ -502,6 +530,7 @@ def _assert_posix_key_private(key_path: str) -> None:
                 f"The folder {parent} can be changed by other accounts (mode {oct(pst.st_mode & 0o777)}), "
                 f"so the signing key in it could be replaced. Run: chmod go-w {parent}"
             )
+        _assert_posix_symlinked_ancestors(parent, euid)
         _assert_posix_ancestors_stable(parent, euid)
     except OSError as e:
         raise ExportSignError(f"Cannot check the access to the signing key {key_path}: {e.strerror or e}") from e

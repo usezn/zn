@@ -94,7 +94,17 @@ def assert_ancestors_not_replaceable_windows(dir_path: str | Path) -> None:
     except Exception as e:  # noqa: BLE001 - any failure refuses the key
         raise ValueError(f"Refused key folder: the current account could not be read ({e}): {dir_path}") from None
     trusted = {user_sid.upper(), SID_SYSTEM, SID_ADMINISTRATORS, SID_TRUSTED_INSTALLER, SID_OWNER_RIGHTS, SID_CREATOR_OWNER}
-    for anc in _path_chain(os.path.abspath(str(dir_path))):
+    lexical = os.path.abspath(str(dir_path))
+    chains = _path_chain(lexical)
+    # A junction or link in the path leads somewhere else: the folders above where it really
+    # points must be stable too, not only the ones in the path as written.
+    try:
+        resolved = os.path.realpath(lexical)
+    except OSError as e:
+        raise ValueError(f"Refused key folder: its path could not be resolved ({e}): {dir_path}") from None
+    if resolved != lexical:
+        chains = chains + [c for c in [resolved] + _path_chain(resolved) if c not in chains]
+    for anc in chains:
         try:
             sddl = _read_windows_sddl(anc)
             aces = parse_sddl_dacl(sddl)
