@@ -11,6 +11,8 @@ import os
 import re
 from typing import Any, Dict, List, Optional
 
+from ._safe_io import open_regular
+
 KEEP_DAYS = 90
 LAYER_NAMES = {
     "hook": "agent hooks",
@@ -31,10 +33,15 @@ def stats_file() -> str:
     return os.path.join(zn_home(), "stats.json")
 
 
+def _read_json(path: str) -> Any:
+    # open_regular: a pipe, socket or device at the stats path is refused (OSError) instead of blocking the command.
+    with open_regular(path) as f:
+        return json.loads(f.read().decode("utf-8"))
+
+
 def load(path: Optional[str] = None) -> Dict[str, Any]:
     try:
-        with open(path or stats_file(), "r", encoding="utf-8") as f:
-            data = json.load(f)
+        data = _read_json(path or stats_file())
         if isinstance(data, dict) and isinstance(data.get("days"), dict):
             return data
     except (OSError, ValueError):
@@ -48,8 +55,7 @@ DAMAGED_MESSAGE = "zn-gate stats: stats file is damaged: {}. Move it away and zn
 def state(path: Optional[str] = None) -> str:
     # 'missing' (no file yet: a new install), 'damaged' (empty, not JSON, not the stats shape, or unreadable) or 'ok'.
     try:
-        with open(path or stats_file(), "r", encoding="utf-8") as f:
-            data = json.load(f)
+        data = _read_json(path or stats_file())
     except FileNotFoundError:
         return "missing"
     except (OSError, ValueError):

@@ -495,6 +495,7 @@ function install(opts = {}) {
   const notes = [];
   const command = commandFor(opts, notes); // may refuse (a launcher path Antigravity cannot start): before anything is written
   const data = cfg.readJson(file);
+  const plan = cfg.creationPlan(file);
   const report = { settings: file, backup: cfg.backup(file), warnings: [] };
   report.warnings.push(...notes);
   if (report.backup && (opts.scope || 'user') === 'project') report.warnings.push('The backup ' + report.backup + ' sits inside the project: do not commit it.');
@@ -508,6 +509,7 @@ function install(opts = {}) {
   while (data[name] !== undefined) name += '-zn';
   data[name] = { enabled: true, PreToolUse: [{ matcher: MATCHER, hooks: [{ type: 'command', command, timeout: HOOK_TIMEOUT_S }] }] };
   cfg.writeJson(file, data);
+  cfg.saveCreated(file, opts, plan);
   report.warnings.push('zn checks tool calls before they run (PreToolUse): it blocks reads and writes of secret files and shell commands that handle secrets.');
   if ((opts.scope || 'user') === 'project' && !opts.command) report.warnings.push('The project hook runs `zn` from your PATH (zn hook antigravity): every teammate who opens this project in Antigravity needs zn-gate installed. Without it the hook answers a deny that says how to install it, so Antigravity blocks the call instead of running it unchecked. The command is written for this kind of machine (' + ((opts.platform || process.platform) === 'win32' ? 'Windows' : 'macOS and Linux') + '): a teammate on the other kind runs `zn hooks install antigravity --project` in their own copy of the project.');
   report.warnings.push('Antigravity hooks cannot rewrite or redact what a tool returns, so a value printed by a command or a file the agent is allowed to read reaches the model. Keep secrets in the vault.');
@@ -536,8 +538,14 @@ function uninstall(opts = {}) {
   if (!stripOurs(data) || JSON.stringify(data) === before) return report;
   report.backup = cfg.backup(file);
   report.removed = 1;
-  if (Object.keys(data).length === 0) fs.unlinkSync(file);
+  if (Object.keys(data).length === 0) {
+    // A file this install created holds nothing of the user's: its backup would only keep a folder alive.
+    const note = cfg.readCreated(file, opts);
+    fs.unlinkSync(file);
+    if (note && note.file && report.backup) { try { fs.unlinkSync(report.backup); } catch (_) { /* kept */ } report.backup = null; }
+  }
   else cfg.writeJson(file, data);
+  cfg.finishCreated(file, opts);
   // The launcher (see commandFor) is shared by every config of this machine: one uninstall leaves it in place,
   // only the machine-wide uninstall (opts.removeLauncher) deletes it.
   if ((opts.scope || 'user') !== 'project' && opts.removeLauncher === true) {
