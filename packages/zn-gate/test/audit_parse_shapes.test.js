@@ -1,8 +1,7 @@
 'use strict';
 // Shapes of config text that lib/audit/parse.js (the JSONC and TOML readers behind
-// `zn-gate audit` and the editor config checks) reads or refuses. The "known gap" cases pin what the
-// reader does today where it differs from the format, so any change in behaviour (a fix or a regression) fails
-// them and must be updated on purpose. Fictitious values only.
+// `zn-gate audit` and the editor config checks) reads or refuses, checked against the format rules.
+// Fictitious values only.
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -109,95 +108,91 @@ test('TOML: nesting far deeper than any config is refused as an Error, not a cra
   assert.doesNotThrow(() => parseToml(key + ' = 1\n'));
 });
 
-/* ------------------------------ TOML: known gaps (current behaviour pinned) ------------------------------
-   Each case below asserts what the reader does TODAY, so a fix or a regression fails the test and has to be
-   updated on purpose. Every case here is changed by PR #1563 (fix/audit-toml-multiline-strings): when it merges,
-   flip the assertion to the "#1563:" behaviour named in the test title. Cases marked SECURITY let a later line
-   silently change an earlier setting (for example a hook flag), which is what an audit must not miss. */
+/* ------------------------------ TOML: strings, keys, tables, numbers, dates ------------------------------
+   Cases marked SECURITY close a real risk: a later line must never silently change an earlier setting (for
+   example a hook flag), which is what an audit must not miss. */
 
-test('TOML known gap: \\u, \\U, \\r, \\b and \\f in a multi-line basic string stay as backslash text (#1563: decoded)', () => {
-  assert.equal(ok('a = """x\\u0041y"""\n').a, 'x\\u0041y');
-  assert.equal(ok('a = """x\\U00000041y"""\n').a, 'x\\U00000041y');
-  assert.equal(ok('a = """x\\ry"""\n').a, 'x\\ry');
-  assert.equal(ok('a = """x\\by"""\n').a, 'x\\by');
-  assert.equal(ok('a = """x\\fy"""\n').a, 'x\\fy');
+test('TOML: \\u, \\U, \\r, \\b and \\f are decoded in a multi-line basic string', () => {
+  assert.equal(ok('a = """x\\u0041y"""\n').a, 'xAy');
+  assert.equal(ok('a = """x\\U00000041y"""\n').a, 'xAy');
+  assert.equal(ok('a = """x\\ry"""\n').a, 'x\ry');
+  assert.equal(ok('a = """x\\by"""\n').a, 'x\by');
+  assert.equal(ok('a = """x\\fy"""\n').a, 'x\fy');
 });
 
-test('TOML known gap: single-line and multi-line basic strings disagree on \\u0041 (#1563: both give A)', () => {
+test('TOML: single-line and multi-line basic strings decode \\u0041 the same way', () => {
   const d = ok('a = "\\u0041"\nb = """\\u0041"""\n');
   assert.equal(d.a, 'A');
-  assert.equal(d.b, '\\u0041');
+  assert.equal(d.b, 'A');
 });
 
-test('TOML known gap: a line-ending backslash followed by spaces is kept as text (#1563: continuation, gives xy)', () => {
-  assert.equal(ok('a = """x\\ \n   y"""\n').a, 'x\\ \n   y');
+test('TOML: a line-ending backslash followed by spaces is a line continuation', () => {
+  assert.equal(ok('a = """x\\ \n   y"""\n').a, 'xy');
 });
 
-test('TOML known gap: an escaped quote before the closing quotes ends the string early and is refused (#1563: reads a""" b)', () => {
-  refused('a = """a\\""" b"""\n');
+test('TOML: an escaped quote before the closing quotes stays inside the multi-line string', () => {
+  assert.equal(ok('a = """a\\""" b"""\n').a, 'a""" b');
 });
 
-test('TOML known gap: a backslash-newline in a single-line basic string is accepted as a newline (#1563: refused)', () => {
-  assert.equal(ok('a = "x\\\ny"\n').a, 'x\ny');
+test('TOML: a backslash-newline in a single-line basic string is refused', () => {
+  assert.throws(() => parseToml('a = "x\\\ny"\n'), (e) => e instanceof Error && e.line === 1);
 });
 
-test('TOML known gap: the error line after a backslash-newline inside a basic string is one short (#1563: refused earlier, line 1)', () => {
-  assert.throws(() => parseToml('a = "x\\\ny"\nb = 1\nc = bad bad\n'), (e) => e.line === 3);
+test('TOML: the refusal of a backslash-newline in a basic string reports line 1, not a later line', () => {
+  assert.throws(() => parseToml('a = "x\\\ny"\nb = 1\nc = bad bad\n'), (e) => e.line === 1);
 });
 
-test('TOML known gap SECURITY: a duplicate key is accepted and the last value wins silently (#1563: refused)', () => {
-  assert.deepEqual(plain(ok('a = 1\na = 2\n')), { a: 2 });
-  assert.deepEqual(plain(ok('a.b = 1\na.b = 2\n')), { a: { b: 2 } });
-  assert.deepEqual(plain(ok('a = 1\n"a" = 2\n')), { a: 2 });
-  assert.deepEqual(plain(ok('a = {x = 1, x = 2}\n')), { a: { x: 2 } });
-  // Example of the risk: a later line turns an earlier setting back on without any error.
-  assert.equal(ok('[hooks.state."/example/hooks.json:pre_tool_use:0:0"]\nenabled = false\nenabled = true\n').hooks.state['/example/hooks.json:pre_tool_use:0:0'].enabled, true);
+test('TOML (SECURITY, duplicate key): a duplicate key is refused instead of the last value winning', () => {
+  const dup = (src, line) => assert.throws(() => parseToml(src), (e) => e instanceof Error && /duplicate key/.test(e.message) && e.line === line);
+  dup('a = 1\na = 2\n', 2);
+  dup('a.b = 1\na.b = 2\n', 2);
+  dup('a = 1\n"a" = 2\n', 2);
+  dup('a = {x = 1, x = 2}\n', 1);
+  // The risk it closes: a later line turning an earlier setting back on without any error.
+  dup('[hooks.state."/example/hooks.json:pre_tool_use:0:0"]\nenabled = false\nenabled = true\n', 3);
 });
 
-test('TOML known gap SECURITY: a table defined twice merges, and a table over a value replaces it (#1563: refused)', () => {
-  assert.deepEqual(plain(ok('[a]\nx = 1\n[a]\ny = 2\n')), { a: { x: 1, y: 2 } });
-  assert.deepEqual(plain(ok('a = 1\n[a]\nx = 1\n')), { a: { x: 1 } });
-  assert.deepEqual(plain(ok('a = 1\na.b = 2\n')), { a: { b: 2 } });
-  assert.deepEqual(plain(ok('a.b = 1\n[a]\nc = 2\n')), { a: { b: 1, c: 2 } });
-  // Example of the risk: a second [h] header overrides the first one's flag with no error.
-  assert.equal(ok('[h]\nenabled = false\n[h]\nenabled = true\n').h.enabled, true);
+test('TOML (SECURITY, table redefined): a table defined twice, or over a value, is refused', () => {
+  const dup = (src, line) => assert.throws(() => parseToml(src), (e) => e instanceof Error && /already defined/.test(e.message) && e.line === line);
+  dup('[a]\nx = 1\n[a]\ny = 2\n', 3);
+  dup('a = 1\n[a]\nx = 1\n', 2);
+  dup('a = 1\na.b = 2\n', 2);
+  dup('a.b = 1\n[a]\nc = 2\n', 2);
+  // The risk it closes: a second [h] header overriding the first one's flag with no error.
+  dup('[h]\nenabled = false\n[h]\nenabled = true\n', 3);
 });
 
-test('TOML known gap: an inline table and a static array can be extended later (#1563: refused)', () => {
-  assert.deepEqual(plain(ok('a = {x = 1}\n[a]\ny = 2\n')), { a: { x: 1, y: 2 } });
-  assert.deepEqual(plain(ok('a = [1]\n[[a]]\nx = 1\n')), { a: [1, { x: 1 }] });
-  assert.deepEqual(plain(ok('[a.b]\ny = 1\n[[a]]\nx = 2\n')), { a: [{ x: 2 }] });
+test('TOML: an inline table and a static array cannot be extended later', () => {
+  assert.throws(() => parseToml('a = {x = 1}\n[a]\ny = 2\n'), (e) => /already defined/.test(e.message) && e.line === 2);
+  assert.throws(() => parseToml('a = [1]\n[[a]]\nx = 1\n'), (e) => /not an array of tables/.test(e.message) && e.line === 2);
+  assert.throws(() => parseToml('[a.b]\ny = 1\n[[a]]\nx = 2\n'), (e) => /not an array of tables/.test(e.message) && e.line === 3);
 });
 
-test('TOML known gap: leading zeros, stray underscores and bare dots read as numbers (#1563: refused)', () => {
-  assert.deepEqual(plain(ok('a = 012\n')), { a: 12 });
-  assert.deepEqual(plain(ok('a = 1__0\n')), { a: 10 });
-  assert.deepEqual(plain(ok('a = 1_\n')), { a: 1 });
-  assert.deepEqual(plain(ok('a = 0x_f\n')), { a: 15 });
-  assert.deepEqual(plain(ok('a = 1.\n')), { a: 1 });
-  assert.deepEqual(plain(ok('a = .5\n')), { a: 0.5 });
+test('TOML: leading zeros, stray underscores and bare dots are not numbers', () => {
+  for (const v of ['012', '1__0', '1_', '0x_f', '1.', '.5']) {
+    assert.throws(() => parseToml('a = ' + v + '\n'), (e) => /invalid value/.test(e.message) && e.line === 1, v);
+  }
 });
 
-test('TOML known gap: an integer beyond 64 bits loses precision (#1563: refused)', () => {
-  assert.equal(ok('a = 9223372036854775808\n').a, 9223372036854776000);
+test('TOML: an integer beyond 64 bits is refused', () => {
+  assert.throws(() => parseToml('a = 9223372036854775808\n'), (e) => /64 bits/.test(e.message) && e.line === 1);
 });
 
-test('TOML known gap: a date that is not a date, or has trailing text, is kept as text (#1563: refused)', () => {
-  assert.equal(ok('a = 9999-99-99\n').a, '9999-99-99');
-  assert.equal(ok('a = 2024-01-01junk\n').a, '2024-01-01junk');
+test('TOML: a date that is not a date, or has trailing text, is refused', () => {
+  assert.throws(() => parseToml('a = 9999-99-99\n'), (e) => /invalid date/.test(e.message) && e.line === 1);
+  assert.throws(() => parseToml('a = 2024-01-01junk\n'), (e) => /invalid date/.test(e.message) && e.line === 1);
 });
 
-test('TOML known gap: control characters in a string or comment read through (#1563: refused)', () => {
-  assert.equal(ok('a = "x\u0000y"\n').a, 'x\u0000y');
-  assert.equal(ok('a = "x\u0001y"\n').a, 'x\u0001y');
-  assert.deepEqual(plain(ok('a = 1 # \u0001\n')), { a: 1 });
+test('TOML: control characters in a string or a comment are refused', () => {
+  assert.throws(() => parseToml('a = "x\u0000y"\n'), (e) => /control character in string/.test(e.message) && e.line === 1);
+  assert.throws(() => parseToml('a = "x\u0001y"\n'), (e) => /control character in string/.test(e.message) && e.line === 1);
+  assert.throws(() => parseToml('a = 1 # \u0001\n'), (e) => /control character in comment/.test(e.message) && e.line === 1);
 });
 
-test('TOML known gap: an undefined escape is accepted, the single-line form drops the backslash (#1563: refused)', () => {
-  assert.equal(ok('a = "x\\qy"\n').a, 'xqy');
-  assert.equal(ok('a = "x\\ey"\n').a, 'xey');
-  assert.equal(ok('a = "x\\x41y"\n').a, 'xx41y');
-  assert.equal(ok('a = """x\\qy"""\n').a, 'x\\qy', 'the multi-line form keeps the backslash');
+test('TOML: an undefined escape is refused in both string forms', () => {
+  for (const src of ['a = "x\\qy"\n', 'a = "x\\ey"\n', 'a = "x\\x41y"\n', 'a = """x\\qy"""\n']) {
+    assert.throws(() => parseToml(src), (e) => /invalid escape/.test(e.message) && e.line === 1, JSON.stringify(src));
+  }
 });
 
 /* ------------------------------ JSONC: shapes read correctly ------------------------------ */
@@ -244,16 +239,15 @@ test('JSONC: a __proto__ key is an own property, not the prototype', () => {
   assert.equal(Object.getPrototypeOf(v), Object.prototype);
 });
 
-/* ------------------------------ JSONC: known gaps (current behaviour pinned) ------------------------------
-   Same rule as the TOML gaps: PR #1563 changes all of these; flip them when it merges. */
+/* ------------------------------ JSONC: error positions and malformed shapes ------------------------------ */
 
-test('JSONC known gap: an engine message without a position gives line 1 (#1563: the real line, 3)', () => {
-  assert.throws(() => parseJsonc('{\n"a":1,\n"b":NaN}'), (e) => e.line === 1);
-  assert.throws(() => parseJsonc('{\n"a":1,\n"b":x}'), (e) => e.line === 1);
+test('JSONC: an engine message without a position still reports the real line', () => {
+  assert.throws(() => parseJsonc('{\n"a":1,\n"b":NaN}'), (e) => e.line === 3);
+  assert.throws(() => parseJsonc('{\n"a":1,\n"b":x}'), (e) => e.line === 3);
 });
 
-test('JSONC known gap: {,} and [,] read as empty and an unterminated block comment is ignored (#1563: refused)', () => {
-  assert.deepEqual(parseJsonc('{,}'), {});
-  assert.deepEqual(parseJsonc('[,]'), []);
-  assert.deepEqual(parseJsonc('{"a":1} /* x'), { a: 1 });
+test('JSONC: {,} and [,] are refused, and so is an unterminated block comment', () => {
+  assert.throws(() => parseJsonc('{,}'), (e) => e instanceof Error && e.line === 1);
+  assert.throws(() => parseJsonc('[,]'), (e) => e instanceof Error && e.line === 1);
+  assert.throws(() => parseJsonc('{"a":1} /* x'), (e) => /Unterminated/.test(e.message) && e.line === 1);
 });
