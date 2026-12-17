@@ -672,3 +672,56 @@ test('a proxy that never answers makes scan --package fail and exit', { timeout:
     proxy.close();
   }
 });
+
+test('an archive without a proper end marker is refused, not read as complete', () => {
+  const entry = () => tarEntry('package/a.md', Buffer.from('fine\n'));
+  const damaged = /damaged \(no end marker\)/;
+  const bad = (e) => e instanceof PackageError && damaged.test(e.message);
+  assert.throws(() => extractInto([entry()]), bad); // no marker at all
+  assert.throws(() => extractInto([entry(), Buffer.alloc(512)]), bad); // only one empty block
+  assert.throws(() => extractInto([entry(), Buffer.alloc(100)]), bad); // zero rest shorter than a block
+  assert.throws(() => extractInto([entry(), Buffer.from('junk')]), bad); // leftover bytes, not a block
+  assert.throws(() => extractInto([entry(), Buffer.alloc(1024), Buffer.from('x')]), (e) => e instanceof PackageError && /data after its end marker/.test(e.message));
+  // Padding of zeros after the marker stays valid.
+  assert.strictEqual(extractInto([entry(), Buffer.alloc(1024 + 300)]).files, 1);
+});
+
+test('damaged archives fail closed with a plain message', () => {
+  const fail = (re) => (e) => e instanceof PackageError && re.test(e.message);
+  const dest = fs.mkdtempSync(path.join(os.tmpdir(), 'zn-test-extract-'));
+  try {
+    assert.throws(() => extractTarball(Buffer.from('not gzip at all'), dest, { windows: false }), fail(/not a valid gzip/));
+  } finally {
+    fs.rmSync(dest, { recursive: true, force: true });
+  }
+  // A header whose checksum does not match.
+  const e1 = tarEntry('package/a.md', Buffer.from('x'));
+  e1.write('0000000\0', 148);
+  assert.throws(() => extractInto([e1, Buffer.alloc(1024)]), fail(/bad header checksum/));
+  // An absolute path.
+  assert.throws(() => extractInto([tarEntry('/etc/passwd', Buffer.from('x')), Buffer.alloc(1024)]), fail(/unsafe file path/));
+  // An empty package is not an error.
+  assert.strictEqual(extractInto([Buffer.alloc(1024)]).files, 0);
+  // An entry whose body is cut.
+  const cut = tarEntry('package/a.md', Buffer.alloc(2000, 97)).subarray(0, 512 + 100);
+  assert.throws(() => extractInto([cut]), fail(/truncated entry/));
+});
+
+test('a file name too long for the system is listed shortened, and the coverage is incomplete', () => {
+  const long = 'package/' + 'a'.repeat(300) + '.md';
+  const dest = fs.mkdtempSync(path.join(os.tmpdir(), 'zn-test-extract-'));
+  try {
+    // The ustar name field holds 100 bytes: use a long-name entry (type L) that carries the whole name.
+    const nameBody = Buffer.from(long + '\0');
+    const res = extractTarball(zlib.gzipSync(Buffer.concat([
+      tarEntry('././@LongLink', nameBody, 'L'),
+      tarEntry('package/short', Buffer.from('x')),
+      Buffer.alloc(1024),
+    ])), dest, { windows: false });
+    assert.strictEqual(res.notUnpacked.length, 1);
+    assert.ok(res.notUnpacked[0].path.length <= 80, res.notUnpacked[0].path);
+    assert.match(res.notUnpacked[0].reason, /ENAMETOOLONG/);
+  } finally {
+    fs.rmSync(dest, { recursive: true, force: true });
+  }
+});

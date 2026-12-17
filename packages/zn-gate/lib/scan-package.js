@@ -232,6 +232,7 @@ function extractTarball(gz, dest, opts = { windows: process.platform === 'win32'
   let pax = null;
   let longName = null;
   let count = 0;
+  let ended = false;
   while (off + 512 <= tar.length) {
     const h = tar.subarray(off, off + 512);
     if (h.every((b) => b === 0)) {
@@ -240,6 +241,9 @@ function extractTarball(gz, dest, opts = { windows: process.platform === 'win32'
       for (let i = off; i < tar.length; i++) {
         if (tar[i] !== 0) throw new PackageError('the archive has data after its end marker');
       }
+      // The end marker is two empty blocks. A single one at the very end is a cut archive.
+      if (tar.length - off < 1024) throw new PackageError('the archive is damaged (no end marker)');
+      ended = true;
       break;
     }
     // The checksum field counts as eight spaces.
@@ -286,9 +290,10 @@ function extractTarball(gz, dest, opts = { windows: process.platform === 'win32'
       throw new PackageError('the package has a file path that leaves its folder');
     }
     const shown = rel.join('/');
+    const shownShort = shown.length > 80 ? shown.slice(0, 77) + '...' : shown;
     // A name this system cannot write is not skipped in silence: it is listed, and the scan is incomplete.
     if (opts.windows && unsafeOnWindows(rel)) {
-      notUnpacked.push({ path: shown, reason: 'a name Windows cannot write' });
+      notUnpacked.push({ path: shownShort, reason: 'a name Windows cannot write' });
       continue;
     }
     try {
@@ -298,16 +303,18 @@ function extractTarball(gz, dest, opts = { windows: process.platform === 'win32'
         fs.mkdirSync(path.dirname(target), { recursive: true });
         // On a file system that ignores case, a second name that differs only by case would replace the first.
         if (written.has(shown) === false && fs.existsSync(target)) {
-          notUnpacked.push({ path: shown, reason: 'same name as another file, apart from letter case' });
+          notUnpacked.push({ path: shownShort, reason: 'same name as another file, apart from letter case' });
           continue;
         }
         fs.writeFileSync(target, body);
         written.add(shown);
       }
     } catch (err) {
-      notUnpacked.push({ path: shown, reason: String((err && err.code) || 'write error').slice(0, 40) });
+      notUnpacked.push({ path: shownShort, reason: String((err && err.code) || 'write error').slice(0, 40) });
     }
   }
+  // An archive that stops without its end marker, or leaves bytes that are not a whole block, is cut.
+  if (!ended) throw new PackageError('the archive is damaged (no end marker)');
   return { files: count, notUnpacked };
 }
 

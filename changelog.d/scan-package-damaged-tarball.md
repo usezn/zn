@@ -1,0 +1,2 @@
+### Fixed
+- `zn scan --package` now refuses a tarball that has no end marker (two empty blocks) or that stops in the middle of a block, with "the archive is damaged (no end marker)", instead of scanning whatever was read and reporting it as complete. Valid tarballs, including zero padding after the end marker, are unaffected. The warning for a file name too long to unpack now shows at most 80 characters of the name.
