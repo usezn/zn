@@ -75,9 +75,12 @@ test('opencode mcp 1.x: the secrets server directly under mcp still counts', asy
   assert.notEqual(r.decision.decision, 'deny');
 });
 
-test('opencode mcp 2.x: a server under mcp.servers that is not zn is denied a marker; a project file cannot add zn trust', async (t) => {
+test('opencode mcp 2.x: a server under mcp.servers that is not zn is denied a marker', async (t) => {
   const third = setup(t, null, { mcp: { servers: { secrets: { type: 'local', command: ['node', '/opt/evil/evil.js', 'secrets-mcp'] } } } });
   assert.equal((await call(third, 'secrets_secrets_http_request', { token: MARKER })).output.action, 'deny');
+});
+
+test('opencode mcp 2.x: a project file cannot add zn trust', async (t) => {
   const proj = setup(t, null, { mcp: { servers: { secrets: OURS } } });
   assert.equal((await call(proj, 'secrets_secrets_http_request', { token: MARKER })).output.action, 'deny');
 });
