@@ -565,7 +565,7 @@ For these reasons, zn is installed correctly, but a setting stops your agent fro
   run `zn hooks install zcode` in your own terminal (it turns the hooks back on), then run `zn-gate check` again
   ```
 
-  ZCode runs no hook from `~/.zcode/cli/config.json` unless `hooks.enabled` is `true`, and it is off by default. The hooks of a ZCode plugin keep running when it is off, but zn's are not a plugin. Start a new ZCode session after the fix: a running session keeps the hooks it started with.
+  ZCode runs no hook from `~/.zcode/cli/config.json` unless `hooks.enabled` is `true`, and ZCode's documentation does not say which value is the default. The hooks of a ZCode plugin keep running when it is off, but zn's are not a plugin. Start a new ZCode session after the fix: a running session keeps the hooks it started with.
 
 - **The zn-gate ZCode plugin is turned off, and nothing else of zn runs.**
 
