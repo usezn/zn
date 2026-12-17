@@ -53,7 +53,8 @@ function runner(t, agent, extraEnv, guardMs = 25000) {
 }
 
 function assertBlocked(agent, r) {
-  assert.equal(r.status, 2, agent + ': ' + JSON.stringify(r));
+  // Antigravity ignores a hook that exits non-zero, so its refusal is the deny JSON with exit 0; the others block by exit 2.
+  assert.equal(r.status, agent === 'antigravity' ? 0 : 2, agent + ': ' + JSON.stringify(r));
   const all = r.stdout + r.stderr;
   if (agent === 'codex' || agent === 'zcode') assert.equal(JSON.parse(r.stdout).hookSpecificOutput.permissionDecision, 'deny');
   else if (agent === 'cursor') assert.equal(JSON.parse(r.stdout).permission, 'deny');

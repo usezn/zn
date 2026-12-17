@@ -141,10 +141,13 @@ project). It adds a hook that runs before each tool call.
   allowed to read, still reaches the model, so keep secrets in the vault. A
   tool that names no command and no file path, or that zn does not
   recognise, is left to Antigravity's own rules (zn gives no opinion). A shell
-  or file tool whose command or file zn cannot read is refused. Antigravity does not document how it treats a hook that crashes
-  or times out, so zn cannot promise that such a call is blocked. If the Node.js
+  or file tool whose command or file zn cannot read is refused. Antigravity's documentation says a hook that fails to start, exits
+  non-zero, times out or prints invalid output is logged and ignored, so the call runs;
+  our October 2026 tests found every tool call denied, and we have not repeated them.
+  zn therefore answers every refusal of its own (an unreadable event, an internal error, a check that
+  runs out of time) with the deny printed and exit 0, which is the form the documentation asks for. If the Node.js
   zn was installed with is gone, zn's launcher script answers a deny with the
-  repair step instead (see [compat.md](compat.md)).
+  repair step instead, also with exit 0 (see [compat.md](compat.md)).
 - **Which configuration files the agent cannot edit:** the rule described
   under "What zn does not protect against" (the hooks refuse writes to the
   agents' hook and plugin settings) covers three Antigravity files:

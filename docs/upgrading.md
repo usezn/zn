@@ -154,14 +154,16 @@ installs, and the plugins keep a plain command. Agent by agent:
 - **OpenCode**: the plugin starts the hook itself. When the hook cannot start,
   times out or gives no valid answer, the tool call is blocked, the message is
   not sent and the tool output is withheld, for user and project installs alike.
-- **Antigravity**: Antigravity does not document what a hook that cannot start
-  does. With a user install, the launcher answers a deny with the repair step
-  (the one block Antigravity documents), so the tool call is blocked. A
+- **Antigravity**: Antigravity's documentation (hooks page, read 17 December 2026) says a
+  hook that fails to start, exits non-zero, times out or prints invalid output is logged
+  and ignored, so the call runs; our October 2026 tests found every tool call denied, and we
+  have not repeated them. With a user install, the launcher answers a deny with the repair step
+  and exit 0, the form the documentation asks of a safety gate. A
   project install wraps `zn hook antigravity` in a one-line guard (`sh -c`, PowerShell on
   Windows), so a missing `zn` or `node` ends in that deny too. Only hooks installed
   by an older zn-gate keep the plain command: for those, zn-gate cannot promise
-  anything (the call may be blocked with no message from zn, or run). Not tested:
-  a hook that times out.
+  anything (the call may be blocked with no message from zn, or run). Not tested: a hook
+  that runs past its time limit.
 - **ZCode**: ZCode's documentation says exit code 2 or a deny answer blocks and any
   other non-zero exit code fails the hook recoverably; it does not say what happens
   when a hook cannot start or times out (not tested). With the user install (the only one

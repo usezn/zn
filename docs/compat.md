@@ -681,17 +681,18 @@ installs, and the plugins keep a plain command. Agent by agent:
 - **OpenCode**: the plugin starts the hook itself. When the hook cannot start,
   times out or gives no valid answer, the tool call is blocked, the message is
   not sent and the tool output is withheld, for user and project installs alike.
-- **Antigravity**: Antigravity does not document what a hook that cannot start
-  does. With a user install, the launcher answers a deny with the repair step
-  (the one block Antigravity documents), so the tool call is blocked. A project
+- **Antigravity**: Antigravity's documentation (hooks page, read 17 December 2026) says a
+  hook that fails to start, exits non-zero, times out or prints invalid output is logged
+  and ignored, so the call runs; our October 2026 tests found every tool call denied, and we
+  have not repeated them. With a user install, the launcher answers a deny with the repair step
+  and exit 0, the form the documentation asks of a safety gate. A project
   install wraps `zn hook antigravity` in a one-line guard (`sh -c`, PowerShell on
   Windows), so a missing `zn` or `node` ends in that deny too. Only hooks installed
   by an older zn-gate keep the plain command: for those, zn-gate cannot promise
-  anything (the call may be blocked with no message from zn, or run). The two
-  failures end the same way but with different exit codes: if zn's own check times
-  out or crashes, the hook exits with code 2 and prints the deny; if the launcher
-  itself fails, it exits with code 0 and prints the deny. Either way the call is
-  blocked only if Antigravity reads the deny answer. Not tested: a hook that times out.
+  anything (the call may be blocked with no message from zn, or run). Every refusal of zn
+  itself (its own check times out or crashes, an unreadable event, or the launcher fails) prints the
+  deny and exits with code 0, so Antigravity does not count it as a failed hook. Not tested: a hook
+  that runs past its time limit, and how the current Antigravity treats a failed hook.
 - **ZCode**: ZCode's documentation does not say what happens when a hook fails; in our tests with the ZCode desktop app 3.16.3 on Linux, a hook that failed (an exit code other than 2, a crash or a timeout) let the call run, and only exit code 2 or a deny answer blocked it. With the user install (the only one
   ZCode has), the launcher exits 2 with the repair step on tool calls, permission
   requests and prompts, and after a tool has run zn only warns (a `systemMessage`
@@ -712,22 +713,23 @@ This usually happens after Node.js is upgraded, moved or removed (for example wi
 
 ## Antigravity when its hook cannot start
 
-Antigravity does not document what it does when a hook cannot run.
+Antigravity's documentation ([hooks page](https://antigravity.google/docs/hooks), read 17 December 2026) says that for user and project hooks, "execution failures are logged and ignored so the agent continues as if the hook produced no output". It lists a missing or non-executable binary, a non-zero exit code, a timeout, invalid JSON output and an unrecognized `decision` as execution failures, and it says a safety gate must exit `0` with `{"decision": "deny"}`.
 
-What we observed in our own tests (Windows, Antigravity IDE and CLI, 2026-10-20): Antigravity denies every tool call, with an empty reason, when a PreToolUse hook:
+What we observed in our own tests (Windows, Antigravity IDE and CLI, 2026-10-20, before that text was on the page): Antigravity denied every tool call, with an empty reason, when a PreToolUse hook:
 
-- cannot start,
-- prints nothing,
-- prints text that is not JSON, or
-- prints `{}`.
+- could not start,
+- printed nothing,
+- printed text that is not JSON, or
+- printed `{}`.
 
-So a broken zn hook stops the agent instead of letting calls run unchecked. Not tested: a hook that times out, and organization settings that turn hooks off (none is documented).
+We have not repeated that test against the current documentation, so we cannot say which behavior your version has. Not tested: a hook that runs past its time limit, and organization settings that turn hooks off.
 
 zn fails closed too:
 
 - It prints an explicit allow or deny for every event.
 - An internal error becomes a deny with a plain reason.
 - A check that has not finished 5 seconds before the hook's timeout is answered with a deny.
+- Every one of these denials is printed with exit code 0, because Antigravity ignores a hook that exits with a non-zero code.
 
 `zn hooks install antigravity` starts the hook once with a harmless test event and reports if it does not answer with a valid decision.
 
