@@ -64,7 +64,7 @@ def test_waiters_that_all_see_a_stale_lock_never_hold_it_together(tmp_path):
     rows = _intervals(log)
     assert not Path(str(log) + ".busy").exists(), "a waiter gave up: the 5 s wait is long enough for 8 x 0.25 s"
     assert len(rows) == n, "every waiter got the lock once, one after the other"
-    for (_, end), (start, _) in zip(rows, rows[1:]):
+    for (_, end), (start, _) in zip(rows, rows[1:], strict=False):
         assert end <= start, "two processes held the sidecar lock at the same time"
     assert not lock.exists()
 
@@ -113,6 +113,10 @@ def _chain_ledger(path, n):
         assert evidence.log_evidence({"tool_name": "bash", "payload": f"seed-{i}"}, str(path))
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="Windows refuses to rename a file that is open, so no file can be swapped in under the open descriptor",
+)
 def test_the_record_follows_the_descriptor_not_the_path(tmp_path, monkeypatch):
     # A file swapped in at the path between the hash read and the append must not take the record:
     # the hash came from the file that is open.
