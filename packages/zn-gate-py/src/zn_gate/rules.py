@@ -1661,7 +1661,9 @@ SECRET_VALUE_FILTERS = {
 #     "not a secret", as in SECRET_VALUE_FILTERS.
 # Every regex is linear: bounded repeats and token boundaries, no nesting.
 # ---------------------------------------------------------------------------
-_TB = r'(?<![A-Za-z0-9_-])'    # start of a token
+# start of a token; a '-' that is the first character of a line is a diff
+# marker (removed line), not part of the token
+_TB = r'(?:(?<![A-Za-z0-9_-])|(?<=^-)|(?<=\n-))'
 _TA = r'(?![A-Za-z0-9_-])'     # end of a token
 _ALNUM_B = r'(?<![A-Za-z0-9])'
 _ALNUM_A = r'(?![A-Za-z0-9])'

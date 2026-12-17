@@ -28,7 +28,7 @@
 
 // Version of the type catalogue (secret and PII patterns, validators). Bump it
 // when a pattern, validator or type name changes; see CONTRIBUTING.md.
-const SCRUB_RULES_VERSION = '2026-12-03.1';
+const SCRUB_RULES_VERSION = '2026-12-17.1';
 
 /* ------------------------------------------------------------------ */
 /* Helpers                                                             */
@@ -256,7 +256,9 @@ function ipv4Public(raw) {
 /* ------------------------------------------------------------------ */
 
 /* Boundaries on the token alphabet. */
-const NB = '(?<![A-Za-z0-9_-])';        // not preceded by a token char
+// not preceded by a token char; a '-' that is the first character of a line
+// is a diff marker (removed line), not part of the token
+const NB = '(?:(?<![A-Za-z0-9_-])|(?<=(?:^|\\n)-))';
 const NA = '(?![A-Za-z0-9_-])';         // not followed by a token char
 const NB64 = '(?<![A-Za-z0-9+/_-])';
 const NA64 = '(?![A-Za-z0-9+/=_-])';
@@ -388,12 +390,20 @@ function findStructured(text, out) {
     if (le - ls < 12) continue;  // too short to hold a 12-character value
     let e2 = le; while (e2 > ls && (text[e2 - 1] === ' ' || text[e2 - 1] === '\t' || text[e2 - 1] === '\r')) e2--;
     const line = text.slice(ls, e2);
-    for (const [r, nameGroup, valueGroup] of S_LINES) {
-      const m = r.exec(line);
-      if (!m || !m.indices[valueGroup]) continue;
-      if (!structuredPair(m[nameGroup], m[valueGroup])) continue;
-      out.push({ start: ls + m.indices[valueGroup][0], end: ls + m.indices[valueGroup][1] });
-      break;
+    // A diff marker ('+' added, '-' removed) in front of the line is not part
+    // of the name: try the line as it is, then without that one character.
+    const marked = (line.charCodeAt(0) === 43 || line.charCodeAt(0) === 45) && line[1] !== line[0];
+    let hit = false;
+    for (let skip = 0; skip <= (marked ? 1 : 0) && !hit; skip++) {
+      const body = skip ? line.slice(1) : line;
+      for (const [r, nameGroup, valueGroup] of S_LINES) {
+        const m = r.exec(body);
+        if (!m || !m.indices[valueGroup]) continue;
+        if (!structuredPair(m[nameGroup], m[valueGroup])) continue;
+        out.push({ start: ls + skip + m.indices[valueGroup][0], end: ls + skip + m.indices[valueGroup][1] });
+        hit = true;
+        break;
+      }
     }
     if (le >= text.length) break;
   }
@@ -737,7 +747,7 @@ const PATTERNS = [
       !/^(?:\$|\{|%7B|%3C|<|https?:)/i.test(v) && !/__ZN_[A-Z0-9_]+__/.test(v) },
   /* Generic dotenv line: SENSITIVE_NAME=unquoted high-entropy value. */
   { type: 'SECRET', hints: null, prefilter: /(?:PASS|SECRET|TOKEN|KEY|CREDENTIAL|AUTH)/,
-    re: re('^[ \\t]*(?:export[ \\t]+)?[A-Z][A-Z0-9_]{0,64}(?:PASSWORD|PASSWD|SECRET|TOKEN|API_?KEY|ACCESS_KEY|PRIVATE_KEY|CREDENTIALS?|AUTH)[A-Z0-9_]{0,64}[ \\t]*=[ \\t]*([^\\s"\'`#]{16,200})[ \\t]*$', 'm'),
+    re: re('^[+-]?[ \\t]*(?:export[ \\t]+)?[A-Z][A-Z0-9_]{0,64}(?:PASSWORD|PASSWD|SECRET|TOKEN|API_?KEY|ACCESS_KEY|PRIVATE_KEY|CREDENTIALS?|AUTH)[A-Z0-9_]{0,64}[ \\t]*=[ \\t]*([^\\s"\'`#]{16,200})[ \\t]*$', 'm'),
     group: 1,
     check: (v) => !isPlaceholder(v) && looksRandom(v, 3, 3.7) && !/^(?:\$|\{|%|<|https?:)/.test(v) },
   /* Sensitive key in structured config: YAML, docker-compose (map and
