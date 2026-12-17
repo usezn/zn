@@ -5,6 +5,7 @@ const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const { execFileSync } = require('child_process');
+const { checkAppendTarget } = require('./safe-write');
 
 const ALGORITHM = 'ed25519+ml-dsa-65';
 const ED25519_SPKI_LEN = 44;
@@ -555,11 +556,12 @@ function sddlWriteByUntrustedPrincipal(sddl, { isDir = false } = {}) {
 
 function appendLineFsync(filePath, line) {
   if (fs.existsSync(filePath)) assertRegularNoSymlink(filePath);
-  const flags = fs.constants.O_RDWR | fs.constants.O_CREAT | fs.constants.O_APPEND | (fs.constants.O_NOFOLLOW || 0);
+  const flags = fs.constants.O_RDWR | fs.constants.O_CREAT | fs.constants.O_APPEND | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
   const fd = fs.openSync(filePath, flags, FILE_MODE);
   try {
     const st = fs.fstatSync(fd);
     if (!st.isFile()) throw new Error(`Refused non-regular file: ${filePath}`);
+    checkAppendTarget(st, filePath);
     if (process.platform !== 'win32') {
       try { fs.fchmodSync(fd, FILE_MODE); } catch (_) { /* best effort */ }
     }
@@ -2149,6 +2151,7 @@ function verifyEvidencePackSignature({
 }
 
 module.exports = {
+  appendLineFsync,
   ALGORITHM,
   ED25519_SPKI_LEN,
   MLDSA65_SPKI_LEN,

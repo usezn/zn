@@ -20,6 +20,8 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
+from ._safe_io import ForeignOwnerError, LinkError, check_append_target
+
 ALGORITHM = "ed25519+ml-dsa-65"
 ED25519_SPKI_LEN = 44
 MLDSA65_SPKI_LEN = 1974
@@ -593,12 +595,23 @@ def sddl_write_by_untrusted_principal(sddl: Any, *, is_dir: bool = False) -> str
 def append_line_fsync(path: str | Path, line: str) -> None:
     if os.path.exists(path):
         assert_regular_no_symlink(path)
-    flags = os.O_RDWR | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
+    flags = (
+        os.O_RDWR
+        | os.O_CREAT
+        | os.O_APPEND
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_BINARY", 0)
+    )
     fd = os.open(path, flags, FILE_MODE)
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise ValueError(f"Refused non-regular file: {path}")
+        try:
+            check_append_target(st, str(path))
+        except (LinkError, ForeignOwnerError) as e:
+            raise ValueError(f"Refused unsafe checkpoint sidecar: {e.strerror}") from e
         if os.name != "nt":
             try:
                 os.fchmod(fd, FILE_MODE)

@@ -120,16 +120,24 @@ function appendLineSafe(file, text, opts) {
   }
   try {
     const st = fs.fstatSync(fd);
-    if (!st.isFile()) throw fail('ENOTREG', `${file} is not a regular file, so zn-gate did not write it.`);
-    // Windows has hard links too (NTFS), and fstat reports their count there as well.
-    if (st.nlink !== 1) throw fail('ELINK', `${file} has more than one name (a hard link), so zn-gate did not write it.`);
-    if (process.platform !== 'win32' && typeof process.getuid === 'function' && st.uid !== process.getuid()) {
-      throw fail('EFOREIGN', `${file} belongs to another user, so zn-gate did not write it.`);
-    }
+    checkAppendTarget(st, file);
     fs.writeSync(fd, text);
   } finally {
     try { fs.closeSync(fd); } catch (_) { /* closed */ }
   }
 }
 
-module.exports = { openRegularRead, readRegularBuffer, readRegularText, errText, writeFileAtomic, appendLineSafe, checkDestination };
+/** Checks an open file's fstat result before appending: regular file, single name, owned by current user. */
+function checkAppendTarget(st, file) {
+  if (!st.isFile()) throw fail('ENOTREG', `${file} is not a regular file, so zn-gate did not write it.`);
+  // Windows has hard links too (NTFS), and fstat reports their count there as well.
+  if (st.nlink !== 1) throw fail('ELINK', `${file} has more than one name (a hard link), so zn-gate did not write it.`);
+  const uidFn = typeof process.geteuid === 'function'
+    ? process.geteuid
+    : (typeof process.getuid === 'function' ? process.getuid : null);
+  if (process.platform !== 'win32' && uidFn && st.uid !== uidFn()) {
+    throw fail('EFOREIGN', `${file} belongs to another user, so zn-gate did not write it.`);
+  }
+}
+
+module.exports = { openRegularRead, readRegularBuffer, readRegularText, errText, writeFileAtomic, appendLineSafe, checkAppendTarget, checkDestination };

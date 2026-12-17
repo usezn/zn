@@ -1,7 +1,7 @@
 'use strict';
 
 const fs = require('fs');
-const { openRegularRead, readRegularBuffer, errText } = require('./safe-write');
+const { openRegularRead, readRegularBuffer, errText, checkAppendTarget } = require('./safe-write');
 const path = require('path');
 const crypto = require('crypto');
 // rules (with the scrubber engine behind it), term and http are loaded where they are used, so an
@@ -63,10 +63,18 @@ function appendLedgerLine(filePath, line) {
   // Opened without blocking, then checked: a pipe or a device at the log path is refused, not written.
   const fd = fs.openSync(filePath, fs.constants.O_RDWR | fs.constants.O_APPEND | fs.constants.O_CREAT | (fs.constants.O_NONBLOCK || 0), LEDGER_FILE_MODE);
   try {
-    if (!fs.fstatSync(fd).isFile()) throw new EvidenceLedgerError('Cannot write the evidence log: it is not a regular file');
+    const st = fs.fstatSync(fd);
+    if (!st.isFile()) throw new EvidenceLedgerError('Cannot write the evidence log: it is not a regular file');
+    try {
+      checkAppendTarget(st, filePath);
+    } catch (e) {
+      const err = new EvidenceLedgerError(`Cannot write the evidence log: ${e.message}`);
+      if (e && e.code) err.code = e.code;
+      throw err;
+    }
     if (process.platform !== 'win32') {
       try {
-        if ((fs.fstatSync(fd).mode & 0o077) !== 0) fs.fchmodSync(fd, LEDGER_FILE_MODE);
+        if ((st.mode & 0o077) !== 0) fs.fchmodSync(fd, LEDGER_FILE_MODE);
       } catch {
         // Best effort: a file system without POSIX modes keeps its own.
       }
@@ -556,7 +564,7 @@ function logEvidence(event, filePath = EVIDENCE_FILE, opts = {}) {
     const now = Date.now();
     if (lastWriteWarnAt === null || now - lastWriteWarnAt >= WARN_INTERVAL_MS) {
       lastWriteWarnAt = now;
-      const why = e instanceof EvidenceLockError ? e.message : (e.code || e.message);
+      const why = (e instanceof EvidenceLockError || e instanceof EvidenceLedgerError) ? e.message : (e.code || e.message);
       process.stderr.write(`zn-gate: cannot write to the evidence log ${filePath} (${why}). Events are not being recorded; the log is left as it is.\n`);
     }
     return null;

@@ -25,7 +25,7 @@ def _redact(text: str) -> str:
     from .rules import mask_token_runs, redact_secrets  # local import avoids import cycles
     return mask_token_runs(redact_secrets(text)[0])
 
-from ._safe_io import open_regular  # noqa: E402
+from ._safe_io import ForeignOwnerError, LinkError, check_append_target, open_regular  # noqa: E402
 from .stats import zn_home  # noqa: E402  (one rule for the state folder: ~/.zn or ZN_HOME)
 
 ZN_DIR = zn_home()
@@ -71,6 +71,10 @@ def _open_for_append(file_path: str) -> TextIO:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise EvidenceLedgerError("Cannot write the evidence log: it is not a regular file")
+        try:
+            check_append_target(st, file_path)
+        except (LinkError, ForeignOwnerError) as e:
+            raise EvidenceLedgerError(f"Cannot write the evidence log: {e.strerror}") from e
         if os.name == "posix" and st.st_mode & 0o077:
             os.fchmod(fd, 0o600)
         if st.st_size > 0:
@@ -544,12 +548,12 @@ def log_evidence(event: Dict[str, Any], file_path: str = EVIDENCE_FILE,
         with _open_for_append(file_path) as f:
             f.write(_canonical(final_record) + "\n")
         return final_record
-    except (OSError, EvidenceLockError) as e:
-        # A log problem (no permission, a full disk, a busy lock) must never break the caller.
+    except (OSError, EvidenceLockError, EvidenceLedgerError) as e:
+        # A log problem (no permission, a full disk, a busy lock, a hard link or foreign owner) must never break the caller.
         now = time.monotonic()
         if _last_write_warn is None or now - _last_write_warn >= WARN_INTERVAL:
             _last_write_warn = now
-            why = str(e) if isinstance(e, EvidenceLockError) else (e.strerror or e)
+            why = str(e) if isinstance(e, (EvidenceLockError, EvidenceLedgerError)) else (e.strerror or e)
             sys.stderr.write(
                 f"zn-gate: cannot write to the evidence log {file_path} ({why}). "
                 "Events are not being recorded; the log is left as it is.\n"
