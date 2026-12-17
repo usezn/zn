@@ -1,0 +1,75 @@
+'use strict';
+// The hash of a baseline entry tells values of different types apart, and a baseline saved by an older zn-gate still compares.
+// Fictitious values only.
+
+process.env.ZN_STATS = 'off';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const path = require('path');
+const bl = require('../lib/audit/baseline');
+const { audit } = require('../lib/audit');
+const { parseToml } = require('../lib/audit/parse');
+const { tempDir } = require('./helpers/tmp');
+
+const { shaV1, shaV2 } = bl._internal;
+
+test('baseline hash: values of different types never share a hash', () => {
+  assert.notEqual(shaV2({ bigint: '1' }), shaV2(1n));
+  assert.notEqual(shaV2(1), shaV2(1n));
+  assert.notEqual(shaV2('1'), shaV2(1));
+  assert.notEqual(shaV2('1'), shaV2(1n));
+  assert.notEqual(shaV2(true), shaV2('true'));
+  assert.notEqual(shaV2(null), shaV2('null'));
+  assert.notEqual(shaV2(['a']), shaV2({ 0: 'a' }));
+  assert.notEqual(shaV2({}), shaV2([]));
+  assert.notEqual(shaV2(['s', 'x']), shaV2('x'));
+  assert.notEqual(shaV2({ a: { b: 1 } }), shaV2({ 'a': { b: '1' } }));
+});
+
+test('baseline hash: the order of keys does not change it, and equal values hash equally', () => {
+  assert.equal(shaV2({ a: 1, b: { c: 2n, d: [1, 'x'] } }), shaV2({ b: { d: [1, 'x'], c: 2n }, a: 1 }));
+  assert.equal(shaV2(9223372036854775807n), shaV2(9223372036854775807n));
+  assert.notEqual(shaV2(9223372036854775807n), shaV2(9223372036854775806n));
+});
+
+function surface(t, toml, opts) {
+  const dir = tempDir(t, 'zn-tag-');
+  fs.mkdirSync(path.join(dir, '.codex'), { recursive: true });
+  fs.writeFileSync(path.join(dir, '.codex', 'config.toml'), toml);
+  return { dir, s: bl.extractSurface(dir, opts) };
+}
+const KEY = '.codex/config.toml#mcp:docs';
+const mcp = (extra) => '[mcp_servers.docs]\ncommand = "node"\nargs = ["a.js"]\n' + extra + '\n';
+
+test('baseline: an inline table that looks like the old encoding of an integer is a different entry', (t) => {
+  const big = surface(t, mcp('limit = 9223372036854775807')).s[KEY];
+  const lookalike = surface(t, mcp('limit = { bigint = "9223372036854775807" }')).s[KEY];
+  assert.notEqual(big, lookalike);
+  assert.notEqual(surface(t, mcp('limit = "9223372036854775807"')).s[KEY], big);
+});
+
+test('baseline: a new baseline is saved as version 2, and a version 1 baseline is still compared with version 1 hashes', (t) => {
+  const home = tempDir(t, 'zn-home-');
+  const { dir, s } = surface(t, mcp('limit = 5'));
+  const file = bl.saveBaseline(home, dir, s);
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).version, 2);
+  assert.equal(bl.loadBaselineFile(home, dir).version, 2);
+  // A baseline written by the older zn-gate: version 1, hashes of the plain JSON form.
+  const old = bl.extractSurface(dir, { hashVersion: 1 });
+  assert.notEqual(old[KEY], s[KEY], 'the two formats differ');
+  fs.writeFileSync(file, JSON.stringify({ version: 1, approved_at: new Date().toISOString(), entries: old }));
+  assert.equal(bl.loadBaselineFile(home, dir).version, 1);
+  const zna023 = () => audit({ root: dir, agents: ['all'], env: {}, baselineHome: home }).findings.filter((f) => f.id === 'ZNA023');
+  assert.deepEqual(zna023(), [], 'an update alone does not report the entry as changed');
+  fs.writeFileSync(path.join(dir, '.codex', 'config.toml'), mcp('limit = 6'));
+  const f = zna023();
+  assert.equal(f.length, 1, 'a real change is still reported against a version 1 baseline');
+  assert.match(f[0].detail, /docs/);
+});
+
+test('baseline: a version 1 hash of the same value is what the older zn-gate wrote', () => {
+  assert.equal(shaV1({ a: 1 }), require('crypto').createHash('sha256').update('{"a":1}').digest('hex'));
+  assert.equal(shaV1(5n), require('crypto').createHash('sha256').update('"5"').digest('hex'));
+  assert.deepEqual(parseToml('a = 1\n').data.a, 1);
+});
