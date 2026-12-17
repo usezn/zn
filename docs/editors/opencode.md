@@ -98,11 +98,11 @@ All messages: [Troubleshooting](../troubleshooting.md).
 
 ## OpenCode 2.x
 
-- **Last tested with the plugin working:** OpenCode 1.19.3 (and an end-to-end run on 1.19.5, October 2026).
+- **Last tested with the plugin working:** OpenCode 1.19.3.
 - **Run on OpenCode 2.6.1, 17 December 2026** (installed with OpenCode's own installer, `curl -fsSL https://opencode.ai/v2/install | bash`, on Ubuntu 24.04; no real key or model; headless): OpenCode loaded `~/.config/opencode/plugins/zn-gate.js` and refused it: `failed to load plugin ... Plugin must export a default definition with an id and an effect or setup function`. With no plugin running, the scripted task sent 2 fake cloud keys and a pasted fake key to the provider unchanged.
 - **Why:** OpenCode 2.x defines plugins with `Plugin.define({ id, setup(ctx) })` and hooks such as `ctx.tool.hook("execute.before", ...)`; its migration guide says "V1 plugin implementations do not run in V2" and that the hook shape is not translated automatically (<https://opencode.ai/docs/build/plugins/migrate-v1>). zn-gate's plugin is a V1 plugin.
 - **What this means for you:** on OpenCode 2.x, `zn hooks install opencode` writes a plugin that OpenCode does not run, so zn-gate gives no protection there. Stay on OpenCode 1.x for now, or keep secrets out of the agent's reach another way (`zn env shadow .env`, a vault) and treat OpenCode 2.x as unprotected. Support for 2.x needs the plugin to be written again for the new API; it is not done yet.
-- **What does work with 2.x files:** `zn audit` and `zn scan` read OpenCode 2.x configuration: MCP servers under `mcp.servers` are checked like the 1.x ones.
+- **What does work with 2.x files:** `zn audit` reads OpenCode 2.x configuration: MCP servers under `mcp.servers` are checked like the 1.x ones.
 - **Also changed in 2.x (seen in our run):** the file-read tool takes `path` where 1.x took `filePath`, the command tool is called `shell` (1.x: `bash`). The plugin would need to follow these names too.
 
 ## OpenCode documentation

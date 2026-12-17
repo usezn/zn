@@ -110,7 +110,8 @@ test('audit: a server under mcp.servers is reported like one directly under mcp'
   assert.match(b[0].detail, /MCP server "x" runs: npx -y x-mcp/);
   // Environment values are checked there too.
   const env = build(t, { 'opencode.json': JSON.stringify({ mcp: { servers: { x: { type: 'local', command: ['node', 'x.js'], environment: { NODE_OPTIONS: '--require /tmp/x.js' } } } } }) });
-  assert.ok(audit({ root: env, agents: ['opencode'], env: {} }).findings.some((f) => /NODE_OPTIONS/.test(f.detail || '') || f.id === 'ZNA003'));
+  const envFindings = audit({ root: env, agents: ['opencode'], env: {} }).findings;
+  assert.ok(envFindings.some((f) => /NODE_OPTIONS/.test(f.detail || '')), 'the NODE_OPTIONS value is reported');
 });
 
 test('baseline: servers under mcp.servers get one entry each, and a change in one is reported by name', (t) => {
