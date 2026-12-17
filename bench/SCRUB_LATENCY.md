@@ -48,3 +48,10 @@ Cold process: p50 69.5 ms, against 45.0 ms for a bare `node -e 0`.
 | 64 KB | 5 ms | 10 ms |
 
 The limits leave about 3x headroom over the slowest machine measured. A whole hook process also pays Node startup, which dominates: tens of milliseconds against one or two for the engine.
+
+Two things keep the gate steady on slow shared runners without loosening it for a real slowdown:
+
+- Every size is measured in three passes and the gate uses the median p50 and p95 of the passes, so one noisy stretch cannot fail a run alone.
+- Before each 64 KB pass the bench times a fixed piece of work that does not call the engine (regex scans over the same payload, about 4.4 ms on the Linux machine the limits come from). The limits are multiplied by how much slower than that the runner is, never below 1 and never above 3. A runner that is twice as slow everywhere gets twice the limits; a slowdown inside the engine leaves the calibration unchanged and fails at the normal limits. The scale and the calibration are in the JSON report (`latency.speed_scale`, `latency.calibration_ms`).
+
+`node --test bench/leak_bench_gate.test.js` covers the gate: normal timings, a runner twice as slow, and a delay injected only inside the measured function.
