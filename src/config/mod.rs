@@ -731,6 +731,14 @@ pub struct LoopBreakerConfig {
     /// Time window for repeat detection (seconds)
     #[serde(default = "default_window")]
     pub window_seconds: u64,
+    /// Most distinct calls one agent may make inside the window. Past it, further calls from that
+    /// agent are refused (not executed) until older ones leave the window. Never below `max_repeats + 1`.
+    #[serde(default = "default_max_distinct_calls_per_agent")]
+    pub max_distinct_calls_per_agent: usize,
+    /// Most agent ids tracked at once. When it is reached, the agent idle for the longest is dropped
+    /// to make room, so made-up agent ids cannot lock out a real agent.
+    #[serde(default = "default_max_tracked_agents")]
+    pub max_tracked_agents: usize,
 }
 
 impl Default for LoopBreakerConfig {
@@ -739,10 +747,18 @@ impl Default for LoopBreakerConfig {
             enabled: true,
             max_repeats: 3,
             window_seconds: 60,
+            max_distinct_calls_per_agent: 256,
+            max_tracked_agents: 4096,
         }
     }
 }
 
+fn default_max_distinct_calls_per_agent() -> usize {
+    256
+}
+fn default_max_tracked_agents() -> usize {
+    4096
+}
 fn default_max_repeats() -> usize {
     3
 }

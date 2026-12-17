@@ -1,0 +1,2 @@
+### Fixed
+- The Rust gateway's loop breaker no longer locks out a real agent when made-up agent ids fill its table: at the limit it now drops the agent idle for the longest instead of refusing new ones. The two limits are now settings, `loop_breaker.max_distinct_calls_per_agent` (default 256) and `loop_breaker.max_tracked_agents` (default 4096), and the refusal for too many distinct calls now says the call was not executed, which limit was hit and how to change it.

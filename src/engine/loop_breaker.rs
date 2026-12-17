@@ -9,11 +9,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-/// Most agents tracked at once. Only agents whose window has expired are dropped to make room;
-/// when every slot is live, a new agent is refused rather than forgetting a protected history.
+/// Default for `loop_breaker.max_tracked_agents`: most agents tracked at once. Agents whose window
+/// has expired are dropped first; when every slot is still live, the agent idle for the longest is
+/// dropped, so a flood of made-up agent ids never locks a real agent out.
+#[cfg(test)]
 const MAX_TRACKED_AGENTS: usize = 4096;
-/// Most calls kept per agent inside the window. Never below `max_repeats + 1`.
-/// When an agent would exceed it, the call is refused rather than forgetting a call still in the window.
+/// Default for `loop_breaker.max_distinct_calls_per_agent`: most calls kept per agent inside the
+/// window. Never below `max_repeats + 1`. When an agent would exceed it, the call is refused rather
+/// than forgetting a call still in the window.
+#[cfg(test)]
 const MAX_ACTIONS_PER_AGENT: usize = 256;
 /// Longest tool name shown in an error message.
 const MAX_TOOL_NAME_SHOWN: usize = 128;
@@ -58,7 +62,7 @@ pub struct LoopBreaker {
     hasher: RandomState,
     calls: AtomicU64,
     /// Serialises admission of new agents. Every insertion of a key happens in `admit`, under this
-    /// mutex, right after the capacity check, so the map can never grow past `MAX_TRACKED_AGENTS`.
+    /// mutex, right after the capacity check, so the map can never grow past `max_tracked_agents`.
     admission: Mutex<()>,
     /// Test-only hook run once, just before the agent lookup, to interleave a sweep and other agents.
     #[cfg(test)]
@@ -110,7 +114,10 @@ impl LoopBreaker {
         // An existing agent is reached through a guard that cannot create the key, and the guard keeps
         // a concurrent sweep from removing the entry while it is used. A missing agent goes through
         // `admit`, the only place that inserts a key.
-        let max_entries = MAX_ACTIONS_PER_AGENT.max(self.config.max_repeats.saturating_add(1));
+        let max_entries = self
+            .config
+            .max_distinct_calls_per_agent
+            .max(self.config.max_repeats.saturating_add(1));
         let mut agent_history = match self.history.get_mut(&key) {
             Some(guard) => guard,
             None => self.admit(key, now, window)?,
@@ -137,7 +144,7 @@ impl LoopBreaker {
         // Fail safe: never forget a call that is still inside the window to make room.
         if agent_history.total_entries() >= max_entries {
             return Err(format!(
-                "Recursive loop protection: more than {max_entries} distinct calls in {}s from one agent",
+                "Recursive loop protection: this call was NOT executed. This agent already made {max_entries} distinct calls in the last {}s, which is the limit (loop_breaker.max_distinct_calls_per_agent). Wait for older calls to leave the window, or raise the limit in the zn configuration if this volume is legitimate.",
                 self.config.window_seconds
             ));
         }
@@ -164,14 +171,8 @@ impl LoopBreaker {
         if let Some(existing) = self.history.get_mut(&key) {
             return Ok(existing);
         }
-        if self.history.len() >= MAX_TRACKED_AGENTS && !self.make_room(now, window) {
-            tracing::warn!(
-                "loop breaker: {MAX_TRACKED_AGENTS} agents are active within the window, refusing a new agent"
-            );
-            return Err(format!(
-                "Recursive loop protection: more than {MAX_TRACKED_AGENTS} agents active in {}s",
-                self.config.window_seconds
-            ));
+        if self.history.len() >= self.max_tracked_agents() {
+            self.make_room(now, window);
         }
         let mut slot = self.history.entry(key).or_default();
         // `last_seen` keeps a concurrent sweep from dropping the slot before the call is recorded.
@@ -185,11 +186,30 @@ impl LoopBreaker {
             .retain(|_, h| h.last_seen.is_some_and(|t| now.duration_since(t) <= window));
     }
 
-    /// Free a slot for a new agent by dropping agents whose window has expired.
-    /// Returns false when every slot is still live: nothing live is ever dropped.
-    fn make_room(&self, now: Instant, window: Duration) -> bool {
+    /// Free a slot for a new agent: first drop agents whose window has expired, then, if every slot
+    /// is still live, the agent idle for the longest. The agent id is a label the client chooses, so
+    /// refusing new ids at the cap would let made-up ids lock real agents out. Called under the
+    /// admission mutex, so only one slot is freed per admitted agent.
+    fn make_room(&self, now: Instant, window: Duration) {
+        let cap = self.max_tracked_agents();
         self.sweep_idle(now, window);
-        self.history.len() < MAX_TRACKED_AGENTS
+        while self.history.len() >= cap {
+            let oldest = self
+                .history
+                .iter()
+                .min_by_key(|e| e.value().last_seen)
+                .map(|e| *e.key());
+            match oldest {
+                Some(k) => {
+                    self.history.remove(&k);
+                }
+                None => break,
+            }
+        }
+    }
+
+    fn max_tracked_agents(&self) -> usize {
+        self.config.max_tracked_agents.max(1)
     }
 
     fn compute_hash(&self, text: &str) -> u64 {
@@ -228,6 +248,7 @@ mod tests {
             enabled,
             max_repeats,
             window_seconds: 60,
+            ..LoopBreakerConfig::default()
         })
     }
 
@@ -269,7 +290,10 @@ mod tests {
                 .map(|h| h.join().unwrap())
                 .filter(|ok| *ok)
                 .count();
-            assert_eq!(admitted, 1, "round {round}: exactly one slot was free");
+            assert_eq!(
+                admitted, THREADS,
+                "round {round}: the oldest agents make room"
+            );
             assert_eq!(lb.history.len(), MAX_TRACKED_AGENTS, "round {round}");
         }
     }
@@ -296,10 +320,11 @@ mod tests {
             assert_eq!(lb.history.len(), MAX_TRACKED_AGENTS - 1);
             assert!(lb.check_and_record("newcomer", "shell", "{}").is_ok());
         }));
-        assert!(lb.check_and_record("victim", "shell", "{}").is_err());
+        // The map is full again, so the agent idle for the longest makes room for the victim.
+        assert!(lb.check_and_record("victim", "shell", "{}").is_ok());
         assert_eq!(lb.history.len(), MAX_TRACKED_AGENTS);
         assert!(lb.history.contains_key(&agent_key("newcomer")));
-        assert!(!lb.history.contains_key(&agent_key("victim")));
+        assert!(lb.history.contains_key(&agent_key("victim")));
     }
 
     #[test]
@@ -455,35 +480,85 @@ mod tests {
     }
 
     #[test]
-    fn live_agents_are_never_evicted_and_a_new_agent_is_refused_when_full() {
+    fn made_up_agent_ids_cannot_lock_out_a_real_agent() {
         let lb = breaker(true, 3);
-        for _ in 0..3 {
-            assert!(lb.check_and_record("original", "shell", "{}").is_ok());
-        }
-        assert!(lb.check_and_record("original", "shell", "{}").is_err());
-        for i in 0..(MAX_TRACKED_AGENTS - 1) {
+        for i in 0..(MAX_TRACKED_AGENTS * 2) {
             assert!(lb
-                .check_and_record(&format!("agent-{i}"), "shell", "{}")
+                .check_and_record(&format!("fake-{i}"), "shell", "{}")
                 .is_ok());
         }
         assert_eq!(lb.history.len(), MAX_TRACKED_AGENTS);
-        // A new ID is refused and nothing live is dropped.
-        assert!(lb.check_and_record("extra", "shell", "{}").is_err());
-        assert_eq!(lb.history.len(), MAX_TRACKED_AGENTS);
-        assert!(!lb.history.contains_key(&agent_key("extra")));
-        assert!(lb.history.contains_key(&agent_key("agent-0")));
-        // The original loop is still blocked.
-        assert!(lb.check_and_record("original", "shell", "{}").is_err());
-        // Once the windows expire, new agents are accepted again.
-        let old = Instant::now()
-            .checked_sub(Duration::from_secs(120))
-            .expect("instant should support a 120 s offset");
-        age_agent(&lb, "original", old);
-        for i in 0..(MAX_TRACKED_AGENTS - 1) {
-            age_agent(&lb, &format!("agent-{i}"), old);
+        // A real agent arriving after the flood is admitted and its loop is still caught.
+        for _ in 0..3 {
+            assert!(lb.check_and_record("real", "shell", "{}").is_ok());
         }
-        assert!(lb.check_and_record("extra", "shell", "{}").is_ok());
-        assert!(lb.history.len() <= MAX_TRACKED_AGENTS);
+        assert!(lb.check_and_record("real", "shell", "{}").is_err());
+        assert_eq!(lb.history.len(), MAX_TRACKED_AGENTS);
+        // The oldest fake ids were the ones dropped, not the recent ones.
+        assert!(!lb.history.contains_key(&agent_key("fake-0")));
+    }
+
+    #[test]
+    fn configured_agent_table_size_is_honoured() {
+        let lb = LoopBreaker::new(LoopBreakerConfig {
+            max_tracked_agents: 8,
+            ..LoopBreakerConfig::default()
+        });
+        for i in 0..100 {
+            assert!(lb
+                .check_and_record(&format!("a-{i}"), "shell", "{}")
+                .is_ok());
+        }
+        assert_eq!(lb.history.len(), 8);
+        assert!(lb.history.contains_key(&agent_key("a-99")));
+    }
+
+    #[test]
+    fn configured_distinct_call_cap_blocks_with_a_clear_message() {
+        let lb = LoopBreaker::new(LoopBreakerConfig {
+            max_distinct_calls_per_agent: 10,
+            ..LoopBreakerConfig::default()
+        });
+        for i in 0..10 {
+            let args = format!("{{\"n\":{i}}}");
+            assert!(lb.check_and_record("agent-1", "shell", &args).is_ok());
+        }
+        let err = lb
+            .check_and_record("agent-1", "shell", "{\"n\":99}")
+            .unwrap_err();
+        assert!(err.contains("NOT executed"), "{err}");
+        assert!(err.contains("10 distinct calls"), "{err}");
+        assert!(
+            err.contains("loop_breaker.max_distinct_calls_per_agent"),
+            "{err}"
+        );
+        assert!(err.contains("60s"), "{err}");
+    }
+
+    #[test]
+    fn higher_configured_distinct_call_cap_lets_more_calls_through() {
+        let lb = LoopBreaker::new(LoopBreakerConfig {
+            max_distinct_calls_per_agent: 1000,
+            ..LoopBreakerConfig::default()
+        });
+        for i in 0..(MAX_ACTIONS_PER_AGENT + 100) {
+            let args = format!("{{\"n\":{i}}}");
+            assert!(lb.check_and_record("agent-1", "shell", &args).is_ok());
+        }
+    }
+
+    #[test]
+    fn default_caps_are_unchanged() {
+        let c = LoopBreakerConfig::default();
+        assert_eq!(c.max_distinct_calls_per_agent, MAX_ACTIONS_PER_AGENT);
+        assert_eq!(c.max_tracked_agents, MAX_TRACKED_AGENTS);
+        assert_eq!(
+            (c.max_distinct_calls_per_agent, c.max_tracked_agents),
+            (256, 4096)
+        );
+        let parsed: LoopBreakerConfig = serde_json::from_str("{}").unwrap();
+        assert_eq!(parsed.max_distinct_calls_per_agent, 256);
+        assert_eq!(parsed.max_tracked_agents, 4096);
     }
 
     #[test]
