@@ -1,7 +1,7 @@
 'use strict';
 // Shapes of config text that lib/audit/parse.js (the JSONC and TOML readers behind
-// `zn audit` and the Codex checks) reads or refuses. Cases marked with `skip` document
-// a known gap; each skip reason names the finding in the audit notes, so the case
+// `zn audit` and the editor config checks) reads or refuses. Cases marked with `skip` document
+// a known gap; each skip reason describes the gap, so the case
 // can be switched on when the reader is fixed. Fictitious values only.
 
 const test = require('node:test');
@@ -54,7 +54,7 @@ test('TOML: values that are not TOML are refused', () => {
 test('TOML: arrays, inline tables and keys the Codex files use', () => {
   const d = plain(ok([
     'true = 1', '1234 = 2', '"" = 3', 'a . b = 4', '[ x . y ]', 'k = [1, "s", true,]', 'i = {p = 1, "q.r" = 2}',
-    '[hooks.state."/home/user/.codex/hooks.json:pre_tool_use:0:0"]', 'enabled = false',
+    '[hooks.state."/example/hooks.json:pre_tool_use:0:0"]', 'enabled = false',
     '[[arr]]', 'n = 1', '[arr.sub]', 'm = 2', '[[arr]]', 'n = 3',
   ].join('\n')));
   assert.equal(d.true, 1);
@@ -63,7 +63,7 @@ test('TOML: arrays, inline tables and keys the Codex files use', () => {
   assert.equal(d.a.b, 4);
   assert.deepEqual(d.x.y.k, [1, 's', true]);
   assert.equal(d.x.y.i['q.r'], 2);
-  assert.equal(d.hooks.state['/home/user/.codex/hooks.json:pre_tool_use:0:0'].enabled, false);
+  assert.equal(d.hooks.state['/example/hooks.json:pre_tool_use:0:0'].enabled, false);
   assert.deepEqual(d.arr, [{ n: 1, sub: { m: 2 } }, { n: 3 }]);
 });
 
@@ -111,7 +111,7 @@ test('TOML: nesting far deeper than any config is refused as an Error, not a cra
 
 /* ------------------------------ TOML: known gaps (skipped) ------------------------------ */
 
-test('TOML: \\u, \\U, \\r, \\b and \\f escapes in a multi-line basic string are decoded', { skip: 'finding F1: multiline() only decodes \\", \\\\, \\n, \\t' }, () => {
+test('TOML: \\u, \\U, \\r, \\b and \\f escapes in a multi-line basic string are decoded', { skip: 'known gap: multiline() only decodes \\", \\\\, \\n, \\t' }, () => {
   assert.equal(ok('a = """x\\u0041y"""\n').a, 'xAy');
   assert.equal(ok('a = """x\\U00000041y"""\n').a, 'xAy');
   assert.equal(ok('a = """x\\ry"""\n').a, 'x\ry');
@@ -119,67 +119,67 @@ test('TOML: \\u, \\U, \\r, \\b and \\f escapes in a multi-line basic string are 
   assert.equal(ok('a = """x\\fy"""\n').a, 'x\fy');
 });
 
-test('TOML: the single-line and multi-line basic strings agree on a value', { skip: 'finding F1: "\\u0041" gives A, """\\u0041""" gives the six characters' }, () => {
+test('TOML: the single-line and multi-line basic strings agree on a value', { skip: 'known gap: "\\u0041" gives A, """\\u0041""" gives the six characters' }, () => {
   assert.equal(ok('a = "\\u0041"\nb = """\\u0041"""\n').a, ok('a = "\\u0041"\nb = """\\u0041"""\n').b);
 });
 
-test('TOML: a line-ending backslash may be followed by spaces before the newline', { skip: 'finding F9: only a backslash directly before the newline is a continuation' }, () => {
+test('TOML: a line-ending backslash may be followed by spaces before the newline', { skip: 'known gap: only a backslash directly before the newline is a continuation' }, () => {
   assert.equal(ok('a = """x\\ \n   y"""\n').a, 'xy');
 });
 
-test('TOML: an escaped quote before the closing run of quotes does not end the string early', { skip: 'finding F2: indexOf finds the escaped quote as the start of the delimiter' }, () => {
+test('TOML: an escaped quote before the closing run of quotes does not end the string early', { skip: 'known gap: indexOf finds the escaped quote as the start of the delimiter' }, () => {
   assert.equal(ok('a = """a\\""" b"""\n').a, 'a""" b');
 });
 
-test('TOML: a backslash-newline is refused in a single-line basic string', { skip: 'finding F3: accepted, and the line counter does not advance' }, () => {
+test('TOML: a backslash-newline is refused in a single-line basic string', { skip: 'known gap: accepted, and the line counter does not advance' }, () => {
   refused('a = "x\\\ny"\n');
 });
 
-test('TOML: the line of an error after a backslash-newline inside a basic string is right', { skip: 'finding F3: reports line 3, the error is on line 4' }, () => {
+test('TOML: the line of an error after a backslash-newline inside a basic string is right', { skip: 'known gap: reports line 3, the error is on line 4' }, () => {
   assert.throws(() => parseToml('a = "x\\\ny"\nb = 1\nc = bad bad\n'), (e) => e.line === 4);
 });
 
-test('TOML: a duplicate key is refused', { skip: 'finding F5: the last value wins silently' }, () => {
+test('TOML: a duplicate key is refused', { skip: 'known gap: the last value wins silently' }, () => {
   refused('a = 1\na = 2\n');
   refused('a.b = 1\na.b = 2\n');
   refused('a = 1\n"a" = 2\n');
   refused('a = {x = 1, x = 2}\n');
 });
 
-test('TOML: a table defined twice, or over a value, is refused', { skip: 'finding F5: tables merge, a scalar is replaced by a table' }, () => {
+test('TOML: a table defined twice, or over a value, is refused', { skip: 'known gap: tables merge, a scalar is replaced by a table' }, () => {
   refused('[a]\nx = 1\n[a]\ny = 2\n');
   refused('a = 1\n[a]\nx = 1\n');
   refused('a = 1\na.b = 2\n');
   refused('a.b = 1\n[a]\nc = 2\n');
 });
 
-test('TOML: an inline table and a static array cannot be extended later', { skip: 'finding F5: both are extended' }, () => {
+test('TOML: an inline table and a static array cannot be extended later', { skip: 'known gap: both are extended' }, () => {
   refused('a = {x = 1}\n[a]\ny = 2\n');
   refused('a = [1]\n[[a]]\nx = 1\n');
   refused('[a.b]\ny = 1\n[[a]]\nx = 2\n');
 });
 
-test('TOML: integers and floats follow the format', { skip: 'finding F5: leading zeros, stray underscores and bare dots read as numbers' }, () => {
+test('TOML: integers and floats follow the format', { skip: 'known gap: leading zeros, stray underscores and bare dots read as numbers' }, () => {
   for (const src of ['a = 012\n', 'a = 1__0\n', 'a = 1_\n', 'a = 0x_f\n', 'a = 1.\n', 'a = .5\n']) refused(src);
 });
 
-test('TOML: integers beyond 64 bits are refused or kept exact', { skip: 'finding F5: 9223372036854775808 becomes 9223372036854776000' }, () => {
+test('TOML: integers beyond 64 bits are refused or kept exact', { skip: 'known gap: 9223372036854775808 becomes 9223372036854776000' }, () => {
   const v = ok('a = 9223372036854775808\n').a;
   assert.ok(typeof v === 'bigint' || String(v) === '9223372036854775808');
 });
 
-test('TOML: a date that is not a date, or has trailing text, is refused', { skip: 'finding F5: only the leading digits are checked' }, () => {
+test('TOML: a date that is not a date, or has trailing text, is refused', { skip: 'known gap: only the leading digits are checked' }, () => {
   refused('a = 9999-99-99\n');
   refused('a = 2024-01-01junk\n');
 });
 
-test('TOML: control characters in a string are refused', { skip: 'finding F5: NUL and U+0001 read through' }, () => {
+test('TOML: control characters in a string are refused', { skip: 'known gap: NUL and U+0001 read through' }, () => {
   refused('a = "x\u0000y"\n');
   refused('a = "x\u0001y"\n');
   refused('a = 1 # \u0001\n');
 });
 
-test('TOML: an escape the format does not define is refused', { skip: 'finding F5: "\\q" reads as "q", "\\e" as "e", "\\x41" as "x41"; the multi-line form keeps the backslash instead' }, () => {
+test('TOML: an escape the format does not define is refused', { skip: 'known gap: "\\q" reads as "q", "\\e" as "e", "\\x41" as "x41"; the multi-line form keeps the backslash instead' }, () => {
   refused('a = "x\\qy"\n');
   refused('a = """x\\qy"""\n');
 });
@@ -230,12 +230,12 @@ test('JSONC: a __proto__ key is an own property, not the prototype', () => {
 
 /* ------------------------------ JSONC: known gaps (skipped) ------------------------------ */
 
-test('JSONC: the line of an error is right when the engine message has no position', { skip: 'finding F4: "Unexpected token" messages carry no position, the line falls back to 1' }, () => {
+test('JSONC: the line of an error is right when the engine message has no position', { skip: 'known gap: "Unexpected token" messages carry no position, the line falls back to 1' }, () => {
   assert.throws(() => parseJsonc('{\n"a":1,\n"b":NaN}'), (e) => e.line === 3);
   assert.throws(() => parseJsonc('{\n"a":1,\n"b":x}'), (e) => e.line === 3);
 });
 
-test('JSONC: a comma with nothing around it, and an unterminated block comment, are refused', { skip: 'finding F6: {,} and [,] read as empty, a block comment may run to the end of the file' }, () => {
+test('JSONC: a comma with nothing around it, and an unterminated block comment, are refused', { skip: 'known gap: {,} and [,] read as empty, a block comment may run to the end of the file' }, () => {
   assert.throws(() => parseJsonc('{,}'), Error);
   assert.throws(() => parseJsonc('[,]'), Error);
   assert.throws(() => parseJsonc('{"a":1} /* x'), Error);
