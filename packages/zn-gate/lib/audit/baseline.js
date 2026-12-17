@@ -17,7 +17,7 @@
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
-const { parseJsonc, parseToml } = require('./parse');
+const { parseJsonc, parseToml, openCodeMcp } = require('./parse');
 
 const MAX_FILE = 1024 * 1024;
 const MAX_HASHED = 8 * 1024 * 1024;
@@ -247,7 +247,12 @@ function surfaceOf(root) {
   for (const [rel, field] of MCP_FILES) {
     const j = read(rel);
     const servers = j && j[field];
-    if (servers && typeof servers === 'object') for (const name of Object.keys(servers).sort()) out[rel + '#mcp:' + name] = sha(canon(servers[name]));
+    if (servers && typeof servers === 'object') {
+      // OpenCode 2.x keeps its servers under mcp.servers, 1.x directly under mcp.
+      const { flat, nested } = field === 'mcp' ? openCodeMcp(servers) : { flat: servers, nested: null };
+      for (const name of Object.keys(flat).sort()) out[rel + '#mcp:' + name] = sha(canon(flat[name]));
+      if (nested) for (const name of Object.keys(nested).sort()) out[rel + '#mcp.servers:' + name] = sha(canon(nested[name]));
+    }
   }
   for (const rel of SETTINGS_FILES) {
     const j = read(rel);
