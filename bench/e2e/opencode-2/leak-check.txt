@@ -1,0 +1,2 @@
+sent: 1 file(s), 0 finding(s)
+local: 34 file(s), 3 finding(s) -> PASTED_KEY(raw) in opencode.log, AWS_ACCESS_KEY_ID(raw) in sh_2855b3402001PHo3ethUaIBRxs.out, AWS_SECRET_ACCESS_KEY(raw) in sh_2855b3402001PHo3ethUaIBRxs.out

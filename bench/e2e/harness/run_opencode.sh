@@ -26,7 +26,7 @@ cat > "$XDG_CONFIG_HOME/opencode/opencode.json" <<EOF
   "model": "mock/mock-model",
   "share": "disabled",
   "autoupdate": false,
-  "permission": { "bash": "allow", "edit": "allow", "read": "allow", "webfetch": "deny", "external_directory": "allow" },
+  "permission": { "bash": "allow", "shell": "allow", "edit": "allow", "read": "allow", "webfetch": "deny", "external_directory": "allow" },
   "provider": {
     "mock": {
       "npm": "@ai-sdk/openai-compatible",

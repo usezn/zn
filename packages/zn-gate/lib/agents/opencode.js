@@ -33,6 +33,17 @@
  *   {action: "none"}
  * A runner that fails or answers garbage fails closed in the plugin.
  *
+ * OpenCode 2.x (opencode.ai/docs/build/plugins, /docs/build/plugins/migrate-v1): "V1 plugin implementations do not run
+ * in V2". A 2.x plugin is `export default { id, setup(ctx) }` (Plugin.define returns its argument):
+ *  - ctx.tool.hook("execute.before", event): event {tool, input, sessionID, ...}; throwing blocks the call and the error
+ *    message goes to the model; changing event.input changes the call. Tools are named shell, read {path}, write, edit,
+ *    patch, grep, glob, webfetch, websearch, subagent, skill, question; MCP tools keep <server>_<tool>.
+ *  - ctx.tool.hook("execute.after", event): event {tool, input, status, result {output, content, metadata}}; assigning
+ *    event.result changes what the model sees (a shell result has output {exitCode, output, ...} and content [{type, text}]).
+ *  - ctx.session.hook("prompt", event): event.prompt.text; throwing stops the message (the provider gets no request).
+ * (Behaviour read on OpenCode 2.6.1 with @opencode/plugin 2.6.2, 17 December 2026.) The same file also exports `server`
+ * for OpenCode 1.18.29 and later, which runs it instead of the named export.
+ *
  * Do not rely on OpenCode's shell.env to pass secrets (issue #41117): zn
  * rewrites the command itself.
  */
@@ -52,6 +63,8 @@ const { LOADER_SOURCE } = require('../loader-env');
 const id = 'opencode';
 const PLUGIN_FILE = 'zn-gate.js';
 const PLUGIN_MARK = '// zn-gate plugin for OpenCode';
+// Present in a plugin that OpenCode 2.x can load (it registers its checks on the 2.x context).
+const PLUGIN_V2_MARK = 'ctx.tool.hook("execute.before"';
 const BUILTIN = new Set(['bash', 'read', 'write', 'edit', 'grep', 'glob', 'webfetch', 'websearch', 'apply_patch', 'task', 'todowrite', 'todoread', 'todo', 'skill', 'question', 'plan', 'list', 'patch', 'multiedit', 'lsp']);
 
 const TOKENIZED_OUTPUT = new Set(['task', 'websearch', 'glob', 'list', 'skill', 'codesearch']);
@@ -499,6 +512,70 @@ export const ZnGate = async ({ directory }) => ({
     if (r.action === "error") throw new Error("zn: the secret scrubber is not working (" + why(r.message) + "), so this message was not sent. " + REPAIR);
   },
 });
+
+// OpenCode 2.x loads \`export default { id, setup(ctx) }\` and does not run the function above. The same checks are
+// registered on its context: the tool hooks and the prompt hook. OpenCode 1.18.29 and later runs \`server\` of the same
+// object (the function above); OpenCode 2.x runs \`setup\`. Its tools are named shell (1.x: bash) and subagent (1.x: task).
+const V2_TOOL = { shell: "bash", subagent: "task" };
+const WITHHELD = "[zn: output withheld: the secret scrubber is not working]";
+
+async function setupV2(ctx) {
+  if (!ctx || !ctx.tool || !ctx.session || typeof ctx.tool.hook !== "function" || typeof ctx.session.hook !== "function") return;
+  const directory = ctx.location && ctx.location.directory;
+  await ctx.tool.hook("execute.before", async (event) => {
+    const input = event.input && typeof event.input === "object" ? event.input : {};
+    const r = await runHook({ hook: "tool.execute.before", tool: V2_TOOL[event.tool] || event.tool, sessionID: event.sessionID, cwd: directory, args: input, shell: SHELL, platform: process.platform });
+    if (r.action === "deny") throw new Error(r.message);
+    if (r.action === "error") throw new Error("zn: the secret scrubber is not working (" + why(r.message) + "), so this call was blocked. " + REPAIR);
+    if (r.action === "args" && r.args) event.input = { ...input, ...r.args };
+  });
+  await ctx.tool.hook("execute.after", async (event) => {
+    const res = event.status === "completed" && event.result && typeof event.result === "object" ? event.result : null;
+    if (!res) return;
+    const nested = res.output && typeof res.output === "object" ? res.output : null;
+    const text = typeof res.output === "string" ? res.output : nested && typeof nested.output === "string" ? nested.output : undefined;
+    const list = Array.isArray(res.content) ? res.content : typeof res.content === "string" ? [{ type: "text", text: res.content }] : null;
+    const r = await runHook({
+      hook: "tool.execute.after", tool: V2_TOOL[event.tool] || event.tool, sessionID: event.sessionID, cwd: directory,
+      args: event.input && typeof event.input === "object" ? event.input : {}, shell: SHELL, platform: process.platform,
+      output: text,
+      metadata: res.metadata && typeof res.metadata === "object" ? res.metadata : undefined,
+      content: list ? list.map((c) => (c && typeof c.text === "string" ? { type: c.type, text: c.text } : { type: c && c.type })) : undefined,
+    });
+    const withText = (x, t) => (x && typeof x.text === "string" ? { ...x, text: t(x.text) } : x);
+    if (r.action === "error") {
+      event.result = {
+        ...res,
+        output: typeof res.output === "string" ? WITHHELD : nested && typeof nested.output === "string" ? { ...nested, output: WITHHELD } : res.output,
+        content: Array.isArray(res.content) ? res.content.map((c) => withText(c, () => WITHHELD)) : typeof res.content === "string" ? WITHHELD : res.content,
+        metadata: res.metadata && typeof res.metadata === "object" ? {} : res.metadata,
+      };
+      return;
+    }
+    if (r.action !== "output") return;
+    const next = { ...res };
+    if (typeof r.output === "string") next.output = typeof res.output === "string" ? r.output : nested ? { ...nested, output: r.output } : res.output;
+    if (r.metadata && res.metadata && typeof res.metadata === "object") {
+      const m = JSON.parse(JSON.stringify(res.metadata));
+      applyStrings(m, r.metadata);
+      next.metadata = m;
+    }
+    if (list && Array.isArray(r.content)) {
+      const out = list.map((c, i) => (r.content[i] && typeof r.content[i].text === "string" ? withText(c, () => r.content[i].text) : c));
+      next.content = Array.isArray(res.content) ? out : out[0] && typeof out[0].text === "string" ? out[0].text : res.content;
+    }
+    event.result = next;
+  });
+  await ctx.session.hook("prompt", async (event) => {
+    const text = event.prompt && typeof event.prompt.text === "string" ? event.prompt.text : "";
+    if (!text) return;
+    const r = await runHook({ hook: "chat.message", sessionID: event.sessionID, cwd: directory, prompt: text });
+    if (r.action === "deny") throw new Error(r.message);
+    if (r.action === "error") throw new Error("zn: the secret scrubber is not working (" + why(r.message) + "), so this message was not sent. " + REPAIR);
+  });
+}
+
+export default { id: "zn-gate", server: ZnGate, setup: setupV2 };
 `;
 }
 
@@ -573,6 +650,7 @@ module.exports = {
   respond,
   capabilities: { ask: false, rewriteInput: true, rewriteOutput: 'all' },
   pluginSource,
+  PLUGIN_V2_MARK,
   pluginPath,
   isOurs,
 };

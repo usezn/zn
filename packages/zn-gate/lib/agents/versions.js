@@ -11,7 +11,8 @@ const os = require('os');
 const { spawnSync } = require('child_process');
 const TESTED = require('./tested-versions.json').agents;
 
-const VERSION_RE = /\b(\d{1,6})\.(\d{1,6})\.(\d{1,6})\b/;
+// A version may start with a v (OpenCode 2.x prints "opencode v2.6.1").
+const VERSION_RE = /(?<![0-9A-Za-z.])v?(\d{1,6})\.(\d{1,6})\.(\d{1,6})\b/;
 
 function parts(v) {
   const m = VERSION_RE.exec(String(v));
@@ -44,10 +45,11 @@ function foundVersion(id, opts = {}) {
     for (const k of ['SystemRoot', 'ComSpec', 'PATHEXT', 'APPDATA', 'LOCALAPPDATA']) if (env[k]) bare[k] = env[k];
   }
   try {
-    const r = spawnSync(file, ['--version'], { env: bare, cwd: os.tmpdir(), timeout: opts.timeoutMs || 2000, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 65536, windowsHide: true });
+    const r = spawnSync(file, ['--version'], { env: bare, cwd: os.tmpdir(), timeout: opts.timeoutMs || 2000, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 65536, windowsHide: true });
     if (r.error || r.status !== 0) return null;
-    const m = VERSION_RE.exec(String(r.stdout || '').slice(0, 4096));
-    return m ? m[0] : null;
+    // OpenCode 2.x prints its version on standard error; only the first version number found is kept.
+    const m = VERSION_RE.exec(String(r.stdout || '').slice(0, 4096)) || VERSION_RE.exec(String(r.stderr || '').slice(0, 4096));
+    return m ? m[0].replace(/^v/, '') : null;
   } catch (_) {
     return null;
   }
