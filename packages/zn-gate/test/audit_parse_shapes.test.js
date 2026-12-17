@@ -51,7 +51,7 @@ test('TOML: values that are not TOML are refused', () => {
   }
 });
 
-test('TOML: arrays, inline tables and keys the Codex files use', () => {
+test('TOML: arrays, inline tables and keys that editor config files use', () => {
   const d = plain(ok([
     'true = 1', '1234 = 2', '"" = 3', 'a . b = 4', '[ x . y ]', 'k = [1, "s", true,]', 'i = {p = 1, "q.r" = 2}',
     '[hooks.state."/example/hooks.json:pre_tool_use:0:0"]', 'enabled = false',
