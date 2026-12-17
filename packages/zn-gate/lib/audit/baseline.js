@@ -51,9 +51,10 @@ const DEVCONTAINER_KEYS = ['initializeCommand', 'onCreateCommand', 'updateConten
 // Hash format of the baseline file. Version 1 hashed the plain JSON of a value; version 2 hashes a type-tagged form.
 const HASH_VERSION = 2;
 
-/* Version 1 (baselines saved before the tagged form). A BigInt cannot be written by JSON.stringify: it is written as its digits. */
+/* Version 1 (baselines saved before the tagged form). The earlier zn-gate read every TOML integer as a Number, rounded
+   past 2^53, and hashed that number: a BigInt is hashed as the same rounded Number, so an unchanged value matches. */
 function shaV1(value) {
-  return crypto.createHash('sha256').update(JSON.stringify(value, (_k, v) => (typeof v === 'bigint' ? v.toString() : v))).digest('hex');
+  return crypto.createHash('sha256').update(JSON.stringify(value, (_k, v) => (typeof v === 'bigint' ? Number(v) : v))).digest('hex');
 }
 
 /* Every value as an array that starts with its type, so no value of one type can be written like a value of another:

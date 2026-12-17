@@ -70,6 +70,22 @@ test('baseline: a new baseline is saved as version 2, and a version 1 baseline i
 
 test('baseline: a version 1 hash of the same value is what the older zn-gate wrote', () => {
   assert.equal(shaV1({ a: 1 }), require('crypto').createHash('sha256').update('{"a":1}').digest('hex'));
-  assert.equal(shaV1(5n), require('crypto').createHash('sha256').update('"5"').digest('hex'));
+  assert.equal(shaV1(5n), shaV1(5));
+  assert.equal(shaV1(9007199254740993n), shaV1(9007199254740992));
   assert.deepEqual(parseToml('a = 1\n').data.a, 1);
+});
+
+test('baseline: a version 1 entry with 64-bit integers has the hash the previous release (v1.18.0) computed', (t) => {
+  // The expected hash was computed by running the lib of the v1.18.0 package over this very file; that release read
+  // each integer as a Number (9007199254740993 as 9007199254740992) and hashed it.
+  const toml = '[mcp_servers.docs]\ncommand = "node"\nargs = ["a.js"]\nlimit = 9007199254740993\nbig = 9223372036854775807\n'
+    + 'neg = -9223372036854775808\nhex = 0x7FFFFFFFFFFFFFFF\nsmall = 5\n';
+  const { s } = surface(t, toml, { hashVersion: 1 });
+  assert.equal(s[KEY], 'bda9c3a26b18a049b7096763eb25d6a087607daae5568c96912c9e4b6af5e2a7');
+  // And a baseline of that release still compares as unchanged after the update.
+  const home = tempDir(t, 'zn-home-');
+  const { dir } = surface(t, toml);
+  fs.writeFileSync(bl.baselinePath(home, dir), JSON.stringify({ version: 1, approved_at: new Date().toISOString(), entries: { [KEY]: 'bda9c3a26b18a049b7096763eb25d6a087607daae5568c96912c9e4b6af5e2a7' } }));
+  const zna023 = audit({ root: dir, agents: ['all'], env: {}, baselineHome: home }).findings.filter((f) => f.id === 'ZNA023');
+  assert.deepEqual(zna023, []);
 });
