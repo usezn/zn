@@ -26,7 +26,7 @@ test('the rule name in the page is the one the code records', () => {
   assert.match(doc, /with the rule `auto-allow-read-only`/);
 });
 
-test('an auto-allowed call is written as one allow record with that rule and a redacted command', (t) => {
+test('an auto-allowed call is written as one allow record with that rule, its time and the project folder', (t) => {
   const home = tempDir(t, 'zn-doc-aa-');
   const ok = autoAllow.recordAllowed({ toolName: 'Bash', input: { command: 'cat README.md' }, cwd: '/opt/example/app' }, 'claude-code', home);
   assert.equal(ok, true);
@@ -48,10 +48,24 @@ test('the record holds the command with secret values replaced, cut to a short p
   const text = fs.readFileSync(path.join(home, '.zn', 'evidence.jsonl'), 'utf8');
   assert.ok(!text.includes(fake), 'the secret value is not in the record');
   const rec = JSON.parse(text.trim());
-  assert.ok(rec.payload_preview.startsWith('/usr/bin/grep -n '), 'the record holds the command as sent');
+  assert.ok(rec.payload_preview.startsWith('/usr/bin/grep -n [REDACTED_OPENAI_KEY] '), 'the record holds the command as sent, the secret replaced');
   assert.ok(rec.payload_preview.length <= 120, 'the command is cut to a short preview');
   assert.ok(command.length > 120);
   assert.match(doc, /the command as the agent sent it \(with secret values replaced, and cut to a short preview\)/);
+});
+
+test('a secret that crosses the 120-character cut is replaced before the cut, so no part of it is kept', (t) => {
+  const home = tempDir(t, 'zn-doc-aa-cut-');
+  const fake = 'sk-' + '0'.repeat(40);
+  const prefix = '/usr/bin/grep -n ' + 'x'.repeat(90 - '/usr/bin/grep -n '.length - 1) + ' ';
+  const command = prefix + fake + ' notes.txt';
+  assert.equal(prefix.length, 90);
+  assert.ok(prefix.length < 120 && prefix.length + fake.length > 120, 'the secret starts before the cut and ends after it');
+  assert.equal(autoAllow.recordAllowed({ toolName: 'Bash', input: { command }, cwd: '/opt/example/app' }, 'claude-code', home), true);
+  const rec = JSON.parse(fs.readFileSync(path.join(home, '.zn', 'evidence.jsonl'), 'utf8').trim());
+  assert.ok(rec.payload_preview.includes('[REDACTED_OPENAI_KEY]'), 'the preview carries the redaction marker');
+  assert.ok(!rec.payload_preview.includes('sk-0'), 'no start of the secret survives the cut');
+  assert.ok(rec.payload_preview.length <= 120);
 });
 
 test('while another process holds the log, the write is skipped and the call is still allowed', (t) => {
