@@ -2,7 +2,8 @@
 Signed per-agent, per-action evidence export (JSON and CSV) for compliance platforms.
 
 Builds on the local SHA-256 hash-chained evidence ledger (~/.zn/evidence.jsonl or ZN_HOME).
-Produces deterministic JSON or RFC 4180 CSV (with spreadsheet formula-injection protection)
+Produces deterministic JSON or CSV (LF line endings, fields quoted as in RFC 4180, with spreadsheet
+formula-injection protection)
 grouped and summarized by agent and action (tool_name), plus a detached cryptographic signature
 file (<output>.sig.json) that can be verified offline.
 
@@ -221,6 +222,8 @@ def export_agent_actions(
     rows cover the exact same bytes. Never includes payload_preview unless include_preview=True.
     """
     opts = validate_action_export_options(fmt=format, since=since, until=until)
+    if not isinstance(max_rows, int) or isinstance(max_rows, bool) or max_rows < 1:
+        raise ValueError("max_rows must be a positive integer.")
     norm_fmt: str = opts["format"]
     since_day: Optional[str] = opts["since"]
     until_day: Optional[str] = opts["until"]
@@ -243,6 +246,9 @@ def export_agent_actions(
             "read_error": True,
             "error": check["error"],
             "total": 0,
+            "matched_records": 0,
+            "max_rows": max_rows,
+            "truncated": False,
             "ledger_total": 0,
             "undated_skipped": 0,
             "broken_index": None,
@@ -258,8 +264,6 @@ def export_agent_actions(
             "by_agent": {},
         }
 
-    if not isinstance(max_rows, int) or isinstance(max_rows, bool) or max_rows < 1:
-        raise ValueError("max_rows must be a positive integer.")
     rows: List[Dict[str, Any]] = []
     by_agent_raw: Dict[str, Dict[str, Any]] = {}
     undated_skipped = 0
@@ -605,6 +609,7 @@ def _ed25519_kid_from_spki_der(spki_der: bytes) -> str:
 
 def _ed25519_sign(message: bytes, key_path: str) -> Tuple[str, str]:
     """Return (kid, base64url_sig) using cryptography if installed, else openssl pkeyutl."""
+    _assert_key_private(key_path)
     pem = _read_key_file(key_path)
     try:
         from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey  # type: ignore[import-not-found]
@@ -747,7 +752,11 @@ def _ed25519_verify(message: bytes, sig_b64u: str, expected_kid: str, key_path: 
 
 
 def build_export_statement(export_result: Dict[str, Any], export_bytes: bytes) -> Dict[str, Any]:
-    """Build the canonical statement signed for an agent-action export."""
+    """Build the canonical statement signed for an agent-action export.
+
+    Raises ValueError for the result of a log that could not be read: there is nothing to sign."""
+    if export_result.get("read_error") is True:
+        raise ValueError("Cannot sign an export of a ledger that could not be read.")
     return {
         "schema_version": SCHEMA_VERSION,
         "export_format": export_result["export_format"],

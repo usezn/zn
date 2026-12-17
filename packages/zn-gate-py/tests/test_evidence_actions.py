@@ -385,6 +385,7 @@ def test_ed25519_sign_and_verify_with_openssl(tmp_path):
     priv_pem = tmp_path / "ed25519.priv.pem"
     pub_pem = tmp_path / "ed25519.pub.pem"
     _make_ed25519_pair(priv_pem, pub_pem)
+    priv_pem.chmod(0o600)
 
     out_json = tmp_path / "signed_ed25519.json"
     exp = _run_cli(
@@ -601,8 +602,8 @@ def test_openssl_trust_refuses_batch_wrappers_and_relative_paths_on_windows():
 
     trust._set_windows_acl_test_hooks(platform="nt")
     try:
-        assert trust.is_trusted_openssl_binary(r"C:\tools\openssl.cmd") is False
-        assert trust.is_trusted_openssl_binary(r"C:\tools\openssl.bat") is False
+        assert trust.is_trusted_openssl_binary(r"\\fixture-host\tools\openssl.cmd") is False
+        assert trust.is_trusted_openssl_binary(r"\\fixture-host\tools\openssl.bat") is False
         assert trust.is_trusted_openssl_binary("openssl.exe") is False
     finally:
         trust._reset_windows_acl_test_hooks()
@@ -809,3 +810,109 @@ def test_plain_export_without_actions_flags_still_works(tmp_path):
     _seed_many(tmp_path, 2)
     r = _run_cli(tmp_path, "evidence", "--export", "--output", str(tmp_path / "f.jsonl"))
     assert r.returncode == 0, r.stderr
+
+
+# --------------------------------------------------------------------------- review fixes
+
+def _unreadable_ledger(monkeypatch):
+    def _boom(path):
+        raise ea.EvidenceLedgerError("cannot read the log")
+    monkeypatch.setattr(ea, "ledger_snapshot", _boom)
+
+
+@pytest.mark.parametrize("bad", [0, -1])
+def test_max_rows_is_validated_before_the_ledger_is_read(tmp_path, monkeypatch, bad):
+    _unreadable_ledger(monkeypatch)
+    with pytest.raises(ValueError, match="max_rows"):
+        ea.export_agent_actions(str(tmp_path / "evidence.jsonl"), max_rows=bad)
+
+
+def test_read_error_result_carries_the_documented_keys_and_is_not_signable(tmp_path, monkeypatch):
+    _unreadable_ledger(monkeypatch)
+    res = ea.export_agent_actions(str(tmp_path / "evidence.jsonl"), max_rows=7)
+    assert res["read_error"] is True
+    assert res["matched_records"] == 0
+    assert res["truncated"] is False
+    assert res["max_rows"] == 7
+    with pytest.raises(ValueError, match="could not be read"):
+        ea.build_export_statement(res, b"")
+    with pytest.raises(ValueError, match="could not be read"):
+        ea.sign_export_bytes(res, b"", alg="hmac-sha256", key_path=str(tmp_path / "k.key"))
+    assert not (tmp_path / "k.key").exists()
+
+
+def _ed_priv_key(tmp_path, mode=0o600):
+    key = tmp_path / "keys" / "ed.priv.pem"
+    key.parent.mkdir(mode=0o700)
+    _make_ed25519_pair(key, tmp_path / "keys" / "ed.pub.pem")
+    key.chmod(mode)
+    return key
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX permission model")
+@pytest.mark.skipif(_no_ed25519_backend(), reason="no trusted openssl or cryptography package")
+def test_ed25519_private_key_must_be_private_like_the_hmac_key(tmp_path, monkeypatch):
+    key = _ed_priv_key(tmp_path)
+    kid, sig = ea._ed25519_sign(b"message", str(key))
+    assert kid and sig
+    for mode in (0o644, 0o640, 0o604):
+        key.chmod(mode)
+        with pytest.raises(ea.ExportSignError, match="chmod 600"):
+            ea._ed25519_sign(b"message", str(key))
+        assert stat.S_IMODE(key.stat().st_mode) == mode
+    key.chmod(0o600)
+
+    real_euid = os.geteuid()
+    monkeypatch.setattr(ea.os, "geteuid", lambda: real_euid + 1)
+    with pytest.raises(ea.ExportSignError, match="not owned"):
+        ea._ed25519_sign(b"message", str(key))
+    monkeypatch.undo()
+
+    link = tmp_path / "keys" / "link.pem"
+    link.symlink_to(key)
+    with pytest.raises(ea.ExportSignError, match="symbolic link"):
+        ea._ed25519_sign(b"message", str(link))
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX permission model")
+def test_sign_export_bytes_refuses_a_shared_ed25519_key(tmp_path):
+    ledger = tmp_path / "evidence.jsonl"
+    _seed_ledger(ledger)
+    res = ea.export_agent_actions(str(ledger), format="json")
+    key = tmp_path / "keys" / "ed.priv.pem"
+    key.parent.mkdir(mode=0o700)
+    key.write_text("-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n")
+    key.chmod(0o644)
+    with pytest.raises(ea.ExportSignError, match="chmod 600"):
+        ea.sign_export_bytes(res, res["content"].encode("utf-8"), alg="ed25519", key_path=str(key))
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX permission model")
+def test_ed25519_key_in_a_folder_others_can_change_is_refused(tmp_path):
+    key = tmp_path / "keys" / "ed.priv.pem"
+    key.parent.mkdir(mode=0o700)
+    key.write_text("-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n")
+    key.chmod(0o600)
+    key.parent.chmod(0o777)
+    with pytest.raises(ea.ExportSignError, match="chmod go-w"):
+        ea._ed25519_sign(b"message", str(key))
+    key.parent.chmod(0o755)  # readable but not writable by others: the guard passes
+    ea._assert_key_private(str(key))
+
+
+def test_windows_ed25519_key_or_folder_with_shared_acl_is_refused(tmp_path):
+    from zn_gate import evidence_trust as trust
+
+    key = tmp_path / "ed.priv.pem"
+    key.write_text("-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n")
+    try:
+        _win_hooks(trust, lambda p: SHARED if p == str(key) else OWNER_ONLY)
+        with pytest.raises(ea.ExportSignError, match="Windows ACL"):
+            ea._ed25519_sign(b"message", str(key))
+        _win_hooks(trust, lambda p: SHARED if p == str(tmp_path) else OWNER_ONLY)
+        with pytest.raises(ea.ExportSignError, match="Windows ACL"):
+            ea._ed25519_sign(b"message", str(key))
+        _win_hooks(trust, lambda p: OWNER_ONLY)
+        ea._assert_key_private(str(key))
+    finally:
+        trust._reset_windows_acl_test_hooks()
