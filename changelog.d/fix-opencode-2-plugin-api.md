@@ -4,3 +4,4 @@
 
 ### Changed
 - The tested OpenCode version is now 2.6.1.
+- On OpenCode 2.x, calls of the new `execute` tool (it runs code) are now checked with the rules for shell commands, and a call whose code zn cannot read is blocked. This checks the text of the code, not what it does when it runs.

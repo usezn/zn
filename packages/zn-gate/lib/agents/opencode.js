@@ -517,6 +517,12 @@ export const ZnGate = async ({ directory }) => ({
 // registered on its context: the tool hooks and the prompt hook. OpenCode 1.18.29 and later runs \`server\` of the same
 // object (the function above); OpenCode 2.x runs \`setup\`. Its tools are named shell (1.x: bash) and subagent (1.x: task).
 const V2_TOOL = { shell: "bash", subagent: "task" };
+// The 2.x \`execute\` tool runs code, not a shell command. Its text is checked as a bash command (the same rules for
+// commands and protected paths, a text check only), and a call whose text cannot be read is blocked. It is never rewritten.
+function executeText(input) {
+  for (const k of ["command", "code", "script", "source"]) if (typeof input[k] === "string" && input[k]) return input[k];
+  return null;
+}
 const WITHHELD = "[zn: output withheld: the secret scrubber is not working]";
 
 async function setupV2(ctx) {
@@ -524,10 +530,21 @@ async function setupV2(ctx) {
   const directory = ctx.location && ctx.location.directory;
   await ctx.tool.hook("execute.before", async (event) => {
     const input = event.input && typeof event.input === "object" ? event.input : {};
-    const r = await runHook({ hook: "tool.execute.before", tool: V2_TOOL[event.tool] || event.tool, sessionID: event.sessionID, cwd: directory, args: input, shell: SHELL, platform: process.platform });
+    const isExecute = event.tool === "execute";
+    let tool = V2_TOOL[event.tool] || event.tool;
+    let args = input;
+    if (isExecute) {
+      const text = executeText(input);
+      if (text === null) throw new Error("zn: OpenCode's execute tool was called with code that zn cannot read, so the call was blocked.");
+      tool = "bash";
+      args = { command: text };
+    }
+    const r = await runHook({ hook: "tool.execute.before", tool, sessionID: event.sessionID, cwd: directory, args, shell: SHELL, platform: process.platform });
     if (r.action === "deny") throw new Error(r.message);
     if (r.action === "error") throw new Error("zn: the secret scrubber is not working (" + why(r.message) + "), so this call was blocked. " + REPAIR);
-    if (r.action === "args" && r.args) event.input = { ...input, ...r.args };
+    // As on 1.x (output.args[k] = v above), the rewrite is merged into the call: the runner sends only the keys it changed
+    // (the command wrapped in zn run, scrubbed texts), so the other keys of the call (workdir, timeout) must stay.
+    if (r.action === "args" && r.args && !isExecute) event.input = { ...input, ...r.args };
   });
   await ctx.tool.hook("execute.after", async (event) => {
     const res = event.status === "completed" && event.result && typeof event.result === "object" ? event.result : null;

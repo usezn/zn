@@ -1039,7 +1039,7 @@ test('OpenCode plugin: a hook that cannot start is explained in plain words with
   const file = path.join(dir, 'zn-plugin.mjs');
   fs.writeFileSync(file, require('../lib/agents/opencode').pluginSource({ scope: 'user', nodePath: path.join(dir, 'gone', 'node'), runnerPath: '/opt/zn/lib/hooks/runner.js' }));
   const mod = await import(require('url').pathToFileURL(file).href);
-  const plugin = await (mod.default || Object.values(mod)[0])({});
+  const plugin = await (mod.ZnGate || mod.default || Object.values(mod)[0])({});
   await assert.rejects(() => plugin['tool.execute.before']({ tool: 'bash' }, { args: { command: 'echo hi' } }), (e) => {
     const { cliName } = require('../lib/zn-command');
     assert.equal(e.message, 'zn: the secret scrubber is not working (the Node.js it was installed with was not found), so this call was blocked. Run ' + cliName('zn-gate') + ' check in a terminal, then ' + cliName('zn') + ' hooks install opencode.');
