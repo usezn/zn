@@ -40,7 +40,7 @@ Run from inside `app`, the scan prints this (real output) and exits with `1`:
 ::error file=settings.txt,line=2,title=Secret found (secret%3Aaws_access_key)::Next: run npx -y zn-gate secret set NAME to store the value in the local vault, use the __ZN_NAME__ marker in its place, and rotate it if it was ever committed or shared.
 ::notice file=big.md,title=Not scanned::2 MiB or larger
 
-[zn-gate] Scanned 3 files (1 not scanned). Found 2 secrets and 0 security threats.
+[zn-gate] Scanned 2 files (1 not scanned). Found 2 secrets and 0 security threats.
 ```
 
 ## Reading one line
@@ -78,7 +78,7 @@ The scan also reports what it did not read, so a quiet result is never taken for
 | `::warning title=Nothing scanned::No files were scanned in .` | `warning` | No file was read at all. The exit code is `3`. |
 | `::warning title=Incomplete scan::0 file(s) and 1 folder(s) were not read: exit code 3, use --allow-partial to accept` | `warning` | Nothing was found, but part of the folder was not read. |
 
-The last two are real output of a folder with no readable file. The last line, `[zn-gate] Scanned 3 files (1 not scanned). Found 2 secrets and 0 security threats.`, is not an annotation: it is the summary in the log.
+The last two are real output of a folder with no readable file. The last line, `[zn-gate] Scanned 2 files (1 not scanned). Found 2 secrets and 0 security threats.`, is not an annotation: it is the summary in the log.
 
 The exit code decides whether the job fails. Findings give `1`, even when a notice is printed too. A skipped file or folder with no finding gives `3`, and the job fails unless you add `--allow-partial`. The [exit codes](../cli.md#scan) are listed with the command.
 
@@ -96,7 +96,7 @@ npx -y zn-gate scan . --exclude fixtures --format github
 ::error file=settings.txt,line=2,title=Secret found (secret%3Aaws_access_key)::Next: run npx -y zn-gate secret set NAME to store the value in the local vault, use the __ZN_NAME__ marker in its place, and rotate it if it was ever committed or shared.
 ::notice file=big.md,title=Not scanned::2 MiB or larger
 
-[zn-gate] Scanned 2 files (1 not scanned). Found 1 secrets and 0 security threats.
+[zn-gate] Scanned 1 files (1 not scanned). Found 1 secrets and 0 security threats.
 ```
 
 The finding in `fixtures/sample.txt` is gone, and the one in `settings.txt` stays. `--exclude` works on folder names, not on single lines or files, so keep fixtures in their own folder. The GitHub Action has no input for it: to use `--exclude`, run the command in a step as in the [`npx` job](ci-secret-scan-gate.md#the-plain-npx-way). To accept skipped files, add `--allow-partial` after the path.

@@ -90,7 +90,7 @@ A rule is noisy when it tops the list again and again and you did not expect it.
      Rule:    hook-pre_tool-policy - One of the checks of the zn hooks (before the agent ran a tool)
    ```
 
-   `zn why` explains blocks only. A value that was replaced in a tool result is not a block, so it appears in `evidence` but not here. When the log does not say which check fired, `zn why` says so and points to the [troubleshooting page](../troubleshooting.md#block-and-warn-reasons-by-family). For a worked example, read [Examples: allow a blocked action after `zn why`](zn-why-allow-command.md).
+   `zn why` explains blocks only. A value that was replaced in a tool result is not a block, so it appears in `evidence` but not here. When the log does not say which check fired, `zn why` says so and suggests `zn evidence --export` to see everything the log stores. For what each kind of block means, see the [troubleshooting page](../troubleshooting.md#block-and-warn-reasons-by-family). For a worked example, read [Examples: allow a blocked action after `zn why`](zn-why-allow-command.md).
 
 ## What to do about it
 

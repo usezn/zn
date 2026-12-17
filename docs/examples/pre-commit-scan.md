@@ -10,7 +10,7 @@ Run every command in your own terminal, not through your agent.
 
 Two details matter for a hook:
 
-- When you scan a folder, it reads files with these extensions: `.md`, `.txt`, `.prompt`, `.json`, `.yaml`, `.yml`, `.toml`, `.env`, `.pem` and `.key`, plus `.env*` files. Source code (`.js`, `.ts`, `.py`, `.sh`, `.html`, `.go`, `.rs`) is only read with `--all`.
+- When you scan a folder, it reads files with these extensions: `.md`, `.txt`, `.prompt`, `.json`, `.yaml`, `.yml`, `.toml`, `.env`, `.pem` and `.key`, plus `.env*` files. Source code (`.js`, `.ts`, `.py`, `.sh`, `.html`, `.go`, `.rs`) is only read with `--code` or `--all`.
 - When you name one file, it reads that file whatever its extension. `scan` takes one path at a time.
 
 So the hook below scans each staged file by name, one copy of its staged content at a time. That way it covers source code as well, without scanning the whole project on every commit.
@@ -63,7 +63,6 @@ if [ "$failed" -ne 0 ]; then
   echo "pre-commit: zn-gate found something, or could not read a file. The commit was stopped." >&2
   exit 1
 fi
-exit 0
 exit 0
 ```
 
