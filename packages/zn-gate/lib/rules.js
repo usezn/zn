@@ -9,10 +9,10 @@ const { monotonicNow, isFresh } = require('./monotonic');
 
 /**
  * zn deterministic rules engine - SINGLE SOURCE OF TRUTH.
- * RULES_VERSION: 2026-12-04.6
+ * RULES_VERSION: 2026-12-17.1
  */
 
-const RULES_VERSION = '2026-12-04.6';
+const RULES_VERSION = '2026-12-17.1';
 
 // Word boundaries are written as explicit ASCII lookarounds, not \b: JavaScript's
 // \b is ASCII-only without the u flag, while Python's is Unicode. A letter such
@@ -861,7 +861,7 @@ function isWrapChar(c) {
   return (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) || c === 95 || c === 45 || c === 43 || c === 47 || c === 61;
 }
 
-// A line break (LF or CRLF at `nl`, nothing around it) that cuts a provider key where WRAP_BREAK_RE does not join it,
+// A line break (LF, CRLF or an escaped break, nothing around it) that cuts a provider key where WRAP_BREAK_RE does not join it,
 // because one piece is shorter than ten characters: [start, end] of the break, or null. It is joined when the token
 // before it, read back over the breaks already joined (`joined`, end -> start), holds a prefix of SPLIT_KEY_PREFIXES
 // from which it is shorter than the shortest key of that format, and the token after it brings the length to a valid
@@ -871,10 +871,17 @@ function isKeyPieceChar(c) {
   return c === 46 || isWrapChar(c);
 }
 
-function splitKeyBreak(text, nl, joined, first) {
+// An escaped break as it travels inside a JSON string: the characters backslash-n (alone or after backslash-r),
+// backslash-t, or a backslash-u escape of a no-break space, a line or paragraph separator, or a zero-width
+// character. The backslash may be doubled (a JSON string inside a JSON string), up to 16 deep. Read only to cut a
+// provider key (splitKeyBreak), as src/scrubber/split_keys.rs does.
+const ESCAPED_BREAK_RE = /\\{1,16}(?:r\\{1,16}n|n|t|u(?:00[aA]0|202[89]|200[bBcCdD]|2060|[fF][eE][fF][fF]))/g;
+
+// A break (LF, CRLF or an escaped one) at one index only.
+const SPLIT_KEY_BREAK_AT_RE = new RegExp('\\r?\\n|' + ESCAPED_BREAK_RE.source, 'y');
+
+function splitKeyBreak(text, start, end, joined, first) {
   const n = text.length;
-  const start = nl > 0 && text[nl - 1] === '\r' ? nl - 1 : nl;
-  const end = nl + 1;
   if (start === 0 || end >= n || !isWrapChar(text.charCodeAt(start - 1)) || !isWrapChar(text.charCodeAt(end))) return null;
   SPLIT_KEY_ASSIGN_RE.lastIndex = end;
   if (SPLIT_KEY_ASSIGN_RE.test(text)) return null;
@@ -885,6 +892,11 @@ function splitKeyBreak(text, nl, joined, first) {
   const tail = right - end;
   // Even from the earliest prefix in reach the pieces are too short for any key.
   if (start - first + tail < SPLIT_KEY_SHORTEST) return null;
+  // Another break right after the next piece: the key may go on past it, so the pieces are only joined here when they
+  // already make the longest key of the format.
+  SPLIT_KEY_BREAK_AT_RE.lastIndex = right;
+  const next = SPLIT_KEY_BREAK_AT_RE.exec(text);
+  const goesOn = next !== null && right + next[0].length < n && isWrapChar(text.charCodeAt(right + next[0].length));
   // The token before the break (dots included, as in SG. or hvs.), over the breaks already joined.
   const parts = [];
   let pos = start;
@@ -892,14 +904,14 @@ function splitKeyBreak(text, nl, joined, first) {
   let cut = false;
   for (;;) {
     let q = pos;
-    while (q > 0 && pos - q < budget && isKeyPieceChar(text.charCodeAt(q - 1))) q--;
+    while (q > 0 && pos - q < budget && !joined.has(q) && isKeyPieceChar(text.charCodeAt(q - 1))) q--;
     parts.push(text.slice(q, pos));
     budget -= pos - q;
     if (q > 0 && joined.has(q) && budget > 0) {
       pos = joined.get(q);
       continue;
     }
-    cut = budget <= 0 || (q > 0 && isKeyPieceChar(text.charCodeAt(q - 1)));
+    cut = budget <= 0 || (q > 0 && !joined.has(q) && isKeyPieceChar(text.charCodeAt(q - 1)));
     break;
   }
   const left = parts.reverse().join('');
@@ -911,7 +923,7 @@ function splitKeyBreak(text, nl, joined, first) {
     if (cut && m.index === 0) continue;
     const have = left.length - m.index;
     const [lo, hi] = SPLIT_KEY_LENGTHS.get(m[0]);
-    if (have < lo && lo <= have + tail && (hi === 0 || have + tail <= hi)) return [start, end];
+    if (have < lo && lo <= have + tail && (hi === 0 || have + tail <= hi) && (!goesOn || have + tail === hi)) return [start, end];
   }
   return null;
 }
@@ -925,15 +937,38 @@ function invisibleView(text) {
   const runs = [];
   for (const m of text.matchAll(ZERO_WIDTH_RE)) runs.push(m.index, m.index + m[0].length);
   for (const m of text.matchAll(INVISIBLE_ASTRAL_RE)) runs.push(m.index, m.index + m[0].length);
-  if (text.length <= MAX_WRAP_VIEW_CHARS && text.includes('\n')) {
+  if (text.length <= MAX_WRAP_VIEW_CHARS && (text.includes('\n') || text.includes('\\'))) {
     // Starts of the key prefixes, and end -> start of the breaks joined so far, for splitKeyBreak (null when the
     // text holds no key prefix). A break is only read when a prefix starts at most SPLIT_KEY_REACH characters before it.
     const prefixes = [];
     SPLIT_KEY_PREFIX_RE.lastIndex = 0;
     for (let pm; (pm = SPLIT_KEY_PREFIX_RE.exec(text)) !== null;) prefixes.push(pm.index);
     const joined = prefixes.length ? new Map() : null;
+    // The escaped breaks (backslash-n and the like inside a JSON string), in order with the line breaks.
+    const escaped = [];
+    if (joined && text.includes('\\')) {
+      for (const em of text.matchAll(ESCAPED_BREAK_RE)) escaped.push(em.index, em.index + em[0].length);
+    }
+    let e = 0;
     let k = 0;
-    for (let i = text.indexOf('\n'); i !== -1; i = text.indexOf('\n', i + 1)) {
+    let nextLf = text.indexOf('\n');
+    for (;;) {
+      if (e < escaped.length && (nextLf === -1 || escaped[e] < nextLf)) {
+        const es = escaped[e];
+        const ee = escaped[e + 1];
+        e += 2;
+        while (k < prefixes.length && prefixes[k] + SPLIT_KEY_REACH < es) k++;
+        if (k === prefixes.length || prefixes[k] >= es) continue;
+        const ebrk = splitKeyBreak(text, es, ee, joined, prefixes[k]);
+        if (ebrk) {
+          runs.push(ebrk[0], ebrk[1]);
+          joined.set(ebrk[1], ebrk[0]);
+        }
+        continue;
+      }
+      if (nextLf === -1) break;
+      const i = nextLf;
+      nextLf = text.indexOf('\n', i + 1);
       let start = i;
       if (start > 0 && text[start - 1] === '\r') start--;
       while (start > 0 && (text[start - 1] === ' ' || text[start - 1] === '\t')) start--;
@@ -947,7 +982,7 @@ function invisibleView(text) {
       } else if (joined) {
         while (k < prefixes.length && prefixes[k] + SPLIT_KEY_REACH < i) k++;
         if (k === prefixes.length || prefixes[k] >= i) continue;
-        const brk = splitKeyBreak(text, i, joined, prefixes[k]);
+        const brk = splitKeyBreak(text, i > 0 && text[i - 1] === '\r' ? i - 1 : i, i + 1, joined, prefixes[k]);
         if (brk) {
           runs.push(brk[0], brk[1]);
           joined.set(brk[1], brk[0]);
