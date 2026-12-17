@@ -2848,8 +2848,9 @@ async function decidePermission(ev, d, agentId, opts) {
   const stats = pre.stats;
   const clean = Object.keys(pre).every((k) => k === 'decision' || (k === 'stats' && stats && !stats.redacted && !Object.keys(stats.detections || {}).length));
   if (!clean) return none;
+  // Every allowed call leaves a record. If the record cannot be written the call is not allowed (Claude Code asks) and is not counted.
+  if (!autoAllow.recordAllowed(ev, agentId, opts.home)) return none;
   autoAllow.countAllowed(ev.sessionId, autoAllow.znFolder(opts.home));
-  autoAllow.recordAllowed(ev, agentId, opts.home);
   return { decision: 'allow', autoAllow: true };
 }
 

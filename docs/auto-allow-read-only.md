@@ -83,7 +83,9 @@ If the zn-gate rules would block, warn about or rewrite the call, it does not an
 
 ## See what it allowed
 
-zn-gate keeps a small local counter of how many prompts it saved, in `auto-allow.json` in the same `.zn` folder as your `config.json`:
+Each call it allows is also recorded in the evidence log (`evidence.jsonl`, the same hash-chained log the other hook records use, in your `.zn` folder or in the folder `ZN_HOME` names). The record holds the tool name, the command as the agent sent it with secret values replaced and cut to a short preview, the rule `auto-allow-read-only`, the time and the project folder. It never holds file contents or environment values, and a call that is not allowed writes nothing. If the record cannot be written (for example the log is damaged or the disk is full), zn-gate does not allow the call: Claude Code asks you, so a call is never allowed without a record.
+
+zn-gate also keeps a small local counter of how many prompts it saved, in `auto-allow.json` in the same `.zn` folder as your `config.json`:
 
 ```bash
 cat ~/.zn/auto-allow.json

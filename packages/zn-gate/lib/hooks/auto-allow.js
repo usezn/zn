@@ -439,7 +439,8 @@ const EVIDENCE_RULE = 'auto-allow-read-only';
  * see what was allowed without a prompt: tool name, the command as the agent sent it (secret values replaced, cut to the ledger's
  * 120-character preview), the rule id, the time (the record's timestamp) and the project folder. It never holds file contents
  * or environment values. With home (tests and callers that name it) the log is <home>/.zn/evidence.jsonl; otherwise the same
- * folder the other hook records use (ZN_HOME or ~/.zn). Best effort: a problem with the log never changes the answer.
+ * folder the other hook records use (ZN_HOME or ~/.zn). Returns true only when the record was written: when the log cannot be written
+ * (damaged, no permission, a full disk, a busy lock) it returns false, and the caller must not allow a call it could not record.
  */
 function recordAllowed(ev, agentId, home) {
   try {
@@ -448,7 +449,7 @@ function recordAllowed(ev, agentId, home) {
     const command = ev && ev.input && typeof ev.input.command === 'string' ? ev.input.command : '';
     const project = String(redactSecrets(typeof ev.cwd === 'string' ? ev.cwd : '').sanitized || '').slice(0, 200);
     const file = home ? path.join(home, '.zn', 'evidence.jsonl') : undefined;
-    evidence.logEvidence({
+    const written = evidence.logEvidence({
       agent: agentId,
       phase: 'permission-request',
       tool_name: ev.toolName || 'Bash',
@@ -458,7 +459,7 @@ function recordAllowed(ev, agentId, home) {
       reason: 'auto-allowed: a plain read-only command, answered without a prompt (project: ' + project + ')',
       engine: 'zn-hook',
     }, file, { lockWaitMs: 500, noStats: true });
-    return true;
+    return !!written;
   } catch (_) {
     return false;
   }

@@ -14,6 +14,7 @@ const test = (name, fn) => nodeTest(name, { skip: ON_WINDOWS && 'auto-allow is n
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
+const os = require('os');
 const { spawnSync } = require('child_process');
 
 const adapter = require('../lib/agents/claude-code');
@@ -525,8 +526,30 @@ test('evidence: a secret in the command, and file contents, never reach the reco
   assert.ok(evidenceLines(s)[2].payload_preview.length <= 120);
 });
 
-test('evidence: a log that cannot be written never changes the answer', async (t) => {
+test('evidence: a log that cannot be written means the call is not allowed (Claude Code asks)', async (t) => {
   const s = setup(t, ON);
   fs.mkdirSync(path.join(s.home, '.zn', 'evidence.jsonl'));
+  assert.equal(await answer(bash('ls', s.cwd), s.home), null);
+  assert.equal(counted(s.counter), 0, 'a call that was not allowed is not counted');
+  const ev = { tool: 'bash', toolName: 'Bash', cwd: s.cwd, input: { command: '/bin/ls' } };
+  assert.equal(autoAllow.recordAllowed(ev, 'claude-code', s.home), false);
+});
+
+test('evidence: a log file that is not writable means ask, and the real ~/.zn is untouched', async (t) => {
+  if (typeof process.getuid === 'function' && process.getuid() === 0) return t.skip('root can write to a read-only file');
+  const s = setup(t, ON);
+  const real = path.join(os.homedir(), '.zn');
+  const snapshot = () => (fs.existsSync(real) ? fs.readdirSync(real).sort().map((f) => f + ':' + fs.statSync(path.join(real, f)).mtimeMs).join('|') : 'absent');
+  const before = snapshot();
+  const log = path.join(s.home, '.zn', 'evidence.jsonl');
+  fs.writeFileSync(log, '');
+  fs.chmodSync(log, 0o444);
+  t.after(() => { try { fs.chmodSync(log, 0o644); } catch (_) { /* gone */ } });
+  assert.equal(await answer(bash('ls', s.cwd), s.home), null);
+  assert.equal(counted(s.counter), 0);
+  assert.equal(snapshot(), before, 'the real ~/.zn did not change');
+  // Once the log can be written again the same call is allowed and recorded.
+  fs.chmodSync(log, 0o644);
   assert.deepEqual(await answer(bash('ls', s.cwd), s.home), ALLOW);
+  assert.equal(evidenceLines(s).length, 1);
 });
