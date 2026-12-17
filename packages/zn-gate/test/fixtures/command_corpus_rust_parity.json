@@ -1708,6 +1708,6 @@
  ],
  "finding_kinds": {
   "double_dash_sql_rule": "The gateway's SQL-injection rule refuses any call whose arguments contain a double dash, so it blocks ordinary commands with options such as git log --oneline. For a command that Node also blocks, the verdict matches only by accident.",
-  "argument_text_restricted_word": "The gateway's restricted-command rule refuses a call whose argument text contains a restricted word (such as rm, dd or format), even when that word is only part of an ordinary argument. The tool name is not checked: exec_command is not the cause, the argument text is."
+  "argument_text_restricted_word": "The gateway's restricted-command rule checks both the tool name and the argument text for restricted words (such as rm, dd or format), as whole words. These cases match in the argument text, not in the tool name (exec_command), so ordinary commands with these arguments are refused."
  }
 }
