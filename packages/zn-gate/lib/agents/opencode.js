@@ -544,7 +544,10 @@ async function setupV2(ctx) {
     if (r.action === "error") throw new Error("zn: the secret scrubber is not working (" + why(r.message) + "), so this call was blocked. " + REPAIR);
     // As on 1.x (output.args[k] = v above), the rewrite is merged into the call: the runner sends only the keys it changed
     // (the command wrapped in zn run, scrubbed texts), so the other keys of the call (workdir, timeout) must stay.
-    if (r.action === "args" && r.args && !isExecute) event.input = { ...input, ...r.args };
+    // An execute call cannot take a rewrite of its code (the text was only read to be checked): when the rules ask for one,
+    // the call is blocked instead of running the original code unprotected.
+    if (r.action === "args" && isExecute) throw new Error("zn: OpenCode's execute tool was called with code that zn would have to rewrite to protect it, which it cannot do for this tool, so the call was blocked.");
+    if (r.action === "args" && r.args) event.input = { ...input, ...r.args };
   });
   await ctx.tool.hook("execute.after", async (event) => {
     const res = event.status === "completed" && event.result && typeof event.result === "object" ? event.result : null;

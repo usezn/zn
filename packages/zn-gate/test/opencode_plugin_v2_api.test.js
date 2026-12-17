@@ -96,6 +96,15 @@ test('2.x before: a deny blocks the call with its message, an error fails closed
   assert.equal(p.sent().pop().tool, 'read');
 });
 
+test('2.x before: an execute call the rules would rewrite is blocked, not run unchanged', skip, async (t) => {
+  const p = await loadPlugin(t, { action: 'args', args: { command: 'zn run -- ls' } });
+  const f = fakeContext('/work');
+  await p.mod.default.setup(f.ctx);
+  const ev = { tool: 'execute', sessionID: 's1', input: { code: 'ls' } };
+  await assert.rejects(f.hooks['tool.execute.before'](ev), /cannot do for this tool, so the call was blocked/);
+  assert.deepEqual(ev.input, { code: 'ls' });
+});
+
 test('2.x after: scrubbed text replaces the shell output, the content and the preview', skip, async (t) => {
   const p = await loadPlugin(t, { action: 'output', output: 'key __ZN_KEY_1__\n', content: [{ type: 'text', text: 'key __ZN_KEY_1__\n' }], metadata: { preview: 'key __ZN_KEY_1__' } });
   const f = fakeContext('/work');
