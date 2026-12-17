@@ -53,7 +53,7 @@ test('TOML: values that are not TOML are refused', () => {
 test('TOML: arrays, inline tables and keys the Codex files use', () => {
   const d = plain(ok([
     'true = 1', '1234 = 2', '"" = 3', 'a . b = 4', '[ x . y ]', 'k = [1, "s", true,]', 'i = {p = 1, "q.r" = 2}',
-    '[hooks.state."/home/user/.codex/hooks.json:pre_tool_use:0:0"]', 'enabled = false',
+    '[hooks.state."fixtures/codex/hooks.json:pre_tool_use:0:0"]', 'enabled = false',
     '[[arr]]', 'n = 1', '[arr.sub]', 'm = 2', '[[arr]]', 'n = 3',
   ].join('\n')));
   assert.equal(d.true, 1);
@@ -62,7 +62,7 @@ test('TOML: arrays, inline tables and keys the Codex files use', () => {
   assert.equal(d.a.b, 4);
   assert.deepEqual(d.x.y.k, [1, 's', true]);
   assert.equal(d.x.y.i['q.r'], 2);
-  assert.equal(d.hooks.state['/home/user/.codex/hooks.json:pre_tool_use:0:0'].enabled, false);
+  assert.equal(d.hooks.state['fixtures/codex/hooks.json:pre_tool_use:0:0'].enabled, false);
   assert.deepEqual(d.arr, [{ n: 1, sub: { m: 2 } }, { n: 3 }]);
 });
 

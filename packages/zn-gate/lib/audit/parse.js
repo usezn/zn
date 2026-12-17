@@ -349,9 +349,14 @@ function parseToml(text) {
     const plain = text.replace(/_/g, '');
     if (/^0x[0-9A-Fa-f](_?[0-9A-Fa-f])*$/.test(text) || /^0o[0-7](_?[0-7])*$/.test(text) || /^0b[01](_?[01])*$/.test(text)
       || (/^[+-]?(0|[1-9](_?[0-9])*)$/.test(text))) {
-      const num = Number(plain);
-      if (!Number.isSafeInteger(num)) fail('integer too large to read exactly ' + JSON.stringify(text.slice(0, 40)));
-      return num;
+      // TOML 1.0, Integer: 64-bit signed values (-2^63 to 2^63 - 1) must be accepted; anything outside is an error.
+      // Safe integers are exact. Past 2^53 the value is read as the nearest double: no check reads a number that large,
+      // and a BigInt would make JSON.stringify throw wherever a parsed table is hashed or printed.
+      const sign = plain[0] === '-' ? -1n : 1n;
+      const digits = plain.replace(/^[+-]/, '');
+      const big = sign * BigInt(/^0[xob]/.test(digits) ? digits : digits.replace(/^0+(?=\d)/, ''));
+      if (big > 9223372036854775807n || big < -9223372036854775808n) fail('integer does not fit in 64 bits ' + JSON.stringify(text.slice(0, 40)));
+      return Number(big);
     }
     if (/^[+-]?(0|[1-9](_?[0-9])*)(\.[0-9](_?[0-9])*)?([eE][+-]?[0-9](_?[0-9])*)?$/.test(text)) return Number(plain);
     return fail('invalid value ' + JSON.stringify(text.slice(0, 40)));
@@ -400,7 +405,10 @@ function parseToml(text) {
         o = c[c.length - 1];
         continue;
       }
-      if (c !== null && typeof c === 'object' && (info.get(c).kind === 'implicit' || info.get(c).kind === 'header')) { o = c; continue; }
+      // TOML 1.0, Table: "The [table] form can, however, be used to define sub-tables within tables defined via dotted keys."
+      // So a header may pass through a table that dotted keys made ([fruit.apple.texture] after `apple.color = ...`), but not
+      // be that table (the last part, above): "redefining such tables using a [table] header is not allowed".
+      if (c !== null && typeof c === 'object' && ['implicit', 'header', 'dotted'].includes(info.get(c).kind)) { o = c; continue; }
       fail('[' + parts.join('.') + '] extends ' + JSON.stringify(p) + ', which is already defined');
     }
     return o;
