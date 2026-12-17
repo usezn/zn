@@ -12,7 +12,9 @@ import json
 import os
 import stat
 import re
+import shutil
 import sys
+import textwrap
 import tempfile
 import time
 from pathlib import Path
@@ -215,6 +217,30 @@ def _is_existing_path(text: str) -> bool:
         return False
 
 
+_ECHO_CAP = 200
+_LABEL_WIDTH = 12
+
+
+def _wrapped_field(label: str, text: str) -> str:
+    """One label/value line, wrapped to the terminal width with the
+    continuation lines indented under the value. A pipe or a missing terminal
+    falls back to 80 columns."""
+    width = max(shutil.get_terminal_size(fallback=(80, 24)).columns, _LABEL_WIDTH + 20)
+    head = (label + ":").ljust(_LABEL_WIDTH)
+    return textwrap.fill(" ".join(text.split()), width=width - 1, initial_indent=head,
+                         subsequent_indent=" " * _LABEL_WIDTH, break_long_words=True,
+                         break_on_hyphens=False)
+
+
+def _capped_echo(redacted: str) -> str:
+    """Cut the text that is already redacted, never the raw input, so no part
+    of a secret can show up in the cut."""
+    flat = " ".join(redacted.split())
+    if len(flat) <= _ECHO_CAP:
+        return flat
+    return f"{flat[:_ECHO_CAP]}... ({len(flat) - _ECHO_CAP} more characters)"
+
+
 def cmd_test(args: argparse.Namespace) -> int:
     text = args.text
     if _is_existing_path(text):
@@ -239,15 +265,16 @@ def cmd_test(args: argparse.Namespace) -> int:
         # into a BLOCK.
         status_icon = f"{_lead(SHIELD)}ALLOW" if assessment.allowed else f"{_lead(ALERT)}BLOCK"
         print(f"\n{status_icon} | Verdict: {assessment.verdict.upper()} (latency: {latency_us:.1f} us)")
-        print(f"Rule:       {assessment.rule}")
+        print(_wrapped_field("Rule", str(assessment.rule)))
         if assessment.reason:
-            print(f"Reason:     {assessment.reason}")
+            print(_wrapped_field("Reason", str(assessment.reason)))
         if assessment.advisory:
             print(f"Note:       not blocked, but worth a look: {assessment.advisory['reason']} "
                   f"({assessment.advisory['rule']}).")
         if findings:
             noun = "secret" if len(findings) == 1 else "secrets"
-            print(f"DLP Alert:  {len(findings)} {noun} detected (verdict unchanged). Redacted: {clean_text}")
+            print(_wrapped_field("DLP Alert", f"{len(findings)} {noun} detected (verdict unchanged). "
+                                 f"Redacted: {_capped_echo(clean_text)}"))
         print(f"Confidence: {assessment.confidence * 100:.1f}%")
         print(f"Engine:     {assessment.engine} (rules: {assessment.rules_version})\n")
 
