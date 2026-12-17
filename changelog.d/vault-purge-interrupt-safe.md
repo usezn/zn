@@ -1,0 +1,2 @@
+### Fixed
+- `zn vault purge` is no longer left half done by Ctrl-C or a stop signal: zn now holds SIGINT and SIGTERM until the deletion has finished and then says so, and the vault settings file (`keychain.json`, which records where the vault key is kept) is deleted last. If something cannot be removed, that file stays, the output lists what is left and says to run `zn vault purge` again, and the second run finishes the job and still removes the system keychain entry.

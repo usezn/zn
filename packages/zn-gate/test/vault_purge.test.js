@@ -446,3 +446,84 @@ test('purge: with no vault files and a damaged settings file the keychain entry 
   assert.equal(await purge.purgeVault({ yes: true }, person({ stdin: { isTTY: false }, out: (l) => said.push(l) })), 0);
   assert.match(said.join('\n'), /keychain still holds a "zn" entry/);
 });
+
+// --- interrupt safety: a signal during the deletion is held until it finishes; keychain.json goes last ---
+
+test('purge: keychain.json is the last file deleted, after the vault key file', async (t) => {
+  const s = setup(t);
+  s.fill();
+  const order = [];
+  const real = fs.unlinkSync;
+  fs.unlinkSync = (f) => { order.push(path.basename(f)); return real(f); };
+  t.after(() => { fs.unlinkSync = real; });
+  const r = await purge.removeAll({});
+  fs.unlinkSync = real;
+  assert.deepEqual(r.left, []);
+  assert.equal(order[order.length - 1], 'keychain.json');
+  assert.equal(order[order.length - 2], 'identity.age');
+});
+
+test('purge: a SIGINT or SIGTERM during the deletion is held, the purge finishes and says so', async (t) => {
+  for (const sig of ['SIGINT', 'SIGTERM']) {
+    const s = setup(t);
+    s.fill();
+    const lines = [];
+    const real = fs.unlinkSync;
+    let sent = false;
+    fs.unlinkSync = (f) => {
+      if (!sent && path.basename(f) === 'secrets.age') { sent = true; process.emit(sig); }
+      return real(f);
+    };
+    const before = process.listenerCount(sig);
+    let code;
+    try { code = await purge.purgeVault({ yes: true }, person({ out: (l) => lines.push(l) })); } finally { fs.unlinkSync = real; }
+    assert.equal(code, 0);
+    assert.equal(process.listenerCount(sig), before, 'handlers are removed afterwards');
+    assert.deepEqual(s.left(), []);
+    assert.ok(lines.some((l) => /pressed Ctrl-C/.test(l) && /not left half deleted/.test(l)), lines.join('\n'));
+  }
+});
+
+test('purge: when a file cannot be deleted keychain.json stays, and a second purge finishes cleanly', async (t) => {
+  const s = setup(t);
+  s.fill();
+  const real = fs.unlinkSync;
+  fs.unlinkSync = (f) => { if (path.basename(f) === 'secrets.age') { const e = new Error('busy'); e.code = 'EBUSY'; throw e; } return real(f); };
+  const lines = [];
+  let code;
+  try { code = await purge.purgeVault({ yes: true }, person({ out: (l) => lines.push(l) })); } finally { fs.unlinkSync = real; }
+  assert.equal(code, 1);
+  assert.ok(fs.existsSync(path.join(s.znHome, 'vault', 'keychain.json')), 'keychain.json is kept');
+  assert.ok(lines.some((l) => /NOT fully purged/.test(l)) && lines.some((l) => /vault purge.*again/.test(l)));
+  const lines2 = [];
+  assert.equal(await purge.purgeVault({ yes: true }, person({ out: (l) => lines2.push(l) })), 0);
+  assert.deepEqual(s.left(), []);
+  assert.ok(lines2.some((l) => /^Purged:/.test(l)));
+});
+
+test('purge: a second purge after a half-done state (some files gone, keychain.json left) ends clean', async (t) => {
+  const s = setup(t);
+  s.fill();
+  fs.rmSync(path.join(s.znHome, 'vault', 'secrets.age'));
+  fs.rmSync(path.join(s.znHome, 'audit.jsonl'));
+  fs.rmSync(path.join(s.znHome, 'vault-backup-20260101-100000'), { recursive: true });
+  const lines = [];
+  assert.equal(await purge.purgeVault({ yes: true }, person({ out: (l) => lines.push(l) })), 0);
+  assert.deepEqual(s.left(), []);
+  assert.ok(lines.some((l) => /^Purged:/.test(l)));
+});
+
+test('purge: a real SIGTERM sent to a child mid-purge leaves either everything or nothing, keychain.json last', async (t) => {
+  const { spawnSync } = require('child_process');
+  const s = setup(t);
+  s.fill();
+  const script = path.join(path.dirname(s.znHome), 'child.js');
+  fs.writeFileSync(script, "const fs=require('fs');const path=require('path');const purge=require(" + JSON.stringify(path.join(__dirname, '..', 'lib', 'vault', 'purge')) + ");" +
+    "const real=fs.unlinkSync;let sent=false;fs.unlinkSync=(f)=>{if(!sent&&path.basename(f)==='secrets.age'){sent=true;process.kill(process.pid,'SIGTERM');Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,200);}return real(f);};" +
+    "purge.purgeVault({yes:true},{stdin:{isTTY:true},env:{},ancestry:()=>null,out:(l)=>console.log(l)}).then((c)=>process.exit(c));");
+  const env = Object.assign({}, process.env, { ZN_HOME: s.znHome, HOME: path.dirname(s.znHome), USERPROFILE: path.dirname(s.znHome), ZN_KEYCHAIN_BACKEND: 'passphrase' });
+  const r = spawnSync(process.execPath, [script], { env, encoding: 'utf8', timeout: 20000 });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.deepEqual(s.left(), []);
+  assert.match(r.stdout, /not left half deleted/);
+});

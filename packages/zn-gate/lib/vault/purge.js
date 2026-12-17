@@ -166,22 +166,59 @@ function unlinkGone(f, home) {
 }
 
 /**
- * Delete everything targets() lists. Files first, the vault key last: if a file cannot be
- * removed the key stays, so what is left still opens. Returns
- * { removed: [paths], left: [paths still there], key: 'none'|'removed'|'kept'|'unconfirmed'|'left', backend }.
+ * Hold SIGINT and SIGTERM while the deletion runs: with a handler installed Node no longer ends the
+ * process in the middle, so the loop below finishes (or rolls forward to a clear "left" list). Call
+ * `.restore()` when done; `.signal()` is the first signal received, or null.
+ */
+function deferSignals() {
+  let got = null;
+  const handlers = {};
+  for (const sig of ['SIGINT', 'SIGTERM']) {
+    handlers[sig] = () => { if (!got) got = sig; };
+    try { process.on(sig, handlers[sig]); } catch (err) { delete handlers[sig]; }
+  }
+  return {
+    signal: () => got,
+    restore() { for (const sig of Object.keys(handlers)) process.removeListener(sig, handlers[sig]); },
+  };
+}
+
+const isMeta = (f, p) => f.path === p.metaFile;
+
+/**
+ * Delete everything targets() lists, holding SIGINT/SIGTERM until it is done. Order: files, the vault
+ * key, keychain.json last (it says which backend holds the key); if anything fails keychain.json stays.
+ * Returns { removed, left, key: 'none'|'removed'|'kept'|'unconfirmed'|'left', backend, interrupted }.
  */
 async function removeAll(opts) {
+  const guard = deferSignals();
+  try {
+    const r = await removeAllHeld(opts);
+    // One turn of the event loop: a signal that arrived during the synchronous deletion is delivered now, to our handler.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    r.interrupted = guard.signal();
+    return r;
+  } finally { guard.restore(); }
+}
+
+async function removeAllHeld(opts) {
   const t = targets(opts);
   const removed = [];
   const left = [];
-  const home = store.paths(opts).home;
-  for (const f of t.files) (unlinkGone(f.path, home) ? removed : left).push(f.path);
+  const p0 = store.paths(opts);
+  const home = p0.home;
+  // Order: everything else, then the vault key file, then the native key, then keychain.json (which
+  // records which backend holds the key) last. An interrupted run then still knows what to clean up.
+  const ordered = t.files.filter((f) => !isMeta(f, p0) && path.basename(f.path) !== 'identity.age')
+    .concat(t.files.filter((f) => !isMeta(f, p0) && path.basename(f.path) === 'identity.age'));
+  const metaFiles = t.files.filter((f) => isMeta(f, p0));
+  for (const f of ordered) (unlinkGone(f.path, home) ? removed : left).push(f.path);
   let key = 'none';
   let keyReason = null;
   if (left.length) {
     key = t.backend && t.backend !== 'passphrase' ? 'kept' : 'none';
   } else if (t.backend && t.backend !== 'passphrase') {
-    // Name the backend: the settings file that says which one is already gone.
+    // Name the backend: keychain.json is still there, so the call knows which one (and removes the file itself).
     let delError = null;
     try { await keychain.deleteIdentity(Object.assign({}, opts, { backend: t.backend })); } catch (err) {
       delError = err && err.message ? err.message : String(err);
@@ -194,7 +231,13 @@ async function removeAll(opts) {
       else keyReason = 'zn could not confirm whether the ' + t.backend + ' keychain entry was removed (' + delError + ').';
     }
   }
-  const p = store.paths(opts);
+  // keychain.json goes last, and only when nothing else is left: if it stays, a second `zn vault purge` still knows the backend.
+  if (!left.length && (key === 'none' || key === 'removed')) {
+    for (const f of metaFiles) (unlinkGone(f.path, home) ? removed : left).push(f.path);
+  } else {
+    for (const f of metaFiles) left.push(f.path);
+  }
+  const p = p0;
   for (const d of t.dirs) { try { fs.rmdirSync(d); } catch (err) { /* checked below */ } }
   for (const d of [p.runDir, p.vaultDir]) { try { fs.rmdirSync(d); } catch (err) { /* not empty or gone */ } }
   // Look again: what is still on disk counts, whatever each call said.
@@ -209,7 +252,7 @@ async function removeAll(opts) {
       keyReason = 'zn could not read the keychain settings (keychain.json was damaged), so no keychain entry was looked for or deleted. A "zn" entry may remain in your system keychain; remove it by hand if you use no other vault.';
     }
   }
-  return { removed: removed.filter((f) => !left.includes(f)), left, key, backend: t.backend, probe: t.probe, keyReason };
+  return { removed: removed.filter((f) => !left.includes(f)), left, key, backend: t.backend, probe: t.probe, keyReason, interrupted: null };
 }
 
 /** The sentence for a key that is not confirmed gone, or null. */
@@ -263,12 +306,13 @@ async function purgeVault(opts, io) {
   }
 
   const r = await removeAll(o);
+  if (r.interrupted) out('You pressed Ctrl-C (or zn was asked to stop) while the vault was being deleted. zn held the signal until the deletion finished, so the vault is not left half deleted.');
   const problem = keyProblem(r);
   if (r.left.length || problem) {
     if (r.left.length) {
       out('The vault was NOT fully purged. These could not be removed:');
       for (const f of r.left) out('  - ' + f);
-      out('Delete them by hand (or fix their permissions) and run `' + zn('vault purge') + '` again.');
+      out('Delete them by hand (or fix their permissions) and run `' + zn('vault purge') + '` again: it finishes what is left, and the vault settings file stays until last so the keychain entry is not forgotten.');
     }
     if (problem) out(problem);
     if (r.keyReason && r.backend) out('Keychain: ' + r.keyReason);
