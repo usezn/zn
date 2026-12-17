@@ -94,8 +94,10 @@ test('check: a config.toml over 256 KB is reported as too large to check', async
   assert.match(r.problem, /could not check .*config\.toml.*larger than 256 KB/);
 });
 
-test('check: unreadable or malformed hook files say nothing', async (t) => {
+test('check: an unreadable or malformed config.toml leaves Codex not protected, not silently protected', async (t) => {
   const ctx = codexHome(t);
   fs.writeFileSync(path.join(path.dirname(ctx.file), 'config.toml'), 'this is = = not toml [[');
-  assert.equal((await codexResult(ctx)).state, 'protected');
+  const r = await codexResult(ctx);
+  assert.equal(r.state, 'not-protected');
+  assert.match(r.problem, /protection is not confirmed/);
 });
