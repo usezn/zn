@@ -396,7 +396,7 @@ except GuardBlockError as e:
 
 - Signs an export: `export_result` is the dict `export_agent_actions` returned and `export_bytes` the exact bytes written to the file. Returns the detached signature envelope `{ schema_version, statement, signature }`, to save next to the file as `<file>.sig.json`. The statement covers the file's SHA-256, the record count, the tip hash and the chain check. A result with `read_error: True` is never signed: it raises `ValueError`.
 - `alg` is `'hmac-sha256'` (default) or `'ed25519'`. Without `key_path`, HMAC uses `export-signing.key` in the zn folder (`~/.zn`, or the folder `ZN_HOME` names) and creates it on first use. Ed25519 needs `key_path`, a PEM private key.
-- A key (the HMAC key and the Ed25519 private key alike) that is a link, is not a regular file, is not owned by the current account or can be read by other accounts is refused. Signing errors raise `ExportSignError`.
+- A key (the HMAC key and the Ed25519 private key alike) that is a link, is not a regular file, is not owned by the current account or can be read by other accounts is refused, and so is a key whose folder, or any folder above it, another account could replace or rename (Linux and macOS: a folder above the key must belong to you or root and not be writable by group or others, except a sticky folder such as `/tmp` when the folder below it is yours; Windows: no other account may delete, rename or re-permission what a folder above the key holds). Signing errors raise `ExportSignError`.
 
 ### `verify_export_signature(export_path: str, sig_path: str, *, key_path: str | None = None) -> dict`
 

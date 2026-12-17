@@ -85,6 +85,31 @@ def assert_owner_only_access(target_path: str | Path, *, is_dir: bool = False) -
             raise ValueError(f"Refused {kind} with a Windows ACL that grants access to {offender}: {target_path}")
 
 
+def assert_ancestors_not_replaceable_windows(dir_path: str | Path) -> None:
+    """Windows: no folder above dir_path may let an account other than the current one, SYSTEM,
+    Administrators or TrustedInstaller delete, rename or re-permission what it holds, because that
+    would let them swap the whole key folder after the checks. Fails closed (ValueError)."""
+    try:
+        user_sid = _current_windows_user_sid()
+    except Exception as e:  # noqa: BLE001 - any failure refuses the key
+        raise ValueError(f"Refused key folder: the current account could not be read ({e}): {dir_path}") from None
+    trusted = {user_sid.upper(), SID_SYSTEM, SID_ADMINISTRATORS, SID_TRUSTED_INSTALLER, SID_OWNER_RIGHTS, SID_CREATOR_OWNER}
+    for anc in _path_chain(os.path.abspath(str(dir_path))):
+        try:
+            sddl = _read_windows_sddl(anc)
+            aces = parse_sddl_dacl(sddl)
+        except Exception as e:  # noqa: BLE001 - any failure refuses the key
+            raise ValueError(f"Refused key folder: the Windows ACL of {anc} could not be checked ({e}): {dir_path}") from None
+        for ace in aces:
+            if ace["type"] in _DENY_ACE_TYPES or ace["inherit_only"] or ace["sid"] in trusted:
+                continue
+            if ace["rights"] & _DIR_WRITE_RIGHTS:
+                raise ValueError(
+                    f"Refused key folder: {anc} lets {ace['sid']} replace or rename the folders inside it, "
+                    f"so the signing key folder could be swapped: {dir_path}"
+                )
+
+
 def secure_private_key_dir(dir_path: str | Path) -> None:
     """Makes the key directory private before any private key is written to it, then checks it.
 

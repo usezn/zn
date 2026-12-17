@@ -442,10 +442,39 @@ def _decode_hmac_key(raw: bytes) -> bytes:
     raise ExportSignError(f"HMAC signing key must be at least {MIN_HMAC_KEY_BYTES} bytes (256 bits).")
 
 
+def _assert_posix_ancestors_stable(key_dir: str, euid: int) -> None:
+    """POSIX: every folder above the key folder must be owned by root or the current user and not
+    writable by group or others, so nobody else can rename the key folder away and put another one
+    in its place. A sticky folder (such as /tmp) that others can write to is accepted only when the
+    entry below it belongs to root or the current user, because sticky stops others renaming it."""
+    child = os.path.realpath(key_dir)
+    cst = os.lstat(child)
+    anc = os.path.dirname(child)
+    while anc != child:
+        ast = os.lstat(anc)
+        if not stat.S_ISDIR(ast.st_mode):
+            raise ExportSignError(f"Refused signing key path with a non-folder ancestor: {anc}")
+        if ast.st_uid not in (0, euid):
+            raise ExportSignError(
+                f"Refused signing key under a folder owned by another account: {anc}. "
+                f"Keep the key under a folder tree that only you and root control."
+            )
+        if ast.st_mode & 0o022:
+            sticky = bool(ast.st_mode & stat.S_ISVTX)
+            if not (sticky and cst.st_uid in (0, euid)):
+                raise ExportSignError(
+                    f"The folder {anc} above the signing key can be changed by other accounts "
+                    f"(mode {oct(ast.st_mode & 0o7777)}), so they could replace the key folder. "
+                    f"Run: chmod go-w {anc}, or keep the key under a folder you control."
+                )
+        child, cst = anc, ast
+        anc = os.path.dirname(child)
+
+
 def _assert_posix_key_private(key_path: str) -> None:
     """POSIX: an existing key must be a regular file owned by the current user with no group or
     other permission bits, in a folder that is owned by the current user and that group and others
-    cannot write to. An existing key is never changed silently."""
+    cannot write to, and no folder above it may let another account replace it. An existing key is never changed silently."""
     if not hasattr(os, "geteuid"):
         return
     euid = os.geteuid()
@@ -473,6 +502,7 @@ def _assert_posix_key_private(key_path: str) -> None:
                 f"The folder {parent} can be changed by other accounts (mode {oct(pst.st_mode & 0o777)}), "
                 f"so the signing key in it could be replaced. Run: chmod go-w {parent}"
             )
+        _assert_posix_ancestors_stable(parent, euid)
     except OSError as e:
         raise ExportSignError(f"Cannot check the access to the signing key {key_path}: {e.strerror or e}") from e
 
@@ -488,6 +518,7 @@ def _assert_key_private(key_path: str) -> None:
         _trust.assert_owner_only_access(key_path, is_dir=False)
         parent = os.path.dirname(os.path.abspath(key_path))
         _trust.assert_owner_only_access(parent, is_dir=True)
+        _trust.assert_ancestors_not_replaceable_windows(parent)
     except ValueError as e:
         raise ExportSignError(str(e)) from e
     except OSError as e:
@@ -513,6 +544,7 @@ def load_or_create_hmac_key(key_path: str, *, create: bool = True) -> bytes:
                     _trust.secure_private_key_dir(parent)
                 else:
                     _trust.assert_owner_only_access(os.path.abspath(parent), is_dir=True)
+                _trust.assert_ancestors_not_replaceable_windows(os.path.abspath(parent))
             except ValueError as e:
                 raise ExportSignError(str(e)) from e
             except OSError as e:

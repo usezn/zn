@@ -916,3 +916,75 @@ def test_windows_ed25519_key_or_folder_with_shared_acl_is_refused(tmp_path):
         ea._assert_key_private(str(key))
     finally:
         trust._reset_windows_acl_test_hooks()
+
+
+@pytest.mark.skipif(os.name != "posix" or not hasattr(os, "geteuid") or os.geteuid() == 0, reason="POSIX permission model, non-root")
+def test_key_under_a_writable_grandparent_is_refused_unless_sticky(tmp_path):
+    grand = tmp_path / "grand"
+    parent = grand / "keys"
+    parent.mkdir(parents=True, mode=0o700)
+    grand.chmod(0o755)
+    key = parent / "ed.priv.pem"
+    key.write_text("-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n")
+    key.chmod(0o600)
+    ea._assert_key_private(str(key))  # clean chain: accepted
+    grand.chmod(0o777)  # another account could rename keys/ away and put its own in place
+    with pytest.raises(ea.ExportSignError, match="above the signing key"):
+        ea._assert_key_private(str(key))
+    with pytest.raises(ea.ExportSignError, match="above the signing key"):
+        ea._ed25519_sign(b"message", str(key))
+    grand.chmod(0o1777)  # sticky, and the folder below it is ours: others cannot rename it
+    ea._assert_key_private(str(key))
+    grand.chmod(0o770)  # group-writable without sticky is refused too
+    with pytest.raises(ea.ExportSignError, match="above the signing key"):
+        ea._assert_key_private(str(key))
+    grand.chmod(0o755)
+
+
+@pytest.mark.skipif(os.name != "posix" or not hasattr(os, "geteuid"), reason="POSIX permission model")
+def test_key_under_a_folder_owned_by_another_account_is_refused(tmp_path, monkeypatch):
+    key = tmp_path / "keys" / "k.key"
+    key.parent.mkdir(mode=0o700)
+    key.write_text("0123456789abcdef" * 4 + "\n")
+    key.chmod(0o600)
+    ea._assert_key_private(str(key))
+    real_lstat = os.lstat
+    me = os.geteuid()
+
+    def fake_lstat(path, *a, **kw):
+        st = real_lstat(path, *a, **kw)
+        if os.fspath(path) == str(tmp_path):
+            return os.stat_result((st.st_mode, st.st_ino, st.st_dev, st.st_nlink, me + 12345, st.st_gid,
+                                   st.st_size, int(st.st_atime), int(st.st_mtime), int(st.st_ctime)))
+        return st
+
+    monkeypatch.setattr(ea.os, "lstat", fake_lstat)
+    with pytest.raises(ea.ExportSignError, match="owned by another account"):
+        ea._assert_key_private(str(key))
+
+
+def test_windows_key_under_a_writable_grandparent_is_refused(tmp_path):
+    from zn_gate import evidence_trust as trust
+
+    grand = tmp_path / "grand"
+    parent = grand / "keys"
+    parent.mkdir(parents=True)
+    key = parent / "k.key"
+    key.write_text("0123456789abcdef" * 4 + "\n", encoding="utf-8")
+    users_delete_child = OWNER_ONLY + "(A;;0x40;;;BU)"  # FILE_DELETE_CHILD for Users
+    users_write_dac = OWNER_ONLY + "(A;;WD;;;BU)"
+    users_add_subdir_only = OWNER_ONLY + "(A;;0x4;;;BU)"  # can add folders but not replace one
+    inherit_only = OWNER_ONLY + "(A;OICIIO;FA;;;BU)"  # applies to children, not to the folder
+    try:
+        for bad in (users_delete_child, users_write_dac):
+            _win_hooks(trust, lambda p, bad=bad: bad if p == str(grand) else OWNER_ONLY)
+            with pytest.raises(ea.ExportSignError, match="replace or rename"):
+                ea.load_or_create_hmac_key(str(key), create=False)
+        for ok in (users_add_subdir_only, inherit_only, OWNER_ONLY):
+            _win_hooks(trust, lambda p, ok=ok: ok if p == str(grand) else OWNER_ONLY)
+            assert len(ea.load_or_create_hmac_key(str(key), create=False)) == 32
+        _win_hooks(trust, lambda p: (_ for _ in ()).throw(OSError("denied")) if p == str(grand) else OWNER_ONLY)
+        with pytest.raises(ea.ExportSignError, match="could not be checked"):
+            ea.load_or_create_hmac_key(str(key), create=False)
+    finally:
+        trust._reset_windows_acl_test_hooks()
