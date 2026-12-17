@@ -91,7 +91,11 @@ def _open_for_append(file_path: str) -> TextIO:
     try:
         fd = _open_ledger_fd(file_path, create=False)
     except FileNotFoundError:
-        fd = _open_ledger_fd(file_path)
+        try:
+            fd = _open_ledger_fd(file_path)
+        except FileExistsError:
+            # The file appeared between the two opens: open it as it is, without creating.
+            fd = _open_ledger_fd(file_path, create=False)
     try:
         st = os.fstat(fd)
         if st.st_size > 0:
@@ -602,12 +606,13 @@ def log_evidence(event: Dict[str, Any], file_path: str = EVIDENCE_FILE,
         # An existing ledger is opened without O_CREAT. A missing one is not created until the
         # lock is confirmed ours and the event is ready to be written, so a rejected event or a
         # lost lock leaves no file behind (a missing ledger is not a damaged one: genesis).
-        try:
-            fd: Optional[int] = _open_ledger_fd(file_path, create=False)
-        except FileNotFoundError:
-            fd = None
+        fd: Optional[int] = None
         try:
             try:
+                try:
+                    fd = _open_ledger_fd(file_path, create=False)
+                except FileNotFoundError:
+                    fd = None
                 prev_hash = GENESIS_HASH if fd is None else _last_hash_of_fd(fd)
             except EvidenceLedgerError as e:
                 now = time.monotonic()

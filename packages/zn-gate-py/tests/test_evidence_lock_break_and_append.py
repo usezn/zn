@@ -215,3 +215,33 @@ def test_a_second_breaker_cannot_touch_the_lock_while_one_is_breaking(tmp_path, 
     assert evidence._break_stale_lock(str(lock), "1:first", 15.0) is True
     assert inside == [False, True], "the second breaker went ahead while the first held the break mutex"
     assert not lock.exists()
+
+
+@pytest.mark.skipif(not hasattr(os, 'mkfifo'), reason='needs POSIX named pipes')
+def test_a_pipe_at_the_ledger_path_is_reported_not_raised(tmp_path, monkeypatch, capsys):
+    path = tmp_path / 'evidence.jsonl'
+    os.mkfifo(path)
+    monkeypatch.setattr(evidence, '_last_warn', None)
+    assert evidence.log_evidence({'tool_name': 'bash', 'payload': 'x'}, str(path)) is None
+    assert 'is damaged' in capsys.readouterr().err
+    assert not path.is_file(), 'the pipe was replaced by a file'
+    assert not Path(str(path) + '.lock').exists()
+
+
+def test_open_for_append_opens_a_file_that_appears_between_the_two_opens(tmp_path, monkeypatch):
+    path = tmp_path / 'evidence.jsonl'
+    real = evidence._open_ledger_fd
+    calls = []
+
+    def racing(file_path, create=True):
+        calls.append(create)
+        if len(calls) == 1:
+            raise FileNotFoundError(file_path)
+        if len(calls) == 2:
+            Path(file_path).write_bytes(b'')  # another process creates it first
+        return real(file_path, create)
+
+    monkeypatch.setattr(evidence, '_open_ledger_fd', racing)
+    with evidence._open_for_append(str(path)):
+        pass
+    assert calls == [False, True, False]

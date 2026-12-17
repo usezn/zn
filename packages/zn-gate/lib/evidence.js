@@ -534,15 +534,15 @@ function logEvidence(event, filePath = EVIDENCE_FILE, opts = {}) {
     // confirmed ours and the event is ready to be written, so a rejected event or a lost lock
     // leaves no file behind (a missing ledger is not a damaged one: genesis).
     let fd = null;
-    try {
-      fd = openLedgerFd(filePath, false);
-    } catch (e) {
-      if (!e || e.code !== 'ENOENT') throw e;
-    }
     let finalRecord;
     try {
       let prevHash;
       try {
+        try {
+          fd = openLedgerFd(filePath, false);
+        } catch (e) {
+          if (!e || e.code !== 'ENOENT') throw e;
+        }
         prevHash = fd === null ? GENESIS_HASH : lastHashOfFd(fd);
       } catch (e) {
         if (!(e instanceof EvidenceLedgerError)) throw e;

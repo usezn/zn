@@ -186,3 +186,22 @@ test('a second breaker cannot touch the lock while one is breaking', (t) => {
   assert.deepEqual(inside, [false, true], 'the second breaker went ahead while the first held the break mutex');
   assert.equal(fs.existsSync(lock), false);
 });
+
+test('a pipe at the ledger path is reported as damaged, not thrown', { skip: process.platform === 'win32' }, (t) => {
+  const dir = tempDir(t, 'zn-ev-fifo-');
+  const log = path.join(dir, 'evidence.jsonl');
+  require('child_process').execFileSync('mkfifo', [log]);
+  const written = [];
+  const realWrite = process.stderr.write;
+  process.stderr.write = (chunk) => { written.push(String(chunk)); return true; };
+  let result;
+  try {
+    result = evidence.logEvidence({ tool_name: 'bash', payload: 'x' }, log, { noAutoCheckpoint: true });
+  } finally {
+    process.stderr.write = realWrite;
+  }
+  assert.equal(result, null);
+  assert.ok(written.join('').includes('is damaged'), 'no damaged-log warning: ' + written.join(''));
+  assert.equal(fs.statSync(log).isFIFO(), true);
+  assert.equal(fs.existsSync(log + '.lock'), false);
+});
