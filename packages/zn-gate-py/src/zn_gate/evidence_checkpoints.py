@@ -537,10 +537,15 @@ def sddl_owner_only_violation(sddl: Any, user_sid: Any) -> str | None:
     if not isinstance(user_sid, str) or not re.fullmatch(r"S-1-[0-9-]+", user_sid):
         raise ValueError("no current account SID")
     allowed = {user_sid.upper(), SID_SYSTEM, SID_ADMINISTRATORS}
+    # SDDL writes the machine's own Administrator (RID 500) and Guest (RID 501) accounts as LA and LG.
+    machine = re.match(r"^(S-1-5-21-[0-9]+-[0-9]+-[0-9]+)-[0-9]+$", user_sid.upper())
     for ace in parse_sddl_dacl(sddl):
         if ace["type"] in _DENY_ACE_TYPES or ace["inherit_only"]:
             continue
-        if ace["sid"] not in allowed:
+        sid = ace["sid"]
+        if machine and sid in ("LA", "LG"):
+            sid = f"{machine.group(1)}-{500 if sid == 'LA' else 501}"
+        if sid not in allowed:
             return ace["sid"]
     return None
 
@@ -624,8 +629,9 @@ def _with_sidecar_lock(sidecar_path: str, fn: Callable[[], Any]) -> Any:
     finally:
         try:
             with open(lock_path, "r", encoding="ascii") as fh:
-                if fh.read() == token:
-                    os.unlink(lock_path)
+                mine = fh.read() == token
+            if mine:  # closed first: Windows cannot delete a file that is still open
+                os.unlink(lock_path)
         except OSError:
             pass
 

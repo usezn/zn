@@ -258,6 +258,8 @@ def test_cross_runtime_node_and_python_interop(tmp_path: Path) -> None:
 
     # 1. Node generates keys and initial checkpoint + signed pack
     p_kg = subprocess.run([node_bin, str(NODE_CLI), "evidence", "keygen"], env=env, capture_output=True, text=True, check=False)
+    if p_kg.returncode == 3 and "ML-DSA-65 signing is not available" in p_kg.stderr:
+        pytest.skip("The Node CLI finds no trusted OpenSSL 3.5+ here")
     assert p_kg.returncode == 0, p_kg.stderr
     pack_node = str(tmp_path / "pack-from-node")
     p_pk = subprocess.run([node_bin, str(NODE_CLI), "evidence", "pack", "--out", pack_node], env=env, capture_output=True, text=True, check=False)
@@ -672,3 +674,10 @@ def test_windows_keygen_and_rotation_set_and_check_owner_only_acl(tmp_path: Path
     assert key_files(key_dir) == files_before
     with open(sidecar, encoding="utf-8") as f:
         assert f.read() == sidecar_before
+
+
+def test_builtin_administrator_alias_is_the_current_account() -> None:
+    admin_sid = "S-1-5-21-1111-2222-3333-500"
+    sddl = "O:LAG:SYD:PAI(A;OICI;FA;;;LA)"
+    assert ck.sddl_owner_only_violation(sddl, admin_sid) is None
+    assert ck.sddl_owner_only_violation(sddl, USER_SID) == "LA"
