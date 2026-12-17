@@ -1168,7 +1168,7 @@
    "rust_verdict": "block",
    "rust_reason": "Restricted command detected: exec_command",
    "status": "finding",
-   "finding": "tool_name_restricted_word",
+   "finding": "argument_text_restricted_word",
    "note": "a flag that spells a restricted word (--rm, --format) is read as the command word"
   },
   {
@@ -1666,7 +1666,7 @@
    "rust_verdict": "block",
    "rust_reason": "Restricted command detected: exec_command",
    "status": "finding",
-   "finding": "tool_name_restricted_word",
+   "finding": "argument_text_restricted_word",
    "note": "a flag that spells a restricted word (--rm, --format) is read as the command word"
   },
   {
@@ -1678,7 +1678,7 @@
    "rust_verdict": "block",
    "rust_reason": "Restricted command detected: exec_command",
    "status": "finding",
-   "finding": "tool_name_restricted_word",
+   "finding": "argument_text_restricted_word",
    "note": "a flag that spells a restricted word (--rm, --format) is read as the command word"
   },
   {
@@ -1690,7 +1690,7 @@
    "rust_verdict": "block",
    "rust_reason": "Restricted command detected: exec_command",
    "status": "finding",
-   "finding": "tool_name_restricted_word",
+   "finding": "argument_text_restricted_word",
    "note": "a flag that spells a restricted word (--rm, --format) is read as the command word"
   },
   {
@@ -1702,12 +1702,12 @@
    "rust_verdict": "block",
    "rust_reason": "Restricted command detected: exec_command",
    "status": "finding",
-   "finding": "tool_name_restricted_word",
+   "finding": "argument_text_restricted_word",
    "note": "a flag that spells a restricted word (--rm, --format) is read as the command word"
   }
  ],
  "finding_kinds": {
   "double_dash_sql_rule": "The gateway's SQL-injection rule refuses any call whose arguments contain a double dash, so it blocks ordinary commands with options such as git log --oneline. For a command that Node also blocks, the verdict matches only by accident.",
-  "tool_name_restricted_word": "The gateway's restricted-command rule refuses a call whose tool name contains a restricted word; the tool name here is exec_command, so ordinary commands with the shape of this call are refused."
+  "argument_text_restricted_word": "The gateway's restricted-command rule refuses a call whose argument text contains a restricted word (such as rm, dd or format), even when that word is only part of an ordinary argument. The tool name is not checked: exec_command is not the cause, the argument text is."
  }
 }
