@@ -85,6 +85,7 @@ test('baseline: a version 1 entry with 64-bit integers has the hash the previous
   // And a baseline of that release still compares as unchanged after the update.
   const home = tempDir(t, 'zn-home-');
   const { dir } = surface(t, toml);
+  fs.mkdirSync(path.dirname(bl.baselinePath(home, dir)), { recursive: true });
   fs.writeFileSync(bl.baselinePath(home, dir), JSON.stringify({ version: 1, approved_at: new Date().toISOString(), entries: { [KEY]: 'bda9c3a26b18a049b7096763eb25d6a087607daae5568c96912c9e4b6af5e2a7' } }));
   const zna023 = audit({ root: dir, agents: ['all'], env: {}, baselineHome: home }).findings.filter((f) => f.id === 'ZNA023');
   assert.deepEqual(zna023, []);
