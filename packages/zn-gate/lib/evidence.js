@@ -61,8 +61,12 @@ function lastByteIsNotNewline(fd) {
 // Opens the ledger once for reading and appending (O_APPEND: every write lands at the end) and
 // returns the descriptor; the caller closes it. Opened without blocking, then checked: a pipe or a
 // device at the log path is refused, not written.
-function openLedgerFd(filePath) {
-  const fd = fs.openSync(filePath, fs.constants.O_RDWR | fs.constants.O_APPEND | fs.constants.O_CREAT | (fs.constants.O_NONBLOCK || 0), LEDGER_FILE_MODE);
+// With create=false the file is never created (ENOENT if it is missing); with create=true it is
+// created exclusively.
+function openLedgerFd(filePath, create = true) {
+  const flags = fs.constants.O_RDWR | fs.constants.O_APPEND | (fs.constants.O_NONBLOCK || 0)
+    | (create ? (fs.constants.O_CREAT | fs.constants.O_EXCL) : 0);
+  const fd = fs.openSync(filePath, flags, LEDGER_FILE_MODE);
   try {
     if (!fs.fstatSync(fd).isFile()) throw new EvidenceLedgerError('Cannot write the evidence log: it is not a regular file');
     if (process.platform !== 'win32') {
@@ -526,12 +530,20 @@ function logEvidence(event, filePath = EVIDENCE_FILE, opts = {}) {
     // One descriptor for the whole step: the last hash is read from it and the record is appended
     // to it. With two opens of the path, a file swapped in between would take the record while the
     // hash came from the other file, and verify would report a broken chain.
-    const fd = openLedgerFd(filePath);
+    // An existing ledger is opened without O_CREAT. A missing one is not created until the lock is
+    // confirmed ours and the event is ready to be written, so a rejected event or a lost lock
+    // leaves no file behind (a missing ledger is not a damaged one: genesis).
+    let fd = null;
+    try {
+      fd = openLedgerFd(filePath, false);
+    } catch (e) {
+      if (!e || e.code !== 'ENOENT') throw e;
+    }
     let finalRecord;
     try {
       let prevHash;
       try {
-        prevHash = lastHashOfFd(fd);
+        prevHash = fd === null ? GENESIS_HASH : lastHashOfFd(fd);
       } catch (e) {
         if (!(e instanceof EvidenceLedgerError)) throw e;
         const now = Date.now();
@@ -547,9 +559,10 @@ function logEvidence(event, filePath = EVIDENCE_FILE, opts = {}) {
       // Still our lock? If it was taken over (this process was stalled for over 10 s) the last
       // hash read above may be out of date: write nothing rather than fork the chain.
       if (!ownsLock(lockPath, token)) throw new EvidenceLockError('the write lock was taken over');
+      if (fd === null) fd = openLedgerFd(filePath); // first record: create the ledger now, exclusively
       appendLedgerLineFd(fd, JSON.stringify(finalRecord) + '\n');
     } finally {
-      fs.closeSync(fd);
+      if (fd !== null) fs.closeSync(fd);
     }
     if (token !== null) { releaseLock(lockPath, token); token = null; }
     if (opts.noAutoCheckpoint !== true) {

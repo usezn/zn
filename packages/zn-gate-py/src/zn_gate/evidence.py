@@ -59,14 +59,18 @@ def _ensure_dir(file_path: str) -> None:
             os.chmod(folder, 0o700)
 
 
-def _open_ledger_fd(file_path: str) -> int:
+def _open_ledger_fd(file_path: str, create: bool = True) -> int:
     """Opens the ledger once for reading and appending (O_APPEND: every write lands at the end) and
     returns the descriptor. New files are created 0600 and an existing file that is readable by
     others is restricted to 0600 (POSIX only), through the descriptor. A pipe or a device at the
-    path is refused, not written. The caller closes the descriptor."""
+    path is refused, not written. With create=False the file is never created (FileNotFoundError if
+    it is missing). With create=True it is created exclusively. The caller closes the descriptor."""
     # O_BINARY (Windows only): no \n -> \r\n translation, so the ledger and its exports are the same bytes everywhere.
     # O_NONBLOCK, then a check: a pipe or a device at the log path is refused, not written.
-    fd = os.open(file_path, os.O_RDWR | os.O_APPEND | os.O_CREAT | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0), 0o600)
+    flags = os.O_RDWR | os.O_APPEND | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    if create:
+        flags |= os.O_CREAT | os.O_EXCL
+    fd = os.open(file_path, flags, 0o600)
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
@@ -84,7 +88,10 @@ def _open_for_append(file_path: str) -> TextIO:
     file that is readable by others is restricted to 0600 (POSIX only). If the file is
     not empty and its last byte is not a newline, a newline is written first so the next
     record starts its own line (the caller holds the write lock)."""
-    fd = _open_ledger_fd(file_path)
+    try:
+        fd = _open_ledger_fd(file_path, create=False)
+    except FileNotFoundError:
+        fd = _open_ledger_fd(file_path)
     try:
         st = os.fstat(fd)
         if st.st_size > 0:
@@ -592,10 +599,16 @@ def log_evidence(event: Dict[str, Any], file_path: str = EVIDENCE_FILE,
         # One descriptor for the whole step: the last hash is read from it and the record is
         # appended to it. With two opens of the path, a file swapped in between would take the
         # record while the hash came from the other file, and verify would report a broken chain.
-        fd = _open_ledger_fd(file_path)
+        # An existing ledger is opened without O_CREAT. A missing one is not created until the
+        # lock is confirmed ours and the event is ready to be written, so a rejected event or a
+        # lost lock leaves no file behind (a missing ledger is not a damaged one: genesis).
+        try:
+            fd: Optional[int] = _open_ledger_fd(file_path, create=False)
+        except FileNotFoundError:
+            fd = None
         try:
             try:
-                prev_hash = _last_hash_of_fd(fd)
+                prev_hash = GENESIS_HASH if fd is None else _last_hash_of_fd(fd)
             except EvidenceLedgerError as e:
                 now = time.monotonic()
                 if _last_warn is None or now - _last_warn >= WARN_INTERVAL:
@@ -611,9 +624,12 @@ def log_evidence(event: Dict[str, Any], file_path: str = EVIDENCE_FILE,
             # hash read above may be out of date: write nothing rather than fork the chain.
             if not _owns_lock(lock_path, token):
                 raise EvidenceLockError("the write lock was taken over")
+            if fd is None:
+                fd = _open_ledger_fd(file_path)  # first record: create the ledger now, exclusively
             _append_line_fd(fd, _canonical(final_record) + "\n")
         finally:
-            os.close(fd)
+            if fd is not None:
+                os.close(fd)
         return final_record
     except (OSError, EvidenceLockError) as e:
         # A log problem (no permission, a full disk, a busy lock) must never break the caller.
