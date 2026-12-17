@@ -350,13 +350,13 @@ function parseToml(text) {
     if (/^0x[0-9A-Fa-f](_?[0-9A-Fa-f])*$/.test(text) || /^0o[0-7](_?[0-7])*$/.test(text) || /^0b[01](_?[01])*$/.test(text)
       || (/^[+-]?(0|[1-9](_?[0-9])*)$/.test(text))) {
       // TOML 1.0, Integer: 64-bit signed values (-2^63 to 2^63 - 1) must be accepted; anything outside is an error.
-      // Safe integers are exact. Past 2^53 the value is read as the nearest double: no check reads a number that large,
-      // and a BigInt would make JSON.stringify throw wherever a parsed table is hashed or printed.
+      // Integers inside the safe range (|n| <= 2^53 - 1) are Numbers. Past it the exact value is kept as a BigInt, so no
+      // digit is lost; code that serialises a parsed table must handle BigInt (JSON.stringify throws on it).
       const sign = plain[0] === '-' ? -1n : 1n;
       const digits = plain.replace(/^[+-]/, '');
       const big = sign * BigInt(/^0[xob]/.test(digits) ? digits : digits.replace(/^0+(?=\d)/, ''));
       if (big > 9223372036854775807n || big < -9223372036854775808n) fail('integer does not fit in 64 bits ' + JSON.stringify(text.slice(0, 40)));
-      return Number(big);
+      return big >= -9007199254740991n && big <= 9007199254740991n ? Number(big) : big;
     }
     if (/^[+-]?(0|[1-9](_?[0-9])*)(\.[0-9](_?[0-9])*)?([eE][+-]?[0-9](_?[0-9])*)?$/.test(text)) return Number(plain);
     return fail('invalid value ' + JSON.stringify(text.slice(0, 40)));

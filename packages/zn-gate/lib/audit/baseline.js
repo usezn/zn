@@ -48,8 +48,13 @@ const WHOLE_SINGLE = ['.amazonq/default.mcp.json'];
 const DEVCONTAINER_FILES = ['.devcontainer/devcontainer.json', '.devcontainer.json'];
 const DEVCONTAINER_KEYS = ['initializeCommand', 'onCreateCommand', 'updateContentCommand', 'postCreateCommand', 'postStartCommand', 'postAttachCommand'];
 
+// A TOML integer past 2^53 is a BigInt, which JSON.stringify refuses: it is hashed as its exact digits, apart from a string.
+function bigintExact(_key, v) {
+  return typeof v === 'bigint' ? { bigint: v.toString() } : v;
+}
+
 function sha(value) {
-  return crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex');
+  return crypto.createHash('sha256').update(JSON.stringify(value, bigintExact)).digest('hex');
 }
 
 function realOf(p) {

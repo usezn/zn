@@ -43,14 +43,31 @@ test('TOML: dotted keys still cannot reopen a table a [header] made, and a sub-t
 
 test('TOML: 64-bit signed integers are accepted, in every base', () => {
   const d = ok('a = 9223372036854775807\nb = -9223372036854775808\nc = 9_007_199_254_740_993\nd = 0x7FFFFFFFFFFFFFFF\ne = 0o777777777777777777777\nf = 0b' + '1'.repeat(63) + '\ng = +9223372036854775807\n');
-  assert.equal(typeof d.a, 'number');
-  assert.equal(d.a, 9223372036854775807);
-  assert.equal(d.b, -9223372036854775808);
-  assert.equal(d.c, 9007199254740992);
-  assert.equal(d.d, 9223372036854775807);
-  assert.equal(d.e, 9223372036854775807);
-  assert.equal(d.f, 9223372036854775807);
-  assert.equal(d.g, 9223372036854775807);
+  assert.equal(d.a, 9223372036854775807n);
+  assert.equal(d.b, -9223372036854775808n);
+  assert.equal(d.c, 9007199254740993n);
+  assert.equal(d.d, 9223372036854775807n);
+  assert.equal(d.e, 9223372036854775807n);
+  assert.equal(d.f, 9223372036854775807n);
+  assert.equal(d.g, 9223372036854775807n);
+  for (const k of 'abcdefg') assert.equal(typeof d[k], 'bigint', k);
+});
+
+test('TOML: the limits of the safe range stay Numbers, one step past them is an exact BigInt', () => {
+  const d = ok('a = 9007199254740991\nb = -9007199254740991\nc = 9007199254740992\nd = -9007199254740992\n');
+  assert.equal(d.a, 9007199254740991);
+  assert.equal(d.b, -9007199254740991);
+  assert.equal(d.c, 9007199254740992n);
+  assert.equal(d.d, -9007199254740992n);
+});
+
+test('TOML: the 64-bit limits come back exactly, as the text of the value', () => {
+  const d = ok('max = 9223372036854775807\nmin = -9223372036854775808\nodd = 9223372036854775805\n');
+  assert.equal(String(d.max), '9223372036854775807');
+  assert.equal(String(d.min), '-9223372036854775808');
+  assert.equal(String(d.odd), '9223372036854775805');
+  assert.equal(BigInt.asIntN(64, d.max), d.max);
+  assert.equal(BigInt.asIntN(64, d.min), d.min);
 });
 
 test('TOML: small integers stay exact', () => {
@@ -61,4 +78,32 @@ test('TOML: small integers stay exact', () => {
 test('TOML: an integer beyond 64 bits is refused, with its line', () => {
   for (const src of ['a = 9223372036854775808\n', 'a = -9223372036854775809\n', 'a = 0x8000000000000000\n', 'a = 18446744073709551616\n', 'a = 0b1' + '0'.repeat(64) + '\n']) refused(src);
   assert.throws(() => parseToml('x = 1\na = 9223372036854775808\n'), (e) => e.line === 2);
+});
+
+test('TOML: a big integer inside an MCP entry is hashed exactly by the baseline (no throw), and neighbouring integers differ', (t) => {
+  const fs = require('fs');
+  const path = require('path');
+  const { extractSurface } = require('../lib/audit/baseline');
+  const { tempDir } = require('./helpers/tmp');
+  const surface = (n) => {
+    const dir = tempDir(t, 'zn-toml-big-');
+    fs.mkdirSync(path.join(dir, '.codex'), { recursive: true });
+    fs.writeFileSync(path.join(dir, '.codex', 'config.toml'), '[mcp_servers.docs]\ncommand = "node"\nargs = ["a.js"]\nlimit = ' + n + '\n');
+    return extractSurface(dir);
+  };
+  const key = '.codex/config.toml#mcp:docs';
+  const a = surface('9223372036854775807');
+  const b = surface('9223372036854775806');
+  const s = surface('"9223372036854775807"');
+  assert.match(a[key], /^[0-9a-f]{64}$/);
+  assert.notEqual(a[key], b[key]);
+  assert.notEqual(a[key], s[key]);
+  assert.equal(a[key], surface('9223372036854775807')[key]);
+});
+
+test('TOML: a big integer next to a hook switch, in the check readers, does not break them', () => {
+  const d = ok('big = 9223372036854775807\n[hooks.state."f:pre_tool_use:0:0"]\nenabled = false\nn = -9223372036854775808\n');
+  assert.equal(d.hooks.state['f:pre_tool_use:0:0'].enabled, false);
+  assert.equal(d.big, 9223372036854775807n);
+  assert.equal(JSON.stringify(d, (_k, v) => (typeof v === 'bigint' ? v.toString() : v)).includes('9223372036854775807'), true);
 });
