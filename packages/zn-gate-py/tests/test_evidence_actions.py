@@ -1066,3 +1066,42 @@ def test_windows_key_path_through_a_junction_checks_the_real_folders_too(tmp_pat
         trust.assert_ancestors_not_replaceable_windows(str(alias / "keys"))
     finally:
         trust._reset_windows_acl_test_hooks()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX symbolic links")
+def test_key_path_with_a_dot_dot_after_a_symlink_is_refused(tmp_path):
+    real = tmp_path / "real" / "deep"
+    real.mkdir(parents=True, mode=0o700)
+    key = tmp_path / "keys" / "k.key"
+    key.parent.mkdir(mode=0o700)
+    key.write_text("0123456789abcdef" * 4 + "\n")
+    key.chmod(0o600)
+    shared = tmp_path / "shared"
+    shared.mkdir(mode=0o777)
+    shared.chmod(0o777)
+    (shared / "link").symlink_to(real)
+    # shared/link/../../keys/k.key reads the key through a link that others can re-point; once
+    # normalised it looks like tmp_path/keys/k.key, which is why the path is refused as written.
+    sneaky = str(shared / "link" / ".." / ".." / "keys" / "k.key")
+    assert os.path.samefile(sneaky, key)
+    with pytest.raises(ea.ExportSignError, match="'..'"):
+        ea._assert_key_private(sneaky)
+    with pytest.raises(ea.ExportSignError, match="'..'"):
+        ea.load_or_create_hmac_key(sneaky)
+    shared.chmod(0o755)
+    ea._assert_key_private(str(key))
+
+
+def test_windows_key_path_with_a_dot_dot_is_refused(tmp_path):
+    from zn_gate import evidence_trust as trust
+
+    key = tmp_path / "k.key"
+    key.write_text("0123456789abcdef" * 4 + "\n", encoding="utf-8")
+    try:
+        _win_hooks(trust, lambda p: OWNER_ONLY)
+        for bad in (str(tmp_path) + "/link/../k.key", str(tmp_path) + "\\link\\..\\k.key"):
+            with pytest.raises(ea.ExportSignError, match="'..'"):
+                ea.load_or_create_hmac_key(bad, create=False)
+        assert len(ea.load_or_create_hmac_key(str(key), create=False)) == 32
+    finally:
+        trust._reset_windows_acl_test_hooks()

@@ -536,10 +536,23 @@ def _assert_posix_key_private(key_path: str) -> None:
         raise ExportSignError(f"Cannot check the access to the signing key {key_path}: {e.strerror or e}") from e
 
 
+def _reject_parent_traversal(key_path: str) -> None:
+    """A key path with a ".." component is refused: after a link, ".." leaves the folder the link
+    points to, so the path as written and the path the checks walk can differ, and the link could
+    be re-pointed between the checks and the read. Use a path without ".." components."""
+    text = os.fspath(key_path)
+    seps = r"[\\/]" if _trust._is_windows() else "/"
+    if ".." in re.split(seps, text):
+        raise ExportSignError(
+            f"Refused signing key path with a '..' component: {text}. Use a path without '..'."
+        )
+
+
 def _assert_key_private(key_path: str) -> None:
     """Windows only: the key file and its folder must grant access to no one but the current
     account, SYSTEM and Administrators. Fails closed. POSIX keys keep the 0600 mode check made
     by the OS at creation."""
+    _reject_parent_traversal(key_path)
     if not _trust._is_windows():
         _assert_posix_key_private(key_path)
         return
@@ -556,6 +569,7 @@ def _assert_key_private(key_path: str) -> None:
 
 def load_or_create_hmac_key(key_path: str, *, create: bool = True) -> bytes:
     """Load an HMAC-SHA256 key from key_path, or generate a 256-bit key atomically (0600) if missing."""
+    _reject_parent_traversal(key_path)
     if os.path.lexists(key_path):
         _assert_key_private(key_path)
         return _decode_hmac_key(_read_key_file(key_path))
