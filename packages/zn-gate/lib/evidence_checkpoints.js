@@ -579,48 +579,32 @@ function appendLineFsync(filePath, line) {
 
 // waitMs: how long to wait for a busy lock (0 = one attempt). onBusy: if given, its result is
 // returned when the lock stays busy, instead of an error.
+// The sidecar lock uses the same protocol as the ledger write lock (lib/evidence.js): an exclusive
+// lock file holding its owner's token, and a short-lived `<lock>.break` mutex that a process takes
+// before it breaks a stale lock. Without the mutex, two waiters that both judged the lock stale could
+// each remove "the" lock (the second removing a fresh lock another waiter had just created) and both
+// proceed. The window is longer than the ledger's because a checkpoint does more work.
+const SIDECAR_LOCK_STALE_MS = 15000;
+
 function withSidecarLock(sidecarPath, fn, { waitMs = 5000, onBusy = null } = {}) {
+  const lock = require('./evidence')._lock;
   const lockPath = sidecarPath + '.lock';
   ensurePrivateDir(path.dirname(sidecarPath));
-  const token = `${process.pid}-${Date.now()}-${crypto.randomBytes(6).toString('hex')}`;
-  const deadline = Date.now() + Math.max(0, waitMs);
-  let acquired = false;
-  let first = true;
-  while (first || Date.now() < deadline) {
-    first = false;
-    try {
-      const fd = fs.openSync(lockPath, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, FILE_MODE);
-      try {
-        fs.writeSync(fd, token);
-      } finally {
-        fs.closeSync(fd);
-      }
-      acquired = true;
-      break;
-    } catch (e) {
-      if (e.code !== 'EEXIST') throw e;
-      try {
-        const st = fs.lstatSync(lockPath);
-        if (Date.now() - st.mtimeMs > 15000) {
-          try { fs.unlinkSync(lockPath); } catch (_) { /* race */ }
-          continue;
-        }
-      } catch (_) {
-        continue;
-      }
-      if (Date.now() < deadline) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
-    }
-  }
-  if (!acquired) {
+  let token = null;
+  try {
+    token = lock.acquireLock(lockPath, Math.max(0, waitMs), SIDECAR_LOCK_STALE_MS);
+    // Still ours? If it was taken over before we started, run nothing.
+    if (!lock.ownsLock(lockPath, token)) throw new lock.EvidenceLockError('the lock was taken over');
+  } catch (e) {
+    if (token !== null) lock.releaseLock(lockPath, token);
+    if (!(e instanceof lock.EvidenceLockError)) throw e;
     if (typeof onBusy === 'function') return onBusy();
     throw new Error(`Could not acquire checkpoint lock: ${lockPath}`);
   }
   try {
     return fn();
   } finally {
-    try {
-      if (fs.readFileSync(lockPath, 'utf8') === token) fs.unlinkSync(lockPath);
-    } catch (_) { /* already gone */ }
+    lock.releaseLock(lockPath, token);
   }
 }
 
@@ -2227,6 +2211,7 @@ module.exports = {
   sddlWriteByUntrustedPrincipal,
   assertOwnerOnlyAccess,
   securePrivateKeyDir,
+  _withSidecarLock: withSidecarLock, // test seam
   _setWindowsAclTestHooks,
   _resetWindowsAclTestHooks,
   _resetBackendCache,
