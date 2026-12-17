@@ -54,8 +54,19 @@ function create(args, io) {
   for (let d = path.dirname(target); !fs.existsSync(d) && path.dirname(d) !== d; d = path.dirname(d)) madeDirs.push(d);
   fs.mkdirSync(path.dirname(target), { recursive: true });
   writeFileAtomic(target, canary.canaryText(v), { mode: 0o600 });
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  writeFileAtomic(canary.registryFile(dir), canary.registryText(target, v, madeDirs), { mode: 0o600, replaceSpecial: true });
+  try {
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    writeFileAtomic(canary.registryFile(dir), canary.registryText(target, v, madeDirs), { mode: 0o600, replaceSpecial: true });
+  } catch (e) {
+    // The record could not be written. Without it remove could never find the file, so take back what create just made:
+    // the file (it did not exist before) and the folders create made (rmdir only removes empty ones).
+    let undone = true;
+    try { fs.unlinkSync(target); } catch (u) { if (!u || u.code !== 'ENOENT') undone = false; }
+    for (const d of madeDirs) { try { fs.rmdirSync(d); } catch (_) { break; } }
+    io.stderr.write('zn-gate canary: could not write the canary record (' + String((e && e.code) || 'error').replace(/[^A-Za-z0-9_]/g, '?').slice(0, 20) + '), so no canary was set up.'
+      + (undone ? ' Nothing was left behind.' : ' Delete ' + target + ' by hand.') + '\n');
+    return 1;
+  }
   io.stdout.write('Canary file written: ' + target + '\n');
   io.stdout.write('Every value in it is fake. To watch it, add "canaryCredentials": true under "hooks" in ~/.zn/config.json.\n');
   return 0;

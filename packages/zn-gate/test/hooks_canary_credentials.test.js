@@ -883,3 +883,27 @@ test('uninstall says a canary record is left and that `canary remove` clears it'
   assert.match(text, /canary remove/);
   assert.doesNotMatch(text, /Nothing from zn-gate was found/);
 });
+
+test('canary create that cannot write its record leaves no canary file behind and says so', (t) => {
+  // The record file is a folder, so it cannot be written; the home is a temporary one, never the real one.
+  const env = setup(t);
+  fs.mkdirSync(path.join(env.home, '.zn', 'canary.json'), { recursive: true });
+  const file = path.join(env.home, 'zn-canary', 'credentials.env');
+  const r = create(env);
+  assert.equal(r.code, 1);
+  assert.match(r.err, /could not write the canary record/);
+  assert.match(r.err, /Nothing was left behind/);
+  assert.ok(!fs.existsSync(file), 'no decoy file');
+  assert.ok(!fs.existsSync(path.dirname(file)), 'the folder create made is gone too');
+  assert.ok(!r.err.includes(file) && !r.out.includes(file));
+  // The record folder cannot be created either (a plain file sits where it must go).
+  const env2 = setup(t);
+  fs.writeFileSync(path.join(env2.home, '.zn'), 'x');
+  const r2 = create(env2, ['--path', path.join(env2.home, 'sub', 'my-canary', 'a.env')]);
+  assert.equal(r2.code, 1);
+  assert.ok(!fs.existsSync(path.join(env2.home, 'sub')), 'no decoy and no leftover folders');
+  // A normal run still works.
+  const env3 = setup(t);
+  assert.equal(create(env3).code, 0);
+  assert.ok(fs.existsSync(path.join(env3.home, 'zn-canary', 'credentials.env')));
+});
