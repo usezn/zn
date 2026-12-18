@@ -62,3 +62,32 @@ test('a Windows device path that names no drive is classified as unresolved', (t
   });
   assert.notEqual(kindOf('notes.txt', o), 'unresolved');
 });
+
+// ---- ".." through a link, short names, brace depth ----------------------------------------------------------------------
+
+test('".." after a link is applied to where the link leads', (t) => {
+  const o = project(t);
+  const skills = path.join(o.cwd, '.agents', 'skills');
+  fs.mkdirSync(skills, { recursive: true });
+  try { fs.symlinkSync(skills, path.join(o.cwd, 'ag')); } catch (_) { return; }
+  // ag/../hooks.json is .agents/hooks.json, not hooks.json in the project root.
+  assert.equal(kindOf('ag/../hooks.json', o), 'agent_config');
+  assert.equal(kindOf('ag/hooks.json', o), null);
+  assert.equal(kindOf('hooks.json', o), null);
+});
+
+test('a short (8.3) name that may stand for a .env file is refused, by itself or in a glob', (t) => {
+  const o = project(t);
+  onPlatform('win32', () => {
+    assert.equal(kindOf('ENV~1', o), 'credential');
+    assert.equal(kindOf('sub/ENV~1', o), 'credential');
+    assert.equal(kindOf('PROGRA~1/.env*', o), 'credential');
+    assert.equal(kindOf('PROGRA~1/notes.txt', o), null);
+  });
+});
+
+test('a brace word of eight lists is listed and one of nine is too deep', () => {
+  const list = (n) => 'x' + '{a,b}'.repeat(n);
+  assert.equal(policy.expandBraces(list(8), 4096).length, 256);
+  assert.equal(policy.expandBraces(list(9), 4096), null);
+});
