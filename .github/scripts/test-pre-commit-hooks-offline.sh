@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs .github/scripts/test-pre-commit-hooks.sh offline: pre-commit, npm and a python3 wrapper are stubs on PATH.
-# The control run must pass. Known finding: the two negative schema checks hide stderr with 2>/dev/null, so a
-# crash (here a missing yaml module) counts as a correct rejection; the script then wrongly reports success.
+# The control run must pass. The broken cases must fail the run, and the failure must say that the
+# negative check saw a crash rather than the expected rejection.
 # Run from anywhere inside the repository: bash .github/scripts/test-pre-commit-hooks-offline.sh
 set -euo pipefail
 
@@ -31,23 +31,32 @@ name="zn-gate-stub.tgz"; : > "$dest/$name"; echo "$name"
 STUB
 cat > "$work/bin/pre-commit" <<'STUB'
 #!/usr/bin/env bash
-# Stub pre-commit "try-repo HOOKS ID --all-files": the hook fails when its planted input exists in the repository.
+# Stub pre-commit "try-repo HOOKS ID --all-files": the hook fails when its planted input exists in the repository,
+# with the output shape of the real zn-gate. BREAK_HOOKS makes the planted run crash with a traceback instead.
 printf 'pre-commit %s\n' "$*" >> "$STUB_LOG"
 case "$3" in
-  zn-gate-scan) if [ -f bad.md ]; then echo "stub: finding in bad.md" >&2; exit 1; fi ;;
-  zn-audit) if [ -f .claude/settings.json ]; then echo "stub: finding in .claude" >&2; exit 1; fi ;;
+  zn-gate-scan)
+    if [ -f bad.md ]; then
+      if [ -n "${BREAK_HOOKS:-}" ]; then echo "Traceback (most recent call last):" >&2; echo "TypeError: stub crash" >&2; exit 1; fi
+      echo "Audit Result : FAILED - 1 THREAT(S) FOUND"; exit 1
+    fi ;;
+  zn-audit)
+    if [ -f .claude/settings.json ]; then
+      if [ -n "${BREAK_HOOKS:-}" ]; then echo "Traceback (most recent call last):" >&2; echo "TypeError: stub crash" >&2; exit 1; fi
+      echo "2 findings (1 critical, 1 high, 0 medium, 0 low) in 1 file. Failing: severity >= high."; exit 1
+    fi ;;
 esac
 exit 0
 STUB
 chmod +x "$work/bin/"*
 
-# run_case <label> <BREAK_NEGATIVES value or empty>; sets status and the output and log paths.
+# run_case <label> <BREAK_NEGATIVES value or empty> [BREAK_HOOKS value]; sets status and the output and log paths.
 run_case() {
-  local label="$1" brk="$2" dir="$work/$1"
+  local label="$1" brk="$2" brkh="${3:-}" dir="$work/$1"
   mkdir -p "$dir"
   status=0
   (cd "$root" && env PATH="$work/bin:$PATH" REAL_PYTHON3="$real_python3" STUB_LOG="$dir/log" \
-     BREAK_NEGATIVES="$brk" TMPDIR="$work/tmp" bash "$script") > "$dir/out" 2>&1 || status=$?
+     BREAK_NEGATIVES="$brk" BREAK_HOOKS="$brkh" TMPDIR="$work/tmp" bash "$script") > "$dir/out" 2>&1 || status=$?
 }
 
 # Control: the stubs and the real script agree, so the run passes and shows the four pre-commit runs.
@@ -60,12 +69,20 @@ fi
 calls="$(grep -c 'pre-commit try-repo' "$work/control/log" || true)"
 if [ "$calls" = "4" ]; then echo "ok   four hook runs (2 clean, 2 planted)"; else echo "FAIL hook runs: expected 4, got $calls"; fails=$((fails + 1)); fi
 
-# Known finding: with the yaml import broken, the negative checks must not count as rejections.
+# A crash in the negative schema checks (broken yaml import) must not count as a rejection.
 run_case broken-negatives 1
-if [ "$status" -ne 0 ]; then
-  echo "ok   broken negative checks fail the run"
+if [ "$status" -ne 0 ] && grep -q "exit 1, but not the expected rejection" "$work/broken-negatives/out"; then
+  echo "ok   broken negative schema checks fail the run (a crash is not a rejection)"
 else
-  echo "xfail broken negative checks still report success (finding present: 2>/dev/null hides the crash)"
+  echo "FAIL broken negative schema checks: status $status"; sed 's/^/     /' "$work/broken-negatives/out" | tail -20; fails=$((fails + 1))
+fi
+
+# A crash in the planted-finding hook run must not count as a finding.
+run_case broken-hooks "" 1
+if [ "$status" -ne 0 ] && grep -q "exit 1, but not the expected rejection" "$work/broken-hooks/out"; then
+  echo "ok   crashing hook on a planted finding fails the run (a crash is not a finding)"
+else
+  echo "FAIL crashing hook: status $status"; sed 's/^/     /' "$work/broken-hooks/out" | tail -20; fails=$((fails + 1))
 fi
 
 if [ "$fails" -gt 0 ]; then echo "$fails failed"; exit 1; fi
