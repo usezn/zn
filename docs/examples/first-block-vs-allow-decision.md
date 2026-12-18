@@ -30,7 +30,13 @@ zn-gate why
 With no id, `zn-gate why` explains the last block in plain words: what
 was stopped, which rule fired, why that matters, and the one command you can
 run in your own terminal to go on, when such a command exists. It only reads
-the local evidence log: it changes nothing and uses no network. To see the
+the local evidence log: it changes nothing and uses no network.
+
+For a shell command blocked by the destructive-command rules, the log keeps only a generic id for the
+hook check, so `zn-gate why` says it cannot name the rule. The rule name (for example
+`destructive:rm_root_home`) is in the message your agent received.
+
+To see the
 log itself:
 
 ```sh

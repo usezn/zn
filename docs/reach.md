@@ -251,7 +251,7 @@ meanings; a key is only added, never renamed or removed, within version 1.
 | `--fail-on high\|medium\|low\|none` | Exit with code 1 when a finding of at least this severity is found. Default `none`: the report always exits 0. `info` findings never count. |
 | `--remember` | Keep this run's counts, so the next run can say what they were. See below. |
 | `--history` | Scan the local session histories of your agents instead of a folder. See [History](#history-did-your-agents-keep-a-secret-of-yours). |
-| `-h`, `--help` | Show the usage. |
+| `-h`, `--help` | Print the two usage lines (folder report and `--history`) and the line "Shows what the coding agents on this machine can reach. Read only: nothing is changed or sent.", then exit 0. |
 
 `--json` and `--sarif` cannot be used together.
 
@@ -302,8 +302,8 @@ AGENTS
   Cursor       not found on this machine
   OpenCode     not found on this machine
   Antigravity  not found on this machine
-  Copilot      not found on this machine
-  Gemini CLI   not found on this machine
+  GitHub Copilot (CLI experimental, VS Code not tested) not found on this machine
+  Gemini CLI (experimental) not found on this machine
   ZCode        not found on this machine
   HIGH   Claude Code is on this machine and zn does not protect it
          It can read any file and run any command you allow.

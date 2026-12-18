@@ -43,6 +43,8 @@ export interface EvidenceVerification {
   /** Index of the first broken record, or null. */
   broken_index: number | null;
   error: string | null;
+  /** Hash of the last record when the chain is intact (null for an empty log). Keep it elsewhere to compare later. */
+  tip_record_hash?: string | null;
 }
 
 export interface LogEvidenceOptions {

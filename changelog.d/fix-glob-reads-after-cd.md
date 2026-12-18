@@ -1,0 +1,2 @@
+### Security
+- A pattern read after a `cd` (for example `cd ~/keys && cat priv*` or `cd ~/.aws && cat cred*`) is now matched against the files of the folder the `cd` leads to, so it is refused when it reaches a private key or a credential file there, also through a link, exactly as the same pattern written with that folder in front (`cat ~/keys/priv*`). A pattern too broad to check there is refused the same way, and after a `cd` zn cannot follow a pattern that matches a credential file of the home folder is refused, like a plain file name.

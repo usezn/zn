@@ -52,8 +52,8 @@ test('isCloudEnabled: ZN_LOCAL_ONLY=true turns it off', () => {
   withEnv({ ...OPTED_IN, ZN_LOCAL_ONLY: 'true' }, () => assert.equal(isCloudEnabled(), false));
 });
 
-test('isCloudEnabled: ZN_LOCAL_ONLY=1 is not "true" and does not turn it off', () => {
-  withEnv({ ...OPTED_IN, ZN_LOCAL_ONLY: '1' }, () => assert.equal(isCloudEnabled(), true));
+test('isCloudEnabled: ZN_LOCAL_ONLY=1 turns it off', () => {
+  withEnv({ ...OPTED_IN, ZN_LOCAL_ONLY: '1' }, () => assert.equal(isCloudEnabled(), false));
 });
 
 test('isCloudEnabled: ZN_LOCAL_ONLY=false does not turn it off', () => {

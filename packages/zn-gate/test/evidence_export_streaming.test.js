@@ -145,7 +145,7 @@ test('CLI: a read error stops the export with exit 1 and no success line', (t) =
     assert.equal(r.status, 1, r.stdout + r.stderr);
     assert.doesNotMatch(r.stdout, /Exported|VALID/);
     assert.match(r.stderr, /the export stopped\. Cannot read the evidence log: EIO\./);
-    assert.ok(r.stderr.includes(`${out} is incomplete`), r.stderr);
+    assert.ok(r.stderr.includes(`${out} was not written`), r.stderr);
   }
   const s = runCli(home, ['--export'], { ZN_TEST_EXPORT_FAIL_AT: '0' });
   assert.equal(s.status, 1);

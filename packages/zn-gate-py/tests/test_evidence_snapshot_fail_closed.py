@@ -79,7 +79,7 @@ def test_missing_log_is_still_empty(tmp_path):
 
 def test_snapshot_raises_on_copy_error(tmp_path, monkeypatch):
     p = _ledger(tmp_path)
-    monkeypatch.setattr(ts.tempfile, "mkdtemp", lambda prefix="": str(tmp_path / "missing" / "x"))
+    monkeypatch.setattr(ts.tempfile, "mkdtemp", lambda prefix="", dir=None: str(tmp_path / "missing" / "x"))
     with pytest.raises(EvidenceLedgerError):
         with ts.ledger_snapshot(str(p)):
             pass

@@ -32,6 +32,27 @@ Set `hooks.packageInstallCheck` in `~/.zn/config.json`:
 
 The environment variable `ZN_PACKAGE_CHECK=offline` turns on the offline mode for one shell. The environment can only add the offline mode: `ZN_PACKAGE_CHECK=online` is read as `offline`, and `ZN_PACKAGE_CHECK=off` does not turn off what the config file turned on. A project an agent works in can set environment variables, so it must not be able to make zn-gate contact a registry. Only your config file turns the online mode on (this assumes a project an agent works in does not set `ZN_HOME`, the variable that moves zn-gate's config folder).
 
+## Compare the modes
+
+| Mode | What it does with a new package | What you see |
+| --- | --- | --- |
+| off (the default) | Nothing: your agent's hooks behave exactly as without it | No question |
+| offline | Compares the name with a list of well-known package names that ships with zn-gate. Nothing is sent anywhere. It cannot tell if a name exists | A question when the name looks like a well-known one |
+| online | The same, and asks the public registry whether the name exists and when it was first published | A question when the name looks like a well-known one, does not exist, or was first published less than 14 days ago |
+
+Sample output for `npm install lodahs` in each mode:
+
+- **off**: no question. The command runs as without the check.
+- **offline**: your agent asks:
+
+  > zn: this command installs a package that needs a second look: npm package `lodahs` looks like the well-known `lodash` (did you mean `lodash`?). Names that copy popular packages are used to spread malware, and an agent can make up a name that does not exist. Approve it only if this is the package you want. To stop this question for a name, add it to hooks.packageInstallAllow in ~/.zn/config.json.
+
+- **online**: the same question as in offline mode. A name that looks like a well-known one is never looked up, so nothing is sent to the registry for `lodahs`:
+
+  > zn: this command installs a package that needs a second look: npm package `lodahs` looks like the well-known `lodash` (did you mean `lodash`?). Names that copy popular packages are used to spread malware, and an agent can make up a name that does not exist. Approve it only if this is the package you want. To stop this question for a name, add it to hooks.packageInstallAllow in ~/.zn/config.json.
+
+See [What you see](#what-you-see) for how agents handle the question, and the [walkthrough](examples/package-install-check-walkthrough.md) for the same example step by step.
+
 ## What is checked
 
 Commands that install packages by name, in Bash or PowerShell, also behind `sudo`, `env`, `cd x &&` and `sh -c "..."`:
@@ -97,7 +118,17 @@ List names that should never be questioned in `hooks.packageInstallAllow`. An en
 - `https://registry.npmjs.org/<name>` for npm (a scoped name is sent as `@scope%2Fname`);
 - `https://pypi.org/pypi/<name>/json` for PyPI.
 
-The request has no cookies, no account and no header except `Accept`. It carries no command, path, project name or other data. The name is checked against the characters a registry allows before it is put in the URL. A redirect is not followed, a reply over 4 MiB is dropped, and a lookup that takes more than 2 seconds is given up. At most 8 names of one command are looked up for the question; the others are noted in the decision log as having had no lookup ("too many names"). Names you allowed, npm names with capital letters and names that look like a well-known one are never looked up. A name on the bundled list is not asked about for the question, but it can be looked up for the version notice (see Notices).
+The request has no cookies, no account and no header except `Accept`. It carries no command, path, project name or other data.
+
+The name is checked against the characters a registry allows before it is put in the URL. Each lookup has these limits:
+
+- A redirect is not followed.
+- A reply over 4 MiB is dropped.
+- A lookup that takes more than 2 seconds is given up.
+
+At most 8 names of one command are looked up for the question. The others are noted in the decision log as having had no lookup ("too many names").
+
+Some names are never looked up: names you allowed, npm names with capital letters and names that look like a well-known one. A name on the bundled list is not asked about for the question, but it can be looked up for the version notice (see Notices).
 
 **Which commands are looked up: only plain installs.** The online lookup uses an allow list, not a list of registries to avoid. The whole command line must be a plain install, or none of its names is looked up:
 
@@ -107,7 +138,24 @@ The request has no cookies, no account and no header except `Accept`. It carries
 - every word is a package name (`name`, `name@1.2.3` or `name@^1.2` for npm, `name`, `name[extra]` or `name==1.2.3` for PyPI, optionally quoted), or one of the switches below. A name that is a path, a URL, a git source, an alias, or a glob is not a name;
 - the switches are a closed list that changes neither the registry, the index, a settings file nor a value: `-D`, `--save-dev`, `-O`, `--save-optional`, `-P`, `--save-prod`, `-S`, `--save`, `--no-save`, `-E`, `--save-exact`, `-g`, `--global`, `--no-audit`, `--no-fund`, `--legacy-peer-deps`, `--ignore-scripts`, `-q`, `--quiet`, `--silent`, `-U`, `--upgrade`, `--user`, `--no-deps`, `--pre`, `--no-cache-dir`, `--disable-pip-version-check`, `--break-system-packages`, `--no-input`, `--ignore-installed`, `--dev`, `--no-sync`, `--frozen`.
 
-Any other word makes the whole line **not plain**: a flag that is not in the list (`--registry`, `--reg`, `--regis`, `--index-url`, `-i`, `-f`, `--ind`, `--extra-i`, `--find`, `--pip-args`, `--prefix`, `-r`, `--userconfig`, `--foo`), a joined or abbreviated flag (`-qi URL`, `-i<URL>`), a value, a file, a variable, or any form zn-gate does not read. A name in a line that is not plain is still checked offline (it can still be reported as a look-alike), but it is **never** sent to the public registry. So `npm i left-pad --registry https://npm.example.com`, `pip install -i https://pypi.example.com/simple corp-tool`, `cat .npmrc && npm i left-pad`, `export PIP_INDEX_URL=... && pip install x` and `npx x` look up nothing. `npm ci`, `npm install` and `pip install -r requirements.txt` have no name to look up.
+Any other word makes the whole line **not plain**. That includes:
+
+- a flag that is not in the list (`--registry`, `--reg`, `--regis`, `--index-url`, `-i`, `-f`, `--ind`, `--extra-i`, `--find`, `--pip-args`, `--prefix`, `-r`, `--userconfig`, `--foo`);
+- a joined or abbreviated flag (`-qi URL`, `-i<URL>`);
+- a value, a file or a variable;
+- any form zn-gate does not read.
+
+A name in a line that is not plain is still checked offline, so it can still be reported as a look-alike. But it is **never** sent to the public registry.
+
+So these commands look up nothing:
+
+- `npm i left-pad --registry https://npm.example.com`
+- `pip install -i https://pypi.example.com/simple corp-tool`
+- `cat .npmrc && npm i left-pad`
+- `export PIP_INDEX_URL=... && pip install x`
+- `npx x`
+
+`npm ci`, `npm install` and `pip install -r requirements.txt` have no name to look up.
 
 The check does not try to recognise every registry setting; it lets through only the commands it understands. Settings that the environment or a settings file in your project or your home folder can set are read as described below, only in online mode:
 
@@ -117,7 +165,18 @@ The check does not try to recognise every registry setting; it lets through only
 
 It does **not** read the npm global config (`$PREFIX/etc/npmrc`), an `.npmrc` in a parent of the working folder, or other settings files. If your private setup is somewhere zn-gate does not read, do not use online mode.
 
-Answers are kept in `~/.zn/package-registry-cache.json`, one per name, for one day (for one hour when the answer is about the latest release). An answer holds only the name, whether it exists, the date of its first release and, when the command names a version, that version and its publish date; the file is private to you. If it cannot be read or written, the check goes on without it. If a lookup fails for any reason (no network, a timeout, an error from the registry, an answer zn-gate does not understand), **no question is asked**, and a note goes to the decision log.
+Answers are kept in `~/.zn/package-registry-cache.json`, one per name. An answer is kept for one day, or for one hour when the answer is about the latest release. The file is private to you.
+
+An answer holds only:
+
+- the name;
+- whether it exists;
+- the date of its first release;
+- when the command names a version, that version and its publish date.
+
+If the file cannot be read or written, the check goes on without it.
+
+A lookup can fail for any reason: no network, a timeout, an error from the registry, or an answer zn-gate does not understand. Then **no question is asked**, and a note goes to the decision log.
 
 If your computer reaches the internet through a proxy that Node.js does not use by default, online lookups fail and the check goes on without them.
 
@@ -144,7 +203,13 @@ Answers are kept in the cache file for one day for a pinned version, and for one
 
 ### Registry replies over 4 MiB
 
-zn-gate drops a registry reply larger than 4 MiB and gives no answer for that name. An npm reply is the full record of a package, and for some popular packages it is much larger than that. So **the version notice is never shown for such a name**, whatever version is installed. The same limit applies to PyPI replies. The size of a PyPI reply is not known in advance, so a notice can be missing for a large project. A name that is not on the bundled list and whose reply is too large is reported as unavailable, as any lookup without an answer.
+zn-gate drops a registry reply larger than 4 MiB and gives no answer for that name.
+
+An npm reply is the full record of a package. For some popular packages it is much larger than that. So **the version notice is never shown for such a name**, whatever version is installed.
+
+The same limit applies to PyPI replies. The size of a PyPI reply is not known in advance, so a notice can be missing for a large project.
+
+A name that is not on the bundled list and whose reply is too large is reported as unavailable, as any lookup without an answer.
 
 ## Decision log
 
@@ -163,3 +228,8 @@ Each question, and each online lookup that gave no answer, is written to the [de
 ## Cost
 
 With the check off, nothing is loaded. In offline mode a command that is not an install costs one match against its text, and an install costs well under a millisecond (measured at about 30 microseconds for two names that are not on the list). Online mode can add up to 2 seconds to a command that needs a lookup, once per name and day.
+
+## Next steps
+
+- [Package install check walkthrough](examples/package-install-check-walkthrough.md): follow one look-alike install from the question to the allow list and the decision log.
+- [Architecture](architecture.md): see where the hooks and the decision log sit between your agent and the rest of your computer.

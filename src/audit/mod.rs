@@ -7,7 +7,14 @@
 //! - Automatic table creation on initialization
 //! - Efficient query for recent entries
 
+pub mod chain;
 pub mod exporter;
+
+#[cfg(test)]
+mod chain_tests;
+
+#[cfg(test)]
+mod chain_parity_tests;
 
 #[cfg(test)]
 mod kat_tests;
@@ -191,6 +198,17 @@ fn audit_open_problem(db_path: &str, raw: &str) -> String {
     crate::user_errors::audit_db_problem(db_path, raw, probe)
 }
 
+/// Judge the result row of `PRAGMA wal_checkpoint(TRUNCATE)`: an incomplete checkpoint is an error,
+/// not a success.
+fn checkpoint_outcome(busy: i64, log: i64, checkpointed: i64) -> Result<()> {
+    if busy != 0 {
+        return Err(anyhow!(
+            "WAL checkpoint incomplete (busy; {checkpointed} of {log} frames written back); the log is replayed at the next open"
+        ));
+    }
+    Ok(())
+}
+
 impl AuditVault {
     /// Enable or disable persisting payloads. When disabled, any payload on an
     /// entry is dropped before it is written.
@@ -203,15 +221,26 @@ impl AuditVault {
     pub fn new(db_path: &str, encryption_key: Option<&str>) -> Result<Self> {
         Self::open_vault(db_path, encryption_key).map_err(|e| {
             let text = format!("{e:#}");
-            if text.starts_with("zn ") || !text.contains("readonly database") {
+            if text.starts_with("zn ") {
                 e
-            } else {
+            } else if text.contains("readonly database") {
                 // A file that exists but cannot be written fails on the first write.
                 anyhow!(crate::user_errors::audit_db_problem(
                     db_path,
                     "readonly database",
                     None
                 ))
+            } else if text.contains("database is locked") {
+                // Another process holds the file; the startup queries did not name it.
+                let locked =
+                    crate::user_errors::audit_db_problem(db_path, "database is locked", None);
+                if text.contains("Failed to start audit upgrade") {
+                    anyhow!("Failed to start audit upgrade. {locked}")
+                } else {
+                    anyhow!(locked)
+                }
+            } else {
+                e
             }
         })
     }
@@ -353,6 +382,9 @@ impl AuditVault {
                 .ok();
         }
 
+        // Hash chain columns (tamper evidence); old rows keep NULL.
+        chain::ensure_columns(&conn)?;
+
         // Upgrade records written in the old format the first time the vault
         // opens with its key. A key that fails the stored key check is refused
         // before anything is written.
@@ -452,15 +484,25 @@ impl AuditVault {
             .as_deref()
             .map(crate::scrubber::Scrubber::redact_for_log);
 
-        // Encrypt payload if key is available; drop it when storage is off.
-        let payload = if !self.store_payloads {
-            None
-        } else if let (Some(key_bytes), Some(p_raw)) = (&self.encryption_key, &entry.payload) {
-            let encoded = encrypt_payload(key_bytes, &entry.id, entry.namespace.as_deref(), p_raw)?;
-            Some(encoded)
+        // The one text that is stored (already redacted) is both encrypted and hashed, so the hash
+        // always covers exactly what the row holds. It is dropped when storage is off.
+        let stored_plain: Option<&str> = if self.store_payloads {
+            entry.payload.as_deref()
         } else {
-            entry.payload.clone()
+            None
         };
+        let payload = match (&self.encryption_key, stored_plain) {
+            (Some(key_bytes), Some(p)) => Some(encrypt_payload(
+                key_bytes,
+                &entry.id,
+                entry.namespace.as_deref(),
+                p,
+            )?),
+            (None, Some(p)) => Some(p.to_string()),
+            (_, None) => None,
+        };
+        let payload_sha256 =
+            stored_plain.map(|p| chain::payload_digest(self.encryption_key.as_ref(), p));
 
         let nearest_neighbor = entry.nearest_neighbor.clone();
         let fusion = entry
@@ -469,24 +511,53 @@ impl AuditVault {
             .map(serde_json::to_string)
             .transpose()
             .map_err(|e| anyhow!("Fusion evidence serialization failed: {}", e))?;
-        conn.execute(
-            "INSERT INTO audit_logs (id, timestamp, event, tool_name, status, policy_match, payload, agent_id, namespace, anomaly_score, nearest_neighbor, fusion)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
-            params![
-                entry.id,
-                entry.timestamp,
-                entry.event,
-                entry.tool_name,
-                entry.status,
-                entry.policy_match,
-                payload,
-                entry.agent_id,
-                entry.namespace,
-                entry.anomaly_score,
-                nearest_neighbor,
-                fusion,
-            ],
-        ).map_err(|e| {
+        // The write lock is taken before the last hash is read, so two processes cannot chain
+        // onto the same row; the hash and the row commit together.
+        let written = chain::begin(&conn).and_then(|()| {
+            let result = (|| -> Result<()> {
+                let prev = chain::tail(&conn)?;
+                let row_hash = chain::row_digest(
+                    &prev,
+                    &chain::RowFields {
+                        id: &entry.id,
+                        timestamp: &entry.timestamp,
+                        event: &entry.event,
+                        tool_name: &entry.tool_name,
+                        status: &entry.status,
+                        policy_match: entry.policy_match.as_deref(),
+                        agent_id: entry.agent_id.as_deref(),
+                        namespace: entry.namespace.as_deref(),
+                        payload_sha256,
+                    },
+                );
+                conn.execute(
+                    "INSERT INTO audit_logs (id, timestamp, event, tool_name, status, policy_match, payload, agent_id, namespace, anomaly_score, nearest_neighbor, fusion, payload_sha256, row_hash)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                    params![
+                        entry.id,
+                        entry.timestamp,
+                        entry.event,
+                        entry.tool_name,
+                        entry.status,
+                        entry.policy_match,
+                        payload,
+                        entry.agent_id,
+                        entry.namespace,
+                        entry.anomaly_score,
+                        nearest_neighbor,
+                        fusion,
+                        payload_sha256.as_ref().map(|d| &d[..]),
+                        &row_hash[..],
+                    ],
+                )?;
+                chain::commit(&conn)
+            })();
+            if result.is_err() {
+                chain::rollback(&conn);
+            }
+            result
+        });
+        written.map_err(|e| {
             error!("Failed to log audit entry: {}", e);
             anyhow!("Database error: {}", e)
         })?;
@@ -590,6 +661,23 @@ impl AuditVault {
         let count: usize =
             conn.query_row("SELECT COUNT(*) FROM audit_logs", [], |r: &Row| r.get(0))?;
         Ok(count)
+    }
+
+    /// Fold the write-ahead log into the database file so nothing is left in
+    /// a side file. Used when the gateway stops; a failure is not fatal (the
+    /// log is replayed at the next open).
+    pub fn checkpoint(&self) -> Result<()> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow!("audit database lock poisoned"))?;
+        // The pragma returns (busy, log frames, checkpointed frames). busy = 1 means a reader or
+        // writer kept the checkpoint from completing, even though the statement itself succeeded.
+        let (busy, log, checkpointed): (i64, i64, i64) =
+            conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })?;
+        checkpoint_outcome(busy, log, checkpointed)
     }
 
     pub fn db_path(&self) -> &str {
@@ -1110,10 +1198,16 @@ fn scrub_legacy_neighbours(conn: &mut Connection) -> Result<usize> {
     // A NEAREST_NEIGHBOR row never keeps a payload: the reference is in
     // `nearest_neighbor`, and an old payload held the text of the neighbour
     // (also when that column is empty or already a reference).
+    let cleared_ids = chain::chained_neighbour_payload_ids(&tx)?;
     changed += tx.execute(
         "UPDATE audit_logs SET payload = NULL WHERE event = 'NEAREST_NEIGHBOR' AND payload IS NOT NULL",
         [],
     )?;
+    // The clearing of payloads of chained rows is written to the chain, so a verifier can tell it
+    // from a payload that someone removed.
+    if !cleared_ids.is_empty() {
+        chain::record_cleanup(&tx, &cleared_ids)?;
+    }
     // Nothing in clear may remain; otherwise the whole cleanup is undone.
     let payloads_left: i64 = tx.query_row(
         "SELECT COUNT(*) FROM audit_logs WHERE event = 'NEAREST_NEIGHBOR' AND payload IS NOT NULL",
@@ -1143,6 +1237,31 @@ mod tests {
 
     fn temp_db_path() -> String {
         format!("test_audit_{}.db", Uuid::new_v4())
+    }
+
+    #[test]
+    fn a_busy_checkpoint_result_is_an_error_and_a_complete_one_is_ok() {
+        assert!(checkpoint_outcome(0, 12, 12).is_ok());
+        // A database that is not in WAL mode answers (0, -1, -1).
+        assert!(checkpoint_outcome(0, -1, -1).is_ok());
+        let err = checkpoint_outcome(1, 12, 3).unwrap_err().to_string();
+        assert!(
+            err.contains("incomplete") && err.contains("3 of 12"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn checkpoint_of_an_idle_database_succeeds() {
+        let path = temp_db_path();
+        let vault = AuditVault::new(&path, None).expect("vault");
+        vault
+            .log(AuditEntry::new("TOOL_CALL", "t", "ALLOWED"))
+            .unwrap();
+        assert!(vault.checkpoint().is_ok());
+        fs::remove_file(&path).ok();
+        fs::remove_file(format!("{path}-wal")).ok();
+        fs::remove_file(format!("{path}-shm")).ok();
     }
 
     #[test]

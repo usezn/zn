@@ -356,6 +356,56 @@ fn a_request_with_a_fake_secret_reaches_the_upstream_scrubbed() {
     assert!(text.contains("[SECRET_REDACTED]"), "{text}");
 }
 
+/// A line over `server.stdin_max_line_bytes` (or `ZN_STDIN_MAX_LINE_BYTES`) is refused with the limit in
+/// the message and is never forwarded; the next line on the same input is handled as usual.
+fn assert_line_over_the_limit_is_refused(mut gw: Gateway) {
+    let big = "a".repeat(100_000);
+    gw.send(&json!({
+        "jsonrpc": "2.0",
+        "id": 31,
+        "method": "tools/call",
+        "params": {"name": "notes_tool", "arguments": {"text": big}}
+    }));
+    let error = gw.next_client_error();
+    assert_eq!(error["id"], json!(31), "{error}");
+    assert_eq!(error["error"]["code"], json!(-32600), "{error}");
+    let message = error["error"]["message"].as_str().unwrap_or_default();
+    assert!(message.contains("larger than 64 KiB"), "{error}");
+
+    gw.send(&json!({
+        "jsonrpc": "2.0",
+        "id": 32,
+        "method": "tools/call",
+        "params": {"name": "notes_tool", "arguments": {"text": "small"}}
+    }));
+    let frame = gw.next_upstream();
+    assert_eq!(
+        frame["id"],
+        json!(32),
+        "the big line was forwarded: {frame}"
+    );
+}
+
+#[test]
+fn the_stdin_line_limit_can_be_set_in_the_config_file() {
+    let gw = Gateway::start_with(
+        "linecap-file",
+        |config| config["server"]["stdin_max_line_bytes"] = json!(65536),
+        &[],
+    );
+    assert_line_over_the_limit_is_refused(gw);
+}
+
+#[test]
+fn the_stdin_line_limit_can_be_set_by_a_variable() {
+    let gw = Gateway::start_with(
+        "linecap-env",
+        |_| {},
+        &[("ZN_STDIN_MAX_LINE_BYTES", "65536")],
+    );
+    assert_line_over_the_limit_is_refused(gw);
+}
+
 #[test]
 fn a_denied_tool_call_gets_a_jsonrpc_error_and_never_reaches_the_upstream() {
     let mut gw = Gateway::start("deny");
@@ -614,4 +664,50 @@ fn logs_and_audit_rows_never_hold_secrets_and_stdout_has_no_logs() {
         "the call was not logged: {stderr}"
     );
     assert!(stray.is_empty(), "log text on stdout: {stray}");
+}
+
+#[test]
+fn a_second_gateway_on_the_same_data_folder_is_refused_until_the_first_exits() {
+    let mut first = Gateway::start("one-per-folder");
+    let dir = first.dir.clone();
+    let token = dir.join("zn-mcp-ws-token.txt");
+    // The first gateway writes its token file at boot; wait for it, never fake one.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !token.exists() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(100));
+    }
+    assert!(token.exists(), "the first gateway did not write {token:?}");
+    let before = std::fs::read(&token).unwrap();
+
+    let (code, text) = run_start_expecting_exit(&dir, &[("ZN_API_KEY", API_KEY)]);
+    assert!(
+        matches!(code, Some(c) if c != 0),
+        "second start must exit non-zero: {code:?} {text}"
+    );
+    assert!(
+        text.contains("another zn gateway is already running"),
+        "{text}"
+    );
+    assert_eq!(
+        std::fs::read(&token).unwrap(),
+        before,
+        "the refused start changed the token file"
+    );
+
+    // Once the first gateway is gone the OS frees the lock and a new one can start.
+    let _ = first.child.kill();
+    let _ = first.child.wait();
+    first.dir = PathBuf::new(); // keep the folder for the second start
+    drop(first);
+    for attempt in 1..=PORT_ATTEMPTS {
+        let mut second = Gateway::launch(&dir, |_| {}, &[]);
+        match second.wait_until_ready() {
+            Ok(()) => return,
+            Err(e) if attempt < PORT_ATTEMPTS => {
+                eprintln!("zn lost its port at boot (attempt {attempt}): {e}");
+                second.dir = PathBuf::new();
+            }
+            Err(e) => panic!("zn lost its port {PORT_ATTEMPTS} times: {e}"),
+        }
+    }
 }

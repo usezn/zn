@@ -14,10 +14,12 @@
  */
 
 const fs = require('fs');
+const { readRegularText, writeFileAtomic } = require('./safe-write');
 const path = require('path');
 const crypto = require('crypto');
 const https = require('https');
 const stats = require('./stats');
+const { localOnlyEnv } = require('./env-flag');
 
 const ENDPOINT = 'https://api.usezn.com/v1/telemetry';
 const MAX_TYPES = 100;
@@ -31,15 +33,13 @@ function configFile() {
 }
 
 function readConfig() {
-  try { return JSON.parse(fs.readFileSync(configFile(), 'utf8')) || {}; } catch { return {}; }
+  try { return JSON.parse(readRegularText(configFile())) || {}; } catch { return {}; }
 }
 
 function writeConfig(cfg) {
   const file = configFile();
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(cfg, null, 2) + '\n', { mode: 0o600 });
-  fs.renameSync(tmp, file);
+  writeFileAtomic(file, JSON.stringify(cfg, null, 2) + '\n');
 }
 
 function status() {
@@ -130,6 +130,8 @@ function post(report) {
  * server stores one report per (install_id, day), so sending a day again replaces it and counts nothing twice.
  * Returns { sent, failed, sentDays, failedDays }. */
 async function sendPending({ now = new Date(), print = () => {} } = {}) {
+  // ZN_LOCAL_ONLY: nothing is sent to zn cloud, counts included. Nothing is marked as sent either.
+  if (localOnlyEnv()) return { sent: 0, failed: 0, sentDays: [], failedDays: [], skipped: 'local-only' };
   const reports = pendingReports(now);
   let sent = 0;
   let failed = 0;

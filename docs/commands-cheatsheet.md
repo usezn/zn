@@ -62,6 +62,7 @@ Commands that add, change or remove a value need an interactive terminal. A valu
 |---|---|---|
 | [`hooks install`](cli.md#hooks-install) | `--project`, `--no-mcp` | `zn-gate hooks install claude-code --project` |
 | [`hooks uninstall`](cli.md#hooks-uninstall) | `--project`, `--no-mcp` | `zn-gate hooks uninstall claude-code --project` |
+| [`hooks install`](cli.md#hooks-install) after setting `hooks.autoAllow` | none | [Skip the prompt for read-only commands](auto-allow-read-only.md) |
 | [`hook`](cli.md#hook) | none (the agents call it, you do not) | `zn-gate hook <agent>` |
 | [`secrets-mcp`](cli.md#secrets-mcp) | `--agent` | `zn-gate secrets-mcp --agent claude-code` |
 | [`mcp`](cli.md#mcp) | none | `zn-gate mcp` |
@@ -71,7 +72,7 @@ Commands that add, change or remove a value need an interactive terminal. A valu
 
 | Command | Useful flags | Example |
 |---|---|---|
-| [`evidence`](cli.md#evidence) | `--verify`, `--ui`, `--port`, `--export`, `--format`, `--output`, `--tail` | `zn-gate evidence --verify` |
+| [`evidence`](cli.md#evidence) | `--verify`, `--ui`, `--port`, `--export`, `--format`, `--output`, `--manifest`, `--include-preview`, `--tail`, `pack --out DIR` (with `--format jsonl\|ocsf`, `--since`, `--until`, `--include-preview`), `pack --check DIR` | `zn-gate evidence --verify`, `zn-gate evidence pack --out DIR` |
 | [`why`](cli.md#why) | `<id>` (optional) | `zn-gate why` |
 | [`stats`](cli.md#stats) | `--days`, `--json` | `zn-gate stats --days 30` |
 | [`stats share`](cli.md#stats-share) | `on`, `off`, `status`, `show` | `zn-gate stats share status` |

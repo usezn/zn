@@ -136,7 +136,7 @@ test('audit: when the time budget is over it says so and does not claim to have 
   const dir = build(t, { '.claude/settings.json': { skipDangerousModePermissionPrompt: true }, 'a/b.txt': 'x' });
   let calls = 0;
   // The first reading sets the deadline; every later one is far past it.
-  t.mock.method(Date, 'now', () => (calls++ === 0 ? 1000 : 1000 + 3600 * 1000));
+  t.mock.method(performance, 'now', () => (calls++ === 0 ? 1000 : 1000 + 3600 * 1000));
   const res = audit({ root: dir, env: {}, timeBudgetMs: 5000 });
   assert.equal(res.truncated, true);
   const f = res.findings.find((x) => /time budget of 5 s/.test(x.detail));

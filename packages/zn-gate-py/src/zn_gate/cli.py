@@ -13,6 +13,7 @@ import os
 import stat
 import re
 import sys
+import tempfile
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set
@@ -25,7 +26,8 @@ from .shell_names import npx_name, zn_gate_name
 from .node_tools import node_available
 from .evidence import verify_evidence_ledger, get_evidence_stats, export_evidence_ledger, recovery_hint, EVIDENCE_FILE
 from .evidence_timesketch import manifest_text, sha256_file
-from .evidence_pack import PackReadError, pack_target_problem, validate_pack_options, write_evidence_pack
+from .evidence_pack import PackReadError, check_evidence_pack, pack_target_problem, validate_pack_options, write_evidence_pack
+from .win_path import normalize_win32_spelling
 
 
 # The cloud client loads urllib, http.client and ssl. These wrappers import it
@@ -39,6 +41,11 @@ def analyze(*args: Any, **kwargs: Any) -> Any:
 def is_cloud_enabled(*args: Any, **kwargs: Any) -> Any:
     from .client import is_cloud_enabled as _is_cloud_enabled
     return _is_cloud_enabled(*args, **kwargs)
+
+
+def _local_only_env() -> bool:
+    from .client import local_only_env
+    return local_only_env()
 
 
 def resolve_endpoint(*args: Any, **kwargs: Any) -> Any:
@@ -68,6 +75,9 @@ _KEY_FILE_NAMES = {"id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "id_ecdsa_sk", 
 # Files of this size or larger are not scanned, and neither are .key files
 # with a NUL byte near the start (a Keynote document, not a key).
 _MAX_SCAN_BYTES = 2 * 1024 * 1024
+# The line pass of one file stops after this many seconds: a file of a million short lines would otherwise take
+# minutes. What was not read is reported as a finding (type "limit"), never skipped silently.
+_SCAN_FILE_SECONDS = 10.0
 _BINARY_SNIFF = 8192
 # A home MCP config this large (~/.claude.json grows with history) gets only the MCP credential check, not the other rules.
 _MAX_HOME_MCP_BYTES = 64 * 1024 * 1024
@@ -379,7 +389,13 @@ def _scan_file(file_path: Path, shown: Optional[str] = None, mcp_only: bool = Fa
                 break
         key_lines.update(range(i, last + 1))
         blocks.append(("secret:private_key", i, last, h.group(0)[:100], _TRUNCATED_KEY_REASON))
+    scan_deadline = time.monotonic() + _SCAN_FILE_SECONDS
+    stopped_at = 0
     for i, line in enumerate(lines, 1):
+        # Checked before the blank-line skip: blank lines must not be a way past the limit.
+        if i % 256 == 0 and time.monotonic() > scan_deadline:
+            stopped_at = i
+            break
         if not line.strip():
             continue
         # Snippets are printed to the terminal and, with --format github, to CI
@@ -407,6 +423,16 @@ def _scan_file(file_path: Path, shown: Optional[str] = None, mcp_only: bool = Fa
                 "content": snippet,
                 "next_step": _leak_next_step(shown, finding["rule"]),
             })
+    if stopped_at:
+        violations.append({
+            "file": shown,
+            "line": stopped_at,
+            "rule": "scan:time_limit",
+            "reason": "Not fully checked: reading this file took longer than %d seconds, so line %d and the lines after it were not checked"
+                      % (int(_SCAN_FILE_SECONDS), stopped_at),
+            "type": "limit",
+            "content": "",
+        })
     seen = {(v["line"], v["rule"]) for v in violations}
     for name, first, _last, header, reason in blocks:
         if (first, name) in seen:
@@ -537,8 +563,22 @@ def _prune_info(name: str, parent: str) -> Optional[Dict[str, Any]]:
     return {"silent": False, "reason": reason}
 
 
+def scan_target_text(text: str) -> Optional[str]:
+    """The path a scan argument names. On Windows an MSYS, Cygwin or WSL spelling (/c/x/.env, //c/x/.env) is mapped to the
+    drive form first, so the file is found and its content scanned. A device path that names no drive is refused (None)."""
+    if sys.platform != "win32":
+        return text
+    spelled, unresolved = normalize_win32_spelling(text)
+    return None if unresolved else spelled
+
+
 def cmd_scan(args: argparse.Namespace) -> int:
-    target_path = Path(args.path)
+    spelled_target = scan_target_text(args.path)
+    if spelled_target is None:
+        print(f"Error: {args.path} is a Windows device or volume path that does not name a drive, so zn cannot scan it. "
+              "Use the drive path (C:\\...) instead.", file=sys.stderr)
+        return 1
+    target_path = Path(spelled_target)
     if not target_path.exists():
         print(f"Error: target path not found: {target_path}. Check the spelling and the folder you run zn-gate from, then try again.", file=sys.stderr)
         return 1
@@ -547,6 +587,7 @@ def cmd_scan(args: argparse.Namespace) -> int:
     skip_dirs = _SCAN_SKIP_DIRS
     user_excluded = set()
     skipped_dirs: List[Dict[str, str]] = []
+    linked_env: List[Dict[str, str]] = []
 
     if getattr(args, "exclude", None):
         for ed in args.exclude.split(","):
@@ -593,10 +634,13 @@ def cmd_scan(args: argparse.Namespace) -> int:
             dirs[:] = kept
             for f in files:
                 p = Path(root) / f
-                # A link found inside the folder is not followed and not a skipped file.
+                # A link found inside the folder is not followed. A linked .env is reported (its target may hold secrets and
+                # was not read); any other link is not a skipped file.
                 if p.is_symlink():
+                    if p.name.lower().startswith(".env"):
+                        linked_env.append({"file": str(p), "reason": "link not followed"})
                     continue
-                if p.suffix.lower() in valid_exts or p.name.startswith(".env") or p.name in _KEY_FILE_NAMES:
+                if p.suffix.lower() in valid_exts or p.name.lower().startswith(".env") or p.name in _KEY_FILE_NAMES:
                     files_to_scan.append(p)
 
     home_files = set()
@@ -615,7 +659,7 @@ def cmd_scan(args: argparse.Namespace) -> int:
                 pass
 
     all_violations: List[Dict[str, Any]] = []
-    skipped: List[Dict[str, str]] = []
+    skipped: List[Dict[str, str]] = list(linked_env)
     scanned = 0
     for fp in files_to_scan:
         shown = _home_display(fp) if str(fp) in home_files else str(fp)
@@ -623,8 +667,15 @@ def cmd_scan(args: argparse.Namespace) -> int:
         if reason:
             skipped.append({"file": shown, "reason": reason})
             continue
-        scanned += 1
-        all_violations.extend(_scan_file(fp, shown, str(fp) in mcp_only_files))
+        found = _scan_file(fp, shown, str(fp) in mcp_only_files)
+        # A file that hit the time limit was not fully read: it is listed as not fully scanned (exit 3 unless
+        # --allow-partial accepts it), never counted as a clean file or reported as a threat.
+        limits = [v for v in found if v.get("type") == "limit"]
+        all_violations.extend(v for v in found if v.get("type") != "limit")
+        if limits:
+            skipped.append({"file": shown, "reason": limits[0]["reason"]})
+        else:
+            scanned += 1
 
     allow_partial = bool(getattr(args, "allow_partial", False))
     unread_dirs = sum(1 for d in skipped_dirs if d.get("reason") == "cannot be read")
@@ -731,6 +782,9 @@ def _fs_error_text(err: OSError, path: object) -> str:
     """A file system error in plain words, with the next step (same wording as the Node CLI's fsErrorText)."""
     p = str(path)
     code = errno.errorcode.get(err.errno or 0, "")
+    # On Windows, errno.EDQUOT, ELOOP and a few others are the Winsock codes, named WSAEDQUOT, WSAELOOP, ...
+    if code.startswith("WSAE"):
+        code = code[3:]
     if code in ("EACCES", "EPERM"):
         return (f"Your account is not allowed to read or change {p}. "
                 "Check who owns it and its permissions, then try again.")
@@ -772,6 +826,49 @@ def _write_manifest(output: str, fmt: str, check: Dict[str, Any]) -> int:
     return 0
 
 
+_LINK_REFUSAL = ("zn-gate: {p} is a link to another file. zn-gate does not write through links, so nothing was written. "
+                 "Remove the link or choose another --output.")
+_WINDOWS_REPARSE_POINT = 0x400  # FILE_ATTRIBUTE_REPARSE_POINT: junctions and other links on Windows
+
+
+class _LinkRefused(Exception):
+    """The output path is a link. Raised instead of following it."""
+
+
+def _is_link(path: str) -> bool:
+    """True when path is a symbolic link, a junction or another Windows reparse point. The link is never followed."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISLNK(st.st_mode) or bool(getattr(st, "st_file_attributes", 0) & _WINDOWS_REPARSE_POINT)
+
+
+def _write_export_output(path: str, content: str) -> None:
+    """Writes content to the --output file without ever opening that path for writing. The export goes to a new
+    temporary file in the same folder (created exclusively, owner-only), and the path is then replaced in one atomic
+    step. Replacing swaps the directory entry itself: a link planted at the path after any check is replaced, never
+    followed, so the file it points to is not touched. A link already at the path is refused first. On any error the
+    temporary file is removed and the path is left as it was. Raises _LinkRefused for a link; other problems raise OSError."""
+    if _is_link(path):
+        raise _LinkRefused(path)
+    folder = os.path.dirname(os.path.abspath(path))
+    fd, tmp = tempfile.mkstemp(prefix=".zn-export-", suffix=".tmp", dir=folder)
+    try:
+        # newline="" keeps \n on Windows too, as the Node package writes it.
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as out_file:
+            out_file.write(content)
+            out_file.flush()
+            os.fsync(out_file.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
 def _is_evidence_log(output: str, ledger: str) -> bool:
     """True when output is the evidence log itself, or a link or hard link to it. Checked before anything is opened."""
     if os.path.normcase(os.path.realpath(output)) == os.path.normcase(os.path.realpath(ledger)):
@@ -782,9 +879,45 @@ def _is_evidence_log(output: str, ledger: str) -> bool:
         return False
 
 
+def _run_evidence_pack_check(pack_dir: str, args: Optional[argparse.Namespace] = None) -> int:
+    """`evidence pack --check DIR`: re-check a finished pack (see check_evidence_pack). Exit 1 when it does not match (3 if ML-DSA-65 verifier unavailable, 2 on invalid args)."""
+    res = check_evidence_pack(
+        pack_dir,
+        key_dir=getattr(args, "key_dir", None) if args is not None else None,
+        expect_key=getattr(args, "expect_key", None) if args is not None else None,
+        require_signature=bool(getattr(args, "require_signature", False)) if args is not None else False,
+    )
+    if not res["ok"]:
+        problems = "\n".join(f"  - {p}" for p in res["problems"])
+        print(f"zn-gate: the pack in {pack_dir} does NOT check out:\n{problems}", file=sys.stderr)
+        return int(res.get("exit_code") or 1)
+    lines = [f"Pack files match manifest.json ({pack_dir})."]
+    if res["recomputed"] > 0:
+        lines.append(f"Record hashes recomputed from the pack: {res['recomputed']}.")
+    lines.extend(f"Note: {n}." for n in res["notes"])
+    lines.append(f"Records in the log when the pack was made: {'unknown' if res['log_records'] is None else res['log_records']}")
+    lines.append(f"Tip hash when the pack was made: {'(none)' if res['tip_record_hash'] is None else res['tip_record_hash']}")
+    lines.append(f"manifest.json sha256: {res['manifest_sha256']}")
+    sig = res.get("signature")
+    if sig and sig.get("present"):
+        lines.append(f"Signature: {sig['status_text']}")
+    else:
+        lines.append("Signature: UNSIGNED (no checkpoint.sig.json in this pack).")
+    lines.append('Compare the tip hash and the record count with "zn-gate evidence --verify" on the live log, and keep them (and the manifest sha256) somewhere else.')
+    lines.append("This check does not show that the log was not cut short or rewritten as a whole, or that the whole folder was not replaced.")
+    print("\n".join(lines))
+    return 0
+
+
 def _run_evidence_pack(args: argparse.Namespace) -> int:
     """`evidence pack --out DIR`: an evidence pack for auditors (see evidence_pack.py). Exit 2 for a
     refused request, 1 when the chain does not verify (the pack is still written) or the log cannot be read."""
+    check_dir = getattr(args, "check", None)
+    if check_dir:
+        if getattr(args, "out", None):
+            print("zn-gate: evidence pack --check DIR re-checks a finished pack and cannot be used with --out. Use one or the other.", file=sys.stderr)
+            return 2
+        return _run_evidence_pack_check(check_dir, args)
     options, problem = validate_pack_options(getattr(args, "since", None), getattr(args, "until", None), args.format)
     if problem is not None:
         print(problem, file=sys.stderr)
@@ -801,7 +934,7 @@ def _run_evidence_pack(args: argparse.Namespace) -> int:
     try:
         res = write_evidence_pack(EVIDENCE_FILE, out, since=options["since"], until=options["until"],
                                   fmt=options["format"], include_preview=bool(getattr(args, "include_preview", False)),
-                                  generator=f"zn-gate {__version__}")
+                                  generator=f"zn-gate {__version__}", key_dir=getattr(args, "key_dir", None))
     except PackReadError as err:
         # The log is read before anything is written, so the folder is not created.
         print(f"zn-gate: the pack stopped. {err}. {out} was not written.", file=sys.stderr)
@@ -811,8 +944,17 @@ def _run_evidence_pack(args: argparse.Namespace) -> int:
         state = "was not written." if getattr(err, "pack_started", True) is False else "is incomplete: do not use it."
         print(f"zn-gate: the pack stopped. {_fs_error_text(err, out)}. {out} {state}", file=sys.stderr)
         return 1
-    print(f"Pack written to {out}: {res['records']} records in the period, {res['undated']} undated, "
-          f"chain {'VERIFIED' if res['valid'] else 'NOT VERIFIED'}.")
+    if res["valid"]:
+        tail = (f"chain intact ({res['total']} records in the log, tip {res.get('tip_record_hash') or 'none'}). "
+                "Intact means no record was changed or removed in the middle; it does not show the log was not cut short or rewritten as a whole.")
+    else:
+        tail = "chain NOT INTACT."
+    print(f"Pack written to {out}: {res['records']} records in the period, {res['undated']} undated, {tail}")
+    sig = res.get("signature")
+    if sig and sig.get("signed"):
+        print(f"Signed with hybrid Ed25519 + ML-DSA-65 key (fingerprint: {sig['key_fingerprint']}).")
+    elif sig and sig.get("note"):
+        print(sig["note"])
     if not res["valid"]:
         print(f"Tamper detected: {res['error']}\n{recovery_hint()}", file=sys.stderr)
         return 1
@@ -820,12 +962,112 @@ def _run_evidence_pack(args: argparse.Namespace) -> int:
 
 
 def cmd_evidence(args: argparse.Namespace) -> int:
+    if getattr(args, "check", None) and getattr(args, "pack_action", None) != "pack":
+        print("zn-gate: --check DIR works only with evidence pack: zn-gate evidence pack --check DIR.", file=sys.stderr)
+        return 2
     if getattr(args, "pack_action", None) == "pack":
         return _run_evidence_pack(args)
+    if getattr(args, "pack_action", None) == "keygen":
+        from . import evidence_checkpoints as _ck
+        if getattr(args, "rotate", False):
+            res = _ck.rotate_keys(
+                ledger_path=EVIDENCE_FILE,
+                verify_ledger_fn=verify_evidence_ledger,
+                key_dir=getattr(args, "key_dir", None),
+            )
+            if res["exit_code"] != 0:
+                print(f"zn-gate: {res['error']}", file=sys.stderr)
+                return int(res["exit_code"])
+            print("Rotated hybrid Ed25519 + ML-DSA-65 checkpoint keys.")
+            print(f"  New Key Fingerprint : {res['key_fingerprint']}")
+            print(f"  New Key ID          : {res['key_id']}")
+            print("  Next Step           : Save this fingerprint off-host and update any --expect-key record.")
+            return 0
+        res = _ck.keygen(
+            ledger_path=EVIDENCE_FILE,
+            verify_ledger_fn=verify_evidence_ledger,
+            key_dir=getattr(args, "key_dir", None),
+        )
+        if res["exit_code"] != 0:
+            print(f"zn-gate: {res['error']}", file=sys.stderr)
+            return int(res["exit_code"])
+        print(f"Generated hybrid Ed25519 + ML-DSA-65 checkpoint keys in {res['key_dir']}.")
+        print(f"  Key Fingerprint : {res['key_fingerprint']}")
+        print(f"  Key ID          : {res['key_id']}")
+        if res.get("initial_checkpoint"):
+            ic = res["initial_checkpoint"]
+            print(f"  Initial Checkpoint : record_count={ic['record_count']} hash={ic['checkpoint_hash']}")
+        elif res.get("note"):
+            print(f"  Note            : {res['note']}")
+        print("  Save this 64-hex key fingerprint outside this machine to detect whole-log rewrite or truncation.")
+        return 0
+    if getattr(args, "pack_action", None) == "checkpoint":
+        from . import evidence_checkpoints as _ck
+        if getattr(args, "print_latest", False):
+            res = _ck.verify_checkpoints(
+                ledger_path=EVIDENCE_FILE,
+                verify_ledger_fn=verify_evidence_ledger,
+                key_dir=getattr(args, "key_dir", None),
+                require_checkpoints=True,
+            )
+            if res["exit_code"] != 0:
+                print(f"zn-gate: {res['error']}", file=sys.stderr)
+                return int(res["exit_code"])
+            print(res["latest_line"])
+            print(
+                f"key_fingerprint={res['key_fingerprint']} record_count={res['latest_record_count']} "
+                f"checkpoint_hash={res['latest_checkpoint_hash']}",
+                file=sys.stderr,
+            )
+            return 0
+        res = _ck.create_checkpoint(
+            ledger_path=EVIDENCE_FILE,
+            verify_ledger_fn=verify_evidence_ledger,
+            key_dir=getattr(args, "key_dir", None),
+        )
+        if res["exit_code"] != 0:
+            print(f"zn-gate: {res['error']}", file=sys.stderr)
+            return int(res["exit_code"])
+        ck = res["checkpoint"]
+        print("Signed hybrid Ed25519 + ML-DSA-65 checkpoint written.")
+        print(f"  Record Count    : {ck['record_count']}")
+        print(f"  Checkpoint Hash : {ck['checkpoint_hash']}")
+        print(f"  Key Fingerprint : {ck['key_fingerprint']}")
+        return 0
     if getattr(args, "verify", False):
+        from . import evidence_checkpoints as _ck
+        ck_res = _ck.verify_checkpoints(
+            ledger_path=EVIDENCE_FILE,
+            verify_ledger_fn=verify_evidence_ledger,
+            key_dir=getattr(args, "key_dir", None),
+            require_checkpoints=bool(getattr(args, "require_checkpoints", False)),
+            anchor=getattr(args, "anchor", None),
+            expect_key=getattr(args, "expect_key", None),
+        )
+        if ck_res["exit_code"] in (2, 3):
+            print(f"zn-gate: {ck_res['error']}", file=sys.stderr)
+            return int(ck_res["exit_code"])
         res = verify_evidence_ledger()
         if res.get("valid"):
-            print(f"\n{_lead(LOCK)}Cryptographic Evidence Ledger: ALL {res.get('total', 0)} RECORDS VERIFIED (IMMUTABLE)\n")
+            tip = res.get("tip_record_hash") or "(none: the log is empty)"
+            print(f"\n{_lead(LOCK)}Cryptographic Evidence Ledger: CHAIN INTACT, {res.get('total', 0)} records (no record was changed or removed in the middle)")
+            print(f"  Tip Hash : {tip}")
+            print("  Note     : This does not prove the log was not cut short or rewritten as a whole. "
+                  "Keep the record count and the tip hash somewhere else and compare them later.")
+            if ck_res["exit_code"] != 0:
+                print(f"zn-gate: checkpoint verification FAILED: {ck_res['error']}", file=sys.stderr)
+                return int(ck_res["exit_code"])
+            if ck_res.get("has_checkpoints"):
+                print(f"  Checkpoints : {ck_res['verified_count']} verified (latest record_count={ck_res['latest_record_count']}, timestamp_utc={ck_res['latest_timestamp_utc']})")
+                print(f"  Signer Key  : {ck_res['key_fingerprint']}")
+                print("  Scope Note  : Hybrid Ed25519 + ML-DSA-65 (FIPS 204) signatures over the ledger chain head; timestamps are local clock (not a trusted TSA) and keys are local. Compare against an off-host anchor to detect whole-log rewrite or truncation.")
+                if ck_res.get("rotation_notice"):
+                    print(f"  Notice      : {ck_res['rotation_notice']}")
+                if ck_res.get("tail_warning"):
+                    print(f"  {ck_res['tail_warning']}", file=sys.stderr)
+            else:
+                print(f"  Checkpoints : {ck_res['message']}")
+            print()
             return 0
         else:
             if res.get("truncated_tail"):
@@ -851,6 +1093,9 @@ def cmd_evidence(args: argparse.Namespace) -> int:
         if getattr(args, "output", None) and _is_evidence_log(args.output, EVIDENCE_FILE):
             print("Error: the output file is the evidence log itself; choose another path.", file=sys.stderr)
             return 2
+        if getattr(args, "output", None) and _is_link(args.output):
+            print(_LINK_REFUSAL.format(p=args.output), file=sys.stderr)
+            return 2
         if manifest and (os.path.lexists(args.output + ".manifest.json")):
             print(f"zn-gate: {args.output}.manifest.json already exists or is a link; --manifest does not overwrite it. Remove it or choose another --output.", file=sys.stderr)
             return 2
@@ -870,9 +1115,10 @@ def cmd_evidence(args: argparse.Namespace) -> int:
             print(recovery_hint(), file=sys.stderr)
         if getattr(args, "output", None):
             try:
-                # newline="" keeps \n on Windows too, as the Node package writes it.
-                with open(args.output, "w", encoding="utf-8", newline="") as out_file:
-                    out_file.write(out_content)
+                _write_export_output(args.output, out_content)
+            except _LinkRefused:
+                print(_LINK_REFUSAL.format(p=args.output), file=sys.stderr)
+                return 2
             except OSError as err:
                 print(f"Error: the export was not saved. {_fs_error_text(err, args.output)}", file=sys.stderr)
                 return 1
@@ -925,8 +1171,8 @@ def cmd_status(args: argparse.Namespace) -> int:
         key_line = 'Not set'
     elif cloud:
         key_line = 'Set'
-    elif os.environ.get('ZN_LOCAL_ONLY') == 'true':
-        key_line = 'Set (unused: ZN_LOCAL_ONLY=true overrides ZN_CLOUD=1)'
+    elif _local_only_env():
+        key_line = 'Set (unused: ZN_LOCAL_ONLY overrides ZN_CLOUD=1)'
     else:
         key_line = 'Set (unused: cloud requires ZN_CLOUD=1)'
     print(f"  API key         : {key_line}")
@@ -976,6 +1222,19 @@ def _check_rule_ids(text: str) -> str:
         return ", ".join(sorted({str(f.get("rule", "unknown")) for f in found})) or "none"
     except Exception:
         return "unknown"
+
+
+PYTHON_ONLY_DOCS_URL = "https://github.com/usezn/zn/blob/main/docs/examples/python-only-first-run.md"
+
+
+def _check_agent_hint_without_node() -> str:
+    """The closing line of `check` when Node.js is missing: the agent hook check needs Node.js."""
+    return (
+        "This covers the Python guard only. The full agent hook check (Claude Code, Codex, Cursor...) "
+        "needs Node.js 18 or later (npx). Install it from https://nodejs.org, then run "
+        f"{npx_name()} -y zn-gate check\n"
+        f"Python-only setup and what each command needs: {PYTHON_ONLY_DOCS_URL}"
+    )
 
 
 def cmd_check(args: argparse.Namespace) -> int:
@@ -1028,7 +1287,10 @@ def cmd_check(args: argparse.Namespace) -> int:
         print(f"{_lead(ALERT)}FAIL  the check could not run: {type(exc).__name__}")
     if ok:
         print("OK: the Python guard works. Nothing was sent and nothing was written outside a temporary folder.")
-        print(f"This covers the Python guard only. For agent hooks (Claude Code, Codex, Cursor...) run: {npx_name()} -y zn-gate check")
+        if node_available():
+            print(f"This covers the Python guard only. For agent hooks (Claude Code, Codex, Cursor...) run: {npx_name()} -y zn-gate check")
+        else:
+            print(_check_agent_hint_without_node())
         return 0
     print("NOT OK: the Python guard did not behave as expected.")
     return 1
@@ -1041,6 +1303,10 @@ def cmd_stats(args) -> int:
         sys.stderr.write("zn-gate stats: --days must be between 1 and {}\n".format(_stats.KEEP_DAYS))
         return 2
     days = args.days
+    path = _stats.stats_file()
+    if _stats.state(path) == "damaged":
+        sys.stderr.write(_stats.DAMAGED_MESSAGE.format(path))
+        return 1
     s = _stats.summary(days=days)
     top_days = days if given else _stats.TOP_RULES_DAYS
     top = {"days": top_days, "rules": _stats.top_rules(days=top_days)}
@@ -1056,7 +1322,7 @@ def cmd_stats(args) -> int:
 NPM_ONLY_COMMANDS = frozenset({
     "hooks", "hook", "init", "doctor", "unlock", "lock", "run", "secret",
     "secrets", "env", "vault", "pins", "shield", "mcp", "mcp-shield", "secrets-mcp",
-    "wrap", "team", "audit", "logs", "export",
+    "wrap", "team", "audit", "logs", "export", "canary",
 })
 
 
@@ -1140,7 +1406,7 @@ def build_parser() -> argparse.ArgumentParser:
     analyze_parser.add_argument("--key", help="API key for zn Cloud Gate")
     analyze_parser.add_argument("--stage", default="v30", help="Cloud gate stage (default: v30)")
     analyze_parser.add_argument("--url", help="Custom API endpoint URL")
-    analyze_parser.add_argument("--local-only", action="store_true", help="Force local deterministic rules only")
+    analyze_parser.add_argument("--local-only", action="store_true", help="Never use the cloud, even if ZN_CLOUD=1 is set")
     analyze_parser.add_argument("--long-input", choices=["windows", "off"], help="Long texts sent to the cloud: overlapping 512-token windows (default) or the first 512 tokens only")
     analyze_parser.add_argument("--json", action="store_true", help="Output as JSON (the only output format; accepted so existing scripts keep working)")
 
@@ -1157,7 +1423,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     # evidence command
     ev_parser = subparsers.add_parser("evidence", allow_abbrev=False, help="Audit cryptographic evidence ledger")
-    ev_parser.add_argument("--verify", action="store_true", help="Verify SHA-256 hash-chain integrity")
+    ev_parser.add_argument("--verify", action="store_true", help="Check the SHA-256 hash chain and print the tip hash (intact: no record changed or removed in the middle; not proof against truncation or a full rewrite)")
     ev_parser.add_argument("--export", action="store_true", help="Export audit records")
     ev_parser.add_argument("--format", type=str.lower, choices=["jsonl", "csv", "timesketch", "timesketch-csv", "ocsf"], default="jsonl",
                            help="Export format: jsonl (default), csv, timesketch (JSON Lines for Timesketch), timesketch-csv or ocsf (JSON Lines, OCSF Detection Finding)")
@@ -1166,9 +1432,21 @@ def build_parser() -> argparse.ArgumentParser:
                            help="With --output: also write FILE.manifest.json (what was exported, and whether the chain verified)")
     ev_parser.add_argument("--include-preview", action="store_true",
                            help="With --format timesketch, timesketch-csv or ocsf: add the payload preview as zn_payload_preview (with pack: keep payload_preview in the records)")
-    ev_parser.add_argument("pack_action", nargs="?", choices=["pack"],
-                           help="pack: write an evidence pack for auditors into --out DIR (a new or empty folder)")
+    ev_parser.add_argument("pack_action", nargs="?", choices=["pack", "keygen", "checkpoint"],
+                           help="pack: write/check an evidence pack; keygen: generate or rotate hybrid checkpoint keys; checkpoint: sign or print a checkpoint")
+    ev_parser.add_argument("--require-checkpoints", action="store_true",
+                           help="With --verify: fail if no signed checkpoints exist")
+    ev_parser.add_argument("--require-signature", action="store_true",
+                           help="With pack --check: fail unless checkpoint.sig.json verifies against a trusted key")
+    ev_parser.add_argument("--rotate", action="store_true",
+                           help="With keygen: crash-safe chained key rotation")
+    ev_parser.add_argument("--print", dest="print_latest", action="store_true",
+                           help="With checkpoint: print the latest verified canonical checkpoint line")
+    ev_parser.add_argument("--anchor", help="With --verify: off-host checkpoint file or <64-hex>:<record_count> anchor")
+    ev_parser.add_argument("--key-dir", help="Custom checkpoint keys directory (default: ~/.zn/keys)")
+    ev_parser.add_argument("--expect-key", help="Expected 64-hex key fingerprint (follows rotation handoffs on --verify)")
     ev_parser.add_argument("--out", help="With pack: the folder to write (must be new or empty)")
+    ev_parser.add_argument("--check", help="With pack: re-check a finished pack folder (files against manifest.json, record hashes where possible) and print its tip hash")
     ev_parser.add_argument("--since", help="With pack: first UTC day to include, YYYY-MM-DD (inclusive)")
     ev_parser.add_argument("--until", help="With pack: last UTC day to include, YYYY-MM-DD (inclusive)")
 
@@ -1205,13 +1483,22 @@ def main() -> int:
         # The one part of reach that is in this package: the history of your agents (the rest is npm only).
         from .reach_history import run as run_reach_history
         return run_reach_history(sys.argv[2:])
+    # A help request is answered, not refused: the pointer to the npm package goes to
+    # stdout with exit code 0, like the help of every other command.
+    wants_help = any(a in ("-h", "--help") for a in sys.argv[2:])
     if first in NPM_ONLY_SIMPLE_COMMANDS:
+        if wants_help:
+            sys.stdout.write(npm_only_simple_message(first))
+            return 0
         sys.stderr.write(npm_only_simple_message(first))
         return 2
     if first == "help":
         sys.stderr.write(npm_help_message())
         return 2
     if first == "stats" and sys.argv[2:3] == ["share"]:
+        if wants_help:
+            sys.stdout.write(npm_only_simple_message("stats share"))
+            return 0
         sys.stderr.write(npm_only_simple_message("stats share"))
         return 2
     if first == "version":
@@ -1222,6 +1509,9 @@ def main() -> int:
         sys.stderr.write(f"Unknown command: {first}\nRun 'zn-gate --help' for usage.\n")
         return 1
     if len(sys.argv) > 1 and sys.argv[1] in NPM_ONLY_COMMANDS:
+        if wants_help:
+            sys.stdout.write(npm_only_message(sys.argv[1]))
+            return 0
         sys.stderr.write(npm_only_message(sys.argv[1]))
         return 2
     args = parser.parse_args()

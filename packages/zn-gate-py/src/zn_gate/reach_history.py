@@ -24,6 +24,7 @@ import stat
 import sys
 import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
+from ._paths import outside_rel
 
 VERSION = 1
 DEFAULT_MAX_SECONDS = 120
@@ -155,13 +156,30 @@ def real_dir_below(base: str, parts: List[str]) -> Optional[str]:
     return cur
 
 
+def first_link_below(base: str, parts: List[str]) -> Optional[str]:
+    """The first link on the way down `parts` below `base` (the link itself, not followed), or None. Used to say
+    which folder is a link when the walk stops there, so a link in the middle of the path is not reported as
+    not-found."""
+    cur = base
+    for p in parts:
+        cur = os.path.join(cur, p)
+        st = _lstat(cur)
+        if st is None:
+            return None
+        if stat.S_ISLNK(st.st_mode):
+            return cur
+        if not stat.S_ISDIR(st.st_mode):
+            return None
+    return None
+
+
 def _inside(home: str, absolute: str) -> Optional[List[str]]:
     """The parts of `absolute` below home, or None when it is home itself or is not below it."""
     try:
         rel = os.path.relpath(absolute, home)
     except ValueError:
         return None
-    if rel and rel != "." and not rel.startswith("..") and not os.path.isabs(rel):
+    if rel and rel != "." and not outside_rel(rel):
         return rel.split(os.sep)
     return None
 
@@ -234,9 +252,14 @@ def collect(agent: Dict[str, Any], home: str, env: Dict[str, str],
         base = full if st0 is not None and not stat.S_ISLNK(st0.st_mode) and stat.S_ISDIR(st0.st_mode) else None
     if not base:
         # The folder itself being a link is said, so a user is not told "nothing found" for a folder that exists.
-        st = _lstat(full)
-        if st is not None and stat.S_ISLNK(st.st_mode):
-            skipped.append({"agent": agent["id"], "file": display(home, full), "reason": "symlink"})
+        if parts:
+            link = first_link_below(home, parts)
+            if link:
+                skipped.append({"agent": agent["id"], "file": display(home, link), "reason": "symlink"})
+        else:
+            st = _lstat(full)
+            if st is not None and stat.S_ISLNK(st.st_mode):
+                skipped.append({"agent": agent["id"], "file": display(home, full), "reason": "symlink"})
         return None, []
     files: List[Dict[str, Any]] = []
     for f in agent["files"]:
@@ -663,6 +686,8 @@ def run(args: List[str]) -> int:
                 return usage("--max-seconds must be a whole number from 1 to 3600")
             max_seconds = int(v)
         elif a in ("--json", "--sarif"):
+            if fmt == a[2:]:
+                return usage(a + " was given more than once")
             if fmt != "text":
                 return usage("choose one of --json and --sarif")
             fmt = a[2:]

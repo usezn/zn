@@ -5,7 +5,10 @@
 //! hundred idle sockets) held a connection, and a file descriptor, for as long as it liked. This module
 //! runs the same router on hyper directly, with the limits applied:
 //!
-//! - **Header and body timeouts**: a slow request is cut.
+//! - **Header and body timeouts**: a slow request is cut. The body has an idle limit (a stalled upload) and
+//!   a total limit (a client that sends one byte at a time cannot hold a slot for long).
+//! - **Per-address cap**: one client IP cannot take every slot; at its own limit it replaces its oldest
+//!   idle connection or is refused.
 //! - **Connection cap, with room for real clients**: at the cap, a new connection takes the place of the
 //!   oldest idle connection, preferring one that has not yet had a request answered successfully (a socket
 //!   that only connected, or whose requests were all refused). A connection that is answering a request is
@@ -32,7 +35,7 @@ use std::{
     collections::BTreeMap,
     future::Future,
     io,
-    net::SocketAddr,
+    net::{IpAddr, SocketAddr},
     pin::Pin,
     sync::{Arc, Mutex},
     task::{Context, Poll},
@@ -50,8 +53,13 @@ use tower_http::timeout::TimeoutBody;
 pub const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a request body may go without a new chunk before the request is failed.
 pub const BODY_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a client may take to send a whole request body, however steadily it sends. Together with
+/// `HEADER_READ_TIMEOUT` it bounds the time a request can take to arrive.
+pub const BODY_TOTAL_TIMEOUT: Duration = Duration::from_secs(60);
 /// How many connections are served at once; more wait in the kernel's accept queue.
 pub const MAX_CONNECTIONS: usize = 256;
+/// How many of those one client IP address may hold.
+pub const MAX_CONNECTIONS_PER_IP: usize = 32;
 /// How long a write may stay blocked (a client that does not read) before the connection is closed.
 pub const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long a connection may go without receiving a byte from the client before it is closed. It ends an
@@ -63,7 +71,9 @@ pub const SESSION_IDLE_TIMEOUT: Duration = Duration::from_secs(900);
 pub struct ServeLimits {
     pub header_read_timeout: Duration,
     pub body_idle_timeout: Duration,
+    pub body_total_timeout: Duration,
     pub max_connections: usize,
+    pub max_connections_per_ip: usize,
     pub write_timeout: Duration,
     pub session_idle_timeout: Duration,
 }
@@ -72,7 +82,9 @@ impl ServeLimits {
     pub const DEFAULT: ServeLimits = ServeLimits {
         header_read_timeout: HEADER_READ_TIMEOUT,
         body_idle_timeout: BODY_IDLE_TIMEOUT,
+        body_total_timeout: BODY_TOTAL_TIMEOUT,
         max_connections: MAX_CONNECTIONS,
+        max_connections_per_ip: MAX_CONNECTIONS_PER_IP,
         write_timeout: WRITE_TIMEOUT,
         session_idle_timeout: SESSION_IDLE_TIMEOUT,
     };
@@ -89,6 +101,12 @@ impl ServeLimits {
         Self {
             write_timeout: secs(server.write_timeout_secs, WRITE_TIMEOUT),
             session_idle_timeout: secs(server.session_idle_timeout_secs, SESSION_IDLE_TIMEOUT),
+            body_total_timeout: secs(server.request_body_timeout_secs, BODY_TOTAL_TIMEOUT),
+            max_connections_per_ip: if server.max_connections_per_ip == 0 {
+                MAX_CONNECTIONS_PER_IP
+            } else {
+                server.max_connections_per_ip
+            },
             ..Self::DEFAULT
         }
     }
@@ -108,8 +126,53 @@ async fn body_idle_timeout(State(idle): State<Duration>, req: Request, next: Nex
     next.run(req).await
 }
 
+/// A request body with a deadline for the whole body. The idle timer restarts on every chunk and so
+/// cannot stop a client that sends one byte every few seconds; this one does not restart.
+struct TotalDeadlineBody {
+    inner: Body,
+    deadline: Pin<Box<Sleep>>,
+}
+
+impl hyper::body::Body for TotalDeadlineBody {
+    type Data = axum::body::Bytes;
+    type Error = axum::Error;
+
+    fn poll_frame(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<hyper::body::Frame<Self::Data>, Self::Error>>> {
+        let this = self.get_mut();
+        // The deadline goes first: a client that keeps frames queued must not be able to skip it.
+        if this.deadline.as_mut().poll(cx).is_ready() {
+            return Poll::Ready(Some(Err(axum::Error::new(timed_out(
+                "request body took too long to arrive",
+            )))));
+        }
+        Pin::new(&mut this.inner).poll_frame(cx)
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.inner.is_end_stream()
+    }
+
+    fn size_hint(&self) -> hyper::body::SizeHint {
+        self.inner.size_hint()
+    }
+}
+
+async fn body_total_timeout(State(total): State<Duration>, req: Request, next: Next) -> Response {
+    let (parts, body) = req.into_parts();
+    let body = Body::new(TotalDeadlineBody {
+        inner: body,
+        deadline: Box::pin(sleep(total)),
+    });
+    next.run(Request::from_parts(parts, body)).await
+}
+
 /// One open connection, as the cap sees it.
 struct Entry {
+    /// The client address, canonical (an IPv4-mapped IPv6 address counts as the IPv4 one).
+    ip: IpAddr,
     notify: Arc<Notify>,
     /// Requests being answered right now, response body included. While it is above zero the connection
     /// is never evicted.
@@ -135,11 +198,16 @@ fn lock(reg: &SharedRegistry) -> std::sync::MutexGuard<'_, Registry> {
 /// Tell the oldest idle connection to close: the oldest one never served if there is one, else the oldest
 /// served one. A connection with a request in flight is never picked. Returns false when none is idle.
 fn evict_oldest(reg: &SharedRegistry) -> bool {
+    evict_oldest_matching(reg, None)
+}
+
+/// Like `evict_oldest`, but only among the connections of `ip` when it is given.
+fn evict_oldest_matching(reg: &SharedRegistry, ip: Option<IpAddr>) -> bool {
     let mut g = lock(reg);
     let pick = |served: bool| {
         g.conns
             .iter()
-            .find(|(_, e)| e.in_flight == 0 && e.served == served)
+            .find(|(_, e)| e.in_flight == 0 && e.served == served && ip.is_none_or(|ip| e.ip == ip))
             .map(|(id, _)| *id)
     };
     let Some(id) = pick(false).or_else(|| pick(true)) else {
@@ -149,6 +217,10 @@ fn evict_oldest(reg: &SharedRegistry) -> bool {
         e.notify.notify_one();
     }
     true
+}
+
+fn count_for(reg: &SharedRegistry, ip: IpAddr) -> usize {
+    lock(reg).conns.values().filter(|e| e.ip == ip).count()
 }
 
 /// A connection's entry in the registry; it leaves the registry when dropped.
@@ -166,7 +238,7 @@ impl Drop for Unregister {
     }
 }
 
-fn register(reg: &SharedRegistry) -> (ConnTag, Arc<Notify>, Unregister) {
+fn register(reg: &SharedRegistry, ip: IpAddr) -> (ConnTag, Arc<Notify>, Unregister) {
     let notify = Arc::new(Notify::new());
     let mut g = lock(reg);
     let id = g.next_id;
@@ -174,6 +246,7 @@ fn register(reg: &SharedRegistry) -> (ConnTag, Arc<Notify>, Unregister) {
     g.conns.insert(
         id,
         Entry {
+            ip,
             notify: Arc::clone(&notify),
             in_flight: 0,
             served: false,
@@ -388,6 +461,10 @@ pub async fn serve_limited(listener: TcpListener, app: Router, limits: ServeLimi
             limits.body_idle_timeout,
             body_idle_timeout,
         ))
+        .layer(middleware::from_fn_with_state(
+            limits.body_total_timeout,
+            body_total_timeout,
+        ))
         .layer(middleware::from_fn(mark_served));
     let slots = Arc::new(Semaphore::new(limits.max_connections.max(1)));
     let registry: SharedRegistry = Arc::new(Mutex::new(Registry::default()));
@@ -401,6 +478,14 @@ pub async fn serve_limited(listener: TcpListener, app: Router, limits: ServeLimi
                 continue;
             }
         };
+        // One address cannot hold more than its share: it replaces its own oldest idle connection, and if
+        // all of them are busy the new one is refused (the socket is dropped).
+        let ip = remote.ip().to_canonical();
+        let per_ip = limits.max_connections_per_ip.max(1);
+        if count_for(&registry, ip) >= per_ip && !evict_oldest_matching(&registry, Some(ip)) {
+            tracing::debug!("Management API connection refused: too many from one address");
+            continue;
+        }
         // At the cap, make room by closing the oldest idle connection (never one answering a request). If
         // every connection is busy, wait and try again. The new socket is held here meanwhile.
         let permit = match Arc::clone(&slots).try_acquire_owned() {
@@ -415,7 +500,7 @@ pub async fn serve_limited(listener: TcpListener, app: Router, limits: ServeLimi
                 }
             },
         };
-        let (tag, evicted, unregister) = register(&registry);
+        let (tag, evicted, unregister) = register(&registry, ip);
         let service = TowerToHyperService::new(
             app.clone()
                 .layer(Extension(ConnectInfo::<SocketAddr>(remote)))
@@ -803,6 +888,95 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_request_body_sent_one_byte_at_a_time_is_cut_at_the_total_deadline() {
+        let limits = ServeLimits {
+            body_idle_timeout: Duration::from_millis(400),
+            body_total_timeout: Duration::from_millis(500),
+            ..ServeLimits::DEFAULT
+        };
+        let addr = spawn(limits).await;
+        let mut c = start_upload(addr).await;
+        // One byte every 150 ms never goes idle for 400 ms, but the body is not complete after 500 ms.
+        let started = StdInstant::now();
+        for chunk in [b"c", b"d", b"e"] {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            let _ = c.write_all(chunk).await;
+        }
+        let line = status_line(&mut c).await;
+        assert!(line.starts_with("HTTP/1.1 4"), "{line}");
+        assert!(started.elapsed() < BOUND);
+    }
+
+    #[test]
+    fn new_server_settings_map_to_limits_and_zero_keeps_the_default() {
+        let cfg = crate::config::ServerConfig {
+            request_body_timeout_secs: 7,
+            max_connections_per_ip: 3,
+            ..crate::config::ServerConfig::default()
+        };
+        let l = ServeLimits::from_server(&cfg);
+        assert_eq!(l.body_total_timeout, Duration::from_secs(7));
+        assert_eq!(l.max_connections_per_ip, 3);
+        let zero = crate::config::ServerConfig {
+            request_body_timeout_secs: 0,
+            max_connections_per_ip: 0,
+            ..crate::config::ServerConfig::default()
+        };
+        let d = ServeLimits::from_server(&zero);
+        assert_eq!(d.body_total_timeout, BODY_TOTAL_TIMEOUT);
+        assert_eq!(d.max_connections_per_ip, MAX_CONNECTIONS_PER_IP);
+    }
+
+    #[tokio::test]
+    async fn one_address_cannot_take_every_slot() {
+        let limits = ServeLimits {
+            max_connections: 8,
+            max_connections_per_ip: 3,
+            ..ServeLimits::DEFAULT
+        };
+        let addr = spawn(limits).await;
+        // Three connections, each with a request in flight (not evictable).
+        let mut busy = Vec::new();
+        for _ in 0..3 {
+            let mut c = TcpStream::connect(addr).await.unwrap();
+            c.write_all(GET_SLOW).await.unwrap();
+            busy.push(c);
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        // A fourth from the same address is refused, although 5 of the 8 slots are free.
+        let mut fourth = TcpStream::connect(addr).await.unwrap();
+        let _ = fourth.write_all(GET_HEALTH).await;
+        assert!(
+            closed_by_server(&mut fourth).await,
+            "the fourth connection was served"
+        );
+        // The three in-flight requests still finish.
+        for c in busy.iter_mut() {
+            assert_eq!(status_line(c).await, "HTTP/1.1 200 OK");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_address_at_its_limit_replaces_its_own_idle_connection() {
+        let limits = ServeLimits {
+            max_connections: 8,
+            max_connections_per_ip: 2,
+            ..ServeLimits::DEFAULT
+        };
+        let addr = spawn(limits).await;
+        let mut idle1 = TcpStream::connect(addr).await.unwrap();
+        let mut idle2 = TcpStream::connect(addr).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let mut fresh = TcpStream::connect(addr).await.unwrap();
+        assert_eq!(request(&mut fresh, GET_HEALTH).await, "HTTP/1.1 200 OK");
+        assert!(
+            closed_by_server(&mut idle1).await,
+            "the oldest idle connection stayed open"
+        );
+        let _ = &mut idle2;
+    }
+
+    #[tokio::test]
     async fn a_request_body_that_keeps_moving_is_not_cut() {
         let limits = ServeLimits {
             body_idle_timeout: Duration::from_millis(400),
@@ -818,5 +992,25 @@ mod tests {
         }
         let line = status_line(&mut c).await;
         assert_eq!(line, "HTTP/1.1 200 OK");
+    }
+
+    #[tokio::test]
+    async fn the_total_deadline_applies_even_when_frames_are_always_ready() {
+        use hyper::body::Body as _;
+        let inner = Body::from_stream(futures::stream::repeat_with(|| {
+            Ok::<_, std::io::Error>(Bytes::from_static(b"x"))
+        }));
+        let mut body = Box::pin(TotalDeadlineBody {
+            inner,
+            deadline: Box::pin(sleep(Duration::from_millis(50))),
+        });
+        let first = std::future::poll_fn(|cx| body.as_mut().poll_frame(cx)).await;
+        assert!(matches!(first, Some(Ok(_))));
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        let late = std::future::poll_fn(|cx| body.as_mut().poll_frame(cx)).await;
+        assert!(
+            matches!(late, Some(Err(_))),
+            "an expired deadline must win over a ready frame"
+        );
     }
 }

@@ -20,7 +20,7 @@
 #   packagelint   pull requests and pushes to main or next: the two packages and their lint requirements
 #   hooks         pull requests and pushes to main or next: the pre-commit hooks file and its test
 #   snippets      pull requests, pushes to main, the nightly schedule: README, docs, packages
-#   scopetest     pull requests and pushes to main or next: this script and its test
+#   scopetest     pull requests and pushes to main or next: this script and its test, and the changed-paths scope script and its test
 #   fragmentnames pull requests and pushes to main or next: changelog.d/ and the fragment name check
 # A change to the workflow or to this script runs every check. Manual runs run every check, the schedule
 # runs only the doc snippets, the changelog check runs only for a pull request (it compares the pull
@@ -122,7 +122,7 @@ while IFS= read -r f; do
     .pre-commit-hooks.yaml|.github/scripts/test-pre-commit-hooks.sh|packages/zn-gate/package.json) run[hooks]=true ;;
   esac
   case "$f" in
-    .github/scripts/test-quick-scope.sh) run[scopetest]=true ;;
+    .github/scripts/test-quick-scope.sh|.github/scripts/test-changed-paths-scope.sh|.github/scripts/changed-paths-scope.sh) run[scopetest]=true ;;
   esac
   case "$f" in
     changelog.d/*|.github/scripts/check-changelog-fragment-names*) run[fragmentnames]=true ;;

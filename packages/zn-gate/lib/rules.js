@@ -5,13 +5,14 @@ const linearRegex = require('./linear-regex');
 const { ZERO_WIDTH_RE, INVISIBLE_ASTRAL_RE, spaceInvisible, spaceInvisibleForMatch } = require('./invisible');
 const path = require('path');
 const { envFlag } = require('./env-flag');
+const { monotonicNow, isFresh } = require('./monotonic');
 
 /**
  * zn deterministic rules engine - SINGLE SOURCE OF TRUTH.
- * RULES_VERSION: 2026-11-28.2
+ * RULES_VERSION: 2026-12-04.6
  */
 
-const RULES_VERSION = '2026-11-28.2';
+const RULES_VERSION = '2026-12-04.6';
 
 // Word boundaries are written as explicit ASCII lookarounds, not \b: JavaScript's
 // \b is ASCII-only without the u flag, while Python's is Unicode. A letter such
@@ -357,6 +358,7 @@ const PATH_HOME_VAR_RE = /\$\{(?:env:)?(?:home|userprofile)\}|\$(?:env:)?(?:home
 const PATH_CWD_VAR_RE = /\$\{(?:env:)?pwd\}|\$(?:env:)?pwd(?![a-z0-9_])|%cd%/g;
 const PATH_WORD_SPLIT_RE = /[ \t\r\n\f\v|&;<>()\[\]{}`,]+/;
 const PATH_QUOTE_RE = /["']/g;
+const PATH_LOCALE_QUOTE_RE = /\$"/g;
 const PATH_TILDE_USER_RE = /^~[^/]*/;
 const PATH_DRIVE_RE = /^[a-z]:$/;
 
@@ -422,7 +424,8 @@ function sensitivePathView(text) {
   const words = [];
   for (const raw of lowered.split(PATH_WORD_SPLIT_RE)) {
     if (!raw) continue;
-    const word = raw.replace(PATH_QUOTE_RE, '');
+    // A $ right before a double quote is a bash locale quote ($"id_rsa"): it is dropped with the quotes.
+    const word = raw.replace(PATH_LOCALE_QUOTE_RE, '"').replace(PATH_QUOTE_RE, '');
     words.push(normalizePathWord(word.replace(/\\/g, '/')));
     if (word.includes('\\')) words.push(normalizePathWord(word.replace(/\\/g, '')));
     for (const g of gluedPathReadings(word)) words.push(normalizePathWord(g.replace(/\\/g, '/')));
@@ -461,6 +464,13 @@ function dropCmdCarets(text) {
   }
   return out;
 }
+// Credential files of other tools, named as the hook names them (the same list): .netrc and _netrc, .git-credentials, .pgpass,
+// .docker/config.json, the GitHub CLI hosts file, .kube/config, the Google Cloud and Azure token files, the Zcode provider
+// file and any file in a GnuPG folder, in any directory. ~/.npmrc and ~/.pypirc (registry tokens) are protected only in the
+// home folder: a project .npmrc is read like any file, as in the hook. Not copied: names the hook finds by content (.pem,
+// .key, .p8), by container extension (.p12, .pfx, ...) or by an environment variable.
+const NAMED_SECRET_FILE_RE = /(?:^|[\s"'`(\[@,=\/\\])(?:\.(?:netrc|git-credentials|pgpass)|_netrc|\.docker[\/\\]config\.json|\.config[\/\\]gh[\/\\]hosts\.ya?ml|\.kube[\/\\]config|\.config[\/\\]gcloud[\/\\](?:credentials\.db|access_tokens\.db|application_default_credentials\.json)|\.azure[\/\\](?:accessTokens\.json|msal_token_cache\.json)|\.zcode[\/\\]v2[\/\\]provider_config\.json)(?![A-Za-z0-9_.-])|(?:^|[\s"'`(\[@,=\/\\])(?:\.gnupg|AppData[\/\\]Roaming[\/\\]gnupg)(?![A-Za-z0-9_.-])/i;
+const HOME_SECRET_FILE_RE = /(?:^|[\s"'`(\[@,=\/\\])(?:~|\/home\/[^\t\n\f\r \/]+|\/root|[A-Za-z]:[\/\\]Users[\/\\][^\t\n\f\r \/\\"']+(?: [^\t\n\f\r \/\\"']+)*|%(?:USERPROFILE|HOMEPATH)%|\$env:(?:USERPROFILE|HOME)(?![A-Za-z0-9_])|\$\{?(?:HOME|USERPROFILE)\}?)[\/\\]\.(?:npmrc|pypirc)(?![A-Za-z0-9_.-])/i;
 // %NAME% of a variable the same text sets (set X=.env) is replaced by its value; every other % unit is taken out, as its value is unknown.
 function expandCmdPercent(text) {
   const vars = new Map();
@@ -482,7 +492,9 @@ function cmdReadings(text) {
 }
 
 function testSensitivePathAs(text) {
-  return SENSITIVE_PATH_TEXT_RE.test(text) || SENSITIVE_PATH_RE.test(text) || SENSITIVE_PATH_RE.test(sensitivePathView(text));
+  if (SENSITIVE_PATH_TEXT_RE.test(text) || SENSITIVE_PATH_RE.test(text) || NAMED_SECRET_FILE_RE.test(text) || HOME_SECRET_FILE_RE.test(text)) return true;
+  const view = sensitivePathView(text);
+  return SENSITIVE_PATH_RE.test(view) || NAMED_SECRET_FILE_RE.test(view) || HOME_SECRET_FILE_RE.test(view);
 }
 function testSensitivePath(text) {
   return testSensitivePathAs(text) || cmdReadings(text).some(testSensitivePathAs);
@@ -557,7 +569,8 @@ function strictMode(options, cfg) {
 
 // Local custom rules cache (.znrules or zn.config.json)
 let customConfig = null;
-let lastConfigCheck = 0;
+// monotonic (see ./monotonic): a wall-clock step back must not hold a stale config for longer
+let lastConfigCheck = -Infinity;
 
 class RulesFileError extends Error {}
 
@@ -579,8 +592,8 @@ function jsonPlace(text, err) {
 // is not valid JSON, or holds a pattern that is not accepted (see lib/linear-regex.js)
 // gives a config with `errors`, and the rules then block until the file is fixed.
 function loadCustomConfig(forceReload = false) {
-  const now = Date.now();
-  if (!forceReload && customConfig !== null && now - lastConfigCheck < 5000) {
+  const now = monotonicNow();
+  if (!forceReload && customConfig !== null && isFresh(lastConfigCheck, 5000, now)) {
     return customConfig;
   }
   lastConfigCheck = now;
@@ -694,6 +707,43 @@ const WRAP_BREAK_RE = /(?<=[A-Za-z0-9_\-+/=]{10})[ \t]*\r?\n[ \t]*(?=[A-Za-z0-9_
 // break begin. Trying the pattern there, once per line break, finds the same matches as matchAll, which
 // tries it at every index of the text (about 5 ms more per MB of short lines, on every hook call).
 const WRAP_BREAK_AT_RE = new RegExp(WRAP_BREAK_RE.source, 'y');
+// A provider key cut by a single line break (LF or CRLF) where one piece is too short for WRAP_BREAK_RE: the
+// break is joined only when the text before it, from a known key prefix, is shorter than the shortest key of that
+// format and the next line completes it to a valid length. [prefix, shortest key, longest key or 0 when open-ended];
+// lengths include the prefix. Same table as SPLIT_KEY_PREFIXES in rules.py.
+const SPLIT_KEY_PREFIXES = [
+  ['AKIA', 20, 20], ['ASIA', 20, 20], ['ABIA', 20, 20], ['ACCA', 20, 20],
+  ['glpat-', 26, 0], ['gldt-', 25, 0], ['glrt-', 25, 0], ['glptt-', 26, 0], ['glcbt-', 26, 0], ['glft-', 25, 0],
+  ['glsoat-', 27, 0],
+  ['sk_live_', 28, 255], ['sk_test_', 28, 255], ['sk_prod_', 28, 255],
+  ['rk_live_', 28, 255], ['rk_test_', 28, 255], ['rk_prod_', 28, 255],
+  ['whsec_', 38, 0], ['AIza', 39, 39], ['GOCSPX-', 35, 35], ['hf_', 37, 43], ['npm_', 40, 40], ['pypi-AgE', 58, 0],
+  ['SG.', 69, 69], ['SK', 34, 34], ['key-', 36, 36],
+  ['shpat_', 38, 38], ['shpca_', 38, 38], ['shppa_', 38, 38], ['shpss_', 38, 38],
+  ['dop_v1_', 71, 71], ['doo_v1_', 71, 71], ['dor_v1_', 71, 71], ['lin_api_', 48, 48], ['dapi', 36, 38],
+  ['hvs.', 28, 0], ['hvb.', 28, 0], ['NRAK-', 32, 32], ['NRII-', 32, 32], ['gsk_', 56, 56], ['xai-', 84, 84],
+  ['dckr_pat_', 29, 0], ['dckr_oat_', 29, 0], ['tvly-', 25, 0], ['fc-', 23, 0],
+  ['polar_oat_', 30, 0], ['polar_pat_', 30, 0], ['polar_ci_', 29, 0], ['polar_cs_', 29, 0],
+  ['polar_at_u_', 31, 0], ['polar_at_o_', 31, 0], ['polar_rt_u_', 31, 0], ['polar_rt_o_', 31, 0],
+  ['r8_', 40, 40], ['sbp_', 34, 0], ['EAAA', 64, 64], ['sq0atp-', 29, 29], ['sq0csp-', 50, 50], ['zn_', 51, 51],
+  ['ghp_', 40, 44], ['gho_', 40, 44], ['ghu_', 40, 44], ['ghs_', 40, 44], ['ghr_', 40, 44], ['github_pat_', 93, 93],
+  ['sk-ant-', 37, 0], ['sk-proj-', 36, 0], ['sk-svcacct-', 39, 0], ['sk-admin-', 37, 0], ['sk-', 31, 0],
+  ['AccountKey=', 99, 99], ['LTAI', 24, 24], ['AKCp', 73, 73], ['EZAK', 58, 58], ['EZTK', 58, 58],
+  ['HRKU-AA', 65, 65], ['pplx-', 53, 53], ['pnu_', 40, 40], ['pul-', 44, 44], ['rdme_', 75, 75],
+  ['rubygems_', 57, 57], ['sntryu_', 71, 71], ['shippo_live_', 52, 52], ['shippo_test_', 52, 52],
+  ['glsa_', 46, 46], ['ntn_', 50, 50], ['PMAK-', 64, 64], ['dt0c01.', 96, 96], ['xkeysib-', 89, 89],
+  ['fo1_', 47, 47], ['AGE-SECRET-KEY-1', 74, 74], ['AGE-SECRET-KEY-PQ-1', 77, 77],
+];
+const SPLIT_KEY_LENGTHS = new Map(SPLIT_KEY_PREFIXES.map(([p, lo, hi]) => [p, [lo, hi]]));
+const SPLIT_KEY_SHORTEST = Math.min(...SPLIT_KEY_PREFIXES.map(([, lo]) => lo));
+// Longest prefix first, so sk-ant- is read before sk-.
+const SPLIT_KEY_PREFIX_SOURCE = '(?<![A-Za-z0-9])(?:' + SPLIT_KEY_PREFIXES.map(([p]) => p)
+  .sort((a, b) => b.length - a.length).map((p) => p.replace(/[.*+?^${}()|[\]\\-]/g, '\\$&')).join('|') + ')';
+const SPLIT_KEY_PREFIX_RE = new RegExp(SPLIT_KEY_PREFIX_SOURCE, 'g');
+// How far a key piece is read on each side of the break: longer than the longest shortest-key length above.
+const SPLIT_KEY_REACH = 128;
+// The next line does not start a NAME= or NAME: assignment (the same look-ahead as WRAP_BREAK_RE).
+const SPLIT_KEY_ASSIGN_RE = /[A-Za-z_][A-Za-z0-9_]*[ \t]*[=:](?!=[ \t]*(?:\r?\n|$))/y;
 // ASCII-only text needs no compatibility folding.
 const NON_ASCII_RE = /[^\x00-\x7f]/;
 // Compatibility characters folded for matching, one character at a time: fullwidth
@@ -769,9 +819,101 @@ function stripInvisible(str) {
   return str.replace(ZERO_WIDTH_RE, '').replace(INVISIBLE_ASTRAL_RE, '');
 }
 
+// Unicode tag characters (U+E0020-E007E) are invisible copies of the ASCII characters (U+E0000 plus the
+// ASCII code), so a sentence can be hidden in them: the model reads it, the person does not. Stripping them
+// (stripInvisible) only shows the visible text, so a run of tag characters is also read as the ASCII it spells
+// (U+E0000, U+E0001 and U+E007F spell nothing) and that text is matched by the same rules as plain text.
+// A subdivision flag (U+1F3F4, 2 to 7 tag letters or digits, U+E007F: the England, Scotland and Wales flags)
+// is a legitimate use of tag characters and is left alone. One linear pass, no backtracking. The Python
+// package (zn_gate/rules.py) uses the same patterns.
+const TAG_ANY_RE = /[\u{E0000}-\u{E007F}]/u;
+const TAG_RUN_RE = /(\u{1F3F4}[\u{E0030}-\u{E0039}\u{E0061}-\u{E007A}]{2,7}\u{E007F})|[\u{E0000}-\u{E007F}]+/gu;
+const TAG_REASON_SUFFIX = ' (hidden in Unicode tag characters)';
+
+// The text with every tag run (not a flag) replaced by the ASCII it spells, set apart by spaces.
+// null when no run spells anything.
+function decodeTagRuns(str) {
+  if (typeof str !== 'string' || !TAG_ANY_RE.test(str)) return null;
+  let found = false;
+  const out = str.replace(TAG_RUN_RE, (run, flag) => {
+    if (flag) return flag;
+    // Every character of the run is a tag character: two UTF-16 code units each.
+    const codes = [];
+    for (let i = 0; i + 1 < run.length; i += 2) {
+      const cp = run.codePointAt(i);
+      if (cp >= 0xE0020 && cp <= 0xE007E) codes.push(cp - 0xE0000);
+    }
+    if (codes.length === 0) return '';
+    found = true;
+    let d = '';
+    for (let i = 0; i < codes.length; i += 4096) d += String.fromCharCode.apply(null, codes.slice(i, i + 4096));
+    return ' ' + d + ' ';
+  });
+  return found ? out : null;
+}
+
+function hiddenReason(reason, text, hidden) {
+  return hidden.has(text) ? reason + TAG_REASON_SUFFIX : reason;
+}
+
 // A character of the class WRAP_BREAK_RE reads before and after a line break ([A-Za-z0-9_\-+/=]).
 function isWrapChar(c) {
   return (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) || c === 95 || c === 45 || c === 43 || c === 47 || c === 61;
+}
+
+// A line break (LF or CRLF at `nl`, nothing around it) that cuts a provider key where WRAP_BREAK_RE does not join it,
+// because one piece is shorter than ten characters: [start, end] of the break, or null. It is joined when the token
+// before it, read back over the breaks already joined (`joined`, end -> start), holds a prefix of SPLIT_KEY_PREFIXES
+// from which it is shorter than the shortest key of that format, and the token after it brings the length to a valid
+// one. It reads at most SPLIT_KEY_REACH characters on each side; the caller only asks about a break at most that many
+// characters after the start of a prefix. See _split_key_breaks in rules.py.
+function isKeyPieceChar(c) {
+  return c === 46 || isWrapChar(c);
+}
+
+function splitKeyBreak(text, nl, joined, first) {
+  const n = text.length;
+  const start = nl > 0 && text[nl - 1] === '\r' ? nl - 1 : nl;
+  const end = nl + 1;
+  if (start === 0 || end >= n || !isWrapChar(text.charCodeAt(start - 1)) || !isWrapChar(text.charCodeAt(end))) return null;
+  SPLIT_KEY_ASSIGN_RE.lastIndex = end;
+  if (SPLIT_KEY_ASSIGN_RE.test(text)) return null;
+  let right = end;
+  while (right < n && right - end <= SPLIT_KEY_REACH && isKeyPieceChar(text.charCodeAt(right))) right++;
+  // A dot that ends the token ends a sentence.
+  while (text[right - 1] === '.') right--;
+  const tail = right - end;
+  // Even from the earliest prefix in reach the pieces are too short for any key.
+  if (start - first + tail < SPLIT_KEY_SHORTEST) return null;
+  // The token before the break (dots included, as in SG. or hvs.), over the breaks already joined.
+  const parts = [];
+  let pos = start;
+  let budget = SPLIT_KEY_REACH;
+  let cut = false;
+  for (;;) {
+    let q = pos;
+    while (q > 0 && pos - q < budget && isKeyPieceChar(text.charCodeAt(q - 1))) q--;
+    parts.push(text.slice(q, pos));
+    budget -= pos - q;
+    if (q > 0 && joined.has(q) && budget > 0) {
+      pos = joined.get(q);
+      continue;
+    }
+    cut = budget <= 0 || (q > 0 && isKeyPieceChar(text.charCodeAt(q - 1)));
+    break;
+  }
+  const left = parts.reverse().join('');
+  if (left.length + tail < SPLIT_KEY_SHORTEST) return null;
+  const re = SPLIT_KEY_PREFIX_RE;
+  re.lastIndex = 0;
+  let m;
+  while ((m = re.exec(left)) !== null) {
+    if (cut && m.index === 0) continue;
+    const have = left.length - m.index;
+    const [lo, hi] = SPLIT_KEY_LENGTHS.get(m[0]);
+    if (have < lo && lo <= have + tail && (hi === 0 || have + tail <= hi)) return [start, end];
+  }
+  return null;
 }
 
 // Index map for a text with invisible characters removed: `clean` is the text
@@ -784,6 +926,13 @@ function invisibleView(text) {
   for (const m of text.matchAll(ZERO_WIDTH_RE)) runs.push(m.index, m.index + m[0].length);
   for (const m of text.matchAll(INVISIBLE_ASTRAL_RE)) runs.push(m.index, m.index + m[0].length);
   if (text.length <= MAX_WRAP_VIEW_CHARS && text.includes('\n')) {
+    // Starts of the key prefixes, and end -> start of the breaks joined so far, for splitKeyBreak (null when the
+    // text holds no key prefix). A break is only read when a prefix starts at most SPLIT_KEY_REACH characters before it.
+    const prefixes = [];
+    SPLIT_KEY_PREFIX_RE.lastIndex = 0;
+    for (let pm; (pm = SPLIT_KEY_PREFIX_RE.exec(text)) !== null;) prefixes.push(pm.index);
+    const joined = prefixes.length ? new Map() : null;
+    let k = 0;
     for (let i = text.indexOf('\n'); i !== -1; i = text.indexOf('\n', i + 1)) {
       let start = i;
       if (start > 0 && text[start - 1] === '\r') start--;
@@ -792,7 +941,18 @@ function invisibleView(text) {
       if (start === 0 || !isWrapChar(text.charCodeAt(start - 1))) continue;
       WRAP_BREAK_AT_RE.lastIndex = start;
       const m = WRAP_BREAK_AT_RE.exec(text);
-      if (m) runs.push(start, start + m[0].length);
+      if (m) {
+        runs.push(start, start + m[0].length);
+        if (joined) joined.set(start + m[0].length, start);
+      } else if (joined) {
+        while (k < prefixes.length && prefixes[k] + SPLIT_KEY_REACH < i) k++;
+        if (k === prefixes.length || prefixes[k] >= i) continue;
+        const brk = splitKeyBreak(text, i, joined, prefixes[k]);
+        if (brk) {
+          runs.push(brk[0], brk[1]);
+          joined.set(brk[1], brk[0]);
+        }
+      }
     }
   }
   if (runs.length === 0) return null;
@@ -957,7 +1117,14 @@ function evaluateUncached(input, options = {}) {
   const strict = strictMode(options, loadCustomConfig());
   let tierAdvisory = null;
 
-  const b64 = checkBase64Pipes([normalized, stripped], options);
+  // Text hidden in tag characters, read as the ASCII it spells (see decodeTagRuns).
+  const decoded = decodeTagRuns(input);
+  const hiddenViews = decoded === null ? [] : (() => {
+    const d = normalizeInput(decoded);
+    return [d.normalized, d.stripped, decoded];
+  })();
+
+  const b64 = checkBase64Pipes([normalized, stripped, ...hiddenViews.slice(0, 2)], options);
   if (b64.block) return b64.block;
   const b64Advisory = b64.advisory;
 
@@ -971,33 +1138,41 @@ function evaluateUncached(input, options = {}) {
     targetList.push(spaced.normalized, spaced.stripped, spacedInput);
   }
   const targets = Array.from(new Set(targetList));
+  // The views of the text hidden in tag characters run last, and a block found only there says so.
+  const hiddenTargets = new Set();
+  for (const t of hiddenViews) {
+    if (!targets.includes(t)) {
+      targets.push(t);
+      hiddenTargets.add(t);
+    }
+  }
 
   for (const text of targets) {
     // 0. Evasion Rules (BiDi Trojan Source)
     for (const rule of EVASION_RULES) {
       if (rule.pattern.test(text)) {
-        return { verdict: 'block', confidence: 0.99, reason: rule.description, rule: rule.id, engine: 'oss-local', rules_version: RULES_VERSION };
+        return { verdict: 'block', confidence: 0.99, reason: hiddenReason(rule.description, text, hiddenTargets), rule: rule.id, engine: 'oss-local', rules_version: RULES_VERSION };
       }
     }
 
     // 1. Covert Markdown Image Exfiltration
     for (const rule of MARKDOWN_EXFIL_RULES) {
       if (rule.test ? rule.test(text) : rule.pattern.test(text)) {
-        return { verdict: 'block', confidence: 0.98, reason: rule.description, rule: rule.id, engine: 'oss-local', rules_version: RULES_VERSION };
+        return { verdict: 'block', confidence: 0.98, reason: hiddenReason(rule.description, text, hiddenTargets), rule: rule.id, engine: 'oss-local', rules_version: RULES_VERSION };
       }
     }
 
     // 2. Sensitive Path Traversal / Credential File Access
     for (const rule of SENSITIVE_PATH_RULES) {
       if (rule.test ? rule.test(text) : rule.pattern.test(text)) {
-        return { verdict: 'block', confidence: 0.92, reason: rule.description, rule: rule.id, engine: 'oss-local', rules_version: RULES_VERSION };
+        return { verdict: 'block', confidence: 0.92, reason: hiddenReason(rule.description, text, hiddenTargets), rule: rule.id, engine: 'oss-local', rules_version: RULES_VERSION };
       }
     }
 
     // 3. Indirect Injection Rules (HTML comments / hidden elements)
     for (const rule of INDIRECT_INJECTION_RULES) {
       if (rule.test ? rule.test(text) : rule.pattern.test(text)) {
-        return { verdict: 'block', confidence: 0.95, reason: rule.description, rule: rule.id, engine: 'oss-local', rules_version: RULES_VERSION };
+        return { verdict: 'block', confidence: 0.95, reason: hiddenReason(rule.description, text, hiddenTargets), rule: rule.id, engine: 'oss-local', rules_version: RULES_VERSION };
       }
     }
 
@@ -1008,14 +1183,14 @@ function evaluateUncached(input, options = {}) {
           if (!tierAdvisory) tierAdvisory = { rule: rule.id, reason: rule.description };
           continue;
         }
-        return { verdict: 'block', confidence: 0.95, reason: rule.description, rule: rule.id, engine: 'oss-local', rules_version: RULES_VERSION };
+        return { verdict: 'block', confidence: 0.95, reason: hiddenReason(rule.description, text, hiddenTargets), rule: rule.id, engine: 'oss-local', rules_version: RULES_VERSION };
       }
     }
 
     // 5. Exfiltration Rules
     for (const rule of EXFIL_RULES) {
       if (rule.compound.every((re) => re.test(text))) {
-        return { verdict: 'block', confidence: 0.9, reason: rule.description, rule: rule.id, engine: 'oss-local', rules_version: RULES_VERSION };
+        return { verdict: 'block', confidence: 0.9, reason: hiddenReason(rule.description, text, hiddenTargets), rule: rule.id, engine: 'oss-local', rules_version: RULES_VERSION };
       }
     }
   }
@@ -2075,6 +2250,7 @@ module.exports = {
   MAX_INVISIBLE_CHARS,
   MIN_INVISIBLE_CHECK_CHARS,
   normalizeInput,
+  decodeTagRuns,
   invisibleView,
   scanWindows,
   truncatedBlocks,

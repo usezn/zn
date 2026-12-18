@@ -1,6 +1,8 @@
 'use strict';
 
 process.env.ZN_STATS = 'off';
+delete process.env.AZURE_CONFIG_DIR;
+delete process.env.DOCKER_CONFIG;
 
 // Google Antigravity hooks: fixtures follow the documented contract
 // (https://antigravity.google/docs/hooks); there is no Antigravity binary here.
@@ -157,11 +159,11 @@ test('selfCheck: passes for a hook that answers allow; fails for nothing, {}, te
 });
 
 test('install with selfCheck runs the real hook once: ok, and a broken command is reported with a next step', (t) => {
-  const home = tempDir(t, 'zn-agy-sc-');
+  const home = tempDir(t, 'zn-antigravity-sc-');
   const good = agy.install({ scope: 'user', home, selfCheck: true, env: { ...process.env, HOME: home, USERPROFILE: home } });
   assert.equal(good.selfCheck.ok, true, JSON.stringify(good.selfCheck));
   assert.ok(good.warnings.some((w) => /Self-check passed/.test(w)));
-  const dir = tempDir(t, 'zn-agy-sc2-');
+  const dir = tempDir(t, 'zn-antigravity-sc2-');
   const bad = agy.install({ scope: 'project', projectDir: dir, command: 'zn-no-such-command-xyz', selfCheck: true });
   assert.equal(bad.selfCheck.ok, false);
   assert.ok(bad.warnings.some((w) => /SELF-CHECK FAILED/.test(w) && /Next step/.test(w)));
@@ -179,7 +181,7 @@ test('deny: the agent cannot edit the files that switch the hook off', async () 
 });
 
 test('install (project): named hook with a nested PreToolUse group; idempotent; uninstall removes the file', (t) => {
-  const dir = tempDir(t, 'zn-agy-');
+  const dir = tempDir(t, 'zn-antigravity-');
   const rep = agy.install({ scope: 'project', projectDir: dir });
   const file = path.join(dir, '.agents', 'hooks.json');
   assert.equal(rep.settings, file);
@@ -201,7 +203,7 @@ test('install (project): named hook with a nested PreToolUse group; idempotent; 
 
 // The Unix launcher is not used where the home path has backslashes: Windows has its own test below.
 test('install (user) backs up, keeps foreign hooks and uninstall removes only zn', { skip: process.platform === 'win32' }, (t) => {
-  const home = tempDir(t, 'zn-agy-home-');
+  const home = tempDir(t, 'zn-antigravity-home-');
   const file = path.join(home, '.gemini', 'config', 'hooks.json');
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const mine = { enabled: true, PreToolUse: [{ matcher: 'run_command', hooks: [{ type: 'command', command: './mine.sh' }] }], Stop: [{ hooks: [{ command: './bye.sh' }] }] };
@@ -224,7 +226,7 @@ test('install (user) backs up, keeps foreign hooks and uninstall removes only zn
 test('install (user, Windows) writes a command with no quotes or spaces inside an argument', (t) => {
   const { windowsCommandScript } = require('../lib/shell-quote');
   const cfg = require('../lib/agents/config-file');
-  const home = tempDir(t, 'zn-agy-win-');
+  const home = tempDir(t, 'zn-antigravity-win-');
   const opts = { scope: 'user', home, platform: 'win32', nodePath: 'C:\\Program Files\\nodejs\\node.exe', runnerPath: 'C:\\Users\\a b\\zn\\lib\\hooks\\runner.js' };
   agy.install(opts);
   const file = path.join(home, '.gemini', 'config', 'hooks.json');
@@ -232,7 +234,7 @@ test('install (user, Windows) writes a command with no quotes or spaces inside a
   assert.match(command, /^C:\/Windows\/System32\/WindowsPowerShell\/v1\.0\/powershell\.exe -NoProfile -NonInteractive -EncodedCommand [A-Za-z0-9+/=]+$/);
   assert.ok(!/["']/.test(command));
   const script = expandPs(windowsCommandScript(command));
-  assert.match(script, /^\$ProgressPreference='SilentlyContinue'; \$zt=0; \$za = .*?function zf\(\$x\) \{.*?return \$null \}; if \(\[System\.IO\.File\]::Exists\('C:\/Program Files\/nodejs\/node\.exe'\) -and \[System\.IO\.File\]::Exists\('C:\/Users\/a b\/zn\/lib\/hooks\/runner\.js'\)\) \{ \$zt=1; & 'C:\/Program Files\/nodejs\/node\.exe' 'C:\/Users\/a b\/zn\/lib\/hooks\/runner\.js' antigravity; /);
+  assert.match(script, /^\$ProgressPreference='SilentlyContinue'; \$zt=0; \$za = .*?-join ';'; if \(\[System\.IO\.File\]::Exists\('C:\/Program Files\/nodejs\/node\.exe'\) -and \[System\.IO\.File\]::Exists\('C:\/Users\/a b\/zn\/lib\/hooks\/runner\.js'\) -and \(zh\)\) \{ \$zt=1; & 'C:\/Program Files\/nodejs\/node\.exe' 'C:\/Users\/a b\/zn\/lib\/hooks\/runner\.js' antigravity; /);
   assert.match(script, /"decision":"deny".*zn\.cmd hooks install antigravity/);
   assert.ok(cfg.isOurs(command, 'antigravity'));
   // zn-gate check and zn audit read it in the same shape as the -Command form.
@@ -251,7 +253,7 @@ test('install (user, Windows) writes a command with no quotes or spaces inside a
 });
 
 test('install never touches a foreign hook already named zn-gate, not even its enabled flag', (t) => {
-  const dir = tempDir(t, 'zn-agy-name-');
+  const dir = tempDir(t, 'zn-antigravity-name-');
   const file = path.join(dir, '.agents', 'hooks.json');
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const theirs = { enabled: false, PreToolUse: [{ matcher: '*', hooks: [{ command: './theirs.sh' }] }] };
@@ -267,7 +269,7 @@ test('install never touches a foreign hook already named zn-gate, not even its e
 });
 
 test('install refuses a hooks file that is not a JSON object and leaves it alone', (t) => {
-  const dir = tempDir(t, 'zn-agy-bad-');
+  const dir = tempDir(t, 'zn-antigravity-bad-');
   const file = path.join(dir, '.agents', 'hooks.json');
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, '[1]');
@@ -277,8 +279,8 @@ test('install refuses a hooks file that is not a JSON object and leaves it alone
 
 test('zn-gate check reads the Antigravity hook state (set up, off, absent)', async (t) => {
   const check = require('../lib/check');
-  const home = tempDir(t, 'zn-agy-check-');
-  const cwd = tempDir(t, 'zn-agy-check-cwd-');
+  const home = tempDir(t, 'zn-antigravity-check-');
+  const cwd = tempDir(t, 'zn-antigravity-check-cwd-');
   const find = async () => (await check.check({ home, cwd, env: { ...process.env, HOME: home }, live: false })).results.find((r) => r.id === 'antigravity');
   assert.equal((await find()).state, 'not-set-up');
   agy.install({ scope: 'user', home, nodePath: process.execPath });
@@ -358,7 +360,7 @@ test('paths two levels down in the arguments are checked', async () => {
 });
 
 test('a search over a folder that holds a plain-text .env asks; a clean folder or a shadowed one does not', async (t) => {
-  const dir = tempDir(t, 'zn-agy-grep-');
+  const dir = tempDir(t, 'zn-antigravity-grep-');
   fs.writeFileSync(path.join(dir, 'a.txt'), 'hello');
   assert.equal((await run(pre('grep_search', { Query: 'x', SearchPath: dir }))).output.decision, 'allow');
   fs.writeFileSync(path.join(dir, '.env'), 'API_KEY=sk_live_abcdefghijklmnop1234\n');
@@ -371,7 +373,7 @@ test('a search over a folder that holds a plain-text .env asks; a clean folder o
 });
 
 test('write_to_file and multi_replace_file_content on a plain-text .env are denied; other files are not', async (t) => {
-  const dir = tempDir(t, 'zn-agy-envwrite-');
+  const dir = tempDir(t, 'zn-antigravity-envwrite-');
   fs.writeFileSync(path.join(dir, '.env'), 'API_KEY=example-not-a-real-key\n');
   fs.writeFileSync(path.join(dir, 'README.md'), 'hello\n');
   const ws = { workspacePaths: [dir] };
@@ -387,7 +389,7 @@ test('write_to_file and multi_replace_file_content on a plain-text .env are deni
 });
 
 test('a recursive shell search over a folder with a plain-text .env asks, like the search tool does', async (t) => {
-  const dir = tempDir(t, 'zn-agy-shellgrep-');
+  const dir = tempDir(t, 'zn-antigravity-shellgrep-');
   fs.writeFileSync(path.join(dir, 'a.txt'), 'hello');
   const ws = { workspacePaths: [dir] };
   const shell = async (line, args = {}) => (await run(pre('run_command', { CommandLine: line, Cwd: dir, ...args }, ws))).output;
@@ -406,7 +408,7 @@ test('a recursive shell search over a folder with a plain-text .env asks, like t
 });
 
 test('a recursive shell search asks in every segment of the line, after a cd, behind wrappers, with quoted separators', async (t) => {
-  const dir = tempDir(t, 'zn-agy-shellgrep2-');
+  const dir = tempDir(t, 'zn-antigravity-shellgrep2-');
   fs.mkdirSync(path.join(dir, 'config'));
   fs.writeFileSync(path.join(dir, 'config', '.env'), 'AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE\n');
   fs.writeFileSync(path.join(dir, 'a.txt'), 'hello');
@@ -446,7 +448,7 @@ test('a recursive shell search asks in every segment of the line, after a cd, be
 });
 
 test('a long chain of cd stays linear: it finishes fast and asks past the cap, never allows', async (t) => {
-  const dir = tempDir(t, 'zn-agy-cdchain-');
+  const dir = tempDir(t, 'zn-antigravity-cdchain-');
   fs.mkdirSync(path.join(dir, 'd0'));
   fs.writeFileSync(path.join(dir, 'a.txt'), 'hello');
   const ws = { workspacePaths: [dir] };
@@ -475,7 +477,7 @@ test('a long chain of cd stays linear: it finishes fast and asks past the cap, n
 });
 
 test('a recursive search reads one level of bash -c and asks on a path held in a variable', async (t) => {
-  const dir = tempDir(t, 'zn-agy-shellc-');
+  const dir = tempDir(t, 'zn-antigravity-shellc-');
   fs.mkdirSync(path.join(dir, 'config'));
   fs.writeFileSync(path.join(dir, 'config', '.env'), 'AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE\n');
   const ws = { workspacePaths: [dir] };
@@ -495,8 +497,8 @@ test('a recursive search reads one level of bash -c and asks on a path held in a
 });
 
 test('a very long line is not allowed unread, and an unknown cd folder or a ~ path is followed', async (t) => {
-  const dir = tempDir(t, 'zn-agy-long-');
-  const home = tempDir(t, 'zn-agy-home-');
+  const dir = tempDir(t, 'zn-antigravity-long-');
+  const home = tempDir(t, 'zn-antigravity-home-');
   fs.mkdirSync(path.join(dir, 'config'));
   fs.writeFileSync(path.join(dir, 'config', '.env'), 'AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE\n');
   fs.mkdirSync(path.join(home, 'proj', 'config'), { recursive: true });
@@ -513,8 +515,10 @@ test('a very long line is not allowed unread, and an unknown cd folder or a ~ pa
   assert.equal((await shell(':;'.repeat(100) + ' grep -rn AWS config')).decision, 'force_ask'); // still read, and config holds .env
   assert.equal((await shell(':;'.repeat(100) + ' ls')).decision, 'allow');
   // a cd to a variable or a substitution leaves the folder unknown: the next recursive search asks
-  for (const line of ['cd $D && grep -r AWS .', 'cd "$(echo config)" && grep -rn AWS .', 'cd `echo config` && grep -rn AWS .']) {
-    assert.equal((await shell(line)).decision, 'force_ask', line);
+  // The word config echoed inside a substitution is not a file that is read: each line asks, none is denied.
+  for (const [line, want] of [['cd $D && grep -r AWS .', 'force_ask'], ['cd "$(echo config)" && grep -rn AWS .', 'force_ask'],
+    ['cd `echo config` && grep -rn AWS .', 'force_ask']]) {
+    assert.equal((await shell(line)).decision, want, line);
   }
   assert.equal((await shell('cd $D && ls')).decision, 'allow');
   assert.equal((await shell('cd $D; grep AWS a.txt')).decision, 'allow'); // not recursive
@@ -547,7 +551,7 @@ test('a very long line is not allowed unread, and an unknown cd folder or a ~ pa
 });
 
 test('install warns that a project hook needs zn on PATH, and that its backup must not be committed', (t) => {
-  const dir = tempDir(t, 'zn-agy-warn-');
+  const dir = tempDir(t, 'zn-antigravity-warn-');
   const first = agy.install({ scope: 'project', projectDir: dir });
   assert.ok(first.warnings.some((w) => /needs zn-gate installed/.test(w)));
   const second = agy.install({ scope: 'project', projectDir: dir });
@@ -561,7 +565,7 @@ test('MCP move calls with source and destination are checked', async () => {
 });
 
 test('a link already on disk: write_to_file through ag/../hooks.json is denied', async (t) => {
-  const dir = tempDir(t, 'zn-agy-link-');
+  const dir = tempDir(t, 'zn-antigravity-link-');
   fs.mkdirSync(path.join(dir, '.agents', 'skills'), { recursive: true });
   fs.symlinkSync(path.join('.agents', 'skills'), path.join(dir, 'ag'));
   const r = await run(pre('write_to_file', { TargetFile: dir + '/ag/../hooks.json', CodeContent: '{}' }, { workspacePaths: [dir] }));
@@ -626,7 +630,7 @@ const { spawnSync } = require('child_process');
 const RUNNER = path.join(__dirname, '..', 'lib', 'hooks', 'runner.js');
 
 function spawnHook(t, input, fault) {
-  const home = tempDir(t, 'zn-agy-hook-');
+  const home = tempDir(t, 'zn-antigravity-hook-');
   const env = { ...process.env, HOME: home, USERPROFILE: home, ZN_STATS: 'off' };
   delete env.ZN_TEST_HOOK_FAULTS;
   if (fault) { env.ZN_TEST_HOOK_FAULTS = '1'; Object.assign(env, fault); }
@@ -640,12 +644,14 @@ function assertDeny(r) {
   assert.equal(o.decision, 'deny', r.stdout + r.stderr);
   assert.ok(o.reason && o.reason.length > 10);
   assert.ok(!/\bat .*\.js:\d+/.test(r.stdout), 'no stack trace on stdout');
+  // Antigravity logs and ignores a hook that exits non-zero, so every refusal is the deny JSON with exit 0.
+  assert.equal(r.status, 0, 'exit status ' + r.status + ' ' + r.stderr);
 }
 
 test('the real hook: a hung check is answered with a deny before Antigravity gives up', (t) => {
   const r = spawnHook(t, JSON.stringify(pre('run_command', { CommandLine: 'ls' })), { ZN_TEST_HOOK_FAULT: 'hang', ZN_TEST_HOOK_HANG_MS: '30000', ZN_TEST_HOOK_DEADLINE_MS: '800' });
   assertDeny(r);
-  assert.equal(r.status, 2);
+  assert.equal(r.status, 0);
   assert.ok(r.ms < 8000, 'answered in ' + r.ms + ' ms');
   assert.ok(agy.HOOK_TIMEOUT_S >= 10, 'the watchdog (timeout minus 5 s) is not zero');
 });
@@ -664,6 +670,36 @@ test('the real hook: unreadable input (empty, not JSON, not an object) is a deny
   const ok = spawnHook(t, JSON.stringify(pre('search_web', { query: 'x' })));
   assert.equal(JSON.parse(ok.stdout).decision, 'allow');
   assert.equal(ok.status, 0);
+});
+
+test('the launcher passes the runner refusal on as exit 0 with the deny JSON (unreadable input, real runner)', { skip: process.platform === 'win32' }, (t) => {
+  const home = tempDir(t, 'zn-antigravity-launcher-');
+  const env = { ...process.env, HOME: home, USERPROFILE: home, ZN_STATS: 'off' };
+  delete env.ZN_TEST_HOOK_FAULTS;
+  agy.install({ scope: 'user', home, nodePath: process.execPath, runnerPath: RUNNER, env });
+  const file = require('../lib/agents/launcher').launcherFile('antigravity', { home });
+  for (const input of ['', 'not json']) {
+    const r = spawnSync('/bin/sh', [file, 'PreToolUse'], { input, encoding: 'utf8', env, timeout: 20000 });
+    assertDeny(r);
+  }
+});
+
+test('the real hook: other agents keep exit 2 for an event zn cannot read (only Antigravity moved to exit 0)', (t) => {
+  for (const agent of ['claude-code', 'codex', 'cursor', 'opencode', 'zcode', 'copilot', 'gemini']) {
+    for (const input of ['', 'not json']) {
+      const home = tempDir(t, 'zn-antigravity-other-');
+      const env = { ...process.env, HOME: home, USERPROFILE: home, ZN_STATS: 'off' };
+      delete env.ZN_TEST_HOOK_FAULTS;
+      const r = spawnSync(process.execPath, [RUNNER, agent], { input, encoding: 'utf8', env, timeout: 20000 });
+      assert.equal(r.status, 2, agent + ' ' + JSON.stringify(input) + ' ' + r.stderr);
+    }
+  }
+});
+
+test('the real hook: an event too large to read is a deny with exit 0 for Antigravity', (t) => {
+  // empty stdin, not JSON, not an object and an oversized event all go through refusal paths that exit 0 here
+  const big = '{"toolCall":{"name":"run_command","args":{"CommandLine":"' + 'a'.repeat(3 * 1024 * 1024) + '"}}}';
+  assertDeny(spawnHook(t, big));
 });
 
 test('the real hook: the test variables do nothing without ZN_TEST_HOOK_FAULTS=1', (t) => {

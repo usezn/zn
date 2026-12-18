@@ -44,12 +44,22 @@ pub fn redact_url(url: &str) -> String {
     }
 }
 
+/// `text` with the configured URL, written as is, replaced by its redacted
+/// form. Used only for the error text of a failed send, which the HTTP client
+/// already strips of the URL (`reqwest::Error::without_url`).
+fn mask_url(text: &str, url: &str) -> String {
+    if url.is_empty() {
+        return text.to_string();
+    }
+    text.replace(url, &redact_url(url))
+}
+
 /// Text of a log line about a failed send. The error text has any copy of the
 /// request URL removed (see `reqwest::Error::without_url`) and, as a second
 /// guard, any remaining occurrence of the configured URL replaced by its
 /// redacted form.
 fn send_failure_message(url: &str, err: &dyn std::fmt::Display) -> String {
-    let text = err.to_string().replace(url, &redact_url(url));
+    let text = mask_url(&err.to_string(), url);
     format!("Failed to send webhook to {}: {}", redact_url(url), text)
 }
 
@@ -58,101 +68,66 @@ fn send_success_message(url: &str) -> String {
     format!("Webhook sent successfully to {}", redact_url(url))
 }
 
-/// Text of the log line for a webhook answered with a non-success status.
-fn non_success_message(url: &str, status: impl std::fmt::Display, body: &str) -> String {
-    format!(
-        "Webhook to {} returned status {}: {}",
-        redact_url(url),
-        status,
-        body.replace(url, &redact_url(url))
-    )
-}
-
-/// Most bytes of a non-success webhook response body that are kept for the log.
-const LOG_BODY_CAP: usize = 512;
-/// Most bytes read from the network in all, only to count what is left out.
+/// Most bytes read from the network from the reply of a failing webhook.
 const LOG_BODY_READ_LIMIT: usize = 64 * 1024;
 
-/// Turns the start of a response body into one safe log value: any copy of the
-/// webhook URL is replaced by its redacted form, the text is cut at
-/// `LOG_BODY_CAP` bytes on a character boundary with a marker that says how
-/// much was left out, and control characters (C0, DEL, C1, so ANSI escapes, CR,
-/// LF and NUL too) are escaped as `\u{..}`, so a remote server cannot add fake
-/// log lines or terminal sequences. `extra` is the number of bytes read after
-/// `head` and `extra_is_lower_bound` says the count stopped at the read limit.
-fn format_body_for_log(head: &[u8], extra: usize, extra_is_lower_bound: bool, url: &str) -> String {
-    // The byte offset in the original response where the shown part ends. The
-    // omitted count comes from this offset and never from decoded text, so
-    // invalid bytes and URL replacement cannot change it.
-    let mut cut = head.len().min(LOG_BODY_CAP);
-    if cut < head.len() {
-        let mut back = 0;
-        while back < 3 && cut > 0 && (head[cut] & 0xC0) == 0x80 {
-            cut -= 1;
-            back += 1;
-        }
-    }
-    if !url.is_empty() && !head.is_empty() {
-        let needle = url.as_bytes();
-        let mut i = 0;
-        while i + needle.len() <= head.len() {
-            if &head[i..i + needle.len()] == needle {
-                let end = i + needle.len();
-                if i < cut && cut < end {
-                    cut = end;
-                }
-                i = end;
-            } else {
-                i += 1;
-            }
-        }
-    }
-    let dropped = extra + (head.len() - cut);
-    let text = String::from_utf8_lossy(&head[..cut]);
-    let text = if url.is_empty() {
-        text.into_owned()
-    } else {
-        text.replace(url, &redact_url(url))
-    };
-    let end = text.len();
-    let mut out = String::with_capacity(end + 24);
-    for c in text.chars() {
-        if c.is_control() {
-            out.push_str(&format!("\\u{{{:04x}}}", c as u32));
-        } else {
-            out.push(c);
-        }
-    }
-    if dropped > 0 {
-        let at_least = if extra_is_lower_bound {
-            "at least "
-        } else {
-            ""
-        };
-        out.push_str(&format!("... ({at_least}{dropped} more bytes)"));
-    }
-    out
+/// What is logged about the reply of a failing webhook: only how many bytes
+/// were read, at most `LOG_BODY_READ_LIMIT`. Nothing derived from the content
+/// is kept, not even a digest: the reply comes from a remote server and can
+/// echo a configured secret in a predictable body, so a fingerprint of it
+/// would let a log reader guess the secret.
+struct BodySummary {
+    len: usize,
+    capped: bool,
 }
 
-/// Reads at most `LOG_BODY_READ_LIMIT` bytes of the body and keeps only the
-/// first `LOG_BODY_CAP + url_len + 4` of them (room for a URL copy that the log
-/// text masks, and for a character cut in two). Returns the kept bytes, how many
-/// more were read, and whether the read stopped at the limit.
-async fn read_body_head(mut response: reqwest::Response, url_len: usize) -> (Vec<u8>, usize, bool) {
-    let keep = LOG_BODY_CAP + url_len + 4;
-    let mut head: Vec<u8> = Vec::new();
-    let mut extra = 0usize;
-    let mut total = 0usize;
-    while let Ok(Some(chunk)) = response.chunk().await {
-        total += chunk.len();
-        let take = keep.saturating_sub(head.len()).min(chunk.len());
-        head.extend_from_slice(&chunk[..take]);
-        extra += chunk.len() - take;
-        if total >= LOG_BODY_READ_LIMIT {
-            return (head, extra, true);
+impl BodySummary {
+    fn new() -> Self {
+        Self {
+            len: 0,
+            capped: false,
         }
     }
-    (head, extra, false)
+
+    /// Counts a chunk; returns true once the read limit is reached.
+    fn update(&mut self, chunk: &[u8]) -> bool {
+        let take = LOG_BODY_READ_LIMIT
+            .saturating_sub(self.len)
+            .min(chunk.len());
+        self.len += take;
+        if self.len >= LOG_BODY_READ_LIMIT {
+            self.capped = true;
+        }
+        self.capped
+    }
+
+    /// `N bytes` (`at least N bytes` when the read stopped at the limit).
+    fn describe(self) -> String {
+        let at_least = if self.capped { "at least " } else { "" };
+        format!("{at_least}{} bytes", self.len)
+    }
+}
+
+/// Reads at most `LOG_BODY_READ_LIMIT` bytes of the reply and summarises them.
+async fn summarize_body(mut response: reqwest::Response) -> String {
+    let mut summary = BodySummary::new();
+    while let Ok(Some(chunk)) = response.chunk().await {
+        if summary.update(&chunk) {
+            break;
+        }
+    }
+    summary.describe()
+}
+
+/// Text of the log line for a webhook answered with a non-success status: the
+/// host, the status and the summary of the reply, never its text.
+fn non_success_message(url: &str, status: impl std::fmt::Display, reply: &str) -> String {
+    format!(
+        "Webhook to {} returned status {} (reply: {})",
+        redact_url(url),
+        status,
+        reply
+    )
 }
 
 /// Webhook configuration
@@ -305,9 +280,8 @@ impl WebhookManager {
             info!("{}", send_success_message(&config.url));
         } else {
             let status = response.status();
-            let (head, extra, lower_bound) = read_body_head(response, config.url.len()).await;
-            let body = format_body_for_log(&head, extra, lower_bound, &config.url);
-            warn!("{}", non_success_message(&config.url, status, &body));
+            let reply = summarize_body(response).await;
+            warn!("{}", non_success_message(&config.url, status, &reply));
         }
 
         Ok(())
@@ -441,7 +415,7 @@ mod tests {
         let msgs = [
             send_failure_message(url, &err),
             send_success_message(url),
-            non_success_message(url, 500, &format!("echo {url}")),
+            non_success_message(url, 500, "4 bytes"),
         ];
         for m in &msgs {
             assert!(
@@ -767,45 +741,35 @@ mod tests {
     }
 
     #[test]
-    fn log_body_short_text_is_unchanged() {
-        assert_eq!(format_body_for_log(b"nope", 0, false, ""), "nope");
+    fn body_summary_has_only_the_length() {
+        let mut s = BodySummary::new();
+        assert!(!s.update(b"nope"));
+        assert_eq!(s.describe(), "4 bytes");
     }
 
     #[test]
-    fn log_body_long_text_is_capped_with_a_marker() {
-        let body = vec![b'a'; 2000];
-        let out = format_body_for_log(&body, 0, false, "");
-        assert!(out.starts_with(&"a".repeat(512)), "{out}");
-        assert!(out.ends_with("... (1488 more bytes)"), "{out}");
-        assert_eq!(out.len(), 512 + "... (1488 more bytes)".len());
-        let out = format_body_for_log(&body[..516], 100, true, "");
-        assert!(out.ends_with("... (at least 104 more bytes)"), "{out}");
+    fn body_summary_stops_at_the_read_limit() {
+        let mut s = BodySummary::new();
+        let chunk = vec![b'z'; 40 * 1024];
+        assert!(!s.update(&chunk));
+        assert!(s.update(&chunk));
+        assert_eq!(s.len, LOG_BODY_READ_LIMIT);
+        assert_eq!(s.describe(), "at least 65536 bytes");
     }
 
+    /// Two replies of the same length log the same line, whatever they contain.
     #[test]
-    fn log_body_control_characters_are_escaped() {
-        let out = format_body_for_log(b"x\x1b[31mred\r\n2026 FAKE line\0end\x7f", 0, false, "");
-        assert!(!out.chars().any(|c| c.is_control()), "{out:?}");
-        assert!(
-            out.contains("\\u{001b}[31mred\\u{000d}\\u{000a}2026"),
-            "{out}"
-        );
-        assert!(out.contains("\\u{0000}end\\u{007f}"), "{out}");
-        let c1 = format_body_for_log("a\u{85}b\u{9b}c".as_bytes(), 0, false, "");
-        assert!(!c1.chars().any(|c| c.is_control()), "{c1:?}");
-    }
-
-    #[test]
-    fn log_body_cap_inside_a_multibyte_character_does_not_panic() {
-        // 511 ASCII bytes, then a 3-byte character that straddles the cap.
-        let mut body = vec![b'a'; 511];
-        body.extend_from_slice("\u{20ac}\u{20ac}".as_bytes());
-        let out = format_body_for_log(&body, 0, false, "");
-        assert!(out.starts_with(&"a".repeat(511)), "{out}");
-        assert!(!out.contains('\u{20ac}'), "{out}");
-        assert!(out.ends_with("... (6 more bytes)"), "{out}");
-        // A body that ends inside a character is lossy, not a panic.
-        let _ = format_body_for_log(&"\u{20ac}".as_bytes()[..2], 0, false, "");
+    fn non_success_message_is_independent_of_the_body_content() {
+        let url = "https://hooks.example.com/services/fake-webhook-token";
+        let mut a = BodySummary::new();
+        a.update(b"secret-echo-A");
+        let mut b = BodySummary::new();
+        b.update(b"other-body-B!");
+        let msg_a = non_success_message(url, 500, &a.describe());
+        let msg_b = non_success_message(url, 500, &b.describe());
+        assert_eq!(msg_a, msg_b);
+        assert!(!msg_a.contains("sha256"), "{msg_a}");
+        assert!(!msg_a.contains("secret"), "{msg_a}");
     }
 
     #[tokio::test]
@@ -830,44 +794,92 @@ mod tests {
         assert!(mgr.send_webhook(&cfg, &alert("DENIED")).await.is_ok());
     }
 
-    #[test]
-    fn log_body_masks_the_url_even_near_the_cap() {
-        let url = "https://hooks.example.com/services/fake-webhook-token";
-        let mut body = "a".repeat(500).into_bytes();
-        body.extend_from_slice(url.as_bytes());
-        let out = format_body_for_log(&body, 0, false, url);
-        assert!(!out.contains("fake-webhook-token"), "{out}");
-        assert!(!out.contains("services"), "{out}");
+    #[derive(Clone, Default)]
+    struct LogBuf(Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for LogBuf {
+        fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(data);
+            Ok(data.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
     }
 
-    #[test]
-    fn log_body_invalid_utf8_counts_original_bytes() {
-        let body = [0xffu8; 512];
-        let out = format_body_for_log(&body, 0, false, "");
-        assert!(!out.contains("more bytes"), "{out}");
-        let body = [0xffu8; 600];
-        let out = format_body_for_log(&body, 0, false, "");
-        assert!(out.ends_with("... (88 more bytes)"), "{out}");
-        let out = format_body_for_log(&body[..516], 84, false, "");
-        assert!(out.ends_with("... (88 more bytes)"), "{out}");
+    /// The log line of a failing webhook whose reply is 300 000 bytes and echoes
+    /// the URL with a mixed encoding (raw colon, encoded slashes): one short
+    /// line, the read stops at 64 KiB, and nothing of the reply or the URL
+    /// path reaches the log.
+    #[tokio::test]
+    async fn non_success_log_line_is_capped_bounded_and_masked() {
+        let buf = LogBuf::default();
+        let writer = buf.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::WARN)
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!(
+            "http://{}/services/fake-webhook-token",
+            listener.local_addr().unwrap()
+        );
+        let encoded = url.replace('/', "%2F");
+        let mut reply = format!("{{\"error\":\"bad {encoded}\"}}").into_bytes();
+        reply.resize(300_000, b'z');
+        tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut req = [0u8; 4096];
+            let _ = sock.read(&mut req).await;
+            let head = format!(
+                "HTTP/1.1 500 Internal Server Error\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                reply.len()
+            );
+            let _ = sock.write_all(head.as_bytes()).await;
+            let _ = sock.write_all(&reply).await;
+        });
+        let (mgr, _rx) = WebhookManager::new(vec![]);
+        let cfg = cfg(&url, WebhookType::Generic);
+        assert!(mgr.send_webhook(&cfg, &alert("DENIED")).await.is_ok());
+
+        let logs = String::from_utf8_lossy(&buf.0.lock().unwrap()).to_string();
+        assert_eq!(logs.lines().count(), 1, "{logs}");
+        assert!(logs.contains("returned status 500"), "{logs}");
+        assert!(!logs.contains("fake-webhook-token"), "{logs}");
+        assert!(!logs.contains("services"), "{logs}");
+        assert!(!logs.contains("%2F"), "{logs}");
+        assert!(!logs.contains("bad"), "{logs}");
+        assert!(!logs.contains("sha256"), "{logs}");
+        assert!(logs.len() < 300, "log line too long: {}", logs.len());
+        // The read stopped at the 64 KiB bound.
+        assert!(logs.contains("(reply: at least 65536 bytes)"), "{logs}");
     }
 
+    /// The configured URL never reaches the log of a failing webhook, whatever
+    /// the encoding of the copy that the reply echoes (mixed encodings included).
     #[test]
-    fn log_body_url_redaction_does_not_change_the_omitted_count() {
+    fn non_success_message_hides_mixed_encodings_of_the_url() {
         let url = "https://hooks.example.com/services/fake-webhook-token";
-        // The URL sits wholly inside the shown part: 10 + 53 + 937 = 1000 bytes.
-        let mut body = b"0123456789".to_vec();
-        body.extend_from_slice(url.as_bytes());
-        body.resize(1000, b'a');
-        let out = format_body_for_log(&body, 0, false, url);
-        assert!(!out.contains("fake-webhook-token"), "{out}");
-        assert!(out.ends_with("... (488 more bytes)"), "{out}");
-        // The URL straddles the cap: it is shown redacted and counted by its original length.
-        let mut body = "a".repeat(500).into_bytes();
-        body.extend_from_slice(url.as_bytes());
-        body.resize(body.len() + 100, b'b');
-        let out = format_body_for_log(&body, 0, false, url);
-        assert!(!out.contains("fake-webhook-token"), "{out}");
-        assert!(out.ends_with("... (100 more bytes)"), "{out}");
+        let echoes = [
+            "https:%2F%2Fhooks.example.com%2Fservices%2Ffake-webhook-token",
+            "https%3A//hooks.example.com/services/fake-webhook-token",
+            "https%3A%2F%2Fhooks%2Eexample.com%2Fservices%2Ffake%2Dwebhook%2Dtoken",
+            "https://hooks.example.com/services/fake-webhook-token",
+        ];
+        for echo in echoes {
+            let mut s = BodySummary::new();
+            s.update(format!("{{\"error\":\"bad {echo}\"}}").as_bytes());
+            let msg = non_success_message(url, 400, &s.describe());
+            assert!(!msg.contains("fake"), "{msg}");
+            assert!(!msg.contains("services"), "{msg}");
+            assert!(
+                msg.contains("https://hooks.example.com/<redacted>"),
+                "{msg}"
+            );
+        }
     }
 }

@@ -28,6 +28,7 @@ on:
     paths:
       - 'packages/zn-gate/lib/exe.js'
       - 'packages/zn-gate/lib/shell-quote.js'
+      - 'packages/zn-gate/lib/safe-write.js'
       - 'packages/zn-gate/lib/hooks/**'
       - 'packages/zn-gate/lib/broker/**'
       - 'packages/zn-gate/lib/vault/**'

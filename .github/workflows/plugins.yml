@@ -1,4 +1,4 @@
-# Agent plugin checks across the OS and Node.js matrix, plus a release pin check; documentation-only pushes skip it.
+# Agent plugin checks across the OS and Node.js matrix, plus a release pin check; documentation-only pushes skip it. "Plugin checks result" always reports.
 name: Agent plugins
 
 on:
@@ -20,21 +20,12 @@ on:
   pull_request:
     branches: [ main, next, 'release/**' ]
     types: [ opened, synchronize, reopened, labeled, unlabeled, ready_for_review ]
-    # Pull requests run this workflow (it gives no required check) only when they change what the
-    # plugin checks read: the plugins, the marketplace files, the zn-gate version the plugin pins and the
-    # hook runner and CLI the launcher benchmark compares against.
-    paths:
-      - 'plugins/**'
-      - 'skill/**'
-      - '.claude-plugin/**'
-      - '.agents/**'
-      - 'packages/zn-gate/package.json'
-      - 'packages/zn-gate/package-lock.json'
-      - 'packages/zn-gate/lib/hooks/**'
-      - 'packages/zn-gate/bin/**'
-      - '.github/scripts/ci-scope.sh'
-      - '.github/workflows/plugins.yml'
-      - '.github/workflows/plugin-repo.yml'
+    # No paths filter: a workflow that never starts leaves its required check pending. The scope job below
+    # decides from the changed files: the plugins, the marketplace files, the zn-gate version the plugin pins
+    # and the hook runner and CLI the launcher benchmark compares against.
+  # The merge queue: the same sample as a pull request into next, the full matrix for main and release/*.
+  merge_group:
+    types: [ checks_requested ]
   # Daily full run on the default branch, plus a nightly run on next (see the second cron).
   schedule:
     - cron: '30 6 * * *'
@@ -59,17 +50,57 @@ env:
   PIP_TIMEOUT: "60"
 
 jobs:
+  scope:
+    name: Plugin checks scope
+    # Always runs and reports (also for draft pull requests): the heavy jobs below run only when the change
+    # touches what they read, on a pull request and in the merge queue alike.
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.scope.outputs.run }}
+    steps:
+      - name: Harden the runner (egress audit)
+        uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Decide what this change needs
+        id: scope
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          PATTERNS: |
+            ^plugins/
+            ^skill/
+            ^\.claude-plugin/
+            ^\.agents/
+            ^packages/zn-gate/package\.json$
+            ^packages/zn-gate/package-lock\.json$
+            ^packages/zn-gate/lib/hooks/
+            ^packages/zn-gate/bin/
+            ^\.github/scripts/ci-scope\.sh$
+            ^\.github/scripts/changed-paths-scope\.sh$
+            ^\.github/workflows/plugins\.yml$
+            ^\.github/workflows/plugin-repo\.yml$
+        run: bash .github/scripts/changed-paths-scope.sh
+
   check:
-    name: Plugin checks (${{ matrix.os }}, Node.js ${{ matrix.node-version }})
+    name: Plugin checks
+    # No matrix value in the name: GitHub adds the values in parentheses to each job that runs, and a job skipped by
+    # its if is listed under this plain name (a name with ${{ matrix.* }} is shown unexpanded when the job is skipped).
+    needs: scope
     # Draft pull requests skip this job; marking the pull request ready for review runs it.
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    if: needs.scope.outputs.run == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON((github.event_name != 'pull_request' || github.base_ref == 'main' || startsWith(github.base_ref, 'release/') || contains(github.event.pull_request.labels.*.name, 'full-ci')) && '["ubuntu-latest", "windows-latest", "macos-latest"]' || '["ubuntu-latest"]') }}
-        node-version: ${{ fromJSON((github.event_name != 'pull_request' || github.base_ref == 'main' || startsWith(github.base_ref, 'release/') || contains(github.event.pull_request.labels.*.name, 'full-ci')) && '["20.19.0", "20.x", "22.x", "24.x", "26.x"]' || '["22.x"]') }}
+        os: ${{ fromJSON(((github.event_name != 'pull_request' && github.event_name != 'merge_group') || github.base_ref == 'main' || startsWith(github.base_ref, 'release/') || github.event.merge_group.base_ref == 'refs/heads/main' || startsWith(github.event.merge_group.base_ref, 'refs/heads/release/') || contains(github.event.pull_request.labels.*.name, 'full-ci')) && '["ubuntu-latest", "windows-latest", "macos-latest"]' || '["ubuntu-latest"]') }}
+        node-version: ${{ fromJSON(((github.event_name != 'pull_request' && github.event_name != 'merge_group') || github.base_ref == 'main' || startsWith(github.base_ref, 'release/') || github.event.merge_group.base_ref == 'refs/heads/main' || startsWith(github.event.merge_group.base_ref, 'refs/heads/release/') || contains(github.event.pull_request.labels.*.name, 'full-ci')) && '["20.19.0", "20.x", "22.x", "24.x", "26.x"]' || '["22.x"]') }}
         # A push to next would run macOS with Node.js 22.x only (this workflow has no push-to-next trigger today; the
         # nightly run on next is a schedule run and tests every version); every other full run tests every version.
         # 20.19.0 is the lowest Node.js the plugin supports (its locked dependencies need it), so the floor is tested exactly.
@@ -90,7 +121,7 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          FULL: ${{ github.event_name != 'pull_request' || github.base_ref == 'main' || startsWith(github.base_ref, 'release/') || contains(github.event.pull_request.labels.*.name, 'full-ci') }}
+          FULL: ${{ ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || github.base_ref == 'main' || startsWith(github.base_ref, 'release/') || github.event.merge_group.base_ref == 'refs/heads/main' || startsWith(github.event.merge_group.base_ref, 'refs/heads/release/') || contains(github.event.pull_request.labels.*.name, 'full-ci')) }}
         working-directory: .
         run: bash .github/scripts/ci-scope.sh
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -168,3 +199,21 @@ jobs:
           else
             node plugins/tools/check-plugins.js --release --pre-tag
           fi
+
+  gate:
+    name: Plugin checks result
+    # One check that always reports, for the rulesets to require: green when every job above passed or was
+    # skipped because the change does not touch what it reads, red when one failed or was cancelled.
+    if: always()
+    needs: [scope, check, release]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check the results
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "results: $RESULTS"
+          case " $RESULTS " in
+            *" failure "*|*" cancelled "*) echo "a job failed or was cancelled"; exit 1 ;;
+          esac

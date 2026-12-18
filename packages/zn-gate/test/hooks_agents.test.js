@@ -159,7 +159,8 @@ test('cursor: install writes version 1 hooks.json with our events', { skip: proc
   assert.match(data.hooks.beforeReadFile[0].command, /\/\.zn\/hooks\/zn-hook-cursor\.sh' beforeReadFile$/);
   assert.match(fs.readFileSync(path.join(home, '.zn', 'hooks', 'zn-hook-cursor.sh'), 'utf8'), /^ZN_NODE='\/usr\/bin\/node'$/m);
   cursor.uninstall({ home });
-  assert.deepEqual(JSON.parse(fs.readFileSync(cursor.hooksFile({ home }), 'utf8')).hooks, {});
+  // The install created the file and nothing else is in it: the uninstall removes it (and the folder it made).
+  assert.equal(fs.existsSync(cursor.hooksFile({ home })), false);
 });
 
 test('cursor: install on Windows wraps the hook command in powershell.exe', (t) => {
@@ -173,7 +174,8 @@ test('cursor: install on Windows wraps the hook command in powershell.exe', (t) 
     assert.ok(script.includes("& '/usr/bin/node' '/x/lib/hooks/runner.js' cursor"), script);
   }
   cursor.uninstall({ home, platform: 'win32' });
-  assert.deepEqual(JSON.parse(fs.readFileSync(cursor.hooksFile({ home }), 'utf8')).hooks, {});
+  // The install created the file and nothing else is in it: the uninstall removes it (and the folder it made).
+  assert.equal(fs.existsSync(cursor.hooksFile({ home })), false);
 });
 
 const FAKE_AWS_KEY = 'AKIA' + 'Z'.repeat(16); // built at runtime, never a literal
@@ -422,7 +424,8 @@ test('opencode plugin: sends only the name of the shell, not its path', () => {
 test('opencode project plugin: zn runs with only the absolute PATH entries, and cmd.exe does not look in the project directory first', () => {
   const src = require('../lib/agents/opencode').pluginSource({ scope: 'project' });
   const call = src.match(/spawn\(NODE,[^\n]*\)/)[0];
-  assert.match(call, /env: hookEnv\(projectEnv\(\)\)/);
+  assert.match(call, /env: childEnv/);
+  assert.match(src, /const childEnv = hookEnv\(projectEnv\(event\.cwd\)\);/);
   assert.match(src, /if \(win\) env\.NoDefaultCurrentDirectoryInExePath = "1";/);
   const user = require('../lib/agents/opencode').pluginSource({ scope: 'user', nodePath: '/usr/bin/node', runnerPath: '/opt/zn/lib/hooks/runner.js' });
   assert.match(user.match(/spawn\(NODE,[^\n]*\)/)[0], /shell: false/);

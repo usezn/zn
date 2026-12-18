@@ -1,0 +1,2 @@
+### Security
+- `evidence --export --output FILE` no longer writes through a symbolic link (or a Windows junction) at that path. A link already there is refused with exit code 2 and a plain-English message. The export is written to a temporary file in the same folder and then moved onto the path in one step, so a link swapped in while the export runs is replaced, never followed, and the file it points to is left unchanged. A regular file at the path is still replaced, as before.

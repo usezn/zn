@@ -7,6 +7,7 @@
 // with an EvidenceLedgerError: an export is never reported complete when part of the log was not read.
 
 const fs = require('fs');
+const { openRegularRead, errText } = require('./safe-write');
 
 const DEFAULT_CHUNK = 256 * 1024;
 // CSV rows are handed out in batches of about this many characters.
@@ -200,7 +201,7 @@ function createExporter(deps) {
 
   const readError = (e) => (e instanceof EvidenceLedgerError
     ? e
-    : new EvidenceLedgerError(`Cannot read the evidence log: ${(e && (e.code || e.message)) || e}`));
+    : new EvidenceLedgerError(`Cannot read the evidence log: ${errText(e)}`));
 
   // The chain check, one line at a time. A line is checked once the next non-empty line (or the
   // end of the file) is known, because a malformed last line can be a cut-off write.
@@ -281,10 +282,8 @@ function createExporter(deps) {
     let fd;
     let size;
     try {
-      fd = fs.openSync(filePath, 'r');
+      fd = openRegularRead(filePath);
       const st = fs.fstatSync(fd);
-      // Windows opens a folder for reading without an error: a folder at the log path is unreadable, as elsewhere.
-      if (st.isDirectory()) { const e = new Error('is a directory'); e.code = 'EISDIR'; throw e; }
       size = typeof opts.size === 'number' ? opts.size : st.size;
       if (st.size < size) { const e = new Error('the log got shorter'); e.code = 'ESHRUNK'; throw e; }
     } catch (e) {
