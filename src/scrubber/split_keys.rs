@@ -6,7 +6,10 @@
 //! CRLF; `splitKeyBreak` in rules.js, `_split_key_breaks` in rules.py) and the zero-width
 //! character (`invisibleView`). The others are read only here: the escaped line break, the tab,
 //! the escaped tab, the no-break space, the line and paragraph separators, and the quote joins.
-//! A plain space or a lone quote is no cut in any of the three.
+//! A plain space or a lone quote is no cut in any of the three. A line break on a diff line
+//! that goes on with the next one (both lines start with the same `+` or `-` marker) takes the
+//! marker of the next line with it, in all three, so a key wrapped over two added or two
+//! removed lines is read whole.
 //!
 //! The breaks are read in a view of the text without them. A key shape found in the view that
 //! crosses a removed break is redacted in the original text, from its first to its last
@@ -236,13 +239,60 @@ fn starts_assignment(b: &[u8], p: usize) -> bool {
     true
 }
 
+/// A diff line that goes on with the next one: the line that starts at `line_start` and the
+/// line that starts at `next` begin with the same diff marker (`+` added or `-` removed, not
+/// doubled as in `+++` or `---`). Returns where the content of the next line begins, after its
+/// marker and the spaces and tabs that follow it, so a key wrapped over two added or two
+/// removed lines is read as one token (diffMarkerEnd in rules.js, _diff_marker_end in
+/// rules.py).
+fn diff_marker_end(b: &[u8], line_start: usize, next: usize) -> Option<usize> {
+    let m = *b.get(next)?;
+    if !matches!(m, b'+' | b'-')
+        || b.get(next + 1) == Some(&m)
+        || b.get(line_start) != Some(&m)
+        || b.get(line_start + 1) == Some(&m)
+    {
+        return None;
+    }
+    let mut j = next + 1;
+    while j < b.len() && matches!(b[j], b' ' | b'\t') {
+        j += 1;
+    }
+    Some(j)
+}
+
+/// How far back a break inside a string looks for the start of its line (a raw LF or an
+/// escaped `\n`), to read a diff marker there.
+const LINE_START_REACH: usize = 4096;
+
+/// The start of the line that holds `at`: after the last raw LF or escaped `\n` before it, or
+/// `None` when there is none within LINE_START_REACH bytes (and `at` is not near the start).
+fn line_start_before(b: &[u8], at: usize) -> Option<usize> {
+    let lo = at.saturating_sub(LINE_START_REACH);
+    let mut i = at;
+    while i > lo {
+        if b[i - 1] == b'\n' {
+            return Some(i);
+        }
+        if b[i - 1] == b'n' && i >= 2 && b[i - 2] == b'\\' {
+            return Some(i);
+        }
+        i -= 1;
+    }
+    (lo == 0).then_some(0)
+}
+
 /// Line breaks inside a wrapped token: ten token characters before and after the break, and
 /// the next line does not start an assignment (WRAP_BREAK_RE in rules.js). `(start, end)`
-/// covers the spaces, tabs and CR around the LF.
+/// covers the spaces, tabs and CR around the LF, and on a diff line that goes on with the
+/// next one (`diff_marker_end`) also the marker of the next line.
 fn wrap_breaks(b: &[u8]) -> Vec<(usize, usize)> {
     let n = b.len();
     let mut out = Vec::new();
+    let mut line_start = 0;
     for i in (0..n).filter(|&i| b[i] == b'\n') {
+        let ls = line_start;
+        line_start = i + 1;
         let mut start = i;
         if start > 0 && b[start - 1] == b'\r' {
             start -= 1;
@@ -253,17 +303,24 @@ fn wrap_breaks(b: &[u8]) -> Vec<(usize, usize)> {
         if start < 10 || !b[start - 10..start].iter().all(|&c| is_wrap(c)) {
             continue;
         }
+        let joins = |end: usize| {
+            end + 10 <= n
+                && b[end..end + 10].iter().all(|&c| is_wrap(c))
+                && !starts_assignment(b, end)
+        };
+        if let Some(end) = diff_marker_end(b, ls, i + 1) {
+            if joins(end) {
+                out.push((start, end));
+                continue;
+            }
+        }
         let mut end = i + 1;
         while end < n && matches!(b[end], b' ' | b'\t') {
             end += 1;
         }
-        if end + 10 > n || !b[end..end + 10].iter().all(|&c| is_wrap(c)) {
-            continue;
+        if joins(end) {
+            out.push((start, end));
         }
-        if starts_assignment(b, end) {
-            continue;
-        }
-        out.push((start, end));
     }
     out
 }
@@ -311,10 +368,19 @@ fn split_key_breaks(text: &str, wraps: &[(usize, usize)]) -> Vec<Join> {
         }
         pos = m.end();
     }
-    for (start, end, first) in near {
-        if b[end - 1] == b'\n' && wrap_lf.contains(&(end - 1)) {
+    for (start, brk_end, first) in near {
+        if b[brk_end - 1] == b'\n' && wrap_lf.contains(&(brk_end - 1)) {
             continue;
         }
+        // A line break (raw or escaped) on a diff line that goes on with the next one: the
+        // marker of the next line is part of the break.
+        let line_break = b[brk_end - 1] == b'\n'
+            || (b[brk_end - 1] == b'n' && brk_end >= 2 && b[brk_end - 2] == b'\\');
+        let end = line_break
+            .then(|| line_start_before(b, start))
+            .flatten()
+            .and_then(|ls| diff_marker_end(b, ls, brk_end))
+            .unwrap_or(brk_end);
         if start == 0 || end >= n || !is_wrap(b[start - 1]) || !is_wrap(b[end]) {
             continue;
         }
@@ -666,6 +732,58 @@ mod tests {
         let key = format!("AKIAFAKE{}", body(12, UPPER));
         let text = format!("x = \"{}\"\n\"{}\"", &key[..17], &key[17..]);
         assert!(leftover(&key, 4, &Scrubber::redact_for_log(&text)).is_none());
+    }
+
+    #[test]
+    fn keys_wrapped_over_diff_lines_are_redacted() {
+        // The second piece is on the next added or removed line, behind its diff marker,
+        // with or without an indent after the marker, raw or inside a JSON string.
+        for (name, key, prefix) in keys() {
+            let n = key.len();
+            for at in [prefix + 3, n / 2, n - 4] {
+                let (a, b) = (&key[..at], &key[at..]);
+                let texts = [
+                    format!("--- a/x\n+++ b/x\n@@ -1 +1,2 @@\n+TOKEN={a}\n+{b}\n"),
+                    format!("@@ -1,2 +0,0 @@\n-TOKEN={a}\n-{b}\n"),
+                    format!("@@ -1 +1,2 @@\n+  token = {a}\n+  {b}\n"),
+                    format!("@@ -1 +1,2 @@\r\n+TOKEN={a}\r\n+{b}\r\n"),
+                    format!("@@ -1 +1,2 @@\n+x = '{a}\n+{b}'\n"),
+                    format!(
+                        "{{\"diff\": \"--- a/x\\n+++ b/x\\n@@ -1 +1,2 @@\\n+TOKEN={a}\\n+{b}\\n\"}}"
+                    ),
+                ];
+                for text in texts {
+                    for (api, out) in [
+                        ("scrub", Scrubber::scrub(&text)),
+                        ("redact_for_log", Scrubber::redact_for_log(&text)),
+                    ] {
+                        assert!(
+                            leftover(&key, prefix, &out).is_none(),
+                            "{name} cut at {at}, {api}: {text:?} -> {out:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn diff_lines_that_are_not_one_token_are_left_alone() {
+        let texts = [
+            // A removed line followed by an added one: two different values.
+            "@@ -1 +1 @@\n-release_candidate_build_one\n+release_candidate_build_two\n",
+            // Diff headers and a doubled marker are not a continuation.
+            "--- a/configuration_file_name\n+++ b/configuration_file_name\n",
+            // Two added assignments.
+            "@@ -0,0 +1,2 @@\n+DATABASE_HOST=db.internal.example.com\n+DATABASE_PORT=5432\n",
+            // Markdown list items with words.
+            "- install the dependencies\n- run the test suite again\n",
+        ];
+        for text in texts {
+            assert_eq!(Scrubber::scrub(text), text);
+            assert_eq!(Scrubber::redact_for_log(text), text);
+            assert!(spans(text, false).is_empty(), "{text:?}");
+        }
     }
 
     #[test]

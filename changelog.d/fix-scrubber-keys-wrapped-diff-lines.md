@@ -1,0 +1,2 @@
+### Security
+- The secret scrubber now redacts a provider key wrapped over two lines of a diff. When both lines start with the same `+` or `-` marker, the marker of the second line is read as part of the line break, with or without an indent after it, so keys such as `AKIA…`, `AIza…`, `npm_…`, `SG.…` or `gsk_…` cut over two added or two removed lines no longer pass through. This applies to the gateway, the Node.js package and the Python package.

@@ -9,10 +9,10 @@ const { monotonicNow, isFresh } = require('./monotonic');
 
 /**
  * zn deterministic rules engine - SINGLE SOURCE OF TRUTH.
- * RULES_VERSION: 2026-12-04.6
+ * RULES_VERSION: 2026-12-18.1
  */
 
-const RULES_VERSION = '2026-12-04.6';
+const RULES_VERSION = '2026-12-18.1';
 
 // Word boundaries are written as explicit ASCII lookarounds, not \b: JavaScript's
 // \b is ASCII-only without the u flag, while Python's is Unicode. A letter such
@@ -871,10 +871,11 @@ function isKeyPieceChar(c) {
   return c === 46 || isWrapChar(c);
 }
 
-function splitKeyBreak(text, nl, joined, first) {
+function splitKeyBreak(text, nl, joined, first, after = -1) {
   const n = text.length;
   const start = nl > 0 && text[nl - 1] === '\r' ? nl - 1 : nl;
-  const end = nl + 1;
+  // `after`: where the next line goes on behind a diff marker (diffMarkerEnd), -1 for none.
+  const end = after === -1 ? nl + 1 : after;
   if (start === 0 || end >= n || !isWrapChar(text.charCodeAt(start - 1)) || !isWrapChar(text.charCodeAt(end))) return null;
   SPLIT_KEY_ASSIGN_RE.lastIndex = end;
   if (SPLIT_KEY_ASSIGN_RE.test(text)) return null;
@@ -892,7 +893,11 @@ function splitKeyBreak(text, nl, joined, first) {
   let cut = false;
   for (;;) {
     let q = pos;
-    while (q > 0 && pos - q < budget && isKeyPieceChar(text.charCodeAt(q - 1))) q--;
+    // A joined break ends right before its next piece; after a diff marker ('+' or '-', key characters too) stop
+    // there, so the marker is not read as part of the piece.
+    for (let c; q > 0 && pos - q < budget && isKeyPieceChar(c = text.charCodeAt(q - 1)); q--) {
+      if ((c === 43 || c === 45) && q !== pos && joined.has(q)) break;
+    }
     parts.push(text.slice(q, pos));
     budget -= pos - q;
     if (q > 0 && joined.has(q) && budget > 0) {
@@ -916,6 +921,28 @@ function splitKeyBreak(text, nl, joined, first) {
   return null;
 }
 
+// A diff line that goes on with the next one: the line that starts at `lineStart` and the line that starts at `next`
+// begin with the same diff marker ('+' added or '-' removed, not doubled as in '+++' or '---'). Returns where the
+// content of the next line begins, after its marker and the spaces and tabs that follow it, or -1. A key wrapped over
+// two added or two removed lines is then read as one token (diff_marker_end in split_keys.rs, _diff_marker_end in
+// rules.py).
+function diffMarkerEnd(text, lineStart, next) {
+  const m = text[next];
+  if ((m !== '+' && m !== '-') || text[next + 1] === m || text[lineStart] !== m || text[lineStart + 1] === m) return -1;
+  let j = next + 1;
+  while (j < text.length && (text[j] === ' ' || text[j] === '\t')) j++;
+  return j;
+}
+// The next line, behind its diff marker, holds ten wrap characters and does not start an assignment (the look-aheads
+// of WRAP_BREAK_RE), and the line before the break ends in ten wrap characters.
+const DIFF_WRAP_NEXT_RE = /(?=[A-Za-z0-9_\-+/=]{10})(?![A-Za-z_][A-Za-z0-9_]*[ \t]*[=:](?!=[ \t]*(?:\r?\n|$)))/y;
+function diffWrapJoins(text, start, end) {
+  if (start < 10) return false;
+  for (let j = start - 10; j < start; j++) if (!isWrapChar(text.charCodeAt(j))) return false;
+  DIFF_WRAP_NEXT_RE.lastIndex = end;
+  return DIFF_WRAP_NEXT_RE.test(text);
+}
+
 // Index map for a text with invisible characters removed: `clean` is the text
 // without them and `map[i]` is the index in `text` of clean[i] (map[clean.length]
 // is text.length). Returns null when the text has no invisible character. A
@@ -933,21 +960,34 @@ function invisibleView(text) {
     for (let pm; (pm = SPLIT_KEY_PREFIX_RE.exec(text)) !== null;) prefixes.push(pm.index);
     const joined = prefixes.length ? new Map() : null;
     let k = 0;
+    let lineStart = 0;
     for (let i = text.indexOf('\n'); i !== -1; i = text.indexOf('\n', i + 1)) {
+      const ls = lineStart;
+      lineStart = i + 1;
       let start = i;
       if (start > 0 && text[start - 1] === '\r') start--;
       while (start > 0 && (text[start - 1] === ' ' || text[start - 1] === '\t')) start--;
       // WRAP_BREAK_RE starts with a look-behind for ten wrap characters: without one right here it cannot match.
       if (start === 0 || !isWrapChar(text.charCodeAt(start - 1))) continue;
-      WRAP_BREAK_AT_RE.lastIndex = start;
-      const m = WRAP_BREAK_AT_RE.exec(text);
+      // On a diff line that goes on with the next one, the marker of the next line is part of the break.
+      const after = diffMarkerEnd(text, ls, i + 1);
+      if (after !== -1 && diffWrapJoins(text, start, after)) {
+        runs.push(start, after);
+        if (joined) joined.set(after, start);
+        continue;
+      }
+      let m = null;
+      if (after === -1) {
+        WRAP_BREAK_AT_RE.lastIndex = start;
+        m = WRAP_BREAK_AT_RE.exec(text);
+      }
       if (m) {
         runs.push(start, start + m[0].length);
         if (joined) joined.set(start + m[0].length, start);
       } else if (joined) {
         while (k < prefixes.length && prefixes[k] + SPLIT_KEY_REACH < i) k++;
         if (k === prefixes.length || prefixes[k] >= i) continue;
-        const brk = splitKeyBreak(text, i, joined, prefixes[k]);
+        const brk = splitKeyBreak(text, i, joined, prefixes[k], after);
         if (brk) {
           runs.push(brk[0], brk[1]);
           joined.set(brk[1], brk[0]);

@@ -1,6 +1,6 @@
 """
 zn deterministic rules engine - Python stdlib implementation.
-RULES_VERSION: 2026-12-04.6
+RULES_VERSION: 2026-12-18.1
 Zero external dependencies. Pure Python stdlib.
 
 The pattern constants in this module compile on first use: they are lazy proxies with the re.Pattern
@@ -53,7 +53,7 @@ from ._result_screen import (
 
 _BYTES_TYPES = (bytes, bytearray, memoryview)
 
-RULES_VERSION = "2026-12-04.6"
+RULES_VERSION = "2026-12-18.1"
 
 # Word boundaries are written as explicit ASCII lookarounds, not \b: Python's \b
 # is Unicode, JavaScript's is ASCII-only. Same patterns as rules.js.
@@ -1001,6 +1001,59 @@ _WRAP_CHARS = frozenset('ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz012
 _KEY_PIECE_CHARS = _WRAP_CHARS | {'.'}
 
 
+def _diff_marker_end(text: str, line_start: int, nxt: int) -> int:
+    """A diff line that goes on with the next one: the line that starts at `line_start` and the line that starts at
+    `nxt` begin with the same diff marker ('+' added or '-' removed, not doubled as in '+++' or '---'). Returns where
+    the content of the next line begins, after its marker and the spaces and tabs that follow it, or -1. A key wrapped
+    over two added or two removed lines is then read as one token (diffMarkerEnd in rules.js, diff_marker_end in
+    split_keys.rs)."""
+    n = len(text)
+    if nxt >= n:
+        return -1
+    m = text[nxt]
+    if m not in '+-' or text[nxt + 1:nxt + 2] == m or text[line_start:line_start + 1] != m \
+            or text[line_start + 1:line_start + 2] == m:
+        return -1
+    j = nxt + 1
+    while j < n and text[j] in ' \t':
+        j += 1
+    return j
+
+
+def _line_diff_end(text: str, nl: int) -> int:
+    """_diff_marker_end for the line break at `nl` (the index of its LF)."""
+    return _diff_marker_end(text, text.rfind('\n', 0, nl) + 1, nl + 1)
+
+
+# WRAP_BREAK_RE with the diff marker of the next line in the break: ten wrap characters before it, and after the
+# marker and its indent ten more that do not start an assignment. The line before must start with the same marker
+# (_line_diff_end).
+_DIFF_WRAP_RE = _rc(r'(?<=[A-Za-z0-9_\-+/=]{10})[ \t]*\r?\n([+-])(?!\1)[ \t]*(?=[A-Za-z0-9_\-+/=]{10})'
+                    r'(?![A-Za-z_][A-Za-z0-9_]*[ \t]*[=:](?!=[ \t]*(?:\r?\n|$)))')
+
+
+def _wrap_breaks(text: str) -> List[Tuple[int, int]]:
+    """The wrap breaks of `text`: WRAP_BREAK_RE, except that on a diff line that goes on with the next one
+    (_line_diff_end) the marker of the next line is part of the break. See invisibleView in rules.js."""
+    if '\n+' not in text and '\n-' not in text:
+        return [m.span() for m in WRAP_BREAK_RE.finditer(text)]
+    wraps: List[Tuple[int, int]] = []
+    diff_nl = set()
+    for m in _DIFF_WRAP_RE.finditer(text):
+        nl = text.index('\n', m.start())
+        if _line_diff_end(text, nl) != -1:
+            wraps.append(m.span())
+            diff_nl.add(nl)
+    for m in WRAP_BREAK_RE.finditer(text):
+        nl = text.index('\n', m.start())
+        # A diff line that goes on is joined only with the marker of the next line (above), or not at all.
+        if nl in diff_nl or (text[nl + 1:nl + 2] in ('+', '-') and _line_diff_end(text, nl) != -1):
+            continue
+        wraps.append(m.span())
+    wraps.sort()
+    return wraps
+
+
 def _split_key_breaks(text: str, wraps: List[Tuple[int, int]]) -> List[Tuple[int, int]]:
     """Line breaks (LF or CRLF, nothing around them) that cut a provider key where WRAP_BREAK_RE does not join it,
     because one piece is shorter than ten characters. A break is joined when the token before it, read back over the
@@ -1028,7 +1081,12 @@ def _split_key_breaks(text: str, wraps: List[Tuple[int, int]]) -> List[Tuple[int
         if nl in wrap_breaks:
             continue
         start = nl - 1 if nl > 0 and text[nl - 1] == '\r' else nl
+        # On a diff line that goes on with the next one, the marker of the next line is part of the break.
         end = nl + 1
+        if text[end:end + 1] in ('+', '-'):
+            after = _line_diff_end(text, nl)
+            if after != -1:
+                end = after
         if start == 0 or end >= n or text[start - 1] not in _WRAP_CHARS or text[end] not in _WRAP_CHARS:
             continue
         if _SPLIT_KEY_ASSIGN_RE.match(text, end):
@@ -1050,7 +1108,11 @@ def _split_key_breaks(text: str, wraps: List[Tuple[int, int]]) -> List[Tuple[int
         cut = False
         while True:
             q = pos
+            # A joined break ends right before its next piece; after a diff marker ('+' or '-', key characters too)
+            # stop there, so the marker is not read as part of the piece.
             while q > 0 and pos - q < budget and text[q - 1] in _KEY_PIECE_CHARS:
+                if text[q - 1] in '+-' and q != pos and q in joined:
+                    break
                 q -= 1
             parts.append(text[q:pos])
             budget -= pos - q
@@ -1080,7 +1142,7 @@ def invisible_view(text: str) -> Optional[Tuple[str, 'array[int]']]:
     the text has no invisible character. See invisibleView in rules.js."""
     runs = [m.span() for m in ZERO_WIDTH_RE.finditer(text)] + [m.span() for m in INVISIBLE_ASTRAL_RE.finditer(text)]
     if len(text) <= MAX_WRAP_VIEW_CHARS and '\n' in text:
-        wraps = [m.span() for m in WRAP_BREAK_RE.finditer(text)]
+        wraps = _wrap_breaks(text)
         runs += wraps
         runs += _split_key_breaks(text, wraps)
     if not runs:
