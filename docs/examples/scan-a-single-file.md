@@ -25,7 +25,7 @@ zn-gate scan notes.md
 
 Only this file is read: the report counts `Files Scanned: 1`, and nothing else in the folder is looked at.
 
-The report (example output):
+The report (example output). On a terminal the finding marker is `✖`; in plain-text output it is `[x]`. The real report also starts with a short header (`[+] zn-gate Static Security Audit`, then the `Target`, `Scope` and `Files` lines), which is left out here:
 
 ```text
 Findings (1):
