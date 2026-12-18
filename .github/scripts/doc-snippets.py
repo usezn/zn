@@ -46,7 +46,7 @@ def doc_files():
     return [f for f in files if f.is_file()]
 
 
-SKIP_DIRS = {"node_modules", "build", "dist", "target", "__pycache__"}
+SKIP_DIRS = {".git", "node_modules", "build", "dist", "target", "__pycache__", ".venv", ".pytest_cache", ".ruff_cache", ".next"}
 
 
 def unscanned_blocks():
@@ -54,7 +54,7 @@ def unscanned_blocks():
     scanned = set(doc_files())
     blocks = []
     for dirpath, dirnames, filenames in os.walk(ROOT):
-        dirnames[:] = [d for d in dirnames if not d.startswith(".") and d not in SKIP_DIRS]
+        dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
         for name in sorted(filenames):
             path = Path(dirpath) / name
             if name.endswith(".md") and path not in scanned:

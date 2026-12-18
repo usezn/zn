@@ -403,7 +403,7 @@ def test_crlf_shell_continuation_is_not_flagged(tmp_path, monkeypatch):
     assert DS.command_problems(blocks[0]) == []
 
 
-@pytest.mark.xfail(strict=True, reason="B-11972: an unclosed fence swallows the rest of the file without an error")
+@pytest.mark.xfail(strict=True, reason="known gap: an unclosed fence swallows the rest of the file without an error")
 def test_unclosed_fence_is_reported(tmp_path, monkeypatch):
     monkeypatch.setattr(DS, "ROOT", tmp_path)
     doc = tmp_path / "README.md"
@@ -434,6 +434,18 @@ def test_list_reports_markdown_outside_the_scanned_set(tmp_path):
     assert "  CONTRIBUTING.md: 1 block(s), skip - " + DS.NOT_SCANNED in result.stdout
     assert "  docs/examples/a.md: 2 block(s)" in result.stdout
     assert "node_modules" not in result.stdout
+
+
+def test_list_includes_dot_folders_but_not_git(tmp_path):
+    root = make_repo(tmp_path, {
+        "README.md": "# Demo\n\n" + marked("py", "print(1)"),
+        ".github/CONTRIBUTING.md": "# Contributing\n\n" + F3 + "bash\nmake\n" + F3 + "\n",
+        ".git/notes.md": "# Notes\n\n" + F3 + "sh\necho git\n" + F3 + "\n",
+    })
+    result = run_cli(root, "list")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "  .github/CONTRIBUTING.md: 1 block(s), skip - " + DS.NOT_SCANNED in result.stdout
+    assert ".git/notes.md" not in result.stdout
 
 
 def test_run_summary_counts_blocks_outside_the_scanned_set(tmp_path, monkeypatch, capsys):
