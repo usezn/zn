@@ -377,3 +377,71 @@ def test_docs_have_no_broken_continuations():
     blocks, _ = DS.collect()
     problems = [e for b in blocks for e in DS.command_problems(b)]
     assert problems == []
+
+
+# ---------- awkward fences: CRLF, unclosed, prefixed; files outside the scanned set ----------
+
+def test_crlf_document_parses_like_lf(tmp_path, monkeypatch):
+    monkeypatch.setattr(DS, "ROOT", tmp_path)
+    doc = tmp_path / "README.md"
+    doc.write_bytes(marked("py", "print(1)").replace("\n", "\r\n").encode("utf-8"))
+    blocks, errors = DS.parse(doc)
+    assert errors == []
+    assert len(blocks) == 1
+    assert blocks[0]["marked"] is True
+    assert blocks[0]["code"] == "print(1)\n"
+
+
+def test_crlf_shell_continuation_is_not_flagged(tmp_path, monkeypatch):
+    monkeypatch.setattr(DS, "ROOT", tmp_path)
+    text = "# Demo\r\n\r\n" + F3 + "bash\r\ncurl -sS https://example.com \\\r\n  -H 'A: b'\r\n" + F3 + "\r\n"
+    doc = tmp_path / "README.md"
+    doc.write_bytes(text.encode("utf-8"))
+    blocks, errors = DS.parse(doc)
+    assert errors == []
+    assert len(blocks) == 1
+    assert DS.command_problems(blocks[0]) == []
+
+
+@pytest.mark.xfail(strict=True, reason="B-11972: an unclosed fence swallows the rest of the file without an error")
+def test_unclosed_fence_is_reported(tmp_path, monkeypatch):
+    monkeypatch.setattr(DS, "ROOT", tmp_path)
+    doc = tmp_path / "README.md"
+    doc.write_text(F3 + "bash\necho one\n\n" + marked("bash", "echo two"), encoding="utf-8")
+    _blocks, errors = DS.parse(doc)
+    assert errors, "the unclosed fence was accepted silently"
+
+
+@pytest.mark.xfail(strict=True, reason="a fence behind a '>' prefix is not matched, so its block is dropped silently")
+def test_fence_inside_blockquote_is_not_dropped(tmp_path, monkeypatch):
+    monkeypatch.setattr(DS, "ROOT", tmp_path)
+    doc = tmp_path / "README.md"
+    doc.write_text("> " + F3 + "bash\n> echo hi\n> " + F3 + "\n", encoding="utf-8")
+    blocks, errors = DS.parse(doc)
+    assert blocks or errors, "the blockquote fence vanished without a block or an error"
+
+
+def test_list_reports_markdown_outside_the_scanned_set(tmp_path):
+    root = make_repo(tmp_path, {
+        "README.md": "# Demo\n\n" + marked("py", "print(1)"),
+        "CONTRIBUTING.md": "# Contributing\n\n" + F3 + "bash\nmake\n" + F3 + "\n",
+        "docs/examples/a.md": "# A\n\n" + F3 + "sh\necho a\n" + F3 + "\n\n" + F3 + "sh\necho b\n" + F3 + "\n",
+        "docs/examples/node_modules/x.md": "# X\n\n" + F3 + "sh\necho x\n" + F3 + "\n",
+    })
+    result = run_cli(root, "list")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "3 block(s) in 2 file(s) outside the scanned set" in result.stdout
+    assert "  CONTRIBUTING.md: 1 block(s), skip - " + DS.NOT_SCANNED in result.stdout
+    assert "  docs/examples/a.md: 2 block(s)" in result.stdout
+    assert "node_modules" not in result.stdout
+
+
+def test_run_summary_counts_blocks_outside_the_scanned_set(tmp_path, monkeypatch, capsys):
+    root = make_repo(tmp_path, {
+        "README.md": marked("py", "print(1)"),
+        "CONTRIBUTING.md": F3 + "bash\nfalse\n" + F3 + "\n",
+    })
+    rc, out = run_in_process(monkeypatch, capsys, root)
+    assert rc == 0, out
+    assert "Executed 1 block(s), 0 failed, skipped 1" in out
+    assert "- " + DS.NOT_SCANNED + ": 1" in out
