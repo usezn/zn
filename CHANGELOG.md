@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- The Python package's plain-text markers now match the Node package's table: `✔`, `✖`, `↳` and `!` print `[ok]`, `[x]`, `->` and `[!]` on pipes, logs and plain-text terminals instead of nothing.
 - `zn start` now names the audit database file and the likely cause when another zn process holds it, and says how to stop that process or use a different file with `--db-path`.
 
 ### Changed

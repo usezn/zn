@@ -143,12 +143,28 @@ SHIELD = "\U0001f6e1\ufe0f"
 ALERT = "\U0001f6a8"
 CHECK = "\u2705"
 LOCK = "\U0001f512"
+# Symbols the Node package also uses (lib/term.js). The Python CLI prints them nowhere yet,
+# but each one has a plain marker here, so none of them is ever dropped from the output.
+CHECK_MARK = "\u2714"
+CROSS = "\u2716"
+ARROW = "\u21b3"
+BANG = "!"
 
 # Plain markers used wherever the symbols above are off: a pipe or file, plain-text
 # requests (NO_COLOR, TERM=dumb), CI runs, and consoles that cannot encode them
 # (for example a Windows console with a legacy code page such as cp1252).
-# Same markers as the Node package (lib/term.js).
-_ASCII_MARKERS = {SHIELD: "[+]", ALERT: "[!]", CHECK: "[ok]", LOCK: "[ok]"}
+# The same markers as the Node package (lib/term.js), in the same order. ALERT and CHECK
+# are Python-only symbols; they use the markers of BANG and CHECK_MARK.
+_ASCII_MARKERS = {
+    SHIELD: "[+]",
+    LOCK: "[ok]",
+    CHECK_MARK: "[ok]",
+    CROSS: "[x]",
+    ARROW: "->",
+    BANG: "[!]",
+    ALERT: "[!]",
+    CHECK: "[ok]",
+}
 
 
 def _configure_output_streams() -> None:
