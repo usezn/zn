@@ -27,7 +27,7 @@ Fix the finding, or remove the file, then run the scan again with the same folde
 zn-gate scan --format json > scan-after.json
 ```
 
-The first file now sits in the folder, so the second run counts it as one more file: `total_files` is one higher. Save the files outside the folder, or ignore that line in the diff. Keep the path argument the same in both runs. If it changes, the file names in the two files change too, and `diff` shows every finding as changed.
+The first file now sits in the folder, so the second run counts it as one more file: `total_files` is one higher. zn-gate does not report the findings quoted in its own saved reports (they are counted in `zn_gate_reports`), so a report left in the folder does not show up as a new finding. It still counts as a file, though: save the files outside the folder, or ignore that line in the diff. Keep the path argument the same in both runs. If it changes, the file names in the two files change too, and `diff` shows every finding as changed.
 
 ## Compare the two files
 

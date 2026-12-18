@@ -135,6 +135,27 @@ const { analyze, analyzeLocal, isCloudEnabled, resolveEndpoint, usesStoredKey, R
 const { evaluate, redactSecrets, redactScanSecrets, redactScanRules, SECRET_PATTERNS } = require('../lib/rules');
 // A verdict from the cloud or the ledger can come in any case; compare it the way the MCP server does.
 const isBlockVerdict = (v) => typeof v === 'string' && v.toLowerCase() === 'block';
+// The JSON report that scan --format json writes carries this marker. A file is taken for one
+// only when it parses as the whole report with the types the writer uses; a look-alike (no marker,
+// or a field of the wrong type) is scanned like any other file. The name is never used.
+const SCAN_REPORT_KIND = 'zn-gate-scan';
+const SCAN_REPORT_VERSION = 1;
+const SCAN_REPORT_COUNTS = ['total_files', 'total_skipped', 'total_skipped_dirs', 'total_threats', 'total_secrets', 'zn_gate_reports'];
+// Exactly the keys the writer sets; 'warning' only when nothing was read. Any other key disqualifies the file.
+const SCAN_REPORT_KEYS = new Set(['report_kind', 'report_version', 'incomplete', 'threats', 'skipped', 'skipped_dirs', 'warning', ...SCAN_REPORT_COUNTS]);
+function isOwnScanReport(filePath, content) {
+  if (path.extname(filePath).toLowerCase() !== '.json') return false;
+  let r;
+  try { r = JSON.parse(content); } catch (e) { return false; }
+  if (!r || typeof r !== 'object' || Array.isArray(r)) return false;
+  if (r.report_kind !== SCAN_REPORT_KIND || r.report_version !== SCAN_REPORT_VERSION) return false;
+  if (!SCAN_REPORT_COUNTS.every((k) => Number.isInteger(r[k]) && r[k] >= 0)) return false;
+  if (typeof r.incomplete !== 'boolean' || !Array.isArray(r.threats) || !Array.isArray(r.skipped) || !Array.isArray(r.skipped_dirs)) return false;
+  if (!Object.keys(r).every((k) => SCAN_REPORT_KEYS.has(k))) return false;
+  if (r.warning !== undefined && typeof r.warning !== 'string') return false;
+  if (r.total_threats !== r.threats.length) return false;
+  return r.threats.every((t) => t && typeof t === 'object' && typeof t.file === 'string' && typeof t.rule === 'string' && (t.type === 'injection' || t.type === 'secret_leak'));
+}
 const { SCRUB_RULES_VERSION } = require('../lib/scrub/patterns');
 const { AUDIT_RULES_VERSION } = require('../lib/audit/rules');
 const { styles, sym, ruleLine } = require('../lib/term');
@@ -751,6 +772,8 @@ Files   : ${files.length} file(s) queued for audit\n
   let totalFindings = 0;
   const findings = [];
   // Queued files that turn out not to be read (binary .key files, read errors).
+  // zn-gate reports found in the scanned folder: their threat rules are not run (secret rules still are).
+  const ownReports = [];
   let notRead = 0;
 
   for (const filePath of files) {
@@ -822,6 +845,8 @@ Files   : ${files.length} file(s) queued for audit\n
       blocks.push({ rule: 'secret:private_key', line: i, header: h[0].slice(0, 100), reason: TRUNCATED_KEY_REASON });
     }
 
+    const ownReport = isOwnScanReport(filePath, content);
+    if (ownReport) ownReports.push(relPath);
     const seen = new Set();
     for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
       const line = lines[lineIdx].trim();
@@ -835,7 +860,7 @@ Files   : ${files.length} file(s) queued for audit\n
         return sample;
       };
       // A scan reports every match, including the rules that only warn by default.
-      const evalRes = evaluate(line, { ...options, strict: true });
+      const evalRes = ownReport ? { verdict: 'pass' } : evaluate(line, { ...options, strict: true });
       if (isBlockVerdict(evalRes.verdict)) {
         totalFindings++;
         findings.push({ file: relPath, line: lineIdx + 1, rule: evalRes.rule, reason: evalRes.reason, type: 'injection', sample: sampleOf() });
@@ -900,6 +925,7 @@ Files   : ${files.length} file(s) queued for audit\n
     }
     if (files.length - notRead === 0) process.stdout.write(`::warning title=Nothing scanned::${ghMessage(nothingScanned)}\n`);
     if (totalFindings === 0 && incomplete) process.stdout.write(`::warning title=Incomplete scan::${ghMessage(incompleteNote + (options.allowPartial ? ' (accepted with --allow-partial)' : ': exit code 3, use --allow-partial to accept'))}\n`);
+    if (ownReports.length) process.stdout.write('::notice title=zn-gate reports::' + ghMessage('skipped ' + ownReports.length + ' zn-gate report(s): threat rules not run; secret rules still run') + '\n');
     const dirNote = files.skippedDirs.length ? ` and ${files.skippedDirs.length} director${files.skippedDirs.length === 1 ? 'y' : 'ies'} skipped` : '';
     process.stdout.write(`\n[zn-gate] Scanned ${files.length - notRead} files (${files.skipped.length} not scanned${dirNote}). Found ${totalSecrets} secrets and ${totalThreats} security threats.\n`);
     process.exitCode = coverageExit();
@@ -907,9 +933,13 @@ Files   : ${files.length} file(s) queued for audit\n
   }
   if (format === 'json') {
     process.stdout.write(JSON.stringify({
+      report_kind: SCAN_REPORT_KIND,
+      report_version: SCAN_REPORT_VERSION,
       total_files: files.length - notRead,
       total_skipped: files.skipped.length,
       total_skipped_dirs: files.skippedDirs.length,
+      // zn-gate reports skipped from the threat rules (see isOwnScanReport).
+      zn_gate_reports: ownReports.length,
       // Every finding, secrets included (as before); total_secrets counts the secrets alone.
       total_threats: totalFindings,
       total_secrets: totalSecrets,
@@ -941,6 +971,7 @@ Files   : ${files.length} file(s) queued for audit\n
     }
   }
 
+  const reportLine = ownReports.length ? 'Reports      : skipped ' + ownReports.length + ' zn-gate report(s) (threat rules not run; secret rules still run)\n' : '';
   const resultParts = [];
   if (totalSecrets) resultParts.push(`${totalSecrets} SECRET(S) FOUND`);
   if (totalThreats) resultParts.push(`${totalThreats} THREAT(S) FOUND`);
@@ -952,7 +983,7 @@ Files   : ${files.length} file(s) queued for audit\n
 ${ruleLine(process.env, 77)}
 Audit Result : ${totalFindings === 0 ? (files.length - notRead === 0 ? col.yellow('NOTHING SCANNED') : incomplete ? col.yellow(options.allowPartial ? 'PASSED - NO THREATS DETECTED (PARTIAL COVERAGE)' : 'INCOMPLETE - SOME FILES WERE NOT READ') : col.green('PASSED - NO THREATS DETECTED')) : col.red(`FAILED - ${resultParts.join(', ')}`)}
 Files Scanned: ${files.length - notRead}
-Files Skipped: ${files.skipped.length}${files.skipped.length ? ' (not read: see below)' : ''}
+${reportLine}Files Skipped: ${files.skipped.length}${files.skipped.length ? ' (not read: see below)' : ''}
 Status       : ${status}
 ${ruleLine(process.env, 77)}\n
 `);

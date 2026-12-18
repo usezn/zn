@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- `zn-gate scan` no longer reports the findings quoted in its own JSON report when that report is saved inside the scanned folder. Such a report is recognised by its marker and its full shape, its threat rules are not run, and the summary says how many were skipped (`skipped N zn-gate report(s)`, and `zn_gate_reports` in the JSON output). Secret rules still run on it, and a file that only looks like a report is scanned as usual.
 - `zn start` now names the audit database file and the likely cause when another zn process holds it, and says how to stop that process or use a different file with `--db-path`.
 
 ### Changed
