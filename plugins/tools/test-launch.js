@@ -22,6 +22,16 @@ const { spawnSync } = require('child_process');
 
 const LAUNCHER = path.resolve(__dirname, '..', 'zn-gate', 'scripts', 'zn-launch.js');
 const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'zn-launch-')));
+
+// A fake runner that hangs writes a marker file as soon as its main starts (the path comes from ZN_TEST_RUNNER_MARKER, set by
+// the test, under the test's own temp folder). "Still running after 3 seconds" only means something if the launcher got as far
+// as the runner, so those checks assert the marker too.
+const markerDir = path.join(tmp, 'runner-markers');
+fs.mkdirSync(markerDir, { recursive: true });
+let markerSeq = 0;
+const newMarker = () => path.join(markerDir, 'reached-' + (++markerSeq));
+const MARK_START = 'if (process.env.ZN_TEST_RUNNER_MARKER) require("fs").writeFileSync(process.env.ZN_TEST_RUNNER_MARKER, "1"); ';
+const assertReached = (marker, label) => assert.ok(fs.existsSync(marker), label + ': the launcher never reached the runner (a hang for another reason)');
 const WIN = process.platform === 'win32';
 
 function write(file, text) {
@@ -257,7 +267,7 @@ try {
   // started, counted from ZN_HOOK_T0 (the time of day scripts/zn-hook.cmd noted on Windows) when that is earlier than the start
   // of the launcher. Here the hook "started" 116.5 seconds ago and zn-gate never answers.
   test('the zcode hook refuses at its deadline, counted from ZN_HOOK_T0, when zn-gate hangs; other agents and a bad value keep theirs', () => {
-    write(path.join(pkgDir, 'lib', 'hooks', 'runner.js'), 'exports.main = () => new Promise(() => { setInterval(() => {}, 1000); });\n');
+    write(path.join(pkgDir, 'lib', 'hooks', 'runner.js'), 'exports.main = () => { ' + MARK_START + 'return new Promise(() => { setInterval(() => {}, 1000); }); };\n');
     setLock({ package: 'zn-gate', version: '9.9.9', files: { ...files, 'lib/hooks/runner.js': sha(path.join(pkgDir, 'lib', 'hooks', 'runner.js')) } });
     const pad = (v, k = 2) => String(v).padStart(k, '0');
     const tod = (ago) => {
@@ -266,11 +276,12 @@ try {
     };
     const timed = (args, env, timeout) => {
       const t0 = Date.now();
+      const marker = newMarker();
       const r = spawnSync(process.execPath, [path.join(pluginTest, 'zn-launch.js'), ...args], {
         input: '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"ls"}}', encoding: 'utf8', timeout,
-        env: { PATH: binDir, HOME: home, USERPROFILE: home, SystemRoot: process.env.SystemRoot || '', ...env },
+        env: { PATH: binDir, HOME: home, USERPROFILE: home, SystemRoot: process.env.SystemRoot || '', ZN_TEST_RUNNER_MARKER: marker, ...env },
       });
-      return { r, ms: Date.now() - t0 };
+      return { r, ms: Date.now() - t0, marker };
     };
     const a = timed(['hook', 'zcode'], { ZN_HOOK_T0: tod(116500) }, 20000);
     refused(a.r, /zn-gate did not answer within 120 seconds of the start of the hook/);
@@ -280,18 +291,30 @@ try {
     for (const t0 of [undefined, 'later', tod(600000), tod(-5000)]) {
       const b = timed(['hook', 'zcode'], t0 === undefined ? {} : { ZN_HOOK_T0: t0 }, 3000);
       assert.strictEqual(b.r.status, null, String(t0) + ': ended early: ' + b.r.stderr);
+      assertReached(b.marker, String(t0));
     }
     // The deadline is the zcode hook's: another agent's hook is not cut at 120 seconds by it.
     const c = timed(['hook', 'claude-code'], { ZN_HOOK_T0: tod(121000) }, 3000);
     assert.strictEqual(c.r.status, null, 'claude-code ended early: ' + c.r.stderr);
+    assertReached(c.marker, 'claude-code');
     setLock({ package: 'zn-gate', version: '9.9.9', files });
     installPackage();
+  });
+
+  // Negative control for the marker assertions: with no marker file the assertion fails, so a launcher that hangs before the
+  // runner cannot pass the "still running" checks.
+  test('the runner marker assertion fails when the marker is absent and passes when it is present', () => {
+    const absent = newMarker();
+    assert.throws(() => assertReached(absent, 'control'), /never reached the runner/);
+    const present = newMarker();
+    fs.writeFileSync(present, '1');
+    assertReached(present, 'control');
   });
 
   // A timer cannot fire while zn-gate keeps the launcher's thread busy: the watchdog thread ends the process instead, still
   // before ZCode's 5 minute timeout, and the exit code is not 0 (the plugin's hook scripts block on it).
   test('the zcode hook is ended at its deadline when zn-gate never gives the thread back, and its refusal is written', () => {
-    write(path.join(pkgDir, 'lib', 'hooks', 'runner.js'), 'exports.main = () => { for (;;) { /* busy */ } };\n');
+    write(path.join(pkgDir, 'lib', 'hooks', 'runner.js'), 'exports.main = () => { ' + MARK_START + 'for (;;) { /* busy */ } };\n');
     setLock({ package: 'zn-gate', version: '9.9.9', files: { ...files, 'lib/hooks/runner.js': sha(path.join(pkgDir, 'lib', 'hooks', 'runner.js')) } });
     const pad = (v, k = 2) => String(v).padStart(k, '0');
     const tod = (ago) => {
@@ -300,11 +323,12 @@ try {
     };
     const timed = (env, timeout) => {
       const t0 = Date.now();
+      const marker = newMarker();
       const r = spawnSync(process.execPath, [path.join(pluginTest, 'zn-launch.js'), 'hook', 'zcode'], {
         input: '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"ls"}}', encoding: 'utf8', timeout,
-        env: { PATH: binDir, HOME: home, USERPROFILE: home, SystemRoot: process.env.SystemRoot || '', ZN_HOOK_T0: tod(116500), ...env },
+        env: { PATH: binDir, HOME: home, USERPROFILE: home, SystemRoot: process.env.SystemRoot || '', ZN_HOOK_T0: tod(116500), ZN_TEST_RUNNER_MARKER: marker, ...env },
       });
-      return { r, ms: Date.now() - t0 };
+      return { r, ms: Date.now() - t0, marker };
     };
     setConfig({});
     const a = timed({}, 20000);
@@ -318,6 +342,7 @@ try {
     setConfig({ hooks: { whenUnavailable: 'allow' } });
     const b = timed({}, 4000);
     assert.strictEqual(b.r.status, null, 'whenUnavailable allow: ended early: ' + b.r.stderr);
+    assertReached(b.marker, 'whenUnavailable allow');
     setConfig({});
     setLock({ package: 'zn-gate', version: '9.9.9', files });
     installPackage();
