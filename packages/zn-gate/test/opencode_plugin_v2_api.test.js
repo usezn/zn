@@ -60,10 +60,36 @@ test('the plugin exports the 1.x function and a 2.x definition with an id, serve
   assert.ok(opencode.pluginSource({ scope: 'project' }).includes(opencode.PLUGIN_V2_MARK));
 });
 
-test('setup does nothing on a context without the 2.x hooks (OpenCode 1.x calling setup)', skip, async (t) => {
-  const { mod } = await loadPlugin(t, { action: 'none' });
-  await mod.default.setup({ options: {}, agent: {} });
-  await mod.default.setup(undefined);
+// Standard error written while fn runs, without printing it.
+async function stderrOf(fn) {
+  const writes = [];
+  const orig = process.stderr.write;
+  process.stderr.write = (chunk) => { writes.push(String(chunk)); return true; };
+  try {
+    await fn();
+  } finally {
+    process.stderr.write = orig;
+  }
+  return writes.join('');
+}
+
+test('setup fails loud on a context without the 2.x hooks, and refuses tool calls when only the tool hook is there', skip, async (t) => {
+  const p = await loadPlugin(t, { action: 'none' });
+  const NOT_RUNNING = /zn's checks are not running in OpenCode/;
+  const err = await stderrOf(async () => {
+    await assert.rejects(p.mod.default.setup({ options: {}, agent: {} }), NOT_RUNNING);
+    await assert.rejects(p.mod.default.setup(undefined), NOT_RUNNING);
+    await assert.rejects(p.mod.default.setup({ tool: {}, session: { hook: async () => {} } }), NOT_RUNNING);
+  });
+  assert.match(err, NOT_RUNNING);
+  assert.match(err, /hooks install opencode/);
+  // The tool hook is there but the session hook is not: every tool call is refused with the same message.
+  const hooks = {};
+  await stderrOf(async () => {
+    await assert.rejects(p.mod.default.setup({ tool: { hook: async (n, fn) => { hooks['tool.' + n] = fn; } } }), NOT_RUNNING);
+  });
+  assert.deepEqual(Object.keys(hooks), ['tool.execute.before']);
+  await assert.rejects(hooks['tool.execute.before']({ tool: 'read', sessionID: 's1', input: { path: '/work/a.txt' } }), NOT_RUNNING);
 });
 
 test('2.x before: a deny blocks the call with its message, an error fails closed, args replace the input', skip, async (t) => {
@@ -128,14 +154,53 @@ test('2.x after: scrubbed text replaces the shell output, the content and the pr
   assert.equal(ev2.result.output, 'clean');
   assert.equal(ev2.result.content, 'clean');
 
-  // No change asked: the result object is left alone. A failed call has no result to scrub.
+  // No change asked: the result object is left alone.
   p.setAnswer({ action: 'none' });
   const ev3 = { tool: 'shell', sessionID: 's1', input: {}, status: 'completed', result: { output: 'same', content: [] } };
   await f.hooks['tool.execute.after'](ev3);
   assert.deepEqual(ev3.result, { output: 'same', content: [] });
-  const before = p.sent().length;
-  await f.hooks['tool.execute.after']({ tool: 'shell', sessionID: 's1', input: {}, status: 'error', error: { message: 'boom' } });
-  assert.equal(p.sent().length, before);
+});
+
+test('2.x after: the error text of a failed call is scrubbed too', skip, async (t) => {
+  const p = await loadPlugin(t, { action: 'output', output: 'failed: key __ZN_KEY_1__' });
+  const f = fakeContext('/work');
+  await p.mod.default.setup(f.ctx);
+  const ev = { tool: 'shell', sessionID: 's1', input: { command: 'cat k' }, status: 'error', error: { message: 'failed: key FAKEKEY' } };
+  await f.hooks['tool.execute.after'](ev);
+  assert.equal(ev.error.message, 'failed: key __ZN_KEY_1__');
+  const sent = p.sent().pop();
+  assert.deepEqual([sent.hook, sent.tool, sent.output], ['tool.execute.after', 'bash', 'failed: key FAKEKEY']);
+  // An Error object, a frozen error and a plain string error.
+  const ev2 = { tool: 'shell', sessionID: 's1', input: {}, status: 'error', error: new Error('failed: key FAKEKEY') };
+  await f.hooks['tool.execute.after'](ev2);
+  assert.equal(ev2.error.message, 'failed: key __ZN_KEY_1__');
+  const ev3 = { tool: 'shell', sessionID: 's1', input: {}, status: 'error', error: Object.freeze({ name: 'ToolError', message: 'failed: key FAKEKEY' }) };
+  await f.hooks['tool.execute.after'](ev3);
+  assert.deepEqual(ev3.error, { name: 'ToolError', message: 'failed: key __ZN_KEY_1__' });
+  const ev4 = { tool: 'shell', sessionID: 's1', input: {}, status: 'error', error: 'failed: key FAKEKEY' };
+  await f.hooks['tool.execute.after'](ev4);
+  assert.equal(ev4.error, 'failed: key __ZN_KEY_1__');
+  // When the runner fails, the error text is withheld.
+  p.setAnswer({ action: 'error', message: 'timeout' });
+  const ev5 = { tool: 'shell', sessionID: 's1', input: {}, status: 'error', error: { message: 'failed: key FAKEKEY' } };
+  await f.hooks['tool.execute.after'](ev5);
+  assert.ok(!JSON.stringify(ev5.error).includes('FAKEKEY'));
+  assert.match(ev5.error.message, /output withheld/);
+  // A failed call that also has a result: both are sent to the runner.
+  p.setAnswer({ action: 'output', output: 'clean' });
+  const n = p.sent().length;
+  const ev6 = { tool: 'shell', sessionID: 's1', input: {}, status: 'error', error: { message: 'dirty' }, result: { output: 'dirty' } };
+  await f.hooks['tool.execute.after'](ev6);
+  assert.equal(p.sent().length, n + 2);
+  assert.equal(ev6.error.message, 'clean');
+  assert.equal(ev6.result.output, 'clean');
+  // Nothing to change: the error is left as it was.
+  p.setAnswer({ action: 'none' });
+  const err = { message: 'plain failure' };
+  const ev7 = { tool: 'shell', sessionID: 's1', input: {}, status: 'error', error: err };
+  await f.hooks['tool.execute.after'](ev7);
+  assert.equal(ev7.error, err);
+  assert.equal(err.message, 'plain failure');
 });
 
 test('2.x after: when the runner fails, the output the model would see is withheld', skip, async (t) => {

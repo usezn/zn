@@ -67,4 +67,35 @@ test('2.x execute: a call with no text to read is blocked', skip, async (t) => {
   const before = f.hooks['tool.execute.before'];
   await assert.rejects(before({ tool: 'execute', sessionID: 's', input: {} }), /cannot read/);
   await assert.rejects(before({ tool: 'execute', sessionID: 's', input: { code: 42 } }), /cannot read/);
+  await assert.rejects(before({ tool: 'execute', sessionID: 's', input: { code: '', command: '', language: 'bash' } }), /cannot read/);
+});
+
+test('2.x execute: every code argument is checked, not only the first one', skip, async (t) => {
+  const p = await loadPlugin(t);
+  const f = fakeContext();
+  await p.mod.default.setup(f.ctx);
+  const before = f.hooks['tool.execute.before'];
+  const BLOCKS = /protected|configuration/;
+  await assert.rejects(before({ tool: 'execute', sessionID: 's', input: { command: 'ls', code: BLOCKED } }), BLOCKS);
+  await assert.rejects(before({ tool: 'execute', sessionID: 's', input: { code: 'console.log(1)', script: BLOCKED } }), BLOCKS);
+  await assert.rejects(before({ tool: 'execute', sessionID: 's', input: { code: 'console.log(1)', source: BLOCKED } }), BLOCKS);
+  await assert.rejects(before({ tool: 'execute', sessionID: 's', input: { command: BLOCKED, code: 'console.log(1)' } }), BLOCKS);
+  // Two harmless texts go through, unchanged.
+  const ok = { tool: 'execute', sessionID: 's', input: { command: 'ls', code: 'console.log(1)', language: 'bash', timeout: 30 } };
+  await before(ok);
+  assert.deepEqual(ok.input, { command: 'ls', code: 'console.log(1)', language: 'bash', timeout: 30 });
+});
+
+test('2.x execute: an argument zn does not know is blocked, whatever its text', skip, async (t) => {
+  const p = await loadPlugin(t);
+  const f = fakeContext();
+  await p.mod.default.setup(f.ctx);
+  const before = f.hooks['tool.execute.before'];
+  await assert.rejects(before({ tool: 'execute', sessionID: 's', input: { code: 'console.log(1)', program: 'ls' } }), /cannot read/);
+  await assert.rejects(before({ tool: 'execute', sessionID: 's', input: { code: 'console.log(1)', files: ['a.js'] } }), /cannot read/);
+  await assert.rejects(before({ tool: 'execute', sessionID: 's', input: { code: 'console.log(1)', options: { shell: 'bash' } } }), /cannot read/);
+  await assert.rejects(before({ tool: 'execute', sessionID: 's', input: { code: 'console.log(1)', language: ['bash'] } }), /cannot read/);
+  // Known settings, numbers, flags and empty values are not code.
+  const ok = { tool: 'execute', sessionID: 's', input: { code: 'console.log(1)', language: 'javascript', description: 'print', workdir: '.', background: false, extra: '', note: null } };
+  await before(ok);
 });

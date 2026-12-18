@@ -517,47 +517,92 @@ export const ZnGate = async ({ directory }) => ({
 // registered on its context: the tool hooks and the prompt hook. OpenCode 1.18.29 and later runs \`server\` of the same
 // object (the function above); OpenCode 2.x runs \`setup\`. Its tools are named shell (1.x: bash) and subagent (1.x: task).
 const V2_TOOL = { shell: "bash", subagent: "task" };
-// The 2.x \`execute\` tool runs code, not a shell command. Its text is checked as a bash command (the same rules for
-// commands and protected paths, a text check only), and a call whose text cannot be read is blocked. It is never rewritten.
-function executeText(input) {
-  for (const k of ["command", "code", "script", "source"]) if (typeof input[k] === "string" && input[k]) return input[k];
-  return null;
+// The 2.x execute tool runs code, not a shell command. Every text of the call that names code (command, code, script,
+// source) is checked as a bash command (the same rules for commands and protected paths, a text check only), each on
+// its own, and the call is blocked when any of them is. A call with no such text, a code argument that is not text, or
+// an argument zn does not know (text, a list or an object) is blocked too. The call is never rewritten.
+const EXECUTE_CODE = ["command", "code", "script", "source"];
+const EXECUTE_META = ["language", "description", "timeout", "workdir", "cwd"];
+function executeTexts(input) {
+  const texts = [];
+  for (const k of Object.keys(input)) {
+    const v = input[k];
+    if (v === undefined || v === null || typeof v === "number" || typeof v === "boolean") continue;
+    if (EXECUTE_CODE.includes(k)) {
+      if (typeof v !== "string") return null;
+      if (v) texts.push(v);
+    } else if (!(EXECUTE_META.includes(k) && typeof v === "string") && v !== "") {
+      return null;
+    }
+  }
+  return texts.length ? texts : null;
 }
 const WITHHELD = "[zn: output withheld: the secret scrubber is not working]";
+const V2_MISSING = "zn: OpenCode started the zn-gate plugin without the tool and session hooks it needs, so zn's checks are not running in OpenCode. ";
+
+// The scrubbed text of a failed call replaces its error message (a plain string error is replaced as a whole).
+function setError(event, text) {
+  if (typeof event.error === "string") { event.error = text; return; }
+  try { event.error.message = text; } catch (_) {}
+  if (event.error.message !== text) event.error = { ...event.error, message: text };
+}
 
 async function setupV2(ctx) {
-  if (!ctx || !ctx.tool || !ctx.session || typeof ctx.tool.hook !== "function" || typeof ctx.session.hook !== "function") return;
+  const toolOk = Boolean(ctx && ctx.tool && typeof ctx.tool.hook === "function");
+  const sessionOk = Boolean(ctx && ctx.session && typeof ctx.session.hook === "function");
+  if (!toolOk || !sessionOk) {
+    // Fails loud, never silently: the error is written to standard error and thrown, so OpenCode reports that the plugin
+    // did not start. When the tool hook alone is there, every tool call is refused with the same message.
+    const message = V2_MISSING + REPAIR;
+    try { process.stderr.write(message + "\\n"); } catch (_) {}
+    if (toolOk) await ctx.tool.hook("execute.before", async () => { throw new Error(message); });
+    throw new Error(message);
+  }
   const directory = ctx.location && ctx.location.directory;
-  await ctx.tool.hook("execute.before", async (event) => {
-    const input = event.input && typeof event.input === "object" ? event.input : {};
-    const isExecute = event.tool === "execute";
-    let tool = V2_TOOL[event.tool] || event.tool;
-    let args = input;
-    if (isExecute) {
-      const text = executeText(input);
-      if (text === null) throw new Error("zn: OpenCode's execute tool was called with code that zn cannot read, so the call was blocked.");
-      tool = "bash";
-      args = { command: text };
-    }
-    const r = await runHook({ hook: "tool.execute.before", tool, sessionID: event.sessionID, cwd: directory, args, shell: SHELL, platform: process.platform });
+  const settle = (r) => {
     if (r.action === "deny") throw new Error(r.message);
     if (r.action === "error") throw new Error("zn: the secret scrubber is not working (" + why(r.message) + "), so this call was blocked. " + REPAIR);
+  };
+  await ctx.tool.hook("execute.before", async (event) => {
+    const input = event.input && typeof event.input === "object" ? event.input : {};
+    if (event.tool === "execute") {
+      const texts = executeTexts(input);
+      if (texts === null) throw new Error("zn: OpenCode's execute tool was called with code or arguments that zn cannot read, so the call was blocked.");
+      for (const command of texts) {
+        const r = await runHook({ hook: "tool.execute.before", tool: "bash", sessionID: event.sessionID, cwd: directory, args: { command }, shell: SHELL, platform: process.platform });
+        settle(r);
+        // An execute call cannot take a rewrite of its code (the text was only read to be checked): when the rules ask
+        // for one, the call is blocked instead of running the original code unprotected.
+        if (r.action === "args") throw new Error("zn: OpenCode's execute tool was called with code that zn would have to rewrite to protect it, which it cannot do for this tool, so the call was blocked.");
+      }
+      return;
+    }
+    const r = await runHook({ hook: "tool.execute.before", tool: V2_TOOL[event.tool] || event.tool, sessionID: event.sessionID, cwd: directory, args: input, shell: SHELL, platform: process.platform });
+    settle(r);
     // As on 1.x (output.args[k] = v above), the rewrite is merged into the call: the runner sends only the keys it changed
     // (the command wrapped in zn run, scrubbed texts), so the other keys of the call (workdir, timeout) must stay.
-    // An execute call cannot take a rewrite of its code (the text was only read to be checked): when the rules ask for one,
-    // the call is blocked instead of running the original code unprotected.
-    if (r.action === "args" && isExecute) throw new Error("zn: OpenCode's execute tool was called with code that zn would have to rewrite to protect it, which it cannot do for this tool, so the call was blocked.");
     if (r.action === "args" && r.args) event.input = { ...input, ...r.args };
   });
   await ctx.tool.hook("execute.after", async (event) => {
-    const res = event.status === "completed" && event.result && typeof event.result === "object" ? event.result : null;
+    const tool = V2_TOOL[event.tool] || event.tool;
+    const args = event.input && typeof event.input === "object" ? event.input : {};
+    // A failed call: its error message can carry what the command printed, so it is scrubbed like a result.
+    const err = event.error;
+    const errText = typeof err === "string" ? err : err && typeof err === "object" && typeof err.message === "string" ? err.message : "";
+    if (errText) {
+      const r = await runHook({ hook: "tool.execute.after", tool, sessionID: event.sessionID, cwd: directory, args, shell: SHELL, platform: process.platform, output: errText });
+      if (r.action === "error") setError(event, WITHHELD);
+      else if (r.action === "output" && typeof r.output === "string" && r.output !== errText) setError(event, r.output);
+    }
+    // A result is scrubbed whatever the status of the call.
+    const res = event.result && typeof event.result === "object" ? event.result : null;
     if (!res) return;
     const nested = res.output && typeof res.output === "object" ? res.output : null;
     const text = typeof res.output === "string" ? res.output : nested && typeof nested.output === "string" ? nested.output : undefined;
     const list = Array.isArray(res.content) ? res.content : typeof res.content === "string" ? [{ type: "text", text: res.content }] : null;
     const r = await runHook({
-      hook: "tool.execute.after", tool: V2_TOOL[event.tool] || event.tool, sessionID: event.sessionID, cwd: directory,
-      args: event.input && typeof event.input === "object" ? event.input : {}, shell: SHELL, platform: process.platform,
+      hook: "tool.execute.after", tool, sessionID: event.sessionID, cwd: directory,
+      args, shell: SHELL, platform: process.platform,
       output: text,
       metadata: res.metadata && typeof res.metadata === "object" ? res.metadata : undefined,
       content: list ? list.map((c) => (c && typeof c.text === "string" ? { type: c.type, text: c.text } : { type: c && c.type })) : undefined,

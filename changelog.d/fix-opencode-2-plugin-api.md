@@ -4,4 +4,6 @@
 
 ### Changed
 - The tested OpenCode version is now 2.6.1.
-- On OpenCode 2.x, calls of the new `execute` tool (it runs code) are now checked with the rules for shell commands, and a call whose code zn cannot read is blocked. This checks the text of the code, not what it does when it runs.
+- On OpenCode 2.x, calls of the new `execute` tool (it runs code) are now checked with the rules for shell commands. Every argument that holds code is checked, and a call with no code zn can read, or with an argument zn does not know, is blocked. This checks the text of the code, not what it does when it runs.
+- On OpenCode 2.x, the error message of a failed tool call is scrubbed like a tool result, because it can hold what the command printed.
+- On OpenCode 2.x, if OpenCode starts the plugin without the hooks it needs, the plugin now fails with an error on standard error instead of loading without its checks, and blocks tool calls when it can.

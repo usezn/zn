@@ -444,14 +444,20 @@ function parseToml(text) {
 
 /* The MCP part of an OpenCode configuration. OpenCode 1.x puts the server names directly under "mcp"; OpenCode 2.x puts
  * them under "mcp.servers". Returns { flat, nested }: flat holds the 1.x entries (every key but a "servers" that holds
- * servers), nested holds the 2.x object, or null. A 1.x server that happens to be named "servers" has a type, command or
- * url of its own, and stays in flat. */
+ * servers), nested holds the 2.x servers, or null. A "servers" object with a type, command or url of its own may be a
+ * 1.x server named "servers" or a 2.x list that also carries such a key: both readings are returned, so no server is
+ * hidden. It stays in flat as a 1.x server, and each of its object values is in nested as a 2.x server. */
 function openCodeMcp(mcp) {
   const isObj = (v) => v && typeof v === 'object' && !Array.isArray(v);
   if (!isObj(mcp)) return { flat: {}, nested: null };
   const s = mcp.servers;
-  const asServer = isObj(s) && (typeof s.type === 'string' || typeof s.command === 'string' || Array.isArray(s.command) || typeof s.url === 'string');
-  if (!isObj(s) || asServer) return { flat: mcp, nested: null };
+  if (!isObj(s)) return { flat: mcp, nested: null };
+  const asServer = typeof s.type === 'string' || typeof s.command === 'string' || Array.isArray(s.command) || typeof s.url === 'string';
+  if (asServer) {
+    const nested = {};
+    for (const k of Object.keys(s)) if (isObj(s[k])) nested[k] = s[k];
+    return { flat: mcp, nested: Object.keys(nested).length ? nested : null };
+  }
   const flat = {};
   for (const k of Object.keys(mcp)) if (k !== 'servers') flat[k] = mcp[k];
   return { flat, nested: s };
