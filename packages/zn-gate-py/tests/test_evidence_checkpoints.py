@@ -601,3 +601,84 @@ def test_windows_keygen_and_rotation_set_and_check_owner_only_acl(tmp_path: Path
     assert key_files(key_dir) == files_before
     with open(sidecar, encoding="utf-8") as f:
         assert f.read() == sidecar_before
+
+
+# ---------------- Invalid UTF-8 in the sidecar and anchor files ----------------
+
+
+def test_read_sidecar_lines_flags_first_invalid_utf8_line_without_raising(tmp_path: Path) -> None:
+    sidecar = tmp_path / ck.SIDECAR_NAME
+    sidecar.write_bytes(b'{"ok":1}\n\xff\xfe{"bad":2}\n')
+    data = ck.read_sidecar_lines(str(sidecar))
+    assert data["invalid_utf8_line"] == 1
+    assert data["invalid_utf8"] == "Checkpoint line 2: Invalid checkpoint JSON: invalid UTF-8 bytes (byte 0 of the line)"
+    assert data["truncated_tail"] is False
+    with pytest.raises(ValueError, match=r"^Corrupt checkpoint sidecar: Checkpoint line 2: Invalid checkpoint JSON"):
+        ck._read_last_sidecar_record(str(sidecar))
+
+
+def test_read_sidecar_lines_valid_utf8_has_no_invalid_marker(tmp_path: Path) -> None:
+    sidecar = tmp_path / ck.SIDECAR_NAME
+    sidecar.write_bytes('{"name":"caf\u00e9"}\n'.encode("utf-8"))
+    data = ck.read_sidecar_lines(str(sidecar))
+    assert data["invalid_utf8_line"] is None and data["invalid_utf8"] is None
+    assert data["lines"] == ['{"name":"caf\u00e9"}']
+
+
+def test_sidecar_invalid_utf8_on_later_line_reports_checkpoint_line(tmp_path: Path) -> None:
+    if not ck.probe_backend()["available"]:
+        pytest.skip("OpenSSL 3.5+ ML-DSA-65 unavailable")
+    ledger = _make_ledger(tmp_path, 3)
+    key_dir = str(tmp_path / "keys")
+    sidecar = str(tmp_path / ck.SIDECAR_NAME)
+    assert ck.keygen(ledger_path=ledger, verify_ledger_fn=evidence.verify_evidence_ledger, key_dir=key_dir, sidecar_path=sidecar)["exit_code"] == 0
+    good = Path(sidecar).read_bytes()
+    # A second line made of invalid UTF-8 bytes: the genesis line still verifies, then the bad line is refused.
+    Path(sidecar).write_bytes(good + b"\xff\xfe\xfd\n")
+
+    v = ck.verify_checkpoints(ledger_path=ledger, verify_ledger_fn=evidence.verify_evidence_ledger, sidecar_path=sidecar, key_dir=key_dir)
+    assert v["exit_code"] == 1
+    assert v["error"] == "Checkpoint line 2: Invalid checkpoint JSON: invalid UTF-8 bytes (byte 0 of the line)"
+    assert "codec" not in v["error"]
+
+    # Writing a new checkpoint refuses the damaged sidecar and appends nothing.
+    evidence.log_evidence({"agent": "py", "action": "tool_call", "verdict": "allow", "payload": "more"}, file_path=ledger)
+    c = ck.create_checkpoint(ledger_path=ledger, verify_ledger_fn=evidence.verify_evidence_ledger, key_dir=key_dir, sidecar_path=sidecar)
+    assert c["exit_code"] == 1
+    assert Path(sidecar).read_bytes() == good + b"\xff\xfe\xfd\n"
+
+
+def test_sidecar_invalid_utf8_on_first_line_reports_checkpoint_line_one(tmp_path: Path) -> None:
+    if not ck.probe_backend()["available"]:
+        pytest.skip("OpenSSL 3.5+ ML-DSA-65 unavailable")
+    ledger = _make_ledger(tmp_path, 3)
+    key_dir = str(tmp_path / "keys")
+    sidecar = str(tmp_path / ck.SIDECAR_NAME)
+    assert ck.keygen(ledger_path=ledger, verify_ledger_fn=evidence.verify_evidence_ledger, key_dir=key_dir, sidecar_path=sidecar)["exit_code"] == 0
+    Path(sidecar).write_bytes(b'{"\xc3("}\n')
+
+    v = ck.verify_checkpoints(ledger_path=ledger, verify_ledger_fn=evidence.verify_evidence_ledger, sidecar_path=sidecar, key_dir=key_dir)
+    assert v["exit_code"] == 1
+    assert v["error"].startswith("Checkpoint line 1: Invalid checkpoint JSON: invalid UTF-8 bytes (byte 2 of the line)")
+
+
+def test_anchor_file_invalid_utf8_is_refused_as_invalid_anchor(tmp_path: Path) -> None:
+    if not ck.probe_backend()["available"]:
+        pytest.skip("OpenSSL 3.5+ ML-DSA-65 unavailable")
+    ledger = _make_ledger(tmp_path, 3)
+    key_dir = str(tmp_path / "keys")
+    sidecar = str(tmp_path / ck.SIDECAR_NAME)
+    assert ck.keygen(ledger_path=ledger, verify_ledger_fn=evidence.verify_evidence_ledger, key_dir=key_dir, sidecar_path=sidecar)["exit_code"] == 0
+    anchor_file = tmp_path / "anchor.jsonl"
+    anchor_file.write_bytes(b'{"\xff":1}\n')
+
+    v = ck.verify_checkpoints(
+        ledger_path=ledger,
+        verify_ledger_fn=evidence.verify_evidence_ledger,
+        sidecar_path=sidecar,
+        key_dir=key_dir,
+        anchor=str(anchor_file),
+    )
+    assert v["exit_code"] == 1
+    assert v["error"] == "Invalid anchor file: Invalid checkpoint JSON: invalid UTF-8 bytes (byte 2 of the file)"
+    assert "codec" not in v["error"]

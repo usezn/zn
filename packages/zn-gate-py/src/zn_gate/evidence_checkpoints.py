@@ -280,7 +280,7 @@ def assert_regular_no_symlink(path: str | Path) -> os.stat_result:
     return st
 
 
-def read_regular_utf8(path: str | Path) -> str:
+def read_regular_bytes(path: str | Path) -> bytes:
     assert_regular_no_symlink(path)
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
     fd = os.open(path, flags)
@@ -294,9 +294,13 @@ def read_regular_utf8(path: str | Path) -> str:
             if not b:
                 break
             chunks.append(b)
-        return b"".join(chunks).decode("utf-8")
+        return b"".join(chunks)
     finally:
         os.close(fd)
+
+
+def read_regular_utf8(path: str | Path) -> str:
+    return read_regular_bytes(path).decode("utf-8")
 
 
 def ensure_private_dir(path: str | Path) -> None:
@@ -1176,17 +1180,40 @@ def sidecar_truncated_recovery_procedure(sidecar_path: str, key_dir: str) -> str
     )
 
 
+def _invalid_utf8_message(line_index: int, error: UnicodeDecodeError) -> str:
+    # Same wording as the Node runtime for a line it cannot parse; the byte offset is within that line.
+    return f"Checkpoint line {line_index + 1}: Invalid checkpoint JSON: invalid UTF-8 bytes (byte {error.start} of the line)"
+
+
 def read_sidecar_lines(sidecar_path: str) -> dict[str, Any]:
+    # "invalid_utf8_line" is the index of the first complete line (in file order) whose bytes are not UTF-8, with
+    # its message in "invalid_utf8". Such a line's entry in "lines" is only a placeholder; callers must not parse it.
     if not os.path.exists(sidecar_path):
-        return {"exists": False, "lines": [], "truncated_tail": False}
-    raw = read_regular_utf8(sidecar_path)
+        return {"exists": False, "lines": [], "truncated_tail": False, "invalid_utf8": None, "invalid_utf8_line": None}
+    raw = read_regular_bytes(sidecar_path)
     if len(raw) == 0:
-        return {"exists": True, "lines": [], "truncated_tail": False}
-    ends_with_lf = raw.endswith("\n")
-    parts = raw[:-1].split("\n") if ends_with_lf else raw.split("\n")
-    if not ends_with_lf and parts:
-        return {"exists": True, "lines": parts[:-1], "truncated_tail": True}
-    return {"exists": True, "lines": parts, "truncated_tail": False}
+        return {"exists": True, "lines": [], "truncated_tail": False, "invalid_utf8": None, "invalid_utf8_line": None}
+    ends_with_lf = raw.endswith(b"\n")
+    parts = raw[:-1].split(b"\n") if ends_with_lf else raw.split(b"\n")
+    truncated = (not ends_with_lf) and bool(parts)
+    complete = parts[:-1] if truncated else parts
+    invalid_utf8 = None
+    invalid_utf8_line = None
+    for i, part in enumerate(complete):
+        try:
+            part.decode("utf-8")
+        except UnicodeDecodeError as e:
+            invalid_utf8 = _invalid_utf8_message(i, e)
+            invalid_utf8_line = i
+            break
+    lines = [part.decode("utf-8", errors="replace") for part in complete]
+    return {
+        "exists": True,
+        "lines": lines,
+        "truncated_tail": truncated,
+        "invalid_utf8": invalid_utf8,
+        "invalid_utf8_line": invalid_utf8_line,
+    }
 
 
 class _TruncatedSidecarError(ValueError):
@@ -1197,6 +1224,8 @@ def _read_last_sidecar_record(sidecar_path: str) -> dict[str, Any] | None:
     data = read_sidecar_lines(sidecar_path)
     if data["truncated_tail"]:
         raise _TruncatedSidecarError(f"Checkpoint sidecar {sidecar_path} has a truncated trailing line")
+    if data["invalid_utf8"] is not None:
+        raise ValueError(f"Corrupt checkpoint sidecar: {data['invalid_utf8']}")
     if not data["exists"] or not data["lines"]:
         return None
     parsed = parse_and_validate_checkpoint_line(data["lines"][-1])
@@ -1742,6 +1771,8 @@ def verify_checkpoints(
 
     # Step 8: Verify each checkpoint line in order.
     for i, raw_line in enumerate(sidecar_data["lines"]):
+        if i == sidecar_data["invalid_utf8_line"]:
+            return {"exit_code": 1, "error": sidecar_data["invalid_utf8"]}
         p = parse_and_validate_checkpoint_line(raw_line)
         if not p["ok"]:
             return {"exit_code": 1, "error": f"Checkpoint line {i + 1}: {p['error']}"}
@@ -1802,9 +1833,16 @@ def verify_checkpoints(
         target_tip: str | None = None
         if parsed_anchor["kind"] == "file":
             try:
-                anchor_raw = read_regular_utf8(parsed_anchor["file_path"])
+                anchor_bytes = read_regular_bytes(parsed_anchor["file_path"])
             except Exception as e:
                 return {"exit_code": 1, "error": f"Cannot read anchor file: {e}"}
+            try:
+                anchor_raw = anchor_bytes.decode("utf-8")
+            except UnicodeDecodeError as e:
+                return {
+                    "exit_code": 1,
+                    "error": f"Invalid anchor file: Invalid checkpoint JSON: invalid UTF-8 bytes (byte {e.start} of the file)",
+                }
             trimmed = anchor_raw[:-1] if anchor_raw.endswith("\n") else anchor_raw
             ap = parse_and_validate_checkpoint_line(trimmed)
             if not ap["ok"]:
