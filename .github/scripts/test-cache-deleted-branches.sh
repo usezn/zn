@@ -11,6 +11,7 @@ t=$'\t'
 
 printf 'main\nnext\nrelease/1.14.0\nfeature/live\n' > "$work/branches.txt"
 printf 'feature/live\n' > "$work/only-live.txt"
+printf 'main\n' > "$work/main-only.txt"
 : > "$work/empty.txt"
 
 # check <label> <branches file> <expected ids, space separated> <input lines...>
@@ -19,6 +20,19 @@ check() {
   local got
   got="$(printf '%s\n' "$@" | bash "$script" "$file" 2>/dev/null | cut -f1 | sort -n | tr '\n' ' ' | sed 's/ $//')"
   if [ "$got" = "$expected" ]; then echo "ok   $label"; else echo "FAIL $label: expected [$expected], got [$got]"; fails=$((fails + 1)); fi
+}
+
+# xfail <label> <branches file> <input lines...>: a known finding. Today the script lists the caches of
+# every branch missing from a non-empty list. The case passes once it refuses or lists nothing.
+xfail() {
+  local label="$1" file="$2"; shift 2
+  local got status=0
+  got="$(printf '%s\n' "$@" | bash "$script" "$file" 2>/dev/null)" || status=$?
+  if [ "$status" -eq 0 ] && [ -n "$got" ]; then
+    echo "xfail $label (finding present)"
+  else
+    echo "XPASS $label: the finding is fixed; turn this case into a plain check"; fails=$((fails + 1))
+  fi
 }
 row() { printf '%s\tk%s\t%s\t%s\t%s' "$1" "$1" "$2" "$3" "2026-10-01T00:00:00Z"; }
 
@@ -36,6 +50,8 @@ check "main and next are kept even if the branch list lacks them" "$work/only-li
   "$(row 1 refs/heads/main 100)" "$(row 2 refs/heads/next 100)" "$(row 3 refs/heads/old 100)"
 check "an empty branch list lists nothing" "$work/empty.txt" "" \
   "$(row 1 refs/heads/feature/gone 100)"
+xfail "a branch list holding only main (truncated listing) must not list live branches' caches" \
+  "$work/main-only.txt" "$(row 2 refs/heads/feature/live 100)"
 
 # Output columns: id, ref, size.
 out="$(row 7 refs/heads/gone 4096 | bash "$script" "$work/branches.txt")"
