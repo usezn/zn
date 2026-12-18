@@ -27,6 +27,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections import Counter
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -35,6 +36,7 @@ FENCE = re.compile(r"^(\s*)(`{3,}|~{3,})\s*([\w+-]*)")
 LANGS = {"javascript": "js", "js": "js", "python": "py", "py": "py", "bash": "sh", "sh": "sh", "shell": "sh"}
 STEP_TIMEOUT = 900
 RUN_TIMEOUT = 90
+NOT_SCANNED = "file not scanned (outside README.md, packages/*/README.md and docs/*.md)"
 
 
 def doc_files():
@@ -42,6 +44,23 @@ def doc_files():
     files += sorted(ROOT.glob("packages/*/README.md"))
     files += sorted((ROOT / "docs").glob("*.md"))
     return [f for f in files if f.is_file()]
+
+
+SKIP_DIRS = {".git", "node_modules", "build", "dist", "target", "__pycache__", ".venv", ".pytest_cache", ".ruff_cache", ".next"}
+
+
+def unscanned_blocks():
+    """Fenced blocks of the markdown files outside the scanned set. They are listed as skipped, never run."""
+    scanned = set(doc_files())
+    blocks = []
+    for dirpath, dirnames, filenames in os.walk(ROOT):
+        dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
+        for name in sorted(filenames):
+            path = Path(dirpath) / name
+            if name.endswith(".md") and path not in scanned:
+                found, _ = parse(path)
+                blocks += found
+    return blocks
 
 
 def is_close(line, fence):
@@ -148,6 +167,11 @@ def cmd_list():
     for b in blocks:
         reason = skip_reason(b)
         print(f"  {b['file']}:{b['line']} {b['lang'] or '-'}: {'RUN' if reason is None else 'skip - ' + reason}")
+    hidden = unscanned_blocks()
+    counts = Counter(b['file'] for b in hidden)
+    print(f"{len(hidden)} block(s) in {len(counts)} file(s) outside the scanned set")
+    for f, n in sorted(counts.items()):
+        print(f"  {f}: {n} block(s), skip - {NOT_SCANNED}")
     return 1 if errors else 0
 
 
@@ -226,6 +250,7 @@ def cmd_run(netns):
         return 1
     todo = [b for b in blocks if skip_reason(b) is None]
     skipped = [b for b in blocks if skip_reason(b) is not None]
+    hidden = unscanned_blocks()
     started = time.time()
     work = Path(tempfile.mkdtemp(prefix="doc-snippets-"))
     failures, rows = [], []
@@ -253,7 +278,9 @@ def cmd_run(netns):
     reasons = {}
     for b in skipped:
         reasons.setdefault(skip_reason(b), []).append(b)
-    lines = [f"Executed {len(rows)} block(s), {len(failures)} failed, skipped {len(skipped)}, "
+    if hidden:
+        reasons[NOT_SCANNED] = hidden
+    lines = [f"Executed {len(rows)} block(s), {len(failures)} failed, skipped {len(skipped) + len(hidden)}, "
              f"total {time.time() - started:.0f} s", ""]
     lines += [f"- {w} {lang}: {res} ({s:.1f} s)" for w, lang, res, s in rows]
     lines += ["", "Skipped:"]
