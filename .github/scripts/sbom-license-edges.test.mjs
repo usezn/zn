@@ -120,6 +120,7 @@ test('a WITH exception passes only as Apache-2.0 WITH LLVM-exception, the pair d
   // MIT is allowed, but LLVM-exception is accepted only on Apache-2.0.
   const otherBase = runCheck(sbomFile(bom({ components: [comp('@example/llvm', { licenses: [{ expression: 'MIT WITH LLVM-exception' }] })] })));
   assert.equal(otherBase.status, 1);
+  assert.match(otherBase.stderr, /licence "MIT WITH LLVM-exception" is not allowed \(unsupported base and exception pair: MIT WITH LLVM-exception\)/);
   const otherException = runCheck(sbomFile(bom({ components: [comp('@example/exc', { licenses: [{ expression: 'MIT WITH Fictional-exception' }] })] })));
   assert.equal(otherException.status, 1);
 });
