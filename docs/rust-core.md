@@ -96,12 +96,12 @@ Each refusal below writes one `TOOL_CALL` record with the status `DENIED`, the t
 
 - A refusal by the managed rules holds the reason of the rule (for example `Restricted command detected: bash`).
 - The loop breaker stopping a repeated call holds `loop_breaker`.
-
-The loop breaker refuses a call once the same tool has been called with the same arguments `max_repeats` times already inside `window_seconds` (by default 3 times in 60 seconds, so the fourth identical call is refused). These two values are set in the `loop_breaker` section of the settings and can be turned off with `enabled`. Its other limits are fixed in this version: it tracks at most 4,096 agents, and at most 256 calls per agent inside the window.
 - A call from a banned agent holds `banned_agent`.
 - A call to a tool of an MCP server that was skipped at start (a policy or pin mismatch) holds `skipped_mcp_server:<server>`.
 - An image whose embedded text matches a visual guard rule holds `ocr_veto:<rule>`; an image that fails the size, count or format checks holds `vision_budget:<check>` or `vision_sanitize:<check>`.
 - A call to a critical tool that waits for multi-sig approval holds `consensus_required`.
+
+The loop breaker refuses a call once the same tool has been called with the same arguments `max_repeats` times already inside `window_seconds` (by default 3 times in 60 seconds, so the fourth identical call is refused). These two values are set in the `loop_breaker` section of the settings and can be turned off with `enabled`. Its other limits are fixed in this version: it tracks at most 4,096 agents, and at most 256 calls per agent inside the window.
 
 Secret values in these fields are replaced, and the payload is stored only when `audit.store_payloads` is on, exactly as for any other record. Calls that are allowed write no refusal record. If the record cannot be written, the call is still refused, the error is logged and counted in `zn_audit_write_failures_total` (see [Audit payloads](#audit-payloads)), and no row exists for it.
 
