@@ -140,9 +140,9 @@ const isBlockVerdict = (v) => typeof v === 'string' && v.toLowerCase() === 'bloc
 // or a field of the wrong type) is scanned like any other file. The name is never used.
 const SCAN_REPORT_KIND = 'zn-gate-scan';
 const SCAN_REPORT_VERSION = 1;
-const SCAN_REPORT_COUNTS = ['total_files', 'total_skipped', 'total_skipped_dirs', 'total_threats', 'total_secrets', 'zn_gate_reports'];
+const SCAN_REPORT_COUNTS = ['total_files', 'total_skipped', 'total_skipped_dirs', 'total_threats', 'total_secrets'];
 // Exactly the keys the writer sets; 'warning' only when nothing was read. Any other key disqualifies the file.
-const SCAN_REPORT_KEYS = new Set(['report_kind', 'report_version', 'incomplete', 'threats', 'skipped', 'skipped_dirs', 'warning', ...SCAN_REPORT_COUNTS]);
+const SCAN_REPORT_KEYS = new Set(['report_kind', 'report_version', 'incomplete', 'threats', 'skipped', 'skipped_dirs', 'warning', 'zn_gate_reports', ...SCAN_REPORT_COUNTS]);
 function isOwnScanReport(filePath, content) {
   if (path.extname(filePath).toLowerCase() !== '.json') return false;
   let r;
@@ -150,6 +150,7 @@ function isOwnScanReport(filePath, content) {
   if (!r || typeof r !== 'object' || Array.isArray(r)) return false;
   if (r.report_kind !== SCAN_REPORT_KIND || r.report_version !== SCAN_REPORT_VERSION) return false;
   if (!SCAN_REPORT_COUNTS.every((k) => Number.isInteger(r[k]) && r[k] >= 0)) return false;
+  if (!Array.isArray(r.zn_gate_reports) || !r.zn_gate_reports.every((s) => typeof s === 'string')) return false;
   if (typeof r.incomplete !== 'boolean' || !Array.isArray(r.threats) || !Array.isArray(r.skipped) || !Array.isArray(r.skipped_dirs)) return false;
   if (!Object.keys(r).every((k) => SCAN_REPORT_KEYS.has(k))) return false;
   if (r.warning !== undefined && typeof r.warning !== 'string') return false;
@@ -772,7 +773,7 @@ Files   : ${files.length} file(s) queued for audit\n
   let totalFindings = 0;
   const findings = [];
   // Queued files that turn out not to be read (binary .key files, read errors).
-  // zn-gate reports found in the scanned folder: their threat rules are not run (secret rules still are).
+  // Files in the scanned folder that look like saved zn-gate reports: analysed like any file, and listed.
   const ownReports = [];
   let notRead = 0;
 
@@ -860,7 +861,7 @@ Files   : ${files.length} file(s) queued for audit\n
         return sample;
       };
       // A scan reports every match, including the rules that only warn by default.
-      const evalRes = ownReport ? { verdict: 'pass' } : evaluate(line, { ...options, strict: true });
+      const evalRes = evaluate(line, { ...options, strict: true });
       if (isBlockVerdict(evalRes.verdict)) {
         totalFindings++;
         findings.push({ file: relPath, line: lineIdx + 1, rule: evalRes.rule, reason: evalRes.reason, type: 'injection', sample: sampleOf() });
@@ -925,7 +926,7 @@ Files   : ${files.length} file(s) queued for audit\n
     }
     if (files.length - notRead === 0) process.stdout.write(`::warning title=Nothing scanned::${ghMessage(nothingScanned)}\n`);
     if (totalFindings === 0 && incomplete) process.stdout.write(`::warning title=Incomplete scan::${ghMessage(incompleteNote + (options.allowPartial ? ' (accepted with --allow-partial)' : ': exit code 3, use --allow-partial to accept'))}\n`);
-    if (ownReports.length) process.stdout.write('::notice title=zn-gate reports::' + ghMessage('skipped ' + ownReports.length + ' zn-gate report(s): threat rules not run; secret rules still run') + '\n');
+    if (ownReports.length) process.stdout.write('::notice title=zn-gate reports::' + ghMessage('Note: ' + ownReports.length + ' file(s) look like saved zn-gate reports; save reports outside the scanned folder so a later scan does not report their quoted findings again') + '\n');
     const dirNote = files.skippedDirs.length ? ` and ${files.skippedDirs.length} director${files.skippedDirs.length === 1 ? 'y' : 'ies'} skipped` : '';
     process.stdout.write(`\n[zn-gate] Scanned ${files.length - notRead} files (${files.skipped.length} not scanned${dirNote}). Found ${totalSecrets} secrets and ${totalThreats} security threats.\n`);
     process.exitCode = coverageExit();
@@ -938,8 +939,8 @@ Files   : ${files.length} file(s) queued for audit\n
       total_files: files.length - notRead,
       total_skipped: files.skipped.length,
       total_skipped_dirs: files.skippedDirs.length,
-      // zn-gate reports skipped from the threat rules (see isOwnScanReport).
-      zn_gate_reports: ownReports.length,
+      // Saved zn-gate reports found in the folder: analysed like any file, and listed here.
+      zn_gate_reports: ownReports,
       // Every finding, secrets included (as before); total_secrets counts the secrets alone.
       total_threats: totalFindings,
       total_secrets: totalSecrets,
@@ -971,7 +972,7 @@ Files   : ${files.length} file(s) queued for audit\n
     }
   }
 
-  const reportLine = ownReports.length ? 'Reports      : skipped ' + ownReports.length + ' zn-gate report(s) (threat rules not run; secret rules still run)\n' : '';
+  const reportLine = ownReports.length ? 'Note: ' + ownReports.length + ' file(s) look like saved zn-gate reports; save reports outside the scanned folder so a later scan does not report their quoted findings again\n' : '';
   const resultParts = [];
   if (totalSecrets) resultParts.push(`${totalSecrets} SECRET(S) FOUND`);
   if (totalThreats) resultParts.push(`${totalThreats} THREAT(S) FOUND`);
