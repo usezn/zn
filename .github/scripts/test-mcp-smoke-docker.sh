@@ -25,7 +25,8 @@ printf 'fictitious tarball\n' > "$work/zn-gate-test.tgz"
 
 # run_case <label> <fail at call> <tarball>
 run_case() {
-  local label="$1" fail_at="$2" tgz="$3" dir="$work/$1"
+  local label="$1" fail_at="$2" tgz="$3"
+  local dir="$work/$label"
   mkdir -p "$dir"; : > "$dir/log"; echo 0 > "$dir/count"
   status=0
   (cd "$root" && env PATH="$work/bin:$PATH" STUB_LOG="$dir/log" STUB_COUNT="$dir/count" \

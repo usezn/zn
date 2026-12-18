@@ -72,7 +72,8 @@ extract deleted-branches "Delete caches of deleted branches" "$br_step"
 
 # run_case <label> <step script> <DRY_RUN> <FAIL_IDS> <BRANCHES_FAIL>; sets status, log, summary.
 run_case() {
-  local label="$1" step="$2" dry="$3" failing="$4" bfail="$5" dir="$work/$1"
+  local label="$1" step="$2" dry="$3" failing="$4" bfail="$5"
+  local dir="$work/$label"
   mkdir -p "$dir/runner"; : > "$dir/log"; : > "$dir/summary"
   status=0
   (cd "$root" && env PATH="$work/bin:$PATH" STUB_LOG="$dir/log" LIST_FIXTURE="$work/list.tsv" \

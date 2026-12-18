@@ -43,7 +43,8 @@ chmod +x "$work/bin/"*
 
 # run_case <label> <BREAK_NEGATIVES value or empty>; sets status and the output and log paths.
 run_case() {
-  local label="$1" brk="$2" dir="$work/$1"
+  local label="$1" brk="$2"
+  local dir="$work/$label"
   mkdir -p "$dir"
   status=0
   (cd "$root" && env PATH="$work/bin:$PATH" REAL_PYTHON3="$real_python3" STUB_LOG="$dir/log" \
