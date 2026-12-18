@@ -176,3 +176,80 @@ def test_runner_environment_holds_only_strings_even_for_a_path_target(win, log, 
     assert seen and all(set(e) <= {"ZN_ACL_PATH", "ZN_ACL_SID"} for e in seen)
     assert _winacl._str_env({"A": pathlib.Path("x"), "B": None, "C": 3}) == {"A": "x", "C": "3"}
 
+
+
+LOCAL_ADMIN = "S-1-5-21-1111111111-2222222222-3333333333-500"
+LOCAL_GUEST = "S-1-5-21-1111111111-2222222222-3333333333-501"
+DOMAIN_ADMIN = "S-1-5-21-4444444444-5555555555-6666666666-500"
+DOMAIN_GUEST = "S-1-5-21-4444444444-5555555555-6666666666-501"
+LOCAL = {"LA": LOCAL_ADMIN, "LG": LOCAL_GUEST}
+
+
+def test_machine_aliases_come_from_the_system_never_from_the_account_sid():
+    sddl = "O:LAG:DUD:PAI(A;OICI;FA;;;LA)"
+    assert _winacl.problems(sddl, LOCAL_ADMIN, lambda: LOCAL) == []
+    # A domain account with RID 500 or 501 is not this machine's Administrator or Guest.
+    assert _winacl.problems(sddl, DOMAIN_ADMIN, lambda: LOCAL) == ["owner is LA", "allows LA"]
+    assert _winacl.problems("O:LGG:DUD:PAI(A;OICI;FA;;;LG)", DOMAIN_GUEST, lambda: LOCAL) == ["owner is LG", "allows LG"]
+    assert _winacl.owner_problems("O:LGG:DUD:PAI", DOMAIN_GUEST, lambda: LOCAL) == ["owner is LG"]
+    assert _winacl.owner_problems("O:LAG:DUD:PAI", LOCAL_ADMIN, lambda: LOCAL) == []
+
+    # Unknown machine SIDs: fail closed.
+    def broken():
+        raise OSError("no PowerShell")
+
+    for local in (None, lambda: None, broken, lambda: {"LA": DOMAIN_ADMIN, "LG": DOMAIN_GUEST}):
+        assert _winacl.problems(sddl, LOCAL_ADMIN, local) == ["owner is LA", "allows LA"]
+    # Read once per check, and only when the account's RID could match.
+    calls = []
+    _winacl.problems(sddl, ME, lambda: calls.append(1) or LOCAL)
+    assert calls == []
+    _winacl.problems(sddl, LOCAL_ADMIN, lambda: calls.append(1) or LOCAL)
+    assert calls == [1]
+
+
+def test_local_account_sids_reads_the_system_and_refuses_odd_output():
+    def tools(status, stdout):
+        return _winacl.Tools(run=lambda _f, _a, _e: {"status": status, "stdout": stdout, "stderr": ""}, powershell="ps.exe")
+
+    assert _winacl.local_account_sids(tools(0, LOCAL_ADMIN + " " + LOCAL_GUEST + "\r\n")) == LOCAL
+    for status, out in ((1, LOCAL_ADMIN + " " + LOCAL_GUEST), (0, LOCAL_GUEST + " " + LOCAL_ADMIN), (0, LOCAL_ADMIN),
+                        (0, ""), (0, "S-1-5-32-544 " + LOCAL_GUEST), (0, LOCAL_ADMIN + " " + LOCAL_GUEST + " x")):
+        assert _winacl.local_account_sids(tools(status, out)) is None
+    assert _winacl.local_account_sids(_winacl.Tools(run=lambda *_a: {"status": 0, "stdout": ""})) is None  # no PowerShell
+
+
+class MachineShell(FakeShell):
+    """FakeShell for an account `me` on a machine whose built-in Administrator and Guest are LOCAL."""
+
+    def __init__(self, me, sddl, after_apply):
+        super().__init__(sddl, after_apply)
+        self.me = me
+        self.local_reads = 0
+
+    def __call__(self, file, args, env):
+        script = args[-1]
+        if "WindowsIdentity" in script:
+            return {"status": 0, "stdout": self.me, "stderr": ""}
+        if "SecurityIdentifier]::new('LA')" in script:
+            self.local_reads += 1
+            return {"status": 0, "stdout": LOCAL_ADMIN + " " + LOCAL_GUEST, "stderr": ""}
+        return super().__call__(file, args, env)
+
+
+def test_folder_of_this_machines_administrator_is_not_private_to_a_domain_administrator(win, log, tmp_path):
+    mine = f"O:{DOMAIN_ADMIN}G:DUD:PAI(A;OICI;FA;;;{DOMAIN_ADMIN})"
+    shell = win(MachineShell(DOMAIN_ADMIN, "O:LAG:DUD:PAI(A;OICI;FA;;;LA)", mine))
+    out = tmp_path / "shared"
+    out.mkdir()
+    _run(log, out)
+    assert shell.applied == 1 and shell.sddl == mine  # replaced, not taken as already private
+    assert shell.local_reads == 1
+
+
+def test_folder_of_this_machines_administrator_is_private_to_that_administrator(win, log, tmp_path):
+    shell = win(MachineShell(LOCAL_ADMIN, "O:LAG:DUD:PAI(A;OICI;FA;;;LA)", None))
+    out = tmp_path / "mine"
+    out.mkdir()
+    _run(log, out)
+    assert shell.applied == 0 and shell.local_reads == 1

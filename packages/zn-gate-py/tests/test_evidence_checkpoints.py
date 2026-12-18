@@ -676,8 +676,83 @@ def test_windows_keygen_and_rotation_set_and_check_owner_only_acl(tmp_path: Path
         assert f.read() == sidecar_before
 
 
+LOCAL_ADMIN = "S-1-5-21-1111-2222-3333-500"
+LOCAL_GUEST = "S-1-5-21-1111-2222-3333-501"
+DOMAIN_ADMIN = "S-1-5-21-7777-8888-9999-500"
+DOMAIN_GUEST = "S-1-5-21-7777-8888-9999-501"
+
+
+def _local_sids() -> dict:
+    return {"LA": LOCAL_ADMIN, "LG": LOCAL_GUEST}
+
+
 def test_builtin_administrator_alias_is_the_current_account() -> None:
-    admin_sid = "S-1-5-21-1111-2222-3333-500"
     sddl = "O:LAG:SYD:PAI(A;OICI;FA;;;LA)"
-    assert ck.sddl_owner_only_violation(sddl, admin_sid) is None
-    assert ck.sddl_owner_only_violation(sddl, USER_SID) == "LA"
+    assert ck.sddl_owner_only_violation(sddl, LOCAL_ADMIN, _local_sids) is None
+    assert ck.sddl_owner_only_violation(sddl, USER_SID, _local_sids) == "LA"
+
+    # This machine's SIDs unknown: the alias matches no account (fail closed).
+    def broken() -> dict:
+        raise RuntimeError("no PowerShell")
+
+    for local in (None, lambda: None, lambda: {}, broken, lambda: {"LA": LOCAL_GUEST, "LG": LOCAL_ADMIN}):
+        assert ck.sddl_owner_only_violation(sddl, LOCAL_ADMIN, local) == "LA"
+
+
+def test_domain_rid_500_and_501_accounts_are_not_this_machines_builtin_accounts(tmp_path: Path, win_hooks) -> None:
+    v = ck.sddl_owner_only_violation
+    # A domain account with RID 500 or 501 shares the RID, not the SID, of this machine's Administrator or Guest.
+    assert v(f"D:PAI(A;;FA;;;{DOMAIN_ADMIN})(A;;FA;;;LA)", DOMAIN_ADMIN, _local_sids) == "LA"
+    assert v(f"D:PAI(A;;FA;;;{DOMAIN_GUEST})(A;;FA;;;LG)", DOMAIN_GUEST, _local_sids) == "LG"
+    assert v(f"D:PAI(A;;FA;;;{DOMAIN_ADMIN})", DOMAIN_ADMIN, _local_sids) is None
+    # The machine SIDs are only read when the account's RID could match.
+    calls: list[int] = []
+    assert v("D:PAI(A;;FA;;;LA)", USER_SID, lambda: calls.append(1) or _local_sids()) == "LA"
+    assert calls == []
+
+    key_file = tmp_path / "k.key"
+    key_file.write_text("x", encoding="utf-8")
+    os.chmod(key_file, 0o600)
+    key_dir = tmp_path / "keys"
+    key_dir.mkdir()
+    win_hooks(platform="nt", local_sids=_local_sids)
+    for me, alias in ((DOMAIN_ADMIN, "LA"), (DOMAIN_GUEST, "LG")):
+        win_hooks(user_sid=lambda me=me: me)
+        # An entry for this machine's account is refused for the domain account...
+        win_hooks(read_sddl=lambda _p, me=me, a=alias: f"O:{me}G:SYD:PAI(A;;FA;;;{me})(A;;FA;;;{a})")
+        with pytest.raises(ValueError, match=f"grants access to {alias}"):
+            ck.assert_owner_only_access(key_file)
+        # ...and so is that account as the owner, of a key file or the key folder.
+        win_hooks(read_sddl=lambda _p, me=me, a=alias: f"O:{a}G:SYD:PAI(A;OICI;FA;;;{me})")
+        for target, is_dir in ((key_file, False), (key_dir, True)):
+            with pytest.raises(ValueError, match=f"owner is {alias}"):
+                ck.assert_owner_only_access(target, is_dir=is_dir)
+
+    # This machine's own built-in Administrator is the current account.
+    win_hooks(user_sid=lambda: LOCAL_ADMIN, read_sddl=lambda _p: "O:LAG:SYD:PAI(A;OICI;FA;;;LA)")
+    ck.assert_owner_only_access(key_file)
+    ck.assert_owner_only_access(key_dir, is_dir=True)
+    # It is refused when this machine's SIDs cannot be read.
+    win_hooks(local_sids=lambda: None)
+    with pytest.raises(ValueError, match="grants access to LA"):
+        ck.assert_owner_only_access(key_file)
+
+
+def test_key_and_signature_files_are_written_and_read_byte_for_byte(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # On Windows, os.open without O_BINARY turns \n into \r\n on write (and back, stopping at Ctrl-Z, on read), which
+    # corrupts signatures. The flag is 0 elsewhere; check that every file helper asks for it.
+    monkeypatch.setattr(ck.os, "O_BINARY", 0x8000, raising=False)
+    real_open = os.open
+    seen: list[int] = []
+
+    def spy(path, flags, *a):
+        seen.append(flags)
+        return real_open(path, flags & ~0x8000, *a)
+
+    monkeypatch.setattr(ck.os, "open", spy)
+    data = bytes(range(256)) + b"\n\r\n\x1a"
+    ck.write_file_exclusive(tmp_path / "sig", data)
+    ck.append_line_fsync(tmp_path / "side", "line")
+    ck.read_regular_utf8(tmp_path / "side")
+    assert len(seen) == 3 and all(f & 0x8000 for f in seen)
+    assert (tmp_path / "sig").read_bytes() == data

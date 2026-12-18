@@ -5,8 +5,11 @@ ensure_private() sets a protected, owner-only access list (no inheritance, one a
 it back as SDDL and checks it. If it cannot be set or checked it raises OSError and nothing is written.
 
 The check accepts allow entries for the current user, SYSTEM and the Administrators group and any deny entry, and requires that
-the owner is one of them. The folder's list must be protected from inheritance. Everything runs as .NET calls in the system
-PowerShell, taken from the kernel's \\SystemRoot link, never from PATH or the current directory.
+the owner is one of them. The folder's list must be protected from inheritance. SDDL writes this machine's built-in Administrator
+and Guest as LA and LG: they count as the current user only when the system itself resolves them to its SID (never by reusing the
+current user's SID prefix, which for a domain account is the domain's), and match no account when they cannot be resolved.
+Everything runs as .NET calls in the system PowerShell, taken from the kernel's \\SystemRoot link, never from PATH or the current
+directory.
 """
 from __future__ import annotations
 
@@ -30,6 +33,12 @@ _PS_RE = re.compile(r"^[A-Za-z]:\\[^%!\"]+\\System32\\WindowsPowerShell\\v1\.0\\
 _TIMEOUT_S = 30
 
 _SID_SCRIPT = "$ErrorActionPreference='Stop'; [Console]::Out.Write([System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value)"
+# The SIDs that this machine gives the SDDL aliases LA and LG (its own built-in Administrator and Guest), as the system resolves them.
+_LOCAL_SIDS_SCRIPT = (
+    "$ErrorActionPreference='Stop'; "
+    "[Console]::Out.Write([System.Security.Principal.SecurityIdentifier]::new('LA').Value + ' ' + "
+    "[System.Security.Principal.SecurityIdentifier]::new('LG').Value)"
+)
 _SDDL_SCRIPT = (
     "$ErrorActionPreference='Stop'; "
     "function sd($p) { if (([int][System.IO.File]::GetAttributes($p) -band 16) -ne 0) { $a = [System.IO.DirectoryInfo]::new($p).GetAccessControl() } "
@@ -52,6 +61,7 @@ _PRIVATE_SCRIPT = "\n".join([
 ])
 
 Runner = Callable[[str, List[str], Dict[str, str]], Dict[str, Any]]
+LocalSids = Callable[[], Optional[Dict[str, str]]]
 
 
 def system_powershell() -> Optional[str]:
@@ -122,23 +132,77 @@ def _parse_sddl(sddl: str) -> Dict[str, Any]:
     return {"owner": owner, "has_dacl": True, "flags": flags, "aces": aces}
 
 
-def _norm(ident: Any, user_sid: Any = None) -> str:
+def _once(fn: Optional[LocalSids]) -> Optional[LocalSids]:
+    """fn, called at most once; an error counts as None (unknown)."""
+    if fn is None:
+        return None
+    box: List[Optional[Dict[str, str]]] = []
+
+    def get() -> Optional[Dict[str, str]]:
+        if not box:
+            try:
+                box.append(fn())
+            except Exception:  # noqa: BLE001 - unknown machine SIDs only mean the aliases match no account
+                box.append(None)
+        return box[0]
+    return get
+
+
+def local_account_sids(tools: Tools) -> Optional[Dict[str, str]]:
+    """{"LA": sid, "LG": sid}: this machine's built-in Administrator and Guest, as the system resolves those SDDL aliases;
+    None when they cannot be read."""
+    if not tools.powershell:
+        return None
+    r = tools.run(tools.powershell, ["-NoProfile", "-NonInteractive", "-Command", _LOCAL_SIDS_SCRIPT], {})
+    parts = str(r.get("stdout") or "").strip().upper().split(" ")
+    if r.get("status") != 0 or len(parts) != 2:
+        return None
+    out = {"LA": parts[0], "LG": parts[1]}
+    for alias, sid in out.items():
+        if not re.fullmatch(rf"S-1-5-21-\d+-\d+-\d+-{_MACHINE_RIDS[alias]}", sid):
+            return None
+    return out
+
+
+def machine_alias_sid(alias: Any, user_sid: Any, local_sids: Optional[LocalSids] = None) -> str:
+    """The SID that LA or LG (this machine's built-in Administrator, RID 500, or Guest, RID 501) stands for when it may be
+    the current account; otherwise the alias itself, which matches no account and so is never trusted.
+
+    The alias can only be the current account when that account's SID ends in the same RID. Its SID is then read from the
+    system (local_sids), never built from the current account's SID prefix: for a domain account that prefix is the
+    domain's, and the domain's Administrator or Guest would be taken for this machine's own. Unknown means unresolved."""
+    t = str(alias or "").strip().upper()
+    rid = _MACHINE_RIDS.get(t)
+    me = str(user_sid or "").strip().upper()
+    if rid is None or local_sids is None or not re.fullmatch(rf"S-1-5-21-\d+-\d+-\d+-{rid}", me):
+        return t
+    try:
+        sids = local_sids()
+    except Exception:  # noqa: BLE001 - unknown means unresolved
+        return t
+    sid = str((sids or {}).get(t) or "").strip().upper()
+    return sid if re.fullmatch(rf"S-1-5-21-\d+-\d+-\d+-{rid}", sid) else t
+
+
+def _norm(ident: Any, user_sid: Any = None, local_sids: Optional[LocalSids] = None) -> str:
     t = str(ident or "").strip().upper()
     if t in _ALIASES:
         return _ALIASES[t]
     if t in _MACHINE_RIDS:
-        m = re.match(r"^(S-1-5-21-\d+-\d+-\d+)-\d+$", str(user_sid or "").strip().upper())
-        return f"{m.group(1)}-{_MACHINE_RIDS[t]}" if m else t
+        return machine_alias_sid(t, user_sid, local_sids)
     return t
 
 
-def problems(sddl: str, user_sid: str) -> List[str]:
-    """Problems with the SDDL of a folder, as short strings; an empty list means private."""
+def problems(sddl: str, user_sid: str, local_sids: Optional[LocalSids] = None) -> List[str]:
+    """Problems with the SDDL of a folder, as short strings; an empty list means private.
+
+    local_sids returns this machine's LA and LG SIDs (see local_account_sids); without it those aliases are never trusted."""
     acl = _parse_sddl(sddl)
     me = _norm(user_sid)
+    local = _once(local_sids)
 
     def trusted(ident: Any) -> bool:
-        n = _norm(ident, me)
+        n = _norm(ident, me, local)
         return n in (me, SYSTEM_SID, ADMINS_SID)
 
     if not acl["has_dacl"]:
@@ -162,13 +226,13 @@ def problems(sddl: str, user_sid: str) -> List[str]:
     return out
 
 
-def owner_problems(sddl: str, user_sid: str) -> List[str]:
+def owner_problems(sddl: str, user_sid: str, local_sids: Optional[LocalSids] = None) -> List[str]:
     """Problem with the owner of a file's SDDL (not the current account, SYSTEM or Administrators); empty when fine."""
     owner = _parse_sddl(sddl)["owner"]
     me = _norm(user_sid)
     if not owner:
         return ["owner is unknown"]
-    return [] if _norm(owner, me) in (me, SYSTEM_SID, ADMINS_SID) else ["owner is " + owner]
+    return [] if _norm(owner, me, _once(local_sids)) in (me, SYSTEM_SID, ADMINS_SID) else ["owner is " + owner]
 
 
 def _current_user_sid(tools: Tools) -> str:
@@ -205,9 +269,10 @@ def ensure_private(target: str, tools: Optional[Tools] = None) -> None:
     sid = _current_user_sid(t)
     if not _SID_RE.match(sid):
         raise _fail(target, "unexpected account SID")
-    issues = problems(_read_sddl(target, t), sid)
+    local = _once(lambda: local_account_sids(t))
+    issues = problems(_read_sddl(target, t), sid, local)
     if issues:
         _apply(target, sid, t)
-        issues = problems(_read_sddl(target, t), sid)
+        issues = problems(_read_sddl(target, t), sid, local)
         if issues:
             raise _fail(target, "; ".join(issues[:2]))

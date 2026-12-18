@@ -283,7 +283,7 @@ def assert_regular_no_symlink(path: str | Path) -> os.stat_result:
 
 def read_regular_utf8(path: str | Path) -> str:
     assert_regular_no_symlink(path)
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
     fd = os.open(path, flags)
     try:
         st = os.fstat(fd)
@@ -315,7 +315,9 @@ def ensure_private_dir(path: str | Path) -> None:
 
 
 def write_file_exclusive(path: str | Path, content: str | bytes, mode: int = FILE_MODE) -> None:
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    # O_BINARY (Windows only): without it the C runtime turns every \n into \r\n, which corrupts signature files and the
+    # signed message, so no signature made or checked on Windows would verify.
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
     fd = os.open(path, flags, mode)
     try:
         if os.name != "nt":
@@ -354,15 +356,16 @@ def assert_owner_only_access(target_path: str | Path, *, is_dir: bool = False) -
             sddl = _read_windows_sddl(str(target_path))
         except Exception as e:  # noqa: BLE001 - any failure refuses the key
             raise ValueError(f"Refused {kind}: its Windows ACL could not be checked ({e}): {target_path}") from None
+        local = _winacl._once(_local_windows_account_sids)
         try:
-            offender = sddl_owner_only_violation(sddl, user_sid)
+            offender = sddl_owner_only_violation(sddl, user_sid, local)
         except ValueError as e:
             raise ValueError(f"Refused {kind}: its Windows ACL could not be parsed ({e}): {target_path}") from None
         if offender is not None:
             raise ValueError(f"Refused {kind} with a Windows ACL that grants access to {offender}: {target_path}")
         # The owner can always change the ACL: it must be the current account, SYSTEM or Administrators. A key
         # directory must also be cut off from its parent's permissions and hold no inherited entry.
-        issues = _winacl.problems(sddl, user_sid) if is_dir else _winacl.owner_problems(sddl, user_sid)
+        issues = _winacl.problems(sddl, user_sid, local) if is_dir else _winacl.owner_problems(sddl, user_sid, local)
         if issues:
             raise ValueError(f"Refused {kind} with an unsafe Windows ACL ({'; '.join(issues[:2])}): {target_path}")
 
@@ -428,8 +431,8 @@ _DENY_ACE_TYPES = {"D", "OD", "XD"}
 _SDDL_RE = re.compile(r"^(?:O:(?:[A-Z]{2}|S-[0-9-]+))?(?:G:(?:[A-Z]{2}|S-[0-9-]+))?D:([A-Z_]*)((?:\([^()]*\))*)")
 _ACE_RE = re.compile(r"\(([^()]*)\)")
 
-# Test hooks (internal): platform override, SDDL reader and current-account SID.
-_WIN_HOOKS: dict[str, Any] = {"platform": None, "read_sddl": None, "user_sid": None, "set_dir_acl": None}
+# Test hooks (internal): platform override, SDDL reader, current-account SID, ACL writer and this machine's LA/LG SIDs.
+_WIN_HOOKS: dict[str, Any] = {"platform": None, "read_sddl": None, "user_sid": None, "set_dir_acl": None, "local_sids": None}
 _cached_win_user_sid: str | None = None
 
 
@@ -441,7 +444,7 @@ def _set_windows_acl_test_hooks(**hooks: Any) -> None:
 
 def _reset_windows_acl_test_hooks() -> None:
     global _cached_win_user_sid
-    _WIN_HOOKS.update({"platform": None, "read_sddl": None, "user_sid": None, "set_dir_acl": None})
+    _WIN_HOOKS.update({"platform": None, "read_sddl": None, "user_sid": None, "set_dir_acl": None, "local_sids": None})
     _cached_win_user_sid = None
 
 
@@ -461,6 +464,14 @@ def _current_windows_user_sid() -> str:
         return _cached_win_user_sid
     _cached_win_user_sid = _winacl._current_user_sid(_winacl.Tools())
     return _cached_win_user_sid
+
+
+def _local_windows_account_sids() -> dict[str, str] | None:
+    """This machine's built-in Administrator and Guest SIDs (SDDL aliases LA and LG), read from the system; None if unknown."""
+    hook = _WIN_HOOKS.get("local_sids")
+    if callable(hook):
+        return hook()
+    return _winacl.local_account_sids(_winacl.Tools())
 
 
 def _read_windows_sddl(target_path: str) -> str:
@@ -528,21 +539,24 @@ def parse_sddl_dacl(sddl: Any) -> list[dict[str, Any]]:
     return aces
 
 
-def sddl_owner_only_violation(sddl: Any, user_sid: Any) -> str | None:
+def sddl_owner_only_violation(sddl: Any, user_sid: Any, local_sids: Callable[[], Any] | None = None) -> str | None:
     """Owner-only rule for key files and the key directory: every entry that grants access to
     this object must be for the current account, SYSTEM or Administrators. Returns the first other
-    principal found, or None."""
+    principal found, or None.
+
+    SDDL writes this machine's built-in Administrator (RID 500) and Guest (RID 501) as LA and LG.
+    They count as the current account only when local_sids (this machine's SIDs for them, read from
+    the system) says so; without it, or when it fails, they are another account (fail closed)."""
     if not isinstance(user_sid, str) or not re.fullmatch(r"S-1-[0-9-]+", user_sid):
         raise ValueError("no current account SID")
     allowed = {user_sid.upper(), SID_SYSTEM, SID_ADMINISTRATORS}
-    # SDDL writes the machine's own Administrator (RID 500) and Guest (RID 501) accounts as LA and LG.
-    machine = re.match(r"^(S-1-5-21-[0-9]+-[0-9]+-[0-9]+)-[0-9]+$", user_sid.upper())
+    local = _winacl._once(local_sids)
     for ace in parse_sddl_dacl(sddl):
         if ace["type"] in _DENY_ACE_TYPES or ace["inherit_only"]:
             continue
         sid = ace["sid"]
-        if machine and sid in ("LA", "LG"):
-            sid = f"{machine.group(1)}-{500 if sid == 'LA' else 501}"
+        if sid in ("LA", "LG"):
+            sid = _winacl.machine_alias_sid(sid, user_sid, local)
         if sid not in allowed:
             return ace["sid"]
     return None
@@ -566,7 +580,7 @@ def sddl_write_by_untrusted_principal(sddl: Any, *, is_dir: bool = False) -> str
 def append_line_fsync(path: str | Path, line: str) -> None:
     if os.path.exists(path):
         assert_regular_no_symlink(path)
-    flags = os.O_RDWR | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
+    flags = os.O_RDWR | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
     fd = os.open(path, flags, FILE_MODE)
     try:
         st = os.fstat(fd)
