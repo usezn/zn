@@ -78,7 +78,8 @@ test('logEvidence skips the write for an unreadable log, warns and leaves it alo
   const err = captureStderr(() => { r = ev.logEvidence({ payload: 'example', tool_name: 'bash' }, file); });
   assert.equal(r, null);
   assert.match(err, /cannot write to the evidence log|is damaged/);
-  assert.ok(err.includes('EISDIR'), err);
+  // Linux and macOS refuse to open a folder for writing (EISDIR); Windows opens it, and the ledger then refuses it as not a regular file.
+  assert.ok(err.includes('EISDIR') || err.includes('not a regular file'), err);
   assert.ok(fs.statSync(file).isDirectory(), 'the log path is not replaced');
   assert.deepEqual(fs.readdirSync(file), []);
   assert.deepEqual(fs.readdirSync(dir), ['evidence.jsonl'], 'no lock file is left behind');

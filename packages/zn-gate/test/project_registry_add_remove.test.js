@@ -25,7 +25,8 @@ test('list returns an empty array when no registry file exists', (t) => {
 test('adding one folder with a relative and an absolute spelling keeps one entry', (t) => {
   const { opts, project } = tempHome(t);
   const relative = path.relative(process.cwd(), project);
-  assert.equal(path.isAbsolute(relative), false);
+  // On Windows the temporary folder can be on another drive than the working folder; then there is no relative spelling.
+  if (path.isAbsolute(relative)) { t.skip('no relative path to the temporary folder from the working folder (different drives)'); return; }
   assert.equal(registry.add(relative, 'claude-code', opts), true);
   assert.equal(registry.add(project, 'claude-code', opts), true);
   assert.deepEqual(registry.list(opts), [{ dir: project, agent: 'claude-code' }]);
