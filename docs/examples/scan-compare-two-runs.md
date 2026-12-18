@@ -12,7 +12,7 @@ From the folder you want to check, write the JSON output of `scan` to a file in 
 zn-gate scan --format json > ~/scan-before.json
 ```
 
-On Windows, in Command Prompt, use `%USERPROFILE%\scan-before.json` instead of `~/scan-before.json`.
+On Windows, in Command Prompt, use `%USERPROFILE%\scan-before.json` and `%USERPROFILE%\scan-after.json` instead of `~/scan-before.json` and `~/scan-after.json`.
 
 The file is one JSON object. These keys matter for a comparison:
 
@@ -36,20 +36,20 @@ Keep both runs in the same folder and with the same arguments. If the folder or 
 On macOS or Linux:
 
 ```bash
-diff scan-before.json scan-after.json
+diff ~/scan-before.json ~/scan-after.json
 ```
 
 On Windows, in Command Prompt:
 
 ```text
-fc scan-before.json scan-after.json
+fc %USERPROFILE%\scan-before.json %USERPROFILE%\scan-after.json
 ```
 
 Reading `diff`: a line that starts with `<` is in the first file only, so the finding is gone in the second run. A line that starts with `>` is in the second file only, so it is new. `diff` prints nothing when the two runs are the same.
 
 A finding that moved to another line shows up in `diff` as two lines: the old `"line"` value with `<`, and the new one with `>`.
 
-Reading `fc`: it does not mark lines with `<` or `>`. For each block that differs it prints the lines from the first file under a `***** scan-before.json` header, then the matching lines from the second file under a `***** scan-after.json` header, and closes the block with `*****`. When the two runs are the same it prints `FC: no differences encountered`.
+Reading `fc`: it does not mark lines with `<` or `>`. For each block that differs it prints the lines from the first file under a `*****` header with the first file name, then the matching lines from the second file under a `*****` header with the second file name, and closes the block with `*****`. When the two runs are the same it prints `FC: no differences encountered`.
 
 Do not commit the two files to your repository. They list where the findings are, with a redacted copy of each matching line.
 
@@ -62,7 +62,7 @@ The exit code tells you more than the diff does:
 - `2`: the command was used wrongly, for example with an unknown `--format`.
 - `3`: the coverage is incomplete. No file was read, or a file or folder that should have been read was not.
 
-Exit code `3` means a clean diff does not prove the folder is clean. Look at the `skipped` and `skipped_dirs` lists first. Exit code `3` also comes up when no file in the folder is one that `scan` reads, such as after you remove the only finding: the JSON then has a `warning` field, for example `No files were scanned in .`. In a script, check the exit code of each run, for example with `zn-gate scan --format json > scan-after.json` followed by a test of `$?` on POSIX shells.
+Exit code `3` means a clean diff does not prove the folder is clean. Look at the `skipped` and `skipped_dirs` lists first. Exit code `3` also comes up when no file in the folder is one that `scan` reads, such as after you remove the only finding: the JSON then has a `warning` field, for example `No files were scanned in .`. In a script, check the exit code of each run, for example with `zn-gate scan --format json > ~/scan-after.json` followed by a test of `$?` on POSIX shells.
 
 ## Related
 
