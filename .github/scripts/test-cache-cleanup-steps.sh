@@ -45,6 +45,10 @@ case "$args" in
   *"branches?"*)
     if [ -n "${BRANCHES_FAIL:-}" ]; then echo "HTTP 500" >&2; exit 1; fi
     printf 'main\nnext\nfeature/live\n' ;;
+  *"/branches/"*)
+    if [ -n "${LOOKUP_FAIL:-}" ]; then echo "HTTP 500" >&2; exit 1; fi
+    case "$args" in *feature%2Flive*) echo "{}"; exit 0 ;; esac
+    echo "HTTP 404" >&2; exit 1 ;;
   *"actions/caches"*".key"*) cat "$FULL_FIXTURE" ;;
   *"actions/caches"*) cat "$LIST_FIXTURE" ;;
   *) echo "UNEXPECTED $args" >&2; exit 2 ;;
@@ -72,12 +76,12 @@ extract deleted-branches "Delete caches of deleted branches" "$br_step"
 
 # run_case <label> <step script> <DRY_RUN> <FAIL_IDS> <BRANCHES_FAIL>; sets status, log, summary.
 run_case() {
-  local label="$1" step="$2" dry="$3" failing="$4" bfail="$5"
+  local label="$1" step="$2" dry="$3" failing="$4" bfail="$5" lfail="${6:-}"
   local dir="$work/$label"
   mkdir -p "$dir/runner"; : > "$dir/log"; : > "$dir/summary"
   status=0
   (cd "$root" && env PATH="$work/bin:$PATH" STUB_LOG="$dir/log" LIST_FIXTURE="$work/list.tsv" \
-     FULL_FIXTURE="$work/full.tsv" FAIL_IDS="$failing" BRANCHES_FAIL="$bfail" REPO=zn/example \
+     FULL_FIXTURE="$work/full.tsv" FAIL_IDS="$failing" BRANCHES_FAIL="$bfail" LOOKUP_FAIL="$lfail" REPO=zn/example \
      RUNNER_TEMP="$dir/runner" GITHUB_STEP_SUMMARY="$dir/summary" DRY_RUN="$dry" \
      bash "$step") > "$dir/out" 2>&1 || status=$?
   log="$dir/log"; summary="$dir/summary"
@@ -128,6 +132,11 @@ check "branches dry run: no deletion request" "" "$(deleted_ids "$log")"
 run_case br-nolist "$br_step" false "" 1
 check "branches listing failure: step fails" "1" "$([ "$status" -ne 0 ] && echo 1 || echo 0)"
 check "branches listing failure: no deletion request" "" "$(deleted_ids "$log")"
+
+# A branch lookup that fails stops the step before any deletion.
+run_case br-lookup-fail "$br_step" false "" "" 1
+check "branch lookup failure: step fails" "1" "$([ "$status" -ne 0 ] && echo 1 || echo 0)"
+check "branch lookup failure: no deletion request" "" "$(deleted_ids "$log")"
 
 if [ "$fails" -gt 0 ]; then echo "$fails failed"; exit 1; fi
 echo "all passed"

@@ -120,7 +120,7 @@ while IFS= read -r f; do
     packages/zn-gate/*|packages/zn-gate-py/*|.github/package-lint-requirements.txt|.github/release-requirements.txt) run[packagelint]=true ;;
   esac
   case "$f" in
-    .pre-commit-hooks.yaml|.github/scripts/test-pre-commit-hooks.sh|packages/zn-gate/package.json) run[hooks]=true ;;
+    .pre-commit-hooks.yaml|.github/scripts/test-pre-commit-hooks.sh|.github/scripts/test-pre-commit-hooks-offline.sh|packages/zn-gate/package.json) run[hooks]=true ;;
   esac
   case "$f" in
     .github/scripts/cache-deleted-branches.sh|.github/scripts/cache-superseded.sh|.github/scripts/mcp-smoke-docker.sh) run[cachetests]=true ;;

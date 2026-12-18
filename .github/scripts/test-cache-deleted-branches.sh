@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tests .github/scripts/cache-deleted-branches.sh with made-up cache lists.
+# Tests .github/scripts/cache-deleted-branches.sh with made-up cache lists and a stubbed gh.
 # Run from anywhere inside the repository: bash .github/scripts/test-cache-deleted-branches.sh
 set -euo pipefail
 
@@ -8,6 +8,28 @@ script="$root/.github/scripts/cache-deleted-branches.sh"
 work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT
 fails=0
 t=$'\t'
+mkdir -p "$work/bin"
+
+# Offline gh stub. Branch lookups only: a line "<branch> live" answers 200, "<branch> error" answers 500,
+# any other branch answers 404. Every call is logged; a call that is not a branch lookup fails the run.
+cat > "$work/bin/gh" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$STUB_LOG"
+case "$*" in
+  *"/branches/"*) ;;
+  *) echo "UNEXPECTED gh call: $*" >&2; exit 2 ;;
+esac
+args="$*"; name="${args##*/branches/}"; name="${name%% *}"; name="${name//%2F//}"
+state="$(awk -v n="$name" '$1 == n { print $2 }' "$BRANCH_STATES" | head -n 1)"
+case "$state" in
+  live) echo "{}"; exit 0 ;;
+  error) echo "HTTP 500" >&2; exit 1 ;;
+  *) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
+esac
+STUB
+chmod +x "$work/bin/gh"
+export PATH="$work/bin:$PATH" REPO=zn/example STUB_LOG="$work/gh.log" BRANCH_STATES="$work/branch-states.txt"
+: > "$STUB_LOG"; : > "$BRANCH_STATES"
 
 printf 'main\nnext\nrelease/1.14.0\nfeature/live\n' > "$work/branches.txt"
 printf 'main\nnext\n' > "$work/main-next-only.txt"
@@ -15,6 +37,9 @@ printf 'feature/live\n' > "$work/no-main-next.txt"
 printf 'main\n' > "$work/main-only.txt"
 printf 'next\n' > "$work/next-only.txt"
 : > "$work/empty.txt"
+
+# states <line>...: sets the answers of the branch lookups for the next cases.
+states() { printf '%s\n' "$@" > "$BRANCH_STATES"; }
 
 # check <label> <branches file> <expected ids, space separated> <input lines...>
 check() {
@@ -60,7 +85,33 @@ refuse "a branch list with next but without main is refused" "$work/next-only.tx
 refuse "a missing branch file is refused" "$work/missing.txt" \
   "$(row 2 refs/heads/feature/live 100)"
 
+# Omitted live branch: the listing has only main and next, so the lookup answers 200 and its cache is kept.
+states "feature/live live"
+check "listing with only main and next keeps the cache of an omitted live branch" "$work/main-next-only.txt" "1" \
+  "$(row 1 refs/heads/feature/gone 100)" "$(row 2 refs/heads/feature/live 100)"
+if grep -qF 'repos/zn/example/branches/feature%2Flive' "$STUB_LOG"; then
+  echo "ok   the omitted branch was looked up by name"
+else
+  echo "FAIL the omitted branch was not looked up by name"; fails=$((fails + 1))
+fi
+check "a live branch answered 200 is kept with no deleted caches listed" "$work/main-next-only.txt" "" \
+  "$(row 2 refs/heads/feature/live 100)"
+
+# Lookup error: the run fails closed, even though another candidate is a deleted branch.
+states "feature/err error"
+refuse "a lookup error for an omitted branch fails closed" "$work/main-next-only.txt" \
+  "$(row 1 refs/heads/feature/gone 100)" "$(row 2 refs/heads/feature/err 100)"
+states
+status=0
+got="$(row 1 refs/heads/feature/gone 100 | env -u REPO bash "$script" "$work/branches.txt" 2>/dev/null)" || status=$?
+if [ "$status" -ne 0 ] && [ -z "$got" ]; then
+  echo "ok   a missing REPO refuses to list any cache"
+else
+  echo "FAIL a missing REPO: exit status $status, output [$got]"; fails=$((fails + 1))
+fi
+
 # Output columns: id, ref, size.
+states
 out="$(row 7 refs/heads/gone 4096 | bash "$script" "$work/branches.txt")"
 if [ "$out" = "7${t}refs/heads/gone${t}4096" ]; then echo "ok   output columns"; else echo "FAIL output columns: [$out]"; fails=$((fails + 1)); fi
 

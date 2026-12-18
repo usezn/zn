@@ -93,6 +93,7 @@ check pull_request next .github/scripts/check-action-inputs.mjs "changelog actio
 check pull_request next .github/scripts/check-heavy-jobs-gating.mjs "changelog timeouts"
 check pull_request next .github/package-lint-requirements.txt "changelog packagelint"
 check pull_request next .pre-commit-hooks.yaml "changelog hooks"
+check pull_request next .github/scripts/test-pre-commit-hooks-offline.sh "changelog hooks shellcheck"
 check pull_request next .github/scripts/test-cache-deleted-branches.sh "changelog cachetests shellcheck"
 check pull_request next .github/scripts/cache-superseded.sh "changelog cachetests shellcheck"
 check pull_request next .github/workflows/cache-cleanup.yml "changelog cachetests timeouts wfformat wfheader"

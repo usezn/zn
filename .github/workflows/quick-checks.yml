@@ -441,7 +441,9 @@ jobs:
           python3 -m pip install --user pre-commit==4.2.0 PyYAML
       - name: Pre-commit hooks - test the hooks
         if: ${{ !cancelled() && steps.scope.outputs.hooks == 'true' }}
-        run: bash .github/scripts/test-pre-commit-hooks.sh
+        run: |
+          bash .github/scripts/test-pre-commit-hooks.sh
+          bash .github/scripts/test-pre-commit-hooks-offline.sh
 
       # Offline tests of the cache cleanup and MCP smoke helpers: gh and docker are stubs, nothing is deleted.
       - name: Cache helpers - install PyYAML
