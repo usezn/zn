@@ -50,6 +50,7 @@ def test_acquire_lock_enospc_removes_lock_and_raises(tmp_path, monkeypatch):
 
 
 def test_enospc_on_token_write_then_next_write_works_at_once(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(evidence, "_last_write_warn", None)  # the warning is rate limited: start with none shown
     ledger = str(tmp_path / "evidence.jsonl")
     lock_path = ledger + ".lock"
     state = _fail_first_os_write(monkeypatch)

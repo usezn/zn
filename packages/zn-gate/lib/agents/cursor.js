@@ -181,6 +181,16 @@ function strip(list) {
   return Array.isArray(list) ? list.filter((h) => !(h && cfg.isOurs(h.command, id))) : [];
 }
 
+/* An event zn uses must hold a list (or nothing): any other value is the user's, so it is refused, never replaced or removed. */
+function assertLists(data, file) {
+  for (const event of EVENTS) {
+    const v = data.hooks[event];
+    if (v !== undefined && v !== null && !Array.isArray(v)) {
+      throw new Error('"hooks.' + event + '" in ' + file + ' must be a list, not ' + (typeof v === 'object' ? 'an object' : typeof v) + ' (left unchanged)');
+    }
+  }
+}
+
 /* The hook entry zn writes for each event, for one command (also used to print a managed hooks.json). */
 function hookEntries(command) {
   const out = {};
@@ -223,9 +233,11 @@ function install(opts = {}) {
   const file = hooksFile(opts);
   cfg.assertProjectPath(file, opts, 'install', id);
   const data = cfg.readJson(file);
+  data.hooks = cfg.hooksOf(data, file);
+  assertLists(data, file);
+  const plan = cfg.creationPlan(file);
   const report = { settings: file, backup: cfg.backup(file), warnings: [] };
   data.version = data.version || 1;
-  data.hooks = cfg.hooksOf(data, file);
   // On Windows Cursor wraps hook commands in PowerShell, which cannot run a
   // quoted path as a command: the powershell.exe form runs there.
   const command = commandFor(opts);
@@ -235,6 +247,7 @@ function install(opts = {}) {
     data.hooks[event].push(entries[event]);
   }
   cfg.writeJson(file, data);
+  cfg.saveCreated(file, opts, plan);
   report.warnings.push('Cursor cannot rewrite the output of shell commands or file reads: zn blocks reads of secret files and redacts MCP output only (see docs/compat.md).');
   if (opts.mcp !== false) {
     // A project's .cursor/mcp.json is shared: the hint names zn on the PATH, never the paths of this machine.
@@ -257,15 +270,31 @@ function uninstall(opts = {}) {
   if (!fs.existsSync(file)) return report;
   const data = cfg.readJson(file);
   if (!data.hooks || typeof data.hooks !== 'object') return report;
-  const before = JSON.stringify(data.hooks);
+  assertLists(data, file);
+  // Only a list that held a hook of zn's is touched: the user's other lists (an empty one included) stay as they are.
+  let changed = false;
   for (const event of Object.keys(data.hooks)) {
-    const kept = strip(data.hooks[event]);
+    const list = data.hooks[event];
+    if (!Array.isArray(list)) continue;
+    const kept = strip(list);
+    if (kept.length === list.length) continue;
+    changed = true;
     if (kept.length) data.hooks[event] = kept; else delete data.hooks[event];
   }
-  if (JSON.stringify(data.hooks) !== before) {
+  if (changed) {
     report.backup = cfg.backup(file);
     report.removed = 1;
-    cfg.writeJson(file, data);
+    // A file this install created, with nothing in it but what zn wrote around its hooks, goes away with them.
+    const note = cfg.readCreated(file, opts);
+    const keys = Object.keys(data);
+    const onlyShell = keys.every((k) => k === 'version' || k === 'hooks') && data.version === 1 && Object.keys(data.hooks).length === 0;
+    if (note && note.file && onlyShell) {
+      fs.unlinkSync(file);
+      if (report.backup) { try { fs.unlinkSync(report.backup); } catch (_) { /* kept */ } report.backup = null; }
+    } else {
+      cfg.writeJson(file, data);
+    }
+    cfg.finishCreated(file, opts);
     // The launcher (see commandFor) is shared by every config of this machine: one uninstall leaves it in place,
     // only the machine-wide uninstall (opts.removeLauncher) deletes it.
     if ((opts.scope || 'user') !== 'project' && opts.removeLauncher === true) {

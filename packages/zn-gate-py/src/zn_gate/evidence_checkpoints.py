@@ -9,16 +9,17 @@ import hashlib
 import json
 import ntpath
 import os
+import shlex
 import re
-import secrets
 import shutil
 import stat
 import struct
 import subprocess
 import tempfile
-import time
 from pathlib import Path
 from typing import Any, Callable
+
+from . import _winacl
 
 ALGORITHM = "ed25519+ml-dsa-65"
 ED25519_SPKI_LEN = 44
@@ -37,7 +38,6 @@ PACK_SIG_NAME = "checkpoint.sig.json"
 DEFAULT_INTERVAL_RECORDS = 100
 DEFAULT_INTERVAL_SECONDS = 3600
 OPENSSL_TIMEOUT_S = 1.0
-WIN_TOOL_TIMEOUT_S = 5.0
 
 HEX64_RE = re.compile(r"[0-9a-f]{64}")
 UTC_TS_RE = re.compile(r"(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})Z")
@@ -283,7 +283,7 @@ def assert_regular_no_symlink(path: str | Path) -> os.stat_result:
 
 def read_regular_utf8(path: str | Path) -> str:
     assert_regular_no_symlink(path)
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
     fd = os.open(path, flags)
     try:
         st = os.fstat(fd)
@@ -315,7 +315,9 @@ def ensure_private_dir(path: str | Path) -> None:
 
 
 def write_file_exclusive(path: str | Path, content: str | bytes, mode: int = FILE_MODE) -> None:
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    # O_BINARY (Windows only): without it the C runtime turns every \n into \r\n, which corrupts signature files and the
+    # signed message, so no signature made or checked on Windows would verify.
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
     fd = os.open(path, flags, mode)
     try:
         if os.name != "nt":
@@ -354,12 +356,18 @@ def assert_owner_only_access(target_path: str | Path, *, is_dir: bool = False) -
             sddl = _read_windows_sddl(str(target_path))
         except Exception as e:  # noqa: BLE001 - any failure refuses the key
             raise ValueError(f"Refused {kind}: its Windows ACL could not be checked ({e}): {target_path}") from None
+        local = _winacl._once(_local_windows_account_sids)
         try:
-            offender = sddl_owner_only_violation(sddl, user_sid)
+            offender = sddl_owner_only_violation(sddl, user_sid, local)
         except ValueError as e:
             raise ValueError(f"Refused {kind}: its Windows ACL could not be parsed ({e}): {target_path}") from None
         if offender is not None:
             raise ValueError(f"Refused {kind} with a Windows ACL that grants access to {offender}: {target_path}")
+        # The owner can always change the ACL: it must be the current account, SYSTEM or Administrators. A key
+        # directory must also be cut off from its parent's permissions and hold no inherited entry.
+        issues = _winacl.problems(sddl, user_sid, local) if is_dir else _winacl.owner_problems(sddl, user_sid, local)
+        if issues:
+            raise ValueError(f"Refused {kind} with an unsafe Windows ACL ({'; '.join(issues[:2])}): {target_path}")
 
 
 def secure_private_key_dir(dir_path: str | Path) -> None:
@@ -423,8 +431,8 @@ _DENY_ACE_TYPES = {"D", "OD", "XD"}
 _SDDL_RE = re.compile(r"^(?:O:(?:[A-Z]{2}|S-[0-9-]+))?(?:G:(?:[A-Z]{2}|S-[0-9-]+))?D:([A-Z_]*)((?:\([^()]*\))*)")
 _ACE_RE = re.compile(r"\(([^()]*)\)")
 
-# Test hooks (internal): platform override, SDDL reader and current-account SID.
-_WIN_HOOKS: dict[str, Any] = {"platform": None, "read_sddl": None, "user_sid": None, "set_dir_acl": None}
+# Test hooks (internal): platform override, SDDL reader, current-account SID, ACL writer and this machine's LA/LG SIDs.
+_WIN_HOOKS: dict[str, Any] = {"platform": None, "read_sddl": None, "user_sid": None, "set_dir_acl": None, "local_sids": None}
 _cached_win_user_sid: str | None = None
 
 
@@ -436,7 +444,7 @@ def _set_windows_acl_test_hooks(**hooks: Any) -> None:
 
 def _reset_windows_acl_test_hooks() -> None:
     global _cached_win_user_sid
-    _WIN_HOOKS.update({"platform": None, "read_sddl": None, "user_sid": None, "set_dir_acl": None})
+    _WIN_HOOKS.update({"platform": None, "read_sddl": None, "user_sid": None, "set_dir_acl": None, "local_sids": None})
     _cached_win_user_sid = None
 
 
@@ -447,13 +455,6 @@ def _is_windows() -> bool:
     return os.name == "nt"
 
 
-def _windows_system_tool(exe_name: str) -> str:
-    sys_root = os.environ.get("SystemRoot") or ""
-    if not ntpath.isabs(sys_root):
-        sys_root = "C:\\Windows"
-    return ntpath.join(sys_root, "System32", exe_name)
-
-
 def _current_windows_user_sid() -> str:
     global _cached_win_user_sid
     hook = _WIN_HOOKS.get("user_sid")
@@ -461,62 +462,40 @@ def _current_windows_user_sid() -> str:
         return str(hook())
     if _cached_win_user_sid:
         return _cached_win_user_sid
-    proc = subprocess.run(
-        [_windows_system_tool("whoami.exe"), "/user", "/fo", "csv", "/nh"],
-        capture_output=True, text=True, timeout=WIN_TOOL_TIMEOUT_S, check=True,
-    )
-    m = re.search(r'"(S-1-[0-9]+(?:-[0-9]+)+)"\s*$', proc.stdout, re.M)
-    if not m:
-        raise RuntimeError("could not read the current account SID")
-    _cached_win_user_sid = m.group(1)
+    _cached_win_user_sid = _winacl._current_user_sid(_winacl.Tools())
     return _cached_win_user_sid
 
 
-def _decode_tool_text(data: bytes) -> str:
-    if data[:2] == b"\xff\xfe":
-        return data[2:].decode("utf-16-le")
-    if len(data) >= 2 and data[1] == 0:
-        return data.decode("utf-16-le")
-    return data.decode("utf-8")
+def _local_windows_account_sids() -> dict[str, str] | None:
+    """This machine's built-in Administrator and Guest SIDs (SDDL aliases LA and LG), read from the system; None if unknown."""
+    hook = _WIN_HOOKS.get("local_sids")
+    if callable(hook):
+        return hook()
+    return _winacl.local_account_sids()
 
 
 def _read_windows_sddl(target_path: str) -> str:
-    """Returns the SDDL DACL string of one file or directory (icacls /save), or raises."""
+    """Returns the SDDL (owner, group and DACL) of one file or directory, or raises.
+
+    Read with the system PowerShell that _winacl takes from the kernel's SystemRoot link, never from the
+    SystemRoot environment variable; icacls /save does not return the owner.
+    """
     hook = _WIN_HOOKS.get("read_sddl")
     if callable(hook):
         return str(hook(target_path))
-    tmp = _make_private_tempdir()
-    try:
-        out_file = os.path.join(tmp, "acl.txt")
-        subprocess.run(
-            [_windows_system_tool("icacls.exe"), target_path, "/save", out_file, "/q"],
-            capture_output=True, timeout=WIN_TOOL_TIMEOUT_S, check=True,
-        )
-        with open(out_file, "rb") as f:
-            text = _decode_tool_text(f.read())
-        lines = [ln for ln in re.split(r"\r?\n", text) if ln]
-        for i, ln in enumerate(lines):
-            if i > 0 and re.match(r"^(?:O:|G:|D:)", ln):
-                return ln
-        raise RuntimeError("icacls returned no security descriptor")
-    finally:
-        shutil.rmtree(tmp, ignore_errors=True)
+    return _winacl._read_sddl(target_path, _winacl.Tools())
 
 
 def _set_windows_owner_only_dir_acl(dir_path: str, user_sid: str) -> None:
-    """Replaces a directory's ACL with one entry: full control for user_sid, inherited by new files
-    and subfolders. Explicit entries for other accounts are not removed here; the caller's ACL check
-    refuses them."""
+    """Replaces a directory's ACL with one protected entry: full control for user_sid, inherited by new
+    files and subfolders (system PowerShell from the kernel link, see _winacl)."""
     hook = _WIN_HOOKS.get("set_dir_acl")
     if callable(hook):
         hook(dir_path, user_sid)
         return
     if not isinstance(user_sid, str) or not re.fullmatch(r"S-1-[0-9-]+", user_sid):
         raise RuntimeError("no current account SID")
-    subprocess.run(
-        [_windows_system_tool("icacls.exe"), dir_path, "/inheritance:r", "/grant:r", f"*{user_sid}:(OI)(CI)F", "/q"],
-        capture_output=True, timeout=WIN_TOOL_TIMEOUT_S, check=True,
-    )
+    _winacl._apply(dir_path, user_sid, _winacl.Tools())
 
 
 def _parse_sddl_rights(rights: str) -> int:
@@ -560,17 +539,25 @@ def parse_sddl_dacl(sddl: Any) -> list[dict[str, Any]]:
     return aces
 
 
-def sddl_owner_only_violation(sddl: Any, user_sid: Any) -> str | None:
+def sddl_owner_only_violation(sddl: Any, user_sid: Any, local_sids: Callable[[], Any] | None = None) -> str | None:
     """Owner-only rule for key files and the key directory: every entry that grants access to
     this object must be for the current account, SYSTEM or Administrators. Returns the first other
-    principal found, or None."""
+    principal found, or None.
+
+    SDDL writes this machine's built-in Administrator (RID 500) and Guest (RID 501) as LA and LG.
+    They count as the current account only when local_sids (this machine's SIDs for them, read from
+    the system) says so; without it, or when it fails, they are another account (fail closed)."""
     if not isinstance(user_sid, str) or not re.fullmatch(r"S-1-[0-9-]+", user_sid):
         raise ValueError("no current account SID")
     allowed = {user_sid.upper(), SID_SYSTEM, SID_ADMINISTRATORS}
+    local = _winacl._once(local_sids)
     for ace in parse_sddl_dacl(sddl):
         if ace["type"] in _DENY_ACE_TYPES or ace["inherit_only"]:
             continue
-        if ace["sid"] not in allowed:
+        sid = ace["sid"]
+        if sid in ("LA", "LG"):
+            sid = _winacl.machine_alias_sid(sid, user_sid, local)
+        if sid not in allowed:
             return str(ace["sid"])
     return None
 
@@ -593,7 +580,7 @@ def sddl_write_by_untrusted_principal(sddl: Any, *, is_dir: bool = False) -> str
 def append_line_fsync(path: str | Path, line: str) -> None:
     if os.path.exists(path):
         assert_regular_no_symlink(path)
-    flags = os.O_RDWR | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
+    flags = os.O_RDWR | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
     fd = os.open(path, flags, FILE_MODE)
     try:
         st = os.fstat(fd)
@@ -620,44 +607,30 @@ def append_line_fsync(path: str | Path, line: str) -> None:
         os.close(fd)
 
 
+# The sidecar lock uses the same protocol as the ledger write lock (zn_gate.evidence): an O_EXCL
+# lock file holding its owner's token, and a short-lived `<lock>.break` mutex that a process takes
+# before it breaks a stale lock. Without the mutex, two waiters that both judged the lock stale could
+# each remove "the" lock (the second removing the fresh lock the first one's neighbour had just created)
+# and both proceed. The window is longer than the ledger's because a checkpoint does more work.
+_SIDECAR_LOCK_WAIT = 5.0
+_SIDECAR_LOCK_STALE = 15.0
+
+
 def _with_sidecar_lock(sidecar_path: str, fn: Callable[[], Any]) -> Any:
+    from . import evidence as _ev  # local import: this module is loaded without the ledger writer
     lock_path = sidecar_path + ".lock"
     ensure_private_dir(os.path.dirname(sidecar_path) or ".")
-    token = f"{os.getpid()}-{int(time.time() * 1000)}-{secrets.token_hex(6)}"
-    deadline = time.monotonic() + 5.0
-    acquired = False
-    while time.monotonic() < deadline:
-        try:
-            fd = os.open(lock_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, FILE_MODE)
-            try:
-                os.write(fd, token.encode("ascii"))
-            finally:
-                os.close(fd)
-            acquired = True
-            break
-        except FileExistsError:
-            try:
-                st = os.lstat(lock_path)
-                if time.time() - st.st_mtime > 15.0:
-                    try:
-                        os.unlink(lock_path)
-                    except OSError:
-                        pass
-                    continue
-            except OSError:
-                continue
-            time.sleep(0.025)
-    if not acquired:
-        raise RuntimeError(f"Could not acquire checkpoint lock: {lock_path}")
     try:
+        token = _ev._acquire_lock(lock_path, _SIDECAR_LOCK_WAIT, _SIDECAR_LOCK_STALE)
+    except _ev.EvidenceLockError:
+        raise RuntimeError(f"Could not acquire checkpoint lock: {lock_path}") from None
+    try:
+        # Still ours? If it was taken over before we started, run nothing.
+        if not _ev._owns_lock(lock_path, token):
+            raise RuntimeError(f"Could not acquire checkpoint lock: {lock_path}")
         return fn()
     finally:
-        try:
-            with open(lock_path, "r", encoding="ascii") as fh:
-                if fh.read() == token:
-                    os.unlink(lock_path)
-        except OSError:
-            pass
+        _ev._release_lock(lock_path, token)
 
 
 # ---------------- OpenSSL CLI Backend (Zero Dependencies) ----------------
@@ -965,13 +938,42 @@ def load_verified_active_key_pair(key_dir: str, backend: dict[str, Any], *, allo
     return {**pub, "ed_priv_path": ed_priv, "ed_pub_path": ed_pub, "mldsa_priv_path": ml_priv, "mldsa_pub_path": ml_pub}
 
 
-def load_trusted_key_map(key_dir: str) -> dict[str, dict[str, Any]]:
+def refuse_shared_key_path(target: str, *, is_dir: bool = True) -> None:
+    """Refuses a key folder or public key file that another account could change: another account could swap the
+    keys a check trusts. POSIX: the owner must be the current user and group and others must not have write access
+    (lstat, so a link is judged as itself, not its target). Windows has no owner or mode to read this way: the key
+    folder keygen creates already gets an owner-only access list (secure_private_key_dir), and other folders are not
+    checked here."""
+    if _is_windows() or not hasattr(os, "geteuid"):
+        return
+    st = os.lstat(target)
+    what = "folder" if is_dir else "file"
+    quoted = shlex.quote(target)
+    if st.st_uid != os.geteuid():
+        fix = f"sudo chown -R \"$(id -un)\" {quoted}" if is_dir else f"sudo chown \"$(id -un)\" {quoted}"
+        raise ValueError(f"Refused key {what} {target}: it belongs to another user, who could change the keys it "
+                         f"trusts. If it is yours, take it over with: {fix}")
+    if st.st_mode & 0o022:
+        raise ValueError(f"Refused key {what} {target}: other users can write to it (mode {st.st_mode & 0o777:o}), "
+                         f"so they could change the keys it trusts. Fix it with: chmod go-w {quoted}")
+
+
+def load_trusted_key_map(key_dir: str, zn_dir: str | None = None) -> dict[str, dict[str, Any]]:
+    """The public keys a check trusts: the active pair in key_dir and every pair under key_dir/trusted.
+    zn_dir is the zn state folder when key_dir is its default keys folder; it is checked too, because whoever can
+    write to it can replace the keys folder."""
     key_map: dict[str, dict[str, Any]] = {}
     if not os.path.exists(key_dir):
         return key_map
+    if zn_dir is not None and os.path.lexists(zn_dir):
+        zst = os.lstat(zn_dir)
+        if stat.S_ISLNK(zst.st_mode) or not stat.S_ISDIR(zst.st_mode):
+            raise ValueError(f"Refused non-directory or symlink zn folder: {zn_dir}")
+        refuse_shared_key_path(zn_dir)
     st = os.lstat(key_dir)
     if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
         raise ValueError(f"Refused non-directory or symlink key dir: {key_dir}")
+    refuse_shared_key_path(key_dir)
     ed_pub = os.path.join(key_dir, KEY_FILES["ed_pub"])
     ml_pub = os.path.join(key_dir, KEY_FILES["mldsa_pub"])
     has_ed = os.path.exists(ed_pub)
@@ -979,6 +981,8 @@ def load_trusted_key_map(key_dir: str) -> dict[str, dict[str, Any]]:
     if has_ed != has_ml:
         raise ValueError(f"Incomplete active public key pair in {key_dir}")
     if has_ed and has_ml:
+        refuse_shared_key_path(ed_pub, is_dir=False)
+        refuse_shared_key_path(ml_pub, is_dir=False)
         pair = load_pub_pair_from_files(ed_pub, ml_pub)
         key_map[pair["key_fingerprint"]] = pair
     trusted_root = os.path.join(key_dir, "trusted")
@@ -986,12 +990,19 @@ def load_trusted_key_map(key_dir: str) -> dict[str, dict[str, Any]]:
         tst = os.lstat(trusted_root)
         if stat.S_ISLNK(tst.st_mode) or not stat.S_ISDIR(tst.st_mode):
             raise ValueError(f"Refused non-directory or symlink at {trusted_root}")
+        refuse_shared_key_path(trusted_root)
         for entry in os.listdir(trusted_root):
             sub = os.path.join(trusted_root, entry)
             sst = os.lstat(sub)
             if stat.S_ISLNK(sst.st_mode) or not stat.S_ISDIR(sst.st_mode):
                 raise ValueError(f"Refused non-directory or symlink in trusted keys: {sub}")
-            pair = load_pub_pair_from_files(os.path.join(sub, "ed25519.pub"), os.path.join(sub, "mldsa65.pub"))
+            refuse_shared_key_path(sub)
+            sub_ed = os.path.join(sub, "ed25519.pub")
+            sub_ml = os.path.join(sub, "mldsa65.pub")
+            for f in (sub_ed, sub_ml):
+                if os.path.lexists(f):
+                    refuse_shared_key_path(f, is_dir=False)
+            pair = load_pub_pair_from_files(sub_ed, sub_ml)
             if entry != pair["key_id"]:
                 raise ValueError(f"Trusted key folder {entry} does not match recomputed key_id {pair['key_id']}")
             key_map[pair["key_fingerprint"]] = pair
@@ -1698,7 +1709,7 @@ def verify_checkpoints(
 
     # Step 5: Load trusted public keys.
     try:
-        key_map = load_trusted_key_map(k_dir)
+        key_map = load_trusted_key_map(k_dir, None if key_dir else os.path.dirname(k_dir))
     except Exception as e:
         return {"exit_code": 1, "error": str(e)}
 
@@ -1969,7 +1980,7 @@ def verify_evidence_pack_signature(
     eff_key_dir = key_dir or default_key_dir(default_zn_dir)
     if os.path.exists(eff_key_dir):
         try:
-            key_map = load_trusted_key_map(eff_key_dir)
+            key_map = load_trusted_key_map(eff_key_dir, None if key_dir else os.path.dirname(eff_key_dir))
         except Exception as e:
             return {"exit_code": 1, "present": True, "error": str(e)}
         local = key_map.get(obj["key_fingerprint"])

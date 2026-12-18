@@ -92,7 +92,7 @@ test('a damaged baseline is no baseline', (t) => {
   const dir = project(t, { '.mcp.json': MCP });
   const file = baselinePath(home, dir);
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  for (const bad of ['{ broken', '[]', '{"version":2,"entries":{}}', '{"version":1,"entries":[]}', '{"version":1,"entries":{"a":"not a hash"}}', '{"version":1,"entries":{"a":5}}']) {
+  for (const bad of ['{ broken', '[]', '{"version":3,"entries":{}}', '{"version":1,"entries":[]}', '{"version":1,"entries":{"a":"not a hash"}}', '{"version":1,"entries":{"a":5}}']) {
     fs.writeFileSync(file, bad);
     assert.equal(loadBaseline(home, dir), null, bad);
   }

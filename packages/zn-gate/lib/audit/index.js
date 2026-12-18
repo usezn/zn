@@ -16,7 +16,7 @@ const { LINE_BREAKS } = require('../linear-text');
 const os = require('os');
 const path = require('path');
 const { outsideRel } = require('../path-outside');
-const { parseJsonc, parseToml } = require('./parse');
+const { parseJsonc, parseToml, openCodeMcp } = require('./parse');
 const { readableWindowsCommand } = require('../shell-quote');
 const P = require('./patterns');
 const { BY_ID, RANK } = require('./rules');
@@ -755,7 +755,11 @@ function checkGeminiSettings(ctx, data) {
 }
 
 function checkOpencodeJson(ctx, data) {
-  if (data.mcp && typeof data.mcp === 'object') checkMcpServers(ctx, data.mcp, ['mcp']);
+  if (data.mcp && typeof data.mcp === 'object') {
+    const { flat, nested } = openCodeMcp(data.mcp);
+    checkMcpServers(ctx, flat, ['mcp']);
+    if (nested) checkMcpServers(ctx, nested, ['mcp', 'servers']);
+  }
   const perm = data.permission;
   const bash = perm && typeof perm === 'object' ? perm.bash : undefined;
   if (perm === 'allow' || (perm && perm['*'] === 'allow')) {
@@ -1992,9 +1996,10 @@ function inventory(extDirs, out) {
 
 function baselineFindings(root, home, out) {
   const bl = require('./baseline');
-  const base = bl.loadBaseline(home, root);
-  if (!base) return;
-  const d = bl.diffSurface(base, bl.extractSurface(root));
+  const saved = bl.loadBaselineFile(home, root);
+  if (!saved) return;
+  // A baseline saved with the older hash format is compared with that format: no entry is reported only because zn was updated.
+  const d = bl.diffSurface(saved.entries, bl.extractSurface(root, { hashVersion: saved.version }));
   const add = (key, severity, verb) => {
     const file = key.slice(0, key.indexOf('#'));
     out.push({

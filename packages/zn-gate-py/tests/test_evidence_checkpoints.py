@@ -150,7 +150,7 @@ def test_keygen_verify_tamper_anchor_and_exit_3(tmp_path: Path, monkeypatch: pyt
 
     # Anchor file + inline anchor
     anchor_file = tmp_path / "anchor.jsonl"
-    anchor_file.write_text(v1["latest_line"] + "\n", encoding="utf-8")
+    anchor_file.write_text(v1["latest_line"] + "\n", encoding="utf-8", newline="\n")
     assert ck.verify_checkpoints(
         ledger_path=ledger,
         verify_ledger_fn=evidence.verify_evidence_ledger,
@@ -171,10 +171,10 @@ def test_keygen_verify_tamper_anchor_and_exit_3(tmp_path: Path, monkeypatch: pyt
     )
     assert v_rew["exit_code"] == 1
     assert "tip_record_hash does not match ledger record" in v_rew["error"]
-    Path(ledger).write_text(orig_ledger, encoding="utf-8")
+    Path(ledger).write_text(orig_ledger, encoding="utf-8", newline="\n")
 
     # Truncated-tail recovery procedure
-    with open(sidecar, "a", encoding="utf-8") as fh:
+    with open(sidecar, "a", encoding="utf-8", newline="\n") as fh:
         fh.write('{"algorithm":"ed25519+ml-dsa-65","cut')
     v_trunc = ck.verify_checkpoints(
         ledger_path=ledger,
@@ -220,8 +220,9 @@ def test_rotation_handoff_and_partial_step4_recovery(tmp_path: Path) -> None:
     k1_pub = ck.load_trusted_key_map(key_dir)[k1_fp]
     tdir = Path(key_dir) / "trusted" / k1_pub["key_id"]
     tdir.mkdir(parents=True, exist_ok=True)
-    (tdir / "ed25519.pub").write_text(k1_pub["ed_pub_pem"], encoding="utf-8")
-    (tdir / "mldsa65.pub").write_text(k1_pub["mldsa_pub_pem"], encoding="utf-8")
+    # K1 is still the active key: archive its public key files byte for byte.
+    shutil.copyfile(os.path.join(key_dir, ck.KEY_FILES["ed_pub"]), tdir / "ed25519.pub")
+    shutil.copyfile(os.path.join(key_dir, ck.KEY_FILES["mldsa_pub"]), tdir / "mldsa65.pub")
     os.replace(os.path.join(key_dir, ck.PENDING_FILES["ed_priv"]), os.path.join(key_dir, ck.KEY_FILES["ed_priv"]))
     os.replace(os.path.join(key_dir, ck.PENDING_FILES["ed_pub"]), os.path.join(key_dir, ck.KEY_FILES["ed_pub"]))
 
@@ -258,6 +259,8 @@ def test_cross_runtime_node_and_python_interop(tmp_path: Path) -> None:
 
     # 1. Node generates keys and initial checkpoint + signed pack
     p_kg = subprocess.run([node_bin, str(NODE_CLI), "evidence", "keygen"], env=env, capture_output=True, text=True, check=False)
+    if p_kg.returncode == 3 and "ML-DSA-65 signing is not available" in p_kg.stderr:
+        pytest.skip("The Node CLI finds no trusted OpenSSL 3.5+ here")
     assert p_kg.returncode == 0, p_kg.stderr
     pack_node = str(tmp_path / "pack-from-node")
     p_pk = subprocess.run([node_bin, str(NODE_CLI), "evidence", "pack", "--out", pack_node], env=env, capture_output=True, text=True, check=False)
@@ -298,11 +301,11 @@ def test_hardening_non_lf_tail_tampered_earlier_sidecar_and_key_perms(tmp_path: 
 
     # 1. Valid JSON tail missing LF is classified as truncated_tail and refused by create_checkpoint
     orig = Path(sidecar).read_text(encoding="utf-8")
-    Path(sidecar).write_text(orig.rstrip("\n"), encoding="utf-8")
+    Path(sidecar).write_text(orig.rstrip("\n"), encoding="utf-8", newline="\n")
     v_nolf = ck.verify_checkpoints(ledger_path=ledger, verify_ledger_fn=evidence.verify_evidence_ledger, sidecar_path=sidecar, key_dir=key_dir)
     assert v_nolf["exit_code"] == 1 and v_nolf.get("truncated_tail") is True
     assert ck.create_checkpoint(ledger_path=ledger, verify_ledger_fn=evidence.verify_evidence_ledger, key_dir=key_dir, sidecar_path=sidecar)["exit_code"] == 1
-    Path(sidecar).write_text(orig, encoding="utf-8")
+    Path(sidecar).write_text(orig, encoding="utf-8", newline="\n")
 
     # 2. Tamper earlier sidecar line -> create_checkpoint refuses and does not append
     evidence.log_evidence({"agent": "py", "action": "tool_call", "verdict": "allow", "payload": "more"}, file_path=ledger)
@@ -311,10 +314,10 @@ def test_hardening_non_lf_tail_tampered_earlier_sidecar_and_key_perms(tmp_path: 
     assert len(lines) == 2
     first = json.loads(lines[0])
     first["signatures"]["ed25519"] = _flip_first_bit_b64(first["signatures"]["ed25519"])
-    Path(sidecar).write_text("\n".join([ck.canonical_json(first), lines[1]]) + "\n", encoding="utf-8")
+    Path(sidecar).write_text("\n".join([ck.canonical_json(first), lines[1]]) + "\n", encoding="utf-8", newline="\n")
     assert ck.create_checkpoint(ledger_path=ledger, verify_ledger_fn=evidence.verify_evidence_ledger, key_dir=key_dir, sidecar_path=sidecar)["exit_code"] == 1
     assert len(Path(sidecar).read_text(encoding="utf-8").strip().split("\n")) == 2
-    Path(sidecar).write_text("\n".join(lines) + "\n", encoding="utf-8")
+    Path(sidecar).write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
 
     # 3. Loosened private key or key directory permissions refused before signing (POSIX)
     if os.name != "nt":
@@ -336,7 +339,7 @@ def test_hardening_non_lf_tail_tampered_earlier_sidecar_and_key_perms(tmp_path: 
 
 USER_SID = "S-1-5-21-1111-2222-3333-1001"
 OTHER_SID = "S-1-5-21-1111-2222-3333-1002"
-GOOD_SDDL = f"D:PAI(A;;FA;;;{USER_SID})(A;;FA;;;SY)(A;;FA;;;BA)"
+GOOD_SDDL = f"O:{USER_SID}G:SYD:PAI(A;;FA;;;{USER_SID})(A;;FA;;;SY)(A;;FA;;;BA)"
 PROGRAM_FILES_SDDL = (
     "D:PAI(A;;FA;;;S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464)(A;;FA;;;SY)(A;;FA;;;BA)"
     "(A;;0x1200a9;;;BU)(A;OICIIO;GA;;;CO)(A;;0x1200a9;;;S-1-15-2-1)"
@@ -399,6 +402,77 @@ def test_windows_key_acl_owner_only_and_fail_closed(tmp_path: Path, win_hooks) -
         ck.assert_owner_only_access(key_file)
 
 
+OWNER_PREFIX = f"O:{USER_SID}G:SY"
+DIR_SDDL = f"{OWNER_PREFIX}D:PAI(A;OICI;FA;;;{USER_SID})"
+
+
+def test_windows_key_acl_refuses_foreign_owner_and_inheritance(tmp_path: Path, win_hooks) -> None:
+    key_file = tmp_path / "k.key"
+    key_file.write_text("x", encoding="utf-8")
+    os.chmod(key_file, 0o600)
+    key_dir = tmp_path / "keys"
+    key_dir.mkdir()
+    win_hooks(platform="nt", user_sid=lambda: USER_SID)
+
+    def check(sddl: str, target: Path, is_dir: bool) -> None:
+        win_hooks(read_sddl=lambda _p: sddl)
+        ck.assert_owner_only_access(target, is_dir=is_dir)
+
+    # Clean: owner is the account, SYSTEM or Administrators.
+    for owner in (USER_SID, "SY", "BA"):
+        check(f"O:{owner}G:SYD:PAI(A;;FA;;;{USER_SID})", key_file, False)
+    check(DIR_SDDL, key_dir, True)
+    # A key file inside a private folder carries inherited entries for trusted accounts: fine.
+    check(f"{OWNER_PREFIX}D:AI(A;ID;FA;;;{USER_SID})(A;ID;FA;;;SY)", key_file, False)
+
+    # Owner is another account (it can rewrite the ACL), unknown, or missing from the descriptor.
+    for owner_part in (f"O:{OTHER_SID}G:SY", "O:BUG:SY", ""):
+        for target, is_dir in ((key_file, False), (key_dir, True)):
+            with pytest.raises(ValueError, match="unsafe Windows ACL"):
+                check(f"{owner_part}D:PAI(A;;FA;;;{USER_SID})", target, is_dir)
+
+    # A key folder that inherits from its parent, or holds an inherited entry, is refused.
+    with pytest.raises(ValueError, match="inherits permissions"):
+        check(f"{OWNER_PREFIX}D:AI(A;OICI;FA;;;{USER_SID})", key_dir, True)
+    with pytest.raises(ValueError, match="inherited entry"):
+        check(f"{OWNER_PREFIX}D:PAI(A;OICIID;FA;;;{USER_SID})(A;OICI;FA;;;SY)", key_dir, True)
+    # An inherited broad grant is refused on files and folders.
+    for target, is_dir in ((key_file, False), (key_dir, True)):
+        with pytest.raises(ValueError, match="grants access to WD"):
+            check(f"{OWNER_PREFIX}D:AI(A;ID;FA;;;{USER_SID})(A;OICIID;FR;;;WD)", target, is_dir)
+
+
+def test_windows_key_acl_tools_ignore_systemroot_variable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, win_hooks) -> None:
+    ps = "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"
+    evil = "C:\\attacker\\fake"
+    monkeypatch.setenv("SystemRoot", evil)
+    monkeypatch.setenv("windir", evil)
+    monkeypatch.setattr(evidence_pack._winacl, "system_powershell", lambda: ps)
+    calls: list[tuple[str, list[str], dict[str, str]]] = []
+
+    def fake_run(file: str, args: list[str], env: dict[str, str]) -> dict:
+        calls.append((file, args, env))
+        if "GetCurrent()" in " ".join(args):
+            return {"status": 0, "stdout": USER_SID, "stderr": ""}
+        if "GetSecurityDescriptorSddlForm" in " ".join(args):
+            return {"status": 0, "stdout": DIR_SDDL, "stderr": ""}
+        return {"status": 0, "stdout": "", "stderr": ""}
+
+    monkeypatch.setattr(evidence_pack._winacl, "_default_run", fake_run)
+
+    def no_subprocess(*_a, **_k):
+        raise AssertionError("no system tool may be started from the SystemRoot variable")
+
+    monkeypatch.setattr(ck.subprocess, "run", no_subprocess)
+    key_dir = tmp_path / "keys"
+    key_dir.mkdir()
+    win_hooks(platform="nt")  # real SID and SDDL readers, only the platform is mocked
+    ck.secure_private_key_dir(key_dir)
+    assert len(calls) == 3  # account SID, set the ACL, read it back
+    assert all(file == ps for file, _a, _e in calls)
+    assert not any(evil in file or evil in " ".join(args) for file, args, _e in calls)
+
+
 def test_openssl_trust_planted_binary_never_verifies(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, win_hooks) -> None:
     w = ck.sddl_write_by_untrusted_principal
     assert w(PROGRAM_FILES_SDDL, is_dir=False) is None
@@ -437,7 +511,7 @@ def test_openssl_trust_planted_binary_never_verifies(tmp_path: Path, monkeypatch
         assert kg["exit_code"] == 0, kg.get("error")
         cp = json.loads(Path(sidecar).read_text(encoding="utf-8").strip())
         cp["signatures"]["ml_dsa_65"] = _flip_first_bit_b64(cp["signatures"]["ml_dsa_65"])
-        Path(sidecar).write_text(ck.canonical_json(cp) + "\n", encoding="utf-8")
+        Path(sidecar).write_text(ck.canonical_json(cp) + "\n", encoding="utf-8", newline="\n")
 
     try:
         # 1. Planted earlier on PATH: never chosen.
@@ -524,7 +598,7 @@ def test_collect_ledger_state_never_falls_back_to_another_ledger(tmp_path: Path)
 def test_windows_keygen_and_rotation_set_and_check_owner_only_acl(tmp_path: Path, win_hooks) -> None:
     if not ck.probe_backend()["available"]:  # caches the backend before the platform is mocked
         pytest.skip("OpenSSL 3.5+ ML-DSA-65 unavailable")
-    good = f"D:PAI(A;OICI;FA;;;{USER_SID})"
+    good = f"O:{USER_SID}G:SYD:PAI(A;OICI;FA;;;{USER_SID})"
     inherited_permissive = f"D:AI(A;ID;FA;;;{USER_SID})(A;OICIID;0x1200a9;;;BU)"
     verify_fn = evidence.verify_evidence_ledger
 
@@ -601,3 +675,88 @@ def test_windows_keygen_and_rotation_set_and_check_owner_only_acl(tmp_path: Path
     assert key_files(key_dir) == files_before
     with open(sidecar, encoding="utf-8") as f:
         assert f.read() == sidecar_before
+
+
+LOCAL_ADMIN = "S-1-5-21-1111-2222-3333-500"
+LOCAL_GUEST = "S-1-5-21-1111-2222-3333-501"
+DOMAIN_ADMIN = "S-1-5-21-7777-8888-9999-500"
+DOMAIN_GUEST = "S-1-5-21-7777-8888-9999-501"
+
+
+def _local_sids() -> dict:
+    return {"LA": LOCAL_ADMIN, "LG": LOCAL_GUEST}
+
+
+def test_builtin_administrator_alias_is_the_current_account() -> None:
+    sddl = "O:LAG:SYD:PAI(A;OICI;FA;;;LA)"
+    assert ck.sddl_owner_only_violation(sddl, LOCAL_ADMIN, _local_sids) is None
+    assert ck.sddl_owner_only_violation(sddl, USER_SID, _local_sids) == "LA"
+
+    # This machine's SIDs unknown: the alias matches no account (fail closed).
+    def broken() -> dict:
+        raise RuntimeError("no PowerShell")
+
+    for local in (None, lambda: None, lambda: {}, broken, lambda: {"LA": LOCAL_GUEST, "LG": LOCAL_ADMIN}):
+        assert ck.sddl_owner_only_violation(sddl, LOCAL_ADMIN, local) == "LA"
+
+
+def test_domain_rid_500_and_501_accounts_are_not_this_machines_builtin_accounts(tmp_path: Path, win_hooks) -> None:
+    v = ck.sddl_owner_only_violation
+    # A domain account with RID 500 or 501 shares the RID, not the SID, of this machine's Administrator or Guest.
+    assert v(f"D:PAI(A;;FA;;;{DOMAIN_ADMIN})(A;;FA;;;LA)", DOMAIN_ADMIN, _local_sids) == "LA"
+    assert v(f"D:PAI(A;;FA;;;{DOMAIN_GUEST})(A;;FA;;;LG)", DOMAIN_GUEST, _local_sids) == "LG"
+    assert v(f"D:PAI(A;;FA;;;{DOMAIN_ADMIN})", DOMAIN_ADMIN, _local_sids) is None
+    # The machine SIDs are only read when the account's RID could match.
+    calls: list[int] = []
+    assert v("D:PAI(A;;FA;;;LA)", USER_SID, lambda: calls.append(1) or _local_sids()) == "LA"
+    assert calls == []
+
+    key_file = tmp_path / "k.key"
+    key_file.write_text("x", encoding="utf-8")
+    os.chmod(key_file, 0o600)
+    key_dir = tmp_path / "keys"
+    key_dir.mkdir()
+    win_hooks(platform="nt", local_sids=_local_sids)
+    for me, alias in ((DOMAIN_ADMIN, "LA"), (DOMAIN_GUEST, "LG")):
+        win_hooks(user_sid=lambda me=me: me)
+        # An entry for this machine's account is refused for the domain account...
+        win_hooks(read_sddl=lambda _p, me=me, a=alias: f"O:{me}G:SYD:PAI(A;;FA;;;{me})(A;;FA;;;{a})")
+        with pytest.raises(ValueError, match=f"grants access to {alias}"):
+            ck.assert_owner_only_access(key_file)
+        # ...and so is that account as the owner, of a key file or the key folder.
+        win_hooks(read_sddl=lambda _p, me=me, a=alias: f"O:{a}G:SYD:PAI(A;OICI;FA;;;{me})")
+        for target, is_dir in ((key_file, False), (key_dir, True)):
+            with pytest.raises(ValueError, match=f"owner is {alias}"):
+                ck.assert_owner_only_access(target, is_dir=is_dir)
+
+    # This machine's own built-in Administrator is the current account.
+    win_hooks(user_sid=lambda: LOCAL_ADMIN, read_sddl=lambda _p: "O:LAG:SYD:PAI(A;OICI;FA;;;LA)")
+    ck.assert_owner_only_access(key_file)
+    ck.assert_owner_only_access(key_dir, is_dir=True)
+    # It is refused when this machine's SIDs cannot be read.
+    win_hooks(local_sids=lambda: None)
+    with pytest.raises(ValueError, match="grants access to LA"):
+        ck.assert_owner_only_access(key_file)
+
+
+def test_key_and_signature_files_are_written_and_read_byte_for_byte(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # On Windows, os.open without O_BINARY turns \n into \r\n on write (and back, stopping at Ctrl-Z, on read), which
+    # corrupts signatures. Elsewhere the flag does not exist: a stand-in value checks that every file helper asks for it.
+    fake = 0 if hasattr(os, "O_BINARY") else 0x8000
+    if fake:
+        monkeypatch.setattr(ck.os, "O_BINARY", fake, raising=False)
+    binary = fake or getattr(os, "O_BINARY", 0)
+    real_open = os.open
+    seen: list[int] = []
+
+    def spy(path, flags, *a):
+        seen.append(flags)
+        return real_open(path, flags & ~fake, *a)
+
+    monkeypatch.setattr(ck.os, "open", spy)
+    data = bytes(range(256)) + b"\n\r\n\x1a"
+    ck.write_file_exclusive(tmp_path / "sig", data)
+    ck.append_line_fsync(tmp_path / "side", "line")
+    ck.read_regular_utf8(tmp_path / "side")
+    assert len(seen) == 3 and all(f & binary for f in seen)
+    assert (tmp_path / "sig").read_bytes() == data

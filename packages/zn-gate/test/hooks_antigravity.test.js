@@ -644,12 +644,14 @@ function assertDeny(r) {
   assert.equal(o.decision, 'deny', r.stdout + r.stderr);
   assert.ok(o.reason && o.reason.length > 10);
   assert.ok(!/\bat .*\.js:\d+/.test(r.stdout), 'no stack trace on stdout');
+  // Antigravity logs and ignores a hook that exits non-zero, so every refusal is the deny JSON with exit 0.
+  assert.equal(r.status, 0, 'exit status ' + r.status + ' ' + r.stderr);
 }
 
 test('the real hook: a hung check is answered with a deny before Antigravity gives up', (t) => {
   const r = spawnHook(t, JSON.stringify(pre('run_command', { CommandLine: 'ls' })), { ZN_TEST_HOOK_FAULT: 'hang', ZN_TEST_HOOK_HANG_MS: '30000', ZN_TEST_HOOK_DEADLINE_MS: '800' });
   assertDeny(r);
-  assert.equal(r.status, 2);
+  assert.equal(r.status, 0);
   assert.ok(r.ms < 8000, 'answered in ' + r.ms + ' ms');
   assert.ok(agy.HOOK_TIMEOUT_S >= 10, 'the watchdog (timeout minus 5 s) is not zero');
 });
@@ -668,6 +670,36 @@ test('the real hook: unreadable input (empty, not JSON, not an object) is a deny
   const ok = spawnHook(t, JSON.stringify(pre('search_web', { query: 'x' })));
   assert.equal(JSON.parse(ok.stdout).decision, 'allow');
   assert.equal(ok.status, 0);
+});
+
+test('the launcher passes the runner refusal on as exit 0 with the deny JSON (unreadable input, real runner)', { skip: process.platform === 'win32' }, (t) => {
+  const home = tempDir(t, 'zn-agy-launcher-');
+  const env = { ...process.env, HOME: home, USERPROFILE: home, ZN_STATS: 'off' };
+  delete env.ZN_TEST_HOOK_FAULTS;
+  agy.install({ scope: 'user', home, nodePath: process.execPath, runnerPath: RUNNER, env });
+  const file = require('../lib/agents/launcher').launcherFile('antigravity', { home });
+  for (const input of ['', 'not json']) {
+    const r = spawnSync('/bin/sh', [file, 'PreToolUse'], { input, encoding: 'utf8', env, timeout: 20000 });
+    assertDeny(r);
+  }
+});
+
+test('the real hook: other agents keep exit 2 for an event zn cannot read (only Antigravity moved to exit 0)', (t) => {
+  for (const agent of ['claude-code', 'codex', 'cursor', 'opencode', 'zcode', 'copilot', 'gemini']) {
+    for (const input of ['', 'not json']) {
+      const home = tempDir(t, 'zn-agy-other-');
+      const env = { ...process.env, HOME: home, USERPROFILE: home, ZN_STATS: 'off' };
+      delete env.ZN_TEST_HOOK_FAULTS;
+      const r = spawnSync(process.execPath, [RUNNER, agent], { input, encoding: 'utf8', env, timeout: 20000 });
+      assert.equal(r.status, 2, agent + ' ' + JSON.stringify(input) + ' ' + r.stderr);
+    }
+  }
+});
+
+test('the real hook: an event too large to read is a deny with exit 0 for Antigravity', (t) => {
+  // empty stdin, not JSON, not an object and an oversized event all go through refusal paths that exit 0 here
+  const big = '{"toolCall":{"name":"run_command","args":{"CommandLine":"' + 'a'.repeat(3 * 1024 * 1024) + '"}}}';
+  assertDeny(spawnHook(t, big));
 });
 
 test('the real hook: the test variables do nothing without ZN_TEST_HOOK_FAULTS=1', (t) => {

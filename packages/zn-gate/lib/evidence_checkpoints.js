@@ -579,48 +579,32 @@ function appendLineFsync(filePath, line) {
 
 // waitMs: how long to wait for a busy lock (0 = one attempt). onBusy: if given, its result is
 // returned when the lock stays busy, instead of an error.
+// The sidecar lock uses the same protocol as the ledger write lock (lib/evidence.js): an exclusive
+// lock file holding its owner's token, and a short-lived `<lock>.break` mutex that a process takes
+// before it breaks a stale lock. Without the mutex, two waiters that both judged the lock stale could
+// each remove "the" lock (the second removing a fresh lock another waiter had just created) and both
+// proceed. The window is longer than the ledger's because a checkpoint does more work.
+const SIDECAR_LOCK_STALE_MS = 15000;
+
 function withSidecarLock(sidecarPath, fn, { waitMs = 5000, onBusy = null } = {}) {
+  const lock = require('./evidence')._lock;
   const lockPath = sidecarPath + '.lock';
   ensurePrivateDir(path.dirname(sidecarPath));
-  const token = `${process.pid}-${Date.now()}-${crypto.randomBytes(6).toString('hex')}`;
-  const deadline = Date.now() + Math.max(0, waitMs);
-  let acquired = false;
-  let first = true;
-  while (first || Date.now() < deadline) {
-    first = false;
-    try {
-      const fd = fs.openSync(lockPath, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, FILE_MODE);
-      try {
-        fs.writeSync(fd, token);
-      } finally {
-        fs.closeSync(fd);
-      }
-      acquired = true;
-      break;
-    } catch (e) {
-      if (e.code !== 'EEXIST') throw e;
-      try {
-        const st = fs.lstatSync(lockPath);
-        if (Date.now() - st.mtimeMs > 15000) {
-          try { fs.unlinkSync(lockPath); } catch (_) { /* race */ }
-          continue;
-        }
-      } catch (_) {
-        continue;
-      }
-      if (Date.now() < deadline) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
-    }
-  }
-  if (!acquired) {
+  let token = null;
+  try {
+    token = lock.acquireLock(lockPath, Math.max(0, waitMs), SIDECAR_LOCK_STALE_MS);
+    // Still ours? If it was taken over before we started, run nothing.
+    if (!lock.ownsLock(lockPath, token)) throw new lock.EvidenceLockError('the lock was taken over');
+  } catch (e) {
+    if (token !== null) lock.releaseLock(lockPath, token);
+    if (!(e instanceof lock.EvidenceLockError)) throw e;
     if (typeof onBusy === 'function') return onBusy();
     throw new Error(`Could not acquire checkpoint lock: ${lockPath}`);
   }
   try {
     return fn();
   } finally {
-    try {
-      if (fs.readFileSync(lockPath, 'utf8') === token) fs.unlinkSync(lockPath);
-    } catch (_) { /* already gone */ }
+    lock.releaseLock(lockPath, token);
   }
 }
 
@@ -988,13 +972,50 @@ function loadVerifiedActiveKeyPair(keyDir, backend, { allowPending = false } = {
   return { ...pub, edPrivPath, edPubPath, mldsaPrivPath, mldsaPubPath };
 }
 
-function loadTrustedKeyMap(keyDir) {
+// Quotes a path for a POSIX shell command shown to the user.
+function shQuote(p) {
+  return /^[A-Za-z0-9_./=:@%+-]+$/.test(p) ? p : `'${p.replace(/'/g, `'"'"'`)}'`;
+}
+
+// Refuses a key folder or public key file that another account could change: another account could swap the
+// keys a check trusts. POSIX: the owner must be the current user and group and others must not have write access
+// (lstat, so a link is judged as itself). Windows has no owner or mode to read this way: the key folder keygen
+// creates already gets an owner-only access list (securePrivateKeyDir), and other folders are not checked here.
+function refuseSharedKeyPath(target, isDir = true) {
+  if (process.platform === 'win32' || typeof process.geteuid !== 'function') return;
+  const st = fs.lstatSync(target);
+  const what = isDir ? 'folder' : 'file';
+  const quoted = shQuote(target);
+  if (st.uid !== process.geteuid()) {
+    const fix = `sudo chown${isDir ? ' -R' : ''} "$(id -un)" ${quoted}`;
+    throw new Error(`Refused key ${what} ${target}: it belongs to another user, who could change the keys it trusts. If it is yours, take it over with: ${fix}`);
+  }
+  if ((st.mode & 0o022) !== 0) {
+    throw new Error(`Refused key ${what} ${target}: other users can write to it (mode ${(st.mode & 0o777).toString(8)}), so they could change the keys it trusts. Fix it with: chmod go-w ${quoted}`);
+  }
+}
+
+// The public keys a check trusts: the active pair in keyDir and every pair under keyDir/trusted. znDir is the zn
+// state folder when keyDir is its default keys folder; it is checked too, because whoever can write to it can
+// replace the keys folder.
+function loadTrustedKeyMap(keyDir, znDir = null) {
   const map = new Map();
   if (!fs.existsSync(keyDir)) return map;
+  if (znDir) {
+    let zst = null;
+    try { zst = fs.lstatSync(znDir); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+    if (zst) {
+      if (zst.isSymbolicLink() || !zst.isDirectory()) {
+        throw new Error(`Refused non-directory or symlink zn folder: ${znDir}`);
+      }
+      refuseSharedKeyPath(znDir);
+    }
+  }
   const st = fs.lstatSync(keyDir);
   if (st.isSymbolicLink() || !st.isDirectory()) {
     throw new Error(`Refused non-directory or symlink key dir: ${keyDir}`);
   }
+  refuseSharedKeyPath(keyDir);
   const edPubPath = path.join(keyDir, KEY_FILES.edPub);
   const mldsaPubPath = path.join(keyDir, KEY_FILES.mldsaPub);
   const hasEd = fs.existsSync(edPubPath);
@@ -1003,6 +1024,8 @@ function loadTrustedKeyMap(keyDir) {
     throw new Error(`Incomplete active public key pair in ${keyDir}`);
   }
   if (hasEd && hasMl) {
+    refuseSharedKeyPath(edPubPath, false);
+    refuseSharedKeyPath(mldsaPubPath, false);
     const pair = loadPubPairFromFiles(edPubPath, mldsaPubPath);
     map.set(pair.key_fingerprint, pair);
   }
@@ -1012,13 +1035,22 @@ function loadTrustedKeyMap(keyDir) {
     if (tst.isSymbolicLink() || !tst.isDirectory()) {
       throw new Error(`Refused non-directory or symlink at ${trustedRoot}`);
     }
+    refuseSharedKeyPath(trustedRoot);
     for (const entry of fs.readdirSync(trustedRoot)) {
       const sub = path.join(trustedRoot, entry);
       const sst = fs.lstatSync(sub);
       if (sst.isSymbolicLink() || !sst.isDirectory()) {
         throw new Error(`Refused non-directory or symlink in trusted keys: ${sub}`);
       }
-      const pair = loadPubPairFromFiles(path.join(sub, 'ed25519.pub'), path.join(sub, 'mldsa65.pub'));
+      refuseSharedKeyPath(sub);
+      const subEd = path.join(sub, 'ed25519.pub');
+      const subMl = path.join(sub, 'mldsa65.pub');
+      for (const f of [subEd, subMl]) {
+        let exists = true;
+        try { fs.lstatSync(f); } catch { exists = false; }
+        if (exists) refuseSharedKeyPath(f, false);
+      }
+      const pair = loadPubPairFromFiles(subEd, subMl);
       if (entry !== pair.key_id) {
         throw new Error(`Trusted key folder ${entry} does not match recomputed key_id ${pair.key_id}`);
       }
@@ -1819,7 +1851,7 @@ function verifyCheckpoints({
   // Step 5: Load trusted public keys.
   let keyMap;
   try {
-    keyMap = loadTrustedKeyMap(kDir);
+    keyMap = loadTrustedKeyMap(kDir, keyDir ? null : path.dirname(kDir));
   } catch (e) {
     return { exitCode: 1, error: e.message };
   }
@@ -2107,7 +2139,7 @@ function verifyEvidencePackSignature({
   if (fs.existsSync(effectiveKeyDir)) {
     let keyMap;
     try {
-      keyMap = loadTrustedKeyMap(effectiveKeyDir);
+      keyMap = loadTrustedKeyMap(effectiveKeyDir, keyDir ? null : path.dirname(effectiveKeyDir));
     } catch (e) {
       return { exitCode: 1, present: true, error: e.message };
     }
@@ -2179,6 +2211,7 @@ module.exports = {
   sddlWriteByUntrustedPrincipal,
   assertOwnerOnlyAccess,
   securePrivateKeyDir,
+  _withSidecarLock: withSidecarLock, // test seam
   _setWindowsAclTestHooks,
   _resetWindowsAclTestHooks,
   _resetBackendCache,

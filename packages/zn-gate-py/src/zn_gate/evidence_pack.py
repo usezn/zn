@@ -495,7 +495,20 @@ def write_evidence_pack(file_path: str, out_dir: str, *, since: Optional[str] = 
         e.pack_started = False  # type: ignore[attr-defined]  # nothing is on disk yet
         raise
 
-    existed = os.path.isdir(out_dir)
+    # lstat first: a link at the pack folder is refused before anything is created or chmod'ed, so its target
+    # (any folder of the user's) never has its mode changed.
+    try:
+        out_st: Optional[os.stat_result] = os.lstat(out_dir)
+    except FileNotFoundError:
+        out_st = None
+    except OSError as e:
+        e.pack_started = False  # type: ignore[attr-defined]  # nothing was written
+        raise
+    if out_st is not None and (stat.S_ISLNK(out_st.st_mode) or not stat.S_ISDIR(out_st.st_mode)):
+        err = OSError(errno.EPERM, f"{out_dir} is a link or not a folder. Use a new folder")
+        err.pack_started = False  # type: ignore[attr-defined]  # nothing was written
+        raise err
+    existed = out_st is not None
     try:
         os.makedirs(out_dir, mode=0o700, exist_ok=True)
         # A folder that already existed keeps its own mode: set it, then check it. If the folder is not private
