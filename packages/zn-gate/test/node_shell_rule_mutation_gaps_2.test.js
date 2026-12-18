@@ -44,3 +44,21 @@ test('a public key in a credential folder is not a credential, a private key is'
   assert.equal(kindOf('~/.ssh/id_rsa.pub', o), null);
   assert.equal(kindOf('~/.ssh/id_rsa', o), 'credential');
 });
+
+// ---- Windows-only guards (the platform is simulated, as the other Windows tests do) -------------------------------------
+
+function onPlatform(name, fn) {
+  const real = Object.getOwnPropertyDescriptor(process, 'platform');
+  Object.defineProperty(process, 'platform', { value: name, configurable: true });
+  try { return fn(); } finally { Object.defineProperty(process, 'platform', real); }
+}
+
+test('a Windows device path that names no drive is classified as unresolved', (t) => {
+  const o = project(t);
+  onPlatform('win32', () => {
+    assert.equal(kindOf('\\\\?\\Volume{00000000-0000-0000-0000-000000000000}\\notes.txt', o), 'unresolved');
+    assert.equal(kindOf('\\\\.\\PhysicalDrive0', o), 'unresolved');
+    assert.notEqual(kindOf('\\\\.\\NUL', o), 'unresolved');
+  });
+  assert.notEqual(kindOf('notes.txt', o), 'unresolved');
+});
