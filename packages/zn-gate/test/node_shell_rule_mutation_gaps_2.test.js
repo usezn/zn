@@ -191,3 +191,182 @@ test('a name glued to an option, a sed write or a PowerShell path helper is read
     "[IO.File]::ReadAllText('.\\app\\notes.txt')",
   ]) assert.ok(!refuses(o, c), c);
 });
+
+// ---- expansions that may spell a protected name (unitEnd, stripExpansions, cmd variables) -------------------------------------------
+
+// Every command below is judged the same with a .env holding a secret, one holding none and no .env (the name is the reason, not the file),
+// except that the cmd.exe spellings only apply where cmd is in play. X and Y are not set in the environment the hook sees; ZN_X is.
+const WILD_REFUSED = [
+  'cat .e$(echo \\n)v',
+  'cat .e${X:-\\n}v',
+  'cat .e${X:-\\\\}v',
+  'cat .e$(echo \\\\)v',
+  'cat .e${X:-(}n}v',
+  'cat .e${X:-n{}v',
+  'cat .e${X:-a(b}v',
+  'cat .e$()nv',
+  'cat .en$()v',
+  'cat .e${}v',
+  'cat .env$()',
+  'cat $()env',
+  "cmd /c ^type .env",
+  "cat .e${X}v",
+  "cat .e${X:-n}v",
+  "cat .e${X:-\"}\"n}v",
+  "cat .e${X:-'}'n}v",
+  "cat .e${X:-\\}n}v",
+  "cat .e${X:-'n'}v",
+  "cat .e${X:-\"n\"}v",
+  "cat .e${X:-$(echo ')')n}v",
+  "cat .e${X:-$(echo \")\")n}v",
+  "cat .e${X:-${Y:-n}}v",
+  "cat .e${X:-${Y:-${Z:-n}}}v",
+  "cat .e${X:-`echo n`}v",
+  "cat .e$(echo n)v",
+  "cat .e$(echo 'n)')v",
+  "cat .e$(echo \"n)\")v",
+  "cat .e$(echo \\)n)v",
+  "cat .e$(echo $(echo n))v",
+  "cat .e$(echo (n))v",
+  "cat .e$( (echo n) )v",
+  "cat .e$(case x in x) echo n;; esac)v",
+  "cat .e$(echo case)v",
+  "cat .e$(echo \"$(echo \")\")\")v",
+  "cat .e`echo n`v",
+  "cat .e`echo \\`n\\``v",
+  "cat \".e${X:-n}v\"",
+  "cat \".e$(echo \")\")v\"",
+  "cat '.e$X'v",
+  "cat .e\\${X}v",
+  "cat .e$Xv",
+  "cat .e$1v",
+  "cat .e$@v",
+  "cat .e$*v",
+  "cat .e$#v",
+  "cat .e$?v",
+  "cat .e$$v",
+  "cat .e$!v",
+  "cat .env${X}",
+  "cat ${X}env",
+  "cat ${X}.env",
+  "cat .${X}nv",
+  "cat .e${X}nv",
+  "cat .en${X}",
+  "cat .e${X}",
+  "cat ${X}nv",
+  "cat .e${X:=n}v",
+  "cat .e${X=n}v",
+  "cat .e${X:+n}v",
+  "cat .e${X+n}v",
+  "cat .e${X-n}v",
+  "cat ${X:-.e}nv",
+  "cat ${X:-\".\"}env",
+  "cat ${X:-'.'}env",
+  "cat $X${Y}env",
+  "cat .env.${X}",
+  "cat .env.$X",
+  "cat .env.${X}.example",
+  "cat .env${X}.sample",
+  "cat id_${X}sa",
+  "cat id_r${X}",
+  "cat id_rsa${X}",
+  "cat id_${X}",
+  "cat id_rsa_${X}",
+  "cat id_ed${X}",
+  "cat id_ecdsa_s${X}",
+  "cat .e${X}.local",
+  "cat '.e${X}v'",
+  "cat .e'${X}'v",
+  "cat \".e$X\"v",
+  "cat \".en$X\"",
+  "cat .e\"$X\"v",
+  "cat .e\"$X\"nv",
+  "cat \".e\"$X\"v\"",
+  "cmd /c type .en%zn_x%",
+  "cmd /c type .e%zn_x:~0,1%",
+  "cmd /c type .en%zn_x:~0%",
+  "cmd /c type .e%zn_x:~0,1%nv",
+  "cmd /c type .e%zn_x:v=n%v",
+  "cmd /c type .e%ZN_X:v=v%nv",
+  "cmd /c type .e%NOPE%nv",
+  "cmd /c type .e%nope:~0,1%nv",
+  "cmd /c type .e%zn_x:~1,0%nv",
+  "cmd /c type .e%zn_x:~0,1%nv.example",
+  "cmd /v:on /c type .e!zn_x:~0,0!nv",
+  "cmd /v:on /c type .e!zn_x!nv",
+];
+const WILD_ALLOWED = [
+  "cat \".e\\\"${X}v\"",
+  "cat \".e\\\\${X}v\"",
+  "cat config/${X}.json",
+  "cat ${CI_ENV}",
+  "cat $X",
+  "cat ${X}v",
+  "cat ${X",
+  "cat .e${X:-n",
+  "cat .e$(echo n",
+  "cat .e`echo n",
+  "cat .e$ v",
+  "cat .e$ nv",
+  "type .e%ZN_X%",
+  "type .en%zn_x%",
+  "type .e%zn_x:~0,1%",
+  "type .e%ZN_X:~0,1%v",
+];
+
+test('a name spelled with an expansion that can leave the protected name is refused, and the ones that cannot are not', (t) => {
+  const o = dotenvProject(t, PLAIN_SECRET);
+  o.env = { ZN_X: 'v' };
+  for (const c of WILD_REFUSED) assert.ok(refuses(o, c), 'refused: ' + c);
+  for (const c of WILD_ALLOWED) assert.ok(!refuses(o, c), 'allowed: ' + c);
+});
+
+// Names that only an expansion carries whole: the file's content decides (a .env with a secret is refused, one with none is not).
+const WHOLE_NAME_VIA_DEFAULT = [
+  'cat ${X:-.env}',
+  'cat ${1:-.env}',
+  'cat ${@:-.env}',
+  'cat ${X:=.env}',
+  'cat ${X-.env}',
+  'cat ${X:+.env}',
+  'cat ${X+.env}',
+  'cat ${X:-"${Y:-.env}"}',
+  "cat ${X:-'.env'}",
+  'cat ${X:-.e${Y:-nv}}',
+  '^type .e^nv & cmd /c rem',
+];
+const WHOLE_NAME_VIA_CMD_VARIABLE = [
+  'cmd /c type %zn_x:~0,4%',
+  'cmd /c type %ZN_X:~0,4%',
+  'cmd /c type %zn_x:null=.env%',
+  'cmd /c type %zn_x:x=.env%',
+  'cmd /c type %ZN_X:x=.env%',
+  'cmd /v:on /c type !zn_x:~0,4!',
+  'cmd /c type ^%zn_x:~0,4%',
+];
+// Spellings that cannot make a protected name, whatever the variable holds.
+const NEVER_A_NAME = [
+  'cat ".en${X}.example"',
+  'cat ${X%%a-.env}',
+  'cat ${X#a-.env}',
+  'cat ${#X-.env}',
+  'cat $(X-.env)',
+];
+
+test('an expansion that holds the whole name is judged by the file, and the spellings that cannot make a name pass', (t) => {
+  const withSecret = dotenvProject(t, PLAIN_SECRET);
+  const without = dotenvProject(t, NO_SECRET);
+  for (const o of [withSecret, without]) o.env = { ZN_X: '.env' };
+  for (const c of [...WHOLE_NAME_VIA_DEFAULT, ...WHOLE_NAME_VIA_CMD_VARIABLE]) {
+    assert.ok(refuses(withSecret, c), 'secret: ' + c);
+    assert.ok(!refuses(without, c), 'no secret: ' + c);
+  }
+  for (const c of NEVER_A_NAME) {
+    assert.ok(!refuses(withSecret, c), c);
+    assert.ok(!refuses(without, c), c);
+  }
+  // An environment variable that is set but holds no value is nothing, not the text "null".
+  const empty = dotenvProject(t, PLAIN_SECRET);
+  empty.env = { ZN_X: null };
+  assert.ok(!refuses(empty, 'cmd /c type %zn_x:null=.env%'));
+});
