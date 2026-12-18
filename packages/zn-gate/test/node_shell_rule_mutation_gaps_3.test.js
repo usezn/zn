@@ -2,7 +2,7 @@
 
 process.env.ZN_STATS = 'off';
 
-// Pins for the shell variable tracking, the nesting limits and PowerShell patterns, and the unknown-tool shell path of the hooks runner. Nothing is run. Fictitious values only.
+// Pins for guards of the shell rules and their adapters that no other test fixed: shell variable tracking, nesting limits, PowerShell patterns, the unknown-tool shell path of the hooks runner and the Copilot adapter. Nothing is run. Fictitious values only.
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -225,4 +225,64 @@ test('a tool call with an empty or blank tool name is refused', async (t) => {
     assert.equal(r.decision, 'deny', JSON.stringify(name));
     assert.match(r.reason, /could not read the tool name/);
   }
+});
+
+/* ------------------------------- Copilot adapter ------------------------------- */
+
+test('a value longer than the path limit is a name only when it starts like a path', () => {
+  const at = (n) => copilot.pathsOf({ foo: 'x/' + 'a'.repeat(n - 2) }, { loose: true }).paths.map((p) => p.length);
+  assert.deepEqual(at(4096), [4096]);
+  assert.deepEqual(at(4097), []);
+});
+
+test('a shell task with one string command is judged as typed and with every argument quoted', () => {
+  assert.equal(copilot.nestedCommand({ t: { command: "echo 'a b'" } }, WS), "echo 'a b'\n'echo '\"'\"'a b'\"'\"''");
+});
+
+test('an object without a command is not a task, whatever else it holds', () => {
+  assert.equal(copilot.nestedCommand({ x: { options: { foo: 1 } } }, WS), undefined);
+  assert.equal(copilot.nestedCommand({ x: { type: 5 } }, WS), undefined);
+});
+
+test('the environment of a task reaches its platform variants', () => {
+  const base = copilot.nestedCommand({ t: { command: 'echo hi', options: { env: { A: '1' } }, linux: { command: 'echo yo' } } }, WS);
+  assert.equal(base, "export A='1'; echo hi\nexport A='1'; 'echo hi'\nexport A='1'; echo yo\nexport A='1'; 'echo yo'");
+  const own = copilot.nestedCommand({ t: { command: 'echo hi', linux: { command: 'echo yo', options: { env: { B: '2' } } } } }, WS);
+  assert.equal(own, "echo hi\n'echo hi'\nexport B='2'; echo yo\nexport B='2'; 'echo yo'");
+  const none = copilot.nestedCommand({ t: { command: 'echo hi', linux: { command: 'echo yo' } } }, WS);
+  assert.equal(none, "echo hi\n'echo hi'\necho yo\n'echo yo'");
+});
+
+test('a task nested under an args key is still found, a task keeps its own args out of the walk', () => {
+  assert.equal(copilot.commandScan({ args: { command: 'echo hi' } }, WS).command, "echo hi\n'echo hi'");
+  const r = copilot.commandScan({ t: { command: 'echo hi', args: ['x'], linux: { command: 'echo yo' } } }, WS);
+  assert.equal(r.command, "'echo hi' x\necho hi x\n'echo hi' 'x'\n'echo yo' x\necho yo x\n'echo yo' 'x'");
+});
+
+test('names in a long text: every line only when asked, pieces between separators', () => {
+  assert.deepEqual(copilot.pathCandidatesOf('notes\n./a\nplain', false), ['./a']);
+  assert.deepEqual(copilot.pathCandidatesOf('notes\n./a\nplain', true), ['notes', './a', 'plain']);
+  assert.deepEqual(copilot.pathCandidatesOf('a,.env', true, true), ['a,.env', 'a', '.env']);
+});
+
+test('a file: address with a list is decoded whole and split, under any key', () => {
+  assert.deepEqual(copilot.pathsOf({ foo: 'file:///tmp/example/.env,notes.txt' }, { loose: true }),
+    { paths: ['/tmp/example/.env,notes.txt', '/tmp/example/.env'], bad: false });
+  assert.deepEqual(copilot.pathsOf({ file: 'file:///tmp/example/.env' }), { paths: ['/tmp/example/.env'], bad: false });
+});
+
+test('a call named in the post-tool event, without a result, is still a post-tool event', () => {
+  assert.equal(copilot.normalize({ hook_event_name: 'PostToolUse', tool_name: 'bash', tool_input: { command: 'ls' } }).event, 'post_tool');
+  assert.equal(copilot.normalize({ hookEventName: 'postToolUse', toolName: 'bash', toolArgs: '{"command":"ls"}' }).event, 'post_tool');
+});
+
+test('the tool name is read from either spelling, and a rewritten command is refused to be applied', () => {
+  assert.equal(copilot.normalize({ tool_name: 'bash', tool_input: { command: 'ls' }, hook_event_name: 'PreToolUse' }).toolName, 'bash');
+  const ev = copilot.normalize({ toolName: 'bash', toolArgs: { command: 'ls' }, hook_event_name: 'PreToolUse' });
+  assert.equal(ev.toolName, 'bash');
+  const wrap = copilot.respond({ decision: 'allow', event: ev, updatedInput: { command: 'zn run -- ls' }, kind: 'wrap' });
+  assert.equal(wrap.permissionDecision, 'deny');
+  assert.match(wrap.permissionDecisionReason, /zn run -- ls/);
+  const restore = copilot.respond({ decision: 'allow', event: ev, updatedInput: { command: 'ls' }, kind: 'restore' });
+  assert.equal(restore.permissionDecision, 'ask');
 });
