@@ -77,6 +77,7 @@ function winaclScripts() {
   try { winacl.ensurePrivate('C:\\x\\y', { tools: open, userSid: ME, dir: true }); } catch (_) { /* same */ }
   try { winacl.ensurePipe('\\\\.\\pipe\\zn-test', { tools, userSid: ME }); } catch (_) { /* same */ }
   try { winacl.scriptWriteRisk('C:\\x\\y.cmd', { tools, userSid: ME }); } catch (_) { /* same */ }
+  try { winacl.readLocalAccountSids(tools); } catch (_) { /* same */ }
   return seen;
 }
 
@@ -105,9 +106,10 @@ test('the lint itself finds cmdlets, aliases and Verb-Noun names, and ignores te
 test('every PowerShell script zn runs is free of cmdlets and aliases', () => {
   const all = scripts();
   assert.ok(Object.keys(all).length >= 16, Object.keys(all).join(','));
-  // read, account SID, read + set + read of an open folder, pipe, script folders
+  // read, account SID, read + set + read of an open folder, pipe, script folders, this machine's Administrator and Guest
   const vault = winaclScripts();
-  assert.equal(vault.length, 7);
+  assert.equal(vault.length, 8);
+  assert.ok(vault.some((c) => c.script.includes('RawSecurityDescriptor')));
   assert.ok(vault.some((c) => c.script.includes('SetAccessRuleProtection')) && vault.some((c) => c.script.includes('WindowsIdentity')));
   for (const [name, script] of Object.entries(all)) {
     assert.equal(typeof script, 'string', name);

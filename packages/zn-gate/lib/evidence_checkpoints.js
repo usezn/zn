@@ -23,7 +23,6 @@ const PACK_SIG_NAME = 'checkpoint.sig.json';
 const DEFAULT_INTERVAL_RECORDS = 100;
 const DEFAULT_INTERVAL_SECONDS = 3600;
 const OPENSSL_TIMEOUT_MS = 1000;
-const WIN_TOOL_TIMEOUT_MS = 5000;
 const WARN_INTERVAL_MS = 5 * 60 * 1000;
 
 const HEX64_RE = /^[0-9a-f]{64}$/;
@@ -339,22 +338,31 @@ function assertOwnerOnlyAccess(targetPath, { isDir = false } = {}) {
     } catch (e) {
       throw new Error(`Refused ${label}: its Windows ACL could not be checked (${e.message}): ${targetPath}`);
     }
+    const local = winacl().once(localWindowsAccountSids);
     let offender;
     try {
-      offender = sddlOwnerOnlyViolation(sddl, userSid);
+      offender = sddlOwnerOnlyViolation(sddl, userSid, local);
     } catch (e) {
       throw new Error(`Refused ${label}: its Windows ACL could not be parsed (${e.message}): ${targetPath}`);
     }
     if (offender !== null) {
       throw new Error(`Refused ${label} with a Windows ACL that grants access to ${offender}: ${targetPath}`);
     }
+    // The owner can always change the ACL: it must be the current account, SYSTEM or Administrators. A key
+    // directory must also be cut off from its parent's permissions and hold no inherited entry.
+    const w = winacl();
+    const issues = isDir ? w.problems(sddl, userSid, { dir: true, localSids: local }) : w.ownerProblems(sddl, userSid, { localSids: local });
+    if (issues.length) {
+      throw new Error(`Refused ${label} with an unsafe Windows ACL (${issues.slice(0, 2).join('; ')}): ${targetPath}`);
+    }
   }
 }
 
 /**
  * Makes the key directory private before any private key is written to it, then checks it.
- * Windows: removes inherited entries and grants the current account full control (inherited by
- * new files) with icacls, then checks the resulting ACL with the same rule as key loading.
+ * Windows: replaces the ACL with one protected entry that grants the current account full control
+ * (inherited by new files), through the system PowerShell (lib/vault/winacl.js), then checks the
+ * resulting ACL with the same rule as key loading.
  * POSIX: ensurePrivateDir already set mode 0700; the owner and mode are checked here.
  * Throws when the directory cannot be made private (fail closed).
  */
@@ -415,78 +423,56 @@ const FILE_WRITE_RIGHTS = 0x2 | 0x4 | 0x10000 | 0x40000 | 0x80000 | 0x2000000 | 
 const DIR_WRITE_RIGHTS = 0x40 | 0x10000 | 0x40000 | 0x80000 | 0x2000000 | 0x10000000 | 0x40000000;
 const DENY_ACE_TYPES = new Set(['D', 'OD', 'XD']);
 
-const _winHooks = { platform: null, readSddl: null, userSid: null, setDirAcl: null };
-let _cachedWinUserSid = null;
+// Test hooks (internal): platform override, SDDL reader, current-account SID, ACL writer and this
+// machine's LA/LG SIDs.
+const _winHooks = { platform: null, readSddl: null, userSid: null, setDirAcl: null, localSids: null };
 function _setWindowsAclTestHooks(hooks) {
   Object.assign(_winHooks, hooks || {});
-  _cachedWinUserSid = null;
 }
 function _resetWindowsAclTestHooks() {
   _winHooks.platform = null;
   _winHooks.readSddl = null;
   _winHooks.userSid = null;
   _winHooks.setDirAcl = null;
-  _cachedWinUserSid = null;
+  _winHooks.localSids = null;
 }
 function isWindowsPlatform() {
   return (_winHooks.platform || process.platform) === 'win32';
 }
 
-function windowsSystemTool(exeName) {
-  const sysRoot = process.env.SystemRoot && path.win32.isAbsolute(process.env.SystemRoot) ? process.env.SystemRoot : 'C:\\Windows';
-  return path.win32.join(sysRoot, 'System32', exeName);
-}
+// The Windows ACL helpers shared with the vault and the evidence pack: they read the account SID and
+// the SDDL with .NET calls in the system PowerShell taken from the kernel's \SystemRoot link, never
+// from PATH or the SystemRoot environment variable (lib/vault/winacl.js).
+const winacl = () => require('./vault/winacl');
 
 function currentWindowsUserSid() {
   if (typeof _winHooks.userSid === 'function') return _winHooks.userSid();
-  if (_cachedWinUserSid) return _cachedWinUserSid;
-  const out = execFileSync(windowsSystemTool('whoami.exe'), ['/user', '/fo', 'csv', '/nh'], {
-    encoding: 'utf8',
-    timeout: WIN_TOOL_TIMEOUT_MS,
-    stdio: ['ignore', 'pipe', 'pipe'],
-    windowsHide: true,
-  });
-  const m = /"(S-1-[0-9]+(?:-[0-9]+)+)"\s*$/m.exec(out);
-  if (!m) throw new Error('could not read the current account SID');
-  _cachedWinUserSid = m[1];
-  return _cachedWinUserSid;
+  const w = winacl();
+  return w.currentUserSidText(w.realTools());
 }
 
-function decodeToolText(buf) {
-  if (buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe) return buf.slice(2).toString('utf16le');
-  if (buf.length >= 2 && buf[1] === 0x00) return buf.toString('utf16le');
-  return buf.toString('utf8');
+// This machine's built-in Administrator and Guest SIDs (SDDL aliases LA and LG), read from the
+// system; null if unknown.
+function localWindowsAccountSids() {
+  if (typeof _winHooks.localSids === 'function') return _winHooks.localSids();
+  const w = winacl();
+  return w.readLocalAccountSids(w.realTools());
 }
 
-// Returns the SDDL DACL string of one file or directory (icacls /save), or throws.
+// Returns the SDDL (owner, group and access list) of one file or directory, or throws.
 function readWindowsSddl(targetPath) {
   if (typeof _winHooks.readSddl === 'function') return _winHooks.readSddl(targetPath);
-  return withPrivateTempDir((tmp) => {
-    const outFile = path.join(tmp, 'acl.txt');
-    execFileSync(windowsSystemTool('icacls.exe'), [targetPath, '/save', outFile, '/q'], {
-      timeout: WIN_TOOL_TIMEOUT_MS,
-      stdio: ['ignore', 'pipe', 'pipe'],
-      windowsHide: true,
-    });
-    const text = decodeToolText(fs.readFileSync(outFile));
-    const lines = text.split(/\r?\n/).filter((l) => l.length > 0);
-    const sddl = lines.find((l, i) => i > 0 && /^(?:O:|G:|D:)/.test(l));
-    if (!sddl) throw new Error('icacls returned no security descriptor');
-    return sddl;
-  });
+  const w = winacl();
+  return w.readSddlText(targetPath, w.realTools());
 }
 
-// Replaces a directory's ACL with one entry: full control for userSid, inherited by new files and
-// subfolders. Explicit entries for other accounts are not removed here; the caller's ACL check
-// refuses them.
+// Replaces a directory's ACL with one protected entry: full control for userSid, inherited by new
+// files and subfolders.
 function setWindowsOwnerOnlyDirAcl(dirPath, userSid) {
   if (typeof _winHooks.setDirAcl === 'function') return _winHooks.setDirAcl(dirPath, userSid);
   if (typeof userSid !== 'string' || !/^S-1-[0-9-]+$/.test(userSid)) throw new Error('no current account SID');
-  execFileSync(windowsSystemTool('icacls.exe'), [dirPath, '/inheritance:r', '/grant:r', `*${userSid}:(OI)(CI)F`, '/q'], {
-    timeout: WIN_TOOL_TIMEOUT_MS,
-    stdio: ['ignore', 'pipe', 'pipe'],
-    windowsHide: true,
-  });
+  const w = winacl();
+  w.setPrivateAcl(dirPath, true, userSid, w.realTools());
   return undefined;
 }
 
@@ -530,12 +516,17 @@ function parseSddlDacl(sddl) {
 // Owner-only rule for key files and the key directory: every entry that grants access to this
 // object must be for the current account, SYSTEM or Administrators. Returns the first other
 // principal found, or null.
-function sddlOwnerOnlyViolation(sddl, userSid) {
+// SDDL writes this machine's built-in Administrator (RID 500) and Guest (RID 501) as LA and LG.
+// They count as the current account only when localSids (this machine's SIDs for them, read from
+// the system) says so; without it, or when it fails, they are another account (fail closed).
+function sddlOwnerOnlyViolation(sddl, userSid, localSids) {
   if (typeof userSid !== 'string' || !/^S-1-[0-9-]+$/.test(userSid)) throw new Error('no current account SID');
   const allowed = new Set([userSid.toUpperCase(), SID_SYSTEM, SID_ADMINISTRATORS]);
+  const local = winacl().once(localSids);
   for (const ace of parseSddlDacl(sddl)) {
     if (DENY_ACE_TYPES.has(ace.type) || ace.inheritOnly) continue;
-    if (!allowed.has(ace.sid)) return ace.sid;
+    const sid = ace.sid === 'LA' || ace.sid === 'LG' ? winacl().machineAliasSid(ace.sid, userSid, local) : ace.sid;
+    if (!allowed.has(sid)) return ace.sid;
   }
   return null;
 }
@@ -1675,7 +1666,7 @@ function autoCheckpointDue(last, total, intervalRecords, intervalSeconds, nowMs)
  * Fail-open for the caller: it never throws. On any failure it signs nothing, prints a
  * rate-limited warning and backs off signing attempts for WARN_INTERVAL_MS. It signs only with
  * the native node:crypto backend (it never starts OpenSSL). On Windows, checking the key ACLs
- * runs whoami and icacls (only when a checkpoint is due). It never waits for the sidecar lock:
+ * runs the system PowerShell (only when a checkpoint is due). It never waits for the sidecar lock:
  * if another process holds it, this checkpoint is skipped and a later record retries.
  * Before signing, like createCheckpoint, it verifies the ledger hash chain and every existing
  * checkpoint, and it takes record_count and tip_record_hash from the same verified read of the

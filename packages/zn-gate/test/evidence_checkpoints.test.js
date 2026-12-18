@@ -615,7 +615,7 @@ test('Windows key ACL: only the current account, SYSTEM and Administrators; fail
   const keyFile = path.join(dir, 'k.key');
   fs.writeFileSync(keyFile, 'x', { mode: 0o600 });
   t.after(() => ck._resetWindowsAclTestHooks());
-  const goodSddl = `D:PAI(A;;FA;;;${user})(A;;FA;;;SY)(A;;FA;;;BA)`;
+  const goodSddl = `O:${user}G:SYD:PAI(A;;FA;;;${user})(A;;FA;;;SY)(A;;FA;;;BA)`;
 
   ck._setWindowsAclTestHooks({ platform: 'win32', userSid: () => user, readSddl: () => goodSddl });
   assert.doesNotThrow(() => ck.assertOwnerOnlyAccess(keyFile));
@@ -637,6 +637,120 @@ test('Windows key ACL: only the current account, SYSTEM and Administrators; fail
   ck._resetWindowsAclTestHooks();
 });
 
+const WIN_USER = 'S-1-5-21-1111-2222-3333-1001';
+const WIN_OTHER = 'S-1-5-21-1111-2222-3333-1002';
+const LOCAL_ADMIN = 'S-1-5-21-1111111111-2222222222-3333333333-500';
+const LOCAL_GUEST = 'S-1-5-21-1111111111-2222222222-3333333333-501';
+const DOMAIN_ADMIN = 'S-1-5-21-4444444444-5555555555-6666666666-500';
+const DOMAIN_GUEST = 'S-1-5-21-4444444444-5555555555-6666666666-501';
+const LOCAL_SIDS = { LA: LOCAL_ADMIN, LG: LOCAL_GUEST };
+
+test('Windows key ACL: the key owner must be trusted and a key folder must not inherit', (t) => {
+  const dir = tempDir(t, 'zn-ck-winowner-');
+  const keyFile = path.join(dir, 'k.key');
+  fs.writeFileSync(keyFile, 'x', { mode: 0o600 });
+  const keyDir = path.join(dir, 'keys');
+  fs.mkdirSync(keyDir, { mode: 0o700 });
+  t.after(() => ck._resetWindowsAclTestHooks());
+  ck._setWindowsAclTestHooks({ platform: 'win32', userSid: () => WIN_USER });
+  const check = (sddl, target, isDir) => {
+    ck._setWindowsAclTestHooks({ readSddl: () => sddl });
+    ck.assertOwnerOnlyAccess(target, { isDir });
+  };
+  for (const owner of [WIN_USER, 'SY', 'BA']) check(`O:${owner}G:SYD:PAI(A;;FA;;;${WIN_USER})`, keyFile, false);
+  check(`O:${WIN_USER}G:SYD:PAI(A;OICI;FA;;;${WIN_USER})`, keyDir, true);
+  // A key file inside a private folder carries inherited entries for trusted accounts: fine.
+  check(`O:${WIN_USER}G:SYD:AI(A;ID;FA;;;${WIN_USER})(A;ID;FA;;;SY)`, keyFile, false);
+  // Owner is another account (it can rewrite the ACL), a group, or missing from the descriptor.
+  for (const ownerPart of [`O:${WIN_OTHER}G:SY`, 'O:BUG:SY', '']) {
+    for (const [target, isDir] of [[keyFile, false], [keyDir, true]]) {
+      assert.throws(() => check(`${ownerPart}D:PAI(A;;FA;;;${WIN_USER})`, target, isDir), /unsafe Windows ACL/);
+    }
+  }
+  // A key folder that inherits from its parent, or holds an inherited entry, is refused.
+  assert.throws(() => check(`O:${WIN_USER}G:SYD:AI(A;OICI;FA;;;${WIN_USER})`, keyDir, true), /inherits permissions/);
+  assert.throws(() => check(`O:${WIN_USER}G:SYD:PAI(A;OICIID;FA;;;${WIN_USER})(A;OICI;FA;;;SY)`, keyDir, true), /inherited entry/);
+});
+
+test('Windows key ACL: LA and LG are this machine\'s accounts, read from the system, never derived from the account SID', (t) => {
+  const sddl = 'O:LAG:SYD:PAI(A;;FA;;;LA)';
+  const local = () => LOCAL_SIDS;
+  // The machine's built-in Administrator running zn: its own entries are written as LA.
+  assert.equal(ck.sddlOwnerOnlyViolation(sddl, LOCAL_ADMIN, local), null);
+  assert.equal(ck.sddlOwnerOnlyViolation('D:PAI(A;;FA;;;LG)', LOCAL_GUEST, local), null);
+  // A domain account with RID 500 or 501 is not this machine's Administrator or Guest.
+  assert.equal(ck.sddlOwnerOnlyViolation(sddl, DOMAIN_ADMIN, local), 'LA');
+  assert.equal(ck.sddlOwnerOnlyViolation('D:PAI(A;;FA;;;LG)', DOMAIN_GUEST, local), 'LG');
+  // An ordinary account: LA and LG are other accounts.
+  assert.equal(ck.sddlOwnerOnlyViolation(`D:PAI(A;;FA;;;${WIN_USER})(A;;FR;;;LA)`, WIN_USER, local), 'LA');
+  // The built-in Administrator is not the Guest.
+  assert.equal(ck.sddlOwnerOnlyViolation('D:PAI(A;;FA;;;LG)', LOCAL_ADMIN, local), 'LG');
+  // Unknown machine SIDs (no lookup, no answer, a failure, odd SIDs): fail closed.
+  const broken = () => { throw new Error('no PowerShell'); };
+  for (const l of [undefined, () => null, broken, () => ({ LA: DOMAIN_ADMIN, LG: DOMAIN_GUEST }), () => ({ LA: LOCAL_GUEST, LG: LOCAL_ADMIN })]) {
+    assert.equal(ck.sddlOwnerOnlyViolation(sddl, LOCAL_ADMIN, l), 'LA');
+  }
+  // Read once per check, and only when the account's RID could match.
+  const calls = [];
+  const counted = () => { calls.push(1); return LOCAL_SIDS; };
+  assert.equal(ck.sddlOwnerOnlyViolation(`D:PAI(A;;FA;;;${WIN_USER})(A;;FR;;;LA)(A;;FR;;;LG)`, WIN_USER, counted), 'LA');
+  assert.deepEqual(calls, []);
+  assert.equal(ck.sddlOwnerOnlyViolation('D:PAI(A;;FA;;;LA)(A;;FA;;;LA)(A;;FA;;;SY)', LOCAL_ADMIN, counted), null);
+  assert.deepEqual(calls, [1]);
+
+  // The whole key check: owner and entries resolved through the same lookup.
+  const dir = tempDir(t, 'zn-ck-winla-');
+  const keyFile = path.join(dir, 'k.key');
+  fs.writeFileSync(keyFile, 'x', { mode: 0o600 });
+  const keyDir = path.join(dir, 'keys');
+  fs.mkdirSync(keyDir, { mode: 0o700 });
+  t.after(() => ck._resetWindowsAclTestHooks());
+  let reads = 0;
+  ck._setWindowsAclTestHooks({ platform: 'win32', userSid: () => LOCAL_ADMIN, readSddl: () => sddl, localSids: () => { reads += 1; return LOCAL_SIDS; } });
+  assert.doesNotThrow(() => ck.assertOwnerOnlyAccess(keyFile));
+  assert.doesNotThrow(() => ck.assertOwnerOnlyAccess(keyDir, { isDir: true }));
+  assert.equal(reads, 2); // once per checked path
+  ck._setWindowsAclTestHooks({ userSid: () => DOMAIN_ADMIN });
+  assert.throws(() => ck.assertOwnerOnlyAccess(keyFile), /grants access to LA/);
+  ck._setWindowsAclTestHooks({ userSid: () => LOCAL_ADMIN, readSddl: () => `O:LAG:SYD:PAI(A;;FA;;;${LOCAL_ADMIN})` });
+  assert.doesNotThrow(() => ck.assertOwnerOnlyAccess(keyFile));
+  ck._setWindowsAclTestHooks({ localSids: () => null });
+  assert.throws(() => ck.assertOwnerOnlyAccess(keyFile), /unsafe Windows ACL \(owner is LA\)/);
+  ck._setWindowsAclTestHooks({ localSids: () => { throw new Error('PowerShell missing'); } });
+  assert.throws(() => ck.assertOwnerOnlyAccess(keyFile), /owner is LA/);
+});
+
+test('Windows key ACL: the account SID, the ACL and the machine accounts come from the system PowerShell, not SystemRoot', (t) => {
+  const winacl = require('../lib/vault/winacl');
+  // The real readers go through lib/vault/winacl.js, whose PowerShell comes from the kernel link.
+  const src = fs.readFileSync(path.join(__dirname, '..', 'lib', 'evidence_checkpoints.js'), 'utf8');
+  assert.doesNotMatch(src, /icacls|whoami|process\.env\.SystemRoot/);
+  // The machine accounts: one .NET call, validated, and refused when odd.
+  const PS = 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe';
+  const tools = (stdout, status = 0) => ({ powershell: PS, run: (file, args) => { assert.equal(file, PS); assert.match(args[args.length - 1], /RawSecurityDescriptor\]::new\('O:LAG:LG'\)/); return { status, stdout, stderr: '' }; } });
+  assert.deepEqual(winacl.readLocalAccountSids(tools(`${LOCAL_ADMIN.toLowerCase()} ${LOCAL_GUEST}\r\n`)), LOCAL_SIDS);
+  for (const [out, status] of [[`${LOCAL_GUEST} ${LOCAL_ADMIN}`, 0], [LOCAL_ADMIN, 0], ['', 0], [`${LOCAL_ADMIN} ${LOCAL_GUEST}`, 1], [`S-1-5-32-544 ${LOCAL_GUEST}`, 0], [`${LOCAL_ADMIN} ${LOCAL_GUEST} x`, 0]]) {
+    assert.equal(winacl.readLocalAccountSids(tools(out, status)), null, out);
+  }
+  assert.equal(winacl.readLocalAccountSids({ powershell: null, run: () => assert.fail('no run') }), null);
+  t.after(() => winacl._forget());
+});
+
+test('real Windows: this machine\'s Administrator and Guest are resolved by the system', { skip: process.platform !== 'win32' }, () => {
+  const winacl = require('../lib/vault/winacl');
+  winacl._forget();
+  const tools = winacl.realTools();
+  const sids = winacl.readLocalAccountSids(tools);
+  assert.ok(sids, 'the SDDL parser did not resolve LA and LG');
+  assert.match(sids.LA, /^S-1-5-21-\d+-\d+-\d+-500$/);
+  assert.match(sids.LG, /^S-1-5-21-\d+-\d+-\d+-501$/);
+  assert.equal(sids.LA.replace(/-500$/, ''), sids.LG.replace(/-501$/, '')); // one machine domain
+  const me = winacl.currentUserSidText(tools);
+  // The real lookup, through the checkpoint check: LA is trusted only when this account is it.
+  const v = ck.sddlOwnerOnlyViolation('O:LAG:SYD:PAI(A;;FA;;;LA)', me, () => winacl.readLocalAccountSids(tools));
+  assert.equal(v, me.toUpperCase() === sids.LA ? null : 'LA');
+});
+
 test('Windows keygen and rotation: owner-only ACL set and checked before keys are kept; refusal removes what was written', (t) => {
   const backend = ck.probeBackend({ allowSubprocess: false });
   if (!backend.available) {
@@ -644,8 +758,8 @@ test('Windows keygen and rotation: owner-only ACL set and checked before keys ar
     return;
   }
   const user = 'S-1-5-21-1111-2222-3333-1001';
-  const goodSddl = `D:PAI(A;OICI;FA;;;${user})`;
-  const inheritedPermissive = `D:AI(A;ID;FA;;;${user})(A;OICIID;0x1200a9;;;BU)`;
+  const goodSddl = `O:${user}G:SYD:PAI(A;OICI;FA;;;${user})`;
+  const inheritedPermissive = `O:${user}G:SYD:AI(A;ID;FA;;;${user})(A;OICIID;0x1200a9;;;BU)`;
   const verifyLedgerFn = evidence.verifyEvidenceLedger;
   const keyFiles = (keyDir) => (fs.existsSync(keyDir) ? fs.readdirSync(keyDir).filter((f) => /\.(key|pub)$/.test(f)) : []);
   t.after(() => ck._resetWindowsAclTestHooks());

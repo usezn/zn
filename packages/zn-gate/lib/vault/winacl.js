@@ -33,9 +33,11 @@ const { CODES, znError } = require('../errors');
 const SYSTEM_SID = 'S-1-5-18';
 const ADMINS_SID = 'S-1-5-32-544';
 // SDDL writes some accounts as two-letter aliases. Fixed ones map to one SID everywhere; LA and LG (the machine's own Administrator,
-// RID 500, and Guest, RID 501) depend on the machine, so they are resolved with the current user's own domain prefix. The SDDL form
-// uses LA for the user itself on a machine where the user is the built-in Administrator (GitHub's Windows runners). Any alias not
-// listed stays unresolved and is therefore never trusted.
+// RID 500, and Guest, RID 501) depend on the machine. The SDDL form uses LA for the user itself on a machine where the user is the
+// built-in Administrator (GitHub's Windows runners). They count as the current user only when Windows itself resolves them to its
+// SID (see localAccountSids), never by reusing the current user's SID prefix: for a domain account that prefix is the domain's, and
+// the domain's Administrator or Guest would be taken for this machine's own. When they cannot be resolved they match no account.
+// Any alias not listed stays unresolved and is therefore never trusted.
 const ALIASES = {
   SY: SYSTEM_SID, BA: ADMINS_SID, BU: 'S-1-5-32-545', BG: 'S-1-5-32-546', PU: 'S-1-5-32-547', AU: 'S-1-5-11', WD: 'S-1-1-0',
   OW: 'S-1-3-4', CO: 'S-1-3-0', CG: 'S-1-3-1', IU: 'S-1-5-4', NU: 'S-1-5-2', AN: 'S-1-5-7', LS: 'S-1-5-19', NS: 'S-1-5-20',
@@ -81,14 +83,22 @@ function fail(what, detail) {
 const SID_SCRIPT = "$ErrorActionPreference='Stop'; [Console]::Out.Write([System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value)";
 
 /** SID of the current user, from the process token (.NET WindowsIdentity). */
-function currentUserSid(tools) {
+function currentUserSidText(tools) {
   if (sidMemo && tools.run === defaultRun) return sidMemo;
-  if (!tools.powershell) throw fail('the vault', 'the system PowerShell was not found');
+  if (!tools.powershell) throw new Error('the system PowerShell was not found');
   const r = tools.run(tools.powershell, ['-NoProfile', '-NonInteractive', '-Command', SID_SCRIPT]);
   const m = /^(S-1-\d+(?:-\d+)+)$/.exec(String(r.stdout || '').trim());
-  if (r.status !== 0 || !m) throw fail('the vault', 'could not read the account SID');
+  if (r.status !== 0 || !m) throw new Error('could not read the account SID');
   if (tools.run === defaultRun) sidMemo = m[1];
   return m[1];
+}
+
+function currentUserSid(tools) {
+  try {
+    return currentUserSidText(tools);
+  } catch (e) {
+    throw fail('the vault', e.message);
+  }
 }
 
 /** SDDL of the owner and access list of a path: {owner, flags, aces:[{type, flags, rights, sid}]}. */
@@ -112,22 +122,93 @@ function parseSddl(sddl) {
   return { owner: o ? o[1] : null, hasDacl: true, flags, aces };
 }
 
-function norm(id, userSid) {
+const machineSidRe = (rid) => new RegExp('^S-1-5-21-\\d+-\\d+-\\d+-' + rid + '$');
+
+/** fn, called at most once; an error counts as null (unknown). */
+function once(fn) {
+  if (typeof fn !== 'function') return null;
+  let done = false;
+  let value = null;
+  return () => {
+    if (!done) {
+      done = true;
+      try { value = fn(); } catch (_) { value = null; } // unknown machine SIDs only mean the aliases match no account
+    }
+    return value;
+  };
+}
+
+/**
+ * {LA: sid, LG: sid}: this machine's built-in Administrator and Guest, as convert(alias) gives them; null when either is missing,
+ * fails or is not a machine account SID with the right RID.
+ */
+function localAccountSids(convert) {
+  const out = {};
+  for (const [alias, rid] of Object.entries(MACHINE_RIDS)) {
+    let sid;
+    try { sid = String(convert(alias) || '').trim().toUpperCase(); } catch (_) { return null; }
+    if (!machineSidRe(rid).test(sid)) return null;
+    out[alias] = sid;
+  }
+  return out;
+}
+
+// The SDDL parser of Windows (ConvertStringSecurityDescriptorToSecurityDescriptorW, behind .NET's RawSecurityDescriptor) defines the
+// LA and LG constants and resolves them to this machine's own accounts; SecurityIdentifier does not accept them. Only .NET, no cmdlet.
+const LOCAL_SIDS_SCRIPT = "$ErrorActionPreference='Stop'; $d = [System.Security.AccessControl.RawSecurityDescriptor]::new('O:LAG:LG'); [Console]::Out.Write($d.Owner.Value + ' ' + $d.Group.Value)";
+let localMemo = null; // this machine's LA and LG, once read with the real tools
+
+/** This machine's LA and LG SIDs, asked of Windows through the system PowerShell; null when they cannot be read. */
+function readLocalAccountSids(tools) {
+  if (!tools || !tools.powershell) return null;
+  if (localMemo && tools.run === defaultRun) return localMemo;
+  const r = tools.run(tools.powershell, ['-NoProfile', '-NonInteractive', '-Command', LOCAL_SIDS_SCRIPT]);
+  if (!r || r.status !== 0) return null;
+  const parts = String(r.stdout || '').trim().split(/\s+/);
+  const sids = localAccountSids((alias) => (alias === 'LA' ? parts[0] : parts[1]));
+  if (sids && parts.length === 2 && tools.run === defaultRun) localMemo = sids;
+  return parts.length === 2 ? sids : null;
+}
+
+/** The lookup to use: opts.localSids when given (tests), else the tools' PowerShell. */
+function localSidsFor(tools, opts) {
+  if (opts && typeof opts.localSids === 'function') return opts.localSids;
+  return () => readLocalAccountSids(tools);
+}
+
+/**
+ * The SID that LA or LG stands for when it may be the current account; otherwise the alias itself, which matches no account.
+ * The alias can only be the current account when that account's SID ends in the same RID; its SID is then read from the system
+ * (localSids), never built from the current account's SID prefix. Unknown means unresolved.
+ */
+function machineAliasSid(alias, userSid, localSids) {
+  const t = String(alias || '').trim().toUpperCase();
+  const rid = MACHINE_RIDS[t];
+  const me = String(userSid || '').trim().toUpperCase();
+  if (!rid || typeof localSids !== 'function' || !machineSidRe(rid).test(me)) return t;
+  let sids;
+  try { sids = localSids(); } catch (_) { return t; }
+  const sid = String((sids && sids[t]) || '').trim().toUpperCase();
+  return machineSidRe(rid).test(sid) ? sid : t;
+}
+
+function norm(id, userSid, localSids) {
   const t = String(id || '').trim().toUpperCase();
   if (ALIASES[t]) return ALIASES[t];
-  if (MACHINE_RIDS[t]) {
-    const m = /^(S-1-5-21-\d+-\d+-\d+)-\d+$/.exec(String(userSid || '').trim().toUpperCase());
-    return m ? m[1] + '-' + MACHINE_RIDS[t] : t;
-  }
+  if (MACHINE_RIDS[t]) return machineAliasSid(t, userSid, localSids);
   return t;
 }
 
-/** Problems with an SDDL, as short strings; an empty list means private. */
+/**
+ * Problems with an SDDL, as short strings; an empty list means private. opts.localSids returns this machine's LA and LG SIDs
+ * (see localAccountSids); without it those aliases are never trusted.
+ */
 function problems(sddl, userSid, opts) {
   const acl = parseSddl(sddl);
   const out = [];
   const me = norm(userSid);
-  const trusted = (id) => { const n = norm(id, me); return n === me || n === SYSTEM_SID || n === ADMINS_SID; };
+  const local = once(opts && opts.localSids);
+  const trusted = (id) => { const n = norm(id, me, local); return n === me || n === SYSTEM_SID || n === ADMINS_SID; };
   if (!acl.hasDacl) return ['no access list (open to everyone)'];
   if (!acl.owner || !trusted(acl.owner)) out.push('owner is ' + (acl.owner || 'unknown'));
   if (opts && opts.dir && !/P/.test(acl.flags.replace(/AI|AR|NO_ACCESS_CONTROL/g, ''))) out.push('inherits permissions from its parent');
@@ -140,18 +221,36 @@ function problems(sddl, userSid, opts) {
   return out;
 }
 
+/** Problem with the owner of an SDDL (not the current account, SYSTEM or Administrators); empty when fine. */
+function ownerProblems(sddl, userSid, opts) {
+  const owner = parseSddl(sddl).owner;
+  if (!owner) return ['owner is unknown'];
+  const me = norm(userSid);
+  const n = norm(owner, me, once(opts && opts.localSids));
+  return n === me || n === SYSTEM_SID || n === ADMINS_SID ? [] : ['owner is ' + owner];
+}
+
 // PowerShell text without a cmdlet (Get-Acl, New-Object... belong to modules, and Windows PowerShell 5.1 searches the user's own
 // Documents\WindowsPowerShell\Modules first, where a module planted by the same account would answer in their place): only .NET.
 // Sections 14 = Access, Owner, Group: the same SDDL that Get-Acl(...).Sddl gave.
 const SDDL_FN = "function sd($p) { if (([int][System.IO.File]::GetAttributes($p) -band 16) -ne 0) { $a = [System.IO.DirectoryInfo]::new($p).GetAccessControl() } else { $a = [System.IO.FileInfo]::new($p).GetAccessControl() }; return $a.GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]14) }; ";
 
-function readSddl(target, tools) {
-  if (!tools.powershell) throw fail(target, 'the system PowerShell was not found');
+/** SDDL (owner, group, access list) of a path; throws a plain Error with a short reason when it cannot be read. */
+function readSddlText(target, tools) {
+  if (!tools.powershell) throw new Error('the system PowerShell was not found');
   const script = "$ErrorActionPreference='Stop'; " + SDDL_FN + '[Console]::Out.Write((sd $env:ZN_ACL_PATH))';
   const r = tools.run(tools.powershell, ['-NoProfile', '-NonInteractive', '-Command', script], { ZN_ACL_PATH: target });
   const text = String(r.stdout || '').trim();
-  if (r.status !== 0 || !/D:/.test(text)) throw fail(target, 'could not read its permissions' + why(r));
+  if (r.status !== 0 || !/D:/.test(text)) throw new Error('could not read its permissions' + why(r));
   return text;
+}
+
+function readSddl(target, tools) {
+  try {
+    return readSddlText(target, tools);
+  } catch (e) {
+    throw fail(target, e.message);
+  }
 }
 
 // A new access list that replaces the old one: protected from inheritance, with one FullControl entry for the account (inherited by
@@ -176,10 +275,19 @@ const PRIVATE_SCRIPT = [
   '}',
 ].join('\n');
 
-function applyAcl(target, isDir, userSid, tools) {
-  if (!tools.powershell) throw fail(target, 'the system PowerShell was not found');
+/** Sets the protected owner-only list; throws a plain Error with a short reason when it cannot. */
+function setPrivateAcl(target, isDir, userSid, tools) {
+  if (!tools.powershell) throw new Error('the system PowerShell was not found');
   const r = tools.run(tools.powershell, ['-NoProfile', '-NonInteractive', '-Command', PRIVATE_SCRIPT], { ZN_ACL_PATH: target, ZN_ACL_SID: userSid, ZN_ACL_DIR: isDir ? '1' : '0' });
-  if (r.status !== 0) throw fail(target, 'could not set its permissions' + why(r));
+  if (r.status !== 0) throw new Error('could not set its permissions' + why(r));
+}
+
+function applyAcl(target, isDir, userSid, tools) {
+  try {
+    setPrivateAcl(target, isDir, userSid, tools);
+  } catch (e) {
+    throw fail(target, e.message);
+  }
 }
 
 /**
@@ -194,11 +302,12 @@ function ensurePrivate(target, opts) {
   const tools = o.tools || realTools();
   const sid = o.userSid || currentUserSid(tools);
   if (!SID_RE.test(sid)) throw fail(target, 'unexpected account SID');
+  const po = Object.assign({}, o, { localSids: once(localSidsFor(tools, o)) });
   // Already private (the usual case after the first run): nothing to change.
-  let issues = problems(readSddl(target, tools), sid, o);
+  let issues = problems(readSddl(target, tools), sid, po);
   if (issues.length) {
     applyAcl(target, !!o.dir, sid, tools);
-    issues = problems(readSddl(target, tools), sid, o);
+    issues = problems(readSddl(target, tools), sid, po);
     if (issues.length) throw fail(target, issues.slice(0, 2).join('; '));
   }
   if (!o.tools) ok.add(key);
@@ -236,7 +345,7 @@ function ensurePipe(address, opts) {
   const r = tools.run(tools.powershell, ['-NoProfile', '-NonInteractive', '-Command', script], { ZN_ACL_PATH: address, ZN_ACL_SID: sid });
   const text = String(r.stdout || '').trim();
   if (r.status !== 0 || !/D:/.test(text)) throw fail('the daemon pipe', 'could not set its permissions' + why(r));
-  const issues = problems(text, sid, {});
+  const issues = problems(text, sid, { localSids: localSidsFor(tools, o) });
   if (issues.length) throw fail('the daemon pipe', issues.slice(0, 2).join('; '));
 }
 
@@ -244,7 +353,7 @@ function ensurePipe(address, opts) {
 function verifyPrivate(target, opts) {
   const o = opts || {};
   const tools = o.tools || realTools();
-  return problems(readSddl(target, tools), o.userSid || currentUserSid(tools), o);
+  return problems(readSddl(target, tools), o.userSid || currentUserSid(tools), Object.assign({}, o, { localSids: localSidsFor(tools, o) }));
 }
 
 /* ------------------------ scripts (.cmd, .bat) ------------------------ */
@@ -280,9 +389,10 @@ function rightsMask(r) {
  * or that another principal owns; warn = first path where the current user can
  * (and nobody else outside SYSTEM, administrators and the installer service).
  */
-function scriptEntriesRisk(entries, userSid) {
+function scriptEntriesRisk(entries, userSid, localSids) {
   const me = norm(userSid);
-  const fix = (id) => norm(id, me); // norm already maps the CO and OW aliases to their SIDs
+  const local = once(localSids);
+  const fix = (id) => norm(id, me, local); // norm already maps the CO and OW aliases to their SIDs; LA and LG as problems() does
   const trusted = (id) => { const n = fix(id); return n === me || n === SYSTEM_SID || n === ADMINS_SID || TRUSTED_EXTRA.has(n); };
   let warn = null;
   for (const e of entries) {
@@ -330,7 +440,11 @@ function scriptWriteRisk(target, opts) {
     if (m) entries.push({ dir: m[1] === 'D', path: m[2], sddl: m[3] });
   }
   if (r.status !== 0 || entries.length === 0 || entries[0].dir) return { deny: target + ' (its permissions could not be read' + why(r) + ')', warn: null };
-  return scriptEntriesRisk(entries, sid);
+  return scriptEntriesRisk(entries, sid, localSidsFor(tools, o));
 }
 
-module.exports = { scriptWriteRisk, scriptEntriesRisk, rightsMask, ensurePrivate, ensurePipe, verifyPrivate, parseSddl, problems, currentUserSid, realTools, _forget: () => { ok.clear(); sidMemo = null; } };
+module.exports = {
+  scriptWriteRisk, scriptEntriesRisk, rightsMask, ensurePrivate, ensurePipe, verifyPrivate, parseSddl, problems, currentUserSid, realTools,
+  ownerProblems, readSddlText, setPrivateAcl, currentUserSidText, localAccountSids, readLocalAccountSids, machineAliasSid, once, SYSTEM_SID, ADMINS_SID,
+  _forget: () => { ok.clear(); sidMemo = null; localMemo = null; },
+};
