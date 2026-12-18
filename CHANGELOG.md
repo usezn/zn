@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- `zn vault purge` no longer says it deleted files that another purge running at the same time removed: the count now covers only the files that run deleted, and the message says so. At the confirmation prompt, Ctrl-D now prints "Input ended. Nothing was purged." (`zn vault reset`: "Input ended. Nothing was reset.") and Ctrl-C prints "Cancelled. Nothing was purged.", both on a new line and with a non-zero exit, instead of "phrase did not match" or no message at all.
 - `zn start` now names the audit database file and the likely cause when another zn process holds it, and says how to stop that process or use a different file with `--db-path`.
 
 ### Changed

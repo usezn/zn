@@ -527,3 +527,77 @@ test('purge: a real SIGTERM sent to a child mid-purge leaves either everything o
   assert.deepEqual(s.left(), []);
   assert.match(r.stdout, /not left half deleted/);
 });
+
+test('purge: two purges at the same time; the one that reaches files the other removed does not count them', async (t) => {
+  const s = setup(t);
+  s.fill();
+  const total = purge.targets({}).files.length;
+  const real = fs.unlinkSync;
+  let rival = null;
+  let inRival = false;
+  // The second purge starts after the first has listed the files and before it deletes the first one.
+  fs.unlinkSync = (f) => {
+    if (!inRival && !rival) {
+      inRival = true;
+      try { rival = purge.removeAll({}); } finally { inRival = false; }
+    }
+    return real(f);
+  };
+  const lines = [];
+  let code;
+  try { code = await purge.purgeVault({ yes: true }, person({ out: (l) => lines.push(l) })); } finally { fs.unlinkSync = real; }
+  const rr = await rival;
+  assert.equal(rr.removed.length, total, 'the first purge deleted every file');
+  assert.equal(rr.left.length, 0);
+  assert.equal(code, 0);
+  assert.deepEqual(s.left(), []);
+  const text = lines.join('\n');
+  assert.match(text, /Nothing was deleted by this run/, text);
+  assert.doesNotMatch(text, /Purged: [1-9]\d* files? deleted/, text);
+});
+
+test('purge: Ctrl-D at the phrase prompt says the input ended; Ctrl-C says cancelled; nothing is deleted', async (t) => {
+  const s = setup(t);
+  s.fill();
+  const before = tree(s.znHome);
+  const eof = [];
+  assert.equal(await purge.purgeVault({}, person({ ask: async () => null, out: (l) => eof.push(l) })), 1);
+  assert.ok(eof.includes('\nInput ended. Nothing was purged.'), eof.join('\n'));
+  const cancel = [];
+  assert.equal(await purge.purgeVault({}, person({ ask: async () => reset.ASK_CANCELLED, out: (l) => cancel.push(l) })), 1);
+  assert.ok(cancel.includes('\nCancelled. Nothing was purged.'), cancel.join('\n'));
+  assert.doesNotMatch(eof.concat(cancel).join('\n'), /phrase did not match/);
+  assert.deepEqual(tree(s.znHome), before);
+});
+
+test('reset: Ctrl-D and Ctrl-C at the phrase prompt say so and change nothing', async (t) => {
+  const s = setup(t);
+  s.fill();
+  const before = tree(s.znHome);
+  const eof = [];
+  assert.equal(await reset.resetVault({}, person({ ask: async () => null, out: (l) => eof.push(l) })), 1);
+  assert.ok(eof.includes('\nInput ended. Nothing was reset.'), eof.join('\n'));
+  const cancel = [];
+  assert.equal(await reset.resetVault({}, person({ ask: async () => reset.ASK_CANCELLED, out: (l) => cancel.push(l) })), 1);
+  assert.ok(cancel.includes('\nCancelled. Nothing was reset.'), cancel.join('\n'));
+  assert.deepEqual(tree(s.znHome), before);
+});
+
+test('askLine: a line is returned; end of input gives null; Ctrl-C gives the cancel value and removes its handler', async () => {
+  const { PassThrough, Writable } = require('stream');
+  const sink = new Writable({ write(c, e, cb) { cb(); } });
+  const a = new PassThrough();
+  const pa = reset.askLine('Q: ', { stdin: a, stderr: sink });
+  a.write('purge my vault\n');
+  assert.equal(await pa, 'purge my vault');
+  const b = new PassThrough();
+  const pb = reset.askLine('Q: ', { stdin: b, stderr: sink });
+  b.end();
+  assert.equal(await pb, null);
+  const before = process.listenerCount('SIGINT');
+  const c = new PassThrough();
+  const pc = reset.askLine('Q: ', { stdin: c, stderr: sink });
+  process.emit('SIGINT');
+  assert.equal(await pc, reset.ASK_CANCELLED);
+  assert.equal(process.listenerCount('SIGINT'), before, 'the SIGINT listener is removed after the answer');
+});

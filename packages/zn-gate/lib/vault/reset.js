@@ -76,15 +76,32 @@ function backup(files, opts, now) {
   return dir;
 }
 
+/** What askLine resolves with when the person presses Ctrl-C at the prompt. */
+const ASK_CANCELLED = Symbol('ask-cancelled');
+
+/**
+ * One line typed at the prompt. Resolves with the line; with null when the input ends (Ctrl-D, or the
+ * end of stdin); with ASK_CANCELLED on Ctrl-C. Ctrl-C is caught here, so the process does not end
+ * without a word: the caller says what happened. The caller prints the message on a new line.
+ */
 function askLine(question, io) {
   const input = io.stdin || process.stdin;
   const output = io.stderr || process.stderr;
   return new Promise((resolve) => {
     const rl = readline.createInterface({ input, output, terminal: false });
+    let done = false;
+    const onInt = () => finish(ASK_CANCELLED, true);
+    const finish = (value, closeReader) => {
+      if (done) return;
+      done = true;
+      process.removeListener('SIGINT', onInt);
+      if (closeReader) rl.close();
+      resolve(value);
+    };
+    process.on('SIGINT', onInt);
+    rl.once('line', (l) => finish(l, true));
+    rl.once('close', () => finish(null, false));
     output.write(question);
-    let got = false;
-    rl.once('line', (l) => { got = true; rl.close(); resolve(l); });
-    rl.once('close', () => { if (!got) resolve(''); });
   });
 }
 
@@ -110,6 +127,8 @@ async function resetVault(opts, io) {
   if (backend && backend !== 'passphrase') out('  - The old vault key stays in your ' + backend + ' keychain until you run `' + zn('unlock') + '` to create the new vault; it is replaced then, and after that the backup cannot be opened.');
   out('  - Your .env files and shadowed projects keep their markers; store the values again afterwards.');
   const answer = await (i.ask || ((q) => askLine(q, i)))('To go on, type "' + PHRASE + '" and press Enter: ');
+  if (answer === ASK_CANCELLED) { out('\nCancelled. Nothing was reset.'); return 1; }
+  if (answer === null) { out('\nInput ended. Nothing was reset.'); return 1; }
   if (String(answer).trim().toLowerCase() !== PHRASE) { out(CANCELLED); return 1; }
 
   const dir = backup(files, o, i.now);
@@ -164,7 +183,7 @@ function hintForUnlockError(err, opts) {
   return UNREADABLE_HINT;
 }
 
-module.exports = { askLine, hintForUnlockError, resetVault, recordUnlockFailure, clearUnlockFailures, vaultFiles, PHRASE, FAILS_BEFORE_HINT, UNREADABLE_HINT, TEAM_REFUSAL, CANCELLED };
+module.exports = { askLine, ASK_CANCELLED, hintForUnlockError, resetVault, recordUnlockFailure, clearUnlockFailures, vaultFiles, PHRASE, FAILS_BEFORE_HINT, UNREADABLE_HINT, TEAM_REFUSAL, CANCELLED };
 // The sentences that name a command are built when read, so they show the form that works on this computer.
 Object.defineProperties(module.exports, {
   HINT: { enumerable: true, get: HINT },

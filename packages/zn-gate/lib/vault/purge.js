@@ -148,21 +148,29 @@ function insideHome(f, home) {
   } catch (err) { return false; }
 }
 
-/** Delete one file or link (a link is removed itself, never what it points to); returns true when it is gone. */
-function unlinkGone(f, home) {
+/**
+ * Delete one file or link (a link is removed itself, never what it points to). Returns 'deleted' when
+ * this call removed it, 'gone' when it was already missing (for example, another purge running at the
+ * same time removed it first: that is not this call's deletion), or 'failed' when it is still there.
+ */
+function removeOne(f, home) {
   if (home) {
     let dir = null;
-    try { dir = fs.realpathSync(path.dirname(f)); } catch (err) { return !!err && err.code === 'ENOENT'; }
-    if (!insideHome(f, home) || !dir) return false;
+    try { dir = fs.realpathSync(path.dirname(f)); } catch (err) { return err && err.code === 'ENOENT' ? 'gone' : 'failed'; }
+    if (!insideHome(f, home) || !dir) return 'failed';
   }
-  try { fs.unlinkSync(f); } catch (err) {
-    if (!err || err.code === 'ENOENT') return true;
+  try { fs.unlinkSync(f); return 'deleted'; } catch (err) {
+    if (!err || err.code === 'ENOENT') return 'gone';
     // Windows: a link to a folder is removed like a folder.
     const st = lstatOf(f);
-    if (!(st && st.isSymbolicLink() && (err.code === 'EPERM' || err.code === 'EISDIR'))) return false;
-    try { fs.rmdirSync(f); } catch (err2) { return !lstatOf(f); }
+    if (!(st && st.isSymbolicLink() && (err.code === 'EPERM' || err.code === 'EISDIR'))) return 'failed';
+    try { fs.rmdirSync(f); return 'deleted'; } catch (err2) { return lstatOf(f) ? 'failed' : 'gone'; }
   }
-  return true;
+}
+
+/** True when the file is no longer there after the call (deleted now, or already gone). */
+function unlinkGone(f, home) {
+  return removeOne(f, home) !== 'failed';
 }
 
 /**
@@ -205,6 +213,7 @@ async function removeAllHeld(opts) {
   const t = targets(opts);
   const removed = [];
   const left = [];
+  const gone = [];
   const p0 = store.paths(opts);
   const home = p0.home;
   // Order: everything else, then the vault key file, then the native key, then keychain.json (which
@@ -212,7 +221,11 @@ async function removeAllHeld(opts) {
   const ordered = t.files.filter((f) => !isMeta(f, p0) && path.basename(f.path) !== 'identity.age')
     .concat(t.files.filter((f) => !isMeta(f, p0) && path.basename(f.path) === 'identity.age'));
   const metaFiles = t.files.filter((f) => isMeta(f, p0));
-  for (const f of ordered) (unlinkGone(f.path, home) ? removed : left).push(f.path);
+  const place = (p) => {
+    const r = removeOne(p, home);
+    (r === 'deleted' ? removed : r === 'gone' ? gone : left).push(p);
+  };
+  for (const f of ordered) place(f.path);
   let key = 'none';
   let keyReason = null;
   if (left.length) {
@@ -233,7 +246,7 @@ async function removeAllHeld(opts) {
   }
   // keychain.json goes last, and only when nothing else is left: if it stays, a second `zn vault purge` still knows the backend.
   if (!left.length && (key === 'none' || key === 'removed')) {
-    for (const f of metaFiles) (unlinkGone(f.path, home) ? removed : left).push(f.path);
+    for (const f of metaFiles) place(f.path);
   } else {
     for (const f of metaFiles) left.push(f.path);
   }
@@ -252,7 +265,11 @@ async function removeAllHeld(opts) {
       keyReason = 'zn could not read the keychain settings (keychain.json was damaged), so no keychain entry was looked for or deleted. A "zn" entry may remain in your system keychain; remove it by hand if you use no other vault.';
     }
   }
-  return { removed: removed.filter((f) => !left.includes(f)), left, key, backend: t.backend, probe: t.probe, keyReason, interrupted: null };
+  return {
+    removed: removed.filter((f) => !left.includes(f)),
+    gone: gone.filter((f) => !left.includes(f)),
+    left, key, backend: t.backend, probe: t.probe, keyReason, interrupted: null,
+  };
 }
 
 /** The sentence for a key that is not confirmed gone, or null. */
@@ -302,6 +319,8 @@ async function purgeVault(opts, io) {
   out('To keep an encrypted copy and start a new vault instead, use `' + zn('vault reset') + '`.');
   if (!o.yes) {
     const answer = await (i.ask || ((q) => reset.askLine(q, i)))('To go on, type "' + PHRASE + '" and press Enter: ');
+    if (answer === reset.ASK_CANCELLED) { out('\nCancelled. Nothing was purged.'); return 1; }
+    if (answer === null) { out('\nInput ended. Nothing was purged.'); return 1; }
     if (String(answer).trim().toLowerCase() !== PHRASE) { out('Nothing was purged: the phrase did not match. Your vault is as it was.'); return 1; }
   }
 
@@ -319,7 +338,16 @@ async function purgeVault(opts, io) {
     return 1;
   }
   try { reset.clearUnlockFailures(o); } catch (err) { /* none */ }
-  out('Purged: ' + r.removed.length + ' files deleted, and a new check found none left. Run `' + zn('unlock') + '` to create a new vault.');
+  const n = r.removed.length;
+  const others = r.gone.length;
+  const next = ' Run `' + zn('unlock') + '` to create a new vault.';
+  if (n || !others) {
+    out('Purged: ' + n + ' file' + (n === 1 ? '' : 's') + ' deleted, and a new check found none left.' +
+      (others ? ' ' + others + ' ' + (others === 1 ? 'was' : 'were') + ' already gone when this run reached ' + (others === 1 ? 'it' : 'them') + ' (another purge running at the same time removed ' + (others === 1 ? 'it' : 'them') + ').' : '') + next);
+  } else {
+    out('Nothing was deleted by this run: the ' + others + ' file' + (others === 1 ? ' was' : 's were') + ' already gone when it reached ' +
+      (others === 1 ? 'it' : 'them') + ', so another purge running at the same time removed ' + (others === 1 ? 'it' : 'them') + '. A new check found none left.' + next);
+  }
   if (r.keyReason) out('Keychain: ' + r.keyReason);
   const note = keyNote(r);
   if (note) out(note);
