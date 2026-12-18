@@ -528,6 +528,15 @@ For these reasons, zn is installed correctly, but a setting stops your agent fro
 
   A hook marked `async` in `hooks.json` or `config.toml` runs in the background, so Codex does not wait for its answer and it cannot stop the call.
 
+- **zn cannot read Codex's `config.toml`.**
+
+  ```text
+  zn could not read <file>, so it cannot confirm that Codex runs zn's hooks (protection is not confirmed)
+  fix or remove that file so it is valid TOML that zn can read (or, if it is a folder or unreadable, make it a readable file), then run `zn-gate check` again
+  ```
+
+  The file is there but is not valid TOML 1.0, or it cannot be read. zn cannot tell whether it switches a hook off or runs it in the background, so it does not report Codex as protected until the file is fixed. A missing file is normal and is not reported.
+
 - **The hook is switched off.**
 
   ```text
@@ -556,7 +565,7 @@ For these reasons, zn is installed correctly, but a setting stops your agent fro
   run `zn hooks install zcode` in your own terminal (it turns the hooks back on), then run `zn-gate check` again
   ```
 
-  ZCode runs no hook from `~/.zcode/cli/config.json` unless `hooks.enabled` is `true`, and it is off by default. The hooks of a ZCode plugin keep running when it is off, but zn's are not a plugin. Start a new ZCode session after the fix: a running session keeps the hooks it started with.
+  ZCode runs no hook from `~/.zcode/cli/config.json` unless `hooks.enabled` is `true`, and ZCode's documentation does not say which value is the default. The hooks of a ZCode plugin keep running when it is off, but zn's are not a plugin. Start a new ZCode session after the fix: a running session keeps the hooks it started with.
 
 - **The zn-gate ZCode plugin is turned off, and nothing else of zn runs.**
 

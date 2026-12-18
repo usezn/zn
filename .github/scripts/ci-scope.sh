@@ -56,7 +56,7 @@ while IFS= read -r f; do
     # Documentation files a test reads. Keep in step with the tests: test-ci-scope.sh fails when a
     # test mentions a docs file that is not listed here.
     docs/editors/*.md) needed=true; echo "needs the checks (a test reads it): $f"; break ;;
-    docs/README.md|docs/api-reference.md|docs/audit.md|docs/by-agent.md|docs/check.md|docs/cli.md|docs/commands-cheatsheet.md|docs/compat.md|docs/team.md) needed=true; echo "needs the checks (a test reads it): $f"; break ;;
+    docs/README.md|docs/api-reference.md|docs/audit.md|docs/auto-allow-read-only.md|docs/by-agent.md|docs/check.md|docs/cli.md|docs/commands-cheatsheet.md|docs/compat.md|docs/team.md) needed=true; echo "needs the checks (a test reads it): $f"; break ;;
     docs/*|*.md|LICENSE|NOTICE|assets/*) ;;   # documentation
     src/*|Cargo.toml|Cargo.lock|.cargo/*|build.rs) ;;   # Rust gateway
     *) needed=true; echo "needs the checks: $f"; break ;;

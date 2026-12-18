@@ -472,6 +472,25 @@ test('a writer that lost its lock to a takeover writes nothing and leaves the ne
   }
 });
 
+test('a writer that lost its lock with no ledger yet creates no ledger file', () => {
+  const { dir } = tmpLedger(0);
+  try {
+    const file = path.join(dir, 'never-created.jsonl');
+    const fresh = freshEvidence();
+    let r;
+    const err = captureStderr(() => {
+      r = fresh.logEvidence({ payload: 'slow writer' }, file, {
+        _beforeAppend: () => fs.writeFileSync(file + '.lock', '4242:otherwriter'),
+      });
+    });
+    assert.equal(r, null);
+    assert.match(err, /taken over/);
+    assert.equal(fs.existsSync(file), false, 'no ledger file is created');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('several writers meeting one stale lock: all writes land, one chain', async () => {
   const { dir, file } = tmpLedger(0);
   try {

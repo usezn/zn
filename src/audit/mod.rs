@@ -14,6 +14,9 @@ pub mod exporter;
 mod chain_tests;
 
 #[cfg(test)]
+mod chain_parity_tests;
+
+#[cfg(test)]
 mod kat_tests;
 
 #[cfg(test)]

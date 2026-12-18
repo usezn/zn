@@ -434,7 +434,7 @@ test('install and uninstall refuse a config of the wrong shape and leave it alon
 
 test('there is no project install: ZCode ignores project hooks', (t) => {
   const dir = tempDir(t, 'zn-zc-proj-');
-  assert.throws(() => zc.install({ scope: 'project', projectDir: dir }), /ignores the hooks of a project/);
+  assert.throws(() => zc.install({ scope: 'project', projectDir: dir }), /only in ~\/\.zcode\/cli\/config\.json/);
   assert.equal(fs.existsSync(path.join(dir, '.zcode')), false);
   const un = zc.uninstall({ scope: 'project', projectDir: dir, home: dir });
   assert.equal(un.removed, 0);
@@ -468,7 +468,7 @@ test('install warnings: no output rewriting, user config only, fail-open on cras
   const all = zc.install({ home, nodePath: '/usr/bin/node' }).warnings.join('\n');
   assert.doesNotMatch(all, /experimental/);
   assert.match(all, /cannot rewrite what a tool returns/);
-  assert.match(all, /hooks of a project are ignored/);
+  assert.match(all, /zn does not write hooks of a project/);
   assert.match(all, /zn turned it on/);
   assert.match(all, /only exit code 2 blocks/);
   assert.match(all, /new ZCode session/);
