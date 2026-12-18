@@ -15,7 +15,7 @@ import shutil
 import stat
 import tempfile
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from . import _winacl
 
@@ -44,7 +44,7 @@ _ACE_RE = re.compile(r"\(([^()]*)\)")
 
 
 # Test hooks (internal): platform override, SDDL reader and current-account SID.
-_WIN_HOOKS: dict[str, Any] = {"platform": None, "read_sddl": None, "user_sid": None, "set_dir_acl": None}
+_WIN_HOOKS: dict[str, Any] = {"platform": None, "read_sddl": None, "user_sid": None, "set_dir_acl": None, "local_sids": None}
 _cached_win_user_sid: str | None = None
 
 
@@ -100,7 +100,7 @@ def assert_owner_only_access(target_path: str | Path, *, is_dir: bool = False) -
         except Exception as e:  # noqa: BLE001 - any failure refuses the key
             raise ValueError(f"Refused {kind}: its Windows ACL could not be checked ({e}): {target_path}") from None
         try:
-            offender = sddl_owner_only_violation(sddl, user_sid)
+            offender = sddl_owner_only_violation(sddl, user_sid, _local_windows_account_sids)
         except ValueError as e:
             raise ValueError(f"Refused {kind}: its Windows ACL could not be parsed ({e}): {target_path}") from None
         if offender is not None:
@@ -116,6 +116,7 @@ def assert_ancestors_not_replaceable_windows(dir_path: str | Path) -> None:
     except Exception as e:  # noqa: BLE001 - any failure refuses the key
         raise ValueError(f"Refused key folder: the current account could not be read ({e}): {dir_path}") from None
     trusted = {user_sid.upper(), SID_SYSTEM, SID_ADMINISTRATORS, SID_TRUSTED_INSTALLER, SID_OWNER_RIGHTS, SID_CREATOR_OWNER}
+    local = _winacl._once(_local_windows_account_sids)
     lexical = os.path.abspath(str(dir_path))
     chains = _path_chain(lexical)
     # A junction or link in the path leads somewhere else: the folders above where it really
@@ -133,7 +134,9 @@ def assert_ancestors_not_replaceable_windows(dir_path: str | Path) -> None:
         except Exception as e:  # noqa: BLE001 - any failure refuses the key
             raise ValueError(f"Refused key folder: the Windows ACL of {anc} could not be checked ({e}): {dir_path}") from None
         for ace in aces:
-            if ace["type"] in _DENY_ACE_TYPES or ace["inherit_only"] or ace["sid"] in trusted:
+            if ace["type"] in _DENY_ACE_TYPES or ace["inherit_only"]:
+                continue
+            if _resolve_machine_alias(ace["sid"], user_sid, local) in trusted:
                 continue
             if ace["rights"] & _DIR_WRITE_RIGHTS:
                 raise ValueError(
@@ -167,7 +170,7 @@ def _set_windows_acl_test_hooks(**hooks: Any) -> None:
 
 def _reset_windows_acl_test_hooks() -> None:
     global _cached_win_user_sid
-    _WIN_HOOKS.update({"platform": None, "read_sddl": None, "user_sid": None, "set_dir_acl": None})
+    _WIN_HOOKS.update({"platform": None, "read_sddl": None, "user_sid": None, "set_dir_acl": None, "local_sids": None})
     _cached_win_user_sid = None
 
 
@@ -188,6 +191,26 @@ def _current_windows_user_sid() -> str:
         return _cached_win_user_sid
     _cached_win_user_sid = _winacl._current_user_sid(_winacl.Tools())
     return _cached_win_user_sid
+
+
+def _local_windows_account_sids() -> dict[str, str] | None:
+    """This machine's built-in Administrator and Guest SIDs (SDDL aliases LA and LG), read from the
+    system (see _winacl.local_account_sids); None if unknown."""
+    hook = _WIN_HOOKS.get("local_sids")
+    if callable(hook):
+        res = hook()
+        if isinstance(res, dict) and all(isinstance(k, str) and isinstance(v, str) for k, v in res.items()):
+            return {str(k): str(v) for k, v in res.items()}
+        return None  # anything else is unknown: the aliases then match no account
+    return _winacl.local_account_sids()
+
+
+def _resolve_machine_alias(sid: str, user_sid: str, local: Callable[[], Any] | None) -> str:
+    """LA and LG (this machine's built-in Administrator and Guest) as the current account's SID when
+    the system says they are that account; otherwise unchanged, so they never match (fail closed)."""
+    if sid in ("LA", "LG"):
+        return _winacl.machine_alias_sid(sid, user_sid, local)
+    return sid
 
 
 def _read_windows_sddl(target_path: str) -> str:
@@ -251,18 +274,25 @@ def parse_sddl_dacl(sddl: Any) -> list[dict[str, Any]]:
     return aces
 
 
-def sddl_owner_only_violation(sddl: Any, user_sid: Any) -> str | None:
+def sddl_owner_only_violation(sddl: Any, user_sid: Any, local_sids: Callable[[], Any] | None = None) -> str | None:
     """Owner-only rule for key files and the key directory: every entry that grants access to
     this object must be for the current account, SYSTEM or Administrators. Returns the first other
-    principal found, or None."""
+    principal found, or None.
+
+    SDDL writes this machine's built-in Administrator (RID 500) and Guest (RID 501) as LA and LG,
+    also when that account is the current one. They count as the current account only when
+    local_sids (this machine's SIDs for them, read from the system) says so; without it, or when it
+    fails, they are another account (fail closed). Any other alias that is not mapped stays an
+    alias and so is refused."""
     if not isinstance(user_sid, str) or not re.fullmatch(r"S-1-[0-9-]+", user_sid):
         raise ValueError("no current account SID")
     # Owner Rights and Creator Owner only ever stand for the object's owner.
     allowed = {user_sid.upper(), SID_SYSTEM, SID_ADMINISTRATORS, SID_OWNER_RIGHTS, SID_CREATOR_OWNER}
+    local = _winacl._once(local_sids)
     for ace in parse_sddl_dacl(sddl):
         if ace["type"] in _DENY_ACE_TYPES or ace["inherit_only"]:
             continue
-        if ace["sid"] not in allowed:
+        if _resolve_machine_alias(ace["sid"], user_sid, local) not in allowed:
             return str(ace["sid"])
     return None
 

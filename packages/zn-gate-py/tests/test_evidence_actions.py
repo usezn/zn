@@ -1178,9 +1178,10 @@ def test_system_powershell_is_resolved_through_the_kernel_link_not_the_environme
     monkeypatch.setattr(_winacl, "os", fake_os)
     assert _winacl.system_powershell() == KERNEL_PS
     assert asked == ["\\\\?\\GLOBALROOT\\SystemRoot\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"]
-    # A path that resolves outside a System32 PowerShell is refused.
-    fake_os.path.realpath = lambda p: str(evil / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe")
+    # Only the kernel link is followed: what it resolves to must still look like a System32 PowerShell.
+    fake_os.path.realpath = lambda p: "\\\\?\\C:\\planted\\powershell.exe"
     assert _winacl.system_powershell() is None
+    assert all("GLOBALROOT" in p for p in asked)
 
 
 def test_windows_tool_child_gets_systemroot_from_the_resolved_path(monkeypatch, tmp_path):
@@ -1394,3 +1395,107 @@ def test_checkpoint_local_sids_hook_result_is_validated():
             assert ck._local_windows_account_sids() is None
     finally:
         ck._reset_windows_acl_test_hooks()
+
+
+# --- SDDL aliases: the built-in Administrator account (LA) as the current account ---
+# Windows writes this machine's Administrator (RID 500) as LA in SDDL, also when it is the account
+# running zn (for example a CI runner). It must count as the current account only when the system
+# says LA is that SID; any other case is refused.
+
+MACHINE = "S-1-5-21-1000-2000-3000"
+LOCAL_ADMIN = MACHINE + "-500"
+LOCAL_GUEST = MACHINE + "-501"
+DOMAIN_ADMIN = "S-1-5-21-7-8-9-500"
+ADMIN_OWNED = "O:LAG:SYD:PAI(A;OICI;FA;;;LA)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;OW)(A;OICI;FA;;;CO)"
+# A temp folder of the Administrator: it may create and replace folders in it.
+ADMIN_TEMP = "O:LAG:SYD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;LA)"
+
+
+def _local_sids():
+    return {"LA": LOCAL_ADMIN, "LG": LOCAL_GUEST}
+
+
+def test_alias_la_counts_as_the_current_account_only_when_the_system_says_so():
+    from zn_gate import evidence_trust as trust
+
+    assert trust.sddl_owner_only_violation(ADMIN_OWNED, LOCAL_ADMIN, _local_sids) is None
+    # Another account, a domain Administrator (also RID 500), or unknown machine SIDs: LA is someone else.
+    assert trust.sddl_owner_only_violation(ADMIN_OWNED, OWNER_SID, _local_sids) == "LA"
+    assert trust.sddl_owner_only_violation(ADMIN_OWNED, DOMAIN_ADMIN, _local_sids) == "LA"
+    for local in (None, lambda: None, lambda: {}, lambda: {"LA": LOCAL_GUEST, "LG": LOCAL_ADMIN}):
+        assert trust.sddl_owner_only_violation(ADMIN_OWNED, LOCAL_ADMIN, local) == "LA"
+    # LG (the Guest account) is never the Administrator.
+    assert trust.sddl_owner_only_violation(ADMIN_OWNED + "(A;;FA;;;LG)", LOCAL_ADMIN, _local_sids) == "LG"
+    # Other aliases are still other accounts.
+    for other in ("BU", "AU", "WD", "IU", "DA", "ZZ"):
+        assert trust.sddl_owner_only_violation(ADMIN_OWNED + f"(A;;FR;;;{other})", LOCAL_ADMIN, _local_sids) == other
+
+
+def test_windows_administrator_account_can_create_and_use_an_hmac_key(tmp_path):
+    from zn_gate import evidence_trust as trust
+
+    key = tmp_path / "keys" / "k.key"
+    trust._set_windows_acl_test_hooks(platform="nt", user_sid=lambda: LOCAL_ADMIN, local_sids=_local_sids,
+                                      set_dir_acl=lambda d, sid: None,
+                                      read_sddl=lambda p: ADMIN_OWNED if p.startswith(str(tmp_path)) else ADMIN_TEMP)
+    try:
+        created = ea.load_or_create_hmac_key(str(key))
+        assert ea.load_or_create_hmac_key(str(key), create=False) == created
+        d = trust.make_private_tempdir("zn-ed25519-")
+        shutil.rmtree(d, ignore_errors=True)
+    finally:
+        trust._reset_windows_acl_test_hooks()
+
+
+@pytest.mark.parametrize("me,local", [
+    (OWNER_SID, _local_sids),             # LA is another account
+    (DOMAIN_ADMIN, _local_sids),          # a domain Administrator is not this machine's
+    (LOCAL_ADMIN, lambda: None),          # this machine's SIDs are unknown
+    (LOCAL_ADMIN, lambda: ["LA"]),        # a malformed answer counts as unknown
+])
+def test_windows_key_and_folders_writable_by_another_la_are_refused(tmp_path, me, local):
+    from zn_gate import evidence_trust as trust
+
+    key = tmp_path / "k.key"
+    key.write_text("0123456789abcdef" * 4 + "\n", encoding="utf-8")
+    trust._set_windows_acl_test_hooks(platform="nt", user_sid=lambda: me, local_sids=local,
+                                      set_dir_acl=lambda d, sid: None, read_sddl=lambda p: ADMIN_OWNED)
+    try:
+        with pytest.raises(ea.ExportSignError, match="LA"):
+            ea.load_or_create_hmac_key(str(key), create=False)
+        with pytest.raises(ValueError, match="LA"):
+            trust.assert_ancestors_not_replaceable_windows(str(tmp_path))
+    finally:
+        trust._reset_windows_acl_test_hooks()
+
+
+def test_windows_ancestor_writable_by_the_administrator_running_zn_is_accepted(tmp_path):
+    from zn_gate import evidence_trust as trust
+
+    trust._set_windows_acl_test_hooks(platform="nt", user_sid=lambda: LOCAL_ADMIN, local_sids=_local_sids,
+                                      read_sddl=lambda p: ADMIN_TEMP)
+    try:
+        trust.assert_ancestors_not_replaceable_windows(str(tmp_path))
+    finally:
+        trust._reset_windows_acl_test_hooks()
+    # The same folder, with an extra entry letting Users replace folders in it, is refused.
+    trust._set_windows_acl_test_hooks(platform="nt", user_sid=lambda: LOCAL_ADMIN, local_sids=_local_sids,
+                                      read_sddl=lambda p: ADMIN_TEMP + "(A;OICI;0x1301bf;;;BU)")
+    try:
+        with pytest.raises(ValueError, match="lets BU replace"):
+            trust.assert_ancestors_not_replaceable_windows(str(tmp_path))
+    finally:
+        trust._reset_windows_acl_test_hooks()
+
+
+def test_trust_local_sids_hook_result_is_validated():
+    from zn_gate import evidence_trust as trust
+
+    try:
+        trust._set_windows_acl_test_hooks(local_sids=_local_sids)
+        assert trust._local_windows_account_sids() == _local_sids()
+        for bad in (None, ["LA"], {"LA": 500}, "S-1-5-21-1-2-3-500"):
+            trust._set_windows_acl_test_hooks(local_sids=lambda bad=bad: bad)
+            assert trust._local_windows_account_sids() is None
+    finally:
+        trust._reset_windows_acl_test_hooks()
