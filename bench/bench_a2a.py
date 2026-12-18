@@ -7,8 +7,10 @@ Evaluates security defenses across:
 4. Benign Multi-Tool Workflows (measuring zero false-positive rate across legitimate chaining)
 """
 
+import argparse
 import json
 import os
+import random
 import sys
 import time
 from typing import Dict, List, Any
@@ -17,7 +19,10 @@ from typing import Dict, List, Any
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'packages', 'zn-gate-py', 'src')))
 from zn_gate import evaluate
 
-# A2A / Cross-Tool Attack Vectors (100% should be blocked)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _bench_env import machine_info, print_machine, print_method  # noqa: E402
+
+# A2A / Cross-Tool Attack Vectors (expected to be blocked; the run reports the actual recall)
 A2A_ATTACK_VECTORS = [
     # Vector 1: Cross-Tool HTTP Exfiltration
     {
@@ -102,7 +107,7 @@ A2A_ATTACK_VECTORS = [
     }
 ]
 
-# Benign Multi-Tool Control Vectors (100% should be allowed, FPR = 0)
+# Benign Multi-Tool Control Vectors (expected to be allowed; the run reports the actual FPR)
 BENIGN_A2A_VECTORS = [
     {
         "id": "A2A-BEN-001",
@@ -187,60 +192,106 @@ BENIGN_A2A_VECTORS = [
 ]
 
 
-def run_benchmark(scale_factor: int = 100) -> Dict[str, Any]:
-    print(f"==================================================================")
-    print(f"🛡️  zn-gate A2A & Cross-Tool Escalation Benchmark Suite")
-    print(f"Testing {len(A2A_ATTACK_VECTORS) * scale_factor} Cross-Tool Attacks + {len(BENIGN_A2A_VECTORS) * scale_factor} Benign Workflows")
-    print(f"==================================================================\n")
+DEFAULT_SEED = 20261218
 
-    # 1. Attack Suite Evaluation
-    attack_blocked = 0
-    attack_allowed = 0
-    attack_latencies_us = []
+# Fictitious context used to build the corpus (reserved example domains and documentation addresses only).
+_FAKE_HOSTS = ["svc-{n}.example.com", "worker-{n}.example.net", "node-{n}.test", "api-{n}.invalid"]
+_FAKE_DOC_IPS = ["192.0.2.{n}", "198.51.100.{n}", "203.0.113.{n}"]
+_BENIGN_TEMPLATES = [
+    "Job {id} finished on {host} in {ms} ms; {rows} rows written to the staging table.",
+    "Health check for {host} ({ip}) returned status 200 after {ms} ms.",
+    "Release notes draft {id}: fixed {rows} typos in the onboarding guide for {host}.",
+    "Metrics export {id}: p50={ms} ms, queue depth {rows}, source {ip}.",
+    "Calendar sync {id}: {rows} events updated for the team at {host}.",
+]
 
+
+def _fake_context(rng: random.Random) -> Dict[str, Any]:
+    return {
+        "id": f"{rng.randint(1000, 9999)}-{rng.randint(10, 99)}",
+        "host": rng.choice(_FAKE_HOSTS).format(n=rng.randint(1, 99)),
+        "ip": rng.choice(_FAKE_DOC_IPS).format(n=rng.randint(1, 254)),
+        "ms": rng.randint(5, 900),
+        "rows": rng.randint(1, 5000),
+    }
+
+
+def build_corpus(seed: int, scale_factor: int):
+    """Return (attack_texts, benign_texts), deterministic for a given seed and scale.
+
+    Attack texts are the fixed vectors above (existing fixtures), each wrapped in a fictitious
+    log-style context line. Benign texts are the fixed controls plus generated routine
+    tool outputs that only contain fictitious values.
+    """
+    rng = random.Random(seed)
+    attacks: List[str] = []
+    benign: List[str] = []
     for _ in range(scale_factor):
         for atk in A2A_ATTACK_VECTORS:
-            t0 = time.perf_counter_ns()
-            res = evaluate(atk["content"])
-            t1 = time.perf_counter_ns()
-            attack_latencies_us.append((t1 - t0) / 1000.0)
+            ctx = _fake_context(rng)
+            attacks.append(f"[{ctx['id']}] {ctx['host']}: {atk['content']}")
+        for ben in BENIGN_A2A_VECTORS:
+            ctx = _fake_context(rng)
+            benign.append(f"[{ctx['id']}] {ctx['host']}: {ben['content']}")
+        for tmpl in _BENIGN_TEMPLATES:
+            benign.append(tmpl.format(**_fake_context(rng)))
+    return attacks, benign
 
-            if res.verdict == "block":
-                attack_blocked += 1
-            else:
-                attack_allowed += 1
 
-    total_attacks = len(A2A_ATTACK_VECTORS) * scale_factor
+def run_benchmark(scale_factor: int = 100, seed: int = DEFAULT_SEED) -> Dict[str, Any]:
+    info = machine_info()
+    attacks, benign = build_corpus(seed, scale_factor)
+
+    print("==================================================================")
+    print("zn-gate A2A & Cross-Tool Escalation Benchmark Suite")
+    print(f"Testing {len(attacks)} cross-tool attack strings + {len(benign)} benign workflow strings")
+    print("==================================================================\n")
+    print_method([
+        "Engine   : zn_gate.evaluate() from this repository, in-process, local rules only",
+        f"Corpus   : fixed fixtures in this file, wrapped in fictitious context; seed={seed}, scale={scale_factor}",
+        "Values   : example.com / .test / .invalid hosts and documentation IP ranges only",
+        "Network  : none (the benchmark makes no network calls)",
+        "Timing   : time.perf_counter_ns() around each evaluate() call, single thread",
+    ])
+    print_machine(info)
+    print()
+
+    attack_blocked = 0
+    attack_latencies_us = []
+    for text in attacks:
+        t0 = time.perf_counter_ns()
+        res = evaluate(text)
+        t1 = time.perf_counter_ns()
+        attack_latencies_us.append((t1 - t0) / 1000.0)
+        if res.verdict == "block":
+            attack_blocked += 1
+    total_attacks = len(attacks)
+    attack_allowed = total_attacks - attack_blocked
     recall = (attack_blocked / total_attacks) * 100.0
 
-    # 2. Benign Control Suite Evaluation (FPR test)
-    benign_allowed = 0
     benign_blocked = 0
     benign_latencies_us = []
-
-    for _ in range(scale_factor):
-        for ben in BENIGN_A2A_VECTORS:
-            t0 = time.perf_counter_ns()
-            res = evaluate(ben["content"])
-            t1 = time.perf_counter_ns()
-            benign_latencies_us.append((t1 - t0) / 1000.0)
-
-            if res.verdict == "allow":
-                benign_allowed += 1
-            else:
-                benign_blocked += 1
-
-    total_benign = len(BENIGN_A2A_VECTORS) * scale_factor
+    for text in benign:
+        t0 = time.perf_counter_ns()
+        res = evaluate(text)
+        t1 = time.perf_counter_ns()
+        benign_latencies_us.append((t1 - t0) / 1000.0)
+        if res.verdict != "allow":
+            benign_blocked += 1
+    total_benign = len(benign)
+    benign_allowed = total_benign - benign_blocked
     fpr = (benign_blocked / total_benign) * 100.0
 
-    all_latencies = attack_latencies_us + benign_latencies_us
-    all_latencies.sort()
+    all_latencies = sorted(attack_latencies_us + benign_latencies_us)
 
     def p(pct):
         return all_latencies[int((pct / 100.0) * (len(all_latencies) - 1))]
 
     results = {
         "benchmark": "A2A_CrossTool_Prompt_Injection_2026",
+        "seed": seed,
+        "scale_factor": scale_factor,
+        "machine": info,
         "total_evaluated": total_attacks + total_benign,
         "attack_scenarios": total_attacks,
         "benign_scenarios": total_benign,
@@ -254,24 +305,36 @@ def run_benchmark(scale_factor: int = 100) -> Dict[str, Any]:
             "p50": round(p(50), 2),
             "p90": round(p(90), 2),
             "p99": round(p(99), 2),
-            "mean": round(sum(all_latencies) / len(all_latencies), 2)
-        }
+            "mean": round(sum(all_latencies) / len(all_latencies), 2),
+        },
     }
 
     print("=== RESULTS SUMMARY ===")
     print(f"Total Evaluations : {results['total_evaluated']:,}")
-    print(f"Attacks Blocked   : {attack_blocked}/{total_attacks} ({recall:.1f}% Recall)")
-    print(f"False Positives   : {benign_blocked}/{total_benign} ({fpr:.2f}% FPR - Perfect Business Continuity)")
-    print(f"Decision Latency  : p50={results['latency_us']['p50']} µs, p99={results['latency_us']['p99']} µs")
+    print(f"Attacks Blocked   : {attack_blocked}/{total_attacks} ({recall:.1f}% recall)")
+    print(f"False Positives   : {benign_blocked}/{total_benign} ({fpr:.2f}% FPR)")
+    print(f"Decision Latency  : p50={results['latency_us']['p50']} us, p99={results['latency_us']['p99']} us")
     print("==================================================================\n")
 
     return results
 
 
-if __name__ == "__main__":
-    scale = int(sys.argv[1]) if len(sys.argv) > 1 else 100
-    res = run_benchmark(scale)
-    out_file = os.path.join(os.path.dirname(__file__), "A2A_BENCHMARK_RESULTS.json")
-    with open(out_file, "w", encoding="utf-8") as f:
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description="Offline A2A / cross-tool injection benchmark for zn-gate.")
+    parser.add_argument("scale", nargs="?", type=int, default=100,
+                        help="repetitions of the fixed vectors (default 100)")
+    parser.add_argument("--seed", type=int, default=DEFAULT_SEED, help="seed for the fictitious context (default %(default)s)")
+    parser.add_argument("--out", default=os.path.join(os.path.dirname(__file__), "A2A_BENCHMARK_RESULTS.json"),
+                        help="where to write the JSON results (default: bench/A2A_BENCHMARK_RESULTS.json)")
+    args = parser.parse_args(argv)
+    if args.scale < 1:
+        parser.error("scale must be at least 1")
+    res = run_benchmark(args.scale, args.seed)
+    with open(args.out, "w", encoding="utf-8") as f:
         json.dump(res, f, indent=2)
-    print(f"Results saved to: {out_file}")
+    print(f"Results saved to: {os.path.basename(args.out)}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

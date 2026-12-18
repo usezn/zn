@@ -193,6 +193,22 @@ Some limits are in the code and cannot be changed:
   starts, and if a hook has not started after 120 seconds, the launcher blocks
   it by itself.
 
+## Python benchmarks (offline)
+
+Two Python scripts in `bench/` run on your own machine with no network:
+
+```
+python bench/bench_a2a.py [SCALE] [--seed N] [--out FILE]
+python bench/bench_latency_vs_cloud.py [--n PER_CLASS] [--seed N] [--out FILE]
+```
+
+- `bench_a2a.py` runs the local rules (`zn_gate.evaluate`) on cross-tool and agent-to-agent injection samples and on benign tool outputs, and reports recall, false positive rate and decision latency.
+- `bench_latency_vs_cloud.py` times a local regex fast path (latency percentiles, throughput, recall, false positive rate).
+
+The corpus is built in code from a fixed seed (change it with `--seed`) and contains only fictitious values: `example.com`, `.test` and `.invalid` hosts and documentation IP ranges. Each run prints the method and the machine it ran on (CPU model, cores, OS, Python version, UTC time), without host name, user name or paths. Both write a JSON file next to the script unless you pass `--out`.
+
+`bench_latency_vs_cloud.py` skips the cloud comparison by default. To time an endpoint of your own, pass `--cloud` and set `ZN_BENCH_CLOUD_URL` (and `ZN_BENCH_CLOUD_KEY` if it needs one); only fictitious benign texts are sent. The vendor rows in its table are reference figures, not measured by the script.
+
 ## Next steps
 
 - [Agent compatibility](compat.md): which agents were tested in the last release and the limits of each one.
