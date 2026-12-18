@@ -91,3 +91,69 @@ test('a brace word of eight lists is listed and one of nine is too deep', () => 
   assert.equal(policy.expandBraces(list(8), 4096).length, 256);
   assert.equal(policy.expandBraces(list(9), 4096), null);
 });
+
+// ---- env-file option words (envFileValueWords) --------------------------------------------------------------------------
+
+function dotenvProject(t, content) {
+  const dir = tempDir(t, 'zn-gaps2-env-');
+  if (content !== null) fs.writeFileSync(path.join(dir, '.env'), content);
+  return { cwd: dir, home: dir, env: {} };
+}
+const PLAIN_SECRET = 'EXAMPLE_API_KEY=zn-test-fake-value-0000\n';
+const NO_SECRET = '# nothing here\n';
+const refuses = (o, c) => Boolean(policy.bashDenial(c, o));
+
+// A .env that holds no plain secret may be loaded by a runner (the read is judged by its content); one that holds a secret may not.
+const LOADS = [
+  'dotenvx run -- printenv',
+  'dotenvx get',
+  'dotenvx keypair',
+  'sudo dotenvx run -- printenv',
+  'env EXAMPLE_VAR=1 dotenvx run -- printenv',
+  'nice dotenv -- printenv',
+  'dotenv -e other.env -- true && dotenv -- printenv',
+  'dotenvx run -f other.env -- true; dotenvx run -- printenv',
+  'dotenvx --version; dotenvx run -- printenv',
+  'dotenv -e .env -- printenv',
+  'dotenv -f .env -- printenv',
+  'dotenv -e=.env -- printenv',
+  'dotenvx run -f .env -- printenv',
+  'dotenvx run --env-file=.env -- printenv',
+  'dotenvx run --env-file .env -- printenv',
+  'pnpm dlx dotenvx run -- env',
+  'pnpm dlx dotenv -e .env -- env',
+  'npx dotenv -e .env -- env',
+  'npm exec dotenvx run -f .env',
+  'node --env-file=.env app.js',
+  'node --env-file .env app.js',
+  'node app.js --env-file=.env',
+  'docker run --env-file .env img',
+  'echo dotenv -e .env',
+  'dotenv -e ; echo .env',
+];
+const NO_LOAD = ['dotenvx ls', 'dotenvx help', 'dotenvx --version', 'dotenvx --help run', 'pnpm install dotenvx'];
+// The program text of a wrapped command is not an env-file option: its .env stays an unproven write even when the file has no secret.
+const WRAPPED = [
+  'node x--env-file=.env app.js',
+  'dotenv -- node -e .env',
+  'dotenv -e other.env -- node app.js -f .env',
+  'dotenvx run -- node app.js -f .env',
+  'dotenv -- node app.js --env-file=.env',
+];
+
+test('a dotenv runner or an env-file option loads .env: refused with a secret in it, passing with none', (t) => {
+  const withSecret = dotenvProject(t, PLAIN_SECRET);
+  const without = dotenvProject(t, NO_SECRET);
+  for (const c of LOADS) {
+    assert.ok(refuses(withSecret, c), 'secret: ' + c);
+    assert.ok(!refuses(without, c), 'no secret: ' + c);
+  }
+  for (const c of NO_LOAD) {
+    assert.ok(!refuses(withSecret, c), 'loads nothing: ' + c);
+    assert.ok(!refuses(without, c), 'loads nothing: ' + c);
+  }
+  for (const c of WRAPPED) {
+    assert.ok(refuses(withSecret, c), 'wrapped, secret: ' + c);
+    assert.ok(refuses(without, c), 'wrapped, no secret: ' + c);
+  }
+});
