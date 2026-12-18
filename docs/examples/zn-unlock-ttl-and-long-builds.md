@@ -40,7 +40,16 @@ Vault: unlocked (backend passphrase, locks after 120 min idle, or at 19:13 (in 6
 
 ## What happens to a command that is already running
 
-The vault gives a secret to a program when `zn run` starts it. A test with `--ttl 2m` shows what that means. A script was started with `zn run` just after the unlock. It checks that the key is in its environment, sleeps for 150 seconds, and checks again. It wrote one line to a file at each check:
+The vault gives a secret to a program when `zn run` starts it. A test with `--ttl 2m` shows what that means. A script was started with `zn run` just after the unlock. It checks that the key is in its environment, sleeps for 150 seconds, and checks again. It wrote one line to a file at each check.
+
+To repeat this test, do these steps in a real terminal first:
+
+- Store the value with `zn secret set EXAMPLE_API_KEY`. It asks for the value at a hidden prompt, so it cannot be piped in.
+- Unlock the vault in a terminal of its own with `zn unlock --foreground --ttl 2m`. The first time a command uses a secret, zn asks there, and only there, to allow it. Answer `y`.
+- Keep the script outside your project folder, in a folder on your PATH. zn does not give a secret to a script that sits in the project folder.
+- Allow the script by its name with `zn secret allow EXAMPLE_API_KEY --command check-key.sh`, then start it with `zn run --secrets EXAMPLE_API_KEY -- check-key.sh`.
+
+The script wrote one line to a file at each check:
 
 ```text
 13:10:05 step 1: key present
