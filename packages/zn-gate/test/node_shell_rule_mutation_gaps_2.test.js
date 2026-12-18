@@ -370,3 +370,34 @@ test('an expansion that holds the whole name is judged by the file, and the spel
   empty.env = { ZN_X: null };
   assert.ok(!refuses(empty, 'cmd /c type %zn_x:null=.env%'));
 });
+
+// ---- a .env path built while the command runs, or read after a cd (dotenvElsewhereOf) ---------------------------------------------
+
+test('without a home folder, an environment or a folder in the options, the process ones are used', (t) => {
+  const o = dotenvProject(t, NO_SECRET);
+  fs.mkdirSync(path.join(o.cwd, 'app'));
+  // No home option: ~ is the process home folder (the call must not fail).
+  assert.doesNotThrow(() => policy.bashDenial('cd app && cat ~/.env', { cwd: o.cwd, env: {} }));
+  // No environment option: the process environment (a variable the options set is not the one that counts there).
+  assert.doesNotThrow(() => policy.bashDenial('cd app && cat $HOME/.env', { cwd: o.cwd, home: o.cwd }));
+  // No folder option: the folder of the process, which a cd then leaves.
+  const real = process.cwd();
+  const withSecret = dotenvProject(t, PLAIN_SECRET);
+  fs.mkdirSync(path.join(withSecret.cwd, 'app'));
+  try {
+    process.chdir(o.cwd);
+    assert.equal(policy.bashDenial('cd app && cat .env', { home: o.cwd, env: {} }), null);
+    process.chdir(withSecret.cwd);
+    assert.ok(policy.bashDenial('cd app && cat .env', { home: withSecret.cwd, env: {} }));
+  } finally { process.chdir(real); }
+});
+
+test('a variable the options set is not an unknown one, and an absolute path after a cd names that file', (t) => {
+  const o = dotenvProject(t, NO_SECRET);
+  o.env = { ZN_X: 'v' };
+  assert.ok(!refuses(o, 'cat $ZN_X/.env'));
+  assert.ok(refuses(o, 'cat $ZN_UNSET_EXAMPLE/.env'));
+  // After a cd zn cannot follow, an absolute path still names the same file whatever the folder is.
+  assert.ok(!refuses(o, 'cd $ZN_UNSET_EXAMPLE && cat ' + o.cwd + '/.env'));
+  assert.ok(refuses(o, 'cd $ZN_UNSET_EXAMPLE && cat .env'));
+});
