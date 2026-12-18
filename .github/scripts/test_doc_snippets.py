@@ -447,13 +447,21 @@ def test_crlf_shell_continuation_is_not_flagged(tmp_path, monkeypatch):
     assert DS.command_problems(blocks[0]) == []
 
 
-@pytest.mark.xfail(strict=True, reason="known gap: an unclosed fence swallows the rest of the file without an error")
 def test_unclosed_fence_is_reported(tmp_path, monkeypatch):
     monkeypatch.setattr(DS, "ROOT", tmp_path)
     doc = tmp_path / "README.md"
-    doc.write_text(F3 + "bash\necho one\n\n" + marked("bash", "echo two"), encoding="utf-8")
+    doc.write_text("intro\n" + F3 + "bash\necho one\n", encoding="utf-8")
     _blocks, errors = DS.parse(doc)
-    assert errors, "the unclosed fence was accepted silently"
+    assert errors == ["README.md:2: code fence is never closed; the rest of the file would be read as code"]
+
+
+def test_a_file_that_is_not_utf8_is_an_error_not_a_crash(tmp_path, monkeypatch):
+    monkeypatch.setattr(DS, "ROOT", tmp_path)
+    doc = tmp_path / "README.md"
+    doc.write_bytes(b"caf\xe9\n")
+    blocks, errors = DS.parse(doc)
+    assert blocks == []
+    assert len(errors) == 1 and errors[0].startswith("README.md: not valid UTF-8")
 
 
 def test_fence_inside_blockquote_is_not_dropped(tmp_path, monkeypatch):

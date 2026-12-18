@@ -87,8 +87,12 @@ def unquote(line):
 
 def parse(path):
     """Return the fenced blocks of a file (file, line, lang, code, marked) and the marker errors."""
-    lines = path.read_text(encoding="utf-8").split("\n")
     rel = path.relative_to(ROOT).as_posix()
+    try:
+        lines = path.read_text(encoding="utf-8").split("\n")
+    except UnicodeDecodeError as exc:
+        # A clear error for the file instead of a crash that would stop `list` and `run` for every file.
+        return [], [f"{rel}: not valid UTF-8 ({exc.reason} at byte {exc.start}); save it as UTF-8"]
     blocks, errors = [], []
     pending = None  # line number of a marker waiting for its fence
     i = 0
@@ -103,6 +107,9 @@ def parse(path):
             while j < len(lines) and not is_close(unquote(lines[j]) if quoted else lines[j], fence.group(2)):
                 body.append(unquote(lines[j]) if quoted else lines[j])
                 j += 1
+            if j >= len(lines):
+                # The fence never closes: the rest of the file would be read as code, so say so instead.
+                errors.append(f"{rel}:{i + 1}: code fence is never closed; the rest of the file would be read as code")
             indent = len(fence.group(1))
             code = "\n".join(b[indent:] if b[:indent].strip() == "" else b for b in body) + "\n"
             blocks.append({"file": rel, "line": i + 1, "lang": lang, "code": code,
