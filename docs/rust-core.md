@@ -54,7 +54,7 @@ It reads the signatures from the `.wasm.sig` and `.wasm.pqs` files next to the p
 
 Only then does it write the file. It writes to a temporary file in the policy directory, which is synced and renamed over the target. A policy that fails any check leaves no file behind, and a policy already installed under that name stays as it was.
 
-Known limits that remain, because the gateway is not distributed: bans and the loop breaker follow the agent id that the message gives, inside its namespace, so a client that changes its agent id on every call starts each time with a clean record (the fixed rules and policies still check every call; give each client its own namespace to keep it apart); the OCR check of images uses a fixed list of phrases and recognises only `data:image/...;base64,` images; the audit vault and the loop breaker have no size or age limit; and the management API has no TLS of its own (it listens on `127.0.0.1`; outside loopback, put it behind a TLS proxy).
+Known limits that remain, because the gateway is not distributed: bans and the loop breaker follow the agent id that the message gives, inside its namespace, so a client that changes its agent id on every call starts each time with a clean record (the fixed rules and policies still check every call; give each client its own namespace to keep it apart); the OCR check of images uses a fixed list of phrases and recognises only `data:image/...;base64,` images; the audit vault has no size or age limit; the loop breaker keeps its history in memory only, so it starts empty after a restart, and it tracks at most 4,096 agents and 256 calls per agent inside its window (when either limit is reached, a new agent or call is refused, and nothing still inside the window is forgotten to make room); and the management API has no TLS of its own (it listens on `127.0.0.1`; outside loopback, put it behind a TLS proxy).
 
 ## Audit vault
 
@@ -96,6 +96,8 @@ Each refusal below writes one `TOOL_CALL` record with the status `DENIED`, the t
 
 - A refusal by the managed rules holds the reason of the rule (for example `Restricted command detected: bash`).
 - The loop breaker stopping a repeated call holds `loop_breaker`.
+
+The loop breaker refuses a call once the same tool has been called with the same arguments `max_repeats` times already inside `window_seconds` (by default 3 times in 60 seconds, so the fourth identical call is refused). These two values are set in the `loop_breaker` section of the settings and can be turned off with `enabled`. Its other limits are fixed in this version: it tracks at most 4,096 agents, and at most 256 calls per agent inside the window.
 - A call from a banned agent holds `banned_agent`.
 - A call to a tool of an MCP server that was skipped at start (a policy or pin mismatch) holds `skipped_mcp_server:<server>`.
 - An image whose embedded text matches a visual guard rule holds `ocr_veto:<rule>`; an image that fails the size, count or format checks holds `vision_budget:<check>` or `vision_sanitize:<check>`.
