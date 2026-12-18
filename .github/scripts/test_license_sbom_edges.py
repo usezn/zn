@@ -18,7 +18,6 @@ PY_CHECK = HERE / "license-check-py.py"
 ALLOW_CHECK = HERE / "check-license-allowlist.py"
 ALLOWLIST_TEXT = "# SPDX ids accepted for shipped dependencies\nMIT\nBSD-3-Clause\nBSD-2-Clause\nApache-2.0\nISC\n"
 
-FINDING_UNKNOWN_ID = "accepts an SPDX-looking id that is not a real SPDX id (no SPDX list check)"
 
 
 def row(name, version, license_name):
@@ -105,11 +104,21 @@ def test_semicolon_between_licenses_means_or(tmp_path):
     assert table_row("example-pkg", "1.0.2", "GPL-3.0; GPL-2.0", "review") in r.stdout
 
 
-@pytest.mark.xfail(strict=True, reason=FINDING_UNKNOWN_ID)
 def test_unknown_spdx_id_that_looks_valid_is_flagged(tmp_path):
+    # Even when the allowlist names the id, it is not an SPDX id, so the row is flagged.
     r = run_py(tmp_path, [row("example-pkg", "1.0.0", "MIT-Fictional-1.0")], allow=ALLOWLIST_TEXT + "MIT-Fictional-1.0\n")
-    # The allowlist decides; a real SPDX check would reject the id before it reaches the list.
     assert table_row("example-pkg", "1.0.0", "MIT-Fictional-1.0", "review") in r.stdout
+
+
+def test_licenseref_id_on_the_allowlist_is_accepted(tmp_path):
+    # LicenseRef-<idstring> is valid SPDX syntax without a list entry; the allowlist decides.
+    r = run_py(tmp_path, [row("example-pkg", "1.0.0", "LicenseRef-Example-Internal")], allow=ALLOWLIST_TEXT + "LicenseRef-Example-Internal\n")
+    assert table_row("example-pkg", "1.0.0", "LicenseRef-Example-Internal", "ok") in r.stdout
+
+
+def test_licenseref_id_not_on_the_allowlist_is_flagged(tmp_path):
+    r = run_py(tmp_path, [row("example-pkg", "1.0.0", "LicenseRef-Example-Internal")])
+    assert table_row("example-pkg", "1.0.0", "LicenseRef-Example-Internal", "review") in r.stdout
 
 
 # --- check-license-allowlist.py ----------------------------------------------------------
@@ -169,10 +178,33 @@ def test_an_empty_allowlist_with_real_entries_elsewhere_is_flagged(tmp_path):
     assert "deny.toml has MIT" in r.stdout
 
 
-@pytest.mark.xfail(strict=True, reason=FINDING_UNKNOWN_ID)
 def test_an_invented_id_added_to_all_three_lists_is_rejected(tmp_path):
     allow = ALLOW + "Fictional-1.0\n"
     deny = DENY.replace('"Zlib",', '"Zlib",\n    "Fictional-1.0",')
     workflow = WORKFLOW.replace("MIT, Zlib", "MIT, Zlib, Fictional-1.0")
     r = run_allow(tmp_path, allow=allow, deny=deny, workflow=workflow)
     assert r.returncode == 1
+    assert "a.txt:4: 'Fictional-1.0' is not an SPDX license id" in r.stdout
+    assert "deny.toml:" in r.stdout and "'Fictional-1.0' is not an SPDX license id" in r.stdout
+    assert "w.yml:" in r.stdout and "'Fictional-1.0' is not an SPDX license id" in r.stdout
+
+
+def test_unknown_id_reports_the_file_line_and_id(tmp_path):
+    r = run_allow(tmp_path, allow=ALLOW + "MIT-Fictional-1.0\n")
+    assert r.returncode == 1
+    assert "a.txt:4: 'MIT-Fictional-1.0' is not an SPDX license id (.github/spdx-ids.txt)" in r.stdout
+
+
+def test_licenseref_id_in_all_three_lists_passes(tmp_path):
+    allow = ALLOW + "LicenseRef-Example-Internal\n"
+    deny = DENY.replace('"Zlib",', '"Zlib",\n    "LicenseRef-Example-Internal",')
+    workflow = WORKFLOW.replace("MIT, Zlib", "MIT, Zlib, LicenseRef-Example-Internal")
+    r = run_allow(tmp_path, allow=allow, deny=deny, workflow=workflow)
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_unknown_exception_id_in_deny_is_reported_with_its_line(tmp_path):
+    deny = DENY.replace('"Zlib",', '"Zlib",\n    "MIT WITH Fictional-exception",')
+    r = run_allow(tmp_path, deny=deny)
+    assert r.returncode == 1
+    assert "deny.toml:6: 'Fictional-exception' is not an SPDX exception id" in r.stdout
