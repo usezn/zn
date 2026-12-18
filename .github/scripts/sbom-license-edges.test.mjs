@@ -112,11 +112,15 @@ test('an OR expression with no allowed branch fails', () => {
   assert.match(r.stderr, /licence "GPL-3\.0 OR Fictional-1\.0" is not allowed/);
 });
 
-test('a WITH exception passes only on an allowed base id with LLVM-exception', () => {
+test('a WITH exception passes only as Apache-2.0 WITH LLVM-exception, the pair deny.toml documents', () => {
   const ok = runCheck(sbomFile(bom({ components: [comp('@example/llvm', { licenses: [{ expression: 'Apache-2.0 WITH LLVM-exception' }] })] })));
   assert.equal(ok.status, 0, ok.stderr);
   const deniedBase = runCheck(sbomFile(bom({ components: [comp('@example/llvm', { licenses: [{ expression: 'GPL-3.0 WITH LLVM-exception' }] })] })));
   assert.equal(deniedBase.status, 1);
+  // MIT is allowed, but LLVM-exception is accepted only on Apache-2.0.
+  const otherBase = runCheck(sbomFile(bom({ components: [comp('@example/llvm', { licenses: [{ expression: 'MIT WITH LLVM-exception' }] })] })));
+  assert.equal(otherBase.status, 1);
+  assert.match(otherBase.stderr, /licence "MIT WITH LLVM-exception" is not allowed \(unsupported base and exception pair: MIT WITH LLVM-exception\)/);
   const otherException = runCheck(sbomFile(bom({ components: [comp('@example/exc', { licenses: [{ expression: 'MIT WITH Fictional-exception' }] })] })));
   assert.equal(otherException.status, 1);
 });

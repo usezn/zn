@@ -6,8 +6,9 @@
 //
 // Licence policy: the SPDX ids in .github/license-allowlist.txt, the same list the npm
 // and PyPI licence checks read. Expressions follow license-check.mjs: AND binds tighter
-// than OR, an OR is allowed when one branch is, an AND only when every part is, and
-// "<id> WITH LLVM-exception" is allowed when the base id is.
+// than OR, an OR is allowed when one branch is, an AND only when every part is, and a
+// "<base> WITH <exception>" pair is allowed only as one of the pairs deny.toml documents
+// (today only "Apache-2.0 WITH LLVM-exception"), with its base on the allowlist.
 //
 // Usage: node check-sbom.js <sbom.cdx.json> <version>
 'use strict';
@@ -22,7 +23,9 @@ if (!file || !version) {
 }
 
 const ALLOWLIST = path.join(__dirname, '..', 'license-allowlist.txt');
-const EXCEPTIONS = new Set(['LLVM-exception']);
+// "<base> WITH <exception>" pairs accepted, only on the base deny.toml documents (same pairs as license-check.mjs).
+const EXCEPTIONS = new Set(['Apache-2.0 WITH LLVM-exception']);
+const EXCEPTION_IDS = new Set([...EXCEPTIONS].map((p) => p.split(' WITH ')[1]));
 const OPERATORS = new Set(['(', ')', 'AND', 'OR', 'WITH']);
 
 let allowed;
@@ -67,7 +70,7 @@ function evaluate(expr) {
       const exception = tokens[pos + 1];
       if (exception === undefined || OPERATORS.has(exception)) throw new ParseError(expr);
       pos += 2;
-      return allowed.has(tok) && EXCEPTIONS.has(exception);
+      return allowed.has(tok) && EXCEPTIONS.has(`${tok} WITH ${exception}`);
     }
     return allowed.has(tok);
   };
@@ -94,9 +97,19 @@ function evaluate(expr) {
   return value;
 }
 
+// The "<base> WITH <exception>" pairs in an expression that are not documented pairs.
+function pairsNotAllowed(expr) {
+  const tokens = expr.match(/\(|\)|[^\s()]+/g) ?? [];
+  const out = [];
+  for (let i = 1; i + 1 < tokens.length; i += 1) {
+    if (tokens[i] === 'WITH' && !EXCEPTIONS.has(`${tokens[i - 1]} WITH ${tokens[i + 1]}`)) out.push(`${tokens[i - 1]} WITH ${tokens[i + 1]}`);
+  }
+  return out;
+}
+
 // The ids in an expression that the allowlist does not hold (exceptions and operators excluded).
 function idsNotAllowed(expr) {
-  return (expr.match(/\(|\)|[^\s()]+/g) ?? []).filter((t) => !OPERATORS.has(t) && !EXCEPTIONS.has(t) && !allowed.has(t));
+  return (expr.match(/\(|\)|[^\s()]+/g) ?? []).filter((t) => !OPERATORS.has(t) && !EXCEPTION_IDS.has(t) && !allowed.has(t));
 }
 
 // Returns a problem message for one licences entry, or null when it is allowed.
@@ -119,7 +132,11 @@ function licenceEntryProblem(entry) {
   }
   if (ok) return null;
   const bad = idsNotAllowed(expr);
-  const why = bad.length > 0 ? `not on the allowlist: ${[...new Set(bad)].join(', ')}` : 'no branch of it is on the allowlist';
+  const pairs = pairsNotAllowed(expr);
+  const reasons = [];
+  if (bad.length > 0) reasons.push(`not on the allowlist: ${[...new Set(bad)].join(', ')}`);
+  if (pairs.length > 0) reasons.push(`unsupported base and exception pair: ${[...new Set(pairs)].join(', ')}`);
+  const why = reasons.length > 0 ? reasons.join('; ') : 'no branch of it is on the allowlist';
   return `licence "${expr}" is not allowed (${why})`;
 }
 
