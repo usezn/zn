@@ -102,6 +102,11 @@ function idsNotAllowed(expr) {
 // Returns a problem message for one licences entry, or null when it is allowed.
 function licenceEntryProblem(entry) {
   let expr;
+  // CycloneDX allows either an expression or a license object in one entry, never both: refuse an entry
+  // that carries both, so a permitted expression cannot hide a licence id that is not allowed.
+  if (entry && typeof entry === 'object' && 'expression' in entry && 'license' in entry) {
+    return 'licence entry has both an expression and a license object; use one of them';
+  }
   if (entry && typeof entry === 'object' && typeof entry.expression === 'string') expr = entry.expression;
   else if (entry && typeof entry === 'object' && entry.license && typeof entry.license === 'object' && typeof entry.license.id === 'string') expr = entry.license.id;
   else return 'licence entry has no SPDX id or expression';

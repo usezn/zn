@@ -100,6 +100,12 @@ test('an AND expression needs every id allowed: a denied part fails and is named
   assert.match(r.stderr, /components\[0\] @example\/both@1\.0\.0: licence "MIT AND GPL-3\.0" is not allowed \(not on the allowlist: GPL-3\.0\)/);
 });
 
+test('an entry with both an allowed expression and a denied licence id fails', () => {
+  const r = runCheck(sbomFile(bom({ components: [comp('@example/mixed', { licenses: [{ expression: 'MIT', license: { id: 'GPL-3.0' } }] })] })));
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /components\[0\] @example\/mixed@1\.0\.0: licence entry has both an expression and a license object/);
+});
+
 test('an OR expression with no allowed branch fails', () => {
   const r = runCheck(sbomFile(bom({ components: [comp('@example/none', { licenses: [{ expression: 'GPL-3.0 OR Fictional-1.0' }] })] })));
   assert.equal(r.status, 1);
