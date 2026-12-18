@@ -262,11 +262,12 @@ function trustedBinary(word, cwd) {
 }
 
 /**
- * True when the command is one plain call of a read-only program by its full system path. With cwd, every file name is also
- * followed through symlinks: the real file must stay inside the project folder, must not be hidden or secret-looking itself,
- * and must be a regular file.
+ * True when the command is one plain call of a read-only program by its full system path. Every file name is also followed
+ * through symlinks: the real file must stay inside the project folder (cwd), must not be hidden or secret-looking itself, and
+ * must be a regular file. Without a project folder nothing can be checked, so it is false (fail closed).
  */
 function isReadOnlyCommand(command, cwd) {
+  if (typeof cwd !== 'string' || !cwd) return false;
   const words = wordsOf(command);
   if (!words || !words.length) return false;
   const program = systemProgram(words[0]);
@@ -332,18 +333,18 @@ function startupEnvName(env) {
  * refusal (fail closed). Nothing is executed.
  */
 function startupEnvRefusal(cwd, home) {
+  // Without the session folder the project settings files cannot be found, so nothing says the startup variables are clean.
+  if (typeof cwd !== 'string' || !cwd) return 'the request names no project folder, so zn cannot read the project settings for startup variables';
   const files = [];
   const config = process.env.CLAUDE_CONFIG_DIR;
   if (config) files.push(path.join(config, 'settings.json'));
   if (home) files.push(path.join(home, '.claude', 'settings.json'));
-  if (typeof cwd === 'string' && cwd) {
-    let dir = path.resolve(cwd);
-    for (let i = 0; i < 64; i++) {
-      files.push(path.join(dir, '.claude', 'settings.json'), path.join(dir, '.claude', 'settings.local.json'));
-      const up = path.dirname(dir);
-      if (up === dir) break;
-      dir = up;
-    }
+  let dir = path.resolve(cwd);
+  for (let i = 0; i < 64; i++) {
+    files.push(path.join(dir, '.claude', 'settings.json'), path.join(dir, '.claude', 'settings.local.json'));
+    const up = path.dirname(dir);
+    if (up === dir) break;
+    dir = up;
   }
   for (const file of [...new Set(files)]) {
     let text;
@@ -376,7 +377,8 @@ function isSafeCall(ev) {
     const ti = ev.raw && ev.raw.tool_input;
     if (!ti || typeof ti !== 'object' || Array.isArray(ti)) return false;
     if (Object.keys(ti).some((k) => !BASH_FIELDS.has(k))) return false;
-    if (ev.raw.tool_input.run_in_background === true) return false;
+    // Only a missing or false run_in_background is a plain foreground call: any other value ("true", 1, null ...) asks.
+    if (ti.run_in_background !== undefined && ti.run_in_background !== false) return false;
     if (typeof ev.cwd !== 'string' || !ev.cwd) return false;
     return isReadOnlyCommand(ti.command, ev.cwd);
   } catch (_) {

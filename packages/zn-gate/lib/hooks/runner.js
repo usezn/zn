@@ -2839,6 +2839,9 @@ async function decidePermission(ev, d, agentId, opts) {
   const autoAllow = require('./auto-allow');
   const none = { decision: 'allow' };
   if (!autoAllow.enabledIn(readConfig(opts.home).hooks)) return none;
+  // The adapter falls back to the hook's own folder when the request names none; auto-allow never guesses the project: ask.
+  const raw = ev && ev.raw;
+  if (!raw || typeof raw.cwd !== 'string' || !raw.cwd) return none;
   if (!autoAllow.isSafeCall(ev)) return none;
   // Startup variables in the agent's own settings (LD_PRELOAD, BASH_ENV ...) would change even a full-path read-only program: ask.
   const refusal = autoAllow.startupEnvRefusal(ev.cwd, settingsHome(opts));
