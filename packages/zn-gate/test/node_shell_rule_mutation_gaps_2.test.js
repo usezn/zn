@@ -157,3 +157,37 @@ test('a dotenv runner or an env-file option loads .env: refused with a secret in
     assert.ok(refuses(without, c), 'wrapped, no secret: ' + c);
   }
 });
+
+// ---- glued and colon forms (withGluedDotenvReadings and the PowerShell path operands) -------------------------------------------
+
+test('a name glued to an option, a sed write or a PowerShell path helper is read as the file it names', (t) => {
+  const o = dotenvProject(t, PLAIN_SECRET);
+  fs.mkdirSync(path.join(o.cwd, 'app'));
+  fs.writeFileSync(path.join(o.cwd, 'app', 'notes.txt'), 'hello\n');
+  for (const c of [
+    "sed -n 'w.env' app/notes.txt",
+    'sed -n w.env app/notes.txt',
+    'sed -n W./.env app/notes.txt',
+    "sed -n 's/a/b/w.env' app/notes.txt",
+    "sed -n 's|a|b|gw.env' app/notes.txt",
+    'sort -o.env app/notes.txt',
+    'sort -o./.env app/notes.txt',
+    'docker run -v ./.env:/app/e:rw img',
+    'docker run --mount source=./.env,target=/x img',
+    'Resolve-Path .\\.env',
+    'gc (Resolve-Path .\\.env)',
+    'convert-path .\\.env',
+    "[IO.File]::ReadAllText('.\\.env')",
+  ]) assert.ok(refuses(o, c), c);
+  // The same shapes with a name that is not a dotenv file pass, whatever the glued part is.
+  for (const c of [
+    'sort -o./notes.txt app/notes.txt',
+    "sed -n 'wx.env' app/notes.txt",
+    "sed -n 'ww.env' app/notes.txt",
+    "sed -n 's/a/b/w./notes.txt' app/notes.txt",
+    'docker run -v ./notes.txt:/app/e img',
+    'docker run -e A=b img',
+    'git log -o.env',
+    "[IO.File]::ReadAllText('.\\app\\notes.txt')",
+  ]) assert.ok(!refuses(o, c), c);
+});
