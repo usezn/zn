@@ -14,11 +14,29 @@
 const fs = require('fs');
 const path = require('path');
 
+const SCENARIOS = ['permission', 'mcp', 'stop-warn', 'stop-block', 'stop-placeholder', 'replace', 'session-context', 'thirdparty'];
 const SCEN = process.argv[2];
+
+// Fail closed: a scenario this file does not know, or a run that left no output directory, is a failure,
+// never a pass (an unknown scenario would otherwise run only the two generic checks).
+if (!SCEN || !process.argv[3]) {
+  process.stderr.write('usage: node check_codex_scenario.js <scenario> <run dir>\n');
+  process.exit(2);
+}
+if (!SCENARIOS.includes(SCEN)) {
+  process.stdout.write('FAIL known scenario (unknown scenario "' + SCEN + '"; expected one of ' + SCENARIOS.join(', ') + ')\n');
+  process.exit(1);
+}
 const RUN = path.resolve(process.argv[3]);
 const OUT = path.join(RUN, 'out');
+if (!fs.existsSync(OUT) || !fs.statSync(OUT).isDirectory()) {
+  process.stdout.write('FAIL run output directory exists (no out/ directory in the run: nothing was recorded)\n');
+  process.exit(1);
+}
 const read = (f, def = '') => { try { return fs.readFileSync(f, 'utf8'); } catch (_) { return def; } };
-const lines = (f) => read(f).split('\n').filter(Boolean).map((l) => { try { return JSON.parse(l); } catch (_) { return null; } }).filter(Boolean);
+// Lines that do not parse (a log cut off mid-write) are counted, not silently dropped: see the log integrity check below.
+const unparsable = {};
+const lines = (f) => read(f).split('\n').filter(Boolean).map((l) => { try { return JSON.parse(l); } catch (_) { unparsable[path.basename(f)] = (unparsable[path.basename(f)] || 0) + 1; return null; } }).filter(Boolean);
 
 const values = JSON.parse(read(path.join(RUN, 'values.json'), '[]')).concat(JSON.parse(read(path.join(RUN, 'mcp-values.json'), '[]')));
 const redact = (s) => {
@@ -61,6 +79,12 @@ const hooksTxt = spy.map((s) => {
 fs.writeFileSync(path.join(OUT, 'hooks.txt'), hooksTxt + '\n');
 
 check('Codex exited with code 0', codexExit === 0, 'exit ' + exits.trim());
+// An empty, missing or cut-off log must never read as a pass: every scenario has hook calls and provider turns.
+check('the hook log has at least one call', spy.length > 0, spy.length + ' call(s)');
+check('the provider log has at least one request with tools', mainReqs.length > 0, mainReqs.length + ' request(s)');
+const badLines = Object.keys(unparsable).map((k) => k + ': ' + unparsable[k]);
+const rawInputs = spy.filter((s) => !s.input || typeof s.input !== 'object').length;
+check('no log line is cut off or unparsable', badLines.length === 0 && rawInputs === 0, badLines.concat(rawInputs ? [rawInputs + ' hook input(s) not JSON'] : []).join('; '));
 check('no hook run failed', spy.every((s) => s.exit === 0), spy.map((s) => s.exit).join(','));
 
 if (SCEN === 'permission') {
