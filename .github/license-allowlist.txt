@@ -6,7 +6,7 @@
 # .github/scripts/check-license-allowlist.py fails CI when they differ.
 # Unicode-3.0 and Zlib are permissive and used by the Rust tree (unicode-ident,
 # miniz_oxide), so they are listed here too.
-# "Apache-2.0 WITH LLVM-exception" is the only "WITH" exception accepted (checkers and deny.toml).
+# "Apache-2.0 WITH LLVM-exception" is the only "WITH" exception accepted (license-check.mjs, license-check-py.py and deny.toml).
 # A package that lists several licenses (pip-licenses joins them with "; ") is accepted when
 # any one of them is on this list: the licenses are alternatives, not a combination.
 MIT

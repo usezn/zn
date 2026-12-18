@@ -44,9 +44,10 @@ function licenseOf(pkg) {
 
 class ParseError extends Error {}
 
-// "WITH" exceptions that do not change what the project may ship; the base
-// license still has to be allowed. Same list as license-check-py.py.
-const EXCEPTIONS = new Set(['LLVM-exception']);
+// "<base> WITH <exception>" pairs that do not change what the project may ship. An exception is
+// accepted only on the base deny.toml documents for it, and that base still has to be allowed.
+// Same pairs as EXCEPTIONS in license-check-py.py and check-license-allowlist.py.
+const EXCEPTIONS = new Set(['Apache-2.0 WITH LLVM-exception']);
 
 // SPDX expression: "AND" binds tighter than "OR", parentheses group.
 // An OR is allowed when any alternative is; an AND only when every part is.
@@ -68,7 +69,7 @@ function isAllowed(expr) {
       const exception = tokens[pos + 1];
       if (exception === undefined || ['(', ')', 'AND', 'OR', 'WITH'].includes(exception)) throw new ParseError(expr);
       pos += 2;
-      return allowed.has(tok) && EXCEPTIONS.has(exception);
+      return allowed.has(tok) && EXCEPTIONS.has(`${tok} WITH ${exception}`);
     }
     return allowed.has(tok);
   };
