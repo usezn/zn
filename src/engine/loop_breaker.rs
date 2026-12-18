@@ -199,9 +199,35 @@ impl LoopBreaker {
     /// Normalize JSON strings to a canonical representation to prevent bypasses
     fn normalize_arguments(&self, arguments: &str) -> String {
         match serde_json::from_str::<serde_json::Value>(arguments) {
-            Ok(v) => v.to_string(), // serde_json::to_string() produces a compact, sorted key-order JSON
+            Ok(mut v) => {
+                canonical_numbers(&mut v);
+                v.to_string() // serde_json::to_string() produces a compact, sorted key-order JSON
+            }
             Err(_) => arguments.to_string(), // Fallback for non-JSON content
         }
+    }
+}
+
+/// Whole-valued floats become integers, so `1`, `1.0` and `1e0` are the same argument value.
+/// Only floats inside the i64 range are changed; other numbers keep their value.
+fn canonical_numbers(value: &mut serde_json::Value) {
+    let replacement = match value {
+        serde_json::Value::Number(n) if n.is_f64() => n
+            .as_f64()
+            .filter(|f| f.fract() == 0.0 && *f >= -9.2e18 && *f <= 9.2e18)
+            .map(|f| serde_json::Value::from(f as i64)),
+        serde_json::Value::Array(items) => {
+            items.iter_mut().for_each(canonical_numbers);
+            None
+        }
+        serde_json::Value::Object(map) => {
+            map.values_mut().for_each(canonical_numbers);
+            None
+        }
+        _ => None,
+    };
+    if let Some(replacement) = replacement {
+        *value = replacement;
     }
 }
 
@@ -386,6 +412,52 @@ mod tests {
             .is_ok());
         assert!(lb
             .check_and_record("agent-1", "shell", "{ \"a\" : 1 ,\n \"b\" : 2 }")
+            .is_err());
+    }
+
+    #[test]
+    fn calls_without_an_agent_id_share_one_anonymous_history() {
+        // main.rs keys a message without agent_id as "anonymous" inside its namespace, so every such
+        // client in the namespace shares one history. This pins that behaviour.
+        let lb = breaker(true, 2);
+        assert!(lb.check_and_record("anonymous", "shell", "{}").is_ok());
+        assert!(lb.check_and_record("anonymous", "shell", "{}").is_ok());
+        assert!(lb.check_and_record("anonymous", "shell", "{}").is_err());
+    }
+
+    #[test]
+    fn whole_valued_floats_count_as_the_same_call_as_integers() {
+        let lb = breaker(true, 1);
+        assert!(lb
+            .check_and_record("agent-1", "shell", r#"{"n":1}"#)
+            .is_ok());
+        assert!(lb
+            .check_and_record("agent-1", "shell", r#"{"n":1.0}"#)
+            .is_err());
+        assert!(lb
+            .check_and_record("agent-1", "shell", r#"{"n":1e0}"#)
+            .is_err());
+    }
+
+    #[test]
+    fn fractional_numbers_stay_distinct_from_integers() {
+        let lb = breaker(true, 1);
+        assert!(lb
+            .check_and_record("agent-1", "shell", r#"{"n":1}"#)
+            .is_ok());
+        assert!(lb
+            .check_and_record("agent-1", "shell", r#"{"n":1.5}"#)
+            .is_ok());
+    }
+
+    #[test]
+    fn whole_valued_floats_nested_in_arrays_and_objects_are_normalized() {
+        let lb = breaker(true, 1);
+        assert!(lb
+            .check_and_record("agent-1", "shell", r#"{"a":[2,{"b":3}]}"#)
+            .is_ok());
+        assert!(lb
+            .check_and_record("agent-1", "shell", r#"{"a":[2.0,{"b":3.0}]}"#)
             .is_err());
     }
 
