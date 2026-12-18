@@ -8,6 +8,7 @@ import json
 import os
 import re
 import sys
+from pathlib import Path
 
 # pip-licenses can print a classifier or a free-text name instead of an SPDX id.
 # Keys are compared case-insensitively. Names that map to an id outside the
@@ -47,6 +48,30 @@ NAMES = {
 # license still has to be on the allowlist. Keep this in step with the
 # "<id> WITH <exception>" entries of deny.toml (check-license-allowlist.py).
 EXCEPTIONS = {"LLVM-exception"}
+
+# Vendored SPDX License List (.github/spdx-ids.txt, .github/spdx-exception-ids.txt,
+# pinned version in their headers). An id must be on these lists, or be a
+# LicenseRef-/DocumentRef- id (valid SPDX syntax), before the allowlist can accept it.
+LICENSE_REF = re.compile(r"^(?:DocumentRef-[A-Za-z0-9.+-]+:)?LicenseRef-[A-Za-z0-9.-]+$")
+
+
+def load_spdx(name):
+    path = Path(__file__).resolve().parent.parent / name
+    try:
+        ids = {line.strip() for line in path.read_text(encoding="utf-8").splitlines() if line.strip() and not line.lstrip().startswith("#")}
+    except OSError as err:
+        sys.exit(f"error: cannot read {path}: {err}")
+    if not ids:
+        sys.exit(f"error: {path} lists no ids")
+    return ids
+
+
+SPDX_IDS = load_spdx("spdx-ids.txt")
+SPDX_EXCEPTIONS = load_spdx("spdx-exception-ids.txt")
+
+
+def known_license(lic):
+    return lic in SPDX_IDS or LICENSE_REF.match(lic) is not None
 
 # Operators: "AND" binds tighter than "OR"; ";" is how pip-licenses separates
 # several licenses, and it counts as "OR". "WITH" attaches an exception to the
@@ -92,8 +117,10 @@ def parse_atom(tokens, pos, allowed):
     if pos < len(tokens) and tokens[pos] == "WITH":
         if pos + 1 >= len(tokens) or tokens[pos + 1] in ("AND", "OR", ";", "(", ")", "WITH"):
             raise ValueError("expected an exception id after WITH")
-        return base in allowed and tokens[pos + 1] in EXCEPTIONS, pos + 2
-    return base in allowed, pos
+        exception = tokens[pos + 1]
+        ok = base in allowed and known_license(base) and exception in EXCEPTIONS and exception in SPDX_EXCEPTIONS
+        return ok, pos + 2
+    return base in allowed and known_license(base), pos
 
 
 def is_allowed(expr, allowed):
