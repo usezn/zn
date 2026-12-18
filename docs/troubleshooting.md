@@ -1661,19 +1661,19 @@ When a command cannot read or write a file or folder, zn-gate says what is wrong
 
 `zn start` runs the zn gateway, which reads tool calls on its input and checks them. Most of these messages stop it before it starts and name the setting that fixes the problem. Settings live in `zn.json`; `zn init` writes a settings file that lists every setting zn knows.
 
-#### "zn could not prepare its policy folder" / "zn could not watch its policy folder" / "zn cannot start: its policy folder ... does not exist and could not be created"
+#### "zn could not load its security policy folder" / "zn did not start: it could not watch its policy folder" / "zn did not start: its policy folder ... does not exist and could not be created"
 
-**What happened:** zn keeps its security policy files in a policy folder and could not read, create or watch it. The message gives the reason, such as a permission problem.
+**What happened:** zn keeps its security policy files in a policy folder and could not read, create or watch it. The message gives the reason, such as a permission problem. When it says "zn is still running", zn carries on without the policies in that folder, so it checks less; with the other two messages it did not start.
 
 **What to do:** run zn from a folder you own, or set `"engine.policy_dir"` in `zn.json` to a folder you can write to. For the "watch" message, also check that your user can read the folder. Then start zn again.
 
-#### "zn cannot write to its data folder"
+#### "zn did not start: it cannot write to its data folder"
 
 **What happened:** zn keeps a private key file (`ref.key`) in its data folder and cannot write there.
 
 **What to do:** run zn from a folder you own, or fix the permissions of the folder named in the message, then start zn again.
 
-#### "zn cannot write to its audit database" / "zn cannot open its audit database" / "zn cannot create its audit database" / "zn could not open its audit database"
+#### "zn did not start: its audit database ... is read-only" / "... it cannot open its audit database" / "... it cannot create its audit database" / "... it could not open its audit database"
 
 **What happened:** zn could not use the file where it records what it checked. The message tells which case it is: the file is read-only, nobody may write to the file or its folder, the folder does not exist, or another reason (which it gives).
 
@@ -1709,9 +1709,9 @@ When a command cannot read or write a file or folder, zn-gate says what is wrong
 
 **What to do:** fix the file named in the message. For a server that is not reached, check that it is running and that its url is right. For one that does not start, check that its command is installed and on your PATH.
 
-#### "`<n>` upstream MCP server(s) found in your MCP servers file, but `zn start` does not forward calls to them"
+#### "Found `<n>` other MCP server(s) in your MCP servers file. zn start does not connect to them"
 
-**What happened:** this is a notice, not a failure. `zn start` checks each tool call it reads on its input and writes the checked message to its output; it does not pass calls on to the servers in your file.
+**What happened:** this is a notice, not a failure. `zn start` checks each tool call it reads on its input and writes the checked message to its output; it does not connect to the servers in your file.
 
 **What to do:** nothing. To check the tools of other servers, see [shield](shield.md).
 

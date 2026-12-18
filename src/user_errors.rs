@@ -61,7 +61,7 @@ fn reason_of(err: &anyhow::Error) -> String {
 /// The policy folder could not be read or created.
 pub fn policy_folder_problem(dir: &str, err: &anyhow::Error) -> String {
     format!(
-        "zn could not prepare its policy folder {}: {}. zn keeps its security policy files there. Run zn from a folder you own, or set \"engine.policy_dir\" in zn.json to a folder you can write to.",
+        "zn could not load its security policy folder {}: {}. zn is still running, but without the policies in that folder, so it checks less. Run zn from a folder you own, or set \"engine.policy_dir\" in zn.json to a folder you can write to, then start zn again.",
         display_path(Path::new(dir)),
         reason_of(err)
     )
@@ -78,7 +78,7 @@ pub fn policy_watch_problem(
     let shown = display_path(Path::new(dir));
     if exists {
         format!(
-            "zn could not watch its policy folder {shown} for changes: {}. Check that this user can read the folder, or set \"engine.policy_dir\" in zn.json to a different folder.",
+            "zn did not start: it could not watch its policy folder {shown} for changes ({}). Check that this user can read the folder, or set \"engine.policy_dir\" in zn.json to a different folder, then start zn again.",
             reason_of(watch_err)
         )
     } else {
@@ -87,7 +87,7 @@ pub fn policy_watch_problem(
             None => "the folder does not exist".to_string(),
         };
         format!(
-            "zn cannot start: its policy folder {shown} does not exist and could not be created ({why}). Run zn from a folder you own, or set \"engine.policy_dir\" in zn.json to a folder you can write to."
+            "zn did not start: its policy folder {shown} does not exist and could not be created ({why}). Run zn from a folder you own, or set \"engine.policy_dir\" in zn.json to a folder you can write to, then start zn again."
         )
     }
 }
@@ -99,7 +99,7 @@ pub fn data_folder_problem(dir: &Path, err: &std::io::Error) -> String {
         None => plain_text(&err.to_string()),
     };
     format!(
-        "zn cannot write to its data folder {}: {}. zn keeps a private key file (ref.key) there. Run zn from a folder you own, or fix the permissions of that folder.",
+        "zn did not start: it cannot write to its data folder {} ({}). zn keeps a private key file (ref.key) in the \"data\" folder inside the folder where you run it. Run zn from a folder you own, or fix the permissions of the data folder, then start zn again.",
         display_path(dir),
         reason
     )
@@ -128,23 +128,23 @@ pub fn audit_db_problem(db_path: &str, raw: &str, probe: Option<ErrorKind>) -> S
         .unwrap_or_else(|| shown.clone());
     if raw.contains("readonly database") {
         return format!(
-            "zn cannot write to its audit database {shown}: the file is read-only. Make the file writable, or choose another file with --db-path (or \"audit.db_path\" in zn.json)."
+            "zn did not start: its audit database {shown} is read-only. The audit database is the file where zn records what it checks. Make the file writable, or choose another file with --db-path (or \"audit.db_path\" in zn.json), then start zn again."
         );
     }
     if raw.contains("database is locked") || raw.contains("database table is locked") {
         return format!(
-            "zn cannot start: its audit database {shown} is locked by another process. Another zn start or zn process is most likely using this file. Stop that process, or use a different file with --db-path (or \"audit.db_path\" in zn.json)."
+            "zn did not start: its audit database {shown} is locked by another process. Another zn start or zn process is most likely using this file (check your other terminals). Stop that process, or use a different file with --db-path (or \"audit.db_path\" in zn.json), then start zn again."
         );
     }
     match probe {
         Some(ErrorKind::PermissionDenied) | Some(ErrorKind::ReadOnlyFilesystem) => format!(
-            "zn cannot open its audit database {shown}: permission denied. Neither the folder {parent} nor the file can be written by this user. Make them writable, or choose another place with --db-path (or \"audit.db_path\" in zn.json)."
+            "zn did not start: it cannot open its audit database {shown} (permission denied). Neither the folder {parent} nor the file can be written by this user. Make them writable, or choose another place with --db-path (or \"audit.db_path\" in zn.json), then start zn again."
         ),
         Some(ErrorKind::NotFound) => format!(
-            "zn cannot create its audit database {shown}: the folder {parent} does not exist. Create the folder, or choose another place with --db-path (or \"audit.db_path\" in zn.json)."
+            "zn did not start: it cannot create its audit database {shown}, because the folder {parent} does not exist. Create the folder, or choose another place with --db-path (or \"audit.db_path\" in zn.json), then start zn again."
         ),
         _ => format!(
-            "zn could not open its audit database {shown}: {}. Choose another place with --db-path (or \"audit.db_path\" in zn.json), and check that no other program has the file open.",
+            "zn did not start: it could not open its audit database {shown}. The database library reported: {}. Choose another place with --db-path (or \"audit.db_path\" in zn.json), check that no other program has the file open, then start zn again.",
             plain_text(raw)
         ),
     }
@@ -179,11 +179,11 @@ pub fn unknown_setting(file: &str, setting: &str, suggestion: Option<&str>) -> S
 /// A misspelt key under `security` or `audit`: zn stops instead of running with a weaker setting.
 pub fn unknown_security_setting(file: &str, setting: &str, suggestion: Option<&str>) -> String {
     let hint = match suggestion {
-        Some(s) => format!("did you mean \"{s}\"?"),
-        None => "the settings file that `zn init` writes lists every setting zn knows.".to_string(),
+        Some(s) => format!("Did you mean \"{s}\"?"),
+        None => "Compare the name with the settings file that zn init writes, which lists every setting zn knows.".to_string(),
     };
     format!(
-        "{file}: unknown setting \"{setting}\". Settings in the sections that turn protections on (security, audit, engine, kms, neural, fusion, managed_rules, loop_breaker, consensus and guardrails) are not ignored, because a typo would silently weaken them, so zn did not start; {hint}"
+        "{file}: unknown setting \"{setting}\". zn did not start, because a misspelt name here would silently weaken a protection. {hint}"
     )
 }
 
@@ -221,14 +221,14 @@ pub fn mcp_command_not_allowed(
 pub fn mcp_server_incomplete(server: &str, file: Option<&str>) -> String {
     let place = file.map(|f| format!(" in {f}")).unwrap_or_default();
     format!(
-        "MCP server \"{server}\" was skipped: it has neither a \"command\" nor a \"url\"{place}."
+        "MCP server \"{server}\" was skipped: it has neither a \"command\" nor a \"url\"{place}. Add one of them to that entry (for example \"command\": \"npx\") and start zn again. The other servers still load."
     )
 }
 
 /// The MCP servers file exists but cannot be used.
 pub fn mcp_file_unreadable(file: &str, reason: &str) -> String {
     format!(
-        "zn could not read the MCP servers file {file}: {reason}. No MCP servers are loaded from it until it is fixed."
+        "zn could not read the MCP servers file {file}: {reason}. No MCP servers are loaded from it until it is fixed. Check that the file is valid JSON and that this user can read it, then start zn again."
     )
 }
 
@@ -250,7 +250,7 @@ pub fn mcp_not_started(server: &str, command: &str, reason: &str) -> String {
 /// What `zn start` does with the upstream servers it found.
 pub fn mcp_not_forwarded(count: usize) -> String {
     format!(
-        "{count} upstream MCP server(s) found in your MCP servers file, but `zn start` does not forward calls to them. It checks each tool call it reads on stdin and writes the checked message to stdout."
+        "Found {count} other MCP server(s) in your MCP servers file. zn start does not connect to them: it only checks the tool calls your agent sends through it. Nothing is broken and you do not need to do anything."
     )
 }
 
@@ -299,7 +299,7 @@ pub fn analyze_input_not_text() -> String {
 
 /// `zn mcp` was started by hand or its client closed the connection too early.
 pub fn mcp_needs_client() -> String {
-    "zn mcp is meant to be started by an MCP client (your coding agent), which talks to it over standard input and output, not run by hand in a terminal. Add it to the agent's MCP server settings with the command \"zn mcp\" (see docs/rust-core.md).".to_string()
+    "zn mcp is meant to be started by your coding agent, not run by hand in a terminal, so it stopped. Nothing was changed. Set it up in your agent's MCP server settings instead.".to_string()
 }
 
 #[cfg(test)]
@@ -340,6 +340,7 @@ mod tests {
         assert!(msg.contains("permission denied"));
         assert!(msg.contains("engine.policy_dir"));
         assert!(!msg.contains("os error"));
+        assert!(msg.contains("still running") && msg.contains("without the policies"));
     }
 
     #[test]
@@ -359,6 +360,7 @@ mod tests {
         let watch = anyhow!("Too many open files (os error 24) about [\"/srv/zn/policies_bin\"]");
         let msg = policy_watch_problem("/srv/zn/policies_bin", true, None, &watch);
         assert!(msg.contains("Too many open files"));
+        assert!(msg.starts_with("zn did not start"));
         assert!(!msg.contains('['));
     }
 
@@ -369,12 +371,14 @@ mod tests {
         assert!(msg.contains("/srv/zn/data"));
         assert!(msg.contains("ref.key"));
         assert!(msg.contains("permission denied"));
+        assert!(msg.starts_with("zn did not start"));
     }
 
     #[test]
     fn audit_database_messages() {
         let ro = audit_db_problem("/d/zn.db", "attempt to write a readonly database", None);
         assert!(ro.contains("/d/zn.db") && ro.contains("read-only") && ro.contains("--db-path"));
+        assert!(ro.starts_with("zn did not start") && ro.contains("start zn again"));
         let denied = audit_db_problem(
             "/d/zn.db",
             "unable to open database file",
@@ -424,7 +428,14 @@ mod tests {
             mcp_not_started("a", "node", "No such file or directory (os error 2)")
                 .contains("No such file or directory.")
         );
-        assert!(mcp_not_forwarded(2).contains("does not forward"));
+        let n = mcp_not_forwarded(2);
+        assert!(n.contains("Nothing is broken") && n.contains("do not need to do anything"));
+        assert!(!n.contains("stdin") && !n.contains("upstream"));
+        assert!(mcp_server_incomplete("a", Some("/h/m.json")).contains("Add one of them"));
+        assert!(mcp_file_unreadable("/h/m.json", "x").contains("valid JSON"));
+        let u = unknown_security_setting("zn.json", "audit.dbpath", None);
+        assert!(u.contains("zn did not start") && u.contains("Compare the name"));
+        assert!(!u.contains("kms") && !u.contains("guardrails") && !u.contains('`'));
     }
 
     #[test]
@@ -449,6 +460,8 @@ mod tests {
         assert!(analyze_stdin_unreadable("Is a directory (os error 21)").contains("a folder"));
         assert!(!analyze_stdin_unreadable("Is a directory (os error 21)").contains("os error"));
         assert!(analyze_input_not_text().contains("UTF-8"));
-        assert!(mcp_needs_client().contains("MCP client"));
+        let c = mcp_needs_client();
+        assert!(c.contains("coding agent") && c.contains("MCP server settings"));
+        assert!(!c.contains("docs/") && !c.contains("\"zn mcp\""));
     }
 }

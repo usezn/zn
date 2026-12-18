@@ -1,0 +1,2 @@
+### Changed
+- The Rust gateway's start-up messages now say whether zn stopped or keeps running, and what to do next: the data, policy and audit folder problems, an unknown setting in a protection section (shorter, no internal section names), a skipped or unreadable MCP server, the notice about other MCP servers (nothing is broken), and `zn mcp` run by hand (no longer points to a command or page that is not shipped).
