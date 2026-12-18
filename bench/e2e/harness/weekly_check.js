@@ -40,7 +40,10 @@ function steps(text) {
     const r = /^\s+result( \(error\))?:\s?(.*)$/.exec(line);
     if (r && cur) {
       cur.error = !!r[1];
-      cur.tokens = [...new Set(r[2].match(/__ZN_[A-Z0-9_]+__/g) || [])].filter((t) => t !== '__ZN_NAME__').sort().join(',');
+      // Codex up to 0.176 ended a hook block with " Command: <the command>" (it repeats the model's own arguments, so the
+      // marker the model typed shows up there); 0.177 and later leave it out. It is Codex's wording, not zn's, so it does not count.
+      const own = r[2].replace(/ Command: .*$/, '');
+      cur.tokens = [...new Set(own.match(/__ZN_[A-Z0-9_]+__/g) || [])].filter((t) => t !== '__ZN_NAME__').sort().join(',');
       cur.hook = /\bzn( run)?:|ZN_POLICY_DENIED|PreToolUse/.test(r[2]);
     }
   }
