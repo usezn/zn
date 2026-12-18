@@ -2,7 +2,7 @@
 
 Set up zn-gate in Gemini CLI in two minutes, then the technical details: the hook zn-gate installs, what Gemini CLI does and does not let zn-gate cover, and what a settings switch-off looks like.
 
-Support for Gemini CLI is experimental. It is listed apart from the six supported agents (see [Editors and coding agents](README.md)) and is less tested. Google replaced Gemini CLI with Antigravity CLI for free and Google One accounts on June 18, 2026; Gemini CLI keeps working with zn-gate as an experimental adapter ([Google's announcement](https://developers.googleblog.com/an-important-update-transitioning-gemini-cli-to-antigravity-cli/)). Run every command in your own terminal.
+Support for Gemini CLI is experimental. It is listed apart from the six supported agents (see [Editors and coding agents](README.md)) and is less tested. Google's announcement says that on June 18, 2026, Gemini CLI would stop serving requests for Google AI Pro and Ultra subscribers and for people using it free through Gemini Code Assist for individuals, and that users should make the transition to Antigravity CLI. Gemini CLI keeps working with zn-gate as an experimental adapter ([Google's announcement](https://developers.googleblog.com/an-important-update-transitioning-gemini-cli-to-antigravity-cli/)). Run every command in your own terminal.
 
 ## Install (no coding needed)
 
@@ -38,7 +38,7 @@ To undo it: `zn hooks uninstall gemini`.
 | Removes secrets from what a tool returns | **No.** zn-gate does not use `AfterTool`, so a value printed by a command or a file the agent may read reaches the model. Keep secrets in the vault |
 | Blocks a secret pasted into the chat | No. A pasted secret in a typed prompt is not checked |
 | Asks you for confirmation | No. Gemini CLI hooks cannot ask: a call zn-gate would ask about is blocked, and the reason says what was held back and how to approve it (run it yourself outside the agent). A call zn-gate has no objection to gets no answer, so Gemini CLI's own approval applies |
-| When the hook crashes or times out | Gemini CLI would let the call run (only an explicit refusal blocks). zn-gate blocks instead: a hook that fails is answered with a block, zn-gate sets a 15-second timeout on its hook, and a check still running after 11 seconds is answered with a block |
+| When the hook crashes or times out | Gemini CLI would let the call run (only an explicit refusal blocks). zn-gate blocks instead: a hook that fails is answered with a block, zn-gate sets a 15-second timeout on its hook, and a check still running after 13 seconds is answered with a block |
 
 **Not covered:** what a tool returns is not changed, so a secret printed by a shell command or held in a file the agent may read reaches the model. Keep secrets in the zn-gate vault (`zn unlock`, then `zn env shadow .env`) so your files hold markers instead of real values: hooks are a guardrail, not a sandbox.
 

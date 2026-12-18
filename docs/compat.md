@@ -472,7 +472,7 @@ model provider on 127.0.0.1, so no account or key is needed, and every value is 
     through a small launcher script, and a project install through a start guard,
     that answer a hook that fails (including when the Node.js zn was installed
     with is gone) with a block, and zn sets a 15-second timeout on its hook and
-    blocks a check that has not finished after 11 seconds (see
+    blocks a check that has not finished after 13 seconds (see
     "If your agent blocks every prompt"). Hooks written before zn-gate 1.14.0
     do not have these answers.
   - A project hook stays untrusted until you approve it in Gemini CLI, and it

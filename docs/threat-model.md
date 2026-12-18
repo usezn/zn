@@ -217,7 +217,7 @@ with Gemini CLI 0.64.0 against a scripted model provider.
   install goes through a launcher script, and a project install through a start
   guard, that answer a hook that fails (including when the Node.js zn was
   installed with is gone) with a block, and zn sets a 15-second timeout on its
-  hook and blocks a check still running after 11 seconds.
+  hook and blocks a check still running after 13 seconds.
 - **Other limits:** a project hook stays untrusted until you approve it in
   Gemini CLI, and it runs `zn` from your PATH, so every teammate needs zn-gate
   installed. `hooksConfig.enabled: false`, a name in `hooksConfig.disabled` or

@@ -41,11 +41,11 @@ Which editor pages describe a user install (all your projects), a project instal
 
 Gemini CLI and Copilot CLI have experimental hook adapters. They are not among the six supported agents (Claude Code, Codex CLI, OpenCode, Cursor, Google Antigravity and the ZCode desktop app) and are less tested. Copilot CLI has a row in the agent table above, marked experimental, because it uses the same hooks as Copilot in VS Code and the GitHub Copilot app; what it covers is there and on [its page](vscode.md). The Gemini CLI adapter blocks reads and writes of secret files by path and shell commands that handle secrets, and stops the agent from editing its own hook or settings files.
 
-Google replaced Gemini CLI with Antigravity CLI for free and Google One accounts on June 18, 2026. Gemini CLI keeps working with zn-gate as an experimental adapter.
+Google's announcement says that on June 18, 2026, Gemini CLI would stop serving requests for Google AI Pro and Ultra subscribers and for people using it free through Gemini Code Assist for individuals, and that users should make the transition to Antigravity CLI. Gemini CLI keeps working with zn-gate as an experimental adapter.
 
 | Agent | Setup | What it does not do |
 | - | - | - |
-| Gemini CLI | `zn hooks install gemini` | Does not change what a tool returns. Its hooks cannot ask for confirmation, so zn blocks what it would ask about and says why. Gemini CLI lets a call run when a hook crashes or times out, so zn blocks it instead (a hook that fails is answered with a block, and zn sets a 15-second timeout on its hook and answers a check still running after 11 seconds with a block). Checked end to end with Gemini CLI 0.64.0. |
+| Gemini CLI | `zn hooks install gemini` | Does not change what a tool returns. Its hooks cannot ask for confirmation, so zn blocks what it would ask about and says why. Gemini CLI lets a call run when a hook crashes or times out, so zn blocks it instead (a hook that fails is answered with a block, and zn sets a 15-second timeout on its hook and answers a check still running after 13 seconds with a block). Checked end to end with Gemini CLI 0.64.0. |
 
 Details: [compat.md](../compat.md) (Gemini CLI and GitHub Copilot) and [threat-model.md](../threat-model.md) (Gemini CLI, Copilot and Antigravity).
 
