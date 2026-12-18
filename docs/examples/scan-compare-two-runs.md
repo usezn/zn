@@ -29,7 +29,7 @@ Fix the finding, or remove the file, then run the scan again from the same folde
 zn-gate scan --format json > ~/scan-after.json
 ```
 
-Keep both runs in the same folder and with the same arguments. If the folder or the arguments change, the file names in the two files change too, and `diff` shows every finding as changed. A saved report inside the folder breaks the comparison, as explained above: the next run reads it as one more file, and its own text (such as the `.env` name it lists) can show up as new findings.
+Keep both runs in the same folder and with the same arguments. If the folder or the arguments change, the file names in the two files change too, and `diff` shows every finding as changed. A saved report inside the folder breaks the comparison, as explained above: the next run reads it as one more file, and its own text (such as the `.env` name it lists) can show up as new findings. If it finds a saved report, `scan` still analyses it, lists it under `zn_gate_reports` in the JSON and prints a note telling you to save reports outside the scanned folder.
 
 ## Compare the two files
 
