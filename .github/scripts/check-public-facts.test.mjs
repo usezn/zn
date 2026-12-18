@@ -697,6 +697,19 @@ test('the same version pinned to two different shas fails', () => {
   assert.match(errs[0], /usezn\/zn is pinned to v2\.0\.0 by 2 different commits: .*docs\/a\.md:1.*examples\/b\.yml:1/);
 });
 
+test('an Action sha pin in upper-case hex is checked like a lower-case one', () => {
+  const stale = run({ ...GOOD, 'examples/workflow.yml': `uses: usezn/zn@${SHA_OLD.toUpperCase()} # v1.15.0\n` });
+  assert.equal(stale.length, 1, stale.join('\n'));
+  assert.match(stale[0], /^examples\/workflow\.yml:1: pins usezn\/zn@84F85B2ED5BD938D823BC2521D48044EDDB2AD84 # v1\.15\.0/);
+  // The same commit written in both cases is one commit, not two.
+  const same = run({
+    ...GOOD,
+    'docs/a.md': `uses: usezn/zn@${SHA_NOW} # v2.0.0\n`,
+    'examples/b.yml': `uses: usezn/zn@${SHA_NOW.toUpperCase()} # v2.0.0\n`,
+  });
+  assert.deepEqual(same, []);
+});
+
 test('a sha pin in an excluded path or a non-checked file type is not checked', () => {
   const errs = run({
     ...GOOD,

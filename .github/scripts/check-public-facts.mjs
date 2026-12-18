@@ -100,7 +100,8 @@ export function pinnedFiles(all, exclude) {
 
 // A pin of the Action by commit sha with its release in a comment: `uses: usezn/zn@<40-hex> # vX.Y.Z`. The Action
 // workflow files (YAML) carry these, so they are read too. The version comment is checked like the other pins.
-export const SHA_PIN = /usezn\/zn@([0-9a-f]{40})[ \t]+#[ \t]*v(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)(?![0-9A-Za-z.-])/g;
+// GitHub resolves a commit id in either case, so the hex is matched case-insensitively and compared in lower case.
+export const SHA_PIN = /usezn\/zn@([0-9a-fA-F]{40})[ \t]+#[ \t]*v(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)(?![0-9A-Za-z.-])/g;
 
 /** Files whose Action sha pins are checked: tracked Markdown, JSON and YAML, minus the excluded prefixes. */
 export function shaPinnedFiles(all, exclude) {
@@ -254,7 +255,8 @@ export function check(facts, files, read, options = {}) {
     const s = text(f);
     if (s === null) continue;
     for (const m of s.matchAll(SHA_PIN)) {
-      const [, sha, ver] = m;
+      const [, rawSha, ver] = m;
+      const sha = rawSha.toLowerCase();
       const line = s.slice(0, m.index).split('\n').length;
       const where = `${f}:${line}`;
       if (!shaByVersion.has(ver)) shaByVersion.set(ver, new Map());
