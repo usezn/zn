@@ -142,3 +142,10 @@ These are three messages a new user often meets first. Each one is explained in 
 4. [Glossary](glossary.md): short meanings of the words used in these docs.
 5. [FAQ](faq.md): short answers about updating, running and removing zn-gate.
 6. [Architecture](architecture.md) and [threat model](threat-model.md): the full picture.
+
+## Related pages
+
+- [Why was this blocked?](why-was-this-blocked.md): what a block message means and what to do next.
+- [Command cheat sheet](commands-cheatsheet.md): every `zn-gate` command with one example, on one page.
+- [Troubleshooting](troubleshooting.md): common messages and how to fix them.
+- [zn Team quick guide](team-quick-guide.md): a one-page summary for the person who sets up zn Team.

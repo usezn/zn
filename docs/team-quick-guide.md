@@ -111,3 +111,11 @@ zn vault log export --otlp --since 7d --out zn-audit.otlp.jsonl
 | Offline and removal | [Offline, expiry and removal in team.md](team.md#offline-expiry-and-removal), [Remove zn-gate](uninstall.md) |
 | Run the hooks on every machine | [Deploy zn-gate's hooks to every machine](team.md#deploy-zn-gates-hooks-to-every-machine-managed-settings), [`team managed-config` in cli.md](cli.md#team-managed-config) |
 | Export the audit log | [Export the audit log to OpenTelemetry](team.md#export-the-audit-log-to-opentelemetry), [`vault log export` in cli.md](cli.md#vault-log-export) |
+
+## Related pages
+
+- [zn Team on a developer machine](team.md): the full page for teams.
+- [zn-gate for beginners](for-beginners.md): what zn-gate does, in plain words.
+- [Why was this blocked?](why-was-this-blocked.md): what a block message means and what to do next.
+- [Command cheat sheet](commands-cheatsheet.md): every `zn-gate` command with one example, on one page.
+- [Glossary](glossary.md): short meanings of the words used in these docs.
