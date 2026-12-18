@@ -60,7 +60,7 @@ for (const where of ['user', 'project', 'local']) {
   for (const name of NAMES) {
     test('settings (' + where + ') that set ' + name + ' stop the auto-allow and say why', async (t) => {
       const s = setup(t);
-      fs.writeFileSync(s.files[where], JSON.stringify({ env: { EXAMPLE_FLAG: '1', [name]: VALUES[name] || 'example-value' } }));
+      fs.writeFileSync(s.files[where], JSON.stringify({ env: { NO_COLOR: '1', [name]: VALUES[name] || 'example-value' } }));
       assert.equal(await answer(s), null);
       assert.match(refusal(s), new RegExp(name.replace(/[%]/g, '.')));
       assert.ok(refusal(s).includes('startup') || refusal(s).includes('starts'));
@@ -75,9 +75,9 @@ test('the runner decision carries the reason and no allow', async (t) => {
   assert.equal(res.output, null);
 });
 
-test('unrelated env still auto-allows', async (t) => {
+test('env names on the allowlist still auto-allow', async (t) => {
   const s = setup(t);
-  for (const f of Object.values(s.files)) fs.writeFileSync(f, JSON.stringify({ env: { EXAMPLE_FLAG: '1', MY_REGION: 'example' }, permissions: { allow: [] } }));
+  for (const f of Object.values(s.files)) fs.writeFileSync(f, JSON.stringify({ env: { NO_COLOR: '1', AWS_REGION: 'example' }, permissions: { allow: [] } }));
   assert.equal(refusal(s), null);
   assert.deepEqual(await answer(s), ALLOW);
 });

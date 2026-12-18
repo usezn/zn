@@ -1,0 +1,2 @@
+### Security
+- Experimental auto-allow of read-only commands in Claude Code: the `env` of the agent's settings is now checked against an allowlist of names known not to change how a program starts (terminal and color settings, proxies, CI markers, Claude Code's own settings and model-provider account settings, and plain locale and time zone names). Any other name, such as `GLIBC_TUNABLES`, `TZDIR`, `MALLOC_...` or `POSIXLY_CORRECT`, or a locale or time zone value that contains a path, now lets Claude Code ask you instead of being allowed without a prompt.

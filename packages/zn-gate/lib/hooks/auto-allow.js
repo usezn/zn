@@ -305,23 +305,56 @@ function isReadOnlyCommand(command, cwd) {
   return true;
 }
 
-// Variables that change what even a full-path read-only program does: loader and shell startup variables, interpreter startup
-// options, pagers and git configuration injection. A name on this list, or starting with one of the prefixes, in the `env` object of
-// the agent's settings refuses the auto-allow. The values are never judged.
+// Variables known to change what even a full-path read-only program does: loader, C library and shell startup variables, interpreter
+// startup options, option and parsing variables of the listed programs, pagers and git configuration injection. They only pick the
+// reason given; any name that is not on the allowlist below refuses the auto-allow too.
 const STARTUP_ENV_NAMES = new Set([
+  'GLIBC_TUNABLES', 'TZDIR', 'POSIXLY_CORRECT', 'GREP_OPTIONS', 'TMPDIR',
   'BASH_ENV', 'ENV', 'PROMPT_COMMAND', 'PS0', 'PS1', 'PS2', 'PS3', 'PS4', 'SHELLOPTS', 'BASHOPTS', 'IFS', 'CDPATH', 'GLOBIGNORE', 'ZDOTDIR',
   'NODE_OPTIONS', 'PYTHONSTARTUP', 'PYTHONPATH', 'PYTHONHOME', 'PERL5OPT', 'PERL5LIB', 'RUBYOPT', 'RUBYLIB',
   'GCONV_PATH', 'LOCPATH', 'NLSPATH', 'HOSTALIASES', 'RESOLV_HOST_CONF',
   'PAGER', 'MANPAGER', 'LESSOPEN', 'LESSCLOSE', 'LESSSECURE',
   'GIT_EXEC_PATH', 'GIT_PAGER', 'GIT_EDITOR', 'GIT_SSH', 'GIT_SSH_COMMAND', 'GIT_ASKPASS', 'GIT_PROXY_COMMAND', 'GIT_EXTERNAL_DIFF',
 ]);
-const STARTUP_ENV_PREFIXES = ['LD_', 'DYLD_', 'GIT_CONFIG', 'BASH_FUNC_'];
+const STARTUP_ENV_PREFIXES = ['LD_', 'DYLD_', 'GIT_CONFIG', 'BASH_FUNC_', 'MALLOC_', 'PYTHON', 'PERL5', 'RUBY', 'RESOLV_', 'NODE_'];
 
-/** The first variable name in an `env` object that is on the startup list, or null. */
+// The allowlist: the only names the agent's settings may set in `env` and keep the auto-allow. They are terminal and color
+// settings, proxies and CI markers that the listed programs do not read, the agent's own settings (Claude Code reads them; the
+// programs never do) and cloud account settings for the model provider. Locale and time zone names are allowed only as plain
+// names: a value with a path makes the C library load files from there.
+const HARMLESS_ENV_NAMES = new Set([
+  'TERM', 'COLORTERM', 'NO_COLOR', 'FORCE_COLOR', 'CLICOLOR', 'CLICOLOR_FORCE', 'COLUMNS', 'LINES', 'CI',
+  'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'ALL_PROXY', 'NODE_EXTRA_CA_CERTS',
+  'BASH_DEFAULT_TIMEOUT_MS', 'BASH_MAX_TIMEOUT_MS', 'BASH_MAX_OUTPUT_LENGTH', 'MAX_THINKING_TOKENS', 'MAX_MCP_OUTPUT_TOKENS',
+  'MCP_TIMEOUT', 'MCP_TOOL_TIMEOUT', 'USE_BUILTIN_RIPGREP', 'CLOUD_ML_REGION', 'GOOGLE_APPLICATION_CREDENTIALS',
+]);
+const HARMLESS_ENV_PREFIXES = ['ANTHROPIC_', 'CLAUDE_CODE_', 'CLAUDE_', 'DISABLE_', 'OTEL_', 'AWS_', 'VERTEX_REGION_'];
+// Locale (LANG, LANGUAGE, LC_*) and time zone (TZ) values: a plain name such as en_US.UTF-8, C, POSIX or Europe/Madrid.
+const LOCALE_ENV = /^(?:LANG|LANGUAGE|LC_[A-Z]+)$/;
+const LOCALE_VALUE = /^[A-Za-z0-9_.@:+-]{0,64}$/;
+const TZ_VALUE = /^[A-Za-z0-9_+-]{1,32}(?:\/[A-Za-z0-9_+-]{1,32}){0,3}$/;
+
+function harmlessEnv(k, value) {
+  if (LOCALE_ENV.test(k)) return typeof value === 'string' && LOCALE_VALUE.test(value) && !value.includes('..') && (k !== 'LANGUAGE' || !value.includes('/'));
+  if (k === 'TZ') return typeof value === 'string' && (value === '' || TZ_VALUE.test(value)) && !value.split('/').includes('..');
+  return HARMLESS_ENV_NAMES.has(k) || HARMLESS_ENV_PREFIXES.some((p) => k.startsWith(p));
+}
+
+/**
+ * The first variable of an `env` object that could change how a program starts, or null: {name, known}. known is true for a name on
+ * the startup list; any other name that is not on the allowlist (or a locale or time zone value that is not a plain name) is
+ * {known: false}. Names are compared in upper case, so ld_preload and Ld_Preload are judged like LD_PRELOAD.
+ */
 function startupEnvName(env) {
   for (const key of Object.keys(env)) {
     const k = key.toUpperCase();
-    if (STARTUP_ENV_NAMES.has(k) || STARTUP_ENV_PREFIXES.some((p) => k.startsWith(p))) return key;
+    if (STARTUP_ENV_NAMES.has(k) || STARTUP_ENV_PREFIXES.some((p) => k.startsWith(p))) {
+      // A name on the allowlist that also matches a prefix (NODE_EXTRA_CA_CERTS) keeps the allowlist's answer.
+      if (key === k && HARMLESS_ENV_NAMES.has(k)) continue;
+      return { name: key, known: true };
+    }
+    // Only the exact upper-case spelling is on the allowlist: a mixed-case twin is another variable to the system.
+    if (key !== k || !harmlessEnv(k, env[key])) return { name: key, known: false };
   }
   return null;
 }
@@ -329,8 +362,9 @@ function startupEnvName(env) {
 /**
  * Why auto-allow must not answer, or null. Static reads of the settings files Claude Code takes its `env` from: the account's
  * (~/.claude/settings.json, or the folder CLAUDE_CONFIG_DIR names) and, in the session folder and every folder above it, .claude/settings.json
- * and .claude/settings.local.json. A missing file is fine; a file that cannot be read or parsed, or an `env` that is not an object, is a
- * refusal (fail closed). Nothing is executed.
+ * and .claude/settings.local.json. Every `env` name must be on the allowlist (HARMLESS_ENV_NAMES and friends); any other name is a
+ * refusal. A missing file is fine; a file that cannot be read or parsed, or an `env` that is not an object, is a refusal (fail
+ * closed). Nothing is executed.
  */
 function startupEnvRefusal(cwd, home) {
   // Without the session folder the project settings files cannot be found, so nothing says the startup variables are clean.
@@ -359,8 +393,9 @@ function startupEnvRefusal(cwd, home) {
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return 'the agent settings file ' + file + ' is not a JSON object';
     if (parsed.env === undefined) continue;
     if (!parsed.env || typeof parsed.env !== 'object' || Array.isArray(parsed.env)) return 'the "env" of the agent settings file ' + file + ' is not an object';
-    const name = startupEnvName(parsed.env);
-    if (name) return 'the agent settings file ' + file + ' sets ' + name + ', which changes how even a read-only program starts';
+    const found = startupEnvName(parsed.env);
+    if (found && found.known) return 'the agent settings file ' + file + ' sets ' + found.name + ', which changes how even a read-only program starts';
+    if (found) return 'the agent settings file ' + file + ' sets ' + found.name + ', which is not on the list of variables known not to change how a program starts';
   }
   return null;
 }
