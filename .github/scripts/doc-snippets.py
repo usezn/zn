@@ -33,9 +33,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 MARKER = re.compile(r"^\s*<!--\s*snippet-test\s*-->\s*$")
 FENCE = re.compile(r"^(\s*)(`{3,}|~{3,})\s*([\w+-]*)")
+QUOTE = re.compile(r"^\s*(?:>\s?)+")
 LANGS = {"javascript": "js", "js": "js", "python": "py", "py": "py", "bash": "sh", "sh": "sh", "shell": "sh"}
 STEP_TIMEOUT = 900
 RUN_TIMEOUT = 90
+QUOTED = "inside a blockquote"
 NOT_SCANNED = "file not scanned (outside README.md, packages/*/README.md and docs/*.md)"
 
 
@@ -68,6 +70,11 @@ def is_close(line, fence):
     return len(stripped) >= len(fence) and set(stripped) == {fence[0]}
 
 
+def unquote(line):
+    m = QUOTE.match(line)
+    return line[m.end():] if m else line
+
+
 def parse(path):
     """Return the fenced blocks of a file (file, line, lang, code, marked) and the marker errors."""
     lines = path.read_text(encoding="utf-8").split("\n")
@@ -77,17 +84,22 @@ def parse(path):
     i = 0
     while i < len(lines):
         line = lines[i]
-        fence = FENCE.match(line)
+        quote = QUOTE.match(line)
+        quoted = quote is not None
+        fence = FENCE.match(line[quote.end():] if quoted else line)
         if fence:
             lang = fence.group(3).lower()
             body, j = [], i + 1
-            while j < len(lines) and not is_close(lines[j], fence.group(2)):
-                body.append(lines[j])
+            while j < len(lines) and not is_close(unquote(lines[j]) if quoted else lines[j], fence.group(2)):
+                body.append(unquote(lines[j]) if quoted else lines[j])
                 j += 1
             indent = len(fence.group(1))
             code = "\n".join(b[indent:] if b[:indent].strip() == "" else b for b in body) + "\n"
-            blocks.append({"file": rel, "line": i + 1, "lang": lang, "code": code, "marked": pending is not None})
-            if pending is not None and lang not in LANGS:
+            blocks.append({"file": rel, "line": i + 1, "lang": lang, "code": code,
+                           "marked": pending is not None, "quoted": quoted})
+            if pending is not None and quoted:
+                errors.append(f"{rel}:{pending}: snippet-test marker on a block inside a blockquote; it cannot run")
+            elif pending is not None and lang not in LANGS:
                 errors.append(f"{rel}:{pending}: snippet-test marker on a '{lang}' block; only javascript, python and bash can run")
             pending = None
             i = j + 1
@@ -149,6 +161,8 @@ def command_problems(block):
 
 
 def skip_reason(block):
+    if block.get("quoted"):
+        return QUOTED
     if block["lang"] not in LANGS:
         return f"not a runnable language ({block['lang'] or 'no language'})"
     if not block["marked"]:

@@ -412,13 +412,15 @@ def test_unclosed_fence_is_reported(tmp_path, monkeypatch):
     assert errors, "the unclosed fence was accepted silently"
 
 
-@pytest.mark.xfail(strict=True, reason="a fence behind a '>' prefix is not matched, so its block is dropped silently")
 def test_fence_inside_blockquote_is_not_dropped(tmp_path, monkeypatch):
     monkeypatch.setattr(DS, "ROOT", tmp_path)
     doc = tmp_path / "README.md"
     doc.write_text("> " + F3 + "bash\n> echo hi\n> " + F3 + "\n", encoding="utf-8")
     blocks, errors = DS.parse(doc)
-    assert blocks or errors, "the blockquote fence vanished without a block or an error"
+    assert errors == []
+    assert len(blocks) == 1
+    assert blocks[0]["code"] == "echo hi\n"
+    assert DS.skip_reason(blocks[0]) == DS.QUOTED
 
 
 def test_list_reports_markdown_outside_the_scanned_set(tmp_path):
