@@ -1996,9 +1996,10 @@ function inventory(extDirs, out) {
 
 function baselineFindings(root, home, out) {
   const bl = require('./baseline');
-  const base = bl.loadBaseline(home, root);
-  if (!base) return;
-  const d = bl.diffSurface(base, bl.extractSurface(root));
+  const saved = bl.loadBaselineFile(home, root);
+  if (!saved) return;
+  // A baseline saved with the older hash format is compared with that format: no entry is reported only because zn was updated.
+  const d = bl.diffSurface(saved.entries, bl.extractSurface(root, { hashVersion: saved.version }));
   const add = (key, severity, verb) => {
     const file = key.slice(0, key.indexOf('#'));
     out.push({

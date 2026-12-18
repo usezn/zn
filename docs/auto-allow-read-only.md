@@ -26,6 +26,8 @@ Claude Code asks you before it runs a shell command. For a command that only loo
    zn hooks install claude-code
    ```
 
+   It needs an interactive terminal: run it yourself, not through an agent or a script.
+
 4. Start a new Claude Code session.
 
 zn-gate reads this setting only from the `.zn` folder in your own home folder. Pointing `ZN_HOME` or `HOME` somewhere else, or putting a `config.json` in a project, does not turn it on.
@@ -38,7 +40,7 @@ zn-gate reads this setting only from the `.zn` folder in your own home folder. P
    {"hooks": {"autoAllow": false}}
    ```
 
-2. Run `zn hooks install claude-code` again. This removes the extra hook zn-gate added, and leaves any hook of your own alone.
+2. Run `zn hooks install claude-code` again, yourself in a terminal. This removes the extra hook zn-gate added, and leaves any hook of your own alone.
 3. Start a new Claude Code session.
 
 To remove zn-gate completely, see [Remove zn-gate](uninstall.md). The counter file described below is only a small file in your `.zn` folder; you can delete it at any time.
@@ -96,6 +98,20 @@ The file holds, for each session, a number and the time of the last allowed call
 ```
 
 The session is shown as a short hash, and the file keeps the 200 newest sessions. It never holds a command, a file name or a file's content, and nothing is sent anywhere. `ZN_STATS=off` turns the counting off; it does not change the answer. The normal zn-gate check of the same call still runs and is counted in `zn-gate stats` like any other tool call.
+
+zn-gate also tries to write each call allowed without a question as one record in its local evidence log, with the rule `auto-allow-read-only`. Writing it is best effort: if the log cannot be written (for example while another process holds it), the call is still allowed and no record is kept. The record holds the tool, the command as the agent sent it (with secret values replaced, and cut to a short preview), the time and the project folder; never a file's content. The auto-allow step writes no record for a call it does not allow; that call gets the usual question, and if the usual zn-gate check denies it, that check writes its own record. To see the newest records:
+
+```bash
+zn-gate evidence
+```
+
+An allowed call shows up in the list of recent events as a line such as:
+
+```text
+  14:05:12 [ALLOW] tool=Bash rule=auto-allow-read-only hash=3f9a1c0b2d...
+```
+
+It lists the last 20 records; `zn-gate evidence --tail 50` lists up to 50.
 
 ## Known limits
 

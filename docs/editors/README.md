@@ -30,7 +30,7 @@ Which editor pages describe a user install (all your projects), a project instal
 | Cursor | Both. Hooks: user by default, `--project` for one project. MCP server: `~/.cursor/mcp.json` (all projects) or `.cursor/mcp.json` (one project). | [cursor.md](cursor.md) |
 | VS Code (GitHub Copilot) | Both. User configuration (**MCP: Open User Configuration**), or `.mcp.json` / `.vscode/mcp.json` in one project. | [vscode.md](vscode.md) |
 | Google Antigravity | Both. Hooks: `~/.gemini/config/hooks.json` for your user, or `--project` for `.agents/hooks.json`. MCP server: all projects or `.agents/mcp_config.json` for one project. | [antigravity.md](antigravity.md) |
-| ZCode desktop app | User only. There is no `--project` install; ZCode ignores the hooks of a project. | [zcode.md](zcode.md) |
+| ZCode desktop app | User only. There is no `--project` install; ZCode's documentation says hooks in a project run only after you click Trust, and we have not tested that. | [zcode.md](zcode.md) |
 | Windsurf (Devin Desktop) | User: the MCP configuration file in your user folder. The page describes no project file. | [windsurf.md](windsurf.md) |
 | Cline | User: the settings file opened by **Configure MCP Servers**. The page describes no project file. | [cline.md](cline.md) |
 | Zed | User: your Zed `settings.json`. The page describes no project file. | [zed.md](zed.md) |

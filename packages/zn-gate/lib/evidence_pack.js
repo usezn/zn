@@ -406,7 +406,14 @@ function writePackFromSnapshot(filePath, outDir, opts, deps, state) {
   const res = check.result;
   const size = res.bytes;
 
-  const existed = fs.existsSync(outDir);
+  // lstat first: a link at the pack folder is refused before anything is created or chmod'ed, so its target
+  // (any folder of the user's) never has its mode changed.
+  let outSt = null;
+  try { outSt = fs.lstatSync(outDir); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+  if (outSt && (outSt.isSymbolicLink() || !outSt.isDirectory())) {
+    throw new Error(`${outDir} is a link or not a folder. Use a new folder`);
+  }
+  const existed = outSt !== null;
   fs.mkdirSync(outDir, { recursive: true, mode: 0o700 });
   // The umask cannot add permissions, but a folder that already existed keeps its own mode: set it, then
   // check it. If the folder is not private and ours, nothing is written (the pack can hold payload previews).

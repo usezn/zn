@@ -162,7 +162,8 @@ test('text that is not a JSON object is refused (every agent)', async () => {
   await fc.assert(fc.asyncProperty(fc.constantFrom(...AGENTS), text, async (agent, t) => {
     const res = await run(agent, t);
     assertClean(res, agent);
-    if (expectRefused(agent, t)) assert.equal(res.code, 2, agent + ': garbage was not refused');
+    // Antigravity ignores a hook that exits non-zero, so its refusal is the deny JSON with exit 0.
+    if (expectRefused(agent, t)) assert.equal(res.code, agent === 'antigravity' ? 0 : 2, agent + ': garbage was not refused');
   }), share(PARAMS));
 });
 
@@ -204,6 +205,6 @@ test('raw bytes through a real process end with a refusal or valid JSON', () => 
     assert.ok(!/\n\s+at .*\(.*:\d+:\d+\)/.test(res.stderr), agent + ': a stack trace reached stderr');
     if (res.stdout) JSON.parse(res.stdout);
     const t = Buffer.from(buf).toString('utf8');
-    if (expectRefused(agent, t)) assert.equal(res.status, 2, agent + ': garbage was not refused');
+    if (expectRefused(agent, t)) assert.equal(res.status, agent === 'antigravity' ? 0 : 2, agent + ': garbage was not refused');
   }), { ...PARAMS, numRuns: runs, ...(SECONDS ? { interruptAfterTimeLimit: Math.floor((SECONDS * 1000) / PROPS) } : {}) });
 });

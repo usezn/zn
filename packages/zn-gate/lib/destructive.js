@@ -28,7 +28,7 @@
  * so quotes and escapes read the same as in the rest of the policy.
  */
 
-const COMMAND_RULES_VERSION = '2026-12-10.2';
+const COMMAND_RULES_VERSION = '2026-12-14.2';
 
 const REASONS = {
   rm_root_home: 'it deletes the home folder, the filesystem root or a system folder, recursively',
@@ -218,13 +218,31 @@ function policyModule() {
   return policyCached;
 }
 
-/* A shell glob as a regular expression (* and ? stay inside one path segment, [..] is a class), or null when it is too long. */
+/* A shell glob as a regular expression (* and ? stay inside one path segment, [..] is a class), or null when it is too long
+   or cannot be turned into one. Callers do not read null as "no match": they use globTester, which falls back to a looser test. */
 const GLOB_CHARS_RE = /[*?[]/;
+const GLOBSTAR_SRC = '(?:[^/]*\\/)*';
 function globRegex(pattern) {
   if (pattern.length > 200) return null;
   let src = '';
   for (let i = 0; i < pattern.length; i++) {
     const c = pattern[i];
+    if (c === '*') {
+      // A bare ** component is a globstar: it stands for zero or more folders, so /**/etc can be /etc and /usr/** can be /usr.
+      let k = i;
+      while (pattern[k] === '*') k++;
+      if (k - i >= 2 && (i === 0 || pattern[i - 1] === '/') && pattern[k] === '/') {
+        if (!src.endsWith(GLOBSTAR_SRC)) src += GLOBSTAR_SRC;
+        i = k;
+        continue;
+      }
+      if (k - i >= 2 && i > 0 && pattern[i - 1] === '/' && k === pattern.length) {
+        if (src.endsWith('\\/')) src = src.slice(0, -2) + '(?:\\/.*)?';
+        else if (src.endsWith('/')) src = src.slice(0, -1) + '(?:/.*)?';
+        else src += '.*';
+        break;
+      }
+    }
     if (c === '*') { if (!src.endsWith('[^/]*')) src += '[^/]*'; }
     else if (c === '?') src += '[^/]';
     else if (c === '[') {
@@ -242,11 +260,63 @@ function globRegex(pattern) {
   try { return new RegExp('^' + src + '$'); } catch (_) { return null; }
 }
 
+/* The slashes a glob can name, and how many of its path components are a bare ** (with globstar such a component stands for
+   zero or more folders, so it can also take away slashes). A bracket class never matches a slash (nor does * or ?), so only
+   the slashes outside classes count. An unclosed [ is a literal, as in globRegex. */
+function globShape(pattern) {
+  // Linear: a class that closes is jumped over, and once no ] is left after a [ no later [ can close either, so the
+  // position of the last ] decides that without scanning (a word of many unclosed [ costs time in proportion to its length).
+  const lastClose = pattern.lastIndexOf(']');
+  let slashes = 0;
+  let globstars = 0;
+  let stars = 0; // length of the run of * that fills the component so far; -1 once anything else is in it
+  const endComponent = () => { if (stars >= 2) globstars++; };
+  for (let i = 0; i < pattern.length; i++) {
+    const c = pattern[i];
+    if (c === '[') {
+      let j = i + 1;
+      if (pattern[j] === '!' || pattern[j] === '^') j++;
+      if (pattern[j] === ']') j++;
+      if (j <= lastClose) { i = pattern.indexOf(']', j); stars = -1; continue; }
+      stars = -1;
+    } else if (c === '/') { slashes++; endComponent(); stars = 0; }
+    else if (c === '*') { if (stars >= 0) stars++; }
+    else stars = -1;
+  }
+  endComponent();
+  return { slashes, globstars };
+}
+
+/* A test for "the glob could name this text". When the glob has no regular expression (too long, or odd), it fails closed:
+   the text only has to start with the literal part before the first glob character and end with the literal part after
+   the last one, and have as many slashes (a glob character never stands for a slash). A bare ** component may stand for
+   zero or more folders (globstar), so when the glob has some the text only needs at least the slashes of the glob without
+   them: with k of them a glob of k ** components and etc can name /etc. A removed component can also make the literal
+   start and end overlap (the slash before etc is both), so the length check only applies without them.
+   That answers yes wherever the shell could expand the glob to the
+   text, and sometimes where it could not, never the other way. */
+function globTester(pattern) {
+  const re = globRegex(pattern);
+  if (re !== null) return (s) => re.test(s);
+  const k = pattern.search(GLOB_CHARS_RE);
+  if (k < 0) return (s) => s === pattern;
+  let e = pattern.length;
+  while (e > k + 1 && !'*?[]'.includes(pattern[e - 1])) e--;
+  const head = pattern.slice(0, k);
+  const tail = pattern.slice(e);
+  const shape = globShape(pattern);
+  const parts = shape.slashes + 1;
+  const least = parts - shape.globstars;
+  const count = shape.globstars > 0 ? (n) => n >= least : (n) => n === parts;
+  const room = shape.globstars > 0 ? 0 : head.length + tail.length;
+  return (s) => s.length >= room && s.startsWith(head) && s.endsWith(tail) && count(s.split('/').length);
+}
+
 /* True when the glob `pattern` could name one of `samples` (the shell expands it to every match, so any of them may be hit). */
 function globCouldMatch(pattern, samples) {
   if (!GLOB_CHARS_RE.test(pattern)) return false;
-  const re = globRegex(pattern);
-  return re !== null && samples.some((s) => re.test(s));
+  const test = globTester(pattern);
+  return samples.some((s) => test(s));
 }
 
 const BLOCK_SAMPLES = ['sda', 'sdb', 'sdz', 'sda1', 'hda', 'hda1', 'vda', 'vda1', 'xvda', 'xvda1', 'nvme0n1', 'nvme0n1p1', 'mmcblk0',
@@ -1587,11 +1657,10 @@ const RC_GLOB_NAMES = ['.bashrc', '.bash_profile', '.bash_login', '.bash_logout'
 function rcGlobMatches(w) {
   const last = String(w).replace(/\\/g, '/').split('/').pop();
   if (!GLOB_CHARS_RE.test(last) || last.replace(/[*?[\]]/g, '').length < 1) return false;
-  const re = globRegex(last);
-  if (re === null) return false;
-  if (RC_GLOB_NAMES.some((n) => re.test(n) && last[0] === '.')) return true;
+  const test = globTester(last);
+  if (RC_GLOB_NAMES.some((n) => test(n) && last[0] === '.')) return true;
   // The key file of ssh is a startup file only in a .ssh folder.
-  return /(?:^|\/)\.ssh\/[^/]*$/.test(String(w).replace(/\\/g, '/')) && (re.test('authorized_keys') || re.test('authorized_keys2'));
+  return /(?:^|\/)\.ssh\/[^/]*$/.test(String(w).replace(/\\/g, '/')) && (test('authorized_keys') || test('authorized_keys2'));
 }
 
 function isRcTarget(w, rc = 0) {
