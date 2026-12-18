@@ -206,7 +206,8 @@ fn prefixes_in(text: &str) -> Vec<(usize, usize)> {
 }
 
 /// The text at `p` starts a `NAME=` or `NAME:` assignment (not base64 padding such as `ab==`
-/// at the end of a line).
+/// at the end of a line, or right before a space or a character that ends a token, as an Azure
+/// `AccountKey=` value ends in prose or in a connection string: `...ab== to`, `...ab==;`).
 fn starts_assignment(b: &[u8], p: usize) -> bool {
     let n = b.len();
     let mut i = p;
@@ -217,6 +218,7 @@ fn starts_assignment(b: &[u8], p: usize) -> bool {
     while i < n && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
         i += 1;
     }
+    let name_end = i;
     while i < n && matches!(b[i], b' ' | b'\t') {
         i += 1;
     }
@@ -225,6 +227,14 @@ fn starts_assignment(b: &[u8], p: usize) -> bool {
     }
     i += 1;
     if b.get(i) == Some(&b'=') {
+        // `ab==` then the end of the token (no value goes on after it): padding.
+        if name_end + 1 == i
+            && !b
+                .get(i + 1)
+                .is_some_and(|&c| is_wrap(c) || c == b'"' || c == b'\'')
+        {
+            return false;
+        }
         let mut j = i + 1;
         while j < n && matches!(b[j], b' ' | b'\t') {
             j += 1;
@@ -805,5 +815,71 @@ mod tests {
             !out.contains(&key[..10]) && !out.contains(&key[10..]),
             "key left"
         );
+    }
+
+    #[test]
+    fn keys_in_json_strings_cut_by_a_unicode_space_or_zero_width_character_are_redacted_in_logs() {
+        let whsec = format!("whsec_FAKE{}", body(32, ALNUM));
+        let pat = format!("github_pat_FAKE{}", body(78, ALNUM));
+        let seps = [
+            "\u{a0}", "\u{2028}", "\u{2029}", "\u{200b}", "\u{200c}", "\u{200d}", "\u{feff}",
+            "\u{2060}", "\\u00a0", "\\u2028", "\\u2029", "\\u200b", "\\u200c", "\\u200d",
+            "\\ufeff", "\\u2060",
+        ];
+        for (name, key, prefix) in [("whsec", &whsec, 6), ("github_pat", &pat, 11)] {
+            let n = key.len();
+            for sep in seps {
+                for at in [prefix + 1, prefix + 3, 20, 30, n / 2, n - 10, n - 3] {
+                    let text = format!("{}{sep}{}", &key[..at], &key[at..]);
+                    for ctx in [
+                        format!("{{\"event\": \"call\", \"value\": \"{text}\", \"n\": 1}}"),
+                        format!("[\"{text}\"]"),
+                    ] {
+                        let out = Scrubber::redact_for_log(&ctx);
+                        assert!(
+                            leftover(key, prefix, &out).is_none(),
+                            "{name} cut at {at} by {sep:?}: {out:?}"
+                        );
+                        assert!(out.contains("[SECRET_REDACTED]"), "{out:?}");
+                        if ctx.starts_with('{') {
+                            assert!(out.contains("\"event\": \"call\""), "{out:?}");
+                            assert!(out.ends_with(", \"n\": 1}"), "{out:?}");
+                        }
+                    }
+                }
+            }
+        }
+        // A JSON line without a key is written back as it is.
+        let line = "{\"note\": \"caf\\u00e9\\u00a0menu\", \"tab\": \"a\\tb\"}";
+        assert_eq!(Scrubber::redact_for_log(line), line);
+    }
+
+    #[test]
+    fn azure_account_key_cut_by_a_line_break_in_prose_is_redacted() {
+        let key = format!("AccountKey=FAKE{}==", body(82, ALNUM));
+        assert_eq!(key.len(), 99);
+        let n = key.len();
+        for at in [12, 15, 30, 50, n - 10, n - 3] {
+            let (a, b) = (&key[..at], &key[at..]);
+            for ctx in [
+                format!("The storage {a}\n{b} works."),
+                format!("Set {a}\n{b} and restart."),
+                format!("Endpoint=https://fake.example.com;AccountName=fake;{a}\n{b};Suffix=x"),
+            ] {
+                for (api, out) in [
+                    ("scrub", Scrubber::scrub(&ctx)),
+                    ("redact_for_log", Scrubber::redact_for_log(&ctx)),
+                ] {
+                    assert!(
+                        leftover(&key, 11, &out).is_none(),
+                        "cut at {at}, {api}: {out:?}"
+                    );
+                }
+            }
+        }
+        // Comparisons and assignments after a wrapped line are still read as code.
+        let code = "result = compute_the_total\nif a == b and c==d:\n    total_value == other\n";
+        assert_eq!(Scrubber::scrub(code), code);
+        assert_eq!(Scrubber::redact_for_log(code), code);
     }
 }
