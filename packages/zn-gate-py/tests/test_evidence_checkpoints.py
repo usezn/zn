@@ -150,7 +150,7 @@ def test_keygen_verify_tamper_anchor_and_exit_3(tmp_path: Path, monkeypatch: pyt
 
     # Anchor file + inline anchor
     anchor_file = tmp_path / "anchor.jsonl"
-    anchor_file.write_text(v1["latest_line"] + "\n", encoding="utf-8")
+    anchor_file.write_text(v1["latest_line"] + "\n", encoding="utf-8", newline="\n")
     assert ck.verify_checkpoints(
         ledger_path=ledger,
         verify_ledger_fn=evidence.verify_evidence_ledger,
@@ -171,10 +171,10 @@ def test_keygen_verify_tamper_anchor_and_exit_3(tmp_path: Path, monkeypatch: pyt
     )
     assert v_rew["exit_code"] == 1
     assert "tip_record_hash does not match ledger record" in v_rew["error"]
-    Path(ledger).write_text(orig_ledger, encoding="utf-8")
+    Path(ledger).write_text(orig_ledger, encoding="utf-8", newline="\n")
 
     # Truncated-tail recovery procedure
-    with open(sidecar, "a", encoding="utf-8") as fh:
+    with open(sidecar, "a", encoding="utf-8", newline="\n") as fh:
         fh.write('{"algorithm":"ed25519+ml-dsa-65","cut')
     v_trunc = ck.verify_checkpoints(
         ledger_path=ledger,
@@ -220,8 +220,8 @@ def test_rotation_handoff_and_partial_step4_recovery(tmp_path: Path) -> None:
     k1_pub = ck.load_trusted_key_map(key_dir)[k1_fp]
     tdir = Path(key_dir) / "trusted" / k1_pub["key_id"]
     tdir.mkdir(parents=True, exist_ok=True)
-    (tdir / "ed25519.pub").write_text(k1_pub["ed_pub_pem"], encoding="utf-8")
-    (tdir / "mldsa65.pub").write_text(k1_pub["mldsa_pub_pem"], encoding="utf-8")
+    (tdir / "ed25519.pub").write_text(k1_pub["ed_pub_pem"], encoding="utf-8", newline="\n")
+    (tdir / "mldsa65.pub").write_text(k1_pub["mldsa_pub_pem"], encoding="utf-8", newline="\n")
     os.replace(os.path.join(key_dir, ck.PENDING_FILES["ed_priv"]), os.path.join(key_dir, ck.KEY_FILES["ed_priv"]))
     os.replace(os.path.join(key_dir, ck.PENDING_FILES["ed_pub"]), os.path.join(key_dir, ck.KEY_FILES["ed_pub"]))
 
@@ -300,11 +300,11 @@ def test_hardening_non_lf_tail_tampered_earlier_sidecar_and_key_perms(tmp_path: 
 
     # 1. Valid JSON tail missing LF is classified as truncated_tail and refused by create_checkpoint
     orig = Path(sidecar).read_text(encoding="utf-8")
-    Path(sidecar).write_text(orig.rstrip("\n"), encoding="utf-8")
+    Path(sidecar).write_text(orig.rstrip("\n"), encoding="utf-8", newline="\n")
     v_nolf = ck.verify_checkpoints(ledger_path=ledger, verify_ledger_fn=evidence.verify_evidence_ledger, sidecar_path=sidecar, key_dir=key_dir)
     assert v_nolf["exit_code"] == 1 and v_nolf.get("truncated_tail") is True
     assert ck.create_checkpoint(ledger_path=ledger, verify_ledger_fn=evidence.verify_evidence_ledger, key_dir=key_dir, sidecar_path=sidecar)["exit_code"] == 1
-    Path(sidecar).write_text(orig, encoding="utf-8")
+    Path(sidecar).write_text(orig, encoding="utf-8", newline="\n")
 
     # 2. Tamper earlier sidecar line -> create_checkpoint refuses and does not append
     evidence.log_evidence({"agent": "py", "action": "tool_call", "verdict": "allow", "payload": "more"}, file_path=ledger)
@@ -313,10 +313,10 @@ def test_hardening_non_lf_tail_tampered_earlier_sidecar_and_key_perms(tmp_path: 
     assert len(lines) == 2
     first = json.loads(lines[0])
     first["signatures"]["ed25519"] = _flip_first_bit_b64(first["signatures"]["ed25519"])
-    Path(sidecar).write_text("\n".join([ck.canonical_json(first), lines[1]]) + "\n", encoding="utf-8")
+    Path(sidecar).write_text("\n".join([ck.canonical_json(first), lines[1]]) + "\n", encoding="utf-8", newline="\n")
     assert ck.create_checkpoint(ledger_path=ledger, verify_ledger_fn=evidence.verify_evidence_ledger, key_dir=key_dir, sidecar_path=sidecar)["exit_code"] == 1
     assert len(Path(sidecar).read_text(encoding="utf-8").strip().split("\n")) == 2
-    Path(sidecar).write_text("\n".join(lines) + "\n", encoding="utf-8")
+    Path(sidecar).write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
 
     # 3. Loosened private key or key directory permissions refused before signing (POSIX)
     if os.name != "nt":
@@ -510,7 +510,7 @@ def test_openssl_trust_planted_binary_never_verifies(tmp_path: Path, monkeypatch
         assert kg["exit_code"] == 0, kg.get("error")
         cp = json.loads(Path(sidecar).read_text(encoding="utf-8").strip())
         cp["signatures"]["ml_dsa_65"] = _flip_first_bit_b64(cp["signatures"]["ml_dsa_65"])
-        Path(sidecar).write_text(ck.canonical_json(cp) + "\n", encoding="utf-8")
+        Path(sidecar).write_text(ck.canonical_json(cp) + "\n", encoding="utf-8", newline="\n")
 
     try:
         # 1. Planted earlier on PATH: never chosen.
@@ -740,19 +740,22 @@ def test_domain_rid_500_and_501_accounts_are_not_this_machines_builtin_accounts(
 
 def test_key_and_signature_files_are_written_and_read_byte_for_byte(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # On Windows, os.open without O_BINARY turns \n into \r\n on write (and back, stopping at Ctrl-Z, on read), which
-    # corrupts signatures. The flag is 0 elsewhere; check that every file helper asks for it.
-    monkeypatch.setattr(ck.os, "O_BINARY", 0x8000, raising=False)
+    # corrupts signatures. Elsewhere the flag does not exist: a stand-in value checks that every file helper asks for it.
+    fake = 0 if hasattr(os, "O_BINARY") else 0x8000
+    if fake:
+        monkeypatch.setattr(ck.os, "O_BINARY", fake, raising=False)
+    binary = fake or getattr(os, "O_BINARY", 0)
     real_open = os.open
     seen: list[int] = []
 
     def spy(path, flags, *a):
         seen.append(flags)
-        return real_open(path, flags & ~0x8000, *a)
+        return real_open(path, flags & ~fake, *a)
 
     monkeypatch.setattr(ck.os, "open", spy)
     data = bytes(range(256)) + b"\n\r\n\x1a"
     ck.write_file_exclusive(tmp_path / "sig", data)
     ck.append_line_fsync(tmp_path / "side", "line")
     ck.read_regular_utf8(tmp_path / "side")
-    assert len(seen) == 3 and all(f & 0x8000 for f in seen)
+    assert len(seen) == 3 and all(f & binary for f in seen)
     assert (tmp_path / "sig").read_bytes() == data

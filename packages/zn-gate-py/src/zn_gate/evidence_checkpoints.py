@@ -471,7 +471,7 @@ def _local_windows_account_sids() -> dict[str, str] | None:
     hook = _WIN_HOOKS.get("local_sids")
     if callable(hook):
         return hook()
-    return _winacl.local_account_sids(_winacl.Tools())
+    return _winacl.local_account_sids()
 
 
 def _read_windows_sddl(target_path: str) -> str:

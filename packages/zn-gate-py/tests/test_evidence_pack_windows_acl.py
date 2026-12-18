@@ -157,7 +157,7 @@ def test_real_shared_folder_becomes_owner_only(log, tmp_path):
     _run(log, out)
     tools = _winacl.Tools()
     sid = _winacl._current_user_sid(tools)
-    assert _winacl.problems(_winacl._read_sddl(str(out), tools), sid) == []
+    assert _winacl.problems(_winacl._read_sddl(str(out), tools), sid, _winacl.local_account_sids) == []
     assert any(out.iterdir())
 
 
@@ -209,14 +209,33 @@ def test_machine_aliases_come_from_the_system_never_from_the_account_sid():
 
 
 def test_local_account_sids_reads_the_system_and_refuses_odd_output():
-    def tools(status, stdout):
-        return _winacl.Tools(run=lambda _f, _a, _e: {"status": status, "stdout": stdout, "stderr": ""}, powershell="ps.exe")
+    def conv(table):
+        return lambda alias: table.get(alias)
 
-    assert _winacl.local_account_sids(tools(0, LOCAL_ADMIN + " " + LOCAL_GUEST + "\r\n")) == LOCAL
-    for status, out in ((1, LOCAL_ADMIN + " " + LOCAL_GUEST), (0, LOCAL_GUEST + " " + LOCAL_ADMIN), (0, LOCAL_ADMIN),
-                        (0, ""), (0, "S-1-5-32-544 " + LOCAL_GUEST), (0, LOCAL_ADMIN + " " + LOCAL_GUEST + " x")):
-        assert _winacl.local_account_sids(tools(status, out)) is None
-    assert _winacl.local_account_sids(_winacl.Tools(run=lambda *_a: {"status": 0, "stdout": ""})) is None  # no PowerShell
+    assert _winacl.local_account_sids(conv({"LA": LOCAL_ADMIN.lower(), "LG": LOCAL_GUEST + " "})) == LOCAL
+    for table in ({"LA": LOCAL_GUEST, "LG": LOCAL_ADMIN}, {"LA": LOCAL_ADMIN}, {}, {"LA": "S-1-5-32-544", "LG": LOCAL_GUEST},
+                  {"LA": LOCAL_ADMIN + " x", "LG": LOCAL_GUEST}):
+        assert _winacl.local_account_sids(conv(table)) is None
+
+    def broken(_alias):
+        raise OSError("advapi32 missing")
+
+    assert _winacl.local_account_sids(broken) is None
+    if sys.platform != "win32":
+        assert _winacl.local_account_sids() is None  # nothing to ask off Windows
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="needs the real Windows lookup")
+def test_real_lookup_resolves_this_machines_administrator_and_guest():
+    sids = _winacl.local_account_sids()
+    assert sids is not None, "ConvertStringSidToSidW did not resolve LA and LG"
+    assert sids["LA"].endswith("-500") and sids["LG"].endswith("-501")
+    assert sids["LA"].rsplit("-", 1)[0] == sids["LG"].rsplit("-", 1)[0]  # one machine domain
+    # The built-in accounts get exactly those SIDs from the system's own SDDL parser and writer.
+    tools = _winacl.Tools()
+    me = _winacl._current_user_sid(tools)
+    expect = [] if me.upper() == sids["LA"] else ["owner is LA"]
+    assert _winacl.owner_problems("O:LAG:SYD:PAI", me, _winacl.local_account_sids) == expect
 
 
 class MachineShell(FakeShell):
@@ -227,19 +246,21 @@ class MachineShell(FakeShell):
         self.me = me
         self.local_reads = 0
 
-    def __call__(self, file, args, env):
-        script = args[-1]
-        if "WindowsIdentity" in script:
-            return {"status": 0, "stdout": self.me, "stderr": ""}
-        if "SecurityIdentifier]::new('LA')" in script:
+    def convert(self, alias):
+        if alias == "LA":
             self.local_reads += 1
-            return {"status": 0, "stdout": LOCAL_ADMIN + " " + LOCAL_GUEST, "stderr": ""}
+        return LOCAL.get(alias)
+
+    def __call__(self, file, args, env):
+        if "WindowsIdentity" in args[-1]:
+            return {"status": 0, "stdout": self.me, "stderr": ""}
         return super().__call__(file, args, env)
 
 
-def test_folder_of_this_machines_administrator_is_not_private_to_a_domain_administrator(win, log, tmp_path):
+def test_folder_of_this_machines_administrator_is_not_private_to_a_domain_administrator(win, log, tmp_path, monkeypatch):
     mine = f"O:{DOMAIN_ADMIN}G:DUD:PAI(A;OICI;FA;;;{DOMAIN_ADMIN})"
     shell = win(MachineShell(DOMAIN_ADMIN, "O:LAG:DUD:PAI(A;OICI;FA;;;LA)", mine))
+    monkeypatch.setattr(_winacl, "_convert_string_sid", shell.convert)
     out = tmp_path / "shared"
     out.mkdir()
     _run(log, out)
@@ -247,8 +268,9 @@ def test_folder_of_this_machines_administrator_is_not_private_to_a_domain_admini
     assert shell.local_reads == 1
 
 
-def test_folder_of_this_machines_administrator_is_private_to_that_administrator(win, log, tmp_path):
+def test_folder_of_this_machines_administrator_is_private_to_that_administrator(win, log, tmp_path, monkeypatch):
     shell = win(MachineShell(LOCAL_ADMIN, "O:LAG:DUD:PAI(A;OICI;FA;;;LA)", None))
+    monkeypatch.setattr(_winacl, "_convert_string_sid", shell.convert)
     out = tmp_path / "mine"
     out.mkdir()
     _run(log, out)

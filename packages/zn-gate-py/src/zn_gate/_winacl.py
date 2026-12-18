@@ -7,9 +7,9 @@ it back as SDDL and checks it. If it cannot be set or checked it raises OSError 
 The check accepts allow entries for the current user, SYSTEM and the Administrators group and any deny entry, and requires that
 the owner is one of them. The folder's list must be protected from inheritance. SDDL writes this machine's built-in Administrator
 and Guest as LA and LG: they count as the current user only when the system itself resolves them to its SID (never by reusing the
-current user's SID prefix, which for a domain account is the domain's), and match no account when they cannot be resolved.
-Everything runs as .NET calls in the system PowerShell, taken from the kernel's \\SystemRoot link, never from PATH or the current
-directory.
+current user's SID prefix, which for a domain account is the domain's), and match no account when they cannot be resolved; they are
+resolved with ConvertStringSidToSidW from advapi32, the function that defines those SDDL constants. Everything else runs as .NET calls
+in the system PowerShell, taken from the kernel's \\SystemRoot link, never from PATH or the current directory.
 """
 from __future__ import annotations
 
@@ -18,6 +18,7 @@ import ntpath
 import os
 import re
 import subprocess
+import sys
 from typing import Any, Callable, Dict, List, Optional
 
 SYSTEM_SID = "S-1-5-18"
@@ -33,12 +34,6 @@ _PS_RE = re.compile(r"^[A-Za-z]:\\[^%!\"]+\\System32\\WindowsPowerShell\\v1\.0\\
 _TIMEOUT_S = 30
 
 _SID_SCRIPT = "$ErrorActionPreference='Stop'; [Console]::Out.Write([System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value)"
-# The SIDs that this machine gives the SDDL aliases LA and LG (its own built-in Administrator and Guest), as the system resolves them.
-_LOCAL_SIDS_SCRIPT = (
-    "$ErrorActionPreference='Stop'; "
-    "[Console]::Out.Write([System.Security.Principal.SecurityIdentifier]::new('LA').Value + ' ' + "
-    "[System.Security.Principal.SecurityIdentifier]::new('LG').Value)"
-)
 _SDDL_SCRIPT = (
     "$ErrorActionPreference='Stop'; "
     "function sd($p) { if (([int][System.IO.File]::GetAttributes($p) -band 16) -ne 0) { $a = [System.IO.DirectoryInfo]::new($p).GetAccessControl() } "
@@ -148,19 +143,56 @@ def _once(fn: Optional[LocalSids]) -> Optional[LocalSids]:
     return get
 
 
-def local_account_sids(tools: Tools) -> Optional[Dict[str, str]]:
-    """{"LA": sid, "LG": sid}: this machine's built-in Administrator and Guest, as the system resolves those SDDL aliases;
-    None when they cannot be read."""
-    if not tools.powershell:
+def _convert_string_sid(alias: str) -> Optional[str]:
+    """The SID string that Windows gives an SDDL SID constant such as LA or LG (ConvertStringSidToSidW, which resolves LA and
+    LG to this machine's own accounts); None off Windows or on any failure."""
+    if sys.platform != "win32":
         return None
-    r = tools.run(tools.powershell, ["-NoProfile", "-NonInteractive", "-Command", _LOCAL_SIDS_SCRIPT], {})
-    parts = str(r.get("stdout") or "").strip().upper().split(" ")
-    if r.get("status") != 0 or len(parts) != 2:
-        return None
-    out = {"LA": parts[0], "LG": parts[1]}
-    for alias, sid in out.items():
-        if not re.fullmatch(rf"S-1-5-21-\d+-\d+-\d+-{_MACHINE_RIDS[alias]}", sid):
+    import ctypes
+    from ctypes import wintypes
+
+    try:
+        advapi = ctypes.WinDLL("advapi32", use_last_error=True)
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        to_sid = advapi.ConvertStringSidToSidW
+        to_sid.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(ctypes.c_void_p)]
+        to_sid.restype = wintypes.BOOL
+        to_text = advapi.ConvertSidToStringSidW
+        to_text.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.LPWSTR)]
+        to_text.restype = wintypes.BOOL
+        local_free = kernel.LocalFree
+        local_free.argtypes = [ctypes.c_void_p]
+        local_free.restype = ctypes.c_void_p
+        psid = ctypes.c_void_p()
+        if not to_sid(alias, ctypes.byref(psid)) or not psid.value:
             return None
+        try:
+            text = wintypes.LPWSTR()
+            if not to_text(psid, ctypes.byref(text)) or text.value is None:
+                return None
+            try:
+                return str(text.value)
+            finally:
+                local_free(ctypes.cast(text, ctypes.c_void_p))
+        finally:
+            local_free(psid)
+    except (OSError, AttributeError, ValueError):
+        return None
+
+
+def local_account_sids(convert: Optional[Callable[[str], Optional[str]]] = None) -> Optional[Dict[str, str]]:
+    """{"LA": sid, "LG": sid}: this machine's built-in Administrator and Guest, as Windows resolves those SDDL constants;
+    None when they cannot be read."""
+    conv = convert or _convert_string_sid
+    out: Dict[str, str] = {}
+    for alias, rid in _MACHINE_RIDS.items():
+        try:
+            sid = str(conv(alias) or "").strip().upper()
+        except Exception:  # noqa: BLE001 - unknown means unresolved
+            return None
+        if not re.fullmatch(rf"S-1-5-21-\d+-\d+-\d+-{rid}", sid):
+            return None
+        out[alias] = sid
     return out
 
 
@@ -269,7 +301,7 @@ def ensure_private(target: str, tools: Optional[Tools] = None) -> None:
     sid = _current_user_sid(t)
     if not _SID_RE.match(sid):
         raise _fail(target, "unexpected account SID")
-    local = _once(lambda: local_account_sids(t))
+    local = _once(lambda: local_account_sids())
     issues = problems(_read_sddl(target, t), sid, local)
     if issues:
         _apply(target, sid, t)
