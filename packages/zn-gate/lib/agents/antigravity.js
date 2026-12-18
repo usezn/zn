@@ -33,10 +33,12 @@
  * prints text that is not JSON or prints {} (no "decision") gets every tool call denied, with an empty
  * reason. So this adapter prints an explicit decision (allow or deny, with a reason) for every event it
  * answers, including when zn itself fails.
- * Not documented (re-read 2026-10-20: the hooks page gives no exit-code or failure semantics, only the timeout):
- * what happens when a hook crashes, times out or cannot start; whether an organization can turn hooks off. So a
- * user install goes through the launcher of lib/agents/launcher.js, which answers a deny JSON itself when the
- * Node.js is gone, and nothing is claimed for a timeout. PostToolUse can only return {}, so zn cannot rewrite or redact tool output here.
+ * Documented (hooks page, read 2026-12-17; on 2026-10-20 it gave no failure semantics): the default timeout is 30 s, and for
+ * user and workspace hooks an execution failure (missing binary, non-zero exit, timeout, invalid JSON, unknown decision)
+ * is logged and ignored, so the call runs; a safety gate must exit 0 with the deny JSON. So every refusal of zn here is
+ * the deny JSON with exit 0 (runner.js refusalExitCode), and a user install goes through the launcher of
+ * lib/agents/launcher.js, which answers a deny JSON itself, also with exit 0, when the Node.js is gone.
+ * Not tested since the page changed: what the current Antigravity does after a failure or a timeout. PostToolUse can only return {}, so zn cannot rewrite or redact tool output here.
  */
 
 const fs = require('fs');
@@ -513,7 +515,7 @@ function install(opts = {}) {
   report.warnings.push('zn checks tool calls before they run (PreToolUse): it blocks reads and writes of secret files and shell commands that handle secrets.');
   if ((opts.scope || 'user') === 'project' && !opts.command) report.warnings.push('The project hook runs `zn` from your PATH (zn hook antigravity): every teammate who opens this project in Antigravity needs zn-gate installed. Without it the hook answers a deny that says how to install it, so Antigravity blocks the call instead of running it unchecked. The command is written for this kind of machine (' + ((opts.platform || process.platform) === 'win32' ? 'Windows' : 'macOS and Linux') + '): a teammate on the other kind runs `zn hooks install antigravity --project` in their own copy of the project.');
   report.warnings.push('Antigravity hooks cannot rewrite or redact what a tool returns, so a value printed by a command or a file the agent is allowed to read reaches the model. Keep secrets in the vault.');
-  report.warnings.push(winCommandText('Antigravity does not document what happens when a hook fails or times out. In our tests (Windows, October 2026) a hook that failed to start or answered with something that is not a decision made Antigravity deny every tool call; a timeout was not tested. If the Node.js zn was installed with goes away, the launcher script answers a deny that says how to repair it, and zn itself answers every event with an explicit decision. Run `zn-gate check` to see that the hook works.', opts.platform || process.platform));
+  report.warnings.push(winCommandText('Antigravity says it ignores a hook that fails, exits non-zero or times out, and lets the call run. In our tests (Windows, October 2026) a hook that failed to start or answered with something that is not a decision made Antigravity deny every tool call; we have not repeated that test since. zn answers every event with an explicit decision and prints a refusal as a deny with exit 0, and if the Node.js zn was installed with goes away, the launcher script answers a deny that says how to repair it. Run `zn-gate check` to see that the hook works.', opts.platform || process.platform));
   if (opts.selfCheck) {
     report.selfCheck = selfCheck(command, { ...opts, splitOnSpaces: !opts.command });
     if (!report.selfCheck.ok) {

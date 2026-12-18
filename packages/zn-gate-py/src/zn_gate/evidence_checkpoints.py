@@ -11,13 +11,11 @@ import ntpath
 import os
 import shlex
 import re
-import secrets
 import shutil
 import stat
 import struct
 import subprocess
 import tempfile
-import time
 from pathlib import Path
 from typing import Any, Callable
 
@@ -621,44 +619,30 @@ def append_line_fsync(path: str | Path, line: str) -> None:
         os.close(fd)
 
 
+# The sidecar lock uses the same protocol as the ledger write lock (zn_gate.evidence): an O_EXCL
+# lock file holding its owner's token, and a short-lived `<lock>.break` mutex that a process takes
+# before it breaks a stale lock. Without the mutex, two waiters that both judged the lock stale could
+# each remove "the" lock (the second removing the fresh lock the first one's neighbour had just created)
+# and both proceed. The window is longer than the ledger's because a checkpoint does more work.
+_SIDECAR_LOCK_WAIT = 5.0
+_SIDECAR_LOCK_STALE = 15.0
+
+
 def _with_sidecar_lock(sidecar_path: str, fn: Callable[[], Any]) -> Any:
+    from . import evidence as _ev  # local import: this module is loaded without the ledger writer
     lock_path = sidecar_path + ".lock"
     ensure_private_dir(os.path.dirname(sidecar_path) or ".")
-    token = f"{os.getpid()}-{int(time.time() * 1000)}-{secrets.token_hex(6)}"
-    deadline = time.monotonic() + 5.0
-    acquired = False
-    while time.monotonic() < deadline:
-        try:
-            fd = os.open(lock_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, FILE_MODE)
-            try:
-                os.write(fd, token.encode("ascii"))
-            finally:
-                os.close(fd)
-            acquired = True
-            break
-        except FileExistsError:
-            try:
-                st = os.lstat(lock_path)
-                if time.time() - st.st_mtime > 15.0:
-                    try:
-                        os.unlink(lock_path)
-                    except OSError:
-                        pass
-                    continue
-            except OSError:
-                continue
-            time.sleep(0.025)
-    if not acquired:
-        raise RuntimeError(f"Could not acquire checkpoint lock: {lock_path}")
     try:
+        token = _ev._acquire_lock(lock_path, _SIDECAR_LOCK_WAIT, _SIDECAR_LOCK_STALE)
+    except _ev.EvidenceLockError:
+        raise RuntimeError(f"Could not acquire checkpoint lock: {lock_path}") from None
+    try:
+        # Still ours? If it was taken over before we started, run nothing.
+        if not _ev._owns_lock(lock_path, token):
+            raise RuntimeError(f"Could not acquire checkpoint lock: {lock_path}")
         return fn()
     finally:
-        try:
-            with open(lock_path, "r", encoding="ascii") as fh:
-                if fh.read() == token:
-                    os.unlink(lock_path)
-        except OSError:
-            pass
+        _ev._release_lock(lock_path, token)
 
 
 # ---------------- OpenSSL CLI Backend (Zero Dependencies) ----------------

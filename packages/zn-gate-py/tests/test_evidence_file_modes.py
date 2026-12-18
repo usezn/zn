@@ -89,8 +89,9 @@ def _os_name_reads(func):
 def test_the_open_reads_os_name_only_to_guard_the_mode_change():
     # The Windows test below swaps the os name for this function alone; that is only sound while the
     # mode change is the one place the function looks at it.
-    assert len(_os_name_reads(evidence._open_for_append)) == 1
-    src = inspect.getsource(evidence._open_for_append)
+    assert len(_os_name_reads(evidence._open_ledger_fd)) == 1
+    assert len(_os_name_reads(evidence._open_for_append)) == 0
+    src = inspect.getsource(evidence._open_ledger_fd)
     assert 'if os.name == "posix" and st.st_mode & 0o077:\n            os.fchmod(fd, 0o600)' in src
 
 

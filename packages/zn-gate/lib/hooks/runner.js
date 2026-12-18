@@ -3196,6 +3196,12 @@ function writeAnswer(res, agentId, adapter, text, state) {
  * hooks.whenUnavailable "allow" in ~/.zn/config.json, such events pass, as
  * they do when the engine is missing.
  */
+// The exit status of a refusal. Antigravity treats a hook that exits non-zero as a failed hook that is logged and ignored, so
+// the call would run; its refusal is the deny JSON with exit 0. Every other agent blocks by exit 2 (or reads its own answer).
+function refusalExitCode(agentId) {
+  return agentId === 'antigravity' ? 0 : 2;
+}
+
 function refuseInput(agentId, why, fullMessage) {
   if (!fullMessage && failModeOf({}) === 'open') {
     process.stderr.write('zn hook: ' + why + '; passed through (hooks.whenUnavailable is "allow")\n');
@@ -3209,14 +3215,14 @@ function refuseInput(agentId, why, fullMessage) {
   const msg = fullMessage || ('zn: could not read this action (' + why + '), so it was blocked. ' + (why === SUPERVISOR_REASON ? TIMEOUT_STEP : why === OVERSIZE_REASON ? OVERSIZE_STEP : why === NESTING_REASON ? NESTING_STEP : fixHint(agentId)));
   process.stderr.write('zn hook: ' + msg + '\n');
   if (agentId === 'cursor') process.stdout.write(JSON.stringify({ permission: 'deny', continue: false, user_message: msg, agent_message: msg }));
-  // Antigravity does not document its exit codes, so its deny answer is printed as well.
+  // Antigravity reads the deny JSON from stdout and only with exit 0 (a non-zero exit is an ignored hook failure).
   if (agentId === 'antigravity') process.stdout.write(JSON.stringify({ decision: 'deny', reason: msg }));
   // Copilot CLI: exit 2 denies preToolUse (other events only warn); the documented deny answer is printed as well.
   if (agentId === 'copilot') process.stdout.write(JSON.stringify({ permissionDecision: 'deny', permissionDecisionReason: msg }));
   // Gemini CLI documents exit 2 as a block with stderr as the reason. Its deny JSON is printed as well, because
   // on Windows the launcher passes this refusal on as exit 0 (a nested PowerShell turns exit 2 into 1).
   if (agentId === 'gemini') process.stdout.write(JSON.stringify({ decision: 'deny', reason: msg }));
-  process.exitCode = 2;
+  process.exitCode = refusalExitCode(agentId);
 }
 
 /*
@@ -3278,9 +3284,9 @@ function armCodexFailClosed(agentId, eventName) {
 /*
  * Antigravity denies a tool call, with an empty reason, when its PreToolUse hook prints nothing, so a check that
  * hangs or an error that escapes would leave the call with no word from zn (what Antigravity does when a hook
- * runs past its timeout is not documented). While node is running, zn answers for itself first: a watchdog
+ * runs past its timeout is documented as a failure that is logged and ignored, so the answer has to come from zn). While node is running, zn answers for itself first: a watchdog
  * fires a few seconds before the hook's timeout, and an uncaught error or unhandled rejection does the same.
- * Both print the deny decision (JSON only on stdout) and exit 2, like every other refusal of this runner.
+ * Both print the deny decision (JSON only on stdout) and exit 0: Antigravity ignores a hook that exits non-zero.
  */
 const ANTIGRAVITY_WATCHDOG_MARGIN_S = 5;
 const ANTIGRAVITY_FAIL_REASON = 'zn: the check could not finish in time or failed, so this call was blocked. ' + TIMEOUT_STEP;
@@ -3303,7 +3309,7 @@ function armAntigravityFailClosed(agentId, raw) {
     done = true;
     try { fs.writeSync(1, JSON.stringify({ decision: 'deny', reason: ANTIGRAVITY_FAIL_REASON })); } catch (_) { /* nothing more to do */ }
     try { fs.writeSync(2, 'zn hook: ' + ANTIGRAVITY_FAIL_REASON + '\n'); } catch (_) { /* nothing more to do */ }
-    process.exit(2);
+    process.exit(refusalExitCode('antigravity'));
   };
   const timer = setTimeout(failNow, antigravityDeadlineMs());
   process.on('uncaughtException', failNow);
@@ -3321,6 +3327,9 @@ function armAntigravityFailClosed(agentId, raw) {
  * (ZN_HOOK_ACK is set) it is 1, which the launcher treats as a failure and answers with its own block for that agent; when the
  * hook is called directly it is 2 (the documented block) for the events that block by exit code, and 1 otherwise. On a clean
  * run the launcher is told so through the ack file (see ackDone): a status 0 with no ack is not accepted by the launcher.
+ * Antigravity is the exception to "a block": it ignores a hook that exits non-zero, and a deny can only be read from stdout, so
+ * when stdout cannot be written there is no channel left that Antigravity documents as a block. The status stays non-zero (never a
+ * false 0 that would say the answer arrived); in that rare case Antigravity may let the call run (see docs/compat.md).
  */
 function failedWriteCode(state) {
   if (process.env.ZN_HOOK_ACK) return 1;
@@ -3404,6 +3413,8 @@ function writeAllSync(fd, text) {
 
 // The answer of the supervisor: what the event gets when it cannot be checked in time.
 function supervisorAnswer(agentId, adapter, text) {
+  // Test-only (inert unless ZN_TEST_HOOK_FAULTS=1): makes the answer throw, before or after it wrote its refusal.
+  if (process.env.ZN_TEST_HOOK_FAULTS === '1' && process.env.ZN_TEST_SUPERVISOR_THROW === 'before') throw new Error('test fault');
   const keys = topLevelKeys(text) || {};
   const name = keys.hook_event_name;
   if ((agentId === 'codex' || agentId === 'zcode') && typeof name === 'string' && codexDenyFor(name, '', agentId)) {
@@ -3413,6 +3424,7 @@ function supervisorAnswer(agentId, adapter, text) {
     return;
   }
   oversizeEvent(agentId, adapter, text, SUPERVISOR_REASON);
+  if (process.env.ZN_TEST_HOOK_FAULTS === '1' && process.env.ZN_TEST_SUPERVISOR_THROW === 'after') throw new Error('test fault');
 }
 
 // The package files under lib/ that loading the vault client reads (client.js and what it requires when it loads). Keep in step with
@@ -3461,9 +3473,19 @@ function armSupervisor(agentId, state) {
     if (done) return;
     done = true;
     // The answer must be out before the process ends: plain synchronous writes, whatever the stream.
-    process.stdout.write = (chunk, enc, cb) => { if (!writeAllSync(1, chunk)) state.stdoutFailed = true; (typeof enc === 'function' ? enc : cb || (() => {}))(); return true; };
+    // `wrote` is true once anything went to stdout from here on: the catch below must not add a second document to it.
+    let wrote = false;
+    process.stdout.write = (chunk, enc, cb) => { if (chunk && chunk.length) wrote = true; if (!writeAllSync(1, chunk)) state.stdoutFailed = true; (typeof enc === 'function' ? enc : cb || (() => {}))(); return true; };
     process.stderr.write = (chunk, enc, cb) => { writeAllSync(2, chunk); (typeof enc === 'function' ? enc : cb || (() => {}))(); return true; };
-    try { supervisorAnswer(agentId, adapter, stdinText); } catch (_) { writeAllSync(2, 'zn hook: ' + SUPERVISOR_REASON + ', so this was blocked.' + String.fromCharCode(10)); process.exitCode = 2; }
+    try { supervisorAnswer(agentId, adapter, stdinText); } catch (_) {
+      writeAllSync(2, 'zn hook: ' + SUPERVISOR_REASON + ', so this was blocked.' + String.fromCharCode(10));
+      // Antigravity reads stdout as ONE JSON document and ignores a hook whose stdout is not valid JSON (the call then runs), so
+      // the deny goes out only when nothing was written yet. What supervisorAnswer wrote before it threw is one complete refusal
+      // (refuseInput prints a single JSON in a single write), so another document would turn a valid deny into invalid output.
+      // The write goes through the replaced stdout.write above, so a failed write also sets state.stdoutFailed.
+      if (agentId === 'antigravity' && !wrote) process.stdout.write(JSON.stringify({ decision: 'deny', reason: ANTIGRAVITY_FAIL_REASON }));
+      process.exitCode = refusalExitCode(agentId);
+    }
     // Under a launcher the answer counts only with the ack, and a failed write is never a status 0.
     if (state.stdoutFailed) process.exitCode = failedWriteCode(state); else ackDone(state);
     process.exit(process.exitCode || 0);
