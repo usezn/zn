@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - `zn start` now names the audit database file and the likely cause when another zn process holds it, and says how to stop that process or use a different file with `--db-path`.
+- `zn-gate canary create` now reports a filesystem failure (no permission, a file or broken link in the way, a link loop) as one plain sentence with the fix, and exits with code 1, instead of printing a stack trace.
 
 ### Changed
 - CI: the release dry run now builds the static hook launcher and checks it inside the npm tarball the same way a tag build does, so a launcher problem shows up before the tag. Nothing from a dry run is signed, published or uploaded outside the workflow run.

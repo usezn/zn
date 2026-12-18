@@ -27,6 +27,36 @@ function homeOf(io) {
   return own ? path.dirname(own) : os.homedir();
 }
 
+/* One plain sentence for a filesystem failure while `canary create` writes: what failed and what to do about it. */
+function fsFailure(err, target, dir) {
+  const code = err && err.code;
+  // The path the system names. A temporary file written next to the target stands for the target, or for the record.
+  let named = typeof err.path === 'string' && err.path ? err.path : target;
+  if (named.endsWith('.zn-tmp')) named = path.dirname(named) === dir ? canary.registryFile(dir) : target;
+  const where = named.replace(/[^\x20-\x7e]/g, '?').slice(0, 300);
+  switch (code) {
+    case 'EACCES':
+    case 'EPERM':
+      return `zn-gate canary: access to ${where} was denied. Make that folder writable by your user, then run the command again.`;
+    case 'EEXIST':
+      return `zn-gate canary: ${where} is already in the way (a file sits where a folder is needed). Remove it or choose another location with --path.`;
+    case 'ENOENT':
+      return `zn-gate canary: ${where} is missing and could not be created. Check that its folder exists and is not a broken link, or choose another location with --path.`;
+    case 'ELOOP':
+      return `zn-gate canary: ${where} is part of a symbolic link loop. Remove the broken link or choose another location with --path.`;
+    case 'ENOTDIR':
+      return `zn-gate canary: a part of ${where} is a file, not a folder. Choose another location with --path.`;
+    case 'ELINK':
+      return `zn-gate canary: ${where} is a link, so zn-gate did not write it. Replace the link with a regular file or choose another location with --path.`;
+    case 'ENOTREG':
+      return `zn-gate canary: ${where} is not a regular file, so zn-gate did not write it. Remove it or choose another location with --path.`;
+    case 'EFOREIGN':
+      return `zn-gate canary: ${where} belongs to another user, so zn-gate did not write it. Choose another location with --path.`;
+    default:
+      return `zn-gate canary: could not write ${where}${code ? ' (' + code + ')' : ''}. Check that the location is usable, then run the command again.`;
+  }
+}
+
 function create(args, io) {
   let target = path.join(homeOf(io), 'zn-canary', 'credentials.env');
   for (let i = 0; i < args.length; i++) {
@@ -51,11 +81,16 @@ function create(args, io) {
   const v = canary.newValues();
   // Folders that do not exist yet and that create makes, deepest first: remove deletes them again when they are left empty.
   const madeDirs = [];
-  for (let d = path.dirname(target); !fs.existsSync(d) && path.dirname(d) !== d; d = path.dirname(d)) madeDirs.push(d);
-  fs.mkdirSync(path.dirname(target), { recursive: true });
-  writeFileAtomic(target, canary.canaryText(v), { mode: 0o600 });
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  writeFileAtomic(canary.registryFile(dir), canary.registryText(target, v, madeDirs), { mode: 0o600, replaceSpecial: true });
+  try {
+    for (let d = path.dirname(target); !fs.existsSync(d) && path.dirname(d) !== d; d = path.dirname(d)) madeDirs.push(d);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    writeFileAtomic(target, canary.canaryText(v), { mode: 0o600 });
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    writeFileAtomic(canary.registryFile(dir), canary.registryText(target, v, madeDirs), { mode: 0o600, replaceSpecial: true });
+  } catch (e) {
+    io.stderr.write(fsFailure(e, target, dir) + '\n');
+    return 1;
+  }
   io.stdout.write('Canary file written: ' + target + '\n');
   io.stdout.write('Every value in it is fake. To watch it, add "canaryCredentials": true under "hooks" in ~/.zn/config.json.\n');
   return 0;
