@@ -120,7 +120,7 @@ def test_one_flipped_signed_field_byte_fails_hybrid_verification(tmp_path: Path)
     ts = record["signed_at_utc"]
     # Change one digit of the signed timestamp; the record stays well formed.
     record["signed_at_utc"] = ts[:3] + ("1" if ts[3] != "1" else "2") + ts[4:]
-    sig_path.write_text(ck.canonical_json(record) + "\n", encoding="utf-8")
+    sig_path.write_bytes((ck.canonical_json(record) + "\n").encode("utf-8"))
     res = _verify(pack_dir, key_dir, tmp_path)
     assert res["exit_code"] == 1
     assert "hybrid signature verification failed" in res["error"]
