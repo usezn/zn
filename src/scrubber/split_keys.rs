@@ -211,9 +211,15 @@ fn ends_token(c: u8) -> bool {
         || matches!(
             c,
             b'"' | b'\''
+                | b'`'
                 | b';'
                 | b','
                 | b'.'
+                | b':'
+                | b'?'
+                | b'!'
+                | b'@'
+                | b'\\'
                 | b')'
                 | b']'
                 | b'}'
@@ -222,7 +228,6 @@ fn ends_token(c: u8) -> bool {
                 | b'|'
                 | b'&'
                 | b'#'
-                | b'`'
         )
 }
 
@@ -231,7 +236,7 @@ fn ends_token(c: u8) -> bool {
 ///
 /// `==` written right after a name (`ab==`, no space before it) is base64 padding, not an
 /// assignment operator, when what follows it ends a token: the end of the text, white space, a
-/// quote, or one of `; , . ) ] } < > | & # \``. That is how an Azure `AccountKey=` value ends in
+/// quote, or one of `; , . : ? ! @ \\ ) ] } < > | & #` or a backtick. That is how an Azure `AccountKey=` value ends in
 /// prose or in a connection string (`...ab== to`, `...ab==;`, `"...ab=="`). A value that goes on
 /// right after it (a letter, a digit, `_`, `(`, `[`, `{`, `$`, `-`, `+`, `/`...) keeps it an
 /// assignment: `NAME==value`. Only `=` can be padding: `x:=compute()` is always an assignment.
@@ -926,6 +931,13 @@ mod tests {
             "ab==<",
             "ab==|",
             "ab==&",
+            "ab==:",
+            "ab==: x",
+            "ab==:x",
+            "ab==@host",
+            "ab==?",
+            "ab==!",
+            "ab==\\n",
         ] {
             assert!(!super::starts_assignment(ended.as_bytes(), 0), "{ended:?}");
         }
@@ -997,6 +1009,31 @@ mod tests {
             ] {
                 assert!(out.ends_with(&format!("\n{next}\n")), "{api}: {out:?}");
                 assert!(leftover(&key, 11, &out).is_none(), "{api}: {out:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn azure_account_key_cut_by_a_line_break_is_redacted_before_a_colon_or_an_at_sign() {
+        let key = format!("AccountKey=FAKE{}==", body(82, ALNUM));
+        let n = key.len();
+        for at in [12, 30, 50, n - 10, n - 3] {
+            let (a, b) = (&key[..at], &key[at..]);
+            for tail in [":", ": ", ":x", ": next", "@host", "?", "!", "\\n"] {
+                for ctx in [
+                    format!("Use {a}\n{b}{tail}"),
+                    format!("Use \"{a}\n{b}{tail}\""),
+                ] {
+                    for (api, out) in [
+                        ("scrub", Scrubber::scrub(&ctx)),
+                        ("redact_for_log", Scrubber::redact_for_log(&ctx)),
+                    ] {
+                        assert!(
+                            leftover(&key, 11, &out).is_none(),
+                            "cut at {at}, tail {tail:?}, {api}: {out:?}"
+                        );
+                    }
+                }
             }
         }
     }
