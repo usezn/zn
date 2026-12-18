@@ -48,6 +48,7 @@ def line_of(text, needle):
 
 
 def make_repo(tmp_path, files):
+    """A fixture git repository: the files are staged, so they count as tracked."""
     root = tmp_path / "repo"
     (root / ".github" / "scripts").mkdir(parents=True)
     shutil.copy(SCRIPT, root / ".github" / "scripts" / "doc-snippets.py")
@@ -55,6 +56,8 @@ def make_repo(tmp_path, files):
         path = root / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    subprocess.run(["git", "-C", str(root), "add", "-A"], check=True)
     return root
 
 
@@ -186,14 +189,55 @@ def test_marker_on_unsupported_language_reports_the_language(tmp_path, monkeypat
 
 
 def test_doc_files_scope(tmp_path, monkeypatch):
-    monkeypatch.setattr(DS, "ROOT", tmp_path)
-    wanted = ["README.md", "packages/a/README.md", "docs/x.md"]
-    unwanted = ["CHANGELOG.md", "packages/README.md", "packages/a/src/README.md", "docs/nested/y.md"]
-    for rel in wanted + unwanted:
-        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
-        (tmp_path / rel).write_text("x\n", encoding="utf-8")
-    got = sorted(p.relative_to(tmp_path).as_posix() for p in DS.doc_files())
+    # Every tracked Markdown file is scanned, except the release history; an untracked file is not.
+    wanted = ["README.md", "packages/a/README.md", "packages/README.md", "docs/x.md", "docs/nested/y.md",
+              "docs/examples/z.md", ".github/pull_request_template.md", "src/guide.md"]
+    unwanted = ["CHANGELOG.md", "changelog.d/fragment.md", "changelog.d/README.md"]
+    root = make_repo(tmp_path, {rel: "x\n" for rel in wanted + unwanted})
+    (root / "docs" / "untracked.md").write_text("x\n", encoding="utf-8")
+    monkeypatch.setattr(DS, "ROOT", root)
+    got = sorted(p.relative_to(root).as_posix() for p in DS.doc_files())
     assert got == sorted(wanted)
+
+
+def test_tracked_example_under_docs_is_scanned(tmp_path):
+    root = make_repo(tmp_path, {
+        "README.md": "# Demo\n",
+        "docs/examples/run.md": "# Run\n\n" + marked("sh", "echo ok"),
+    })
+    result = run_cli(root, "list")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "  docs/examples/run.md:" in result.stdout
+    assert "sh: RUN" in result.stdout
+    assert "1 blocks, 1 marked to run" in result.stdout
+    assert "0 block(s) in 0 file(s) outside the scanned set" in result.stdout
+
+
+def test_changelog_and_fragments_are_listed_but_not_scanned(tmp_path, monkeypatch, capsys):
+    root = make_repo(tmp_path, {
+        "README.md": marked("py", "print(1)"),
+        "CHANGELOG.md": F3 + "bash\nfalse\n" + F3 + "\n",
+        "changelog.d/fix.md": F3 + "bash\nfalse\n" + F3 + "\n",
+    })
+    rc, out = run_in_process(monkeypatch, capsys, root)
+    assert rc == 0, out
+    assert "Executed 1 block(s), 0 failed, skipped 2" in out
+    result = run_cli(root, "list")
+    assert "2 block(s) in 2 file(s) outside the scanned set" in result.stdout
+    assert "  CHANGELOG.md: 1 block(s), skip - " + DS.NOT_SCANNED in result.stdout
+    assert "  changelog.d/fix.md: 1 block(s), skip - " + DS.NOT_SCANNED in result.stdout
+
+
+def test_untracked_markdown_is_not_scanned(tmp_path, monkeypatch, capsys):
+    root = make_repo(tmp_path, {"README.md": marked("py", "print(1)")})
+    (root / "scratch.md").write_text(marked("bash", "false"), encoding="utf-8")
+    result = run_cli(root, "list")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "1 blocks, 1 marked to run" in result.stdout
+    assert "scratch.md" not in result.stdout
+    rc, out = run_in_process(monkeypatch, capsys, root)
+    assert rc == 0, out
+    assert "Executed 1 block(s), 0 failed, skipped 0" in out
 
 
 # ---------- list command (real CLI on a fixture repository) ----------
@@ -423,37 +467,36 @@ def test_fence_inside_blockquote_is_not_dropped(tmp_path, monkeypatch):
     assert DS.skip_reason(blocks[0]) == DS.QUOTED
 
 
-def test_list_reports_markdown_outside_the_scanned_set(tmp_path):
+def test_list_scans_tracked_markdown_outside_the_docs_folder(tmp_path):
     root = make_repo(tmp_path, {
         "README.md": "# Demo\n\n" + marked("py", "print(1)"),
         "CONTRIBUTING.md": "# Contributing\n\n" + F3 + "bash\nmake\n" + F3 + "\n",
         "docs/examples/a.md": "# A\n\n" + F3 + "sh\necho a\n" + F3 + "\n\n" + F3 + "sh\necho b\n" + F3 + "\n",
-        "docs/examples/node_modules/x.md": "# X\n\n" + F3 + "sh\necho x\n" + F3 + "\n",
     })
     result = run_cli(root, "list")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "3 block(s) in 2 file(s) outside the scanned set" in result.stdout
-    assert "  CONTRIBUTING.md: 1 block(s), skip - " + DS.NOT_SCANNED in result.stdout
-    assert "  docs/examples/a.md: 2 block(s)" in result.stdout
-    assert "node_modules" not in result.stdout
+    assert "0 block(s) in 0 file(s) outside the scanned set" in result.stdout
+    assert "  CONTRIBUTING.md:" in result.stdout
+    assert "bash: skip - not marked" in result.stdout
+    assert "  docs/examples/a.md:" in result.stdout
 
 
-def test_list_includes_dot_folders_but_not_git(tmp_path):
+def test_list_excludes_ignored_and_dependency_folders(tmp_path):
     root = make_repo(tmp_path, {
         "README.md": "# Demo\n\n" + marked("py", "print(1)"),
-        ".github/CONTRIBUTING.md": "# Contributing\n\n" + F3 + "bash\nmake\n" + F3 + "\n",
-        ".git/notes.md": "# Notes\n\n" + F3 + "sh\necho git\n" + F3 + "\n",
+        "docs/examples/node_modules/x.md": "# X\n\n" + F3 + "sh\necho x\n" + F3 + "\n",
+        ".github/notes.md": "# Notes\n\n" + F3 + "sh\necho dot\n" + F3 + "\n",
     })
     result = run_cli(root, "list")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "  .github/CONTRIBUTING.md: 1 block(s), skip - " + DS.NOT_SCANNED in result.stdout
-    assert ".git/notes.md" not in result.stdout
+    assert "node_modules" not in result.stdout  # a tracked file under node_modules is a second-guard skip
+    assert "  .github/notes.md:" in result.stdout
 
 
 def test_run_summary_counts_blocks_outside_the_scanned_set(tmp_path, monkeypatch, capsys):
     root = make_repo(tmp_path, {
         "README.md": marked("py", "print(1)"),
-        "CONTRIBUTING.md": F3 + "bash\nfalse\n" + F3 + "\n",
+        "CHANGELOG.md": F3 + "bash\nfalse\n" + F3 + "\n",
     })
     rc, out = run_in_process(monkeypatch, capsys, root)
     assert rc == 0, out

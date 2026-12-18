@@ -10,7 +10,8 @@ A block runs only when the line above its opening fence (blank lines allowed in 
     <!-- snippet-test -->
 
 An HTML comment renders as nothing on GitHub and npm. Supported languages: javascript (js), python (py) and
-bash (sh). Scanned files: README.md, packages/*/README.md and docs/*.md. A marker with no fence after it, or
+bash (sh). Scanned files: every git-tracked Markdown file except CHANGELOG.md and changelog.d/ (release history,
+which quotes old commands). Untracked and ignored files are never scanned. A marker with no fence after it, or
 on a block of another language, is an error, so a marker cannot silently stop working.
 
 How a block runs: in a fresh directory, with an empty environment (no API key, no cloud credential, a
@@ -38,30 +39,39 @@ LANGS = {"javascript": "js", "js": "js", "python": "py", "py": "py", "bash": "sh
 STEP_TIMEOUT = 900
 RUN_TIMEOUT = 90
 QUOTED = "inside a blockquote"
-NOT_SCANNED = "file not scanned (outside README.md, packages/*/README.md and docs/*.md)"
-
-
-def doc_files():
-    files = [ROOT / "README.md"]
-    files += sorted(ROOT.glob("packages/*/README.md"))
-    files += sorted((ROOT / "docs").glob("*.md"))
-    return [f for f in files if f.is_file()]
-
-
+NOT_SCANNED = "file not scanned (CHANGELOG.md and changelog.d/: release history, quoted old commands)"
 SKIP_DIRS = {".git", "node_modules", "build", "dist", "target", "__pycache__", ".venv", ".pytest_cache", ".ruff_cache", ".next"}
 
 
+def is_release_history(rel):
+    return rel == "CHANGELOG.md" or rel.startswith("changelog.d/")
+
+
+def tracked_markdown():
+    """Paths (relative to ROOT, POSIX) of the git-tracked Markdown files. Untracked and ignored files are not listed."""
+    out = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z", "--", "*.md"], capture_output=True, text=True,
+                         check=True).stdout
+    paths = []
+    for rel in out.split("\0"):
+        if not rel or any(part in SKIP_DIRS for part in rel.split("/")[:-1]):
+            continue
+        if (ROOT / rel).is_file():
+            paths.append(rel)
+    return sorted(paths)
+
+
+def doc_files():
+    """Every tracked Markdown file except the release history (CHANGELOG.md and changelog.d/)."""
+    return [ROOT / rel for rel in tracked_markdown() if not is_release_history(rel)]
+
+
 def unscanned_blocks():
-    """Fenced blocks of the markdown files outside the scanned set. They are listed as skipped, never run."""
-    scanned = set(doc_files())
+    """Fenced blocks of the release history files. They are listed as skipped, never run."""
     blocks = []
-    for dirpath, dirnames, filenames in os.walk(ROOT):
-        dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
-        for name in sorted(filenames):
-            path = Path(dirpath) / name
-            if name.endswith(".md") and path not in scanned:
-                found, _ = parse(path)
-                blocks += found
+    for rel in tracked_markdown():
+        if is_release_history(rel):
+            found, _ = parse(ROOT / rel)
+            blocks += found
     return blocks
 
 
