@@ -145,7 +145,7 @@ try {
 
   test('cursor also gets a deny answer on stdout', () => {
     const r = run(['hook', 'cursor'], undefined, { path: path.join(tmp, 'empty-bin') });
-    refused(r);
+    refused(r, /not installed/);
     assert.strictEqual(JSON.parse(r.stdout).permission, 'deny');
   });
 
@@ -178,7 +178,10 @@ try {
   test('a changed locked file is refused', () => {
     fs.appendFileSync(path.join(pkgDir, 'lib', 'hooks', 'policy.js'), '// changed\n');
     refused(run(['hook', 'claude-code']), /lib\/hooks\/policy\.js was changed/);
-    assert.notStrictEqual(run(['secrets-mcp']).status, 0);
+    const mcp = run(['secrets-mcp']);
+    assert.strictEqual(mcp.status, 1, mcp.stdout + mcp.stderr);
+    assert.match(mcp.stderr, /lib\/hooks\/policy\.js was changed/);
+    assert.strictEqual(mcp.stdout, '');
     installPackage();
   });
 
@@ -238,7 +241,7 @@ try {
       setLock({ package: 'zn-gate', version: '9.9.9', files: { ...files, 'lib/hooks/runner.js': sha(path.join(pkgDir, 'lib', 'hooks', 'runner.js')) } });
       refused(run(['hook', 'claude-code'], '{}'), /ended with exit code/);
       const c = run(['hook', 'cursor'], '{}');
-      refused(c);
+      refused(c, /ended with exit code/);
       assert.strictEqual(JSON.parse(c.stdout).permission, 'deny');
     }
     setConfig({ hooks: { whenUnavailable: 'allow' } });
@@ -377,11 +380,12 @@ try {
 
   test('a refused PreToolUse or prompt is still blocked with exit 2', () => {
     fs.appendFileSync(path.join(pkgDir, 'lib', 'hooks', 'policy.js'), '// changed\n');
-    refused(run(['hook', 'claude-code'], JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Read', tool_input: { file_path: '/x' } })));
-    refused(run(['hook', 'claude-code'], JSON.stringify({ hook_event_name: 'UserPromptSubmit', prompt: 'hi' })));
-    refused(run(['hook', 'codex'], JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'ls' } })));
+    const why = /lib\/hooks\/policy\.js was changed/;
+    refused(run(['hook', 'claude-code'], JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Read', tool_input: { file_path: '/x' } })), why);
+    refused(run(['hook', 'claude-code'], JSON.stringify({ hook_event_name: 'UserPromptSubmit', prompt: 'hi' })), why);
+    refused(run(['hook', 'codex'], JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'ls' } })), why);
     const c = run(['hook', 'cursor'], JSON.stringify({ hook_event_name: 'beforeShellExecution', command: 'ls' }));
-    refused(c);
+    refused(c, why);
     assert.strictEqual(JSON.parse(c.stdout).permission, 'deny');
     installPackage();
   });
@@ -678,6 +682,13 @@ try {
     });
     assert.strictEqual(r.status, 0, r.stderr);
     assert.strictEqual(r.stdout, 'none');
+    // Control: the same variables are in the environment of a process that does not load the launcher.
+    const control = spawnSync(process.execPath, ['-e', 'process.stdout.write(Object.keys(process.env).filter((k) => /^CLAUDE_PLUGIN_OPTION_/i.test(k)).sort().join(","))'], {
+      encoding: 'utf8',
+      env: { PATH: binDir, HOME: home, USERPROFILE: home, SystemRoot: process.env.SystemRoot || '', CLAUDE_PLUGIN_OPTION_API_KEY: 'zn_pluginkeypluginkey1', claude_plugin_option_other: 'x' },
+    });
+    assert.strictEqual(control.status, 0, control.stderr);
+    assert.match(control.stdout, /CLAUDE_PLUGIN_OPTION_API_KEY/);
   });
 
   test('the copy in the plugin folder is used, and checked like any other', () => {
@@ -803,8 +814,164 @@ try {
     process.stderr.write(String((err && err.stack) || err) + '\n');
     process.exitCode = 1;
   });
+  // ---- Every agent the launcher supports gets the same scenarios --------------------------------------------------
+  // The ids are read from the launcher, so a new agent is covered by default. The four below are the ones the plugin ships
+  // hook files for; the other agents of docs/by-agent.md are not launcher agents (see the last test of this group).
+  const supportedIds = (() => {
+    const m = /const SUPPORTED_AGENTS = new Set\(\[([^\]]*)\]\)/.exec(fs.readFileSync(LAUNCHER, 'utf8'));
+    assert.ok(m, 'SUPPORTED_AGENTS not found');
+    return m[1].split(',').map((x) => x.trim().replace(/^'|'$/g, '')).filter(Boolean);
+  })();
+  for (const id of ['claude-code', 'codex', 'cursor', 'zcode']) assert.ok(supportedIds.includes(id), id + ' is not a launcher agent any more');
+  const preEvent = (agent) => JSON.stringify(agent === 'cursor'
+    ? { hook_event_name: 'beforeShellExecution', command: 'ls' }
+    : { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'ls' } });
+  // A refusal in the format of the agent: exit 2, the reason on stderr, and Cursor's deny answer (and nothing else) on stdout.
+  function denied(agent, r, re) {
+    refused(r, re);
+    if (agent === 'cursor') assert.strictEqual(JSON.parse(r.stdout).permission, 'deny', agent);
+    else assert.strictEqual(r.stdout, '', agent + ': nothing on stdout');
+  }
+  const relockRunner = (body) => relock('lib/hooks/runner.js', body);
+
+  test('every launcher agent: the verified package runs and receives the agent id', () => {
+    setConfig({});
+    for (const id of supportedIds) {
+      const r = run(['hook', id], preEvent(id));
+      assert.strictEqual(r.status, 0, id + ': ' + r.stderr);
+      assert.ok(r.stdout.startsWith('ran ' + id + ' policy dep data esm '), id + ': ' + r.stdout);
+    }
+  });
+
+  test('every launcher agent: a missing package is refused in its format, and passes only with whenUnavailable allow', () => {
+    const noPkg = { path: path.join(tmp, 'empty-bin') };
+    try {
+      for (const id of supportedIds) {
+        setConfig({});
+        denied(id, run(['hook', id], preEvent(id), noPkg), /not installed/);
+        setConfig({ hooks: { whenUnavailable: 'allow' } });
+        const r = run(['hook', id], preEvent(id), noPkg);
+        assert.strictEqual(r.status, 0, id + ': ' + r.stderr);
+        assert.match(r.stderr, /passed through/, id);
+      }
+    } finally {
+      setConfig({});
+    }
+  });
+
+  test('every launcher agent: a changed file, an extra file, an exception and an odd exit code are refused', () => {
+    try {
+      for (const id of supportedIds) {
+        installPackage();
+        setLock({ package: 'zn-gate', version: '9.9.9', files });
+        fs.appendFileSync(path.join(pkgDir, 'lib', 'hooks', 'policy.js'), '// changed\n');
+        denied(id, run(['hook', id], preEvent(id)), /lib\/hooks\/policy\.js was changed/);
+        installPackage();
+        write(path.join(pkgDir, 'lib', 'hooks', 'policy'), 'process.exit(0);\n');
+        denied(id, run(['hook', id], preEvent(id)), /unexpected file lib\/hooks\/policy/);
+        installPackage();
+        denied(id, run(['hook', id], '{"throw":1}'), /runner exploded/);
+        relockRunner('exports.main = async () => { process.exit(3); };\n');
+        denied(id, run(['hook', id], preEvent(id)), /ended with exit code/);
+      }
+    } finally {
+      setLock({ package: 'zn-gate', version: '9.9.9', files });
+      installPackage();
+    }
+  });
+
+  test('every launcher agent: an oversized pre-tool event is refused with a reason, never passed to zn-gate', () => {
+    for (const id of supportedIds) {
+      const name = id === 'cursor' ? 'beforeShellExecution' : 'PreToolUse';
+      const r = run(['hook', id], evText([['hook_event_name', name], ['cwd', BIG()]]));
+      denied(id, r, /too large/);
+    }
+  });
+
+  test('every launcher agent: check never blocks, is silent when the package is in place and reports a missing one', () => {
+    for (const id of supportedIds) {
+      const ok = run(['check', id]);
+      assert.strictEqual(ok.status, 0, id);
+      assert.strictEqual(ok.stdout, '', id);
+      assert.strictEqual(ok.stderr, '', id);
+      const missing = run(['check', id], undefined, { path: path.join(tmp, 'empty-bin') });
+      assert.strictEqual(missing.status, 0, id);
+      // Claude Code reads a systemMessage on stdout; the other agents get the text on stderr.
+      const text = id === 'claude-code' ? JSON.parse(missing.stdout).systemMessage : missing.stderr;
+      assert.match(text, /not installed/, id);
+      if (id !== 'claude-code') assert.strictEqual(missing.stdout, '', id);
+    }
+  });
+
+  test('zn-gate-mcp stays local for every launcher agent except Claude Code, even with the plugin key option set', () => {
+    for (const id of supportedIds.filter((x) => x !== 'claude-code')) {
+      const r = run(['zn-gate-mcp', id], undefined, { env: { ZN_PLUGIN_API_KEY: 'zn_pluginkeypluginkey1' } });
+      assert.strictEqual(r.status, 0, id + ': ' + r.stderr);
+      assert.strictEqual(r.stdout, 'zn-gate-mcp true true - - - -', id);
+    }
+  });
+
+  // The npm global layouts, built here the way the file already builds the Linux one: Windows (<prefix>\zn-gate.cmd next to
+  // <prefix>\node_modules, simulated on Linux and macOS with a .cmd file, no real Windows), macOS and Linux with a plain copy
+  // of the executable instead of a link, and a relative PATH entry, which must never be searched. Real Windows and macOS
+  // runs are in the plugins and windows-paths workflows; the case-insensitive file system of macOS is not simulated.
+  test('the Windows-style layout is found by its .cmd file, and a relative PATH entry is never searched', () => {
+    const base = path.join(tmp, 'layouts');
+    const winPrefix = path.join(base, 'win');
+    for (const [rel, text] of Object.entries(SOURCES)) write(path.join(winPrefix, 'node_modules', 'zn-gate', ...rel.split('/')), text);
+    write(path.join(winPrefix, 'zn-gate.cmd'), '@echo off\r\n');
+    const viaCmd = run(['hook', 'codex'], '{"x":5}', { path: winPrefix });
+    assert.strictEqual(viaCmd.status, 0, viaCmd.stderr);
+    assert.strictEqual(viaCmd.stdout, 'ran codex policy dep data esm {"x":5}');
+    // A copy of the executable, not a link: <prefix>/bin/zn-gate next to <prefix>/lib/node_modules/zn-gate.
+    const plain = path.join(base, 'plain');
+    for (const [rel, text] of Object.entries(SOURCES)) write(path.join(plain, 'lib', 'node_modules', 'zn-gate', ...rel.split('/')), text);
+    write(path.join(plain, 'bin', 'zn-gate'), '#!/usr/bin/env node\n');
+    const viaCopy = run(['hook', 'cursor'], preEvent('cursor'), { path: path.join(plain, 'bin') });
+    assert.strictEqual(viaCopy.status, 0, viaCopy.stderr);
+    assert.ok(viaCopy.stdout.startsWith('ran cursor '), viaCopy.stdout);
+    // The same layouts, found only through a relative PATH entry: refused, not run.
+    for (const rel of [path.relative(process.cwd(), winPrefix), path.relative(process.cwd(), path.join(plain, 'bin'))]) {
+      assert.ok(!path.isAbsolute(rel) || WIN, 'a relative path was built: ' + rel);
+      const r = run(['hook', 'codex'], '{}', { path: rel });
+      refused(r, /not installed/);
+      assert.strictEqual(r.stdout, '');
+    }
+    // A Windows-style layout with a changed file is refused like any other.
+    fs.appendFileSync(path.join(winPrefix, 'node_modules', 'zn-gate', 'lib', 'hooks', 'policy.js'), '// changed\n');
+    refused(run(['hook', 'claude-code'], undefined, { path: winPrefix }), /does not match the published zn-gate/);
+    fs.rmSync(base, { recursive: true, force: true });
+  });
+
+  test('every agent of docs/by-agent.md that has no launcher hook is refused, never run', () => {
+    const doc = fs.readFileSync(path.resolve(__dirname, '..', '..', 'docs', 'by-agent.md'), 'utf8');
+    const ids = [...doc.matchAll(/zn hooks install ([a-z][a-z0-9-]*)/g)].map((m) => m[1]);
+    const unique = [...new Set(ids)];
+    assert.ok(unique.length >= 8, 'docs/by-agent.md lists the agents with hooks: ' + unique.join(','));
+    const { listAdapters } = require('../../packages/zn-gate/lib/agents');
+    let refusedCount = 0;
+    for (const id of unique) {
+      assert.ok(listAdapters().includes(id), id + ' of docs/by-agent.md is not an adapter of the package');
+      if (supportedIds.includes(id)) continue;
+      const r = run(['hook', id], preEvent(id));
+      assert.strictEqual(r.status, 1, id + ': ' + r.stdout + r.stderr);
+      assert.match(r.stderr, /unknown agent/, id);
+      assert.strictEqual(r.stdout, '', id);
+      refusedCount++;
+    }
+    assert.ok(refusedCount >= 4, 'agents without a launcher hook checked: ' + refusedCount);
+    // No agent at all is a usage error too, never a pass.
+    const none = run(['hook']);
+    assert.strictEqual(none.status, 1);
+    assert.strictEqual(none.stdout, '');
+    assert.match(none.stderr, /unknown agent/);
+  });
+
   test('unknown agent is a usage error', () => {
-    assert.strictEqual(run(['hook', 'other']).status, 1);
+    const r = run(['hook', 'other']);
+    assert.strictEqual(r.status, 1);
+    assert.match(r.stderr, /unknown agent "other"/);
+    assert.strictEqual(r.stdout, '');
   });
   test('the launcher usage lists the agents it supports, and each one is an adapter of the package', () => {
     const { listAdapters } = require('../../packages/zn-gate/lib/agents');
