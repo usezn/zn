@@ -29,8 +29,9 @@
  * script cannot read it from stdin.
  *
  * Windows has no such script file: `commandWindows` is a PowerShell command
- * with the earlier steps written inline (windowsCommand below): it does not check
- * the runner, and it still falls back to `zn` from the PATH. Claude Code runs
+ * with the earlier steps written inline (windowsCommand below): it checks the
+ * SHA-256 of the runner (not the other package files) and runs nothing from the
+ * PATH either. Claude Code runs
  * this sh script on Windows too (Git Bash).
  */
 
@@ -40,7 +41,7 @@ const path = require('path');
 const { writeFileAtomic } = require('../broker/files');
 const { shQuote, portablePath } = require('../shell-quote');
 const { winCommandText } = require('../zn-command');
-const { shScrubLines, psScrub, psProfilerOn, SH_UNSET_NAMES, LOADER_PRELOAD } = require('../loader-env');
+const { shScrubLines, psScrub, psProfilerOn, SH_UNSET_NAMES, LOADER_PRELOAD, SH_SHELL_GUARD, shHookUnsetLine } = require('../loader-env');
 
 // Events where exit 2 with a reason on stderr is the documented block.
 const BLOCK_EXIT = new Set(['PreToolUse', 'UserPromptSubmit']);
@@ -280,8 +281,14 @@ function unixScript(agentId, nodePath, runnerPath, opts = {}) {
     '# Runs the zn hook; if the Node.js or zn-gate it was installed with is gone, it blocks instead of letting the call run.',
     '# A library preloaded into the shell (LD_PRELOAD and the like) ran before this first line and cannot be undone from in here: the hook',
     '# then refuses to answer, and blocks, instead of trusting a shell it cannot vouch for. The variable is read before it is removed below.',
-    'ZN_LOADER=; [ -z "' + PRELOAD_VALUE + '" ] || ZN_LOADER=1',
+    '# When sh is bash, the functions the environment exported into it are removed first, before any command they could replace, and a',
+    '# trace that was on from the start (SHELLOPTS=xtrace, which runs the commands in PS4) makes the hook refuse in the same way.',
+    SH_SHELL_GUARD,
+    'ZN_LOADER=; [ -z "' + PRELOAD_VALUE + '" ] || ZN_LOADER=1; [ -z "$ZN_SHX" ] || ZN_LOADER=1',
     ...shScrubLines({ fast: platform !== 'win32' }),
+    '# Also removed for the hook: the shell trace settings, the git repository and configuration settings, and the Node.js data and',
+    '# resolution settings (see HOOK_NAMES in loader-env.js).',
+    shHookUnsetLine(),
     'ZN_EVENT="${1:-}"',
     'ZN_NODE=' + shQuote(nodePath),
     'ZN_RUNNER=' + shQuote(runnerPath),
@@ -324,10 +331,13 @@ function unixScript(agentId, nodePath, runnerPath, opts = {}) {
       '# Runs a command with its output in a private file: the answer reaches the agent only when the run is accepted (status 0 with the confirmation, or 2),',
       '# so a half answer is never passed on; when the answer cannot be passed on either, the run counts as failed.',
       'zn_cap() {',
-      '  zn_mk out; ZN_OF=$ZN_MK',
-      '  [ -n "$ZN_OF" ] || { ZN_RC=127; return 0; }',
       '  # TERM, HUP or INT (the agent gives up on the hook): the answer is the block of this event, like a hook that ran past its deadline.',
-      '  trap \'zn_rm "$ZN_OF" "$ZN_AF"; ZN_RAN=1; zn_block\' HUP INT TERM',
+      '  # Set before the private file is made, so a signal that arrives right after it exists still removes it and answers; until',
+      '  # ZN_OF holds it, the file is ZN_MK, removed only when zn_mk marked it as ours (ZN_MKOWN).',
+      '  ZN_OF=',
+      '  trap \'zn_rm "$ZN_OF" "$ZN_AF"; [ -z "$ZN_MKOWN" ] || zn_rm "$ZN_MK"; zn_rmnew; ZN_RAN=1; zn_block\' HUP INT TERM',
+      '  zn_mk out; ZN_OF=$ZN_MK',
+      '  [ -n "$ZN_OF" ] || { trap \'\' HUP INT TERM; ZN_RC=127; return 0; }',
       '  "$@" >"$ZN_OF"; ZN_RC=$?',
       '  # The command is done: a TERM, HUP or INT now must not cut the answer being passed on or add a second one after it.',
       '  trap \'\' HUP INT TERM',
@@ -379,16 +389,25 @@ function unixScript(agentId, nodePath, runnerPath, opts = {}) {
     '# could not write its answer, a runner that stopped half way) is a failure, not an answer. With no private file no run is accepted as done.',
     '# Private files: mktemp by absolute path (random name, exclusive creation). Without mktemp the name is predictable, so the file is opened read-write (that',
     '# never blocks on a FIFO) and used only when it is a new, empty, regular file of ours and not a link: a FIFO, link or foreign file planted there is skipped.',
+    '# ZN_MKOWN is set while ZN_MK can only be a file of ours: a mktemp name is ours as soon as it is known; a fallback name only after its checks.',
+    '# A fallback name is made only when nothing is there; between making it and those checks ZN_MKNEW holds it: zn_rmnew removes it only if it is',
+    '# still an empty regular file of ours and not a link, so a file that was already there is never removed.',
     'zn_mk() {',
-    '  ZN_MK=',
+    '  ZN_MK=; ZN_MKNEW=; ZN_MKOWN=1',
     '  for ZN_M in /usr/bin/mktemp /bin/mktemp /run/current-system/sw/bin/mktemp /run/current-system/profile/bin/mktemp; do [ -x "$ZN_M" ] && { ZN_MK=$(umask 077; "$ZN_M" "${TMPDIR:-/tmp}/zn-$1.XXXXXX" 2>/dev/null) && break; ZN_MK=; }; done',
     '  [ -z "$ZN_MK" ] || return 0',
+    '  ZN_MKOWN=',
     '  for ZN_I in 1 2 3 4 5 6; do',
-    '    ZN_MK="${TMPDIR:-/tmp}/zn-$1.$$.$ZN_I"; (umask 077; : <>"$ZN_MK") 2>/dev/null',
-    '    if [ -f "$ZN_MK" ] && [ ! -h "$ZN_MK" ] && [ -O "$ZN_MK" ] && [ ! -s "$ZN_MK" ]; then return 0; fi',
+    '    ZN_MK="${TMPDIR:-/tmp}/zn-$1.$$.$ZN_I"; ZN_MKNEW=; [ -e "$ZN_MK" ] || [ -h "$ZN_MK" ] || ZN_MKNEW=$ZN_MK',
+    '    # Only a name that was free is made and used: an existing path (even an empty file of ours) is never adopted. It is opened',
+    '    # read-write, not with an exclusive create, because a FIFO swapped in at that moment must not block; one of another user then fails -O.',
+    '    [ -n "$ZN_MKNEW" ] && (umask 077; : <>"$ZN_MK") 2>/dev/null',
+    '    if [ -n "$ZN_MKNEW" ] && [ -f "$ZN_MK" ] && [ ! -h "$ZN_MK" ] && [ -O "$ZN_MK" ] && [ ! -s "$ZN_MK" ]; then ZN_MKOWN=1; ZN_MKNEW=; return 0; fi',
+    '    ZN_MKNEW=',
     '  done',
     '  ZN_MK=',
     '}',
+    'zn_rmnew() { [ -n "$ZN_MKNEW" ] && [ -f "$ZN_MKNEW" ] && [ ! -h "$ZN_MKNEW" ] && [ -O "$ZN_MKNEW" ] && [ ! -s "$ZN_MKNEW" ] && zn_rm "$ZN_MKNEW"; return 0; }',
     'zn_mk ack; ZN_AF=$ZN_MK',
     'export ZN_HOOK_ACK="$ZN_AF"',
     '# The runner learns which hook it serves from this: an event it cannot read is refused on a hook that can block.',
@@ -498,7 +517,9 @@ function launcherCommand(file, event, platform = process.platform, opts = {}) {
 // Before that, the PATH keeps only its absolute entries (C:\... or \\server\...) and cmd.exe no longer looks in the current folder
 // first: zn.cmd starts `node` through cmd.exe when no node.exe sits next to it (a standard Node.js install), and a relative entry,
 // or the folder the agent runs in (possibly the repository), could otherwise give a planted zn.cmd, node.exe or node.bat.
-const ZF = "$env:NoDefaultCurrentDirectoryInExePath = '1'; $env:PATH = (($env:PATH -split ';') -match '^([A-Za-z]:\\\\|\\\\\\\\)') -join ';'; " +
+// ZF_PATH is that PATH rule alone, for the user launcher, which looks nothing up on the PATH but starts Node.js, whose children inherit it.
+const ZF_PATH = "$env:NoDefaultCurrentDirectoryInExePath = '1'; $env:PATH = (($env:PATH -split ';') -match '^([A-Za-z]:\\\\|\\\\\\\\)') -join ';'; ";
+const ZF = ZF_PATH +
   "function zf($x) { foreach ($d in ($env:PATH -split ';')) { try { if ($d) { $c = [System.IO.Path]::Combine($d, $x); if ([System.IO.File]::Exists($c)) { return $c } } } catch {} }; return $null }; ";
 
 // The Windows project guard resolves a path to its real place without a cmdlet: zr looks at the path and each of its parents, leaf first,
@@ -1196,6 +1217,9 @@ function windowsScriptRaw(agentId, event, nodePath, runnerPath, opts = {}) {
   const n = portablePath(nodePath, 'win32');
   const r = portablePath(runnerPath, 'win32');
   if (/['‘’‚‛\u0000-\u001f]/.test(n + r)) return null;
+  // The SHA-256 of the runner recorded at install time, as in unixScript; empty (the runner could not be read) never matches.
+  const sha = opts.runnerDigest === undefined ? runnerSha(runnerPath) : opts.runnerDigest;
+  if (typeof sha !== 'string' || !/^[0-9a-f]*$/.test(sha)) throw new Error('zn: bad runner digest');
   const reason = winCommandText(reasonText(agentId, true), 'win32');
   const DENY_JSON = {
     antigravity: (r) => ({ decision: 'deny', reason: r }),
@@ -1229,10 +1253,16 @@ function windowsScriptRaw(agentId, event, nodePath, runnerPath, opts = {}) {
   const crashOwn = winCommandText(blocks ? crashText(agentId) : crashWarnText(), 'win32');
   for (const x of [own, prof, crashOwn]) if (JSON.stringify(x) !== '"' + x + '"' || x.includes("'")) throw new Error('zn: unsafe text in the Windows launcher');
   const tail = tailOf('ZN_TEXT', 'ZN_TEXT').split("('ZN_TEXT')").join('($zr)').split('ZN_TEXT').join("' + $zr + '");
-  // The node and runner paths are written once, in $zn and $zj (lib/check.js reads them back).
-  const pre = "$zr='" + own + "'; if " + psProfilerOn() + " { $zt=9; $zr='" + prof + "' }; $zn='" + n + "'; $zj='" + r + "'; ";
+  // The node and runner paths are written once, in $zn and $zj (lib/check.js reads them back), and the runner's SHA-256 in $zz.
+  // zh reads the runner and compares its SHA-256 (.NET only, no cmdlet: see ZF): a runner that was edited, replaced or updated is not
+  // run, and the call is blocked until `zn hooks install` records the new one. Unlike the sh launcher, the hash is taken just before
+  // Node.js reads the file again and the other package files are not listed (the command line has no room for that list): a change
+  // made by the same account between the two reads is out of scope (docs/threat-model.md).
+  const pre = "$zr='" + own + "'; if " + psProfilerOn() + " { $zt=9; $zr='" + prof + "' }; $zn='" + n + "'; $zj='" + r + "'; $zz='" + sha + "'; " +
+    "function zh { try { [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([IO.File]::ReadAllBytes($zj))).Replace('-','') -eq $zz } catch { $false } }; ";
   // Only 0 (done) and 2 (blocked) leave early: a crash, an empty $LASTEXITCODE (a script the execution policy
-  // refused) or any other code falls through to the block. zn.cmd, not zn.ps1, which Restricted refuses to run.
+  // refused) or any other code falls through to the block. Nothing is run from the PATH: a zn.cmd or node found there is not
+  // the program recorded at install time, and could be one the project put in a folder of the PATH.
   // A 0 counts only when the hook confirmed (zk: the ack file holds ok) that its whole answer was written.
   const leave = jsonDeny
     ? 'if (($LASTEXITCODE -eq 0 -and (zk)) -or $LASTEXITCODE -eq 2) { zx 0 }'
@@ -1249,14 +1279,12 @@ function windowsScriptRaw(agentId, event, nodePath, runnerPath, opts = {}) {
     const zleave = jsonDeny
       ? 'if (($rc -eq 0 -and (zk)) -or $rc -eq 2) { zx 0 }'
       : 'if (($rc -eq 0 -and (zk)) -or $rc -eq 2) { zx $rc }';
-    return "$ProgressPreference='SilentlyContinue'; $zt=0; " + psScrub() + ZF + zr +
-      pre + "if (!$zt -and [System.IO.File]::Exists($zn) -and [System.IO.File]::Exists($zj)) { $zt=1; $rc = zr ('\"' + $zn + '\"') ('\"' + $zj + '\" " + agentId + "'); " + zleave + ' }; ' +
-      "if (($zt -eq 0) -and (zf 'zn.cmd') -and ((zf 'node.exe') -or (zf 'node.cmd'))) { $zt=1; $rc = zr (zf 'zn.cmd') 'hook " + agentId + "'; " + zleave + ' }; ' +
+    return "$ProgressPreference='SilentlyContinue'; $zt=0; " + psScrub() + ZF_PATH + zr +
+      pre + "if (!$zt -and [System.IO.File]::Exists($zn) -and [System.IO.File]::Exists($zj) -and (zh)) { $zt=1; $rc = zr ('\"' + $zn + '\"') ('\"' + $zj + '\" " + agentId + "'); " + zleave + ' }; ' +
       "if ($zt -eq 1) { $zr='" + crashOwn + "' }; " + tail + ' # zn hook ' + agentId;
   }
-  return "$ProgressPreference='SilentlyContinue'; $zt=0; " + psScrub() + ZF +
-    pre + "if (!$zt -and [System.IO.File]::Exists($zn) -and [System.IO.File]::Exists($zj)) { $zt=1; & $zn $zj " + agentId + '; ' + leave + ' }; ' +
-    "if (($zt -eq 0) -and (zf 'zn.cmd') -and ((zf 'node.exe') -or (zf 'node.cmd'))) { & (zf 'zn.cmd') hook " + agentId + '; ' + leave + ' }; ' +
+  return "$ProgressPreference='SilentlyContinue'; $zt=0; " + psScrub() + ZF_PATH +
+    pre + "if (!$zt -and [System.IO.File]::Exists($zn) -and [System.IO.File]::Exists($zj) -and (zh)) { $zt=1; & $zn $zj " + agentId + '; ' + leave + ' }; ' +
     tail + ' # zn hook ' + agentId;
 }
 

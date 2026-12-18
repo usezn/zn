@@ -23,6 +23,7 @@
  */
 
 const fs = require('fs');
+const { readRegularText, writeFileAtomic } = require('./safe-write');
 const path = require('path');
 
 const KEY_RE = /^[A-Za-z0-9._-]{16,256}$/;
@@ -125,7 +126,7 @@ function configFile() {
 }
 
 function readConfigAt(file) {
-  try { return JSON.parse(fs.readFileSync(file, 'utf8')) || {}; } catch (_) { return {}; }
+  try { return JSON.parse(readRegularText(file)) || {}; } catch (_) { return {}; }
 }
 
 function readConfig() {
@@ -135,9 +136,7 @@ function readConfig() {
 function writeConfig(cfg) {
   const file = configFile();
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(cfg, null, 2) + '\n', { mode: 0o600 });
-  fs.renameSync(tmp, file);
+  writeFileAtomic(file, JSON.stringify(cfg, null, 2) + '\n');
 }
 
 /** {store, connectedAt, last4} when `connect` stored a key, else null. Never the key. */

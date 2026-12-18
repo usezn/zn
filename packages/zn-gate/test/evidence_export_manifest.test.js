@@ -136,7 +136,7 @@ test('manifest: refuses an existing manifest path, writes nothing, exit 2', (t) 
   assert.equal(fs.existsSync(out), false, 'the export is not written either');
 });
 
-test('manifest: refuses a symlink (a dangling one too) and does not write through it', { skip: process.platform === 'win32' }, (t) => {
+test('manifest: refuses a symlink (a dangling one too) and does not write through it', { skip: process.platform === 'win32' && 'symbolic links need extra rights on Windows' }, (t) => {
   const { dir, home } = setup(t, RECORDS);
   const victim = path.join(dir, 'victim.txt');
   fs.writeFileSync(victim, 'keep me');

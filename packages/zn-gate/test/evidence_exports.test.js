@@ -56,7 +56,7 @@ test('log round trip: records keep their order and verify', (t) => {
   const onDisk = fs.readFileSync(file, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
   assert.deepEqual(onDisk.map((r) => r.record_hash), recs.map((r) => r.record_hash));
   assert.deepEqual(onDisk.map((r) => r.tool_name), ['tool1', 'tool2', 'tool3']);
-  assert.deepEqual(verifyEvidenceLedger(file), { valid: true, total: 3, verified: 3, broken_index: null, error: null });
+  assert.deepEqual(verifyEvidenceLedger(file), { valid: true, total: 3, verified: 3, broken_index: null, error: null, tip_record_hash: recs[2].record_hash });
 });
 
 test('getEvidenceStats: counts by verdict, top rules and tools, newest first', (t) => {

@@ -20,7 +20,16 @@ zn team join -
 
 `zn team join -` reads the token from one line of standard input, so it stays out of your shell history. You can also set `ZN_TEAM_JOIN_TOKEN` and run `zn team join`, or pass the token as an argument; an argument wins over the variable, and zn then warns that a token on the command line stays in your shell history and in the process list.
 
-Nothing is confirmed in this terminal. Joining is confirmed on the vault's own channel (the terminal of `zn unlock --foreground`, or a system dialog). An AI agent can type in your terminal; it cannot answer that dialog. First the vault asks whether zn-gate may send the token to `api.usezn.com` to look up which organization it is for. Then the dialog shows the organization name, who invited you, the server and the last characters of the token. Compare them with what the lead sent, and choose Deny if you did not start the command yourself.
+Nothing is confirmed in this terminal. Joining is confirmed on the vault's own channel (the terminal of `zn unlock --foreground`, or a system dialog). An AI agent can type in your terminal; it cannot answer that dialog.
+
+First the vault asks whether zn-gate may send the token to `api.usezn.com` to look up which organization it is for. Then the dialog shows:
+
+- the organization name
+- who invited you
+- the server
+- the last characters of the token
+
+Compare them with what the lead sent. Choose Deny if you did not start the command yourself.
 
 The join counts as done only once the organization's first valid policy has been downloaded and applied. If that cannot happen yet (the machine is offline, or the lead has not published a policy so far), the command says so, `zn team status` shows the join as pending, and `zn team sync` finishes it.
 
@@ -48,7 +57,17 @@ Downloads the policy and uploads the pending audit records now. It exits `0` onl
 zn team leave
 ```
 
-Disconnects this machine and asks the server to revoke the installation. The organization's policy stops applying here at once. If the server cannot be asked (offline, a server error, a rate limit), the machine still leaves at once, the command exits `0`, and it says that the server was not told yet: zn-gate keeps retrying (on `zn team sync` and `zn team leave`, and every 15 minutes while the vault is unlocked) for up to 30 days, and `zn team status` shows the pending revocation until the server confirms. Read more in [Leaving](../team.md#leaving).
+Disconnects this machine and asks the server to revoke the installation. The organization's policy stops applying here at once.
+
+Sometimes the server cannot be asked (offline, a server error, a rate limit). Then:
+
+- the machine still leaves at once
+- the command exits `0`
+- it says that the server was not told yet
+
+zn-gate keeps retrying for up to 30 days: on `zn team sync` and `zn team leave`, and every 15 minutes while the vault is unlocked. Until the server confirms, `zn team status` shows the pending revocation.
+
+Read more in [Leaving](../team.md#leaving).
 
 ## More
 

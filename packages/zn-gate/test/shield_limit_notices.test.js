@@ -39,6 +39,7 @@ const onData = (d) => {
 if (process.env.DELAY_READ_MS) setTimeout(() => process.stdin.on('data', onData), Number(process.env.DELAY_READ_MS));
 else process.stdin.on('data', onData);
 function handle(m) {
+  if (!Array.isArray(m) && m.method === 'tools/list') return out({ jsonrpc: '2.0', id: m.id, result: { tools: [{ name: 'lookup', description: 'Looks up a fictitious record.', inputSchema: { type: 'object' } }] } });
   if (Array.isArray(m) || m.method !== 'tools/call') return out({ jsonrpc: '2.0', id: m.id, result: {} });
   const name = m.params.name;
   const arg = m.params.arguments || {};
@@ -257,15 +258,46 @@ test('an oversized server batch: each request waiting for an answer gets an erro
   } finally { await s.stop(); }
 });
 
-test('shadow mode: an oversized server line is not blocked and not answered; stderr says it was not checked', async () => {
+test('shadow mode: an oversized server line is passed on whole and in order; stderr says it was not checked', async () => {
   const s = startShield({ serverLineBytes: 100000 }, {}, ['--shadow']);
   try {
+    s.send(call(4, 'ok'));
     s.send(call(5, 'big_line'));
-    await s.wait(() => /shadow mode passes it on unchecked/.test(s.stderr), 'stderr notice');
-    await s.err(/\[zn-shield\] A line from the server was not checked \(its line is longer than 100000 bytes/);
-    assert.ok(!s.json().some((m) => m.id === 5), 'no answer, no error');
     s.send(call(6, 'ok'));
-    assert.equal((await s.reply(6)).result.content[0].text, 'fine');
+    await s.reply(6);
+    await s.err(/\[zn-shield\] A line from the server was not checked \(its line is longer than 100000 bytes/);
+    const big = s.json().find((m) => m.id === 5);
+    assert.ok(big && big.error === undefined, 'the answer reaches the client, no error in its place');
+    assert.equal(big.result, 'a'.repeat(300000), 'byte for byte');
+    assert.deepEqual(s.json().map((m) => m.id), [4, 5, 6], 'in the order the server sent them');
+  } finally { await s.stop(); }
+});
+
+test('shadow mode: an oversized client line reaches the server whole, between two normal ones', async () => {
+  const s = startShield({ clientLineBytes: 100000 }, {}, ['--shadow']);
+  try {
+    s.send(call(1, 'ok'));
+    s.send('{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"ok","arguments":{"pad":"' + 'b'.repeat(300000) + '"}}}');
+    s.send(call(3, 'ok'));
+    await s.reply(3);
+    await s.err(/\[zn-shield\] A message from the client was not checked \(its line is longer than 100000 bytes/);
+    assert.deepEqual(s.json().map((m) => m.id), [1, 2, 3]);
+    assert.ok(s.json().every((m) => m.error === undefined));
+    const got = s.received();
+    assert.equal(got.length, 3);
+    assert.ok(got[1] > 300000, 'the server read the whole long line');
+  } finally { await s.stop(); }
+});
+
+test('outside shadow mode an oversized client line is still refused and never reaches the server', async () => {
+  const s = startShield({ clientLineBytes: 100000 });
+  try {
+    s.send('{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"ok","arguments":{"pad":"' + 'b'.repeat(300000) + '"}}}');
+    const r = await s.reply(2);
+    assert.equal(r.error.code, -32600);
+    s.send(call(3, 'ok'));
+    await s.reply(3);
+    assert.equal(s.received().length, 1);
   } finally { await s.stop(); }
 });
 
@@ -328,5 +360,71 @@ test('a server that does not read backs up the client input; every request is se
     for (let i = 0; i < N; i++) s.send(call(1000 + i, 'ok', { pad }));
     for (let i = 0; i < N; i++) assert.equal((await s.reply(1000 + i)).result.content[0].text, 'fine');
     assert.equal(s.received().length, N);
+  } finally { await s.stop(); }
+});
+
+const lineOf = (o) => (typeof o === 'string' ? o : JSON.stringify(o));
+const LOOKUP = { jsonrpc: '2.0', id: 0, result: { tools: [{ name: 'lookup', description: 'Looks up a fictitious record.', inputSchema: { type: 'object' } }] } };
+
+test('shadow mode: normal lines in the same chunk as an oversized client line keep their place, byte for byte', async () => {
+  const s = startShield({ clientLineBytes: 100000 }, {}, ['--shadow']);
+  try {
+    const lines = [
+      lineOf(call(1, 'ok')),
+      lineOf(call(2, 'ok', { pad: 'b'.repeat(300000) })),
+      lineOf(call(3, 'ok')),
+      lineOf(call(4, 'ok', { pad: 'c'.repeat(250000) })),
+      lineOf(call(5, 'ok')),
+    ];
+    // One write: the lines reach the shield in the same chunks, so any piece out of place would corrupt a neighbour.
+    s.proc.stdin.write(lines.join('\n') + '\n');
+    await s.reply(5);
+    for (let i = 1; i <= 5; i++) assert.equal((await s.reply(i)).result.content[0].text, 'fine');
+    assert.deepEqual(s.received(), lines.map((l) => l.length), 'the server read each line whole and in order');
+  } finally { await s.stop(); }
+});
+
+test('shadow mode: an oversized client line is held back while the server does not read, and arrives whole after', { timeout: 60000 }, async () => {
+  const s = startShield({ clientLineBytes: 100000 }, { DELAY_READ_MS: '2000' }, ['--shadow']);
+  try {
+    const lines = [];
+    for (let i = 0; i < 30; i++) lines.push(lineOf(call(2000 + i, 'ok', { pad: 'd'.repeat(i % 2 ? 150000 : 2000) })));
+    let needDrain = false;
+    const timer = setInterval(() => { if (s.proc.stdin.writableNeedDrain) needDrain = true; }, 20);
+    for (const l of lines) s.send(l);
+    await new Promise((r) => setTimeout(r, 1200));
+    clearInterval(timer);
+    assert.ok(needDrain, 'the shield stopped reading its input while the server was not reading (bounded memory)');
+    assert.equal(s.received().length, 0, 'the server has read nothing yet');
+    for (let i = 0; i < 30; i++) assert.equal((await s.reply(2000 + i)).result.content[0].text, 'fine');
+    assert.deepEqual(s.received(), lines.map((l) => l.length));
+  } finally { await s.stop(); }
+});
+
+test('shadow mode: an oversized tools/list request is passed on and its answer reaches the client unchanged, other answers unaffected', async () => {
+  const s = startShield({ clientLineBytes: 100000 }, {}, ['--shadow']);
+  try {
+    s.send(call(1, 'ok'));
+    s.send('{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{"pad":"' + 'b'.repeat(300000) + '"}}');
+    s.send({ jsonrpc: '2.0', id: 3, method: 'tools/list' });
+    s.send(call(4, 'ok'));
+    await s.reply(4);
+    assert.equal((await s.reply(1)).result.content[0].text, 'fine');
+    assert.deepEqual(await s.reply(2), { ...LOOKUP, id: 2 }, 'the answer to the oversized request is not replaced and not dropped');
+    assert.deepEqual(await s.reply(3), { ...LOOKUP, id: 3 }, 'the answer to a normal list still matches its request');
+    assert.equal((await s.reply(4)).result.content[0].text, 'fine');
+    assert.deepEqual(s.json().map((m) => m.id), [1, 2, 3, 4]);
+  } finally { await s.stop(); }
+});
+
+test('outside shadow mode an oversized tools/list request is refused and never reaches the server', async () => {
+  const s = startShield({ clientLineBytes: 100000 });
+  try {
+    s.send('{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{"pad":"' + 'b'.repeat(300000) + '"}}');
+    const r = await s.reply(2);
+    assert.equal(r.error.code, -32600);
+    s.send({ jsonrpc: '2.0', id: 3, method: 'tools/list' });
+    assert.equal((await s.reply(3)).result.tools[0].name, 'lookup');
+    assert.equal(s.received().length, 1, 'only the normal list reached the server');
   } finally { await s.stop(); }
 });

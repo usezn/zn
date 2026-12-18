@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { checkExamples, commandsInLine, documentedCommands, fencedBlocks } from './check-docs-examples-commands.mjs';
+import { stripHashComment } from './strip-hash-comment.mjs';
 
 const CLI = '# Ref\n\n## Group\n\n### `init`\n\ntext\n\n### `secret`\n\n#### `secret set`\n\n```sh\n### `fake`\n```\n\n### Plain heading\n';
 
@@ -51,6 +52,28 @@ test('a value-taking option before the subcommand is skipped with its value', ()
   assert.deepEqual(commandsInLine('zn --stage prod status'), [{ program: 'zn', sub: 'status' }]);
   assert.deepEqual(commandsInLine('zn --long-input off analyze "x"'), [{ program: 'zn', sub: 'analyze' }]);
   assert.deepEqual(commandsInLine('zn --json status'), [{ program: 'zn', sub: 'status' }]);
+});
+
+test('a quoted hash does not hide the rest of the command line', () => {
+  assert.deepEqual(commandsInLine('zn secret set "a #" && zn bogus'), [
+    { program: 'zn', sub: 'secret' },
+    { program: 'zn', sub: 'bogus' },
+  ]);
+  assert.deepEqual(commandsInLine("echo '#' ; zn-gate bogus # zn nope"), [{ program: 'zn-gate', sub: 'bogus' }]);
+});
+
+test('an undocumented command after a quoted hash is reported', () => {
+  const md = '```sh\nzn secret set "#token" && zn bogus\n```\n';
+  const r = checkExamples(CLI, [{ name: 'docs/examples/q.md', text: md }]);
+  assert.deepEqual(r.problems, [{ file: 'docs/examples/q.md', line: 2, command: 'zn bogus' }]);
+});
+
+test('an escaped hash and a hash inside a word are not comments', () => {
+  assert.deepEqual(commandsInLine('zn status \\# zn bogus'), [{ program: 'zn', sub: 'status' }]);
+  assert.deepEqual(commandsInLine('zn status a#b && zn bogus'), [
+    { program: 'zn', sub: 'status' },
+    { program: 'zn', sub: 'bogus' },
+  ]);
 });
 
 test('a command inside $(...) loses its closing parenthesis and quote', () => {

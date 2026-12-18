@@ -41,8 +41,14 @@ test('every Windows hook script cleans the PATH and turns off the current-folder
     const at = s.indexOf(PREFIX);
     assert.ok(at > 0, name + ': no PATH guard');
     assert.equal(s.indexOf(PREFIX, at + 1), -1, name + ': PATH guard twice');
-    assert.ok(at < s.indexOf('function zf('), name + ': PATH guard after zf');
-    assert.ok(at < s.search(/z[fg] 'zn\.cmd'/), name + ': PATH guard after the zn.cmd lookup');
+    // The user launchers look nothing up on the PATH (no zf); the project guards do, after the PATH guard.
+    if (/ project$/.test(name)) {
+      assert.ok(at < s.indexOf('function zf('), name + ': PATH guard after zf');
+      assert.ok(at < s.search(/z[fg] 'zn\.cmd'/), name + ': PATH guard after the zn.cmd lookup');
+    } else {
+      assert.equal(s.indexOf('function zf('), -1, name + ': the user launcher runs nothing from the PATH');
+      assert.ok(at < s.indexOf('$zn='), name + ': PATH guard before Node.js starts');
+    }
   }
 });
 

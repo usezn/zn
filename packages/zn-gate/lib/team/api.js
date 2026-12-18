@@ -25,6 +25,8 @@ const PUBLIC_KEY_FIELDS = ['alg', 'kid', 'key'];
 const POLICY_FEATURES_HEADER = 'X-ZN-Policy-Features';
 const POLICY_FEATURES = 'warn';
 
+const { localOnlyEnv } = require('../env-flag');
+
 class TeamApiError extends Error {
   constructor(message, { code, status = 0, body = null } = {}) {
     super(message);
@@ -196,6 +198,9 @@ function createApi(options = {}) {
       payload = JSON.stringify(body);
     }
 
+    if (localOnlyEnv()) {
+      throw new TeamApiError('ZN_LOCAL_ONLY is set, so nothing is sent to zn cloud', { code: 'ZN_LOCAL_ONLY' });
+    }
     const controller = new AbortController();
     let timedOut = false;
     const timer = setTimeout(() => {

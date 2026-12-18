@@ -86,3 +86,29 @@ test('printPlan: output is plain text with or without NO_COLOR', () => {
     if (saved === undefined) delete process.env.NO_COLOR; else process.env.NO_COLOR = saved;
   }
 });
+
+test('printPlan: OpenCode lists its plugin files and launcher scripts are listed one per line', () => {
+  const os = require('node:os');
+  const path = require('node:path');
+  const dir = path.join(os.tmpdir(), 'zn-print-plan-example');
+  const f = fakeIo();
+  const p = emptyPlan();
+  const userPlugin = path.join(dir, 'home', '.config', 'opencode', 'plugin', 'zn.js');
+  const projectPlugin = path.join(dir, 'proj', '.opencode', 'plugin', 'zn.js');
+  const launcherA = path.join(dir, 'home', '.zn', 'hooks', 'claude-code.js');
+  const launcherB = path.join(dir, 'home', '.zn', 'hooks', 'cursor.js');
+  p.agents.push({ id: 'opencode', name: 'OpenCode', userHooks: userPlugin, projectHooks: projectPlugin, plugin: null });
+  p.launchers.push({ file: launcherA }, { file: launcherB });
+  printPlan(p, f.io);
+  assert.deepEqual(f.lines(), [
+    ...HEADER,
+    'Will be removed:',
+    '  OpenCode',
+    '    - zn\'s plugin for your user: ' + userPlugin,
+    '    - zn\'s plugin for this project: ' + projectPlugin,
+    '  zn\'s hook launcher scripts (and their folder, if it ends up empty)',
+    '    - ' + launcherA,
+    '    - ' + launcherB,
+    '',
+  ]);
+});

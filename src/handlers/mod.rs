@@ -6,6 +6,7 @@
 pub mod api;
 pub mod sse;
 pub mod websocket;
+pub mod ws_limits;
 
 #[cfg(test)]
 mod limits_tests;

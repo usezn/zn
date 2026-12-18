@@ -165,7 +165,7 @@ test('daemon: a read error is reported as a read error and stores no tamper mark
   const file = store.paths().auditFile;
   const realOpen = fs.openSync;
   fs.openSync = function patched(p, flags, ...rest) {
-    if (typeof p === 'string' && path.resolve(p) === path.resolve(file) && flags === 'r') {
+    if (typeof p === 'string' && path.resolve(p) === path.resolve(file) && (flags === 'r' || flags === (fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK || 0)))) {
       const e = new Error('EACCES: permission denied, open'); e.code = 'EACCES'; throw e;
     }
     return realOpen.call(this, p, flags, ...rest);

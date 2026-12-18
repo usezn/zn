@@ -397,6 +397,97 @@ try {
         assert.ok(/zn-launch\.js\) is missing/.test(r.stderr), r.stderr);
       }
     });
+    // Every event the Claude Code manifest registers (hooks/hooks.json), not only PreToolUse. The blocking set is pinned:
+    // a hook that can stop a call must keep onFailure "block"; the others only warn.
+    const CLAUDE_EVENTS = Object.keys(hooks);
+    const BLOCKING_EVENTS = CLAUDE_EVENTS.filter((e) => hooks[e][0].hooks[0].onFailure === 'block');
+    const argsFor = (event) => (event === 'SessionStart' ? ['check', 'claude-code'] : ['hook', 'claude-code']);
+    const stdinFor = (event) => '{"hook_event_name":"' + event + '"}';
+
+    test('every Claude Code event: the blocking set is pinned and every event runs the wrapper with a 15-second timeout', () => {
+      assert.deepStrictEqual(BLOCKING_EVENTS.slice().sort(), ['PreToolUse', 'UserPromptExpansion', 'UserPromptSubmit']);
+      for (const event of CLAUDE_EVENTS) {
+        assert.strictEqual(hooks[event][0].hooks[0].timeout, 15, event);
+        assert.strictEqual(hooks[event][0].hooks[0].type, 'command', event);
+      }
+    });
+
+    test('every Claude Code event: an allow answer (exit 0) reaches the host unchanged', () => {
+      const d = plugin('ev-allow');
+      for (const event of CLAUDE_EVENTS) {
+        const r = run(d, event, { cwd: elsewhere, PATH: realbin });
+        assert.strictEqual(r.status, 0, event + ': ' + r.stderr);
+        assert.strictEqual(r.stdout, JSON.stringify({ args: argsFor(event), stdin: stdinFor(event) }), event);
+        assert.strictEqual(r.stderr, '', event);
+      }
+    });
+
+    test('every Claude Code event: a block answer (exit 2) reaches the host unchanged', () => {
+      const d = plugin('ev-block');
+      for (const event of CLAUDE_EVENTS) {
+        const r = run(d, event, { cwd: elsewhere, PATH: realbin, env: { ZN_STUB_RC: '2' } });
+        assert.strictEqual(r.status, 2, event + ': ' + r.stderr);
+        assert.strictEqual(r.stdout, JSON.stringify({ args: argsFor(event), stdin: stdinFor(event) }), event);
+      }
+    });
+
+    test('every Claude Code event: malformed or empty input is handed to the launcher byte for byte', () => {
+      const d = plugin('ev-malformed');
+      const inputs = ['', 'not json {', '{"hook_event_name":', '[]', '{"hook_event_name":"PreToolUse","tool_input":"\u0001"}'];
+      for (const event of CLAUDE_EVENTS) {
+        for (const input of inputs) {
+          const r = run(d, event, { cwd: elsewhere, PATH: realbin, input });
+          assert.strictEqual(r.status, 0, event + ' ' + JSON.stringify(input) + ': ' + r.stderr);
+          assert.strictEqual(JSON.parse(r.stdout).stdin, input, event + ' ' + JSON.stringify(input));
+        }
+      }
+    });
+
+    test('every Claude Code event: a launcher that hangs is stopped at the deadline (blocking: exit 2; others: warn)', () => {
+      const d = plugin('ev-hang', { patch: (t) => t.replace(/^DEADLINE=13$/m, 'DEADLINE=2') });
+      const hang = path.join(tmp, 'ev-hangbin');
+      fs.mkdirSync(hang);
+      fs.writeFileSync(path.join(hang, 'node'), '#!/bin/sh\nexec sleep 300\n', { mode: 0o755 });
+      for (const event of CLAUDE_EVENTS) {
+        const t0 = Date.now();
+        const r = run(d, event, { cwd: elsewhere, PATH: hang + ':/usr/bin:/bin' });
+        const ms = Date.now() - t0;
+        assert.ok(ms < 20000, event + ' answered after ' + ms + ' ms');
+        if (BLOCKING_EVENTS.includes(event)) {
+          assert.strictEqual(r.status, 2, event + ': ' + r.stderr);
+          assert.ok(/did not finish starting within 2 seconds/.test(r.stderr), event + ': ' + r.stderr);
+        } else {
+          assert.strictEqual(r.status, 0, event + ': ' + r.stderr);
+          assert.ok(/NOT protecting this session: the hook did not finish starting within 2 seconds/.test(r.stdout), event + ': ' + r.stdout);
+        }
+      }
+    });
+
+    test('every Claude Code event: a missing launcher fails closed (blocking: exit 2; others: warn)', () => {
+      const d = plugin('ev-nolauncher');
+      fs.rmSync(path.join(d, 'scripts', 'zn-launch.js'));
+      for (const event of CLAUDE_EVENTS) {
+        const r = run(d, event, { cwd: elsewhere, PATH: realbin });
+        if (BLOCKING_EVENTS.includes(event)) {
+          assert.strictEqual(r.status, 2, event + ': ' + r.stderr);
+          assert.ok(/zn-launch\.js\) is missing/.test(r.stderr), event + ': ' + r.stderr);
+        } else {
+          assert.strictEqual(r.status, 0, event + ': ' + r.stderr);
+          assert.ok(/zn-launch\.js\) is missing/.test(JSON.parse(r.stdout).systemMessage), event + ': ' + r.stdout);
+        }
+      }
+    });
+
+    test('every Claude Code event: a missing wrapper script never produces an allow answer', () => {
+      const d = plugin('ev-nowrapper', { script: path.join(tmp, 'does-not-exist.sh') });
+      assert.strictEqual(fs.existsSync(path.join(d, 'scripts', 'zn-node.sh')), false);
+      for (const event of CLAUDE_EVENTS) {
+        const r = run(d, event, { cwd: elsewhere, PATH: realbin });
+        assert.notStrictEqual(r.status, 0, event + ' allowed without the wrapper');
+        assert.strictEqual(r.stdout, '', event);
+      }
+    });
+
   }
 
   process.stdout.write('1..' + n + '\n');

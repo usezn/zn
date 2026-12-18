@@ -20,7 +20,8 @@ latency budget that checks it. Every one is a command-line flag of the `node ben
 | `--update-baseline` (`hook_latency_gate.js`) | off | Writes the median ratio of the reports you give as the new baseline instead of comparing. | [The budget in CI](#the-budget-in-ci) |
 
 The limit for the whole run, the median of all cases at most 10 % above the baseline, is fixed in the gate
-script and has no flag.
+script and has no flag. The defaults in the table are the ones in the usage comment at the top of
+`bench/hook_latency_matrix.js` and `bench/hook_latency_gate.js`.
 
 ## How it is measured
 
@@ -114,7 +115,28 @@ wait that is Node.js starting, not zn. See [How it is measured](#how-it-is-measu
 
 ## The budget in CI
 
-The `Hook latency` workflow runs this benchmark on every pull request that changes the hook code. Each case
+The `Hook latency` workflow runs this benchmark on every pull request that changes the hook code. A pull request
+is compared with its base commit, measured in the same job on the same runner (`bench/hook_latency_ab.js`): four
+rounds, each timing the base and the change one after the other, with the order flipped every round so a runner
+that speeds up or slows down treats both alike. A case fails when its p50 is more than 15 % and more than 5 ms
+slower than the base, or when its p95 is more than 40 % and more than 25 ms slower, or when the whole run is
+slower (the median over all cases of head p50 divided by base p50 is above 1.07, checked with 5 cases or more). Runner CPUs differ so much (the same code takes 48 ms on one model and 78 ms on another)
+that a stored baseline cannot decide a pull request, so on those runs it is only printed, as information. The
+report keeps both commits and the runner CPU.
+
+The limits come from running the same commit against itself (four interleaved rounds of 10 runs, the setup of
+the pull request job), where nothing should differ. The p50 of a case moved between -4 % and +4 %, so 15 % and
+5 ms are far outside that noise. The p95 is the 38th of 40 samples, so it moves much more: between -20 % and
++15 %, up to 15 ms, and a shorter two-round run had one case far off. A p95 limit of 40 % and 25 ms is well
+above the largest noise seen, and it still fails a change that keeps the p50 at 60 ms but takes the p95 from
+70 ms to 500 ms. The median over all cases of head p50 divided by base p50 was 1.006 (cases between 0.96 and
+1.04); the limit of 1.07 is well above that, and under the 1.10 of the stored baseline's whole-run check because
+head and base share the runner. A change that makes every case about 8 % slower fails it, even when no case is
+over its own limit. The tests in `bench/hook_latency_gate.test.js` pin these numbers: a slower p95, a small
+slowdown everywhere and noise-like input. The nightly and manual runs have no base commit, so the stored
+baseline decides them, as described next.
+
+Without a base commit, each case
 is compared with `bench/hook_latency_baseline.json` (the median of many runs) as its p95 divided by Node's start-up
 in the same run. The run fails in two ways: one case more than 20 % above its baseline, or the whole run
 slower, with the median of all cases more than 10 % above the baseline. The second check catches a change that
@@ -129,6 +151,21 @@ block a merge. Its per-case margin is 35 % instead of 20 %: Windows runners come
 their timings vary about twice as much as on Linux, and with 20 % runs failed often with no code change.
 The whole-run check (10 %) is the same on both. The summary of each run has one table with the Linux and Windows numbers side by side.
 
+## The compile cache
+
+Each agent call starts the hook as a new process, so most of the hook's own time goes to compiling the same
+JavaScript again. The compile cache of Node.js keeps the compiled code on disk and reuses it, so the second
+and later calls start faster.
+
+- **Where it lives:** `~/.zn/cache/compile/` in your own home folder (a folder named by `ZN_HOME` is not
+  used for it), a folder that only your user owns and can write. It is used with Node.js 22.8 or later (older versions run without it). If the
+  folder belongs to someone else, is a link, or other users can write to it, zn skips the cache and the hook
+  runs as before, only without the speed-up. On Windows the owner and mode are not checked; your profile's
+  access rules apply.
+- **It is never required:** if the cache cannot be used, the hook works the same. The folder is safe to
+  delete; it is filled again on the next hook call. See [files-and-folders.md](files-and-folders.md).
+- **Turn it off:** set `ZN_NO_COMPILE_CACHE=1` (any non-empty value works). Each call then compiles zn's code again and starts more slowly.
+
 ## Which settings change what
 
 Most of the time goes to starting Node.js, so few settings change speed. This
@@ -138,7 +175,7 @@ table lists the ones that do, with their real names and defaults.
 |---|---|---|
 | `ZN_NO_COMPILE_CACHE=1` (environment variable) | Cache on | Turns off the compile cache of the agent hooks. Each call then compiles zn's code again, so it starts more slowly. Set it only when you debug. |
 | Cloud check: `ZN_CLOUD=1` with an API key, or `zn-gate connect` | Off | Off, every check runs on this computer and nothing is sent. On, the `analyze` command and the `analyze_prompt` tool also ask the zn cloud, with a 4-second limit (12 seconds for long text). If the cloud does not answer in time, the local result is used. The agent hooks never use the cloud. |
-| `ZN_LOCAL_ONLY=true` or `--local-only` | Not set | Never uses the cloud, even when `ZN_CLOUD=1` is set. Use it when you do not want to wait for the network. |
+| `ZN_LOCAL_ONLY=true` or `--local-only` | Not set | Never uses the cloud, even when `ZN_CLOUD=1` is set. `ZN_LOCAL_ONLY` also accepts `1`, `yes` and `on`. Use it when you do not want to wait for the network. |
 | `ZN_LONG_INPUT=off` or `--long-input off` | `windows` | For text over 1000 characters, the cloud check looks at windows of 512 tokens (up to 20). `off` looks only at the first 512 tokens: faster, but the rest of a long text is not judged. |
 
 Some limits are in the code and cannot be changed:
@@ -151,4 +188,12 @@ Some limits are in the code and cannot be changed:
   `zn reach` runs its audit with a 2.5-second budget.
 - Each agent sets the time limit for its hooks when the hooks are installed:
   15 seconds for Claude Code, Gemini, Copilot and Antigravity, 20 seconds for
-  OpenCode, and 30 seconds for Codex CLI, Cursor and ZCode.
+  OpenCode, and 30 seconds for Codex CLI and Cursor. ZCode is different: its
+  hooks get a 300-second limit, zn's check has 30 seconds to answer once it
+  starts, and if a hook has not started after 120 seconds, the launcher blocks
+  it by itself.
+
+## Next steps
+
+- [Agent compatibility](compat.md): which agents were tested in the last release and the limits of each one.
+- [FAQ](faq.md): short answers on updating, running and removing zn-gate, including whether it slows your agent down.

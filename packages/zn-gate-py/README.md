@@ -20,7 +20,7 @@
 
 ## Install
 
-Install it in a virtual environment. Many recent Linux systems, and Homebrew's Python on macOS, refuse `pip install` outside one, with an "externally-managed-environment" error. On Debian and Ubuntu, `python3 -m venv` also needs the `python3-venv` package first: `sudo apt update && sudo apt install python3-venv`.
+Install it in a virtual environment. Many recent Linux systems, and Homebrew's Python on macOS, refuse `pip install` outside one, with an "externally-managed-environment" error. On Debian and Ubuntu, install `python3-venv` and `python3-pip` first: `sudo apt update && sudo apt install python3-venv python3-pip`. Then run the steps below.
 
 ```bash
 python3 -m venv .venv
@@ -65,7 +65,7 @@ Inside an environment you already use (your project's virtualenv, Poetry, uv), `
 - `pip` or `zn-gate` is "not recognized" on Windows: use `py -m pip install zn-gate` and `py -m zn_gate scan .`.
 - `pip: command not found` or `No module named pip`: this system has no pip for its Python. Use the virtual environment or pipx steps above.
 - `zn-gate: command not found` after a virtual environment install: run `.venv/bin/zn-gate scan .`, or run `source .venv/bin/activate` first.
-- `python3 -m venv` fails on Debian or Ubuntu: run `sudo apt update && sudo apt install python3-venv`.
+- `python3 -m venv` fails on Debian or Ubuntu: run `sudo apt update && sudo apt install python3-venv python3-pip`.
 - Python says it cannot find `zn_gate`: run your script with the Python of that environment (`.venv/bin/python`; Windows: `.venv\Scripts\python`).
 - Legitimate content is blocked: use `on_block="return"` with a fallback while you evaluate it.
 - You use Claude Code, Codex CLI, Cursor, OpenCode, Antigravity, ZCode desktop app or the experimental Gemini CLI and Copilot CLI: this package does not protect them. Run `npx -y zn-gate init` in your own terminal instead.
@@ -299,7 +299,7 @@ log_evidence({"agent": "my-agent", "phase": "tool-call", "tool_name": "bash",
 print(verify_evidence_ledger()["valid"])   # True if the hash chain is consistent
 ```
 
-Records go to `~/.zn/evidence.jsonl`, hash-chained with SHA-256, with a secret-redacted preview. The chain detects accidental or partial edits. It is not tamper-proof against someone with write access to the file.
+Records go to `~/.zn/evidence.jsonl`, hash-chained with SHA-256, with a secret-redacted preview. The chain detects accidental or partial edits. It is not tamper-proof against someone with write access to the file. `zn-gate evidence --verify` prints the tip hash: keep it, with the record count, somewhere else, because an intact chain does not show that the log was not cut short or rewritten as a whole.
 
 ### CLI
 
@@ -307,14 +307,16 @@ Records go to `~/.zn/evidence.jsonl`, hash-chained with SHA-256, with a secret-r
 zn-gate scan ./prompts          # audit prompts, skills and configs (exit 1 on findings)
 zn-gate analyze "some prompt"   # local check; cloud only with ZN_CLOUD=1 + key
 zn-gate test "some text"        # check one text against the rules (exit 1 if flagged)
-zn-gate evidence --verify       # check the local evidence log (also --export, --format jsonl|csv, --output FILE)
+zn-gate evidence --verify       # check the local evidence log
+zn-gate evidence --export       # export it (also --format jsonl|csv|timesketch|timesketch-csv|ocsf, --output FILE, --manifest, --include-preview)
+zn-gate evidence pack --out DIR # write an evidence pack for auditors (also --check DIR, --since YYYY-MM-DD, --until YYYY-MM-DD, --include-preview)
 zn-gate stats --days 7          # local counts of what zn-gate did (also --json)
 zn-gate status                  # engine and what leaves the machine
 zn-gate check                   # prove the Python guard blocks a fake secret (no Node.js, no network)
 zn-gate --version
 ```
 
-Options worth knowing: `scan` takes `--format text|json|github`, `--no-fail`, `--allow-partial`, `--include`, `--exclude` and `--include-home`; `analyze` takes `--local-only`, `--key`, `--stage`, `--url` and `--long-input windows|off`. Run `zn-gate <command> --help` for the full list. The commands of the npm package (`init`, `hooks`, `secret`, `vault`, `shield`, `team` and the rest) are not in this package: they print a note and exit `2`. Full list of differences: [Command line reference](https://github.com/usezn/zn/blob/main/docs/cli.md#the-python-package).
+Options worth knowing: `scan` takes `--format text|json|github`, `--no-fail`, `--allow-partial`, `--include`, `--exclude`, `--code` (also `--all`) and `--include-home`; `analyze` takes `--local-only`, `--key`, `--stage`, `--url` and `--long-input windows|off`. Run `zn-gate <command> --help` for the full list. The commands of the npm package (`init`, `hooks`, `secret`, `vault`, `shield`, `team` and the rest) are not in this package: they print a note and exit `2`. Full list of differences: [Command line reference](https://github.com/usezn/zn/blob/main/docs/cli.md#the-python-package).
 
 More runnable examples are in [examples/](https://github.com/usezn/zn/tree/main/examples), including [a Haystack agent with a guarded tool](https://github.com/usezn/zn/tree/main/examples/haystack-agent) and [a smolagents agent with a guarded tool](https://github.com/usezn/zn/tree/main/examples/smolagents-agent).
 
@@ -334,14 +336,15 @@ We only publish numbers we can reproduce, with the method next to them.
 
 - `ZN_CLOUD`: `1` lets `analyze()` also query the cloud classifier. Requires `ZN_API_KEY`. Off by default.
 - `ZN_API_KEY`: API key from [usezn.com/dashboard](https://usezn.com/dashboard/). `analyze()` ignores it unless `ZN_CLOUD=1` is set. `analyze_cloud()` takes the key as an argument instead.
-- `ZN_LOCAL_ONLY`: `true` forces local-only.
+- `ZN_LOCAL_ONLY`: `1`, `true`, `yes` or `on` forces local-only (any case). `0`, `false`, `no`, `off`, an empty value or an unset variable leave it off. Any other value is not understood: it is logged once and treated as on. With it on, `analyze()` does not call zn cloud, even with `ZN_CLOUD=1` and `ZN_API_KEY` set. `analyze_cloud()` does not read this switch: it sends the text whenever you call it with a key, so do not call it where nothing may leave the machine. The team sync and the `connect` and `disconnect` commands exist only in the npm package.
 - `ZN_STRICT`: `1` also blocks the rules that only warn by default (same as `evaluate(text, strict=True)`; also `check_tool_call`, `check_tool_result` and `sanitize_tool_result` take `strict=True`).
 - `ZN_BLOCK_TRUNCATED`: `1` keeps a tool result too large to scan in full blocked (rule `size:truncated`), even when `ZN_ALLOW_TRUNCATED=1` is set. Any other value leaves it off and logs a warning (logger `zn_gate`) naming the accepted values.
 - `ZN_ALLOW_TRUNCATED`: `1` lets a tool result over 4 MB through, marked `truncated`, instead of blocking it. This weakens protection: the part of the output past the limit is never checked, so use it only for a tool you trust. It has no effect on arguments, which are always blocked over 4 MB.
 - `ZN_VERBOSE`: `1` (or `DEBUG=zn`) prints technical detail on the error output.
-- `ZN_HOME`: folder used instead of `~/.zn`. The Python package reads the usage counts there (`zn-gate stats`), written by the npm package, and keeps the evidence ledger there. In the npm package it also covers the hook settings (`config.json`) and the secret request list.
+- `ZN_HOME`: folder used instead of `~/.zn`. The Python package reads the usage counts there (`zn-gate stats`), written by the npm package, and keeps the evidence ledger there. In the npm package it also covers the secret request list, and a `config.json` there can only add protection to the hook settings of your account's `~/.zn/config.json`; the signed instruction files settings are read only from the account's `~/.zn/config.json`.
 - Project files: this package does not read `.znrules` or `zn.config.json`. Custom rules and the `strict` setting in those files apply only to the npm package (its CLI, agent hooks and Node.js library). In Python, turn strict mode on with `strict=True` or `ZN_STRICT=1`.
 - `ZN_STAGE` / `ZN_API_URL`: cloud endpoint selection.
+- Signed instruction files: the opt-in check of signed `CLAUDE.md`, `AGENTS.md` and agent memory files is part of the npm package only (set in `~/.zn/config.json`); this package does not run it. See [Signed instruction files](https://github.com/usezn/zn/blob/main/docs/signed-instruction-files.md).
 - `NO_COLOR` (any non-empty value) or `TERM=dumb`: the command line output uses short ASCII markers such as `[ok]`, `[!]` and `[+]` in place of its symbols; the status words (ALLOW, BLOCK, clean, ...) stay. Piped output and runs with `CI` set (any non-empty value) use the same markers.
 
 ## Examples

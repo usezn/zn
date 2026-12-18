@@ -1,0 +1,2 @@
+### Fixed
+- A file or folder whose name begins with two dots, such as `..cache`, is no longer treated as outside the project or home folder. Before, `zn-gate check` and the related file checks skipped it or reported a wrong path. Only the parent folder itself (`..`) and paths under it count as outside. Config folders set outside the home folder, for example with `CODEX_HOME` on Windows, keep showing their full path.

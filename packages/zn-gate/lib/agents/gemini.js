@@ -42,7 +42,7 @@
  */
 
 const fs = require('fs');
-const { askAsDeny, isPlainAsk } = require('./ask-deny');
+const { askAsDeny, isPlainAsk, askUserAlert, denyUserAlert } = require('./ask-deny');
 const { fileURLToPath } = require('url');
 const { MAX_NEST_DEPTH, MAX_NEST_NODES } = require('../nest-limits');
 const os = require('os');
@@ -175,8 +175,10 @@ function normalize(raw) {
   const kind = READ_TOOLS.has(toolName) || toolName === 'read_many_files' ? 'read' : WRITE_TOOLS.has(toolName) ? 'write' : null;
   if (kind) {
     const e = { ...ev, tool: kind, input };
+    if (kind === 'write') input.texts = require('./write-texts').writeTexts(args, ['content', 'Content', 'old_string', 'new_string']);
     if (bad) e.unreadable = require('../messages').UNREADABLE_FILE_ADDRESS;
     else if (!paths.length) e.unreadable = 'zn: could not read the file this call uses, so zn cannot check it. Name the file explicitly.';
+    if (e.input.texts && e.input.texts.bad && !e.unreadable) e.unreadable = require('../messages').UNREADABLE_WRITE_TEXT;
     return e;
   }
   // Any other tool that names a file (a future tool, an extension) gets the read and write checks on every path.
@@ -204,7 +206,12 @@ function deny(reason) {
 function respond(d) {
   const ev = d && d.event;
   if (!ev || ev.event !== 'pre_tool') return null;
-  if (d.decision === 'deny') return deny(d.message);
+  if (d.decision === 'deny') {
+    const out = deny(d.message);
+    const alert = denyUserAlert(d);
+    if (alert) out.systemMessage = alert; // the person sees the alert; the model reads only the reason
+    return out;
+  }
   if (ev.unreadable) return deny(ev.unreadable);
   if (d.updatedInput && d.kind === 'wrap') {
     return deny('zn: this command uses a stored secret. Run it through zn instead, exactly like this: zn run -- ' + ev.input.command +
@@ -212,7 +219,10 @@ function respond(d) {
   }
   // Gemini CLI hooks cannot ask: a question zn wanted to ask is a deny, not a silent pass.
   if (isPlainAsk(d)) {
-    return deny(askAsDeny('Gemini CLI', d) + (ev.tool === 'grep' ? ' For a search, naming a narrower path avoids the question.' : ''));
+    const out = deny(askAsDeny('Gemini CLI', d) + (ev.tool === 'grep' ? ' For a search, naming a narrower path avoids the question.' : ''));
+    const alert = askUserAlert(d);
+    if (alert) out.systemMessage = alert; // the person sees the alert; the model reads only the policy line
+    return out;
   }
   return null;
 }
@@ -267,6 +277,7 @@ function commandFor(opts = {}) {
 function install(opts = {}) {
   const scope = opts.scope || 'user';
   const file = settingsFile(opts);
+  cfg.assertProjectPath(file, opts, 'install', id);
   const data = cfg.readJson(file);
   const hooks = cfg.hooksOf(data, file);
   if (hooks.BeforeTool !== undefined && !Array.isArray(hooks.BeforeTool)) {
@@ -292,6 +303,7 @@ function install(opts = {}) {
 
 function uninstall(opts = {}) {
   const file = settingsFile(opts);
+  cfg.assertProjectPath(file, opts, 'uninstall', id);
   const report = { settings: file, backup: null, removed: 0, warnings: [] };
   if (!fs.existsSync(file)) return report;
   const data = cfg.readJson(file);

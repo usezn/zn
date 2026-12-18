@@ -1,6 +1,7 @@
 'use strict';
 
 const fs = require('fs');
+const { openRegularRead, readRegularBuffer, errText } = require('./safe-write');
 const path = require('path');
 const crypto = require('crypto');
 // rules (with the scrubber engine behind it), term and http are loaded where they are used, so an
@@ -17,8 +18,27 @@ const LEDGER_FILE_MODE = 0o600;
 
 function ensureZnDir(filePath = EVIDENCE_FILE) {
   const dir = path.dirname(filePath);
-  if (!fs.existsSync(dir)) {
-    fs.mkdirSync(dir, { recursive: true, mode: LEDGER_DIR_MODE });
+  if (fs.existsSync(dir)) return;
+  // Create the missing folders one at a time, top down, so each one this call creates ends 0700. mkdir's mode
+  // is masked by the umask, and a new folder under a setgid parent (a shared TMPDIR, for one) inherits the
+  // setgid bit; chmod sets the exact mode afterwards, and 0700 clears that bit. A folder that already existed
+  // is never touched.
+  const missing = [];
+  let cur = dir;
+  while (cur && !fs.existsSync(cur)) {
+    missing.push(cur);
+    const next = path.dirname(cur);
+    if (next === cur) break;
+    cur = next;
+  }
+  for (const folder of missing.reverse()) {
+    try {
+      fs.mkdirSync(folder, { mode: LEDGER_DIR_MODE });
+    } catch (e) {
+      if (e.code === 'EEXIST') continue;
+      throw e;
+    }
+    if (process.platform !== 'win32') fs.chmodSync(folder, LEDGER_DIR_MODE);
   }
 }
 
@@ -38,10 +58,17 @@ function lastByteIsNotNewline(fd) {
   return last[0] !== 0x0a;
 }
 
-function appendLedgerLine(filePath, line) {
-  // 'a+' (append and read) so the last byte can be checked; every write still goes to the end.
-  const fd = fs.openSync(filePath, 'a+', LEDGER_FILE_MODE);
+// Opens the ledger once for reading and appending (O_APPEND: every write lands at the end) and
+// returns the descriptor; the caller closes it. Opened without blocking, then checked: a pipe or a
+// device at the log path is refused, not written.
+// With create=false the file is never created (ENOENT if it is missing); with create=true it is
+// created exclusively.
+function openLedgerFd(filePath, create = true) {
+  const flags = fs.constants.O_RDWR | fs.constants.O_APPEND | (fs.constants.O_NONBLOCK || 0)
+    | (create ? (fs.constants.O_CREAT | fs.constants.O_EXCL) : 0);
+  const fd = fs.openSync(filePath, flags, LEDGER_FILE_MODE);
   try {
+    if (!fs.fstatSync(fd).isFile()) throw new EvidenceLedgerError('Cannot write the evidence log: it is not a regular file');
     if (process.platform !== 'win32') {
       try {
         if ((fs.fstatSync(fd).mode & 0o077) !== 0) fs.fchmodSync(fd, LEDGER_FILE_MODE);
@@ -49,13 +76,20 @@ function appendLedgerLine(filePath, line) {
         // Best effort: a file system without POSIX modes keeps its own.
       }
     }
-    // Without this, a record appended to a ledger that lacks its final newline would join the
-    // previous line and verify would report Malformed JSON.
-    if (lastByteIsNotNewline(fd)) fs.writeSync(fd, '\n', null, 'utf8');
-    fs.writeSync(fd, line, null, 'utf8');
-  } finally {
+    return fd;
+  } catch (e) {
     fs.closeSync(fd);
+    throw e;
   }
+}
+
+// Appends one line through the open descriptor. Without the newline check, a record appended to a
+// ledger that lacks its final newline would join the previous line and verify would report
+// Malformed JSON; the newline goes out in the same write as the record.
+function appendLedgerLineFd(fd, line) {
+  const data = Buffer.from((lastByteIsNotNewline(fd) ? '\n' : '') + line, 'utf8');
+  let off = 0;
+  while (off < data.length) off += fs.writeSync(fd, data, off, data.length - off, null);
 }
 
 class EvidenceLedgerError extends Error {}
@@ -101,14 +135,14 @@ function releaseMutex(mutex, token) {
 // A mutex older than the stale window belongs to a breaker that died. Move it aside first (never
 // delete by the shared path: a new mutex may have been created since we looked), and put it back
 // with link() if what we moved turns out to be fresh.
-function reclaimStaleMutex(mutex, token) {
+function reclaimStaleMutex(mutex, token, staleMs = LOCK_STALE_MS) {
   try {
-    if (Math.abs(Date.now() - fs.statSync(mutex).mtimeMs) <= LOCK_STALE_MS) return;
+    if (Math.abs(Date.now() - fs.statSync(mutex).mtimeMs) <= staleMs) return;
     if (testHooks.beforeMutexReclaim) testHooks.beforeMutexReclaim(mutex);
     const aside = `${mutex}-reclaim-${token.replace(':', '-')}`;
     fs.renameSync(mutex, aside);
     let fresh = false;
-    try { fresh = Math.abs(Date.now() - fs.statSync(aside).mtimeMs) <= LOCK_STALE_MS; } catch { /* gone */ }
+    try { fresh = Math.abs(Date.now() - fs.statSync(aside).mtimeMs) <= staleMs; } catch { /* gone */ }
     if (fresh) {
       try { fs.linkSync(aside, mutex); } catch { /* another mutex exists again: its owner checks its token */ }
     }
@@ -122,14 +156,14 @@ function reclaimStaleMutex(mutex, token) {
  * away a fresh lock another writer had just created, and that writer would then see its lock
  * "taken over" and drop its record. Returns true when the caller should retry at once.
  */
-function breakStaleLock(lockPath, token) {
+function breakStaleLock(lockPath, token, staleMs = LOCK_STALE_MS) {
   const mutex = `${lockPath}.break`;
   let fd;
   try {
     fd = fs.openSync(mutex, 'wx', LEDGER_FILE_MODE);
   } catch {
     // Another breaker is working. A mutex left by a dead process is removed after a while.
-    reclaimStaleMutex(mutex, token);
+    reclaimStaleMutex(mutex, token, staleMs);
     return false;
   }
   try {
@@ -147,7 +181,7 @@ function breakStaleLock(lockPath, token) {
     // Inside the mutex only breakers touch a stale lock, and a fresh one cannot appear while
     // the stale file still exists, so what is judged stale here is still the stale file.
     let stale = false;
-    try { stale = Math.abs(Date.now() - fs.statSync(lockPath).mtimeMs) > LOCK_STALE_MS; } catch { /* gone */ }
+    try { stale = Math.abs(Date.now() - fs.statSync(lockPath).mtimeMs) > staleMs; } catch { /* gone */ }
     if (!stale) return true;
     // Break it by renaming it away, then delete the renamed file. Never delete by the shared path.
     const aside = `${lockPath}.stale-${token.replace(':', '-')}`;
@@ -157,12 +191,12 @@ function breakStaleLock(lockPath, token) {
       // Defense in depth: if what we moved is not stale after all, put it back with link()
       // (atomic, fails if a lock exists again) before deleting our copy.
       let fresh = false;
-      try { fresh = Math.abs(Date.now() - fs.statSync(aside).mtimeMs) <= LOCK_STALE_MS; } catch { /* gone */ }
+      try { fresh = Math.abs(Date.now() - fs.statSync(aside).mtimeMs) <= staleMs; } catch { /* gone */ }
       if (fresh) {
         try { fs.linkSync(aside, lockPath); } catch { /* a new lock exists: its owner checks its token */ }
       }
       try { fs.unlinkSync(aside); } catch { /* best effort */ }
-      sweepStaleLeftovers(lockPath);
+      sweepStaleLeftovers(lockPath, staleMs);
     }
     return moved;
   } finally {
@@ -176,7 +210,7 @@ function breakStaleLock(lockPath, token) {
  * the lock file. The token lets a writer tell its own lock from one taken over after it was
  * considered stale: it only releases, and only appends, while the file still holds its token.
  */
-function acquireLock(lockPath, waitMs = LOCK_WAIT_MS) {
+function acquireLock(lockPath, waitMs = LOCK_WAIT_MS, staleMs = LOCK_STALE_MS) {
   // NaN, Infinity or a negative wait would never time out (or time out at once): use the default.
   if (!(Number.isFinite(waitMs) && waitMs >= 0)) waitMs = LOCK_WAIT_MS;
   const deadline = Date.now() + waitMs;
@@ -212,9 +246,9 @@ function acquireLock(lockPath, waitMs = LOCK_WAIT_MS) {
     let stale = false;
     try {
       // abs(): a lock dated in the future (clock moved back) is stale too.
-      stale = Math.abs(Date.now() - fs.statSync(lockPath).mtimeMs) > LOCK_STALE_MS;
+      stale = Math.abs(Date.now() - fs.statSync(lockPath).mtimeMs) > staleMs;
     } catch { /* gone or unreadable: wait a moment and try again */ }
-    if (stale && breakStaleLock(lockPath, token)) continue;
+    if (stale && breakStaleLock(lockPath, token, staleMs)) continue;
     sleepMs(delay + Math.floor(Math.random() * delay));
     delay = Math.min(delay * 2, 50);
   }
@@ -222,7 +256,7 @@ function acquireLock(lockPath, waitMs = LOCK_WAIT_MS) {
 
 // Leftovers `<log>.lock.stale-*` only exist when a process died between renaming a stale lock
 // and deleting it. Remove a few old ones after a stale lock was broken; errors are ignored.
-function sweepStaleLeftovers(lockPath) {
+function sweepStaleLeftovers(lockPath, staleMs = LOCK_STALE_MS) {
   try {
     const prefix = path.basename(lockPath) + '.stale-';
     const dir = path.dirname(lockPath);
@@ -232,7 +266,7 @@ function sweepStaleLeftovers(lockPath) {
       if (++n > 5) break;
       try {
         const p = path.join(dir, name);
-        if (Math.abs(Date.now() - fs.statSync(p).mtimeMs) > LOCK_STALE_MS) fs.unlinkSync(p);
+        if (Math.abs(Date.now() - fs.statSync(p).mtimeMs) > staleMs) fs.unlinkSync(p);
       } catch { /* ignore */ }
     }
   } catch { /* ignore */ }
@@ -357,9 +391,9 @@ const LENIENT = new TextDecoder('utf-8', { ignoreBOM: true });
 function readLedger(filePath) {
   let raw;
   try {
-    raw = fs.readFileSync(filePath);
+    raw = readRegularBuffer(filePath);
   } catch (e) {
-    throw new EvidenceLedgerError(`Cannot read the evidence log: ${e.code || e.message}`);
+    throw new EvidenceLedgerError(`Cannot read the evidence log: ${errText(e)}`);
   }
   const lines = [];
   const bad = new Map();
@@ -387,35 +421,37 @@ function readLedger(filePath) {
 function readLastLine(filePath) {
   let fd;
   try {
-    fd = fs.openSync(filePath, 'r');
-    const st = fs.fstatSync(fd);
-    // Windows opens a folder for reading without an error: a folder at the log path is unreadable, as elsewhere.
-    if (st.isDirectory()) { const e = new Error('is a directory'); e.code = 'EISDIR'; throw e; }
-    const size = st.size;
-    let window = 65536;
-    for (;;) {
-      const start = Math.max(0, size - window);
-      const buf = Buffer.alloc(size - start);
-      let got = 0;
-      while (got < buf.length) {
-        const n = fs.readSync(fd, buf, got, buf.length - got, start + got);
-        if (n === 0) break;
-        got += n;
-      }
-      let end = got;
-      while (end > 0 && (isWs(buf[end - 1]) || buf[end - 1] === 0x0a)) end--;
-      if (end > 0) {
-        const nl = buf.lastIndexOf(0x0a, end - 1);
-        if (nl >= 0 || start === 0) return trimBytes(buf.subarray(nl + 1, end));
-      } else if (start === 0) {
-        return null;
-      }
-      window *= 2;
-    }
+    fd = openRegularRead(filePath);
+    return lastLineOfFd(fd);
   } catch (e) {
-    throw new EvidenceLedgerError(`Cannot read the evidence log: ${e.code || e.message}`);
+    throw new EvidenceLedgerError(`Cannot read the evidence log: ${errText(e)}`);
   } finally {
     if (fd !== undefined) fs.closeSync(fd);
+  }
+}
+
+// The last non-empty line of the file behind an open descriptor (null when empty). Throws the raw I/O error.
+function lastLineOfFd(fd) {
+  const size = fs.fstatSync(fd).size;
+  let window = 65536;
+  for (;;) {
+    const start = Math.max(0, size - window);
+    const buf = Buffer.alloc(size - start);
+    let got = 0;
+    while (got < buf.length) {
+      const n = fs.readSync(fd, buf, got, buf.length - got, start + got);
+      if (n === 0) break;
+      got += n;
+    }
+    let end = got;
+    while (end > 0 && (isWs(buf[end - 1]) || buf[end - 1] === 0x0a)) end--;
+    if (end > 0) {
+      const nl = buf.lastIndexOf(0x0a, end - 1);
+      if (nl >= 0 || start === 0) return trimBytes(buf.subarray(nl + 1, end));
+    } else if (start === 0) {
+      return null;
+    }
+    window *= 2;
   }
 }
 
@@ -429,7 +465,23 @@ function getLastHash(filePath = EVIDENCE_FILE) {
   if (!fs.existsSync(filePath)) {
     return GENESIS_HASH;
   }
-  const last = readLastLine(filePath);
+  return hashOfLastLine(readLastLine(filePath));
+}
+
+// getLastHash for a ledger that is already open: reads through the same descriptor the record is
+// then appended to, so the file read and the file written cannot be two different files (a path
+// swapped in between).
+function lastHashOfFd(fd) {
+  let last;
+  try {
+    last = lastLineOfFd(fd);
+  } catch (e) {
+    throw new EvidenceLedgerError(`Cannot read the evidence log: ${errText(e)}`);
+  }
+  return hashOfLastLine(last);
+}
+
+function hashOfLastLine(last) {
   if (last === null) return GENESIS_HASH;
   let text;
   try {
@@ -475,25 +527,80 @@ function logEvidence(event, filePath = EVIDENCE_FILE, opts = {}) {
   try {
     ensureZnDir(filePath);
     token = acquireLock(lockPath, opts.lockWaitMs);
-    let prevHash;
+    // One descriptor for the whole step: the last hash is read from it and the record is appended
+    // to it. With two opens of the path, a file swapped in between would take the record while the
+    // hash came from the other file, and verify would report a broken chain.
+    // An existing ledger is opened without O_CREAT. A missing one is not created until the lock is
+    // confirmed ours and the event is ready to be written, so a rejected event or a lost lock
+    // leaves no file behind (a missing ledger is not a damaged one: genesis).
+    let fd = null;
+    let finalRecord;
     try {
-      prevHash = getLastHash(filePath);
-    } catch (e) {
-      if (!(e instanceof EvidenceLedgerError)) throw e;
-      const now = Date.now();
-      if (lastWarnAt === null || now - lastWarnAt >= WARN_INTERVAL_MS) {
-        lastWarnAt = now;
-        process.stderr.write(`zn-gate: the evidence log ${filePath} is damaged (${e.message}) Events are not being recorded. Run 'zn-gate evidence --verify' for details. ${recoveryHint(filePath)}\n`);
+      let prevHash;
+      try {
+        try {
+          fd = openLedgerFd(filePath, false);
+        } catch (e) {
+          if (!e || e.code !== 'ENOENT') throw e;
+        }
+        prevHash = fd === null ? GENESIS_HASH : lastHashOfFd(fd);
+      } catch (e) {
+        if (!(e instanceof EvidenceLedgerError)) throw e;
+        const now = Date.now();
+        if (lastWarnAt === null || now - lastWarnAt >= WARN_INTERVAL_MS) {
+          lastWarnAt = now;
+          process.stderr.write(`zn-gate: the evidence log ${filePath} is damaged (${e.message}) Events are not being recorded. Run 'zn-gate evidence --verify' for details. ${recoveryHint(filePath)}\n`);
+        }
+        return null;
       }
-      return null;
+      finalRecord = buildRecord(event, prevHash, opts._plainPreview === true);
+      // _beforeAppend is a test-only hook (internal, not part of the public options).
+      if (typeof opts._beforeAppend === 'function') opts._beforeAppend();
+      // Still our lock? If it was taken over (this process was stalled for over 10 s) the last
+      // hash read above may be out of date: write nothing rather than fork the chain.
+      if (!ownsLock(lockPath, token)) throw new EvidenceLockError('the write lock was taken over');
+      if (fd === null) fd = openLedgerFd(filePath); // first record: create the ledger now, exclusively
+      appendLedgerLineFd(fd, JSON.stringify(finalRecord) + '\n');
+    } finally {
+      if (fd !== null) fs.closeSync(fd);
     }
-    const finalRecord = buildRecord(event, prevHash, opts._plainPreview === true);
-    // _beforeAppend is a test-only hook (internal, not part of the public options).
-    if (typeof opts._beforeAppend === 'function') opts._beforeAppend();
-    // Still our lock? If it was taken over (this process was stalled for over 10 s) the last
-    // hash read above may be out of date: write nothing rather than fork the chain.
-    if (!ownsLock(lockPath, token)) throw new EvidenceLockError('the write lock was taken over');
-    appendLedgerLine(filePath, JSON.stringify(finalRecord) + '\n');
+    if (token !== null) { releaseLock(lockPath, token); token = null; }
+    if (opts.noAutoCheckpoint !== true) {
+      const ck = require('./evidence_checkpoints');
+      let intervalRecords = opts.checkpointIntervalRecords;
+      let intervalSeconds = opts.checkpointIntervalSeconds;
+      if (intervalRecords === undefined || intervalSeconds === undefined) {
+        try {
+          const cfgPath = path.join(path.dirname(filePath), 'config.json');
+          if (fs.existsSync(cfgPath)) {
+            const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+            const evCfg = cfg && typeof cfg.evidence === 'object' ? cfg.evidence : null;
+            if (evCfg) {
+              if (intervalRecords === undefined && Number.isInteger(evCfg.checkpointIntervalRecords) && evCfg.checkpointIntervalRecords >= 1) {
+                intervalRecords = evCfg.checkpointIntervalRecords;
+              }
+              if (intervalSeconds === undefined && Number.isInteger(evCfg.checkpointIntervalSeconds) && evCfg.checkpointIntervalSeconds >= 1) {
+                intervalSeconds = evCfg.checkpointIntervalSeconds;
+              }
+            }
+          }
+        } catch (_) { /* ignore malformed config in fail-open hook path */ }
+      }
+      // _beforeAutoCheckpoint is a test-only hook (internal): it lets a test append another
+      // record after the write lock is released and before the checkpoint is signed.
+      if (typeof opts._beforeAutoCheckpoint === 'function') opts._beforeAutoCheckpoint();
+      // The checkpoint takes record_count and tip_record_hash from its own verified read of the
+      // ledger (not from finalRecord), so a record appended meanwhile cannot pair a count with
+      // the wrong tip.
+      ck.maybeAutoCheckpoint({
+        ledgerPath: filePath,
+        verifyLedgerFn: verifyEvidenceLedger,
+        intervalRecords: intervalRecords || ck.DEFAULT_INTERVAL_RECORDS,
+        intervalSeconds: intervalSeconds || ck.DEFAULT_INTERVAL_SECONDS,
+        keyDir: opts.keyDir,
+        sidecarPath: opts.sidecarPath,
+      });
+    }
     return finalRecord;
   } catch (e) {
     // A log problem (no permission, a full disk, a busy lock) must never break the caller.
@@ -578,7 +685,7 @@ const RECORD_START = '{"id":"ev_';
 function endsWithNewline(filePath) {
   let fd;
   try {
-    fd = fs.openSync(filePath, 'r');
+    fd = openRegularRead(filePath);
     const size = fs.fstatSync(fd).size;
     if (size === 0) return true;
     const b = Buffer.alloc(1);
@@ -613,7 +720,7 @@ function truncatedTailResult(total, index) {
  */
 function verifyEvidenceLedger(filePath = EVIDENCE_FILE) {
   if (!fs.existsSync(filePath)) {
-    return { valid: true, total: 0, verified: 0, broken_index: null, error: null };
+    return { valid: true, total: 0, verified: 0, broken_index: null, error: null, tip_record_hash: null };
   }
 
   let lines;
@@ -667,7 +774,7 @@ function verifyEvidenceLedger(filePath = EVIDENCE_FILE) {
     expectedPrevHash = record_hash;
   }
 
-  return { valid: true, total: lines.length, verified: lines.length, broken_index: null, error: null };
+  return { valid: true, total: lines.length, verified: lines.length, broken_index: null, error: null, tip_record_hash: lines.length > 0 ? expectedPrevHash : null };
 }
 
 /**
@@ -1108,10 +1215,19 @@ function writeEvidencePack(outDir, opts = {}, filePath = EVIDENCE_FILE) {
   });
 }
 
+/**
+ * Re-checks a pack folder made by writeEvidencePack (files against the manifest, chain.json against the
+ * records, record hashes where the pack allows it). See evidence_pack.js. Returns the result; it does not throw.
+ */
+function checkEvidencePack(dir, opts = {}) {
+  return require('./evidence_pack').checkEvidencePack(dir, { canonicalForms, trimBytes }, opts);
+}
+
 module.exports = {
   logEvidence,
   EvidenceLedgerError,
   writeEvidencePack,
+  checkEvidencePack,
   recoveryHint,
   getLastHash,
   verifyEvidenceLedger,
@@ -1124,4 +1240,6 @@ module.exports = {
   EVIDENCE_FILE,
   GENESIS_HASH,
   _testHooks: testHooks,
+  // The write-lock protocol (O_EXCL lock, break mutex, owner token), shared with the checkpoint sidecar lock.
+  _lock: { acquireLock, releaseLock, ownsLock, breakStaleLock, EvidenceLockError },
 };

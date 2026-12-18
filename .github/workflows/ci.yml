@@ -51,7 +51,9 @@ env:
 
 jobs:
   test-node:
-    name: Node.js ${{ matrix.node-version }} tests & benchmarks
+    name: Node.js full-matrix tests & benchmarks
+    # No matrix value in the name: GitHub adds the values in parentheses to each job that runs, and a job skipped by
+    # its if is listed under this plain name (a name with ${{ matrix.* }} is shown unexpanded when the job is skipped).
     # Node.js 20.x and 26.x, not required, in the full matrix only. The required Node.js 22.x check is the job
     # below, outside the matrix, so that its name is literal. Draft pull requests skip this job; marking the
     # pull request ready for review runs it.
@@ -98,7 +100,7 @@ jobs:
         with:
           persist-credentials: false
       # The static hook launcher (tools/hook-launcher), so its end-to-end tests run here instead of being skipped.
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: 1.99.0
           targets: x86_64-unknown-linux-musl
@@ -251,7 +253,9 @@ jobs:
         run: python bench/bench_python.py
 
   test-python:
-    name: Python ${{ matrix.python-version }} tests & benchmarks (${{ matrix.os }})
+    name: Python full-matrix tests & benchmarks
+    # No matrix value in the name: GitHub adds the values in parentheses to each job that runs, and a job skipped by
+    # its if is listed under this plain name (a name with ${{ matrix.* }} is shown unexpanded when the job is skipped).
     # Every entry except the required Python 3.12 on Ubuntu, which is the job below, outside the matrix so that its
     # name is literal. Draft pull requests skip this job; marking the pull request ready for review runs it.
     if: ${{ (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || github.base_ref == 'main' || startsWith(github.base_ref, 'release/') || github.event.merge_group.base_ref == 'refs/heads/main' || startsWith(github.event.merge_group.base_ref, 'refs/heads/release/') || contains(github.event.pull_request.labels.*.name, 'full-ci')) }}
@@ -492,7 +496,7 @@ jobs:
           typing_check/check_public_api.py
       - name: Test the PyPI license checker
         if: ${{ !cancelled() && steps.python-tools.outcome == 'success' }}
-        run: python -m pytest -q .github/scripts/test_license_check_py.py .github/scripts/test_check_license_allowlist.py
+        run: python -m pytest -q .github/scripts/test_license_check_py.py .github/scripts/test_check_license_allowlist.py .github/scripts/test_license_sbom_edges.py
 
   pack-node:
     name: npm package (pack, inspect, install)

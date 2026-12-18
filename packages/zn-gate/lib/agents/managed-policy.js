@@ -151,8 +151,8 @@ function claudeCodePolicyWarnings(opts = {}) {
     } else if (m) {
       const servers = m.data.mcpServers && typeof m.data.mcpServers === 'object' ? m.data.mcpServers : {};
       // Servers listed here skip the allowlist, unless their entry uses ${VAR} expansion.
-      inManagedMcp = Object.values(servers).some((v) => { const j = JSON.stringify(v || ''); return j.includes('secrets-mcp') && !j.includes('${'); });
-      if (!Object.values(servers).some((v) => JSON.stringify(v || '').includes('secrets-mcp'))) {
+      inManagedMcp = Object.values(servers).some((v) => { const j = JSON.stringify(v || '', (_k, x) => (typeof x === 'bigint' ? x.toString() : x)); return j.includes('secrets-mcp') && !j.includes('${'); });
+      if (!Object.values(servers).some((v) => JSON.stringify(v || '', (_k, x) => (typeof x === 'bigint' ? x.toString() : x)).includes('secrets-mcp'))) {
         warnings.push('Your organization\'s Claude Code policy (' + mcpFile + ') loads only the MCP servers it lists, and zn\'s "secrets" server is not one of them, so it does not start. ' + ASK_ADMIN);
       }
     }

@@ -85,6 +85,9 @@ jobs:
       - name: Decide which checks run - test the scope script
         if: ${{ !cancelled() && steps.scope.outputs.scopetest == 'true' }}
         run: bash .github/scripts/test-quick-scope.sh
+      - name: Decide which checks run - test the changed-paths scope script
+        if: ${{ !cancelled() && steps.scope.outputs.scopetest == 'true' }}
+        run: bash .github/scripts/test-changed-paths-scope.sh
 
       # Node.js 22 for the changelog tools, the workflow header check, the timeout check, markdownlint, the pre-commit hooks, package lint and the snippets.
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0

@@ -12,6 +12,8 @@ pub mod neural;
 pub mod policy_file;
 pub mod reputation;
 pub mod rules;
+#[cfg(test)]
+mod rules_bypass_matrix_tests;
 pub mod signing;
 pub mod sync;
 pub mod vision;

@@ -8,8 +8,10 @@ function expandPs(script) {
   const zp = /\$zn='([^']+)'; \$zj='([^']+)'; /.exec(s);
   if (zp) {
     const [, n, r] = zp;
+    // The runner's SHA-256 ($zz) and the zh function that checks it are dropped; the condition keeps its `-and (zh)`.
     s = s.replace(zp[0], '')
-      .replace('if (!$zt -and [System.IO.File]::Exists($zn) -and [System.IO.File]::Exists($zj))', "if ([System.IO.File]::Exists('" + n + "') -and [System.IO.File]::Exists('" + r + "'))")
+      .replace(/\$zz='[0-9a-f]*'; function zh \{[^\n]*?catch \{ \$false \} \}; /, '')
+      .replace('if (!$zt -and [System.IO.File]::Exists($zn) -and [System.IO.File]::Exists($zj)', "if ([System.IO.File]::Exists('" + n + "') -and [System.IO.File]::Exists('" + r + "')")
       .replace(/& \$zn \$zj ([a-z-]+); /, (m0, a) => "& '" + n + "' '" + r + "' " + a + '; ')
       .replace(/zr \('"' \+ \$zn \+ '"'\) \('"' \+ \$zj \+ '" ([a-z-]+)'\)/, (m0, a) => "zr '\"" + n + "\"' '\"" + r + "\" " + a + "'");
   }

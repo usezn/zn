@@ -48,7 +48,7 @@ jobs:
           package-manager-cache: false
           node-version: 22
       - name: Test the checker
-        run: node --test .github/scripts/check-public-facts.test.mjs .github/scripts/check-rule-versions.test.mjs .github/scripts/release-required-checks.test.mjs .github/scripts/npm-dist-tag-plan.test.mjs .github/scripts/license-check.test.mjs .github/scripts/prune-bundled-sources.test.mjs .github/scripts/release-notes.test.mjs
+        run: node --test .github/scripts/check-public-facts.test.mjs .github/scripts/check-agent-lists.test.mjs .github/scripts/check-rule-versions.test.mjs .github/scripts/release-required-checks.test.mjs .github/scripts/npm-dist-tag-plan.test.mjs .github/scripts/license-check.test.mjs .github/scripts/prune-bundled-sources.test.mjs .github/scripts/release-notes.test.mjs
       - name: Check the rules snapshot (fast, no npm ci)
         # A rule change without a regenerated snapshot fails here in seconds instead of in the Node matrix.
         working-directory: packages/zn-gate
@@ -63,6 +63,8 @@ jobs:
           # pin commit lands after npm publishes the release.
           PLUGIN_PIN_PENDING: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (startsWith(github.head_ref, 'release/') || startsWith(github.base_ref, 'release/')) }}
         run: node .github/scripts/check-public-facts.mjs
+      - name: Check the agent lists against the agent registry
+        run: node .github/scripts/check-agent-lists.mjs
       - name: Check the rule versions against the base branch
         if: github.event_name == 'pull_request'
         env:

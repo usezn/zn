@@ -112,3 +112,17 @@ test('--os overrides the platform default', () => {
   const f = withPlatform('win32', () => files(['--agent', 'codex', '--os', 'macos']));
   assert.deepEqual(f.map((x) => x.os), ['macos']);
 });
+
+test('an empty argument list prints every agent for the platform OS with the options off', () => {
+  const f = withPlatform('linux', () => files([]));
+  assert.deepEqual(f.map((x) => x.agent), mc.AGENTS);
+  assert.ok(f.every((x) => x.os === 'linux'));
+  const claude = f.find((x) => x.agent === 'claude-code');
+  assert.equal(JSON.parse(claude.content).allowManagedHooksOnly, undefined);
+  assert.ok(!f.some((x) => x.file.endsWith('managed-mcp.json')));
+});
+
+test('a repeated flag keeps the last value', () => {
+  const f = files(['--agent', 'cursor', '--agent', 'codex', '--os', 'linux', '--os', 'windows']);
+  assert.deepEqual(f.map((x) => [x.agent, x.os]), [['codex', 'windows']]);
+});

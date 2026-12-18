@@ -112,17 +112,18 @@ Without Node.js, these work in the Python package:
 - `scan` and `test`, as shown above.
 - `analyze`, which checks a prompt with local rules and prints JSON.
 - `status`, `stats` and `evidence`.
+- `check`, which tests only the Python guard: it must block a fake secret and pass a harmless text. It exits `0` when both work and `1` when not.
 - The Python functions, such as `evaluate` and `redact_secrets`, described in the [Python package README](../../packages/zn-gate-py/README.md).
 
 These need the npm package and Node.js. In the Python package they print a short note and exit `2`:
 
-- Agent hooks and their setup: `init`, `hooks`, `check`, `doctor`, `run`.
+- Agent hooks and their setup: `init`, `hooks`, `doctor`, `run`.
 - The local vault and secrets: `vault`, `secret`, `secrets`, `env`, `unlock`, `lock`, `pins`.
 - MCP wrapping and shielding: `mcp`, `mcp-shield`, `shield`, `wrap`.
 - Team, audit, logs and export: `team`, `audit`, `logs`, `export`.
 - Reports and the account connection: `report`, `connect`, `disconnect`, `uninstall`.
 
-The Python package does not install hooks for coding agents and has no local vault. To protect Claude Code, Codex CLI, Cursor, OpenCode, Antigravity, ZCode desktop app or GitHub Copilot, install Node.js 18 or later and run `npx -y zn-gate init` in your own terminal. The [command line reference](../cli.md#the-python-package) lists every command of the Python package.
+The Python package does not install hooks for coding agents and has no local vault. To protect Claude Code, Codex CLI, Cursor, OpenCode, Antigravity, ZCode desktop app or GitHub Copilot, install Node.js 18 or later and run `npx -y zn-gate init` in your own terminal. The agent hook check, `npx -y zn-gate check`, needs Node.js too. The [command line reference](../cli.md#the-python-package) lists every command of the Python package.
 
 ## More
 

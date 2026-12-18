@@ -94,3 +94,83 @@ test('export to a normal different path still works and leaves the log alone', (
   for (const l of lines) JSON.parse(l);
   assert.ok(fs.readFileSync(file).equals(before), 'the evidence log is unchanged');
 });
+
+test('export onto a symlink to another file is refused and that file is kept', (t) => {
+  const { home, file } = setup(t);
+  const decoy = path.join(home, 'decoy.txt');
+  fs.writeFileSync(decoy, 'keep me');
+  const link = path.join(home, 'export.jsonl');
+  if (!tryCreateLink(t, () => fs.symlinkSync(decoy, link), 'symbolic links need privileges on Windows')) return;
+  const before = fs.readFileSync(file);
+  const r = run(home, ['--export', '--format', 'jsonl', '--output', link]);
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /is a link to another file\. zn-gate does not write through links/);
+  assert.equal(fs.readFileSync(decoy, 'utf8'), 'keep me');
+  assert.ok(fs.lstatSync(link).isSymbolicLink(), 'the link is still a link');
+  assert.ok(fs.readFileSync(file).equals(before), 'the evidence log is unchanged');
+});
+
+test('export onto a dangling symlink is refused and creates nothing at its target', (t) => {
+  const { home } = setup(t);
+  const target = path.join(home, 'not-there.txt');
+  const link = path.join(home, 'export.jsonl');
+  if (!tryCreateLink(t, () => fs.symlinkSync(target, link), 'symbolic links need privileges on Windows')) return;
+  const r = run(home, ['--export', '--format', 'jsonl', '--output', link]);
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /is a link to another file/);
+  assert.equal(fs.existsSync(target), false);
+});
+
+test('export onto an existing regular file replaces its content', (t) => {
+  const { home } = setup(t);
+  const out = path.join(home, 'export.out');
+  fs.writeFileSync(out, 'x'.repeat(5000));
+  const r = run(home, ['--export', '--format', 'jsonl', '--output', out]);
+  assert.equal(r.status, 0);
+  const lines = fs.readFileSync(out, 'utf8').split('\n').filter(Boolean);
+  assert.equal(lines.length, 2);
+  assert.ok(!fs.readFileSync(out, 'utf8').includes('xxxx'));
+});
+
+test('a link planted after the checks is replaced, not followed', (t) => {
+  const { home } = setup(t);
+  const decoy = path.join(home, 'decoy.txt');
+  fs.writeFileSync(decoy, 'keep me');
+  const out = path.join(home, 'export.jsonl');
+  fs.writeFileSync(out, 'old');
+  const marker = path.join(home, 'planted.marker');
+  // Preload: once the temporary file is created (after every check), the output path becomes a symlink to decoy.
+  const preload = path.join(home, 'plant.js');
+  fs.writeFileSync(preload, [
+    "const fs = require('fs');",
+    'const real = fs.openSync;',
+    'fs.openSync = function (p, ...rest) {',
+    '  const fd = real.call(this, p, ...rest);',
+    "  if (String(p).includes('.zn-export-') && !fs.existsSync(process.env.ZN_TEST_MARKER)) {",
+    '    try {',
+    '      fs.unlinkSync(process.env.ZN_TEST_OUT);',
+    '      fs.symlinkSync(process.env.ZN_TEST_DECOY, process.env.ZN_TEST_OUT);',
+    "      fs.writeFileSync(process.env.ZN_TEST_MARKER, 'planted');",
+    '    } catch (e) { /* no link privilege here: the test skips below */ }',
+    '  }',
+    '  return fd;',
+    '};',
+  ].join('\n'));
+  const r = spawnSync(process.execPath, [CLI, 'evidence', '--export', '--format', 'jsonl', '--output', out], {
+    encoding: 'utf8',
+    env: {
+      ...process.env, HOME: home, USERPROFILE: home, NO_COLOR: '1', NODE_OPTIONS: `--require ${preload}`,
+      ZN_TEST_OUT: out, ZN_TEST_DECOY: decoy, ZN_TEST_MARKER: marker,
+    },
+  });
+  if (!fs.existsSync(marker)) {
+    if (!fs.existsSync(out)) fs.writeFileSync(out, '');
+    t.skip('symbolic links cannot be created here');
+    return;
+  }
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(fs.readFileSync(decoy, 'utf8'), 'keep me', 'the link target was not touched');
+  assert.equal(fs.lstatSync(out).isSymbolicLink(), false, 'the link itself was replaced');
+  assert.equal(fs.readFileSync(out, 'utf8').split('\n').filter(Boolean).length, 2);
+  assert.deepEqual(fs.readdirSync(home).filter((n) => n.endsWith('.tmp')), []);
+});

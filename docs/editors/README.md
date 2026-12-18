@@ -8,7 +8,7 @@ zn-gate protects most where an agent lets it hook into its own tools: there it c
 | - | - | - | - | - | - | - |
 | Claude Code | `zn hooks install claude-code` | Yes | Yes | Yes | Yes | Yes, end to end |
 | [Codex CLI](codex.md) | `zn hooks install codex`, then trust it in `/hooks` | Yes | Yes (replaces the result) | Yes | Yes | Yes, end to end |
-| OpenCode | `zn hooks install opencode` | Yes | Yes | Yes | Yes | Yes, end to end |
+| [OpenCode](opencode.md) | `zn hooks install opencode` | Yes | Yes | Yes | Yes | Yes, end to end |
 | [Cursor](cursor.md) | `zn hooks install cursor` | Yes | **No** (Cursor does not allow it) | Yes | Yes | Formats checked; no end-to-end run |
 | [GitHub Copilot (CLI experimental, VS Code not tested)](vscode.md) | `zn hooks install copilot` | Yes | Yes (read-type and shell tools) | Only servers you wrap | No | Documented for VS Code, not tested in the app; run end to end with Copilot CLI 1.0.98 |
 | [Google Antigravity](antigravity.md) | `zn hooks install antigravity` | Yes | **No** (Antigravity hooks cannot rewrite output) | Only servers you wrap | No | Formats checked; hand-tested on Windows; no automated end-to-end run |
@@ -30,7 +30,7 @@ Which editor pages describe a user install (all your projects), a project instal
 | Cursor | Both. Hooks: user by default, `--project` for one project. MCP server: `~/.cursor/mcp.json` (all projects) or `.cursor/mcp.json` (one project). | [cursor.md](cursor.md) |
 | VS Code (GitHub Copilot) | Both. User configuration (**MCP: Open User Configuration**), or `.mcp.json` / `.vscode/mcp.json` in one project. | [vscode.md](vscode.md) |
 | Google Antigravity | Both. Hooks: `~/.gemini/config/hooks.json` for your user, or `--project` for `.agents/hooks.json`. MCP server: all projects or `.agents/mcp_config.json` for one project. | [antigravity.md](antigravity.md) |
-| ZCode desktop app | User only. There is no `--project` install; ZCode ignores the hooks of a project. | [zcode.md](zcode.md) |
+| ZCode desktop app | User only. There is no `--project` install; ZCode's documentation says hooks in a project run only after you click Trust, and we have not tested that. | [zcode.md](zcode.md) |
 | Windsurf (Devin Desktop) | User: the MCP configuration file in your user folder. The page describes no project file. | [windsurf.md](windsurf.md) |
 | Cline | User: the settings file opened by **Configure MCP Servers**. The page describes no project file. | [cline.md](cline.md) |
 | Zed | User: your Zed `settings.json`. The page describes no project file. | [zed.md](zed.md) |
