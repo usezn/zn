@@ -41,11 +41,19 @@ case "$3" in
       echo "Audit Result : FAILED - 1 THREAT(S) FOUND"; exit 1
     fi ;;
   zn-audit)
-    if [ -f .claude/settings.json ]; then
+    if grep -q curl .claude/settings.json 2>/dev/null; then
       if [ -n "${BREAK_HOOKS:-}" ]; then echo "Traceback (most recent call last):" >&2; echo "TypeError: stub crash" >&2; exit 1; fi
       echo "2 findings (1 critical, 1 high, 0 medium, 0 low) in 1 file. Failing: severity >= high."; exit 1
     fi ;;
 esac
+# Clean run: print the result line as the real tool does. A hook with no file it covers is Skipped.
+# SKIP_CLEAN makes every hook report Skipped, the way a clean repository with no covered file does.
+name=""; covered=""
+case "$3" in
+  zn-gate-scan) name="zn-gate scan"; covered=1 ;;
+  zn-audit) name="zn audit"; if [ -f .claude/settings.json ]; then covered=1; fi ;;
+esac
+if [ -n "$covered" ] && [ -z "${SKIP_CLEAN:-}" ]; then echo "$name....Passed"; else echo "$name....(no files to check)Skipped"; fi
 exit 0
 STUB
 chmod +x "$work/bin/"*
@@ -56,7 +64,7 @@ run_case() {
   mkdir -p "$dir"
   status=0
   (cd "$root" && env PATH="$work/bin:$PATH" REAL_PYTHON3="$real_python3" STUB_LOG="$dir/log" \
-     BREAK_NEGATIVES="$brk" BREAK_HOOKS="$brkh" TMPDIR="$work/tmp" bash "$script") > "$dir/out" 2>&1 || status=$?
+     BREAK_NEGATIVES="$brk" BREAK_HOOKS="$brkh" SKIP_CLEAN="${SKIP_CLEAN:-}" TMPDIR="$work/tmp" bash "$script") > "$dir/out" 2>&1 || status=$?
 }
 
 # Control: the stubs and the real script agree, so the run passes and shows the four pre-commit runs.
@@ -83,6 +91,14 @@ if [ "$status" -ne 0 ] && grep -q "exit 1, but not the expected rejection" "$wor
   echo "ok   crashing hook on a planted finding fails the run (a crash is not a finding)"
 else
   echo "FAIL crashing hook: status $status"; sed 's/^/     /' "$work/broken-hooks/out" | tail -20; fails=$((fails + 1))
+fi
+
+# A clean pass where the hook is Skipped (no covered file) proves nothing and must fail the run.
+SKIP_CLEAN=1 run_case clean-skipped ""
+if [ "$status" -ne 0 ] && grep -q "the hook did not run on any file" "$work/clean-skipped/out"; then
+  echo "ok   skipped clean pass fails the run (the hook must actually run)"
+else
+  echo "FAIL skipped clean pass: status $status"; sed 's/^/     /' "$work/clean-skipped/out" | tail -20; fails=$((fails + 1))
 fi
 
 if [ "$fails" -gt 0 ]; then echo "$fails failed"; exit 1; fi
