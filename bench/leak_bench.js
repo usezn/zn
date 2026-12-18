@@ -71,18 +71,30 @@ const DEFAULT_THRESHOLDS = {
   },
 };
 
-/* macOS runners are slower and noisier on the 64 KB input only: over recent CI
- * runs the worst values seen were p50 6.0 ms and p95 17.6 ms, while 256 B and
- * 4 KB stayed far under the default limits. So only 64 KB gets its own limits
- * there, about 1.7x over the worst value seen; other platforms keep the defaults. */
-const PLATFORM_LATENCY_MS = {
-  darwin: { '64KB': { p50: 10, p95: 30 } },
-};
+/* Runner speed. Shared CI runners differ in raw speed (macOS ones are the slowest and
+ * noisiest), and the fixed limits above were set on a fast machine. So the 64 KB limits (the
+ * only size that ever failed on a slow runner) are stretched by how much slower than the
+ * reference the runner is, measured with a fixed piece of work that does not involve the engine
+ * (calibrate(): regex scans over the same payload): scale = calibration ms / LATENCY_REF_CALIBRATION_MS.
+ * - The calibration is the MINIMUM of several runs (before each pass and once after the last):
+ *   noise only makes a run slower, so one noisy run cannot raise the scale.
+ * - The scale is never below 1 (a runner at the reference speed or faster gets exactly the fixed
+ *   limits) and never above LATENCY_MAX_SCALE. The 2x cap covers the slowest macOS runs seen
+ *   (64 KB p50 6.06 ms and p95 12.0 ms against limits of 5 and 10: about 1.2x) with a wide margin,
+ *   and still fails an engine that got 3x slower on a runner of any speed up to the cap.
+ * - The 256 B and 4 KB limits are never scaled: they have 5x or more headroom on macOS.
+ * LATENCY_REF_CALIBRATION_MS is the lowest calibration measured on the Linux machine the limits
+ * come from (bench/SCRUB_LATENCY.md). A slowdown inside tokenize() does not move the
+ * calibration, so it still fails. */
+const LATENCY_REF_CALIBRATION_MS = 4.5;
+const LATENCY_MAX_SCALE = 2;
+const LATENCY_SCALED_SIZES = ['64KB'];
+/* Each size is measured in this many passes; p50 and p95 are the median of the passes, so one
+ * noisy stretch (a GC pause, a neighbour on the host) cannot decide the gate alone. */
+const LATENCY_PASSES = 3;
 
 function defaultThresholds() {
-  const t = JSON.parse(JSON.stringify(DEFAULT_THRESHOLDS));
-  Object.assign(t.latency_ms, PLATFORM_LATENCY_MS[process.platform] || {});
-  return t;
+  return JSON.parse(JSON.stringify(DEFAULT_THRESHOLDS));
 }
 
 const USAGE = [
@@ -634,34 +646,84 @@ function buildPayload(corpusDir, wantBytes) {
   return { text: text.slice(0, wantBytes), source };
 }
 
-async function runLatency(engine, vault, corpusDir, quick) {
+function median(values) {
+  const v = values.slice().sort((x, y) => x - y);
+  return v[Math.floor((v.length - 1) / 2)];
+}
+
+/* Fixed work that looks like what the engine does (regex scans over text) without calling it.
+ * Returns the median wall time in ms of a few repetitions. */
+function calibrate(text) {
+  const reps = [];
+  for (let i = 0; i < 7; i++) {
+    const t0 = process.hrtime.bigint();
+    let n = 0;
+    for (let k = 0; k < 4; k++) {
+      n += text.replace(/[A-Za-z0-9_\-]{16,}/g, 'x').length;
+      n += (text.match(/(?:key|token|secret|password)\s*[:=]\s*\S+/gi) || []).length;
+      n += text.split('\n').length;
+    }
+    if (n < 0) throw new Error('unreachable');
+    reps.push(Number(process.hrtime.bigint() - t0) / 1e6);
+  }
+  return median(reps);
+}
+
+function speedScale(calibrationMs) {
+  const raw = calibrationMs / LATENCY_REF_CALIBRATION_MS;
+  return round3(Math.min(LATENCY_MAX_SCALE, Math.max(1, raw)));
+}
+
+async function runLatency(engine, vault, corpusDir, quick, hooks) {
+  const calibrateFn = (hooks && hooks.calibrate) || calibrate;
   const payload = buildPayload(corpusDir, 65536);
   const ctx = makeCtx(vault, { tool: 'read' });
   const samples = {};
+  const calibrations = [];
   for (const spec of LATENCY_SIZES) {
     const text = payload.text.slice(0, spec.bytes);
     const iterations = quick ? Math.max(5, Math.floor(spec.iterations / 4)) : spec.iterations;
     try {
       for (let i = 0; i < Math.min(10, iterations); i++) await safeTokenize(engine, text, ctx);
-      const times = [];
-      for (let i = 0; i < iterations; i++) {
-        const t0 = process.hrtime.bigint();
-        await safeTokenize(engine, text, ctx);
-        times.push(Number(process.hrtime.bigint() - t0) / 1e6);
+      const p50s = [];
+      const p95s = [];
+      for (let pass = 0; pass < LATENCY_PASSES; pass++) {
+        // The calibration runs right before each pass of the 64 KB size, the one the gate
+        // is most exposed on, and once more after the last pass; the smallest run counts.
+        if (spec.bytes === 65536) calibrations.push(calibrateFn(payload.text));
+        const times = [];
+        for (let i = 0; i < iterations; i++) {
+          const t0 = process.hrtime.bigint();
+          await safeTokenize(engine, text, ctx);
+          times.push(Number(process.hrtime.bigint() - t0) / 1e6);
+        }
+        times.sort((a, b) => a - b);
+        p50s.push(round3(percentile(times, 50)));
+        p95s.push(round3(percentile(times, 95)));
       }
-      times.sort((a, b) => a - b);
+      if (spec.bytes === 65536) calibrations.push(calibrateFn(payload.text));
       samples[spec.label] = {
         bytes: spec.bytes,
         iterations,
-        p50_ms: round3(percentile(times, 50)),
-        p95_ms: round3(percentile(times, 95)),
+        passes: LATENCY_PASSES,
+        p50_ms: median(p50s),
+        p95_ms: median(p95s),
+        pass_p50_ms: p50s,
+        pass_p95_ms: p95s,
       };
     } catch (err) {
       if (isNotImplemented(err)) throw err;
       samples[spec.label] = { bytes: spec.bytes, iterations: 0, error: String(err.message || err) };
     }
   }
-  return { payload_source: payload.source, samples };
+  const calibrationMs = calibrations.length ? round3(Math.min(...calibrations)) : LATENCY_REF_CALIBRATION_MS;
+  return {
+    payload_source: payload.source,
+    calibration_ms: calibrationMs,
+    reference_calibration_ms: LATENCY_REF_CALIBRATION_MS,
+    speed_scale: speedScale(calibrationMs),
+    samples,
+  };
 }
 
 /* ------------------------------------------------------------------ */
@@ -695,6 +757,7 @@ function evaluateGate(report, thresholds, args) {
       });
     }
   }
+  const scale = Math.max(1, Math.min(LATENCY_MAX_SCALE, Number(report.latency.speed_scale) || 1));
   for (const [label, sample] of Object.entries(report.latency.samples)) {
     const limit = thresholds.latency_ms[label];
     if (sample.error) {
@@ -702,8 +765,11 @@ function evaluateGate(report, thresholds, args) {
       continue;
     }
     if (!limit) continue;
-    if (sample.p50_ms > limit.p50) failures.push({ metric: 'latency:' + label + ':p50', actual: sample.p50_ms, limit: limit.p50 });
-    if (sample.p95_ms > limit.p95) failures.push({ metric: 'latency:' + label + ':p95', actual: sample.p95_ms, limit: limit.p95 });
+    const sizeScale = LATENCY_SCALED_SIZES.includes(label) ? scale : 1;
+    const p50Limit = round3(limit.p50 * sizeScale);
+    const p95Limit = round3(limit.p95 * sizeScale);
+    if (sample.p50_ms > p50Limit) failures.push({ metric: 'latency:' + label + ':p50', actual: sample.p50_ms, limit: p50Limit });
+    if (sample.p95_ms > p95Limit) failures.push({ metric: 'latency:' + label + ':p95', actual: sample.p95_ms, limit: p95Limit });
   }
   return { pass: failures.length === 0, failures };
 }
@@ -747,7 +813,7 @@ function printSummary(report) {
       if (s.error) return label + ' ERROR';
       return label + ' p50=' + s.p50_ms + 'ms p95=' + s.p95_ms + 'ms' + (anyFailure(failures, 'latency:' + label) ? ' FAIL' : '');
     }).join(' | ');
-    lines.push('latency:        ' + lat + ' (engine only; a whole hook process adds Node startup)');
+    lines.push('latency:        ' + lat + ' (median of ' + LATENCY_PASSES + ' passes, 64 KB limits x' + report.latency.speed_scale + ' for this runner, calibration ' + report.latency.calibration_ms + ' ms; engine only; a whole hook process adds Node startup)');
     lines.push('gate:           ' + (report.gate.pass ? 'PASS' : 'FAIL'));
     for (const f of report.gate.failures) lines.push('  FAIL ' + f.metric + ': ' + f.actual + ' (limit ' + f.limit + ')');
     if (O.present && report.latency.payload_source === 'builtin') {
@@ -837,7 +903,21 @@ async function main() {
   finish(report, args, thresholds);
 }
 
-main().catch((err) => {
-  console.error('leak_bench crashed: ' + (err && err.stack ? err.stack : err));
-  process.exitCode = 1;
-});
+module.exports = {
+  DEFAULT_THRESHOLDS,
+  LATENCY_MAX_SCALE,
+  LATENCY_SCALED_SIZES,
+  LATENCY_REF_CALIBRATION_MS,
+  LATENCY_PASSES,
+  calibrate,
+  evaluateGate,
+  runLatency,
+  speedScale,
+};
+
+if (require.main === module) {
+  main().catch((err) => {
+    console.error('leak_bench crashed: ' + (err && err.stack ? err.stack : err));
+    process.exitCode = 1;
+  });
+}
