@@ -6,11 +6,13 @@ Run the commands in your own terminal, not through your agent.
 
 ## Save the first run
 
-From the folder you want to check, write the JSON output of `scan` to a file:
+From the folder you want to check, write the JSON output of `scan` to a file in your home folder, not inside the folder you check. `scan` reads every file it can in that folder, so a saved report placed there would be read by the next run and show up as new findings.
 
 ```bash
-zn-gate scan --format json > scan-before.json
+zn-gate scan --format json > ~/scan-before.json
 ```
+
+On Windows, in Command Prompt, use `%USERPROFILE%\scan-before.json` instead of `~/scan-before.json`.
 
 The file is one JSON object. These keys matter for a comparison:
 
@@ -21,13 +23,13 @@ The file is one JSON object. These keys matter for a comparison:
 
 ## Change something, then save the second run
 
-Fix the finding, or remove the file, then run the scan again with the same folder and the same path argument:
+Fix the finding, or remove the file, then run the scan again from the same folder, with no path argument, and save it outside that folder too:
 
 ```bash
-zn-gate scan --format json > scan-after.json
+zn-gate scan --format json > ~/scan-after.json
 ```
 
-The first file now sits in the folder, so the second run counts it as one more file: `total_files` is one higher. Save the files outside the folder, or ignore that line in the diff. Keep the path argument the same in both runs. If it changes, the file names in the two files change too, and `diff` shows every finding as changed.
+Keep both runs in the same folder and with the same arguments. If the folder or the arguments change, the file names in the two files change too, and `diff` shows every finding as changed. A saved report inside the folder breaks the comparison, as explained above: the next run reads it as one more file, and its own text (such as the `.env` name it lists) can show up as new findings.
 
 ## Compare the two files
 
@@ -60,7 +62,7 @@ The exit code tells you more than the diff does:
 - `2`: the command was used wrongly, for example with an unknown `--format`.
 - `3`: the coverage is incomplete. No file was read, or a file or folder that should have been read was not.
 
-Exit code `3` means a clean diff does not prove the folder is clean. Look at the `skipped` and `skipped_dirs` lists first. In a script, check the exit code of each run, for example with `zn-gate scan --format json > scan-after.json` followed by a test of `$?` on POSIX shells.
+Exit code `3` means a clean diff does not prove the folder is clean. Look at the `skipped` and `skipped_dirs` lists first. Exit code `3` also comes up when no file in the folder is one that `scan` reads, such as after you remove the only finding: the JSON then has a `warning` field, for example `No files were scanned in .`. In a script, check the exit code of each run, for example with `zn-gate scan --format json > scan-after.json` followed by a test of `$?` on POSIX shells.
 
 ## Related
 
