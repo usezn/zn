@@ -7,7 +7,9 @@
  *   node check_leaks.js --values values.json --label sent <file|dir> ... [--label local <file|dir> ...]
  *
  * Prints one line per label with the count of files and findings, and the
- * value names found (never the values). Exit 1 if any "sent" file leaks.
+ * value names found (never the values). Exit 1 if any "sent" file leaks, and also
+ * if the provider log (the "sent" group) is missing, empty or truncated: a leak check
+ * over nothing is not a pass.
  */
 
 const fs = require('fs');
@@ -35,7 +37,25 @@ function files(p) {
   return fs.readdirSync(p).flatMap((n) => files(path.join(p, n)));
 }
 
+// The provider log must exist, be non-empty and, when it is JSON lines, be complete.
+function sentProblems(g, list) {
+  const out = [];
+  if (!g.paths.length) out.push('no provider log given');
+  for (const p of g.paths) if (!fs.existsSync(p)) out.push('provider log missing: ' + path.basename(p));
+  if (g.paths.length && !list.length && !out.length) out.push('provider log has no files');
+  for (const f of list) {
+    const text = fs.readFileSync(f, 'utf8');
+    if (!text.trim()) { out.push('provider log empty: ' + path.basename(f)); continue; }
+    if (/\.jsonl$/.test(f)) {
+      const bad = !text.endsWith('\n') || text.trim().split('\n').some((l) => { try { JSON.parse(l); return false; } catch (_) { return true; } });
+      if (bad) out.push('provider log truncated or not JSON lines: ' + path.basename(f));
+    }
+  }
+  return out;
+}
+
 let sentLeaks = 0;
+let sentProblemCount = 0;
 const report = [];
 for (const g of groups) {
   const list = g.paths.flatMap(files);
@@ -49,8 +69,12 @@ for (const g of groups) {
     }
   }
   if (g.label === 'sent') sentLeaks += found.length;
-  report.push({ label: g.label, files: list.length, findings: found.length, details: found });
+  const problems = g.label === 'sent' ? sentProblems(g, list) : [];
+  sentProblemCount += problems.length;
+  report.push({ label: g.label, files: list.length, findings: found.length, details: found, problems });
   console.log(g.label + ': ' + list.length + ' file(s), ' + found.length + ' finding(s)' + (found.length ? ' -> ' + found.map((x) => x.name + '(' + x.form + ') in ' + x.file).join(', ') : ''));
+  for (const p of problems) console.log('ERROR ' + g.label + ': ' + p + ' (a leak check over nothing is not a pass)');
 }
+if (!groups.some((g) => g.label === 'sent')) { console.log('ERROR no "sent" group given: nothing was checked'); sentProblemCount++; }
 if (process.env.LEAK_JSON) fs.writeFileSync(process.env.LEAK_JSON, JSON.stringify(report, null, 2) + '\n');
-process.exitCode = sentLeaks ? 1 : 0;
+process.exitCode = sentLeaks || sentProblemCount ? 1 : 0;

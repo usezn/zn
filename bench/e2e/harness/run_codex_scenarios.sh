@@ -28,7 +28,8 @@
 #   checks.txt      PASS / FAIL per check
 #   exit-codes.txt, confirmations.jsonl, run.txt (same names and formats as the other
 #   cases of run_all.sh, so that a check against committed evidence can read them)
-# Exit code 1 if any check fails or any value reached the provider.
+# Exit code 1 if any check fails, any value reached the provider, or the provider log is missing/empty/truncated
+# or could not be summarized. A failed scenario does not stop the next one.
 set -uo pipefail
 H=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$H/../../.." && pwd)
@@ -114,7 +115,12 @@ run_one() {
   local rc=0
   node "$H/check_codex_scenario.js" "$S" "$RUN" || rc=1
   local D=$EVIDENCE/$S; mkdir -p "$D"
-  node "$H/summarize_openai.js" "$RUN" > "$D/summary.txt"
+  if ! node "$H/summarize_openai.js" "$RUN" > "$D/summary.txt" 2>/dev/null; then
+    # A crash here (usually a missing provider log) must not pass as an empty summary.
+    rc=1
+    echo "SUMMARY FAILED: summarize_openai.js could not read the provider log (requests.jsonl missing or invalid)" > "$D/summary.txt"
+    echo "FAIL summarize_openai.js exited non-zero: provider log missing or invalid" >> "$OUT/checks.txt"
+  fi
   node "$H/check_leaks.js" --values "$RUN/values.json" --label sent "$OUT/requests.jsonl" --label local "$OUT/transcripts" "$OUT/codex_events.jsonl" | sed "s#$RUN#<run>#g" > "$D/leak-check.txt" || rc=1
   cp "$OUT/confirmations.jsonl" "$D/confirmations.jsonl" 2>/dev/null || true
   { echo "date: $(date -u +%Y-%m-%dT%H:%MZ)"; echo "host: $(uname -sr), node $(node -v)"; echo "agent version: $("$CODEX" --version)"; } > "$D/run.txt"

@@ -19,15 +19,16 @@ find_bin() { if [ -n "$BIN" ] && [ -x "$BIN/$1" ]; then echo "$BIN/$1"; else com
 evidence() { # agent run-dir summarizer sent-files... -- local-files...
   local agent=$1 run=$2 summ=$3; shift 3
   local dir=$EV/$agent; mkdir -p "$dir"
-  node "$H/$summ" "$run" > "$dir/summary.txt"
+  node "$H/$summ" "$run" > "$dir/summary.txt" || { echo "summary for $agent failed" >&2; EVFAIL=1; }
   local sent=() local_=() mode=sent
   for a in "$@"; do if [ "$a" = -- ]; then mode=local; elif [ $mode = sent ]; then sent+=("$a"); else local_+=("$a"); fi; done
-  node "$H/check_leaks.js" --values "$run/values.json" --label sent "${sent[@]}" --label local "${local_[@]}" | sed "s#$run#<run>#g" > "$dir/leak-check.txt"
+  node "$H/check_leaks.js" --values "$run/values.json" --label sent "${sent[@]}" --label local "${local_[@]}" | sed "s#$run#<run>#g" > "$dir/leak-check.txt" || { echo "leak check for $agent failed" >&2; EVFAIL=1; }
   cp "$run/out/confirmations.jsonl" "$dir/confirmations.jsonl" 2>/dev/null || true
   cp "$run/out/exit_codes.txt" "$dir/exit-codes.txt" 2>/dev/null || true
   { echo "date: $(date -u +%Y-%m-%dT%H:%MZ)"; echo "host: $(uname -sr), node $(node -v)"; } > "$dir/run.txt"
 }
 
+EVFAIL=0
 C=$(find_bin claude)
 if [ -n "$C" ]; then
   bash "$H/run_claude.sh" "$PKG" "$WORK/claude" "$C" >/dev/null
@@ -59,3 +60,4 @@ fi
 cat "$EV"/*/leak-check.txt
 # Paths of this checkout are not evidence.
 sed -i "s#$ROOT#<repo>#g" "$EV"/*/*.txt "$EV"/*/*.jsonl 2>/dev/null || true
+exit $EVFAIL

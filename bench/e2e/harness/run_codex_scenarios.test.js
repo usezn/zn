@@ -31,8 +31,10 @@ function runScript(codexBody, scenarios, codexPath) {
     });
     port += 4;
     const all = {};
+    const sums = {};
+    for (const s of scenarios) { try { sums[s] = fs.readFileSync(path.join(evidence, s, 'summary.txt'), 'utf8'); } catch (_) { sums[s] = null; } }
     for (const s of scenarios) { try { all[s] = fs.readFileSync(path.join(evidence, s, "checks.txt"), "utf8"); } catch (_) { all[s] = null; } }
-    return { status: r.status, out: r.stdout + r.stderr, checks: (s) => all[s] };
+    return { status: r.status, out: r.stdout + r.stderr, checks: (s) => all[s], summary: (s) => sums[s] };
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -75,4 +77,13 @@ test('one failing scenario fails the whole run even if the next one is evaluated
   const r = runScript('exit 0', ['stop-placeholder', 'stop-warn']);
   assert.strictEqual(r.status, 1, r.out);
   assert.ok(r.checks('stop-warn') !== null, 'the second scenario was still run and checked');
+});
+
+test('a failing summary (no provider log) is marked failed with a reason and the next scenario still runs', opts, () => {
+  const r = runScript('exit 0', ['stop-placeholder', 'stop-warn']);
+  assert.strictEqual(r.status, 1, r.out);
+  for (const s of ['stop-placeholder', 'stop-warn']) {
+    assert.ok(/SUMMARY FAILED/.test(r.summary(s) || ''), s + ' summary names the failure: ' + r.summary(s));
+    assert.ok(/FAIL summarize_openai\.js exited non-zero/.test(r.checks(s) || ''), s + ' checks name the failure');
+  }
 });
