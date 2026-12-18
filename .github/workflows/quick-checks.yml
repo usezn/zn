@@ -5,7 +5,7 @@ name: Quick checks
 # instead of nine. They replaced nine workflows: changelog, markdownlint, spellcheck, link-check, shellcheck,
 # package-lint, pre-commit-hooks, doc-snippets and workflow-lint (the test of the scope script is new here).
 # The first job: changelog fragment, Markdown lint, spelling (typos), links, shellcheck, package lint
-# (publint, attw, check-wheel-contents), the pre-commit hooks and the runnable doc snippets. The second job,
+# (publint, attw, check-wheel-contents), the pre-commit hooks, the offline tests of the cache and smoke helpers and the runnable doc snippets. The second job,
 # "Workflow lint" (actionlint + zizmor), keeps its own runner because zizmor gets a token: that job runs no script
 # of this repository, only pinned installs and the two tools, as the former workflow-lint.yml did.
 # .github/scripts/quick-scope.sh keeps the paths filter each check had: a step whose files did not change is
@@ -442,6 +442,18 @@ jobs:
       - name: Pre-commit hooks - test the hooks
         if: ${{ !cancelled() && steps.scope.outputs.hooks == 'true' }}
         run: bash .github/scripts/test-pre-commit-hooks.sh
+
+      # Offline tests of the cache cleanup and MCP smoke helpers: gh and docker are stubs, nothing is deleted.
+      - name: Cache helpers - install PyYAML
+        if: ${{ !cancelled() && steps.scope.outputs.cachetests == 'true' }}
+        run: python3 -m pip install --disable-pip-version-check --user PyYAML
+      - name: Cache helpers - test the cache and smoke scripts
+        if: ${{ !cancelled() && steps.scope.outputs.cachetests == 'true' }}
+        run: |
+          bash .github/scripts/test-cache-deleted-branches.sh
+          bash .github/scripts/test-cache-superseded.sh
+          bash .github/scripts/test-cache-cleanup-steps.sh
+          bash .github/scripts/test-mcp-smoke-docker.sh
 
       # Python 3.12 for package lint and the doc snippets
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
