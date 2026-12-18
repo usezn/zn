@@ -19,7 +19,6 @@ ALLOW_CHECK = HERE / "check-license-allowlist.py"
 ALLOWLIST_TEXT = "# SPDX ids accepted for shipped dependencies\nMIT\nBSD-3-Clause\nBSD-2-Clause\nApache-2.0\nISC\n"
 
 FINDING_UNKNOWN_ID = "accepts an SPDX-looking id that is not a real SPDX id (no SPDX list check)"
-FINDING_LLVM = "accepts MIT WITH LLVM-exception; deny.toml documents only Apache-2.0 WITH LLVM-exception"
 
 
 def row(name, version, license_name):
@@ -85,10 +84,25 @@ def test_duplicate_rows_are_both_reported_and_counted(tmp_path):
     assert "### PyPI package and dependencies: 2 package(s), 0 outside the allowlist" in r.stdout
 
 
-@pytest.mark.xfail(strict=True, reason=FINDING_LLVM)
 def test_llvm_exception_only_passes_on_apache(tmp_path):
+    # deny.toml documents only "Apache-2.0 WITH LLVM-exception": the exception is not valid on MIT.
     r = run_py(tmp_path, [row("example-pkg", "1.0.0", "MIT WITH LLVM-exception")])
     assert table_row("example-pkg", "1.0.0", "MIT WITH LLVM-exception", "review") in r.stdout
+    assert "exception LLVM-exception is only allowed with Apache-2.0" in r.stdout
+
+
+def test_semicolon_between_licenses_means_or(tmp_path):
+    # pip-licenses joins several licenses of one package with "; ". Any one of them being
+    # allowed is enough: "MIT; GPL-3.0" passes, "GPL-3.0; GPL-2.0" does not.
+    rows = [
+        row("example-pkg", "1.0.0", "MIT; GPL-3.0"),
+        row("example-pkg", "1.0.1", "GPL-3.0; MIT"),
+        row("example-pkg", "1.0.2", "GPL-3.0; GPL-2.0"),
+    ]
+    r = run_py(tmp_path, rows)
+    assert table_row("example-pkg", "1.0.0", "MIT; GPL-3.0", "ok") in r.stdout
+    assert table_row("example-pkg", "1.0.1", "GPL-3.0; MIT", "ok") in r.stdout
+    assert table_row("example-pkg", "1.0.2", "GPL-3.0; GPL-2.0", "review") in r.stdout
 
 
 @pytest.mark.xfail(strict=True, reason=FINDING_UNKNOWN_ID)
