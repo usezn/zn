@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - `zn start` now names the audit database file and the likely cause when another zn process holds it, and says how to stop that process or use a different file with `--db-path`.
+- A stdin JSON-RPC line of exactly the size limit is accepted when its line ending is CRLF. The carriage return no longer counts toward the limit, matching the documented behaviour.
 
 ### Changed
 - CI: the release dry run now builds the static hook launcher and checks it inside the npm tarball the same way a tag build does, so a launcher problem shows up before the tag. Nothing from a dry run is signed, published or uploaded outside the workflow run.

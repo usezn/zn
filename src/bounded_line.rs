@@ -33,6 +33,9 @@ pub async fn read_line_bounded<R: AsyncBufRead + Unpin>(
     reader: &mut R,
     max: usize,
 ) -> io::Result<BoundedLine> {
+    // One byte past the limit is kept while reading: it may be the CR of a CRLF ending, which is not
+    // content. The limit is applied to the content once the line ending is removed.
+    let cap = max.saturating_add(1);
     let mut line: Vec<u8> = Vec::new();
     let mut head: Vec<u8> = Vec::new();
     let mut too_long = false;
@@ -53,7 +56,7 @@ pub async fn read_line_bounded<R: AsyncBufRead + Unpin>(
             head.extend_from_slice(&body[..body.len().min(room)]);
         }
         if !too_long {
-            if line.len() + take > max {
+            if line.len() + take > cap {
                 too_long = true;
                 line = Vec::new();
             } else {
@@ -73,6 +76,9 @@ pub async fn read_line_bounded<R: AsyncBufRead + Unpin>(
     }
     if line.last() == Some(&b'\r') {
         line.pop();
+    }
+    if line.len() > max {
+        return Ok(BoundedLine::TooLong(head));
     }
     Ok(BoundedLine::Line(
         String::from_utf8_lossy(&line).into_owned(),
@@ -356,5 +362,164 @@ mod tests {
         assert_eq!(reply["jsonrpc"], "2.0");
         assert_eq!(reply["id"], serde_json::Value::Null);
         assert_eq!(reply["error"]["code"], -32600);
+    }
+
+    /// Yields its parts one `poll_read` at a time, so each part reaches the reader as its own chunk.
+    struct Chunks(std::collections::VecDeque<Vec<u8>>);
+
+    impl tokio::io::AsyncRead for Chunks {
+        fn poll_read(
+            mut self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+            buf: &mut tokio::io::ReadBuf<'_>,
+        ) -> std::task::Poll<io::Result<()>> {
+            if let Some(mut chunk) = self.0.pop_front() {
+                let n = chunk.len().min(buf.remaining());
+                buf.put_slice(&chunk[..n]);
+                if n < chunk.len() {
+                    self.0.push_front(chunk.split_off(n));
+                }
+            }
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+
+    fn chunked(parts: &[&[u8]]) -> BufReader<Chunks> {
+        let parts = parts.iter().map(|p| p.to_vec()).collect();
+        BufReader::with_capacity(8192, Chunks(parts))
+    }
+
+    fn line(s: &str) -> BoundedLine {
+        BoundedLine::Line(s.into())
+    }
+
+    #[tokio::test]
+    async fn a_line_exactly_at_the_limit_split_across_chunks_without_a_final_newline() {
+        let mut r = chunked(&[b"ab", b"cd"]);
+        assert_eq!(read_line_bounded(&mut r, 4).await.unwrap(), line("abcd"));
+        assert_eq!(
+            read_line_bounded(&mut r, 4).await.unwrap(),
+            BoundedLine::Eof
+        );
+    }
+
+    #[tokio::test]
+    async fn a_line_exactly_at_the_limit_split_across_chunks_with_a_newline() {
+        let mut r = chunked(&[b"ab", b"cd\n", b"ef\n"]);
+        assert_eq!(read_line_bounded(&mut r, 4).await.unwrap(), line("abcd"));
+        assert_eq!(read_line_bounded(&mut r, 4).await.unwrap(), line("ef"));
+    }
+
+    #[tokio::test]
+    async fn one_byte_over_the_limit_split_across_chunks_is_too_long_without_a_newline() {
+        let mut r = chunked(&[b"ab", b"cde"]);
+        assert!(matches!(
+            read_line_bounded(&mut r, 4).await.unwrap(),
+            BoundedLine::TooLong(_)
+        ));
+        assert_eq!(
+            read_line_bounded(&mut r, 4).await.unwrap(),
+            BoundedLine::Eof
+        );
+    }
+
+    #[tokio::test]
+    async fn crlf_split_between_chunks_is_a_line_ending() {
+        let mut r = chunked(&[b"abc\r", b"\nnext\r\n"]);
+        assert_eq!(read_line_bounded(&mut r, 16).await.unwrap(), line("abc"));
+        assert_eq!(read_line_bounded(&mut r, 16).await.unwrap(), line("next"));
+        assert_eq!(
+            read_line_bounded(&mut r, 16).await.unwrap(),
+            BoundedLine::Eof
+        );
+    }
+
+    #[tokio::test]
+    async fn a_lone_cr_inside_a_line_is_content() {
+        let mut r = chunked(&[b"ab\r", b"cd\n"]);
+        assert_eq!(read_line_bounded(&mut r, 16).await.unwrap(), line("ab\rcd"));
+    }
+
+    #[tokio::test]
+    async fn a_cr_at_the_end_of_input_without_lf_is_dropped() {
+        let mut r = chunked(&[b"abc\r"]);
+        assert_eq!(read_line_bounded(&mut r, 16).await.unwrap(), line("abc"));
+        assert_eq!(
+            read_line_bounded(&mut r, 16).await.unwrap(),
+            BoundedLine::Eof
+        );
+    }
+
+    #[tokio::test]
+    async fn empty_lines_are_empty_lines_with_lf_or_crlf() {
+        let mut r = chunked(&[b"\n", b"\r\n", b"\r", b"\n", b"x\n"]);
+        assert_eq!(read_line_bounded(&mut r, 4).await.unwrap(), line(""));
+        assert_eq!(read_line_bounded(&mut r, 4).await.unwrap(), line(""));
+        assert_eq!(read_line_bounded(&mut r, 4).await.unwrap(), line(""));
+        assert_eq!(read_line_bounded(&mut r, 4).await.unwrap(), line("x"));
+    }
+
+    #[tokio::test]
+    async fn a_line_of_exactly_max_bytes_ending_in_crlf_is_kept() {
+        let mut r = BufReader::new(&b"abcd\r\nabcde\r\n"[..]);
+        assert_eq!(read_line_bounded(&mut r, 4).await.unwrap(), line("abcd"));
+        assert!(matches!(
+            read_line_bounded(&mut r, 4).await.unwrap(),
+            BoundedLine::TooLong(_)
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_max_byte_line_whose_cr_arrives_in_the_next_chunk_is_kept() {
+        let mut r = chunked(&[b"abcd\r", b"\n"]);
+        assert_eq!(read_line_bounded(&mut r, 4).await.unwrap(), line("abcd"));
+    }
+
+    #[tokio::test]
+    async fn a_multibyte_char_ending_exactly_at_the_limit_is_kept() {
+        // "é" is two bytes, so "aé" is exactly three bytes.
+        let mut r = chunked(&[b"a\xc3", b"\xa9\r\n", b"\xc3\xa9\n"]);
+        assert_eq!(read_line_bounded(&mut r, 3).await.unwrap(), line("aé"));
+        assert_eq!(read_line_bounded(&mut r, 2).await.unwrap(), line("é"));
+    }
+
+    #[tokio::test]
+    async fn a_multibyte_char_split_across_chunks_counts_its_bytes() {
+        // Two bytes of "é" in two chunks: a limit of one byte refuses it, a limit of two keeps it.
+        let mut r = chunked(&[b"\xc3", b"\xa9\n"]);
+        assert!(matches!(
+            read_line_bounded(&mut r, 1).await.unwrap(),
+            BoundedLine::TooLong(_)
+        ));
+        let mut r = chunked(&[b"\xc3", b"\xa9\n"]);
+        assert_eq!(read_line_bounded(&mut r, 2).await.unwrap(), line("é"));
+    }
+
+    #[tokio::test]
+    async fn invalid_utf8_is_replaced_not_refused() {
+        let mut r = BufReader::new(&b"a\xffb\n"[..]);
+        assert_eq!(
+            read_line_bounded(&mut r, 8).await.unwrap(),
+            line("a\u{FFFD}b")
+        );
+    }
+
+    #[tokio::test]
+    async fn head_keeps_exactly_head_bytes_even_when_a_multibyte_char_is_cut() {
+        let mut bytes = vec![b'a'; HEAD_BYTES - 1];
+        bytes.extend_from_slice("é".as_bytes()); // bytes HEAD_BYTES-1 and HEAD_BYTES
+        bytes.extend_from_slice(b"bbb\n");
+        let mut r = BufReader::new(&bytes[..]);
+        match read_line_bounded(&mut r, 10).await.unwrap() {
+            BoundedLine::TooLong(head) => {
+                assert_eq!(head.len(), HEAD_BYTES);
+                assert_eq!(head[HEAD_BYTES - 1], 0xc3);
+            }
+            other => panic!("expected TooLong, got {other:?}"),
+        }
+        assert_eq!(
+            read_line_bounded(&mut r, 10).await.unwrap(),
+            BoundedLine::Eof
+        );
     }
 }

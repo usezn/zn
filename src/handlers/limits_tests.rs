@@ -111,3 +111,15 @@ async fn default_limits_pass_100_kib_and_reject_2_mib() {
     assert!(echoed(addr, 100 * 1024).await);
     assert!(!echoed(addr, 2 * 1024 * 1024).await);
 }
+
+#[tokio::test]
+async fn message_exactly_at_the_message_limit_is_echoed() {
+    let addr = spawn_server(small_limits(2048, 2048)).await;
+    assert!(echoed(addr, 2048).await);
+}
+
+#[tokio::test]
+async fn message_one_byte_over_the_message_limit_closes_the_socket() {
+    let addr = spawn_server(small_limits(2048, 2048)).await;
+    assert!(!echoed(addr, 2049).await);
+}

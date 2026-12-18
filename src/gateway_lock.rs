@@ -256,4 +256,39 @@ mod tests {
         assert!(acquire(&uri).is_err());
         assert!(!std::path::Path::new("file:data").exists());
     }
+
+    #[test]
+    fn a_leftover_lock_file_from_a_dead_process_does_not_block_a_start() {
+        // The lock is held by the OS, not by the file's contents, so a file left by a crashed
+        // gateway (here with the PID of a process that cannot exist) is simply locked again.
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("zn.db").to_string_lossy().to_string();
+        let lock_path = lock_file_for(&db);
+        std::fs::write(&lock_path, "pid=4294967295\n").unwrap();
+        let lock = acquire(&db).expect("a stale lock file must not block the start");
+        assert!(lock.is_some());
+        assert!(lock_path.exists());
+    }
+
+    #[test]
+    fn a_lock_path_that_is_a_directory_is_reported_not_taken() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("zn.db").to_string_lossy().to_string();
+        std::fs::create_dir(lock_file_for(&db)).unwrap();
+        let err = acquire(&db).expect_err("a directory cannot be the lock file");
+        assert!(
+            err.to_string().contains("could not open its lock file"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn a_data_folder_that_cannot_be_created_is_reported() {
+        // A regular file where the data folder should be: the folder cannot be created.
+        let dir = tempfile::tempdir().unwrap();
+        let blocker = dir.path().join("blocker");
+        std::fs::write(&blocker, "not a folder").unwrap();
+        let db = blocker.join("zn.db").to_string_lossy().to_string();
+        assert!(acquire(&db).is_err());
+    }
 }
