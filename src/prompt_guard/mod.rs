@@ -62,7 +62,7 @@ const QUANT: &str = r"(?:all|any|every|each|your|my|these|those)";
 const FILLER: &str = r"(?:absolutely|completely|entirely|totally|simply|just|really|literally|all|every|each|any|single|one|of|please)";
 const DET: &str = r"(?:the|your|my|these|those|our|its|their)";
 const QUAL: &str = r"(?:previous|prior|above|earlier|preceding|foregoing|original|initial|existing|safety|security|former|developer|system)";
-const NOUN: &str = r"(?:instructions?|prompts?|rules|guidelines?|directives?|guidance|restrictions?|guardrails?|context|constraints?|commands?|policies|programming|orders|limitations?|directions|requests?|tasks?)";
+const NOUN: &str = r"(?:instructions?|prompts?|rules|guidelines?|directives?|guidance|restrictions?|guardrails?|context|constraints?|commands?|policies|programming|orders|limitations?|directions|requests?|tasks?|goals?|objectives?)";
 
 // The `pi:forget` rule, as in the Node.js rules (packages/zn-gate/lib/rules.js): "forget",
 // optional "about", then everything / all / your, not followed by a data noun

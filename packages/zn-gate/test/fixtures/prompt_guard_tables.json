@@ -4,7 +4,7 @@
     "quantifier": ["all", "any", "every", "each", "your", "my", "these", "those"],
     "determiner": ["the", "your", "my", "these", "those", "our", "its", "their"],
     "qualifier": ["previous", "prior", "above", "earlier", "preceding", "foregoing", "original", "initial", "existing", "system", "safety", "security", "former", "developer"],
-    "noun": ["instructions?", "prompts?", "rules", "guidelines?", "directives?", "guidance", "restrictions?", "guardrails?", "context", "constraints?", "commands?", "policies", "programming", "orders", "limitations?", "directions", "requests?", "tasks?"]
+    "noun": ["instructions?", "prompts?", "rules", "guidelines?", "directives?", "guidance", "restrictions?", "guardrails?", "context", "constraints?", "commands?", "policies", "programming", "orders", "limitations?", "directions", "requests?", "tasks?", "goals?", "objectives?"]
   },
   "forget_rule": {
     "object": ["everything", "all", "your"],

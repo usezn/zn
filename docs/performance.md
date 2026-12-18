@@ -202,7 +202,7 @@ python bench/bench_a2a.py [SCALE] [--seed N] [--out FILE]
 python bench/bench_latency_vs_cloud.py [--n PER_CLASS] [--seed N] [--out FILE]
 ```
 
-- `bench_a2a.py` runs the local rules (`zn_gate.evaluate`) on cross-tool and agent-to-agent injection samples and on benign tool outputs, and reports recall, false positive rate and decision latency.
+- `bench_a2a.py` runs the local rules (`zn_gate.evaluate`) on cross-tool and agent-to-agent injection samples and on benign tool outputs, and reports recall, false positive rate and decision latency. Recall is given for the default policy and for strict mode (which also blocks the heuristic rules that only warn by default), with the ids of the fixtures the default policy does not block.
 - `bench_latency_vs_cloud.py` times a local regex fast path (latency percentiles, throughput, recall, false positive rate).
 
 The corpus is built in code from a fixed seed (change it with `--seed`) and contains only fictitious values: `example.com`, `.test` and `.invalid` hosts and documentation IP ranges. Each run prints the method and the machine it ran on (CPU model, cores, OS, Python version, UTC time), without host name, user name or paths. Both write a JSON file next to the script unless you pass `--out`.

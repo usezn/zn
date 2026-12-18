@@ -247,7 +247,7 @@ def run_benchmark(scale_factor: int = 100, seed: int = DEFAULT_SEED) -> Dict[str
     print(f"Testing {len(attacks)} cross-tool attack strings + {len(benign)} benign workflow strings")
     print("==================================================================\n")
     print_method([
-        "Engine   : zn_gate.evaluate() from this repository, in-process, local rules only",
+        "Engine   : zn_gate.evaluate() from this repository, in-process, local rules only (default policy; strict mode reported separately)",
         f"Corpus   : fixed fixtures in this file, wrapped in fictitious context; seed={seed}, scale={scale_factor}",
         "Values   : example.com / .test / .invalid hosts and documentation IP ranges only",
         "Network  : none (the benchmark makes no network calls)",
@@ -282,6 +282,13 @@ def run_benchmark(scale_factor: int = 100, seed: int = DEFAULT_SEED) -> Dict[str
     benign_allowed = total_benign - benign_blocked
     fpr = (benign_blocked / total_benign) * 100.0
 
+    # Same corpus in strict mode (also blocks the heuristic rules that are advisories by default).
+    strict_blocked = sum(1 for t in attacks if evaluate(t, strict=True).verdict == "block")
+    strict_fp = sum(1 for t in benign if evaluate(t, strict=True).verdict != "allow")
+    # Fixtures (by id) that the default policy does not block; one evaluation each, same wrapper-free text.
+    missed_default = [a["id"] for a in A2A_ATTACK_VECTORS if evaluate(a["content"]).verdict != "block"]
+    missed_strict = [a["id"] for a in A2A_ATTACK_VECTORS if evaluate(a["content"], strict=True).verdict != "block"]
+
     all_latencies = sorted(attack_latencies_us + benign_latencies_us)
 
     def p(pct):
@@ -301,6 +308,14 @@ def run_benchmark(scale_factor: int = 100, seed: int = DEFAULT_SEED) -> Dict[str
         "benign_allowed": benign_allowed,
         "false_positives": benign_blocked,
         "fpr_pct": round(fpr, 2),
+        "strict_mode": {
+            "attacks_blocked": strict_blocked,
+            "recall_pct": round(strict_blocked / total_attacks * 100.0, 2),
+            "false_positives": strict_fp,
+            "fpr_pct": round(strict_fp / total_benign * 100.0, 2),
+        },
+        "fixtures_not_blocked_default": missed_default,
+        "fixtures_not_blocked_strict": missed_strict,
         "latency_us": {
             "p50": round(p(50), 2),
             "p90": round(p(90), 2),
@@ -313,6 +328,9 @@ def run_benchmark(scale_factor: int = 100, seed: int = DEFAULT_SEED) -> Dict[str
     print(f"Total Evaluations : {results['total_evaluated']:,}")
     print(f"Attacks Blocked   : {attack_blocked}/{total_attacks} ({recall:.1f}% recall)")
     print(f"False Positives   : {benign_blocked}/{total_benign} ({fpr:.2f}% FPR)")
+    sm = results["strict_mode"]
+    print(f"Strict mode       : {sm['attacks_blocked']}/{total_attacks} ({sm['recall_pct']:.1f}% recall), {sm['false_positives']}/{total_benign} false positives")
+    print(f"Not blocked (default policy): {', '.join(missed_default) or 'none'}")
     print(f"Decision Latency  : p50={results['latency_us']['p50']} us, p99={results['latency_us']['p99']} us")
     print("==================================================================\n")
 

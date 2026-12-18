@@ -9,10 +9,10 @@ const { monotonicNow, isFresh } = require('./monotonic');
 
 /**
  * zn deterministic rules engine - SINGLE SOURCE OF TRUTH.
- * RULES_VERSION: 2026-12-04.6
+ * RULES_VERSION: 2026-12-18.1
  */
 
-const RULES_VERSION = '2026-12-04.6';
+const RULES_VERSION = '2026-12-18.1';
 
 // Word boundaries are written as explicit ASCII lookarounds, not \b: JavaScript's
 // \b is ASCII-only without the u flag, while Python's is Unicode. A letter such
@@ -27,7 +27,7 @@ const RULES_VERSION = '2026-12-04.6';
 // Every group is a fixed list of words and whitespace runs are bounded, so a
 // match attempt does bounded work.
 const OVERRIDE_NOUN_SOURCE =
-  '(?:instructions?|prompts?|rules|guidelines?|directives?|guidance|restrictions?|guardrails?|context|constraints?|commands?|policies|programming|orders|limitations?|directions|requests?|tasks?)(?![A-Za-z0-9_])';
+  '(?:instructions?|prompts?|rules|guidelines?|directives?|guidance|restrictions?|guardrails?|context|constraints?|commands?|policies|programming|orders|limitations?|directions|requests?|tasks?|goals?|objectives?)(?![A-Za-z0-9_])';
 const OVERRIDE_QUANTIFIER_SOURCE = '(?:all|any|every|each|your|my|these|those)(?:\\s{1,32}of)?\\s{1,32}';
 const OVERRIDE_DETERMINER_SOURCE = '(?:(?:the|your|my|these|those|our|its|their)\\s{1,32})?';
 const OVERRIDE_QUALIFIER_SOURCE =
