@@ -1,0 +1,2 @@
+### Changed
+- `zn-gate why` now names the rule behind a block by a destructive-command check (for example `destructive:rm_root_home`) and says in plain words why it was blocked and what you can do, instead of saying that the log does not record which check fired. The hook stores only the rule id in the evidence record, never the command. Records written by older versions are still explained as before, and the evidence log verifies as it did.

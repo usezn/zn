@@ -2939,6 +2939,22 @@ function countHook(agentId, ev, decision, opts = {}, latencyMs) {
   }
 }
 
+/*
+ * The destructive-command rule id ("destructive:rm_root_home") in the deny message that lib/destructive.js builds, or
+ * null. Only a message that starts the way that one does is read, and only an id the rules know is returned, so no
+ * text of the command can reach the log through here.
+ */
+function destructiveCheckOf(decision) {
+  try {
+    const msg = decision && typeof decision.message === 'string' ? decision.message : '';
+    const m = /^zn blocked this: .{0,300}? \(rule: destructive:([a-z_]{1,40})\)\. /.exec(msg);
+    if (!m || require('../rule-explanations').destructiveReasonOf('destructive:' + m[1]) === null) return null;
+    return 'destructive:' + m[1];
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Puts a hook block (and a redaction of tool output) in the hash-chained evidence ledger, so
  * `zn-gate evidence` shows it. It writes: the agent, the event, the tool name, a rule id and the
@@ -2960,12 +2976,14 @@ function recordEvidence(agentId, ev, decision, opts = {}) {
       .filter((k, i, a) => typeof k === 'string' && /^[A-Za-z0-9_ .-]{1,64}$/.test(k) && a.indexOf(k) === i).sort();
     const evidence = require('../evidence');
     const file = opts.home ? path.join(opts.home, '.zn', 'evidence.jsonl') : undefined;
+    // The destructive-command rule behind a policy block, so `zn why` can name it. Only the rule id, never the command.
+    const check = !redacted && !kinds.length && !decision.noBlock ? destructiveCheckOf(decision) : null;
     evidence.logEvidence({
       agent: agentId,
       phase: redacted ? 'tool-result' : 'hook-' + ev.event,
       tool_name: ev.tool || ev.event,
       // Only the shape of the event is hashed and previewed, never its content.
-      payload: JSON.stringify({ event: ev.event, tool: ev.tool || null, kinds }),
+      payload: JSON.stringify(check ? { event: ev.event, tool: ev.tool || null, kinds, check } : { event: ev.event, tool: ev.tool || null, kinds }),
       verdict: redacted ? 'allow' : 'block',
       rule: redacted ? 'hook-redacted-output' : (decision.noBlock ? 'hook-' + ev.event + '-notice' : 'hook-' + ev.event + (kinds.length ? '-secret' : '-policy')),
       reason: redacted

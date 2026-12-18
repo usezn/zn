@@ -137,8 +137,42 @@ Object.assign(TABLE, {
 
 const EVENT_WORDS = { pre_tool: 'before the agent ran a tool', post_tool: 'on the output of a tool', user_prompt: 'on a prompt you typed' };
 
+// Plain-words reason for each destructive-command rule id, as in the block message the agent got. The ids are the ones
+// of lib/destructive.js (a test keeps the two lists equal); the two special ids are the fail-closed refusals.
+const DESTRUCTIVE_REASONS = Object.freeze({
+  'destructive:rm_root_home': 'it deletes the home folder, the filesystem root or a system folder, recursively',
+  'destructive:pipe_to_shell': 'it downloads a script and runs it without anyone reading it first',
+  'destructive:disk_overwrite': 'it writes to or formats a disk device',
+  'destructive:perm_root': 'it changes permissions or owners across the whole filesystem or a system folder',
+  'destructive:fork_bomb': 'it is a fork bomb, which freezes the machine',
+  'destructive:rc_download': 'it writes downloaded content into a shell startup file or the SSH authorized_keys file, which run on every login or let a key log in',
+  'destructive:too_many_commands': 'it has more commands than can be checked, so it is refused rather than guessed at',
+  'destructive:command_not_a_string': 'it is not text, so it cannot be checked and is refused rather than guessed at',
+});
+
+/** The plain reason for a destructive rule id such as 'destructive:rm_root_home', or null for any other text. */
+function destructiveReasonOf(id) {
+  return typeof id === 'string' && Object.prototype.hasOwnProperty.call(DESTRUCTIVE_REASONS, id) ? DESTRUCTIVE_REASONS[id] : null;
+}
+
+/*
+ * The destructive-command rule the hook stored in the payload of a policy block, as { id, reason }, or null (older
+ * records and other policy blocks do not have one). Only an id that the destructive rules know is accepted.
+ */
+function destructiveCheckOfRecord(record) {
+  try {
+    if (!record || typeof record.payload_preview !== 'string') return null;
+    const p = JSON.parse(record.payload_preview);
+    const id = p && typeof p.check === 'string' && /^destructive:[a-z_]{1,40}$/.test(p.check) ? p.check : null;
+    const reason = destructiveReasonOf(id);
+    return reason ? { id, reason } : null;
+  } catch {
+    return null;
+  }
+}
+
 /** The explanation for a hook rule id such as `hook-pre_tool-secret`, or null. */
-function hookEntry(id) {
+function hookEntry(id, record = {}) {
   const m = /^hook-(pre_tool|post_tool|user_prompt)-(secret|policy|notice)$/.exec(id);
   if (!m) return null;
   const when = EVENT_WORDS[m[1]];
@@ -156,6 +190,14 @@ function hookEntry(id) {
       name: 'An instruction file that tries to instruct the agent',
       matters: 'Text in a file can give orders to the agent. In Claude Code zn cannot hold such a file back, so it only recorded it.',
       allow: { command: null, note: 'Nothing was blocked. Read the file and remove the text if you do not trust it.', who: 'You decide whether to trust the file.' },
+    };
+  }
+  const check = destructiveCheckOfRecord(record);
+  if (check) {
+    return {
+      name: 'A destructive command (' + check.id + ')',
+      matters: 'zn blocked it because ' + check.reason + '. An agent that deletes or overwrites the wrong thing can do damage that cannot be undone.',
+      allow: { command: null, note: 'zn does not run it for the agent. If you do want it, run the command yourself in your own terminal. To change which of these checks apply, see docs/destructive-commands.md.', who: 'You, in your own terminal.' },
     };
   }
   return {
@@ -183,7 +225,7 @@ const FAMILIES = [
  */
 function explainRule(id, record = {}) {
   if (typeof id !== 'string' || id === '') return null;
-  let entry = TABLE[id] || hookEntry(id);
+  let entry = TABLE[id] || hookEntry(id, record);
   if (!entry) {
     const fam = FAMILIES.find(([prefix]) => id.startsWith(prefix));
     if (fam) {
@@ -195,4 +237,4 @@ function explainRule(id, record = {}) {
   return { name: entry.name, matters: entry.matters, allow, incomplete: entry.incomplete === true };
 }
 
-module.exports = { explainRule, EXPLAINED_IDS: Object.keys(TABLE) };
+module.exports = { explainRule, destructiveReasonOf, DESTRUCTIVE_REASONS, EXPLAINED_IDS: Object.keys(TABLE) };
