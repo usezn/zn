@@ -98,7 +98,7 @@ The full description of each input follows.
 | `version` | set by the release | Exact `zn-gate` version to install. |
 | `path` | `.` | Path to check, relative to the workspace. `audit` needs a directory. |
 | `fail-on-threat` | `true` | Fail the step on findings. `false` reports only. |
-| `allow-partial` | `false` | Scan only: `true` keeps the step green when some files or folders were not read (2 MiB or larger, cannot be read, not a regular file, binary `.key` file). They are still listed. A scan that read no file at all still fails. Needs `zn-gate` 1.14.0 or later: with an older `version` the step stops with an error. |
+| `allow-partial` | `false` | Scan only: `true` keeps the step green when nothing is found but some files or folders were not read (2 MiB or larger, cannot be read, not a regular file, binary `.key` file). They are still listed. A finding, or a scan that read no file at all, still fails the step. Needs `zn-gate` 1.14.0 or later: with an older `version` the step stops with an error. |
 | `severity-threshold` | `high` | Audit only: lowest severity that fails the step when `fail-on-threat` is `true` (`critical`, `high`, `medium`, `low`). The scan has no severities: any finding fails. |
 | `fail-on` | empty | Audit only: lowest severity that fails the step (`low`, `medium`, `high`, `critical`, `none`). When set, it overrides `fail-on-threat` and `severity-threshold`. |
 | `agents` | empty (all) | Audit only: comma-separated agents to audit, as `zn audit --agents` takes them. |

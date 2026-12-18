@@ -58,7 +58,7 @@ The command exits with `1` because it found something. A clean scan exits with `
 | `total_skipped_dirs` | Folders that were not read |
 | `total_threats` | All findings, secrets included |
 | `total_secrets` | Findings that are leaked secrets |
-| `incomplete` | `true` when something that should have been read was not. The exit code is then `3`, unless you pass `--allow-partial`. |
+| `incomplete` | `true` when something that should have been read was not. When nothing was found, the exit code is then `3`, unless you pass `--allow-partial`. With a finding it is `1`. |
 | `skipped` | Each unread file, with its `file` and a `reason` |
 | `skipped_dirs` | Each unread folder, with its `dir` and a `reason` |
 

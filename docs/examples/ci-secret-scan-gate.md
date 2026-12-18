@@ -99,7 +99,7 @@ The job fails on any exit code other than `0`:
 
 Findings win: when something was found the code is `1`, whether or not a file was skipped. A scan that read no file never passes, so a wrong `path` cannot turn the job green by accident.
 
-If you accept that some files are not read, add `--allow-partial` to the command. The scan then exits `0` for skipped files, which are still listed in the report. It does not apply when no file was read at all. In the Node version, put the path before the options (`scan . --allow-partial`).
+If you accept that some files are not read, add `--allow-partial` to the command. When the scan finds nothing, it then exits `0` and the skipped files are still listed in the report. It does not apply when no file was read at all. The path can come before or after the options (`scan . --allow-partial` or `scan --allow-partial .`).
 
 ## If a secret is found
 

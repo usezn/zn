@@ -117,7 +117,7 @@ Status       : No files were read: this is not a clean result
 
 Two options change the exit code:
 
-- `--allow-partial` exits `0` even when some files or folders were not read; they are still listed in the report. It does not apply when no file was read at all. In the Node version, put the path before the options (`scan ./docs --allow-partial`); `scan --allow-partial ./docs` scans the current folder.
+- `--allow-partial` exits `0` when nothing was found, even though some files or folders were not read; they are still listed in the report. A finding still exits `1`. It does not apply when no file was read at all. The path can come before or after the options: `scan ./docs --allow-partial` and `scan --allow-partial ./docs` scan the same folder.
 - The Python package also has `--no-fail`, which always exits `0`.
 
 ## `--format github` for CI
@@ -151,10 +151,12 @@ The scan still reads every other file, but the coverage is now incomplete: with 
 
 The same folders appear as `skipped_dirs` in `--format json` and as `::notice` annotations in `--format github`.
 
-Two things do not belong in that list:
+The list has two kinds of entry that do not change the exit code:
 
-- Folders skipped by name, such as `node_modules`, do not count and are not listed.
-- Files that were not read (2 MiB or larger, cannot be read, not a regular file, or a binary `.key` file) are listed under `Not scanned` instead.
+- Dependency and version-control folders, such as `node_modules` or `.git`, are skipped without a line in the list.
+- Other folders skipped by name, such as `dist`, `build` or `.venv`, are listed with the reason `skipped by name`. They are usually generated, so they do not change the exit code. Only a folder that cannot be opened does.
+
+Files that were not read are not in this list. They are listed under `Not scanned` instead, and they do change the exit code: 2 MiB or larger, cannot be read, not a regular file, or a binary `.key` file.
 
 Links found inside the folder are not followed and are not listed.
 

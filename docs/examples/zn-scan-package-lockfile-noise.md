@@ -131,7 +131,7 @@ Not scanned (1):
 With `--format json`, the file is in `skipped` and `incomplete` is `true`. Your choices:
 
 - Scan the source folders only (option 1), so the file is never queued.
-- Add `--allow-partial` to accept the skipped file. The exit code is then `0` and the file is still listed:
+- Add `--allow-partial` to accept the skipped file. When nothing else is found, the exit code is then `0` and the file is still listed:
 
   ```bash
   zn-gate scan . --allow-partial
