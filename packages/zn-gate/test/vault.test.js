@@ -14,6 +14,13 @@ const path = require('path');
 const crypto = require('crypto');
 const { test, run } = require('./_harness');
 
+// The vault needs the bundled age-encryption package. Without node_modules (npm ci) the store fails to load and
+// most tests below would fail with unrelated messages: stop at once and say what is missing.
+try { require.resolve('age-encryption'); } catch (e) {
+  console.error('vault tests need the age-encryption package: run npm ci --ignore-scripts in packages/zn-gate first.');
+  process.exit(1);
+}
+
 const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'znv-'));
 process.env.ZN_HOME = HOME;
 process.env.ZN_KEYCHAIN_BACKEND = 'passphrase';
@@ -31,6 +38,13 @@ const POSIX = process.platform !== 'win32';
 const fake = (n) => crypto.randomBytes(n).toString('base64').replace(/[^A-Za-z0-9]/g, '').slice(0, n);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const mode = (f) => fs.statSync(f).mode & 0o777;
+
+// A directory in the user's home (a place the user can write), created even when HOME points at a temporary
+// directory that does not exist yet.
+function userWritableDir(prefix) {
+  fs.mkdirSync(os.homedir(), { recursive: true });
+  return fs.mkdtempSync(path.join(os.homedir(), prefix));
+}
 
 let identity = null;
 let srv = null;
@@ -376,7 +390,7 @@ test('daemon: zn audit --approve and pins approve are confirmed on the daemon ch
 });
 
 test('daemon: an approved executable rewritten in place loses its approval', async () => {
-  const dir = fs.mkdtempSync(path.join(os.homedir(), '.zn-test-bin-'));
+  const dir = userWritableDir('.zn-test-bin-');
   const saved = process.env.PATH;
   let c = null;
   try {
@@ -399,7 +413,7 @@ test('daemon: an approved executable rewritten in place loses its approval', asy
 
 test('daemon: re-approval says the program changed; the opened file must match', async () => {
   const exe = require('../lib/exe');
-  const dir = fs.mkdtempSync(path.join(os.homedir(), '.zn-test-bin2-'));
+  const dir = userWritableDir('.zn-test-bin2-');
   let c = null;
   try {
     const bin = path.join(dir, POSIX ? 'zn-chg-tool' : 'zn-chg-tool.cmd');
