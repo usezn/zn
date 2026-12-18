@@ -403,4 +403,48 @@ mod tests {
         let peak = peak.load(Ordering::SeqCst);
         assert!((1..=2).contains(&peak), "peak concurrency was {peak}");
     }
+
+    #[test]
+    fn a_zero_rate_on_the_bucket_allows_one_message_a_second() {
+        // MessageRate::new clamps to at least one token, so a bucket built with 0 is 1 per second
+        // (WsLimits::new maps 0 to the default instead, which is tested above).
+        let r = MessageRate::new(0);
+        let t0 = Instant::now();
+        assert!(r.allow_at(t0));
+        assert!(!r.allow_at(t0 + Duration::from_millis(500)));
+        assert!(r.allow_at(t0 + Duration::from_secs(1)));
+        assert!(!r.allow_at(t0 + Duration::from_secs(1)));
+    }
+
+    /// Every processing slot is taken and none frees up within SLOT_WAIT: the connection is closed
+    /// with 1013 "try again later", not 1008, and the message is not processed.
+    #[tokio::test]
+    async fn a_message_that_gets_no_slot_closes_the_socket_with_1013() {
+        let (now, peak) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let limits = WsLimits::new(1, 50);
+        // Hold the only slot for the whole test.
+        let _held = limits.acquire().await.expect("the first slot is free");
+        let url = spawn(limits, now.clone(), peak.clone()).await;
+        let (mut ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+        ws.send(ClientMessage::text("busy")).await.unwrap();
+        let mut close = None;
+        let _ = tokio::time::timeout(SLOT_WAIT + Duration::from_secs(10), async {
+            while let Some(Ok(m)) = ws.next().await {
+                match m {
+                    ClientMessage::Close(Some(f)) => {
+                        close = Some((u16::from(f.code), f.reason.to_string()));
+                        break;
+                    }
+                    ClientMessage::Text(t) => panic!("a busy gateway must not answer: {t}"),
+                    _ => {}
+                }
+            }
+        })
+        .await;
+        assert_eq!(
+            close,
+            Some((CLOSE_TRY_AGAIN_LATER, BUSY_REASON.to_string()))
+        );
+        assert_eq!(peak.load(Ordering::SeqCst), 0, "the handler never ran");
+    }
 }

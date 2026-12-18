@@ -41,10 +41,14 @@ async fn spawn_server(cfg: ServerConfig) -> std::net::SocketAddr {
 
 /// Send `len` bytes of text; return true when the server echoed it back.
 async fn echoed(addr: std::net::SocketAddr, len: usize) -> bool {
+    echoed_payload(addr, "a".repeat(len)).await
+}
+
+/// Send `payload` as one text message; return true when the server echoed it back.
+async fn echoed_payload(addr: std::net::SocketAddr, payload: String) -> bool {
     let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{}/ws", addr))
         .await
         .unwrap();
-    let payload = "a".repeat(len);
     // The send may fail when the server has already closed the socket.
     let _ = ws.send(ClientMessage::Text(payload.clone().into())).await;
     let result = tokio::time::timeout(Duration::from_secs(5), async {
@@ -122,4 +126,25 @@ async fn message_exactly_at_the_message_limit_is_echoed() {
 async fn message_one_byte_over_the_message_limit_closes_the_socket() {
     let addr = spawn_server(small_limits(2048, 2048)).await;
     assert!(!echoed(addr, 2049).await);
+}
+
+#[tokio::test]
+async fn multibyte_message_exactly_at_the_limit_is_echoed() {
+    // "é" is two bytes: 1024 of them are exactly the 2048-byte limit.
+    let addr = spawn_server(small_limits(2048, 2048)).await;
+    assert!(echoed_payload(addr, "é".repeat(1024)).await);
+}
+
+#[tokio::test]
+async fn multibyte_message_one_char_over_the_limit_closes_the_socket() {
+    // One more two-byte char makes 2050 bytes, which is over the 2048-byte limit.
+    let addr = spawn_server(small_limits(2048, 2048)).await;
+    assert!(!echoed_payload(addr, "é".repeat(1025)).await);
+}
+
+#[tokio::test]
+async fn multibyte_message_one_byte_over_the_limit_closes_the_socket() {
+    // 1024 two-byte chars plus one ASCII byte: 2049 bytes, so the character count alone is not the limit.
+    let addr = spawn_server(small_limits(2048, 2048)).await;
+    assert!(!echoed_payload(addr, format!("{}a", "é".repeat(1024))).await);
 }
