@@ -1105,3 +1105,292 @@ def test_windows_key_path_with_a_dot_dot_is_refused(tmp_path):
         assert len(ea.load_or_create_hmac_key(str(key), create=False)) == 32
     finally:
         trust._reset_windows_acl_test_hooks()
+
+
+# --- Windows tools come from the kernel's SystemRoot link, never from the SystemRoot variable ---
+
+KERNEL_PS = "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"
+
+
+def _plant_windows_tools(tmp_path):
+    evil = tmp_path / "evil-root"
+    for rel in ("System32/whoami.exe", "System32/icacls.exe", "System32/WindowsPowerShell/v1.0/powershell.exe"):
+        p = evil / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("planted", encoding="utf-8")
+    return evil
+
+
+def test_windows_acl_tools_ignore_a_hostile_systemroot(tmp_path, monkeypatch):
+    from zn_gate import _winacl
+    from zn_gate import evidence_trust as trust
+
+    evil = _plant_windows_tools(tmp_path)
+    monkeypatch.setenv("SystemRoot", str(evil))
+    monkeypatch.setenv("windir", str(evil))
+    monkeypatch.setattr(_winacl, "system_powershell", lambda: KERNEL_PS)
+    calls = []
+
+    def fake_run(argv, **kw):
+        calls.append((list(argv), dict(kw.get("env") or {})))
+        script = argv[-1]
+        if "WindowsIdentity" in script:
+            out = OWNER_SID
+        elif "GetSecurityDescriptorSddlForm" in script:
+            out = "O:" + OWNER_SID + "G:" + OWNER_SID + OWNER_ONLY
+        else:
+            out = ""
+        return subprocess.CompletedProcess(argv, 0, stdout=out, stderr="")
+
+    monkeypatch.setattr(_winacl.subprocess, "run", fake_run)
+    trust._set_windows_acl_test_hooks(platform="nt")
+    try:
+        assert trust._current_windows_user_sid() == OWNER_SID
+        assert trust._read_windows_sddl(str(tmp_path)).endswith(OWNER_ONLY)
+        trust._set_windows_owner_only_dir_acl(str(tmp_path), OWNER_SID)
+        assert trust.sddl_owner_only_violation(trust._read_windows_sddl(str(tmp_path)), OWNER_SID) is None
+    finally:
+        trust._reset_windows_acl_test_hooks()
+    assert len(calls) == 4
+    for argv, env in calls:
+        assert argv[0] == KERNEL_PS
+        assert env["SystemRoot"] == "C:\\Windows"
+        assert not any(str(evil) in a for a in argv)
+        assert str(evil) not in env.values()
+    assert not hasattr(trust, "_windows_system_tool")
+
+
+def test_system_powershell_is_resolved_through_the_kernel_link_not_the_environment(tmp_path, monkeypatch):
+    import types
+
+    from zn_gate import _winacl
+
+    evil = _plant_windows_tools(tmp_path)
+    monkeypatch.setenv("SystemRoot", str(evil))
+    asked = []
+
+    def fake_realpath(p):
+        asked.append(p)
+        return "\\\\?\\" + KERNEL_PS
+
+    fake_os = types.SimpleNamespace(name="nt", environ=os.environ,
+                                    path=types.SimpleNamespace(realpath=fake_realpath, isfile=lambda p: True))
+    monkeypatch.setattr(_winacl, "os", fake_os)
+    assert _winacl.system_powershell() == KERNEL_PS
+    assert asked == ["\\\\?\\GLOBALROOT\\SystemRoot\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"]
+    # A path that resolves outside a System32 PowerShell is refused.
+    fake_os.path.realpath = lambda p: str(evil / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe")
+    assert _winacl.system_powershell() is None
+
+
+def test_windows_tool_child_gets_systemroot_from_the_resolved_path(monkeypatch, tmp_path):
+    from zn_gate import _winacl
+
+    monkeypatch.setenv("SystemRoot", str(tmp_path / "evil-root"))
+    seen = {}
+
+    def fake_run(argv, **kw):
+        seen.update(kw["env"])
+        return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(_winacl.subprocess, "run", fake_run)
+    _winacl._default_run("D:\\Win\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", [], {})
+    assert seen["SystemRoot"] == "D:\\Win"
+    assert _winacl.windows_dir_of(str(tmp_path / "x.exe")) is None
+
+
+@pytest.mark.skipif(os.name != "nt", reason="real Windows ACL tools")
+def test_windows_real_tools_ignore_a_hostile_systemroot(tmp_path, monkeypatch):
+    from zn_gate import _winacl
+    from zn_gate import evidence_trust as trust
+
+    evil = _plant_windows_tools(tmp_path)
+    monkeypatch.setenv("SystemRoot", str(evil))
+    trust._reset_windows_acl_test_hooks()
+    sid = trust._current_windows_user_sid()
+    assert _winacl._SID_RE.match(sid)
+    assert str(evil) not in (_winacl.system_powershell() or "")
+    d = trust.make_private_tempdir("zn-test-")
+    try:
+        assert _winacl.problems(trust._read_windows_sddl(d), sid, _winacl.local_account_sids) == []
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+        trust._reset_windows_acl_test_hooks()
+
+
+# --- The openssl fallback's temporary folder is made owner-only and checked first ---
+
+
+def _shared_temp(monkeypatch, tmp_path):
+    import tempfile
+
+    base = tmp_path / "shared-temp"
+    base.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(base))
+    return base
+
+
+def test_windows_private_tempdir_gets_an_owner_only_acl_before_use(tmp_path, monkeypatch):
+    from zn_gate import evidence_trust as trust
+
+    base = _shared_temp(monkeypatch, tmp_path)
+    fixed = set()
+
+    def set_acl(d, sid):
+        assert os.listdir(d) == [] and sid == OWNER_SID
+        fixed.add(d)
+
+    trust._set_windows_acl_test_hooks(
+        platform="nt", user_sid=lambda: OWNER_SID, set_dir_acl=set_acl,
+        read_sddl=lambda p: OWNER_ONLY if p in fixed else SHARED,
+    )
+    try:
+        d = trust.make_private_tempdir("zn-ed25519-")
+        assert fixed == {d} and os.path.dirname(d) == str(base)
+    finally:
+        trust._reset_windows_acl_test_hooks()
+
+
+@pytest.mark.parametrize("failure", ["cannot-set", "still-shared"])
+def test_windows_private_tempdir_fails_closed_and_is_removed(tmp_path, monkeypatch, failure):
+    from zn_gate import evidence_trust as trust
+
+    base = _shared_temp(monkeypatch, tmp_path)
+
+    def set_acl(d, sid):
+        if failure == "cannot-set":
+            raise OSError("access denied")
+
+    trust._set_windows_acl_test_hooks(platform="nt", user_sid=lambda: OWNER_SID, set_dir_acl=set_acl,
+                                      read_sddl=lambda p: SHARED)
+    try:
+        with pytest.raises(ValueError, match="Refused temporary folder|grants access"):
+            trust.make_private_tempdir("zn-ed25519-")
+    finally:
+        trust._reset_windows_acl_test_hooks()
+    assert os.listdir(base) == []
+
+
+def _force_openssl_fallback(monkeypatch):
+    for mod in ("cryptography", "cryptography.hazmat.primitives.asymmetric.ed25519",
+                "cryptography.hazmat.primitives.serialization"):
+        monkeypatch.setitem(sys.modules, mod, None)
+    monkeypatch.setattr(ea, "_find_openssl", lambda: "C:\\Program Files\\OpenSSL-Win64\\bin\\openssl.exe")
+
+
+@pytest.mark.parametrize("op", ["sign", "verify"])
+def test_windows_openssl_fallback_refuses_a_temp_folder_it_cannot_make_private(tmp_path, monkeypatch, op):
+    from zn_gate import evidence_trust as trust
+
+    base = _shared_temp(monkeypatch, tmp_path)
+    _force_openssl_fallback(monkeypatch)
+    ran = []
+    monkeypatch.setattr(ea.subprocess, "run", lambda *a, **k: ran.append(a))
+    keys = tmp_path / "keys"
+    keys.mkdir()
+    key = keys / ("ed.priv.pem" if op == "sign" else "ed.pub.pem")
+    key.write_text("-----BEGIN %s KEY-----\nAAAA\n-----END %s KEY-----\n" % (("PRIVATE",) * 2 if op == "sign" else ("PUBLIC",) * 2),
+                   encoding="utf-8")
+
+    def set_acl(d, sid):
+        raise OSError("access denied")
+
+    trust._set_windows_acl_test_hooks(platform="nt", user_sid=lambda: OWNER_SID, set_dir_acl=set_acl,
+                                      read_sddl=lambda p: SHARED if p.startswith(str(base)) else OWNER_ONLY)
+    try:
+        with pytest.raises(ea.ExportSignError, match="Cannot use openssl"):
+            if op == "sign":
+                ea._ed25519_sign(b"export statement", str(key))
+            else:
+                ea._ed25519_verify(b"export statement", ea._b64u_encode(b"\x01" * 64), "0" * 16, str(key))
+    finally:
+        trust._reset_windows_acl_test_hooks()
+    assert ran == [] and os.listdir(base) == []
+
+
+def test_windows_openssl_fallback_writes_the_message_only_after_the_acl_is_checked(tmp_path, monkeypatch):
+    from zn_gate import evidence_trust as trust
+
+    base = _shared_temp(monkeypatch, tmp_path)
+    _force_openssl_fallback(monkeypatch)
+    keys = tmp_path / "keys"
+    keys.mkdir()
+    key = keys / "ed.priv.pem"
+    key.write_text("-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n", encoding="utf-8")
+    fixed = set()
+    seen = []
+
+    def set_acl(d, sid):
+        assert os.listdir(d) == []
+        fixed.add(d)
+
+    def fake_run(argv, **kw):
+        tmp_dirs = os.listdir(base)
+        seen.append(tmp_dirs)
+        assert len(tmp_dirs) == 1 and os.path.join(str(base), tmp_dirs[0]) in fixed
+        return subprocess.CompletedProcess(argv, 1, stdout=b"", stderr=b"")
+
+    monkeypatch.setattr(ea.subprocess, "run", fake_run)
+    trust._set_windows_acl_test_hooks(platform="nt", user_sid=lambda: OWNER_SID, set_dir_acl=set_acl,
+                                      read_sddl=lambda p: SHARED if p.startswith(str(base)) and p not in fixed else OWNER_ONLY)
+    try:
+        with pytest.raises(ea.ExportSignError, match="Could not derive"):
+            ea._ed25519_sign(b"export statement", str(key))
+    finally:
+        trust._reset_windows_acl_test_hooks()
+    assert len(seen) == 1 and os.listdir(base) == []
+
+
+# --- The HMAC key is written in full or not at all ---
+
+
+def test_new_hmac_key_is_written_in_full_despite_short_writes(tmp_path, monkeypatch):
+    real_write = os.write
+    sizes = []
+
+    def short_write(fd, data):
+        sizes.append(len(data))
+        return real_write(fd, bytes(data[:7]))
+
+    key = tmp_path / "keys" / "k.key"
+    monkeypatch.setattr(ea.os, "write", short_write)
+    created = ea.load_or_create_hmac_key(str(key))
+    monkeypatch.undo()
+    assert len(sizes) > 1
+    assert key.read_bytes() == (created.hex() + "\n").encode("ascii")
+    assert ea.load_or_create_hmac_key(str(key), create=False) == created
+
+
+@pytest.mark.parametrize("mode", ["error", "zero"])
+def test_failed_hmac_key_write_removes_the_partial_key(tmp_path, monkeypatch, mode):
+    real_write = os.write
+    calls = []
+
+    def failing_write(fd, data):
+        calls.append(len(data))
+        if len(calls) == 1:
+            return real_write(fd, bytes(data[:5]))
+        if mode == "error":
+            raise OSError(28, "No space left on device")
+        return 0
+
+    key = tmp_path / "keys" / "k.key"
+    monkeypatch.setattr(ea.os, "write", failing_write)
+    with pytest.raises(ea.ExportSignError, match="Cannot write signing key"):
+        ea.load_or_create_hmac_key(str(key))
+    monkeypatch.undo()
+    assert not key.exists()
+
+
+def test_checkpoint_local_sids_hook_result_is_validated():
+    from zn_gate import evidence_checkpoints as ck
+
+    good = {"LA": "S-1-5-21-1-2-3-500", "LG": "S-1-5-21-1-2-3-501"}
+    try:
+        ck._set_windows_acl_test_hooks(local_sids=lambda: good)
+        assert ck._local_windows_account_sids() == good
+        for bad in (None, ["LA"], {"LA": 500}, "S-1-5-21-1-2-3-500"):
+            ck._set_windows_acl_test_hooks(local_sids=lambda bad=bad: bad)
+            assert ck._local_windows_account_sids() is None
+    finally:
+        ck._reset_windows_acl_test_hooks()

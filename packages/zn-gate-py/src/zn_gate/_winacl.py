@@ -77,8 +77,17 @@ def _str_env(env: Dict[str, Any]) -> Dict[str, str]:
     return {str(k): os.fspath(v) if isinstance(v, os.PathLike) else str(v) for k, v in env.items() if v is not None}
 
 
+def windows_dir_of(powershell: str) -> Optional[str]:
+    """The Windows folder that holds the system PowerShell path given (as system_powershell returns it); None otherwise."""
+    if not _PS_RE.match(str(powershell or "")):
+        return None
+    return ntpath.dirname(ntpath.dirname(ntpath.dirname(ntpath.dirname(powershell))))
+
+
 def _default_run(file: str, args: List[str], env: Dict[str, str]) -> Dict[str, Any]:
-    child = {"SystemRoot": os.environ.get("SystemRoot") or os.environ.get("windir") or "C:\\Windows"}
+    # SystemRoot for the child comes from the PowerShell path resolved through the kernel link, never from this
+    # process's environment, which another program may have set to a folder it controls.
+    child = {"SystemRoot": windows_dir_of(file) or "C:\\Windows"}
     child["PSModulePath"] = ntpath.join(ntpath.dirname(file), "Modules")
     child.update(_str_env(env))
     try:

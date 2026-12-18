@@ -17,6 +17,7 @@ folder must be readable only by the current account, SYSTEM and Administrators.
 from __future__ import annotations
 
 import base64
+import errno
 import hashlib
 import hmac
 import json
@@ -26,7 +27,6 @@ import secrets
 import shutil
 import stat
 import subprocess
-import tempfile
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -610,11 +610,21 @@ def load_or_create_hmac_key(key_path: str, *, create: bool = True) -> bytes:
     except OSError as e:
         raise ExportSignError(f"Cannot create signing key {key_path}: {e.strerror or e}") from e
     try:
-        if os.name == "posix":
-            os.fchmod(fd, 0o600)
-        os.write(fd, payload)
-    finally:
-        os.close(fd)
+        try:
+            if os.name == "posix":
+                os.fchmod(fd, 0o600)
+            _write_all(fd, payload)
+        finally:
+            os.close(fd)
+    except BaseException as e:
+        # A partial key would be read back as a different (or invalid) key later: remove it.
+        try:
+            os.unlink(key_path)
+        except OSError:
+            pass
+        if isinstance(e, OSError):
+            raise ExportSignError(f"Cannot write signing key {key_path}: {e.strerror or e}") from e
+        raise
     try:
         _assert_key_private(key_path)
     except ExportSignError:
@@ -624,6 +634,26 @@ def load_or_create_hmac_key(key_path: str, *, create: bool = True) -> bytes:
             pass
         raise
     return key_bytes
+
+
+def _write_all(fd: int, data: bytes) -> None:
+    """Writes every byte of data to fd; os.write may write fewer bytes than asked. Raises OSError."""
+    view = memoryview(data)
+    while view:
+        n = os.write(fd, view)
+        if not isinstance(n, int) or n <= 0 or n > len(view):
+            raise OSError(errno.EIO, "the signing key could not be written in full")
+        view = view[n:]
+
+
+def _openssl_tempdir() -> str:
+    """A private temporary folder for the openssl fallback (owner-only, checked; see evidence_trust)."""
+    try:
+        return _trust.make_private_tempdir("zn-ed25519-")
+    except ValueError as e:
+        raise ExportSignError(f"Cannot use openssl: {e}") from e
+    except OSError as e:
+        raise ExportSignError(f"Cannot use openssl: no private temporary folder ({e.strerror or e}).") from e
 
 
 def hmac_kid(key_bytes: bytes) -> str:
@@ -709,10 +739,8 @@ def _ed25519_sign(message: bytes, key_path: str) -> Tuple[str, str]:
     openssl = _find_openssl()
     if not openssl:
         raise ExportSignError("Ed25519 signing requires the 'cryptography' package or a trusted 'openssl' binary.")
-    tmp_dir = tempfile.mkdtemp(prefix="zn-ed25519-")
+    tmp_dir = _openssl_tempdir()
     try:
-        if os.name == "posix":
-            os.chmod(tmp_dir, 0o700)
         msg_path = os.path.join(tmp_dir, "msg.bin")
         sig_path = os.path.join(tmp_dir, "sig.bin")
         with open(msg_path, "wb") as f:
@@ -787,10 +815,8 @@ def _ed25519_verify(message: bytes, sig_b64u: str, expected_kid: str, key_path: 
     openssl = _find_openssl()
     if not openssl:
         raise ExportSignError("Ed25519 verification requires the 'cryptography' package or a trusted 'openssl' binary.")
-    tmp_dir = tempfile.mkdtemp(prefix="zn-ed25519-")
+    tmp_dir = _openssl_tempdir()
     try:
-        if os.name == "posix":
-            os.chmod(tmp_dir, 0o700)
         msg_path = os.path.join(tmp_dir, "msg.bin")
         sig_path = os.path.join(tmp_dir, "sig.bin")
         pub_pem_path = os.path.join(tmp_dir, "pub.pem")

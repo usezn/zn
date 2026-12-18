@@ -470,7 +470,10 @@ def _local_windows_account_sids() -> dict[str, str] | None:
     """This machine's built-in Administrator and Guest SIDs (SDDL aliases LA and LG), read from the system; None if unknown."""
     hook = _WIN_HOOKS.get("local_sids")
     if callable(hook):
-        return hook()
+        res = hook()
+        if isinstance(res, dict) and all(isinstance(k, str) and isinstance(v, str) for k, v in res.items()):
+            return {str(k): str(v) for k, v in res.items()}
+        return None  # anything else is unknown: the aliases then match no account
     return _winacl.local_account_sids()
 
 
