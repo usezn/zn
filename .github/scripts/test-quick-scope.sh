@@ -93,11 +93,14 @@ check pull_request next .github/scripts/check-action-inputs.mjs "changelog actio
 check pull_request next .github/scripts/check-heavy-jobs-gating.mjs "changelog timeouts"
 check pull_request next .github/package-lint-requirements.txt "changelog packagelint"
 check pull_request next .pre-commit-hooks.yaml "changelog hooks"
+check pull_request next .github/scripts/test-cache-deleted-branches.sh "changelog cachetests shellcheck"
+check pull_request next .github/scripts/cache-superseded.sh "changelog cachetests shellcheck"
+check pull_request next .github/workflows/cache-cleanup.yml "changelog cachetests timeouts wfformat wfheader"
 check pull_request next .typos.toml "changelog typos"
 check pull_request next .github/lychee.toml "changelog links"
-check pull_request next .github/workflows/quick-checks.yml "changelog markdownlint typos links shellcheck wfheader timeouts wfformat actioninputs packagelint hooks snippets scopetest doclinks fragmentnames"
+check pull_request next .github/workflows/quick-checks.yml "changelog markdownlint typos links shellcheck wfheader timeouts wfformat actioninputs packagelint hooks snippets cachetests scopetest doclinks fragmentnames"
 check pull_request next .github/scripts/test-quick-scope.sh "changelog shellcheck scopetest"
-check push refs/heads/next .github/scripts/quick-scope.sh "markdownlint typos links shellcheck wfheader timeouts wfformat actioninputs packagelint hooks snippets scopetest doclinks fragmentnames"
+check push refs/heads/next .github/scripts/quick-scope.sh "markdownlint typos links shellcheck wfheader timeouts wfformat actioninputs packagelint hooks snippets cachetests scopetest doclinks fragmentnames"
 check pull_request release/1.0 src/lib.rs "changelog"
 check pull_request feature-base docs/cli.md "changelog"
 check push refs/heads/main docs/cli.md "markdownlint doclinks snippets"
@@ -108,14 +111,14 @@ check push refs/heads/release/1.0 docs/cli.md ""
 
 # Manual runs run everything but the changelog check (pull requests only), the schedule runs only the doc snippets.
 out="$(cd "$work" && EVENT_NAME=workflow_dispatch bash "$script")"
-{ [ "$(printf '%s\n' "$out" | grep -c '=true$')" = 15 ] && printf '%s\n' "$out" | grep -qx 'changelog=false'; } || { echo "FAIL workflow_dispatch"; fail=1; }
+{ [ "$(printf '%s\n' "$out" | grep -c '=true$')" = 16 ] && printf '%s\n' "$out" | grep -qx 'changelog=false'; } || { echo "FAIL workflow_dispatch"; fail=1; }
 out="$(cd "$work" && EVENT_NAME=schedule bash "$script")"
 if ! { [ "$(printf '%s\n' "$out" | grep -c '=true$')" = 2 ] && printf '%s\n' "$out" | grep -qx 'snippets=true'; }; then
   echo "FAIL schedule"; fail=1
 fi
 # No usable base: run everything (the changelog check still needs a pull request).
 out="$(cd "$work" && EVENT_NAME=push REF=refs/heads/main BEFORE=0000000000000000000000000000000000000000 bash "$script")"
-{ [ "$(printf '%s\n' "$out" | grep -c '=true$')" = 15 ] && printf '%s\n' "$out" | grep -qx 'changelog=false'; } || { echo "FAIL push without before"; fail=1; }
+{ [ "$(printf '%s\n' "$out" | grep -c '=true$')" = 16 ] && printf '%s\n' "$out" | grep -qx 'changelog=false'; } || { echo "FAIL push without before"; fail=1; }
 
 [ "$fail" = 0 ] && echo "quick-scope: all cases pass"
 exit "$fail"

@@ -6,14 +6,16 @@
 # Output (stdout), tab separated: id, ref, size in bytes, for each cache of a deleted branch.
 # Only refs/heads/<branch> refs are considered. Merge queue refs (refs/heads/gh-readonly-queue/...),
 # pull request refs and tags are never listed here, and nothing is ever deleted here.
-# main and next are never listed. If the branch list is empty (listing failed), nothing is listed.
+# main and next are never listed.
+# The branch file must list both main and next. Any other list (empty, failed or truncated) is refused:
+# nothing is listed and the exit status is 1, so the caches of live branches cannot be taken for deleted ones.
 set -euo pipefail
 
 branches="${1:?usage: cache-deleted-branches.sh <branches file> < caches.tsv}"
-if [ ! -s "$branches" ]; then
-  echo "empty branch list; nothing listed" >&2
+if ! grep -Fxq main "$branches" 2>/dev/null || ! grep -Fxq next "$branches" 2>/dev/null; then
+  echo "branch list lacks main or next (empty, failed or truncated); refusing to list any cache" >&2
   cat > /dev/null
-  exit 0
+  exit 1
 fi
 
 awk -F '\t' -v branches="$branches" '

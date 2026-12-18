@@ -44,7 +44,7 @@ case "$args" in
   *matching-refs*) echo refs/heads/gh-readonly-queue/main/pr-10-def ;;
   *"branches?"*)
     if [ -n "${BRANCHES_FAIL:-}" ]; then echo "HTTP 500" >&2; exit 1; fi
-    printf 'main\nfeature/live\n' ;;
+    printf 'main\nnext\nfeature/live\n' ;;
   *"actions/caches"*".key"*) cat "$FULL_FIXTURE" ;;
   *"actions/caches"*) cat "$LIST_FIXTURE" ;;
   *) echo "UNEXPECTED $args" >&2; exit 2 ;;
