@@ -220,8 +220,9 @@ def test_rotation_handoff_and_partial_step4_recovery(tmp_path: Path) -> None:
     k1_pub = ck.load_trusted_key_map(key_dir)[k1_fp]
     tdir = Path(key_dir) / "trusted" / k1_pub["key_id"]
     tdir.mkdir(parents=True, exist_ok=True)
-    (tdir / "ed25519.pub").write_text(k1_pub["ed_pub_pem"], encoding="utf-8", newline="\n")
-    (tdir / "mldsa65.pub").write_text(k1_pub["mldsa_pub_pem"], encoding="utf-8", newline="\n")
+    # K1 is still the active key: archive its public key files byte for byte.
+    shutil.copyfile(os.path.join(key_dir, ck.KEY_FILES["ed_pub"]), tdir / "ed25519.pub")
+    shutil.copyfile(os.path.join(key_dir, ck.KEY_FILES["mldsa_pub"]), tdir / "mldsa65.pub")
     os.replace(os.path.join(key_dir, ck.PENDING_FILES["ed_priv"]), os.path.join(key_dir, ck.KEY_FILES["ed_priv"]))
     os.replace(os.path.join(key_dir, ck.PENDING_FILES["ed_pub"]), os.path.join(key_dir, ck.KEY_FILES["ed_pub"]))
 
