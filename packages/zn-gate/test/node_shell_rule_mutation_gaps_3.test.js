@@ -2,7 +2,7 @@
 
 process.env.ZN_STATS = 'off';
 
-// Pins for guards of the shell rules and their adapters that no other test fixed: shell variable tracking, nesting limits, PowerShell patterns, the unknown-tool shell path of the hooks runner and the Copilot adapter. Nothing is run. Fictitious values only.
+// Pins for guards of the shell rules and their adapters that no other test fixed: shell variable tracking, nesting limits, PowerShell patterns, the unknown-tool shell path of the hooks runner, and the Copilot and Claude Code adapters. Nothing is run. Fictitious values only.
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -286,3 +286,55 @@ test('the tool name is read from either spelling, and a rewritten command is ref
   const restore = copilot.respond({ decision: 'allow', event: ev, updatedInput: { command: 'ls' }, kind: 'restore' });
   assert.equal(restore.permissionDecision, 'ask');
 });
+
+/* ------------------------------- Claude Code adapter ------------------------------- */
+
+test('an Edit lists the text it searches for and the text it writes', () => {
+  assert.deepEqual(claude.normalize(pre('Edit', { file_path: '/p/a.txt', old_string: 'a', new_string: 'b' })).input.texts,
+    [{ key: ['old_string'], value: 'a' }, { key: ['new_string'], value: 'b' }]);
+  assert.deepEqual(claude.normalize(pre('Write', { file_path: '/p/a.txt', content: 'c' })).input.texts, [{ key: ['content'], value: 'c' }]);
+});
+
+test('a notebook edit lists its new source, and only that', () => {
+  assert.deepEqual(claude.normalize(pre('NotebookEdit', { notebook_path: '/p/a.ipynb', new_source: 'x=1' })).input.texts,
+    [{ key: ['new_source'], value: 'x=1' }]);
+  assert.deepEqual(claude.normalize(pre('Read', { file_path: '/p/a.txt', new_source: 'x=1' })).input.texts, []);
+});
+
+test('an unknown tool whose command cannot be read is a shell call with no command', () => {
+  const ev = claude.normalize(pre('custom_tool', { x: { command: 5 } }));
+  assert.equal(ev.tool, 'bash');
+  assert.deepEqual(ev.input, { texts: [] });
+});
+
+test('an event that is not an object has no reading', () => {
+  assert.equal(claude.normalize(null), null);
+  assert.equal(claude.normalize('PreToolUse'), null);
+  assert.equal(claude.normalize(undefined), null);
+});
+
+test('tool input that is not an object counts as no arguments', () => {
+  assert.deepEqual(claude.normalize(pre('mcp__srv__tool', 'ls')).input.args, {});
+  assert.doesNotThrow(() => claude.normalize(pre('Bash', null)));
+  assert.equal(claude.normalize(pre('Bash', null)).input.command, undefined);
+});
+
+test('an answer for no event is no answer', () => {
+  assert.equal(claude.respond({ decision: 'deny', event: null }), null);
+  assert.equal(claude.respond({ decision: 'deny', event: { event: null } }), null);
+  assert.equal(claude.respond(undefined), null);
+});
+
+test('a configuration change and a prompt carry no tool', () => {
+  const cfg = claude.normalize({ hook_event_name: 'ConfigChange', source: 'user_settings', file_path: '/p/settings.json', cwd: WS });
+  assert.equal(cfg.tool, null);
+  assert.deepEqual(cfg.input, { texts: [] });
+  assert.equal(cfg.configSource, 'user_settings');
+  assert.equal(cfg.toolName, undefined);
+  const prompt = claude.normalize({ hook_event_name: 'UserPromptSubmit', prompt: 'hello', cwd: WS });
+  assert.equal(prompt.tool, null);
+  assert.deepEqual(prompt.input, { prompt: 'hello' });
+  assert.equal(prompt.toolName, undefined);
+  assert.equal(prompt.mcp, undefined);
+});
+
