@@ -2,11 +2,15 @@
 
 process.env.ZN_STATS = 'off';
 
-// Pins for how shell variables are tracked across a command line (lib/shell-vars.js). Nothing is run: commands are text the policy reads. Fictitious values only.
+// Pins for the shell variable tracking, the nesting limits and the PowerShell executable patterns. Nothing is run: commands are text the policy reads. Fictitious values only.
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { newScope, applyVariants } = require('../lib/shell-vars');
+const limits = require('../lib/nest-limits');
+const sq = require('../lib/shell-quote');
+const exe = require('../lib/exe');
+const copilot = require('../lib/agents/copilot');
 
 /* ------------------------------- shell variables ------------------------------- */
 
@@ -85,4 +89,34 @@ test('a { group stays open until a } closes it, other command words do not close
   apply(t, ['}']);
   apply(t, ['X=1']);
   assert.deepEqual(t.vars.get('X'), ['1']);
+});
+
+/* ------------------------------- limits and patterns ------------------------------- */
+
+test('the nesting limits have their documented values', () => {
+  assert.equal(limits.MAX_NEST_DEPTH, 6);
+  assert.equal(limits.MAX_NEST_NODES, 500);
+  assert.equal(limits.MAX_OUTPUT_NEST_DEPTH, 256);
+});
+
+test('the path scan reads six levels of nesting and refuses the seventh', () => {
+  const nest = (n, leaf) => { let o = leaf; for (let i = 0; i < n; i++) o = { a: o }; return o; };
+  assert.deepEqual(copilot.pathsOf(nest(6, { path: '/x/y' })), { paths: ['/x/y'], bad: false });
+  assert.equal(copilot.pathsOf(nest(7, { path: '/x/y' })).bad, true);
+});
+
+test('only the system PowerShell, found from the start of the path, is accepted', (t) => {
+  const saved = exe.systemPowerShell;
+  t.after(() => { exe.systemPowerShell = saved; });
+  exe.systemPowerShell = () => 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe';
+  assert.equal(sq.powershellExe('win32'), 'C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe');
+  // A path that only ENDS like the system one (a folder in a user area named after a drive) is not it.
+  exe.systemPowerShell = () => 'C:\\Temp\\Evil\\D:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe';
+  assert.throws(() => sq.powershellExe('win32'), /Windows PowerShell .* was not found/);
+});
+
+test('a hook command that names the system folder in lower case is read back', () => {
+  const c = 'C:/Windows/system32/WindowsPowerShell/v1.0/powershell.exe -NoProfile -NonInteractive -Command "& \'x\'"';
+  assert.equal(sq.windowsCommandScript(c), "& 'x'");
+  assert.equal(sq.readableWindowsCommand(c), c);
 });
