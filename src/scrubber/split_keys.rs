@@ -205,9 +205,36 @@ fn prefixes_in(text: &str) -> Vec<(usize, usize)> {
     out
 }
 
+/// A byte that cannot continue a value: after `ab==` it ends the token, so `==` was padding.
+fn ends_token(c: u8) -> bool {
+    c.is_ascii_whitespace()
+        || matches!(
+            c,
+            b'"' | b'\''
+                | b';'
+                | b','
+                | b'.'
+                | b')'
+                | b']'
+                | b'}'
+                | b'<'
+                | b'>'
+                | b'|'
+                | b'&'
+                | b'#'
+                | b'`'
+        )
+}
+
 /// The text at `p` starts a `NAME=` or `NAME:` assignment (not base64 padding such as `ab==`
-/// at the end of a line, or right before a space or a character that ends a token, as an Azure
-/// `AccountKey=` value ends in prose or in a connection string: `...ab== to`, `...ab==;`).
+/// at the end of a line).
+///
+/// `==` written right after a name (`ab==`, no space before it) is base64 padding, not an
+/// assignment operator, when what follows it ends a token: the end of the text, white space, a
+/// quote, or one of `; , . ) ] } < > | & # \``. That is how an Azure `AccountKey=` value ends in
+/// prose or in a connection string (`...ab== to`, `...ab==;`, `"...ab=="`). A value that goes on
+/// right after it (a letter, a digit, `_`, `(`, `[`, `{`, `$`, `-`, `+`, `/`...) keeps it an
+/// assignment: `NAME==value`. Only `=` can be padding: `x:=compute()` is always an assignment.
 fn starts_assignment(b: &[u8], p: usize) -> bool {
     let n = b.len();
     let mut i = p;
@@ -225,14 +252,11 @@ fn starts_assignment(b: &[u8], p: usize) -> bool {
     if i >= n || !matches!(b[i], b'=' | b':') {
         return false;
     }
+    let op = b[i];
     i += 1;
     if b.get(i) == Some(&b'=') {
-        // `ab==` then the end of the token (no value goes on after it): padding.
-        if name_end + 1 == i
-            && !b
-                .get(i + 1)
-                .is_some_and(|&c| is_wrap(c) || c == b'"' || c == b'\'')
-        {
+        // `ab==` and then the end of the token: padding, not an assignment.
+        if op == b'=' && name_end + 1 == i && b.get(i + 1).is_none_or(|&c| ends_token(c)) {
             return false;
         }
         let mut j = i + 1;
@@ -881,5 +905,99 @@ mod tests {
         let code = "result = compute_the_total\nif a == b and c==d:\n    total_value == other\n";
         assert_eq!(Scrubber::scrub(code), code);
         assert_eq!(Scrubber::redact_for_log(code), code);
+    }
+
+    #[test]
+    fn padding_after_a_name_ends_the_token_but_a_value_after_it_is_an_assignment() {
+        for ended in [
+            "ab==",
+            "ab== to",
+            "ab==\tto",
+            "ab==\n",
+            "ab==\r\nnext",
+            "ab==;",
+            "ab==,",
+            "ab==.",
+            "ab==)",
+            "ab==]",
+            "ab==}",
+            "ab==\"",
+            "ab=='",
+            "ab==<",
+            "ab==|",
+            "ab==&",
+        ] {
+            assert!(!super::starts_assignment(ended.as_bytes(), 0), "{ended:?}");
+        }
+        for assign in [
+            "NAME==value",
+            "NAME==1",
+            "NAME==_v",
+            "NAME==(1)",
+            "NAME==[1]",
+            "NAME=={1}",
+            "NAME==$v",
+            "x:=compute()",
+            "x:= compute()",
+            "x := compute()",
+            "a == b",
+            "NAME=value",
+            "NAME: value",
+        ] {
+            assert!(super::starts_assignment(assign.as_bytes(), 0), "{assign:?}");
+        }
+    }
+
+    #[test]
+    fn azure_account_key_cut_by_a_line_break_is_redacted_whatever_follows_the_padding() {
+        let key = format!("AccountKey=FAKE{}==", body(82, ALNUM));
+        let n = key.len();
+        for at in [12, 30, 50, n - 10, n - 3] {
+            let (a, b) = (&key[..at], &key[at..]);
+            for tail in [
+                "",
+                " to connect.",
+                "\tto connect",
+                ";Suffix=x",
+                ", next",
+                ".",
+                ")",
+                "\"",
+                "\n",
+                "\nmore prose here",
+            ] {
+                let ctx = format!("Use \"{a}\n{b}{tail}");
+                for (api, out) in [
+                    ("scrub", Scrubber::scrub(&ctx)),
+                    ("redact_for_log", Scrubber::redact_for_log(&ctx)),
+                ] {
+                    assert!(
+                        leftover(&key, 11, &out).is_none(),
+                        "cut at {at}, tail {tail:?}, {api}: {out:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn code_after_a_wrapped_line_is_not_joined_onto_the_key_before_it() {
+        let key = format!("AccountKey=FAKE{}==", body(82, ALNUM));
+        let (a, b) = (&key[..40], &key[40..]);
+        for next in [
+            "x:=compute_the_total()",
+            "total_value==other_value_here",
+            "NAME==value_of_the_name",
+            "result:=compute_everything(a, b)",
+        ] {
+            let ctx = format!("Set {a}\n{b}\n{next}\n");
+            for (api, out) in [
+                ("scrub", Scrubber::scrub(&ctx)),
+                ("redact_for_log", Scrubber::redact_for_log(&ctx)),
+            ] {
+                assert!(out.ends_with(&format!("\n{next}\n")), "{api}: {out:?}");
+                assert!(leftover(&key, 11, &out).is_none(), "{api}: {out:?}");
+            }
+        }
     }
 }
