@@ -205,41 +205,27 @@ fn prefixes_in(text: &str) -> Vec<(usize, usize)> {
     out
 }
 
-/// A byte that cannot continue a value: after `ab==` it ends the token, so `==` was padding.
-fn ends_token(c: u8) -> bool {
-    c.is_ascii_whitespace()
+/// A byte that starts the value of an assignment written `NAME==value`: an ASCII letter or digit,
+/// or one of `_ ( [ { $ - + / = %`. Any other byte is not one of them.
+fn starts_value(c: u8) -> bool {
+    c.is_ascii_alphanumeric()
         || matches!(
             c,
-            b'"' | b'\''
-                | b'`'
-                | b';'
-                | b','
-                | b'.'
-                | b':'
-                | b'?'
-                | b'!'
-                | b'@'
-                | b'\\'
-                | b')'
-                | b']'
-                | b'}'
-                | b'<'
-                | b'>'
-                | b'|'
-                | b'&'
-                | b'#'
+            b'_' | b'(' | b'[' | b'{' | b'$' | b'-' | b'+' | b'/' | b'=' | b'%'
         )
 }
 
 /// The text at `p` starts a `NAME=` or `NAME:` assignment (not base64 padding such as `ab==`
 /// at the end of a line).
 ///
-/// `==` written right after a name (`ab==`, no space before it) is base64 padding, not an
-/// assignment operator, when what follows it ends a token: the end of the text, white space, a
-/// quote, or one of `; , . : ? ! @ \\ ) ] } < > | & #` or a backtick. That is how an Azure `AccountKey=` value ends in
-/// prose or in a connection string (`...ab== to`, `...ab==;`, `"...ab=="`). A value that goes on
-/// right after it (a letter, a digit, `_`, `(`, `[`, `{`, `$`, `-`, `+`, `/`...) keeps it an
-/// assignment: `NAME==value`. Only `=` can be padding: `x:=compute()` is always an assignment.
+/// `==` written right after a name (`ab==`, no space before it) is an assignment only when the
+/// byte after it starts a value: an ASCII letter or digit, or one of `_ ( [ { $ - + / = %`
+/// (`NAME==value`, `NAME==(1)`). After any other byte (the end of the text, white space,
+/// punctuation, and every byte of a non-ASCII character such as U+00A0, U+2028 or U+3000) it is
+/// base64 padding that ends the token, as an Azure `AccountKey=` value ends in prose, in a
+/// connection string or in a JSON string: `...ab== to`, `...ab==;`, `"...ab=="`, `...ab==:`.
+/// Only `=` can be padding: `x:=compute()` is always an assignment. The bytes are read one by
+/// one, never as text, so no character is cut.
 fn starts_assignment(b: &[u8], p: usize) -> bool {
     let n = b.len();
     let mut i = p;
@@ -261,7 +247,7 @@ fn starts_assignment(b: &[u8], p: usize) -> bool {
     i += 1;
     if b.get(i) == Some(&b'=') {
         // `ab==` and then the end of the token: padding, not an assignment.
-        if op == b'=' && name_end + 1 == i && b.get(i + 1).is_none_or(|&c| ends_token(c)) {
+        if op == b'=' && name_end + 1 == i && !b.get(i + 1).is_some_and(|&c| starts_value(c)) {
             return false;
         }
         let mut j = i + 1;
@@ -932,6 +918,15 @@ mod tests {
             "ab==|",
             "ab==&",
             "ab==:",
+            "ab==\u{2028}x",
+            "ab==\u{2029}x",
+            "ab==\u{a0}x",
+            "ab==\u{3000}x",
+            "ab==\u{200b}x",
+            "ab==\u{feff}x",
+            "ab==\u{e9}x",
+            "ab==\u{e9}",
+            "ab==\u{2028}",
             "ab==: x",
             "ab==:x",
             "ab==@host",
@@ -943,6 +938,7 @@ mod tests {
         }
         for assign in [
             "NAME==value",
+            "NAME==%41",
             "NAME==1",
             "NAME==_v",
             "NAME==(1)",
@@ -1023,6 +1019,41 @@ mod tests {
                 for ctx in [
                     format!("Use {a}\n{b}{tail}"),
                     format!("Use \"{a}\n{b}{tail}\""),
+                ] {
+                    for (api, out) in [
+                        ("scrub", Scrubber::scrub(&ctx)),
+                        ("redact_for_log", Scrubber::redact_for_log(&ctx)),
+                    ] {
+                        assert!(
+                            leftover(&key, 11, &out).is_none(),
+                            "cut at {at}, tail {tail:?}, {api}: {out:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn azure_account_key_cut_by_a_line_break_is_redacted_before_a_non_ascii_character() {
+        let key = format!("AccountKey=FAKE{}==", body(82, ALNUM));
+        let n = key.len();
+        for at in [12, 30, 50, n - 10, n - 3] {
+            let (a, b) = (&key[..at], &key[at..]);
+            for tail in [
+                "\u{2028}",
+                "\u{2029}",
+                "\u{a0}",
+                "\u{3000}",
+                "\u{200b}",
+                "\u{feff}",
+                "\u{e9}",
+                "\u{2028}x",
+                "\u{e9}t\u{e9}",
+            ] {
+                for ctx in [
+                    format!("Use {a}\n{b}{tail}"),
+                    format!("Use \"{a}\n{b}{tail} end\""),
                 ] {
                     for (api, out) in [
                         ("scrub", Scrubber::scrub(&ctx)),
