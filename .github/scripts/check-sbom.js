@@ -22,7 +22,9 @@ if (!file || !version) {
 }
 
 const ALLOWLIST = path.join(__dirname, '..', 'license-allowlist.txt');
-const EXCEPTIONS = new Set(['LLVM-exception']);
+// "<base> WITH <exception>" pairs accepted, only on the base deny.toml documents (same pairs as license-check.mjs).
+const EXCEPTIONS = new Set(['Apache-2.0 WITH LLVM-exception']);
+const EXCEPTION_IDS = new Set([...EXCEPTIONS].map((p) => p.split(' WITH ')[1]));
 const OPERATORS = new Set(['(', ')', 'AND', 'OR', 'WITH']);
 
 let allowed;
@@ -67,7 +69,7 @@ function evaluate(expr) {
       const exception = tokens[pos + 1];
       if (exception === undefined || OPERATORS.has(exception)) throw new ParseError(expr);
       pos += 2;
-      return allowed.has(tok) && EXCEPTIONS.has(exception);
+      return allowed.has(tok) && EXCEPTIONS.has(`${tok} WITH ${exception}`);
     }
     return allowed.has(tok);
   };
@@ -96,7 +98,7 @@ function evaluate(expr) {
 
 // The ids in an expression that the allowlist does not hold (exceptions and operators excluded).
 function idsNotAllowed(expr) {
-  return (expr.match(/\(|\)|[^\s()]+/g) ?? []).filter((t) => !OPERATORS.has(t) && !EXCEPTIONS.has(t) && !allowed.has(t));
+  return (expr.match(/\(|\)|[^\s()]+/g) ?? []).filter((t) => !OPERATORS.has(t) && !EXCEPTION_IDS.has(t) && !allowed.has(t));
 }
 
 // Returns a problem message for one licences entry, or null when it is allowed.
