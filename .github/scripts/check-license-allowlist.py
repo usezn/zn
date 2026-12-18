@@ -18,8 +18,9 @@ import re
 import sys
 from pathlib import Path
 
-# Same set as EXCEPTIONS in license-check-py.py and license-check.mjs.
-EXCEPTIONS = {"LLVM-exception"}
+# The "<base> WITH <exception>" pairs the checkers accept: same pairs as EXCEPTIONS in license-check-py.py
+# and license-check.mjs. deny.toml may use no other pair.
+EXCEPTIONS = {("Apache-2.0", "LLVM-exception")}
 
 LICENSE_REF = re.compile(r"^(?:DocumentRef-[A-Za-z0-9.+-]+:)?LicenseRef-[A-Za-z0-9.-]+$")
 HERE = Path(__file__).resolve().parent
@@ -91,8 +92,8 @@ def problems(allowlist, deny, workflow):
         base, _, exception = entry.partition(" WITH ")
         if base not in allowlist:
             found.append(f"deny.toml: '{entry}' has a base license that is not on the allowlist")
-        if exception not in EXCEPTIONS:
-            found.append(f"deny.toml: '{entry}' uses an exception the checkers do not know")
+        if (base, exception) not in EXCEPTIONS:
+            found.append(f"deny.toml: '{entry}' is not a base and exception pair the checkers accept")
     for label, other in (("deny.toml", plain), ("dependency-review.yml allow-licenses", workflow)):
         for missing in sorted(allowlist - other):
             found.append(f"{label} lacks {missing}, which is on .github/license-allowlist.txt")
