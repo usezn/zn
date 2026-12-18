@@ -54,6 +54,7 @@ check "a failing smoke run fails the script" "1" "$([ "$status" -ne 0 ] && echo 
 check "the runs stop at the failing protocol" "3" "$calls"
 
 run_case no-tarball 0 "$work/missing.tgz"
+check "a missing tarball fails the script" "1" "$([ "$status" -ne 0 ] && echo 1 || echo 0)"
 check "a missing tarball fails before docker runs" "0" "$calls"
 
 if [ "$fails" -gt 0 ]; then echo "$fails failed"; exit 1; fi

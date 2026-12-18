@@ -65,6 +65,8 @@ data = yaml.safe_load(open(wf, encoding="utf-8"))
 for s in data["jobs"][job]["steps"]:
     if s.get("name") == step:
         open(out, "w", encoding="utf-8").write(s["run"])
+        # The step's own env keys, so the test only provides what the workflow step itself declares.
+        open(out + ".env", "w", encoding="utf-8").write("".join("%s=%s\n" % (k, v) for k, v in (s.get("env") or {}).items()))
         break
 else:
     sys.exit("step not found: " + step)
@@ -80,8 +82,11 @@ run_case() {
   local dir="$work/$label"
   mkdir -p "$dir/runner"; : > "$dir/log"; : > "$dir/summary"
   status=0
-  (cd "$root" && env PATH="$work/bin:$PATH" STUB_LOG="$dir/log" LIST_FIXTURE="$work/list.tsv" \
-     FULL_FIXTURE="$work/full.tsv" FAIL_IDS="$failing" BRANCHES_FAIL="$bfail" LOOKUP_FAIL="$lfail" REPO=zn/example \
+  # REPO comes only from the step's env block (github.repository stands for zn/example), never from the test.
+  local -a repo_env=()
+  if grep -qxF 'REPO=${{ github.repository }}' "$step.env"; then repo_env=(REPO=zn/example); fi
+  (cd "$root" && env -u REPO PATH="$work/bin:$PATH" STUB_LOG="$dir/log" LIST_FIXTURE="$work/list.tsv" \
+     FULL_FIXTURE="$work/full.tsv" FAIL_IDS="$failing" BRANCHES_FAIL="$bfail" LOOKUP_FAIL="$lfail" "${repo_env[@]}" \
      RUNNER_TEMP="$dir/runner" GITHUB_STEP_SUMMARY="$dir/summary" DRY_RUN="$dry" \
      bash "$step") > "$dir/out" 2>&1 || status=$?
   log="$dir/log"; summary="$dir/summary"
@@ -94,6 +99,10 @@ field() { # <summary file> <line prefix>: the number after the colon
 check() { # <label> <expected> <got>
   if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: expected [$2], got [$3]"; fails=$((fails + 1)); fi
 }
+
+# The deleted-branches step needs REPO and GH_TOKEN for its per-branch lookups: the workflow step must declare both.
+check "deleted-branches step declares REPO from github.repository" "1" "$(grep -cxF 'REPO=${{ github.repository }}' "$br_step.env" || true)"
+check "deleted-branches step declares GH_TOKEN" "1" "$(grep -c '^GH_TOKEN=' "$br_step.env" || true)"
 
 # Closed pull requests and merge queue, live run. Expected deletions: 11 (closed PR 5), 14 (finished queue run), 21 (superseded).
 run_case pr-live "$pr_step" false "" ""
