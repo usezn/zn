@@ -123,6 +123,9 @@ function ttyChannel(opts = {}) {
         done = true;
         clearTimeout(timer);
         input.removeListener('data', onData);
+        input.removeListener('end', onEnd);
+        input.removeListener('close', onEnd);
+        input.removeListener('error', onError);
         if (typeof input.pause === 'function') input.pause();
         output.write(answer ? '  -> allowed\n' : '  -> denied\n');
         resolve(answer);
@@ -132,11 +135,18 @@ function ttyChannel(opts = {}) {
         const nl = buf.search(/[\r\n]/);
         if (nl !== -1) finish(/^\s*y(es)?\s*$/i.test(buf.slice(0, nl)));
       };
+      // The terminal went away (end of input, closed, read error): nobody can answer, so deny at once.
+      const onEnd = () => { output.write('\n  (terminal input closed)'); finish(false); };
+      const onError = () => { output.write('\n  (terminal input error)'); finish(false); };
       const timer = setTimeout(() => { output.write('\n  (no answer)'); finish(false); }, timeoutMs);
       if (timer.unref) timer.unref();
       output.write('\n\u0007zn: ' + field(req.title, 200) + '\n' + render(req).replace(/^/gm, '    ') + '\n  Allow? [y/N] ');
+      if (input.readableEnded || input.destroyed) { onEnd(); return; }
       if (typeof input.setEncoding === 'function') input.setEncoding('utf8');
       input.on('data', onData);
+      input.on('end', onEnd);
+      input.on('close', onEnd);
+      input.on('error', onError);
       if (typeof input.resume === 'function') input.resume();
     });
   }

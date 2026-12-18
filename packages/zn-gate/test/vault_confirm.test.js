@@ -80,6 +80,38 @@ test('ttyChannel: no answer before the timeout is a no', async (tc) => {
   assert.match(t.text(), /denied/);
 });
 
+test('ttyChannel: end of input denies at once and leaves no listeners', async (tc) => {
+  keepAlive(tc);
+  const t = ttyPair();
+  const ch = confirm.ttyChannel({ input: t.input, output: t.output, timeoutMs: 60000 });
+  const started = Date.now();
+  const p = ch.confirm({ title: 'Use secret', message: 'm' });
+  await tick();
+  t.input.end();
+  assert.equal(await p, false);
+  assert.ok(Date.now() - started < 5000, 'denied without waiting for the timeout');
+  assert.match(t.text(), /terminal input closed/);
+  assert.match(t.text(), /denied/);
+  for (const ev of ['data', 'end', 'close', 'error']) assert.equal(t.input.listenerCount(ev), 0, ev);
+  // A later question on the finished input is denied at once too.
+  assert.equal(await ch.confirm({ title: 'again', message: 'm' }), false);
+});
+
+test('ttyChannel: a read error (EIO) denies and is not an uncaught exception', async (tc) => {
+  keepAlive(tc);
+  const t = ttyPair();
+  const ch = confirm.ttyChannel({ input: t.input, output: t.output, timeoutMs: 60000 });
+  const p = ch.confirm({ title: 'Use secret', message: 'm' });
+  await tick();
+  const err = new Error('read EIO');
+  err.code = 'EIO';
+  t.input.destroy(err);
+  assert.equal(await p, false);
+  assert.match(t.text(), /terminal input (error|closed)/);
+  assert.match(t.text(), /denied/);
+  for (const ev of ['data', 'end', 'close', 'error']) assert.equal(t.input.listenerCount(ev), 0, ev);
+});
+
 test('ttyChannel: questions are asked one at a time, in order', async (tc) => {
   keepAlive(tc);
   const t = ttyPair();

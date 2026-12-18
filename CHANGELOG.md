@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- The vault's terminal confirmation (`zn unlock --foreground`) now denies at once when its terminal input ends, closes or fails with a read error, instead of waiting out the 120-second timeout or crashing on an unhandled stream error. Fails closed, prints a plain line, and cleans up its listeners and timer.
 - `zn start` now names the audit database file and the likely cause when another zn process holds it, and says how to stop that process or use a different file with `--db-path`.
 
 ### Changed
