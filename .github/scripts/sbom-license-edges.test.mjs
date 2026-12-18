@@ -1,6 +1,6 @@
 // Edge cases for check-sbom.js and sbom-serial.js with fictitious SBOMs (example names only).
-// Cases with `todo` are findings: the script accepts input that the project has not decided
-// to accept. The todo reason names the finding; remove the marker when the decision is made.
+// Licence cases use the fictitious ids Fictional-1.0 and Fictional-exception, which are not on
+// .github/license-allowlist.txt, so they are refused.
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import process from 'node:process';
@@ -15,8 +15,6 @@ const CHECK = join(here, 'check-sbom.js');
 const SERIAL = join(here, 'sbom-serial.js');
 const GOOD_SERIAL = 'urn:uuid:6f1c2e0a-8b7d-5c3e-9a4f-1e2d3c4b5a69';
 const FILE_NAME = 'zn-gate-9.9.9.cdx.json';
-const FINDING_NO_LICENCE_CHECK = 'check-sbom.js never reads component licences, so licence policy is not applied to SBOMs';
-const FINDING_DUPLICATES = 'check-sbom.js and the dependency count do not reject duplicate or malformed components';
 
 const dirs = [];
 after(() => {
@@ -87,36 +85,107 @@ test('specVersion given as a number (1.6) is refused, not coerced', () => {
   assert.match(r.stderr, /specVersion is 1\.6, not 1\.6/);
 });
 
-test('a component with a dependency licence in SPDX expression form passes without any licence check', { todo: FINDING_NO_LICENCE_CHECK }, () => {
-  const r = runCheck(sbomFile(bom({
-    components: [{ type: 'library', name: '@example/dual', version: '1.0.0', licenses: [{ expression: '(MIT OR GPL-3.0)' }] }],
-  })));
-  assert.notEqual(r.status, 0, 'a denied licence should fail the SBOM check');
+// Licence policy: the ids in .github/license-allowlist.txt (MIT, BSD-3-Clause, BSD-2-Clause,
+// Apache-2.0, ISC, Unicode-3.0, Zlib); OR needs one allowed branch, AND needs all of them.
+const comp = (name, extra = {}) => ({ type: 'library', name, version: '1.0.0', ...extra });
+
+test('an OR expression with one allowed branch passes', () => {
+  const r = runCheck(sbomFile(bom({ components: [comp('@example/dual', { licenses: [{ expression: '(MIT OR GPL-3.0)' }] })] })));
+  assert.equal(r.status, 0, r.stderr);
 });
 
-test('a component with no licence field at all passes', { todo: FINDING_NO_LICENCE_CHECK }, () => {
-  const r = runCheck(sbomFile(bom({
-    components: [{ type: 'library', name: '@example/no-licence', version: '1.0.0' }],
-  })));
-  assert.notEqual(r.status, 0, 'a component without a licence should fail the SBOM check');
+test('an AND expression needs every id allowed: a denied part fails and is named', () => {
+  const r = runCheck(sbomFile(bom({ components: [comp('@example/both', { licenses: [{ expression: 'MIT AND GPL-3.0' }] })] })));
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /components\[0\] @example\/both@1\.0\.0: licence "MIT AND GPL-3\.0" is not allowed \(not on the allowlist: GPL-3\.0\)/);
 });
 
-test('a component with an unknown SPDX id passes without any licence check', { todo: FINDING_NO_LICENCE_CHECK }, () => {
-  const r = runCheck(sbomFile(bom({
-    components: [{ type: 'library', name: '@example/odd', version: '1.0.0', licenses: [{ license: { id: 'Fictional-1.0' } }] }],
-  })));
-  assert.notEqual(r.status, 0, 'an unknown SPDX id should fail the SBOM check');
+test('an entry with both an allowed expression and a denied licence id fails', () => {
+  const r = runCheck(sbomFile(bom({ components: [comp('@example/mixed', { licenses: [{ expression: 'MIT', license: { id: 'GPL-3.0' } }] })] })));
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /components\[0\] @example\/mixed@1\.0\.0: licence entry has both an expression and a license object/);
 });
 
-test('a duplicate component (same name and version twice) passes and is counted twice', { todo: FINDING_DUPLICATES }, () => {
-  const dup = { type: 'library', name: '@example/dup', version: '2.0.0' };
+test('an OR expression with no allowed branch fails', () => {
+  const r = runCheck(sbomFile(bom({ components: [comp('@example/none', { licenses: [{ expression: 'GPL-3.0 OR Fictional-1.0' }] })] })));
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /licence "GPL-3\.0 OR Fictional-1\.0" is not allowed/);
+});
+
+test('a WITH exception passes only on an allowed base id with LLVM-exception', () => {
+  const ok = runCheck(sbomFile(bom({ components: [comp('@example/llvm', { licenses: [{ expression: 'Apache-2.0 WITH LLVM-exception' }] })] })));
+  assert.equal(ok.status, 0, ok.stderr);
+  const deniedBase = runCheck(sbomFile(bom({ components: [comp('@example/llvm', { licenses: [{ expression: 'GPL-3.0 WITH LLVM-exception' }] })] })));
+  assert.equal(deniedBase.status, 1);
+  const otherException = runCheck(sbomFile(bom({ components: [comp('@example/exc', { licenses: [{ expression: 'MIT WITH Fictional-exception' }] })] })));
+  assert.equal(otherException.status, 1);
+});
+
+test('a component with no licence field fails and is named', () => {
+  const r = runCheck(sbomFile(bom({ components: [comp('@example/no-licence')] })));
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /components\[0\] @example\/no-licence@1\.0\.0: no licence field/);
+});
+
+test('an empty licences list fails the same way as a missing one', () => {
+  const r = runCheck(sbomFile(bom({ components: [comp('@example/empty', { licenses: [] })] })));
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /no licence field/);
+});
+
+test('an SPDX id that is not on the allowlist fails and is named', () => {
+  const r = runCheck(sbomFile(bom({ components: [comp('@example/odd', { licenses: [{ license: { id: 'Fictional-1.0' } }] })] })));
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /components\[0\] @example\/odd@1\.0\.0: licence "Fictional-1\.0" is not allowed \(not on the allowlist: Fictional-1\.0\)/);
+});
+
+test('a licence named by its free text instead of an SPDX id fails', () => {
+  const r = runCheck(sbomFile(bom({ components: [comp('@example/named', { licenses: [{ license: { name: 'MIT License' } }] })] })));
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /licence entry has no SPDX id or expression/);
+});
+
+test('an unreadable expression fails rather than passing', () => {
+  const r = runCheck(sbomFile(bom({ components: [comp('@example/broken', { licenses: [{ expression: '(MIT OR' }] })] })));
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /is not a readable SPDX expression/);
+});
+
+test('every licence entry of a component must pass', () => {
+  const r = runCheck(sbomFile(bom({ components: [comp('@example/two', { licenses: [{ license: { id: 'MIT' } }, { license: { id: 'Fictional-1.0' } }] })] })));
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /Fictional-1\.0/);
+});
+
+test('a duplicate component (same name and version twice) fails and names the first one', () => {
+  const dup = comp('@example/dup', { version: '2.0.0' });
   const r = runCheck(sbomFile(bom({ components: [dup, { ...dup }] })));
-  assert.notEqual(r.status, 0, 'a duplicated component should fail the SBOM check');
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /components\[1\] @example\/dup@2\.0\.0 duplicates components\[0\] \(the same name and version\)/);
 });
 
-test('a components list holding a non-object entry passes and is counted', { todo: FINDING_DUPLICATES }, () => {
-  const r = runCheck(sbomFile(bom({ components: [null, 'left-pad'] })));
-  assert.notEqual(r.status, 0, 'malformed components should fail the SBOM check');
+test('a duplicate bom-ref fails even when the versions differ', () => {
+  const r = runCheck(sbomFile(bom({
+    components: [comp('@example/a', { 'bom-ref': 'ref-1' }), comp('@example/b', { version: '3.0.0', 'bom-ref': 'ref-1' })],
+  })));
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /components\[1\] @example\/b@3\.0\.0 duplicates components\[0\] \(the same bom-ref\)/);
+});
+
+test('a duplicate purl fails even when the names differ', () => {
+  const r = runCheck(sbomFile(bom({
+    components: [comp('@example/a', { purl: 'pkg:npm/%40example/a@1.0.0' }), comp('alias', { purl: 'pkg:npm/%40example/a@1.0.0' })],
+  })));
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /components\[1\] alias@1\.0\.0 duplicates components\[0\] \(the same purl\)/);
+});
+
+test('non-object entries in components fail and are named by position', () => {
+  const r = runCheck(sbomFile(bom({ components: [comp('@example/ok'), null, 'left-pad', ['x']] })));
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /components\[1\] is not an object \(it is null\)/);
+  assert.match(r.stderr, /components\[2\] is not an object \(it is a string\)/);
+  assert.match(r.stderr, /components\[3\] is not an object \(it is an array\)/);
 });
 
 test('an SBOM with an empty components list passes with zero dependencies (decided)', () => {
