@@ -62,6 +62,41 @@ test('a missing or invalid scale means no allowance', () => {
   assert.deepEqual(metrics(r), ['latency:64KB:p50']);
 });
 
+test('the scale only applies to the 64 KB limits', () => {
+  const r = report(3.1, 3.5, REF * 2);
+  r.latency.samples['4KB'] = { p50_ms: 1.5, p95_ms: 3.5 };
+  r.latency.samples['256B'] = { p50_ms: 0.8, p95_ms: 3 };
+  assert.deepEqual(metrics(r).sort(), ['latency:256B:p50', 'latency:256B:p95', 'latency:4KB:p50', 'latency:4KB:p95']);
+});
+
+test('the scale cap is 2x and a runner at reference speed or faster gets scale 1', () => {
+  assert.equal(bench.LATENCY_MAX_SCALE, 2);
+  assert.equal(bench.speedScale(REF * 10), 2);
+  assert.equal(bench.speedScale(REF), 1);
+  assert.equal(bench.speedScale(REF * 0.5), 1);
+  // The slowest macOS run seen (p50 6.06, p95 12.0) needs about 1.2x: the cap covers it.
+  assert.deepEqual(metrics(report(6.06, 12.0, REF * 1.3)), []);
+  // Past the cap the allowance stops: 3x slower engine on a very slow runner still fails.
+  assert.deepEqual(metrics(report(5 * 3, 3.5, REF * 5)), ['latency:64KB:p50']);
+});
+
+test('a 3x engine slowdown on a reference-speed runner fails', () => {
+  assert.deepEqual(metrics(report(3.1 * 3, 3.5 * 3, REF)), ['latency:64KB:p50', 'latency:64KB:p95']);
+});
+
+test('calibration is the minimum of the runs: one slow run does not raise the scale', async () => {
+  for (const seq of [[3, 1, 1, 1], [1, 3, 1, 1], [1, 1, 3, 3], [1, 1, 1, 3]]) {
+    const runs = seq.map((m) => REF * m);
+    let i = 0;
+    const lat = await bench.runLatency(fakeEngine(1), {}, '/nonexistent-corpus', true, { calibrate: () => runs[i++ % runs.length] });
+    assert.equal(lat.calibration_ms, REF, seq.join(','));
+    assert.equal(lat.speed_scale, 1);
+  }
+  // A runner that is slow in every run does get the scale.
+  const slow = await bench.runLatency(fakeEngine(1), {}, '/nonexistent-corpus', true, { calibrate: () => REF * 1.5 });
+  assert.equal(slow.speed_scale, 1.5);
+});
+
 // End to end through runLatency with a fake engine whose cost per call is a fixed busy wait.
 function spin(ms) {
   const end = process.hrtime.bigint() + BigInt(Math.round(ms * 1e6));

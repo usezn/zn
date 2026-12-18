@@ -72,16 +72,23 @@ const DEFAULT_THRESHOLDS = {
 };
 
 /* Runner speed. Shared CI runners differ in raw speed (macOS ones are the slowest and
- * noisiest), and the fixed limits above were set on a fast machine. So each pass of the 64 KB
- * measurement is preceded by a fixed piece of work that does not involve the engine
- * (calibrate(): regex scans over the same payload), and the limits are stretched by how much
- * slower than the reference the runner is: scale = calibration ms / LATENCY_REF_CALIBRATION_MS,
- * never below 1 (a fast runner is not held to tighter limits) and never above
- * LATENCY_MAX_SCALE (a runner that slow is not one to trust). The reference was measured on the
- * Linux machine the limits come from. A slowdown inside tokenize() does not move the
+ * noisiest), and the fixed limits above were set on a fast machine. So the 64 KB limits (the
+ * only size that ever failed on a slow runner) are stretched by how much slower than the
+ * reference the runner is, measured with a fixed piece of work that does not involve the engine
+ * (calibrate(): regex scans over the same payload): scale = calibration ms / LATENCY_REF_CALIBRATION_MS.
+ * - The calibration is the MINIMUM of several runs (before each pass and once after the last):
+ *   noise only makes a run slower, so one noisy run cannot raise the scale.
+ * - The scale is never below 1 (a runner at the reference speed or faster gets exactly the fixed
+ *   limits) and never above LATENCY_MAX_SCALE. The 2x cap covers the slowest macOS runs seen
+ *   (64 KB p50 6.06 ms and p95 12.0 ms against limits of 5 and 10: about 1.2x) with a wide margin,
+ *   and still fails an engine that got 3x slower on a runner of any speed up to the cap.
+ * - The 256 B and 4 KB limits are never scaled: they have 5x or more headroom on macOS.
+ * LATENCY_REF_CALIBRATION_MS is the lowest calibration measured on the Linux machine the limits
+ * come from (bench/SCRUB_LATENCY.md). A slowdown inside tokenize() does not move the
  * calibration, so it still fails. */
 const LATENCY_REF_CALIBRATION_MS = 4.5;
-const LATENCY_MAX_SCALE = 3;
+const LATENCY_MAX_SCALE = 2;
+const LATENCY_SCALED_SIZES = ['64KB'];
 /* Each size is measured in this many passes; p50 and p95 are the median of the passes, so one
  * noisy stretch (a GC pause, a neighbour on the host) cannot decide the gate alone. */
 const LATENCY_PASSES = 3;
@@ -682,7 +689,7 @@ async function runLatency(engine, vault, corpusDir, quick, hooks) {
       const p95s = [];
       for (let pass = 0; pass < LATENCY_PASSES; pass++) {
         // The calibration runs right before each pass of the 64 KB size, the one the gate
-        // is most exposed on; the scale it gives applies to every size.
+        // is most exposed on, and once more after the last pass; the smallest run counts.
         if (spec.bytes === 65536) calibrations.push(calibrateFn(payload.text));
         const times = [];
         for (let i = 0; i < iterations; i++) {
@@ -694,6 +701,7 @@ async function runLatency(engine, vault, corpusDir, quick, hooks) {
         p50s.push(round3(percentile(times, 50)));
         p95s.push(round3(percentile(times, 95)));
       }
+      if (spec.bytes === 65536) calibrations.push(calibrateFn(payload.text));
       samples[spec.label] = {
         bytes: spec.bytes,
         iterations,
@@ -708,7 +716,7 @@ async function runLatency(engine, vault, corpusDir, quick, hooks) {
       samples[spec.label] = { bytes: spec.bytes, iterations: 0, error: String(err.message || err) };
     }
   }
-  const calibrationMs = calibrations.length ? round3(median(calibrations)) : LATENCY_REF_CALIBRATION_MS;
+  const calibrationMs = calibrations.length ? round3(Math.min(...calibrations)) : LATENCY_REF_CALIBRATION_MS;
   return {
     payload_source: payload.source,
     calibration_ms: calibrationMs,
@@ -757,8 +765,9 @@ function evaluateGate(report, thresholds, args) {
       continue;
     }
     if (!limit) continue;
-    const p50Limit = round3(limit.p50 * scale);
-    const p95Limit = round3(limit.p95 * scale);
+    const sizeScale = LATENCY_SCALED_SIZES.includes(label) ? scale : 1;
+    const p50Limit = round3(limit.p50 * sizeScale);
+    const p95Limit = round3(limit.p95 * sizeScale);
     if (sample.p50_ms > p50Limit) failures.push({ metric: 'latency:' + label + ':p50', actual: sample.p50_ms, limit: p50Limit });
     if (sample.p95_ms > p95Limit) failures.push({ metric: 'latency:' + label + ':p95', actual: sample.p95_ms, limit: p95Limit });
   }
@@ -804,7 +813,7 @@ function printSummary(report) {
       if (s.error) return label + ' ERROR';
       return label + ' p50=' + s.p50_ms + 'ms p95=' + s.p95_ms + 'ms' + (anyFailure(failures, 'latency:' + label) ? ' FAIL' : '');
     }).join(' | ');
-    lines.push('latency:        ' + lat + ' (median of ' + LATENCY_PASSES + ' passes, limits x' + report.latency.speed_scale + ' for this runner, calibration ' + report.latency.calibration_ms + ' ms; engine only; a whole hook process adds Node startup)');
+    lines.push('latency:        ' + lat + ' (median of ' + LATENCY_PASSES + ' passes, 64 KB limits x' + report.latency.speed_scale + ' for this runner, calibration ' + report.latency.calibration_ms + ' ms; engine only; a whole hook process adds Node startup)');
     lines.push('gate:           ' + (report.gate.pass ? 'PASS' : 'FAIL'));
     for (const f of report.gate.failures) lines.push('  FAIL ' + f.metric + ': ' + f.actual + ' (limit ' + f.limit + ')');
     if (O.present && report.latency.payload_source === 'builtin') {
@@ -897,6 +906,7 @@ async function main() {
 module.exports = {
   DEFAULT_THRESHOLDS,
   LATENCY_MAX_SCALE,
+  LATENCY_SCALED_SIZES,
   LATENCY_REF_CALIBRATION_MS,
   LATENCY_PASSES,
   calibrate,
