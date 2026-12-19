@@ -308,11 +308,17 @@ function writeFileExclusive(filePath, content, mode = FILE_MODE) {
       try { fs.fchmodSync(fd, mode); } catch (_) { /* best effort */ }
     }
     const buf = Buffer.isBuffer(content) ? content : Buffer.from(content, 'utf8');
-    fs.writeSync(fd, buf, 0, buf.length);
+    let off = 0;
+    while (off < buf.length) off += fs.writeSync(fd, buf, off, buf.length - off);
     fs.fsyncSync(fd);
-  } finally {
-    fs.closeSync(fd);
+  } catch (e) {
+    // We created this file a moment ago with O_EXCL, so it is ours to remove. Leaving it would keep an
+    // empty or partial file that fails verification and makes every retry stop with EEXIST.
+    try { fs.closeSync(fd); } catch (_) { /* already failing */ }
+    try { fs.unlinkSync(filePath); } catch (_) { /* best effort */ }
+    throw e;
   }
+  fs.closeSync(fd);
 }
 
 function assertOwnerOnlyAccess(targetPath, { isDir = false } = {}) {

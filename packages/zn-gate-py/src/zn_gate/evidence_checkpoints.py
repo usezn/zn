@@ -331,8 +331,19 @@ def write_file_exclusive(path: str | Path, content: str | bytes, mode: int = FIL
             n = os.write(fd, view)
             view = view[n:]
         os.fsync(fd)
-    finally:
-        os.close(fd)
+    except BaseException:
+        # The file was created just above with O_EXCL, so it is ours to remove. Leaving an empty or partial file
+        # would fail verification and make every retry stop with "file exists".
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+        raise
+    os.close(fd)
 
 
 def assert_owner_only_access(target_path: str | Path, *, is_dir: bool = False) -> None:
