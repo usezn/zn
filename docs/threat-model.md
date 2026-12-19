@@ -607,6 +607,8 @@ An optional setting lets zn-gate answer "yes" to a small set of Bash commands th
   installs and the managed configuration), that shell has already started with these variables: the same accepted limit as above.
   The launchers also remove `GIT_*`, `NODE_ICU_DATA`, `NODE_REDIRECT_WARNINGS`, `NODE_PRESERVE_SYMLINKS(_MAIN)` and `OPENSSL_MODULES`,
   and the git the hook runs never gets a `GIT_*` variable from the environment of the agent.
+  Every launcher also removes the `ZN_TEST_*` variables, the switches of zn's own tests (fault injection, forcing the OpenSSL fallback
+  for checkpoint signing ...), so a variable set for the agent cannot change what the hook does.
 - **Some loader variables stop the shell before the script runs (closed on Linux for Claude Code and ZCode, accepted limit for the
   others).** With `LD_TRACE_LOADED_OBJECTS` (any value, also `0` or empty) or `LD_DEBUG` naming `help` set in the environment
   of the agent, the glibc dynamic loader prints its output and exits with status 0 before the first line of any dynamically

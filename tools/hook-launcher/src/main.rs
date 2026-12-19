@@ -63,7 +63,8 @@ const LOADER_NAMES: &[&str] = &[
 
 /// Names that start a variable removed for the hook only (loader-env.js HOOK_PREFIXES), in any case: BASH_FUNC_<name>%% is a function
 /// that a bash started as sh imports in place of a command, GIT_* chooses the repository, configuration and programs of git.
-const HOOK_PREFIXES: &[&str] = &["BASH_FUNC_", "GIT_"];
+/// ZN_TEST_* are the switches of the tests of zn: a variable of the agent's environment must not reach the hook and change what it does.
+const HOOK_PREFIXES: &[&str] = &["BASH_FUNC_", "GIT_", "ZN_TEST_"];
 
 /// Other variables removed for the hook only (loader-env.js HOOK_NAMES), in any case. SHELLOPTS=xtrace with a PS4 holding $(...)
 /// runs a command when a bash started as sh begins, before the first line of the sh launcher: only this program can remove it in time.
@@ -492,6 +493,25 @@ mod tests {
         ] {
             assert!(!is_hook_var(n.as_bytes()), "{n}");
         }
+    }
+
+    #[test]
+    fn clean_env_drops_the_test_switches_of_zn() {
+        let e = env(&[
+            ("PATH", "/usr/bin"),
+            ("ZN_TEST_HOOK_FAULTS", "1"),
+            ("ZN_TEST_DISABLE_MLDSA", "1"),
+            ("zn_test_lower", "1"),
+            ("ZN_TEST_", "1"),
+            ("ZN_TESTING", "1"),
+            ("ZN_STATS", "off"),
+            ("HOME", "/h"),
+        ]);
+        let kept: Vec<String> = clean_env(&e)
+            .into_iter()
+            .map(|(k, _)| k.into_string().unwrap())
+            .collect();
+        assert_eq!(kept, ["PATH", "ZN_TESTING", "ZN_STATS", "HOME"]);
     }
 
     #[test]

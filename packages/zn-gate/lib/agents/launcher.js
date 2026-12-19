@@ -41,7 +41,7 @@ const path = require('path');
 const { writeFileAtomic } = require('../broker/files');
 const { shQuote, portablePath } = require('../shell-quote');
 const { winCommandText } = require('../zn-command');
-const { shScrubLines, psScrub, psProfilerOn, SH_UNSET_NAMES, LOADER_PRELOAD, SH_SHELL_GUARD, shHookUnsetLine } = require('../loader-env');
+const { shScrubLines, psScrub, psProfilerOn, SH_UNSET_NAMES, LOADER_PRELOAD, SH_SHELL_GUARD, shHookUnsetLine, shTestScrubLines, TEST_NAMES } = require('../loader-env');
 
 // Events where exit 2 with a reason on stderr is the documented block.
 const BLOCK_EXIT = new Set(['PreToolUse', 'UserPromptSubmit']);
@@ -289,6 +289,7 @@ function unixScript(agentId, nodePath, runnerPath, opts = {}) {
     '# Also removed for the hook: the shell trace settings, the git repository and configuration settings, and the Node.js data and',
     '# resolution settings (see HOOK_NAMES in loader-env.js).',
     shHookUnsetLine(),
+    ...shTestScrubLines(),
     'ZN_EVENT="${1:-}"',
     'ZN_NODE=' + shQuote(nodePath),
     'ZN_RUNNER=' + shQuote(runnerPath),
@@ -622,6 +623,10 @@ const PROJECT_TRUST = [
 // (Git Bash passes Windows names through in any case). The system the command is for decides, not the machine that writes it.
 const projectScrub = (fast) => shScrubLines({ fast }).filter((l) => !l.startsWith('#')).join('\n');
 const PROJECT_SCRUB = { fast: projectScrub(true), full: projectScrub(false) };
+// The ZN_TEST_* switches of the tests of zn are not passed to the hook (see shTestScrubLines). The form with line breaks scans the whole
+// prefix. The form that holds no space cannot hold a loop (a keyword followed by ${IFS} is not a keyword), so it unsets the names the code reads.
+const PROJECT_TEST_SCRUB = shTestScrubLines().filter((l) => !l.startsWith('#')).join('\n');
+const PROJECT_TEST_UNSET_NOSPACE = 'unset' + TEST_NAMES.map((n) => IFS + n).join('');
 
 // Where $Z and $N really are, links resolved (ZP, NP): with readlink -f or realpath, or, for a file that is not a link,
 // its folder read with cd -P (which resolves a linked folder). A PATH entry outside node_modules can be a link into
@@ -676,7 +681,7 @@ function projectShCommand(agentId, event, opts = {}) {
     // set the environment of the agent.
     const stop = projectAnswer(agentId, event, 'loader', false);
     // A library preloaded into this shell already ran: zn is not started and the call is blocked (see loaderText).
-    const script = 'LP=' + PRELOAD_VALUE + '\nif [ -n "$LP" ]; then ' + say(stop) + '; fi\n' + PROJECT_SCRUB[(opts.platform || process.platform) === 'win32' ? 'full' : 'fast'] + '\nZ=$(command -v zn); N=$(command -v node); ' + PROJECT_TRUST.join('; ') + '; ' + PROJECT_REAL.join('; ') + '; R=missing; ' +
+    const script = 'LP=' + PRELOAD_VALUE + '\nif [ -n "$LP" ]; then ' + say(stop) + '; fi\n' + PROJECT_SCRUB[(opts.platform || process.platform) === 'win32' ? 'full' : 'fast'] + '\n' + PROJECT_TEST_SCRUB + '\nZ=$(command -v zn); N=$(command -v node); ' + PROJECT_TRUST.join('; ') + '; ' + PROJECT_REAL.join('; ') + '; R=missing; ' +
       'if [ -n "$N" ] && [ "${Z#/}" != "$Z" ] && [ "${N#/}" != "$N" ] && [ -n "$T" ] && [ -n "$U" ]; then R=ran; "$Z" hook ' + agentId + '; C=$?; [ "$C" = 0 ] && exit 0; [ "$C" = 2 ] && exit 2; fi; ' +
       'if [ "$R" = ran ]; then ' + say(crash) + '; fi; ' + say(missing);
     return 'sh -c ' + shQuote(script);
@@ -698,6 +703,7 @@ function projectShCommand(agentId, event, opts = {}) {
     'Z=$(' + sp('command', '-v', 'zn') + ')',
     'N=$(' + sp('command', '-v', 'node') + ')',
     sp('unset', ...SH_UNSET_NAMES),
+    PROJECT_TEST_UNSET_NOSPACE,
     ...PROJECT_TRUST.map((x) => x.replace(/^\[ (.*) \] && /, (_, w) => test(...w.split(' ').map((o) => (o === '!=' ? o : o.replace(/^"/, '"x')))) + '&&')),
     ...PROJECT_REAL.map(splitFormLine),
     'R=missing',

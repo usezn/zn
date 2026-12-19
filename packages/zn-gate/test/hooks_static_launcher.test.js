@@ -33,8 +33,8 @@ const e2eSkip = haveBin ? false : 'needs Linux and the launcher built for it (ZN
 
 // A stub runner: records that it ran and which loader variables reached it, confirms its answer like the real runner, answers nothing.
 const RUNNER = "const fs = require('fs');" +
-  "fs.appendFileSync(process.env.ZN_TEST_RAN, 'hook ran ' + process.argv.slice(2).join(' ') + '\\n');" +
-  "fs.writeFileSync(process.env.ZN_TEST_SEEN, JSON.stringify(Object.keys(process.env).filter((k) => require(" + JSON.stringify(path.join(__dirname, '..', 'lib', 'loader-env.js')) + ").isHookDropVar(k))));" +
+  "fs.appendFileSync(process.env.FIXTURE_RAN, 'hook ran ' + process.argv.slice(2).join(' ') + '\\n');" +
+  "fs.writeFileSync(process.env.FIXTURE_SEEN, JSON.stringify(Object.keys(process.env).filter((k) => require(" + JSON.stringify(path.join(__dirname, '..', 'lib', 'loader-env.js')) + ").isHookDropVar(k))));" +
   "if (process.env.ZN_HOOK_ACK) fs.writeFileSync(process.env.ZN_HOOK_ACK, 'ok');\n";
 
 function nativeDirWith(dir, bytes, sha) {
@@ -89,7 +89,7 @@ const AGENTS = {
 // Runs an installed entry the way its agent runs it: command + args (Claude Code exec form, ZCode
 // process), a string split on spaces with no shell (Antigravity), or the shell form (sh -c) of a command string.
 function runEntry(entry, f, extra) {
-  const env = { PATH: process.env.PATH, HOME: f.home, TMPDIR: f.home, ZN_STATS: 'off', ZN_TEST_RAN: f.ran, ZN_TEST_SEEN: f.seen, ...extra };
+  const env = { PATH: process.env.PATH, HOME: f.home, TMPDIR: f.home, ZN_STATS: 'off', FIXTURE_RAN: f.ran, FIXTURE_SEEN: f.seen, ...extra };
   const o = { input: '{}', encoding: 'utf8', env, timeout: 60000 };
   if (typeof entry === 'string') { const p = entry.split(' '); return spawnSync(p[0], p.slice(1), o); }
   if (Array.isArray(entry.args)) return spawnSync(entry.command, entry.args, o);
@@ -129,6 +129,16 @@ for (const [id, a] of Object.entries(AGENTS)) {
     assert.match(fs.readFileSync(f.ran, 'utf8'), /^hook ran /);
     assert.deepEqual(JSON.parse(fs.readFileSync(f.seen, 'utf8')), []);
     assert.equal(fs.existsSync(path.join(f.home, 'planted-cache')), false, 'Node.js used the compile cache folder named by the environment');
+  });
+
+  test(id + ': a ZN_TEST_ variable set for the agent does not reach the hook', { skip: e2eSkip }, (t) => {
+    const f = fixture(t);
+    a.install(f);
+    const r = runEntry(a.entry(f), f, { ZN_TEST_HOOK_FAULTS: '1', ZN_TEST_HOOK_FAULT: 'hang', ZN_TEST_DISABLE_MLDSA: '1', zn_test_lower_case: '1', ZN_TEST_: '1', ZN_TESTING: 'kept' });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.match(fs.readFileSync(f.ran, 'utf8'), /^hook ran /);
+    // The stub lists every name loader-env.js drops for the hook, which now includes the ZN_TEST_ prefix.
+    assert.deepEqual(readJson(f.seen), []);
   });
 }
 

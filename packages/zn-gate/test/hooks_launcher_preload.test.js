@@ -20,8 +20,8 @@ const { hasPosixSh: posix, skipUnlessPosixSh } = require('./helpers/posix_sh');
 
 // A stub runner: records that it ran, confirms its answer like the real runner and prints an empty JSON answer.
 const RUNNER = "const fs = require('fs');" +
-  "fs.appendFileSync(process.env.ZN_TEST_RAN, 'hook ran\\n');" +
-  "fs.writeFileSync(process.env.ZN_TEST_SEEN, JSON.stringify(Object.keys(process.env).filter((k) => /^(ld_|dyld_)/i.test(k))));" +
+  "fs.appendFileSync(process.env.FIXTURE_RAN, 'hook ran\\n');" +
+  "fs.writeFileSync(process.env.FIXTURE_SEEN, JSON.stringify(Object.keys(process.env).filter((k) => /^(ld_|dyld_)/i.test(k))));" +
   "if (process.env.ZN_HOOK_ACK) fs.writeFileSync(process.env.ZN_HOOK_ACK, 'ok');" +
   "process.stdout.write('{}\\n');\n";
 
@@ -35,7 +35,7 @@ function fixture(t) {
 }
 
 function run(f, extra) {
-  const env = { PATH: process.env.PATH, HOME: f.dir, TMPDIR: f.dir, ZN_TEST_RAN: f.ran, ZN_TEST_SEEN: f.seenFile, ZN_TEST_PRELOAD_MARK: f.mark, ...extra };
+  const env = { PATH: process.env.PATH, HOME: f.dir, TMPDIR: f.dir, FIXTURE_RAN: f.ran, FIXTURE_SEEN: f.seenFile, FIXTURE_PRELOAD_MARK: f.mark, ...extra };
   return spawnSync('/bin/sh', [f.launcherFile, 'PreToolUse'], { input: '{}', encoding: 'utf8', env });
 }
 
@@ -100,12 +100,12 @@ test('sh launcher: a real preload runs in the shell only, never in a program the
   const f = fixture(t);
   const src = path.join(f.dir, 'pre.c');
   fs.writeFileSync(src, '#include <stdio.h>\n#include <stdlib.h>\n' +
-    '__attribute__((constructor)) static void zn_test_mark(void) { const char *p = getenv("ZN_TEST_PRELOAD_MARK"); if (p) { FILE *h = fopen(p, "a"); if (h) { fputs("preload\\n", h); fclose(h); } } }\n');
+    '__attribute__((constructor)) static void zn_test_mark(void) { const char *p = getenv("FIXTURE_PRELOAD_MARK"); if (p) { FILE *h = fopen(p, "a"); if (h) { fputs("preload\\n", h); fclose(h); } } }\n');
   const so = path.join(f.dir, 'libznpre.so');
   const b = spawnSync(cc, ['-shared', '-fPIC', '-o', so, src], { encoding: 'utf8' });
   assert.equal(b.status, 0, b.stderr);
   // Sanity: the library does load into a program started with the variable.
-  const s = spawnSync('/bin/sh', ['-c', 'exit 0'], { env: { PATH: process.env.PATH, LD_PRELOAD: so, ZN_TEST_PRELOAD_MARK: f.mark } });
+  const s = spawnSync('/bin/sh', ['-c', 'exit 0'], { env: { PATH: process.env.PATH, LD_PRELOAD: so, FIXTURE_PRELOAD_MARK: f.mark } });
   assert.equal(s.status, 0);
   assert.equal(fs.readFileSync(f.mark, 'utf8'), 'preload\n', 'sanity: the constructor ran in the shell');
   fs.rmSync(f.mark);

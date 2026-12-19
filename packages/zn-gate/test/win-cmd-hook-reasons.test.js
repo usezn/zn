@@ -69,7 +69,7 @@ test('launcher texts on win32 differ from linux only inside backticks, for every
     } catch (e) { continue; }
     assert.equal(spans(win), spans(lin), id + ': a sentence outside backticks changed on win32');
     assert.ok(win.includes(scrubOf(false)) && win.includes('export -p'), id + ': win32 uses the case-insensitive scan');
-    assert.ok(lin.includes(scrubOf(true)) && !lin.includes('export -p'), id + ': linux uses the named unset only');
+    assert.ok(lin.includes(scrubOf(true)) && !lin.includes(scrubOf(false)), id + ': linux uses the named unset only (and the scan for ZN_TEST_ names)');
     assert.match(win, /`[^`\n]*\.cmd[^`\n]*`/, id + ': a command in backticks names .cmd');
     checked++;
   }

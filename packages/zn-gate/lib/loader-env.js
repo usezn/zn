@@ -54,7 +54,9 @@ const LOADER_NAMES = [
 // NODE_PRESERVE_SYMLINKS(_MAIN) change what data Node.js reads, where it writes and how it resolves the files it loads. Kept: the
 // variables named at the top (certificates and proxies), NODE_DISABLE_COMPILE_CACHE (it only turns the cache off), HOME, PATH (filtered
 // to absolute entries by the hook) and the agent's own variables.
-const HOOK_PREFIXES = ['BASH_FUNC_', 'GIT_'];
+// ZN_TEST_* are the switches of our own tests (fault injection, a forced fallback ...): a variable of the agent's environment must never
+// reach the hook and change what it does, so the launchers do not pass them on. A test that needs one sets it where it runs the code.
+const HOOK_PREFIXES = ['BASH_FUNC_', 'GIT_', 'ZN_TEST_'];
 const HOOK_NAMES = ['SHELLOPTS', 'BASHOPTS', 'PS4', 'BASH_XTRACEFD', 'NODE_ICU_DATA', 'NODE_REDIRECT_WARNINGS', 'NODE_PRESERVE_SYMLINKS', 'NODE_PRESERVE_SYMLINKS_MAIN'];
 // The git variables the sh launcher unsets by name (it reads no variable list on Linux and macOS): those that choose the repository, its
 // configuration or a program git runs. GIT_CONFIG_KEY_<n> and GIT_CONFIG_VALUE_<n> act only with GIT_CONFIG_COUNT, which is on the list.
@@ -105,6 +107,33 @@ const SH_SHELL_GUARD = 'ZN_SHX=; case ${BASH_VERSION-} in ?*) case :${SHELLOPTS-
   'for ZN_V in $(compgen -A function); do unset -f "$ZN_V" 2>/dev/null; done; ' +
   'set +o posix; for ZN_V in $(compgen -A function); do unset -f "$ZN_V"; done; case $ZN_PX in 1) set -o posix ;; esac; ' +
   'set +f; export -n SHELLOPTS BASHOPTS; unset ZN_V ZN_PX ;; esac';
+
+// The ZN_TEST_ switches that the code of zn reads. The launchers drop the whole prefix; the one launcher form that cannot hold a loop (the
+// project guard of Antigravity: no space, so no shell keyword) unsets these names, and a test keeps the list equal to what the code reads.
+const TEST_NAMES = ['ZN_TEST_DISABLE_MLDSA', 'ZN_TEST_FORCE_OPENSSL', 'ZN_TEST_HOOK_DEADLINE_MS', 'ZN_TEST_HOOK_FAULT', 'ZN_TEST_HOOK_FAULTS',
+  'ZN_TEST_HOOK_HANG_MS', 'ZN_TEST_RESPOND_THROW', 'ZN_TEST_SUPERVISOR_THROW'];
+
+/**
+ * Lines of POSIX sh that unset every exported variable whose name starts with ZN_TEST_ (any case: Git Bash keeps the case Windows wrote),
+ * with built-ins only: the names come from `export -p`, as in shScrubLines. A name has to be matched by prefix, so unlike GIT_NAMES it
+ * cannot be a fixed list.
+ */
+function shTestScrubLines() {
+  return [
+    '# Variables that are switches of the tests of zn (ZN_TEST_*) are not passed to the hook.',
+    "set -f; IFS='",
+    "'; for ZN_V in $(export -p); do ZN_V=${ZN_V#export }; ZN_V=${ZN_V#declare -x }; ZN_V=${ZN_V%%=*}; " +
+      'case $ZN_V in ""|*[!A-Za-z0-9_]*) ;; ' + anyCase('ZN_TEST_') + '*) unset "$ZN_V" ;; esac; done; unset IFS ZN_V; set +f',
+  ];
+}
+
+/**
+ * PowerShell for the Windows command: an array of the names of every ZN_TEST_* variable of the process (names ignore case there), added
+ * to the list of names psScrub removes. Short on purpose: the command is one encoded line (see WINDOWS_NAMES).
+ */
+function psTestScrub() {
+  return "@([Environment]::GetEnvironmentVariables().Keys -like 'ZN_TEST_*')";
+}
 
 /** The line of the sh launcher that unsets the variables of HOOK_NAMES and GIT_NAMES (SHELLOPTS and BASHOPTS are left to SH_SHELL_GUARD). */
 function shHookUnsetLine() {
@@ -169,8 +198,9 @@ const WINDOWS_NAMES = NODE_ENV_NAMES.filter((n) => !WINDOWS_INERT_NAMES.includes
  * Windows names ignore case, so this also removes node_options.
  */
 function psScrub() {
+  // The ZN_TEST_* variables of the tests go too: the names are added to the list (psTestScrub).
   // One loop over the names, not one assignment per name: the command is encoded (UTF-16, base64) and every character counts.
-  return 'foreach ($zv in ' + WINDOWS_NAMES.map((n) => "'" + n + "'").join(',') + ') { [Environment]::SetEnvironmentVariable($zv,$null) } ';
+  return 'foreach ($zv in ' + WINDOWS_NAMES.map((n) => "'" + n + "'").join(',') + ' + ' + psTestScrub() + ') { [Environment]::SetEnvironmentVariable($zv,$null) } ';
 }
 
 /**
@@ -619,4 +649,4 @@ function isProfilerOn(key, value) {
   return WINDOWS_PROFILER_SWITCHES.includes(String(key).toUpperCase()) && String(value).trim() === '1';
 }
 
-module.exports = { WINDOWS_PROFILER_SWITCHES, WINDOWS_PROFILER_NAMES, isProfilerOn, psProfilerOn, isHookStopVar, hookStopAssignedIn, preloadAssignedIn, obscureLoaderKeyIn,preloadNamedIn, loaderNameMentionedIn, shellDotenvWrite, OPAQUE_WRITE, PRELOAD_WRITE_NAMES, SH_UNSET_NAMES, LOADER_LIBPATH, LOADER_PRELOAD, LOADER_PREFIXES, LOADER_NAMES, WINDOWS_NAMES, NODE_ENV_NAMES, WINDOWS_INERT_NAMES, LOADER_SOURCE, LOADER_VAR, isLoaderVar, loaderVarsIn, withoutLoaderVars, shScrubLines, psScrub, HOOK_PREFIXES, HOOK_NAMES, GIT_NAMES, isHookDropVar, SH_SHELL_GUARD, shHookUnsetLine };
+module.exports = { WINDOWS_PROFILER_SWITCHES, WINDOWS_PROFILER_NAMES, isProfilerOn, psProfilerOn, isHookStopVar, hookStopAssignedIn, preloadAssignedIn, obscureLoaderKeyIn,preloadNamedIn, loaderNameMentionedIn, shellDotenvWrite, OPAQUE_WRITE, PRELOAD_WRITE_NAMES, SH_UNSET_NAMES, LOADER_LIBPATH, LOADER_PRELOAD, LOADER_PREFIXES, LOADER_NAMES, WINDOWS_NAMES, NODE_ENV_NAMES, WINDOWS_INERT_NAMES, LOADER_SOURCE, LOADER_VAR, isLoaderVar, loaderVarsIn, withoutLoaderVars, shScrubLines, psScrub, HOOK_PREFIXES, HOOK_NAMES, GIT_NAMES, isHookDropVar, SH_SHELL_GUARD, shHookUnsetLine, shTestScrubLines, psTestScrub, TEST_NAMES };

@@ -81,7 +81,7 @@ test('the encoded commands stay under the 8191-character command line of cmd.exe
     for (const e of EVENTS) {
       let s = null;
       try { s = launcher.windowsScript(a, e, n, r, a === 'zcode' ? { deadlineS: 28 } : {}); } catch (_) {}
-      if (s) assert.ok(launcher.windowsScriptCommand(s).length < 7600, a + ' ' + e + ': ' + launcher.windowsScriptCommand(s).length);
+      if (s) assert.ok(launcher.windowsScriptCommand(s).length < 7800, a + ' ' + e + ': ' + launcher.windowsScriptCommand(s).length);
     }
   }
 });

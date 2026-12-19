@@ -89,6 +89,8 @@ if (!process.env.UV_THREADPOOL_SIZE) process.env.UV_THREADPOOL_SIZE = '16';
 // set through NODE_OPTIONS or a module path in NODE_PATH must not reach them.
 delete process.env.NODE_OPTIONS;
 delete process.env.NODE_PATH;
+// The switches of the tests of zn (ZN_TEST_*) are not read by the hook: a variable of the agent's environment must not change what it does.
+for (const k of Object.keys(process.env)) if (/^ZN_TEST_/i.test(k)) delete process.env[k];
 // Claude Code exports every plugin option, sensitive ones included, to hook
 // processes as CLAUDE_PLUGIN_OPTION_<NAME>. zn-gate never needs them, and the
 // API key must not reach the hooks or the processes they start.

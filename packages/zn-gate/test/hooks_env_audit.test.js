@@ -27,11 +27,11 @@ const { hasPosixSh: posix } = require('./helpers/posix_sh');
 // Reports the names of the environment it got (only the ones this test sets) and confirms its answer like the real runner.
 const RUNNER = "const fs = require('fs');" +
   "const seen = Object.keys(process.env).filter((k) => /^(node_|ld_|dyld_|https_proxy$|bash_env$|env$|openssl_conf$|gconv_path$)/i.test(k)).sort();" +
-  "fs.writeFileSync(process.env.ZN_TEST_SEEN, JSON.stringify(seen));" +
+  "fs.writeFileSync(process.env.FIXTURE_SEEN, JSON.stringify(seen));" +
   "if (process.env.ZN_HOOK_ACK) fs.writeFileSync(process.env.ZN_HOOK_ACK, 'ok');" +
   "process.stdout.write('{}\\n');\n";
-const PRELOAD_CJS = "require('fs').appendFileSync(process.env.ZN_TEST_MARKER, 'require\\n');\n";
-const PRELOAD_MJS = "import { appendFileSync } from 'node:fs';\nappendFileSync(process.env.ZN_TEST_MARKER, 'import\\n');\n";
+const PRELOAD_CJS = "require('fs').appendFileSync(process.env.FIXTURE_MARKER, 'require\\n');\n";
+const PRELOAD_MJS = "import { appendFileSync } from 'node:fs';\nappendFileSync(process.env.FIXTURE_MARKER, 'import\\n');\n";
 
 function fixture(t) {
   const dir = tempDir(t, 'zn-hook-env-');
@@ -49,8 +49,8 @@ function hostileEnv(f, extra = {}) {
     PATH: process.env.PATH,
     HOME: f.dir,
     TMPDIR: f.dir,
-    ZN_TEST_MARKER: f.marker,
-    ZN_TEST_SEEN: f.seen,
+    FIXTURE_MARKER: f.marker,
+    FIXTURE_SEEN: f.seen,
     NODE_OPTIONS: '--require ' + f.pre + ' --import ' + pathToFileURL(f.preM).href,
     NODE_PATH: f.dir,
     NODE_V8_COVERAGE: path.join(f.dir, 'cov'),

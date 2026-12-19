@@ -26,8 +26,8 @@ const bashSkip = process.platform !== 'win32' && BASH ? false : 'needs bash on L
 
 // A stub runner: records that it ran and which of the dropped variables reached it, confirms its answer and prints an empty JSON answer.
 const RUNNER = "const fs = require('fs');" +
-  "fs.appendFileSync(process.env.ZN_TEST_RAN, 'hook ran\\n');" +
-  "fs.writeFileSync(process.env.ZN_TEST_SEEN, JSON.stringify(Object.keys(process.env).filter((k) => require(" + JSON.stringify(path.join(__dirname, '..', 'lib', 'loader-env.js')) + ").isHookDropVar(k)).sort()));" +
+  "fs.appendFileSync(process.env.FIXTURE_RAN, 'hook ran\\n');" +
+  "fs.writeFileSync(process.env.FIXTURE_SEEN, JSON.stringify(Object.keys(process.env).filter((k) => require(" + JSON.stringify(path.join(__dirname, '..', 'lib', 'loader-env.js')) + ").isHookDropVar(k)).sort()));" +
   "if (process.env.ZN_HOOK_ACK) fs.writeFileSync(process.env.ZN_HOOK_ACK, 'ok');" +
   "process.stdout.write('{}\\n');\n";
 
@@ -45,7 +45,7 @@ function fixture(t) {
 }
 
 function run(f, extra) {
-  const env = { PATH: process.env.PATH, HOME: f.dir, TMPDIR: f.dir, ZN_TEST_RAN: f.ran, ZN_TEST_SEEN: f.seen, ...extra };
+  const env = { PATH: process.env.PATH, HOME: f.dir, TMPDIR: f.dir, FIXTURE_RAN: f.ran, FIXTURE_SEEN: f.seen, ...extra };
   return spawnSync(f.sh, [f.launcherFile, 'PreToolUse'], { input: '{}', encoding: 'utf8', env });
 }
 

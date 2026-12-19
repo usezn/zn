@@ -65,8 +65,8 @@ const SOURCES = {
   'lib/data.json': '{"name": "data"}\n',
   'lib/broker/mcp.js': [
     'exports.startSecretsMcp = async () => {',
-    "  if (!process.env.ZN_TEST_IMPORT) return process.stdout.write('mcp');",
-    "  try { const m = await import(process.env.ZN_TEST_IMPORT); process.stdout.write('LOADED ' + m.name); }",
+    "  if (!process.env.FIXTURE_IMPORT) return process.stdout.write('mcp');",
+    "  try { const m = await import(process.env.FIXTURE_IMPORT); process.stdout.write('LOADED ' + m.name); }",
     "  catch (err) { process.stdout.write('REFUSED ' + err.message); }",
     '};',
     '',
@@ -641,11 +641,11 @@ try {
       for (const [mode, env] of modes) {
         if (mode === 'default' && typeof require('module').registerHooks !== 'function') continue;
         for (const name of ['outside-dep', 'cjs-dep']) {
-          const r = run(['secrets-mcp'], undefined, { env: { ...env, ZN_TEST_IMPORT: name } });
+          const r = run(['secrets-mcp'], undefined, { env: { ...env, FIXTURE_IMPORT: name } });
           assert.strictEqual(r.status, 0, r.stderr);
           assert.match(r.stdout, /^REFUSED zn plugin: refusing to load .*outside-(dep|cjs).*not one of the verified zn-gate files/, mode + ' ' + name);
         }
-        const ok = run(['secrets-mcp'], undefined, { env: { ...env, ZN_TEST_IMPORT: 'esm-dep' } });
+        const ok = run(['secrets-mcp'], undefined, { env: { ...env, FIXTURE_IMPORT: 'esm-dep' } });
         assert.strictEqual(ok.stdout, 'LOADED esm', mode);
       }
     } finally {
