@@ -22,7 +22,7 @@ import unicodedata
 from collections import Counter
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple, TypedDict, cast, overload
-from .win_path import has_unresolved_device_path, normalize_win32_text
+from .win_path import has_unresolved_device_path, normalize_posix_text, normalize_win32_text
 from ._result_screen import (
     CUSTOM_TEXT_REASON as CUSTOM_TEXT_REASON,
     OVERRIDDEN_READING_REASON as OVERRIDDEN_READING_REASON,
@@ -850,7 +850,9 @@ RULE_TESTERS['path:sensitive_file'] = _test_sensitive_path
 # not known to this text rule. Mirrors the Node gate's zn_state class: only a home-folder prefix counts, so a .zn folder
 # inside a project is not refused.
 ZN_STATE_TEXT_RE = _rc(
-    r"""(?:^|[\s"'`(\[@,=])(?:~|\/home\/[^\t\n\f\r \/]+|\/root|[A-Za-z]:[\/\\]Users[\/\\][^\t\n\f\r \/\\"']+|%(?:USERPROFILE|HOME|HOMEPATH)%|\$env:(?:USERPROFILE|HOME)(?![A-Za-z0-9_])|\$\{?(?:HOME|USERPROFILE)\}?)[\/\\]\.zn(?![A-Za-z0-9_.-])"""
+    r"""(?:^|[\s"'`(\[@,=])(?:~|\/(?:home|Users)\/(?:[^\t\n\f\r \/\\"']|\\ )+|\/root|[A-Za-z]:[\/\\]Users[\/\\][^\t\n\f\r \/\\"']+|%(?:USERPROFILE|HOME|HOMEPATH)%|\$env:(?:USERPROFILE|HOME)(?![A-Za-z0-9_])|\$\{?(?:HOME|USERPROFILE)\}?)[\/\\]\.zn(?![A-Za-z0-9_.-])"""
+    # A home with a space in it, inside quotes ("/home/a b/.zn"), under /home or the macOS /Users.
+    r"""|(?<=["'])\/(?:home|Users)\/[^\t\n\f\r\/"']+\/\.zn(?![A-Za-z0-9_.-])"""
     r"""|(?:^|[\s"'`(\[@,=])(?:%ZN_HOME%|\$env:ZN_HOME(?![A-Za-z0-9_])|\$\{?ZN_HOME\}?)(?![A-Za-z0-9_])""",
     re.IGNORECASE,
 )
@@ -862,7 +864,8 @@ def _test_zn_state(text: str) -> bool:
     # On Windows the spellings (/c/, \\?\C:\, \\localhost\c$\) are read as the drive path they name, as the Node gate does;
     # a POSIX host keeps the POSIX reading (/mnt/c/... is a plain path there).
     if sys.platform != "win32":
-        return False
+        # The same folder spelled with dot segments, repeated slashes or a quoted home variable (as the Node gate resolves it).
+        return ZN_STATE_TEXT_RE.search(normalize_posix_text(text)) is not None
     return ZN_STATE_TEXT_RE.search(normalize_win32_text(text)) is not None or has_unresolved_device_path(text)
 
 

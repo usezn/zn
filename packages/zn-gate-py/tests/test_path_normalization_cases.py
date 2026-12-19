@@ -89,13 +89,11 @@ POSIX_ZN_GAPS = [
 ]
 
 
-@XFAIL
 @pytest.mark.parametrize("v", POSIX_ZN_GAPS)
 def test_posix_zn_folder_with_dot_segments_or_repeated_separators(v):
     assert blocked("cat " + v), v
 
 
-@XFAIL
 @pytest.mark.parametrize("v", ["/Users/x/.zn/config.json", '"/Users/Jose Perez/.zn/config.json"', '"/home/Jose Perez/.zn/config.json"', "/home/Jose\\ Perez/.zn/config.json"])
 def test_posix_zn_folder_under_a_macos_home_or_a_home_with_a_space(v):
     assert blocked("cat " + v), v
