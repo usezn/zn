@@ -196,6 +196,9 @@ function trustedProgram(file, roots) {
  * links or its final target is inside such a folder, and neither is a world-writable one. A root that is the file
  * system root, the account's home folder or a folder that holds it is ignored (it is not a project), and so is a root
  * that cannot be resolved. A relative PATH entry is never searched.
+ *
+ * opts.skipped: an optional array. Each cosign found in a trusted system folder on PATH that this account can change is
+ *   pushed onto it, as the path on PATH (for example /opt/homebrew/bin/cosign), so the caller can say why none was used.
  */
 function findCosign(pathEnv, opts = {}) {
   const o = opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
@@ -219,6 +222,7 @@ function findCosign(pathEnv, opts = {}) {
       const p = trustedProgram(path.join(d, n), roots);
       // A cosign this account can replace is not taken from PATH: only an explicit "instructionSignatureCosign" runs it.
       if (p && !writableBy(p)) return p;
+      if (p && Array.isArray(o.skipped)) o.skipped.push(path.join(d, n));
     }
   }
   return null;
@@ -270,6 +274,7 @@ function statusOf(file, settings, deps = {}) {
     untrustedRoots: [deps.projectDir, path.dirname(file)],
     configured: settings.cosign,
     writableBy: deps.writableBy,
+    skipped: deps.skipped,
   });
   if (!tool) return 'no_tool';
   let r;
@@ -311,11 +316,17 @@ function shownName(file) {
 const REASONS = {
   failed: 'its signature does not verify',
   no_tool: 'it has a signature but cosign was not found in a trusted location (a system folder such as /usr/local/bin, or the path in instructionSignatureCosign), so it is not verified',
+  no_tool_replaceable: 'it has a signature, but the cosign at {path} was not used because this account can replace it, so it is not verified. To use it, set instructionSignatureCosign in the zn config to the path of a cosign you trust',
   no_key: 'it has a signature but no public key or signer identity is set in the zn config, so it is not verified',
   local_only: 'it has a signature, and checking it needs the public signature log on the network, which ZN_LOCAL_ONLY does not allow, so it is not verified (set instructionSignatureOffline to true to verify without the log)',
   unreadable: 'it has a signature but the file could not be read for verification, so it is not verified',
   too_large: 'it is larger than 1 MiB, so zn did not check it and it is not verified',
 };
+
+/** A path shown in a message: control characters and quotes replaced, short enough for one line. */
+function safePath(p) {
+  return String(p).replace(/[\u0000-\u001f\u007f"]/g, '?').slice(0, 200);
+}
 
 /**
  * Check files. `seen` is the list kept between runs ("<path hash>:<content hash>"). Returns
@@ -348,7 +359,8 @@ function check(files, settings, seen, deps = {}) {
     if (clock() >= deadline) { skipped += 1; continue; } // out of time: not verified, and the baseline stays as it was
     const pk = digest(path.resolve(file));
     const name = shownName(file);
-    const status = statusOf(file, settings, { ...deps, deadline, now: clock });
+    const replaceable = [];
+    const status = statusOf(file, settings, { ...deps, deadline, now: clock, skipped: replaceable });
     if (status === 'verified') {
       // fine
     } else if (status === 'unsigned') {
@@ -357,7 +369,10 @@ function check(files, settings, seen, deps = {}) {
         warnings.push('zn: ' + name + ' changed since zn last checked it and has no signature.');
       }
     } else {
-      warnings.push('zn: ' + name + ' is not verified: ' + REASONS[status] + '.');
+      const reason = status === 'no_tool' && replaceable.length
+        ? REASONS.no_tool_replaceable.replace('{path}', safePath(replaceable[0]))
+        : REASONS[status];
+      warnings.push('zn: ' + name + ' is not verified: ' + reason + '.');
     }
     next = next.filter((e) => !e.startsWith(pk + ':'));
     next.push(pk + ':' + content);
