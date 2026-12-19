@@ -310,10 +310,15 @@ function snapshotLog(filePath, EvidenceLedgerError) {
     try {
       dir = privateWorkDir(filePath);
     } catch (e) {
-      throw new EvidenceLedgerError(`Cannot read the evidence log: cannot make a private folder for the copy (${e.code || e.message})`);
+      throw new EvidenceLedgerError(`Cannot make a private copy of the evidence log: ${e.code || e.message}`);
     }
     const copy = path.join(dir, 'evidence.jsonl');
-    const out = fs.openSync(copy, 'wx', 0o600);
+    let out;
+    try {
+      out = fs.openSync(copy, 'wx', 0o600);
+    } catch (e) {
+      throw new EvidenceLedgerError(`Cannot make a private copy of the evidence log: ${e.code || e.message}`);
+    }
     try {
       let st;
       try {
@@ -333,11 +338,30 @@ function snapshotLog(filePath, EvidenceLedgerError) {
           throw new EvidenceLedgerError(`Cannot read the evidence log: ${e.code || e.message}`);
         }
         if (n === 0) throw new EvidenceLedgerError('Cannot read the evidence log: the log got shorter while it was read');
-        fs.writeSync(out, buf, 0, n);
+        // writeSync can take fewer bytes than asked: write until the whole chunk is in the copy.
+        let done = 0;
+        while (done < n) {
+          let w;
+          try {
+            w = fs.writeSync(out, buf, done, n - done);
+          } catch (e) {
+            throw new EvidenceLedgerError(`Cannot make a private copy of the evidence log: ${e.code || e.message}`);
+          }
+          if (!(w > 0)) throw new EvidenceLedgerError('Cannot make a private copy of the evidence log: no bytes were written');
+          done += w;
+        }
         pos += n;
       }
-    } finally {
-      try { fs.closeSync(out); } catch { /* ignore */ }
+    } catch (e) {
+      try { fs.closeSync(out); } catch { /* the first error is the one to report */ }
+      out = null;
+      throw e;
+    }
+    // A failed close can mean the copy is incomplete, so it is an error too.
+    try {
+      fs.closeSync(out);
+    } catch (e) {
+      throw new EvidenceLedgerError(`Cannot make a private copy of the evidence log: ${e.code || e.message}`);
     }
     return { path: copy, cleanup };
   } catch (e) {
