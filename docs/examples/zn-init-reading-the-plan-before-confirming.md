@@ -65,7 +65,7 @@ Nothing was installed or changed. Every skipped step prints the command you can 
 
 ```text
   -  Codex CLI    zn is not set up for this agent. To protect it, run `npm install -g zn-gate`, then `zn hooks install codex`, in your own terminal.
-     version: not found (tested with 0.163.0)
+     version: not found (tested with 0.179.0)
   -  Cursor       zn is not set up for this agent. To protect it, run `npm install -g zn-gate`, then `zn hooks install cursor`, in your own terminal.
      version: not found
 ```

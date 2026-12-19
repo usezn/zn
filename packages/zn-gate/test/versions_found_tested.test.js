@@ -25,7 +25,7 @@ function fakeAgent(t, body) {
 
 test('testedVersion gives the recorded version, or null', () => {
   assert.equal(V.testedVersion('codex'), V.TESTED.codex.tested);
-  assert.equal(V.testedVersion('codex'), '0.163.0');
+  assert.equal(V.testedVersion('codex'), '0.179.0');
   assert.equal(V.testedVersion('claude-code'), null, 'recorded as null');
   assert.equal(V.testedVersion('no-such-agent'), null, 'unknown id');
   assert.equal(V.testedVersion('toString'), null, 'inherited name is not an entry');

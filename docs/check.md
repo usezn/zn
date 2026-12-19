@@ -129,7 +129,7 @@ Under each agent it finds, `zn-gate check` shows the version of that agent on yo
 ```text
   OK Codex CLI    blocked the .env file and allowed the ordinary file. Your agent would be told:
      "zn: ..."
-     version 0.170.0, newer than 0.163.0, the last version zn was tested with. It may still work. If a hook does not run, report it at https://github.com/usezn/zn/issues
+     version 0.200.0, newer than 0.179.0, the last version zn was tested with. It may still work. If a hook does not run, report it at https://github.com/usezn/zn/issues
   -  Cursor       zn is not set up for this agent. To protect it, run `zn hooks install cursor` in your own terminal.
      version: not found
 ```

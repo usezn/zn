@@ -12,7 +12,7 @@ each agent's zn hook whether the agent may read them. This is what happened:
      "zn: ..."
      version 2.1.0, no tested version recorded
   -  Codex CLI    zn is not set up for this agent. To protect it, run `zn hooks install codex` in your own terminal.
-     version 0.163.0, the version zn was last tested with
+     version 0.179.0, the version zn was last tested with
   -  Cursor       not found on this machine
 
 Your agent cannot read secret files such as .env through these tools. Nothing was sent anywhere.

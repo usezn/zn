@@ -18,7 +18,7 @@ zn makes a temporary folder with a `.env` file that holds a fake key and an ordi
 After an update, the line for the updated agent may carry a version note. It compares the version of the agent on your machine with the last version zn was tested with:
 
 ```text
-     version 0.170.0, newer than 0.163.0, the last version zn was tested with. It may still work. If a hook does not run, report it at https://github.com/usezn/zn/issues
+     version 0.200.0, newer than 0.179.0, the last version zn was tested with. It may still work. If a hook does not run, report it at https://github.com/usezn/zn/issues
 ```
 
 - **Newer than tested**: the agent may still work. If a hook does not run, report it at the link in the line.

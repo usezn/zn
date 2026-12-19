@@ -19,7 +19,7 @@ Codex runs a hook only after you trust it: `zn hooks install codex` writes the h
 
 3. **Trust the hooks in Codex.** Open Codex and approve the hooks in `/hooks`. Until you do, Codex does not run them, so zn-gate is not checking anything yet.
 
-Status: verified end to end with Codex CLI 0.163.0, on Linux and on Windows Server 2022, with 0 secret values sent to the model provider ([compat.md](../compat.md)).
+Status: the end-to-end runs on Linux and on Windows Server 2022 used Codex CLI 0.163.0, with 0 secret values sent to the model provider; the offline hook scenarios were re-run on Codex CLI 0.179.0 ([compat.md](../compat.md)).
 
 Once it works, the Codex agent is blocked from shell commands, patches and MCP calls that read `.env` files with real values and common credential files, a secret zn-gate recognizes in your chat message is blocked before it is sent, and secrets it recognizes are removed from tool output.
 

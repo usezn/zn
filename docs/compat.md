@@ -254,7 +254,7 @@ The table lists every Codex hook event named in the official hooks documentation
 (learn.chatgpt.com/docs/hooks, checked 2026-10-18; the same event names appear in
 openai/codex's generated hook schemas). It says which ones zn installs and why.
 The Codex CLI version it was run on is given only where a check was run; that
-check used Codex CLI 0.163.0. The runs are in `bench/e2e/codex/scenarios/`: they use a scripted
+check used Codex CLI 0.163.0, except the re-run noted here. The latest re-run used Codex CLI 0.179.0 (offline, scripted provider, same harness): the MCP, session-context, stop-warn, stop-placeholder and third-party cases passed on it; the permission, replace and stop-block cases failed on this harness host on both 0.163.0 and 0.179.0, so their rows still cite 0.163.0 and are not confirmed on 0.179.0. The committed runs are in `bench/e2e/codex/scenarios/`: they use a scripted
 model provider on 127.0.0.1, so no account or key is needed, and every value is fake. Rows marked
 "not tested" are from the documentation only and have not been run against a live Codex.
 

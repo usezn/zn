@@ -45,8 +45,8 @@ test('a newer, equal and older agent each get their own plain sentence', POSIX, 
   const m = machine(t, { codex: 'echo "codex-cli 0.200.1"', opencode: 'echo 1.19.3', gemini: 'echo 0.1.0' });
   const o = { env: m.env, cwd: m.cwd };
   const newer = V.versionInfo('codex', o);
-  assert.deepEqual([newer.found, newer.tested, newer.relation], ['0.200.1', '0.163.0', 'newer']);
-  assert.match(V.versionLine(newer), /newer than 0\.163\.0.*may still work.*report it/i);
+  assert.deepEqual([newer.found, newer.tested, newer.relation], ['0.200.1', '0.179.0', 'newer']);
+  assert.match(V.versionLine(newer), /newer than 0\.179\.0.*may still work.*report it/i);
   assert.equal(V.versionInfo('opencode', o).relation, 'same');
   const older = V.versionInfo('gemini', o);
   assert.equal(older.relation, 'older');
@@ -90,6 +90,6 @@ test('zn-gate check prints the version line under each agent found,', POSIX, asy
   const res = await check({ home: m.home, env: m.env, cwd: m.cwd });
   let out = '';
   report(res, (s) => { out += s; });
-  assert.match(out, /Codex CLI[^\n]*\n\s+version 0\.300\.0, newer than 0\.163\.0/);
+  assert.match(out, /Codex CLI[^\n]*\n\s+version 0\.300\.0, newer than 0\.179\.0/);
   assert.doesNotMatch(out, /Cursor\s+not found on this machine\n\s+version/);
 });
