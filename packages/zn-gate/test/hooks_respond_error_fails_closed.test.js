@@ -94,8 +94,14 @@ function runHook(agent, event) {
 for (const [agent, event] of [
   ['claude-code', { hook_event_name: 'PostToolUse', tool_name: 'Bash', tool_input: { command: 'echo hi' }, tool_response: { stdout: 'ORIGINAL-TOOL-OUTPUT' } }],
   ['codex', { hook_event_name: 'PostToolUse', tool_name: 'Bash', tool_input: { command: 'echo hi' }, tool_response: { stdout: 'ORIGINAL-TOOL-OUTPUT' } }],
+  // Post-tool events with no event name: each agent's own shape.
+  ['claude-code', { tool_name: 'Bash', tool_input: { command: 'echo hi' }, tool_response: { stdout: 'ORIGINAL-TOOL-OUTPUT' } }],
+  ['codex', { tool_name: 'Bash', tool_input: { command: 'echo hi' }, tool_response: { stdout: 'ORIGINAL-TOOL-OUTPUT' } }],
+  ['opencode', { hook: 'tool.execute.after', tool: 'bash', sessionID: 's1', args: { command: 'echo hi' }, output: 'ORIGINAL-TOOL-OUTPUT' }],
+  ['copilot', { sessionId: 's1', toolName: 'bash', toolArgs: { command: 'echo hi' }, toolResult: { resultType: 'success', textResultForLlm: 'ORIGINAL-TOOL-OUTPUT' } }],
+  ['cursor', { hook_event_name: 'postToolUse', tool_name: 'MCP:demo', tool_input: {}, tool_output: 'ORIGINAL-TOOL-OUTPUT' }],
 ]) {
-  test('end to end, ' + agent + ' PostToolUse: respond fails every time, the output is withheld, exit 0', () => {
+  test('end to end, ' + agent + (event.hook_event_name ? ' ' + event.hook_event_name : ' post-tool event with no event name') + ': respond fails every time, the output is withheld, exit 0', () => {
     const r = runHook(agent, event);
     assert.equal(r.status, 0, r.stderr);
     assert.ok(!r.stdout.includes('ORIGINAL-TOOL-OUTPUT'));

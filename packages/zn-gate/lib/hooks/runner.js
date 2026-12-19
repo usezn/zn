@@ -3615,7 +3615,11 @@ async function handleEvent(args, state, readText) {
     } catch (err) {
       // The adapter could not write even the fail-closed answer. A post-tool event gets the fixed withheld notice (the same
       // last resort as for an event too large to read); anything else falls to main(), which refuses (or, for Stop, warns).
-      if (!(err && err.znRespondFailed) || raw.hook_event_name !== 'PostToolUse' && raw.hook_event_name !== 'postToolUse') throw err;
+      // A post-tool event is told the same way as for an event too large to read (OVERSIZE_POST), so events with
+      // no event name (OpenCode, the Copilot CLI, a Claude Code event with only tool_response) are covered too.
+      const postSpec = OVERSIZE_POST[agentId];
+      const isPost = !!(postSpec && raw && typeof raw === 'object' && !Array.isArray(raw) && postSpec.isPost(raw));
+      if (!(err && err.znRespondFailed) || !isPost) throw err;
       // respond failed twice, so the adapter is not called again: the answer is written out per agent. An agent with none
       // keeps the refusal of main().
       const answer = withheldAnswer(agentId);
