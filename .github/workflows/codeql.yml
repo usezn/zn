@@ -10,7 +10,9 @@ name: CodeQL
 #     the merge. The analysis reads the code (build-mode none) and never builds or runs it, so the job's
 #     security-events: write token is not exposed to code from the pull request. A pull request from a fork gets a
 #     read-only token from GitHub and its upload fails; the maintainers' runs on next still cover that code.
-# Not a required check. Each run completes: a newer push does not cancel it. The default setup must be turned off in the repository settings (Code security) before this
+# Not a required check. A newer push to the same pull request cancels its older run, whose result nobody reads;
+# runs on pushes, the schedule and manual runs always complete (cancelling them once left an error in the Security
+# tab of next). The default setup must be turned off in the repository settings (Code security) before this
 # workflow takes over; until then GitHub refuses advanced uploads for the same languages.
 on:
   push:
@@ -36,10 +38,11 @@ on:
 
 permissions: {}
 
-# Every run completes (each has its own group).
+# Pull requests: one group per pull request, a newer push cancels the older run. Everything else: its own group, so
+# a push, the schedule or a manual run always completes.
 concurrency:
-  group: codeql-${{ github.run_id }}
-  cancel-in-progress: false
+  group: codeql-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   analyze:
