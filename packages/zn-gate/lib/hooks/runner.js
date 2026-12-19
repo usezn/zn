@@ -35,9 +35,11 @@
  *
  * Failure handling: every error fails closed: the tool call is denied, the
  * output withheld or the prompt blocked. That includes a missing engine (an
- * agent could rename the file); the user is told how to reinstall, and can
- * choose to let events pass while it is missing with
- * {"hooks": {"whenUnavailable": "allow"}} in ~/.zn/config.json.
+ * agent could rename the file); the user is told how to reinstall. With
+ * {"hooks": {"whenUnavailable": "allow"}} in ~/.zn/config.json the user chooses
+ * to let events pass while the engine is missing, and also events zn cannot
+ * read (empty stdin, stdin that is not a JSON object): see refuseInput and
+ * docs/troubleshooting.md.
  */
 
 // First, so the modules below are compiled through the cache too (a hook is a new process per call).
