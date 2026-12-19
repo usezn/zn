@@ -847,7 +847,7 @@ When you give `scan`, `reach`, `evidence export` or `evidence pack` a flag, a va
 
 **What to do:** read the message, fix the part it names, and run the command again. The full list of flags for each command is in [the command reference](cli.md).
 
-### "Error: --format for scan must be text, json or github"
+### "zn-gate scan: --format must be text, json or github"
 
 **What it means:** `scan` prints one of three formats: `text` (the default), `json`, or `github` (annotations for a GitHub workflow). It has no SARIF output.
 
@@ -886,7 +886,7 @@ Two more messages are not about flags. `zn-gate reach: <folder> is not a folder`
 
 ### "zn-gate: unknown --format" (evidence export)
 
-**What it means:** the value after `--format` is not one of the export formats. The message lists them: `jsonl`, `csv`, `timesketch`, `timesketch-csv` and `ocsf`.
+**What it means:** the value after `--format` is not one of the export formats. The message lists them ("Use one of: ..."): `jsonl`, `csv`, `timesketch`, `timesketch-csv` and `ocsf`.
 
 **What to do:** use one of those names. The value is shown with only its first 40 characters, so a long mistake is cut in the message.
 
@@ -932,7 +932,7 @@ Two more messages are not about flags. `zn-gate reach: <folder> is not a folder`
 
 **What to do:** use `--format jsonl` or `--format ocsf`, and dates such as `--since 2026-01-01 --until 2026-01-31`.
 
-### "zn-gate: the pack in <folder> does NOT check out:" (evidence pack --check, exit 1)
+### "zn-gate: the evidence pack in <folder> did not pass its check" (evidence pack --check, exit 1)
 
 This is not a refusal of the flags. It is the result of the check: the files of the pack do not match its `manifest.json`, and the lines after the message say which. Do not use that pack as evidence. Keep the original, and write a new pack from the log with `zn-gate evidence pack --out <new folder>`.
 
@@ -1946,7 +1946,7 @@ The `zn-gate` command of the Python package protects agents you build yourself. 
 
 #### "Error: target path not found"
 
-**What happened:** `zn-gate scan` could not find the path you gave. The Node form of this message is "Target path does not exist".
+**What happened:** `zn-gate scan` could not find the path you gave. The Node form of this message is "zn-gate scan: the path <path> does not exist".
 
 **What to do:** check the spelling and the folder you run `zn-gate` from, then run it again.
 

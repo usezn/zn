@@ -91,7 +91,7 @@ for (const failFile of ['records', 'chain', 'manifest']) {
     assert.equal(fs.existsSync(path.join(s.out, 'manifest.json')) && failFile !== 'manifest', false, 'no manifest on a pack that stopped before it');
     const check = run(s, ['pack', '--check', s.out]);
     assert.equal(check.status, 1, 'the half pack is rejected: ' + check.stdout + check.stderr);
-    assert.match(check.stdout + check.stderr, /does NOT check out/);
+    assert.match(check.stdout + check.stderr, /did not pass its check/);
   });
 }
 

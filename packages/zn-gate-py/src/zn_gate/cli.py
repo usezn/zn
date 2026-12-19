@@ -902,7 +902,11 @@ def _run_evidence_pack_check(pack_dir: str, args: Optional[argparse.Namespace] =
     )
     if not res["ok"]:
         problems = "\n".join(f"  - {p}" for p in res["problems"])
-        print(f"zn-gate: the pack in {pack_dir} does NOT check out:\n{problems}", file=sys.stderr)
+        print(
+            f"zn-gate: the evidence pack in {pack_dir} did not pass its check. Do not use it as evidence. Problems found:\n{problems}\n"
+            "To make a new pack from the log, run: zn-gate evidence pack --out NEW_FOLDER",
+            file=sys.stderr,
+        )
         return int(res.get("exit_code") or 1)
     lines = [f"Pack files match manifest.json ({pack_dir})."]
     if res["recomputed"] > 0:

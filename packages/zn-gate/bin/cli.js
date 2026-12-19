@@ -52,7 +52,7 @@ function runEvidencePackCheck(dir, options = {}) {
     requireSignature: Boolean(options.requireSignature),
   });
   if (!res.ok) {
-    process.stderr.write(`zn-gate: the pack in ${dir} does NOT check out:\n${res.problems.map((p) => `  - ${p}`).join('\n')}\n`);
+    process.stderr.write(`zn-gate: the evidence pack in ${dir} did not pass its check. Do not use it as evidence. Problems found:\n${res.problems.map((p) => `  - ${p}`).join('\n')}\nTo make a new pack from the log, run: zn-gate evidence pack --out NEW_FOLDER\n`);
     process.exitCode = res.exitCode || 1;
     return;
   }
@@ -731,13 +731,13 @@ function scanDirectory(targetPath, includeCode = false, options = {}) {
 async function handleScan(targetPath, options) {
   const resolved = path.resolve(targetPath || '.');
   if (!fs.existsSync(resolved)) {
-    process.stderr.write(`Error: Target path does not exist: ${resolved}\n`);
+    process.stderr.write(`zn-gate scan: the path ${resolved} does not exist. Check the spelling, or run zn-gate scan with no path to scan the current folder.\n`);
     process.exit(1);
   }
 
   const format = options.formatGiven ? String(options.format).toLowerCase() : 'text';
   if (!SCAN_FORMATS.has(format)) {
-    process.stderr.write(`Error: --format for scan must be text, json or github\n`);
+    process.stderr.write(`zn-gate scan: --format must be text, json or github. For example: zn-gate scan --format json\n`);
     process.exit(2);
   }
 
@@ -1671,7 +1671,7 @@ ${ruleLine(process.env, 60)}\n`);
       const format = (options.format || 'jsonl').toLowerCase();
       if (!require('../lib/evidence_export').EXPORT_FORMATS.includes(format)) {
         const shown = String(options.format).replace(/[^\x20-\x7e]/g, '?').slice(0, 40);
-        process.stderr.write(`zn-gate: unknown --format "${shown}". The valid formats are jsonl, csv, timesketch, timesketch-csv and ocsf.\n`);
+        process.stderr.write(`zn-gate: unknown --format "${shown}". Use one of: jsonl, csv, timesketch, timesketch-csv or ocsf.\n`);
         process.exitCode = 2;
         return;
       }

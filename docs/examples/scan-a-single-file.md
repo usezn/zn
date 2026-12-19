@@ -78,7 +78,7 @@ Nothing was found and the file was read, so this run exits with `0`.
 
 ## A file that does not exist
 
-A path that does not exist is not a clean result: `scan` prints `Error: Target path does not exist` followed by the full path, and exits with `1`.
+A path that does not exist is not a clean result: `scan` prints `zn-gate scan: the path <full path> does not exist` and tells you what to check, and exits with `1`.
 
 ## A file with any extension
 

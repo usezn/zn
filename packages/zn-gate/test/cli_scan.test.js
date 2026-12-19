@@ -243,7 +243,7 @@ test('scan --format github prints rule, reason and location only', () => {
 test('scan rejects an unknown --format', () => {
   const r = scanFormat('sarif');
   assert.strictEqual(r.status, 2);
-  assert.match(r.stderr, /text, json or github/);
+  assert.match(r.stderr, /^zn-gate scan: --format must be text, json or github\./);
 });
 
 // A scanned folder can be reached through a link in one of its parents (on
