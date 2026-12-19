@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `zn start` now names the audit database file and the likely cause when another zn process holds it, and says how to stop that process or use a different file with `--db-path`.
 
 ### Changed
+- CI: a new workflow builds the Linux arm64 hook launcher the way a release does and runs it on an arm64 runner every night: it must start a hook, refuse when a loader variable such as LD_PRELOAD is set, and fail closed when the hook program is missing.
 - CI: the release dry run now builds the static hook launcher and checks it inside the npm tarball the same way a tag build does, so a launcher problem shows up before the tag. Nothing from a dry run is signed, published or uploaded outside the workflow run.
 - SECURITY.md: the Security Hall of Fame now lists a report received on or after 18 December 2026 only when it is valid, in scope, shows a security impact we can reproduce and is Medium severity or higher. Informational reports and hardening suggestions are thanked in the changelog and the release notes. Earlier entries stay as they are.
 
