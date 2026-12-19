@@ -100,6 +100,7 @@ Find the command you ran, then the symptom that matches.
 - [Command-line flags that zn refuses (scan, reach, evidence export and pack)](#24-command-line-flags-that-zn-refuses-scan-reach-evidence-export-and-pack)
 - [zn says it could not check the last answer, passed an event through (fail-open), or could not record a block](#25-zn-says-it-could-not-check-the-last-answer-passed-an-event-through-fail-open-or-could-not-record-a-block)
 - [An environment flag is set but zn says it is off, and other protected-path wordings](#26-an-environment-flag-is-set-but-zn-says-it-is-off-and-other-protected-path-wordings)
+- [The MCP shield reports tool shadowing, a changed tool, or a refused batch](#the-mcp-shield-reports-tool-shadowing-a-changed-tool-or-a-refused-batch)
 - [Hooks are installed but your agent shows no zn-gate activity](#hooks-are-installed-but-your-agent-shows-no-zn-gate-activity)
 - ["`zn unlock` fails on a computer with no keychain"](#zn-unlock-fails-on-a-computer-with-no-keychain)
 - [Messages from commands you run yourself](#messages-from-commands-you-run-yourself): files and folders; the gateway; `zn team`; vault commands; `connect` and `disconnect`; the Python package
@@ -1025,6 +1026,79 @@ A wildcard is refused with a different message, such as "zn: the pattern <patter
 **What happened:** a second `zn start` found a gateway already running with the same data folder (the folder of the audit database, `audit.db_path`; `zn.db` in the current folder by default). The two would overwrite each other's token files, so a client that reads the token file would get a token the first gateway does not accept. zn stops the second one before it changes anything, so the files of the first gateway stay as they are.
 
 **What to do:** stop the other gateway, or start this one from another folder, or with a `--db-path` in a folder of its own (a different file name in the same folder is not enough). If no other zn is running, the lock is already gone: the system frees it when a process ends, even after a crash.
+
+## The MCP shield reports tool shadowing, a changed tool, or a refused batch
+
+These messages come from `zn-gate shield`, which sits between your agent and an MCP server (see [shield](shield.md)). They are printed to stderr, except the two batch answers and the "is new or changed" answer to a tool call, which go to your agent. The size and shadow-mode messages are in [the section on dropped, unchecked or removed messages](#19-the-mcp-shield-says-a-message-was-dropped-not-checked-or-removed).
+
+### "[zn-shield TOOL SHADOWING] ..."
+
+The line starts like this, and the part after the colon is one of four:
+
+```
+[zn-shield TOOL SHADOWING] <tools>: has the same name as an approved tool of another MCP server. The agent may call the wrong one. Check that both servers are yours.
+[zn-shield TOOL SHADOWING] <tools>: has a name that reads like that of an approved tool of another MCP server (the same letters apart from case, look-alike letters or invisible characters). The agent may take one for the other.
+[zn-shield TOOL SHADOWING] <tools>: the text of this tool names a tool of another MCP server. Review what it tells the model to do with it.
+[zn-shield TOOL SHADOWING] <tools>: the text of this tool is too long to check for names of other servers' tools in full. Read it yourself.
+```
+
+With more than one tool, the line says "have" and "these tools" instead. `<tools>` lists up to 10 tool names.
+
+**What it means:** you wrapped more than one MCP server, and a tool of this server overlaps with an approved tool of another one: it has the same name, a name that looks the same, or text (for example its description) that mentions the other tool. The agent could then call the wrong tool, or a tool's text could steer how another server's tool is used. The last line means the tool's text is over 1 MiB, so zn did not check it for such names.
+
+**Why it happened:** two servers you use offer a tool with the same name (common with generic names such as `search`), or one server is imitating another. It is only a warning. Nothing is blocked, and the shield reports each overlap once per run.
+
+**What to do:**
+1. Check that both servers are ones you installed on purpose. Remove the one you do not need from your agent's MCP settings.
+2. If both are yours and the overlap is harmless, you can leave it. If the agent picks the wrong tool, ask the author of one server to rename the tool.
+3. For "names a tool of another MCP server" or "too long to check", read the tool's description yourself, as the line says.
+4. The shield records the event in the decision log (rule `mcp_tool_shadowing`). Run `npx -y zn-gate evidence --tail 20` to see it. More in [shield](shield.md#tool-shadowing).
+
+The check only knows servers that were pinned on this machine, so the first time you wrap a server there may be nothing to compare it with.
+
+### "Tool definition changed since it was approved"
+
+You may meet this in three forms:
+
+```
+[zn-shield TOOLS CHANGED] <tools>: new or changed since the tools of this server were approved, and not available. Review them, then run in your own terminal: zn-gate pins approve <server>
+[zn-gate] The tool '<tool>' is new or changed since the user approved this server's tools, so it is not available. Ask the user to review it and run zn-gate pins approve in their own terminal.
+[zn-gate: this tool is new or changed since the user approved this server's tools; ask the user before using it.]
+```
+
+The first line is on your terminal. In `warn` mode (the default) it has no "and not available". The second is the error your agent gets when it calls such a tool in `block` mode. The third is a notice put in front of the tool's description, in `warn` mode. The wording "Tool definition changed since it was approved" is the reason in the decision log (rule `mcp_tool_changed`).
+
+**What it means:** the first time the shield saw the tools of this server, it saved their definitions (the pins). Now the server lists a tool whose description or parameters differ from the saved ones, or a tool that was not there before. zn does not trust such a tool until you approve it, because a server you trusted could change a tool after you approved it.
+
+**Why it happened:** the server was updated (the normal reason), or it was changed on purpose to give the agent new instructions. The shield cannot tell which.
+
+**What to do:**
+1. Run `npx -y zn-gate pins` in your own terminal. It lists the servers, their keys, and for each changed tool what changed (its description, its parameters, other fields or `new tool`).
+2. Read the changed tool. Look at the server's changelog or source if you can.
+3. If you accept it, run `npx -y zn-gate pins approve <server-key>` (or `npx -y zn-gate pins approve --all`) in your own terminal, and type the key again when it asks. Your agent cannot do this for you: the command refuses to run under an agent or without a terminal.
+4. If you do not accept it, remove the server from your agent's MCP settings.
+
+In `warn` mode the changed tool is still in the list, with a notice in front of its description. In `block` mode it is removed from the list until you approve it. To change the mode, set `"mcpPinning": "warn"` or `"block"` in your `~/.zn/config.json`, or set `ZN_MCP_PINNING=block` for one run. With `--shadow` nothing is removed. A server that lists two tools with the same name, or a tool without a valid name, gets `[zn-shield TOOLS REFUSED]` instead; you cannot approve that, and the server has to fix its tool list. More in [shield](shield.md#what-happens-when-a-tool-changes).
+
+### "[zn-gate] Not sent: another request in the same batch was blocked by zn-gate."
+
+**What it means:** your agent sent several MCP requests in one batch, and the shield blocked one of them. The shield sends nothing from a batch if one request in it is blocked, so every other request of that batch gets this answer.
+
+**Why it happened:** one request in the batch was refused, for example a tool call with text that looks like a prompt injection, or a call to a tool that is not approved. The other requests did nothing wrong.
+
+**What to do:** find the line that starts with `[zn-shield BLOCKED ...` just before this one: it names the request that was blocked and why. Fix or remove that request, or approve the tool as described above. Then run the task again.
+
+### "[zn-gate] Invalid request: a batch may only hold request objects."
+
+**What it means:** a batch your agent sent holds an item that is not a request, such as a batch inside the batch, or a bare value. The shield cannot check it, so it did not send the batch. Stderr says: `[zn-shield BLOCKED REQUEST] A batch from the client holds something that is not a message (a nested batch or a bare value), so it was not sent.` Each real request in the batch gets the "Not sent" answer above, and each bad item gets this one.
+
+**What to do:** this is a fault of the MCP client, not something you can set in zn. Update the client or send one request at a time. With `--shadow` the shield sends the batch on and only reports `A batch from the client holds something that is not a message; shadow mode passes it on unchecked.`
+
+### "Invalid Request: JSON-RPC batches are not supported from MCP 2025-06-18"
+
+**What it means:** a client sent a JSON-RPC batch to the zn-gate MCP server (`zn-gate mcp`) in a session that uses an MCP version other than 2025-03-26. Batches exist only in that version, so zn-gate refuses them, as the MCP specification does for newer versions. An empty batch is refused with the same answer.
+
+**What to do:** update the MCP client, or make it send one message at a time.
 
 ## Block and warn reasons, by family
 
