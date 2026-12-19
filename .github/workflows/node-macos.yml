@@ -1,4 +1,5 @@
-# zn-gate Node.js 22 test suite on macOS, on pull requests and on pushes that touch the package code.
+# zn-gate Node.js test suite on macOS: Node.js 22 on pull requests and on pushes that touch the package code, and
+# Node.js 22 and 18 (the oldest version zn-gate supports) on the daily and manual runs.
 name: zn-gate Node.js on macOS
 
 # Runs the whole zn-gate Node.js test suite on macOS with Node.js 22, including the vault tests against
@@ -70,11 +71,17 @@ env:
 
 jobs:
   test-node-macos:
-    name: Node.js 22 tests (macOS)
+    name: Node.js ${{ matrix.node }} tests (macOS)
     # Pull requests do not trigger this workflow (see the header); the condition only guards a future trigger.
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: macos-latest
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # Node.js 18 is the oldest version in engines.node and runs on Linux in ci.yml, but nowhere else on macOS.
+        # macOS runners are scarce, so it runs only on the daily and manual runs, not on every pull request or push.
+        node: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["22", "18"]' || '["22"]') }}
     steps:
       # step-security/harden-runner does not support macOS runners, so this job has no hardening step.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -82,7 +89,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 22.x
+          node-version: ${{ matrix.node }}.x
           # No npm cache: this workflow runs on release branches, and a cache restored there could be poisoned by an
           # earlier run (zizmor cache-poisoning). The install is small.
           package-manager-cache: false
