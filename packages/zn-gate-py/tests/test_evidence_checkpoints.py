@@ -129,11 +129,13 @@ def test_keygen_verify_tamper_anchor_and_exit_3(tmp_path: Path, monkeypatch: pyt
     sidecar = str(tmp_path / ck.SIDECAR_NAME)
 
     # Missing backend -> exit 3 without touching disk
+    monkeypatch.setenv("ZN_TEST_HOOK_FAULTS", "1")
     monkeypatch.setenv("ZN_TEST_DISABLE_MLDSA", "1")
     r3 = ck.keygen(ledger_path=ledger, verify_ledger_fn=evidence.verify_evidence_ledger, key_dir=key_dir, sidecar_path=sidecar)
     assert r3["exit_code"] == 3
     assert not os.path.exists(key_dir)
     monkeypatch.delenv("ZN_TEST_DISABLE_MLDSA")
+    monkeypatch.delenv("ZN_TEST_HOOK_FAULTS")
 
     kg = ck.keygen(ledger_path=ledger, verify_ledger_fn=evidence.verify_evidence_ledger, key_dir=key_dir, sidecar_path=sidecar)
     assert kg["exit_code"] == 0, kg.get("error")

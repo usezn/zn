@@ -71,6 +71,8 @@ Set them in `config.json` next to the ledger (`~/.zn/config.json`, or `$ZN_HOME/
 
 Before it signs, it verifies the whole ledger hash chain and every existing checkpoint, the same checks as `zn-gate evidence checkpoint`, and the signed record count and tip come from that one verified read. If anything fails, it signs nothing, prints a warning (at most every 5 minutes) and goes on recording events; run `zn-gate evidence --verify` to see why. It never waits for another process that is writing a checkpoint: that record is skipped and a later one retries. It only uses ML-DSA-65 built into Node.js (OpenSSL 3.5 or later); it never starts an `openssl` program.
 
+It only signs with ML-DSA-65 built into Node.js, never by starting an `openssl` program. When the keys exist but this Node.js cannot sign ML-DSA-65 (it needs OpenSSL 3.5 or later), no checkpoint is signed and it prints, at most every 5 minutes: `zn-gate: automatic evidence checkpoint skipped (ML-DSA-65 signing is not available in this Node.js (it needs OpenSSL 3.5 or later), so no checkpoint was signed).` Sign one where ML-DSA-65 is available with `zn-gate evidence checkpoint`.
+
 ## Key rotation and suspected key compromise
 
 - **Planned rotation:** Run `zn-gate evidence keygen --rotate`. The command persists the new key pair to `pending-*` files first, signs a terminal handoff checkpoint with the old key, archives the old public keys under `trusted/<key_id>/`, installs the new key pair (removing the old private keys), and signs the first checkpoint with the new key. If interrupted mid-rotation, re-run `zn-gate evidence keygen --rotate` to resume or cleanly restart.

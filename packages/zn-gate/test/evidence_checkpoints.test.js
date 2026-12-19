@@ -137,6 +137,8 @@ test('keygen, verify, ledger rewrite (step 8f), sidecar deletion, rollback + --a
 
   // Missing backend -> exit 3 without touching disk
   const prevDisable = process.env.ZN_TEST_DISABLE_MLDSA;
+  const prevFaults = process.env.ZN_TEST_HOOK_FAULTS;
+  process.env.ZN_TEST_HOOK_FAULTS = '1';
   process.env.ZN_TEST_DISABLE_MLDSA = '1';
   try {
     const r3 = ck.keygen({ ledgerPath, keyDir, sidecarPath, verifyLedgerFn: evidence.verifyEvidenceLedger });
@@ -145,6 +147,8 @@ test('keygen, verify, ledger rewrite (step 8f), sidecar deletion, rollback + --a
   } finally {
     if (prevDisable === undefined) delete process.env.ZN_TEST_DISABLE_MLDSA;
     else process.env.ZN_TEST_DISABLE_MLDSA = prevDisable;
+    if (prevFaults === undefined) delete process.env.ZN_TEST_HOOK_FAULTS;
+    else process.env.ZN_TEST_HOOK_FAULTS = prevFaults;
   }
 
   // Keygen writes keys + initial checkpoint
@@ -182,11 +186,14 @@ test('keygen, verify, ledger rewrite (step 8f), sidecar deletion, rollback + --a
   assert.equal(ck.verifyCheckpoints({ ledgerPath, sidecarPath, keyDir, verifyLedgerFn: evidence.verifyEvidenceLedger, anchor: inlineAnchor }).exitCode, 0);
 
   // Missing backend when sidecar exists -> exit 3
+  process.env.ZN_TEST_HOOK_FAULTS = '1';
   process.env.ZN_TEST_DISABLE_MLDSA = '1';
   try {
     assert.equal(ck.verifyCheckpoints({ ledgerPath, sidecarPath, keyDir, verifyLedgerFn: evidence.verifyEvidenceLedger }).exitCode, 3);
   } finally {
     delete process.env.ZN_TEST_DISABLE_MLDSA;
+    if (prevFaults === undefined) delete process.env.ZN_TEST_HOOK_FAULTS;
+    else process.env.ZN_TEST_HOOK_FAULTS = prevFaults;
   }
 
   // Step 8f: rewrite entire ledger cleanly while keeping sidecar intact -> caught WITHOUT --anchor!
@@ -761,7 +768,7 @@ test('OpenSSL trust: only binaries ordinary accounts cannot change; a planted op
   assert.equal(ck.isTrustedOpensslBinary(fake), false);
   assert.equal(ck.isTrustedOpensslBinary('openssl'), false);
 
-  const saved = { PATH: process.env.PATH, ZN_OPENSSL_BIN: process.env.ZN_OPENSSL_BIN, ZN_TEST_FORCE_OPENSSL: process.env.ZN_TEST_FORCE_OPENSSL };
+  const saved = { PATH: process.env.PATH, ZN_OPENSSL_BIN: process.env.ZN_OPENSSL_BIN, ZN_TEST_FORCE_OPENSSL: process.env.ZN_TEST_FORCE_OPENSSL, ZN_TEST_HOOK_FAULTS: process.env.ZN_TEST_HOOK_FAULTS };
   t.after(() => {
     for (const [k, v] of Object.entries(saved)) {
       if (v === undefined) delete process.env[k];
@@ -785,6 +792,7 @@ test('OpenSSL trust: only binaries ordinary accounts cannot change; a planted op
     fs.writeFileSync(sidecarPath, ck.canonicalJson(cp) + '\n', 'utf8');
   }
 
+  process.env.ZN_TEST_HOOK_FAULTS = '1';
   process.env.ZN_TEST_FORCE_OPENSSL = '1';
   // 1. Planted earlier on PATH: never chosen.
   delete process.env.ZN_OPENSSL_BIN;
@@ -844,7 +852,7 @@ test('CLI end-to-end: keygen, checkpoint --print, --verify --anchor --expect-key
   assert.match(chk.stdout, /SIGNED \(trusted key/);
 
   // Forced OpenSSL mode cross-verification in Node
-  const verOpenssl = runCli(['evidence', '--verify', '--require-checkpoints', '--anchor', anchorFile], { ZN_HOME: home, ZN_TEST_FORCE_OPENSSL: '1' });
+  const verOpenssl = runCli(['evidence', '--verify', '--require-checkpoints', '--anchor', anchorFile], { ZN_HOME: home, ZN_TEST_HOOK_FAULTS: '1', ZN_TEST_FORCE_OPENSSL: '1' });
   assert.equal(verOpenssl.status, 0, verOpenssl.stderr);
 });
 
@@ -900,3 +908,53 @@ test('hardening: non-LF valid JSON tail, tampered earlier sidecar refused by che
     }
   }
 });
+
+test('automatic checkpoints say why they stop when ML-DSA-65 is not available, at most once per interval; the test switches need ZN_TEST_HOOK_FAULTS', (t) => {
+  if (!ck.probeBackend({ allowSubprocess: false }).available) {
+    t.skip('ML-DSA-65 backend unavailable');
+    return;
+  }
+  const dir = tempDir(t, 'zn-ck-auto-unavailable-');
+  const ledgerPath = makeLedger(dir, 3);
+  const keyDir = path.join(dir, 'keys');
+  const sidecarPath = path.join(dir, ck.SIDECAR_NAME);
+  assert.equal(ck.keygen({ ledgerPath, keyDir, sidecarPath, verifyLedgerFn: evidence.verifyEvidenceLedger }).exitCode, 0);
+
+  const saved = { faults: process.env.ZN_TEST_HOOK_FAULTS, disable: process.env.ZN_TEST_DISABLE_MLDSA, force: process.env.ZN_TEST_FORCE_OPENSSL };
+  const realWrite = process.stderr.write;
+  const lines = [];
+  t.after(() => {
+    process.stderr.write = realWrite;
+    for (const [k, v] of [['ZN_TEST_HOOK_FAULTS', saved.faults], ['ZN_TEST_DISABLE_MLDSA', saved.disable], ['ZN_TEST_FORCE_OPENSSL', saved.force]]) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    ck._resetBackendCache();
+    ck._resetAutoBackoff();
+  });
+
+  // Alone, the test switches do nothing: a variable left in an agent's environment cannot turn signing off.
+  delete process.env.ZN_TEST_HOOK_FAULTS;
+  process.env.ZN_TEST_DISABLE_MLDSA = '1';
+  process.env.ZN_TEST_FORCE_OPENSSL = '1';
+  ck._resetBackendCache();
+  assert.equal(ck.probeBackend({ allowSubprocess: false }).available, true);
+
+  // With them active, keys exist and nothing can sign: one line, then quiet for the interval.
+  process.env.ZN_TEST_HOOK_FAULTS = '1';
+  delete process.env.ZN_TEST_FORCE_OPENSSL;
+  ck._resetBackendCache();
+  ck._resetAutoBackoff();
+  process.stderr.write = (chunk) => { lines.push(String(chunk)); return true; };
+  const args = { ledgerPath, verifyLedgerFn: evidence.verifyEvidenceLedger, keyDir, sidecarPath, intervalRecords: 1 };
+  assert.equal(ck.maybeAutoCheckpoint({ ...args, nowMs: 1_000_000 }), null);
+  assert.equal(ck.maybeAutoCheckpoint({ ...args, nowMs: 1_000_000 + 60_000 }), null);
+  process.stderr.write = realWrite;
+  assert.equal(lines.length, 1, lines.join(''));
+  assert.match(lines[0], /^zn-gate: automatic evidence checkpoint skipped \(ML-DSA-65 signing is not available in this Node\.js \(it needs OpenSSL 3\.5 or later\), so no checkpoint was signed\)\.\n$/);
+  assert.equal(sidecarLinesOf(sidecarPath), 1, 'only the genesis checkpoint');
+});
+
+function sidecarLinesOf(p) {
+  return fs.readFileSync(p, 'utf8').split('\n').filter((l) => l.length > 0).length;
+}

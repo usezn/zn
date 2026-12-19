@@ -618,9 +618,15 @@ function _resetBackendCache() {
   _cachedOpenssl = null;
 }
 
+// Test-only switches that turn ML-DSA-65 off or force the openssl program. Inert unless ZN_TEST_HOOK_FAULTS=1 is also set, so a
+// variable left in an agent's environment cannot quietly stop checkpoint signing.
+function testSwitch(name) {
+  return process.env.ZN_TEST_HOOK_FAULTS === '1' && process.env[name] === '1';
+}
+
 function probeNativeMldsa() {
-  if (process.env.ZN_TEST_DISABLE_MLDSA === '1') return false;
-  if (process.env.ZN_TEST_FORCE_OPENSSL === '1') return false;
+  if (testSwitch('ZN_TEST_DISABLE_MLDSA')) return false;
+  if (testSwitch('ZN_TEST_FORCE_OPENSSL')) return false;
   if (_cachedNative !== null) return _cachedNative;
   try {
     const kp = crypto.generateKeyPairSync('ml-dsa-65');
@@ -712,7 +718,7 @@ function isTrustedOpensslBinary(bin) {
 }
 
 function probeOpensslMldsa() {
-  if (process.env.ZN_TEST_DISABLE_MLDSA === '1') return null;
+  if (testSwitch('ZN_TEST_DISABLE_MLDSA')) return null;
   if (_cachedOpenssl !== null) return _cachedOpenssl || null;
   for (const bin of findAbsoluteOpensslCandidates()) {
     try {
@@ -1698,7 +1704,11 @@ function maybeAutoCheckpoint({
     const kDir = keyDir || defaultKeyDir(path.dirname(ledgerPath));
     if (!hasAllActiveKeyFiles(kDir)) return null;
     const backend = probeBackend({ allowSubprocess: false });
-    if (!backend.available) return null; // Never spawn openssl in logEvidence.
+    // Never spawn openssl in logEvidence. Keys exist, so a checkpoint is expected: say why none is signed (the catch below prints a
+    // rate-limited line) instead of stopping quietly.
+    if (!backend.available) {
+      throw new Error('ML-DSA-65 signing is not available in this Node.js (it needs OpenSSL 3.5 or later), so no checkpoint was signed');
+    }
 
     const sPath = sidecarPath || defaultSidecarPath(ledgerPath);
     return withSidecarLock(sPath, () => {

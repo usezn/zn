@@ -737,7 +737,8 @@ def is_trusted_openssl_binary(bin_path: Any) -> bool:
 
 def probe_backend() -> dict[str, Any]:
     global _cached_openssl
-    if os.environ.get("ZN_TEST_DISABLE_MLDSA") == "1":
+    # Test-only, and inert unless ZN_TEST_HOOK_FAULTS=1 is also set (same rule as the Node.js package).
+    if os.environ.get("ZN_TEST_HOOK_FAULTS") == "1" and os.environ.get("ZN_TEST_DISABLE_MLDSA") == "1":
         return {"available": False, "mode": "none", "openssl": None}
     if _cached_openssl is not None:
         if _cached_openssl:
