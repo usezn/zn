@@ -1,0 +1,2801 @@
+{
+ "_comment": "Fictitious Windows access lists (SDDL) for the owner-only check of the vault (Node) and the evidence folder (Python). All users are made-up SIDs S-1-5-21-1111111111-2222222222-3333333333-RID. 'cases' go through parse and problems of both implementations (folder check): problems is the expected list, owner_problems what the Python owner check returns, local_sids what the Python check gets from the system for LA and LG, known_difference a case where one side still differs on purpose of this file (the other side is the expected one). 'script_cases' go through scriptEntriesRisk, which only the Node side has. Used by packages/zn-gate/test/winacl_parity.test.js and packages/zn-gate-py/tests/test_winacl_parity.py.",
+ "cases": [
+  {
+   "id": "owner_only_ok",
+   "why": "the access list a fresh private folder has",
+   "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:PAI(A;OICI;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1001)",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "parse": {
+    "owner": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+    "has_dacl": true,
+    "flags": "PAI",
+    "aces": [
+     {
+      "type": "A",
+      "flags": "OICI",
+      "sid": "S-1-5-21-1111111111-2222222222-3333333333-1001"
+     }
+    ]
+   },
+   "problems": [],
+   "owner_problems": []
+  },
+  {
+   "id": "owner_system_admins_ok",
+   "why": "SYSTEM and Administrators are trusted",
+   "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:P(A;OICI;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1001)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "parse": {
+    "owner": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+    "has_dacl": true,
+    "flags": "P",
+    "aces": [
+     {
+      "type": "A",
+      "flags": "OICI",
+      "sid": "S-1-5-21-1111111111-2222222222-3333333333-1001"
+     },
+     {
+      "type": "A",
+      "flags": "OICI",
+      "sid": "SY"
+     },
+     {
+      "type": "A",
+      "flags": "OICI",
+      "sid": "BA"
+     }
+    ]
+   },
+   "problems": [],
+   "owner_problems": []
+  },
+  {
+   "id": "trusted_by_numeric_sid_ok",
+   "why": "numeric forms of SYSTEM and Administrators",
+   "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:P(A;;FA;;;S-1-5-18)(A;;FA;;;S-1-5-32-544)(A;OICI;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1001)",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "parse": {
+    "owner": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+    "has_dacl": true,
+    "flags": "P",
+    "aces": [
+     {
+      "type": "A",
+      "flags": "",
+      "sid": "S-1-5-18"
+     },
+     {
+      "type": "A",
+      "flags": "",
+      "sid": "S-1-5-32-544"
+     },
+     {
+      "type": "A",
+      "flags": "OICI",
+      "sid": "S-1-5-21-1111111111-2222222222-3333333333-1001"
+     }
+    ]
+   },
+   "problems": [],
+   "owner_problems": []
+  },
+  {
+   "id": "lowercase_aliases_ok",
+   "why": "aliases are case-insensitive",
+   "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:P(A;OICI;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1001)(A;;FA;;;sy)(A;;FA;;;ba)",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "parse": {
+    "owner": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+    "has_dacl": true,
+    "flags": "P",
+    "aces": [
+     {
+      "type": "A",
+      "flags": "OICI",
+      "sid": "S-1-5-21-1111111111-2222222222-3333333333-1001"
+     },
+     {
+      "type": "A",
+      "flags": "",
+      "sid": "sy"
+     },
+     {
+      "type": "A",
+      "flags": "",
+      "sid": "ba"
+     }
+    ]
+   },
+   "problems": [],
+   "owner_problems": []
+  },
+  {
+   "id": "surrounding_whitespace_ok",
+   "why": "leading and trailing blanks are trimmed",
+   "sddl": "  O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:P(A;OICI;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1001)  \n",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "parse": {
+    "owner": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+    "has_dacl": true,
+    "flags": "P",
+    "aces": [
+     {
+      "type": "A",
+      "flags": "OICI",
+      "sid": "S-1-5-21-1111111111-2222222222-3333333333-1001"
+     }
+    ]
+   },
+   "problems": [],
+   "owner_problems": []
+  },
+  {
+   "id": "owner_alias_BA_ok",
+   "why": "owner written as the Administrators alias",
+   "sddl": "O:BAG:S-1-5-21-1111111111-2222222222-3333333333-513D:P(A;OICI;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1001)",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "parse": {
+    "owner": "BA",
+    "has_dacl": true,
+    "flags": "P",
+    "aces": [
+     {
+      "type": "A",
+      "flags": "OICI",
+      "sid": "S-1-5-21-1111111111-2222222222-3333333333-1001"
+     }
+    ]
+   },
+   "problems": [],
+   "owner_problems": []
+  },
+  {
+   "id": "owner_alias_SY_ok",
+   "why": "owner written as the SYSTEM alias",
+   "sddl": "O:SYG:SYD:P(A;OICI;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1001)",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "parse": {
+    "owner": "SY",
+    "has_dacl": true,
+    "flags": "P",
+    "aces": [
+     {
+      "type": "A",
+      "flags": "OICI",
+      "sid": "S-1-5-21-1111111111-2222222222-3333333333-1001"
+     }
+    ]
+   },
+   "problems": [],
+   "owner_problems": []
+  },
+  {
+   "id": "empty_dacl",
+   "why": "protected empty list: nobody can open it; no entry to complain about",
+   "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:PAI",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "parse": {
+    "owner": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+    "has_dacl": true,
+    "flags": "PAI",
+    "aces": []
+   },
+   "problems": [],
+   "owner_problems": []
+  },
+  {
+   "id": "empty_dacl_no_flags",
+   "why": "D: with nothing after it: not protected",
+   "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "parse": {
+    "owner": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+    "has_dacl": true,
+    "flags": "",
+    "aces": []
+   },
+   "problems": [
+    "inherits permissions from its parent"
+   ],
+   "owner_problems": []
+  },
+  {
+   "id": "null_dacl_missing",
+   "why": "no D: part at all: open to everyone",
+   "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "parse": {
+    "owner": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+    "has_dacl": false,
+    "flags": "",
+    "aces": []
+   },
+   "problems": [
+    "no access list (open to everyone)"
+   ],
+   "owner_problems": []
+  },
+  {
+   "id": "empty_string",
+   "why": "empty text: nothing to trust",
+   "sddl": "",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "parse": {
+    "owner": null,
+    "has_dacl": false,
+    "flags": "",
+    "aces": []
+   },
+   "problems": [
+    "no access list (open to everyone)"
+   ],
+   "owner_problems": [
+    "owner is unknown"
+   ]
+  },
+  {
+   "id": "only_owner_alias",
+   "why": "owner only, no list",
+   "sddl": "O:SY",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "parse": {
+    "owner": "SY",
+    "has_dacl": false,
+    "flags": "",
+    "aces": []
+   },
+   "problems": [
+    "no access list (open to everyone)"
+   ],
+   "owner_problems": []
+  },
+  {
+   "id": "no_access_control_flag",
+   "why": "flag that is not P: inherits",
+   "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:NO_ACCESS_CONTROL(A;OICI;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1001)",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "parse": {
+    "owner": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+    "has_dacl": true,
+    "flags": "NO_ACCESS_CONTROL",
+    "aces": [
+     {
+      "type": "A",
+      "flags": "OICI",
+      "sid": "S-1-5-21-1111111111-2222222222-3333333333-1001"
+     }
+    ]
+   },
+   "problems": [
+    "inherits permissions from its parent"
+   ],
+   "owner_problems": []
+  },
+  {
+   "id": "unprotected_ai_flags",
+   "why": "auto-inherited list that is not protected",
+   "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:AI(A;OICI;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1001)",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "parse": {
+    "owner": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+    "has_dacl": true,
+    "flags": "AI",
+    "aces": [
+     {
+      "type": "A",
+      "flags": "OICI",
+      "sid": "S-1-5-21-1111111111-2222222222-3333333333-1001"
+     }
+    ]
+   },
+   "problems": [
+    "inherits permissions from its parent"
+   ],
+   "owner_problems": []
+  },
+  {
+   "id": "unprotected_ar_flags",
+   "why": "auto-inherit-required list that is not protected",
+   "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:AR(A;OICI;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1001)",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "parse": {
+    "owner": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+    "has_dacl": true,
+    "flags": "AR",
+    "aces": [
+     {
+      "type": "A",
+      "flags": "OICI",
+      "sid": "S-1-5-21-1111111111-2222222222-3333333333-1001"
+     }
+    ]
+   },
+   "problems": [
+    "inherits permissions from its parent"
+   ],
+   "owner_problems": []
+  },
+  {
+   "id": "protected_with_ai_flags",
+   "why": "protected plus auto-inherit flag",
+   "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:PAR(A;OICI;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1001)",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "parse": {
+    "owner": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+    "has_dacl": true,
+    "flags": "PAR",
+    "aces": [
+     {
+      "type": "A",
+      "flags": "OICI",
+      "sid": "S-1-5-21-1111111111-2222222222-3333333333-1001"
+     }
+    ]
+   },
+   "problems": [],
+   "owner_problems": []
+  },
+  {
+   "id": "malformed_truncated_ace",
+   "why": "SDDL cut in the middle of an entry",
+   "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:PAI(A;OICI;FA;;;",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "parse": {
+    "owner": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+    "has_dacl": true,
+    "flags": "PAI",
+    "aces": []
+   },
+   "problems": [
+    "access list is malformed"
+   ],
+   "owner_problems": []
+  },
+  {
+   "id": "malformed_truncated_after_good_ace",
+   "why": "an Everyone entry lost to truncation after a good one",
+   "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:PAI(A;OICI;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1001)(A;OICI;FA;;;WD",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "parse": {
+    "owner": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+    "has_dacl": true,
+    "flags": "PAI",
+    "aces": [
+     {
+      "type": "A",
+      "flags": "OICI",
+      "sid": "S-1-5-21-1111111111-2222222222-3333333333-1001"
+     }
+    ]
+   },
+   "problems": [
+    "access list is malformed"
+   ],
+   "owner_problems": []
+  },
+  {
+   "id": "malformed_unbalanced_close",
+   "why": "extra closing parenthesis",
+   "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:P(A;OICI;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1001))",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "parse": {
+    "owner": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+    "has_dacl": true,
+    "flags": "P",
+    "aces": [
+     {
+      "type": "A",
+      "flags": "OICI",
+      "sid": "S-1-5-21-1111111111-2222222222-3333333333-1001"
+     }
+    ]
+   },
+   "problems": [
+    "access list is malformed"
+   ],
+   "owner_problems": []
+  },
+  {
+   "id": "malformed_unbalanced_open",
+   "why": "extra opening parenthesis",
+   "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:P((A;OICI;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1001)",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "parse": {
+    "owner": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+    "has_dacl": true,
+    "flags": "P",
+    "aces": [
+     {
+      "type": "A",
+      "flags": "OICI",
+      "sid": "S-1-5-21-1111111111-2222222222-3333333333-1001"
+     }
+    ]
+   },
+   "problems": [
+    "access list is malformed"
+   ],
+   "owner_problems": []
+  },
+  {
+   "id": "malformed_nested_ace",
+   "why": "parentheses inside an entry",
+   "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:P(A;;FA;;;(WD))",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "parse": {
+    "owner": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+    "has_dacl": true,
+    "flags": "P",
+    "aces": [
+     {
+      "type": "WD",
+      "flags": "",
+      "sid": ""
+     }
+    ]
+   },
+   "problems": [
+    "access list is malformed"
+   ],
+   "owner_problems": []
+  },
+  {
+   "id": "malformed_bad_ace_type",
+   "why": "entry that is not an ACE",
+   "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:P(A;OICI;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1001)(garbage)",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "parse": {
+    "owner": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+    "has_dacl": true,
+    "flags": "P",
+    "aces": [
+     {
+      "type": "A",
+      "flags": "OICI",
+      "sid": "S-1-5-21-1111111111-2222222222-3333333333-1001"
+     },
+     {
+      "type": "garbage",
+      "flags": "",
+      "sid": ""
+     }
+    ]
+   },
+   "problems": [
+    "entry type garbage"
+   ],
+   "owner_problems": []
+  },
+  {
+   "id": "malformed_short_allow",
+   "why": "allow entry with no fields",
+   "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:P(A)",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "parse": {
+    "owner": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+    "has_dacl": true,
+    "flags": "P",
+    "aces": [
+     {
+      "type": "A",
+      "flags": "",
+      "sid": ""
+     }
+    ]
+   },
+   "problems": [
+    "allows unknown"
+   ],
+   "owner_problems": []
+  },
+  {
+   "id": "malformed_short_allow_sixth_empty",
+   "why": "allow entry with no SID field",
+   "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:P(A;;FA)",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "parse": {
+    "owner": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+    "has_dacl": true,
+    "flags": "P",
+    "aces": [
+     {
+      "type": "A",
+      "flags": "",
+      "sid": ""
+     }
+    ]
+   },
+   "problems": [
+    "allows unknown"
+   ],
+   "owner_problems": []
+  },
+  {
+   "id": "malformed_short_deny",
+   "why": "deny entry with no fields only narrows access",
+   "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:P(A;OICI;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1001)(D)",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "parse": {
+    "owner": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+    "has_dacl": true,
+    "flags": "P",
+    "aces": [
+     {
+      "type": "A",
+      "flags": "OICI",
+      "sid": "S-1-5-21-1111111111-2222222222-3333333333-1001"
+     },
+     {
+      "type": "D",
+      "flags": "",
+      "sid": ""
+     }
+    ]
+   },
+   "problems": [],
+   "owner_problems": []
+  },
+  {
+   "id": "malformed_text_between_aces",
+   "why": "text between entries",
+   "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:P(A;OICI;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1001)junk(A;;FA;;;WD)",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "parse": {
+    "owner": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+    "has_dacl": true,
+    "flags": "P",
+    "aces": [
+     {
+      "type": "A",
+      "flags": "OICI",
+      "sid": "S-1-5-21-1111111111-2222222222-3333333333-1001"
+     },
+     {
+      "type": "A",
+      "flags": "",
+      "sid": "WD"
+     }
+    ]
+   },
+   "problems": [
+    "allows WD"
+   ],
+   "owner_problems": []
+  },
+  {
+   "id": "malformed_only_flags_text",
+   "why": "flags with unknown letters and no entries",
+   "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:PAIXYZ",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "parse": {
+    "owner": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+    "has_dacl": true,
+    "flags": "PAIXYZ",
+    "aces": []
+   },
+   "problems": [],
+   "owner_problems": []
+  },
+  {
+   "id": "malformed_no_owner_prefix",
+   "why": "owner part missing",
+   "sddl": "G:S-1-5-21-1111111111-2222222222-3333333333-513D:P(A;OICI;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1001)",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "parse": {
+    "owner": null,
+    "has_dacl": true,
+    "flags": "P",
+    "aces": [
+     {
+      "type": "A",
+      "flags": "OICI",
+      "sid": "S-1-5-21-1111111111-2222222222-3333333333-1001"
+     }
+    ]
+   },
+   "problems": [
+    "owner is unknown"
+   ],
+   "owner_problems": [
+    "owner is unknown"
+   ]
+  },
+  {
+   "id": "malformed_owner_not_sid",
+   "why": "owner that is not an alias or SID",
+   "sddl": "O:12G:S-1-5-21-1111111111-2222222222-3333333333-513D:P(A;OICI;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1001)",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "parse": {
+    "owner": null,
+    "has_dacl": true,
+    "flags": "P",
+    "aces": [
+     {
+      "type": "A",
+      "flags": "OICI",
+      "sid": "S-1-5-21-1111111111-2222222222-3333333333-1001"
+     }
+    ]
+   },
+   "problems": [
+    "owner is unknown"
+   ],
+   "owner_problems": [
+    "owner is unknown"
+   ]
+  },
+  {
+   "id": "unknown_sid_allow",
+   "why": "allow for an unknown account SID",
+   "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:P(A;OICI;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1001)(A;OICI;0x1200a9;;;S-1-5-21-1111111111-2222222222-3333333333-9999)",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "parse": {
+    "owner": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+    "has_dacl": true,
+    "flags": "P",
+    "aces": [
+     {
+      "type": "A",
+      "flags": "OICI",
+      "sid": "S-1-5-21-1111111111-2222222222-3333333333-1001"
+     },
+     {
+      "type": "A",
+      "flags": "OICI",
+      "sid": "S-1-5-21-1111111111-2222222222-3333333333-9999"
+     }
+    ]
+   },
+   "problems": [
+    "allows S-1-5-21-1111111111-2222222222-3333333333-9999"
+   ],
+   "owner_problems": []
+  },
+  {
+   "id": "unknown_alias_allow",
+   "why": "allow for an alias nobody knows",
+   "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:P(A;OICI;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1001)(A;;FA;;;ZZ)",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "parse": {
+    "owner": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+    "has_dacl": true,
+    "flags": "P",
+    "aces": [
+     {
+      "type": "A",
+      "flags": "OICI",
+      "sid": "S-1-5-21-1111111111-2222222222-3333333333-1001"
+     },
+     {
+      "type": "A",
+      "flags": "",
+      "sid": "ZZ"
+     }
+    ]
+   },
+   "problems": [
+    "allows ZZ"
+   ],
+   "owner_problems": []
+  },
+  {
+   "id": "other_user_allow",
+   "why": "allow for another local user",
+   "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:P(A;OICI;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1001)(A;OICI;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1002)",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "parse": {
+    "owner": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+    "has_dacl": true,
+    "flags": "P",
+    "aces": [
+     {
+      "type": "A",
+      "flags": "OICI",
+      "sid": "S-1-5-21-1111111111-2222222222-3333333333-1001"
+     },
+     {
+      "type": "A",
+      "flags": "OICI",
+      "sid": "S-1-5-21-1111111111-2222222222-3333333333-1002"
+     }
+    ]
+   },
+   "problems": [
+    "allows S-1-5-21-1111111111-2222222222-3333333333-1002"
+   ],
+   "owner_problems": []
+  },
+  {
+   "id": "other_user_deny_only",
+   "why": "deny for another user only narrows access",
+   "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:P(A;OICI;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1001)(D;OICI;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1002)",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "parse": {
+    "owner": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+    "has_dacl": true,
+    "flags": "P",
+    "aces": [
+     {
+      "type": "A",
+      "flags": "OICI",
+      "sid": "S-1-5-21-1111111111-2222222222-3333333333-1001"
+     },
+     {
+      "type": "D",
+      "flags": "OICI",
+      "sid": "S-1-5-21-1111111111-2222222222-3333333333-1002"
+     }
+    ]
+   },
+   "problems": [],
+   "owner_problems": []
+  },
+  {
+   "id": "everyone_allow",
+   "why": "Everyone alias",
+   "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:P(A;OICI;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1001)(A;OICI;0x1200a9;;;WD)",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "parse": {
+    "owner": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+    "has_dacl": true,
+    "flags": "P",
+    "aces": [
+     {
+      "type": "A",
+      "flags": "OICI",
+      "sid": "S-1-5-21-1111111111-2222222222-3333333333-1001"
+     },
+     {
+      "type": "A",
+      "flags": "OICI",
+      "sid": "WD"
+     }
+    ]
+   },
+   "problems": [
+    "allows WD"
+   ],
+   "owner_problems": []
+  },
+  {
+   "id": "everyone_numeric_allow",
+   "why": "Everyone as numeric SID",
+   "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:P(A;OICI;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1001)(A;OICI;0x1200a9;;;S-1-1-0)",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "parse": {
+    "owner": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+    "has_dacl": true,
+    "flags": "P",
+    "aces": [
+     {
+      "type": "A",
+      "flags": "OICI",
+      "sid": "S-1-5-21-1111111111-2222222222-3333333333-1001"
+     },
+     {
+      "type": "A",
+      "flags": "OICI",
+      "sid": "S-1-1-0"
+     }
+    ]
+   },
+   "problems": [
+    "allows S-1-1-0"
+   ],
+   "owner_problems": []
+  },
+  {
+   "id": "users_allow",
+   "why": "Users group",
+   "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:P(A;OICI;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1001)(A;OICI;0x1200a9;;;BU)",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "parse": {
+    "owner": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+    "has_dacl": true,
+    "flags": "P",
+    "aces": [
+     {
+      "type": "A",
+      "flags": "OICI",
+      "sid": "S-1-5-21-1111111111-2222222222-3333333333-1001"
+     },
+     {
+      "type": "A",
+      "flags": "OICI",
+      "sid": "BU"
+     }
+    ]
+   },
+   "problems": [
+    "allows BU"
+   ],
+   "owner_problems": []
+  },
+  {
+   "id": "authenticated_users_allow",
+   "why": "Authenticated Users",
+   "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:P(A;OICI;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1001)(A;OICI;0x1200a9;;;AU)",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "parse": {
+    "owner": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+    "has_dacl": true,
+    "flags": "P",
+    "aces": [
+     {
+      "type": "A",
+      "flags": "OICI",
+      "sid": "S-1-5-21-1111111111-2222222222-3333333333-1001"
+     },
+     {
+      "type": "A",
+      "flags": "OICI",
+      "sid": "AU"
+     }
+    ]
+   },
+   "problems": [
+    "allows AU"
+   ],
+   "owner_problems": []
+  },
+  {
+   "id": "creator_owner_allow",
+   "why": "CREATOR OWNER is not trusted by the vault check",
+   "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:P(A;OICI;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1001)(A;OICI;FA;;;CO)",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "parse": {
+    "owner": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+    "has_dacl": true,
+    "flags": "P",
+    "aces": [
+     {
+      "type": "A",
+      "flags": "OICI",
+      "sid": "S-1-5-21-1111111111-2222222222-3333333333-1001"
+     },
+     {
+      "type": "A",
+      "flags": "OICI",
+      "sid": "CO"
+     }
+    ]
+   },
+   "problems": [
+    "allows CO"
+   ],
+   "owner_problems": []
+  },
+  {
+   "id": "creator_owner_numeric_allow",
+   "why": "CREATOR OWNER as numeric SID",
+   "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:P(A;OICI;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1001)(A;OICI;FA;;;S-1-3-0)",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "parse": {
+    "owner": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+    "has_dacl": true,
+    "flags": "P",
+    "aces": [
+     {
+      "type": "A",
+      "flags": "OICI",
+      "sid": "S-1-5-21-1111111111-2222222222-3333333333-1001"
+     },
+     {
+      "type": "A",
+      "flags": "OICI",
+      "sid": "S-1-3-0"
+     }
+    ]
+   },
+   "problems": [
+    "allows S-1-3-0"
+   ],
+   "owner_problems": []
+  },
+  {
+   "id": "owner_rights_allow",
+   "why": "OWNER RIGHTS alias",
+   "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:P(A;OICI;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1001)(A;OICI;FA;;;OW)",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "parse": {
+    "owner": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+    "has_dacl": true,
+    "flags": "P",
+    "aces": [
+     {
+      "type": "A",
+      "flags": "OICI",
+      "sid": "S-1-5-21-1111111111-2222222222-3333333333-1001"
+     },
+     {
+      "type": "A",
+      "flags": "OICI",
+      "sid": "OW"
+     }
+    ]
+   },
+   "problems": [
+    "allows OW"
+   ],
+   "owner_problems": []
+  },
+  {
+   "id": "interactive_network_anonymous_allow",
+   "why": "other well-known groups",
+   "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:P(A;OICI;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1001)(A;;FA;;;IU)(A;;FA;;;NU)(A;;FA;;;AN)",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "parse": {
+    "owner": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+    "has_dacl": true,
+    "flags": "P",
+    "aces": [
+     {
+      "type": "A",
+      "flags": "OICI",
+      "sid": "S-1-5-21-1111111111-2222222222-3333333333-1001"
+     },
+     {
+      "type": "A",
+      "flags": "",
+      "sid": "IU"
+     },
+     {
+      "type": "A",
+      "flags": "",
+      "sid": "NU"
+     },
+     {
+      "type": "A",
+      "flags": "",
+      "sid": "AN"
+     }
+    ]
+   },
+   "problems": [
+    "allows IU",
+    "allows NU",
+    "allows AN"
+   ],
+   "owner_problems": []
+  },
+  {
+   "id": "local_service_network_service_allow",
+   "why": "service accounts are not trusted",
+   "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:P(A;OICI;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1001)(A;;FA;;;LS)(A;;FA;;;NS)",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "parse": {
+    "owner": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+    "has_dacl": true,
+    "flags": "P",
+    "aces": [
+     {
+      "type": "A",
+      "flags": "OICI",
+      "sid": "S-1-5-21-1111111111-2222222222-3333333333-1001"
+     },
+     {
+      "type": "A",
+      "flags": "",
+      "sid": "LS"
+     },
+     {
+      "type": "A",
+      "flags": "",
+      "sid": "NS"
+     }
+    ]
+   },
+   "problems": [
+    "allows LS",
+    "allows NS"
+   ],
+   "owner_problems": []
+  },
+  {
+   "id": "power_users_guests_allow",
+   "why": "Power Users and Guests groups",
+   "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:P(A;OICI;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1001)(A;;FA;;;PU)(A;;FA;;;BG)",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "parse": {
+    "owner": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+    "has_dacl": true,
+    "flags": "P",
+    "aces": [
+     {
+      "type": "A",
+      "flags": "OICI",
+      "sid": "S-1-5-21-1111111111-2222222222-3333333333-1001"
+     },
+     {
+      "type": "A",
+      "flags": "",
+      "sid": "PU"
+     },
+     {
+      "type": "A",
+      "flags": "",
+      "sid": "BG"
+     }
+    ]
+   },
+   "problems": [
+    "allows PU",
+    "allows BG"
+   ],
+   "owner_problems": []
+  },
+  {
+   "id": "inherited_ace_on_folder",
+   "why": "inherited entry, even for the owner, on a folder",
+   "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:P(A;OICIID;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1001)",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "parse": {
+    "owner": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+    "has_dacl": true,
+    "flags": "P",
+    "aces": [
+     {
+      "type": "A",
+      "flags": "OICIID",
+      "sid": "S-1-5-21-1111111111-2222222222-3333333333-1001"
+     }
+    ]
+   },
+   "problems": [
+    "inherited entry for S-1-5-21-1111111111-2222222222-3333333333-1001"
+   ],
+   "owner_problems": []
+  },
+  {
+   "id": "inherited_ace_flag_first",
+   "why": "ID written first among the flags",
+   "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:P(A;IDOICI;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1001)",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "parse": {
+    "owner": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+    "has_dacl": true,
+    "flags": "P",
+    "aces": [
+     {
+      "type": "A",
+      "flags": "IDOICI",
+      "sid": "S-1-5-21-1111111111-2222222222-3333333333-1001"
+     }
+    ]
+   },
+   "problems": [
+    "inherited entry for S-1-5-21-1111111111-2222222222-3333333333-1001"
+   ],
+   "owner_problems": []
+  },
+  {
+   "id": "inherited_ace_flag_middle",
+   "why": "ID written in the middle of the flags",
+   "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:P(A;OIIDCI;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1001)",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "parse": {
+    "owner": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+    "has_dacl": true,
+    "flags": "P",
+    "aces": [
+     {
+      "type": "A",
+      "flags": "OIIDCI",
+      "sid": "S-1-5-21-1111111111-2222222222-3333333333-1001"
+     }
+    ]
+   },
+   "problems": [
+    "inherited entry for S-1-5-21-1111111111-2222222222-3333333333-1001"
+   ],
+   "owner_problems": []
+  },
+  {
+   "id": "inherited_ace_flag_alone",
+   "why": "ID alone",
+   "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:P(A;ID;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1001)",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "parse": {
+    "owner": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+    "has_dacl": true,
+    "flags": "P",
+    "aces": [
+     {
+      "type": "A",
+      "flags": "ID",
+      "sid": "S-1-5-21-1111111111-2222222222-3333333333-1001"
+     }
+    ]
+   },
+   "problems": [
+    "inherited entry for S-1-5-21-1111111111-2222222222-3333333333-1001"
+   ],
+   "owner_problems": []
+  },
+  {
+   "id": "inherited_ace_flag_after_io",
+   "why": "canonical Windows order of inherited flags",
+   "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:P(A;OICIIOID;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1001)",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "parse": {
+    "owner": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+    "has_dacl": true,
+    "flags": "P",
+    "aces": [
+     {
+      "type": "A",
+      "flags": "OICIIOID",
+      "sid": "S-1-5-21-1111111111-2222222222-3333333333-1001"
+     }
+    ]
+   },
+   "problems": [
+    "inherited entry for S-1-5-21-1111111111-2222222222-3333333333-1001"
+   ],
+   "owner_problems": []
+  },
+  {
+   "id": "inherited_deny_ace_skipped",
+   "why": "an inherited deny only narrows access",
+   "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:P(A;OICI;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1001)(D;ID;FA;;;WD)",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "parse": {
+    "owner": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+    "has_dacl": true,
+    "flags": "P",
+    "aces": [
+     {
+      "type": "A",
+      "flags": "OICI",
+      "sid": "S-1-5-21-1111111111-2222222222-3333333333-1001"
+     },
+     {
+      "type": "D",
+      "flags": "ID",
+      "sid": "WD"
+     }
+    ]
+   },
+   "problems": [],
+   "owner_problems": []
+  },
+  {
+   "id": "inherit_only_flag_not_id",
+   "why": "IO is not ID",
+   "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:P(A;IO;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1001)",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "parse": {
+    "owner": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+    "has_dacl": true,
+    "flags": "P",
+    "aces": [
+     {
+      "type": "A",
+      "flags": "IO",
+      "sid": "S-1-5-21-1111111111-2222222222-3333333333-1001"
+     }
+    ]
+   },
+   "problems": [],
+   "owner_problems": []
+  },
+  {
+   "id": "deny_ace_everyone",
+   "why": "deny Everyone is fine",
+   "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:P(A;OICI;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1001)(D;;FA;;;WD)",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "parse": {
+    "owner": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+    "has_dacl": true,
+    "flags": "P",
+    "aces": [
+     {
+      "type": "A",
+      "flags": "OICI",
+      "sid": "S-1-5-21-1111111111-2222222222-3333333333-1001"
+     },
+     {
+      "type": "D",
+      "flags": "",
+      "sid": "WD"
+     }
+    ]
+   },
+   "problems": [],
+   "owner_problems": []
+  },
+  {
+   "id": "deny_before_allow_unknown",
+   "why": "an unknown allow after a deny is still a finding",
+   "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:P(D;;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1002)(A;;FA;;;S-1-5-21-1111111111-2222222222-3333333333-9999)",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "parse": {
+    "owner": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+    "has_dacl": true,
+    "flags": "P",
+    "aces": [
+     {
+      "type": "D",
+      "flags": "",
+      "sid": "S-1-5-21-1111111111-2222222222-3333333333-1002"
+     },
+     {
+      "type": "A",
+      "flags": "",
+      "sid": "S-1-5-21-1111111111-2222222222-3333333333-9999"
+     }
+    ]
+   },
+   "problems": [
+    "allows S-1-5-21-1111111111-2222222222-3333333333-9999"
+   ],
+   "owner_problems": []
+  },
+  {
+   "id": "object_allow_ace",
+   "why": "object ACE type",
+   "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:P(A;OICI;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1001)(OA;;FA;;;WD)",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "parse": {
+    "owner": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+    "has_dacl": true,
+    "flags": "P",
+    "aces": [
+     {
+      "type": "A",
+      "flags": "OICI",
+      "sid": "S-1-5-21-1111111111-2222222222-3333333333-1001"
+     },
+     {
+      "type": "OA",
+      "flags": "",
+      "sid": "WD"
+     }
+    ]
+   },
+   "problems": [
+    "entry type OA"
+   ],
+   "owner_problems": []
+  },
+  {
+   "id": "audit_type_in_dacl",
+   "why": "audit type inside the DACL",
+   "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:P(A;OICI;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1001)(AU;SA;FA;;;WD)",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "parse": {
+    "owner": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+    "has_dacl": true,
+    "flags": "P",
+    "aces": [
+     {
+      "type": "A",
+      "flags": "OICI",
+      "sid": "S-1-5-21-1111111111-2222222222-3333333333-1001"
+     },
+     {
+      "type": "AU",
+      "flags": "SA",
+      "sid": "WD"
+     }
+    ]
+   },
+   "problems": [
+    "entry type AU"
+   ],
+   "owner_problems": []
+  },
+  {
+   "id": "callback_allow_ace",
+   "why": "conditional allow without condition text, treated as allow",
+   "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:P(A;OICI;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1001)(XA;;FA;;;WD)",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "parse": {
+    "owner": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+    "has_dacl": true,
+    "flags": "P",
+    "aces": [
+     {
+      "type": "A",
+      "flags": "OICI",
+      "sid": "S-1-5-21-1111111111-2222222222-3333333333-1001"
+     },
+     {
+      "type": "XA",
+      "flags": "",
+      "sid": "WD"
+     }
+    ]
+   },
+   "problems": [
+    "allows WD"
+   ],
+   "owner_problems": []
+  },
+  {
+   "id": "callback_allow_with_condition",
+   "why": "conditional allow whose condition has parentheses",
+   "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:P(A;OICI;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1001)(XA;;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1001;(@User.dept==1))",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "parse": {
+    "owner": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+    "has_dacl": true,
+    "flags": "P",
+    "aces": [
+     {
+      "type": "A",
+      "flags": "OICI",
+      "sid": "S-1-5-21-1111111111-2222222222-3333333333-1001"
+     },
+     {
+      "type": "@User.dept==1",
+      "flags": "",
+      "sid": ""
+     }
+    ]
+   },
+   "problems": [
+    "access list is malformed"
+   ],
+   "owner_problems": []
+  },
+  {
+   "id": "conditional_deny",
+   "why": "conditional deny",
+   "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:P(A;OICI;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1001)(XD;;FA;;;WD)",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "parse": {
+    "owner": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+    "has_dacl": true,
+    "flags": "P",
+    "aces": [
+     {
+      "type": "A",
+      "flags": "OICI",
+      "sid": "S-1-5-21-1111111111-2222222222-3333333333-1001"
+     },
+     {
+      "type": "XD",
+      "flags": "",
+      "sid": "WD"
+     }
+    ]
+   },
+   "problems": [],
+   "owner_problems": []
+  },
+  {
+   "id": "mandatory_label_in_dacl",
+   "why": "mandatory label type",
+   "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:P(A;OICI;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1001)(ML;;NW;;;LW)",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "parse": {
+    "owner": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+    "has_dacl": true,
+    "flags": "P",
+    "aces": [
+     {
+      "type": "A",
+      "flags": "OICI",
+      "sid": "S-1-5-21-1111111111-2222222222-3333333333-1001"
+     },
+     {
+      "type": "ML",
+      "flags": "",
+      "sid": "LW"
+     }
+    ]
+   },
+   "problems": [
+    "entry type ML"
+   ],
+   "owner_problems": []
+  },
+  {
+   "id": "group_writable_folder",
+   "why": "domain users group can modify",
+   "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:P(A;OICI;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1001)(A;OICI;0x1301bf;;;S-1-5-21-1111111111-2222222222-3333333333-513)",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "parse": {
+    "owner": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+    "has_dacl": true,
+    "flags": "P",
+    "aces": [
+     {
+      "type": "A",
+      "flags": "OICI",
+      "sid": "S-1-5-21-1111111111-2222222222-3333333333-1001"
+     },
+     {
+      "type": "A",
+      "flags": "OICI",
+      "sid": "S-1-5-21-1111111111-2222222222-3333333333-513"
+     }
+    ]
+   },
+   "problems": [
+    "allows S-1-5-21-1111111111-2222222222-3333333333-513"
+   ],
+   "owner_problems": []
+  },
+  {
+   "id": "group_writable_builtin_users",
+   "why": "built-in Users can write",
+   "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:P(A;OICI;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1001)(A;OICI;FRFWSDWD;;;BU)",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "parse": {
+    "owner": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+    "has_dacl": true,
+    "flags": "P",
+    "aces": [
+     {
+      "type": "A",
+      "flags": "OICI",
+      "sid": "S-1-5-21-1111111111-2222222222-3333333333-1001"
+     },
+     {
+      "type": "A",
+      "flags": "OICI",
+      "sid": "BU"
+     }
+    ]
+   },
+   "problems": [
+    "allows BU"
+   ],
+   "owner_problems": []
+  },
+  {
+   "id": "write_dac_everyone",
+   "why": "WRITE_DAC for Everyone",
+   "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:P(A;OICI;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1001)(A;;WD;;;WD)",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "parse": {
+    "owner": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+    "has_dacl": true,
+    "flags": "P",
+    "aces": [
+     {
+      "type": "A",
+      "flags": "OICI",
+      "sid": "S-1-5-21-1111111111-2222222222-3333333333-1001"
+     },
+     {
+      "type": "A",
+      "flags": "",
+      "sid": "WD"
+     }
+    ]
+   },
+   "problems": [
+    "allows WD"
+   ],
+   "owner_problems": []
+  },
+  {
+   "id": "write_owner_other",
+   "why": "WRITE_OWNER for another user",
+   "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:P(A;OICI;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1001)(A;;WO;;;S-1-5-21-1111111111-2222222222-3333333333-1002)",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "parse": {
+    "owner": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+    "has_dacl": true,
+    "flags": "P",
+    "aces": [
+     {
+      "type": "A",
+      "flags": "OICI",
+      "sid": "S-1-5-21-1111111111-2222222222-3333333333-1001"
+     },
+     {
+      "type": "A",
+      "flags": "",
+      "sid": "S-1-5-21-1111111111-2222222222-3333333333-1002"
+     }
+    ]
+   },
+   "problems": [
+    "allows S-1-5-21-1111111111-2222222222-3333333333-1002"
+   ],
+   "owner_problems": []
+  },
+  {
+   "id": "generic_all_everyone",
+   "why": "generic all for Everyone",
+   "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:P(A;OICI;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1001)(A;OICI;GA;;;WD)",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "parse": {
+    "owner": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+    "has_dacl": true,
+    "flags": "P",
+    "aces": [
+     {
+      "type": "A",
+      "flags": "OICI",
+      "sid": "S-1-5-21-1111111111-2222222222-3333333333-1001"
+     },
+     {
+      "type": "A",
+      "flags": "OICI",
+      "sid": "WD"
+     }
+    ]
+   },
+   "problems": [
+    "allows WD"
+   ],
+   "owner_problems": []
+  },
+  {
+   "id": "generic_all_owner_ok",
+   "why": "generic all for the current user",
+   "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:P(A;OICI;GA;;;S-1-5-21-1111111111-2222222222-3333333333-1001)",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "parse": {
+    "owner": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+    "has_dacl": true,
+    "flags": "P",
+    "aces": [
+     {
+      "type": "A",
+      "flags": "OICI",
+      "sid": "S-1-5-21-1111111111-2222222222-3333333333-1001"
+     }
+    ]
+   },
+   "problems": [],
+   "owner_problems": []
+  },
+  {
+   "id": "owner_is_other_user",
+   "why": "owner is another local user",
+   "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1002G:S-1-5-21-1111111111-2222222222-3333333333-513D:P(A;OICI;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1001)",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "parse": {
+    "owner": "S-1-5-21-1111111111-2222222222-3333333333-1002",
+    "has_dacl": true,
+    "flags": "P",
+    "aces": [
+     {
+      "type": "A",
+      "flags": "OICI",
+      "sid": "S-1-5-21-1111111111-2222222222-3333333333-1001"
+     }
+    ]
+   },
+   "problems": [
+    "owner is S-1-5-21-1111111111-2222222222-3333333333-1002"
+   ],
+   "owner_problems": [
+    "owner is S-1-5-21-1111111111-2222222222-3333333333-1002"
+   ]
+  },
+  {
+   "id": "owner_is_everyone",
+   "why": "owner Everyone",
+   "sddl": "O:WDG:S-1-5-21-1111111111-2222222222-3333333333-513D:P(A;OICI;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1001)",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "parse": {
+    "owner": "WD",
+    "has_dacl": true,
+    "flags": "P",
+    "aces": [
+     {
+      "type": "A",
+      "flags": "OICI",
+      "sid": "S-1-5-21-1111111111-2222222222-3333333333-1001"
+     }
+    ]
+   },
+   "problems": [
+    "owner is WD"
+   ],
+   "owner_problems": [
+    "owner is WD"
+   ]
+  },
+  {
+   "id": "owner_is_users_group",
+   "why": "owner Users group",
+   "sddl": "O:BUG:S-1-5-21-1111111111-2222222222-3333333333-513D:P(A;OICI;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1001)",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "parse": {
+    "owner": "BU",
+    "has_dacl": true,
+    "flags": "P",
+    "aces": [
+     {
+      "type": "A",
+      "flags": "OICI",
+      "sid": "S-1-5-21-1111111111-2222222222-3333333333-1001"
+     }
+    ]
+   },
+   "problems": [
+    "owner is BU"
+   ],
+   "owner_problems": [
+    "owner is BU"
+   ]
+  },
+  {
+   "id": "owner_is_creator_owner",
+   "why": "owner CREATOR OWNER",
+   "sddl": "O:COG:S-1-5-21-1111111111-2222222222-3333333333-513D:P(A;OICI;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1001)",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "parse": {
+    "owner": "CO",
+    "has_dacl": true,
+    "flags": "P",
+    "aces": [
+     {
+      "type": "A",
+      "flags": "OICI",
+      "sid": "S-1-5-21-1111111111-2222222222-3333333333-1001"
+     }
+    ]
+   },
+   "problems": [
+    "owner is CO"
+   ],
+   "owner_problems": [
+    "owner is CO"
+   ]
+  },
+  {
+   "id": "owner_is_unknown_alias",
+   "why": "owner alias nobody knows",
+   "sddl": "O:ZZG:S-1-5-21-1111111111-2222222222-3333333333-513D:P(A;OICI;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1001)",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "parse": {
+    "owner": "ZZ",
+    "has_dacl": true,
+    "flags": "P",
+    "aces": [
+     {
+      "type": "A",
+      "flags": "OICI",
+      "sid": "S-1-5-21-1111111111-2222222222-3333333333-1001"
+     }
+    ]
+   },
+   "problems": [
+    "owner is ZZ"
+   ],
+   "owner_problems": [
+    "owner is ZZ"
+   ]
+  },
+  {
+   "id": "owner_is_domain_admins_like_sid",
+   "why": "owner a domain group",
+   "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-512G:S-1-5-21-1111111111-2222222222-3333333333-513D:P(A;OICI;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1001)",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "parse": {
+    "owner": "S-1-5-21-1111111111-2222222222-3333333333-512",
+    "has_dacl": true,
+    "flags": "P",
+    "aces": [
+     {
+      "type": "A",
+      "flags": "OICI",
+      "sid": "S-1-5-21-1111111111-2222222222-3333333333-1001"
+     }
+    ]
+   },
+   "problems": [
+    "owner is S-1-5-21-1111111111-2222222222-3333333333-512"
+   ],
+   "owner_problems": [
+    "owner is S-1-5-21-1111111111-2222222222-3333333333-512"
+   ]
+  },
+  {
+   "id": "owner_trusted_aces_other_owner",
+   "why": "other user owns it and is allowed",
+   "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1002G:S-1-5-21-1111111111-2222222222-3333333333-513D:P(A;;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1002)",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "parse": {
+    "owner": "S-1-5-21-1111111111-2222222222-3333333333-1002",
+    "has_dacl": true,
+    "flags": "P",
+    "aces": [
+     {
+      "type": "A",
+      "flags": "",
+      "sid": "S-1-5-21-1111111111-2222222222-3333333333-1002"
+     }
+    ]
+   },
+   "problems": [
+    "owner is S-1-5-21-1111111111-2222222222-3333333333-1002",
+    "allows S-1-5-21-1111111111-2222222222-3333333333-1002"
+   ],
+   "owner_problems": [
+    "owner is S-1-5-21-1111111111-2222222222-3333333333-1002"
+   ]
+  },
+  {
+   "id": "sacl_after_dacl_ignored",
+   "why": "audit entries after S: are not allows",
+   "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:P(A;OICI;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1001)S:(AU;SA;FA;;;WD)",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "parse": {
+    "owner": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+    "has_dacl": true,
+    "flags": "P",
+    "aces": [
+     {
+      "type": "A",
+      "flags": "OICI",
+      "sid": "S-1-5-21-1111111111-2222222222-3333333333-1001"
+     }
+    ]
+   },
+   "problems": [],
+   "owner_problems": []
+  },
+  {
+   "id": "sacl_with_allow_lookalike",
+   "why": "text after S: is never read",
+   "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:P(A;OICI;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1001)S:PAI(A;;FA;;;WD)",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "parse": {
+    "owner": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+    "has_dacl": true,
+    "flags": "P",
+    "aces": [
+     {
+      "type": "A",
+      "flags": "OICI",
+      "sid": "S-1-5-21-1111111111-2222222222-3333333333-1001"
+     }
+    ]
+   },
+   "problems": [],
+   "owner_problems": []
+  },
+  {
+   "id": "sacl_before_dacl",
+   "why": "SACL written before the DACL: not read as allows",
+   "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513S:(AU;SA;FA;;;WD)D:P(A;OICI;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1001)",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "parse": {
+    "owner": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+    "has_dacl": true,
+    "flags": "P",
+    "aces": [
+     {
+      "type": "A",
+      "flags": "OICI",
+      "sid": "S-1-5-21-1111111111-2222222222-3333333333-1001"
+     }
+    ]
+   },
+   "problems": [],
+   "owner_problems": []
+  },
+  {
+   "id": "group_part_looks_like_owner",
+   "why": "group first",
+   "sddl": "G:SYO:S-1-5-21-1111111111-2222222222-3333333333-1001D:P(A;OICI;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1001)",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "parse": {
+    "owner": null,
+    "has_dacl": true,
+    "flags": "P",
+    "aces": [
+     {
+      "type": "A",
+      "flags": "OICI",
+      "sid": "S-1-5-21-1111111111-2222222222-3333333333-1001"
+     }
+    ]
+   },
+   "problems": [
+    "owner is unknown"
+   ],
+   "owner_problems": [
+    "owner is unknown"
+   ]
+  },
+  {
+   "id": "owner_preceded_by_letter",
+   "why": "O: preceded by a letter is not the owner part",
+   "sddl": "XO:S-1-5-21-1111111111-2222222222-3333333333-1001D:P(A;OICI;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1001)",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "parse": {
+    "owner": null,
+    "has_dacl": true,
+    "flags": "P",
+    "aces": [
+     {
+      "type": "A",
+      "flags": "OICI",
+      "sid": "S-1-5-21-1111111111-2222222222-3333333333-1001"
+     }
+    ]
+   },
+   "problems": [
+    "owner is unknown"
+   ],
+   "owner_problems": [
+    "owner is unknown"
+   ]
+  },
+  {
+   "id": "duplicate_owner_parts",
+   "why": "two owner parts: first wins",
+   "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1002O:S-1-5-21-1111111111-2222222222-3333333333-1001D:P(A;OICI;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1001)",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "parse": {
+    "owner": "S-1-5-21-1111111111-2222222222-3333333333-1002",
+    "has_dacl": true,
+    "flags": "P",
+    "aces": [
+     {
+      "type": "A",
+      "flags": "OICI",
+      "sid": "S-1-5-21-1111111111-2222222222-3333333333-1001"
+     }
+    ]
+   },
+   "problems": [
+    "owner is S-1-5-21-1111111111-2222222222-3333333333-1002"
+   ],
+   "owner_problems": [
+    "owner is S-1-5-21-1111111111-2222222222-3333333333-1002"
+   ]
+  },
+  {
+   "id": "owner_LA_normal_user",
+   "why": "LA for an account whose RID is not 500",
+   "sddl": "O:LAG:S-1-5-21-1111111111-2222222222-3333333333-513D:P(A;OICI;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1001)",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "local_sids": {
+    "LA": "S-1-5-21-1111111111-2222222222-3333333333-500",
+    "LG": "S-1-5-21-1111111111-2222222222-3333333333-501"
+   },
+   "parse": {
+    "owner": "LA",
+    "has_dacl": true,
+    "flags": "P",
+    "aces": [
+     {
+      "type": "A",
+      "flags": "OICI",
+      "sid": "S-1-5-21-1111111111-2222222222-3333333333-1001"
+     }
+    ]
+   },
+   "problems": [
+    "owner is LA"
+   ],
+   "owner_problems": [
+    "owner is LA"
+   ]
+  },
+  {
+   "id": "owner_LA_is_user_rid500",
+   "why": "user is the machine Administrator and the system resolves LA to its SID",
+   "sddl": "O:LAG:S-1-5-21-1111111111-2222222222-3333333333-513D:P(A;;FA;;;S-1-5-21-1111111111-2222222222-3333333333-500)",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-500",
+   "local_sids": {
+    "LA": "S-1-5-21-1111111111-2222222222-3333333333-500",
+    "LG": "S-1-5-21-1111111111-2222222222-3333333333-501"
+   },
+   "parse": {
+    "owner": "LA",
+    "has_dacl": true,
+    "flags": "P",
+    "aces": [
+     {
+      "type": "A",
+      "flags": "",
+      "sid": "S-1-5-21-1111111111-2222222222-3333333333-500"
+     }
+    ]
+   },
+   "problems": [],
+   "owner_problems": []
+  },
+  {
+   "id": "owner_LA_is_user_rid500_no_resolver",
+   "why": "same, but the system cannot resolve LA",
+   "sddl": "O:LAG:S-1-5-21-1111111111-2222222222-3333333333-513D:P(A;;FA;;;S-1-5-21-1111111111-2222222222-3333333333-500)",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-500",
+   "parse": {
+    "owner": "LA",
+    "has_dacl": true,
+    "flags": "P",
+    "aces": [
+     {
+      "type": "A",
+      "flags": "",
+      "sid": "S-1-5-21-1111111111-2222222222-3333333333-500"
+     }
+    ]
+   },
+   "problems": [
+    "owner is LA"
+   ],
+   "owner_problems": [
+    "owner is LA"
+   ],
+   "known_difference": {
+    "side": "node",
+    "reason": "Node reads LA as the current user's own domain prefix plus RID 500 and trusts it; Python trusts LA only when the system resolves it to the user's SID, so with no answer from the system it refuses. Node is the more permissive side.",
+    "node_problems": []
+   }
+  },
+  {
+   "id": "owner_LA_domain_admin_other_prefix",
+   "why": "user is a domain account with RID 500 and LA is this machine's own Administrator",
+   "sddl": "O:LAG:S-1-5-21-1111111111-2222222222-3333333333-513D:P(A;;FA;;;S-1-5-21-4444444444-5555555555-6666666666-500)",
+   "user_sid": "S-1-5-21-4444444444-5555555555-6666666666-500",
+   "local_sids": {
+    "LA": "S-1-5-21-1111111111-2222222222-3333333333-500",
+    "LG": "S-1-5-21-1111111111-2222222222-3333333333-501"
+   },
+   "parse": {
+    "owner": "LA",
+    "has_dacl": true,
+    "flags": "P",
+    "aces": [
+     {
+      "type": "A",
+      "flags": "",
+      "sid": "S-1-5-21-4444444444-5555555555-6666666666-500"
+     }
+    ]
+   },
+   "problems": [
+    "owner is LA"
+   ],
+   "owner_problems": [
+    "owner is LA"
+   ],
+   "known_difference": {
+    "side": "node",
+    "reason": "A domain account with RID 500: Node builds LA from the user's own (domain) prefix and trusts it as the owner, although LA means this machine's own Administrator; Python asks the system and refuses. Node is the more permissive side.",
+    "node_problems": []
+   }
+  },
+  {
+   "id": "ace_LA_other_user",
+   "why": "allow LA when the user is not RID 500",
+   "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:P(A;OICI;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1001)(A;;FA;;;LA)",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "local_sids": {
+    "LA": "S-1-5-21-1111111111-2222222222-3333333333-500",
+    "LG": "S-1-5-21-1111111111-2222222222-3333333333-501"
+   },
+   "parse": {
+    "owner": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+    "has_dacl": true,
+    "flags": "P",
+    "aces": [
+     {
+      "type": "A",
+      "flags": "OICI",
+      "sid": "S-1-5-21-1111111111-2222222222-3333333333-1001"
+     },
+     {
+      "type": "A",
+      "flags": "",
+      "sid": "LA"
+     }
+    ]
+   },
+   "problems": [
+    "allows LA"
+   ],
+   "owner_problems": []
+  },
+  {
+   "id": "ace_LG_guest",
+   "why": "allow LG (Guest)",
+   "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:P(A;OICI;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1001)(A;;FA;;;LG)",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "local_sids": {
+    "LA": "S-1-5-21-1111111111-2222222222-3333333333-500",
+    "LG": "S-1-5-21-1111111111-2222222222-3333333333-501"
+   },
+   "parse": {
+    "owner": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+    "has_dacl": true,
+    "flags": "P",
+    "aces": [
+     {
+      "type": "A",
+      "flags": "OICI",
+      "sid": "S-1-5-21-1111111111-2222222222-3333333333-1001"
+     },
+     {
+      "type": "A",
+      "flags": "",
+      "sid": "LG"
+     }
+    ]
+   },
+   "problems": [
+    "allows LG"
+   ],
+   "owner_problems": []
+  },
+  {
+   "id": "ace_LG_guest_user_rid501",
+   "why": "user whose RID is 501 and LG resolves to it",
+   "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-501G:S-1-5-21-1111111111-2222222222-3333333333-513D:P(A;;FA;;;LG)",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-501",
+   "local_sids": {
+    "LA": "S-1-5-21-1111111111-2222222222-3333333333-500",
+    "LG": "S-1-5-21-1111111111-2222222222-3333333333-501"
+   },
+   "parse": {
+    "owner": "S-1-5-21-1111111111-2222222222-3333333333-501",
+    "has_dacl": true,
+    "flags": "P",
+    "aces": [
+     {
+      "type": "A",
+      "flags": "",
+      "sid": "LG"
+     }
+    ]
+   },
+   "problems": [],
+   "owner_problems": []
+  },
+  {
+   "id": "ace_lowercase_la_user_rid500",
+   "why": "lowercase LA for the RID 500 user",
+   "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-500G:S-1-5-21-1111111111-2222222222-3333333333-513D:P(A;;FA;;;la)",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-500",
+   "local_sids": {
+    "LA": "S-1-5-21-1111111111-2222222222-3333333333-500",
+    "LG": "S-1-5-21-1111111111-2222222222-3333333333-501"
+   },
+   "parse": {
+    "owner": "S-1-5-21-1111111111-2222222222-3333333333-500",
+    "has_dacl": true,
+    "flags": "P",
+    "aces": [
+     {
+      "type": "A",
+      "flags": "",
+      "sid": "la"
+     }
+    ]
+   },
+   "problems": [],
+   "owner_problems": []
+  }
+ ],
+ "script_cases": [
+  {
+   "id": "script_private_chain_warns_user",
+   "why": "file and folders only the user, SYSTEM and Administrators can change; the user is a warning",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "entries": [
+    {
+     "path": "C:\\tools\\run.cmd",
+     "dir": false,
+     "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:PAI(A;;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1001)(A;;FA;;;SY)(A;;FA;;;BA)"
+    },
+    {
+     "path": "C:\\tools",
+     "dir": true,
+     "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)"
+    },
+    {
+     "path": "C:\\",
+     "dir": true,
+     "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)"
+    }
+   ],
+   "expect": {
+    "deny": null,
+    "warn": "C:\\tools\\run.cmd"
+   }
+  },
+  {
+   "id": "script_admin_only_no_warning",
+   "why": "nobody but SYSTEM and Administrators can change it",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "entries": [
+    {
+     "path": "C:\\tools\\run.cmd",
+     "dir": false,
+     "sddl": "O:BAG:BAD:PAI(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1200a9;;;S-1-5-21-1111111111-2222222222-3333333333-1001)"
+    }
+   ],
+   "expect": {
+    "deny": null,
+    "warn": null
+   }
+  },
+  {
+   "id": "script_everyone_full_control",
+   "why": "Everyone full control on the file",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "entries": [
+    {
+     "path": "C:\\tools\\run.cmd",
+     "dir": false,
+     "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:PAI(A;;FA;;;WD)(A;;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1001)(A;;FA;;;SY)(A;;FA;;;BA)"
+    }
+   ],
+   "expect": {
+    "deny": "C:\\tools\\run.cmd (Everyone can write it)",
+    "warn": null
+   }
+  },
+  {
+   "id": "script_users_modify",
+   "why": "Users can modify the file",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "entries": [
+    {
+     "path": "C:\\tools\\run.cmd",
+     "dir": false,
+     "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:PAI(A;;0x1301bf;;;BU)"
+    }
+   ],
+   "expect": {
+    "deny": "C:\\tools\\run.cmd (the Users group can write it)",
+    "warn": null
+   }
+  },
+  {
+   "id": "script_users_read_only",
+   "why": "Users can only read and run the file",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "entries": [
+    {
+     "path": "C:\\tools\\run.cmd",
+     "dir": false,
+     "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:PAI(A;;0x1200a9;;;BU)(A;;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1001)"
+    }
+   ],
+   "expect": {
+    "deny": null,
+    "warn": "C:\\tools\\run.cmd"
+   }
+  },
+  {
+   "id": "script_users_read_alias_rights",
+   "why": "read and execute written as FRFX",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "entries": [
+    {
+     "path": "C:\\tools\\run.cmd",
+     "dir": false,
+     "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:PAI(A;;FRFX;;;BU)(A;;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1001)"
+    }
+   ],
+   "expect": {
+    "deny": null,
+    "warn": "C:\\tools\\run.cmd"
+   }
+  },
+  {
+   "id": "script_users_write_alias_rights",
+   "why": "write written as FW",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "entries": [
+    {
+     "path": "C:\\tools\\run.cmd",
+     "dir": false,
+     "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:PAI(A;;FW;;;BU)"
+    }
+   ],
+   "expect": {
+    "deny": "C:\\tools\\run.cmd (the Users group can write it)",
+    "warn": null
+   }
+  },
+  {
+   "id": "script_group_write_data_hex",
+   "why": "write data bit 0x2 for the user's group",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "entries": [
+    {
+     "path": "C:\\tools\\run.cmd",
+     "dir": false,
+     "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:PAI(A;;0x2;;;S-1-5-21-1111111111-2222222222-3333333333-513)"
+    }
+   ],
+   "expect": {
+    "deny": "C:\\tools\\run.cmd (S-1-5-21-1111111111-2222222222-3333333333-513 can write it)",
+    "warn": null
+   }
+  },
+  {
+   "id": "script_everyone_write_dac",
+   "why": "WRITE_DAC for Everyone",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "entries": [
+    {
+     "path": "C:\\tools\\run.cmd",
+     "dir": false,
+     "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:PAI(A;;WD;;;WD)"
+    }
+   ],
+   "expect": {
+    "deny": "C:\\tools\\run.cmd (Everyone can write it)",
+    "warn": null
+   }
+  },
+  {
+   "id": "script_everyone_write_owner",
+   "why": "WRITE_OWNER for Everyone",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "entries": [
+    {
+     "path": "C:\\tools\\run.cmd",
+     "dir": false,
+     "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:PAI(A;;WO;;;WD)"
+    }
+   ],
+   "expect": {
+    "deny": "C:\\tools\\run.cmd (Everyone can write it)",
+    "warn": null
+   }
+  },
+  {
+   "id": "script_everyone_delete",
+   "why": "DELETE for Everyone",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "entries": [
+    {
+     "path": "C:\\tools\\run.cmd",
+     "dir": false,
+     "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:PAI(A;;SD;;;WD)"
+    }
+   ],
+   "expect": {
+    "deny": "C:\\tools\\run.cmd (Everyone can write it)",
+    "warn": null
+   }
+  },
+  {
+   "id": "script_everyone_read_control_only",
+   "why": "READ_CONTROL for Everyone is not a write right",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "entries": [
+    {
+     "path": "C:\\tools\\run.cmd",
+     "dir": false,
+     "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:PAI(A;;RC;;;WD)"
+    }
+   ],
+   "expect": {
+    "deny": null,
+    "warn": null
+   }
+  },
+  {
+   "id": "script_generic_all_everyone",
+   "why": "generic all for Everyone",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "entries": [
+    {
+     "path": "C:\\tools\\run.cmd",
+     "dir": false,
+     "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:PAI(A;;GA;;;WD)"
+    }
+   ],
+   "expect": {
+    "deny": "C:\\tools\\run.cmd (Everyone can write it)",
+    "warn": null
+   }
+  },
+  {
+   "id": "script_generic_write_users",
+   "why": "generic write for Users",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "entries": [
+    {
+     "path": "C:\\tools\\run.cmd",
+     "dir": false,
+     "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:PAI(A;;GW;;;BU)"
+    }
+   ],
+   "expect": {
+    "deny": "C:\\tools\\run.cmd (the Users group can write it)",
+    "warn": null
+   }
+  },
+  {
+   "id": "script_generic_read_execute_everyone",
+   "why": "generic read and execute for Everyone",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "entries": [
+    {
+     "path": "C:\\tools\\run.cmd",
+     "dir": false,
+     "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:PAI(A;;GRGX;;;WD)"
+    }
+   ],
+   "expect": {
+    "deny": null,
+    "warn": null
+   }
+  },
+  {
+   "id": "script_unknown_sid_write",
+   "why": "write for an unknown SID",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "entries": [
+    {
+     "path": "C:\\tools\\run.cmd",
+     "dir": false,
+     "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:PAI(A;;FA;;;S-1-5-21-1111111111-2222222222-3333333333-9999)"
+    }
+   ],
+   "expect": {
+    "deny": "C:\\tools\\run.cmd (S-1-5-21-1111111111-2222222222-3333333333-9999 can write it)",
+    "warn": null
+   }
+  },
+  {
+   "id": "script_other_user_write",
+   "why": "write for another local user",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "entries": [
+    {
+     "path": "C:\\tools\\run.cmd",
+     "dir": false,
+     "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:PAI(A;;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1002)"
+    }
+   ],
+   "expect": {
+    "deny": "C:\\tools\\run.cmd (S-1-5-21-1111111111-2222222222-3333333333-1002 can write it)",
+    "warn": null
+   }
+  },
+  {
+   "id": "script_deny_everyone_ignored",
+   "why": "deny entries are not an allow",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "entries": [
+    {
+     "path": "C:\\tools\\run.cmd",
+     "dir": false,
+     "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:PAI(D;;FA;;;WD)(A;;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1001)"
+    }
+   ],
+   "expect": {
+    "deny": null,
+    "warn": "C:\\tools\\run.cmd"
+   }
+  },
+  {
+   "id": "script_owner_other_user",
+   "why": "another user owns the file",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "entries": [
+    {
+     "path": "C:\\tools\\run.cmd",
+     "dir": false,
+     "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1002G:S-1-5-21-1111111111-2222222222-3333333333-513D:PAI(A;;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1001)"
+    }
+   ],
+   "expect": {
+    "deny": "C:\\tools\\run.cmd (owned by S-1-5-21-1111111111-2222222222-3333333333-1002)",
+    "warn": null
+   }
+  },
+  {
+   "id": "script_owner_everyone",
+   "why": "owner Everyone",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "entries": [
+    {
+     "path": "C:\\tools\\run.cmd",
+     "dir": false,
+     "sddl": "O:WDG:S-1-5-21-1111111111-2222222222-3333333333-513D:PAI(A;;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1001)"
+    }
+   ],
+   "expect": {
+    "deny": "C:\\tools\\run.cmd (owned by WD)",
+    "warn": null
+   }
+  },
+  {
+   "id": "script_owner_creator_owner_trusted",
+   "why": "CREATOR OWNER is trusted here",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "entries": [
+    {
+     "path": "C:\\tools\\run.cmd",
+     "dir": false,
+     "sddl": "O:COG:S-1-5-21-1111111111-2222222222-3333333333-513D:PAI(A;;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1001)"
+    }
+   ],
+   "expect": {
+    "deny": null,
+    "warn": "C:\\tools\\run.cmd"
+   }
+  },
+  {
+   "id": "script_owner_rights_trusted",
+   "why": "OWNER RIGHTS is trusted here",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "entries": [
+    {
+     "path": "C:\\tools\\run.cmd",
+     "dir": false,
+     "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:PAI(A;;FA;;;OW)"
+    }
+   ],
+   "expect": {
+    "deny": null,
+    "warn": null
+   }
+  },
+  {
+   "id": "script_creator_owner_write_trusted",
+   "why": "CREATOR OWNER write on a folder is trusted here",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "entries": [
+    {
+     "path": "C:\\tools\\run.cmd",
+     "dir": false,
+     "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:PAI(A;;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1001)(A;;FA;;;SY)(A;;FA;;;BA)"
+    },
+    {
+     "path": "C:\\tools",
+     "dir": true,
+     "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:PAI(A;OICI;FA;;;CO)(A;OICI;FA;;;SY)"
+    }
+   ],
+   "expect": {
+    "deny": null,
+    "warn": "C:\\tools\\run.cmd"
+   }
+  },
+  {
+   "id": "script_installer_service_write_trusted",
+   "why": "the Windows installer service SID is trusted here",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "entries": [
+    {
+     "path": "C:\\tools\\run.cmd",
+     "dir": false,
+     "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:PAI(A;;FA;;;S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464)"
+    }
+   ],
+   "expect": {
+    "deny": null,
+    "warn": null
+   }
+  },
+  {
+   "id": "script_no_dacl",
+   "why": "no access list",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "entries": [
+    {
+     "path": "C:\\tools\\run.cmd",
+     "dir": false,
+     "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513"
+    }
+   ],
+   "expect": {
+    "deny": "C:\\tools\\run.cmd (no access list: open to everyone)",
+    "warn": null
+   }
+  },
+  {
+   "id": "script_empty_dacl",
+   "why": "empty protected list",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "entries": [
+    {
+     "path": "C:\\tools\\run.cmd",
+     "dir": false,
+     "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:PAI"
+    }
+   ],
+   "expect": {
+    "deny": null,
+    "warn": null
+   }
+  },
+  {
+   "id": "script_malformed_truncated",
+   "why": "truncated access list",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "entries": [
+    {
+     "path": "C:\\tools\\run.cmd",
+     "dir": false,
+     "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:PAI(A;;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1001)(A;;FA;;;WD"
+    }
+   ],
+   "expect": {
+    "deny": "C:\\tools\\run.cmd (its access list is malformed)",
+    "warn": null
+   }
+  },
+  {
+   "id": "script_malformed_unbalanced",
+   "why": "extra closing parenthesis",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "entries": [
+    {
+     "path": "C:\\tools\\run.cmd",
+     "dir": false,
+     "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:PAI(A;;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1001))"
+    }
+   ],
+   "expect": {
+    "deny": "C:\\tools\\run.cmd (its access list is malformed)",
+    "warn": null
+   }
+  },
+  {
+   "id": "script_object_ace_ignored",
+   "why": "an object ACE type is not read as an allow",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "entries": [
+    {
+     "path": "C:\\tools\\run.cmd",
+     "dir": false,
+     "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:PAI(OA;;FA;;;WD)"
+    }
+   ],
+   "expect": {
+    "deny": null,
+    "warn": null
+   }
+  },
+  {
+   "id": "script_inherit_only_write_ignored",
+   "why": "an entry that applies only to children does not change the file",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "entries": [
+    {
+     "path": "C:\\tools",
+     "dir": true,
+     "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:PAI(A;IO;FA;;;WD)(A;;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1001)"
+    }
+   ],
+   "expect": {
+    "deny": null,
+    "warn": "C:\\tools"
+   }
+  },
+  {
+   "id": "script_inherit_only_alias_after_other_flag",
+   "why": "IO after CI",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "entries": [
+    {
+     "path": "C:\\tools",
+     "dir": true,
+     "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:PAI(A;CIIO;FA;;;WD)"
+    }
+   ],
+   "expect": {
+    "deny": null,
+    "warn": null
+   }
+  },
+  {
+   "id": "script_folder_users_add_files_only",
+   "why": "adding files to a folder is not a finding (0x2 is add file)",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "entries": [
+    {
+     "path": "C:\\tools\\run.cmd",
+     "dir": false,
+     "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:PAI(A;;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1001)(A;;FA;;;SY)(A;;FA;;;BA)"
+    },
+    {
+     "path": "C:\\tools",
+     "dir": true,
+     "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:PAI(A;;0x2;;;BU)(A;;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1001)"
+    }
+   ],
+   "expect": {
+    "deny": null,
+    "warn": "C:\\tools\\run.cmd"
+   }
+  },
+  {
+   "id": "script_folder_users_delete_child",
+   "why": "delete child on a folder",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "entries": [
+    {
+     "path": "C:\\tools\\run.cmd",
+     "dir": false,
+     "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:PAI(A;;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1001)(A;;FA;;;SY)(A;;FA;;;BA)"
+    },
+    {
+     "path": "C:\\tools",
+     "dir": true,
+     "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:PAI(A;;0x40;;;BU)"
+    }
+   ],
+   "expect": {
+    "deny": "C:\\tools (the Users group can write it)",
+    "warn": "C:\\tools\\run.cmd"
+   }
+  },
+  {
+   "id": "script_folder_everyone_write_dac",
+   "why": "write DAC on a parent folder",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "entries": [
+    {
+     "path": "C:\\tools\\run.cmd",
+     "dir": false,
+     "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:PAI(A;;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1001)(A;;FA;;;SY)(A;;FA;;;BA)"
+    },
+    {
+     "path": "C:\\tools",
+     "dir": true,
+     "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)"
+    },
+    {
+     "path": "C:\\",
+     "dir": true,
+     "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:PAI(A;;WD;;;WD)"
+    }
+   ],
+   "expect": {
+    "deny": "C:\\ (Everyone can write it)",
+    "warn": "C:\\tools\\run.cmd"
+   }
+  },
+  {
+   "id": "script_parent_other_owner",
+   "why": "a folder above is owned by another user",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "entries": [
+    {
+     "path": "C:\\tools\\run.cmd",
+     "dir": false,
+     "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:PAI(A;;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1001)(A;;FA;;;SY)(A;;FA;;;BA)"
+    },
+    {
+     "path": "C:\\tools",
+     "dir": true,
+     "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1002G:S-1-5-21-1111111111-2222222222-3333333333-513D:PAI(A;OICI;FA;;;SY)"
+    }
+   ],
+   "expect": {
+    "deny": "C:\\tools (owned by S-1-5-21-1111111111-2222222222-3333333333-1002)",
+    "warn": "C:\\tools\\run.cmd"
+   }
+  },
+  {
+   "id": "script_parent_no_dacl",
+   "why": "a folder above has no access list",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "entries": [
+    {
+     "path": "C:\\tools\\run.cmd",
+     "dir": false,
+     "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:PAI(A;;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1001)(A;;FA;;;SY)(A;;FA;;;BA)"
+    },
+    {
+     "path": "C:\\tools",
+     "dir": true,
+     "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513"
+    }
+   ],
+   "expect": {
+    "deny": "C:\\tools (no access list: open to everyone)",
+    "warn": "C:\\tools\\run.cmd"
+   }
+  },
+  {
+   "id": "script_first_deny_wins_over_later_warn",
+   "why": "the file warns, the next folder denies",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "entries": [
+    {
+     "path": "C:\\tools\\run.cmd",
+     "dir": false,
+     "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:PAI(A;;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1001)(A;;FA;;;SY)(A;;FA;;;BA)"
+    },
+    {
+     "path": "C:\\tools",
+     "dir": true,
+     "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:PAI(A;;GA;;;BU)"
+    }
+   ],
+   "expect": {
+    "deny": "C:\\tools (the Users group can write it)",
+    "warn": "C:\\tools\\run.cmd"
+   }
+  },
+  {
+   "id": "script_unknown_alias_write",
+   "why": "write for an unknown alias",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "entries": [
+    {
+     "path": "C:\\tools\\run.cmd",
+     "dir": false,
+     "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:PAI(A;;FA;;;ZZ)"
+    }
+   ],
+   "expect": {
+    "deny": "C:\\tools\\run.cmd (ZZ can write it)",
+    "warn": null
+   }
+  },
+  {
+   "id": "script_ace_missing_sid",
+   "why": "allow entry with no SID",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "entries": [
+    {
+     "path": "C:\\tools\\run.cmd",
+     "dir": false,
+     "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:PAI(A;;FA)"
+    }
+   ],
+   "expect": {
+    "deny": "C:\\tools\\run.cmd (an unknown account can write it)",
+    "warn": null
+   }
+  },
+  {
+   "id": "script_LA_user_rid500_write",
+   "why": "built-in Administrator user writes with LA",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-500",
+   "entries": [
+    {
+     "path": "C:\\tools\\run.cmd",
+     "dir": false,
+     "sddl": "O:LAG:S-1-5-21-1111111111-2222222222-3333333333-513D:PAI(A;;FA;;;LA)"
+    }
+   ],
+   "expect": {
+    "deny": null,
+    "warn": "C:\\tools\\run.cmd"
+   }
+  },
+  {
+   "id": "script_LA_other_user_write",
+   "why": "LA for a user that is not RID 500",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "entries": [
+    {
+     "path": "C:\\tools\\run.cmd",
+     "dir": false,
+     "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:PAI(A;;FA;;;LA)"
+    }
+   ],
+   "expect": {
+    "deny": "C:\\tools\\run.cmd (LA can write it)",
+    "warn": null
+   }
+  },
+  {
+   "id": "script_LG_guest_write",
+   "why": "Guest writes",
+   "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+   "entries": [
+    {
+     "path": "C:\\tools\\run.cmd",
+     "dir": false,
+     "sddl": "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:S-1-5-21-1111111111-2222222222-3333333333-513D:PAI(A;;FA;;;LG)"
+    }
+   ],
+   "expect": {
+    "deny": "C:\\tools\\run.cmd (Guests can write it)",
+    "warn": null
+   }
+  }
+ ]
+}

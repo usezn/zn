@@ -1,0 +1,2 @@
+### Security
+- The Windows owner-only check of the vault folder and of the evidence pack folder (and the script write check in Node.js) now refuses an access list whose entries do not close properly (a cut-off entry or an extra parenthesis) instead of reading the part that parses and accepting it. The Node.js check also finds an inherited entry whose `ID` flag is not the last one written. Windows itself writes these access lists correctly, so this only closes the gap for damaged or hand-built text.

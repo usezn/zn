@@ -112,6 +112,23 @@ function parseSddl(sddl) {
   return { owner: o ? o[1] : null, hasDacl: true, flags, aces };
 }
 
+/** True when the entries of the access list do not close properly (cut off or extra parentheses): the text cannot be trusted. */
+function daclMalformed(sddl) {
+  const s = String(sddl || '').trim();
+  const d = s.indexOf('D:');
+  if (d < 0) return false;
+  let rest = s.slice(d + 2);
+  const sacl = rest.indexOf('S:');
+  if (sacl >= 0) rest = rest.slice(0, sacl);
+  let depth = 0;
+  for (const ch of rest) {
+    if (ch === '(') depth++;
+    else if (ch === ')' && --depth < 0) return true;
+    if (depth > 1) return true; // entries do not nest
+  }
+  return depth !== 0;
+}
+
 function norm(id, userSid) {
   const t = String(id || '').trim().toUpperCase();
   if (ALIASES[t]) return ALIASES[t];
@@ -129,12 +146,13 @@ function problems(sddl, userSid, opts) {
   const me = norm(userSid);
   const trusted = (id) => { const n = norm(id, me); return n === me || n === SYSTEM_SID || n === ADMINS_SID; };
   if (!acl.hasDacl) return ['no access list (open to everyone)'];
+  if (daclMalformed(sddl)) return ['access list is malformed'];
   if (!acl.owner || !trusted(acl.owner)) out.push('owner is ' + (acl.owner || 'unknown'));
   if (opts && opts.dir && !/P/.test(acl.flags.replace(/AI|AR|NO_ACCESS_CONTROL/g, ''))) out.push('inherits permissions from its parent');
   for (const a of acl.aces) {
     if (/^(D|XD)$/.test(a.type)) continue; // a deny entry only narrows access
     if (!/^(A|XA)$/.test(a.type)) { out.push('entry type ' + a.type); continue; }
-    if (a.flags.split(/(?=[A-Z]{2})/).includes('ID') && opts && opts.dir) { out.push('inherited entry for ' + a.sid); continue; }
+    if ((a.flags.match(/../g) || []).includes('ID') && opts && opts.dir) { out.push('inherited entry for ' + a.sid); continue; }
     if (a.sid === '' || !trusted(a.sid)) out.push('allows ' + (a.sid || 'unknown'));
   }
   return out;
@@ -288,6 +306,7 @@ function scriptEntriesRisk(entries, userSid) {
   for (const e of entries) {
     const acl = parseSddl(e.sddl);
     if (!acl.hasDacl) return { deny: e.path + ' (no access list: open to everyone)', warn };
+    if (daclMalformed(e.sddl)) return { deny: e.path + ' (its access list is malformed)', warn };
     if (!acl.owner || !trusted(acl.owner)) return { deny: e.path + ' (owned by ' + (acl.owner || 'an unknown account') + ')', warn };
     const mask = e.dir ? DIR_WRITE_MASK : FILE_WRITE_MASK;
     for (const a of acl.aces) {

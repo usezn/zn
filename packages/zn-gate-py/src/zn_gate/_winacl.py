@@ -127,6 +127,29 @@ def _parse_sddl(sddl: str) -> Dict[str, Any]:
     return {"owner": owner, "has_dacl": True, "flags": flags, "aces": aces}
 
 
+def _dacl_malformed(sddl: str) -> bool:
+    """True when the entries of the access list do not close properly (cut off or extra parentheses): the text cannot be trusted."""
+    s = str(sddl or "").strip()
+    d = s.find("D:")
+    if d < 0:
+        return False
+    rest = s[d + 2:]
+    sacl = rest.find("S:")
+    if sacl >= 0:
+        rest = rest[:sacl]
+    depth = 0
+    for ch in rest:
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth < 0:
+                return True
+        if depth > 1:
+            return True  # entries do not nest
+    return depth != 0
+
+
 def _once(fn: Optional[LocalSids]) -> Optional[LocalSids]:
     """fn, called at most once; an error counts as None (unknown)."""
     if fn is None:
@@ -239,6 +262,8 @@ def problems(sddl: str, user_sid: str, local_sids: Optional[LocalSids] = None) -
 
     if not acl["has_dacl"]:
         return ["no access list (open to everyone)"]
+    if _dacl_malformed(sddl):
+        return ["access list is malformed"]
     out: List[str] = []
     if not acl["owner"] or not trusted(acl["owner"]):
         out.append("owner is " + (acl["owner"] or "unknown"))
