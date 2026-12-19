@@ -153,16 +153,45 @@ test('a file that changes while it is verified: the warning stands and the chang
   assert.match(second.warnings[0], /CLAUDE\.md changed since zn last checked it and has no signature/);
 });
 
-// A signed file that cannot be read must be reported, not skipped. Today check() drops it without a word
-// (contentKey returns null and the loop moves on), so this is marked todo.
+// A signed file that cannot be read must be reported, not skipped.
 test('a signed file that cannot be read is reported as not verified', {
   skip: !posix || isRoot,
-  todo: 'fails open: an unreadable signed file is skipped without a warning',
 }, (t) => {
   const s = signed(t, 'Example rules.\n');
   fs.chmodSync(s.file, 0o000);
-  t.after(() => fs.chmodSync(s.file, 0o644));
+  t.after(() => { try { fs.chmodSync(s.file, 0o644); } catch (_) { /* the folder is already removed */ } });
   const r = s.run();
   assert.equal(r.warnings.length, 1);
-  assert.match(r.warnings[0], /CLAUDE\.md is not verified/);
+  assert.match(r.warnings[0], /CLAUDE\.md is not verified: it has a signature but the file could not be read for verification/);
+  assert.deepEqual(r.seen, [], 'a file that was not read leaves the baseline as it was');
+  assert.doesNotMatch(r.warnings[0], /EACCES|permission denied/i, 'no raw error text');
+});
+
+// The same for an I/O error while reading (the file is there, the read fails).
+test('a signed file whose read fails with an I/O error is reported as not verified', { skip: !posix }, (t) => {
+  const s = signed(t, 'Example rules.\n');
+  const real = fs.readFileSync;
+  fs.readFileSync = function (f, ...rest) {
+    if (f === s.file) throw Object.assign(new Error('EIO: i/o error, read'), { code: 'EIO' });
+    return real.call(this, f, ...rest);
+  };
+  t.after(() => { fs.readFileSync = real; });
+  const r = s.run();
+  assert.equal(r.warnings.length, 1);
+  assert.match(r.warnings[0], /CLAUDE\.md is not verified: it has a signature but the file could not be read/);
+  assert.doesNotMatch(r.warnings[0], /EIO/);
+  assert.deepEqual(r.seen, []);
+});
+
+test('an unreadable file with no signature stays quiet, and a missing file is skipped as before', { skip: !posix || isRoot }, (t) => {
+  const d = tempDir(t, 'zn-sig-fc-');
+  const file = path.join(d, 'AGENTS.md');
+  fs.writeFileSync(file, 'Example rules.\n');
+  fs.chmodSync(file, 0o000);
+  t.after(() => { try { fs.chmodSync(file, 0o644); } catch (_) { /* the folder is already removed */ } });
+  const settings = { on: true, key: null, identity: null, issuer: null, offline: false, cosign: null };
+  assert.deepEqual(sig.check([file], settings, [], { localOnly: false, tool: null }).warnings, []);
+  const gone = path.join(d, 'GONE.md');
+  fs.writeFileSync(gone + '.sig', 'x\n'); // a signature left behind, the file itself is gone
+  assert.deepEqual(sig.check([gone], settings, [], { localOnly: false, tool: null }).warnings, []);
 });

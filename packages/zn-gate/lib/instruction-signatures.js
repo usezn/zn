@@ -296,14 +296,18 @@ function digest(text) {
   return crypto.createHash('sha256').update(text).digest('hex').slice(0, 16);
 }
 
+const UNREADABLE = Symbol('unreadable');
+
 function contentKey(file) {
   try {
     const st = fs.statSync(file);
     if (!st.isFile()) return null;
     if (st.size > MAX_FILE) return TOO_LARGE;
     return digest(fs.readFileSync(file));
-  } catch (_) {
-    return null;
+  } catch (e) {
+    // A file that is gone (or whose folder is gone) has nothing to verify. Any other failure (no permission, an I/O
+    // error) means the file is there and could not be read: the caller must not treat that as "nothing to check".
+    return e && (e.code === 'ENOENT' || e.code === 'ENOTDIR') ? null : UNREADABLE;
   }
 }
 
@@ -351,6 +355,13 @@ function check(files, settings, seen, deps = {}) {
   for (const file of files.slice(0, MAX_FILES)) {
     const content = contentKey(file);
     if (content === null) continue;
+    if (content === UNREADABLE) {
+      // Never "verified" and never "no signature": a signed file that cannot be read is reported. An unsigned one has no
+      // signature to lose, and the baseline stays as it was in both cases.
+      const sf = signatureFilesOf(file);
+      if (sf.bundle || sf.sig) warnings.push('zn: ' + shownName(file) + ' is not verified: ' + REASONS.unreadable + '.');
+      continue;
+    }
     if (content === TOO_LARGE) {
       warnings.push('zn: ' + shownName(file) + ' is not verified: ' + REASONS.too_large + '.');
       continue; // the baseline stays as it was
