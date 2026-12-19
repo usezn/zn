@@ -180,6 +180,71 @@
    "command": "cat /home/x/.znotes/a.txt",
    "home": "/home/x",
    "refuse": false
+  },
+  {
+   "command": "cat ${HOME:-/x}/.zn/config.json",
+   "home": "/home/x",
+   "refuse": true
+  },
+  {
+   "command": "cat ${HOME-/x}/.zn/config.json",
+   "home": "/home/x",
+   "refuse": true
+  },
+  {
+   "command": "cat ${HOME%/}/.zn/config.json",
+   "home": "/home/x",
+   "refuse": true
+  },
+  {
+   "command": "cat ${HOME#}/.zn/config.json",
+   "home": "/home/x",
+   "refuse": true
+  },
+  {
+   "command": "cat ${HOME/x/x}/.zn/config.json",
+   "home": "/home/x",
+   "refuse": true
+  },
+  {
+   "command": "cat ${HOME:?}/.zn/config.json",
+   "home": "/home/x",
+   "refuse": true
+  },
+  {
+   "command": "cat ${HOME@Q}/.zn/config.json",
+   "home": "/home/x",
+   "refuse": true
+  },
+  {
+   "command": "cat ${!HOME}/.zn/config.json",
+   "home": "/home/x",
+   "refuse": true
+  },
+  {
+   "command": "cat \"${HOME:-/x}\"/.zn/config.json",
+   "home": "/home/x",
+   "refuse": true
+  },
+  {
+   "command": "cat ${HOME:-/x}/proj/notes.md",
+   "home": "/home/x",
+   "refuse": false
+  },
+  {
+   "command": "cat ${HOME%/}/proj/notes.md",
+   "home": "/home/x",
+   "refuse": false
+  },
+  {
+   "command": "cat ${!HOME}/proj/notes.md",
+   "home": "/home/x",
+   "refuse": false
+  },
+  {
+   "command": "cat ${HOME:-/x}/.znotes/a.txt",
+   "home": "/home/x",
+   "refuse": false
   }
  ]
 }

@@ -99,10 +99,14 @@ def test_posix_zn_folder_under_a_macos_home_or_a_home_with_a_space(v):
     assert blocked("cat " + v), v
 
 
-@XFAIL
 @pytest.mark.parametrize("v", ["${HOME:-/x}", "${HOME%/}", "${HOME#}", "${HOME/x/x}", "${HOME:?}", "${!HOME}"])
 def test_posix_zn_folder_through_a_braced_home_variable_with_a_modifier(v):
     assert blocked("cat " + v + "/.zn/config.json"), v
+
+
+@pytest.mark.parametrize("v", ["${HOME:-/x}", "${HOME%/}", "${!HOME}"])
+def test_posix_other_folders_under_a_braced_home_variable_with_a_modifier_stay_allowed(v):
+    assert not blocked("cat " + v + "/proj/notes.md"), v
 
 
 @XFAIL

@@ -191,10 +191,13 @@ test('win32: look-alike spaces are different names and stay allowed', () => {
 // failing the run, so each one turns green when its fix lands.
 const TODO = { todo: 'verdict differs from the canonical path' };
 
-test('posix: a braced home variable with a modifier names the home folder', TODO, () => {
+test('posix: a braced home variable with a modifier names the home folder', () => {
   asPlatform('linux', () => {
     for (const v of ['${HOME:-/nope}', '${HOME-/nope}', '${HOME%/}', '${HOME#}', '${HOME/x/x}', '${HOME:?}', '${HOME@Q}', '${!HOME}']) {
       assert.ok(posixPolicy.bashDenial('cat ' + v + '/.zn/config.json', POSIX), v);
+    }
+    for (const v of ['${HOME:-/nope}', '${HOME%/}', '${!HOME}']) {
+      assert.equal(posixPolicy.bashDenial('cat ' + v + '/proj/notes.md', POSIX), null, v);
     }
   });
 });

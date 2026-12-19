@@ -143,7 +143,9 @@ def normalize_win32_text(text: str) -> str:
     return _TEXT_TRAILING_DOT_ZN_RE.sub(".zn", text)
 
 
-_POSIX_QUOTED_HOME_RE = re.compile(r"(\$\{?(?:HOME|USERPROFILE)\}?)[\"']+(?=/)", re.IGNORECASE)
+_POSIX_QUOTED_HOME_RE = re.compile(
+    r"(\$\{!?(?:HOME|USERPROFILE)(?:[:#%/@^,!+=?-][^}]*)?\}|\$\{?(?:HOME|USERPROFILE)\}?)[\"']+(?=/)", re.IGNORECASE
+)
 _POSIX_DOT_SEG_RE = re.compile(r"(?<=/)\.(?=/)")
 _POSIX_REPEATED_SEP_RE = re.compile(r"/{2,}")
 # A word that is a Windows spelling (C:/x, %USERPROFILE%/x, $env:USERPROFILE/x) keeps its POSIX reading: a plain relative path.

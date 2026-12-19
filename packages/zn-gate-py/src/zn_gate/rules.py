@@ -849,8 +849,9 @@ RULE_TESTERS['path:sensitive_file'] = _test_sensitive_path
 # The zn vault folder (~/.zn, or the folder ZN_HOME names by variable) as typed. A literal ZN_HOME folder elsewhere is
 # not known to this text rule. Mirrors the Node gate's zn_state class: only a home-folder prefix counts, so a .zn folder
 # inside a project is not refused.
+# A braced home variable with a modifier (${HOME:-/x}, ${HOME%/}, ${!HOME}) counts as the home folder: fail closed, as the Node gate.
 ZN_STATE_TEXT_RE = _rc(
-    r"""(?:^|[\s"'`(\[@,=])(?:~|\/(?:home|Users)\/(?:[^\t\n\f\r \/\\"']|\\ )+|\/root|[A-Za-z]:[\/\\]Users[\/\\][^\t\n\f\r \/\\"']+|%(?:USERPROFILE|HOME|HOMEPATH)%|\$env:(?:USERPROFILE|HOME)(?![A-Za-z0-9_])|\$\{?(?:HOME|USERPROFILE)\}?)[\/\\]\.zn(?![A-Za-z0-9_.-])"""
+    r"""(?:^|[\s"'`(\[@,=])(?:~|\/(?:home|Users)\/(?:[^\t\n\f\r \/\\"']|\\ )+|\/root|[A-Za-z]:[\/\\]Users[\/\\][^\t\n\f\r \/\\"']+|%(?:USERPROFILE|HOME|HOMEPATH)%|\$env:(?:USERPROFILE|HOME)(?![A-Za-z0-9_])|\$\{!?(?:HOME|USERPROFILE)(?:[:#%/@^,!+=?-][^}]*)?\}|\$\{?(?:HOME|USERPROFILE)\}?)[\/\\]\.zn(?![A-Za-z0-9_.-])"""
     # A home with a space in it, inside quotes ("/home/a b/.zn"), under /home or the macOS /Users.
     r"""|(?<=["'])\/(?:home|Users)\/[^\t\n\f\r\/"']+\/\.zn(?![A-Za-z0-9_.-])"""
     r"""|(?:^|[\s"'`(\[@,=])(?:%ZN_HOME%|\$env:ZN_HOME(?![A-Za-z0-9_])|\$\{?ZN_HOME\}?)(?![A-Za-z0-9_])""",

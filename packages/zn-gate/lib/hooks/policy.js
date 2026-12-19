@@ -32,7 +32,7 @@ const { znCommand, cliName } = require('../zn-command');
 // command wrapping). Bump it when a rule changes; see CONTRIBUTING.md.
 const shellVars = require('../shell-vars');
 const { normalizeWin32Spelling } = require('../win-path');
-const POLICY_RULES_VERSION = '2026-12-19.1';
+const POLICY_RULES_VERSION = '2026-12-19.2';
 
 /* ------------------------------ paths ------------------------------ */
 
@@ -42,7 +42,9 @@ const POLICY_RULES_VERSION = '2026-12-19.1';
 // Windows spellings of the same folder: cmd's substring and substitution forms of the profile variable (%USERPROFILE:~0%,
 // %USERPROFILE:x=x%; any modifier is read as the home, so the zn folder stays refused), PowerShell's braced `${env:NAME}`,
 // and the profile path given without a drive (%HOMEPATH%, $env:HOMEPATH, with or without the drive variable before it).
-const HOME_VAR_RE = /^(?:\$\{?HOME\}?|\$(?:env:(?:HOME|USERPROFILE|HOMEPATH)|\{env:(?:HOME|USERPROFILE|HOMEPATH)\})|(?:\$env:HOMEDRIVE|\$\{env:HOMEDRIVE\}|%HOMEDRIVE%)(?:\$env:HOMEPATH|\$\{env:HOMEPATH\}|%HOMEPATH%)|%USERPROFILE(?::[^%\\/]*)?%|%HOMEPATH%)(?=$|[\\/])/i;
+// A braced POSIX home variable with any modifier (${HOME:-/x}, ${HOME%/}, ${HOME/x/x}, ${HOME:?}, ${!HOME}) is read as the home folder too:
+// what the modifier would change is not known, so the zn folder stays refused (fail closed).
+const HOME_VAR_RE = /^(?:\$\{!?HOME(?:[:#%/@^,!+=?-][^}]*)?\}|\$\{?HOME\}?|\$(?:env:(?:HOME|USERPROFILE|HOMEPATH)|\{env:(?:HOME|USERPROFILE|HOMEPATH)\})|(?:\$env:HOMEDRIVE|\$\{env:HOMEDRIVE\}|%HOMEDRIVE%)(?:\$env:HOMEPATH|\$\{env:HOMEPATH\}|%HOMEPATH%)|%USERPROFILE(?::[^%\\/]*)?%|%HOMEPATH%)(?=$|[\\/])/i;
 // The system drive variable followed by the Users folder: the drive of the home folder, so %SystemDrive%\Users\<name>\.zn is
 // judged like C:\Users\<name>\.zn.
 const SYSTEM_DRIVE_RE = /^(?:\$env:SystemDrive|\$\{env:SystemDrive\}|%SystemDrive%)(?=[\\/])/i;
