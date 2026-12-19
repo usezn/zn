@@ -84,7 +84,31 @@ fn find_bounded(input: &str) -> Option<String> {
             return Some("/proc/<pid>".to_string());
         }
     }
+    if has_zn_folder(b) {
+        return Some(".zn".to_string());
+    }
     None
+}
+
+/// The zn state folder as a whole name: ".zn" that is not glued to a name before it ("my.zn") or after it
+/// (".znrc", ".zn-notes.md", ".zn.bak"). Any file under it, or the folder itself, is zn's own state (config,
+/// vault, keys, logs), so the Node hook refuses all of it, not only the vault file.
+fn has_zn_folder(b: &[u8]) -> bool {
+    let needle = b".zn";
+    let mut i = 0;
+    while i + needle.len() <= b.len() {
+        if &b[i..i + needle.len()] == needle {
+            let end = i + needle.len();
+            let glued = |c: u8| is_word(c) || c == b'-' || c == b'.';
+            let prev_ok = i == 0 || !glued(b[i - 1]);
+            let next_ok = end >= b.len() || !glued(b[end]);
+            if prev_ok && next_ok {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    false
 }
 
 /// Initialize the Aho-Corasick automaton
@@ -175,6 +199,48 @@ mod tests {
     }
 
     #[test]
+    fn test_whole_zn_state_folder() {
+        // Fictitious paths; the guard only looks at the text.
+        for p in [
+            "/home/user/.zn/config.json",
+            "/home/user/.zn/vault.json",
+            "/home/user/.zn/keys/signing.key",
+            "/home/user/.zn/evidence.jsonl",
+            "/home/user/.zn",
+            "~/.zn/config.json",
+            "~/.zn",
+            "'/home/user/.zn/config.json'",
+            "\"/home/user/.zn/config.json\"",
+            "$HOME/.zn/config.json",
+            "${HOME}/.zn/config.json",
+            "%USERPROFILE%\\.zn\\config.json",
+            "C:\\Users\\user\\.zn\\config.json",
+            "C:/Users/user/.zn/config.json",
+            "cat ~/.zn/audit.log",
+            "/home/user/.zn/audit.log.txt",
+            "ls ~/.zn",
+            "/HOME/USER/.ZN/CONFIG.JSON",
+            ".zn/config.json",
+        ] {
+            assert!(contains_lfi(p), "{p}");
+        }
+        // Other names that merely contain the letters.
+        for p in [
+            ".znrc",
+            "~/.znrc",
+            "project/.zn-notes.md",
+            "my.zn/x",
+            "/home/user/my.zn/config.json",
+            "docs/foo.zn",
+            "/home/user/.zn.bak/x",
+            "/home/user/.znx/config.json",
+            "the.zn file",
+        ] {
+            assert!(!contains_lfi(p), "{p}");
+        }
+    }
+
+    #[test]
     fn test_safe_input() {
         assert!(!contains_lfi("Read the README.md file"));
         assert!(!contains_lfi("Check the documentation"));
@@ -259,7 +325,6 @@ mod tests {
             "notes/netrc_format.txt",
             "/home/user/.kube/cache/notes.txt",
             "/home/user/.docker/daemon.json",
-            "/home/user/.zn/audit.log.txt",
         ] {
             assert!(!contains_lfi(p), "{p}");
         }
