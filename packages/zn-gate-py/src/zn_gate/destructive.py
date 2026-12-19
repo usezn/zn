@@ -1798,13 +1798,13 @@ def _dangerous_path_at(word: str, depth: int) -> str:
 def _recursive_flag(w: str, head: str) -> bool:
     if re.match(r"^-[fiIrRdvx]*[rR][fiIrRdvx]*\Z", w) or w == "--recursive":
         return True
-    if re.match(r"^-r(?:e(?:c(?:u(?:r(?:s(?:e)?)?)?)?)?)?\Z", w, re.I):
+    if re.match(r"^-r(?:e(?:c(?:u(?:r(?:s(?:e)?)?)?)?)?)?\Z", w, re.I | re.ASCII):
         return True
-    return head in _CMD_HEADS and re.match(r"^/s\Z", w, re.I) is not None
+    return head in _CMD_HEADS and re.match(r"^/s\Z", w, re.I | re.ASCII) is not None
 
 
 def _is_cmd_flag(w: str, head: str) -> bool:
-    return head in _CMD_HEADS and re.match(r"^/[sqfa]\Z", w, re.I) is not None
+    return head in _CMD_HEADS and re.match(r"^/[sqfa]\Z", w, re.I | re.ASCII) is not None
 
 
 def _operands(args: List[str], head: str) -> List[str]:
