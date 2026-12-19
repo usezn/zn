@@ -32,14 +32,22 @@ const { znCommand, cliName } = require('../zn-command');
 // command wrapping). Bump it when a rule changes; see CONTRIBUTING.md.
 const shellVars = require('../shell-vars');
 const { normalizeWin32Spelling } = require('../win-path');
-const POLICY_RULES_VERSION = '2026-12-15.2';
+const POLICY_RULES_VERSION = '2026-12-19.1';
 
 /* ------------------------------ paths ------------------------------ */
 
 // Home and zn-home references written as shell variables (bash, PowerShell,
 // cmd), so `cat $HOME/.zn/...` or `gc $env:USERPROFILE\.aws\credentials`
 // are classified like their literal paths.
-const HOME_VAR_RE = /^(?:\$\{?HOME\}?|\$env:(?:HOME|USERPROFILE)|%USERPROFILE%|%HOMEDRIVE%%HOMEPATH%)(?=$|[\\/])/i;
+// Windows spellings of the same folder: cmd's substring and substitution forms of the profile variable (%USERPROFILE:~0%,
+// %USERPROFILE:x=x%; any modifier is read as the home, so the zn folder stays refused), PowerShell's braced `${env:NAME}`,
+// and the profile path given without a drive (%HOMEPATH%, $env:HOMEPATH, with or without the drive variable before it).
+const HOME_VAR_RE = /^(?:\$\{?HOME\}?|\$(?:env:(?:HOME|USERPROFILE|HOMEPATH)|\{env:(?:HOME|USERPROFILE|HOMEPATH)\})|(?:\$env:HOMEDRIVE|\$\{env:HOMEDRIVE\}|%HOMEDRIVE%)(?:\$env:HOMEPATH|\$\{env:HOMEPATH\}|%HOMEPATH%)|%USERPROFILE(?::[^%\\/]*)?%|%HOMEPATH%)(?=$|[\\/])/i;
+// The system drive variable followed by the Users folder: the drive of the home folder, so %SystemDrive%\Users\<name>\.zn is
+// judged like C:\Users\<name>\.zn.
+const SYSTEM_DRIVE_RE = /^(?:\$env:SystemDrive|\$\{env:SystemDrive\}|%SystemDrive%)(?=[\\/])/i;
+// The current folder in cmd (%CD%) and in PowerShell ($pwd, $PWD, any case): read like $PWD, the working folder.
+const CWD_VAR_RE = /^(?:%CD%|\$\{?pwd\}?|\$\{env:CD\})(?=$|[\\/])/i;
 const ZN_HOME_VAR_RE = /^(?:\$\{?ZN_HOME\}?|\$env:ZN_HOME|%ZN_HOME%)(?=$|[\\/])/i;
 // The Windows roaming application data folder, where GnuPG keeps its home folder.
 const APPDATA_VAR_RE = /^(?:\$\{?APPDATA\}?|\$env:APPDATA|%APPDATA%)(?=$|[\\/])/i;
@@ -63,6 +71,8 @@ function expandHome(p, home) {
   if (p.startsWith('~/') || p.startsWith('~\\')) return path.join(home, p.slice(2));
   if (ZN_HOME_VAR_RE.test(p)) return path.join(home, '.zn', p.replace(ZN_HOME_VAR_RE, ''));
   if (HOME_VAR_RE.test(p)) return path.join(home, p.replace(HOME_VAR_RE, ''));
+  if (SYSTEM_DRIVE_RE.test(p)) return path.parse(path.resolve(home)).root + p.replace(SYSTEM_DRIVE_RE, '').replace(/^[\\/]+/, '');
+  if (process.platform === 'win32' && CWD_VAR_RE.test(p)) return '.' + p.replace(CWD_VAR_RE, '');
   if (APPDATA_VAR_RE.test(p)) return path.join(home, 'AppData', 'Roaming', p.replace(APPDATA_VAR_RE, '').replace(/^[\\/]+/, ''));
   return p;
 }
@@ -4955,7 +4965,7 @@ function dotenvElsewhereOf(text, opts, kind = 'dotenv') {
   const bases = opts.cdBases || { dirs: [], unknown: false, moved: false };
   if (!bases.moved) return null;
   // $PWD follows the cd; any other absolute path does not.
-  const pwdRef = /\$\{?PWD\b/.test(text);
+  const pwdRef = /\$\{?PWD\b/.test(text) || (process.platform === 'win32' && /\$\{?pwd\b|%CD%/i.test(text));
   if (path.isAbsolute(expanded) && !pwdRef) return null;
   const cwd = path.resolve(opts.cwd || process.cwd());
   for (const dir of bases.dirs) {

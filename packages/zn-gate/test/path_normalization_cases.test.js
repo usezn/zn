@@ -199,17 +199,30 @@ test('posix: a braced home variable with a modifier names the home folder', TODO
   });
 });
 
-test('win32: cmd substring and PowerShell braced forms of the profile variable name the zn folder', TODO, () => {
+test('win32: cmd substring and PowerShell braced forms of the profile variable name the zn folder', () => {
   asPlatform('win32', () => {
-    for (const v of ['%USERPROFILE:~0%', '%USERPROFILE:x=x%', '%USERPROFILE:~0,100%', '${env:USERPROFILE}', '${env:userprofile}', '%HOMEPATH%', '$env:HOMEPATH', '$env:HOMEDRIVE$env:HOMEPATH', '%SystemDrive%\\Users\\x']) {
+    for (const v of ['%USERPROFILE:~0%', '%USERPROFILE:x=x%', '%USERPROFILE:~0,100%', '%USERPROFILE:~1%', '${env:USERPROFILE}', '${env:userprofile}', '%HOMEPATH%', '%homepath%', '$env:HOMEPATH', '$env:HOMEDRIVE$env:HOMEPATH', '${env:HOMEDRIVE}${env:HOMEPATH}', '%SystemDrive%\\Users\\x', '$env:SystemDrive\\Users\\x']) {
       assert.ok(winPolicy.bashDenial('type ' + v + '\\.zn\\config.json', WIN), v);
+      assert.ok(winPolicy.readDenial(v + '\\.zn\\config.json', WIN), v);
     }
   });
 });
 
-test('win32: the current-folder variables in either shell are read like $PWD', TODO, () => {
+test('win32: other folders under the same profile variables stay allowed', () => {
   asPlatform('win32', () => {
-    for (const v of ['%CD%', '$pwd']) assert.ok(winPolicy.bashDenial('type ' + v + '\\..\\.zn\\config.json', WIN), v);
+    for (const v of ['%USERPROFILE:~0%', '%USERPROFILE:x=x%', '${env:USERPROFILE}', '${env:userprofile}', '%HOMEPATH%', '$env:HOMEPATH', '$env:HOMEDRIVE$env:HOMEPATH', '%SystemDrive%\\Users\\x']) {
+      assert.equal(winPolicy.bashDenial('type ' + v + '\\docs\\notes.txt', WIN), null, v);
+      assert.equal(winPolicy.readDenial(v + '\\docs\\notes.txt', WIN), null, v);
+    }
+  });
+});
+
+test('win32: the current-folder variables in either shell are read like $PWD', () => {
+  asPlatform('win32', () => {
+    for (const v of ['%CD%', '%cd%', '$pwd', '$PWD', '${pwd}']) {
+      assert.ok(winPolicy.bashDenial('type ' + v + '\\..\\.zn\\config.json', WIN), v);
+      assert.equal(winPolicy.bashDenial('type ' + v + '\\notes.txt', WIN), null, v);
+    }
   });
 });
 

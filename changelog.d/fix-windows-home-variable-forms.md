@@ -1,0 +1,2 @@
+### Security
+- The zn folder (`~/.zn`) is now refused when a Windows command names the home folder with a cmd substring or substitution (`%USERPROFILE:~0%`, `%USERPROFILE:x=x%`), a braced PowerShell variable (`${env:USERPROFILE}`, in any letter case), the profile path without a drive (`%HOMEPATH%`, `$env:HOMEPATH`, `$env:HOMEDRIVE$env:HOMEPATH`) or `%SystemDrive%\Users\<name>`. `%CD%` and `$pwd` are read like `$PWD`, the working folder. Other folders under the same variables stay allowed.
