@@ -320,6 +320,16 @@ test('claude-code: the managed policy is reported on install when present, and n
   const h2 = fakeHome(t);
   const absent = claude.install(opts(h2, { managedDir: path.join(h2, 'no-policy'), nativeDir: launcherNativeDir(h2) }));
   assert.deepEqual(absent.warnings, []);
+
+  // The launcher state is pinned: an empty native folder, so a copy without the launcher. On Linux the install says
+  // that one protection is missing (also on a processor with no prebuilt launcher), which is not about the policy; elsewhere there is none.
+  const h3 = fakeHome(t);
+  const noNative = path.join(h3, 'no-native');
+  fs.mkdirSync(noNative, { recursive: true });
+  const absentNoLauncher = claude.install(opts(h3, { managedDir: path.join(h3, 'no-policy'), nativeDir: noNative }));
+  const linux = process.platform === 'linux';
+  assert.deepEqual(absentNoLauncher.warnings.filter((w) => !/static hook launcher/.test(w)), []);
+  assert.equal(absentNoLauncher.warnings.filter((w) => /static hook launcher/.test(w)).length, linux ? 1 : 0, JSON.stringify(absentNoLauncher.warnings));
 });
 
 // The static launcher (Linux only) is set up from nativeDir, so these tests do not depend on the copy of zn-gate that runs them.

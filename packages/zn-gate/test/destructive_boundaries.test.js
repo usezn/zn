@@ -57,9 +57,9 @@ test('a download piped into a program that is not a writer or a shell is allowed
   assert.equal(checkCommand(DL + ' | cat ~/.bashrc').verdict, 'allow');
 });
 
-test('a pipeline with 64 readings is checked, one with 128 is refused', () => {
-  assert.equal(checkCommand(pipelineWithReadings(6)).verdict, 'allow');
-  const r = checkCommand(pipelineWithReadings(7));
+test('a pipeline with 256 readings is checked, one with 512 is refused', () => {
+  assert.equal(checkCommand(pipelineWithReadings(8)).verdict, 'allow');
+  const r = checkCommand(pipelineWithReadings(9));
   assert.equal(r.verdict, 'block');
   assert.equal(r.rule, 'destructive:too_many_commands');
 });

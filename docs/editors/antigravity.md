@@ -76,11 +76,11 @@ This writes the hook to `~/.gemini/config/hooks.json` for your user. Add `--proj
 | Blocks the agent from reading or writing `.env` and credential files by path (hooks) | Yes, once the hooks are installed |
 | Blocks shell commands that carry a secret marker in their arguments, and tells the agent to run them through `zn run --secrets` (hooks) | Yes, once the hooks are installed |
 | Asks you first when a search covers a folder that holds a plain-text `.env` or key file (hooks) | Yes, once the hooks are installed |
-| Stops the agent from editing the hook files and Antigravity's CLI settings file | Yes, those three files (listed below) |
+| Stops the agent from editing the hook files, Antigravity's CLI settings file and its MCP configuration | Yes, those files (listed below) |
 | Removes secrets from shell output and file contents | **No**: Antigravity hooks cannot rewrite what a tool returns |
 | Blocks a secret pasted into the chat | **No** |
 | Checks the arguments of MCP tool calls before they run (hooks) | Yes: a secret value or `__ZN_` marker is blocked, personal data asks you first, and file paths get the read and write checks. MCP calls are recognized by a tool name that starts with `mcp` |
-| Stops the agent from editing Antigravity's MCP configuration | **No**, not yet |
+| Stops the agent from editing Antigravity's MCP configuration | **Yes**, once the hooks are installed |
 | zn-gate's checks available to the agent (MCP) | Yes, if you add the MCP server (below) |
 | Your other MCP servers checked for prompt injection and secrets | Yes, if you wrap them (below) |
 
@@ -93,8 +93,8 @@ Things to know:
 - **Search runs through the shell.** In our tests the agent's file search ran as a shell command (`run_command`), including over files that `.gitignore` excludes, such as a `.env`. zn-gate therefore checks it as a command, not as a file read, so a search is covered only as far as the command checks go.
 - **Values can still reach the model.** A value printed by a command, or found in a file the agent is allowed to read, is not removed. Keep secrets in the vault.
 - **A tool that names no command and no file path**, or that zn-gate does not recognise, is left to Antigravity's own rules. A shell or file tool whose command or file zn-gate cannot read is refused.
-- **Which files the agent cannot edit:** `.agents/hooks.json` in a project, `~/.gemini/config/hooks.json` and `~/.gemini/antigravity-cli/settings.json`.
-- **Which files are not protected:** Antigravity's MCP configuration (`.agents/mcp_config.json`, `~/.gemini/antigravity/mcp_config.json` and `~/.gemini/config/mcp_config.json`) and the other files in a project's `.agents` folder (rules and workflows). An agent that can write files could change them.
+- **Which files the agent cannot edit:** `.agents/hooks.json` in a project, `~/.gemini/config/hooks.json`, `~/.gemini/antigravity-cli/settings.json`, and Antigravity's MCP configuration: `.agents/mcp_config.json` in a project, `~/.gemini/config/mcp_config.json` and `~/.gemini/antigravity/mcp_config.json`. Reading them is allowed.
+- **Which files are not protected:** the other files in a project's `.agents` folder (rules and workflows). An agent that can write files could change them.
 
 More detail is in the [threat model](../threat-model.md).
 

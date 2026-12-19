@@ -158,15 +158,36 @@ test('stats share on: a link planted at config.json or at its temporary name lea
   fs.symlinkSync(victim, path.join(home, 'config.json'));
   const r = child(home, "try { require('./lib/stats-share').setShare(true); console.log('written'); } catch (e) { console.log('refused: ' + e.message); }");
   intact(victim);
+  assert.match(r.stdout, /refused: .*config\.json exists but zn-gate cannot use it \(the file is not valid JSON\)/);
+  assert.equal(fs.lstatSync(path.join(home, 'config.json')).isSymbolicLink(), true);
+});
+
+test('stats share on: a link at config.json to a valid settings file is refused and leaves it intact', posix, (t) => {
+  const { base, home } = setup(t);
+  const target = path.join(base, 'other-settings.json');
+  fs.writeFileSync(target, '{"stats":{"share":false}}\n');
+  fs.symlinkSync(target, path.join(home, 'config.json'));
+  const r = child(home, "try { require('./lib/stats-share').setShare(true); console.log('written'); } catch (e) { console.log('refused: ' + e.message); }");
+  assert.equal(fs.readFileSync(target, 'utf8'), '{"stats":{"share":false}}\n');
   assert.match(r.stdout, /refused: .*config\.json is a link/);
   assert.equal(fs.lstatSync(path.join(home, 'config.json')).isSymbolicLink(), true);
 });
 
-test('stats share on: a hard link at config.json leaves the victim intact and the config is written', posix, (t) => {
+test('stats share on: a hard link at config.json to a file that is not settings is refused and leaves it intact', posix, (t) => {
   const { home, victim } = setup(t);
   fs.linkSync(victim, path.join(home, 'config.json'));
-  const r = child(home, "require('./lib/stats-share').setShare(true); console.log('written');");
+  const r = child(home, "try { require('./lib/stats-share').setShare(true); console.log('written'); } catch (e) { console.log('refused: ' + e.message); }");
   intact(victim);
+  assert.match(r.stdout, /refused: .*config\.json exists but zn-gate cannot use it \(the file is not valid JSON\)/);
+});
+
+test('stats share on: a hard link at config.json to a settings file leaves the other name intact and the config is written', posix, (t) => {
+  const { base, home } = setup(t);
+  const other = path.join(base, 'other-settings.json');
+  fs.writeFileSync(other, '{"stats":{"share":false}}\n');
+  fs.linkSync(other, path.join(home, 'config.json'));
+  const r = child(home, "require('./lib/stats-share').setShare(true); console.log('written');");
+  assert.equal(fs.readFileSync(other, 'utf8'), '{"stats":{"share":false}}\n');
   assert.match(r.stdout, /written/);
   assert.match(fs.readFileSync(path.join(home, 'config.json'), 'utf8'), /"share": true/);
 });
@@ -175,7 +196,7 @@ test('stats share on: a pipe at config.json fails at once with a clear message',
   const { home } = setup(t);
   if (!mkfifo(path.join(home, 'config.json'))) return t.skip('mkfifo not available');
   const r = child(home, "try { require('./lib/stats-share').setShare(true); console.log('written'); } catch (e) { console.log('refused: ' + e.message); }");
-  assert.match(r.stdout, /refused: .*config\.json is not a regular file/);
+  assert.match(r.stdout, /refused: .*config\.json exists but zn-gate cannot use it \(it is not a regular file\)/);
 });
 
 test('stats share on: the normal path still writes the config', posix, (t) => {

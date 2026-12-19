@@ -94,3 +94,16 @@ test('quoted and here-string payloads are found inside an input over 256 KB', ()
   }
   assert.equal(rules.evaluate(`${filler}echo '${HARMLESS}' | base64 -d ${filler}`).verdict, 'allow');
 });
+
+test('an error while checking the decoded content blocks', () => {
+  const options = {
+    get strict() {
+      if (new Error().stack.includes('checkBase64Pipes')) throw new Error('inner failure');
+      return false;
+    },
+  };
+  const res = rules.evaluate(pipe(b64('echo inner error case')) + ' | sh', options);
+  assert.equal(res.verdict, 'block');
+  assert.equal(res.rule, 'evasion:base64_smuggling');
+  assert.match(res.reason, /could not be inspected/);
+});

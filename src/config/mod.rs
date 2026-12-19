@@ -924,14 +924,58 @@ impl ZnConfig {
         serde_json::from_str(content).map_err(|e| anyhow!(config_parse_problem(file, content, &e)))
     }
 
+    /// Whether a settings file is there to read. `Ok(false)` only when nothing
+    /// exists at `path`. A link that points to nothing, and anything that is
+    /// not a regular file (a folder, a pipe, a socket, a device), is an error:
+    /// `Path::exists` would call the first "absent" and start with defaults,
+    /// and reading the second could block for ever.
+    fn settings_file_present(path: &Path) -> Result<bool> {
+        let shown = crate::user_errors::display_path(path);
+        let link = match std::fs::symlink_metadata(path) {
+            Ok(m) => m.file_type().is_symlink(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            // Unreadable parent folder and the like: the read reports it with its own message.
+            Err(_) => return Ok(true),
+        };
+        match std::fs::metadata(path) {
+            Ok(m) if m.is_file() => Ok(true),
+            Ok(_) => Err(anyhow!(crate::user_errors::config_not_regular(&shown))),
+            Err(e) if link && e.kind() == std::io::ErrorKind::NotFound => {
+                Err(anyhow!(crate::user_errors::config_dangling_link(&shown)))
+            }
+            Err(_) => Ok(true),
+        }
+    }
+
     fn read_settings_file(path: &Path) -> Result<String> {
-        std::fs::read_to_string(path).map_err(|e| {
+        Self::read_regular_text(path).map_err(|e| {
             anyhow!(
                 "zn could not read the settings file {}: {}. Check that the file exists and that this user can read it.",
                 crate::user_errors::display_path(path),
                 crate::user_errors::plain_text(&e.to_string())
             )
         })
+    }
+
+    /// Reads a text file without ever waiting on it: it is opened without
+    /// blocking and checked once open, so a file swapped for a pipe after
+    /// `settings_file_present` is refused too.
+    fn read_regular_text(path: &Path) -> std::io::Result<String> {
+        use std::io::Read;
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(libc::O_NONBLOCK);
+        }
+        let mut file = options.open(path)?;
+        if !file.metadata()?.is_file() {
+            return Err(std::io::Error::other("it is not a regular file"));
+        }
+        let mut text = String::new();
+        file.read_to_string(&mut text)?;
+        Ok(text)
     }
 
     /// Load configuration from file with environment variable overrides.
@@ -959,7 +1003,7 @@ impl ZnConfig {
             if !is_json {
                 return Err(anyhow!(crate::user_errors::config_not_json(&shown)));
             }
-            if !p.exists() {
+            if !Self::settings_file_present(p)? {
                 return Err(anyhow!(crate::user_errors::config_missing(&shown)));
             }
             let content = Self::read_settings_file(p)?;
@@ -972,7 +1016,7 @@ impl ZnConfig {
             let mut found = None;
             for option in config_options {
                 let option_path = Path::new(option);
-                if option_path.exists() {
+                if Self::settings_file_present(option_path)? {
                     let shown = crate::user_errors::display_path(option_path);
                     let content = Self::read_settings_file(option_path)?;
                     found = Some(Self::parse_text(&shown, &content)?);
@@ -1892,6 +1936,70 @@ mod parse_message_tests {
         let msg = err.to_string();
         assert!(msg.contains("bad.json"), "{msg}");
         assert!(msg.contains("server.port"), "{msg}");
+    }
+
+    #[test]
+    fn an_absent_settings_file_is_reported_as_absent() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let nothing = dir.path().join("zn.json");
+        assert!(!ZnConfig::settings_file_present(&nothing).expect("absent is not an error"));
+        std::fs::write(&nothing, "{}").expect("write");
+        assert!(ZnConfig::settings_file_present(&nothing).expect("regular file"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_settings_file_that_is_a_dangling_link_refuses_to_start() {
+        let _env = crate::test_support::env_lock();
+        let dir = tempfile::tempdir().expect("temp dir");
+        let file = dir.path().join("zn.json");
+        std::os::unix::fs::symlink(dir.path().join("gone.json"), &file).expect("link");
+        let err = ZnConfig::settings_file_present(&file).expect_err("not absent, not usable");
+        assert!(err.to_string().contains("points to nothing"), "{err}");
+        let err = ZnConfig::load(Some(&file)).expect_err("no silent defaults");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("zn.json") && msg.contains("points to nothing"),
+            "{msg}"
+        );
+        assert!(!msg.contains("does not exist"), "{msg}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_settings_file_that_is_a_pipe_is_refused_without_waiting() {
+        let _env = crate::test_support::env_lock();
+        let dir = tempfile::tempdir().expect("temp dir");
+        let file = dir.path().join("zn.json");
+        let c_path = std::ffi::CString::new(file.to_str().expect("utf-8 path")).expect("no nul");
+        // SAFETY: c_path is a valid NUL-terminated path that lives for the call.
+        assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let worker = file.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(
+                ZnConfig::load(Some(&worker))
+                    .map(|_| ())
+                    .map_err(|e| e.to_string()),
+            );
+        });
+        let outcome = rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the load did not block on the pipe");
+        let msg = outcome.expect_err("a pipe is not a settings file");
+        assert!(msg.contains("not a regular file"), "{msg}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_a_regular_settings_file_is_still_read() {
+        let _env = crate::test_support::env_lock();
+        let dir = tempfile::tempdir().expect("temp dir");
+        let real = dir.path().join("real.json");
+        std::fs::write(&real, "{}").expect("write");
+        let file = dir.path().join("zn.json");
+        std::os::unix::fs::symlink(&real, &file).expect("link");
+        assert!(ZnConfig::load(Some(&file)).is_ok());
     }
 
     #[test]
