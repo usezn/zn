@@ -646,6 +646,23 @@ When you run `zn-gate init`, `init --shadow` or `init --wrap-mcp`, zn changes an
 
 **What to do:** for invalid JSON, fix the syntax, remove the comments, or save the file as UTF-8 without BOM, then run the command again. Or wrap the servers by hand, as the line says (see [shield](shield.md)). For `[Cannot be read]`, fix the permissions of that folder and run the command again.
 
+### "TOML error: <message>" in `zn audit`
+
+**What it means:** `zn audit` reads the TOML config files of your agents (for example the `config.toml` of Codex) to check them. When one of them is not valid TOML, zn cannot read it and adds a finding with the parser's message, such as `TOML error: expected , or ] in array` or `TOML error: key "<name>" is already defined`. The finding is marked high when the file also has keys that can run commands or redirect the agent, and always high for a reserved key (`__proto__`, `constructor` or `prototype`). Otherwise it is low. The agent may still read the file, so zn cannot say what it would do with it.
+
+**What to do:** open the file at the line the finding names and fix the syntax, for example a missing `]` or quote, or a key written twice. Then run `zn audit` again.
+
+### "zn could not set up its static hook launcher on this machine (<reason>), so the hook starts as before"
+
+**What it means:** on Linux, zn-gate can install a prebuilt hook launcher. It makes sure that a hook which cannot start still blocks the tool call. When that launcher cannot be installed, zn prints this warning and keeps the hook in its older form. The older form still works, but a loader variable in the agent's environment (`LD_TRACE_LOADED_OBJECTS`, or `LD_DEBUG` with help) can stop the hook before it runs and let the call through. The `<reason>` is one of these:
+
+- `no prebuilt launcher is built for <arch> Linux`: this processor type has no prebuilt launcher.
+- `this copy of zn-gate has no prebuilt launcher ...`, `... does not match its recorded SHA-256` or `... is missing from this copy of zn-gate`: the installed package is incomplete or was changed.
+- `it could not be written to <folder>: <error>`: the hooks folder cannot be written.
+- `the launcher did not answer its test run`: the hooks folder does not let programs run (for example a `noexec` mount), or the program cannot start on this system.
+
+**What to do:** install zn-gate again with `npm install -g zn-gate`, then run the setup command again. If the reason names the folder or the test run, set `ZN_HOOK_DIR` to a folder of your own where programs can run. The folder must be private to your user (see the [CLI reference](cli.md)).
+
 ### Hook files that `zn-gate check` shows as BROKEN
 
 This part is about `zn-gate check`, not `init --wrap-mcp`, which only reads MCP configs. `zn-gate check` reads the hook settings of each agent. For a hook file it cannot use, it shows the row as `BROKEN` with the reason:
