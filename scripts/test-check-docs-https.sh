@@ -170,18 +170,29 @@ http://example.org
 EOF
 expect longer-fence 0
 
-# Known bugs, kept as todos until the script is fixed (not changed here).
-# check-docs-https.sh:49 treats http://localhost as remote when ) , . or a space follows it.
+# A local host may be followed by ")", ",", "." at the end of a sentence, or a space.
 page localhost-paren <<'EOF'
-[dev server](http://localhost)
+[dev server](http://localhost), then http://127.0.0.1. Or open http://localhost now.
 EOF
-todo localhost-paren 0 "check-docs-https.sh:49 flags http://localhost when ) , . or a space follows"
+expect localhost-paren 0
 
-# check-docs-https.sh:43 strips only single-backtick code spans, so a double-backtick span is checked.
-page double-backtick <<'EOF'
-Run ``curl http://example.org`` once.
+# A host that only starts with "localhost." is remote.
+page localhost-dot-domain <<'EOF'
+See http://localhost.example.com/page for details.
 EOF
-todo double-backtick 0 "check-docs-https.sh:43 strips only single-backtick code spans"
+expect localhost-dot-domain 1
+
+# Double-backtick code spans are code, not links, including ones that hold a backtick.
+page double-backtick <<'EOF'
+Run ``curl http://example.org`` once, or ``echo `x` http://example.net``.
+EOF
+expect double-backtick 0
+
+# Text after a double-backtick span is still checked.
+page double-backtick-after <<'EOF'
+Run ``make`` then read http://example.org/notes.
+EOF
+expect double-backtick-after 1
 
 [ "$fail" = 0 ] && echo "docs https link check: tests pass"
 exit "$fail"

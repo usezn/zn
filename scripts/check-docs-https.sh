@@ -40,13 +40,17 @@ scan_page() {
         fence = substr(f, 1, RLENGTH)
         next
       }
+      # Code spans are not links: drop double-backtick spans first, then single ones.
+      gsub(/``([^`]|`[^`])*``/, "", line)
       gsub(/`[^`]*`/, "", line)
       lower = tolower(line)
       pos = 1
       while ((i = index(substr(lower, pos), "http://")) > 0) {
         start = pos + i - 1
         rest = substr(lower, start + 7)
-        if (rest !~ /^(localhost|127\.0\.0\.1)([:\/?#]|$)/) {
+        # A local host ends at anything that cannot continue a host name (")", ",", a space...);
+        # a trailing "." only counts when it ends the sentence, so localhost.example.com stays remote.
+        if (rest !~ /^(localhost|127\.0\.0\.1)([^a-z0-9.-]|\.([^a-z0-9-]|$)|$)/) {
           printf "%s:%d: bare http:// link\n", file, NR > "/dev/stderr"
           bad = 1
         }
