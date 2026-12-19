@@ -67,6 +67,7 @@ const zlib = require('zlib');
 const { spawnSync, execFileSync } = require('child_process');
 const { builtinModules } = require('module');
 const { get, tarEntries } = require('./pin-release');
+const { isReleaseVersion } = require('./version');
 
 const REGISTRY = 'https://registry.npmjs.org';
 const PLUGINS_ROOT = path.resolve(__dirname, '..');
@@ -522,8 +523,6 @@ function checkImports(files) {
 
 /* ------------------------------ build ------------------------------ */
 
-const SEMVER = /^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/;
-
 /**
  * Problems with a plugin manifest: the plugin must be zn-gate, its version a
  * version number and its description present (the plugin directories list
@@ -533,8 +532,8 @@ function manifestProblems(manifest, label) {
   if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) return [label + ' is not a JSON object'];
   const problems = [];
   if (manifest.name !== 'zn-gate') problems.push(label + ' names the plugin ' + JSON.stringify(manifest.name) + ', not zn-gate');
-  if (typeof manifest.version !== 'string' || !SEMVER.test(manifest.version)) {
-    problems.push(label + ' has version ' + JSON.stringify(manifest.version) + ', which is not a version number');
+  if (typeof manifest.version !== 'string' || !isReleaseVersion(manifest.version)) {
+    problems.push(label + ' has version ' + JSON.stringify(manifest.version) + ', which is not a release version (X.Y.Z)');
   }
   if (typeof manifest.description !== 'string' || manifest.description.trim() === '') problems.push(label + ' has no description');
   return problems;
@@ -658,7 +657,7 @@ async function build({ tarball, out, integrity, source, target, sourceDir }) {
   const tgz = fs.readFileSync(tarball);
   const bundle = bundleFiles(tgz);
   const pkg = pkgJson(bundle, '');
-  if (!pkg || pkg.name !== 'zn-gate' || !SEMVER.test(pkg.version || '')) throw new Error('not a zn-gate release tarball');
+  if (!pkg || pkg.name !== 'zn-gate' || !isReleaseVersion(pkg.version)) throw new Error('not a zn-gate release tarball: the version must be a final release (X.Y.Z), got ' + JSON.stringify(pkg.version));
   const expected = integrity || await registryIntegrity(pkg.version);
   const actual = 'sha512-' + crypto.createHash('sha512').update(tgz).digest('base64');
   if (actual !== expected) throw new Error('tarball integrity mismatch: expected ' + expected + ', file ' + actual);

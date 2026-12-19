@@ -750,11 +750,11 @@ const esm = (code) => ({ ...BASE, 'node_modules/esm-dep/extra.js': code });
       };
       expectOne(without('name'), /names the plugin undefined, not zn-gate/);
       expectOne({ ...good, name: 'other' }, /names the plugin "other", not zn-gate/);
-      expectOne(without('version'), /has version undefined, which is not a version number/);
+      expectOne(without('version'), /has version undefined, which is not a release version \(X\.Y\.Z\)/);
       expectOne(without('description'), /has no description/);
       expectOne({ ...good, description: '   ' }, /has no description/);
-      for (const version of ['v1.2.3', '1.2', '1.2.3.4', '', ' 1.2.3', '1.2.3 ', '1.2.3+build', 123]) {
-        expectOne({ ...good, version }, /which is not a version number/);
+      for (const version of ['1.2.3-rc.1', 'v1.2.3', '1.2', '1.2.3.4', '', ' 1.2.3', '1.2.3 ', '1.2.3+build', 123]) {
+        expectOne({ ...good, version }, /which is not a release version \(X\.Y\.Z\)/);
       }
       expectOne(null, /is not a JSON object/);
       expectOne(['zn-gate'], /is not a JSON object/);
@@ -806,7 +806,7 @@ const esm = (code) => ({ ...BASE, 'node_modules/esm-dep/extra.js': code });
     });
 
     await test('a bad version string in the tarball is refused as not a release, before any other check', async () => {
-      for (const version of ['v1.2.3', '1.2', '1.2.3.4', '', '1.2.3+build', '1.2.x', 123]) {
+      for (const version of ["1.2.3-rc.1", "v1.2.3", "1.2", '1.2.3.4', '', '1.2.3+build', '1.2.x', 123]) {
         await rejects({ ...BASE, 'package.json': JSON.stringify({ name: 'zn-gate', version, main: 'lib/index.js' }) }, /not a zn-gate release tarball/);
       }
       await rejects({ ...BASE, 'package.json': JSON.stringify({ name: 'zn-gate' }) }, /not a zn-gate release tarball/);
@@ -901,13 +901,35 @@ const esm = (code) => ({ ...BASE, 'node_modules/esm-dep/extra.js': code });
       }), 'zcode'), /hooks\.json runs scripts\/missing\.sh, which is not in the plugin/);
     });
 
-    // A scenario that is not decided yet. Recorded so it is not forgotten.
-    const todo = (name, reason) => {
-      n++;
-      process.stdout.write('ok ' + n + ' - ' + name + ' # TODO ' + reason + '\n');
-    };
-    todo('build-plugin-repo and verify-plugin-repo accept the same version strings',
-      'build accepts pre-release versions such as 1.2.3-rc.1, verify accepts only X.Y.Z; one rule to choose');
+    // One version rule for both steps: final releases only (see version.js).
+    await test('build-plugin-repo and verify-plugin-repo accept the same version strings: X.Y.Z only', async () => {
+      const { isReleaseVersion } = require('./version');
+      const verifier = require('./verify-plugin-repo');
+      for (const v of ['1.2.3', '0.0.1', '10.20.30']) assert.ok(isReleaseVersion(v), v);
+      const refused = ['1.2.3-rc.1', '1.2.3-beta', '1.2', '1.2.3.4', 'v1.2.3', '1.2.3+build', '', ' 1.2.3', '1.2.3\n'];
+      for (const v of refused) assert.ok(!isReleaseVersion(v), JSON.stringify(v));
+      for (const v of [undefined, null, 123, {}, ['1.2.3']]) assert.ok(!isReleaseVersion(v), String(v));
+
+      // The builder refuses a pre-release tarball, and a manifest that carries one.
+      const pkg = (version) => ({ ...BASE, 'package.json': JSON.stringify({ name: 'zn-gate', version }) });
+      for (const v of ['1.2.3-rc.1', '1.2.3-beta']) {
+        await rejects(pkg(v), /final release \(X\.Y\.Z\)/);
+      }
+      assert.deepStrictEqual(builder.manifestProblems({ name: 'zn-gate', version: '1.2.3', description: 'd' }, 'm'), []);
+      assert.match(builder.manifestProblems({ name: 'zn-gate', version: '1.2.3-rc.1', description: 'd' }, 'm').join('\n'), /not a release version \(X\.Y\.Z\)/);
+
+      // The verifier refuses the same tarballs, before it reads the repository.
+      for (const v of ['1.2.3-rc.1', '1.2.3-beta']) {
+        const file = path.join(tmp, 'verify-' + v + '.tgz');
+        fs.writeFileSync(file, tgz(pkg(v)));
+        await assert.rejects(verifier.verify({ repo: path.join(tmp, 'no-such-repo'), tarball: file }), /final release \(X\.Y\.Z\)/);
+      }
+
+      // A final release passes the version rule of both (the build above already shows it for the builder).
+      const ok = path.join(tmp, 'verify-final.tgz');
+      fs.writeFileSync(ok, tgz(pkg('1.2.3')));
+      await assert.rejects(verifier.verify({ repo: path.join(tmp, 'no-such-repo'), tarball: ok, integrity: 'sha512-x' }), (err) => !/final release/.test(err.message));
+    });
 
     process.stdout.write('1..' + n + '\n');
   } finally {

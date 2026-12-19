@@ -46,6 +46,7 @@ const zlib = require('zlib');
 const { execFileSync } = require('child_process');
 const { get, tarEntries } = require('./pin-release');
 const builder = require('./build-plugin-repo');
+const { isReleaseVersion } = require('./version');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const REGISTRY = 'https://registry.npmjs.org';
@@ -175,7 +176,7 @@ async function verify({ repo, tarball, integrity, source, target }) {
     pkgFiles.set(rel, e.body);
   }
   const pkg = JSON.parse((pkgFiles.get('package.json') || Buffer.from('{}')).toString('utf8'));
-  if (pkg.name !== 'zn-gate' || !/^\d+\.\d+\.\d+$/.test(pkg.version || '')) throw new Error('not a zn-gate release tarball');
+  if (pkg.name !== 'zn-gate' || !isReleaseVersion(pkg.version)) throw new Error('not a zn-gate release tarball: the version must be a final release (X.Y.Z), got ' + JSON.stringify(pkg.version));
   const version = pkg.version;
 
   // 1. Integrity.
