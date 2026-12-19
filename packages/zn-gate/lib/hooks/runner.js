@@ -216,7 +216,7 @@ function cloudOutputCheckOn(opts) {
   if (!userZn) return false;
   let hooks = {};
   try {
-    hooks = (JSON.parse(fs.readFileSync(path.join(userZn, 'config.json'), 'utf8')) || {}).hooks || {};
+    hooks = (JSON.parse(readRegularText(path.join(userZn, 'config.json'))) || {}).hooks || {};
   } catch (_) { /* no user config: off */ }
   return outputCheckOn(opts) && hooks.cloudCheckToolOutput === true;
 }

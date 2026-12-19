@@ -14,6 +14,8 @@
  * Same rule and wording as the Python package for the environment names (zn_gate/_env_names.py).
  */
 
+const { readRegularText } = require('./read-regular');
+
 const SHOWN = '~/.zn/config.json';
 
 const BOOL = { type: 'boolean', expect: 'true or false' };
@@ -260,14 +262,15 @@ function envNotes(env) {
  * say on stderr, plus a file that cannot be read. [] when all is well or there is no file.
  */
 function inspectUserConfig() {
-  const fs = require('fs');
   const path = require('path');
   const stats = require('./stats');
   const out = [];
   const dir = stats.userHome() || stats.znHome();
   let text = null;
-  try { text = fs.readFileSync(path.join(dir, 'config.json'), 'utf8'); } catch (err) {
-    if (err && err.code !== 'ENOENT' && err.code !== 'ENOTDIR') out.push(SHOWN + ' cannot be read (' + (err.code || 'error') + '), so none of its settings apply.');
+  // The regular-file reader: a pipe or device at that name is never opened, so doctor cannot hang on it.
+  try { text = readRegularText(path.join(dir, 'config.json')); } catch (err) {
+    if (err && err.code === 'ENOTREG') out.push(SHOWN + ' is not a regular file, so none of its settings apply.');
+    else if (err && err.code !== 'ENOENT' && err.code !== 'ENOTDIR') out.push(SHOWN + ' cannot be read (' + (err.code || 'error') + '), so none of its settings apply.');
   }
   if (text !== null && text.trim()) {
     let parsed;
@@ -297,7 +300,7 @@ function inspectRulesFile(dir) {
   let parsed;
   try {
     if (fs.existsSync(path.join(dir, '.znrules'))) return none;
-    text = fs.readFileSync(path.join(dir, 'zn.config.json'), 'utf8');
+    text = readRegularText(path.join(dir, 'zn.config.json'));
     parsed = JSON.parse(text);
   } catch (_) { return none; }
   if (!isObj(parsed)) return none;
