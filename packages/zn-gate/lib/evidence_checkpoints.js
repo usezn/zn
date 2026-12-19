@@ -540,10 +540,23 @@ function sddlOwnerOnlyViolation(sddl, userSid) {
   return null;
 }
 
+// The owner of an SDDL string as a SID (SY and BA are mapped), or null when it has none.
+function sddlOwner(sddl) {
+  if (typeof sddl !== 'string') return null;
+  const m = /(?:^|[^A-Z])O:(S-[0-9-]+|[A-Z]{2})/.exec(sddl.trim());
+  if (!m) return null;
+  const raw = m[1].toUpperCase();
+  return SDDL_SID_ALIASES[raw] || raw;
+}
+
 // Returns the first principal other than SYSTEM, Administrators or TrustedInstaller that can
-// modify or replace this object, or null.
+// modify or replace this object, or null. The owner counts too: it can always re-permission the
+// object and then replace it, whatever the DACL says. An SDDL without an owner is not trusted.
 function sddlWriteByUntrustedPrincipal(sddl, { isDir = false } = {}) {
   const trusted = new Set([SID_SYSTEM, SID_ADMINISTRATORS, SID_TRUSTED_INSTALLER]);
+  const owner = sddlOwner(sddl);
+  if (owner === null) return 'unknown owner';
+  if (!trusted.has(owner)) return owner;
   const mask = isDir ? DIR_WRITE_RIGHTS : FILE_WRITE_RIGHTS;
   for (const ace of parseSddlDacl(sddl)) {
     if (DENY_ACE_TYPES.has(ace.type) || ace.inheritOnly) continue;
@@ -677,7 +690,7 @@ function pathChain(p) {
  * when no ordinary account can change it. POSIX: the binary (after resolving links) and every
  * directory above it, and above the path that was given, are owned by root and not writable by
  * group or others. Windows: only an absolute *.exe (never .cmd or .bat) that no principal other
- * than SYSTEM, Administrators or TrustedInstaller can modify or replace, nor any folder above it.
+ * than SYSTEM, Administrators or TrustedInstaller can modify, replace or own, nor any folder above it.
  * Any error means not trusted.
  */
 function isTrustedOpensslBinary(bin) {

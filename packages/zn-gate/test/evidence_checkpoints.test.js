@@ -736,14 +736,14 @@ test('Windows keygen and rotation: owner-only ACL set and checked before keys ar
 
 test('OpenSSL trust: only binaries ordinary accounts cannot change; a planted openssl never verifies', (t) => {
   // Windows rules, checked with mocked access lists.
-  const progFiles = 'D:PAI(A;;FA;;;S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464)(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1200a9;;;BU)(A;OICIIO;GA;;;CO)(A;;0x1200a9;;;S-1-15-2-1)';
+  const progFiles = 'O:SYG:SYD:PAI(A;;FA;;;S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464)(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1200a9;;;BU)(A;OICIIO;GA;;;CO)(A;;0x1200a9;;;S-1-15-2-1)';
   assert.equal(ck.sddlWriteByUntrustedPrincipal(progFiles, { isDir: false }), null);
   assert.equal(ck.sddlWriteByUntrustedPrincipal(progFiles, { isDir: true }), null);
-  assert.equal(ck.sddlWriteByUntrustedPrincipal('D:PAI(A;;FA;;;SY)(A;;0x1301bf;;;BU)', { isDir: false }), 'BU');
-  assert.equal(ck.sddlWriteByUntrustedPrincipal('D:PAI(A;;FA;;;SY)(A;;FA;;;S-1-5-21-1-2-3-1001)', { isDir: false }), 'S-1-5-21-1-2-3-1001');
-  assert.equal(ck.sddlWriteByUntrustedPrincipal('D:PAI(A;;FA;;;SY)(A;;0x4;;;AU)', { isDir: true }), null); // create folders only
-  assert.equal(ck.sddlWriteByUntrustedPrincipal('D:PAI(A;;FA;;;SY)(A;;DT;;;AU)', { isDir: true }), 'AU');
-  assert.equal(ck.sddlWriteByUntrustedPrincipal('D:PAI(A;;FA;;;SY)(A;;ZZ;;;BU)', { isDir: false }), 'BU'); // unknown right = worst case
+  assert.equal(ck.sddlWriteByUntrustedPrincipal('O:SYG:SYD:PAI(A;;FA;;;SY)(A;;0x1301bf;;;BU)', { isDir: false }), 'BU');
+  assert.equal(ck.sddlWriteByUntrustedPrincipal('O:SYG:SYD:PAI(A;;FA;;;SY)(A;;FA;;;S-1-5-21-1-2-3-1001)', { isDir: false }), 'S-1-5-21-1-2-3-1001');
+  assert.equal(ck.sddlWriteByUntrustedPrincipal('O:SYG:SYD:PAI(A;;FA;;;SY)(A;;0x4;;;AU)', { isDir: true }), null); // create folders only
+  assert.equal(ck.sddlWriteByUntrustedPrincipal('O:SYG:SYD:PAI(A;;FA;;;SY)(A;;DT;;;AU)', { isDir: true }), 'AU');
+  assert.equal(ck.sddlWriteByUntrustedPrincipal('O:SYG:SYD:PAI(A;;FA;;;SY)(A;;ZZ;;;BU)', { isDir: false }), 'BU'); // unknown right = worst case
   t.after(() => ck._resetWindowsAclTestHooks());
   ck._setWindowsAclTestHooks({ platform: 'win32', readSddl: () => progFiles });
   assert.equal(ck.isTrustedOpensslBinary('C:\\Tools\\openssl.cmd'), false);
@@ -899,4 +899,32 @@ test('hardening: non-LF valid JSON tail, tampered earlier sidecar refused by che
       fs.chmodSync(keyDir, 0o700);
     }
   }
+});
+
+test('OpenSSL trust on Windows: a binary owned by an ordinary account is refused even with a clean access list', (t) => {
+  const other = 'S-1-5-21-1111-2222-3333-1002';
+  const trustedInstaller = 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464';
+  const cleanDacl = 'D:PAI(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1200a9;;;BU)';
+  // The owner can always re-permission the file and then replace it, so the owner counts too.
+  assert.equal(ck.sddlWriteByUntrustedPrincipal(`O:${other}G:SY${cleanDacl}`, { isDir: false }), other);
+  assert.equal(ck.sddlWriteByUntrustedPrincipal(`O:${other}G:SY${cleanDacl}`, { isDir: true }), other);
+  assert.equal(ck.sddlWriteByUntrustedPrincipal(`O:BUG:SY${cleanDacl}`, { isDir: true }), 'BU');
+  assert.equal(ck.sddlWriteByUntrustedPrincipal(`O:SYG:SY${cleanDacl}`, { isDir: false }), null);
+  assert.equal(ck.sddlWriteByUntrustedPrincipal(`O:BAG:SY${cleanDacl}`, { isDir: true }), null);
+  assert.equal(ck.sddlWriteByUntrustedPrincipal(`O:${trustedInstaller}G:SY${cleanDacl}`, { isDir: false }), null);
+  // No owner in the descriptor: not trusted.
+  assert.equal(ck.sddlWriteByUntrustedPrincipal(cleanDacl, { isDir: false }), 'unknown owner');
+
+  // Through the check: the binary and every folder above it must have a trusted owner.
+  const dir = tempDir(t, 'zn-ck-owner-');
+  const bin = path.join(dir, 'openssl.exe');
+  fs.writeFileSync(bin, 'x');
+  t.after(() => ck._resetWindowsAclTestHooks());
+  ck._setWindowsAclTestHooks({ platform: 'win32', readSddl: () => `O:SYG:SY${cleanDacl}` });
+  assert.equal(ck.isTrustedOpensslBinary(bin), true);
+  ck._setWindowsAclTestHooks({ readSddl: (p) => (p === bin ? `O:${other}G:SY${cleanDacl}` : `O:SYG:SY${cleanDacl}`) });
+  assert.equal(ck.isTrustedOpensslBinary(bin), false);
+  ck._setWindowsAclTestHooks({ readSddl: (p) => (p === bin ? `O:SYG:SY${cleanDacl}` : `O:${other}G:SY${cleanDacl}`) });
+  assert.equal(ck.isTrustedOpensslBinary(bin), false);
+  ck._resetWindowsAclTestHooks();
 });
