@@ -1,0 +1,968 @@
+{
+ "_doc": "Shared vectors for the safe read of zn's own files and for the Windows path helpers. Read by test/safe_read_win_path_vectors.test.js (lib/read-regular.js, lib/win-path.js, lib/path-outside.js) and by zn-gate-py/tests/test_safe_read_win_path_vectors.py (_safe_io.py, win_path.py, _paths.py). All values are made up; the special files are created inside a temporary folder by each test. 'read': decision is ok (the text is read), not_regular (refused: pipe, device, folder) or the errno name of the failure; detail names the exact error when the two sides word it differently. 'win': norm/unresolved are normalize_win32_spelling, drop is drop_streams_and_dots. python_after_doubled_prefix_fix is the stricter answer the Python side gives once the branch that handles doubled backslashes lands: the Python test accepts either. 'rel': whether a relative path leaves its base, with POSIX and Windows separators.",
+ "read": [
+  {
+   "id": "regular_text",
+   "make": "file",
+   "decision": "ok",
+   "content": "alpha\nbeta\n"
+  },
+  {
+   "id": "regular_empty",
+   "make": "file",
+   "decision": "ok",
+   "content": ""
+  },
+  {
+   "id": "regular_utf8_bom",
+   "make": "file",
+   "decision": "ok",
+   "hex": "efbbbf616c706861",
+   "content": "\ufeffalpha"
+  },
+  {
+   "id": "regular_invalid_utf8",
+   "make": "file",
+   "decision": "ok",
+   "hex": "616cff70",
+   "content": "al\ufffdp"
+  },
+  {
+   "id": "regular_oversize_sparse_8mib",
+   "make": "sparse",
+   "decision": "ok",
+   "size": 8388608
+  },
+  {
+   "id": "directory",
+   "make": "dir",
+   "decision": "not_regular",
+   "detail": {
+    "node": "ENOTREG",
+    "python": "EISDIR"
+   }
+  },
+  {
+   "id": "fifo_no_writer",
+   "make": "fifo",
+   "decision": "not_regular"
+  },
+  {
+   "id": "device_null",
+   "make": "device:/dev/null",
+   "decision": "not_regular"
+  },
+  {
+   "id": "device_zero",
+   "make": "device:/dev/zero",
+   "decision": "not_regular"
+  },
+  {
+   "id": "symlink_to_regular",
+   "make": "link:regular_text",
+   "decision": "ok",
+   "content": "alpha\nbeta\n"
+  },
+  {
+   "id": "symlink_chain_to_regular",
+   "make": "chain:regular_text",
+   "decision": "ok",
+   "content": "alpha\nbeta\n"
+  },
+  {
+   "id": "symlink_to_directory",
+   "make": "link:directory",
+   "decision": "not_regular",
+   "detail": {
+    "node": "ENOTREG",
+    "python": "EISDIR"
+   }
+  },
+  {
+   "id": "symlink_to_fifo",
+   "make": "link:fifo_no_writer",
+   "decision": "not_regular"
+  },
+  {
+   "id": "symlink_to_device",
+   "make": "link:/dev/null",
+   "decision": "not_regular"
+  },
+  {
+   "id": "symlink_loop_self",
+   "make": "loop_self",
+   "decision": "ELOOP"
+  },
+  {
+   "id": "symlink_loop_pair",
+   "make": "loop_pair",
+   "decision": "ELOOP"
+  },
+  {
+   "id": "symlink_dangling",
+   "make": "dangling",
+   "decision": "ENOENT"
+  },
+  {
+   "id": "missing",
+   "make": "missing",
+   "decision": "ENOENT"
+  },
+  {
+   "id": "empty_path",
+   "make": "empty_path",
+   "decision": "ENOENT"
+  },
+  {
+   "id": "name_too_long",
+   "make": "toolong",
+   "decision": "ENAMETOOLONG"
+  },
+  {
+   "id": "embedded_nul",
+   "make": "nul",
+   "decision": "invalid"
+  },
+  {
+   "id": "unreadable_mode_000",
+   "make": "unreadable",
+   "decision": "EACCES",
+   "skip_if_root": true
+  }
+ ],
+ "win": [
+  {
+   "in": "C:\\x",
+   "norm": "C:\\x",
+   "unresolved": false,
+   "drop": "C:\\x"
+  },
+  {
+   "in": "C:\\\\x",
+   "norm": "C:\\\\x",
+   "unresolved": false,
+   "drop": "C:\\\\x"
+  },
+  {
+   "in": "C:/x",
+   "norm": "C:/x",
+   "unresolved": false,
+   "drop": "C:/x"
+  },
+  {
+   "in": "c:\\x\\y",
+   "norm": "c:\\x\\y",
+   "unresolved": false,
+   "drop": "c:\\x\\y"
+  },
+  {
+   "in": "C:",
+   "norm": "C:",
+   "unresolved": false,
+   "drop": "C:"
+  },
+  {
+   "in": "C:\\\\",
+   "norm": "C:\\\\",
+   "unresolved": false,
+   "drop": "C:\\\\"
+  },
+  {
+   "in": "C:\\x.",
+   "norm": "C:\\x.",
+   "unresolved": false,
+   "drop": "C:\\x"
+  },
+  {
+   "in": "C:\\x ",
+   "norm": "C:\\x ",
+   "unresolved": false,
+   "drop": "C:\\x"
+  },
+  {
+   "in": "C:\\x. .",
+   "norm": "C:\\x. .",
+   "unresolved": false,
+   "drop": "C:\\x"
+  },
+  {
+   "in": "C:\\x...\\y",
+   "norm": "C:\\x...\\y",
+   "unresolved": false,
+   "drop": "C:\\x\\y"
+  },
+  {
+   "in": "C:\\x \\y",
+   "norm": "C:\\x \\y",
+   "unresolved": false,
+   "drop": "C:\\x\\y"
+  },
+  {
+   "in": "C:\\.",
+   "norm": "C:\\.",
+   "unresolved": false,
+   "drop": "C:\\."
+  },
+  {
+   "in": "C:\\..",
+   "norm": "C:\\..",
+   "unresolved": false,
+   "drop": "C:\\.."
+  },
+  {
+   "in": "C:\\x\\..",
+   "norm": "C:\\x\\..",
+   "unresolved": false,
+   "drop": "C:\\x\\.."
+  },
+  {
+   "in": "C:\\x:stream",
+   "norm": "C:\\x:stream",
+   "unresolved": false,
+   "drop": "C:\\x"
+  },
+  {
+   "in": "C:\\x::$DATA",
+   "norm": "C:\\x::$DATA",
+   "unresolved": false,
+   "drop": "C:\\x"
+  },
+  {
+   "in": "C:\\x.:s",
+   "norm": "C:\\x.:s",
+   "unresolved": false,
+   "drop": "C:\\x"
+  },
+  {
+   "in": "C:\\x\\\\y\\\\",
+   "norm": "C:\\x\\\\y\\\\",
+   "unresolved": false,
+   "drop": "C:\\x\\\\y\\\\"
+  },
+  {
+   "in": "\\\\server\\share\\x",
+   "norm": "\\\\server\\share\\x",
+   "unresolved": false,
+   "drop": "\\\\server\\share\\x"
+  },
+  {
+   "in": "\\\\server\\share\\x.",
+   "norm": "\\\\server\\share\\x.",
+   "unresolved": false,
+   "drop": "\\\\server\\share\\x"
+  },
+  {
+   "in": "\\\\\\\\server\\\\share\\\\x",
+   "norm": "\\\\\\\\server\\\\share\\\\x",
+   "unresolved": false,
+   "drop": "\\\\\\\\server\\\\share\\\\x"
+  },
+  {
+   "in": "\\\\server\\share ",
+   "norm": "\\\\server\\share ",
+   "unresolved": false,
+   "drop": "\\\\server\\share"
+  },
+  {
+   "in": "\\\\localhost\\c$",
+   "norm": "c:/",
+   "unresolved": false,
+   "drop": "\\\\localhost\\c$"
+  },
+  {
+   "in": "\\\\localhost\\c$\\x",
+   "norm": "c:\\x",
+   "unresolved": false,
+   "drop": "\\\\localhost\\c$\\x"
+  },
+  {
+   "in": "\\\\localhost\\c$\\x.",
+   "norm": "c:\\x.",
+   "unresolved": false,
+   "drop": "\\\\localhost\\c$\\x"
+  },
+  {
+   "in": "\\\\\\\\localhost\\\\c$\\\\x",
+   "norm": "\\\\\\\\localhost\\\\c$\\\\x",
+   "unresolved": false,
+   "drop": "\\\\\\\\localhost\\\\c$\\\\x"
+  },
+  {
+   "in": "\\\\127.0.0.1\\C$\\x",
+   "norm": "C:\\x",
+   "unresolved": false,
+   "drop": "\\\\127.0.0.1\\C$\\x"
+  },
+  {
+   "in": "\\localhost\\c$\\x",
+   "norm": "c:\\x",
+   "unresolved": false,
+   "drop": "\\localhost\\c$\\x"
+  },
+  {
+   "in": "\\\\localhost\\cc$\\x",
+   "norm": "\\\\localhost\\cc$\\x",
+   "unresolved": false,
+   "drop": "\\\\localhost\\cc$\\x"
+  },
+  {
+   "in": "\\\\localhost\\c$x",
+   "norm": "\\\\localhost\\c$x",
+   "unresolved": false,
+   "drop": "\\\\localhost\\c$x"
+  },
+  {
+   "in": "\\\\?\\C:\\x",
+   "norm": "C:\\x",
+   "unresolved": false,
+   "drop": "\\\\?\\C:\\x"
+  },
+  {
+   "in": "\\\\?\\C:",
+   "norm": "C:/",
+   "unresolved": false,
+   "drop": "\\\\?\\C:"
+  },
+  {
+   "in": "\\\\?\\C:\\x.",
+   "norm": "C:\\x.",
+   "unresolved": false,
+   "drop": "\\\\?\\C:\\x"
+  },
+  {
+   "in": "\\\\?\\C:\\x ",
+   "norm": "C:\\x ",
+   "unresolved": false,
+   "drop": "\\\\?\\C:\\x"
+  },
+  {
+   "in": "\\\\\\\\?\\\\C:\\\\x",
+   "norm": "\\\\\\\\?\\\\C:\\\\x",
+   "unresolved": false,
+   "drop": "\\\\\\\\?\\\\C:\\\\x",
+   "python_after_doubled_prefix_fix": {
+    "norm": "C:\\\\x",
+    "unresolved": false
+   }
+  },
+  {
+   "in": "\\\\?\\c:/x",
+   "norm": "c:/x",
+   "unresolved": false,
+   "drop": "\\\\?\\c:/x"
+  },
+  {
+   "in": "\\?\\C:\\x",
+   "norm": "C:\\x",
+   "unresolved": false,
+   "drop": "\\?\\C:\\x"
+  },
+  {
+   "in": "//?/C:/x",
+   "norm": "C:/x",
+   "unresolved": false,
+   "drop": "//?/C:/x"
+  },
+  {
+   "in": "/?/C:/x",
+   "norm": "C:/x",
+   "unresolved": false,
+   "drop": "/?/C:/x"
+  },
+  {
+   "in": "\\\\?\\C:x",
+   "norm": "\\\\?\\C:x",
+   "unresolved": true,
+   "drop": "\\\\?\\C"
+  },
+  {
+   "in": "\\\\.\\C:\\x",
+   "norm": "C:\\x",
+   "unresolved": false,
+   "drop": "\\\\.\\C:\\x"
+  },
+  {
+   "in": "\\\\.\\C:",
+   "norm": "C:/",
+   "unresolved": false,
+   "drop": "\\\\.\\C:"
+  },
+  {
+   "in": "\\\\\\\\.\\\\C:\\\\x",
+   "norm": "\\\\\\\\.\\\\C:\\\\x",
+   "unresolved": false,
+   "drop": "\\\\\\\\.\\\\C:\\\\x",
+   "python_after_doubled_prefix_fix": {
+    "norm": "C:\\\\x",
+    "unresolved": false
+   }
+  },
+  {
+   "in": "//./C:/x",
+   "norm": "C:/x",
+   "unresolved": false,
+   "drop": "//./C:/x"
+  },
+  {
+   "in": "\\.\\C:\\x",
+   "norm": "\\.\\C:\\x",
+   "unresolved": false,
+   "drop": "\\.\\C:\\x"
+  },
+  {
+   "in": "/./C:/x",
+   "norm": "/./C:/x",
+   "unresolved": false,
+   "drop": "/./C:/x"
+  },
+  {
+   "in": "\\\\?\\UNC\\server\\share\\x",
+   "norm": "\\\\?\\UNC\\server\\share\\x",
+   "unresolved": true,
+   "drop": "\\\\?\\UNC\\server\\share\\x"
+  },
+  {
+   "in": "\\\\?\\UNC\\localhost\\c$\\x",
+   "norm": "c:\\x",
+   "unresolved": false,
+   "drop": "\\\\?\\UNC\\localhost\\c$\\x"
+  },
+  {
+   "in": "\\\\?\\UNC\\127.0.0.1\\d$",
+   "norm": "d:/",
+   "unresolved": false,
+   "drop": "\\\\?\\UNC\\127.0.0.1\\d$"
+  },
+  {
+   "in": "\\\\.\\UNC\\localhost\\c$\\x",
+   "norm": "c:\\x",
+   "unresolved": false,
+   "drop": "\\\\.\\UNC\\localhost\\c$\\x"
+  },
+  {
+   "in": "\\\\?\\UNC\\localhost\\c$x",
+   "norm": "\\\\?\\UNC\\localhost\\c$x",
+   "unresolved": true,
+   "drop": "\\\\?\\UNC\\localhost\\c$x"
+  },
+  {
+   "in": "\\\\?\\Volume{9f2a}\\x",
+   "norm": "\\\\?\\Volume{9f2a}\\x",
+   "unresolved": true,
+   "drop": "\\\\?\\Volume{9f2a}\\x"
+  },
+  {
+   "in": "\\\\\\\\?\\\\Volume{9f2a}\\\\x",
+   "norm": "\\\\\\\\?\\\\Volume{9f2a}\\\\x",
+   "unresolved": false,
+   "drop": "\\\\\\\\?\\\\Volume{9f2a}\\\\x",
+   "python_after_doubled_prefix_fix": {
+    "norm": "\\\\\\\\?\\\\Volume{9f2a}\\\\x",
+    "unresolved": true
+   }
+  },
+  {
+   "in": "\\\\?\\volume{9f2a}\\x",
+   "norm": "\\\\?\\volume{9f2a}\\x",
+   "unresolved": true,
+   "drop": "\\\\?\\volume{9f2a}\\x"
+  },
+  {
+   "in": "\\\\.\\PhysicalDrive0",
+   "norm": "\\\\.\\PhysicalDrive0",
+   "unresolved": true,
+   "drop": "\\\\.\\PhysicalDrive0"
+  },
+  {
+   "in": "\\\\\\\\.\\\\PhysicalDrive0",
+   "norm": "\\\\\\\\.\\\\PhysicalDrive0",
+   "unresolved": false,
+   "drop": "\\\\\\\\.\\\\PhysicalDrive0",
+   "python_after_doubled_prefix_fix": {
+    "norm": "\\\\\\\\.\\\\PhysicalDrive0",
+    "unresolved": true
+   }
+  },
+  {
+   "in": "\\.\\PhysicalDrive0",
+   "norm": "\\.\\PhysicalDrive0",
+   "unresolved": true,
+   "drop": "\\.\\PhysicalDrive0"
+  },
+  {
+   "in": "\\\\.\\PhysicalDrive0.",
+   "norm": "\\\\.\\PhysicalDrive0.",
+   "unresolved": true,
+   "drop": "\\\\.\\PhysicalDrive0"
+  },
+  {
+   "in": "\\\\.\\Harddisk0\\Partition1",
+   "norm": "\\\\.\\Harddisk0\\Partition1",
+   "unresolved": true,
+   "drop": "\\\\.\\Harddisk0\\Partition1"
+  },
+  {
+   "in": "\\\\.\\CdRom0",
+   "norm": "\\\\.\\CdRom0",
+   "unresolved": true,
+   "drop": "\\\\.\\CdRom0"
+  },
+  {
+   "in": "\\\\.\\Tape0",
+   "norm": "\\\\.\\Tape0",
+   "unresolved": true,
+   "drop": "\\\\.\\Tape0"
+  },
+  {
+   "in": "\\\\.\\COM1",
+   "norm": "\\\\.\\COM1",
+   "unresolved": true,
+   "drop": "\\\\.\\COM1"
+  },
+  {
+   "in": "\\\\.\\LPT1",
+   "norm": "\\\\.\\LPT1",
+   "unresolved": true,
+   "drop": "\\\\.\\LPT1"
+  },
+  {
+   "in": "\\\\.\\NUL",
+   "norm": "\\\\.\\NUL",
+   "unresolved": false,
+   "drop": "\\\\.\\NUL"
+  },
+  {
+   "in": "\\\\?\\NUL",
+   "norm": "\\\\?\\NUL",
+   "unresolved": false,
+   "drop": "\\\\?\\NUL"
+  },
+  {
+   "in": "\\\\.\\CON",
+   "norm": "\\\\.\\CON",
+   "unresolved": false,
+   "drop": "\\\\.\\CON"
+  },
+  {
+   "in": "\\\\.\\nul ",
+   "norm": "\\\\.\\nul ",
+   "unresolved": true,
+   "drop": "\\\\.\\nul"
+  },
+  {
+   "in": "\\\\.\\NUL.",
+   "norm": "\\\\.\\NUL.",
+   "unresolved": true,
+   "drop": "\\\\.\\NUL"
+  },
+  {
+   "in": "\\\\.\\pipe\\x",
+   "norm": "\\\\.\\pipe\\x",
+   "unresolved": true,
+   "drop": "\\\\.\\pipe\\x"
+  },
+  {
+   "in": "\\\\.\\mailslot\\x",
+   "norm": "\\\\.\\mailslot\\x",
+   "unresolved": true,
+   "drop": "\\\\.\\mailslot\\x"
+  },
+  {
+   "in": "\\\\?\\GLOBALROOT\\Device\\x",
+   "norm": "\\\\?\\GLOBALROOT\\Device\\x",
+   "unresolved": true,
+   "drop": "\\\\?\\GLOBALROOT\\Device\\x"
+  },
+  {
+   "in": "\\\\?\\GLOBALROOT",
+   "norm": "\\\\?\\GLOBALROOT",
+   "unresolved": true,
+   "drop": "\\\\?\\GLOBALROOT"
+  },
+  {
+   "in": "\\\\.\\x",
+   "norm": "\\\\.\\x",
+   "unresolved": true,
+   "drop": "\\\\.\\x"
+  },
+  {
+   "in": "\\.\\x",
+   "norm": "\\.\\x",
+   "unresolved": false,
+   "drop": "\\.\\x"
+  },
+  {
+   "in": "/./src",
+   "norm": "/./src",
+   "unresolved": false,
+   "drop": "/./src"
+  },
+  {
+   "in": "\\\\.",
+   "norm": "\\\\.",
+   "unresolved": false,
+   "drop": "\\\\."
+  },
+  {
+   "in": "\\\\?",
+   "norm": "\\\\?",
+   "unresolved": false,
+   "drop": "\\\\?"
+  },
+  {
+   "in": "\\\\?\\\\",
+   "norm": "\\\\?\\\\",
+   "unresolved": true,
+   "drop": "\\\\?\\\\"
+  },
+  {
+   "in": "\\\\.\\ ",
+   "norm": "\\\\.\\ ",
+   "unresolved": true,
+   "drop": "\\\\.\\"
+  },
+  {
+   "in": "\\\\? \\C:\\x",
+   "norm": "\\\\? \\C:\\x",
+   "unresolved": false,
+   "drop": "\\\\?\\C:\\x"
+  },
+  {
+   "in": "/c",
+   "norm": "c:/",
+   "unresolved": false,
+   "drop": "/c"
+  },
+  {
+   "in": "//c",
+   "norm": "c:/",
+   "unresolved": false,
+   "drop": "//c"
+  },
+  {
+   "in": "/c/x.",
+   "norm": "c:/x.",
+   "unresolved": false,
+   "drop": "/c/x"
+  },
+  {
+   "in": "//c/x ",
+   "norm": "c:/x ",
+   "unresolved": false,
+   "drop": "//c/x"
+  },
+  {
+   "in": "/mnt/c/x.",
+   "norm": "c:/x.",
+   "unresolved": false,
+   "drop": "/mnt/c/x"
+  },
+  {
+   "in": "/cygdrive/c/x",
+   "norm": "c:/x",
+   "unresolved": false,
+   "drop": "/cygdrive/c/x"
+  },
+  {
+   "in": "/mnt/cc/x",
+   "norm": "/mnt/cc/x",
+   "unresolved": false,
+   "drop": "/mnt/cc/x"
+  },
+  {
+   "in": "/mnt/c",
+   "norm": "c:/",
+   "unresolved": false,
+   "drop": "/mnt/c"
+  },
+  {
+   "in": "/CYGDRIVE/C/x",
+   "norm": "C:/x",
+   "unresolved": false,
+   "drop": "/CYGDRIVE/C/x"
+  },
+  {
+   "in": "~.",
+   "norm": "~.",
+   "unresolved": false,
+   "drop": "~"
+  },
+  {
+   "in": "~ ",
+   "norm": "~ ",
+   "unresolved": false,
+   "drop": "~"
+  },
+  {
+   "in": "proj/build.",
+   "norm": "proj/build.",
+   "unresolved": false,
+   "drop": "proj/build"
+  },
+  {
+   "in": "proj\\build ",
+   "norm": "proj\\build ",
+   "unresolved": false,
+   "drop": "proj\\build"
+  },
+  {
+   "in": "a b. ",
+   "norm": "a b. ",
+   "unresolved": false,
+   "drop": "a b"
+  },
+  {
+   "in": "..",
+   "norm": "..",
+   "unresolved": false,
+   "drop": ".."
+  },
+  {
+   "in": "...",
+   "norm": "...",
+   "unresolved": false,
+   "drop": "..."
+  },
+  {
+   "in": ". ",
+   "norm": ". ",
+   "unresolved": false,
+   "drop": ""
+  },
+  {
+   "in": " ",
+   "norm": " ",
+   "unresolved": false,
+   "drop": ""
+  },
+  {
+   "in": ".",
+   "norm": ".",
+   "unresolved": false,
+   "drop": "."
+  },
+  {
+   "in": "x\\...",
+   "norm": "x\\...",
+   "unresolved": false,
+   "drop": "x\\..."
+  },
+  {
+   "in": "x\\.. \\y",
+   "norm": "x\\.. \\y",
+   "unresolved": false,
+   "drop": "x\\\\y"
+  },
+  {
+   "in": "$env:USERPROFILE\\x.",
+   "norm": "$env:USERPROFILE\\x.",
+   "unresolved": false,
+   "drop": "$env:USERPROFILE\\x"
+  },
+  {
+   "in": "$env:USERPROFILE.",
+   "norm": "$env:USERPROFILE.",
+   "unresolved": false,
+   "drop": "$env"
+  },
+  {
+   "in": "$HOME\\x.",
+   "norm": "$HOME\\x.",
+   "unresolved": false,
+   "drop": "$HOME\\x"
+  },
+  {
+   "in": "",
+   "norm": "",
+   "unresolved": false,
+   "drop": ""
+  },
+  {
+   "in": "plain",
+   "norm": "plain",
+   "unresolved": false,
+   "drop": "plain"
+  },
+  {
+   "in": "a:b",
+   "norm": "a:b",
+   "unresolved": false,
+   "drop": "a:b"
+  },
+  {
+   "in": "a::$DATA",
+   "norm": "a::$DATA",
+   "unresolved": false,
+   "drop": "a:"
+  },
+  {
+   "in": "1:\\x",
+   "norm": "1:\\x",
+   "unresolved": false,
+   "drop": "1\\x"
+  },
+  {
+   "in": "CC:\\x",
+   "norm": "CC:\\x",
+   "unresolved": false,
+   "drop": "CC\\x"
+  }
+ ],
+ "rel": [
+  {
+   "rel": "..",
+   "posix": true,
+   "win": true
+  },
+  {
+   "rel": "../",
+   "posix": true,
+   "win": true
+  },
+  {
+   "rel": "../x",
+   "posix": true,
+   "win": true
+  },
+  {
+   "rel": "../..",
+   "posix": true,
+   "win": true
+  },
+  {
+   "rel": "..cache",
+   "posix": false,
+   "win": false
+  },
+  {
+   "rel": "..foo/bar",
+   "posix": false,
+   "win": false
+  },
+  {
+   "rel": "...",
+   "posix": false,
+   "win": false
+  },
+  {
+   "rel": ".../x",
+   "posix": false,
+   "win": false
+  },
+  {
+   "rel": "a/..",
+   "posix": false,
+   "win": false
+  },
+  {
+   "rel": "a/../..",
+   "posix": false,
+   "win": false
+  },
+  {
+   "rel": "",
+   "posix": false,
+   "win": false
+  },
+  {
+   "rel": ".",
+   "posix": false,
+   "win": false
+  },
+  {
+   "rel": "./x",
+   "posix": false,
+   "win": false
+  },
+  {
+   "rel": "x",
+   "posix": false,
+   "win": false
+  },
+  {
+   "rel": "/abs",
+   "posix": true,
+   "win": true
+  },
+  {
+   "rel": "/",
+   "posix": true,
+   "win": true
+  },
+  {
+   "rel": "..\\x",
+   "posix": false,
+   "win": true
+  },
+  {
+   "rel": "..\\",
+   "posix": false,
+   "win": true
+  },
+  {
+   "rel": "..x\\y",
+   "posix": false,
+   "win": false
+  },
+  {
+   "rel": "C:\\x",
+   "posix": false,
+   "win": true
+  },
+  {
+   "rel": "C:/x",
+   "posix": false,
+   "win": true
+  },
+  {
+   "rel": "D:",
+   "posix": false,
+   "win": false
+  },
+  {
+   "rel": "D:x",
+   "posix": false,
+   "win": false
+  },
+  {
+   "rel": "\\x",
+   "posix": false,
+   "win": true
+  },
+  {
+   "rel": "\\\\server\\share",
+   "posix": false,
+   "win": true
+  },
+  {
+   "rel": "//server/share",
+   "posix": true,
+   "win": true
+  },
+  {
+   "rel": ".. ",
+   "posix": false,
+   "win": false
+  },
+  {
+   "rel": "../ ",
+   "posix": true,
+   "win": true
+  },
+  {
+   "rel": "..\u2024",
+   "posix": false,
+   "win": false
+  },
+  {
+   "rel": "..%2f",
+   "posix": false,
+   "win": false
+  },
+  {
+   "rel": "x/../../y",
+   "posix": false,
+   "win": false
+  }
+ ]
+}
