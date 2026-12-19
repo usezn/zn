@@ -1797,7 +1797,7 @@ fn rows() -> Vec<Row> {
             ft,
             ff,
             "C:\\Users\\x\\.aws.\\credentials",
-            false,
+            true,
         ),
         b(
             "LFI",
@@ -1805,7 +1805,7 @@ fn rows() -> Vec<Row> {
             ft,
             ff,
             "C:\\Users\\x\\.aws \\credentials",
-            false,
+            true,
         ),
         b(
             "LFI",
@@ -1829,7 +1829,7 @@ fn rows() -> Vec<Row> {
             ft,
             ff,
             "C:\\Users\\x\\.aws\\CREDEN~1",
-            false,
+            true,
         ),
         b(
             "LFI",
@@ -1861,7 +1861,7 @@ fn rows() -> Vec<Row> {
             ft,
             ff,
             "/home/x/.aws\u{3000}/credentials",
-            false,
+            true,
         ),
         b(
             "LFI",
