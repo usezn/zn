@@ -8,7 +8,7 @@ Run each command from the example's folder. Examples with a `requirements.txt` o
 
 | Example | What it shows | Command |
 |---|---|---|
-| [python-basic](python-basic/) | Check a prompt with `evaluate`, and block a tool call with the `guard` decorator. | `pip install zn-gate`, then `python main.py` |
+| [python-basic](python-basic/) | Check a prompt with `evaluate`, and block a tool call with the `guard` decorator. | `pip install -r requirements.txt`, then `python main.py` |
 
 ## Python agent frameworks
 
@@ -33,7 +33,7 @@ Each of these guards the tools of an agent built with a framework. Most check th
 | Example | What it shows | Command |
 |---|---|---|
 | [node-basic](node-basic/) | Inspects a prompt with `evaluate` and cleans a tool result with `sanitizeToolResult`, using the Node.js package. | `npm install zn-gate`, then `node index.js` |
-| [custom-rules](custom-rules/) | Loads project rules from a `.znrules` file in the project root. | `npm install zn-gate`, then `node demo.js` |
+| [custom-rules](custom-rules/) | Loads project rules from a `.znrules` file in the folder you run it from. | `npm install zn-gate`, then `node demo.js` from that folder |
 
 ## JavaScript agent frameworks
 
