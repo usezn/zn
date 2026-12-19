@@ -901,6 +901,11 @@ fn may_hide_a_break(line: &str) -> bool {
 /// string literals that change are written again: the rest of the line (member order, numbers,
 /// spacing, other escapes) stays byte for byte as it was.
 fn scrub_json_strings(line: &str) -> Option<String> {
+    rewrite_json_strings(line, scrub_json_string)
+}
+
+/// The JSON reading of `scrub_json_strings` with `redact` applied to each string of a value.
+fn rewrite_json_strings(line: &str, redact: fn(&str) -> Option<String>) -> Option<String> {
     let trimmed = line.trim_start();
     if !(trimmed.starts_with('{') || trimmed.starts_with('[')) || !may_hide_a_break(line) {
         return None;
@@ -927,7 +932,7 @@ fn scrub_json_strings(line: &str) -> Option<String> {
         let Ok(text) = serde_json::from_str::<String>(&line[start..end]) else {
             continue;
         };
-        if let Some(scrubbed) = scrub_json_string(&text) {
+        if let Some(scrubbed) = redact(&text) {
             out.push_str(&line[last..start]);
             out.push_str(&serde_json::to_string(&scrubbed).ok()?);
             last = end;
@@ -939,6 +944,29 @@ fn scrub_json_strings(line: &str) -> Option<String> {
     }
     out.push_str(&line[last..]);
     Some(out)
+}
+
+/// The log token shapes on one string of a JSON value that holds a break, a quote, a Unicode
+/// space or a zero-width character, or a backslash: written as an escape in the line (`\u00a0`,
+/// `\u2028`, `\u200b`), such a character cuts a key there while the rules read the line, and
+/// a token shape matched on the first piece alone would leave the rest of the key in the log.
+/// `None` when it does not change.
+fn log_json_string(s: &str) -> Option<String> {
+    if !s.contains(|c: char| {
+        matches!(c, '\n' | '\r' | '\t' | '"' | '\'' | '\\') || is_invisible_break(c)
+    }) {
+        return None;
+    }
+    let redacted = log_tokens(s);
+    (redacted != s).then_some(redacted)
+}
+
+/// The keys cut by a break and the token shapes `redact_for_log` masks on top of `scrub`.
+fn log_tokens(input: &str) -> String {
+    let output = replace_spans(input, &split_keys::spans(input, true), "[SECRET_REDACTED]");
+    token_re()
+        .replace_all(&output, "[SECRET_REDACTED]")
+        .to_string()
 }
 
 /// Where the string literal that starts at `start` (a quote) ends: just after the next quote that
@@ -1142,10 +1170,10 @@ impl Scrubber {
     /// host, payment and chat tokens, private key blocks, IBANs). This is for
     /// what the gateway records about a call, never for what it forwards.
     pub fn redact_for_log(input: &str) -> String {
-        let output = replace_spans(input, &split_keys::spans(input, true), "[SECRET_REDACTED]");
-        let mut output = token_re()
-            .replace_all(&output, "[SECRET_REDACTED]")
-            .to_string();
+        // A JSON line is first read string by string, as `scrub` reads it, so a key cut by an
+        // escaped break or Unicode space is masked whole before the shapes are read in the line.
+        let again = rewrite_json_strings(input, log_json_string);
+        let mut output = log_tokens(again.as_deref().unwrap_or(input));
         output = iban_re()
             .replace_all(&output, |c: &regex::Captures| {
                 if iban_valid(&c[0]) {

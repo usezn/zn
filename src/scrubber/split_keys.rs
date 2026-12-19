@@ -205,8 +205,27 @@ fn prefixes_in(text: &str) -> Vec<(usize, usize)> {
     out
 }
 
+/// A byte that starts the value of an assignment written `NAME==value`: an ASCII letter or digit,
+/// or one of `_ ( [ { $ - + / = %`. Any other byte is not one of them.
+fn starts_value(c: u8) -> bool {
+    c.is_ascii_alphanumeric()
+        || matches!(
+            c,
+            b'_' | b'(' | b'[' | b'{' | b'$' | b'-' | b'+' | b'/' | b'=' | b'%'
+        )
+}
+
 /// The text at `p` starts a `NAME=` or `NAME:` assignment (not base64 padding such as `ab==`
 /// at the end of a line).
+///
+/// `==` written right after a name (`ab==`, no space before it) is an assignment only when the
+/// byte after it starts a value: an ASCII letter or digit, or one of `_ ( [ { $ - + / = %`
+/// (`NAME==value`, `NAME==(1)`). After any other byte (the end of the text, white space,
+/// punctuation, and every byte of a non-ASCII character such as U+00A0, U+2028 or U+3000) it is
+/// base64 padding that ends the token, as an Azure `AccountKey=` value ends in prose, in a
+/// connection string or in a JSON string: `...ab== to`, `...ab==;`, `"...ab=="`, `...ab==:`.
+/// Only `=` can be padding: `x:=compute()` is always an assignment. The bytes are read one by
+/// one, never as text, so no character is cut.
 fn starts_assignment(b: &[u8], p: usize) -> bool {
     let n = b.len();
     let mut i = p;
@@ -217,14 +236,20 @@ fn starts_assignment(b: &[u8], p: usize) -> bool {
     while i < n && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
         i += 1;
     }
+    let name_end = i;
     while i < n && matches!(b[i], b' ' | b'\t') {
         i += 1;
     }
     if i >= n || !matches!(b[i], b'=' | b':') {
         return false;
     }
+    let op = b[i];
     i += 1;
     if b.get(i) == Some(&b'=') {
+        // `ab==` and then the end of the token: padding, not an assignment.
+        if op == b'=' && name_end + 1 == i && !b.get(i + 1).is_some_and(|&c| starts_value(c)) {
+            return false;
+        }
         let mut j = i + 1;
         while j < n && matches!(b[j], b' ' | b'\t') {
             j += 1;
@@ -805,5 +830,242 @@ mod tests {
             !out.contains(&key[..10]) && !out.contains(&key[10..]),
             "key left"
         );
+    }
+
+    #[test]
+    fn keys_in_json_strings_cut_by_a_unicode_space_or_zero_width_character_are_redacted_in_logs() {
+        let whsec = format!("whsec_FAKE{}", body(32, ALNUM));
+        let pat = format!("github_pat_FAKE{}", body(78, ALNUM));
+        let seps = [
+            "\u{a0}", "\u{2028}", "\u{2029}", "\u{200b}", "\u{200c}", "\u{200d}", "\u{feff}",
+            "\u{2060}", "\\u00a0", "\\u2028", "\\u2029", "\\u200b", "\\u200c", "\\u200d",
+            "\\ufeff", "\\u2060",
+        ];
+        for (name, key, prefix) in [("whsec", &whsec, 6), ("github_pat", &pat, 11)] {
+            let n = key.len();
+            for sep in seps {
+                for at in [prefix + 1, prefix + 3, 20, 30, n / 2, n - 10, n - 3] {
+                    let text = format!("{}{sep}{}", &key[..at], &key[at..]);
+                    for ctx in [
+                        format!("{{\"event\": \"call\", \"value\": \"{text}\", \"n\": 1}}"),
+                        format!("[\"{text}\"]"),
+                    ] {
+                        let out = Scrubber::redact_for_log(&ctx);
+                        assert!(
+                            leftover(key, prefix, &out).is_none(),
+                            "{name} cut at {at} by {sep:?}: {out:?}"
+                        );
+                        assert!(out.contains("[SECRET_REDACTED]"), "{out:?}");
+                        if ctx.starts_with('{') {
+                            assert!(out.contains("\"event\": \"call\""), "{out:?}");
+                            assert!(out.ends_with(", \"n\": 1}"), "{out:?}");
+                        }
+                    }
+                }
+            }
+        }
+        // A JSON line without a key is written back as it is.
+        let line = "{\"note\": \"caf\\u00e9\\u00a0menu\", \"tab\": \"a\\tb\"}";
+        assert_eq!(Scrubber::redact_for_log(line), line);
+    }
+
+    #[test]
+    fn azure_account_key_cut_by_a_line_break_in_prose_is_redacted() {
+        let key = format!("AccountKey=FAKE{}==", body(82, ALNUM));
+        assert_eq!(key.len(), 99);
+        let n = key.len();
+        for at in [12, 15, 30, 50, n - 10, n - 3] {
+            let (a, b) = (&key[..at], &key[at..]);
+            for ctx in [
+                format!("The storage {a}\n{b} works."),
+                format!("Set {a}\n{b} and restart."),
+                format!("Endpoint=https://fake.example.com;AccountName=fake;{a}\n{b};Suffix=x"),
+            ] {
+                for (api, out) in [
+                    ("scrub", Scrubber::scrub(&ctx)),
+                    ("redact_for_log", Scrubber::redact_for_log(&ctx)),
+                ] {
+                    assert!(
+                        leftover(&key, 11, &out).is_none(),
+                        "cut at {at}, {api}: {out:?}"
+                    );
+                }
+            }
+        }
+        // Comparisons and assignments after a wrapped line are still read as code.
+        let code = "result = compute_the_total\nif a == b and c==d:\n    total_value == other\n";
+        assert_eq!(Scrubber::scrub(code), code);
+        assert_eq!(Scrubber::redact_for_log(code), code);
+    }
+
+    #[test]
+    fn padding_after_a_name_ends_the_token_but_a_value_after_it_is_an_assignment() {
+        for ended in [
+            "ab==",
+            "ab== to",
+            "ab==\tto",
+            "ab==\n",
+            "ab==\r\nnext",
+            "ab==;",
+            "ab==,",
+            "ab==.",
+            "ab==)",
+            "ab==]",
+            "ab==}",
+            "ab==\"",
+            "ab=='",
+            "ab==<",
+            "ab==|",
+            "ab==&",
+            "ab==:",
+            "ab==\u{2028}x",
+            "ab==\u{2029}x",
+            "ab==\u{a0}x",
+            "ab==\u{3000}x",
+            "ab==\u{200b}x",
+            "ab==\u{feff}x",
+            "ab==\u{e9}x",
+            "ab==\u{e9}",
+            "ab==\u{2028}",
+            "ab==: x",
+            "ab==:x",
+            "ab==@host",
+            "ab==?",
+            "ab==!",
+            "ab==\\n",
+        ] {
+            assert!(!super::starts_assignment(ended.as_bytes(), 0), "{ended:?}");
+        }
+        for assign in [
+            "NAME==value",
+            "NAME==%41",
+            "NAME==1",
+            "NAME==_v",
+            "NAME==(1)",
+            "NAME==[1]",
+            "NAME=={1}",
+            "NAME==$v",
+            "x:=compute()",
+            "x:= compute()",
+            "x := compute()",
+            "a == b",
+            "NAME=value",
+            "NAME: value",
+        ] {
+            assert!(super::starts_assignment(assign.as_bytes(), 0), "{assign:?}");
+        }
+    }
+
+    #[test]
+    fn azure_account_key_cut_by_a_line_break_is_redacted_whatever_follows_the_padding() {
+        let key = format!("AccountKey=FAKE{}==", body(82, ALNUM));
+        let n = key.len();
+        for at in [12, 30, 50, n - 10, n - 3] {
+            let (a, b) = (&key[..at], &key[at..]);
+            for tail in [
+                "",
+                " to connect.",
+                "\tto connect",
+                ";Suffix=x",
+                ", next",
+                ".",
+                ")",
+                "\"",
+                "\n",
+                "\nmore prose here",
+            ] {
+                let ctx = format!("Use \"{a}\n{b}{tail}");
+                for (api, out) in [
+                    ("scrub", Scrubber::scrub(&ctx)),
+                    ("redact_for_log", Scrubber::redact_for_log(&ctx)),
+                ] {
+                    assert!(
+                        leftover(&key, 11, &out).is_none(),
+                        "cut at {at}, tail {tail:?}, {api}: {out:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn code_after_a_wrapped_line_is_not_joined_onto_the_key_before_it() {
+        let key = format!("AccountKey=FAKE{}==", body(82, ALNUM));
+        let (a, b) = (&key[..40], &key[40..]);
+        for next in [
+            "x:=compute_the_total()",
+            "total_value==other_value_here",
+            "NAME==value_of_the_name",
+            "result:=compute_everything(a, b)",
+        ] {
+            let ctx = format!("Set {a}\n{b}\n{next}\n");
+            for (api, out) in [
+                ("scrub", Scrubber::scrub(&ctx)),
+                ("redact_for_log", Scrubber::redact_for_log(&ctx)),
+            ] {
+                assert!(out.ends_with(&format!("\n{next}\n")), "{api}: {out:?}");
+                assert!(leftover(&key, 11, &out).is_none(), "{api}: {out:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn azure_account_key_cut_by_a_line_break_is_redacted_before_a_colon_or_an_at_sign() {
+        let key = format!("AccountKey=FAKE{}==", body(82, ALNUM));
+        let n = key.len();
+        for at in [12, 30, 50, n - 10, n - 3] {
+            let (a, b) = (&key[..at], &key[at..]);
+            for tail in [":", ": ", ":x", ": next", "@host", "?", "!", "\\n"] {
+                for ctx in [
+                    format!("Use {a}\n{b}{tail}"),
+                    format!("Use \"{a}\n{b}{tail}\""),
+                ] {
+                    for (api, out) in [
+                        ("scrub", Scrubber::scrub(&ctx)),
+                        ("redact_for_log", Scrubber::redact_for_log(&ctx)),
+                    ] {
+                        assert!(
+                            leftover(&key, 11, &out).is_none(),
+                            "cut at {at}, tail {tail:?}, {api}: {out:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn azure_account_key_cut_by_a_line_break_is_redacted_before_a_non_ascii_character() {
+        let key = format!("AccountKey=FAKE{}==", body(82, ALNUM));
+        let n = key.len();
+        for at in [12, 30, 50, n - 10, n - 3] {
+            let (a, b) = (&key[..at], &key[at..]);
+            for tail in [
+                "\u{2028}",
+                "\u{2029}",
+                "\u{a0}",
+                "\u{3000}",
+                "\u{200b}",
+                "\u{feff}",
+                "\u{e9}",
+                "\u{2028}x",
+                "\u{e9}t\u{e9}",
+            ] {
+                for ctx in [
+                    format!("Use {a}\n{b}{tail}"),
+                    format!("Use \"{a}\n{b}{tail} end\""),
+                ] {
+                    for (api, out) in [
+                        ("scrub", Scrubber::scrub(&ctx)),
+                        ("redact_for_log", Scrubber::redact_for_log(&ctx)),
+                    ] {
+                        assert!(
+                            leftover(&key, 11, &out).is_none(),
+                            "cut at {at}, tail {tail:?}, {api}: {out:?}"
+                        );
+                    }
+                }
+            }
+        }
     }
 }
