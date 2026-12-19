@@ -453,10 +453,10 @@ def _verify_private_folder(path: str, existed: bool) -> None:
 
 
 def _write_new(path: str, data: bytes) -> Dict[str, Any]:
-    # 0600 whatever the umask, like the log and export --output.
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
-    with os.fdopen(fd, "wb") as f:
-        f.write(data)
+    # 0600 whatever the umask, like the log and export --output. A failed write removes the file this call
+    # created (so a partial manifest.json can never pass for a finished pack) and never touches an existing one.
+    from .evidence_checkpoints import write_file_exclusive
+    write_file_exclusive(path, data, 0o600)
     return {"sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data)}
 
 

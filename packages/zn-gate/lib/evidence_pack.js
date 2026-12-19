@@ -426,14 +426,15 @@ function writePackFromSnapshot(filePath, outDir, opts, deps, state) {
   }
   state.started = true;
   const write = (name, buf) => {
-    const p = path.join(outDir, name);
-    fs.writeFileSync(p, buf, { flag: 'wx', mode: 0o600 });
+    // Removes the file it created when the write fails, never an existing one.
+    require('./evidence_checkpoints').writeFileExclusive(path.join(outDir, name), buf, 0o600);
     return { sha256: sha256Hex(buf), bytes: buf.length };
   };
 
   // Pass 2: the records of the period, in log order.
   const recordsPath = path.join(outDir, format.recordsFile);
   const recordsFd = fs.openSync(recordsPath, 'wx', 0o600);
+  let recordsDone = false;
   const recordsHash = crypto.createHash('sha256');
   let recordsBytes = 0;
   let chainIndex = 0;
@@ -495,8 +496,11 @@ function writePackFromSnapshot(filePath, outDir, opts, deps, state) {
         }
       });
     }
+    recordsDone = true;
   } finally {
     fs.closeSync(recordsFd);
+    // We created this file just above with 'wx': a failed write must not leave it partial.
+    if (!recordsDone) { try { fs.unlinkSync(recordsPath); } catch { /* best effort */ } }
   }
   const recordsFile = { sha256: recordsHash.digest('hex'), bytes: recordsBytes };
 

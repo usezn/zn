@@ -2187,6 +2187,7 @@ function verifyEvidencePackSignature({
 }
 
 module.exports = {
+  writeFileExclusive,
   ALGORITHM,
   ED25519_SPKI_LEN,
   MLDSA65_SPKI_LEN,

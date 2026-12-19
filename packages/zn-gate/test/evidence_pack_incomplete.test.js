@@ -24,23 +24,23 @@ const realOpen = fs.openSync;
 const realWriteSync = fs.writeSync;
 const realWriteFile = fs.writeFileSync;
 let recordsFd = null;
+let targetFd = null;
 let recordsWrites = 0;
 fs.openSync = function (p, ...rest) {
   const fd = realOpen.call(fs, p, ...rest);
   if (typeof p === 'string' && p.endsWith('records.jsonl') && !p.includes('evidence.jsonl')) recordsFd = fd;
+  if (typeof p === 'string' && path.basename(p) === which + '.json') targetFd = fd;
   return fd;
 };
 fs.writeSync = function (fd, ...rest) {
   if (which === 'records' && fd === recordsFd && ++recordsWrites === 2) throw fail();
-  return realWriteSync.call(fs, fd, ...rest);
-};
-fs.writeFileSync = function (p, data, ...rest) {
-  if (typeof p === 'string' && path.basename(p) === which + '.json') {
+  if (fd === targetFd && fd !== null) {
     // A cut-off write: part of the file is on disk when the error comes.
-    realWriteFile.call(fs, p, data.subarray(0, Math.floor(data.length / 2)), ...rest);
+    const data = rest[0];
+    realWriteSync.call(fs, fd, data, 0, Math.floor(data.length / 2));
     throw fail();
   }
-  return realWriteFile.call(fs, p, data, ...rest);
+  return realWriteSync.call(fs, fd, ...rest);
 };
 `;
 
@@ -89,6 +89,9 @@ for (const failFile of ['records', 'chain', 'manifest']) {
     assert.equal(r.stdout.includes('Pack written'), false);
     // What is on disk must not pass as a finished pack.
     assert.equal(fs.existsSync(path.join(s.out, 'manifest.json')) && failFile !== 'manifest', false, 'no manifest on a pack that stopped before it');
+    // The file whose write failed is removed, not left half written.
+    if (failFile !== 'records') assert.equal(fs.existsSync(path.join(s.out, failFile + '.json')), false);
+    else assert.equal(fs.existsSync(path.join(s.out, 'records.jsonl')), false);
     const check = run(s, ['pack', '--check', s.out]);
     assert.equal(check.status, 1, 'the half pack is rejected: ' + check.stdout + check.stderr);
     assert.match(check.stdout + check.stderr, /does NOT check out/);
