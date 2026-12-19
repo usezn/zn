@@ -188,6 +188,7 @@ class VaultState {
   async _loadProject(project, key) {
     let p = this.projects.get(key);
     if (p) return p;
+    store.migrateLegacyProject(project, this.opts);
     const file = store.projectFile(project, this.opts);
     let data = await store.readEncrypted(file, this.identity);
     if (!data) data = { v: 1, created: new Date().toISOString(), counters: {}, tokens: {} };

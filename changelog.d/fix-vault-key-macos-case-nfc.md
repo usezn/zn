@@ -1,0 +1,2 @@
+### Fixed
+- On macOS the vault now keeps one token map per project folder even when the folder is reached with another letter case or an accented name spelled in another Unicode form (macOS treats these as the same folder). A map saved under the old key is moved to the new one the first time the project is opened; if both exist, the new one is kept, the old file is left alone and a one-line notice is printed. Windows and Linux are unchanged.

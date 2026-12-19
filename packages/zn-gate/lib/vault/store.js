@@ -60,7 +60,9 @@ function paths(opts) {
   };
 }
 
-function normalizeProject(project) {
+// The project path as it was keyed before macOS folding existed: lowercased on Windows only, never NFC.
+// Kept so a token map saved under that key can still be found (see migrateLegacyProject).
+function legacyNormalizeProject(project) {
   const p = String(project == null ? '' : project);
   if (path.isAbsolute(p)) {
     let r = path.resolve(p);
@@ -70,13 +72,67 @@ function normalizeProject(project) {
   return p;
 }
 
+// Same folder, same key: macOS volumes ignore case and treat NFC and NFD spellings as one name, so on darwin
+// an absolute path is folded to NFC lower case (the same rule the gate uses for darwin paths). Windows
+// lowercases as before; on Linux the path is kept exactly.
+function normalizeProject(project) {
+  const p = String(project == null ? '' : project);
+  if (path.isAbsolute(p)) {
+    let r = path.resolve(p);
+    if (process.platform === 'win32') r = r.toLowerCase();
+    else if (process.platform === 'darwin') r = r.normalize('NFC').toLowerCase();
+    return trimTrailing(r, '\\/') || r;
+  }
+  return p;
+}
+
+function hashProject(normalized) {
+  return crypto.createHash('sha256').update('zn-project-v1\0' + normalized).digest('hex').slice(0, 32);
+}
+
 /** Stable, non-reversible file key for a project (hash of its path or id). */
 function projectKey(project) {
-  return crypto.createHash('sha256').update('zn-project-v1\0' + normalizeProject(project)).digest('hex').slice(0, 32);
+  return hashProject(normalizeProject(project));
+}
+
+/** The key older versions used for the same project (differs from projectKey only on macOS). */
+function legacyProjectKey(project) {
+  return hashProject(legacyNormalizeProject(project));
 }
 
 function projectFile(project, opts) {
   return path.join(paths(opts).vaultDir, projectKey(project) + '.age');
+}
+
+function legacyProjectFile(project, opts) {
+  return path.join(paths(opts).vaultDir, legacyProjectKey(project) + '.age');
+}
+
+/**
+ * Bring a token map saved under the old key to the current one. Returns 'none' (nothing to do),
+ * 'migrated', or 'both' (both files exist: the current one wins and the old one is left alone, with a
+ * one-line notice). The map is linked to the new name and then the old name is removed, so a failure
+ * never loses the file and an existing current file is never overwritten.
+ */
+function migrateLegacyProject(project, opts) {
+  const oldFile = legacyProjectFile(project, opts);
+  const newFile = projectFile(project, opts);
+  if (oldFile === newFile) return 'none';
+  if (!fs.existsSync(oldFile)) return 'none';
+  if (fs.existsSync(newFile)) {
+    process.stderr.write('zn-gate: vault has a token map under an old project key and one under the current key; using the current one and leaving the old file untouched\n');
+    return 'both';
+  }
+  try {
+    fs.linkSync(oldFile, newFile);
+  } catch (err) {
+    if (err && err.code === 'EEXIST') return 'both';
+    // No hard links here: keep the old file where it is.
+    process.stderr.write('zn-gate: vault could not move a token map to its new project key; the old file is kept\n');
+    return 'none';
+  }
+  try { fs.unlinkSync(oldFile); } catch (err) { /* both names point to the same data; harmless */ }
+  return 'migrated';
 }
 
 /* ------------------------------------------------------------------ */
@@ -297,7 +353,11 @@ function pruneStale(opts) {
 
 /** Forget one project's token map (zn-gate scrub forget). */
 function forgetProject(project, opts) {
-  try { fs.unlinkSync(projectFile(project, opts)); return true; } catch (err) { return false; }
+  let done = false;
+  for (const f of new Set([projectFile(project, opts), legacyProjectFile(project, opts)])) {
+    try { fs.unlinkSync(f); done = true; } catch (err) { /* not there */ }
+  }
+  return done;
 }
 
 function touch(file) {
@@ -310,6 +370,9 @@ module.exports = {
   paths,
   projectKey,
   projectFile,
+  legacyProjectKey,
+  legacyProjectFile,
+  migrateLegacyProject,
   normalizeProject,
   ensureLayout,
   ensurePrivateDir,
