@@ -14,7 +14,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `zn start` now names the audit database file and the likely cause when another zn process holds it, and says how to stop that process or use a different file with `--db-path`.
 
 ### Changed
-- The tested Codex CLI version is now 0.179.0, so `zn-gate check` no longer reports it as newer than the tested version. The offline hook scenarios were re-run on it; three of them did not pass on this host on either version.
 - CI: the release dry run now builds the static hook launcher and checks it inside the npm tarball the same way a tag build does, so a launcher problem shows up before the tag. Nothing from a dry run is signed, published or uploaded outside the workflow run.
 - SECURITY.md: the Security Hall of Fame now lists a report received on or after 18 December 2026 only when it is valid, in scope, shows a security impact we can reproduce and is Medium severity or higher. Informational reports and hardening suggestions are thanked in the changelog and the release notes. Earlier entries stay as they are.
 
