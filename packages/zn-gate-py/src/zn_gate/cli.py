@@ -852,7 +852,7 @@ def _is_link(path: str) -> bool:
     return stat.S_ISLNK(st.st_mode) or bool(getattr(st, "st_file_attributes", 0) & _WINDOWS_REPARSE_POINT)
 
 
-def _write_export_output(path: str, content: str) -> None:
+def _write_export_output(path: str, content: bytes) -> None:
     """Writes content to the --output file without ever opening that path for writing. The export goes to a new
     temporary file in the same folder (created exclusively, owner-only), and the path is then replaced in one atomic
     step. Replacing swaps the directory entry itself: a link planted at the path after any check is replaced, never
@@ -863,8 +863,9 @@ def _write_export_output(path: str, content: str) -> None:
     folder = os.path.dirname(os.path.abspath(path))
     fd, tmp = tempfile.mkstemp(prefix=".zn-export-", suffix=".tmp", dir=folder)
     try:
-        # newline="" keeps \n on Windows too, as the Node package writes it.
-        with os.fdopen(fd, "w", encoding="utf-8", newline="") as out_file:
+        # Binary mode: the bytes on disk are exactly the bytes that were hashed and signed, and \n stays
+        # \n on Windows too, as the Node package writes it.
+        with os.fdopen(fd, "wb") as out_file:
             out_file.write(content)
             out_file.flush()
             os.fsync(out_file.fileno())
@@ -1107,7 +1108,7 @@ def _run_evidence_actions(args: argparse.Namespace) -> int:
 
     if output:
         try:
-            _write_export_output(output, out_content)
+            _write_export_output(output, out_bytes)
         except _LinkRefused:
             print(_LINK_REFUSAL.format(p=output), file=sys.stderr)
             return 2
@@ -1347,7 +1348,7 @@ def cmd_evidence(args: argparse.Namespace) -> int:
             print(recovery_hint(), file=sys.stderr)
         if getattr(args, "output", None):
             try:
-                _write_export_output(args.output, out_content)
+                _write_export_output(args.output, out_content.encode("utf-8", errors="replace"))
             except _LinkRefused:
                 print(_LINK_REFUSAL.format(p=args.output), file=sys.stderr)
                 return 2

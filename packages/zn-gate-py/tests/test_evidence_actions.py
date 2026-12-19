@@ -610,7 +610,7 @@ def test_openssl_trust_refuses_batch_wrappers_and_relative_paths_on_windows():
 
 
 OWNER_SID = "S-1-5-21-111-222-333-1001"
-OWNER_ONLY = "D:PAI(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;" + OWNER_SID + ")"
+OWNER_ONLY = "O:" + OWNER_SID + "G:SYD:PAI(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;" + OWNER_SID + ")"
 SHARED = OWNER_ONLY + "(A;;FR;;;BU)"
 
 
@@ -1137,7 +1137,7 @@ def test_windows_acl_tools_ignore_a_hostile_systemroot(tmp_path, monkeypatch):
         if "WindowsIdentity" in script:
             out = OWNER_SID
         elif "GetSecurityDescriptorSddlForm" in script:
-            out = "O:" + OWNER_SID + "G:" + OWNER_SID + OWNER_ONLY
+            out = OWNER_ONLY
         else:
             out = ""
         return subprocess.CompletedProcess(argv, 0, stdout=out, stderr="")
@@ -1499,3 +1499,65 @@ def test_trust_local_sids_hook_result_is_validated():
             assert trust._local_windows_account_sids() is None
     finally:
         trust._reset_windows_acl_test_hooks()
+
+
+OTHER_OWNER = "S-1-5-21-111-222-333-1002"
+
+
+def test_windows_key_owned_by_another_account_is_refused(tmp_path):
+    from zn_gate import evidence_trust as trust
+
+    key_dir = tmp_path / "keys"
+    key_dir.mkdir()
+    key_file = key_dir / "export.key"
+    key_file.write_text("x", encoding="utf-8")
+    other_owned = OWNER_ONLY.replace("O:" + OWNER_SID, "O:" + OTHER_OWNER, 1)
+    no_owner = OWNER_ONLY.split("G:SY", 1)[1]
+    try:
+        for sddl, why in ((other_owned, "owner is " + OTHER_OWNER), (no_owner, "owner is unknown")):
+            trust._set_windows_acl_test_hooks(platform="nt", user_sid=lambda: OWNER_SID, read_sddl=lambda p, s=sddl: s)
+            for target, is_dir in ((key_file, False), (key_dir, True)):
+                with pytest.raises(ValueError, match=why):
+                    trust.assert_owner_only_access(target, is_dir=is_dir)
+        # SYSTEM and Administrators may own the key (an elevated shell creates files owned by Administrators).
+        for owner in ("SY", "BA"):
+            sddl = OWNER_ONLY.replace("O:" + OWNER_SID, "O:" + owner, 1)
+            trust._set_windows_acl_test_hooks(platform="nt", user_sid=lambda: OWNER_SID, read_sddl=lambda p, s=sddl: s)
+            trust.assert_owner_only_access(key_file)
+            trust.assert_owner_only_access(key_dir, is_dir=True)
+    finally:
+        trust._reset_windows_acl_test_hooks()
+
+
+def test_windows_folder_above_key_owned_by_another_account_is_refused(tmp_path):
+    from zn_gate import evidence_trust as trust
+
+    key_dir = tmp_path / "keys"
+    key_dir.mkdir()
+    above = str(tmp_path)
+    other_owned = OWNER_ONLY.replace("O:" + OWNER_SID, "O:" + OTHER_OWNER, 1)
+    no_owner = OWNER_ONLY.split("G:SY", 1)[1]
+    try:
+        for sddl, why in ((other_owned, "owned by " + OTHER_OWNER), (no_owner, "owner of .* is unknown")):
+            trust._set_windows_acl_test_hooks(platform="nt", user_sid=lambda: OWNER_SID,
+                                              read_sddl=lambda p, s=sddl: s if p == above else OWNER_ONLY)
+            with pytest.raises(ValueError, match=why):
+                trust.assert_ancestors_not_replaceable_windows(key_dir)
+        # TrustedInstaller, SYSTEM and Administrators own system folders such as C:\ and C:\Users.
+        for owner in ("SY", "BA", trust.SID_TRUSTED_INSTALLER):
+            sddl = OWNER_ONLY.replace("O:" + OWNER_SID, "O:" + owner, 1)
+            trust._set_windows_acl_test_hooks(platform="nt", user_sid=lambda: OWNER_SID,
+                                              read_sddl=lambda p, s=sddl: s)
+            trust.assert_ancestors_not_replaceable_windows(key_dir)
+    finally:
+        trust._reset_windows_acl_test_hooks()
+
+
+def test_export_file_bytes_equal_the_signed_bytes_for_a_lone_surrogate(tmp_path):
+    from zn_gate import cli as zcli
+
+    content = "{\"note\": \"a\\ud800 b \udc80\"}\n"
+    expected = content.encode("utf-8", errors="replace")
+    out = tmp_path / "export.json"
+    zcli._write_export_output(str(out), expected)
+    assert out.read_bytes() == expected

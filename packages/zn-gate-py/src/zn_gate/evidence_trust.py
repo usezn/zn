@@ -105,17 +105,23 @@ def assert_owner_only_access(target_path: str | Path, *, is_dir: bool = False) -
             raise ValueError(f"Refused {kind}: its Windows ACL could not be parsed ({e}): {target_path}") from None
         if offender is not None:
             raise ValueError(f"Refused {kind} with a Windows ACL that grants access to {offender}: {target_path}")
+        # The owner can always re-permission the object, whatever the DACL says: it must be the current
+        # account, SYSTEM or Administrators. An SDDL without an owner is refused (fail closed).
+        issues = _winacl.owner_problems(sddl, user_sid, _local_windows_account_sids)
+        if issues:
+            raise ValueError(f"Refused {kind} with an unsafe Windows owner ({'; '.join(issues[:2])}): {target_path}")
 
 
 def assert_ancestors_not_replaceable_windows(dir_path: str | Path) -> None:
-    """Windows: no folder above dir_path may let an account other than the current one, SYSTEM,
-    Administrators or TrustedInstaller delete, rename or re-permission what it holds, because that
-    would let them swap the whole key folder after the checks. Fails closed (ValueError)."""
+    """Windows: no folder above dir_path may be owned by, or let, an account other than the current
+    one, SYSTEM, Administrators or TrustedInstaller delete, rename or re-permission what it holds,
+    because that would let them swap the whole key folder after the checks. Fails closed (ValueError)."""
     try:
         user_sid = _current_windows_user_sid()
     except Exception as e:  # noqa: BLE001 - any failure refuses the key
         raise ValueError(f"Refused key folder: the current account could not be read ({e}): {dir_path}") from None
     trusted = {user_sid.upper(), SID_SYSTEM, SID_ADMINISTRATORS, SID_TRUSTED_INSTALLER, SID_OWNER_RIGHTS, SID_CREATOR_OWNER}
+    trusted_owners = {user_sid.upper(), SID_SYSTEM, SID_ADMINISTRATORS, SID_TRUSTED_INSTALLER}
     local = _winacl._once(_local_windows_account_sids)
     lexical = os.path.abspath(str(dir_path))
     chains = _path_chain(lexical)
@@ -133,6 +139,15 @@ def assert_ancestors_not_replaceable_windows(dir_path: str | Path) -> None:
             aces = parse_sddl_dacl(sddl)
         except Exception as e:  # noqa: BLE001 - any failure refuses the key
             raise ValueError(f"Refused key folder: the Windows ACL of {anc} could not be checked ({e}): {dir_path}") from None
+        # The owner of a folder can re-permission it and then replace what it holds, whatever its DACL says.
+        owner = _winacl._parse_sddl(sddl)["owner"]
+        if not owner:
+            raise ValueError(f"Refused key folder: the owner of {anc} is unknown: {dir_path}")
+        if _winacl._norm(owner, user_sid, local) not in trusted_owners:
+            raise ValueError(
+                f"Refused key folder: {anc} is owned by {owner}, who could re-permission it and swap "
+                f"the signing key folder: {dir_path}"
+            )
         for ace in aces:
             if ace["type"] in _DENY_ACE_TYPES or ace["inherit_only"]:
                 continue
