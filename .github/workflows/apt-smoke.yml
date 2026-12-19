@@ -1,0 +1,133 @@
+# Runs the README's apt install steps for the Python package (venv and pipx) on Debian and Ubuntu 22.04, nightly and on manual runs.
+name: apt install smoke (Python)
+
+# The READMEs and the install matrix tell Debian and Ubuntu users to run `apt install python3-venv python3-pip`
+# (or `apt install pipx`) before installing the Python package. CI runs Python only on the runner's own Ubuntu,
+# which already has them. This workflow builds the wheel on the runner with the hash-pinned build tools, then in
+# Debian 12, Debian 13 and Ubuntu 22.04 containers (images pinned by digest) runs those apt commands, installs the
+# wheel offline into a virtual environment and with pipx, and checks the version line and `zn-gate test`.
+# Not a required check.
+on:
+  pull_request:
+    branches: [ next, main, 'release/**' ]
+    paths:
+      - 'packages/zn-gate-py/pyproject.toml'
+      - '.github/workflows/apt-smoke.yml'
+  schedule:
+    - cron: '25 7 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A new push to a pull request cancels the run still going for it. Other runs always complete.
+concurrency:
+  group: apt-smoke-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  apt:
+    name: Python install on ${{ matrix.os.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        # Digests of the multi-architecture image indexes. Ubuntu 22.04 ships Python 3.10, the oldest supported.
+        os:
+          - { name: 'Debian 12', image: 'debian:12@sha256:b67460dbc208490b4a9bc304fbf64bdbba683ac535343686e2fe5639eeffd9e6' }
+          - { name: 'Debian 13', image: 'debian:13@sha256:a6a49c76a9f57125e5351d1fabd20e68b6ee5a0d4a2346dc95e793f240f081c9' }
+          - { name: 'Ubuntu 22.04', image: 'ubuntu:22.04@sha256:f8094bc50f643efc04935a4bc01e4050c7e117cfaefc6653c8215aa876f7762f' }
+    steps:
+      - name: Harden the runner (egress audit)
+        uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+      - name: Build the wheel
+        run: |
+          set -euo pipefail
+          python -m pip install --disable-pip-version-check --no-cache-dir --require-hashes --no-deps --requirement .github/pip-bootstrap-requirements.txt
+          python -m pip install --require-hashes -r .github/release-requirements.txt
+          python -m build --no-isolation --wheel packages/zn-gate-py --outdir "$RUNNER_TEMP/dist"
+          ls -l "$RUNNER_TEMP/dist"
+      - name: Run the README apt steps and install the wheel
+        env:
+          IMAGE: ${{ matrix.os.image }}
+        run: | # zizmor: ignore[adhoc-packages] the apt packages are the ones the README tells users to install, in a throwaway container; the wheel was built by this job
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/dist/smoke.sh" <<'SMOKE'
+          set -eu
+          export DEBIAN_FRONTEND=noninteractive
+          . /etc/os-release
+          echo "$PRETTY_NAME"
+          # The README's commands, without sudo (the container runs as root).
+          apt-get update -qq
+          apt-get install -y -qq python3-venv python3-pip pipx > /dev/null
+          python3 --version
+          wheel="$(ls /dist/zn_gate-*.whl)"
+          expected="$(basename "$wheel" | cut -d- -f2)"
+          check() {
+            line="$("$1" --version)"
+            echo "$line"
+            case "$line" in "zn-gate $expected "*) ;; *) echo "unexpected version output, expected zn-gate $expected"; exit 1 ;; esac
+            "$1" test "please summarize this quarter's revenue by region"
+          }
+          cd /root
+          # Virtual environment, as in the README (offline: the wheel has no dependencies).
+          python3 -m venv .venv
+          .venv/bin/pip install --no-index --disable-pip-version-check "$wheel"
+          check .venv/bin/zn-gate
+          # pipx, as in the README; ensurepath only edits shell profiles, so the binary is called by its path.
+          pipx install "$wheel"
+          pipx ensurepath
+          check /root/.local/bin/zn-gate
+          SMOKE
+          docker run --rm -v "$RUNNER_TEMP/dist:/dist:ro" "$IMAGE" sh /dist/smoke.sh
+
+  # Opens one issue when a scheduled run of this workflow fails or a job is cancelled, or adds a comment to the open
+  # one, so a failure that only shows in the Actions tab is still seen. It uses the run's own token (issues: write on
+  # this job only) and no secrets, and it needs no checkout: gh reads the repository name from GH_REPO.
+  alert-on-scheduled-failure:
+    name: open or update the scheduled failure issue
+    if: always() && github.repository == 'usezn/zn' && github.event_name == 'schedule' && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
+    needs: [apt]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      ISSUE_TITLE: apt install smoke (Python) scheduled run failed
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - name: Harden the runner (egress audit)
+        uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
+        with:
+          egress-policy: audit
+      - name: Open or update the failure issue
+        shell: bash
+        run: |
+          set -euo pipefail
+          number="$(gh issue list --state open --limit 100 --json number,title --jq '.[] | select(.title == "apt install smoke (Python) scheduled run failed") | .number' | head -n 1)"
+          cat > "$RUNNER_TEMP/body.md" <<BODY
+          The scheduled run of the "apt install smoke (Python)" workflow failed: ${RUN_URL}
+
+          Open the run to see the job that failed or was cancelled. A job that was cancelled hit its time limit or lost its runner:
+          run the workflow again before looking for a cause in the code.
+
+          This issue stays open until someone closes it. Each later failed scheduled run adds a comment with its link.
+          BODY
+          if [ -n "$number" ]; then
+            gh issue comment "$number" --body-file "$RUNNER_TEMP/body.md"
+            echo "Commented on issue #$number"
+          else
+            gh issue create --title "$ISSUE_TITLE" --body-file "$RUNNER_TEMP/body.md"
+          fi
