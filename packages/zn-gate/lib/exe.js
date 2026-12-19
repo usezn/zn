@@ -492,15 +492,30 @@ function isInterpreterPath(file) {
 }
 
 /*
+ * The Windows system folder (normally C:\Windows), from the kernel's \\SystemRoot link. Never taken from the SystemRoot,
+ * SYSTEMROOT or windir environment variables: the agent that runs zn controls those through the project settings. It is
+ * resolved twice, so a drive letter remapped in this logon session is refused too. The path, or null (also on every
+ * other system).
+ */
+function systemRootDir() {
+  if (process.platform !== 'win32') return null;
+  let root;
+  try { root = fs.realpathSync.native('\\\\?\\GLOBALROOT\\SystemRoot'); } catch (_) { return null; }
+  if (!/^[A-Za-z]:\\[^%!"]+$/.test(root)) return null;
+  try { if (fs.realpathSync.native(root).toLowerCase() !== root.toLowerCase()) return null; } catch (_) { return null; }
+  return root;
+}
+
+/*
  * The system PowerShell (Windows PowerShell 5.1), from the kernel's \\SystemRoot link, as broker/run.js finds
  * cmd.exe: never from SystemRoot, PATH or the current directory, which the agent that runs zn controls. It is
  * resolved twice, so a drive letter remapped in this logon session is refused too. The path, or null (also on
  * every other system).
  */
 function systemPowerShell() {
-  if (process.platform !== 'win32') return null;
-  let ps;
-  try { ps = fs.realpathSync.native('\\\\?\\GLOBALROOT\\SystemRoot\\System32\\WindowsPowerShell\\v1.0\\powershell.exe'); } catch (_) { return null; }
+  const root = systemRootDir();
+  if (!root) return null;
+  const ps = path.win32.join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
   if (!/^[A-Za-z]:\\[^%!"]+\\System32\\WindowsPowerShell\\v1\.0\\powershell\.exe$/i.test(ps)) return null;
   try { if (fs.realpathSync.native(ps).toLowerCase() !== ps.toLowerCase()) return null; } catch (_) { return null; }
   return ps;
@@ -535,6 +550,7 @@ module.exports = { programInProject,
   trustedPath,
   programEnv,
   findProgram,
+  systemRootDir,
   systemPowerShell,
   systemPsModulePath,
   psEnv,

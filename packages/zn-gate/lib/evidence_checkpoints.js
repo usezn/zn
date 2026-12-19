@@ -5,6 +5,7 @@ const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const { execFileSync } = require('child_process');
+const { systemRootDir } = require('./exe');
 
 const ALGORITHM = 'ed25519+ml-dsa-65';
 const ED25519_SPKI_LEN = 44;
@@ -415,7 +416,7 @@ const FILE_WRITE_RIGHTS = 0x2 | 0x4 | 0x10000 | 0x40000 | 0x80000 | 0x2000000 | 
 const DIR_WRITE_RIGHTS = 0x40 | 0x10000 | 0x40000 | 0x80000 | 0x2000000 | 0x10000000 | 0x40000000;
 const DENY_ACE_TYPES = new Set(['D', 'OD', 'XD']);
 
-const _winHooks = { platform: null, readSddl: null, userSid: null, setDirAcl: null };
+const _winHooks = { platform: null, readSddl: null, userSid: null, setDirAcl: null, systemRoot: null };
 let _cachedWinUserSid = null;
 function _setWindowsAclTestHooks(hooks) {
   Object.assign(_winHooks, hooks || {});
@@ -426,15 +427,19 @@ function _resetWindowsAclTestHooks() {
   _winHooks.readSddl = null;
   _winHooks.userSid = null;
   _winHooks.setDirAcl = null;
+  _winHooks.systemRoot = null;
   _cachedWinUserSid = null;
 }
 function isWindowsPlatform() {
   return (_winHooks.platform || process.platform) === 'win32';
 }
 
+// whoami.exe and icacls.exe come from the kernel's system folder (lib/exe.js systemRootDir), never from SystemRoot,
+// SYSTEMROOT or windir, which the project settings can set. When the folder cannot be found the tool is not run.
 function windowsSystemTool(exeName) {
-  const sysRoot = process.env.SystemRoot && path.win32.isAbsolute(process.env.SystemRoot) ? process.env.SystemRoot : 'C:\\Windows';
-  return path.win32.join(sysRoot, 'System32', exeName);
+  const root = typeof _winHooks.systemRoot === 'function' ? _winHooks.systemRoot() : systemRootDir();
+  if (!root) throw new Error(`the Windows system folder could not be found, so ${exeName} was not run`);
+  return path.win32.join(root, 'System32', exeName);
 }
 
 function currentWindowsUserSid() {
@@ -2214,6 +2219,7 @@ module.exports = {
   _withSidecarLock: withSidecarLock, // test seam
   _setWindowsAclTestHooks,
   _resetWindowsAclTestHooks,
+  _windowsSystemTool: windowsSystemTool, // test seam
   _resetBackendCache,
   _resetAutoBackoff,
   generateHybridKeyPair,
