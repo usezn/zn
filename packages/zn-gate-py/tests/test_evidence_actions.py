@@ -1561,3 +1561,12 @@ def test_export_file_bytes_equal_the_signed_bytes_for_a_lone_surrogate(tmp_path)
     out = tmp_path / "export.json"
     zcli._write_export_output(str(out), expected)
     assert out.read_bytes() == expected
+
+
+def test_export_writer_takes_text_with_the_same_encoding_as_bytes(tmp_path):
+    from zn_gate import cli as zcli
+
+    text = "{\"note\": \"a \udc80 b\"}\n"
+    out = tmp_path / "export.json"
+    zcli._write_export_output(str(out), text)
+    assert out.read_bytes() == text.encode("utf-8", errors="replace")

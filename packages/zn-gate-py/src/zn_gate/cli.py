@@ -852,7 +852,7 @@ def _is_link(path: str) -> bool:
     return stat.S_ISLNK(st.st_mode) or bool(getattr(st, "st_file_attributes", 0) & _WINDOWS_REPARSE_POINT)
 
 
-def _write_export_output(path: str, content: bytes) -> None:
+def _write_export_output(path: str, content: bytes | str) -> None:
     """Writes content to the --output file without ever opening that path for writing. The export goes to a new
     temporary file in the same folder (created exclusively, owner-only), and the path is then replaced in one atomic
     step. Replacing swaps the directory entry itself: a link planted at the path after any check is replaced, never
@@ -860,6 +860,9 @@ def _write_export_output(path: str, content: bytes) -> None:
     temporary file is removed and the path is left as it was. Raises _LinkRefused for a link; other problems raise OSError."""
     if _is_link(path):
         raise _LinkRefused(path)
+    if isinstance(content, str):
+        # Same encoding and error handler as the signed bytes and the stdout output.
+        content = content.encode("utf-8", errors="replace")
     folder = os.path.dirname(os.path.abspath(path))
     fd, tmp = tempfile.mkstemp(prefix=".zn-export-", suffix=".tmp", dir=folder)
     try:
