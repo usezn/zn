@@ -136,12 +136,19 @@ fn lock_at(file_path: &Path) -> Result<GatewayLock> {
     }
 }
 
+/// Child processes are forked while other tests hold locks; until the child calls exec it
+/// shares those open files, so a lock would look held for a moment. Tests that hold a lock
+/// take this for reading, tests that spawn children take it for writing.
+#[cfg(test)]
+static FORK_GUARD: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn a_second_gateway_on_the_same_folder_is_refused() {
+        let _guard = FORK_GUARD.read().unwrap_or_else(|e| e.into_inner());
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("zn.db").to_string_lossy().to_string();
         let first = acquire(&db).unwrap().expect("first gateway gets the lock");
@@ -160,6 +167,7 @@ mod tests {
 
     #[test]
     fn different_folders_do_not_block_each_other() {
+        let _guard = FORK_GUARD.read().unwrap_or_else(|e| e.into_inner());
         let a = tempfile::tempdir().unwrap();
         let b = tempfile::tempdir().unwrap();
         let _la = acquire(&a.path().join("zn.db").to_string_lossy()).unwrap();
@@ -170,6 +178,7 @@ mod tests {
 
     #[test]
     fn a_refused_start_leaves_the_token_file_alone() {
+        let _guard = FORK_GUARD.read().unwrap_or_else(|e| e.into_inner());
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("zn.db").to_string_lossy().to_string();
         let token = crate::tenants::ws_token_file_for(&db);
@@ -184,6 +193,7 @@ mod tests {
 
     #[test]
     fn a_second_in_memory_start_in_the_same_folder_is_refused() {
+        let _guard = FORK_GUARD.read().unwrap_or_else(|e| e.into_inner());
         // the lock sits in the folder where the token file lands for in-memory paths
         for form in [":memory:", "file::memory:", "file:x?mode=memory"] {
             let (lock, in_memory) = lock_path_for(form).expect(form);
@@ -213,6 +223,7 @@ mod tests {
 
     #[test]
     fn a_file_name_that_starts_with_a_colon_is_locked() {
+        let _guard = FORK_GUARD.read().unwrap_or_else(|e| e.into_inner());
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join(":audit.db").to_string_lossy().to_string();
         let first = acquire(&db).unwrap().expect("a real file takes the lock");
@@ -230,6 +241,7 @@ mod tests {
 
     #[test]
     fn file_uris_lock_the_real_data_folder() {
+        let _guard = FORK_GUARD.read().unwrap_or_else(|e| e.into_inner());
         assert_eq!(
             database_path("file:data/zn.db?cache=shared").as_deref(),
             Some("data/zn.db")
@@ -274,6 +286,7 @@ mod fail_closed_tests {
 
     #[test]
     fn a_lock_path_that_is_a_directory_is_an_error() {
+        let _guard = FORK_GUARD.read().unwrap_or_else(|e| e.into_inner());
         let tmp = tempfile::tempdir().unwrap();
         let lock = tmp.path().join(LOCK_FILE_NAME);
         std::fs::create_dir(&lock).unwrap();
@@ -288,6 +301,7 @@ mod fail_closed_tests {
 
     #[test]
     fn a_data_folder_that_is_a_file_is_an_error() {
+        let _guard = FORK_GUARD.read().unwrap_or_else(|e| e.into_inner());
         let tmp = tempfile::tempdir().unwrap();
         let blocker = tmp.path().join("not-a-folder");
         std::fs::write(&blocker, b"x").unwrap();
@@ -297,6 +311,7 @@ mod fail_closed_tests {
 
     #[test]
     fn a_read_only_folder_is_an_error_and_creates_no_lock_file() {
+        let _guard = FORK_GUARD.read().unwrap_or_else(|e| e.into_inner());
         if running_as_root() {
             eprintln!("skipped: running as root, which ignores directory permissions");
             return;
@@ -316,6 +331,7 @@ mod fail_closed_tests {
 
     #[test]
     fn a_read_only_lock_file_is_an_error() {
+        let _guard = FORK_GUARD.read().unwrap_or_else(|e| e.into_inner());
         if running_as_root() {
             eprintln!("skipped: running as root, which ignores file permissions");
             return;
@@ -333,6 +349,7 @@ mod fail_closed_tests {
 
     #[test]
     fn a_held_lock_is_reported_as_an_error_with_the_file_untouched() {
+        let _guard = FORK_GUARD.read().unwrap_or_else(|e| e.into_inner());
         let tmp = tempfile::tempdir().unwrap();
         let lock = tmp.path().join(LOCK_FILE_NAME);
         let first = lock_at(&lock).unwrap();
@@ -340,5 +357,107 @@ mod fail_closed_tests {
         assert!(err.to_string().contains("another zn gateway"), "{err}");
         drop(first);
         assert!(lock_at(&lock).is_ok());
+    }
+}
+
+/// Lock behaviour across real processes: a holder that is killed, and several
+/// processes starting at once. The children are this test binary re-run on one
+/// hidden test (`child_holder`), so no external tool is needed.
+#[cfg(all(test, unix))]
+mod process_tests {
+    use super::*;
+    use std::io::{BufRead, BufReader};
+    use std::process::{Child, Command, Stdio};
+
+    const DIR_VAR: &str = "ZN_LOCK_TEST_CHILD_DIR";
+
+    /// Not a real test: it does nothing unless a parent test starts it as a child.
+    /// The child tries the lock, reports LOCKED or REFUSED, and a holder then waits
+    /// until the parent kills it.
+    #[test]
+    fn child_holder() {
+        let Ok(dir) = std::env::var(DIR_VAR) else {
+            return;
+        };
+        let lock = Path::new(&dir).join(LOCK_FILE_NAME);
+        match lock_at(&lock) {
+            Ok(_held) => {
+                println!("ZN-CHILD-LOCKED");
+                std::thread::sleep(std::time::Duration::from_secs(120));
+            }
+            Err(_) => println!("ZN-CHILD-REFUSED"),
+        }
+    }
+
+    fn spawn_child(dir: &Path) -> Child {
+        let name = format!(
+            "{}::child_holder",
+            module_path!().split_once("::").expect("module path").1
+        );
+        Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &name, "--nocapture", "--test-threads=1"])
+            .env(DIR_VAR, dir)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn child test process")
+    }
+
+    /// The child's verdict line: LOCKED or REFUSED.
+    fn verdict(child: &mut Child) -> String {
+        let out = child.stdout.take().expect("child stdout");
+        for line in BufReader::new(out).lines() {
+            let line = line.unwrap_or_default();
+            if let Some(i) = line.find("ZN-CHILD-") {
+                return line[i..].to_string();
+            }
+        }
+        panic!("child ended without a verdict");
+    }
+
+    #[test]
+    fn a_lock_left_by_a_killed_process_is_free_again() {
+        let _guard = FORK_GUARD.write().unwrap_or_else(|e| e.into_inner());
+        let tmp = tempfile::tempdir().unwrap();
+        let mut child = spawn_child(tmp.path());
+        assert_eq!(verdict(&mut child), "ZN-CHILD-LOCKED");
+        // while the holder lives, this process is refused
+        let lock = tmp.path().join(LOCK_FILE_NAME);
+        let err = lock_at(&lock).expect_err("the live holder keeps the lock");
+        assert!(err.to_string().contains("another zn gateway"), "{err}");
+        // kill the holder the hard way: no destructor, no cleanup
+        child.kill().unwrap();
+        child.wait().unwrap();
+        // the lock file is still on disk, but the lock died with the process
+        assert!(lock.exists(), "a killed holder leaves its lock file behind");
+        let db = tmp.path().join("zn.db").to_string_lossy().to_string();
+        assert!(acquire(&db).unwrap().is_some(), "stale lock must recover");
+    }
+
+    #[test]
+    fn a_leftover_lock_file_with_content_does_not_block_a_start() {
+        let _guard = FORK_GUARD.write().unwrap_or_else(|e| e.into_inner());
+        let tmp = tempfile::tempdir().unwrap();
+        let lock = tmp.path().join(LOCK_FILE_NAME);
+        std::fs::write(&lock, "pid 999999 fake leftover").unwrap();
+        let held = lock_at(&lock).expect("an unlocked leftover file is not a lock");
+        assert!(lock_at(&lock).is_err());
+        drop(held);
+    }
+
+    #[test]
+    fn processes_starting_at_once_leave_exactly_one_holder() {
+        let _guard = FORK_GUARD.write().unwrap_or_else(|e| e.into_inner());
+        let tmp = tempfile::tempdir().unwrap();
+        let mut children: Vec<Child> = (0..4).map(|_| spawn_child(tmp.path())).collect();
+        let verdicts: Vec<String> = children.iter_mut().map(verdict).collect();
+        for c in children.iter_mut() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+        let locked = verdicts.iter().filter(|v| *v == "ZN-CHILD-LOCKED").count();
+        let refused = verdicts.iter().filter(|v| *v == "ZN-CHILD-REFUSED").count();
+        assert_eq!(locked, 1, "{verdicts:?}");
+        assert_eq!(refused, 3, "{verdicts:?}");
     }
 }

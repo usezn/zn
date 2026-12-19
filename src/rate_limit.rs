@@ -119,3 +119,64 @@ mod tests {
         assert!(config.limiter().check_key(&ip).is_ok());
     }
 }
+
+/// Edge cases of the limiter. The clock cannot be replaced: `build` returns a limiter on
+/// governor's default monotonic clock and takes no clock argument, so "the wall clock goes
+/// backwards" has no input here. That clock never moves back, which is what makes the
+/// limiter safe against it; testing a backwards step would need a source change that lets
+/// `build` take a clock.
+#[cfg(test)]
+mod edge_tests {
+    use super::*;
+    use std::net::IpAddr;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn a_limit_of_one_allows_one_request_and_then_refuses() {
+        let config = build(true, 1).unwrap().unwrap();
+        let ip: IpAddr = "198.51.100.1".parse().unwrap();
+        assert!(config.limiter().check_key(&ip).is_ok());
+        for _ in 0..3 {
+            assert!(config.limiter().check_key(&ip).is_err());
+        }
+    }
+
+    #[test]
+    fn the_largest_limit_builds_without_panicking() {
+        let config = build(true, u32::MAX).unwrap().unwrap();
+        let ip: IpAddr = "198.51.100.2".parse().unwrap();
+        assert!(config.limiter().check_key(&ip).is_ok());
+    }
+
+    #[test]
+    fn a_burst_from_many_threads_never_passes_more_than_the_limit() {
+        // 50 per minute refills one slot every 1.2 s, so a burst this short may gain
+        // at most one or two slots on a slow machine.
+        let config = build(true, 50).unwrap().unwrap();
+        let ip: IpAddr = "198.51.100.3".parse().unwrap();
+        let allowed = AtomicUsize::new(0);
+        std::thread::scope(|s| {
+            for _ in 0..8 {
+                s.spawn(|| {
+                    for _ in 0..20 {
+                        if config.limiter().check_key(&ip).is_ok() {
+                            allowed.fetch_add(1, Ordering::SeqCst);
+                        }
+                    }
+                });
+            }
+        });
+        let n = allowed.load(Ordering::SeqCst);
+        assert!((50..=52).contains(&n), "allowed {n} of 160");
+    }
+
+    #[test]
+    fn ipv4_and_ipv6_peers_have_separate_buckets() {
+        let config = build(true, 1).unwrap().unwrap();
+        let v4: IpAddr = "203.0.113.1".parse().unwrap();
+        let v6: IpAddr = "2001:db8::1".parse().unwrap();
+        assert!(config.limiter().check_key(&v4).is_ok());
+        assert!(config.limiter().check_key(&v4).is_err());
+        assert!(config.limiter().check_key(&v6).is_ok());
+    }
+}

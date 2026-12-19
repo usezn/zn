@@ -24,3 +24,20 @@ mod tests {
         assert_eq!(first, Some(rustls::NamedGroup::X25519MLKEM768));
     }
 }
+
+/// This module reads no certificate, key or config file: it only installs the process
+/// default crypto provider, so a missing or unreadable TLS file cannot reach it. The
+/// failure that does exist here is a second install, which must not panic or replace the
+/// provider already in place.
+#[cfg(test)]
+mod install_tests {
+    use super::*;
+
+    #[test]
+    fn installing_twice_keeps_one_working_provider() {
+        install_default_crypto_provider();
+        install_default_crypto_provider();
+        let provider = rustls::crypto::CryptoProvider::get_default().expect("a default provider");
+        assert!(!provider.kx_groups.is_empty());
+    }
+}
