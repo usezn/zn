@@ -1,5 +1,8 @@
 // Tests for check-public-facts.mjs: run with `node --test .github/scripts/check-public-facts.test.mjs`.
-import { readFileSync } from 'node:fs';
+import { readFileSync, mkdtempSync, writeFileSync, mkdirSync, chmodSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { delimiter, dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { tmpdir } from 'node:os';
@@ -717,4 +720,112 @@ test('a sha pin in an excluded path or a non-checked file type is not checked', 
     'code.js': `// usezn/zn@${SHA_OLD} # v1.15.0\n`,
   });
   assert.deepEqual(errs, []);
+});
+
+// Rules the mutation review found without a test: the marketplace tag on a pre-release, every file of a text fact,
+// the usezn/zn#vX.Y.Z pin, the Package Version window, and the entry point (main) with a fixture repository.
+const RC_FACTS = { version: { value: '2.1.0-rc.1', files: [] }, docsVersion: { value: '2.0.0', files: [] } };
+const rcRun = (readme) => check(RC_FACTS, ['README.md'], (f) => {
+  if (f !== 'README.md') throw new Error('missing ' + f);
+  return readme;
+});
+
+test('on a pre-release, the marketplace tag without pluginVersion is the last final release, not the candidate', () => {
+  assert.deepEqual(rcRun('claude plugin marketplace add usezn/zn#plugin-v2.0.0\n'), []);
+  assert.match(rcRun('claude plugin marketplace add usezn/zn#plugin-v2.1.0-rc.1\n').join('\n'), /names the ref "plugin-v2\.1\.0-rc\.1", which is not the plugin tag plugin-v2\.0\.0/);
+});
+
+test('a text fact is checked in every file it lists, not only the first', () => {
+  const facts = { version: { value: '1.0.0', files: [] }, text: [{ id: 'agents', files: ['README.md', 'SECURITY.md'], must: ['Claude Code'] }] };
+  const files = { 'README.md': 'Works with Claude Code.\n', 'SECURITY.md': 'Security policy.\n' };
+  const errs = check(facts, Object.keys(files), (f) => {
+    if (!(f in files)) throw new Error('missing ' + f);
+    return files[f];
+  });
+  assert.deepEqual(errs, ['SECURITY.md: does not say "Claude Code" (agents)']);
+});
+
+test('a pin written as usezn/zn#vX.Y.Z in the docs is checked like the other pins', () => {
+  const errs = run({ ...GOOD, 'README.md': GOOD['README.md'] + '\nnpm install github:usezn/zn#v1.9.0\n' });
+  assert.equal(errs.length, 1, errs.join('\n'));
+  assert.match(errs[0], /^README\.md:\d+: pins usezn\/zn#v1\.9\.0, public-facts\.json says 2\.0\.0$/);
+});
+
+test('the Package Version of a status sample is found a few lines above the Rules Version line', () => {
+  const doc = { 'docs/a.md': '```text\n  Package Version : 1.15.0\n  Scope : local\n  Mode : strict\n  Rules Version   : 2026-11-11.2 (scrub 2026-11-11.1, audit 2026-11-06.4)\n```\n' };
+  assert.deepEqual(checkStatusSamples(['docs/a.md'], readFrom(doc), readAt), [
+    'docs/a.md:5: the zn-gate status sample shows rules 2026-11-11.2 (scrub 2026-11-11.1, audit 2026-11-06.4); zn-gate 1.15.0 has 2026-10-28.1 (scrub 2026-10-24.1, audit 2026-10-23.8)',
+  ]);
+});
+
+// Entry point: the script run the way the workflow runs it, on a small git repository of fictitious files.
+// npm is replaced by a stub on PATH, so the tests stay offline. POSIX shell stubs: skipped on Windows.
+const SCRIPT = fileURLToPath(new URL('./check-public-facts.mjs', import.meta.url));
+const ENTRY = { skip: process.platform === 'win32' };
+
+/** A git repository holding the given files, committed; with tag, the commit also carries v1.15.0. */
+function fixtureRepo(files, { tag = false } = {}) {
+  const root = mkdtempSync(join(tmpdir(), 'zn-facts-repo-'));
+  for (const [f, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(root, f)), { recursive: true });
+    writeFileSync(join(root, f), text);
+  }
+  const git = (...args) => spawnSync('git', args, { cwd: root, encoding: 'utf8' });
+  git('init', '-q');
+  git('add', '-A');
+  git('-c', 'user.name=test', '-c', 'user.email=test@example.invalid', 'commit', '-q', '-m', 'fixture');
+  if (tag) git('tag', 'v1.15.0');
+  return root;
+}
+
+/** Runs the script on a repository; the npm stub prints npmOutput, or fails when npmOutput is null. */
+function runEntry(root, { ci = false, npmOutput = '["1.0.0"]' } = {}) {
+  const bin = mkdtempSync(join(tmpdir(), 'zn-facts-npm-'));
+  const npm = join(bin, 'npm');
+  writeFileSync(npm, npmOutput === null ? '#!/bin/sh\nexit 1\n' : `#!/bin/sh\necho '${npmOutput}'\n`);
+  chmodSync(npm, 0o755);
+  const env = { ...process.env, PATH: bin + delimiter + process.env.PATH };
+  for (const k of ['CI', 'GITHUB_ACTIONS', 'PLUGIN_PIN_PENDING']) delete env[k];
+  if (ci) env.CI = 'true';
+  const r = spawnSync(process.execPath, [SCRIPT, root], { encoding: 'utf8', env });
+  return { status: r.status, out: `${r.stdout}${r.stderr}` };
+}
+
+const EXAMPLES_FACTS = JSON.stringify({ version: { value: '1.0.0', files: [] }, examplesVersion: { value: '0.9.0', lastPublished: '0.9.0', files: [] } });
+const CHANGELOG_TWO = '## [1.0.0] - 2026-01-02\n\n## [0.9.0] - 2025-12-01\n';
+
+test('in CI an unreachable npm registry fails a lastPublished pin instead of trusting the changelog', ENTRY, () => {
+  const root = fixtureRepo({ '.github/public-facts.json': EXAMPLES_FACTS, 'CHANGELOG.md': CHANGELOG_TWO, ...LIB });
+  const ci = runEntry(root, { ci: true, npmOutput: null });
+  assert.equal(ci.status, 1, ci.out);
+  assert.match(ci.out, /could not be checked against npm \(registry unreachable\)/);
+  // Outside CI the changelog is the offline fallback.
+  assert.equal(runEntry(root, { npmOutput: null }).status, 0);
+});
+
+test('the entry point compares a status sample in the docs with the code', ENTRY, () => {
+  const root = fixtureRepo({
+    '.github/public-facts.json': JSON.stringify({ version: { value: '1.0.0', files: [] } }),
+    ...LIB,
+    'docs/a.md': 'Rules Version   : 2026-10-28.1 (scrub 2026-10-24.1, audit 2026-10-23.8)\n',
+  });
+  const r = runEntry(root);
+  assert.equal(r.status, 1, r.out);
+  assert.match(r.out, /docs\/a\.md:1: the zn-gate status sample shows rules 2026-10-28\.1/);
+});
+
+test('the entry point fails a status sample that names a release when the clone has no release tags', ENTRY, () => {
+  const root = fixtureRepo({
+    '.github/public-facts.json': JSON.stringify({ version: { value: '1.15.0', files: [] } }),
+    ...LIB,
+    'docs/a.md': 'Package Version : 1.15.0\nRules Version   : 2026-11-11.2 (scrub 2026-11-11.1, audit 2026-11-06.4)\n',
+  });
+  const r = runEntry(root);
+  assert.equal(r.status, 1, r.out);
+  assert.match(r.out, /this clone has no release tags/);
+});
+
+test('a JSON file that does not parse is reported by name, not only as a missing version', () => {
+  const errs = run({ ...GOOD, 'pkg/package.json': '{"version": ' });
+  assert.ok(errs.includes('pkg/package.json: not valid JSON'), errs.join('\n'));
 });
