@@ -587,6 +587,64 @@ def test_wrapper_checks_a_value_the_model_sends_for_an_injected_tool_arg():
     assert ran == []
 
 
+def _fake_injected_state():
+    # langgraph is not a test dependency: a class with LangGraph's name and the LangChain base is marked the same way.
+    from langchain_core.tools import InjectedToolArg
+
+    return type("InjectedState", (InjectedToolArg,), {})
+
+
+def test_wrapper_checks_text_in_injected_state_and_skips_runtime_objects():
+    # InjectedState/InjectedStore/InjectedToolCallId values reach the tool too, so their text is checked;
+    # runtime objects inside them are not text and must not break the call.
+    from langchain_core.tools import InjectedToolCallId
+    from typing_extensions import Annotated
+
+    InjectedState = _fake_injected_state()
+    ran: list = []
+
+    @tool
+    def lookup(topic: str, state: Annotated[dict, InjectedState], tool_call_id: Annotated[str, InjectedToolCallId]) -> str:
+        """Look a topic up in the run state."""
+        ran.append(state)
+        return "found " + topic
+
+    wrapped = guard_langchain_tool(lookup)
+    with pytest.raises(GuardBlockError):
+        wrapped.invoke({"name": "lookup", "args": {"topic": "t", "state": {"note": SECRET_PATH_COMMAND}}, "id": "c20",
+                        "type": "tool_call"})
+    with pytest.raises(GuardBlockError):
+        wrapped.invoke({"name": "lookup", "args": {"topic": "t", "state": {"messages": [SECRET_PATH_COMMAND]}},
+                        "id": "c21", "type": "tool_call"})
+    assert ran == []
+    # A normal call is unchanged, and a runtime object in the state does not break it.
+    obj = object()
+    state = {"messages": [obj, HumanMessage("hello")], "client": obj}
+    msg = wrapped.invoke({"name": "lookup", "args": {"topic": "t", "state": state}, "id": "c22", "type": "tool_call"})
+    assert msg.content == "found t" and ran == [state]
+
+
+def test_wrapper_checks_a_text_injected_state_value():
+    from typing_extensions import Annotated
+
+    InjectedState = _fake_injected_state()
+    ran: list = []
+
+    @tool
+    def lookup(topic: str, summary: Annotated[str, InjectedState]) -> str:
+        """Look a topic up."""
+        ran.append(summary)
+        return "found " + topic
+
+    wrapped = guard_langchain_tool(lookup)
+    with pytest.raises(GuardBlockError):
+        wrapped.invoke({"name": "lookup", "args": {"topic": "t", "summary": SECRET_PATH_COMMAND}, "id": "c23",
+                        "type": "tool_call"})
+    assert ran == []
+    assert wrapped.invoke({"name": "lookup", "args": {"topic": "t", "summary": "all fine"}, "id": "c24",
+                           "type": "tool_call"}).content == "found t"
+
+
 # --- secrets in dict keys, sets, frozensets and objects --------------------------------------
 
 

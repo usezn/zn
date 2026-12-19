@@ -258,8 +258,19 @@ if _HAVE_LANGCHAIN:
         cls = meta if isinstance(meta, type) else type(meta)
         return frozenset(c.__name__ for c in getattr(cls, "__mro__", ()))
 
+    def _text_only(value: Any) -> Any:
+        """The text inside an injected argument: strings, and plain dicts/lists/tuples of them. Anything else
+        (a message, a store, a client) is a runtime object, not text and becomes None."""
+        if isinstance(value, str):
+            return value
+        if type(value) is dict:
+            return {k: t for k, t in ((k, _text_only(v)) for k, v in value.items()) if t is not None}
+        if type(value) in (list, tuple):
+            return [t for t in (_text_only(v) for v in value) if t is not None]
+        return None
+
     def _injected_keys(tool: Any) -> frozenset:
-        """Names of the injected arguments the model cannot set (see _OVERWRITTEN); they are not checked."""
+        """Names of the injected arguments the model cannot set (see _OVERWRITTEN); only their text is checked."""
         try:
             full = getattr(tool.get_input_schema(), "model_fields", None) or {}
             visible = getattr(tool.tool_call_schema, "model_fields", None) or {}
@@ -338,8 +349,11 @@ if _HAVE_LANGCHAIN:
         def _before(self, tool_input: Any) -> Optional[Assessment]:
             injected = _injected_keys(self.tool)
             if injected and isinstance(tool_input, dict):
-                # Arguments the model cannot set (call id, LangGraph state/store) are not checked; the rest is.
-                tool_input = {k: v for k, v in tool_input.items() if k not in injected}
+                # Everything the wrapped tool receives is checked. An injected argument (call id, LangGraph
+                # state/store) is checked as far as it is text: its strings, also inside plain dicts, lists and
+                # tuples. Runtime objects LangChain injects (messages, a store, a client) are not text and are
+                # left out, so they do not break the call; the tool still gets them untouched.
+                tool_input = {k: (_text_only(v) if k in injected else v) for k, v in tool_input.items()}
             assessment = check_tool_call(self.name, tool_input)
             return None if assessment.allowed else assessment
 
@@ -456,10 +470,12 @@ def guard_langchain_tool(
     A tool with response_format="content_and_artifact" keeps it: the content
     is checked and masked, the artifact is passed through unchanged (it is not
     scanned; LangChain does not send it to the model). Arguments LangChain
-    fills in are passed on untouched. InjectedToolCallId and LangGraph's
-    InjectedState and InjectedStore are not checked (the model cannot set them);
-    a generic InjectedToolArg is checked like any other argument, because
-    LangChain accepts a value the model sends for it.
+    fills in are passed on untouched, and checked as far as they are text:
+    the strings of InjectedToolCallId, LangGraph's InjectedState and
+    InjectedStore (also inside plain dicts and lists) are checked like any
+    other argument; runtime objects in them (messages, a store) are not text
+    and are skipped. A generic InjectedToolArg is checked like any other
+    argument.
 
     If you also use ZnGuardCallbackHandler, create it with mask_secrets=False:
     the handler sees the wrapped tool's raw output and would stop the run on a
