@@ -121,14 +121,14 @@ test('packTargetProblem: a file is refused', (t) => {
   assert.equal(packTargetProblem(file), `zn-gate: ${file} exists and is not a folder.`);
 });
 
-test('packTargetProblem: a path below a file gives the error code', { skip: process.platform === 'win32' }, (t) => {
+test('packTargetProblem: a path below a file gives the error code', { skip: process.platform === 'win32' && 'checks the POSIX ENOTDIR error code for a path below a file' }, (t) => {
   const file = path.join(tmpDir(t), 'pack.txt');
   fs.writeFileSync(file, 'x');
   const target = path.join(file, 'inner');
   assert.equal(packTargetProblem(target), `zn-gate: cannot use ${target}: ENOTDIR.`);
 });
 
-test('packTargetProblem: a link is refused, even to an empty folder', { skip: process.platform === 'win32' }, (t) => {
+test('packTargetProblem: a link is refused, even to an empty folder', { skip: process.platform === 'win32' && 'symbolic links need extra rights on Windows' }, (t) => {
   const dir = tmpDir(t);
   const real = path.join(dir, 'real');
   fs.mkdirSync(real);

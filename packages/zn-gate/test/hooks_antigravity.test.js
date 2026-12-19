@@ -202,7 +202,7 @@ test('install (project): named hook with a nested PreToolUse group; idempotent; 
 });
 
 // The Unix launcher is not used where the home path has backslashes: Windows has its own test below.
-test('install (user) backs up, keeps foreign hooks and uninstall removes only zn', { skip: process.platform === 'win32' }, (t) => {
+test('install (user) backs up, keeps foreign hooks and uninstall removes only zn', { skip: process.platform === 'win32' && 'writes POSIX sh hook commands; checked here only on POSIX' }, (t) => {
   const home = tempDir(t, 'zn-antigravity-home-');
   const file = path.join(home, '.gemini', 'config', 'hooks.json');
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -672,7 +672,7 @@ test('the real hook: unreadable input (empty, not JSON, not an object) is a deny
   assert.equal(ok.status, 0);
 });
 
-test('the launcher passes the runner refusal on as exit 0 with the deny JSON (unreadable input, real runner)', { skip: process.platform === 'win32' }, (t) => {
+test('the launcher passes the runner refusal on as exit 0 with the deny JSON (unreadable input, real runner)', { skip: process.platform === 'win32' && 'runs the POSIX sh launcher with a real runner and an unreadable input' }, (t) => {
   const home = tempDir(t, 'zn-antigravity-launcher-');
   const env = { ...process.env, HOME: home, USERPROFILE: home, ZN_STATS: 'off' };
   delete env.ZN_TEST_HOOK_FAULTS;

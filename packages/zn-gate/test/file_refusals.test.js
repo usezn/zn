@@ -22,7 +22,7 @@ function mkfifo(t, file) {
   return true;
 }
 
-test('read-regular: a regular file is read, a folder and a missing file throw, a pipe is never opened', { skip: !posix }, (t) => {
+test('read-regular: a regular file is read, a folder and a missing file throw, a pipe is never opened', { skip: !posix && 'POSIX only: needs FIFOs, symbolic and hard links and POSIX file modes' }, (t) => {
   const d = tempDir(t, 'zn-readreg-');
   fs.writeFileSync(path.join(d, 'a.txt'), 'hello');
   assert.equal(readRegularText(path.join(d, 'a.txt')), 'hello');
@@ -34,7 +34,7 @@ test('read-regular: a regular file is read, a folder and a missing file throw, a
   assert.throws(() => readRegularText(fifo), { code: 'ENOTREG' });
 });
 
-test('safe-write: openRegularRead and readRegularBuffer refuse a folder and a pipe', { skip: !posix }, (t) => {
+test('safe-write: openRegularRead and readRegularBuffer refuse a folder and a pipe', { skip: !posix && 'POSIX only: needs FIFOs, symbolic and hard links and POSIX file modes' }, (t) => {
   const d = tempDir(t, 'zn-safew-');
   assert.throws(() => sw.readRegularBuffer(d), { code: 'EISDIR' });
   const fifo = path.join(d, 'pipe');
@@ -58,7 +58,7 @@ test('safe-write: errText gives the sentence for our codes and the system code f
   assert.equal(sw.errText(null), 'null');
 });
 
-test('safe-write: writeFileAtomic refuses a link and a folder at the destination and leaves the target alone', { skip: !posix }, (t) => {
+test('safe-write: writeFileAtomic refuses a link and a folder at the destination and leaves the target alone', { skip: !posix && 'POSIX only: needs FIFOs, symbolic and hard links and POSIX file modes' }, (t) => {
   const d = tempDir(t, 'zn-safew-');
   fs.writeFileSync(path.join(d, 'victim'), 'keep');
   fs.symlinkSync(path.join(d, 'victim'), path.join(d, 'link'));
@@ -69,7 +69,7 @@ test('safe-write: writeFileAtomic refuses a link and a folder at the destination
   assert.deepEqual(fs.readdirSync(d).filter((n) => n.endsWith('.zn-tmp')), [], 'no temporary file is left behind');
 });
 
-test('safe-write: writeFileAtomic with replaceSpecial replaces the link itself, never what it points to', { skip: !posix }, (t) => {
+test('safe-write: writeFileAtomic with replaceSpecial replaces the link itself, never what it points to', { skip: !posix && 'POSIX only: needs FIFOs, symbolic and hard links and POSIX file modes' }, (t) => {
   const d = tempDir(t, 'zn-safew-');
   fs.writeFileSync(path.join(d, 'victim'), 'keep');
   fs.symlinkSync(path.join(d, 'victim'), path.join(d, 'link'));
@@ -79,7 +79,7 @@ test('safe-write: writeFileAtomic with replaceSpecial replaces the link itself, 
   assert.equal(fs.readFileSync(path.join(d, 'link'), 'utf8'), 'new');
 });
 
-test('safe-write: writeFileAtomic keeps the other file of a hard link intact, uses mode 0600 by default and removes its temp file on failure', { skip: !posix }, (t) => {
+test('safe-write: writeFileAtomic keeps the other file of a hard link intact, uses mode 0600 by default and removes its temp file on failure', { skip: !posix && 'POSIX only: needs FIFOs, symbolic and hard links and POSIX file modes' }, (t) => {
   const d = tempDir(t, 'zn-safew-');
   fs.writeFileSync(path.join(d, 'a'), 'keep');
   fs.linkSync(path.join(d, 'a'), path.join(d, 'b'));
@@ -90,7 +90,7 @@ test('safe-write: writeFileAtomic keeps the other file of a hard link intact, us
   assert.throws(() => sw.writeFileAtomic(path.join(d, 'nodir', 'x'), 'y'), { code: 'ENOENT' });
 });
 
-test('safe-write: appendLineSafe refuses a link, a pipe, a folder and a hard link, writing nothing', { skip: !posix }, (t) => {
+test('safe-write: appendLineSafe refuses a link, a pipe, a folder and a hard link, writing nothing', { skip: !posix && 'POSIX only: needs FIFOs, symbolic and hard links and POSIX file modes' }, (t) => {
   const d = tempDir(t, 'zn-safew-');
   fs.writeFileSync(path.join(d, 'victim'), 'keep\n');
   fs.symlinkSync(path.join(d, 'victim'), path.join(d, 'link'));
@@ -110,7 +110,7 @@ test('safe-write: appendLineSafe refuses a link, a pipe, a folder and a hard lin
   assert.throws(() => sw.appendLineSafe(fifo, 'x\n'), { code: 'ENOTREG' });
 });
 
-test('safe-write: appendLineSafe creates a new file with 0600 and appends to it', { skip: !posix }, (t) => {
+test('safe-write: appendLineSafe creates a new file with 0600 and appends to it', { skip: !posix && 'POSIX only: needs FIFOs, symbolic and hard links and POSIX file modes' }, (t) => {
   const d = tempDir(t, 'zn-safew-');
   const f = path.join(d, 'log');
   sw.appendLineSafe(f, 'one\n');
@@ -121,7 +121,7 @@ test('safe-write: appendLineSafe creates a new file with 0600 and appends to it'
 
 // known gap (TODO): the EFOREIGN branch (a file of another user) needs a second account or root and is not covered here.
 
-test('auto-allow: option forms outside the per-program list are not auto-allowed', { skip: !posix }, (t) => {
+test('auto-allow: option forms outside the per-program list are not auto-allowed', { skip: !posix && 'POSIX only: needs FIFOs, symbolic and hard links and POSIX file modes' }, (t) => {
   const d = tempDir(t, 'zn-autoallow-');
   fs.writeFileSync(path.join(d, 'a.txt'), 'x\ny\n');
   const ok = (c) => autoAllow.isReadOnlyCommand(c, d);
@@ -142,7 +142,7 @@ test('auto-allow: option forms outside the per-program list are not auto-allowed
   assert.equal(ok('/bin/cat'), false);
 });
 
-test('auto-allow: a path that leads out of the project, a hidden or secret name and a folder operand are refused', { skip: !posix }, (t) => {
+test('auto-allow: a path that leads out of the project, a hidden or secret name and a folder operand are refused', { skip: !posix && 'POSIX only: needs FIFOs, symbolic and hard links and POSIX file modes' }, (t) => {
   const d = tempDir(t, 'zn-autoallow-');
   const outside = tempDir(t, 'zn-autoallow-out-');
   fs.writeFileSync(path.join(outside, 'o.txt'), 'x');
@@ -177,7 +177,7 @@ test('auto-allow: words that are not plain are refused', () => {
   assert.deepEqual(autoAllow.wordsOf("/bin/echo 'a b'"), ["/bin/echo", "'a b'"]);
 });
 
-test('auto-allow: isSafeCall refuses extra fields, background runs, a missing cwd and a throwing event', { skip: !posix }, (t) => {
+test('auto-allow: isSafeCall refuses extra fields, background runs, a missing cwd and a throwing event', { skip: !posix && 'POSIX only: needs FIFOs, symbolic and hard links and POSIX file modes' }, (t) => {
   const d = tempDir(t, 'zn-autoallow-');
   fs.writeFileSync(path.join(d, 'a.txt'), 'x');
   const call = (over, input) => Object.assign({
@@ -200,7 +200,7 @@ test('auto-allow: isSafeCall refuses extra fields, background runs, a missing cw
   assert.equal(autoAllow.isSafeCall(boom), false);
 });
 
-test('auto-allow: a bare program name and a program inside the project folder are not trusted', { skip: !posix }, (t) => {
+test('auto-allow: a bare program name and a program inside the project folder are not trusted', { skip: !posix && 'POSIX only: needs FIFOs, symbolic and hard links and POSIX file modes' }, (t) => {
   const d = tempDir(t, 'zn-autoallow-');
   fs.writeFileSync(path.join(d, 'a.txt'), 'x');
   assert.equal(autoAllow.isReadOnlyCommand('cat a.txt', d), false);

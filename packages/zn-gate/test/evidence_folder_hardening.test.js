@@ -31,25 +31,25 @@ function keyDir(t, mode = 0o700) {
   return { dir, zn, keys };
 }
 
-test('loadTrustedKeyMap: a private key folder is accepted', { skip: !POSIX }, (t) => {
+test('loadTrustedKeyMap: a private key folder is accepted', { skip: !POSIX && 'POSIX only: checks owner, mode bits and links of key folders' }, (t) => {
   const { zn, keys } = keyDir(t);
   assert.equal(ck.loadTrustedKeyMap(keys, zn).size, 0);
 });
 
 for (const mode of [0o720, 0o702, 0o777]) {
-  test(`loadTrustedKeyMap: a key folder with mode ${mode.toString(8)} is refused`, { skip: !POSIX }, (t) => {
+  test(`loadTrustedKeyMap: a key folder with mode ${mode.toString(8)} is refused`, { skip: !POSIX && 'POSIX only: checks owner, mode bits and links of key folders' }, (t) => {
     const { keys } = keyDir(t, mode);
     assert.throws(() => ck.loadTrustedKeyMap(keys), (e) =>
       /other users can write to it/.test(e.message) && e.message.includes(`chmod go-w ${keys}`));
   });
 }
 
-test('loadTrustedKeyMap: readable by others but not writable is accepted', { skip: !POSIX }, (t) => {
+test('loadTrustedKeyMap: readable by others but not writable is accepted', { skip: !POSIX && 'POSIX only: checks owner, mode bits and links of key folders' }, (t) => {
   const { zn, keys } = keyDir(t, 0o755);
   assert.equal(ck.loadTrustedKeyMap(keys, zn).size, 0);
 });
 
-test('loadTrustedKeyMap: a writable zn folder is refused when its default keys are used', { skip: !POSIX }, (t) => {
+test('loadTrustedKeyMap: a writable zn folder is refused when its default keys are used', { skip: !POSIX && 'POSIX only: checks owner, mode bits and links of key folders' }, (t) => {
   const { zn, keys } = keyDir(t);
   fs.chmodSync(zn, 0o777);
   assert.throws(() => ck.loadTrustedKeyMap(keys, zn), /other users can write/);
@@ -57,14 +57,14 @@ test('loadTrustedKeyMap: a writable zn folder is refused when its default keys a
   assert.equal(ck.loadTrustedKeyMap(keys).size, 0);
 });
 
-test('loadTrustedKeyMap: a linked zn folder is refused', { skip: !POSIX }, (t) => {
+test('loadTrustedKeyMap: a linked zn folder is refused', { skip: !POSIX && 'POSIX only: checks owner, mode bits and links of key folders' }, (t) => {
   const { dir, zn, keys } = keyDir(t);
   const link = path.join(dir, 'zn-link');
   fs.symlinkSync(zn, link);
   assert.throws(() => ck.loadTrustedKeyMap(keys, link), /symlink zn folder/);
 });
 
-test('loadTrustedKeyMap: a key folder owned by another user is refused', { skip: !POSIX }, (t) => {
+test('loadTrustedKeyMap: a key folder owned by another user is refused', { skip: !POSIX && 'POSIX only: checks owner, mode bits and links of key folders' }, (t) => {
   const { keys } = keyDir(t);
   const real = process.geteuid;
   const uid = real();
@@ -74,7 +74,7 @@ test('loadTrustedKeyMap: a key folder owned by another user is refused', { skip:
     /belongs to another user/.test(e.message) && /sudo chown -R/.test(e.message));
 });
 
-test('loadTrustedKeyMap: writable trusted folders are refused', { skip: !POSIX }, (t) => {
+test('loadTrustedKeyMap: writable trusted folders are refused', { skip: !POSIX && 'POSIX only: checks owner, mode bits and links of key folders' }, (t) => {
   const { keys } = keyDir(t);
   const trusted = path.join(keys, 'trusted');
   fs.mkdirSync(trusted);
@@ -87,7 +87,7 @@ test('loadTrustedKeyMap: writable trusted folders are refused', { skip: !POSIX }
   assert.throws(() => ck.loadTrustedKeyMap(keys), (e) => e.message.includes(`key folder ${sub}`));
 });
 
-test('loadTrustedKeyMap: writable public key files are refused before they are read', { skip: !POSIX }, (t) => {
+test('loadTrustedKeyMap: writable public key files are refused before they are read', { skip: !POSIX && 'POSIX only: checks owner, mode bits and links of key folders' }, (t) => {
   const { keys } = keyDir(t);
   for (const name of [ck.KEY_FILES.edPub, ck.KEY_FILES.mldsaPub]) {
     const p = path.join(keys, name);
@@ -98,7 +98,7 @@ test('loadTrustedKeyMap: writable public key files are refused before they are r
     /Refused key file/.test(e.message) && /chmod go-w/.test(e.message));
 });
 
-test('loadTrustedKeyMap: the fix command quotes the path', { skip: !POSIX }, (t) => {
+test('loadTrustedKeyMap: the fix command quotes the path', { skip: !POSIX && 'POSIX only: checks owner, mode bits and links of key folders' }, (t) => {
   const dir = tempDir(t);
   const keys = path.join(dir, "my keys's");
   fs.mkdirSync(keys);

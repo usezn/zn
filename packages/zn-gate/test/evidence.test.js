@@ -198,7 +198,7 @@ test('evidence dashboard - listens on loopback only and serves the escaping rend
   }
 });
 
-test('evidence ledger - directory is 0700 and file is 0600 on POSIX', { skip: process.platform === 'win32' }, () => {
+test('evidence ledger - directory is 0700 and file is 0600 on POSIX', { skip: process.platform === 'win32' && 'checks POSIX folder 0700 and file 0600 modes' }, () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zn-ev-mode-'));
   const ledgerDir = path.join(tmpDir, 'zn');
   const ledger = path.join(ledgerDir, 'evidence.jsonl');
@@ -217,7 +217,7 @@ test('evidence ledger - directory is 0700 and file is 0600 on POSIX', { skip: pr
   }
 });
 
-test('evidence ledger - a new parent folder is created 0700 on POSIX', { skip: process.platform === 'win32' }, () => {
+test('evidence ledger - a new parent folder is created 0700 on POSIX', { skip: process.platform === 'win32' && 'checks POSIX folder 0700 modes on a new parent folder' }, () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zn-ev-parent-'));
   const parent = path.join(tmpDir, 'newparent');
   const ledger = path.join(parent, 'zn', 'evidence.jsonl');
@@ -230,7 +230,7 @@ test('evidence ledger - a new parent folder is created 0700 on POSIX', { skip: p
   }
 });
 
-test('evidence ledger - a new parent folder under a setgid folder is exactly 0700', { skip: process.platform === 'win32' }, (t) => {
+test('evidence ledger - a new parent folder under a setgid folder is exactly 0700', { skip: process.platform === 'win32' && 'checks the POSIX setgid bit on a folder' }, (t) => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zn-ev-setgid-'));
   try {
     fs.chmodSync(tmpDir, 0o2755);

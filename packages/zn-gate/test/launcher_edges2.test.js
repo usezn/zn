@@ -75,7 +75,7 @@ test('runnerSha: a path with a file in place of a folder gives an empty string',
   assert.equal(runnerSha(path.join(f, 'runner.js')), '');
 });
 
-test('runnerSha: a link to a file hashes the file it leads to', { skip: process.platform === 'win32' }, (t) => {
+test('runnerSha: a link to a file hashes the file it leads to', { skip: process.platform === 'win32' && 'needs symbolic links, which need extra rights on Windows' }, (t) => {
   const dir = tempDir(t, 'zn-le2-');
   const f = path.join(dir, 'real.js');
   fs.writeFileSync(f, 'console.log(1);\n');
