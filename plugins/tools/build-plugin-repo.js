@@ -516,6 +516,54 @@ function checkImports(files) {
 
 /* ------------------------------ build ------------------------------ */
 
+const SEMVER = /^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/;
+
+/**
+ * Problems with a plugin manifest: the plugin must be zn-gate, its version a
+ * version number and its description present (the plugin directories list
+ * the description). An empty list means the manifest is fit to publish.
+ */
+function manifestProblems(manifest, label) {
+  if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) return [label + ' is not a JSON object'];
+  const problems = [];
+  if (manifest.name !== 'zn-gate') problems.push(label + ' names the plugin ' + JSON.stringify(manifest.name) + ', not zn-gate');
+  if (typeof manifest.version !== 'string' || !SEMVER.test(manifest.version)) {
+    problems.push(label + ' has version ' + JSON.stringify(manifest.version) + ', which is not a version number');
+  }
+  if (typeof manifest.description !== 'string' || manifest.description.trim() === '') problems.push(label + ' has no description');
+  return problems;
+}
+
+/** Every string of a parsed JSON value, at any depth. */
+function jsonStrings(value, out = []) {
+  if (typeof value === 'string') out.push(value);
+  else if (Array.isArray(value)) for (const v of value) jsonStrings(v, out);
+  else if (value && typeof value === 'object') for (const v of Object.values(value)) jsonStrings(v, out);
+  return out;
+}
+
+/**
+ * Problems with the files a hooks.json runs. Each ${rootVar}/<path> in a
+ * command or an argument names a file of the plugin: present is the set of
+ * those paths (relative to the plugin root, with "/"). Either separator is
+ * accepted, since the ZCode Windows arguments use backslashes. A hooks file
+ * that runs no file of the plugin is a problem too.
+ */
+function hookPathProblems(hooks, rootVar, present, label) {
+  const problems = [];
+  const ref = new RegExp('\\$\\{' + rootVar + '\\}[\\/\\\\]([^\\s"]+)', 'g');
+  let refs = 0;
+  for (const s of jsonStrings(hooks)) {
+    for (const m of s.matchAll(ref)) {
+      refs++;
+      const rel = m[1].replace(/\\/g, '/');
+      if (!present.has(rel)) problems.push(label + ' runs ' + rel + ', which is not in the plugin');
+    }
+  }
+  if (refs === 0) problems.push(label + ' runs no file of the plugin (no ${' + rootVar + '}/ path)');
+  return problems;
+}
+
 function pluginTree(bundle, version, integrity, source) {
   const out = new Map();
   for (const [rel, from] of PLUGIN_FILES) {
@@ -527,6 +575,10 @@ function pluginTree(bundle, version, integrity, source) {
   if (manifest.version !== version) {
     throw new Error('plugins/zn-gate is pinned to ' + manifest.version + ', the tarball is zn-gate ' + version + ': run pin-release.js first');
   }
+  const hooks = JSON.parse(out.get('hooks/hooks.json').toString('utf8'));
+  const found = manifestProblems(manifest, 'plugins/zn-gate/.claude-plugin/plugin.json')
+    .concat(hookPathProblems(hooks, 'CLAUDE_PLUGIN_ROOT', new Set(out.keys()), 'plugins/zn-gate/hooks/hooks.json'));
+  if (found.length) throw new Error('the Claude Code plugin files are not valid:\n  ' + found.join('\n  '));
   const files = {};
   for (const rel of [...bundle.keys()].sort()) files[rel] = sha256(bundle.get(rel));
   const lock = { package: 'zn-gate', version, registry: REGISTRY, integrity, bundled: BUNDLED_DIR, source, files };
@@ -557,6 +609,11 @@ function zcodeTree(bundle, version, integrity, source) {
   if (manifest.version !== version) {
     throw new Error('plugins/zcode is pinned to ' + manifest.version + ', the tarball is zn-gate ' + version + ': run pin-release.js first');
   }
+  const hooks = JSON.parse(out.get(ZCODE_DIR + '/hooks/hooks.json').toString('utf8'));
+  const inPlugin = new Set([...out.keys()].filter((rel) => rel.startsWith(ZCODE_DIR + '/')).map((rel) => rel.slice(ZCODE_DIR.length + 1)));
+  const found = manifestProblems(manifest, 'plugins/zcode/.zcode-plugin/plugin.json')
+    .concat(hookPathProblems(hooks, 'ZCODE_PLUGIN_ROOT', inPlugin, 'plugins/zcode/hooks/hooks.json'));
+  if (found.length) throw new Error('the ZCode plugin files are not valid:\n  ' + found.join('\n  '));
   const files = {};
   for (const rel of [...bundle.keys()].sort()) files[rel] = sha256(bundle.get(rel));
   const lock = { package: 'zn-gate', version, registry: REGISTRY, integrity, bundled: BUNDLED_DIR, source, files };
@@ -595,7 +652,7 @@ async function build({ tarball, out, integrity, source, target }) {
   const tgz = fs.readFileSync(tarball);
   const bundle = bundleFiles(tgz);
   const pkg = pkgJson(bundle, '');
-  if (!pkg || pkg.name !== 'zn-gate' || !/^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/.test(pkg.version || '')) throw new Error('not a zn-gate release tarball');
+  if (!pkg || pkg.name !== 'zn-gate' || !SEMVER.test(pkg.version || '')) throw new Error('not a zn-gate release tarball');
   const expected = integrity || await registryIntegrity(pkg.version);
   const actual = 'sha512-' + crypto.createHash('sha512').update(tgz).digest('base64');
   if (actual !== expected) throw new Error('tarball integrity mismatch: expected ' + expected + ', file ' + actual);
@@ -638,7 +695,7 @@ function parseArgs(argv) {
   return opts;
 }
 
-module.exports = { build, readSource, bundleFiles, checkImports, checkLimits, verifyJsSpliceOk, vaultCheckFunction, PLUGIN_FILES, ZCODE_FILES, ZCODE_DIR, BUNDLED_DIR, PRUNE };
+module.exports = { build, readSource, bundleFiles, checkImports, checkLimits, manifestProblems, hookPathProblems, verifyJsSpliceOk, vaultCheckFunction, PLUGIN_FILES, ZCODE_FILES, ZCODE_DIR, BUNDLED_DIR, PRUNE };
 
 if (require.main === module) {
   build(parseArgs(process.argv.slice(2))).then((r) => {

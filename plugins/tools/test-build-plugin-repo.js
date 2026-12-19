@@ -18,6 +18,7 @@ const builder = require('./build-plugin-repo');
 
 const PLUGIN = path.resolve(__dirname, '..', 'zn-gate');
 const CLAUDE_DIR = path.resolve(__dirname, '..', 'claude-dir');
+const ZCODE = path.resolve(__dirname, '..', 'zcode');
 const VERSION = JSON.parse(fs.readFileSync(path.join(PLUGIN, '.claude-plugin', 'plugin.json'), 'utf8')).version;
 const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'zn-build-plugin-')));
 
@@ -130,6 +131,7 @@ const esm = (code) => ({ ...BASE, 'node_modules/esm-dep/extra.js': code });
       assert.strictEqual(lock.bundled, 'vendor/zn-gate');
       assert.strictEqual(lock.version, VERSION);
       const shipped = Object.keys(lock.files);
+      assert.ok(shipped.length > 0, 'the lock lists no bundled file: the checks below would pass on nothing');
       assert.ok(!shipped.some((r) => /\.[mc]?ts$|\.map$/.test(r)), 'TypeScript sources, declarations and maps are pruned');
       assert.ok(shipped.includes('package.json') && shipped.includes('lib/data.json') && shipped.includes('node_modules/dep/package.json'));
       for (const rel of shipped) {
@@ -333,7 +335,9 @@ const esm = (code) => ({ ...BASE, 'node_modules/esm-dep/extra.js': code });
       write(path.join(out, '.github', 'workflows', 'verify.yml'), fs.readFileSync(path.join(CLAUDE_DIR, 'verify.yml')));
       await builder.build({ tarball: file, out, integrity: sri(archive), source });
       const check = () => verify({ repo: out, tarball: file, integrity: sri(archive), source });
-      assert.deepStrictEqual((await check()).problems, []);
+      const clean = await check();
+      assert.deepStrictEqual(clean.problems, []);
+      assert.ok(clean.files > 0, 'the checkout holds no file, so the checks above passed on nothing');
       const expectProblem = async (change, undo, re) => {
         change();
         try {
@@ -420,6 +424,7 @@ const esm = (code) => ({ ...BASE, 'node_modules/esm-dep/extra.js': code });
       assert.strictEqual(lock.bundled, 'vendor/zn-gate');
       assert.strictEqual(lock.version, VERSION);
       assert.strictEqual(lock.source, 'a'.repeat(40));
+      assert.ok(Object.keys(lock.files).length > 0, 'the ZCode lock lists no bundled file');
       for (const rel of Object.keys(lock.files)) {
         const buf = fs.readFileSync(path.join(plug, 'vendor', 'zn-gate', ...rel.split('/')));
         assert.strictEqual(crypto.createHash('sha256').update(buf).digest('hex'), lock.files[rel], rel);
@@ -568,7 +573,9 @@ const esm = (code) => ({ ...BASE, 'node_modules/esm-dep/extra.js': code });
     await test('PROVENANCE.md lists exactly the files that are copied', async () => {
       const text = fs.readFileSync(path.join(CLAUDE_DIR, 'PROVENANCE.md'), 'utf8');
       const start = text.indexOf('\n4. ');
+      assert.ok(start >= 0, 'PROVENANCE.md has no step 4');
       const step4 = text.slice(start, text.indexOf('\n\n', start + 4));
+      assert.ok(builder.PLUGIN_FILES.length > 0, 'the build lists no plugin file');
       for (const [rel] of builder.PLUGIN_FILES) {
         // An image is not named: a directory scan reads a file name in a document as a reference to an unread asset.
         if (/\.(?:png|jpe?g|gif|webp)$/i.test(rel)) {
@@ -578,12 +585,17 @@ const esm = (code) => ({ ...BASE, 'node_modules/esm-dep/extra.js': code });
         }
         assert.ok(step4.includes('`' + rel + '`'), rel + ' is named in PROVENANCE.md step 4');
       }
-      for (const named of step4.match(/`[^`]+`/g) || []) {
+      const named4 = step4.match(/`[^`]+`/g) || [];
+      assert.ok(named4.length > 0, 'PROVENANCE.md step 4 names no file');
+      let compared = 0;
+      for (const named of named4) {
         const n = named.slice(1, -1);
         if (!/[./]/.test(n) || n.startsWith('plugins/') || n.includes(' ') || n.includes('X.Y.Z') || n === 'source' || n === '* -text') continue;
         const known = builder.PLUGIN_FILES.some(([rel]) => rel === n) || ['.gitattributes', '.github/workflows/verify.yml'].includes(n);
         assert.ok(known, n + ' in PROVENANCE.md step 4 is not a copied file');
+        compared++;
       }
+      assert.ok(compared > 0, 'no file name of PROVENANCE.md step 4 was compared');
     });
 
     await test('the build leaves out the package README, the setup guide and the unused BLS curves, and keeps what the vault uses', async () => {
@@ -607,6 +619,7 @@ const esm = (code) => ({ ...BASE, 'node_modules/esm-dep/extra.js': code });
     await test('PROVENANCE.md step 2 names every file the build leaves out', async () => {
       const text = fs.readFileSync(path.join(CLAUDE_DIR, 'PROVENANCE.md'), 'utf8');
       const start = text.indexOf('\n2. ');
+      assert.ok(start >= 0, 'PROVENANCE.md has no step 2');
       const step2 = text.slice(start, text.indexOf('\n\n', start + 4));
       const alts = [];
       let depth = 0;
@@ -620,6 +633,7 @@ const esm = (code) => ({ ...BASE, 'node_modules/esm-dep/extra.js': code });
         } else cur += c;
       }
       alts.push(cur);
+      assert.ok(alts.length > 1, 'the PRUNE pattern was not split into its entries');
       const named = (alt) => {
         if (alt.startsWith('\\.(?:d')) return ['.ts', '.mts', '.cts', '.map'];
         const plain = alt.replace(/^\^|\$$/g, '').replace(/\\([./])/g, '$1');
@@ -720,6 +734,128 @@ const esm = (code) => ({ ...BASE, 'node_modules/esm-dep/extra.js': code });
         assert.deepStrictEqual(loaderProblems(new Map([...files, ['lib/extra.js', Buffer.from(code)]])), [], code);
       }
     });
+
+    await test('plugin manifests: name, version string and description, for the published manifests and for synthetic ones', async () => {
+      const { manifestProblems } = builder;
+      const good = { name: 'zn-gate', version: '1.2.3', description: 'A plugin.' };
+      assert.deepStrictEqual(manifestProblems(good, 'm'), []);
+      const expectOne = (manifest, re) => {
+        const p = manifestProblems(manifest, 'm');
+        assert.ok(p.length > 0 && p.some((x) => re.test(x)), re + ' in ' + JSON.stringify(p));
+      };
+      const without = (key) => {
+        const m = { ...good };
+        delete m[key];
+        return m;
+      };
+      expectOne(without('name'), /names the plugin undefined, not zn-gate/);
+      expectOne({ ...good, name: 'other' }, /names the plugin "other", not zn-gate/);
+      expectOne(without('version'), /has version undefined, which is not a version number/);
+      expectOne(without('description'), /has no description/);
+      expectOne({ ...good, description: '   ' }, /has no description/);
+      for (const version of ['v1.2.3', '1.2', '1.2.3.4', '', ' 1.2.3', '1.2.3 ', '1.2.3+build', 123]) {
+        expectOne({ ...good, version }, /which is not a version number/);
+      }
+      expectOne(null, /is not a JSON object/);
+      expectOne(['zn-gate'], /is not a JSON object/);
+      // The manifests this repository publishes pass, for both targets, at the version the build pins.
+      const claude = JSON.parse(fs.readFileSync(path.join(PLUGIN, '.claude-plugin', 'plugin.json'), 'utf8'));
+      const zcode = JSON.parse(fs.readFileSync(path.join(ZCODE, '.zcode-plugin', 'plugin.json'), 'utf8'));
+      assert.deepStrictEqual(manifestProblems(claude, 'claude'), []);
+      assert.deepStrictEqual(manifestProblems(zcode, 'zcode'), []);
+      assert.strictEqual(claude.version, VERSION);
+      assert.strictEqual(zcode.version, VERSION);
+    });
+
+    await test('hook files: each ${ROOT}/path names a file of the plugin, for both targets and for synthetic hooks', async () => {
+      const { hookPathProblems } = builder;
+      const present = new Set(['scripts/zn-node.sh', 'scripts/zn-launch.js']);
+      const hook = (command) => ({ hooks: { SessionStart: [{ hooks: [{ type: 'command', command }] }] } });
+      const ok = '/bin/sh "${CLAUDE_PLUGIN_ROOT}/scripts/zn-node.sh" SessionStart check claude-code';
+      assert.deepStrictEqual(hookPathProblems(hook(ok), 'CLAUDE_PLUGIN_ROOT', present, 'h'), []);
+      const expectOne = (hooks, root, re) => {
+        const p = hookPathProblems(hooks, root, present, 'h');
+        assert.ok(p.some((x) => re.test(x)), re + ' in ' + JSON.stringify(p));
+      };
+      expectOne(hook(ok.replace('zn-node.sh', 'zn-nod.sh')), 'CLAUDE_PLUGIN_ROOT', /h runs scripts\/zn-nod\.sh, which is not in the plugin/);
+      expectOne(hook(ok.replace('CLAUDE_PLUGIN_ROOT', 'PLUGIN_ROOT')), 'CLAUDE_PLUGIN_ROOT', /runs no file of the plugin/);
+      expectOne(hook('/bin/sh scripts/zn-node.sh'), 'CLAUDE_PLUGIN_ROOT', /runs no file of the plugin/);
+      expectOne({ hooks: {} }, 'CLAUDE_PLUGIN_ROOT', /runs no file of the plugin/);
+      // A wrong path in a later event or group is found too.
+      expectOne({ hooks: { A: [{ hooks: [{ command: ok }] }], B: [{ hooks: [{ command: ok.replace('zn-node', 'missing') }] }] } },
+        'CLAUDE_PLUGIN_ROOT', /runs scripts\/missing\.sh/);
+      // ZCode process hooks: the script in args, with either separator, and the Windows form.
+      const zpresent = new Set(['scripts/zn-hook.sh', 'scripts/zn-hook.cmd']);
+      const zhooks = (args) => ({ hooks: { PreToolUse: [{ hooks: [{ type: 'process', command: '/bin/sh', args }] }] } });
+      assert.deepStrictEqual(hookPathProblems(zhooks(['${ZCODE_PLUGIN_ROOT}/scripts/zn-hook.sh', 'PreToolUse']), 'ZCODE_PLUGIN_ROOT', zpresent, 'z'), []);
+      const winArgs = ['/d', '/c', '(', '${ZCODE_PLUGIN_ROOT}\\scripts\\zn-hook.cmd ', 'PreToolUse', ')', '||', 'exit', '/b', '2'];
+      assert.deepStrictEqual(hookPathProblems(zhooks(winArgs), 'ZCODE_PLUGIN_ROOT', zpresent, 'z'), []);
+      const zProblems = hookPathProblems(zhooks(['${ZCODE_PLUGIN_ROOT}/scripts/zn-hok.sh', 'PreToolUse']), 'ZCODE_PLUGIN_ROOT', zpresent, 'z');
+      assert.ok(zProblems.some((p) => /z runs scripts\/zn-hok\.sh, which is not in the plugin/.test(p)), JSON.stringify(zProblems));
+      const winBad = hookPathProblems(zhooks(winArgs.map((a) => a.replace('zn-hook.cmd', 'zn-hook.ps1'))), 'ZCODE_PLUGIN_ROOT', zpresent, 'z');
+      assert.ok(winBad.some((p) => /scripts\/zn-hook\.ps1, which is not in the plugin/.test(p)), JSON.stringify(winBad));
+      // The hooks this repository publishes run only files of their plugin.
+      const claudeFiles = new Set(builder.PLUGIN_FILES.map(([rel]) => rel));
+      const claudeHooks = JSON.parse(fs.readFileSync(path.join(PLUGIN, 'hooks', 'hooks.json'), 'utf8'));
+      assert.deepStrictEqual(hookPathProblems(claudeHooks, 'CLAUDE_PLUGIN_ROOT', claudeFiles, 'claude'), []);
+      const zcodeFiles = new Set(builder.ZCODE_FILES.map(([, , dest]) => dest)
+        .filter((dest) => dest.startsWith(builder.ZCODE_DIR + '/')).map((dest) => dest.slice(builder.ZCODE_DIR.length + 1)));
+      assert.ok(zcodeFiles.has('scripts/zn-hook.sh') && zcodeFiles.has('scripts/zn-hook.cmd'));
+      const zcodeHooks = JSON.parse(fs.readFileSync(path.join(ZCODE, 'hooks', 'hooks.json'), 'utf8'));
+      assert.deepStrictEqual(hookPathProblems(zcodeHooks, 'ZCODE_PLUGIN_ROOT', zcodeFiles, 'zcode'), []);
+    });
+
+    await test('a bad version string in the tarball is refused as not a release, before any other check', async () => {
+      for (const version of ['v1.2.3', '1.2', '1.2.3.4', '', '1.2.3+build', '1.2.x', 123]) {
+        await rejects({ ...BASE, 'package.json': JSON.stringify({ name: 'zn-gate', version, main: 'lib/index.js' }) }, /not a zn-gate release tarball/);
+      }
+      await rejects({ ...BASE, 'package.json': JSON.stringify({ name: 'zn-gate' }) }, /not a zn-gate release tarball/);
+    });
+
+    await test('a tarball without the files the launcher loads is refused, an empty one included', async () => {
+      await rejects({}, /the tarball lacks package\.json/);
+      await rejects({ 'package.json': BASE['package.json'] }, /the tarball lacks lib\/hooks\/runner\.js/);
+    });
+
+    await test('verify-plugin-repo on an empty checkout reports what is missing and never passes', async () => {
+      const { verify } = require('./verify-plugin-repo');
+      const file = path.join(tmp, 'verify-empty.tgz');
+      const archive = tgz(BASE);
+      fs.writeFileSync(file, archive);
+      const empty = path.join(tmp, 'verify-empty-checkout');
+      fs.mkdirSync(empty, { recursive: true });
+      const source = 'a'.repeat(40);
+      const r = await verify({ repo: empty, tarball: file, integrity: sri(archive), source });
+      assert.strictEqual(r.files, 0);
+      assert.ok(r.problems.length > 0, 'an empty checkout must not pass');
+      for (const re of [
+        /vendor\/zn-gate\/package\.json is missing/,
+        /\.claude-plugin\/plugin\.json is missing/,
+        /scripts\/zn-gate\.lock\.json is missing/,
+        /README\.md is missing/,
+        /\.github\/workflows\/verify\.yml is missing/,
+        /has version null, the package is/,
+      ]) {
+        assert.ok(r.problems.some((p) => re.test(p)), re + ' in ' + JSON.stringify(r.problems));
+      }
+      const z = await verify({ repo: empty, tarball: file, integrity: sri(archive), source, target: 'zcode' });
+      assert.ok(z.problems.some((p) => /zn-gate\/scripts\/zn-gate\.lock\.json is missing/.test(p)), JSON.stringify(z.problems));
+      assert.ok(z.problems.some((p) => /marketplace\.json is missing/.test(p)), JSON.stringify(z.problems));
+      // A tarball with no zn-gate package is refused, not reported as a checkout problem.
+      const bogus = path.join(tmp, 'verify-no-package.tgz');
+      fs.writeFileSync(bogus, tgz({}));
+      await assert.rejects(verify({ repo: empty, tarball: bogus, integrity: sri(tgz({})), source }), /not a zn-gate release tarball/);
+    });
+
+    // Scenarios that need a source directory the build does not take as an option. Recorded so they are not forgotten.
+    const todo = (name, reason) => {
+      n++;
+      process.stdout.write('ok ' + n + ' - ' + name + ' # TODO ' + reason + '\n');
+    };
+    todo('build-plugin-repo and verify-plugin-repo accept the same version strings',
+      'build accepts pre-release versions such as 1.2.3-rc.1, verify accepts only X.Y.Z; one rule to choose');
+    todo('build() refuses a broken hooks.json or manifest in the plugin sources',
+      'build reads fixed source paths; a source-directory option would let a fixture break them (the checks are unit-tested above)');
 
     process.stdout.write('1..' + n + '\n');
   } finally {
