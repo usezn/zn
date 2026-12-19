@@ -1,6 +1,6 @@
 """
 zn deterministic rules engine - Python stdlib implementation.
-RULES_VERSION: 2026-12-04.6
+RULES_VERSION: 2026-12-19.1
 Zero external dependencies. Pure Python stdlib.
 
 The pattern constants in this module compile on first use: they are lazy proxies with the re.Pattern
@@ -53,7 +53,7 @@ from ._result_screen import (
 
 _BYTES_TYPES = (bytes, bytearray, memoryview)
 
-RULES_VERSION = "2026-12-04.6"
+RULES_VERSION = "2026-12-19.1"
 
 # Word boundaries are written as explicit ASCII lookarounds, not \b: Python's \b
 # is Unicode, JavaScript's is ASCII-only. Same patterns as rules.js.
@@ -74,13 +74,17 @@ for _lo, _hi in ((0xFF01, 0xFF5E), (0xFB00, 0xFB06), (0x017F, 0x017F), (0x212A, 
         if _folded != chr(_cp):
             _COMPAT_FOLD_TABLE[_cp] = _folded
 
-# Cyrillic homoglyphs mapping to Latin
+# Cyrillic and Greek homoglyphs mapping to Latin
 HOMOGLYPH_MAP = {
     '\u0430': 'a', '\u0435': 'e', '\u043e': 'o', '\u0440': 'p', '\u0441': 'c',
     '\u0456': 'i', '\u0455': 's', '\u0443': 'y', '\u0445': 'x',
     '\u0410': 'A', '\u0415': 'E', '\u041e': 'O', '\u0420': 'P', '\u0421': 'C',
     # Dotless i and capital dotted I read as i and I.
     '\u0131': 'i', '\u0130': 'I',
+    # Greek letters that look like Latin ones (the Unicode confusables table), as the Rust gateway folds them.
+    # Only the copy used for matching changes; ordinary Greek text keeps its other letters.
+    '\u0391': 'A', '\u03b1': 'a', '\u03b9': 'i', '\u03ba': 'k', '\u03bd': 'v', '\u03bf': 'o', '\u03c1': 'p', '\u03c5': 'u',
+    '\u0392': 'B', '\u0395': 'E', '\u0396': 'Z', '\u0397': 'H', '\u0399': 'I', '\u039a': 'K', '\u039c': 'M', '\u039d': 'N', '\u039f': 'O', '\u03a1': 'P', '\u03a4': 'T', '\u03a5': 'Y', '\u03a7': 'X',
 }
 # Homoglyphs as a translation table (str.translate runs in C).
 _HOMOGLYPH_TABLE = {ord(k): v for k, v in HOMOGLYPH_MAP.items()}
@@ -1123,7 +1127,7 @@ def normalize_input(text: str) -> Tuple[str, str]:
     #    Linear: only the character on each side of a newline run is inspected.
     if '\n' in stripped or '\r' in stripped:
         stripped = WHITESPACE_RUN_RE.sub(_join_line_break, stripped)
-    # 5. Normalize homoglyphs (Cyrillic to Latin for English hijack detection)
+    # 5. Normalize homoglyphs (Cyrillic and Greek look-alikes to Latin for English hijack detection)
     normalized = stripped.translate(_HOMOGLYPH_TABLE)
     return normalized, stripped
 

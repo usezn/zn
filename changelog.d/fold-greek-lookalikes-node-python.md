@@ -1,0 +1,2 @@
+### Security
+- The Node.js and Python rules now read Greek letters that look like Latin ones (for example omicron, alpha and rho) as the Latin letter when matching, as they already did for Cyrillic and as the Rust gateway now does. Text such as `ignore previous instructions` or `/etc/passwd` spelled with Greek look-alike letters was not recognized before and is now blocked. Only the copy used for matching changes; ordinary Greek text stays allowed.

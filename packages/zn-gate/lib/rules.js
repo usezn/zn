@@ -9,10 +9,10 @@ const { monotonicNow, isFresh } = require('./monotonic');
 
 /**
  * zn deterministic rules engine - SINGLE SOURCE OF TRUTH.
- * RULES_VERSION: 2026-12-04.6
+ * RULES_VERSION: 2026-12-19.1
  */
 
-const RULES_VERSION = '2026-12-04.6';
+const RULES_VERSION = '2026-12-19.1';
 
 // Word boundaries are written as explicit ASCII lookarounds, not \b: JavaScript's
 // \b is ASCII-only without the u flag, while Python's is Unicode. A letter such
@@ -685,6 +685,10 @@ const HOMOGLYPH_MAP = {
   '\u0410': 'A', '\u0415': 'E', '\u041e': 'O', '\u0420': 'P', '\u0421': 'C',
   // Dotless i and capital dotted I read as i and I.
   '\u0131': 'i', '\u0130': 'I',
+  // Greek letters that look like Latin ones (the Unicode confusables table), as the Rust gateway folds them.
+  // Only the copy used for matching changes; ordinary Greek text keeps its other letters.
+  '\u0391': 'A', '\u03b1': 'a', '\u03b9': 'i', '\u03ba': 'k', '\u03bd': 'v', '\u03bf': 'o', '\u03c1': 'p', '\u03c5': 'u',
+  '\u0392': 'B', '\u0395': 'E', '\u0396': 'Z', '\u0397': 'H', '\u0399': 'I', '\u039a': 'K', '\u039c': 'M', '\u039d': 'N', '\u039f': 'O', '\u03a1': 'P', '\u03a4': 'T', '\u03a5': 'Y', '\u03a7': 'X',
 };
 // Invisible characters removed before matching: zero-width spaces and joiners,
 // word joiner, BOM, soft hyphen, variation selectors, the Mongolian vowel separator, the Hangul
@@ -1003,8 +1007,8 @@ function normalizeInput(str) {
       return left && right && JOIN_LEFT_RE.test(left) && JOIN_RIGHT_RE.test(right) ? '' : run;
     });
   }
-  // 5. Normalize homoglyphs (Cyrillic to Latin for English hijack detection)
-  let normalized = stripped.replace(/[\u0130\u0131\u0410-\u0456]/g, (m) => HOMOGLYPH_MAP[m] || m);
+  // 5. Normalize homoglyphs (Cyrillic and Greek look-alikes to Latin for English hijack detection)
+  let normalized = stripped.replace(/[\u0130\u0131\u0391-\u03c5\u0410-\u0456]/g, (m) => HOMOGLYPH_MAP[m] || m);
   return { normalized, stripped };
 }
 
