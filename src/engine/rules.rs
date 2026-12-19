@@ -154,7 +154,13 @@ impl ManagedRuleset {
         if config.lfi_protection
             && (lfi_guard::contains_lfi(&folded)
                 || lfi_guard::contains_lfi(&normalise_path(&folded))
-                || lfi_guard::contains_lfi(&normalise_path(&unquote_shell(&folded))))
+                || lfi_guard::contains_lfi(&normalise_path(&unquote_shell(&folded)))
+                // the arguments are JSON text, where a newline is the two characters `\n`: read each string value
+                // as the shell reads it too (a backslash-newline joins the word)
+                || json_string_values(arguments).iter().any(|v| {
+                    v != arguments
+                        && lfi_guard::contains_lfi(&normalise_path(&unquote_shell(&fold(v))))
+                }))
         {
             return Err("Local File Inclusion (LFI) attempt detected".to_string());
         }
@@ -908,17 +914,18 @@ fn interpreter_code_hit(lower: &str) -> bool {
 
 /// Read a command line the way a POSIX shell does before it runs the command: drop single and double quotes
 /// and backslashes (r''m, "r"m, r\m), decode ANSI-C strings ($'\x72\x6d', $'\162\155') and read `${IFS}` as a
-/// space. Variables, command substitution and globs are NOT expanded (out of scope: a static matcher cannot
-/// know what they expand to).
+/// space. A backslash-newline outside single quotes is removed (a line continuation joins the word). Variables,
+/// command substitution and globs are NOT expanded (out of scope: a static matcher cannot know what they expand to).
 fn unquote_shell(s: &str) -> String {
     let chars: Vec<char> = s.chars().collect();
     let n = chars.len();
     let mut out = String::with_capacity(s.len());
     let mut i = 0;
+    let (mut in_single, mut in_double) = (false, false);
     while i < n {
         let c = chars[i];
         let next = chars.get(i + 1).copied();
-        if c == '$' && next == Some('\'') {
+        if c == '$' && next == Some('\'') && !in_single {
             i += 2;
             while i < n && chars[i] != '\'' {
                 if chars[i] == '\\' && i + 1 < n {
@@ -934,6 +941,17 @@ fn unquote_shell(s: &str) -> String {
         } else if c == '$' && chars[i..].starts_with(&['$', '{', 'I', 'F', 'S', '}']) {
             out.push(' ');
             i += 6;
+        } else if c == '\\' && !in_single && matches!(next, Some('\n' | '\\' | '\'' | '"')) {
+            // Outside single quotes a backslash-newline is removed whole (a line continuation, also inside double
+            // quotes: cre\<newline>dentials is `credentials`), and an escaped backslash or quote is read as one unit so
+            // it cannot open, close or hide a continuation. Inside single quotes the backslash is literal.
+            i += 2;
+        } else if c == '\'' && !in_double {
+            in_single = !in_single;
+            i += 1;
+        } else if c == '"' && !in_single {
+            in_double = !in_double;
+            i += 1;
         } else if c == '\'' || c == '"' || c == '\\' {
             i += 1;
         } else {
@@ -3291,5 +3309,29 @@ mod tests {
             "{:?}",
             start.elapsed()
         );
+    }
+
+    #[test]
+    fn unquote_shell_joins_a_backslash_newline_outside_single_quotes() {
+        // outside quotes and inside double quotes the two characters vanish and the word is joined
+        assert_eq!(unquote_shell("cre\\\ndentials"), "credentials");
+        assert_eq!(unquote_shell("r\\\nm -rf x"), "rm -rf x");
+        assert_eq!(unquote_shell("\"cre\\\ndentials\""), "credentials");
+        assert_eq!(unquote_shell("a\\\nb\\\nc"), "abc");
+        // an apostrophe inside double quotes does not open a single-quoted span
+        assert_eq!(unquote_shell("\"it's\"; r\\\nm"), "its; rm");
+        // an escaped backslash is a literal backslash: the newline after it is not continued
+        assert_eq!(unquote_shell("a\\\\\nb"), "a\nb");
+    }
+
+    #[test]
+    fn unquote_shell_keeps_a_backslash_newline_literal_in_single_quotes() {
+        // the shell keeps both characters; the matcher drops quotes and the backslash and keeps the newline
+        assert_eq!(unquote_shell("'cre\\\ndentials'"), "cre\ndentials");
+        assert_eq!(unquote_shell("'r\\\nm' x"), "r\nm x");
+        // a continuation between words still separates them
+        assert_eq!(unquote_shell("rm \\\n-rf x"), "rm -rf x");
+        // CRLF is not a continuation (the shell escapes the carriage return); the text keeps it
+        assert_eq!(unquote_shell("cre\\\r\ndentials"), "cre\r\ndentials");
     }
 }
