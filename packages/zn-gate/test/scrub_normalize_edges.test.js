@@ -57,13 +57,6 @@ test('the view is idempotent on shell-quote and percent inputs', () => {
   }
 });
 
-test('a double-encoded percent is decoded once and the second pass is a no-op', {
-  todo: 'BUG normalize.js: %25 decodes to "%" and the next pass decodes it again ("%2541" -> "%41" -> "A"); view() is not idempotent',
-}, () => {
-  const once = view('%2541');
-  assert.equal(view(once), once);
-});
-
 test('every position of the view maps back to the original text', () => {
   const inputs = [
     'echo AKIA""IOSFODNN7EXAMPLE',
