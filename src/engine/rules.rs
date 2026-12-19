@@ -3,6 +3,9 @@ use crate::lfi_guard;
 use crate::prompt_guard;
 use crate::sql_guard;
 
+mod printf_decode;
+use printf_decode::shell_fed_texts;
+
 /// Managed Ruleset Engine
 pub struct ManagedRuleset;
 
@@ -139,6 +142,9 @@ impl ManagedRuleset {
                         std::borrow::Cow::Owned(fold(v))
                     };
                     command_value_hit(&folded, *command_field)
+                        // a literal printf / echo -e string that is run: read what it spells
+                        || shell_fed_hit(&folded, 0)
+                        || shell_fed_hit(v, 0)
                 })
                 // object keys and the like: the words of the whole argument text count, as for any other argument text
                 || json_keys(arguments)
@@ -155,6 +161,14 @@ impl ManagedRuleset {
             && (lfi_guard::contains_lfi(&folded)
                 || lfi_guard::contains_lfi(&normalise_path(&folded))
                 || lfi_guard::contains_lfi(&normalise_path(&unquote_shell(&folded)))
+                // a literal printf / echo -e string that is run (piped to a shell or xargs, inside `$( )`): the
+                // path it spells counts as one written out
+                || command_values(arguments, false).iter().any(|(v, _)| {
+                    shell_fed_texts(&fold(v)).iter().any(|d| {
+                        lfi_guard::contains_lfi(&normalise_path(d))
+                            || lfi_guard::contains_lfi(&normalise_path(&unquote_shell(d)))
+                    })
+                })
                 // the arguments are JSON text, where a newline is the two characters `\n`: read each string value
                 // as the shell reads it too (a backslash-newline joins the word)
                 || json_string_values(arguments).iter().any(|v| {
@@ -429,6 +443,18 @@ fn env_assignment(token: &str) -> Option<&str> {
     } else {
         None
     }
+}
+
+/// True when a literal `printf FORMAT` or `echo -e STRING` in the text prints a command line that a shell runs
+/// (piped to a shell or `xargs`, or inside `$( )` or backticks), and that command line is refused by the same
+/// matcher as an ordinary one. The decoded text can hold another such string: followed up to three levels.
+fn shell_fed_hit(text: &str, depth: u8) -> bool {
+    shell_fed_texts(text).iter().any(|d| {
+        command_value_hit(d, true)
+            || args_restricted(d)
+            || args_restricted(&unquote_shell(d))
+            || (depth < 3 && shell_fed_hit(d, depth + 1))
+    })
 }
 
 /// Test helper: true when the text is refused by the restricted-command matcher, that is when a restricted word
