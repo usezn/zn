@@ -195,10 +195,20 @@ node --version
 
 zn-gate protects an agent that is already installed; it does not install the agent for you. Install the agent from its official site, and sign in with your own account for that agent (zn-gate itself needs no account):
 
+- Claude Code: run `npm install -g @anthropic-ai/claude-code` (it needs Node.js 18 or later), then run `claude` and sign in with your Claude account (Claude Code needs a paid Claude plan or an API Console account). Anthropic's own steps, including the native installer, are in the [Claude Code setup guide](https://code.claude.com/docs/en/setup).
 - Codex CLI: run `npm install -g @openai/codex`, then run `codex` and sign in with your OpenAI account. OpenAI's own steps are in the [Codex CLI docs](https://learn.chatgpt.com/docs/codex/cli).
 - Gemini CLI: run `npm install -g @google/gemini-cli` (it needs Node.js 20 or later), then run `gemini` and sign in with your Google account. Google's own steps are in the [Gemini CLI repository](https://github.com/google-gemini/gemini-cli).
 
 If `npm install -g` fails with `EACCES`, use the fix in Troubleshooting, then run the same `npm install -g` command again.
+
+On Ubuntu 24.04 with Node.js 22 from the NodeSource packages, the install usually fails with `EACCES` because npm's global folder (`/usr/lib/node_modules`) belongs to root. The error may suggest `sudo npm install -g`. Do not use it: it makes npm run as administrator, and later installs and updates then need `sudo` too. Instead, give npm a folder in your home directory, once:
+
+```bash
+mkdir -p ~/.npm-global && npm config set prefix ~/.npm-global
+echo 'export PATH="$HOME/.npm-global/bin:$PATH"' >> ~/.bashrc
+```
+
+Open a new terminal so the new PATH applies, then run `npm install -g @anthropic-ai/claude-code` again. An install that failed with `EACCES` did nothing, so it has to run again. The same fix works for the other agents above.
 
 ## Windows PowerShell: the .cmd forms
 
