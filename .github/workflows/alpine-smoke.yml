@@ -1,0 +1,124 @@
+# Installs the packed zn-gate in Alpine Linux containers with Node.js from apk, nightly, on manual runs and on package changes.
+name: Alpine install smoke
+
+# The READMEs tell Alpine users to install Node.js with `apk add nodejs npm` on Alpine 3.21 or later, because the
+# nodejs.org builds do not run on musl. No other job runs on Alpine. This one packs zn-gate on the runner, then in
+# an Alpine container (images pinned by digest) installs Node.js from apk and the tarball offline, the way the
+# packed-tarball smoke in ci.yml does on Ubuntu: the version line, `zn-gate test` and the bundled vault crypto.
+# Not a required check.
+on:
+  pull_request:
+    branches: [ next, main, 'release/**' ]
+    paths:
+      - 'packages/zn-gate/package.json'
+      - 'packages/zn-gate/package-lock.json'
+      - 'packages/zn-gate/lib/vault/**'
+      - 'packages/zn-gate/bin/**'
+      - '.github/workflows/alpine-smoke.yml'
+  schedule:
+    - cron: '10 7 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A new push to a pull request cancels the run still going for it. Other runs always complete.
+concurrency:
+  group: alpine-smoke-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  alpine:
+    name: Install on Alpine ${{ matrix.alpine.version }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        # The oldest Alpine the READMEs name and the next one. Digests of the multi-architecture image indexes.
+        alpine:
+          - { version: '3.21', image: 'alpine:3.21@sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab' }
+          - { version: '3.22', image: 'alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f' }
+    steps:
+      - name: Harden the runner (egress audit)
+        uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22.x
+          package-manager-cache: false
+      - name: Pack zn-gate
+        working-directory: packages/zn-gate
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts
+          node "$GITHUB_WORKSPACE/.github/scripts/prune-bundled-sources.js" .
+          mkdir -p "$RUNNER_TEMP/pack"
+          npm pack --pack-destination "$RUNNER_TEMP/pack"
+          ls -l "$RUNNER_TEMP/pack"
+      - name: Install and run it in Alpine
+        env:
+          IMAGE: ${{ matrix.alpine.image }}
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/pack/smoke.sh" <<'SMOKE'
+          set -eu
+          apk add --no-cache nodejs npm > /dev/null
+          echo "node $(node --version), npm $(npm --version), $(cat /etc/alpine-release)"
+          mkdir /smoke && cd /smoke
+          npm init -y > /dev/null
+          npm install --offline --no-audit --no-fund /pack/zn-gate-*.tgz
+          expected="$(node -p "require('./node_modules/zn-gate/package.json').version")"
+          line="$(npx --no-install zn-gate --version)"
+          echo "$line"
+          case "$line" in "zn-gate $expected "*) ;; *) echo "unexpected version output, expected zn-gate $expected"; exit 1 ;; esac
+          npx --no-install zn-gate test
+          node -e "require('zn-gate/lib/vault/store.js').generateIdentity().then((r) => { if (!/^age1/.test(r.recipient)) process.exit(1); console.log('vault crypto OK'); }).catch((e) => { console.error(e); process.exit(1); })"
+          SMOKE
+          docker run --rm -v "$RUNNER_TEMP/pack:/pack:ro" "$IMAGE" sh /pack/smoke.sh
+
+  # Opens one issue when a scheduled run of this workflow fails or a job is cancelled, or adds a comment to the open
+  # one, so a failure that only shows in the Actions tab is still seen. It uses the run's own token (issues: write on
+  # this job only) and no secrets, and it needs no checkout: gh reads the repository name from GH_REPO.
+  alert-on-scheduled-failure:
+    name: open or update the scheduled failure issue
+    if: always() && github.repository == 'usezn/zn' && github.event_name == 'schedule' && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
+    needs: [alpine]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      ISSUE_TITLE: Alpine install smoke scheduled run failed
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - name: Harden the runner (egress audit)
+        uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
+        with:
+          egress-policy: audit
+      - name: Open or update the failure issue
+        shell: bash
+        run: |
+          set -euo pipefail
+          number="$(gh issue list --state open --limit 100 --json number,title --jq '.[] | select(.title == "Alpine install smoke scheduled run failed") | .number' | head -n 1)"
+          cat > "$RUNNER_TEMP/body.md" <<BODY
+          The scheduled run of the "Alpine install smoke" workflow failed: ${RUN_URL}
+
+          Open the run to see the job that failed or was cancelled. A job that was cancelled hit its time limit or lost its runner:
+          run the workflow again before looking for a cause in the code.
+
+          This issue stays open until someone closes it. Each later failed scheduled run adds a comment with its link.
+          BODY
+          if [ -n "$number" ]; then
+            gh issue comment "$number" --body-file "$RUNNER_TEMP/body.md"
+            echo "Commented on issue #$number"
+          else
+            gh issue create --title "$ISSUE_TITLE" --body-file "$RUNNER_TEMP/body.md"
+          fi
