@@ -50,7 +50,7 @@ test('an unreadable event: the hook process exits 2 with the reason on stderr an
     const r = hook(t, input);
     assert.equal(r.status, 2, JSON.stringify(input));
     assert.equal(r.stdout, '', JSON.stringify(input));
-    assert.match(r.stderr, /^zn hook: zn: could not read this action \(/);
+    assert.match(r.stderr, /^zn hook: zn: this action could not be checked \(/);
     assert.match(r.stderr, /so it was blocked\./);
   }
 });

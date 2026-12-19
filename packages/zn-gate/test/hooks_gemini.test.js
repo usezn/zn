@@ -170,7 +170,7 @@ test('an unreadable hook input is refused with exit code 2 and the reason on std
   for (const input of ['', 'not json', '[1]']) {
     const r = spawnSync(process.execPath, [RUNNER, 'gemini'], { input, encoding: 'utf8', env: { ...process.env, HOME: home, USERPROFILE: home, ZN_STATS: 'off' } });
     assert.equal(r.status, 2, JSON.stringify(input));
-    assert.match(r.stderr, /could not read this action/);
+    assert.match(r.stderr, /this action could not be checked/);
     // The deny JSON goes to stdout as well (the Windows launcher passes the refusal on as exit 0); never other text.
     assert.deepEqual(JSON.parse(r.stdout).decision, 'deny');
   }

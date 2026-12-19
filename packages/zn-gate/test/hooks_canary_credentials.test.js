@@ -214,7 +214,7 @@ test('on, with no canary set up: nothing is blocked; with a record that cannot b
     fs.writeFileSync(path.join(env.home, '.zn', 'canary.json'), text);
     const r = await pre(env, 'Bash', { command: 'ls' });
     assert.equal(r.decision, 'allow');
-    assert.match(r.res.decision.userMessage, /canary credentials record cannot be read/, text);
+    assert.match(r.res.decision.userMessage, /zn cannot open the canary credentials record/, text);
     const out = await post(env, 'Bash', { command: 'ls' }, { stdout: 'ok', stderr: '', interrupted: false, isImage: false });
     assert.equal(out.decision.decision, 'allow');
   }
@@ -231,7 +231,7 @@ test('a directory in place of the record is an unusable record, not a crash', as
   fs.mkdirSync(path.join(env.home, '.zn', 'canary.json'), { recursive: true });
   const r = await pre(env, 'Bash', { command: 'ls' });
   assert.equal(r.decision, 'allow');
-  assert.match(r.res.decision.userMessage, /cannot be read/);
+  assert.match(r.res.decision.userMessage, /cannot open the canary credentials record/);
 });
 
 test('find compares text only: it matches the tail of the path in any form and exact values', () => {
@@ -357,7 +357,7 @@ test('with the check on, a deleted record means no canary is set up (no notice);
   fs.writeFileSync(file, '{ nope');
   const bad = await pre(env, 'Bash', { command: 'ls' });
   assert.equal(bad.decision, 'allow');
-  assert.match(bad.res.decision.userMessage, /canary credentials record cannot be read/);
+  assert.match(bad.res.decision.userMessage, /zn cannot open the canary credentials record/);
   fs.unlinkSync(file);
   const gone = await pre(env, 'Bash', { command: 'ls' });
   assert.equal(gone.decision, 'allow');
@@ -391,7 +391,7 @@ test('a config file that cannot be parsed, with a canary record in place, turns 
   assert.match(hit.reason, /HIGH ALERT/);
   const plain = await pre(env, 'Bash', { command: 'ls' });
   assert.equal(plain.decision, 'allow');
-  assert.match(plain.res.decision.userMessage, /config file cannot be read/);
+  assert.match(plain.res.decision.userMessage, /cannot open its config file/);
   // No config problem and no record: nothing to watch, no notice.
   const none = setup(t, undefined);
   fs.mkdirSync(path.join(none.home, '.zn'), { recursive: true });
@@ -579,7 +579,7 @@ test('with the record unusable, an output gets the same notice as a call', async
   fs.mkdirSync(path.join(env.home, '.zn'), { recursive: true });
   fs.writeFileSync(path.join(env.home, '.zn', 'canary.json'), '{ nope');
   const out = await post(env, 'Bash', { command: 'ls' }, { stdout: 'ok', stderr: '', interrupted: false, isImage: false });
-  assert.match(String(out.decision.userMessage || ''), /canary credentials record cannot be read/);
+  assert.match(String(out.decision.userMessage || ''), /zn cannot open the canary credentials record/);
 });
 
 test('the agent cannot run the canary commands: the hook refuses every spelling, with the check on or off', async (t) => {

@@ -186,7 +186,7 @@ test('codex PermissionRequest: malformed stdin is refused with exit 2 and no ans
     const r = spawnSync(process.execPath, [RUNNER, 'codex'], { input, env, encoding: 'utf8' });
     assert.equal(r.status, 2, JSON.stringify(input));
     assert.equal(r.stdout, '', 'no allow and no deny JSON on stdout');
-    assert.match(r.stderr, /could not read this action/);
+    assert.match(r.stderr, /this action could not be checked/);
     assert.ok(!r.stderr.includes(aws), 'the input is not echoed');
   }
 });

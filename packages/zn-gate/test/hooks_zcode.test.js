@@ -279,7 +279,7 @@ test('an unreadable hook input is refused with exit code 2 and the reason on std
   for (const input of ['', 'not json', '[1]']) {
     const r = spawnSync(process.execPath, [RUNNER, 'zcode'], { input, encoding: 'utf8', env: { ...process.env, HOME: home, USERPROFILE: home, ZN_STATS: 'off' } });
     assert.equal(r.status, 2, JSON.stringify(input));
-    assert.match(r.stderr, /could not read this action/);
+    assert.match(r.stderr, /this action could not be checked/);
     assert.match(r.stderr, /hooks install zcode/);
   }
 });

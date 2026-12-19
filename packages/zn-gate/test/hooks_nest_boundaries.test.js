@@ -143,6 +143,6 @@ test('runner text scan: the text next to a dotenv path is read down to a depth a
     assert.equal(d.decision, 'deny', 'levels ' + levels);
     if (levels <= MAX_NEST_DEPTH - 2) assert.match(d.message, /would set LD_DEBUG for the agent/, 'levels ' + levels);
     else if (levels === MAX_NEST_DEPTH - 1) assert.match(d.message, /is a file the agent loads into/, 'levels ' + levels);
-    else assert.match(d.message, /could not read the file names/, 'levels ' + levels);
+    else assert.match(d.message, /could not find the file names/, 'levels ' + levels);
   }
 });

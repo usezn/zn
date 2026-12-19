@@ -1318,7 +1318,7 @@ The command message names the rule `(rule: size:command-too-long)`, says that un
 
 **What to do:** for a protected file, make the change yourself. For the second case, ask the agent to use its own `apply_patch` tool, or to write the file another way.
 
-#### "zn: could not read the file names in this patch, so zn cannot check it"
+#### "zn: zn could not find the file names in this patch, so it cannot check the patch and blocked it"
 
 **What happened:** the patch is in a shape zn cannot parse, so it could not tell which files it changes.
 
@@ -1419,7 +1419,7 @@ The message gives the rule `(rule: vault:unavailable)`, says that an agent canno
 
 **What to do:** run `zn unlock` in your own terminal and try again. See [section 5](#5-your-secret-vault-is-locked).
 
-#### "zn: could not read this action (`<why>`), so it was blocked" / "could not read the tool name of this call" / "could not read the command of this call"
+#### "zn: this action could not be checked (`<why>`), so it was blocked" / "could not read the tool name of this call" / "could not read the command of this call"
 
 **What happened:** the event your agent sent to zn was damaged, so zn could not check it. If the message says your agent "changed the format of the data", see the next entry.
 
@@ -1447,7 +1447,7 @@ Hooks installed by an older zn-gate keep that behavior until you run `zn hooks i
 
 **What to do:** run `npm install -g zn-gate@latest`, then `zn hooks install <agent>`, then `npx -y zn-gate check`. If you use the Claude Code plugin, run `claude plugin update zn-gate@usezn` instead. If it still happens after the update, your agent may be newer than the latest zn-gate: please report it as an issue.
 
-#### "zn: this action names a file or text that is not valid Unicode text, so it was blocked"
+#### "zn: this action has a file name or text that is not valid Unicode, so zn cannot check it and blocked it"
 
 **What happened:** a file name or text in the request has broken characters (a damaged text encoding), so zn cannot read it safely.
 
@@ -1477,7 +1477,7 @@ Hooks installed by an older zn-gate keep that behavior until you run `zn hooks i
 
 **What to do:** if the action is fine, make the change yourself outside the agent, or ask the agent to try again after you change what zn objected to. The question types are in [compat](compat.md).
 
-#### "zn: A command different from the one zn checked was run" (Codex)
+#### "zn: another hook changed this command after zn checked it" (Codex)
 
 **What happened:** Codex runs all hooks at once, so another tool's hook can change a command after zn checked it. zn found out afterwards and withheld the output.
 

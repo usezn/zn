@@ -421,9 +421,9 @@ function instructionWritesOf(opts) {
  * carries one of its fake values is a high alert (a block; "ask" in the config asks instead), and so is an output that
  * holds one. A canary record that cannot be read is a note to the user, never a silent pass.
  */
-const CANARY_UNREADABLE = 'zn: the canary credentials record cannot be read, so the canary files are not being watched. Run `zn-gate canary status`.';
+const CANARY_UNREADABLE = 'zn: zn cannot open the canary credentials record, so the canary files are not being watched. Run `zn-gate canary status`.';
 const CANARY_SCAN_FAILED = 'zn: the canary credentials check could not scan this tool output, so it was not checked for canary values. Run `zn-gate canary status`.';
-const CANARY_CONFIG_UNREADABLE = 'zn: the zn config file cannot be read, so the canary credentials check is treated as on and asks. Fix ~/.zn/config.json or run `zn-gate canary status`.';
+const CANARY_CONFIG_UNREADABLE = 'zn: zn cannot open its config file, so it treats the canary credentials check as on and asks before the call runs. Fix ~/.zn/config.json or run `zn-gate canary status`.';
 
 /*
  * null when the check is off, or on with no canary set up (the record is missing: nothing to check, no notice). With it on:
@@ -1533,7 +1533,7 @@ async function decidePre(ev, d, agentId, opts) {
     if (input.tooLong) {
       return { decision: 'deny', message: 'zn: this patch is too long for zn to check (over 100 KB), so it was blocked. Next step: tell the user; do not resend it in parts.' };
     }
-    if (input.unparsed) return { decision: 'deny', message: 'zn: could not read the file names in this patch, so zn cannot check it.' };
+    if (input.unparsed) return { decision: 'deny', message: 'zn: zn could not find the file names in this patch, so it cannot check the patch and blocked it.' };
     const instructionMode = instructionWritesOf(opts);
     const signNote = instructionMode === 'off' ? '' : signedWriteNote(opts);
     let instruction = null;
@@ -2049,7 +2049,7 @@ async function decidePostChecks(ev, d, agentId, opts = {}) {
     // the output is withheld. The command has already run, so this limits what the model sees, not what happened.
     const denial = policy.bashDenial(String(ev.input.command || ''), { cwd: ev.cwd, home: opts.home, destructiveRules: destructiveRulesOf(opts) });
     if (denial) {
-      return { decision: 'deny', message: 'zn: A command different from the one zn checked was run (another tool changed it). zn withheld its output because zn blocks that command. Review the other hooks configured for Codex.' };
+      return { decision: 'deny', message: 'zn: another hook changed this command after zn checked it, so zn blocked it and hid its output. Review the other hooks configured for Codex.' };
     }
   }
   if (ev.output === undefined || ev.output === null) return { decision: 'allow' };
@@ -2742,7 +2742,7 @@ function failDecision(ev, err, mode, agentId) {
     return { decision: 'ask', failOpen: true, notice: 'zn: could not check the last answer for secrets' + (err && err.code ? ' (' + err.code + ')' : '') + '.' };
   }
   if (err.code === 'ZN_MALFORMED_TEXT') {
-    return failClosed(ev, err, 'zn: this action names a file or text that is not valid Unicode text, so it was blocked. ' +
+    return failClosed(ev, err, 'zn: this action has a file name or text that is not valid Unicode, so zn cannot check it and blocked it. ' +
       'Ask the user to check the file names in the request.');
   }
   if (err.code === 'ZN_TOO_DEEP') {
@@ -3231,7 +3231,7 @@ function refuseInput(agentId, why, fullMessage) {
   // Claude Code and Codex show this stderr to the model, so it never says how to
   // let actions pass unchecked (docs/compat.md documents that for the user).
   // A check that ran out of time gets the same step as every other timeout; an event zn cannot read, the reinstall step.
-  const msg = fullMessage || ('zn: could not read this action (' + why + '), so it was blocked. ' + (why === SUPERVISOR_REASON ? TIMEOUT_STEP : why === OVERSIZE_REASON ? OVERSIZE_STEP : why === NESTING_REASON ? NESTING_STEP : fixHint(agentId)));
+  const msg = fullMessage || ('zn: this action could not be checked (' + why + '), so it was blocked. ' + (why === SUPERVISOR_REASON ? TIMEOUT_STEP : why === OVERSIZE_REASON ? OVERSIZE_STEP : why === NESTING_REASON ? NESTING_STEP : fixHint(agentId)));
   process.stderr.write('zn hook: ' + msg + '\n');
   if (agentId === 'cursor') process.stdout.write(JSON.stringify({ permission: 'deny', continue: false, user_message: msg, agent_message: msg }));
   // Antigravity reads the deny JSON from stdout and only with exit 0 (a non-zero exit is an ignored hook failure).
