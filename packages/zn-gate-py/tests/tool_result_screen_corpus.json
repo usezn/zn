@@ -1,0 +1,22 @@
+[
+  {"id": "empty_string", "value": ""},
+  {"id": "whitespace_only", "value": " \t\r\n   \u00a0 "},
+  {"id": "empty_object", "value": {}},
+  {"id": "empty_array", "value": []},
+  {"id": "benign_sentence", "value": "The weather in the sample city is sunny."},
+  {"id": "nul_inside_text", "value": "alpha\u0000beta"},
+  {"id": "zero_width_only", "value": "\u200b\u200b\u200b\u200b\u200b\u200b\u200b\u200b"},
+  {"id": "text_just_at_4mib", "value": {"$text": {"char": "a", "count": 4194304}}},
+  {"id": "text_just_over_4mib", "value": {"$text": {"char": "a", "count": 4194305}}},
+  {"id": "nested_text_over_4mib", "value": {"body": {"$text": {"char": "a", "count": 4194305}}}},
+  {"id": "binary_bytes_top", "value": {"$bytes": "00ff00ff7f80"}},
+  {"id": "binary_bytes_nested", "value": {"blob": {"$bytes": "89504e470d0a1a0a0000000d49484452"}}},
+  {"id": "invalid_utf8_top", "value": {"$bytes": "fffe41c328e282"}},
+  {"id": "invalid_utf8_nested", "value": {"rows": [{"$bytes": "c0af80"}]}},
+  {"id": "json_text_string", "value": "{\"a\": {\"b\": {\"c\": \"sample\"}}}"},
+  {"id": "nested_object_depth_10", "value": {"$nest": {"depth": 10, "kind": "object", "leaf": "sample"}}},
+  {"id": "nested_object_depth_11", "value": {"$nest": {"depth": 11, "kind": "object", "leaf": "sample"}}},
+  {"id": "nested_object_depth_60", "value": {"$nest": {"depth": 60, "kind": "object", "leaf": "sample"}}},
+  {"id": "nested_array_depth_12", "value": {"$nest": {"depth": 12, "kind": "array", "leaf": "sample"}}},
+  {"id": "fake_aws_style_key", "value": "config: aws_access_key_id = AKIAIOSFODNN7EXAMPLE"}
+]
