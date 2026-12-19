@@ -14,7 +14,6 @@ function throwingOnce(real, times = 1) {
     respond(d) { if (n++ < times) throw new Error('write failed: SECRET-CONTENT'); return real.respond(d); },
   });
 }
-const engine = { check: () => ({ ok: true }) };
 const pre = { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'echo hi' } };
 const post = { hook_event_name: 'PostToolUse', tool_name: 'Bash', tool_input: { command: 'echo hi' }, tool_response: { stdout: 'hello output' } };
 const stop = { hook_event_name: 'Stop', last_assistant_message: 'done', stop_hook_active: false };
