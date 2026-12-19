@@ -104,6 +104,21 @@ test('a record changed in the middle, then an ordinary write: the live daemon ma
   assert.strictEqual(v.tampered, true);
 });
 
+test('after the mark, a retry and every later ordinary write are refused until the log is accepted', async (t) => {
+  const h = await harness(t);
+  const good = h.text();
+  h.editMiddle();
+  await assert.rejects(h.set(70), /Nothing was written past it/); // refused, the mark is stored
+  fs.writeFileSync(h.file(), good); // the log verifies again, but the mark stands
+  const before = h.text();
+  await assert.rejects(h.set(70), /changed behind the vault \(noticed .*Nothing was written past it/s);
+  await assert.rejects(h.set(71), /Nothing was written past it/);
+  assert.strictEqual(h.text(), before, 'nothing was appended past a marked log');
+  assert.strictEqual((await h.c.auditAcknowledge()).cleared, true);
+  await h.set(72); // accepted on purpose: writes go on, on a chain that verifies
+  assert.strictEqual((await h.c.auditVerify()).ok, true);
+});
+
 test('explicit verify stores the mark too', async (t) => {
   const h = await harness(t);
   const good = h.text();

@@ -415,7 +415,7 @@ function readRefusal(message) {
 
 /* A write refused because the log could not be checked and that is a tamper finding. */
 function tamperRefusal(text) {
-  return znError(CODES.POLICY_DENIED, text + '. Nothing was written past it. Next step: keep a copy of ~/.zn/audit.jsonl as evidence; to start a new log on purpose, see zn vault reset.');
+  return znError(CODES.POLICY_DENIED, text + '. Nothing was written past it. Next step: keep a copy of ~/.zn/audit.jsonl as evidence; after looking into the change, run zn vault verify --acknowledge in your own terminal to accept the log as it is now, or see zn vault reset to start a new log on purpose.');
 }
 
 /* A refusal caused by a transient read error of the log (not a tamper finding). */
@@ -431,16 +431,17 @@ function codeSuffix(err) {
  * record in the file before the daemon appends, and the whole chain must
  * verify (a change in the middle of the log is not seen by the head alone);
  * if not, the checkpoint stays and the tamper mark is stored. */
-function appendChecked(state, event, extra, cfg) {
+function appendChecked(state, event, extra) {
   const secrets = state.secrets;
   if (!secrets) throw znError(CODES.LOCKED, 'vault locked');
   const file = state.paths.auditFile;
-  // refuseMarked (the shutdown record): a log that already carries a tamper mark failed a check, so nothing
-  // is appended past it. The mark stays in secrets.age until the user accepts the log on purpose.
-  if (secrets.auditTamper && cfg && cfg.refuseMarked) {
+  // A log that already carries a tamper mark failed a check: nothing is appended past it, whatever the write
+  // (a retry of the refused write included). The mark stays in secrets.age until the user accepts the log on
+  // purpose (auditAcknowledge clears the mark before it writes its own record) or starts a new log.
+  if (secrets.auditTamper) {
     throw tamperRefusal('the audit log was changed behind the vault (noticed ' + secrets.auditTamper.at + '): ' + secrets.auditTamper.reason);
   }
-  if (!secrets.auditTamper) {
+  {
     const h = audit.checkHead(file, secrets.auditHead);
     // A transient read error is not tampering: store no mark, but write nothing past a head that was not checked.
     if (h.readError) throw readRefusal(readErrorText(h.error));
@@ -462,7 +463,7 @@ function appendChecked(state, event, extra, cfg) {
   if (state.opts && typeof state.opts._afterChainCheck === 'function') state.opts._afterChainCheck(); // test seam
   state.dirtySecrets = true;
   const rec = audit.append(event, Object.assign({ file, key: Buffer.from(secrets.auditKey, 'hex') }, extra));
-  if (!secrets.auditTamper) secrets.auditHead = { seq: rec.seq, mac: rec.mac };
+  secrets.auditHead = { seq: rec.seq, mac: rec.mac };
   // Never vouch for the file from a stat taken after our own write: a change made as the file grew
   // would be folded in. The next read, export or upload checks the whole chain again.
   state.chainCache = null;
@@ -473,6 +474,13 @@ function makeOps(state, ctl) {
   const auditFile = state.paths.auditFile;
   const channel = ctl.channel;
 
+  /* The refusal record of a declined or failed confirmation. A log with a tamper mark takes no record
+   * (appendChecked would refuse it), and the caller's own refusal still tells the user what happened. */
+  function writeRefusalAudit(event) {
+    if (state.secrets && state.secrets.auditTamper) return;
+    writeAudit(event);
+  }
+
   /* Ask the user on the daemon's own channel. Resolves true or throws. */
   async function confirmOutOfBand(req, auditEvent) {
     let ok = false;
@@ -481,11 +489,11 @@ function makeOps(state, ctl) {
     try {
       ok = await channel.confirm(req);
     } catch (err) {
-      writeAudit(Object.assign({}, auditEvent, { decision: 'deny', reason: err && err.noChannel ? 'no_confirmation_channel' : 'confirmation_failed' }));
+      writeRefusalAudit(Object.assign({}, auditEvent, { decision: 'deny', reason: err && err.noChannel ? 'no_confirmation_channel' : 'confirmation_failed' }));
       throw znError(CODES.POLICY_DENIED, String((err && err.message) || 'confirmation failed').slice(0, 300) + '. Next step: try again; if it keeps failing, check the zn confirmation prompt, or, if you are an agent, ask the user to check it.');
     }
     if (ok !== true) {
-      writeAudit(Object.assign({}, auditEvent, { decision: 'deny', reason: 'declined_by_user' }));
+      writeRefusalAudit(Object.assign({}, auditEvent, { decision: 'deny', reason: 'declined_by_user' }));
       throw znError(CODES.POLICY_DENIED, 'declined by the user. Next step: nothing was changed. Do not retry the same request; finish the task another way.');
     }
     return true;
@@ -1246,7 +1254,7 @@ async function serve(opts) {
         if (state.secrets) {
           try {
             // Nothing is appended past a head that was not checked or a log that failed a check (marked).
-            if (!noRecord) appendChecked(state, { mode: reason === 'lock' ? 'lock' : 'expire', decision: 'allow', reason }, {}, { refuseMarked: true });
+            if (!noRecord) appendChecked(state, { mode: reason === 'lock' ? 'lock' : 'expire', decision: 'allow', reason }, {});
           } finally {
             // A refused start changed nothing that must be kept: secrets.age is left as it was loaded
             // (the audit checkpoint and any tail adoption are worked out again from the log at the next start).
@@ -1385,9 +1393,14 @@ async function serve(opts) {
     try {
       // Nothing is appended past a head that could not be checked (and the tail was not adopted).
       if (readFailure) throw readRefusal(readErrorText(readFailure));
-      // Make every adoption visible in the log: those records were written but never checkpointed.
-      if (adoptedRecords > 0) appendChecked(state, { mode: 'unlock', decision: 'warn', reason: 'audit_tail_adopted_after_unclean_shutdown:' + adoptedRecords }, {});
-      appendChecked(state, { mode: 'unlock', decision: 'allow', reason: 'ttl:' + Math.round(ttlMs / 60000) + 'm' }, {});
+      // A log with a tamper mark gets no unlock record (nothing is appended past it); the vault still
+      // starts so that the user can look into the change and accept the log (zn vault verify --acknowledge).
+      // Every ordinary write stays refused until then (appendChecked).
+      if (!state.secrets.auditTamper) {
+        // Make every adoption visible in the log: those records were written but never checkpointed.
+        if (adoptedRecords > 0) appendChecked(state, { mode: 'unlock', decision: 'warn', reason: 'audit_tail_adopted_after_unclean_shutdown:' + adoptedRecords }, {});
+        appendChecked(state, { mode: 'unlock', decision: 'allow', reason: 'ttl:' + Math.round(ttlMs / 60000) + 'm' }, {});
+      }
     } catch (err) {
       unlockFailure = err;
     } finally {

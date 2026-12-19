@@ -302,17 +302,24 @@ for (const [name, change] of HEAD_CHANGES) {
   test('daemon: a last record with ' + name + ' refuses the write, appends nothing and stores the mark', async (t) => {
     const { c, file } = await start(t);
     await c.setSecret('K9', 'value-' + crypto.randomBytes(8).toString('hex'), { mode: 'env' });
-    const lines = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean);
+    const good = fs.readFileSync(file, 'utf8');
+    const lines = good.split('\n').filter(Boolean);
     assert.ok(lines.length >= 2);
     fs.writeFileSync(file, change(lines).join('\n') + '\n');
     const before = fs.readFileSync(file);
     const original = 'value-' + crypto.randomBytes(8).toString('hex');
     await assert.rejects(c.setSecret('K9', original, { mode: 'env' }), /Nothing was written past it/);
     assert.ok(fs.readFileSync(file).equals(before), 'the audit file is byte-identical');
-    assert.strictEqual(await c.sameSecretValue('K9', original), false, 'the secret is unchanged');
+    // While the mark stands, an audited read is refused too and appends nothing.
+    await assert.rejects(c.sameSecretValue('K9', original), /Nothing was written past it/);
+    assert.ok(fs.readFileSync(file).equals(before), 'still byte-identical after the refused read');
     const v = await c.auditVerify();
     assert.strictEqual(v.ok, false);
     assert.strictEqual(v.tampered, true, JSON.stringify(v));
+    // Put the log back and accept it on purpose: the refused write left the secret unchanged.
+    fs.writeFileSync(file, good);
+    assert.strictEqual((await c.auditAcknowledge()).cleared, true);
+    assert.strictEqual(await c.sameSecretValue('K9', original), false, 'the secret is unchanged');
   });
 }
 
@@ -576,7 +583,8 @@ test('daemon: a record changed in the middle (tail and checkpoint intact) refuse
     await c.setSecret('K1', original, { mode: 'env' });
     await c.setSecret('K2', 'value-' + crypto.randomBytes(8).toString('hex'), { mode: 'env' });
     await c.setSecret('K3', 'value-' + crypto.randomBytes(8).toString('hex'), { mode: 'env' });
-    const lines = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean);
+    const good = fs.readFileSync(file, 'utf8');
+    const lines = good.split('\n').filter(Boolean);
     assert.ok(lines.length >= 4, 'need a middle record');
     const mid = Math.floor(lines.length / 2);
     const rec = JSON.parse(lines[mid]);
@@ -593,9 +601,15 @@ test('daemon: a record changed in the middle (tail and checkpoint intact) refuse
     const list = await c.listSecrets();
     assert.deepStrictEqual(list.map((s) => s.name).sort(), ['K1', 'K2', 'K3'], label);
     assert.deepStrictEqual(list.find((s) => s.name === 'K1').allowCommands, [], label);
-    assert.strictEqual(await c.sameSecretValue('K1', original), true, label + ': the secret is unchanged');
+    // While the mark stands, an audited read is refused too and appends nothing.
+    await assert.rejects(c.sameSecretValue('K1', original), /Nothing was written past it/, label);
+    assert.strictEqual(fs.readFileSync(file, 'utf8'), before, label + ': still no record after the refused read');
     const v = await c.auditVerify();
     assert.strictEqual(v.tampered, true, label + ' ' + JSON.stringify(v));
     assert.strictEqual(v.ok, false);
+    // Put the log back and accept it on purpose: the refused mutation left the secret unchanged.
+    fs.writeFileSync(file, good);
+    assert.strictEqual((await c.auditAcknowledge()).cleared, true, label);
+    assert.strictEqual(await c.sameSecretValue('K1', original), true, label + ': the secret is unchanged');
   }
 });
