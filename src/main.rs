@@ -3685,6 +3685,103 @@ mod audit_isolation_tests {
         assert_eq!(rows[0].2, "admin_tool");
     }
 
+    fn method_frame(method: &str) -> String {
+        serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": method,
+            "params": { "uri": "file:///example/a.txt" }
+        })
+        .to_string()
+    }
+
+    fn deny_all_policy_state() -> (AppState, tempfile::TempDir) {
+        let (state, dir) = test_state(None);
+        let policies = dir.path().join("policies");
+        std::fs::create_dir_all(&policies).unwrap();
+        let deny = "(module
+              (import \"env\" \"zn_get_agent_id\" (func $aid (param i32 i32) (result i32)))
+              (import \"env\" \"zn_state_set\" (func $set (param i32 i32 i32 i32)))
+              (import \"env\" \"zn_state_get\" (func $get (param i32 i32 i32 i32) (result i32)))
+              (memory (export \"memory\") 1)
+              (global $heap (mut i32) (i32.const 4096))
+              (func (export \"alloc\") (param $n i32) (result i32)
+                (local $p i32)
+                (local.set $p (global.get $heap))
+                (global.set $heap (i32.add (global.get $heap) (local.get $n)))
+                (local.get $p))
+              (func (export \"dealloc\") (param i32 i32))
+              (func (export \"validate_tool_call\") (param i32 i32 i32 i32) (result i32)
+                (i32.const 0)))";
+        std::fs::write(policies.join("deny.wasm"), deny).unwrap();
+        state.engine.load_all_policies(&policies).expect("load");
+        assert_eq!(state.engine.policy_count(), 1);
+        (state, dir)
+    }
+
+    #[tokio::test]
+    async fn a_deny_policy_blocks_resources_read_and_unknown_methods() {
+        let (state, _dir) = deny_all_policy_state();
+        for method in [
+            "resources/read",
+            "prompts/get",
+            "sampling/createMessage",
+            "x/unknown",
+        ] {
+            let out = process_mcp_message(&method_frame(method), &state, None)
+                .await
+                .unwrap()
+                .unwrap();
+            let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+            assert_eq!(v["error"]["code"], -32000, "{method}: {out}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_deny_policy_does_not_block_protocol_methods() {
+        let (state, _dir) = deny_all_policy_state();
+        for method in [
+            "initialize",
+            "ping",
+            "tools/list",
+            "notifications/initialized",
+        ] {
+            let out = process_mcp_message(&method_frame(method), &state, None)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(!out.contains("\"error\""), "{method}: {out}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_missing_policy_fails_closed_for_resources_read_and_unknown_methods() {
+        let (mut state, _dir) = test_state(None);
+        state.engine = Arc::new(
+            ZnEngine::new(zn::engine::ZnEngineConfig {
+                gas_limit: 10_000_000,
+                memory_limit: 10 * 1024 * 1024,
+                timeout_ms: 50,
+                allowed_hashes: vec!["00".repeat(32)],
+                signing_public_key: None,
+            })
+            .expect("engine"),
+        );
+        for method in ["resources/read", "x/unknown"] {
+            let out = process_mcp_message(&method_frame(method), &state, None)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(out.contains("-32000"), "{method}: {out}");
+        }
+        // The same gateway still forwards a protocol method.
+        let ping = process_mcp_message(&method_frame("ping"), &state, None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!ping.contains("\"error\""), "{ping}");
+    }
+
     #[test]
     fn listen_addr_brackets_ipv6_literals_only() {
         assert_eq!(listen_addr("127.0.0.1", 9090), "127.0.0.1:9090");
