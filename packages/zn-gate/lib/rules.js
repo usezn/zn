@@ -4,15 +4,16 @@ const fs = require('fs');
 const linearRegex = require('./linear-regex');
 const { ZERO_WIDTH_RE, INVISIBLE_ASTRAL_RE, spaceInvisible, spaceInvisibleForMatch } = require('./invisible');
 const path = require('path');
+const { readRegularText } = require('./safe-write');
 const { envFlag } = require('./env-flag');
 const { monotonicNow, isFresh } = require('./monotonic');
 
 /**
  * zn deterministic rules engine - SINGLE SOURCE OF TRUTH.
- * RULES_VERSION: 2026-12-04.6
+ * RULES_VERSION: 2026-12-19.1
  */
 
-const RULES_VERSION = '2026-12-04.6';
+const RULES_VERSION = '2026-12-19.1';
 
 // Word boundaries are written as explicit ASCII lookarounds, not \b: JavaScript's
 // \b is ASCII-only without the u flag, while Python's is Unicode. A letter such
@@ -587,6 +588,70 @@ function jsonPlace(text, err) {
   return `the file is not valid JSON at line ${line}, column ${col}`;
 }
 
+// Keys of zn.config.json that zn reads. A name that is one edit away from one of these is a typo of a
+// protection setting: ignoring it would leave that protection off with no word, so the file is not applied.
+const RULE_FILE_KEYS = ['bannedPatterns', 'forbiddenPaths', 'strict'];
+const rulesNoticesSaid = new Set();
+
+function ruleFileNotice(text) {
+  if (rulesNoticesSaid.has(text)) return;
+  rulesNoticesSaid.add(text);
+  try { process.stderr.write(`zn: ${text}\n`); } catch { /* stderr closed */ }
+}
+
+// Edit distance with a swap of two neighbouring letters counted as one edit ("strcit" is one edit from "strict").
+function editDistance(a, b) {
+  const d = [];
+  for (let i = 0; i <= a.length; i++) { d[i] = [i]; }
+  for (let j = 1; j <= b.length; j++) d[0][j] = j;
+  for (let i = 1; i <= a.length; i++) {
+    for (let j = 1; j <= b.length; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + cost);
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) d[i][j] = Math.min(d[i][j], d[i - 2][j - 2] + 1);
+    }
+  }
+  return d[a.length][b.length];
+}
+
+// The key zn reads that `name` most likely means, or null (case ignored; one edit for short names, two for long ones).
+function closestRuleKey(name) {
+  const lower = String(name).toLowerCase();
+  let best = null;
+  let bestDist = Infinity;
+  for (const key of RULE_FILE_KEYS) {
+    const dist = editDistance(lower, key.toLowerCase());
+    const limit = key.length <= 6 ? 1 : 2;
+    if (dist <= limit && dist < bestDist) { best = key; bestDist = dist; }
+  }
+  return best;
+}
+
+// `strict` must be true or false. The text "true" or "false" is read as that value (and said once); anything else is
+// an error, so the rules block until fixed instead of strict mode being silently off.
+function readStrict(value, next) {
+  if (value === undefined || value === false) return;
+  if (value === true) { next.strict = true; return; }
+  if (value === 'true' || value === 'false') {
+    ruleFileNotice(`strict in ${next.file} is the text "${value}"; it is read as ${value}. Write it without quotes.`);
+    if (value === 'true') next.strict = true;
+    return;
+  }
+  next.errors.push('strict must be true or false');
+}
+
+function checkUnknownKeys(parsed, next) {
+  for (const key of Object.keys(parsed)) {
+    if (RULE_FILE_KEYS.includes(key) || key === '$schema') continue; // $schema is for editors only
+    const near = closestRuleKey(key);
+    if (near) {
+      next.errors.push(`"${key}" is not a setting zn reads; did you mean "${near}"`);
+    } else {
+      ruleFileNotice(`${next.file} has a key zn does not read ("${key.slice(0, 40)}"); it is ignored. Keys read: ${RULE_FILE_KEYS.join(', ')}.`);
+    }
+  }
+}
+
 // Reads the project's rules into a new object. Nothing is applied until the whole
 // file has been read and every pattern has been checked: a file that cannot be read,
 // is not valid JSON, or holds a pattern that is not accepted (see lib/linear-regex.js)
@@ -620,8 +685,10 @@ function loadCustomConfig(forceReload = false) {
     try {
       let text;
       try {
-        text = fs.readFileSync(file, 'utf8');
+        // Never blocks: a named pipe, socket or device is refused instead of being waited on (lib/safe-write.js).
+        text = readRegularText(file);
       } catch (err) {
+        if (err && err.code === 'ENOTREG') throw new RulesFileError('it is not a regular file, so zn-gate did not read it');
         throw new RulesFileError(`the file cannot be read (${err && err.code ? err.code : 'error'})`);
       }
       if (file.endsWith('.json')) {
@@ -644,7 +711,8 @@ function loadCustomConfig(forceReload = false) {
           }
           next.forbiddenPaths = parsed.forbiddenPaths;
         }
-        if (parsed.strict === true) next.strict = true;
+        readStrict(parsed.strict, next);
+        checkUnknownKeys(parsed, next);
       } else {
         text.split('\n').forEach((raw, k) => {
           const line = raw.trim();
@@ -1047,7 +1115,11 @@ function checkBase64Pipes(candidates, options) {
         };
       }
     } catch (e) {
-      // ignore invalid base64
+      // The decoded content could not be inspected: fail closed.
+      return {
+        block: { verdict: 'block', confidence: 0.99, reason: 'Smuggled Base64 execution: the decoded content could not be inspected', rule: 'evasion:base64_smuggling', engine: 'oss-local', rules_version: RULES_VERSION },
+        advisory,
+      };
     }
   }
   return { block: null, advisory };

@@ -58,15 +58,36 @@ function lastByteIsNotNewline(fd) {
   return last[0] !== 0x0a;
 }
 
+function symlinkError(filePath) {
+  return new Error(`${filePath} is a symbolic link, and zn does not write the evidence log through a link. Remove the link and zn creates a regular log there`);
+}
+
+// Early, friendly check; the O_NOFOLLOW open in openLedgerFd is what actually enforces it.
+function refuseSymlinkedLog(filePath) {
+  let st = null;
+  try { st = fs.lstatSync(filePath); } catch { /* missing: created later */ }
+  if (st && st.isSymbolicLink()) throw symlinkError(filePath);
+}
+
 // Opens the ledger once for reading and appending (O_APPEND: every write lands at the end) and
 // returns the descriptor; the caller closes it. Opened without blocking, then checked: a pipe or a
 // device at the log path is refused, not written.
+// O_NOFOLLOW (Linux, macOS): a symlink planted at the log path is refused, not followed. Windows has no
+// such flag (the constant is undefined there), so the open stays as it was. (O_CREAT | O_EXCL never
+// follows one either.)
 // With create=false the file is never created (ENOENT if it is missing); with create=true it is
 // created exclusively.
 function openLedgerFd(filePath, create = true) {
   const flags = fs.constants.O_RDWR | fs.constants.O_APPEND | (fs.constants.O_NONBLOCK || 0)
+    | (fs.constants.O_NOFOLLOW || 0)
     | (create ? (fs.constants.O_CREAT | fs.constants.O_EXCL) : 0);
-  const fd = fs.openSync(filePath, flags, LEDGER_FILE_MODE);
+  let fd;
+  try {
+    fd = fs.openSync(filePath, flags, LEDGER_FILE_MODE);
+  } catch (e) {
+    if (e && (e.code === 'ELOOP' || e.code === 'EMLINK')) throw symlinkError(filePath);
+    throw e;
+  }
   try {
     if (!fs.fstatSync(fd).isFile()) throw new EvidenceLedgerError('Cannot write the evidence log: it is not a regular file');
     if (process.platform !== 'win32') {
@@ -527,6 +548,7 @@ function logEvidence(event, filePath = EVIDENCE_FILE, opts = {}) {
   try {
     ensureZnDir(filePath);
     token = acquireLock(lockPath, opts.lockWaitMs);
+    refuseSymlinkedLog(filePath);
     // One descriptor for the whole step: the last hash is read from it and the record is appended
     // to it. With two opens of the path, a file swapped in between would take the record while the
     // hash came from the other file, and verify would report a broken chain.

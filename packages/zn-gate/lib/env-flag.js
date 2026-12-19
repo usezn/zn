@@ -8,6 +8,7 @@
 const warned = new Set();
 
 function envFlag(name) {
+  require('./config-keys').sayEnv();
   const value = process.env[name];
   if (value === '1') return true;
   if (value !== undefined && value !== '' && value !== '0') {
@@ -29,6 +30,7 @@ function envFlag(name) {
  * Same rule and wording as local_only_env in the Python package.
  */
 function localOnlyEnv() {
+  require('./config-keys').sayEnv();
   const raw = process.env.ZN_LOCAL_ONLY;
   if (raw === undefined) return false;
   const v = raw.trim().toLowerCase();

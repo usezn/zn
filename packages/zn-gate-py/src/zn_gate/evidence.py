@@ -67,10 +67,18 @@ def _open_ledger_fd(file_path: str, create: bool = True) -> int:
     it is missing). With create=True it is created exclusively. The caller closes the descriptor."""
     # O_BINARY (Windows only): no \n -> \r\n translation, so the ledger and its exports are the same bytes everywhere.
     # O_NONBLOCK, then a check: a pipe or a device at the log path is refused, not written.
-    flags = os.O_RDWR | os.O_APPEND | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    # O_NOFOLLOW (Linux, macOS): a symlink planted at the log path is refused, not followed. Windows has no
+    # such flag (getattr gives 0 there), so the open stays as it was. (O_CREAT | O_EXCL never follows one either.)
+    flags = (os.O_RDWR | os.O_APPEND | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+             | getattr(os, "O_NOFOLLOW", 0))
     if create:
         flags |= os.O_CREAT | os.O_EXCL
-    fd = os.open(file_path, flags, 0o600)
+    try:
+        fd = os.open(file_path, flags, 0o600)
+    except OSError as e:
+        if e.errno in (errno.ELOOP, getattr(errno, "EMLINK", -1)):
+            raise _symlink_error(file_path) from None
+        raise
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
@@ -81,6 +89,20 @@ def _open_ledger_fd(file_path: str, create: bool = True) -> int:
     except BaseException:
         os.close(fd)
         raise
+
+
+def _symlink_error(file_path: str) -> OSError:
+    return OSError(
+        errno.ELOOP,
+        f"{file_path} is a symbolic link, and zn does not write the evidence log through a link. "
+        "Remove the link and zn creates a regular log there",
+    )
+
+
+def _refuse_symlinked_log(file_path: str) -> None:
+    """Early, friendly check; the O_NOFOLLOW open in _open_ledger_fd is what enforces it."""
+    if os.path.islink(file_path):
+        raise _symlink_error(file_path)
 
 
 def _open_for_append(file_path: str) -> TextIO:
@@ -600,6 +622,7 @@ def log_evidence(event: Dict[str, Any], file_path: str = EVIDENCE_FILE,
     try:
         _ensure_dir(file_path)
         token = _acquire_lock(lock_path, lock_wait)
+        _refuse_symlinked_log(file_path)
         # One descriptor for the whole step: the last hash is read from it and the record is
         # appended to it. With two opens of the path, a file swapped in between would take the
         # record while the hash came from the other file, and verify would report a broken chain.

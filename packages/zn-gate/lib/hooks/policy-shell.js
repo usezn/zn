@@ -18,6 +18,7 @@ module.exports = function policyShell(deps) {
     UNRESOLVED_MESSAGE, resolvedOrDeny, classifyPath, GLOB_RE, expandBraces, GLOB_WORK_MAX, globOnDisk, classifyWord,
     overBudget, NOT_A_FILE, readHead, credentialDenial, agentConfigDenial, instructionWriteNotice,
     INSTRUCTION_WRITERS, INSTRUCTION_DEST_LAST, commandWordAt, programWriteTargets, SHELL_PATCH_WRITES_RE,
+    HOME_TOKEN_NAME_RE, globClass,
   } = deps;
 function gpgSecretExportDenial(words, text) {
   // The program is found on the words as the shell reads them (quotes and escapes removed: gpg-connect-"agent"),
@@ -66,10 +67,11 @@ function credentialAfterCd(text, opts) {
     }
     return { cls: c, viaUnknown: false };
   }
-  // A cd zn cannot follow (cd $DIR, cd "$(dirname ...)") may lead into any credential folder of the home folder or the folder of a
-  // file a credential environment variable names, so the name is judged there too, a bare config or config.json included.
+  // A cd zn cannot follow (cd $DIR, cd "$(dirname ...)") may lead into any credential folder of the home folder, to the home folder
+  // itself (.npmrc, .pypirc) or into the folder of a file a credential environment variable names, so the name is judged there too,
+  // a bare config or config.json included.
   if (!bases.unknown) return null;
-  // The same cd may also lead to the home folder (.zn/config.json) or to zn's own folder (config.json, vault.age).
+  // The same cd may also lead to zn's own folder (config.json, vault.age), or to the home folder (.zn/config.json, .npmrc).
   const own = homeRelClass(t);
   if (own && own.kind === 'zn_state') return { cls: own, viaUnknown: true };
   if (ZN_STATE_NAME_RE.test(t)) {
@@ -82,6 +84,7 @@ function credentialAfterCd(text, opts) {
     }
   }
   const guesses = CRED_HOME_DIRS.map((d) => path.join(home, d));
+  if (HOME_TOKEN_NAME_RE.test(t)) guesses.push(home);
   const creds = contextOf(opts).creds;
   for (const f of creds.files) guesses.push(path.dirname(f));
   for (const d of creds.dirs) guesses.push(d);
@@ -129,7 +132,13 @@ function readDenialOnce(p, opts) {
 
 /* A .pem, .key or .p8 file: refused when it holds a private key, allowed when it is a certificate or a public key. */
 function keyFileDenial(p, c, opts) {
-  if (GLOB_RE.test(p)) return keyFileGlobDenial(p, c, opts);
+  if (GLOB_RE.test(p)) {
+    // A wildcard in a folder name can put the file inside a protected folder (a keyring, ~/.zn): judged as that path.
+    const g = globClass(p, opts);
+    if (g && g.kind === 'zn_state') return vaultMessage(opts);
+    if (g && g.kind === 'credential') return credentialDenial(p, g);
+    return keyFileGlobDenial(p, c, opts);
+  }
   const r = resolvedOrDeny(p, opts);
   if (r.deny) return r.deny;
   const text = readHead(r.abs, KEY_SCAN_BYTES);
@@ -235,6 +244,12 @@ function instructionWriteInPatch(cmd, opts) {
 // Characters a backslash escapes in bash, outside and inside double quotes.
 const ESCAPABLE = /[\\"'`$ \t;&|()<>\n#*?[\]{}~]/;
 const DQ_ESCAPABLE = /["\\$`\n]/;
+// The wildcard and brace characters a backslash may stand before as a path separator (WIN_SEPARATOR_READING).
+const WILDCARD_AFTER_SEPARATOR = /[*?[\]{}~]/;
+// A reading of the command in which every backslash outside quotes that stands before a letter, a dot or a wildcard
+// character is a path separator, the way PowerShell and Windows programs read it. Passed as `posix`.
+const WIN_SEPARATOR_READING = 'win-separator';
+const WIN_SEPARATOR_BEFORE_WILDCARD_RE = /\\[*?[\]{}~]/;
 
 /**
  * Split a shell command into top-level words of its first simple command.
@@ -247,6 +262,8 @@ const DQ_ESCAPABLE = /["\\$`\n]/;
  *        unquoted, unescaped $ (an expansion the shell splits into words)
  */
 function scanFirstCommand(cmd, posix = false) {
+  const winSep = posix === WIN_SEPARATOR_READING;
+  if (winSep) posix = false;
   const s = String(cmd);
   const words = [];
   let i = 0;
@@ -286,6 +303,9 @@ function scanFirstCommand(cmd, posix = false) {
       // separator (C:\Users\me\.aws\credentials), and the escape would eat it.
       // bashDenial scans both readings (posix: every backslash escapes).
       if (!posix && !ESCAPABLE.test(s[i + 1])) { pushChar(ch, i); continue; }
+      // In the Windows separator reading, before a wildcard character too (C:\Users\me\*.txt, dir\[a]b.txt): PowerShell
+      // reads the backslash as the separator and still expands the wildcard.
+      if (winSep && WILDCARD_AFTER_SEPARATOR.test(s[i + 1])) { pushChar(ch, i); continue; }
       pushChar(s[i + 1], i);
       i++;
       continue;
@@ -375,7 +395,7 @@ const DOTENV_METADATA_CMDS = new Set(['touch', 'test', '[', '[[', 'rm', 'rmdir',
   'set-location', 'sl', 'write-output', 'write-host', 'join-path',
   // Commands that only print: they come up inside $( ) in a command that reads the file.
   'date', 'true', 'false', 'whoami', 'hostname', 'uname', 'id', 'basename', 'dirname', 'printf', 'seq', 'expr', 'realpath', 'readlink']);
-const SHELL_HEADS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'fish', 'ash', 'powershell', 'pwsh', 'cmd']);
+const SHELL_HEADS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'fish', 'ash', 'powershell', 'pwsh', 'pwsh-preview', 'cmd']);
 // Programs whose --env-file option only reads the file it names, and the dotenv runners whose -e / -f / --env-file option does.
 // Only the option's value counts as read; the program as a whole is judged as before (node -e can still write .env).
 const ENV_FILE_OPTION_PROGRAMS = new Set(['node', 'nodejs', 'bun', 'deno', 'docker', 'podman', 'docker-compose', 'podman-compose']);
@@ -431,7 +451,7 @@ function dotenvReadOnlyWord(w, shellChecked) {
   return w.sub === 'rm' && args.includes('--cached');
 }
 
-const AGENT_CONFIG_MENTION_RE = /\.claude\/settings|\.codex\/|\.cursor\/hooks|\.gemini\/config\/hooks|\.copilot\/(?:hooks|settings|config)|\.github\/hooks|\.github\/copilot\/settings|github-copilot\/policy\.d|\.gemini\/settings|gemini-cli\/settings|\.zcode\/(?:cli\/)?config|antigravity-cli\/settings|opencode\.jsonc?|\.opencode\/|\.config\/opencode\//i;
+const AGENT_CONFIG_MENTION_RE = /\.claude\/settings|\.codex\/|\.cursor\/hooks|\.gemini\/config\/hooks|\.copilot\/(?:hooks|settings|config)|\.github\/hooks|\.github\/copilot\/settings|github-copilot\/policy\.d|\.gemini\/settings|gemini-cli\/settings|\.zcode\/(?:cli\/)?config|antigravity-cli\/settings|\.gemini\/(?:config|antigravity)\/mcp_config|\.agents\/mcp_config|opencode\.jsonc?|\.opencode\/|\.config\/opencode\//i;
 // .agents is shared with other tools (Codex reads .agents/skills; Antigravity keeps rules and workflows there), so
 // only the folder itself, its hooks file, globs or ".." inside it, and changing into it count as touching the hook.
 // Written as three linear pieces (the one pattern it replaces retried the whole rest of a word at every `.agents/` in it):
@@ -897,7 +917,7 @@ function programName(text) {
 }
 
 // Shells, PowerShell and cmd: when a wrapper chain does not resolve, the first of these words followed by code still counts.
-const FALLBACK_LAUNCHERS = new Set([...SHELL_NAMES, 'busybox', 'pwsh', 'powershell', 'cmd', 'su', 'sg', 'runuser', 'script', 'flock']);
+const FALLBACK_LAUNCHERS = new Set([...SHELL_NAMES, 'busybox', 'pwsh', 'pwsh-preview', 'powershell', 'cmd', 'su', 'sg', 'runuser', 'script', 'flock']);
 // Options of bash and zsh that take a value, which may sit between the shell and -c.
 const SHELL_VALUE_OPTS = new Set(['-O', '+O', '-o', '+o', '--rcfile', '--init-file', '--init-command']);
 const FALLBACK_HEAVY_MAX = 16;
@@ -933,7 +953,7 @@ function launcherCodes(w, k, name, out) {
     // runuser -u user -- command goes on through the wrapper chain; the others are done.
     return name !== 'runuser';
   }
-  if (name === 'pwsh' || name === 'powershell') {
+  if (name === 'pwsh' || name === 'pwsh-preview' || name === 'powershell') {
     let first = -1;
     for (let j = k + 1; j < w.length; j++) {
       const t = w[j].text;
@@ -982,6 +1002,6 @@ const BRACE_LAUNCHERS = new Set(['eval', 'iex', 'invoke-expression', 'watch', 'e
     ZN_ADMIN_RE, npmExecInit, XARGS_AUDIT_RE, refreshCommand, SHELL_SCAN_CAP, vaultMessage, TOO_LONG_MESSAGE,
     CHECK_BUDGET_MS, TOO_MANY_MESSAGE, CHECK_BUDGET_DISK, TOO_SLOW_MESSAGE, shellPatchMessage, SHELL_CODE_DEPTH,
     TOO_NESTED_MESSAGE, SHELL_NAMES, programName, FALLBACK_LAUNCHERS, FALLBACK_HEAVY_MAX, launcherCodes,
-    BRACE_LAUNCHERS,
+    BRACE_LAUNCHERS, WIN_SEPARATOR_BEFORE_WILDCARD_RE, WIN_SEPARATOR_READING,
   };
 };

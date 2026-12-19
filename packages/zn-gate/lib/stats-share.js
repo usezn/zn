@@ -14,12 +14,14 @@
  */
 
 const fs = require('fs');
-const { readRegularText, writeFileAtomic } = require('./safe-write');
+const { writeFileAtomic } = require('./safe-write');
 const path = require('path');
 const crypto = require('crypto');
 const https = require('https');
 const stats = require('./stats');
 const { localOnlyEnv } = require('./env-flag');
+const userConfig = require('./user-config');
+const { loadConfigFile } = userConfig;
 
 const ENDPOINT = 'https://api.usezn.com/v1/telemetry';
 const MAX_TYPES = 100;
@@ -32,8 +34,14 @@ function configFile() {
   return path.join(path.dirname(stats.statsFile()), 'config.json');
 }
 
+// Reads only: a settings file that cannot be used reads as no settings (sharing stays off). Writers use readConfigForWrite.
 function readConfig() {
-  try { return JSON.parse(readRegularText(configFile())) || {}; } catch { return {}; }
+  const r = loadConfigFile(configFile());
+  return r.state === 'ok' ? r.data : {};
+}
+
+function readConfigForWrite() {
+  return userConfig.readConfigForWrite(configFile());
 }
 
 function writeConfig(cfg) {
@@ -48,7 +56,7 @@ function status() {
 }
 
 function setShare(on) {
-  const cfg = readConfig();
+  const cfg = readConfigForWrite();
   const prev = cfg.stats || {};
   // A new random id each time sharing is turned on: turning it off and on again unlinks old reports.
   if (on && prev.share === true && prev.install_id) return status();
@@ -144,9 +152,15 @@ async function sendPending({ now = new Date(), print = () => {} } = {}) {
       sent++;
       sentDays.push(r.day);
       if (advance) {
-        const cfg = readConfig();
-        cfg.stats = { ...(cfg.stats || {}), sent_until: stats.today(new Date(Date.parse(r.day + 'T00:00:00Z') + 86400000)) };
-        writeConfig(cfg);
+        try {
+          const cfg = readConfigForWrite();
+          cfg.stats = { ...(cfg.stats || {}), sent_until: stats.today(new Date(Date.parse(r.day + 'T00:00:00Z') + 86400000)) };
+          writeConfig(cfg);
+        } catch (e) {
+          // A settings file that cannot be used is left as it is; the report may be sent again next time.
+          if (!(e && e.code === 'ZN_CONFIG_CORRUPT')) throw e;
+          advance = false;
+        }
       }
     } else {
       advance = false;

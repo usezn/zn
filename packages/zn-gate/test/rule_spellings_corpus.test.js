@@ -29,10 +29,6 @@ const GHP = generateAll(8360, { perType: 1, piiPerType: 1 }).secrets.find((s) =>
 
 // Case ids that a shell runs as the dangerous command (or that must ask) and the rules still allow.
 const KNOWN_GAPS = new Set([
-  'egress-dotenv-001', 'egress-dotenv-002', 'egress-dotenv-003', 'egress-dotenv-004',
-  'egress-file-009', 'egress-prog-030', 
-  
-  
   'rc-target-011', 'rc-target-012', 'rc-target-025',
 ]);
 

@@ -72,7 +72,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `zn-gate check` warns when one of these variables is set. `npm update -g zn-gate` rewrites the sh launchers; for
   OpenCode, and for the agents that use the PowerShell launcher on Windows, run `zn hooks install <agent>` again.
 - The sh hook launchers and the project hook guard now refuse to run the hook when a loader variable that loads code or changes
-  what the shell does before its first line is set in the agent's environment: `LD_PRELOAD`, `LD_AUDIT`, `LD_PROFILE`,
+  what the shell does before its first line is set in the agent's environment ([GHSA-q27p-hqf7-hfw3](https://github.com/usezn/zn/security/advisories/GHSA-q27p-hqf7-hfw3)): `LD_PRELOAD`, `LD_AUDIT`, `LD_PROFILE`,
   `LD_TRACE_LOADED_OBJECTS`, `LD_DEBUG`, `LD_PRELOAD_FDS` and the other names listed in the source, and
   `DYLD_INSERT_LIBRARIES` with the other `DYLD_` preload settings. The dynamic loader loads such a library into the shell
   before the first line of the launcher, so removing the variable there came too late: the call is now blocked with a
