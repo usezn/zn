@@ -316,7 +316,6 @@ function shownName(file) {
 const REASONS = {
   failed: 'its signature does not verify',
   no_tool: 'it has a signature but cosign was not found in a trusted location (a system folder such as /usr/local/bin, or the path in instructionSignatureCosign), so it is not verified',
-  no_tool_replaceable: 'it has a signature, but the cosign at {path} was not used because this account can replace it, so it is not verified. To use it, set instructionSignatureCosign in the zn config to the path of a cosign you trust',
   no_key: 'it has a signature but no public key or signer identity is set in the zn config, so it is not verified',
   local_only: 'it has a signature, and checking it needs the public signature log on the network, which ZN_LOCAL_ONLY does not allow, so it is not verified (set instructionSignatureOffline to true to verify without the log)',
   unreadable: 'it has a signature but the file could not be read for verification, so it is not verified',
@@ -369,10 +368,12 @@ function check(files, settings, seen, deps = {}) {
         warnings.push('zn: ' + name + ' changed since zn last checked it and has no signature.');
       }
     } else {
-      const reason = status === 'no_tool' && replaceable.length
-        ? REASONS.no_tool_replaceable.replace('{path}', safePath(replaceable[0]))
-        : REASONS[status];
-      warnings.push('zn: ' + name + ' is not verified: ' + reason + '.');
+      if (status === 'no_tool' && replaceable.length) {
+        warnings.push('zn: ' + name + ' has a signature, but it was not checked: the cosign at ' + safePath(replaceable[0]) +
+          ' was not used because this account can replace it. To check it, set instructionSignatureCosign in the zn config to the path of a cosign you trust.');
+      } else {
+        warnings.push('zn: ' + name + ' is not verified: ' + REASONS[status] + '.');
+      }
     }
     next = next.filter((e) => !e.startsWith(pk + ':'));
     next.push(pk + ':' + content);

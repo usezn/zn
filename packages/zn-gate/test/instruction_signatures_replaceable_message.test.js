@@ -62,9 +62,9 @@ test('a cosign that was skipped as replaceable: the message says so, names the p
     projectDir: proj,
   });
   assert.equal(r.warnings.length, 1);
-  const want = 'zn: CLAUDE.md is not verified: it has a signature, but the cosign at ' + path.join(bin, 'cosign') +
-    ' was not used because this account can replace it, so it is not verified. To use it, set instructionSignatureCosign' +
-    ' in the zn config to the path of a cosign you trust.';
+  const want = 'zn: CLAUDE.md has a signature, but it was not checked: the cosign at ' + path.join(bin, 'cosign') +
+    ' was not used because this account can replace it. To check it, set instructionSignatureCosign in the zn config' +
+    ' to the path of a cosign you trust.';
   assert.equal(r.warnings[0], want);
   assert.doesNotMatch(r.warnings[0], /trusted location/);
 });
