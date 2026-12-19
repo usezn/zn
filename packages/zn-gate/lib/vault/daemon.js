@@ -1138,10 +1138,21 @@ function makeOps(state, ctl) {
           throw znError(CODES.POLICY_DENIED, 'the audit log does not verify on its own (' + chain.error + '), so it cannot be accepted. Next step: keep a copy of ~/.zn/audit.jsonl as evidence; to start a new log on purpose, see zn vault reset.');
         }
         const last = audit.lastRecord(auditFile);
+        // The mark and the old checkpoint come back if the acknowledgement record cannot be written (a
+        // transient read error included): a cleared mark is never kept without its own record.
+        const prevHead = cur.auditHead;
+        const prevTamper = cur.auditTamper;
         cur.auditHead = last ? { seq: last.seq, mac: last.mac } : null;
         delete cur.auditTamper;
         state.chainCache = null;
-        appendChecked(state, { decision: 'warn', reason: 'audit_tamper_acknowledged' }, {});
+        try {
+          appendChecked(state, { decision: 'warn', reason: 'audit_tamper_acknowledged' }, {});
+        } catch (err) {
+          cur.auditHead = prevHead;
+          cur.auditTamper = prevTamper;
+          state.chainCache = null;
+          throw err;
+        }
         await state.saveSecrets();
         return { ok: true, cleared: true };
       });
