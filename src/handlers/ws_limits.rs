@@ -35,12 +35,14 @@ pub struct WsLimits {
 impl WsLimits {
     /// `max_inflight` messages are processed at once; each connection may send
     /// `per_second` messages per second (a burst of the same size is allowed).
-    /// A value of 0 means the default.
+    /// A value of 0 means the default; a value above what a semaphore can hold is lowered to
+    /// that (config validation refuses such values earlier, so this only keeps a direct caller
+    /// from panicking).
     pub fn new(max_inflight: usize, per_second: u32) -> Self {
         let max_inflight = if max_inflight == 0 {
             crate::config::DEFAULT_WS_MAX_INFLIGHT_MESSAGES
         } else {
-            max_inflight
+            max_inflight.min(Semaphore::MAX_PERMITS)
         };
         let per_second = if per_second == 0 {
             crate::config::DEFAULT_WS_MAX_MESSAGES_PER_SECOND
@@ -526,7 +528,6 @@ mod tests {
 
     /// A configured cap above what a semaphore can hold must not bring the gateway down.
     #[test]
-    #[ignore = "WsLimits::new panics above Semaphore::MAX_PERMITS; ws_max_inflight_messages has no upper bound"]
     fn a_slot_count_above_the_semaphore_maximum_does_not_panic() {
         let result = std::panic::catch_unwind(|| WsLimits::new(Semaphore::MAX_PERMITS + 1, 1));
         assert!(result.is_ok(), "WsLimits::new panicked");
