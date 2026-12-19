@@ -690,7 +690,7 @@ The short message does not say why. With `ZN_VERBOSE=1` (or `DEBUG=zn`) it also 
 1. Do not delete, edit or move the log. Keep a copy of it as evidence.
 2. In your own terminal, run `zn vault verify`. It shows the current state.
 3. If you restored the vault from a backup or copied files into your zn folder (`~/.zn`) recently, that may explain the change. If not, check who else can write to that folder.
-4. The vault keeps this warning until you have looked into it. When you are satisfied, accept the log as it is now with `zn vault verify --acknowledge`, in your own terminal. Only a person can run it: zn refuses it when an agent runs it. The earlier change stays recorded in the log as a warning.
+4. The vault keeps this warning until you have looked into it. Until then it writes nothing more to the log, so it refuses every change and every use of a secret that it would record there (`zn unlock` still works, so that you can look into it). When you are satisfied, accept the log as it is now with `zn vault verify --acknowledge`, in your own terminal. Only a person can run it: zn refuses it when an agent runs it. The earlier change stays recorded in the log as a warning.
 
 If the detail says that the last record of the log cannot be read, or that the log is empty or missing, check that the file is there, that your account can read it, and that the disk has free space. Then run `zn vault verify` again.
 
