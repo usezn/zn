@@ -964,14 +964,21 @@ fn windows_fold_depth(s: &str, depth: u8) -> String {
         .collect();
     if depth < 2 {
         let decoded = decode_encoded_commands(&out);
-        if !decoded.is_empty() {
-            let mut all = out;
-            for d in decoded {
-                all.push(' ');
-                all.push_str(&windows_fold_depth(&d, depth + 1));
-            }
-            return all;
+        // An encoded command that cannot be decoded is refused, not skipped: the overflow marker makes the
+        // matcher refuse. It is looked for before the quotes are dropped too, so `-enc ''` counts.
+        let mut refuse =
+            has_undecodable_encoded_command(&out) || has_undecodable_encoded_command(&joined);
+        let mut all = out;
+        for d in decoded {
+            all.push(' ');
+            let inner = windows_fold_depth(&d, depth + 1);
+            refuse |= inner.ends_with(FOLD_OVERFLOW_MARKER);
+            all.push_str(&inner);
         }
+        if refuse && !all.ends_with(FOLD_OVERFLOW_MARKER) {
+            all.push_str(FOLD_OVERFLOW_MARKER);
+        }
+        return all;
     }
     out
 }
@@ -1089,39 +1096,144 @@ fn join_string_literals(s: &str) -> String {
     out
 }
 
-/// The decoded text of every `-EncodedCommand <base64>` argument (also `-enc`, `-e`, ...).
-fn decode_encoded_commands(s: &str) -> Vec<String> {
+/// The longest `-EncodedCommand` value that is decoded; a longer one is refused (same limit as the Node.js and
+/// Python rules).
+const ENCODED_MAX: usize = 100_000;
+
+/// The result of decoding one encoded-command value.
+enum Encoded {
+    /// The PowerShell text of a valid value.
+    Text(String),
+    /// Not base64, a length no base64 text has, bad padding, empty, too long, or not valid UTF-16LE text.
+    Undecodable,
+}
+
+/// Decode one `-EncodedCommand` value (base64 of UTF-16LE), the way the Node.js and Python rules do: the value
+/// is `A-Za-z0-9+/` (at least 4) plus at most two `=`; a length of 1 mod 4 is not base64; an odd trailing byte
+/// is dropped; a lone surrogate is not text. A JSON escape or a shell separator that follows the value in the
+/// argument text is not part of it.
+fn decode_encoded_value(arg: &str) -> Encoded {
     use base64::Engine as _;
+    let arg = arg.split('\\').next().unwrap_or("");
+    let arg = arg.trim_end_matches(['}', ']', ',', ';', ')', '|', '&']);
+    let body = arg.trim_end_matches('=');
+    let pad = arg.len() - body.len();
+    if arg.len() > ENCODED_MAX
+        || pad > 2
+        || body.len() < 4
+        || body.len() % 4 == 1
+        || !body
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/')
+    {
+        return Encoded::Undecodable;
+    }
+    let engine = base64::engine::GeneralPurpose::new(
+        &base64::alphabet::STANDARD,
+        base64::engine::GeneralPurposeConfig::new()
+            .with_decode_padding_mode(base64::engine::DecodePaddingMode::Indifferent)
+            .with_decode_allow_trailing_bits(true),
+    );
+    let Ok(bytes) = engine.decode(body) else {
+        return Encoded::Undecodable;
+    };
+    let units: Vec<u16> = bytes
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|p| u16::from_le_bytes(*p))
+        .collect();
+    match String::from_utf16(&units) {
+        Ok(text) => Encoded::Text(text),
+        Err(_) => Encoded::Undecodable,
+    }
+}
+
+/// Whether a token is an `-EncodedCommand` flag: any prefix of it from `-e`, or `-ec`, also with a slash.
+fn is_encoded_flag(token: &str) -> bool {
+    let t = token.to_ascii_lowercase();
+    t.len() >= 2
+        && matches!(t.chars().next(), Some('-' | '/'))
+        && ("encodedcommand".starts_with(&t[1..]) || &t[1..] == "ec")
+}
+
+/// Whether a token is a PowerShell program (`powershell`, `pwsh`, with a path or `.exe`).
+fn is_powershell_word(token: &str) -> bool {
+    let t = token.to_ascii_lowercase();
+    let base = t.rsplit(['/', '\\']).next().unwrap_or("");
+    matches!(
+        base.strip_suffix(".exe").unwrap_or(base),
+        "powershell" | "pwsh"
+    )
+}
+
+/// The decoded text of every `-EncodedCommand <base64>` argument (also `-enc`, `-e`, ...). A value that cannot
+/// be decoded is skipped here and refused by `has_undecodable_encoded_command`: like the Node.js and Python rules, only the first flag of a PowerShell command counts, a command that also has `-Command`
+/// does not run the encoded one, a flag with no value is left alone, and `-e` of another program (`grep -e`)
+/// is not an encoded command. The flag is read anywhere in that command, so `pwsh -File x.ps1 -e foo` is
+/// refused as in the Node.js rules.
+fn decode_encoded_commands(s: &str) -> Vec<String> {
     let tokens: Vec<&str> = s.split_whitespace().collect();
     let mut found = Vec::new();
     for (i, t) in tokens.iter().enumerate() {
-        let t = t.to_ascii_lowercase();
-        let is_flag = t.len() >= 2
-            && matches!(t.chars().next(), Some('-' | '/'))
-            && ("encodedcommand".starts_with(&t[1..]) || &t[1..] == "ec");
         let Some(arg) = tokens.get(i + 1) else { break };
-        if !is_flag || arg.len() < 8 {
+        if !is_encoded_flag(t) {
             continue;
         }
-        let bytes = base64::engine::general_purpose::STANDARD
-            .decode(arg)
-            .or_else(|_| {
-                base64::engine::general_purpose::STANDARD_NO_PAD.decode(arg.trim_end_matches('='))
-            });
-        if let Ok(b) = bytes {
-            let units: Vec<u16> = b
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|p| u16::from_le_bytes(*p))
-                .collect();
-            let text = String::from_utf16_lossy(&units);
+        if let Encoded::Text(text) = decode_encoded_value(arg) {
             if !text.is_empty() {
                 found.push(text);
             }
         }
     }
     found
+}
+
+/// Whether the text has a PowerShell command whose encoded command cannot be decoded (see
+/// `decode_encoded_commands`). Quotes around a word are ignored, so `pwsh -enc ''` counts.
+fn has_undecodable_encoded_command(s: &str) -> bool {
+    let tokens: Vec<&str> = s
+        .split_whitespace()
+        .map(|t| t.trim_matches(['\'', '"']))
+        .collect();
+    undecodable_powershell_value(&tokens)
+}
+
+/// See `decode_encoded_commands`: a PowerShell command whose first encoded-command flag has a value that
+/// cannot be decoded.
+fn undecodable_powershell_value(tokens: &[&str]) -> bool {
+    let mut i = 0;
+    while i < tokens.len() {
+        if !is_powershell_word(tokens[i]) {
+            i += 1;
+            continue;
+        }
+        // The words of this command, up to a separator.
+        let mut end = i + 1;
+        while end < tokens.len() {
+            let t = tokens[end];
+            if t.contains([';', '|', '&']) || t.contains("\\n") || t.contains("\\r") {
+                break;
+            }
+            end += 1;
+        }
+        let words = &tokens[i + 1..end];
+        let has_command = words.iter().any(|w| {
+            let w = w.to_ascii_lowercase();
+            w == "-c" || w == "-command"
+        });
+        if !has_command {
+            if let Some(e) = words.iter().position(|w| is_encoded_flag(w)) {
+                if let Some(arg) = words.get(e + 1) {
+                    if matches!(decode_encoded_value(arg), Encoded::Undecodable) {
+                        return true;
+                    }
+                }
+            }
+        }
+        i = end.max(i + 1);
+    }
+    false
 }
 
 /// Windows commands that are ordinary words elsewhere (`del`, `rd`, `ri`, `erase`) are restricted only where a
@@ -3150,6 +3262,104 @@ mod tests {
         let folded = windows_fold("powershell -enc UgBlAG0AbwB2AGUALQBJAHQAZQBtACAAQwA6AFwAdABlAG0AcABcAGUAeABhAG0AcABsAGUA");
         assert!(folded.contains("Remove-Item C:"), "{folded}");
         assert!(!"powershell -enc UgBlAG0AbwB2AGUALQBJAHQAZQBtACAAQwA6AFwAdABlAG0AcABcAGUAeABhAG0AcABsAGUA".contains("Remove"));
+    }
+
+    /// base64 of the UTF-16LE text, built with the same rule as a real encoded command.
+    fn enc_value(text: &str) -> String {
+        use base64::Engine as _;
+        let bytes: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    }
+
+    // The Node.js and Python rules refuse the same values (same cases, same flag forms).
+    const ENC_FLAGS: [&str; 7] = [
+        "-enc",
+        "-EncodedCommand",
+        "-ENCODEDCOMMAND",
+        "-e",
+        "-ec",
+        "/ec",
+        "/e",
+    ];
+
+    #[test]
+    fn undecodable_encoded_command_is_refused_in_every_flag_form() {
+        // not base64, length 1 mod 4, bad padding, empty, lone surrogate (UTF-16LE D800)
+        let lone_surrogate = "ANg=";
+        for flag in ENC_FLAGS {
+            for value in ["!!!!", "abcde", "QUJD===", "''", lone_surrogate] {
+                for prog in [
+                    "pwsh",
+                    "powershell",
+                    "PowerShell.exe",
+                    "C:\\Windows\\pwsh.exe",
+                ] {
+                    let line = format!("{prog} {flag} {value}");
+                    assert!(blocked("run_command", "command", &line), "{line}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn undecodable_encoded_command_is_refused_after_other_options_and_in_json() {
+        for cmd in [
+            "powershell -NoProfile -NonInteractive -enc !!!!",
+            "pwsh -File x.ps1 -e foo",
+            "{\"command\":\"pwsh -enc !!!!\"}",
+            "echo hi; pwsh -enc abcde",
+            "pwsh -enc abc",
+        ] {
+            assert!(blocked("run_command", "command", cmd), "{cmd}");
+        }
+    }
+
+    #[test]
+    fn valid_encoded_commands_are_still_decided_by_what_they_run() {
+        let harmless = enc_value("Get-ChildItem");
+        let protected = enc_value("Remove-Item -Recurse -Force C:\\ #");
+        for flag in ENC_FLAGS {
+            let ok = format!("pwsh {flag} {harmless}");
+            assert!(!blocked("run_command", "command", &ok), "{ok}");
+            let json = format!("{{\"command\":\"pwsh {flag} {harmless}\"}}");
+            assert!(!blocked("run_command", "command", &json), "{json}");
+            let bad = format!("pwsh -NoProfile {flag} {protected}");
+            assert!(blocked("run_command", "command", &bad), "{bad}");
+        }
+        // short values that are valid base64 and decode to harmless text stay allowed
+        for value in ["ZQBj", "ZQBjAA", "ZQBjAA=="] {
+            let line = format!("pwsh -enc {value}");
+            assert!(!blocked("run_command", "command", &line), "{line}");
+        }
+        // an odd trailing byte is dropped, as PowerShell does
+        let mut bytes: Vec<u8> = "Get-ChildItem"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        bytes.push(1);
+        use base64::Engine as _;
+        let odd = base64::engine::general_purpose::STANDARD.encode(bytes);
+        assert!(!blocked(
+            "run_command",
+            "command",
+            &format!("pwsh -enc {odd}")
+        ));
+    }
+
+    #[test]
+    fn encoded_flag_without_a_value_or_outside_powershell_is_unchanged() {
+        for cmd in [
+            "pwsh -NoProfile -enc",
+            "pwsh -e",
+            "grep -e foo a.txt",
+            "sed -e s/a/b/ a.txt",
+            "grep -e !!!! a.txt; pwsh -File x.ps1",
+            // -Command wins over an encoded value, as in the Node.js rules
+            "pwsh -Command echo hi -e !!!!",
+            "pwsh -c echo hi -enc abcde",
+        ] {
+            assert!(!blocked("run_command", "command", cmd), "{cmd}");
+        }
     }
 
     #[test]

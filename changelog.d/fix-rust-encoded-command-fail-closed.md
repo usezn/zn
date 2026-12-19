@@ -1,0 +1,2 @@
+### Security
+- The Rust gateway now refuses a PowerShell command run with an encoded command (`-EncodedCommand`, `-enc`, `-e` and the other accepted spellings) whose value cannot be decoded: text that is not valid base64, has a length no base64 text has, has bad padding, is empty, or is not valid UTF-16 text once decoded. Before, such a value skipped the check on what the command would run. Valid encoded commands are still allowed or blocked by what they contain, and short values that decode to harmless text stay allowed. This matches the Node.js and Python rules.
