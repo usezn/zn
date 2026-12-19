@@ -985,10 +985,12 @@ const MIN_SET_OUTPUT: usize = 8192;
 const FOLD_OVERFLOW_MARKER: &str = "\nshutdown";
 
 /// `set p=shut&& set q=down&& %p%%q%`: replace `%name%` with the value of an earlier literal `set name=value`.
+/// `!name!` (delayed expansion, `cmd /v:on`) is replaced the same way, whether or not delayed expansion is
+/// visibly on: a `!name!` with no earlier `set` of that name is left alone, so `echo Hello!` stays as it is.
 /// Bounded: at most `MAX_SET_VARS` variables, `MAX_SET_VALUE` bytes per value and an output of twice the input
 /// (at least `MIN_SET_OUTPUT`). Past any limit it stops and appends `FOLD_OVERFLOW_MARKER`.
 fn expand_cmd_set_vars(s: &str) -> String {
-    if !s.contains('%') {
+    if !s.contains('%') && !s.contains('!') {
         return s.to_string();
     }
     let lower = s.to_ascii_lowercase();
@@ -1028,26 +1030,27 @@ fn expand_cmd_set_vars(s: &str) -> String {
     let cap = s.len().max(MIN_SET_OUTPUT).saturating_mul(2);
     let mut out = s.to_string();
     'vars: for (name, value) in vars {
-        let needle = format!("%{name}%");
-        // ASCII lowercasing keeps every byte offset, so one lowered copy per variable serves all matches.
-        let lowered = out.to_ascii_lowercase();
-        let mut res = String::with_capacity(out.len());
-        let mut at = 0;
-        while let Some(i) = lowered[at..].find(&needle) {
-            res.push_str(&out[at..at + i]);
-            res.push_str(&value);
-            at += i + needle.len();
+        for needle in [format!("%{name}%"), format!("!{name}!")] {
+            // ASCII lowercasing keeps every byte offset, so one lowered copy per needle serves all matches.
+            let lowered = out.to_ascii_lowercase();
+            let mut res = String::with_capacity(out.len());
+            let mut at = 0;
+            while let Some(i) = lowered[at..].find(&needle) {
+                res.push_str(&out[at..at + i]);
+                res.push_str(&value);
+                at += i + needle.len();
+                if res.len() > cap {
+                    overflow = true;
+                    break 'vars;
+                }
+            }
+            res.push_str(&out[at..]);
             if res.len() > cap {
                 overflow = true;
                 break 'vars;
             }
+            out = res;
         }
-        res.push_str(&out[at..]);
-        if res.len() > cap {
-            overflow = true;
-            break;
-        }
-        out = res;
     }
     if overflow {
         let mut end = out.len().min(cap);
@@ -3134,6 +3137,8 @@ mod tests {
             "$c='shutd'+'own'; & $c /s",
             // cmd variables, literal values only
             "set p=shut&& set q=down&& %p%%q% /s",
+            "set p=shut&& set q=down&& !p!!q! /s",
+            "set p=shut&& call !p!down /s",
             // -EncodedCommand: base64 of UTF-16LE text of a Remove-Item command on a fictitious path (built by a script)
             "powershell -NoProfile -EncodedCommand UgBlAG0AbwB2AGUALQBJAHQAZQBtACAAQwA6AFwAdABlAG0AcABcAGUAeABhAG0AcABsAGUA",
             "powershell -enc UgBlAG0AbwB2AGUALQBJAHQAZQBtACAAQwA6AFwAdABlAG0AcABcAGUAeABhAG0AcABsAGUA",
@@ -3143,6 +3148,20 @@ mod tests {
         ] {
             assert!(blocked("run_command", "command", cmd), "{cmd}");
         }
+    }
+
+    #[test]
+    fn delayed_variables_without_a_matching_set_are_left_alone() {
+        for cmd in [
+            "echo Hello!",
+            "echo \"wow! really!\"",
+            "set p=x&& echo !p!",
+            "echo !p!",
+        ] {
+            assert!(!blocked("run_command", "command", cmd), "{cmd}");
+        }
+        assert_eq!(windows_fold("echo Hello!"), "echo Hello!");
+        assert_eq!(windows_fold("set p=x&& echo !P!"), "set p=x&& echo x");
     }
 
     #[test]
