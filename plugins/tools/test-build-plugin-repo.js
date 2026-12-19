@@ -847,15 +847,67 @@ const esm = (code) => ({ ...BASE, 'node_modules/esm-dep/extra.js': code });
       await assert.rejects(verify({ repo: empty, tarball: bogus, integrity: sri(tgz({})), source }), /not a zn-gate release tarball/);
     });
 
-    // Scenarios that need a source directory the build does not take as an option. Recorded so they are not forgotten.
+    // build() reads the plugin sources from a copy of the plugins folder when sourceDir is given, so a fixture can break them.
+    const sourceCopy = (name, edit) => {
+      const dir = path.join(tmp, name);
+      for (const d of ['zn-gate', 'claude-dir', 'zcode']) fs.cpSync(path.join(__dirname, '..', d), path.join(dir, d), { recursive: true });
+      edit(dir);
+      return dir;
+    };
+    const buildFrom = (sourceDir, target) => {
+      builds++;
+      const archive = tgz(BASE);
+      const file = path.join(tmp, 'zn-gate-src-' + builds + '.tgz');
+      fs.writeFileSync(file, archive);
+      return builder.build({ tarball: file, out: path.join(tmp, 'out-src-' + builds), integrity: sri(archive), source: 'a'.repeat(40), target, sourceDir });
+    };
+    const editJson = (file, edit) => {
+      const j = JSON.parse(fs.readFileSync(file, 'utf8'));
+      edit(j);
+      fs.writeFileSync(file, JSON.stringify(j, null, 2) + '\n');
+    };
+    await test('build() with sourceDir reads the sources there and builds the same tree as the default', async () => {
+      const copy = sourceCopy('src-same', () => {});
+      for (const target of [undefined, 'zcode']) {
+        const a = await buildFrom(undefined, target);
+        const b = await buildFrom(copy, target);
+        assert.deepStrictEqual(b, a);
+        const dir = (r) => path.join(tmp, 'out-src-' + (builds - r));
+        const list = (d) => fs.readdirSync(d, { recursive: true }).filter((f) => fs.statSync(path.join(d, f)).isFile()).sort();
+        const [da, db] = [dir(1), dir(0)];
+        assert.deepStrictEqual(list(db), list(da));
+        for (const f of list(da)) assert.ok(fs.readFileSync(path.join(da, f)).equals(fs.readFileSync(path.join(db, f))), f);
+      }
+    });
+    await test('build() refuses a broken hooks.json or manifest in the plugin sources', async () => {
+      const manifest = (d) => path.join(d, 'zn-gate', '.claude-plugin', 'plugin.json');
+      const hooks = (d) => path.join(d, 'zn-gate', 'hooks', 'hooks.json');
+      // The Claude Code plugin: a manifest without a description, one that names another plugin, and hooks that run a missing file.
+      await assert.rejects(buildFrom(sourceCopy('src-nodesc', (d) => editJson(manifest(d), (j) => { delete j.description; }))),
+        /Claude Code plugin files are not valid[\s\S]*plugin\.json has no description/);
+      await assert.rejects(buildFrom(sourceCopy('src-name', (d) => editJson(manifest(d), (j) => { j.name = 'other'; }))),
+        /names the plugin "other", not zn-gate/);
+      await assert.rejects(buildFrom(sourceCopy('src-hook', (d) => {
+        fs.writeFileSync(hooks(d), fs.readFileSync(hooks(d), 'utf8').replace(/scripts\/zn-node\.sh/g, 'scripts/missing.sh'));
+      })), /hooks\.json runs scripts\/missing\.sh, which is not in the plugin/);
+      await assert.rejects(buildFrom(sourceCopy('src-hook-empty', (d) => fs.writeFileSync(hooks(d), '{"hooks":{}}\n'))),
+        /Claude Code plugin files are not valid/);
+      // The ZCode plugin.
+      await assert.rejects(buildFrom(sourceCopy('src-z-nodesc', (d) => editJson(path.join(d, 'zcode', '.zcode-plugin', 'plugin.json'), (j) => { delete j.description; })), 'zcode'),
+        /ZCode plugin files are not valid[\s\S]*has no description/);
+      await assert.rejects(buildFrom(sourceCopy('src-z-hook', (d) => {
+        const f = path.join(d, 'zcode', 'hooks', 'hooks.json');
+        fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace(/scripts\/zn-hook\.sh/g, 'scripts/missing.sh'));
+      }), 'zcode'), /hooks\.json runs scripts\/missing\.sh, which is not in the plugin/);
+    });
+
+    // A scenario that is not decided yet. Recorded so it is not forgotten.
     const todo = (name, reason) => {
       n++;
       process.stdout.write('ok ' + n + ' - ' + name + ' # TODO ' + reason + '\n');
     };
     todo('build-plugin-repo and verify-plugin-repo accept the same version strings',
       'build accepts pre-release versions such as 1.2.3-rc.1, verify accepts only X.Y.Z; one rule to choose');
-    todo('build() refuses a broken hooks.json or manifest in the plugin sources',
-      'build reads fixed source paths; a source-directory option would let a fixture break them (the checks are unit-tested above)');
 
     process.stdout.write('1..' + n + '\n');
   } finally {

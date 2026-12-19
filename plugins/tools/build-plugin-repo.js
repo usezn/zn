@@ -5,7 +5,7 @@
  * Build the tree of the Claude Code plugin repository (usezn/zn-gate-plugin)
  * from this monorepo and a published zn-gate tarball.
  *
- *   node plugins/tools/build-plugin-repo.js --tarball <zn-gate-X.Y.Z.tgz> --out <dir> [--source <commit>]
+ *   node plugins/tools/build-plugin-repo.js --tarball <zn-gate-X.Y.Z.tgz> --out <dir> [--source <commit>] [--source-dir <plugins-dir>]
  *
  * The plugin repository is never edited by hand: the release workflow runs
  * this script and opens a pull request with its output, which is checked
@@ -69,6 +69,7 @@ const { builtinModules } = require('module');
 const { get, tarEntries } = require('./pin-release');
 
 const REGISTRY = 'https://registry.npmjs.org';
+const PLUGINS_ROOT = path.resolve(__dirname, '..');
 const PLUGIN = path.resolve(__dirname, '..', 'zn-gate');
 const CLAUDE_DIR = path.resolve(__dirname, '..', 'claude-dir');
 const BUNDLED_DIR = 'vendor/zn-gate';
@@ -104,6 +105,11 @@ const ZCODE_FILES = [
   ['LICENSE', PLUGIN, ZCODE_DIR + '/LICENSE'],
 ];
 const GITATTRIBUTES = '* -text\n';
+
+/** A source folder of the constants above, moved under sourceDir (a copy of the plugins folder) when one is given. */
+function under(sourceDir, from) {
+  return sourceDir ? path.join(path.resolve(sourceDir), path.relative(PLUGINS_ROOT, from)) : from;
+}
 // Left out of vendor/zn-gate: TypeScript sources, declarations and source maps, and what the hooks and the local MCP server
 // never load. The import check below refuses a build in which a kept ES module imports a file listed here; it does not look at `require` calls
 // (`bin/cli.js` and `lib/uninstall.js` require `lib/init-guide.js`, which only the command line runs), so a new entry needs a manual check.
@@ -564,10 +570,10 @@ function hookPathProblems(hooks, rootVar, present, label) {
   return problems;
 }
 
-function pluginTree(bundle, version, integrity, source) {
+function pluginTree(bundle, version, integrity, source, sourceDir) {
   const out = new Map();
   for (const [rel, from] of PLUGIN_FILES) {
-    const abs = path.join(from, ...rel.split('/'));
+    const abs = path.join(under(sourceDir, from), ...rel.split('/'));
     if (fs.lstatSync(abs).isSymbolicLink()) throw new Error(path.relative(path.resolve(__dirname, '..', '..'), abs) + ' is a symbolic link');
     out.set(rel, fs.readFileSync(abs));
   }
@@ -598,10 +604,10 @@ function readSource(abs) {
 }
 
 /** The tree of the ZCode plugin repository (see ZCODE_FILES). */
-function zcodeTree(bundle, version, integrity, source) {
+function zcodeTree(bundle, version, integrity, source, sourceDir) {
   const out = new Map();
   for (const [rel, from, dest] of ZCODE_FILES) {
-    const abs = path.join(from, ...rel.split('/'));
+    const abs = path.join(under(sourceDir, from), ...rel.split('/'));
     if (fs.lstatSync(abs).isSymbolicLink()) throw new Error(path.relative(path.resolve(__dirname, '..', '..'), abs) + ' is a symbolic link');
     out.set(dest, readSource(abs));
   }
@@ -645,7 +651,7 @@ async function registryIntegrity(version) {
  * Build the tree into out. opts.integrity replaces the registry lookup; only
  * the tests use it (the command line has no such option).
  */
-async function build({ tarball, out, integrity, source, target }) {
+async function build({ tarball, out, integrity, source, target, sourceDir }) {
   if (target !== undefined && target !== 'claude' && target !== 'zcode') throw new Error('unknown target ' + target + ' (claude or zcode)');
   const commit = source || execFileSync('git', ['-C', path.resolve(__dirname, '..', '..'), 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
   if (!/^[0-9a-f]{40}$/.test(commit)) throw new Error('the source must be a full commit hash: ' + commit);
@@ -657,7 +663,7 @@ async function build({ tarball, out, integrity, source, target }) {
   const actual = 'sha512-' + crypto.createHash('sha512').update(tgz).digest('base64');
   if (actual !== expected) throw new Error('tarball integrity mismatch: expected ' + expected + ', file ' + actual);
   if (!integrity) {
-    const pin = JSON.parse(fs.readFileSync(path.join(PLUGIN, 'scripts', 'zn-gate.lock.json'), 'utf8'));
+    const pin = JSON.parse(fs.readFileSync(path.join(under(sourceDir, PLUGIN), 'scripts', 'zn-gate.lock.json'), 'utf8'));
     if (pin.version !== pkg.version || pin.integrity !== actual) {
       throw new Error('the tarball is not the release plugins/zn-gate is pinned to (' + pin.version + ')');
     }
@@ -665,7 +671,7 @@ async function build({ tarball, out, integrity, source, target }) {
 
   const importProblems = checkImports(bundle);
   if (importProblems.length) throw new Error('imports that are not checked or do not resolve inside the bundle:\n  ' + importProblems.join('\n  '));
-  const tree = target === 'zcode' ? zcodeTree(bundle, pkg.version, expected, commit) : pluginTree(bundle, pkg.version, expected, commit);
+  const tree = target === 'zcode' ? zcodeTree(bundle, pkg.version, expected, commit, sourceDir) : pluginTree(bundle, pkg.version, expected, commit, sourceDir);
   const limitProblems = checkLimits(tree);
   if (limitProblems.length) throw new Error('over the plugin directory limits:\n  ' + limitProblems.join('\n  '));
 
@@ -681,15 +687,15 @@ async function build({ tarball, out, integrity, source, target }) {
   return { version: pkg.version, files: tree.size, bundled: bundle.size, target };
 }
 
-const USAGE = 'usage: build-plugin-repo.js --tarball <zn-gate-X.Y.Z.tgz> --out <dir> [--source <commit>] [--target claude|zcode]';
+const USAGE = 'usage: build-plugin-repo.js --tarball <zn-gate-X.Y.Z.tgz> --out <dir> [--source <commit>] [--target claude|zcode] [--source-dir <plugins-dir>]';
 
 function parseArgs(argv) {
   const opts = {};
   for (let i = 0; i < argv.length; i += 2) {
     const k = argv[i];
     const v = argv[i + 1];
-    if (!['--tarball', '--out', '--source', '--target'].includes(k) || v === undefined) throw new Error(USAGE);
-    opts[k.slice(2)] = v;
+    if (!['--tarball', '--out', '--source', '--target', '--source-dir'].includes(k) || v === undefined) throw new Error(USAGE);
+    opts[k === '--source-dir' ? 'sourceDir' : k.slice(2)] = v;
   }
   if (!opts.tarball || !opts.out) throw new Error(USAGE);
   return opts;
