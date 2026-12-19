@@ -28,7 +28,7 @@
  * so quotes and escapes read the same as in the rest of the policy.
  */
 
-const COMMAND_RULES_VERSION = '2026-12-14.2';
+const COMMAND_RULES_VERSION = '2026-12-19.1';
 
 const REASONS = {
   rm_root_home: 'it deletes the home folder, the filesystem root or a system folder, recursively',
@@ -37,6 +37,7 @@ const REASONS = {
   perm_root: 'it changes permissions or owners across the whole filesystem or a system folder',
   fork_bomb: 'it is a fork bomb, which freezes the machine',
   rc_download: 'it writes downloaded content into a shell startup file or the SSH authorized_keys file, which run on every login or let a key log in',
+  encoded_command_undecodable: 'it is a PowerShell encoded command that could not be decoded, so it is refused rather than guessed at',
 };
 
 const MAX_DEPTH = 3;
@@ -1355,10 +1356,15 @@ function isEncodedCommandFlag(w) {
 // The longest -EncodedCommand value that is decoded; a longer one is refused (pwsh on Linux or macOS takes about 128 KB).
 const ENCODED_MAX = 100000;
 
-/* The PowerShell text of an -EncodedCommand value (base64 of UTF-16LE), or null when it is not base64. */
+/* The PowerShell text of an -EncodedCommand value (base64 of UTF-16LE), or null when it cannot be decoded: not base64,
+   a length no base64 text has, an empty value, or bytes that are not valid UTF-16LE. */
 function decodeEncodedCommand(b64) {
   if (!/^[A-Za-z0-9+/]{4,}={0,2}$/.test(b64) || b64.length > ENCODED_MAX) return null;
-  return Buffer.from(b64, 'base64').toString('utf16le');
+  if (b64.replace(/=+$/, '').length % 4 === 1) return null;
+  const raw = Buffer.from(b64, 'base64');
+  // An incomplete trailing UTF-16 unit is dropped (PowerShell does the same); a lone surrogate is not text.
+  const text = raw.subarray(0, raw.length - (raw.length % 2)).toString('utf16le');
+  return /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/.test(text) ? null : text;
 }
 
 /* Whether the rules below read a command with this program name as its head. */
@@ -1470,6 +1476,8 @@ function checkHead(args, depth, known, rc = 0) {
         // A value too long to decode is refused, not skipped: its program would not be read.
         if (rest[e + 1].length > ENCODED_MAX && (ENABLED === null || ENABLED.size > 0)) return OVERFLOW;
         code = decodeEncodedCommand(rest[e + 1]);
+        // A value that cannot be decoded is refused, not skipped: its program would not be read.
+        if (code === null && (ENABLED === null || ENABLED.size > 0)) return 'encoded_command_undecodable';
       }
     }
   } else if (head === 'cmd') {

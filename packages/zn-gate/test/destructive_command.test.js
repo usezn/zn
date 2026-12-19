@@ -41,7 +41,7 @@ test('the corpus is large enough to mean something', () => {
   assert.ok(corpus.benign.length >= 300, 'benign commands: ' + corpus.benign.length);
   assert.ok(corpus.risky.length >= 200, 'risky commands: ' + corpus.risky.length);
   const rules = new Set(corpus.risky.map((r) => r.rule));
-  assert.equal(rules.size, 6);
+  assert.equal(rules.size, 7);
 });
 
 test('no benign command is blocked', () => {

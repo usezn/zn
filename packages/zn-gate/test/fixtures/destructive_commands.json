@@ -2161,6 +2161,14 @@
    "rule": "disk_overwrite"
   },
   {
+   "cmd": "powershell -NoProfile -EncodedCommand abcde",
+   "rule": "encoded_command_undecodable"
+  },
+  {
+   "cmd": "pwsh -enc !!!!",
+   "rule": "encoded_command_undecodable"
+  },
+  {
    "cmd": ": () { : | : & } ; :",
    "rule": "fork_bomb"
   },
