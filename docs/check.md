@@ -28,7 +28,7 @@ zn-gate makes a temporary folder with two files: a `.env` file that holds a fake
 - **Claude Code**: zn-gate checks the zn-gate plugin, or the hooks of `zn hooks install claude-code`. It also notices when the plugin is turned off and when a Claude Code setting turns hooks off. If your hooks were installed by an older zn-gate and lack the check for typed skills and commands, it suggests running `zn hooks install claude-code` again. When the plugin is a different version from the zn-gate command, it adds a note that says which one to update: the plugin (`claude plugin update zn-gate@usezn`) when it is older, or the command (`npm install -g zn-gate@latest`) when it is older. This alone does not make Claude Code NOT protected.
 - **Codex CLI and Cursor**: zn-gate checks the hooks of `zn hooks install`. A zn-gate plugin for Cursor is reported as **NOT protected** and is never run (see [Cursor plugin](#cursor-plugin)).
 - **What it runs**: for Claude Code, Codex CLI and Cursor it runs the hook that is installed, exactly as your agent would. For the Claude Code plugin, that is the PreToolUse command of the plugin's `hooks/hooks.json`, run the way Claude Code runs it (see [Claude Code plugin](#claude-code-plugin)). On Windows, a hook installed as `zn hook <agent>` is not started; zn-gate checks zn's rules for it instead and says so in the output. A hook that cannot start, or that blocks every file because part of zn is missing, is reported as **NOT protected**.
-- **OpenCode**: zn-gate checks zn's rules. The zn plugin runs inside OpenCode, so it is not started here.
+- **OpenCode**: zn-gate checks zn's rules. The zn plugin runs inside OpenCode, so it is not started here. With OpenCode 2.x installed, it also checks that the plugin file has the 2.x hooks, because OpenCode 2.x does not load a plugin written for 1.x (see [What each NOT protected line means](#what-each-not-protected-line-means)).
 - **Managed setups**: when your organization deploys zn through managed configuration (Claude Code managed settings, Cursor's enterprise `hooks.json`, Codex's `requirements.toml`), `zn-gate check` counts the agent as set up and names the file ("zn is installed through your organization's managed configuration"). `zn-gate status` lists it too. If zn is also set up for your user, both run, and the check says so. Policy sent only through MDM profiles, the Windows registry or an agent's cloud is not seen. If the managed hooks are broken, the line ends with: ask your administrator to repair the managed configuration (<file>). Nothing is written.
 - **What it leaves alone**: it checks the setup for your user and the managed configuration files above. A setup made for one project only (`--project`) is listed but not run.
 - **Nothing changes**: zn-gate sends nothing over the network and no setting changes. Besides the installed zn hooks it tests (above), the only agent program it starts is `<agent> --version` for each agent it finds, to read the version (see [Agent versions](#agent-versions)), with no tokens, with updates and update notices turned off, and stopped after 2 seconds; no agent session is started. The folder is deleted at the end. The one thing that stays is described in [What check writes to the decision log](#what-check-writes-to-the-decision-log).
@@ -258,6 +258,15 @@ A line that starts with `X` and says **NOT protected** gives one reason and one 
   ```
 
   The hooks file of the project you are in (written by an older zn-gate, or by hand) runs `zn hook <agent>` with no start guard. Where `zn` or Node.js cannot start, the command fails with exit code 127 and the agent runs the call with no check. Run `zn hooks install <agent> --project` again in that project: it writes the same command inside a guard that blocks instead. When the agent is set up for your user, this shows as a note under **OK**; when it is not, the line is **NOT protected**.
+
+- **OpenCode 2.x does not run the zn-gate plugin.**
+
+  ```text
+  OpenCode <version> does not run the zn-gate plugin in <file>: it was written for OpenCode 1.x, and OpenCode 2.x loads only plugins written for its own plugin API, so nothing of zn protects OpenCode
+  run `zn hooks install opencode` in your own terminal (it writes a plugin that OpenCode 2.x loads), restart OpenCode, then run `zn-gate check` again
+  ```
+
+  OpenCode 2.x is installed (zn-gate read its version with `opencode --version`) and the zn-gate plugin in your OpenCode folder is one that an earlier zn-gate wrote for OpenCode 1.x. OpenCode 2.x logs that it cannot load it, so none of zn's checks run. Update zn-gate, run `zn hooks install opencode` again, then restart OpenCode. `zn-gate check` does not start OpenCode, so it reads the plugin file and the version, not OpenCode's log.
 
 - **A project hook was modified.**
 

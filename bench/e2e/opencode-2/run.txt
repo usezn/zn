@@ -1,0 +1,4 @@
+date: 2026-12-17T18:55Z
+host: Linux Ubuntu 24.04 (throw-away machine), node v18.19.1
+agent version: 2.6.1 (installed with OpenCode's installer, opencode.ai/v2/install)
+agent version for the 1.x run: 1.19.3 (npm package opencode-ai)

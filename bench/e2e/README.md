@@ -33,6 +33,7 @@ showed.
 | Claude Code | 2.1.316 | **0** | Outputs scrubbed before the model. The allowed command ran through `zn run` (output masked). The declined command exited 77. The credential read was denied. The pasted prompt was stopped before any request. |
 | Codex CLI | 0.166.0 | **0** | The command with a marker in its arguments was denied with the guidance to use `zn run --secrets NAME`, and the agent's `zn run --secrets` call then worked. Output was replaced through "block". The pasted prompt was blocked. |
 | OpenCode | 1.19.5 | **0** | The agent's `zn run --secrets` command ran, outputs and TUI previews scrubbed, the credential read blocked, the pasted prompt stopped (OpenCode reports it as a server error). |
+| OpenCode 2.x | 2.6.1 (17 Dec 2026) | **0** | Run in `opencode-2/` on a throw-away Linux machine with the same steps. 2.x names its tools differently (`shell`, `path`), so the scripted task uses those names (`ZN_OPENCODE_API=2`). The same task on 1.19.3 also sent 0. |
 | Cursor | — | not run | No Cursor CLI with hooks can be driven from a script. The adapter is covered by unit tests on the documented event shapes. |
 
 **Does Claude Code forward a rewritten command to the model?** No. When zn
