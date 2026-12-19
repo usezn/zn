@@ -72,7 +72,7 @@ pub enum JsonRpcValidation {
         agent_id: Option<String>,
         source: ArgSource,
     },
-    /// Valid JSON-RPC but not a tool call - pass through
+    /// Valid JSON-RPC of a protocol method on the pass-through allow-list (see `is_pass_through_method`)
     PassThrough,
     /// Invalid JSON-RPC - return error response
     Error {
@@ -80,6 +80,34 @@ pub enum JsonRpcValidation {
         code: i32,
         message: String,
     },
+}
+
+/// Methods that carry nothing to check and are forwarded as they are. This is an allow-list: any method that
+/// is not named here (a new MCP method, a typo, a method of another protocol) is checked by the policy like a
+/// tool call, with the method name as the tool name and the whole `params` as the arguments.
+pub fn is_pass_through_method(method: &str) -> bool {
+    matches!(
+        method,
+        "initialize"
+            | "initialized"
+            | "ping"
+            | "tools/list"
+            | "resources/list"
+            | "resources/templates/list"
+            | "prompts/list"
+            | "logging/setLevel"
+            | "notifications/initialized"
+            | "notifications/tools/list_changed"
+            | "notifications/resources/list_changed"
+            | "notifications/prompts/list_changed"
+            | "notifications/roots/list_changed"
+    )
+}
+
+/// True for a method name under `notifications/`. A notification has no id and gets no reply, so a refused
+/// one is dropped instead of answered.
+pub fn is_notification_method(method: &str) -> bool {
+    method.starts_with("notifications/")
 }
 
 /// Validate and extract tool call from JSON-RPC request
@@ -298,7 +326,24 @@ pub fn validate_jsonrpc(json_str: &str) -> JsonRpcValidation {
         };
     }
 
-    JsonRpcValidation::PassThrough
+    if is_pass_through_method(&request.method) {
+        return JsonRpcValidation::PassThrough;
+    }
+
+    // Any other method (resources/read, prompts/get, sampling/createMessage, completion/complete, unknown
+    // ones) may carry data to the upstream server, so it takes the same path as a tool call: the method is
+    // the tool name and the whole params are the arguments.
+    let arguments = request
+        .params
+        .as_ref()
+        .map_or_else(|| "{}".to_string(), |p| p.to_string());
+    JsonRpcValidation::ToolCall {
+        id: request.id,
+        tool_name: request.method,
+        arguments,
+        agent_id: request.agent_id,
+        source: ArgSource::WholeParams,
+    }
 }
 
 #[cfg(test)]
@@ -450,13 +495,21 @@ mod tests {
     }
 
     #[test]
-    fn unknown_method_passes_through() {
+    fn protocol_methods_on_the_allow_list_pass_through() {
         for m in [
             "initialize",
-            "tools/list",
+            "initialized",
+            "notifications/initialized",
+            "notifications/tools/list_changed",
+            "notifications/resources/list_changed",
+            "notifications/prompts/list_changed",
+            "notifications/roots/list_changed",
             "ping",
-            "Tools/Call",
-            "tools/call ",
+            "tools/list",
+            "resources/list",
+            "resources/templates/list",
+            "prompts/list",
+            "logging/setLevel",
         ] {
             let frame = format!(r#"{{"jsonrpc":"2.0","id":1,"method":"{m}"}}"#);
             assert!(
@@ -464,6 +517,49 @@ mod tests {
                 "{m}"
             );
         }
+    }
+
+    #[test]
+    fn every_other_method_is_checked_like_a_tool_call() {
+        for m in [
+            "resources/read",
+            "resources/subscribe",
+            "prompts/get",
+            "sampling/createMessage",
+            "completion/complete",
+            "elicitation/create",
+            "something/unknown",
+            "Tools/Call",
+            "tools/call ",
+            "Ping",
+            "notification/initialized",
+            "notifications/cancelled",
+            "notifications/progress",
+            "notifications/message",
+            "notifications/resources/updated",
+            "notifications/unknown",
+            "notifications/",
+            "notifications/initialized ",
+        ] {
+            let frame = format!(
+                r#"{{"jsonrpc":"2.0","id":7,"method":"{m}","params":{{"uri":"file:///example/a.txt"}}}}"#
+            );
+            let (id, name, args, _, source) = call(validate_jsonrpc(&frame));
+            assert_eq!(id, Some(json!(7)), "{m}");
+            assert_eq!(name, m);
+            assert_eq!(args, r#"{"uri":"file:///example/a.txt"}"#, "{m}");
+            assert_eq!(source, ArgSource::WholeParams, "{m}");
+        }
+    }
+
+    #[test]
+    fn a_checked_method_without_params_is_checked_with_empty_arguments() {
+        let (_, name, args, _, source) = call(validate_jsonrpc(
+            r#"{"jsonrpc":"2.0","id":1,"method":"resources/read"}"#,
+        ));
+        assert_eq!(name, "resources/read");
+        assert_eq!(args, "{}");
+        assert_eq!(source, ArgSource::WholeParams);
     }
 
     // ---- tools/call params ----

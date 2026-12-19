@@ -1,0 +1,2 @@
+### Changed
+- The hook policy (`lib/hooks/policy.js`) is split into `policy.js` and three modules it loads (`policy-paths.js`, `policy-shell.js`, `policy-commands.js`), so that no file of the package reaches the 256 KiB file limit of the Claude Code and ZCode plugin directories. The code was moved without changes: every rule and every decision stays the same. The policy rules version moves to 2026-12-19.1 because its files changed.

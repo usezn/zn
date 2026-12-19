@@ -102,6 +102,15 @@ A signature check is only as good as the program that runs it, so an `openssl` p
 
 `ZN_OPENSSL_BIN` and the folders on `PATH` are only looked at for such programs; any other is skipped.
 
+### On macOS
+
+The `openssl` that comes with macOS (`/usr/bin/openssl`) is LibreSSL, which has no ML-DSA-65, and a Homebrew install owned by your account is not trusted (see above). So on a Mac:
+
+- **Node.js package:** use a Node.js whose built-in OpenSSL is 3.5 or later. Check it with `node -p process.versions.openssl`; if it prints `3.5` or higher, checkpoints are signed by Node.js itself and no `openssl` program is needed.
+- **Python package:** it always runs an `openssl` program, so it needs OpenSSL 3.5 or later installed by an administrator where only root can change it (the program and every folder above it owned by root), named with `ZN_OPENSSL_BIN` when it is not in `/usr/local/bin` or `/opt/homebrew/bin`. Check the owner with `ls -l` on the program and its folders. With only the system `openssl` and a Homebrew install of your own, the Python package cannot sign checkpoints on a Mac and exits with `3`; use the Node.js package for checkpoints there.
+
+The evidence log and its hash chain (`zn-gate evidence --verify`) work without checkpoints.
+
 ## Private key permissions
 
 Keys are refused unless only your account can read them. Linux and macOS: the key folder and private key files must be owned by you, with no access for group or others (`0700` and `0600`). Windows: their access list may only grant access to your account, SYSTEM and Administrators; if the access list cannot be read, the key is refused.

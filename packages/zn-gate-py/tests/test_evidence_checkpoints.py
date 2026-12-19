@@ -341,6 +341,7 @@ USER_SID = "S-1-5-21-1111-2222-3333-1001"
 OTHER_SID = "S-1-5-21-1111-2222-3333-1002"
 GOOD_SDDL = f"O:{USER_SID}G:SYD:PAI(A;;FA;;;{USER_SID})(A;;FA;;;SY)(A;;FA;;;BA)"
 PROGRAM_FILES_SDDL = (
+    "O:S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464G:S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"
     "D:PAI(A;;FA;;;S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464)(A;;FA;;;SY)(A;;FA;;;BA)"
     "(A;;0x1200a9;;;BU)(A;OICIIO;GA;;;CO)(A;;0x1200a9;;;S-1-15-2-1)"
 )
@@ -477,11 +478,11 @@ def test_openssl_trust_planted_binary_never_verifies(tmp_path: Path, monkeypatch
     w = ck.sddl_write_by_untrusted_principal
     assert w(PROGRAM_FILES_SDDL, is_dir=False) is None
     assert w(PROGRAM_FILES_SDDL, is_dir=True) is None
-    assert w("D:PAI(A;;FA;;;SY)(A;;0x1301bf;;;BU)", is_dir=False) == "BU"
-    assert w("D:PAI(A;;FA;;;SY)(A;;FA;;;S-1-5-21-1-2-3-1001)", is_dir=False) == "S-1-5-21-1-2-3-1001"
-    assert w("D:PAI(A;;FA;;;SY)(A;;0x4;;;AU)", is_dir=True) is None  # create folders only
-    assert w("D:PAI(A;;FA;;;SY)(A;;DT;;;AU)", is_dir=True) == "AU"
-    assert w("D:PAI(A;;FA;;;SY)(A;;ZZ;;;BU)", is_dir=False) == "BU"  # unknown right = worst case
+    assert w("O:SYG:SYD:PAI(A;;FA;;;SY)(A;;0x1301bf;;;BU)", is_dir=False) == "BU"
+    assert w("O:SYG:SYD:PAI(A;;FA;;;SY)(A;;FA;;;S-1-5-21-1-2-3-1001)", is_dir=False) == "S-1-5-21-1-2-3-1001"
+    assert w("O:SYG:SYD:PAI(A;;FA;;;SY)(A;;0x4;;;AU)", is_dir=True) is None  # create folders only
+    assert w("O:SYG:SYD:PAI(A;;FA;;;SY)(A;;DT;;;AU)", is_dir=True) == "AU"
+    assert w("O:SYG:SYD:PAI(A;;FA;;;SY)(A;;ZZ;;;BU)", is_dir=False) == "BU"  # unknown right = worst case
     win_hooks(platform="nt", read_sddl=lambda _p: PROGRAM_FILES_SDDL)
     assert ck.is_trusted_openssl_binary(r"C:\Tools\openssl.cmd") is False
     assert ck.is_trusted_openssl_binary(r"C:\Tools\openssl.bat") is False
@@ -760,3 +761,24 @@ def test_key_and_signature_files_are_written_and_read_byte_for_byte(tmp_path: Pa
     ck.read_regular_utf8(tmp_path / "side")
     assert len(seen) == 3 and all(f & binary for f in seen)
     assert (tmp_path / "sig").read_bytes() == data
+
+
+def test_windows_openssl_owned_by_an_ordinary_account_is_not_trusted(win_hooks, monkeypatch: pytest.MonkeyPatch) -> None:
+    w = ck.sddl_write_by_untrusted_principal
+    safe_dacl = "D:PAI(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1200a9;;;BU)"
+    for owner in ("SY", "BA", ck.SID_TRUSTED_INSTALLER):
+        assert w("O:" + owner + "G:SY" + safe_dacl) is None
+        assert w("O:" + owner + "G:SY" + safe_dacl, is_dir=True) is None
+    # An otherwise safe DACL with an untrusted owner: that owner can re-permission and replace the binary.
+    assert w("O:" + OTHER_SID + "G:SY" + safe_dacl) == OTHER_SID
+    assert w("O:BUG:SY" + safe_dacl, is_dir=True) == "BU"
+    assert w(safe_dacl) == "unknown owner"
+    # The binary is trusted only when it and every folder above it have a trusted owner.
+    good = "O:SYG:SY" + safe_dacl
+    win_hooks(platform="nt", read_sddl=lambda _p: good)
+    monkey_st = os.stat_result((0o100755, 0, 0, 1, 0, 0, 0, 0, 0, 0))
+    monkeypatch.setattr(ck.os, "lstat", lambda _p: monkey_st)
+    assert ck.is_trusted_openssl_binary(r"C:\Program Files\OpenSSL\bin\openssl.exe") is True
+    win_hooks(platform="nt", read_sddl=lambda p: "O:" + OTHER_SID + "G:SY" + safe_dacl if p.endswith("OpenSSL") else good)
+    assert ck.is_trusted_openssl_binary(r"C:\Program Files\OpenSSL\bin\openssl.exe") is False
+    ck._reset_windows_acl_test_hooks()

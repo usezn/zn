@@ -66,25 +66,25 @@ function setup(t, makeNode) {
   return { nodePath, run, recorded };
 }
 
-test('isExecutableFile: a recorded node that is an executable file is kept', { skip: !posix }, (t) => {
+test('isExecutableFile: a recorded node that is an executable file is kept', { skip: !posix && 'POSIX only: checks the POSIX execute bit and folder links' }, (t) => {
   const c = setup(t, (p) => { fs.writeFileSync(p, '#!/bin/sh\nexit 0\n'); fs.chmodSync(p, 0o755); });
   assert.deepEqual(c.run(), ['claude-code']);
   assert.equal(c.recorded(), c.nodePath);
 });
 
-test('isExecutableFile: a recorded node without the execute bit is replaced by this node', { skip: !posix || (process.getuid && process.getuid() === 0) }, (t) => {
+test('isExecutableFile: a recorded node without the execute bit is replaced by this node', { skip: (!posix || (process.getuid && process.getuid() === 0)) && 'POSIX only: and not as root: root ignores the execute bit' }, (t) => {
   const c = setup(t, (p) => { fs.writeFileSync(p, '#!/bin/sh\nexit 0\n'); fs.chmodSync(p, 0o644); });
   assert.deepEqual(c.run(), ['claude-code']);
   assert.equal(c.recorded(), process.execPath);
 });
 
-test('isExecutableFile: a recorded node that is a folder is replaced by this node', { skip: !posix }, (t) => {
+test('isExecutableFile: a recorded node that is a folder is replaced by this node', { skip: !posix && 'POSIX only: checks the POSIX execute bit and folder links' }, (t) => {
   const c = setup(t, (p) => { fs.mkdirSync(p, { mode: 0o755 }); });
   assert.deepEqual(c.run(), ['claude-code']);
   assert.equal(c.recorded(), process.execPath);
 });
 
-test('isExecutableFile: a recorded node that does not exist is replaced by this node', { skip: !posix }, (t) => {
+test('isExecutableFile: a recorded node that does not exist is replaced by this node', { skip: !posix && 'POSIX only: checks the POSIX execute bit and folder links' }, (t) => {
   const c = setup(t, () => {});
   assert.deepEqual(c.run(), ['claude-code']);
   assert.equal(c.recorded(), process.execPath);

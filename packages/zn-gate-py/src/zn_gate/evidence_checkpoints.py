@@ -564,8 +564,14 @@ def sddl_owner_only_violation(sddl: Any, user_sid: Any, local_sids: Callable[[],
 
 def sddl_write_by_untrusted_principal(sddl: Any, *, is_dir: bool = False) -> str | None:
     """Returns the first principal other than SYSTEM, Administrators or TrustedInstaller that can
-    modify or replace this object, or None."""
+    modify or replace this object, or None. The owner counts too: it can always re-permission the
+    object and then replace it, whatever the DACL says. An SDDL without an owner is not trusted."""
     trusted = {SID_SYSTEM, SID_ADMINISTRATORS, SID_TRUSTED_INSTALLER}
+    owner = _winacl._parse_sddl(sddl)["owner"] if isinstance(sddl, str) else None
+    if not owner:
+        return "unknown owner"
+    if _winacl._norm(owner) not in trusted:
+        return str(owner)
     mask = _DIR_WRITE_RIGHTS if is_dir else _FILE_WRITE_RIGHTS
     for ace in parse_sddl_dacl(sddl):
         if ace["type"] in _DENY_ACE_TYPES or ace["inherit_only"]:

@@ -265,7 +265,7 @@ Each rule layer has a version constant. A change to any file of a layer must com
 | Detection rules | `RULES_VERSION` | `lib/rules.js`, `lib/mcp-secrets.js` | `packages/zn-gate-py/src/zn_gate/rules.py` |
 | Scrubber types | `SCRUB_RULES_VERSION` | `lib/scrub/patterns.js`, `lib/scrub/exact.js` | none |
 | `zn audit` | `AUDIT_RULES_VERSION` | `lib/audit/rules.js`, `lib/audit/patterns.js`, `lib/loader-env.js` | none |
-| Hook policy | `POLICY_RULES_VERSION` | `lib/hooks/policy.js`, `lib/win-path.js`, `lib/hooks/curl-files.js`, `lib/broker/files.js`, `lib/broker/markers.js`, `lib/broker/dotenv.js`, `lib/shell-quote.js`, `lib/destructive.js`, `lib/shell-vars.js`, `lib/loader-env.js` | none |
+| Hook policy | `POLICY_RULES_VERSION` | `lib/hooks/policy.js`, `lib/hooks/policy-paths.js`, `lib/hooks/policy-shell.js`, `lib/hooks/policy-commands.js`, `lib/win-path.js`, `lib/hooks/curl-files.js`, `lib/broker/files.js`, `lib/broker/markers.js`, `lib/broker/dotenv.js`, `lib/shell-quote.js`, `lib/destructive.js`, `lib/shell-vars.js`, `lib/loader-env.js` | none |
 | Destructive commands | `COMMAND_RULES_VERSION` | `lib/destructive.js`, `lib/win-path.js` | `packages/zn-gate-py/src/zn_gate/destructive.py` |
 
 `lib/destructive.js` and `lib/win-path.js` are in two rows, so a change to either bumps both `POLICY_RULES_VERSION` and `COMMAND_RULES_VERSION`; `packages/zn-gate-py/src/zn_gate/win_path.py` has no version constant of its own: a change to it bumps the Python versions of the files that import it (`RULES_VERSION` for `rules.py` and `COMMAND_RULES_VERSION` for `destructive.py`), kept equal to the Node values; `lib/loader-env.js` is in two rows too, so a change there bumps both `AUDIT_RULES_VERSION` and `POLICY_RULES_VERSION`.

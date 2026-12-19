@@ -31,7 +31,7 @@ test('parseSddlDacl returns an empty list for a DACL with no entries', () => {
   assert.deepEqual(ck.parseSddlDacl('O:BAD:P'), []);
 });
 
-test('securePrivateKeyDir accepts an owner-only directory and keeps mode 0o700', { skip: process.platform === 'win32' }, (t) => {
+test('securePrivateKeyDir accepts an owner-only directory and keeps mode 0o700', { skip: process.platform === 'win32' && 'checks POSIX mode 0700 on the key folder; Windows uses ACLs (SDDL tests cover it)' }, (t) => {
   const dir = path.join(tempDir(t, 'zn-keydir-'), 'keys');
   fs.mkdirSync(dir, { mode: 0o700 });
   fs.chmodSync(dir, 0o700);
@@ -39,7 +39,7 @@ test('securePrivateKeyDir accepts an owner-only directory and keeps mode 0o700',
   assert.equal(fs.statSync(dir).mode & 0o777, 0o700);
 });
 
-test('securePrivateKeyDir refuses a directory other users can read', { skip: process.platform === 'win32' }, (t) => {
+test('securePrivateKeyDir refuses a directory other users can read', { skip: process.platform === 'win32' && 'checks POSIX mode bits on the key folder; Windows uses ACLs' }, (t) => {
   const dir = path.join(tempDir(t, 'zn-keydir-'), 'keys');
   fs.mkdirSync(dir);
   fs.chmodSync(dir, 0o755);

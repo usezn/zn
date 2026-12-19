@@ -8,4 +8,10 @@
 # 492: the 475 above plus 17 tests of the static hook launcher (hooks_static_launcher) that the Windows job skips, each with its reason in its skip: 14 that need the launcher binary built for Linux (6 installed-hook tests each for Claude Code and ZCode, the failed hook start and the package update refresh), and 3 that run on Linux only (which agents get the launcher, a copy without it, a launcher whose SHA-256 does not match). 492 is the count the Windows job printed on the GitHub runner for this change.
 # +1 (493): hooks_loader_env_writes 'an edit never reads a target that is not a regular file' needs a FIFO (mkfifo), which Windows does not have.
 # +50 (543): POSIX-only tests added on next since 493, each with a skip reason: 27 symlink/hard-link/FIFO state-file write tests (#1422), 9 named-pipe reach tests (#1389), 4 POSIX-permission uninstall tests (#1426), 3 bash-as-sh launcher tests and +2 net compile-cache POSIX-mode tests (#1396), 2 POSIX-mode pack tests (#1393), 1 manifest symlink test (#1342), 2 cd-symlink key tests (#1425), 1 non-root POSIX unreadable-dir test, minus 1 vault log export --help test that now runs on Windows (#1442).
-543
+# 1041: the count of the Windows job before this change was written down. The job had been failing earlier, in the
+# unit tests, so this step did not run and the count was not compared for weeks; every test added since then
+# that cannot run on Windows skips with its reason in the skip (POSIX file modes, symbolic and hard links, FIFOs
+# and named pipes, POSIX sh scripts and PATH layout, Linux-only interfaces, auto-allow, which Windows does not
+# support, and the ML-DSA-65 backend where it is unavailable). The number is the one the job printed on the
+# GitHub runner for this change.
+1041

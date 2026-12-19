@@ -187,7 +187,7 @@ test('a second breaker cannot touch the lock while one is breaking', (t) => {
   assert.equal(fs.existsSync(lock), false);
 });
 
-test('a pipe at the ledger path is reported as damaged, not thrown', { skip: process.platform === 'win32' }, (t) => {
+test('a pipe at the ledger path is reported as damaged, not thrown', { skip: process.platform === 'win32' && 'a FIFO at the ledger path, which Windows does not have' }, (t) => {
   const dir = tempDir(t, 'zn-ev-fifo-');
   const log = path.join(dir, 'evidence.jsonl');
   require('child_process').execFileSync('mkfifo', [log]);
