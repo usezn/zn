@@ -62,6 +62,7 @@ reads after the check, files you can write) are listed in
 commit that pinned the plugin, and
 `node plugins/tools/bench-launch.js packages/zn-gate` measures its cost per
 hook call.
+`node plugins/tools/test-bench-launch.js` tests the benchmark's own logic with a stub; it launches nothing.
 
 ## Install
 

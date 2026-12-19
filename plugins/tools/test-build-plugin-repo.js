@@ -565,6 +565,156 @@ const esm = (code) => ({ ...BASE, 'node_modules/esm-dep/extra.js': code });
       assert.ok(asZcode.problems.length > 0);
     });
 
+    // B-12803: cases the mutation check showed no test noticed (see the mutation table in the pull request).
+    {
+      const SOURCE = 'a'.repeat(40);
+      const Z = builder.ZCODE_DIR + '/';
+      const buildOut = async (name, target, source = SOURCE) => {
+        const file = path.join(tmp, name + '.tgz');
+        const archive = tgz(BASE);
+        fs.writeFileSync(file, archive);
+        const out = path.join(tmp, name);
+        write(path.join(out, '.github', 'workflows', 'verify.yml'), fs.readFileSync(path.join(CLAUDE_DIR, 'verify.yml')));
+        await builder.build({ tarball: file, out, integrity: sri(archive), source, target });
+        return { file, out, archive };
+      };
+      const checkTree = (t, target, source = SOURCE) => require('./verify-plugin-repo').verify({
+        repo: t.out, tarball: t.file, integrity: sri(t.archive), source, target,
+      });
+
+      await test('verify-plugin-repo refuses a tarball that is not a zn-gate release or has unsafe paths', async () => {
+        const { verify } = require('./verify-plugin-repo');
+        const out = path.join(tmp, 'refuse-out');
+        let n = 0;
+        const refused = async (entries, re) => {
+          const file = path.join(tmp, 'refused-' + ++n + '.tgz');
+          fs.writeFileSync(file, tgz(entries));
+          await assert.rejects(verify({ repo: out, tarball: file, integrity: 'sha512-' + Buffer.alloc(64).toString('base64'), source: SOURCE }), re);
+        };
+        await refused({ ...BASE, 'package.json': JSON.stringify({ name: 'other', version: VERSION }) }, /not a zn-gate release tarball/);
+        await refused({ ...BASE, 'package.json': JSON.stringify({ name: 'zn-gate', version: '1.2.3-rc.1' }) }, /not a zn-gate release tarball/);
+        await refused({ ...BASE, 'package.json': JSON.stringify({ name: 'zn-gate', version: '1.2' }) }, /not a zn-gate release tarball/);
+        await refused({ ...BASE, 'evil/index.js': { raw: true, body: 'x' } }, /unexpected path in tarball: "evil\/index\.js"/);
+        await refused({ ...BASE, 'LIB/index.js': 'x' }, /duplicate path in tarball: LIB\/index\.js/);
+      });
+
+      await test('verify-plugin-repo reports a special file in the checkout and ignores the .git folder', async () => {
+        const t = await buildOut('special-out');
+        assert.deepStrictEqual((await checkTree(t)).problems, [], 'a built tree passes');
+        write(path.join(t.out, '.git', 'HEAD'), 'ref: refs/heads/next\n');
+        assert.deepStrictEqual((await checkTree(t)).problems, [], 'the .git folder of a checkout is not part of the plugin');
+        if (process.platform !== 'win32') {
+          require('child_process').execFileSync('mkfifo', [path.join(t.out, 'vendor', 'zn-gate', 'lib', 'pipe')]);
+          const { problems } = await checkTree(t);
+          assert.ok(problems.some((p) => /vendor\/zn-gate\/lib\/pipe is not a regular file/.test(p)), JSON.stringify(problems));
+        }
+      });
+
+      await test('verify-plugin-repo compares the manifest version by the whole version, not the major one', async () => {
+        const t = await buildOut('drift-out');
+        const manifest = path.join(t.out, '.claude-plugin', 'plugin.json');
+        const text = fs.readFileSync(manifest, 'utf8');
+        const v = JSON.parse(text).version;
+        const bumped = v.replace(/(\d+)$/, (d) => String(Number(d) + 1));
+        fs.writeFileSync(manifest, JSON.stringify({ ...JSON.parse(text), version: bumped }));
+        const { problems } = await checkTree(t);
+        assert.ok(problems.some((p) => new RegExp('\\.claude-plugin/plugin\\.json has version ' + bumped + ', the package is ' + v).test(p)), JSON.stringify(problems));
+      });
+
+      await test('verify-plugin-repo applies the size and file-count limits to the plugin files, not to .github', async () => {
+        const t = await buildOut('limits-out');
+        write(path.join(t.out, 'scripts', 'big.txt'), 'x'.repeat(256 * 1024));
+        const big = await checkTree(t);
+        assert.ok(big.problems.some((p) => /scripts\/big\.txt is \d+ bytes \(256 KiB or more\)/.test(p)), JSON.stringify(big.problems));
+        fs.rmSync(path.join(t.out, 'scripts', 'big.txt'));
+        // The limit is 512 files (build-plugin-repo.js MAX_FILES). Fill it with plugin files, add a .github file: no limit problem.
+        const total = (await checkTree(t)).files;
+        for (let i = 0; i < 512 - (total - 1); i++) write(path.join(t.out, 'junk', 'f' + i + '.txt'), '');
+        write(path.join(t.out, '.github', 'workflows', 'more.yml'), 'x');
+        const atLimit = await checkTree(t);
+        assert.ok(!atLimit.problems.some((p) => /the limit is 512/.test(p)), 'the folder is at the limit, not over it: ' + JSON.stringify(atLimit.problems.filter((p) => /limit/.test(p))));
+        write(path.join(t.out, 'junk', 'over.txt'), '');
+        const over = await checkTree(t);
+        assert.ok(over.problems.some((p) => /513 files \(the limit is 512\)/.test(p)), 'one plugin file more is over the limit');
+      });
+
+      await test('verify-plugin-repo --target zcode refuses a hook path, an extra event and a marketplace with two plugins', async () => {
+        const z = await buildOut('zcode-edge-out', 'zcode');
+        const checkZ = () => checkTree(z, 'zcode');
+        assert.deepStrictEqual((await checkZ()).problems, [], 'a built ZCode tree passes');
+        const edit = (rel, fn) => {
+          const f = path.join(z.out, ...rel.split('/'));
+          const before = fs.readFileSync(f);
+          fs.writeFileSync(f, fn(before.toString('utf8')));
+          return () => fs.writeFileSync(f, before);
+        };
+        let undo = edit(Z + 'hooks/hooks.json', (t) => t.split('${ZCODE_PLUGIN_ROOT}/scripts/zn-hook.sh').join('/evil/scripts/zn-hook.sh'));
+        let problems = (await checkZ()).problems;
+        undo();
+        assert.ok(problems.some((p) => /hooks\/hooks\.json: a \w+ hook does not run/.test(p)), 'a hook script outside the plugin: ' + JSON.stringify(problems));
+
+        undo = edit(Z + 'hooks/hooks.json', (t) => {
+          const j = JSON.parse(t);
+          j.hooks.SessionStart = [{ hooks: [{ type: 'process', command: '/bin/sh', args: ['${ZCODE_PLUGIN_ROOT}/scripts/zn-hook.sh', 'SessionStart'] }] }];
+          return JSON.stringify(j, null, 2);
+        });
+        problems = (await checkZ()).problems;
+        undo();
+        assert.ok(problems.some((p) => /hooks\/hooks\.json has a hook for SessionStart, which the plugin does not use/.test(p)), JSON.stringify(problems));
+
+        undo = edit('marketplace.json', (t) => {
+          const j = JSON.parse(t);
+          j.plugins.push({ name: 'other', source: './other' });
+          return JSON.stringify(j, null, 2);
+        });
+        problems = (await checkZ()).problems;
+        undo();
+        assert.ok(problems.some((p) => /marketplace\.json lists 2 plugins, not one/.test(p)), JSON.stringify(problems));
+        assert.deepStrictEqual((await checkZ()).problems, [], 'every change was undone');
+      });
+
+      await test('the verify command prints OK for a clean tree and exits 1 with the problems otherwise; bad arguments print the usage', async () => {
+        const CLI = path.join(__dirname, 'verify-plugin-repo.js');
+        const PIN = path.join(__dirname, 'pin-release.js');
+        const stub = path.join(tmp, 'registry-stub.js');
+        // The command looks the tarball up in the npm registry; the stub answers with the tarball's own integrity.
+        fs.writeFileSync(stub, 'const pin = require(' + JSON.stringify(PIN) + ');\n' +
+          'pin.get = async () => Buffer.from(JSON.stringify({ name: "zn-gate", version: process.env.STUB_VERSION, dist: { integrity: process.env.STUB_INTEGRITY } }));\n');
+        const head = require('child_process').execFileSync('git', ['-C', path.resolve(__dirname, '..', '..'), 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+        const t = await buildOut('cli-out', undefined, head);
+        const cli = (args) => require('child_process').spawnSync(process.execPath, ['--require', stub, CLI, ...args], {
+          encoding: 'utf8',
+          env: { ...process.env, STUB_VERSION: VERSION, STUB_INTEGRITY: sri(t.archive) },
+        });
+        const usage = 'usage: verify-plugin-repo.js --repo <dir> --tarball <tgz> [--target claude|zcode]';
+
+        const clean = cli(['--repo', t.out, '--tarball', t.file]);
+        assert.strictEqual(clean.status, 0, clean.stderr);
+        assert.match(clean.stdout, /^verify-plugin-repo: OK, zn-gate \d+\.\d+\.\d+ from usezn\/zn at [0-9a-f]{40}, \d+ files\n$/, clean.stdout);
+
+        const readme = path.join(t.out, 'README.md');
+        const before = fs.readFileSync(readme);
+        fs.appendFileSync(readme, '\n// changed\n');
+        const changed = cli(['--repo', t.out, '--tarball', t.file]);
+        fs.writeFileSync(readme, before);
+        assert.strictEqual(changed.status, 1);
+        assert.ok(changed.stderr.includes('verify-plugin-repo: '), changed.stderr);
+        assert.ok(changed.stderr.includes('problem(s) with zn-gate'), changed.stderr);
+        assert.ok(changed.stderr.includes('README.md differs from usezn/zn at ' + head), changed.stderr);
+        assert.strictEqual(changed.stdout, '');
+
+        for (const args of [
+          ['--repo', t.out, '--tarball', t.file, '--target'],
+          ['--foo', 'x', '--repo', t.out, '--tarball', t.file],
+          ['--repo', t.out],
+        ]) {
+          const r = cli(args);
+          assert.strictEqual(r.status, 1, JSON.stringify(args));
+          assert.ok(r.stderr.includes(usage), JSON.stringify(args) + ' -> ' + r.stderr);
+        }
+      });
+    }
+
     await test('PROVENANCE.md lists exactly the files that are copied', async () => {
       const text = fs.readFileSync(path.join(CLAUDE_DIR, 'PROVENANCE.md'), 'utf8');
       const start = text.indexOf('\n4. ');
