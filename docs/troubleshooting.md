@@ -52,7 +52,7 @@ Find the command you ran, then the symptom that matches.
   - [Hooks are installed but your agent shows no zn-gate activity](#hooks-are-installed-but-your-agent-shows-no-zn-gate-activity)
 - `scan` and `audit`
   - ["Exposed credential detected by DLP filter"](#exposed-credential-detected-by-dlp-filter)
-  - ["Unknown command" / "unknown argument" / "Target path does not exist"](#unknown-command--unknown-argument--target-path-does-not-exist----format-for-scan-must-be-text-json-or-github--please-provide-text-to-analyze)
+  - ["Unknown command" / "unknown argument" / "the path does not exist"](#unknown-command--unknown-argument--the-path-does-not-exist----format-must-be-text-json-or-github--please-provide-text-to-analyze)
 - `secret`, `unlock`, `lock` and `vault`
   - ["Your secret vault is locked"](#5-your-secret-vault-is-locked)
   - [Your agent was blocked: ".env holds plain-text secrets"](#6-your-agent-was-blocked-env-holds-plain-text-secrets)
@@ -1577,7 +1577,7 @@ To see where these rules apply, and what happens when the file is not valid, rea
 
 **What to do:** follow that line. For a `.env` file it is `npx -y zn-gate env shadow <file>`. For other files it is `npx -y zn-gate secret set NAME` and a `__ZN_NAME__` marker in the file's place. For a private key, move it out of the file. Rotate any value that was ever committed or shared.
 
-#### "Unknown command" / "unknown argument" / "Target path does not exist" / "--format for scan must be text, json or github" / "Please provide text to analyze"
+#### "Unknown command" / "unknown argument" / "the path does not exist" / "--format must be text, json or github" / "Please provide text to analyze"
 
 **What happened:** zn-gate did not understand what you typed, such as a typo, a missing folder or a missing text.
 
