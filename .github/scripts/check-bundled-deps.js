@@ -8,7 +8,8 @@
 //   - package.json "prepack" runs it, so a local `npm pack` or `npm publish` fails early;
 //   - the release workflow runs it too, because it packs with --ignore-scripts.
 // Fails when a bundleDependencies entry has no node_modules/<name>/package.json, or its installed version
-// differs from package.json (when that pins an exact version) or from package-lock.json.
+// differs from package.json (when that pins an exact version) or from package-lock.json, or when a *.map file or a
+// TypeScript source (.ts, .mts, .cts, not .d.ts) is still inside a bundled package: prune-bundled-sources.js must run first.
 const fs = require('fs');
 const path = require('path');
 
@@ -45,6 +46,26 @@ for (const name of Array.isArray(bundled) ? bundled : []) {
   if (locked && locked.version !== installed) {
     errors.push(`bundled dependency ${name} is ${installed} but package-lock.json has ${locked.version}: run npm ci`);
   }
+}
+
+// Source maps and TypeScript sources of bundled packages are not needed at run time and must stay out of the tarball.
+const isLeftover = (n) => n.endsWith('.map') || (/\.(ts|mts|cts)$/.test(n) && !/\.d\.(ts|mts|cts)$/.test(n));
+function leftovers(dir, out) {
+  let entries;
+  try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return out; }
+  for (const ent of entries) {
+    const p = path.join(dir, ent.name);
+    if (ent.isDirectory()) { if (ent.name !== 'node_modules') leftovers(p, out); } else if (ent.isFile() && isLeftover(ent.name)) out.push(p);
+  }
+  return out;
+}
+const found = [];
+for (const [key, meta] of Object.entries(lock.packages || {})) {
+  if (key.startsWith('node_modules/') && !meta.dev) leftovers(path.join(pkgDir, key), found);
+}
+if (found.length) {
+  const shown = found.slice(0, 5).map((f) => path.relative(pkgDir, f).split(path.sep).join('/')).join(', ');
+  errors.push(`${found.length} source map or TypeScript source file(s) in bundled dependencies (${shown}${found.length > 5 ? ', ...' : ''}): run prune-bundled-sources.js before npm pack`);
 }
 
 if (errors.length) {
