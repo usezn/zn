@@ -257,3 +257,88 @@ mod tests {
         assert!(!std::path::Path::new("file:data").exists());
     }
 }
+
+/// A lock that cannot be opened or taken is an error, never "lock acquired".
+/// The non-`WouldBlock` lock error cannot be provoked on Linux without
+/// changing the source (flock works on every file we can open), so only the
+/// open-error paths and the held-lock path are pinned here.
+#[cfg(all(test, unix))]
+mod fail_closed_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn running_as_root() -> bool {
+        // SAFETY: geteuid has no preconditions and cannot fail.
+        unsafe { libc::geteuid() == 0 }
+    }
+
+    #[test]
+    fn a_lock_path_that_is_a_directory_is_an_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let lock = tmp.path().join(LOCK_FILE_NAME);
+        std::fs::create_dir(&lock).unwrap();
+        let err = lock_at(&lock).expect_err("a directory cannot be locked");
+        assert!(
+            err.to_string().contains("could not open its lock file"),
+            "{err}"
+        );
+        let db = tmp.path().join("zn.db").to_string_lossy().to_string();
+        assert!(acquire(&db).is_err(), "acquire must not report a lock");
+    }
+
+    #[test]
+    fn a_data_folder_that_is_a_file_is_an_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let blocker = tmp.path().join("not-a-folder");
+        std::fs::write(&blocker, b"x").unwrap();
+        let db = blocker.join("zn.db").to_string_lossy().to_string();
+        assert!(acquire(&db).is_err());
+    }
+
+    #[test]
+    fn a_read_only_folder_is_an_error_and_creates_no_lock_file() {
+        if running_as_root() {
+            eprintln!("skipped: running as root, which ignores directory permissions");
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(tmp.path(), std::fs::Permissions::from_mode(0o500)).unwrap();
+        let db = tmp.path().join("zn.db").to_string_lossy().to_string();
+        let result = acquire(&db);
+        std::fs::set_permissions(tmp.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let err = result.expect_err("must not report a lock");
+        assert!(
+            err.to_string().contains("could not open its lock file"),
+            "{err}"
+        );
+        assert!(!tmp.path().join(LOCK_FILE_NAME).exists());
+    }
+
+    #[test]
+    fn a_read_only_lock_file_is_an_error() {
+        if running_as_root() {
+            eprintln!("skipped: running as root, which ignores file permissions");
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let lock = tmp.path().join(LOCK_FILE_NAME);
+        std::fs::write(&lock, b"").unwrap();
+        std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o400)).unwrap();
+        let err = lock_at(&lock).expect_err("a file we cannot open for writing is not a lock");
+        assert!(
+            err.to_string().contains("could not open its lock file"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn a_held_lock_is_reported_as_an_error_with_the_file_untouched() {
+        let tmp = tempfile::tempdir().unwrap();
+        let lock = tmp.path().join(LOCK_FILE_NAME);
+        let first = lock_at(&lock).unwrap();
+        let err = lock_at(&lock).expect_err("the second taker must be refused");
+        assert!(err.to_string().contains("another zn gateway"), "{err}");
+        drop(first);
+        assert!(lock_at(&lock).is_ok());
+    }
+}

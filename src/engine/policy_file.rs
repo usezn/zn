@@ -51,3 +51,74 @@ pub fn write_policy_file(path: &Path, data: &[u8]) -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(all(test, unix))]
+mod fail_closed_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn running_as_root() -> bool {
+        // SAFETY: geteuid has no preconditions and cannot fail.
+        unsafe { libc::geteuid() == 0 }
+    }
+
+    fn leftover_temp_files(dir: &Path) -> Vec<String> {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .filter(|n| n.ends_with(".tmp"))
+            .collect()
+    }
+
+    #[test]
+    fn a_failed_rename_removes_the_temp_file_and_leaves_the_target_alone() {
+        // The rename of a file over a directory fails on every user, root included.
+        let tmp = tempfile::tempdir().unwrap();
+        let target = tmp.path().join("demo.wasm");
+        std::fs::create_dir(&target).unwrap();
+        std::fs::write(target.join("keep.txt"), b"keep").unwrap();
+        let err = write_policy_file(&target, b"new-policy").expect_err("rename must fail");
+        assert!(
+            err.to_string().contains("Failed to save policy file"),
+            "{err}"
+        );
+        assert!(leftover_temp_files(tmp.path()).is_empty());
+        assert_eq!(std::fs::read(target.join("keep.txt")).unwrap(), b"keep");
+    }
+
+    #[test]
+    fn a_failed_temp_file_creation_keeps_the_old_policy() {
+        if running_as_root() {
+            eprintln!("skipped: running as root, which ignores directory permissions");
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let target = tmp.path().join("demo.wasm");
+        std::fs::write(&target, b"old-policy").unwrap();
+        std::fs::set_permissions(tmp.path(), std::fs::Permissions::from_mode(0o500)).unwrap();
+        let result = write_policy_file(&target, b"new-policy");
+        std::fs::set_permissions(tmp.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let err = result.expect_err("a read-only directory must refuse the write");
+        assert!(err.to_string().contains("temporary policy file"), "{err}");
+        assert_eq!(std::fs::read(&target).unwrap(), b"old-policy");
+        assert!(leftover_temp_files(tmp.path()).is_empty());
+    }
+
+    #[test]
+    fn a_missing_directory_is_an_error_and_is_not_created() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("no-such-dir");
+        let err = write_policy_file(&dir.join("demo.wasm"), b"x").expect_err("must fail");
+        assert!(err.to_string().contains("temporary policy file"), "{err}");
+        assert!(!dir.exists());
+    }
+
+    #[test]
+    fn a_path_without_a_directory_or_a_name_is_refused() {
+        let err = write_policy_file(Path::new("/"), b"x").expect_err("root has no parent");
+        assert!(err.to_string().contains("has no directory"), "{err}");
+        let err = write_policy_file(Path::new(""), b"x").expect_err("empty path");
+        assert!(!err.to_string().is_empty());
+    }
+}

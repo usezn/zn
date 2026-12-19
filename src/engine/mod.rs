@@ -1432,3 +1432,106 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+/// Fail-closed behaviour of the policy directory helpers when the file system
+/// reports an error that is not "not found". Each case must be an error, never
+/// a success value ("deleted nothing", "here is a path").
+#[cfg(all(test, unix))]
+mod fail_closed_io_tests {
+    use super::*;
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    fn running_as_root() -> bool {
+        // SAFETY: geteuid has no preconditions and cannot fail.
+        unsafe { libc::geteuid() == 0 }
+    }
+
+    /// A symlink that points at itself: resolving it fails with ELOOP, which is
+    /// not "not found" and does not depend on the user's permissions.
+    fn symlink_loop(parent: &Path, name: &str) -> PathBuf {
+        let p = parent.join(name);
+        symlink(&p, &p).unwrap();
+        p
+    }
+
+    #[test]
+    fn remove_policy_file_fails_when_the_directory_cannot_be_resolved() {
+        let tmp = tempfile::tempdir().unwrap();
+        let looped = symlink_loop(tmp.path(), "policies");
+        let err = remove_policy_file(&looped, "demo").expect_err("must not report Ok(false)");
+        assert!(
+            err.to_string()
+                .contains("Failed to resolve policy directory"),
+            "{err}"
+        );
+        // A directory that is simply missing is the one case that is Ok(false).
+        let missing = tmp.path().join("missing");
+        assert!(!remove_policy_file(&missing, "demo").unwrap());
+    }
+
+    #[test]
+    fn policy_file_path_fails_when_the_directory_cannot_be_resolved() {
+        let tmp = tempfile::tempdir().unwrap();
+        let looped = symlink_loop(tmp.path(), "policies");
+        let err = policy_file_path(&looped, "demo").expect_err("must not return a path");
+        assert!(
+            err.to_string().contains("policy directory"),
+            "unexpected message: {err}"
+        );
+    }
+
+    #[test]
+    fn policy_file_path_fails_when_the_policy_file_cannot_be_resolved() {
+        let tmp = tempfile::tempdir().unwrap();
+        symlink_loop(tmp.path(), "demo.wasm");
+        let err = policy_file_path(tmp.path(), "demo").expect_err("must not return a path");
+        assert!(
+            err.to_string().contains("Failed to resolve policy file"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn remove_policy_file_fails_when_the_parent_of_the_directory_is_not_searchable() {
+        if running_as_root() {
+            eprintln!("skipped: running as root, which ignores directory permissions");
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let locked = tmp.path().join("locked");
+        let dir = locked.join("policies");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("demo.wasm"), b"fake-policy").unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let result = remove_policy_file(&dir, "demo");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let err = result.expect_err("an unreadable path must not look like a missing one");
+        assert!(
+            err.to_string()
+                .contains("Failed to resolve policy directory"),
+            "{err}"
+        );
+        assert!(dir.join("demo.wasm").exists(), "the policy must be kept");
+    }
+
+    #[test]
+    fn remove_policy_file_fails_when_the_directory_cannot_be_listed() {
+        if running_as_root() {
+            eprintln!("skipped: running as root, which ignores directory permissions");
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("policies");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("demo.wasm"), b"fake-policy").unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let result = remove_policy_file(&dir, "demo");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let err = result.expect_err("a listing error must not look like \"no such policy\"");
+        assert!(
+            err.to_string().contains("Failed to list policy directory"),
+            "{err}"
+        );
+        assert!(dir.join("demo.wasm").exists(), "the policy must be kept");
+    }
+}

@@ -1318,3 +1318,145 @@ mod retry_and_discovery_tests {
         assert!(McpPool::auto_discover().is_err());
     }
 }
+
+/// Spawn failures and shutdown of stdio MCP servers: a failure is an error
+/// and leaves no running child; shutdown leaves no running child.
+#[cfg(all(test, unix))]
+mod fail_closed_spawn_tests {
+    use super::*;
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    fn config(command: &str, args: &[&str]) -> McpServerConfig {
+        McpServerConfig {
+            command: Some(command.to_string()),
+            args: args.iter().map(|a| a.to_string()).collect(),
+            env: HashMap::new(),
+            url: None,
+        }
+    }
+
+    fn process_exists(pid: u32) -> bool {
+        // SAFETY: signal 0 only checks that the process exists.
+        unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
+    }
+
+    /// A command named `node` (an allowed name) that is a link to the system
+    /// `sleep` or `true`; a link avoids writing an executable (no ETXTBSY race).
+    fn allowed_name_link(dir: &Path, target: &str) -> Option<String> {
+        let target = [format!("/bin/{target}"), format!("/usr/bin/{target}")]
+            .into_iter()
+            .find(|p| Path::new(p).exists())?;
+        let link = dir.join("node");
+        symlink(target, &link).unwrap();
+        Some(link.to_string_lossy().to_string())
+    }
+
+    async fn connect_ok(cfg: &McpServerConfig) -> McpConnection {
+        match McpConnection::connect("demo", cfg).await {
+            Ok(c) => c,
+            Err(e) => panic!("connect must succeed: {e}"),
+        }
+    }
+
+    async fn connect_err(name: &str, cfg: &McpServerConfig) -> String {
+        match McpConnection::connect(name, cfg).await {
+            Ok(_) => panic!("connect must fail"),
+            Err(e) => e.to_string(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_command_that_does_not_exist_is_an_error() {
+        let msg = connect_err("demo", &config("/no-such-zn-dir/node", &[])).await;
+        assert!(msg.contains("could not start"), "{msg}");
+    }
+
+    #[tokio::test]
+    async fn a_command_that_is_not_executable_is_an_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("node");
+        std::fs::write(&file, b"#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let msg = connect_err("demo", &config(&file.to_string_lossy(), &[])).await;
+        assert!(msg.contains("could not start"), "{msg}");
+    }
+
+    #[tokio::test]
+    async fn a_command_that_is_a_directory_is_an_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("node");
+        std::fs::create_dir(&dir).unwrap();
+        let msg = connect_err("demo", &config(&dir.to_string_lossy(), &[])).await;
+        assert!(msg.contains("could not start"), "{msg}");
+    }
+
+    #[tokio::test]
+    async fn a_command_that_is_not_allowed_is_never_spawned() {
+        let tmp = tempfile::tempdir().unwrap();
+        let marker = tmp.path().join("ran.txt");
+        let script = tmp.path().join("bash");
+        std::fs::write(
+            &script,
+            format!("#!/bin/sh\necho ran > {}\n", marker.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let msg = connect_err("demo", &config(&script.to_string_lossy(), &[])).await;
+        assert!(msg.contains("not an allowed command"), "{msg}");
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        assert!(!marker.exists(), "a refused command must not run");
+    }
+
+    #[tokio::test]
+    async fn a_config_without_command_or_url_is_an_error() {
+        let cfg = McpServerConfig {
+            command: None,
+            args: vec![],
+            env: HashMap::new(),
+            url: None,
+        };
+        let msg = connect_err("demo", &cfg).await;
+        assert!(msg.contains("must have either"), "{msg}");
+    }
+
+    #[tokio::test]
+    async fn shutdown_kills_the_child_and_leaves_no_running_process() {
+        let tmp = tempfile::tempdir().unwrap();
+        let Some(cmd) = allowed_name_link(tmp.path(), "sleep") else {
+            eprintln!("skipped: no sleep binary in /bin or /usr/bin");
+            return;
+        };
+        let mut conn = connect_ok(&config(&cmd, &["30"])).await;
+        let pid = match &conn {
+            McpConnection::Stdio { child, .. } => child.id().expect("running child has a pid"),
+            _ => panic!("expected a stdio connection"),
+        };
+        assert!(conn.is_alive().await);
+        assert!(process_exists(pid));
+        conn.shutdown().await.unwrap();
+        assert!(!conn.is_alive().await, "a shut down child is not alive");
+        assert!(!process_exists(pid), "no process may be left behind");
+        // A second shutdown is harmless.
+        conn.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn shutdown_of_a_child_that_already_exited_is_ok() {
+        let tmp = tempfile::tempdir().unwrap();
+        let Some(cmd) = allowed_name_link(tmp.path(), "true") else {
+            eprintln!("skipped: no true binary in /bin or /usr/bin");
+            return;
+        };
+        let mut conn = connect_ok(&config(&cmd, &[])).await;
+        let mut alive = true;
+        for _ in 0..100 {
+            if !conn.is_alive().await {
+                alive = false;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert!(!alive, "the child should have exited");
+        conn.shutdown().await.unwrap();
+    }
+}
