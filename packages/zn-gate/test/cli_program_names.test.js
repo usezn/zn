@@ -5,6 +5,7 @@ process.env.ZN_STATS = 'off';
 // and `version` prints the same text through each of them.
 
 const test = require('node:test');
+const { WIN_SKIP } = require('./helpers/win_skip');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
@@ -24,7 +25,7 @@ test('package.json has the three program names and each one points to the same e
   assert.ok(fs.readFileSync(file, 'utf8').startsWith('#!/usr/bin/env node'));
 });
 
-test('version prints the same text through each program name', { skip: process.platform === 'win32' }, (t) => {
+test('version prints the same text through each program name', { skip: process.platform === 'win32' && WIN_SKIP.LINKS }, (t) => {
   const dir = tempDir(t, 'zn-names-');
   const outputs = NAMES.map((name) => {
     const link = path.join(dir, name);

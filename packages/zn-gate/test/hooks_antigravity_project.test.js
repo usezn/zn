@@ -11,6 +11,7 @@ const shellArgs = (sh) => (/(^|\/)bash$/.test(sh) ? ['--norc', '--noprofile'] : 
 // it that way with the real sh, with zn or node missing, and check that the deny JSON with the repair text is printed.
 
 const test = require('node:test');
+const { WIN_SKIP } = require('./helpers/win_skip');
 const assert = require('node:assert/strict');
 const { expandPs } = require('./helpers/ps_expand');
 const fs = require('fs');
@@ -24,7 +25,7 @@ const { tempDir } = require('./helpers/tmp');
 
 const agy = getAdapter('antigravity');
 const RUNNER = path.join(__dirname, '..', 'lib', 'hooks', 'runner.js');
-const skip = { skip: process.platform === 'win32' };
+const skip = { skip: process.platform === 'win32' && WIN_SKIP.SH };
 const EVENT = JSON.stringify({ conversationId: 'c', workspacePaths: ['/work/proj'], toolCall: { name: 'search_web', args: { query: 'x' } }, stepIdx: 1 });
 
 function projectCommand(t) {

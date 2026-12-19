@@ -7,6 +7,7 @@
 process.env.ZN_STATS = 'off';
 
 const test = require('node:test');
+const { WIN_SKIP } = require('./helpers/win_skip');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
@@ -109,7 +110,7 @@ test('update: a blank file is replaced by the usual style', (t) => {
   assert.equal(read(file), '{\n  "a": 1\n}\n');
 });
 
-test('writeJson: an existing file keeps its permissions; a new file is not world-writable', { skip: process.platform === 'win32' }, (t) => {
+test('writeJson: an existing file keeps its permissions; a new file is not world-writable', { skip: process.platform === 'win32' && WIN_SKIP.MODES }, (t) => {
   const h = tempDir(t, 'zn-cfgfile-');
   const file = path.join(h, 'private.json');
   put(file, '{}');

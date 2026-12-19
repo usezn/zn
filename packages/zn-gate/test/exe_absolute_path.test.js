@@ -6,12 +6,13 @@ process.env.ZN_STATS = 'off';
 // platform the rule is purely textual.
 
 const test = require('node:test');
+const { WIN_SKIP } = require('./helpers/win_skip');
 const assert = require('node:assert/strict');
 const path = require('path');
 const { absolutePath } = require('../lib/exe');
 const { tempDir } = require('./helpers/tmp');
 
-const notWindows = { skip: process.platform === 'win32' };
+const notWindows = { skip: process.platform === 'win32' && WIN_SKIP.POSIX_PATHS };
 // A POSIX platform that is not the one running the tests, so only the textual rule applies.
 const OTHER_POSIX = process.platform === 'freebsd' ? 'openbsd' : 'freebsd';
 

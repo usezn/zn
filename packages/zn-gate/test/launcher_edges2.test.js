@@ -5,6 +5,7 @@ process.env.ZN_STATS = 'off';
  * and temporary folders are used. */
 
 const test = require('node:test');
+const { WIN_SKIP } = require('./helpers/win_skip');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
@@ -75,7 +76,7 @@ test('runnerSha: a path with a file in place of a folder gives an empty string',
   assert.equal(runnerSha(path.join(f, 'runner.js')), '');
 });
 
-test('runnerSha: a link to a file hashes the file it leads to', { skip: process.platform === 'win32' }, (t) => {
+test('runnerSha: a link to a file hashes the file it leads to', { skip: process.platform === 'win32' && WIN_SKIP.LINKS }, (t) => {
   const dir = tempDir(t, 'zn-le2-');
   const f = path.join(dir, 'real.js');
   fs.writeFileSync(f, 'console.log(1);\n');

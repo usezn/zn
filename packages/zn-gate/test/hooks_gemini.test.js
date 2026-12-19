@@ -6,6 +6,7 @@ process.env.ZN_STATS = 'off';
 // https://geminicli.com/docs/hooks/reference/, read 2026-10-19); there is no Gemini CLI binary here.
 
 const test = require('node:test');
+const { WIN_SKIP } = require('./helpers/win_skip');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
@@ -198,7 +199,7 @@ test('install (project): BeforeTool group with a named command hook in milliseco
   assert.equal(gem.uninstall({ scope: 'project', projectDir: dir }).removed, 0);
 });
 
-test('install (user) backs up, keeps every other setting and hook, and uninstall removes only zn', { skip: process.platform === 'win32' }, (t) => {
+test('install (user) backs up, keeps every other setting and hook, and uninstall removes only zn', { skip: process.platform === 'win32' && WIN_SKIP.SH }, (t) => {
   const home = tempDir(t, 'zn-gem-home-');
   const file = settingsOf(home);
   fs.mkdirSync(path.dirname(file), { recursive: true });

@@ -5,6 +5,7 @@
 process.env.ZN_STATS = 'off';
 
 const test = require('node:test');
+const { WIN_SKIP } = require('./helpers/win_skip');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
@@ -18,7 +19,7 @@ const TRUE_BIN = pick('true');
 const FALSE_BIN = pick('false');
 const KEYED = { key: null, identity: 'a@example.com', issuer: 'https://issuer.example.com' };
 
-test('findCosign: relative and empty PATH entries are skipped, so a project cannot supply the verifier', { skip: !posix }, (t) => {
+test('findCosign: relative and empty PATH entries are skipped, so a project cannot supply the verifier', { skip: !posix && WIN_SKIP.SH }, (t) => {
   const d = tempDir(t, 'zn-sig-');
   const bin = path.join(d, 'bin');
   fs.mkdirSync(bin);
@@ -33,7 +34,7 @@ test('findCosign: relative and empty PATH entries are skipped, so a project cann
   assert.equal(sig.findCosign('', { trustedDirs }), null);
 });
 
-test('statusOf: unsigned, relative path and oversized file are never "verified"', { skip: !posix }, (t) => {
+test('statusOf: unsigned, relative path and oversized file are never "verified"', { skip: !posix && WIN_SKIP.SH }, (t) => {
   const d = tempDir(t, 'zn-sig-');
   const file = path.join(d, 'CLAUDE.md');
   fs.writeFileSync(file, 'rules');
@@ -51,7 +52,7 @@ test('statusOf: unsigned, relative path and oversized file are never "verified"'
   assert.equal(sig.statusOf(file, KEYED, { tool: null }), 'no_tool');
 });
 
-test('statusOf: a verifier that cannot be started or that fails is "failed"', { skip: !posix }, (t) => {
+test('statusOf: a verifier that cannot be started or that fails is "failed"', { skip: !posix && WIN_SKIP.SH }, (t) => {
   const d = tempDir(t, 'zn-sig-');
   const file = path.join(d, 'CLAUDE.md');
   fs.writeFileSync(file, 'rules');

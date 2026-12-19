@@ -12,6 +12,7 @@ const shellArgs = (sh) => (/(^|\/)bash$/.test(sh) ? ['--norc', '--noprofile'] : 
 // agent's own blocking response. These tests run the written command with the real sh, with zn missing, node missing or zn crashing.
 
 const test = require('node:test');
+const { WIN_SKIP } = require('./helpers/win_skip');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
@@ -22,7 +23,7 @@ const cfg = require('../lib/agents/config-file');
 const { windowsCommandScript } = require('../lib/shell-quote');
 const { tempDir } = require('./helpers/tmp');
 
-const skip = { skip: process.platform === 'win32' };
+const skip = { skip: process.platform === 'win32' && WIN_SKIP.SH };
 const RUNNER = path.join(__dirname, '..', 'lib', 'hooks', 'runner.js');
 
 function whichSh() {

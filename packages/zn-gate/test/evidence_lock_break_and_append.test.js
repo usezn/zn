@@ -4,6 +4,7 @@
 // ledger writer reads the last hash and appends through one descriptor.
 
 const test = require('node:test');
+const { WIN_SKIP } = require('./helpers/win_skip');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
@@ -187,7 +188,7 @@ test('a second breaker cannot touch the lock while one is breaking', (t) => {
   assert.equal(fs.existsSync(lock), false);
 });
 
-test('a pipe at the ledger path is reported as damaged, not thrown', { skip: process.platform === 'win32' }, (t) => {
+test('a pipe at the ledger path is reported as damaged, not thrown', { skip: process.platform === 'win32' && WIN_SKIP.FIFO }, (t) => {
   const dir = tempDir(t, 'zn-ev-fifo-');
   const log = path.join(dir, 'evidence.jsonl');
   require('child_process').execFileSync('mkfifo', [log]);

@@ -1,6 +1,7 @@
 'use strict';
 // lib/compile-cache.js when the cache folder cannot be created: the cache is skipped, nothing throws.
 const test = require('node:test');
+const { WIN_SKIP } = require('./helpers/win_skip');
 const assert = require('node:assert');
 const fs = require('fs');
 const os = require('os');
@@ -15,7 +16,7 @@ function tmp() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'zn-cc-fail-'));
 }
 
-test('enable returns null when the parent folder is read-only', { skip: !posix || isRoot }, () => {
+test('enable returns null when the parent folder is read-only', { skip: !posix && WIN_SKIP.MODES || isRoot }, () => {
   const base = tmp();
   try {
     const parent = path.join(base, 'ro');

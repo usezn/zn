@@ -1,6 +1,7 @@
 'use strict';
 /* Windows permissions for the vault: the logic with a stubbed command runner (it runs on every system). */
 const test = require('node:test');
+const { WIN_SKIP } = require('./helpers/win_skip');
 const assert = require('node:assert/strict');
 const winacl = require('../lib/vault/winacl');
 
@@ -217,7 +218,7 @@ test('real Windows: a folder and a file open to the Users group are made owner-o
   assert.ok(acl.aces[0].sid === me || acl.aces[0].sid === 'LA', acl.aces[0].sid);
 });
 
-test('on other systems the real entry points do nothing', { skip: process.platform === 'win32' }, () => {
+test('on other systems the real entry points do nothing', { skip: process.platform === 'win32' && WIN_SKIP.OFF_WINDOWS }, () => {
   winacl.ensurePrivate('/nonexistent/x', { dir: true });
   winacl.ensurePipe('/nonexistent/x.sock');
 });

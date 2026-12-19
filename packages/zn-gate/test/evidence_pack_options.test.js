@@ -3,6 +3,7 @@
 // (packTargetProblem) and the table of record formats (PACK_FORMATS). Temporary folders and invented
 // values only.
 const test = require('node:test');
+const { WIN_SKIP } = require('./helpers/win_skip');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
@@ -121,14 +122,14 @@ test('packTargetProblem: a file is refused', (t) => {
   assert.equal(packTargetProblem(file), `zn-gate: ${file} exists and is not a folder.`);
 });
 
-test('packTargetProblem: a path below a file gives the error code', { skip: process.platform === 'win32' }, (t) => {
+test('packTargetProblem: a path below a file gives the error code', { skip: process.platform === 'win32' && WIN_SKIP.ERRNO }, (t) => {
   const file = path.join(tmpDir(t), 'pack.txt');
   fs.writeFileSync(file, 'x');
   const target = path.join(file, 'inner');
   assert.equal(packTargetProblem(target), `zn-gate: cannot use ${target}: ENOTDIR.`);
 });
 
-test('packTargetProblem: a link is refused, even to an empty folder', { skip: process.platform === 'win32' }, (t) => {
+test('packTargetProblem: a link is refused, even to an empty folder', { skip: process.platform === 'win32' && WIN_SKIP.LINKS }, (t) => {
   const dir = tmpDir(t);
   const real = path.join(dir, 'real');
   fs.mkdirSync(real);

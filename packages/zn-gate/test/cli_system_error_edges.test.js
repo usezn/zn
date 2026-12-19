@@ -6,6 +6,7 @@ process.env.ZN_STATS = 'off';
 // a settings file that is a link to nothing. All with a temporary HOME, never a real agent folder.
 
 const test = require('node:test');
+const { WIN_SKIP } = require('./helpers/win_skip');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
@@ -14,7 +15,7 @@ const { scanEnvironments } = require('../lib/init');
 const { dispatch } = require('../lib/broker/cli');
 const { tempDir } = require('./helpers/tmp');
 
-const posixOnly = { skip: process.platform === 'win32' };
+const posixOnly = { skip: process.platform === 'win32' && WIN_SKIP.FILES };
 
 test('a path of 260 characters or more on Windows is called too long, not "does not exist"', () => {
   const long = 'C:\\Users\\example-user\\' + 'a'.repeat(250) + '\\settings.json';

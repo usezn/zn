@@ -3,6 +3,7 @@ process.env.ZN_STATS = 'off';
 // The wording of spaceMessage and unsafeDirMessage for paths that hold spaces: the text names the folder, gives the way out,
 // and ends in a sentence, never in a bare error code.
 const test = require('node:test');
+const { WIN_SKIP } = require('./helpers/win_skip');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
@@ -11,7 +12,7 @@ const launcher = require('../lib/agents/launcher');
 const { tempDir } = require('./helpers/tmp');
 
 const TMP_ROOT = fs.realpathSync(os.tmpdir());
-const skip = { skip: process.platform === 'win32' };
+const skip = { skip: process.platform === 'win32' && WIN_SKIP.SH };
 // No candidate folder exists, so the text does not depend on this machine.
 const noFs = {
   lstatSync() { throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); },

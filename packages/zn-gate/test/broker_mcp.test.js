@@ -1,6 +1,7 @@
 'use strict';
 
 const test = require('node:test');
+const { WIN_SKIP } = require('./helpers/win_skip');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
@@ -339,7 +340,7 @@ test('secrets_render_file: only new files inside the project are written without
   assert.ok(!fs.existsSync(path.join(elsewhere, 'z.rc')));
 });
 
-test('secrets_render_file: a directory swapped for a link before the file is opened writes nothing outside', { skip: process.platform === 'win32' }, async (t) => {
+test('secrets_render_file: a directory swapped for a link before the file is opened writes nothing outside', { skip: process.platform === 'win32' && WIN_SKIP.LINKS }, async (t) => {
   const base = tempDir(t, 'zn-render-race-');
   const dir = path.join(base, 'proj');
   const elsewhere = path.join(base, 'elsewhere');
@@ -369,7 +370,7 @@ test('secrets_render_file: a directory swapped for a link before the file is ope
   assert.ok(!fs.existsSync(path.join(dir, 'sub-moved', 'a.rc')));
 });
 
-test('secrets_render_file: the approved location is checked again after the user answers', { skip: process.platform === 'win32' }, async (t) => {
+test('secrets_render_file: the approved location is checked again after the user answers', { skip: process.platform === 'win32' && WIN_SKIP.LINKS }, async (t) => {
   const base = tempDir(t, 'zn-render-confirm-');
   const dir = path.join(base, 'proj');
   const first = path.join(base, 'first');
@@ -400,7 +401,7 @@ test('secrets_render_file: the approved location is checked again after the user
   assert.equal(vault.fileConfirmations[0].file, path.join(fs.realpathSync(first), 'x.rc'));
 });
 
-test('secrets_render_file: an approved overwrite replaces the file in place with mode 0600', { skip: process.platform === 'win32' }, async (t) => {
+test('secrets_render_file: an approved overwrite replaces the file in place with mode 0600', { skip: process.platform === 'win32' && WIN_SKIP.MODES }, async (t) => {
   const base = tempDir(t, 'zn-render-over-');
   const dir = path.join(base, 'proj');
   const elsewhere = path.join(base, 'elsewhere');

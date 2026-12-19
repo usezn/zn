@@ -6,13 +6,14 @@ process.env.ZN_STATS = 'off';
 // drops such entries before it starts `zn`.
 
 const test = require('node:test');
+const { WIN_SKIP } = require('./helpers/win_skip');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
 const { pathToFileURL } = require('url');
 const { tempDir } = require('./helpers/tmp');
 
-const skip = { skip: process.platform === 'win32' };
+const skip = { skip: process.platform === 'win32' && WIN_SKIP.SH };
 
 test('the project plugin never starts a zn or node from an absolute PATH entry inside the project', skip, async (t) => {
   const src = require('../lib/agents/opencode').pluginSource({ scope: 'project' });

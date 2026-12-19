@@ -3,6 +3,7 @@
 // the one-hour boundary for stale copies, entries that are not plain folders, and a work folder
 // that is not a folder. Temporary folders and invented values only.
 const test = require('node:test');
+const { WIN_SKIP } = require('./helpers/win_skip');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
@@ -148,7 +149,7 @@ test('privateWorkDir: old pack-* entries that are files, and names that only con
   assert.equal(fs.existsSync(upper), true);
 });
 
-test('privateWorkDir: an old pack-* link to a folder is kept, and so is its target', { skip: !POSIX }, (t) => {
+test('privateWorkDir: an old pack-* link to a folder is kept, and so is its target', { skip: !POSIX && WIN_SKIP.LINKS }, (t) => {
   const s = tempLog(t);
   fs.mkdirSync(s.work);
   const target = path.join(s.dir, 'elsewhere');
@@ -161,7 +162,7 @@ test('privateWorkDir: an old pack-* link to a folder is kept, and so is its targ
   assert.equal(fs.existsSync(path.join(target, 'keep.txt')), true);
 });
 
-test('privateWorkDir: an existing tmp folder open to others is set back to 0700', { skip: !POSIX }, (t) => {
+test('privateWorkDir: an existing tmp folder open to others is set back to 0700', { skip: !POSIX && WIN_SKIP.MODES }, (t) => {
   const s = tempLog(t);
   fs.mkdirSync(s.work);
   fs.chmodSync(s.work, 0o755);
@@ -177,7 +178,7 @@ test('privateWorkDir: a file where the tmp folder should be throws and creates n
   assert.equal(fs.readFileSync(s.work, 'utf8'), 'not a folder');
 });
 
-test('privateWorkDir: a tmp link to a folder is refused with "not a folder"', { skip: !POSIX }, (t) => {
+test('privateWorkDir: a tmp link to a folder is refused with "not a folder"', { skip: !POSIX && WIN_SKIP.LINKS }, (t) => {
   const s = tempLog(t);
   const target = path.join(s.dir, 'real');
   fs.mkdirSync(target);

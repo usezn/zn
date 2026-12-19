@@ -3,6 +3,7 @@ process.env.ZN_STATS = 'off';
 // The messages for a refused ZN_HOOK_DIR: they name the folder that fails and why, turn a raw file system error into a
 // sentence, give a fix that fits who owns the folder, and suggest only folders that pass the same rules on this machine.
 const test = require('node:test');
+const { WIN_SKIP } = require('./helpers/win_skip');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
@@ -11,7 +12,7 @@ const launcher = require('../lib/agents/launcher');
 const { tempDir } = require('./helpers/tmp');
 
 const TMP_ROOT = fs.realpathSync(os.tmpdir());
-const skip = { skip: process.platform === 'win32' };
+const skip = { skip: process.platform === 'win32' && WIN_SKIP.MODES };
 const mkdirMode = (dir, mode) => { fs.mkdirSync(dir, { recursive: true }); fs.chmodSync(dir, mode); return dir; };
 const refusal = (fn) => { try { fn(); } catch (e) { return e.message; } assert.fail('expected a refusal'); };
 

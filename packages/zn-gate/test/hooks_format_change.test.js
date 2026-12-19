@@ -6,6 +6,7 @@
 // answer is the same as before), but now says so on stderr. The payloads are made up for each agent.
 
 const { test, after } = require('node:test');
+const { WIN_SKIP } = require('./helpers/win_skip');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
@@ -150,7 +151,7 @@ test('the launcher script names the hook it serves for the runner', () => {
   assert.ok(win.includes("$env:ZN_HOOK_EVENT = 'PreToolUse'; "), 'the Windows script sets the event');
 });
 
-test('a real launcher blocks an unknown event on its PreToolUse hook', { skip: process.platform === 'win32' }, () => {
+test('a real launcher blocks an unknown event on its PreToolUse hook', { skip: process.platform === 'win32' && WIN_SKIP.SH }, () => {
   const launcher = require('../lib/agents/launcher');
   const file = launcher.writeLauncher('claude-code', process.execPath, RUNNER, { home });
   const go = (event) => spawnSync('/bin/sh', [file, event], {

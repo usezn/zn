@@ -1,5 +1,6 @@
 'use strict';
 const test = require('node:test');
+const { WIN_SKIP } = require('./helpers/win_skip');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -97,7 +98,7 @@ test('accepts the Path spelling of the variable', () => {
   }
 });
 
-test('a file that is not executable does not count on POSIX', { skip: isWin }, () => {
+test('a file that is not executable does not count on POSIX', { skip: isWin && WIN_SKIP.MODES }, () => {
   const dir = tempDir();
   try {
     fakeZn(dir, 0o644);

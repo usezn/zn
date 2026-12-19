@@ -2,6 +2,7 @@
 process.env.ZN_STATS = 'off';
 // selfCheck runs a hook command once with a harmless event: each outcome is ok or carries a plain detail.
 const test = require('node:test');
+const { WIN_SKIP } = require('./helpers/win_skip');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
@@ -9,7 +10,7 @@ const { getAdapter } = require('../lib/agents');
 const { tempDir } = require('./helpers/tmp');
 
 const agy = getAdapter('antigravity');
-const skip = { skip: process.platform === 'win32' };
+const skip = { skip: process.platform === 'win32' && WIN_SKIP.SH };
 
 // Writes a fake hook script into a temporary folder and returns the command that runs it.
 function fake(t, body) {

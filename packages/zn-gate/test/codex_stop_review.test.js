@@ -8,6 +8,7 @@ process.env.ZN_STATS = 'off';
 // hooks.stopReview "block", and never when stop_hook_active is true. Values are fake.
 
 const test = require('node:test');
+const { WIN_SKIP } = require('./helpers/win_skip');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
@@ -142,7 +143,7 @@ test('an unreadable Stop event on stdin is passed, not blocked (exit 0, no outpu
   assert.match(res.stderr, /could not read this Stop event/);
 });
 
-test('install adds one Stop group, keeps the user hooks, is idempotent, and uninstall removes it', { skip: process.platform === 'win32' }, (t) => {
+test('install adds one Stop group, keeps the user hooks, is idempotent, and uninstall removes it', { skip: process.platform === 'win32' && WIN_SKIP.SH }, (t) => {
   const home = tempDir(t, 'zn-stop-cx-');
   const env = { CODEX_HOME: path.join(home, '.codex'), ZN_HOME: path.join(home, '.zn') };
   const file = codex.hooksFile({ env });

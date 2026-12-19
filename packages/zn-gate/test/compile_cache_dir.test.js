@@ -1,6 +1,7 @@
 'use strict';
 // The directory helpers of lib/compile-cache.js: private-directory check, cache location, opt-out.
 const test = require('node:test');
+const { WIN_SKIP } = require('./helpers/win_skip');
 const assert = require('node:assert');
 const fs = require('fs');
 const os = require('os');
@@ -191,7 +192,7 @@ test('enable is skipped when ~/.zn is open to other users', { skip: !posix && 'P
   }
 });
 
-test('a folder owned by another user is not private (needs root to set up)', { skip: !isRoot }, () => {
+test('a folder owned by another user is not private (needs root to set up)', { skip: !isRoot && 'needs root, to give a folder to another user' }, () => {
   const base = tmp();
   try {
     const zn = path.join(base, '.zn');
@@ -204,7 +205,7 @@ test('a folder owned by another user is not private (needs root to set up)', { s
   }
 });
 
-test('enable is skipped when HOME cannot be written to', { skip: !posix || isRoot }, () => {
+test('enable is skipped when HOME cannot be written to', { skip: !posix && WIN_SKIP.MODES || isRoot }, () => {
   const base = tmp();
   try {
     fs.chmodSync(base, 0o500);

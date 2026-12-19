@@ -1,6 +1,7 @@
 'use strict';
 
 const test = require('node:test');
+const { WIN_SKIP } = require('./helpers/win_skip');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
@@ -44,7 +45,7 @@ test('marker names: valid, reserved and invalid', () => {
   assert.equal(markers.substitute('x __ZN_A__ __ZN_B__', new Map([['A', '1']])), 'x 1 __ZN_B__');
 });
 
-test('a program inside the project is refused, also when the project is reached through a symlink', { skip: process.platform === 'win32' }, () => {
+test('a program inside the project is refused, also when the project is reached through a symlink', { skip: process.platform === 'win32' && WIN_SKIP.LINKS }, () => {
   // Under the package, not the temp dir: programs in the temp dir are refused anyway.
   const base = fs.mkdtempSync(path.join(__dirname, 'zn-exe-'));
   try {
@@ -308,7 +309,7 @@ test('on Windows the system temp folder and the profile temp folder are always a
   assert.ok(roots.includes(profileTemp), profileTemp + ' not in ' + roots.join(', '));
 });
 
-test('on POSIX the fixed system temp folders are always among the temp folders', { skip: process.platform === 'win32' }, () => {
+test('on POSIX the fixed system temp folders are always among the temp folders', { skip: process.platform === 'win32' && WIN_SKIP.POSIX_PATHS }, () => {
   const roots = markers.tempRoots();
   for (const d of ['/tmp', '/var/tmp', '/dev/shm']) {
     if (fs.existsSync(d)) assert.ok(roots.includes(fs.realpathSync.native(d)), d + ' not in ' + roots.join(', '));

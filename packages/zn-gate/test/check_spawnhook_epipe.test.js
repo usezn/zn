@@ -4,6 +4,7 @@
 // input makes that write fail with EPIPE; the hook still ran, so its exit code and output are its answer.
 
 const test = require('node:test');
+const { WIN_SKIP } = require('./helpers/win_skip');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
@@ -12,7 +13,7 @@ const { _internal } = require('../lib/check');
 
 const posix = process.platform !== 'win32';
 
-test('check: a shell-script hook that blocks and exits before reading a large event is read as a block, not as a hook that could not start', { skip: !posix }, (t) => {
+test('check: a shell-script hook that blocks and exits before reading a large event is read as a block, not as a hook that could not start', { skip: !posix && WIN_SKIP.SH }, (t) => {
   const dir = tempDir(t, 'zn-check-epipe-');
   const hook = path.join(dir, 'hook.sh');
   const lines = ['#!/bin/sh', "printf '%s' '{\"permissionDecision\":\"deny\"}'", 'exit 2', ''];

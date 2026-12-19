@@ -6,6 +6,7 @@
 process.env.ZN_STATS = 'off';
 
 const test = require('node:test');
+const { WIN_SKIP } = require('./helpers/win_skip');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
@@ -471,7 +472,7 @@ test('GitHub Copilot CLI edits of a .env: unreadable edits are refused, other fi
   passes(await decide(copilot, cop('edit', { path: path.join(dir, 'notes.txt'), old_str: 'all', new_str: 'help' })));
 });
 
-test('an edit never reads a target that is not a regular file: a FIFO or /dev/zero cannot hang the hook', { skip: process.platform === 'win32' }, async (t) => {
+test('an edit never reads a target that is not a regular file: a FIFO or /dev/zero cannot hang the hook', { skip: process.platform === 'win32' && WIN_SKIP.FIFO }, async (t) => {
   const { execFileSync } = require('child_process');
   const dir = project(t);
   const fifo = path.join(dir, 'pipe.txt');

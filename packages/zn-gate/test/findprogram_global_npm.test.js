@@ -5,6 +5,7 @@
 // is the project's and is skipped. Fake files only; nothing is run.
 
 const test = require('node:test');
+const { WIN_SKIP } = require('./helpers/win_skip');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
@@ -30,7 +31,7 @@ function project(t) {
   return dir;
 }
 
-test('findProgram finds claude and npm of a global npm install (bin links into lib/node_modules)', { skip: !posix }, (t) => {
+test('findProgram finds claude and npm of a global npm install (bin links into lib/node_modules)', { skip: !posix && WIN_SKIP.LINKS }, (t) => {
   const prefix = fs.realpathSync(tempDir(t, 'zn-gnpm-prefix-'));
   file(path.join(prefix, 'lib', 'node_modules', '@anthropic-ai', 'claude-code', 'cli.js'));
   file(path.join(prefix, 'lib', 'node_modules', 'npm', 'bin', 'npm-cli.js'));
@@ -42,7 +43,7 @@ test('findProgram finds claude and npm of a global npm install (bin links into l
   assert.equal(findProgram('npm', env, cwd), path.join(prefix, 'bin', 'npm'));
 });
 
-test('findProgram skips a program outside the project that links into the project node_modules', { skip: !posix }, (t) => {
+test('findProgram skips a program outside the project that links into the project node_modules', { skip: !posix && WIN_SKIP.LINKS }, (t) => {
   const cwd = project(t);
   file(path.join(cwd, 'node_modules', '@anthropic-ai', 'claude-code', 'cli.js'));
   const bin = path.join(fs.realpathSync(tempDir(t, 'zn-gnpm-bin-')), 'bin');
@@ -51,7 +52,7 @@ test('findProgram skips a program outside the project that links into the projec
   assert.equal(findProgram('claude', env, cwd), null);
 });
 
-test('findProgram still skips a PATH entry that is a node_modules folder (node_modules/.bin)', { skip: !posix }, (t) => {
+test('findProgram still skips a PATH entry that is a node_modules folder (node_modules/.bin)', { skip: !posix && WIN_SKIP.SH }, (t) => {
   const cwd = project(t);
   const other = fs.realpathSync(tempDir(t, 'zn-gnpm-other-'));
   file(path.join(other, 'node_modules', '.bin', 'claude'));
@@ -59,7 +60,7 @@ test('findProgram still skips a PATH entry that is a node_modules folder (node_m
   assert.equal(findProgram('claude', env, cwd), null);
 });
 
-test('findProgram strict (the node zn-gate check looks for): a link into any node_modules is skipped, as the plugin does', { skip: !posix }, (t) => {
+test('findProgram strict (the node zn-gate check looks for): a link into any node_modules is skipped, as the plugin does', { skip: !posix && WIN_SKIP.LINKS }, (t) => {
   const prefix = fs.realpathSync(tempDir(t, 'zn-gnpm-node-'));
   file(path.join(prefix, 'lib', 'node_modules', 'node', 'bin', 'node'));
   link('../lib/node_modules/node/bin/node', path.join(prefix, 'bin', 'node'));

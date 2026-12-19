@@ -9,6 +9,7 @@
 process.env.ZN_STATS = 'off';
 
 const test = require('node:test');
+const { WIN_SKIP } = require('./helpers/win_skip');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
@@ -82,7 +83,7 @@ test('sanity: the preloads in the hostile environment do run when Node.js is sta
 });
 
 for (const shell of ['/bin/sh', '/bin/bash']) {
-  test('sh launcher run by ' + shell + ': no loader variable reaches the hook, nothing preloads, CA and proxy settings stay', { skip: !posix || !shellStarts(shell) ? shell + ' does not start on this system' : false }, (t) => {
+  test('sh launcher run by ' + shell + ': no loader variable reaches the hook, nothing preloads, CA and proxy settings stay', { skip: !posix && WIN_SKIP.SH || !shellStarts(shell) ? shell + ' does not start on this system' : false }, (t) => {
     const f = fixture(t);
     const file = path.join(f.dir, 'zn-hook-claude-code.sh');
     fs.writeFileSync(file, launcher.unixScript('claude-code', process.execPath, f.runner, { manifest: '' }), { mode: 0o755 });

@@ -4,6 +4,7 @@
 // among the ancestors (also when the agent removed its variables) and never an editor app.
 
 const test = require('node:test');
+const { WIN_SKIP } = require('./helpers/win_skip');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
@@ -106,7 +107,7 @@ test('zn unlock with the system keychain refuses without an interactive terminal
   assert.notEqual(r.status, 0);
 });
 
-test('agentAncestor: a real process started through a program called claude is found; one called code is not', { skip: process.platform === 'win32' }, (t) => {
+test('agentAncestor: a real process started through a program called claude is found; one called code is not', { skip: process.platform === 'win32' && WIN_SKIP.LINKS }, (t) => {
   const dir = tempDir(t, 'zn-ancestry-');
   const probe = path.join(dir, 'probe.js');
   fs.writeFileSync(probe, "const { spawnSync } = require('child_process');\n" +

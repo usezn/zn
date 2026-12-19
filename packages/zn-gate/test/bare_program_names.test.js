@@ -6,6 +6,7 @@ process.env.ZN_STATS = 'off';
 // which could hold a program of the same name; a relative or empty PATH entry points into it.
 
 const test = require('node:test');
+const { WIN_SKIP } = require('./helpers/win_skip');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
@@ -13,7 +14,7 @@ const { spawnSync } = require('child_process');
 const exe = require('../lib/exe');
 const { tempDir } = require('./helpers/tmp');
 
-const posix = { skip: process.platform === 'win32' };
+const posix = { skip: process.platform === 'win32' && WIN_SKIP.SH };
 const LIB = path.join(__dirname, '..', 'lib');
 
 // A project folder with a program named `name` in it and in its bin folder; running either one creates the marker.

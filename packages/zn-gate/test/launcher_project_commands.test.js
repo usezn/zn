@@ -6,6 +6,7 @@
 process.env.ZN_STATS = 'off';
 
 const test = require('node:test');
+const { WIN_SKIP } = require('./helpers/win_skip');
 const assert = require('node:assert/strict');
 const { spawnSync } = require('child_process');
 
@@ -72,7 +73,7 @@ test('projectShCommand rejects a bad agent id or event name', () => {
   assert.throws(() => launcher.projectShCommand('codex', 'Pre-Tool'), /bad event name/);
 });
 
-test('projectShCommand parses as shell script for every agent and event', { skip: !posix }, () => {
+test('projectShCommand parses as shell script for every agent and event', { skip: !posix && WIN_SKIP.SH }, () => {
   for (const agent of AGENTS) {
     for (const event of [undefined, ...EVENTS]) {
       const cmd = launcher.projectShCommand(agent, event);

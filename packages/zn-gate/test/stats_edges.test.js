@@ -1,6 +1,7 @@
 'use strict';
 // lib/stats.js edge cases: today(), known(), normType(), load(), record(), recordEvent() and summary() boundaries.
 const test = require('node:test');
+const { WIN_SKIP } = require('./helpers/win_skip');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
@@ -113,7 +114,7 @@ test('record keeps a day exactly 90 days old and drops the day before it', () =>
   assert.ok(!days.includes(before));
 });
 
-test('record leaves no temporary files and gives the file mode 0600', { skip: process.platform === 'win32' }, () => {
+test('record leaves no temporary files and gives the file mode 0600', { skip: process.platform === 'win32' && WIN_SKIP.MODES }, () => {
   reset();
   stats.record({ checked: 1 }, { file });
   assert.equal(fs.statSync(file).mode & 0o777, 0o600);

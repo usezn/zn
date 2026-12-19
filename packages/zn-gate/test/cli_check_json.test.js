@@ -3,6 +3,7 @@
 // zn-gate check --json prints one JSON object built from check()'s data, with the same exit codes as the text form.
 
 const test = require('node:test');
+const { WIN_SKIP } = require('./helpers/win_skip');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
@@ -91,7 +92,7 @@ test('check --json: valid JSON and exit 1 when an agent config is malformed', (t
 
 // Skipped on Windows: the nested path reuses an absolute path (a drive letter cannot sit inside a path component)
 // and symlinkSync needs extra privileges there. The replacement logic is the same on every platform.
-test('toJson hides a home whose real path contains it (longest form replaced first)', { skip: process.platform === 'win32' }, () => {
+test('toJson hides a home whose real path contains it (longest form replaced first)', { skip: process.platform === 'win32' && WIN_SKIP.POSIX_PATHS }, () => {
   const fsm = require('node:fs');
   const osm = require('node:os');
   const pathm = require('node:path');

@@ -5,6 +5,7 @@
 
 process.env.ZN_STATS = 'off';
 const test = require('node:test');
+const { WIN_SKIP } = require('./helpers/win_skip');
 const assert = require('node:assert/strict');
 const { _internal } = require('../lib/init-guide');
 
@@ -88,7 +89,7 @@ test('permissionAdvice: the shell picks the profile file', () => {
   assert.ok(permissionAdvice({ env: { SHELL: '/bin/zsh' } }).includes('>> ~/.zshrc'));
 });
 
-const posixOnly = { skip: process.platform === 'win32' };
+const posixOnly = { skip: process.platform === 'win32' && WIN_SKIP.OFF_WINDOWS };
 
 for (const code of ['EACCES', 'EPERM']) {
   test('permissionFailure: ' + code + ' in the output counts', posixOnly, () => {

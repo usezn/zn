@@ -6,6 +6,7 @@
 process.env.ZN_STATS = 'off';
 
 const test = require('node:test');
+const { WIN_SKIP } = require('./helpers/win_skip');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
@@ -66,7 +67,7 @@ const put = (env, name, text) => fs.writeFileSync(path.join(env.proj, name), tex
 
 // ---- 1. the baseline does not follow ZN_HOME ----
 
-test('the baseline and the user-level files sit with the account home, not where ZN_HOME points', { skip: !posix }, async (t) => {
+test('the baseline and the user-level files sit with the account home, not where ZN_HOME points', { skip: !posix && WIN_SKIP.SH }, async (t) => {
   const env = setup(t);
   const a = path.join(env.home, 'zn-a');
   const b = path.join(env.home, 'zn-b');
@@ -112,7 +113,7 @@ test('a corrupt, emptied or unusable baseline is a warning, not a silent new sta
   }
 });
 
-test('a baseline that cannot be written is a warning', { skip: !posix || isRoot }, async (t) => {
+test('a baseline that cannot be written is a warning', { skip: !posix && WIN_SKIP.SH || isRoot }, async (t) => {
   const env = setup(t);
   put(env, 'CLAUDE.md', 'one\n');
   const state = path.join(env.home, '.zn', 'state');
@@ -157,7 +158,7 @@ test('config.json that is a folder: the check warns', async (t) => {
   assert.match(await sessionStart(env), /\(it could not be read\)/);
 });
 
-test('an unreadable config.json warns', { skip: !posix || isRoot }, async (t) => {
+test('an unreadable config.json warns', { skip: !posix && WIN_SKIP.SH || isRoot }, async (t) => {
   const env = setup(t);
   const f = path.join(env.home, '.zn', 'config.json');
   fs.chmodSync(f, 0);
@@ -177,7 +178,7 @@ test('with an unusable config the default check still catches an unsigned change
   assert.match(await sessionStart(env), /no public key or signer identity is set/);
 });
 
-test('an absent config file is still "off", and a leading BOM is ignored', { skip: !posix }, async (t) => {
+test('an absent config file is still "off", and a leading BOM is ignored', { skip: !posix && WIN_SKIP.SH }, async (t) => {
   const off = setup(t, null);
   put(off, 'CLAUDE.md', 'one\n');
   put(off, 'CLAUDE.md.sig', 'bad\n');
@@ -197,7 +198,7 @@ test('the other hook settings read a config with a leading BOM too: deny is hono
   assert.equal(o && o.permissionDecision, 'deny');
 });
 
-test('a BOM config with the signature setting and a deny setting: both are honoured', { skip: !posix }, async (t) => {
+test('a BOM config with the signature setting and a deny setting: both are honoured', { skip: !posix && WIN_SKIP.SH }, async (t) => {
   const env = setup(t, (key) => '\uFEFF' + JSON.stringify({ hooks: { ...HOOKS_ON(key), agentInstructionWrites: 'deny' } }));
   put(env, 'CLAUDE.md', 'one\n');
   put(env, 'CLAUDE.md.sig', 'bad\n');
@@ -208,7 +209,7 @@ test('a BOM config with the signature setting and a deny setting: both are honou
 
 // ---- 3. files over 1 MiB ----
 
-test('a file over 1 MiB is reported, with or without a signature', { skip: !posix }, async (t) => {
+test('a file over 1 MiB is reported, with or without a signature', { skip: !posix && WIN_SKIP.SH }, async (t) => {
   const env = setup(t);
   put(env, 'CLAUDE.md', 'x'.repeat(1024 * 1024 + 1));
   const unsigned = await sessionStart(env);
@@ -221,7 +222,7 @@ test('a file over 1 MiB is reported, with or without a signature', { skip: !posi
   assert.doesNotMatch(await sessionStart(env), /zn: /);
 });
 
-test('InstructionsLoaded: a large file and a relative path are reported', { skip: !posix }, async (t) => {
+test('InstructionsLoaded: a large file and a relative path are reported', { skip: !posix && WIN_SKIP.SH }, async (t) => {
   const env = setup(t);
   put(env, 'CLAUDE.md', 'x'.repeat(1024 * 1024 + 1));
   const big = await loaded(env, path.join(env.proj, 'CLAUDE.md'));
@@ -237,7 +238,7 @@ test('InstructionsLoaded: a large file and a relative path are reported', { skip
 
 // ---- 4. the cap ----
 
-test('user-level files are checked before memory files, and reaching the cap is reported', { skip: !posix }, async (t) => {
+test('user-level files are checked before memory files, and reaching the cap is reported', { skip: !posix && WIN_SKIP.SH }, async (t) => {
   const env = setup(t);
   fs.mkdirSync(path.join(env.home, '.codex'), { recursive: true });
   fs.writeFileSync(path.join(env.home, '.codex', 'AGENTS.md'), 'user level\n');
@@ -259,7 +260,7 @@ test('user-level files are checked before memory files, and reaching the cap is 
 
 // ---- 5. low severity ----
 
-test('more than five warnings: a line says how many were left out', { skip: !posix }, async (t) => {
+test('more than five warnings: a line says how many were left out', { skip: !posix && WIN_SKIP.SH }, async (t) => {
   const env = setup(t);
   for (const n of ['CLAUDE.md', 'AGENTS.md', 'GEMINI.md', 'MEMORY.md', 'SOUL.md', '.cursorrules', '.windsurfrules']) {
     put(env, n, 'x\n');
@@ -269,7 +270,7 @@ test('more than five warnings: a line says how many were left out', { skip: !pos
   assert.match(ctx, /zn: 2 more warnings not shown\./);
 });
 
-test('a cosign that ignores SIGTERM is stopped at the time limit', { skip: !posix }, (t) => {
+test('a cosign that ignores SIGTERM is stopped at the time limit', { skip: !posix && WIN_SKIP.SH }, (t) => {
   const dir = tempDir(t, 'zn-slow-');
   const tool = path.join(dir, 'cosign');
   fs.writeFileSync(tool, '#!/bin/sh\ntrap "" TERM\nsleep 20\n', { mode: 0o755 });

@@ -6,13 +6,14 @@ process.env.ZN_STATS = 'off';
 // Every case passes env explicitly, with HOME set to a temporary folder, so the real home folder is never used.
 
 const test = require('node:test');
+const { WIN_SKIP } = require('./helpers/win_skip');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
 const exe = require('../lib/exe');
 const { tempDir } = require('./helpers/tmp');
 
-const posix = { skip: process.platform === 'win32' };
+const posix = { skip: process.platform === 'win32' && WIN_SKIP.POSIX_PATHS };
 
 // A temporary git repository (an empty .git folder is enough) with a src/ folder, and a separate home folder.
 function repo(t) {

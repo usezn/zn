@@ -8,6 +8,7 @@ process.env.ZN_STATS = 'off';
 // running against the real hook runner. Values are fake (fixtures generator).
 
 const test = require('node:test');
+const { WIN_SKIP } = require('./helpers/win_skip');
 const assert = require('node:assert/strict');
 const { expandPs } = require('./helpers/ps_expand');
 const fs = require('fs');
@@ -88,7 +89,7 @@ test('codex: output with secrets is replaced through block; prompts with secrets
   assert.equal((await run(codex, cx('PostToolUse', { tool_name: 'Bash', tool_input: {}, tool_response: { stdout: 'ok' } }))).output, null);
 });
 
-test('codex: install writes hooks.json (user and project) and uninstall removes only ours', { skip: process.platform === 'win32' }, (t) => {
+test('codex: install writes hooks.json (user and project) and uninstall removes only ours', { skip: process.platform === 'win32' && WIN_SKIP.SH }, (t) => {
   const home = tempDir(t, 'zn-cx-');
   const env = { CODEX_HOME: path.join(home, '.codex'), ZN_HOME: path.join(home, '.zn') };
   const file = codex.hooksFile({ env });
@@ -148,7 +149,7 @@ test('cursor: MCP output is tokenized, built-in output cannot be, prompts with s
   assert.deepEqual((await run(cursor, cu('beforeSubmitPrompt', { prompt: 'hello' }))).output, { continue: true });
 });
 
-test('cursor: install writes version 1 hooks.json with our events', { skip: process.platform === 'win32' }, (t) => {
+test('cursor: install writes version 1 hooks.json with our events', { skip: process.platform === 'win32' && WIN_SKIP.SH }, (t) => {
   const home = tempDir(t, 'zn-cu-');
   // platform is explicit: on Windows the default is the PowerShell form (below).
   cursor.install({ home, nodePath: '/usr/bin/node', runnerPath: '/x/lib/hooks/runner.js', platform: 'linux' });

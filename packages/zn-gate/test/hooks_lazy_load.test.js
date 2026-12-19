@@ -10,6 +10,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
+const { WIN_SKIP } = require('./helpers/win_skip');
 
 const PKG = path.resolve(__dirname, '..');
 const RUNNER = path.join(PKG, 'lib', 'hooks', 'runner.js');
@@ -84,14 +85,14 @@ test('the compile cache lives under ~/.zn, closed to other users', { skip: proce
   }
 });
 
-test('the compile cache is skipped when the directory is open to other users', { skip: process.platform === 'win32' }, () => {
+test('the compile cache is skipped when the directory is open to other users', { skip: process.platform === 'win32' && WIN_SKIP.MODES }, () => {
   const home = path.join(tmp(), 'zhome');
   fs.mkdirSync(path.join(home, 'cache', 'compile'), { recursive: true, mode: 0o700 });
   fs.chmodSync(path.join(home, 'cache', 'compile'), 0o777);
   assert.equal(cc.enable({}, home), null);
 });
 
-test('the compile cache is skipped when its directory is a link, or when turned off', { skip: process.platform === 'win32' }, () => {
+test('the compile cache is skipped when its directory is a link, or when turned off', { skip: process.platform === 'win32' && WIN_SKIP.LINKS }, () => {
   const base = tmp();
   const elsewhere = path.join(base, 'elsewhere');
   fs.mkdirSync(elsewhere, { mode: 0o700 });

@@ -6,6 +6,7 @@ process.env.ZN_STATS = 'off';
 // EACCES/ENOENT/ENOSPC, and never the name of zn's temporary file. The code shows only with ZN_VERBOSE=1.
 
 const test = require('node:test');
+const { WIN_SKIP } = require('./helpers/win_skip');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
@@ -42,7 +43,7 @@ test('ZN_VERBOSE shows the code; humanError and the unlock hint use the plain te
   assert.match(messageWithUnlockHint(sys('ENOTDIR', '/x/.zn/run')), /is a file where a folder should be/);
 });
 
-test('a settings file that cannot be read is not called a parse error', { skip: process.platform === 'win32' || (process.getuid && process.getuid() === 0) }, (t) => {
+test('a settings file that cannot be read is not called a parse error', { skip: process.platform === 'win32' && WIN_SKIP.MODES || (process.getuid && process.getuid() === 0) }, (t) => {
   const home = tempDir(t, 'zn-fserr-');
   const dir = path.join(home, '.claude');
   fs.mkdirSync(dir);

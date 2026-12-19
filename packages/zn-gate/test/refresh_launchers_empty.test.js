@@ -7,6 +7,7 @@
 process.env.ZN_STATS = 'off';
 
 const test = require('node:test');
+const { WIN_SKIP } = require('./helpers/win_skip');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
@@ -39,7 +40,7 @@ test('refreshLaunchers: a launcher folder that cannot be read gives an empty lis
   assert.deepEqual(refresh.refreshLaunchers({ env: c.env, runnerPath: c.runner }), []);
 });
 
-test('refreshLaunchers: a launcher folder without read permission gives an empty list', { skip: !posix || (process.getuid && process.getuid() === 0) }, (t) => {
+test('refreshLaunchers: a launcher folder without read permission gives an empty list', { skip: !posix && WIN_SKIP.MODES || (process.getuid && process.getuid() === 0) }, (t) => {
   const c = setup(t);
   fs.mkdirSync(c.hookDir, { recursive: true });
   fs.chmodSync(c.hookDir, 0o000);

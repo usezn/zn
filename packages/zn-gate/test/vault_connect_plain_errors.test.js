@@ -7,6 +7,7 @@
  *  - times are local, with the hours left.
  */
 const test = require('node:test');
+const { WIN_SKIP } = require('./helpers/win_skip');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
@@ -109,7 +110,7 @@ function texts(pathValue) {
   return JSON.parse(r.stdout);
 }
 
-test('without zn on PATH (the npx case) every suggested command is the npx form', { skip: process.platform === 'win32' }, (t) => {
+test('without zn on PATH (the npx case) every suggested command is the npx form', { skip: process.platform === 'win32' && WIN_SKIP.POSIX_PATHS }, (t) => {
   const empty = tempDir(t, 'zn-nopath-');
   const out = texts(empty);
   assert.equal(out.length, SENTENCES.length);
@@ -121,7 +122,7 @@ test('without zn on PATH (the npx case) every suggested command is the npx form'
   assert.match(out[SENTENCES.length - 1], NPX);
 });
 
-test('with zn on PATH the short form is used', { skip: process.platform === 'win32' }, (t) => {
+test('with zn on PATH the short form is used', { skip: process.platform === 'win32' && WIN_SKIP.POSIX_PATHS }, (t) => {
   const dir = tempDir(t, 'zn-onpath-');
   const bin = path.join(dir, 'zn');
   fs.writeFileSync(bin, '#!/bin/sh\nexit 0\n');

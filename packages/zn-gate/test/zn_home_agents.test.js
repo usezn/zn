@@ -2,6 +2,7 @@
 /* ZN_HOME moves zn's own folder: patches and file writes into it are refused like writes into ~/.zn. */
 
 const test = require('node:test');
+const { WIN_SKIP } = require('./helpers/win_skip');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
@@ -66,7 +67,7 @@ test('policy: a ZN_HOME that is the home folder does not protect the whole home 
   assert.equal(policy.writeDenial(path.join(home, 'notes.txt'), { home, cwd: proj, env: { ZN_HOME: home } }), null);
 });
 
-test('policy: a short ZN_HOME such as /zn is protected; only a file system root is not taken', { skip: process.platform === 'win32' }, (t) => {
+test('policy: a short ZN_HOME such as /zn is protected; only a file system root is not taken', { skip: process.platform === 'win32' && WIN_SKIP.POSIX_PATHS }, (t) => {
   const { home, proj } = setup(t);
   const opts = { home, cwd: proj, env: { ZN_HOME: '/zn' } };
   assert.ok(policy.writeDenial('/zn/config.json', opts), 'write into a short ZN_HOME');
@@ -134,7 +135,7 @@ test('znStateFile picks the first file in ~/.zn or ZN_HOME, and none otherwise',
   });
 });
 
-test('policy: the deny message names the folder zn really uses', { skip: process.platform === 'win32' }, (t) => {
+test('policy: the deny message names the folder zn really uses', { skip: process.platform === 'win32' && WIN_SKIP.POSIX_PATHS }, (t) => {
   const { home, proj } = setup(t);
   const plain = policy.writeDenial(path.join(home, '.zn', 'config.json'), { home, cwd: proj, env: {} });
   assert.match(plain, /^zn blocked this: ~\/\.zn is where zn keeps your secrets/);

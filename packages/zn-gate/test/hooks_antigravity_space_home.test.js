@@ -3,6 +3,7 @@ process.env.ZN_STATS = 'off';
 // Antigravity runs a hook command split on spaces with no shell and no quotes: a home folder with a space in its
 // path cannot hold the launcher. Install refuses (or uses ZN_HOOK_DIR) and check never calls such a hook OK.
 const test = require('node:test');
+const { WIN_SKIP } = require('./helpers/win_skip');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
@@ -16,7 +17,7 @@ const agy = getAdapter('antigravity');
 const RUNNER = path.join(__dirname, '..', 'lib', 'hooks', 'runner.js');
 // Internal test option: the system temp folder is shared (1777), so the ancestor rule is checked only below it.
 const TMP_ROOT = fs.realpathSync(os.tmpdir());
-const skip = { skip: process.platform === 'win32' };
+const skip = { skip: process.platform === 'win32' && WIN_SKIP.FILES };
 const hooksPath = (home) => path.join(home, '.gemini', 'config', 'hooks.json');
 const cmdOf = (home) => JSON.parse(fs.readFileSync(hooksPath(home), 'utf8'))['zn-gate'].PreToolUse[0].hooks[0].command;
 const naive = (command, input) => {

@@ -5,6 +5,7 @@
 process.env.ZN_STATS = 'off';
 
 const test = require('node:test');
+const { WIN_SKIP } = require('./helpers/win_skip');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
@@ -93,7 +94,7 @@ test('readRegularBuffer: a file larger than one read chunk is read whole', (t) =
   assert.ok(out.equals(big));
 });
 
-test('readRegularBuffer: a trailing slash after a file name is ENOTDIR', { skip: !posix }, (t) => {
+test('readRegularBuffer: a trailing slash after a file name is ENOTDIR', { skip: !posix && WIN_SKIP.ERRNO }, (t) => {
   const d = tempDir(t, 'zn-swedge-');
   const f = path.join(d, 'c.txt');
   fs.writeFileSync(f, 'x');
@@ -101,7 +102,7 @@ test('readRegularBuffer: a trailing slash after a file name is ENOTDIR', { skip:
   assert.throws(() => readRegularBuffer(f + '/'), { code: 'ENOTDIR' });
 });
 
-test('openRegularRead: a link to a folder is refused, a dangling link is ENOENT', { skip: !posix }, (t) => {
+test('openRegularRead: a link to a folder is refused, a dangling link is ENOENT', { skip: !posix && WIN_SKIP.LINKS }, (t) => {
   const d = tempDir(t, 'zn-swedge-');
   fs.mkdirSync(path.join(d, 'sub'));
   fs.symlinkSync(path.join(d, 'sub'), path.join(d, 'to-dir'));
@@ -112,7 +113,7 @@ test('openRegularRead: a link to a folder is refused, a dangling link is ENOENT'
   assert.throws(() => readRegularBuffer(path.join(d, 'dangling')), { code: 'ENOENT' });
 });
 
-test('openRegularRead: a file without read permission is EACCES', { skip: !posix || (process.getuid && process.getuid() === 0) }, (t) => {
+test('openRegularRead: a file without read permission is EACCES', { skip: !posix && WIN_SKIP.MODES || (process.getuid && process.getuid() === 0) }, (t) => {
   const d = tempDir(t, 'zn-swedge-');
   const f = path.join(d, 'locked.log');
   fs.writeFileSync(f, 'x');
@@ -121,7 +122,7 @@ test('openRegularRead: a file without read permission is EACCES', { skip: !posix
   assert.throws(() => readRegularBuffer(f), { code: 'EACCES' });
 });
 
-test('readRegularBuffer: repeated reads do not leave descriptors open', { skip: process.platform !== 'linux' }, (t) => {
+test('readRegularBuffer: repeated reads do not leave descriptors open', { skip: process.platform !== 'linux' && WIN_SKIP.LINUX_ONLY }, (t) => {
   const d = tempDir(t, 'zn-swedge-');
   const f = path.join(d, 'd.txt');
   fs.writeFileSync(f, 'x');

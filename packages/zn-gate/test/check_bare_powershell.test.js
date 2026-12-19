@@ -5,6 +5,7 @@ process.env.ZN_STATS = 'off';
 // several agents look in the current folder first, so check asks for a reinstall, which writes the full path.
 
 const test = require('node:test');
+const { WIN_SKIP } = require('./helpers/win_skip');
 const assert = require('node:assert/strict');
 const { hookEntries } = require('../lib/check')._internal;
 
@@ -31,7 +32,7 @@ test('check reads the powershell command of Copilot CLI on Windows, bash elsewhe
   assert.deepEqual(got, [process.platform === 'win32' ? tree.hooks.preToolUse[0].powershell : 'zn hook copilot']);
 });
 
-test('check finds Git Bash the way Claude Code is set up on Windows: the setting, then bin/bash next to git on the PATH', { skip: process.platform === 'win32' }, (t) => {
+test('check finds Git Bash the way Claude Code is set up on Windows: the setting, then bin/bash next to git on the PATH', { skip: process.platform === 'win32' && WIN_SKIP.SH }, (t) => {
   const { gitBash } = require('../lib/check')._internal;
   const fs = require('fs');
   const path = require('path');

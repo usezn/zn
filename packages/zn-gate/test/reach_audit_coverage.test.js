@@ -6,6 +6,7 @@
 
 process.env.ZN_STATS = 'off';
 const test = require('node:test');
+const { WIN_SKIP } = require('./helpers/win_skip');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
@@ -151,7 +152,7 @@ test('audit: a failing scanner never stops redaction of what the other redactors
   assert.ok(!out.includes('zn-test-fake-value-0001-not-real'), out);
 });
 
-test('audit: an unreadable config file is reported as skipped, not as an error', { skip: process.platform === 'win32' || (process.getuid && process.getuid() === 0) }, (t) => {
+test('audit: an unreadable config file is reported as skipped, not as an error', { skip: process.platform === 'win32' && WIN_SKIP.MODES || (process.getuid && process.getuid() === 0) }, (t) => {
   const dir = build(t, { 'f.json': '{}' });
   fs.chmodSync(path.join(dir, 'f.json'), 0o000);
   t.after(() => { try { fs.chmodSync(path.join(dir, 'f.json'), 0o600); } catch (_) { /* gone */ } });
