@@ -23,6 +23,18 @@ expect() {
   fi
 }
 
+# todo <tree> <exit code> <reason>: a known bug in the script. Prints TODO while the check still
+# disagrees with the wanted exit code and never fails the run; prints FIXED once it agrees.
+todo() {
+  local got=0
+  bash "$script" "$work/$1" > /dev/null 2>&1 || got=$?
+  if [ "$got" = "$2" ]; then
+    echo "FIXED $1: $3 (turn this todo into a plain expect)"
+  else
+    echo "TODO $1: exit $got, want $2: $3"
+  fi
+}
+
 page ok <<'EOF'
 Use [the guide](https://example.com/guide), http://localhost:8080 or http://127.0.0.1:9090/api.
 Inline `curl http://example.org` is not checked.
@@ -90,6 +102,86 @@ page notice-like NOTICE-guide.md <<'EOF'
 See http://example.org for details.
 EOF
 expect notice-like 1
+
+# Scheme and host variants: the scheme is case-insensitive, and only the exact loopback hosts are allowed.
+page upper-scheme <<'EOF'
+See HTTP://example.org for details.
+EOF
+expect upper-scheme 1
+
+page localhost-suffix <<'EOF'
+Use http://localhost.example.com for dev.
+EOF
+expect localhost-suffix 1
+
+page loopback-suffix <<'EOF'
+Use http://127.0.0.1.example.com for dev.
+EOF
+expect loopback-suffix 1
+
+page ipv6-loopback <<'EOF'
+Use http://[::1]:8080 for dev.
+EOF
+expect ipv6-loopback 1
+
+# A bad link and a good link on the same line: the bad one still fails the page.
+page mixed-line <<'EOF'
+Try http://localhost:1 and http://example.org too.
+EOF
+expect mixed-line 1
+
+# Other Markdown forms that carry a link: table cell, image, reference definition, HTML attribute.
+page table-cell <<'EOF'
+| name | url |
+| --- | --- |
+| example | http://example.org |
+EOF
+expect table-cell 1
+
+page image-ref <<'EOF'
+![logo](http://example.org/logo.png)
+EOF
+expect image-ref 1
+
+page ref-def <<'EOF'
+[ref]: http://example.org/x
+EOF
+expect ref-def 1
+
+page html-attr <<'EOF'
+<a href="http://example.org">x</a>
+EOF
+expect html-attr 1
+
+# Fences: a tilde fence is closed only by a tilde fence, and a shorter fence does not close a longer one.
+page tilde-fence <<'EOF'
+~~~
+http://example.org
+```
+~~~
+EOF
+expect tilde-fence 0
+
+page longer-fence <<'EOF'
+````
+```
+http://example.org
+````
+EOF
+expect longer-fence 0
+
+# Known bugs, kept as todos until the script is fixed (not changed here).
+# check-docs-https.sh:49 treats http://localhost as remote when ) , . or a space follows it.
+page localhost-paren <<'EOF'
+[dev server](http://localhost)
+EOF
+todo localhost-paren 0 "check-docs-https.sh:49 flags http://localhost when ) , . or a space follows"
+
+# check-docs-https.sh:43 strips only single-backtick code spans, so a double-backtick span is checked.
+page double-backtick <<'EOF'
+Run ``curl http://example.org`` once.
+EOF
+todo double-backtick 0 "check-docs-https.sh:43 strips only single-backtick code spans"
 
 [ "$fail" = 0 ] && echo "docs https link check: tests pass"
 exit "$fail"
