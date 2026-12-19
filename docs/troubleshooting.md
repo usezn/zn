@@ -2034,6 +2034,14 @@ The steps for each agent are in [Install, verify and uninstall by agent](by-agen
 
 The hook launcher keeps a fingerprint of zn-gate's hook runner and of every other zn-gate file the hook loads, and runs a file only while it matches, so after the files change your agent blocks its tool calls and prompts and shows the message "zn-gate changed since the hooks were installed". `zn-gate check` names the changed file. `npm update -g zn-gate` fixes the launchers by itself, but not when the update ran with `--ignore-scripts`, with bun, or with `sudo`. In your own terminal, without `sudo`, run `zn hooks install <agent>` again (for example `zn hooks install claude-code`), then start a new session. More in [check](check.md) and [upgrading](upgrading.md).
 
+### On a Mac, the hooks block every call because zn or Node.js was not found
+
+**What you see:** your agent blocks every tool call with "its hook cannot start because zn or Node.js was not found on the PATH", on a Mac where `zn --version` works in your terminal.
+
+**Why:** an agent that you start from the Dock, Finder or Spotlight gets the short PATH of macOS itself (`/usr/bin:/bin:/usr/sbin:/sbin`), not the PATH of your terminal. Folders added by nvm, volta, Homebrew or `~/.npm-global` are not on it, so the project hook cannot find `zn` or `node`. The file `~/.zshrc` is read only by a terminal, so a line you added there does not help an agent started from the Dock. zn blocks the call on purpose: it never runs a call it cannot check.
+
+**What to do:** quit the agent and start it again from a terminal, in the project folder (for example `cd my-project` and then the command that starts your agent). It then gets the PATH of that terminal. Installing zn-gate again does not help when `zn --version` already works in the terminal.
+
 ### npm says EACCES when init installs zn-gate
 
 On macOS (Node.js from nodejs.org) and on Linux (Node.js from your distribution), npm often cannot write to its global folder, so `npm install -g zn-gate` fails with `EACCES`. `zn-gate init` says so and lists the agents left unprotected until zn-gate is installed. Do not use `sudo`. Give npm a folder in your home directory, in your own terminal:
@@ -2043,7 +2051,7 @@ mkdir -p ~/.npm-global && npm config set prefix ~/.npm-global
 echo 'export PATH="$HOME/.npm-global/bin:$PATH"' >> ~/.zshrc
 ```
 
-Use `~/.bashrc` instead of `~/.zshrc` if you use bash. Then open a new terminal and run the installs again: `npm install -g` for your agent (for example `npm install -g @openai/codex` or `npm install -g @google/gemini-cli`, if it failed too) and `npm install -g zn-gate`, then `npx -y zn-gate init` (or `zn hooks install <agent>`). An install that failed with `EACCES` did nothing, so it has to be run again. A Node.js version manager such as nvm also avoids the problem. This does not apply to Windows.
+On a Mac, an agent started from the Dock does not read `~/.zshrc`; see [the Mac section above](#on-a-mac-the-hooks-block-every-call-because-zn-or-nodejs-was-not-found). Use `~/.bashrc` instead of `~/.zshrc` if you use bash. Then open a new terminal and run the installs again: `npm install -g` for your agent (for example `npm install -g @openai/codex` or `npm install -g @google/gemini-cli`, if it failed too) and `npm install -g zn-gate`, then `npx -y zn-gate init` (or `zn hooks install <agent>`). An install that failed with `EACCES` did nothing, so it has to be run again. A Node.js version manager such as nvm also avoids the problem. This does not apply to Windows.
 
 ### init says there is no internet connection
 

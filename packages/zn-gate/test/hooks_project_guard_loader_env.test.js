@@ -44,7 +44,7 @@ function mkbin(t, sub = 'bin') {
   fs.writeFileSync(path.join(bin, 'zn'), '#!' + whichSh() + '\nexec ' + JSON.stringify(path.join(bin, 'node')) + ' -e ' + JSON.stringify(code) + '\n');
   fs.chmodSync(path.join(bin, 'zn'), 0o755);
   const env = {
-    // The system folders come after the test folder: the guard reads real paths with readlink -f or realpath.
+    // The system folders come after the test folder: the guard reads real paths by following each link with readlink.
     PATH: bin + ':/usr/bin:/bin',
     NODE_OPTIONS: '--require ' + pre,
     ...(process.platform === 'win32' ? { Node_Options: '--require ' + pre } : {}),

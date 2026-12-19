@@ -108,7 +108,7 @@ test('the Antigravity form still holds no space, and the sh -c form is still rec
   assert.equal(launcher.isProjectGuard(launcher.projectShCommand('antigravity'), 'antigravity'), true);
   const cmd = launcher.projectShCommand('codex', 'PreToolUse');
   assert.equal(launcher.isProjectGuard(cmd, 'codex'), true);
-  assert.ok(cmd.indexOf('readlink -f') < cmd.indexOf('"$Z" hook codex'), 'the real path is read before zn runs');
+  assert.ok(cmd.indexOf('readlink') < cmd.indexOf('"$Z" hook codex'), 'the real path is read before zn runs');
 });
 
 test('OpenCode project plugin: a PATH folder linked into node_modules/.bin, or holding a zn linked into the project, is dropped', skip, (t) => {

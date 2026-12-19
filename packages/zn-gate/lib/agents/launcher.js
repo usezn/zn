@@ -545,10 +545,18 @@ const IFS = '${IFS}';
 const PRELOAD_VALUE = LOADER_PRELOAD.map((n) => '${' + n + '-}').join('');
 const SH_SAFE_TEXT = /^[^'"\\%$\n\r]+$/;
 
-function projectTexts(agentId) {
-  const missing = 'zn: its hook cannot start because zn or Node.js was not found on the PATH, so this was blocked. Ask the user to run `npm install -g zn-gate` in their terminal.';
+// On a Mac, an agent started from the Dock, Finder or Spotlight gets the short system PATH of launchd, without the folders of nvm, volta
+// or npm, so zn and Node.js are not found even though they are installed. The advice then is to start the agent from a terminal.
+const MAC_GUI_CAUSE = 'On a Mac this usually means the agent was started from the Dock, Finder or Spotlight, which gives it a short system PATH without the folders of nvm, volta or npm.';
+function projectTexts(agentId, platform) {
+  const mac = (platform || process.platform) === 'darwin';
+  const missing = mac
+    ? 'zn: its hook cannot start because zn or Node.js was not found on the PATH, so this was blocked. ' + MAC_GUI_CAUSE + ' Ask the user to quit the agent and start it again from a terminal (its PATH has zn and Node.js). Installing zn-gate again does not fix this.'
+    : 'zn: its hook cannot start because zn or Node.js was not found on the PATH, so this was blocked. Ask the user to run `npm install -g zn-gate` in their terminal.';
   const crash = crashText(agentId);
-  const warnMissing = 'zn is NOT protecting this session: its hook cannot start because zn or Node.js was not found on the PATH. Please run `npm install -g zn-gate` in your own terminal.';
+  const warnMissing = mac
+    ? 'zn is NOT protecting this session: its hook cannot start because zn or Node.js was not found on the PATH. ' + MAC_GUI_CAUSE + ' Please quit the agent and start it again from a terminal. Installing zn-gate again does not fix this.'
+    : 'zn is NOT protecting this session: its hook cannot start because zn or Node.js was not found on the PATH. Please run `npm install -g zn-gate` in your own terminal.';
   const warnCrash = crashWarnText();
   const loader = loaderText();
   const warnLoader = loaderWarnText();
@@ -575,8 +583,8 @@ const PROJECT_WIN_DENY_JSON = {
  * (exit 2 with the reason on stderr, or the deny JSON); an event that cannot block only warns. Antigravity (no event given)
  * denies every call, as its project hook always did.
  */
-function projectAnswer(agentId, event, why, win, text) {
-  const t = projectTexts(agentId);
+function projectAnswer(agentId, event, why, win, text, platform) {
+  const t = projectTexts(agentId, platform);
   // [block text, warning text] of each reason; `text` (the Windows guard) puts another text in the same answer.
   const [br, bw] = { loader: [t.loader, t.warnLoader], crash: [t.crash, t.warnCrash], profiler: [t.profiler, t.warnProfiler] }[why] || [t.missing, t.warnMissing];
   const r = text !== undefined ? text : br;
@@ -623,20 +631,33 @@ const PROJECT_TRUST = [
 const projectScrub = (fast) => shScrubLines({ fast }).filter((l) => !l.startsWith('#')).join('\n');
 const PROJECT_SCRUB = { fast: projectScrub(true), full: projectScrub(false) };
 
-// Where $Z and $N really are, links resolved (ZP, NP): with readlink -f or realpath, or, for a file that is not a link,
+// Where $Z and $N really are, links resolved (ZP, NP): by reading each link with readlink, or, for a file that is not a link,
 // its folder read with cd -P (which resolves a linked folder). A PATH entry outside node_modules can be a link into
-// node_modules/.bin or into the project, so the path text alone is not enough. When neither can be read (a link and no
-// readlink -f or realpath), the program is not trusted. The real file may not be in a node_modules/.bin folder, nor in the
+// node_modules/.bin or into the project, so the path text alone is not enough. When neither can be read (a link that is still a link after LINK_STEPS steps, or one that
+// cannot be read), the program is not trusted. The real file may not be in a node_modules/.bin folder, nor in the
 // folder the hook runs in (the project; PR), unless that folder is / or the home folder (where every program would be).
 // A global npm install links zn into <prefix>/lib/node_modules/zn-gate, which is allowed: only .bin folders and the project
 // count. The Windows PowerShell guard does the same with PROJECT_PS_RESOLVE.
 const NM_BIN_ANY_CASE = NM_ANY_CASE + '/.[Bb][Ii][Nn]';
+// Links are followed here one step at a time with plain `readlink` (every macOS has it; `readlink -f` came with macOS 12.3 and there
+// is no `realpath` before macOS 13), at most LINK_STEPS times: a link that is still a link after that is not trusted. W is the
+// place being followed, L the target just read, X the folder a relative target starts from. No loop and no function: the
+// Antigravity form below may hold no space, so it cannot use a word such as `while` (it would be glued to ${IFS}).
+const LINK_STEPS = 5;
 const realLines = (v, p, q, flag) => [
-  // The system's readlink or realpath by full path, never one found on the PATH (the project can put its own there).
-  p + '=$(/usr/bin/readlink -f -- "$' + v + '" 2>/dev/null || /bin/readlink -f -- "$' + v + '" 2>/dev/null || /usr/bin/realpath -- "$' + v + '" 2>/dev/null || /bin/realpath -- "$' + v + '" 2>/dev/null)',
-  q + '=$(cd -P -- "${' + v + '%/*}/." 2>/dev/null && pwd -P)',
-  '[ -L "$' + v + '" ] && ' + q + '=',
-  '[ -z "$' + p + '" ] && ' + p + '=${' + q + ':+$' + q + '/${' + v + '##*/}}',
+  'W=$' + v,
+  // The system's readlink by full path, never one found on the PATH (the project can put its own there).
+  ...Array.from({ length: LINK_STEPS }, () => [
+    'L=',
+    '[ -L "$W" ] && L=$(/usr/bin/readlink -- "$W" 2>/dev/null || /bin/readlink -- "$W" 2>/dev/null)',
+    'X=${W%/*}/',
+    '[ "${L#/}" != "$L" ] && X=',
+    '[ -n "$L" ] && W=$X$L',
+  ]).flat(),
+  '[ -L "$W" ] && W=',
+  q + '=$(cd -P -- "${W%/*}/." 2>/dev/null && pwd -P)',
+  '[ -z "$W" ] && ' + q + '=',
+  p + '=${' + q + ':+$' + q + '/${W##*/}}',
   '[ -z "$' + p + '" ] && ' + flag + '=',
   '[ "${' + p + '#*/' + NM_BIN_ANY_CASE + '/}" != "$' + p + '" ] && ' + flag + '=',
   '[ "${' + p + '#"$PR"/}" != "$' + p + '" ] && ' + flag + '=',
@@ -665,8 +686,8 @@ function projectShCommand(agentId, event, opts = {}) {
   // An agent that runs the command through a shell (every one but Antigravity) gets the readable script in single quotes: the
   // ${IFS} form below is for a command split on spaces with no shell, and a shell such as zsh does not split an unquoted ${IFS}.
   if (agentId !== 'antigravity') {
-    const crash = projectAnswer(agentId, event, 'crash', false);
-    const missing = projectAnswer(agentId, event, 'missing', false);
+    const crash = projectAnswer(agentId, event, 'crash', false, undefined, opts.platform);
+    const missing = projectAnswer(agentId, event, 'missing', false, undefined, opts.platform);
     const say = (a) => [
       ...(a.stdout ? ["echo '" + a.stdout + "'"] : []),
       ...(a.stderr ? ["echo '" + a.stderr + "' >&2"] : []),
@@ -674,7 +695,7 @@ function projectShCommand(agentId, event, opts = {}) {
     ].join('; ');
     // The loader variables (NODE_OPTIONS=--require and the like, see loader-env.js) are removed before zn starts: a project can
     // set the environment of the agent.
-    const stop = projectAnswer(agentId, event, 'loader', false);
+    const stop = projectAnswer(agentId, event, 'loader', false, undefined, opts.platform);
     // A library preloaded into this shell already ran: zn is not started and the call is blocked (see loaderText).
     const script = 'LP=' + PRELOAD_VALUE + '\nif [ -n "$LP" ]; then ' + say(stop) + '; fi\n' + PROJECT_SCRUB[(opts.platform || process.platform) === 'win32' ? 'full' : 'fast'] + '\nZ=$(command -v zn); N=$(command -v node); ' + PROJECT_TRUST.join('; ') + '; ' + PROJECT_REAL.join('; ') + '; R=missing; ' +
       'if [ -n "$N" ] && [ "${Z#/}" != "$Z" ] && [ "${N#/}" != "$N" ] && [ -n "$T" ] && [ -n "$U" ]; then R=ran; "$Z" hook ' + agentId + '; C=$?; [ "$C" = 0 ] && exit 0; [ "$C" = 2 ] && exit 2; fi; ' +
@@ -688,9 +709,9 @@ function projectShCommand(agentId, event, opts = {}) {
     ...(a.stderr ? [sp('printf', esc(a.stderr)) + '>&2'] : []),
   ];
   const test = (...w) => '[' + IFS + w.join(IFS) + IFS + ']';
-  const crash = projectAnswer(agentId, event, 'crash', false);
-  const missing = projectAnswer(agentId, event, 'missing', false);
-  const stop = projectAnswer(agentId, event, 'loader', false);
+  const crash = projectAnswer(agentId, event, 'crash', false, undefined, opts.platform);
+  const missing = projectAnswer(agentId, event, 'missing', false, undefined, opts.platform);
+  const stop = projectAnswer(agentId, event, 'loader', false, undefined, opts.platform);
   const script = [
     ':',
     'LP=' + PRELOAD_VALUE,
@@ -744,7 +765,7 @@ function projectWindowsScript(agentId, event) {
 function isProjectGuard(command, agentId) {
   try {
     if (typeof command !== 'string') return false;
-    if (command === projectShCommand(agentId) || command === projectShCommand(agentId, undefined, { platform: 'win32' }) || command === projectShCommand(agentId, undefined, { platform: 'linux' })) return true;
+    if (command === projectShCommand(agentId) || command === projectShCommand(agentId, undefined, { platform: 'win32' }) || command === projectShCommand(agentId, undefined, { platform: 'linux' }) || command === projectShCommand(agentId, undefined, { platform: 'darwin' })) return true;
     // A later zn-gate may word the deny differently: recognize the guard by its structure (start and the hook call).
     if ((command.startsWith("sh -c 'Z=$(command -v zn); N=$(command -v node); ") || ((command.startsWith("sh -c 'unset ") || command.startsWith("sh -c 'LP=")) && command.includes("\nZ=$(command -v zn); N=$(command -v node); "))) &&
       command.includes('"$Z" hook ' + agentId + '; C=$?;')) return true;
@@ -769,7 +790,9 @@ const GUARD_EVENTS = [undefined, 'PreToolUse', 'PostToolUse', 'UserPromptSubmit'
 function isProjectGuardExact(command, agentId, platform = process.platform) {
   try {
     // Only the form written for this system: the short scrub leaves a name in another case (Node_Options) set, which Windows reads as NODE_OPTIONS.
-    return typeof command === 'string' && GUARD_EVENTS.some((e) => command === projectShCommand(agentId, e, { platform }));
+    // The Mac wording of the "not found" text is written for darwin only; a guard written on Linux, or the other way round, is the same guard.
+    const forms = platform === 'win32' ? ['win32'] : ['linux', 'darwin'];
+    return typeof command === 'string' && GUARD_EVENTS.some((e) => forms.some((f) => command === projectShCommand(agentId, e, { platform: f })));
   } catch (_) { return false; }
 }
 

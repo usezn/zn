@@ -293,6 +293,7 @@ function permissionAdvice({ prefix, env, todo, shell }) {
     '    mkdir -p ~/.npm-global && npm config set prefix ~/.npm-global',
     '    echo \'export PATH="$HOME/.npm-global/bin:$PATH"\' >> ' + profile,
     '  Then open a new terminal and run: ' + require('./zn-command').cliName('npx') + ' -y zn-gate init',
+    ...(process.platform === 'darwin' ? ['  On a Mac, an agent started from the Dock, Finder or Spotlight does not read that file. Quit it and start it from a terminal, so it gets this PATH.'] : []),
     '  Or install Node.js with a version manager such as nvm (https://github.com/nvm-sh/nvm), which needs no special permissions.',
     '  More: https://docs.npmjs.com/resolving-eacces-permissions-errors-when-installing-packages-globally',
     ''

@@ -116,7 +116,7 @@ mkdir -p ~/.npm-global && npm config set prefix ~/.npm-global
 echo 'export PATH="$HOME/.npm-global/bin:$PATH"' >> ~/.bashrc   # ~/.zshrc on macOS, ~/.profile if you have no .bashrc
 ```
 
-Open a new terminal so the new PATH applies.
+Open a new terminal so the new PATH applies. On a Mac, an agent started from the Dock, Finder or Spotlight does not read that file: start it from a terminal instead (see [Troubleshooting](https://github.com/usezn/zn/blob/main/docs/troubleshooting.md#on-a-mac-the-hooks-block-every-call-because-zn-or-nodejs-was-not-found)).
 
 In Codex, approve the new hooks with `/hooks`. In Cursor, shell output and file contents are not scrubbed. What each agent supports: [docs/compat.md](https://github.com/usezn/zn/blob/main/docs/compat.md).
 

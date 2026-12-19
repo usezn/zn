@@ -142,7 +142,7 @@ mkdir -p ~/.npm-global && npm config set prefix ~/.npm-global
 echo 'export PATH="$HOME/.npm-global/bin:$PATH"' >> ~/.bashrc   # ~/.zshrc on macOS, ~/.profile if you have no .bashrc
 ```
 
-Open a new terminal so the new PATH applies, then run `npm install -g` again for your agent (if its install failed too) and for zn-gate, and run `zn hooks install` again. An install that failed with `EACCES` did nothing.
+Open a new terminal so the new PATH applies, then run `npm install -g` again for your agent (if its install failed too) and for zn-gate, and run `zn hooks install` again. An install that failed with `EACCES` did nothing. On a Mac, an agent started from the Dock, Finder or Spotlight does not read that file: start it from a terminal instead (see [Troubleshooting](docs/troubleshooting.md#on-a-mac-the-hooks-block-every-call-because-zn-or-nodejs-was-not-found)).
 
 In Codex, approve the new hooks with `/hooks`. In Cursor, shell output and file contents are not scrubbed. What each agent supports: [docs/compat.md](docs/compat.md).
 
