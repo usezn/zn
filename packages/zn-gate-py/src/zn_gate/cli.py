@@ -1418,7 +1418,7 @@ def build_parser() -> argparse.ArgumentParser:
     scan_parser.add_argument("--include", help="Comma-separated custom extensions to include (e.g. .custom,.xml)")
     scan_parser.add_argument("--exclude", help="Comma-separated directory names to exclude")
     scan_parser.add_argument("--allow-partial", action="store_true", help="Exit 0 even when some files or folders were not read (they are still listed). Reading no file at all stays an error (exit 3)")
-    scan_parser.add_argument("--code", "--all", dest="code", action="store_true", help="Include source code files in the scan (.js, .ts, .py, .sh, .html, .go, .rs)")
+    scan_parser.add_argument("--code", "--all", dest="code", action="store_true", help="Also read .sh, .html, .go and .rs files (.js, .ts and .py files are always read)")
     scan_parser.add_argument("--include-home", action="store_true", help="Also check your own MCP configs (Claude Desktop, Claude Code, Cursor, Codex, Gemini, Antigravity, OpenCode, Amazon Q) for passwords and keys written in plain text")
 
     # evidence command
@@ -1463,8 +1463,8 @@ def build_parser() -> argparse.ArgumentParser:
         "check", allow_abbrev=False,
         help="Prove the Python guard works on a fake secret (no Node.js, no network)",
         description="Runs the Python guard on a built-in fake secret and on a harmless text, in a temporary "
-                    "folder. Prints OK and exits 0 only if the secret is blocked or redacted and the harmless "
-                    "text passes. Nothing is sent. This covers the Python guard only: for agent hooks "
+                    "folder. Prints PASS or FAIL for each of the two tests, then OK and exits 0 only if the secret is "
+                    "blocked or redacted and the harmless text passes (otherwise NOT OK and exit 1). Nothing is sent. This covers the Python guard only: for agent hooks "
                     f"(Claude Code, Codex, Cursor...) run {npx_name()} -y zn-gate check.",
     )
 

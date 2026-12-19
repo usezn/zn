@@ -357,6 +357,7 @@ COMMANDS:
   init                Set up zn for the coding agents on this machine, one step at a time, then check it
   init --wrap-mcp     Find and wrap the MCP servers in known agent configs (Claude, Cursor, Codex, OpenCode...)
   shield, mcp-shield  Wrap and protect ANY external MCP server (uvx, npx, node, python)
+                      [--shadow] -- <command> [args...] (alias: wrap; --shadow watches and records but blocks nothing)
   scan <path>         Recursively audit prompt templates, markdown, skills, and configs for injection traps and secrets
                       [--format text|json|github] (matched values are never printed)
   scan --package NAME[@VERSION]
@@ -365,8 +366,9 @@ COMMANDS:
                       install scripts npm would run are listed. Text output only.
   audit [path]        Review a repository's agent configs before you open it: hooks, MCP servers,
                       endpoint overrides, permissions, instructions, planted executables
-                      [--format text|json|sarif] [--output FILE] [--fail-on high]
-                      [--agents claude,codex,cursor,opencode,amazonq,copilot,gemini,all] [--include-home]
+                      [--format text|json|sarif] [--output FILE | -o FILE] [--fail-on low|medium|high|critical|none]
+                      [--agents claude,codex,cursor,opencode,amazonq,copilot,gemini,all] [--include-home] [--approve]
+                      --approve records the project's executable configuration as approved (your own terminal only)
   evidence            Query the local hash-chained decision log, run the UI dashboard, or write an evidence pack for auditors (evidence pack --out DIR)
   logs                Tail or inspect security event logs
   why [<id>]          Explain, in plain words, the last block in the evidence log (or the record with that id)
@@ -377,18 +379,23 @@ COMMANDS:
   report              Weekly report of what zn-gate did on this machine (--since Nd, --json, --no-team-line; nothing is sent)
   pins                Tool pins of the MCP servers that shield wraps ("pins approve <server>|--all" accepts changes)
   canary              Opt-in canary credentials: a file of fake keys that zn watches ("canary create|status|remove")
+                      canary create [--path FILE]: another place for the file (its name or folder must contain "canary")
   status              Show engine configuration and gateway connectivity
   version, -V         Show package version
 
 SECRETS (values stay on this machine; agents only see __ZN_<NAME>__ markers):
   secret set NAME     Store a secret (hidden prompt or --clipboard; never as an argument)
-                      [--mode proxy|env|file] [--host H] [--command C]
+                      [--mode proxy|env|file] [--host H] [--command C] [--in header|query|body] [--force]
+                      --force replaces a secret that already exists
   secret list         List stored secrets (names and policy, never values)
   secret allow NAME   Add allowed hosts (--host) or commands (--command) to a secret
+                      [--in header|query|body] [--mode proxy|env|file] [--replace] (--replace swaps the lists instead of adding)
   secret approve NAME Approve the first use of a secret by an allowed command
   secret rm NAME      Remove a secret
   secret import FILE  Copy the secret values of a .env file into the vault
-  secret adopt TOKEN  Store a value the scrubber detected (e.g. AWS_KEY_1) as a named secret
+                      [--all] [--keys A,B] [--host H] [--command C] [--mode proxy|env|file] [--force]
+  secret adopt TOKEN --name NAME
+                      Store a value the scrubber detected (e.g. AWS_KEY_1) as a named secret [--host H] [--command C]
   env shadow [FILE]   Move .env values into the vault and leave markers in the file
   env unshadow FILE --backup NAME
                       Put the original values back into FILE from the encrypted copy that env shadow printed
@@ -424,7 +431,7 @@ SECRETS (values stay on this machine; agents only see __ZN_<NAME>__ markers):
                       [--fail-on high|medium|low|none] [--remember]. Read only, nothing is sent
                       reach --history: which secrets your agents kept in their session
                       history (types and counts, never values) [--json] [--max-seconds N]
-  secrets-mcp         Run the "secrets" MCP server (stdio)
+  secrets-mcp         Run the "secrets" MCP server (stdio) [--agent ID]
   hook <agent>        Hook entry point used by agents (reads the event on stdin)
 
 OPTIONS:
@@ -471,6 +478,8 @@ TEAM (zn Team: organization policy and audit upload; needs the vault unlocked):
   team status         Organization, policy version and upload state [--json] [--rules]
   team sync           Download the policy and upload the audit log now
   team leave          Disconnect this machine (confirmed outside the agent)
+  team status-report [accept|stop]
+                      Turn the status report to your organization on (once) or off
   team managed-config Print the managed settings an admin deploys with MDM (nothing is written)
                       [--agent claude-code|cursor|codex|all] [--os macos|linux|windows|all] [--managed-hooks-only] [--exclusive-mcp] [--json]
 
