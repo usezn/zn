@@ -172,7 +172,7 @@ The vault is not touched unless you answer yes to a second, separate question (d
 
 - `--dry-run`: print the plan and change nothing.
 
-Exit codes: `0` everything listed was removed, or there was nothing to remove. `1` you answered no, or a step failed (hooks, plugin, a wrapped MCP config, or the vault you asked to delete): what is left is printed with what to do by hand. `64` an option it does not know. `77` there is no interactive terminal, or an AI agent ran it: nothing was changed.
+Exit codes: `0` everything listed was removed, or there was nothing to remove. `1` you answered no, or a step failed (hooks, plugin, a wrapped MCP config, or the vault you asked to delete): what is left is printed with what to do by hand. `64` an option it does not know, or an argument it does not take. `77` there is no interactive terminal, or an AI agent ran it: nothing was changed.
 
 ### `check`
 
@@ -206,7 +206,7 @@ Prints the same check as one JSON object, for scripts, CI and support requests. 
 zn-gate status
 ```
 
-Shows the version, the rules version, whether the optional cloud check is on and where the API key comes from. If any installed hook was written by an older zn-gate, it also prints one warning naming each agent and the command that refreshes it (`zn hooks install <agent>`, with `--project` for project hooks); it prints nothing about hooks when they are all current. It only reads files: nothing is run, changed or sent. Always exits `0`.
+Shows the version, the rules version, whether the optional cloud check is on and where the API key comes from. If any installed hook was written by an older zn-gate, it also prints one warning naming each agent and the command that refreshes it (`zn hooks install <agent>`, with `--project` for project hooks); it prints nothing about hooks when they are all current. It only reads files: nothing is run, changed or sent. Exits `0`; `2` on a usage error (an unknown option).
 
 ### `test`
 
@@ -222,7 +222,7 @@ Runs the local self-test on built-in examples (attacks and ordinary developer te
 zn-gate version
 ```
 
-Prints the version and the versions of the rules. Exit code `0`. `-v`, `-V` and `--version` do the same.
+Prints the version and the versions of the rules. Exits `0`; `2` on a usage error (an unknown option, for example `version --nope`). `-v`, `-V` and `--version` do the same.
 
 ### `connect`
 
@@ -889,7 +889,10 @@ For administrators. Prints the managed configuration files you deploy with MDM o
 | `analyze "<text>"` | `--local-only`, `--key`, `--stage`, `--url`, `--long-input windows\|off`, `--json` | Checks a prompt and prints JSON (always; `--json` is the default). Exit `0` allowed, `2` blocked. Without a text (or with an empty one) it prints the usage and exits `2` (the npm package exits `1`). |
 | `scan [path]` | `--format text\|json\|github`, `--no-fail`, `--allow-partial`, `--include`, `--exclude`, `--code`, `--all`, `--include-home` | Like `scan` in the npm package, with the same `--all` and `--code` options. One difference: without them the Python scan also reads `.py`, `.ts` and `.js` files, which the npm package reads only with `--code`. Exit `0` nothing found, `1` something was found or the path does not exist, `3` no file was read, or a file or folder could not be read (`--allow-partial` accepts the files it could not read; reading no file at all stays `3`). `--no-fail` always exits `0`. There is no `--package` in the Python version yet. |
 | `evidence` | `--verify`, `--export`, `--format jsonl\|csv\|timesketch\|timesketch-csv\|ocsf`, `--output file`, `--manifest`, `--include-preview`, `pack --out DIR` (with `--format jsonl\|ocsf`, `--since`, `--until`), `pack --check DIR` | Counts, chain check and export, like the npm command. An export whose chain does not verify exits `1` (it says `TAMPERED`), the same as the npm package. `pack` writes a folder for an auditor (see the evidence pack section) and exits `1` when the chain does not verify. Exit `2` if `--output` is the evidence log itself, or a link or hard link to it. There is no `--ui`, no `--tail` and no `logs` or `export` alias. |
-| `status` | none | Shows the version, the rules version, the Python version and whether the optional cloud check is on. Exit `0`. |
+| `status` | none | Shows the version, the rules version, the Python version and whether the optional cloud check is on. Exits `0`; `2` on an unknown option. |
+| `evidence keygen` | `--rotate`, `--key-dir DIR` | Generates the hybrid Ed25519 + ML-DSA-65 checkpoint keys in `--key-dir` (default `~/.zn/keys`). With `--rotate`, rotates them with a crash-safe chained handoff. See [Signed evidence checkpoints](evidence-checkpoints.md). |
+| `evidence checkpoint` | `--print`, `--key-dir DIR` | Signs the current ledger head as a checkpoint. With `--print`, prints the latest verified checkpoint line. See [Signed evidence checkpoints](evidence-checkpoints.md). |
+| `evidence --verify` and `pack --check` extras | `--require-checkpoints`, `--anchor FILE_OR_ANCHOR`, `--expect-key HEX`, `--key-dir DIR`, `--require-signature` | With `--verify`: `--require-checkpoints` fails when there are no signed checkpoints, `--anchor` checks against an off-host checkpoint file or a `<64-hex>:<record_count>` anchor, `--expect-key` checks the key fingerprint. With `pack --check`: `--require-signature` fails unless `checkpoint.sig.json` verifies against a trusted key. See [Signed evidence checkpoints](evidence-checkpoints.md). |
 | `stats` | `--days N`, `--json` | Local counts for the last `N` days (1 to 90, default 30). There is no `stats share`. Exit `0`, or `2` if `--days` is out of range. |
 | `check` | none | Runs the Python guard on a built-in fake secret and on a harmless text, in a temporary folder, and prints `PASS` or `FAIL` for each. Exit `0` only if the secret is blocked or redacted and the harmless text passes, `1` otherwise. Nothing is sent and the fake secret is never printed in full. It covers the Python guard only: for agent hooks (Claude Code, Codex, Cursor and others) run `npx -y zn-gate check`. |
 
