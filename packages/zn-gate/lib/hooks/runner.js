@@ -3149,8 +3149,8 @@ function topLevelKeys(text) {
 // no such key is not told apart from a pre-tool event, so it is refused (exit 2, or Cursor's deny) like any event
 // zn cannot read: letting it pass would let a blocking event through.
 const OVERSIZE_POST = {
-  'claude-code': { isPost: (k) => k.hook_event_name === 'PostToolUse' || (k.hook_event_name === undefined && k.tool_response !== undefined), tool: 'bash', shape: (t) => t },
-  codex: { isPost: (k) => k.hook_event_name === 'PostToolUse' || (k.hook_event_name === undefined && k.tool_response !== undefined), tool: 'bash', shape: (t) => t },
+  'claude-code': { isPost: (k) => k.hook_event_name === 'PostToolUse' || (k.hook_event_name === undefined && k.tool_response !== undefined), tool: 'bash', shape: (t) => t, withheld: (t) => ({ hookSpecificOutput: { hookEventName: 'PostToolUse', updatedToolOutput: t, additionalContext: POST_CAP_NOTE } }) },
+  codex: { isPost: (k) => k.hook_event_name === 'PostToolUse' || (k.hook_event_name === undefined && k.tool_response !== undefined), tool: 'bash', shape: (t) => t, withheld: (t) => ({ decision: 'block', reason: t + '\n\n[' + POST_CAP_NOTE + ']' }) },
   // Copilot has two shapes: with an event name, that decides; the Copilot CLI one has none, and then the
   // result is a key of the event (it can come after the arguments, in which case it cannot be seen here and the
   // event is refused).
@@ -3162,12 +3162,21 @@ const OVERSIZE_POST = {
     },
     tool: 'bash',
     shape: (t) => t,
+    withheld: (t) => ({ modifiedResult: { resultType: 'success', textResultForLlm: t }, additionalContext: POST_CAP_NOTE }),
   },
-  opencode: { isPost: (k) => k.hook === 'tool.execute.after', tool: 'bash', shape: (t) => ({ output: t }) },
+  opencode: { isPost: (k) => k.hook === 'tool.execute.after', tool: 'bash', shape: (t) => ({ output: t }), withheld: () => ({ action: 'output', output: POST_WITHHELD, message: POST_CAP_NOTE }) },
   // ZCode: the tool already ran, so a post-tool event gets the withheld notice (exit 0), never a block (exit 2).
-  zcode: { isPost: (k) => k.hook_event_name === 'PostToolUse' || (k.hook_event_name === undefined && (k.tool_response !== undefined || k.toolResponse !== undefined)), tool: 'bash', shape: (t) => t },
-  cursor: { isPost: (k) => k.hook_event_name === 'postToolUse' || (k.hook_event_name === undefined && k.tool_output !== undefined), tool: 'mcp', shape: (t) => t },
+  zcode: { isPost: (k) => k.hook_event_name === 'PostToolUse' || (k.hook_event_name === undefined && (k.tool_response !== undefined || k.toolResponse !== undefined)), tool: 'bash', shape: (t) => t, withheld: () => ({ hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: 'zn: part of this output is too large for zn to check for secrets in time, and ZCode cannot withhold it. Ask for a smaller output (a line range, grep, head or tail).' } }) },
+  cursor: { isPost: (k) => k.hook_event_name === 'postToolUse' || (k.hook_event_name === undefined && k.tool_output !== undefined), tool: 'mcp', shape: (t) => t, withheld: (t) => ({ updated_mcp_tool_output: { text: t }, additional_context: POST_CAP_NOTE }) },
 };
+
+// The answer for a post-tool event when the adapter itself cannot answer (respond kept throwing): the same object the adapter
+// returns for the withheld notice, written out here so that no adapter code runs. A test compares each one with its adapter.
+// Returns null for an agent with no post-tool answer.
+function withheldAnswer(agentId, text = POST_WITHHELD) {
+  const spec = OVERSIZE_POST[agentId];
+  return spec && spec.withheld ? spec.withheld(text) : null;
+}
 
 // An event over POST_STDIN_CAP characters cannot be parsed in time. A post-tool event is answered with the
 // fixed notice in place of the output; anything else is refused like any event zn cannot read. A Stop event
@@ -3565,6 +3574,11 @@ async function handleEvent(args, state, readText) {
     process.exitCode = 1;
     return;
   }
+  // Test-only (inert unless ZN_TEST_HOOK_FAULTS=1): respond() throws every time.
+  if (process.env.ZN_TEST_HOOK_FAULTS === '1' && process.env.ZN_TEST_RESPOND_THROW === '1') {
+    const real = adapter;
+    adapter = Object.assign(Object.create(real), { id: real.id, normalize: (r) => real.normalize(r), respond() { throw new Error('test fault'); } });
+  }
   // Before the event is read or any decision is made.
   checkVaultClientFiles();
   // Windows PowerShell 5.1 writes a byte order mark when it pipes text to a
@@ -3602,7 +3616,11 @@ async function handleEvent(args, state, readText) {
       // The adapter could not write even the fail-closed answer. A post-tool event gets the fixed withheld notice (the same
       // last resort as for an event too large to read); anything else falls to main(), which refuses (or, for Stop, warns).
       if (!(err && err.znRespondFailed) || raw.hook_event_name !== 'PostToolUse' && raw.hook_event_name !== 'postToolUse') throw err;
-      oversizeEvent(agentId, adapter, text, OVERSIZE_REASON);
+      // respond failed twice, so the adapter is not called again: the answer is written out per agent. An agent with none
+      // keeps the refusal of main().
+      const answer = withheldAnswer(agentId);
+      if (answer === null) throw err;
+      process.stdout.write(JSON.stringify(answer));
       return;
     }
     if (res.decision && res.decision.refuseText) { refuseInput(agentId, 'unknown event', res.decision.refuseText); return; }
@@ -3624,7 +3642,7 @@ async function handleEvent(args, state, readText) {
   }
 }
 
-module.exports = { readSeen, writeSeen, readConfig, decidePermission, handle, main, writeAnswer, oversizeEventForTest: oversizeEvent, failDecision, mapStrings, capNesting, decidePre, decidePost, INVISIBLE_CHARS_RE, postDeadlineMs, POST_STDIN_CAP, POST_TOKEN_CAP, POST_SCAN_CAP, topLevelKeys, decidePrompt, decideExpansion, decideStop, hasPrivateKey, VAULT_CLIENT_FILES, applyHunks };
+module.exports = { readSeen, writeSeen, readConfig, decidePermission, handle, main, writeAnswer, oversizeEventForTest: oversizeEvent, withheldAnswer, POST_WITHHELD, POST_CAP_NOTE, failDecision, mapStrings, capNesting, decidePre, decidePost, INVISIBLE_CHARS_RE, postDeadlineMs, POST_STDIN_CAP, POST_TOKEN_CAP, POST_SCAN_CAP, topLevelKeys, decidePrompt, decideExpansion, decideStop, hasPrivateKey, VAULT_CLIENT_FILES, applyHunks };
 
 // Direct entry (`node lib/hooks/runner.js <agent>`): what installed hooks call,
 // so a hook does not pay for loading the rest of the CLI.

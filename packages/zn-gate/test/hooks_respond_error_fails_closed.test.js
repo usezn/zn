@@ -53,3 +53,53 @@ test('when the adapter cannot answer at all the error is flagged for the last re
   const a = throwingOnce(getAdapter('claude-code'), 2);
   await assert.rejects(handle(a, post, { home: require('node:os').tmpdir() }), (e) => e.znRespondFailed === true);
 });
+
+// ---- Persistent respond failures: the withheld answer is written without calling the adapter. ----
+const { withheldAnswer, oversizeEventForTest, POST_WITHHELD, POST_CAP_NOTE } = require('../lib/hooks/runner');
+const { spawnSync } = require('node:child_process');
+const path = require('node:path');
+
+const AGENT_POST = ['claude-code', 'codex', 'copilot', 'opencode', 'zcode', 'cursor'];
+
+test('withheldAnswer equals what each adapter returns for the withheld notice', () => {
+  for (const id of AGENT_POST) {
+    const chunks = [];
+    const orig = process.stdout.write;
+    process.stdout.write = (c) => { chunks.push(String(c)); return true; };
+    try {
+      const keys = {
+        'claude-code': { hook_event_name: 'PostToolUse', tool_response: 'x' },
+        codex: { hook_event_name: 'PostToolUse', tool_response: 'x' },
+        copilot: { hook_event_name: 'postToolUse', toolResult: 'x' },
+        opencode: { hook: 'tool.execute.after' },
+        zcode: { hook_event_name: 'PostToolUse', tool_response: 'x' },
+        cursor: { hook_event_name: 'postToolUse', tool_output: 'x' },
+      }[id];
+      oversizeEventForTest(id, getAdapter(id), JSON.stringify(keys));
+    } finally { process.stdout.write = orig; }
+    assert.equal(chunks.length, 1, id);
+    assert.deepEqual(JSON.parse(JSON.stringify(withheldAnswer(id))), JSON.parse(chunks[0]), id);
+  }
+  assert.equal(withheldAnswer('gemini'), null);
+});
+
+const BIN = path.join(__dirname, '..', 'lib', 'hooks', 'runner.js');
+function runHook(agent, event) {
+  return spawnSync(process.execPath, [BIN, agent], {
+    input: JSON.stringify(event), encoding: 'utf8',
+    env: { ...process.env, ZN_STATS: 'off', ZN_TEST_HOOK_FAULTS: '1', ZN_TEST_RESPOND_THROW: '1', HOME: require('node:os').tmpdir(), USERPROFILE: require('node:os').tmpdir() },
+  });
+}
+
+for (const [agent, event] of [
+  ['claude-code', { hook_event_name: 'PostToolUse', tool_name: 'Bash', tool_input: { command: 'echo hi' }, tool_response: { stdout: 'ORIGINAL-TOOL-OUTPUT' } }],
+  ['codex', { hook_event_name: 'PostToolUse', tool_name: 'Bash', tool_input: { command: 'echo hi' }, tool_response: { stdout: 'ORIGINAL-TOOL-OUTPUT' } }],
+]) {
+  test('end to end, ' + agent + ' PostToolUse: respond fails every time, the output is withheld, exit 0', () => {
+    const r = runHook(agent, event);
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(!r.stdout.includes('ORIGINAL-TOOL-OUTPUT'));
+    assert.deepEqual(JSON.parse(r.stdout), JSON.parse(JSON.stringify(withheldAnswer(agent))));
+    assert.ok(r.stdout.includes(POST_WITHHELD) || r.stdout.includes(POST_CAP_NOTE));
+  });
+}
