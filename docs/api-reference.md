@@ -16,6 +16,7 @@ A live check of the API and any published incident notes are on the [status page
   - [`longInputMode(options)`](#longinputmodeoptions)
   - [`resolveEndpoint(options, flags)`](#resolveendpointoptions-flags)
   - [Constants](#constants)
+  - [TypeScript types (`lib/rules.d.ts`)](#typescript-types-librulesdts)
   - [`sanitizeToolResult(toolName, content, options)`](#sanitizetoolresulttoolname-content-options)
   - [`redactSecrets(text)`](#redactsecretstext)
   - [`checkToolResult(toolName, content, options)`](#checktoolresulttoolname-content-options)
@@ -27,7 +28,7 @@ A live check of the API and any published incident notes are on the [status page
   - [`logEvidence(event, filePath, options)`](#logevidenceevent-filepath-options)
   - [`verifyEvidenceLedger(filePath)`](#verifyevidenceledgerfilepath)
 - [Python (`zn-gate`)](#python-zn-gate)
-  - [`evaluate(text: str, strict: bool | None = None) -> Assessment`](#evaluatetext-str-strict-bool--none--none---assessment)
+  - [`evaluate(text: str, strict: bool | None = None, *, input_text: str | None = None) -> Assessment`](#evaluatetext-str-strict-bool--none--none--input_text-str--none--none---assessment)
   - [`@guard(on_block='raise'|'return'|'custom', fallback=None, check_args=True, check_result=False, mask_secrets=False, callback=None, block_truncated=False)`](#guardon_blockraisereturncustom-fallbacknone-check_argstrue-check_resultfalse-mask_secretsfalse-callbacknone-block_truncatedfalse)
   - [`GuardBlockError(assessment, target='', payload=None)`](#guardblockerrorassessment-target-payloadnone)
   - [`check_tool_call(tool_name: str, arguments: Any = None, strict: bool | None = None, block_truncated: bool = False) -> Assessment`](#check_tool_calltool_name-str-arguments-any--none-strict-bool--none--none-block_truncated-bool--false---assessment)
@@ -43,7 +44,7 @@ A live check of the API and any published incident notes are on the [status page
   - [`log_evidence(event: dict, file_path: str = EVIDENCE_FILE, lock_wait: float = 2.0) -> dict | None`](#log_evidenceevent-dict-file_path-str--evidence_file-lock_wait-float--20---dict--none)
   - [`verify_evidence_ledger(file_path: str = EVIDENCE_FILE) -> dict`](#verify_evidence_ledgerfile_path-str--evidence_file---dict)
   - [`get_evidence_stats(file_path: str = EVIDENCE_FILE, limit: int = 50) -> dict`](#get_evidence_statsfile_path-str--evidence_file-limit-int--50---dict)
-  - [`export_evidence_ledger(file_path: str | None = None, format: str = 'jsonl') -> dict`](#export_evidence_ledgerfile_path-str--none--none-format-str--jsonl---dict)
+  - [`export_evidence_ledger(file_path: str | None = None, format: str = 'jsonl', include_preview: bool = False) -> dict`](#export_evidence_ledgerfile_path-str--none--none-format-str--jsonl-include_preview-bool--false---dict)
   - [Constants (Python)](#constants-python)
   - [Warnings the Python package logs](#warnings-the-python-package-logs)
   - [Framework integrations (`zn_gate.integrations`)](#framework-integrations-zn_gateintegrations)
@@ -87,7 +88,7 @@ Python (`zn-gate`):
 
 | Function | Returns |
 | --- | --- |
-| [`evaluate(text, strict=None)`](#evaluatetext-str-strict-bool--none--none---assessment) | `Assessment` |
+| [`evaluate(text, strict=None, input_text=None)`](#evaluatetext-str-strict-bool--none--none--input_text-str--none--none---assessment) | `Assessment` |
 | [`@guard(...)`](#guardon_blockraisereturncustom-fallbacknone-check_argstrue-check_resultfalse-mask_secretsfalse-callbacknone-block_truncatedfalse) | The decorated function, with the same signature and return type |
 | [`check_tool_call(tool_name, arguments=None, ...)`](#check_tool_calltool_name-str-arguments-any--none-strict-bool--none--none-block_truncated-bool--false---assessment) | `Assessment` |
 | [`check_tool_result(result, ...)`](#check_tool_resultresult-any-block_truncated-bool--false-strict-bool--none--none-allow_truncated-bool--false---assessment) | `Assessment` |
@@ -102,7 +103,7 @@ Python (`zn-gate`):
 | [`log_evidence(event, ...)`](#log_evidenceevent-dict-file_path-str--evidence_file-lock_wait-float--20---dict--none) | `dict \| None` |
 | [`verify_evidence_ledger(file_path=EVIDENCE_FILE)`](#verify_evidence_ledgerfile_path-str--evidence_file---dict) | `dict`: `{'valid', 'total', 'verified', 'broken_index', 'error'}` |
 | [`get_evidence_stats(file_path=EVIDENCE_FILE, limit=50)`](#get_evidence_statsfile_path-str--evidence_file-limit-int--50---dict) | `dict`: `{ total, blocks, allows, shadows, valid, error, top_rules, top_tools, recent }` |
-| [`export_evidence_ledger(file_path=None, format='jsonl')`](#export_evidence_ledgerfile_path-str--none--none-format-str--jsonl---dict) | `dict`: `{ content, format, valid, tip_hash, total }`, plus `error` for a damaged log |
+| [`export_evidence_ledger(file_path=None, format='jsonl', include_preview=False)`](#export_evidence_ledgerfile_path-str--none--none-format-str--jsonl-include_preview-bool--false---dict) | `dict`: `{ content, format, valid, tip_hash, total }`, plus `error` for a damaged log |
 | [`guard_langchain_tool(tool, ...)`](#guard_langchain_tooltool-on_blockraise-mask_secretstrue-check_resulttrue-block_truncatedfalse-fallbacknone) | A new LangChain tool with the same name, description and arguments |
 | [`adk_tool_callbacks(...)`](#adk_tool_callbackson_blockreturn-mask_secretstrue-check_resulttrue-block_truncatedfalse-fallbacknone) | `(before_tool_callback, after_tool_callback)` |
 | [`openai_agents_tool_guardrails(...)`](#openai_agents_tool_guardrailson_blockreturn-mask_secretstrue-check_resulttrue-block_truncatedfalse-fallbacknone) | `(tool_input_guardrails, tool_output_guardrails)` |
@@ -125,7 +126,7 @@ The package ships TypeScript type definitions (`lib/client.d.ts`, `lib/rules.d.t
 ### `evaluate(text, options)`
 
 - Synchronous in-memory deterministic rule evaluation. Never touches the network.
-- Options: `strict` (boolean; also blocks the heuristic rules that are advisories by default; `ZN_STRICT=1` does the same). Any other value (`true`, `yes`) leaves it off and prints one warning on stderr.
+- `options` is optional. Options: `strict` (boolean; also blocks the heuristic rules that are advisories by default; `ZN_STRICT=1`, or `"strict": true` in `zn.config.json` or a line `strict` in `.znrules` in the current folder, does the same). Any other value (`true`, `yes`) leaves it off and prints one warning on stderr.
 - Inputs over 256 KB are scanned whole, in overlapping windows. An input over 4 MB is blocked with rule `size:oversize` (and `truncated: true`).
 - Returns: `{ verdict: 'allow' | 'block', confidence: number, rule: string, reason: string | null, engine: string, rules_version: string }`, plus `truncated: true` when the input was blocked for its size and `advisory: { rule, reason }` when an advisory rule matched on an allowed input.
 - `evaluate` is also exported by `zn-gate/lib/client`.
@@ -174,6 +175,18 @@ The package ships TypeScript type definitions (`lib/client.d.ts`, `lib/rules.d.t
 - `LONG_INPUT_MIN_CHARS` (`zn-gate/lib/client`): `1000`. Text longer than this asks the cloud check for windowed reading, and gets the longer default timeout.
 - `RULES_VERSION` (`zn-gate/lib/client` and `zn-gate/lib/rules`): the version of the built-in rule set, the same string that comes back as `rules_version` in results.
 - `EVIDENCE_FILE` (`zn-gate/lib/evidence`): the default decision log path, `~/.zn/evidence.jsonl` (inside the folder `ZN_HOME` names when that variable is set).
+
+### TypeScript types (`lib/rules.d.ts`)
+
+The package exports these types from `zn-gate/lib/rules`. They describe plain objects, so they exist only for the compiler.
+
+- `EvaluateOptions`: `{ strict?: boolean }`, the options of `evaluate`.
+- `Advisory`: `{ rule: string, reason: string }`, a rule that matched on an allowed input in advisory mode. It is the `advisory` field of an `Assessment`.
+- `Assessment`: the result of `evaluate`: `verdict` (`'allow' | 'block'`), `confidence` (0 to 1), `rule` (`'none'` when allowed), `reason` (`null` when nothing matched), `engine`, and the optional fields `rules_version`, `truncated` and `advisory`. The fields are listed under `evaluate`.
+- `SecretDetection`: `{ rule: string, index: number }`, one secret that `redactSecrets` replaced. `index` is the character offset of the secret in the input.
+- `RedactResult`: `{ sanitized: string, detections: SecretDetection[] }`, the result of `redactSecrets`.
+- `SanitizeToolResultOptions`: the options of `sanitizeToolResult`. It extends `EvaluateOptions` (`strict`) and adds `maskSecrets` (default `true`, redacts credentials in the returned content), `allowTruncated` (lets output too large to scan in full through, marked `truncated`; the same as `ZN_ALLOW_TRUNCATED=1`) and `blockTruncated` (blocks such output even with `allowTruncated`; the same as `ZN_BLOCK_TRUNCATED=1`).
+- `ToolResultReport`: `{ tool_name, safe_to_ingest, truncated, assessment, secrets_redacted, sanitized_content }`, the result of `sanitizeToolResult` called with a tool name and content.
 
 ### `sanitizeToolResult(toolName, content, options)`
 
@@ -266,12 +279,13 @@ from zn_gate import get_evidence_stats, export_evidence_ledger
 # Framework integrations live in zn_gate.integrations (see below)
 ```
 
-### `evaluate(text: str, strict: bool | None = None) -> Assessment`
+### `evaluate(text: str, strict: bool | None = None, *, input_text: str | None = None) -> Assessment`
 
 - Pure Python in-memory deterministic evaluation. Never touches the network.
+- `input_text=` (keyword only) is the older name of `text`. Give the text once: passing both, or neither, raises `TypeError`. `bytes` are read as UTF-8; any other type raises `TypeError`.
 - `strict=None` follows `ZN_STRICT`; `True` also blocks the heuristic rules that are advisories by default. `ZN_STRICT` and `ZN_BLOCK_TRUNCATED` turn on only with the value `1`: another value such as `true` or `yes` leaves them off and logs a warning (logger `zn_gate`), once per value.
 - Inputs over 256 KB are scanned whole, in overlapping windows. An input over 4 MB is blocked with rule `size:oversize` (and `truncated=True`).
-- Returns: `Assessment(verdict, confidence, rule, reason, engine, rules_version, truncated, advisory)`. `verdict` is `'allow'` or `'block'`; `advisory` is a dict or `None`. `assessment.allowed` is a boolean and `assessment.to_dict()` gives a plain dict.
+- Returns: `Assessment(verdict, confidence, rule, reason, engine='oss-local', rules_version=RULES_VERSION, truncated=False, advisory=None)`. `verdict` is `'allow'` or `'block'`; `advisory` is a dict or `None`. `assessment.allowed` is a boolean and `assessment.to_dict()` gives a plain dict.
 
 ### `@guard(on_block='raise'|'return'|'custom', fallback=None, check_args=True, check_result=False, mask_secrets=False, callback=None, block_truncated=False)`
 
@@ -371,9 +385,10 @@ except GuardBlockError as e:
 - Counts the records of the decision log. Returns `{ total, blocks, allows, shadows, valid, error, top_rules, top_tools, recent }`: `top_rules` counts blocked records per rule, `top_tools` counts records per tool, and `recent` holds up to `limit` records, newest first. A missing file gives zero counts and `valid: True`; a log that cannot be read gives `valid: False` and the reason in `error`.
 - The Node module `zn-gate/lib/evidence` also exports `getEvidenceStats`, but it is not typed and not part of the documented Node API.
 
-### `export_evidence_ledger(file_path: str | None = None, format: str = 'jsonl') -> dict`
+### `export_evidence_ledger(file_path: str | None = None, format: str = 'jsonl', include_preview: bool = False) -> dict`
 
-- Exports the decision log as JSON lines or CSV, together with the result of the chain check. `file_path` defaults to `~/.zn/evidence.jsonl`; `format` is `'jsonl'` (default) or `'csv'` (any other value gives `'jsonl'`).
+- Exports the decision log, together with the result of the chain check. `file_path` defaults to `~/.zn/evidence.jsonl`. `format` is `'jsonl'` (default), `'csv'`, `'timesketch'`, `'timesketch-csv'` or `'ocsf'` (case does not matter); any other value gives `'jsonl'`. The Timesketch and OCSF formats are described in [the CLI reference](cli.md).
+- `include_preview=True` adds the payload preview (the text the agent wrote) to each event of the Timesketch and OCSF formats. It is off by default, and it has no effect with `jsonl` or `csv`.
 - Returns `{ content, format, valid, tip_hash, total }`, plus `error` when the log is damaged. `tip_hash` is the `record_hash` of the last record, or `GENESIS_HASH` for an empty log.
 - The Node module `zn-gate/lib/evidence` also exports `exportEvidenceLedger`, but it is not typed and not part of the documented Node API.
 
