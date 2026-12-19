@@ -2,8 +2,7 @@
 
 packages/zn-gate/test/fixtures/winacl_parity_cases.json holds made-up SDDL strings; test/winacl_parity.test.js
 keeps it true on the Node.js side. Here the Python port must parse each the same way and give the same list of
-problems. Cases marked known_difference are ones where the Node.js side still differs; the Python result is the
-expected one. Skipped when the monorepo fixtures are missing (for example when testing an sdist).
+problems; there are no known differences left. Skipped when the monorepo fixtures are missing (for example when testing an sdist).
 """
 
 import json
@@ -44,9 +43,3 @@ def test_no_local_sids_never_trusts_machine_aliases():
     me = "S-1-5-21-1111111111-2222222222-3333333333-500"
     assert W.owner_problems(f"O:LAG:SYD:P(A;;FA;;;{me})", me) == ["owner is LA"]
 
-
-def test_known_differences_are_listed_with_a_reason():
-    known = [c for c in CASES if "known_difference" in c]
-    assert known
-    for c in known:
-        assert c["known_difference"]["side"] == "node" and c["known_difference"]["reason"]

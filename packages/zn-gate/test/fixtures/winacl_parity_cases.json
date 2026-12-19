@@ -1,5 +1,5 @@
 {
- "_comment": "Fictitious Windows access lists (SDDL) for the owner-only check of the vault (Node) and the evidence folder (Python). All users are made-up SIDs S-1-5-21-1111111111-2222222222-3333333333-RID. 'cases' go through parse and problems of both implementations (folder check): problems is the expected list, owner_problems what the Python owner check returns, local_sids what the Python check gets from the system for LA and LG, known_difference a case where one side still differs on purpose of this file (the other side is the expected one). 'script_cases' go through scriptEntriesRisk, which only the Node side has. Used by packages/zn-gate/test/winacl_parity.test.js and packages/zn-gate-py/tests/test_winacl_parity.py.",
+ "_comment": "Fictitious Windows access lists (SDDL) for the owner-only check of the vault (Node) and the evidence folder (Python). All users are made-up SIDs S-1-5-21-1111111111-2222222222-3333333333-RID (a second made-up domain, S-1-5-21-4444444444-5555555555-6666666666, stands for a domain account). 'cases' go through parse and problems of both implementations (folder check): problems is the expected list, owner_problems what the Python owner check returns, local_sids what both checks get from the system for LA and LG (this machine's Administrator and Guest; absent means the system gave no answer, so those aliases are never trusted). 'script_cases' go through scriptEntriesRisk, which only the Node side has, with the same local_sids. Used by packages/zn-gate/test/winacl_parity.test.js and packages/zn-gate-py/tests/test_winacl_parity.py.",
  "cases": [
   {
    "id": "owner_only_ok",
@@ -1923,12 +1923,7 @@
    ],
    "owner_problems": [
     "owner is LA"
-   ],
-   "known_difference": {
-    "side": "node",
-    "reason": "Node reads LA as the current user's own domain prefix plus RID 500 and trusts it; Python trusts LA only when the system resolves it to the user's SID, so with no answer from the system it refuses. Node is the more permissive side.",
-    "node_problems": []
-   }
+   ]
   },
   {
    "id": "owner_LA_domain_admin_other_prefix",
@@ -1956,12 +1951,7 @@
    ],
    "owner_problems": [
     "owner is LA"
-   ],
-   "known_difference": {
-    "side": "node",
-    "reason": "A domain account with RID 500: Node builds LA from the user's own (domain) prefix and trusts it as the owner, although LA means this machine's own Administrator; Python asks the system and refuses. Node is the more permissive side.",
-    "node_problems": []
-   }
+   ]
   },
   {
    "id": "ace_LA_other_user",
@@ -2753,6 +2743,10 @@
    "id": "script_LA_user_rid500_write",
    "why": "built-in Administrator user writes with LA",
    "user_sid": "S-1-5-21-1111111111-2222222222-3333333333-500",
+   "local_sids": {
+    "LA": "S-1-5-21-1111111111-2222222222-3333333333-500",
+    "LG": "S-1-5-21-1111111111-2222222222-3333333333-501"
+   },
    "entries": [
     {
      "path": "C:\\tools\\run.cmd",
@@ -2763,6 +2757,26 @@
    "expect": {
     "deny": null,
     "warn": "C:\\tools\\run.cmd"
+   }
+  },
+  {
+   "id": "script_LA_domain_admin_other_prefix_write",
+   "why": "domain account with RID 500 writes with LA, which is this machine's own Administrator",
+   "user_sid": "S-1-5-21-4444444444-5555555555-6666666666-500",
+   "local_sids": {
+    "LA": "S-1-5-21-1111111111-2222222222-3333333333-500",
+    "LG": "S-1-5-21-1111111111-2222222222-3333333333-501"
+   },
+   "entries": [
+    {
+     "path": "C:\\tools\\run.cmd",
+     "dir": false,
+     "sddl": "O:S-1-5-21-4444444444-5555555555-6666666666-500G:S-1-5-21-1111111111-2222222222-3333333333-513D:PAI(A;;FA;;;LA)"
+    }
+   ],
+   "expect": {
+    "deny": "C:\\tools\\run.cmd (LA can write it)",
+    "warn": null
    }
   },
   {

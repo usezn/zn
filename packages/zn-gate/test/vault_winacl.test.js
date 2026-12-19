@@ -163,30 +163,83 @@ test('the pipe is refused when the result still lets another account in, or it c
 
 test('the built-in Administrator (RID 500): SDDL writes the user itself as LA and it is accepted; others stay refused', () => {
   const ADM = 'S-1-5-21-111-222-333-500';
-  assert.deepEqual(winacl.problems('O:LAG:S-1-5-21-111-222-333-513D:PAI(A;OICI;FA;;;LA)', ADM, { dir: true }), []);
-  assert.deepEqual(winacl.problems('O:LAD:PAI(A;OICI;FA;;;' + ADM + ')(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)', ADM, { dir: true }), []);
-  assert.deepEqual(winacl.problems('O:BAD:P(A;;FA;;;LA)', ADM, {}), []);
+  const ls = { localSids: () => ({ LA: ADM, LG: 'S-1-5-21-111-222-333-501' }) };
+  assert.deepEqual(winacl.problems('O:LAG:S-1-5-21-111-222-333-513D:PAI(A;OICI;FA;;;LA)', ADM, { dir: true, localSids: ls.localSids }), []);
+  assert.deepEqual(winacl.problems('O:LAD:PAI(A;OICI;FA;;;' + ADM + ')(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)', ADM, { dir: true, localSids: ls.localSids }), []);
+  assert.deepEqual(winacl.problems('O:BAD:P(A;;FA;;;LA)', ADM, ls), []);
   // a standard user: LA is a different account (the machine Administrator), so it is not trusted
-  assert.ok(winacl.problems('O:' + ME + 'D:P(A;;FA;;;LA)', ME, {}).some((x) => /LA/.test(x)));
-  assert.ok(winacl.problems('O:LAD:P(A;;FA;;;' + ME + ')', ME, {}).some((x) => /owner/.test(x)));
+  assert.ok(winacl.problems('O:' + ME + 'D:P(A;;FA;;;LA)', ME, ls).some((x) => /LA/.test(x)));
+  assert.ok(winacl.problems('O:LAD:P(A;;FA;;;' + ME + ')', ME, ls).some((x) => /owner/.test(x)));
   // an Administrator of another machine (different domain prefix) is not this user
-  assert.ok(winacl.problems('O:S-1-5-21-9-9-9-500D:P(A;;FA;;;S-1-5-21-9-9-9-500)', ADM, {}).length > 0);
+  assert.ok(winacl.problems('O:S-1-5-21-9-9-9-500D:P(A;;FA;;;S-1-5-21-9-9-9-500)', ADM, ls).length > 0);
   // another user, Everyone, Guest alias, unknown alias: refused
-  assert.ok(winacl.problems('O:LAD:P(A;;FA;;;' + ME + ')', ADM, {}).some((x) => /allows/.test(x)));
-  assert.ok(winacl.problems('O:LAD:P(A;;FA;;;WD)', ADM, {}).some((x) => /WD/.test(x)));
-  assert.ok(winacl.problems('O:LAD:P(A;;FA;;;LG)', ADM, {}).some((x) => /LG/.test(x)));
-  assert.ok(winacl.problems('O:LAD:P(A;;FA;;;ZZ)', ADM, {}).some((x) => /ZZ/.test(x)));
-  assert.ok(winacl.problems('O:ZZD:P(A;;FA;;;LA)', ADM, {}).some((x) => /owner/.test(x)));
+  assert.ok(winacl.problems('O:LAD:P(A;;FA;;;' + ME + ')', ADM, ls).some((x) => /allows/.test(x)));
+  assert.ok(winacl.problems('O:LAD:P(A;;FA;;;WD)', ADM, ls).some((x) => /WD/.test(x)));
+  assert.ok(winacl.problems('O:LAD:P(A;;FA;;;LG)', ADM, ls).some((x) => /LG/.test(x)));
+  assert.ok(winacl.problems('O:LAD:P(A;;FA;;;ZZ)', ADM, ls).some((x) => /ZZ/.test(x)));
+  assert.ok(winacl.problems('O:ZZD:P(A;;FA;;;LA)', ADM, ls).some((x) => /owner/.test(x)));
   // LA with a user that has no machine SID cannot be resolved: refused
-  assert.ok(winacl.problems('O:LAD:P(A;;FA;;;LA)', 'S-1-5-18', {}).some((x) => /LA/.test(x)));
+  assert.ok(winacl.problems('O:LAD:P(A;;FA;;;LA)', 'S-1-5-18', ls).some((x) => /LA/.test(x)));
+});
+
+const LA_DIR = 'O:LAG:S-1-5-21-111-222-333-513D:PAI(A;OICI;FA;;;LA)';
+const ADM_SID = 'S-1-5-21-111-222-333-500';
+const GUEST_SID = 'S-1-5-21-111-222-333-501';
+
+test('LA and LG are the machine SID the system returns: LA matches only that prefix', () => {
+  const machine = () => ({ LA: ADM_SID, LG: GUEST_SID });
+  assert.deepEqual(winacl.problems(LA_DIR, ADM_SID, { dir: true, localSids: machine }), []);
+  // the same SDDL for an account of another prefix with RID 500: LA is not that account
+  const other = 'S-1-5-21-999-888-777-500';
+  assert.ok(winacl.problems(LA_DIR, other, { dir: true, localSids: machine }).some((x) => /owner is LA/.test(x)));
+  assert.ok(winacl.problems('O:' + other + 'D:P(A;;FA;;;LA)', other, { localSids: machine }).some((x) => /allows LA/.test(x)));
+  // a user with RID 501 never gets LA trusted
+  assert.ok(winacl.problems('O:LAD:P(A;;FA;;;LA)', GUEST_SID, { localSids: machine }).some((x) => /LA/.test(x)));
+});
+
+test('when the machine SID cannot be resolved, LA and LG are not trusted', () => {
+  for (const localSids of [undefined, () => null, () => { throw new Error('boom'); }, () => ({}), () => ({ LA: 'LA' }), () => ({ LA: 'S-1-5-21-111-222-333-1001' })]) {
+    assert.ok(winacl.problems(LA_DIR, ADM_SID, { dir: true, localSids }).some((x) => /owner is LA/.test(x)));
+    assert.ok(winacl.problems('O:BAD:P(A;;FA;;;LA)', ADM_SID, { localSids }).some((x) => /allows LA/.test(x)));
+  }
+  assert.match(winacl.scriptEntriesRisk([{ path: 'C:\\s\\a.cmd', dir: false, sddl: 'O:LAD:P(A;;FA;;;LA)' }], ADM_SID).deny, /owned by LA/);
+});
+
+test('a domain account with RID 500 and another prefix is refused as the machine Administrator', () => {
+  const DOMAIN_ADM = 'S-1-5-21-4444-5555-6666-500';
+  const machine = () => ({ LA: ADM_SID, LG: GUEST_SID });
+  assert.ok(winacl.problems(LA_DIR, DOMAIN_ADM, { dir: true, localSids: machine }).some((x) => /owner is LA/.test(x)));
+  assert.match(winacl.scriptEntriesRisk([{ path: 'C:\\s\\a.cmd', dir: false, sddl: 'O:LAD:P(A;;FA;;;LA)' }], DOMAIN_ADM, machine).deny, /owned by LA/);
+  // and with no resolver at all (the old behaviour built LA from the user's own prefix)
+  assert.ok(winacl.problems(LA_DIR, DOMAIN_ADM, { dir: true }).some((x) => /owner is LA/.test(x)));
+});
+
+test('the machine SID comes from the system PowerShell, is read at most once per check and fails closed', () => {
+  const run = (out, status) => { const calls = []; return { calls, tools: { powershell: 'powershell', run: (f, a) => { calls.push(a[a.length - 1]); return { status: status === undefined ? 0 : status, stdout: out, stderr: '' }; } } }; };
+  const good = run(ADM_SID + ' ' + GUEST_SID + '\r\n');
+  assert.deepEqual(winacl.localAccountSids(good.tools), { LA: ADM_SID, LG: GUEST_SID });
+  assert.match(good.calls[0], /RawSecurityDescriptor/);
+  for (const bad of [run('', 1), run('LA LG'), run(ADM_SID + ' S-1-5-21-9-9-9-501'), run('S-1-5-21-1-2-3-501 S-1-5-21-1-2-3-500'), run('')]) assert.equal(winacl.localAccountSids(bad.tools), null);
+  assert.equal(winacl.localAccountSids({ powershell: null, run: () => ({ status: 0, stdout: '' }) }), null);
+  assert.equal(winacl.localAccountSids({ powershell: 'powershell', run: () => { throw new Error('spawn'); } }), null);
+  // through ensurePrivate: the tool is asked once, only because LA appears
+  const base = fake(LA_DIR);
+  const asked = [];
+  const tools = { powershell: 'powershell', run: (f, a, e) => { const t = a[a.length - 1]; if (/RawSecurityDescriptor/.test(t)) { asked.push(1); return { status: 0, stdout: ADM_SID + ' ' + GUEST_SID }; } return base.tools.run(f, a, e); } };
+  assert.doesNotThrow(() => winacl.ensurePrivate('C:\\zn', { dir: true, tools, userSid: ADM_SID }));
+  assert.equal(asked.length, 1);
+  // the system gives another machine SID: LA is not this user, and the vault does not start
+  const foreign = { powershell: 'powershell', run: (f, a, e) => (/RawSecurityDescriptor/.test(a[a.length - 1]) ? { status: 0, stdout: 'S-1-5-21-9-9-9-500 S-1-5-21-9-9-9-501' } : fake(LA_DIR).tools.run(f, a, e)) };
+  assert.throws(() => winacl.ensurePrivate('C:\\zn', { dir: true, tools: foreign, userSid: ADM_SID }), (e) => e.code === 'ZN_POLICY_DENIED');
 });
 
 test('ensurePrivate accepts the SDDL of the built-in Administrator and checks scripts with LA the same way', () => {
   const ADM = 'S-1-5-21-111-222-333-500';
+  const ls = () => ({ LA: ADM, LG: 'S-1-5-21-111-222-333-501' });
   const t = fake('O:LAG:S-1-5-21-111-222-333-513D:PAI(A;OICI;FA;;;LA)').tools;
-  assert.doesNotThrow(() => winacl.ensurePrivate('C:\zn', { dir: true, tools: t, userSid: ADM }));
-  assert.deepEqual(winacl.scriptEntriesRisk([{ path: 'C:\s\a.cmd', dir: false, sddl: 'O:LAD:P(A;;FA;;;LA)(A;;FA;;;SY)' }], ADM).deny, null);
-  assert.match(winacl.scriptEntriesRisk([{ path: 'C:\s\a.cmd', dir: false, sddl: 'O:LAD:P(A;;FA;;;LA)' }], ME).deny, /owned by LA/);
+  assert.doesNotThrow(() => winacl.ensurePrivate('C:\zn', { dir: true, tools: t, userSid: ADM, localSids: ls }));
+  assert.deepEqual(winacl.scriptEntriesRisk([{ path: 'C:\s\a.cmd', dir: false, sddl: 'O:LAD:P(A;;FA;;;LA)(A;;FA;;;SY)' }], ADM, ls).deny, null);
+  assert.match(winacl.scriptEntriesRisk([{ path: 'C:\s\a.cmd', dir: false, sddl: 'O:LAD:P(A;;FA;;;LA)' }], ME, ls).deny, /owned by LA/);
 });
 
 test('real Windows: a folder and a file open to the Users group are made owner-only and read back as private', { skip: process.platform !== 'win32' }, (t) => {

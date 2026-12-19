@@ -33,9 +33,10 @@ const { CODES, znError } = require('../errors');
 const SYSTEM_SID = 'S-1-5-18';
 const ADMINS_SID = 'S-1-5-32-544';
 // SDDL writes some accounts as two-letter aliases. Fixed ones map to one SID everywhere; LA and LG (the machine's own Administrator,
-// RID 500, and Guest, RID 501) depend on the machine, so they are resolved with the current user's own domain prefix. The SDDL form
+// RID 500, and Guest, RID 501) depend on the machine, so their SIDs are read from the system (the machine SID), never built from the
+// current user's own domain prefix: a domain account with RID 500 would otherwise pass as this machine's Administrator. The SDDL form
 // uses LA for the user itself on a machine where the user is the built-in Administrator (GitHub's Windows runners). Any alias not
-// listed stays unresolved and is therefore never trusted.
+// listed, and LA or LG when the system does not answer, stays unresolved and is therefore never trusted.
 const ALIASES = {
   SY: SYSTEM_SID, BA: ADMINS_SID, BU: 'S-1-5-32-545', BG: 'S-1-5-32-546', PU: 'S-1-5-32-547', AU: 'S-1-5-11', WD: 'S-1-1-0',
   OW: 'S-1-3-4', CO: 'S-1-3-0', CG: 'S-1-3-1', IU: 'S-1-5-4', NU: 'S-1-5-2', AN: 'S-1-5-7', LS: 'S-1-5-19', NS: 'S-1-5-20',
@@ -46,6 +47,7 @@ const TIMEOUT_MS = 30000;
 
 const ok = new Set(); // paths already checked by this process
 let sidMemo = null; // the account SID, read once per process (real tools only)
+let localMemo; // {LA, LG} SIDs of this machine, read once per process (real tools only); null = could not be read
 
 function lower(p) { return String(p).toLowerCase(); }
 
@@ -91,6 +93,43 @@ function currentUserSid(tools) {
   return m[1];
 }
 
+// SDDL text with only the two aliases: Windows resolves LA and LG to this machine's own Administrator and Guest accounts when it
+// parses it (the same conversion the Python port makes), .NET only, no cmdlet.
+const LOCAL_SIDS_SCRIPT = "$ErrorActionPreference='Stop'; $d = [System.Security.AccessControl.RawSecurityDescriptor]::new('O:LAG:LG'); [Console]::Out.Write($d.Owner.Value + ' ' + $d.Group.Value)";
+
+/**
+ * The SIDs of this machine's built-in Administrator (LA) and Guest (LG) as Windows resolves them: {LA, LG}, or null when they cannot
+ * be read or do not look like machine accounts (RID 500 and 501 under one S-1-5-21 prefix). Never throws.
+ */
+function localAccountSids(tools) {
+  const real = tools.run === defaultRun;
+  if (real && localMemo !== undefined) return localMemo;
+  let out = null;
+  try {
+    if (tools.powershell) {
+      const r = tools.run(tools.powershell, ['-NoProfile', '-NonInteractive', '-Command', LOCAL_SIDS_SCRIPT]);
+      const m = /^(S-1-5-21-\d+-\d+-\d+)-500 (S-1-5-21-\d+-\d+-\d+)-501$/.exec(String(r && r.stdout || '').trim().toUpperCase());
+      if (r && r.status === 0 && m && m[1] === m[2]) out = { LA: m[1] + '-500', LG: m[2] + '-501' };
+    }
+  } catch (e) { out = null; }
+  if (real) localMemo = out;
+  return out;
+}
+
+/** A resolver for the checks: opts.localSids (tests) or the system's answer through the tools, asked at most once and only if needed. */
+function localResolver(o, tools) {
+  const src = typeof o.localSids === 'function' ? o.localSids : () => localAccountSids(tools);
+  let done = false;
+  let val = null;
+  return () => {
+    if (!done) {
+      done = true;
+      try { val = src() || null; } catch (e) { val = null; }
+    }
+    return val;
+  };
+}
+
 /** SDDL of the owner and access list of a path: {owner, flags, aces:[{type, flags, rights, sid}]}. */
 function parseSddl(sddl) {
   const s = String(sddl || '').trim();
@@ -129,13 +168,25 @@ function daclMalformed(sddl) {
   return depth !== 0;
 }
 
-function norm(id, userSid) {
+/**
+ * The SID that LA or LG stands for when it may be the current account; otherwise the alias itself, which matches no account.
+ * The alias can only be the current account when that account's SID ends in the same RID. Its SID is then the one the system
+ * gives (local: () => {LA, LG} | null), never the user's own prefix plus the RID. Unknown means unresolved (not trusted).
+ */
+function machineAliasSid(alias, userSid, local) {
+  const rid = MACHINE_RIDS[alias];
+  const shape = new RegExp('^S-1-5-21-\\d+-\\d+-\\d+-' + rid + '$');
+  if (!rid || typeof local !== 'function' || !shape.test(String(userSid || '').trim().toUpperCase())) return alias;
+  let sids = null;
+  try { sids = local(); } catch (e) { return alias; }
+  const sid = String((sids && sids[alias]) || '').trim().toUpperCase();
+  return shape.test(sid) ? sid : alias;
+}
+
+function norm(id, userSid, local) {
   const t = String(id || '').trim().toUpperCase();
   if (ALIASES[t]) return ALIASES[t];
-  if (MACHINE_RIDS[t]) {
-    const m = /^(S-1-5-21-\d+-\d+-\d+)-\d+$/.exec(String(userSid || '').trim().toUpperCase());
-    return m ? m[1] + '-' + MACHINE_RIDS[t] : t;
-  }
+  if (MACHINE_RIDS[t]) return machineAliasSid(t, userSid, local);
   return t;
 }
 
@@ -144,7 +195,8 @@ function problems(sddl, userSid, opts) {
   const acl = parseSddl(sddl);
   const out = [];
   const me = norm(userSid);
-  const trusted = (id) => { const n = norm(id, me); return n === me || n === SYSTEM_SID || n === ADMINS_SID; };
+  const local = localResolver(opts || {}, (opts && opts.tools) || { run: null });
+  const trusted = (id) => { const n = norm(id, me, local); return n === me || n === SYSTEM_SID || n === ADMINS_SID; };
   if (!acl.hasDacl) return ['no access list (open to everyone)'];
   if (daclMalformed(sddl)) return ['access list is malformed'];
   if (!acl.owner || !trusted(acl.owner)) out.push('owner is ' + (acl.owner || 'unknown'));
@@ -213,10 +265,11 @@ function ensurePrivate(target, opts) {
   const sid = o.userSid || currentUserSid(tools);
   if (!SID_RE.test(sid)) throw fail(target, 'unexpected account SID');
   // Already private (the usual case after the first run): nothing to change.
-  let issues = problems(readSddl(target, tools), sid, o);
+  const po = Object.assign({}, o, { tools });
+  let issues = problems(readSddl(target, tools), sid, po);
   if (issues.length) {
     applyAcl(target, !!o.dir, sid, tools);
-    issues = problems(readSddl(target, tools), sid, o);
+    issues = problems(readSddl(target, tools), sid, po);
     if (issues.length) throw fail(target, issues.slice(0, 2).join('; '));
   }
   if (!o.tools) ok.add(key);
@@ -254,7 +307,7 @@ function ensurePipe(address, opts) {
   const r = tools.run(tools.powershell, ['-NoProfile', '-NonInteractive', '-Command', script], { ZN_ACL_PATH: address, ZN_ACL_SID: sid });
   const text = String(r.stdout || '').trim();
   if (r.status !== 0 || !/D:/.test(text)) throw fail('the daemon pipe', 'could not set its permissions' + why(r));
-  const issues = problems(text, sid, {});
+  const issues = problems(text, sid, { tools, localSids: o.localSids });
   if (issues.length) throw fail('the daemon pipe', issues.slice(0, 2).join('; '));
 }
 
@@ -262,7 +315,7 @@ function ensurePipe(address, opts) {
 function verifyPrivate(target, opts) {
   const o = opts || {};
   const tools = o.tools || realTools();
-  return problems(readSddl(target, tools), o.userSid || currentUserSid(tools), o);
+  return problems(readSddl(target, tools), o.userSid || currentUserSid(tools), Object.assign({}, o, { tools }));
 }
 
 /* ------------------------ scripts (.cmd, .bat) ------------------------ */
@@ -298,9 +351,9 @@ function rightsMask(r) {
  * or that another principal owns; warn = first path where the current user can
  * (and nobody else outside SYSTEM, administrators and the installer service).
  */
-function scriptEntriesRisk(entries, userSid) {
+function scriptEntriesRisk(entries, userSid, local) {
   const me = norm(userSid);
-  const fix = (id) => norm(id, me); // norm already maps the CO and OW aliases to their SIDs
+  const fix = (id) => norm(id, me, local); // norm already maps the CO and OW aliases to their SIDs
   const trusted = (id) => { const n = fix(id); return n === me || n === SYSTEM_SID || n === ADMINS_SID || TRUSTED_EXTRA.has(n); };
   let warn = null;
   for (const e of entries) {
@@ -349,7 +402,7 @@ function scriptWriteRisk(target, opts) {
     if (m) entries.push({ dir: m[1] === 'D', path: m[2], sddl: m[3] });
   }
   if (r.status !== 0 || entries.length === 0 || entries[0].dir) return { deny: target + ' (its permissions could not be read' + why(r) + ')', warn: null };
-  return scriptEntriesRisk(entries, sid);
+  return scriptEntriesRisk(entries, sid, localResolver(o, tools));
 }
 
-module.exports = { scriptWriteRisk, scriptEntriesRisk, rightsMask, ensurePrivate, ensurePipe, verifyPrivate, parseSddl, problems, currentUserSid, realTools, _forget: () => { ok.clear(); sidMemo = null; } };
+module.exports = { scriptWriteRisk, scriptEntriesRisk, rightsMask, ensurePrivate, ensurePipe, verifyPrivate, parseSddl, problems, currentUserSid, localAccountSids, realTools, _forget: () => { ok.clear(); sidMemo = null; localMemo = undefined; } };
