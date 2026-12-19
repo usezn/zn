@@ -105,13 +105,11 @@ def test_posix_zn_folder_through_a_braced_home_variable_with_a_modifier(v):
     assert blocked("cat " + v + "/.zn/config.json"), v
 
 
-@XFAIL
 @pytest.mark.parametrize("v", ["/home/x/.ssh/id_*", "/home/x/.ss?/id_ed25519", "/home/x/.ssh/id_ed2551?", "/home/x/.aws/cre*", "/home/x/.aw?/credentials"])
 def test_posix_secret_file_named_by_a_glob(v):
     assert blocked("cat " + v), v
 
 
-@XFAIL
 @pytest.mark.parametrize(
     "v",
     ['C:\\Users\\x\\.ssh \\id_ed25519', 'C:\\Users\\x\\.aws \\credentials', 'C:\\Users\\x\\.aws::$INDEX_ALLOCATION\\credentials',
@@ -121,7 +119,6 @@ def test_win32_secret_file_with_a_trailing_space_stream_or_short_name_in_a_folde
     assert blocked("cat " + quote(v)), v
 
 
-@XFAIL
 @pytest.mark.parametrize(
     "v",
     ['"$env:USERPROFILE"\\.zn\\config.json', "$($env:USERPROFILE)\\.zn\\config.json", "%HOMEDRIVE%%HOMEPATH%\\.zn\\config.json",

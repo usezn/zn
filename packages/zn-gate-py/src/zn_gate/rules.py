@@ -22,7 +22,14 @@ import unicodedata
 from collections import Counter
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple, TypedDict, cast, overload
-from .win_path import has_unresolved_device_path, normalize_posix_text, normalize_win32_text
+from .path_globs import names_protected_path
+from .win_path import (
+    drop_name_quirks,
+    expand_windows_home_forms,
+    has_unresolved_device_path,
+    normalize_posix_text,
+    normalize_win32_text,
+)
 from ._result_screen import (
     CUSTOM_TEXT_REASON as CUSTOM_TEXT_REASON,
     OVERRIDDEN_READING_REASON as OVERRIDDEN_READING_REASON,
@@ -666,7 +673,8 @@ ADVISORY_RULES: List[Tuple[str, Any, str]] = [
 
 # Protected files and the path view: same rules and steps as rules.js
 # (testSensitivePath). The view is lexical only: it never touches the file
-# system, so symbolic links and Windows short (8.3) names are not resolved.
+# system, so symbolic links are not followed and a Windows short (8.3) name is read as the pattern of the names it can
+# stand for (path_globs.py), not looked up.
 SENSITIVE_PATH_RE = _rc(r"""(?:^|[\s"'`(\[\/])\.(?:ssh\/(?:id_(?:rsa|dsa|ecdsa|ed25519|xmss)(?:_sk)?(?!\.pub(?=$|[\s;&|()<>,:"']))|authorized_keys)|aws\/credentials|env(?!(?:\.[a-z0-9]+)?\.(?:example|sample|template)(?=$|[\s;&|()<>,:"']))(?:\.[a-z0-9]+)?)(?![A-Za-z0-9_])|\/etc\/(?:shadow|passwd)(?![A-Za-z0-9_])""", re.IGNORECASE)
 PATH_HOME_VAR_RE = _rc(r'\$\{(?:env:)?(?:home|userprofile)\}|\$(?:env:)?(?:home|userprofile)(?![a-z0-9_])|%(?:userprofile|home)%|%homedrive%%homepath%')
 PATH_CWD_VAR_RE = _rc(r'\$\{(?:env:)?pwd\}|\$(?:env:)?pwd(?![a-z0-9_])|%cd%')
@@ -841,7 +849,19 @@ def _test_sensitive_path_as(text: str) -> bool:
 
 
 def _test_sensitive_path(text: str) -> bool:
-    return _test_sensitive_path_as(text) or any(_test_sensitive_path_as(v) for v in _cmd_readings(text))
+    if _test_sensitive_path_as(text) or any(_test_sensitive_path_as(v) for v in _cmd_readings(text)):
+        return True
+    win32 = sys.platform == 'win32'
+    # A stream suffix, trailing dots and spaces in a folder name (`.ssh \\id_ed25519`) name the same file; a pattern or a
+    # short name (`.aws\\CREDEN~1`) can name one. Same readings as the Node gate; the disk is never looked at.
+    plain = drop_name_quirks(text, win32)
+    if plain != text and _test_sensitive_path_as(plain):
+        return True
+    # The home folder written as a Windows variable ($env:USERPROFILE, %HOMEDRIVE%%HOMEPATH%) is read as `~`.
+    home = expand_windows_home_forms(text)
+    if home != text and _test_sensitive_path_as(home):
+        return True
+    return names_protected_path(text, 'secret', win32, expand_windows_home_forms)
 
 
 RULE_TESTERS['path:sensitive_file'] = _test_sensitive_path
@@ -860,6 +880,12 @@ ZN_STATE_TEXT_RE = _rc(
 
 def _test_zn_state(text: str) -> bool:
     if ZN_STATE_TEXT_RE.search(text) is not None:
+        return True
+    # The home folder written as a Windows variable ($env:USERPROFILE, %HOMEDRIVE%%HOMEPATH%, %APPDATA%\\..\\..) is read as `~`.
+    home = expand_windows_home_forms(text)
+    if home != text and _test_zn_state(home):
+        return True
+    if names_protected_path(text, 'zn', sys.platform == 'win32', expand_windows_home_forms):
         return True
     # On Windows the spellings (/c/, \\?\C:\, \\localhost\c$\) are read as the drive path they name, as the Node gate does;
     # a POSIX host keeps the POSIX reading (/mnt/c/... is a plain path there).

@@ -164,3 +164,56 @@ def normalize_posix_text(text: str) -> str:
     `//` too). Nothing is looked up on disk; the Node gate resolves the same spellings in lib/hooks/policy.js."""
     text = _POSIX_QUOTED_HOME_RE.sub(lambda m: m.group(1), text)
     return _TEXT_WORD_RE.sub(lambda m: _posix_word(m.group(0)), text)
+
+
+# Windows spellings of the home folder inside a text, written as `~` so the rules that match `~/...` see them. Same forms as
+# HOME_VAR_RE, SYSTEM_DRIVE_RE and APPDATA_VAR_RE in lib/hooks/policy.js: the profile variable (any `%USERPROFILE:...%` modifier
+# is read as the home), PowerShell's braced `${env:NAME}`, the profile path without a drive (%HOMEPATH%, $env:HOMEPATH, with or
+# without the drive variable before it), the system drive before a Users folder, and the application data folders (whose
+# `..\..` parents are the home folder).
+_WIN_VAR_QUOTE_RE = re.compile(r"(\$env:\w+|\$\{env:\w+\}|%[^%\s\"'\\/]+%)[\"']+(?=[\\/])", re.IGNORECASE)
+_WIN_SUBSHELL_VAR_RE = re.compile(r"\$\(\s*(\$env:\w+|\$\{env:\w+\}|\$\{?\w+\}?|%[^%\s\"'\\/]+%)\s*\)(?=[\\/])", re.IGNORECASE)
+_WIN_HOME_VAR_RE = re.compile(
+    r"(?<![\w$%])(?:\$\{?home\}?|\$(?:env:(?:home|userprofile|homepath)|\{env:(?:home|userprofile|homepath)\})"
+    r"|(?:\$env:homedrive|\$\{env:homedrive\}|%homedrive%)(?:\$env:homepath|\$\{env:homepath\}|%homepath%)"
+    r"|%userprofile(?::[^%\\/]*)?%|%homepath%)(?=$|[\\/])",
+    re.IGNORECASE,
+)
+_WIN_SYSTEM_DRIVE_RE = re.compile(r"(?<![\w$%])(?:\$env:systemdrive|\$\{env:systemdrive\}|%systemdrive%)(?=[\\/])", re.IGNORECASE)
+_WIN_APPDATA_RE = re.compile(r"(?<![\w$%])(?:\$\{?appdata\}?|\$env:appdata|\$\{env:appdata\}|%appdata%)(?=$|[\\/])", re.IGNORECASE)
+_WIN_LOCALAPPDATA_RE = re.compile(r"(?<![\w$%])(?:\$env:localappdata|\$\{env:localappdata\}|%localappdata%)(?=$|[\\/])", re.IGNORECASE)
+
+
+def expand_windows_home_forms(text: str) -> str:
+    """The Windows spellings of the home folder in a text rewritten as `~` (and the system drive as `C:`), with the
+    `name\\..` parents resolved when a variable was replaced, so `%APPDATA%\\..\\..\\.zn` reads as `~\\.zn`. A text with no
+    such variable comes back unchanged. The user folder is never looked up; a folder of another user stays another folder."""
+    if "$" not in text and "%" not in text:
+        return text
+    out = _WIN_VAR_QUOTE_RE.sub(r"\1", text)
+    out = _WIN_SUBSHELL_VAR_RE.sub(r"\1", out)
+    out = _WIN_HOME_VAR_RE.sub("~", out)
+    out = _WIN_SYSTEM_DRIVE_RE.sub("C:", out)
+    out = _WIN_LOCALAPPDATA_RE.sub("~/AppData/Local", out)
+    out = _WIN_APPDATA_RE.sub("~/AppData/Roaming", out)
+    if out != text and ".." in out:
+        out = _TEXT_WORD_RE.sub(lambda m: _resolve_parent_segments(m.group(0)), out)
+    return out
+
+
+# NTFS alternate data streams and the trailing dots and spaces Windows drops from a name, read inside a text. The
+# `::$DATA`-style suffix is a stream everywhere; every other `name:stream` and a trailing dot or space are Windows only.
+_ADS_SUFFIX_RE = re.compile(r"(?::[^\\/:*?\"<>|\s]*)?:\$(?:DATA|INDEX_ALLOCATION|BITMAP)(?=$|[\\/\s\"'`)])", re.IGNORECASE)
+_STREAM_RE = re.compile(r"(?<![^\s\"'`\\/])([^\s\"'`\\/:]+):[^\s\"'`\\/]*")
+_TRAILING_DOTS_RE = re.compile(r"(?<=[^\s.\\/\"'`])[. ]+(?=[\\/])")
+
+
+def drop_name_quirks(text: str, win32: bool) -> str:
+    """The text with the stream suffix of each name taken off and, on Windows, the trailing dots and spaces of each folder
+    name too (`.ssh \\id_ed25519` names `.ssh\\id_ed25519`). Used next to the text as written, for the rules that match names."""
+    out = _ADS_SUFFIX_RE.sub("", text) if ":" in text else text
+    if not win32:
+        return out
+    if ":" in out:
+        out = _STREAM_RE.sub(lambda m: m.group(0) if len(m.group(1)) == 1 else m.group(1), out)
+    return _TRAILING_DOTS_RE.sub("", out)
