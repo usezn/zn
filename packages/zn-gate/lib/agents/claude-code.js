@@ -528,6 +528,21 @@ function znOnPath(opts = {}) {
   return process.platform === 'win32' && !!(whichSync('zn.cmd', envPath) || whichSync('zn.exe', envPath));
 }
 
+/*
+ * On Windows Claude Code runs every hook command through Git Bash, so without Git for Windows the hook cannot start
+ * and nothing is checked. The files are still written correctly (the install stays a success), so this is a warning only.
+ * The lookup is the one `zn-gate check` uses (check.js gitBash); opts.gitBash (a function) replaces it in tests.
+ */
+function gitBashWarning(opts = {}) {
+  if ((opts.platform || process.platform) !== 'win32') return null;
+  const env = opts.env || process.env;
+  let bash = null;
+  try { bash = typeof opts.gitBash === 'function' ? opts.gitBash(env) : require('../check')._internal.gitBash(env); } catch (_) { bash = null; }
+  if (bash) return null;
+  return 'Warning: Claude Code runs hooks through Git Bash, and Git for Windows was not found, so the zn hook cannot run and zn checks nothing. ' +
+    'Install Git for Windows from https://git-scm.com/download/win (or set CLAUDE_CODE_GIT_BASH_PATH to its bash.exe), then run `zn-gate check` to confirm the hooks work.';
+}
+
 /**
  * Write the hook configuration (and register the "secrets" MCP server).
  * opts: {scope: 'user'|'project', projectDir, home, env, nodePath, cliPath, command, mcp: false, claudeBin, znBin}
@@ -542,6 +557,8 @@ function install(opts = {}) {
   const autoAllow = opts.autoAllow !== undefined ? opts.autoAllow === true : require('../hooks/auto-allow').enabledIn(require('../hooks/runner').readConfig(opts.home).hooks);
   const ours = ourHooks(commandFor(opts, notes), { autoAllow });
   report.warnings.push(...notes);
+  const noGit = gitBashWarning(opts);
+  if (noGit) report.warnings.push(noGit);
   for (const [event, group] of Object.entries(ours)) {
     data.hooks[event] = stripOurs(data.hooks[event]);
     data.hooks[event].push(group);
