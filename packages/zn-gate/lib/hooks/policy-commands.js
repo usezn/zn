@@ -1,7 +1,7 @@
 'use strict';
 /*
  * The command checks of the hook policy: here-documents, command and process substitutions, and the decisions on a
- * shell or PowerShell command (bashDenial, readDenial, writeDenial, the admin commands).
+ * shell or PowerShell command (bashDenial and the admin commands).
  *
  * Moved out of policy.js without changes, so that no file of the package reaches the 256 KiB limit of the plugin
  * directory. policy.js loads this module once, when it is loaded itself, and passes the helpers it uses (its own fs,

@@ -43,7 +43,7 @@
     "lib/hooks/policy.js": "04984898eb99cd7e542b26a7ac2dae771bdc6acecd64cf700f8b3587ceb8fe11",
     "lib/hooks/policy-paths.js": "3463253127ea17ccd18bd1ef7f4ed5728d932443eed2fc903f7757c13e43771b",
     "lib/hooks/policy-shell.js": "e255eab3929d848f4a7259b915667b298d12ec2a8fbb7e6fb6081fa94b90e667",
-    "lib/hooks/policy-commands.js": "0425762ba1ef00c4b317160591cbf9afbc3f73c6d5969b3f59a001b8d0e1faaf",
+    "lib/hooks/policy-commands.js": "1f3aac3632db5ea0d38b38ff8cf3afc1aa4873797366a2d85aca87ae2f4ff565",
     "lib/win-path.js": "5899804dd433687d715c6df7971f7d6022581f0b766a33149d0b8fa3c124215d",
     "lib/hooks/curl-files.js": "c1c87057eabf0f7cf1eccacf1822ec92e6242b328455b0756d269a168945a6c8",
     "lib/broker/files.js": "b4d7e8ef8c18a9b18f44ec0359a2faea5d86a6a4de5a7a03343781d10c088e3a",
