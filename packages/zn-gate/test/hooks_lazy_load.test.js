@@ -84,14 +84,14 @@ test('the compile cache lives under ~/.zn, closed to other users', { skip: proce
   }
 });
 
-test('the compile cache is skipped when the directory is open to other users', { skip: process.platform === 'win32' }, () => {
+test('the compile cache is skipped when the directory is open to other users', { skip: process.platform === 'win32' && 'checks POSIX folder modes of the compile cache directory' }, () => {
   const home = path.join(tmp(), 'zhome');
   fs.mkdirSync(path.join(home, 'cache', 'compile'), { recursive: true, mode: 0o700 });
   fs.chmodSync(path.join(home, 'cache', 'compile'), 0o777);
   assert.equal(cc.enable({}, home), null);
 });
 
-test('the compile cache is skipped when its directory is a link, or when turned off', { skip: process.platform === 'win32' }, () => {
+test('the compile cache is skipped when its directory is a link, or when turned off', { skip: process.platform === 'win32' && 'needs symbolic links, which need extra rights on Windows' }, () => {
   const base = tmp();
   const elsewhere = path.join(base, 'elsewhere');
   fs.mkdirSync(elsewhere, { mode: 0o700 });

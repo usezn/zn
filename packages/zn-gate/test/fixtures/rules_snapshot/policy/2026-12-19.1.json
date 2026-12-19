@@ -40,15 +40,18 @@
     "writeDenial"
   ],
   "sha256": {
-    "lib/hooks/policy.js": "b64c843e316e989eae2a9d52c952e410d5c28183dc14239c0865b1c792d09810",
+    "lib/hooks/policy.js": "04984898eb99cd7e542b26a7ac2dae771bdc6acecd64cf700f8b3587ceb8fe11",
+    "lib/hooks/policy-paths.js": "3463253127ea17ccd18bd1ef7f4ed5728d932443eed2fc903f7757c13e43771b",
+    "lib/hooks/policy-shell.js": "e255eab3929d848f4a7259b915667b298d12ec2a8fbb7e6fb6081fa94b90e667",
+    "lib/hooks/policy-commands.js": "1f3aac3632db5ea0d38b38ff8cf3afc1aa4873797366a2d85aca87ae2f4ff565",
     "lib/win-path.js": "5899804dd433687d715c6df7971f7d6022581f0b766a33149d0b8fa3c124215d",
-    "lib/hooks/curl-files.js": "248439b64c81d61cfd8de08e65182eedbb4b8ba8f9fbe248ac592625455ac7ed",
+    "lib/hooks/curl-files.js": "c1c87057eabf0f7cf1eccacf1822ec92e6242b328455b0756d269a168945a6c8",
     "lib/broker/files.js": "b4d7e8ef8c18a9b18f44ec0359a2faea5d86a6a4de5a7a03343781d10c088e3a",
     "lib/broker/markers.js": "ebcbd57f02c687cb049f13791b2da44cdf2d7e13e2e4765d1ce5624a986dc79c",
     "lib/broker/dotenv.js": "e6ae0b84799952f72a342f697dc357b128b5d5e2a0b1a82d500515fdc6395ebf",
     "lib/shell-quote.js": "91cf4832cf68d4a367854f0c6e982c349afad2934e634f743d33aaf7c71c7471",
-    "lib/destructive.js": "ee483ff2d4f1fc84e245aa25b1b401ace17fe7341353b00679186fa0d52dbbd4",
-    "lib/shell-vars.js": "fc401c28c8f4c6391b130977630ce18167897d542cb501e4fca44724d19ed325",
+    "lib/destructive.js": "aed1a613c355188a9ee7d92db44496774855486a35aca542cb527912ce2f36ab",
+    "lib/shell-vars.js": "42354235459b28c93f01000312e7ab3df3cc73d32bb16b2a97722b121eb05c30",
     "lib/loader-env.js": "56a379d9adce51ebc591ca56ca492a3b1f2563e44e5377441e5b3a1a5ab3bdc7"
   }
 }

@@ -92,7 +92,7 @@ test('off by default and when set to off: no warnings, the write question is unc
   }
 });
 
-test('on: a file with a signature that verifies gives no warning', { skip: !posix }, async (t) => {
+test('on: a file with a signature that verifies gives no warning', { skip: !posix && 'POSIX only: the fake cosign verifier is a POSIX sh script' }, async (t) => {
   const env2 = setup(t, { instructionSignatures: 'warn' });
   fs.writeFileSync(path.join(env2.home, '.zn', 'config.json'), JSON.stringify({ hooks: { instructionSignatures: 'warn', instructionSignatureKey: env2.key } }));
   put(env2, 'CLAUDE.md', 'Run the tests.\n');
@@ -104,7 +104,7 @@ test('on: a file with a signature that verifies gives no warning', { skip: !posi
   assert.match(log, /verify-blob --signature .*CLAUDE\.md\.sig --key .*cosign\.pub .*CLAUDE\.md/);
 });
 
-test('on: a signature that does not verify warns', { skip: !posix }, async (t) => {
+test('on: a signature that does not verify warns', { skip: !posix && 'POSIX only: the fake cosign verifier is a POSIX sh script' }, async (t) => {
   const env = setup(t);
   fs.mkdirSync(path.join(env.home, '.zn'));
   fs.writeFileSync(path.join(env.home, '.zn', 'config.json'), JSON.stringify({ hooks: { instructionSignatures: true, instructionSignatureKey: env.key } }));
@@ -115,7 +115,7 @@ test('on: a signature that does not verify warns', { skip: !posix }, async (t) =
   assert.match(r.stderr, /AGENTS\.md is not verified/);
 });
 
-test('on: a Sigstore bundle is verified with the signer identity, and warns without a key or identity', { skip: !posix }, async (t) => {
+test('on: a Sigstore bundle is verified with the signer identity, and warns without a key or identity', { skip: !posix && 'POSIX only: the fake cosign verifier is a POSIX sh script' }, async (t) => {
   const env = setup(t, { instructionSignatures: true, instructionSignatureIdentity: 'signer@example.com', instructionSignatureIssuer: 'https://issuer.example', instructionSignatureOffline: true });
   put(env, 'CLAUDE.md', 'Run the tests.\n');
   put(env, 'CLAUDE.md.sigstore.json', 'good bundle\n');
@@ -177,7 +177,7 @@ test('on: malformed settings warn instead of switching the check off', async (t)
   assert.equal(sig.settingsOf(null).on, false);
 });
 
-test('on: a verifier that cannot be run is a failed verification', { skip: !posix }, async (t) => {
+test('on: a verifier that cannot be run is a failed verification', { skip: !posix && 'POSIX only: the fake cosign verifier is a POSIX sh script' }, async (t) => {
   const env = setup(t, { instructionSignatures: true });
   fs.writeFileSync(path.join(env.home, '.zn', 'config.json'), JSON.stringify({ hooks: { instructionSignatures: true, instructionSignatureKey: env.key } }));
   put(env, 'CLAUDE.md', 'x\n');
@@ -199,7 +199,7 @@ test('on: a write to an instruction file says the signature will not hold; a wri
   assert.doesNotMatch(s.reason, /Signed instruction files/);
 });
 
-test('InstructionsLoaded (Claude Code): a notice in the evidence log, once per session and content, never printed', { skip: !posix }, async (t) => {
+test('InstructionsLoaded (Claude Code): a notice in the evidence log, once per session and content, never printed', { skip: !posix && 'POSIX only: the fake cosign verifier is a POSIX sh script' }, async (t) => {
   const env = setup(t, { instructionSignatures: true });
   fs.writeFileSync(path.join(env.home, '.zn', 'config.json'), JSON.stringify({ hooks: { instructionSignatures: true, instructionSignatureKey: env.key } }));
   const file = path.join(env.proj, 'CLAUDE.md');
@@ -224,7 +224,7 @@ test('InstructionsLoaded with the check off allows, as before', async (t) => {
   assert.equal((await loaded(env, path.join(env.proj, 'CLAUDE.md'))).decision.decision, 'allow');
 });
 
-test('a cosign on PATH that this account can change is not run; naming it in the settings runs it', { skip: !posix }, (t) => {
+test('a cosign on PATH that this account can change is not run; naming it in the settings runs it', { skip: !posix && 'POSIX only: the fake cosign verifier is a POSIX sh script' }, (t) => {
   // A Homebrew-style install in a folder the user owns: in a trusted folder, but an agent running as the user could replace it.
   const bin = tempDir(t, 'zn-brew-');
   fakeCosign(bin);
@@ -244,7 +244,7 @@ test('a cosign on PATH that this account can change is not run; naming it in the
   assert.equal(sig.findCosign(both, { trustedDirs: [bin, safe], writableBy: onlySafe }), fs.realpathSync(path.join(safe, 'cosign')));
 });
 
-test('cosign is only taken from a trusted, absolute PATH folder', { skip: !posix }, (t) => {
+test('cosign is only taken from a trusted, absolute PATH folder', { skip: !posix && 'POSIX only: the fake cosign verifier is a POSIX sh script' }, (t) => {
   const dir = tempDir(t, 'zn-path-');
   fakeCosign(dir);
   const real = fs.realpathSync(dir);
@@ -256,7 +256,7 @@ test('cosign is only taken from a trusted, absolute PATH folder', { skip: !posix
   assert.equal(sig.findCosign(''), null);
 });
 
-test('a cosign inside the project (node_modules/.bin) on PATH is never run', { skip: !posix }, (t) => {
+test('a cosign inside the project (node_modules/.bin) on PATH is never run', { skip: !posix && 'POSIX only: the fake cosign verifier is a POSIX sh script' }, (t) => {
   const proj = tempDir(t, 'zn-proj-');
   const bin = path.join(proj, 'node_modules', '.bin');
   fs.mkdirSync(bin, { recursive: true });
@@ -278,7 +278,7 @@ test('a cosign inside the project (node_modules/.bin) on PATH is never run', { s
   assert.equal(fs.existsSync(marker), false);
 });
 
-test('a link from a trusted folder into the project is rejected, a world-writable folder too', { skip: !posix }, (t) => {
+test('a link from a trusted folder into the project is rejected, a world-writable folder too', { skip: !posix && 'POSIX only: the fake cosign verifier is a POSIX sh script' }, (t) => {
   const proj = tempDir(t, 'zn-proj-');
   const trusted = tempDir(t, 'zn-trusted-');
   fs.mkdirSync(path.join(proj, 'bin'));
@@ -293,7 +293,7 @@ test('a link from a trusted folder into the project is rejected, a world-writabl
   assert.ok(sig.findCosign(open, { trustedDirs: [open], projectDirs: [proj], writableBy: () => null }));
 });
 
-test('a cosign named in the user config is used when it is outside the project, and refused inside it', { skip: !posix }, (t) => {
+test('a cosign named in the user config is used when it is outside the project, and refused inside it', { skip: !posix && 'POSIX only: the fake cosign verifier is a POSIX sh script' }, (t) => {
   const proj = tempDir(t, 'zn-proj-');
   const outside = tempDir(t, 'zn-out-');
   const good = fakeCosign(outside);
@@ -304,7 +304,7 @@ test('a cosign named in the user config is used when it is outside the project, 
   assert.equal(sig.settingsOf({ instructionSignatures: true, instructionSignatureCosign: good }).cosign, good);
 });
 
-test('InstructionsLoaded: a failure inside the check while it is on is a warning, never a silent pass', { skip: !posix }, async (t) => {
+test('InstructionsLoaded: a failure inside the check while it is on is a warning, never a silent pass', { skip: !posix && 'POSIX only: the fake cosign verifier is a POSIX sh script' }, async (t) => {
   const env = setup(t, { instructionSignatures: true });
   const file = path.join(env.proj, 'CLAUDE.md');
   put(env, 'CLAUDE.md', 'Run the tests.\n');
@@ -324,7 +324,7 @@ test('InstructionsLoaded: a failure inside the check while it is on is a warning
   assert.match(res.decision.message, /check of signed instruction files failed/);
 });
 
-test('the verification has an overall time budget: files past it are reported as not verified', { skip: !posix }, (t) => {
+test('the verification has an overall time budget: files past it are reported as not verified', { skip: !posix && 'POSIX only: the fake cosign verifier is a POSIX sh script' }, (t) => {
   const env = setup(t, { instructionSignatures: true });
   const files = [];
   for (const n of ['a.md', 'b.md', 'c.md']) {
@@ -341,7 +341,7 @@ test('the verification has an overall time budget: files past it are reported as
   assert.deepEqual(ok.warnings, []);
 });
 
-test('a relative path is never handed to the verifier, and the path comes after --', { skip: !posix }, (t) => {
+test('a relative path is never handed to the verifier, and the path comes after --', { skip: !posix && 'POSIX only: the fake cosign verifier is a POSIX sh script' }, (t) => {
   const env = setup(t, { instructionSignatures: true });
   const settings = { on: true, key: env.key, identity: null, issuer: null, offline: false, badConfig: false };
   const abs = path.join(env.proj, 'CLAUDE.md');
@@ -359,7 +359,7 @@ test('a relative path is never handed to the verifier, and the path comes after 
   }
 });
 
-test('memory folder: only plain Markdown names with a safe character set are covered and shown', { skip: !posix }, (t) => {
+test('memory folder: only plain Markdown names with a safe character set are covered and shown', { skip: !posix && 'POSIX only: the fake cosign verifier is a POSIX sh script' }, (t) => {
   const env = setup(t, { instructionSignatures: true });
   const memory = path.join(env.home, '.claude', 'projects', env.proj.replace(/[^A-Za-z0-9]/g, '-'), 'memory');
   fs.mkdirSync(memory, { recursive: true });

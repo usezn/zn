@@ -3,7 +3,8 @@
 # (packages/zn-gate-py/tests/test_langchain_real.py and test_llamaindex_real.py), run against the
 # oldest langchain-core the integration supports, so a change in LangChain's callback or tool
 # handling between 1.2 and the current 1.x cannot slip through. Only the Python 3.12 /
-# ubuntu-latest entry installs it, in a separate step with its own virtual environment.
+# ubuntu-latest entry installs it, in a separate step with its own virtual environment. It needs
+# Python 3.12 or newer: some pins (deprecated 3.0.0) require it.
 #
 # Dependabot opens security updates only for this directory (version updates are off).
 # The minimum versions below are deliberate: they are the oldest supported releases, so
