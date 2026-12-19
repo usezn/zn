@@ -94,7 +94,10 @@
       "text": "zn-gate, on your machine",
       "originalText": "zn-gate, on your machine",
       "fontSize": 14,
-      "fontFamily": 2,
+      "fontFamily": 9,
+      "customData": {
+        "fontFamily": "Inter"
+      },
       "textAlign": "left",
       "verticalAlign": "top",
       "containerId": null,
@@ -192,7 +195,10 @@
       "text": "Untrusted",
       "originalText": "Untrusted",
       "fontSize": 17,
-      "fontFamily": 2,
+      "fontFamily": 9,
+      "customData": {
+        "fontFamily": "Inter"
+      },
       "textAlign": "center",
       "verticalAlign": "top",
       "containerId": null,
@@ -228,7 +234,10 @@
       "text": "input",
       "originalText": "input",
       "fontSize": 17,
-      "fontFamily": 2,
+      "fontFamily": 9,
+      "customData": {
+        "fontFamily": "Inter"
+      },
       "textAlign": "center",
       "verticalAlign": "top",
       "containerId": null,
@@ -264,7 +273,10 @@
       "text": "prompts, files,",
       "originalText": "prompts, files,",
       "fontSize": 13.5,
-      "fontFamily": 2,
+      "fontFamily": 9,
+      "customData": {
+        "fontFamily": "Inter"
+      },
       "textAlign": "center",
       "verticalAlign": "top",
       "containerId": null,
@@ -300,7 +312,10 @@
       "text": "web, MCP",
       "originalText": "web, MCP",
       "fontSize": 13.5,
-      "fontFamily": 2,
+      "fontFamily": 9,
+      "customData": {
+        "fontFamily": "Inter"
+      },
       "textAlign": "center",
       "verticalAlign": "top",
       "containerId": null,
@@ -398,7 +413,10 @@
       "text": "Agent",
       "originalText": "Agent",
       "fontSize": 17,
-      "fontFamily": 2,
+      "fontFamily": 9,
+      "customData": {
+        "fontFamily": "Inter"
+      },
       "textAlign": "center",
       "verticalAlign": "top",
       "containerId": null,
@@ -434,7 +452,10 @@
       "text": "and tools",
       "originalText": "and tools",
       "fontSize": 17,
-      "fontFamily": 2,
+      "fontFamily": 9,
+      "customData": {
+        "fontFamily": "Inter"
+      },
       "textAlign": "center",
       "verticalAlign": "top",
       "containerId": null,
@@ -470,7 +491,10 @@
       "text": "clean input,",
       "originalText": "clean input,",
       "fontSize": 13.5,
-      "fontFamily": 2,
+      "fontFamily": 9,
+      "customData": {
+        "fontFamily": "Inter"
+      },
       "textAlign": "center",
       "verticalAlign": "top",
       "containerId": null,
@@ -506,7 +530,10 @@
       "text": "redacted output",
       "originalText": "redacted output",
       "fontSize": 13.5,
-      "fontFamily": 2,
+      "fontFamily": 9,
+      "customData": {
+        "fontFamily": "Inter"
+      },
       "textAlign": "center",
       "verticalAlign": "top",
       "containerId": null,
@@ -604,7 +631,10 @@
       "text": "Prompt",
       "originalText": "Prompt",
       "fontSize": 17,
-      "fontFamily": 2,
+      "fontFamily": 9,
+      "customData": {
+        "fontFamily": "Inter"
+      },
       "textAlign": "center",
       "verticalAlign": "top",
       "containerId": null,
@@ -640,7 +670,10 @@
       "text": "analyze_prompt",
       "originalText": "analyze_prompt",
       "fontSize": 13.5,
-      "fontFamily": 2,
+      "fontFamily": 9,
+      "customData": {
+        "fontFamily": "Inter"
+      },
       "textAlign": "center",
       "verticalAlign": "top",
       "containerId": null,
@@ -738,7 +771,10 @@
       "text": "Tool",
       "originalText": "Tool",
       "fontSize": 17,
-      "fontFamily": 2,
+      "fontFamily": 9,
+      "customData": {
+        "fontFamily": "Inter"
+      },
       "textAlign": "center",
       "verticalAlign": "top",
       "containerId": null,
@@ -774,7 +810,10 @@
       "text": "call",
       "originalText": "call",
       "fontSize": 17,
-      "fontFamily": 2,
+      "fontFamily": 9,
+      "customData": {
+        "fontFamily": "Inter"
+      },
       "textAlign": "center",
       "verticalAlign": "top",
       "containerId": null,
@@ -810,7 +849,10 @@
       "text": "check_tool_call",
       "originalText": "check_tool_call",
       "fontSize": 13.5,
-      "fontFamily": 2,
+      "fontFamily": 9,
+      "customData": {
+        "fontFamily": "Inter"
+      },
       "textAlign": "center",
       "verticalAlign": "top",
       "containerId": null,
@@ -908,7 +950,10 @@
       "text": "Tool",
       "originalText": "Tool",
       "fontSize": 17,
-      "fontFamily": 2,
+      "fontFamily": 9,
+      "customData": {
+        "fontFamily": "Inter"
+      },
       "textAlign": "center",
       "verticalAlign": "top",
       "containerId": null,
@@ -944,7 +989,10 @@
       "text": "result",
       "originalText": "result",
       "fontSize": 17,
-      "fontFamily": 2,
+      "fontFamily": 9,
+      "customData": {
+        "fontFamily": "Inter"
+      },
       "textAlign": "center",
       "verticalAlign": "top",
       "containerId": null,
@@ -980,7 +1028,10 @@
       "text": "check_tool_result",
       "originalText": "check_tool_result",
       "fontSize": 13.5,
-      "fontFamily": 2,
+      "fontFamily": 9,
+      "customData": {
+        "fontFamily": "Inter"
+      },
       "textAlign": "center",
       "verticalAlign": "top",
       "containerId": null,
@@ -1016,7 +1067,10 @@
       "text": "used by all three checks",
       "originalText": "used by all three checks",
       "fontSize": 14,
-      "fontFamily": 2,
+      "fontFamily": 9,
+      "customData": {
+        "fontFamily": "Inter"
+      },
       "textAlign": "center",
       "verticalAlign": "top",
       "containerId": null,
@@ -1114,7 +1168,10 @@
       "text": "Rules",
       "originalText": "Rules",
       "fontSize": 15,
-      "fontFamily": 2,
+      "fontFamily": 9,
+      "customData": {
+        "fontFamily": "Inter"
+      },
       "textAlign": "center",
       "verticalAlign": "top",
       "containerId": null,
@@ -1150,7 +1207,10 @@
       "text": "engine",
       "originalText": "engine",
       "fontSize": 15,
-      "fontFamily": 2,
+      "fontFamily": 9,
+      "customData": {
+        "fontFamily": "Inter"
+      },
       "textAlign": "center",
       "verticalAlign": "top",
       "containerId": null,
@@ -1248,7 +1308,10 @@
       "text": "PII and secret",
       "originalText": "PII and secret",
       "fontSize": 15,
-      "fontFamily": 2,
+      "fontFamily": 9,
+      "customData": {
+        "fontFamily": "Inter"
+      },
       "textAlign": "center",
       "verticalAlign": "top",
       "containerId": null,
@@ -1284,7 +1347,10 @@
       "text": "scrubber",
       "originalText": "scrubber",
       "fontSize": 15,
-      "fontFamily": 2,
+      "fontFamily": 9,
+      "customData": {
+        "fontFamily": "Inter"
+      },
       "textAlign": "center",
       "verticalAlign": "top",
       "containerId": null,
@@ -1382,7 +1448,10 @@
       "text": "Encrypted",
       "originalText": "Encrypted",
       "fontSize": 15,
-      "fontFamily": 2,
+      "fontFamily": 9,
+      "customData": {
+        "fontFamily": "Inter"
+      },
       "textAlign": "center",
       "verticalAlign": "top",
       "containerId": null,
@@ -1418,7 +1487,10 @@
       "text": "vault",
       "originalText": "vault",
       "fontSize": 15,
-      "fontFamily": 2,
+      "fontFamily": 9,
+      "customData": {
+        "fontFamily": "Inter"
+      },
       "textAlign": "center",
       "verticalAlign": "top",
       "containerId": null,
@@ -1516,7 +1588,10 @@
       "text": "Hash-chained",
       "originalText": "Hash-chained",
       "fontSize": 15,
-      "fontFamily": 2,
+      "fontFamily": 9,
+      "customData": {
+        "fontFamily": "Inter"
+      },
       "textAlign": "center",
       "verticalAlign": "top",
       "containerId": null,
@@ -1552,7 +1627,10 @@
       "text": "audit log",
       "originalText": "audit log",
       "fontSize": 15,
-      "fontFamily": 2,
+      "fontFamily": 9,
+      "customData": {
+        "fontFamily": "Inter"
+      },
       "textAlign": "center",
       "verticalAlign": "top",
       "containerId": null,
@@ -1822,7 +1900,10 @@
       "text": "prompts only, detected secrets removed,",
       "originalText": "prompts only, detected secrets removed,",
       "fontSize": 14,
-      "fontFamily": 2,
+      "fontFamily": 9,
+      "customData": {
+        "fontFamily": "Inter"
+      },
       "textAlign": "left",
       "verticalAlign": "top",
       "containerId": null,
@@ -1858,7 +1939,10 @@
       "text": "only with ZN_CLOUD=1 and ZN_API_KEY",
       "originalText": "only with ZN_CLOUD=1 and ZN_API_KEY",
       "fontSize": 14,
-      "fontFamily": 2,
+      "fontFamily": 9,
+      "customData": {
+        "fontFamily": "Inter"
+      },
       "textAlign": "left",
       "verticalAlign": "top",
       "containerId": null,
@@ -1956,7 +2040,10 @@
       "text": "api.usezn.com",
       "originalText": "api.usezn.com",
       "fontSize": 17,
-      "fontFamily": 2,
+      "fontFamily": 9,
+      "customData": {
+        "fontFamily": "Inter"
+      },
       "textAlign": "left",
       "verticalAlign": "top",
       "containerId": null,
@@ -1992,7 +2079,10 @@
       "text": "Galvanize 3.1 classifier",
       "originalText": "Galvanize 3.1 classifier",
       "fontSize": 13.5,
-      "fontFamily": 2,
+      "fontFamily": 9,
+      "customData": {
+        "fontFamily": "Inter"
+      },
       "textAlign": "left",
       "verticalAlign": "top",
       "containerId": null,

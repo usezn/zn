@@ -94,7 +94,10 @@
       "text": "Your computer (host)",
       "originalText": "Your computer (host)",
       "fontSize": 14,
-      "fontFamily": 2,
+      "fontFamily": 9,
+      "customData": {
+        "fontFamily": "Inter"
+      },
       "textAlign": "left",
       "verticalAlign": "top",
       "containerId": null,
@@ -192,7 +195,10 @@
       "text": "Sandbox tool",
       "originalText": "Sandbox tool",
       "fontSize": 17,
-      "fontFamily": 2,
+      "fontFamily": 9,
+      "customData": {
+        "fontFamily": "Inter"
+      },
       "textAlign": "left",
       "verticalAlign": "top",
       "containerId": null,
@@ -228,7 +234,10 @@
       "text": "sbx or enclave",
       "originalText": "sbx or enclave",
       "fontSize": 13.5,
-      "fontFamily": 2,
+      "fontFamily": 9,
+      "customData": {
+        "fontFamily": "Inter"
+      },
       "textAlign": "left",
       "verticalAlign": "top",
       "containerId": null,
@@ -293,7 +302,10 @@
       "text": "Sandbox: own files, own processes, network policy",
       "originalText": "Sandbox: own files, own processes, network policy",
       "fontSize": 14,
-      "fontFamily": 2,
+      "fontFamily": 9,
+      "customData": {
+        "fontFamily": "Inter"
+      },
       "textAlign": "left",
       "verticalAlign": "top",
       "containerId": null,
@@ -391,7 +403,10 @@
       "text": "Coding agent",
       "originalText": "Coding agent",
       "fontSize": 17,
-      "fontFamily": 2,
+      "fontFamily": 9,
+      "customData": {
+        "fontFamily": "Inter"
+      },
       "textAlign": "left",
       "verticalAlign": "top",
       "containerId": null,
@@ -489,7 +504,10 @@
       "text": "zn-gate hook",
       "originalText": "zn-gate hook",
       "fontSize": 17,
-      "fontFamily": 2,
+      "fontFamily": 9,
+      "customData": {
+        "fontFamily": "Inter"
+      },
       "textAlign": "left",
       "verticalAlign": "top",
       "containerId": null,
@@ -525,7 +543,10 @@
       "text": "PreToolUse, PostToolUse",
       "originalText": "PreToolUse, PostToolUse",
       "fontSize": 13.5,
-      "fontFamily": 2,
+      "fontFamily": 9,
+      "customData": {
+        "fontFamily": "Inter"
+      },
       "textAlign": "left",
       "verticalAlign": "top",
       "containerId": null,
@@ -623,7 +644,10 @@
       "text": "Internet",
       "originalText": "Internet",
       "fontSize": 17,
-      "fontFamily": 2,
+      "fontFamily": 9,
+      "customData": {
+        "fontFamily": "Inter"
+      },
       "textAlign": "center",
       "verticalAlign": "top",
       "containerId": null,
@@ -698,7 +722,10 @@
       "text": "starts",
       "originalText": "starts",
       "fontSize": 14,
-      "fontFamily": 2,
+      "fontFamily": 9,
+      "customData": {
+        "fontFamily": "Inter"
+      },
       "textAlign": "left",
       "verticalAlign": "top",
       "containerId": null,
@@ -773,7 +800,10 @@
       "text": "Tool call",
       "originalText": "Tool call",
       "fontSize": 14,
-      "fontFamily": 2,
+      "fontFamily": 9,
+      "customData": {
+        "fontFamily": "Inter"
+      },
       "textAlign": "center",
       "verticalAlign": "top",
       "containerId": null,
@@ -848,7 +878,10 @@
       "text": "Network",
       "originalText": "Network",
       "fontSize": 14,
-      "fontFamily": 2,
+      "fontFamily": 9,
+      "customData": {
+        "fontFamily": "Inter"
+      },
       "textAlign": "center",
       "verticalAlign": "top",
       "containerId": null,
@@ -884,7 +917,10 @@
       "text": "policy *",
       "originalText": "policy *",
       "fontSize": 14,
-      "fontFamily": 2,
+      "fontFamily": 9,
+      "customData": {
+        "fontFamily": "Inter"
+      },
       "textAlign": "center",
       "verticalAlign": "top",
       "containerId": null,
@@ -920,7 +956,10 @@
       "text": "* Check the effective rules with sbx policy ls; agent kits can add allow rules.",
       "originalText": "* Check the effective rules with sbx policy ls; agent kits can add allow rules.",
       "fontSize": 13.5,
-      "fontFamily": 2,
+      "fontFamily": 9,
+      "customData": {
+        "fontFamily": "Inter"
+      },
       "textAlign": "left",
       "verticalAlign": "top",
       "containerId": null,
@@ -956,7 +995,10 @@
       "text": "Enclave's QEMU backend has no network restrictions.",
       "originalText": "Enclave's QEMU backend has no network restrictions.",
       "fontSize": 13.5,
-      "fontFamily": 2,
+      "fontFamily": 9,
+      "customData": {
+        "fontFamily": "Inter"
+      },
       "textAlign": "left",
       "verticalAlign": "top",
       "containerId": null,

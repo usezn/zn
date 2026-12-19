@@ -94,7 +94,10 @@
       "text": "AI agent",
       "originalText": "AI agent",
       "fontSize": 17,
-      "fontFamily": 2,
+      "fontFamily": 9,
+      "customData": {
+        "fontFamily": "Inter"
+      },
       "textAlign": "center",
       "verticalAlign": "top",
       "containerId": null,
@@ -130,7 +133,10 @@
       "text": "your coding agent",
       "originalText": "your coding agent",
       "fontSize": 14.5,
-      "fontFamily": 2,
+      "fontFamily": 9,
+      "customData": {
+        "fontFamily": "Inter"
+      },
       "textAlign": "center",
       "verticalAlign": "top",
       "containerId": null,
@@ -228,7 +234,10 @@
       "text": "zn-gate",
       "originalText": "zn-gate",
       "fontSize": 17,
-      "fontFamily": 2,
+      "fontFamily": 9,
+      "customData": {
+        "fontFamily": "Inter"
+      },
       "textAlign": "center",
       "verticalAlign": "top",
       "containerId": null,
@@ -264,7 +273,10 @@
       "text": "on your machine",
       "originalText": "on your machine",
       "fontSize": 14.5,
-      "fontFamily": 2,
+      "fontFamily": 9,
+      "customData": {
+        "fontFamily": "Inter"
+      },
       "textAlign": "center",
       "verticalAlign": "top",
       "containerId": null,
@@ -362,7 +374,10 @@
       "text": ".env",
       "originalText": ".env",
       "fontSize": 17,
-      "fontFamily": 2,
+      "fontFamily": 9,
+      "customData": {
+        "fontFamily": "Inter"
+      },
       "textAlign": "center",
       "verticalAlign": "top",
       "containerId": null,
@@ -398,7 +413,10 @@
       "text": "real values inside",
       "originalText": "real values inside",
       "fontSize": 14.5,
-      "fontFamily": 2,
+      "fontFamily": 9,
+      "customData": {
+        "fontFamily": "Inter"
+      },
       "textAlign": "center",
       "verticalAlign": "top",
       "containerId": null,
@@ -473,7 +491,10 @@
       "text": "Read .env",
       "originalText": "Read .env",
       "fontSize": 15,
-      "fontFamily": 2,
+      "fontFamily": 9,
+      "customData": {
+        "fontFamily": "Inter"
+      },
       "textAlign": "center",
       "verticalAlign": "top",
       "containerId": null,
@@ -626,7 +647,10 @@
       "text": "never read",
       "originalText": "never read",
       "fontSize": 15,
-      "fontFamily": 2,
+      "fontFamily": 9,
+      "customData": {
+        "fontFamily": "Inter"
+      },
       "textAlign": "center",
       "verticalAlign": "top",
       "containerId": null,
@@ -724,7 +748,10 @@
       "text": "What the agent is told instead",
       "originalText": "What the agent is told instead",
       "fontSize": 17,
-      "fontFamily": 2,
+      "fontFamily": 9,
+      "customData": {
+        "fontFamily": "Inter"
+      },
       "textAlign": "left",
       "verticalAlign": "top",
       "containerId": null,
@@ -760,7 +787,10 @@
       "text": "zn: .env holds plain-text secrets. Ask the user to run `zn env shadow .env` in their terminal: it",
       "originalText": "zn: .env holds plain-text secrets. Ask the user to run `zn env shadow .env` in their terminal: it",
       "fontSize": 15,
-      "fontFamily": 2,
+      "fontFamily": 9,
+      "customData": {
+        "fontFamily": "Inter"
+      },
       "textAlign": "left",
       "verticalAlign": "top",
       "containerId": null,
@@ -796,7 +826,10 @@
       "text": "moves the values to the local vault and leaves __ZN_<NAME>__ markers you can read and use.",
       "originalText": "moves the values to the local vault and leaves __ZN_<NAME>__ markers you can read and use.",
       "fontSize": 15,
-      "fontFamily": 2,
+      "fontFamily": 9,
+      "customData": {
+        "fontFamily": "Inter"
+      },
       "textAlign": "left",
       "verticalAlign": "top",
       "containerId": null,
@@ -871,7 +904,10 @@
       "text": "Blocked before the read",
       "originalText": "Blocked before the read",
       "fontSize": 15,
-      "fontFamily": 2,
+      "fontFamily": 9,
+      "customData": {
+        "fontFamily": "Inter"
+      },
       "textAlign": "left",
       "verticalAlign": "top",
       "containerId": null,
@@ -946,7 +982,10 @@
       "text": "The agent carries on",
       "originalText": "The agent carries on",
       "fontSize": 15,
-      "fontFamily": 2,
+      "fontFamily": 9,
+      "customData": {
+        "fontFamily": "Inter"
+      },
       "textAlign": "left",
       "verticalAlign": "top",
       "containerId": null,
@@ -982,7 +1021,10 @@
       "text": "On Windows the message names the .cmd form: zn.cmd env shadow .env",
       "originalText": "On Windows the message names the .cmd form: zn.cmd env shadow .env",
       "fontSize": 13,
-      "fontFamily": 2,
+      "fontFamily": 9,
+      "customData": {
+        "fontFamily": "Inter"
+      },
       "textAlign": "left",
       "verticalAlign": "top",
       "containerId": null,

@@ -211,7 +211,10 @@
       "text": "Agent",
       "originalText": "Agent",
       "fontSize": 17,
-      "fontFamily": 2,
+      "fontFamily": 9,
+      "customData": {
+        "fontFamily": "Inter"
+      },
       "textAlign": "left",
       "verticalAlign": "top",
       "containerId": null,
@@ -309,7 +312,10 @@
       "text": "zn-gate",
       "originalText": "zn-gate",
       "fontSize": 17,
-      "fontFamily": 2,
+      "fontFamily": 9,
+      "customData": {
+        "fontFamily": "Inter"
+      },
       "textAlign": "left",
       "verticalAlign": "top",
       "containerId": null,
@@ -345,7 +351,10 @@
       "text": "on your machine",
       "originalText": "on your machine",
       "fontSize": 13.5,
-      "fontFamily": 2,
+      "fontFamily": 9,
+      "customData": {
+        "fontFamily": "Inter"
+      },
       "textAlign": "left",
       "verticalAlign": "top",
       "containerId": null,
@@ -443,7 +452,10 @@
       "text": "Tool or",
       "originalText": "Tool or",
       "fontSize": 17,
-      "fontFamily": 2,
+      "fontFamily": 9,
+      "customData": {
+        "fontFamily": "Inter"
+      },
       "textAlign": "left",
       "verticalAlign": "top",
       "containerId": null,
@@ -479,7 +491,10 @@
       "text": "MCP server",
       "originalText": "MCP server",
       "fontSize": 17,
-      "fontFamily": 2,
+      "fontFamily": 9,
+      "customData": {
+        "fontFamily": "Inter"
+      },
       "textAlign": "left",
       "verticalAlign": "top",
       "containerId": null,
@@ -554,7 +569,10 @@
       "text": "analyze_prompt",
       "originalText": "analyze_prompt",
       "fontSize": 14,
-      "fontFamily": 2,
+      "fontFamily": 9,
+      "customData": {
+        "fontFamily": "Inter"
+      },
       "textAlign": "center",
       "verticalAlign": "top",
       "containerId": null,
@@ -629,7 +647,10 @@
       "text": "allow, or block with the rule that fired",
       "originalText": "allow, or block with the rule that fired",
       "fontSize": 14,
-      "fontFamily": 2,
+      "fontFamily": 9,
+      "customData": {
+        "fontFamily": "Inter"
+      },
       "textAlign": "center",
       "verticalAlign": "top",
       "containerId": null,
@@ -704,7 +725,10 @@
       "text": "check_tool_call (name, arguments)",
       "originalText": "check_tool_call (name, arguments)",
       "fontSize": 14,
-      "fontFamily": 2,
+      "fontFamily": 9,
+      "customData": {
+        "fontFamily": "Inter"
+      },
       "textAlign": "center",
       "verticalAlign": "top",
       "containerId": null,
@@ -779,7 +803,10 @@
       "text": "allow with secrets masked, or block",
       "originalText": "allow with secrets masked, or block",
       "fontSize": 14,
-      "fontFamily": 2,
+      "fontFamily": 9,
+      "customData": {
+        "fontFamily": "Inter"
+      },
       "textAlign": "center",
       "verticalAlign": "top",
       "containerId": null,
@@ -854,7 +881,10 @@
       "text": "run the tool",
       "originalText": "run the tool",
       "fontSize": 14,
-      "fontFamily": 2,
+      "fontFamily": 9,
+      "customData": {
+        "fontFamily": "Inter"
+      },
       "textAlign": "center",
       "verticalAlign": "top",
       "containerId": null,
@@ -929,7 +959,10 @@
       "text": "output (check_tool_result,",
       "originalText": "output (check_tool_result,",
       "fontSize": 14,
-      "fontFamily": 2,
+      "fontFamily": 9,
+      "customData": {
+        "fontFamily": "Inter"
+      },
       "textAlign": "center",
       "verticalAlign": "top",
       "containerId": null,
@@ -965,7 +998,10 @@
       "text": "or through shield)",
       "originalText": "or through shield)",
       "fontSize": 14,
-      "fontFamily": 2,
+      "fontFamily": 9,
+      "customData": {
+        "fontFamily": "Inter"
+      },
       "textAlign": "center",
       "verticalAlign": "top",
       "containerId": null,
@@ -1040,7 +1076,10 @@
       "text": "output with secrets redacted, or",
       "originalText": "output with secrets redacted, or",
       "fontSize": 14,
-      "fontFamily": 2,
+      "fontFamily": 9,
+      "customData": {
+        "fontFamily": "Inter"
+      },
       "textAlign": "center",
       "verticalAlign": "top",
       "containerId": null,
@@ -1076,7 +1115,10 @@
       "text": "neutralized if it carries an injection",
       "originalText": "neutralized if it carries an injection",
       "fontSize": 14,
-      "fontFamily": 2,
+      "fontFamily": 9,
+      "customData": {
+        "fontFamily": "Inter"
+      },
       "textAlign": "center",
       "verticalAlign": "top",
       "containerId": null,
