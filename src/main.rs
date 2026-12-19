@@ -5710,3 +5710,360 @@ mod log_filter_tests {
         assert!(!d.iter().any(|x| x == "h2=info"), "{d:?}");
     }
 }
+
+/// The admin endpoints of the gateway (tenants, consensus, policies) answer
+/// "Forbidden" to every role except SuperAdmin, and a refused call changes
+/// nothing.
+#[cfg(test)]
+mod admin_refusal_tests {
+    use super::audit_isolation_tests::test_state;
+    use super::*;
+    use axum::extract::FromRequest;
+    use serde_json::{json, Value};
+    use std::path::PathBuf;
+
+    const NOT_SUPER_ADMIN: [TenantRole; 4] = [
+        TenantRole::Admin,
+        TenantRole::User,
+        TenantRole::Viewer,
+        TenantRole::Blocked,
+    ];
+    const WASM: &[u8] = b"\0asm\x01\0\0\0";
+
+    fn forbidden() -> Value {
+        json!({"status": "error", "error": "Forbidden: SuperAdmin role required"})
+    }
+
+    fn caller(role: TenantRole) -> axum::Extension<TenantContext> {
+        axum::Extension(TenantContext {
+            id: "id-caller".to_string(),
+            name: "org-caller".to_string(),
+            namespace: "ns-caller".to_string(),
+            role,
+        })
+    }
+
+    fn super_admin() -> axum::Extension<TenantContext> {
+        caller(TenantRole::SuperAdmin)
+    }
+
+    fn st(state: &AppState) -> axum::extract::State<AppState> {
+        axum::extract::State(state.clone())
+    }
+
+    /// A state whose policy folder holds the given policies, loaded.
+    fn state_with_policies(
+        names: &[&str],
+        enforced: bool,
+    ) -> (AppState, tempfile::TempDir, PathBuf) {
+        let (mut state, dir) = test_state(None);
+        let policies = dir.path().join("policies");
+        std::fs::create_dir_all(&policies).unwrap();
+        for n in names {
+            std::fs::write(policies.join(format!("{n}.wasm")), WASM).unwrap();
+        }
+        let mut cfg = (*state.config).clone();
+        cfg.engine.policy_dir = policies.to_string_lossy().into_owned();
+        state.config = Arc::new(cfg);
+        let allowed_hashes = if enforced {
+            use sha2::{Digest, Sha256};
+            vec![hex::encode(Sha256::digest(WASM))]
+        } else {
+            vec![]
+        };
+        state.engine = Arc::new(
+            ZnEngine::new(zn::engine::ZnEngineConfig {
+                gas_limit: 10_000_000,
+                memory_limit: 10 * 1024 * 1024,
+                timeout_ms: 50,
+                allowed_hashes,
+                signing_public_key: None,
+            })
+            .expect("engine"),
+        );
+        state.engine.load_all_policies(&policies).expect("load");
+        assert_eq!(state.engine.policy_count(), names.len());
+        (state, dir, policies)
+    }
+
+    fn state_with_consensus() -> AppState {
+        let (mut state, _dir) = test_state(None);
+        state.consensus = Arc::new(zn::engine::consensus::ConsensusManager::new(
+            zn::config::ConsensusConfig {
+                enabled: true,
+                critical_tools: vec!["wire_*".to_string()],
+                required_signatures: 2,
+                ..Default::default()
+            },
+        ));
+        state
+    }
+
+    async fn upload(
+        state: &AppState,
+        role: TenantRole,
+        file_name: &str,
+        data: &[u8],
+    ) -> serde_json::Value {
+        let mut body = format!(
+            "--XB\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{file_name}\"\r\nContent-Type: application/octet-stream\r\n\r\n"
+        )
+        .into_bytes();
+        body.extend_from_slice(data);
+        body.extend_from_slice(b"\r\n--XB--\r\n");
+        let request = axum::http::Request::builder()
+            .method("POST")
+            .header("content-type", "multipart/form-data; boundary=XB")
+            .body(axum::body::Body::from(body))
+            .unwrap();
+        let multipart = Multipart::from_request(request, &())
+            .await
+            .expect("multipart");
+        policies_upload_handler(st(state), caller(role), multipart)
+            .await
+            .0
+    }
+
+    #[tokio::test]
+    async fn policies_list_is_refused_to_every_role_but_super_admin() {
+        let (state, _dir, _policies) = state_with_policies(&["one"], false);
+        for role in NOT_SUPER_ADMIN {
+            let res = policies_handler(st(&state), caller(role)).await.0;
+            assert_eq!(res, forbidden(), "{role:?}");
+        }
+        let res = policies_handler(st(&state), super_admin()).await.0;
+        assert_eq!(res["status"], "ok");
+        assert_eq!(res["count"], 1);
+    }
+
+    #[tokio::test]
+    async fn tenants_list_is_refused_to_every_role_but_super_admin() {
+        let (state, _dir) = test_state(None);
+        state
+            .tenants
+            .create_tenant("org-listed", "ns-listed", "example-key-listed")
+            .unwrap();
+        for role in NOT_SUPER_ADMIN {
+            let res = tenants_list_handler(st(&state), caller(role)).await.0;
+            assert_eq!(res, forbidden(), "{role:?}");
+        }
+        let res = tenants_list_handler(st(&state), super_admin()).await.0;
+        assert_eq!(res["status"], "ok");
+        assert!(!res["tenants"].as_array().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn tenants_create_is_refused_to_every_role_but_super_admin() {
+        let (state, _dir) = test_state(None);
+        let before = state.tenants.list_tenants().unwrap().len();
+        let request = |ns: &str| {
+            axum::Json(CreateTenantRequest {
+                name: format!("org-{ns}"),
+                namespace: ns.to_string(),
+                api_key: format!("example-key-{ns}"),
+            })
+        };
+        for role in NOT_SUPER_ADMIN {
+            let (status, body) =
+                tenants_create_handler(st(&state), caller(role), request("refused")).await;
+            assert_eq!(status, axum::http::StatusCode::FORBIDDEN, "{role:?}");
+            assert_eq!(body.0, forbidden(), "{role:?}");
+            assert_eq!(state.tenants.list_tenants().unwrap().len(), before);
+            // The key of the refused call was not stored either.
+            assert!(state
+                .tenants
+                .find_by_api_key("example-key-refused")
+                .unwrap()
+                .is_none());
+        }
+        let (status, body) =
+            tenants_create_handler(st(&state), super_admin(), request("allowed")).await;
+        assert_eq!(status, axum::http::StatusCode::OK);
+        assert_eq!(body.0["status"], "ok");
+        assert_eq!(state.tenants.list_tenants().unwrap().len(), before + 1);
+        assert!(state
+            .tenants
+            .find_by_api_key("example-key-allowed")
+            .unwrap()
+            .is_some());
+    }
+
+    #[tokio::test]
+    async fn consensus_list_is_refused_to_every_role_but_super_admin() {
+        let state = state_with_consensus();
+        state
+            .consensus
+            .propose_action("ns", "agent", "wire_funds", "{}")
+            .unwrap();
+        for role in NOT_SUPER_ADMIN {
+            let res = consensus_list_handler(st(&state), caller(role)).await.0;
+            assert_eq!(res, forbidden(), "{role:?}");
+        }
+        let res = consensus_list_handler(st(&state), super_admin()).await.0;
+        assert_eq!(res["status"], "ok");
+        assert_eq!(res["count"], 1);
+    }
+
+    #[tokio::test]
+    async fn consensus_sign_is_refused_to_every_role_but_super_admin() {
+        let state = state_with_consensus();
+        let id = state
+            .consensus
+            .propose_action("ns", "agent", "wire_funds", "{}")
+            .unwrap();
+        for role in NOT_SUPER_ADMIN {
+            let res = consensus_sign_handler(
+                st(&state),
+                caller(role),
+                axum::Json(SignRequest {
+                    action_id: id.clone(),
+                }),
+            )
+            .await
+            .0;
+            assert_eq!(res, forbidden(), "{role:?}");
+            let pending = state.consensus.list_pending();
+            assert_eq!(pending.len(), 1);
+            assert!(pending[0].signatures.is_empty(), "{role:?} signed");
+        }
+        let res = consensus_sign_handler(
+            st(&state),
+            super_admin(),
+            axum::Json(SignRequest { action_id: id }),
+        )
+        .await
+        .0;
+        assert_eq!(res["status"], "ok", "{res}");
+        assert_eq!(state.consensus.list_pending()[0].signatures.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn consensus_deny_is_refused_to_every_role_but_super_admin() {
+        let state = state_with_consensus();
+        let id = state
+            .consensus
+            .propose_action("ns", "agent", "wire_funds", "{}")
+            .unwrap();
+        for role in NOT_SUPER_ADMIN {
+            let res = consensus_deny_handler(
+                st(&state),
+                caller(role),
+                axum::Json(DenyRequest {
+                    action_id: id.clone(),
+                    reason: "example reason".to_string(),
+                }),
+            )
+            .await
+            .0;
+            assert_eq!(res, forbidden(), "{role:?}");
+            assert_eq!(state.consensus.list_pending().len(), 1, "{role:?} denied");
+        }
+        let res = consensus_deny_handler(
+            st(&state),
+            super_admin(),
+            axum::Json(DenyRequest {
+                action_id: id,
+                reason: "example reason".to_string(),
+            }),
+        )
+        .await
+        .0;
+        assert_eq!(res["status"], "ok", "{res}");
+        assert!(state.consensus.list_pending().is_empty());
+    }
+
+    #[tokio::test]
+    async fn policy_upload_is_refused_to_every_role_but_super_admin() {
+        let (state, _dir, policies) = state_with_policies(&["one"], false);
+        for role in NOT_SUPER_ADMIN {
+            let res = upload(&state, role, "extra.wasm", WASM).await;
+            assert_eq!(res, forbidden(), "{role:?}");
+            assert!(!policies.join("extra.wasm").exists(), "{role:?} stored");
+            assert!(!state.engine._has_policy("extra"), "{role:?} registered");
+        }
+        assert_eq!(state.engine.policy_count(), 1);
+
+        let res = upload(&state, TenantRole::SuperAdmin, "extra.wasm", WASM).await;
+        assert_eq!(res["status"], "ok", "{res}");
+        assert!(policies.join("extra.wasm").exists());
+        assert!(state.engine._has_policy("extra"));
+    }
+
+    #[tokio::test]
+    async fn policy_upload_refuses_names_that_are_not_wasm_files() {
+        let (state, _dir, policies) = state_with_policies(&["one"], false);
+        let res = upload(&state, TenantRole::SuperAdmin, "notes.txt", WASM).await;
+        assert_eq!(
+            res,
+            json!({"status": "error", "error": "Only .wasm files are allowed"})
+        );
+        // The check is on the suffix: a name without it, or with it hidden
+        // behind another one, is refused too.
+        for name in ["policy", "policy.wasm.txt", "policy.WASM"] {
+            let res = upload(&state, TenantRole::SuperAdmin, name, WASM).await;
+            assert_eq!(res["status"], "error", "{name}");
+            assert_eq!(res["error"], "Only .wasm files are allowed", "{name}");
+        }
+        let mut files: Vec<_> = std::fs::read_dir(&policies)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        files.sort();
+        assert_eq!(files, vec!["one.wasm".to_string()]);
+        assert_eq!(state.engine.policy_count(), 1);
+    }
+
+    #[tokio::test]
+    async fn policy_delete_is_refused_to_every_role_but_super_admin() {
+        let (state, _dir, policies) = state_with_policies(&["one", "two"], false);
+        for role in NOT_SUPER_ADMIN {
+            let res = policies_delete_handler(
+                st(&state),
+                caller(role),
+                axum::Json(DeletePolicyRequest {
+                    name: "one".to_string(),
+                }),
+            )
+            .await
+            .0;
+            assert_eq!(res, forbidden(), "{role:?}");
+            assert!(policies.join("one.wasm").exists(), "{role:?} deleted");
+            assert!(state.engine._has_policy("one"), "{role:?} unregistered");
+        }
+        assert_eq!(state.engine.policy_count(), 2);
+
+        let res = policies_delete_handler(
+            st(&state),
+            super_admin(),
+            axum::Json(DeletePolicyRequest {
+                name: "one".to_string(),
+            }),
+        )
+        .await
+        .0;
+        assert_eq!(res["status"], "ok", "{res}");
+        assert!(!policies.join("one.wasm").exists());
+        assert!(!state.engine._has_policy("one"));
+    }
+
+    #[tokio::test]
+    async fn policy_delete_refuses_the_last_policy_even_for_super_admin() {
+        let (state, _dir, policies) = state_with_policies(&["only"], true);
+        let res = policies_delete_handler(
+            st(&state),
+            super_admin(),
+            axum::Json(DeletePolicyRequest {
+                name: "only".to_string(),
+            }),
+        )
+        .await
+        .0;
+        assert_eq!(res["status"], "error", "{res}");
+        assert!(res["error"]
+            .as_str()
+            .unwrap()
+            .contains("last loaded policy"));
+        assert!(policies.join("only.wasm").exists());
+        assert!(state.engine._has_policy("only"));
+    }
+}

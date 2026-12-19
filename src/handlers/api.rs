@@ -431,4 +431,152 @@ mod tests {
         assert_eq!(res.0["status"], "error");
         assert_eq!(res.0["error"], "Forbidden: SuperAdmin role required");
     }
+
+    const NOT_SUPER_ADMIN: [TenantRole; 4] = [
+        TenantRole::Admin,
+        TenantRole::User,
+        TenantRole::Viewer,
+        TenantRole::Blocked,
+    ];
+
+    fn caller(role: TenantRole) -> TenantContext {
+        TenantContext {
+            id: "id-caller".to_string(),
+            name: "org-caller".to_string(),
+            namespace: "ns-caller".to_string(),
+            role,
+        }
+    }
+
+    fn forbidden() -> Value {
+        json!({"status": "error", "error": "Forbidden: SuperAdmin role required"})
+    }
+
+    fn state_with_consensus() -> ApiState {
+        let mut state = setup_test_state();
+        state.consensus = Arc::new(crate::engine::consensus::ConsensusManager::new(
+            ConsensusConfig {
+                enabled: true,
+                critical_tools: vec!["wire_*".to_string()],
+                required_signatures: 2,
+                ..Default::default()
+            },
+        ));
+        state
+    }
+
+    #[tokio::test]
+    async fn policies_list_refuses_every_role_but_super_admin() {
+        let state = setup_test_state();
+        for role in NOT_SUPER_ADMIN {
+            let res = policies_list(State(state.clone()), Extension(caller(role))).await;
+            assert_eq!(res.0, forbidden(), "{role:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn tenants_list_refuses_every_role_but_super_admin() {
+        let state = setup_test_state();
+        let seeded = state.tenants.list_tenants().unwrap().len();
+        state
+            .tenants
+            .create_tenant("org-listed", "ns-listed", "example-key-listed")
+            .unwrap();
+        for role in NOT_SUPER_ADMIN {
+            let res = tenants_list(State(state.clone()), Extension(caller(role))).await;
+            assert_eq!(res.0, forbidden(), "{role:?}");
+        }
+        let res = tenants_list(State(state), Extension(super_admin_tenant())).await;
+        assert_eq!(res.0["status"], "ok");
+        assert_eq!(res.0["count"], seeded + 1);
+    }
+
+    #[tokio::test]
+    async fn tenants_create_refuses_every_role_but_super_admin_and_stores_nothing() {
+        let state = setup_test_state();
+        let before = state.tenants.list_tenants().unwrap().len();
+        for role in NOT_SUPER_ADMIN {
+            let (status, body) = tenants_create(
+                State(state.clone()),
+                Extension(caller(role)),
+                axum::Json(CreateTenantRequest {
+                    name: "org-refused".to_string(),
+                    namespace: "ns-refused".to_string(),
+                    api_key: "example-key-refused".to_string(),
+                }),
+            )
+            .await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{role:?}");
+            assert_eq!(body.0, forbidden(), "{role:?}");
+            assert_eq!(state.tenants.list_tenants().unwrap().len(), before);
+            assert!(state
+                .tenants
+                .find_by_api_key("example-key-refused")
+                .unwrap()
+                .is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn consensus_handlers_refuse_every_role_but_super_admin_and_change_nothing() {
+        let state = state_with_consensus();
+        let id = state
+            .consensus
+            .propose_action("ns", "agent", "wire_funds", "{}")
+            .unwrap();
+        for role in NOT_SUPER_ADMIN {
+            let res = consensus_list(State(state.clone()), Extension(caller(role))).await;
+            assert_eq!(res.0, forbidden(), "list {role:?}");
+
+            let res = consensus_sign(
+                State(state.clone()),
+                Extension(caller(role)),
+                axum::Json(SignRequest {
+                    action_id: id.clone(),
+                    witness_name: None,
+                }),
+            )
+            .await;
+            assert_eq!(res.0, forbidden(), "sign {role:?}");
+
+            let res = consensus_deny(
+                State(state.clone()),
+                Extension(caller(role)),
+                axum::Json(DenyRequest {
+                    action_id: id.clone(),
+                    reason: "example reason".to_string(),
+                }),
+            )
+            .await;
+            assert_eq!(res.0, forbidden(), "deny {role:?}");
+
+            let pending = state.consensus.list_pending();
+            assert_eq!(pending.len(), 1, "{role:?} denied the action");
+            assert!(pending[0].signatures.is_empty(), "{role:?} signed");
+        }
+
+        // SuperAdmin signs, then denies.
+        let res = consensus_sign(
+            State(state.clone()),
+            Extension(super_admin_tenant()),
+            axum::Json(SignRequest {
+                action_id: id.clone(),
+                witness_name: None,
+            }),
+        )
+        .await;
+        assert_eq!(res.0["status"], "ok", "{}", res.0);
+        assert_eq!(state.consensus.list_pending()[0].signatures.len(), 1);
+        let res = consensus_deny(
+            State(state.clone()),
+            Extension(super_admin_tenant()),
+            axum::Json(DenyRequest {
+                action_id: id,
+                reason: "example reason".to_string(),
+            }),
+        )
+        .await;
+        assert_eq!(res.0["status"], "ok", "{}", res.0);
+        assert!(state.consensus.list_pending().is_empty());
+    }
 }
