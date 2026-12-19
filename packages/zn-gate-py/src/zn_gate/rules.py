@@ -1,6 +1,6 @@
 """
 zn deterministic rules engine - Python stdlib implementation.
-RULES_VERSION: 2026-12-04.6
+RULES_VERSION: 2026-12-19.3
 Zero external dependencies. Pure Python stdlib.
 
 The pattern constants in this module compile on first use: they are lazy proxies with the re.Pattern
@@ -53,7 +53,7 @@ from ._result_screen import (
 
 _BYTES_TYPES = (bytes, bytearray, memoryview)
 
-RULES_VERSION = "2026-12-04.6"
+RULES_VERSION = "2026-12-19.3"
 
 # Word boundaries are written as explicit ASCII lookarounds, not \b: Python's \b
 # is Unicode, JavaScript's is ASCII-only. Same patterns as rules.js.
@@ -757,7 +757,9 @@ SENSITIVE_PATH_TEXT_RE = _rc(r"""(?:^|[\s"'`(\[@,\/\\])(?:~|\/home\/[^\t\n\f\r \
 CMD_READER_RE = _rc(r"""(?:^|[\s;&|("'`])(?:cmd(?:\.exe)?|type|more|findstr|copy)(?=[\s"']|$)""", re.IGNORECASE)
 CMD_PERCENT_UNIT_RE = _rc(r'%[^%!:\r\n]+(?::[^%!\r\n]*)?%')
 CMD_SET_RE = _rc(r"""(?:^|[\s&|(])set\s+"?([A-Za-z_][A-Za-z0-9_]*)=([^&|"\r\n]*)"?""", re.IGNORECASE)
-CMD_NAMED_PERCENT_RE = _rc(r'%([A-Za-z_][A-Za-z0-9_]*)%')
+CMD_NAMED_VARIABLE_RE = _rc(r'%([A-Za-z_][A-Za-z0-9_]*)%|!([A-Za-z_][A-Za-z0-9_]*)!')
+CMD_EXPAND_MIN_OUTPUT = 8192
+CMD_EXPAND_OVERFLOW_MARKER = '\n.env'
 CMD_C_QUOTED_RE = _rc(r'(\/[ck]\s+)"([\s\S]*)"(\s*)$', re.IGNORECASE)
 CMD_KNOWN_UNIT_RE = _rc(r'^%(?:userprofile|homepath|homedrive|home|cd)%$', re.IGNORECASE)
 
@@ -802,23 +804,43 @@ def _drop_cmd_carets(text: str) -> str:
 
 
 def _expand_cmd_percent(text: str) -> str:
-    """%NAME% of a variable the same text sets (set X=.env) becomes its value; every other % unit is taken out."""
+    """%NAME% or !NAME! (delayed expansion) of a variable the same text sets (set X=.env) becomes its value; every other % unit is taken out.
+
+    A !NAME! with no matching set is left alone, so "echo Hello!" stays as it is. The expansion is bounded: past twice the input
+    (at least CMD_EXPAND_MIN_OUTPUT characters) it stops and appends a line that names a .env file, so it fails closed."""
     variables: Dict[str, str] = {}
     for m in CMD_SET_RE.finditer(text):
         variables[m.group(1).lower()] = re.sub(r'\s+$', '', m.group(2))
     known = text
     if variables:
-        known = CMD_NAMED_PERCENT_RE.sub(lambda m: variables.get(m.group(1).lower(), m.group(0)), text)
+        cap = max(len(text), CMD_EXPAND_MIN_OUTPUT) * 2
+        used = [len(text)]
+        overflow = [False]
+
+        def sub(m: 're.Match[str]') -> str:
+            name = (m.group(1) or m.group(2)).lower()
+            value = variables.get(name)
+            if value is None or overflow[0]:
+                return m.group(0)
+            used[0] += len(value) - len(m.group(0))
+            if used[0] > cap:
+                overflow[0] = True
+                return m.group(0)
+            return value
+
+        known = CMD_NAMED_VARIABLE_RE.sub(sub, text)
+        if overflow[0]:
+            known += CMD_EXPAND_OVERFLOW_MARKER
     return CMD_PERCENT_UNIT_RE.sub(lambda m: m.group(0) if CMD_KNOWN_UNIT_RE.search(m.group(0)) else '', known)
 
 
 def _cmd_readings(text: str) -> List[str]:
     out: List[str] = []
-    if ('^' not in text and '%' not in text) or CMD_READER_RE.search(text) is None:
+    if ('^' not in text and '%' not in text and '!' not in text) or CMD_READER_RE.search(text) is None:
         return out
     unwrapped = CMD_C_QUOTED_RE.sub(lambda m: m.group(1) + m.group(2) + m.group(3), text)
     views = [unwrapped]
-    if '%' in text:
+    if '%' in text or '!' in text:
         views.append(_expand_cmd_percent(unwrapped))
     for v in views:
         if v != text:
