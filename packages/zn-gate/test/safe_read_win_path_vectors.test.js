@@ -74,7 +74,10 @@ test('safe read: every vector gives the shared decision', { skip: !posix && 'POS
 test('win spellings: normalizeWin32Spelling and dropStreamsAndDots give the shared answers', () => {
   for (const v of vectors.win) {
     const n = normalizeWin32Spelling(v.in);
-    assert.deepEqual([n.text, n.unresolved], [v.norm, v.unresolved], JSON.stringify(v.in));
+    // The doubled-backslash device prefixes are mapped here (the stricter answer): python_after_doubled_prefix_fix is the
+    // answer the Python side gives once its own fix lands, and until then it accepts either.
+    const want = v.python_after_doubled_prefix_fix || v;
+    assert.deepEqual([n.text, n.unresolved], [want.norm, want.unresolved], JSON.stringify(v.in));
     assert.equal(dropStreamsAndDots(v.in), v.drop, JSON.stringify(v.in));
   }
 });
