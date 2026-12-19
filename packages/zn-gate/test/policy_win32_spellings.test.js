@@ -253,7 +253,9 @@ test('a shell word for a raw device is refused, also after the shell turns \\ in
     for (const cmd of ['cat \\\\.\\PhysicalDrive0', 'cat //./PhysicalDrive0', 'cat \\\\.\\pipe\\x', 'rm -rf \\\\.\\PhysicalDrive0']) {
       assert.ok(policy.bashDenial(cmd, O), 'allowed: ' + cmd);
     }
-    assert.equal(policy.bashDenial('cat \\\\.\\x', O), null);
+    // A single leading separator is an ordinary path. Two are the device prefix for cmd and PowerShell, which do not halve them.
+    assert.equal(policy.bashDenial('cat \\.\\x', O), null);
+    assert.ok(policy.bashDenial('cat \\\\.\\x', O));
   });
 });
 
