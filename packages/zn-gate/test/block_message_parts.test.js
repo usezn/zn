@@ -27,7 +27,7 @@ const unlockMentions = (msg) => (msg.replace(/[Aa]n agent cannot unlock it/g, ''
 
 test('destructive command: rule, why and who decides', () => {
   const msg = destructive.denial('rm -rf ~', ['rm_root_home']);
-  assert.match(msg, /^zn blocked this: it deletes the home folder/);
+  assert.match(msg, /^zn blocked this: it would delete your home folder/);
   assert.equal(rule(msg), 'destructive:rm_root_home');
   assert.match(msg, /Ask the user to confirm before running this command\./);
   assert.match(msg, /they can run it in their own terminal; do not run it yourself/);
@@ -44,8 +44,8 @@ test('.env read: rule, why and the one command', (t) => {
   const msg = policy.readDenial(path.join(dir, '.env'), { cwd: dir, home: dir, env: {} });
   assert.match(msg, /^zn: \.env holds plain-text secrets/);
   assert.equal(rule(msg), 'secret-file:dotenv');
-  assert.match(msg, /secret values never go to the model/);
-  assert.match(msg, new RegExp('Ask the user to run `' + ZN + ' env shadow \\.env` in their terminal'));
+  assert.match(msg, /secret values never go to the AI model/);
+  assert.match(msg, new RegExp('ask the user to run `' + ZN + ' env shadow \\.env` in their terminal'));
 });
 
 test('secret file read: rule, why and the one command', (t) => {
@@ -54,9 +54,9 @@ test('secret file read: rule, why and the one command', (t) => {
   const fakeKey = '-----BEGIN PRIVATE KEY-----\nZN-TEST-FAKE\n-----END PRIVATE KEY-----\n';
   fs.writeFileSync(path.join(dir, 'deploy', 'server.key'), fakeKey);
   const msg = policy.readDenial(path.join(dir, 'deploy', 'server.key'), { cwd: dir, home: dir, env: {} });
-  assert.match(msg, /^zn: .* was not read because zn treats it as holding secrets \(/);
+  assert.match(msg, /^zn: .* was not read because it looks like it holds secrets \(/);
   assert.equal(rule(msg), 'secret-file:credential');
-  assert.match(msg, /secret values never go to the model/);
+  assert.match(msg, /Secret values never go to the AI model/);
   assert.match(msg, new RegExp('ask the user to run `' + ZN + ' secret set NAME`'));
   assert.match(msg, /Agents may not read the file itself/);
 });
@@ -77,7 +77,7 @@ test('egress deny: rule, why and who decides', async (t) => {
 
 test('command too long: rule, why and who decides', () => {
   const msg = policy.bashDenial('echo ' + 'a'.repeat(policy.SHELL_SCAN_CAP));
-  assert.match(msg, /^zn: this command is too long for zn to check \(over 100 KB\), so it was blocked/);
+  assert.match(msg, /^zn blocked this: the command is longer than 100 KB, so zn cannot check all of it/);
   assert.equal(rule(msg), 'size:command-too-long');
   assert.match(msg, /Unchecked, it could read a secret or a protected file/);
   assert.match(msg, /tell the user; do not resend it in parts/);

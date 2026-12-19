@@ -113,7 +113,7 @@ cd /tmp/zn-example && rm -rf ~
 The command does not run. The agent sees this message:
 
 ```text
-zn blocked this: it deletes the home folder, the filesystem root or a system folder, recursively. Ask the user to confirm before running this command. If they want it, they can run it in their own terminal; do not run it yourself.
+zn blocked this: it would delete your home folder, the whole disk or a system folder, and everything inside it. Nothing was run. Ask the user to confirm before running this command. If they still want it, they can run it in their own terminal; do not run it yourself.
 ```
 
 What to do next:

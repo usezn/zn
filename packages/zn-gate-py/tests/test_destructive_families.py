@@ -195,4 +195,4 @@ def test_oversized_command_is_refused():
     res = check_command("echo " + "a" * (200 * 1024 + 1))
     assert not res.allowed
     assert res.rule == "destructive:too_many_commands"
-    assert "refused" in res.reason
+    assert "chains more commands than zn can check" in res.reason

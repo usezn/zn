@@ -26,7 +26,7 @@ function setup() {
 test('a destructive rm is denied by the policy, and zn why names the rule and the next step', () => {
   // Static check only: the command is analysed, never run.
   const denial = policy.bashDenial('rm -rf ~', { cwd: '/home/example', home: '/home/example', destructiveRules: ['rm_root_home'] });
-  assert.match(String(denial), /deletes the home folder/);
+  assert.match(String(denial), /would delete your home folder/);
 
   const { home, file } = setup();
   logEvidence({

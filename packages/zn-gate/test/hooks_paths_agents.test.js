@@ -136,7 +136,7 @@ test('a credential found in a folder zn followed is not blamed on a later cd zn 
   const opts = { home, cwd: proj, env: { HOME: home } };
   for (const cmd of ['cd ~/.kube; cd $X; cat config', 'cd ~/.aws; cd "$X"; cat credentials']) {
     const msg = policy.bashDenial(cmd, opts);
-    assert.match(msg, /was not read because zn treats it as holding secrets/, cmd);
+    assert.match(msg, /was not read because it looks like it holds secrets/, cmd);
     assert.doesNotMatch(msg, /cannot follow/, cmd);
   }
   // Only the cd zn cannot follow leads to the file: that reason stays.

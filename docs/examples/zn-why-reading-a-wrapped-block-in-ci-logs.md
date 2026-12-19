@@ -13,13 +13,14 @@ The job log below is made up. The agent tried two commands and was stopped twice
 ```text
 2026-11-11T09:14:00.0000000Z Run npm test
 2026-11-11T09:14:00.0000000Z agent: running tool Bash
-2026-11-11T09:14:00.0000000Z zn blocked this: it deletes the home folder, the filesystem root or a
-2026-11-11T09:14:00.0000000Z system folder, recursively (rule: destructive:rm_root_home). Ask the
-2026-11-11T09:14:00.0000000Z user to confirm before running this command. If they want it, they can
-2026-11-11T09:14:00.0000000Z run it in their own terminal; do not run it yourself.
+2026-11-11T09:14:00.0000000Z zn blocked this: it would delete your home folder, the whole disk or a
+2026-11-11T09:14:00.0000000Z system folder, and everything inside it (rule: destructive:rm_root_home).
+2026-11-11T09:14:00.0000000Z Nothing was run. Ask the user to confirm before running this command. If
+2026-11-11T09:14:00.0000000Z they still want it, they can run it in their own terminal; do not run it
+2026-11-11T09:14:00.0000000Z yourself.
 2026-11-11T09:14:00.0000000Z agent: the command was refused, trying another way
 2026-11-11T09:14:00.0000000Z agent: running tool Bash
-2026-11-11T09:14:00.0000000Z zn: .env holds plain-text secrets, and secret values never go to the
+2026-11-11T09:14:00.0000000Z zn: .env holds plain-text secrets, and secret values never go to the AI
 2026-11-11T09:14:00.0000000Z model (rule: secret-file:dotenv). Ask the user to run `zn env shadow
 2026-11-11T09:14:00.0000000Z .env` in their terminal: it moves the values to the local vault and
 2026-11-11T09:14:00.0000000Z leaves __ZN_<NAME>__ markers you can read and use.
@@ -35,22 +36,23 @@ grep -n -E 'zn( blocked this)?:' ci.log
 ```
 
 ```text
-3:2026-11-11T09:14:00.0000000Z zn blocked this: it deletes the home folder, the filesystem root or a
-9:2026-11-11T09:14:00.0000000Z zn: .env holds plain-text secrets, and secret values never go to the
+3:2026-11-11T09:14:00.0000000Z zn blocked this: it would delete your home folder, the whole disk or a
+10:2026-11-11T09:14:00.0000000Z zn: .env holds plain-text secrets, and secret values never go to the AI
 ```
 
 Each hit is the first line of a message. Show the lines after it to read the rest, up to the line where the agent speaks again:
 
 ```bash
-grep -n -A4 'zn blocked this' ci.log
+grep -n -A5 'zn blocked this' ci.log
 ```
 
 ```text
-3:2026-11-11T09:14:00.0000000Z zn blocked this: it deletes the home folder, the filesystem root or a
-4-2026-11-11T09:14:00.0000000Z system folder, recursively (rule: destructive:rm_root_home). Ask the
-5-2026-11-11T09:14:00.0000000Z user to confirm before running this command. If they want it, they can
-6-2026-11-11T09:14:00.0000000Z run it in their own terminal; do not run it yourself.
-7-2026-11-11T09:14:00.0000000Z agent: the command was refused, trying another way
+3:2026-11-11T09:14:00.0000000Z zn blocked this: it would delete your home folder, the whole disk or a
+4-2026-11-11T09:14:00.0000000Z system folder, and everything inside it (rule: destructive:rm_root_home).
+5-2026-11-11T09:14:00.0000000Z Nothing was run. Ask the user to confirm before running this command. If
+6-2026-11-11T09:14:00.0000000Z they still want it, they can run it in their own terminal; do not run it
+7-2026-11-11T09:14:00.0000000Z yourself.
+8-2026-11-11T09:14:00.0000000Z agent: the command was refused, trying another way
 ```
 
 ## Find the rule name
@@ -62,8 +64,8 @@ grep -n 'rule: ' ci.log
 ```
 
 ```text
-4:2026-11-11T09:14:00.0000000Z system folder, recursively (rule: destructive:rm_root_home). Ask the
-10:2026-11-11T09:14:00.0000000Z model (rule: secret-file:dotenv). Ask the user to run `zn env shadow
+4:2026-11-11T09:14:00.0000000Z system folder, and everything inside it (rule: destructive:rm_root_home).
+11:2026-11-11T09:14:00.0000000Z model (rule: secret-file:dotenv). Ask the user to run `zn env shadow
 ```
 
 This works while the wrap does not fall inside the brackets. A wrap can cut `(rule:` from its name. A way that does not depend on where the log was cut is to remove the timestamps, join the lines and then cut out every rule:

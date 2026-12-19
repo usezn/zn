@@ -19,7 +19,7 @@ const { createFakeVault } = require('./helpers/fake_vault');
 const fakeEngine = require('./helpers/fake_engine');
 const { tempDir } = require('./helpers/tmp');
 
-const OPAQUE = /Edit \.env with the file editor tool; shell writes to \.env files are blocked\. zn cannot see what the shell actually writes\./;
+const OPAQUE = /Use the file editor tool, not a shell command, to change \.env\. zn cannot see what a shell command writes, so shell writes to \.env files are blocked\./;
 const NAMED = /would set (LD_DEBUG|LD_TRACE_LOADED_OBJECTS|LD_PRELOAD) for the agent/;
 const REFUSED = /shell writes to \.env files are blocked|would set (LD_DEBUG|LD_TRACE_LOADED_OBJECTS|LD_PRELOAD)/;
 

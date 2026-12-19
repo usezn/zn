@@ -129,7 +129,7 @@ test('the refusal for a program zn cannot prove read-only says so and names the 
   const dir = project(t);
   const res = await runner.handle(claude, cc(dir, 'Bash', { command: 'node -e .env' }), { engine: fakeEngine, vault: createFakeVault(), failMode: 'closed', znRunPrefix: 'x --' });
   const text = JSON.stringify(res.decision);
-  assert.match(text, /zn cannot tell whether this command writes \.env/);
+  assert.match(text, /zn cannot tell whether this command changes \.env/);
   assert.match(text, /use --env-file/);
   assert.match(text, /source and \. run the file as shell code/);
 });
@@ -338,11 +338,11 @@ test('a refused dotenvx get gives the read refusal, not the write one', async (t
       const reason = await reasonOf(dir, command);
       assert.ok(reason, command);
       assert.match(reason, /secret-file:dotenv/, command);
-      assert.doesNotMatch(reason, /cannot tell whether this command writes/, command);
+      assert.doesNotMatch(reason, /cannot tell whether this command changes/, command);
     }
   }
   const dir = project(t);
-  assert.match(await reasonOf(dir, 'dotenvx set X 1 -f .env'), /cannot tell whether this command writes/);
+  assert.match(await reasonOf(dir, 'dotenvx set X 1 -f .env'), /cannot tell whether this command changes/);
 });
 
 test('a value-taking dotenvx global option before run fails closed', async (t) => {

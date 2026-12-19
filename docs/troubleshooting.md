@@ -244,7 +244,7 @@ If your computer is part of a zn Team organization, `zn vault reset` refuses, be
 ## 6. Your agent was blocked: `.env holds plain-text secrets`
 
 ```text
-zn: .env holds plain-text secrets, and secret values never go to the model (rule: secret-file:dotenv). Ask the user to run `zn env shadow .env` in their terminal: it moves the values to the local vault and leaves __ZN_<NAME>__ markers you can read and use.
+zn: .env holds plain-text secrets, and secret values never go to the AI model (rule: secret-file:dotenv). Ask the user to run `zn env shadow .env` in their terminal: it moves the values to the local vault and leaves __ZN_<NAME>__ markers you can read and use.
 ```
 
 **What it means:** your agent tried to read a file with secrets in plain text. zn stopped it, so the secrets did not reach the agent. This is zn working, not an error.
@@ -1020,7 +1020,7 @@ The same wording is used for `ZN_BLOCK_TRUNCATED`. The value is shown with its f
 
 ### Protected-path messages with other wordings
 
-The message for a file or folder that zn protects has this form: `zn: <what> (<path>) is protected: an agent may not change how zn and its hooks run. Ask the user to make this change.` The steps are in [the protected-file entry](#block-and-warn-reasons-by-family). The words for `<what>` that zn can print are:
+The message for a file or folder that zn protects has this form: `zn blocked this change to <path> (<what>). It is part of zn's own safety settings and is protected, so an AI agent may not change it. Ask the user to make this change.` The steps are in [the protected-file entry](#block-and-warn-reasons-by-family). The words for `<what>` that zn can print are:
 
 - "an agent configuration directory": the folder itself, such as the folder of an agent's settings.
 - "a file in an agent configuration directory"
@@ -1069,7 +1069,7 @@ Pick the family that fits your message:
 
 ### Your agent tried to read or change a protected file
 
-#### "zn: `<file>` was not read because zn treats it as holding secrets (`<kind>`)"
+#### "zn: `<file>` was not read because it looks like it holds secrets (`<kind>`)"
 
 **What happened:** your agent tried to read a file that usually holds a password or key. The kind in brackets says which: an SSH private key, a private key file, a key store, `~/.npmrc` or `~/.pypirc` ("package registry token", a token for npm or PyPI), or a file named by a credential setting.
 
@@ -1087,7 +1087,7 @@ The message ends with `(rule: secret-file:credential)` and says that agents may 
 
 **What to do:** ask your agent to name the files it needs, for example `ls src` or `cat README.md`, or to use a narrower wildcard such as `cat *.md`. If it has to run the wildcard, run the command yourself in your own terminal.
 
-#### "zn cannot tell whether this command writes `.env`, so shell writes to `.env` files are blocked"
+#### "zn cannot tell whether this command changes `.env`, so shell writes to `.env` files are blocked"
 
 **What happened:** your agent ran a shell command that names a project `.env` (or `.gemini/.env`) and that zn cannot prove only reads or touches the file: a redirection such as `>` or `>>`, `tee`, `sed -i`, `cp`, `Set-Content`, or a program such as an interpreter, `awk` or `curl -o`. zn cannot see what a shell really writes, so it refuses the command. A redirection, `tee`, `sed -i`, `cp` and the like get the message `Edit .env with the file editor tool; shell writes to .env files are blocked`; another program that names the file gets `zn cannot tell whether this command writes .env`. `source .env`, `. .env` and `python3 -m venv .env` are refused too.
 
@@ -1135,7 +1135,7 @@ The message ends with `(rule: secret-file:credential)` and says that agents may 
 
 **What to do:** nothing, unless you wanted it. To see which secrets zn stores, run `zn secret list` (names only). To change one, use `zn secret set NAME` or `zn secret rm NAME`.
 
-#### "zn blocked this: ~/.zn is where zn keeps your secrets, so agents may not read or change it"
+#### "zn blocked this: ~/.zn is where zn keeps your secrets, so an AI agent may not read or change it"
 
 **What happened:** your agent tried to read or change zn's own folder (`~/.zn`), where the encrypted vault and logs live.
 
@@ -1143,7 +1143,7 @@ The message ends with `(rule: secret-file:credential)` and says that agents may 
 
 **What to do:** to use a secret, your agent runs the command with `zn run --secrets NAME -- <command>`, or writes `__ZN_NAME__` in a `secrets_http_request` call. To add a secret, run `zn secret set NAME` in your own terminal.
 
-#### "zn: `<what>` (`<path>`) is protected: an agent may not change how zn and its hooks run" / "zn: this command would change agent hook or plugin settings, which is protected" / "zn: this find deletes files under `<folder>`"
+#### "zn blocked this change to `<path>` (`<what>`). It is part of zn's own safety settings and is protected" / "zn: this command would change agent hook or plugin settings, which is protected" / "zn: this find deletes files under `<folder>`"
 
 **What happened:** your agent tried to edit the settings that turn zn's hooks on or off, in a place such as `~/.claude`, `~/.codex`, `.cursor` or `.agents`, or ran a command that would, or a `find` that would delete files in zn's folder or an agent's plugins. That would let an agent switch off its own safety checks.
 
@@ -1151,7 +1151,7 @@ The message ends with `(rule: secret-file:credential)` and says that agents may 
 
 **What to do:** if you want the change, make it yourself in your own terminal or editor. To repair or set up the hooks, run `zn hooks install <agent>`. To remove them, run `zn hooks uninstall <agent>`.
 
-#### "zn: this writes to `<file>`, which your agent reads as standing instructions in later sessions"
+#### "zn: this writes to `<file>`, which your agent reads as its standing instructions in every later session"
 
 **What happened:** your agent wants to write to a file such as `AGENTS.md`, `CLAUDE.md` or `MEMORY.md`. Your agent reads these files at the start of every session, so text written there keeps steering it. zn asks you first. In strict mode (`ZN_STRICT=1`, or `"strict": true` under `hooks` in `~/.zn/config.json`) it blocks instead and says "zn is set to block that".
 
@@ -1189,13 +1189,13 @@ The message gives the rule in brackets, for example `(rule: destructive:rm_root_
 
 | The message says | What it means |
 |---|---|
-| "it deletes the home folder, the filesystem root or a system folder, recursively" | A command such as `rm -rf ~` or `rm -rf /`. On by default. |
-| "it writes to or formats a disk device" | A command such as `dd` or `mkfs` aimed at a disk. On by default. |
-| "it downloads a script and runs it without anyone reading it first" | A download piped into a shell, such as `curl ... \| sh`. Off unless you turn it on. |
-| "it changes permissions or owners across the whole filesystem or a system folder" | `chmod -R 777` or `chown -R` on the root or a system folder. Off unless you turn it on. |
-| "it is a fork bomb, which freezes the machine" | The classic shell fork bomb. Off unless you turn it on. |
-| "it writes downloaded content into a shell startup file or the SSH authorized_keys file, which run on every login or let a key log in" | A download written into a file such as `~/.bashrc` or `~/.ssh/authorized_keys`. Off unless you turn it on. |
-| "it has more commands than can be checked, so it is refused rather than guessed at" | A command line too long to check in full. |
+| "it would delete your home folder, the whole disk or a system folder, and everything inside it" | A command such as `rm -rf ~` or `rm -rf /`. On by default. |
+| "it would erase or overwrite a whole disk" | A command such as `dd` or `mkfs` aimed at a disk. On by default. |
+| "it downloads code from the internet and runs it at once, without anyone reading it first" | A download piped into a shell, such as `curl ... \| sh`. Off unless you turn it on. |
+| "it would change who can access a whole disk or a system folder" | `chmod -R 777` or `chown -R` on the root or a system folder. Off unless you turn it on. |
+| "it would start processes without end and freeze the computer" | The classic shell fork bomb. Off unless you turn it on. |
+| "it would save downloaded content where it runs each time a terminal opens, or where an outside key could sign in to this computer" | A download written into a file such as `~/.bashrc` or `~/.ssh/authorized_keys`. Off unless you turn it on. |
+| "it chains more commands than zn can check, so zn stopped it to be safe" | A command line too long to check in full. |
 
 **Is it safe?** Yes. The command did not run.
 
@@ -1205,25 +1205,25 @@ The message gives the rule in brackets, for example `(rule: destructive:rm_root_
 
 The stored value of a secret goes only into the first command of a command line, and only through zn. These messages mean a command asked for that in a way zn cannot do safely. All are safe: the command did not run, and nothing was sent.
 
-#### "zn: this command has a quote that is not closed, so zn cannot read it"
+#### "zn: this command has a quote mark that is never closed, so zn cannot read it"
 
 **What happened:** the command has an opening quote with no closing one, so zn cannot tell where the secret marker sits.
 
 **What to do:** ask the agent to close the quote and send the command again.
 
-#### "zn: this command uses a secret after its first command" / "a secret cannot be used in a command that also has $( ) or backticks"
+#### "zn: a secret can only be used in the first command of a line, and this command uses one later" / "a secret cannot be used in a command that also has $( ) or backticks"
 
 **What happened:** a `__ZN_NAME__` marker appears later in a chain (after `&&`, `;` or `|`), or in a command that also has `$( )` or backticks, where another command runs inside the command.
 
 **What to do:** ask the agent to run the command that needs the secret on its own, with `zn run --secrets NAME -- <command>`. Do other steps in separate commands.
 
-#### "zn: putting a secret in a shell variable would store only its placeholder" / "a secret in a `VAR=__ZN_NAME__` assignment before a command cannot be filled in"
+#### "zn: a secret cannot go into a shell variable, because the variable would hold only the placeholder" / "a secret in a `VAR=__ZN_NAME__` assignment before a command cannot be filled in"
 
 **What happened:** the command sets a variable to a marker, such as `TOKEN=__ZN_TOKEN__ command`. zn cannot fill markers in there.
 
 **What to do:** use `zn run --secrets NAME -- <command>`. It runs the command with the real value in the environment variable `NAME`, only if you allowed that command for that secret (`zn secret allow NAME --command <command>`).
 
-#### "zn: a secret cannot be used with `<word>`, because it is a shell keyword"
+#### "zn: a secret cannot be put into this command, because `<word>` is a shell keyword"
 
 **What happened:** the command starts with a shell word such as `if`, `for`, `while`, `eval` or `sudo`. These are part of the shell language, not programs zn can hand the value to.
 
@@ -1231,7 +1231,7 @@ The stored value of a secret goes only into the first command of a command line,
 
 #### "zn: a secret marker in the arguments of a command is not filled in"
 
-**What happened:** the command has a `__ZN_NAME__` marker in its arguments. zn does not fill it in there, because the value would show in the process list and in command-line logs. A secret marker is a stand-in for a secret stored in zn.
+**What happened:** the command has a `__ZN_NAME__` marker in its arguments. zn does not fill it in there, because the value would then show in logs and in the list of running programs. A secret marker is a stand-in for a secret stored in zn.
 
 **What to do:** ask the user to run `zn run --secrets NAME -- <command>` in their own terminal, so the program gets the secret as an environment variable, and have the program read it from there (for example `psql` reads `PGPASSWORD`). For web requests, the agent should use the `secrets_http_request` tool of zn's `secrets` MCP server (zn's own tool that sends the request itself, with the stored value).
 
@@ -1239,9 +1239,9 @@ The stored value of a secret goes only into the first command of a command line,
 
 ```text
 zn: this PowerShell command uses a pipeline, a variable or a script block, so zn cannot safely put a secret into it.
-zn: "<name>" is a PowerShell command, not a program, so zn cannot pass a secret to it.
-zn: this runs a PowerShell script (.ps1), and zn cannot pass secrets into scripts.
-zn: this command does not start with a plain program name, so zn cannot tell which program to run.
+zn: "<name>" is a built-in PowerShell command, not a program, so a secret cannot be passed to it.
+zn: this runs a PowerShell script (.ps1), and a secret cannot be passed into a script.
+zn: this command does not start with a plain program name, so zn cannot tell which program would receive the secret.
 ```
 
 **What happened:** zn can fill in a secret only when the command starts with a program name. A pipeline, a variable, a built-in PowerShell command (a "cmdlet") or a `.ps1` script is out.
@@ -1302,13 +1302,13 @@ In `"deny"` mode the message names the rule `(rule: egress-check)`, says that pe
 
 zn checks every command and patch before it runs. When one is too large or too deep to check within the time the agent allows, zn blocks it, because letting it through unchecked would be worse. These are safe: nothing ran.
 
-#### "zn: this command is too long for zn to check (over 100 KB)" / "zn: this patch is too long for zn to check" / "zn: this MCP call is too large for zn to check"
+#### "zn blocked this: the command is longer than 100 KB, so zn cannot check all of it" / "zn: this patch is too long for zn to check" / "zn: this MCP call is too large for zn to check"
 
 The command message names the rule `(rule: size:command-too-long)`, says that unchecked it could read a secret or a protected file, and says that only you can run it, in your own terminal.
 
 **What to do:** ask the agent to split the work into smaller steps. Do not send the same content in pieces to get around the limit. MCP means a tool server your agent talks to; the limit there is 1 MB of arguments.
 
-#### "zn: this command chains more commands than zn checks at once" / "has too many paths for zn to check in time" / "nests shell code deeper than zn checks"
+#### "zn blocked this: the command chains more steps than zn checks at once" / "the command names too many files for zn to check in time" / "nests shell code deeper than zn checks"
 
 **What to do:** ask the agent to run it as several shorter commands, or to run the inner command directly instead of a shell inside a shell.
 

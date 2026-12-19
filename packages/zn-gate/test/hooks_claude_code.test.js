@@ -145,7 +145,7 @@ test('PreToolUse Bash: a named marker in the arguments is refused, never rewritt
     assert.equal(h.permissionDecision, 'deny', cmd);
     assert.equal(h.updatedInput, undefined, 'the command is never rewritten: ' + cmd);
     assert.match(h.permissionDecisionReason, /marker in the arguments of a command is not filled in/);
-    assert.match(h.permissionDecisionReason, /process list/);
+    assert.match(h.permissionDecisionReason, /list of running programs/);
     assert.match(h.permissionDecisionReason, /run --secrets NAME -- <command>/);
     assert.match(h.permissionDecisionReason, /secrets_http_request/);
   }
@@ -1158,7 +1158,7 @@ test('Bash, PowerShell and Monitor commands over 100 KB are blocked before they 
     const r = await run(preTool(tool, { command: long, description: 'x' }, dir), { nodePath: '/usr/bin/node' });
     const ms = cpuMsSince(start);
     assert.equal(r.output.hookSpecificOutput.permissionDecision, 'deny', tool);
-    assert.match(r.output.hookSpecificOutput.permissionDecisionReason, /too long for zn to check \(over 100 KB\)/, tool);
+    assert.match(r.output.hookSpecificOutput.permissionDecisionReason, /longer than 100 KB/, tool);
     assert.match(r.output.hookSpecificOutput.permissionDecisionReason, /do not resend it in parts/, tool);
     assert.ok(ms < budget(50), tool + ' took ' + ms + ' ms');
   }

@@ -87,7 +87,7 @@ test('exporting a GnuPG secret key is refused, with or without the GnuPG folder 
   ]) {
     const d = policy.bashDenial(c, opts);
     assert.ok(d, c);
-    assert.match(d, /GnuPG secret key/, c);
+    assert.match(d, /private GPG key/, c);
   }
 });
 
@@ -131,7 +131,7 @@ test('gpg-connect-agent that reads its commands from stdin or a file is refused'
   ]) {
     const d = policy.bashDenial(c, opts);
     assert.ok(d, c);
-    assert.match(d, /gpg-connect-agent|GnuPG secret key/, c);
+    assert.match(d, /gpg-connect-agent|private GPG key/, c);
   }
 });
 

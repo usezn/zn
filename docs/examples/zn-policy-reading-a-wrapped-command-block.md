@@ -23,7 +23,7 @@ Both return a block with the same rule (the `rules_version` is the version of
 the rule set you run):
 
 ```json
-{"verdict":"block","confidence":0.95,"rule":"destructive:rm_root_home","reason":"Destructive command: it deletes the home folder, the filesystem root or a system folder, recursively","engine":"oss-local","rules_version":"2026-11-09.2"}
+{"verdict":"block","confidence":0.95,"rule":"destructive:rm_root_home","reason":"Destructive command: it would delete your home folder, the whole disk or a system folder, and everything inside it","engine":"oss-local","rules_version":"2026-11-09.2"}
 ```
 
 These wrapped forms are blocked with the same rule, `destructive:rm_root_home`:
@@ -98,7 +98,7 @@ The answer on standard output, from a real run (the command itself exits with
 `0`; the deny is in the JSON):
 
 ```json
-{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"zn blocked this: it deletes the home folder, the filesystem root or a system folder, recursively (rule: destructive:rm_root_home). Ask the user to confirm before running this command. If they want it, they can run it in their own terminal; do not run it yourself."}}
+{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"zn blocked this: it would delete your home folder, the whole disk or a system folder, and everything inside it (rule: destructive:rm_root_home). Nothing was run. Ask the user to confirm before running this command. If they still want it, they can run it in their own terminal; do not run it yourself."}}
 ```
 
 `env DEBUG=1 sh -c "rm -rf ~"` gets the same answer. An allowed command, such as

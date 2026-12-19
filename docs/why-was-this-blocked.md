@@ -10,7 +10,7 @@ Find the start of your message in the left column, then open the section on the 
 | `zn: ~/.aws/credentials was not read because` | [2. A file was not read because it holds secrets](#2-a-file-was-not-read-because-it-holds-secrets) |
 | `zn blocked this:` | [3. A command was blocked as destructive](#3-a-command-was-blocked-as-destructive) |
 | `zn: this command would send` | [4. A request would send personal data or a secret away](#4-a-request-would-send-personal-data-or-a-secret-away) |
-| `zn: this command is too long for zn to check` | [5. The command is too long to check](#5-the-command-is-too-long-to-check) |
+| `zn blocked this: the command is longer than 100 KB` | [5. The command is too long to check](#5-the-command-is-too-long-to-check) |
 
 In section 2, `~/.aws/credentials` is an example: your message shows the path your agent asked for.
 
@@ -39,7 +39,7 @@ More in [section 6 of the troubleshooting guide](troubleshooting.md#6-your-agent
 ## 2. A file was not read because it holds secrets
 
 ```text
-zn: ~/.aws/credentials was not read because zn treats it as holding secrets (AWS credentials file), and secret values never go to the model. If a command needs a value, ask the user to run `zn secret set NAME`, then run the command with `zn run --secrets NAME -- <command>` so the program gets it as an environment variable.
+zn: ~/.aws/credentials was not read because it looks like it holds secrets (AWS credentials file), and secret values never go to the AI model. If a command needs a value, ask the user to run `zn secret set NAME`, then run the command with `zn run --secrets NAME -- <command>` so the program gets it as an environment variable.
 ```
 
 The first part is the path your agent asked for. The kind in parentheses says what the file is. Other kinds include an SSH private key, a key store, `~/.npmrc` and `~/.pypirc` (package registry tokens).
@@ -52,12 +52,12 @@ The first part is the path your agent asked for. The kind in parentheses says wh
 2. Ask your agent to run the command with `zn run --secrets NAME -- <command>`. The program then gets the value as an environment variable, and the agent never sees it.
 3. If you did not expect the read, ask your agent why it wanted that file.
 
-More in [keeping secrets out of your agent](secrets.md) and [the troubleshooting guide](troubleshooting.md#zn-file-was-not-read-because-zn-treats-it-as-holding-secrets-kind).
+More in [keeping secrets out of your agent](secrets.md) and [the troubleshooting guide](troubleshooting.md#zn-file-was-not-read-because-it-looks-like-it-holds-secrets-kind).
 
 ## 3. A command was blocked as destructive
 
 ```text
-zn blocked this: it deletes the home folder, the filesystem root or a system folder, recursively. Ask the user to confirm before running this command. If they want it, they can run it in their own terminal; do not run it yourself.
+zn blocked this: it would delete your home folder, the whole disk or a system folder, and everything inside it. Nothing was run. Ask the user to confirm before running this command. If they still want it, they can run it in their own terminal; do not run it yourself.
 ```
 
 The reason after "zn blocked this:" names the kind of damage the command could do. The full list of reasons is in [destructive commands](destructive-commands.md).
@@ -93,7 +93,7 @@ More in [network requests that carry personal data](egress-check.md).
 ## 5. The command is too long to check
 
 ```text
-zn: this command is too long for zn to check (over 100 KB), so it was blocked. Next step: tell the user; do not resend it in parts.
+zn blocked this: the command is longer than 100 KB, so zn cannot check all of it. Next step: tell the user; do not resend it in parts.
 ```
 
 **Why it fired:** zn-gate checks every command in full before it runs. A command over 100 KB cannot be checked in time, so zn-gate refuses it rather than let part of it through unchecked.

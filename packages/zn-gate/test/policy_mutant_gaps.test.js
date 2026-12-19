@@ -61,11 +61,11 @@ test('a command that runs out of looks on disk is refused as too slow', (t) => {
   const o = project(t);
   const cmd = 'cat a.txt b.txt c.txt d.txt';
   const tight = { ...o, depth: 1, budget: { until: Date.now() + 600000, disk: 1 } };
-  assert.match(policy.bashDenial(cmd, tight) || '', /too many paths for zn to check in time/);
+  assert.match(policy.bashDenial(cmd, tight) || '', /too many files for zn to check in time/);
   const roomy = { ...o, depth: 1, budget: { until: Date.now() + 600000, disk: 100000 } };
   assert.equal(policy.bashDenial(cmd, roomy), null);
   const late = { ...o, depth: 1, budget: { until: Date.now() - 1000, disk: 100000 } };
-  assert.match(policy.bashDenial(cmd, late) || '', /too many paths for zn to check in time/);
+  assert.match(policy.bashDenial(cmd, late) || '', /too many files for zn to check in time/);
 });
 
 test('a patch sent as a shell command names the file it writes, shortened past 120 characters', (t) => {

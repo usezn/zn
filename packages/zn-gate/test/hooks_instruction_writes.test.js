@@ -46,7 +46,7 @@ test('Write to an instruction file asks, with a short message', async (t) => {
   for (const f of FILES) {
     const r = await decide(env, 'Write', { file_path: path.join(env.proj, f), content: 'Example instruction.' });
     assert.equal(r.decision, 'ask', f);
-    assert.match(r.reason, /standing instructions in later sessions\. Approve only if you asked for this change\./, f);
+    assert.match(r.reason, /standing instructions in every later session\. Approve only if you asked for this change\./, f);
   }
   const edit = await decide(env, 'Edit', { file_path: path.join(env.proj, '.cursor', 'rules', 'x.mdc'), old_string: 'a', new_string: 'b' });
   assert.equal(edit.decision, 'ask');
@@ -148,7 +148,7 @@ test('a protected path still wins over the question, and a link to an instructio
 test('policy notice: names the file and is null for other files', (t) => {
   const env = setup(t);
   const n = policy.instructionWriteNotice('CLAUDE.md', { home: env.home, cwd: env.proj, env: {} });
-  assert.match(n.ask, /^zn: this writes to CLAUDE\.md, which your agent reads as standing instructions in later sessions\./);
+  assert.match(n.ask, /^zn: this writes to CLAUDE\.md, which your agent reads as its standing instructions in every later session\./);
   assert.equal(policy.instructionWriteNotice('src/a.js', { home: env.home, cwd: env.proj, env: {} }), null);
   assert.ok(policy.INSTRUCTION_FILE_NAMES.includes('MEMORY.md'));
 });
@@ -226,7 +226,7 @@ test('a write to an instruction file that carries a secret marker asks once, wit
   const env = setup(t);
   const r = await decide(env, 'Write', { file_path: path.join(env.proj, 'CLAUDE.md'), content: 'key=__ZN_AWS_KEY_1__\n' });
   assert.equal(r.decision, 'ask');
-  assert.match(r.reason, /standing instructions in later sessions/);
+  assert.match(r.reason, /standing instructions in every later session/);
   assert.match(r.reason, /__ZN_AWS_KEY_1__/);
   assert.equal((await decide(setup(t, { hooks: { strict: true } }), 'Write', { file_path: path.join(env.proj, 'CLAUDE.md'), content: 'key=__ZN_AWS_KEY_1__\n' })).decision, 'deny');
 });

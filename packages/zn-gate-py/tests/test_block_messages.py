@@ -80,7 +80,7 @@ class TestBlockMessages(unittest.TestCase):
         self.assertEqual(hit.rule, "destructive:rm_root_home")
         msg = block_message(hit, "run")
         self.assertIn("(rule: destructive:rm_root_home)", msg)
-        self.assertIn("Reason: Destructive command: it deletes the home folder", msg)
+        self.assertIn("Reason: Destructive command: it would delete your home folder", msg)
         self.assertIn("Next step:", msg)
         many = block_message(Assessment(verdict="block", confidence=0.95, rule="destructive:too_many_commands",
                                         reason="Destructive command: x"), "run")

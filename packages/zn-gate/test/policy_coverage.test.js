@@ -11,7 +11,7 @@ const policy = require('../lib/hooks/policy');
 test('a secret given only as a shell variable is refused with the zn run hint', () => {
   const r = policy.wrapWithZnRun('GITHUB_TOKEN=__ZN_GITHUB_TOKEN__', 'zn run --');
   assert.equal(r.ok, false);
-  assert.match(r.reason, /putting a secret in a shell variable would store only its placeholder/);
+  assert.match(r.reason, /a secret cannot go into a shell variable, because the variable would hold only the placeholder/);
   assert.match(r.reason, /run --secrets NAME -- <command>/);
 });
 

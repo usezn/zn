@@ -32,24 +32,24 @@ from typing import Any, Callable, Dict, FrozenSet, List, NamedTuple, Optional, P
 from .rules import Assessment
 from .win_path import drop_streams_and_dots, normalize_win32_spelling
 
-COMMAND_RULES_VERSION = "2026-12-19.1"
+COMMAND_RULES_VERSION = "2026-12-19.2"
 
 _REASONS = {
-    "rm_root_home": "it deletes the home folder, the filesystem root or a system folder, recursively",
-    "pipe_to_shell": "it downloads a script and runs it without anyone reading it first",
-    "disk_overwrite": "it writes to or formats a disk device",
-    "perm_root": "it changes permissions or owners across the whole filesystem or a system folder",
-    "fork_bomb": "it is a fork bomb, which freezes the machine",
-    "rc_download": "it writes downloaded content into a shell startup file or the SSH authorized_keys file, which run on every login or let a key log in",
+    "rm_root_home": "it would delete your home folder, the whole disk or a system folder, and everything inside it",
+    "pipe_to_shell": "it downloads code from the internet and runs it at once, without anyone reading it first",
+    "disk_overwrite": "it would erase or overwrite a whole disk",
+    "perm_root": "it would change who can access a whole disk or a system folder",
+    "fork_bomb": "it would start processes without end and freeze the computer",
+    "rc_download": "it would save downloaded content where it runs each time a terminal opens, or where an outside key could sign in to this computer",
 }
 
 _MAX_DEPTH = 3
 # Same limit as the policy's own tokenizer: enough simple commands for any text under the shell scan cap.
 _MAX_SEGMENTS = 50000
 _OVERFLOW = "too_many_commands"
-_OVERFLOW_REASON = "it has more commands than can be checked, so it is refused rather than guessed at"
+_OVERFLOW_REASON = "it chains more commands than zn can check, so zn stopped it to be safe"
 _NOT_A_STRING = "command_not_a_string"
-_NOT_A_STRING_REASON = "it is not text, so it cannot be checked and is refused rather than guessed at"
+_NOT_A_STRING_REASON = "it is not text, so zn cannot check it and stopped it to be safe"
 _MAX_CHARS = 200 * 1024
 _QUOTE_SCAN_MAX = 20000
 _A = re.ASCII

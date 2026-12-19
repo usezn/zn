@@ -129,7 +129,7 @@ test('a PowerShell disk command is a disk_overwrite block only when that rule is
 
 test('a command past the segment limit is refused only when a rule is enabled', () => {
   const cmd = 'a;'.repeat(50001);
-  assert.equal(denial(cmd, ['rm_root_home']).includes('has more commands than can be checked'), true);
+  assert.equal(denial(cmd, ['rm_root_home']).includes('chains more commands than zn can check'), true);
   assert.equal(denial(cmd, []), null);
 });
 

@@ -144,7 +144,7 @@ test('a printf format takes three octal digits, the way bash does; %b and echo -
 test('more substitutions than zn works out are refused, not left unread', () => {
   const { opts } = project();
   const harmless = (n) => Array.from({ length: n }, () => 'echo $(pwd)').join('; ');
-  const TOO_MANY = /chains more commands than zn checks/;
+  const TOO_MANY = /chains more steps than zn checks/;
   assert.equal(policy.bashDenial(harmless(64), opts), null);
   for (const tail of ['cat $(printf %s%s .e nv)', 'cat $(echo vne. | rev)']) {
     assert.match(policy.bashDenial(harmless(64) + '; ' + tail, opts) || '', TOO_MANY, tail);
@@ -155,7 +155,7 @@ test('more substitutions than zn works out are refused, not left unread', () => 
 
 test('more assignments than zn works out, printf -v included, are refused, not left unread', () => {
   const { opts } = project();
-  const TOO_MANY = /chains more commands than zn checks/;
+  const TOO_MANY = /chains more steps than zn checks/;
   const filler = (n) => Array.from({ length: n }, (_, i) => 'v' + i + '=x').join('; ');
   assert.equal(policy.bashDenial(filler(64) + '; cat notes.md', opts), null);
   assert.match(policy.bashDenial(filler(64) + "; printf -v f '%s%s' .e nv; cat $f", opts) || '', TOO_MANY);

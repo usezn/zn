@@ -312,7 +312,7 @@ These stay refused when they name a project `.env`:
 - `source .env` and `. .env`. They run the file as shell code, which can rewrite the file itself. Use `--env-file` or `dotenv -e` instead.
 - `python3 -m venv .env`. Give the virtual environment another name, for example `python3 -m venv .venv`. This also applies when `.env` is a folder. Listing it, reading it, removing it and running the environment with `source .env/bin/activate` still pass.
 
-Separate from this, a command that reads a `.env` holding plain-text secrets is still blocked: see [section 6 of troubleshooting](troubleshooting.md#6-your-agent-was-blocked-env-holds-plain-text-secrets). More in [the block messages](troubleshooting.md#zn-cannot-tell-whether-this-command-writes-env-so-shell-writes-to-env-files-are-blocked) and the [threat model](threat-model.md).
+Separate from this, a command that reads a `.env` holding plain-text secrets is still blocked: see [section 6 of troubleshooting](troubleshooting.md#6-your-agent-was-blocked-env-holds-plain-text-secrets). More in [the block messages](troubleshooting.md#zn-cannot-tell-whether-this-command-changes-env-so-shell-writes-to-env-files-are-blocked) and the [threat model](threat-model.md).
 
 ## Where zn-gate keeps its files
 

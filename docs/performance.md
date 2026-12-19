@@ -181,7 +181,7 @@ table lists the ones that do, with their real names and defaults.
 Some limits are in the code and cannot be changed:
 
 - A shell command is refused if it is over 100 KB, chains too many commands, or
-  has too many paths for zn to check within 3 seconds.
+  names too many files for zn to check within 3 seconds.
 - After a tool runs, zn checks the first 8 million characters of its output for
   secrets. The rest is withheld with a notice.
 - `zn audit` stops after 120 seconds and lists the files it did not check.

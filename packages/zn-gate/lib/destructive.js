@@ -28,24 +28,24 @@
  * so quotes and escapes read the same as in the rest of the policy.
  */
 
-const COMMAND_RULES_VERSION = '2026-12-19.1';
+const COMMAND_RULES_VERSION = '2026-12-19.2';
 
 const REASONS = {
-  rm_root_home: 'it deletes the home folder, the filesystem root or a system folder, recursively',
-  pipe_to_shell: 'it downloads a script and runs it without anyone reading it first',
-  disk_overwrite: 'it writes to or formats a disk device',
-  perm_root: 'it changes permissions or owners across the whole filesystem or a system folder',
-  fork_bomb: 'it is a fork bomb, which freezes the machine',
-  rc_download: 'it writes downloaded content into a shell startup file or the SSH authorized_keys file, which run on every login or let a key log in',
+  rm_root_home: 'it would delete your home folder, the whole disk or a system folder, and everything inside it',
+  pipe_to_shell: 'it downloads code from the internet and runs it at once, without anyone reading it first',
+  disk_overwrite: 'it would erase or overwrite a whole disk',
+  perm_root: 'it would change who can access a whole disk or a system folder',
+  fork_bomb: 'it would start processes without end and freeze the computer',
+  rc_download: 'it would save downloaded content where it runs each time a terminal opens, or where an outside key could sign in to this computer',
 };
 
 const MAX_DEPTH = 3;
 // Same limit as the policy's own tokenizer: enough simple commands for any text under the shell scan cap.
 const MAX_SEGMENTS = 50000;
 const OVERFLOW = 'too_many_commands';
-const OVERFLOW_REASON = 'it has more commands than can be checked, so it is refused rather than guessed at';
+const OVERFLOW_REASON = 'it chains more commands than zn can check, so zn stopped it to be safe';
 const NOT_A_STRING = 'command_not_a_string';
-const NOT_A_STRING_REASON = 'it is not text, so it cannot be checked and is refused rather than guessed at';
+const NOT_A_STRING_REASON = 'it is not text, so zn cannot check it and stopped it to be safe';
 const MAX_CHARS = 200 * 1024;
 const QUOTE_SCAN_MAX = 20000;
 
@@ -2594,7 +2594,7 @@ function denial(command, rules) {
   try { hit = analyzeLine(command); } finally { ENABLED = saved; }
   if (!hit) return null;
   return 'zn blocked this: ' + (REASONS[hit] || OVERFLOW_REASON) + ' (rule: destructive:' + hit + '). ' +
-    'Ask the user to confirm before running this command. If they want it, they can run it in their own terminal; do not run it yourself.';
+    'Nothing was run. Ask the user to confirm before running this command. If they still want it, they can run it in their own terminal; do not run it yourself.';
 }
 
 /** The rules the agent hooks apply when the user has not changed anything. The other four are opt-in. */

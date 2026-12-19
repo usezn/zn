@@ -13,7 +13,7 @@ const fakeEngine = require('./helpers/fake_engine');
 const { createFakeVault } = require('./helpers/fake_vault');
 const { tempDir } = require('./helpers/tmp');
 
-const TOO_MANY_PATHS = 'zn: this command has too many paths for zn to check in time, so it was blocked. Next step: run it as several shorter commands, or tell the user.';
+const TOO_MANY_PATHS = 'zn blocked this: the command names too many files for zn to check in time. Next step: run it in smaller parts, or tell the user.';
 
 function project(t) {
   // A directory of its own under the system temp folder, removed when the test ends: nothing is written to the real home.

@@ -1,0 +1,2 @@
+### Changed
+- The Node.js and Python packages explain more plainly why zn refused a destructive shell command, a read or write of a protected file or of the vault folder, and a command that zn cannot check (a quote that is never closed, a secret in a place it cannot be filled in, or a command that is too long, too long a chain or names too many files). Only the wording changes: the same actions are refused or allowed, and the rule ids in the messages are the same. If a script matches a refusal by its sentence, match the rule id instead.

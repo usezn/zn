@@ -32,7 +32,7 @@ const { znCommand, cliName } = require('../zn-command');
 // command wrapping). Bump it when a rule changes; see CONTRIBUTING.md.
 const shellVars = require('../shell-vars');
 const { normalizeWin32Spelling } = require('../win-path');
-const POLICY_RULES_VERSION = '2026-12-19.1';
+const POLICY_RULES_VERSION = '2026-12-19.2';
 
 /* ------------------------------ paths ------------------------------ */
 
@@ -140,7 +140,7 @@ function gpgReadOnlyCall(listed, w) {
 // --export-secret-subkeys and gpgsm's --export-secret-key-p12/-p8/-raw, also abbreviated (gpg takes any unique
 // prefix, and --export-se is the shortest one), and the agent's EXPORT_KEY command.
 const GPG_SECRET_EXPORT_RE = /^--export-se/i;
-const GPG_SECRET_EXPORT_MESSAGE = 'zn: this command would export a GnuPG secret key, which is protected. Ask the user to do it.';
+const GPG_SECRET_EXPORT_MESSAGE = 'zn blocked this: it would copy a private GPG key (your signing key) out of the keyring, and zn never lets an agent do that. If you need the backup, ask the user to run the export in their own terminal.';
 // gpg-connect-agent also reads its commands from stdin, from a file (--run FILE, -r FILE, or its own /run FILE
 // control command), and a shell can build them from a variable or a command substitution. zn cannot see such
 // commands, so an EXPORT_KEY there could not be refused. Fail closed, with closed lists:
@@ -152,7 +152,7 @@ const GPG_AGENT_WORD_RE = /(?:^|[^\w.-])gpg-connect-agent(?:\.exe)?(?![\w.-])/i;
 const GPG_AGENT_HIDDEN_INPUT_RE = /[|<`$]/;
 const GPG_AGENT_RUN_OPTION_RE = /^(?:--r|-[A-Za-z]*r)/;
 const GPG_AGENT_SAFE_CONTROL = new Set(['/bye', '/echo']);
-const GPG_AGENT_HIDDEN_INPUT_MESSAGE = 'zn: gpg-connect-agent is allowed only with its commands written out as arguments: this command line could feed it commands zn cannot check (from stdin, a file, a variable or a command substitution) for a secret key export (EXPORT_KEY). Give the commands as arguments, or ask the user to run it.';
+const GPG_AGENT_HIDDEN_INPUT_MESSAGE = 'zn blocked this: gpg-connect-agent could read its commands from input zn cannot check (typed input, a file, a variable or a command substitution), and one of them could copy a private key (EXPORT_KEY). Write the commands directly in the command line, or ask the user to run it.';
 function gpgSecretExportDenial(words, text) {
   // The program is found on the words as the shell reads them (quotes and escapes removed: gpg-connect-"agent"),
   // and in the raw text as well.
@@ -443,7 +443,7 @@ function contextOf(opts = {}) {
 function homeRelClass(rel, fold) {
   const r0 = String(rel).replace(/^(?:\.\/)+/, '').replace(/\/+$/, '');
   const r = fold ? r0.toLowerCase() : r0;
-  if (ci(/^\.zn(\/|$)/).test(r)) return { kind: 'zn_state', reason: 'zn keeps its vault and audit log in ~/.zn' };
+  if (ci(/^\.zn(\/|$)/).test(r)) return { kind: 'zn_state', reason: 'zn keeps its private vault and activity log in ~/.zn' };
   for (const [re, reason] of HOME_PLUGIN_RES) if (ci(re).test(r)) return { kind: 'agent_config', reason };
   return null;
 }
@@ -634,7 +634,7 @@ function classifyResolved(abs, ctx) {
   for (const h of homes) {
     const prefix = h.endsWith('/') ? h : h + '/';          // a home of "/" is its own prefix
     const fp = fold(prefix);
-    if (fs0 === fp + '.zn' || fs0.startsWith(fp + '.zn/')) return { kind: 'zn_state', reason: 'zn keeps its vault and audit log in ~/.zn' };
+    if (fs0 === fp + '.zn' || fs0.startsWith(fp + '.zn/')) return { kind: 'zn_state', reason: 'zn keeps its private vault and activity log in ~/.zn' };
   }
   // A ZN_HOME that moves zn's folder elsewhere. A value that is a home folder or a drive root is not taken: it would
   // protect the whole home folder.
@@ -648,7 +648,7 @@ function classifyResolved(abs, ctx) {
     const sameHome = (x) => x.replace(/\/+$/, '') === zh &&
       (platformCaseInsensitive() || rawHomes.some((r) => slash(r).replace(/\/+$/, '').normalize('NFC') === rawZn.normalize('NFC')));
     const wide = zh === '' || zh === fsRoot || homes.some(sameHome);
-    if (!wide && (s === zh || s.startsWith(zh + '/'))) return { kind: 'zn_state', reason: 'zn keeps its vault and audit log in ZN_HOME' };
+    if (!wide && (s === zh || s.startsWith(zh + '/'))) return { kind: 'zn_state', reason: 'zn keeps its private vault and activity log in ZN_HOME' };
   }
   for (const [re, reason] of AGENT_CONFIG_RES) if (cis(re).test(s)) return { kind: 'agent_config', reason };
   for (const h of homes) {
@@ -709,8 +709,8 @@ function bothReadings(p, opts, check) {
   if (process.platform !== 'win32' || typeof p !== 'string' || normalizeWin32Spelling(p).text === p) return mapped;
   return check({ ...opts, literal: true });
 }
-const UNRESOLVED_MESSAGE = 'zn blocked this: the path is a Windows device or volume path that does not name a drive, so zn cannot tell whether it is ~/.zn or a protected file. ' +
-  'Next step: use the drive path (C:\\...) instead, or ask the user to run it in their own terminal.';
+const UNRESOLVED_MESSAGE = 'zn blocked this: the path is a Windows device or volume path with no drive letter, so zn cannot tell whether it points to zn\'s private folder or to a protected file. ' +
+  'Next step: use a normal path with a drive letter (C:\\folder\\file), or ask the user to run it in their own terminal.';
 
 /** The absolute path a typed path names, after ~ and variables are expanded. */
 function resolvedOf(p, opts = {}) {
@@ -1271,7 +1271,7 @@ function readDenialOnce(p, opts) {
     const left = plain.length
       ? ' Still holding a value: ' + plain.slice(0, 10).join(', ') + (plain.length > 10 ? ' and ' + (plain.length - 10) + ' more' : '') + '.'
       : '';
-    return 'zn: ' + path.basename(abs) + ' holds plain-text secrets, and secret values never go to the model (rule: secret-file:dotenv).' + left + ' Ask the user to run `' +
+    return 'zn: ' + path.basename(abs) + ' holds plain-text secrets, and secret values never go to the AI model (rule: secret-file:dotenv).' + left + ' To keep them out of the chat, ask the user to run `' +
       znCommand('env shadow ' + path.basename(abs)) + '` in their terminal: it moves the values to the local vault and leaves __ZN_<NAME>__ markers you can read and use.' +
       (plain.length ? ' A value that is too short for that stays in the file: store it with `' + znCommand('secret set <NAME>') + '` and write __ZN_<NAME>__ in its place.' : '');
   }
@@ -1373,16 +1373,16 @@ function credentialDenial(p, c) {
     const why = broad ? 'it is too broad for zn to check that it matches no file that holds secrets'
       : /\.env/.test(c.reason) ? 'it would also match a .env file, which holds secrets'
         : 'it would also match a file that holds secrets (' + c.reason + ')';
-    return 'zn: the pattern ' + p + ' was not read because ' + why + ', and secret values never go to the AI model. ' +
+    return 'zn: the pattern ' + p + ' was not read because ' + why + '. Secret values never go to the AI model. ' +
       'Name the files you need instead (for example `cat notes.md` instead of `cat *`), or ask the user to run the command in their own terminal.';
   }
-  return 'zn: ' + p + ' was not read because zn treats it as holding secrets (' + c.reason + '), and secret values never go to the model. ' +
+  return 'zn: ' + p + ' was not read because it looks like it holds secrets (' + c.reason + '). Secret values never go to the AI model. ' +
     'If a command needs a value, ask the user to run `' + znCommand('secret set NAME') + '`, then run the command with `' + znCommand('run --secrets NAME -- <command>') + '` so the program gets it as an environment variable. ' +
     'Agents may not read the file itself (rule: secret-file:credential).';
 }
 
 function agentConfigDenial(p, c) {
-  return 'zn: ' + c.reason + ' (' + p + ') is protected: an agent may not change how zn and its hooks run. Ask the user to make this change.';
+  return 'zn blocked this change to ' + p + ' (' + c.reason + '). It is part of zn\'s own safety settings and is protected, so an AI agent may not change it. Ask the user to make this change.';
 }
 
 /**
@@ -1434,14 +1434,14 @@ function loaderPreloadDenial(name, p) {
 
 function opaqueEnvWriteDenial(p) {
   const base = path.basename(String(p));
-  return 'Edit ' + base + ' with the file editor tool; shell writes to .env files are blocked. zn cannot see what the shell actually writes.';
+  return 'Use the file editor tool, not a shell command, to change ' + base + '. zn cannot see what a shell command writes, so shell writes to .env files are blocked.';
 }
 
 /** A program that names a watched dotenv file and is not proven read-only: zn cannot tell whether it writes the file. */
 function unprovenEnvWriteDenial(p) {
   const base = path.basename(String(p));
-  return 'zn cannot tell whether this command writes ' + base + ', so shell writes to .env files are blocked here. Edit ' + base +
-    ' with the file editor tool. To load it, use --env-file (node, bun, deno, docker, podman) or dotenv -e; source and . run the ' +
+  return 'zn cannot tell whether this command changes ' + base + ', so shell writes to .env files are blocked here. Change ' + base +
+    ' with the file editor tool instead. To load it, use --env-file (node, bun, deno, docker, podman) or dotenv -e; source and . run the ' +
     'file as shell code and are refused.';
 }
 
@@ -1449,7 +1449,7 @@ function unprovenEnvWriteDenial(p) {
 // `p` is the file word as the command names it (.env, config/.env.production), so the advice names the same file.
 function dotenvxGetDenial(p) {
   const base = String(p);
-  return 'zn: dotenvx get prints the values in ' + base + ', and secret values never go to the model (rule: secret-file:dotenv). ' +
+  return 'zn: dotenvx get would print the values in ' + base + ', and secret values never go to the AI model (rule: secret-file:dotenv). ' +
     'Ask the user to run `' + znCommand('env shadow ' + base) + '` in their terminal: it moves the values to the local vault and leaves __ZN_<NAME>__ markers you can read and use. ' +
     'To use a value in a program, start it with `dotenvx run -f ' + base + ' -- <program>` when the file holds no secret, or `' + znCommand('run --secrets <NAME> -- <program>') + '`.';
 }
@@ -1624,8 +1624,8 @@ function instructionWriteNotice(p, opts = {}) {
   const file = shown.length > 80 ? shown.slice(0, 79) + '…' : shown;
   return {
     file,
-    ask: 'zn: this writes to ' + file + ', which your agent reads as standing instructions in later sessions. Approve only if you asked for this change.',
-    deny: 'zn: this writes to ' + file + ', which your agent reads as standing instructions in later sessions, and zn is set to block that. Ask the user to make this change.',
+    ask: 'zn: this writes to ' + file + ', which your agent reads as its standing instructions in every later session. Approve only if you asked for this change.',
+    deny: 'zn blocked this change to ' + file + '. Your agent reads that file as its standing instructions in every later session, and zn is set to block changes to it. Ask the user to make this change.',
   };
 }
 
@@ -1640,8 +1640,8 @@ const INSTRUCTION_CHECKS_MAX = 64;
 // instruction files alone, so it gets the same decision as a write to one: ask, and a deny in strict mode.
 const TOO_MANY_TARGETS_NOTICE = {
   file: 'too many files',
-  ask: 'zn: this command names too many files to check whether it writes to a file your agent reads as standing instructions in later sessions (AGENTS.md, CLAUDE.md...). Approve only if you asked for this change.',
-  deny: 'zn: this command names too many files to check whether it writes to a file your agent reads as standing instructions in later sessions (AGENTS.md, CLAUDE.md...), and zn is set to block that. Ask the user to split the command or run it themselves.',
+  ask: 'zn: this command names too many files to check whether it changes one that your agent reads as its standing instructions in every later session (AGENTS.md, CLAUDE.md...). Approve only if you asked for this change.',
+  deny: 'zn blocked this command: it names too many files to check whether it changes one that your agent reads as its standing instructions in every later session (AGENTS.md, CLAUDE.md...), and zn is set to block that. Ask the user to split the command or run it themselves.',
 };
 
 // Words that run the next command: the command word is the first one after them (and their options).
@@ -2400,9 +2400,9 @@ function wrapWithZnRun(cmd, znRunPrefix) {
   const scan = scanFirstCommand(s);
   const tail = s.slice(scan.end);
   const guidance = markerGuidance('For web requests, use the secrets_http_request tool of the zn "secrets" MCP server.');
-  if (scan.unterminated) return { ok: false, reason: 'zn: this command has a quote that is not closed, so zn cannot read it. Close the quote and try again.' };
+  if (scan.unterminated) return { ok: false, reason: 'zn: this command has a quote mark that is never closed, so zn cannot read it. Add the missing quote mark and try again.' };
   if (markers.findNamedMarkers(tail).length > 0) {
-    return { ok: false, reason: 'zn: this command uses a secret after its first command.' + guidance };
+    return { ok: false, reason: 'zn: a secret can only be used in the first command of a line, and this command uses one later.' + guidance };
   }
   if (scan.substitution) {
     return { ok: false, reason: 'zn: a secret cannot be used in a command that also has $( ) or backticks.' + guidance };
@@ -2410,24 +2410,24 @@ function wrapWithZnRun(cmd, znRunPrefix) {
   let k = 0;
   while (k < scan.words.length && ASSIGNMENT_RE.test(scan.words[k].text)) k++;
   if (k >= scan.words.length) {
-    return { ok: false, reason: 'zn: putting a secret in a shell variable would store only its placeholder, not the value. ' +
+    return { ok: false, reason: 'zn: a secret cannot go into a shell variable, because the variable would hold only the placeholder, not the value. ' +
       'To give a program a secret as an environment variable, use `' + znCommand('run --secrets NAME -- <command>') + '`.' };
   }
   for (let j = 0; j < k; j++) {
     if (markers.findNamedMarkers(scan.words[j].text).length) {
-      return { ok: false, reason: 'zn: a secret in a VAR=__ZN_NAME__ assignment before a command cannot be filled in, so the command was blocked. ' +
+      return { ok: false, reason: 'zn: a secret in a VAR=__ZN_NAME__ assignment before a command cannot be filled in, so zn blocked the command. ' +
         'Next step: give it to the program with `' + znCommand('run --secrets NAME -- <command>') + '` instead.' };
     }
   }
   const first = scan.words[k];
   if (RESERVED_WORDS.has(first.text)) {
-    return { ok: false, reason: 'zn: a secret cannot be used with `' + first.text + '`, because it is a shell keyword, not a program zn can hand the value to.' + guidance };
+    return { ok: false, reason: 'zn: a secret cannot be put into this command, because `' + first.text + '` is a shell keyword (part of the shell itself), not a program that can receive it.' + guidance };
   }
   // Already wrapped by the agent or a previous hook: leave it alone, zn run applies policy.
   if (/(^|[\\/])(zn|zn-gate)(\.js|\.cmd)?$/.test(first.text) && scan.words[k + 1] && scan.words[k + 1].text === 'run') {
     return { ok: true, command: s, wrapped: false };
   }
-  return { ok: false, reason: 'zn: a secret marker in the arguments of a command is not filled in, because the value would show in the process list and in command-line logs.' + MARKER_EXPLAINED + guidance };
+  return { ok: false, reason: 'zn: a secret marker in the arguments of a command is not filled in, because the value would then show in logs and in the list of running programs.' + MARKER_EXPLAINED + guidance };
 }
 
 /* ---------------------------- PowerShell ---------------------------- */
@@ -2506,24 +2506,24 @@ function wrapPowerShell(cmd, opts) {
   const guidance = markerGuidance('For web requests, use the secrets_http_request tool of the zn "secrets" MCP server instead.');
   const scan = scanPowerShell(s);
   if (!scan.simple || scan.words.length === 0) {
-    return { ok: false, reason: 'zn: this PowerShell command uses a pipeline, a variable or a script block, so zn cannot safely put a secret into it.' + guidance };
+    return { ok: false, reason: 'zn: a secret cannot safely go into this PowerShell command, because it uses a pipeline, a variable or a script block.' + guidance };
   }
   const first = scan.words[0].text;
   const base = path.basename(first.replace(/\\/g, '/')).toLowerCase().replace(/\.(exe|cmd|bat|ps1)$/, '');
   // zn-gate has the Verb-Noun shape of a cmdlet but is the zn program itself.
   if ((/^[a-z]+-[a-z]+$/i.test(first) && base !== 'zn-gate') || PS_ALIASES.has(first.toLowerCase())) {
-    return { ok: false, reason: 'zn: "' + first + '" is a PowerShell command, not a program, so zn cannot pass a secret to it.' + guidance };
+    return { ok: false, reason: 'zn: "' + first + '" is a built-in PowerShell command, not a program, so a secret cannot be passed to it.' + guidance };
   }
   if (/\.ps1$/i.test(first)) {
-    return { ok: false, reason: 'zn: this runs a PowerShell script (.ps1), and zn cannot pass secrets into scripts.' + guidance };
+    return { ok: false, reason: 'zn: this runs a PowerShell script (.ps1), and a secret cannot be passed into a script.' + guidance };
   }
   if (!/^[A-Za-z0-9_.\-\\/:]+$/.test(first)) {
-    return { ok: false, reason: 'zn: this command does not start with a plain program name, so zn cannot tell which program to run.' + guidance };
+    return { ok: false, reason: 'zn: this command does not start with a plain program name, so zn cannot tell which program would receive the secret.' + guidance };
   }
   if ((base === 'zn' || base === 'zn-gate') && scan.words[1] && scan.words[1].text === 'run') {
     return { ok: true, command: s, wrapped: false };
   }
-  return { ok: false, reason: 'zn: a secret marker in the arguments of a command is not filled in, because the value would show in the process list and in command-line logs.' + MARKER_EXPLAINED + guidance };
+  return { ok: false, reason: 'zn: a secret marker in the arguments of a command is not filled in, because the value would then show in logs and in the list of running programs.' + MARKER_EXPLAINED + guidance };
 }
 
 const NETWORK_RE = /(^|[\s;&|(`$'"])(curl|wget|nc|ncat|netcat|socat|telnet|ssh|scp|sftp|rsync|ftp|tftp|http|https|httpie|xh|Invoke-WebRequest|Invoke-RestMethod|iwr|irm)(?=$|[\s;&|)'"])|\bgit\s+(push|fetch|pull|clone|remote|ls-remote)\b|\b(npm|pnpm|yarn)\s+publish\b|\b(docker|podman)\s+(push|login)\b|\bhttps?:\/\/|\/dev\/(tcp|udp)\//i;
@@ -2752,19 +2752,19 @@ function vaultFolder(opts) {
   return shown + ' (set by ZN_HOME; ~/.zn is protected too)';
 }
 function vaultMessage(opts = {}) {
-  return 'zn blocked this: ' + vaultFolder(opts) + ' is where zn keeps your secrets, so agents may not read or change it. ' +
+  return 'zn blocked this: ' + vaultFolder(opts) + ' is where zn keeps your secrets, so an AI agent may not read or change it. ' +
     'Next step: to use a secret in a command, run it with `' + znCommand('run --secrets NAME -- <command>', opts) + '` so the program gets the value as an environment variable; ' +
     'for a web request, use the secrets_http_request tool with __ZN_NAME__ where the value goes; to add a secret, ask the user to run `' +
     znCommand('secret set NAME', opts) + '` in their own terminal.';
 }
-const TOO_LONG_MESSAGE = 'zn: this command is too long for zn to check (over 100 KB), so it was blocked (rule: size:command-too-long). Unchecked, it could read a secret or a protected file. ' +
+const TOO_LONG_MESSAGE = 'zn blocked this: the command is longer than 100 KB, so zn cannot check all of it (rule: size:command-too-long). Unchecked, it could read a secret or a protected file. ' +
   'Next step: tell the user; do not resend it in parts. Only the user can run it, in their own terminal.';
 // The agent runs a command unchecked when the hook times out (15 s in Claude Code), so checking a command has its
 // own limits, well below that: a time budget and a number of looks on disk. Past either, the command is refused.
 const CHECK_BUDGET_MS = 3000;
-const TOO_MANY_MESSAGE = 'zn: this command chains more commands than zn checks at once, so it was blocked. Next step: run it as several shorter commands, or tell the user.';
+const TOO_MANY_MESSAGE = 'zn blocked this: the command chains more steps than zn checks at once. Next step: run the steps one at a time, or tell the user.';
 const CHECK_BUDGET_DISK = 20000;
-const TOO_SLOW_MESSAGE = 'zn: this command has too many paths for zn to check in time, so it was blocked. Next step: run it as several shorter commands, or tell the user.';
+const TOO_SLOW_MESSAGE = 'zn blocked this: the command names too many files for zn to check in time. Next step: run it in smaller parts, or tell the user.';
 
 /**
  * Bash commands that read credential files or touch ~/.zn.
