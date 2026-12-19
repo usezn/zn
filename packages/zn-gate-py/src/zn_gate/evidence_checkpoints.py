@@ -451,7 +451,7 @@ def _reset_windows_acl_test_hooks() -> None:
 def _is_windows() -> bool:
     plat = _WIN_HOOKS.get("platform")
     if plat is not None:
-        return plat == "nt"
+        return bool(plat == "nt")
     return os.name == "nt"
 
 
@@ -459,7 +459,7 @@ def _current_windows_user_sid() -> str:
     global _cached_win_user_sid
     hook = _WIN_HOOKS.get("user_sid")
     if callable(hook):
-        return hook()
+        return str(hook())
     if _cached_win_user_sid:
         return _cached_win_user_sid
     _cached_win_user_sid = _winacl._current_user_sid(_winacl.Tools())
@@ -470,7 +470,10 @@ def _local_windows_account_sids() -> dict[str, str] | None:
     """This machine's built-in Administrator and Guest SIDs (SDDL aliases LA and LG), read from the system; None if unknown."""
     hook = _WIN_HOOKS.get("local_sids")
     if callable(hook):
-        return hook()
+        res = hook()
+        if isinstance(res, dict) and all(isinstance(k, str) and isinstance(v, str) for k, v in res.items()):
+            return {str(k): str(v) for k, v in res.items()}
+        return None  # anything else is unknown: the aliases then match no account
     return _winacl.local_account_sids()
 
 
@@ -482,7 +485,7 @@ def _read_windows_sddl(target_path: str) -> str:
     """
     hook = _WIN_HOOKS.get("read_sddl")
     if callable(hook):
-        return hook(target_path)
+        return str(hook(target_path))
     return _winacl._read_sddl(target_path, _winacl.Tools())
 
 
@@ -558,7 +561,7 @@ def sddl_owner_only_violation(sddl: Any, user_sid: Any, local_sids: Callable[[],
         if sid in ("LA", "LG"):
             sid = _winacl.machine_alias_sid(sid, user_sid, local)
         if sid not in allowed:
-            return ace["sid"]
+            return str(ace["sid"])
     return None
 
 
@@ -573,7 +576,7 @@ def sddl_write_by_untrusted_principal(sddl: Any, *, is_dir: bool = False) -> str
         if ace["sid"] in trusted:
             continue
         if ace["rights"] & mask:
-            return ace["sid"]
+            return str(ace["sid"])
     return None
 
 
@@ -1190,7 +1193,8 @@ def _read_last_sidecar_record(sidecar_path: str) -> dict[str, Any] | None:
     parsed = parse_and_validate_checkpoint_line(data["lines"][-1])
     if not parsed["ok"]:
         raise ValueError(f"Corrupt last checkpoint line: {parsed['error']}")
-    return parsed["obj"]
+    obj: dict[str, Any] = parsed["obj"]
+    return obj
 
 
 # ---------------- Signing Checkpoints ----------------
@@ -1561,7 +1565,8 @@ def rotate_keys(
             "checkpoint": init_k2["record"],
         }
 
-    return _with_sidecar_lock(s_path, _run)
+    result: dict[str, Any] = _with_sidecar_lock(s_path, _run)
+    return result
 
 
 def create_checkpoint(
@@ -1603,7 +1608,8 @@ def create_checkpoint(
         except Exception as e:
             return {"exit_code": 1, "error": str(e)}
 
-    return _with_sidecar_lock(s_path, _run)
+    result: dict[str, Any] = _with_sidecar_lock(s_path, _run)
+    return result
 
 
 # ---------------- Step-by-Step Verification Algorithm (§5) ----------------

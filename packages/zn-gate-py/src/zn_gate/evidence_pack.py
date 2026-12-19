@@ -136,7 +136,7 @@ def parse_day(text: Any) -> Optional[str]:
     days = 29 if month == 2 and _is_leap(year) else _MONTH_DAYS[month - 1]
     if day < 1 or day > days:
         return None
-    return text
+    return str(text)
 
 
 def validate_pack_options(since: Any = None, until: Any = None, fmt: Any = "jsonl") -> Tuple[Optional[Dict[str, Any]], Optional[str]]:

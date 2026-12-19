@@ -27,6 +27,14 @@ from .node_tools import node_available
 from .evidence import verify_evidence_ledger, get_evidence_stats, export_evidence_ledger, recovery_hint, EVIDENCE_FILE
 from .evidence_timesketch import manifest_text, sha256_file
 from .evidence_pack import PackReadError, check_evidence_pack, pack_target_problem, validate_pack_options, write_evidence_pack
+from .evidence_actions import (
+    ExportOptionError,
+    ExportSignError,
+    export_agent_actions,
+    sign_export_bytes,
+    signature_envelope_text,
+    verify_export_signature,
+)
 from .win_path import normalize_win32_spelling
 
 
@@ -844,7 +852,7 @@ def _is_link(path: str) -> bool:
     return stat.S_ISLNK(st.st_mode) or bool(getattr(st, "st_file_attributes", 0) & _WINDOWS_REPARSE_POINT)
 
 
-def _write_export_output(path: str, content: str) -> None:
+def _write_export_output(path: str, content: bytes | str) -> None:
     """Writes content to the --output file without ever opening that path for writing. The export goes to a new
     temporary file in the same folder (created exclusively, owner-only), and the path is then replaced in one atomic
     step. Replacing swaps the directory entry itself: a link planted at the path after any check is replaced, never
@@ -852,11 +860,15 @@ def _write_export_output(path: str, content: str) -> None:
     temporary file is removed and the path is left as it was. Raises _LinkRefused for a link; other problems raise OSError."""
     if _is_link(path):
         raise _LinkRefused(path)
+    if isinstance(content, str):
+        # Same encoding and error handler as the signed bytes and the stdout output.
+        content = content.encode("utf-8", errors="replace")
     folder = os.path.dirname(os.path.abspath(path))
     fd, tmp = tempfile.mkstemp(prefix=".zn-export-", suffix=".tmp", dir=folder)
     try:
-        # newline="" keeps \n on Windows too, as the Node package writes it.
-        with os.fdopen(fd, "w", encoding="utf-8", newline="") as out_file:
+        # Binary mode: the bytes on disk are exactly the bytes that were hashed and signed, and \n stays
+        # \n on Windows too, as the Node package writes it.
+        with os.fdopen(fd, "wb") as out_file:
             out_file.write(content)
             out_file.flush()
             os.fsync(out_file.fileno())
@@ -918,7 +930,7 @@ def _run_evidence_pack(args: argparse.Namespace) -> int:
             print("zn-gate: evidence pack --check DIR re-checks a finished pack and cannot be used with --out. Use one or the other.", file=sys.stderr)
             return 2
         return _run_evidence_pack_check(check_dir, args)
-    options, problem = validate_pack_options(getattr(args, "since", None), getattr(args, "until", None), args.format)
+    options, problem = validate_pack_options(getattr(args, "since", None), getattr(args, "until", None), getattr(args, "format", None) or "jsonl")
     if problem is not None:
         print(problem, file=sys.stderr)
         return 2
@@ -961,12 +973,233 @@ def _run_evidence_pack(args: argparse.Namespace) -> int:
     return 0
 
 
+def _write_sig_file(sig_path: str, text: str) -> None:
+    """Write a detached .sig.json file exclusively (never overwrite, never follow symlinks, mode 0600)."""
+    if _is_link(sig_path):
+        raise _LinkRefused(sig_path)
+    flags = (
+        os.O_WRONLY
+        | os.O_CREAT
+        | os.O_EXCL
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_BINARY", 0)
+    )
+    fd = os.open(sig_path, flags, 0o600)
+    try:
+        if os.name == "posix":
+            os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+    except BaseException:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        try:
+            os.unlink(sig_path)
+        except OSError:
+            pass
+        raise
+
+
+EXIT_EXPORT_TRUNCATED = 3
+
+
+def _positive_int(text: str) -> int:
+    try:
+        value = int(text)
+    except (TypeError, ValueError):
+        raise argparse.ArgumentTypeError(f"{text!r} is not a whole number") from None
+    if value < 1:
+        raise argparse.ArgumentTypeError("must be 1 or more")
+    return value
+
+
+def _run_evidence_actions(args: argparse.Namespace) -> int:
+    """`evidence actions`: signed per-agent, per-action export (JSON or CSV) and offline verification."""
+    verify_target = getattr(args, "verify_export", None)
+    if verify_target:
+        sig_path = getattr(args, "signature", None) or (verify_target + ".sig.json")
+        res = verify_export_signature(
+            verify_target,
+            sig_path,
+            key_path=getattr(args, "sign_key", None),
+        )
+        if res["valid"]:
+            print(
+                f"Export signature VALID ({res['alg']}, kid {res['kid']}): "
+                f"{res['records']} records ({res['export_format']}), file hash and ledger chain verified."
+            )
+            if res.get("truncated"):
+                print(
+                    f"zn-gate: this export is INCOMPLETE: it lists {res['records']} of "
+                    f"{res.get('matched_records')} matching records. Export again with a higher --max-rows.",
+                    file=sys.stderr,
+                )
+                return EXIT_EXPORT_TRUNCATED
+            return 0
+        print(f"zn-gate: export verification FAILED: {res['error']}", file=sys.stderr)
+        return 1
+
+    fmt = getattr(args, "format", None) or "json"
+    sign = bool(getattr(args, "sign", False))
+    sign_alg = getattr(args, "sign_alg", None) or "hmac-sha256"
+    sign_key = getattr(args, "sign_key", None)
+    output = getattr(args, "output", None)
+    since = getattr(args, "since", None)
+    until = getattr(args, "until", None)
+    agent = getattr(args, "agent", None)
+    action = getattr(args, "action", None)
+    include_preview = bool(getattr(args, "include_preview", False))
+    max_rows = getattr(args, "max_rows", None)
+
+    if sign and not output:
+        print("zn-gate: --sign needs --output FILE (writes FILE.sig.json alongside the export).", file=sys.stderr)
+        return 2
+    if output and _is_evidence_log(output, EVIDENCE_FILE):
+        print("Error: the output file is the evidence log itself; choose another path.", file=sys.stderr)
+        return 2
+    if output and _is_link(output):
+        print(_LINK_REFUSAL.format(p=output), file=sys.stderr)
+        return 2
+    sig_path = (output + ".sig.json") if (sign and output) else None
+    if sig_path and os.path.lexists(sig_path):
+        print(
+            f"zn-gate: {sig_path} already exists or is a link; --sign does not overwrite it. "
+            "Remove it or choose another --output.",
+            file=sys.stderr,
+        )
+        return 2
+
+    try:
+        res = export_agent_actions(
+            EVIDENCE_FILE,
+            format=fmt,
+            agent=agent,
+            action=action,
+            since=since,
+            until=until,
+            include_preview=include_preview,
+            generator=f"zn-gate-py {__version__}",
+            **({"max_rows": max_rows} if max_rows is not None else {}),
+        )
+    except ExportOptionError as err:
+        print(f"zn-gate: {err}", file=sys.stderr)
+        return 2
+
+    if res.get("read_error"):
+        not_written = f" {output} was not written." if output else ""
+        print(f"zn-gate: the export stopped. {res.get('error')}.{not_written}", file=sys.stderr)
+        return 1
+
+    out_content = res["content"]
+    out_bytes = out_content.encode("utf-8", errors="replace")
+
+    sig_envelope = None
+    if sign:
+        try:
+            sig_envelope = sign_export_bytes(res, out_bytes, alg=sign_alg, key_path=sign_key)
+        except (ExportOptionError, ExportSignError) as err:
+            print(f"zn-gate: could not sign export: {err}", file=sys.stderr)
+            return 2
+
+    if not res.get("valid"):
+        print(f"Tamper detected: {res.get('error')}", file=sys.stderr)
+        print(recovery_hint(), file=sys.stderr)
+
+    if output:
+        try:
+            _write_export_output(output, out_bytes)
+        except _LinkRefused:
+            print(_LINK_REFUSAL.format(p=output), file=sys.stderr)
+            return 2
+        except OSError as err:
+            print(f"Error: the export was not saved. {_fs_error_text(err, output)}", file=sys.stderr)
+            return 1
+        if sig_envelope is not None and sig_path is not None:
+            try:
+                _write_sig_file(sig_path, signature_envelope_text(sig_envelope))
+            except _LinkRefused:
+                print(_LINK_REFUSAL.format(p=sig_path), file=sys.stderr)
+                return 2
+            except FileExistsError:
+                print(
+                    f"zn-gate: {sig_path} already exists or is a link; --sign does not overwrite it. "
+                    "Remove it or choose another --output.",
+                    file=sys.stderr,
+                )
+                return 2
+            except OSError as err:
+                print(f"zn-gate: the signature was not written. {_fs_error_text(err, sig_path)}", file=sys.stderr)
+                return 1
+            sig_info = sig_envelope["signature"]
+            print(
+                f"Exported {res['total']} agent actions to {output} "
+                f"(Integrity: {'VALID' if res['valid'] else 'TAMPERED'}, "
+                f"Signed: {sig_info['alg']} kid={sig_info['kid']} -> {sig_path})."
+            )
+        else:
+            print(
+                f"Exported {res['total']} agent actions to {output} "
+                f"(Integrity: {'VALID' if res['valid'] else 'TAMPERED'})."
+            )
+    else:
+        raw_stdout = getattr(sys.stdout, "buffer", None)
+        if raw_stdout is None:
+            sys.stdout.write(out_content)
+        else:
+            sys.stdout.flush()
+            raw_stdout.write(out_bytes)
+            raw_stdout.flush()
+
+    if not res.get("valid"):
+        return 1
+    if res.get("truncated"):
+        print(
+            f"zn-gate: the export is INCOMPLETE. It lists {res['total']} of {res['matched_records']} matching "
+            f"records because of the {res['max_rows']}-row cap. Narrow the period with --since/--until or "
+            "raise the cap with --max-rows N, then export again.",
+            file=sys.stderr,
+        )
+        return EXIT_EXPORT_TRUNCATED
+    return 0
+
+
 def cmd_evidence(args: argparse.Namespace) -> int:
     if getattr(args, "check", None) and getattr(args, "pack_action", None) != "pack":
         print("zn-gate: --check DIR works only with evidence pack: zn-gate evidence pack --check DIR.", file=sys.stderr)
         return 2
+    if getattr(args, "verify_export", None) and getattr(args, "pack_action", None) != "actions":
+        print("zn-gate: --verify-export FILE works only with evidence actions: zn-gate evidence actions --verify-export FILE.", file=sys.stderr)
+        return 2
+    if getattr(args, "max_rows", None) is not None and getattr(args, "pack_action", None) != "actions":
+        print("zn-gate: --max-rows works only with evidence actions: zn-gate evidence actions --max-rows N.", file=sys.stderr)
+        return 2
+    if getattr(args, "pack_action", None) != "actions":
+        # Flags that only mean something for evidence actions: refuse them elsewhere, only when passed.
+        passed = [
+            flag for flag, given in (
+                ("--sign", bool(getattr(args, "sign", False))),
+                ("--sign-alg", getattr(args, "sign_alg", None) not in (None, "hmac-sha256")),
+                ("--sign-key", getattr(args, "sign_key", None) is not None),
+                ("--signature", getattr(args, "signature", None) is not None),
+                ("--agent", getattr(args, "agent", None) is not None),
+                ("--action", getattr(args, "action", None) is not None),
+            ) if given
+        ]
+        if passed:
+            print(
+                f"zn-gate: {passed[0]} works only with evidence actions: zn-gate evidence actions {passed[0]} ... "
+                "Nothing was exported.",
+                file=sys.stderr,
+            )
+            return 2
     if getattr(args, "pack_action", None) == "pack":
         return _run_evidence_pack(args)
+    if getattr(args, "pack_action", None) == "actions":
+        return _run_evidence_actions(args)
     if getattr(args, "pack_action", None) == "keygen":
         from . import evidence_checkpoints as _ck
         if getattr(args, "rotate", False):
@@ -1080,7 +1313,10 @@ def cmd_evidence(args: argparse.Namespace) -> int:
             return 1
 
     if getattr(args, "export", False):
-        fmt = getattr(args, "format", "jsonl")
+        fmt = getattr(args, "format", None) or "jsonl"
+        if fmt == "json":
+            print("zn-gate: --format json works with evidence actions (zn-gate evidence actions --format json). For --export use jsonl, csv, timesketch, timesketch-csv or ocsf.", file=sys.stderr)
+            return 2
         include_preview = bool(getattr(args, "include_preview", False))
         manifest = bool(getattr(args, "manifest", False))
         if include_preview and fmt not in ("timesketch", "timesketch-csv", "ocsf"):
@@ -1115,7 +1351,7 @@ def cmd_evidence(args: argparse.Namespace) -> int:
             print(recovery_hint(), file=sys.stderr)
         if getattr(args, "output", None):
             try:
-                _write_export_output(args.output, out_content)
+                _write_export_output(args.output, out_content.encode("utf-8", errors="replace"))
             except _LinkRefused:
                 print(_LINK_REFUSAL.format(p=args.output), file=sys.stderr)
                 return 2
@@ -1425,15 +1661,15 @@ def build_parser() -> argparse.ArgumentParser:
     ev_parser = subparsers.add_parser("evidence", allow_abbrev=False, help="Audit cryptographic evidence ledger")
     ev_parser.add_argument("--verify", action="store_true", help="Check the SHA-256 hash chain and print the tip hash (intact: no record changed or removed in the middle; not proof against truncation or a full rewrite)")
     ev_parser.add_argument("--export", action="store_true", help="Export audit records")
-    ev_parser.add_argument("--format", type=str.lower, choices=["jsonl", "csv", "timesketch", "timesketch-csv", "ocsf"], default="jsonl",
-                           help="Export format: jsonl (default), csv, timesketch (JSON Lines for Timesketch), timesketch-csv or ocsf (JSON Lines, OCSF Detection Finding)")
+    ev_parser.add_argument("--format", type=str.lower, choices=["jsonl", "json", "csv", "timesketch", "timesketch-csv", "ocsf"], default=None,
+                           help="Export format: jsonl (default for --export), csv, timesketch, timesketch-csv, ocsf; or json/csv with evidence actions")
     ev_parser.add_argument("--output", help="Write export output to file")
     ev_parser.add_argument("--manifest", action="store_true",
                            help="With --output: also write FILE.manifest.json (what was exported, and whether the chain verified)")
     ev_parser.add_argument("--include-preview", action="store_true",
-                           help="With --format timesketch, timesketch-csv or ocsf: add the payload preview as zn_payload_preview (with pack: keep payload_preview in the records)")
-    ev_parser.add_argument("pack_action", nargs="?", choices=["pack", "keygen", "checkpoint"],
-                           help="pack: write/check an evidence pack; keygen: generate or rotate hybrid checkpoint keys; checkpoint: sign or print a checkpoint")
+                           help="With --format timesketch, timesketch-csv or ocsf: add the payload preview as zn_payload_preview (with pack/actions: keep payload_preview)")
+    ev_parser.add_argument("pack_action", nargs="?", choices=["pack", "actions", "keygen", "checkpoint"],
+                           help="pack: write/check an evidence pack; actions: export signed per-agent, per-action JSON or CSV; keygen: generate or rotate hybrid checkpoint keys; checkpoint: sign or print a checkpoint")
     ev_parser.add_argument("--require-checkpoints", action="store_true",
                            help="With --verify: fail if no signed checkpoints exist")
     ev_parser.add_argument("--require-signature", action="store_true",
@@ -1447,8 +1683,18 @@ def build_parser() -> argparse.ArgumentParser:
     ev_parser.add_argument("--expect-key", help="Expected 64-hex key fingerprint (follows rotation handoffs on --verify)")
     ev_parser.add_argument("--out", help="With pack: the folder to write (must be new or empty)")
     ev_parser.add_argument("--check", help="With pack: re-check a finished pack folder (files against manifest.json, record hashes where possible) and print its tip hash")
-    ev_parser.add_argument("--since", help="With pack: first UTC day to include, YYYY-MM-DD (inclusive)")
-    ev_parser.add_argument("--until", help="With pack: last UTC day to include, YYYY-MM-DD (inclusive)")
+    ev_parser.add_argument("--since", help="With pack or actions: first UTC day to include, YYYY-MM-DD (inclusive)")
+    ev_parser.add_argument("--until", help="With pack or actions: last UTC day to include, YYYY-MM-DD (inclusive)")
+    ev_parser.add_argument("--max-rows", type=_positive_int, default=None, metavar="N",
+                           help="With actions: most action rows to export (default 50000). A cut-off export is marked TRUNCATED and exits 3")
+    ev_parser.add_argument("--agent", help="With actions: filter to one agent name")
+    ev_parser.add_argument("--action", help="With actions: filter to one action (tool) name")
+    ev_parser.add_argument("--sign", action="store_true", help="With actions and --output FILE: write a detached cryptographic signature to FILE.sig.json")
+    ev_parser.add_argument("--sign-alg", type=str.lower, choices=["hmac-sha256", "ed25519"], default="hmac-sha256",
+                           help="With actions --sign: signing algorithm (hmac-sha256 default, or ed25519 with --sign-key)")
+    ev_parser.add_argument("--sign-key", help="With actions --sign or --verify-export: path to signing/verification key file")
+    ev_parser.add_argument("--verify-export", help="With actions: verify a signed export FILE against its .sig.json")
+    ev_parser.add_argument("--signature", help="With actions --verify-export: detached signature file (default: FILE.sig.json)")
 
     # status command
     subparsers.add_parser("status", allow_abbrev=False, help="Show engine status and configuration")

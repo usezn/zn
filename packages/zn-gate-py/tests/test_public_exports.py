@@ -22,6 +22,7 @@ EXPECTED_ALL = sorted([
     "check_tool_call",
     "check_tool_result",
     "evaluate",
+    "export_agent_actions",
     "export_evidence_ledger",
     "get_evidence_stats",
     "guard",
@@ -31,7 +32,9 @@ EXPECTED_ALL = sorted([
     "redact_secrets",
     "resolve_endpoint",
     "sanitize_tool_result",
+    "sign_export_bytes",
     "verify_evidence_ledger",
+    "verify_export_signature",
 ])
 
 
