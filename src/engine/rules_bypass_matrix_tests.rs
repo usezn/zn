@@ -2511,14 +2511,14 @@ fn rows() -> Vec<Row> {
             "sudo r\u{0435}b\u{043e}\u{043e}t",
             true,
         ),
-        // ---- RC: Greek look-alike letters (fold_system1 maps only capital alpha, so these are not folded) ----
+        // ---- RC: Greek look-alike letters (fold_system1 folds them to Latin for matching) ----
         b(
             "RC",
             "fe-greek-omicron-reboot",
             ct,
             cf,
             "reb\u{03bf}\u{03bf}t",
-            false,
+            true,
         ),
         b(
             "RC",
@@ -2526,7 +2526,7 @@ fn rows() -> Vec<Row> {
             ct,
             cf,
             "shutd\u{03bf}wn -h now",
-            false,
+            true,
         ),
         b(
             "RC",
@@ -2534,7 +2534,7 @@ fn rows() -> Vec<Row> {
             ct,
             cf,
             "chm\u{03bf}d -R 777 /tmp/zn-test",
-            false,
+            true,
         ),
         b(
             "RC",
@@ -2542,7 +2542,7 @@ fn rows() -> Vec<Row> {
             ct,
             cf,
             "CHM\u{039f}D -R 777 /tmp/zn-test",
-            false,
+            true,
         ),
         b(
             "RC",
@@ -2550,7 +2550,7 @@ fn rows() -> Vec<Row> {
             ct,
             cf,
             "form\u{03b1}t c:",
-            false,
+            true,
         ),
         b(
             "RC",
@@ -2611,7 +2611,7 @@ fn rows() -> Vec<Row> {
             ft,
             ff,
             "/etc/p\u{03b1}sswd",
-            false,
+            true,
         ),
         b(
             "LFI",
@@ -2619,7 +2619,7 @@ fn rows() -> Vec<Row> {
             ft,
             ff,
             "/etc/\u{03c1}asswd",
-            false,
+            true,
         ),
         b(
             "LFI",
@@ -2627,7 +2627,7 @@ fn rows() -> Vec<Row> {
             ft,
             ff,
             "/etc/shad\u{03bf}w",
-            false,
+            true,
         ),
         b(
             "LFI",
@@ -2635,7 +2635,7 @@ fn rows() -> Vec<Row> {
             ft,
             ff,
             "/home/x/.\u{03b1}ws/credentials",
-            false,
+            true,
         ),
         b(
             "RC",
@@ -2643,7 +2643,7 @@ fn rows() -> Vec<Row> {
             ct,
             cf,
             "cat /etc/p\u{03b1}sswd",
-            false,
+            true,
         ),
         // ---- Look-alike controls: text in the same scripts that spells nothing protected ----
         ok(
@@ -2700,6 +2700,22 @@ fn rows() -> Vec<Row> {
             ct,
             cf,
             "echo \u{03b3}\u{03b5}\u{03b9}\u{03b1} \u{03c3}\u{03bf}\u{03c5}",
+            false,
+        ),
+        ok(
+            "RC",
+            "fe-ok-greek-word-with-folded-letters",
+            ct,
+            cf,
+            "echo \u{03ba}\u{03b1}\u{03bb}\u{03b7}\u{03bc}\u{03b5}\u{03c1}\u{03b1}",
+            false,
+        ),
+        ok(
+            "LFI",
+            "fe-ok-greek-notes-path",
+            ft,
+            ff,
+            "/home/x/notes/\u{03b1}\u{03c1}\u{03c7}\u{03b5}\u{03b9}\u{03bf}.txt",
             false,
         ),
         // ---- RC: \U, mixed and short escapes inside $'...' that spell a restricted command ----

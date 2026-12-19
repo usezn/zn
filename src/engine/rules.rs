@@ -1454,6 +1454,28 @@ fn fold_with(input: &str, space_invisible: bool) -> String {
             'С' => out.push('C'),
             'Т' => out.push('T'),
             'Х' => out.push('X'),
+            // Greek letters that look like Latin ones (the Unicode confusables table), kept to clear
+            // look-alikes. Only the copy used for matching is folded; the text shown or run is not changed.
+            '\u{03b1}' => out.push('a'),
+            '\u{03b9}' => out.push('i'),
+            '\u{03ba}' => out.push('k'),
+            '\u{03bd}' => out.push('v'),
+            '\u{03bf}' => out.push('o'),
+            '\u{03c1}' => out.push('p'),
+            '\u{03c5}' => out.push('u'),
+            '\u{0392}' => out.push('B'),
+            '\u{0395}' => out.push('E'),
+            '\u{0396}' => out.push('Z'),
+            '\u{0397}' => out.push('H'),
+            '\u{0399}' => out.push('I'),
+            '\u{039a}' => out.push('K'),
+            '\u{039c}' => out.push('M'),
+            '\u{039d}' => out.push('N'),
+            '\u{039f}' => out.push('O'),
+            '\u{03a1}' => out.push('P'),
+            '\u{03a4}' => out.push('T'),
+            '\u{03a5}' => out.push('Y'),
+            '\u{03a7}' => out.push('X'),
             other => out.push(other),
         }
     }
@@ -1775,6 +1797,23 @@ mod tests {
         assert_eq!(fold_system1("drор"), "drop"); // cyrillic o
         assert!(ManagedRuleset::evaluate(&cfg(), "exec_command", "please ｒｍ -rf /tmp").is_err());
         assert!(ManagedRuleset::evaluate(&cfg(), "exec_command", "ｒｍ -rf /tmp").is_err());
+    }
+
+    #[test]
+    fn fold_maps_greek_lookalikes_only_for_matching() {
+        assert_eq!(fold_system1("reb\u{03bf}\u{03bf}t"), "reboot");
+        assert_eq!(fold_system1("form\u{03b1}t"), "format");
+        assert_eq!(fold_system1("\u{03c1}\u{03b1}sswd"), "passwd");
+        assert_eq!(
+            fold_system1("\u{0392}\u{0395}\u{0396}\u{0397}\u{0399}\u{039a}\u{039c}\u{039d}\u{039f}\u{03a1}\u{03a4}\u{03a5}\u{03a7}\u{0391}"),
+            "BEZHIKMNOPTYXA"
+        );
+        assert_eq!(fold_system1("\u{03b9}\u{03ba}\u{03bd}\u{03c5}"), "ikvu");
+        // A Greek word with no look-alike spelling keeps its letters.
+        assert_eq!(
+            fold_system1("\u{03b3}\u{03b5}\u{03b9}\u{03b1}"),
+            "\u{03b3}\u{03b5}ia"
+        );
     }
 
     fn invisible_fixture() -> serde_json::Value {
