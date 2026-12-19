@@ -1570,3 +1570,18 @@ def test_export_writer_takes_text_with_the_same_encoding_as_bytes(tmp_path):
     out = tmp_path / "export.json"
     zcli._write_export_output(str(out), text)
     assert out.read_bytes() == text.encode("utf-8", errors="replace")
+
+
+def test_windows_openssl_owned_by_an_ordinary_account_is_not_trusted():
+    from zn_gate import evidence_trust as trust
+
+    safe_dacl = "D:PAI(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1200a9;;;BU)"
+    for owner in ("SY", "BA", trust.SID_TRUSTED_INSTALLER):
+        assert trust.sddl_write_by_untrusted_principal("O:" + owner + "G:SY" + safe_dacl) is None
+        assert trust.sddl_write_by_untrusted_principal("O:" + owner + "G:SY" + safe_dacl, is_dir=True) is None
+    # An otherwise safe DACL with an untrusted owner: that owner can re-permission and replace the binary.
+    assert trust.sddl_write_by_untrusted_principal("O:" + OTHER_OWNER + "G:SY" + safe_dacl) == OTHER_OWNER
+    assert trust.sddl_write_by_untrusted_principal("O:BUG:SY" + safe_dacl, is_dir=True) == "BU"
+    assert trust.sddl_write_by_untrusted_principal(safe_dacl) == "unknown owner"
+
+
