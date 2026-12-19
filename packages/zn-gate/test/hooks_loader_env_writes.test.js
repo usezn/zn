@@ -471,7 +471,7 @@ test('GitHub Copilot CLI edits of a .env: unreadable edits are refused, other fi
   passes(await decide(copilot, cop('edit', { path: path.join(dir, 'notes.txt'), old_str: 'all', new_str: 'help' })));
 });
 
-test('an edit never reads a target that is not a regular file: a FIFO or /dev/zero cannot hang the hook', { skip: process.platform === 'win32' }, async (t) => {
+test('an edit never reads a target that is not a regular file: a FIFO or /dev/zero cannot hang the hook', { skip: process.platform === 'win32' && 'needs a FIFO and /dev/zero, which Windows does not have' }, async (t) => {
   const { execFileSync } = require('child_process');
   const dir = project(t);
   const fifo = path.join(dir, 'pipe.txt');

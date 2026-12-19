@@ -36,7 +36,7 @@ function deps(pathEnv, extra) {
 
 const real = (p) => fs.realpathSync(p);
 
-test('findCosign: a cosign inside an untrusted folder is skipped, one outside is used', { skip: !posix }, (t) => {
+test('findCosign: a cosign inside an untrusted folder is skipped, one outside is used', { skip: !posix && 'POSIX only: cosign lookup uses POSIX PATH entries and symbolic links' }, (t) => {
   const d = tempDir(t, 'zn-sig-');
   const project = path.join(d, 'project');
   const inside = path.dirname(stubIn(path.join(project, 'tools')));
@@ -47,7 +47,7 @@ test('findCosign: a cosign inside an untrusted folder is skipped, one outside is
   assert.equal(look(inside), real(path.join(inside, 'cosign')));
 });
 
-test('findCosign: a link to a program inside the project is skipped too', { skip: !posix }, (t) => {
+test('findCosign: a link to a program inside the project is skipped too', { skip: !posix && 'POSIX only: cosign lookup uses POSIX PATH entries and symbolic links' }, (t) => {
   const d = tempDir(t, 'zn-sig-');
   const project = path.join(d, 'project');
   const target = stubIn(path.join(project, 'tools'));
@@ -61,7 +61,7 @@ test('findCosign: a link to a program inside the project is skipped too', { skip
   assert.equal(look(path.join(project, 'tools'), [alias]), null);
 });
 
-test('statusOf: a project cosign on an absolute PATH entry cannot make a signature look verified', { skip: !posix }, (t) => {
+test('statusOf: a project cosign on an absolute PATH entry cannot make a signature look verified', { skip: !posix && 'POSIX only: cosign lookup uses POSIX PATH entries and symbolic links' }, (t) => {
   const d = tempDir(t, 'zn-sig-');
   const project = path.join(d, 'project');
   const bin = path.dirname(stubIn(path.join(project, 'bin')));
@@ -77,7 +77,7 @@ test('statusOf: a project cosign on an absolute PATH entry cannot make a signatu
   assert.equal(sig.statusOf(file, settings, deps(bin + path.delimiter + sys, { projectDir: project })), 'verified');
 });
 
-test('check: the warning says the file is not verified when only a project cosign exists', { skip: !posix }, (t) => {
+test('check: the warning says the file is not verified when only a project cosign exists', { skip: !posix && 'POSIX only: cosign lookup uses POSIX PATH entries and symbolic links' }, (t) => {
   const d = tempDir(t, 'zn-sig-');
   const project = path.join(d, 'project');
   const bin = path.dirname(stubIn(path.join(project, 'bin')));
@@ -90,7 +90,7 @@ test('check: the warning says the file is not verified when only a project cosig
   assert.match(res.warnings[0], /AGENTS\.md is not verified/);
 });
 
-test('findCosign: the project root, a subfolder of it and a PATH entry that links to it are all skipped', { skip: !posix }, (t) => {
+test('findCosign: the project root, a subfolder of it and a PATH entry that links to it are all skipped', { skip: !posix && 'POSIX only: cosign lookup uses POSIX PATH entries and symbolic links' }, (t) => {
   const d = tempDir(t, 'zn-sig-');
   const project = path.join(d, 'project');
   const rootBin = path.dirname(stubIn(project));
@@ -111,7 +111,7 @@ test('findCosign: the project root, a subfolder of it and a PATH entry that link
   assert.equal(sig.statusOf(file, settings, deps(rootBin, { projectDir: project })), 'no_tool');
 });
 
-test('findCosign: a link inside the project that points to a program outside is skipped', { skip: !posix }, (t) => {
+test('findCosign: a link inside the project that points to a program outside is skipped', { skip: !posix && 'POSIX only: cosign lookup uses POSIX PATH entries and symbolic links' }, (t) => {
   const d = tempDir(t, 'zn-sig-');
   const project = path.join(d, 'project');
   const outside = stubIn(path.join(d, 'system', 'bin'));
@@ -129,7 +129,7 @@ test('findCosign: a link inside the project that points to a program outside is 
   assert.equal(sig.findCosign('', { configured: path.join(bin, 'cosign'), untrustedRoots: [project] }), null);
 });
 
-test('findCosign: a root that is "/", the account home or holds it is ignored; a real project folder still counts', { skip: !posix }, (t) => {
+test('findCosign: a root that is "/", the account home or holds it is ignored; a real project folder still counts', { skip: !posix && 'POSIX only: cosign lookup uses POSIX PATH entries and symbolic links' }, (t) => {
   const d = tempDir(t, 'zn-sig-');
   const stats = require('../lib/stats');
   const home = path.join(d, 'home', 'someone');
@@ -152,7 +152,7 @@ test('findCosign: a root that is "/", the account home or holds it is ignored; a
   assert.equal(sig.findCosign('', { configured: path.join(inside, 'cosign'), untrustedRoots: [project] }), null);
 });
 
-test('findCosign: a cosign in a user folder such as ~/go/bin is not found on PATH; only the configured path runs it', { skip: !posix }, (t) => {
+test('findCosign: a cosign in a user folder such as ~/go/bin is not found on PATH; only the configured path runs it', { skip: !posix && 'POSIX only: cosign lookup uses POSIX PATH entries and symbolic links' }, (t) => {
   const d = tempDir(t, 'zn-sig-');
   const goBin = stubIn(path.join(d, 'home', 'someone', 'go', 'bin'));
   // the default trusted list holds system folders only
@@ -177,7 +177,7 @@ test('findCosign: a cosign in a user folder such as ~/go/bin is not found on PAT
   assert.equal(sig.statusOf(file, { ...settings, cosign: goBin }, { localOnly: false, pathEnv: '' }), 'verified');
 });
 
-test('findCosign: a root that cannot be resolved is ignored for that root only', { skip: !posix }, (t) => {
+test('findCosign: a root that cannot be resolved is ignored for that root only', { skip: !posix && 'POSIX only: cosign lookup uses POSIX PATH entries and symbolic links' }, (t) => {
   const d = tempDir(t, 'zn-sig-');
   const outside = stubIn(path.join(d, 'system', 'bin'));
   const project = path.join(d, 'project');

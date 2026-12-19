@@ -169,7 +169,7 @@ test('a page without the Install section is out of scope', () => {
   assert.equal(hasInstallSection(page(GOOD)), true);
 });
 
-test('every editor page with an Install section follows the shared section order', { skip: !fs.existsSync(editorsDir) }, () => {
+test('every editor page with an Install section follows the shared section order', { skip: !fs.existsSync(editorsDir) && 'repository editor docs are not in this checkout' }, () => {
   const files = fs.readdirSync(editorsDir).filter((f) => f.endsWith('.md')).sort();
   const inScope = files.filter((f) => hasInstallSection(fs.readFileSync(path.join(editorsDir, f), 'utf8')));
   assert.ok(inScope.length >= 5, 'expected several editor pages with an Install section, found ' + inScope.length);
