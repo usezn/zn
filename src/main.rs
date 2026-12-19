@@ -5710,3 +5710,274 @@ mod log_filter_tests {
         assert!(!d.iter().any(|x| x == "h2=info"), "{d:?}");
     }
 }
+
+/// The MCP WebSocket handler, driven through a real router and a real client: the origin guard,
+/// the token check and the API key layer in front of it. Origins and tokens are fictitious and
+/// generated here.
+#[cfg(test)]
+mod mcp_ws_gate_tests {
+    use super::audit_isolation_tests::test_state;
+    use super::*;
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    use tokio_tungstenite::tungstenite::Error as WsError;
+
+    const API_KEY: &str = "example-api-key-for-ws-tests";
+    const ALLOWED: &str = "https://app.example.test";
+
+    type Client = tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >;
+
+    /// The real route behind the real API key layer, served on a loopback port.
+    async fn serve(origins: &[&str], ws_token: Option<&str>) -> std::net::SocketAddr {
+        let (mut state, dir) = test_state(None);
+        // The state holds temp-dir paths; keep the directory for the life of the test process.
+        std::mem::forget(dir);
+        let mut cfg = (*state.config).clone();
+        cfg.security.allowed_origins = origins.iter().map(|o| o.to_string()).collect();
+        cfg.security.mcp_ws_token = ws_token.map(str::to_string);
+        state.config = Arc::new(cfg);
+
+        let auth_config = Arc::new(AuthConfig::new(Some(API_KEY.to_string()), None));
+        let app = Router::new()
+            .route("/mcp/ws", get(mcp_ws_handler))
+            .layer(middleware::from_fn(api_key_auth))
+            .layer(Extension(auth_config))
+            .with_state(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        addr
+    }
+
+    /// One connection attempt: the query string, the Origin header, the x-mcp-token header and
+    /// the API key header are each optional.
+    async fn connect(
+        addr: std::net::SocketAddr,
+        query: &str,
+        origin: Option<&str>,
+        token_header: Option<&str>,
+        api_key: Option<&str>,
+    ) -> Result<Client, WsError> {
+        let mut request = format!("ws://{addr}/mcp/ws{query}")
+            .into_client_request()
+            .unwrap();
+        let headers = request.headers_mut();
+        if let Some(origin) = origin {
+            headers.insert("origin", origin.parse().unwrap());
+        }
+        if let Some(token) = token_header {
+            headers.insert("x-mcp-token", token.parse().unwrap());
+        }
+        if let Some(key) = api_key {
+            headers.insert("x-api-key", key.parse().unwrap());
+        }
+        let (client, response) = tokio_tungstenite::connect_async(request).await?;
+        assert_eq!(response.status().as_u16(), 101);
+        Ok(client)
+    }
+
+    /// Status and body of a refused upgrade; fails the test if the upgrade was accepted.
+    fn refused(result: Result<Client, WsError>) -> (u16, String) {
+        match result {
+            Err(WsError::Http(resp)) => {
+                let body = resp.body().clone().unwrap_or_default();
+                (
+                    resp.status().as_u16(),
+                    String::from_utf8_lossy(&body).into(),
+                )
+            }
+            Err(other) => panic!("expected an HTTP refusal, got {other:?}"),
+            Ok(_) => panic!("the upgrade was accepted but must be refused"),
+        }
+    }
+
+    async fn status_of(
+        addr: std::net::SocketAddr,
+        query: &str,
+        origin: Option<&str>,
+        token_header: Option<&str>,
+    ) -> u16 {
+        refused(connect(addr, query, origin, token_header, Some(API_KEY)).await).0
+    }
+
+    #[tokio::test]
+    async fn an_origin_outside_the_allow_list_is_refused_with_403() {
+        let addr = serve(&[ALLOWED], None).await;
+        for origin in [
+            "https://evil.example.test",
+            "http://localhost:5173",
+            "https://app.example.test.evil.test",
+            "null",
+        ] {
+            let (status, body) =
+                refused(connect(addr, "", Some(origin), None, Some(API_KEY)).await);
+            assert_eq!(status, 403, "{origin}");
+            assert_eq!(body, "Origin not allowed", "{origin}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_origin_must_match_the_allow_list_exactly() {
+        let addr = serve(&[ALLOWED], None).await;
+        // Documented behaviour: a plain string comparison, no case folding, no trailing slash.
+        for origin in [
+            "https://app.example.test/",
+            "https://APP.example.test",
+            "http://app.example.test",
+            "https://app.example.test:8443",
+        ] {
+            assert_eq!(
+                status_of(addr, "", Some(origin), None).await,
+                403,
+                "{origin}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_missing_origin_is_refused_with_403() {
+        // The handler reads a missing Origin as the empty string, which is in no allow-list and
+        // is not a loopback origin, so a client without Origin gets 403 in both modes.
+        let listed = serve(&[ALLOWED], None).await;
+        assert_eq!(status_of(listed, "", None, None).await, 403);
+        let default = serve(&[], None).await;
+        assert_eq!(status_of(default, "", None, None).await, 403);
+    }
+
+    #[tokio::test]
+    async fn an_empty_allow_list_accepts_only_loopback_origins() {
+        let addr = serve(&[], None).await;
+        for origin in ["http://localhost:5173", "http://127.0.0.1:3000"] {
+            assert!(
+                connect(addr, "", Some(origin), None, Some(API_KEY))
+                    .await
+                    .is_ok(),
+                "{origin}"
+            );
+        }
+        for origin in ["https://app.example.test", "http://192.0.2.10:3000"] {
+            assert_eq!(
+                status_of(addr, "", Some(origin), None).await,
+                403,
+                "{origin}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn an_allowed_origin_with_no_configured_token_is_upgraded() {
+        let addr = serve(&[ALLOWED], None).await;
+        assert!(connect(addr, "", Some(ALLOWED), None, Some(API_KEY))
+            .await
+            .is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_configured_token_that_is_missing_or_wrong_is_refused_with_401() {
+        let token = format!("ws-{}", uuid::Uuid::new_v4());
+        let rotated_out = format!("ws-{}", uuid::Uuid::new_v4());
+        let addr = serve(&[ALLOWED], Some(&token)).await;
+
+        let (status, body) = refused(connect(addr, "", Some(ALLOWED), None, Some(API_KEY)).await);
+        assert_eq!((status, body.as_str()), (401, "Invalid security token"));
+
+        let wrong_headers = [
+            rotated_out.clone(),             // a token that was valid before a rotation
+            token.to_uppercase(),            // case differs
+            token[..token.len() - 1].into(), // a prefix
+            format!("{token}x"),             // a longer value
+            "   ".to_string(),               // blank
+        ];
+        for wrong in &wrong_headers {
+            assert_eq!(
+                status_of(addr, "", Some(ALLOWED), Some(wrong)).await,
+                401,
+                "header {wrong:?}"
+            );
+            let query = format!("?token={}", wrong.trim());
+            assert_eq!(
+                status_of(addr, &query, Some(ALLOWED), None).await,
+                401,
+                "query {wrong:?}"
+            );
+        }
+        // An empty query value is no token.
+        assert_eq!(status_of(addr, "?token=", Some(ALLOWED), None).await, 401);
+    }
+
+    #[tokio::test]
+    async fn the_right_token_with_an_allowed_origin_is_upgraded() {
+        let token = format!("ws-{}", uuid::Uuid::new_v4());
+        let addr = serve(&[ALLOWED], Some(&token)).await;
+
+        // In the x-mcp-token header.
+        assert!(
+            connect(addr, "", Some(ALLOWED), Some(&token), Some(API_KEY))
+                .await
+                .is_ok()
+        );
+        // In the query string (the API key travels in its header, which wins over the query).
+        let query = format!("?token={token}");
+        assert!(connect(addr, &query, Some(ALLOWED), None, Some(API_KEY))
+            .await
+            .is_ok());
+    }
+
+    #[tokio::test]
+    async fn the_query_token_wins_over_the_header_token() {
+        let token = format!("ws-{}", uuid::Uuid::new_v4());
+        let addr = serve(&[ALLOWED], Some(&token)).await;
+        let query = "?token=not-the-token".to_string();
+        assert_eq!(
+            status_of(addr, &query, Some(ALLOWED), Some(&token)).await,
+            401
+        );
+    }
+
+    #[tokio::test]
+    async fn a_blank_configured_token_refuses_every_client() {
+        // A required token that is blank never matches, not even a blank one: fail closed.
+        let addr = serve(&[ALLOWED], Some("  ")).await;
+        assert_eq!(status_of(addr, "", Some(ALLOWED), None).await, 401);
+        assert_eq!(status_of(addr, "", Some(ALLOWED), Some("  ")).await, 401);
+        assert_eq!(status_of(addr, "", Some(ALLOWED), Some("x")).await, 401);
+    }
+
+    #[tokio::test]
+    async fn the_origin_is_checked_before_the_token() {
+        let token = format!("ws-{}", uuid::Uuid::new_v4());
+        let addr = serve(&[ALLOWED], Some(&token)).await;
+        // A bad origin with a right token and a bad origin with a wrong token are both 403.
+        assert_eq!(
+            status_of(addr, "", Some("https://evil.example.test"), Some(&token)).await,
+            403
+        );
+        assert_eq!(
+            status_of(addr, "", Some("https://evil.example.test"), Some("wrong")).await,
+            403
+        );
+        // No Origin and a right token is still 403.
+        assert_eq!(status_of(addr, "", None, Some(&token)).await, 403);
+    }
+
+    #[tokio::test]
+    async fn the_api_key_layer_refuses_before_the_handler_runs() {
+        let token = format!("ws-{}", uuid::Uuid::new_v4());
+        let addr = serve(&[ALLOWED], Some(&token)).await;
+        // A good origin and a good ws token do not replace the API key.
+        let none = connect(addr, "", Some(ALLOWED), Some(&token), None).await;
+        assert_eq!(refused(none).0, 401);
+        let wrong = connect(
+            addr,
+            "",
+            Some(ALLOWED),
+            Some(&token),
+            Some("example-wrong-key"),
+        )
+        .await;
+        assert_eq!(refused(wrong).0, 401);
+    }
+}
