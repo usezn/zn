@@ -141,3 +141,26 @@ def normalize_win32_text(text: str) -> str:
     text = _TEXT_DOT_SEG_RE.sub("", text)
     text = _TEXT_REPEATED_SEP_RE.sub(lambda m: m.group(0)[0], text)
     return _TEXT_TRAILING_DOT_ZN_RE.sub(".zn", text)
+
+
+_POSIX_QUOTED_HOME_RE = re.compile(r"(\$\{?(?:HOME|USERPROFILE)\}?)[\"']+(?=/)", re.IGNORECASE)
+_POSIX_DOT_SEG_RE = re.compile(r"(?<=/)\.(?=/)")
+_POSIX_REPEATED_SEP_RE = re.compile(r"/{2,}")
+# A word that is a Windows spelling (C:/x, %USERPROFILE%/x, $env:USERPROFILE/x) keeps its POSIX reading: a plain relative path.
+_POSIX_FOREIGN_WORD_RE = re.compile(r"^[\"']*(?:[A-Za-z]:|%|\$env:)", re.IGNORECASE)
+
+
+def _posix_word(word: str) -> str:
+    if _POSIX_FOREIGN_WORD_RE.match(word):
+        return word
+    word = _resolve_parent_segments(word)
+    word = _POSIX_DOT_SEG_RE.sub("", word)
+    return _POSIX_REPEATED_SEP_RE.sub("/", word)
+
+
+def normalize_posix_text(text: str) -> str:
+    """A text with the POSIX spellings of one path resolved, for the rules that match text as written: the quotes
+    between a home variable and its slash (`"$HOME"/x`), the `name/..` and `.` segments, and repeated slashes (a leading
+    `//` too). Nothing is looked up on disk; the Node gate resolves the same spellings in lib/hooks/policy.js."""
+    text = _POSIX_QUOTED_HOME_RE.sub(lambda m: m.group(1), text)
+    return _TEXT_WORD_RE.sub(lambda m: _posix_word(m.group(0)), text)

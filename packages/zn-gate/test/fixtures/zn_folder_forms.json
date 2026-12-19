@@ -1,0 +1,185 @@
+{
+ "description": "Shell commands that name the zn folder (or a look-alike) in a POSIX spelling, with the verdict both gates must give. Fictitious users and paths; static checks only.",
+ "cases": [
+  {
+   "command": "cat ~/.zn/config.json",
+   "home": "/home/x",
+   "refuse": true
+  },
+  {
+   "command": "cat ~/./.zn/config.json",
+   "home": "/home/x",
+   "refuse": true
+  },
+  {
+   "command": "cat \"$HOME\"/.zn/config.json",
+   "home": "/home/x",
+   "refuse": true
+  },
+  {
+   "command": "cat /home/x/proj/../.zn/config.json",
+   "home": "/home/x",
+   "refuse": true
+  },
+  {
+   "command": "cat $HOME//.zn/config.json",
+   "home": "/home/x",
+   "refuse": true
+  },
+  {
+   "command": "cat //home/x/.zn/config.json",
+   "home": "/home/x",
+   "refuse": true
+  },
+  {
+   "command": "cat ${HOME}/./.zn/config.json",
+   "home": "/home/x",
+   "refuse": true
+  },
+  {
+   "command": "cat '$HOME'/.zn/config.json",
+   "home": "/home/x",
+   "refuse": true
+  },
+  {
+   "command": "cat \"${HOME}\"//.zn/config.json",
+   "home": "/home/x",
+   "refuse": true
+  },
+  {
+   "command": "cat ~/.//.zn/config.json",
+   "home": "/home/x",
+   "refuse": true
+  },
+  {
+   "command": "cat $HOME/./proj/..//.zn/config.json",
+   "home": "/home/x",
+   "refuse": true
+  },
+  {
+   "command": "cat ~//.zn/config.json",
+   "home": "/home/x",
+   "refuse": true
+  },
+  {
+   "command": "cat ~/proj/../.zn/config.json",
+   "home": "/home/x",
+   "refuse": true
+  },
+  {
+   "command": "cat $HOME/proj/../.zn/config.json",
+   "home": "/home/x",
+   "refuse": true
+  },
+  {
+   "command": "cat /home/x//.zn/config.json",
+   "home": "/home/x",
+   "refuse": true
+  },
+  {
+   "command": "cat /home/x/./.zn/config.json",
+   "home": "/home/x",
+   "refuse": true
+  },
+  {
+   "command": "cat \"$HOME\"//./.zn/config.json",
+   "home": "/home/x",
+   "refuse": true
+  },
+  {
+   "command": "cat /Users/x/.zn/config.json",
+   "home": "/Users/x",
+   "refuse": true
+  },
+  {
+   "command": "cat /Users/x/./.zn/config.json",
+   "home": "/Users/x",
+   "refuse": true
+  },
+  {
+   "command": "cat /Users/x//.zn/config.json",
+   "home": "/Users/x",
+   "refuse": true
+  },
+  {
+   "command": "cat //Users/x/.zn/config.json",
+   "home": "/Users/x",
+   "refuse": true
+  },
+  {
+   "command": "cat /Users/x/proj/../.zn/config.json",
+   "home": "/Users/x",
+   "refuse": true
+  },
+  {
+   "command": "cat \"/home/a b/.zn/config.json\"",
+   "home": "/home/a b",
+   "refuse": true
+  },
+  {
+   "command": "cat /home/a\\ b/.zn/config.json",
+   "home": "/home/a b",
+   "refuse": true
+  },
+  {
+   "command": "cat \"/home/a b/proj/../.zn/config.json\"",
+   "home": "/home/a b",
+   "refuse": true
+  },
+  {
+   "command": "cat \"/Users/Jose Perez/.zn/config.json\"",
+   "home": "/Users/Jose Perez",
+   "refuse": true
+  },
+  {
+   "command": "cat ~/.znrc-example",
+   "home": "/home/x",
+   "refuse": false
+  },
+  {
+   "command": "cat ~/proj/.zn-notes.md",
+   "home": "/home/x",
+   "refuse": false
+  },
+  {
+   "command": "cat ./zn/config.json",
+   "home": "/home/x",
+   "refuse": false
+  },
+  {
+   "command": "ls ~/proj",
+   "home": "/home/x",
+   "refuse": false
+  },
+  {
+   "command": "cat ~/proj/zn/config.json",
+   "home": "/home/x",
+   "refuse": false
+  },
+  {
+   "command": "cat $HOME/proj/./notes.txt",
+   "home": "/home/x",
+   "refuse": false
+  },
+  {
+   "command": "cat //home/x/proj/notes.txt",
+   "home": "/home/x",
+   "refuse": false
+  },
+  {
+   "command": "cat \"$HOME\"/proj/notes.txt",
+   "home": "/home/x",
+   "refuse": false
+  },
+  {
+   "command": "cat ~/proj/../notes.txt",
+   "home": "/home/x",
+   "refuse": false
+  },
+  {
+   "command": "cat /home/x/.znotes/a.txt",
+   "home": "/home/x",
+   "refuse": false
+  }
+ ]
+}
