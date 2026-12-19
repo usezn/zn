@@ -1869,7 +1869,34 @@ fn alert_for(entry: &AuditEntry) -> webhooks::AlertPayload {
     }
 }
 
+/// Handles one frame. A notification (a method under `notifications/` sent without an id) gets no JSON-RPC
+/// reply, so when it is refused it is dropped and nothing is forwarded or answered; the refusal is still
+/// logged and audited by the checks themselves.
 async fn process_mcp_message(
+    line: &str,
+    state: &AppState,
+    namespace: Option<String>,
+) -> Result<Option<String>> {
+    let is_notification = matches!(
+        validate_jsonrpc(line),
+        JsonRpcValidation::ToolCall { id: None, ref tool_name, .. }
+            if zn::jsonrpc::is_notification_method(tool_name)
+    );
+    let out = process_mcp_message_inner(line, state, namespace).await?;
+    if is_notification {
+        // A forwarded frame is the request itself (it has a method); a reply is an error object.
+        let is_reply = out
+            .as_deref()
+            .and_then(|o| serde_json::from_str::<serde_json::Value>(o).ok())
+            .is_some_and(|v| v.get("error").is_some() && v.get("method").is_none());
+        if is_reply {
+            return Ok(None);
+        }
+    }
+    Ok(out)
+}
+
+async fn process_mcp_message_inner(
     line: &str,
     state: &AppState,
     namespace: Option<String>,
@@ -3780,6 +3807,84 @@ mod audit_isolation_tests {
             .unwrap()
             .unwrap();
         assert!(!ping.contains("\"error\""), "{ping}");
+    }
+
+    fn notification_frame(method: &str) -> String {
+        serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": method,
+            "params": { "level": "info", "data": "example text" }
+        })
+        .to_string()
+    }
+
+    #[tokio::test]
+    async fn a_denied_notification_is_dropped_without_a_reply() {
+        let (state, _dir) = deny_all_policy_state();
+        for method in [
+            "notifications/message",
+            "notifications/progress",
+            "notifications/cancelled",
+            "notifications/resources/updated",
+            "notifications/unknown",
+        ] {
+            let out = process_mcp_message(&notification_frame(method), &state, None)
+                .await
+                .unwrap();
+            assert!(out.is_none(), "{method}: {out:?}");
+        }
+        // The refusal is still audited.
+        let rows = audit_rows(&state);
+        assert_eq!(rows.len(), 5, "{rows:?}");
+        assert!(rows.iter().all(|r| r.0 == "DENIED"), "{rows:?}");
+    }
+
+    #[tokio::test]
+    async fn listed_notifications_are_forwarded_under_a_deny_policy() {
+        let (state, _dir) = deny_all_policy_state();
+        for method in [
+            "notifications/initialized",
+            "notifications/tools/list_changed",
+            "notifications/resources/list_changed",
+            "notifications/prompts/list_changed",
+            "notifications/roots/list_changed",
+        ] {
+            let frame = notification_frame(method);
+            let out = process_mcp_message(&frame, &state, None).await.unwrap();
+            assert_eq!(out.as_deref(), Some(frame.as_str()), "{method}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_data_notification_fails_closed_when_a_required_policy_is_missing() {
+        let (mut state, _dir) = test_state(None);
+        state.engine = Arc::new(
+            ZnEngine::new(zn::engine::ZnEngineConfig {
+                gas_limit: 10_000_000,
+                memory_limit: 10 * 1024 * 1024,
+                timeout_ms: 50,
+                allowed_hashes: vec!["00".repeat(32)],
+                signing_public_key: None,
+            })
+            .expect("engine"),
+        );
+        let out = process_mcp_message(&notification_frame("notifications/message"), &state, None)
+            .await
+            .unwrap();
+        assert!(out.is_none(), "{out:?}");
+        let rows = audit_rows(&state);
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0].0, "DENIED");
+    }
+
+    #[tokio::test]
+    async fn a_request_with_an_id_is_still_answered_when_denied() {
+        let (state, _dir) = deny_all_policy_state();
+        let out = process_mcp_message(&method_frame("resources/read"), &state, None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(out.contains("-32000"), "{out}");
     }
 
     #[test]

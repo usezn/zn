@@ -96,7 +96,18 @@ pub fn is_pass_through_method(method: &str) -> bool {
             | "resources/templates/list"
             | "prompts/list"
             | "logging/setLevel"
-    ) || method.starts_with("notifications/")
+            | "notifications/initialized"
+            | "notifications/tools/list_changed"
+            | "notifications/resources/list_changed"
+            | "notifications/prompts/list_changed"
+            | "notifications/roots/list_changed"
+    )
+}
+
+/// True for a method name under `notifications/`. A notification has no id and gets no reply, so a refused
+/// one is dropped instead of answered.
+pub fn is_notification_method(method: &str) -> bool {
+    method.starts_with("notifications/")
 }
 
 /// Validate and extract tool call from JSON-RPC request
@@ -489,7 +500,10 @@ mod tests {
             "initialize",
             "initialized",
             "notifications/initialized",
-            "notifications/cancelled",
+            "notifications/tools/list_changed",
+            "notifications/resources/list_changed",
+            "notifications/prompts/list_changed",
+            "notifications/roots/list_changed",
             "ping",
             "tools/list",
             "resources/list",
@@ -519,6 +533,13 @@ mod tests {
             "tools/call ",
             "Ping",
             "notification/initialized",
+            "notifications/cancelled",
+            "notifications/progress",
+            "notifications/message",
+            "notifications/resources/updated",
+            "notifications/unknown",
+            "notifications/",
+            "notifications/initialized ",
         ] {
             let frame = format!(
                 r#"{{"jsonrpc":"2.0","id":7,"method":"{m}","params":{{"uri":"file:///example/a.txt"}}}}"#
