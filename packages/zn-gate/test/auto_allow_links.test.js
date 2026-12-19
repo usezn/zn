@@ -54,3 +54,19 @@ test('a folder has several links by nature and stays allowed for ls', { skip }, 
   fs.mkdirSync(path.join(cwd, 'src', 'deep'), { recursive: true });
   assert.equal(autoAllow.isReadOnlyCommand(withBin('ls src'), cwd), true);
 });
+
+test('a program that reads files gets no auto-allow for a folder or a named pipe; ls still lists them', { skip }, (t) => {
+  const cwd = tempDir(t, 'zn-links-');
+  fs.mkdirSync(path.join(cwd, 'src'));
+  fs.writeFileSync(path.join(cwd, 'a.js'), 'x\n');
+  for (const c of ['cat src', 'head src', 'diff . src', 'wc -l src']) {
+    assert.equal(autoAllow.isReadOnlyCommand(withBin(c), cwd), false, c);
+  }
+  assert.equal(autoAllow.isReadOnlyCommand(withBin('ls src'), cwd), true);
+  if (process.platform === 'win32') return;
+  try { require('child_process').execFileSync('mkfifo', [path.join(cwd, 'pipe.js')]); } catch (e) { t.skip('mkfifo is not available: ' + e.code); return; }
+  for (const c of ['cat pipe.js', 'head pipe.js', 'grep x pipe.js', 'diff a.js pipe.js']) {
+    assert.equal(autoAllow.isReadOnlyCommand(withBin(c), cwd), false, c);
+  }
+  assert.equal(autoAllow.isReadOnlyCommand(withBin('cat a.js'), cwd), true);
+});

@@ -36,3 +36,16 @@ test('UTF-8 text with accents and emoji reads back unchanged', (t) => {
   fs.writeFileSync(file, text, 'utf8');
   assert.equal(readRegularText(file), text);
 });
+
+test('a file swapped for a pipe after the first check is refused once opened (ENOTREG), without blocking', { skip: process.platform === 'win32' ? 'no named pipes as files on Windows' : false }, (t) => {
+  const dir = tempDir(t, 'zn-read-regular-');
+  const fifo = path.join(dir, 'config.json');
+  try { require('child_process').execFileSync('mkfifo', [fifo]); } catch (e) { t.skip('mkfifo is not available: ' + e.code); return; }
+  // The first check sees a regular file (the state before the swap); the descriptor then shows the pipe.
+  const regular = path.join(dir, 'regular.json');
+  fs.writeFileSync(regular, '{}');
+  const realStat = fs.statSync;
+  fs.statSync = (p, ...rest) => (p === fifo ? realStat(regular, ...rest) : realStat(p, ...rest));
+  t.after(() => { fs.statSync = realStat; });
+  assert.throws(() => readRegularText(fifo), (e) => e.code === 'ENOTREG' && e.message.includes(fifo));
+});

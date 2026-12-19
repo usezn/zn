@@ -133,3 +133,34 @@ test('readRegularBuffer: repeated reads do not leave descriptors open', { skip: 
   }
   assert.equal(count(), before);
 });
+
+test('appendLineSafe: a pipe that has a reader opens, then is refused as not a regular file and gets nothing', { skip: !posix }, (t) => {
+  const dir = tempDir(t, 'zn-safe-write-');
+  const fifo = path.join(dir, 'evidence.jsonl');
+  try { require('child_process').execFileSync('mkfifo', [fifo]); } catch (e) { t.skip('mkfifo is not available: ' + e.code); return; }
+  // With a reader the non-blocking open for writing succeeds, so only the check of the opened descriptor can refuse it.
+  const reader = fs.openSync(fifo, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
+  t.after(() => { try { fs.closeSync(reader); } catch (_) { /* closed */ } });
+  assert.throws(() => require("../lib/safe-write").appendLineSafe(fifo, 'line\n'), (e) => e.code === 'ENOTREG');
+  const buf = Buffer.alloc(16);
+  let got = 0;
+  try { got = fs.readSync(reader, buf, 0, buf.length, null); } catch (e) { assert.equal(e.code, 'EAGAIN'); }
+  assert.equal(got, 0, 'nothing was written to the pipe');
+});
+
+test('appendLineSafe: a file owned by another account is refused (EFOREIGN) and left as it was', { skip: !posix || typeof process.getuid !== 'function' }, (t) => {
+  const dir = tempDir(t, 'zn-safe-write-');
+  const file = path.join(dir, 'evidence.jsonl');
+  fs.writeFileSync(file, 'old\n', { mode: 0o600 });
+  // chown needs root, so the current account is made to look like another one instead.
+  const realGetuid = process.getuid;
+  const owner = fs.statSync(file).uid;
+  process.getuid = () => owner + 1;
+  t.after(() => { process.getuid = realGetuid; });
+  assert.throws(() => require("../lib/safe-write").appendLineSafe(file, 'new\n'), (e) => e.code === 'EFOREIGN' && /belongs to another user/.test(e.message));
+  process.getuid = realGetuid;
+  assert.equal(fs.readFileSync(file, 'utf8'), 'old\n');
+  // The same file, owned by the account that writes, takes the line.
+  require("../lib/safe-write").appendLineSafe(file, 'new\n');
+  assert.equal(fs.readFileSync(file, 'utf8'), 'old\nnew\n');
+});
