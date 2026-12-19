@@ -100,6 +100,7 @@ Find the command you ran, then the symptom that matches.
 - [Command-line flags that zn refuses (scan, reach, evidence export and pack)](#24-command-line-flags-that-zn-refuses-scan-reach-evidence-export-and-pack)
 - [zn says it could not check the last answer, passed an event through (fail-open), or could not record a block](#25-zn-says-it-could-not-check-the-last-answer-passed-an-event-through-fail-open-or-could-not-record-a-block)
 - [An environment flag is set but zn says it is off, and other protected-path wordings](#26-an-environment-flag-is-set-but-zn-says-it-is-off-and-other-protected-path-wordings)
+- [zn will not write a hook launcher or a state file: links, other kinds of file, and other users' files](#28-zn-will-not-write-a-hook-launcher-or-a-state-file-links-other-kinds-of-file-and-other-users-files)
 - [Hooks are installed but your agent shows no zn-gate activity](#hooks-are-installed-but-your-agent-shows-no-zn-gate-activity)
 - ["`zn unlock` fails on a computer with no keychain"](#zn-unlock-fails-on-a-computer-with-no-keychain)
 - [Messages from commands you run yourself](#messages-from-commands-you-run-yourself): files and folders; the gateway; `zn team`; vault commands; `connect` and `disconnect`; the Python package
@@ -1025,6 +1026,67 @@ A wildcard is refused with a different message, such as "zn: the pattern <patter
 **What happened:** a second `zn start` found a gateway already running with the same data folder (the folder of the audit database, `audit.db_path`; `zn.db` in the current folder by default). The two would overwrite each other's token files, so a client that reads the token file would get a token the first gateway does not accept. zn stops the second one before it changes anything, so the files of the first gateway stay as they are.
 
 **What to do:** stop the other gateway, or start this one from another folder, or with a `--db-path` in a folder of its own (a different file name in the same folder is not enough). If no other zn is running, the lock is already gone: the system frees it when a process ends, even after a crash.
+
+## 28. zn will not write a hook launcher or a state file: links, other kinds of file, and other users' files
+
+zn writes its own files only when it can be sure that the file it writes is the one it means. It refuses to write through a link, to replace a folder or a pipe, and to change a file that another account owns. Nothing is changed when zn refuses. The messages below come from `zn hooks install` (when the `ZN_HOOK_DIR` setting is set), from the request log, and from the reads and writes of zn's own state files: the evidence log, the stats file and the cloud key file. For agent config files that `init` skips, see [section 20](#20-zn-will-not-write-an-agent-config-symlink-hard-link-unreadable-or-not-valid-json).
+
+### Hook launcher folder: "zn will not keep its hook launcher in ..."
+
+`zn hooks install <agent>` writes a small launcher script for each agent. The launcher runs on every tool call, so zn checks the folder it is kept in. When `ZN_HOOK_DIR` names a folder, zn refuses the install and prints one line of this form:
+
+```text
+zn will not keep its hook launcher in <folder>: <reason>. The launcher runs on every tool call, so anyone who can replace it could run commands as you. ...
+```
+
+The reason is one of these, and the message ends with the way out:
+
+- `it is a link`: the folder itself is a link (on Windows, `it is a link` can also be `the launcher is a link` for the file).
+- `it is not a folder`: a file has the name of the folder.
+- `it belongs to another user`: the folder belongs to a different account.
+- `other users can write to it (mode 777)`: the folder can be changed by other accounts. The number is the folder's permission mode.
+- `the folder above it, <folder>, belongs to another user (it must belong to you or to root)` and `the folder above it, <folder>, can be written by other users (mode ...)`: a folder on the path to the launcher folder fails the same check.
+- On Windows: `a link, junction or synced folder is in its path (<folder>)`, and `the launcher file belongs to another user`. The Windows text also says that the folder must not be a synced (OneDrive) folder.
+
+The rule behind all of them: the folder must belong to you, must not be a link, and must not be writable by other accounts. On Linux and macOS, the folders above it must belong to you or to root. `/tmp` and shared folders are refused, even with the sticky bit.
+
+**What it means:** zn kept no launcher in that folder, so the hooks for that agent were not installed. Your agent runs without zn's hooks until this is fixed.
+
+**What to do:**
+
+1. Use the default folder: remove the setting, then install again. In a bash-style shell run `unset ZN_HOOK_DIR`; in PowerShell run `Remove-Item Env:ZN_HOOK_DIR`. Then run `zn hooks install <agent>` (for example `zn hooks install claude-code`) in your own terminal.
+2. Or keep the folder and close the gap. For `other users can write to it`, and when you own the folder, run `chmod g-w,o-w <folder>` (on Linux and macOS). For a folder that belongs to another account, choose a different folder that you own. For a link, point `ZN_HOOK_DIR` at the real folder instead.
+3. Run `zn hooks install <agent>` again.
+
+### Safe-write refusals: ELINK, ENOTREG and EFOREIGN
+
+These three codes mean that zn found something other than a plain file, or a file that is not only yours, at the place it should write or read. zn then stops that one operation and says why. Each message names the file by its full path.
+
+| Code | Message as printed | Where you see it |
+|---|---|---|
+| ELINK | `<file> is a link, so zn-gate did not write it. Replace the link with a regular file or remove it.` | Writes to stats, cloud key and canary files |
+| ELINK | `<file> has more than one name (a hard link), so zn-gate did not write it.` | Writes to the request log (on Windows too) |
+| ENOTREG | `<file> is not a regular file, so zn-gate did not write it. Remove it to let zn-gate create it again.` | Writes to stats, cloud key and canary files |
+| ENOTREG | `it is not a regular file` (inside `Cannot read the evidence log: it is not a regular file`) | Reads of the evidence log |
+| EFOREIGN | `<file> belongs to another user, so zn-gate did not write it.` | Writes to the request log (macOS and Linux only) |
+
+The request log also prints the short forms `<file> is a link, so zn-gate did not write it.` and `<file> is not a regular file, so zn-gate did not write it.`. When the request log cannot be written, the agent's reply still goes through, with the note `The request could not be written to the request log.`, and the full message goes to the error output as `zn: <file> ...`. The agent does not see the path; you do.
+
+**What causes them:**
+
+- **ELINK (a link).** The file is a symbolic link, for example one made by a dotfiles manager. zn does not follow it, because a write could change the file it points to.
+- **ELINK (a hard link).** The file has a second name in the same folder or elsewhere (a hard link). A write to one name would also change the other.
+- **ENOTREG.** The name is a folder, a named pipe, a socket or a device. zn cannot write it, and it never reads a pipe, because a read from a pipe waits until somebody writes to it.
+- **EFOREIGN.** The file belongs to another account. This usually happens when a file was created with `sudo`, or when the file was copied from another user's home folder.
+
+**What to do:**
+
+- **ELINK (a link).** Check it first: `ls -l <file>` shows `->` and the target for a link. Remove the link itself with `rm <file>`. Do not remove the file it points to, and do not use `rm -r` on a folder. Then run the command again, and zn creates a plain file. Keep a copy of the old content first if you need it (for the request log, the old lines are lost).
+- **ELINK (a hard link).** `ls -li <file>` shows the number of names in the second column; 2 or more means a hard link. Give the file a new name of its own: `cp <file> <file>.tmp && mv <file>.tmp <file>`. The `mv` replaces the name, so the other name keeps the old content. Run the command again.
+- **ENOTREG.** `ls -ld <file>` shows what it is: `d` for a folder, `p` for a pipe, `s` for a socket. For a pipe or a socket, `rm <file>` removes the entry only. For a folder, look inside it first, move what you need, and then remove it. Run the command again, and zn creates the file.
+- **EFOREIGN.** `ls -l <file>` shows the owner. If you created the file with `sudo`, remove it with `sudo rm <file>` and run the command again as yourself. If another account must keep the file, run zn as that account. Windows does not give this message.
+
+For the folder settings that zn reads, see the [command reference](cli.md). Re-run `zn-gate check` after a fix, to see whether zn's own files and hooks are in order.
 
 ## Block and warn reasons, by family
 

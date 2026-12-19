@@ -1,0 +1,2 @@
+### Changed
+- The troubleshooting guide now explains the messages that `zn hooks install` prints when it will not keep its hook launcher in the folder set by `ZN_HOOK_DIR` (a link, a folder that is not yours or that others can write, or a path with a link or synced folder), and the refusals for writes and reads of zn's own files: links (ELINK), files that are not regular files (ENOTREG) and files that belong to another user (EFOREIGN). Each entry gives the message, what it means, the cause and the step to take.
