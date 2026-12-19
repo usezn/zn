@@ -32,7 +32,7 @@ from typing import Any, Callable, Dict, FrozenSet, List, NamedTuple, Optional, P
 from .rules import Assessment
 from .win_path import drop_streams_and_dots, normalize_win32_spelling
 
-COMMAND_RULES_VERSION = "2026-12-14.2"
+COMMAND_RULES_VERSION = "2026-12-19.1"
 
 _REASONS = {
     "rm_root_home": "it deletes the home folder, the filesystem root or a system folder, recursively",
@@ -3018,6 +3018,498 @@ def _check_printed_to_shell(pipe: List[List[Tuple[List[str], Optional[str]]]], d
     return None
 
 
+# ---- printf and echo -e text that a shell runs ----
+# `printf '\x72\x6d -rf /etc' | sh` prints a command line and hands it to a shell: the words the rules look for never appear in
+# the text as written. A literal `printf FORMAT`, `printf %b ARG` or `echo -e STRING` is decoded (\NNN, \0NNN, \xHH, \u, \U, \n,
+# \c) when its output is run: piped (directly or through more pipe stages) into a shell, xargs, an interpreter or a wrapper, or
+# inside $( ) or backticks, or part of the script text of sh -c / eval. The decoded text is read like any command line (see
+# _analyze_text). Only literal strings are read: a word with a variable or a substitution, a format with anything but %s and %b,
+# `printf -v`, an echo without -e, or an output over _PF_MAX_DECODED gives nothing, and output sent to a file or to cat is not
+# read. Not handled: a printf inside a ( ) or { } group that is piped as a whole. Same reading as lib/destructive.js.
+_PF_MAX_DECODED = 8192
+_PF_MAX_DEPTH = 4
+_PF_MAX_FORMAT_PASSES = 16
+_PF_SAFE_WORD_RE = re.compile(r"^[A-Za-z0-9_./:=+,@% -]+\Z")
+_PF_REPLACEMENT = b"\xef\xbf\xbd"
+
+
+class _PfBudget(Exception):
+    """The line is too costly to scan for printf text."""
+
+
+def _pf_char_bytes(ch: str) -> bytes:
+    if "\ud800" <= ch <= "\udfff":
+        return _PF_REPLACEMENT
+    return ch.encode("utf-8")
+
+
+def _pf_text(data: "bytes | bytearray") -> str:
+    return bytes(data).decode("utf-8", "replace")
+
+
+def _pf_decode_escapes(s: str, argument: bool) -> "Optional[Tuple[bytearray, bool]]":
+    """The bytes a shell prints for the backslash escapes of `s`. `argument` = echo -e and a %b argument (\\0NNN, \\c stops the
+    output); otherwise a printf format and $'...' (\\NNN). Returns (bytes, stopped), or None when a \\u value is not a character."""
+    chars = list(s)
+    n = len(chars)
+    out = bytearray()
+    i = 0
+
+    def hex_digits(frm: int, mx: int) -> "Tuple[int, int]":
+        v = 0
+        k = frm
+        while k < n and k - frm < mx and chars[k] in "0123456789abcdefABCDEF":
+            v = v * 16 + int(chars[k], 16)
+            k += 1
+        return v, k
+
+    simple = {"\\": 0x5c, "a": 7, "b": 8, "e": 27, "E": 27, "f": 12, "n": 10, "r": 13, "t": 9, "v": 11, '"': 0x22, "'": 0x27, "?": 0x3f}
+    while i < n:
+        c = chars[i]
+        if c != "\\":
+            out += _pf_char_bytes(c)
+            i += 1
+            continue
+        if i + 1 >= n:
+            out.append(0x5c)
+            i += 1
+            continue
+        e = chars[i + 1]
+        i += 2
+        if e in simple:
+            out.append(simple[e])
+        elif e == "c":
+            if argument:
+                return out, True
+            out += b"\\c"
+        elif e == "x":
+            v, k = hex_digits(i, 2)
+            if k > i:
+                out.append(v & 0xFF)
+                i = k
+            else:
+                out += b"\\x"
+        elif e in ("u", "U"):
+            v, k = hex_digits(i, 4 if e == "u" else 8)
+            if k > i:
+                if v > 0x10FFFF or 0xD800 <= v <= 0xDFFF:
+                    return None
+                out += chr(v).encode("utf-8")
+                i = k
+            else:
+                out += b"\\" + e.encode()
+        elif e in "01234567":
+            # \0NNN (echo -e, %b): a zero and up to three more digits. \NNN: up to three digits.
+            start = i if (e == "0" and argument) else i - 1
+            v = 0
+            k = start
+            while k < n and k - start < 3 and chars[k] in "01234567":
+                v = v * 8 + int(chars[k])
+                k += 1
+            out.append(v & 0xFF)
+            i = k
+        else:
+            out.append(0x5c)
+            out += _pf_char_bytes(e)
+    return out, False
+
+
+class _PfWord(NamedTuple):
+    text: str
+    literal: bool
+
+
+class _PfCommand(NamedTuple):
+    words: List[_PfWord]
+    pipes_on: bool
+    redirected: bool
+
+
+def _pf_word_name(words: List[_PfWord]) -> "Optional[Tuple[int, str]]":
+    for s, w in enumerate(words):
+        if not _ASSIGN_RE.match(w.text):
+            return s, _program_name(w.text)
+    return None
+
+
+def _pf_runs_its_input(words: List[_PfWord]) -> bool:
+    wn = _pf_word_name(words)
+    if wn is None:
+        return False
+    raw = wn[1]
+    for x in (raw, re.sub(r"[0-9.]+\Z", "", raw)):
+        if x in _SHELLS or _is_wrapper_name(x) or x in ("xargs", "su") or _interpreter_kind(x) != "":
+            return True
+    return False
+
+
+def _pf_shell_script(words: List[_PfWord]) -> Optional[str]:
+    """The script word of `sh -c SCRIPT` (also bash -lc) and the words of `eval SCRIPT...`."""
+    wn = _pf_word_name(words)
+    if wn is None:
+        return None
+    rest = words[wn[0] + 1:]
+    if wn[1] in ("sh", "bash", "zsh", "dash", "ksh"):
+        for k, w in enumerate(rest):
+            t = w.text
+            if len(t) >= 2 and t.startswith("-") and not t.startswith("--") and re.match(r"^[A-Za-z]+\Z", t[1:]) and t.endswith("c"):
+                return rest[k + 1].text if k + 1 < len(rest) else None
+        return None
+    if wn[1] == "eval" and rest:
+        return " ".join(w.text for w in rest)
+    return None
+
+
+def _pf_matching_paren(chars: List[str], frm: int) -> int:
+    depth = 1
+    quote = ""
+    j = frm
+    while j < len(chars):
+        c = chars[j]
+        if quote == "'":
+            if c == "'":
+                quote = ""
+        elif quote:
+            if c == "\\":
+                j += 1
+            elif c == quote:
+                quote = ""
+        elif c in ("'", '"'):
+            quote = c
+        elif c == "\\":
+            j += 1
+        elif c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+            if depth == 0:
+                return j
+        j += 1
+    return len(chars)
+
+
+def _pf_printf_output(args: List[_PfWord]) -> Optional[bytearray]:
+    a = [w.text for w in args]
+    if a and a[0] == "--":
+        a = a[1:]
+    if not a:
+        return None
+    fmt = a[0]
+    # -v var stores the text in a variable instead of printing it
+    if fmt.startswith("-") and len(fmt) > 1:
+        return None
+    values = a[1:]
+    nxt = 0
+    out = bytearray()
+    fchars = list(fmt)
+
+    def flush(piece: str) -> bool:
+        if not piece:
+            return True
+        d = _pf_decode_escapes(piece, False)
+        if d is None:
+            return False
+        out.extend(d[0])
+        return True
+
+    for _ in range(_PF_MAX_FORMAT_PASSES):
+        used_before = nxt
+        k = 0
+        piece = ""
+        while k < len(fchars):
+            if fchars[k] == "%":
+                if k + 1 >= len(fchars):
+                    return None
+                conv = fchars[k + 1]
+                if conv == "%":
+                    piece += "%"
+                elif conv in ("b", "s"):
+                    if not flush(piece):
+                        return None
+                    piece = ""
+                    v = values[nxt] if nxt < len(values) else ""
+                    nxt += 1
+                    if conv == "b":
+                        d = _pf_decode_escapes(v, True)
+                        if d is None:
+                            return None
+                        out.extend(d[0])
+                        if d[1]:
+                            return out
+                    else:
+                        for ch in v:
+                            out.extend(_pf_char_bytes(ch))
+                else:
+                    return None  # width, precision, numbers and the rest: not read
+                k += 2
+            else:
+                piece += fchars[k]
+                k += 1
+        if not flush(piece):
+            return None
+        if nxt >= len(values) or nxt == used_before:
+            break
+    return out
+
+
+def _pf_echo_output(args: List[_PfWord]) -> Optional[bytearray]:
+    interpret = False
+    k = 0
+    while k < len(args):
+        t = args[k].text
+        if len(t) >= 2 and t.startswith("-") and re.match(r"^[neE]+\Z", t[1:]):
+            for c in t[1:]:
+                if c == "e":
+                    interpret = True
+                elif c == "E":
+                    interpret = False
+            k += 1
+        else:
+            break
+    if not interpret:
+        return None
+    d = _pf_decode_escapes(" ".join(w.text for w in args[k:]), True)
+    return None if d is None else d[0]
+
+
+def _pf_command_output(words: List[_PfWord]) -> Optional[str]:
+    """The text a literal printf or echo -e command prints, or None when it is not one or cannot be read safely."""
+    wn = _pf_word_name(words)
+    if wn is None or not words[wn[0]].literal:
+        return None
+    args = words[wn[0] + 1:]
+    if any(not w.literal for w in args):
+        return None
+    data = _pf_printf_output(args) if wn[1] == "printf" else _pf_echo_output(args) if wn[1] == "echo" else None
+    if not data or len(data) > _PF_MAX_DECODED:
+        return None
+    return _pf_text(data)
+
+
+def _pf_parse(line: str, depth: int, out: List[str], budget: List[int]) -> "Tuple[List[_PfCommand], str]":
+    """Cut a command line into simple commands; the substitutions found on the way are scanned at once (their output is run, or
+    used as a command word or an argument, by definition). Also the line with each substitution that prints a literal safe word
+    replaced by that word (`$(printf '\\x72\\x6d') -rf /etc` is `rm -rf /etc`), to be read again by the caller."""
+    chars = list(line)
+    n = len(chars)
+    budget[0] += n
+    if budget[0] > budget[1]:
+        raise _PfBudget()
+    commands: List[_PfCommand] = []
+    words: List[_PfWord] = []
+    st: Dict[str, Any] = {"cur": "", "started": False, "literal": True, "redirected": False}
+    inlined: List[str] = []
+    in_single = False
+    in_double = False
+    i = 0
+
+    def end_word() -> None:
+        if st["started"]:
+            words.append(_PfWord(st["cur"], st["literal"]))
+        st["cur"] = ""
+        st["started"] = False
+        st["literal"] = True
+
+    def end_command(pipe: bool) -> None:
+        end_word()
+        if words:
+            commands.append(_PfCommand(list(words), pipe, st["redirected"]))
+            words.clear()
+        elif pipe:
+            commands.append(_PfCommand([], True, False))  # an empty stage keeps the pipeline connected
+        st["redirected"] = False
+
+    def inline_subst(inner: str, raw: str) -> None:
+        cmds = _pf_scan(inner, True, depth + 1, out, budget)
+        t = _pf_command_output(cmds[0].words) if cmds is not None and len(cmds) == 1 else None
+        inlined.append(t if t is not None and _PF_SAFE_WORD_RE.match(t) else raw)
+
+    while i < n:
+        c = chars[i]
+        nxt = chars[i + 1] if i + 1 < n else None
+        i0 = i
+        skip_raw = False
+        if in_single:
+            if c == "'":
+                in_single = False
+            else:
+                st["cur"] += c
+            i += 1
+            inlined.append(c)
+            continue
+        if c == "\\":
+            if nxt == "\n":
+                pass  # a backslash-newline joins the word
+            elif nxt is not None and in_double:
+                if nxt in "$`\"\\":
+                    st["cur"] += nxt
+                else:
+                    st["cur"] += "\\" + nxt
+            elif nxt is not None:
+                st["cur"] += nxt
+            else:
+                st["cur"] += "\\"
+            st["started"] = True
+            i += 2
+        elif c == "'" and not in_double:
+            in_single = True
+            st["started"] = True
+            i += 1
+        elif c == '"':
+            in_double = not in_double
+            st["started"] = True
+            i += 1
+        elif c == "$" and nxt == "'" and not in_double:
+            # an ANSI-C string: $'\x72\x6d'
+            j = i + 2
+            raw = ""
+            while j < n and chars[j] != "'":
+                if chars[j] == "\\" and j + 1 < n:
+                    raw += chars[j]
+                    j += 1
+                raw += chars[j]
+                j += 1
+            d = _pf_decode_escapes(raw, False)
+            if d is not None:
+                st["cur"] += _pf_text(d[0])
+            else:
+                st["literal"] = False
+            st["started"] = True
+            i = j + 1
+        elif c == "$" and nxt == "(":
+            op = i + 2
+            close = _pf_matching_paren(chars, op)
+            inline_subst("".join(chars[op:min(close, n)]), "".join(chars[i:min(close + 1, n)]))
+            skip_raw = True
+            st["literal"] = False
+            st["started"] = True
+            st["cur"] += "$"
+            i = close + 1
+        elif c == "`":
+            j = i + 1
+            inner = ""
+            while j < n and chars[j] != "`":
+                # inside backticks a backslash only escapes a backtick, a backslash or a dollar sign
+                if chars[j] == "\\" and j + 1 < n and chars[j + 1] in "`\\$":
+                    j += 1
+                inner += chars[j]
+                j += 1
+            inline_subst(inner, "".join(chars[i:min(j + 1, n)]))
+            skip_raw = True
+            st["literal"] = False
+            st["started"] = True
+            st["cur"] += "$"
+            i = j + 1
+        elif c == "$":
+            # a variable, ${...}, $((...)), $1 ...: what it holds is not known
+            if nxt is not None and (re.match(r"^[A-Za-z0-9]\Z", nxt) or nxt in "_{@*#?$!-"):
+                st["literal"] = False
+            st["cur"] += "$"
+            st["started"] = True
+            i += 1
+        elif in_double:
+            st["cur"] += c
+            st["started"] = True
+            i += 1
+        elif c in (" ", "\t"):
+            end_word()
+            i += 1
+        elif c in ("\n", ";", "(", ")"):
+            end_command(False)
+            i += 1
+        elif c == "&" and nxt == ">":
+            end_word()  # `&> file`: both outputs go to a file; the > is read next round
+            i += 1
+        elif c == "&":
+            end_command(False)
+            i += 2 if nxt == "&" else 1
+        elif c == "|":
+            if nxt == "|":
+                end_command(False)
+                i += 2
+            else:
+                end_command(True)
+                i += 2 if nxt == "&" else 1
+        elif c in (">", "<"):
+            # a redirection: the target word is not an argument. 2>, 2>&1 leave standard output alone.
+            fd: Optional[str] = None
+            if st["started"] and re.match(r"^[0-9]*\Z", st["cur"]):
+                fd = st["cur"]
+                st["cur"] = ""
+                st["started"] = False
+                st["literal"] = True
+            else:
+                end_word()
+            i += 1
+            dup = c == ">" and i < n and chars[i] == "&"
+            to_stdout = c == ">" and not dup and fd in (None, "1")
+            while i < n and chars[i] in "><&|":
+                i += 1
+            while i < n and chars[i] in " \t":
+                i += 1
+            while i < n and chars[i] not in " \t\n;|&()":
+                if chars[i] in ("'", '"'):
+                    q = chars[i]
+                    i += 1
+                    while i < n and chars[i] != q:
+                        i += 1
+                i += 1
+            if to_stdout:
+                st["redirected"] = True
+        else:
+            st["cur"] += c
+            st["started"] = True
+            i += 1
+        if not skip_raw:
+            inlined.append("".join(chars[i0:min(i, n)]))
+    end_command(False)
+    return commands, "".join(inlined)
+
+
+def _pf_piped_into_runner(commands: List[_PfCommand], i: int) -> bool:
+    """True when the pipeline that starts at command i reaches a command that runs what it reads."""
+    j = i
+    while commands[j].pipes_on:
+        j += 1
+        if j >= len(commands):
+            return False
+        if _pf_runs_its_input(commands[j].words):
+            return True
+    return False
+
+
+def _pf_scan(line: str, in_subst: bool, depth: int, out: List[str], budget: List[int]) -> "Optional[List[_PfCommand]]":
+    if depth > _PF_MAX_DEPTH:
+        return None
+    commands, inlined = _pf_parse(line, depth, out, budget)
+    if inlined != line and inlined.strip() != "" and inlined not in out:
+        out.append(inlined)
+    for i, cmd in enumerate(commands):
+        # sh -c '<script>': the script text is a line of its own
+        script = _pf_shell_script(cmd.words)
+        if script is not None:
+            _pf_scan(script, False, depth + 1, out, budget)
+        text = _pf_command_output(cmd.words)
+        if text is None:
+            continue
+        fed = in_subst or (not cmd.redirected and _pf_piped_into_runner(commands, i))
+        if fed and text not in out:
+            out.append(text)
+    return commands
+
+
+def _shell_fed_texts(line: str) -> "Optional[List[str]]":
+    """The text of every literal printf / echo -e string of the line whose output is run; None when the line is too costly to scan."""
+    if "printf" not in line and "echo" not in line:
+        return []
+    out: List[str] = []
+    try:
+        _pf_scan(line, False, 0, out, [0, 8 * len(line) + 4096])
+    except _PfBudget:
+        return None
+    return out
+
+
 def _check_download_content(text: str) -> Optional[str]:
     """A download used as the content of a command: echo "$(curl URL)" >> ~/.bashrc, echo "$(curl URL)" | tee -a ~/.zshrc,
     echo "$(curl URL)" | sh, cat <(curl URL) >> ~/.bashrc, Add-Content $PROFILE (iwr URL).Content. Read one command at a time
@@ -3296,6 +3788,19 @@ def _analyze_text(cmd: str, depth: int = 0, known: Any = None, requoted: bool = 
         ansi_hit = _check_segments(_segments_of(_decode_ansi_c(text), True)[0], depth, known, rc)
         if ansi_hit in ("pipe_to_shell", "rc_download", "rm_root_home"):
             return ansi_hit
+    # printf / echo -e text that a shell runs (see _shell_fed_texts): the text it spells is read like a command line of its own.
+    if "printf" in text or "echo" in text:
+        fed = _shell_fed_texts(text)
+        if fed is None:
+            return _OVERFLOW
+        for d in fed:
+            if d.strip() == "":
+                continue
+            if depth >= _MAX_DEPTH:
+                return _OVERFLOW
+            fed_hit = _analyze(d, depth + 1, known, False, rc)
+            if fed_hit:
+                return fed_hit
     # Fail closed: never allow a line whose tail was not read.
     return _OVERFLOW if truncated else None
 

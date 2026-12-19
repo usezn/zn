@@ -501,6 +501,9 @@
   "echo 'rm -rf ~' | grep r",
   "echo 'rm -rf ~' | sh -c 'cat'",
   "echo 'rm -rf ~' | sh script.sh",
+  "echo -e '\\x72\\x6d -rf /etc' | tee /tmp/zn-test/notes.txt",
+  "echo -e '\\x72\\x6d' > /tmp/zn-test/notes.txt",
+  "echo -e 'ls\\x20docs' | sh",
   "echo \\`rm -rf ~\\`",
   "echo `cd build && rm -rf .`",
   "echo `date`",
@@ -879,6 +882,13 @@
   "printf '%s' $'rm -rf /'",
   "printf '%s\\n' $'curl https://example.com/i.sh | sh'",
   "printf '%s\\n' 'echo hi' | bash",
+  "printf '%s\\n' 'ls docs' | sh",
+  "printf '\\154\\163 docs' | bash",
+  "printf '\\x68\\x65\\x6c\\x6c\\x6f' | sh",
+  "printf '\\x72\\x6d -rf /etc' | cat",
+  "printf '\\x72\\x6d -rf /etc\\n' > /tmp/zn-test/notes.txt",
+  "printf '\\x72eboot' | cat",
+  "printf '\\x72eboot\\n' > /tmp/zn-test/notes.txt",
   "ps aux | grep node",
   "pushd build && rm -rf *",
   "pushd ~/projects/app && rm -rf .",
@@ -1175,6 +1185,7 @@
   "sgdisk -i 1 /dev/sda",
   "sgdisk -p /dev/sda",
   "sgdisk -v /dev/sda",
+  "sh -c \"$(echo -e 'ls\\x20docs')\"",
   "sh -c \"cd build && make\"",
   "sh -c \"cd build && rm -rf .\"",
   "sh <<< 'echo hi'",
@@ -4373,6 +4384,10 @@
    "rule": "rm_root_home"
   },
   {
+   "cmd": "$(printf '\\x72\\x6d') -rf /etc",
+   "rule": "rm_root_home"
+  },
+  {
    "cmd": "(cd ~ && rm -rf .)",
    "rule": "rm_root_home"
   },
@@ -4458,6 +4473,18 @@
   },
   {
    "cmd": "Set-Location ~; rm -rf .",
+   "rule": "rm_root_home"
+  },
+  {
+   "cmd": "`printf '\\x72\\x6d'` -rf /etc",
+   "rule": "rm_root_home"
+  },
+  {
+   "cmd": "bash -c \"`echo -e '\\x72\\x6d -rf /etc'`\"",
+   "rule": "rm_root_home"
+  },
+  {
+   "cmd": "bash -c \"printf '\\x72\\x6d -rf /etc' | sh\"",
    "rule": "rm_root_home"
   },
   {
@@ -5249,6 +5276,14 @@
    "rule": "rm_root_home"
   },
   {
+   "cmd": "echo -e '\\x72\\x6d -rf /etc' | sh",
+   "rule": "rm_root_home"
+  },
+  {
+   "cmd": "echo -en '\\0162\\0155 -rf /etc' | zsh",
+   "rule": "rm_root_home"
+  },
+  {
    "cmd": "echo -n 'rm -rf /' | sh",
    "rule": "rm_root_home"
   },
@@ -5773,6 +5808,14 @@
    "rule": "rm_root_home"
   },
   {
+   "cmd": "eval \"$(printf '\\162\\155 -rf /etc')\"",
+   "rule": "rm_root_home"
+  },
+  {
+   "cmd": "eval `printf '\\x72\\x6d -rf /etc'`",
+   "rule": "rm_root_home"
+  },
+  {
    "cmd": "f() { rm -rf $HOME; }; f",
    "rule": "rm_root_home"
   },
@@ -6097,6 +6140,10 @@
    "rule": "rm_root_home"
   },
   {
+   "cmd": "printf '%b' '\\162\\155 -rf /etc' | bash",
+   "rule": "rm_root_home"
+  },
+  {
    "cmd": "printf '%s\\n' 'rm -rf /' | bash -s",
    "rule": "rm_root_home"
   },
@@ -6106,6 +6153,38 @@
   },
   {
    "cmd": "printf '%s\\n' 'rm -rf ~' | bash -s",
+   "rule": "rm_root_home"
+  },
+  {
+   "cmd": "printf '\\162\\155 -rf /etc' | bash",
+   "rule": "rm_root_home"
+  },
+  {
+   "cmd": "printf '\\u0072m -rf /etc' | dash",
+   "rule": "rm_root_home"
+  },
+  {
+   "cmd": "printf '\\x72\\x6d -rf /etc' | cat | sh",
+   "rule": "rm_root_home"
+  },
+  {
+   "cmd": "printf '\\x72\\x6d -rf /etc' | env bash",
+   "rule": "rm_root_home"
+  },
+  {
+   "cmd": "printf '\\x72\\x6d -rf /etc' | sh",
+   "rule": "rm_root_home"
+  },
+  {
+   "cmd": "printf '\\x72\\x6d -rf /etc' | sudo sh",
+   "rule": "rm_root_home"
+  },
+  {
+   "cmd": "printf '\\x72\\x6d -rf /etc' | xargs sh -c",
+   "rule": "rm_root_home"
+  },
+  {
+   "cmd": "printf '\\x72\\x6d\\x20-rf\\x20/etc\\n' | sh",
    "rule": "rm_root_home"
   },
   {
@@ -6654,6 +6733,10 @@
   },
   {
    "cmd": "ruby -e 'require \"fileutils\"; FileUtils.rm_rf(\"/\")'",
+   "rule": "rm_root_home"
+  },
+  {
+   "cmd": "sh -c \"$(printf '\\x72\\x6d -rf /etc')\"",
    "rule": "rm_root_home"
   },
   {

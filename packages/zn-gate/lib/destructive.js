@@ -28,7 +28,7 @@
  * so quotes and escapes read the same as in the rest of the policy.
  */
 
-const COMMAND_RULES_VERSION = '2026-12-14.2';
+const COMMAND_RULES_VERSION = '2026-12-19.1';
 
 const REASONS = {
   rm_root_home: 'it deletes the home folder, the filesystem root or a system folder, recursively',
@@ -1826,6 +1826,379 @@ function checkPrintedToShell(pipe, depth, known, rc) {
   return null;
 }
 
+/* ---- printf and echo -e text that a shell runs ----
+   `printf '\x72\x6d -rf /etc' | sh` prints a command line and hands it to a shell: the words the rules look for never appear in
+   the text as written. A literal `printf FORMAT`, `printf %b ARG` or `echo -e STRING` is decoded (\NNN, \0NNN, \xHH, \u, \U, \n,
+   \c) when its output is run: piped (directly or through more pipe stages) into a shell, xargs, an interpreter or a wrapper, or
+   inside $( ) or backticks, or part of the script text of sh -c / eval. The decoded text is read like any command line (see
+   analyzeText). Only literal strings are read: a word with a variable or a substitution, a format with anything but %s and %b,
+   `printf -v`, an echo without -e, or an output over PF_MAX_DECODED gives nothing, and output sent to a file or to cat is not
+   read. Not handled: a printf inside a ( ) or { } group that is piped as a whole. */
+const PF_MAX_DECODED = 8192;
+const PF_MAX_DEPTH = 4;
+const PF_MAX_FORMAT_PASSES = 16;
+const PF_BUDGET = Symbol('printf-scan-budget');
+
+function pfPush(out, buf) { for (let i = 0; i < buf.length; i++) out.push(buf[i]); }
+function pfPushChar(out, ch) { pfPush(out, Buffer.from(ch, 'utf8')); }
+
+/* The bytes a shell prints for the backslash escapes of `s`. `argument` = echo -e and a %b argument (\0NNN, \c stops the output);
+   otherwise a printf format and $'...' (\NNN). Returns { bytes, stop }, or null when a \u value is not a character. */
+function pfDecodeEscapes(s, argument) {
+  const chars = Array.from(s);
+  const n = chars.length;
+  const out = [];
+  let i = 0;
+  const digits = (from, max, radix) => {
+    let v = 0;
+    let k = from;
+    while (k < n && k - from < max) {
+      if (!/^[0-9a-fA-F]$/.test(chars[k])) break;
+      v = v * radix + parseInt(chars[k], radix);
+      k++;
+    }
+    return [v, k];
+  };
+  while (i < n) {
+    const c = chars[i];
+    if (c !== '\\') { pfPushChar(out, c); i++; continue; }
+    if (i + 1 >= n) { out.push(0x5c); i++; continue; }
+    const e = chars[i + 1];
+    i += 2;
+    switch (e) {
+      case '\\': out.push(0x5c); break;
+      case 'a': out.push(7); break;
+      case 'b': out.push(8); break;
+      case 'e': case 'E': out.push(27); break;
+      case 'f': out.push(12); break;
+      case 'n': out.push(10); break;
+      case 'r': out.push(13); break;
+      case 't': out.push(9); break;
+      case 'v': out.push(11); break;
+      case '"': out.push(0x22); break;
+      case "'": out.push(0x27); break;
+      case '?': out.push(0x3f); break;
+      case 'c':
+        if (argument) return { bytes: out, stop: true };
+        out.push(0x5c, 0x63);
+        break;
+      case 'x': {
+        const [v, k] = digits(i, 2, 16);
+        if (k > i) { out.push(v & 0xff); i = k; } else out.push(0x5c, 0x78);
+        break;
+      }
+      case 'u': case 'U': {
+        const [v, k] = digits(i, e === 'u' ? 4 : 8, 16);
+        if (k > i) {
+          if (v > 0x10ffff || (v >= 0xd800 && v <= 0xdfff)) return null;
+          pfPushChar(out, String.fromCodePoint(v));
+          i = k;
+        } else out.push(0x5c, e.charCodeAt(0));
+        break;
+      }
+      case '0': case '1': case '2': case '3': case '4': case '5': case '6': case '7': {
+        // \0NNN (echo -e, %b): a zero and up to three more digits. \NNN: up to three digits.
+        const start = e === '0' && argument ? i : i - 1;
+        let v = 0;
+        let k = start;
+        while (k < n && k - start < 3 && chars[k] >= '0' && chars[k] <= '7') { v = v * 8 + (chars[k].charCodeAt(0) - 48); k++; }
+        out.push(v & 0xff);
+        i = k;
+        break;
+      }
+      default:
+        out.push(0x5c);
+        pfPushChar(out, e);
+    }
+  }
+  return { bytes: out, stop: false };
+}
+
+function pfWordName(words) {
+  const s = words.findIndex((w) => !ASSIGN_RE.test(w.text));
+  return s < 0 ? null : [s, programName(words[s].text)];
+}
+
+function pfRunsItsInput(words) {
+  const wn = pfWordName(words);
+  if (!wn) return false;
+  const raw = wn[1];
+  const name = raw.replace(/[0-9.]+$/, '');
+  return [raw, name].some((x) => SHELLS.has(x) || isWrapperName(x) || x === 'xargs' || x === 'su' || interpreterKind(x) !== '');
+}
+
+/* The script word of `sh -c SCRIPT` (also bash -lc) and the words of `eval SCRIPT...`. */
+function pfShellScript(words) {
+  const wn = pfWordName(words);
+  if (!wn) return null;
+  const rest = words.slice(wn[0] + 1);
+  if (['sh', 'bash', 'zsh', 'dash', 'ksh'].includes(wn[1])) {
+    const k = rest.findIndex((w) => w.text.length >= 2 && w.text.startsWith('-') && !w.text.startsWith('--') && /^[A-Za-z]+$/.test(w.text.slice(1)) && w.text.endsWith('c'));
+    if (k < 0 || !rest[k + 1]) return null;
+    return rest[k + 1].text;
+  }
+  if (wn[1] === 'eval' && rest.length) return rest.map((w) => w.text).join(' ');
+  return null;
+}
+
+function pfMatchingParen(chars, from) {
+  let depth = 1;
+  let quote = '';
+  for (let j = from; j < chars.length; j++) {
+    const c = chars[j];
+    if (quote === "'") { if (c === "'") quote = ''; } else if (quote) {
+      if (c === '\\') j++;
+      else if (c === quote) quote = '';
+    } else if (c === "'" || c === '"') quote = c;
+    else if (c === '\\') j++;
+    else if (c === '(') depth++;
+    else if (c === ')' && --depth === 0) return j;
+  }
+  return chars.length;
+}
+
+function pfPrintfOutput(args) {
+  let a = args.map((w) => w.text);
+  if (a[0] === '--') a = a.slice(1);
+  if (!a.length) return null;
+  const fmt = a[0];
+  // -v var stores the text in a variable instead of printing it
+  if (fmt.startsWith('-') && fmt.length > 1) return null;
+  const values = a.slice(1);
+  let next = 0;
+  const out = [];
+  const flush = (piece) => {
+    if (!piece.length) return true;
+    const d = pfDecodeEscapes(piece, false);
+    if (d === null) return false;
+    pfPush(out, d.bytes);
+    return true;
+  };
+  const fchars = Array.from(fmt);
+  for (let pass = 0; pass < PF_MAX_FORMAT_PASSES; pass++) {
+    const usedBefore = next;
+    let k = 0;
+    let piece = '';
+    while (k < fchars.length) {
+      if (fchars[k] === '%') {
+        const conv = fchars[k + 1];
+        if (conv === undefined) return null;
+        if (conv === '%') piece += '%';
+        else if (conv === 'b' || conv === 's') {
+          if (!flush(piece)) return null;
+          piece = '';
+          const v = next < values.length ? values[next] : '';
+          next++;
+          if (conv === 'b') {
+            const d = pfDecodeEscapes(v, true);
+            if (d === null) return null;
+            pfPush(out, d.bytes);
+            if (d.stop) return out;
+          } else pfPush(out, Buffer.from(v, 'utf8'));
+        } else return null; // width, precision, numbers and the rest: not read
+        k += 2;
+      } else { piece += fchars[k]; k++; }
+    }
+    if (!flush(piece)) return null;
+    if (next >= values.length || next === usedBefore) break;
+  }
+  return out;
+}
+
+function pfEchoOutput(args) {
+  let interpret = false;
+  let k = 0;
+  while (k < args.length) {
+    const t = args[k].text;
+    if (t.length >= 2 && t.startsWith('-') && /^[neE]+$/.test(t.slice(1))) {
+      for (const c of t.slice(1)) { if (c === 'e') interpret = true; else if (c === 'E') interpret = false; }
+      k++;
+    } else break;
+  }
+  if (!interpret) return null;
+  const d = pfDecodeEscapes(args.slice(k).map((w) => w.text).join(' '), true);
+  return d === null ? null : d.bytes;
+}
+
+/* The text a literal printf or echo -e command prints, or null when it is not one or cannot be read safely. */
+function pfCommandOutput(words) {
+  const wn = pfWordName(words);
+  if (!wn || !words[wn[0]].literal) return null;
+  const args = words.slice(wn[0] + 1);
+  if (args.some((w) => !w.literal)) return null;
+  const bytes = wn[1] === 'printf' ? pfPrintfOutput(args) : wn[1] === 'echo' ? pfEchoOutput(args) : null;
+  if (!bytes || !bytes.length || bytes.length > PF_MAX_DECODED) return null;
+  return Buffer.from(bytes).toString('utf8');
+}
+
+/* Cut a command line into simple commands; the substitutions found on the way are scanned at once (their output is run, or
+   used as a command word or an argument, by definition). */
+function pfParse(line, depth, out, budget) {
+  const chars = Array.from(line);
+  const n = chars.length;
+  budget.used += n;
+  if (budget.used > budget.max) throw PF_BUDGET;
+  const commands = [];
+  let words = [];
+  let cur = '';
+  let started = false;
+  let literal = true;
+  let redirected = false;
+  let inSingle = false;
+  let inDouble = false;
+  let i = 0;
+  const endWord = () => {
+    if (started) words.push({ text: cur, literal });
+    cur = '';
+    started = false;
+    literal = true;
+  };
+  const endCommand = (pipe) => {
+    endWord();
+    if (words.length) { commands.push({ words, pipesOn: pipe, redirected }); words = []; }
+    else if (pipe) commands.push({ words: [], pipesOn: true, redirected: false }); // an empty stage keeps the pipeline connected
+    redirected = false;
+  };
+  // The line as bash reads it once its substitutions that print a literal safe word are replaced by that word
+  // (`$(printf '\x72\x6d') -rf /etc` is `rm -rf /etc`): read again by the caller.
+  let inlined = '';
+  let skipRaw = false;
+  const inlineSubst = (inner, raw) => {
+    const cmds = pfScan(inner, true, depth + 1, out, budget);
+    const t = cmds && cmds.length === 1 ? pfCommandOutput(cmds[0].words) : null;
+    inlined += t !== null && /^[A-Za-z0-9_.\/:=+,@% -]+$/.test(t) ? t : raw;
+    skipRaw = true;
+  };
+  while (i < n) {
+    const c = chars[i];
+    const next = chars[i + 1];
+    const i0 = i;
+    skipRaw = false;
+    if (inSingle) {
+      if (c === "'") inSingle = false; else cur += c;
+      i++;
+      inlined += c;
+      continue;
+    }
+    if (c === '\\') {
+      if (next === '\n') { /* a backslash-newline joins the word */ }
+      else if (next !== undefined && inDouble) {
+        if (next === '$' || next === '`' || next === '"' || next === '\\') cur += next;
+        else cur += '\\' + next;
+      } else if (next !== undefined) cur += next;
+      else cur += '\\';
+      started = true;
+      i += 2;
+    } else if (c === "'" && !inDouble) { inSingle = true; started = true; i++; }
+    else if (c === '"') { inDouble = !inDouble; started = true; i++; }
+    else if (c === '$' && next === "'" && !inDouble) {
+      // an ANSI-C string: $'\x72\x6d'
+      let j = i + 2;
+      let raw = '';
+      while (j < n && chars[j] !== "'") {
+        if (chars[j] === '\\' && j + 1 < n) { raw += chars[j]; j++; }
+        raw += chars[j];
+        j++;
+      }
+      const d = pfDecodeEscapes(raw, false);
+      if (d !== null) cur += Buffer.from(d.bytes).toString('utf8'); else literal = false;
+      started = true;
+      i = j + 1;
+    } else if (c === '$' && next === '(') {
+      const open = i + 2;
+      const close = pfMatchingParen(chars, open);
+      inlineSubst(chars.slice(open, Math.min(close, n)).join(''), chars.slice(i, Math.min(close + 1, n)).join(''));
+      literal = false;
+      started = true;
+      cur += '$';
+      i = close + 1;
+    } else if (c === '`') {
+      let j = i + 1;
+      let inner = '';
+      while (j < n && chars[j] !== '`') {
+        // inside backticks a backslash only escapes a backtick, a backslash or a dollar sign
+        if (chars[j] === '\\' && j + 1 < n && (chars[j + 1] === '`' || chars[j + 1] === '\\' || chars[j + 1] === '$')) j++;
+        inner += chars[j];
+        j++;
+      }
+      inlineSubst(inner, chars.slice(i, Math.min(j + 1, n)).join(''));
+      literal = false;
+      started = true;
+      cur += '$';
+      i = j + 1;
+    } else if (c === '$') {
+      // a variable, ${...}, $((...)), $1 ...: what it holds is not known
+      if (next !== undefined && (/^[A-Za-z0-9]$/.test(next) || '_{@*#?$!-'.includes(next))) literal = false;
+      cur += '$';
+      started = true;
+      i++;
+    } else if (inDouble) { cur += c; started = true; i++; }
+    else if (c === ' ' || c === '\t') { endWord(); i++; }
+    else if (c === '\n' || c === ';' || c === '(' || c === ')') { endCommand(false); i++; }
+    else if (c === '&' && next === '>') { endWord(); i++; } // `&> file`: both outputs go to a file; the > is read next round
+    else if (c === '&') { endCommand(false); i += next === '&' ? 2 : 1; }
+    else if (c === '|') {
+      if (next === '|') { endCommand(false); i += 2; } else { endCommand(true); i += next === '&' ? 2 : 1; }
+    } else if (c === '>' || c === '<') {
+      // a redirection: the target word is not an argument. 2>, 2>&1 leave standard output alone.
+      let fd = null;
+      if (started && /^[0-9]*$/.test(cur)) { fd = cur; cur = ''; started = false; literal = true; } else endWord();
+      i++;
+      const dup = c === '>' && chars[i] === '&';
+      const toStdout = c === '>' && !dup && (fd === null || fd === '1');
+      while (i < n && '><&|'.includes(chars[i])) i++;
+      while (i < n && (chars[i] === ' ' || chars[i] === '\t')) i++;
+      while (i < n && !' \t\n;|&()'.includes(chars[i])) {
+        if (chars[i] === "'" || chars[i] === '"') {
+          const q = chars[i];
+          i++;
+          while (i < n && chars[i] !== q) i++;
+        }
+        i++;
+      }
+      if (toStdout) redirected = true;
+    } else { cur += c; started = true; i++; }
+    if (!skipRaw) inlined += chars.slice(i0, Math.min(i, n)).join('');
+  }
+  endCommand(false);
+  return { commands, inlined };
+}
+
+/* True when the pipeline that starts at command i reaches a command that runs what it reads. */
+function pfPipedIntoRunner(commands, i) {
+  for (let j = i; commands[j].pipesOn;) {
+    j++;
+    if (j >= commands.length) return false;
+    if (pfRunsItsInput(commands[j].words)) return true;
+  }
+  return false;
+}
+
+function pfScan(line, inSubst, depth, out, budget) {
+  if (depth > PF_MAX_DEPTH) return null;
+  const { commands, inlined } = pfParse(line, depth, out, budget);
+  if (inlined !== line && inlined.trim() !== '' && !out.includes(inlined)) out.push(inlined);
+  for (let i = 0; i < commands.length; i++) {
+    const cmd = commands[i];
+    // sh -c '<script>': the script text is a line of its own
+    const script = pfShellScript(cmd.words);
+    if (script !== null) pfScan(script, false, depth + 1, out, budget);
+    const text = pfCommandOutput(cmd.words);
+    if (text === null) continue;
+    const fed = inSubst || (!cmd.redirected && pfPipedIntoRunner(commands, i));
+    if (fed && !out.includes(text)) out.push(text);
+  }
+  return commands;
+}
+
+/* The text of every literal printf / echo -e string of the line whose output is run; null when the line is too costly to scan. */
+function shellFedTexts(line) {
+  if (!line.includes('printf') && !line.includes('echo')) return [];
+  const out = [];
+  try { pfScan(line, false, 0, out, { used: 0, max: 8 * line.length + 4096 }); } catch (e) { if (e === PF_BUDGET) return null; throw e; }
+  return out;
+}
+
 /* A download used as the content of a command: echo "$(curl URL)" >> ~/.bashrc, echo "$(curl URL)" | tee -a ~/.zshrc,
    echo "$(curl URL)" | sh, cat <(curl URL) >> ~/.bashrc, Add-Content $PROFILE (iwr URL).Content. Read one command at a time
    (the line is cut at ; && || and line breaks). */
@@ -2026,6 +2399,17 @@ function analyzeText(cmd, depth = 0, known = null, requoted = false, rc = 0) {
   if (text.includes("$'")) {
     const ansiHit = checkSegments(segmentsOf(policyModule()._decodeAnsiC(text), true), depth, known, rc);
     if (ansiHit === 'pipe_to_shell' || ansiHit === 'rc_download' || ansiHit === 'rm_root_home') return ansiHit;
+  }
+  // printf / echo -e text that a shell runs (see shellFedTexts): the text it spells is read like a command line of its own.
+  if (text.includes('printf') || text.includes('echo')) {
+    const fed = shellFedTexts(text);
+    if (fed === null) return ENABLED === null || ENABLED.size > 0 ? OVERFLOW : null;
+    for (const d of fed) {
+      if (d.trim() === '') continue;
+      if (depth >= MAX_DEPTH) return ENABLED === null || ENABLED.size > 0 ? OVERFLOW : null;
+      const fedHit = analyze(d, depth + 1, known, false, rc);
+      if (fedHit) return fedHit;
+    }
   }
   // Fail closed: never allow a line whose tail was not read.
   return segs.truncated && (ENABLED === null || ENABLED.size > 0) ? OVERFLOW : null;
