@@ -2897,7 +2897,26 @@ async function handle(adapter, rawEvent, opts = {}) {
   const teamLines = takeTeamNotes();
   if (teamLines.length && decision && !decision.userMessage) decision.userMessage = teamLines.join(' ');
   // An event zn cannot read on a hook that can block is refused by the caller (exit code and answer of the agent).
-  const output = decision.refuseText ? null : adapter.respond({ ...decision, event: ev });
+  let output = null;
+  if (!decision.refuseText) {
+    try {
+      output = adapter.respond({ ...decision, event: ev });
+    } catch (respondErr) {
+      // The decision is made but its answer could not be written. Answer as for any other failure of the hook, per event
+      // (pre_tool: block; post_tool: output withheld; Stop: the documented ask), never by letting the error reach main().
+      // The error text is not passed on: it may carry content from the event.
+      const failed = new Error('could not write the answer');
+      failed.code = 'ZN_RESPOND_FAILED';
+      decision = failDecision(ev, failed, mode, adapter.id);
+      try {
+        output = adapter.respond({ ...decision, event: ev });
+      } catch (second) {
+        // The adapter cannot answer at all: the caller uses the last-resort refusal of the event.
+        second.znRespondFailed = true;
+        throw second;
+      }
+    }
+  }
   countHook(adapter.id, ev, decision, opts, latencyMs);
   recordEvidence(adapter.id, ev, decision, opts);
   return { output, stderr: decision.warning || null, decision, formatNote: decision.formatNote || null };
@@ -3576,7 +3595,16 @@ async function handleEvent(args, state, readText) {
   state.event = raw.hook_event_name;
   const disarm = armCodexFailClosed(agentId, raw.hook_event_name) || armAntigravityFailClosed(agentId, raw);
   try {
-    const res = await handle(adapter, raw);
+    let res;
+    try {
+      res = await handle(adapter, raw);
+    } catch (err) {
+      // The adapter could not write even the fail-closed answer. A post-tool event gets the fixed withheld notice (the same
+      // last resort as for an event too large to read); anything else falls to main(), which refuses (or, for Stop, warns).
+      if (!(err && err.znRespondFailed) || raw.hook_event_name !== 'PostToolUse' && raw.hook_event_name !== 'postToolUse') throw err;
+      oversizeEvent(agentId, adapter, text, OVERSIZE_REASON);
+      return;
+    }
     if (res.decision && res.decision.refuseText) { refuseInput(agentId, 'unknown event', res.decision.refuseText); return; }
     if (res.stderr) process.stderr.write(res.stderr + ' (fail-open: event passed through)\n');
     if (res.formatNote) process.stderr.write('zn hook: ' + res.formatNote + '\n');
