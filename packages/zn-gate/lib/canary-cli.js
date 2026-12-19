@@ -18,6 +18,7 @@ const stats = require('./stats');
 const canary = require('./canary');
 const { writeFileAtomic } = require('./safe-write');
 const { readRegularText } = require('./read-regular');
+const { fsErrorText } = require('./errors');
 
 const USAGE = 'usage: zn-gate canary create [--path FILE] | zn-gate canary status | zn-gate canary remove\n';
 
@@ -52,10 +53,21 @@ function create(args, io) {
   // Folders that do not exist yet and that create makes, deepest first: remove deletes them again when they are left empty.
   const madeDirs = [];
   for (let d = path.dirname(target); !fs.existsSync(d) && path.dirname(d) !== d; d = path.dirname(d)) madeDirs.push(d);
-  fs.mkdirSync(path.dirname(target), { recursive: true });
-  writeFileAtomic(target, canary.canaryText(v), { mode: 0o600 });
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  writeFileAtomic(canary.registryFile(dir), canary.registryText(target, v, madeDirs), { mode: 0o600, replaceSpecial: true });
+  let wroteTarget = false;
+  try {
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    writeFileAtomic(target, canary.canaryText(v), { mode: 0o600 });
+    wroteTarget = true;
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    writeFileAtomic(canary.registryFile(dir), canary.registryText(target, v, madeDirs), { mode: 0o600, replaceSpecial: true });
+  } catch (e) {
+    // Undo what this run made, so a failed create leaves no canary file without a record (nothing would watch it).
+    if (wroteTarget) { try { fs.unlinkSync(target); } catch (_) { /* leave it; the message below still says nothing is set up */ } }
+    for (const d of madeDirs) { try { fs.rmdirSync(d); } catch (_) { break; } }
+    const why = fsErrorText(e, (e && e.path) || target) || 'the file could not be written';
+    io.stderr.write('zn-gate canary: ' + why + '. No canary was set up.\n');
+    return 2;
+  }
   io.stdout.write('Canary file written: ' + target + '\n');
   io.stdout.write('Every value in it is fake. To watch it, add "canaryCredentials": true under "hooks" in ~/.zn/config.json.\n');
   return 0;

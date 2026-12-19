@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- `zn-gate canary create` in a folder it cannot write now says so in one line and exits 2, instead of printing a stack trace. If the canary file was written but its record was not, the file and the folders it made are removed again, so no canary is left that nothing watches.
 - Evidence checkpoints on Windows: the OpenSSL binary used to verify signatures is trusted only when it and every folder above it are owned by SYSTEM, Administrators or TrustedInstaller. An owner can always change the permissions of its file or folder, so an ordinary account that owned one could have replaced the verifier.
 - `zn start` now names the audit database file and the likely cause when another zn process holds it, and says how to stop that process or use a different file with `--db-path`.
 

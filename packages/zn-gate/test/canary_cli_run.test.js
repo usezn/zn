@@ -279,7 +279,7 @@ test('create in a read-only folder writes no file and no record', { skip: SKIP_R
     try {
       runCli(home, ['create', '--path', path.join(ro, 'canary', 'credentials.env')]);
     } catch (_) {
-      // see the todo test below: today the error escapes; either way nothing may be written
+      // the next test checks the message; here only that nothing is written
     }
     assert.ok(!fs.existsSync(path.join(ro, 'canary')));
     assert.ok(!fs.existsSync(path.join(home, '.zn', 'canary.json')));
@@ -288,10 +288,7 @@ test('create in a read-only folder writes no file and no record', { skip: SKIP_R
   }
 });
 
-test('create in a read-only folder exits 2 with a plain message', {
-  skip: SKIP_RO,
-  todo: 'lib/canary-cli.js create(): the mkdirSync and writeFileAtomic errors (EACCES) are not caught; they escape as a stack trace',
-}, (t) => {
+test('create in a read-only folder exits 2 with a plain message', { skip: SKIP_RO }, (t) => {
   const home = fixture(t);
   const ro = path.join(home, 'readonly');
   fs.mkdirSync(ro);
@@ -321,5 +318,23 @@ test('remove in a folder it cannot change exits 1, keeps the record and the file
     assertNoValue(r.stdout + r.stderr, values, 'failed remove');
   } finally {
     fs.chmodSync(dir, 0o700);
+  }
+});
+
+test('create that cannot write its record removes the canary file it just wrote', { skip: SKIP_RO }, (t) => {
+  const home = fixture(t);
+  const zn = path.join(home, '.zn');
+  fs.mkdirSync(zn, { recursive: true });
+  fs.chmodSync(zn, 0o500);
+  const target = path.join(home, 'canary-new', 'credentials.env');
+  try {
+    const r = runCli(home, ['create', '--path', target]);
+    assert.equal(r.rc, 2);
+    assert.match(r.stderr, /^zn-gate canary: .*No canary was set up\.\n$/);
+    assert.ok(!r.stderr.includes('    at '), 'no stack trace');
+    assert.ok(!fs.existsSync(target), 'the canary file is removed again');
+    assert.ok(!fs.existsSync(path.join(home, 'canary-new')), 'the folder it made is removed again');
+  } finally {
+    fs.chmodSync(zn, 0o700);
   }
 });
