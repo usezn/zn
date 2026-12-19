@@ -23,7 +23,7 @@
  */
 
 const fs = require('fs');
-const { readRegularText, writeFileAtomic } = require('./safe-write');
+const { writeFileAtomic } = require('./safe-write');
 const path = require('path');
 const userConfig = require('./user-config');
 

@@ -4053,13 +4053,13 @@ def _analyze_text(cmd: str, depth: int = 0, known: Any = None, requoted: bool = 
     # A command substitution as the program of a command ($(echo curl) URL | sh): read again with the program as a placeholder
     # that stands for any program. Like the readings below, this one only adds blocks, for the two download rules.
     if "$(" in text:
-        folded = _fold_command_subst(text)
-        if folded is None:
+        subst_folded = _fold_command_subst(text)
+        if subst_folded is None:
             return _OVERFLOW
-        if folded != text:
-            subst_hit = _analyze(folded, depth, known, True, rc)
-            if subst_hit in ("pipe_to_shell", "rc_download"):
-                return subst_hit
+        if subst_folded != text:
+            program_hit = _analyze(subst_folded, depth, known, True, rc)
+            if program_hit in ("pipe_to_shell", "rc_download"):
+                return program_hit
     # ANSI-C quoting: bash reads $'\x63url' as curl, and the locale form $"..." as "...". The words are decoded
     # the way bash does, then read again with every rule; as above, this reading only adds a block. A limit hit while
     # reading the decoded text (a long variable expansion before it, too many commands) is a refusal too: it is never
