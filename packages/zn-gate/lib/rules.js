@@ -9,10 +9,10 @@ const { monotonicNow, isFresh } = require('./monotonic');
 
 /**
  * zn deterministic rules engine - SINGLE SOURCE OF TRUTH.
- * RULES_VERSION: 2026-12-04.6
+ * RULES_VERSION: 2026-12-19.2
  */
 
-const RULES_VERSION = '2026-12-04.6';
+const RULES_VERSION = '2026-12-19.2';
 
 // Word boundaries are written as explicit ASCII lookarounds, not \b: JavaScript's
 // \b is ASCII-only without the u flag, while Python's is Unicode. A letter such
