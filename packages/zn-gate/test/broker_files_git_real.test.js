@@ -98,12 +98,12 @@ test('realTargetOf: a symlink to a file resolves to the file', { skip: noLinks &
   } finally { rm(dir); }
 });
 
-test('realTargetOf: a link to a folder that is missing keeps the typed path', { skip: noLinks && 'symbolic links need privileges on Windows' }, () => {
+test('realTargetOf: a link to a folder that is missing resolves to where the link leads', { skip: noLinks && 'symbolic links need privileges on Windows' }, () => {
   const dir = tmp();
   try {
     fs.symlinkSync(path.join(dir, 'gone'), path.join(dir, 'dangling'));
     const typed = path.join(dir, 'dangling', 'x.txt');
-    assert.equal(realTargetOf(typed), path.join(dir, 'dangling', 'x.txt'));
+    assert.equal(realTargetOf(typed), path.join(dir, 'gone', 'x.txt'));
   } finally { rm(dir); }
 });
 

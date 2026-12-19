@@ -61,11 +61,34 @@ function gitStatusOf(file) {
   return 'unknown';
 }
 
+// How many links in a row are followed when the last one points at nothing. A longer chain (or a loop) is refused.
+const DANGLING_CHAIN_MAX = 40;
+
+/**
+ * Where a link that points at nothing leads, as the absolute path its text names (relative text counts from the link's own
+ * folder, `cur`); null when `next` is not a link at all (a name that does not exist or is too long to exist, or a plain file). A write through such
+ * a link creates its target, so the rules must see the target. Any other readlink failure, or a chain that is too long, throws:
+ * the caller's hook then refuses the call instead of treating the name as an ordinary new file.
+ */
+function danglingTarget(next, cur, realpath) {
+  let text;
+  try {
+    text = fs.readlinkSync(next);
+  } catch (e) {
+    if (e && (e.code === 'ENOENT' || e.code === 'ENOTDIR' || e.code === 'EINVAL' || e.code === 'ENAMETOOLONG')) return null;
+    throw e;
+  }
+  let base = cur;
+  try { base = realpath(cur); } catch (_) { /* the folder as written */ }
+  return path.resolve(base, text);
+}
+
 /**
  * The path a file has, or would have once created: the nearest existing
  * ancestor with its symlinks resolved, then the rest of the path as typed.
  */
-function resolveTarget(file, realpath) {
+function resolveTarget(file, realpath, depth = 0) {
+  if (depth > DANGLING_CHAIN_MAX) throw Object.assign(new Error('too many links in a row: ' + file), { code: 'ELOOP' });
   const abs = path.resolve(file);
   const root = path.parse(abs).root;
   const parts = abs.slice(root.length).split(path.sep).filter(Boolean);
@@ -76,7 +99,11 @@ function resolveTarget(file, realpath) {
   let i = 0;
   while (i < parts.length) {
     const next = path.join(cur, parts[i]);
-    if (!fs.existsSync(next)) break;
+    if (!fs.existsSync(next)) {
+      const led = danglingTarget(next, cur, realpath);
+      if (led !== null) return resolveTarget(path.join(led, ...parts.slice(i + 1)), realpath, depth + 1);
+      break;
+    }
     cur = next;
     i++;
   }

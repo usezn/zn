@@ -269,6 +269,8 @@ function scanFirstCommand(cmd, posix = false) {
       continue;
     }
     if (quote === '"') {
+      // Inside quotes too (type "\\.\C:\x"): the device prefix of the Windows shells, kept whole as outside quotes.
+      if (!posix && ch === '\\' && (!cur || cur.text === '') && /^\\\\[.?][\\/]/.test(s.slice(i, i + 4))) { pushChar('\\', i); pushChar('\\', i + 1); i++; continue; }
       if (ch === '\\' && i + 1 < s.length) {
         if (!DQ_ESCAPABLE.test(s[i + 1])) { pushChar(ch, i); continue; }
         pushChar(s[i + 1], i);
@@ -282,6 +284,9 @@ function scanFirstCommand(cmd, posix = false) {
     }
     if (ch === '\\' && i + 1 < s.length) {
       if (s[i + 1] === '\n') { i++; continue; }
+      // \\.\C:\x and \\?\C:\x at the start of a word: cmd and PowerShell do not halve backslashes, so the pair is the
+      // device prefix. Kept whole, win-path reads it as the drive path it names (a single \.\ is an ordinary path).
+      if (!posix && (!cur || cur.text === '') && /^\\\\[.?][\\/]/.test(s.slice(i, i + 4))) { pushChar('\\', i); pushChar('\\', i + 1); i++; continue; }
       // A backslash before a letter or a dot is kept: on Windows it is the path
       // separator (C:\Users\me\.aws\credentials), and the escape would eat it.
       // bashDenial scans both readings (posix: every backslash escapes).
