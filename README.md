@@ -10,6 +10,8 @@
 
 <h1 align="center">zn-gate</h1>
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-usezn-zn-c0cb59d0/badge.svg)](https://www.tensorblock.co/mcp/servers/github-usezn-zn-c0cb59d0)
+
 <p align="center">
   <strong>The local security layer for coding agents.</strong><br/>
   zn-gate guards your secrets, your data and your systems while you use Claude Code, Codex CLI, Cursor, OpenCode, Antigravity or ZCode desktop app (plus Gemini CLI (experimental) and Copilot CLI (experimental)).<br/>
