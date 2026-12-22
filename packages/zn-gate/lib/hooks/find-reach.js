@@ -219,9 +219,11 @@ function pipeForm(name, toks) {
 }
 
 /** How deep a reader goes with these words: 'inside' when a word is {} with more path glued to it, 'folder' when it reads all of a folder (grep -r), or null. */
-function goesInto(words) {
-  if (words.some((x) => x !== '{}' && x.includes('{}'))) return 'inside';
-  return words.some((x) => /^-[A-Za-z0-9]*[rR]|^--(?:recursive|dereference-recursive|directories=(?!read$|skip$))/.test(x) || /recurse$/.test(x)) ? 'folder' : null;
+function goesInto(words, name) {
+  // $(find ...)/keychain.json: the same with a substitution.
+  if (words.some((x) => (x !== '{}' && x.includes('{}')) || (x.length > 1 && x.includes('\u0001') && /[\\/]/.test(x)))) return 'inside';
+  // diff reads the files right under a folder without being told to.
+  return name === 'diff' || words.some((x) => /^-[A-Za-z0-9]*[rR]|^--(?:recursive|dereference-recursive|directories=(?!read$|skip$))/.test(x) || /recurse$/.test(x)) ? 'folder' : null;
 }
 
 /** The programs a shell text gives another meaning: { all } when it changes where programs are found, and the names it defines or looks up itself. */
@@ -429,7 +431,13 @@ function findsInside(toks, sets) {
     const inner = toks.slice(i + 1, to);
     const own = rootsOf(inner);
     const given = inner.slice(own.at, own.end);
-    let starts = given.flatMap((t) => (t.v.includes('{}') ? roots : [t]));
+    // {}/.. from a project is the folder above it: each outer start is put in the place of {}. It stands for all that is under it too.
+    let starts = given.flatMap((t) => {
+      if (!t.v.includes('{}')) return [t];
+      const v = t.v.replace(/^\.\/(?=\{\})/, '');
+      return v === '{}' ? roots : [...roots.map((x) => ({ ...x, v: v.split('{}').join(x.v), raw: v.split('{}').join(x.raw) })), ...roots];
+    });
+    if (starts.length > 500 || starts.some((t) => t.v.length > 5000)) { out.push({ lost: true }); return out; }
     if (/dir$/.test(run)) starts = given.length ? [...starts, ...(given.some((t) => !/^(?:[/~]|\{\}$)/.test(t.v)) ? roots : [])] : [...roots];
     const all = [...inner.slice(0, own.at), ...starts, ...inner.slice(own.end)];
     out.push({ words: all.map((t) => t.v), here: emptyStart(all), unread: (known) => unreadWords(all, sets, (t) => known(t.v)) });
@@ -498,7 +506,7 @@ function parseFind(words, shadow = null) {
       i++;
       from.explicit = true;
       const kind = commandKind(cmd, 'args', shadow);
-      return { test: 'act', arg: w === '-exec' || kind === 'change' ? kind : 'other', folders: takesFolders(cmd), into: kind === 'read' ? goesInto(cmd) : null };
+      return { test: 'act', arg: w === '-exec' || kind === 'change' ? kind : 'other', folders: takesFolders(cmd), into: kind === 'read' ? goesInto(cmd, baseName(cmd[programAt(cmd)])) : null };
     }
     if (w === '-delete') { from.explicit = true; from.depthFirst = true; return { test: 'act', arg: 'delete' }; }
     if (w in OUTPUT_ARGS) { i += OUTPUT_ARGS[w]; from.explicit = true; return { test: 'act', arg: w.startsWith('-f') ? 'other' : 'print' }; }
@@ -813,7 +821,7 @@ function printedGoesTo(text, shadow = shadowOf(text)) {
     if (kind === 'change' || kind === 'other') return { effect: 'change' };
     if (!asFiles && /^(?:wc|[ef]?grep)$/.test(name) && pipeForm(name, readCommand(cmd).toks.slice(k + 1).filter((x) => x.v !== '\u0001')) === 'stops') return { effect: null, stops: true };
     if (writes) return { effect: 'change' };
-    return { effect: asFiles && kind === 'read' ? goesInto(words.slice(k + 1).filter((x) => x !== '-I{}')) || 'read' : null };
+    return { effect: asFiles && kind === 'read' ? goesInto(words.slice(k + 1).filter((x) => x !== '-I{}'), baseName(words[k + programAt(words.slice(k))])) || 'read' : null };
   };
   // What the names of the command at `c` meet in the rest of its pipe, worked out once for the whole pipe, the last command first.
   const pipeEnds = new Map();

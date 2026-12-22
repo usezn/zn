@@ -972,34 +972,57 @@ function printedFolder(cmd) {
   return named.includes('/') ? '~/' + named.replace(/\/+[^/]*$/, '') : '~';
 }
 const LOOP_WORD_RE = /(?:^|[\s;&|(])(?:while|for|until|mapfile|readarray)(?=\s)/;
-/** fi"nd", 'f'ind and f\ind are the word find to the shell: the quotes and backslashes inside the word are taken out. */
+/** One word as the shell reads it, without its quotes; null when a quote is left open or it is not one plain word. */
+function unquoted(word) {
+  let out = '';
+  let open = '';
+  for (let i = 0; i < word.length; i++) {
+    const c = word[i];
+    if (c === '\\' && open !== "'") {
+      const next = word[++i];
+      if (next === undefined) return null;
+      if (next === '\n') continue;
+      out += open && !/["\\$`]/.test(next) ? c + next : next;
+    } else if (open) {
+      if (c === open) open = ''; else out += c;
+    } else if (c === '"' || c === "'") open = c;
+    else out += c;
+  }
+  return open || !/^[\w./~+-]*$/.test(out) ? null : out;
+}
+
+/** fi"nd", 'f'in"d" and /usr/bin/f\ind are the word find to the shell: such a word is written plainly. */
 function plainFindWord(text) {
   if (!/["'\\]/.test(text)) return text;
-  const quote = (c) => c === '"' || c === "'" || c === '\\';
-  const even = (x) => (x.split('"').length + x.split("'").length) % 2 === 0;
   let out = '';
   let done = 0;
-  for (const m of text.matchAll(/f["'\\]*i["'\\]*n["'\\]*d(?![\w.-])|b["'\\]*f["'\\]*s(?![\w.-])/gi)) {
-    if (!/["'\\]/.test(m[0]) || m.index < done) continue;
-    let from = m.index;
-    let to = m.index + m[0].length;
-    if (!even(m[0])) {
-      while (from > done && m.index - from < 8 && quote(text[from - 1])) from--;
-      while (to < text.length && to - m.index - m[0].length < 8 && quote(text[to])) to++;
-      if (!even(text.slice(from, to))) continue;
+  for (const m of text.matchAll(/f["'\\\n]*i["'\\\n]*n["'\\\n]*d(?![\w.-])|b["'\\\n]*f["'\\\n]*s(?![\w.-])/gi)) {
+    const stop = m.index + m[0].length;
+    let to = stop;
+    while (to < text.length && to - stop < 8 && /["']/.test(text[to])) to++;
+    let quoted = m.index;
+    while (quoted > done && m.index - quoted < 8 && /["'\\]/.test(text[quoted - 1])) quoted--;
+    let word = m.index;
+    while (word > done && m.index - word < 200 && !/[\s;&|()`<>]/.test(text[word - 1])) word--;
+    // The whole word first; then less of it: in sh -c "f''ind ~" the first quote belongs to the text around it.
+    for (const [a, b] of [[word, to], [quoted, to], [word, stop], [quoted, stop], [m.index, stop]]) {
+      const piece = text.slice(a, b);
+      if (a < done || !/["'\\]/.test(piece)) continue;
+      const plain = unquoted(piece);
+      if (plain === null || !FIND_PROGRAM_RE.test(plain.split('/').pop())) continue;
+      out += text.slice(done, a) + plain;
+      done = b;
+      break;
     }
-    out += text.slice(done, from) + m[0].replace(/["'\\]/g, '');
-    done = to;
   }
   return out + text.slice(done);
 }
 
 function findZnFilesDenial(words, text, opts) {
-  const spelled = plainFindWord(text);
-  if (spelled !== text) { text = spelled; words = allWords(text, false); }
-  if (!/find|bfs/i.test(text)) return null;
   // $'/home/x' is a plain word to the shell.
-  if (/\$['"]/.test(text)) { text = decodeAnsiC(text); words = allWords(text, false); }
+  const spelled = plainFindWord(/\$['"]/.test(text) ? decodeAnsiC(text) : text);
+  if (!/find|bfs/i.test(spelled)) return null;
+  if (spelled !== text) { text = spelled; words = allWords(text, false); }
   const ctx = opts.ctx || contextOf(opts);
   const home = opts.home || os.homedir();
   const env = opts.env || process.env;

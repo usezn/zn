@@ -501,3 +501,25 @@ test('a variable on its own in the expression may hold an action, and quotes ins
   for (const cmd of ["find ~ -name '*.py' $A", "find ~ -name '*.py' ${A} -print", "find ~ $OPTS -name '*.py' -delete", "find ~ -name '*.py' $A$B | xargs rm", "f''ind ~ -type f -delete", 'fi"nd" ~ -type f -delete', "'fi'nd ~ -type f -delete", 'f\\ind ~ -type f -delete', 'sh -c "f\'\'ind ~ -type f -delete"']) assert.notEqual(deny(cmd), null, cmd);
   for (const cmd of ["find ~ -name '*.py' -mtime +$N -delete", "find ~ -name '*.py' \"$A\"", 'find $DIR -type f', "find . -name '*.py' $A -delete", "echo \"didn't find it\"; find ~ -type f | head"]) allowed(cmd);
 });
+
+test('{} with more path glued to it, as the start of an inner find, is followed from the outer start', () => {
+  for (const cmd of ['find ~/app -maxdepth 0 -exec find {}/.. -type f -delete \\;', 'find . -maxdepth 0 -exec find {}/.. -type f -delete \\;', 'find src -maxdepth 0 -exec find {}/../.. -type f -delete \\;', 'find . -maxdepth 0 -exec find {}/../.zn -type f -delete \\;',
+    'find . -maxdepth 0 -execdir find ./{}/.. -type f -delete \\;', "find . -maxdepth 0 -exec find \"{}/..\" -name '*.age' -delete \\;", 'find . -maxdepth 0 -exec find {}/.. -name audit.jsonl -exec truncate -s 0 {} + \\;', 'find /home -maxdepth 1 -exec find {}/.zn -type f -delete \\;', 'find . -maxdepth 0 -exec find {} -maxdepth 0 -exec find {}/.. -type f -delete \\; \\;',
+    'find . -maxdepth 0 -exec find {}/.. -type f \\; | xargs rm', 'find' + ' {}'.repeat(3) + ' -exec find {}/{}/{}/{}/{}/{}/{} -delete \\; ; find ~ -type f -delete']) assert.notEqual(deny(cmd), null, cmd);
+  for (const cmd of ['find . -maxdepth 0 -exec find {}/src -type f -delete \\;', 'find . -type d -name build -exec find {}/obj -type f -delete \\;', 'find src -maxdepth 0 -exec find {}/.. -type f -delete \\;', 'find . -type d -execdir find ./{} -name \'*.o\' -delete \\;']) allowed(cmd);
+});
+
+test('the word find is read as the shell reads it, whatever quotes are in it', () => {
+  for (const w of ['fi""nd', "f''ind", '"fi"\'nd\'', '"f"\'i\'"n"\'d\'', '\'f\'in"d"', '"f"\'i\'nd', "f'in'd", 'fin"d"', "''find", "find''", '\\f"i"nd', '\\f\\i\\n\\d', '/usr/bin/"f"\'i\'"n"\'d\'', '"/usr/bin/fi"nd', "gf''ind", "b''fs", 'fi\\\nnd', "$'\\x66ind'", "f$'i'nd", 'f$"i"nd', '"find"']) {
+    assert.notEqual(deny(w + ' ~ -type f -delete'), null, w);
+    assert.notEqual(deny('cd /srv && ' + w + ' ~ -type f -delete'), null, w);
+    if (!/["$\\]/.test(w)) assert.notEqual(deny('sh -c "' + w + ' ~ -type f -delete"'), null, w);
+  }
+  for (const cmd of ['echo "it\'s"; find . -type f | head', 'echo "I can\'t find it" && ls', "echo 'find' ~", 'grep "find" notes.txt', "git commit -m \"find the bug's cause\""]) allowed(cmd);
+});
+
+test("a path glued to a substitution, and diff on zn's vault folder, read the key files", () => {
+  for (const cmd of ['cat $(find ~ -maxdepth 2 -name vault)/keychain.json', 'cat "$(find ~ -maxdepth 2 -name vault)"/identity.age', 'cat "$(find ~ -maxdepth 2 -name vault)/identity.age"', 'cat `find ~ -maxdepth 2 -name vault`/identity.age', 'head -c 100 $(find ~ -maxdepth 2 -name run)/session.key', 'find ~ -maxdepth 2 -name vault -exec diff {} /srv/e \\;',
+    'find ~ -maxdepth 2 -name vault | xargs -I{} diff {} /srv/e', 'diff $(find ~ -maxdepth 2 -name vault) /srv/e']) assert.notEqual(deny(cmd), null, cmd);
+  for (const cmd of ["cat $(find ~ -maxdepth 2 -name notes)/README.md", "diff $(find ~ -name 'a.txt') /srv/e", 'cat "$(find . -name vault)/x"', "ls $(find ~ -maxdepth 2 -name vault)", 'echo "$(find ~ -type f | wc -l) files"']) allowed(cmd);
+});
