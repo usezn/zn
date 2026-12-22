@@ -127,7 +127,7 @@ pub struct ServerConfig {
     pub ws_max_frame_bytes: usize,
 
     /// Most WebSocket messages the gateway processes at the same time, across all connections
-    /// (default 16; 0 means the default). The others wait for a free slot.
+    /// (default 16; 0 means the default; at most 10000). The others wait for a free slot.
     #[serde(default = "default_ws_max_inflight_messages")]
     pub ws_max_inflight_messages: usize,
 
@@ -211,6 +211,9 @@ fn default_ws_max_frame_bytes() -> usize {
 pub const DEFAULT_WS_MAX_INFLIGHT_MESSAGES: usize = 16;
 /// Default for `server.ws_max_messages_per_second`.
 pub const DEFAULT_WS_MAX_MESSAGES_PER_SECOND: u32 = 50;
+/// The largest value of `server.ws_max_inflight_messages`. The setting bounds memory, so a value
+/// beyond this is almost certainly a typo, and a semaphore cannot hold an unbounded count anyway.
+pub const MAX_WS_MAX_INFLIGHT_MESSAGES: usize = 10_000;
 fn default_ws_max_inflight_messages() -> usize {
     DEFAULT_WS_MAX_INFLIGHT_MESSAGES
 }
@@ -1236,6 +1239,14 @@ impl ZnConfig {
             ));
         }
 
+        if self.server.ws_max_inflight_messages > MAX_WS_MAX_INFLIGHT_MESSAGES {
+            return Err(anyhow!(
+                "server.ws_max_inflight_messages must be between 0 and {}, but it is {}. Use a smaller number of messages processed at once.",
+                MAX_WS_MAX_INFLIGHT_MESSAGES,
+                self.server.ws_max_inflight_messages
+            ));
+        }
+
         if self.security.rate_limit_per_minute < 1 {
             return Err(anyhow!(
                 "security.rate_limit_per_minute must be at least 1 (allowed range: 1 to {}), but it is {}.",
@@ -2207,6 +2218,27 @@ mod stdin_line_limit_tests {
         );
         config.server.stdin_max_line_bytes = usize::MAX;
         assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn a_ws_inflight_limit_above_the_maximum_is_refused_with_the_maximum_in_the_message() {
+        let mut config = ZnConfig::default();
+        for ok in [0, 1, 16, MAX_WS_MAX_INFLIGHT_MESSAGES] {
+            config.server.ws_max_inflight_messages = ok;
+            assert!(config.validate().is_ok(), "{ok} must be accepted");
+        }
+        for bad in [
+            MAX_WS_MAX_INFLIGHT_MESSAGES + 1,
+            tokio::sync::Semaphore::MAX_PERMITS + 1,
+            usize::MAX,
+        ] {
+            config.server.ws_max_inflight_messages = bad;
+            let message = config.validate().unwrap_err().to_string();
+            assert!(
+                message.contains("server.ws_max_inflight_messages") && message.contains("10000"),
+                "{message}"
+            );
+        }
     }
 
     #[test]

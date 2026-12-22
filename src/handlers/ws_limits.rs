@@ -35,12 +35,14 @@ pub struct WsLimits {
 impl WsLimits {
     /// `max_inflight` messages are processed at once; each connection may send
     /// `per_second` messages per second (a burst of the same size is allowed).
-    /// A value of 0 means the default.
+    /// A value of 0 means the default; a value above what a semaphore can hold is lowered to
+    /// that (config validation refuses such values earlier, so this only keeps a direct caller
+    /// from panicking).
     pub fn new(max_inflight: usize, per_second: u32) -> Self {
         let max_inflight = if max_inflight == 0 {
             crate::config::DEFAULT_WS_MAX_INFLIGHT_MESSAGES
         } else {
-            max_inflight
+            max_inflight.min(Semaphore::MAX_PERMITS)
         };
         let per_second = if per_second == 0 {
             crate::config::DEFAULT_WS_MAX_MESSAGES_PER_SECOND
@@ -402,5 +404,134 @@ mod tests {
         }
         let peak = peak.load(Ordering::SeqCst);
         assert!((1..=2).contains(&peak), "peak concurrency was {peak}");
+    }
+
+    #[test]
+    fn a_rate_of_zero_is_a_rate_of_one() {
+        let r = MessageRate::new(0);
+        let t0 = Instant::now();
+        assert!(r.allow_at(t0));
+        assert!(!r.allow_at(t0));
+        assert!(r.allow_at(t0 + Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn a_burst_of_exactly_the_rate_passes_and_one_more_is_refused() {
+        for per_second in [1u32, 2, 50, 1000] {
+            let r = MessageRate::new(per_second);
+            let t0 = Instant::now();
+            for i in 0..per_second {
+                assert!(r.allow_at(t0), "rate {per_second}, message {i}");
+            }
+            assert!(!r.allow_at(t0), "rate {per_second}, one over the burst");
+        }
+    }
+
+    #[test]
+    fn the_largest_rate_does_not_overflow() {
+        let r = MessageRate::new(u32::MAX);
+        let t0 = Instant::now();
+        for _ in 0..1000 {
+            assert!(r.allow_at(t0));
+        }
+        assert!(r.allow_at(t0 + Duration::from_secs(3600)));
+    }
+
+    #[test]
+    fn a_token_comes_back_after_one_period_and_not_before() {
+        // 4 a second: one token every 250 ms (exact in binary floating point).
+        let drained = || {
+            let r = MessageRate::new(4);
+            let t0 = Instant::now();
+            for _ in 0..4 {
+                assert!(r.allow_at(t0));
+            }
+            (r, t0)
+        };
+        let (r, t0) = drained();
+        assert!(!r.allow_at(t0 + Duration::from_millis(249)));
+        let (r, t0) = drained();
+        assert!(r.allow_at(t0 + Duration::from_millis(250)));
+        // That one token is spent; a second needs another period.
+        assert!(!r.allow_at(t0 + Duration::from_millis(250)));
+    }
+
+    #[test]
+    fn a_time_that_goes_backwards_does_not_panic_or_refill() {
+        let r = MessageRate::new(1);
+        let t0 = Instant::now() + Duration::from_secs(10);
+        assert!(r.allow_at(t0));
+        assert!(!r.allow_at(t0 - Duration::from_secs(5)));
+        assert!(!r.allow_at(t0 - Duration::from_secs(5)));
+    }
+
+    #[test]
+    fn each_connection_gets_its_own_bucket() {
+        let l = WsLimits::new(1, 2);
+        let (a, b) = (l.connection_rate(), l.connection_rate());
+        let t0 = Instant::now();
+        assert!(a.allow_at(t0));
+        assert!(a.allow_at(t0));
+        assert!(!a.allow_at(t0));
+        assert!(b.allow_at(t0), "another connection is not charged");
+    }
+
+    #[test]
+    fn only_the_zero_value_falls_back_to_its_default() {
+        let l = WsLimits::new(0, 7);
+        assert_eq!(
+            l.available(),
+            crate::config::DEFAULT_WS_MAX_INFLIGHT_MESSAGES
+        );
+        assert_eq!(l.per_second, 7);
+        let l = WsLimits::new(3, 0);
+        assert_eq!(l.available(), 3);
+        assert_eq!(
+            l.per_second,
+            crate::config::DEFAULT_WS_MAX_MESSAGES_PER_SECOND
+        );
+        let l = WsLimits::new(1, 1);
+        assert_eq!(l.available(), 1);
+        assert_eq!(l.per_second, 1);
+    }
+
+    #[tokio::test]
+    async fn a_limit_of_one_slot_allows_exactly_one_and_gives_it_back() {
+        let l = WsLimits::new(1, 10);
+        let p = l.acquire().await.unwrap();
+        assert_eq!(l.available(), 0);
+        drop(p);
+        assert_eq!(l.available(), 1);
+        let _again = l.acquire().await.unwrap();
+        assert_eq!(l.available(), 0);
+    }
+
+    /// Releasing every slot restores the exact count: nothing leaks and nothing is created.
+    #[tokio::test]
+    async fn releasing_every_slot_restores_the_count() {
+        let l = WsLimits::new(3, 10);
+        let permits = [
+            l.acquire().await.unwrap(),
+            l.acquire().await.unwrap(),
+            l.acquire().await.unwrap(),
+        ];
+        assert_eq!(l.available(), 0);
+        drop(permits);
+        assert_eq!(l.available(), 3);
+    }
+
+    #[test]
+    fn the_largest_slot_count_the_semaphore_allows_is_accepted() {
+        let l = WsLimits::new(Semaphore::MAX_PERMITS, 1);
+        assert_eq!(l.available(), Semaphore::MAX_PERMITS);
+    }
+
+    /// A configured cap above what a semaphore can hold must not bring the gateway down.
+    #[test]
+    fn a_slot_count_above_the_semaphore_maximum_does_not_panic() {
+        let result = std::panic::catch_unwind(|| WsLimits::new(Semaphore::MAX_PERMITS + 1, 1));
+        assert!(result.is_ok(), "WsLimits::new panicked");
+        let result = std::panic::catch_unwind(|| WsLimits::new(usize::MAX, 1));
+        assert!(result.is_ok(), "WsLimits::new panicked");
     }
 }
