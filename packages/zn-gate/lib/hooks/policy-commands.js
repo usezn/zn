@@ -26,6 +26,7 @@ module.exports = function policyCommands(deps) {
     vaultMessage, TOO_LONG_MESSAGE, CHECK_BUDGET_MS, TOO_MANY_MESSAGE, CHECK_BUDGET_DISK, TOO_SLOW_MESSAGE,
     shellPatchMessage, SHELL_CODE_DEPTH, TOO_NESTED_MESSAGE, SHELL_NAMES, programName, FALLBACK_LAUNCHERS,
     FALLBACK_HEAVY_MAX, launcherCodes, BRACE_LAUNCHERS, WIN_SEPARATOR_BEFORE_WILDCARD_RE, WIN_SEPARATOR_READING, thisMachine,
+    egressSubstitutions,
   } = deps;
 
 /* The words of the command that stand after a cd (or pushd, popd, env -C, git -C), as seq + text keys. */
@@ -327,7 +328,49 @@ function dequoteShell(text) {
   }
   return out;
 }
+/* The bodies of the $( ), backtick, <( ) and >( ) substitutions of a text, and of the substitutions inside them: each one is a
+   command of its own, so it is judged like one. At most NESTED_BODIES_MAX bodies: past that, null (the caller refuses). */
+const NESTED_BODIES_MAX = 128;
+function nestedCommandBodies(text) {
+  const out = [];
+  const queue = [String(text)];
+  const seen = new Set();
+  while (queue.length) {
+    const t = queue.shift();
+    if (seen.has(t)) continue;
+    seen.add(t);
+    const found = egressSubstitutions(t);
+    for (const m of t.matchAll(/[<>]\(/g)) {
+      let depth = 1;
+      let j = m.index + 2;
+      for (; j < t.length && depth > 0; j++) {
+        if (t[j] === '(') depth++;
+        else if (t[j] === ')') depth--;
+      }
+      found.push(t.slice(m.index + 2, depth === 0 ? j - 1 : j));
+    }
+    for (const b of found) {
+      if (out.length >= NESTED_BODIES_MAX) return null;
+      out.push(b);
+      queue.push(b);
+    }
+  }
+  return out;
+}
 function adminCommand(cmd) {
+  const text = String(cmd || '');
+  const direct = adminCommandText(text);
+  if (direct || !/\$\(|`|[<>]\(/.test(text) || text.length > 100 * 1024) return direct;
+  const bodies = nestedCommandBodies(text);
+  // More nested commands than zn reads: refused rather than read in part.
+  if (bodies === null) return 'zn-gate package';
+  for (const body of bodies) {
+    const r = adminCommandText(body);
+    if (r) return r;
+  }
+  return null;
+}
+function adminCommandText(cmd) {
   const text = String(cmd || '');
   for (const t of text.length <= 100 * 1024 ? [text, dequoteShell(text)] : [text]) {
     const m = ZN_ADMIN_RE.exec(t);

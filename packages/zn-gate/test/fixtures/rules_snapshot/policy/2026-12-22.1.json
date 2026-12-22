@@ -40,10 +40,10 @@
     "writeDenial"
   ],
   "sha256": {
-    "lib/hooks/policy.js": "5693a938a0aaf88b6a95e6eb18e7338454433435fc8a566a38d302df74fae8d1",
+    "lib/hooks/policy.js": "f8953962df52c290f57250817a43a217f60af1fb5554363c44c00410576bb671",
     "lib/hooks/policy-paths.js": "d6079207ff2c90ba3ea7c00523247b2583c44047fedc0508a382b2fb5f871fe4",
     "lib/hooks/policy-shell.js": "facbbba52cc851f52b2e7555a161d93e1a01a7f42d796ec4a0aacc10c0deadef",
-    "lib/hooks/policy-commands.js": "9ce1c89401552d1a9b2014e1b104e36d42996c723ae6acb7ce79bf149f1b0ad8",
+    "lib/hooks/policy-commands.js": "9128a87e3bf7e27ddbe89d0336b3fb30db24ac6cc30fd042f7f90d356999a2f1",
     "lib/win-path.js": "5899804dd433687d715c6df7971f7d6022581f0b766a33149d0b8fa3c124215d",
     "lib/hooks/curl-files.js": "248439b64c81d61cfd8de08e65182eedbb4b8ba8f9fbe248ac592625455ac7ed",
     "lib/broker/files.js": "b4d7e8ef8c18a9b18f44ec0359a2faea5d86a6a4de5a7a03343781d10c088e3a",
