@@ -95,7 +95,9 @@ test('commandKind reads through wrappers', () => {
   assert.equal(commandKind(['sudo', '-n', 'rm', '{}']), 'change');
   assert.equal(commandKind(['env', 'A=1', '/bin/rm', '{}']), 'change');
   assert.equal(commandKind(['sed', '-i', 's/a/b/', '{}']), 'change');
-  assert.equal(commandKind(['sed', '-n', '1p', '{}']), 'read');
+  assert.equal(commandKind(['sed', '-n', '1p', '{}']), 'other');
+  assert.equal(commandKind(['sed', '-n', '1p'], 'text'), 'list');
+  assert.equal(commandKind(['cat', '{}']), 'read');
   assert.equal(commandKind(['sudo', '-u', 'root', 'rm', '{}']), 'change');
   assert.equal(commandKind(['xargs', '-I', '{}', 'rm', '{}']), 'change');
   assert.equal(commandKind(['xargs', '-I', '{}', 'ls', '{}']), 'list');
@@ -315,7 +317,6 @@ test('everyday finds outside zn files stay allowed', () => {
     "find / -type f -size +1G 2>/dev/null | xargs ls -lh",
     "find ~ -type f | grep -c x",
     "find ~ -name '*.md' | xargs wc -l",
-    "find ~ -name '*.sh' | xargs chmod +x",
     "find ~ -type d -name .git",
     "find .. -name '*.o' -delete",
     "find . -exec chmod 644 {} +",
@@ -333,4 +334,58 @@ test('everyday finds outside zn files stay allowed', () => {
     "find ~ -mindepth 1 -maxdepth 1 -name Downloads -exec rm -r {} +",
     "find /home -maxdepth 1 -type d | wc -l",
     "find ~ -type f -name '*.jpg' -print0 | xargs -0 -I{} cp {} /srv/x"]) allowed(cmd);
+});
+
+// ---- names of zn's files may only end on the terminal or in a known reader, and the find itself has to be written out
+const OLD_AND_NEW = {
+  'options and words in front of the program': ["find ~ -type f | xargs -Ils gzip ls", "find ~ -type f -exec env -uC gzip ls {} \\;", "find ~ -type f | xargs sudo -ph gzip ls", "find ~ -type f | xargs -Es gzip cat",
+    "find ~ -type f -exec nice -nn gzip ls {} +", "find ~ -type f -exec sudo ls {} +", "find ~ -type f | xargs --arg-file=/srv/l ls", "find ~ -type f | xargs -a /srv/l ls", "find ~ -type f | xargs -I ls ls"],
+  'a reader that is not the system one': ["find ~ -type f -exec ./ls {} +", "find ~ -type f | xargs /srv/x/cat", "find ~ -type f -exec ~/bin/head {} \\;", "./grep x $(find ~ -type f)", "find ~ -type f | ./sort | xargs ls",
+    "PATH=/srv/x:$PATH find ~ -type f -exec ls {} +", "find ~ -type f -exec env PATH=/srv/x ls {} +", "export PATH=/srv/x:$PATH; find ~ -type f | xargs ls", "LD_PRELOAD=/srv/x.so find ~ -type f -exec ls {} +",
+    "ls() { gzip \"$@\"; }; ls $(find ~ -type f)", "function sort { xargs gzip; }; find ~ -type f | sort", "alias ls=gzip\nls $(find ~ -type f)", "hash -p /srv/x ls; ls $(find ~ -type f)", "enable -f /srv/x.so echo; echo $(find ~ -type f)"],
+  'a reader that can write': ["find ~ -type f | xargs -n 2 uniq", "find ~ -type f | xargs -n 2 xxd -r", "find ~ -type f -exec uniq -u {} +", "find ~ -type f | xargs sort", "find ~ -type f -exec file {} +", "find ~ -type f -exec sed -n 1p {} \\;",
+    "find ~ -type f | sort -o /srv/x", "find ~ -type f | tee /srv/x", "find ~ -type f | xargs grep --file=/srv/x"],
+  'an action zn does not read': ["find ~ -type f -delete$EMPTY", "find ~ -type f $ACTION", "find ~ -type f \"$ACTION\"", "find ~ -type f $(echo -delete)", "A=-delete; find ~ -type f $A", "A='-o -delete'; find ~ -name '*.pyc' $A",
+    "find ~ -name '*.pyc' $(echo -o -delete)", "find ~ -type f ${A:--delete}", "find ~ -type f -d{elete,epth}", "find ~ -type f \\-delete", "find ~ -type f -delet[e]", "echo -delete | xargs find ~ -type f", "find ~ $X -type f",
+    "find ~ -type f -mtime -$DAYS", "find ~ -type f -fprint /srv/l", "find ~ -type f -fls /srv/l", "find ~ -type f -execdir ls {} \\;", "find ~ -type f -ok ls {} \\;"],
+  'names that leave another way': ["f(){ find ~ -type f; }; rm $(f)", "f()\n{\n find ~ -type f\n}\nf", "f() ( find ~ -type f ); f", "function f { find ~ -name '*.age'; }; rm $(f)", "f(){ find ~ -type f \"$@\"; }; f -delete",
+    "coproc find ~ -type f; xargs rm <&\"${COPROC[0]}\"", "find ~ -type f > /srv/l", "find ~ -type f | cat >> /srv/l", "{ find ~ -type f; } > /srv/l", "( find ~ -type f ) > /srv/l", "for x in 1; do find ~ -type f; done > /srv/l",
+    "exec > /srv/l; find ~ -type f", "l=$(find ~ -type f)", "export l=$(find ~ -type f)", "l=($(find ~ -type f))", "find ~ -type f &> /srv/l", "find ~ -type f | { read a; xargs gzip; }", "find ~ -type f | ( xargs gzip )", "find ~ -type f -exec cat {} + > /srv/l"],
+  'starting points': ["for d in ~; do find \"$d\" -type f -delete; done", "for d in /srv ~/app/..; do find $d -type f -delete; done", "find $'/home/example' -type f -delete", "find $'/home/\\x65xample' -type f -delete", "D=$(dirname ~/x); find \"$D\" -type f -delete",
+    "find `dirname ~/x` -type f -delete", "find $(realpath ~/) -type f -delete", "D=$(dirname ~/); find $D -type f -delete", "cd /proc/self/root/home/example && find . -type f -delete", "cd /proc/self/cwd/.. && find . -type f -delete",
+    "sudo -D ~ find . -type f -delete", "sudo --chdir=/home find . -type f -delete", "find /proc/self/root/proc/self/root/home/example -name '*.age' -delete", "find /proc/1/cwd/home/example -name '*.age' -delete"],
+};
+
+for (const [what, cmds] of Object.entries(OLD_AND_NEW)) test('refused: ' + what, () => { for (const cmd of cmds) assert.notEqual(deny(cmd), null, cmd); });
+
+test('a variable without quotes may be empty, and one the environment holds is read', () => {
+  refused('find $X -type f -delete', { cwd: HOME });
+  refused('find ${X} $Y -type f -delete', { cwd: '/home' });
+  allowed('find "$X" -type f -delete', { cwd: HOME });
+  allowed('find $X /srv/x -type f -delete', { cwd: HOME });
+  allowed('find $X -type f -delete');
+  assert.notEqual(deny('find "$OLDPWD" -type f -delete', { env: { HOME, OLDPWD: HOME } }), null);
+  refused('find $XDG_CONFIG_HOME/.. -type f -delete', { env: { HOME, XDG_CONFIG_HOME: HOME + '/.config' } });
+  allowed('find $OUT_DIR -type f -delete', { cwd: HOME, env: { HOME, OUT_DIR: HOME + '/app/out' } });
+});
+
+test('what everyday finds from the home folder still do', () => {
+  for (const cmd of ["find ~ -type f | sort | tail -20", "find ~ -type f | sort | uniq -c | sort -rn", "find ~ -type f | sed 's|.*/||' | sort", "find ~ -type f | less", "find ~ -type f | rg foo", "find ~ -type f 2>/dev/null", "find ~ -type f 2>&1 | head",
+    "find ~ -type f -print0 | xargs -0 grep -l foo", "find ~ -type f | xargs -r -n 50 -P 4 wc -l", "find ~ -type f | xargs -I {} ls -l {}", "find ~ -type f -exec /bin/ls -lh {} +", "find ~ -type f -exec grep -Hn -e foo {} \\;",
+    "find ~ -type f -printf '%s %p\\n' | sort -n", "find ~ \\\n -type f \\\n -name '*.py'", "find ~ -name \"$NAME\"", "find ~ -name \\*.py", "find ~ -name \"*.log\" -mtime +$DAYS -delete", "find ~ -name '*.{pyc,pyo}' -delete", "find ~ -name '*.tmp' -exec rm {} \\;",
+    "find ~ -name '__pycache__' -type d -prune -exec rm -rf {} +", "find ~ -name '*cache*' -delete", "{ find ~ -type f; } | head", "( find ~ -type f ) | head", "if [ -n \"$(find ~ -name '*.age')\" ]; then echo y; fi", "grep -rn find ~/ $opts",
+    "find ~ -not -path '*/.zn/*' -type f -mtime +$N -exec gzip {} +", "for d in ~/app /srv/x; do find \"$d\" -type f -delete; done", "clean() { find . -name '*.o' -delete; }; clean", "D=$(dirname ~/proj/a); find \"$D\" -type f -delete",
+    "export PATH=/srv/x:$PATH; find ~ -name '*.py' | head"]) allowed(cmd);
+});
+
+test('long patterns full of brackets, and long pipes of finds, are answered in time', () => {
+  const p = (n) => "'" + '['.repeat(n) + ']'.repeat(n) + "'";
+  const many = (unit, n) => Array(n).fill(unit).join(' ');
+  for (const cmd of ['find / /home ~ ' + many('-iregex ' + p(2000) + ' -o', 23) + ' -print', 'find ~ ' + many('-iregex ' + p(2000) + ' -o', 23) + ' -print', 'find ~ ' + many('-regex ' + p(2000) + ' -o', 5) + ' -print',
+    'find ~ -regex ' + p(2000) + ' -print', 'find ~ -regex ' + p(1000) + ' -print', 'find ~ ' + many('-iregex ' + p(2000) + ' -o', 23) + ' -print; echo done', 'find ~ ' + many('-regex ' + p(2000) + ' -o', 23) + ' -delete',
+    Array(2400).fill('find ~ -maxdepth 1 -name vault').join(' | '), 'find ~ -type f ' + '$A '.repeat(20000), 'find ~ -type f | xargs ' + '-n 1 '.repeat(18000) + 'ls', 'f() { '.repeat(12000) + 'find ~ -type f', 'find ~ ' + '\\'.repeat(90000)]) {
+    const t0 = Date.now();
+    deny(cmd);
+    assert.ok(Date.now() - t0 < 2000, cmd.slice(0, 60) + ' ' + (Date.now() - t0));
+  }
 });
