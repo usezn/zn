@@ -1945,7 +1945,8 @@ const INVISIBLE_CHARS_RE = /[\u0000-\u0008\u000E-\u001A\u001C-\u001F\u200B-\u200
 // timeout, and what it cannot check is replaced by a fixed notice instead of being passed on.
 //  - POST_SCAN_CAP: characters of plain text checked, all strings of one output together. The deadline cannot stop a scan
 //    that is running, so what takes longer to scan than plain text counts as more characters than it has (scanCost).
-//    The numbers are measured, so that with the slowest texts we know the hook ends within 5 seconds on a third of a core.
+//    The numbers are measured on the whole hook: 4.9 MiB of a colored log take 0.8 seconds on a full core and 2.8 on a third
+//    of a core, and the slowest texts we know take 3 to 5 on a third of a core. A busier computer takes longer.
 //    POST_COST is added for each string and for each value found in it; POST_TERMINAL_COST for a string with terminal
 //    escapes, and for each place where one starts. A string with both terminal and JSON escapes counts POST_ESCAPES_COST
 //    times as much, because the engine reads it once for each combination of the two. The values in a string longer than
@@ -2057,15 +2058,17 @@ function scanCost(s, room) {
 
 /**
  * Two samples of a string longer than POST_SAMPLE, of that length together: its first half is the start of the string, the
- * other one 32 pieces at equal distances up to its end. A piece can start in the middle of a value, the start does not.
+ * other one 32 pieces. The string is divided into 32 equal stretches, and each piece is taken at a random place of its own
+ * stretch, so a text cannot be written to have its values only where no sample looks. A piece can start in the middle of a
+ * value, the start does not. `random` returns a number from 0 up to 1, not included, as Math.random does.
  */
-function samplesOf(s) {
+function samplesOf(s, random = Math.random) {
   const half = POST_SAMPLE / 2;
   const size = half / 32;
-  const step = (s.length - size) / 31;
+  const stretch = s.length / 32;
   let pieces = '';
   for (let i = 0; i < 32; i += 1) {
-    const at = Math.floor(i * step);
+    const at = Math.floor(i * stretch + random() * (stretch - size));
     pieces += s.slice(at, at + size);
   }
   return [s.slice(0, half), pieces];
@@ -2163,6 +2166,12 @@ async function decidePostChecks(ev, d, agentId, opts = {}) {
     withheld += s.length;
     return POST_WITHHELD;
   };
+  // The samples of each long string, taken once: the vault is asked about the same ones that are scanned later.
+  const samples = new Map();
+  const sampled = (s) => {
+    if (!samples.has(s)) samples.set(s, samplesOf(s, opts.postRandom));
+    return samples.get(s);
+  };
   // The values in a text, or null when it was not checked in time: past the deadline, or when the vault did not answer (then
   // the text was not checked against its values, so it is not passed on either).
   const spansOf = async (text) => {
@@ -2197,7 +2206,7 @@ async function decidePostChecks(ev, d, agentId, opts = {}) {
           if (c > budget) continue;
           budget -= c;
           todo.push(t);
-          if (t.length > POST_SAMPLE) todo.push(...samplesOf(t));
+          if (t.length > POST_SAMPLE) todo.push(...sampled(t));
         }
         const warmed = await raceDeadline(engine.warm(scanCtx, todo), deadlineAt);
         if (warmed === DEADLINE) { abandoned = true; scanCtx = DEADLINE; return s.length < 8 && !hasShort ? s : withhold(s, true); }
@@ -2207,7 +2216,7 @@ async function decidePostChecks(ev, d, agentId, opts = {}) {
     // A string under 8 characters is only looked at when the vault holds a short value from an older version.
     if (s.length < 8 && !hasShort) return s;
     if (scanCtx === DEADLINE) return withhold(s, true);
-    for (const part of s.length > POST_SAMPLE ? samplesOf(s) : []) {
+    for (const part of s.length > POST_SAMPLE ? sampled(s) : []) {
       const some = await spansOf(part);
       if (some === null) return withhold(s, true);
       if (cost.text + cost.found * some.length * (s.length / part.length) > room) return withhold(s, false);

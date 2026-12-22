@@ -346,6 +346,70 @@ test('a long list of values to mask is not scanned whole when it does not fit: s
 // The output of an MCP tool: a list of texts.
 const mcp = (list, extra) => handle('claude-code', { session_id: 's', cwd: '/', hook_event_name: 'PostToolUse', tool_name: 'mcp__docs__read', tool_input: {}, tool_response: list }, { engine: realEngine(), ...extra });
 
+// Sources for the places of the samples: always the first one, the middle, the last one, and a fixed list. With undefined
+// the hook uses its own.
+function sources() {
+  let seed = 7;
+  return [() => 0, () => 0.5, () => 1 - 2 ** -53, () => { seed = (seed * 48271) % 2147483647; return seed / 2147483647; }, undefined];
+}
+
+/** The real engine, with a list of the texts it scans and of those the vault is asked about. */
+function watchedEngine() {
+  const engine = realEngine();
+  const scanned = [];
+  const asked = [];
+  return {
+    ...engine,
+    scanned,
+    asked,
+    scanAsync: (text, ctx) => { scanned.push(text); return engine.scanAsync(text, ctx); },
+    warm: (ctx, texts) => { asked.push(...texts); return engine.warm(ctx, texts); },
+  };
+}
+
+test('card numbers everywhere except at places known in advance: samples at random places tell', async () => {
+  const length = 8 * MIB - 1024;
+  // No value in the first 32 KiB, nor in 32 pieces of 1 KiB at equal distances up to the end.
+  let text = '\u001b[1m' + 'x'.repeat(33 * 1024) + ' ' + MADE_UP + ' ';
+  for (let i = 1; i < 32; i += 1) {
+    const at = Math.floor(i * (length - 1024) / 31) - 32;
+    text = (text + fillTo('4111 1111 1111 1111 ', at - text.length)).padEnd(at) + 'x'.repeat(Math.min(1088, length - at));
+  }
+  assert.equal(text.length, length);
+  for (const postRandom of sources()) {
+    const engine = watchedEngine();
+    isWithheld(await handle('claude-code', AGENTS['claude-code'].event(text), { engine, postRandom }), length);
+    assert.equal(Math.max(...engine.scanned.map((t) => t.length)), 32 * 1024, 'only the samples were scanned');
+    assert.ok(engine.scanned.every((t) => engine.asked.includes(t)), 'the vault was asked about the same samples');
+  }
+});
+
+test('each piece of a sample comes from its own stretch of the text, up to its end', async () => {
+  const text = Array.from({ length: MIB / 8 }, (_, i) => 'n' + String(i).padStart(6, '0') + ' ').join(''); // every piece is unique
+  const stretch = text.length / 32;
+  for (const [n, postRandom] of sources().entries()) {
+    const engine = watchedEngine();
+    await handle('claude-code', AGENTS['claude-code'].event(text), { engine, postRandom });
+    const [start, pieces] = engine.scanned.filter((t) => t.length === 32 * 1024); // without the short strings of the event
+    assert.equal(start, text.slice(0, 32 * 1024));
+    const places = Array.from({ length: 32 }, (_, i) => text.indexOf(pieces.slice(i * 1024, (i + 1) * 1024)) - i * stretch);
+    assert.ok(places.every((at) => at >= 0 && at <= stretch - 1024), places.join(' '));
+    if (n === 0) assert.ok(places.every((at) => at === 0));
+    if (n === 2) assert.ok(places.every((at) => at >= stretch - 1025), places.join(' '));
+    if (n > 2) assert.ok(new Set(places).size > 16, 'not all at the same place');
+  }
+});
+
+test('4.5 MiB of a normal colored log with a few values is checked in full, wherever the samples are taken', async () => {
+  const text = (fillTo(LOG_LINE, 64 * 1024 - 100) + 'token ' + MADE_UP + '\n').repeat(72);
+  assert.ok(text.length > 4.48 * MIB);
+  for (const postRandom of sources()) {
+    const engine = watchedEngine();
+    isMasked(await handle('claude-code', AGENTS['claude-code'].event(text), { engine, postRandom }));
+    assert.equal(Math.max(...engine.scanned.map((t) => t.length)), text.length);
+  }
+});
+
 test('many short strings: each one counts, so the ones past the limit are withheld', async () => {
   // Under a limit of 1 MiB: a string of 8 letters counts 88, and one of 9 characters with a color code 261.
   const last = 'x'.repeat(200) + ' ' + MADE_UP;

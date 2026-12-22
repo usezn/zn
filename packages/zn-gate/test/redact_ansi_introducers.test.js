@@ -26,6 +26,9 @@ const KEY = 'AKIA' + 'Q7W3E9R2T5Y8U4P6';
 const BOUND_MS = 6000;
 const CHARS = 3000000;
 const CHARS_THAT_FIT = 600000;
+// The only one of these runs that fits in the limit with CHARS characters: it is the longest unit (7 characters), so it has
+// the fewest starts.
+const LONG_RUN_FITS = 'json_osc';
 
 const UNITS = {
   c1_osc: '\u009d',
@@ -48,8 +51,8 @@ for (const [name, unit] of Object.entries(UNITS)) for (const chars of [CHARS_THA
     const seen = a.seen(r.output || {});
     assert.ok(typeof seen === 'string' && seen.length > 0, 'the hook answered');
     const withheld = seen.includes('output withheld because it is too large to check');
-    assert.ok(withheld || seen.includes('__ZN_AWS_KEY_1__ end'), 'masked, or withheld whole');
-    if (chars === CHARS_THAT_FIT) assert.ok(!withheld, 'checked in full, not withheld');
+    if (chars === CHARS && name !== LONG_RUN_FITS) assert.ok(withheld, 'withheld whole');
+    else assert.ok(seen.includes('__ZN_AWS_KEY_1__ end') || (withheld && chars === CHARS), 'checked in full and masked');
     assert.ok(!JSON.stringify(r.output).includes(KEY.slice(4)), 'the key is not shown');
     assert.ok(ms < BOUND_MS, name + ' took ' + ms + ' ms');
   });
