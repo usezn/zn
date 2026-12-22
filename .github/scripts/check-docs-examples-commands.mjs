@@ -119,7 +119,16 @@ function main(argv) {
   const cliPath = argv[0] || 'docs/cli.md';
   const dir = argv[1] || 'docs/examples';
   const cliText = fs.readFileSync(cliPath, 'utf8');
+  if (!documentedCommands(cliText).size) {
+    console.error(`no command headings (### \`command\`) found in ${cliPath}, so every example would fail`);
+    return 1;
+  }
   const names = fs.readdirSync(dir).filter((n) => n.endsWith('.md')).sort();
+  // An empty folder (a wrong path, or pages moved away) would otherwise pass with nothing checked.
+  if (!names.length) {
+    console.error(`no example pages (*.md) in ${dir}, so no commands were checked`);
+    return 1;
+  }
   const files = names.map((n) => ({ name: `${dir}/${n}`, text: fs.readFileSync(path.join(dir, n), 'utf8') }));
   const { checked, commands, problems } = checkExamples(cliText, files);
   if (problems.length) {

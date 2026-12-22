@@ -6,8 +6,8 @@
 //
 // A link counts when its target, resolved from the folder of SECURITY.md, starts with docs/advisories/. A GitHub
 // blob link (https://github.com/<owner>/<repo>/blob/<ref>/docs/advisories/...) counts too; its path is checked in
-// this checkout, whatever the ref. Inline links [text](target) and reference definitions [label]: target are read
-// outside fenced code blocks. Other external links are not checked.
+// this checkout, whatever the ref. Inline links [text](target), HTML anchors (<a href="target">) and reference
+// definitions [label]: target are read outside fenced code blocks. Other external links are not checked.
 //
 //   node .github/scripts/check-security-advisory-links.mjs [SECURITY.md]     default: SECURITY.md
 import fs from 'node:fs';
@@ -57,6 +57,8 @@ function targetsOf(line) {
   for (const m of line.matchAll(/\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)/g)) out.push(m[1]);
   const ref = line.match(/^ {0,3}\[[^\]]+\]:\s*<?(\S+?)>?(?:\s+.*)?$/);
   if (ref) out.push(ref[1]);
+  // HTML anchors (<a href="...">) are links too; without this an advisory link written that way was never checked.
+  for (const m of line.matchAll(/<a\s[^>]*?\bhref\s*=\s*["']([^"']*)["']/gi)) out.push(m[1]);
   return out;
 }
 
@@ -105,7 +107,13 @@ function main(argv) {
     const p = path.join(dir, rel);
     return fs.existsSync(p) && fs.statSync(p).isFile() ? fs.readFileSync(p, 'utf8') : null;
   };
-  const { links, problems } = checkLinks(fs.readFileSync(file, 'utf8'), { read });
+  const text = fs.readFileSync(file, 'utf8');
+  // An empty policy file has no links to check; passing it would hide that the file lost its content.
+  if (!text.trim()) {
+    console.error(`${file} is empty, so no advisory links were checked`);
+    return 1;
+  }
+  const { links, problems } = checkLinks(text, { read });
   if (problems.length) {
     for (const p of problems) console.error(`${file}:${p.line}: link "${p.target}" is broken: ${p.reason}`);
     console.error(`\n${problems.length} broken advisory link(s) in ${file}.`);
