@@ -146,11 +146,11 @@ test('a file that changes while it is verified: the warning stands and the chang
     delete process.env.ZN_TEST_SWAP;
   }
   assert.ok(notVerified(first));
-  // the baseline holds the content read before the swap, so the swapped file is a change once the signature is gone
+  // a signature that was not verified leaves no content recorded as known, so the file is reported once the signature is gone
   fs.rmSync(s.file + '.sig');
   const second = s.run(first.seen);
   assert.equal(second.warnings.length, 1);
-  assert.match(second.warnings[0], /CLAUDE\.md changed since zn last checked it and has no signature/);
+  assert.match(second.warnings[0], /CLAUDE\.md had a signature zn could not verify, and now has no signature/);
 });
 
 // A signed file that cannot be read must be reported, not skipped.
