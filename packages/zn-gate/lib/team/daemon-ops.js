@@ -558,10 +558,12 @@ function makeTeamOps(ctx) {
           dropped = list.length > MAX_PENDING_REVOCATIONS ? list.splice(0, list.length - MAX_PENDING_REVOCATIONS) : [];
           revocation = { status: 'pending', since: at, error: rec.last_error, give_up_at: new Date(Date.parse(at) + REVOCATION_GIVE_UP_MS).toISOString() };
         }
-        // The audit records come first, all of them: a refused append leaves the vault as it was.
-        writeAudit({ mode: 'remove', decision: 'allow', reason: 'team_left' });
-        for (let i = 0; i < dropped.length; i += 1) writeAudit({ mode: 'remove', decision: 'error', reason: 'team_revocation_dropped' });
-        if (rec) writeAudit({ mode: 'set', decision: 'error', reason: 'team_revocation_pending' });
+        // The audit records come first, in one write: a refused append leaves the vault and the log as they were.
+        writeAudit(
+          { mode: 'remove', decision: 'allow', reason: 'team_left' },
+          ...dropped.map(() => ({ mode: 'remove', decision: 'error', reason: 'team_revocation_dropped' })),
+          ...(rec ? [{ mode: 'set', decision: 'error', reason: 'team_revocation_pending' }] : []),
+        );
         delete s.team;
         markMembership(null);
         s.teamGen = (Number.isInteger(s.teamGen) ? s.teamGen : 0) + 1;

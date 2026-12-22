@@ -43,7 +43,7 @@ function machine() {
     saveSecrets: async () => {},
     serial: (fn) => fn(),
   };
-  const o = makeTeamOps({ state, fetchImpl: fetch, writeAudit: (r) => audit.push(r), confirmOutOfBand: async () => {} });
+  const o = makeTeamOps({ state, fetchImpl: fetch, writeAudit: (...r) => audit.push(...r), confirmOutOfBand: async () => {} });
   return { o, audit, secrets };
 }
 
@@ -315,9 +315,9 @@ for (const refused of ['team_left', 'team_revocation_dropped', 'team_revocation_
       saveSecrets: async () => { saves += 1; },
       serial: (fn) => fn(),
     };
-    const writeAudit = (r) => {
-      if (r.reason === failing) throw new Error('simulated: the audit log cannot be read');
-      audit.push(r);
+    const writeAudit = (...records) => {
+      if (records.some((r) => r.reason === failing)) throw new Error('simulated: the audit log cannot be read');
+      audit.push(...records);
     };
     const o = makeTeamOps({ state, fetchImpl: fetch, writeAudit, confirmOutOfBand: async () => {} });
     await o.teamJoin({ join_token: cloud.createJoinToken({ maxUses: 20 }), api_base: cloud.base });

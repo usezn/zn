@@ -150,22 +150,54 @@ function lastRecord(file) {
   }
 }
 
+/* Writes data at the end of the log, or nothing: a write that fails part way (a full disk) is cut back to size. */
+function writeWhole(fd, file, data, size) {
+  let done = 0;
+  try {
+    while (done < data.length) done += fs.writeSync(fd, data, done, data.length - done);
+  } catch (err) {
+    if (done > 0) cutBack(fd, file, size);
+    throw err;
+  }
+}
+
+function cutBack(fd, file, size) {
+  try { fs.ftruncateSync(fd, size); return; } catch (err) { /* Windows: a handle opened to append cannot truncate */ }
+  let rw;
+  try {
+    rw = fs.openSync(file, 'r+');
+    const a = fs.fstatSync(fd, { bigint: true });
+    const b = fs.fstatSync(rw, { bigint: true });
+    if (a.ino === b.ino && a.dev === b.dev) fs.ftruncateSync(rw, size);
+  } catch (err) {
+    /* The partial record stays: the next check of the log reports it. */
+  } finally {
+    if (rw !== undefined) fs.closeSync(rw);
+  }
+}
+
 /**
- * append(event, {file, key, knownValues}) -> record
+ * append(events, {file, key, knownValues}) -> the last record written
+ * events: one event, or an array with the events of one change: all of them are written, in order, or none.
  * key: Buffer or hex string (32 bytes). Single writer (the daemon).
  */
-function append(event, opts) {
+function append(events, opts) {
   const o = opts || {};
   const key = Buffer.isBuffer(o.key) ? o.key : Buffer.from(String(o.key || ''), 'hex');
   if (key.length < 32) throw new Error('audit key missing');
   const file = o.file;
-  const last = lastRecord(file);
-  const record = Object.assign(
-    { v: 1, seq: last ? last.seq + 1 : 1, ts: new Date().toISOString() },
-    sanitize(event, o.knownValues),
-    { prev: last ? last.mac : GENESIS },
-  );
-  record.mac = macOf(key, record);
+  let record = lastRecord(file);
+  let lines = '';
+  for (const event of [].concat(events)) {
+    const last = record;
+    record = Object.assign(
+      { v: 1, seq: last ? last.seq + 1 : 1, ts: new Date().toISOString() },
+      sanitize(event, o.knownValues),
+      { prev: last ? last.mac : GENESIS },
+    );
+    record.mac = macOf(key, record);
+    lines += JSON.stringify(record) + '\n';
+  }
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   // Flushed to disk before the vault saves its checkpoint of this record: after a
   // power loss the checkpoint then never points past the end of the log.
@@ -176,8 +208,9 @@ function append(event, opts) {
     throw notLog(err);
   }
   try {
-    if (!fs.fstatSync(fd).isFile()) throw notLog({ code: 'ENOTREG' });
-    fs.writeSync(fd, JSON.stringify(record) + '\n');
+    const st = fs.fstatSync(fd);
+    if (!st.isFile()) throw notLog({ code: 'ENOTREG' });
+    writeWhole(fd, file, Buffer.from(lines, 'utf8'), st.size);
     try { fs.fsyncSync(fd); } catch (err) { /* a file system without fsync: keep going */ }
   } finally {
     fs.closeSync(fd);

@@ -431,7 +431,8 @@ function codeSuffix(err) {
  * record in the file before the daemon appends, and the whole chain must
  * verify (a change in the middle of the log is not seen by the head alone);
  * if not, the checkpoint stays and the tamper mark is stored. */
-function appendChecked(state, event, extra) {
+/* events: one audit event, or an array with the events of one change (see audit.append). Returns the last record. */
+function appendChecked(state, events, extra) {
   const secrets = state.secrets;
   if (!secrets) throw znError(CODES.LOCKED, 'vault locked');
   const file = state.paths.auditFile;
@@ -462,7 +463,7 @@ function appendChecked(state, event, extra) {
   }
   if (state.opts && typeof state.opts._afterChainCheck === 'function') state.opts._afterChainCheck(); // test seam
   state.dirtySecrets = true;
-  const rec = audit.append(event, Object.assign({ file, key: Buffer.from(secrets.auditKey, 'hex') }, extra));
+  const rec = audit.append(events, Object.assign({ file, key: Buffer.from(secrets.auditKey, 'hex') }, extra));
   secrets.auditHead = { seq: rec.seq, mac: rec.mac };
   // Never vouch for the file from a stat taken after our own write: a change made as the file grew
   // would be folded in. The next read, export or upload checks the whole chain again.
@@ -501,8 +502,8 @@ function makeOps(state, ctl) {
 
   /* Synchronous on purpose: audit.append is synchronous file I/O, so two
    * appends can never interleave and break the chain. */
-  function writeAudit(event) {
-    return appendChecked(state, event, { knownValues: state.knownValues() });
+  function writeAudit(...events) {
+    return appendChecked(state, events.length === 1 ? events[0] : events, { knownValues: state.knownValues() });
   }
 
   const team = makeTeamOps({ state, writeAudit, verifyChain: () => chainStatus(state), confirmOutOfBand, fetchImpl: ctl.fetchImpl, isClosed: () => Boolean(ctl.closed) });
