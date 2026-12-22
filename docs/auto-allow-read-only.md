@@ -55,7 +55,7 @@ The command must be one plain call of one of these programs, written with its **
 | `cat`, `head`, `tail` | Print a file, or its first or last lines | needs at least one file |
 | `wc`, `stat` | Count lines or words, show file details | needs at least one file |
 | `diff` | Compare two files | needs two files |
-| `grep`, `egrep`, `fgrep` | Search for text in the files you name | the search text, then at least one file |
+| `grep` | Search for text in the files you name | the search text, then at least one file; use `grep -E` or `grep -F` instead of `egrep` or `fgrep` |
 | `echo` | Print the words given | |
 
 Each program accepts only a short list of display options, such as `-l`, `-n` or `-5`. An option that takes a value accepts only a plain number. The call must also pass zn-gate's normal rules with nothing to report, exactly as it does before any command.
@@ -67,7 +67,7 @@ For example, `/bin/ls`, `/bin/cat README.md` and `/usr/bin/grep -n hello README.
 In all of these cases Claude Code asks you as usual:
 
 - **Any other program**, any other tool (editing files, web access, MCP tools) and any command that is not one plain call.
-- **A program written without its full path**, such as `ls`. zn-gate cannot see which program a bare name would run on your machine, so it does not guess. The program file must also be outside your project folder.
+- **A program written without its full path**, such as `ls`. zn-gate cannot see which program a bare name would run on your machine, so it does not guess. The program file must also be outside your project folder, and it must not be a script.
 - **Pipes, redirects, `&&`, `;`, `$(...)`, backticks, wildcards and similar.** The words must be plain, with no expansion.
 - **Searching through folders or reading from elsewhere:** no recursive search (`grep -r`), no patterns or file names given through an option, and nothing that waits for input or follows a file as it grows.
 - **Files outside the project folder:** absolute paths, `~`, and `..`.
@@ -75,7 +75,7 @@ In all of these cases Claude Code asks you as usual:
 - **Options that list hidden names:** `ls -a`, `ls -A`, `--all` and `--almost-all` (also inside a group such as `-la`), because they would list names such as `.env` or `.ssh` without any file being named.
 - **A session started in your home folder or a folder above it** (`/`, `/home`, ...). There every file of your account counts as part of the project, so everything asks.
 - **Links to files that do not exist yet, and files with more than one hard link.** A dangling symbolic link, or a file that is also reachable under another name (a hard link may be the same file as a secret), asks.
-- **Files whose name is not known to be ordinary.** `cat`, `head`, `tail`, `diff` and the `grep` family read only source files, web files (including `.svg`, which is text), text and docs, lockfiles, a short list of well-known project files (`package.json`, `tsconfig.json`, `Cargo.toml`, `pyproject.toml`, `pom.xml` and a few similar) and a short list of well-known names without an extension, such as `README`, `LICENSE`, `Makefile` and `Dockerfile`. Settings-style files (`.json`, `.jsonc`, `.json5`, `.yaml`, `.yml`, `.toml`, `.xml`) ask unless they are one of those well-known project files, because credentials such as a Firebase `...-firebase-adminsdk-....json` key are often stored in them under any name; Docker Compose files ask for the same reason. SQL files (`.sql`) ask too, because they are often data dumps. PHP settings files (`config.php`, `settings.php`, `local.php`, `parameters.php`, `database.php`, `env.php` and similar) ask because frameworks keep database passwords there; other `.php` source is read normally. Data-like or unknown names (`.log`, `.csv`, `.db`, `.conf`, `.bak`, raster images such as `.png` or `.jpg`, archives, or a double extension such as `config.json.bak`) ask.
+- **Files whose name is not known to be ordinary.** `cat`, `head`, `tail`, `diff` and `grep` read only source files, web files (including `.svg`, which is text), text and docs, lockfiles, a short list of well-known project files (`package.json`, `tsconfig.json`, `Cargo.toml`, `pyproject.toml`, `pom.xml` and a few similar) and a short list of well-known names without an extension, such as `README`, `LICENSE`, `Makefile` and `Dockerfile`. Settings-style files (`.json`, `.jsonc`, `.json5`, `.yaml`, `.yml`, `.toml`, `.xml`) ask unless they are one of those well-known project files, because credentials such as a Firebase `...-firebase-adminsdk-....json` key are often stored in them under any name; Docker Compose files ask for the same reason. SQL files (`.sql`) ask too, because they are often data dumps. PHP settings files (`config.php`, `settings.php`, `local.php`, `parameters.php`, `database.php`, `env.php` and similar) ask because frameworks keep database passwords there; other `.php` source is read normally. Data-like or unknown names (`.log`, `.csv`, `.db`, `.conf`, `.bak`, raster images such as `.png` or `.jpg`, archives, or a double extension such as `config.json.bak`) ask.
 - **Hidden files and secret-looking names:** anything starting with a dot (such as `.env` or `.ssh`), and names that contain words such as `secret`, `token`, `password`, `credential`, `private`, `.pem` or `.key`, and also Terraform state and variable files, service-account key files, wallet files, `kubeconfig`, `htpasswd`, Java keystores such as `.jks` and password-manager databases such as `.kdbx`. Names that contain `wp-config`, `pgpass`, `my.cnf`, `dump` or `backup` (including `.sql.gz`) ask as well.
 - **Folders, devices and other special files** given to a program that reads files (`ls` may list a folder).
 - **Background runs, and calls with extra fields** that Claude Code does not normally send.
@@ -121,7 +121,7 @@ This is experimental. Read these before you turn it on:
 - **Names, not contents.** The rules above judge names. A secret kept in a file whose name does not look secret (for example a config file with a plain name) can be printed. zn-gate's normal output scrubbing still replaces the secret shapes it knows, but that is a separate layer.
 - **Links created after the check.** A link that is created between the check and the run is not seen by the check.
 - **The check and the run are two moments.** Files can change in between.
-- **Settings that change how programs start.** Variables such as `LD_PRELOAD` set through the agent's own settings still apply to the full-path program. zn-gate does not check them.
+- **Settings that change how programs start.** If the `env` of a Claude Code settings file (yours or the project's) sets a variable such as `PATH`, `LD_PRELOAD` or `BASH_ENV`, or if one of those files cannot be read, zn-gate does not answer and Claude Code asks you. Variables set anywhere else, for example in the shell you start Claude Code from, are not checked.
 - **macOS and Windows.** On Linux, `/bin` and `/usr/bin` both work. On macOS a program is allowed only if the full path you write exists there, and on Windows nothing is allowed.
 - **Claude Code only.** The other agents are not affected by this setting.
 

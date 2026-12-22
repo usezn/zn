@@ -228,6 +228,26 @@ function findCosign(pathEnv, opts = {}) {
   return null;
 }
 
+// The variables cosign gets: where programs, temporary files and the network are. Everything else in the hook's environment is
+// left out, so the keys, roots and identities cosign trusts come from its own defaults, the account's home and the zn settings.
+const COSIGN_ENV = new Set(['TMPDIR', 'TEMP', 'TMP', 'SYSTEMROOT', 'WINDIR', 'SYSTEMDRIVE', 'LANG', 'LC_ALL',
+  'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY', 'SSL_CERT_FILE', 'SSL_CERT_DIR']);
+
+/** The environment of cosign. HOME is the account's own home, not the one the hook was started with. */
+function cosignEnv(projectDir, env = process.env) {
+  const all = require('./exe').programEnv(env, process.platform, projectDir);
+  const out = {};
+  for (const [k, v] of Object.entries(all)) if (COSIGN_ENV.has(k.toUpperCase())) out[k] = v;
+  out.PATH = all.PATH;
+  if (all.NoDefaultCurrentDirectoryInExePath) out.NoDefaultCurrentDirectoryInExePath = all.NoDefaultCurrentDirectoryInExePath;
+  const zn = require('./stats').userHome();
+  if (zn) {
+    out.HOME = path.dirname(zn);
+    if (process.platform === 'win32') out.USERPROFILE = out.HOME;
+  }
+  return out;
+}
+
 /** The signature files next to `file`: { bundle, sig } (absolute paths or null). */
 function signatureFilesOf(file) {
   const bundle = BUNDLE_SUFFIXES.map((s) => file + s).find(isFile) || null;
@@ -279,7 +299,7 @@ function statusOf(file, settings, deps = {}) {
   if (!tool) return 'no_tool';
   let r;
   try {
-    r = spawnSync(tool, args, { timeout: timeoutFor(deps), windowsHide: true, stdio: ['ignore', 'ignore', 'ignore'], shell: false, killSignal: 'SIGKILL' });
+    r = spawnSync(tool, args, { timeout: timeoutFor(deps), windowsHide: true, stdio: ['ignore', 'ignore', 'ignore'], shell: false, env: cosignEnv(deps.projectDir), killSignal: 'SIGKILL' });
   } catch (_) {
     return 'failed';
   }
@@ -297,6 +317,8 @@ function digest(text) {
 }
 
 const UNREADABLE = Symbol('unreadable');
+// Kept instead of a content hash for a file whose first check found a signature zn could not verify.
+const UNVERIFIED = 'unverified';
 
 function contentKey(file) {
   try {
@@ -375,7 +397,9 @@ function check(files, settings, seen, deps = {}) {
       // fine
     } else if (status === 'unsigned') {
       const known = next.filter((e) => e.startsWith(pk + ':'));
-      if (known.length && !known.includes(pk + ':' + content)) {
+      if (known.includes(pk + ':' + UNVERIFIED)) {
+        warnings.push('zn: ' + name + ' had a signature zn could not verify, and now has no signature.');
+      } else if (known.length && !known.includes(pk + ':' + content)) {
         warnings.push('zn: ' + name + ' changed since zn last checked it and has no signature.');
       }
     } else {
@@ -386,8 +410,12 @@ function check(files, settings, seen, deps = {}) {
         warnings.push('zn: ' + name + ' is not verified: ' + REASONS[status] + '.');
       }
     }
+    // Only a verified or an unsigned file sets the recorded content. After a signature that was not verified the record stays
+    // as it was, so taking the signature away does not make the content look known.
+    const before = next.filter((e) => e.startsWith(pk + ':'));
     next = next.filter((e) => !e.startsWith(pk + ':'));
-    next.push(pk + ':' + content);
+    if (status === 'verified' || status === 'unsigned') next.push(pk + ':' + content);
+    else next.push(...(before.length ? before : [pk + ':' + UNVERIFIED]));
   }
   if (skipped) {
     warnings.push('zn: ' + skipped + (skipped === 1 ? ' instruction file was' : ' instruction files were') + ' not verified: the check ran out of time.');
@@ -426,4 +454,4 @@ function filesFor(cwd, home, names) {
   return out.filter((p) => !p.endsWith(SIG_SUFFIX) && !BUNDLE_SUFFIXES.some((s) => p.endsWith(s)));
 }
 
-module.exports = { settingsOf, findCosign, statusOf, check, filesFor };
+module.exports = { settingsOf, cosignEnv, findCosign, statusOf, check, filesFor };
