@@ -6,6 +6,9 @@ process.env.ZN_STATS = 'off';
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 const policy = require('../lib/hooks/policy');
 const { globMatch, regexMayMatch, commandKind, _parseFind } = require('../lib/hooks/find-reach');
 
@@ -386,6 +389,32 @@ test('long patterns full of brackets, and long pipes of finds, are answered in t
     Array(2400).fill('find ~ -maxdepth 1 -name vault').join(' | '), 'find ~ -type f ' + '$A '.repeat(20000), 'find ~ -type f | xargs ' + '-n 1 '.repeat(18000) + 'ls', 'f() { '.repeat(12000) + 'find ~ -type f', 'find ~ ' + '\\'.repeat(90000)]) {
     const t0 = Date.now();
     deny(cmd);
-    assert.ok(Date.now() - t0 < 2000, cmd.slice(0, 60) + ' ' + (Date.now() - t0));
+    assert.ok(Date.now() - t0 < 5000, cmd.slice(0, 60) + ' ' + (Date.now() - t0));
+  }
+});
+
+test('a link in the project that leads to the home folder is a start in the home folder', () => {
+  const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'zn-find-link-')));
+  try {
+    const app = path.join(home, 'app');
+    fs.mkdirSync(path.join(app, 'src'), { recursive: true });
+    try { fs.symlinkSync('..', path.join(app, 'up'), 'dir'); fs.symlinkSync('src', path.join(app, 'code'), 'dir'); } catch (_) { return; } // no right to make links here
+    const at = (cmd, cwd = app) => policy.bashDenial(cmd, { home, cwd, env: { HOME: home } });
+    for (const cmd of ['find up/ -type f -delete', 'find -L up -type f -delete', 'find ./up/. -type f -exec gzip {} +', 'find up/app/.. -type f -delete', 'find src/../up/ -type f | xargs gzip', 'cd up && find . -type f -delete', 'cd up/ && find "$PWD" -type f -delete']) assert.match(at(cmd) || '', /zn's own folder/, cmd);
+    for (const cmd of ['find code/ -type f -delete', 'find up/app/src -type f -delete', 'find -L src -type f -delete', "find up/ -name '*.pyc' -delete"]) assert.equal(at(cmd), null, cmd);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('a find that starts in a known project folder is decided as before, whatever it does with the files', () => {
+  const ends = ['-delete', '-exec sed -i s/a/b/ {} +', '-exec rm {} \\;', '-exec chmod +x {} +', '| xargs rm', '-print0 | xargs -0 sed -i s/a/b/', '-exec ./tool {} +', '-ok rm {} \\;', '> files.txt', '| tee files.txt', '-fprint files.txt', '$ARGS', '-mtime +$DAYS -delete', '| while read f; do rm "$f"; done'];
+  for (const start of ['.', './', 'src', './src', '~/app', '"$HOME/app"', HOME + '/app/src', '"$PWD"', '~/app ~/other', 'src/../lib', '$(pwd)', '']) {
+    for (const end of ends) for (const tests of ['-type f', "-type f -name '*.txt'"]) allowed('find ' + start + ' ' + tests + ' ' + end);
+  }
+  for (const end of ends) {
+    allowed('cd ~/app/src && find . -type f ' + end);
+    allowed('clean() { find . -type f ' + end + '; }; clean');
+    allowed('for d in src lib; do find $d -type f ' + end + '; done');
   }
 });

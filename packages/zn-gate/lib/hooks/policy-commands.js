@@ -1039,6 +1039,16 @@ function findZnFilesDenial(words, text, opts) {
     }
     return null;
   };
+  const realDirs = new Map();
+  const realOf = (dir) => {
+    let real = realDirs.get(dir);
+    if (real === undefined) {
+      real = dir;
+      try { real = fs.realpathSync.native(dir); } catch (_) { /* not there: taken as written */ }
+      realDirs.set(dir, real);
+    }
+    return real;
+  };
   const placeOne = (word, work) => {
     let from = word;
     // The working folder by its variable, and a value printed by a command that prints the home folder.
@@ -1054,7 +1064,14 @@ function findZnFilesDenial(words, text, opts) {
     const relative = !path.isAbsolute(typed) && !/^[A-Za-z]:/.test(typed);
     if (relative && bases.unknown) return null;
     const dirs = (relative ? [cwd, ...bases.dirs.map((b) => behindLinks(slash(b)) || b), ...(entered ? entered.dirs : []), ...(linked ? linkedFolders() : [])] : [cwd]).map((b) => clean(path.resolve(b, typed)));
-    if (!/[*?[{]/.test(typed)) return { typed, dirs: [...new Set(dirs)] };
+    if (!/[*?[{]/.test(typed)) {
+      // Where links lead: up/ with up -> .. is the folder above. A link that find itself would not follow counts too.
+      const real = new Set(dirs);
+      const from = relative ? [cwd, ...bases.dirs] : [cwd];
+      for (const d of dirs) real.add(realOf(d));
+      if (/(?:^|\/)\.\.(?:\/|$)/.test(typed)) for (const b of from) { const d = physicalDotDot(typed, b); if (d) real.add(realOf(d)); }
+      return { typed, dirs: [...real].map((d) => clean(d)) };
+    }
     // A starting point with a wildcard: each folder above (or at) zn's that it can name.
     const at = new Set();
     for (const f of folders) {
@@ -1163,7 +1180,7 @@ function findZnFilesDenial(words, text, opts) {
     }
     if (how) {
       return 'zn: this find can ' + how + ' files in zn\'s own folder (~/.zn: the vault, the settings and the audit log), so it was blocked. ' +
-        'Start it in the project folder, or leave that folder out with -not -path "*/.zn/*" before the action. If those files must change, ask the user to do it.' +
+        'Start it in the project folder, name the files it should match, or leave that folder out with -not -path "*/.zn/*" before the action. If those files must change, ask the user to do it.' +
         (blind ? ' zn could not read every word of this find: write its tests and its action out, without variables, brace lists or backslashes.' : '');
     }
   }
