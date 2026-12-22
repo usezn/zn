@@ -1943,11 +1943,14 @@ const INVISIBLE_CHARS_RE = /[\u0000-\u0008\u000E-\u001A\u001C-\u001F\u200B-\u200
 // agent's timeout lets the whole output through unchecked (PostToolUse has no way to fail closed), and a
 // deny does not withhold it in Claude Code, Copilot or OpenCode. So the hook answers by itself, before the
 // timeout, and what it cannot check is replaced by a fixed notice instead of being passed on.
-//  - POST_SCAN_CAP: characters of text checked, all strings of one output together.
+//  - POST_SCAN_CAP: characters of text checked, all strings of one output together. A string with terminal and JSON
+//    escapes counts POST_ESCAPES_COST times its length: the engine reads it once for each combination of the two, and
+//    the deadline cannot stop a scan that is running.
 //  - POST_TOKEN_CAP: different secret values in one output. Each new value is written to the vault.
 //  - the deadline: POST_MARGIN_S seconds before the agent's own hook timeout (HOOK_TIMEOUT_S of its adapter).
 //  - POST_STDIN_CAP: characters of the event read from stdin.
 const POST_SCAN_CAP = 8 * 1024 * 1024;
+const POST_ESCAPES_COST = 4;
 const POST_TOKEN_CAP = 1000;
 const POST_MARGIN_S = 5;
 const POST_STDIN_CAP = 32 * 1024 * 1024;
@@ -2017,6 +2020,18 @@ function postDeadlineMs(agentId) {
     else if (a.HOOK_TIMEOUT_MS > 0) seconds = a.HOOK_TIMEOUT_MS / 1000;
   } catch (_) { /* an unknown agent gets the default */ }
   return Math.max(1000, (seconds - POST_MARGIN_S) * 1000);
+}
+
+// The start of a terminal escape, real or written out (ANSI_HINT_RE in lib/rules.js), and an escape of JSON text that is
+// not one of those (JSON_ESCAPE_RE in lib/invisible.js, here from its last backslash on, so a long run of backslashes is
+// read once). A test keeps them equal to the originals.
+const TERMINAL_ESCAPE_RE = /[\x1b\u009b\u009d]|\\(?:u001[bB]|u009[bBdD]|x1[bB]|033)/;
+const JSON_TEXT_ESCAPE_RE = /\\(?:[nrtfb]|u(?!00(?:07|1[bB]|9[b-dB-D]))[0-9a-fA-F]{4})/;
+
+/** What a string counts against POST_SCAN_CAP: its length, or POST_ESCAPES_COST times that with both kinds of escape. */
+function scanCost(s) {
+  const both = s.indexOf('\\') !== -1 && TERMINAL_ESCAPE_RE.test(s) && JSON_TEXT_ESCAPE_RE.test(s);
+  return both ? s.length * POST_ESCAPES_COST : s.length;
 }
 
 const DEADLINE = Symbol('deadline');
@@ -2093,7 +2108,8 @@ async function decidePostChecks(ev, d, agentId, opts = {}) {
   const check = async (s) => {
     if (s === POST_WITHHELD || s.length === 0) return s;
     if (s.length >= 8 && (stopped || Date.now() >= deadlineAt)) return withhold(s, true);
-    if (s.length >= 8 && s.length > room) return withhold(s, false);
+    const cost = scanCost(s);
+    if (s.length >= 8 && cost > room) return withhold(s, false);
     // Scanning counts the values this string would add to the vault.
     if (scanCtx === null) {
       if (s.length < 8 && (stopped || Date.now() >= deadlineAt)) return s;
@@ -2106,8 +2122,10 @@ async function decidePostChecks(ev, d, agentId, opts = {}) {
         const todo = [];
         for (const t of outputStrings) {
           // A string under 8 characters is only asked about when the vault holds a short value from an older version.
-          if (typeof t !== 'string' || t.length === 0 || (t.length < 8 && !hasShort) || t.length > budget) continue;
-          budget -= t.length;
+          if (typeof t !== 'string' || t.length === 0 || (t.length < 8 && !hasShort)) continue;
+          const c = scanCost(t);
+          if (c > budget) continue;
+          budget -= c;
           todo.push(t);
         }
         const warmed = await raceDeadline(engine.warm(scanCtx, todo), deadlineAt);
@@ -2132,7 +2150,7 @@ async function decidePostChecks(ev, d, agentId, opts = {}) {
       seen.add(s.slice(span.start, span.end));
       if (seen.size > tokenCap) return withhold(s, true);
     }
-    room -= s.length;
+    room -= cost;
     const res = await raceDeadline(typeof engine.tokenizeWith === 'function' ? engine.tokenizeWith(s, ctx, spans) : engine.tokenize(s, ctx), deadlineAt);
     if (res === DEADLINE) { abandoned = true; return withhold(s, true); }
     if (!res || typeof res.text !== 'string') throw deps.znError('ZN_ENGINE', 'tokenize returned an unexpected shape');

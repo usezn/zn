@@ -217,3 +217,84 @@ test('the real engine: 5,000 different keys and one more at the end: the last ke
   assert.ok(!JSON.stringify(r.output).includes(LAST_KEY));
   assert.match(r.output.hookSpecificOutput.updatedToolOutput.stdout, NOTICE);
 });
+
+// A text with terminal and JSON escapes is read once for each combination of the two, so it counts four times.
+const MIB = 1024 * 1024;
+const fillTo = (unit, size) => unit.repeat(Math.floor(size / unit.length));
+const WRITTEN = JSON.stringify({ at: 'worker', msg: '\u001b[32mok\u001b[0m request done\nnext\tpart' }) + '\n';
+const REAL = '\u001b[32m' + JSON.stringify({ at: 'worker', msg: 'request done\nnext\tpart' }) + '\u001b[0m\n';
+const MADE_UP = 'ghp_' + 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8'; // fictitious
+const END = JSON.stringify({ msg: 'x\n' + MADE_UP }) + '\n';
+const withEngine = (text) => handle('claude-code', AGENTS['claude-code'].event(text), { engine: require('../lib/scrub/engine') });
+
+for (const [kind, line] of [['written', WRITTEN], ['real', REAL]]) {
+  test('text with ' + kind + ' color codes and JSON escapes: over 2 MiB it is withheld with the notice', async () => {
+    const text = fillTo(line, 2 * MIB) + line + END;
+    assert.ok(text.length > 2 * MIB && text.length < 2.01 * MIB);
+    const r = await withEngine(text);
+    assert.equal(r.decision.decision, 'allow');
+    assert.ok(!r.decision.abandoned);
+    assert.equal(r.decision.stats.withheld, text.length);
+    assert.ok(!JSON.stringify(r.output).includes(MADE_UP));
+    assert.match(AGENTS['claude-code'].seen(r.output), NOTICE);
+    assert.ok(r.decision.message.includes(runner.POST_CAP_NOTE));
+  });
+
+  test('text with ' + kind + ' color codes and JSON escapes: under 2 MiB the key at its end is masked', async () => {
+    const text = fillTo(line, 2 * MIB - END.length) + END;
+    assert.ok(text.length <= 2 * MIB && text.length > 1.99 * MIB);
+    const r = await withEngine(text);
+    const seen = AGENTS['claude-code'].seen(r.output);
+    assert.equal(r.decision.stats.withheld, undefined);
+    assert.ok(!JSON.stringify(r.output).includes(MADE_UP));
+    assert.match(seen, /__ZN_GITHUB_TOKEN_1__/);
+    assert.doesNotMatch(seen, NOTICE);
+  });
+}
+
+for (const [name, line] of [
+  ['plain text', 'request finished in 12 ms with status 200\n'],
+  ['color codes without JSON escapes', '\u001b[32mok\u001b[0m request finished with status 200\n'],
+  ['color codes that are written out, without other escapes', '\\u001b[32mok\\u001b[0m request finished with status 200\n'],
+  ['JSON escapes without color codes', JSON.stringify({ msg: 'request done\nnext\tpart' }) + '\n'],
+]) {
+  test('7 MiB of ' + name + ' is checked to the end', async () => {
+    const r = await withEngine(fillTo(line, 7 * MIB) + 'token ' + MADE_UP + '\n');
+    const seen = AGENTS['claude-code'].seen(r.output);
+    assert.equal(r.decision.stats.withheld, undefined);
+    assert.ok(!r.decision.abandoned);
+    assert.ok(!seen.includes(MADE_UP));
+    assert.match(seen, /__ZN_GITHUB_TOKEN_1__/);
+    assert.doesNotMatch(seen, NOTICE);
+  });
+}
+
+test('the strings of one output share the limit, each at its own cost', async () => {
+  const both = '\u001b[32m' + 'a\\nb ' + 'x'.repeat(89); // 99 characters, counts 396
+  const plain = 'y'.repeat(99);
+  const ev = AGENTS['claude-code'].event('S');
+  const run = async (stdout, stderr, cap) => {
+    ev.tool_response = { ...ev.tool_response, stdout, stderr: stderr + LAST_KEY };
+    return JSON.stringify((await handle('claude-code', ev, { postScanCap: cap })).output);
+  };
+  assert.equal(both.length, 99);
+  // 396 of 500 are used, so the second string (99 characters and the key) does not fit; next to a plain one it does.
+  assert.match(await run(both, plain + ' ', 500), NOTICE);
+  assert.doesNotMatch(await run(plain, plain + ' ', 500), NOTICE);
+  assert.doesNotMatch(await run(both, plain + ' ', 600), NOTICE);
+});
+
+test('the hook knows a terminal escape and a JSON escape by the same patterns as the rules', () => {
+  const read = (f) => require('node:fs').readFileSync(require.resolve(f), 'utf8');
+  const pattern = (text, name) => text.match(new RegExp('const ' + name + ' = /(.*)/g?;'))[1];
+  const hook = read('../lib/hooks/runner');
+  assert.equal(pattern(hook, 'TERMINAL_ESCAPE_RE'), pattern(read('../lib/rules'), 'ANSI_HINT_RE'));
+  assert.equal('(?<!\\\\)' + pattern(hook, 'JSON_TEXT_ESCAPE_RE').replace('\\\\(', '\\\\+('), pattern(read('../lib/invisible'), 'JSON_ESCAPE_RE'));
+});
+
+test('a color code and a long run of backslashes: the cost of the text is found in linear time', async () => {
+  const t = Date.now();
+  await handle('claude-code', AGENTS['claude-code'].event('\u001b[m' + '\\'.repeat(MIB) + ' '), {});
+  const ms = Date.now() - t;
+  assert.ok(ms < budget(4000), 'answered in ' + ms + ' ms');
+});
