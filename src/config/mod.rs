@@ -1107,12 +1107,17 @@ impl ZnConfig {
             }
         }
 
-        if let Ok(hashes) = std::env::var("ZN_POLICY_HASHES") {
-            self.engine.allowed_policy_hashes = hashes
+        // A blank list (an unset compose variable) counts as not set: it must not remove the
+        // hashes from the settings file, which would turn policy enforcement off.
+        if let Ok(value) = std::env::var("ZN_POLICY_HASHES") {
+            let hashes: Vec<String> = value
                 .split(',')
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
                 .collect();
+            if !hashes.is_empty() {
+                self.engine.allowed_policy_hashes = hashes;
+            }
         }
 
         if let Ok(key) = std::env::var("ZN_SIGNING_PUBLIC_KEY") {
@@ -2111,6 +2116,33 @@ mod parse_message_tests {
         let notices = checked_setting_notices("zn.json", "{\"server\": {\"prot\": 1}}")
             .expect("other sections only warn");
         assert_eq!(notices.len(), 1, "{notices:?}");
+    }
+
+    #[test]
+    fn a_blank_policy_hashes_variable_keeps_the_list_from_the_file() {
+        let _env = crate::test_support::env_lock();
+        let dir = tempfile::tempdir().expect("temp dir");
+        let file = dir.path().join("zn.json");
+        let from_file = "a".repeat(64);
+        std::fs::write(
+            &file,
+            format!("{{\"engine\": {{\"allowed_policy_hashes\": [\"{from_file}\"]}}}}"),
+        )
+        .expect("write");
+        for blank in ["", "   ", ",", " , ,"] {
+            let _var = crate::test_support::EnvRestore::set("ZN_POLICY_HASHES", Some(blank));
+            let (config, _) = ZnConfig::load_with_notices(Some(&file)).expect("loads");
+            assert_eq!(
+                config.engine.allowed_policy_hashes,
+                vec![from_file.clone()],
+                "{blank:?}"
+            );
+        }
+        let other = "b".repeat(64);
+        let value = format!(" {other} ,");
+        let _var = crate::test_support::EnvRestore::set("ZN_POLICY_HASHES", Some(&value));
+        let (config, _) = ZnConfig::load_with_notices(Some(&file)).expect("loads");
+        assert_eq!(config.engine.allowed_policy_hashes, vec![other]);
     }
 
     #[test]

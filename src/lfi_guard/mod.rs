@@ -37,20 +37,21 @@ const LFI_PATTERNS: &[&str] = &[
     "htaccess",
 ];
 
-/// Patterns that only count at a word boundary: (needle, the character before must not be a word
-/// character, the character after must not be a word character, skip when `.pub` follows).
-/// ".git" is not ".github" or "repo.git"; ".env" is not ".environment"; "/var/log" is not "/var/login";
-/// a bare private-key name is not its ".pub" file.
-const BOUNDED: &[(&str, bool, bool, bool)] = &[
-    (".git", true, true, false),
-    (".env", false, true, false),
-    ("/var/log", false, true, false),
-    (".npmrc", true, true, false),
-    (".netrc", true, true, false),
-    ("id_rsa", true, true, true),
-    ("id_dsa", true, true, true),
-    ("id_ed25519", true, true, true),
-    ("id_ecdsa", true, true, true),
+/// Patterns with limits on what surrounds them: (needle, the character before must not be a word
+/// character, the character after must not be a word character, text that must not follow).
+/// ".git" is not ".github" or "repo.git"; "/var/log" is not "/var/login"; a bare private-key name is
+/// not its ".pub" file. ".env" counts with any ending (".envrc", ".env_local", ".env2") except
+/// ".environment".
+const BOUNDED: &[(&str, bool, bool, Option<&str>)] = &[
+    (".git", true, true, None),
+    (".env", false, false, Some("ironment")),
+    ("/var/log", false, true, None),
+    (".npmrc", true, true, None),
+    (".netrc", true, true, None),
+    ("id_rsa", true, true, Some(".pub")),
+    ("id_dsa", true, true, Some(".pub")),
+    ("id_ed25519", true, true, Some(".pub")),
+    ("id_ecdsa", true, true, Some(".pub")),
 ];
 
 fn is_word(b: u8) -> bool {
@@ -61,13 +62,13 @@ fn is_word(b: u8) -> bool {
 fn find_bounded(input: &str) -> Option<String> {
     let lower = input.to_ascii_lowercase();
     let b = lower.as_bytes();
-    for &(needle, prev_free, next_free, skip_pub) in BOUNDED {
+    for &(needle, prev_free, next_free, not_before) in BOUNDED {
         for (idx, _) in lower.match_indices(needle) {
             let end = idx + needle.len();
             let prev_ok = !prev_free || idx == 0 || !is_word(b[idx - 1]);
             let next_ok = !next_free || end >= b.len() || !is_word(b[end]);
-            let pub_ok = !skip_pub || !lower[end..].starts_with(".pub");
-            if prev_ok && next_ok && pub_ok {
+            let tail_ok = not_before.is_none_or(|tail| !lower[end..].starts_with(tail));
+            if prev_ok && next_ok && tail_ok {
                 return Some(needle.to_string());
             }
         }
@@ -305,6 +306,29 @@ mod tests {
         assert!(!contains_lfi("/var/login"));
         assert!(!contains_lfi("/proc/cpuinfo"));
         assert!(!contains_lfi("a..b"));
+    }
+
+    #[test]
+    fn test_env_files_with_glued_names() {
+        for p in [
+            "/srv/app/.envrc",
+            "cat .env_local",
+            "/srv/app/.env_production",
+            "/srv/app/.env2",
+            "/srv/app/.ENVRC",
+            "/srv/app/.env-staging",
+            "cat notes.environment .envrc",
+        ] {
+            assert!(contains_lfi(p), "{p}");
+            assert!(detect_lfi(p).is_attack, "{p}");
+        }
+        for p in [
+            "setup.environment.md",
+            "/srv/app/.environment",
+            "x.ENVIRONMENT",
+        ] {
+            assert!(!contains_lfi(p), "{p}");
+        }
     }
 
     #[test]

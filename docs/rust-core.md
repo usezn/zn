@@ -251,7 +251,7 @@ A search runs on the request path, so it is tried once and gives up after one se
 
 ### Result of `zn analyze` and the `analyze_prompt` tool
 
-Both print one JSON object: `{"verdict": "allow"|"block", "rule": <name or null>, "score": <0 to 1>}`, plus `fusion` when the fusion check blocked.
+Both print one JSON object: `{"verdict": "allow"|"block", "rule": <name or null>, "score": <0 to 1>}`, plus `fusion` when the fusion check blocked. While any managed rule is on, JSON text that repeats a key is blocked.
 
 When a check that is turned on in the configuration (`neural.enabled`, `fusion.enabled`) cannot run, for example because the model failed to load, `ZN_FAST_BOOT` replaced it with the stub, or inference failed, the object also carries `degraded` with the reason (for example `neural backend unavailable: model failed to load`). A memory search error (for example a busy or locked vector database) counts too: the text is blocked with rule `check_unavailable` and the reason `neural inference error: memory search failed`, even though the model worked. A block by a rule keeps its own rule and exit code `0`, as before. The key is absent when every configured check ran. Such a result is never a plain allow: unless a rule blocked the text, the verdict is `block` with rule `check_unavailable`. `zn analyze` prints that object, writes a message to stderr and exits with code `2` (the code of a blocked action; the npm package `zn-gate analyze` has its own exit codes, listed in [Exit codes](exit-codes.md)), and the `analyze_prompt` tool returns it as an error result. With both `neural.enabled` and `fusion.enabled` set to `false` in the configuration file, or when every enabled check ran, nothing changes and `degraded` does not appear.
 

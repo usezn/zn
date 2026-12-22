@@ -822,7 +822,12 @@ fn shannon_bits(s: &str) -> f64 {
     for b in s.bytes() {
         counts[b as usize] += 1;
     }
-    let n = s.len() as f64;
+    entropy_of(&counts, s.len())
+}
+
+/// Shannon entropy of `len` bytes counted by value.
+fn entropy_of(counts: &[usize; 256], len: usize) -> f64 {
+    let n = len as f64;
     counts
         .iter()
         .filter(|&&c| c > 0)
@@ -1928,7 +1933,13 @@ mod tests {
             "\"sk-a\"+\"b\"\n'dapi1'\n'2' \\n\u{2028}\u{200b}".to_string(),
             "SK\t".to_string(),
         ];
-        patterns.iter().map(|p| p.repeat(bytes / p.len())).collect()
+        let mut cases: Vec<String> = patterns.iter().map(|p| p.repeat(bytes / p.len())).collect();
+        // Many prefixes inside one long run of token characters that crosses one removed
+        // character: a run that looks random and one that does not.
+        for unit in ["sk-/", "sk-ant-Ab1/"] {
+            cases.push(format!("{}\u{200b}Ab1", unit.repeat(bytes / unit.len())));
+        }
+        cases
     }
 
     #[test]
