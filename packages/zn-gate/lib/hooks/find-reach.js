@@ -398,8 +398,13 @@ function reach(words, { place, folders, key, work = newWork() }) {
           if (!start.sure && !named) return;
           if (rel === null && !start.sure) return;
           if (kind === 'print') { out.print = true; out.printNamed = out.printNamed || (named && rel !== null); out.printKey = out.printKey || (own && KEY_FILE_RE.test(rel || '')); return; }
-          if (kind === 'list') return;
-          if (kind === 'read') { if (own && KEY_FILE_RE.test(rel || '')) out.read = true; return; }
+          // -exec grep -l, -exec echo: what they print is followed like the names the find prints.
+          if (kind === 'list' || kind === 'read') {
+            if (kind === 'read' && own && KEY_FILE_RE.test(rel || '')) out.read = true;
+            out.print = true;
+            out.printKey = out.printKey || (own && KEY_FILE_RE.test(rel || ''));
+            return;
+          }
           // -delete leaves a folder that holds something.
           if (kind === 'delete' ? type === 'f' : (rel !== null || takes)) out.change = true;
         };
