@@ -981,7 +981,19 @@ function findZnFilesDenial(words, text, opts) {
   const env = opts.env || process.env;
   const cwd = path.resolve(opts.cwd || process.cwd());
   const clean = (d) => slash(path.resolve(d)).replace(/(.)\/$/, '$1');
-  const folders = [...new Set([clean(path.join(home, '.zn')), ...(ctx.znHome ? [clean(ctx.znHome)] : [])])];
+  // Where a path leads when links are followed.
+  const realDirs = new Map();
+  const realOf = (dir) => {
+    let real = realDirs.get(dir);
+    if (real === undefined) {
+      real = dir;
+      try { real = fs.realpathSync.native(dir); } catch (_) { /* not there: taken as written */ }
+      realDirs.set(dir, real);
+    }
+    return real;
+  };
+  // zn's folder as written and where it really is: the home folder, or ~/.zn itself, may be a link.
+  const folders = [...new Set([path.join(home, '.zn'), path.join(realOf(home), '.zn'), ...(ctx.znHome ? [ctx.znHome] : [])].flatMap((f) => [clean(f), clean(realOf(f))]))];
   const bases = opts.cdBases || { dirs: [], unknown: false };
   // Variables set from a command that prints a folder zn can tell: X=$(echo ~), X=$(dirname ~/x).
   let homeVarsSet = null;
@@ -1023,7 +1035,14 @@ function findZnFilesDenial(words, text, opts) {
   const place = (word, work) => {
     const v = /^\$\{?([A-Za-z_]\w*)\}?(?=$|[\\/])/.exec(word);
     const values = v && loopValues(v[1]);
-    if (!values || !values.length) return placeOne(word, work);
+    if (!values || !values.length) {
+      // ~name: this home folder, as the recursive delete rule reads it, and also the one beside it (~root/../home/me).
+      const user = /^~([A-Za-z_][\w.-]*)(?=[\\/])/.exec(word);
+      if (!user) return placeOne(word, work);
+      const rest = word.slice(user[0].length);
+      const at = ['~', slash(path.join(path.dirname(home), user[1])), ...(user[1] === 'root' ? ['/root'] : [])].map((x) => placeOne(x + rest, work)).filter(Boolean);
+      return at.length ? { typed: at[0].typed, dirs: [...new Set(at.flatMap((x) => x.dirs))] } : null;
+    }
     const at = values.map((x) => placeOne(x + word.slice(v[0].length), work)).filter(Boolean);
     return at.length ? { typed: at[0].typed, dirs: [...new Set(at.flatMap((x) => x.dirs))] } : null;
   };
@@ -1038,16 +1057,6 @@ function findZnFilesDenial(words, text, opts) {
       p = p.replace(/^\/{2,}/, '/');
     }
     return null;
-  };
-  const realDirs = new Map();
-  const realOf = (dir) => {
-    let real = realDirs.get(dir);
-    if (real === undefined) {
-      real = dir;
-      try { real = fs.realpathSync.native(dir); } catch (_) { /* not there: taken as written */ }
-      realDirs.set(dir, real);
-    }
-    return real;
   };
   const placeOne = (word, work) => {
     let from = word;

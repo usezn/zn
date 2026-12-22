@@ -355,7 +355,7 @@ const OLD_AND_NEW = {
     "coproc find ~ -type f; xargs rm <&\"${COPROC[0]}\"", "find ~ -type f > /srv/l", "find ~ -type f | cat >> /srv/l", "{ find ~ -type f; } > /srv/l", "( find ~ -type f ) > /srv/l", "for x in 1; do find ~ -type f; done > /srv/l",
     "exec > /srv/l; find ~ -type f", "l=$(find ~ -type f)", "export l=$(find ~ -type f)", "l=($(find ~ -type f))", "find ~ -type f &> /srv/l", "find ~ -type f | { read a; xargs gzip; }", "find ~ -type f | ( xargs gzip )", "find ~ -type f -exec cat {} + > /srv/l"],
   'starting points': ["for d in ~; do find \"$d\" -type f -delete; done", "for d in /srv ~/app/..; do find $d -type f -delete; done", "find $'/home/example' -type f -delete", "find $'/home/\\x65xample' -type f -delete", "D=$(dirname ~/x); find \"$D\" -type f -delete",
-    "find `dirname ~/x` -type f -delete", "find $(realpath ~/) -type f -delete", "D=$(dirname ~/); find $D -type f -delete", "cd /proc/self/root/home/example && find . -type f -delete", "cd /proc/self/cwd/.. && find . -type f -delete",
+    "find `dirname ~/x` -type f -delete", "find ~root/../home/example -type f -delete", "find ~other/../example -type f -delete", "find ~root/.. -type f -delete", "find $(realpath ~/) -type f -delete", "D=$(dirname ~/); find $D -type f -delete", "cd /proc/self/root/home/example && find . -type f -delete", "cd /proc/self/cwd/.. && find . -type f -delete",
     "sudo -D ~ find . -type f -delete", "sudo --chdir=/home find . -type f -delete", "find /proc/self/root/proc/self/root/home/example -name '*.age' -delete", "find /proc/1/cwd/home/example -name '*.age' -delete"],
 };
 
@@ -416,5 +416,32 @@ test('a find that starts in a known project folder is decided as before, whateve
     allowed('cd ~/app/src && find . -type f ' + end);
     allowed('clean() { find . -type f ' + end + '; }; clean');
     allowed('for d in src lib; do find $d -type f ' + end + '; done');
+  }
+});
+
+test("zn's folder is found where it really is when the home folder, or ~/.zn itself, is a link", () => {
+  const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'zn-find-home-')));
+  try {
+    const real = path.join(base, 'var', 'me');
+    const link = path.join(base, 'home', 'me');
+    for (const d of [path.join(real, 'app', 'src'), path.join(base, 'disk', 'state')]) fs.mkdirSync(d, { recursive: true });
+    try { fs.symlinkSync('var', path.join(base, 'home'), 'dir'); fs.symlinkSync('..', path.join(real, 'app', 'up'), 'dir'); } catch (_) { return; } // no right to make links here
+    const check = (what) => {
+      for (const home of [real, link]) for (const at of [real, link]) {
+        const run = (cmd) => policy.bashDenial(cmd, { home, cwd: path.join(at, 'app'), env: { HOME: home } });
+        const where = what + ', home ' + path.relative(base, home) + ', working folder ' + path.relative(base, at) + ': ';
+        for (const start of ['~', '..', 'up/', real, link, path.dirname(real), path.dirname(link)]) assert.match(run('find ' + start + ' -type f -delete') || '', /zn's own folder/, where + start);
+        for (const start of ['.', 'src', real + '/app', link + '/app', '~/app']) assert.equal(run('find ' + start + ' -type f -delete'), null, where + start);
+      }
+    };
+    check('~/.zn not there');
+    fs.symlinkSync(path.join(base, 'disk', 'state'), path.join(real, '.zn'), 'dir');
+    check('~/.zn a link');
+    for (const home of [real, link]) {
+      const run = (cmd) => policy.bashDenial(cmd, { home, cwd: path.join(real, 'app'), env: { HOME: home } });
+      for (const start of [path.join(base, 'disk'), path.join(base, 'disk', 'state')]) assert.notEqual(run('find ' + start + ' -type f -delete'), null, start);
+    }
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
   }
 });
