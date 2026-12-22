@@ -11,9 +11,10 @@ const TEMPLATE = path.join(REPO, '.github', 'windows-check-pass', 'sheet-templat
 const WORKFLOW = path.join(REPO, '.github', 'workflows', 'windows-check-pass.yml');
 
 test('parseSummary reads the counts of the spec and TAP summaries', () => {
-  assert.deepEqual(parseSummary('ℹ tests 12\nℹ pass 10\nℹ fail 0\nℹ skipped 2\n'), { tests: 12, pass: 10, fail: 0, skipped: 2 });
-  assert.deepEqual(parseSummary('# tests 3\n# pass 3\n# fail 0\n# skipped 0\n'), { tests: 3, pass: 3, fail: 0, skipped: 0 });
-  assert.deepEqual(parseSummary('\x1b[34mℹ tests 1\x1b[39m\nℹ pass 1\n'), { tests: 1, pass: 1, fail: 0, skipped: 0 });
+  assert.deepEqual(parseSummary('ℹ tests 12\nℹ pass 10\nℹ fail 0\nℹ skipped 2\n'), { tests: 12, pass: 10, fail: 0, skipped: 2, cancelled: 0, todo: 0 });
+  assert.deepEqual(parseSummary('# tests 3\n# pass 3\n# fail 0\n# skipped 0\n'), { tests: 3, pass: 3, fail: 0, skipped: 0, cancelled: 0, todo: 0 });
+  assert.deepEqual(parseSummary('# tests 5\n# pass 2\n# fail 0\n# cancelled 1\n# skipped 1\n# todo 1\n'), { tests: 5, pass: 2, fail: 0, skipped: 1, cancelled: 1, todo: 1 });
+  assert.deepEqual(parseSummary('\x1b[34mℹ tests 1\x1b[39m\nℹ pass 1\n'), { tests: 1, pass: 1, fail: 0, skipped: 0, cancelled: 0, todo: 0 });
   assert.equal(parseSummary('no summary here'), null);
 });
 
@@ -26,6 +27,26 @@ test('verdict: PASS only for a clean run, PARTIAL for skips, FAIL for everything
   assert.equal(verdict(0, { tests: 0, pass: 0, fail: 0, skipped: 0 }), 'FAIL');
   assert.equal(verdict(0, null), 'FAIL');
   assert.equal(verdict(null, null), 'FAIL');
+});
+
+test('verdict: a cancelled test, a row where nothing passed, or counts that do not add up never count as a pass', () => {
+  const v = (o) => verdict(0, { tests: 5, pass: 5, fail: 0, skipped: 0, cancelled: 0, todo: 0, ...o });
+  assert.equal(v({}), 'PASS');
+  assert.equal(v({ pass: 4, cancelled: 1 }), 'FAIL');
+  assert.equal(v({ pass: 0, skipped: 5 }), 'FAIL', 'every test skipped');
+  assert.equal(v({ pass: 0, todo: 5 }), 'FAIL', 'every test todo');
+  assert.equal(v({ pass: 4 }), 'FAIL', 'one test is not accounted for');
+  assert.equal(v({ pass: 6 }), 'FAIL', 'more passes than tests');
+  assert.equal(v({ pass: 4, todo: 1 }), 'PARTIAL');
+  assert.equal(verdict(0, parseSummary('# tests 5\n')), 'FAIL', 'a summary cut after its first line');
+});
+
+test('runRow says why a row without failed tests did not pass', () => {
+  const row = (stdout) => runRow(ROWS[1], { spawn: fakeSpawn({ status: 0, stdout, stderr: '' }) });
+  const say = (stdout, re) => { const r = row(stdout); assert.equal(r.status, 'FAIL'); assert.match(r.note, re); assert.match(formatLine(r), /FAIL .*note="/); };
+  say('# tests 4\n# pass 3\n# cancelled 1\n', /1 test\(s\) cancelled/);
+  say('# tests 4\n# pass 0\n# skipped 4\n', /checked nothing/);
+  say('# tests 4\n# pass 3\n', /do not add up/);
 });
 
 test('rows: unique ids, no duplicate test files, selectRows rejects an unknown id', () => {
