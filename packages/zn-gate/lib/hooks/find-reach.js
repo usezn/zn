@@ -399,6 +399,13 @@ function unreadWords(toks, sets, known) {
   return worst;
 }
 
+/** A word of a command that -execdir runs, written so that it reads the same again; {} is some file there. */
+function written(tok) {
+  const v = tok.v.split('{}').join('./x');
+  if (tok.dyn || tok.open) return tok.raw.split('{}').join('./x');
+  return /^[\w./:=@%+,~*?[\]-]+$/.test(v) ? v : "'" + v.replace(/'/g, "'\\''") + "'";
+}
+
 /** The folder that holds an outer start, where -execdir runs when the start itself matches; none for . and .., which run in place. */
 function folderOf(start) {
   const v = start.v.replace(/^(.*[^/])\/+$/, '$1');
@@ -442,7 +449,7 @@ function findsInside(toks, sets) {
         const cmd = toks.slice(i + 1, to);
         if (cmd.length && !cmd.some((t) => FIND_PROGRAM_RE.test(t.v.split(/[\\/]/).pop()))) {
           if (out.length >= 50) { out.push({ lost: true }); return out; }
-          out.push({ runs: cmd.map((t) => t.raw.split('{}').join('./x')).join(' '), folders: [...roots, ...roots.flatMap(folderOf)].map((t) => t.v) });
+          out.push({ runs: cmd.map(written).join(' '), folders: [...roots, ...roots.flatMap(folderOf)].map((t) => t.v) });
         }
       }
       continue;
@@ -475,7 +482,7 @@ function findsInside(toks, sets) {
     const depthless = starts.some((t) => t.up);
     const tests = inner.slice(own.end).map((t, n, list) => (depthless && n && list[n - 1].v === '-maxdepth' && /^\d+$/.test(t.v) ? { ...t, v: '99999', raw: '99999' } : t));
     const all = [...inner.slice(0, own.at), ...starts, ...tests];
-    out.push({ words: all.map((t) => t.v), here: emptyStart(all), unread: (known) => unreadWords(all, sets, (t) => known(t.v)) });
+    out.push({ words: all.map((t) => t.v), standIn: depthless, here: emptyStart(all), unread: (known) => unreadWords(all, sets, (t) => known(t.v)) });
     roots.push(...starts.filter((t) => !roots.includes(t)));
     run = null;
   }
@@ -572,11 +579,12 @@ function evaluate(expr, file, see, work) {
   let named = false;
   let own = false;
   let pruned = false;
+  // file.standIn: the start is written in another way than the real one, so a test on the whole path may be true or not.
   const leaf = (n, sure, inNot) => {
     if (n.test === 'yes') return YES;
     if (n.test === 'no') return NO;
     if (n.test === 'act') { see(n.arg, named, own, n.folders, n.into); return n.arg === 'print' || n.arg === 'delete' ? YES : MAYBE; }
-    if (n.test === '-prune') { if (sure) pruned = true; return YES; }
+    if (n.test === '-prune') { if (sure && !file.standIn) pruned = true; return YES; }
     if (n.test === '-empty') return file.type === 'd' ? NO : MAYBE; // zn's folders hold something; a file may be new
     if (n.test === '-size') return /^0[bcwkMG]?$/.test(n.arg) ? NO : MAYBE;
     if (n.test === '-type') return /[$`]/.test(n.arg) ? MAYBE : (n.arg.split(',').includes(file.type) ? YES : NO);
@@ -588,7 +596,7 @@ function evaluate(expr, file, see, work) {
         n.picky = fits.includes(false);
         n.own = !fits[fits.length - 1];
       }
-      const r = runGlob(n.glob, whole ? file.shown : file.name, fold, work);
+      const r = whole && file.standIn ? MAYBE : runGlob(n.glob, whole ? file.shown : file.name, fold, work);
       if (r !== NO && !inNot) { named = named || n.picky; own = own || n.own; }
       return r;
     }
@@ -600,7 +608,7 @@ function evaluate(expr, file, see, work) {
         const set = n.arg.indexOf(']', n.arg.indexOf('['));
         n.own = /[a-z]{2}/i.test(n.arg) || (n.arg.includes('[') && set >= 0 && n.arg.indexOf('[', set) >= 0);
       }
-      const r = runRegex(n.regex, file.shown, work);
+      const r = file.standIn ? MAYBE : runRegex(n.regex, file.shown, work);
       if (r !== NO && !inNot && n.own) named = own = true;
       return r;
     }
@@ -638,7 +646,7 @@ function reachOf(words, where) {
   }
 }
 
-function reach(words, { place, folders, key, work = newWork(), shadow = null, unread = () => null, here = () => false }) {
+function reach(words, { place, folders, key, standIn = false, work = newWork(), shadow = null, unread = () => null, here = () => false }) {
   work.use(words.length + 1);
   const q = parseFind(words, shadow);
   const out = { change: false, read: false, print: false, printNamed: false, printKey: false, printFolder: false, printKeyFolder: false };
@@ -677,7 +685,7 @@ function reach(words, { place, folders, key, work = newWork(), shadow = null, un
         const steps = inside ? inside.split('/') : [];
         if (steps.length > q.maxdepth) continue;
         const shownAt = (n) => (n === 0 ? start.typed : start.typed.replace(/\/$/, '') + '/' + steps.slice(0, n).join('/'));
-        const fileAt = (n, t) => ({ name: n === 0 ? abs.split('/').pop() : steps[n - 1], shown: shownAt(n), type: t });
+        const fileAt = (n, t) => ({ name: n === 0 ? abs.split('/').pop() : steps[n - 1], shown: shownAt(n), type: t, standIn });
         let skipped = false;
         for (let n = 0; q.prunes && n < steps.length && !skipped && !q.depthFirst; n++) skipped = evaluate(q.expr, fileAt(n, 'd'), () => {}, work).pruned;
         if (skipped) continue;

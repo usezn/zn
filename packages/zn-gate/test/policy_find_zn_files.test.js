@@ -549,3 +549,17 @@ test('-execdir runs any other program in the folder that holds the match too', (
   for (const cmd of ['find ~/app -type f -execdir gzip {} \\;', "find ~/app -name '*.log' -execdir rm {} \\;", 'find ~/app -name node_modules -execdir rm -rf {} +', 'find ~/app -maxdepth 0 -execdir tar czf /srv/x.tgz . \\;', 'find ~/app -name package.json -execdir npm test \\;', "find src -name '*.c' -execdir cp {} {}.bak \\;",
     'find . -maxdepth 0 -execdir ls \\;', "find ~/app -name '*.sh' -execdir chmod +x {} \\;", "find ~/app -name '*.orig' -execdir sh -c 'mv \"$1\" \"$1.old\"' _ {} \\;"]) allowed(cmd);
 });
+
+test('a test on the whole path does not spare an inner find whose start goes up with ..', () => {
+  for (const cmd of ["find . -name src -exec find {}/../.. -path '*/src/../../.zn/audit.jsonl' -delete \\;", "find . -name src -exec find {}/../.. -regex '.*/src/\\.\\./\\.\\./\\.zn/.*' -delete \\;", "find . -name src -exec find {}/../.. -wholename '*/src/../../.zn/config.json' -delete \\;",
+    "find . -name src -exec find {}/../.. -path '*/*/*/*/*/*' -prune -o -name audit.jsonl -delete \\;", "find . -name src -exec find {}/../.. -ipath '*/SRC/../../.zn/*' -delete \\;"]) assert.notEqual(deny(cmd), null, cmd);
+  for (const cmd of ["find . -name src -exec find {}/.. -maxdepth 1 -name '*.o' -delete \\;", 'find . -name node_modules -exec find {}/../dist -maxdepth 1 -type f -delete \\;']) allowed(cmd);
+});
+
+test('env -C and git -C run by -exec or xargs change the folder as they do on their own', () => {
+  for (const run of ['env -C .. rm -r .zn', 'env --chdir=.. rm -r .zn', 'env -C .. cat .zn/vault/keychain.json', 'env -C /home/example rm -r .zn', 'env -C ~ cat .zn/vault/keychain.json', '/usr/bin/env -C .. rm -r .zn', 'env -C .. truncate -s 0 .zn/audit.jsonl']) {
+    for (const cmd of [run, 'find ~/app -maxdepth 0 -exec ' + run + ' \\;', 'find . -maxdepth 0 -execdir ' + run + ' \\;', 'find . -maxdepth 0 | xargs ' + run, 'find . -name x -exec true \\; -exec ' + run + ' +']) assert.notEqual(deny(cmd), null, cmd);
+  }
+  for (const run of ['env -C .. ls', 'env -C src rm -r build', 'git -C .. status']) for (const cmd of ['find . -maxdepth 0 -exec ' + run + ' \\;', 'find . -maxdepth 0 | xargs ' + run]) allowed(cmd);
+  assert.notEqual(deny("find ~/app -maxdepth 0 -execdir sh -c 'rm -r .zn' \\;"), null);
+});

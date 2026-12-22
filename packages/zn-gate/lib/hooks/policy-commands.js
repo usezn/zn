@@ -30,16 +30,36 @@ module.exports = function policyCommands(deps) {
     FALLBACK_HEAVY_MAX, launcherCodes, BRACE_LAUNCHERS, WIN_SEPARATOR_BEFORE_WILDCARD_RE, WIN_SEPARATOR_READING, thisMachine,
   } = deps;
 
+/* For each word, whether it belongs to an env or git command: one of its own, or (unless `own`) one that find -exec or xargs runs. */
+function ofEnvOrGit(words, own = false) {
+  let seq = null;
+  let next = false; // the next word is the program that -exec runs
+  let xargs = false;
+  let inside = false;
+  return words.map((x) => {
+    if (x.seq !== seq) { seq = x.seq; next = xargs = inside = false; }
+    const text = String(x.text);
+    const isIt = /^(?:env|git)$/i.test(text.split('/').pop());
+    if ((next || xargs) && isIt) inside = !own;
+    else if (/^\\?;$/.test(text)) inside = false;
+    next = /^-(?:exec|ok)(?:dir)?$/.test(text);
+    if (/^xargs$/i.test(text.split('/').pop())) xargs = true;
+    return inside || /^(?:env|git)$/i.test(bareHead(x.head));
+  });
+}
+
 /* The words of the command that stand after a cd (or pushd, popd, env -C, git -C), as seq + text keys. */
 function wordsAfterCd(readings) {
   const keys = new Set();
   for (const words of readings) {
     let seen = false;
-    for (const x of words) {
+    const elsewhere = ofEnvOrGit(words);
+    for (let k = 0; k < words.length; k++) {
+      const x = words[k];
       if (seen && typeof x.text === 'string') keys.add(x.seq + ':' + x.text);
       const word = String(x.text).replace(/^[({]+/, '').toLowerCase();
       if (CD_CMDS.has(word) || word === 'popd' || word === 'pop-location') seen = true;
-      else if (/^(?:env|git)$/i.test(bareHead(x.head)) && /^(?:-C|--chdir(?:=.*)?)$/.test(String(x.text))) seen = true;
+      else if (elsewhere[k] && /^(?:-C|--chdir(?:=.*)?)$/.test(String(x.text))) seen = true;
     }
   }
   return keys;
@@ -1041,7 +1061,7 @@ function findZnFilesDenial(words, text, opts) {
   };
   // zn's folder as written and where it really is: the home folder, or ~/.zn itself, may be a link.
   const folders = [...new Set([path.join(home, '.zn'), path.join(realOf(home), '.zn'), ...(ctx.znHome ? [ctx.znHome] : [])].flatMap((f) => [clean(f), clean(realOf(f))]))];
-  const bases = opts.cdBases || { dirs: [], unknown: false };
+  const bases = opts.findBases || opts.cdBases || { dirs: [], unknown: false };
   // Variables set from a command that prints a folder zn can tell: X=$(echo ~), X=$(dirname ~/x).
   let homeVarsSet = null;
   const homeVars = () => {
@@ -1249,13 +1269,13 @@ function findZnFilesDenial(words, text, opts) {
           continue;
         }
         if (x.lost) { how = 'delete or change'; blind = 'text'; break; }
-        finds.push({ words: x.words, unread: () => x.unread(known), here: () => x.here });
+        finds.push({ words: x.words, standIn: x.standIn, unread: () => x.unread(known), here: () => x.here });
       }
     }
     for (const find of finds) {
       if (how) break;
       let read;
-      const hit = reachOf(find.words, { place, folders, key: (f) => keyOf(f), work, shadow, unread: () => (read === undefined ? (blind = read = find.unread()) : read), here: find.here });
+      const hit = reachOf(find.words, { place, folders, standIn: find.standIn, key: (f) => keyOf(f), work, shadow, unread: () => (read === undefined ? (blind = read = find.unread()) : read), here: find.here });
       if (!hit) continue;
       if (hit.slow) return TOO_SLOW_MESSAGE;
       how = hit.change ? 'delete or change' : (hit.read ? 'read' : null);
@@ -1524,6 +1544,8 @@ function bashDenialText(cmd, opts = {}) {
   // Each reading is followed on its own, so a cd counts once.
   opts.cdBases = cdBasesOf(readings, opts);
   {
+    // The folder of an env -C that -exec or xargs runs is not where the find starts.
+    opts.findBases = /(?:env|git)/i.test(text) && /(?:-exec|-ok|xargs)/i.test(text) ? cdBasesOf(readings, opts, true) : null;
     const findDeny = findZnFilesDenial(readings[0], text, opts);
     if (findDeny) return findDeny;
   }
@@ -2867,7 +2889,7 @@ function bareHead(h) {
 /* The directories a relative path in the command may be read from: the working directory and every place a cd in it
    may lead to (a cd that fails leaves the command where it was, so earlier places stay). `unknown` is set when a cd goes
    somewhere zn cannot follow (cd -, cd $DIR, cd $(...)); `moved` when the command has any cd at all. */
-function cdBasesOf(readings, opts) {
+function cdBasesOf(readings, opts, own = false) {
   const home = opts.home || os.homedir();
   const env = opts.env || process.env;
   const cwd = path.resolve(opts.cwd || process.cwd());
@@ -2880,6 +2902,7 @@ function cdBasesOf(readings, opts) {
     let bases = [cwd];
     // The places before the last cd: cd - and popd lead back there (every place visited stays in `all`).
     let before = null;
+    const elsewhere = ofEnvOrGit(words, own);
     for (let k = 0; k < words.length && !unknown; k++) {
       // Found by its text, not by the command's head, so { cd x; ... } and if cd x; then ... count too.
       // env -C DIR, env --chdir=DIR and git -C DIR run the rest of the command in DIR, like a cd.
@@ -2896,7 +2919,7 @@ function cdBasesOf(readings, opts) {
       }
       if (!CD_CMDS.has(word)) {
         const opt = words[k].text;
-        if (!/^(?:env|git)$/i.test(bareHead(words[k].head)) || !/^(?:-C|--chdir(?:=.*)?)$/.test(opt)) continue;
+        if (!elsewhere[k] || !/^(?:-C|--chdir(?:=.*)?)$/.test(opt)) continue;
         if (opt.startsWith('--chdir=')) chdir = opt.slice(8);
         else if (words[k + 1] && words[k + 1].seq === words[k].seq) chdir = words[k + 1].text;
         if (chdir === null || chdir === '') continue;
