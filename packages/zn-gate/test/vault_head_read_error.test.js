@@ -614,3 +614,135 @@ test('daemon: a record changed in the middle (tail and checkpoint intact) refuse
     assert.strictEqual(await c.sameSecretValue('K1', original), true, label + ': the secret is unchanged');
   }
 });
+
+/*
+ * A request refused because its audit record could not be written changes nothing: not in the
+ * running daemon, and so not in the vault that a flush or the shutdown saves. The failures are
+ * injected into the vault's own audit module, not into a function Node uses inside.
+ */
+function failHeadCheck() {
+  const real = audit.checkHead;
+  audit.checkHead = () => {
+    const e = new Error('EIO: i/o error, read'); e.code = 'EIO';
+    return { ok: false, readError: true, found: null, reason: 'the last record of the log cannot be read', error: e };
+  };
+  return () => { audit.checkHead = real; };
+}
+
+/* A daemon whose periodic flush the test runs by hand. */
+async function startWithFlush(t) {
+  process.env.ZN_HOME = tempDir(t, 'znvt-');
+  const created = await keychain.initIdentity({ passphrase: 'correct horse battery staple', workFactor: 10 });
+  const identity = created.identity || created;
+  const realSetInterval = global.setInterval;
+  let flush = null;
+  global.setInterval = (fn, ms, ...rest) => {
+    if (ms === 60000) flush = fn;
+    return realSetInterval(fn, ms, ...rest);
+  };
+  let srv;
+  try {
+    srv = await daemon.serve({ identity, ttlMs: 120000, idleMs: 120000, teamSyncMs: 0, confirm: async () => true });
+  } finally { global.setInterval = realSetInterval; }
+  assert.ok(flush, 'the periodic flush was found');
+  const c = clientMod.createClient({});
+  t.after(async () => { c.close(); await srv.close(); });
+  const { secretsFile, auditFile } = store.paths();
+  const vault = () => store.readEncrypted(secretsFile, identity);
+  // The flush saves through the write queue; a later queued write (mapToken) lets it finish first.
+  const flushNow = async () => { flush(); await c.mapToken('flush-wait', 'EMAIL', 'user@example.com'); };
+  return { c, srv, identity, vault, flushNow, secretsFile, file: auditFile };
+}
+
+const RESOLVES = [
+  ['for the secrets broker', { mode: 'proxy', allowHosts: ['api.example.com'] }, { purpose: 'http', host: 'api.example.com', placements: ['header'] }, 'http'],
+  ['for a hook', { mode: 'env' }, { destination: 'write_ignored' }, 'write_ignored'],
+];
+
+for (const [name, meta, request, reason] of RESOLVES) {
+  test('daemon: a resolve ' + name + ' refused by a read error leaves no trace in the vault, flushed or shut down', async (t) => {
+    const { c, srv, vault, flushNow, file } = await startWithFlush(t);
+    const value = 'value-' + crypto.randomBytes(8).toString('hex');
+    await c.setSecret('K1', value, meta);
+    await flushNow();
+    const before = await vault();
+    assert.strictEqual(before.secrets.K1.lastUsed, null);
+    const logBefore = fs.readFileSync(file);
+
+    let restore = failHeadCheck();
+    try {
+      await assert.rejects(c.resolve('p1', '__ZN_K1__', request), /not a sign that it was changed/);
+    } finally { restore(); }
+    await flushNow();
+    assert.deepStrictEqual(await vault(), before, 'the flush saves the vault as it was');
+    assert.ok(fs.readFileSync(file).equals(logBefore));
+
+    // Once the log can be read the same request works and leaves its use and its record.
+    assert.strictEqual(await c.resolve('p1', '__ZN_K1__', request), value);
+    await flushNow();
+    const after = await vault();
+    assert.match(after.secrets.K1.lastUsed, /^\d{4}-\d\d-\d\dT/);
+    const records = (await c.auditRead({})).events.filter((e) => e.secret === 'K1' && e.mode === 'resolve');
+    assert.deepStrictEqual(records.map((e) => e.decision + ':' + e.reason), ['allow:' + reason]);
+
+    // Refused again, and shut down while the log still cannot be read: nothing of that request is saved.
+    restore = failHeadCheck();
+    try {
+      await assert.rejects(c.resolve('p1', '__ZN_K1__', request), /not a sign that it was changed/);
+      await srv.close();
+    } finally { restore(); }
+    assert.deepStrictEqual(await vault(), after, 'the shutdown saves the vault as it was');
+  });
+}
+
+test('daemon: a masking call refused by a read error is refused again until its record can be written', async (t) => {
+  const { c } = await startWithFlush(t);
+  const claim = { agent: 'claude-code', tool: 'Read' };
+  const restore = failHeadCheck();
+  try {
+    await assert.rejects(c.maskInfo('p1', claim), /not a sign that it was changed/);
+    await assert.rejects(c.maskInfo('p1', claim), /not a sign that it was changed/);
+    await assert.rejects(c.maskSpans('p1', ['some text to look into'], claim), /not a sign that it was changed/);
+  } finally { restore(); }
+  await c.maskInfo('p1', claim);
+  await c.maskInfo('p1', claim);
+  const records = (await c.auditRead({})).events.filter((e) => e.reason === 'mask_text');
+  assert.strictEqual(records.length, 1);
+});
+
+test('daemon: a start that cannot record the adopted tail adopts nothing, and the next start records it', async (t) => {
+  process.env.ZN_HOME = tempDir(t, 'znvt-');
+  const created = await keychain.initIdentity({ passphrase: 'correct horse battery staple', workFactor: 10 });
+  const identity = created.identity || created;
+  const opts = { identity, ttlMs: 60000, idleMs: 60000, teamSyncMs: 0, confirm: async () => true };
+  const { secretsFile, auditFile } = store.paths();
+  const write = async (name) => {
+    const srv = await daemon.serve(opts);
+    const c = clientMod.createClient({});
+    try { await c.setSecret(name, 'value-' + crypto.randomBytes(8).toString('hex'), { mode: 'env' }); } finally { c.close(); await srv.close(); }
+  };
+  // The log goes on past an older copy of the vault, as after an unclean shutdown.
+  await write('K1');
+  const oldVault = fs.readFileSync(secretsFile);
+  await write('K2');
+  fs.writeFileSync(secretsFile, oldVault);
+  const logBefore = fs.readFileSync(auditFile);
+
+  const realAppend = audit.append;
+  audit.append = (event, o) => {
+    if (String(event.reason).startsWith('audit_tail_adopted')) { const e = new Error('ENOSPC: no space left on device, write'); e.code = 'ENOSPC'; throw e; }
+    return realAppend(event, o);
+  };
+  try {
+    await assert.rejects(daemon.serve(opts), (e) => /cannot be written \(ENOSPC\)/.test(e.message) && /stays locked/.test(e.message));
+  } finally { audit.append = realAppend; }
+  assert.ok(fs.readFileSync(secretsFile).equals(oldVault), 'the checkpoint is not moved without its record');
+  assert.ok(fs.readFileSync(auditFile).equals(logBefore), 'the audit log is unchanged');
+
+  const srv = await daemon.serve(opts);
+  const c = clientMod.createClient({});
+  t.after(async () => { c.close(); await srv.close(); });
+  const read = await c.auditRead({});
+  assert.strictEqual(read.ok, true, JSON.stringify(read));
+  assert.strictEqual(read.events.filter((e) => String(e.reason).startsWith('audit_tail_adopted')).length, 1);
+});

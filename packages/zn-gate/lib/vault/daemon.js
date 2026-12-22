@@ -516,9 +516,10 @@ function makeOps(state, ctl) {
     const who = String(o.agent) + '\0' + String(o.tool);
     const now = Date.now();
     if (maskAudited.has(who) && now - maskAudited.get(who) < MASK_AUDIT_EVERY_MS) return;
+    writeAudit({ mode: 'resolve', agent: o.agent, tool: o.tool, decision: 'allow', reason: 'mask_text' });
+    // Only after the record: a refused append must not let the next calls through without one.
     if (maskAudited.size > 256) maskAudited.clear();
     maskAudited.set(who, now);
-    writeAudit({ mode: 'resolve', agent: o.agent, tool: o.tool, decision: 'allow', reason: 'mask_text' });
   }
 
   /* The matcher over every value the masker looks for in one project: the stored secrets (backups are whole files, not
@@ -623,9 +624,10 @@ function makeOps(state, ctl) {
         return refuse('policy:http:placement', 'secret ' + inner + ' may only be sent where its settings allow (' + allowIn.join(', ') + '). Next step: the user can widen it with zn secret allow --in.');
       }
     }
+    // The audit record comes first: a refused append leaves the vault as it was.
+    await writeAudit({ secret: inner, mode: 'resolve', agent: o.agent, tool: o.tool, decision: 'allow', reason: purpose });
     s.lastUsed = new Date().toISOString();
     state.dirtySecrets = true;
-    await writeAudit({ secret: inner, mode: 'resolve', agent: o.agent, tool: o.tool, decision: 'allow', reason: purpose });
     return s.value;
   }
 
@@ -691,6 +693,7 @@ function makeOps(state, ctl) {
       if (BROKER_PURPOSES.includes(purpose)) return resolveFor(project, inner, purpose, o);
       let value = null;
       let org = null;
+      let used = null; // the stored secret whose use is noted once the audit record is written
       const agentId = typeof o.agent === 'string' ? o.agent : null;
       const asLocal = localOf;
       // names: the stored secrets the policy blocks (for a detected token, the
@@ -735,9 +738,11 @@ function makeOps(state, ctl) {
           if (eff && !['env', 'file'].includes(eff.mode) && dest === 'write_ignored') return refuse('policy:proxy_mode', PROXY_NOT_RESTORED);
           if (eff && eff.warn === true) org = { warn: true, warnReason: eff.warnReason };
         }
-        if (s) { value = s.value; s.lastUsed = new Date().toISOString(); state.dirtySecrets = true; }
+        if (s) { value = s.value; used = s; }
       }
+      // The audit record comes first: a refused append leaves the vault as it was.
       await writeAudit({ secret: inner, mode: 'resolve', agent: o.agent, tool: o.tool, decision: value === null ? 'deny' : 'allow', reason: value === null ? 'not_found' : (dest || purpose) });
+      if (used) { used.lastUsed = new Date().toISOString(); state.dirtySecrets = true; }
       // withPolicy: {value, policy, deny?, warn?, warnReason?, warnName?} instead of the bare value.
       return o.withPolicy === true ? Object.assign({ value, policy: RESOLVE_POLICY_VERSION }, value === null ? null : org) : value;
     },
@@ -1377,6 +1382,8 @@ async function serve(opts) {
   let unlockFailure = null;
   let readFailure = null;
   let adoptedRecords = 0;
+  let checkpointBefore = null; // the checkpoint an adoption replaces, until its record is written
+  let adoptionUnrecorded = false;
   await state.serial(async () => {
     // Check the log against the vault's checkpoint BEFORE the unlock record is
     // written: that record would otherwise continue from whatever tail is there.
@@ -1392,7 +1399,10 @@ async function serve(opts) {
         // before a crash or a restored secrets.age could save the newer checkpoint: adopt them.
         const tail = audit.lastRecord(state.paths.auditFile);
         const prior = state.secrets.auditHead;
-        if (tail && prior && Number.isInteger(tail.seq) && tail.seq > prior.seq) adoptedRecords = tail.seq - prior.seq;
+        if (tail && prior && Number.isInteger(tail.seq) && tail.seq > prior.seq) {
+          adoptedRecords = tail.seq - prior.seq;
+          checkpointBefore = prior;
+        }
         if (tail) state.secrets.auditHead = { seq: tail.seq, mac: tail.mac };
       }
     } catch (err) {
@@ -1409,14 +1419,23 @@ async function serve(opts) {
       // Every ordinary write stays refused until then (appendChecked).
       if (!state.secrets.auditTamper) {
         // Make every adoption visible in the log: those records were written but never checkpointed.
-        if (adoptedRecords > 0) appendChecked(state, { mode: 'unlock', decision: 'warn', reason: 'audit_tail_adopted_after_unclean_shutdown:' + adoptedRecords }, {});
+        if (adoptedRecords > 0) {
+          appendChecked(state, { mode: 'unlock', decision: 'warn', reason: 'audit_tail_adopted_after_unclean_shutdown:' + adoptedRecords }, {});
+          checkpointBefore = null;
+        }
         appendChecked(state, { mode: 'unlock', decision: 'allow', reason: 'ttl:' + Math.round(ttlMs / 60000) + 'm' }, {});
       }
     } catch (err) {
       unlockFailure = err;
+      // No record of the adoption, no adoption: the checkpoint goes back. Unless a tamper mark was stored (which has to
+      // be saved), nothing is written, so that the next start finds the same tail and records it.
+      if (checkpointBefore) {
+        state.secrets.auditHead = checkpointBefore;
+        adoptionUnrecorded = !state.secrets.auditTamper;
+      }
     } finally {
       // A start refused for a transient read error writes nothing, secrets.age included (see shutdown).
-      if (!isTransientRefusal(unlockFailure)) await state.saveSecrets();
+      if (!adoptionUnrecorded && !isTransientRefusal(unlockFailure)) await state.saveSecrets();
     }
   });
   if (unlockFailure) {
@@ -1425,6 +1444,10 @@ async function serve(opts) {
       await shutdown('error', { noRecord: true });
       const msg = unlockFailure.readError ? unlockFailure.message : readErrorText(unlockFailure);
       throw znError(CODES.LOCKED, msg + ' The vault stays locked until the log can be read.');
+    }
+    if (adoptionUnrecorded) {
+      await shutdown('error', { noRecord: true });
+      throw znError(CODES.LOCKED, 'the audit log cannot be written' + codeSuffix(unlockFailure) + ', so the vault stays locked. Nothing was changed. Next step: check the permissions and free space of ~/.zn/audit.jsonl, then try again.');
     }
     // The log cannot be continued (its last line is unreadable): do not leave a half-started daemon.
     await shutdown('error');

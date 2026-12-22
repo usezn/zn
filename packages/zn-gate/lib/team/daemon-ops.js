@@ -540,36 +540,40 @@ function makeTeamOps(ctx) {
         const s = await state.loadSecrets();
         if (!s.team) return { left: null, pending_files: removeLocalCopies() };
         if (!sameMembership(s.team, snap)) throw znError(CODES.POLICY_DENIED, 'the organization membership changed while leaving; run `zn team leave` again');
-        // The audit record comes first: a refused append leaves the vault as it was.
-        writeAudit({ mode: 'remove', decision: 'allow', reason: 'team_left' });
-        delete s.team;
-        markMembership(null);
-        s.teamGen = (Number.isInteger(s.teamGen) ? s.teamGen : 0) + 1;
-        delete s.orgApprovals;
         let revocation = { status: 'done', reason: told.done ? told.reason : null };
         let rec = null;
+        let list = null;
+        let dropped = [];
+        const at = new Date().toISOString();
         if (!told.done) {
-          const at = new Date().toISOString();
           rec = {
             org: t.org, org_name: t.org_name || null, install_id: t.install_id, api_base: t.api_base, install_token: t.install_token,
             since: at, last_try_at: at, last_error: printable(told.error, 200) || 'unknown', tries: 1,
             next_try_at: told.retryAfterSeconds ? new Date(Date.now() + told.retryAfterSeconds * 1000).toISOString() : null,
           };
-          const list = pendingList(s).filter((r) => !sameRevocation(r, rec));
+          list = pendingList(s).filter((r) => !sameRevocation(r, rec));
           list.push(rec);
           // The oldest records beyond the limit are dropped, but never silently: one audit record each, and a
           // warning in `zn team status` (revocations_dropped) for as long as a retry could have lasted.
-          const dropped = list.length > MAX_PENDING_REVOCATIONS ? list.splice(0, list.length - MAX_PENDING_REVOCATIONS) : [];
+          dropped = list.length > MAX_PENDING_REVOCATIONS ? list.splice(0, list.length - MAX_PENDING_REVOCATIONS) : [];
+          revocation = { status: 'pending', since: at, error: rec.last_error, give_up_at: new Date(Date.parse(at) + REVOCATION_GIVE_UP_MS).toISOString() };
+        }
+        // The audit records come first, all of them: a refused append leaves the vault as it was.
+        writeAudit({ mode: 'remove', decision: 'allow', reason: 'team_left' });
+        for (let i = 0; i < dropped.length; i += 1) writeAudit({ mode: 'remove', decision: 'error', reason: 'team_revocation_dropped' });
+        if (rec) writeAudit({ mode: 'set', decision: 'error', reason: 'team_revocation_pending' });
+        delete s.team;
+        markMembership(null);
+        s.teamGen = (Number.isInteger(s.teamGen) ? s.teamGen : 0) + 1;
+        delete s.orgApprovals;
+        if (rec) {
           s.pendingRevocations = list;
           if (dropped.length) {
             const prev = s.revocationsDropped && Number.isInteger(s.revocationsDropped.count) && Number.isFinite(Date.parse(s.revocationsDropped.last_at)) &&
               Date.now() - Date.parse(s.revocationsDropped.last_at) <= REVOCATION_GIVE_UP_MS ? s.revocationsDropped.count : 0;
             const last = dropped[dropped.length - 1];
             s.revocationsDropped = { count: prev + dropped.length, last_at: at, last_org: last.org || null, last_install_id: last.install_id || null };
-            for (let i = 0; i < dropped.length; i += 1) writeAudit({ mode: 'remove', decision: 'error', reason: 'team_revocation_dropped' });
           }
-          writeAudit({ mode: 'set', decision: 'error', reason: 'team_revocation_pending' });
-          revocation = { status: 'pending', since: at, error: rec.last_error, give_up_at: new Date(Date.parse(at) + REVOCATION_GIVE_UP_MS).toISOString() };
         }
         await state.saveSecrets();
         return { rec, out: { left: t.org, install_id: t.install_id, pending_files: removeLocalCopies(), revocation } };
