@@ -273,6 +273,10 @@ export function checkWorkflow(text) {
 export function checkDir(dir, pending = PENDING_ALERT) {
   const files = fs.readdirSync(dir).filter((f) => /\.ya?ml$/.test(f)).sort();
   const result = { checked: files.length, scheduled: [], pending: [], problems: [], lacking: [], stale: [] };
+  // An empty folder (for example a wrong path) would otherwise pass with nothing checked.
+  if (files.length === 0) {
+    result.problems.push({ file: '', reason: 'no .yml or .yaml workflow files found, so nothing was checked' });
+  }
   for (const f of files) {
     const r = checkWorkflow(fs.readFileSync(path.join(dir, f), 'utf8'));
     if (!r.scheduled) continue;

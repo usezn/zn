@@ -1,5 +1,6 @@
 // Tests of check-scheduled-failure-alerts.mjs. Run: node --test .github/scripts/check-scheduled-failure-alerts.test.mjs
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -337,6 +338,47 @@ test('a workflow without the alert job is not asked for the workflow-level block
   const r = checkWorkflow(workflow({ withAlert: false, topPerms: [] }));
   assert.equal(r.hasAlert, false);
   assert.deepEqual(r.problems, []);
+});
+
+test('checkDir fails an empty folder instead of passing with nothing checked', () => {
+  const dir = tree({});
+  const r = checkDir(dir, []);
+  assert.equal(r.checked, 0);
+  assert.equal(r.problems.length, 1);
+  assert.match(r.problems[0].reason, /nothing was checked/);
+});
+
+test('checkDir fails a folder that holds no workflow files', () => {
+  const dir = tree({ 'README.md': '# not a workflow', 'notes.txt': 'x' });
+  const r = checkDir(dir, []);
+  assert.equal(r.checked, 0);
+  assert.equal(r.problems.length, 1);
+});
+
+test('checkDir throws on a missing folder, so the command exits with an error', () => {
+  const dir = tree({});
+  assert.throws(() => checkDir(path.join(dir, 'missing')), /ENOENT/);
+});
+
+test('a workflow-level value that is neither read nor none fails, even when it is not write', () => {
+  const r = checkWorkflow(workflow({ topPerms: ['permissions:', '  contents: read', '  actions: maybe'] }));
+  assert.equal(r.hasAlert, true);
+  assert.ok(r.problems.some((p) => /explicit read-only form/.test(p)), r.problems.join(' | '));
+});
+
+test('the command exits 1 on a missing folder and on an empty folder, and 0 on a clean folder', () => {
+  const script = path.join(path.dirname(fileURLToPath(import.meta.url)), 'check-scheduled-failure-alerts.mjs');
+  const run = (dir) => spawnSync(process.execPath, [script, dir], { encoding: 'utf8' });
+  const missing = run(path.join(tree({}), 'missing'));
+  assert.equal(missing.status, 1);
+  assert.match(missing.stderr, /ENOENT/);
+  const empty = run(tree({}));
+  assert.equal(empty.status, 1);
+  assert.match(empty.stderr, /nothing was checked/);
+  // A temp folder would list every PENDING_ALERT entry as stale, so the clean case uses the repository's folder.
+  const clean = run(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'workflows'));
+  assert.equal(clean.status, 0);
+  assert.match(clean.stdout, /scheduled failure alerts OK/);
 });
 
 test('the workflows of this repository pass the check', () => {
