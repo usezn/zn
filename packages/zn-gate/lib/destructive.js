@@ -1052,15 +1052,22 @@ function dangerousPath(word) {
 }
 
 function dangerousPathAt(word, depth) {
-  let raw = String(word);
+  const typed = String(word);
   if ((PLATFORM || process.platform) === 'win32') {
     // MSYS, Cygwin, WSL, extended-length and admin-share spellings name the drive path; a device path that names no
     // drive could be any volume's root, so it counts as the root (fail closed).
-    const spelled = normalizeWin32Spelling(raw);
+    const spelled = normalizeWin32Spelling(typed);
     if (spelled.unresolved) return 'root';
-    raw = dropStreamsAndDots(spelled.text);
+    const mapped = dropStreamsAndDots(spelled.text);
+    // The word as typed is judged as well: /c/../etc is /etc in Git Bash, and C:/../etc is not.
+    const hit = mapped === typed ? '' : dangerousText(mapped, depth);
+    if (hit) return hit;
   }
-  let t = raw.replace(/\\/g, '/').replace(/\/{2,}/g, '/');
+  return dangerousText(typed, depth);
+}
+
+function dangerousText(text, depth) {
+  let t = text.replace(/\\/g, '/').replace(/\/{2,}/g, '/');
   if (!t) return '';
   // ~user is that user's home folder (~root is /root), as ~ is the home folder.
   const tilde = TILDE_USER_RE.exec(t);
@@ -2331,8 +2338,18 @@ function prefixScope(vars, words, raw) {
   return scope.overflow ? OVERFLOW : scope;
 }
 
-/* `cwd0` is the folder a cd or pushd earlier in the same command line moved to (null = unknown). A cd inside a pipeline or a background command runs in a subshell and does not count. */
+/* The commands of a line, in order. bash and sh split the value of an unquoted variable on blanks (X="/tmp /etc"; rm -rf $X is two
+   paths); zsh keeps it as one word (X="C:/Program Files"; rm -rf $X is one folder). The text does not say which shell runs it, so
+   a line where this makes a difference is read once each way, and either reading can refuse it. */
 function checkSegments(segs, depth, cwd0 = null, rc = 0) {
+  const line = { splits: false };
+  const hit = checkSegmentsAs(segs, depth, cwd0, rc, true, line);
+  return hit || !line.splits ? hit : checkSegmentsAs(segs, depth, cwd0, rc, false, line);
+}
+
+/* One reading of the line: with `split`, an unquoted variable is split on blanks, and line.splits is set when a value was.
+   `cwd0` is the folder a cd or pushd earlier in the same command line moved to (null = unknown). A cd inside a pipeline or a background command runs in a subshell and does not count. */
+function checkSegmentsAs(segs, depth, cwd0, rc, split, line) {
   let pipe = []; // the commands of the current pipeline: for each, its readings (one per value its variables may hold)
   let known = cwd0; // the folder reached so far: a chain, CWD_LOST, or null when unknown
   // A ( group runs in a subshell: a cd inside it does not move the folder of what follows the ). Each "(" saves the folder.
@@ -2342,7 +2359,8 @@ function checkSegments(segs, depth, cwd0 = null, rc = 0) {
   for (let seg of segs) {
     // Literal variables assigned earlier on the line are filled in (X=curl; $X url | sh). A variable an assignment may not
     // have changed (after &&, in an if, ...) holds each of its values, and every reading is checked.
-    const readings = shellVars.applyVariants(vars, seg.words, seg.sep, seg.opens || 0, seg.dollars || null);
+    const readings = shellVars.applyVariants(vars, seg.words, seg.sep, seg.opens || 0, (split && seg.dollars) || null);
+    if (vars.splits) line.splits = true;
     if (vars.overflow) return OVERFLOW;
     if (seg.sep === '(' && groups.length < MAX_SEGMENTS) groups.push(known);
     const segs1 = readings.map((words) => (words === seg.words ? seg : { ...seg, words }));

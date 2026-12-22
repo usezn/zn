@@ -571,7 +571,8 @@ function classifyResolved(abs, ctx) {
 // Windows spellings (/c/..., \\?\C:\..., \\localhost\c$\...) mapped to the drive form, so each one is classified like the
 // drive path it names. A device path that names no drive comes back unresolved and is refused. Only on win32.
 // opts.literal asks for the other reading: the text as a native tool opens it (/c/x/.env is C:\c\x\.env), not as Git Bash,
-// Cygwin or WSL map it. A tool path is judged under both readings (bothReadings); shell words get the mapped one first.
+// Cygwin or WSL map it. A path and a shell word are judged under both readings (pathReadings, bothReadings): the text does not
+// say which program opens it, and a reading left out is a protected file nobody looked at.
 // The long-path and NT object-manager forms (\\?\C:\x, \??\C:\x, \\?\UNC\host\share\x, \??\UNC\host\share\x) are first read as
 // the plain path (plainLongPath), so a share keeps the verdict of its plain \\host\share form and \??\UNC\localhost\c$\x is C:\x.
 // A device path that still names no drive (\\?\Volume{...}, \\.\PhysicalDrive0, \\?\GLOBALROOT\...) comes back unresolved and is
@@ -582,12 +583,23 @@ function winSpelled(text, opts) {
   return opts && opts.literal ? { text: plain, unresolved: false } : normalizeWin32Spelling(plain);
 }
 
+/**
+ * The options to judge `p` with, one entry per reading: `opts` (the mapped reading) and, on Windows, the literal one when it
+ * names another place. The variables are filled in first: $D/x with D=/mnt/c in the environment has two readings as well.
+ */
+function pathReadings(p, opts = {}) {
+  if (process.platform !== 'win32' || typeof p !== 'string' || opts.literal) return [opts];
+  const text = plainLongPath(expandEnv(expandHome(p, opts.home || os.homedir()), opts.env || process.env).text);
+  return normalizeWin32Spelling(text).text === text ? [opts] : [opts, { ...opts, literal: true }];
+}
+
 /** Runs `check(opts)` under the mapped reading of `p`, then under the literal one when the two differ; the first refusal wins. */
 function bothReadings(p, opts, check) {
-  const mapped = check(opts);
-  if (mapped) return mapped;
-  if (process.platform !== 'win32' || typeof p !== 'string' || normalizeWin32Spelling(p).text === p) return mapped;
-  return check({ ...opts, literal: true });
+  for (const o of pathReadings(p, opts)) {
+    const found = check(o);
+    if (found) return found;
+  }
+  return null;
 }
 const UNRESOLVED_MESSAGE = 'zn blocked this: the path is a Windows device or volume path that does not name a drive, so zn cannot tell whether it is ~/.zn or a protected file. ' +
   'Next step: use the drive path (C:\\...) instead, or ask the user to run it in their own terminal.';
@@ -1117,13 +1129,32 @@ function globOnDisk(abs, cmdBudget) {
   return dirs;
 }
 
-/** A typed word: a path, or a glob that could name one. */
-function classifyWord(text, opts = {}) {
+/** A typed word under one reading (see pathReadings): a path, or a glob that could name one. */
+function classifyWordOnce(text, opts = {}) {
   const c = classifyPath(text, opts);
   // A .env name behind a glob (app*/.env, src/*/.env): the shell expands it to real files, which cannot be read
   // through the pattern to see whether they hold values, so the glob's own classification decides.
   if (c && c.kind === 'dotenv' && GLOB_RE.test(String(text))) return globClass(text, opts) || c;
   return c || globClass(text, opts);
+}
+
+// The classes from the one that is refused most often to the one that is refused least often.
+const CLASS_ORDER = ['zn_state', 'unresolved', 'credential', 'agent_config', 'keyfile', 'dotenv'];
+
+/** The class of a typed word: the stricter one when its readings on Windows give two (a caller that decides on a word judges
+    each reading on its own instead, with pathReadings and classifyWordOnce). */
+function classifyWord(text, opts = {}) {
+  let best = null;
+  for (const o of pathReadings(text, opts)) {
+    const c = classifyWordOnce(text, o);
+    if (c && (!best || CLASS_ORDER.indexOf(c.kind) < CLASS_ORDER.indexOf(best.kind))) best = c;
+  }
+  return best;
+}
+
+/** Whether a typed word names a .env file under any of its readings. */
+function namesDotenv(text, opts = {}) {
+  return pathReadings(text, opts).some((o) => { const c = classifyWordOnce(text, o); return !!c && c.kind === 'dotenv'; });
 }
 
 /* Spend `n` looks on disk from a command's budget; true once the time or the looks are used up. */
@@ -1585,9 +1616,10 @@ const SHELL_PATCH_WRITES_RE = /^\*\*\* (?:(?:Add|Update) File|Move to): (.+)$/gm
     GPG_PROGRAMS, GPG_FOLDER_PROGRAMS, gpgReadOnlyCall, GPG_SECRET_EXPORT_RE, GPG_SECRET_EXPORT_MESSAGE,
     GPG_AGENT_WORD_RE, GPG_AGENT_HIDDEN_INPUT_RE, GPG_AGENT_RUN_OPTION_RE, GPG_AGENT_SAFE_CONTROL,
     GPG_AGENT_HIDDEN_INPUT_MESSAGE, ENV_REF_RE, keyOf, expandEnv, contextOf, homeRelClass, protectedElsewhere,
-    CD_READ_KINDS, ZN_STATE_NAME_RE, CRED_HOME_DIRS, CD_READ_EXTRA, CD_NOT_READ, winSpelled, bothReadings,
+    CD_READ_KINDS, ZN_STATE_NAME_RE, CRED_HOME_DIRS, CD_READ_EXTRA, CD_NOT_READ, winSpelled, pathReadings, bothReadings,
     UNRESOLVED_MESSAGE, resolvedOf, resolvedOrDeny, physicalDotDot, classifyPath, GLOB_RE, expandBraces, braceWords,
     braceShellWords, globClassEnd, globClassSource, globRegExp, GLOB_WORK_MAX, globClass, globOnDisk, classifyWord,
+    classifyWordOnce, namesDotenv,
     overBudget, NOT_A_FILE, readHead, credentialDenial, agentConfigDenial, loaderEnvWriteDenial,
     unprovenEnvWriteDenial, dotenvxGetDenial, dotenvUnseenWriteDenial, dotenvShellWriteDenial, INSTRUCTION_FILE_NAMES,
     instructionWriteNotice, INSTRUCTION_WRITERS, INSTRUCTION_DEST_LAST, commandWordAt, programWriteTargets,

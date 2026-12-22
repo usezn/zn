@@ -11,7 +11,7 @@
     "withPlatform"
   ],
   "sha256": {
-    "lib/destructive.js": "698bd9274fbfad10bc46c9debdcbe2906ad11f37d0dee96ce64502a27d4b52dd",
+    "lib/destructive.js": "550d5779fdb7440e794601fe5416006a99016923b68f1217da779550b14575b7",
     "lib/win-path.js": "375fb24b39f0be7a84e11caab684e8c5b097fe26673d1f091c8a4c18d1a07d74"
   }
 }

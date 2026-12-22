@@ -14,7 +14,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { assertLinear } = require('./helpers/time_ratio');
 
-const { checkCommand } = require('../lib/destructive');
+const { checkCommand, withPlatform } = require('../lib/destructive');
 const { MAX_VALUE } = require('../lib/shell-vars');
 
 const rule = (cmd) => { const r = checkCommand(cmd); return r.verdict === 'block' ? r.rule.replace('destructive:', '') : 'allow'; };
@@ -30,6 +30,30 @@ test('an unquoted variable in an argument is split on blanks', () => {
     'X="/tmp /etc"; sudo rm -rf $X',
     'X="/tmp /etc" && rm -rf $X',
   ]) assert.equal(rule(cmd), 'rm_root_home', cmd);
+});
+
+test('the value of an unquoted variable is also read as one word, as zsh keeps it', () => {
+  for (const platform of ['win32', 'linux', 'darwin']) {
+    withPlatform(platform, () => {
+      for (const cmd of [
+        'X="C:/Program Files"; rm -rf $X',
+        'X="C:/Program Files (x86)"; rm -rf ${X}',
+        'X="/mnt/c/Program Files"; rm -rf $X/*',
+        'export X="C:/Program Files"; sudo rm -rf $X',
+        'X="C:/Program Files" && rm -rf $X',
+        'X="C:/Program Files"; cd /tmp && rm -rf $X',
+        // Both readings of one line count: the second path of the split one is /etc.
+        'X="/tmp /etc"; rm -rf $X',
+      ]) assert.equal(rule(cmd), 'rm_root_home', platform + ': ' + cmd);
+      for (const cmd of [
+        'X="/tmp/my dir"; rm -rf $X',
+        'X="dist build"; rm -rf $X',
+        'X="/tmp/my dir"; mkdir -p $X && cd $X && rm -rf node_modules',
+        'X="C:/Program Files"; ls $X',
+        'X="-m pytest"; python $X tests',
+      ]) assert.equal(rule(cmd), 'allow', platform + ': ' + cmd);
+    });
+  }
 });
 
 test('a quoted variable stays one word, and an assignment value is not split', () => {

@@ -12,9 +12,9 @@ module.exports = function policyCommands(deps) {
   const {
     fs, os, path, outsideRel, loaderNameMentionedIn, shellDotenvWrite, OPAQUE_WRITE, znCommand, cliName, DIR_STACK_RE,
     expandHome, slash, GNUPG_DIR_REASON, GPG_FOLDER_PROGRAMS, gpgReadOnlyCall, gpgSecretExportDenial, keyOf,
-    expandEnv, contextOf, protectedElsewhere, credentialAfterCd, CD_READ_EXTRA, CD_NOT_READ, winSpelled,
-    UNRESOLVED_MESSAGE, resolvedOrDeny, physicalDotDot, classifyPath, expandBraces, braceShellWords, globRegExp,
-    classifyWord, readDenial, overBudget, keyFileDenial, credentialDenial, agentConfigDenial, unprovenEnvWriteDenial,
+    expandEnv, contextOf, protectedElsewhere, credentialAfterCd, CD_READ_EXTRA, CD_NOT_READ, winSpelled, pathReadings,
+    bothReadings, UNRESOLVED_MESSAGE, resolvedOrDeny, physicalDotDot, classifyPath, expandBraces, braceShellWords, globRegExp,
+    classifyWordOnce, namesDotenv, readDenial, overBudget, keyFileDenial, credentialDenial, agentConfigDenial, unprovenEnvWriteDenial,
     dotenvxGetDenial, dotenvShellWriteDenial, writtenByProgram, instructionWriteInWords, instructionWriteInPatch,
     scanFirstCommand, REDIRECT_OP_WORD_RE, GLUED_END_RE, RW_END_RE, REDIRECT_FD_PREFIX_RE, gluedRedirect,
     dequoteFragment, SIMPLE_COMMANDS_MAX, commandName, READ_ONLY_CMDS, ENV_FILE_OPTION_PROGRAMS, DOTENV_RUNNERS,
@@ -120,7 +120,7 @@ function envFileValueWords(words, opts) {
   const out = new Map();
   // Words that are the file of a dotenvx get: refused, but with the read message (get prints the values), not the write one.
   const getWords = new Set();
-  const isDotenvName = (t) => PLAIN_NAME_RE.test(t) && (() => { const c = classifyWord(t, opts); return !!c && c.kind === 'dotenv'; })();
+  const isDotenvName = (t) => PLAIN_NAME_RE.test(t) && namesDotenv(t, opts);
   let seq = null;
   let runner = false;
   // dotenvx: its -f / --env-file value is a read only for the run subcommand, which hands the values to the program it starts.
@@ -1284,7 +1284,11 @@ function bashDenialText(cmd, opts = {}) {
   // More distinct joined paths than zn judges (each adds two entries, backslash and slash forms, so 32 paths fill the 64-entry cap),
   // or a joined path too long to judge: refused, not checked in part.
   if (listed.over) return TOO_SLOW_MESSAGE;
-  for (const w of withGluedDotenvReadings(withEqualsReadings(listed), opts)) {
+  // Each word is judged with `view`, the options of one of its readings. On Windows a word such as /c/x names one place for Git
+  // Bash and WSL and another for PowerShell and cmd (pathReadings): it comes back at the end of the list for its literal
+  // reading, and either reading can refuse the command.
+  const queue = withGluedDotenvReadings(withEqualsReadings(listed), opts).map((w) => ({ w, view: opts }));
+  for (const { w, view } of queue) {
     // --flag=value carries a path too (--kubeconfig=~/.kube/config).
     let text = w.text;
     if (w.atFile) {
@@ -1317,12 +1321,14 @@ function bashDenialText(cmd, opts = {}) {
     const writing = !READ_ONLY_CMDS.has(w.head);
     // After a cd that leads, through a link, into .agents, a writing command works inside the hook folder.
     if (writing && opts.cdBases.agentsDir && !CD_CMDS.has(bareHead(w.head).toLowerCase())) return AGENTS_PROTECTED;
-    if (!classified.has(text)) {
+    if (view === opts) for (const o of pathReadings(text, opts)) if (o !== opts) queue.push({ w, view: o });
+    const seenAs = (view.literal ? 'literal' : 'mapped') + '\0' + text;
+    if (!classified.has(seenAs)) {
       if (globDeny && ++afterGlob > GLOB_NAME_LOOKAHEAD) return globDeny;
       if (overBudget(opts.budget, 1)) return TOO_SLOW_MESSAGE;
-      classified.set(text, classifyWord(text, opts));
+      classified.set(seenAs, classifyWordOnce(text, view));
     }
-    let c = classified.get(text);
+    let c = classified.get(seenAs);
     // A cd's own target is not written to (where the cd leads is followed by cdBasesOf).
     if ((writing || w.redirectTarget) && !CD_CMDS.has(bareHead(w.head).toLowerCase()) &&
         (!c || (c.kind !== 'zn_state' && c.kind !== 'agent_config'))) {
@@ -1356,7 +1362,7 @@ function bashDenialText(cmd, opts = {}) {
             'to the model. Give the absolute path of the file, for example `cat /absolute/path/to/config`, or use a cd that zn can follow, ' +
             'for example `cd app && cat config`.';
         }
-        const d = found.deny || denialOf(cc, text, opts);
+        const d = found.deny || denialOf(cc, text, view);
         if (/[*?[]/.test(text)) { globDeny = globDeny || d; continue; }
         // Nothing to refuse for this name: the words after it are still checked.
         if (d) return d;
@@ -1371,7 +1377,7 @@ function bashDenialText(cmd, opts = {}) {
       }
       continue;
     }
-    if (c.kind === 'zn_state') return denialOf(c, text, opts);
+    if (c.kind === 'zn_state') return denialOf(c, text, view);
     // A device path that names no drive: refused for a read, a write and a redirection alike (fail closed).
     if (c.kind === 'unresolved') return UNRESOLVED_MESSAGE;
     if (c.kind === 'agent_config') {
@@ -1389,12 +1395,7 @@ function bashDenialText(cmd, opts = {}) {
       let verdict;
       if (w.redirectTarget) {
         if (dotenvWrite === undefined) {
-          dotenvWrite = shellDotenvWrite(cmd, (t) => {
-            let k = classifyWord(t, opts);
-            const e = protectedElsewhere(t, opts);
-            if (e) k = e;
-            return !!k && k.kind === 'dotenv';
-          });
+          dotenvWrite = shellDotenvWrite(cmd, (t) => !protectedElsewhere(t, opts) && namesDotenv(t, opts));
         }
         // This reading found a redirection to the file that the scan did not: the two readings disagree, so the write is refused too.
         verdict = dotenvWrite.verdict || loaderNameMentionedIn(cmd) || OPAQUE_WRITE;
@@ -1414,7 +1415,7 @@ function bashDenialText(cmd, opts = {}) {
       if (verdict) return dotenvShellWriteDenial(verdict, text);
     }
     if (unprovenWrite && !w.redirectTarget) {
-      const read = c ? denialOf(c, text, opts) : null;
+      const read = c ? denialOf(c, text, view) : null;
       if (read) return read;
       if (opts.dotenvxGetWords && opts.dotenvxGetWords.has(w)) return dotenvxGetDenial(text);
       return unprovenEnvWriteDenial(text);
@@ -1423,9 +1424,9 @@ function bashDenialText(cmd, opts = {}) {
     // The gpg programs use their own home folder (gpg --homedir ~/.gnupg --list-keys); any other program naming it reads it.
     if (c.reason === GNUPG_DIR_REASON && GPG_FOLDER_PROGRAMS.has(programName(w.head)) && gpgReadOnlyCall(listed, w)) continue;
     let deny;
-    if (denied.has(text)) deny = denied.get(text);
-    else { deny = denialOf(c, text, opts); denied.set(text, deny); }
-    if (!deny && (c.kind === 'dotenv' || c.kind === 'keyfile')) deny = dotenvElsewhereDenial(text, opts, c.kind);
+    if (denied.has(seenAs)) deny = denied.get(seenAs);
+    else { deny = denialOf(c, text, view); denied.set(seenAs, deny); }
+    if (!deny && (c.kind === 'dotenv' || c.kind === 'keyfile')) deny = dotenvElsewhereDenial(text, view, c.kind);
     if (deny && /[*?[]/.test(text)) { globDeny = globDeny || deny; continue; }
     if (deny) return deny;
   }
@@ -1450,7 +1451,7 @@ const CONTAINER_HEADS = new Set(['docker', 'podman', 'nerdctl', 'docker-compose'
  */
 function withGluedDotenvReadings(words, opts) {
   let extra = null;
-  const isDotenv = (t) => { const c = t ? classifyWord(t, opts) : null; return !!c && c.kind === 'dotenv'; };
+  const isDotenv = (t) => Boolean(t) && namesDotenv(t, opts);
   const add = (w, t) => { (extra || (extra = [])).push({ ...w, text: t }); };
   for (const w of words) {
     if (w.git || typeof w.text !== 'string' || w.text.length > 4096) continue;
@@ -2496,8 +2497,11 @@ function gitObjectDenial(text, opts) {
   if (!m || /^[a-z][a-z0-9+.-]*:\/\//i.test(text)) return null;
   // git drops leading ./ from the path (HEAD:././.env is .env).
   const file = m[1].replace(/^(?:\.\/)+/, '');
-  const c = classifyPath(file, opts) || classifyPath(path.basename(file), opts);
-  if (!c || c.kind === 'agent_config') return null;
+  const c = bothReadings(file, opts, (o) => {
+    const k = classifyPath(file, o) || classifyPath(path.basename(file), o);
+    return k && k.kind !== 'agent_config' ? k : null;
+  });
+  if (!c) return null;
   return 'zn: ' + text + ' reads ' + path.basename(file) + ' from the git repository, and zn treats that file as holding secrets, ' +
     'so it was not read. If the repository holds real values in it, tell the user: they should be rotated and removed from the history.';
 }
@@ -2618,7 +2622,7 @@ function cdBasesOf(readings, opts) {
    or one read after a cd. Refused when zn cannot rule out that it reaches a .env file with values.
    The answer is kept per word: the places a cd leads to are the same for the whole command. */
 function dotenvElsewhereDenial(text, opts, kind = 'dotenv') {
-  const key = kind + '\0' + text;
+  const key = kind + (opts.literal ? '\0literal\0' : '\0mapped\0') + text;
   if (opts.elsewhere && opts.elsewhere.has(key)) return opts.elsewhere.get(key);
   const deny = dotenvElsewhereOf(text, opts, kind);
   if (opts.elsewhere) opts.elsewhere.set(key, deny);

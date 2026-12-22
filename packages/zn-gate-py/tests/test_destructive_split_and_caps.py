@@ -6,6 +6,7 @@ Mirrors packages/zn-gate/test/destructive_split_and_caps.test.js. Only fake exam
 
 import pytest
 
+from zn_gate import destructive
 from zn_gate.destructive import _MAX_VALUE, check_command
 from ._timing import assert_linear
 
@@ -31,6 +32,31 @@ def rule(cmd):
 )
 def test_unquoted_variable_argument_is_split(cmd):
     assert rule(cmd) == "rm_root_home"
+
+
+@pytest.mark.parametrize("platform", ["win32", "linux", "darwin"])
+def test_unquoted_variable_is_also_read_as_one_word(platform, monkeypatch):
+    """zsh keeps the value of an unquoted variable as one word."""
+    monkeypatch.setattr(destructive, "_PLATFORM", platform)
+    for cmd in (
+        'X="C:/Program Files"; rm -rf $X',
+        'X="C:/Program Files (x86)"; rm -rf ${X}',
+        'X="/mnt/c/Program Files"; rm -rf $X/*',
+        'export X="C:/Program Files"; sudo rm -rf $X',
+        'X="C:/Program Files" && rm -rf $X',
+        'X="C:/Program Files"; cd /tmp && rm -rf $X',
+        # Both readings of one line count: the second path of the split one is /etc.
+        'X="/tmp /etc"; rm -rf $X',
+    ):
+        assert rule(cmd) == "rm_root_home", cmd
+    for cmd in (
+        'X="/tmp/my dir"; rm -rf $X',
+        'X="dist build"; rm -rf $X',
+        'X="/tmp/my dir"; mkdir -p $X && cd $X && rm -rf node_modules',
+        'X="C:/Program Files"; ls $X',
+        'X="-m pytest"; python $X tests',
+    ):
+        assert rule(cmd) == "allow", cmd
 
 
 def test_quoted_variable_and_assignment_value_stay_one_word():

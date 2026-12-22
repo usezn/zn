@@ -34,6 +34,9 @@ const DECLARERS = new Set(['export', 'declare', 'typeset', 'readonly', 'local'])
 function newScope() {
   return {
     vars: new Map(), assignments: 0, expanded: 0, overflow: false, hasMulti: false,
+    // Whether an unquoted reference was split on a blank of its value: zsh keeps that value as one word, so the caller
+    // reads the line again without `dollars`.
+    splits: false,
     // Variables that may hold a value longer than MAX_VALUE: any use of one sets overflow.
     tooLong: new Set(),
     // The variables whose values come from the word list of a for/select loop (see MAX_LOOP_ALTERNATIVES).
@@ -46,7 +49,7 @@ function newScope() {
 
 /* A copy of a scope: a child shell starts from what the line had set so far, and what it assigns does not leak back. */
 function cloneScope(scope) {
-  const c = { ...scope, vars: new Map(), loopVars: new Set(scope.loopVars), tooLong: new Set(scope.tooLong) };
+  const c = { ...scope, splits: false, vars: new Map(), loopVars: new Set(scope.loopVars), tooLong: new Set(scope.tooLong) };
   for (const [name, alts] of scope.vars) c.vars.set(name, alts.slice());
   return c;
 }
@@ -87,6 +90,7 @@ function fieldsOf(scope, word, dollars, chosen) {
     const val = substitute(scope, m[0], chosen);
     if (!unquoted.has(m.index) || val === m[0]) { cur.push(val); continue; }
     const pieces = val.split(IFS_SPLIT_RE);
+    if (pieces.length > 1) scope.splits = true;
     cur.push(pieces[0]);
     for (let i = 1; i < pieces.length; i++) { fields.push(cur.join('')); cur = [pieces[i]]; }
   }
