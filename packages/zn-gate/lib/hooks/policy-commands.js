@@ -1236,8 +1236,18 @@ function findZnFilesDenial(words, text, opts) {
     const known = (root) => place(root, work) !== null;
     const finds = [{ words: (whole && whole.words) || expr.filter(Boolean), unread: () => endOf(nth, total).unread(known), here: () => endOf(nth, total).here }];
     // find ... -exec find ...: each find it runs is judged on its own.
-    if (expr.some((x) => /^-(?:exec|ok)(?:dir)?$/.test(x)) && expr.some((x) => FIND_PROGRAM_RE.test(x.split(/[\\/]/).pop()))) {
+    if (expr.some((x) => /^-(?:exec|ok)dir$/.test(x)) || (expr.some((x) => /^-(?:exec|ok)$/.test(x)) && expr.some((x) => FIND_PROGRAM_RE.test(x.split(/[\\/]/).pop())))) {
       for (const x of endOf(nth, total).nested) {
+        if (x.runs !== undefined) {
+          // find ~/app -execdir rm -r .zn: read as the same command run in the folder above ~/app.
+          const dirs = [...new Set(x.folders.flatMap((f) => (place(f, work) || { dirs: [] }).dirs))].filter((d) => d !== clean(cwd));
+          if (dirs.length > 20 || (opts.execdirDepth || 0) > 2) { how = 'delete or change'; blind = 'text'; break; }
+          for (const dir of dirs) {
+            const deny = bashDenialText(x.runs, { home: opts.home, env: opts.env, cwd: dir, execdirDepth: (opts.execdirDepth || 0) + 1 });
+            if (deny) return deny;
+          }
+          continue;
+        }
         if (x.lost) { how = 'delete or change'; blind = 'text'; break; }
         finds.push({ words: x.words, unread: () => x.unread(known), here: () => x.here });
       }

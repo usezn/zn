@@ -531,3 +531,21 @@ test('a depth limit of an inner find is not counted from the outer start when {}
   for (const cmd of ["find . -name src -exec find {}/.. -name '*.o' -delete \\;", 'find . -type d -name build -exec find {}/../obj -type f -delete \\;', 'find . -name src -exec find {}/../lib -type f -delete \\;', "find . -name src -exec find {}/.. -maxdepth 1 -name '*.md' \\;",
     "find . -maxdepth 1 -type d -exec find {} -maxdepth 1 -name '*.o' -delete \\;"]) allowed(cmd);
 });
+
+test('-execdir runs the inner find in the folder that holds the match', () => {
+  const at = (cmd, dir) => policy.bashDenial(cmd, { home: HOME, cwd: HOME + dir, env: { HOME } });
+  for (const cmd of ['find ~/app -maxdepth 0 -execdir find . -type f -delete \\;', 'find ~/app -execdir find -type f -delete \\;', 'find ~/app/ -okdir find . -type f -delete \\;', 'find "$HOME/app" -maxdepth 0 -execdir find . -type f -delete \\;', 'find ~/app -maxdepth 0 -execdir find ./ -name audit.jsonl -delete \\;',
+    'find ~/app -maxdepth 0 -execdir find .zn -type f -delete \\;', 'find ~/app -maxdepth 0 -execdir find ./.zn -maxdepth 1 -type f -delete \\;', 'find ../app -maxdepth 0 -execdir find . -type f -delete \\;', 'find ~ -name audit.jsonl -execdir find . -maxdepth 1 -type f -delete \\;', 'find ~ -mindepth 1 -execdir find . -maxdepth 1 -name audit.jsonl -delete \\;']) assert.notEqual(at(cmd, '/app'), null, cmd);
+  assert.notEqual(at('find .. -mindepth 1 -execdir find .. -type f -delete \\;', '/app/sub'), null);
+  assert.notEqual(at('find ../.. -mindepth 1 -execdir find .. -name audit.jsonl -delete \\;', '/app/a/b'), null);
+  assert.notEqual(at('find .. -mindepth 1 -execdir find .. -maxdepth 2 -name audit.jsonl -delete \\;', '/app/sub'), null);
+  for (const cmd of ['find src -type f -execdir find . -name "*.o" -delete \\;', "find . -execdir find . -name '*.o' -delete \\;", "find . -name src -execdir find -name '*.o' -delete \\;", "find src/lib -type d -execdir find .. -name '*.o' -delete \\;", "find ~/app/src -execdir find . -name '*.o' -delete \\;",
+    "find . -type d -name build -execdir find build -type f -delete \\;", "find ./src -execdir find {} -name '*.o' -delete \\;"]) assert.equal(at(cmd, '/app'), null, cmd);
+});
+
+test('-execdir runs any other program in the folder that holds the match too', () => {
+  for (const cmd of ['find ~/app -maxdepth 0 -execdir rm -r .zn \\;', 'find "$PWD" -maxdepth 0 -execdir rm -r .zn \\;', 'find ~/app/ -maxdepth 0 -okdir rm -rf ./.zn/vault \\;', 'find ~/app -maxdepth 0 -execdir rm -rf {}/../.zn \\;', 'find ../app -maxdepth 0 -execdir rm -r .zn +', 'find ~/app -maxdepth 0 -execdir truncate -s 0 .zn/audit.jsonl \\;',
+    'find ~/app -maxdepth 0 -execdir sh -c "rm -r .zn" \\;', 'find ~/app -maxdepth 0 -execdir cat .zn/vault/identity.age \\;', 'cd ~ && find app -maxdepth 0 -execdir rm -r .zn \\;', 'find ~ -maxdepth 1 -name app -execdir rm -r .zn \\;', 'find ~/app -maxdepth 0 -execdir sh -c "rm -r .z*" \\;', 'find ~/app -maxdepth 0 -exec true \\; -execdir rm -r .zn \\;']) assert.notEqual(deny(cmd), null, cmd);
+  for (const cmd of ['find ~/app -type f -execdir gzip {} \\;', "find ~/app -name '*.log' -execdir rm {} \\;", 'find ~/app -name node_modules -execdir rm -rf {} +', 'find ~/app -maxdepth 0 -execdir tar czf /srv/x.tgz . \\;', 'find ~/app -name package.json -execdir npm test \\;', "find src -name '*.c' -execdir cp {} {}.bak \\;",
+    'find . -maxdepth 0 -execdir ls \\;', "find ~/app -name '*.sh' -execdir chmod +x {} \\;", "find ~/app -name '*.orig' -execdir sh -c 'mv \"$1\" \"$1.old\"' _ {} \\;"]) allowed(cmd);
+});

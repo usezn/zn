@@ -399,6 +399,17 @@ function unreadWords(toks, sets, known) {
   return worst;
 }
 
+/** The folder that holds an outer start, where -execdir runs when the start itself matches; none for . and .., which run in place. */
+function folderOf(start) {
+  const v = start.v.replace(/^(.*[^/])\/+$/, '$1');
+  const cut = v.lastIndexOf('/');
+  const name = v.slice(cut + 1);
+  if (name === '.' || name === '..' || v === '/') return [];
+  // ~ and $DIR name a folder that is not in the text.
+  const up = cut < 0 ? (/[~$`]/.test(name) ? v + '/..' : '.') : /[$`]/.test(name) ? v + '/..' : v.slice(0, cut) || '/';
+  return [{ ...start, v: up }];
+}
+
 /**
  * The finds that a find runs with -exec and the like (`toks`: its words): { words, unread, here } as printedGoesTo gives them, or { lost } when zn
  * cannot tell where one starts. {} as a starting point is any file of the outer find, so its own starting points stand for it.
@@ -421,7 +432,21 @@ function findsInside(toks, sets) {
   let runAt = 0;
   for (let i = outer.end; i < toks.length; i++) {
     const { v } = toks[i];
-    if (EXEC.has(v)) { run = v; runAt = i; continue; }
+    if (EXEC.has(v)) {
+      run = v;
+      runAt = i;
+      // Any other program that -execdir runs: its text, and the highest folders it can run in.
+      if (/dir$/.test(v)) {
+        let to = i + 1;
+        while (to < toks.length && toks[to].v !== ';' && !(toks[to].v === '+' && toks[to - 1].v === '{}')) to++;
+        const cmd = toks.slice(i + 1, to);
+        if (cmd.length && !cmd.some((t) => FIND_PROGRAM_RE.test(t.v.split(/[\\/]/).pop()))) {
+          if (out.length >= 50) { out.push({ lost: true }); return out; }
+          out.push({ runs: cmd.map((t) => t.raw.split('{}').join('./x')).join(' '), folders: [...roots, ...roots.flatMap(folderOf)].map((t) => t.v) });
+        }
+      }
+      continue;
+    }
     if (!run) continue;
     if (v === ';' || (v === '+' && toks[i - 1].v === '{}')) { run = null; continue; }
     if (!FIND_PROGRAM_RE.test(v.split(/[\\/]/).pop())) continue;
@@ -439,7 +464,13 @@ function findsInside(toks, sets) {
       return v === '{}' ? roots : [...roots.map((x) => ({ ...x, up: up || x.up, v: v.split('{}').join(x.v), raw: v.split('{}').join(x.raw) })), ...roots];
     });
     if (starts.length > 500 || starts.some((t) => t.v.length > 5000)) { out.push({ lost: true }); return out; }
-    if (/dir$/.test(run)) starts = given.length ? [...starts, ...(given.some((t) => !/^(?:[/~]|\{\}$)/.test(t.v)) ? roots : [])] : [...roots];
+    // -execdir runs in the folder that holds the match: the one above an outer start when the start itself matches, or any one below it.
+    if (/dir$/.test(run)) {
+      const relative = (given.length ? given : [dot]).filter((t) => !/^[/~]/.test(t.v) && !t.v.includes('{}'));
+      const folders = relative.length ? [...roots, ...roots.flatMap(folderOf)] : [];
+      starts = [...starts, ...relative.flatMap((t) => folders.map((x) => ({ ...x, up: true, open: x.open || t.open, dyn: x.dyn || t.dyn, v: t.v === '.' ? x.v : x.v + '/' + t.v, raw: t.v === '.' ? x.raw : x.raw + '/' + t.raw })))];
+    }
+    if (starts.length > 500 || starts.some((t) => t.v.length > 5000)) { out.push({ lost: true }); return out; }
     // The start put there is the highest one. With .. a lower match gives a lower start, so a depth counted from this one says nothing.
     const depthless = starts.some((t) => t.up);
     const tests = inner.slice(own.end).map((t, n, list) => (depthless && n && list[n - 1].v === '-maxdepth' && /^\d+$/.test(t.v) ? { ...t, v: '99999', raw: '99999' } : t));
