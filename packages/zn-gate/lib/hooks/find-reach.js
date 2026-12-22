@@ -47,6 +47,9 @@ const LISTERS = new Set(['ls', 'stat', 'du', 'wc', 'echo', 'printf', 'basename',
 const READERS = new Set(['cat', 'grep', 'egrep', 'fgrep', 'head', 'tail', 'jq', 'diff', 'cmp', 'cut', 'strings', 'od', 'hexdump', 'tr', 'nl', 'column', 'comm', 'tac', 'rev', 'paste', 'fold']);
 // Programs that may stand in a pipe, where they are given text and not files: an option or a second file could make them write.
 const FILTERS = new Set(['sort', 'uniq', 'sed', 'rg', 'xxd', 'less', 'more']);
+// Long options of a reader that take their value after an = sign: they choose files or shape the output, and write nothing.
+const GREP_VALUES = /^--(?:include|exclude|exclude-dir|color)=[^$`{}\u0001]*$/;
+const VALUE_OPTIONS = { grep: GREP_VALUES, egrep: GREP_VALUES, fgrep: GREP_VALUES, stat: /^--(?:format|printf)=[^$`{}\u0001]*$/, ls: /^--(?:color|time-style|sort)=[^$`{}\u0001]*$/ };
 const SHELL_WORDS = new Set(['do', 'then', 'else', 'if', 'elif', 'while', 'until', '!', '{']);
 // Programs that change a folder itself and not what it holds, unless they are told to go into it.
 const ONE_AT_A_TIME = new Set(['rm', 'unlink', 'rmdir', 'truncate', 'chmod', 'chown', 'chattr', 'touch', 'tee', 'dd']);
@@ -110,7 +113,7 @@ function afterXargs(words, k) {
   while (k < words.length && words[k].startsWith('-')) {
     const w = words[k];
     const value = words[k + 1];
-    if (/^-[0rt]$|^--(?:null|no-run-if-empty|verbose)$/.test(w)) k++;
+    if (/^-(?:[0rt]+|[nPL]\d+|I\{\})$|^--(?:null|no-run-if-empty|verbose)$/.test(w)) k++;
     else if (/^-[nPL]$/.test(w) && /^\d+$/.test(value || '')) k += 2;
     else if (w === '-I' && value === '{}') k += 2;
     else if (w === '-d' && (value === '\\n' || value === '\n')) k += 2;
@@ -149,7 +152,7 @@ function commandKind(words, how = 'args', shadow = null) {
   const rest = words.slice(k + 1);
   if (!args && FILTERS.has(name)) return writesWith(name, rest) ? 'change' : 'list';
   if (!LISTERS.has(name) && !READERS.has(name)) return unknown();
-  if (args && rest.some((x) => /^-./.test(x) && !/^-[A-Za-z0-9]{1,8}$|^--(?:[a-z][a-z-]*)?$/.test(x))) return 'other';
+  if (args && rest.some((x) => /^-./.test(x) && !/^-[A-Za-z0-9]{1,8}$|^--(?:[a-z][a-z-]*)?$/.test(x) && !(Object.hasOwn(VALUE_OPTIONS, name) && VALUE_OPTIONS[name].test(x)))) return 'other';
   return LISTERS.has(name) ? 'list' : 'read';
 }
 

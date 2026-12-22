@@ -445,3 +445,17 @@ test("zn's folder is found where it really is when the home folder, or ~/.zn its
     fs.rmSync(base, { recursive: true, force: true });
   }
 });
+
+test('a value written against its option is read in the few exact forms, and only with a reader', () => {
+  for (const cmd of ['xargs -n1 basename', 'xargs -n1 ls', 'xargs -P4 grep foo', 'xargs -L1 wc -l', 'xargs -I{} ls {}', 'xargs -I{} grep -l foo {}', 'xargs -P4 -n50 grep -l foo']) allowed('find ~ -type f | ' + cmd);
+  for (const cmd of ['xargs -0r ls -l', 'xargs -r0 wc -l', 'xargs -0rt ls', 'xargs -0 -n1 ls']) allowed('find ~ -type f -print0 | ' + cmd);
+  for (const cmd of ["grep --include=*.py foo {} +", "grep --include='*.py' foo {} +", 'grep --exclude=*.o --exclude-dir=.git -r foo {} +', 'egrep --color=never foo {} +', 'fgrep --color=auto foo {} +', 'stat --format=%s {} +', "stat --printf='%s %n\\n' {} +",
+    'ls --color=never -l {} +', 'ls --time-style=long-iso -l {} +', 'ls --sort=size {} +']) allowed('find ~ -type f -exec ' + cmd);
+  // The same forms in front of a program that changes files, and forms that only look like them.
+  for (const cmd of ['xargs -n1 rm', 'xargs -L1 rm', 'xargs -0r sed -i s/a/b/', 'xargs -r0 rm', 'xargs -0rt gzip', 'xargs -I{} mv {} /x', 'xargs -I{} rm {}', 'xargs -P4 -n1 tee', 'xargs -P4 rm', 'xargs -n1 ./ls', 'xargs -n1 uniq',
+    'xargs -n1x ls', 'xargs -n ls', 'xargs -I% ls %', 'xargs -I{}x ls', 'xargs -I{a,b} ls', 'xargs -Ils rm ls', 'xargs -0rE ls', 'xargs -0E ls', 'xargs -0I{} ls {}', 'xargs -P$N ls', 'xargs -n$(echo 1) ls', 'xargs -s9 ls', 'xargs -d, ls', 'xargs -a/srv/l ls', 'xargs --max-args=1 ls',
+    'xargs grep --include=$X foo', 'xargs grep --include=`echo x` foo', 'xargs grep --include=*.{py,js} foo', 'xargs grep --file=/srv/l foo', 'xargs stat --format=$F', 'xargs ls --include=x', 'xargs cat --format=x', 'xargs wc --files0-from=/srv/l', 'xargs gzip --color=never', 'xargs sort --output=/srv/l']) {
+    assert.notEqual(deny('find ~ -type f | ' + cmd), null, cmd);
+  }
+  for (const cmd of ['ls --color=never {} + | xargs rm', 'stat --format=%n {} + | xargs -n1 rm', 'grep --include=*.py -l foo {} + > /srv/l']) assert.notEqual(deny('find ~ -type f -exec ' + cmd), null, cmd);
+});
