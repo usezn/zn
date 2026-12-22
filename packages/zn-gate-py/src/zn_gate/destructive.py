@@ -208,7 +208,7 @@ _SUBST_NAME_RE = re.compile(_SUBST_NAME, _A)
 
 
 def _download_subst(text: str) -> bool:
-    read: set = set()
+    read: Set[int] = set()
     for opener in _SUBST_OPEN_RE.finditer(text):
         at = _SUBST_SPACE_RE.match(text, opener.end()).end()  # type: ignore[union-attr]
         if _SUBST_NAME_RE.match(text, at):
