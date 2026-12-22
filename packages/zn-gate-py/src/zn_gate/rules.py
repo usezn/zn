@@ -1179,10 +1179,10 @@ def _join_line_break(m: 're.Match[str]') -> str:
     return run
 
 
-_JSON_ESCAPE_RE = re.compile(r'(?<!\\)\\+(?:[nrtfb]|u(?!00(?:07|1[bB]|9[b-dB-D]))[0-9a-fA-F]{4})')
+_JSON_ESCAPE_RE = _rc(r'(?<!\\)\\+(?:[nrtfb]|u(?!00(?:07|1[bB]|9[b-dB-D]))[0-9a-fA-F]{4})')
 # Such an escape right before a letter or a digit, or before what a view removes: the only texts that read
 # differently (see JSON_ESCAPE_HINT_RE in lib/invisible.js).
-_JSON_ESCAPE_HINT_RE = re.compile(r'\\(?:[nrtfb]|u[0-9a-fA-F]{4})(?:[A-Za-z0-9\x1b]|[^\x00-\x7e]|\\(?:u00|x1|03))')
+_JSON_ESCAPE_HINT_RE = _rc(r'\\(?:[nrtfb]|u[0-9a-fA-F]{4})(?:[A-Za-z0-9\x1b]|[^\x00-\x7e]|\\(?:u00|x1|03))')
 
 
 def _json_escape_space(m: re.Match) -> str:
@@ -2826,7 +2826,7 @@ def redact_secrets(text: str) -> Tuple[str, List[Dict[str, Any]]]:
     return _run_chain(_credentials_chain, text)
 
 
-_NAMED_VALUE_MARK_RE = re.compile(r'(\[REDACTED_[A-Z_]+\])"\Z')
+_NAMED_VALUE_MARK_RE = _rc(r'(\[REDACTED_[A-Z_]+\])"\Z')
 
 
 def redact_named_value(name: str, value: str) -> Optional[str]:
