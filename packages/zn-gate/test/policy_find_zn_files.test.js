@@ -563,3 +563,8 @@ test('env -C and git -C run by -exec or xargs change the folder as they do on th
   for (const run of ['env -C .. ls', 'env -C src rm -r build', 'git -C .. status']) for (const cmd of ['find . -maxdepth 0 -exec ' + run + ' \\;', 'find . -maxdepth 0 | xargs ' + run]) allowed(cmd);
   assert.notEqual(deny("find ~/app -maxdepth 0 -execdir sh -c 'rm -r .zn' \\;"), null);
 });
+
+test('code that env -C hands to a shell is read in the folder env -C enters', () => {
+  for (const cmd of ["env -C .. sh -c 'rm -r .zn'", 'env -C .. sh -c "rm -r .zn"', "env --chdir=.. bash -c 'cat .zn/vault/keychain.json'", "find . -maxdepth 0 -exec env -C .. sh -c 'rm -r .zn' \\;", "find . -maxdepth 0 | xargs env -C .. sh -c 'rm -r .zn'", "env -C .. sh -c 'find . -type f -delete'"]) assert.notEqual(deny(cmd), null, cmd);
+  for (const cmd of ["env -C .. sh -c 'ls'", "env -C src sh -c 'rm -rf build'", "env -C src bash -c 'npm test && rm -rf dist'", "git -C src -c core.pager=cat log"]) allowed(cmd);
+});

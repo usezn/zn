@@ -1486,6 +1486,19 @@ function bashDenialText(cmd, opts = {}) {
       const deny = bashDenialOf(code, { ...opts, depth: depth + 1 });
       if (deny) return deny;
     }
+    // env -C .. sh -c 'rm -r .zn': the code runs in the folder that env -C enters.
+    if (readings.some((r) => { const at = ofEnvOrGit(r); return r.some((x, k) => at[k] && /^(?:-C|--chdir(?:=.*)?)$/.test(String(x.text))); })) {
+      const here = path.resolve(opts.cwd || process.cwd());
+      const dirs = cdBasesOf(readings, opts).dirs.filter((d) => path.resolve(d) !== here);
+      if (dirs.length > 20) return TOO_MANY_MESSAGE;
+      for (const cwd of dirs) {
+        for (const code of codes) {
+          if (overBudget(opts.budget, 5)) return TOO_SLOW_MESSAGE;
+          const deny = bashDenialOf(code, { ...opts, ctx: undefined, cdBases: undefined, findBases: undefined, cwd, depth: depth + 1 });
+          if (deny) return deny;
+        }
+      }
+    }
   }
   // Inside $( ) or backticks the text is not split into simple commands, so
   // every word of it is checked on its own, as if it were a word of the command.
