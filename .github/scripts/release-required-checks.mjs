@@ -2,7 +2,7 @@
 // The checks a release commit must have passed before it is tagged.
 //
 // The list lives in .github/release-required-checks.txt (one check name per line, "#" starts a comment).
-// It is the union of the checks the main and next rulesets require. Two commands:
+// It holds checks the main and next rulesets require (the list file says which are left out). Two commands:
 //
 //   node .github/scripts/release-required-checks.mjs lint [list-file] [workflows-dir]
 //     Fails when a name in the list matches no job name in the workflows, so a renamed job breaks loudly
