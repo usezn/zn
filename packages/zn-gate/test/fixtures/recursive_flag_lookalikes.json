@@ -1,0 +1,15 @@
+{
+  "note": "Read by the Node and the Python tests, which must give the same answer. Text only, nothing here is run.",
+  "cases": [
+    { "command": "rd /s /q C:\\", "verdict": "block" },
+    { "command": "rd /S /q C:\\", "verdict": "block" },
+    { "command": "rd /\u017f /q C:\\", "verdict": "block" },
+    { "command": "rd /\u017f /q C:\\Users\\alice", "verdict": "block" },
+    { "command": "Remove-Item -recurse C:\\Users\\alice", "verdict": "block" },
+    { "command": "Remove-Item -recur\u017fe C:\\Users\\alice", "verdict": "block" },
+    { "command": "Remove-Item -REC\u017f C:\\Users\\alice", "verdict": "allow" },
+    { "command": "rd /\u017f /q build-sample", "verdict": "allow" },
+    { "command": "Remove-Item -recur\u017fe build-sample", "verdict": "allow" },
+    { "command": "rd /\u212a C:\\", "verdict": "allow" }
+  ]
+}
