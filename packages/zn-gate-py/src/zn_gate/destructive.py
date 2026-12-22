@@ -32,7 +32,7 @@ from typing import Any, Callable, Dict, FrozenSet, List, NamedTuple, Optional, P
 from .rules import Assessment
 from .win_path import drop_streams_and_dots, normalize_win32_spelling
 
-COMMAND_RULES_VERSION = "2026-12-14.2"
+COMMAND_RULES_VERSION = "2026-12-22.2"
 
 _REASONS = {
     "rm_root_home": "it deletes the home folder, the filesystem root or a system folder, recursively",
@@ -1804,7 +1804,7 @@ def _recursive_flag(w: str, head: str) -> bool:
 
 
 def _is_cmd_flag(w: str, head: str) -> bool:
-    return head in _CMD_HEADS and re.match(r"^/[sqfaA]\Z", w) is not None
+    return head in _CMD_HEADS and re.match(r"^/[sqfa]\Z", w, re.I | re.ASCII) is not None
 
 
 def _operands(args: List[str], head: str) -> List[str]:
