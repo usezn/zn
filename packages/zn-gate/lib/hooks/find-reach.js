@@ -2,7 +2,7 @@
 
 /*
  * Works out whether a `find` command can reach the files zn keeps in its own folder (~/.zn: the vault, the settings and the
- * audit log), and with which action. Nothing is run and the disk is not read: the expression is evaluated on the names of
+ * audit log), and with which action. Nothing is run and this module does not read the disk: the expression is evaluated on the names of
  * those files. A test zn cannot work out (a date, an owner, a variable) counts as "may be true", so it never hides a file.
  */
 
@@ -23,6 +23,8 @@ const ENTRIES = [
 ];
 // What opens the vault: not read through a find that points at it.
 const KEY_FILE_RE = /\.age$|^vault\/keychain\.json$|^run\/session\.key$/;
+
+const KEY_FOLDERS = new Set(['', 'vault', 'run']);
 
 const FIND_PROGRAM_RE = /^(?:g?find|bfs)(?:\.exe)?$/i;
 const ONE_ARG = new Set(['-amin', '-anewer', '-atime', '-cmin', '-cnewer', '-context', '-ctime', '-fstype', '-gid', '-group', '-ilname', '-inum',
@@ -47,9 +49,20 @@ const LISTERS = new Set(['ls', 'stat', 'du', 'wc', 'echo', 'printf', 'basename',
 const READERS = new Set(['cat', 'grep', 'egrep', 'fgrep', 'head', 'tail', 'jq', 'diff', 'cmp', 'cut', 'strings', 'od', 'hexdump', 'tr', 'nl', 'column', 'comm', 'tac', 'rev', 'paste', 'fold']);
 // Programs that may stand in a pipe, where they are given text and not files: an option or a second file could make them write.
 const FILTERS = new Set(['sort', 'uniq', 'sed', 'rg', 'xxd', 'less', 'more']);
-// Long options of a reader that take their value after an = sign: they choose files or shape the output, and write nothing.
-const GREP_VALUES = /^--(?:include|exclude|exclude-dir|color)=[^$`{}\u0001]*$/;
-const VALUE_OPTIONS = { grep: GREP_VALUES, egrep: GREP_VALUES, fgrep: GREP_VALUES, stat: /^--(?:format|printf)=[^$`{}\u0001]*$/, ls: /^--(?:color|time-style|sort)=[^$`{}\u0001]*$/ };
+// Long options zn reads after a reader or a lister, by their whole name (a shortened one is not read): those without a value ...
+const LONG = (words) => new RegExp('^--(?:' + words.split(' ').join('|') + ')$');
+const GREP_LONG = LONG('ignore-case invert-match word-regexp line-regexp count files-with-matches files-without-match quiet silent no-messages only-matching line-number ' +
+  'with-filename no-filename recursive dereference-recursive text null extended-regexp fixed-strings basic-regexp perl-regexp color');
+const SUM_LONG = LONG('binary text tag zero');
+const LONG_OPTIONS = { grep: GREP_LONG, egrep: GREP_LONG, fgrep: GREP_LONG, ls: LONG('all almost-all human-readable reverse recursive color full-time group-directories-first directory inode size numeric-uid-gid no-group'),
+  stat: LONG('terse dereference'), du: LONG('all bytes summarize human-readable total apparent-size'), wc: LONG('lines words chars bytes max-line-length'), cat: LONG('number number-nonblank show-all show-ends show-tabs squeeze-blank'),
+  head: LONG('quiet silent verbose'), tail: LONG('quiet silent verbose'), jq: LONG('raw-output compact-output'), diff: LONG('brief recursive unified'), basename: LONG('multiple zero'),
+  md5sum: SUM_LONG, sha1sum: SUM_LONG, sha256sum: SUM_LONG, sha512sum: SUM_LONG, b2sum: SUM_LONG };
+// ... and those with a value written after an = sign. They choose files or shape the output, and write nothing.
+const VALUED = (words) => new RegExp('^--(?:' + words.split(' ').join('|') + ')=[^$`{}\\u0001]*$');
+const GREP_VALUES = VALUED('include exclude exclude-dir color max-count binary-files directories');
+const VALUE_OPTIONS = { grep: GREP_VALUES, egrep: GREP_VALUES, fgrep: GREP_VALUES, stat: VALUED('format printf'), ls: VALUED('color sort time time-style block-size ignore hide') };
+const readsOption = (name, x) => /^-[A-Za-z0-9]{1,8}$|^--$/.test(x) || [LONG_OPTIONS, VALUE_OPTIONS].some((t) => Object.hasOwn(t, name) && t[name].test(x));
 const SHELL_WORDS = new Set(['do', 'then', 'else', 'if', 'elif', 'while', 'until', '!', '{']);
 // Programs that change a folder itself and not what it holds, unless they are told to go into it.
 const ONE_AT_A_TIME = new Set(['rm', 'unlink', 'rmdir', 'truncate', 'chmod', 'chown', 'chattr', 'touch', 'tee', 'dd']);
@@ -152,8 +165,63 @@ function commandKind(words, how = 'args', shadow = null) {
   const rest = words.slice(k + 1);
   if (!args && FILTERS.has(name)) return writesWith(name, rest) ? 'change' : 'list';
   if (!LISTERS.has(name) && !READERS.has(name)) return unknown();
-  if (args && rest.some((x) => /^-./.test(x) && !/^-[A-Za-z0-9]{1,8}$|^--(?:[a-z][a-z-]*)?$/.test(x) && !(Object.hasOwn(VALUE_OPTIONS, name) && VALUE_OPTIONS[name].test(x)))) return 'other';
+  if (args && rest.some((x) => /^-./.test(x) && !readsOption(name, x))) return 'other';
+  if (rest.some((x) => /^--f/.test(x)) && /^(?:wc|du)$/.test(name)) return 'other'; // --files0-from: a list of files to open
   return LISTERS.has(name) ? 'list' : 'read';
+}
+
+// What may take the names a find prints through a pipe: the whole list of its words has to fit one of these forms.
+// Each entry reads one word (an option with its value counts as two); `more`: how many other words it may have.
+const PIPE_FORMS = {
+  sort: { one: /^-(?:[rnuhVfbz]+|[rnuhVfbz]*k\d[\d.,rnuhVfbz]*|t.)$/, two: { '-k': /^\d[\d.,rnuhVfbz]*$/, '-t': /^(?:.|\\[0t])$/ } },
+  uniq: { one: /^-[cdiu]+$/ },
+  head: { one: /^-n?[+-]?\d+$/, two: { '-n': /^[+-]?\d+$/ } },
+  tail: { one: /^-n?[+-]?\d+$/, two: { '-n': /^[+-]?\d+$/ } },
+  wc: { one: /^-[lwcm]+$/, stops: /^-[lwcm]*[lwc]/ },
+  grep: { one: /^(?:-[viEFnwxoqc]+|--(?:ignore-case|invert-match|word-regexp|line-regexp|count|quiet|silent|only-matching|line-number|extended-regexp|fixed-strings|color)|--(?:color|max-count|binary-files)=[^$`{}]*)$/,
+    two: { '-e': /^/ }, more: 1, stops: /^(?:-[viEFnwxoqc]*[qc][viEFnwxoqc]*|--(?:count|quiet|silent))$/ },
+  cut: { one: /^-(?:d.|[fc][\d,-]+)$/, two: { '-d': /^.$/, '-f': /^[\d,-]+$/, '-c': /^[\d,-]+$/ } },
+  tr: { one: /^-[dsc]+$/, more: 2 },
+  cat: { one: /^-[nbsvetAET]+$/ },
+  nl: { one: /^-[a-z]{1,3}$/ },
+  column: { one: /^-t$/ },
+  ls: {}, true: {}, tac: {}, rev: {}, less: {}, more: {}, xxd: {}, rg: {}, md5sum: {}, sha1sum: {}, sha256sum: {}, sha512sum: {}, shasum: {}, b2sum: {}, cksum: {},
+};
+PIPE_FORMS.egrep = PIPE_FORMS.fgrep = PIPE_FORMS.grep;
+
+/** What a program does with the names a pipe gives it (`toks`: the words after it): 'list', 'stops' when it only counts them, or null when its words fit no form. */
+function pipeForm(name, toks) {
+  if (toks.some((t) => t.dyn || t.open || t.input)) return null;
+  const rest = toks.map((t) => t.v);
+  if (name === 'sed') {
+    const script = /^-(?:n|E|r|nE|En)$/.test(rest[0]) ? rest.slice(1) : rest;
+    if (script[0] === '-e') script.shift();
+    return script.length === 1 && SED_READS_RE.test(script[0]) ? 'list' : null;
+  }
+  if (!Object.hasOwn(PIPE_FORMS, name)) return null;
+  const form = PIPE_FORMS[name];
+  let more = 0;
+  let given = false; // the pattern came with -e
+  let stops = false;
+  for (let k = 0; k < rest.length; k++) {
+    const w = rest[k];
+    if (form.two && Object.hasOwn(form.two, w)) {
+      if (rest[k + 1] === undefined || !form.two[w].test(rest[k + 1]) || (w === '-e' && given)) return null;
+      if (w === '-e') given = true;
+      k++;
+    } else if (/^-./.test(w)) {
+      if (!form.one || !form.one.test(w)) return null;
+      if (form.stops && form.stops.test(w)) stops = true;
+    } else if (++more > (form.more || 0)) return null;
+  }
+  if (form.more && more + (given ? 1 : 0) !== 1 && !(name === 'tr' && more === 2)) return null;
+  return stops ? 'stops' : 'list';
+}
+
+/** How deep a reader goes with these words: 'inside' when a word is {} with more path glued to it, 'folder' when it reads all of a folder (grep -r), or null. */
+function goesInto(words) {
+  if (words.some((x) => x !== '{}' && x.includes('{}'))) return 'inside';
+  return words.some((x) => /^-[A-Za-z0-9]*[rR]|^--(?:recursive|dereference-recursive|directories=(?!read$|skip$))/.test(x) || /recurse$/.test(x)) ? 'folder' : null;
 }
 
 /** The programs a shell text gives another meaning: { all } when it changes where programs are found, and the names it defines or looks up itself. */
@@ -169,11 +237,11 @@ function shadowOf(text) {
 /** Whether a command given a folder can also take what the folder holds (rm -r, mv, an unknown program). */
 function takesFolders(words) {
   const name = String(words[0] || '').replace(/^\/(?:usr\/)?s?bin\//, '');
-  return !ONE_AT_A_TIME.has(name) || words.slice(1).some((x) => /^-[a-zA-Z]*[rR]|^--rec|[$`\u0001]/.test(x));
+  return !ONE_AT_A_TIME.has(name) || words.slice(1).some((x) => /^-[a-zA-Z]*[rR]|^--rec|[$`\u0001]/.test(x) || (x !== '{}' && x.includes('{}')));
 }
 
 /** One character set of a glob at `i` ([abc], [!a-z]): { end, has } or null when it is not closed. */
-function charSet(p, i) {
+function charSet(p, i, work) {
   let j = i + 1;
   const not = p[j] === '!' || p[j] === '^';
   if (not) j++;
@@ -183,7 +251,7 @@ function charSet(p, i) {
   while (j < p.length && (p[j] !== ']' || j === from)) {
     if (p[j] === '[' && /[:.=]/.test(p[j + 1] || '')) {
       const close = p.indexOf(p[j + 1] + ']', j + 2);
-      if (close < 0) return null;
+      if (close < 0) { work.use(p.length - i); return null; }
       exact = false;
       j = close + 2;
       continue;
@@ -192,6 +260,7 @@ function charSet(p, i) {
     const a = p[j];
     if (p[j + 1] === '-' && j + 2 < p.length && p[j + 2] !== ']') { parts.push([a, p[j + 2]]); j += 3; } else { parts.push([a, a]); j++; }
   }
+  work.use(j - i);
   if (j >= p.length) return null;
   return { end: j, exact, has: (c) => !exact || parts.some(([a, b]) => c >= a && c <= b) !== not };
 }
@@ -203,10 +272,12 @@ function compileGlob(pattern, fold, work = FREE) {
   const p = fold ? pattern.toLowerCase() : pattern;
   const toks = [];
   let exact = true;
+  // Past the last ] no set can be closed: a [ there stands for itself.
+  const lastClose = p.lastIndexOf(']');
   for (let i = 0; i < p.length; i++) {
     if (p[i] === '*') { if (toks[toks.length - 1] !== '*') toks.push('*'); continue; }
     if (p[i] === '?') { toks.push(() => true); continue; }
-    const set = p[i] === '[' ? charSet(p, i) : null;
+    const set = p[i] === '[' && i < lastClose ? charSet(p, i, work) : null;
     if (set) { toks.push(set.has); if (!set.exact) exact = false; i = set.end; continue; }
     if (p[i] === '\\' && i + 1 < p.length) i++;
     const c = p[i];
@@ -278,6 +349,7 @@ const TEST_WORDS = new Set([...ALWAYS, '-false', '-prune', '-empty', '-quit', '-
   '-a', '-and', '-o', '-or', '-not', '!', '(', ')', ',']);
 const ONE_ARG_WORDS = new Set([...ONE_ARG, ...Object.keys(NAME_TESTS), '-regex', '-iregex', '-type', '-size', '-maxdepth']);
 ONE_ARG_WORDS.delete('-files0-from');
+const ALONE_RE = /^(?:\$(?:\w+|\{\w+\}))+$/;
 
 /**
  * What zn cannot read in the words after `find` (tokens of tokensOf): null when each one is a known test, action or value written out;
@@ -296,10 +368,19 @@ function unreadWords(toks, sets, known) {
     if (v === '-D') { i++; continue; }
     if (toks[i].open || !/^-(?:[HLPEXdsx]+|O\d*|-)$/.test(v)) break;
   }
-  for (; i < toks.length && !/^(?:-.+|[(!),])$/.test(toks[i].v); i++) if (toks[i].dyn && !known(toks[i])) mark(toks[i]);
+  let placed = false;
+  let loose = false; // $X among the starting points: it may hold an action too
+  for (; i < toks.length && !/^(?:-.+|[(!),])$/.test(toks[i].v); i++) {
+    if (!toks[i].dyn || known(toks[i])) { placed = true; continue; }
+    loose = loose || (toks[i].open && ALONE_RE.test(toks[i].raw));
+    mark(toks[i]);
+  }
+  if (placed && loose) return 'text';
   for (; i < toks.length; i++) {
     const t = toks[i];
     if (t.input && !t.dyn) continue;
+    // $X on its own may hold several words, an action among them.
+    if (t.open && ALONE_RE.test(t.raw)) return 'text';
     if (t.open || t.dyn || (t.slash && !/^[()!,]$/.test(t.v))) { mark(t); continue; }
     if (TEST_WORDS.has(t.v)) continue;
     let values = 0;
@@ -314,6 +395,48 @@ function unreadWords(toks, sets, known) {
     while (values-- > 0 && i + 1 < toks.length) if (toks[++i].open) mark(toks[i]);
   }
   return worst;
+}
+
+/**
+ * The finds that a find runs with -exec and the like (`toks`: its words): { words, unread, here } as printedGoesTo gives them, or { lost } when zn
+ * cannot tell where one starts. {} as a starting point is any file of the outer find, so its own starting points stand for it.
+ */
+function findsInside(toks, sets) {
+  const out = [];
+  const isRoot = (v) => !/^(?:-.+|[(!),])$/.test(v);
+  const rootsOf = (from) => {
+    let i = 0;
+    while (i < from.length && (/^-(?:[HLPEXdsx]+|O\d*|-)$/.test(from[i].v) || from[i].v === '-D')) i += from[i].v === '-D' ? 2 : 1;
+    const at = i;
+    while (i < from.length && isRoot(from[i].v)) i++;
+    return { at, end: i };
+  };
+  const dot = { v: '.', raw: '.', open: false, dyn: false, slash: false };
+  const outer = rootsOf(toks);
+  const roots = toks.slice(outer.at, outer.end);
+  if (!roots.length) roots.push(dot);
+  let run = null; // the -exec whose command is being read
+  let runAt = 0;
+  for (let i = outer.end; i < toks.length; i++) {
+    const { v } = toks[i];
+    if (EXEC.has(v)) { run = v; runAt = i; continue; }
+    if (!run) continue;
+    if (v === ';' || (v === '+' && toks[i - 1].v === '{}')) { run = null; continue; }
+    if (!FIND_PROGRAM_RE.test(v.split(/[\\/]/).pop())) continue;
+    if (out.length >= 50 || toks.slice(runAt + 1, i).some((t) => t.dyn || /^(?:-[CD]|--chdir)/.test(t.v) || /^(?:xargs|parallel)$/.test(baseName(t.v)))) { out.push({ lost: true }); return out; }
+    let to = i + 1;
+    while (to < toks.length && toks[to].v !== ';') to++;
+    const inner = toks.slice(i + 1, to);
+    const own = rootsOf(inner);
+    const given = inner.slice(own.at, own.end);
+    let starts = given.flatMap((t) => (t.v.includes('{}') ? roots : [t]));
+    if (/dir$/.test(run)) starts = given.length ? [...starts, ...(given.some((t) => !/^(?:[/~]|\{\}$)/.test(t.v)) ? roots : [])] : [...roots];
+    const all = [...inner.slice(0, own.at), ...starts, ...inner.slice(own.end)];
+    out.push({ words: all.map((t) => t.v), here: emptyStart(all), unread: (known) => unreadWords(all, sets, (t) => known(t.v)) });
+    roots.push(...starts.filter((t) => !roots.includes(t)));
+    run = null;
+  }
+  return out;
 }
 
 /** Whether every starting point is a variable without quotes, which may hold nothing. */
@@ -375,7 +498,7 @@ function parseFind(words, shadow = null) {
       i++;
       from.explicit = true;
       const kind = commandKind(cmd, 'args', shadow);
-      return { test: 'act', arg: w === '-exec' || kind === 'change' ? kind : 'other', folders: takesFolders(cmd) };
+      return { test: 'act', arg: w === '-exec' || kind === 'change' ? kind : 'other', folders: takesFolders(cmd), into: kind === 'read' ? goesInto(cmd) : null };
     }
     if (w === '-delete') { from.explicit = true; from.depthFirst = true; return { test: 'act', arg: 'delete' }; }
     if (w in OUTPUT_ARGS) { i += OUTPUT_ARGS[w]; from.explicit = true; return { test: 'act', arg: w.startsWith('-f') ? 'other' : 'print' }; }
@@ -409,7 +532,7 @@ function evaluate(expr, file, see, work) {
   const leaf = (n, sure, inNot) => {
     if (n.test === 'yes') return YES;
     if (n.test === 'no') return NO;
-    if (n.test === 'act') { see(n.arg, named, own, n.folders); return n.arg === 'print' || n.arg === 'delete' ? YES : MAYBE; }
+    if (n.test === 'act') { see(n.arg, named, own, n.folders, n.into); return n.arg === 'print' || n.arg === 'delete' ? YES : MAYBE; }
     if (n.test === '-prune') { if (sure) pruned = true; return YES; }
     if (n.test === '-empty') return file.type === 'd' ? NO : MAYBE; // zn's folders hold something; a file may be new
     if (n.test === '-size') return /^0[bcwkMG]?$/.test(n.arg) ? NO : MAYBE;
@@ -475,7 +598,7 @@ function reachOf(words, where) {
 function reach(words, { place, folders, key, work = newWork(), shadow = null, unread = () => null, here = () => false }) {
   work.use(words.length + 1);
   const q = parseFind(words, shadow);
-  const out = { change: false, read: false, print: false, printNamed: false, printKey: false };
+  const out = { change: false, read: false, print: false, printNamed: false, printKey: false, printFolder: false, printKeyFolder: false };
   const starts = [];
   const seen = new Set();
   // The same folder written twice (/ / /./) is one starting point; how it is written only counts for a test on the whole path.
@@ -515,13 +638,16 @@ function reach(words, { place, folders, key, work = newWork(), shadow = null, un
         let skipped = false;
         for (let n = 0; q.prunes && n < steps.length && !skipped && !q.depthFirst; n++) skipped = evaluate(q.expr, fileAt(n, 'd'), () => {}, work).pruned;
         if (skipped) continue;
-        const see = (kind, named, own, takes) => {
+        // The folder holds zn's key files, or is above one that does.
+        const holds = type === 'd' && (rel === null || KEY_FOLDERS.has(rel));
+        const see = (kind, named, own, takes, into) => {
           if (!start.sure && !named) return;
           if (rel === null && !start.sure) return;
+          if (kind !== 'delete' && holds) { out.printFolder = true; out.printKeyFolder = out.printKeyFolder || own; }
           if (kind === 'print') { out.print = true; out.printNamed = out.printNamed || (named && rel !== null); out.printKey = out.printKey || (own && KEY_FILE_RE.test(rel || '')); return; }
           // -exec grep -l, -exec echo: what they print is followed like the names the find prints.
           if (kind === 'list' || kind === 'read') {
-            if (kind === 'read' && own && KEY_FILE_RE.test(rel || '')) out.read = true;
+            if (kind === 'read' && ((own && KEY_FILE_RE.test(rel || '')) || (holds && (into === 'inside' || (into === 'folder' && own))))) out.read = true;
             out.print = true;
             out.printKey = out.printKey || (own && KEY_FILE_RE.test(rel || ''));
             return;
@@ -565,19 +691,22 @@ function pipelinesOf(text) {
     const end = () => { pipes.push(pipe); cmd = { text: '', subs: [] }; pipe = [cmd]; };
     const inner = (kind, skip) => { i += skip; const from = i; const pipes = parse(kind === '`' ? '`' : ')', nest + 1); cmd.subs.push({ kind, pipes, raw: text.slice(from, i) }); cmd.text += '\u0001'; };
     let quoted = false;
+    let fresh = true; // at the start of a word: only there does # begin a comment
     for (; i < text.length; i++) {
       const c = text[i];
       const two = c + (text[i + 1] || '');
-      if (c === '\\') { cmd.text += two; i++; continue; }
-      if (two === '$(' && text[i + 2] !== '(') { inner('$(', 2); continue; }
+      const first = fresh;
+      if (c === '\\') { cmd.text += two; i++; fresh = first && two === '\\\n'; continue; }
+      fresh = !quoted && /[\s;&|()]/.test(c);
+      if (two === '$(' && text[i + 2] !== '(') { inner('$(', 2); fresh = false; continue; }
       if (c === '`') { if (close === '`') break; inner('`', 1); continue; }
       if (c === '"') { quoted = !quoted; cmd.text += c; continue; }
       if (quoted) { cmd.text += c; continue; }
       if (c === "'") { const to = text.indexOf("'", i + 1); const stop = to < 0 ? text.length : to; cmd.text += text.slice(i, stop + 1); i = stop; continue; }
-      if (two === '<(' || two === '>(') { inner(two, 2); continue; }
+      if (two === '<(' || two === '>(') { inner(two, 2); fresh = false; continue; }
       if (c === '(') { inner('(', 1); continue; }
       if (c === ')') { if (close === ')') break; end(); continue; }
-      if (c === '#' && /(?:^|\s)$/.test(cmd.text.slice(-1))) { while (i + 1 < text.length && text[i + 1] !== '\n') i++; continue; }
+      if (c === '#' && first) { while (i + 1 < text.length && text[i + 1] !== '\n') i++; continue; }
       if (c === '|') { if (two === '||') { i++; end(); } else { if (two === '|&') i++; next(); } continue; }
       if (c === '&' && (text[i + 1] === '>' || /[<>]$/.test(cmd.text))) { cmd.text += c; continue; }
       if (c === ';' || c === '&' || c === '\n') { end(); continue; }
@@ -646,6 +775,8 @@ function tokensOf(text) {
   end();
   return { toks, writes: writes || target !== null };
 }
+// What happens to the names a find prints, from the least to the most: shown, read, read with all a folder holds, read with a path glued to them, changed.
+const EFFECTS = [null, 'read', 'folder', 'inside', 'change'];
 const readCommand = (cmd) => cmd.read || (cmd.read = tokensOf(cmd.text));
 const wordsOf = (cmd) => readCommand(cmd).toks.map((x) => x.v);
 
@@ -657,7 +788,7 @@ const wordsOf = (cmd) => readCommand(cmd).toks.map((x) => x.v);
 function printedGoesTo(text, shadow = shadowOf(text)) {
   const found = [];
   let sentAway = false; // exec > file: what every command prints from there on goes to it
-  const worst = (a, b) => (a === 'change' || b === 'change' ? 'change' : a || b);
+  const worst = (a, b) => (a === 'change' || b === 'change' ? 'change' : (EFFECTS.indexOf(a) >= EFFECTS.indexOf(b) ? a : b));
   let bare = null;
   const sets = (name) => {
     if (!bare) { bare = new Set(); for (const m of text.matchAll(/(\$\{?)?([A-Za-z_]\w*)/g)) if (!m[1]) bare.add(m[2]); }
@@ -670,13 +801,19 @@ function printedGoesTo(text, shadow = shadowOf(text)) {
     if (how === '(' && !words.some((w) => w !== '\u0001')) return { effect: writes ? 'change' : null };
     // A block at the end of a pipe: what is in it may read the names too.
     if (how === '|' && SHELL_WORDS.has(words[0])) return { effect: 'change' };
+    let k = 0;
+    while (SHELL_WORDS.has(words[k]) || /^(?:LC_[A-Z]+|LANG)=[\w.-]*$/.test(words[k] || '')) k++;
+    const name = String(words[k] || '').replace(/^\/(?:usr\/)?s?bin\//, '');
+    if (how === '|' && name !== 'xargs') {
+      const form = shadow.all || shadow.names.has(name) ? null : pipeForm(name, readCommand(cmd).toks.slice(k + 1));
+      return { effect: form === null || (writes && form !== 'stops') ? 'change' : null, stops: form === 'stops' };
+    }
+    const asFiles = how === '$(' || how === '`' || name === 'xargs';
     const kind = commandKind(words, how === '$(' || how === '`' ? 'args' : 'text', shadow);
     if (kind === 'change' || kind === 'other') return { effect: 'change' };
-    const at = words.findIndex((w) => !SHELL_WORDS.has(w) && !/^\w+=/.test(w));
-    const name = baseName(words[at]);
-    const asFiles = how === '$(' || how === '`' || name === 'xargs';
-    if (!asFiles && (name === 'wc' || (/^[ef]?grep$/.test(name) && words.some((w) => /^-[a-zA-Z]*[cq]|^--(?:count|quiet)/.test(w))))) return { effect: null, stops: true };
-    return { effect: writes ? 'change' : (asFiles && kind === 'read' ? 'read' : null) };
+    if (!asFiles && /^(?:wc|[ef]?grep)$/.test(name) && pipeForm(name, readCommand(cmd).toks.slice(k + 1).filter((x) => x.v !== '\u0001')) === 'stops') return { effect: null, stops: true };
+    if (writes) return { effect: 'change' };
+    return { effect: asFiles && kind === 'read' ? goesInto(words.slice(k + 1).filter((x) => x !== '-I{}')) || 'read' : null };
   };
   // What the names of the command at `c` meet in the rest of its pipe, worked out once for the whole pipe, the last command first.
   const pipeEnds = new Map();
@@ -740,7 +877,7 @@ function printedGoesTo(text, shadow = shadowOf(text)) {
           const isWord = first !== undefined && (LISTERS.has(first) || READERS.has(first) || FILTERS.has(first) || /^(?:git|man|which|type|whereis|alias)$/.test(first));
           const fed = before.some((w) => /^(?:xargs|parallel)$/.test(baseName(w)));
           found.push({
-            effect: null, words: own.map((t) => t.v), here: emptyStart(own),
+            effect: null, words: own.map((t) => t.v), here: emptyStart(own), nested: isWord ? [] : findsInside(own, sets),
             unread: (known) => (isWord ? null : (fed ? 'text' : unreadWords(own, sets, (t) => known(t.v)))),
           });
           let effect = within || writes || first === 'coproc' ? 'change' : follow();
@@ -758,7 +895,7 @@ function printedGoesTo(text, shadow = shadowOf(text)) {
     });
   };
   try { walk(pipelinesOf(text), () => null, false); } catch (err) {
-    if (err instanceof Unreadable) return [{ effect: 'change', words: null, here: true, unread: () => 'text' }];
+    if (err instanceof Unreadable) return [{ effect: 'change', words: null, here: true, nested: [], unread: () => 'text' }];
     throw err;
   }
   return found;

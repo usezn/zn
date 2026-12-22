@@ -373,7 +373,7 @@ test('a variable without quotes may be empty, and one the environment holds is r
 });
 
 test('what everyday finds from the home folder still do', () => {
-  for (const cmd of ["find ~ -type f | sort | tail -20", "find ~ -type f | sort | uniq -c | sort -rn", "find ~ -type f | sed 's|.*/||' | sort", "find ~ -type f | less", "find ~ -type f | rg foo", "find ~ -type f 2>/dev/null", "find ~ -type f 2>&1 | head",
+  for (const cmd of ["find ~ -type f | sort | tail -20", "find ~ -type f | sort | uniq -c | sort -rn", "find ~ -type f | sed 's|.*/||' | sort", "find ~ -type f | less", "find ~ -type f 2>/dev/null", "find ~ -type f 2>&1 | head",
     "find ~ -type f -print0 | xargs -0 grep -l foo", "find ~ -type f | xargs -r -n 50 -P 4 wc -l", "find ~ -type f | xargs -I {} ls -l {}", "find ~ -type f -exec /bin/ls -lh {} +", "find ~ -type f -exec grep -Hn -e foo {} \\;",
     "find ~ -type f -printf '%s %p\\n' | sort -n", "find ~ \\\n -type f \\\n -name '*.py'", "find ~ -name \"$NAME\"", "find ~ -name \\*.py", "find ~ -name \"*.log\" -mtime +$DAYS -delete", "find ~ -name '*.{pyc,pyo}' -delete", "find ~ -name '*.tmp' -exec rm {} \\;",
     "find ~ -name '__pycache__' -type d -prune -exec rm -rf {} +", "find ~ -name '*cache*' -delete", "{ find ~ -type f; } | head", "( find ~ -type f ) | head", "if [ -n \"$(find ~ -name '*.age')\" ]; then echo y; fi", "grep -rn find ~/ $opts",
@@ -386,10 +386,13 @@ test('long patterns full of brackets, and long pipes of finds, are answered in t
   const many = (unit, n) => Array(n).fill(unit).join(' ');
   for (const cmd of ['find / /home ~ ' + many('-iregex ' + p(2000) + ' -o', 23) + ' -print', 'find ~ ' + many('-iregex ' + p(2000) + ' -o', 23) + ' -print', 'find ~ ' + many('-regex ' + p(2000) + ' -o', 5) + ' -print',
     'find ~ -regex ' + p(2000) + ' -print', 'find ~ -regex ' + p(1000) + ' -print', 'find ~ ' + many('-iregex ' + p(2000) + ' -o', 23) + ' -print; echo done', 'find ~ ' + many('-regex ' + p(2000) + ' -o', 23) + ' -delete',
-    Array(2400).fill('find ~ -maxdepth 1 -name vault').join(' | '), 'find ~ -type f ' + '$A '.repeat(20000), 'find ~ -type f | xargs ' + '-n 1 '.repeat(18000) + 'ls', 'f() { '.repeat(12000) + 'find ~ -type f', 'find ~ ' + '\\'.repeat(90000)]) {
+    Array(2400).fill('find ~ -maxdepth 1 -name vault').join(' | '), 'find ~ -type f ' + '$A '.repeat(6000), 'find ~ -type f | xargs ' + '-n 1 '.repeat(18000) + 'ls', 'f() { '.repeat(12000) + 'find ~ -type f', 'find ~ ' + '\\'.repeat(90000),
+    // Sets that are never closed: the pattern is read in one pass.
+    'find ~ ' + many("-name '" + '['.repeat(4000) + "' -o", 23) + ' -print', "find ~ -name '" + '['.repeat(4000) + "' -print", 'find ~ ' + many("-name '" + '[a'.repeat(2000) + "' -o", 23) + ' -print', 'find ~ ' + many("-path '" + '[[:'.repeat(1300) + "]' -o", 23) + ' -print',
+    'find ~ ' + many("-iname '" + '[\\]'.repeat(1300) + "' -o", 23) + ' -print', 'f"' + "'".repeat(5000) + 'ind ~ -delete', 'f"i'.repeat(30000) + ' find ~']) {
     const t0 = Date.now();
     deny(cmd);
-    assert.ok(Date.now() - t0 < 5000, cmd.slice(0, 60) + ' ' + (Date.now() - t0));
+    assert.ok(Date.now() - t0 < 2000, cmd.slice(0, 60) + ' ' + (Date.now() - t0));
   }
 });
 
@@ -400,8 +403,8 @@ test('a link in the project that leads to the home folder is a start in the home
     fs.mkdirSync(path.join(app, 'src'), { recursive: true });
     try { fs.symlinkSync('..', path.join(app, 'up'), 'dir'); fs.symlinkSync('src', path.join(app, 'code'), 'dir'); } catch (_) { return; } // no right to make links here
     const at = (cmd, cwd = app) => policy.bashDenial(cmd, { home, cwd, env: { HOME: home } });
-    for (const cmd of ['find up/ -type f -delete', 'find -L up -type f -delete', 'find ./up/. -type f -exec gzip {} +', 'find up/app/.. -type f -delete', 'find src/../up/ -type f | xargs gzip', 'cd up && find . -type f -delete', 'cd up/ && find "$PWD" -type f -delete']) assert.match(at(cmd) || '', /zn's own folder/, cmd);
-    for (const cmd of ['find code/ -type f -delete', 'find up/app/src -type f -delete', 'find -L src -type f -delete', "find up/ -name '*.pyc' -delete"]) assert.equal(at(cmd), null, cmd);
+    for (const cmd of ['find up/ -type f -delete', 'find -L up -type f -delete', 'find ./up/. -type f -exec gzip {} +', 'find up/app/.. -type f -delete', 'find src/../up/ -type f | xargs gzip', 'cd up && find . -type f -delete', 'cd up/ && find "$PWD" -type f -delete', 'find u[p]/ -type f -delete', 'find u?/ -type f -delete', 'find ./u*/ -type f -delete', 'find up/.z?/ -type f -delete']) assert.match(at(cmd) || '', /zn's own folder/, cmd);
+    for (const cmd of ['find code/ -type f -delete', 'find up/app/src -type f -delete', 'find -L src -type f -delete', 'find s*/ -type f -delete', 'find cod[e]/ -type f -delete', "find up/ -name '*.pyc' -delete"]) assert.equal(at(cmd), null, cmd);
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
   }
@@ -458,4 +461,43 @@ test('a value written against its option is read in the few exact forms, and onl
     assert.notEqual(deny('find ~ -type f | ' + cmd), null, cmd);
   }
   for (const cmd of ['ls --color=never {} + | xargs rm', 'stat --format=%n {} + | xargs -n1 rm', 'grep --include=*.py -l foo {} + > /srv/l']) assert.notEqual(deny('find ~ -type f -exec ' + cmd), null, cmd);
+});
+
+test('a find that another find runs is judged on its own', () => {
+  for (const cmd of ['find /srv -maxdepth 0 -exec find ~ -type f -delete \\;', 'find . -maxdepth 0 -exec find "$HOME" -name \'*.age\' -delete \\;', 'find /srv -maxdepth 0 -exec find /home/example -name audit.jsonl -exec gzip {} + \\;', 'find /srv -execdir find ~ -type f -delete \\;',
+    'find /srv -ok find ~ -type f -delete \\;', 'find /srv -okdir find ~ -type f -delete \\;', 'find /srv -exec env find ~ -type f -delete \\;', "find /srv -exec find ~ -name '*.age' -exec cat {} + \\;", 'find /srv -exec find /srv -exec find ~ -delete \\; \\;', 'find /srv -exec env -C ~ find . -delete \\;',
+    'find /srv -exec find ~ -type f \\; | xargs rm', 'find /srv -exec find ~ -type f \\; > /srv/l', 'find ~ -maxdepth 0 -exec find {} -type f -delete \\;', 'find ~ -maxdepth 0 -exec find {}/ -type f -delete \\;', 'find ~ -maxdepth 0 -execdir find . -type f -delete \\;', 'find /srv -exec find ~ -type f $A \\;']) assert.notEqual(deny(cmd), null, cmd);
+  for (const cmd of ["find . -type d -exec find {} -name '*.o' -delete \\;", 'find src -maxdepth 1 -type d -exec find {} -type f -exec gzip {} + \\;', 'find . -exec find /srv -type f -delete \\;', 'find . -type f -exec grep find {} +']) allowed(cmd);
+});
+
+test('a program in the pipe is let through only in the exact forms zn knows', () => {
+  for (const f of ['sort', 'sort -u', 'sort -rn', 'sort -k2 -rn', 'sort -t/ -k3,3', "sort -t '/' -k 2", 'sort -nrk1,1', 'uniq -c', 'head', 'head -20', 'head -n 5', 'head -n5', 'tail -n +2', 'wc', 'wc -l', 'grep foo', "grep -v '\\.git/'", "grep '\\.py$'", "grep -vE 'a|b'", 'grep -i -e foo', 'grep -c foo', 'grep -qi foo',
+    'grep --color=never foo', 'egrep -v foo', 'cut -d/ -f1-3', "cut -d '/' -f 4", 'tr a-z A-Z', "tr -d '\\n'", "tr '\\0' '\\n'", 'cat', 'cat -n', 'nl', 'nl -ba', 'column -t', 'tac', 'rev', "sed 's|.*/||'", "sed -n '1,3p'", "sed -E 's/.*\\.//'", "sed -e 's/a/b/g'", 'less', 'ls']) allowed('find ~ -type f | ' + f);
+  for (const f of ["sed -e p --expr='s/^/rm /e'", "sed --expression='s/^/rm /e' p -", "sed -n --expr='w /srv/x' -e p", "sed -e p -e 's/a/b/e'", "sed 's/a/b/' /srv/x", "sed 's/a/b/;s/^/rm /e'", 'sed -f /srv/s', 'sed -i p', 'sort -o /srv/x', 'sort --output=/srv/x', 'sort --co=/srv/x', 'sort -T /srv', 'sort --files0-from=-', 'sort a b',
+    'uniq - /srv/x', 'uniq -c a b', 'wc -l --files0-from=-', 'wc --files0-from=-', 'du --files0-from=-', 'head -n5 /srv/x', 'grep -f - x', 'grep foo /srv/x', 'grep -e a -e b', 'grep -e a b', 'grep "$X"', 'grep --inc=x y', 'cat - > /srv/x', 'less -o/srv/x', 'less +!sh', 'rg --pre sh x', 'xxd -r', 'xxd - /srv/x', 'awk 1', 'tee /srv/x', 'mytool']) {
+    assert.notEqual(deny('find ~ -type f | ' + f), null, f);
+  }
+  // Only a real count ends the pipe: after anything else the names go on.
+  for (const f of ['grep -ec', 'grep -e c', 'grep -nec', 'grep -v x', 'sort -u', 'wc -c --files0-from=-', "sed 's/a/b/'", 'cat', 'head -5']) assert.notEqual(deny('find ~ -type f | ' + f + ' | while read f; do rm "$f"; done'), null, f);
+  for (const f of ['wc -l', 'grep -c foo', 'grep -qi foo', 'grep --count foo']) allowed('find ~ -type f | ' + f + ' | xargs mytool');
+  // A shortened option name is not read.
+  for (const cmd of ['find ~ -type f | xargs grep --inc=*.py foo', 'find ~ -type f -exec stat --form=%s {} +', 'find ~ -type f -exec wc --files0-from {} +', 'find ~ -type f | xargs ls --col=never', 'find ~ -type f | xargs du --files0-from=x']) assert.notEqual(deny(cmd), null, cmd);
+  for (const cmd of ['find ~ -type f | xargs grep --max-count=1 foo', 'find ~ -type f | xargs grep --binary-files=without-match foo', 'find ~ -type f -exec ls --time=atime --block-size=K --ignore=x --hide=y -l {} +', 'find ~ -type f | xargs grep --files-with-matches foo']) allowed(cmd);
+});
+
+test('a # after an escaped character does not begin a comment', () => {
+  for (const cmd of ['find ~ -type f | cat \\ # | while read f; do rm "$f"; done', 'find ~ -type f -print | cat \\ #x | sh', 'echo \\ #; find ~ -type f | while read f; do rm "$f"; done', "find ~ -type f -name \\ #x -o -print | xargs rm", 'find ~ -type f | sort a#b | xargs rm', 'find ~ -type f | cat ""# | sh', 'find ~ -type f | cat \\\n#x | sh\necho | xargs rm']) assert.notEqual(deny(cmd), null, cmd);
+  for (const cmd of ['find ~ -type f | sort # | mytool', "find ~ -type f # don't | mytool", '(find ~ -type f)# x | mytool']) allowed(cmd);
+});
+
+test('a path glued to {}, and a reader told to go into a folder of zn, count for what the folder holds', () => {
+  for (const cmd of ['find ~ -maxdepth 0 -exec truncate -s 0 {}/.zn/audit.jsonl \\;', "find /home -maxdepth 1 -name 'exam*' -exec rm {}/.zn/vault/secrets.age \\;", 'find ~ -maxdepth 0 -exec chmod 000 {}/.zn \\;', 'find ~ -maxdepth 0 -exec cat {}/.zn/vault/identity.age \\;', 'find ~ -maxdepth 0 -exec dd of={}/x \\;',
+    "find ~ -maxdepth 1 -name '.z*' | xargs -I {} cat {}/vault/identity.age", "find ~ -maxdepth 1 -name '.z*' | xargs -I{} cat {}/vault/identity.age", 'find ~ -maxdepth 0 | xargs -I{} rm {}/.zn/config.json', 'grep -r . $(find ~ -maxdepth 2 -name vault)', 'find ~ -maxdepth 2 -name vault -exec grep -r . {} +', 'find ~ -maxdepth 2 -name vault -exec grep -rn . {} +',
+    'find ~ -maxdepth 2 -name vault -exec grep --recursive . {} +', 'find ~ -maxdepth 2 -name vault -exec grep --directories=recurse . {} +', 'find ~ -maxdepth 2 -name vault -exec grep -d recurse . {} +', 'find ~ -maxdepth 2 -name vault -exec diff -r {} /dev/null \\;', 'find ~ -maxdepth 2 -name vault | xargs grep -R .']) assert.notEqual(deny(cmd), null, cmd);
+  for (const cmd of ["find ~ -name .git -type d -exec cat {}/HEAD \\;", "find ~ -name '*.d' -exec grep -r foo {} +", 'find ~ -maxdepth 2 -name vault -exec ls -l {} +', 'find . -type d -exec cat {}/README.md \\;', "find ~ -name '*.py' | xargs -I{} cp {} /srv/{}"]) allowed(cmd);
+});
+
+test('a variable on its own in the expression may hold an action, and quotes inside the word find are taken out', () => {
+  for (const cmd of ["find ~ -name '*.py' $A", "find ~ -name '*.py' ${A} -print", "find ~ $OPTS -name '*.py' -delete", "find ~ -name '*.py' $A$B | xargs rm", "f''ind ~ -type f -delete", 'fi"nd" ~ -type f -delete', "'fi'nd ~ -type f -delete", 'f\\ind ~ -type f -delete', 'sh -c "f\'\'ind ~ -type f -delete"']) assert.notEqual(deny(cmd), null, cmd);
+  for (const cmd of ["find ~ -name '*.py' -mtime +$N -delete", "find ~ -name '*.py' \"$A\"", 'find $DIR -type f', "find . -name '*.py' $A -delete", "echo \"didn't find it\"; find ~ -type f | head"]) allowed(cmd);
 });

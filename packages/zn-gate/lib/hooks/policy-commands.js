@@ -972,7 +972,31 @@ function printedFolder(cmd) {
   return named.includes('/') ? '~/' + named.replace(/\/+[^/]*$/, '') : '~';
 }
 const LOOP_WORD_RE = /(?:^|[\s;&|(])(?:while|for|until|mapfile|readarray)(?=\s)/;
+/** fi"nd", 'f'ind and f\ind are the word find to the shell: the quotes and backslashes inside the word are taken out. */
+function plainFindWord(text) {
+  if (!/["'\\]/.test(text)) return text;
+  const quote = (c) => c === '"' || c === "'" || c === '\\';
+  const even = (x) => (x.split('"').length + x.split("'").length) % 2 === 0;
+  let out = '';
+  let done = 0;
+  for (const m of text.matchAll(/f["'\\]*i["'\\]*n["'\\]*d(?![\w.-])|b["'\\]*f["'\\]*s(?![\w.-])/gi)) {
+    if (!/["'\\]/.test(m[0]) || m.index < done) continue;
+    let from = m.index;
+    let to = m.index + m[0].length;
+    if (!even(m[0])) {
+      while (from > done && m.index - from < 8 && quote(text[from - 1])) from--;
+      while (to < text.length && to - m.index - m[0].length < 8 && quote(text[to])) to++;
+      if (!even(text.slice(from, to))) continue;
+    }
+    out += text.slice(done, from) + m[0].replace(/["'\\]/g, '');
+    done = to;
+  }
+  return out + text.slice(done);
+}
+
 function findZnFilesDenial(words, text, opts) {
+  const spelled = plainFindWord(text);
+  if (spelled !== text) { text = spelled; words = allWords(text, false); }
   if (!/find|bfs/i.test(text)) return null;
   // $'/home/x' is a plain word to the shell.
   if (/\$['"]/.test(text)) { text = decodeAnsiC(text); words = allWords(text, false); }
@@ -1058,6 +1082,15 @@ function findZnFilesDenial(words, text, opts) {
     }
     return null;
   };
+  const linkLists = new Map();
+  const linksIn = (dir) => {
+    if (!linkLists.has(dir)) {
+      let names = [];
+      try { names = fs.readdirSync(dir, { withFileTypes: true }).slice(0, 5000).filter((e) => e.isSymbolicLink()).map((e) => e.name); } catch (_) { /* not there */ }
+      linkLists.set(dir, names);
+    }
+    return linkLists.get(dir);
+  };
   const placeOne = (word, work) => {
     let from = word;
     // The working folder by its variable, and a value printed by a command that prints the home folder.
@@ -1080,6 +1113,18 @@ function findZnFilesDenial(words, text, opts) {
       for (const d of dirs) real.add(realOf(d));
       if (/(?:^|\/)\.\.(?:\/|$)/.test(typed)) for (const b of from) { const d = physicalDotDot(typed, b); if (d) real.add(realOf(d)); }
       return { typed, dirs: [...real].map((d) => clean(d)) };
+    }
+    // The links a wildcard can name: u[p]/ with up -> .. is the folder above. One folder is listed, for its links only.
+    for (let n = 0; n < dirs.length && n < 64; n++) {
+      const cut = dirs[n].search(/[*?[{]/);
+      if (cut < 0) continue;
+      const from = dirs[n].lastIndexOf('/', cut);
+      const [name, ...rest] = dirs[n].slice(from + 1).split('/');
+      const parent = dirs[n].slice(0, from) || '/';
+      const real = clean(realOf(parent));
+      const under = (d) => { const full = clean([d, ...rest].join('/')); if (!dirs.includes(full)) dirs.push(full); };
+      if (real !== parent && !dirs.includes(clean(real + '/' + [name, ...rest].join('/')))) dirs.push(clean(real + '/' + [name, ...rest].join('/')));
+      for (const link of linksIn(parent)) if (/\{/.test(name) || globMatch(name, link, true, work)) under(clean(realOf(path.join(parent, link))));
     }
     // A starting point with a wildcard: each folder above (or at) zn's that it can name.
     const at = new Set();
@@ -1139,7 +1184,7 @@ function findZnFilesDenial(words, text, opts) {
     if (anyEnd) return anyEnd;
     const worst = ['change', 'read'].find((e) => ends.some((x) => x.effect === e)) || null;
     let blind;
-    return anyEnd = { effect: worst, words: null, here: ends.some((x) => x.here), unread: (known) => (blind === undefined ? (blind = ends.map((x) => x.unread(known)).sort().find(Boolean) || null) : blind) };
+    return anyEnd = { effect: worst, words: null, here: ends.some((x) => x.here), nested: ends.flatMap((x) => x.nested), unread: (known) => (blind === undefined ? (blind = ends.map((x) => x.unread(known)).sort().find(Boolean) || null) : blind) };
   };
   const isFind = (seg) => seg.findIndex((x) => FIND_PROGRAM_RE.test(x.replace(/^(?:[<>$]?\(|`)+/, '').split(/[\\/]/).pop()));
   const total = all.filter((seg) => isFind(seg) >= 0).length;
@@ -1163,28 +1208,41 @@ function findZnFilesDenial(words, text, opts) {
       const m = /^(?:-[DC]|--chdir)(?:=?(.*))$/.exec(seg[k]);
       if (m && seg.slice(0, k).some((x) => /^(?:sudo|env|doas)$/.test(programBase(x)))) entered = place(m[1] || seg[k + 1] || '', work) || entered;
     }
-    let blind;
-    const unread = () => (blind === undefined ? (blind = endOf(nth, total).unread((root) => place(root, work) !== null)) : blind);
-    const hit = reachOf((whole && whole.words) || expr.filter(Boolean), { place, folders, key: (f) => keyOf(f), work, shadow, unread, here: () => endOf(nth, total).here });
-    if (!hit) continue;
-    if (hit.slow) return TOO_SLOW_MESSAGE;
-    let how = hit.change ? 'delete or change' : (hit.read ? 'read' : null);
-    if (!how && hit.print) {
-      const by = takersOf();
-      // Through a pipe, or for a named file from a list too: xargs rm < <(find ...).
-      const piped = by.xargs >= 0 && (hit.printNamed || (text.includes('|') && by.xargs > n));
-      // What it prints is run: find ... -printf 'rm %p' | sh, eval "$(find ...)".
-      const run = hit.printNamed && ((text.includes('|') && by.shell > n) || runsItsInput(inside ? seg.slice(0, at) : owner.get(seg) || []));
-      let taker = inside ? seg.slice(0, at) : owner.get(seg);
-      // xargs -a <(find ...) rm: the command comes after the list.
-      if (taker && !inside && taker.some((y) => /^(?:xargs|parallel)$/i.test(programBase(y)))) taker = [...taker, ...(all[n + 1] || [])].filter(Boolean);
-      const substituted = hit.printNamed && taker && commandKind(taker) === 'change';
-      const looped = hit.printNamed && by.loops.some((x) => x !== seg);
-      if (piped || run || substituted || looped) how = 'delete or change';
-      if (!how) {
-        const end = endOf(nth, total).effect;
-        if (end === 'change') how = 'delete or change';
-        else if (end === 'read' && hit.printKey) how = 'read';
+    let blind = null;
+    let how = null;
+    const known = (root) => place(root, work) !== null;
+    const finds = [{ words: (whole && whole.words) || expr.filter(Boolean), unread: () => endOf(nth, total).unread(known), here: () => endOf(nth, total).here }];
+    // find ... -exec find ...: each find it runs is judged on its own.
+    if (expr.some((x) => /^-(?:exec|ok)(?:dir)?$/.test(x)) && expr.some((x) => FIND_PROGRAM_RE.test(x.split(/[\\/]/).pop()))) {
+      for (const x of endOf(nth, total).nested) {
+        if (x.lost) { how = 'delete or change'; blind = 'text'; break; }
+        finds.push({ words: x.words, unread: () => x.unread(known), here: () => x.here });
+      }
+    }
+    for (const find of finds) {
+      if (how) break;
+      let read;
+      const hit = reachOf(find.words, { place, folders, key: (f) => keyOf(f), work, shadow, unread: () => (read === undefined ? (blind = read = find.unread()) : read), here: find.here });
+      if (!hit) continue;
+      if (hit.slow) return TOO_SLOW_MESSAGE;
+      how = hit.change ? 'delete or change' : (hit.read ? 'read' : null);
+      if (!how && hit.print) {
+        const by = takersOf();
+        // Through a pipe, or for a named file from a list too: xargs rm < <(find ...).
+        const piped = by.xargs >= 0 && (hit.printNamed || (text.includes('|') && by.xargs > n));
+        // What it prints is run: find ... -printf 'rm %p' | sh, eval "$(find ...)".
+        const run = hit.printNamed && ((text.includes('|') && by.shell > n) || runsItsInput(inside ? seg.slice(0, at) : owner.get(seg) || []));
+        let taker = inside ? seg.slice(0, at) : owner.get(seg);
+        // xargs -a <(find ...) rm: the command comes after the list.
+        if (taker && !inside && taker.some((y) => /^(?:xargs|parallel)$/i.test(programBase(y)))) taker = [...taker, ...(all[n + 1] || [])].filter(Boolean);
+        const substituted = hit.printNamed && taker && commandKind(taker) === 'change';
+        const looped = hit.printNamed && by.loops.some((x) => x !== seg);
+        if (piped || run || substituted || looped) how = 'delete or change';
+        if (!how) {
+          const end = endOf(nth, total).effect;
+          if (end === 'change') how = 'delete or change';
+          else if ((end && hit.printKey) || (end === 'folder' && hit.printKeyFolder) || (end === 'inside' && hit.printFolder)) how = 'read';
+        }
       }
     }
     if (how) {
