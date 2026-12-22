@@ -975,6 +975,11 @@ def _run_evidence_pack(args: argparse.Namespace) -> int:
 
 
 def cmd_evidence(args: argparse.Namespace) -> int:
+    # An empty value is an error: ignoring it would run a weaker check (an unset variable in a script).
+    for name in ("anchor", "key_dir", "expect_key"):
+        if getattr(args, name, None) == "":
+            print(f"zn-gate: --{name.replace('_', '-')} needs a value.", file=sys.stderr)
+            return 2
     if getattr(args, "check", None) and getattr(args, "pack_action", None) != "pack":
         print("zn-gate: --check DIR works only with evidence pack: zn-gate evidence pack --check DIR.", file=sys.stderr)
         return 2
@@ -1498,7 +1503,11 @@ def main() -> int:
         return run_reach_history(sys.argv[2:])
     # A help request is answered, not refused: the pointer to the npm package goes to
     # stdout with exit code 0, like the help of every other command.
-    wants_help = any(a in ("-h", "--help") for a in sys.argv[2:])
+    # Options after "--" belong to the command to be run (zn-gate run -- cmd -h), not to zn-gate.
+    own = sys.argv[2:]
+    if "--" in own:
+        own = own[:own.index("--")]
+    wants_help = any(a in ("-h", "--help") for a in own)
     if first in NPM_ONLY_SIMPLE_COMMANDS:
         if wants_help:
             sys.stdout.write(npm_only_simple_message(first))

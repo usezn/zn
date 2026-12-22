@@ -560,7 +560,8 @@ def write_evidence_pack(file_path: str, out_dir: str, *, since: Optional[str] = 
             keep = (since_day is None or day >= since_day) and (until_day is None or day <= until_day)
         if not keep:
             continue
-        if fmt_name == "ocsf" and not is_obj:
+        # A line that is not a JSON object (a cut-off record) cannot have its preview removed.
+        if (fmt_name == "ocsf" or not include_preview) and not is_obj:
             continue
         # A record is verified when the chain verified up to it: every record before the first break.
         verified = check["valid"] is True or index < check["broken_index"]

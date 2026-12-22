@@ -1,7 +1,7 @@
 'use strict';
 
 const fs = require('fs');
-const { openRegularRead, readRegularBuffer, errText } = require('./safe-write');
+const { openRegularRead, readRegularBuffer, errText, readRegularText } = require('./safe-write');
 const path = require('path');
 const crypto = require('crypto');
 // rules (with the scrubber engine behind it), term and http are loaded where they are used, so an
@@ -595,7 +595,8 @@ function logEvidence(event, filePath = EVIDENCE_FILE, opts = {}) {
         try {
           const cfgPath = path.join(path.dirname(filePath), 'config.json');
           if (fs.existsSync(cfgPath)) {
-            const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+            // Not a blocking read: a named pipe here would hold the hook before it sends its answer.
+            const cfg = JSON.parse(readRegularText(cfgPath));
             const evCfg = cfg && typeof cfg.evidence === 'object' ? cfg.evidence : null;
             if (evCfg) {
               if (intervalRecords === undefined && Number.isInteger(evCfg.checkpointIntervalRecords) && evCfg.checkpointIntervalRecords >= 1) {
