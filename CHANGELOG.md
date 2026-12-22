@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+- The signed instruction files check no longer skips a signed file it cannot read (for example, one your account has no permission to read, or that fails with an I/O error). It now warns that the file was not verified instead of staying silent.
+
 ### Fixed
 - Evidence checkpoints on Windows: the OpenSSL binary used to verify signatures is trusted only when it and every folder above it are owned by SYSTEM, Administrators or TrustedInstaller. An owner can always change the permissions of its file or folder, so an ordinary account that owned one could have replaced the verifier.
 - `zn start` now names the audit database file and the likely cause when another zn process holds it, and says how to stop that process or use a different file with `--db-path`.

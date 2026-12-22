@@ -1,0 +1,2 @@
+### Changed
+- The signed instruction files check now says why it did not use a `cosign` it found on PATH: when that `cosign` sits in a system folder but your own account can change it (for example a Homebrew install in a folder you own), the "not verified" message names its path and tells you to set `instructionSignatureCosign` to a cosign you trust. The message is unchanged when no cosign was skipped. The trust check itself is not changed.
