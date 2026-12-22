@@ -239,3 +239,87 @@ test('a missing allowlist fails closed instead of reporting everything as allowe
   assert.notEqual(r.status, 0);
   assert.match(r.stderr, /ENOENT/);
 });
+
+test('a licence that changes between versions is judged per version, not per package name', () => {
+  const root = nodeModules({
+    'changed-licence': { name: 'changed-licence', version: '1.0.0', license: 'MIT' },
+    'changed-licence/node_modules/nested-copy': { name: 'changed-licence', version: '2.0.0', license: 'GPL-3.0' },
+  });
+  const r = check(root);
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(r.stdout.includes(header(2, 1)), r.stdout);
+  assert.ok(r.stdout.includes(row('changed-licence', '1.0.0', 'MIT', 'ok')), r.stdout);
+  assert.ok(r.stdout.includes(row('changed-licence', '2.0.0', 'GPL-3.0', 'review')), r.stdout);
+});
+
+// The same license strings get the same verdict in license-check.py (see test_license_sbom_edges.py).
+// Only the cases on which both checks agree are listed here.
+const SHARED_VERDICTS = [
+  ['MIT', 'ok'],
+  ['BSD-3-Clause', 'ok'],
+  ['Apache-2.0', 'ok'],
+  ['GPL-3.0', 'review'],
+  ['MIT OR GPL-3.0', 'ok'],
+  ['GPL-3.0 OR MIT', 'ok'],
+  ['GPL-3.0 OR GPL-2.0', 'review'],
+  ['MIT AND BSD-3-Clause', 'ok'],
+  ['MIT AND GPL-3.0', 'review'],
+  ['(MIT OR GPL-3.0) AND BSD-3-Clause', 'ok'],
+  ['(MIT OR GPL-3.0) AND GPL-2.0', 'review'],
+  ['MIT OR (GPL-3.0 AND BSD-3-Clause)', 'ok'],
+  ['(MIT)', 'ok'],
+  ['Apache-2.0 WITH LLVM-exception', 'ok'],
+  ['Apache-2.0 WITH LLVM-exception OR MIT', 'ok'],
+  ['Apache-2.0 OR GPL-2.0 WITH Classpath-exception-2.0', 'ok'],
+  ['MIT WITH LLVM-exception', 'review'],
+  ['GPL-3.0 WITH LLVM-exception', 'review'],
+  ['Apache-2.0 WITH Classpath-exception-2.0', 'review'],
+  ['MIT WITH', 'review'],
+  ['Apache-2.0 WITH', 'review'],
+  ['MIT OR', 'review'],
+  ['MIT AND', 'review'],
+  ['(MIT', 'review'],
+  ['MIT)', 'review'],
+  ['MIT or GPL-3.0', 'review'],
+  ['Fictional-1.0', 'review'],
+  ['MIT-Fictional-1.0', 'review'],
+  ['UNLICENSED', 'review'],
+  ['NOASSERTION', 'review'],
+  ['UNKNOWN', 'review'],
+  ['GPL-2.0+', 'review'],
+  ['MIT+', 'review'],
+  ['CC0-1.0', 'review'],
+  ['MPL-2.0', 'review'],
+];
+
+test('license strings that both checks read the same way get the same verdict', () => {
+  const tree = {};
+  SHARED_VERDICTS.forEach(([expr], i) => {
+    tree[`shared-${i}`] = { name: `shared-${i}`, version: '1.0.0', license: expr };
+  });
+  const r = check(nodeModules(tree));
+  assert.equal(r.status, 0, r.stderr);
+  SHARED_VERDICTS.forEach(([expr, status], i) => {
+    assert.ok(r.stdout.includes(row(`shared-${i}`, '1.0.0', expr, status)), `${expr} should be ${status}:\n${r.stdout}`);
+  });
+});
+
+test('pip-style separator ";" is not an npm form: it is not split here (the Python check reads it as OR)', () => {
+  // pip-licenses joins several licences with "; " (see license-allowlist.txt). npm never does,
+  // so this check keeps the string whole and flags it.
+  const root = nodeModules({ 'semi-pkg': { name: 'semi-pkg', version: '1.0.0', license: 'MIT;GPL-3.0' } });
+  const r = check(root);
+  assert.ok(r.stdout.includes(row('semi-pkg', '1.0.0', 'MIT;GPL-3.0', 'review')), r.stdout);
+});
+
+test('free-text licence names are not mapped here (the Python check maps the names pip-licenses prints)', () => {
+  const root = nodeModules({ 'named-pkg': { name: 'named-pkg', version: '1.0.0', license: 'MIT License' } });
+  const r = check(root);
+  assert.ok(r.stdout.includes(row('named-pkg', '1.0.0', 'MIT License', 'review')), r.stdout);
+});
+
+test('finding: an id on the allowlist that is not an SPDX id is accepted here', { todo: 'finding: the Python check and check-license-allowlist.py reject it' }, () => {
+  const root = nodeModules({ 'fict-pkg': { name: 'fict-pkg', version: '1.0.0', license: 'MIT-Fictional-1.0' } });
+  const r = check(root, allowlistFile(ALLOWLIST_TEXT + 'MIT-Fictional-1.0\n'));
+  assert.ok(r.stdout.includes(row('fict-pkg', '1.0.0', 'MIT-Fictional-1.0', 'review')), r.stdout);
+});

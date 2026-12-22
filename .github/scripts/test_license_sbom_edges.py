@@ -121,6 +121,81 @@ def test_licenseref_id_not_on_the_allowlist_is_flagged(tmp_path):
     assert table_row("example-pkg", "1.0.0", "LicenseRef-Example-Internal", "review") in r.stdout
 
 
+def test_licence_that_changes_between_versions_is_judged_per_version(tmp_path):
+    # The check judges each row on its own: an old permissive version does not cover a newer copyleft one.
+    rows = [
+        row("example-pkg", "1.0.0", "MIT"),
+        row("example-pkg", "2.0.0", "GPL-3.0"),
+    ]
+    r = run_py(tmp_path, rows)
+    assert r.returncode == 0, r.stderr
+    assert table_row("example-pkg", "1.0.0", "MIT", "ok") in r.stdout
+    assert table_row("example-pkg", "2.0.0", "GPL-3.0", "review") in r.stdout
+    assert "### PyPI package and dependencies: 2 package(s), 1 outside the allowlist" in r.stdout
+
+
+# The same license strings get the same verdict in license-check.mjs (see license-check.test.mjs).
+# Only the cases on which both checks agree are listed here; the others are pinned separately.
+SHARED_VERDICTS = [
+    ("MIT", "ok"),
+    ("BSD-3-Clause", "ok"),
+    ("Apache-2.0", "ok"),
+    ("GPL-3.0", "review"),
+    ("MIT OR GPL-3.0", "ok"),
+    ("GPL-3.0 OR MIT", "ok"),
+    ("GPL-3.0 OR GPL-2.0", "review"),
+    ("MIT AND BSD-3-Clause", "ok"),
+    ("MIT AND GPL-3.0", "review"),
+    ("(MIT OR GPL-3.0) AND BSD-3-Clause", "ok"),
+    ("(MIT OR GPL-3.0) AND GPL-2.0", "review"),
+    ("MIT OR (GPL-3.0 AND BSD-3-Clause)", "ok"),
+    ("(MIT)", "ok"),
+    ("Apache-2.0 WITH LLVM-exception", "ok"),
+    ("Apache-2.0 WITH LLVM-exception OR MIT", "ok"),
+    ("Apache-2.0 OR GPL-2.0 WITH Classpath-exception-2.0", "ok"),
+    ("MIT WITH LLVM-exception", "review"),
+    ("GPL-3.0 WITH LLVM-exception", "review"),
+    ("Apache-2.0 WITH Classpath-exception-2.0", "review"),
+    ("MIT WITH", "review"),
+    ("Apache-2.0 WITH", "review"),
+    ("MIT OR", "review"),
+    ("MIT AND", "review"),
+    ("(MIT", "review"),
+    ("MIT)", "review"),
+    ("MIT or GPL-3.0", "review"),
+    ("Fictional-1.0", "review"),
+    ("MIT-Fictional-1.0", "review"),
+    ("UNLICENSED", "review"),
+    ("NOASSERTION", "review"),
+    ("UNKNOWN", "review"),
+    ("GPL-2.0+", "review"),
+    ("MIT+", "review"),
+    ("CC0-1.0", "review"),
+    ("MPL-2.0", "review"),
+]
+
+
+def test_shared_license_strings_get_the_verdicts_both_checks_agree_on(tmp_path):
+    rows = [row(f"example-pkg-{i}", "1.0.0", expr) for i, (expr, _) in enumerate(SHARED_VERDICTS)]
+    r = run_py(tmp_path, rows)
+    assert r.returncode == 0, r.stderr
+    for i, (expr, status) in enumerate(SHARED_VERDICTS):
+        assert table_row(f"example-pkg-{i}", "1.0.0", expr, status) in r.stdout, expr
+
+
+# Findings: the two checks disagree on these inputs (table run on both, see the PR text).
+@pytest.mark.xfail(strict=True, reason="finding: a bare id is matched case-insensitively (the NAMES map), SPDX ids are case-sensitive")
+def test_lower_case_spdx_id_is_not_a_match(tmp_path):
+    r = run_py(tmp_path, [row("example-pkg", "1.0.0", "mit")])
+    assert table_row("example-pkg", "1.0.0", "mit", "review") in r.stdout
+
+
+def test_free_text_names_are_mapped_because_pip_licenses_prints_them(tmp_path):
+    # pip-licenses prints classifier names; the npm check reads SPDX ids only, so this difference is by design.
+    r = run_py(tmp_path, [row("example-pkg", "1.0.0", "MIT License")])
+    assert table_row("example-pkg", "1.0.0", "MIT License", "ok") in r.stdout
+
+
 # --- check-license-allowlist.py ----------------------------------------------------------
 
 ALLOW = "# comment\nMIT\nZlib\n"
