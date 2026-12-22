@@ -691,6 +691,8 @@ add('f() { ls; }; f', 'function f { ls; }; f', 'function f() { ls -la; }; f', 'f
   addRisk('rc_download', 'http ' + XU + ' > ~/.bashrc');
   addRisk('rc_download', 'xh ' + XU + ' > ~/.zshrc');
   addRisk('rc_download', 'axel -o ~/.bashrc ' + XU);
+  addRisk('encoded_command_undecodable', 'pwsh -enc !!!!');
+  addRisk('encoded_command_undecodable', 'powershell -NoProfile -EncodedCommand abcde');
   addRisk('rm_root_home', 'fish -c "rm -rf ~"');
   addRisk('rm_root_home', 'csh -c "rm -rf /"');
   addRisk('rm_root_home', 'tcsh -c "rm -rf ~"');

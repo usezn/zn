@@ -41,6 +41,7 @@ _REASONS = {
     "perm_root": "it changes permissions or owners across the whole filesystem or a system folder",
     "fork_bomb": "it is a fork bomb, which freezes the machine",
     "rc_download": "it writes downloaded content into a shell startup file or the SSH authorized_keys file, which run on every login or let a key log in",
+    "encoded_command_undecodable": "it is a PowerShell encoded command that could not be decoded, so it is refused rather than guessed at",
 }
 
 _MAX_DEPTH = 3
@@ -2880,12 +2881,15 @@ _ENCODED_MAX = 100000
 
 
 def _decode_encoded_command(b64: str) -> Optional[str]:
-    """The PowerShell text of an -EncodedCommand value (base64 of UTF-16LE), or None when it is not base64."""
+    """The PowerShell text of an -EncodedCommand value (base64 of UTF-16LE), or None when it cannot be decoded: not base64,
+    a length no base64 text has, an empty value, or bytes that are not valid UTF-16LE."""
     if not re.match(r"^[A-Za-z0-9+/]{4,}={0,2}\Z", b64) or len(b64) > _ENCODED_MAX:
         return None
     s = b64.rstrip("=")
     try:
-        return base64.b64decode(s + "=" * (-len(s) % 4)).decode("utf-16-le", errors="ignore")
+        raw = base64.b64decode(s + "=" * (-len(s) % 4))
+        # An incomplete trailing UTF-16 unit is dropped (PowerShell does the same); a lone surrogate is not text.
+        return raw[: len(raw) - len(raw) % 2].decode("utf-16-le")
     except ValueError:
         return None
 
@@ -3004,6 +3008,9 @@ def _check_head(args: List[str], depth: int, known: Any, rc: int = 0) -> Optiona
                 if len(rest[e + 1]) > _ENCODED_MAX:
                     return _OVERFLOW
                 code = _decode_encoded_command(rest[e + 1])
+                # A value that cannot be decoded is refused, not skipped: its program would not be read.
+                if code is None:
+                    return "encoded_command_undecodable"
     elif head == "cmd":
         k = next((j for j, w in enumerate(rest) if re.match(r"^/[ck]\Z", w, re.I)), -1)
         if k >= 0:
