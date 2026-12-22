@@ -1,6 +1,9 @@
 """cmd builtins take their switches in any case (/S and /s are the same switch), so an upper-case switch
 is never read as a path to delete. Node reads them the same way. Checked as on Windows and as elsewhere."""
 
+import json
+from pathlib import Path
+
 import pytest
 
 import zn_gate.destructive as mod
@@ -57,3 +60,14 @@ def test_look_alike_of_another_letter_is_not_recursive(word):
 def test_recursive_delete_of_a_drive_is_blocked_in_every_spelling(monkeypatch, platform, switch):
     monkeypatch.setattr(mod, "_PLATFORM", platform)
     assert check_command("rd " + switch + " /q C:\\").verdict == "block"
+
+
+LOOKALIKES = json.loads(
+    (Path(__file__).parents[2] / "zn-gate/test/fixtures/recursive_flag_lookalikes.json").read_text(encoding="utf-8")
+)["cases"]
+
+
+# The same cases run in Node (packages/zn-gate/test/recursive_flag_lookalikes.test.js).
+@pytest.mark.parametrize("case", LOOKALIKES, ids=lambda c: ascii(c["command"]))
+def test_shared_look_alike_cases(case):
+    assert check_command(case["command"]).verdict == case["verdict"]

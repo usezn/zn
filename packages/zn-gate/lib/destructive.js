@@ -28,7 +28,7 @@
  * so quotes and escapes read the same as in the rest of the policy.
  */
 
-const COMMAND_RULES_VERSION = '2026-12-19.1';
+const COMMAND_RULES_VERSION = '2026-12-22.2';
 
 const REASONS = {
   rm_root_home: 'it deletes the home folder, the filesystem root or a system folder, recursively',
@@ -1044,8 +1044,9 @@ function dangerousPathAt(word, depth) {
 function recursiveFlag(w, head) {
   // rm's own short flags only, so PowerShell's -Force is not read as a bundle with an r in it.
   if (/^-[fiIrRdvx]*[rR][fiIrRdvx]*$/.test(w) || w === '--recursive') return true;
-  if (/^-r(?:e(?:c(?:u(?:r(?:s(?:e)?)?)?)?)?)?$/i.test(w)) return true;
-  return CMD_HEADS.has(head) && /^\/s$/i.test(w);
+  // The u flag folds the long s (U+017F) to s, as Python does: a look-alike of a recursive switch counts as recursive.
+  if (/^-r(?:e(?:c(?:u(?:r(?:s(?:e)?)?)?)?)?)?$/iu.test(w)) return true;
+  return CMD_HEADS.has(head) && /^\/s$/iu.test(w);
 }
 
 function isCmdFlag(w, head) { return CMD_HEADS.has(head) && /^\/[sqfaA]$/i.test(w); }
