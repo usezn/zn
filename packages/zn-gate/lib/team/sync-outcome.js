@@ -38,6 +38,7 @@ function syncOutcome(result) {
   if (!pol) problems.push('the sync did not report a policy state');
   // An inactive organization is the real cause when there is no policy to send: do not blame the missing policy.
   else if (!policyOk && !(pol.status === 'none' && up && up.status === 'inactive')) problems.push(policyProblem(pol));
+  if (policyOk && pol.unrecorded) problems.push('the policy is applied, but its audit record could not be written yet (the next sync tries again)');
   if (up && up.status === 'stale') {
     problems.push('audit upload stopped: this machine left or changed its organization while it was running');
   } else if (up && up.status === 'inactive') {
