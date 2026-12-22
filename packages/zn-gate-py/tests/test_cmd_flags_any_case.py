@@ -34,24 +34,26 @@ def test_upper_case_switch_on_a_protected_folder_is_still_blocked(monkeypatch, p
     assert check_command(cmd).verdict == "block"
 
 
-# Case folding is ASCII only, as in Node: a look-alike letter (here U+017F, long s, and U+212A, Kelvin sign)
-# is not read as a switch letter, so the word is not dropped as a switch.
-CONFUSABLE = ["/\u017f", "/\u017F", "-recur\u017fe", "-\u017f"]
+# Look-alike letters: U+017F (long s) folds to s, U+212A (Kelvin sign) folds to k. The two readers take the
+# strict side. A word is dropped as a switch only when it is plain ASCII, so a look-alike is never hidden from the
+# path checks; a look-alike that folds to a recursive switch still counts as recursive, because the shell may fold it.
+@pytest.mark.parametrize("word", ["/\u017f", "/\u212a"])
+def test_look_alike_is_not_dropped_as_a_switch(word):
+    assert not mod._is_cmd_flag(word, "del")
 
 
-@pytest.mark.parametrize("word", CONFUSABLE)
-def test_confusable_letter_is_not_a_switch(word):
-    assert not mod._is_cmd_flag(word, "rd")
+@pytest.mark.parametrize("word", ["/\u017f", "-recur\u017fe"])
+def test_look_alike_of_a_recursive_switch_counts_as_recursive(word):
+    assert mod._recursive_flag(word, "rd")
+
+
+@pytest.mark.parametrize("word", ["/\u212a", "-\u212a", "-\u017f"])
+def test_look_alike_of_another_letter_is_not_recursive(word):
     assert not mod._recursive_flag(word, "rd")
 
 
-def test_kelvin_sign_is_not_a_switch_letter():
-    assert not mod._is_cmd_flag("/\u212a", "del")
-
-
 @pytest.mark.parametrize("platform", PLATFORMS)
-def test_confusable_switch_gets_the_non_recursive_answer(monkeypatch, platform):
-    # Node gives allow, block, allow for these three; Python must match.
+@pytest.mark.parametrize("switch", ["/s", "/S", "/\u017f"])
+def test_recursive_delete_of_a_drive_is_blocked_in_every_spelling(monkeypatch, platform, switch):
     monkeypatch.setattr(mod, "_PLATFORM", platform)
-    assert check_command("rd /\u017f /q C:\\").verdict == check_command("rd /q C:\\").verdict == "allow"
-    assert check_command("rd /s /q C:\\").verdict == "block"
+    assert check_command("rd " + switch + " /q C:\\").verdict == "block"
