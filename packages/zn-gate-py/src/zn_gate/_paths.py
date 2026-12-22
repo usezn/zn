@@ -9,4 +9,5 @@ def outside_rel(rel: str) -> bool:
     if rel == "..":
         return True
     seps = (os.sep, os.altsep) if os.altsep else (os.sep,)
-    return any(rel.startswith(".." + s) for s in seps) or os.path.isabs(rel)
+    # A path that starts with a separator is rooted (absolute, or the root of the current drive on Windows): not inside.
+    return any(rel.startswith((".." + s, s)) for s in seps) or os.path.isabs(rel)
