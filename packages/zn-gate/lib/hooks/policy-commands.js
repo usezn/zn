@@ -991,6 +991,79 @@ function shellAssignments(cmd, opts) {
 }
 const PRINTF_V_RE = /(^|[\s;&|(){}])printf\s+-v\s+([A-Za-z_][A-Za-z0-9_]{0,63})\s+([^;&|\n]*)/g;
 
+/* Variables a loop or a read sets: `for a in .en notes; do cat ${a}v; done`, `select a in ...`, `for a; do`, `read a`. A loop
+   whose words are all written out gives its variable each of them (a Map from the name to the list); a name set any
+   other way (positional parameters, a substitution, a glob, `read`, a value zn cannot list) maps to null: unknown, like
+   a variable set by a command substitution. A name that two loops set holds the values of both. */
+const LOOP_IN_RE = /(?:^|[\s;&|(){}])(?:for|select)\s+([A-Za-z_][A-Za-z0-9_]{0,63})\s+in\b([^;\n]*)/g;
+const LOOP_BARE_RE = /(?:^|[\s;&|(){}])(?:for|select)\s+([A-Za-z_][A-Za-z0-9_]{0,63})\s*(?:;|\n|\bdo\b)/g;
+const READ_RE = /(?:^|[\s;&|(){}])read\s+([^;&|\n<>]*)/g;
+const LOOP_MAX_VALUES = 16;
+const LOOP_MAX_READINGS = 64;
+
+/* The words of a `for NAME in WORDS` list, or null when one of them is not plain text zn can list. */
+function loopWordList(text, opts) {
+  const words = [];
+  let i = 0;
+  const n = text.length;
+  while (i < n) {
+    while (i < n && /\s/.test(text[i])) i++;
+    if (i >= n) break;
+    let w = '';
+    let wild = false;
+    while (i < n && !/\s/.test(text[i])) {
+      const c = text[i];
+      if (c === "'") {
+        const e = text.indexOf("'", i + 1);
+        if (e < 0) return null;
+        w += text.slice(i + 1, e);
+        i = e + 1;
+      } else if (c === '"') {
+        const e = text.indexOf('"', i + 1);
+        if (e < 0) return null;
+        const q = text.slice(i + 1, e);
+        if (/[$`\\]/.test(q)) return null;
+        w += q;
+        i = e + 1;
+      } else {
+        if (/[$`\\*?[\]()<>|&]/.test(c)) return null;
+        if (c === '{' || c === '}') wild = true;
+        w += c;
+        i++;
+      }
+    }
+    if (wild) {
+      const alts = expandBraces(w, LOOP_MAX_VALUES);
+      if (alts === null) return null;
+      for (const a of alts) words.push(a);
+    } else {
+      words.push(w);
+    }
+    if (words.length > LOOP_MAX_VALUES) return null;
+  }
+  if (!words.length) return null;
+  const home = opts.home || os.homedir();
+  return words.map((w) => expandHome(w, home));
+}
+
+function shellLoopVars(cmd, opts) {
+  const out = new Map();
+  const add = (name, values) => {
+    if (!out.has(name)) { out.set(name, values); return; }
+    const old = out.get(name);
+    out.set(name, old === null || values === null ? null : Array.from(new Set(old.concat(values))));
+  };
+  const text = String(cmd);
+  for (const m of text.matchAll(LOOP_IN_RE)) add(m[1], loopWordList(m[2].replace(/\bdo\b[\s\S]*$/, ''), opts));
+  for (const m of text.matchAll(LOOP_BARE_RE)) add(m[1], null);
+  for (const m of text.matchAll(READ_RE)) {
+    // The words that are not options are the names (an option's argument may be taken for one: that only adds a name).
+    const names = m[1].split(/\s+/).filter((w) => /^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(w));
+    for (const name of names.length ? names : ['REPLY']) add(name, null);
+  }
+  return out;
+}
+
 /* The command read as written, then with ${IFS}, $IFS and ${IFS:0:1} read as the spaces they stand for (tee${IFS}~/.zn/config.json). */
 function bashDenialOf(cmd, opts = {}) {
   const found = bashDenialSpaces(cmd, opts);
@@ -1031,9 +1104,39 @@ function bashDenialText(cmd, opts = {}) {
     opts = { ...opts, env: env0, pwdSet: true };
   }
   // Variables the command sets itself (X=$HOME; rm -rf $X/.zn, export D=~/.zn) are expanded like the environment's.
+  // The value a loop gave its variable in this reading (see below) is known to the assignments that follow it.
+  if (opts.loopPick) opts = { ...opts, env: { ...(opts.env || process.env), ...Object.fromEntries(opts.loopPick) } };
   const assigned = shellAssignments(cmd, opts);
   // More NAME=value words than zn works out: the later ones would go unread, so the command is refused.
   if (assigned.capped) return TOO_MANY_MESSAGE;
+  // A loop variable (for a in .en notes; do cat ${a}v; done) holds each of its words in turn: the command is checked once
+  // for each of them, and refused when any is. A variable set some other way too, or one zn cannot list, is unknown.
+  const toPick = [];
+  for (const [name, values] of shellLoopVars(cmd, opts)) {
+    if (values === null || assigned.unknown.has(name) || (assigned.env && name in assigned.env)) {
+      assigned.unknown.add(name);
+      if (assigned.env) delete assigned.env[name];
+    } else if (!(opts.loopPick && opts.loopPick.has(name))) {
+      toPick.push([name, values]);
+    }
+  }
+  if (toPick.length) {
+    let total = 1;
+    for (const [, values] of toPick) total *= values.length;
+    if (total > LOOP_MAX_READINGS) {
+      for (const [name] of toPick) assigned.unknown.add(name);
+    } else {
+      const idx = toPick.map(() => 0);
+      for (let k = 0; k < total; k++) {
+        const pick = new Map(toPick.map(([name, values], i) => [name, values[idx[i]]]));
+        for (const [name, v] of opts.loopPick || []) pick.set(name, v);
+        const deny = bashDenialText(cmd, { ...opts, loopPick: pick });
+        if (deny) return deny;
+        for (let i = idx.length - 1; i >= 0; i--) { if (++idx[i] < toPick[i][1].length) break; idx[i] = 0; }
+      }
+      return null;
+    }
+  }
   if (assigned.env || assigned.unknown.size) {
     const env = { ...(opts.env || process.env), ...(assigned.env || {}) };
     for (const name of assigned.unknown) delete env[name];
