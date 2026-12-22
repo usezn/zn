@@ -154,7 +154,13 @@ impl ManagedRuleset {
         if config.lfi_protection
             && (lfi_guard::contains_lfi(&folded)
                 || lfi_guard::contains_lfi(&normalise_path(&folded))
-                || lfi_guard::contains_lfi(&normalise_path(&unquote_shell(&folded))))
+                || lfi_guard::contains_lfi(&normalise_path(&unquote_shell(&folded)))
+                // the arguments are JSON text, where a newline is the two characters `\n`: read each string value
+                // as the shell reads it too (a backslash-newline joins the word)
+                || json_string_values(arguments).iter().any(|v| {
+                    v != arguments
+                        && lfi_guard::contains_lfi(&normalise_path(&unquote_shell(&fold(v))))
+                }))
         {
             return Err("Local File Inclusion (LFI) attempt detected".to_string());
         }
@@ -908,17 +914,18 @@ fn interpreter_code_hit(lower: &str) -> bool {
 
 /// Read a command line the way a POSIX shell does before it runs the command: drop single and double quotes
 /// and backslashes (r''m, "r"m, r\m), decode ANSI-C strings ($'\x72\x6d', $'\162\155') and read `${IFS}` as a
-/// space. Variables, command substitution and globs are NOT expanded (out of scope: a static matcher cannot
-/// know what they expand to).
+/// space. A backslash-newline outside single quotes is removed (a line continuation joins the word). Variables,
+/// command substitution and globs are NOT expanded (out of scope: a static matcher cannot know what they expand to).
 fn unquote_shell(s: &str) -> String {
     let chars: Vec<char> = s.chars().collect();
     let n = chars.len();
     let mut out = String::with_capacity(s.len());
     let mut i = 0;
+    let (mut in_single, mut in_double) = (false, false);
     while i < n {
         let c = chars[i];
         let next = chars.get(i + 1).copied();
-        if c == '$' && next == Some('\'') {
+        if c == '$' && next == Some('\'') && !in_single {
             i += 2;
             while i < n && chars[i] != '\'' {
                 if chars[i] == '\\' && i + 1 < n {
@@ -934,6 +941,17 @@ fn unquote_shell(s: &str) -> String {
         } else if c == '$' && chars[i..].starts_with(&['$', '{', 'I', 'F', 'S', '}']) {
             out.push(' ');
             i += 6;
+        } else if c == '\\' && !in_single && matches!(next, Some('\n' | '\\' | '\'' | '"')) {
+            // Outside single quotes a backslash-newline is removed whole (a line continuation, also inside double
+            // quotes: cre\<newline>dentials is `credentials`), and an escaped backslash or quote is read as one unit so
+            // it cannot open, close or hide a continuation. Inside single quotes the backslash is literal.
+            i += 2;
+        } else if c == '\'' && !in_double {
+            in_single = !in_single;
+            i += 1;
+        } else if c == '"' && !in_single {
+            in_double = !in_double;
+            i += 1;
         } else if c == '\'' || c == '"' || c == '\\' {
             i += 1;
         } else {
@@ -1548,6 +1566,28 @@ fn fold_with(input: &str, space_invisible: bool) -> String {
             'С' => out.push('C'),
             'Т' => out.push('T'),
             'Х' => out.push('X'),
+            // Greek letters that look like Latin ones (the Unicode confusables table), kept to clear
+            // look-alikes. Only the copy used for matching is folded; the text shown or run is not changed.
+            '\u{03b1}' => out.push('a'),
+            '\u{03b9}' => out.push('i'),
+            '\u{03ba}' => out.push('k'),
+            '\u{03bd}' => out.push('v'),
+            '\u{03bf}' => out.push('o'),
+            '\u{03c1}' => out.push('p'),
+            '\u{03c5}' => out.push('u'),
+            '\u{0392}' => out.push('B'),
+            '\u{0395}' => out.push('E'),
+            '\u{0396}' => out.push('Z'),
+            '\u{0397}' => out.push('H'),
+            '\u{0399}' => out.push('I'),
+            '\u{039a}' => out.push('K'),
+            '\u{039c}' => out.push('M'),
+            '\u{039d}' => out.push('N'),
+            '\u{039f}' => out.push('O'),
+            '\u{03a1}' => out.push('P'),
+            '\u{03a4}' => out.push('T'),
+            '\u{03a5}' => out.push('Y'),
+            '\u{03a7}' => out.push('X'),
             other => out.push(other),
         }
     }
@@ -1869,6 +1909,23 @@ mod tests {
         assert_eq!(fold_system1("drор"), "drop"); // cyrillic o
         assert!(ManagedRuleset::evaluate(&cfg(), "exec_command", "please ｒｍ -rf /tmp").is_err());
         assert!(ManagedRuleset::evaluate(&cfg(), "exec_command", "ｒｍ -rf /tmp").is_err());
+    }
+
+    #[test]
+    fn fold_maps_greek_lookalikes_only_for_matching() {
+        assert_eq!(fold_system1("reb\u{03bf}\u{03bf}t"), "reboot");
+        assert_eq!(fold_system1("form\u{03b1}t"), "format");
+        assert_eq!(fold_system1("\u{03c1}\u{03b1}sswd"), "passwd");
+        assert_eq!(
+            fold_system1("\u{0392}\u{0395}\u{0396}\u{0397}\u{0399}\u{039a}\u{039c}\u{039d}\u{039f}\u{03a1}\u{03a4}\u{03a5}\u{03a7}\u{0391}"),
+            "BEZHIKMNOPTYXA"
+        );
+        assert_eq!(fold_system1("\u{03b9}\u{03ba}\u{03bd}\u{03c5}"), "ikvu");
+        // A Greek word with no look-alike spelling keeps its letters.
+        assert_eq!(
+            fold_system1("\u{03b3}\u{03b5}\u{03b9}\u{03b1}"),
+            "\u{03b3}\u{03b5}ia"
+        );
     }
 
     fn invisible_fixture() -> serde_json::Value {
@@ -3501,5 +3558,29 @@ mod tests {
             "{:?}",
             start.elapsed()
         );
+    }
+
+    #[test]
+    fn unquote_shell_joins_a_backslash_newline_outside_single_quotes() {
+        // outside quotes and inside double quotes the two characters vanish and the word is joined
+        assert_eq!(unquote_shell("cre\\\ndentials"), "credentials");
+        assert_eq!(unquote_shell("r\\\nm -rf x"), "rm -rf x");
+        assert_eq!(unquote_shell("\"cre\\\ndentials\""), "credentials");
+        assert_eq!(unquote_shell("a\\\nb\\\nc"), "abc");
+        // an apostrophe inside double quotes does not open a single-quoted span
+        assert_eq!(unquote_shell("\"it's\"; r\\\nm"), "its; rm");
+        // an escaped backslash is a literal backslash: the newline after it is not continued
+        assert_eq!(unquote_shell("a\\\\\nb"), "a\nb");
+    }
+
+    #[test]
+    fn unquote_shell_keeps_a_backslash_newline_literal_in_single_quotes() {
+        // the shell keeps both characters; the matcher drops quotes and the backslash and keeps the newline
+        assert_eq!(unquote_shell("'cre\\\ndentials'"), "cre\ndentials");
+        assert_eq!(unquote_shell("'r\\\nm' x"), "r\nm x");
+        // a continuation between words still separates them
+        assert_eq!(unquote_shell("rm \\\n-rf x"), "rm -rf x");
+        // CRLF is not a continuation (the shell escapes the carriage return); the text keeps it
+        assert_eq!(unquote_shell("cre\\\r\ndentials"), "cre\r\ndentials");
     }
 }
