@@ -339,9 +339,12 @@ test('a long list of values to mask is not scanned whole when it does not fit: s
     sizes.length = 0;
     const r = await withEngine(text, engine);
     if (fits) isMasked(r); else isWithheld(r, text.length);
-    assert.equal(Math.max(...sizes), fits ? text.length : 32 * 1024);
+    assert.ok(fits ? Math.max(...sizes) === text.length : Math.max(...sizes) <= PIECES);
   }
 });
+
+const SAMPLE = 32 * 1024; // the start of the text; the 32 pieces have a line break between them
+const PIECES = SAMPLE + 31;
 
 // The output of an MCP tool: a list of texts.
 const mcp = (list, extra) => handle('claude-code', { session_id: 's', cwd: '/', hook_event_name: 'PostToolUse', tool_name: 'mcp__docs__read', tool_input: {}, tool_response: list }, { engine: realEngine(), ...extra });
@@ -379,7 +382,7 @@ test('card numbers everywhere except at places known in advance: samples at rand
   for (const postRandom of sources()) {
     const engine = watchedEngine();
     isWithheld(await handle('claude-code', AGENTS['claude-code'].event(text), { engine, postRandom }), length);
-    assert.equal(Math.max(...engine.scanned.map((t) => t.length)), 32 * 1024, 'only the samples were scanned');
+    assert.ok(Math.max(...engine.scanned.map((t) => t.length)) <= PIECES, 'at most the samples were scanned');
     assert.ok(engine.scanned.every((t) => engine.asked.includes(t)), 'the vault was asked about the same samples');
   }
 });
@@ -390,14 +393,70 @@ test('each piece of a sample comes from its own stretch of the text, up to its e
   for (const [n, postRandom] of sources().entries()) {
     const engine = watchedEngine();
     await handle('claude-code', AGENTS['claude-code'].event(text), { engine, postRandom });
-    const [start, pieces] = engine.scanned.filter((t) => t.length === 32 * 1024); // without the short strings of the event
-    assert.equal(start, text.slice(0, 32 * 1024));
-    const places = Array.from({ length: 32 }, (_, i) => text.indexOf(pieces.slice(i * 1024, (i + 1) * 1024)) - i * stretch);
+    const start = engine.scanned.find((t) => t.length === SAMPLE);
+    assert.equal(start, text.slice(0, SAMPLE));
+    const pieces = engine.scanned.find((t) => t.length === PIECES).split('\n');
+    assert.deepEqual(pieces.map((p) => p.length), new Array(32).fill(1024));
+    const places = pieces.map((p, i) => text.indexOf(p) - i * stretch);
     assert.ok(places.every((at) => at >= 0 && at <= stretch - 1024), places.join(' '));
     if (n === 0) assert.ok(places.every((at) => at === 0));
     if (n === 2) assert.ok(places.every((at) => at >= stretch - 1025), places.join(' '));
     if (n > 2) assert.ok(new Set(places).size > 16, 'not all at the same place');
   }
+});
+
+test('e-mail addresses everywhere: samples at random places tell, and the vault is asked about the same samples', async () => {
+  const text = '\u001b[1m' + fillTo('dev@example.com ', 5 * MIB) + MADE_UP;
+  for (const postRandom of sources()) {
+    const engine = watchedEngine();
+    isWithheld(await handle('claude-code', AGENTS['claude-code'].event(text), { engine, postRandom }), text.length);
+    const samples = engine.scanned.filter((t) => t.length >= SAMPLE);
+    assert.ok(samples.length > 0 && samples.every((t) => t.length <= PIECES && engine.asked.includes(t)));
+  }
+});
+
+// Long numbers that are not values, after one color code. Checking them takes as long as checking values.
+const NUMBERS = {
+  'groups of 4 digits glued to a long word': '4111 1111 1111 1111 ',
+  '15 digits': '411111111111111 ',
+  '16 digits with a wrong check digit': '4111 1111 1111 1112 ',
+  '16 digits glued to a letter': 'a4111111111111111 ',
+  '16 digits with a comma between them': '4111111111111112,',
+  '13 digits in each line': '1766400001123\n',
+  '10 digits in each line': '1766400001\n',
+  '8 digits in each line': '20261222\n',
+};
+for (const [name, unit] of Object.entries(NUMBERS)) {
+  test('long numbers that are not values count too: ' + name, async () => {
+    const end = '\n' + MADE_UP;
+    const run = (size) => (name.includes('long word') ? 'x'.repeat(size * 0.03) + fillTo(unit, size * 0.97) : fillTo(unit, size));
+    for (const [text, fits] of [
+      ['\u001b[1m' + run(8 * MIB - 1024) + end, false],
+      ['\u001b[1m' + run(4 * MIB) + end, false],
+      ['a\\nb \u001b[1m' + run(1.5 * MIB) + end, false], // with a JSON escape
+      ['\u001b[1m' + run(1.25 * MIB) + end, true],
+    ]) {
+      for (const postRandom of fits ? [undefined] : sources()) {
+        const r = await handle('claude-code', AGENTS['claude-code'].event(text), { engine: realEngine(), postRandom });
+        if (fits) isMasked(r); else isWithheld(r, text.length);
+      }
+    }
+  });
+}
+
+test('the times, ports, sizes and hashes of a normal colored log count as any other text', async () => {
+  const hash = (i) => require('node:crypto').createHash('sha1').update('made up ' + i).digest('hex');
+  let block = '';
+  for (let i = 0; i < 200; i += 1) {
+    block += '\u001b[2m2026-12-22T10:04:' + String(i % 60).padStart(2, '0') + '.' + (100 + i) + 'Z\u001b[0m \u001b[32mINFO\u001b[0m 192.0.2.' + i + ':' + (40000 + i * 37) +
+      ' -> 198.51.100.7:8443 pid=' + (2000 + i * 31) + ' size=' + i * 90211 + ' at=' + (1766400000 + i) + ' commit \u001b[33m' + hash(i) + '\u001b[0m took ' + i * 17 + ' ms\n';
+  }
+  const starts = block.split('\u001b').length - 1;
+  // As many blocks as fit when a block counts its characters and 12 more for each start of a color code.
+  const n = Math.floor((8 * MIB - 1000) / (block.length + 12 * starts));
+  isMasked(await withEngine(block.repeat(n) + MADE_UP));
+  const more = block.repeat(n + 1) + MADE_UP;
+  isWithheld(await withEngine(more), more.length);
 });
 
 test('4.5 MiB of a normal colored log with a few values is checked in full, wherever the samples are taken', async () => {

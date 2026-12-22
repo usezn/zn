@@ -1945,19 +1945,22 @@ const INVISIBLE_CHARS_RE = /[\u0000-\u0008\u000E-\u001A\u001C-\u001F\u200B-\u200
 // timeout, and what it cannot check is replaced by a fixed notice instead of being passed on.
 //  - POST_SCAN_CAP: characters of plain text checked, all strings of one output together. The deadline cannot stop a scan
 //    that is running, so what takes longer to scan than plain text counts as more characters than it has (scanCost).
-//    The numbers are measured on the whole hook: 4.9 MiB of a colored log take 0.8 seconds on a full core and 2.8 on a third
-//    of a core, and the slowest texts we know take 3 to 5 on a third of a core. A busier computer takes longer.
+//    The numbers are measured on the whole hook: 4.9 MiB of a colored log take about 1 second on a full core and 3 on a third
+//    of a core, and the slowest texts we know take 3 to 6 on a third of a core. A busier computer takes longer.
 //    POST_COST is added for each string and for each value found in it; POST_TERMINAL_COST for a string with terminal
 //    escapes, and for each place where one starts. A string with both terminal and JSON escapes counts POST_ESCAPES_COST
 //    times as much, because the engine reads it once for each combination of the two. The values in a string longer than
 //    POST_SAMPLE are estimated before it is scanned, from that many of its characters.
+//    With terminal escapes, a number takes as long to check as a value even when it is not one: each number of 13 digits or
+//    more, as long as a card, counts as a value found, and each one of 8 to 12 digits POST_TERMINAL_COST.number. The string
+//    has POST_TERMINAL_COST.free of that for each of its characters, so the few long numbers of a normal log count nothing.
 //  - POST_VALUE_CAP: strings, numbers, lists and other values in one MCP output. Walking more of them takes too long.
 //  - POST_TOKEN_CAP: different secret values in one output. Each new value is written to the vault.
 //  - the deadline: POST_MARGIN_S seconds before the agent's own hook timeout (HOOK_TIMEOUT_S of its adapter).
 //  - POST_STDIN_CAP: characters of the event read from stdin.
 const POST_SCAN_CAP = 8 * 1024 * 1024;
 const POST_COST = { string: 80, found: 32 };
-const POST_TERMINAL_COST = { string: 240, start: 12, found: 80 };
+const POST_TERMINAL_COST = { string: 240, start: 12, found: 80, number: 32, free: 0.6 };
 const POST_ESCAPES_COST = 4;
 const POST_SAMPLE = 64 * 1024;
 const POST_VALUE_CAP = 100000;
@@ -2040,38 +2043,53 @@ const JSON_TEXT_ESCAPE_RE = /\\(?:[nrtfb]|u(?!00(?:07|1[bB]|9[b-dB-D]))[0-9a-fA-
 // A color code with a list of numbers longer than any real one: the engine goes over the list several times.
 const LONG_CODE_RE = /(?:\x1b\[|\u009b|\\(?:u001[bB]\[|x1[bB]\[|033\[|u009[bB]))[0-?]{64}/;
 
+// Digits that the card pattern of the engine (lib/scrub/patterns.js) starts to read: 8 or more, and 13 or more.
+const LONG_NUMBER_RE = /\d{4}[ -]?\d{4}(?:[ -]?\d{1,4}){0,2}/g;
+const CARD_LENGTH_RE = /(?:\d{4}[ -]?){3}\d{1,4}/g;
+
 /**
- * What a string counts against POST_SCAN_CAP before it is scanned (`text`), and each value found in it (`found`). One
- * pass, which stops as soon as the string is known not to fit in `room`.
+ * What a string counts against POST_SCAN_CAP before it is scanned (`text`, and `numbers` for its long numbers), and each
+ * value found in it (`found`). Passes over the text that stop as soon as the string is known not to fit in `room`.
  */
 function scanCost(s, room) {
   TERMINAL_ESCAPE_RE.lastIndex = 0;
-  if (!TERMINAL_ESCAPE_RE.test(s)) return { text: s.length + POST_COST.string, found: POST_COST.found };
+  if (!TERMINAL_ESCAPE_RE.test(s)) return { text: s.length + POST_COST.string, numbers: 0, found: POST_COST.found };
   let times = s.indexOf('\\') !== -1 && JSON_TEXT_ESCAPE_RE.test(s) ? POST_ESCAPES_COST : 1;
   if (LONG_CODE_RE.test(s)) times *= 2;
   // Invisible characters (some emoji have one) are taken out of another copy of the text.
   if (s.search(INVISIBLE_CHARS_RE) !== -1) times *= 1.5;
   let text = (s.length + POST_TERMINAL_COST.string) * times;
   do text += POST_TERMINAL_COST.start * times; while (text <= room && TERMINAL_ESCAPE_RE.test(s));
-  return { text, found: POST_TERMINAL_COST.found * times };
+  let numbers = -s.length * POST_TERMINAL_COST.free * times;
+  for (const [re, each] of [[LONG_NUMBER_RE, POST_TERMINAL_COST.number], [CARD_LENGTH_RE, POST_TERMINAL_COST.found - POST_TERMINAL_COST.number]]) {
+    re.lastIndex = 0;
+    while (text + numbers <= room && re.test(s)) numbers += each * times;
+  }
+  return { text, numbers: Math.max(0, numbers), found: POST_TERMINAL_COST.found * times };
+}
+
+/** What a string counts with these values in it, or in a part of it `times` shorter. A card is one of its long numbers too. */
+function costWith(cost, spans, times = 1) {
+  const cards = spans.filter((v) => v.type === 'CARD').length;
+  return cost.text + cost.found * (spans.length - cards) * times + Math.max(cost.numbers, cost.found * cards * times);
 }
 
 /**
  * Two samples of a string longer than POST_SAMPLE, of that length together: its first half is the start of the string, the
  * other one 32 pieces. The string is divided into 32 equal stretches, and each piece is taken at a random place of its own
  * stretch, so a text cannot be written to have its values only where no sample looks. A piece can start in the middle of a
- * value, the start does not. `random` returns a number from 0 up to 1, not included, as Math.random does.
+ * value, the start does not. A line break keeps the end of a piece apart from the next one. `random` returns a number from 0 up to 1, not included, as Math.random does.
  */
 function samplesOf(s, random = Math.random) {
   const half = POST_SAMPLE / 2;
   const size = half / 32;
   const stretch = s.length / 32;
-  let pieces = '';
+  const pieces = [];
   for (let i = 0; i < 32; i += 1) {
     const at = Math.floor(i * stretch + random() * (stretch - size));
-    pieces += s.slice(at, at + size);
+    pieces.push(s.slice(at, at + size));
   }
-  return [s.slice(0, half), pieces];
+  return [s.slice(0, half), pieces.join('\n')];
 }
 
 /** Whether a tool output holds more than `max` values. It does not recurse, and it stops as soon as it knows. */
@@ -2188,7 +2206,7 @@ async function decidePostChecks(ev, d, agentId, opts = {}) {
     if (s === POST_WITHHELD || s.length === 0) return s;
     if (s.length >= 8 && (stopped || Date.now() >= deadlineAt)) return withhold(s, true);
     const cost = scanCost(s, room);
-    if (s.length >= 8 && cost.text > room) return withhold(s, false);
+    if (s.length >= 8 && costWith(cost, []) > room) return withhold(s, false);
     // Scanning counts the values this string would add to the vault.
     if (scanCtx === null) {
       if (s.length < 8 && (stopped || Date.now() >= deadlineAt)) return s;
@@ -2202,7 +2220,7 @@ async function decidePostChecks(ev, d, agentId, opts = {}) {
         for (const t of outputStrings) {
           // A string under 8 characters is only asked about when the vault holds a short value from an older version.
           if (typeof t !== 'string' || t.length === 0 || (t.length < 8 && !hasShort)) continue;
-          const c = scanCost(t, budget).text;
+          const c = costWith(scanCost(t, budget), []);
           if (c > budget) continue;
           budget -= c;
           todo.push(t);
@@ -2219,7 +2237,7 @@ async function decidePostChecks(ev, d, agentId, opts = {}) {
     for (const part of s.length > POST_SAMPLE ? sampled(s) : []) {
       const some = await spansOf(part);
       if (some === null) return withhold(s, true);
-      if (cost.text + cost.found * some.length * (s.length / part.length) > room) return withhold(s, false);
+      if (costWith(cost, some, s.length / part.length) > room) return withhold(s, false);
     }
     const spans = await spansOf(s);
     if (spans === null) return withhold(s, true);
@@ -2227,7 +2245,7 @@ async function decidePostChecks(ev, d, agentId, opts = {}) {
       seen.add(s.slice(span.start, span.end));
       if (seen.size > tokenCap) return withhold(s, true);
     }
-    room -= cost.text + cost.found * spans.length;
+    room -= costWith(cost, spans);
     if (spans.length === 0 && typeof engine.tokenizeWith === 'function') return s; // nothing to replace
     const res = await raceDeadline(typeof engine.tokenizeWith === 'function' ? engine.tokenizeWith(s, ctx, spans) : engine.tokenize(s, ctx), deadlineAt);
     if (res === DEADLINE) { abandoned = true; return withhold(s, true); }
