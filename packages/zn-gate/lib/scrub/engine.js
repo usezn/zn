@@ -50,7 +50,8 @@ const { cliName } = require('../zn-command');
 const { warnNotice, WARN_REASON } = require('../team/effective');
 /* The vault's resolve-policy answer version this engine understands. */
 const RESOLVE_POLICY = 1;
-const { invisibleView, blankEscapes, secretAfterEscapes, escapesIn, withoutEscapeViews } = require('../rules');
+const { invisibleView, blankEscapes, secretAfterEscapes, escapesIn, withoutEscapeViews, spaceJson } = require('../rules');
+const { jsonEscapeEnd } = require('../invisible');
 const { monotonicNow, isFresh } = require('../monotonic');
 // normalize.js is loaded on first use. A text with no candidate (a %XX, '' or "") has no decoded view, which is what
 // normalisedView returns for it, so such a text never loads the module. NORM_CANDIDATE must stay equal to CANDIDATE_RE
@@ -215,11 +216,30 @@ function scan(text, ctx) {
   if (typeof text !== 'string') throw new TypeError('scan(text, ctx): text must be a string');
   if (text.length === 0) return [];
   const c = ctx || {};
-  if (!escapesIn(text)) return scanOnce(text, c);
+  if (!escapesIn(text)) return withJsonEscapes(scanOnce(text, c), text, c);
   // A text with terminal escape sequences is scanned as before they were read (escape views off) and with them, and
   // the spans of both are resolved together: every range the first covers stays covered, the views only add.
   const base = withoutEscapeViews(() => scanOnce(text, c));
-  return resolveOverlaps(base.concat(scanOnce(text, c)));
+  return withJsonEscapes(resolveOverlaps(base.concat(scanOnce(text, c))), text, c);
+}
+
+/* Text that holds JSON text (a command that prints a JSON file, a reply inside a reply): a value at the start of a
+ * line follows the two characters "\n" there, and the letter of the escape would stick to it. Such a text is read
+ * once more with each escape as white space (same indexes), by the patterns only (the exact values match anywhere in
+ * a text), and what that read finds is added to `spans`. A span of the first read that starts at the letter of an
+ * escape moves to the end of the escape when a secret starts there: the letter is not part of the value, and a
+ * marker in its place would break the JSON text. The rule for email addresses reads the escapes itself (an escape can
+ * be a letter of the address), so it takes no part in this. */
+function withJsonEscapes(spans, text, c) {
+  const spaced = spaceJson(text);
+  if (spaced === text) return spans;
+  const found = scanOnce(spaced, Object.assign({}, c, { exact: false, vaultRemote: null })).filter((s) => s.type !== 'EMAIL');
+  if (found.length === 0) return spans;
+  const starts = new Set(found.map((s) => s.start));
+  return resolveOverlaps(spans.map((s) => {
+    const at = s.source === 'exact' || s.type === 'EMAIL' ? s.start : jsonEscapeEnd(text, s.start);
+    return at > s.start && at < s.end && starts.has(at) ? { ...s, start: at } : s;
+  }).concat(found));
 }
 
 function scanOnce(text, c) {

@@ -661,15 +661,16 @@ function previewOf(payloadStr) {
 // the rest of the budget as lookahead). The work is bounded by the budget, not by the size of the payload.
 // Nesting deeper than 64 levels is cut. Same text as JSON.stringify of a full redacted copy, up to the budget.
 function redactedJsonHead(value) {
-  const { redactSecrets } = require('./rules');
+  const { redactSecrets, redactNamedValue } = require('./rules');
   const out = [];
   let len = 0;
   const push = (t) => { out.push(t); len += t.length; };
-  const walk = (v, depth) => {
+  const walk = (v, depth, name = '') => {
     if (typeof v === 'string') {
       const room = Math.max(PREVIEW_REDACT_CHARS - len, 0);
       const part = v.length > room ? v.slice(0, room) : v;
-      push(JSON.stringify(String(redactSecrets(part).sanitized)));
+      // A value that its name makes a secret is masked whole, not only the keys inside it.
+      push(JSON.stringify(redactNamedValue(name, part) || String(redactSecrets(part).sanitized)));
       return;
     }
     if (v === null || typeof v !== 'object') { push(JSON.stringify(v)); return; }
@@ -697,8 +698,9 @@ function redactedJsonHead(value) {
       first = false;
       // A key is cut to what is left of the budget before it is written (a longer key already fills the budget).
       const room = Math.max(PREVIEW_REDACT_CHARS - len, 0);
-      push(JSON.stringify(k.length > room ? k.slice(0, room) : k) + ':');
-      walk(item, depth + 1);
+      const name = k.length > room ? k.slice(0, room) : k;
+      push(JSON.stringify(name) + ':');
+      walk(item, depth + 1, name);
     }
     push('}');
   };

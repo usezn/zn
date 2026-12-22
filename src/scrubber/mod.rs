@@ -658,19 +658,17 @@ fn odd_backslashes(bytes: &[u8], end: usize) -> bool {
 
 /// `true` when `text[..end]` ends with a complete JSON escape that holds letters or digits:
 /// `\n`, `\t`, `\r`, `\b`, `\f` or `\uXXXX`. Those characters belong to the escape, not to
-/// the word that follows it, so they never glue a key or a number to what comes next.
+/// the word that follows it, so they never glue a key or a number to what comes next. JSON
+/// text inside JSON text doubles the backslash at each level, so any number of them counts.
 fn ends_with_json_escape(text: &str, end: usize) -> bool {
     let b = text.as_bytes();
-    if end >= 2
-        && matches!(b[end - 1], b'n' | b't' | b'r' | b'b' | b'f')
-        && odd_backslashes(b, end - 1)
-    {
+    if end >= 2 && matches!(b[end - 1], b'n' | b't' | b'r' | b'b' | b'f') && b[end - 2] == b'\\' {
         return true;
     }
     end >= 6
         && b[end - 4..end].iter().all(u8::is_ascii_hexdigit)
         && b[end - 5] == b'u'
-        && odd_backslashes(b, end - 5)
+        && b[end - 6] == b'\\'
 }
 
 /// The character before `start`, or `None` (as at the start of the text) when it belongs to
@@ -3865,11 +3863,52 @@ mod table_parity_tests {
     #[test]
     fn letter_that_is_not_an_escape_still_glues_the_key() {
         let key = ["AKIA", "IOSFODNN7", "EXAMPLE"].concat();
-        // `\\n` is a literal backslash then n: n touches the key, as before.
-        let text = format!(r"a\\n{key}");
-        assert!(Scrubber::scrub(&text).contains(&key));
-        // A plain letter too.
         assert!(Scrubber::scrub(&format!("n{key}")).contains(&key));
+        assert!(Scrubber::scrub(&format!("u000a{key}")).contains(&key));
+    }
+
+    #[test]
+    fn a_secret_after_an_escape_of_json_inside_json_is_masked() {
+        let keys = [
+            ["AKIA", "IOSFODNN7", "EXAMPLE"].concat(),
+            ["ghp_", "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"].concat(),
+            ["sk_live_", "a1B2c3D4e5F6g7H8i9J0k1L2"].concat(),
+            "4111111111111111".to_string(),
+        ];
+        for key in &keys {
+            for sep in ["\n", "\r\n", "\t", "\u{c}", "\u{1}"] {
+                // A tool result whose text is JSON text that holds JSON text, one to three levels deep.
+                let mut text = serde_json::json!({ "t": format!("x{sep}{key}{sep}y") }).to_string();
+                for depth in 1..=3 {
+                    let line = serde_json::json!({ "result": { "content": [{ "text": text }] } })
+                        .to_string();
+                    for (path, out) in [
+                        ("scrub", Scrubber::scrub(&line)),
+                        ("log", Scrubber::redact_for_log(&line)),
+                        (
+                            "log text",
+                            Scrubber::redact_for_log(&format!("INFO reply {text}")),
+                        ),
+                    ] {
+                        assert!(!out.contains(key.as_str()), "{path}, {depth} levels: {out}");
+                        assert!(out.contains("REDACTED"), "{path}, {depth} levels: {out}");
+                        if path != "log text" {
+                            // The JSON text at every level is still JSON.
+                            let mut v: serde_json::Value = serde_json::from_str(&out).unwrap();
+                            v = v["result"]["content"][0]["text"].take();
+                            for _ in 0..depth {
+                                v = serde_json::from_str(v.as_str().unwrap()).unwrap();
+                                v = v["t"].take();
+                            }
+                            let inner = v.as_str().unwrap();
+                            assert!(inner.starts_with(&format!("x{sep}")), "{inner:?}");
+                            assert!(inner.ends_with(&format!("{sep}y")), "{inner:?}");
+                        }
+                    }
+                    text = serde_json::json!({ "t": text }).to_string();
+                }
+            }
+        }
     }
 
     mod json_escape_property {

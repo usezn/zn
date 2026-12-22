@@ -37,7 +37,7 @@ def _redacted_json_head(value: Any) -> str:
     value that starts a string is read from its own start), built only as far as the preview needs: the walk goes
     in serialisation order and stops once the text is longer than _PREVIEW_REDACT_CHARS, and a string is cut to
     what is left of that budget before it is redacted. Nesting deeper than 64 levels is cut."""
-    from .rules import redact_secrets  # local import avoids import cycles
+    from .rules import redact_named_value, redact_secrets  # local import avoids import cycles
     out: List[str] = []
     size = 0
 
@@ -49,11 +49,12 @@ def _redacted_json_head(value: Any) -> str:
     def dump(v: Any) -> str:
         return json.dumps(v, separators=(",", ":"), ensure_ascii=False)
 
-    def walk(v: Any, depth: int) -> None:
+    def walk(v: Any, depth: int, name: str = "") -> None:
         if isinstance(v, str):
             room = max(_PREVIEW_REDACT_CHARS - size, 0)
             part = v[:room] if len(v) > room else v
-            push(dump(redact_secrets(part)[0]))
+            # A value that its name makes a secret is masked whole, not only the keys inside it.
+            push(dump(redact_named_value(name, part) or redact_secrets(part)[0]))
         elif isinstance(v, (list, tuple, dict)):
             if depth >= _PREVIEW_MAX_DEPTH:
                 push('"[REDACTED_TOO_DEEP]"')
@@ -72,7 +73,7 @@ def _redacted_json_head(value: Any) -> str:
                     if isinstance(k, str) and len(k) > room:
                         k = k[:room]
                     push(dump({k: 0})[1:-3] + ":")
-                    walk(item, depth + 1)
+                    walk(item, depth + 1, k if isinstance(k, str) else "")
                 push("}")
             else:
                 push("[")

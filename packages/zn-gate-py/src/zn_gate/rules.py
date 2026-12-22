@@ -14,6 +14,7 @@ import base64
 import binascii
 import bisect
 from array import array
+import json
 import math
 import os
 import re
@@ -457,21 +458,26 @@ def _track_apply(st: _Tracked, edits: List[Tuple[int, int, str, Optional[Dict[st
 
 
 def _run_chain(chain: Callable[[_Tracked], _Tracked], text: str) -> Tuple[str, List[Dict[str, Any]]]:
-    """Runs a redaction chain on a text. A text with escape sequences runs it with the escape views off (exactly as
-    before escape sequences were handled) and on, and the masked spans of both are united on the original text, so
-    the result never masks less than before (see runChain in rules.js)."""
+    """Runs a redaction chain on a text. A text with escape sequences, or with the escapes of white space of JSON
+    text, runs it with those views off (exactly as before they were read) and on, and the masked spans of all runs
+    are united on the original text, so the result never masks less than before (see runChain in rules.js)."""
     if not isinstance(text, str) or not text:
         return text, []
-    if not _escapes_in(text):
-        st = chain(_Tracked(text))
-        return st.text, st.dets
-    base = _without_escape_views(lambda: chain(_Tracked(text)))
-    fix = chain(_Tracked(text))
+    escapes = _escapes_in(text)
+    spaced = _space_json(text) != text
+    everything = chain(_Tracked(text))
+    # With no edits every rule read the text itself and every view of it: the other runs find nothing either.
+    if not (escapes or spaced) or not everything.runs:
+        return everything.text, everything.dets
+    states = [_without_json_spaces(lambda: _without_escape_views(lambda: chain(_Tracked(text))))]
+    if escapes and spaced:
+        states.append(_without_json_spaces(lambda: chain(_Tracked(text))))
+    states.append(everything)
     spans = []
-    for st, is_base in ((base, True), (fix, False)):
+    for order, st in enumerate(states):
         for r in st.runs:
-            spans.append((r[2], r[3], st.text[r[0]:r[1]], r[4], is_base))
-    spans.sort(key=lambda x: (x[0], -x[1], 0 if x[4] else 1))
+            spans.append((r[2], r[3], st.text[r[0]:r[1]], r[4], order))
+    spans.sort(key=lambda x: (x[0], -x[1], x[4]))
     parts: List[str] = []
     detections: List[Dict[str, Any]] = []
     last = 0
@@ -479,17 +485,16 @@ def _run_chain(chain: Callable[[_Tracked], _Tracked], text: str) -> Tuple[str, L
     while k < len(spans):
         first = spans[k]
         e = first[1]
-        base_dets: List[Dict[str, Any]] = []
-        fix_dets: List[Dict[str, Any]] = []
+        found: List[List[Dict[str, Any]]] = [[] for _ in states]
         while k < len(spans) and (spans[k] is first or spans[k][0] < e):
             e = max(e, spans[k][1])
-            (base_dets if spans[k][4] else fix_dets).extend(spans[k][3])
+            found[spans[k][4]].extend(spans[k][3])
             k += 1
         if first[0] < last:
             continue
         parts.append(text[last:first[0]])
         parts.append(first[2])
-        detections.extend(base_dets if base_dets else fix_dets)
+        detections.extend(next((dets for dets in found if dets), []))
         last = e
     parts.append(text[last:])
     return ''.join(parts), detections
@@ -502,6 +507,20 @@ def _without_escape_views(fn: Callable[[], Any]) -> Any:
         return fn()
     finally:
         _ESCAPE_VIEWS.off -= 1
+
+
+def _without_json_spaces(fn: Callable[[], Any]) -> Any:
+    """fn() with the escapes for white space in JSON text (backslash n, ...) read as they are written."""
+    _ESCAPE_VIEWS.json_off = getattr(_ESCAPE_VIEWS, 'json_off', 0) + 1
+    try:
+        return fn()
+    finally:
+        _ESCAPE_VIEWS.json_off -= 1
+
+
+def _space_json(text: str) -> str:
+    """_space_json_escapes, unless _without_json_spaces turned it off on this thread."""
+    return _space_json_escapes(text) if getattr(_ESCAPE_VIEWS, 'json_off', 0) == 0 else text
 
 
 def _blank_escapes(text: str) -> str:
@@ -1158,18 +1177,30 @@ def _join_line_break(m: 're.Match[str]') -> str:
     return run
 
 
-_JSON_WS_ESCAPE_RE = re.compile(r'\\(?:[nrtfb]|u(?:000[9aAbBcCdD]|0085|2028|2029))')
+_JSON_ESCAPE_RE = re.compile(r'(?<!\\)\\+(?:[nrtfb]|u(?!00(?:07|1[bB]|9[b-dB-D]))[0-9a-fA-F]{4})')
+# Such an escape right before a letter or a digit, or before what a view removes: the only texts that read
+# differently (see JSON_ESCAPE_HINT_RE in lib/invisible.js).
+_JSON_ESCAPE_HINT_RE = re.compile(r'\\(?:[nrtfb]|u[0-9a-fA-F]{4})(?:[A-Za-z0-9\x1b]|[^\x00-\x7e]|\\(?:u00|x1|03))')
+
+
+def _json_escape_space(m: re.Match) -> str:
+    """An escape as white space of the same length: a tab ends in a tab, a line break in a form feed and any other
+    character is a space (see jsonEscapeSpace in lib/invisible.js)."""
+    s = m.group(0)
+    code = int(s[-4:], 16) if len(s) > 5 and s[-5] == 'u' else {'n': 10, 'r': 13, 't': 9}.get(s[-1], 32)
+    end = '\f' if code in (10, 13, 0x85, 0x2028, 0x2029) else '\t' if code == 9 else ' '
+    return ' ' * (len(s) - 1) + end
 
 
 def _space_json_escapes(text: str) -> str:
-    """The text with every JSON escape of white space (backslash n, r, t, f, b, or a backslash-u spelling of a
-    line break or separator) replaced by one space per character of the escape, so an index in the result is
-    the same index in `text`. In compact JSON text a secret that starts a line is preceded by the two characters
-    backslash and n, so the letter n would stick to it and a word boundary would not see it (see
-    spaceJsonEscapes in lib/invisible.js)."""
-    if '\\' not in text:
+    """The text with every JSON escape that ends in a letter or a digit (backslash n, r, t, f, b, or a character
+    spelled with backslash u), every backslash in front of it included (JSON text inside JSON text), replaced by
+    white space of the same length, so an index in the result is the same index in `text`. In JSON text a secret
+    that starts a line is preceded by the two characters backslash and n, so the letter n would stick to it and a
+    word boundary would not see it (see spaceJsonEscapes in lib/invisible.js)."""
+    if '\\' not in text or _JSON_ESCAPE_HINT_RE.search(text) is None:
         return text
-    return _JSON_WS_ESCAPE_RE.sub(lambda m: ' ' * len(m.group(0)), text)
+    return _JSON_ESCAPE_RE.sub(_json_escape_space, text)
 
 
 def _space_invisible(text: str) -> str:
@@ -1181,17 +1212,17 @@ def _space_invisible(text: str) -> str:
 
 # (text, its spaced view) as ONE tuple, replaced in a single assignment: a thread that reads it always gets a
 # text together with its own view, whatever other threads are doing.
-_SPACED_MEMO: Tuple[Optional[str], int, str] = (None, 0, '')
+_SPACED_MEMO: Tuple[Optional[str], Optional[Tuple[int, bool]], str] = (None, None, '')
 
 
 def _spaced_view(text: str) -> str:
     """_space_invisible of the last text a rule was run on, so the many rules of one text build it once."""
     global _SPACED_MEMO
     memo = _SPACED_MEMO
-    off = getattr(_ESCAPE_VIEWS, 'off', 0)
+    off = (getattr(_ESCAPE_VIEWS, 'off', 0), getattr(_ESCAPE_VIEWS, 'json_off', 0) == 0)
     if memo[0] is text and memo[1] == off:
         return memo[2]
-    view = _space_json_escapes(_space_invisible(text))
+    view = _space_json(_space_invisible(text))
     _SPACED_MEMO = (text, off, view)
     return view
 
@@ -2690,7 +2721,7 @@ def _rule_candidates(rule_id: str, pattern: re.Pattern[str], replacement: str, t
             passes.append((plain[0], plain[1], False))
         # The view without them, with each JSON escape of white space (backslash n, t, ...) read as spaces: a value
         # that is split by an invisible character or an escape sequence and starts a line of JSON text.
-        spaced_view = _space_json_escapes(view[0])
+        spaced_view = _space_json(view[0])
         if spaced_view != view[0]:
             passes.append((spaced_view, view[1], False))
     # A third pass reads each invisible character, and each escaped line break or tab (as in JSON text), as a
@@ -2791,6 +2822,21 @@ def redact_secrets(text: str) -> Tuple[str, List[Dict[str, Any]]]:
     rules.js).
     """
     return _run_chain(_credentials_chain, text)
+
+
+_NAMED_VALUE_MARK_RE = re.compile(r'(\[REDACTED_[A-Z_]+\])"\Z')
+
+
+def redact_named_value(name: str, value: str) -> Optional[str]:
+    """The value of a member of a JSON object, redacted with its name in front of it as it is written: None unless
+    the name makes the whole value a secret (`"password":"..."`), else the marker that replaces the value (see
+    redactNamedValue in rules.js)."""
+    if _KV_PREFILTER_RE.search(name) is None:
+        return None
+    key = json.dumps(name, ensure_ascii=False) + ':"'
+    out = redact_secrets(key + json.dumps(value, ensure_ascii=False)[1:])[0]
+    m = _NAMED_VALUE_MARK_RE.match(out, len(key)) if out.startswith(key) else None
+    return m.group(1) if m else None
 
 
 def redact_scan_secrets(text: str) -> Tuple[str, List[Dict[str, Any]]]:
