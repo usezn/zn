@@ -16,6 +16,9 @@ function spawnSync(...args) {
   return spawnSyncLazy(...args);
 }
 
+// A git that never answers (a stuck network folder, a wrapper that waits) must not hold the hook: the answer is 'unknown'.
+const GIT_TIMEOUT_MS = 3000;
+
 function existingDir(p) {
   let cur = path.resolve(p);
   for (;;) {
@@ -33,7 +36,7 @@ function existingDir(p) {
  *   ignored: inside a git work tree and matched by .gitignore
  *   tracked: inside a git work tree and not ignored (could be committed)
  *   outside: not inside any git work tree
- *   unknown: git is not available; callers treat it as 'tracked'
+ *   unknown: git is not available or did not answer in time; callers treat it as 'tracked'
  */
 function gitStatusOf(file) {
   const abs = path.resolve(file);
@@ -48,7 +51,7 @@ function gitStatusOf(file) {
   // The repository, its configuration and the programs git uses come from the folder alone: GIT_DIR, GIT_CONFIG_COUNT,
   // GIT_EXEC_PATH and the other GIT_* variables of the agent's environment, which the project can set, are not passed on.
   for (const k of Object.keys(env)) if (/^GIT_/i.test(k)) delete env[k];
-  const run = (args) => spawnSync(git, ['-c', 'core.fsmonitor=false', '-C', dir, ...args], { encoding: 'utf8', windowsHide: true, env });
+  const run = (args) => spawnSync(git, ['-c', 'core.fsmonitor=false', '-C', dir, ...args], { encoding: 'utf8', windowsHide: true, env, timeout: GIT_TIMEOUT_MS, killSignal: 'SIGKILL' });
   const top = run(['rev-parse', '--show-toplevel']);
   if (top.error) return 'unknown';
   // Only "not a git repository" means outside; any other failure (a repository git refuses to read, such as one owned by
