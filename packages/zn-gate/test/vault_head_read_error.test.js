@@ -77,6 +77,8 @@ async function start(t) {
 
 test('daemon: an IO error on the last record refuses the append and stores no tamper mark', async (t) => {
   const { c, file } = await start(t);
+  // Read first: readFileSync goes through fs.openSync on Node 18.
+  const before = fs.readFileSync(file, 'utf8');
   const realOpen = fs.openSync;
   fs.openSync = function patched(p, flags, ...rest) {
     if (typeof p === 'string' && path.resolve(p) === path.resolve(file) && isReadOpen(flags)) {
@@ -84,7 +86,6 @@ test('daemon: an IO error on the last record refuses the append and stores no ta
     }
     return realOpen.call(this, p, flags, ...rest);
   };
-  const before = fs.readFileSync(file, 'utf8');
   let err = null;
   try { await c.setSecret('K2', 'value-' + crypto.randomBytes(8).toString('hex'), { mode: 'env' }); } catch (e) { err = e; } finally { fs.openSync = realOpen; }
   assert.ok(err, 'the write must be refused');
