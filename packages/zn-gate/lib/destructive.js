@@ -28,7 +28,7 @@
  * so quotes and escapes read the same as in the rest of the policy.
  */
 
-const COMMAND_RULES_VERSION = '2026-12-22.3';
+const COMMAND_RULES_VERSION = '2026-12-22.4';
 
 const REASONS = {
   rm_root_home: 'it deletes the home folder, the filesystem root or a system folder, recursively',
@@ -108,7 +108,10 @@ const FORK_BOMB_RE = /(?<![\w:])([A-Za-z_:][\w:]*)\s*\(\s*\)\s*\{\s*\1\s*\|\s*\1
 // Unquoted command substitutions and process substitutions are not split into words by the tokenizer.
 // The downloader inside the substitution may be written \curl, env curl, command -p curl or /usr/bin/curl, and the shell
 // /bin/sh or env sh. Every quantifier below is over a class that cannot also match the separator after it, so the scan is linear.
-const SUBST_DL_SRC = String.raw`(?:(?:env|command|exec|nohup)\s+(?:(?:-\S*|\w+=\S*)\s+)*)?\\?(?:[\w.~-]*\/)*(?:(?:c\\?u\\?r\\?l|w\\?g\\?e\\?t)\b|(?:xhs?|https?)(?=\s))`;
+const SUBST_WRAPPER_SRC = String.raw`(?:env|command|exec|nohup)\s+`;
+const SUBST_OPTION_SRC = String.raw`(?:-\S*|\w+=\S*)\s+`;
+const SUBST_NAME_SRC = String.raw`\\?(?:[\w.~-]*\/)*(?:(?:c\\?u\\?r\\?l|w\\?g\\?e\\?t)\b|(?:xhs?|https?)(?=\s))`;
+const SUBST_DL_SRC = '(?:' + SUBST_WRAPPER_SRC + '(?:' + SUBST_OPTION_SRC + ')*)?' + SUBST_NAME_SRC;
 const SUBST_SHELL_SRC = String.raw`(?:[\w.~-]*\/)*(?:(?:ba|z|da|k)?sh|fish|t?csh)`;
 const SHELL_RUNS_DOWNLOAD_RE = new RegExp(String.raw`(?:^|[\s;&|(])(?:eval|` + SUBST_SHELL_SRC + String.raw`\s+(?:-\w+\s+)*-\w*c)\s+["']?(?:\$\(|` + '`' + String.raw`)\s*` + SUBST_DL_SRC);
 const SOURCE_DOWNLOAD_RE = new RegExp(String.raw`(?:^|[\s;&|(])(?:source|\.|` + SUBST_SHELL_SRC + String.raw`)\s+(?:-\w+\s+)*<\(\s*` + SUBST_DL_SRC);
@@ -168,7 +171,31 @@ const PS_DL_WORD_RE = /(?:^|[\s(|;{])(?:iwr|irm|invoke-webrequest|invoke-restmet
 const PS_WRITER_RE = /(?:^|[\s|;(&{])(?:add-content|set-content|out-file|ac|sc|tee-object)\b/i;
 const PS_PROFILE_RE = /\$profile(?:\.\w+)?(?![\w.])|(?:^|[\s\\/"'])(?:microsoft\.[a-z0-9.]+_)?profile\.ps1\b/i;
 // A download in a command substitution or process substitution: echo "$(curl URL)", echo `wget -qO- URL`, cat <(curl URL).
-const DOWNLOAD_SUBST_RE = new RegExp(String.raw`(?:\$\(|` + '`' + String.raw`|<\()\s*` + SUBST_DL_SRC);
+// The same as a search for an opener, \s* and SUBST_DL_SRC, in linear time: a regular expression reads the options after
+// a wrapper again from every opener, so here each position in such a run of options is read once for the whole text.
+const SUBST_OPEN_RE = /\$\(|`|<\(/g;
+const SUBST_SPACE_RE = /\s*/y;
+const SUBST_WRAPPER_RE = new RegExp(SUBST_WRAPPER_SRC, 'y');
+const SUBST_OPTION_RE = new RegExp(SUBST_OPTION_SRC, 'y');
+const SUBST_NAME_RE = new RegExp(SUBST_NAME_SRC, 'y');
+function matchesAt(re, text, at) { re.lastIndex = at; return re.test(text); }
+function downloadSubst(text) {
+  const read = new Set();
+  for (const open of text.matchAll(SUBST_OPEN_RE)) {
+    matchesAt(SUBST_SPACE_RE, text, open.index + open[0].length);
+    let at = SUBST_SPACE_RE.lastIndex;
+    if (matchesAt(SUBST_NAME_RE, text, at)) return true;
+    if (!matchesAt(SUBST_WRAPPER_RE, text, at)) continue;
+    at = SUBST_WRAPPER_RE.lastIndex;
+    while (!read.has(at)) {
+      read.add(at);
+      if (matchesAt(SUBST_NAME_RE, text, at)) return true;
+      if (!matchesAt(SUBST_OPTION_RE, text, at)) break;
+      at = SUBST_OPTION_RE.lastIndex;
+    }
+  }
+  return false;
+}
 // A shell that reads its program from stdin and nothing else: | sh, | sudo bash -s, | env zsh.
 const PIPE_TO_STDIN_SHELL_RE = /\|&?\s*(?:(?:sudo|doas|env|nohup|exec|command)\s+(?:-\S+\s+)*)*(?:[\w.~-]*\/)*(?:(?:ba|z|da|k|a|mk|rb)?sh|fish|t?csh|nu)(?:\s+-s)?\s*(?:$|[;&|)])/;
 // A here-document with an unquoted delimiter whose first line is a download substitution: sh <<EOF, then $(curl URL).
@@ -1501,6 +1528,18 @@ const WIDE_BRACE_ALTS = 4096;
 const MAX_BRACE_WORK = 4096;
 const BRACE_BUDGET = Symbol('brace-budget');
 let BRACE_WORK = 0;
+// The program of an -exec is read more than once (on its own, then from the folder it runs in), so every -exec inside
+// another one multiplies the work. The readings of one line and the text they cover are counted, and past either limit the
+// line is refused: the number alone would still let a long last command be read a thousand times.
+const MAX_EXEC_READS = 1024;
+const MAX_EXEC_TEXT = 1 << 21;
+let EXEC_READS = 0;
+let EXEC_TEXT = 0;
+function countExecRead(words) {
+  EXEC_READS += 1;
+  for (const w of words) EXEC_TEXT += w.length + 1;
+  if (EXEC_READS > MAX_EXEC_READS || EXEC_TEXT > MAX_EXEC_TEXT) throw BRACE_BUDGET;
+}
 // Set when a command of the line has a word that cannot be listed and may run a program these rules read: a line no rule
 // names is then refused instead of allowed.
 let BRACE_UNLISTED = false;
@@ -1816,7 +1855,7 @@ function checkHead(args, depth, known, rc = 0) {
   // Code an interpreter runs from its command line: python -c, node -e, perl -e, ruby -e.
   const kind = interpreterKind(head);
   // The code is a download in a substitution: python3 -c "$(curl URL)" runs what was downloaded.
-  if (kind && on('pipe_to_shell') && interpreterCode(kind, rest).some((c) => /^\s*(?:\$\(|`)/.test(c) && DOWNLOAD_SUBST_RE.test(c))) return 'pipe_to_shell';
+  if (kind && on('pipe_to_shell') && interpreterCode(kind, rest).some((c) => /^\s*(?:\$\(|`)/.test(c) && downloadSubst(c))) return 'pipe_to_shell';
   if (kind && on('rm_root_home')) {
     for (const c of interpreterCode(kind, rest)) {
       const hit = codeDeletesProtected(c);
@@ -1852,6 +1891,7 @@ function checkHead(args, depth, known, rc = 0) {
       if (!sub.length || depth >= MAX_DEPTH) continue;
       if (++execs > LATER_HEADS_MAX) return OVERFLOW;
       // At the same depth as the reading below: a shell -c inside -exec counts toward the nesting limit like any other.
+      countExecRead(sub);
       const hit = checkSimple(sub, depth, action.endsWith('dir') ? null : known, rc);
       if (hit) return hit;
     }
@@ -1901,6 +1941,7 @@ function checkHead(args, depth, known, rc = 0) {
 
 /* The command an -exec runs, read from the folder `cwd`: as a command, and as a one-command pipeline (its downloads). */
 function checkChild(words, depth, cwd, rc = 0) {
+  countExecRead(words);
   return checkSimple(words, depth, cwd, rc) || checkPipeline([{ words }], cwd, rc);
 }
 
@@ -2193,7 +2234,7 @@ function checkPrintedToShell(pipe, depth, known, rc) {
     const text = printedText(pipe[j - 1][0].words);
     if (text === PRINTED_TOO_LONG) return ENABLED === null || ENABLED.size > 0 ? OVERFLOW : null;
     if (text === null || text.trim() === '') continue;
-    if (DOWNLOAD_SUBST_RE.test(text) && on('pipe_to_shell')) return 'pipe_to_shell';
+    if (downloadSubst(text) && on('pipe_to_shell')) return 'pipe_to_shell';
     if (depth >= MAX_DEPTH) return ENABLED === null || ENABLED.size > 0 ? OVERFLOW : null;
     const hit = analyze(text, depth + 1, known, false, rc);
     if (hit) return hit;
@@ -2205,11 +2246,11 @@ function checkPrintedToShell(pipe, depth, known, rc) {
    echo "$(curl URL)" | sh, cat <(curl URL) >> ~/.bashrc, Add-Content $PROFILE (iwr URL).Content. Read one command at a time
    (the line is cut at ; && || and line breaks). */
 function checkDownloadContent(text) {
-  const hasSubst = DOWNLOAD_SUBST_RE.test(text);
+  const hasSubst = downloadSubst(text);
   const hasPsWriter = PS_WRITER_RE.test(text) && PS_PROFILE_RE.test(text);
   if (!hasSubst && !hasPsWriter) return null;
   for (const piece of text.split(/;|\r?\n|&&|\|\|/)) {
-    if (hasSubst && DOWNLOAD_SUBST_RE.test(piece)) {
+    if (hasSubst && downloadSubst(piece)) {
       if (on('pipe_to_shell') && PIPE_TO_STDIN_SHELL_RE.test(piece)) return 'pipe_to_shell';
       if (on('rc_download')) {
         for (const re of [RC_REDIRECT_RE, RC_TEE_RE]) {
@@ -2559,6 +2600,8 @@ function analyzeLine(command) {
   qsSkip = 0;
   ambientVars = null;
   BRACE_WORK = 0;
+  EXEC_READS = 0;
+  EXEC_TEXT = 0;
   BRACE_SEEN = new Map();
   BRACE_UNLISTED = false;
   SHELL_SEEN = new Map();

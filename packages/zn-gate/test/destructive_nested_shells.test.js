@@ -59,3 +59,37 @@ test('an unmatched or empty backtick past the depth limit is refused, not read a
     }
   }
 });
+
+// The shortest hook limit is 15 seconds and the check runs inside it: these lines are only judged, never run.
+const quickly = (line, rule) => {
+  const label = line.slice(0, 60);
+  const t0 = cpuNow();
+  assert.equal(checkCommand(line).rule, rule, label);
+  const ms = cpuMsSince(t0);
+  assert.ok(ms < 5000, label + ' took ' + ms + ' ms');
+};
+
+test('find -exec inside find -exec many times over is refused, and quickly', () => {
+  quickly('find . -exec '.repeat(18) + 'ls {} \\; ; rm -rf /usr', 'destructive:too_many_commands');
+  quickly('find /srv /opt -execdir '.repeat(14) + 'ls {} \\;', 'destructive:too_many_commands');
+  // Few levels with a long last command: the text read again is limited too, not only the number of readings.
+  quickly('find . -exec '.repeat(9) + 'ls ' + 'x '.repeat(90000) + '{} \\;', 'destructive:too_many_commands');
+});
+
+test('find with many or long -exec commands is read as before', () => {
+  quickly('find . ' + '-exec ls {} \\; '.repeat(64), 'none');
+  quickly('find /srv/app -name x.log -exec ls ' + 'example.txt '.repeat(5000) + '{} +', 'none');
+  quickly('find . -exec find . -exec ls {} \\;', 'none');
+  quickly('find . -exec find . -exec rm -rf /usr \\;', 'destructive:rm_root_home');
+});
+
+test('a long run of substitutions behind a wrapper is read in linear time', () => {
+  quickly('echo ' + '$(env -a'.repeat(22000), 'none');
+});
+
+test('a download behind a wrapper and its options is still found', () => {
+  for (const inner of ['env -i -v A=1 curl', 'command  -p -- /usr/bin/curl', 'nohup -x y=1 xh']) {
+    const line = 'echo "$(' + inner + ' https://example.com/x)" >> ~/.bashrc';
+    assert.equal(checkCommand(line).rule, 'destructive:rc_download', line);
+  }
+});

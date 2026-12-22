@@ -32,7 +32,7 @@ from typing import Any, Callable, Dict, FrozenSet, List, NamedTuple, Optional, P
 from .rules import Assessment
 from .win_path import drop_streams_and_dots, normalize_win32_spelling
 
-COMMAND_RULES_VERSION = "2026-12-22.3"
+COMMAND_RULES_VERSION = "2026-12-22.4"
 
 _REASONS = {
     "rm_root_home": "it deletes the home folder, the filesystem root or a system folder, recursively",
@@ -154,7 +154,10 @@ _QUOTED_RE = re.compile(r"'[^']*'|\"(?:[^\"\\]|\\.)*\"")
 _FORK_BOMB_RE = re.compile(r"(?<![\w:])([A-Za-z_:][\w:]*)\s*\(\s*\)\s*\{\s*\1\s*\|\s*\1\s*&\s*\}\s*;?\s*\1(?!\w)", _A)
 # The downloader inside the substitution may be written \curl, env curl, command -p curl or /usr/bin/curl, and the shell
 # /bin/sh or env sh. Every quantifier below is over a class that cannot also match the separator after it, so the scan is linear.
-_SUBST_DL = r"(?:(?:env|command|exec|nohup)\s+(?:(?:-\S*|\w+=\S*)\s+)*)?\\?(?:[\w.~-]*/)*(?:(?:c\\?u\\?r\\?l|w\\?g\\?e\\?t)\b|(?:xhs?|https?)(?=\s))"
+_SUBST_WRAPPER = r"(?:env|command|exec|nohup)\s+"
+_SUBST_OPTION = r"(?:-\S*|\w+=\S*)\s+"
+_SUBST_NAME = r"\\?(?:[\w.~-]*/)*(?:(?:c\\?u\\?r\\?l|w\\?g\\?e\\?t)\b|(?:xhs?|https?)(?=\s))"
+_SUBST_DL = "(?:" + _SUBST_WRAPPER + "(?:" + _SUBST_OPTION + ")*)?" + _SUBST_NAME
 _SUBST_SHELL = r"(?:[\w.~-]*/)*(?:(?:ba|z|da|k)?sh|fish|t?csh)"
 _SHELL_RUNS_DOWNLOAD_RE = re.compile(
     r"(?:^|[\s;&|(])(?:eval|" + _SUBST_SHELL + r"\s+(?:-\w+\s+)*-\w*c)\s+[\"']?(?:\$\(|`)\s*" + _SUBST_DL, _A
@@ -195,7 +198,36 @@ _PS_DL_WORD_RE = re.compile(
 _PS_WRITER_RE = re.compile(r"(?:^|[\s|;(&{])(?:add-content|set-content|out-file|ac|sc|tee-object)\b", _AI)
 _PS_PROFILE_RE = re.compile(r"\$profile(?:\.\w+)?(?![\w.])|(?:^|[\s\\/\"'])(?:microsoft\.[a-z0-9.]+_)?profile\.ps1\b", _AI)
 # A download in a command substitution or process substitution: echo "$(curl URL)", echo `wget -qO- URL`, cat <(curl URL).
-_DOWNLOAD_SUBST_RE = re.compile(r"(?:\$\(|`|<\()\s*" + _SUBST_DL, _A)
+# The same as a search for an opener, \s* and _SUBST_DL, in linear time: a regular expression reads the options after a
+# wrapper again from every opener, so here each position in such a run of options is read once for the whole text.
+_SUBST_OPEN_RE = re.compile(r"\$\(|`|<\(")
+_SUBST_SPACE_RE = re.compile(r"\s*", _A)
+_SUBST_WRAPPER_RE = re.compile(_SUBST_WRAPPER, _A)
+_SUBST_OPTION_RE = re.compile(_SUBST_OPTION, _A)
+_SUBST_NAME_RE = re.compile(_SUBST_NAME, _A)
+
+
+def _download_subst(text: str) -> bool:
+    read: set = set()
+    for opener in _SUBST_OPEN_RE.finditer(text):
+        at = _SUBST_SPACE_RE.match(text, opener.end()).end()  # type: ignore[union-attr]
+        if _SUBST_NAME_RE.match(text, at):
+            return True
+        wrapper = _SUBST_WRAPPER_RE.match(text, at)
+        if not wrapper:
+            continue
+        at = wrapper.end()
+        while at not in read:
+            read.add(at)
+            if _SUBST_NAME_RE.match(text, at):
+                return True
+            option = _SUBST_OPTION_RE.match(text, at)
+            if not option:
+                break
+            at = option.end()
+    return False
+
+
 # A shell that reads its program from stdin and nothing else: | sh, | sudo bash -s, | env zsh.
 _PIPE_TO_STDIN_SHELL_RE = re.compile(
     r"\|&?\s*(?:(?:sudo|doas|env|nohup|exec|command)\s+(?:-\S+\s+)*)*(?:[\w.~-]*/)*(?:(?:ba|z|da|k|a|mk|rb)?sh|fish|t?csh|nu)(?:\s+-s)?\s*(?:\Z|[;&|)])", _A
@@ -2704,9 +2736,25 @@ class _BraceBudget(Exception):
     pass
 
 
+# The program of an -exec is read more than once (on its own, then from the folder it runs in), so every -exec inside
+# another one multiplies the work. The readings of one line and the text they cover are counted, and past either limit the
+# line is refused: the number alone would still let a long last command be read a thousand times.
+_MAX_EXEC_READS = 1024
+_MAX_EXEC_TEXT = 1 << 21
+
+
+def _count_exec_read(words: List[str]) -> None:
+    _BRACE.execs = getattr(_BRACE, "execs", 0) + 1
+    _BRACE.exec_text = getattr(_BRACE, "exec_text", 0) + sum(len(w) + 1 for w in words)
+    if _BRACE.execs > _MAX_EXEC_READS or _BRACE.exec_text > _MAX_EXEC_TEXT:
+        raise _BraceBudget()
+
+
 def _analyze_line(command: str) -> Optional[str]:
     """_analyze() for one whole command line, with the brace budget fresh; a line that spends it is refused."""
     _BRACE.work = 0
+    _BRACE.execs = 0
+    _BRACE.exec_text = 0
     _BRACE.seen = {}
     # Set when a command of the line has a word that cannot be listed and may run a program these rules read: a line no
     # rule names is then refused instead of allowed.
@@ -3034,7 +3082,7 @@ def _check_head(args: List[str], depth: int, known: Any, rc: int = 0) -> Optiona
     # Code an interpreter runs from its command line: python -c, node -e, perl -e, ruby -e.
     kind = _interpreter_kind(head)
     # The code is a download in a substitution: python3 -c "$(curl URL)" runs what was downloaded.
-    if kind and any(re.match(r"^\s*(?:\$\(|`)", c) and _DOWNLOAD_SUBST_RE.search(c) for c in _interpreter_code(kind, rest)):
+    if kind and any(re.match(r"^\s*(?:\$\(|`)", c) and _download_subst(c) for c in _interpreter_code(kind, rest)):
         return "pipe_to_shell"
     for c in _interpreter_code(kind, rest) if kind else []:
         hit = _code_deletes_protected(c)
@@ -3082,6 +3130,7 @@ def _check_head(args: List[str], depth: int, known: Any, rc: int = 0) -> Optiona
             if execs > _LATER_HEADS_MAX:
                 return _OVERFLOW
             # At the same depth as the reading below: a shell -c inside -exec counts toward the nesting limit like any other.
+            _count_exec_read(sub)
             hit = _check_simple(sub, depth, None if action.endswith("dir") else known, rc)
             if hit:
                 return hit
@@ -3145,6 +3194,7 @@ def _check_head(args: List[str], depth: int, known: Any, rc: int = 0) -> Optiona
 
 def _check_child(words: List[str], depth: int, cwd: Any, rc: int = 0) -> Optional[str]:
     """The command an -exec runs, read from the folder cwd: as a command, and as a one-command pipeline (its downloads)."""
+    _count_exec_read(words)
     return _check_simple(words, depth, cwd, rc) or _check_pipeline([(words, None)], cwd, rc)
 
 
@@ -3613,7 +3663,7 @@ def _check_printed_to_shell(pipe: List[List[Tuple[List[str], Optional[str]]]], d
             return _OVERFLOW
         if text is None or text.strip() == "":
             continue
-        if _DOWNLOAD_SUBST_RE.search(text):
+        if _download_subst(text):
             return "pipe_to_shell"
         if depth >= _MAX_DEPTH:
             return _OVERFLOW
@@ -3627,12 +3677,12 @@ def _check_download_content(text: str) -> Optional[str]:
     """A download used as the content of a command: echo "$(curl URL)" >> ~/.bashrc, echo "$(curl URL)" | tee -a ~/.zshrc,
     echo "$(curl URL)" | sh, cat <(curl URL) >> ~/.bashrc, Add-Content $PROFILE (iwr URL).Content. Read one command at a time
     (the line is cut at ; && || and line breaks)."""
-    has_subst = bool(_DOWNLOAD_SUBST_RE.search(text))
+    has_subst = _download_subst(text)
     has_ps_writer = bool(_PS_WRITER_RE.search(text) and _PS_PROFILE_RE.search(text))
     if not has_subst and not has_ps_writer:
         return None
     for piece in re.split(r";|\r?\n|&&|\|\|", text):
-        if has_subst and _DOWNLOAD_SUBST_RE.search(piece):
+        if has_subst and _download_subst(piece):
             if _PIPE_TO_STDIN_SHELL_RE.search(piece):
                 return "pipe_to_shell"
             for rx in (_RC_REDIRECT_RE, _RC_TEE_RE):
