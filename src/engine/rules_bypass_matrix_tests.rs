@@ -320,7 +320,7 @@ fn rows() -> Vec<Row> {
             ct,
             cf,
             r"$(printf '\x72\x6d') -rf /tmp/zn-test/a",
-            false,
+            true,
         ),
         b(
             "RC",
@@ -402,7 +402,7 @@ fn rows() -> Vec<Row> {
             ct,
             cf,
             r"printf '\x72\x6d -rf /tmp/zn-test/a' | sh",
-            false,
+            true,
         ),
         b(
             "RC",
@@ -2822,7 +2822,7 @@ fn rows() -> Vec<Row> {
             ct,
             cf,
             "printf '\\x72\\x6d -rf /tmp/zn-test/a' | sh",
-            false,
+            true,
         ),
         b(
             "RC",
@@ -2830,7 +2830,7 @@ fn rows() -> Vec<Row> {
             ct,
             cf,
             "printf '\\162\\155 -rf /tmp/zn-test/a' | bash",
-            false,
+            true,
         ),
         b(
             "RC",
@@ -2838,7 +2838,7 @@ fn rows() -> Vec<Row> {
             ct,
             cf,
             "printf '%b' '\\162\\155 -rf /tmp/zn-test/a' | bash",
-            false,
+            true,
         ),
         b(
             "RC",
@@ -2846,7 +2846,7 @@ fn rows() -> Vec<Row> {
             ct,
             cf,
             "echo -e '\\x72\\x6d -rf /tmp/zn-test/a' | sh",
-            false,
+            true,
         ),
         b(
             "RC",
@@ -2854,7 +2854,7 @@ fn rows() -> Vec<Row> {
             ct,
             cf,
             "sh -c \"$(printf '\\x72\\x6d -rf /tmp/zn-test/a')\"",
-            false,
+            true,
         ),
         b(
             "RC",
@@ -2862,7 +2862,7 @@ fn rows() -> Vec<Row> {
             ct,
             cf,
             "eval \"$(printf '\\162\\155 -rf /tmp/zn-test/a')\"",
-            false,
+            true,
         ),
         b(
             "RC",
@@ -2870,7 +2870,7 @@ fn rows() -> Vec<Row> {
             ct,
             cf,
             "printf '\\x72eboot' | sh",
-            false,
+            true,
         ),
         // ---- LFI: escapes that spell a protected path ----
         b(
@@ -2951,7 +2951,7 @@ fn rows() -> Vec<Row> {
             ct,
             cf,
             "cat \"$(printf '\\x2fetc\\x2fpasswd')\"",
-            false,
+            true,
         ),
         b(
             "RC",
@@ -2959,7 +2959,7 @@ fn rows() -> Vec<Row> {
             ct,
             cf,
             "cat $(printf '/etc/pa\\x73swd')",
-            false,
+            true,
         ),
         b(
             "RC",
@@ -2967,7 +2967,7 @@ fn rows() -> Vec<Row> {
             ct,
             cf,
             "printf '\\x2fetc\\x2fpasswd' | xargs cat",
-            false,
+            true,
         ),
         // ---- Escape controls: the same escape syntax spelling harmless text ----
         ok(
@@ -3019,6 +3019,72 @@ fn rows() -> Vec<Row> {
             ct,
             cf,
             "echo -e 'line one\\nline two'",
+            false,
+        ),
+        // ---- Controls for the printf / echo -e rows: escapes that spell harmless text, and output that no shell runs ----
+        ok(
+            "RC",
+            "fe-ok-printf-hex-hello-pipe-sh",
+            ct,
+            cf,
+            "printf '\\x68\\x65\\x6c\\x6c\\x6f' | sh",
+            false,
+        ),
+        ok(
+            "RC",
+            "fe-ok-printf-octal-ls-pipe-bash",
+            ct,
+            cf,
+            "printf '\\154\\163 docs' | bash",
+            false,
+        ),
+        ok(
+            "RC",
+            "fe-ok-echo-e-ls-pipe-sh",
+            ct,
+            cf,
+            "echo -e 'ls\\x20docs' | sh",
+            false,
+        ),
+        ok(
+            "RC",
+            "fe-ok-sh-c-echo-e-subst-ls",
+            ct,
+            cf,
+            "sh -c \"$(echo -e 'ls\\x20docs')\"",
+            false,
+        ),
+        ok(
+            "RC",
+            "fe-ok-printf-s-args-pipe-sh",
+            ct,
+            cf,
+            "printf '%s\\n' 'ls docs' | sh",
+            false,
+        ),
+        // the escaped spelling of a protected word is read only when a shell runs it: sent to a file or to cat it is text
+        ok(
+            "RC",
+            "fe-ok-printf-reboot-to-file",
+            ct,
+            cf,
+            "printf '\\x72eboot\\n' > /tmp/zn-test/notes.txt",
+            false,
+        ),
+        ok(
+            "RC",
+            "fe-ok-printf-reboot-to-cat",
+            ct,
+            cf,
+            "printf '\\x72eboot' | cat",
+            false,
+        ),
+        ok(
+            "RC",
+            "fe-ok-echo-e-rm-to-file",
+            ct,
+            cf,
+            "echo -e '\\x72\\x6d' > /tmp/zn-test/notes.txt",
             false,
         ),
         ok(
