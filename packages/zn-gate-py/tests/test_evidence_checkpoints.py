@@ -8,6 +8,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -782,3 +783,39 @@ def test_windows_openssl_owned_by_an_ordinary_account_is_not_trusted(win_hooks, 
     win_hooks(platform="nt", read_sddl=lambda p: "O:" + OTHER_SID + "G:SY" + safe_dacl if p.endswith("OpenSSL") else good)
     assert ck.is_trusted_openssl_binary(r"C:\Program Files\OpenSSL\bin\openssl.exe") is False
     ck._reset_windows_acl_test_hooks()
+
+
+def _run_cli(home: Path, *args: str) -> "subprocess.CompletedProcess[str]":
+    env = {**os.environ, "ZN_HOME": str(home), "ZN_STATS": "off", "PYTHONPATH": str(REPO_ROOT / "packages" / "zn-gate-py" / "src")}
+    return subprocess.run([sys.executable, "-m", "zn_gate.cli", *args], env=env, capture_output=True, text=True, timeout=60)
+
+
+@pytest.mark.parametrize("option", ["--anchor", "--expect-key", "--key-dir"])
+def test_check_option_with_empty_value_exits_2(tmp_path: Path, option: str) -> None:
+    _make_ledger(tmp_path, 1)
+    for args in (["evidence", "--verify", option, ""], ["evidence", "pack", "--check", str(tmp_path), option, ""],
+                 ["evidence", "pack", "--out", str(tmp_path / "pack"), option, ""]):
+        res = _run_cli(tmp_path, *args)
+        assert res.returncode == 2, res.stdout + res.stderr
+        assert res.stderr == f"zn-gate: {option} needs a value.\n"
+    assert not (tmp_path / "pack").exists()
+
+
+def test_verify_accepts_a_blank_crlf_line(tmp_path: Path) -> None:
+    ledger = _make_ledger(tmp_path, 2)
+    with open(ledger, "ab") as f:
+        f.write(b" \t\r\n")
+    res = _run_cli(tmp_path, "evidence", "--verify")
+    assert res.returncode == 0, res.stdout + res.stderr
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX symlinks only")
+def test_verify_reads_a_log_that_is_a_link(tmp_path: Path) -> None:
+    ledger = Path(_make_ledger(tmp_path, 2))
+    moved = tmp_path / "moved.jsonl"
+    ledger.rename(moved)
+    ledger.symlink_to(moved)
+    before = moved.read_bytes()
+    res = _run_cli(tmp_path, "evidence", "--verify")
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert moved.read_bytes() == before

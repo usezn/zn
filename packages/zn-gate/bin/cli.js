@@ -1492,11 +1492,15 @@ async function main() {
       options.packSince = args[++i];
     } else if (args[i] === '--until' && args[i + 1]) {
       options.packUntil = args[++i];
-    } else if (args[i] === '--anchor' && args[i + 1]) {
+    } else if (['--anchor', '--key-dir', '--expect-key'].includes(args[i]) && !args[i + 1]) {
+      // Dropping the option would run a weaker check and report success (an unset variable in a script).
+      process.stderr.write(`zn-gate: ${args[i]} needs a value.\n`);
+      process.exit(2);
+    } else if (args[i] === '--anchor') {
       options.anchor = args[++i];
-    } else if (args[i] === '--key-dir' && args[i + 1]) {
+    } else if (args[i] === '--key-dir') {
       options.keyDir = args[++i];
-    } else if (args[i] === '--expect-key' && args[i + 1]) {
+    } else if (args[i] === '--expect-key') {
       options.expectKey = args[++i];
     } else if (args[i] === '--include' && args[i + 1]) {
       options.include = args[++i];

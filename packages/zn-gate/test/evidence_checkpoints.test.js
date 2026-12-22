@@ -900,3 +900,52 @@ test('hardening: non-LF valid JSON tail, tampered earlier sidecar refused by che
     }
   }
 });
+
+/* ---------------- Check options and the log reader of --verify ---------------- */
+
+test('a named pipe at config.json does not hold logEvidence', { skip: process.platform === 'win32' ? 'POSIX named pipes only' : false }, (t) => {
+  const home = tempDir(t, 'zn-ck-pipe-');
+  const ledgerPath = makeLedger(home, 1);
+  const made = spawnSync('mkfifo', [path.join(home, 'config.json')]);
+  assert.equal(made.status, 0);
+  const script = `const e = require(${JSON.stringify(require.resolve('../lib/evidence'))});`
+    + 'const r = e.logEvidence({ agent: "a", tool_name: "bash", payload: "x", verdict: "block" }, process.argv[1], { noStats: true });'
+    + 'process.stdout.write(r ? "recorded" : "not recorded");';
+  const res = spawnSync(process.execPath, ['-e', script, ledgerPath], { encoding: 'utf8', timeout: 15000, killSignal: 'SIGKILL' });
+  assert.equal(res.signal, null, 'logEvidence was held by the pipe');
+  assert.equal(res.stdout, 'recorded', res.stderr);
+});
+
+test('evidence check options with an empty or missing value exit 2', (t) => {
+  const home = tempDir(t, 'zn-ck-empty-');
+  makeLedger(home, 1);
+  for (const option of ['--anchor', '--expect-key', '--key-dir']) {
+    for (const args of [['evidence', '--verify', option, ''], ['evidence', '--verify', option], ['evidence', 'pack', '--check', home, option, '']]) {
+      const res = runCli(args, { ZN_HOME: home });
+      assert.equal(res.status, 2, `${args.join(' ')}: ${res.stdout}${res.stderr}`);
+      assert.equal(res.stderr, `zn-gate: ${option} needs a value.\n`);
+    }
+  }
+});
+
+test('evidence --verify accepts a blank CRLF line in the log', (t) => {
+  const home = tempDir(t, 'zn-ck-crlf-');
+  const ledgerPath = makeLedger(home, 2);
+  fs.appendFileSync(ledgerPath, ' \t\r\n');
+  const res = runCli(['evidence', '--verify'], { ZN_HOME: home });
+  assert.equal(res.status, 0, res.stdout + res.stderr);
+  assert.match(res.stdout, /Total Records : 2/);
+});
+
+test('evidence --verify reads a log that is a link, and nothing is written through it', { skip: process.platform === 'win32' ? 'POSIX symlinks only' : false }, (t) => {
+  const home = tempDir(t, 'zn-ck-link-');
+  const ledgerPath = makeLedger(home, 2);
+  const moved = path.join(home, 'moved.jsonl');
+  fs.renameSync(ledgerPath, moved);
+  fs.symlinkSync(moved, ledgerPath);
+  const before = fs.readFileSync(moved, 'utf8');
+  const res = runCli(['evidence', '--verify'], { ZN_HOME: home });
+  assert.equal(res.status, 0, res.stdout + res.stderr);
+  assert.match(res.stdout, /Total Records : 2/);
+  assert.equal(fs.readFileSync(moved, 'utf8'), before);
+});
