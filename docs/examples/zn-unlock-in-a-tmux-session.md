@@ -80,6 +80,8 @@ Vault: not created yet (run `zn-gate unlock`).
 
 Setting `ZN_HOME` to another folder in a pane has the same effect for that pane. Use it on purpose, or not at all.
 
+Agent hooks, `zn run` and the secrets MCP server are not moved by `ZN_HOME` or `HOME`: they always use the vault in `~/.zn` in your operating-system account's home folder, so unlock that one for your agents.
+
 ## Lock it from any pane
 
 ```bash

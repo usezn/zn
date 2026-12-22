@@ -355,3 +355,51 @@ def test_device_path_inside_a_text_is_reported(text):
 )
 def test_text_without_a_device_path_is_not_reported(text):
     assert has_unresolved_device_path(text) is False
+
+
+# The same spellings written with every separator doubled (the text a shell unquotes to the single form). Static strings only.
+_DOUBLED_ZN = [
+    "\\\\\\\\?\\\\C:\\\\Users\\\\x\\\\.zn\\\\config.json",
+    "\\\\\\\\.\\\\C:\\\\Users\\\\x\\\\.zn\\\\config.json",
+    "\\\\\\\\?\\\\UNC\\\\localhost\\\\c$\\\\Users\\\\x\\\\.zn\\\\config.json",
+    "\\\\\\\\.\\\\UNC\\\\127.0.0.1\\\\C$\\\\Users\\\\x\\\\.zn\\\\config.json",
+]
+
+
+@pytest.mark.parametrize("form", _DOUBLED_ZN)
+@pytest.mark.parametrize("quote", ["", '"', "'"])
+def test_doubled_device_prefix_is_refused_like_the_plain_doubled_drive_path(form, quote):
+    assert blocked("type C:\\\\Users\\\\x\\\\.zn\\\\config.json")
+    assert blocked("type " + quote + form + quote), form
+
+
+@pytest.mark.parametrize("prefix", ["\\\\\\\\?\\\\", "\\\\\\\\.\\\\", "//?//", "////.//"])
+def test_doubled_device_prefix_without_a_drive_is_refused(prefix):
+    assert blocked("type " + prefix + "Volume{0d1e}\\\\Users\\\\x\\\\.zn\\\\config.json")
+    assert blocked("type \"" + prefix + "Volume{0d1e}\\\\x\"")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "type \\\\\\\\server\\\\share\\\\x",
+        "type \"\\\\\\\\server\\\\share\\\\x\"",
+        "type \\\\\\\\?\\\\C:\\\\example\\\\notes.txt",
+        "type \\\\\\\\.\\\\C:\\\\example\\\\notes.txt",
+        "type \\\\\\\\.\\\\NUL",
+    ],
+)
+def test_doubled_look_alikes_stay_allowed(text):
+    assert not blocked(text), text
+
+
+def test_doubled_device_prefix_spelling_maps_to_the_drive_form():
+    assert normalize_win32_spelling("\\\\\\\\?\\\\C:\\\\Users\\\\x") == ("C:\\\\Users\\\\x", False)
+    assert normalize_win32_spelling("\\\\\\\\.\\\\NUL") == ("\\\\\\\\.\\\\NUL", False)
+    assert normalize_win32_spelling("\\\\\\\\.\\\\PhysicalDrive0")[1] is True
+    assert normalize_win32_spelling("\\\\\\\\server\\\\share\\\\x") == ("\\\\\\\\server\\\\share\\\\x", False)
+
+
+def test_posix_host_does_not_refuse_doubled_device_looking_words(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert not blocked("cat \\\\\\\\?\\\\Volume{9f2a}\\\\notes.txt")

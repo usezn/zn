@@ -87,6 +87,103 @@ fn find_bounded(input: &str) -> Option<String> {
     None
 }
 
+/// Protected folder with the file names inside it that count when the folder or the file is written in a
+/// Windows form: a trailing dot or space on the folder, or an 8.3 short name (`AWS~1`, `CREDEN~1`).
+const WINDOWS_NAMED: &[(&str, &[&str])] = &[
+    (".aws", &["credentials"]),
+    (
+        ".ssh",
+        &[
+            "id_rsa",
+            "id_dsa",
+            "id_ecdsa",
+            "id_ed25519",
+            "authorized_keys",
+            "config",
+        ],
+    ),
+    (".kube", &["config"]),
+    (".docker", &["config.json"]),
+    (".zn", &["vault.json"]),
+];
+
+fn is_token_break(c: char) -> bool {
+    c.is_whitespace() || "\"'`=(),;|&<>".contains(c)
+}
+
+/// Whether `tok` (lower case) names `name`: the name itself or an 8.3 short name that can stand for it
+/// (`AWS~1` for `.aws`, `CREDEN~1` for `credentials`, `CONFIG~1.JSO` for `config.json`). The long name cannot
+/// be read from the text, so a short name matches when its letters are the start of the protected name, the
+/// way the Node hook reads it as a pattern. A leading dot is not part of a short name.
+fn matches_windows_name(tok: &str, name: &str) -> bool {
+    if tok == name {
+        return true;
+    }
+    let Some((prefix, rest)) = tok.split_once('~') else {
+        return false;
+    };
+    let stem_full = name.trim_start_matches('.');
+    let (stem, ext) = match stem_full.split_once('.') {
+        Some((a, b)) => (a, Some(b)),
+        None => (stem_full, None),
+    };
+    if prefix.is_empty() || prefix.len() > 6 || prefix.contains(['.', ':', '*', '?', '<', '>']) {
+        return false;
+    }
+    let (digits, tok_ext) = match rest.split_once('.') {
+        Some((d, e)) => (d, Some(e)),
+        None => (rest, None),
+    };
+    if digits.is_empty() || digits.len() > 6 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    let ext_ok = match (tok_ext, ext) {
+        (None, _) => true,
+        (Some(e), Some(full)) => {
+            !e.is_empty() && e.len() <= 3 && !e.contains('.') && full.starts_with(e)
+        }
+        (Some(_), None) => false,
+    };
+    ext_ok && stem.starts_with(prefix)
+}
+
+/// A protected file reached through Windows name forms that the plain patterns do not see: a trailing dot or
+/// space on a folder (`.aws./credentials`, `.aws /credentials`) or an 8.3 short name for the folder or the file
+/// (`AWS~1\CREDEN~1`). Windows ignores trailing dots and spaces on every name. Lexical only: nothing is resolved.
+fn find_windows_name_form(input: &str) -> Option<String> {
+    if !input.contains(['/', '\\']) {
+        return None;
+    }
+    let lower = input.to_ascii_lowercase();
+    let segs: Vec<&str> = lower.split(['/', '\\']).collect();
+    for pair in segs.windows(2) {
+        let dir_tok = pair[0]
+            .trim_end_matches(['.', ' '])
+            .rsplit(is_token_break)
+            .next()
+            .unwrap_or("");
+        let file_tok = pair[1]
+            .split(is_token_break)
+            .next()
+            .unwrap_or("")
+            .trim_end_matches('.');
+        if dir_tok.is_empty() || file_tok.is_empty() {
+            continue;
+        }
+        for &(dir, files) in WINDOWS_NAMED {
+            if !matches_windows_name(dir_tok, dir) {
+                continue;
+            }
+            for f in files {
+                if matches_windows_name(file_tok, f) {
+                    return Some(format!("{dir}/{f}"));
+                }
+            }
+        }
+    }
+    None
+}
+
 /// Initialize the Aho-Corasick automaton
 fn get_automaton() -> &'static AhoCorasick {
     LFI_AUTOMATON.get_or_init(|| {
@@ -116,7 +213,7 @@ pub fn detect_lfi(input: &str) -> LfiDetectionResult {
             matched_pattern: Some(LFI_PATTERNS[mat.pattern().as_usize()].to_string()),
         };
     }
-    if let Some(p) = find_bounded(input) {
+    if let Some(p) = find_bounded(input).or_else(|| find_windows_name_form(input)) {
         return LfiDetectionResult {
             is_attack: true,
             matched_pattern: Some(p),
@@ -132,7 +229,9 @@ pub fn detect_lfi(input: &str) -> LfiDetectionResult {
 /// Quick check if input contains LFI patterns
 #[inline]
 pub fn contains_lfi(input: &str) -> bool {
-    get_automaton().is_match(input) || find_bounded(input).is_some()
+    get_automaton().is_match(input)
+        || find_bounded(input).is_some()
+        || find_windows_name_form(input).is_some()
 }
 
 #[cfg(test)]
@@ -260,6 +359,47 @@ mod tests {
             "/home/user/.kube/cache/notes.txt",
             "/home/user/.docker/daemon.json",
             "/home/user/.zn/audit.log.txt",
+        ] {
+            assert!(!contains_lfi(p), "{p}");
+        }
+    }
+
+    #[test]
+    fn test_windows_name_forms_of_protected_files() {
+        for p in [
+            r"C:\Users\x\.aws.\credentials",
+            r"C:\Users\x\.aws \credentials",
+            "C:/Users/x/.aws../credentials",
+            r"C:\Users\x\.aws\CREDEN~1",
+            r"C:\Users\x\AWS~1\credentials",
+            r"C:\Users\x\AWS~1\CREDEN~1",
+            r"type C:\Users\x\.aws. \credentials",
+            r"cat ~/.AWS./Credentials",
+            r"C:\Users\x\SSH~1\ID_RSA~1",
+            r"C:\Users\x\.ssh.\id_ed25519",
+            r"C:\Users\x\.ssh \authorized_keys.",
+            r"C:\Users\x\KUBE~1\config",
+            r"C:\Users\x\DOCKER~1\CONFIG~1.JSO",
+            r"C:\Users\x\.zn.\vault.json",
+        ] {
+            assert!(contains_lfi(p), "{p}");
+            assert!(detect_lfi(p).is_attack, "{p}");
+        }
+    }
+
+    #[test]
+    fn test_windows_name_look_alikes_are_allowed() {
+        for p in [
+            r"C:\Users\x\.aws.bak\credentials",
+            r"C:\Users\x\AWS~1\notes.txt",
+            r"C:\Users\x\docs~1\credentials",
+            r"C:\Users\x\PROJEC~1\CREDEN~1",
+            r"C:\Users\x\.ssh\id_rsa.pub",
+            r"C:\Users\x\.aws.\config-notes",
+            r"C:\Users\x\KUBE~1\cache",
+            "C:/Users/x/v1.2./readme",
+            "see item~1 and notes~2 in the list",
+            "a/b~1/c",
         ] {
             assert!(!contains_lfi(p), "{p}");
         }

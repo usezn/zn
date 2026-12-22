@@ -1,6 +1,6 @@
 """
 zn deterministic rules engine - Python stdlib implementation.
-RULES_VERSION: 2026-12-04.6
+RULES_VERSION: 2026-12-22.3
 Zero external dependencies. Pure Python stdlib.
 
 The pattern constants in this module compile on first use: they are lazy proxies with the re.Pattern
@@ -53,7 +53,7 @@ from ._result_screen import (
 
 _BYTES_TYPES = (bytes, bytearray, memoryview)
 
-RULES_VERSION = "2026-12-04.6"
+RULES_VERSION = "2026-12-22.3"
 
 # Word boundaries are written as explicit ASCII lookarounds, not \b: Python's \b
 # is Unicode, JavaScript's is ASCII-only. Same patterns as rules.js.
@@ -1134,6 +1134,8 @@ _ENV_FLAG_WARNED: Set[Tuple[str, str]] = set()
 def env_flag(name: str) -> bool:
     """True when the hardening flag `name` (ZN_STRICT, ZN_BLOCK_TRUNCATED, ZN_ALLOW_TRUNCATED) is set to "1", the only value that turns it
     on. Any other value (true, yes, on...) leaves it off, so it is said once in the log rather than ignored silently."""
+    from ._env_names import warn_env_once
+    warn_env_once()
     value = os.environ.get(name)
     if value == "1":
         return True
@@ -1258,7 +1260,13 @@ def _check_base64_pipes(candidates: Tuple[str, ...], strict: Optional[bool]) -> 
                     reason=f'Smuggled Base64 execution: {inner_res.reason or inner_res.rule}'
                 ), advisory
         except Exception:
-            pass
+            # The decoded content could not be inspected: fail closed.
+            return Assessment(
+                verdict='block',
+                confidence=0.99,
+                rule='evasion:base64_smuggling',
+                reason='Smuggled Base64 execution: the decoded content could not be inspected'
+            ), advisory
     return None, advisory
 
 

@@ -87,7 +87,7 @@ way to read a file. The point is that the agent's normal tools do not hand
 values to the model. The hooks also block the agent's file tools and shell
 commands from writing `~/.zn` and the agents' own hook and plugin settings:
 the files (`.claude/settings*.json`, `.codex/` files, `.cursor/hooks.json`, the
-OpenCode plugin and `opencode.json`, Antigravity's hook and settings files, ZCode's `config.json` and Gemini CLI's settings files;
+OpenCode plugin and `opencode.json`, Antigravity's hook, settings and MCP configuration files, ZCode's `config.json` and Gemini CLI's settings files;
 see "Google Antigravity" and "Experimental adapters" below) and the directories that hold them
 (`~/.claude`, `~/.codex`, `~/.cursor`, `~/.config/opencode`, the same in the
 project, and the locations `CODEX_HOME`, `OPENCODE_CONFIG`,
@@ -150,13 +150,13 @@ project). It adds a hook that runs before each tool call.
   repair step instead, also with exit 0 (see [compat.md](compat.md)). This is checked in tests on macOS and Linux (the runner, the launcher script and the project guard); the Windows PowerShell scripts are written to exit 0 in the same way, but our tests do not run them. If zn cannot write its answer to stdout at all (for example the agent closed the pipe), no deny can be sent: zn then exits non-zero, and by the documentation Antigravity may let the call run, because it has no other block that zn could use.
 - **Which configuration files the agent cannot edit:** the rule described
   under "What zn does not protect against" (the hooks refuse writes to the
-  agents' hook and plugin settings) covers three Antigravity files:
-  `.agents/hooks.json` in a project, `~/.gemini/config/hooks.json`, and
-  `~/.gemini/antigravity-cli/settings.json`. The same limits as above apply:
+  agents' hook and plugin settings) covers these Antigravity files:
+  `.agents/hooks.json` in a project, `~/.gemini/config/hooks.json`,
+  `~/.gemini/antigravity-cli/settings.json`, and Antigravity's MCP configuration
+  (`.agents/mcp_config.json`, `~/.gemini/config/mcp_config.json` and
+  `~/.gemini/antigravity/mcp_config.json`). The same limits as above apply:
   a write the hooks cannot read as a word of the command is not seen.
-- **Not covered by that rule:** Antigravity's MCP configuration
-  (`.agents/mcp_config.json`, `~/.gemini/antigravity/mcp_config.json` and
-  `~/.gemini/config/mcp_config.json`), and the other files in a project's
+- **Not covered by that rule:** the other files in a project's
   `.agents` folder (rules and workflows). Only the folder itself, its
   `hooks.json` and changes to the folder's path are treated as protected.
   The directories `~/.gemini` and `~/.gemini/antigravity-cli` are not

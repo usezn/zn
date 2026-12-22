@@ -181,6 +181,27 @@ test('a device path that names no drive is refused, not read through (win32)', (
   });
 });
 
+test('doubled extended-length and device prefixes are refused like the single forms (win32)', () => {
+  asWindows(() => {
+    const forms = [
+      '\\\\\\\\?\\\\C:\\\\Users\\\\x\\\\.zn\\\\config.json',
+      '\\\\\\\\.\\\\C:\\\\Users\\\\x\\\\.zn\\\\config.json',
+      '\\\\\\\\?\\\\UNC\\\\localhost\\\\c$\\\\Users\\\\x\\\\.zn\\\\config.json',
+      '\\\\\\\\.\\\\UNC\\\\127.0.0.1\\\\C$\\\\Users\\\\x\\\\.zn\\\\config.json',
+    ];
+    for (const t of forms) {
+      assert.ok(policy.readDenial(t, O), 'read allowed: ' + t);
+      assert.ok(policy.writeDenial(t, O), 'write allowed: ' + t);
+    }
+    assert.ok(policy.readDenial('\\\\\\\\?\\\\Volume{0d1e}\\\\Users\\\\x\\\\.zn\\\\config.json', O));
+    assert.ok(policy.readDenial('\\\\\\\\.\\\\PhysicalDrive0', O));
+    // Controls: another host share, the null device and a project file in the doubled form stay allowed.
+    assert.equal(policy.readDenial('\\\\\\\\server\\\\share\\\\x', O), null);
+    assert.equal(policy.readDenial('\\\\\\\\.\\\\NUL', O), null);
+    assert.equal(policy.readDenial('\\\\\\\\?\\\\C:\\\\Users\\\\x\\\\proj\\\\notes.txt', O), null);
+  });
+});
+
 test('ordinary project paths in the same spellings stay allowed (win32)', () => {
   asWindows(() => {
     assert.equal(policy.readDenial('/c/Users/x/proj/src/index.js', O), null);

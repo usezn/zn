@@ -25,7 +25,7 @@ module.exports = function policyCommands(deps) {
     RESERVED_WORDS, ASSIGNMENT_RE, ZN_ADMIN_RE, npmExecInit, XARGS_AUDIT_RE, refreshCommand, SHELL_SCAN_CAP,
     vaultMessage, TOO_LONG_MESSAGE, CHECK_BUDGET_MS, TOO_MANY_MESSAGE, CHECK_BUDGET_DISK, TOO_SLOW_MESSAGE,
     shellPatchMessage, SHELL_CODE_DEPTH, TOO_NESTED_MESSAGE, SHELL_NAMES, programName, FALLBACK_LAUNCHERS,
-    FALLBACK_HEAVY_MAX, launcherCodes, BRACE_LAUNCHERS,
+    FALLBACK_HEAVY_MAX, launcherCodes, BRACE_LAUNCHERS, WIN_SEPARATOR_BEFORE_WILDCARD_RE, WIN_SEPARATOR_READING, thisMachine,
   } = deps;
 
 /* The words of the command that stand after a cd (or pushd, popd, env -C, git -C), as seq + text keys. */
@@ -36,7 +36,7 @@ function wordsAfterCd(readings) {
     for (const x of words) {
       if (seen && typeof x.text === 'string') keys.add(x.seq + ':' + x.text);
       const word = String(x.text).replace(/^[({]+/, '').toLowerCase();
-      if (CD_CMDS.has(word) || word === 'popd') seen = true;
+      if (CD_CMDS.has(word) || word === 'popd' || word === 'pop-location') seen = true;
       else if (/^(?:env|git)$/i.test(bareHead(x.head)) && /^(?:-C|--chdir(?:=.*)?)$/.test(String(x.text))) seen = true;
     }
   }
@@ -993,10 +993,30 @@ const PRINTF_V_RE = /(^|[\s;&|(){}])printf\s+-v\s+([A-Za-z_][A-Za-z0-9_]{0,63})\
 
 /* The command read as written, then with ${IFS}, $IFS and ${IFS:0:1} read as the spaces they stand for (tee${IFS}~/.zn/config.json). */
 function bashDenialOf(cmd, opts = {}) {
-  const found = bashDenialText(cmd, opts);
+  const found = bashDenialSpaces(cmd, opts);
   if (found || typeof cmd !== 'string' || !cmd.includes('IFS')) return found;
   const folded = require('../destructive').foldIfs(cmd);
-  return folded === cmd ? found : bashDenialText(folded, opts);
+  return folded === cmd ? found : bashDenialSpaces(folded, opts);
+}
+
+/* The command with the Unicode white space of the command check (UNICODE_SPACE_RE in lib/destructive.js) folded to a
+   plain space, or null when it has none. PowerShell splits words on most of those characters, so a word written with
+   one is still read as two words there. The quick test keeps lib/destructive.js unloaded for plain ASCII commands. */
+const MAYBE_UNICODE_SPACE_RE = /[\r\u001c-\u001f\u0080-\uffff]/;
+function foldedSpaces(cmd) {
+  if (typeof cmd !== 'string' || !MAYBE_UNICODE_SPACE_RE.test(cmd)) return null;
+  const folded = cmd.replace(require('../destructive').UNICODE_SPACE_RE, ' ');
+  return folded === cmd ? null : folded;
+}
+
+/* The admin, keychain, protected path, secret file and destructive checks read the command as written and, when it
+   holds Unicode white space, read the folded copy as well: either reading can deny, so the fold only adds denials and
+   a command with plain spaces is read exactly as before. */
+function bashDenialSpaces(cmd, opts = {}) {
+  const deny = bashDenialText(cmd, opts);
+  if (deny) return deny;
+  const folded = foldedSpaces(cmd);
+  return folded === null ? null : bashDenialText(folded, opts);
 }
 
 function bashDenialText(cmd, opts = {}) {
@@ -1043,6 +1063,11 @@ function bashDenialText(cmd, opts = {}) {
   // Bash $'...' quoting spells characters as escapes ($'\x2eenv' is .env), and $"..." is a plain "...":
   // a fourth reading with them decoded.
   if (/\$['"]/.test(text)) readings.push(allWords(decodeAnsiC(text), true));
+  // On Windows (and for the PowerShell tool) a backslash before a wildcard character is a path separator, and the
+  // wildcard is still expanded: one more reading with it kept as one. A word protected there is refused too.
+  if ((process.platform === 'win32' || opts.powershell === true) && WIN_SEPARATOR_BEFORE_WILDCARD_RE.test(text)) {
+    readings.push(allWords(text, WIN_SEPARATOR_READING));
+  }
   // And with the expansions that leave nothing (or a fixed word) taken out, the cmd variable units taken out, and cmd.exe's carets removed
   // after that (cmd expands % before it reads carets). The first two do not depend on the environment the hook sees.
   {
@@ -2480,8 +2505,21 @@ function gitObjectDenial(text, opts) {
 // Commands that change the directory the rest of the command runs in.
 const CD_CMDS = new Set(['cd', 'chdir', 'pushd', 'sl', 'set-location', 'push-location']);
 // Interpreters and shells whose code argument can name a file inside quotes or brackets.
-const CODE_CMDS_RE = /^(?:python[0-9.]*|py|node|nodejs|deno|bun|ruby|perl|php|lua|osascript|pwsh|powershell|bash|sh|zsh|dash|ksh|fish|cmd|iex|invoke-expression)(?:\.exe)?$/;
+const CODE_CMDS_RE = /^(?:python[0-9.]*|py|node|nodejs|deno|bun|ruby|perl|php|lua|osascript|pwsh(?:-preview)?|powershell|bash|sh|zsh|dash|ksh|fish|cmd|iex|invoke-expression)(?:\.exe)?$/;
 const CD_BASES_MAX = 16;
+/* On Windows the `$` of a share name is part of the name, not a variable: the drive share of this machine (\\localhost\c$\...,
+   \\127.0.0.1\c$\..., its own name or the ::1 literal; thisMachine) and the WSL file share (\\wsl$\...), in either separator and
+   also with the one leading separator the Windows reading of an unquoted word keeps. Those `$` are taken out before a cd target
+   is checked for a variable. A drive share of another machine and any other `$` ($VAR, ${...}, $(...)) still make the target
+   one zn cannot follow. */
+const SHARE_DOLLAR_RE = /^([\\/]{1,2})(?:(wsl)\$(?=[\\/]|$)|([^\\/$`]+)([\\/])([A-Za-z])\$(?=[\\/]|$))/i;
+function withoutShareDollar(target, env) {
+  if (process.platform !== 'win32') return target;
+  return target.replace(SHARE_DOLLAR_RE, (m, lead, wsl, host, sep, drive) => {
+    if (wsl) return lead + wsl;
+    return thisMachine(host, env) ? lead + host + sep + drive : m;
+  });
+}
 
 function bareHead(h) {
   return String(h || '').replace(/^\(+/, '');
@@ -2509,7 +2547,7 @@ function cdBasesOf(readings, opts) {
       let chdir = null;
       const word = words[k].text.replace(/^[({]+/, '').toLowerCase();
       // popd returns to the place before the last cd or pushd of this command; without one it leads where zn cannot see.
-      if (word === 'popd') {
+      if (word === 'popd' || word === 'pop-location') {
         moved = true;
         if (!before) { unknown = true; continue; }
         const back = before;
@@ -2543,7 +2581,9 @@ function cdBasesOf(readings, opts) {
         continue;
       }
       const expandedTarget = t === '-' ? '-' : expandEnv(expandHome(t, home), env).text;
-      if (expandedTarget === '-' || /[$`*?[{]/.test(expandedTarget)) { unknown = true; continue; }
+      // The $ of a local share name (c$ of \\localhost\c$, wsl$ of \\wsl$) is part of the name (withoutShareDollar): such a cd is
+      // followed, so the place it leads to is judged. Any other $ is a folder zn cannot follow.
+      if (expandedTarget === '-' || /[$`*?[{]/.test(withoutShareDollar(expandedTarget, env))) { unknown = true; continue; }
       // A Windows spelling (/c/x, //c/x) is mapped to the drive form first. One that names no drive is a folder zn cannot follow.
       const spelledTarget = winSpelled(expandedTarget);
       if (spelledTarget.unresolved) { unknown = true; continue; }
@@ -2704,6 +2744,6 @@ function denialOf(c, text, opts) {
 
   return {
     allWords, adminCommand, shellCodesOf, stripHeredocs, bashDenial, decodeAnsiC, GIT_WRAPPERS, SKIPPED_PROGRAM_RE,
-    skipWrapper, gitStart, adminDenial,
+    skipWrapper, gitStart, adminDenial, foldedSpaces,
   };
 };

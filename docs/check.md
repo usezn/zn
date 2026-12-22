@@ -108,18 +108,20 @@ zn-gate check --json
   ],
   "warnings": [],
   "project_rules_errors": [],
+  "settings_file_errors": [],
   "test_folder_removed": true
 }
 ```
 
 - `schema`: the version of this format. It changes only when a field is removed or changes meaning.
 - `zn_gate_version`, `node_version`: the versions that ran the check.
-- `exit_code`: `0` when at least one agent is set up and every agent that is set up is protected, `1` otherwise (also when a project rules file has errors). The process exits with this value.
+- `exit_code`: `0` when at least one agent is set up and every agent that is set up is protected, `1` otherwise (also when a project rules file has errors, or when your `~/.zn/config.json` exists but cannot be used). The process exits with this value.
 - `protected`: `true` when `exit_code` is `0`.
 - `agents`: one entry per supported agent, with `id`, `name`, and `state`: `protected`, `not-protected`, `not-set-up`, `project-only` (set up for one project only) or `not-found` (the agent is not on this machine).
 - Per agent: `protected` (`true` only for the `protected` state), `reason` (why it is not protected, or empty), `fix` (what to run, or empty), `message` (what the agent is told when it tries to read the fake key, only when protected), `notes` and `checked`.
 - `warnings`: the same warnings the text form prints, for example about an old Node.js.
 - `project_rules_errors`: errors in the project rules file, if any.
+- `settings_file_errors`: your `~/.zn/config.json` (or the one `ZN_HOME` names) when it exists but is broken, empty, not a JSON object or not readable. Empty when there is no such file or it is fine.
 - `test_folder_removed`: whether the temporary test folder was deleted.
 
 ## Agent versions
@@ -271,11 +273,11 @@ A line that starts with `X` and says **NOT protected** gives one reason and one 
 
   ```text
   the zn-gate plugin starts its PreToolUse hook with `sh` by name, so a program or script in a relative or empty PATH entry, or in the folder the agent runs in, could run in its place and skip zn
-  update the plugin: run `claude plugin marketplace remove usezn`, `claude plugin marketplace add usezn/zn#plugin-v1.17.0` and `claude plugin install zn-gate@usezn` in your own terminal; if `zn-gate check` still reports this, use zn's hooks instead: run `npm install -g zn-gate`, then `zn hooks install claude-code`, then `claude plugin disable zn-gate@usezn`, all in your own terminal, then run `zn-gate check` again
+  update the plugin: run `claude plugin marketplace remove usezn`, `claude plugin marketplace add usezn/zn#plugin-v1.18.0` and `claude plugin install zn-gate@usezn` in your own terminal; if `zn-gate check` still reports this, use zn's hooks instead: run `npm install -g zn-gate`, then `zn hooks install claude-code`, then `claude plugin disable zn-gate@usezn`, all in your own terminal, then run `zn-gate check` again
   update the plugin: install the zn-gate plugin again in ZCode (Settings, Plugins), then run `zn-gate check` again
   ```
 
-  The agent looks a bare program name up on its own PATH before zn's hook runs, so zn cannot clean that lookup. `zn-gate check` reads the plugin's `hooks/hooks.json` and accepts only the form zn's plugins use: a system shell by its full path (`/bin/sh`, `/bin/bash`, `/bin/dash` or the same under `/usr/bin`), with no option, nothing in front and no `*`, `?` or `[`, running a script that is a file inside the plugin folder (links are followed, so a link out of the folder does not count). Anything else is reported, and the hook is not run: a program by name, `env` or another program that starts the next one, code given inline (`sh -c`, `node -e`), a script outside the plugin folder or a relative one, a `NAME=value` in front, or a shell command line with `;`, `&`, `|`, `<`, `>` or a command substitution. On Windows, a Claude Code hook must also say `"shell": "bash"`. For ZCode, install the plugin again (Settings, Plugins). For Claude Code, update the plugin (`claude plugin marketplace remove usezn`, `claude plugin marketplace add usezn/zn#plugin-v1.17.0`, `claude plugin install zn-gate@usezn`; since zn-gate 1.14.0 it starts its hooks with `/bin/sh`), or use zn's hooks.
+  The agent looks a bare program name up on its own PATH before zn's hook runs, so zn cannot clean that lookup. `zn-gate check` reads the plugin's `hooks/hooks.json` and accepts only the form zn's plugins use: a system shell by its full path (`/bin/sh`, `/bin/bash`, `/bin/dash` or the same under `/usr/bin`), with no option, nothing in front and no `*`, `?` or `[`, running a script that is a file inside the plugin folder (links are followed, so a link out of the folder does not count). Anything else is reported, and the hook is not run: a program by name, `env` or another program that starts the next one, code given inline (`sh -c`, `node -e`), a script outside the plugin folder or a relative one, a `NAME=value` in front, or a shell command line with `;`, `&`, `|`, `<`, `>` or a command substitution. On Windows, a Claude Code hook must also say `"shell": "bash"`. For ZCode, install the plugin again (Settings, Plugins). For Claude Code, update the plugin (`claude plugin marketplace remove usezn`, `claude plugin marketplace add usezn/zn#plugin-v1.18.0`, `claude plugin install zn-gate@usezn`; since zn-gate 1.14.0 it starts its hooks with `/bin/sh`), or use zn's hooks.
 
 - **The ZCode plugin's hook program is not on this computer.**
 
@@ -475,6 +477,8 @@ For these reasons, zn is installed correctly, but a setting stops your agent fro
   <file> runs only the hooks in its managed settings (allowManagedHooksOnly), so the zn hooks you install do not run. Claude Code does not show this. Ask your administrator to add zn to the managed settings.
   <file> sets disableAllHooks, so no hooks you install run, zn's included. Remove that setting to turn them on.
   could not read the Claude Code managed settings <file> (<error>), so zn cannot tell whether they turn off its hooks.
+  The project settings <file> set disableAllHooks, so no hooks run in this project, zn's included. Check who added that setting; remove it to turn the hooks on.
+  could not read the project's Claude Code settings <file> (<error>), so zn cannot tell whether they turn off its hooks.
   ```
 
   The first two start with `Your organization's Claude Code policy (<file>)`. The last one means zn-gate found a policy file it could not read. It cannot tell whether that file turns hooks off, so it does not call your agent protected. Fix the file or its permissions, or ask your administrator.

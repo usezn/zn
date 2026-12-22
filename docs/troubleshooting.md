@@ -87,6 +87,7 @@ Find the command you ran, then the symptom that matches.
 - ["will not send the saved key" (TLS settings)](#8-will-not-send-the-saved-key-tls-settings)
 - [Your agent ignores zn's hooks on a managed computer](#9-your-agent-ignores-zns-hooks-on-a-managed-computer)
 - ["the evidence log ... is damaged"](#10-the-evidence-log--is-damaged)
+- ["config.json exists but zn-gate cannot use it"](#10b-configjson-exists-but-zn-gate-cannot-use-it)
 - [The Claude Code plugin rejects every call, or its MCP servers show "Failed to connect"](#11-the-claude-code-plugin-rejects-every-call-or-its-mcp-servers-show-failed-to-connect)
 - [Init cannot install zn-gate: no internet connection](#12-init-cannot-install-zn-gate-no-internet-connection)
 - [Init stops the npm install after 3 minutes](#13-init-stops-the-npm-install-after-3-minutes)
@@ -327,6 +328,22 @@ In the Python package the reason is followed by a full stop: `is damaged (<reaso
 1. Run `npx -y zn-gate evidence --verify`. It says where the break is.
 2. Keep the old file if you need it for review. Move it aside with the command in the message. On Windows the message shows a `move` command instead of `mv`.
 3. The next event starts a new log. Run `npx -y zn-gate evidence --verify` again to see that it is fine.
+
+## 10b. `config.json exists but zn-gate cannot use it`
+
+```text
+<path>/config.json exists but zn-gate cannot use it (the file is not valid JSON). Until it is fixed, the zn-gate hooks use their strictest settings and commands that save settings leave the file unchanged. Fix the JSON, or move the file aside to start again with the defaults, then run zn-gate check.
+```
+
+The reason in brackets is one of: `the file is not valid JSON`, `the file is empty`, `the file is not a JSON object`, `it is not a regular file`, or `it cannot be read: <code>`.
+
+**What it means:** `~/.zn/config.json` holds your hook settings. A file that is not there means the defaults, and zn says nothing. A file that is there but cannot be read as a JSON object is never treated as "no settings", because that would quietly turn off the protections you chose. While it is broken, the hooks use their strictest settings (destructive-command blocks, denied agent-instruction writes and outbound requests, a blocking stop review) and print this message on every call. `zn-gate check` (also run as `doctor`), `zn-gate check --hooks` and `zn-gate check --json` (the `settings_file_errors` field) report it and exit with `1`. `zn-gate stats` prints it too. `zn-gate stats share on|off`, `zn-gate connect` and `zn-gate disconnect` do not rewrite the file.
+
+**What to do:**
+
+1. Open the file named in the message and fix the syntax (a missing or extra comma, quote or bracket). A leading byte order mark is fine.
+2. Or move it aside (`mv ~/.zn/config.json ~/.zn/config.broken.json`) and set your options again. The defaults apply until you do.
+3. Run `npx -y zn-gate check`. It should no longer mention the file.
 
 ## 11. The Claude Code plugin rejects every call, or its MCP servers show `Failed to connect`
 
@@ -1178,6 +1195,7 @@ The message gives the rule in brackets, for example `(rule: destructive:rm_root_
 | "it changes permissions or owners across the whole filesystem or a system folder" | `chmod -R 777` or `chown -R` on the root or a system folder. Off unless you turn it on. |
 | "it is a fork bomb, which freezes the machine" | The classic shell fork bomb. Off unless you turn it on. |
 | "it writes downloaded content into a shell startup file or the SSH authorized_keys file, which run on every login or let a key log in" | A download written into a file such as `~/.bashrc` or `~/.ssh/authorized_keys`. Off unless you turn it on. |
+| "it is a PowerShell encoded command that could not be decoded, so it is refused rather than guessed at" | A `powershell -EncodedCommand` (or `-enc`) whose text is damaged or is not a valid encoded command. On whenever this check is on. Ask your agent to write the command in plain text instead. |
 | "it has more commands than can be checked, so it is refused rather than guessed at" | A command line too long to check in full. |
 
 **Is it safe?** Yes. The command did not run.
@@ -2050,3 +2068,24 @@ Use `~/.bashrc` instead of `~/.zshrc` if you use bash. Then open a new terminal 
 If `zn-gate init` cannot reach the npm registry, it says "npm could not reach the registry", adds that the cause may be no internet connection, a VPN or proxy that blocks it, or a company registry that is down, and tells you what to do next, instead of a message about permissions. Check your connection (and any proxy or VPN), then run `npx -y zn-gate init` again. The npm install step gives up after about 30 seconds and never waits more than 3 minutes. On Windows it also stops npm itself, so nothing goes on installing in the background. A real permission error still gets the advice above.
 
 **To see the technical detail of an error:** run the command again with `ZN_VERBOSE=1`, or set `DEBUG=zn` (also `zn*`, `zn:*`, `zn-gate` or `zn-gate:*`, alone or in a comma-separated list). Other `DEBUG` values, such as `DEBUG=*`, do not change what zn prints. The Node.js and Python packages follow the same rule.
+
+### "zn: ~/.zn/config.json: ... is not a setting zn reads" (and other notes about your settings)
+
+**What it means:** zn read `~/.zn/config.json` and found a key it does not read, a value it does not understand, a key written twice, or a file it cannot read. zn ignores a key or value it cannot read, and the default applies, so a misspelled setting would otherwise do nothing and say nothing. The note names the setting and, when it is close to a real one, says "Did you mean ...". Each note appears once per process on stderr, and `zn-gate check` lists them all under "Settings". The notes never change the exit code of `check`.
+
+What zn does with each case:
+
+| Case | What zn does |
+|---|---|
+| A key it does not know, such as `hooks.agentInstructionWrite` or `hook` instead of `hooks` | Ignores it, so the default applies, and names the closest valid key |
+| A value of the wrong type or an unknown word, such as `"egressCheck": "denny"` | Uses the default (never a setting that turns a check off) and names the accepted words |
+| The text `"true"` in quotes for `strict` or `blockDestructiveCommands` | Reads it as `true`, because it adds protection, and tells you to write `true` without quotes |
+| A list in `blockDestructiveCommands` with a name that is not a rule | Keeps the default rules (`rm_root_home`, `disk_overwrite`) on, besides the valid names in the list |
+| A key written twice in one object | Uses the last one, as JSON readers do, and says so |
+| A file that is not valid JSON (comments and trailing commas are not allowed), empty, or not an object | Applies none of its settings: the hooks use their strictest settings until the file is fixed, and say so |
+| A `ZN_` variable one letter away from (two for a long name) one zn reads, such as `ZN_LOCALONLY` | Has no effect, and names the variable you probably meant |
+| `ZN_CLOUD` set to anything but `1`, or `ZN_STATS` set to anything but `off` | Reads it as before (cloud check off, counters on) and says which value counts |
+
+**What to do:** correct the name or the value the note gives, then run `zn-gate check` again.
+
+`zn-gate check` also looks at the project rules file `zn.config.json` in the folder where you run it: a key that zn does not read, such as `forbiddenPath` for `forbiddenPaths`, is listed under "Project rules" with the closest key, because the protection you meant is not on. A key written twice is listed too. zn reads `.znrules` first, and then it does not read `zn.config.json` at all.

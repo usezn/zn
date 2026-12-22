@@ -1,0 +1,2 @@
+### Security
+- The `zn start` gateway rules now read a backslash followed by a line break inside a word the way a shell does: the two are removed and the word is joined, also inside double quotes. Before, a path or a command split that way (for example a credentials file name or `rm` cut in two by a line continuation) was not matched and went through. Inside single quotes the backslash and the line break stay literal, as in a shell, and a continuation between two words behaves as before.

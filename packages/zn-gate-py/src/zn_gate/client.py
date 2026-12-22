@@ -166,6 +166,8 @@ def local_only_env() -> bool:
     """ZN_LOCAL_ONLY is a privacy switch: 1, true, yes, on (any case) turn it on; 0, false, no, off, empty or unset
     leave it off. Any other value is not understood: it is logged once and treated as ON, so nothing leaves the
     machine by guesswork. Same rule as localOnlyEnv in the Node package."""
+    from ._env_names import warn_env_once
+    warn_env_once()
     raw = os.environ.get("ZN_LOCAL_ONLY")
     if raw is None:
         return False
@@ -238,7 +240,10 @@ def analyze_cloud(
     long_input: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Sends a payload to the zn cloud gate (stdlib urllib). Secrets are always redacted first.
-    The key goes only to the endpoint given (https; http only to this machine), and a redirect is never followed."""
+    The key goes only to the endpoint given (https; http only to this machine), and a redirect is never followed.
+    With ZN_LOCAL_ONLY on it raises ValueError before anything is sent."""
+    if local_only_env():
+        raise ValueError("local-only mode is on (ZN_LOCAL_ONLY), so nothing was sent to the cloud")
     endpoint = endpoint_url or DEFAULT_ENDPOINT
     key = usable_api_key(api_key)
     if key is None:
@@ -303,6 +308,9 @@ def analyze(
     redacted locally, also sent to the zn cloud gate. Otherwise nothing leaves the machine.
     """
     key = api_key or os.environ.get("ZN_API_KEY")
+    if kwargs:
+        from ._env_names import warn_options
+        warn_options(kwargs)
 
     # 1. Local fast path (no network)
     local_eval = evaluate(input_text)
