@@ -38,7 +38,7 @@ const ALLOWED = [
   'for a in .en; do echo $a; done',
   'for a in 1 2 3; do echo $a; done',
   'for ((i=0;i<3;i++)); do echo $i; done',
-  'for a in notes; do cat $a; done; a=x; echo ${a}v',
+  'for a in notes; do cat $a; done; a=x; echo ${a}w',
   'for a; do echo $a; done',
   'while read a; do echo $a; done',
   'for a in $(ls); do echo $a; done',

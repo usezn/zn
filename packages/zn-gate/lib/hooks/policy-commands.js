@@ -997,7 +997,7 @@ const PRINTF_V_RE = /(^|[\s;&|(){}])printf\s+-v\s+([A-Za-z_][A-Za-z0-9_]{0,63})\
    a variable set by a command substitution. A name that two loops set holds the values of both. */
 const LOOP_IN_RE = /(?:^|[\s;&|(){}])(?:for|select)\s+([A-Za-z_][A-Za-z0-9_]{0,63})\s+in\b([^;\n]*)/g;
 const LOOP_BARE_RE = /(?:^|[\s;&|(){}])(?:for|select)\s+([A-Za-z_][A-Za-z0-9_]{0,63})\s*(?:;|\n|\bdo\b)/g;
-const READ_RE = /(?:^|[\s;&|(){}])read\s+([^;&|\n<>]*)/g;
+const READ_RE = /(?:^|[\s;&|(){}])(?:read|mapfile|readarray)(?![\w-])([^;&|\n<>]*)/g;
 const LOOP_MAX_VALUES = 16;
 const LOOP_MAX_READINGS = 64;
 
@@ -1220,6 +1220,26 @@ function bashDenialText(cmd, opts = {}) {
       if (!cmdCaretsApply(v)) continue;
       const c = dropCmdCarets(v.replace(/(\/[ck]\s+)"([\s\S]*)"(\s*)$/i, '$1$2$3'));
       readings.push(allWords(c, false), allWords(c, true));
+    }
+  }
+  // A variable this command sets to a value zn cannot know (a substitution, read, a loop over a list it cannot read) that is
+  // followed by text that completes a protected name (`${X}v`, `${X}nv`) is refused as the name written out would be: one
+  // literal character is enough here, where an expansion zn knows nothing about is allowed with fewer than two.
+  if (opts.unknownVars && opts.unknownVars.size && /\$/.test(text)) {
+    const names = [...opts.unknownVars].filter((n) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(n));
+    if (names.length) {
+      const ref = new RegExp('\\$(?:\\{(?:' + names.join('|') + ')(?![A-Za-z0-9_])[^}]*\\}|(?:' + names.join('|') + ')(?![A-Za-z0-9_]))', 'g');
+      const marked = text.replace(ref, WILD);
+      if (marked !== text) {
+        for (const r of [allWords(marked, false), allWords(marked, true)]) {
+          if (r.truncated) return TOO_MANY_MESSAGE;
+          for (const x of r) {
+            if (typeof x.text === 'string' && WILD_ANY_RE.test(x.text) && !x.redirectTarget && wildWordProtected(x.text, 1)) {
+              return WILD_MESSAGE(x.text.replace(/[\u0001\u0002]/g, '*'));
+            }
+          }
+        }
+      }
     }
   }
   // A reading that could not be split to the end is refused, not checked in part.
@@ -1982,7 +2002,7 @@ const WILD_NAMES = [
 const WILD_SAFE_END_RE = /\.(?:example|sample|template)$/;
 const WILD_SEGMENT_MAX = 512;
 // Can the segment (marks match any text) spell the name, with two or more of its literal characters inside the first `core` characters of the name?
-function wildSegmentMatches(seg, t) {
+function wildSegmentMatches(seg, t, minLit = 2) {
   const n = seg.length;
   const m = t.name.length;
   const memo = new Map();
@@ -1991,7 +2011,7 @@ function wildSegmentMatches(seg, t) {
     const hit = memo.get(key);
     if (hit !== undefined) return hit;
     let r;
-    if (i === n) r = j === m && c >= 2;
+    if (i === n) r = j === m && c >= minLit;
     else if (seg[i] === WILD || seg[i] === WILDQ) r = f(i + 1, j, c) || (j < m && f(i, j + 1, c));
     else if (j < m) r = seg[i] === t.name[j] && f(i + 1, j + 1, Math.min(2, c + (j < t.core ? 1 : 0)));
     else r = t.tail && f(i + 1, j, c);
@@ -2017,10 +2037,10 @@ function wildPieceGlobMatches(piece) {
 // spaces, so the segment is also read piece by piece: the start up to the first splitting mark, each piece between two of them, and the
 // rest after the last, each with "any text" kept on the cut side. The safe endings (.example ...) apply only to a piece that really ends
 // the word, never to the whole segment, because splitting happens before them.
-function wildSegmentProtected(seg) {
+function wildSegmentProtected(seg, minLit = 2) {
   const check = (piece, safe) => {
     if (safe && WILD_SAFE_END_RE.test(piece)) return false;
-    for (const t of WILD_NAMES) if (wildSegmentMatches(piece, t)) return true;
+    for (const t of WILD_NAMES) if (wildSegmentMatches(piece, t, minLit)) return true;
     return wildPieceGlobMatches(piece);
   };
   if (check(seg, true)) return true;
@@ -2034,7 +2054,7 @@ function wildSegmentProtected(seg) {
   }
   return false;
 }
-function wildWordProtected(text) {
+function wildWordProtected(text, minLit = 2) {
   const parts = text.indexOf('=') >= 0 ? [text, text.slice(text.indexOf('=') + 1)] : [text];
   for (const part of parts) {
     let afterMark = false;
@@ -2050,7 +2070,7 @@ function wildWordProtected(text) {
       afterMark = true;
       const seg = raw.toLowerCase().replace(/^["']+|["']+$/g, '');
       if (seg.length > WILD_SEGMENT_MAX) return true;   // too long to follow: refused, not checked in part
-      if (wildSegmentProtected(seg)) return true;
+      if (wildSegmentProtected(seg, minLit)) return true;
     }
   }
   return false;
