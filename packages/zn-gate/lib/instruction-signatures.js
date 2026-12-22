@@ -9,6 +9,7 @@
  *              "instructionSignatureKey": "/abs/path/cosign.pub", // public key that verifies the detached signatures
  *              "instructionSignatureIdentity": "name@example.com", // keyless: signer identity (needs the issuer too)
  *              "instructionSignatureIssuer": "https://issuer.example",
+ *              "instructionSignatureCosign": "/abs/path/cosign", // optional: the cosign program to run (see below)
  *              "instructionSignatureOffline": true}}              // do not look the signature up in the public log
  * Any other value of "instructionSignatures" counts as on: a setting that cannot be read is never a way to switch the
  * check off. The same goes for the config file itself: when it exists but cannot be used (not readable, not JSON, not an
@@ -16,8 +17,16 @@
  *
  * A signature sits next to the file: `<file>.sig` (a detached signature, verified with the key) or `<file>.sigstore.json`
  * / `<file>.bundle` (a Sigstore bundle, verified with the key or with the signer identity). zn does not verify
- * signatures itself and adds no dependency: it runs `cosign verify-blob` when `cosign` is found on PATH. Without it a
- * file that has a signature is reported as not verified, never as fine.
+ * signatures itself and adds no dependency: it runs `cosign verify-blob`, but only a cosign it can trust: one in a system
+ * folder on PATH (/usr/bin, /bin, /usr/local/bin, /opt/homebrew/bin, /home/linuxbrew/.linuxbrew/bin; on Windows the cosign, Sigstore and Sigstore\cosign folders under Program Files) or the absolute path in
+ * "instructionSignatureCosign". A cosign inside the project or session folder, the current folder or the folder of the
+ * checked file (also through a link; a folder that is the file system root or the account home is not one), in a relative
+ * or world-writable folder (Windows has no world-writable check: trust there rests on the Program Files folders),
+ * is never run: an untrusted project could ship one. A cosign found on PATH is also skipped when the current account
+ * can change it or any folder above it (a Homebrew install in a folder the user owns): an agent running as that user
+ * could replace it. Such a cosign, and one in a user folder such as ~/go/bin, runs only when the user names it in
+ * "instructionSignatureCosign". Without a trusted cosign a file that has
+ * a signature is reported as not verified ("cosign was not found in a trusted location"), never as fine.
  *
  * The check only warns (it never blocks): a file with a signature that does not verify, a signature zn cannot verify
  * (no cosign, no key), and a file with no signature that changed since the last time zn looked at it. The first time a
@@ -51,7 +60,7 @@ function settingsOf(hooks, configProblem) {
   const off = v === undefined || v === null || v === false || word === 'off';
   const str = (x) => (typeof x === 'string' && x.length > 0 && x.length < 4096 ? x : null);
   let badConfig = false;
-  for (const k of ['instructionSignatureKey', 'instructionSignatureIdentity', 'instructionSignatureIssuer']) {
+  for (const k of ['instructionSignatureKey', 'instructionSignatureIdentity', 'instructionSignatureIssuer', 'instructionSignatureCosign']) {
     if (h[k] !== undefined && str(h[k]) === null) badConfig = true;
   }
   const bad = !off && v !== true && word !== 'warn';
@@ -63,12 +72,38 @@ function settingsOf(hooks, configProblem) {
     identity: str(h.instructionSignatureIdentity),
     issuer: str(h.instructionSignatureIssuer),
     offline: h.instructionSignatureOffline === true,
+    cosign: str(h.instructionSignatureCosign),
     badConfig: badConfig || bad,
   };
 }
 
 function isFile(p) {
   try { return fs.statSync(p).isFile(); } catch (_) { return false; }
+}
+
+/**
+ * Folders cosign is taken from: system locations an administrator or a package manager owns, never the project.
+ * Windows: the Program Files folders (a cosign installed there by an installer).
+ */
+function trustedCosignDirs() {
+  if (process.platform === 'win32') {
+    const dirs = [];
+    for (const k of ['ProgramFiles', 'ProgramW6432', 'ProgramFiles(x86)']) {
+      const v = process.env[k];
+      if (v && path.isAbsolute(v)) dirs.push(path.join(v, 'cosign'), path.join(v, 'Sigstore'), path.join(v, 'Sigstore', 'cosign'));
+    }
+    return dirs;
+  }
+  return ['/usr/bin', '/bin', '/usr/local/bin', '/opt/homebrew/bin', '/home/linuxbrew/.linuxbrew/bin'];
+}
+
+function real(p) {
+  try { return fs.realpathSync(p); } catch (_) { return null; }
+}
+
+function worldWritable(p) {
+  if (process.platform === 'win32') return false;
+  try { return (fs.statSync(p).mode & 0o002) !== 0; } catch (_) { return true; }
 }
 
 /**
@@ -135,20 +170,55 @@ function candidateIsUntrusted(dir, name, roots) {
 }
 
 /**
- * The cosign program on PATH, or null. A program inside one of `untrustedRoots` (the project or session folder, and
- * the folder of the checked file) is never used, whether its path as written, its PATH folder or its final target
- * (after links) is inside such a folder (a root that is the file system root, the account's home folder or a folder that holds it is ignored, and so is a root that cannot be resolved), even when its folder is on PATH as an absolute entry: the project is what is being checked, so it cannot supply the verifier.
+ * `file` is a cosign zn may run: a real file that is not inside any of `roots` by any route (as written, through its
+ * folder's links or through its own final target: candidateIsUntrusted), with no world-writable file or folder on the
+ * way. Returns its resolved path, or null.
  */
-function findCosign(pathEnv, untrustedRoots) {
+function trustedProgram(file, roots) {
+  const resolved = real(file);
+  if (!resolved || !isFile(resolved)) return null;
+  if (candidateIsUntrusted(path.dirname(file), path.basename(file), roots)) return null;
+  if (worldWritable(resolved) || worldWritable(path.dirname(resolved)) || worldWritable(path.dirname(file))) return null;
+  return resolved;
+}
+
+/**
+ * The cosign program zn may run (its resolved path), or null (fail closed).
+ *
+ * opts.configured: an absolute path from the user's own config ("instructionSignatureCosign"). When set it is the only
+ *   candidate: PATH is not searched.
+ * otherwise: the absolute PATH folders that are also trusted system folders (opts.trustedDirs, by default
+ *   trustedCosignDirs()), skipping a cosign the current account can change (opts.writableBy, by default exe.writableBy):
+ *   an agent running as that user could replace it, so such a cosign runs only when the user names it in the config.
+ *
+ * Both ways, a program inside one of the untrusted roots (opts.untrustedRoots and opts.projectDirs: the project or
+ * session folder and the folder of the checked file, plus the current folder) is never used, whether its path as written, its folder after
+ * links or its final target is inside such a folder, and neither is a world-writable one. A root that is the file
+ * system root, the account's home folder or a folder that holds it is ignored (it is not a project), and so is a root
+ * that cannot be resolved. A relative PATH entry is never searched.
+ */
+function findCosign(pathEnv, opts = {}) {
+  const o = opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
+  // The first path the current account can write among the program and the folders above it (see exe.writableBy).
+  const writableBy = typeof o.writableBy === 'function' ? o.writableBy : require('./exe').writableBy;
   const home = accountHome();
-  const roots = (Array.isArray(untrustedRoots) ? untrustedRoots : []).filter((r) => typeof r === 'string' && r.length > 0 && !tooBroadRoot(r, home));
+  const listOf = (v) => (Array.isArray(v) ? v : []);
+  const roots = [...listOf(o.untrustedRoots), ...listOf(o.projectDirs), process.cwd()]
+    .filter((r) => typeof r === 'string' && r.length > 0 && !tooBroadRoot(r, home));
+  if (typeof o.configured === 'string' && path.isAbsolute(o.configured)) {
+    return trustedProgram(o.configured, roots);
+  }
+  const trusted = (Array.isArray(o.trustedDirs) ? o.trustedDirs : trustedCosignDirs()).map(real).filter(Boolean);
   const dirs = String(pathEnv === undefined ? process.env.PATH || '' : pathEnv).split(path.delimiter).filter(Boolean);
   const names = process.platform === 'win32' ? ['cosign.exe', 'cosign.cmd', 'cosign.bat'] : ['cosign'];
   for (const d of dirs) {
     if (!path.isAbsolute(d)) continue; // a relative PATH entry is the project folder: never run a program from it
+    const rd = real(d);
+    if (!rd || !trusted.includes(rd)) continue;
     for (const n of names) {
-      const p = path.join(d, n);
-      if (isFile(p) && !candidateIsUntrusted(d, n, roots)) return p;
+      const p = trustedProgram(path.join(d, n), roots);
+      // A cosign this account can replace is not taken from PATH: only an explicit "instructionSignatureCosign" runs it.
+      if (p && !writableBy(p)) return p;
     }
   }
   return null;
@@ -195,7 +265,12 @@ function statusOf(file, settings, deps = {}) {
   else args.push('--certificate-identity', settings.identity, '--certificate-oidc-issuer', settings.issuer);
   if (settings.offline) args.push('--insecure-ignore-tlog=true');
   args.push('--', file);
-  const tool = deps.tool !== undefined ? deps.tool : findCosign(deps.pathEnv, [deps.projectDir, process.cwd(), path.dirname(file)]);
+  const tool = deps.tool !== undefined ? deps.tool : findCosign(deps.pathEnv, {
+    trustedDirs: deps.trustedDirs,
+    untrustedRoots: [deps.projectDir, path.dirname(file)],
+    configured: settings.cosign,
+    writableBy: deps.writableBy,
+  });
   if (!tool) return 'no_tool';
   let r;
   try {
@@ -235,7 +310,7 @@ function shownName(file) {
 
 const REASONS = {
   failed: 'its signature does not verify',
-  no_tool: 'it has a signature but zn found no `cosign` on PATH to verify it, so it is not verified',
+  no_tool: 'it has a signature but cosign was not found in a trusted location (a system folder such as /usr/local/bin, or the path in instructionSignatureCosign), so it is not verified',
   no_key: 'it has a signature but no public key or signer identity is set in the zn config, so it is not verified',
   local_only: 'it has a signature, and checking it needs the public signature log on the network, which ZN_LOCAL_ONLY does not allow, so it is not verified (set instructionSignatureOffline to true to verify without the log)',
   unreadable: 'it has a signature but the file could not be read for verification, so it is not verified',

@@ -155,7 +155,13 @@ def test_unreadable_log_fails_closed(tmp_path, monkeypatch, capsys):
             raise PermissionError(13, "Permission denied")
         return real_open(path, mode, *a, **k)
 
+    def fake_read(fd, offset, length):
+        raise PermissionError(13, "Permission denied")
+
+    # The writer reads the last hash through its own descriptor (see evidence._last_hash_of_fd);
+    # the verifier still opens the path.
     monkeypatch.setattr("builtins.open", fake_open)
+    monkeypatch.setattr("zn_gate.evidence._read_exact", fake_read)
     assert log_evidence({"payload": "x"}, file_path=p) is None
     assert verify_evidence_ledger(p)["valid"] is False
     assert "damaged" in capsys.readouterr().err
@@ -163,7 +169,7 @@ def test_unreadable_log_fails_closed(tmp_path, monkeypatch, capsys):
 
 def test_cli_verify_reports_tamper_and_exits_nonzero(tmp_path, monkeypatch, capsys):
     p, _ = _corrupt_end(tmp_path)
-    monkeypatch.setattr(cli, "verify_evidence_ledger", lambda: verify_evidence_ledger(p))
+    monkeypatch.setattr(cli, "verify_evidence_ledger", lambda *_a, **_k: verify_evidence_ledger(p))
     code = cli.cmd_evidence(type("A", (), {"verify": True})())
     assert code != 0
     assert "Tamper detected" in capsys.readouterr().err
@@ -243,7 +249,7 @@ def test_crlf_and_padding_with_ascii_whitespace_stay_valid(tmp_path):
 def test_recovery_hint_names_the_move_and_the_cli_prints_it(tmp_path, monkeypatch, capsys):
     p, _ = _corrupt_end(tmp_path)
     assert "evidence.damaged.jsonl" in evidence.recovery_hint(p)
-    monkeypatch.setattr(cli, "verify_evidence_ledger", lambda: verify_evidence_ledger(p))
+    monkeypatch.setattr(cli, "verify_evidence_ledger", lambda *_a, **_k: verify_evidence_ledger(p))
     monkeypatch.setattr(cli, "recovery_hint", lambda: evidence.recovery_hint(p))
     cli.cmd_evidence(type("A", (), {"verify": True})())
     assert "evidence.damaged.jsonl" in capsys.readouterr().err
@@ -510,16 +516,16 @@ def test_lone_surrogate_is_escaped_like_node(tmp_path):
 def test_writer_that_lost_its_lock_writes_nothing_and_leaves_the_new_lock_alone(tmp_path, capsys, monkeypatch):
     p = _ledger(tmp_path, n=1)
     before = _read_bytes(p)
-    real = evidence.get_last_hash
+    real = evidence._last_hash_of_fd
 
-    def steal_after_reading(path):
-        h = real(path)
+    def steal_after_reading(fd):
+        h = real(fd)
         # Simulates a stalled writer: someone else broke its lock and took it.
-        with open(path + ".lock", "w") as f:
+        with open(p + ".lock", "w") as f:
             f.write("4242:otherwriter")
         return h
 
-    monkeypatch.setattr(evidence, "get_last_hash", steal_after_reading)
+    monkeypatch.setattr(evidence, "_last_hash_of_fd", steal_after_reading)
     assert log_evidence({"payload": "slow writer"}, file_path=p) is None
     assert "taken over" in capsys.readouterr().err
     assert _read_bytes(p) == before

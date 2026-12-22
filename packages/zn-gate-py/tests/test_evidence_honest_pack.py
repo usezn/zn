@@ -64,7 +64,7 @@ def ledger(tmp_path, monkeypatch):
     monkeypatch.setattr(cli, "EVIDENCE_FILE", str(log))
     monkeypatch.setattr(py_ev, "EVIDENCE_FILE", str(log))
     real_verify = py_ev.verify_evidence_ledger
-    monkeypatch.setattr(cli, "verify_evidence_ledger", lambda: real_verify(str(log)))
+    monkeypatch.setattr(cli, "verify_evidence_ledger", lambda *_a, **_k: real_verify(str(log)))
     return SimpleNamespace(log=str(log), lines=lines, tip=tip, dir=tmp_path, out=str(tmp_path / "pack"))
 
 

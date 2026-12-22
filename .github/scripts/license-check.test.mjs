@@ -130,12 +130,15 @@ test('WITH exceptions: allowed for an allowed base and a known exception only', 
   const root = nodeModules({
     with_ok: { name: 'with-ok', version: '1.0.0', license: 'Apache-2.0 WITH LLVM-exception' },
     with_bad_base: { name: 'with-bad-base', version: '1.0.0', license: 'GPL-3.0 WITH LLVM-exception' },
+    with_other_base: { name: 'with-other-base', version: '1.0.0', license: 'MIT WITH LLVM-exception' },
     with_unknown: { name: 'with-unknown', version: '1.0.0', license: 'MIT WITH Classpath-exception-2.0' },
     with_dangling: { name: 'with-dangling', version: '1.0.0', license: 'MIT WITH' },
   });
   const r = check(root);
   assert.ok(r.stdout.includes(row('with-ok', '1.0.0', 'Apache-2.0 WITH LLVM-exception', 'ok')), r.stdout);
   assert.ok(r.stdout.includes(row('with-bad-base', '1.0.0', 'GPL-3.0 WITH LLVM-exception', 'review')), r.stdout);
+  // LLVM-exception is accepted only on Apache-2.0, the base deny.toml documents, even when another base is allowed.
+  assert.ok(r.stdout.includes(row('with-other-base', '1.0.0', 'MIT WITH LLVM-exception', 'review')), r.stdout);
   assert.ok(r.stdout.includes(row('with-unknown', '1.0.0', 'MIT WITH Classpath-exception-2.0', 'review')), r.stdout);
   assert.ok(r.stdout.includes(row('with-dangling', '1.0.0', 'MIT WITH', 'review')), r.stdout);
 });

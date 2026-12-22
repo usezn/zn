@@ -19,7 +19,7 @@
 #   actioninputs  pull requests and pushes to main or next: action.yml, the input description check and its test
 #   packagelint   pull requests and pushes to main or next: the two packages and their lint requirements
 #   hooks         pull requests and pushes to main or next: the pre-commit hooks file and its test
-#   snippets      pull requests, pushes to main, the nightly schedule: README, docs, packages
+#   snippets      pull requests, pushes to main, the nightly schedule: any Markdown file except CHANGELOG.md and changelog.d/, packages
 #   scopetest     pull requests and pushes to main or next: this script and its test, and the changed-paths scope script and its test
 #   fragmentnames pull requests and pushes to main or next: changelog.d/ and the fragment name check
 # A change to the workflow or to this script runs every check. Manual runs run every check, the schedule
@@ -128,7 +128,8 @@ while IFS= read -r f; do
     changelog.d/*|.github/scripts/check-changelog-fragment-names*) run[fragmentnames]=true ;;
   esac
   case "$f" in
-    docs/*|packages/*|README.md|.github/scripts/doc-snippets*) run[snippets]=true ;;
+    CHANGELOG.md|changelog.d/*) ;; # release history: doc-snippets.py does not scan it
+    *.md|packages/*|.github/scripts/doc-snippets*) run[snippets]=true ;;
   esac
 done <<< "$files"
 

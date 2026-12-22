@@ -10,6 +10,7 @@ const fs = require('fs');
 const path = require('path');
 
 const sl = require('../lib/agents/static-launcher');
+const { shQuote } = require('../lib/shell-quote');
 const { tempDir } = require('./helpers/tmp');
 
 test('execText quotes a launcher path and a hook path that contain spaces, and leaves plain words bare', (t) => {
@@ -18,7 +19,8 @@ test('execText quotes a launcher path and a hook path that contain spaces, and l
   const file = path.join(dir, sl.NAME);
   const hook = path.join(dir, 'my hook.js');
   const text = sl.execText(sl.execParts(file, 'zcode', 'PreToolUse', hook, ['--mode', 'check']));
-  assert.equal(text, "'" + file + "' zcode PreToolUse '" + hook + "' --mode check");
+  // shQuote writes a backslash as a quoted escape, so on Windows the paths read differently from the POSIX ones.
+  assert.equal(text, shQuote(file) + ' zcode PreToolUse ' + shQuote(hook) + ' --mode check');
 });
 
 test('execText quotes the program even when it has no space', () => {

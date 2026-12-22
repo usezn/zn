@@ -231,7 +231,7 @@ for (const [label, bad] of [['not hex', 'z'.repeat(64)], ['upper case', 'A'.repe
 
 const isRoot = typeof process.getuid === 'function' && process.getuid() === 0;
 
-test('a log that is readable but not writable: warns, writes nothing, does not throw', { skip: process.platform === 'win32' || isRoot }, () => {
+test('a log that is readable but not writable: warns, writes nothing, does not throw', { skip: (process.platform === 'win32' || isRoot) && 'POSIX write permissions, which Windows lacks and root bypasses' }, () => {
   const { dir, file } = tmpLedger();
   try {
     fs.chmodSync(file, 0o400);
@@ -254,7 +254,7 @@ test('a log that is readable but not writable: warns, writes nothing, does not t
   }
 });
 
-test('a directory that cannot be written: warns, does not throw', { skip: process.platform === 'win32' || isRoot }, () => {
+test('a directory that cannot be written: warns, does not throw', { skip: (process.platform === 'win32' || isRoot) && 'POSIX write permissions, which Windows lacks and root bypasses' }, () => {
   const { dir } = tmpLedger(0);
   const sub = path.join(dir, 'ro');
   try {
@@ -472,6 +472,25 @@ test('a writer that lost its lock to a takeover writes nothing and leaves the ne
   }
 });
 
+test('a writer that lost its lock with no ledger yet creates no ledger file', () => {
+  const { dir } = tmpLedger(0);
+  try {
+    const file = path.join(dir, 'never-created.jsonl');
+    const fresh = freshEvidence();
+    let r;
+    const err = captureStderr(() => {
+      r = fresh.logEvidence({ payload: 'slow writer' }, file, {
+        _beforeAppend: () => fs.writeFileSync(file + '.lock', '4242:otherwriter'),
+      });
+    });
+    assert.equal(r, null);
+    assert.match(err, /taken over/);
+    assert.equal(fs.existsSync(file), false, 'no ledger file is created');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('several writers meeting one stale lock: all writes land, one chain', async () => {
   const { dir, file } = tmpLedger(0);
   try {
@@ -540,7 +559,7 @@ test('a lock dated in the future counts as stale', () => {
   }
 });
 
-test('a lock path that cannot be read does not spin the CPU while waiting', { skip: process.platform === 'win32' }, () => {
+test('a lock path that cannot be read does not spin the CPU while waiting', { skip: process.platform === 'win32' && 'needs a POSIX read permission on the lock path' }, () => {
   const { dir, file } = tmpLedger(1);
   try {
     fs.symlinkSync(path.join(dir, 'missing-target'), file + '.lock');

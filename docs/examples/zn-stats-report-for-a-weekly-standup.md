@@ -24,6 +24,8 @@ zn-gate report: 2026-11-05 to 2026-11-11 (this computer only; nothing was sent)
 This report was built from files on your computer. Nothing left it.
 ```
 
+The text form also ends with one line about Teams (`Teams can see this for everyone in one place: usezn.com/team`). `--no-team-line` hides it. It is left out of the sample above.
+
 And the same numbers with `--json`:
 
 ```json
@@ -99,7 +101,7 @@ Secrets hidden: 0 (none)
 MCP: 0 new server(s), 0 tool change(s) waiting for approval
 ```
 
-This is also what you get with `ZN_STATS=off`, which turns counting off. Zeros do not tell you whether nothing happened or nothing was counted. To tell them apart, read the text form: `zn-gate report` says "Nothing to report yet" when it has counted nothing.
+With `ZN_STATS=off`, which turns counting off, the text form says that counting is off instead of showing numbers. Zeros in the JSON do not tell you whether nothing happened or nothing was counted. To tell them apart, read the text form: `zn-gate report` says "Nothing to report yet" when it has counted nothing.
 
 ## One more number from `stats`
 

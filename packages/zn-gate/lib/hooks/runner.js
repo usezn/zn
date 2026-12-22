@@ -402,6 +402,175 @@ function instructionWritesOf(opts) {
 }
 
 /*
+ * Opt-in canary credentials (lib/canary.js): off unless the config file turns it on. A call that names the canary file or
+ * carries one of its fake values is a high alert (a block; "ask" in the config asks instead), and so is an output that
+ * holds one. A canary record that cannot be read is a note to the user, never a silent pass.
+ */
+const CANARY_UNREADABLE = 'zn: the canary credentials record cannot be read, so the canary files are not being watched. Run `zn-gate canary status`.';
+const CANARY_SCAN_FAILED = 'zn: the canary credentials check could not scan this tool output, so it was not checked for canary values. Run `zn-gate canary status`.';
+const CANARY_CONFIG_UNREADABLE = 'zn: the zn config file cannot be read, so the canary credentials check is treated as on and asks. Fix ~/.zn/config.json or run `zn-gate canary status`.';
+
+/*
+ * null when the check is off, or on with no canary set up (the record is missing: nothing to check, no notice). With it on:
+ * { canary, mode, registry }; a record that exists but cannot be read is { invalid: true } so the person gets a notice. A config file that cannot be read while a canary record exists turns
+ * the check on in "ask" mode with a notice, so breaking the config never switches the check off silently.
+ */
+function canaryState(opts) {
+  try {
+    const canary = require('../canary');
+    const dir = canary.dirFor(opts.home);
+    const s = canary.stateOf(dir, () => canary.readRegistry(dir));
+    if (s.mode === 'off') return null;
+    const registry = canary.readRegistry(dir);
+    if (registry === null) return null; // no record (none created, or it was removed): no canary to check and nothing to report
+    const mode = s.mode;
+    const broken = s.broken;
+    const note = broken ? CANARY_CONFIG_UNREADABLE : CANARY_UNREADABLE;
+    return { canary, mode, note, broken, registry };
+  } catch (_) {
+    return { canary: null, mode: 'deny', note: CANARY_UNREADABLE, registry: { invalid: true } };
+  }
+}
+
+/** { decision } for a tool call that touches a canary, { note } when the record is unusable, null otherwise. */
+function canaryPre(ev, opts) {
+  const st = canaryState(opts);
+  if (!st || !st.registry) return null;
+  if (st.registry.invalid) return { note: st.note };
+  // Each form of the call (the parsed input and the raw tool input, when it differs) is scanned on its own, so the size
+  // limit applies to one form of the call and a clean call is never counted twice.
+  const texts = [];
+  let unscannable = false; // an input that cannot be serialized (cyclic, nested too deep) cannot be checked: it is a hit
+  try {
+    const inputText = JSON.stringify(ev.input === undefined ? null : ev.input);
+    texts.push(inputText);
+    const raw = ev.raw && typeof ev.raw === 'object' ? (ev.raw.tool_input || ev.raw.args || ev.raw.arguments) : null;
+    if (raw) {
+      const rawText = JSON.stringify(raw);
+      if (rawText !== inputText) texts.push(rawText);
+    }
+  } catch (_) { unscannable = true; }
+  let hit = null;
+  try {
+    for (const text of texts) {
+      hit = st.canary.find(text, st.registry);
+      if (hit) break;
+    }
+    if (!hit && !unscannable && canaryPathHit(ev, st, opts)) hit = { kind: 'file' };
+  } catch (_) { hit = { kind: 'unscannable' }; } // a scan that fails cannot clear the call, and the other checks still run
+  if (!hit && unscannable) hit = { kind: 'unscannable' };
+  if (!hit) return st.broken ? { note: st.note } : null;
+  return { decision: canaryDecision(st, hit, 'this call') };
+}
+
+/* A canary hit as a decision. In "ask" mode the alert is the question the person sees. On a block the AI model only reads
+   that zn's policy blocked it (canary.MODEL_MESSAGE), so it learns nothing about the canary; the alert goes to the person. */
+function canaryDecision(st, hit, where) {
+  const alert = st.canary.messageFor(hit, where);
+  // A call or output zn could not check (too large, unreadable, nested too deeply) is not a canary hit: its own kind, so the stats and the evidence do not say a canary was touched.
+  const unchecked = hit && (hit.kind === 'oversize' || hit.kind === 'unscannable' || hit.kind === 'deep');
+  const kind = unchecked ? 'canary-unchecked' : 'canary-credentials';
+  const stats = { detections: { [unchecked ? 'CANARY_UNCHECKED' : 'CANARY_CREDENTIALS']: 1 } };
+  if (st.mode === 'ask') return { decision: 'ask', message: alert, kinds: [kind], stats };
+  return { decision: 'deny', message: st.canary.MODEL_MESSAGE, userMessage: alert, kinds: [kind], stats };
+}
+
+/*
+ * The hook's own path checks, run a second time with the canary's paths (canary.watchedPaths: its own folder, or the file
+ * alone) read as a credential folder. They already take out quotes, follow cd, expand globs and see recursive reads,
+ * archives and copies of a folder, so a call that only this second run refuses reaches the canary. A call the first run
+ * already refuses is left to that check.
+ */
+function canaryPathHit(ev, st, opts) {
+  const extra = st.canary.watchedPaths(st.registry);
+  if (!extra.length) return false;
+  const input = ev.input || {};
+  const base = { cwd: ev.cwd, home: opts.home };
+  const withCanary = { ...base, extraCredentialDirs: extra };
+  if (SHELL_TOOLS.has(ev.tool) && typeof input.command === 'string') {
+    const ps = ev.tool === 'powershell';
+    if (policy.bashDenial(input.command, { ...withCanary, powershell: ps }) && !policy.bashDenial(input.command, { ...base, powershell: ps })) return true;
+  }
+  const paths = [];
+  for (const k of ['paths', 'alsoPaths', 'scanDirs']) if (Array.isArray(input[k])) paths.push(...input[k]);
+  for (const k of ['path', 'scanDir']) if (typeof input[k] === 'string') paths.push(input[k]);
+  const ti = ev.raw && typeof ev.raw === 'object' && ev.raw.tool_input && typeof ev.raw.tool_input === 'object' ? ev.raw.tool_input : {};
+  if (ev.tool === 'glob' && typeof ti.pattern === 'string') paths.push(path.join(typeof input.path === 'string' ? input.path : String(ev.cwd || '.'), ti.pattern));
+  const isCred = (p, o) => { const c = policy.classifyWord(p, o); return !!(c && c.kind === 'credential'); };
+  for (const p of paths) {
+    if (typeof p !== 'string' || !p) continue;
+    if (policy.readDenial(p, withCanary) && !policy.readDenial(p, base)) return true;
+    // A glob (the Glob tool's pattern) is expanded where it points, as for a glob in a command.
+    if (isCred(p, withCanary) && !isCred(p, base)) return true;
+  }
+  return false;
+}
+
+/*
+ * For a tool output that holds a canary value: { deny } in block mode, { note } in "ask" mode (an output is never asked about),
+ * else null. With the check off nothing is walked, and a failure here is never allowed to skip the other output checks.
+ */
+async function canaryOutput(ev, opts) {
+  try {
+    if (ev.output === undefined || ev.output === null) return null;
+    const st = canaryState(opts);
+    if (!st) return null;
+    if (!st.canary || !st.registry || st.registry.invalid) return { note: st.note };
+    const strings = [];
+    const capped = capNesting(ev.output);
+    await mapStrings(capped.value, async (x) => { strings.push(x); return x; });
+    // Output nested too deep was cut before the scan, so it cannot be checked: it counts as a hit, like an oversize text.
+    const hit = capped.cut > 0 ? { kind: 'deep' } : st.canary.find(strings.join('\n'), st.registry);
+    if (!hit || hit.kind === 'file') return null; // a file name in an output is not a hit; a value, or a text too large to check, is
+    const message = st.canary.messageFor(hit, 'this tool output');
+    if (st.mode === 'ask') return { note: message, canaryHit: true, canaryKind: ['oversize', 'unscannable', 'deep'].includes(hit.kind) ? 'canary-unchecked' : 'canary-credentials' };
+    return { deny: canaryDecision({ ...st, mode: 'deny' }, hit, 'this tool output') };
+  } catch (_) {
+    return { note: CANARY_SCAN_FAILED };
+  }
+}
+
+const DECISION_RANK = { allow: 0, ask: 1, deny: 2 };
+
+/* The canary check and the existing checks both run. The result is the existing one (its rewrite, notices and records are
+ * kept) with the stricter decision of the two, the messages joined and the canary alert counted, so a canary never lowers
+ * a block and never drops a rewrite. */
+async function decidePreChecked(ev, d, agentId, opts) {
+  const c = canaryPre(ev, opts);
+  const res = await decidePre(ev, d, agentId, opts);
+  if (c && c.decision) {
+    const cd = c.decision;
+    const rank = (x) => DECISION_RANK[(x && x.decision) || 'allow'] || 0;
+    const canaryFirst = rank(cd) >= rank(res);
+    const out = { ...res };
+    if (rank(cd) > rank(res)) {
+      out.decision = cd.decision;
+      delete out.soft;
+    }
+    if (out.decision === 'deny') delete out.updatedInput; // a rewrite can hold a restored secret: never kept on a block
+    // On a block the model reads only the policy line and the person gets the alert; an "ask" shows the alert to the person.
+    const alert = cd.userMessage || cd.message;
+    const forModel = out.decision === 'deny' ? require('../canary').MODEL_MESSAGE : cd.message;
+    if (out.decision === 'deny') out.userMessage = [res && res.userMessage, alert].filter(Boolean).join(' ');
+    out.message = canaryFirst ? [forModel, res && res.message].filter(Boolean).join(' ') : [res.message, forModel].filter(Boolean).join(' ');
+    if (out.decision === 'ask') {
+      // An agent that cannot ask turns this into a block: its model must read only the policy line, not the alert.
+      const generic = require('../canary').MODEL_MESSAGE;
+      out.modelMessage = canaryFirst ? [generic, res && res.message].filter(Boolean).join(' ') : [res && res.message, generic].filter(Boolean).join(' ');
+      out.userAlert = cd.message;
+      if (cd.decision === 'ask') { out.canaryAsk = 'call'; out.canaryKind = cd.kinds[0]; } // recorded in the evidence ledger (recordEvidence)
+    }
+    out.kinds = [...((res && res.kinds) || []), ...cd.kinds];
+    const rs = (res && res.stats) || {};
+    out.stats = { ...rs, ...cd.stats, detections: { ...(rs.detections || {}), ...cd.stats.detections } };
+    return out;
+  }
+  // A record that cannot be read: the call is decided as before and the person is told the canaries are not watched.
+  if (c && c.note && res && !res.userMessage) res.userMessage = c.note;
+  return res;
+}
+
+/*
  * Opt-in check of signed instruction and memory files (lib/instruction-signatures.js). Off unless the config file turns it
  * on. It only warns. A failure inside the check is itself a warning, never a silent pass.
  */
@@ -457,7 +626,7 @@ function signatureWarnings(files, opts, projectDir) {
     if (!settings.on) return [];
     const file = signatureStateFile(opts);
     const state = readSeenState(file);
-    const res = sig.check(files, settings, state.list, { tool: opts.signatureTool, projectDir });
+    const res = sig.check(files, settings, state.list, { tool: opts.signatureTool, projectDir, trustedDirs: opts.signatureTrustedDirs });
     const saved = writeSeenChecked(file, res.seen);
     const out = res.warnings.slice();
     // Without the record every file looks new, so a change would pass: say so instead of starting over silently.
@@ -1846,7 +2015,17 @@ function raceDeadline(promise, at) {
   return Promise.race([promise, late]).finally(() => clearTimeout(timer));
 }
 
+/* A canary value in an output: block mode withholds the output, "ask" mode adds a note and every other output check still runs. */
 async function decidePost(ev, d, agentId, opts = {}) {
+  const hit = await canaryOutput(ev, opts);
+  if (hit && hit.deny) return hit.deny;
+  const res = await decidePostChecks(ev, d, agentId, opts);
+  if (hit && hit.note && res) res.userMessage = res.userMessage ? res.userMessage + ' ' + hit.note : hit.note;
+  if (hit && hit.canaryHit && res) { res.canaryAsk = 'output'; res.canaryKind = hit.canaryKind; }
+  return res;
+}
+
+async function decidePostChecks(ev, d, agentId, opts = {}) {
   if (!POST_TOOLS.has(ev.tool)) return { decision: 'allow' };
   if (agentId === 'codex' && ev.tool === 'bash') {
     // Codex runs every PreToolUse hook at once with the original call, so another tool's hook can change the
@@ -2660,11 +2839,14 @@ async function decidePermission(ev, d, agentId, opts) {
   const autoAllow = require('./auto-allow');
   const none = { decision: 'allow' };
   if (!autoAllow.enabledIn(readConfig(opts.home).hooks)) return none;
+  // The adapter falls back to the hook's own folder when the request names none; auto-allow never guesses the project: ask.
+  const raw = ev && ev.raw;
+  if (!raw || typeof raw.cwd !== 'string' || !raw.cwd) return none;
   if (!autoAllow.isSafeCall(ev)) return none;
   // Startup variables in the agent's own settings (LD_PRELOAD, BASH_ENV ...) would change even a full-path read-only program: ask.
   const refusal = autoAllow.startupEnvRefusal(ev.cwd, settingsHome(opts));
   if (refusal) return { decision: 'allow', autoAllowRefused: refusal };
-  const pre = unreadablePre(ev, agentId) || await decidePre(ev, d, agentId, opts);
+  const pre = unreadablePre(ev, agentId) || await decidePreChecked(ev, d, agentId, opts);
   if (!pre || pre.decision !== 'allow') return none;
   const stats = pre.stats;
   const clean = Object.keys(pre).every((k) => k === 'decision' || (k === 'stats' && stats && !stats.redacted && !Object.keys(stats.detections || {}).length));
@@ -2694,7 +2876,7 @@ async function handle(adapter, rawEvent, opts = {}) {
     // The decision stays an allow (nothing zn registered for names this event), but the person is told how to update.
     if (!ev || !ev.event) decision = unknownEventDecision(adapter.id);
     else if (ev.event === 'pre_tool' && ev.permissionRequest && adapter.id === 'claude-code') decision = await decidePermission(ev, d, adapter.id, opts);
-    else if (ev.event === 'pre_tool') { if (adapter.id === 'claude-code') recordConfigBaseline(ev, opts); decision = unreadablePre(ev, adapter.id) || await decidePre(ev, d, adapter.id, opts); }
+    else if (ev.event === 'pre_tool') { if (adapter.id === 'claude-code') recordConfigBaseline(ev, opts); decision = unreadablePre(ev, adapter.id) || await decidePreChecked(ev, d, adapter.id, opts); }
     else if (ev.event === 'post_tool') decision = await decidePost(ev, d, adapter.id, opts);
     else if (ev.event === 'user_prompt') { if (adapter.id === 'claude-code') recordConfigBaseline(ev, opts); decision = await decidePrompt(ev, d, adapter.id); }
     else if (ev.event === 'stop') decision = await decideStop(ev, d, adapter.id, opts);
@@ -2715,7 +2897,26 @@ async function handle(adapter, rawEvent, opts = {}) {
   const teamLines = takeTeamNotes();
   if (teamLines.length && decision && !decision.userMessage) decision.userMessage = teamLines.join(' ');
   // An event zn cannot read on a hook that can block is refused by the caller (exit code and answer of the agent).
-  const output = decision.refuseText ? null : adapter.respond({ ...decision, event: ev });
+  let output = null;
+  if (!decision.refuseText) {
+    try {
+      output = adapter.respond({ ...decision, event: ev });
+    } catch (respondErr) {
+      // The decision is made but its answer could not be written. Answer as for any other failure of the hook, per event
+      // (pre_tool: block; post_tool: output withheld; Stop: the documented ask), never by letting the error reach main().
+      // The error text is not passed on: it may carry content from the event.
+      const failed = new Error('could not write the answer');
+      failed.code = 'ZN_RESPOND_FAILED';
+      decision = failDecision(ev, failed, mode, adapter.id);
+      try {
+        output = adapter.respond({ ...decision, event: ev });
+      } catch (second) {
+        // The adapter cannot answer at all: the caller uses the last-resort refusal of the event.
+        second.znRespondFailed = true;
+        throw second;
+      }
+    }
+  }
   countHook(adapter.id, ev, decision, opts, latencyMs);
   recordEvidence(adapter.id, ev, decision, opts);
   return { output, stderr: decision.warning || null, decision, formatNote: decision.formatNote || null };
@@ -2770,6 +2971,7 @@ function recordEvidence(agentId, ev, decision, opts = {}) {
     if (!ev || !ev.event || !decision || ev.permissionRequest) return;
     if (Array.isArray(decision.packageCheck) && decision.packageCheck.length) recordPackageCheck(agentId, ev, decision.packageCheck, opts);
     const denied = decision.decision === 'deny' && !decision.failClosed;
+    if (decision.canaryAsk && !denied) recordCanaryAsk(agentId, ev, decision.canaryAsk, opts, decision.canaryKind);
     const stats = decision.stats || {};
     const redacted = ev.event === 'post_tool' && decision.decision === 'allow' && stats.redacted > 0;
     if (!denied && !redacted) return;
@@ -2795,6 +2997,32 @@ function recordEvidence(agentId, ev, decision, opts = {}) {
     }, file, { lockWaitMs: 500, noStats: true, _plainPreview: true });
   } catch (e) {
     try { process.stderr.write('zn-gate: could not record the block in the evidence log (' + (e && e.code || 'error') + ').' + String.fromCharCode(10)); } catch (_) { /* nothing more to do */ }
+  }
+}
+
+/*
+ * A canary hit that only asked the person (call) or only showed a notice (output) blocks nothing, so it is not in the
+ * block records above. It gets its own record, with the kind and nothing else: no canary value, no path. A problem with
+ * the ledger never changes the decision.
+ */
+function recordCanaryAsk(agentId, ev, where, opts, canaryKind) {
+  try {
+    const evidence = require('../evidence');
+    const file = opts.home ? path.join(opts.home, '.zn', 'evidence.jsonl') : undefined;
+    const output = where === 'output';
+    const kind = canaryKind || 'canary-credentials';
+    evidence.logEvidence({
+      agent: agentId,
+      phase: output ? 'tool-result' : 'hook-' + ev.event,
+      tool_name: ev.tool || ev.event,
+      payload: JSON.stringify({ event: ev.event, tool: ev.tool || null, kinds: [kind] }),
+      verdict: 'ask',
+      rule: 'hook-' + ev.event + (output ? '-canary-notice' : '-canary-ask'),
+      reason: output ? 'secret kinds: ' + kind + ' (the person was shown a notice; the output was not withheld)' : 'secret kinds: ' + kind + ' (the person was asked)',
+      engine: 'zn-hook',
+    }, file, { lockWaitMs: 500, noStats: true, _plainPreview: true });
+  } catch (e) {
+    /* the decision is already made */
   }
 }
 
@@ -2921,8 +3149,8 @@ function topLevelKeys(text) {
 // no such key is not told apart from a pre-tool event, so it is refused (exit 2, or Cursor's deny) like any event
 // zn cannot read: letting it pass would let a blocking event through.
 const OVERSIZE_POST = {
-  'claude-code': { isPost: (k) => k.hook_event_name === 'PostToolUse' || (k.hook_event_name === undefined && k.tool_response !== undefined), tool: 'bash', shape: (t) => t },
-  codex: { isPost: (k) => k.hook_event_name === 'PostToolUse' || (k.hook_event_name === undefined && k.tool_response !== undefined), tool: 'bash', shape: (t) => t },
+  'claude-code': { isPost: (k) => k.hook_event_name === 'PostToolUse' || (k.hook_event_name === undefined && k.tool_response !== undefined), tool: 'bash', shape: (t) => t, withheld: (t) => ({ hookSpecificOutput: { hookEventName: 'PostToolUse', updatedToolOutput: t, additionalContext: POST_CAP_NOTE } }) },
+  codex: { isPost: (k) => k.hook_event_name === 'PostToolUse' || (k.hook_event_name === undefined && k.tool_response !== undefined), tool: 'bash', shape: (t) => t, withheld: (t) => ({ decision: 'block', reason: t + '\n\n[' + POST_CAP_NOTE + ']' }) },
   // Copilot has two shapes: with an event name, that decides; the Copilot CLI one has none, and then the
   // result is a key of the event (it can come after the arguments, in which case it cannot be seen here and the
   // event is refused).
@@ -2934,12 +3162,21 @@ const OVERSIZE_POST = {
     },
     tool: 'bash',
     shape: (t) => t,
+    withheld: (t) => ({ modifiedResult: { resultType: 'success', textResultForLlm: t }, additionalContext: POST_CAP_NOTE }),
   },
-  opencode: { isPost: (k) => k.hook === 'tool.execute.after', tool: 'bash', shape: (t) => ({ output: t }) },
+  opencode: { isPost: (k) => k.hook === 'tool.execute.after', tool: 'bash', shape: (t) => ({ output: t }), withheld: () => ({ action: 'output', output: POST_WITHHELD, message: POST_CAP_NOTE }) },
   // ZCode: the tool already ran, so a post-tool event gets the withheld notice (exit 0), never a block (exit 2).
-  zcode: { isPost: (k) => k.hook_event_name === 'PostToolUse' || (k.hook_event_name === undefined && (k.tool_response !== undefined || k.toolResponse !== undefined)), tool: 'bash', shape: (t) => t },
-  cursor: { isPost: (k) => k.hook_event_name === 'postToolUse' || (k.hook_event_name === undefined && k.tool_output !== undefined), tool: 'mcp', shape: (t) => t },
+  zcode: { isPost: (k) => k.hook_event_name === 'PostToolUse' || (k.hook_event_name === undefined && (k.tool_response !== undefined || k.toolResponse !== undefined)), tool: 'bash', shape: (t) => t, withheld: () => ({ hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: 'zn: part of this output is too large for zn to check for secrets in time, and ZCode cannot withhold it. Ask for a smaller output (a line range, grep, head or tail).' } }) },
+  cursor: { isPost: (k) => k.hook_event_name === 'postToolUse' || (k.hook_event_name === undefined && k.tool_output !== undefined), tool: 'mcp', shape: (t) => t, withheld: (t) => ({ updated_mcp_tool_output: { text: t }, additional_context: POST_CAP_NOTE }) },
 };
+
+// The answer for a post-tool event when the adapter itself cannot answer (respond kept throwing): the same object the adapter
+// returns for the withheld notice, written out here so that no adapter code runs. A test compares each one with its adapter.
+// Returns null for an agent with no post-tool answer.
+function withheldAnswer(agentId, text = POST_WITHHELD) {
+  const spec = OVERSIZE_POST[agentId];
+  return spec && spec.withheld ? spec.withheld(text) : null;
+}
 
 // An event over POST_STDIN_CAP characters cannot be parsed in time. A post-tool event is answered with the
 // fixed notice in place of the output; anything else is refused like any event zn cannot read. A Stop event
@@ -2990,6 +3227,12 @@ function writeAnswer(res, agentId, adapter, text, state) {
  * hooks.whenUnavailable "allow" in ~/.zn/config.json, such events pass, as
  * they do when the engine is missing.
  */
+// The exit status of a refusal. Antigravity treats a hook that exits non-zero as a failed hook that is logged and ignored, so
+// the call would run; its refusal is the deny JSON with exit 0. Every other agent blocks by exit 2 (or reads its own answer).
+function refusalExitCode(agentId) {
+  return agentId === 'antigravity' ? 0 : 2;
+}
+
 function refuseInput(agentId, why, fullMessage) {
   if (!fullMessage && failModeOf({}) === 'open') {
     process.stderr.write('zn hook: ' + why + '; passed through (hooks.whenUnavailable is "allow")\n');
@@ -3003,14 +3246,14 @@ function refuseInput(agentId, why, fullMessage) {
   const msg = fullMessage || ('zn: could not read this action (' + why + '), so it was blocked. ' + (why === SUPERVISOR_REASON ? TIMEOUT_STEP : why === OVERSIZE_REASON ? OVERSIZE_STEP : why === NESTING_REASON ? NESTING_STEP : fixHint(agentId)));
   process.stderr.write('zn hook: ' + msg + '\n');
   if (agentId === 'cursor') process.stdout.write(JSON.stringify({ permission: 'deny', continue: false, user_message: msg, agent_message: msg }));
-  // Antigravity does not document its exit codes, so its deny answer is printed as well.
+  // Antigravity reads the deny JSON from stdout and only with exit 0 (a non-zero exit is an ignored hook failure).
   if (agentId === 'antigravity') process.stdout.write(JSON.stringify({ decision: 'deny', reason: msg }));
   // Copilot CLI: exit 2 denies preToolUse (other events only warn); the documented deny answer is printed as well.
   if (agentId === 'copilot') process.stdout.write(JSON.stringify({ permissionDecision: 'deny', permissionDecisionReason: msg }));
   // Gemini CLI documents exit 2 as a block with stderr as the reason. Its deny JSON is printed as well, because
   // on Windows the launcher passes this refusal on as exit 0 (a nested PowerShell turns exit 2 into 1).
   if (agentId === 'gemini') process.stdout.write(JSON.stringify({ decision: 'deny', reason: msg }));
-  process.exitCode = 2;
+  process.exitCode = refusalExitCode(agentId);
 }
 
 /*
@@ -3072,9 +3315,9 @@ function armCodexFailClosed(agentId, eventName) {
 /*
  * Antigravity denies a tool call, with an empty reason, when its PreToolUse hook prints nothing, so a check that
  * hangs or an error that escapes would leave the call with no word from zn (what Antigravity does when a hook
- * runs past its timeout is not documented). While node is running, zn answers for itself first: a watchdog
+ * runs past its timeout is documented as a failure that is logged and ignored, so the answer has to come from zn). While node is running, zn answers for itself first: a watchdog
  * fires a few seconds before the hook's timeout, and an uncaught error or unhandled rejection does the same.
- * Both print the deny decision (JSON only on stdout) and exit 2, like every other refusal of this runner.
+ * Both print the deny decision (JSON only on stdout) and exit 0: Antigravity ignores a hook that exits non-zero.
  */
 const ANTIGRAVITY_WATCHDOG_MARGIN_S = 5;
 const ANTIGRAVITY_FAIL_REASON = 'zn: the check could not finish in time or failed, so this call was blocked. ' + TIMEOUT_STEP;
@@ -3097,7 +3340,7 @@ function armAntigravityFailClosed(agentId, raw) {
     done = true;
     try { fs.writeSync(1, JSON.stringify({ decision: 'deny', reason: ANTIGRAVITY_FAIL_REASON })); } catch (_) { /* nothing more to do */ }
     try { fs.writeSync(2, 'zn hook: ' + ANTIGRAVITY_FAIL_REASON + '\n'); } catch (_) { /* nothing more to do */ }
-    process.exit(2);
+    process.exit(refusalExitCode('antigravity'));
   };
   const timer = setTimeout(failNow, antigravityDeadlineMs());
   process.on('uncaughtException', failNow);
@@ -3115,6 +3358,9 @@ function armAntigravityFailClosed(agentId, raw) {
  * (ZN_HOOK_ACK is set) it is 1, which the launcher treats as a failure and answers with its own block for that agent; when the
  * hook is called directly it is 2 (the documented block) for the events that block by exit code, and 1 otherwise. On a clean
  * run the launcher is told so through the ack file (see ackDone): a status 0 with no ack is not accepted by the launcher.
+ * Antigravity is the exception to "a block": it ignores a hook that exits non-zero, and a deny can only be read from stdout, so
+ * when stdout cannot be written there is no channel left that Antigravity documents as a block. The status stays non-zero (never a
+ * false 0 that would say the answer arrived); in that rare case Antigravity may let the call run (see docs/compat.md).
  */
 function failedWriteCode(state) {
   if (process.env.ZN_HOOK_ACK) return 1;
@@ -3198,6 +3444,8 @@ function writeAllSync(fd, text) {
 
 // The answer of the supervisor: what the event gets when it cannot be checked in time.
 function supervisorAnswer(agentId, adapter, text) {
+  // Test-only (inert unless ZN_TEST_HOOK_FAULTS=1): makes the answer throw, before or after it wrote its refusal.
+  if (process.env.ZN_TEST_HOOK_FAULTS === '1' && process.env.ZN_TEST_SUPERVISOR_THROW === 'before') throw new Error('test fault');
   const keys = topLevelKeys(text) || {};
   const name = keys.hook_event_name;
   if ((agentId === 'codex' || agentId === 'zcode') && typeof name === 'string' && codexDenyFor(name, '', agentId)) {
@@ -3207,6 +3455,7 @@ function supervisorAnswer(agentId, adapter, text) {
     return;
   }
   oversizeEvent(agentId, adapter, text, SUPERVISOR_REASON);
+  if (process.env.ZN_TEST_HOOK_FAULTS === '1' && process.env.ZN_TEST_SUPERVISOR_THROW === 'after') throw new Error('test fault');
 }
 
 // The package files under lib/ that loading the vault client reads (client.js and what it requires when it loads). Keep in step with
@@ -3255,9 +3504,19 @@ function armSupervisor(agentId, state) {
     if (done) return;
     done = true;
     // The answer must be out before the process ends: plain synchronous writes, whatever the stream.
-    process.stdout.write = (chunk, enc, cb) => { if (!writeAllSync(1, chunk)) state.stdoutFailed = true; (typeof enc === 'function' ? enc : cb || (() => {}))(); return true; };
+    // `wrote` is true once anything went to stdout from here on: the catch below must not add a second document to it.
+    let wrote = false;
+    process.stdout.write = (chunk, enc, cb) => { if (chunk && chunk.length) wrote = true; if (!writeAllSync(1, chunk)) state.stdoutFailed = true; (typeof enc === 'function' ? enc : cb || (() => {}))(); return true; };
     process.stderr.write = (chunk, enc, cb) => { writeAllSync(2, chunk); (typeof enc === 'function' ? enc : cb || (() => {}))(); return true; };
-    try { supervisorAnswer(agentId, adapter, stdinText); } catch (_) { writeAllSync(2, 'zn hook: ' + SUPERVISOR_REASON + ', so this was blocked.' + String.fromCharCode(10)); process.exitCode = 2; }
+    try { supervisorAnswer(agentId, adapter, stdinText); } catch (_) {
+      writeAllSync(2, 'zn hook: ' + SUPERVISOR_REASON + ', so this was blocked.' + String.fromCharCode(10));
+      // Antigravity reads stdout as ONE JSON document and ignores a hook whose stdout is not valid JSON (the call then runs), so
+      // the deny goes out only when nothing was written yet. What supervisorAnswer wrote before it threw is one complete refusal
+      // (refuseInput prints a single JSON in a single write), so another document would turn a valid deny into invalid output.
+      // The write goes through the replaced stdout.write above, so a failed write also sets state.stdoutFailed.
+      if (agentId === 'antigravity' && !wrote) process.stdout.write(JSON.stringify({ decision: 'deny', reason: ANTIGRAVITY_FAIL_REASON }));
+      process.exitCode = refusalExitCode(agentId);
+    }
     // Under a launcher the answer counts only with the ack, and a failed write is never a status 0.
     if (state.stdoutFailed) process.exitCode = failedWriteCode(state); else ackDone(state);
     process.exit(process.exitCode || 0);
@@ -3315,6 +3574,11 @@ async function handleEvent(args, state, readText) {
     process.exitCode = 1;
     return;
   }
+  // Test-only (inert unless ZN_TEST_HOOK_FAULTS=1): respond() throws every time.
+  if (process.env.ZN_TEST_HOOK_FAULTS === '1' && process.env.ZN_TEST_RESPOND_THROW === '1') {
+    const real = adapter;
+    adapter = Object.assign(Object.create(real), { id: real.id, normalize: (r) => real.normalize(r), respond() { throw new Error('test fault'); } });
+  }
   // Before the event is read or any decision is made.
   checkVaultClientFiles();
   // Windows PowerShell 5.1 writes a byte order mark when it pipes text to a
@@ -3345,7 +3609,24 @@ async function handleEvent(args, state, readText) {
   state.event = raw.hook_event_name;
   const disarm = armCodexFailClosed(agentId, raw.hook_event_name) || armAntigravityFailClosed(agentId, raw);
   try {
-    const res = await handle(adapter, raw);
+    let res;
+    try {
+      res = await handle(adapter, raw);
+    } catch (err) {
+      // The adapter could not write even the fail-closed answer. A post-tool event gets the fixed withheld notice (the same
+      // last resort as for an event too large to read); anything else falls to main(), which refuses (or, for Stop, warns).
+      // A post-tool event is told the same way as for an event too large to read (OVERSIZE_POST), so events with
+      // no event name (OpenCode, the Copilot CLI, a Claude Code event with only tool_response) are covered too.
+      const postSpec = OVERSIZE_POST[agentId];
+      const isPost = !!(postSpec && raw && typeof raw === 'object' && !Array.isArray(raw) && postSpec.isPost(raw));
+      if (!(err && err.znRespondFailed) || !isPost) throw err;
+      // respond failed twice, so the adapter is not called again: the answer is written out per agent. An agent with none
+      // keeps the refusal of main().
+      const answer = withheldAnswer(agentId);
+      if (answer === null) throw err;
+      process.stdout.write(JSON.stringify(answer));
+      return;
+    }
     if (res.decision && res.decision.refuseText) { refuseInput(agentId, 'unknown event', res.decision.refuseText); return; }
     if (res.stderr) process.stderr.write(res.stderr + ' (fail-open: event passed through)\n');
     if (res.formatNote) process.stderr.write('zn hook: ' + res.formatNote + '\n');
@@ -3365,7 +3646,7 @@ async function handleEvent(args, state, readText) {
   }
 }
 
-module.exports = { readSeen, writeSeen, readConfig, decidePermission, handle, main, writeAnswer, oversizeEventForTest: oversizeEvent, failDecision, mapStrings, capNesting, decidePre, decidePost, INVISIBLE_CHARS_RE, postDeadlineMs, POST_STDIN_CAP, POST_TOKEN_CAP, POST_SCAN_CAP, topLevelKeys, decidePrompt, decideExpansion, decideStop, hasPrivateKey, VAULT_CLIENT_FILES, applyHunks };
+module.exports = { readSeen, writeSeen, readConfig, decidePermission, handle, main, writeAnswer, oversizeEventForTest: oversizeEvent, withheldAnswer, POST_WITHHELD, POST_CAP_NOTE, failDecision, mapStrings, capNesting, decidePre, decidePost, INVISIBLE_CHARS_RE, postDeadlineMs, POST_STDIN_CAP, POST_TOKEN_CAP, POST_SCAN_CAP, topLevelKeys, decidePrompt, decideExpansion, decideStop, hasPrivateKey, VAULT_CLIENT_FILES, applyHunks };
 
 // Direct entry (`node lib/hooks/runner.js <agent>`): what installed hooks call,
 // so a hook does not pay for loading the rest of the CLI.

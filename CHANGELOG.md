@@ -10,10 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- Evidence checkpoints on Windows: the OpenSSL binary used to verify signatures is trusted only when it and every folder above it are owned by SYSTEM, Administrators or TrustedInstaller. An owner can always change the permissions of its file or folder, so an ordinary account that owned one could have replaced the verifier.
 - `zn start` now names the audit database file and the likely cause when another zn process holds it, and says how to stop that process or use a different file with `--db-path`.
 
 ### Changed
 - CI: the release dry run now builds the static hook launcher and checks it inside the npm tarball the same way a tag build does, so a launcher problem shows up before the tag. Nothing from a dry run is signed, published or uploaded outside the workflow run.
+- SECURITY.md: the Security Hall of Fame now lists a report received on or after 18 December 2026 only when it is valid, in scope, shows a security impact we can reproduce and is Medium severity or higher. Informational reports and hardening suggestions are thanked in the changelog and the release notes. Earlier entries stay as they are.
 
 ## [1.18.0] - 2026-11-26
 

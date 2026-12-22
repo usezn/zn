@@ -8,6 +8,7 @@ import json
 import os
 import re
 import sys
+from pathlib import Path
 
 # pip-licenses can print a classifier or a free-text name instead of an SPDX id.
 # Keys are compared case-insensitively. Names that map to an id outside the
@@ -43,14 +44,44 @@ NAMES = {
     "Mozilla Public License 2.0 (MPL 2.0)": "MPL-2.0",
 }
 
-# "WITH" exceptions that do not change what the project may ship. The base
-# license still has to be on the allowlist. Keep this in step with the
-# "<id> WITH <exception>" entries of deny.toml (check-license-allowlist.py).
-EXCEPTIONS = {"LLVM-exception"}
+# "WITH" exceptions accepted on one base license only: (base, exception) pairs.
+# This mirrors the one documented entry, "Apache-2.0 WITH LLVM-exception", in
+# deny.toml (and in the allowlist header). check-license-allowlist.py keeps
+# the lists in step. An exception on any other base is flagged.
+EXCEPTIONS = {("Apache-2.0", "LLVM-exception")}
+
+# Vendored SPDX License List (.github/spdx-ids.txt, .github/spdx-exception-ids.txt,
+# pinned version in their headers). An id must be on these lists, or be a
+# LicenseRef-/DocumentRef- id (valid SPDX syntax), before the allowlist can accept it.
+LICENSE_REF = re.compile(r"^(?:DocumentRef-[A-Za-z0-9.+-]+:)?LicenseRef-[A-Za-z0-9.-]+$")
+
+
+def load_spdx(name):
+    path = Path(__file__).resolve().parent.parent / name
+    try:
+        ids = {line.strip() for line in path.read_text(encoding="utf-8").splitlines() if line.strip() and not line.lstrip().startswith("#")}
+    except OSError as err:
+        sys.exit(f"error: cannot read {path}: {err}")
+    if not ids:
+        sys.exit(f"error: {path} lists no ids")
+    return ids
+
+
+SPDX_IDS = load_spdx("spdx-ids.txt")
+SPDX_EXCEPTIONS = load_spdx("spdx-exception-ids.txt")
+
+
+def known_license(lic):
+    return lic in SPDX_IDS or LICENSE_REF.match(lic) is not None
 
 # Operators: "AND" binds tighter than "OR"; ";" is how pip-licenses separates
 # several licenses, and it counts as "OR". "WITH" attaches an exception to the
 # id before it. Parentheses group.
+#
+# pip-licenses (--from=mixed) joins several licenses of one package with "; "
+# (see pip-licenses' PackageInfo/format code: `"; ".join(...)`). A package
+# that lists several licenses is usable under any one of them, so ";" is OR:
+# "MIT; GPL-3.0" passes, because MIT alone is allowed.
 TOKEN = re.compile(r"\(|\)|;|AND|OR|WITH|[^\s();]+")
 NAME_PATTERNS = [
     (re.compile(r"(?<![\w.-])" + re.escape(name) + r"(?![\w.-])", re.IGNORECASE), spdx)
@@ -92,8 +123,31 @@ def parse_atom(tokens, pos, allowed):
     if pos < len(tokens) and tokens[pos] == "WITH":
         if pos + 1 >= len(tokens) or tokens[pos + 1] in ("AND", "OR", ";", "(", ")", "WITH"):
             raise ValueError("expected an exception id after WITH")
-        return base in allowed and tokens[pos + 1] in EXCEPTIONS, pos + 2
-    return base in allowed, pos
+        exception = tokens[pos + 1]
+        ok = base in allowed and known_license(base) and (base, exception) in EXCEPTIONS and exception in SPDX_EXCEPTIONS
+        return ok, pos + 2
+    return base in allowed and known_license(base), pos
+
+
+def exception_reasons(expr):
+    # Explain each "<base> WITH <exception>" pair that EXCEPTIONS does not accept.
+    text = expr.strip()
+    for pattern, spdx in NAME_PATTERNS:
+        text = pattern.sub(spdx, text)
+    tokens = TOKEN.findall(text)
+    reasons = []
+    for i in range(len(tokens) - 2):
+        base, exc = tokens[i], tokens[i + 2]
+        if tokens[i + 1] != "WITH" or exc in ("AND", "OR", "WITH", ";", "(", ")"):
+            continue
+        if (base, exc) in EXCEPTIONS:
+            continue
+        bases = sorted(b for b, e in EXCEPTIONS if e == exc)
+        if bases:
+            reasons.append(f"exception {exc} is only allowed with {', '.join(bases)}")
+        else:
+            reasons.append(f"exception {exc} is not allowed")
+    return reasons
 
 
 def is_allowed(expr, allowed):
@@ -133,6 +187,8 @@ def main():
             fh.write(out)
     for r in findings:
         print(f"::warning title=License outside the allowlist::{r['Name']}=={r['Version']} is {r['License']}")
+        for reason in exception_reasons(r["License"]):
+            print(f"::warning title=License exception not allowed::{r['Name']}=={r['Version']}: {reason}")
 
 
 main()

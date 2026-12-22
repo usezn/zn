@@ -104,6 +104,10 @@ Short meanings of words used in the zn-gate docs.
 
 **OTLP** (OpenTelemetry): a standard format for sending logs to monitoring tools. `vault log export --otlp` writes the vault audit log in it.
 
+**OCSF** (Open Cybersecurity Schema Framework): a standard format for security events that many SIEM tools can read. `evidence --export --format ocsf` writes the decision log in it, one event per record. See the [`evidence` command](cli.md#evidence).
+
+**Timesketch**: an open source tool for looking at events on a timeline. `evidence --export --format timesketch` (JSON Lines) or `--format timesketch-csv` writes the decision log so that Timesketch can import it. See the [`evidence` command](cli.md#evidence).
+
 **Sandbox**: a closed space that stops a program from touching anything outside it. zn-gate is not one: it checks what an agent's hooks can see.
 
 **Best effort**: it works where the agent gives zn-gate enough information to act, and not everywhere. The [compatibility table](compat.md) marks these cases.
@@ -127,6 +131,8 @@ Short meanings of words used in the zn-gate docs.
 **`ZN_HOME`**: an environment variable that names the folder for zn's own files, such as the evidence log, stats, pins and hook launchers. When it is not set, the folder is `~/.zn`. See [Files and folders](files-and-folders.md) and the [environment variables](cli.md#all-environment-variables).
 
 **Stats**: local counts of what zn-gate did on your machine (`stats`). They are not sent unless you turn on `stats share`. See the [`stats` command](cli.md#stats).
+
+**Canary credentials** (`canary`): opt-in fake keys in a file that zn-gate watches. Nothing uses those keys, so a command, tool or MCP call that reads the canary file or carries one of its values is blocked and raises a high alert. The file itself is called the canary file. The feature is npm only. See the [`canary` command](cli.md#canary).
 
 **Auto-allow** (`hooks.autoAllow`): an experimental, opt-in setting for Claude Code. With it on, zn-gate answers "allow" for a plain read-only `Bash` command that its rules also pass, so Claude Code skips its own permission prompt for that call. It is off by default, and anything it does not recognize still asks. Do not confuse it with the allow verdict of a normal check.
 

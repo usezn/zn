@@ -62,3 +62,21 @@ test('fails when package.json bundles nothing', () => {
   assert.equal(r.status, 1);
   assert.match(r.stderr, /no bundleDependencies/);
 });
+
+test('fails when a source map or TypeScript source is left in a bundled dependency', () => {
+  const d = fixture({ installed: '1.2.3' });
+  mkdirSync(join(d, 'node_modules', 'age-like', 'src'), { recursive: true });
+  writeFileSync(join(d, 'node_modules', 'age-like', 'index.js.map'), '{}');
+  writeFileSync(join(d, 'node_modules', 'age-like', 'src', 'index.ts'), 'export {}');
+  const r = run(d);
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /2 source map or TypeScript source file/);
+});
+
+test('accepts type declarations and licence files in a bundled dependency', () => {
+  const d = fixture({ installed: '1.2.3' });
+  writeFileSync(join(d, 'node_modules', 'age-like', 'index.d.ts'), 'export {}');
+  writeFileSync(join(d, 'node_modules', 'age-like', 'LICENSE'), 'MIT');
+  const r = run(d);
+  assert.equal(r.status, 0, r.stderr);
+});
