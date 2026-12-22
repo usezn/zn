@@ -435,11 +435,15 @@ function findsInside(toks, sets) {
     let starts = given.flatMap((t) => {
       if (!t.v.includes('{}')) return [t];
       const v = t.v.replace(/^\.\/(?=\{\})/, '');
-      return v === '{}' ? roots : [...roots.map((x) => ({ ...x, v: v.split('{}').join(x.v), raw: v.split('{}').join(x.raw) })), ...roots];
+      const up = /(?:^|\/)\.\.(?:\/|$)/.test(v);
+      return v === '{}' ? roots : [...roots.map((x) => ({ ...x, up: up || x.up, v: v.split('{}').join(x.v), raw: v.split('{}').join(x.raw) })), ...roots];
     });
     if (starts.length > 500 || starts.some((t) => t.v.length > 5000)) { out.push({ lost: true }); return out; }
     if (/dir$/.test(run)) starts = given.length ? [...starts, ...(given.some((t) => !/^(?:[/~]|\{\}$)/.test(t.v)) ? roots : [])] : [...roots];
-    const all = [...inner.slice(0, own.at), ...starts, ...inner.slice(own.end)];
+    // The start put there is the highest one. With .. a lower match gives a lower start, so a depth counted from this one says nothing.
+    const depthless = starts.some((t) => t.up);
+    const tests = inner.slice(own.end).map((t, n, list) => (depthless && n && list[n - 1].v === '-maxdepth' && /^\d+$/.test(t.v) ? { ...t, v: '99999', raw: '99999' } : t));
+    const all = [...inner.slice(0, own.at), ...starts, ...tests];
     out.push({ words: all.map((t) => t.v), here: emptyStart(all), unread: (known) => unreadWords(all, sets, (t) => known(t.v)) });
     roots.push(...starts.filter((t) => !roots.includes(t)));
     run = null;

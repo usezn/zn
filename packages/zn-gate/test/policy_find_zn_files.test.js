@@ -523,3 +523,11 @@ test("a path glued to a substitution, and diff on zn's vault folder, read the ke
     'find ~ -maxdepth 2 -name vault | xargs -I{} diff {} /srv/e', 'diff $(find ~ -maxdepth 2 -name vault) /srv/e']) assert.notEqual(deny(cmd), null, cmd);
   for (const cmd of ["cat $(find ~ -maxdepth 2 -name notes)/README.md", "diff $(find ~ -name 'a.txt') /srv/e", 'cat "$(find . -name vault)/x"', "ls $(find ~ -maxdepth 2 -name vault)", 'echo "$(find ~ -type f | wc -l) files"']) allowed(cmd);
 });
+
+test('a depth limit of an inner find is not counted from the outer start when {} goes up with ..', () => {
+  for (const cmd of ['find . -name src -exec find {}/../.. -maxdepth 2 -name audit.jsonl -delete \\;', 'find . -mindepth 1 -maxdepth 1 -type d -exec find {}/../.. -maxdepth 2 -name config.json -delete \\;',
+    "find . -mindepth 2 -maxdepth 2 -exec find {}/../../.. -maxdepth 3 -name '*.age' -delete \\;", 'find . -name src -execdir find {}/../.. -maxdepth 2 -name audit.jsonl -delete \\;', 'find . -name src -exec find {}/../.. -mindepth 2 -maxdepth 2 -name config.json -delete \\;',
+    'find . -name src -exec find {}/../.. -maxdepth 1 -exec find {} -maxdepth 2 -name audit.jsonl -delete \\; \\;', 'find ~ -maxdepth 1 -name .zn -exec find {} -maxdepth 1 -type f -delete \\;']) assert.notEqual(deny(cmd), null, cmd);
+  for (const cmd of ["find . -name src -exec find {}/.. -name '*.o' -delete \\;", 'find . -type d -name build -exec find {}/../obj -type f -delete \\;', 'find . -name src -exec find {}/../lib -type f -delete \\;', "find . -name src -exec find {}/.. -maxdepth 1 -name '*.md' \\;",
+    "find . -maxdepth 1 -type d -exec find {} -maxdepth 1 -name '*.o' -delete \\;"]) allowed(cmd);
+});
