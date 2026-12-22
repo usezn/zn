@@ -8,8 +8,9 @@
 //   node .github/scripts/windows-check-pass.mjs list
 //
 // PASS    every test of the row passed and none was skipped.
-// PARTIAL every test that ran passed, but some were skipped (a skipped test checked nothing on this machine).
-// FAIL    a test failed, a test file is missing, the run timed out, or no test summary was printed.
+// PARTIAL every test that ran passed, but some were skipped or marked todo (they checked nothing on this machine).
+// FAIL    a test failed or was cancelled, no test passed at all, the counts do not add up, a test file is missing,
+//         the run timed out, or no complete test summary was printed.
 // The command reads and writes only the output folder it is given. It deletes nothing.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -86,13 +87,16 @@ export function parseSummary(text) {
   };
   const tests = get('tests');
   if (tests === null) return null;
-  return { tests, pass: get('pass') ?? 0, fail: get('fail') ?? 0, skipped: get('skipped') ?? 0 };
+  return { tests, pass: get('pass') ?? 0, fail: get('fail') ?? 0, skipped: get('skipped') ?? 0, cancelled: get('cancelled') ?? 0, todo: get('todo') ?? 0 };
 }
 
 /* The status of a row from the exit code of node --test and its summary. */
 export function verdict(exitCode, summary) {
-  if (exitCode !== 0 || !summary || summary.fail > 0 || summary.tests === 0) return 'FAIL';
-  return summary.skipped > 0 ? 'PARTIAL' : 'PASS';
+  if (exitCode !== 0 || !summary) return 'FAIL';
+  const { tests, pass, fail, skipped, cancelled = 0, todo = 0 } = summary;
+  // Every test must be accounted for, and at least one must have passed: a row that only skipped checked nothing.
+  if (fail > 0 || cancelled > 0 || !(pass > 0) || pass + skipped + todo !== tests) return 'FAIL';
+  return skipped > 0 || todo > 0 ? 'PARTIAL' : 'PASS';
 }
 
 export function selectRows(id) {
@@ -122,7 +126,10 @@ export function runRow(row, { repo = REPO, outDir, spawn = childProcess.spawnSyn
     result.status = verdict(r.status, summary);
     if (r.error) result.note = `could not run: ${r.error.code || r.error.message}`;
     else if (!summary) result.note = 'no test summary was printed';
-    else if (result.status === 'PARTIAL') result.note = `${summary.skipped} test(s) skipped`;
+    else if (result.status === 'PARTIAL') result.note = `${summary.skipped + summary.todo} test(s) skipped`;
+    else if (summary.cancelled > 0) result.note = `${summary.cancelled} test(s) cancelled`;
+    else if (summary.pass === 0 && summary.fail === 0) result.note = 'no test passed: the row checked nothing';
+    else if (result.status === 'FAIL' && r.status === 0 && summary.fail === 0) result.note = 'the test counts do not add up';
   }
   result.seconds = Math.round((Date.now() - started) / 1000);
   if (outDir) fs.writeFileSync(path.join(outDir, `${row.id}.log`), log);
