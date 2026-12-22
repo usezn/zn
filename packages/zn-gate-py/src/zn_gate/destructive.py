@@ -32,7 +32,7 @@ from typing import Any, Callable, Dict, FrozenSet, List, NamedTuple, Optional, P
 from .rules import Assessment
 from .win_path import drop_streams_and_dots, normalize_win32_spelling
 
-COMMAND_RULES_VERSION = "2026-12-22.3"
+COMMAND_RULES_VERSION = "2026-12-22.4"
 
 _REASONS = {
     "rm_root_home": "it deletes the home folder, the filesystem root or a system folder, recursively",
@@ -969,6 +969,7 @@ class _Vars:
         "vars", "assignments", "expanded", "overflow", "has_multi", "parens", "braces", "blocks", "after_and_or", "cases",
         "too_long",
         "loop_vars",
+        "splits",
     )
 
     def __init__(self) -> None:
@@ -977,6 +978,9 @@ class _Vars:
         self.expanded = 0
         self.overflow = False
         self.has_multi = False
+        # Whether an unquoted reference was split on a blank of its value: zsh keeps that value as one word, so the caller
+        # reads the line again without dollars.
+        self.splits = False
         # Variables that may hold a value longer than _MAX_VALUE: any use of one sets overflow (the line is refused).
         self.too_long: Set[str] = set()
         # The variables whose values come from the word list of a for/select loop (see _MAX_LOOP_ALTERNATIVES).
@@ -998,6 +1002,8 @@ class _Vars:
                 c.loop_vars = set(self.loop_vars)
             elif name == "too_long":
                 c.too_long = set(self.too_long)
+            elif name == "splits":
+                c.splits = False
             else:
                 setattr(c, name, getattr(self, name))
         return c
@@ -1042,6 +1048,8 @@ class _Vars:
                 cur.append(val)
                 continue
             pieces = _IFS_SPLIT_RE.split(val)
+            if len(pieces) > 1:
+                self.splits = True
             cur.append(pieces[0])
             for piece in pieces[1:]:
                 fields.append("".join(cur))
@@ -1939,7 +1947,11 @@ def _dangerous_path(word: str) -> str:
         spelled, unresolved = normalize_win32_spelling(str(word))
         if unresolved:
             return "root"
-        word = drop_streams_and_dots(spelled)
+        mapped = drop_streams_and_dots(spelled)
+        # The word as typed is judged as well: /c/../etc is /etc in Git Bash, and C:/../etc is not.
+        hit = "" if mapped == word else _dangerous_path_at(mapped, 2) or _dangerous_path_at(mapped, 1)
+        if hit:
+            return hit
     return _dangerous_path_at(word, 2) or _dangerous_path_at(word, 1)
 
 
@@ -3727,7 +3739,19 @@ def _prefix_scope(var_scope: "_Vars", words: List[str], raw: str) -> Any:
 def _check_segments(
     segs: List[Tuple[List[str], Optional[str]]], depth: int, cwd0: Any = None, rc: int = 0
 ) -> Optional[str]:
-    """cwd0 is the folder a cd or pushd earlier in the same command line moved to (None = unknown). A cd inside a pipeline or a background command runs in a subshell and does not count."""
+    """The commands of a line, in order. bash and sh split the value of an unquoted variable on blanks (X="/tmp /etc"; rm -rf $X
+    is two paths); zsh keeps it as one word (X="C:/Program Files"; rm -rf $X is one folder). The text does not say which shell
+    runs it, so a line where this makes a difference is read once each way, and either reading can refuse it."""
+    line = {"splits": False}
+    hit = _check_segments_as(segs, depth, cwd0, rc, True, line)
+    return hit if hit or not line["splits"] else _check_segments_as(segs, depth, cwd0, rc, False, line)
+
+
+def _check_segments_as(
+    segs: List[Tuple[List[str], Optional[str]]], depth: int, cwd0: Any, rc: int, split: bool, line: Dict[str, bool]
+) -> Optional[str]:
+    """One reading of the line: with split, an unquoted variable is split on blanks, and line["splits"] is set when a value was.
+    cwd0 is the folder a cd or pushd earlier in the same command line moved to (None = unknown). A cd inside a pipeline or a background command runs in a subshell and does not count."""
     pipe: List[List[Tuple[List[str], Optional[str]]]] = []  # for each command of the pipeline, its readings
     known = cwd0  # the folder reached so far: a _Folder, _CWD_LOST, or None when unknown
     # A ( group runs in a subshell: a cd inside it does not move the folder of what follows the ). Each "(" saves the folder.
@@ -3742,7 +3766,9 @@ def _check_segments(
     for idx, (words0, sep) in enumerate(segs):
         # Literal variables assigned earlier on the line are filled in (X=curl; $X url | sh). A variable an assignment may
         # not have changed (after &&, in an if, ...) holds each of its values, and every reading is checked.
-        readings = var_scope.apply(words0, sep, opens[idx] if opens else 0, dollars[idx] if dollars else None)
+        readings = var_scope.apply(words0, sep, opens[idx] if opens else 0, dollars[idx] if split and dollars else None)
+        if var_scope.splits:
+            line["splits"] = True
         if var_scope.overflow:
             return _OVERFLOW
         # A brace list in a word is also read the way the shell expands it: each alternative a word of its own ({curl,-o,F,URL}).

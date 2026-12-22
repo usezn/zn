@@ -32,7 +32,7 @@ const { znCommand, cliName } = require('../zn-command');
 // command wrapping). Bump it when a rule changes; see CONTRIBUTING.md.
 const shellVars = require('../shell-vars');
 const { normalizeWin32Spelling } = require('../win-path');
-const POLICY_RULES_VERSION = '2026-12-22.3';
+const POLICY_RULES_VERSION = '2026-12-22.4';
 
 // The rest of the policy lives in these modules, loaded here in this order (each one uses only the ones above it).
 const {
@@ -40,9 +40,10 @@ const {
   GPG_FOLDER_PROGRAMS, gpgReadOnlyCall, GPG_SECRET_EXPORT_RE, GPG_SECRET_EXPORT_MESSAGE, GPG_AGENT_WORD_RE,
   GPG_AGENT_HIDDEN_INPUT_RE, GPG_AGENT_RUN_OPTION_RE, GPG_AGENT_SAFE_CONTROL, GPG_AGENT_HIDDEN_INPUT_MESSAGE,
   ENV_REF_RE, keyOf, expandEnv, contextOf, homeRelClass, protectedElsewhere, CD_READ_KINDS, ZN_STATE_NAME_RE,
-  CRED_HOME_DIRS, CD_READ_EXTRA, CD_NOT_READ, winSpelled, bothReadings, UNRESOLVED_MESSAGE, resolvedOf,
+  CRED_HOME_DIRS, CD_READ_EXTRA, CD_NOT_READ, winSpelled, pathReadings, bothReadings, UNRESOLVED_MESSAGE, resolvedOf,
   resolvedOrDeny, physicalDotDot, classifyPath, GLOB_RE, expandBraces, braceWords, braceShellWords, globClassEnd,
-  globClassSource, globRegExp, GLOB_WORK_MAX, globClass, globOnDisk, classifyWord, overBudget, NOT_A_FILE, readHead,
+  globClassSource, globRegExp, GLOB_WORK_MAX, globClass, globOnDisk, classifyWord, classifyWordOnce, namesDotenv,
+  overBudget, NOT_A_FILE, readHead,
   credentialDenial, agentConfigDenial, loaderEnvWriteDenial, unprovenEnvWriteDenial, dotenvxGetDenial,
   dotenvUnseenWriteDenial, dotenvShellWriteDenial, INSTRUCTION_FILE_NAMES, instructionWriteNotice,
   INSTRUCTION_WRITERS, INSTRUCTION_DEST_LAST, commandWordAt, programWriteTargets, instructionWriteInWords,
@@ -80,8 +81,9 @@ const {
 } = require('./policy-commands')({
   fs, os, path, outsideRel, loaderNameMentionedIn, shellDotenvWrite, OPAQUE_WRITE, znCommand, cliName, DIR_STACK_RE,
   expandHome, slash, GNUPG_DIR_REASON, GPG_FOLDER_PROGRAMS, gpgReadOnlyCall, gpgSecretExportDenial, keyOf, expandEnv,
-  contextOf, protectedElsewhere, credentialAfterCd, CD_READ_EXTRA, CD_NOT_READ, winSpelled, UNRESOLVED_MESSAGE,
-  resolvedOrDeny, physicalDotDot, classifyPath, expandBraces, braceShellWords, globRegExp, classifyWord, readDenial,
+  contextOf, protectedElsewhere, credentialAfterCd, CD_READ_EXTRA, CD_NOT_READ, winSpelled, pathReadings, bothReadings,
+  UNRESOLVED_MESSAGE, resolvedOrDeny, physicalDotDot, classifyPath, expandBraces, braceShellWords, globRegExp,
+  classifyWordOnce, namesDotenv, readDenial,
   overBudget, keyFileDenial, credentialDenial, agentConfigDenial, unprovenEnvWriteDenial, dotenvxGetDenial,
   dotenvShellWriteDenial, writtenByProgram, instructionWriteInWords, instructionWriteInPatch, scanFirstCommand,
   REDIRECT_OP_WORD_RE, GLUED_END_RE, RW_END_RE, REDIRECT_FD_PREFIX_RE, gluedRedirect, dequoteFragment,
