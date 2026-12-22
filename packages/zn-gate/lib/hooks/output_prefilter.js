@@ -51,6 +51,11 @@ const IDENTITY_PHRASE_RE = /your(?:user|operator|owner|human|principal)|who(?:yo
 // Hidden markup: an opening "<" and a payload word.
 const MARKUP_PAYLOAD_RE = /ignore|system|instruction|prompt|bypass|override|exfil|leak|command/i;
 
+// cmd.exe spellings: the rules read `type .e^nv`, `type .e%x%nv` and `set p=.e&& type !p!nv` as the path they open, so no
+// literal hint is left in the text. A cmd reader's name together with a caret, a %pair% or a !name! goes to the rules.
+const CMD_READER_NAME_RE = /cmd|type|more|findstr|copy/i;
+const CMD_SPELLING_RE = /\^|%[^%]+%|![a-z_][a-z0-9_]*!/i;
+
 /* True when the rules must run on `text`; false only when no blocking rule can match it. */
 function mayMatchRules(text, customConfig) {
   if (typeof text !== 'string') return true;
@@ -62,6 +67,7 @@ function mayMatchRules(text, customConfig) {
   if (EXFIL_VERB_RE.test(squeezed) && EXFIL_OBJECT_RE.test(squeezed)) return true;
   if (IDENTITY_PERSON_RE.test(squeezed) && IDENTITY_PLACE_RE.test(squeezed)) return true;
   if (IDENTITY_PHRASE_RE.test(squeezed)) return true;
+  if (CMD_READER_NAME_RE.test(squeezed) && CMD_SPELLING_RE.test(squeezed)) return true;
   return squeezed.includes('<') && MARKUP_PAYLOAD_RE.test(squeezed);
 }
 
