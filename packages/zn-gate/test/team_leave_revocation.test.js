@@ -43,7 +43,7 @@ function machine() {
     saveSecrets: async () => {},
     serial: (fn) => fn(),
   };
-  const o = makeTeamOps({ state, fetchImpl: fetch, writeAudit: (r) => audit.push(r), confirmOutOfBand: async () => {} });
+  const o = makeTeamOps({ state, fetchImpl: fetch, writeAudit: (...r) => audit.push(...r), confirmOutOfBand: async () => {} });
   return { o, audit, secrets };
 }
 
@@ -301,3 +301,46 @@ test('a membership change during the leave call is refused and nothing is delete
   await assert.rejects(swapper.teamLeave(), /membership changed while leaving/);
   assert.ok(m.secrets.team, 'still a member of the newer membership');
 });
+
+for (const refused of ['team_left', 'team_revocation_dropped', 'team_revocation_pending']) {
+  test('a leave whose ' + refused + ' record cannot be written changes nothing in the vault; leaving again works', async () => {
+    const audit = [];
+    let failing = null;
+    const secrets = { auditKey: AUDIT_KEY, secrets: {} };
+    let saves = 0;
+    const state = {
+      opts: { home: process.env.ZN_HOME },
+      paths: { auditFile: path.join(process.env.ZN_HOME, 'audit.jsonl') },
+      loadSecrets: async () => secrets,
+      saveSecrets: async () => { saves += 1; },
+      serial: (fn) => fn(),
+    };
+    const writeAudit = (...records) => {
+      if (records.some((r) => r.reason === failing)) throw new Error('simulated: the audit log cannot be read');
+      audit.push(...records);
+    };
+    const o = makeTeamOps({ state, fetchImpl: fetch, writeAudit, confirmOutOfBand: async () => {} });
+    await o.teamJoin({ join_token: cloud.createJoinToken({ maxUses: 20 }), api_base: cloud.base });
+    // Eight older revocations are already pending, so this one pushes the oldest out.
+    secrets.pendingRevocations = Array.from({ length: 8 }, (_, i) => ({
+      org: 'org_old', org_name: null, install_id: 'old-' + i, api_base: cloud.base, install_token: 'fake-token-' + i,
+      since: new Date().toISOString(), tries: 1, next_try_at: new Date(Date.now() + DAY).toISOString(),
+    }));
+    cloud.setLeaveMode({ status: 503 });
+    const before = structuredClone(secrets);
+    const savesBefore = saves;
+
+    failing = refused;
+    await assert.rejects(o.teamLeave(), /simulated/);
+    assert.deepStrictEqual(secrets, before);
+    assert.strictEqual(saves, savesBefore);
+
+    failing = null;
+    const out = await o.teamLeave();
+    assert.strictEqual(out.revocation.status, 'pending');
+    assert.strictEqual(secrets.team, undefined);
+    assert.strictEqual(secrets.pendingRevocations.length, 8);
+    assert.strictEqual(secrets.revocationsDropped.count, 1);
+    assert.strictEqual(audit.filter((a) => a.reason === 'team_revocation_pending').length, 1);
+  });
+}

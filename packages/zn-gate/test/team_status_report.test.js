@@ -71,7 +71,7 @@ function machine({ answer = true, hooks = HOOKS } = {}) {
   };
   const o = makeTeamOps({
     state, fetchImpl,
-    writeAudit: (r) => audit.push(r),
+    writeAudit: (...r) => audit.push(...r),
     isClosed: () => flags.closed,
     listHooks: () => hooks,
     confirmOutOfBand: async (req) => {
