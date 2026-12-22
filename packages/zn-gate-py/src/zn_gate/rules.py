@@ -1158,6 +1158,20 @@ def _join_line_break(m: 're.Match[str]') -> str:
     return run
 
 
+_JSON_WS_ESCAPE_RE = re.compile(r'\\(?:[nrtfb]|u(?:000[9aAbBcCdD]|0085|2028|2029))')
+
+
+def _space_json_escapes(text: str) -> str:
+    """The text with every JSON escape of white space (backslash n, r, t, f, b, or a backslash-u spelling of a
+    line break or separator) replaced by one space per character of the escape, so an index in the result is
+    the same index in `text`. In compact JSON text a secret that starts a line is preceded by the two characters
+    backslash and n, so the letter n would stick to it and a word boundary would not see it (see
+    spaceJsonEscapes in lib/invisible.js)."""
+    if '\\' not in text:
+        return text
+    return _JSON_WS_ESCAPE_RE.sub(lambda m: ' ' * len(m.group(0)), text)
+
+
 def _space_invisible(text: str) -> str:
     """The text with every invisible character replaced by one space (one per code point, so an index in the
     result is the same index in `text`). The view that catches an invisible character used as a space between
@@ -1177,7 +1191,7 @@ def _spaced_view(text: str) -> str:
     off = getattr(_ESCAPE_VIEWS, 'off', 0)
     if memo[0] is text and memo[1] == off:
         return memo[2]
-    view = _space_invisible(text)
+    view = _space_json_escapes(_space_invisible(text))
     _SPACED_MEMO = (text, off, view)
     return view
 
@@ -2674,10 +2688,16 @@ def _rule_candidates(rule_id: str, pattern: re.Pattern[str], replacement: str, t
         passes.append((view[0], view[1], False))
         if plain is not None:
             passes.append((plain[0], plain[1], False))
-        # A third pass reads each invisible character as a space; its indexes are the original ones.
-        spaced = text if nested else _spaced_view(text)
-        if spaced != text:
-            passes.append((spaced, None, True))
+        # The view without them, with each JSON escape of white space (backslash n, t, ...) read as spaces: a value
+        # that is split by an invisible character or an escape sequence and starts a line of JSON text.
+        spaced_view = _space_json_escapes(view[0])
+        if spaced_view != view[0]:
+            passes.append((spaced_view, view[1], False))
+    # A third pass reads each invisible character, and each escaped line break or tab (as in JSON text), as a
+    # space; its indexes are the original ones.
+    spaced = text if nested else _spaced_view(text)
+    if spaced != text:
+        passes.append((spaced, None, True))
     for hay, mapping, is_spaced in passes:
         required = SECRET_PATTERN_REQUIRES.get(rule_id)
         if required and required not in hay:

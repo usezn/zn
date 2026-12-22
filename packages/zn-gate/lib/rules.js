@@ -2,7 +2,7 @@
 
 const fs = require('fs');
 const linearRegex = require('./linear-regex');
-const { ZERO_WIDTH_RE, INVISIBLE_ASTRAL_RE, spaceInvisible, spaceInvisibleForMatch } = require('./invisible');
+const { ZERO_WIDTH_RE, INVISIBLE_ASTRAL_RE, spaceInvisible, spaceInvisibleForMatch, spaceJsonEscapes } = require('./invisible');
 const path = require('path');
 const { readRegularText } = require('./safe-write');
 const { envFlag } = require('./env-flag');
@@ -1887,7 +1887,7 @@ function startsSecretAt(text, from, limit, patterns) {
 let spacedMemo = { text: null, off: 0, spaced: null };
 function spacedView(text) {
   if (spacedMemo.text !== text || spacedMemo.off !== escapeViewsOff) {
-    spacedMemo = { text, off: escapeViewsOff, spaced: spaceInvisible(blankEscapes(text)) };
+    spacedMemo = { text, off: escapeViewsOff, spaced: spaceJsonEscapes(spaceInvisible(blankEscapes(text))) };
   }
   return spacedMemo.spaced;
 }
@@ -1969,8 +1969,15 @@ function wrapCut(text, start, end, patterns) {
 function ruleCandidates(item, text, view, budget, out, patterns = null) {
   const passes = view ? [[text, null], [view.clean, view.map]] : [[text, null]];
   if (view && view.plain) passes.push([view.plain.clean, view.plain.map]);
-  // A third pass reads each invisible character as a space; its indexes are the original ones.
-  if (view && !view.nested) {
+  // The view without them, with each JSON escape of white space (\n, \t, ...) read as spaces: a value that is split
+  // by an invisible character or an escape sequence and starts a line of JSON text.
+  if (view) {
+    const spacedClean = spaceJsonEscapes(view.clean);
+    if (spacedClean !== view.clean) passes.push([spacedClean, view.map]);
+  }
+  // A third pass reads each invisible character, and each escaped line break or tab (\n, \t in JSON text),
+  // as a space; its indexes are the original ones.
+  if (!view || !view.nested) {
     const spaced = spacedView(text);
     if (spaced !== text) passes.push([spaced, null, true]);
   }
@@ -2283,8 +2290,14 @@ const SCRUB_PROVIDER_LABELS = new Map([['DB_PASSWORD', 'URL_PASSWORD']]);
 function providerFormatEdits(text) {
   // Only the provider types take part in the overlap resolution: a wider span of another type (such as
   // a NAME=value assignment) would otherwise win it, be dropped here, and leave the key unredacted.
-  const spans = require('./scrub/engine').scan(text, { exact: false, pii: false, types: SCRUB_PROVIDER_RULES })
-    .sort((a, b) => a.start - b.start || b.end - a.end);
+  const engine = require('./scrub/engine');
+  const scanOpts = { exact: false, pii: false, types: SCRUB_PROVIDER_RULES };
+  const spans = engine.scan(text, scanOpts);
+  // Text serialised as JSON: a format that follows an escaped line break or tab is also looked for with each
+  // escape read as spaces (same indexes), so the letter of the escape does not stick to it.
+  const spacedText = spaceJsonEscapes(text);
+  if (spacedText !== text) for (const s of engine.scan(spacedText, scanOpts)) spans.push(s);
+  spans.sort((a, b) => a.start - b.start || b.end - a.end);
   const edits = [];
   let last = 0;
   for (const s of spans) {

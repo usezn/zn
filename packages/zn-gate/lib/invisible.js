@@ -37,4 +37,16 @@ function spaceInvisibleForMatch(str) {
   return str.replace(ZERO_WIDTH_RE, ' ').replace(INVISIBLE_ASTRAL_RE, ' ');
 }
 
-module.exports = { BMP_CLASS, CONTROL_CLASS, ASTRAL_CLASS, ZERO_WIDTH_RE, INVISIBLE_ASTRAL_RE, spaceInvisible, spaceInvisibleForMatch };
+// The JSON escapes for a line break, a tab and the other white space (\n \r \t \f \b, and \u000a-style spellings
+// of them and of the line and paragraph separators). In compact JSON text a secret that starts a line is
+// preceded by the two characters "\n", so the letter n would stick to it and a word boundary would not see it.
+const JSON_WHITESPACE_ESCAPE_RE = /\\(?:[nrtfb]|u(?:000[9aAbBcCdD]|0085|2028|2029))/g;
+
+// The text with every such escape replaced by spaces, one space per character of the escape, so an index in
+// the result is the same index in `str`. It is the view that catches a secret that follows an escaped line
+// break or tab in text that was serialised as JSON.
+function spaceJsonEscapes(str) {
+  return str.indexOf('\\') === -1 ? str : str.replace(JSON_WHITESPACE_ESCAPE_RE, (m) => ' '.repeat(m.length));
+}
+
+module.exports = { spaceJsonEscapes, BMP_CLASS, CONTROL_CLASS, ASTRAL_CLASS, ZERO_WIDTH_RE, INVISIBLE_ASTRAL_RE, spaceInvisible, spaceInvisibleForMatch };

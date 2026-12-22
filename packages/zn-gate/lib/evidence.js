@@ -653,6 +653,80 @@ function previewOf(payloadStr) {
   return cut.slice(0, 120);
 }
 
+// The written JSON of a parsed value with the secrets of its string values redacted, one value at a time (a
+// value that starts a string is read from its own start, with no escaped line break or tab in front of it),
+// built only as far as the preview needs: the walk goes in serialisation order and stops once the text is
+// longer than PREVIEW_REDACT_CHARS, and a string is cut to what is left of that budget before it is redacted
+// (the part kept is the start, so a secret that begins in the first 120 characters is read from its start with
+// the rest of the budget as lookahead). The work is bounded by the budget, not by the size of the payload.
+// Nesting deeper than 64 levels is cut. Same text as JSON.stringify of a full redacted copy, up to the budget.
+function redactedJsonHead(value) {
+  const { redactSecrets } = require('./rules');
+  const out = [];
+  let len = 0;
+  const push = (t) => { out.push(t); len += t.length; };
+  const walk = (v, depth) => {
+    if (typeof v === 'string') {
+      const room = Math.max(PREVIEW_REDACT_CHARS - len, 0);
+      const part = v.length > room ? v.slice(0, room) : v;
+      push(JSON.stringify(String(redactSecrets(part).sanitized)));
+      return;
+    }
+    if (v === null || typeof v !== 'object') { push(JSON.stringify(v)); return; }
+    if (depth >= 64) { push('"[REDACTED_TOO_DEEP]"'); return; }
+    if (Array.isArray(v)) {
+      push('[');
+      for (let i = 0; i < v.length && len <= PREVIEW_REDACT_CHARS; i++) {
+        if (i) push(',');
+        const item = v[i];
+        if (item === undefined || typeof item === 'function' || typeof item === 'symbol') push('null');
+        else walk(item, depth + 1);
+      }
+      push(']');
+      return;
+    }
+    push('{');
+    let first = true;
+    // for...in, not Object.keys: the keys are not all materialised at once, and the loop stops at the budget.
+    for (const k in v) {
+      if (len > PREVIEW_REDACT_CHARS) break;
+      if (!Object.prototype.hasOwnProperty.call(v, k)) continue;
+      const item = v[k];
+      if (item === undefined || typeof item === 'function' || typeof item === 'symbol') continue;
+      if (!first) push(',');
+      first = false;
+      // A key is cut to what is left of the budget before it is written (a longer key already fills the budget).
+      const room = Math.max(PREVIEW_REDACT_CHARS - len, 0);
+      push(JSON.stringify(k.length > room ? k.slice(0, room) : k) + ':');
+      walk(item, depth + 1);
+    }
+    push('}');
+  };
+  walk(value, 0);
+  return out.join('');
+}
+
+const MARK_RE = /\[REDACTED_/g;
+const countMarks = (t) => (t.match(MARK_RE) || []).length;
+
+// The preview of a payload. Values are redacted before the payload is written out as JSON (an object payload
+// always, a payload that is JSON text when that finds more), and the written text is redacted again as a whole
+// (a secret that spans a key and its value, say).
+function previewForPayload(rawPayload, payloadStr) {
+  const direct = previewOf(payloadStr);
+  let source = null;
+  try {
+    if (rawPayload !== null && typeof rawPayload === 'object') {
+      source = redactedJsonHead(rawPayload);
+    } else if (typeof rawPayload === 'string' && payloadStr.length <= PREVIEW_REDACT_CHARS && /^\s*[{[]/.test(payloadStr)) {
+      source = redactedJsonHead(JSON.parse(payloadStr));
+    }
+  } catch (_) { source = null; }
+  if (source === null) return direct;
+  const walked = previewOf(source);
+  return rawPayload !== null && typeof rawPayload === 'object' || countMarks(walked) > countMarks(direct) ? walked : direct;
+}
+
 function buildRecord(event, prevHash, plainPreview = false) {
   const timestamp = new Date().toISOString();
   const id = 'ev_' + Date.now().toString(36) + '_' + crypto.randomBytes(4).toString('hex');
@@ -679,7 +753,7 @@ function buildRecord(event, prevHash, plainPreview = false) {
     // it is cut as it is and the redaction engine is not loaded.
     payload_preview: plainPreview
       ? payloadStr.slice(0, 120)
-      : previewOf(payloadStr),
+      : previewForPayload(event.payload, payloadStr),
     verdict: event.verdict || 'allow',
     rule: event.rule || null,
     reason: event.reason || null,
