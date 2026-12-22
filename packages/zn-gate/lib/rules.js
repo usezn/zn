@@ -9,10 +9,10 @@ const { monotonicNow, isFresh } = require('./monotonic');
 
 /**
  * zn deterministic rules engine - SINGLE SOURCE OF TRUTH.
- * RULES_VERSION: 2026-12-19.3
+ * RULES_VERSION: 2026-12-19.4
  */
 
-const RULES_VERSION = '2026-12-19.3';
+const RULES_VERSION = '2026-12-19.4';
 
 // Word boundaries are written as explicit ASCII lookarounds, not \b: JavaScript's
 // \b is ASCII-only without the u flag, while Python's is Unicode. A letter such
@@ -443,7 +443,9 @@ const SENSITIVE_PATH_TEXT_RE = /(?:^|[\s"'`(\[@,\/\\])(?:~|\/home\/[^\t\n\f\r \/
 const CMD_READER_RE = /(?:^|[\s;&|("'`])(?:cmd(?:\.exe)?|type|more|findstr|copy)(?=[\s"']|$)/i;
 const CMD_PERCENT_UNIT_RE = /%[^%!:\r\n]+(?::[^%!\r\n]*)?%/g;
 const CMD_SET_RE = /(?:^|[\s&|(])set\s+"?([A-Za-z_][A-Za-z0-9_]*)=([^&|"\r\n]*)"?/gi;
-const CMD_NAMED_PERCENT_RE = /%([A-Za-z_][A-Za-z0-9_]*)%/g;
+const CMD_NAMED_VARIABLE_RE = /%([A-Za-z_][A-Za-z0-9_]*)%|!([A-Za-z_][A-Za-z0-9_]*)!/g;
+const CMD_EXPAND_MIN_OUTPUT = 8192;
+const CMD_EXPAND_OVERFLOW_MARKER = '\n.env';
 const CMD_C_QUOTED_RE = /(\/[ck]\s+)"([\s\S]*)"(\s*)$/i;
 function dropCmdCarets(text) {
   let out = '';
@@ -471,19 +473,34 @@ function dropCmdCarets(text) {
 // .key, .p8), by container extension (.p12, .pfx, ...) or by an environment variable.
 const NAMED_SECRET_FILE_RE = /(?:^|[\s"'`(\[@,=\/\\])(?:\.(?:netrc|git-credentials|pgpass)|_netrc|\.docker[\/\\]config\.json|\.config[\/\\]gh[\/\\]hosts\.ya?ml|\.kube[\/\\]config|\.config[\/\\]gcloud[\/\\](?:credentials\.db|access_tokens\.db|application_default_credentials\.json)|\.azure[\/\\](?:accessTokens\.json|msal_token_cache\.json)|\.zcode[\/\\]v2[\/\\]provider_config\.json)(?![A-Za-z0-9_.-])|(?:^|[\s"'`(\[@,=\/\\])(?:\.gnupg|AppData[\/\\]Roaming[\/\\]gnupg)(?![A-Za-z0-9_.-])/i;
 const HOME_SECRET_FILE_RE = /(?:^|[\s"'`(\[@,=\/\\])(?:~|\/home\/[^\t\n\f\r \/]+|\/root|[A-Za-z]:[\/\\]Users[\/\\][^\t\n\f\r \/\\"']+(?: [^\t\n\f\r \/\\"']+)*|%(?:USERPROFILE|HOMEPATH)%|\$env:(?:USERPROFILE|HOME)(?![A-Za-z0-9_])|\$\{?(?:HOME|USERPROFILE)\}?)[\/\\]\.(?:npmrc|pypirc)(?![A-Za-z0-9_.-])/i;
-// %NAME% of a variable the same text sets (set X=.env) is replaced by its value; every other % unit is taken out, as its value is unknown.
+// %NAME% or !NAME! (delayed expansion) of a variable the same text sets (set X=.env) is replaced by its value; every other % unit is taken out,
+// as its value is unknown. A !NAME! with no matching set is left alone, so "echo Hello!" stays as it is. The expansion is bounded: past twice the
+// input (at least CMD_EXPAND_MIN_OUTPUT characters) it stops and appends a line that names a .env file, so it fails closed.
 function expandCmdPercent(text) {
   const vars = new Map();
   for (const m of text.matchAll(CMD_SET_RE)) vars.set(m[1].toLowerCase(), m[2].replace(/\s+$/, ''));
-  const known = vars.size ? text.replace(CMD_NAMED_PERCENT_RE, (all, name) => (vars.has(name.toLowerCase()) ? vars.get(name.toLowerCase()) : all)) : text;
+  let known = text;
+  if (vars.size) {
+    const cap = Math.max(text.length, CMD_EXPAND_MIN_OUTPUT) * 2;
+    let used = text.length;
+    let overflow = false;
+    known = text.replace(CMD_NAMED_VARIABLE_RE, (all, pct, bang) => {
+      const value = vars.get((pct || bang).toLowerCase());
+      if (value === undefined || overflow) return all;
+      used += value.length - all.length;
+      if (used > cap) { overflow = true; return all; }
+      return value;
+    });
+    if (overflow) known += CMD_EXPAND_OVERFLOW_MARKER;
+  }
   return known.replace(CMD_PERCENT_UNIT_RE, (unit) => (/^%(?:userprofile|homepath|homedrive|home|cd)%$/i.test(unit) ? unit : ''));
 }
 function cmdReadings(text) {
   const out = [];
-  if ((text.indexOf('^') < 0 && text.indexOf('%') < 0) || !CMD_READER_RE.test(text)) return out;
+  if ((text.indexOf('^') < 0 && text.indexOf('%') < 0 && text.indexOf('!') < 0) || !CMD_READER_RE.test(text)) return out;
   const unwrapped = text.replace(CMD_C_QUOTED_RE, '$1$2$3');
   const views = [unwrapped];
-  if (text.indexOf('%') >= 0) views.push(expandCmdPercent(unwrapped));
+  if (text.indexOf('%') >= 0 || text.indexOf('!') >= 0) views.push(expandCmdPercent(unwrapped));
   for (const v of views) {
     if (v !== text) out.push(v);
     if (v.indexOf('^') >= 0) out.push(dropCmdCarets(v));
