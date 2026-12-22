@@ -183,7 +183,8 @@ Some limits are in the code and cannot be changed:
 - A shell command is refused if it is over 100 KB, chains too many commands, or
   has too many paths for zn to check within 3 seconds.
 - After a tool runs, zn checks the first 8 million characters of its output for
-  secrets. The rest is withheld with a notice.
+  secrets, or 2 million when the text has both terminal color codes and JSON
+  escapes. The rest is withheld with a notice.
 - `zn audit` stops after 120 seconds and lists the files it did not check.
   `zn reach` runs its audit with a 2.5-second budget.
 - Each agent sets the time limit for its hooks when the hooks are installed:
