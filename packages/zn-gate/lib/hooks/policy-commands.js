@@ -8,7 +8,7 @@
  * os and path modules included, so a test that loads policy.js with another path module gets it here too).
  */
 
-const { FIND_PROGRAM_RE, reachOf, commandKind, globMatch } = require('./find-reach');
+const { FIND_PROGRAM_RE, reachOf, commandKind, runsItsInput, globMatch, newWork } = require('./find-reach');
 
 module.exports = function policyCommands(deps) {
   const {
@@ -966,7 +966,7 @@ function findZnFilesDenial(words, text, opts) {
   const clean = (d) => slash(path.resolve(d)).replace(/(.)\/$/, '$1');
   const folders = [...new Set([clean(path.join(home, '.zn')), ...(ctx.znHome ? [clean(ctx.znHome)] : [])])];
   const bases = opts.cdBases || { dirs: [], unknown: false };
-  const place = (word) => {
+  const place = (word, work) => {
     const typed = slash(expandEnv(expandHome(word, home), env).text);
     if (/[$`]/.test(typed) || /^~/.test(typed) || (opts.unknownVars && opts.unknownVars.size && /\$/.test(word))) return null;
     const relative = !path.isAbsolute(typed) && !/^[A-Za-z]:/.test(typed);
@@ -979,7 +979,7 @@ function findZnFilesDenial(words, text, opts) {
       const steps = f.split('/');
       for (let n = 1; n <= steps.length; n++) {
         const dir = steps.slice(0, n).join('/') || '/';
-        if (dirs.some((d) => /\{/.test(d) || (d.split('/').length === dir.split('/').length && globMatch(d, dir, true)))) at.add(dir);
+        if (dirs.some((d) => /\{/.test(d) || (d.split('/').length === dir.split('/').length && globMatch(d, dir, true, work)))) at.add(dir);
       }
     }
     return { typed, dirs: [...at] };
@@ -997,7 +997,8 @@ function findZnFilesDenial(words, text, opts) {
     for (const seg of segments.values()) {
       all.push(seg);
       if (from) owner.set(seg, from);
-      else if (last && /[$<>]$/.test(last[last.length - 1])) owner.set(seg, last);
+      // bash <(find ...): the redirection sign is gone and an empty word is left in its place.
+      else if (last && (/[$<>]$/.test(last[last.length - 1]) || (last[last.length - 1] === '' && /[<>]\(/.test(text)))) owner.set(seg, last);
       last = seg;
       for (const x of from ? [] : seg) {
         const m = /(?:\$\(|`)([\s\S]*)/.exec(x);
@@ -1006,6 +1007,21 @@ function findZnFilesDenial(words, text, opts) {
     }
   };
   split(words, null);
+  // Who can take the names a find prints, worked out once for the whole command.
+  let takers = null;
+  const takersOf = () => {
+    if (takers) return takers;
+    takers = { xargs: -1, shell: -1, loops: [] };
+    const loop = LOOP_WORD_RE.test(text);
+    all.forEach((x, n) => {
+      const at = x.findIndex((y) => /^(?:xargs|parallel)$/i.test(programBase(y)));
+      if (at >= 0 && commandKind(x.slice(at)) === 'change') takers.xargs = n;
+      if (runsItsInput(x)) takers.shell = n;
+      if (loop && takers.loops.length < 2 && x.some((y) => /\$/.test(y)) && commandKind(x) === 'change') takers.loops.push(x);
+    });
+    return takers;
+  };
+  const work = opts.budget ? (opts.budget.find = opts.budget.find || newWork()) : newWork();
   for (let n = 0; n < all.length; n++) {
     const seg = all[n];
     const at = seg.findIndex((x) => FIND_PROGRAM_RE.test(x.replace(/^(?:[<>$]?\(|`)+/, '').split(/[\\/]/).pop()));
@@ -1015,16 +1031,22 @@ function findZnFilesDenial(words, text, opts) {
     // The bracket or backtick that closes $(find ...) stays on its last word.
     if (inside && expr.length) expr[expr.length - 1] = expr[expr.length - 1].replace(/[)`]+$/, '');
     if (overBudget(opts.budget, 1)) return TOO_SLOW_MESSAGE;
-    const hit = reachOf(expr.filter(Boolean), { place, folders, key: (f) => keyOf(f) });
+    const hit = reachOf(expr.filter(Boolean), { place, folders, key: (f) => keyOf(f), work });
     if (!hit) continue;
+    if (hit.slow) return TOO_SLOW_MESSAGE;
     let how = hit.change ? 'delete or change' : (hit.read ? 'read' : null);
     if (!how && hit.print) {
-      const others = all.filter((x) => x !== seg);
-      const piped = text.includes('|') && all.slice(n + 1).some((x) => x.some((y) => /^(?:xargs|parallel)$/i.test(programBase(y))) && commandKind(x) === 'change');
-      const taker = inside ? seg.slice(0, at) : owner.get(seg);
+      const by = takersOf();
+      // Through a pipe, or for a named file from a list too: xargs rm < <(find ...).
+      const piped = by.xargs >= 0 && (hit.printNamed || (text.includes('|') && by.xargs > n));
+      // What it prints is run: find ... -printf 'rm %p' | sh, eval "$(find ...)".
+      const run = hit.printNamed && ((text.includes('|') && by.shell > n) || runsItsInput(inside ? seg.slice(0, at) : owner.get(seg) || []));
+      let taker = inside ? seg.slice(0, at) : owner.get(seg);
+      // xargs -a <(find ...) rm: the command comes after the list.
+      if (taker && !inside && taker.some((y) => /^(?:xargs|parallel)$/i.test(programBase(y)))) taker = [...taker, ...(all[n + 1] || [])].filter(Boolean);
       const substituted = hit.printNamed && taker && commandKind(taker) === 'change';
-      const looped = hit.printNamed && LOOP_WORD_RE.test(text) && others.some((x) => x.some((y) => /\$/.test(y)) && commandKind(x) === 'change');
-      if (piped || substituted || looped) how = 'delete or change';
+      const looped = hit.printNamed && by.loops.some((x) => x !== seg);
+      if (piped || run || substituted || looped) how = 'delete or change';
     }
     if (how) {
       return 'zn: this find can ' + how + ' files in zn\'s own folder (~/.zn: the vault, the settings and the audit log), so it was blocked. ' +

@@ -34,7 +34,18 @@ const CHANGER_IN_CODE_RE = /(?:^|[^\w.-])(?:rm|unlink|unlinkSync|rmSync|shred|tr
 
 const PATTERN_MAX = 4096;
 const NEST_MAX = 200;
+const REGEX_BRACKETS_MAX = 200;
+// Steps (expression nodes, pattern characters, names compared) spent on the finds of one command. An ordinary find takes a
+// few hundred; past the cap the command is refused, because starting points x tests x files can grow without end.
+const WORK_MAX = 2000000;
 const NO = 0; const MAYBE = 1; const YES = 2;
+
+class TooMuchWork extends Error {}
+const newWork = (max = WORK_MAX) => ({
+  left: max,
+  use(n) { this.left -= n; if (this.left < 0) throw new TooMuchWork('find'); },
+});
+const FREE = { use() {} };
 
 const baseName = (w) => String(w || '').split(/[\\/]/).pop().toLowerCase().replace(/\.exe$/, '');
 
@@ -87,11 +98,11 @@ function charSet(p, i) {
   return { end: j, exact, has: (c) => !exact || parts.some(([a, b]) => c >= a && c <= b) !== not };
 }
 
-/** Whether a find glob matches `text` (a * also takes a slash and a leading dot), in time linear in each of the two. */
-function globMatch(pattern, text, fold) {
-  if (pattern.length > PATTERN_MAX || /[$`]/.test(pattern)) return MAYBE;
+/** A find glob, read once: { toks, exact }, or null when zn cannot tell what it matches. */
+function compileGlob(pattern, fold, work = FREE) {
+  work.use(Math.min(pattern.length, PATTERN_MAX) + 1);
+  if (pattern.length > PATTERN_MAX || /[$`]/.test(pattern)) return null;
   const p = fold ? pattern.toLowerCase() : pattern;
-  const s = fold ? text.toLowerCase() : text;
   const toks = [];
   let exact = true;
   for (let i = 0; i < p.length; i++) {
@@ -103,36 +114,65 @@ function globMatch(pattern, text, fold) {
     const c = p[i];
     toks.push((x) => x === c);
   }
-  let t = 0; let n = 0; let star = -1; let mark = 0;
+  return { toks, exact };
+}
+
+/** Whether a compiled glob matches `text` (a * also takes a slash and a leading dot). */
+function runGlob(glob, text, fold, work = FREE) {
+  if (!glob) return MAYBE;
+  const { toks, exact } = glob;
+  const s = fold ? text.toLowerCase() : text;
+  work.use(fold ? s.length + 1 : 1);
+  let t = 0; let n = 0; let star = -1; let mark = 0; let steps = 0;
   while (n < s.length) {
-    if (t < toks.length && toks[t] === '*') { star = t++; mark = n; } else if (t < toks.length && toks[t](s[n])) { t++; n++; } else if (star >= 0) { t = star + 1; n = ++mark; } else return NO;
+    if (++steps === 256) { work.use(steps); steps = 0; }
+    if (t < toks.length && toks[t] === '*') { star = t++; mark = n; } else if (t < toks.length && toks[t](s[n])) { t++; n++; } else if (star >= 0) { t = star + 1; n = ++mark; } else { work.use(steps); return NO; }
   }
+  work.use(steps);
   while (toks[t] === '*') t++;
   if (t < toks.length) return NO;
   return exact ? YES : MAYBE;
 }
 
+const globMatch = (pattern, text, fold, work = FREE) => runGlob(compileGlob(pattern, fold, work), text, fold, work);
+
 /**
- * Whether a -regex can match `text`. The pattern is never run (it comes from the command and could take very long): it is
- * ruled out only when a piece of plain text it needs is not in the path; anything else may match.
+ * The plain text a -regex needs in a path, read once: a list of groups, each a list of alternatives, each a list of pieces.
+ * null when zn cannot tell. The pattern is never run (it comes from the command and could take very long).
  */
-function regexMayMatch(pattern, text) {
-  if (pattern.length > PATTERN_MAX || /[$`]/.test(pattern.replace(/\$$/, ''))) return MAYBE;
-  const s = text.toLowerCase();
-  const plain = pattern.toLowerCase().replace(/\\([.\-_/])/g, (m, c) => (c === '.' ? '\u0001' : c)).replace(/\[[^\]]*\]/g, '\u0002');
-  const missing = (piece) => {
-    // A character with a quantifier after it, and all of a group (it may be optional), are not needed text.
-    const need = piece.replace(/.(?:\\?[?*+]|\\?\{[^}]*\})/g, '\u0002').split(/[^\w\u0001/-]+/).map((x) => x.replace(/\u0001/g, '.')).filter(Boolean);
-    return need.some((x) => !s.includes(x));
-  };
-  if (/\\?[()]/.test(plain)) {
-    const outside = plain.replace(/\\?\((?:[^()\\]|\\[^()])*\\?\)(?:\\?[?*+])?/g, '\u0002');
-    if (!/[()|]/.test(outside) && missing(outside)) return NO;
-    const inner = /\\?\(((?:[^()\\]|\\[^()])*)\\?\)(?!\\?[?*{])/.exec(plain);
-    return inner && inner[1].split(/\\?\|/).every(missing) ? NO : MAYBE;
-  }
-  return plain.split(/\\?\|/).every(missing) ? NO : MAYBE;
+function compileRegex(pattern, work = FREE) {
+  work.use(Math.min(pattern.length, PATTERN_MAX) + 1);
+  if (pattern.length > PATTERN_MAX || /[$`]/.test(pattern.replace(/\$$/, ''))) return null;
+  if ((pattern.match(/[{(]/g) || []).length > REGEX_BRACKETS_MAX) return null;
+  // After a backslash: a sign that stands for itself, or an operator (\w \W \s \b \< \1 ...), which is not text the path needs.
+  const read = pattern.toLowerCase().replace(/\\([\s\S])/g, (m, c) => {
+    if (c === '.') return '\u0001';
+    if (/[-_/]/.test(c)) return c;
+    return /[\w\\<>'`]/.test(c) ? '\u0002' : m;
+  });
+  // A set may hold a ] as its first character: []a], [^]a].
+  const last = read.lastIndexOf(']') + 1;
+  const plain = read.slice(0, last).replace(/\[\^?\]?[^\]]*\]/g, '\u0002') + read.slice(last);
+  // A character with a quantifier after it, and all of a group (it may be optional), are not needed text.
+  const need = (piece) => piece.replace(/[\s\S](?:\\?[?*+]|\\?\{[^}]*\})/g, '\u0002').split(/[^\w\u0001/-]+/).map((x) => x.replace(/\u0001/g, '.')).filter(Boolean);
+  if (!/\\?[()]/.test(plain)) return [plain.split(/\\?\|/).map(need)];
+  const groups = [];
+  const outside = plain.replace(/\\?\((?:[^()\\]|\\[^()])*\\?\)(?:\\?[?*+])?/g, '\u0002');
+  if (!/[()|]/.test(outside)) groups.push([need(outside)]);
+  const inner = /\\?\(((?:[^()\\]|\\[^()])*)\\?\)(?!\\?[?*{])/.exec(plain);
+  if (inner && !/[()|]/.test(outside)) groups.push(inner[1].split(/\\?\|/).map(need));
+  return groups;
 }
+
+/** NO only when a piece of plain text the regex needs is not in the path; anything else may match. */
+function runRegex(groups, text, work = FREE) {
+  if (!groups) return MAYBE;
+  const s = text.toLowerCase();
+  const missing = (pieces) => pieces.some((x) => { work.use(s.length + 1); return !s.includes(x); });
+  return groups.some((alternatives) => alternatives.every(missing)) ? NO : MAYBE;
+}
+
+const regexMayMatch = (pattern, text) => runRegex(compileRegex(pattern), text);
 
 class Unreadable extends Error {}
 
@@ -149,7 +189,7 @@ function parseFind(words) {
     break;
   }
   for (; i < words.length && !/^(?:-.+|[(!),])$/.test(words[i]); i++) roots.push(words[i]);
-  const from = { roots, unknownRoots: false, maxdepth: Infinity, depthFirst: false, explicit: false };
+  const from = { roots, unknownRoots: false, maxdepth: Infinity, depthFirst: false, explicit: false, prunes: false, wholePath: false };
   const list = (nest) => {
     if (nest > NEST_MAX) throw new Unreadable('nested');
     const items = [];
@@ -190,11 +230,13 @@ function parseFind(words) {
     if (w === '-delete') { from.explicit = true; from.depthFirst = true; return { test: 'act', arg: 'delete' }; }
     if (w in OUTPUT_ARGS) { i += OUTPUT_ARGS[w]; from.explicit = true; return { test: 'act', arg: 'print' }; }
     if (w === '-depth' || w === '-d') from.depthFirst = true;
-    if (w === '-maxdepth') { const n = Number(words[i++]); if (Number.isInteger(n)) from.maxdepth = Math.min(from.maxdepth, n); return { test: 'yes' }; }
+    if (w === '-maxdepth') { const n = words[i++] || ''; from.maxdepth = /^\d+$/.test(n) ? Number(n) : Infinity; return { test: 'yes' }; } // the last one counts
     if (w === '-files0-from') from.unknownRoots = true;
     if (ALWAYS.has(w)) return { test: 'yes' };
     if (w === '-false') return { test: 'no' };
+    if (w === '-prune') from.prunes = true;
     if (w === '-prune' || w === '-empty') return { test: w };
+    if (w === '-regex' || w === '-iregex' || (w in NAME_TESTS && NAME_TESTS[w][0])) from.wholePath = true;
     if (w in NAME_TESTS || w === '-regex' || w === '-iregex' || w === '-type' || w === '-size') return { test: w, arg: words[i++] || '' };
     if (ONE_ARG.has(w) || /^-newer[aBcm][aBcmt]$/.test(w)) i++;
     return { test: 'maybe' };
@@ -210,7 +252,7 @@ function parseFind(words) {
 const ANY_NAME = 'q7';
 
 /** Evaluates the expression on one file. `see(kind, named)` is called for every action that may run on it. */
-function evaluate(expr, file, see) {
+function evaluate(expr, file, see, work) {
   let named = false;
   let pruned = false;
   const leaf = (n, sure, inNot) => {
@@ -223,18 +265,24 @@ function evaluate(expr, file, see) {
     if (n.test === '-type') return /[$`]/.test(n.arg) ? MAYBE : (n.arg.split(',').includes(file.type) ? YES : NO);
     if (n.test in NAME_TESTS) {
       const [whole, fold] = NAME_TESTS[n.test];
-      const r = globMatch(n.arg, whole ? file.shown : file.name, fold);
-      if (r !== NO && !inNot && globMatch(n.arg, whole ? '/' + ANY_NAME : ANY_NAME, fold) === NO) named = true;
+      if (n.glob === undefined) {
+        n.glob = compileGlob(n.arg, fold, work);
+        n.picky = runGlob(n.glob, whole ? '/' + ANY_NAME : ANY_NAME, fold, work) === NO;
+      }
+      const r = runGlob(n.glob, whole ? file.shown : file.name, fold, work);
+      if (r !== NO && !inNot && n.picky) named = true;
       return r;
     }
     if (n.test === '-regex' || n.test === '-iregex') {
-      const r = regexMayMatch(n.arg, file.shown);
+      if (n.regex === undefined) n.regex = compileRegex(n.arg, work);
+      const r = runRegex(n.regex, file.shown, work);
       if (r !== NO && !inNot && /[a-z]{2}/i.test(n.arg)) named = true;
       return r;
     }
     return MAYBE;
   };
   const walk = (n, sure, inNot) => {
+    work.use(1);
     if (n.test) return leaf(n, sure, inNot);
     if (n.op === 'not') return YES - walk(n.kids[0], sure, !inNot);
     if (n.op === ',') { let last = YES; for (const k of n.kids) last = walk(k, sure, inNot); return last; }
@@ -254,37 +302,53 @@ function evaluate(expr, file, see) {
 /**
  * What a find does to zn's own files. `words`: the words after `find`. `place(root)`: the absolute folders (with forward
  * slashes) a starting point may be, or null when zn cannot tell. `folders`: zn's folders, in the same form; `key`: how a
- * path is compared. Returns null when it reaches none of them, or { change, read, print, printNamed }.
+ * path is compared; `work`: the steps left for this command. Returns null when it reaches none of them, { slow } when there is
+ * too much to work out, or { change, read, print, printNamed }.
  */
-function reachOf(words, { place, folders, key }) {
-  let q;
-  try { q = parseFind(words); } catch (err) {
+function reachOf(words, where) {
+  try { return reach(words, where); } catch (err) {
     if (err instanceof Unreadable) return { change: true };
+    if (err instanceof TooMuchWork) return { slow: true };
     throw err;
   }
+}
+
+function reach(words, { place, folders, key, work = newWork() }) {
+  work.use(words.length + 1);
+  const q = parseFind(words);
   const out = { change: false, read: false, print: false, printNamed: false };
   const starts = [];
-  for (const r of q.roots.length ? q.roots : ['.']) {
-    const at = place(r);
-    if (at) for (const abs of at.dirs) starts.push({ abs, typed: at.typed, sure: true });
-    else starts.push({ abs: null, typed: r, sure: false });
+  const seen = new Set();
+  // The same folder written twice (/ / /./) is one starting point; how it is written only counts for a test on the whole path.
+  const start = (abs, typed, sure) => {
+    const id = JSON.stringify([abs, q.wholePath ? typed : '']);
+    if (!seen.has(id)) { seen.add(id); starts.push({ abs, typed, sure }); }
+  };
+  for (const r of new Set(q.roots.length ? q.roots : ['.'])) {
+    work.use(r.length + 50);
+    const at = place(r, work);
+    if (at) for (const abs of at.dirs) start(abs, at.typed, true);
+    else start(null, r, false);
   }
-  if (q.unknownRoots) starts.push({ abs: null, typed: '.', sure: false });
+  if (q.unknownRoots) start(null, '.', false);
   for (const folder of folders) {
+    const files = ENTRIES.map(([rel, type]) => { const full = rel ? folder + '/' + rel : folder; return { rel, type, full, is: key(full), below: key(full + '/') }; });
     for (const start of starts) {
       // A starting point zn cannot tell may be the folder that holds zn's own: only a name that points at zn's files counts there.
       const abs = start.abs === null ? folder.replace(/\/[^/]*$/, '') || '/' : start.abs;
       const top = abs.endsWith('/') ? abs : abs + '/';
-      for (const [rel, type] of ENTRIES) {
-        const full = rel ? folder + '/' + rel : folder;
-        const inside = key(full) === key(abs) ? '' : (key(full + '/').startsWith(key(top)) ? full.slice(top.length) : null);
+      const absKey = key(abs);
+      const topKey = key(top);
+      for (const { rel, type, full, is, below } of files) {
+        work.use(5);
+        const inside = is === absKey ? '' : (below.startsWith(topKey) ? full.slice(top.length) : null);
         if (inside === null) continue;
         const steps = inside ? inside.split('/') : [];
         if (steps.length > q.maxdepth) continue;
         const shownAt = (n) => (n === 0 ? start.typed : start.typed.replace(/\/$/, '') + '/' + steps.slice(0, n).join('/'));
         const fileAt = (n, t) => ({ name: n === 0 ? abs.split('/').pop() : steps[n - 1], shown: shownAt(n), type: t });
         let skipped = false;
-        for (let n = 0; n < steps.length && !skipped && !q.depthFirst; n++) skipped = evaluate(q.expr, fileAt(n, 'd'), () => {}).pruned;
+        for (let n = 0; q.prunes && n < steps.length && !skipped && !q.depthFirst; n++) skipped = evaluate(q.expr, fileAt(n, 'd'), () => {}, work).pruned;
         if (skipped) continue;
         const see = (kind, named) => {
           if (!start.sure && !named) return;
@@ -292,12 +356,24 @@ function reachOf(words, { place, folders, key }) {
           if (kind === 'delete' ? type === 'f' : kind === 'change') out.change = true;
           else if (kind === 'other') { if (named) out.change = true; } else if (kind === 'read') { if (named && /\.age$/.test(rel)) out.read = true; } else if (kind === 'print') { out.print = true; if (named) out.printNamed = true; }
         };
-        const end = evaluate(q.expr, fileAt(steps.length, type), see);
+        const end = evaluate(q.expr, fileAt(steps.length, type), see, work);
         if (!q.explicit && end.value !== NO) see('print', end.named);
+        if (out.change) return out;
       }
     }
   }
   return out.change || out.read || out.print ? out : null;
 }
 
-module.exports = { FIND_PROGRAM_RE, reachOf, commandKind, globMatch, regexMayMatch, _parseFind: parseFind };
+/** Whether a command runs what it is given as shell code: eval, source, or a shell with no script of its own (sh, bash -s, sh -c "$(...)"). */
+function runsItsInput(words) {
+  const k = words.findIndex((w) => !w.startsWith('-') && !/^[A-Za-z_]\w*=/.test(w) && !WRAPPERS.has(baseName(w)));
+  if (k < 0) return false;
+  const name = baseName(words[k]);
+  if (name === 'eval' || name === 'source' || name === '.') return true;
+  if (!/^(?:ba|da|z|k|a|fi)?sh$/.test(name)) return false;
+  const rest = words.slice(k + 1).filter((w) => !/^[<>$]?\(?$/.test(w));
+  return !rest.length || rest[0].startsWith('-');
+}
+
+module.exports = { FIND_PROGRAM_RE, reachOf, commandKind, runsItsInput, globMatch, regexMayMatch, newWork, _parseFind: parseFind };

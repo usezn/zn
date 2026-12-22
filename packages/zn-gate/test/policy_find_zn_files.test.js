@@ -112,3 +112,57 @@ test('long and deeply nested expressions are answered in time, and never let thr
   assert.equal(regexMayMatch('(' + '(a*)*'.repeat(500) + ')', '/x'), 1);
   assert.ok(Date.now() - t0 < 5000, String(Date.now() - t0));
 });
+
+test('the last -maxdepth counts, and one zn cannot read is no limit', () => {
+  refused('find ~ -maxdepth 1 -maxdepth 9 -name secrets.age -delete');
+  refused('find ~ -maxdepth 1 -maxdepth "$N" -name secrets.age -delete');
+  allowed('find ~ -maxdepth 9 -maxdepth 1 -name secrets.age -delete');
+});
+
+test('an operator or a set in a -regex is not text the path must have', () => {
+  for (const by of ["-regex '.*/secrets\\.\\w\\w\\w'", "-regex '.*/secrets\\.\\w\\{3\\}'", "-regextype posix-extended -regex '.*/secrets\\.\\w{3}'", "-regex '.*/\\bsecrets\\b\\.age'",
+    "-regex '.*\\Wage'", "-regex '.*\\<secrets\\>.*'", "-regex '.*/secret[]sxyz]\\.age'", "-regex '.*/secrets[^]xyz]age'", "-regextype posix-extended -regex '((.*tmp)|.*age)'"]) refused(`find ~ ${by} -delete`);
+  allowed("find ~ -regex '.*\\.tmp\\w*' -delete");
+  allowed("find ~ -regex '.*\\w\\.bak' -delete");
+});
+
+test('a list handed to xargs without a pipe is followed', () => {
+  for (const cmd of ["xargs rm < <(find ~ -name '*.age')", "< <(find ~ -name '*.age') xargs rm", "xargs -a <(find ~ -name '*.age') rm", "find ~ -name '*.age' > /srv/l; xargs rm < /srv/l"]) refused(cmd);
+  for (const cmd of ["xargs rm < <(find ~ -name '*.tmp')", "xargs rm < <(find . -name '*.age')", "xargs ls < <(find ~ -name '*.age')"]) allowed(cmd);
+});
+
+test('what a find prints is followed into a shell that runs it', () => {
+  for (const cmd of ["find ~ -name secrets.age -printf 'rm %p\\n' | sh", "find ~ -name '*.age' | sed 's/^/rm /' | bash", "find ~ -name '*.age' | sed 's/^/rm /' | sudo bash -s",
+    "eval \"$(find ~ -name '*.age' -printf 'rm %p;')\"", "bash -c \"$(find ~ -name '*.age' -printf 'rm %p;')\"", "bash <(find ~ -name '*.age' -printf 'rm %p')", "source <(find ~ -name '*.age' -printf 'rm %p')"]) refused(cmd);
+  for (const cmd of ["find ~ -name '*.log' | sed 's/^/rm /' | bash", 'find . -name "*.sh" | sh', "find ~ -name '*.age'; bash build.sh", "bash backup.sh $(find ~ -name '*.age')", "cat <(find ~ -name '*.age')",
+    "diff <(find ~ -name '*.age') <(ls)"]) allowed(cmd);
+});
+
+test('a find with many starting points, tests and long patterns is answered in time', () => {
+  const fill = (head, unit, tail = '') => head + unit.repeat(Math.floor((100000 - head.length - tail.length) / unit.length)) + tail;
+  const dots = Array.from({ length: 250 }, (_, i) => '/' + './'.repeat(i)).join(' ');
+  const slow = [
+    'find ' + '/ '.repeat(12000) + '-name a ' + '-o -name a '.repeat(6000),
+    `find ${dots} -path '*a' ` + "-o -path '*a' ".repeat(2200),
+    fill('find / -name a ', "-o -name '" + '*a'.repeat(1500) + "b' "),
+    fill('find /' + './'.repeat(2000) + " -path '*a' ", "-o -path '" + '*.'.repeat(1500) + "b' "),
+    fill("find ~ -regex 'x' ", "-o -regex '.*b.*c' "),
+    fill("find ~ -regex 'x' ", "-o -regex '" + '[a'.repeat(1900) + "' "),
+    'find ' + Array.from({ length: 12000 }, (_, i) => '/a' + i).join(' ') + ' -delete',
+    fill('', "find ~ -name '*.age' | sort; ", 'rm "$x"'),
+  ];
+  for (const cmd of slow) {
+    const t0 = Date.now();
+    deny(cmd);
+    // About 0.1 to 0.6 s on a free machine; the room is for a busy one.
+    assert.ok(Date.now() - t0 < 4000, cmd.slice(0, 40) + ' ' + (Date.now() - t0));
+  }
+  assert.match(String(deny(slow[1])), /too many paths/);
+  // Past the cap it is refused even when what it looks for comes last.
+  assert.notEqual(deny(`find ${dots} -path '*a' ` + "-o -path '*a' ".repeat(2200) + "-o -path '*.age' -delete"), null);
+});
+
+test('the same folder written many times is one starting point', () => {
+  refused('find ' + '~ '.repeat(3000) + "-name '*.age' -delete");
+  allowed('find ' + '~ '.repeat(3000) + "-name '*.tmp' -delete");
+});
