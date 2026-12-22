@@ -47,7 +47,9 @@ const errors = [];
 const required = ['package.json', 'README.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md', pkg.main];
 if (pkg.types) required.push(pkg.types);
 else errors.push('package.json has no "types" field');
-for (const target of new Set(Object.values(pkg.bin || {}))) required.push(target);
+// npm accepts a string shorthand (the package name is the command); Object.values() would split it into characters.
+const bins = typeof pkg.bin === 'string' ? [pkg.bin] : Object.values(pkg.bin || {});
+for (const target of new Set(bins)) required.push(target);
 for (const f of required) {
   const p = f.replace(/^\.\//, '');
   if (!has.has(p)) errors.push(`missing required file: ${p}`);

@@ -241,9 +241,15 @@ test('pack output that is not JSON fails closed', () => {
   assert.notEqual(r.status, 0);
 });
 
-test('a bin written as a string shorthand is read as one target', { todo: 'known bug: Object.values() on a string bin splits it into characters, so a valid package fails with "missing required file: ."' }, () => {
+test('a bin written as a string shorthand is read as one target', () => {
   const r = run(packJson(), packageDir({ pkg: { bin: './bin/cli.js' } }));
   assert.equal(r.status, 0, r.stderr);
+});
+
+test('a string bin whose target is missing from the tarball fails', () => {
+  const r = run(packJson({ files: OWN.filter((f) => f !== 'bin/cli.js').concat(BUNDLED) }), packageDir({ pkg: { bin: './bin/cli.js' } }));
+  assert.equal(r.status, 1);
+  assert.ok(r.stderr.includes('error: missing required file: bin/cli.js'), r.stderr);
 });
 
 test('a tarball with the static hook launcher needs the Rust standard library and musl libc notices', () => {
@@ -254,4 +260,29 @@ test('a tarball with the static hook launcher needs the Rust standard library an
   // Without the launcher in the tarball the notices are not needed.
   const plain = run(packJson(), packageDir());
   assert.equal(plain.status, 0, plain.stderr);
+});
+
+test('a notice heading that only shares a prefix with a required one does not count', () => {
+  const notices = GOOD_NOTICES + ['## Rust toolchain notes', '', '## musl libc (static hook launcher)', ''].join('\n');
+  const r = run(packJson({ files: [...OWN, ...BUNDLED, ...LAUNCHER] }), withLauncher(packageDir({ notices })), '--hook-launcher');
+  assert.equal(r.status, 1);
+  assert.ok(r.stderr.includes('no "## Rust standard library" section'), r.stderr);
+});
+
+test('bundledDependencies (the other spelling) is checked too', () => {
+  const r = run(packJson(), packageDir({ pkg: { bundledDependencies: ['ghost'] } }));
+  assert.equal(r.status, 1);
+  assert.ok(r.stderr.includes('bundleDependencies entry not in tarball: ghost'), r.stderr);
+});
+
+test('look-alike paths are not forbidden: a directory that ends in "test" and a name that holds ".env"', () => {
+  const files = [...OWN, ...BUNDLED, 'dist/latest/index.js', 'dist/my.envelope.js'];
+  const r = run(packJson({ files }), packageDir());
+  assert.equal(r.status, 0, r.stderr);
+});
+
+test('a private key with the .key extension in the tarball fails', () => {
+  const r = run(packJson({ files: [...OWN, ...BUNDLED, 'certs/server.key'] }), packageDir());
+  assert.equal(r.status, 1);
+  assert.ok(r.stderr.includes('error: unexpected key or certificate in tarball: certs/server.key'), r.stderr);
 });
