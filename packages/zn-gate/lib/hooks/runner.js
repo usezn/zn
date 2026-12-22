@@ -547,10 +547,33 @@ async function canaryOutput(ev, opts) {
 
 const DECISION_RANK = { allow: 0, ask: 1, deny: 2 };
 
+/*
+ * The most different file names one call is checked for. Each one takes a few milliseconds, all in one synchronous run that no
+ * timer of the hook can cut short, so a long list would outlast the hook's own timeout (15 s at the shortest) and the call would
+ * run unchecked. 500 names stay well inside it, and are more than a real call names.
+ */
+const MAX_NAMED_FILES = 500;
+const TOO_MANY_NAMED_FILES = "zn: this call names more than " + MAX_NAMED_FILES + " files, too many to check in time, so it was blocked. Name fewer files in each call.";
+
+// Drops repeated names from the lists of the call (each is checked once) and says whether more than the cap are left.
+function tooManyNamedFiles(input) {
+  if (!input) return false;
+  const all = new Set();
+  for (const k of ['paths', 'alsoPaths']) {
+    if (!Array.isArray(input[k])) continue;
+    input[k] = [...new Set(input[k])];
+    for (const p of input[k]) all.add(p);
+  }
+  return all.size > MAX_NAMED_FILES;
+}
+
 /* The canary check and the existing checks both run. The result is the existing one (its rewrite, notices and records are
  * kept) with the stricter decision of the two, the messages joined and the canary alert counted, so a canary never lowers
  * a block and never drops a rewrite. */
 async function decidePreChecked(ev, d, agentId, opts) {
+  if (tooManyNamedFiles(ev.input)) {
+    return { decision: 'deny', message: TOO_MANY_NAMED_FILES };
+  }
   const c = canaryPre(ev, opts);
   const res = await decidePre(ev, d, agentId, opts);
   if (c && c.decision) {
@@ -1283,7 +1306,10 @@ function dotenvNamesIn(args, pathOpts) {
   const envish = (v) => { let d = v; try { d = decodeURIComponent(v); } catch (_) { /* keep the raw text */ } return /env/i.test(d); };
   // One name: a file: URI is decoded first (one that cannot be decoded counts when it mentions env), a name too long to classify
   // counts when it mentions env, and blanks around it are dropped (many servers and Windows do).
+  const checked = new Set();
   const checkOne = (v) => {
+    if (checked.has(v)) return; // a repeated name is checked once
+    checked.add(v);
     let name = v;
     if (/^file:/i.test(name.trim())) {
       try { name = fileUriPath(name.trim()); } catch (_) { if (envish(v)) out.push(FAIL_CLOSED_DOTENV_NAME); return; }
@@ -1354,6 +1380,8 @@ function mcpArgPaths(args) {
     if (named.bad) return { deny: messages.UNREADABLE_MCP_ARGUMENTS };
     const loose = pathsOf(args, { loose: true });
     if (loose.bad) return { deny: messages.UNREADABLE_MCP_ARGUMENTS };
+    if (new Set([...named.paths, ...loose.paths]).size > MAX_NAMED_FILES) return { deny: TOO_MANY_NAMED_FILES };
+    named.paths = [...new Set(named.paths)];
     const keyed = new Set(named.paths);
     // A value under a file key is a name as it is. Under any other key it must look like a name: text with spaces that does not start
     // like a path is a sentence that mentions one. Spaces around the value are not part of the name (the check reads it trimmed).
@@ -1361,7 +1389,7 @@ function mcpArgPaths(args) {
       const t = v.trim();
       return !/\s/.test(t) || /^(?:[~.]|[A-Za-z]:[\\/]|[\\/])/.test(t);
     };
-    return { named, loose: loose.paths.filter((v) => keyed.has(v) || looksLikeName(v)) };
+    return { named, loose: [...new Set(loose.paths)].filter((v) => keyed.has(v) || looksLikeName(v)) };
   } catch (_) {
     return { deny: messages.MCP_ARGUMENTS_UNCHECKED };
   }
@@ -2902,7 +2930,7 @@ async function handle(adapter, rawEvent, opts = {}) {
     else if (ev.event === 'instructions_loaded') decision = decideInstructionsLoaded(ev, opts);
     else decision = { decision: 'allow' };
   } catch (err) {
-    decision = failDecision(ev, err, mode, adapter.id);
+    decision = failDecision(ev, err || new Error('unknown error'), mode, adapter.id);
   } finally {
     d.closeVault();
   }
@@ -2935,7 +2963,7 @@ async function handle(adapter, rawEvent, opts = {}) {
   }
   countHook(adapter.id, ev, decision, opts, latencyMs);
   recordEvidence(adapter.id, ev, decision, opts);
-  return { output, stderr: decision.warning || null, decision, formatNote: decision.formatNote || null };
+  return { output, stderr: decision.warning || null, decision, formatNote: decision.formatNote || null, event: ev };
 }
 
 /**
@@ -3580,6 +3608,32 @@ function stopFailSafe(err) {
   process.stdout.write(JSON.stringify({ systemMessage: 'zn: could not check the last answer for secrets (' + code + ').' }));
 }
 
+/*
+ * A block that would leave no answer (empty output and exit 0) is read by an agent as "no objection": it has to be given the way
+ * the agent reads a refusal instead. That is so when the adapter has nothing to say for a tool call, and when the event could not
+ * be read at all, where no answer of the adapter is trusted. Claude Code's PermissionRequest is the exception: no answer there
+ * leaves the question to the person.
+ */
+function unanswered(agentId, raw, res) {
+  if (!res.decision || !res.decision.failClosed) return false;
+  const ev = res.event;
+  if (ev) return ev.event === 'pre_tool' && !ev.permissionRequest && (res.output === null || res.output === undefined);
+  // Events with no decision to take keep their empty answer.
+  if (['SessionStart', 'SubagentStart', 'InstructionsLoaded'].includes(raw.hook_event_name)) return false;
+  return !(agentId === 'claude-code' && raw.hook_event_name === 'PermissionRequest');
+}
+
+function refuseUnanswered(agentId, raw, res) {
+  if (!res.event) {
+    // The tool already ran: its output is withheld, as for an event too large to read.
+    const spec = OVERSIZE_POST[agentId];
+    const answer = spec && spec.isPost(raw) ? withheldAnswer(agentId) : null;
+    if (answer !== null) { process.stdout.write(JSON.stringify(answer)); return; }
+  }
+  // With the message given, hooks.whenUnavailable "allow" does not apply: that setting is for a missing engine only.
+  refuseInput(agentId, 'the hook failed', res.decision.message);
+}
+
 async function handleEvent(args, state, readText) {
   const agentId = args[0];
   let adapter;
@@ -3594,6 +3648,11 @@ async function handleEvent(args, state, readText) {
   if (process.env.ZN_TEST_HOOK_FAULTS === '1' && process.env.ZN_TEST_RESPOND_THROW === '1') {
     const real = adapter;
     adapter = Object.assign(Object.create(real), { id: real.id, normalize: (r) => real.normalize(r), respond() { throw new Error('test fault'); } });
+  }
+  // Test-only (inert unless ZN_TEST_HOOK_FAULTS=1): normalize() throws every time.
+  if (process.env.ZN_TEST_HOOK_FAULTS === '1' && process.env.ZN_TEST_NORMALIZE_THROW === '1') {
+    const real = adapter;
+    adapter = Object.assign(Object.create(real), { id: real.id, normalize() { throw new RangeError('test fault'); }, respond: (d) => real.respond(d) });
   }
   // Before the event is read or any decision is made.
   checkVaultClientFiles();
@@ -3647,6 +3706,11 @@ async function handleEvent(args, state, readText) {
     if (res.stderr) process.stderr.write(res.stderr + ' (fail-open: event passed through)\n');
     if (res.formatNote) process.stderr.write('zn hook: ' + res.formatNote + '\n');
     closeVaultClient();
+    if (unanswered(agentId, raw, res)) {
+      // A Stop check never blocks: it could keep the agent going.
+      if (state.stopEvent) stopFailSafe(); else refuseUnanswered(agentId, raw, res);
+      return;
+    }
     if (res.output !== null && res.output !== undefined) {
       // After the deadline the engine or the vault may still be working: leave as soon as the answer is written.
       // Last resort: an answer too deep to print (RangeError) is replaced by the fixed notice, never passed on or left to crash.
