@@ -133,7 +133,7 @@ fn extend_email_start(b: &[u8], mut start: usize) -> usize {
 /// when nothing is left between it and the `@` there is no address to mask.
 fn email_spans(text: &str) -> Vec<(usize, usize)> {
     let b = text.as_bytes();
-    email_re()
+    let spans: Vec<(usize, usize)> = email_re()
         .find_iter(text)
         .filter_map(|m| {
             let (s, e) = (m.start(), m.end());
@@ -153,7 +153,24 @@ fn email_spans(text: &str) -> Vec<(usize, usize)> {
             let at = s + m.as_str().find('@')?;
             (at > start).then_some((start, e))
         })
-        .collect()
+        .collect();
+    merge_spans(spans)
+}
+
+/// Sort spans and join the ones that overlap (touching ones stay apart), so the result is ordered and disjoint:
+/// two addresses that share characters (the local part of the second walks back over the end of
+/// the first) become one masked range instead of a reversed slice.
+fn merge_spans(mut spans: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
+    spans.retain(|&(s, e)| s < e);
+    spans.sort_unstable();
+    let mut merged: Vec<(usize, usize)> = Vec::with_capacity(spans.len());
+    for (s, e) in spans {
+        match merged.last_mut() {
+            Some(last) if s < last.1 => last.1 = last.1.max(e),
+            _ => merged.push((s, e)),
+        }
+    }
+    merged
 }
 
 fn api_re() -> &'static Regex {
@@ -1029,7 +1046,9 @@ fn scrub_json_string(s: &str) -> Option<String> {
 fn replace_spans(text: &str, spans: &[(usize, usize)], marker: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut last = 0;
-    for &(s, e) in spans {
+    // Spans come ordered and disjoint; if one ever overlaps another or is reversed, they are
+    // joined (or dropped) here, so nothing is sliced backwards.
+    for (s, e) in merge_spans(spans.to_vec()) {
         out.push_str(&text[last..s]);
         out.push_str(marker);
         last = e;
@@ -1170,6 +1189,19 @@ impl Scrubber {
     /// host, payment and chat tokens, private key blocks, IBANs). This is for
     /// what the gateway records about a call, never for what it forwards.
     pub fn redact_for_log(input: &str) -> String {
+        // Fail closed: if the redactor ever panics, the log line is replaced, never written as is.
+        std::panic::catch_unwind(|| Self::redact_for_log_unchecked(input))
+            .unwrap_or_else(|_| "[LOG_REDACTION_FAILED]".to_string())
+    }
+
+    /// `scrub` that reports a panic instead of unwinding: `None` means the text could not be
+    /// scrubbed, and the caller must withhold it rather than use it. (With `panic = "abort"` a
+    /// panic still ends the process; this guard works in builds that unwind.)
+    pub fn scrub_checked(input: &str) -> Option<String> {
+        std::panic::catch_unwind(|| Self::scrub(input)).ok()
+    }
+
+    fn redact_for_log_unchecked(input: &str) -> String {
         // A JSON line is first read string by string, as `scrub` reads it, so a key cut by an
         // escaped break or Unicode space is masked whole before the shapes are read in the line.
         let again = rewrite_json_strings(input, log_json_string);
@@ -1235,6 +1267,99 @@ impl Scrubber {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn email_shaped_strings_sharing_characters_do_not_panic() {
+        // The local part of the second address walks back over the end of the first one.
+        for text in [
+            "a@b.co+14155552671c@d.co",
+            "a\u{ff20}b.co+14155552671c\u{ff20}d.co",
+            "a@b.co+c@d.co",
+            "x@y.zz.q@w.org",
+        ] {
+            let _ = Scrubber::scrub(text);
+            let _ = Scrubber::redact_for_log(text);
+        }
+        let out = Scrubber::scrub("a@b.co+c@d.co tail");
+        assert!(!out.contains('@'), "{out}");
+        assert!(out.ends_with(" tail"), "{out}");
+    }
+
+    #[test]
+    fn email_spans_are_ordered_and_disjoint() {
+        let spans = email_spans("a@b.co+14155552671c@d.co and e@f.org");
+        for w in spans.windows(2) {
+            assert!(w[0].1 <= w[1].0, "{spans:?}");
+        }
+        assert!(spans.iter().all(|&(s, e)| s < e), "{spans:?}");
+    }
+
+    #[test]
+    fn replace_spans_ignores_overlapping_or_reversed_ranges() {
+        assert_eq!(replace_spans("abcdefgh", &[(0, 6), (2, 4)], "#"), "#gh");
+        assert_eq!(replace_spans("abcdefgh", &[(0, 6), (2, 8)], "#"), "#");
+        assert_eq!(replace_spans("abcdefgh", &[(5, 2)], "#"), "abcdefgh");
+    }
+
+    #[test]
+    fn scrub_checked_returns_the_scrubbed_text() {
+        assert_eq!(
+            Scrubber::scrub_checked("mail a@example.com"),
+            Some("mail [EMAIL_REDACTED]".to_string())
+        );
+    }
+
+    #[test]
+    fn seeded_fuzz_of_email_phone_and_escape_fragments_never_panics() {
+        const FRAGMENTS: [&str; 24] = [
+            "a",
+            "b.co",
+            "@",
+            "\u{ff20}",
+            "+14155552671",
+            "d.co",
+            "user",
+            ".",
+            "-",
+            "_",
+            "%",
+            "\\n",
+            "\\t",
+            "\\u0061",
+            "\\u0040",
+            "\\",
+            "\"",
+            " ",
+            "\u{e9}",
+            "\u{1f600}",
+            "x@example.com",
+            "555-0100",
+            "token=",
+            "\n",
+        ];
+        // Small deterministic generator (xorshift), so a failure reproduces from the seed.
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for _ in 0..20_000 {
+            let n = (next() % 12) as usize + 1;
+            let text: String = (0..n)
+                .map(|_| FRAGMENTS[(next() % FRAGMENTS.len() as u64) as usize])
+                .collect();
+            let scrubbed = std::panic::catch_unwind(|| Scrubber::scrub(&text));
+            assert!(scrubbed.is_ok(), "scrub panicked on {text:?}");
+            let logged = std::panic::catch_unwind(|| Scrubber::redact_for_log(&text));
+            assert!(logged.is_ok(), "redact_for_log panicked on {text:?}");
+            let spans = email_spans(&text);
+            for w in spans.windows(2) {
+                assert!(w[0].1 <= w[1].0, "{text:?} {spans:?}");
+            }
+        }
+    }
+
     use super::*;
 
     #[test]
