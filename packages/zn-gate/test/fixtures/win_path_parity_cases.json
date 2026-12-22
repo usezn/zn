@@ -59,6 +59,22 @@
   ],
   "rm": [
     [
+      "rm -rf /c/../etc",
+      true
+    ],
+    [
+      "rm -rf /mnt/c/../../etc",
+      true
+    ],
+    [
+      "chmod -R 777 /c/../usr",
+      true
+    ],
+    [
+      "rm -rf /c/Users/x/proj/../proj/build",
+      false
+    ],
+    [
       "rm -rf ~.",
       true
     ],

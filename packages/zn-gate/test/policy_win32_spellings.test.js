@@ -212,6 +212,34 @@ test('ordinary project paths in the same spellings stay allowed (win32)', () => 
   });
 });
 
+test('a shell word is judged as typed and as mapped, so a path protected in only one reading is refused (win32)', () => {
+  // The home of another user of the WSL side: a Linux program opens the text as it stands. The hook runs as x.
+  const wsl = '/mnt/c/Users/alice/';
+  asWindows(() => {
+    for (const powershell of [false, true]) {
+      const o = { ...O, powershell, env: { OTHER: '/mnt/c/Users/alice' } };
+      for (const cmd of [
+        'cat ' + wsl + '.zn/vault/secrets.age', 'wsl cat ' + wsl + '.npmrc', 'rm -rf ' + wsl + '.zn', 'cp notes.txt ' + wsl + '.zn/config.json',
+        'echo x > ' + wsl + '.claude/plugins/p/a.js', 'cat --file=' + wsl + '.zn/config.json', 'git show HEAD:' + wsl + '.zn/config.json',
+        // The mapped reading of these two is only a name (a key file that does not exist, a .env): the literal one is ~/.zn.
+        'cat ' + wsl + '.zn/backup.key', 'cat ' + wsl + '.zn/.env',
+        // The variable comes from the environment.
+        'cat $OTHER/.zn/config.json',
+      ]) assert.ok(policy.bashDenial(cmd, o), 'allowed: ' + cmd + ' powershell=' + powershell);
+      for (const cmd of ['cat ' + wsl + 'proj/readme.md', 'rm -rf ' + wsl + 'proj/build', 'cat /c/Users/x/proj/a.js', 'cp a.txt /mnt/c/Users/x/proj/b.txt', 'node $OTHER/proj/a.js']) {
+        assert.equal(policy.bashDenial(cmd, o), null, cmd + ' powershell=' + powershell);
+      }
+    }
+    const env = { OTHER: '/mnt/c/Users/alice' };
+    assert.ok(policy.readDenial('$OTHER/.zn/config.json', { ...O, env }));
+    assert.equal(policy.classifyWord(wsl + '.zn/config.json', O).kind, 'zn_state');
+    // Two readings, two classes: the stricter one is given.
+    assert.equal(policy.classifyWord(wsl + '.zn/.env', O).kind, 'zn_state');
+    assert.equal(policy.classifyWord('/c/Users/x/.zn/config.json', O).kind, 'zn_state');
+    assert.equal(policy.classifyWord(wsl + 'proj/readme.md', O), null);
+  });
+});
+
 test('posix hosts keep the posix reading of these spellings', () => {
   asPlatform('linux', () => {
     assert.equal(policy.readDenial('/c/Users/x/.zn/config.json', { cwd: '/home/x', home: '/home/x', env: {} }), null);

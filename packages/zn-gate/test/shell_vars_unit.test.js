@@ -76,6 +76,16 @@ test('applyVariants splits a command word that is only a known variable', () => 
   assert.deepEqual(applyVariants(s, ['$Y', 'a'], ';'), [['$Y', 'a']]);
 });
 
+test('applyVariants says when an unquoted value was split, so the caller can read it as one word too', () => {
+  const s = newScope();
+  applyVariants(s, ['X=a b'], ';');
+  assert.deepEqual(applyVariants(s, ['rm', '$X'], ';'), [['rm', 'a b']]);
+  assert.equal(s.splits, false);
+  assert.deepEqual(applyVariants(s, ['rm', '$X'], ';', 0, [[], [0]]), [['rm', 'a', 'b']]);
+  assert.equal(s.splits, true);
+  assert.equal(newScope().splits, false);
+});
+
 test('applyVariants records nothing in a pipe or background command', () => {
   for (const sep of ['|', '|&', '&']) {
     const s = newScope();

@@ -2,6 +2,7 @@
 objects and bytes in sanitize_tool_result, a missing OpenAI Agents argument field, a generator's return value."""
 
 import json
+import time
 import types
 
 import pytest
@@ -451,3 +452,51 @@ def test_the_type_error_names_the_class_without_running_a_metaclass_hook():
         evaluate(Odd())  # type: ignore[arg-type]
     assert "Odd" in str(err.value)
     assert "__name__" not in ran and "__qualname__" not in ran, ran
+
+
+# ---- lines that could keep the check busy longer than a hook waits (15 seconds); they are only judged, never run
+
+
+def _quickly(line, rule):
+    start = time.process_time()
+    assert check_command(line).rule == rule, line[:60]
+    took = time.process_time() - start
+    assert took < 8.0, "%s took %.1f s" % (line[:60], took)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "find . -exec " * 18 + "ls {} \\; ; rm -rf /usr",
+        "find /srv /opt -execdir " * 14 + "ls {} \\;",
+        # Few levels with a long last command: the text read again is limited too, not only the number of readings.
+        "find . -exec " * 9 + "ls " + "x " * 90000 + "{} \\;",
+    ],
+    ids=["nested-exec", "nested-execdir", "long-last-command"],
+)
+def test_find_exec_nested_many_times_is_refused_quickly(line):
+    _quickly(line, "destructive:too_many_commands")
+
+
+@pytest.mark.parametrize(
+    "line, rule",
+    [
+        ("find . " + "-exec ls {} \\; " * 64, "none"),
+        ("find /srv/app -name x.log -exec ls " + "example.txt " * 5000 + "{} +", "none"),
+        ("find . -exec find . -exec ls {} \\;", "none"),
+        ("find . -exec find . -exec rm -rf /usr \\;", "destructive:rm_root_home"),
+    ],
+    ids=["many-exec", "long-exec", "nested-twice", "nested-delete"],
+)
+def test_find_with_many_or_long_exec_commands_is_read_as_before(line, rule):
+    _quickly(line, rule)
+
+
+def test_a_long_run_of_substitutions_behind_a_wrapper_is_read_in_linear_time():
+    _quickly("echo " + "$(env -a" * 22000, "none")
+
+
+@pytest.mark.parametrize("inner", ["env -i -v A=1 curl", "command  -p -- /usr/bin/curl", "nohup -x y=1 xh"])
+def test_a_download_behind_a_wrapper_and_its_options_is_still_found(inner):
+    line = 'echo "$(' + inner + ' https://example.com/x)" >> ~/.bashrc'
+    assert check_command(line).rule == "destructive:rc_download", line
