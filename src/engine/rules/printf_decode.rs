@@ -54,6 +54,7 @@ fn scan(line: &str, in_subst: bool, depth: u8, out: &mut Vec<String>) {
         return;
     }
     let commands = parse(line, depth, out);
+    let runs = reaches_runner(&commands);
     for (i, cmd) in commands.iter().enumerate() {
         // `sh -c '<script>'`: the script text is a line of its own
         if let Some(script) = shell_script_arg(&cmd.words) {
@@ -62,26 +63,21 @@ fn scan(line: &str, in_subst: bool, depth: u8, out: &mut Vec<String>) {
         let Some(text) = command_output(&cmd.words) else {
             continue;
         };
-        let fed = in_subst || (!cmd.redirected && piped_into_runner(&commands, i));
+        let fed = in_subst || (!cmd.redirected && runs[i]);
         if fed && !out.contains(&text) {
             out.push(text);
         }
     }
 }
 
-/// True when the pipeline that starts at command `i` reaches a command that runs what it reads.
-fn piped_into_runner(commands: &[Command], i: usize) -> bool {
-    let mut j = i;
-    while commands[j].pipes_on {
-        j += 1;
-        let Some(next) = commands.get(j) else {
-            return false;
-        };
-        if runs_its_input(&next.words) {
-            return true;
-        }
+/// For each command, whether the pipeline that starts at it reaches a command that runs what it
+/// reads. Worked out from the last command back, so a long pipeline is walked once.
+fn reaches_runner(commands: &[Command]) -> Vec<bool> {
+    let mut runs = vec![false; commands.len()];
+    for i in (0..commands.len().saturating_sub(1)).rev() {
+        runs[i] = commands[i].pipes_on && (runs_its_input(&commands[i + 1].words) || runs[i + 1]);
     }
-    false
+    runs
 }
 
 fn word_name(words: &[Word]) -> Option<(usize, String)> {

@@ -95,13 +95,14 @@ Where the messages go:
 
 The first time zn sees a file, it only records the file. Nothing is reported for an unsigned file it has never seen before.
 
-After that, zn records a fingerprint of the path and of the content (the first 16 hex characters of a SHA-256 hash) for every file it checks. If an unsigned file's content is different from the content last recorded for that path, zn reports the change. If the content is the same, nothing is reported.
+After that, zn records a fingerprint of the path and of the content (the first 16 hex characters of a SHA-256 hash) for every file that verifies or has no signature. If an unsigned file's content is different from the content last recorded for that path, zn reports the change. If the content is the same, nothing is reported.
 
 The fingerprints are kept in `~/.zn/state/instruction-signatures.json` of your account, the last 500 of them, and never in the folder `ZN_HOME` points to. For the same reason, the signed-instruction settings in `config.json` are read only from `~/.zn/config.json` of your account: unlike the other hook settings, a `config.json` in the folder `ZN_HOME` points to is not read for them, because a project could use it to set the public key. The file is written only while the check is on. If the record cannot be read (for example, it is corrupt or not a list) or cannot be saved, zn reports it with the messages above instead of silently starting over, because without the record a change could go unnoticed.
 
 Limits of this:
 
-- If you delete a signature and leave the file's content unchanged, zn does not report it. The content is the same as the recorded content, so there is no change to report.
+- If you delete the signature of a file that verified and leave the content unchanged, zn does not report it. The content is the same as the recorded content, so there is no change to report.
+- A file whose signature was not verified does not update its recorded content. If you delete that signature, zn reports the file once, unless its content is the content recorded before.
 - A file that verifies also updates its recorded content, so the next unsigned change after a verified version is reported.
 
 ## Limits
@@ -111,6 +112,7 @@ Limits of this:
 - **Time limits:** each verification may take up to 5 seconds, and a cosign that ignores the request to stop is killed at that limit; and all verifications in one run share a budget of 12 seconds. Files that do not fit in the budget are reported in one message, "not verified: the check ran out of time", and their recorded content is left as it was, so the next run checks them again.
 - **Only the files listed above** are checked. Files with other names, and files in other folders, are not.
 - The check **warns only**. It does not stop an agent from reading or changing a file, and it does not undo a change.
+- **cosign runs with a reduced environment:** `PATH`, your account's home folder, the temporary folder, and the proxy and certificate variables. Variables that start with `SIGSTORE_`, `COSIGN_` or `TUF_` are not passed on.
 - zn trusts the verifier you have installed. The result is only as strong as cosign's verification and the key or identity you set.
 
 ## Related

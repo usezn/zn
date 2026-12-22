@@ -120,6 +120,7 @@ jobs:
           sparse-checkout: |
             .github/release-required-checks.txt
             .github/scripts/release-required-checks.mjs
+            .github/scripts/strip-hash-comment.mjs
           sparse-checkout-cone-mode: false
           persist-credentials: false
       # Every check named in .github/release-required-checks.txt must have succeeded on this exact commit

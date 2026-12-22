@@ -50,6 +50,7 @@ const answer = async (s) => (await runner.handle(adapter, call(s.cwd), { engine:
 const refusal = (s) => autoAllow.startupEnvRefusal(s.cwd, s.home);
 
 const NAMES = [
+  'PATH', 'Path',
   'LD_PRELOAD', 'LD_LIBRARY_PATH', 'LD_AUDIT', 'DYLD_INSERT_LIBRARIES', 'DYLD_LIBRARY_PATH', 'BASH_ENV', 'ENV', 'PROMPT_COMMAND', 'SHELLOPTS',
   'BASHOPTS', 'PS4', 'IFS', 'NODE_OPTIONS', 'PYTHONSTARTUP', 'PERL5OPT', 'GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0', 'GIT_CONFIG_GLOBAL',
   'GIT_EXEC_PATH', 'GIT_PAGER', 'PAGER', 'LESSOPEN', 'ld_preload', 'BASH_FUNC_x%%',

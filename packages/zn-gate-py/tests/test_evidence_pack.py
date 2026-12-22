@@ -446,3 +446,18 @@ def test_pack_stopped_while_writing_says_incomplete(ledger, run, monkeypatch):
     code, cap = run(ledger.out)
     assert code == 1
     assert f"{ledger.out} is incomplete: do not use it." in cap.err and "was not written" not in cap.err
+
+
+def test_without_include_preview_a_line_that_is_not_a_json_object_is_left_out(tmp_path):
+    log = tmp_path / "evidence.jsonl"
+    lines = _build_ledger(log, [_rec("2026-03-01T10:00:00.000Z"), _rec("2026-03-02T10:00:00.000Z")])
+    _write_lf(log, lines[0] + '\n"preview text in a string"\n["preview text in a list"]\n' + lines[1][:-20])
+
+    out = tmp_path / "pack"
+    res = write_evidence_pack(str(log), str(out))
+    assert res["valid"] is False and res["records"] == 1
+    records = (out / "records.jsonl").read_bytes()
+    assert records.count(b"\n") == 1 and b"preview text" not in records
+
+    full = tmp_path / "pack-full"
+    assert write_evidence_pack(str(log), str(full), include_preview=True)["records"] == 4

@@ -1272,10 +1272,10 @@ def _collect_ledger_state(ledger_path: str, verify_ledger_fn: Callable[..., dict
     record_hashes: list[str] = []
     total = int(res.get("total") or 0)
     if total > 0 and os.path.exists(ledger_path):
-        raw = read_regular_utf8(ledger_path)
-        for line in raw.split("\n"):
-            if not line:
-                continue
+        # The reader of the chain check: it follows a link to the log (reading only) and skips blank lines.
+        from .evidence import _read_ledger
+
+        for line in _read_ledger(ledger_path)[0]:
             record_hashes.append(json.loads(line)["record_hash"])
     return {
         "valid": True,

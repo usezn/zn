@@ -3,6 +3,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { readRegularText } = require('./safe-write');
 const crypto = require('crypto');
 const { execFileSync } = require('child_process');
 
@@ -1313,8 +1314,10 @@ function collectLedgerState(ledgerPath, verifyLedgerFn) {
   if (!res.valid) return { valid: false, error: res.error, truncated_tail: Boolean(res.truncated_tail), total: res.total || 0, recordHashes: [] };
   const recordHashes = [];
   if (res.total > 0 && fs.existsSync(ledgerPath)) {
-    const raw = readRegularUtf8(ledgerPath);
-    const lines = raw.split('\n').filter((l) => l.length > 0);
+    // Same rules as the chain check: a link to the log is followed (reading only) and a line of
+    // only spaces, tabs or CR is skipped.
+    const raw = readRegularText(ledgerPath);
+    const lines = raw.split('\n').filter((l) => !/^[ \t\r]*$/.test(l));
     for (const l of lines) {
       const rec = JSON.parse(l);
       recordHashes.push(rec.record_hash);

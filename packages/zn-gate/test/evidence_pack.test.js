@@ -414,3 +414,26 @@ test('refused: --out that is a link, even to an empty folder; nothing is written
   assert.match(res.stderr, /is a link; give the real folder\./);
   assert.deepEqual(fs.readdirSync(real), []);
 });
+
+test('without include-preview, a line that is not a JSON object is left out of the pack', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zn-pack-cut-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const log = path.join(dir, 'evidence.jsonl');
+  const lines = buildLedger(log, [rec('2026-03-01T10:00:00.000Z'), rec('2026-03-02T10:00:00.000Z')]);
+  fs.writeFileSync(log, lines[0] + '\n"preview text in a string"\n["preview text in a list"]\n' + lines[1].slice(0, -20));
+  const run = (args) => spawnSync(process.execPath, [CLI, 'evidence', 'pack', ...args], { encoding: 'utf8', env: { ...process.env, ZN_HOME: dir, ZN_STATS: 'off' } });
+
+  const out = path.join(dir, 'pack');
+  const made = run(['--out', out]);
+  assert.equal(made.status, 1, made.stderr);
+  const records = fs.readFileSync(path.join(out, 'records.jsonl'), 'utf8');
+  assert.equal(records.split('\n').filter(Boolean).length, 1);
+  assert.ok(!records.includes('preview text'), records);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(out, 'chain.json'), 'utf8')).range_records, 1);
+  assert.equal(run(['--check', out]).status, 0);
+
+  // With the preview the lines stay as they are.
+  const full = path.join(dir, 'pack-full');
+  run(['--out', full, '--include-preview']);
+  assert.equal(fs.readFileSync(path.join(full, 'records.jsonl'), 'utf8').split('\n').filter(Boolean).length, 4);
+});

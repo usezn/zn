@@ -71,7 +71,7 @@ const counted = (file) => (fs.existsSync(file) ? Object.values(JSON.parse(fs.rea
 const ALLOWED = [
   'ls', 'ls -l src', 'pwd', 'cat README.md', 'cat src/index.js package.json', 'head -n 20 src/a.js', 'tail -n 5 log.txt',
   'wc -l src/a.js', 'stat package.json', 'diff a.txt b.txt', 'grep -n TODO src/a.js', 'grep -A2 -m5 TODO src/a.js', 'tail -n +5 log.txt', 'head -5 a.txt', 'grep -n "some text" src/a.js', "grep -n 'a b' src/a.js",
-  'egrep -c foo src/a.js', 'fgrep -i needle src/a.js', 'echo hello', 'echo "two words"',
+  'grep -E -c foo src/a.js', 'grep -F -i needle src/a.js', 'echo hello', 'echo "two words"',
 ];
 
 for (const command of ALLOWED) {
@@ -101,7 +101,7 @@ const REFUSED = [
   'head -n ~ a', 'grep -m/x pat a', 'ls -I/etc', 'ls --ignore=/etc', 'grep --exclude-from=/etc/x pat a', 'cat --foo a', 'cat -Z a', 'grep -P x a', 'cat -- a', 'grep -- x a',
   // recursive reads
   'grep -r KEY .', 'grep -rn API_KEY .', 'grep -R . .', 'grep -R x src', 'grep -rn TODO src', 'grep --recursive x src', 'grep --dereference-recursive x src', 'grep -d recurse x src', 'grep --directories=recurse x src',
-  'egrep -r x src', 'fgrep -R x src', 'ls -R', 'ls -R docs', 'ls --recursive', 'diff -r a b', 'diff --recursive a b', 'rg x', 'find .', 'tree', 'du -a',
+  'egrep x src/a.js', 'fgrep x src/a.js', 'egrep -r x src', 'fgrep -R x src', 'ls -R', 'ls -R docs', 'ls --recursive', 'diff -r a b', 'diff --recursive a b', 'rg x', 'find .', 'tree', 'du -a',
   // follow a growing file, or read standard input
   'tail -f log.txt', 'tail -F log.txt', 'tail --follow log.txt', 'tail --follow=name log.txt', 'tail -fn5 log.txt', 'tail -n 5', 'tail', 'head', 'cat', 'cat -n', 'grep x', 'grep -n x', 'grep -A 3 x', 'egrep x', 'wc -l', 'wc',
   'diff a.txt', 'diff - a.txt', 'cat -', 'grep x -', 'stat',

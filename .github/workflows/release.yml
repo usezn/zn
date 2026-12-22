@@ -20,7 +20,10 @@ name: Release
 # (https://pypi.org/pypi/zn-gate/X/json, 404 = not there) and the GitHub Release.
 # - A. npm stage rejected, expired or failed, PyPI not run: nothing is public.
 #   Fix the cause and re-run the failed jobs of the same run; the version can be
-#   used again because nothing was published.
+#   used again because nothing was published. The Go module tag go/vX.Y.Z is
+#   different: tag-release.yml pushes it before this workflow starts, so for a
+#   final release it is already public and the version is only safe to use
+#   again on the same commit.
 # - B. npm stage still waiting but PyPI already live (only possible with an
 #   older workflow): approve the stage if it is still valid, check the npm
 #   integrity result, then re-run the GitHub Release job. If the stage cannot be

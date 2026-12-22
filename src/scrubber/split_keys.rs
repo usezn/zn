@@ -20,7 +20,9 @@ use regex::Regex;
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
-use super::{aws_key_spans, github_token_spans, shannon_bits, stripe_key_spans, token_re};
+use super::{
+    aws_key_spans, entropy_of, github_token_spans, shannon_bits, stripe_key_spans, token_re,
+};
 
 /// `(prefix, shortest key, longest key or 0 when open-ended)`; lengths include the prefix.
 /// Same table as SPLIT_KEY_PREFIXES in rules.js and rules.py.
@@ -522,25 +524,7 @@ fn view_spans(text: &str, log: bool) -> Vec<(usize, usize)> {
         .collect();
     // A token of the view that starts with a table prefix, has a valid length for it, crosses
     // a removed break and looks random, also for formats the rules above do not know.
-    let vb = view.as_bytes();
-    for (ps, pe) in prefixes_in(&view) {
-        let mut e = pe;
-        while e < vb.len() && is_piece(vb[e]) {
-            e += 1;
-        }
-        while e > pe && vb[e - 1] == b'.' {
-            e -= 1;
-        }
-        let len = e - ps;
-        let (lo, hi) = lengths(&view[ps..pe]);
-        if e == pe || len < lo || (hi != 0 && len > hi) {
-            continue;
-        }
-        let (s, oe) = (map[ps], map[e - 1] + 1);
-        if oe - s != len && joined_key_random(&view[ps..e], pe - ps) {
-            out.push((s, oe));
-        }
-    }
+    out.extend(view_token_spans(&view, &map));
     for j in &joins {
         let key = &text[j.key_start..j.key_end];
         let prefix_len = prefixes_in(key).first().map_or(0, |&(_, e)| e);
@@ -549,6 +533,74 @@ fn view_spans(text: &str, log: bool) -> Vec<(usize, usize)> {
         }
     }
     merge(out)
+}
+
+/// The tokens of the view that start with a table prefix, as spans of the original text (`map`
+/// gives the index there of each byte of the view).
+///
+/// One run of token characters can hold very many prefixes. Their tokens all end where the run
+/// ends, so the first prefix that passes covers every later one, and the run is read only once:
+/// the counts behind the randomness test of `joined_key_random` are reduced from one prefix to
+/// the next instead of being taken again.
+fn view_token_spans(view: &str, map: &[usize]) -> Vec<(usize, usize)> {
+    let vb = view.as_bytes();
+    let prefixes = prefixes_in(view);
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < prefixes.len() {
+        let (run_start, first_body) = prefixes[i];
+        let mut run_end = first_body;
+        while run_end < vb.len() && is_piece(vb[run_end]) {
+            run_end += 1;
+        }
+        // Dots that end the run end a sentence.
+        let mut end = run_end;
+        while end > run_start && vb[end - 1] == b'.' {
+            end -= 1;
+        }
+        // The letters and digits of vb[counted..end], by value.
+        let mut counts = [0usize; 256];
+        let mut total = 0;
+        let mut counted = first_body.min(end);
+        for &c in vb[counted..end]
+            .iter()
+            .filter(|c| c.is_ascii_alphanumeric())
+        {
+            counts[c as usize] += 1;
+            total += 1;
+        }
+        let mut found = false;
+        while i < prefixes.len() && prefixes[i].1 <= run_end {
+            let (ps, pe) = prefixes[i];
+            i += 1;
+            if found || pe >= end {
+                continue;
+            }
+            for &c in vb[counted..pe].iter().filter(|c| c.is_ascii_alphanumeric()) {
+                counts[c as usize] -= 1;
+                total -= 1;
+            }
+            counted = pe;
+            let len = end - ps;
+            let (lo, hi) = lengths(&view[ps..pe]);
+            if len < lo || (hi != 0 && len > hi) {
+                continue;
+            }
+            let (s, oe) = (map[ps], map[end - 1] + 1);
+            if oe - s == len {
+                continue;
+            }
+            let has = |from: u8, to: u8| counts[from as usize..=to as usize].iter().any(|&n| n > 0);
+            let classes = usize::from(has(b'a', b'z'))
+                + usize::from(has(b'A', b'Z'))
+                + usize::from(has(b'0', b'9'));
+            if classes >= 2 && entropy_of(&counts, total) >= 3.0 {
+                out.push((s, oe));
+                found = true;
+            }
+        }
+    }
+    out
 }
 
 /// Sorted spans with the overlapping ones merged, so `replace_spans` never sees an overlap.
@@ -733,6 +785,79 @@ mod tests {
             assert_eq!(Scrubber::redact_for_log(text), text);
             assert!(spans(text, true).is_empty(), "{text:?}");
         }
+    }
+
+    /// Every prefix read on its own, to its own end: the plain form of `view_token_spans`.
+    fn token_spans_one_by_one(view: &str, map: &[usize]) -> Vec<(usize, usize)> {
+        let vb = view.as_bytes();
+        let mut out = Vec::new();
+        for (ps, pe) in super::prefixes_in(view) {
+            let mut e = pe;
+            while e < vb.len() && super::is_piece(vb[e]) {
+                e += 1;
+            }
+            while e > pe && vb[e - 1] == b'.' {
+                e -= 1;
+            }
+            let len = e - ps;
+            let (lo, hi) = super::lengths(&view[ps..pe]);
+            if e == pe || len < lo || (hi != 0 && len > hi) {
+                continue;
+            }
+            let (s, oe) = (map[ps], map[e - 1] + 1);
+            if oe - s != len && super::joined_key_random(&view[ps..e], pe - ps) {
+                out.push((s, oe));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn a_run_read_once_gives_the_spans_of_reading_every_prefix() {
+        // Fictitious pieces: prefixes, low and high variety text, dots and run ends.
+        let pieces = [
+            "sk-",
+            "sk-ant-",
+            "ghp_",
+            "AKIA",
+            "SG.",
+            "hvs.",
+            "dapi",
+            "AccountKey=",
+            "-",
+            "/",
+            ".",
+            "...",
+            " ",
+            "aaaaaaaaaaaa",
+            "Zq9xW2mK7pLd",
+            "FAKEFAKE1234",
+            "0123456789abcdef0123456789abcdef",
+        ];
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n as u64) as usize
+        };
+        let mut hits = 0;
+        for _ in 0..4000 {
+            let view: String = (0..1 + next(14))
+                .map(|_| pieces[next(pieces.len())])
+                .collect();
+            // The text had one to three characters that the view does not have.
+            let mut removed: Vec<usize> = (0..1 + next(3)).map(|_| next(view.len())).collect();
+            removed.sort_unstable();
+            let map: Vec<usize> = (0..view.len())
+                .map(|i| i + removed.iter().filter(|&&r| r <= i).count())
+                .collect();
+            let plain = super::merge(token_spans_one_by_one(&view, &map));
+            let once = super::merge(super::view_token_spans(&view, &map));
+            assert_eq!(once, plain, "{view:?} without {removed:?}");
+            hits += usize::from(!plain.is_empty());
+        }
+        assert!(hits > 200, "too few cases with a key: {hits}");
     }
 
     #[test]
