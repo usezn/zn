@@ -458,21 +458,23 @@ def _track_apply(st: _Tracked, edits: List[Tuple[int, int, str, Optional[Dict[st
 
 
 def _run_chain(chain: Callable[[_Tracked], _Tracked], text: str) -> Tuple[str, List[Dict[str, Any]]]:
-    """Runs a redaction chain on a text. A text with escape sequences, or with the escapes of white space of JSON
-    text, runs it with those views off (exactly as before they were read) and on, and the masked spans of all runs
+    """Runs a redaction chain on a text. A text with escape sequences, or with the escapes of JSON text, runs it with
+    those views off (exactly as before they were read) and on, each kind alone too, and the masked spans of all runs
     are united on the original text, so the result never masks less than before (see runChain in rules.js)."""
     if not isinstance(text, str) or not text:
         return text, []
     escapes = _escapes_in(text)
     spaced = _space_json(text) != text
-    everything = chain(_Tracked(text))
-    # With no edits every rule read the text itself and every view of it: the other runs find nothing either.
-    if not (escapes or spaced) or not everything.runs:
-        return everything.text, everything.dets
+    if not (escapes or spaced):
+        plain = chain(_Tracked(text))
+        return plain.text, plain.dets
+    # (a run that finds nothing does not mean that the others find nothing: a rule can turn a match down for what a
+    # view shows next to it)
     states = [_without_json_spaces(lambda: _without_escape_views(lambda: chain(_Tracked(text))))]
     if escapes and spaced:
         states.append(_without_json_spaces(lambda: chain(_Tracked(text))))
-    states.append(everything)
+        states.append(_without_escape_views(lambda: chain(_Tracked(text))))
+    states.append(chain(_Tracked(text)))
     spans = []
     for order, st in enumerate(states):
         for r in st.runs:

@@ -216,11 +216,15 @@ function scan(text, ctx) {
   if (typeof text !== 'string') throw new TypeError('scan(text, ctx): text must be a string');
   if (text.length === 0) return [];
   const c = ctx || {};
-  if (!escapesIn(text)) return withJsonEscapes(scanOnce(text, c), text, c);
-  // A text with terminal escape sequences is scanned as before they were read (escape views off) and with them, and
-  // the spans of both are resolved together: every range the first covers stays covered, the views only add.
+  return withJsonEscapes(scanEscapes(text, c), text, c);
+}
+
+/* A text with terminal escape sequences is scanned as before they were read (escape views off) and with them, and the
+ * spans of both are resolved together: every range the first covers stays covered, the views only add. */
+function scanEscapes(text, c) {
+  if (!escapesIn(text)) return scanOnce(text, c);
   const base = withoutEscapeViews(() => scanOnce(text, c));
-  return withJsonEscapes(resolveOverlaps(base.concat(scanOnce(text, c))), text, c);
+  return resolveOverlaps(base.concat(scanOnce(text, c)));
 }
 
 /* Text that holds JSON text (a command that prints a JSON file, a reply inside a reply): a value at the start of a
@@ -233,7 +237,7 @@ function scan(text, ctx) {
 function withJsonEscapes(spans, text, c) {
   const spaced = spaceJson(text);
   if (spaced === text) return spans;
-  const found = scanOnce(spaced, Object.assign({}, c, { exact: false, vaultRemote: null })).filter((s) => s.type !== 'EMAIL');
+  const found = scanEscapes(spaced, Object.assign({}, c, { exact: false, vaultRemote: null })).filter((s) => s.type !== 'EMAIL');
   if (found.length === 0) return spans;
   const starts = new Set(found.map((s) => s.start));
   return resolveOverlaps(spans.map((s) => {

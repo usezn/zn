@@ -152,3 +152,18 @@ def test_the_preview_of_a_member_whose_name_says_that_it_is_a_secret_hides_the_w
                           ({"note": "x", "password": value}, '{"note":"x","password":"[REDACTED_SECRET]"}')):
             text = json.dumps(obj, separators=(",", ":"), ensure_ascii=False)
             assert evidence._preview_of(obj, text) == want, value
+
+
+def test_a_value_that_only_one_of_the_readings_finds_is_masked_in_a_text_with_terminal_and_json_escapes():
+    from zn_gate.rules import redact_scan_secrets
+    token, key, aws = "xKnZGDDvFIZKh", "sk_live_" + _body(24), "AKIAVAXSNIN"
+    # Without its terminal escapes the first text turns into another JSON escape, the second glues a letter to the
+    # key, and in the third the reading of the terminal escapes turns the quoted value down.
+    for text, gone in (('{"text":"mail\\tapi_key: ' + token + '\\\\u001bnuyLRwc"}', (token, "nuyLRwc")),
+                       ('{"text":"\\u001b4242\\tx\u009b\\n' + key + ',"}', (key,))):
+        for out in (redact_secrets(text)[0], redact_scan_secrets(text)[0]):
+            for piece in gone:
+                assert piece not in out, out
+            json.loads(out)
+    quoted = '"password": "' + aws + '\\u001b[QJHHGWPUG\\"pf8do6 and SL5NSW7BEW|"'
+    assert aws not in redact_scan_secrets(quoted)[0]

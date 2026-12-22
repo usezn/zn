@@ -1002,19 +1002,25 @@ function withoutJsonSpaces(fn) {
   }
 }
 
-// Runs a redaction chain (tracked -> tracked) on a text. A text with escape sequences, or with the escapes of white
-// space of JSON text, runs it with those views off (exactly as before they were read) and on, and the masked spans of
-// all runs are united on the original text. So the result never masks less than before, and the views only add to it.
+// Runs a redaction chain (tracked -> tracked) on a text. A text with escape sequences, or with the escapes of JSON
+// text, runs it with those views off (exactly as before they were read) and on, each kind alone too, and the masked
+// spans of all runs are united on the original text. So the result never masks less than before, the views only add.
 function runChain(chain, text) {
   if (typeof text !== 'string' || !text) return { sanitized: text, detections: [] };
   const escapes = escapesIn(text);
   const spaced = spaceJson(text) !== text;
-  const all = chain(tracked(text));
-  // With no edits every rule read the text itself and every view of it: the other runs find nothing either.
-  if ((!escapes && !spaced) || all.runs.length === 0) return { sanitized: all.text, detections: all.dets };
+  if (!escapes && !spaced) {
+    const plain = chain(tracked(text));
+    return { sanitized: plain.text, detections: plain.dets };
+  }
+  // (a run that finds nothing does not mean that the others find nothing: a rule can turn a match down for what a
+  // view shows next to it)
   const states = [withoutJsonSpaces(() => withoutEscapeViews(() => chain(tracked(text))))];
-  if (escapes && spaced) states.push(withoutJsonSpaces(() => chain(tracked(text))));
-  states.push(all);
+  if (escapes && spaced) {
+    states.push(withoutJsonSpaces(() => chain(tracked(text))));
+    states.push(withoutEscapeViews(() => chain(tracked(text))));
+  }
+  states.push(chain(tracked(text)));
   const spans = [];
   states.forEach((st, order) => {
     for (const r of st.runs) spans.push({ s: r.srcS, e: r.srcE, text: st.text.slice(r.outS, r.outE), dets: r.dets, order });

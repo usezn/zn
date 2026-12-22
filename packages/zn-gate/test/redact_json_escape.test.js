@@ -198,3 +198,22 @@ test('the preview of a member whose name says that it is a secret hides the whol
       ['{"password":"[REDACTED_SECRET]"}', '{"note":"x","password":"[REDACTED_SECRET]"}'], value);
   }
 });
+
+test('a value that only one of the readings finds is masked in a text with terminal and JSON escapes', () => {
+  const { redactScanSecrets } = require('../lib/rules');
+  const token = 'xKnZGDDvFIZKh';
+  const key = 'sk_live_' + 'a1B2c3D4e5F6g7H8i9J0k1L2';
+  const aws = 'AKIAVAXSNIN';
+  // Without its terminal escapes the first text turns into another JSON escape, the second glues a letter to the key,
+  // and in the third the reading of the terminal escapes turns the quoted value down.
+  for (const [text, gone] of [
+    ['{"text":"mail\\tapi_key: ' + token + '\\\\u001bnuyLRwc"}', [token, 'nuyLRwc']],
+    ['{"text":"\\u001b4242\\tx\u009b\\n' + key + ',"}', [key]],
+  ]) {
+    const out = redactSecrets(text).sanitized;
+    for (const piece of gone) assert.ok(!out.includes(piece), out);
+    assert.doesNotThrow(() => JSON.parse(out), out);
+  }
+  const quoted = '"password": "' + aws + '\\u001b[QJHHGWPUG\\"pf8do6 and SL5NSW7BEW|"';
+  assert.ok(!redactScanSecrets(quoted).sanitized.includes(aws), redactScanSecrets(quoted).sanitized);
+});
