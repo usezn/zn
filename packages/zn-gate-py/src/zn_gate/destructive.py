@@ -32,7 +32,7 @@ from typing import Any, Callable, Dict, FrozenSet, List, NamedTuple, Optional, P
 from .rules import Assessment
 from .win_path import drop_streams_and_dots, normalize_win32_spelling
 
-COMMAND_RULES_VERSION = "2026-12-22.3"
+COMMAND_RULES_VERSION = "2026-12-23.1"
 
 _REASONS = {
     "rm_root_home": "it deletes the home folder, the filesystem root or a system folder, recursively",
@@ -41,7 +41,7 @@ _REASONS = {
     "perm_root": "it changes permissions or owners across the whole filesystem or a system folder",
     "fork_bomb": "it is a fork bomb, which freezes the machine",
     "rc_download": "it writes downloaded content into a shell startup file or the SSH authorized_keys file, which run on every login or let a key log in",
-    "encoded_command_undecodable": "it is a PowerShell encoded command that could not be decoded, so it is refused rather than guessed at",
+    "encoded_command_undecodable": "it is a PowerShell encoded command that could not be decoded, so it cannot be checked; write it in plain text with -Command instead",
 }
 
 _MAX_DEPTH = 3

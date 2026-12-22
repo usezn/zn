@@ -151,6 +151,16 @@ impl ManagedRuleset {
                     .iter()
                     .any(|k| command_value_hit(&fold(k), false));
             if tool_hit || args_hit {
+                let unread = !tool_hit
+                    && (windows_undecodable(&folded_args, 0)
+                        || command_values(arguments, command_tool(tool_name))
+                            .iter()
+                            .any(|(v, _)| windows_undecodable(&fold(v), 0)));
+                if unread {
+                    return Err(format!(
+                        "Restricted command detected: {tool_name}: {UNDECODABLE_REASON}"
+                    ));
+                }
                 return Err(format!("Restricted command detected: {}", tool_name));
             }
         }
@@ -997,6 +1007,27 @@ fn unquote_shell(s: &str) -> String {
 /// are not expanded.
 fn windows_fold(s: &str) -> String {
     windows_fold_depth(s, 0)
+}
+
+/// Why an encoded command that cannot be decoded is refused. The same text as in the Node.js and Python packages
+/// (`encoded_command_undecodable`); a test of the Node.js package compares the three.
+const UNDECODABLE_REASON: &str = "it is a PowerShell encoded command that could not be decoded, so it cannot be checked; write it in plain text with -Command instead";
+
+/// Whether the text has a PowerShell encoded command that cannot be decoded, read like `windows_fold_depth` reads it.
+fn windows_undecodable(s: &str, depth: u8) -> bool {
+    if depth >= 2 {
+        return false;
+    }
+    let joined = join_string_literals(&expand_cmd_set_vars(s));
+    let out: String = joined
+        .chars()
+        .filter(|c| !matches!(c, '^' | '`' | '\'' | '"'))
+        .collect();
+    has_undecodable_encoded_command(&out)
+        || has_undecodable_encoded_command(&joined)
+        || decode_encoded_commands(&out)
+            .iter()
+            .any(|d| windows_undecodable(d, depth + 1))
 }
 
 fn windows_fold_depth(s: &str, depth: u8) -> String {
@@ -3395,6 +3426,37 @@ mod tests {
         ] {
             assert!(blocked("run_command", "command", cmd), "{cmd}");
         }
+    }
+
+    #[test]
+    fn undecodable_encoded_command_says_why_and_what_to_run_instead() {
+        let reason = |cmd: &str| {
+            let args = serde_json::json!({ "command": cmd }).to_string();
+            ManagedRuleset::evaluate(&cfg(), "run_command", &args).unwrap_err()
+        };
+        let nested = format!("pwsh -enc {}", enc_value("powershell -enc !!!!"));
+        for cmd in [
+            "pwsh -enc !!!!",
+            "powershell -EncodedCommand ZQA=",
+            "echo hi; pwsh -enc abcde",
+            nested.as_str(),
+        ] {
+            assert_eq!(
+                reason(cmd),
+                format!("Restricted command detected: run_command: {UNDECODABLE_REASON}"),
+                "{cmd}"
+            );
+        }
+        // Any other refusal keeps its message.
+        assert_eq!(
+            reason("shutdown now"),
+            "Restricted command detected: run_command"
+        );
+        let bad = format!(
+            "pwsh -enc {}",
+            enc_value("Remove-Item -Recurse -Force C:\\ #")
+        );
+        assert_eq!(reason(&bad), "Restricted command detected: run_command");
     }
 
     #[test]
