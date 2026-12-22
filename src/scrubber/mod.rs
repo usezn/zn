@@ -922,7 +922,7 @@ fn may_hide_a_break(line: &str) -> bool {
 /// strings of the values are read, not the member names. A string that changes is written again (its
 /// text, encoded as JSON), and the rest of the line (member order, numbers, spacing, the escapes of
 /// the other strings) stays byte for byte as it was.
-fn json_string_edits(line: &str, read: fn(&str) -> Option<Tracked>) -> Vec<Edit> {
+fn json_string_edits(line: &str, mut read: impl FnMut(&str) -> Option<Tracked>) -> Vec<Edit> {
     let mut edits = Vec::new();
     let trimmed = line.trim_start();
     if !(trimmed.starts_with('{') || trimmed.starts_with('[')) || !may_hide_a_break(line) {
@@ -1063,32 +1063,45 @@ fn json_shape(line: &str) -> String {
     out
 }
 
+/// `json_string_edits` as a step of a chain. The strings are read with the choice of the line about keys cut
+/// by a break, and a key joined in one of them counts as joined in the line.
+fn json_string_step(mut t: Tracked, read: fn(&str, bool) -> Option<Tracked>) -> Tracked {
+    let mut joined = false;
+    let edits = json_string_edits(&t.text, |s| {
+        let redacted = read(s, t.join)?;
+        joined |= redacted.joined;
+        Some(redacted)
+    });
+    t.joined |= joined;
+    t.apply(edits)
+}
+
 /// The log token shapes on one string of a JSON value that holds a break, a quote, a Unicode
 /// space or a zero-width character, or a backslash: written as an escape in the line (`\u00a0`,
 /// `\u2028`, `\u200b`), such a character cuts a key there while the rules read the line, and
 /// a token shape matched on the first piece alone would leave the rest of the key in the log.
 /// `None` when it does not change.
-fn log_json_string(s: &str) -> Option<Tracked> {
+fn log_json_string(s: &str, join: bool) -> Option<Tracked> {
     if !s.contains(|c: char| {
         matches!(c, '\n' | '\r' | '\t' | '"' | '\'' | '\\') || is_invisible_break(c)
     }) {
         return None;
     }
-    let redacted = log_token_steps(Tracked::new(s));
+    let redacted = log_token_steps(Tracked::reading(s, join));
     (redacted.text != s).then_some(redacted)
 }
 
 /// Scrub one string of a JSON value that holds a break, a tab, a quote or a Unicode space (all the
 /// rules), or only a backslash (the split-key rules, as an escaped break in the text is the only
 /// thing a backslash can hide). `None` when it does not change.
-fn scrub_json_string(s: &str) -> Option<Tracked> {
+fn scrub_json_string(s: &str, join: bool) -> Option<Tracked> {
     // A string with none of these characters reads the same in the line.
     let scrubbed = if s
         .contains(|c: char| matches!(c, '\n' | '\r' | '\t' | '"' | '\'') || is_invisible_break(c))
     {
-        scrub_text_steps(Tracked::new(s))
+        scrub_text_steps(Tracked::reading(s, join))
     } else if s.contains('\\') {
-        split_key_step(Tracked::new(s), false)
+        split_key_step(Tracked::reading(s, join), false)
     } else {
         return None;
     };
@@ -1311,13 +1324,22 @@ fn split_runs(runs: &[Run], edits: &[Edit]) -> Vec<Run> {
 struct Tracked {
     text: String,
     runs: Vec<Run>,
+    /// Whether this run joins the keys cut by a break (see `split_key_step`), and whether it found one.
+    join: bool,
+    joined: bool,
 }
 
 impl Tracked {
     fn new(text: &str) -> Tracked {
+        Tracked::reading(text, true)
+    }
+
+    fn reading(text: &str, join: bool) -> Tracked {
         Tracked {
             text: text.to_string(),
             runs: Vec::new(),
+            join,
+            joined: false,
         }
     }
 
@@ -1397,7 +1419,12 @@ impl Tracked {
                 });
             }
         }
-        Tracked { text, runs }
+        Tracked {
+            text,
+            runs,
+            join: self.join,
+            joined: self.joined,
+        }
     }
 
     /// One step whose replacements are computed from the current text.
@@ -1473,8 +1500,11 @@ impl EscapeView {
 /// a value split by one) and one replaces each by a space (an escape that is the only separator between two
 /// words or keys). Every step records the source range of what it writes, so each run's masked spans are known
 /// exactly in the original text; they are united, the result masks everything the plain run masks and more, and
-/// every sequence outside a masked span stays where it was. Linear in the input. Known limits (as in the
-/// Node.js rules): `git diff --color-words=.` and two colourings stacked on one line.
+/// every sequence outside a masked span stays where it was. A run that joined a key cut by a break is repeated
+/// without the joins, and united too: a complete key right before a break can take the first characters of the
+/// next line with it, and a secret that starts there is only read whole when nothing was joined. Linear in the
+/// input. Known limits (as in the Node.js rules): `git diff --color-words=.` and two colourings stacked on one
+/// line.
 fn redact_with_ansi_view(input: &str, steps: impl Fn(Tracked) -> Tracked) -> String {
     let mut escapes: Vec<(usize, usize)> = Vec::new();
     for m in ansi_re().find_iter(input) {
@@ -1484,24 +1514,31 @@ fn redact_with_ansi_view(input: &str, steps: impl Fn(Tracked) -> Tracked) -> Str
         }
     }
     let direct = steps(Tracked::new(input));
-    if escapes.is_empty() {
+    if escapes.is_empty() && !direct.joined {
         return direct.text;
     }
-    let mut found: Vec<(usize, usize, String)> = direct
-        .runs
-        .iter()
-        .map(|r| (r.src_s, r.src_e, direct.text[r.out_s..r.out_e].to_string()))
-        .collect();
-    for spaced in [false, true] {
-        let view = EscapeView::new(input, &escapes, spaced);
-        let t = steps(Tracked::new(&view.text));
+    let mut found: Vec<(usize, usize, String)> = Vec::new();
+    let mut add = |t: &Tracked, view: Option<&EscapeView>| {
         for r in &t.runs {
-            if r.src_e > r.src_s {
-                found.push((
-                    view.src_of(r.src_s).0,
-                    view.src_of(r.src_e - 1).1,
-                    t.text[r.out_s..r.out_e].to_string(),
-                ));
+            let (s, e) = match view {
+                None => (r.src_s, r.src_e),
+                Some(_) if r.src_e == r.src_s => continue,
+                Some(v) => (v.src_of(r.src_s).0, v.src_of(r.src_e - 1).1),
+            };
+            found.push((s, e, t.text[r.out_s..r.out_e].to_string()));
+        }
+    };
+    add(&direct, None);
+    if direct.joined {
+        add(&steps(Tracked::reading(input, false)), None);
+    }
+    if !escapes.is_empty() {
+        for spaced in [false, true] {
+            let view = EscapeView::new(input, &escapes, spaced);
+            let t = steps(Tracked::new(&view.text));
+            add(&t, Some(&view));
+            if t.joined {
+                add(&steps(Tracked::reading(&view.text, false)), Some(&view));
             }
         }
     }
@@ -1527,14 +1564,19 @@ fn redact_with_ansi_view(input: &str, steps: impl Fn(Tracked) -> Tracked) -> Str
     out
 }
 
-/// The provider keys cut in two pieces by a break (see `split_keys`).
-fn split_key_step(t: Tracked, log: bool) -> Tracked {
-    t.step(|s| span_edits(&split_keys::spans(s, log), "[SECRET_REDACTED]"))
+/// The provider keys cut in two pieces by a break (see `split_keys`), in a run that joins them.
+fn split_key_step(mut t: Tracked, log: bool) -> Tracked {
+    if !t.join {
+        return t;
+    }
+    let edits = span_edits(&split_keys::spans(&t.text, log), "[SECRET_REDACTED]");
+    t.joined |= !edits.is_empty();
+    t.apply(edits)
 }
 
 /// The steps of `Scrubber::scrub`: the strings of a JSON line first, then the line as the text it is.
 fn scrub_steps(t: Tracked) -> Tracked {
-    scrub_text_steps(t.step(|s| json_string_edits(s, scrub_json_string)))
+    scrub_text_steps(json_string_step(t, scrub_json_string))
 }
 
 /// The scrubbing rules on a text, as they read it, in order of specificity.
@@ -1564,7 +1606,7 @@ fn log_token_steps(t: Tracked) -> Tracked {
 /// A JSON line is first read string by string, as `scrub` reads it, so a key cut by an escaped break or
 /// Unicode space is masked whole before the shapes are read in the line.
 fn redact_for_log_steps(t: Tracked) -> Tracked {
-    let t = log_token_steps(t.step(|s| json_string_edits(s, log_json_string))).step(|s| {
+    let t = log_token_steps(json_string_step(t, log_json_string)).step(|s| {
         regex_edits(iban_re(), s, |c| {
             if iban_valid(&c[0]) {
                 "[IBAN_REDACTED]".to_string()
@@ -2347,7 +2389,7 @@ mod tests {
         // A key cut in two by a line break, with escape sequences in front of it, inside it or at the break: as
         // text, and in a JSON string, where the break and the escape are written as JSON escapes.
         for secret in [fake_aws(), fake_ghp(), fake_stripe()] {
-            for at in [5, 10, secret.len() - 3] {
+            for at in [9, 14, secret.len() - 3] {
                 let (a, b) = secret.split_at(at);
                 let rows = [
                     format!("k \x1b[31m{a}\n{b} end"),
@@ -2368,6 +2410,32 @@ mod tests {
                     let v: serde_json::Value =
                         serde_json::from_str(&out).expect("still valid JSON");
                     assert_eq!((&v["n"], &v["z"][0]), (&1.into(), &true.into()), "{out:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_secret_on_the_line_after_a_complete_key_is_masked() {
+        // Joining a cut key must not take the first characters of a secret that starts on the next line.
+        let value = ["Zk3x9Qp7", "Lm2Vt8Rw"].concat();
+        let next = [
+            (fake_stripe(), fake_stripe()),
+            (fake_ghp(), fake_ghp()),
+            ("ab12@example.com".to_string(), "example.com".to_string()),
+            (format!("password={value}"), value),
+        ];
+        for key in [fake_ghp(), fake_stripe()] {
+            for (second, secret) in &next {
+                for sep in ["\n", "\r\n", "\u{200d}\n", "\x1b[0m\n\x1b[31m"] {
+                    let text = format!("k {key}{sep}{second} end");
+                    let line = serde_json::json!({"n": 1, "text": text}).to_string();
+                    for input in [&text, &line] {
+                        for out in [Scrubber::scrub(input), Scrubber::redact_for_log(input)] {
+                            assert!(!leaks(&out, &key), "{input:?} -> {out:?}");
+                            assert!(!leaks(&out, secret), "{input:?} -> {out:?}");
+                        }
+                    }
                 }
             }
         }
@@ -2423,7 +2491,7 @@ mod tests {
             r#""caf\u00E9 \/ \ud83d\ude00 \t dev\u0040example.com\n\u007f\u0001 \u0065nd""#;
         assert_eq!(serde_json::from_str::<String>(literal).unwrap(), text);
         let line = format!("[{literal}, \"b\"]");
-        let edits = json_string_edits(&line, scrub_json_string);
+        let edits = json_string_edits(&line, |s| scrub_json_string(s, true));
         assert!(edits_are_valid(&edits, line.len()));
         let want = serde_json::Value::from(Scrubber::scrub(text)).to_string();
         assert_eq!(
@@ -3853,7 +3921,7 @@ mod json_literal_tests {
 
     /// The line with the redactions found in its strings, or `None` when there are none.
     fn scrub_json_strings(line: &str) -> Option<String> {
-        let edits = json_string_edits(line, scrub_json_string);
+        let edits = json_string_edits(line, |s| scrub_json_string(s, true));
         (!edits.is_empty()).then(|| Tracked::new(line).apply(edits).text)
     }
 
