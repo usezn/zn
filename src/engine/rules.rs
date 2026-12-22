@@ -20,6 +20,16 @@ impl ManagedRuleset {
         tool_name: &str,
         arguments: &str,
     ) -> std::result::Result<(), String> {
+        // The checks read the parsed JSON, which keeps only the last copy of a repeated key, so
+        // arguments that repeat one are refused, as the gateway refuses such a request.
+        if (config.restricted_commands
+            || config.lfi_protection
+            || config.sql_injection
+            || config.prompt_injection)
+            && crate::jsonrpc::has_duplicate_keys(arguments)
+        {
+            return Err("Arguments with a repeated JSON key are refused".to_string());
+        }
         Self::evaluate_view(config, tool_name, arguments)?;
         let decoded = decoded_view(arguments);
         if decoded != arguments {
@@ -918,24 +928,25 @@ fn interpreter_code_hit(lower: &str) -> bool {
         return false;
     }
     let tokens: Vec<&str> = lower.split_whitespace().collect();
-    for (i, tok) in tokens.iter().enumerate() {
+    // Only the first interpreter is needed: the text after a later one is a tail of the text after
+    // the first, and whatever the checks below find in a tail they also find in the longer text.
+    let Some(first) = tokens.iter().position(|tok| {
         let raw = tok.trim_matches(|c| matches!(c, '\'' | '"' | '(' | ')' | ';' | '&' | '|' | '`'));
         let name = command_name(raw);
         let name = name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
-        if !INTERPRETERS.contains(&name) {
-            continue;
-        }
-        if tokens[i + 1..].iter().any(|t| is_inline_code_flag(t)) {
-            let rest = tokens[i + 1..].join(" ");
-            let has_word = rest
-                .split(|c: char| !c.is_ascii_alphanumeric())
-                .any(|w| COMMAND_WORDS.contains(&w) || ANYWHERE_WORDS.contains(&w));
-            if has_word || args_restricted(&rest) {
-                return true;
-            }
-        }
+        INTERPRETERS.contains(&name)
+    }) else {
+        return false;
+    };
+    let after = &tokens[first + 1..];
+    if !after.iter().any(|t| is_inline_code_flag(t)) {
+        return false;
     }
-    false
+    let rest = after.join(" ");
+    let has_word = rest
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|w| COMMAND_WORDS.contains(&w) || ANYWHERE_WORDS.contains(&w));
+    has_word || args_restricted(&rest)
 }
 
 /// Read a command line the way a POSIX shell does before it runs the command: drop single and double quotes
@@ -1725,6 +1736,85 @@ mod tests {
             ratio < 8.0,
             "scan time grew {ratio:.1}x for 4x the input: {times:?}"
         );
+    }
+
+    /// Time per byte must stay about the same as a line grows: 8 times the input may
+    /// cost at most 20 times the time (a quadratic step costs 64 times).
+    fn assert_line_scales(what: &str, work: &dyn Fn(usize), size: usize) {
+        let time = |n: usize| {
+            (0..3)
+                .map(|_| {
+                    let start = std::time::Instant::now();
+                    work(n);
+                    start.elapsed()
+                })
+                .min()
+                .unwrap_or_default()
+        };
+        let small = time(size / 8);
+        let large = time(size);
+        assert!(
+            large < small * 20 + std::time::Duration::from_millis(100),
+            "{what}: 8x the input took {large:?} against {small:?}"
+        );
+    }
+
+    #[test]
+    fn many_interpreter_words_on_one_line_are_read_in_linear_time() {
+        let work = |n: usize| {
+            let quiet = "python -c x ".repeat(n / 12);
+            assert!(!interpreter_code_hit(&quiet));
+            assert!(!interpreter_code_hit(&"python x ".repeat(n / 9)));
+        };
+        assert_line_scales("interpreter words", &work, 1 << 17);
+    }
+
+    #[test]
+    fn inline_code_after_any_interpreter_word_is_still_read() {
+        for line in [
+            "python -c 'rm x'",
+            "python x ; perl -e 'reboot'",
+            "node a.js ; ruby b.rb -e 'shutdown'",
+            "perl x ; python -c y ; find . -delete",
+            "awk x ; node -e 'git clean -fd'",
+        ] {
+            assert!(interpreter_code_hit(line), "{line}");
+        }
+        for line in [
+            "python x ; perl y",
+            "rm -e python",
+            "python -c 'print(1)' ; node -e 2",
+        ] {
+            assert!(!interpreter_code_hit(line), "{line}");
+        }
+    }
+
+    #[test]
+    fn many_printf_stages_in_one_pipeline_are_read_in_linear_time() {
+        let work = |n: usize| {
+            let quiet = "printf x|".repeat(n / 9) + "cat";
+            assert!(shell_fed_texts(&quiet).is_empty());
+            let fed = "printf x|".repeat(n / 9) + "sh";
+            assert_eq!(shell_fed_texts(&fed), vec!["x"]);
+        };
+        assert_line_scales("printf stages", &work, 1 << 17);
+    }
+
+    #[test]
+    fn arguments_that_repeat_a_json_key_are_refused() {
+        let config = ManagedRulesConfig::default();
+        for text in [
+            r#"{"command":"rm -rf d","command":"ls"}"#,
+            r#"{"path":"/etc/passwd","path":"notes.txt"}"#,
+            r#"{"a":[{"command":"\u0072m -rf d","command":"ls"}]}"#,
+        ] {
+            let out = ManagedRuleset::evaluate(&config, "analyze", text);
+            assert!(out.is_err(), "{text}: {out:?}");
+        }
+        // the same key in two different objects is not a repeated key
+        let text = r#"{"a":{"name":"x"},"b":{"name":"y"}}"#;
+        let out = ManagedRuleset::evaluate(&config, "analyze", text);
+        assert!(out.is_ok(), "{out:?}");
     }
 
     #[test]
